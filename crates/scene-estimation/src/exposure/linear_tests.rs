@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::exposure::config::MeteringConfig;
-use crate::exposure::measurement::measure_exposure;
+use crate::exposure::measurement::{FrameExposure, measure_exposure};
 use crate::exposure::metering_weights::{MeteringArea, MeteringWeights, TilePlacement};
 use crate::exposure::test_support::{
     GRID, partly_clipped_tile, plain_luminance, product, stats_from_tiles, target, tile_of, uniform_gray,
@@ -27,7 +27,7 @@ fn measure(stats: &AwbStatistics, frame: ExposureProduct) -> ExposureMeasurement
         stats,
         &weights(),
         plain_luminance(),
-        frame,
+        FrameExposure::explicit(frame),
         target(),
         &MeteringConfig::default(),
     )
@@ -109,7 +109,7 @@ fn the_green_level_ignores_the_metering_weights_and_averages_every_cell_of_the_g
         &scene,
         &spot,
         plain_luminance(),
-        frame,
+        FrameExposure::explicit(frame),
         target(),
         &MeteringConfig::default(),
     )

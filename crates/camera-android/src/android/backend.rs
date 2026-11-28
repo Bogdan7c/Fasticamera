@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use camera_contract::capabilities::CameraDescriptor;
 use camera_contract::control::CaptureIntent;
+use camera_contract::exposure_stamp::ExposureStamp;
 use camera_contract::flash::FlashShotId;
 use camera_contract::ids::CameraId;
 use camera_contract::raw_format::{MosaicKind, NativeMosaic};
@@ -356,6 +357,8 @@ impl CameraBackend for AndroidCameraBackend {
         let one_shot = [OneShotRequest {
             plan: &planned.plan,
             origin: RequestOrigin::FocusTrigger { request },
+            // Триггер идёт с экспозицией потока: его кадр видоискатель меряет как кадр потока.
+            exposure_stamp: controls.exposure_stamp,
         }];
         session
             .submit_one_shot(device, &one_shot, &record.vendor)
@@ -401,6 +404,8 @@ impl CameraBackend for AndroidCameraBackend {
             .map(|(request, index)| OneShotRequest {
                 plan: &request.plan,
                 origin: RequestOrigin::Burst { burst, index },
+                // Экспозицию кадров серии задала сама серия (см. `plan_bracket`).
+                exposure_stamp: ExposureStamp::Explicit,
             })
             .collect();
         session
@@ -453,6 +458,7 @@ impl CameraBackend for AndroidCameraBackend {
         let one_shot = [OneShotRequest {
             plan: &planned.plan,
             origin: RequestOrigin::FlashStill { shot },
+            exposure_stamp: controls.exposure_stamp,
         }];
         session
             .submit_one_shot(device, &one_shot, &record.vendor)

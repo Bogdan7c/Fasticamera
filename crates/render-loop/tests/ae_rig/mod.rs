@@ -26,6 +26,7 @@ use camera_contract::auto_exposure::{
 };
 use camera_contract::capture_result::{CaptureResultMeta, FrameNumber, SensorTimestamp};
 use camera_contract::control::ExposureBias;
+use camera_contract::exposure_stamp::{ExposureStamp, FrameExposureStamp};
 use camera_contract::frame_passport::{CaptureColorHints, FrameCaptureDetails};
 use camera_contract::three_a::{
     AeAfLock, DirectiveGeneration, DirectiveSlot, MeteringRegion, PointOfInterest, PointRequestId, RequestOrigin,
@@ -164,9 +165,18 @@ pub struct AeRig {
     pub light: f64,
     /// Что реально стоит на кадрах сейчас.
     pub sensor_product: f64,
+    /// Метка экспозиции запроса, чьи кадры идут сейчас (14q): её вернёт результат кадра.
+    pub sensor_stamp: ExposureStamp,
     /// Что стоит в запросе камеры (видно на кадрах через задержку).
     pub commanded_product: f64,
-    pub pending: VecDeque<(i64, f64)>,
+    /// Метка запроса камеры: с какой компенсацией посчитан `commanded_product`.
+    pub commanded_stamp: ExposureStamp,
+    /// Компенсация EV движка: запрос = предложение рендера × 2^компенсация (как `RawStatsExposure`).
+    pub bias: ExposureBias,
+    /// Последнее предложение рендера (для EV 0): по нему движок пересобирает запрос при смене компенсации.
+    pub last_proposal_target: Option<f64>,
+    /// Запросы в пути к кадрам: (кадр, с которого видно, произведение, метка).
+    pub pending: VecDeque<(i64, f64, ExposureStamp)>,
     pub seen: Option<DirectiveGeneration>,
     pub lock: AeAfLock,
     /// Куда указание движка велит мерить: весь кадр или точка тапа.
@@ -331,7 +341,15 @@ pub fn rig_with_links(setup: RigSetup, shared_links: Option<AutoExposureLinks>) 
             tile: tile.map(|channel| channel / brightest),
             light: 1.0,
             sensor_product: start_product,
+            sensor_stamp: ExposureStamp::FromTarget {
+                compensation: ExposureBias::NONE,
+            },
             commanded_product: start_product,
+            commanded_stamp: ExposureStamp::FromTarget {
+                compensation: ExposureBias::NONE,
+            },
+            bias: ExposureBias::NONE,
+            last_proposal_target: None,
             scene_scale,
             allow_clipping,
             layout,
@@ -431,6 +449,8 @@ impl AeRig {
                 rolling_shutter_skew: None,
                 three_a: ThreeAResultState {
                     flash,
+                    // Как настоящий бэкенд: метка запроса, чьи кадры идут сейчас (14q).
+                    exposure_stamp: FrameExposureStamp::echoed(self.sensor_stamp),
                     ..ThreeAResultState::unreported(origin)
                 },
             },
@@ -481,11 +501,33 @@ impl AeRig {
             return;
         };
         self.seen = Some(generation);
-        self.commanded_product = proposal.target.seconds_iso();
-        self.pending
-            .push_back((self.frame + SENSOR_DELAY_FRAMES, self.commanded_product));
+        self.last_proposal_target = Some(proposal.target.seconds_iso());
+        self.command_from_last_proposal();
         self.first_applied_at.get_or_insert(self.frame);
+    }
+
+    /// Движок пересобирает запрос: предложение × 2^компенсация, метка — та же компенсация; кадры увидят запрос
+    /// через `SENSOR_DELAY_FRAMES`, указание рендеру — сразу.
+    fn command_from_last_proposal(&mut self) {
+        let Some(target) = self.last_proposal_target else {
+            return;
+        };
+        self.commanded_product = target * f64::from(self.bias.ev()).exp2();
+        self.commanded_stamp = ExposureStamp::FromTarget {
+            compensation: self.bias,
+        };
+        self.pending.push_back((
+            self.frame + SENSOR_DELAY_FRAMES,
+            self.commanded_product,
+            self.commanded_stamp,
+        ));
         self.publish_directive();
+    }
+
+    /// Человек сдвинул шкалу Exposure: движок сразу пересобирает запрос по последнему предложению.
+    pub fn set_exposure_bias(&mut self, bias: ExposureBias) {
+        self.bias = bias;
+        self.command_from_last_proposal();
     }
 
     /// Движок камеры объявил предвспышку снимка `shot`: рендер обязан мерить каждый кадр.
@@ -507,7 +549,7 @@ impl AeRig {
             lock: self.lock,
             profile: ThreeAProfile::Photo,
             authority: ExposureAuthority::Automatic,
-            bias: ExposureBias::NONE,
+            bias: self.bias,
             applied: ExposureProduct::from_seconds_iso(self.commanded_product)
                 .ok()
                 .map(|product| AppliedExposure {
@@ -533,11 +575,12 @@ impl AeRig {
 
     /// Экспозиция, дошедшая до кадров к текущему кадру (запрос камеры виден с задержкой конвейера).
     pub fn apply_due_exposure(&mut self) {
-        while let Some(&(due, product)) = self.pending.front() {
+        while let Some(&(due, product, stamp)) = self.pending.front() {
             if due > self.frame {
                 break;
             }
             self.sensor_product = product;
+            self.sensor_stamp = stamp;
             self.pending.pop_front();
         }
     }

@@ -13,7 +13,8 @@ use super::config::MeteringConfig;
 use super::frame_tag::FrameTag;
 use super::frame_tag::SubmitError;
 use super::measurement::{
-    ExposureMeasurement, ExposureMeasurementError, ExposureTarget, MeasurementPhase, measure_exposure_in_phase,
+    ExposureMeasurement, ExposureMeasurementError, ExposureTarget, FrameExposure, MeasurementPhase,
+    measure_exposure_in_phase,
 };
 use super::metering_weights::MeteringWeights;
 use crate::error::ConfigError;
@@ -32,8 +33,9 @@ pub struct ExposureMeteringRequest<'a> {
     pub weights: &'a MeteringWeights,
     /// Веса яркости (`IspParams::scene_luminance_weights` кадра).
     pub luminance: LuminanceWeights,
-    /// «Выдержка × ISO» этого кадра из его результата (`FrameCaptureMeta::Paired`); подставлять нельзя.
-    pub frame_product: ExposureProduct,
+    /// Экспозиция этого кадра из его результата (`FrameCaptureMeta::Paired`): «выдержка × ISO» и метка
+    /// запроса с компенсацией EV (14q); подставлять нельзя.
+    pub frame_exposure: FrameExposure,
     /// Цель яркости (`scene_middle_gray` тона).
     pub target: ExposureTarget,
     /// Фаза замера (холодный старт потока или установившаяся): определяет шаги при пересвете и темноте.
@@ -96,7 +98,7 @@ impl ExposureMeter for CpuExposureMeter {
             request.statistics,
             request.weights,
             request.luminance,
-            request.frame_product,
+            request.frame_exposure,
             request.target,
             &self.config,
             request.phase,
@@ -108,7 +110,7 @@ impl ExposureMeter for CpuExposureMeter {
         self.completed.push_back(CompletedExposureMeasurement {
             frame: request.frame,
             area: request.area,
-            frame_product: request.frame_product,
+            frame_product: request.frame_exposure.product,
             outcome,
         });
         Ok(())

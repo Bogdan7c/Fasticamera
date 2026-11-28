@@ -13,6 +13,7 @@ use camera_contract::auto_exposure::ProductReach;
 use camera_contract::capabilities::{CameraCapabilities, FrameDuration};
 use camera_contract::capture_result::CaptureResultMeta;
 use camera_contract::control::{CaptureIntent, ManualControl};
+use camera_contract::exposure_stamp::ExposureStamp;
 use camera_contract::three_a::{AeAfLock, PointOfInterest, PointRequestId, ThreeAProfile};
 
 use crate::command::UnsupportedThreeA;
@@ -59,6 +60,10 @@ pub struct ThreeAContext<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExposureDecision {
     pub plan: ExposurePlan,
+    /// Как посчитан `plan` (14q): наш AE от цели с компенсацией — `FromTarget`, всё остальное (ручные
+    /// значения, вендорский AE) — `Explicit`. Ставится тем же вычислением, что и план, а не читается
+    /// из намерения при отправке.
+    pub stamp: ExposureStamp,
     pub adjustments: Vec<ControlAdjustment>,
     /// Какие произведения «выдержка × ISO» этот исполнитель вообще может поставить в запрос при
     /// действующем намерении; рендер по нему ограничивает остаточную подтяжку. Исполнители, не

@@ -5,13 +5,17 @@ use camera_contract::capture_result::FrameNumber;
 use camera_contract::frame_passport::{NoiseModelCoefficients, NoiseProfile};
 use camera_contract::three_a::RequestOrigin;
 
-use super::{ColorHintKey, parse_capture_result};
+use super::{ColorHintKey, RequestIdentity, parse_capture_result};
 use crate::entry::EntryValue;
 use crate::fake_metadata::FakeMetadata;
 use crate::tags;
 
 fn parse(source: &FakeMetadata) -> super::ParsedCaptureResult {
-    parse_capture_result(source, FrameNumber(1), RequestOrigin::Repeating)
+    parse_capture_result(
+        source,
+        FrameNumber(1),
+        RequestIdentity::without_stamp(RequestOrigin::Repeating),
+    )
 }
 
 fn with_doubles(values: &[f64]) -> FakeMetadata {

@@ -24,6 +24,7 @@
 //! 4. Ручная экспозиция: замер ничего не решает, статистику «на каждом кадре» AE не просит.
 
 mod carried;
+mod frame_exposure;
 mod placement;
 mod preflash;
 mod residual_gain;
@@ -37,6 +38,7 @@ use camera_contract::auto_exposure::{
     CameraTag, ExposureAuthority, ExposureDirective, ExposureProduct, ExposureProposal, ExposureProposalChannel,
     MeteredArea,
 };
+use camera_contract::exposure_stamp::FrameExposureStamp;
 use camera_contract::flash::{FlashFramePlan, FrameLight, PreflashMetering};
 use camera_contract::frame_passport::{FrameCaptureMeta, RawFramePassport, StreamPassport};
 use camera_contract::geometry::PixelRect;
@@ -51,6 +53,7 @@ use scene_estimation::exposure::{
     MeteringArea, MeteringWeights, MeteringWeightsError, SkippedMeasurement,
 };
 
+use self::frame_exposure::{frame_exposure_stamp, metered_frame_exposure};
 use self::placement::tile_placement;
 use self::preflash::PreflashMeter;
 pub use self::residual_gain::ResidualGainLimits;
@@ -103,6 +106,8 @@ pub struct ExposureFramePlan {
 pub struct ExposureFrameFacts {
     /// «Выдержка × ISO» кадра из его результата; `None` — спаренного результата с этими ключами нет.
     pub product: Option<ExposureProduct>,
+    /// Метка экспозиции запроса этого кадра из его результата (14q): с какой компенсацией EV он снят.
+    pub stamp: FrameExposureStamp,
     /// Веса яркости из `IspParams`, с которыми обработан ЭТОТ кадр.
     pub luminance: LuminanceWeights,
     /// Кадрирование, по которому ISP посчитал плитки статистики (координаты буфера).
@@ -117,6 +122,7 @@ impl ExposureFrameFacts {
     pub fn of_frame(passport: &RawFramePassport, params: &IspParams, crop: PixelRect) -> Self {
         Self {
             product: frame_exposure_product(passport),
+            stamp: frame_exposure_stamp(passport),
             luminance: params.scene_luminance_weights(),
             crop,
             light: frame_light(passport),
@@ -385,10 +391,12 @@ impl ExposureRunner {
         facts: &ExposureFrameFacts,
         statistics: &AwbStatistics,
     ) {
-        let Some(frame_product) = facts.product else {
-            self.controller
-                .note_skipped_measurement(SkippedMeasurement::NoPairedExposure);
-            return;
+        let frame_exposure = match metered_frame_exposure(facts.product, facts.stamp) {
+            Ok(frame_exposure) => frame_exposure,
+            Err(reason) => {
+                self.controller.note_skipped_measurement(reason);
+                return;
+            }
         };
         let area = MeteredArea::for_point(self.directive.metering);
         self.ensure_weights(
@@ -417,7 +425,7 @@ impl ExposureRunner {
             statistics,
             weights: request_weights,
             luminance: facts.luminance,
-            frame_product,
+            frame_exposure,
             target: self.target,
             phase: self.controller.measurement_phase(),
         };
@@ -462,6 +470,7 @@ impl ExposureRunner {
                 ignored_manual: counters.ignored_manual,
                 ignored_holding: counters.ignored_holding,
                 skipped_no_paired_exposure: counters.skipped_no_paired_exposure,
+                skipped_no_exposure_stamp: counters.skipped_no_exposure_stamp,
                 skipped_meter_busy: counters.skipped_meter_busy,
                 skipped_area_unavailable: self.counters.skipped_area_unavailable,
                 statistics_stale: self.counters.statistics_stale,

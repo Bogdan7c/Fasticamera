@@ -169,3 +169,26 @@ fn standby_capacity_above_the_diagnostics_table_is_rejected() {
         })
     );
 }
+
+#[test]
+fn repeating_stamp_history_comes_from_json_defaults_to_a_margin_and_is_bounded() {
+    // 14q: сколько заменённых повторяющихся запросов помнят метку, пока их кадры ещё в пути.
+    assert_eq!(AndroidCameraConfig::default().repeating_stamp_history, 32);
+    let parsed: AndroidCameraConfig =
+        serde_json::from_str(r#"{"repeating_stamp_history": 12}"#).expect("корректный JSON");
+    assert_eq!(parsed.repeating_stamp_history, 12);
+    assert_eq!(parsed.validate(), Ok(()));
+    for actual in [0, AndroidCameraConfig::MAX_WINDOW + 1] {
+        let broken = AndroidCameraConfig {
+            repeating_stamp_history: actual,
+            ..AndroidCameraConfig::default()
+        };
+        assert_eq!(
+            broken.validate(),
+            Err(ConfigError::RepeatingStampHistoryOutOfRange {
+                actual,
+                max: AndroidCameraConfig::MAX_WINDOW
+            })
+        );
+    }
+}

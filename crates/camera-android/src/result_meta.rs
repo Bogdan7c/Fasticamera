@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use camera_contract::capabilities::FrameDuration;
 use camera_contract::capture_result::{CaptureResultMeta, FrameNumber, ResultKey, SensorTimestamp};
+use camera_contract::exposure_stamp::FrameExposureStamp;
 use camera_contract::frame_passport::{CaptureColorHints, ColorCorrectionGains};
 use camera_contract::three_a::RequestOrigin;
 use serde::Serialize;
@@ -52,12 +53,30 @@ pub fn read_sensor_timestamp(source: &dyn MetadataSource) -> Option<SensorTimest
     }
 }
 
-/// Разбирает результат запроса. Номер кадра и происхождение запроса приходят снаружи (их знает
+/// Что слой колбэков знает о запросе этого результата (не ключи HAL): происхождение и метку
+/// экспозиции, которую движок поставил в запрос (14q).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RequestIdentity {
+    pub origin: RequestOrigin,
+    pub exposure_stamp: FrameExposureStamp,
+}
+
+impl RequestIdentity {
+    /// Запрос с этим происхождением, метка которого не вернулась.
+    pub fn without_stamp(origin: RequestOrigin) -> Self {
+        Self {
+            origin,
+            exposure_stamp: FrameExposureStamp::Lost,
+        }
+    }
+}
+
+/// Разбирает результат запроса. Номер кадра и опознание запроса приходят снаружи (их знает
 /// слой колбэков).
 pub fn parse_capture_result(
     source: &dyn MetadataSource,
     frame_number: FrameNumber,
-    origin: RequestOrigin,
+    request: RequestIdentity,
 ) -> ParsedCaptureResult {
     let mut unreadable_keys = Vec::new();
     let mut take = |key: ResultKey, read: Read<i64>| -> Option<i64> {
@@ -100,7 +119,7 @@ pub fn parse_capture_result(
     unreadable_keys.sort_by_key(|key| result_key_order(*key));
     unreadable_keys.dedup();
     let (color, unreadable_color_keys) = parse_color_hints(source);
-    let three_a = parse_three_a_result(source, origin);
+    let three_a = parse_three_a_result(source, request);
     ParsedCaptureResult {
         meta: CaptureResultMeta {
             frame_number,

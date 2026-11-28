@@ -14,6 +14,7 @@
 
 use camera_contract::capabilities::CameraCapabilities;
 use camera_contract::control::CaptureIntent;
+use camera_contract::exposure_stamp::ExposureStamp;
 use camera_contract::stream::{FrameRateMechanism, TargetFrameRate};
 use camera_contract::three_a::{ExposureBracket, MainsFrequency};
 use camera_core::request_controls::{AfTrigger, ExposurePlan, RequestControls};
@@ -125,6 +126,8 @@ pub fn plan_bracket(inputs: &RequestInputs<'_>, bracket: &ExposureBracket) -> Ve
                 focus: inputs.controls.focus,
                 // Светодиод кадров серии — из базы: серия не включает вспышку сама.
                 flash: inputs.controls.flash,
+                // Экспозиция кадра серии задана явно самой серией, а не целью AE с компенсацией.
+                exposure_stamp: ExposureStamp::Explicit,
             };
             plan_request(&RequestInputs {
                 controls: &controls,

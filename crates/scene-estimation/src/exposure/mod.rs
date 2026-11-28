@@ -16,8 +16,9 @@
 //!
 //! # Последовательность на кадр (поток рендера)
 //! 1. `controller.set_directive(..)` — когда движок опубликовал новое указание;
-//! 2. кадр статистики (каждый N-й): `meter.submit(request)` с произведением ЭТОГО кадра из его
-//!    результата; нет парного результата — `note_skipped_measurement(NoPairedExposure)`;
+//! 2. кадр статистики (каждый N-й): `meter.submit(request)` с экспозицией ЭТОГО кадра из его
+//!    результата — произведением и меткой компенсации EV запроса (14q); нет парного результата —
+//!    `note_skipped_measurement(NoPairedExposure)`, нет метки — `NoExposureStamp`;
 //! 3. `while let Some(done) = meter.poll() { controller.ingest(&done) }`;
 //! 4. `controller.advance(метка_сенсора)`;
 //! 5. `controller.proposal(метка_сенсора)` → если `Some`, в ящик предложений;
@@ -44,7 +45,7 @@ pub use controller::{AutoExposureController, ExposureCounters, IngestOutcome, Sk
 pub use frame_tag::{FrameTag, SubmitError};
 pub use linear::linear_mid_gray_product;
 pub use measurement::{
-    ExposureMeasurement, ExposureMeasurementError, ExposureTarget, MeasurementPhase, measure_exposure,
+    ExposureMeasurement, ExposureMeasurementError, ExposureTarget, FrameExposure, MeasurementPhase, measure_exposure,
     measure_exposure_in_phase,
 };
 pub use meter::{CompletedExposureMeasurement, CpuExposureMeter, ExposureMeter, ExposureMeteringRequest};

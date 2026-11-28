@@ -11,12 +11,14 @@
 
 use camera_contract::auto_exposure::{AppliedExposure, MeteredArea, ProductReach};
 use camera_contract::capture_result::SensorTimestamp;
+use camera_contract::control::ExposureBias;
+use camera_contract::exposure_stamp::ExposureStamp;
 use camera_contract::three_a::{AeAfLock, ThreeAProfile};
 use isp_model::params::ExposureGain;
 
 use super::config::{ExposureControllerConfig, MeteringConfig, SceneAverage};
 use super::controller::AutoExposureController;
-use super::measurement::MeasurementPhase;
+use super::measurement::{FrameExposure, MeasurementPhase};
 use super::meter::{CpuExposureMeter, ExposureMeter, ExposureMeteringRequest};
 use super::metering_weights::{MeteringArea, MeteringWeights, TilePlacement};
 use super::test_support::{GRID, plain_luminance, product, stats_from, target, test_camera};
@@ -63,7 +65,12 @@ struct Rig {
     directive: ExposureDirective,
     scene_gain: f64,
     command: f64,
+    /// Метка экспозиции текущей команды: с какой компенсацией движок её посчитал (14q).
+    command_stamp: ExposureStamp,
     history: Vec<f64>,
+    /// Метки команд по кадрам выдачи — рядом с `history`: кадр несёт метку СВОЕЙ команды, с тем же
+    /// отставанием сенсора, что и произведение.
+    stamp_history: Vec<ExposureStamp>,
     frame: i64,
     noise: Option<Noise>,
     /// Столбцы плиток, где свет далеко за белым при любой экспозиции (окно контровой сцены).
@@ -113,7 +120,9 @@ impl Rig {
             directive,
             scene_gain: MIDDLE_GRAY / ideal_at_start,
             command: initial,
+            command_stamp: stamp_at_ev(0.0),
             history: Vec::new(),
+            stamp_history: Vec::new(),
             frame: 0,
             noise: None,
             window_columns: None,
@@ -133,6 +142,7 @@ impl Rig {
         let requested = ExposureProduct::from_seconds_iso(target.seconds_iso() * self.bias_ev.exp2()).unwrap();
         let achieved = self.clamp_to_sensor(requested);
         self.command = achieved.seconds_iso();
+        self.command_stamp = stamp_at_ev(self.bias_ev);
         self.commands_seen.push(self.command);
         // Нехватка относится к цели, на которую строился запрос: к моменту показа кадра она уже старая.
         self.publish_applied(achieved, achieved.ev_above(requested) as f32);
@@ -229,6 +239,14 @@ impl Rig {
         }
     }
 
+    /// Метка экспозиции кадра `index`: метка той же команды, что дала его произведение.
+    fn stamp_at(&self, index: usize) -> ExposureStamp {
+        match index.checked_sub(SENSOR_DELAY) {
+            Some(commanded_at) => self.stamp_history[commanded_at],
+            None => self.stamp_history.first().copied().unwrap_or(self.command_stamp),
+        }
+    }
+
     fn run(&mut self, frames: i64) {
         for _ in 0..frames {
             self.step();
@@ -238,9 +256,16 @@ impl Rig {
     fn step(&mut self) {
         let index = self.frame;
         let applied = self.applied_at(index as usize);
+        let stamp = self.stamp_at(index as usize);
         let timestamp = SensorTimestamp::from_nanos(index * FRAME_NANOS);
         if index % STATS_EVERY == 0 {
-            self.measure(index, applied);
+            self.measure(
+                index,
+                FrameExposure {
+                    product: product(applied),
+                    stamp,
+                },
+            );
         }
         self.deliver_due_directives();
         self.controller.advance(timestamp);
@@ -250,14 +275,16 @@ impl Rig {
             self.command_for_target(proposal.target);
         }
         self.history.push(self.command);
+        self.stamp_history.push(self.command_stamp);
         let gain = self.controller.display_gain(Some(product(applied)));
         self.log.push(FrameLog { applied, gain });
         self.frame += 1;
     }
 
     /// Статистика кадра по яркости `Y = min(S·A, 1)` (с шумом замера, если задан) → замер → контроллер.
-    fn measure(&mut self, index: i64, applied: f64) {
+    fn measure(&mut self, index: i64, frame_exposure: FrameExposure) {
         let noise_ev = self.noise.as_mut().map_or(0.0, Noise::next_ev);
+        let applied = frame_exposure.product.seconds_iso();
         let luminance = (self.scene_gain * applied * noise_ev.exp2()).min(1.0) as f32;
         let window = self.window_columns.clone();
         let stats = stats_from(|column, _| match &window {
@@ -275,7 +302,7 @@ impl Rig {
                 statistics: &stats,
                 weights: &self.weights,
                 luminance: plain_luminance(),
-                frame_product: product(applied),
+                frame_exposure,
                 target: target(),
                 phase: MeasurementPhase::Established,
             })
@@ -314,6 +341,13 @@ impl Rig {
         let entry = self.log[index];
         let level = (self.scene_gain * entry.applied * f64::from(entry.gain.multiplier())).min(1.0);
         (level / MIDDLE_GRAY).log2()
+    }
+}
+
+/// Метка «наш AE посчитал команду с компенсацией `ev`».
+fn stamp_at_ev(ev: f64) -> ExposureStamp {
+    ExposureStamp::FromTarget {
+        compensation: ExposureBias::from_ev(ev as f32).unwrap(),
     }
 }
 
@@ -576,6 +610,36 @@ fn screen_holds_the_sensor_limit_without_chasing_the_unreachable_target() {
     assert!((rig.error_ev(last) + 1.4).abs() < 0.15, "{}", rig.error_ev(last));
 }
 
+/// Общее для тестов со всегда-белым окном.
+mod clipping_support {
+    #![allow(clippy::unwrap_used, reason = "в тестах падение — сигнал провала")]
+
+    use super::*;
+
+    /// Доля веса матрицы у столбцов `columns` (доля пересвета, которую увидит замер).
+    pub(super) fn matrix_share_of_columns(columns: &std::ops::Range<u32>) -> f32 {
+        let weights = MeteringWeights::build(
+            GRID,
+            TilePlacement::full_frame(4.0 / 3.0).unwrap(),
+            MeteringArea::Matrix,
+            &MeteringConfig::default(),
+        )
+        .unwrap();
+        weights
+            .weights()
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| columns.contains(&(u32::try_from(*index).unwrap() % GRID.columns)))
+            .map(|(_, &weight)| weight)
+            .sum::<f32>()
+            / weights.weights().iter().sum::<f32>()
+    }
+}
+
 /// Пересвет и компенсация EV с обычным средним (13c, решения 133, 134).
 #[path = "simulation_clipping_tests.rs"]
 mod clipping;
+
+/// Компенсация EV при частичном пересвете: кадр при EV 0 по метке своего запроса (14q, решения 344–345).
+#[path = "simulation_compensation_tests.rs"]
+mod compensation;

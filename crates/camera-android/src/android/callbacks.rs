@@ -58,11 +58,12 @@ use raw_frame_stream::{RawFrameProducer, StreamEpoch};
 
 use crate::diagnostics::BackendDiagnostics;
 use crate::frame_numbers::{FrameNumberMatcher, FrameNumberSource};
-use crate::request_origin::RequestOriginTable;
-use crate::result_meta::{parse_capture_result, read_sensor_timestamp};
+use crate::request_origin::{OriginTableCapacity, RepeatingResultAge, RequestOriginTable};
+use crate::result_meta::{RequestIdentity, parse_capture_result, read_sensor_timestamp};
 use crate::result_routing::{CaptureRole, CompletedRoute, FailedRoute, ResultRouting};
 use crate::status_mapping::{capture_failure_reason, device_error_kind};
 use crate::tags;
+use camera_contract::exposure_stamp::FrameExposureStamp;
 
 use super::manager::MetadataView;
 
@@ -276,8 +277,8 @@ pub(super) struct CaptureContextSpec {
     /// Начальная роль сессии.
     pub role: CaptureRole,
     pub frame_number_window: usize,
-    /// Сколько разовых запросов могут ждать результата одновременно.
-    pub origin_capacity: usize,
+    /// Сколько разовых запросов могут ждать результата и сколько повторяющихся помнят свою метку.
+    pub origin_capacity: OriginTableCapacity,
 }
 
 impl CaptureContext {
@@ -368,7 +369,17 @@ pub(super) unsafe extern "C" fn capture_on_completed(
         let origin_key = unsafe { request_origin_key(request) };
         let lookup = context.origins.resolve(origin_key);
         context.diagnostics.record_origin_lookup(lookup);
-        let parsed = parse_capture_result(&view, source.frame_number(), lookup.origin());
+        // Метка экспозиции запроса этого кадра (14q): по тому же ключу, без подстановки текущей.
+        let exposure_stamp = context.origins.exposure_stamp(origin_key);
+        if exposure_stamp == FrameExposureStamp::Lost {
+            context.diagnostics.record_lost_exposure_stamp();
+        }
+        note_replaced_repeating_result(context, origin_key);
+        let request_identity = RequestIdentity {
+            origin: lookup.origin(),
+            exposure_stamp,
+        };
+        let parsed = parse_capture_result(&view, source.frame_number(), request_identity);
         if !parsed.unreadable_three_a_keys.is_empty() {
             context
                 .diagnostics
@@ -410,6 +421,23 @@ pub(super) unsafe extern "C" fn capture_on_completed(
             }
         }
     });
+}
+
+/// Учёт кадров заменённого повторяющегося запроса (14q): одна строка журнала на замену — по первому отставшему
+/// кадру, с его собственной меткой. Так приёмка на телефоне видит, что NDK вернул контекст запроса кадра.
+/// Уровень `trace`: наш AE перестраивает запрос до ~15 раз в секунду (приёмка 14q), на `info` это заливало бы
+/// logcat, а он теряет записи во всплеске молча. Включать фильтром `fasticamera::camera::callbacks=trace`.
+fn note_replaced_repeating_result(context: &CaptureContext, origin_key: usize) {
+    if let RepeatingResultAge::Replaced { first, stamp } = context.origins.note_repeating_result(origin_key) {
+        context.diagnostics.record_replaced_repeating_result();
+        if first {
+            tracing::trace!(
+                target: "fasticamera::camera::callbacks",
+                ?stamp,
+                "кадр заменённого повторяющегося запроса пришёл со своей меткой экспозиции"
+            );
+        }
+    }
 }
 
 /// `captureCallbacksV2::onCaptureFailed`: провал кадра → `CaptureFailed`.

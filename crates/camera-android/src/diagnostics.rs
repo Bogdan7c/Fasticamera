@@ -67,6 +67,9 @@ pub struct BackendDiagnostics {
     results_without_request_context: AtomicU64,
     results_with_unregistered_request: AtomicU64,
     evicted_request_origins: AtomicU64,
+    lost_exposure_stamps: AtomicU64,
+    evicted_repeating_stamps: AtomicU64,
+    results_of_replaced_repeating: AtomicU64,
     unreadable_three_a_keys: AtomicU64,
     companion_stray_images: AtomicU64,
     standby: StandbyDiagnostics,
@@ -100,6 +103,14 @@ pub struct DiagnosticsSnapshot {
     pub results_with_unregistered_request: u64,
     /// Записи таблицы происхождений, вытесненные при переполнении.
     pub evicted_request_origins: u64,
+    /// Результаты без метки экспозиции запроса (14q): контекст не дошёл или запись вытеснена. Замер
+    /// рендера такие кадры пропускает; не ноль в потоке — повод поднять `repeating_stamp_history`.
+    pub lost_exposure_stamps: u64,
+    /// Записи меток повторяющихся запросов, вытесненные новыми перестроениями.
+    pub evicted_repeating_stamps: u64,
+    /// Кадры заменённых повторяющихся запросов, пришедшие со СВОИМ прежним ключом (отставание конвейера,
+    /// обычно 7–8 кадров на замену). Не ноль после смены EV — NDK возвращает контекст запроса кадра (14q).
+    pub results_of_replaced_repeating: u64,
     /// Ключи состояния 3A в результатах, присутствующие, но непригодные.
     pub unreadable_three_a_keys: u64,
     /// Образы, пришедшие во вспомогательный поток 3A (должно быть 0: в него не шлют запросов).
@@ -132,6 +143,9 @@ impl BackendDiagnostics {
             results_without_request_context: AtomicU64::new(0),
             results_with_unregistered_request: AtomicU64::new(0),
             evicted_request_origins: AtomicU64::new(0),
+            lost_exposure_stamps: AtomicU64::new(0),
+            evicted_repeating_stamps: AtomicU64::new(0),
+            results_of_replaced_repeating: AtomicU64::new(0),
             unreadable_three_a_keys: AtomicU64::new(0),
             companion_stray_images: AtomicU64::new(0),
             standby: StandbyDiagnostics::default(),
@@ -202,6 +216,21 @@ impl BackendDiagnostics {
     /// Таблица происхождений была полна: вытеснена самая старая запись.
     pub fn record_evicted_request_origin(&self) {
         self.evicted_request_origins.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Результат пришёл без метки экспозиции своего запроса (14q).
+    pub fn record_lost_exposure_stamp(&self) {
+        self.lost_exposure_stamps.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Пришёл кадр заменённого повторяющегося запроса (со своим прежним ключом).
+    pub fn record_replaced_repeating_result(&self) {
+        self.results_of_replaced_repeating.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Новый повторяющийся запрос вытеснил метку самого старого из помнящихся.
+    pub fn record_evicted_repeating_stamp(&self) {
+        self.evicted_repeating_stamps.fetch_add(1, Ordering::Relaxed);
     }
 
     /// В результате `count` ключей состояния 3A были, но не прочитались.
@@ -288,6 +317,9 @@ impl BackendDiagnostics {
             results_without_request_context: self.results_without_request_context.load(Ordering::Relaxed),
             results_with_unregistered_request: self.results_with_unregistered_request.load(Ordering::Relaxed),
             evicted_request_origins: self.evicted_request_origins.load(Ordering::Relaxed),
+            lost_exposure_stamps: self.lost_exposure_stamps.load(Ordering::Relaxed),
+            evicted_repeating_stamps: self.evicted_repeating_stamps.load(Ordering::Relaxed),
+            results_of_replaced_repeating: self.results_of_replaced_repeating.load(Ordering::Relaxed),
             unreadable_three_a_keys: self.unreadable_three_a_keys.load(Ordering::Relaxed),
             companion_stray_images: self.companion_stray_images.load(Ordering::Relaxed),
             three_a_companion: state.companion,

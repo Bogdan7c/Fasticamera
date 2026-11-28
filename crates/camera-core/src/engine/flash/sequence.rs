@@ -13,6 +13,7 @@
 use std::time::{Duration, Instant};
 
 use camera_contract::capture_result::CaptureResultMeta;
+use camera_contract::exposure_stamp::ExposureStamp;
 use camera_contract::flash::{FlashControl, FlashShotId, FlashState, FlashStillFailure, PreflashMetering};
 
 use super::super::{CameraEngine, LOG_TARGET};
@@ -135,6 +136,8 @@ impl CameraEngine {
             },
             focus: applied.controls.focus,
             flash: FlashControl::Single,
+            // Экспозицию кадра со вспышкой посчитала последовательность вспышки, а не цель нашего AE.
+            exposure_stamp: ExposureStamp::Explicit,
         };
         match self.backend.submit_flash_still(applied.intent, &controls, shot) {
             Ok(()) => {

@@ -582,3 +582,7 @@ fn engine_status_counts_proposals_measured_on_another_camera_and_stays_zero_othe
         "отвергнутое чужое предложение видно в статусе движка (его печатает сценарий 3a)"
     );
 }
+
+/// Метка экспозиции в запросе (14q, решения 344–345).
+#[path = "three_a_own_stamp.rs"]
+mod stamp;

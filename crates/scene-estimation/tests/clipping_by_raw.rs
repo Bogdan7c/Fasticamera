@@ -27,7 +27,7 @@ use isp_model::statistics::{
     AwbStatistics, AwbStatisticsInput, AwbStatisticsSettings, AwbTile, TileGrid, compute_awb_statistics,
     quantize_sample_with_headroom,
 };
-use scene_estimation::exposure::measurement::ExposureTarget;
+use scene_estimation::exposure::measurement::{ExposureTarget, FrameExposure};
 use scene_estimation::exposure::{
     ExposureMeasurement, MeteringArea, MeteringConfig, MeteringWeights, TilePlacement, measure_exposure,
 };
@@ -74,7 +74,7 @@ fn measure(statistics: &AwbStatistics, frame: ExposureProduct) -> ExposureMeasur
         statistics,
         &weights(),
         LuminanceWeights::new(0.25, 0.5, 0.25),
-        frame,
+        FrameExposure::explicit(frame),
         ExposureTarget::new(isp_model::tone::ToneCurveSettings::default().scene_middle_gray).unwrap(),
         &MeteringConfig::default(),
     )

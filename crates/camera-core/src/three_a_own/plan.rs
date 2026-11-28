@@ -5,7 +5,8 @@
 //! кандидатов (`validate`) и многократно, не боясь сдвинуть следующие планы.
 
 use camera_contract::auto_exposure::{ExposureProduct, ProductReach};
-use camera_contract::control::{Control, ExposureTime, Iso};
+use camera_contract::control::{Control, ExposureBias, ExposureTime, Iso};
+use camera_contract::exposure_stamp::ExposureStamp;
 use std::time::Duration;
 
 use super::flicker::FlickerProtection;
@@ -46,10 +47,22 @@ pub(super) fn plan_exposure(
 
     let mut adjustments = Vec::new();
     // Компенсация непрерывная, без квантования шагом HAL: сенсор ведём сами.
-    let requested = basis
-        .target
-        .scaled_by_ev(f64::from(controls.exposure_bias.ev()))
-        .unwrap_or(basis.target);
+    // Метка — из того же вычисления, что и запрос (14q): с какой компенсацией цель стала запросом.
+    let (requested, stamp) = match basis.target.scaled_by_ev(f64::from(controls.exposure_bias.ev())) {
+        Some(scaled) => (
+            scaled,
+            ExposureStamp::FromTarget {
+                compensation: controls.exposure_bias,
+            },
+        ),
+        // Произведение с компенсацией вне диапазона: запрос равен цели, компенсации в нём нет.
+        None => (
+            basis.target,
+            ExposureStamp::FromTarget {
+                compensation: ExposureBias::NONE,
+            },
+        ),
+    };
     let anchor = match (controls.iso, controls.shutter) {
         (Control::Manual(iso), _) => Anchor::Iso(limit_manual_iso(iso, iso_range, &mut adjustments)),
         (_, Control::Manual(shutter)) => Anchor::Shutter(limit_manual_shutter(
@@ -74,6 +87,7 @@ pub(super) fn plan_exposure(
     adjustments.extend(target_not_reached(requested, divided, basis));
     Ok(ExposureDecision {
         plan: ExposurePlan::Sensor { exposure_time, iso },
+        stamp,
         adjustments,
         reach: reachable_products(anchor, limits, basis.flicker.period()),
     })

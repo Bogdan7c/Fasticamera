@@ -12,6 +12,7 @@ use thiserror::Error;
 
 use crate::capabilities::Rational;
 use crate::control::{ExposureTime, Iso};
+use crate::exposure_stamp::{ExposureStamp, FrameExposureStamp};
 use crate::flash::{FlashResult, FlashShotId};
 
 /// Профиль автоматики (V6): скорость адаптации AE/AWB и допустимость скачков.
@@ -397,10 +398,13 @@ pub struct ThreeAResultState {
     /// Что HAL сообщил о вспышке на этом кадре (14d); по нему кадр опознаётся как освещённый.
     pub flash: FlashResult,
     pub origin: RequestOrigin,
+    /// С какой компенсацией EV посчитана экспозиция запроса этого кадра (14q): метку ставит движок, бэкенд
+    /// возвращает. Это не ключ HAL — как и `origin`, её знает слой колбэков.
+    pub exposure_stamp: FrameExposureStamp,
 }
 
 impl ThreeAResultState {
-    /// Результат, в котором HAL не сообщил ничего об автоматике.
+    /// Результат, в котором HAL не сообщил ничего об автоматике, а метка экспозиции запроса не вернулась.
     pub fn unreported(origin: RequestOrigin) -> Self {
         Self {
             af_state: None,
@@ -410,6 +414,15 @@ impl ThreeAResultState {
             scene_flicker: None,
             flash: FlashResult::UNREPORTED,
             origin,
+            exposure_stamp: FrameExposureStamp::Lost,
+        }
+    }
+
+    /// То же состояние с вернувшейся меткой экспозиции запроса.
+    pub fn with_exposure_stamp(self, stamp: ExposureStamp) -> Self {
+        Self {
+            exposure_stamp: FrameExposureStamp::echoed(stamp),
+            ..self
         }
     }
 }

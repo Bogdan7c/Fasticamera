@@ -11,6 +11,8 @@ use std::time::Duration;
 
 use camera_contract::capabilities::{LensShading, SensorLevels, VendorProcessingFlags};
 use camera_contract::capture_result::{CaptureResultMeta, FrameNumber, SensorTimestamp};
+use camera_contract::control::ExposureBias;
+use camera_contract::exposure_stamp::ExposureStamp;
 use camera_contract::fixtures::camera_id;
 use camera_contract::frame_passport::{CaptureColorHints, FrameCaptureDetails, FrameSequence, MissingCaptureMeta};
 use camera_contract::geometry::{PixelSize, SensorOrientation};
@@ -125,7 +127,12 @@ pub(in crate::vulkan_backend::camera) fn frame_with_keys(
                 sensitivity_iso,
                 reported_frame_duration: None,
                 rolling_shutter_skew: None,
-                three_a: ThreeAResultState::unreported(RequestOrigin::Repeating),
+                // Обычный кадр потока нашего AE при EV 0: метка его запроса вернулась (14q).
+                three_a: ThreeAResultState::unreported(RequestOrigin::Repeating).with_exposure_stamp(
+                    ExposureStamp::FromTarget {
+                        compensation: ExposureBias::NONE,
+                    },
+                ),
             },
             color: CaptureColorHints::default(),
         }),
@@ -144,6 +151,20 @@ pub(in crate::vulkan_backend::camera) fn flash_frame_at(
     if let FrameCaptureMeta::Paired(details) = &mut passport.capture {
         details.result.three_a.origin = origin;
         details.result.three_a.flash = flash;
+    }
+    passport
+}
+
+/// Кадр потока с заданной меткой экспозиции запроса (14q): компенсация EV или потерянная метка.
+pub(in crate::vulkan_backend::camera) fn stamped_frame_at(
+    stream: &Arc<StreamPassport>,
+    index: i64,
+    exposure: Option<Exposure>,
+    stamp: FrameExposureStamp,
+) -> RawFramePassport {
+    let mut passport = frame_at(stream, index, exposure);
+    if let FrameCaptureMeta::Paired(details) = &mut passport.capture {
+        details.result.three_a.exposure_stamp = stamp;
     }
     passport
 }
@@ -168,6 +189,7 @@ pub(super) fn identity_of(passport: &RawFramePassport) -> AwbFrameIdentity {
 pub(super) fn facts_of(passport: &RawFramePassport) -> ExposureFrameFacts {
     ExposureFrameFacts {
         product: frame_exposure_product(passport),
+        stamp: frame_exposure_stamp(passport),
         luminance: LUMINANCE,
         crop: passport.stream.valid_area,
         light: frame_light(passport),
@@ -242,10 +264,25 @@ impl Harness {
     /// Кадр: план, затем (как после fence слота) приём статистики этого же кадра.
     pub(super) fn step(&mut self, exposure: Option<Exposure>, statistics: &AwbStatistics) -> ExposureFramePlan {
         let passport = frame_at(&self.stream, self.next_index, exposure);
+        self.step_passport(&passport, statistics)
+    }
+
+    /// Кадр с заданной меткой экспозиции запроса (14q).
+    pub(super) fn step_stamped(
+        &mut self,
+        exposure: Exposure,
+        stamp: FrameExposureStamp,
+        statistics: &AwbStatistics,
+    ) -> ExposureFramePlan {
+        let passport = stamped_frame_at(&self.stream, self.next_index, Some(exposure), stamp);
+        self.step_passport(&passport, statistics)
+    }
+
+    fn step_passport(&mut self, passport: &RawFramePassport, statistics: &AwbStatistics) -> ExposureFramePlan {
         self.next_index += 1;
-        let plan = self.runner.plan_frame(&passport);
+        let plan = self.runner.plan_frame(passport);
         self.runner
-            .ingest_statistics(plan.stream, identity_of(&passport), &facts_of(&passport), statistics);
+            .ingest_statistics(plan.stream, identity_of(passport), &facts_of(passport), statistics);
         plan
     }
 

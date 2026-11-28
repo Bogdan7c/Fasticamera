@@ -321,6 +321,12 @@ impl Bench {
                     rolling_shutter_skew: None,
                     three_a: camera_contract::three_a::ThreeAResultState::unreported(
                         camera_contract::three_a::RequestOrigin::Repeating,
+                    )
+                    // Кадр потока нашего AE при EV 0: метка запроса вернулась (14q).
+                    .with_exposure_stamp(
+                        camera_contract::exposure_stamp::ExposureStamp::FromTarget {
+                            compensation: camera_contract::control::ExposureBias::NONE,
+                        },
                     ),
                 },
                 color: capture_hints(),

@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use camera_contract::auto_exposure::ProductReach;
 use camera_contract::capture_result::CaptureResultMeta;
+use camera_contract::exposure_stamp::ExposureStamp;
 use camera_contract::three_a::PointRequestId;
 
 use crate::command::UnsupportedThreeA;
@@ -51,6 +52,8 @@ impl ScriptedExposureController {
         let shared = Arc::new(Mutex::new(ExposureScript {
             plan: Ok(ExposureDecision {
                 plan: initial_plan,
+                // Заданный тестом план ни от какой цели не отсчитан.
+                stamp: ExposureStamp::Explicit,
                 adjustments: Vec::new(),
                 reach: ProductReach::Unbounded,
             }),
@@ -75,6 +78,7 @@ impl ScriptedExposure {
         let mut script = lock(&self.shared);
         script.plan = Ok(ExposureDecision {
             plan,
+            stamp: ExposureStamp::Explicit,
             adjustments,
             reach: ProductReach::Unbounded,
         });

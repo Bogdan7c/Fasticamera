@@ -27,6 +27,7 @@ use crate::three_a_control::{
     ExposureDecision, FocusDecision, FocusTriggerRequest, ThreeAContext, ThreeAIntent, TriggerDelivery,
 };
 use crate::three_a_status::{AdjustmentReason, ControlAdjustment, ControlParameter, FocusOutcome};
+use camera_contract::exposure_stamp::ExposureStamp;
 use camera_contract::three_a::AeAfLock;
 
 /// План одного запроса: что поставить в запрос, нужен ли триггер и какие значения поправлены.
@@ -50,6 +51,7 @@ pub(super) fn combine_plans(exposure: ExposureDecision, focus: FocusDecision) ->
             focus: focus.plan,
             // Фонарик добавляет движок вспышки в `plan_three_a` (`apply_flash_to_plan`), не здесь.
             flash: FlashControl::Off,
+            exposure_stamp: exposure.stamp,
         },
         trigger: focus.trigger,
         adjustments,
@@ -76,6 +78,7 @@ pub(super) fn degraded_exposure(controls: &ManualControl) -> ExposureDecision {
             lock: AeAfLock::Unlocked,
             region: None,
         },
+        stamp: ExposureStamp::Explicit,
         adjustments,
         reach: ProductReach::Unbounded,
     }

@@ -59,6 +59,9 @@ pub enum IngestOutcome {
 pub enum SkippedMeasurement {
     /// У кадра нет результата с выдержкой и ISO (`FrameCaptureMeta::Paired` отсутствует).
     NoPairedExposure,
+    /// Результат есть, но метка экспозиции его запроса не вернулась (14q): компенсация кадра неизвестна, а
+    /// последнюю запрошенную подставлять нельзя.
+    NoExposureStamp,
     /// Исполнитель замера занят (`SubmitError::Busy`).
     MeterBusy,
 }
@@ -80,6 +83,8 @@ pub struct ExposureCounters {
     pub ignored_holding: u64,
     /// Кадров пропущено: нет парной экспозиции.
     pub skipped_no_paired_exposure: u64,
+    /// Кадров пропущено: нет метки экспозиции запроса (14q).
+    pub skipped_no_exposure_stamp: u64,
     /// Кадров пропущено: исполнитель занят.
     pub skipped_meter_busy: u64,
     /// Предложений опубликовано.
@@ -213,6 +218,7 @@ impl AutoExposureController {
     pub fn note_skipped_measurement(&mut self, reason: SkippedMeasurement) {
         match reason {
             SkippedMeasurement::NoPairedExposure => self.counters.skipped_no_paired_exposure += 1,
+            SkippedMeasurement::NoExposureStamp => self.counters.skipped_no_exposure_stamp += 1,
             SkippedMeasurement::MeterBusy => self.counters.skipped_meter_busy += 1,
         }
     }

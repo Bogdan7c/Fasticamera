@@ -3,26 +3,8 @@
 
 #![allow(clippy::unwrap_used, reason = "в тестах падение — сигнал провала")]
 
+use super::clipping_support::matrix_share_of_columns;
 use super::*;
-
-/// Доля веса матрицы у столбцов `columns` (доля пересвета, которую увидит замер).
-fn matrix_share_of_columns(columns: &std::ops::Range<u32>) -> f32 {
-    let weights = MeteringWeights::build(
-        GRID,
-        TilePlacement::full_frame(4.0 / 3.0).unwrap(),
-        MeteringArea::Matrix,
-        &MeteringConfig::default(),
-    )
-    .unwrap();
-    weights
-        .weights()
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| columns.contains(&(u32::try_from(*index).unwrap() % GRID.columns)))
-        .map(|(_, &weight)| weight)
-        .sum::<f32>()
-        / weights.weights().iter().sum::<f32>()
-}
 
 #[test]
 fn an_always_white_window_of_any_share_below_severe_clipping_settles_with_both_averages() {
@@ -83,9 +65,8 @@ fn an_always_white_window_of_any_share_below_severe_clipping_settles_with_both_a
 fn ev_compensation_doubles_and_halves_the_exposure_with_an_always_white_window_in_frame() {
     // 13c на телефоне: с пересветом в кадре EV +1 давал ×3,3, EV −1 — ×0,2, потому что замер зависел от выдержки
     // кадра. Здесь движок честно умножает цель на 2^EV; контур обязан встать ровно на ×2 и ×½ к опорной точке.
-    // Окно — только в полосе «норма» (< `clipped_fraction_limit`): в полосе частичного пересвета правило «вверх
-    // нельзя» сравнивает цель для EV 0 с кадром, снятым при EV −1, и экспозиция уходит в ноль — это старый дефект
-    // 08a, он есть и у лог-среднего (найден этим тестом в 13c, см. results/13c.md).
+    // Окно — в полосе «норма» (< `clipped_fraction_limit`); полосу частичного пересвета (35–80 %) проверяет
+    // `simulation_compensation_tests` (дефект 08a, найден этим тестом в 13c, исправлен в 14q).
     let limit = MeteringConfig::default().clipped_fraction_limit;
     for half_width in [1_u32, 2, 3, 4] {
         let window = 16 - half_width..16 + half_width;

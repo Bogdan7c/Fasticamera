@@ -144,6 +144,35 @@ fn origin_lookups_are_counted_by_reason_and_known_ones_are_free() {
 }
 
 #[test]
+fn exposure_stamp_counters_are_kept_apart_from_origin_counters() {
+    // 14q: потерянная метка, вытесненная запись и кадр заменённого запроса — три разных факта.
+    let diagnostics = BackendDiagnostics::new(4);
+    diagnostics.record_lost_exposure_stamp();
+    diagnostics.record_evicted_repeating_stamp();
+    diagnostics.record_evicted_repeating_stamp();
+    for _ in 0..3 {
+        diagnostics.record_replaced_repeating_result();
+    }
+    let snapshot = diagnostics.snapshot();
+    assert_eq!(
+        (
+            snapshot.lost_exposure_stamps,
+            snapshot.evicted_repeating_stamps,
+            snapshot.results_of_replaced_repeating
+        ),
+        (1, 2, 3)
+    );
+    assert_eq!(
+        (
+            snapshot.results_without_request_context,
+            snapshot.evicted_request_origins
+        ),
+        (0, 0),
+        "счётчики происхождения не задеты"
+    );
+}
+
+#[test]
 fn companion_status_is_replaced_and_dead_three_a_is_visible_in_the_snapshot() {
     use crate::companion_stream::CompanionUnavailableReason;
     let diagnostics = BackendDiagnostics::new(4);

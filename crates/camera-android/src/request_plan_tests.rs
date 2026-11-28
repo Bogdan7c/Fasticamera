@@ -78,6 +78,7 @@ pub(super) fn controls(exposure: ExposurePlan, focus: FocusPlan) -> RequestContr
         exposure,
         focus,
         flash: FlashControl::Off,
+        exposure_stamp: ExposureStamp::Explicit,
     }
 }
 

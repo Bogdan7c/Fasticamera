@@ -8,6 +8,7 @@ use camera_contract::capabilities::{
     CameraCapabilities, ExposureTimeRange, FrameDuration, IsoRange, ManualSensorRanges,
 };
 use camera_contract::control::{ExposureTime, Iso};
+use camera_contract::exposure_stamp::ExposureStamp;
 use std::time::Duration;
 
 use crate::command::UnsupportedThreeA;
@@ -54,6 +55,8 @@ pub(crate) fn plan_manual_sensor(
             exposure_time: applied_shutter,
             iso: applied_iso,
         },
+        // Обе величины вручную: экспозиция не отсчитана от цели, компенсация к ней не применялась.
+        stamp: ExposureStamp::Explicit,
         adjustments,
         reach: ProductReach::Unbounded,
     })

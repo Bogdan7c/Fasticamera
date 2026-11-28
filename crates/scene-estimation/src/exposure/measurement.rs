@@ -36,8 +36,18 @@
 //! Обычное среднее не меньше геометрического, поэтому на неровной сцене оно просит меньше света; на ровной
 //! они совпадают. При `ClippedHighlights` и `TooDark` средняя яркость недостоверна, и вместо неё берётся
 //! ограниченный шаг от произведения кадра.
+//!
+//! # Кадр при EV 0 (14q, решение 345)
+//! Ответ замера — цель **для EV 0**: движок сам умножит её на компенсацию. Измерение (`P* = P · …`) уже
+//! даёт такую цель — оно описывает сцену, а не запрос. Но правила «от кадра» (частичный пересвет: «вверх
+//! нельзя»; удержание; шаг вниз при сильном пересвете; шаг вверх в темноте) обязаны отсчитывать от кадра,
+//! **приведённого к EV 0**: `log2 P₀ = log2 P_frame − компенсация кадра`. Компенсацию берём из метки
+//! запроса ИМЕННО этого кадра ([`FrameExposure`]), а не последнюю запрошенную: кадры отстают на 7–8 кадров.
+//! Без этого при EV −1 правило «вверх нельзя» каждый раз резало цель на ступень, и кадр уходил в чёрное
+//! (дефект 08a, найден в 13c). При компенсации 0 всё бит в бит как раньше.
 
 use camera_contract::auto_exposure::{ExposureProduct, MeasurementQuality};
+use camera_contract::exposure_stamp::ExposureStamp;
 use isp_model::exposure::LuminanceWeights;
 use isp_model::statistics::{AwbStatistics, AwbTile, QUANT_SCALE};
 
@@ -99,6 +109,37 @@ pub enum ExposureMeasurementError {
     /// Требуемое произведение вышло за конечные положительные числа.
     #[error("требуемое произведение экспозиции вне допустимых чисел")]
     ProductOutOfRange,
+}
+
+/// Экспозиция кадра, как её знает замер: «выдержка × ISO» из результата кадра и метка его запроса (14q).
+/// Обе — из результата, спаренного с этим кадром; подставлять соседние или запрошенные значения нельзя.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameExposure {
+    /// «Выдержка × ISO» кадра.
+    pub product: ExposureProduct,
+    /// Как посчитана экспозиция запроса этого кадра: с какой компенсацией EV.
+    pub stamp: ExposureStamp,
+}
+
+impl FrameExposure {
+    /// Кадр с явной экспозицией (ручной, вендорский, предвспышка): кадр при EV 0 — сам кадр.
+    pub fn explicit(product: ExposureProduct) -> Self {
+        Self {
+            product,
+            stamp: ExposureStamp::Explicit,
+        }
+    }
+
+    /// `log2` произведения кадра как оно есть — от него считает измерение яркости.
+    fn product_log2(self) -> f64 {
+        self.product.seconds_iso().log2()
+    }
+
+    /// `log2` произведения кадра, приведённого к EV 0: делим на компенсацию, с которой кадр снят.
+    /// Это база правил «от кадра»: их ответ — цель для EV 0, как и у измерения.
+    fn at_zero_compensation_log2(self) -> f64 {
+        self.product_log2() - f64::from(self.stamp.compensation_to_remove().ev())
+    }
 }
 
 /// Итог замера кадра.
@@ -166,7 +207,7 @@ pub fn measure_exposure(
     statistics: &AwbStatistics,
     weights: &MeteringWeights,
     luminance: LuminanceWeights,
-    frame_product: ExposureProduct,
+    frame: FrameExposure,
     target: ExposureTarget,
     config: &MeteringConfig,
 ) -> Result<ExposureMeasurement, ExposureMeasurementError> {
@@ -174,19 +215,20 @@ pub fn measure_exposure(
         statistics,
         weights,
         luminance,
-        frame_product,
+        frame,
         target,
         config,
         MeasurementPhase::Established,
     )
 }
 
-/// Замер по статистике кадра. `frame_product` — «выдержка × ISO» именно этого кадра (из его результата).
+/// Замер по статистике кадра. `frame` — экспозиция именно этого кадра (из его результата): произведение и
+/// метка запроса с компенсацией EV.
 pub fn measure_exposure_in_phase(
     statistics: &AwbStatistics,
     weights: &MeteringWeights,
     luminance: LuminanceWeights,
-    frame_product: ExposureProduct,
+    frame: FrameExposure,
     target: ExposureTarget,
     config: &MeteringConfig,
     phase: MeasurementPhase,
@@ -228,16 +270,20 @@ pub fn measure_exposure_in_phase(
     let target_luminance = target.scene_middle_gray() * config.key_offset_ev.exp2();
     // Яркость сцены — после защиты: предохранитель пересвета обычного среднего считается от защищённой цели.
     let scene = scene_luminance(&reductions, target_luminance * protection_ev.exp2(), config);
-    let frame_log2 = frame_product.seconds_iso().log2();
-    let measured_log2 = || frame_log2 + f64::from(scene.exposure_shift_log2);
+    // Измерение считает от кадра как он есть (яркость сцены при ЭТОЙ выдержке) и сразу даёт цель для EV 0.
+    let measured_log2 = || frame.product_log2() + f64::from(scene.exposure_shift_log2);
+    // Правила «от кадра» отсчитывают от кадра при EV 0, иначе компенсация кадра попала бы в цель дважды.
+    let frame_at_zero_log2 = frame.at_zero_compensation_log2();
     let required_log2 = match band {
         ClipBand::Normal => measured_log2(),
         // Часть кадра за белым: яркость известна лишь снизу, поэтому вверх идти нельзя (иначе предельный
         // цикл на границе порога), а вниз — по измерению.
-        ClipBand::Partial if clipped_fraction + dark_fraction >= config.blown_or_black_hold_fraction => frame_log2,
-        ClipBand::Partial => measured_log2().min(frame_log2),
-        ClipBand::Severe => frame_log2 - f64::from(step_down_ev),
-        ClipBand::TooDark => frame_log2 + f64::from(step_up_ev),
+        ClipBand::Partial if clipped_fraction + dark_fraction >= config.blown_or_black_hold_fraction => {
+            frame_at_zero_log2
+        }
+        ClipBand::Partial => measured_log2().min(frame_at_zero_log2),
+        ClipBand::Severe => frame_at_zero_log2 - f64::from(step_down_ev),
+        ClipBand::TooDark => frame_at_zero_log2 + f64::from(step_up_ev),
     };
     let required_product = ExposureProduct::from_seconds_iso(required_log2.exp2())
         .map_err(|_| ExposureMeasurementError::ProductOutOfRange)?;
@@ -409,3 +455,7 @@ fn highlight_protection_ev(clipped_fraction: f32, config: &MeteringConfig) -> f3
 #[cfg(test)]
 #[path = "measurement_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "measurement_compensation_tests.rs"]
+mod compensation_tests;

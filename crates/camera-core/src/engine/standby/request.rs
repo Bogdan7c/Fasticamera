@@ -11,6 +11,7 @@
 use camera_contract::auto_exposure::ExposureProduct;
 use camera_contract::capabilities::{CameraCapabilities, FocusCapability, FrameDuration};
 use camera_contract::control::{CaptureIntent, ExposureTime, Iso};
+use camera_contract::exposure_stamp::ExposureStamp;
 use camera_contract::flash::FlashControl;
 use camera_contract::three_a::AeAfLock;
 
@@ -38,19 +39,23 @@ pub(super) fn build_standby_request(
     standby: &CameraCapabilities,
     frame_duration: FrameDuration,
 ) -> (RequestControls, Option<ExposureProduct>) {
-    let (exposure, source_product) = match primary_controls.exposure {
+    let (exposure, source_product, exposure_stamp) = match primary_controls.exposure {
         ExposurePlan::Sensor { exposure_time, iso } => {
             let source = ExposureProduct::from_sensor(exposure_time, iso);
             let transferred = exposure_transfer(primary, standby).apply(source);
             match sensor_plan_for(transferred, standby, frame_duration) {
-                Some(plan) => (plan, Some(source)),
+                // Перенос умножает произведение на отношение чувствительностей и не трогает
+                // компенсацию: метка основной остаётся верной и для кадров тёплой (14q).
+                Some(plan) => (plan, Some(source), primary_controls.exposure_stamp),
                 // У тёплой нет ручного сенсора: пусть сходится вендорский авто.
-                None => (vendor_auto(0), None),
+                None => (vendor_auto(0), None, ExposureStamp::Explicit),
             }
         }
         // Вендорский авто основной: у тёплой тоже авто с той же компенсацией, но без блокировки
         // и региона тапа — они относятся к основной.
-        ExposurePlan::VendorAuto { compensation_steps, .. } => (vendor_auto(compensation_steps), None),
+        ExposurePlan::VendorAuto { compensation_steps, .. } => {
+            (vendor_auto(compensation_steps), None, ExposureStamp::Explicit)
+        }
     };
     let focus = match standby.focus {
         FocusCapability::Fixed => FocusPlan::FixedLens,
@@ -62,6 +67,7 @@ pub(super) fn build_standby_request(
             focus,
             // Тёплая камера никогда не светит: светодиод общий, а её кадры не на экране (14d).
             flash: FlashControl::Off,
+            exposure_stamp,
         },
         source_product,
     )
@@ -101,8 +107,13 @@ fn sensor_plan_for(
 ///
 /// Перестраиваем при смене вида плана или фокуса, а в пределах `Sensor` — только когда
 /// произведение основной сдвинулось не меньше `threshold_ev` (мелкий дрейф AE не дёргает бэкенд).
+/// Смена метки экспозиции (компенсации EV) перестраивает всегда: иначе кадры тёплой после повышения
+/// несли бы чужую компенсацию — например, у предела сенсора, где произведение то же (14q).
 pub(super) fn needs_reissue(issued: &IssuedRequest, wanted: &IssuedRequest, threshold_ev: f64) -> bool {
-    if issued.intent != wanted.intent || issued.controls.focus != wanted.controls.focus {
+    if issued.intent != wanted.intent
+        || issued.controls.focus != wanted.controls.focus
+        || issued.controls.exposure_stamp != wanted.controls.exposure_stamp
+    {
         return true;
     }
     match (issued.source_product, wanted.source_product) {
@@ -137,6 +148,7 @@ mod tests {
             exposure,
             focus: FocusPlan::Continuous { region: None },
             flash: FlashControl::Off,
+            exposure_stamp: ExposureStamp::Explicit,
         }
     }
 
@@ -236,5 +248,36 @@ mod tests {
         ));
         // Вид плана сменился (Sensor → авто): перестраиваем.
         assert!(needs_reissue(&standing, &issued(None), threshold));
+    }
+
+    #[test]
+    fn a_new_exposure_stamp_reissues_the_standby_request_even_with_the_same_product() {
+        // 14q: после повышения тёплой её кадры идут в замер рендера и обязаны нести компенсацию основной.
+        let threshold: f64 = 1.0 / 48.0;
+        let standing = issued(Some(0.8));
+        let mut restamped = issued(Some(0.8));
+        restamped.controls.exposure_stamp = ExposureStamp::FromTarget {
+            compensation: camera_contract::control::ExposureBias::from_ev(-1.0).expect("EV"),
+        };
+        assert!(needs_reissue(&standing, &restamped, threshold));
+        assert!(
+            !needs_reissue(&standing, &issued(Some(0.8)), threshold),
+            "та же метка — запрос стоит"
+        );
+    }
+
+    #[test]
+    fn a_transferred_sensor_exposure_keeps_the_stamp_of_the_primary() {
+        let main = main_wide_camera().capabilities;
+        let ultra = ultra_wide_camera().capabilities;
+        let stamp = ExposureStamp::FromTarget {
+            compensation: camera_contract::control::ExposureBias::from_ev(-1.0).expect("EV"),
+        };
+        let primary = RequestControls {
+            exposure_stamp: stamp,
+            ..controls(sensor(8, 100))
+        };
+        let (request, _) = build_standby_request(&primary, &main, &ultra, frame_60());
+        assert_eq!(request.exposure_stamp, stamp);
     }
 }

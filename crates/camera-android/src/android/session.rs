@@ -21,6 +21,7 @@
 use std::ptr::{self, NonNull};
 use std::sync::Arc;
 
+use camera_contract::exposure_stamp::ExposureStamp;
 use camera_contract::stream::{FrameRateMechanism, ResolvedStream};
 use camera_contract::three_a::RequestOrigin;
 use camera_core::backend::{BackendEventSink, BackendFailure, ConfigureFailure, RequestFailure, SessionGeneration};
@@ -30,7 +31,7 @@ use raw_frame_stream::RawFrameProducer;
 use crate::companion_negotiation::{AttemptError, negotiate_session};
 use crate::companion_stream::{CompanionStreamSpec, CompanionStreamStatus, CompanionUnavailableReason};
 use crate::diagnostics::BackendDiagnostics;
-use crate::request_origin::{RequestKey, RequestOriginTable};
+use crate::request_origin::{OriginTableCapacity, RequestKey, RequestOriginTable};
 use crate::request_plan::{RequestPlan, apply_entries};
 use crate::result_routing::{CaptureRole, ResultRouting};
 use crate::status_mapping::{camera_backend_failure, configure_failure, request_failure};
@@ -101,8 +102,8 @@ pub(super) struct SessionSpec<'a> {
     pub producer: &'a RawFrameProducer,
     /// Вспомогательный поток 3A; `None` — выключен настройкой.
     pub companion: Option<CompanionStreamSpec>,
-    /// Размер таблицы происхождений разовых запросов.
-    pub origin_capacity: usize,
+    /// Размер таблицы происхождений: разовые запросы и метки последних повторяющихся (14q).
+    pub origin_capacity: OriginTableCapacity,
     /// Начальная роль сессии: основная (результаты движку) или тёплая в ячейке (13b).
     pub role: CaptureRole,
 }
@@ -111,6 +112,8 @@ pub(super) struct SessionSpec<'a> {
 pub(super) struct OneShotRequest<'a> {
     pub plan: &'a RequestPlan,
     pub origin: RequestOrigin,
+    /// Метка экспозиции запроса: вернётся в результате его кадра (14q).
+    pub exposure_stamp: ExposureStamp,
 }
 
 impl ActiveSession {
@@ -224,16 +227,27 @@ impl ActiveSession {
     }
 
     /// Ставит (или заменяет) повторяющийся запрос. Запрос собирается заново целиком:
-    /// каждое значение приходит из плана, остатков прошлого запроса в нём нет. Метка происхождения —
-    /// зарезервированный ключ повторяющегося запроса (в таблице не хранится).
+    /// каждое значение приходит из плана, остатков прошлого запроса в нём нет. Ключ — новый ключ
+    /// повторяющегося с меткой экспозиции этого плана (14q): кадры прежнего запроса, которые ещё в
+    /// пути, вернут свой прежний ключ и свою метку.
     pub(super) fn set_repeating_request(
         &mut self,
         device: &OpenedDevice,
         plan: &RequestPlan,
+        exposure_stamp: ExposureStamp,
         vendor: &VendorCapabilities,
     ) -> Result<(), RequestFailure> {
-        let request = build_targeted_request(device, plan, vendor, &self.target, RequestKey::REPEATING)
-            .map_err(RequestFailure::Backend)?;
+        // Запись — до отправки: первый кадр может прийти раньше, чем вернётся вызов. Принятие (вытеснение
+        // старых) — после успеха, откат — при любой неудаче: текущим остаётся прежний запрос.
+        let origins = self.handle.capture_context.origins();
+        let key = origins.begin_repeating(exposure_stamp);
+        let request = match build_targeted_request(device, plan, vendor, &self.target, key) {
+            Ok(request) => request,
+            Err(failure) => {
+                origins.withdraw_repeating(key);
+                return Err(RequestFailure::Backend(failure));
+            }
+        };
 
         let mut callbacks = self.capture_callbacks();
         let mut request_pointer = request.as_ptr();
@@ -249,9 +263,14 @@ impl ActiveSession {
             )
         };
         if status == tags::STATUS_OK {
+            let commit = origins.commit_repeating(key);
+            for _ in 0..commit.evicted {
+                self.diagnostics.record_evicted_repeating_stamp();
+            }
             self.repeating_active = true;
             Ok(())
         } else {
+            origins.withdraw_repeating(key);
             Err(request_failure("ACameraCaptureSession_setRepeatingRequestV2", status))
         }
     }
@@ -277,7 +296,7 @@ impl ActiveSession {
         let mut pending = PendingOrigins::new(origins);
         let mut handles = Vec::with_capacity(requests.len());
         for one_shot in requests {
-            let registration = origins.register(one_shot.origin);
+            let registration = origins.register(one_shot.origin, one_shot.exposure_stamp);
             pending.track(registration.key);
             if registration.evicted_oldest {
                 self.diagnostics.record_evicted_request_origin();

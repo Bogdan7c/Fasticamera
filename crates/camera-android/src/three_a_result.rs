@@ -6,10 +6,11 @@
 //! В сессии из одного RAW-потока `AF_STATE` не приходит вовсе (факт зонда 08) — это штатное `None`.
 
 use camera_contract::flash::{FlashModeEcho, FlashResult, FlashState};
-use camera_contract::three_a::{AeState, AfState, LensState, RequestOrigin, SceneFlicker, ThreeAResultState};
+use camera_contract::three_a::{AeState, AfState, LensState, SceneFlicker, ThreeAResultState};
 use serde::Serialize;
 
 use crate::entry::{MetadataSource, Read, read_byte, read_float};
+use crate::result_meta::RequestIdentity;
 use crate::tags;
 
 /// Ключи состояния 3A, по которым ведётся учёт непригодных записей.
@@ -35,7 +36,7 @@ pub struct ParsedThreeA {
 }
 
 /// Разбирает состояние 3A. `origin` приходит снаружи: его знает слой колбэков (опознание запроса).
-pub fn parse_three_a_result(source: &dyn MetadataSource, origin: RequestOrigin) -> ParsedThreeA {
+pub fn parse_three_a_result(source: &dyn MetadataSource, request: RequestIdentity) -> ParsedThreeA {
     let mut unreadable_keys = Vec::new();
     let af_state = enum_value(
         &mut unreadable_keys,
@@ -84,7 +85,8 @@ pub fn parse_three_a_result(source: &dyn MetadataSource, origin: RequestOrigin) 
             focus_distance_diopters,
             scene_flicker,
             flash,
-            origin,
+            origin: request.origin,
+            exposure_stamp: request.exposure_stamp,
         },
         unreadable_keys,
     }

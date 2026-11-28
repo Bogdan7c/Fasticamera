@@ -1,20 +1,26 @@
+use camera_contract::control::ExposureBias;
+use camera_contract::exposure_stamp::{ExposureStamp, FrameExposureStamp};
 use camera_contract::flash::{FlashModeEcho, FlashResult, FlashShotId, FlashState};
-use camera_contract::three_a::{BurstId, PointRequestId};
+use camera_contract::three_a::{BurstId, PointRequestId, RequestOrigin};
 
 use super::*;
 use crate::fake_metadata::{FakeMetadata, three_a_result_fixture};
 
 fn parse(source: &FakeMetadata) -> ParsedThreeA {
-    parse_three_a_result(source, RequestOrigin::Repeating)
+    parse_three_a_result(source, RequestIdentity::without_stamp(RequestOrigin::Repeating))
 }
 
 #[test]
-fn full_result_maps_every_key_and_keeps_the_origin() {
+fn full_result_maps_every_key_and_keeps_the_origin_and_the_exposure_stamp() {
     let origin = RequestOrigin::Burst {
         burst: BurstId(2),
         index: 1,
     };
-    let parsed = parse_three_a_result(&three_a_result_fixture(), origin);
+    // Метка экспозиции (14q) — как и происхождение, приходит от слоя колбэков и не теряется в разборе.
+    let exposure_stamp = FrameExposureStamp::echoed(ExposureStamp::FromTarget {
+        compensation: ExposureBias::from_ev(-1.0).expect("компенсация"),
+    });
+    let parsed = parse_three_a_result(&three_a_result_fixture(), RequestIdentity { origin, exposure_stamp });
     assert_eq!(
         parsed.state,
         ThreeAResultState {
@@ -28,6 +34,7 @@ fn full_result_maps_every_key_and_keeps_the_origin() {
                 state: Some(FlashState::Ready),
             },
             origin,
+            exposure_stamp,
         }
     );
     assert_eq!(parsed.unreadable_keys, Vec::new());
@@ -101,7 +108,7 @@ fn raw_only_session_without_three_a_keys_is_all_none_and_not_unreadable() {
     let origin = RequestOrigin::FocusTrigger {
         request: PointRequestId(4),
     };
-    let parsed = parse_three_a_result(&FakeMetadata::default(), origin);
+    let parsed = parse_three_a_result(&FakeMetadata::default(), RequestIdentity::without_stamp(origin));
     assert_eq!(parsed.state, ThreeAResultState::unreported(origin));
     assert_eq!(parsed.unreadable_keys, Vec::new(), "отсутствие — не сбой чтения");
 }
@@ -203,7 +210,7 @@ fn torch_and_single_frames_are_told_apart_by_their_own_result() {
         &FakeMetadata::default()
             .bytes(tags::FLASH_MODE, &[tags::FLASH_MODE_SINGLE])
             .bytes(tags::FLASH_STATE, &[tags::FLASH_STATE_FIRED]),
-        RequestOrigin::FlashStill { shot: FlashShotId(5) },
+        RequestIdentity::without_stamp(RequestOrigin::FlashStill { shot: FlashShotId(5) }),
     );
     assert_eq!(
         single.state.flash.light(),

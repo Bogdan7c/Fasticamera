@@ -339,6 +339,8 @@ impl CameraEngine {
         };
         planned.controls.exposure = ExposurePlan::Sensor { exposure_time, iso };
         planned.controls.flash = flash;
+        // Экспозиция предвспышки — своя, не от цели нашего AE: компенсации в ней нет (14q).
+        planned.controls.exposure_stamp = camera_contract::exposure_stamp::ExposureStamp::Explicit;
         // Поправки и достижимый отрезок относились к плану нашего AE, а не к экспозиции последовательности.
         planned.adjustments.clear();
         planned.exposure_reach = camera_contract::auto_exposure::ProductReach::Unbounded;

@@ -45,6 +45,10 @@ pub struct AndroidCameraConfig {
     /// Сколько разовых запросов (триггер фокуса, кадры серии) могут ждать результата, пока таблица
     /// происхождений не начнёт вытеснять самые старые. Серия — десятки кадров, тап — один запрос.
     pub request_origin_capacity: usize,
+    /// Сколько последних повторяющихся запросов помнят свою метку экспозиции (14q). Кадры отстают от
+    /// запроса на 7–8 кадров, а смена EV пальцем перестраивает запрос несколько раз подряд: у кадров
+    /// вытесненного запроса метки не будет, и замер их пропустит. Текущий запрос не вытесняется никогда.
+    pub repeating_stamp_history: usize,
     /// Сколько тёплых камер бэкенд держит одновременно (13b). Ограничен ресурсом HAL, а не числом
     /// камер: на OnePlus 11 стоимость 66 + 33 ≤ 100, то есть основная и одна тёплая. `0` — тёплые
     /// не поддерживаются (`standby()` отвечает `Unsupported`). Каких соседей греть, решает движок.
@@ -63,6 +67,8 @@ impl Default for AndroidCameraConfig {
             mains_frequency: MainsFrequency::Hz50,
             three_a_companion_stream: CompanionStreamConfig::default(),
             request_origin_capacity: 64,
+            // Оценка: 8 кадров в пути, и за это время — до двух десятков перестроений шкалой EV.
+            repeating_stamp_history: 32,
             standby_capacity: 1,
         }
     }
@@ -85,6 +91,8 @@ pub enum ConfigError {
     RetiredReaderPollOutOfRange { actual: u64, max: u64 },
     #[error("request_origin_capacity должно быть от 1 до {max}, а не {actual}")]
     RequestOriginCapacityOutOfRange { actual: usize, max: usize },
+    #[error("repeating_stamp_history должно быть от 1 до {max}, а не {actual}")]
+    RepeatingStampHistoryOutOfRange { actual: usize, max: usize },
     #[error("standby_capacity должно быть от 0 до {max}, а не {actual}")]
     StandbyCapacityOutOfRange { actual: usize, max: usize },
     #[error(transparent)]
@@ -138,6 +146,12 @@ impl AndroidCameraConfig {
         if !(1..=Self::MAX_WINDOW).contains(&self.request_origin_capacity) {
             return Err(ConfigError::RequestOriginCapacityOutOfRange {
                 actual: self.request_origin_capacity,
+                max: Self::MAX_WINDOW,
+            });
+        }
+        if !(1..=Self::MAX_WINDOW).contains(&self.repeating_stamp_history) {
+            return Err(ConfigError::RepeatingStampHistoryOutOfRange {
+                actual: self.repeating_stamp_history,
                 max: Self::MAX_WINDOW,
             });
         }

@@ -39,6 +39,7 @@ pub mod capabilities;
 pub mod capture_result;
 pub mod catalog;
 pub mod control;
+pub mod exposure_stamp;
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures;
 pub mod flash;

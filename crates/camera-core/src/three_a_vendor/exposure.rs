@@ -4,6 +4,7 @@
 use camera_contract::auto_exposure::ProductReach;
 use camera_contract::capture_result::CaptureResultMeta;
 use camera_contract::control::{Control, ExposureBias};
+use camera_contract::exposure_stamp::ExposureStamp;
 use camera_contract::three_a::{AeAfLock, ExposureCompensationSupport, LockSupport, PointOfInterest};
 
 use crate::command::UnsupportedThreeA;
@@ -72,6 +73,8 @@ fn plan_vendor_auto(context: &ThreeAContext<'_>) -> Result<ExposureDecision, Uns
             lock,
             region,
         },
+        // Экспозицию выбирает HAL: от нашей цели она не отсчитана.
+        stamp: ExposureStamp::Explicit,
         adjustments,
         reach: ProductReach::Unbounded,
     })

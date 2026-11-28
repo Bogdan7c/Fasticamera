@@ -8,6 +8,7 @@
 //! режим сенсора, а вендорские ключи CamX «липкие» (зонд 08).
 
 use camera_contract::control::{ExposureTime, FocusDistance, Iso};
+use camera_contract::exposure_stamp::ExposureStamp;
 use camera_contract::flash::FlashControl;
 use camera_contract::three_a::{AeAfLock, MeteringRegion};
 use serde::Serialize;
@@ -53,6 +54,10 @@ pub struct RequestControls {
     /// Фонарик — только в повторяющемся запросе на время предвспышки, разовая — только в
     /// `submit_flash_still`.
     pub flash: FlashControl,
+    /// С какой компенсацией EV посчитана `exposure` (14q, решение 344). В теги HAL не идёт: бэкенд
+    /// возвращает её в результате каждого кадра этого запроса, не толкуя, — так замер рендера знает
+    /// компенсацию именно своего кадра, хотя кадры отстают от запроса на 7–8 кадров.
+    pub exposure_stamp: ExposureStamp,
 }
 
 /// Разовое действие автофокуса (`ACAMERA_CONTROL_AF_TRIGGER`): ставится ровно в один запрос.

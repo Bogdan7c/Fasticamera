@@ -21,6 +21,7 @@ use crate::config::AndroidCameraConfig;
 use crate::cpu_access_probe::CpuAccessProbe;
 use crate::diagnostics::BackendDiagnostics;
 use crate::frame_rate_plan::plan_frame_rate;
+use crate::request_origin::OriginTableCapacity;
 use crate::request_plan::{RequestInputs, plan_request, plan_session_parameters};
 use crate::result_routing::CaptureRole;
 use crate::stream_passport::build_stream_passport;
@@ -128,7 +129,10 @@ pub(super) fn build_session(
         frame_number_window: env.config.frame_number_window,
         producer: env.producer,
         companion: env.config.three_a_companion_stream.plan(),
-        origin_capacity: env.config.request_origin_capacity,
+        origin_capacity: OriginTableCapacity {
+            one_shot_requests: env.config.request_origin_capacity,
+            repeating_requests: env.config.repeating_stamp_history,
+        },
         role,
     };
     let (session, state_context) = ActiveSession::create(device, reader, &spec, env.events, env.diagnostics)?;
@@ -172,7 +176,7 @@ pub(super) fn apply_repeating_request(
     });
     env.diagnostics.record_plan_notes(&planned.notes);
     session
-        .set_repeating_request(device, &planned.plan, &record.vendor)
+        .set_repeating_request(device, &planned.plan, controls.exposure_stamp, &record.vendor)
         .inspect_err(|failure| {
             env.diagnostics
                 .record_failure("set_repeating_request", 0, &failure.to_string());

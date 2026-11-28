@@ -43,7 +43,7 @@ fn measure(stats: &AwbStatistics, weights: &MeteringWeights, frame: ExposureProd
         stats,
         weights,
         plain_luminance(),
-        frame,
+        FrameExposure::explicit(frame),
         target(),
         &MeteringConfig::default(),
     )
@@ -101,7 +101,15 @@ fn measure_with(
     frame: ExposureProduct,
     config: &MeteringConfig,
 ) -> ExposureMeasurement {
-    measure_exposure(stats, weights, plain_luminance(), frame, target(), config).unwrap()
+    measure_exposure(
+        stats,
+        weights,
+        plain_luminance(),
+        FrameExposure::explicit(frame),
+        target(),
+        config,
+    )
+    .unwrap()
 }
 
 /// Взвешенное обычное среднее яркостей плиток (без пересвета): эталон, посчитанный независимо от замера.
@@ -315,7 +323,7 @@ fn same_gray_card_under_2800k_and_d65_asks_for_the_same_exposure() {
             &stats,
             &matrix_weights(),
             params.scene_luminance_weights(),
-            frame,
+            FrameExposure::explicit(frame),
             target(),
             &MeteringConfig::default(),
         )
@@ -370,7 +378,7 @@ fn mismatched_grid_and_empty_statistics_are_errors() {
         &small,
         &matrix_weights(),
         plain_luminance(),
-        product(0.01),
+        FrameExposure::explicit(product(0.01)),
         target(),
         &MeteringConfig::default(),
     );
@@ -380,7 +388,7 @@ fn mismatched_grid_and_empty_statistics_are_errors() {
         &empty,
         &matrix_weights(),
         plain_luminance(),
-        product(0.01),
+        FrameExposure::explicit(product(0.01)),
         target(),
         &MeteringConfig::default(),
     );
@@ -426,7 +434,7 @@ fn cold_start_phase_uses_the_larger_steps_and_established_phase_the_usual_ones()
             stats,
             &matrix_weights(),
             plain_luminance(),
-            frame,
+            FrameExposure::explicit(frame),
             target(),
             &config,
             phase,
@@ -457,7 +465,7 @@ fn cold_start_does_not_change_the_exact_measurements() {
         &stats,
         &matrix_weights(),
         plain_luminance(),
-        frame,
+        FrameExposure::explicit(frame),
         target(),
         &MeteringConfig::default(),
         MeasurementPhase::ColdStart,
