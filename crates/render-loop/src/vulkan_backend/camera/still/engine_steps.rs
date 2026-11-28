@@ -23,6 +23,7 @@ use super::feed::ShownContent;
 use super::gpu::{CapturePoll, DevelopProgress, DevelopStart, StillGpu};
 use super::present_log::{PressResolution, Unprovable};
 use super::step_timing::StillStep;
+use crate::config::lens_shading_control_of;
 use crate::vulkan_backend::camera::isp_params::{IspParamsCache, ParamsOutcome};
 use raw_frame_stream::RingPickRequest;
 use std::time::Instant;
@@ -311,7 +312,9 @@ impl<G: StillGpu> StillEngine<G> {
             // Основа — модель НА МОМЕНТ НАЖАТИЯ из плана (решение 195), а не `viewfinder.tone.base` и не основа
             // видоискателя сейчас: после нажатия свайп основы снимок не меняет. Секции моделей берутся из конфига.
             .with_tone_base_model(entry.plan.tone_base)
-            .with_lens_shading(self.lens_shading)
+            // Коррекция виньетирования — решение ПЛАНА на момент нажатия (решение 173), а не конфига процесса и не
+            // видоискателя сейчас. DNG берёт решение из этих же параметров (`applied_lens_shading` ниже).
+            .with_lens_shading(lens_shading_control_of(entry.plan.lens_shading))
             .with_look_model(Arc::clone(&self.look_model))
             // Вид — значения НА МОМЕНТ НАЖАТИЯ из плана снимка (инвариант 3), а не текущий вид видоискателя; для кадра
             // со вспышкой тоже: параметры вспышки (белая, подтяжка) выше этого не меняют.
@@ -534,6 +537,7 @@ impl<G: StillGpu> StillEngine<G> {
             crop: inputs.facts.crop,
             readback,
             rotation: inputs.facts.rotation,
+            flip: inputs.facts.primary_pixel_flip(),
         });
         self.record_step_cpu(StillStep::DevelopBegin, begin_started);
         match started {

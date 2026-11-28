@@ -471,3 +471,43 @@ fn rejected_input_writes_nothing_and_sink_errors_surface_as_io() {
     let inputs = DngInputs { raw: &raw_ok, ..inputs };
     assert!(matches!(write_dng(&inputs, &mut FailingSink), Err(DngError::Io(_))));
 }
+
+#[test]
+fn orientation_tag_carries_rotation_and_mirror_for_all_rotations_and_mosaic_stays_untouched() {
+    use still_contract::mirror::MirrorState;
+    let raw = synthetic_raw(RAW_SIZE);
+    let cases = [
+        (StillRotation::None, MirrorState::NotMirrored, 1),
+        (StillRotation::Clockwise90, MirrorState::NotMirrored, 6),
+        (StillRotation::Clockwise180, MirrorState::NotMirrored, 3),
+        (StillRotation::Clockwise270, MirrorState::NotMirrored, 8),
+        (StillRotation::None, MirrorState::MirroredLikePreview, 2),
+        (StillRotation::Clockwise90, MirrorState::MirroredLikePreview, 5),
+        (StillRotation::Clockwise180, MirrorState::MirroredLikePreview, 4),
+        (StillRotation::Clockwise270, MirrorState::MirroredLikePreview, 7),
+    ];
+    let plain_bytes = dng_bytes_with(&facts_at(0, 0), &raw, DngWriteOptions::default()).unwrap();
+    for (rotation, mirror, expected_tag) in cases {
+        let mut facts = facts_at(0, 0);
+        facts.rotation = rotation;
+        facts.mirror = mirror;
+        let bytes = dng_bytes_with(&facts, &raw, DngWriteOptions::default()).unwrap();
+        assert_eq!(
+            ifd0(&bytes).entry(274).shorts(),
+            vec![expected_tag],
+            "{rotation:?} {mirror:?}"
+        );
+        // Мозаика не переворачивается: сырые отсчёты те же, что без зеркала (пиксельная часть файла одна).
+        assert_eq!(
+            bytes.len(),
+            plain_bytes.len(),
+            "зеркало меняет только значение тега, не размер и не отсчёты"
+        );
+        assert!(
+            bytes
+                .windows(raw.le_bytes().len())
+                .any(|window| window == raw.le_bytes()),
+            "отсчёты кадра лежат в файле как есть"
+        );
+    }
+}

@@ -27,6 +27,7 @@ mod golden_files;
 mod mode_capsule_goldens;
 mod photo_surface_goldens;
 mod render_rig;
+mod settings_page_goldens;
 mod states;
 mod thumbnail_goldens;
 mod white_goldens;

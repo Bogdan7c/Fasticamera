@@ -80,6 +80,7 @@ fn develop_rgba(
         crop,
         readback: RgbaReadback::NotNeeded,
         rotation: StillRotation::None,
+        flip: Default::default(),
     };
     develop_with(context, &mut developer, &request, |_, _| {}).image_rgba
 }
@@ -207,6 +208,7 @@ fn the_same_developer_switches_looks_and_neutral_returns_bit_for_bit() {
             crop,
             readback: RgbaReadback::NotNeeded,
             rotation: StillRotation::None,
+            flip: Default::default(),
         };
         develop_with(&context, &mut developer, &request, |_, _| {}).image_rgba
     };
@@ -262,6 +264,7 @@ fn table_larger_than_the_developer_buffer_is_refused_by_begin_and_check_request_
             crop,
             readback: RgbaReadback::NotNeeded,
             rotation: StillRotation::None,
+            flip: Default::default(),
         }
     }
     let expected =

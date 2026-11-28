@@ -14,8 +14,8 @@ use camera_contract::control::CaptureIntent;
 use camera_contract::flash::FlashControl;
 use camera_contract::stream::TargetFrameRate;
 use camera_contract::three_a::{
-    AeAfLock, AfModeSupport, AntibandingModeSupport, ExposureCompensationSupport, LockSupport, MainsFrequency,
-    MeteringRegion,
+    AeAfLock, AfModeSupport, AntibandingModeSupport, ExposureCompensationSupport, FlickerProtectionSetting,
+    LockSupport, MainsFrequency, MeteringRegion,
 };
 use camera_core::request_controls::{AfTrigger, ExposurePlan, FocusPlan, RequestControls};
 use serde::Serialize;
@@ -74,7 +74,8 @@ impl PlanNote {
 pub struct ControlsContext<'a> {
     pub intent: CaptureIntent,
     pub camera: &'a CameraCapabilities,
-    pub mains: MainsFrequency,
+    /// Защита от мерцания: из неё вендорский AE получает режим ANTIBANDING (наш AE его не использует).
+    pub flicker: FlickerProtectionSetting,
     pub frame_rate: TargetFrameRate,
 }
 
@@ -198,9 +199,14 @@ fn vendor_auto_entries(
         );
     }
 
-    let (requested, code) = match context.mains {
-        MainsFrequency::Hz50 => (AntibandingModeSupport::Hz50, tags::ANTIBANDING_MODE_50HZ),
-        MainsFrequency::Hz60 => (AntibandingModeSupport::Hz60, tags::ANTIBANDING_MODE_60HZ),
+    let (requested, code) = match context.flicker {
+        FlickerProtectionSetting::Off => (AntibandingModeSupport::Off, tags::ANTIBANDING_MODE_OFF),
+        FlickerProtectionSetting::Protect(MainsFrequency::Hz50) => {
+            (AntibandingModeSupport::Hz50, tags::ANTIBANDING_MODE_50HZ)
+        }
+        FlickerProtectionSetting::Protect(MainsFrequency::Hz60) => {
+            (AntibandingModeSupport::Hz60, tags::ANTIBANDING_MODE_60HZ)
+        }
     };
     if three_a.antibanding_modes.contains(&requested) {
         out.push_byte(tags::AE_ANTIBANDING_MODE, code);

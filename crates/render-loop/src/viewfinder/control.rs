@@ -11,6 +11,7 @@
 use camera_contract::viewfinder_crop::{CropAspect, ViewfinderCrop};
 use std::sync::Arc;
 
+use isp_model::lens_shading::LensShadingControl;
 use isp_vulkan::viewfinder::IspStageSet;
 use look_contract::{LookSettings, ToneBaseModel};
 use scope_contract::ScopeIntent;
@@ -57,6 +58,11 @@ pub enum ViewfinderCommand {
     /// на ходу без паузы: варианты шейдера всех моделей заготовлены заранее (`viewfinder.isp.prewarm_tone_bases`).
     /// Повтор той же модели — `AlreadyInEffect`. Снимок эту команду не использует: он берёт основу из плана.
     SetToneBase(ToneBaseModel),
+    /// Коррекция виньетирования видоискателя (решение 173, сессия 16): выключить, ослабить или включить полностью на
+    /// ходу, без паузы (параметры пересчитаются на следующем кадре). Стартовое значение — секция конфига
+    /// `viewfinder.lens_shading`. Повтор того же управления — `AlreadyInEffect`. Снимок эту команду не использует:
+    /// он берёт решение из плана (`StillPlan::lens_shading`), зафиксированного на момент нажатия.
+    SetLensShading(LensShadingControl),
     /// Намерение экрана о цветовых приборах (14h): показать такой прибор такого размера или скрыть. `Show` заменяет
     /// прежний запрос целиком; `Hide` при закрытых приборах — `AlreadyInEffect`. Размер картинки сверх предела
     /// конфига (`viewfinder.scopes.max_picture_side_px`) — `Rejected` (предел знает только бэкенд, не эта проверка).

@@ -10,6 +10,7 @@
 //! всё равно ошибка.
 
 use android_shell::config::{ShellConfig, ShellConfigError, ValidatedShellConfig};
+use app_config::StoreConfig;
 use look_presets::PresetStoreConfig;
 
 use crate::look_startup::catalog_environment;
@@ -117,6 +118,10 @@ struct RuntimeConfigJson {
     /// Хранилище пресетов вида (решения 99, 178): имя файла, встроенные пресеты, очередь итогов записи.
     #[serde(default)]
     look_presets: PresetStoreConfig,
+    /// Хранилище настроек пользователя (сессия 16): режим `file` | `in_memory`, имя файла, частота записи.
+    /// Приёмка на телефоне (`device-smoke.sh`) включает `in_memory` параметром запуска `settings_memory none`.
+    #[serde(default)]
+    app_config: StoreConfig,
 }
 
 /// Проверенный конфиг нативной части.
@@ -135,6 +140,7 @@ pub struct RuntimeConfig {
     device: DeviceConfig,
     photo: PhotoConfig,
     look_presets: PresetStoreConfig,
+    app_config: StoreConfig,
 }
 
 impl RuntimeConfig {
@@ -171,6 +177,8 @@ impl RuntimeConfig {
         parsed
             .look_presets
             .builtin_catalog(&catalog_environment(&parsed.render))?;
+        // Имя файла и сроки записи настроек: опечатка отвергает запуск, а не молча лишает настройки сохранения.
+        parsed.app_config.validate()?;
         // Предел очереди и сроки экрана со службой — конфиги двух crate-ов: согласуются здесь.
         parsed.photo.validate(&parsed.camera_screen.screen.capture)?;
         // Срок цели рендера против очереди кодеров службы: тоже конфиги двух crate-ов.
@@ -204,6 +212,7 @@ impl RuntimeConfig {
             device: parsed.device,
             photo: parsed.photo,
             look_presets: parsed.look_presets,
+            app_config: parsed.app_config,
         })
     }
 
@@ -267,6 +276,18 @@ impl RuntimeConfig {
         &self.look_presets
     }
 
+    /// Секции, на которые запуск накладывает настройки пользователя (сессия 16): рендер (коррекция виньетирования
+    /// видоискателя) и камера (защита от мерцания, исполнитель экспозиции). Копия конфига с наложением живёт
+    /// только в запуске (`app_settings::startup`); остальные читатели берут её через обычные доступы.
+    pub(crate) fn sections_for_user_settings(&mut self) -> (&mut RenderLoopConfig, &mut CameraConfig) {
+        (&mut self.render, &mut self.camera)
+    }
+
+    /// Хранилище настроек пользователя (`app_config`).
+    pub fn app_config(&self) -> &StoreConfig {
+        &self.app_config
+    }
+
     /// Режим validation слоя Vulkan: секция `gpu` с учётом типа сборки.
     pub fn validation_mode(&self) -> gpu_vulkan::validation::ValidationMode {
         self.gpu.validation_mode(self.build_type)
@@ -306,6 +327,8 @@ pub enum ConfigError {
     Photo(#[from] PhotoConfigError),
     #[error("неверные настройки хранилища пресетов вида: {0}")]
     LookPresets(#[from] look_presets::ConfigError),
+    #[error("app_config: {0}")]
+    AppConfig(#[from] app_config::ConfigError),
     #[error(
         "render.release_receipt_budget_ms ({render_budget_ms}) должен быть меньше shell.surface_release_timeout_ms ({shell_timeout_ms})"
     )]

@@ -14,7 +14,7 @@ use camera_contract::control::{CaptureIntent, ExposureBias, ManualControl, White
 use camera_contract::flash::FlashShotId;
 use camera_contract::ids::{CameraTarget, LensRole};
 use camera_contract::stream::StreamMode;
-use camera_contract::three_a::{ExposureBracket, SensorPoint, ThreeAProfile};
+use camera_contract::three_a::{ExposureBracket, FlickerProtectionSetting, SensorPoint, ThreeAProfile};
 use camera_contract::white::{WhiteAdjustment, WhiteSourceId, WhiteTransition};
 
 use crate::command::{CameraCommand, CommandId, CommandRejected};
@@ -23,6 +23,7 @@ use crate::inbox::{CameraInbox, ThreeAWaker};
 use crate::lens_status::LensStatus;
 use crate::state::{CameraState, ClosedReason};
 use crate::status::{AppPresence, CameraCounters, CameraStatus, StreamStats};
+use crate::streaming_pause::StreamingPause;
 use crate::three_a_status::ThreeAStatus;
 use crate::white::{WhiteFollowPause, WhiteFollowSpeed, WhiteResumeRule, WhiteStatus};
 
@@ -66,6 +67,7 @@ impl EngineOutput {
                     counters: CameraCounters::default(),
                     three_a,
                     lens: LensStatus::initial(),
+                    streaming_pause: StreamingPause::Running,
                 },
                 events: VecDeque::new(),
                 dropped_events: 0,
@@ -252,6 +254,18 @@ impl CameraHandle {
     /// `Accepted` / `AlreadyInState`; состояние — `three_a.white.follow.state` (`Paused`).
     pub fn set_white_follow_pause(&self, pause: WhiteFollowPause) -> Result<CommandId, CommandRejected> {
         self.send(CameraCommand::SetWhiteFollowPause { pause })
+    }
+
+    /// Поставить поток камеры на тёплую паузу или снять её (страница настроек открыта/закрыта, решение 350).
+    /// Итог команды — `Accepted` / `AlreadyInState`; состояние — `CameraStatus::streaming_pause`.
+    pub fn set_streaming_pause(&self, pause: StreamingPause) -> Result<CommandId, CommandRejected> {
+        self.send(CameraCommand::SetStreamingPause { pause })
+    }
+
+    /// Выбрать защиту от мерцания ламп на лету («Выкл / 50 Гц / 60 Гц»). Итог команды — `Accepted` /
+    /// `AlreadyInState`; следующий запрос камеры строится по новому выбору.
+    pub fn set_flicker_protection(&self, setting: FlickerProtectionSetting) -> Result<CommandId, CommandRejected> {
+        self.send(CameraCommand::SetFlickerProtection { setting })
     }
 
     /// Камера не нужна: закрыть и забыть желаемое.

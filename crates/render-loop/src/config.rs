@@ -28,7 +28,7 @@ pub use adpf::{AdpfConfig, AdpfConfigError, AdpfMode, MAX_ADPF_GPU_WAIT_FRAMES, 
 
 pub use auto_exposure::{AutoExposureConfig, AutoExposureConfigError};
 pub use continuity::{ContinuityConfig, ContinuityConfigError, RevealExposureCheck};
-pub use lens_shading::{LensShadingMode, ViewfinderLensShadingConfig};
+pub use lens_shading::{LensShadingMode, ViewfinderLensShadingConfig, lens_shading_control_of, planned_lens_shading};
 pub use look::LookConfigError;
 pub use look_lut::{LookLutLimitConflict, look_lut_limits};
 pub use scopes::{MAX_SCOPES_EVERY_NTH_FRAME, ScopesConfig, ScopesConfigError};

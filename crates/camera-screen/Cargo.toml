@@ -25,6 +25,8 @@ still-contract.workspace = true
 look-contract.workspace = true
 # Словарь приборов (14h): экран шлёт `ScopeIntent` наружу и ничего не считает (решение 183).
 scope-contract.workspace = true
+# Словарь настроек (решения 346–357): экран получает снимок настроек и шлёт `SettingChange`, сам их не хранит.
+settings-contract.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 

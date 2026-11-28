@@ -11,6 +11,7 @@
 
 use isp_model::lens_shading::{CorrectionStrength, LensShadingControl};
 use serde::{Deserialize, Serialize};
+use still_contract::lens_shading::{PlannedLensShading, PlannedShadingStrength};
 
 /// Включена ли коррекция виньетирования.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -47,6 +48,36 @@ impl ViewfinderLensShadingConfig {
         match self.mode {
             LensShadingMode::Enabled => LensShadingControl::Enabled(self.strength),
             LensShadingMode::Disabled => LensShadingControl::Disabled,
+        }
+    }
+}
+
+impl ViewfinderLensShadingConfig {
+    /// То же решение в словаре плана снимка: приложение берёт его как умолчание плана, пока пользователь не выбрал своё.
+    pub fn planned(&self) -> PlannedLensShading {
+        planned_lens_shading(self.control())
+    }
+}
+
+/// Управление ISP → словарь плана снимка (`still-contract` не видит `isp-model`).
+pub fn planned_lens_shading(control: LensShadingControl) -> PlannedLensShading {
+    match control {
+        LensShadingControl::Disabled => PlannedLensShading::Disabled,
+        LensShadingControl::Enabled(strength) => {
+            // Сила `CorrectionStrength` уже в 0…1: проверка словаря плана пройдёт; на «невозможный» отказ — полная.
+            let planned = PlannedShadingStrength::new(f64::from(strength.value()));
+            PlannedLensShading::Enabled(planned.unwrap_or(PlannedShadingStrength::FULL))
+        }
+    }
+}
+
+/// Словарь плана снимка → управление ISP.
+pub fn lens_shading_control_of(planned: PlannedLensShading) -> LensShadingControl {
+    match planned {
+        PlannedLensShading::Disabled => LensShadingControl::Disabled,
+        PlannedLensShading::Enabled(strength) => {
+            // Сила плана уже в 0…1 (проверена при построении), значит `CorrectionStrength::new` не откажет.
+            LensShadingControl::Enabled(CorrectionStrength::new(f64::from(strength.value())).unwrap_or_default())
         }
     }
 }
@@ -88,6 +119,18 @@ mod tests {
             r#"{"gain": 2}"#,
         ] {
             assert!(parse(bad).is_err(), "{bad} должен отвергаться");
+        }
+    }
+
+    #[test]
+    fn plan_vocabulary_roundtrips_through_the_isp_control() {
+        for control in [
+            LensShadingControl::Disabled,
+            LensShadingControl::Enabled(CorrectionStrength::FULL),
+            LensShadingControl::Enabled(CorrectionStrength::new(0.25).unwrap()),
+            LensShadingControl::Enabled(CorrectionStrength::new(0.3).unwrap()),
+        ] {
+            assert_eq!(lens_shading_control_of(planned_lens_shading(control)), control);
         }
     }
 

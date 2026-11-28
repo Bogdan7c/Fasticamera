@@ -261,9 +261,12 @@ fn plan(id: u64) -> StillPlan {
         outputs: StillOutputs {
             primary: PrimaryFormat::Heif,
             raw: RawOutput::Skip,
+            ..Default::default()
         },
         look: look_contract::LookSettings::NEUTRAL,
         tone_base: look_contract::ToneBaseModel::Agx,
+        media_folder: Default::default(),
+        lens_shading: Default::default(),
     }
 }
 

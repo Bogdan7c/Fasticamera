@@ -53,6 +53,21 @@ pub enum ShutterState {
 }
 
 impl ShutterState {
+    /// Нужна ли живая камера затвору прямо сейчас: кадры ещё не захвачены (снимок или серия идёт, запись
+    /// ведётся). Остановка повторяющегося запроса в этот момент провалила бы съёмку (вспышка, серия экспозиций
+    /// теряют сессию). После `CaptureSecured` затвор `Idle`: сохранение уже захваченного камеры не требует.
+    /// Отсчёт таймера сюда не входит: открытие страницы настроек отменяет его.
+    pub fn needs_live_camera(self) -> bool {
+        matches!(
+            self,
+            ShutterState::Capturing { .. }
+                | ShutterState::CapturingLong { .. }
+                | ShutterState::Burst { .. }
+                | ShutterState::Recording { .. }
+                | ShutterState::RecordingLocked { .. }
+        )
+    }
+
     /// Идёт ли отсчёт таймера (затвор в этот момент отменяет его).
     pub fn is_counting_down(self) -> bool {
         matches!(self, ShutterState::Countdown { .. })

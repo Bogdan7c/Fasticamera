@@ -44,10 +44,11 @@ fn styles_appears_in_the_photo_menu_only_with_look_facts() {
     let with = Screen::with_look(look_facts());
     let menu = with.state.menu_tools();
     assert_eq!(
-        menu.last(),
+        menu.iter().rev().nth(1),
         Some(&ToolId::Styles),
-        "Styles стоит последним в меню Controls: {menu:?}"
+        "Styles стоит перед «Settings» (последний пункт шторки): {menu:?}"
     );
+    assert_eq!(menu.last(), Some(&ToolId::Settings));
     assert_eq!(with.state.preset_entries().len(), 4);
     assert!(without.state.preset_entries().is_empty());
 }

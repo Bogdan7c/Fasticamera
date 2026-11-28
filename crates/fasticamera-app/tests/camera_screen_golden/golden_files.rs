@@ -107,6 +107,13 @@ fn write_preview(name: &str, snapshot: &Snapshot) {
     std::fs::write(Path::new(&directory).join(format!("{name}.png")), png).expect("запись превью");
 }
 
+/// Пишет PNG кадра в `directory/name.png` (для глаз; пикселевые проверки идут по `Snapshot`, а не по файлу).
+pub fn save_png(directory: &Path, name: &str, snapshot: &Snapshot) {
+    std::fs::create_dir_all(directory).expect("каталог PNG");
+    let png = image::encode_png(WIDTH_PX, HEIGHT_PX, &snapshot.pixels);
+    std::fs::write(directory.join(format!("{name}.png")), png).expect("запись PNG");
+}
+
 /// Идёт ли перегенерация эталонов (`FASTICAMERA_UPDATE_GOLDEN=1`): тогда «сверка» пишет файлы, а не сравнивает.
 pub fn is_update_mode() -> bool {
     std::env::var(UPDATE_ENV).as_deref() == Ok("1")

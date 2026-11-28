@@ -413,7 +413,7 @@ impl ToolCardWidget {
                 self.options.unbind(kit)?;
             }
         } else if !self.options.is_bound_to(tool) || !self.options.is_touchable() {
-            let entries = option_entries(ctx.config, tool);
+            let entries = option_entries(&ctx.state.settings_view().timer_config(), tool);
             self.options.bind(kit, ctx, ctx.geometry.card(), tool, entries)?;
         }
         Ok(())

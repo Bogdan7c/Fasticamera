@@ -28,6 +28,7 @@ pub use sinks::{PhaseCollector, TargetCollector};
 use still_contract::develop::{DevelopEvent, PrimaryTargetOffer};
 use still_contract::phase::StillPhase;
 use still_contract::plan::{PrimaryFormat, RawOutput, StillId};
+use still_contract::shot::{RawSamples16, StillFrameFacts};
 
 /// Предел ожидания в тестах: достаточно для потока, мало для зависшего теста.
 pub const WAIT: Duration = Duration::from_secs(5);
@@ -114,6 +115,15 @@ impl Rig {
         };
         self.handle.submit_develop_event(event).expect("событие принято");
         self.targets.wait_offer(StillId(id), WAIT)
+    }
+
+    /// Как [`Self::secure`], но с готовыми фактами кадра (тест сам задаёт качество, каталог и т. п.).
+    pub fn secure_facts(&self, facts: Box<StillFrameFacts>, raw: Option<RawSamples16>) -> PrimaryTargetOffer {
+        let id = facts.id;
+        self.handle
+            .submit_develop_event(DevelopEvent::Secured { facts, raw })
+            .expect("событие принято");
+        self.targets.wait_offer(id, WAIT)
     }
 
     /// Отправляет событие рендера.

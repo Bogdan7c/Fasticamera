@@ -8,7 +8,9 @@ use thiserror::Error;
 
 use look_contract::PresetId;
 
-use crate::settings::{AspectRatio, FlashMode, GridSetting, LevelSetting, RawCapture, TimerSetting};
+use settings_contract::Aid;
+
+use crate::settings::{AspectRatio, FlashMode, RawCapture, TimerSetting};
 
 /// Инструмент камеры.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -31,6 +33,8 @@ pub enum ToolId {
     Styles,
     /// Место под ночной режим (photo+). Не реализовано.
     Night,
+    /// Вход на полную страницу настроек (решение 354): круглый пункт шторки с шестерёнкой.
+    Settings,
 }
 
 impl ToolId {
@@ -61,8 +65,10 @@ pub enum ToolOption {
     Raw(RawCapture),
     Timer(TimerSetting),
     Aspect(AspectRatio),
-    Grid(GridSetting),
-    Level(LevelSetting),
+    /// Сетка: выбор уходит владельцу настроек (`Effect::Settings`), экран значение не хранит (решение 346).
+    Grid(Aid),
+    /// Уровень: то же.
+    Level(Aid),
     /// Пресет в карточке Styles. Список вариантов динамический (берётся из `LookFacts::presets`), поэтому вариант
     /// несёт идентификатор пресета, а не значение настройки съёмки.
     Style(PresetId),

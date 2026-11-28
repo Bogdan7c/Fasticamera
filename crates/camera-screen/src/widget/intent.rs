@@ -82,6 +82,12 @@ pub enum ButtonId {
     CalibrationChip(u8),
     /// Таблетка ряда действий карточки пресетов (NEW / RENAME / SAVE / DELETE) по номеру в ряду.
     CalibrationAction(u8),
+    /// Весь список строк страницы настроек: одно нажатие на узел, строку решает список по точке (`ListGroup`).
+    SettingsRows,
+    /// «‹» в шапке страницы настроек.
+    SettingsBack,
+    /// Подложка страницы настроек: гасит касания, не дающие ничего другого (тап по пустому месту).
+    SettingsPage,
 }
 
 /// Намерение жеста.
@@ -147,6 +153,8 @@ pub enum ScreenGesture {
     CalibrationMenuClosePan,
     /// Пан шкалы карточки белого в разделе калибровки (в глазных осях; свой номер, как у кнопок карточки).
     SectionWhiteRulerPan,
+    /// Вертикальная прокрутка страницы настроек.
+    SettingsListPan,
 }
 
 impl ScreenGesture {

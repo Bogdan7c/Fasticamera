@@ -10,7 +10,7 @@ use crate::focus::FocusIndicator;
 use crate::look_test_support::look_facts;
 use crate::modes::CaptureMode;
 use crate::outcome::{ActionOutcome, NoChangeReason, Rejection};
-use crate::settings::{AspectRatio, FlashMode, GridSetting, LevelSetting, RawCapture, TimerSetting};
+use crate::settings::{AspectRatio, FlashMode, RawCapture, TimerSetting};
 use crate::state::PanelState;
 use crate::test_support::{Screen, at_ms, facts_with_point};
 use crate::tools::{ToolId, ToolOption};
@@ -81,8 +81,8 @@ fn every_menu_tool_has_a_working_submenu_option() {
         ToolOption::Raw(RawCapture::On),
         ToolOption::Timer(TimerSetting::Seconds5),
         ToolOption::Aspect(AspectRatio::Square),
-        ToolOption::Grid(GridSetting::On),
-        ToolOption::Level(LevelSetting::On),
+        ToolOption::Grid(settings_contract::Aid::On),
+        ToolOption::Level(settings_contract::Aid::On),
     ];
     // Один экран на все инструменты: после выбора карточка остаётся, «‹» возвращает в меню.
     let mut screen = Screen::ready();
@@ -100,8 +100,6 @@ fn every_menu_tool_has_a_working_submenu_option() {
     assert_eq!(settings.raw, RawCapture::On);
     assert_eq!(settings.timer, TimerSetting::Seconds5);
     assert_eq!(settings.aspect, AspectRatio::Square);
-    assert_eq!(settings.grid, GridSetting::On);
-    assert_eq!(settings.level, LevelSetting::On);
 }
 
 #[test]
@@ -257,7 +255,10 @@ fn changing_the_aspect_sends_new_framing_and_hides_the_focus_indicator() {
 
     let expected = screen.state.layout().expect("раскладка");
     let expected = crate::test_support::plain_framing(expected, AspectRatio::SixteenByNine);
-    assert_eq!(changed.effects, [Effect::Viewfinder(expected.clone())]);
+    assert_eq!(
+        crate::test_support::without_memory(&changed.effects),
+        [Effect::Viewfinder(expected.clone())]
+    );
     assert_eq!(expected.zoom.aspect, CropAspect::SIXTEEN_BY_NINE);
     // Место — кадр 16:9 из раскладки (≈ 102–885 pt), а не кадр 4:3.
     assert!((f64::from(expected.destination.top) * 982.67 - 102.4).abs() < 0.2);
@@ -282,7 +283,7 @@ fn changing_the_aspect_with_a_visible_indicator_also_resets_the_cameras_point() 
 
     assert_eq!(screen.state.focus().indicator(), FocusIndicator::Hidden);
     assert!(matches!(
-        changed.effects.as_slice(),
+        crate::test_support::without_memory(&changed.effects).as_slice(),
         [
             Effect::Camera(ScreenCameraIntent::ResetPointOfInterest),
             Effect::Viewfinder(_)
@@ -344,7 +345,10 @@ fn changing_the_aspect_sends_no_reset_when_the_camera_holds_no_point() {
         "лишнее намерение: {:?}",
         changed.effects
     );
-    assert!(matches!(changed.effects.as_slice(), [Effect::Viewfinder(_)]));
+    assert!(matches!(
+        crate::test_support::without_memory(&changed.effects).as_slice(),
+        [Effect::Viewfinder(_)]
+    ));
 }
 
 #[test]

@@ -67,6 +67,7 @@ fn develop_and_check(
             crop,
             readback,
             rotation,
+            flip: Default::default(),
         },
         |_, _| {},
     );

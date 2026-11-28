@@ -16,5 +16,6 @@
 pub mod dng;
 pub mod exif;
 pub mod jpeg_exif;
+pub(crate) mod orientation;
 pub mod service;
 pub mod tiff;

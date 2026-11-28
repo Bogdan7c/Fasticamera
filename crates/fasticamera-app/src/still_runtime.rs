@@ -40,6 +40,7 @@ use crate::still_capture_service::{FlashRouteEntry, StillCaptureParts, StillCapt
 use crate::still_choice_log::ChoiceEntry;
 use crate::still_event_forwarder::DevelopEventForwarder;
 use crate::still_phase_log::{PhaseBatch, PhaseCursor};
+use crate::still_plan_settings::StillPlanSettingsSource;
 use crate::still_render_port::{RenderTargetRoute, StillRenderPort};
 use crate::still_screen_ledger::{StillScreenLedger, StillThumbnailSink};
 
@@ -65,6 +66,8 @@ pub struct StillRuntimeDeps {
     /// Мост итогов вспышки от камеры к рендеру; движок камеры держит его как наблюдателя, а запуск службы
     /// подключает к нему поток рендера (поздняя привязка).
     pub flash_relay: Arc<FlashStillRelay>,
+    /// Ячейка настроек плана (сессия 16): владелец настроек пишет в неё, сервис снимка читает на каждом нажатии.
+    pub plan_settings: StillPlanSettingsSource,
 }
 
 /// Собранный снимок: владелец службы и набор для экрана.
@@ -108,6 +111,7 @@ impl StillRuntime {
             ledger: Arc::clone(&ledger),
             events: Arc::clone(&events),
             flash_camera: deps.flash_camera,
+            plan_settings: deps.plan_settings,
             journal_capacity: config.journal_capacity,
         }));
         let monitor = Arc::new(RealMonitor {
@@ -144,6 +148,9 @@ pub struct StillAssembly {
     /// Служба записи; `None` — работает фейк (причина в диагностике набора).
     pub service: Option<StillService>,
     pub capture: CaptureWiring,
+    /// Ячейка настроек плана снимка: ТА ЖЕ, что читает сервис снимка на каждом нажатии. Владелец настроек пишет в неё
+    /// ([`StillPlanSettingsSource::replace`]); при запасном фейке читателя нет, запись безвредна.
+    pub plan_settings: StillPlanSettingsSource,
 }
 
 /// Поднимает настоящий снимок или, если не получилось, ЯВНЫЙ запасной фейк.
@@ -158,24 +165,27 @@ pub fn start_still_or_fallback(
 ) -> StillAssembly {
     let deps = match prerequisites {
         Ok(deps) => deps,
-        Err(reason) => return fallback(screen, reason),
+        Err(reason) => return fallback(screen, reason, StillPlanSettingsSource::default()),
     };
+    let plan_settings = deps.plan_settings.clone();
     match StillRuntime::start(photo, deps) {
         Ok(runtime) => {
             let (service, backend) = runtime.into_parts();
             StillAssembly {
                 service: Some(service),
                 capture: CaptureWiring::Backend(backend),
+                plan_settings,
             }
         }
-        Err(error) => fallback(screen, format!("служба снимков не запустилась: {error}")),
+        Err(error) => fallback(screen, format!("служба снимков не запустилась: {error}"), plan_settings),
     }
 }
 
-fn fallback(screen: &CameraScreenConfig, reason: String) -> StillAssembly {
+fn fallback(screen: &CameraScreenConfig, reason: String, plan_settings: StillPlanSettingsSource) -> StillAssembly {
     StillAssembly {
         service: None,
         capture: CaptureWiring::Backend(CaptureBackend::fake_fallback(screen, reason)),
+        plan_settings,
     }
 }
 

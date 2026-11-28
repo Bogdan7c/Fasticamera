@@ -34,7 +34,7 @@ use camera_contract::capture_result::CaptureResultMeta;
 use camera_contract::flash::PreflashSamples;
 use camera_contract::ids::CameraId;
 use camera_contract::scene_change::PointObsolete;
-use camera_contract::three_a::{DirectiveGeneration, MainsFrequency, RequestOrigin};
+use camera_contract::three_a::{DirectiveGeneration, FlickerProtectionSetting, MainsFrequency, RequestOrigin};
 
 use super::config::OwnExposureConfig;
 use super::flicker::FlickerProtection;
@@ -205,6 +205,16 @@ impl ExposureController for RawStatsExposure {
         seen: Option<DirectiveGeneration>,
     ) -> Option<(DirectiveGeneration, PointObsolete)> {
         self.proposals.point_obsolete_newer_than(seen)
+    }
+
+    fn set_flicker_protection(&mut self, setting: FlickerProtectionSetting) -> PlanRefresh {
+        // Целевое произведение «выдержка × ISO» не меняется, меняется только то, как оно делится на выдержку и
+        // ISO (кратность выдержки). Предложения рендера и память потока не трогаем: защита их не касается.
+        if self.flicker.set(setting) {
+            PlanRefresh::Changed
+        } else {
+            PlanRefresh::Unchanged
+        }
     }
 
     fn reset_for_new_stream(&mut self) {

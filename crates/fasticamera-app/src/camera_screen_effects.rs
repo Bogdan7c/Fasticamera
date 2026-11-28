@@ -29,7 +29,7 @@ use camera_contract::zoom::{LensIntent, LensIntentChannel, StandbyDemand, ZoomGe
 use camera_core::white::WhiteFollowPause;
 use camera_core::{CameraHandle, CommandId, CommandRejected};
 use camera_screen::shutter::{CaptureFailureReason, CaptureOutcome, ShotRequest};
-use camera_screen::{Effect, FramingIntent, ScreenAction, ScreenCameraIntent, WhiteTrackingHold};
+use camera_screen::{CameraActivityWish, Effect, FramingIntent, ScreenAction, ScreenCameraIntent, WhiteTrackingHold};
 use look_contract::LookIntent;
 use render_loop::viewfinder::{
     FramingCrop, FramingDestination, NormalizedScreenRect, ViewfinderCommand, ViewfinderFraming,
@@ -40,13 +40,14 @@ use shell_contract::haptics::{HapticOutcome, HapticPattern, HapticsService};
 use shell_contract::still_media::ShutterSoundService;
 use shell_contract::text_input::TextPurpose;
 
+use crate::app_settings::SettingsRuntime;
 use crate::camera_screen_capture::{CaptureService, SubmitOutcome, SubmitRejection};
-use crate::camera_white_effects::{ManualWhiteEdit, PendingWhite, WhiteEffects, WhiteIntentCounters};
-use crate::camera_white_hold::{WhiteHoldCounters, WhiteHoldLink};
-use crate::look_effects::{LookCounters, LookEffects};
+use crate::camera_white_effects::{ManualWhiteEdit, PendingWhite, WhiteEffects};
+use crate::camera_white_hold::WhiteHoldLink;
+use crate::look_effects::LookEffects;
 use crate::look_service::LookHandle;
-use crate::scope_effects::{ScopeCounters, ScopeEffects};
-use crate::text_effects::{TextEffects, TextRequestCounters};
+use crate::scope_effects::ScopeEffects;
+use crate::text_effects::TextEffects;
 use crate::text_input_broker::TextInputBroker;
 use crate::viewfinder_control::{ControlDelivery, RenderAdjustment, RenderControl};
 
@@ -117,161 +118,7 @@ impl CameraIntentPort for AbsentCameraPort {
     }
 }
 
-/// Счётчики намерений камере.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct CameraIntentCounters {
-    pub sent: u64,
-    pub queue_full: u64,
-    pub engine_stopped: u64,
-    pub no_engine: u64,
-    /// Досылки желаемого EV, принятые очередью движка (в `sent` не входят: это повтор, а не новое намерение).
-    pub exposure_resends_accepted: u64,
-    /// Досылки, снова упёршиеся в полную очередь (значение остаётся ждать).
-    pub exposure_resends_queue_full: u64,
-    /// Досылки, от которых отказались навсегда: движок остановлен или его нет.
-    pub exposure_resends_abandoned: u64,
-}
-
-/// Сколько последних времён принятых вибраций помнит [`RecentHapticTimes`] (с запасом на 30 рисок колеса за жест).
-pub const RECENT_HAPTICS_CAPACITY: usize = 32;
-
-/// Времена кадров (шкала часов потока рендера, нс), на которых принята последняя вибрация, — кольцо фиксированной
-/// длины. Нужно сценарию, чтобы судить «промежуток между вибрациями» ОКНОМ одного шага, а не наименьшим за всю жизнь
-/// процесса (одна пара в одном кадре до сценария обнулила бы такой минимум навсегда). Копируемое: живёт в счётчиках.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RecentHapticTimes {
-    nanos: [i64; RECENT_HAPTICS_CAPACITY],
-    /// Сколько вибраций принято за всё время (больше ёмкости — старые вытеснены).
-    total: u64,
-}
-
-impl Default for RecentHapticTimes {
-    fn default() -> Self {
-        Self {
-            nanos: [0; RECENT_HAPTICS_CAPACITY],
-            total: 0,
-        }
-    }
-}
-
-impl RecentHapticTimes {
-    fn push(&mut self, at: MonotonicNanos) {
-        let slot = (self.total % RECENT_HAPTICS_CAPACITY as u64) as usize;
-        self.nanos[slot] = at.as_nanos();
-        self.total += 1;
-    }
-
-    /// Кольцо с заданными временами (для тестов потребителей кольца: сценарий `zoom`).
-    #[cfg(test)]
-    pub(crate) fn from_times(times: &[MonotonicNanos]) -> Self {
-        let mut recent = Self::default();
-        for time in times {
-            recent.push(*time);
-        }
-        recent
-    }
-
-    /// Сколько вибраций принято за всё время.
-    pub fn total(&self) -> u64 {
-        self.total
-    }
-
-    /// Времена принятых вибраций, которые ещё помнит кольцо, от старых к новым.
-    pub fn retained(&self) -> Vec<MonotonicNanos> {
-        let kept = self.total.min(RECENT_HAPTICS_CAPACITY as u64);
-        (self.total - kept..self.total)
-            .map(|index| MonotonicNanos::from_nanos(self.nanos[(index % RECENT_HAPTICS_CAPACITY as u64) as usize]))
-            .collect()
-    }
-}
-
-/// Счётчики хаптики по видам итога.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct HapticCounters {
-    pub queued: u64,
-    pub unsupported: u64,
-    pub not_attached: u64,
-    pub backpressure: u64,
-    /// Когда принимались последние вибрации (метки — время кадра UI, на котором исполнитель принял вибрацию).
-    /// Быстрая прокрутка колеса зума не должна «смазывать» мотор в гул (решение 112): ограничитель частоты стоит в
-    /// виджете и решает по ВРЕМЕНИ СОБЫТИЙ КАСАНИЯ, а не кадра UI — это другие часы, и два принятых тика могут получить
-    /// метки одного кадра. Поэтому по этим меткам промежутки НЕ судят (сценарий `zoom` сверяет только число
-    /// вибраций); интервал ограничителя доказывают юнит-тесты `ui-kit` на времени касаний.
-    pub recent_queued: RecentHapticTimes,
-}
-
-/// Счётчики намерений объектива (сессия 13): ящик «последнее побеждает».
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct LensCounters {
-    /// Намерений положено в ящик (в том числе заменивших ещё не прочитанное движком).
-    pub published: u64,
-    /// Из них при публикации движок уже был привязан и получил толчок.
-    pub wakes_delivered: u64,
-    /// Из них движок ещё не привязан: толчок пропущен, `bind` досылает его сам.
-    pub wakes_before_engine_bound: u64,
-}
-
-/// Счётчики команд оболочке (галерея).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ShellCommandCounters {
-    pub queued: u64,
-    pub not_attached: u64,
-    pub backpressure: u64,
-}
-
-/// Счётчики команд рендеру «место видоискателя».
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct FramingCounters {
-    /// Команда лежит в ящике потока рендера.
-    pub delivered: u64,
-    /// Поток рендера уже завершён.
-    pub render_gone: u64,
-    /// Рендер не поднимался.
-    pub render_unavailable: u64,
-    /// Прямоугольник экрана не прошёл проверку типа рендера (команда не отправлена).
-    pub invalid_rect: u64,
-}
-
-/// Счётчики запросов снимка.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct CaptureCounters {
-    pub accepted: u64,
-    pub rejected_busy: u64,
-    pub rejected_unavailable: u64,
-}
-
-/// Счётчики звука затвора: итог каждой попытки по виду (звук — украшение, отказ не ломает снимок).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ShutterSoundCounters {
-    /// Команда поставлена в очередь платформы.
-    pub queued: u64,
-    /// Платформа не подключена (Activity нет): играть некому.
-    pub not_attached: u64,
-    /// Очередь команд платформы переполнена: звук отброшен.
-    pub backpressure: u64,
-}
-
-/// Все счётчики исполнителя.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct EffectCounters {
-    pub camera: CameraIntentCounters,
-    pub haptics: HapticCounters,
-    pub gallery: ShellCommandCounters,
-    pub framing: FramingCounters,
-    pub capture: CaptureCounters,
-    pub shutter_sound: ShutterSoundCounters,
-    pub lens: LensCounters,
-    /// Вид картинки и пресеты (решение 178): отказы библиотеки, доставка рендеру, запись файла.
-    pub look: LookCounters,
-    /// Цветовые приборы (14h): доставка намерений рендеру.
-    pub scopes: ScopeCounters,
-    /// Просьбы экрана спросить имя пресета (решение 197): исходы по видам.
-    pub text: TextRequestCounters,
-    /// Ручное белое и команда «взять» (white-balance 02): принятое, отказы, досылки, недоставленные команды.
-    pub white: WhiteIntentCounters,
-    /// Пауза слежения за белым на время раздела калибровки: принятое и отказы (решение 289).
-    pub white_hold: WhiteHoldCounters,
-}
+pub use crate::camera_screen_effects_counters::*;
 
 /// Сервисы, которым адресованы эффекты (собираются композицией один раз на экран).
 pub struct EffectTargets {
@@ -308,6 +155,8 @@ pub struct EffectExecutor {
     white: WhiteEffects,
     /// Пауза слежения за белым: желаемое против принятого (см. [`WhiteHoldLink`]).
     white_hold: WhiteHoldLink,
+    /// Исполнитель настроек пользователя; `None` — в сборке нет хранилища настроек (тесты, стенды).
+    settings: Option<Box<SettingsRuntime>>,
 }
 
 /// Конец жизни исполнителя = конец жизни экрана: источник кадров снимают сценарий, рендер или переустановка, и
@@ -318,6 +167,11 @@ pub struct EffectExecutor {
 impl Drop for EffectExecutor {
     fn drop(&mut self) {
         self.release_standby_demand();
+        // Камера не должна остаться на паузе настроек из-за исчезнувшего экрана (сценарий снял экран, рендер его
+        // уронил): снимаем её тем же способом, что и спрос соседа.
+        if let Some(settings) = &mut self.settings {
+            settings.release_pause();
+        }
     }
 }
 
@@ -333,7 +187,25 @@ impl EffectExecutor {
             pending_exposure_bias: None,
             white: WhiteEffects::default(),
             white_hold: WhiteHoldLink::default(),
+            settings: None,
         }
+    }
+
+    /// Подключает исполнитель настроек: эффекты `Settings` / `RememberShooting` исполняются им, вибро-отклик
+    /// подчиняется настройке, а значения настроек доносятся до получателей (см. [`Self::drive_settings`]).
+    #[must_use]
+    pub fn with_settings(mut self, settings: SettingsRuntime) -> Self {
+        self.settings = Some(Box::new(settings));
+        self
+    }
+
+    /// Каждый кадр: доносит настройки до получателей и ведёт паузу камеры; возвращает действия экрану (факты
+    /// настроек, запомненная съёмка). Без исполнителя настроек — пусто.
+    pub fn drive_settings(&mut self, wish: CameraActivityWish) -> Vec<ScreenAction> {
+        self.settings
+            .as_mut()
+            .map(|settings| settings.drive(wish))
+            .unwrap_or_default()
     }
 
     /// Подключает брокер запросов текста (решение 197): без него просьба экрана «спроси имя» получает
@@ -424,6 +296,11 @@ impl EffectExecutor {
         EffectCounters {
             white: self.white.counters(),
             white_hold: self.white_hold.counters(),
+            settings: self
+                .settings
+                .as_ref()
+                .map(|settings| settings.counters())
+                .unwrap_or_default(),
             look: self.look.counters(),
             scopes: self.scopes.counters(),
             text: self.text.counters(),
@@ -446,6 +323,14 @@ impl EffectExecutor {
                 Effect::Capture(request) => feedback.extend(self.submit_capture(request)),
                 Effect::PlayShutterSound => self.play_shutter_sound(),
                 Effect::CleanView(view) => self.look.set_clean_view(view, self.targets.render.as_ref()),
+                Effect::Settings(change) => {
+                    feedback.extend(self.settings.as_mut().and_then(|s| s.apply_change(change)))
+                }
+                Effect::RememberShooting(memory) => {
+                    if let Some(settings) = &mut self.settings {
+                        settings.remember_shooting(memory);
+                    }
+                }
                 Effect::RequestText { purpose, initial_text } => {
                     feedback.push(self.request_text(purpose, initial_text));
                 }
@@ -545,6 +430,14 @@ impl EffectExecutor {
     }
 
     fn play_haptic(&mut self, pattern: HapticPattern) {
+        // Настройка «Вибро-отклик: выкл» глушит весь отклик экрана (считается в счётчиках настроек).
+        if self
+            .settings
+            .as_mut()
+            .is_some_and(|settings| !settings.haptics_allowed())
+        {
+            return;
+        }
         let counters = &mut self.counters.haptics;
         match self.targets.haptics.play(pattern) {
             HapticOutcome::Queued(_) => {

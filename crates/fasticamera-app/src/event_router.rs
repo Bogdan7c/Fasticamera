@@ -22,6 +22,7 @@ use shell_contract::thermal_policy::ThermalPolicy;
 
 use render_loop::mailbox::InboxDelivery;
 
+use crate::app_settings::SettingsWiring;
 use crate::camera_screen_config::CameraScreenConfig;
 use crate::camera_screen_service::{CameraScreenService, ScreenEnvironment};
 use crate::camera_service::{AppVisibility, CameraDispatch, CameraServices};
@@ -108,6 +109,8 @@ pub struct RouterParts {
     pub capture: CaptureWiring,
     /// Библиотека пресетов вида, открытая при старте процесса (`None` — сборка без хранилища пресетов).
     pub look: Option<LookHandle>,
+    /// Настройки пользователя (`None` — сборка без хранилища настроек: ПК-сценарии и тесты).
+    pub settings: Option<SettingsWiring>,
 }
 
 /// Итог одного шага маршрутизатора.
@@ -157,8 +160,12 @@ impl EventRouter {
             camera_screen: {
                 let capture = parts.capture.into_backend(&parts.camera_screen);
                 let service = CameraScreenService::with_capture(parts.camera_screen, capture);
-                match parts.look {
+                let service = match parts.look {
                     Some(look) => service.with_look(look),
+                    None => service,
+                };
+                match parts.settings {
+                    Some(settings) => service.with_settings(settings),
                     None => service,
                 }
             },
@@ -291,6 +298,8 @@ impl EventRouter {
                 let delivery = self.route.paused();
                 log_undelivered(delivery, "paused");
                 log_camera_dispatch(self.camera.app_paused(), "paused");
+                // Процесс в фоне могут убить: правка настроек, ждущая паузу записи, уходит на диск сейчас.
+                self.camera_screen.app_paused();
             }
             ShellEvent::ThermalStatus(reading) => self.thermal_policy.observe(reading),
             ShellEvent::DeviceOrientation(orientation) => {

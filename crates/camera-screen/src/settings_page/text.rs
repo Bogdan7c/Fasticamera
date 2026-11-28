@@ -1,0 +1,332 @@
+//! Тексты страницы настроек — **данные конфига экрана**, а не строки в коде (решение 356).
+//!
+//! Язык интерфейса — английский, как у всей камеры; перевод позже — правка этих данных. Умолчания ниже — английские
+//! тексты `[spec]` решений 355–356; пояснения подстраниц `[estimate]` (формулировки подгоняются на приёмке).
+
+use serde::{Deserialize, Serialize};
+
+/// Все тексты страницы настроек.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SettingsPageText {
+    /// Подпись «назад» на главной странице (ведёт к камере).
+    pub back_to_camera: String,
+    /// Заголовок главной страницы и подпись «назад» на подстраницах.
+    pub settings_title: String,
+    /// Строка «Advanced ›» и заголовок страницы дополнительных настроек.
+    pub advanced_title: String,
+    /// Подписи групп.
+    pub groups: GroupCaptions,
+    /// Названия пунктов (строка страницы и заголовок подстраницы).
+    pub items: ItemLabels,
+    /// Названия вариантов.
+    pub values: ValueTexts,
+    /// Пояснения под группами и подстраницами.
+    pub footnotes: FootnoteTexts,
+    /// Предупреждения владельца настроек.
+    pub notices: NoticeTexts,
+}
+
+/// Подписи групп (рисуются ЗАГЛАВНЫМИ самим списком).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct GroupCaptions {
+    pub notice: String,
+    pub photo: String,
+    pub exposure: String,
+    pub white: String,
+    pub look: String,
+    pub timer: String,
+    pub preserve: String,
+    pub feedback: String,
+    pub advanced_image: String,
+    pub advanced_metering: String,
+    pub advanced_storage: String,
+    pub timer_short: String,
+    pub timer_medium: String,
+    pub timer_long: String,
+    pub preset_builtin: String,
+    pub preset_user: String,
+}
+
+/// Названия пунктов.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ItemLabels {
+    pub photo_format: String,
+    pub heif_quality: String,
+    pub mirror_front: String,
+    pub flicker: String,
+    pub ev_step: String,
+    pub ev_range: String,
+    pub white_on_return: String,
+    pub white_follow_speed: String,
+    pub white_button_side: String,
+    pub startup_preset: String,
+    pub timer_slots: String,
+    pub preserve_aspect: String,
+    pub preserve_raw: String,
+    pub preserve_exposure: String,
+    pub haptics: String,
+    pub jpeg_quality: String,
+    pub lens_shading: String,
+    pub metering: String,
+    pub media_folder: String,
+}
+
+/// Названия вариантов.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ValueTexts {
+    pub format_heif: String,
+    pub format_jpeg: String,
+    pub flicker_off: String,
+    pub flicker_50: String,
+    pub flicker_60: String,
+    pub ev_step_third: String,
+    pub ev_step_half: String,
+    pub ev_step_whole: String,
+    pub ev_range_two: String,
+    pub ev_range_three: String,
+    pub on_return_take: String,
+    pub on_return_keep: String,
+    pub follow_100: String,
+    pub follow_300: String,
+    pub follow_600: String,
+    pub follow_1000: String,
+    pub side_right: String,
+    pub side_left: String,
+    pub preset_last_used: String,
+    pub preset_honest: String,
+    pub preset_as_eye: String,
+    pub preset_missing: String,
+    pub shading_off: String,
+    pub shading_quarter: String,
+    pub shading_half: String,
+    pub shading_three_quarters: String,
+    pub shading_full: String,
+    pub metering_ours: String,
+    pub metering_phone: String,
+    /// Единица секунд в сводке слотов («3 · 5 · 10 s»).
+    pub seconds_unit: String,
+    /// Разделитель в сводке слотов.
+    pub slots_separator: String,
+}
+
+/// Пояснения.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct FootnoteTexts {
+    /// «Со следующего снимка».
+    pub next_shot: String,
+    /// «При следующем запуске».
+    pub next_launch: String,
+    /// Под группой «Сохранять настройки».
+    pub preserve: String,
+    pub photo_format: String,
+    pub heif_quality: String,
+    pub flicker: String,
+    pub ev_step: String,
+    pub ev_range: String,
+    pub white_on_return: String,
+    pub white_follow_speed: String,
+    pub white_button_side: String,
+    pub startup_preset: String,
+    pub timer_slots: String,
+    pub jpeg_quality: String,
+    pub lens_shading: String,
+    pub metering: String,
+    pub media_folder: String,
+}
+
+/// Пара «заголовок + пояснение» предупреждения.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoticeText {
+    pub headline: String,
+    pub detail: String,
+}
+
+impl NoticeText {
+    fn of(headline: &str, detail: &str) -> Self {
+        Self {
+            headline: headline.to_owned(),
+            detail: detail.to_owned(),
+        }
+    }
+}
+
+/// Тексты предупреждений: по одному на вид предупреждения и на состояние хранения.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct NoticeTexts {
+    pub corrupt_file_set_aside: NoticeText,
+    pub newer_schema_kept_untouched: NoticeText,
+    pub save_failed: NoticeText,
+    pub legacy_white_imported: NoticeText,
+    pub saves_refused: NoticeText,
+    pub in_memory_only: NoticeText,
+}
+
+fn owned(text: &str) -> String {
+    text.to_owned()
+}
+
+impl Default for SettingsPageText {
+    fn default() -> Self {
+        Self {
+            back_to_camera: owned("Camera"),
+            settings_title: owned("Settings"),
+            advanced_title: owned("Advanced"),
+            groups: GroupCaptions::default(),
+            items: ItemLabels::default(),
+            values: ValueTexts::default(),
+            footnotes: FootnoteTexts::default(),
+            notices: NoticeTexts::default(),
+        }
+    }
+}
+
+impl Default for GroupCaptions {
+    fn default() -> Self {
+        Self {
+            notice: owned("Notice"),
+            photo: owned("Photo"),
+            exposure: owned("Exposure"),
+            white: owned("White balance"),
+            look: owned("Look"),
+            timer: owned("Timer"),
+            preserve: owned("Preserve settings"),
+            feedback: owned("Feedback"),
+            advanced_image: owned("Image"),
+            advanced_metering: owned("Metering"),
+            advanced_storage: owned("Storage"),
+            timer_short: owned("Short"),
+            timer_medium: owned("Medium"),
+            timer_long: owned("Long"),
+            preset_builtin: owned("Built-in"),
+            preset_user: owned("My presets"),
+        }
+    }
+}
+
+impl Default for ItemLabels {
+    fn default() -> Self {
+        Self {
+            photo_format: owned("Format"),
+            heif_quality: owned("HEIF quality"),
+            mirror_front: owned("Mirror front camera"),
+            flicker: owned("Flicker protection"),
+            ev_step: owned("EV step"),
+            ev_range: owned("EV range"),
+            white_on_return: owned("On return"),
+            white_follow_speed: owned("Follow speed"),
+            white_button_side: owned("White button side"),
+            startup_preset: owned("Startup preset"),
+            timer_slots: owned("Slots"),
+            preserve_aspect: owned("Aspect"),
+            preserve_raw: owned("RAW"),
+            preserve_exposure: owned("Exposure"),
+            haptics: owned("Haptics"),
+            jpeg_quality: owned("JPEG quality"),
+            lens_shading: owned("Lens shading"),
+            metering: owned("Metering"),
+            media_folder: owned("Photo folder"),
+        }
+    }
+}
+
+impl Default for ValueTexts {
+    fn default() -> Self {
+        Self {
+            format_heif: owned("HEIF"),
+            format_jpeg: owned("JPEG"),
+            flicker_off: owned("Off"),
+            flicker_50: owned("50 Hz"),
+            flicker_60: owned("60 Hz"),
+            ev_step_third: owned("1/3"),
+            ev_step_half: owned("1/2"),
+            ev_step_whole: owned("1"),
+            ev_range_two: owned("±2"),
+            ev_range_three: owned("±3"),
+            on_return_take: owned("Take from phone"),
+            on_return_keep: owned("Keep last"),
+            follow_100: owned("0.1 s"),
+            follow_300: owned("0.3 s"),
+            follow_600: owned("0.6 s"),
+            follow_1000: owned("1 s"),
+            side_right: owned("Right"),
+            side_left: owned("Left"),
+            preset_last_used: owned("Last used"),
+            preset_honest: owned("Honest"),
+            preset_as_eye: owned("As the eye"),
+            preset_missing: owned("Unavailable"),
+            shading_off: owned("Off"),
+            shading_quarter: owned("25%"),
+            shading_half: owned("50%"),
+            shading_three_quarters: owned("75%"),
+            shading_full: owned("100%"),
+            metering_ours: owned("Ours"),
+            metering_phone: owned("Phone"),
+            seconds_unit: owned("s"),
+            slots_separator: owned(" · "),
+        }
+    }
+}
+
+impl Default for FootnoteTexts {
+    fn default() -> Self {
+        Self {
+            next_shot: owned("Applies from the next shot."),
+            next_launch: owned("Applies on next launch."),
+            preserve: owned("Keeps your last choice when the camera restarts. Flash and timer always start off."),
+            photo_format: owned("HEIF is smaller at the same quality. JPEG opens everywhere."),
+            heif_quality: owned("Higher quality means bigger files."),
+            flicker: owned(
+                "Lamps on 50 or 60 Hz mains flicker. Protection keeps the exposure a multiple of the flicker period.",
+            ),
+            ev_step: owned("How far one notch of the exposure ruler moves."),
+            ev_range: owned("How far the exposure ruler goes up and down, when the camera allows it."),
+            white_on_return: owned("What the white balance does when you come back to the camera."),
+            white_follow_speed: owned("How fast the white balance glides when it follows the phone."),
+            white_button_side: owned("Which side of the shutter the white button sits on."),
+            startup_preset: owned("Which look the camera starts with. Unsaved edits are dropped at launch."),
+            timer_slots: owned("Three delays for the timer, always growing from short to long."),
+            jpeg_quality: owned("Used when the format is JPEG."),
+            lens_shading: owned("Evens out the dark corners of the lens."),
+            metering: owned("Who measures the light: our own metering or the phone's."),
+            media_folder: owned("Where new photos are saved."),
+        }
+    }
+}
+
+impl Default for NoticeTexts {
+    fn default() -> Self {
+        Self {
+            corrupt_file_set_aside: NoticeText::of(
+                "Settings were reset",
+                "The settings file was damaged. It was set aside and the defaults are used.",
+            ),
+            newer_schema_kept_untouched: NoticeText::of(
+                "Settings from a newer version",
+                "The settings file was written by a newer app. It is left untouched and changes are not saved.",
+            ),
+            save_failed: NoticeText::of(
+                "Settings were not saved",
+                "The last change could not be written. It works until the app closes.",
+            ),
+            legacy_white_imported: NoticeText::of(
+                "White balance choices imported",
+                "Your earlier white balance choices were moved into these settings.",
+            ),
+            saves_refused: NoticeText::of(
+                "Changes are not saved",
+                "The settings file cannot be written, so changes last only until the app closes.",
+            ),
+            in_memory_only: NoticeText::of(
+                "Settings are not stored",
+                "Settings could not be loaded from storage. Changes last only until the app closes.",
+            ),
+        }
+    }
+}

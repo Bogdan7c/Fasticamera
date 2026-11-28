@@ -23,6 +23,8 @@ roles = ["platform_neutral", "android_platform", "gpu", "output", "composition_r
 "still-contract" = "platform_neutral"
 "look-contract" = "platform_neutral"
 "look-presets" = "platform_neutral"
+"settings-contract" = "platform_neutral"
+"app-config" = "platform_neutral"
 "scope-contract" = "platform_neutral"
 "scope-model" = "platform_neutral"
 "camera-ndk-sys" = "android_platform"
@@ -142,6 +144,35 @@ applies_to_crates = [
 ]
 forbid = ["look-presets"]
 reason = "хранилище пресетов (файл, поток записи) видит только сборка приложения fasticamera-app, решение 178"
+
+[[rules]]
+id = "settings-contract-is-leaf"
+applies_to_crates = ["settings-contract"]
+forbid = []
+forbid_other_crates = true
+reason = "settings-contract — словарь настроек без логики и без зависимостей от других crate-ов проекта (лист, как look-contract), решения 346–353"
+
+[[rules]]
+id = "app-config-vocabulary-only"
+applies_to_crates = ["app-config"]
+forbid = [
+  "camera-contract", "shell-contract", "still-contract", "look-contract", "look-presets", "camera-core",
+  "camera-android", "camera-ndk-sys", "raw-frame-stream", "isp-model", "isp-vulkan", "scene-estimation",
+  "render-loop", "gpu-vulkan", "ui-core", "ui-kit", "ui-draw", "ui-render-vulkan", "camera-screen",
+  "photo-output", "android-shell", "scope-contract", "scope-model",
+]
+reason = "app-config — единственный владелец settings.json: видит только словарь settings-contract, решения 346–353"
+
+[[rules]]
+id = "app-config-only-for-app"
+applies_to_crates = [
+  "camera-contract", "shell-contract", "still-contract", "look-contract", "look-presets", "camera-core", "camera-android",
+  "camera-ndk-sys", "raw-frame-stream", "isp-model", "isp-vulkan", "scene-estimation", "render-loop",
+  "gpu-vulkan", "ui-core", "ui-kit", "ui-draw", "ui-render-vulkan", "camera-screen", "photo-output",
+  "android-shell", "scope-contract", "scope-model", "settings-contract",
+]
+forbid = ["app-config"]
+reason = "хранилище настроек (файл, поток записи) видит только сборка приложения fasticamera-app; остальные получают значения параметрами и снимок через контракт, решения 346–353"
 
 [[rules]]
 id = "ui-core-mechanics-only"

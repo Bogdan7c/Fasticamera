@@ -16,6 +16,7 @@
 //! * [`AttentionTokens`] — мерцание ожидания и тряска отказа;
 //! * [`DiscPadTokens`] — ведение и вид «точки в круге» (K12);
 //! * [`PanelTokens`], [`BannerTokens`], [`FocusTokens`], [`ShutterTokens`] — размеры и параметры K7–K10;
+//! * [`ListTokens`], [`NavigationTokens`] — сгруппированный список и шапка страницы (сессия 16);
 //! * [`UiKitTokens`] — все вместе: serde-конфиг с `Default` и `validate()`.
 
 mod arc_scale;
@@ -27,7 +28,9 @@ mod elements;
 mod error;
 mod glass;
 mod haptics;
+mod list;
 mod motion;
+mod navigation;
 mod points_per_unit;
 mod ruler;
 mod scale_view;
@@ -46,7 +49,9 @@ pub use elements::{BannerTokens, FocusTokens, PanelTokens, ShutterTokens};
 pub use error::TokenError;
 pub use glass::{GlassRole, GlassTokens};
 pub use haptics::{HapticEvent, HapticSetting, HapticTable};
+pub use list::ListTokens;
 pub use motion::{MotionToken, MotionTokens, SnapRole, SpringToken};
+pub use navigation::NavigationTokens;
 pub use points_per_unit::PointsPerUnit;
 pub use ruler::RulerTokens;
 pub use scale_view::ScaleTickTokens;
@@ -77,6 +82,10 @@ pub struct UiKitTokens {
     /// Мерцание ожидания и тряска отказа.
     pub attention: AttentionTokens,
     pub disc_pad: DiscPadTokens,
+    /// Сгруппированный список: строки, карточки, переключатель (сессия 16, решение 355).
+    pub list: ListTokens,
+    /// Шапка страницы: «назад» и заголовок (сессия 16).
+    pub navigation: NavigationTokens,
 }
 
 impl UiKitTokens {
@@ -97,6 +106,8 @@ impl UiKitTokens {
         self.arc_scale.validate()?;
         self.ruler.validate()?;
         self.attention.validate()?;
-        self.disc_pad.validate()
+        self.disc_pad.validate()?;
+        self.list.validate()?;
+        self.navigation.validate()
     }
 }

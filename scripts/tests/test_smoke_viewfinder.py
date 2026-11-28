@@ -542,9 +542,9 @@ class DeviceSmokeViewfinderTest(unittest.TestCase):
                 rejected = self.run_smoke("viewfinder", [], extra_arguments=("--exposure-controller", bad))
                 self.assertEqual(rejected.returncode, 64, rejected.stderr)
 
-    def test_smoke_runs_always_turn_the_owners_white_memory_off(self) -> None:
-        """Прогон не читает белую владельца и не портит её: intent ВСЕГДА несёт ``white_memory none``, с любыми
-        другими флагами и в обоих вариантах приложения."""
+    def test_smoke_runs_always_turn_the_owners_white_memory_and_settings_off(self) -> None:
+        """Прогон не читает белую и настройки владельца и не портит их: intent ВСЕГДА несёт ``white_memory none`` и
+        ``settings_memory none``, с любыми другими флагами и в обоих вариантах приложения."""
         for extra_arguments in ((), ("--variant", "release"), ("--exposure-controller", "vendor")):
             with self.subTest(extra_arguments=extra_arguments):
                 self.adb_log.write_text("", encoding="utf-8")
@@ -554,9 +554,10 @@ class DeviceSmokeViewfinderTest(unittest.TestCase):
                 self.assertEqual(completed.returncode, 0, completed.stderr)
                 start = next(call for call in self.adb_calls() if "am start" in call)
                 self.assertIn("-e white_memory none", start)
+                self.assertIn("-e settings_memory none", start)
 
-    def test_deploy_for_the_owner_does_not_touch_the_white_memory(self) -> None:
-        """``device-deploy.sh`` ставит приложение для жизни: память белой работает как в продукте, extra не шлётся."""
+    def test_deploy_for_the_owner_does_not_touch_the_white_memory_or_settings(self) -> None:
+        """``device-deploy.sh`` ставит приложение для жизни: память белой и настройки работают как в продукте, extra не шлются."""
         self.logcat_file.write_text("", encoding="utf-8")
         environment = dict(os.environ)
         environment.update(
@@ -576,6 +577,7 @@ class DeviceSmokeViewfinderTest(unittest.TestCase):
         starts = [call for call in self.adb_calls() if "am start" in call]
         self.assertEqual(len(starts), 1, starts)
         self.assertNotIn("white_memory", starts[0])
+        self.assertNotIn("settings_memory", starts[0])
 
     def test_without_stages_no_extra_is_sent(self) -> None:
         completed = self.run_smoke("viewfinder-stage-budget", [result_line(self.BUDGET_OK)])

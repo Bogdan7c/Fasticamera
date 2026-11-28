@@ -163,7 +163,7 @@ impl StandbyCamera for AndroidCameraBackend {
             return Err(RequestFailure::NoSession);
         };
         let env = RequestEnv {
-            config: &self.config,
+            flicker: self.flicker,
             catalog: &self.catalog,
             diagnostics: &self.diagnostics,
         };

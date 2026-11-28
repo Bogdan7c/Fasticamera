@@ -377,6 +377,7 @@ pub fn develop(
             crop,
             readback,
             rotation: still_contract::shot::StillRotation::None,
+            flip: Default::default(),
         },
         |_, _| {},
     )

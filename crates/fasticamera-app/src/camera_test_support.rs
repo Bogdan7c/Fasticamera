@@ -124,6 +124,11 @@ impl CameraBackend for LeverReportingBackend {
         self.inner.set_repeating_request(intent, controls)
     }
 
+    /// Защита от мерцания, с которой движок строит запрос: fake её запоминает (тесты читают `flicker_protection()`).
+    fn set_flicker_protection(&mut self, setting: camera_contract::three_a::FlickerProtectionSetting) {
+        self.inner.set_flicker_protection(setting);
+    }
+
     fn submit_focus_trigger(
         &mut self,
         intent: CaptureIntent,
@@ -258,6 +263,15 @@ impl FakeCameraRig {
     /// То же, но с явным ответом композиции, поднялся ли рендер нашего AE (`Unavailable` — камера
     /// получит вендорский AE, и в ящики никто не пишет).
     pub fn with_product_config_and_render(config: CameraConfig, render: RenderAutoExposure) -> Self {
+        let links = CameraLinks {
+            render_auto_exposure: render,
+            ..CameraLinks::default()
+        };
+        Self::with_product_config_and_links(config, links)
+    }
+
+    /// То же, но с готовыми ящиками связи корня композиции (память белой, открытая запуском настроек).
+    pub fn with_product_config_and_links(config: CameraConfig, links: CameraLinks) -> Self {
         let control = FakeBackendControl::new();
         let diagnostics = Arc::new(BackendDiagnostics::new(config.android.failure_history_capacity));
         let close_device_delay_ms = Arc::new(AtomicU64::new(0));
@@ -266,10 +280,6 @@ impl FakeCameraRig {
         let stream_counters = Arc::new(ScriptedStreamCounters::default());
         let cpu_probe = CpuAccessProbe::disarmed();
         let probe_at_configure = Arc::new(Mutex::new(Vec::new()));
-        let links = CameraLinks {
-            render_auto_exposure: render,
-            ..CameraLinks::default()
-        };
         let auto_exposure = links.auto_exposure.clone();
         let flash_relay = Arc::clone(&links.flash_relay);
         let white_directives = links.white_directives.clone();

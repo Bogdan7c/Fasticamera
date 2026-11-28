@@ -35,6 +35,9 @@ use shell_contract::vsync::VsyncSource;
 use android_shell::package_name::PackageName;
 
 use crate::app_directory::AppDirectory;
+use crate::app_settings::startup_preset::apply_startup_preset;
+use crate::app_settings::translate::still_plan_settings_of;
+use crate::app_settings::{SettingsWiring, open_app_settings};
 use crate::auto_exposure_link::RenderAutoExposure;
 use crate::camera_config::CameraConfig;
 use crate::camera_service::CameraServices;
@@ -54,7 +57,6 @@ use crate::scenario::observing::{ObservingScenario, PlatformFacts, ShellServices
 use crate::still_android_wiring::assemble_still;
 use crate::text_input_broker::TextInputBroker;
 use crate::vulkan_diagnostics::VulkanGpuDiagnostics;
-use crate::white_memory::{WhiteMemoryHandoff, open_white_memory};
 use crate::white_sources::product_white_sources;
 use render_loop::pipeline_cache_store::SharedPipelineCacheStore;
 
@@ -88,6 +90,9 @@ pub enum ShellWiringError {
     /// Конфиг хранилища пресетов вида не годится (его проверяет и `RuntimeConfig::from_json`: сюда доходит только в обход).
     #[error("хранилище пресетов вида: {0}")]
     LookPresets(#[from] look_presets::ConfigError),
+    /// Конфиг хранилища настроек не годится (его проверяет и `RuntimeConfig::from_json`: сюда доходит только в обход).
+    #[error("хранилище настроек: {0}")]
+    AppConfig(#[from] app_config::ConfigError),
 }
 
 /// Ставит оболочку один раз на процесс; повторный вызов — no-op. `package_name` — имя пакета процесса
@@ -101,6 +106,11 @@ pub fn ensure_installed(
     if SHELL_WIRING.get().is_some() {
         return Ok(());
     }
+    // Настройки пользователя открываются ПЕРВЫМИ (сессия 16): память белой → `settings.json` (с разовым переносом
+    // выбора белого) → стартовые значения получателей. Дальше по сборке живёт конфиг С НАЛОЖЕННЫМИ настройками:
+    // рендер, камера и снимок читают его, а не исходный, поэтому стартуют сразу с выбором человека.
+    let settings = open_app_settings(app_directory, config)?;
+    let config = &settings.config;
     // Пресеты вида открываются ДО рендера: начальный вид (активный пресет) обязан действовать с первого кадра
     // видоискателя, поэтому уходит бэкенду при сборке, а не командой после старта.
     let look = open_look_service(
@@ -108,6 +118,12 @@ pub fn ensure_installed(
         config.look_presets(),
         &catalog_environment(config.render()),
     )?;
+    // «Пресет при запуске» выбирается до первого чтения рецепта ниже; правки поверх прошлого пресета сбрасываются.
+    apply_startup_preset(
+        &look.handle,
+        settings.snapshot.settings.look.startup,
+        config.look_presets(),
+    );
     let thermal_policy = Arc::new(ThermalPolicy::new(config.thermal_policy())?);
     let handles = android_shell::android::install(config.shell(), package_name)?;
     let services = handles.services;
@@ -120,16 +136,16 @@ pub fn ensure_installed(
     let lens_shading_for_saturation = lens_shading.clone();
     // Ящики связи камеры с рендером один набор на процесс: AWB и наш AE. Камера получает свою половину,
     // рендер — свою (клоны делят состояние).
-    // Память белой открывается ДО движка: стартовая белая (запомненная или запасной свет) известна при его сборке.
-    let white_memory = open_white_memory(app_directory, &config.camera().white_memory);
+    // Память белой уже открыта запуском настроек (раньше всего): стартовая белая известна при сборке движка, а
+    // правило возврата и скорость слежения в ней — из настроек пользователя.
     let mut links = CameraLinks {
-        white_memory: WhiteMemoryHandoff::holding(white_memory),
+        white_memory: settings.white_memory.clone(),
         // Ёмкость памяти итогов вспышки — та же, что у журнала снимков (конфиг `photo.journal_capacity`).
         flash_relay: Arc::new(FlashStillRelay::new(config.photo().journal_capacity)),
         ..CameraLinks::default()
     };
     // Реестр источников белого собирается здесь, из конфига рендера: рендеру и движку источники не вшиты.
-    let mut render_links = links.render_side(config.camera().exposure_controller);
+    let mut render_links = links.render_side(config.camera().exposure_controller_or_default());
     render_links.white.sources = product_white_sources(config.render());
     // Точка фиксации лога рецепта (14o): рецепт, с которым стартует процесс. Release пишет его в logcat.
     crate::look_recipe_log::log_recipe(
@@ -163,6 +179,10 @@ pub fn ensure_installed(
     let camera = start_android_camera(config.camera(), lens_shading, &raw_stream, links);
     // Снимок: настоящая служба, если есть рендер, камера и паспорт телефона; иначе явный запасной фейк.
     let still = assemble_still(config, &services, render.still, &camera, flash_relay);
+    // План снимка стартует со значениями настроек (качество, каталог, зеркало, виньетирование) — до первого кадра.
+    still
+        .plan_settings
+        .replace(still_plan_settings_of(&settings.snapshot.settings));
     let (router, starter) = EventRouter::new(RouterParts {
         events: handles.events,
         services: shell_services(&services),
@@ -176,6 +196,10 @@ pub fn ensure_installed(
         camera_screen: config.camera_screen().clone(),
         capture: still.capture,
         look: Some(look.handle),
+        settings: Some(SettingsWiring {
+            store: settings.store.clone(),
+            still_plan: still.plan_settings.clone(),
+        }),
     });
     // Диалог ввода текста (решение 197): брокер ведёт запросы и ответы. Приёмник итогов подключит экран камеры
     // (`TextInputBroker::set_sink`), пока его нет — ответы считаются и логируются.

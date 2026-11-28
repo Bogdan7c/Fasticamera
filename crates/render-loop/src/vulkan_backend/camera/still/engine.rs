@@ -22,7 +22,6 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use camera_contract::frame_passport::StreamPassport;
-use isp_model::lens_shading::LensShadingControl;
 use isp_model::look::model::LookModelSettings;
 use raw_frame_stream::SnapshotRingFrames;
 use still_contract::develop::{DevelopFailure, PrimaryTargetOffer};
@@ -64,8 +63,6 @@ pub struct StillEngine<G: StillGpu> {
     pub(super) config: StillDevelopConfig,
     /// Ручки тона видоискателя: снимок проявляется тем же тоном (`viewfinder.tone`).
     pub(super) tone: ViewfinderToneConfig,
-    /// Коррекция виньетирования: снимок использует ту же секцию, что видоискатель (`viewfinder.lens_shading`).
-    pub(super) lens_shading: LensShadingControl,
     /// Модель вида картинки (`viewfinder.look_model`): снимок переводит ручки в формулы по той же модели, что
     /// видоискатель; сами значения ручек — из плана снимка (момент нажатия).
     pub(super) look_model: Arc<LookModelSettings>,
@@ -91,14 +88,6 @@ pub struct StillEngine<G: StillGpu> {
 }
 
 impl<G: StillGpu> StillEngine<G> {
-    /// Тот же движок с управлением виньетированием из конфига (`viewfinder.lens_shading`): снимок проявляется
-    /// с той же коррекцией, что видоискатель. Вызывается при создании, до первого снимка.
-    #[must_use]
-    pub fn with_lens_shading(mut self, lens_shading: LensShadingControl) -> Self {
-        self.lens_shading = lens_shading;
-        self
-    }
-
     /// Тот же движок с моделью вида из конфига (`viewfinder.look_model`): та же, что у видоискателя.
     #[must_use]
     pub fn with_look_model(mut self, look_model: Arc<LookModelSettings>) -> Self {
@@ -120,7 +109,6 @@ impl<G: StillGpu> StillEngine<G> {
         Self {
             config,
             tone,
-            lens_shading: LensShadingControl::default(),
             look_model: Arc::new(LookModelSettings::default()),
             ring,
             clock,

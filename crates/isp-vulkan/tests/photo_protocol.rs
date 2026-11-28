@@ -104,6 +104,7 @@ fn calls_out_of_order_are_explicit_errors_and_do_not_corrupt_the_development() {
         crop,
         readback: RgbaReadback::NotNeeded,
         rotation: StillRotation::None,
+        flip: Default::default(),
     };
     // Настоящее доказательство завершения (пустая работа): подтверждать им при отсутствии записанных полос нельзя.
     let spare_proof = run_one_shot_blocking(&context, |_| Ok(())).unwrap();
@@ -216,6 +217,7 @@ fn finish_with_host_copy_refuses_when_the_writing_work_was_not_reported() {
             crop,
             readback: RgbaReadback::ForJpeg,
             rotation: StillRotation::None,
+            flip: Default::default(),
         })
         .unwrap();
     for _ in 0..start.slice_count {
@@ -275,6 +277,7 @@ fn bad_requests_are_refused_without_leaving_a_development_or_objects() {
             crop,
             readback: RgbaReadback::ForJpeg,
             rotation: StillRotation::None,
+            flip: Default::default(),
         });
         assert!(
             matches!(result, Err(PhotoError::InvalidInput { .. })),
@@ -296,6 +299,7 @@ fn bad_requests_are_refused_without_leaving_a_development_or_objects() {
             crop,
             readback: RgbaReadback::NotNeeded,
             rotation: StillRotation::None,
+            flip: Default::default(),
         });
         assert!(
             matches!(result, Err(PhotoError::UnsupportedParams { .. })),
@@ -313,6 +317,7 @@ fn bad_requests_are_refused_without_leaving_a_development_or_objects() {
         crop: crop_in_buffer(area, 0, 0, WIDTH, HEIGHT),
         readback: RgbaReadback::NotNeeded,
         rotation: StillRotation::None,
+        flip: Default::default(),
     });
     assert!(matches!(result, Err(PhotoError::InvalidInput { .. })), "{result:?}");
 
@@ -357,6 +362,7 @@ fn finished_development_returns_all_objects_but_the_photo_and_a_dropped_busy_dev
                 crop,
                 readback: RgbaReadback::NotNeeded,
                 rotation: StillRotation::None,
+                flip: Default::default(),
             })
             .unwrap();
         run_one_shot_blocking(&context, |command_buffer| {
@@ -399,6 +405,7 @@ fn targets_allocated_on_another_thread_develop_the_same_picture_as_begin() {
         crop,
         readback: RgbaReadback::ForJpeg,
         rotation: StillRotation::None,
+        flip: Default::default(),
     };
     let prepared = develop_with_targets(&context, &mut developer, &request, targets);
     assert_eq!(prepared.image_rgba, reference.image_rgba, "та же картинка бит-в-бит");
@@ -425,6 +432,7 @@ fn targets_that_do_not_fit_the_request_are_refused_without_starting_a_developmen
         crop,
         readback,
         rotation: StillRotation::None,
+        flip: Default::default(),
     };
     // Не тот размер картинки.
     let wrong_size = DevelopTargets::allocate(
@@ -500,6 +508,7 @@ fn develop_output_slices_in_one_buffer() -> Option<AfterOutputSlices> {
             crop,
             readback: RgbaReadback::ForJpeg,
             rotation: StillRotation::None,
+            flip: Default::default(),
         })
         .unwrap();
     // Полос вывода столько, сколько строк кадра в полосах по 16; ещё один шаг записи — отделка.

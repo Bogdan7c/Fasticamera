@@ -175,6 +175,19 @@ pub enum MainsFrequency {
     Hz60,
 }
 
+/// Защита от мерцания ламп так, как её видит человек: «Выкл / 50 Гц / 60 Гц» (решения 67, 77).
+///
+/// Один выбор вместо пары «политика + частота»: невозможно сказать «защищать, но без частоты».
+/// Начальное значение берётся из конфига, команда `SetFlickerProtection` меняет его на лету.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "mains")]
+pub enum FlickerProtectionSetting {
+    /// Защиты нет: выдержка свободна до предела кадра, вендорский AE не просят подавлять полосы.
+    Off,
+    /// Выдержка кратна полупериоду сети этой частоты (10 мс при 50 Гц, 8,33 мс при 60 Гц).
+    Protect(MainsFrequency),
+}
+
 /// Номер публикации в [`DirectiveSlot`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]

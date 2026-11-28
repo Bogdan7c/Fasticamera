@@ -435,7 +435,17 @@ impl ViewfinderBench {
     /// То же, но кадр номер `i` показывает сюжет `scenes[i]`: сквозные тесты приборов отличают «прибор измерил
     /// именно этот кадр» от «прибор измерил какой-то из кадров».
     pub fn start_with_scenes(render_config: &RenderLoopConfig, scenes: &[CellValues]) -> Option<Self> {
-        Self::start_wired(render_config, scenes, AutoExposureWiring::Off)
+        Self::start_wired(render_config, scenes, AutoExposureWiring::Off, stream_passport())
+    }
+
+    /// То же, что `start`, но поток кадров несёт заданный паспорт (например, с калибровкой виньетирования).
+    pub fn start_with_passport(
+        render_config: &RenderLoopConfig,
+        scene: CellValues,
+        frames: usize,
+        passport: StreamPassport,
+    ) -> Option<Self> {
+        Self::start_wired(render_config, &vec![scene; frames], AutoExposureWiring::Off, passport)
     }
 
     /// То же, что `start`, но с нашим AE на потоке рендера: единственный потребитель статистики кадра (без него
@@ -453,13 +463,14 @@ impl ViewfinderBench {
         render_config: &RenderLoopConfig,
         scenes: &[CellValues],
     ) -> Option<Self> {
-        Self::start_wired(render_config, scenes, AutoExposureWiring::On)
+        Self::start_wired(render_config, scenes, AutoExposureWiring::On, stream_passport())
     }
 
     fn start_wired(
         render_config: &RenderLoopConfig,
         scenes: &[CellValues],
         auto_exposure: AutoExposureWiring,
+        passport: StreamPassport,
     ) -> Option<Self> {
         // `LatestWins`: одиночный кадр показывается сразу; кольцо снимков выключено (тесты про видоискатель).
         let stream = RawFrameStream::new(RawFrameStreamConfig {
@@ -498,7 +509,7 @@ impl ViewfinderBench {
         backend
             .attach(fake_surface(&journal, 1), SURFACE_SIZE)
             .expect("surface присоединяется");
-        let passport = Arc::new(stream_passport());
+        let passport = Arc::new(passport);
         let epoch = stream.producer().begin_stream(Arc::clone(&passport)).epoch;
         Some(Self {
             backend,

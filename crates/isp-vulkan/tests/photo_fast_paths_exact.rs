@@ -79,6 +79,7 @@ fn develop_outputs(
         crop,
         readback: RgbaReadback::NotNeeded,
         rotation,
+        flip: Default::default(),
     };
     let mut developed = develop_with(context, &mut developer, &request, |_, _| {});
     let ThumbnailOutcome::Ready { rgba, .. } = developed.photo.take_thumbnail() else {

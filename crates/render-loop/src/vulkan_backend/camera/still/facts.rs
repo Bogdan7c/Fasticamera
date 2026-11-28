@@ -104,6 +104,9 @@ pub fn build_facts(
         neutral: AsShotNeutral(normalized_to_maximum(neutral.values())),
         digital_gain: DigitalGainEv(params.gain.ev()),
         lens_shading,
+        // Зеркало решает политика плана для камеры ЭТОГО кадра (снимается может быть не та камера, что выбрана на экране).
+        mirror: plan.outputs.mirror.resolve(group.facing),
+        media_folder: plan.media_folder.clone(),
     })
 }
 

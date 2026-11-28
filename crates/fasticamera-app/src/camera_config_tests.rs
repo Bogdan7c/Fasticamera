@@ -211,11 +211,22 @@ fn three_a_typos_and_invalid_values_are_rejected_naming_the_owner() {
 fn exposure_controller_defaults_to_ours_and_accepts_both_names_but_not_typos() {
     use crate::auto_exposure_link::ExposureControllerKind;
 
-    assert_eq!(CameraConfig::default().exposure_controller, ExposureControllerKind::Own);
+    assert_eq!(
+        CameraConfig::default().exposure_controller,
+        None,
+        "параметра запуска нет"
+    );
+    assert_eq!(
+        CameraConfig::default().exposure_controller_or_default(),
+        ExposureControllerKind::Own
+    );
     let vendor = config_with_camera(r#"{"exposure_controller":"vendor"}"#).expect("vendor");
-    assert_eq!(vendor.camera().exposure_controller, ExposureControllerKind::Vendor);
+    assert_eq!(
+        vendor.camera().exposure_controller,
+        Some(ExposureControllerKind::Vendor)
+    );
     let own = config_with_camera(r#"{"exposure_controller":"own"}"#).expect("own");
-    assert_eq!(own.camera().exposure_controller, ExposureControllerKind::Own);
+    assert_eq!(own.camera().exposure_controller, Some(ExposureControllerKind::Own));
     for typo in [r#"{"exposure_controler":"own"}"#, r#"{"exposure_controller":"auto"}"#] {
         assert!(
             matches!(config_with_camera(typo), Err(ConfigError::Malformed(_))),

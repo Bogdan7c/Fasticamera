@@ -27,7 +27,7 @@ use super::tool_card_content::flash_icon;
 use super::tool_card_content::tool_title;
 use super::{Ctx, Outputs, PHOTO_SURFACE_MATERIAL};
 use crate::action::ScreenAction;
-use crate::settings::{AspectRatio, GridSetting, LevelSetting, RawCapture, TimerSetting};
+use crate::settings::{AspectRatio, RawCapture, TimerSetting};
 use crate::state::PanelState;
 use crate::tools::ToolId;
 
@@ -56,10 +56,11 @@ fn tool_is_active(ctx: &Ctx<'_>, tool: ToolId) -> bool {
         ToolId::Timer => settings.timer != TimerSetting::Off,
         ToolId::Exposure => ctx.state.exposure().steps() != 0,
         ToolId::Aspect => settings.aspect != AspectRatio::FourByThree,
-        ToolId::Grid => settings.grid == GridSetting::On,
-        ToolId::Level => settings.level == LevelSetting::On,
-        // Белого в шторке Controls нет (значок только верхнего ряда); ветка нужна полноте match.
-        ToolId::White | ToolId::Live | ToolId::Styles | ToolId::Night => false,
+        ToolId::Grid => ctx.state.settings_view().grid_is_on(),
+        ToolId::Level => ctx.state.settings_view().level_is_on(),
+        // Белого в шторке Controls нет (значок только верхнего ряда); ветка нужна полноте match. «Настройки» — вход на
+        // страницу, не включаемый режим: круг не жёлтый.
+        ToolId::White | ToolId::Live | ToolId::Styles | ToolId::Night | ToolId::Settings => false,
     }
 }
 
@@ -277,6 +278,7 @@ fn tool_icon(ctx: &Ctx<'_>, tool: ToolId) -> Option<IconId> {
         ToolId::Aspect => Some(IconId::AspectRatio),
         ToolId::Grid => Some(IconId::Grid),
         ToolId::Level => Some(IconId::Level),
+        ToolId::Settings => Some(IconId::Gear),
         // RAW у iOS остаётся подписью внутри круга, не значком. Для STYLES подходящего значка в наборе нет
         // (палитра, фильтр): подпись в круге, а не новый рисунок.
         ToolId::White | ToolId::Raw | ToolId::Live | ToolId::Styles | ToolId::Night => None,

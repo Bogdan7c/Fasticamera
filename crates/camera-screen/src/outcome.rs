@@ -97,11 +97,17 @@ pub enum Rejection {
     NotAvailableInMode,
     /// Кнопки света с таким номером в конфиге нет (или её число не принимается как белое).
     UnknownWhiteLight,
+    /// Страница настроек открыта: затвор, клавиши громкости, видоискатель, зум и шторка не работают (решение 350).
+    SettingsPageOpen,
+    /// Действие страницы настроек пришло, когда она закрыта.
+    SettingsPageClosed,
+    /// Такой страницы настроек нет (подстраница пункта-переключателя).
+    UnknownSettingsPage,
 }
 
 impl Rejection {
     /// Число причин (размер таблицы счётчиков). Сверяется с [`Rejection::ALL`] на этапе компиляции.
-    const COUNT: usize = 26;
+    const COUNT: usize = 29;
 
     /// Номер ячейки счётчика. `match` без `_`: новый вариант `Rejection` не скомпилируется, пока ему
     /// не дали номер, — забытая ячейка невозможна. Согласованность номеров с `ALL` проверяет тест.
@@ -133,6 +139,9 @@ impl Rejection {
             Rejection::BuiltinPresetReadOnly => 23,
             Rejection::NotAvailableInMode => 24,
             Rejection::UnknownWhiteLight => 25,
+            Rejection::SettingsPageOpen => 26,
+            Rejection::SettingsPageClosed => 27,
+            Rejection::UnknownSettingsPage => 28,
         }
     }
 
@@ -164,6 +173,9 @@ impl Rejection {
         Rejection::BuiltinPresetReadOnly,
         Rejection::NotAvailableInMode,
         Rejection::UnknownWhiteLight,
+        Rejection::SettingsPageOpen,
+        Rejection::SettingsPageClosed,
+        Rejection::UnknownSettingsPage,
     ];
 }
 

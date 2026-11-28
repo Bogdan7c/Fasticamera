@@ -7,7 +7,6 @@
 use camera_android::AndroidCameraConfig;
 use camera_core::CameraEngineConfig;
 use camera_core::config::CameraEngineConfigError;
-use camera_core::white::{WhiteFollowSpeed, WhiteResumeRule};
 use raw_frame_stream::{RawFrameStreamConfig, RawFrameStreamConfigError};
 use serde::Deserialize;
 
@@ -37,43 +36,16 @@ pub struct CameraConfig {
     pub scenarios: CameraScenarioConfig,
     /// Временная (до сессии 12) политика: открыть живой видоискатель при старте приложения.
     pub viewfinder_autostart: ViewfinderAutostartConfig,
-    /// Чья автоэкспозиция ведёт камеру: наша по статистике RAW (по умолчанию) или вендорская
-    /// (`"own"` | `"vendor"`, сравнение A/B на телефоне, сессия 08a). Параметры нашего AE —
-    /// `engine.three_a.exposure`.
-    pub exposure_controller: ExposureControllerKind,
+    /// Чья автоэкспозиция ведёт камеру, заданная ПАРАМЕТРОМ ЗАПУСКА (`"own"` | `"vendor"`, сравнение A/B на
+    /// телефоне, сессия 08a). `None` — параметра нет: решает настройка пользователя `advanced.metering`
+    /// (сессия 16: «наша» → `own`, «телефона» → `vendor`), а без настроек — наша. Заданный параметр сильнее
+    /// настройки (приёмка и замеры сравнивают оба исполнителя независимо от выбора владельца). Параметры нашего
+    /// AE — `engine.three_a.exposure`. Читать через [`CameraConfig::exposure_controller_or_default`] или
+    /// через решение запуска (`app_settings::startup`), а не поле напрямую.
+    pub exposure_controller: Option<ExposureControllerKind>,
     /// Память белой: файл в папке приложения или её отсутствие (`{"mode": "file"|"none", ...}`). Приёмка на
     /// телефоне (`device-smoke.sh`) всегда выключает память, чтобы прогоны не трогали белую владельца.
     pub white_memory: WhiteMemoryConfig,
-    /// Правило возобновления белого, выбранное человеком на один запуск (intent-параметр `white_resume_rule`;
-    /// `"take_from_source"` | `"keep_last"`). `None` — человек не выбирал: действует то, что запомнила память,
-    /// а без неё — умолчание конфига `engine.three_a.white.resume_rule`. Заданное значение приложение шлёт движку
-    /// командой `SetWhiteResumeRule` ДО первого `EnterForeground`, то есть как выбор человека: он ложится в память.
-    /// Сегодня это замена тумблера на экране (его делает сессия 16): тот же выбор пойдёт той же командой.
-    #[serde(deserialize_with = "deserialize_white_resume_choice")]
-    pub white_resume_choice: Option<WhiteResumeRule>,
-    /// Скорость слежения за белым телефона, выбранная человеком на один запуск (intent-параметр `white_follow_ms`;
-    /// число миллисекунд, 0…10000). `None` — человек не выбирал: действует запомненное, а без памяти — умолчание
-    /// конфига `engine.three_a.white.follow.transition_ms`. Заданное значение приложение шлёт движку командой
-    /// `SetWhiteFollowSpeed` ДО первого `EnterForeground`, то есть как выбор человека: оно ложится в память. Сам режим
-    /// слежения параметр не включает: его включает кнопка «Auto» (команда `FollowWhite`).
-    #[serde(deserialize_with = "deserialize_white_follow_speed_choice")]
-    pub white_follow_speed_choice: Option<WhiteFollowSpeed>,
-}
-
-/// Разбор поля `white_resume_choice` с именем поля в тексте ошибки (сам serde назвал бы только значение).
-fn deserialize_white_resume_choice<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<WhiteResumeRule>, D::Error> {
-    Option::<WhiteResumeRule>::deserialize(deserializer)
-        .map_err(|error| serde::de::Error::custom(format!("camera.white_resume_choice: {error}")))
-}
-
-/// Разбор поля `white_follow_speed_choice` с именем поля в тексте ошибки (сам serde назвал бы только значение).
-fn deserialize_white_follow_speed_choice<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<WhiteFollowSpeed>, D::Error> {
-    Option::<WhiteFollowSpeed>::deserialize(deserializer)
-        .map_err(|error| serde::de::Error::custom(format!("camera.white_follow_speed_choice: {error}")))
 }
 
 /// Какая часть секции `camera` неверна.
@@ -112,6 +84,23 @@ impl CameraConfig {
         self.viewfinder_autostart.validate()?;
         self.white_memory.validate()?;
         self.validate_request_origin_capacity()
+    }
+
+    /// Исполнитель экспозиции, когда настройки пользователя не вмешиваются (тесты, стенды, запуск без хранилища):
+    /// параметр запуска, а без него — наш.
+    pub fn exposure_controller_or_default(&self) -> ExposureControllerKind {
+        self.exposure_controller.unwrap_or_default()
+    }
+
+    /// Защита от мерцания, с которой стартует движок при ЛЮБОМ исполнителе экспозиции: политика нашего AE из
+    /// `engine.three_a.exposure.flicker` и частота сети из `android.mains_frequency`. Запуск приложения кладёт
+    /// туда выбор пользователя (`app_settings::startup`), поэтому вендорский и наш AE стартуют одинаково.
+    pub fn startup_flicker_protection(&self) -> camera_contract::three_a::FlickerProtectionSetting {
+        self.engine
+            .three_a
+            .exposure
+            .flicker
+            .setting_for(self.android.mains_frequency)
     }
 
     /// Согласованность двух владельцев: таблица происхождений бэкенда вмещает целую серию движка.

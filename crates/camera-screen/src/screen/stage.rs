@@ -42,6 +42,7 @@ use crate::widget::menu_button::MenuButtonWidget;
 use crate::widget::menu_glide::{GlideDirection, GlideEndpoint, GlideFrame, MenuButtonGlide};
 use crate::widget::mode_carousel::ModeCarouselWidget;
 use crate::widget::problem_banner::ProblemBannerWidget;
+use crate::widget::settings_page::SettingsPageWidget;
 use crate::widget::shutter_button::ShutterWidget;
 use crate::widget::text_runs::TextRuns;
 use crate::widget::thumbnail::ThumbnailWidget;
@@ -69,8 +70,10 @@ pub(crate) struct Stage {
     menu_glide: MenuButtonGlide,
     /// Первая синхронизация сцены прошла: до неё смена «режима» — это не переключение, а рождение сцены.
     glide_armed: bool,
-    /// Раздел калибровки; `None` вне режима с разделом.
-    calibration: Option<CalibrationSection>,
+    /// Раздел калибровки; `None` вне режима с разделом. В `Box`: раздел ~14 КБ, а `Stage` лежит в
+    /// `CameraScreen` по значению — без `Box` каждая копия экрана в стеке (в debug их десятки на кадр
+    /// стенда) тащила бы эти 14 КБ даже вне калибровки.
+    calibration: Option<Box<CalibrationSection>>,
     /// Жесты, порождённые снятием раздела: их заканчивает уходящий раздел (см. `retired_gestures`).
     retired_gestures: RetiredGestures,
     shutter: ShutterWidget,
@@ -89,6 +92,10 @@ pub(crate) struct Stage {
     flip: FlipButtonWidget,
     zoom_strip: ZoomStripWidget,
     zoom_wheel: ZoomWheelWidget,
+    /// Полноэкранная страница настроек (решения 354–357): строится, пока маршрут страницы открыт.
+    settings_page: SettingsPageWidget,
+    /// Скрыт ли `photo_root` страницей настроек (отличает «спрятать» от «вернуть»).
+    page_hides_photo: bool,
     /// Кэш раскладки текста этой сцены: подписи раскладываются один раз (см. `widget::text_runs`).
     texts: TextRuns,
 }
@@ -166,6 +173,8 @@ impl Stage {
             flip,
             zoom_strip,
             zoom_wheel,
+            settings_page: SettingsPageWidget::new(root),
+            page_hides_photo: false,
             texts: TextRuns::new(ctx.config.widgets.text_run_cache_capacity),
         })
     }
@@ -250,6 +259,11 @@ impl Stage {
     }
 
     #[cfg(test)]
+    pub(crate) fn settings_page(&self) -> &SettingsPageWidget {
+        &self.settings_page
+    }
+
+    #[cfg(test)]
     pub(crate) fn card(&self) -> &ToolCardWidget {
         &self.card
     }
@@ -263,6 +277,13 @@ impl Stage {
     ) -> Result<bool, WidgetError> {
         // Тап-«страж» кнопки нужен только арбитражу: действие рождает её `Press` (у кнопок раздела — тоже).
         if let ScreenGesture::ButtonTapGuard(_) = event.intent {
+            return Ok(true);
+        }
+        // Страница настроек: её жесты — её, а пока она открыта, остальное (видоискатель, затвор) молчит.
+        if self.settings_page.handle_gesture(event, out)? {
+            return Ok(true);
+        }
+        if ctx.state.is_settings_page_open() {
             return Ok(true);
         }
         // Жест раздела калибровки после ухода раздела — это отмена его узлов: гасим, а не считаем «ничьим».
@@ -348,6 +369,16 @@ impl Stage {
     /// Выравнивает элементы и узлы по состоянию экрана (программно, без эха действий).
     pub(crate) fn sync(&mut self, ctx: &Ctx<'_>) -> Result<(), WidgetError> {
         self.sync_calibration(ctx)?;
+        // Страница настроек: пока она открыта, экран PHOTO под ней скрыт целиком (и рисование, и касания).
+        let page_open = self.settings_page.sync(&mut self.kit, ctx)?;
+        if page_open != self.page_hides_photo {
+            self.page_hides_photo = page_open;
+            let photo_visible = !page_open && self.photo_shown;
+            self.kit.set_shown(self.photo_root, photo_visible)?;
+            if photo_visible {
+                self.kit.set_pass_through(self.photo_root)?;
+            }
+        }
         self.shutter.sync(&mut self.kit, ctx)?;
         self.white_button.sync(&mut self.kit, ctx)?;
         self.thumbnail.sync(&mut self.kit, ctx)?;
@@ -390,7 +421,7 @@ impl Stage {
             .as_ref()
             .and_then(|section| section.menu_button_glide_endpoint(&self.kit));
         // Движение капсулы режимов уходящего раздела снимается так же заранее (см. `capsule_handover`).
-        let capsule_before = CapsuleHandover::capture(self.calibration.as_ref(), ctx);
+        let capsule_before = CapsuleHandover::capture(self.calibration.as_deref(), ctx);
         let rebuild = match (&self.calibration, &wanted) {
             (Some(section), Some(key)) => section.key() != key,
             (None, None) => false,
@@ -403,7 +434,12 @@ impl Stage {
                 self.retired_gestures.settle(&mut section, &mut self.kit, ctx)?;
             }
             if let Some(key) = wanted {
-                self.calibration = Some(CalibrationSection::build(&mut self.kit, ctx, self.scene_root, key)?);
+                self.calibration = Some(Box::new(CalibrationSection::build(
+                    &mut self.kit,
+                    ctx,
+                    self.scene_root,
+                    key,
+                )?));
             }
             self.kit.relayout_if_needed()?;
         }
@@ -419,7 +455,7 @@ impl Stage {
             } else {
                 ArrivingHome::Section
             };
-            capsule_before.hand_over(arriving, &mut self.carousel, self.calibration.as_mut(), ctx)?;
+            capsule_before.hand_over(arriving, &mut self.carousel, self.calibration.as_deref_mut(), ctx)?;
             self.kit.set_shown(self.photo_root, photo_wanted)?;
             if photo_wanted {
                 // `set_shown` возвращает обычную политику касаний; узлу-хозяину нужна «прозрачная».
@@ -498,6 +534,11 @@ impl Stage {
     ) -> Result<Vec<DrawItem>, WidgetError> {
         let visuals = VisualIndex::of(self.kit.scene());
         let mut layers = DrawLayers::default();
+        if self.settings_page.is_built() {
+            // Непрозрачная страница настроек закрывает всё: камера под ней на паузе (решение 350).
+            self.settings_page.draw(ctx, &mut layers)?;
+            return Ok(layers.into_items());
+        }
         let glide = self.menu_glide_frame(ctx);
         if ctx.state.mode_behaviour().has_calibration_surface() {
             return self.draw_calibration(ctx, &visuals, layers, (blink, veil), glide);
@@ -623,7 +664,8 @@ impl Stage {
                 | ScreenGesture::StyleChipsPan
                 | ScreenGesture::CalibrationChipsPan
                 | ScreenGesture::CalibrationMenuClosePan
-                | ScreenGesture::SectionWhiteRulerPan,
+                | ScreenGesture::SectionWhiteRulerPan
+                | ScreenGesture::SettingsListPan,
                 GestureState::Began,
             ) => counters.pans += 1,
             (ScreenGesture::ViewfinderPinch, GestureState::Began) => counters.pinches += 1,
@@ -664,7 +706,7 @@ impl Stage {
     /// Раздел калибровки (проба для тестов).
     #[cfg(test)]
     pub(crate) fn calibration(&self) -> Option<&CalibrationSection> {
-        self.calibration.as_ref()
+        self.calibration.as_deref()
     }
 
     /// Значения ручек вида, не ставшие значениями (диагностика).
@@ -685,7 +727,7 @@ impl Stage {
         self.retired_gestures.orphan_pan_continuations_of_retired()
             + self
                 .calibration
-                .as_ref()
+                .as_deref()
                 .map_or(0, CalibrationSection::orphan_pan_continuations)
     }
 
@@ -694,19 +736,21 @@ impl Stage {
         self.retired_gestures.finger_focus_refusals_of_retired()
             + self
                 .calibration
-                .as_ref()
+                .as_deref()
                 .map_or(0, CalibrationSection::finger_focus_refusals)
     }
 
     pub(crate) fn invalid_knob_values(&self) -> u64 {
-        self.calibration.as_ref().map_or(0, CalibrationSection::invalid_values)
+        self.calibration
+            .as_deref()
+            .map_or(0, CalibrationSection::invalid_values)
     }
 
     /// Имена пресетов, не поместившиеся в ряды таблеток (диагностика): в карточке STYLES и в меню раздела.
     pub(crate) fn overflowed_preset_chips(&self) -> u64 {
         let menu = self
             .calibration
-            .as_ref()
+            .as_deref()
             .map_or(0, CalibrationSection::overflowed_chips);
         (self.card.overflowed_style_chips() + menu) as u64
     }
@@ -740,7 +784,7 @@ impl Stage {
             + self.zoom_wheel.suppressed_echo_events()
             + self
                 .calibration
-                .as_ref()
+                .as_deref()
                 .map_or(0, CalibrationSection::suppressed_echo_events)
     }
 }

@@ -167,9 +167,7 @@ fn camera_ev_range_change_keeps_the_focus_frame_in_place_and_clamps_the_sun() {
     rig.tap(center);
     rig.run(600);
     // Поднимаем EV на две трети: «солнце» стоит выше середины.
-    rig.act(ScreenAction::ExposureRestored {
-        bias: camera_contract::control::ExposureBias::from_ev(2.0 / 3.0).expect("EV"),
-    });
+    rig.act(crate::test_support::restored_exposure(2.0 / 3.0));
     rig.run(600);
     assert_eq!(rig.screen.state().exposure().steps(), 2);
     assert!((rig.screen.sun_value_ev() - 2.0 / 3.0).abs() < 0.01);

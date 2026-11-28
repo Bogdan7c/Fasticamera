@@ -1,7 +1,6 @@
 //! Тесты списка рисования по состояниям экрана: словарь проходит `validate()`, элементы стоят там, где велит
 //! раскладка, ориентация поворачивает значки, но не рамки.
 
-use camera_contract::control::ExposureBias;
 use camera_contract::three_a::AeAfLock;
 use shell_contract::gravity::GravityVector;
 use shell_contract::orientation::DeviceOrientation;
@@ -16,7 +15,7 @@ use crate::action::ScreenAction;
 use crate::config::ScreenConfig;
 use crate::effect::{Effect, ScreenCameraIntent};
 use crate::facts::{CameraFacts, CameraPresence, UnavailableReason};
-use crate::settings::{AspectRatio, LevelSetting, TimerSetting};
+use crate::settings::{AspectRatio, TimerSetting};
 use crate::state::PanelState;
 use crate::test_support::live_facts;
 use crate::tools::{ToolId, ToolOption};
@@ -229,13 +228,12 @@ fn icon_rotation_is_identical_at_different_frame_rates() {
 }
 
 #[test]
-fn restoring_exposure_moves_the_scale_without_an_echo_to_the_camera() {
+fn restoring_exposure_moves_the_scale_and_tells_the_camera_exactly_once() {
     let mut rig = Rig::new();
     rig.act(ScreenAction::StripToolTapped(ToolId::Exposure));
     rig.run(700);
     rig.effects();
-    let restored = ExposureBias::from_ev(1.0).expect("EV");
-    rig.act(ScreenAction::ExposureRestored { bias: restored });
+    rig.act(crate::test_support::restored_exposure(1.0));
     rig.run(1_500);
     assert_eq!(rig.screen.state().exposure().steps(), 3);
     assert!(
@@ -245,10 +243,16 @@ fn restoring_exposure_moves_the_scale_without_an_echo_to_the_camera() {
     );
     let effects = rig.effects();
     assert!(
-        !effects
+        effects
             .iter()
-            .any(|e| matches!(e, Effect::Camera(ScreenCameraIntent::SetExposureBias(_)))),
-        "программная установка не уходит камере: {effects:?}"
+            .filter(|e| matches!(e, Effect::Camera(ScreenCameraIntent::SetExposureBias(_))))
+            .count()
+            == 1,
+        "восстановленное значение уходит живой камере ровно один раз: {effects:?}"
+    );
+    assert!(
+        !effects.iter().any(|e| matches!(e, Effect::RememberShooting(_))),
+        "восстановление не переписывает память съёмки: {effects:?}"
     );
     assert!(
         rig.screen.diagnostics().echo_events_suppressed > 0,
@@ -334,10 +338,22 @@ fn level_line_direction(rig: &Rig) -> (f32, f32) {
 fn enable_level(rig: &mut Rig) {
     rig.act(ScreenAction::ControlsMenuOpenRequested);
     rig.act(ScreenAction::ControlsItemSelected(ToolId::Level));
-    rig.act(ScreenAction::SubmenuOptionSelected(ToolOption::Level(LevelSetting::On)));
+    rig.act(ScreenAction::SubmenuOptionSelected(ToolOption::Level(
+        settings_contract::Aid::On,
+    )));
+    // Выбор уходит владельцу настроек; уровень включается, когда приходит снимок с ним.
+    assert!(
+        rig.effects()
+            .contains(&Effect::Settings(settings_contract::SettingChange::Level(
+                settings_contract::Aid::On
+            )))
+    );
+    rig.act(crate::test_support::settings_facts(|settings| {
+        settings.aids.level = settings_contract::Aid::On
+    }));
     rig.tap(rig.frame_center());
     rig.run(600);
-    assert_eq!(rig.screen.state().settings().level, LevelSetting::On);
+    assert!(rig.screen.state().settings_view().level_is_on());
     assert_eq!(rig.screen.state().panel(), PanelState::Closed);
 }
 

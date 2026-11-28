@@ -187,7 +187,7 @@ fn config_with(controller: ExposureControllerKind, tune: impl FnOnce(&mut AeTrac
     let mut ae_trace = short_ae_trace();
     tune(&mut ae_trace);
     CameraConfig {
-        exposure_controller: controller,
+        exposure_controller: Some(controller),
         scenarios: CameraScenarioConfig {
             viewfinder,
             ae_trace,

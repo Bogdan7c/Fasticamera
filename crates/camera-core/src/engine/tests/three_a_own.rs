@@ -40,8 +40,8 @@ impl RefreshSignal for CountingSignal {
 }
 
 /// Стенд с нашим AE: настоящий ящик предложений, ящик указаний, счётчики.
-struct OwnRig {
-    rig: Rig,
+pub(super) struct OwnRig {
+    pub(super) rig: Rig,
     channel: ExposureProposalChannel,
     directives: DirectiveSlot<ExposureDirective>,
     signal: Arc<CountingSignal>,
@@ -54,11 +54,11 @@ struct OwnRig {
 impl OwnRig {
     /// Стенд с включённой защитой 50 Гц; умолчание конфига (выключена, решение 77) проверяет
     /// отдельный тест.
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::with_exposure_config(protected_exposure_config())
     }
 
-    fn with_exposure_config(exposure: OwnExposureConfig) -> Self {
+    pub(super) fn with_exposure_config(exposure: OwnExposureConfig) -> Self {
         let config = CameraEngineConfig {
             three_a: ThreeAConfig {
                 exposure,
@@ -74,12 +74,14 @@ impl OwnRig {
         let own = RawStatsExposure::new(config.three_a.exposure, channel.clone(), MainsFrequency::Hz50);
         let stale = own.stale_proposals_counter();
         let directives = DirectiveSlot::new();
+        // Стартовая защита движка — та же, что у нашего AE (так её собирает `ThreeAWiring::own`).
         let wiring = ThreeAWiring::vendor(&config.three_a)
             .with_controllers(
                 Box::new(own),
                 Box::new(VendorFocus::new(config.three_a.focus_marker_grace_frames)),
             )
-            .with_exposure_directive_slot(directives.clone());
+            .with_exposure_directive_slot(directives.clone())
+            .with_flicker_protection(config.three_a.exposure.flicker.setting_for(MainsFrequency::Hz50));
         let mut rig = Rig::with_wiring(config, wiring);
         rig.start_streaming_on_wide();
         Self {
@@ -94,7 +96,7 @@ impl OwnRig {
     }
 
     /// Результат повторяющегося запроса со своей меткой; возвращает номер кадра.
-    fn feed_repeating(&mut self, flicker: Option<SceneFlicker>) -> i64 {
+    pub(super) fn feed_repeating(&mut self, flicker: Option<SceneFlicker>) -> i64 {
         let frame = self.next_frame;
         self.next_frame += 1;
         let mut result = result_meta(frame, RequestOrigin::Repeating, None);
@@ -105,7 +107,7 @@ impl OwnRig {
     }
 
     /// Рендер положил предложение по кадру `frame`.
-    fn propose(&mut self, frame: i64, target: f64, convergence: ProposalConvergence) {
+    pub(super) fn propose(&mut self, frame: i64, target: f64, convergence: ProposalConvergence) {
         self.channel.publish(ExposureProposal {
             measured_frame: SensorTimestamp::from_nanos(timestamp(frame)),
             measured_on: CameraTag::of(&camera_id("2")),
@@ -127,7 +129,7 @@ impl OwnRig {
         }
     }
 
-    fn sensor(&self) -> (Duration, u32) {
+    pub(super) fn sensor(&self) -> (Duration, u32) {
         match self.rig.fake.repeating_request().expect("запрос идёт").1.exposure {
             ExposurePlan::Sensor { exposure_time, iso } => (exposure_time.duration(), iso.value()),
             other => panic!("ожидали Sensor: {other:?}"),

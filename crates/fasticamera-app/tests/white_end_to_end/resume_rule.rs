@@ -3,22 +3,32 @@
 //! `keep_last`: после ответа телефона белая не меняется ни при паузе и возврате, ни после перезапуска процесса;
 //! кадры не скрываются, источник не спрашивается, картинка побитово равна эталону той же белой. Кнопка «Phone»
 //! (команда `TakeWhite`) работает и под `keep_last`. Выбор правила приходит так же, как в продукте: параметром
-//! запуска `camera.white_resume_choice` (команда движку до первого возобновления) или командой на ходу.
+//! запуска (правило из настроек пользователя кладётся в память белой до сборки движка) или командой на ходу.
 
 use camera_core::white::{WhiteMemoryStartup, WhiteResumeRule};
 use fasticamera::camera_config::CameraConfig;
-use fasticamera::white_memory::{WhiteMemoryConfig, WhiteMemoryHandoff, open_white_memory};
+use fasticamera::white_memory::{OpenedWhiteMemory, WhiteMemoryConfig, WhiteMemoryHandoff, open_white_memory};
 
 use super::fake_source::{FakeSourceControl, Reaction, registry_with};
 use super::stand::{Stand, StandOptions};
 use super::*;
 
-/// Конфиг камеры с выбором человека: как будто приложение запущено с параметром `white_resume_rule`.
-fn config_choosing(rule: WhiteResumeRule) -> CameraConfig {
-    CameraConfig {
-        white_resume_choice: Some(rule),
-        ..CameraConfig::default()
-    }
+/// Память, в которой правило возврата уже выбрано: так его отдаёт движку запуск приложения (владелец правила —
+/// настройки пользователя `app-config`, запуск кладёт его в стартовые части памяти белой до сборки движка).
+fn memory_choosing(rule: WhiteResumeRule, mut opened: OpenedWhiteMemory) -> WhiteMemoryHandoff {
+    opened.parts.resume_rule = Some(rule);
+    WhiteMemoryHandoff::holding(opened)
+}
+
+/// Память без файла с выбранным правилом.
+fn fileless_memory_choosing(rule: WhiteResumeRule) -> WhiteMemoryHandoff {
+    memory_choosing(
+        rule,
+        OpenedWhiteMemory {
+            parts: Default::default(),
+            diagnostics: Default::default(),
+        },
+    )
 }
 
 fn stand_with(
@@ -42,8 +52,8 @@ fn keep_last_returning_from_the_background_keeps_the_exact_picture_hides_nothing
     let reference_phone = reference_images(setting_of(2800.0), 40);
     let Some((mut stand, source)) = stand_with(
         lamp_after(2, 2800.0),
-        config_choosing(WhiteResumeRule::KeepLast),
-        WhiteMemoryHandoff::default(),
+        CameraConfig::default(),
+        fileless_memory_choosing(WhiteResumeRule::KeepLast),
     ) else {
         return;
     };
@@ -98,8 +108,8 @@ fn keep_last_still_lets_the_phone_button_take_a_new_white() {
     let reference_new = reference_images(setting_of(4500.0), 40);
     let Some((mut stand, source)) = stand_with(
         lamp_after(2, 2800.0),
-        config_choosing(WhiteResumeRule::KeepLast),
-        WhiteMemoryHandoff::default(),
+        CameraConfig::default(),
+        fileless_memory_choosing(WhiteResumeRule::KeepLast),
     ) else {
         return;
     };
@@ -197,32 +207,32 @@ fn keep_last_and_the_phone_white_survive_a_process_restart_through_the_real_file
     let (directory, path) = app_directory();
     let reference = reference_images(setting_of(2800.0), 12);
 
-    // Первый «процесс»: человек выбрал keep_last (параметр запуска), телефон дал 2800 К.
+    // Первый «процесс»: у человека в настройках keep_last (запуск кладёт его в память до движка), телефон дал 2800 К.
     {
-        let memory = WhiteMemoryHandoff::holding(open_white_memory(&directory, &WhiteMemoryConfig::default()));
-        let Some((mut stand, _source)) = stand_with(
-            lamp_after(2, 2800.0),
-            config_choosing(WhiteResumeRule::KeepLast),
-            memory.clone(),
-        ) else {
+        let memory = memory_choosing(
+            WhiteResumeRule::KeepLast,
+            open_white_memory(&directory, &WhiteMemoryConfig::default()),
+        );
+        let Some((mut stand, _source)) = stand_with(lamp_after(2, 2800.0), CameraConfig::default(), memory.clone())
+        else {
             return;
         };
         stand.resume();
         let _ = stand.run_frames(8, &wild_hints_after(10));
         Stand::wait_until(
-            "белая и выбор правила записаны на диск",
-            || {
-                std::fs::read_to_string(path.join("white.json"))
-                    .is_ok_and(|text| text.contains("\"keep_last\"") && text.contains("\"source\""))
-            },
+            "белая записана на диск (правило в white.json не пишется: его владелец — настройки)",
+            || std::fs::read_to_string(path.join("white.json")).is_ok_and(|text| text.contains("\"source\"")),
         );
         assert_eq!(memory.diagnostics().snapshot().failed, 0);
         stand.finish();
     }
 
-    // Второй «процесс»: параметра запуска нет, конфиг по умолчанию — take_from_source, но выбор человека из файла
-    // сильнее. Телефон ответил бы 7000 К, однако не спрашивается: картинка с первого кадра та же.
-    let memory = WhiteMemoryHandoff::holding(open_white_memory(&directory, &WhiteMemoryConfig::default()));
+    // Второй «процесс»: конфиг по умолчанию — take_from_source, но выбор человека из настроек сильнее. Телефон
+    // ответил бы 7000 К, однако не спрашивается: картинка с первого кадра та же.
+    let memory = memory_choosing(
+        WhiteResumeRule::KeepLast,
+        open_white_memory(&directory, &WhiteMemoryConfig::default()),
+    );
     let Some((mut stand, source)) = stand_with(lamp_after(0, 7000.0), CameraConfig::default(), memory) else {
         return;
     };
@@ -236,7 +246,7 @@ fn keep_last_and_the_phone_white_survive_a_process_restart_through_the_real_file
     assert_eq!(
         before.resume_rule,
         WhiteResumeRule::KeepLast,
-        "правило из файла сильнее конфига"
+        "правило из настроек сильнее конфига"
     );
     assert!((before.held.setting.temperature.kelvin() - 2800.0).abs() < 1e-6);
     stand.resume();

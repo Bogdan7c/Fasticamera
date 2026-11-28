@@ -118,8 +118,12 @@ fn lens(camera: &str, role: LensRole) -> LensZoomPoint {
     }
 }
 
+/// Фронтальная камера стенда (зеркало снимка, сессия 16).
+pub const FRONT: &str = "front";
+
 pub fn catalog() -> Arc<ZoomCatalog> {
     let lens = lens(MAIN, LensRole::Wide);
+    let front_lens = self::lens(FRONT, LensRole::Front);
     Arc::new(ZoomCatalog {
         back: Some(LensGroup {
             facing: LensFacing::Back,
@@ -133,7 +137,18 @@ pub fn catalog() -> Arc<ZoomCatalog> {
                 max: ZoomRatio::new(10.0).expect("коэффициент"),
             },
         }),
-        front: None,
+        front: Some(LensGroup {
+            facing: LensFacing::Front,
+            stops: vec![ZoomStop {
+                ratio: front_lens.native_ratio,
+                kind: ZoomStopKind::Lens(LensRole::Front),
+            }],
+            lenses: vec![front_lens],
+            range: ZoomRange {
+                min: ZoomRatio::new(1.0).expect("коэффициент"),
+                max: ZoomRatio::new(10.0).expect("коэффициент"),
+            },
+        }),
     })
 }
 
@@ -152,20 +167,25 @@ pub fn plan(id: u64, press: MonotonicNanos, outputs: StillOutputs) -> StillPlan 
         outputs,
         look: look_contract::LookSettings::NEUTRAL,
         tone_base: look_contract::ToneBaseModel::Agx,
+        media_folder: Default::default(),
+        lens_shading: Default::default(),
     }
 }
 
 pub const JPEG: StillOutputs = StillOutputs {
     primary: PrimaryFormat::Jpeg,
     raw: RawOutput::Skip,
+    ..StillOutputs::DEFAULT
 };
 pub const JPEG_AND_DNG: StillOutputs = StillOutputs {
     primary: PrimaryFormat::Jpeg,
     raw: RawOutput::Dng,
+    ..StillOutputs::DEFAULT
 };
 pub const HEIF: StillOutputs = StillOutputs {
     primary: PrimaryFormat::Heif,
     raw: RawOutput::Skip,
+    ..StillOutputs::DEFAULT
 };
 
 /// Ячейка кадра номер `index`: значения различаются, чтобы по сырым данным узнавался кадр.
@@ -189,12 +209,21 @@ pub struct StillBench {
 }
 
 pub fn setup(config: StillDevelopConfig, ring_frames: u32) -> Option<StillBench> {
+    setup_with_passport(config, ring_frames, passport(MAIN, SIZE_A))
+}
+
+/// То же, но поток несёт заданный паспорт (например, с калибровкой виньетирования).
+pub fn setup_with_passport(
+    config: StillDevelopConfig,
+    ring_frames: u32,
+    stream_passport: StreamPassport,
+) -> Option<StillBench> {
     let rig = Rig::with_stills(
         test_continuity(render_loop::config::RevealExposureCheck::Ignore),
         false,
         Some(StillSetup { config, ring_frames }),
     )?;
-    let passport = Arc::new(passport(MAIN, SIZE_A));
+    let passport = Arc::new(stream_passport);
     let epoch = rig.begin(&passport);
     Some(StillBench {
         rig,
@@ -393,6 +422,7 @@ pub fn photo_pipeline_rgba(
             crop: camera_contract::geometry::PixelRect { left: 0, top: 0, size },
             readback: RgbaReadback::NotNeeded,
             rotation: StillRotation::None,
+            flip: Default::default(),
         })
         .expect("начало");
     loop {

@@ -38,10 +38,11 @@ use gpu_vulkan::host_buffer::{HostBuffer, HostBufferUsage};
 use gpu_vulkan::host_readback::HostReadbackBuffer;
 use gpu_vulkan::one_shot_queue::{CompletedWork, SubmittedWork};
 use gpu_vulkan::rgba8_image::Rgba8StorageImage;
+use still_contract::mirror::PixelFlip;
 use still_contract::shot::Rgba8Image;
 
 use super::capture::RawCapture;
-use super::config::PhotoConfig;
+use super::config::{PhotoConfig, ToneModelSpecialization};
 use super::developed::{DevelopRequest, DevelopedPhoto, DevelopmentStart, SliceOutcome};
 use super::error::PhotoError;
 use super::finishing;
@@ -304,6 +305,8 @@ struct Job {
     cfa: CfaCode,
     /// Модель основы тона проявки: по ней выбран вариант выходного прохода.
     tone: ToneBaseKind,
+    /// Переворот пикселей картинки снимка (зеркало): уходит в push-константы выходного прохода каждой полосы.
+    flip: PixelFlip,
     image: Arc<Rgba8StorageImage>,
     readback: Option<HostReadbackBuffer>,
     /// Миниатюра: записывается в последнюю полосу, печатается тем же доказательством.
@@ -356,6 +359,15 @@ impl DeveloperParts {
             });
         }
         check_supported(request.params)?;
+        // Замороженный прежний выходной шейдер (`Runtime`, A/B-эталон) переворота не умеет и трогать его нельзя:
+        // отказ до выделений, а не молчаливо незеркальный снимок.
+        if request.flip != PixelFlip::None && self.config.tone_model_specialization == ToneModelSpecialization::Runtime
+        {
+            return Err(PhotoError::InvalidInput {
+                what: "переворот снимка (зеркало) не поддержан замороженным путём ToneModelSpecialization::Runtime"
+                    .to_owned(),
+            });
+        }
         // Карта виньетирования помещается в буфер проявки — отказ тот же `begin`/`check_request`, до выделений.
         check_lens_shading_step(
             &request.params.lens_shading,
@@ -451,6 +463,7 @@ impl DeveloperParts {
             raw: request.raw.clone(),
             cfa,
             tone,
+            flip: request.flip,
             image,
             readback,
             thumbnail,
@@ -530,7 +543,7 @@ impl DeveloperParts {
             )?;
             return self.note_step_recorded();
         };
-        let pushes = SlicePushes::new(&job.plan, &slice, job.cfa, job.raw.size().width);
+        let pushes = SlicePushes::new(&job.plan, &slice, job.cfa, job.raw.size().width, job.flip);
         self.check_slice(&pushes, job.tone)?;
 
         // --- Команды (все проверки пройдены) ---

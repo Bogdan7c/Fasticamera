@@ -122,6 +122,14 @@ impl ThreeAEngine {
         )
     }
 
+    /// Выбор человека «Выкл / 50 Гц / 60 Гц» — исполнителю экспозиции (наш AE меняет кратность выдержки).
+    pub(in crate::engine) fn set_flicker_protection(
+        &mut self,
+        setting: camera_contract::three_a::FlickerProtectionSetting,
+    ) -> crate::three_a_control::PlanRefresh {
+        self.exposure.set_flicker_protection(setting)
+    }
+
     /// Намерение могло измениться командой без пересборки запроса — донести его до рендера.
     pub(super) fn publish_exposure_intent(&mut self, intent: &ThreeAIntent) {
         self.exposure_directive.publish_intent_keeping_applied(intent);

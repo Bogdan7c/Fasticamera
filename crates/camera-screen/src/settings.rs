@@ -1,8 +1,9 @@
-//! Настройки съёмки, которыми владеет экран: вспышка, RAW, таймер, соотношение сторон, сетка, уровень.
+//! Настройки съёмки, которыми владеет экран: вспышка, RAW, таймер, соотношение сторон.
+//! Сетка и уровень — настройки приложения (решение 346): их значения лежат в снимке настроек.
 //!
 //! Это «желаемое пользователем», а не факты камеры: экран хранит выбор и передаёт его в снимок
 //! (`ShotRequest`). Предустановленные значения (`#[default]`) — обычное состояние первого запуска;
-//! сохранение между запусками («Preserve Settings») — сессия 16.
+//! память между запусками («Preserve Settings», решение 348) ведёт `app-config`: экран шлёт `Effect::RememberShooting`.
 
 use camera_contract::viewfinder_crop::CropAspect;
 
@@ -110,29 +111,11 @@ impl AspectRatio {
     }
 }
 
-/// Сетка поверх кадра.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum GridSetting {
-    #[default]
-    Off,
-    On,
-}
-
-/// Уровень (линия горизонта по наклону телефона).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum LevelSetting {
-    #[default]
-    Off,
-    On,
-}
-
-/// Все настройки съёмки одним значением.
+/// Настройки съёмки, которыми владеет экран (живое состояние съёмки).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CaptureSettings {
     pub flash: FlashMode,
     pub raw: RawCapture,
     pub timer: TimerSetting,
     pub aspect: AspectRatio,
-    pub grid: GridSetting,
-    pub level: LevelSetting,
 }

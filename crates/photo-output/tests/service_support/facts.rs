@@ -59,7 +59,11 @@ pub fn facts_for(id: u64, primary: PrimaryFormat, raw: RawOutput) -> Box<StillFr
     let timestamp = SensorTimestamp::from_nanos(1_000_000 + i64::try_from(id).unwrap_or(0));
     Box::new(StillFrameFacts {
         id: StillId(id),
-        outputs: StillOutputs { primary, raw },
+        outputs: StillOutputs {
+            primary,
+            raw,
+            ..Default::default()
+        },
         stream: Arc::new(passport),
         sensor_timestamp: timestamp,
         capture: FrameCaptureDetails {
@@ -87,6 +91,8 @@ pub fn facts_for(id: u64, primary: PrimaryFormat, raw: RawOutput) -> Box<StillFr
         neutral: AsShotNeutral([0.5, 1.0, 0.6]),
         digital_gain: DigitalGainEv(0.0),
         lens_shading: AppliedLensShading::NotApplied(LensShadingNotAppliedReason::NotCalibrated),
+        mirror: Default::default(),
+        media_folder: Default::default(),
     })
 }
 

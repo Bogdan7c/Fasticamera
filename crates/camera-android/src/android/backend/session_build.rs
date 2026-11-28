@@ -11,6 +11,7 @@ use std::sync::Arc;
 use camera_contract::control::CaptureIntent;
 use camera_contract::ids::CameraId;
 use camera_contract::stream::{ConfiguredStream, ResolvedStream};
+use camera_contract::three_a::FlickerProtectionSetting;
 use camera_core::backend::{
     BackendEventSink, BackendFailure, ConfigureFailure, RequestFailure, SessionGeneration, UnsupportedStream,
 };
@@ -149,7 +150,8 @@ pub(super) fn build_session(
 
 /// Что нужно, чтобы спланировать запрос камеры.
 pub(super) struct RequestEnv<'a> {
-    pub config: &'a AndroidCameraConfig,
+    /// Защита от мерцания, действующая сейчас (ANTIBANDING запроса).
+    pub flicker: FlickerProtectionSetting,
     pub catalog: &'a HashMap<CameraId, CameraRecord>,
     pub diagnostics: &'a Arc<BackendDiagnostics>,
 }
@@ -172,7 +174,7 @@ pub(super) fn apply_repeating_request(
         frame_rate: session.stream().frame_rate,
         mechanism: session.mechanism(),
         camera: &record.descriptor.capabilities,
-        mains: env.config.mains_frequency,
+        flicker: env.flicker,
     });
     env.diagnostics.record_plan_notes(&planned.notes);
     session

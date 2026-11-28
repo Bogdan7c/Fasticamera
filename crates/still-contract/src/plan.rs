@@ -11,6 +11,11 @@ use serde::Serialize;
 use shell_contract::clock::MonotonicNanos;
 use shell_contract::orientation::DeviceOrientation;
 
+use crate::lens_shading::PlannedLensShading;
+use crate::media_path::MediaRelativePath;
+use crate::mirror::StillMirror;
+use crate::quality::StillQuality;
+
 /// Номер снимка. Сквозной на процесс: его выдаёт сервис снимка, а не экран
 /// (номера экрана начинаются с 1 у каждого нового экрана).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
@@ -78,10 +83,33 @@ pub enum RawOutput {
 }
 
 /// Набор выходов снимка. В v1 — «основной + DNG по кнопке»; «спутники» (видео Live, глубина) — позже.
+///
+/// Качество кодера и политика зеркала фиксируются за снимок (сессия 16): значения — как были на момент нажатия.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 pub struct StillOutputs {
     pub primary: PrimaryFormat,
     pub raw: RawOutput,
+    /// Качество кодеров HEIF и JPEG этого снимка.
+    pub quality: StillQuality,
+    /// Зеркалить ли снимок фронтальной камеры как видоискатель (решения 115, 352).
+    pub mirror: StillMirror,
+}
+
+impl StillOutputs {
+    /// Прежнее поведение: HEIF без DNG, качество 95/95, без зеркала. Константа, чтобы тесты и вызывающие писали
+    /// `StillOutputs { primary, raw, ..StillOutputs::DEFAULT }` и в `const`.
+    pub const DEFAULT: Self = Self {
+        primary: PrimaryFormat::Heif,
+        raw: RawOutput::Skip,
+        quality: StillQuality::DEFAULT,
+        mirror: StillMirror::AsSensor,
+    };
+}
+
+impl Default for StillOutputs {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 impl StillOutputs {
@@ -113,4 +141,9 @@ pub struct StillPlan {
     /// как готовые значения ручек, а план не должен переезжать на новый тип ради одного поля. Снимок строит свои
     /// параметры по этой основе, а не по `viewfinder.tone.base` конфига и не по основе видоискателя СЕЙЧАС.
     pub tone_base: ToneBaseModel,
+    /// Каталог снимка в хранилище медиа (на момент нажатия). Основной файл и DNG лежат рядом.
+    pub media_folder: MediaRelativePath,
+    /// Коррекция виньетирования ЭТОГО снимка (решение 173): по настройке на момент нажатия, а не по конфигу
+    /// процесса. DNG описывает ту же коррекцию (`StillFrameFacts::lens_shading` берётся из тех же параметров ISP).
+    pub lens_shading: PlannedLensShading,
 }

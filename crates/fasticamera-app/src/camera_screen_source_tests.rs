@@ -577,6 +577,9 @@ fn quiet_frames_do_not_rebuild_look_facts_and_one_edit_rebuilds_once() {
 #[path = "camera_screen_source_white_hold_tests.rs"]
 mod white_hold;
 
+#[path = "camera_screen_source_settings_tests.rs"]
+mod settings;
+
 #[path = "camera_screen_source_look_banner_tests.rs"]
 mod look_banner;
 

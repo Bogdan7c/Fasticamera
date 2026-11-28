@@ -165,7 +165,7 @@ impl TopBarWidget {
                 }
                 ToolId::Timer => {
                     layers.push(Layer::Content, icon(IconId::Timer, colors.focus_yellow));
-                    if let Some(seconds) = ctx.config.timer.seconds_for(settings.timer) {
+                    if let Some(seconds) = ctx.state.settings_view().timer_config().seconds_for(settings.timer) {
                         let run = texts.run(ctx, &seconds.to_string(), TextRoleKind::Caption)?;
                         layers.push(Layer::Content, centered_text(run, below, colors.focus_yellow, opacity));
                     }
@@ -178,7 +178,7 @@ impl TopBarWidget {
                         colors.focus_yellow
                     };
                     // iOS 27: вместо значка солнца — две строки текста, число над «EV»; жёлтые при EV ≠ 0.
-                    let ev = ctx.state.exposure().bias(&ctx.config.exposure).ev();
+                    let ev = ctx.state.exposure().bias(&ctx.state.exposure_config()).ev();
                     let line_at = |offset_pt: f64| Affine2::translate(0.0, ctx.px.px(offset_pt)).then(host);
                     let value = texts.run(ctx, &format_ev(ev), TextRoleKind::StripValue)?;
                     layers.push(
@@ -198,7 +198,8 @@ impl TopBarWidget {
                 | ToolId::Level
                 | ToolId::Live
                 | ToolId::Styles
-                | ToolId::Night => {
+                | ToolId::Night
+                | ToolId::Settings => {
                     return Err(WidgetError::Inconsistent(format!(
                         "{tool:?} не может быть значком над кадром"
                     )));

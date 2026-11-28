@@ -186,3 +186,14 @@ pub fn touch(pointer: i32, phase: TouchPhase, x_pt: f64, y_pt: f64, millis: i64)
         time: ms(millis),
     }
 }
+
+/// Масштаб тестовой страницы: 1 pt = 2 px (круглое число, проще проверять пиксели).
+pub const PX_PER_PT: f32 = 2.0;
+
+/// Окружение страницы для списка и шапки.
+pub fn page_env<'a>(tokens: &'a UiKitTokens, motion: MotionPreference) -> ui_kit::environment::PageEnvironment<'a> {
+    ui_kit::environment::PageEnvironment {
+        element: env(tokens, motion),
+        scale: ui_kit::view::PxPerPt::new(PX_PER_PT).unwrap(),
+    }
+}

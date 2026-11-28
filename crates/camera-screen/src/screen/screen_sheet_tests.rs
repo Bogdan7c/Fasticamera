@@ -9,7 +9,6 @@ use ui_kit::tokens::{TextRoleKind, UiKitTokens};
 
 use super::test_rig::*;
 use crate::action::ScreenAction;
-use crate::settings::GridSetting;
 use crate::tools::{ToolId, ToolOption};
 
 /// Допуск сравнения координат, px.
@@ -28,10 +27,17 @@ fn open_menu(rig: &mut Rig) {
 fn enable_grid_and_return_to_menu(rig: &mut Rig) {
     open_menu(rig);
     rig.act(ScreenAction::ControlsItemSelected(ToolId::Grid));
-    rig.act(ScreenAction::SubmenuOptionSelected(ToolOption::Grid(GridSetting::On)));
+    rig.act(ScreenAction::SubmenuOptionSelected(ToolOption::Grid(
+        settings_contract::Aid::On,
+    )));
+    // Выбор уходит владельцу настроек и сам сетку не включает: сетка появится, когда придёт снимок с ней.
+    assert!(!rig.screen.state().settings_view().grid_is_on());
+    rig.act(crate::test_support::settings_facts(|settings| {
+        settings.aids.grid = settings_contract::Aid::On
+    }));
     rig.act(ScreenAction::SubmenuBackRequested);
     rig.run(700);
-    assert_eq!(rig.screen.state().settings().grid, GridSetting::On);
+    assert!(rig.screen.state().settings_view().grid_is_on());
 }
 
 /// Все скруглённые прямоугольники панелей (силуэты вместе с ободком): (размер px, запрошенный радиус px, центр y px).
@@ -77,7 +83,7 @@ fn open_sheet_sits_at_the_ios27_numbers_with_black_circles_and_a_handle() {
 
     // Круги Ø 68: чёрные с α 0,5 [measured: C t=30.0]; центры x 91 / 220 / 349, центр первого ряда T + 83.
     let dark = circles(&rig.last, 68.0);
-    assert_eq!(dark.len(), 7, "по кругу на каждый из 7 пунктов меню");
+    assert_eq!(dark.len(), 8, "по кругу на каждый из 8 пунктов меню (с «Settings»)");
     for (_, _, fill) in &dark {
         assert_eq!((fill.r, fill.g, fill.b), (0.0, 0.0, 0.0), "круг чёрный, не светлый");
         assert!((fill.a - 0.5).abs() < 1e-6, "α круга {}", fill.a);
@@ -238,9 +244,7 @@ fn ev_text_is_two_lines_white_at_zero_and_yellow_when_changed() {
     assert!(near(center_x(&value), px(263.6), PX_TOLERANCE) && near(center_x(&unit), px(263.6), PX_TOLERANCE));
 
     // EV ≠ 0: оба жёлтые, число показывает значение.
-    rig.act(ScreenAction::ExposureRestored {
-        bias: camera_contract::control::ExposureBias::from_ev(2.0 / 3.0).expect("EV"),
-    });
+    rig.act(crate::test_support::restored_exposure(2.0 / 3.0));
     rig.run(300);
     let changed_value = texts_of(&rig.last, "0.7", TextRoleKind::StripValue).remove(0);
     let changed_unit = texts_of(&rig.last, "EV", TextRoleKind::StripUnit).remove(0);

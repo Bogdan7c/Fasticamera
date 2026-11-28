@@ -38,6 +38,8 @@ mod diagnostics;
 mod effect_queue;
 mod error;
 mod retired_gestures;
+#[cfg(test)]
+mod settings_probe;
 mod stage;
 mod system_gesture_filter;
 #[cfg(test)]
@@ -722,9 +724,15 @@ mod screen_section_surface_tests;
 mod screen_photo_surface_tests;
 
 #[cfg(test)]
+#[path = "screen_settings_page_tests.rs"]
+mod screen_settings_page_tests;
+#[cfg(test)]
 #[path = "screen_sheet_tests.rs"]
 mod screen_sheet_tests;
 
+#[cfg(test)]
+#[path = "screen_live_settings_tests.rs"]
+mod screen_live_settings_tests;
 #[cfg(test)]
 #[path = "screen_styles_card_tests.rs"]
 mod screen_styles_card_tests;

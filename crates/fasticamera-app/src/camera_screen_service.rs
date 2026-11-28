@@ -45,6 +45,8 @@ use shell_contract::still_media::ShutterSoundService;
 use shell_contract::system_gesture::SystemGestureZones;
 use shell_contract::touch::TouchSample;
 
+use crate::app_settings::SettingsWiring;
+use crate::app_settings::engine_port::settings_engine_port;
 use crate::camera_screen_config::CameraScreenConfig;
 use crate::camera_screen_effects::{
     AbsentCameraPort, CameraIntentPort, EffectExecutor, EffectTargets, HandleCameraPort,
@@ -264,6 +266,8 @@ pub struct CameraScreenService {
     /// Брокер запросов текста (решение 197): общий на процесс. Просьбы экрана идут через него, а приёмник его
     /// ответов — канал входа ТЕКУЩЕГО экрана (ставится при установке). `None` — диалога ввода в сборке нет.
     text_input: Option<TextInputBroker>,
+    /// Настройки пользователя (процессные части): по ним каждый экран получает своего исполнителя настроек.
+    settings: Option<SettingsWiring>,
 }
 
 impl CameraScreenService {
@@ -294,6 +298,23 @@ impl CameraScreenService {
             system_gesture_zones: SystemGestureZones::NONE,
             look: None,
             text_input: None,
+            settings: None,
+        }
+    }
+
+    /// Тот же сервис с настройками пользователя: каждый экран, который он поставит, исполняет изменения настроек и
+    /// доносит их до движка, рендера и плана снимка.
+    #[must_use]
+    pub fn with_settings(mut self, settings: SettingsWiring) -> Self {
+        self.settings = Some(settings);
+        self
+    }
+
+    /// Приложение ушло в фон: настройки, которые хранилище ещё выдерживает до записи, пишутся сразу, чтобы
+    /// последняя правка не пропала при убийстве процесса. Без настроек ничего не делает; диск не ждёт.
+    pub fn app_paused(&self) {
+        if let Some(settings) = &self.settings {
+            settings.write_pending_now();
         }
     }
 
@@ -665,6 +686,10 @@ impl CameraScreenService {
         });
         if let Some(broker) = &self.text_input {
             executor = executor.with_text_input(broker.clone());
+        }
+        if let Some(settings) = &self.settings {
+            executor = executor
+                .with_settings(settings.runtime_for_screen(settings_engine_port(env.camera), env.gpu.render_control()));
         }
         // Факты о виде есть, только когда есть библиотека: каталог полос и проба ручек — из конфига рендера.
         let look_facts = self.look.clone().map(|handle| {

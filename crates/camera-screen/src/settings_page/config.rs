@@ -1,0 +1,79 @@
+//! Конфиг страницы настроек: тексты и списки допустимых вариантов (решения 355–357).
+
+use serde::{Deserialize, Serialize};
+use settings_contract::{EncoderQuality, EncoderQualityError};
+use thiserror::Error;
+
+use super::text::SettingsPageText;
+
+/// Ошибка конфига страницы настроек.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum SettingsPageConfigError {
+    #[error("список качества {list}: {source}")]
+    Quality {
+        list: &'static str,
+        #[source]
+        source: EncoderQualityError,
+    },
+    #[error("список качества {list} пуст: выбирать было бы не из чего")]
+    EmptyQualityList { list: &'static str },
+}
+
+/// Конфиг страницы настроек.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SettingsPageConfig {
+    /// Тексты (английские умолчания, решение 356).
+    pub text: SettingsPageText,
+    /// Варианты качества HEIF в порядке показа. `[estimate]` 70…100: умолчание словаря 95, окончательный выбор по фото и
+    /// весу — на приёмке 16x (решение 353). Текущее значение из файла, которого нет в списке, показывается отдельной строкой.
+    pub heif_quality_choices: Vec<u8>,
+    /// Варианты качества JPEG. `[estimate]` как у HEIF.
+    pub jpeg_quality_choices: Vec<u8>,
+}
+
+impl Default for SettingsPageConfig {
+    fn default() -> Self {
+        Self {
+            text: SettingsPageText::default(),
+            heif_quality_choices: vec![70, 80, 85, 90, 95, 100],
+            jpeg_quality_choices: vec![70, 80, 85, 90, 95, 100],
+        }
+    }
+}
+
+impl SettingsPageConfig {
+    /// Проверка: каждое качество — допустимое значение словаря, списки не пусты.
+    pub fn validate(&self) -> Result<(), SettingsPageConfigError> {
+        for (list, values) in [
+            ("heif_quality_choices", &self.heif_quality_choices),
+            ("jpeg_quality_choices", &self.jpeg_quality_choices),
+        ] {
+            if values.is_empty() {
+                return Err(SettingsPageConfigError::EmptyQualityList { list });
+            }
+            for value in values {
+                EncoderQuality::try_from(*value).map_err(|source| SettingsPageConfigError::Quality { list, source })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Проверенные варианты качества HEIF.
+    pub(crate) fn heif_qualities(&self) -> Vec<EncoderQuality> {
+        Self::qualities_of(&self.heif_quality_choices)
+    }
+
+    /// Проверенные варианты качества JPEG.
+    pub(crate) fn jpeg_qualities(&self) -> Vec<EncoderQuality> {
+        Self::qualities_of(&self.jpeg_quality_choices)
+    }
+
+    /// Значения вне допустимых отбрасываются: `validate` уже отверг такой конфиг при сборке экрана.
+    fn qualities_of(values: &[u8]) -> Vec<EncoderQuality> {
+        values
+            .iter()
+            .filter_map(|value| EncoderQuality::try_from(*value).ok())
+            .collect()
+    }
+}

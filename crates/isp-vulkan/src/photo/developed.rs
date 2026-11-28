@@ -5,6 +5,7 @@ use std::sync::Arc;
 use camera_contract::geometry::{PixelRect, PixelSize};
 use gpu_vulkan::rgba8_image::Rgba8StorageImage;
 use isp_model::params::IspParams;
+use still_contract::mirror::PixelFlip;
 use still_contract::shot::{Rgba8Image, StillRotation};
 
 use super::capture::RawCapture;
@@ -34,6 +35,10 @@ pub struct DevelopRequest<'a> {
     /// Поворот снимка по часовой стрелке (`StillFrameFacts::rotation`): пиксели основной картинки НЕ вращаются
     /// (поворот несёт тег файла), но миниатюра пишется уже повёрнутой «как покажет галерея».
     pub rotation: StillRotation,
+    /// Переворот пикселей основной картинки (зеркало фронтальной камеры, сессия 16): выходной проход пишет пиксели
+    /// в перевёрнутые позиции, поэтому и файл, и миниатюра, и показ в кодер получают уже зеркальную картинку.
+    /// Ось — в координатах картинки (ориентация сенсора), её выбирает `MirrorState::pixel_flip` по повороту.
+    pub flip: PixelFlip,
 }
 
 /// Что известно сразу после начала проявления.

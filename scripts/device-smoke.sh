@@ -92,8 +92,10 @@
 # 180000 — короткий замер тока для A/B «наш AE / вендорский»; не короче шага снимков 60 с — проверит Rust).
 # --exposure-controller own|vendor — какая автоэкспозиция на этот запуск (camera.exposure_controller; без флага —
 # умолчание конфига, own); годится для любого сценария, допустимость значения проверяет Rust при initialize.
-# Память белой (camera.white_memory) на прогонах выключена ВСЕГДА (-e white_memory none): прогон не читает белую владельца
-# и не портит её своими командами. device-deploy.sh память не трогает: владелец ставит приложение для жизни.
+# Память белой (camera.white_memory) и настройки (app_config) на прогонах выключены ВСЕГДА (-e white_memory none,
+# -e settings_memory none): прогон не читает белую и настройки владельца и не портит их своими командами. Запуск без
+# памяти белой к тому же не отмечает разовый перенос выбора белого сделанным (он случится при обычном запуске).
+# device-deploy.sh память не трогает: владелец ставит приложение для жизни.
 # Validation-слой есть только в debug-сборке: в release отчёт пишет validation.mode=disabled.
 # Подробности отчёта — строки FASTICAMERA_DETAIL в выводе.
 # Коды выхода: 0 — сценарий прошёл, 1 — сценарий упал, 2 — устройство не найдено,
@@ -335,7 +337,8 @@ start_activity "$serial" "$package" -e scenario "$scenario" ${stages:+-e stages 
     ${saturation_warmup_ms:+-e saturation_warmup_ms "$saturation_warmup_ms"} \
     ${exposure_controller:+-e exposure_controller "$exposure_controller"} \
     ${tone_base:+-e tone_base "$tone_base"} \
-    -e white_memory none ||
+    -e white_memory none \
+    -e settings_memory none ||
     exit "$EXIT_BUILD_OR_INSTALL_FAILED"
 
 # Дополнительные флаги проверки результата (пустой массив — без флагов).

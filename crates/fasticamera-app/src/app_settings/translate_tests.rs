@@ -1,0 +1,133 @@
+//! Тесты переводов: каждое значение настроек даёт ожидаемое значение получателя, а переводы туда и обратно сходятся.
+
+use super::*;
+use settings_contract::{EncoderQuality, MediaFolder, ShadingStrength};
+
+#[test]
+fn flicker_choice_maps_to_the_engine_setting_and_to_the_config_pair() {
+    assert_eq!(
+        flicker_setting_of(FlickerProtection::Off),
+        FlickerProtectionSetting::Off
+    );
+    assert_eq!(
+        flicker_setting_of(FlickerProtection::Mains50Hz),
+        FlickerProtectionSetting::Protect(MainsFrequency::Hz50)
+    );
+    assert_eq!(
+        flicker_setting_of(FlickerProtection::Mains60Hz),
+        FlickerProtectionSetting::Protect(MainsFrequency::Hz60)
+    );
+    // Пара «политика + частота» даёт тот же выбор, что и прямой перевод (так стартует наш AE).
+    for flicker in [
+        FlickerProtection::Off,
+        FlickerProtection::Mains50Hz,
+        FlickerProtection::Mains60Hz,
+    ] {
+        let (policy, mains) = flicker_policy_of(flicker, MainsFrequency::Hz50);
+        assert_eq!(policy.setting_for(mains), flicker_setting_of(flicker), "{flicker:?}");
+    }
+    // «Выкл» оставляет частоту из конфига, а не подменяет её.
+    assert_eq!(
+        flicker_policy_of(FlickerProtection::Off, MainsFrequency::Hz60),
+        (FlickerPolicy::NeverProtect, MainsFrequency::Hz60)
+    );
+}
+
+#[test]
+fn the_white_rule_and_the_follow_speed_round_trip_for_every_value() {
+    for rule in [WhiteResumeRule::TakeFromSource, WhiteResumeRule::KeepLast] {
+        assert_eq!(resume_rule_of(on_return_of(rule)), rule);
+    }
+    for speed in WhiteFollowSpeed::ALL {
+        assert_eq!(
+            follow_speed_of(speed).millis(),
+            u64::from(speed.transition_ms()),
+            "{speed:?}: ступень человека — это ровно столько мс переезда"
+        );
+    }
+}
+
+#[test]
+fn metering_maps_ours_to_the_own_controller_and_phone_to_the_vendor_one() {
+    assert_eq!(exposure_controller_of(MeteringOwner::Ours), ExposureControllerKind::Own);
+    assert_eq!(
+        exposure_controller_of(MeteringOwner::Phone),
+        ExposureControllerKind::Vendor
+    );
+}
+
+#[test]
+fn lens_shading_reaches_the_render_config_the_plan_and_the_isp_control_consistently() {
+    use isp_model::lens_shading::CorrectionStrength;
+    let base = ViewfinderLensShadingConfig::default();
+    let off = lens_shading_config_of(LensShadingSetting::Off, base);
+    assert_eq!(off.mode, LensShadingMode::Disabled);
+    assert_eq!(
+        planned_lens_shading_of(LensShadingSetting::Off),
+        PlannedLensShading::Disabled
+    );
+    assert_eq!(
+        lens_shading_control_for(LensShadingSetting::Off),
+        LensShadingControl::Disabled
+    );
+
+    for strength in [
+        ShadingStrength::Quarter,
+        ShadingStrength::Half,
+        ShadingStrength::ThreeQuarters,
+        ShadingStrength::Full,
+    ] {
+        let setting = LensShadingSetting::On(strength);
+        let config = lens_shading_config_of(setting, base);
+        assert_eq!(config.mode, LensShadingMode::Enabled);
+        let expected = f64::from(strength.fraction());
+        assert!(
+            (f64::from(config.strength.value()) - expected).abs() < 1e-6,
+            "{strength:?}"
+        );
+        assert_eq!(
+            config.control(),
+            LensShadingControl::Enabled(CorrectionStrength::new(expected).expect("0…1")),
+            "{strength:?}: виды конфига и команды совпадают"
+        );
+        // Видоискатель и снимок читают одно решение: план из конфига равен плану из настройки.
+        assert_eq!(config.planned(), planned_lens_shading_of(setting), "{strength:?}");
+    }
+}
+
+#[test]
+fn still_plan_settings_follow_every_field_of_the_settings() {
+    let mut settings = AppSettings::default();
+    settings.photo.heif_quality = EncoderQuality::try_from(80).expect("в диапазоне");
+    settings.advanced.jpeg_quality = EncoderQuality::try_from(60).expect("в диапазоне");
+    settings.photo.mirror_front = FrontMirror::LikePreview;
+    settings.advanced.lens_shading = LensShadingSetting::Off;
+    let plan = still_plan_settings_of(&settings);
+    assert_eq!((plan.quality.heif.get(), plan.quality.jpeg.get()), (80, 60));
+    assert_eq!(plan.mirror, StillMirror::FrontLikePreview);
+    assert_eq!(plan.lens_shading, PlannedLensShading::Disabled);
+    assert_eq!(plan.media_folder.as_str(), "DCIM/Camera");
+}
+
+#[test]
+fn every_media_folder_of_the_settings_is_accepted_by_the_plan_without_the_fallback() {
+    for folder in [
+        MediaFolder::DcimCamera,
+        MediaFolder::DcimFasticamera,
+        MediaFolder::PicturesFasticamera,
+    ] {
+        let mut settings = AppSettings::default();
+        settings.advanced.media_folder = folder;
+        assert_eq!(
+            still_plan_settings_of(&settings).media_folder.as_str(),
+            folder.relative_path(),
+            "{folder:?}"
+        );
+    }
+}
+
+#[test]
+fn default_settings_equal_the_todays_behaviour_of_the_plan() {
+    let plan = still_plan_settings_of(&AppSettings::default());
+    assert_eq!(plan, StillPlanSettings::default());
+}

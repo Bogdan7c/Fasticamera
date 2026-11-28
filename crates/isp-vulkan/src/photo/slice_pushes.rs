@@ -1,6 +1,7 @@
 //! Push-константы проходов одной полосы проявления.
 
 use ash::vk;
+use still_contract::mirror::PixelFlip;
 
 use super::slicing::{DevelopmentPlan, SlicePlan};
 use crate::quality::frame_params::CfaCode;
@@ -14,7 +15,13 @@ pub(super) struct SlicePushes {
 }
 
 impl SlicePushes {
-    pub(super) fn new(plan: &DevelopmentPlan, slice: &SlicePlan, cfa: CfaCode, source_width: u32) -> Self {
+    pub(super) fn new(
+        plan: &DevelopmentPlan,
+        slice: &SlicePlan,
+        cfa: CfaCode,
+        source_width: u32,
+        flip: PixelFlip,
+    ) -> Self {
         let extent = vk::Extent2D {
             width: plan.region_width,
             height: slice.region_rows,
@@ -31,6 +38,8 @@ impl SlicePushes {
                 ..geometry
             },
             output: PassPushConstants {
+                // Переворот картинки снимка: код `pass_mode` выходного шейдера (`photo_output_rgba8.comp`).
+                pass_mode: flip_code(flip),
                 pass_parameters: [
                     plan.window_left as f32,
                     slice.first_output_row as f32,
@@ -41,5 +50,14 @@ impl SlicePushes {
             },
             geometry,
         }
+    }
+}
+
+/// Код переворота для `pass_mode` выходного шейдера: 0 — нет, 1 — по X, 2 — по Y.
+fn flip_code(flip: PixelFlip) -> u32 {
+    match flip {
+        PixelFlip::None => 0,
+        PixelFlip::AlongX => 1,
+        PixelFlip::AlongY => 2,
     }
 }

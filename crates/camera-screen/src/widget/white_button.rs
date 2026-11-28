@@ -44,6 +44,7 @@ use super::text_runs::TextRuns;
 use super::white_attention::WhiteAttention;
 use super::{Ctx, Outputs, PHOTO_SURFACE_MATERIAL, rotation_only, single_member_material};
 use crate::action::ScreenAction;
+use crate::white_config::WhiteButtonSide;
 use crate::white_display::{kelvin_text, number_is_manual, white_unit_label};
 
 /// Во сколько раз сжать строку шириной `advance_px`, чтобы она не вышла за `max_width_px` (1, если и так помещается).
@@ -64,12 +65,16 @@ pub(crate) struct WhiteButtonWidget {
     pose: ShutterRowPose,
     /// Рамка раскладки (без сдвига): от неё считается рамка трекера нажатия.
     base_frame: Rect,
+    /// Сторона затвора, под которую расставлены узел и `base_frame`. Сторона — настройка с моментом применения
+    /// «сразу»: новый снимок приходит без перестройки сцены, поэтому `sync` сверяет её каждый кадр.
+    laid_out_side: WhiteButtonSide,
     attention: WhiteAttention,
 }
 
 impl WhiteButtonWidget {
     pub(crate) fn build(kit: &mut SceneKit, ctx: &Ctx<'_>, parent: NodeId) -> Result<Self, WidgetError> {
-        let frame = ctx.geometry.white_button(ctx.config.white.button_side);
+        let side = ctx.state.settings_view().white_button_side();
+        let frame = ctx.geometry.white_button(side);
         let node = kit.add_node(parent, "white_button", frame, ctx.geometry.screen())?;
         let button = PressButton::attach(kit, ButtonId::WhiteButton, node, frame, ctx)?;
         kit.add_recognizer(
@@ -83,6 +88,7 @@ impl WhiteButtonWidget {
             content,
             pose: ShutterRowPose::default(),
             base_frame: frame,
+            laid_out_side: side,
             attention: WhiteAttention::new(ctx),
         })
     }
@@ -113,6 +119,7 @@ impl WhiteButtonWidget {
 
     /// Выравнивает позу (видимость, подъём) и внимание; рамку трекера нажатия ведёт вслед за сдвигом узла.
     pub(crate) fn sync(&mut self, kit: &mut SceneKit, ctx: &Ctx<'_>) -> Result<(), WidgetError> {
+        self.follow_button_side(kit, ctx)?;
         self.attention.sync(ctx);
         let offset_pt = self.pose.sync(kit, ctx, self.button.node())?;
         self.button.set_frame(Rect::from_xywh(
@@ -121,6 +128,20 @@ impl WhiteButtonWidget {
             self.base_frame.size.width,
             self.base_frame.size.height,
         ))
+    }
+
+    /// Сторона кнопки сменилась снимком настроек: переставляет узел (он же хит-зона) и пересчитывает рамку
+    /// раскладки, от которой считается рамка трекера нажатия. Подъём и видимость (`pose`) от стороны не зависят.
+    fn follow_button_side(&mut self, kit: &mut SceneKit, ctx: &Ctx<'_>) -> Result<(), WidgetError> {
+        let side = ctx.state.settings_view().white_button_side();
+        if side == self.laid_out_side {
+            return Ok(());
+        }
+        let frame = ctx.geometry.white_button(side);
+        kit.move_node(self.button.node(), frame, ctx.geometry.screen())?;
+        self.base_frame = frame;
+        self.laid_out_side = side;
+        Ok(())
     }
 
     /// Идёт ли мерцание или тряска (экрану нужны кадры, пока они не кончились).

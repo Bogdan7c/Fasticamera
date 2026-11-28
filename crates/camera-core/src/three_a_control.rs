@@ -152,6 +152,13 @@ pub trait ExposureController: Send {
         None
     }
 
+    /// Человек выбрал защиту от мерцания («Выкл / 50 Гц / 60 Гц»). `Changed` — следующий план другой (наш AE
+    /// меняет кратность выдержки). По умолчанию (вендорский AE: защиту несёт режим ANTIBANDING, который
+    /// движок передаёт бэкенду сам) — ничего не меняется.
+    fn set_flicker_protection(&mut self, _setting: camera_contract::three_a::FlickerProtectionSetting) -> PlanRefresh {
+        PlanRefresh::Unchanged
+    }
+
     /// Поток или камера сменились: забыть всё, что относится к прошлому потоку.
     fn reset_for_new_stream(&mut self);
 

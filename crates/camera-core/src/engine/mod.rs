@@ -43,6 +43,7 @@ mod flash;
 mod frame_rate_fallback;
 mod lens_intent;
 mod lens_switch;
+mod live_settings;
 mod reconcile;
 mod recovery;
 mod standby;
@@ -57,6 +58,7 @@ use camera_contract::catalog::CameraCatalog;
 use camera_contract::control::CaptureIntent;
 use camera_contract::ids::CameraId;
 use camera_contract::stream::ConfiguredStream;
+use camera_contract::three_a::FlickerProtectionSetting;
 
 use crate::backend::{BackendEvent, BackendFailure, CameraBackend, DeviceGeneration, SessionGeneration};
 use crate::cadence::CadenceTracker;
@@ -68,6 +70,7 @@ use crate::request_controls::RequestControls;
 use crate::role_classifier::{RoleDiagnostic, classify_catalog};
 use crate::state::{CameraError, CameraState, ClosedReason, FatalCause};
 use crate::status::{AppPresence, CameraCounters, CameraStatus};
+use crate::streaming_pause::StreamingPause;
 use crate::three_a_wiring::ThreeAWiring;
 use crate::zoom::{ZoomDiagnostic, build_zoom_catalog_reporting};
 use availability_memory::AvailabilityMemory;
@@ -96,6 +99,9 @@ struct RepeatingRequest {
     intent: CaptureIntent,
     /// План управляющей части, построенный из намерения 3A и возможностей камеры.
     controls: RequestControls,
+    /// Защита от мерцания, с которой запрос построен бэкендом. Входит в сравнение: смена только частоты
+    /// сети не меняет `controls`, но запрос (ANTIBANDING) обязан уйти заново.
+    flicker: FlickerProtectionSetting,
 }
 
 /// Сконфигурированная сессия.
@@ -233,6 +239,11 @@ pub struct CameraEngine {
     lens: LensEngineState,
     /// «Тёплые» соседние камеры (13b).
     standby: StandbyEngine,
+    /// Тёплая пауза потока (решение 350). Вне `Desired`: `Close` её не сбрасывает, паузой владеет экран.
+    streaming_pause: StreamingPause,
+    /// Защита от мерцания, действующая сейчас (старт — из конфига через `ThreeAWiring`). Вне `Desired`
+    /// по той же причине: это выбор человека, а не желаемое состояние камеры.
+    flicker: FlickerProtectionSetting,
     last_unavailable: Option<CameraUnavailableReason>,
     events: Vec<CameraEvent>,
     /// После паники внутри итерации бэкенд и внутренности в неизвестном состоянии:
@@ -267,6 +278,7 @@ impl CameraEngine {
             white,
             exposure_directives,
             flash_observer,
+            flicker,
         } = wiring;
         let flash = FlashEngine::new(flash_observer);
         let white = WhiteEngine::new(config.three_a.white, white);
@@ -293,6 +305,8 @@ impl CameraEngine {
             counters: CameraCounters::default(),
             lens: LensEngineState::new(),
             standby: StandbyEngine::new(),
+            streaming_pause: StreamingPause::default(),
+            flicker,
             last_unavailable: None,
             events: Vec::new(),
             poisoned: false,
@@ -436,6 +450,7 @@ impl CameraEngine {
             counters: self.counters,
             three_a: self.three_a_status(),
             lens: self.lens_status(),
+            streaming_pause: self.streaming_pause,
         }
     }
 

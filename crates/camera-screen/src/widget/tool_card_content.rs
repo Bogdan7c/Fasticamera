@@ -9,7 +9,9 @@ use ui_draw::icons::IconId;
 
 use super::exposure_link::format_ev;
 use crate::config::ScreenConfig;
-use crate::settings::{AspectRatio, FlashMode, GridSetting, LevelSetting, RawCapture, TimerSetting};
+use settings_contract::Aid;
+
+use crate::settings::{AspectRatio, FlashMode, RawCapture, TimerSetting};
 use crate::state::{PanelState, ScreenState};
 use crate::tools::{ToolId, ToolOption};
 
@@ -51,6 +53,7 @@ pub(crate) fn tool_title(tool: ToolId) -> &'static str {
         ToolId::Live => "LIVE",
         ToolId::Styles => "STYLES",
         ToolId::Night => "NIGHT",
+        ToolId::Settings => "SETTINGS",
     }
 }
 
@@ -59,9 +62,8 @@ fn on_off(is_on: bool) -> &'static str {
 }
 
 /// Подпись таймера: `Off` или `3s`.
-fn timer_value(config: &ScreenConfig, setting: TimerSetting) -> String {
-    config
-        .timer
+fn timer_value(timer: &crate::shutter::TimerConfig, setting: TimerSetting) -> String {
+    timer
         .seconds_for(setting)
         .map_or_else(|| "Off".to_owned(), |seconds| format!("{seconds}s"))
 }
@@ -97,19 +99,19 @@ fn flash_label(mode: FlashMode) -> &'static str {
 pub(crate) fn card_value(state: &ScreenState, config: &ScreenConfig, tool: ToolId) -> String {
     let settings = state.settings();
     match tool {
-        ToolId::Timer => timer_value(config, settings.timer),
+        ToolId::Timer => timer_value(&state.settings_view().timer_config(), settings.timer),
         ToolId::Flash => flash_label(settings.flash).to_owned(),
         ToolId::Raw => on_off(settings.raw == RawCapture::On).to_owned(),
         ToolId::Aspect => aspect_label(settings.aspect).to_owned(),
-        ToolId::Grid => on_off(settings.grid == GridSetting::On).to_owned(),
-        ToolId::Level => on_off(settings.level == LevelSetting::On).to_owned(),
-        ToolId::Exposure => format_ev(state.exposure().bias(&config.exposure).ev()),
+        ToolId::Grid => on_off(state.settings_view().grid_is_on()).to_owned(),
+        ToolId::Level => on_off(state.settings_view().level_is_on()).to_owned(),
+        ToolId::Exposure => format_ev(state.exposure().bias(&state.exposure_config()).ev()),
         // Крупного значения у белой карточки нет: её содержимое рисует `white_card.rs` (оба числа осей в верхней
         // строке). Ветка нужна полноте `match`; число — из модели показа.
         ToolId::White => {
             crate::white_display::kelvin_text(state.camera_facts().white.held.setting.temperature, &config.white)
         }
-        ToolId::Live | ToolId::Styles | ToolId::Night => String::new(),
+        ToolId::Live | ToolId::Styles | ToolId::Night | ToolId::Settings => String::new(),
     }
 }
 
@@ -132,23 +134,20 @@ fn icon(option: ToolOption, icon: IconId) -> OptionEntry {
 pub(crate) fn has_option_row(tool: ToolId) -> bool {
     match tool {
         ToolId::Timer | ToolId::Flash | ToolId::Aspect | ToolId::Raw | ToolId::Grid | ToolId::Level => true,
-        ToolId::White | ToolId::Exposure | ToolId::Live | ToolId::Styles | ToolId::Night => false,
+        ToolId::White | ToolId::Exposure | ToolId::Live | ToolId::Styles | ToolId::Night | ToolId::Settings => false,
     }
 }
 
 /// Ряд вариантов инструмента слева направо. Выбор «Auto» вспышки не предлагается (инвариант 6); у вспышки
 /// порядок iOS без Auto: «On, Off». У Exposure ряда нет (там линейка).
-pub(crate) fn option_entries(config: &ScreenConfig, tool: ToolId) -> Vec<OptionEntry> {
+pub(crate) fn option_entries(timer: &crate::shutter::TimerConfig, tool: ToolId) -> Vec<OptionEntry> {
     let off_on = |off: ToolOption, on: ToolOption| vec![label(off, "Off"), label(on, "On")];
     match tool {
         ToolId::Timer => {
             // Первым стоит значок «таймер выключен», дальше — секунды из конфига.
             let mut row = vec![icon(ToolOption::Timer(TimerSetting::Off), IconId::Timer)];
             for setting in [TimerSetting::Seconds3, TimerSetting::Seconds5, TimerSetting::Seconds10] {
-                let seconds = config
-                    .timer
-                    .seconds_for(setting)
-                    .map_or_else(String::new, |n| n.to_string());
+                let seconds = timer.seconds_for(setting).map_or_else(String::new, |n| n.to_string());
                 row.push(label(ToolOption::Timer(setting), &seconds));
             }
             row
@@ -168,12 +167,11 @@ pub(crate) fn option_entries(config: &ScreenConfig, tool: ToolId) -> Vec<OptionE
         .map(|aspect| label(ToolOption::Aspect(aspect), aspect_label(aspect)))
         .collect(),
         ToolId::Raw => off_on(ToolOption::Raw(RawCapture::Off), ToolOption::Raw(RawCapture::On)),
-        ToolId::Grid => off_on(ToolOption::Grid(GridSetting::Off), ToolOption::Grid(GridSetting::On)),
-        ToolId::Level => off_on(
-            ToolOption::Level(LevelSetting::Off),
-            ToolOption::Level(LevelSetting::On),
-        ),
-        ToolId::White | ToolId::Exposure | ToolId::Live | ToolId::Styles | ToolId::Night => Vec::new(),
+        ToolId::Grid => off_on(ToolOption::Grid(Aid::Off), ToolOption::Grid(Aid::On)),
+        ToolId::Level => off_on(ToolOption::Level(Aid::Off), ToolOption::Level(Aid::On)),
+        ToolId::White | ToolId::Exposure | ToolId::Live | ToolId::Styles | ToolId::Night | ToolId::Settings => {
+            Vec::new()
+        }
     }
 }
 
@@ -185,9 +183,9 @@ pub(crate) fn current_option(state: &ScreenState, tool: ToolId) -> Option<ToolOp
         ToolId::Raw => Some(ToolOption::Raw(settings.raw)),
         ToolId::Timer => Some(ToolOption::Timer(settings.timer)),
         ToolId::Aspect => Some(ToolOption::Aspect(settings.aspect)),
-        ToolId::Grid => Some(ToolOption::Grid(settings.grid)),
-        ToolId::Level => Some(ToolOption::Level(settings.level)),
-        ToolId::White | ToolId::Exposure | ToolId::Live | ToolId::Styles | ToolId::Night => None,
+        ToolId::Grid => Some(ToolOption::Grid(state.settings_view().framing_aids().grid)),
+        ToolId::Level => Some(ToolOption::Level(state.settings_view().framing_aids().level)),
+        ToolId::White | ToolId::Exposure | ToolId::Live | ToolId::Styles | ToolId::Night | ToolId::Settings => None,
     }
 }
 
@@ -229,7 +227,7 @@ mod tests {
         ] {
             assert_eq!(
                 has_option_row(tool),
-                !option_entries(&config, tool).is_empty(),
+                !option_entries(&config.timer, tool).is_empty(),
                 "{tool:?}"
             );
         }
@@ -239,7 +237,7 @@ mod tests {
     fn option_rows_follow_the_approved_sketch() {
         let config = ScreenConfig::default();
         let faces = |tool| -> Vec<OptionFace> {
-            option_entries(&config, tool)
+            option_entries(&config.timer, tool)
                 .into_iter()
                 .map(|entry| entry.face)
                 .collect()

@@ -98,6 +98,7 @@ pub fn still_facts(stream: StreamPassport, crop: PixelRect) -> StillFrameFacts {
         outputs: StillOutputs {
             primary: PrimaryFormat::Heif,
             raw: RawOutput::Dng,
+            ..Default::default()
         },
         stream: Arc::new(stream),
         sensor_timestamp: SensorTimestamp::from_nanos(1_445_238_949_828_037),
@@ -122,6 +123,8 @@ pub fn still_facts(stream: StreamPassport, crop: PixelRect) -> StillFrameFacts {
         neutral: AsShotNeutral([0.515625, 1.0, 0.4990234375]),
         digital_gain: DigitalGainEv(0.25),
         lens_shading: AppliedLensShading::NotApplied(LensShadingNotAppliedReason::NotCalibrated),
+        mirror: Default::default(),
+        media_folder: Default::default(),
     }
 }
 

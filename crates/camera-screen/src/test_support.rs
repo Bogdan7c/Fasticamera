@@ -265,3 +265,39 @@ impl Screen {
         screen
     }
 }
+
+/// Эффекты без `RememberShooting`: тесты команд камере и кадрирования не зависят от памяти съёмки.
+pub(crate) fn without_memory(effects: &[crate::effect::Effect]) -> Vec<crate::effect::Effect> {
+    effects
+        .iter()
+        .filter(|effect| !matches!(effect, crate::effect::Effect::RememberShooting(_)))
+        .cloned()
+        .collect()
+}
+
+/// Снимок настроек для тестов: умолчания словаря, поверх них `edit`.
+pub(crate) fn settings_snapshot(
+    edit: impl FnOnce(&mut settings_contract::AppSettings),
+) -> std::sync::Arc<settings_contract::SettingsSnapshot> {
+    let mut settings = settings_contract::AppSettings::default();
+    edit(&mut settings);
+    std::sync::Arc::new(settings_contract::SettingsSnapshot {
+        generation: settings_contract::SettingsGeneration::INITIAL.next(),
+        settings,
+        persistence: settings_contract::PersistenceState::Saved,
+        warnings: Vec::new(),
+    })
+}
+
+/// Действие «пришёл снимок настроек» с правкой `edit` поверх умолчаний.
+pub(crate) fn settings_facts(edit: impl FnOnce(&mut settings_contract::AppSettings)) -> ScreenAction {
+    ScreenAction::SettingsFactsChanged(settings_snapshot(edit))
+}
+
+/// Действие «приложение вернуло запомненный EV» (старт с включённым «Сохранять EV»).
+pub(crate) fn restored_exposure(ev: f32) -> ScreenAction {
+    ScreenAction::ShootingRestored(settings_contract::RestoredShooting {
+        exposure_bias: Some(settings_contract::ExposureBiasEv::try_from(ev).expect("допустимый EV")),
+        ..settings_contract::RestoredShooting::default()
+    })
+}

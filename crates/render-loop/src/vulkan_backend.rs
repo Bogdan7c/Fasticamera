@@ -258,6 +258,7 @@ impl VulkanDisplayBackend {
                 headroom: crate::viewfinder::HeadroomBench::Disabled,
                 look: std::sync::Arc::new(look_contract::LookSettings::NEUTRAL),
                 tone_base: config.viewfinder.tone.base.into(),
+                lens_shading: config.viewfinder.lens_shading.control(),
                 scopes: None,
                 scope_picture_side_limit_px: config.viewfinder.scopes.max_picture_side_px,
                 gpu_work_suppression: crate::viewfinder::GpuWorkSuppression::NONE,
@@ -332,7 +333,6 @@ impl VulkanDisplayBackend {
                 maker,
                 Box::new(SystemStillClock),
             )
-            .with_lens_shading(self.config.viewfinder.lens_shading.control())
             .with_look_model(std::sync::Arc::new(self.config.viewfinder.look_model.clone())),
         );
         self

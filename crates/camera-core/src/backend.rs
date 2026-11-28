@@ -25,7 +25,7 @@ use camera_contract::flash::FlashShotId;
 use camera_contract::ids::CameraId;
 use camera_contract::raw_format::RawFormat;
 use camera_contract::stream::{ConfiguredStream, ReadoutAspect, ResolvedStream, TargetFrameRate};
-use camera_contract::three_a::{BurstId, ExposureBracket, PointRequestId, RequestOrigin};
+use camera_contract::three_a::{BurstId, ExposureBracket, FlickerProtectionSetting, PointRequestId, RequestOrigin};
 use serde::Serialize;
 
 use crate::backend_standby::StandbySupport;
@@ -292,6 +292,11 @@ pub trait CameraBackend {
 
     /// Остановить повторяющийся запрос; сессия остаётся.
     fn stop_repeating(&mut self) -> Result<(), RequestFailure>;
+
+    /// Защита от мерцания для следующих запросов: бэкенд строит по ней режим подавления полос HAL
+    /// (ANTIBANDING). Движок зовёт перед каждым `set_repeating_request`, поэтому метод идемпотентен и
+    /// ничего не отправляет сам. По умолчанию (бэкенды без такого ключа) — ничего.
+    fn set_flicker_protection(&mut self, _setting: FlickerProtectionSetting) {}
 
     /// Закрыть сессию, если есть.
     fn close_session(&mut self);

@@ -27,6 +27,7 @@ mod presets;
 mod scope_labels;
 mod scopes;
 mod sensors;
+mod settings;
 mod shutter;
 mod viewfinder;
 mod wheels;
@@ -78,6 +79,9 @@ mod scopes_tests;
 #[cfg(test)]
 #[path = "sensors_tests.rs"]
 mod sensors_tests;
+#[cfg(test)]
+#[path = "settings_tests.rs"]
+mod settings_tests;
 #[cfg(test)]
 #[path = "shutter_tests.rs"]
 mod shutter_tests;
@@ -255,7 +259,15 @@ fn moment_of(action: &ScreenAction) -> Option<MonotonicNanos> {
 /// щипок или закрыть их, а переход спроса обязан дойти до движка (см. `zoom::sync_standby_demand`).
 /// Отказ состояние не меняет, поэтому сверять после него нечего.
 fn dispatch(ctx: &mut Ctx<'_>, action: ScreenAction) -> ActionOutcome {
+    // Память съёмки: слепок до и сравнение после — одно место на все причины изменения (кроме самого восстановления).
+    let shooting_watch =
+        (!matches!(action, ScreenAction::ShootingRestored(_))).then(|| settings::ShootingWatch::capture(ctx));
     let outcome = dispatch_action(ctx, action);
+    if !matches!(outcome, ActionOutcome::Rejected(_))
+        && let Some(watch) = shooting_watch
+    {
+        watch.emit_if_changed(ctx);
+    }
     if !matches!(outcome, ActionOutcome::Rejected(_)) {
         zoom::sync_standby_demand(ctx);
         // Режим, поворот, размер surface и выбор прибора вместе решают, какой запрос прибора нужен рендеру.
@@ -265,6 +277,9 @@ fn dispatch(ctx: &mut Ctx<'_>, action: ScreenAction) -> ActionOutcome {
 }
 
 fn dispatch_action(ctx: &mut Ctx<'_>, action: ScreenAction) -> ActionOutcome {
+    if let Err(rejected) = settings::require_page_closed(ctx, &action) {
+        return rejected;
+    }
     if let Err(rejected) = mode_guard::require_camera_controls(ctx, &action) {
         return rejected;
     }
@@ -274,7 +289,6 @@ fn dispatch_action(ctx: &mut Ctx<'_>, action: ScreenAction) -> ActionOutcome {
         ScreenAction::ExposureDragged { requested, at } => exposure::on_drag(ctx, requested, at),
         ScreenAction::FocusSunHeld { at } => exposure::on_sun_held(ctx, at),
         ScreenAction::ExposureResetRequested => exposure::on_reset(ctx),
-        ScreenAction::ExposureRestored { bias } => exposure::on_restored(ctx, bias),
         ScreenAction::ExposurePanelCloseRequested => exposure::on_panel_close(ctx),
         ScreenAction::ModeSelected(mode) => menu::on_mode_selected(ctx, mode),
         ScreenAction::ControlsMenuOpenRequested => menu::on_open(ctx),
@@ -351,5 +365,11 @@ fn dispatch_action(ctx: &mut Ctx<'_>, action: ScreenAction) -> ActionOutcome {
         ScreenAction::WhiteTintDragged(tint) => white::on_tint_dragged(ctx, tint),
         ScreenAction::WhiteTakeNotDelivered => white::on_take_not_delivered(ctx),
         ScreenAction::WhiteFollowNotDelivered => white::on_follow_not_delivered(ctx),
+        ScreenAction::SettingsFactsChanged(snapshot) => settings::on_facts_changed(ctx, snapshot),
+        ScreenAction::SettingRejected(rejected) => settings::on_setting_rejected(ctx, rejected),
+        ScreenAction::ShootingRestored(restored) => settings::on_shooting_restored(ctx, restored),
+        ScreenAction::SettingsPagePushed(page) => settings::on_page_pushed(ctx, page),
+        ScreenAction::SettingChangeRequested(change) => settings::on_change_requested(ctx, change),
+        ScreenAction::SettingsBackRequested => settings::on_back(ctx),
     }
 }

@@ -86,16 +86,30 @@ impl CameraEngine {
             CameraCommand::FollowWhite { source } => self.decide_follow_white(*source),
             CameraCommand::SetWhiteFollowSpeed { speed } => self.decide_set_white_follow_speed(*speed),
             CameraCommand::SetWhiteFollowPause { pause } => self.decide_set_white_follow_pause(*pause),
+            CameraCommand::SetStreamingPause { pause } => self.decide_set_streaming_pause(*pause),
+            CameraCommand::SetFlickerProtection { setting } => self.decide_set_flicker_protection(*setting),
             CameraCommand::Close => self.decide_close(),
             CameraCommand::EnterBackground => self.decide_enter_background(),
             CameraCommand::EnterForeground => self.decide_enter_foreground(),
         }
     }
 
-    /// В `Fatal` исполняются только команды выхода и отпускания.
+    /// В `Fatal` исполняются команды выхода и отпускания, а также «уровневые» настройки.
+    ///
+    /// Настройки (пауза потока, защита от мерцания, правило и скорость белой, пауза слежения) живут вне
+    /// `Desired`, не требуют камеры и по контракту работают «без потока и в фоне»: они лишь запоминаются и
+    /// действуют со следующего запроса. Отказ в `Fatal` разводил бы выбор человека и движок: приложение
+    /// считает принятую в очередь команду доставленной и после восстановления (`EnterForeground`) камера
+    /// стартовала бы с прежним значением. `poisoned` по-прежнему отклоняет всё до этой проверки.
     fn fatal_allows(&self, command: &CameraCommand) -> bool {
         match command {
-            CameraCommand::Close | CameraCommand::EnterBackground => true,
+            CameraCommand::Close
+            | CameraCommand::EnterBackground
+            | CameraCommand::SetStreamingPause { .. }
+            | CameraCommand::SetFlickerProtection { .. }
+            | CameraCommand::SetWhiteResumeRule { .. }
+            | CameraCommand::SetWhiteFollowSpeed { .. }
+            | CameraCommand::SetWhiteFollowPause { .. } => true,
             CameraCommand::EnterForeground => self.fatal_is_retryable_on_foreground(),
             _ => false,
         }
@@ -250,6 +264,9 @@ impl CameraEngine {
             | CameraCommand::SetWhiteFollowPause { .. } => {}
             // Предвспышку запускает `settle_flash_command` сразу после ответа на команду.
             CameraCommand::CaptureFlashStill { .. } => {}
+            // Пауза и защита от мерцания живут вне желаемого состояния; их эффект — сам `reconcile`.
+            CameraCommand::SetStreamingPause { .. } => self.apply_streaming_pause(now),
+            CameraCommand::SetFlickerProtection { .. } => self.apply_flicker_protection(now),
             CameraCommand::Close => self.apply_close(),
             CameraCommand::EnterBackground => self.apply_enter_background(),
             CameraCommand::EnterForeground => self.apply_enter_foreground(now),

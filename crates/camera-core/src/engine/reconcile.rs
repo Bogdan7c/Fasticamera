@@ -23,6 +23,7 @@ use crate::event::CameraEvent;
 use crate::lens_status::LensSwitchFailure;
 use crate::state::{CameraState, ClosedReason};
 use crate::status::AppPresence;
+use crate::streaming_pause::StreamingPause;
 
 /// Что должно быть открыто сейчас: камера, поток под неё и запрос.
 pub(super) struct Plan {
@@ -319,9 +320,21 @@ impl CameraEngine {
             return self.settle_opened();
         };
         let current = session.repeating;
-        let Some(intent) = self.desired.streaming else {
+        // Тёплая пауза (решение 350) для запроса — то же, что «потока не желаем»: запроса нет, а устройство,
+        // сессия и желаемое намерение остаются; снятая пауза поставит тот же запрос без переоткрытия.
+        let wanted_intent = match self.streaming_pause {
+            StreamingPause::Running => self.desired.streaming,
+            StreamingPause::Paused => None,
+        };
+        let Some(intent) = wanted_intent else {
             return match current {
-                Some(_) => self.stop_repeating(now),
+                Some(_) => {
+                    self.stop_repeating(now)?;
+                    if self.streaming_pause == StreamingPause::Paused {
+                        self.restart_cadence_for_pause();
+                    }
+                    Ok(())
+                }
                 None => self.settle_opened(),
             };
         };
@@ -329,6 +342,7 @@ impl CameraEngine {
         let wanted = RepeatingRequest {
             intent,
             controls: planned.controls,
+            flicker: self.flicker,
         };
         if current != Some(wanted) {
             self.start_repeating(wanted, now)?;
@@ -346,7 +360,18 @@ impl CameraEngine {
         Ok(())
     }
 
+    /// Статистика темпа начинается заново: пауза на минуты иначе записалась бы одним гигантским
+    /// «пропуском кадров» и испортила бы отчёт о плавности.
+    fn restart_cadence_for_pause(&mut self) {
+        if let Some(session) = &self.session {
+            let frame_duration = session.configured.stream.frame_rate.frame_duration();
+            self.cadence.begin_session(session.generation, frame_duration);
+        }
+    }
+
     fn start_repeating(&mut self, request: RepeatingRequest, now: Instant) -> Result<(), Halt> {
+        // Защита от мерцания — до запроса: бэкенд строит режим ANTIBANDING из неё (вендорский AE).
+        self.backend.set_flicker_protection(request.flicker);
         match self.backend.set_repeating_request(request.intent, &request.controls) {
             Ok(()) => {
                 let Some(session) = &mut self.session else {

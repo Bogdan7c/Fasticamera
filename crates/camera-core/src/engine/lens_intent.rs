@@ -68,6 +68,11 @@ pub(super) struct LensEngineState {
 }
 
 impl LensEngineState {
+    /// Какой спрос на тёплые камеры был в последнем прочитанном намерении экрана; `None` — намерений не было.
+    pub(super) fn last_standby_demand(&self) -> Option<camera_contract::zoom::StandbyDemand> {
+        self.last_intent.map(|intent| intent.standby)
+    }
+
     pub(super) fn new() -> Self {
         Self {
             intents: None,

@@ -16,13 +16,12 @@ use super::error::WidgetError;
 use super::layers::{DrawLayers, Layer};
 use super::{Ctx, rect_item};
 use crate::level::LevelReading;
-use crate::settings::LevelSetting;
 
 pub(crate) struct LevelIndicatorWidget;
 
 impl LevelIndicatorWidget {
     pub(crate) fn draw(ctx: &Ctx<'_>, layers: &mut DrawLayers) -> Result<(), WidgetError> {
-        if ctx.state.settings().level != LevelSetting::On {
+        if !ctx.state.settings_view().level_is_on() {
             return Ok(());
         }
         let LevelReading::Tilted {

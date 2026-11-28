@@ -17,7 +17,7 @@ use camera_contract::flash::FlashShotId;
 use camera_contract::ids::CameraId;
 use camera_contract::raw_format::{MosaicKind, NativeMosaic};
 use camera_contract::stream::{ConfiguredStream, ResolvedStream};
-use camera_contract::three_a::{BurstId, ExposureBracket, PointRequestId, RequestOrigin};
+use camera_contract::three_a::{BurstId, ExposureBracket, FlickerProtectionSetting, PointRequestId, RequestOrigin};
 use camera_core::backend::{
     BackendEventSink, BackendFailure, CameraBackend, ConfigureFailure, DeviceGeneration, OpenFailure, RequestFailure,
     SessionGeneration,
@@ -71,6 +71,9 @@ struct CameraRecord {
 /// Бэкенд камеры на Camera2 NDK.
 pub struct AndroidCameraBackend {
     config: AndroidCameraConfig,
+    /// Защита от мерцания для ANTIBANDING следующих запросов. Старт — частота сети из конфига; на лету её
+    /// меняет движок (`set_flicker_protection`). Конфиг остаётся только начальным значением.
+    flicker: FlickerProtectionSetting,
     /// Наши калибровки виньетирования устройства: уходят в паспорта потоков (не в Kotlin-конфиг).
     lens_shading: LensShadingCalibrations,
     diagnostics: Arc<BackendDiagnostics>,
@@ -127,8 +130,10 @@ impl AndroidCameraBackend {
                 None
             }
         };
+        let flicker = FlickerProtectionSetting::Protect(config.mains_frequency);
         Ok(Self {
             config,
+            flicker,
             lens_shading,
             retired_readers: Arc::new(RetiredReaders::new(Arc::clone(&diagnostics))),
             diagnostics,
@@ -321,7 +326,7 @@ impl CameraBackend for AndroidCameraBackend {
             return Err(RequestFailure::NoSession);
         };
         let env = RequestEnv {
-            config: &self.config,
+            flicker: self.flicker,
             catalog: &self.catalog,
             diagnostics: &self.diagnostics,
         };
@@ -351,7 +356,7 @@ impl CameraBackend for AndroidCameraBackend {
             frame_rate: session.stream().frame_rate,
             mechanism: session.mechanism(),
             camera: &record.descriptor.capabilities,
-            mains: self.config.mains_frequency,
+            flicker: self.flicker,
         });
         self.diagnostics.record_plan_notes(&planned.notes);
         let one_shot = [OneShotRequest {
@@ -390,7 +395,7 @@ impl CameraBackend for AndroidCameraBackend {
                 frame_rate: session.stream().frame_rate,
                 mechanism: session.mechanism(),
                 camera: &record.descriptor.capabilities,
-                mains: self.config.mains_frequency,
+                flicker: self.flicker,
             },
             bracket,
         );
@@ -439,7 +444,7 @@ impl CameraBackend for AndroidCameraBackend {
             frame_rate: session.stream().frame_rate,
             mechanism: session.mechanism(),
             camera: &record.descriptor.capabilities,
-            mains: self.config.mains_frequency,
+            flicker: self.flicker,
         })
         .map_err(|refusal| {
             let failure = RequestFailure::Backend(BackendFailure {
@@ -466,6 +471,10 @@ impl CameraBackend for AndroidCameraBackend {
                 self.diagnostics
                     .record_failure("submit_flash_still", 0, &failure.to_string());
             })
+    }
+
+    fn set_flicker_protection(&mut self, setting: FlickerProtectionSetting) {
+        self.flicker = setting;
     }
 
     fn stop_repeating(&mut self) -> Result<(), RequestFailure> {

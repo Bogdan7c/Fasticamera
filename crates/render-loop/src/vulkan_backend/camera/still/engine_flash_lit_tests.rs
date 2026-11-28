@@ -9,9 +9,11 @@ use camera_contract::lens_shading::{LensShadingCalibration, LensShadingCalibrati
 use isp_model::lens_shading::LensShadingControl;
 use still_contract::develop::DevelopEvent;
 use still_contract::frame_choice::NoFrameReason;
+use still_contract::plan::StillPlan;
 
 use super::engine_flash_tests::{D65, DIM_RAW, FIRED, Facts, SHOT, flash_plan, flash_rig_on_stream, only_not_secured};
 use super::test_support::{FRAME_SIZE, MAIN, StreamRig, stream_passport};
+use crate::config::planned_lens_shading;
 
 /// Паспорт потока с калибровкой виньетирования: усиление ×2 во всех каналах и по всему кадру.
 fn vignetting_passport() -> StreamPassport {
@@ -37,10 +39,12 @@ fn run_flash_under_vignetting(ambient: f64, control: LensShadingControl) -> Vec<
         D65,
         stream,
     );
-    rig.engine = rig.engine.with_lens_shading(control);
     // Параметры ISP кадра берутся из его потока с текущей коррекцией: подтолкнём их тем же путём, что видоискатель.
     rig.gpu.lock().unwrap().raw_fill = Some(DIM_RAW);
-    let sink = rig.begin(flash_plan(1));
+    let sink = rig.begin(StillPlan {
+        lens_shading: planned_lens_shading(control),
+        ..flash_plan(1)
+    });
     rig.stream.offer_flash_still(SHOT.0, FIRED);
     rig.run(3);
     sink.take()

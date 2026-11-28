@@ -1,0 +1,37 @@
+//! Все настройки целиком.
+
+use serde::{Deserialize, Serialize};
+
+use crate::advanced::AdvancedSettings;
+use crate::aids::{FeedbackSettings, FramingAids};
+use crate::exposure::ExposureSettings;
+use crate::look::LookSettings;
+use crate::photo::PhotoSettings;
+use crate::preserve::PreserveSettings;
+use crate::timer::TimerSlots;
+use crate::white::WhiteSettings;
+
+/// Настройки пользователя: то, что он выбрал сам. Состояние камеры (последняя белая, режим
+/// Auto, память съёмки) сюда не входит. Любая группа, которой нет в файле, берёт умолчание.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct AppSettings {
+    /// Фото.
+    pub photo: PhotoSettings,
+    /// Экспозиция.
+    pub exposure: ExposureSettings,
+    /// Белое.
+    pub white: WhiteSettings,
+    /// Вид.
+    pub look: LookSettings,
+    /// Слоты таймера.
+    pub timer: TimerSlots,
+    /// Что помнить между запусками.
+    pub preserve: PreserveSettings,
+    /// Помощники кадрирования.
+    pub aids: FramingAids,
+    /// Отклик.
+    pub feedback: FeedbackSettings,
+    /// Дополнительно.
+    pub advanced: AdvancedSettings,
+}

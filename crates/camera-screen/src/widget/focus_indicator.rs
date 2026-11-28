@@ -40,6 +40,8 @@ pub(crate) struct FocusIndicatorWidget {
     /// числе в ту же точку) даёт новый номер, и рамка «пульсирует» заново, как в iOS. Продление срока жизни
     /// (`keep_alive` от пальца на «солнце») номер не меняет и рамку не перезапускает.
     placed_presentation: Option<u64>,
+    /// Шаг EV, под который собрана шкала «солнца» (биты `f32`): сменился в настройках — рамка собирается заново.
+    step_bits: u32,
     /// Пан «солнца» пришёл, когда индикатор уже скрыт или рамки уже нет (узел успел перестать быть
     /// доступным, затухание закончилось): считаем, не глотаем и рамку не оживляем.
     ignored_sun_pans: u64,
@@ -89,6 +91,7 @@ impl FocusIndicatorWidget {
             finger: FingerDrive::default(),
             placed_at: None,
             placed_presentation: None,
+            step_bits: ctx.state.exposure_config().step_ev.to_bits(),
             ignored_sun_pans: 0,
         })
     }
@@ -140,6 +143,16 @@ impl FocusIndicatorWidget {
     }
 
     pub(crate) fn sync(&mut self, kit: &mut SceneKit, ctx: &Ctx<'_>) -> Result<(), WidgetError> {
+        // Шаг EV сменили в настройках: шкала «солнца» собирается заново под новый шаг; рамка встанет на место следующей
+        // сверкой с состоянием (`placed_at` сброшен), значение EV то же.
+        let step_bits = ctx.state.exposure_config().step_ev.to_bits();
+        if step_bits != self.step_bits {
+            self.frame = Self::new_frame(ctx)?;
+            self.finger = FingerDrive::default();
+            self.placed_at = None;
+            self.placed_presentation = None;
+            self.step_bits = step_bits;
+        }
         // Пределы камеры изменились: «солнце» переезжает на новые пределы, рамка остаётся на месте
         // (положение, фаза и срок жизни не трогаются), значение вне пределов сжимается до крайнего.
         if self.frame.sun().model().limits() != &linear_limits(ctx) {

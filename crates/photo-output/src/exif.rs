@@ -10,8 +10,9 @@ use std::time::Duration;
 use camera_contract::flash::FlashState;
 use camera_contract::geometry::PixelSize;
 use still_contract::frame_choice::FrameChoice;
-use still_contract::shot::{StillFrameFacts, StillRotation};
+use still_contract::shot::StillFrameFacts;
 
+use crate::orientation::orientation_value;
 use crate::tiff::{ByteOrder, Ifd, TiffFile, TiffValue, unsigned_rational};
 
 mod calendar;
@@ -175,17 +176,6 @@ pub(crate) fn exif_timestamps(moment: &CaptureMoment) -> Option<ExifTimestamps> 
         sub_second: format!("{:03}", clock.millisecond),
         utc_offset: format!("{sign}{:02}:{:02}", offset_abs / 60, offset_abs % 60),
     })
-}
-
-/// Значение тега `Orientation` (TIFF 6.0 / Exif): поворот по часовой стрелке, который нужно применить
-/// к пикселям, чтобы картинка встала «как держали телефон». 1 — без поворота, 6 — 90°, 3 — 180°, 8 — 270°.
-pub(crate) fn orientation_value(rotation: StillRotation) -> u16 {
-    match rotation {
-        StillRotation::None => 1,
-        StillRotation::Clockwise90 => 6,
-        StillRotation::Clockwise180 => 3,
-        StillRotation::Clockwise270 => 8,
-    }
 }
 
 /// Текст для ASCII-поля: всё вне 7-битной таблицы и NUL заменяется на `?` (поле не должно ронять запись).

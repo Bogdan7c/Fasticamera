@@ -12,6 +12,11 @@
 //   .y — первая строка окна вывода в области (ореол сверху),
 //   .z — число строк окна вывода,
 //   .w — строка картинки снимка, куда ложится первая строка окна.
+//   pass_mode — переворот картинки снимка (сессия 16, зеркало фронтальной камеры): 0 — нет, 1 — столбцы
+//   меняются местами (x → ширина − 1 − x), 2 — строки (y → высота − 1 − y). Это координаты ПИКСЕЛЕЙ КАРТИНКИ
+//   (ориентация сенсора): какую ось брать для зеркала «как видоискатель», решает Rust (`still_contract::mirror`).
+//   Переворот меняет только КУДА пишется пиксель: значения считаются по исходной позиции (виньетирование и
+//   прочее привязаны к ней), при 0 запись бит-в-бит прежняя.
 // Ширина окна = ширина картинки снимка. Нити вне окна (ореол) выходят, ничего не записав.
 //
 // Квантование: q = floor(clamp(e, 0, 1) * 255 + 0.5) — округление «половина вверх» от сигнала экрана e
@@ -59,5 +64,11 @@ void main() {
     precise float green = floor(clamp(encoded.y, 0.0, 1.0) * 255.0 + 0.5);
     precise float blue = floor(clamp(encoded.z, 0.0, 1.0) * 255.0 + 0.5);
     ivec2 destination = ivec2(int(region_x - window_left), int(destination_row + region_y - first_row));
+    ivec2 image_extent = imageSize(output_image);
+    if (geometry.pass_mode == 1u) {
+        destination.x = image_extent.x - 1 - destination.x;
+    } else if (geometry.pass_mode == 2u) {
+        destination.y = image_extent.y - 1 - destination.y;
+    }
     imageStore(output_image, destination, vec4((vec3(red, green, blue) + 0.25) / 255.0, 1.0));
 }

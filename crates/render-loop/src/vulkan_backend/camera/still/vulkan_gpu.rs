@@ -41,6 +41,7 @@ use isp_vulkan::photo::{
 };
 use raw_frame_stream::RawFrameLease;
 use shell_contract::surface::NativeSurface;
+use still_contract::mirror::PixelFlip;
 use still_contract::shot::{RawSamples16, Rgba8Image, StillRotation};
 
 use super::gpu::{
@@ -114,6 +115,7 @@ struct PendingDevelop {
     crop: PixelRect,
     readback: RgbaReadback,
     rotation: StillRotation,
+    flip: PixelFlip,
 }
 
 impl DevelopJob {
@@ -297,6 +299,7 @@ impl VulkanStillGpu {
             crop: pending.crop,
             readback: pending.readback,
             rotation: pending.rotation,
+            flip: pending.flip,
         };
         match self.developer.begin_with_targets(&request, targets) {
             Ok(start) => {
@@ -499,6 +502,7 @@ impl StillGpu for VulkanStillGpu {
                     crop: request.crop,
                     readback: request.readback,
                     rotation: request.rotation,
+                    flip: request.flip,
                 })
                 .map_err(|error| error.to_string())?;
             self.develop = Some(DevelopJob::new(start.slice_count));
@@ -512,6 +516,7 @@ impl StillGpu for VulkanStillGpu {
                 crop: request.crop,
                 readback: request.readback,
                 rotation: request.rotation,
+                flip: request.flip,
             })
             .map_err(|error| error.to_string())?;
         // Цели (≈ 48 МБ картинки и, для JPEG, ещё ≈ 48 МБ копии) выделяет мастерская; первая полоса — когда готовы.
@@ -534,6 +539,7 @@ impl StillGpu for VulkanStillGpu {
             crop: request.crop,
             readback: request.readback,
             rotation: request.rotation,
+            flip: request.flip,
         });
         Ok(())
     }

@@ -1,9 +1,7 @@
 //! Компенсация экспозиции: «солнце», ползунок панели, сброс, программная установка.
 //!
-//! Камере уходит `SetExposureBias` только по действиям пользователя. [`on_restored`] эффекта не
-//! выдаёт — иначе установка значения «из фактов» вернулась бы в камеру эхом. Это синхронизация
-//! шкалы со значением, уже действующим в камере; если значение пришло из сохранённых настроек,
-//! камере его отправляет приложение (см. `ScreenAction::ExposureRestored`).
+//! Камере уходит `SetExposureBias` по действиям пользователя и когда значение изменилось программно
+//! (восстановление памяти съёмки, новый шаг EV): это решение экрана, он единственный владелец значения.
 
 use camera_contract::control::ExposureBias;
 use shell_contract::clock::MonotonicNanos;
@@ -23,7 +21,8 @@ pub(super) fn on_drag(ctx: &mut Ctx<'_>, requested: ExposureBias, at: MonotonicN
     // Пока палец двигает «солнце», квадрат фокуса не должен гаснуть — в том числе когда шаг не сменился
     // (движение внутри шага 1/3 EV, упор в предел): срок продлевается до проверки на «значение то же».
     ctx.state.focus.keep_alive(at);
-    let steps = ctx.state.exposure.quantize(requested, &ctx.config.exposure);
+    let config = ctx.state.exposure_config();
+    let steps = ctx.state.exposure.quantize(requested, &config);
     if ctx.state.exposure.set_by_user(steps) == ExposureChange::Unchanged {
         return ActionOutcome::NoChange(NoChangeReason::ValueUnchanged);
     }
@@ -53,11 +52,6 @@ pub(super) fn on_reset(ctx: &mut Ctx<'_>) -> ActionOutcome {
 }
 
 /// Синхронизация шкалы с действующим значением камеры: значение меняется, камере ничего не уходит.
-pub(super) fn on_restored(ctx: &mut Ctx<'_>, bias: ExposureBias) -> ActionOutcome {
-    ctx.state.exposure.restore(bias, &ctx.config.exposure);
-    ActionOutcome::Applied
-}
-
 /// Кнопка «×» панели экспозиции.
 pub(super) fn on_panel_close(ctx: &mut Ctx<'_>) -> ActionOutcome {
     if ctx.state.panel != PanelState::ExposurePanel {
@@ -68,8 +62,19 @@ pub(super) fn on_panel_close(ctx: &mut Ctx<'_>) -> ActionOutcome {
 }
 
 /// Отправляет камере текущее значение (используют и обработчик фактов, когда диапазон сузился).
+/// Значение EV изменилось не жестом (восстановление, пересчёт под новый шаг): живой камере оно уходит сразу, не
+/// живой — откладывается до момента, когда она станет живой (`take_deferred_bias_send`), чтобы экран и камера не
+/// разошлись.
+pub(super) fn send_or_defer_bias(ctx: &mut Ctx<'_>) {
+    if super::settings::camera_is_live(ctx) {
+        send_current_bias(ctx);
+    } else {
+        ctx.state.exposure.defer_send_until_camera_live();
+    }
+}
+
 pub(super) fn send_current_bias(ctx: &mut Ctx<'_>) {
-    let bias = ctx.state.exposure.bias(&ctx.config.exposure);
+    let bias = ctx.state.exposure.bias(&ctx.state.exposure_config());
     ctx.emit(Effect::Camera(ScreenCameraIntent::SetExposureBias(bias)));
 }
 

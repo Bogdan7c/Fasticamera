@@ -3,6 +3,7 @@
 use camera_contract::control::ExposureBias;
 
 use crate::action::ScreenAction;
+use crate::config::ScreenConfig;
 use crate::effect::{Effect, ScreenCameraIntent};
 use crate::exposure::{ExposureChange, ExposureRangeFact};
 use crate::facts::CameraFacts;
@@ -22,7 +23,8 @@ fn drag(screen: &mut Screen, ev: f32) -> crate::ScreenTransition {
 }
 
 fn sent_bias(effects: &[Effect]) -> f32 {
-    match effects {
+    // Память съёмки (`RememberShooting`) идёт рядом: её содержимое проверяют тесты памяти, здесь важна команда камере.
+    match crate::test_support::without_memory(effects).as_slice() {
         [Effect::Camera(ScreenCameraIntent::SetExposureBias(value))] => value.ev(),
         other => panic!("ожидалось одно SetExposureBias, получено {other:?}"),
     }
@@ -67,16 +69,43 @@ fn drag_to_the_same_quantized_value_sends_nothing() {
 }
 
 #[test]
-fn programmatic_restore_changes_the_value_without_any_camera_effect() {
+fn restoring_the_shooting_memory_applies_the_value_and_tells_the_live_camera_once() {
     let mut screen = Screen::ready();
 
-    let transition = screen.step(ScreenAction::ExposureRestored { bias: bias(1.0) });
+    let transition = screen.step(crate::test_support::restored_exposure(1.0));
 
-    assert!(transition.effects.is_empty(), "эхо в камеру запрещено");
     assert_eq!(screen.state.exposure().steps(), 3);
-    // Значение квантуется и ограничивается так же, как у пользователя.
-    screen.step(ScreenAction::ExposureRestored { bias: bias(7.0) });
+    assert_eq!(
+        transition.effects,
+        vec![Effect::Camera(ScreenCameraIntent::SetExposureBias(bias(1.0)))],
+        "камера живая: восстановленный EV уходит ей, а память съёмки не переписывается"
+    );
+}
+
+#[test]
+fn restored_value_is_quantized_and_limited_like_the_users() {
+    let mut screen = Screen::ready();
+    // ±3 допустимы словарём, но размах экрана по умолчанию ±2: значение зажимается пределами шкалы.
+    screen.step(crate::test_support::restored_exposure(3.0));
     assert_eq!(screen.state.exposure().steps(), 6);
+}
+
+#[test]
+fn restoring_before_the_camera_is_live_defers_the_value_until_it_is() {
+    let mut screen = Screen::unprepared(ScreenConfig::default());
+    screen.step(ScreenAction::SurfaceResized(crate::test_support::OUR_SURFACE));
+
+    let early = screen.step(crate::test_support::restored_exposure(1.0));
+    assert!(early.effects.is_empty(), "камеры ещё нет: слать некому");
+    assert_eq!(screen.state.exposure().steps(), 3);
+
+    let live = screen.step(ScreenAction::CameraFactsChanged(live_facts()));
+    assert!(
+        live.effects
+            .contains(&Effect::Camera(ScreenCameraIntent::SetExposureBias(bias(1.0)))),
+        "камера ожила: ей уходит отложенное значение, {:?}",
+        live.effects
+    );
 }
 
 #[test]

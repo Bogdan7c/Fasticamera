@@ -285,45 +285,17 @@ fn config_validation_rejects_each_bad_value() {
                 ..fast_config()
             },
         ),
-        (
-            "heif_quality",
-            StillServiceConfig {
-                heif_quality: 101,
-                ..fast_config()
-            },
-        ),
-        (
-            "jpeg_quality",
-            StillServiceConfig {
-                jpeg_quality: 101,
-                ..fast_config()
-            },
-        ),
-        (
-            "media_directory",
-            StillServiceConfig {
-                media_directory: "  ".to_owned(),
-                ..fast_config()
-            },
-        ),
     ];
     for (field, config) in bad {
         assert_eq!(config.validate().unwrap_err().field, field, "{field}");
     }
     assert_eq!(StillServiceConfig::default().validate(), Ok(()));
-    let boundary = StillServiceConfig {
-        heif_quality: 100,
-        jpeg_quality: 0,
-        ..fast_config()
-    };
-    assert_eq!(boundary.validate(), Ok(()));
 }
 
 #[test]
 fn config_defaults_match_decision_140_and_unknown_fields_are_rejected() {
     let defaults = StillServiceConfig::default();
     assert_eq!(defaults.max_pending_stills, 10);
-    assert_eq!(defaults.media_directory, "DCIM/Camera");
     assert_eq!(defaults.max_open_encoders, 2);
 
     let parsed: StillServiceConfig = serde_json::from_str(r#"{"max_pending_stills": 3}"#).unwrap();

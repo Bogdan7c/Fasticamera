@@ -387,3 +387,48 @@ fn journal_is_bounded_and_the_accepted_count_is_not() {
     );
     assert_eq!(rig.backend.accepted_total(), 3, "счёт принятых не ограничен журналом");
 }
+
+#[test]
+fn plan_carries_the_settings_read_at_press_and_a_later_change_does_not_touch_the_taken_plan() {
+    use crate::still_plan_settings::StillPlanSettings;
+    use still_contract::lens_shading::PlannedLensShading;
+    use still_contract::media_path::MediaRelativePath;
+    use still_contract::mirror::StillMirror;
+    use still_contract::quality::{EncoderQuality, StillQuality};
+
+    let rig = StillRig::start();
+    let custom = StillPlanSettings {
+        quality: StillQuality {
+            heif: EncoderQuality::try_from(70).unwrap(),
+            jpeg: EncoderQuality::try_from(60).unwrap(),
+        },
+        media_folder: MediaRelativePath::new("Pictures/Fasticamera").unwrap(),
+        mirror: StillMirror::FrontLikePreview,
+        lens_shading: PlannedLensShading::Disabled,
+    };
+    rig.plan_settings.replace(custom.clone());
+    let look = crate::look_test_support::neutral_recipe;
+    rig.capture.submit(shot(1), look(), MonotonicNanos::from_nanos(0));
+    // Владелец настроек меняет значения ПОСЛЕ нажатия: уже принятый план остаётся прежним, следующий берёт новые.
+    rig.plan_settings.replace(StillPlanSettings::default());
+    rig.capture.submit(shot(2), look(), MonotonicNanos::from_nanos(0));
+
+    let plans = rig.render.plans();
+    assert_eq!(plans.len(), 2);
+    let first = &plans[0];
+    assert_eq!(
+        (first.outputs.quality.heif.get(), first.outputs.quality.jpeg.get()),
+        (70, 60)
+    );
+    assert_eq!(first.media_folder.as_str(), "Pictures/Fasticamera");
+    assert_eq!(first.outputs.mirror, StillMirror::FrontLikePreview);
+    assert_eq!(first.lens_shading, PlannedLensShading::Disabled);
+    let second = &plans[1];
+    assert_eq!(
+        (second.outputs.quality.heif.get(), second.outputs.quality.jpeg.get()),
+        (95, 95)
+    );
+    assert_eq!(second.media_folder.as_str(), "DCIM/Camera");
+    assert_eq!(second.outputs.mirror, StillMirror::AsSensor);
+    assert_eq!(second.lens_shading, PlannedLensShading::default());
+}

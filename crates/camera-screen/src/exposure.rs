@@ -2,7 +2,7 @@
 //!
 //! Экран — **единственный владелец** значения (решение «один владелец, без эха»): значение хранится
 //! в целых шагах, камере уходит эффект `SetExposureBias` только когда его изменил пользователь.
-//! Программная установка ([`ExposureState::restore`]) эффекта не порождает.
+//! Пересчёт под новые шаг и размах ([`ExposureState::reconfigure`]) эффекта сам не порождает: его выдаёт редьюсер.
 //!
 //! Пределы: из конфига (`±2 EV`, шаг 1/3 EV) **пересекаются** с диапазоном, который сообщила камера.
 
@@ -124,10 +124,14 @@ pub(crate) enum ExposureChange {
 }
 
 /// Текущая компенсация экспозиции экрана.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ExposureState {
     steps: i32,
     limits: ExposureLimits,
+    /// Последний диапазон камеры: нужен, чтобы пересчитать пределы, когда меняются шаг или размах EV в настройках.
+    camera_range: ExposureRangeFact,
+    /// Значение изменилось программно, когда камера не могла его принять: уйдёт, когда камера станет живой.
+    unsent_to_camera: bool,
 }
 
 impl ExposureState {
@@ -136,6 +140,8 @@ impl ExposureState {
         Self {
             steps: 0,
             limits: ExposureLimits::resolve(config, ExposureRangeFact::NotReported),
+            camera_range: ExposureRangeFact::NotReported,
+            unsent_to_camera: false,
         }
     }
 
@@ -173,14 +179,30 @@ impl ExposureState {
         change
     }
 
-    /// Программная установка (восстановление настроек): квантуется и зажимается, эффекта нет.
-    pub(crate) fn restore(&mut self, requested: ExposureBias, config: &ExposureConfig) {
-        self.steps = self.quantize(requested, config);
+    /// Запомнить, что текущее значение камера ещё не получила.
+    pub(crate) fn defer_send_until_camera_live(&mut self) {
+        self.unsent_to_camera = true;
+    }
+
+    /// Забрать пометку «камера значение не получала»; `true` — теперь надо отправить.
+    pub(crate) fn take_deferred_send(&mut self) -> bool {
+        std::mem::take(&mut self.unsent_to_camera)
+    }
+
+    /// Шаг или размах EV сменились в настройках: пределы пересчитываются по последнему диапазону камеры, текущее
+    /// значение в EV сохраняется, насколько позволяют новый шаг и пределы (округляется к новому шагу, зажимается).
+    /// Возвращает `true`, если значение в EV изменилось (тогда камере надо сказать новое — иначе разойдёмся).
+    pub(crate) fn reconfigure(&mut self, previous: &ExposureConfig, current: &ExposureConfig) -> bool {
+        let value_before = self.bias(previous);
+        self.limits = ExposureLimits::resolve(current, self.camera_range);
+        self.steps = self.quantize(value_before, current);
+        (self.bias(current).ev() - value_before.ev()).abs() > STEP_EPSILON as f32
     }
 
     /// Камера сообщила новый диапазон. Возвращает `true`, если текущее значение пришлось сдвинуть
     /// (тогда камере надо сообщить новое значение — иначе экран и камера разойдутся).
     pub(crate) fn apply_camera_range(&mut self, config: &ExposureConfig, camera: ExposureRangeFact) -> bool {
+        self.camera_range = camera;
         self.limits = ExposureLimits::resolve(config, camera);
         let clamped = self.limits.clamp(self.steps);
         let moved = clamped != self.steps;

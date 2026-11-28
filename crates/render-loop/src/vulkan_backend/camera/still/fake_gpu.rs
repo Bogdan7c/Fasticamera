@@ -67,6 +67,8 @@ pub struct FakeGpuState {
     pub thumbnails_taken: u32,
     /// Поворот каждого начатого проявления (движок берёт его из фактов кадра).
     pub develop_rotations: Vec<still_contract::shot::StillRotation>,
+    /// Переворот пикселей каждого начатого проявления (из фактов кадра: зеркало фронтальной камеры).
+    pub develop_flips: Vec<still_contract::mirror::PixelFlip>,
     /// Порядок значимых событий GPU и картинок: проверяет, что картинка не уничтожена под GPU.
     pub events: Vec<&'static str>,
     /// Сколько раз GPU объявили потерянным.
@@ -250,6 +252,7 @@ impl StillGpu for FakeGpu {
     fn develop_start(&mut self, request: DevelopStart<'_, FakeRaw>) -> Result<(), String> {
         let mut state = self.lock();
         state.develop_rotations.push(request.rotation);
+        state.develop_flips.push(request.flip);
         state.costs.spend(state.costs.develop_start);
         assert!(
             !state.flight.develop,

@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use isp_model::lens_shading::LensShadingControl;
 use isp_vulkan::viewfinder::IspStageSet;
 use look_contract::{LookSettings, ToneBaseModel};
 use scope_contract::{ScopeIntent, ScopeRequest};
@@ -38,6 +39,10 @@ pub struct ViewfinderSettings {
     /// Модель основы тона (решение 195: основа — часть вида). Стартует с `viewfinder.tone.base`, приложение
     /// заменяет её основой активного рецепта (`with_initial_tone_base`), дальше меняется командой `SetToneBase`.
     pub tone_base: ToneBaseModel,
+    /// Коррекция виньетирования видоискателя (сессия 16, решение 173). Стартует с `viewfinder.lens_shading` конфига,
+    /// дальше меняется командой `SetLensShading`. Лежит здесь, а не в сессии показа, чтобы переживать её
+    /// пересоздание (потеря surface): новая сессия берёт значение отсюда.
+    pub lens_shading: LensShadingControl,
     /// Какой цветовой прибор просит экран (14h). `None` — приборы закрыты: проход не записывается, объекты GPU
     /// освобождены. Единственный владелец запроса; цепочка показа получает его копией вместе с остальными настройками.
     /// Запрос действует, пока установлен источник UI: уход источника отзывает его ([`Self::withdraw_scopes`]).
@@ -75,6 +80,7 @@ impl ViewfinderSettings {
             headroom: HeadroomBench::Disabled,
             look: Arc::new(LookSettings::NEUTRAL),
             tone_base: config.tone.base.into(),
+            lens_shading: config.lens_shading.control(),
             scopes: None,
             scope_picture_side_limit_px: config.scopes.max_picture_side_px,
             gpu_work_suppression: GpuWorkSuppression::NONE,
@@ -166,6 +172,7 @@ impl ViewfinderSettings {
             ViewfinderCommand::SetHeadroomBench(mode) => self.headroom = mode,
             ViewfinderCommand::SetLook(look) => self.look = look,
             ViewfinderCommand::SetToneBase(model) => self.tone_base = model,
+            ViewfinderCommand::SetLensShading(control) => self.lens_shading = control,
             ViewfinderCommand::Scopes(ScopeIntent::Show(request)) => self.scopes = Some(request),
             ViewfinderCommand::Scopes(ScopeIntent::Hide) => self.scopes = None,
             ViewfinderCommand::SuppressGpuWork(suppression) => self.gpu_work_suppression = suppression,
@@ -288,6 +295,55 @@ mod tests {
             },
             before,
             "вид, рисовальщик, стадии и кадрирование остались прежними"
+        );
+    }
+
+    #[test]
+    fn lens_shading_starts_from_config_and_set_lens_shading_applies_once_then_is_already_in_effect() {
+        use isp_model::lens_shading::{CorrectionStrength, LensShadingControl};
+        let mut settings = defaults();
+        assert_eq!(
+            settings.lens_shading,
+            LensShadingControl::Enabled(CorrectionStrength::FULL),
+            "без команды — секция конфига"
+        );
+        let half = LensShadingControl::Enabled(CorrectionStrength::new(0.5).expect("сила в диапазоне"));
+        assert_eq!(
+            settings.apply(ViewfinderCommand::SetLensShading(half)),
+            ViewfinderCommandOutcome::Applied
+        );
+        assert_eq!(settings.lens_shading, half);
+        assert_eq!(
+            settings.apply(ViewfinderCommand::SetLensShading(half)),
+            ViewfinderCommandOutcome::AlreadyInEffect
+        );
+        assert_eq!(
+            settings.apply(ViewfinderCommand::SetLensShading(LensShadingControl::Disabled)),
+            ViewfinderCommandOutcome::Applied
+        );
+        assert_eq!(settings.lens_shading, LensShadingControl::Disabled);
+    }
+
+    #[test]
+    fn set_lens_shading_touches_nothing_but_the_lens_shading_and_leaves_tone_base_and_look_alone() {
+        use isp_model::lens_shading::LensShadingControl;
+        let mut settings = defaults();
+        settings.apply(ViewfinderCommand::SetToneBase(ToneBaseModel::Aces));
+        settings.apply(ViewfinderCommand::SetLook(Arc::new(LookSettings {
+            contrast: look_contract::LookKnob::new(0.5).expect("ручка в диапазоне"),
+            ..LookSettings::NEUTRAL
+        })));
+        let before = settings.clone();
+        settings.apply(ViewfinderCommand::SetLensShading(LensShadingControl::Disabled));
+        assert_eq!(settings.tone_base, ToneBaseModel::Aces, "основа тона не тронута");
+        assert_eq!(settings.look, before.look, "вид не тронут");
+        assert_eq!(
+            ViewfinderSettings {
+                lens_shading: before.lens_shading,
+                ..settings
+            },
+            before,
+            "всё остальное осталось прежним"
         );
     }
 

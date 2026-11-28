@@ -32,6 +32,7 @@ fn begin_command(id: u64) -> StillCommand {
             &shot(1),
             crate::look_test_support::neutral_recipe(),
             FrameSelection::ShownAtPress,
+            &crate::still_plan_settings::StillPlanSettings::default(),
         ),
         events: Arc::new(IdleSink),
     })

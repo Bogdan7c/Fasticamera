@@ -2,6 +2,7 @@
 //! который гоняет события fake в движок и ведёт журнал событий движка.
 
 mod commands;
+mod fatal_settings;
 mod flash_decisions;
 mod flash_led_white;
 mod flash_preflash;
@@ -21,6 +22,7 @@ mod standby_demand;
 mod standby_failures;
 mod standby_promotion;
 mod standby_support;
+mod stream_pause;
 mod stream_start_exposure;
 mod three_a_bracket;
 mod three_a_controllers;
@@ -28,6 +30,7 @@ mod three_a_controls;
 mod three_a_focus;
 mod three_a_hal_ae_counter;
 mod three_a_own;
+mod three_a_own_flicker;
 mod three_a_support;
 mod transitions;
 mod white_adjust;

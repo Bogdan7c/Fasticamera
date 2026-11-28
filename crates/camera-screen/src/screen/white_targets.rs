@@ -52,7 +52,7 @@ impl CameraScreen {
         let layout = self.state.layout()?;
         let geometry = ScreenGeometry::new(layout, &self.config.widgets, &self.config.zoom, &self.tokens);
         let button = {
-            let rest = geometry.white_button(self.config.white.button_side);
+            let rest = geometry.white_button(self.state.settings_view().white_button_side());
             let raise_pt = match self.state.shutter_visibility() {
                 ShutterVisibility::RaisedAboveCard => geometry.raised_shutter_offset_pt(open_card_tool(&self.state)),
                 ShutterVisibility::Visible | ShutterVisibility::HiddenUnderDrawer => 0.0,

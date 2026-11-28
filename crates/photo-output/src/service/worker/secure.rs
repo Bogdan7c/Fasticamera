@@ -136,7 +136,8 @@ impl Worker {
         }
         let moment = self.deps.clock.now();
         let names = StillFileNames::for_moment(&moment, facts.outputs.primary);
-        let primary = self.create_draft(&names.primary, facts.outputs.primary.mime_type(), &moment)?;
+        let folder = facts.media_folder.as_str();
+        let primary = self.create_draft(&names.primary, facts.outputs.primary.mime_type(), folder, &moment)?;
         let encoder = match facts.outputs.primary {
             PrimaryFormat::Jpeg => EncoderSeat::NotNeeded,
             PrimaryFormat::Heif => EncoderSeat::Waiting,
@@ -152,7 +153,12 @@ impl Worker {
             encoder,
         };
         if developing.facts.outputs.raw == RawOutput::Dng {
-            match self.create_draft(&names.dng, DNG_MIME_TYPE, &moment) {
+            match self.create_draft(
+                &names.dng,
+                DNG_MIME_TYPE,
+                developing.facts.media_folder.as_str(),
+                &moment,
+            ) {
                 Ok(draft) => developing.raw = Some(draft),
                 Err(failure) => {
                     developing.release_everything(&self.counters);
@@ -180,7 +186,8 @@ impl Worker {
             width: size.width,
             height: size.height,
             rotation_degrees: facts.rotation.degrees(),
-            quality: self.config.heif_quality,
+            // Качество этого снимка из плана (на момент нажатия), а не из конфига службы.
+            quality: facts.outputs.quality.heif.get(),
             exif_tiff,
         };
         let mut encoder = self
@@ -202,11 +209,18 @@ impl Worker {
         }
     }
 
-    fn create_draft(&self, display_name: &str, mime_type: &str, moment: &CaptureMoment) -> Result<Draft, StillFailure> {
+    fn create_draft(
+        &self,
+        display_name: &str,
+        mime_type: &str,
+        media_folder: &str,
+        moment: &CaptureMoment,
+    ) -> Result<Draft, StillFailure> {
         let request = PendingMediaRequest {
             display_name: display_name.to_owned(),
             mime_type: mime_type.to_owned(),
-            relative_path: self.config.media_directory.clone(),
+            // Каталог снимка из плана: проверен `MediaRelativePath` при сборке плана.
+            relative_path: media_folder.to_owned(),
             date_taken_millis: moment.utc_millis,
         };
         self.deps

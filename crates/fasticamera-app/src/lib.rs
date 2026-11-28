@@ -17,6 +17,7 @@
 
 pub mod ae_trace_scenario_config;
 pub mod app_directory;
+pub mod app_settings;
 pub mod auto_exposure_link;
 pub mod build_info;
 pub mod camera_config;
@@ -26,6 +27,7 @@ pub mod camera_scenario_config;
 pub mod camera_screen_capture;
 pub mod camera_screen_config;
 pub mod camera_screen_effects;
+pub mod camera_screen_effects_counters;
 pub mod camera_screen_facts;
 pub mod camera_screen_gravity;
 pub mod camera_screen_input;
@@ -107,6 +109,7 @@ pub mod still_capture_service;
 pub mod still_choice_log;
 pub mod still_event_forwarder;
 pub mod still_phase_log;
+pub mod still_plan_settings;
 pub mod still_render_port;
 pub mod still_runtime;
 pub mod still_screen_ledger;

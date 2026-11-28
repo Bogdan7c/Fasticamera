@@ -60,7 +60,6 @@ pub(super) fn create_camera_painter(
                 mode: headroom_mode,
             },
             tone: config.viewfinder.tone,
-            lens_shading: config.viewfinder.lens_shading.control(),
             look_model: Arc::new(config.viewfinder.look_model.clone()),
             continuity: config.viewfinder.continuity,
             unchanged_frame: config.unchanged_frame,

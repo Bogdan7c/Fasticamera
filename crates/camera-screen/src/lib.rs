@@ -18,6 +18,8 @@
 //! * [`focus`], [`exposure`], [`level`], [`orientation`] — фокус и блокировка, EV, уровень, поворот значков.
 //! * [`layout`], [`viewfinder_map`] — раскладка и перевод экран ↔ сенсор.
 //! * [`zoom`], [`zoom_config`], [`zoom_labels`] — зум (сессия 13): владелец значения, числа, правило подписей.
+//! * [`settings_view`] — снимок настроек приложения, маршрут страницы, пожелание о паузе камеры (решения 346–357);
+//!   [`settings_page`] — тексты (данные) и чистая модель страницы настроек; виджет страницы — `widget::settings_page`.
 //! * [`action`], [`effect`], [`outcome`], `reduce` — вход, выход и итог.
 //! * [`screen`] — фасад [`CameraScreen`] (сцена `ui-core`, виджеты на элементах `ui-kit`, кадр `DrawList`);
 //!   `widget` — по модулю на каждый виджет; [`widgets_config`] — числа их раскладки.
@@ -40,6 +42,8 @@ mod reduce;
 mod saving;
 pub mod screen;
 pub mod settings;
+pub mod settings_page;
+pub mod settings_view;
 pub mod shutter;
 mod state;
 pub mod thumbnail;
@@ -84,6 +88,8 @@ pub use screen::{
     CalibrationTouchTargets, CameraScreen, GestureCounters, ScreenBuildError, ScreenDiagnostics, ScreenTouch,
     WhiteCardTargets, WhiteTouchTargets,
 };
+pub use settings_page::{PageContent, SettingsPageConfig, SettingsPageText};
+pub use settings_view::{BackOutcome, CameraActivityWish, SettingsPage, SettingsRoute, SettingsView};
 pub use state::{PanelState, ScreenState, ShutterVisibility, ViewfinderUnavailable};
 pub use white::{WhiteAxis, WhiteScreenState};
 pub use white_button_layout::{WhiteButtonLayout, WhiteButtonLayoutError};

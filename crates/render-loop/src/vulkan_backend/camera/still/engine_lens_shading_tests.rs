@@ -9,10 +9,11 @@ use camera_contract::lens_shading::{LensShadingCalibration, LensShadingCalibrati
 use isp_model::lens_shading::LensShadingControl;
 use still_contract::develop::DevelopEvent;
 use still_contract::lens_shading::{AppliedLensShading, LensShadingNotAppliedReason};
+use still_contract::plan::StillPlan;
 
 use super::test_support::{EngineRig, FRAME_SIZE, MAIN, StreamRig, engine_rig, ms, plan, stream_passport};
 use crate::backend::PastPresentation;
-use crate::config::StillDevelopConfig;
+use crate::config::{StillDevelopConfig, planned_lens_shading};
 
 /// Сетка 2×2, где каждое число уникально: перепутанный канал или угол виден сразу.
 fn asymmetric_grid() -> LensShadingGainGrid {
@@ -44,7 +45,6 @@ fn secured_lens_shading(stream: StreamRig, control: LensShadingControl) -> Appli
     let mut stream = stream;
     let frames: Vec<SensorTimestamp> = stream.offer_many(3);
     let mut rig: EngineRig = engine_rig(StillDevelopConfig::default(), stream);
-    rig.engine = rig.engine.with_lens_shading(control);
     let feed = rig.stream.feed_for(&frames, 0);
     rig.engine.ingest_feed(feed);
     let timings: Vec<PastPresentation> = (0..3)
@@ -55,7 +55,11 @@ fn secured_lens_shading(stream: StreamRig, control: LensShadingControl) -> Appli
         })
         .collect();
     rig.engine.ingest_presentations(&timings);
-    let sink = rig.begin(plan(1, 15));
+    // Коррекция — решение плана снимка (решение 173), а не настройка движка.
+    let sink = rig.begin(StillPlan {
+        lens_shading: planned_lens_shading(control),
+        ..plan(1, 15)
+    });
     rig.run(3);
     match sink.take().first() {
         Some(DevelopEvent::Secured { facts, .. }) => facts.lens_shading.clone(),

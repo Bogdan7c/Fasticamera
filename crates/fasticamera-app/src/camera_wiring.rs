@@ -148,7 +148,11 @@ fn three_a_wiring(config: &CameraConfig, links: &CameraLinks, effective: Exposur
             config.android.mains_frequency,
         )
         .with_exposure_directive_slot(links.auto_exposure.engine_directive_slot()),
-        ExposureControllerKind::Vendor => ThreeAWiring::vendor(&config.engine.three_a),
+        // Вендорский AE стартует с той же защитой от мерцания, что и наш: выбор пользователя лежит в конфиге
+        // (политика и частота сети, см. `CameraConfig::startup_flicker_protection`), а не вшит умолчанием «50 Гц».
+        ExposureControllerKind::Vendor => {
+            ThreeAWiring::vendor(&config.engine.three_a).with_flicker_protection(config.startup_flicker_protection())
+        }
     };
     // Белая: ящики общие с рендером, память открыта корнем композиции до движка (WB26).
     let memory = links.white_memory.take();
@@ -177,7 +181,8 @@ fn spawn_engine(config: &CameraConfig, backend: CameraBackendParts, links: Camer
         diagnostics,
         raw_stream,
     } = backend;
-    let choice = ExposureControllerChoice::resolve(config.exposure_controller, &links.render_auto_exposure);
+    let choice =
+        ExposureControllerChoice::resolve(config.exposure_controller_or_default(), &links.render_auto_exposure);
     if let Some(reason) = &choice.fallback_reason {
         tracing::warn!(
             target: LOG_TARGET,
@@ -207,8 +212,6 @@ fn spawn_engine(config: &CameraConfig, backend: CameraBackendParts, links: Camer
                 "движок камеры запущен, присутствие: фон до события Resumed"
             );
             let mut running = RunningCamera::new(runtime, handle, diagnostics);
-            send_white_resume_choice(config, running.handle());
-            send_white_follow_speed_choice(config, running.handle());
             // Ответы источников белого будят движок тем же толчком, что предложения AE. Привязка не зависит от
             // выбора исполнителя экспозиции: белая владеет движком всегда.
             let white_waker = running.handle().three_a_waker();
@@ -232,43 +235,6 @@ fn spawn_engine(config: &CameraConfig, backend: CameraBackendParts, links: Camer
         Err(error) => {
             CameraServices::unavailable(format!("движок камеры не запущен: {error}"), config.scenarios.clone())
         }
-    }
-}
-
-/// Выбор правила возобновления белого, заданный параметром запуска (`camera.white_resume_choice`): уходит движку
-/// командой ДО первого `EnterForeground` (приложение стартует в фоне, `Resumed` приходит позже), поэтому первое же
-/// возобновление уже идёт по выбранному правилу, а сам выбор ложится в память как выбор человека. Не задан — ничего
-/// не шлём: правило решают память и конфиг движка. Отказ отправки (движок уже остановлен) не роняет запуск, но не
-/// молчит.
-fn send_white_resume_choice(config: &CameraConfig, handle: &camera_core::CameraHandle) {
-    let Some(rule) = config.white_resume_choice else {
-        return;
-    };
-    if let Err(error) = handle.set_white_resume_rule(rule) {
-        tracing::warn!(
-            target: LOG_TARGET,
-            ?rule,
-            %error,
-            "выбор правила возобновления белого не отправлен движку: действует память или конфиг"
-        );
-    }
-}
-
-/// Скорость слежения за белым, заданная параметром запуска (`camera.white_follow_speed_choice`): уходит движку
-/// командой ДО первого `EnterForeground`, как и выбор правила возобновления, и ложится в память как выбор человека.
-/// Не задана — ничего не шлём: скорость решают память и конфиг движка. Режим слежения параметр не включает.
-/// Отказ отправки (движок уже остановлен) не роняет запуск, но не молчит.
-fn send_white_follow_speed_choice(config: &CameraConfig, handle: &camera_core::CameraHandle) {
-    let Some(speed) = config.white_follow_speed_choice else {
-        return;
-    };
-    if let Err(error) = handle.set_white_follow_speed(speed) {
-        tracing::warn!(
-            target: LOG_TARGET,
-            ?speed,
-            %error,
-            "скорость слежения за белым не отправлена движку: действует память или конфиг"
-        );
     }
 }
 

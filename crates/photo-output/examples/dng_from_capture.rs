@@ -351,6 +351,7 @@ fn facts_from_passport(frame: &Value, camera_id: &str, size: PixelSize) -> Still
         outputs: StillOutputs {
             primary: PrimaryFormat::Jpeg,
             raw: RawOutput::Dng,
+            ..Default::default()
         },
         stream: Arc::new(stream),
         sensor_timestamp: timestamp,
@@ -380,5 +381,7 @@ fn facts_from_passport(frame: &Value, camera_id: &str, size: PixelSize) -> Still
         neutral: AsShotNeutral(neutral),
         digital_gain: DigitalGainEv(0.0),
         lens_shading: AppliedLensShading::NotApplied(LensShadingNotAppliedReason::NotCalibrated),
+        mirror: Default::default(),
+        media_folder: Default::default(),
     }
 }

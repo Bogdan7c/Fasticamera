@@ -97,6 +97,14 @@ pub enum TextRoleKind {
     ZoomFocalLabel,
     /// Подпись сегмента переключателя и вкладки (SCALES | WHEELS, LIFT · GAMMA · GAIN · OFFSET).
     SegmentLabel,
+    /// Название и значение строки списка, подпись «назад».
+    ListBody,
+    /// Подпись группы над карточкой списка (выводится ЗАГЛАВНЫМИ видом).
+    ListCaption,
+    /// Пояснение под группой списка.
+    ListFootnote,
+    /// Заголовок шапки страницы.
+    NavigationTitle,
 }
 
 /// Одна роль текста.
@@ -184,6 +192,14 @@ pub struct TypographyTokens {
     /// `[estimate]` подобрано, чтобы GAMMA влезала в капсулу 46 pt (четыре вкладки в портретной колонке);
     /// полужирный. Размер совпадает с `zoom_focal_label` случайно: роли независимы.
     pub segment_label: TextRole,
+    /// `[doc]` iOS Body: 17 pt, обычный (название, значение строки списка, подпись «назад»).
+    pub list_body: TextRole,
+    /// `[doc]` iOS Footnote: 13 pt, обычный (подпись группы над карточкой).
+    pub list_caption: TextRole,
+    /// `[doc]` iOS Footnote: 13 pt, обычный (пояснение под группой).
+    pub list_footnote: TextRole,
+    /// `[doc]` iOS Headline: 17 pt, полужирный (заголовок шапки страницы).
+    pub navigation_title: TextRole,
 }
 
 impl Default for TypographyTokens {
@@ -210,6 +226,10 @@ impl Default for TypographyTokens {
             zoom_label: role(TextWeight::Semibold, 14.2, DigitStyle::Tabular),
             zoom_focal_label: role(TextWeight::Semibold, 10.4, DigitStyle::Proportional),
             segment_label: role(TextWeight::Semibold, 10.4, DigitStyle::Proportional),
+            list_body: role(TextWeight::Regular, 17.0, DigitStyle::Proportional),
+            list_caption: role(TextWeight::Regular, 13.0, DigitStyle::Proportional),
+            list_footnote: role(TextWeight::Regular, 13.0, DigitStyle::Proportional),
+            navigation_title: role(TextWeight::Semibold, 17.0, DigitStyle::Proportional),
         }
     }
 }
@@ -233,6 +253,10 @@ impl TypographyTokens {
             TextRoleKind::ZoomLabel => &self.zoom_label,
             TextRoleKind::ZoomFocalLabel => &self.zoom_focal_label,
             TextRoleKind::SegmentLabel => &self.segment_label,
+            TextRoleKind::ListBody => &self.list_body,
+            TextRoleKind::ListCaption => &self.list_caption,
+            TextRoleKind::ListFootnote => &self.list_footnote,
+            TextRoleKind::NavigationTitle => &self.navigation_title,
         }
     }
 
@@ -252,6 +276,10 @@ impl TypographyTokens {
         self.card_option.validate("typography.card_option")?;
         self.zoom_label.validate("typography.zoom_label")?;
         self.zoom_focal_label.validate("typography.zoom_focal_label")?;
-        self.segment_label.validate("typography.segment_label")
+        self.segment_label.validate("typography.segment_label")?;
+        self.list_body.validate("typography.list_body")?;
+        self.list_caption.validate("typography.list_caption")?;
+        self.list_footnote.validate("typography.list_footnote")?;
+        self.navigation_title.validate("typography.navigation_title")
     }
 }

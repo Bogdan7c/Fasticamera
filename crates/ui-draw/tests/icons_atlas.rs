@@ -44,7 +44,7 @@ impl IconTexels {
 
 #[test]
 fn every_icon_has_a_non_empty_region_with_both_inside_and_outside_texels() {
-    assert_eq!(IconId::ALL.len(), 21);
+    assert_eq!(IconId::ALL.len(), 25);
     for id in IconId::ALL {
         let glyph = icon(id);
         assert!(

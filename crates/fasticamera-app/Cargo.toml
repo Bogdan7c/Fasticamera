@@ -40,6 +40,9 @@ shell-contract.workspace = true
 still-contract.workspace = true
 look-contract.workspace = true
 look-presets.workspace = true
+# Настройки пользователя (сессия 16): словарь значений и их единственный владелец-хранилище `settings.json`.
+settings-contract.workspace = true
+app-config.workspace = true
 # Словарь цветовых приборов: экран шлёт `ScopeIntent`, исполнитель отдаёт его рендеру (14h).
 scope-contract.workspace = true
 # Слепок полос и проверка ручек основы для экрана калибровки (14b): цвет точки полосы и «что основа не умеет».

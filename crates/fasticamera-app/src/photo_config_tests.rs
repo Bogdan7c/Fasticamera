@@ -21,8 +21,8 @@ fn defaults_pass_with_default_screen_limit() {
 
 #[test]
 fn partial_section_keeps_other_defaults() {
-    let config: PhotoConfig = serde_json::from_str(r#"{"service":{"jpeg_quality":80}}"#).unwrap();
-    assert_eq!(config.service.jpeg_quality, 80);
+    let config: PhotoConfig = serde_json::from_str(r#"{"service":{"max_open_encoders":1}}"#).unwrap();
+    assert_eq!(config.service.max_open_encoders, 1);
     assert_eq!(
         config.service.max_pending_stills,
         StillServiceConfig::default().max_pending_stills
@@ -36,10 +36,22 @@ fn typo_in_field_name_is_rejected() {
 }
 
 #[test]
+fn quality_and_media_folder_left_the_service_config_and_old_fields_are_rejected() {
+    // Качество и каталог живут в плане каждого снимка (сессия 16): прежние поля конфига службы — опечатка.
+    for old_field in [
+        r#"{"service":{"heif_quality":80}}"#,
+        r#"{"service":{"jpeg_quality":80}}"#,
+        r#"{"service":{"media_directory":"DCIM/Camera"}}"#,
+    ] {
+        assert!(serde_json::from_str::<PhotoConfig>(old_field).is_err(), "{old_field}");
+    }
+}
+
+#[test]
 fn invalid_service_values_are_reported_as_service_errors() {
     let config = PhotoConfig {
         service: StillServiceConfig {
-            heif_quality: 101,
+            develop_timeout_ms: 0,
             ..StillServiceConfig::default()
         },
         ..PhotoConfig::default()

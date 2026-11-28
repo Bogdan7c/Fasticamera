@@ -287,6 +287,7 @@ fn phone_frame_timings_without_validation_layer() {
                     crop,
                     readback,
                     rotation: still_contract::shot::StillRotation::None,
+                    flip: Default::default(),
                 })
                 .unwrap();
             let begin_time = began.elapsed();

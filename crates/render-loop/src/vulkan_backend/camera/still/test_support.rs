@@ -121,9 +121,12 @@ pub fn plan(id: u64, press_ms: i64) -> StillPlan {
         outputs: StillOutputs {
             primary: PrimaryFormat::Jpeg,
             raw: RawOutput::Skip,
+            ..Default::default()
         },
         look: look_contract::LookSettings::NEUTRAL,
         tone_base: look_contract::ToneBaseModel::Agx,
+        media_folder: Default::default(),
+        lens_shading: Default::default(),
     }
 }
 
@@ -132,6 +135,7 @@ pub fn plan_with_dng(id: u64, press_ms: i64) -> StillPlan {
         outputs: StillOutputs {
             primary: PrimaryFormat::Jpeg,
             raw: RawOutput::Dng,
+            ..Default::default()
         },
         ..plan(id, press_ms)
     }

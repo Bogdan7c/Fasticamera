@@ -1,0 +1,294 @@
+//! Сборка главной страницы и страницы «Advanced»: группы, строки, пояснения по моменту вступления в силу.
+
+use settings_contract::{
+    AppSettings, ApplyMoment, FrontMirror, Haptics, PersistenceState, Preserve, SettingItem, SettingsWarning,
+};
+use ui_kit::list::{CheckState, RowAccessory, SwitchState};
+
+use super::config::SettingsPageConfig;
+use super::content::{GroupContent, RowContent, RowIntent, ToggleTarget};
+use super::labels;
+use super::text::SettingsPageText;
+use crate::settings_view::SettingsPage;
+
+/// Что нужно сборщику страниц от владельца настроек и от фактов о виде.
+pub struct PageInputs<'a> {
+    pub settings: &'a AppSettings,
+    pub persistence: &'a PersistenceState,
+    pub warnings: &'a [SettingsWarning],
+    pub presets: &'a [look_contract::PresetEntry],
+    pub config: &'a SettingsPageConfig,
+}
+
+/// Подсказка по моменту вступления в силу: под группой, все пункты которой действуют одинаково (не «сразу»).
+pub(super) fn apply_moment_footnote(text: &SettingsPageText, items: &[SettingItem]) -> Option<String> {
+    let moment = items.first()?.apply_moment();
+    if !items.iter().all(|item| item.apply_moment() == moment) {
+        return None;
+    }
+    match moment {
+        ApplyMoment::Immediately => None,
+        ApplyMoment::NextShot => Some(text.footnotes.next_shot.clone()),
+        ApplyMoment::NextLaunch => Some(text.footnotes.next_launch.clone()),
+    }
+}
+
+fn switch_state(on: bool) -> SwitchState {
+    if on { SwitchState::On } else { SwitchState::Off }
+}
+
+fn drill_row(label: &str, value: String, page: SettingsPage) -> RowContent {
+    RowContent {
+        label: label.to_owned(),
+        value: Some(value),
+        accessory: RowAccessory::Chevron,
+        intent: RowIntent::Open(page),
+    }
+}
+
+fn choice_row(item: SettingItem, label: &str, value: String) -> RowContent {
+    drill_row(label, value, SettingsPage::Choice(item))
+}
+
+fn switch_row(label: &str, on: bool, target: ToggleTarget) -> RowContent {
+    RowContent {
+        label: label.to_owned(),
+        value: None,
+        accessory: RowAccessory::Switch(switch_state(on)),
+        intent: RowIntent::Toggle(target),
+    }
+}
+
+fn group(caption: &str, rows: Vec<RowContent>, footnote: Option<String>) -> GroupContent {
+    GroupContent {
+        caption: Some(caption.to_owned()),
+        rows,
+        footnote,
+    }
+}
+
+/// Группы предупреждений: по группе на предупреждение (строка-заголовок и пояснение под ней); подпись «Notice» — у первой.
+pub(super) fn notice_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
+    let notices = &inputs.config.text.notices;
+    let mut picked = Vec::new();
+    match inputs.persistence {
+        PersistenceState::Saved => {}
+        PersistenceState::SavesRefused(_) => picked.push(&notices.saves_refused),
+        PersistenceState::InMemoryOnly => picked.push(&notices.in_memory_only),
+    }
+    for warning in inputs.warnings {
+        picked.push(match warning {
+            SettingsWarning::CorruptFileSetAside { .. } => &notices.corrupt_file_set_aside,
+            SettingsWarning::NewerSchemaKeptUntouched { .. } => &notices.newer_schema_kept_untouched,
+            SettingsWarning::SaveFailed { .. } => &notices.save_failed,
+            SettingsWarning::LegacyWhiteImported { .. } => &notices.legacy_white_imported,
+        });
+    }
+    picked
+        .into_iter()
+        .enumerate()
+        .map(|(index, notice)| GroupContent {
+            caption: (index == 0).then(|| inputs.config.text.groups.notice.clone()),
+            rows: vec![RowContent {
+                label: notice.headline.clone(),
+                value: None,
+                accessory: RowAccessory::None,
+                intent: RowIntent::Inert,
+            }],
+            footnote: Some(notice.detail.clone()),
+        })
+        .collect()
+}
+
+/// Главная страница.
+pub(super) fn main_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
+    let text = &inputs.config.text;
+    let settings = inputs.settings;
+    let values = &text.values;
+    let items = &text.items;
+    let mut groups = notice_groups(inputs);
+
+    groups.push(group(
+        &text.groups.photo,
+        vec![
+            choice_row(
+                SettingItem::PhotoFormat,
+                &items.photo_format,
+                labels::format_name(values, settings.photo.format).to_owned(),
+            ),
+            choice_row(
+                SettingItem::HeifQuality,
+                &items.heif_quality,
+                settings.photo.heif_quality.value().to_string(),
+            ),
+            switch_row(
+                &items.mirror_front,
+                settings.photo.mirror_front == FrontMirror::LikePreview,
+                ToggleTarget::MirrorFront,
+            ),
+        ],
+        apply_moment_footnote(
+            text,
+            &[
+                SettingItem::PhotoFormat,
+                SettingItem::HeifQuality,
+                SettingItem::MirrorFront,
+            ],
+        ),
+    ));
+    groups.push(group(
+        &text.groups.exposure,
+        vec![
+            choice_row(
+                SettingItem::Flicker,
+                &items.flicker,
+                labels::flicker_name(values, settings.exposure.flicker).to_owned(),
+            ),
+            choice_row(
+                SettingItem::EvStep,
+                &items.ev_step,
+                labels::ev_step_name(values, settings.exposure.ev_step).to_owned(),
+            ),
+            choice_row(
+                SettingItem::EvRange,
+                &items.ev_range,
+                labels::ev_range_name(values, settings.exposure.ev_range).to_owned(),
+            ),
+        ],
+        None,
+    ));
+    groups.push(group(
+        &text.groups.white,
+        vec![
+            choice_row(
+                SettingItem::WhiteOnReturn,
+                &items.white_on_return,
+                labels::on_return_name(values, settings.white.on_return).to_owned(),
+            ),
+            choice_row(
+                SettingItem::WhiteFollowSpeed,
+                &items.white_follow_speed,
+                labels::follow_speed_name(values, settings.white.follow_speed).to_owned(),
+            ),
+            choice_row(
+                SettingItem::WhiteButtonSide,
+                &items.white_button_side,
+                labels::side_name(values, settings.white.button_side).to_owned(),
+            ),
+        ],
+        None,
+    ));
+    groups.push(group(
+        &text.groups.look,
+        vec![choice_row(
+            SettingItem::StartupPreset,
+            &items.startup_preset,
+            labels::startup_preset_name(text, settings.look.startup, inputs.presets),
+        )],
+        apply_moment_footnote(text, &[SettingItem::StartupPreset]),
+    ));
+    groups.push(group(
+        &text.groups.timer,
+        vec![choice_row(
+            SettingItem::TimerSlots,
+            &items.timer_slots,
+            labels::timer_summary(text, settings),
+        )],
+        None,
+    ));
+    groups.push(group(
+        &text.groups.preserve,
+        vec![
+            switch_row(
+                &items.preserve_aspect,
+                settings.preserve.aspect == Preserve::Keep,
+                ToggleTarget::PreserveAspect,
+            ),
+            switch_row(
+                &items.preserve_raw,
+                settings.preserve.raw == Preserve::Keep,
+                ToggleTarget::PreserveRaw,
+            ),
+            switch_row(
+                &items.preserve_exposure,
+                settings.preserve.exposure == Preserve::Keep,
+                ToggleTarget::PreserveExposure,
+            ),
+        ],
+        Some(text.footnotes.preserve.clone()),
+    ));
+    groups.push(group(
+        &text.groups.feedback,
+        vec![switch_row(
+            &items.haptics,
+            settings.feedback.haptics == Haptics::On,
+            ToggleTarget::Haptics,
+        )],
+        None,
+    ));
+    // Вход на «Advanced»: отдельная группа без подписи, только «название ›».
+    groups.push(GroupContent {
+        caption: None,
+        rows: vec![RowContent {
+            label: text.advanced_title.clone(),
+            value: None,
+            accessory: RowAccessory::Chevron,
+            intent: RowIntent::Open(SettingsPage::Advanced),
+        }],
+        footnote: None,
+    });
+    groups
+}
+
+/// Страница «Advanced»: качество JPEG, виньетирование, экспонометрия, папка.
+pub(super) fn advanced_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
+    let text = &inputs.config.text;
+    let advanced = &inputs.settings.advanced;
+    let values = &text.values;
+    let items = &text.items;
+    vec![
+        group(
+            &text.groups.advanced_image,
+            vec![
+                choice_row(
+                    SettingItem::JpegQuality,
+                    &items.jpeg_quality,
+                    advanced.jpeg_quality.value().to_string(),
+                ),
+                choice_row(
+                    SettingItem::LensShading,
+                    &items.lens_shading,
+                    labels::shading_name(values, advanced.lens_shading).to_owned(),
+                ),
+            ],
+            None,
+        ),
+        group(
+            &text.groups.advanced_metering,
+            vec![choice_row(
+                SettingItem::Metering,
+                &items.metering,
+                labels::metering_name(values, advanced.metering).to_owned(),
+            )],
+            apply_moment_footnote(text, &[SettingItem::Metering]),
+        ),
+        group(
+            &text.groups.advanced_storage,
+            vec![choice_row(
+                SettingItem::MediaFolder,
+                &items.media_folder,
+                labels::folder_name(advanced.media_folder).to_owned(),
+            )],
+            apply_moment_footnote(text, &[SettingItem::MediaFolder]),
+        ),
+    ]
+}
+
+/// Подсвеченная галочка строки выбора.
+pub(super) fn check_of(selected: bool) -> RowAccessory {
+    RowAccessory::Check(if selected {
+        CheckState::Checked
+    } else {
+        CheckState::Unchecked
+    })
+}

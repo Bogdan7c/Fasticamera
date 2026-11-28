@@ -12,6 +12,7 @@ use crate::exposure::{ExposureConfig, ExposureConfigError};
 use crate::focus::{FocusConfig, FocusConfigError};
 use crate::layout::{LayoutConfig, LayoutError};
 use crate::level::{LevelConfig, LevelConfigError};
+use crate::settings_page::{SettingsPageConfig, SettingsPageConfigError};
 use crate::shutter::{CaptureConfig, CaptureConfigError, TimerConfig, TimerConfigError};
 use crate::tools::{ToolId, ToolSet, ToolSetError};
 use crate::white_config::{WhiteConfigError, WhiteScreenConfig};
@@ -27,7 +28,7 @@ pub struct ToolsConfig {
     pub essentials: Vec<ToolId>,
     /// Состав и порядок меню Controls v1: Flash, Aspect, Timer / Exposure, RAW, Grid / Level.
     /// `[measured: C t=30.0]` порядок iOS 27 без нереализованных Live/Depth/Night; `[estimate]` Grid и Level
-    /// стоят в меню до сессии 16 (шестерёнки настроек пока нет, инвариант 6).
+    /// стоят в шторке (решение 346), девятый пункт `Settings` с шестерёнкой ведёт на полную страницу (решение 354).
     pub controls_menu: Vec<ToolId>,
 }
 
@@ -45,6 +46,8 @@ impl Default for ToolsConfig {
                 ToolId::Level,
                 // Быстрый выбор пресета (решение 201): пункт виден, только когда библиотека пресетов прислала факты.
                 ToolId::Styles,
+                // Вход на полную страницу настроек (решение 354): девятый круглый пункт, последним.
+                ToolId::Settings,
             ],
         }
     }
@@ -77,6 +80,8 @@ pub struct ScreenConfig {
     pub calibration: CalibrationConfig,
     /// Панель белого: кнопки света, шаги шкал, округление показа (white-balance 02).
     pub white: WhiteScreenConfig,
+    /// Страница настроек: тексты (английские, данные) и списки вариантов (16, решения 355–357).
+    pub settings_page: SettingsPageConfig,
 }
 
 /// Ошибка конфига экрана.
@@ -104,6 +109,8 @@ pub enum ScreenConfigError {
     Calibration(#[from] CalibrationConfigError),
     #[error("панель белого: {0}")]
     White(#[from] WhiteConfigError),
+    #[error("страница настроек: {0}")]
+    SettingsPage(#[from] SettingsPageConfigError),
 }
 
 impl ScreenConfig {
@@ -120,6 +127,7 @@ impl ScreenConfig {
         self.zoom.validate()?;
         self.calibration.validate()?;
         self.white.validate()?;
+        self.settings_page.validate()?;
         // Ряд «Phone» + кнопки света: все видны без прокрутки (сверка раскладки белого с её конфигом кнопок).
         self.widgets
             .white_card

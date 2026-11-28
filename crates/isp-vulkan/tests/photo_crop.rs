@@ -106,6 +106,7 @@ fn interior_crop_develops_only_crop_plus_halo_not_the_whole_frame() {
             crop: crop_in_buffer(gpu_frame.valid_area, left, top, width, height),
             readback: RgbaReadback::NotNeeded,
             rotation: still_contract::shot::StillRotation::None,
+            flip: Default::default(),
         })
         .unwrap();
     // 20 строк в полосах по 16 → 2 полосы вывода + 1 шаг отделки (миниатюра и копии, 14g) = 3 шага записи;

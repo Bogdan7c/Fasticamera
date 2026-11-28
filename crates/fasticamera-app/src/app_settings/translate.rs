@@ -1,0 +1,152 @@
+//! Перевод значений настроек пользователя (`settings-contract`) в словари получателей: движка камеры, рендера и
+//! плана снимка. Чистые функции без ввода-вывода: единственное место, где «что выбрал человек» превращается в
+//! «что понимает получатель». Получатели друг о друге не знают, а словарь настроек не знает о них.
+//!
+//! Все переводы ТОТАЛЬНЫЕ: у каждого значения настроек есть значение получателя. Там, где тип получателя проверяет
+//! диапазон (скорость слежения, сила коррекции, качество кодера), настройки уже гарантируют диапазон, поэтому
+//! отказ проверки невозможен; на «невозможное» стоит запасное значение с громкой записью в журнал, а не паника.
+
+use camera_contract::three_a::{FlickerProtectionSetting, MainsFrequency};
+use camera_core::three_a_own::FlickerPolicy;
+use camera_core::white::{WhiteFollowSpeed as EngineFollowSpeed, WhiteResumeRule};
+use render_loop::config::{LensShadingMode, ViewfinderLensShadingConfig, lens_shading_control_of};
+use settings_contract::{
+    AppSettings, FlickerProtection, FrontMirror, LensShadingSetting, MeteringOwner, WhiteFollowSpeed, WhiteOnReturn,
+};
+use still_contract::lens_shading::{PlannedLensShading, PlannedShadingStrength};
+use still_contract::media_path::MediaRelativePath;
+use still_contract::mirror::StillMirror;
+use still_contract::quality::{EncoderQuality as StillEncoderQuality, StillQuality};
+
+use crate::auto_exposure_link::ExposureControllerKind;
+use crate::still_plan_settings::StillPlanSettings;
+use isp_model::lens_shading::LensShadingControl;
+
+const LOG_TARGET: &str = "fasticamera::settings";
+
+/// Защита от мерцания: «Выкл / 50 Гц / 60 Гц» человека → выбор движка.
+pub fn flicker_setting_of(flicker: FlickerProtection) -> FlickerProtectionSetting {
+    match flicker {
+        FlickerProtection::Off => FlickerProtectionSetting::Off,
+        FlickerProtection::Mains50Hz => FlickerProtectionSetting::Protect(MainsFrequency::Hz50),
+        FlickerProtection::Mains60Hz => FlickerProtectionSetting::Protect(MainsFrequency::Hz60),
+    }
+}
+
+/// Тот же выбор в паре «политика нашего AE + частота сети», в которой его хранят конфиги камеры. `Off` частоту
+/// не несёт: остаётся та, что была (из конфига Android), чтобы позднее включение не сменило её молча.
+pub fn flicker_policy_of(
+    flicker: FlickerProtection,
+    configured_mains: MainsFrequency,
+) -> (FlickerPolicy, MainsFrequency) {
+    match flicker_setting_of(flicker) {
+        FlickerProtectionSetting::Off => (FlickerPolicy::NeverProtect, configured_mains),
+        FlickerProtectionSetting::Protect(mains) => (FlickerPolicy::AlwaysProtect, mains),
+    }
+}
+
+/// Правило возврата: выбор человека → правило движка.
+pub fn resume_rule_of(on_return: WhiteOnReturn) -> WhiteResumeRule {
+    match on_return {
+        WhiteOnReturn::TakeFromPhone => WhiteResumeRule::TakeFromSource,
+        WhiteOnReturn::KeepLast => WhiteResumeRule::KeepLast,
+    }
+}
+
+/// Правило движка → выбор человека (перенос прежнего выбора из `white.json`).
+pub fn on_return_of(rule: WhiteResumeRule) -> WhiteOnReturn {
+    match rule {
+        WhiteResumeRule::TakeFromSource => WhiteOnReturn::TakeFromPhone,
+        WhiteResumeRule::KeepLast => WhiteOnReturn::KeepLast,
+    }
+}
+
+/// Скорость слежения за белым: одна из четырёх ступеней человека → время переезда движка.
+pub fn follow_speed_of(speed: WhiteFollowSpeed) -> EngineFollowSpeed {
+    EngineFollowSpeed::from_millis(u64::from(speed.transition_ms())).unwrap_or_else(|error| {
+        // Ступени 100…1000 мс, предел движка 10 000 мс: сюда попасть нельзя. Запасное — умолчание движка.
+        tracing::error!(target: LOG_TARGET, %error, ?speed, "скорость слежения вне предела движка: взято умолчание");
+        EngineFollowSpeed::DEFAULT
+    })
+}
+
+/// Чья экспонометрия ведёт камеру: «наша» → наш AE, «телефона» → вендорский.
+pub fn exposure_controller_of(metering: MeteringOwner) -> ExposureControllerKind {
+    match metering {
+        MeteringOwner::Ours => ExposureControllerKind::Own,
+        MeteringOwner::Phone => ExposureControllerKind::Vendor,
+    }
+}
+
+/// Коррекция виньетирования человека → словарь плана снимка.
+pub fn planned_lens_shading_of(setting: LensShadingSetting) -> PlannedLensShading {
+    match setting {
+        LensShadingSetting::Off => PlannedLensShading::Disabled,
+        LensShadingSetting::On(strength) => {
+            let planned = PlannedShadingStrength::new(f64::from(strength.fraction())).unwrap_or_else(|error| {
+                // Доли 0,25…1,0 лежат в 0…1: сюда попасть нельзя. Запасное — полная коррекция (умолчание).
+                tracing::error!(target: LOG_TARGET, %error, ?strength, "сила коррекции вне 0…1: взята полная");
+                PlannedShadingStrength::FULL
+            });
+            PlannedLensShading::Enabled(planned)
+        }
+    }
+}
+
+/// Коррекция виньетирования человека → управление ISP видоискателя (команда `SetLensShading`).
+pub fn lens_shading_control_for(setting: LensShadingSetting) -> LensShadingControl {
+    lens_shading_control_of(planned_lens_shading_of(setting))
+}
+
+/// Секция рендера `viewfinder.lens_shading` с наложенным выбором человека: режим и сила берутся из настроек,
+/// остальное (его нет) — как было. Так видоискатель стартует с выбором человека с первого кадра.
+pub fn lens_shading_config_of(
+    setting: LensShadingSetting,
+    base: ViewfinderLensShadingConfig,
+) -> ViewfinderLensShadingConfig {
+    let control = lens_shading_control_for(setting);
+    match control {
+        LensShadingControl::Disabled => ViewfinderLensShadingConfig {
+            mode: LensShadingMode::Disabled,
+            ..base
+        },
+        LensShadingControl::Enabled(strength) => ViewfinderLensShadingConfig {
+            mode: LensShadingMode::Enabled,
+            strength,
+        },
+    }
+}
+
+/// Всё, что снимок берёт из настроек на момент нажатия: качество обоих кодеров, каталог, зеркало, виньетирование.
+/// Формат (HEIF/JPEG) сюда НЕ входит: его выбирает экран по снимку настроек и кладёт в запрос снимка.
+pub fn still_plan_settings_of(settings: &AppSettings) -> StillPlanSettings {
+    let heif = still_quality_of(settings.photo.heif_quality.value());
+    let jpeg = still_quality_of(settings.advanced.jpeg_quality.value());
+    let folder = settings.advanced.media_folder.relative_path();
+    let media_folder = MediaRelativePath::new(folder).unwrap_or_else(|error| {
+        // Три каталога словаря настроек проверены тестом ниже; запасной — прежний `DCIM/Camera`.
+        tracing::error!(target: LOG_TARGET, %error, folder, "каталог снимков не принят планом: взят DCIM/Camera");
+        MediaRelativePath::default()
+    });
+    StillPlanSettings {
+        quality: StillQuality { heif, jpeg },
+        media_folder,
+        mirror: match settings.photo.mirror_front {
+            FrontMirror::AsSensor => StillMirror::AsSensor,
+            FrontMirror::LikePreview => StillMirror::FrontLikePreview,
+        },
+        lens_shading: planned_lens_shading_of(settings.advanced.lens_shading),
+    }
+}
+
+/// Качество 1…100 словаря настроек → качество плана снимка (диапазоны совпадают).
+fn still_quality_of(value: u8) -> StillEncoderQuality {
+    StillEncoderQuality::try_from(value).unwrap_or_else(|error| {
+        tracing::error!(target: LOG_TARGET, %error, "качество кодера вне 1…100: взято умолчание");
+        StillEncoderQuality::DEFAULT
+    })
+}
+
+#[cfg(test)]
+#[path = "translate_tests.rs"]
+mod tests;

@@ -41,7 +41,6 @@ use gpu_vulkan::swapchain::{
     SyncedPresent,
 };
 use gpu_vulkan::sync::{ExportableSemaphore, GpuReleaseFence, WaitSemaphore};
-use isp_model::lens_shading::LensShadingControl;
 use isp_model::look::model::LookModelSettings;
 use isp_vulkan::viewfinder::ViewfinderGeometry;
 use raw_frame_stream::{RawFrameLease, ViewfinderFrames};
@@ -166,8 +165,6 @@ pub struct CameraSessionParts<'a> {
     pub headroom: HeadroomBenchParts,
     /// Ручки тона видоискателя (`viewfinder.tone`, уже проверены при старте).
     pub tone: ViewfinderToneConfig,
-    /// Коррекция виньетирования (`viewfinder.lens_shading`).
-    pub lens_shading: LensShadingControl,
     /// Модель вида картинки (`viewfinder.look_model`, уже проверена при старте).
     pub look_model: Arc<LookModelSettings>,
     /// Удержание последнего кадра при смене объектива (`viewfinder.continuity`, уже проверено при старте).
@@ -241,7 +238,6 @@ impl CameraSession {
             statistics_every_n_frames,
             headroom,
             tone,
-            lens_shading,
             look_model,
             continuity,
             unchanged_frame,
@@ -296,7 +292,9 @@ impl CameraSession {
         // Вид действует с первого кадра: стартовые значения лежат в настройках, которые собрал бэкенд.
         let params = IspParamsCache::default()
             .with_tone(tone)
-            .with_lens_shading(lens_shading)
+            // Как вид и основа: стартовое значение лежит в настройках (их меняет команда `SetLensShading`), поэтому
+            // пересозданная сессия не откатывается к конфигу.
+            .with_lens_shading(settings.lens_shading)
             .with_look_model(look_model)
             .with_look(Arc::clone(&settings.look))
             .with_tone_base_model(settings.tone_base);
@@ -378,6 +376,11 @@ impl CameraSession {
             // Смена модели основы: параметры пересчитаются на следующем кадре (основа входит в ключ кэша),
             // нужный вариант шейдера уже заготовлен — паузы нет.
             self.params.set_tone_base(settings.tone_base);
+        }
+        if settings.lens_shading != self.settings.lens_shading {
+            // Смена коррекции виньетирования: параметры пересчитаются на следующем кадре (управление входит в ключ
+            // кэша), подсказки кадров остаются.
+            self.params.set_lens_shading(settings.lens_shading);
         }
         self.settings = settings;
     }

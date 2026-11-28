@@ -19,6 +19,10 @@ pub(super) fn on_facts_changed(ctx: &mut Ctx<'_>, facts: CameraFacts) -> ActionO
     let facts = ctx.state.facts.clone();
     apply_exposure_range(ctx, &previous, &facts);
     if facts.presence == CameraPresence::Live {
+        // Значение EV, изменённое, пока камера не была живой (восстановление памяти при старте), уходит ей сейчас.
+        if ctx.state.exposure.take_deferred_send() {
+            exposure::send_current_bias(ctx);
+        }
         apply_live_facts(ctx, &facts);
     } else {
         apply_not_live(ctx);
@@ -71,10 +75,8 @@ fn apply_exposure_range(ctx: &mut Ctx<'_>, previous: &CameraFacts, facts: &Camer
     if previous.exposure_range == facts.exposure_range {
         return;
     }
-    let value_moved = ctx
-        .state
-        .exposure
-        .apply_camera_range(&ctx.config.exposure, facts.exposure_range);
+    let config = ctx.state.exposure_config();
+    let value_moved = ctx.state.exposure.apply_camera_range(&config, facts.exposure_range);
     // Диапазон камеры сузился и сдвинул значение: камере надо сказать новое, иначе разойдёмся.
     if value_moved && facts.presence == CameraPresence::Live {
         exposure::send_current_bias(ctx);

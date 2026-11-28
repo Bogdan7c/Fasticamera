@@ -1,0 +1,249 @@
+//! Исполнитель настроек в жизни экрана: донести значения до получателей, принять изменения от экрана, вести паузу
+//! камеры (решения 346–357).
+//!
+//! # Роли
+//! * владелец значений — [`SettingsStore`] (`app-config`); здесь он только читается (`snapshot`) и меняется
+//!   (`apply`, `remember_shooting`) — оба вызова короткие и не ждут диск, поэтому годятся для потока рендера;
+//! * получатели значений: движок (защита от мерцания, правило и скорость белого, пауза потока), рендер
+//!   (коррекция виньетирования видоискателя), план снимка ([`StillPlanSettingsSource`]), экран (факты);
+//! * на КАЖДОГО получателя — своя запись «что он принял» ([`AcknowledgedLevel`]): отказ одного не теряет значение
+//!   другого. Запись живёт столько же, сколько экран: новый экран начинает с «неизвестно» и на первом кадре заново
+//!   сообщает всем получателям текущее (повтор идемпотентен и лечит всё, что вернул конец сценария).
+//!
+//! # Что НЕ применяется на ходу
+//! «Экспонометрия» и «пресет при запуске» действуют со следующего запуска (`ApplyMoment::NextLaunch`): они читаются
+//! только при сборке приложения. Формат снимка (HEIF/JPEG) идёт не сюда, а экраном: тот кладёт его в запрос снимка
+//! по снимку настроек.
+//!
+//! # Снимок меняется без роста поколения
+//! `drain_persistence_outcomes` может заменить снимок (предупреждение `SaveFailed`), не двигая поколения, поэтому
+//! смену снимка узнаём по `Arc::ptr_eq`, а не по номеру поколения.
+
+use std::sync::Arc;
+
+use camera_core::StreamingPause;
+use camera_screen::{CameraActivityWish, ScreenAction};
+use render_loop::viewfinder::ViewfinderCommand;
+use settings_contract::{AppSettings, Haptics, SettingChange, SettingsSnapshot, ShootingMemory};
+
+use app_config::{ChangeOutcome, PersistenceOutcome, RememberOutcome, SettingsStore};
+
+use super::counters::SettingsCounters;
+use super::delivery::{AcknowledgedLevel, Delivery};
+use super::engine_port::EngineSettingsPort;
+use super::translate::{
+    flicker_setting_of, follow_speed_of, lens_shading_control_for, resume_rule_of, still_plan_settings_of,
+};
+use crate::still_plan_settings::StillPlanSettingsSource;
+use crate::viewfinder_control::{ControlDelivery, RenderAdjustment, RenderControl};
+use camera_contract::three_a::FlickerProtectionSetting;
+use camera_core::white::{WhiteFollowSpeed as EngineFollowSpeed, WhiteResumeRule};
+use settings_contract::LensShadingSetting;
+
+const LOG_TARGET: &str = "fasticamera::settings";
+
+/// Процессные части настроек, которые composition root отдаёт сервису экрана (по экрану строится свой исполнитель).
+#[derive(Clone)]
+pub struct SettingsWiring {
+    /// Владелец значений.
+    pub store: SettingsStore,
+    /// Ячейка плана снимка: ТА ЖЕ, что читает сервис снимка на каждом нажатии.
+    pub still_plan: StillPlanSettingsSource,
+}
+
+impl SettingsWiring {
+    /// Приложение уходит в фон: процесс могут убить раньше паузы между записями, поэтому принятые, но ещё не
+    /// записанные настройки пишутся сразу. Диск не ждём (запись на потоке хранилища).
+    pub fn write_pending_now(&self) {
+        self.store.write_pending_now();
+    }
+
+    /// Исполнитель настроек для нового экрана.
+    pub fn runtime_for_screen(
+        &self,
+        engine: Box<dyn EngineSettingsPort>,
+        render: Arc<dyn RenderControl>,
+    ) -> SettingsRuntime {
+        SettingsRuntime {
+            store: self.store.clone(),
+            still_plan: self.still_plan.clone(),
+            engine,
+            render,
+            seen_snapshot: None,
+            restore_sent: false,
+            flicker: AcknowledgedLevel::new("защита от мерцания"),
+            white_rule: AcknowledgedLevel::new("правило возврата белого"),
+            white_speed: AcknowledgedLevel::new("скорость слежения за белым"),
+            lens_shading: AcknowledgedLevel::new("коррекция виньетирования"),
+            pause: AcknowledgedLevel::new("пауза потока камеры"),
+            counters: SettingsCounters::default(),
+        }
+    }
+}
+
+/// Перевод желания экрана в уровень паузы движка.
+fn streaming_pause_of(wish: CameraActivityWish) -> StreamingPause {
+    match wish {
+        CameraActivityWish::Live => StreamingPause::Running,
+        CameraActivityWish::PausedForSettings => StreamingPause::Paused,
+    }
+}
+
+/// Исполнитель настроек одного экрана.
+pub struct SettingsRuntime {
+    store: SettingsStore,
+    still_plan: StillPlanSettingsSource,
+    engine: Box<dyn EngineSettingsPort>,
+    render: Arc<dyn RenderControl>,
+    /// Снимок, о котором экран уже знает; `None` — экрану ещё ничего не отправляли.
+    seen_snapshot: Option<Arc<SettingsSnapshot>>,
+    /// Запомненная съёмка этому экрану уже отправлена (один раз за экран).
+    restore_sent: bool,
+    flicker: AcknowledgedLevel<FlickerProtectionSetting>,
+    white_rule: AcknowledgedLevel<WhiteResumeRule>,
+    white_speed: AcknowledgedLevel<EngineFollowSpeed>,
+    lens_shading: AcknowledgedLevel<LensShadingSetting>,
+    pause: AcknowledgedLevel<StreamingPause>,
+    counters: SettingsCounters,
+}
+
+impl SettingsRuntime {
+    /// Счётчики (доставка получателям — из записей получателей).
+    pub fn counters(&self) -> SettingsCounters {
+        SettingsCounters {
+            flicker: self.flicker.counters(),
+            white_rule: self.white_rule.counters(),
+            white_speed: self.white_speed.counters(),
+            lens_shading: self.lens_shading.counters(),
+            pause: self.pause.counters(),
+            ..self.counters
+        }
+    }
+
+    /// Что движок принял по паузе потока (диагностика и тесты); `None` — ещё ничего.
+    pub fn acknowledged_pause(&self) -> Option<StreamingPause> {
+        self.pause.acknowledged()
+    }
+
+    /// Каждый кадр UI: доносит текущие значения до получателей и возвращает действия экрану.
+    ///
+    /// Порядок действий экрану: сначала факты (снимок настроек), затем один раз запомненная съёмка — экран
+    /// применяет её уже с настройками «Сохранять …» в руках. Вызывается и в начале кадра, и после исполнения
+    /// эффектов: принятое изменение доходит до получателей без лишнего кадра.
+    pub fn drive(&mut self, wish: CameraActivityWish) -> Vec<ScreenAction> {
+        self.note_persistence_outcomes();
+        let snapshot = self.store.snapshot();
+        let mut actions = Vec::new();
+        if self.screen_is_behind(&snapshot) {
+            // Смена снимка — единственный повод заменить значения плана снимка: уже снятый кадр они не меняют
+            // (план взял их при нажатии), а следующее нажатие возьмёт новые.
+            self.still_plan.replace(still_plan_settings_of(&snapshot.settings));
+            self.counters.still_plan_replacements += 1;
+            self.seen_snapshot = Some(Arc::clone(&snapshot));
+            self.counters.facts_sent += 1;
+            actions.push(ScreenAction::SettingsFactsChanged(Arc::clone(&snapshot)));
+        }
+        if !self.restore_sent {
+            self.restore_sent = true;
+            self.counters.shooting_restores_sent += 1;
+            actions.push(ScreenAction::ShootingRestored(self.store.restored_shooting()));
+        }
+        self.drive_receivers(&snapshot.settings);
+        self.pause
+            .drive(streaming_pause_of(wish), |pause| self.engine.set_streaming_pause(pause));
+        actions
+    }
+
+    /// Экран ещё не видел именно этот снимок.
+    fn screen_is_behind(&self, snapshot: &Arc<SettingsSnapshot>) -> bool {
+        self.seen_snapshot
+            .as_ref()
+            .is_none_or(|seen| !Arc::ptr_eq(seen, snapshot))
+    }
+
+    /// Значения настроек → получатели (движок, рендер), каждому своё.
+    fn drive_receivers(&mut self, settings: &AppSettings) {
+        let engine = self.engine.as_ref();
+        self.flicker
+            .drive(flicker_setting_of(settings.exposure.flicker), |setting| {
+                engine.set_flicker_protection(setting)
+            });
+        self.white_rule.drive(resume_rule_of(settings.white.on_return), |rule| {
+            engine.set_white_resume_rule(rule)
+        });
+        self.white_speed
+            .drive(follow_speed_of(settings.white.follow_speed), |speed| {
+                engine.set_white_follow_speed(speed)
+            });
+        let render = self.render.as_ref();
+        self.lens_shading.drive(settings.advanced.lens_shading, |setting| {
+            deliver_lens_shading(render, setting)
+        });
+    }
+
+    /// Исходы записей `settings.json`: неудачные считаем (предупреждение `SaveFailed` уже лежит в снимке).
+    fn note_persistence_outcomes(&mut self) {
+        for outcome in self.store.drain_persistence_outcomes() {
+            if let PersistenceOutcome::Failed(failure) = outcome {
+                self.counters.persistence_failures += 1;
+                tracing::warn!(target: LOG_TARGET, %failure, "запись settings.json не удалась: прежний файл цел");
+            }
+        }
+    }
+
+    /// `Effect::Settings`: меняет значение у владельца. Отказ возвращается экрану действием `SettingRejected`.
+    pub fn apply_change(&mut self, change: SettingChange) -> Option<ScreenAction> {
+        match self.store.apply(change) {
+            ChangeOutcome::Applied(_) => {
+                self.counters.changes_applied += 1;
+                None
+            }
+            ChangeOutcome::AlreadyInState => {
+                self.counters.changes_already_in_state += 1;
+                None
+            }
+            ChangeOutcome::Rejected(rejected) => {
+                self.counters.changes_rejected += 1;
+                tracing::warn!(target: LOG_TARGET, ?rejected, "изменение настройки отвергнуто владельцем");
+                Some(ScreenAction::SettingRejected(rejected))
+            }
+        }
+    }
+
+    /// `Effect::RememberShooting`: память съёмки по включённым тумблерам «Сохранять …».
+    pub fn remember_shooting(&mut self, memory: ShootingMemory) {
+        match self.store.remember_shooting(memory) {
+            RememberOutcome::Stored => self.counters.shooting_stored += 1,
+            RememberOutcome::NotPreserved => self.counters.shooting_not_preserved += 1,
+            RememberOutcome::Unchanged => self.counters.shooting_unchanged += 1,
+        }
+    }
+
+    /// Играть ли вибро-отклик сейчас; выключенный отклик считается.
+    pub fn haptics_allowed(&mut self) -> bool {
+        let allowed = self.store.snapshot().settings.feedback.haptics == Haptics::On;
+        if !allowed {
+            self.counters.haptics_muted += 1;
+        }
+        allowed
+    }
+
+    /// Экран уходит: если камера осталась на паузе, пробует её снять (конец жизни экрана — единственная точка без
+    /// гонки с идущим кадром). Не принятое (полная очередь) не повторяется: новый экран начнёт с «неизвестно» и
+    /// пошлёт `Running` сам.
+    pub fn release_pause(&mut self) {
+        if self.pause.acknowledged() == Some(StreamingPause::Paused) {
+            self.pause
+                .drive(StreamingPause::Running, |pause| self.engine.set_streaming_pause(pause));
+        }
+    }
+}
+
+/// Коррекция виньетирования видоискателю: команда рендеру.
+fn deliver_lens_shading(render: &dyn RenderControl, setting: LensShadingSetting) -> Delivery {
+    let command = ViewfinderCommand::SetLensShading(lens_shading_control_for(setting));
+    match render.adjust(RenderAdjustment::Viewfinder(command)) {
+        ControlDelivery::Delivered => Delivery::Accepted,
+        ControlDelivery::RenderGone | ControlDelivery::RenderUnavailable { .. } => Delivery::Unavailable,
+    }
+}

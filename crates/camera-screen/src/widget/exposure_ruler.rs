@@ -30,6 +30,10 @@ pub(crate) struct ExposureRuler {
     ruler: RulerControl,
     /// Перевод значений линейки в действия EV и счёт значений, не ставших компенсацией.
     drive: FingerDrive,
+    /// Ширина зоны линейки, pt: нужна, чтобы пересобрать шкалу под новый шаг EV.
+    width_pt: f64,
+    /// Шаг EV, под который собрана шкала (биты `f32`): сменился в настройках — шкала собирается заново.
+    step_bits: u32,
 }
 
 impl ExposureRuler {
@@ -51,7 +55,19 @@ impl ExposureRuler {
             ScreenGesture::ExposureSliderPan,
         )?;
         kit.set_interactive(node, false)?;
-        let ruler = RulerControl::new(
+        let ruler = Self::new_ruler(ctx, rect.size.width)?;
+        Ok(Self {
+            node,
+            ruler,
+            drive: FingerDrive::default(),
+            width_pt: rect.size.width,
+            step_bits: ctx.state.exposure_config().step_ev.to_bits(),
+        })
+    }
+
+    /// Шкала под действующий шаг EV: модель значений и частота крупных рисок зависят от шага.
+    fn new_ruler(ctx: &Ctx<'_>, width_pt: f64) -> Result<RulerControl, WidgetError> {
+        RulerControl::new(
             RulerSpec {
                 model: exposure_model(ctx)?,
                 density: ScaleDensity::Ruler,
@@ -59,15 +75,10 @@ impl ExposureRuler {
                 feel: RulerFeel::default(),
             },
             state_value_ev(ctx),
-            &ctx.environment(rect.size.width),
+            &ctx.environment(width_pt),
             ctx.now,
         )
-        .map_err(element("линейка EV"))?;
-        Ok(Self {
-            node,
-            ruler,
-            drive: FingerDrive::default(),
-        })
+        .map_err(element("линейка EV"))
     }
 
     /// Нужна ли линейке реакция на касания (открыта именно карточка Exposure).
@@ -89,12 +100,20 @@ impl ExposureRuler {
 
     /// Выравнивает линейку по состоянию: пределы камеры и значение (без эха и хаптики).
     pub(crate) fn sync(&mut self, ctx: &Ctx<'_>) -> Result<(), WidgetError> {
+        // Шаг EV сменили в настройках: у шкалы свой шаг квантования, поэтому она собирается заново (значение то же).
+        let step_bits = ctx.state.exposure_config().step_ev.to_bits();
+        if step_bits != self.step_bits {
+            self.ruler = Self::new_ruler(ctx, self.width_pt)?;
+            self.drive = FingerDrive::default();
+            self.step_bits = step_bits;
+        }
         // Пределы камеры изменились: шкала переезжает на новые (значение шкалы остаётся).
         self.ruler
             .retarget_limits(linear_limits(ctx), ctx.now)
             .map_err(element("линейка EV"))?;
         // Шкала разошлась с состоянием, а палец её не держит: едем к состоянию (допуск — доля шага из конфига).
-        let tolerance = f64::from(ctx.config.exposure.step_ev) * ctx.geometry.config().card.state_match_tolerance_steps;
+        let tolerance =
+            f64::from(ctx.state.exposure_config().step_ev) * ctx.geometry.config().card.state_match_tolerance_steps;
         self.ruler
             .follow_grid_value(state_value_ev(ctx), tolerance, ctx.now)
             .map_err(element("линейка EV"))?;
@@ -133,14 +152,14 @@ impl ExposureRuler {
 
     /// Крупная риска — каждый целый EV: сколько шагов шкалы в одном EV, считается из шага конфига (1/3 → 3).
     fn major_tick_period(ctx: &Ctx<'_>) -> Result<NonZeroU32, WidgetError> {
-        let steps_per_whole_ev = (1.0 / f64::from(ctx.config.exposure.step_ev)).round();
+        let steps_per_whole_ev = (1.0 / f64::from(ctx.state.exposure_config().step_ev)).round();
         let steps = u32::try_from(steps_per_whole_ev as i64)
             .ok()
             .and_then(NonZeroU32::new)
             .ok_or_else(|| {
                 WidgetError::Inconsistent(format!(
                     "шаг EV {} не даёт целого числа шагов на 1 EV",
-                    ctx.config.exposure.step_ev
+                    ctx.state.exposure_config().step_ev
                 ))
             })?;
         Ok(steps)

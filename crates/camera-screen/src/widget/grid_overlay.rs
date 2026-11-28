@@ -6,13 +6,12 @@ use ui_draw::color::{DisplayColor, Opacity};
 use super::error::WidgetError;
 use super::layers::{DrawLayers, Layer};
 use super::{Ctx, rect_item};
-use crate::settings::GridSetting;
 
 pub(crate) struct GridOverlayWidget;
 
 impl GridOverlayWidget {
     pub(crate) fn draw(ctx: &Ctx<'_>, layers: &mut DrawLayers) -> Result<(), WidgetError> {
-        if ctx.state.settings().grid != GridSetting::On {
+        if !ctx.state.settings_view().grid_is_on() {
             return Ok(());
         }
         let overlay = &ctx.geometry.config().overlay;

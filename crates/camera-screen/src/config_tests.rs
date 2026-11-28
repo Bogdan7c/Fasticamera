@@ -15,7 +15,7 @@ fn default_config_is_valid_and_builds_a_screen() {
     let config = ScreenConfig::default();
     assert_eq!(config.validate(), Ok(()));
     let state = ScreenState::new(&config).expect("экран");
-    // Меню v1: порядок iOS 27 (Flash, Aspect, Timer / Exposure, RAW, Grid / Level) без шестерёнки (инвариант 6).
+    // Меню v1: порядок iOS 27 (Flash, Aspect, Timer / Exposure, RAW, Grid / Level) и девятый пункт «Settings» с шестерёнкой (решение 354).
     // Вспышки у камеры пока нет (`FlashAvailability::Unavailable`, решение 138): пункта Flash в меню нет.
     assert_eq!(
         state.menu_tools(),
@@ -25,7 +25,8 @@ fn default_config_is_valid_and_builds_a_screen() {
             ToolId::Exposure,
             ToolId::Raw,
             ToolId::Grid,
-            ToolId::Level
+            ToolId::Level,
+            ToolId::Settings
         ]
     );
     // Таймер выключен — его значка над кадром нет; вспышки нет — значка нет тоже.

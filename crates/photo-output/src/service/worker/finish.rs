@@ -108,7 +108,12 @@ impl Worker {
         let jpeg = self
             .deps
             .jpeg
-            .compress(image.rgba_bytes(), size.width, size.height, self.config.jpeg_quality)
+            .compress(
+                image.rgba_bytes(),
+                size.width,
+                size.height,
+                facts.outputs.quality.jpeg.get(),
+            )
             .map_err(|error| StillFailure::Encode(error.to_string()))?;
         let exif_tiff = self.build_exif_or_skip(&ExifInputs {
             rotation_carrier: RotationCarrier::ExifOrientationTag,

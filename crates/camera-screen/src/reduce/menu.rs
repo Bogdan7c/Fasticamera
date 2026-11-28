@@ -54,6 +54,10 @@ pub(super) fn on_item_selected(ctx: &mut Ctx<'_>, tool: ToolId) -> ActionOutcome
     if ctx.state.panel != PanelState::ControlsMenu || !menu_contains(ctx, tool) {
         return ActionOutcome::Rejected(Rejection::ToolNotInMenu);
     }
+    if tool == ToolId::Settings {
+        super::settings::open_page_from_menu(ctx);
+        return ActionOutcome::Applied;
+    }
     ctx.state.panel = match tool {
         ToolId::Exposure => PanelState::ExposurePanel,
         other => PanelState::Submenu(other),
@@ -134,7 +138,8 @@ pub(super) fn on_strip_tool_tapped(ctx: &mut Ctx<'_>, tool: ToolId) -> ActionOut
         | ToolId::Level
         | ToolId::Live
         | ToolId::Styles
-        | ToolId::Night => {
+        | ToolId::Night
+        | ToolId::Settings => {
             return ActionOutcome::Rejected(Rejection::ToolNotInStrip);
         }
     }
@@ -164,8 +169,9 @@ fn apply_option(ctx: &mut Ctx<'_>, option: ToolOption) -> bool {
         ToolOption::Raw(raw) => ctx.state.settings.raw = raw,
         ToolOption::Timer(timer) => ctx.state.settings.timer = timer,
         ToolOption::Aspect(aspect) => change_aspect(ctx, aspect),
-        ToolOption::Grid(grid) => ctx.state.settings.grid = grid,
-        ToolOption::Level(level) => ctx.state.settings.level = level,
+        // Сетка и уровень — настройки приложения: просим владельца, на экране значение сменится по новому снимку.
+        ToolOption::Grid(aid) => ctx.emit(Effect::Settings(settings_contract::SettingChange::Grid(aid))),
+        ToolOption::Level(aid) => ctx.emit(Effect::Settings(settings_contract::SettingChange::Level(aid))),
         // Обрабатывается в `on_option_selected` до этого вызова; сюда не доходит, отказ явный на всякий случай.
         ToolOption::Style(_) => return false,
     }
@@ -176,7 +182,7 @@ fn apply_option(ctx: &mut Ctx<'_>, option: ToolOption) -> bool {
 ///
 /// Если точку держит камера, ей уходит `ResetPointOfInterest`: иначе камера продолжала бы держать старую точку,
 /// а на экране её бы уже не было (экран и камера разошлись бы).
-fn change_aspect(ctx: &mut Ctx<'_>, aspect: AspectRatio) {
+pub(super) fn change_aspect(ctx: &mut Ctx<'_>, aspect: AspectRatio) {
     if ctx.state.settings.aspect == aspect {
         return;
     }

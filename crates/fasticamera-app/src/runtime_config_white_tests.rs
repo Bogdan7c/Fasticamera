@@ -2,7 +2,6 @@
 //! (`NativeConfig.whiteMemory`, intent-параметр `white_memory`), включает режим `none`; опечатка отвергает запуск.
 
 use super::{ConfigError, RuntimeConfig};
-use camera_core::white::WhiteFollowSpeed;
 
 use crate::white_memory::WhiteMemoryMode;
 
@@ -96,14 +95,20 @@ fn the_resume_rule_defaults_to_take_from_source_and_nobody_has_chosen_anything()
         config.camera().engine.three_a.white.resume_rule,
         WhiteResumeRule::TakeFromSource
     );
-    assert_eq!(config.camera().white_resume_choice, None);
 }
 
+/// Правило возврата и скорость слежения принадлежат настройкам пользователя (решение 347): прежние параметры
+/// запуска `white_resume_choice` / `white_follow_speed_choice` убраны, и конфиг с ними отвергается целиком
+/// (опечатка или забытый скрипт не должны молча «не работать»).
 #[test]
-fn the_json_kotlin_sends_for_the_launch_extra_carries_the_choice() {
-    // Ровно та форма, которую строит `NativeConfig.toJson()` при `-e white_resume_rule keep_last`.
-    let config = RuntimeConfig::from_json(&with_camera(r#"{"white_resume_choice":"keep_last"}"#)).expect("конфиг");
-    assert_eq!(config.camera().white_resume_choice, Some(WhiteResumeRule::KeepLast));
+fn the_removed_launch_choices_of_the_white_rule_and_speed_are_rejected() {
+    for removed in [
+        r#"{"white_resume_choice":"keep_last"}"#,
+        r#"{"white_follow_speed_choice":450}"#,
+    ] {
+        let error = RuntimeConfig::from_json(&with_camera(removed)).expect_err("поле убрано");
+        assert!(matches!(error, ConfigError::Malformed(_)), "{removed}: {error}");
+    }
 }
 
 #[test]
@@ -129,54 +134,52 @@ fn a_bad_rule_rejects_the_whole_config_and_the_error_names_the_field() {
         engine_default.to_string().contains("three_a.white.resume_rule"),
         "{engine_default}"
     );
-
-    let launch_choice = RuntimeConfig::from_json(&with_camera(r#"{"white_resume_choice":"sometimes"}"#))
-        .expect_err("значение параметра запуска");
-    assert!(matches!(launch_choice, ConfigError::Malformed(_)), "{launch_choice}");
-    assert!(
-        launch_choice.to_string().contains("camera.white_resume_choice"),
-        "{launch_choice}"
-    );
-    assert!(launch_choice.to_string().contains("sometimes"), "{launch_choice}");
 }
 
-// ---- скорость слежения за белым: параметр запуска `white_follow_ms` ----
+// ---- хранилище настроек пользователя: секция `app_config` ----
+
+use app_config::StoreMode;
 
 #[test]
-fn no_follow_speed_choice_by_default() {
+fn the_settings_store_is_a_file_by_default() {
     let config = RuntimeConfig::from_json(r#"{"build_type":"debug","log_filter":"info"}"#).expect("конфиг");
-    assert_eq!(config.camera().white_follow_speed_choice, None);
+    assert_eq!(config.app_config().mode, StoreMode::File);
+    assert_eq!(config.app_config().file_name, "settings.json");
 }
 
 #[test]
-fn the_json_kotlin_sends_for_the_follow_extra_carries_the_speed_as_a_number() {
-    // Ровно та форма, которую строит `NativeConfig.toJson()` при `-e white_follow_ms 450`: число, не строка.
-    let config = RuntimeConfig::from_json(&with_camera(r#"{"white_follow_speed_choice":450}"#)).expect("конфиг");
-    assert_eq!(
-        config.camera().white_follow_speed_choice,
-        Some(WhiteFollowSpeed::from_millis(450).expect("скорость"))
-    );
-    let instant = RuntimeConfig::from_json(&with_camera(r#"{"white_follow_speed_choice":0}"#)).expect("конфиг");
-    assert_eq!(
-        instant.camera().white_follow_speed_choice.map(WhiteFollowSpeed::millis),
-        Some(0),
-        "ноль — «сразу», а не «не задано»"
-    );
+fn the_json_kotlin_sends_for_the_smoke_extra_keeps_the_settings_in_memory() {
+    // Ровно та форма, которую строит `NativeConfig.toJson()` при `-e settings_memory none`.
+    let config =
+        RuntimeConfig::from_json(r#"{"build_type":"debug","log_filter":"info","app_config":{"mode":"in_memory"}}"#)
+            .expect("конфиг");
+    assert_eq!(config.app_config().mode, StoreMode::InMemory);
 }
 
 #[test]
-fn a_bad_follow_speed_rejects_the_whole_config_and_the_error_names_the_field() {
-    // Вне предела; дробь и отрицательное (Kotlin шлёт их строкой как есть); не число вовсе.
-    for bad in ["10001", "-3", r#""1.5""#, r#""-3""#, r#""fast""#] {
-        let error = RuntimeConfig::from_json(&with_camera(&format!(r#"{{"white_follow_speed_choice":{bad}}}"#)))
-            .expect_err("значение параметра запуска");
-        assert!(matches!(error, ConfigError::Malformed(_)), "{bad}: {error}");
-        assert!(
-            error.to_string().contains("camera.white_follow_speed_choice"),
-            "{bad}: {error}"
-        );
-    }
-    let out_of_range =
-        RuntimeConfig::from_json(&with_camera(r#"{"white_follow_speed_choice":10001}"#)).expect_err("вне предела");
-    assert!(out_of_range.to_string().contains("10001"), "{out_of_range}");
+fn a_bad_settings_store_section_rejects_the_whole_config_and_names_the_field() {
+    let error =
+        RuntimeConfig::from_json(r#"{"build_type":"debug","log_filter":"info","app_config":{"file_name":"../x"}}"#)
+            .expect_err("имя файла");
+    assert!(matches!(error, ConfigError::AppConfig(_)), "{error}");
+    assert!(error.to_string().contains("file_name"), "{error}");
+    let error = RuntimeConfig::from_json(r#"{"build_type":"debug","log_filter":"info","app_config":{"mode":"cloud"}}"#)
+        .expect_err("режим");
+    assert!(matches!(error, ConfigError::Malformed(_)), "{error}");
+}
+
+#[test]
+fn the_json_kotlin_sends_for_reduce_motion_keeps_the_surface_tokens_next_to_it() {
+    // Ровно та форма, которую строит `NativeConfig.toJson()`, когда система выключила анимации И задан параметр
+    // поверхности: обе части живут в ОДНОМ объекте `camera_screen`, и ни одна не затирает другую.
+    let config = RuntimeConfig::from_json(
+        r#"{"build_type":"debug","log_filter":"info","camera_screen":{"tokens":{"surface":{"panel_density":0.5}},"motion":"reduced"}}"#,
+    )
+    .expect("конфиг");
+    assert_eq!(config.camera_screen().motion, ui_core::time::MotionPreference::Reduced);
+    let default_motion = RuntimeConfig::from_json(r#"{"build_type":"debug","log_filter":"info"}"#).expect("конфиг");
+    assert_eq!(
+        default_motion.camera_screen().motion,
+        ui_core::time::MotionPreference::Full
+    );
 }

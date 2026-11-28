@@ -26,7 +26,7 @@ use camera_contract::control::CaptureIntent;
 use camera_contract::fixtures::oneplus11_visible_cameras;
 use camera_contract::ids::CameraId;
 use camera_contract::stream::{ConfiguredStream, FrameRateMechanism, ResolvedStream};
-use camera_contract::three_a::{AfState, BurstId, ExposureBracket, PointRequestId};
+use camera_contract::three_a::{AfState, BurstId, ExposureBracket, FlickerProtectionSetting, PointRequestId};
 
 use crate::backend::{
     BackendEvent, BackendEventSink, BackendFactory, BackendFailure, CameraBackend, ConfigureFailure, DeviceErrorKind,
@@ -154,6 +154,8 @@ struct FakeState {
     /// Принятые разовые запросы со вспышкой: из них строятся их результаты.
     submitted_flash_stills: Vec<(camera_contract::flash::FlashShotId, RequestControls)>,
     sink: Option<BackendEventSink>,
+    /// Последняя защита от мерцания, которую движок передал бэкенду (`None` — не передавал).
+    flicker_protection: Option<FlickerProtectionSetting>,
     standby: standby::FakeStandbyState,
     next_frame_number: i64,
     next_timestamp_nanos: i64,
@@ -191,6 +193,7 @@ impl FakeBackendControl {
                 flash_script: VecDeque::new(),
                 submitted_flash_stills: Vec::new(),
                 sink: None,
+                flicker_protection: None,
                 standby: standby::FakeStandbyState::new(),
                 next_frame_number: 0,
                 next_timestamp_nanos: 1_000_000_000,
@@ -345,6 +348,11 @@ impl FakeBackendControl {
         self.lock().session
     }
 
+    /// Защита от мерцания, которую движок последний раз передал бэкенду.
+    pub fn flicker_protection(&self) -> Option<FlickerProtectionSetting> {
+        self.lock().flicker_protection
+    }
+
     /// Параметры последнего активного повторяющегося запроса.
     pub fn repeating_request(&self) -> Option<(CaptureIntent, RequestControls)> {
         self.lock().repeating
@@ -379,6 +387,11 @@ impl FakeCameraBackend {
 }
 
 impl CameraBackend for FakeCameraBackend {
+    fn set_flicker_protection(&mut self, setting: FlickerProtectionSetting) {
+        // В журнал вызовов не пишем: движок зовёт метод перед каждым запросом, и журнал порядка сломался бы.
+        self.control.lock().flicker_protection = Some(setting);
+    }
+
     fn load_catalog(&mut self) -> Result<Vec<CameraDescriptor>, BackendFailure> {
         self.enter(BackendMethod::LoadCatalog, BackendCall::LoadCatalog);
         let state = self.control.lock();

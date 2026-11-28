@@ -6,7 +6,6 @@
 
 use std::sync::Arc;
 
-use camera_contract::control::ExposureBias;
 use camera_contract::fixtures::{camera_id, front_camera, main_wide_camera, ultra_wide_camera};
 use camera_contract::geometry::{PixelRect, PixelSize, SensorOrientation};
 use camera_contract::ids::{LensFacing, LensRole};
@@ -268,10 +267,13 @@ impl ScreenDriver {
         })
     }
 
-    /// Восстановление EV «камерой» (программная установка шкалы без эха камере).
+    /// Восстановление EV из памяти съёмки (как при старте приложения с включённым «Сохранять EV»).
     pub fn restore_exposure(&mut self, ev: f64) {
-        let bias = ExposureBias::from_ev(ev as f32).expect("EV в допустимых пределах");
-        self.act(ScreenAction::ExposureRestored { bias });
+        let bias = settings_contract::ExposureBiasEv::try_from(ev as f32).expect("EV в допустимых пределах");
+        self.act(ScreenAction::ShootingRestored(settings_contract::RestoredShooting {
+            exposure_bias: Some(bias),
+            ..settings_contract::RestoredShooting::default()
+        }));
     }
 
     /// Центр кадра текущего соотношения, pt.

@@ -5,7 +5,9 @@ use camera_contract::capabilities::{FpsRange, FrameDuration};
 use camera_contract::control::{ExposureTime, FocusDistance, Iso};
 use camera_contract::fixtures::{camera_id, front_camera, main_wide_camera};
 use camera_contract::flash::FlashControl;
-use camera_contract::three_a::{AeAfLock, AfModeSupport, BracketExposure, MeteringRegion, SensorPoint};
+use camera_contract::three_a::{
+    AeAfLock, AfModeSupport, BracketExposure, FlickerProtectionSetting, MainsFrequency, MeteringRegion, SensorPoint,
+};
 use camera_core::request_controls::FocusPlan;
 
 use super::*;
@@ -110,7 +112,7 @@ pub(super) fn inputs<'a>(
         frame_rate: sixty(),
         mechanism,
         camera,
-        mains: MainsFrequency::Hz50,
+        flicker: FlickerProtectionSetting::Protect(MainsFrequency::Hz50),
     }
 }
 
@@ -293,7 +295,7 @@ fn vendor_auto_carries_compensation_lock_region_and_the_configured_mains_frequen
     };
     let controls = controls(exposure, continuous());
     let mut sixty_hertz = inputs(FrameRateMechanism::HalDefault, &controls, &camera);
-    sixty_hertz.mains = MainsFrequency::Hz60;
+    sixty_hertz.flicker = FlickerProtectionSetting::Protect(MainsFrequency::Hz60);
     let request = plan_request(&sixty_hertz);
     assert_eq!(request.notes, Vec::new());
     let entries = public_entries(&request.plan);
@@ -309,6 +311,36 @@ fn vendor_auto_carries_compensation_lock_region_and_the_configured_mains_frequen
     assert_eq!(
         entries["ACAMERA_CONTROL_AE_ANTIBANDING_MODE"],
         &bytes(tags::ANTIBANDING_MODE_60HZ)
+    );
+}
+
+/// ANTIBANDING вендорского запроса, построенного при заданной защите от мерцания.
+fn antibanding_of_vendor_request(flicker: FlickerProtectionSetting) -> EntryValue {
+    let camera = main_camera();
+    let exposure = ExposurePlan::VendorAuto {
+        compensation_steps: 0,
+        lock: AeAfLock::Unlocked,
+        region: None,
+    };
+    let controls = controls(exposure, continuous());
+    let mut request_inputs = inputs(FrameRateMechanism::HalDefault, &controls, &camera);
+    request_inputs.flicker = flicker;
+    let request = plan_request(&request_inputs);
+    assert_eq!(request.notes, Vec::new(), "камера поддерживает все режимы антибандинга");
+    public_entries(&request.plan)["ACAMERA_CONTROL_AE_ANTIBANDING_MODE"].clone()
+}
+
+#[test]
+fn changing_the_flicker_protection_changes_the_antibanding_of_the_next_vendor_request() {
+    let fifty = antibanding_of_vendor_request(FlickerProtectionSetting::Protect(MainsFrequency::Hz50));
+    let sixty = antibanding_of_vendor_request(FlickerProtectionSetting::Protect(MainsFrequency::Hz60));
+    let off = antibanding_of_vendor_request(FlickerProtectionSetting::Off);
+    assert_eq!(fifty, bytes(tags::ANTIBANDING_MODE_50HZ));
+    assert_eq!(sixty, bytes(tags::ANTIBANDING_MODE_60HZ));
+    assert_eq!(
+        off,
+        bytes(tags::ANTIBANDING_MODE_OFF),
+        "выкл — HAL тоже не подавляет полосы"
     );
 }
 

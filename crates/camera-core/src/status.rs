@@ -12,6 +12,7 @@ use serde::Serialize;
 use crate::backend::SessionGeneration;
 use crate::lens_status::LensStatus;
 use crate::state::CameraState;
+use crate::streaming_pause::StreamingPause;
 use crate::three_a_status::ThreeAStatus;
 
 /// Где приложение: Android отдаёт камеру только приложению на переднем плане.
@@ -119,4 +120,6 @@ pub struct CameraStatus {
     pub three_a: ThreeAStatus,
     /// Шкала зума, активный объектив и смена объектива (13).
     pub lens: LensStatus,
+    /// Стоит ли поток на тёплой паузе (решение 350): устройство открыто, повторяющегося запроса нет.
+    pub streaming_pause: StreamingPause,
 }

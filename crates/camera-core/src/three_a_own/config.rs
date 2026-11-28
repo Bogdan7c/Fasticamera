@@ -3,6 +3,7 @@
 //!
 //! Все числа — данные конфига, а не код; обоснование каждого рядом.
 
+use camera_contract::three_a::{FlickerProtectionSetting, MainsFrequency};
 use serde::{Deserialize, Serialize};
 
 use crate::config::CameraEngineConfigError;
@@ -28,6 +29,16 @@ pub enum FlickerPolicy {
     /// Защиты нет: выдержка свободна до предела кадра. По умолчанию (решение 77).
     #[default]
     NeverProtect,
+}
+
+impl FlickerPolicy {
+    /// Та же защита в виде выбора человека: политика и частота сети из конфига → «Выкл / 50 Гц / 60 Гц».
+    pub fn setting_for(self, mains: MainsFrequency) -> FlickerProtectionSetting {
+        match self {
+            FlickerPolicy::AlwaysProtect => FlickerProtectionSetting::Protect(mains),
+            FlickerPolicy::NeverProtect => FlickerProtectionSetting::Off,
+        }
+    }
 }
 
 /// Настройки исполнителя `RawStatsExposure`.

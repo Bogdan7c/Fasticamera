@@ -235,6 +235,17 @@ impl LookService {
     pub fn acknowledge_startup_problem(&mut self) {
         self.undelivered_startup_problem = None;
     }
+
+    /// Поднимает проблему запуска, найденную ПОСЛЕ открытия файла (настройка «Пресет при запуске» указала на
+    /// пропавший пресет). Уже лежащую проблему файла (карантин, отключённые сохранения) не затирает: она важнее.
+    /// Возвращает `true`, если проблема принята.
+    pub fn raise_startup_problem(&mut self, problem: LookProblemKind) -> bool {
+        if self.undelivered_startup_problem.is_some() {
+            return false;
+        }
+        self.undelivered_startup_problem = Some(problem);
+        true
+    }
 }
 
 /// Общая ручка на [`LookService`] (см. доку модуля: библиотека переживает экран).
@@ -313,6 +324,11 @@ impl LookHandle {
     /// См. [`LookService::acknowledge_startup_problem`].
     pub fn acknowledge_startup_problem(&self) {
         self.lock().acknowledge_startup_problem();
+    }
+
+    /// См. [`LookService::raise_startup_problem`].
+    pub fn raise_startup_problem(&self, problem: LookProblemKind) -> bool {
+        self.lock().raise_startup_problem(problem)
     }
 }
 

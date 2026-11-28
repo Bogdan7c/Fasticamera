@@ -269,6 +269,7 @@ impl StillSaturation {
             },
             readback: self.config.readback,
             rotation: self.config.rotation,
+            flip: Default::default(),
         };
         let entry = &mut self.developers[index];
         let start = entry.developer.begin(&request)?;

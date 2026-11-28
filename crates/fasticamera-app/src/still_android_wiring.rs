@@ -18,6 +18,7 @@ use crate::flash_camera_port::CameraHandleFlashPort;
 use crate::flash_still_relay::FlashStillRelay;
 use crate::runtime_config::RuntimeConfig;
 use crate::still_camera_catalog::{EngineCameraCatalog, HandleCatalogSource, software_description};
+use crate::still_plan_settings::{StillPlanSettings, StillPlanSettingsSource};
 use crate::still_render_port::StillRenderLink;
 use crate::still_runtime::{OrphanSweepSource, StillAssembly, StillRuntimeDeps, start_still_or_fallback};
 use crate::still_wall_clock::SystemWallClock;
@@ -77,5 +78,8 @@ fn gather_dependencies(
         orphan_sweep: Arc::new(AndroidOrphanSweep(store)),
         flash_camera: Arc::new(CameraHandleFlashPort::new(running.handle().clone())),
         flash_relay,
+        // Умолчания равны прежнему поведению; коррекция виньетирования — из секции рендера. Значения пользователя
+        // (сессия 16) подставляет владелец настроек через `StillAssembly::plan_settings`.
+        plan_settings: StillPlanSettingsSource::new(StillPlanSettings::with_lens_shading_of(config.render())),
     })
 }

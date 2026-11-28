@@ -86,6 +86,7 @@ fn outputs_need_raw_samples_only_with_dng() {
     let heif_only = StillOutputs {
         primary: PrimaryFormat::Heif,
         raw: RawOutput::Skip,
+        ..StillOutputs::default()
     };
     let with_dng = StillOutputs {
         raw: RawOutput::Dng,

@@ -1,7 +1,9 @@
 package dev.fasticamera
 
+import android.content.ContentResolver
 import android.content.Intent
 import android.os.Build
+import android.provider.Settings
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -46,17 +48,16 @@ import org.json.JSONObject
  * `scripts/device-deploy.sh` параметр не шлёт, и память работает как в продукте (файл в папке приложения). Kotlin значение не
  * разбирает, а передаёт как есть; неизвестный режим Rust отвергает при initialize.
  *
- * `whiteResumeRule` — правило возобновления белого, выбранное человеком на один запуск (intent-параметр
- * `white_resume_rule`, поле `camera.white_resume_choice`: `take_from_source` или `keep_last`). Приложение шлёт его
- * движку ДО первого возобновления как выбор человека, и он запоминается в файле белой. Без параметра действует то, что
- * запомнено, а без памяти — умолчание конфига (`take_from_source`). `scripts/device-smoke.sh` параметр не шлёт.
- * Kotlin значение не разбирает, а передаёт как есть; неизвестное значение Rust отвергает при initialize.
+ * `settingsMemory` — режим хранилища настроек пользователя на один запуск (intent-параметр `settings_memory`, поле
+ * `app_config.mode`): `none` — настройки только в памяти процесса, `settings.json` не читается и не создаётся
+ * (`none` → `in_memory`); `file` — как в продукте. `scripts/device-smoke.sh` ВСЕГДА шлёт `none` (вместе с
+ * `white_memory none`): прогон не читает и не портит настройки владельца. Остальные значения уходят как есть: Rust
+ * отвергает неизвестный режим при initialize. Правило возврата белого и скорость слежения — теперь пункты настроек
+ * (решение 347), а не параметры запуска: `white_resume_rule` и `white_follow_ms` убраны.
  *
- * `whiteFollowMs` — скорость слежения за белым телефона на один запуск (intent-параметр `white_follow_ms`, поле
- * `camera.white_follow_speed_choice`: целое число миллисекунд, 0…10000). Приложение шлёт её движку ДО первого
- * возобновления как выбор человека, и она запоминается в файле белой. Число уходит в JSON числом, а нечисловая строка —
- * как есть строкой: Rust отвергает её при initialize громко (ошибка называет поле), а не берёт молча умолчание.
- * Режим слежения этим параметром не включается: его включает кнопка «Auto».
+ * `reduceMotion` — «Меньше движения» из системы (решение 346): `true`, когда Android выключил анимации
+ * (`Settings.Global.ANIMATOR_DURATION_SCALE` = 0). Тогда в JSON уходит `camera_screen.motion = "reduced"`; иначе поле не
+ * передаётся, и Rust берёт обычное движение. Своего пункта в настройках у этого нет.
  *
  * `toneContrast` / `toneDisplayMiddleGray` — ручки тона видоискателя на один запуск (intent-параметры
  * `tone_contrast` и `tone_display_middle_gray`, секция `render.viewfinder.tone`, сессия 12b): подбор контраста
@@ -103,8 +104,8 @@ data class NativeConfig(
     val saturationWarmupMs: Long? = null,
     val exposureController: String? = null,
     val whiteMemory: String? = null,
-    val whiteResumeRule: String? = null,
-    val whiteFollowMs: String? = null,
+    val settingsMemory: String? = null,
+    val reduceMotion: Boolean = false,
     val toneContrast: String? = null,
     val toneDisplayMiddleGray: String? = null,
     val toneBase: String? = null,
@@ -157,10 +158,6 @@ data class NativeConfig(
         exposureController?.let { name -> camera.put("exposure_controller", name) }
         // Имя режима — строкой как есть: проверяет Rust (неизвестное имя — отказ initialize).
         whiteMemory?.let { mode -> camera.put("white_memory", JSONObject().put("mode", mode.trim())) }
-        // Правило возобновления белого — строкой как есть: проверяет Rust (неизвестное значение — отказ initialize).
-        whiteResumeRule?.let { rule -> camera.put("white_resume_choice", rule.trim()) }
-        // Скорость слежения — целое число; не число — исходная строка, чтобы Rust отверг её с именем поля.
-        whiteFollowMs?.let { millis -> camera.put("white_follow_speed_choice", integerOrRaw(millis)) }
         if (untrustedOpticalAxisCameras.isNotEmpty()) {
             val zoom = JSONObject().put("untrusted_optical_axis_cameras", JSONArray(untrustedOpticalAxisCameras))
             camera.put("engine", JSONObject().put("zoom", zoom))
@@ -182,9 +179,18 @@ data class NativeConfig(
         if (render.length() > 0) {
             json.put("render", render)
         }
-        surfaceTokens()?.let { surface ->
-            json.put("camera_screen", JSONObject().put("tokens", JSONObject().put("surface", surface)))
+        // Токены поверхности и «меньше движения» живут в одной секции `camera_screen`: собираем её целиком, чтобы одно
+        // не затёрло другое.
+        val cameraScreen = JSONObject()
+        surfaceTokens()?.let { surface -> cameraScreen.put("tokens", JSONObject().put("surface", surface)) }
+        if (reduceMotion) {
+            cameraScreen.put("motion", "reduced")
         }
+        if (cameraScreen.length() > 0) {
+            json.put("camera_screen", cameraScreen)
+        }
+        // Хранилище настроек: `none` → «только память»; остальное — как есть (проверяет Rust).
+        settingsMemory?.let { mode -> json.put("app_config", JSONObject().put("mode", appConfigMode(mode))) }
         return json.toString()
     }
 
@@ -207,8 +213,12 @@ data class NativeConfig(
     /** Число — числом; иначе исходная строка, чтобы Rust отверг её с понятной ошибкой. */
     private fun numberOrRaw(value: String): Any = value.trim().toDoubleOrNull() ?: value
 
-    /** Целое — целым числом; иначе исходная строка (в том числе дробь и отрицательное), чтобы Rust отверг её громко. */
-    private fun integerOrRaw(value: String): Any = value.trim().toLongOrNull() ?: value
+    /** Параметр запуска `settings_memory` → режим хранилища Rust: `none` — только память, остальное — как есть. */
+    private fun appConfigMode(settingsMemory: String): String =
+        when (val mode = settingsMemory.trim()) {
+            "none" -> "in_memory"
+            else -> mode
+        }
 
     companion object {
         /** Intent-параметр с фильтром логов, например `info,fasticamera::scenario=trace`. */
@@ -247,11 +257,8 @@ data class NativeConfig(
         /** Intent-параметр с режимом памяти белой: `file` или `none` (проверяет Rust). Smoke-прогоны шлют `none`. */
         const val EXTRA_WHITE_MEMORY = "white_memory"
 
-        /** Intent-параметр с правилом возобновления белого: `take_from_source` или `keep_last` (проверяет Rust). */
-        const val EXTRA_WHITE_RESUME_RULE = "white_resume_rule"
-
-        /** Intent-параметр со скоростью слежения за белым, мс (строка с целым числом, проверяет Rust). */
-        const val EXTRA_WHITE_FOLLOW_MS = "white_follow_ms"
+        /** Intent-параметр с режимом хранилища настроек: `file` или `none` (`none` → только память; smoke-прогоны шлют `none`). */
+        const val EXTRA_SETTINGS_MEMORY = "settings_memory"
 
         /** Intent-параметр с контрастом тона видоискателя (строка с числом, проверяет Rust). */
         const val EXTRA_TONE_CONTRAST = "tone_contrast"
@@ -273,7 +280,14 @@ data class NativeConfig(
         /** Intent-параметр с толщиной ободка панелей PHOTO, pt (строка с числом, проверяет Rust). */
         const val EXTRA_SURFACE_EDGE_WIDTH_PT = "surface_edge_width_pt"
 
-        fun fromIntent(intent: Intent): NativeConfig = NativeConfig(
+        /**
+         * «Меньше движения» из системы: Android выключил анимации, если масштаб анимаций равен нулю. Нет значения в
+         * настройках — по умолчанию 1.0 (анимации есть), поэтому без явного нуля движение обычное.
+         */
+        fun systemReducesMotion(contentResolver: ContentResolver): Boolean =
+            Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1.0f) == 0.0f
+
+        fun fromIntent(intent: Intent, contentResolver: ContentResolver): NativeConfig = NativeConfig(
             buildType = BuildConfig.BUILD_TYPE,
             logFilter = intent.getStringExtra(EXTRA_LOG_FILTER) ?: BuildConfig.LOG_FILTER,
             stageBudgetRows = intent.getStringExtra(EXTRA_STAGE_BUDGET_ROWS)
@@ -303,10 +317,9 @@ data class NativeConfig(
             exposureController = intent.getStringExtra(EXTRA_EXPOSURE_CONTROLLER),
             // Нет параметра — null, поле в JSON не попадает, Rust берёт умолчание (file).
             whiteMemory = intent.getStringExtra(EXTRA_WHITE_MEMORY),
-            // Нет параметра — null, поле в JSON не попадает: правило решают память и конфиг движка.
-            whiteResumeRule = intent.getStringExtra(EXTRA_WHITE_RESUME_RULE),
-            // Нет параметра — null, поле в JSON не попадает: скорость решают память и конфиг движка.
-            whiteFollowMs = intent.getStringExtra(EXTRA_WHITE_FOLLOW_MS),
+            // Нет параметра — null, секция в JSON не попадает, Rust берёт умолчание (файл настроек).
+            settingsMemory = intent.getStringExtra(EXTRA_SETTINGS_MEMORY),
+            reduceMotion = systemReducesMotion(contentResolver),
             // Нет параметра — null, секция тона в JSON не попадает, Rust берёт умолчание.
             toneContrast = intent.getStringExtra(EXTRA_TONE_CONTRAST),
             toneDisplayMiddleGray = intent.getStringExtra(EXTRA_TONE_DISPLAY_MIDDLE_GRAY),

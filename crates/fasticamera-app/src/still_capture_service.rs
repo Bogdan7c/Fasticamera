@@ -50,6 +50,7 @@ use crate::camera_screen_capture::{CaptureService, SubmitOutcome, SubmitRejectio
 use crate::flash_camera_port::{FlashCameraPort, flash_shot_of};
 use crate::flash_shot_route::{FlashReason, FlashRoute, NoFlashReason};
 use crate::still_event_forwarder::DevelopEventForwarder;
+use crate::still_plan_settings::{StillPlanSettings, StillPlanSettingsSource};
 use crate::still_render_port::{StillCommandDelivery, StillRenderPort};
 use crate::still_screen_ledger::StillScreenLedger;
 
@@ -60,7 +61,13 @@ const LOG_TARGET: &str = "fasticamera::still::capture";
 ///
 /// Какой кадр брать (показанный при нажатии или кадр со вспышкой) решает вызывающий ([`FlashRoute`]): план только
 /// переводит решение на язык рендера.
-pub fn plan_from_shot(id: StillId, request: &ShotRequest, look: LookRecipe, selection: FrameSelection) -> StillPlan {
+pub fn plan_from_shot(
+    id: StillId,
+    request: &ShotRequest,
+    look: LookRecipe,
+    selection: FrameSelection,
+    settings: &StillPlanSettings,
+) -> StillPlan {
     StillPlan {
         id,
         press: ShutterPress { at: request.pressed_at },
@@ -73,11 +80,16 @@ pub fn plan_from_shot(id: StillId, request: &ShotRequest, look: LookRecipe, sele
                 camera_screen::settings::RawCapture::Off => RawOutput::Skip,
                 camera_screen::settings::RawCapture::On => RawOutput::Dng,
             },
+            // Качество и зеркало — настройки на момент нажатия (сессия 16), а не конфиг службы.
+            quality: settings.quality,
+            mirror: settings.mirror,
         },
         // Рецепт вида на момент нажатия: сервис его не выбирает и не копирует из библиотеки сам. Ручки и основа
         // кладутся в план раздельно (см. `StillPlan::tone_base`).
         look: look.settings,
         tone_base: look.base,
+        media_folder: settings.media_folder.clone(),
+        lens_shading: settings.lens_shading,
     }
 }
 
@@ -168,6 +180,8 @@ pub struct StillCaptureParts {
     pub events: Arc<DevelopEventForwarder>,
     /// Камера для вспышки: совет для Auto и команда снимка со вспышкой.
     pub flash_camera: Arc<dyn FlashCameraPort>,
+    /// Откуда сервис читает настройки плана (качество, каталог, зеркало, виньетирование) при каждом нажатии.
+    pub plan_settings: StillPlanSettingsSource,
     /// Ёмкость журнала принятых запросов (не меньше 1).
     pub journal_capacity: usize,
 }
@@ -179,6 +193,7 @@ pub struct StillCaptureService {
     ledger: Arc<StillScreenLedger>,
     events: Arc<DevelopEventForwarder>,
     flash_camera: Arc<dyn FlashCameraPort>,
+    plan_settings: StillPlanSettingsSource,
     /// Последний выданный номер: номера сквозные на процесс и начинаются с 1.
     last_id: AtomicU64,
     journal: Mutex<VecDeque<ShotRequest>>,
@@ -196,6 +211,7 @@ impl StillCaptureService {
             ledger: parts.ledger,
             events: parts.events,
             flash_camera: parts.flash_camera,
+            plan_settings: parts.plan_settings,
             last_id: AtomicU64::new(0),
             journal: Mutex::default(),
             flash_routes: Mutex::default(),
@@ -363,7 +379,14 @@ impl CaptureService for StillCaptureService {
 
         let route = self.route_shot(id, &request);
         let begin = StillBegin {
-            plan: plan_from_shot(id, &request, look, route.selection(flash_shot_of(id))),
+            // Настройки читаются ЗДЕСЬ, на нажатии: дальше они живут в плане и смена настроек снимок не меняет.
+            plan: plan_from_shot(
+                id,
+                &request,
+                look,
+                route.selection(flash_shot_of(id)),
+                &self.plan_settings.current(),
+            ),
             events: Arc::clone(&self.events) as Arc<dyn render_loop::still::StillEventSink>,
         };
         match self.render.send_still_command(StillCommand::Begin(begin)) {

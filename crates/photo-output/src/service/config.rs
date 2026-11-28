@@ -1,4 +1,7 @@
-//! Конфиг службы записи снимков: лимиты очереди, сроки ожидания, качество, каталог в галерее.
+//! Конфиг службы записи снимков: лимиты очереди и сроки ожидания.
+//!
+//! Качество кодеров и каталог в галерее здесь НЕ живут: они фиксируются за снимок в плане (`StillOutputs::quality`,
+//! `StillPlan::media_folder`), чтобы смена настроек после нажатия не меняла уже снятый кадр.
 //!
 //! Все значения по умолчанию — константы с объяснением происхождения (`[estimate]` — оценка до замера
 //! на телефоне, пересматривается по данным сессии 14). Ничего не зашито в логику службы.
@@ -35,12 +38,6 @@ pub const DEFAULT_HEIF_FINISH_TIMEOUT_MS: u64 = 5_000;
 /// Сколько `shutdown` ждёт рабочий поток, прежде чем отпустить его. `[estimate]`: поток может
 /// быть внутри `finish` кодера, но дольше срока кодера ждать нет смысла.
 pub const DEFAULT_SHUTDOWN_TIMEOUT_MS: u64 = 8_000;
-/// Качество HEIF (0–100). `[estimate]`: 95 — «почти без потерь» для снимка, выбор владельца уточнит.
-pub const DEFAULT_HEIF_QUALITY: u8 = 95;
-/// Качество JPEG (0–100). `[estimate]`: как у HEIF.
-pub const DEFAULT_JPEG_QUALITY: u8 = 95;
-/// Каталог снимков в хранилище: стандартный каталог камеры Android.
-pub const DEFAULT_MEDIA_DIRECTORY: &str = "DCIM/Camera";
 
 /// Настройки службы записи снимков.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,10 +59,6 @@ pub struct StillServiceConfig {
     pub heif_finish_timeout_ms: u64,
     /// Срок ожидания остановки рабочего потока, мс.
     pub shutdown_timeout_ms: u64,
-    pub heif_quality: u8,
-    pub jpeg_quality: u8,
-    /// Каталог в хранилище (относительно корня), например `DCIM/Camera`.
-    pub media_directory: String,
 }
 
 impl Default for StillServiceConfig {
@@ -78,9 +71,6 @@ impl Default for StillServiceConfig {
             develop_timeout_ms: DEFAULT_DEVELOP_TIMEOUT_MS,
             heif_finish_timeout_ms: DEFAULT_HEIF_FINISH_TIMEOUT_MS,
             shutdown_timeout_ms: DEFAULT_SHUTDOWN_TIMEOUT_MS,
-            heif_quality: DEFAULT_HEIF_QUALITY,
-            jpeg_quality: DEFAULT_JPEG_QUALITY,
-            media_directory: DEFAULT_MEDIA_DIRECTORY.to_owned(),
         }
     }
 }
@@ -115,14 +105,6 @@ impl StillServiceConfig {
             if value == 0 {
                 return fail(field, "должно быть больше 0");
             }
-        }
-        for (field, quality) in [("heif_quality", self.heif_quality), ("jpeg_quality", self.jpeg_quality)] {
-            if quality > 100 {
-                return fail(field, "должно быть в диапазоне 0–100");
-            }
-        }
-        if self.media_directory.trim().is_empty() {
-            return fail("media_directory", "не должно быть пустым");
         }
         Ok(())
     }

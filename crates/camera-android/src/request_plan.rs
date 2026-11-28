@@ -16,7 +16,7 @@ use camera_contract::capabilities::CameraCapabilities;
 use camera_contract::control::CaptureIntent;
 use camera_contract::exposure_stamp::ExposureStamp;
 use camera_contract::stream::{FrameRateMechanism, TargetFrameRate};
-use camera_contract::three_a::{ExposureBracket, MainsFrequency};
+use camera_contract::three_a::{ExposureBracket, FlickerProtectionSetting};
 use camera_core::request_controls::{AfTrigger, ExposurePlan, RequestControls};
 
 use crate::entry::EntryValue;
@@ -75,7 +75,8 @@ pub struct RequestInputs<'a> {
     pub mechanism: FrameRateMechanism,
     /// Возможности камеры (фокус, регионы, режимы 3A, активная область).
     pub camera: &'a CameraCapabilities,
-    pub mains: MainsFrequency,
+    /// Защита от мерцания (режим ANTIBANDING вендорского AE).
+    pub flicker: FlickerProtectionSetting,
 }
 
 /// Готовый запрос и то, что из желаемого записать не удалось.
@@ -94,7 +95,7 @@ pub fn plan_request(inputs: &RequestInputs<'_>) -> PlannedRequest {
         &ControlsContext {
             intent: inputs.intent,
             camera: inputs.camera,
-            mains: inputs.mains,
+            flicker: inputs.flicker,
             frame_rate: inputs.frame_rate,
         },
         inputs.controls,

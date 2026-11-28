@@ -19,8 +19,8 @@ use still_contract::shot::{RawSamples16, StillFrameFacts};
 
 use crate::exif::{
     CameraDescription, CaptureMoment, ascii_text, capture_exif_ifd, exif_timestamps, fill_image_description_fields,
-    orientation_value,
 };
+use crate::orientation::dng_orientation_value;
 use crate::tiff::{Ifd, TiffError, TiffFile, TiffValue, signed_rational, unsigned_rational};
 
 mod cfa;
@@ -226,8 +226,12 @@ fn build_ifd0(inputs: &DngInputs<'_>, rows_per_strip: u32) -> Result<Ifd, DngErr
     ifd.set(tags::SAMPLES_PER_PIXEL, TiffValue::short(1));
     ifd.set(tags::ROWS_PER_STRIP, TiffValue::long(rows_per_strip));
     ifd.set(tags::PLANAR_CONFIGURATION, TiffValue::short(1));
-    // Для DNG поворот всегда несёт тег `Orientation` (контейнера с поворотом у DNG нет).
-    ifd.set(tags::ORIENTATION, TiffValue::short(orientation_value(facts.rotation)));
+    // Для DNG поворот и зеркало всегда несёт тег `Orientation` (контейнера с поворотом у DNG нет, а пиксели
+    // мозаики переворачивать нельзя: сломается рисунок цветных фильтров).
+    ifd.set(
+        tags::ORIENTATION,
+        TiffValue::short(dng_orientation_value(facts.rotation, facts.mirror)),
+    );
     fill_image_description_fields(&mut ifd, inputs.camera, timestamps.as_ref());
     ifd.set(
         tags::EXIF_IFD_POINTER,

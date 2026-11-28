@@ -14,6 +14,8 @@ use serde::Serialize;
 
 use crate::frame_choice::FrameChoice;
 use crate::lens_shading::AppliedLensShading;
+use crate::media_path::MediaRelativePath;
+use crate::mirror::{MirrorState, PixelFlip};
 use crate::plan::{StillId, StillOutputs};
 
 /// Поворот по часовой стрелке, который нужно применить к картинке в ориентации сенсора, чтобы она
@@ -88,9 +90,19 @@ pub struct StillFrameFacts {
     /// Коррекция виньетирования, применённая к проявленному кадру (из тех же параметров ISP, что проявили
     /// снимок). DNG описывает её `OpcodeList2`, не трогая сырые отсчёты (решение 8).
     pub lens_shading: AppliedLensShading,
+    /// Зеркален ли этот снимок как видоискатель (решение плана для камеры ИМЕННО этого кадра). Пиксели HEIF/JPEG
+    /// рендер уже перевернул; DNG несёт зеркало в `Orientation`.
+    pub mirror: MirrorState,
+    /// Каталог снимка в хранилище (из плана): рабочий поток службы записи открывает по нему черновики.
+    pub media_folder: MediaRelativePath,
 }
 
 impl StillFrameFacts {
+    /// Переворот пикселей основной картинки (HEIF/JPEG) для зеркала «как видоискатель»; DNG пиксели не переворачивает.
+    pub fn primary_pixel_flip(&self) -> PixelFlip {
+        self.mirror.pixel_flip(self.rotation)
+    }
+
     /// Размер основной картинки (в ориентации сенсора, до поворота тегом).
     pub fn primary_size(&self) -> PixelSize {
         self.crop.size

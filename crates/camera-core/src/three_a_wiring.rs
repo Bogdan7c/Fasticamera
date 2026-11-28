@@ -5,7 +5,7 @@
 //! исполнителя и подключение потока рендера не требуют правки движка.
 
 use camera_contract::auto_exposure::{ExposureDirective, ExposureProposalChannel};
-use camera_contract::three_a::{DirectiveSlot, MainsFrequency};
+use camera_contract::three_a::{DirectiveSlot, FlickerProtectionSetting, MainsFrequency};
 
 use std::sync::Arc;
 
@@ -27,6 +27,11 @@ pub struct ThreeAWiring {
     pub exposure_directives: DirectiveSlot<ExposureDirective>,
     /// Наблюдатель итогов снимков со вспышкой (14d); по умолчанию его нет, и итог идёт только событием.
     pub flash_observer: Option<Arc<dyn FlashStillObserver>>,
+    /// Защита от мерцания на старте (из конфига); дальше её меняет команда `SetFlickerProtection`.
+    /// Движок единственный владелец текущего значения и сам передаёт его бэкенду перед запросом, поэтому
+    /// корень композиции обязан поставить сюда то же, что лежит в конфиге: для вендорского AE — частоту сети
+    /// из конфига Android (`with_flicker_protection`), для нашего AE `own` выводит значение сам.
+    pub flicker: FlickerProtectionSetting,
 }
 
 impl ThreeAWiring {
@@ -38,16 +43,26 @@ impl ThreeAWiring {
             white: WhiteWiring::default(),
             exposure_directives: DirectiveSlot::new(),
             flash_observer: None,
+            // Умолчание конфига Android: 50 Гц (решение 67); корень композиции уточняет `with_flicker_protection`.
+            flicker: FlickerProtectionSetting::Protect(MainsFrequency::Hz50),
         }
     }
 
     /// Состав 08a: **наш** AE по статистике RAW и вендорский AF. `proposals` — ящик, в который
     /// пишет рендер; `mains` — частота сети по умолчанию (конфиг Android, решение 67).
     pub fn own(config: &ThreeAConfig, proposals: ExposureProposalChannel, mains: MainsFrequency) -> Self {
-        Self::vendor(config).with_controllers(
-            Box::new(RawStatsExposure::new(config.exposure, proposals, mains)),
-            Box::new(VendorFocus::new(config.focus_marker_grace_frames)),
-        )
+        Self::vendor(config)
+            .with_controllers(
+                Box::new(RawStatsExposure::new(config.exposure, proposals, mains)),
+                Box::new(VendorFocus::new(config.focus_marker_grace_frames)),
+            )
+            .with_flicker_protection(config.exposure.flicker.setting_for(mains))
+    }
+
+    /// Тот же состав, но с другой защитой от мерцания на старте (вендорский AE: частота сети из конфига).
+    pub fn with_flicker_protection(mut self, setting: FlickerProtectionSetting) -> Self {
+        self.flicker = setting;
+        self
     }
 
     /// Тот же состав, но с ящиком указаний AE, который уже держит читатель (поток рендера).

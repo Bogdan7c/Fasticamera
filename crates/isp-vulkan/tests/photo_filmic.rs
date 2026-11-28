@@ -69,6 +69,7 @@ fn develop_rgba(
         crop,
         readback: RgbaReadback::NotNeeded,
         rotation: StillRotation::None,
+        flip: Default::default(),
     };
     develop_with(context, &mut developer, &request, |_, _| {}).image_rgba
 }
@@ -239,6 +240,7 @@ fn the_same_developer_switches_between_bases_and_each_matches_its_own_reference(
             crop,
             readback: RgbaReadback::NotNeeded,
             rotation: StillRotation::None,
+            flip: Default::default(),
         };
         develop_with(&context, &mut developer, &request, |_, _| {}).image_rgba
     };

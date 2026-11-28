@@ -16,6 +16,7 @@ use thiserror::Error;
 
 use crate::calibration::CalibrationState;
 use crate::config::{ScreenConfig, ScreenConfigError};
+use crate::exposure::ExposureConfig;
 use crate::exposure::ExposureState;
 use crate::facts::{CameraFacts, CameraPresence, FlashAvailability};
 use crate::focus::FocusState;
@@ -28,6 +29,7 @@ use crate::orientation::icon_rotation_clockwise_degrees;
 use crate::outcome::RejectionCounters;
 use crate::saving::SavingShots;
 use crate::settings::{CaptureSettings, FlashMode, TimerSetting};
+use crate::settings_view::{CameraActivityWish, SettingsView};
 use crate::shutter::{ShotRequestId, ShutterState, ThumbnailState};
 use crate::thumbnail::{PictureTiming, ThumbnailBlend, ThumbnailCounters, ThumbnailTracker};
 use crate::tools::ToolId;
@@ -134,6 +136,8 @@ pub struct ScreenState {
     pub(crate) calibration: CalibrationState,
     /// Панель белого: ось шкалы и учёт отказов. Самого белого экран не хранит.
     pub(crate) white: WhiteScreenState,
+    /// Настройки приложения глазами экрана: последний снимок и маршрут страницы (решения 346–357).
+    pub(crate) settings_view: SettingsView,
 }
 
 impl ScreenState {
@@ -173,6 +177,7 @@ impl ScreenState {
             look: LookView::default(),
             calibration: CalibrationState::new(&config.calibration),
             white: WhiteScreenState::default(),
+            settings_view: SettingsView::new(config),
         })
     }
 
@@ -186,6 +191,34 @@ impl ScreenState {
 
     pub fn settings(&self) -> &CaptureSettings {
         &self.settings
+    }
+
+    /// Настройки приложения глазами экрана: снимок, маршрут страницы, действующие значения.
+    pub fn settings_view(&self) -> &SettingsView {
+        &self.settings_view
+    }
+
+    /// Шаг и пределы EV, действующие сейчас (из снимка настроек; до него — из конфига экрана).
+    pub fn exposure_config(&self) -> ExposureConfig {
+        self.settings_view.exposure_config()
+    }
+
+    /// Чего экран хочет от камеры (решение 350): пока страница настроек открыта — тёплой паузы. Уровневый запрос:
+    /// приложение читает его каждый кадр, как `white_tracking_hold()`.
+    ///
+    /// Пока снимок ещё добирает кадры (затвор не `Idle`, см. [`ShutterState::needs_live_camera`]), пожелание
+    /// остаётся `Live` даже при открытой странице: пауза остановила бы повторяющийся запрос и провалила бы
+    /// вспышку или серию. Как только кадры захвачены (`CaptureSecured`), пожелание становится паузой.
+    pub fn camera_activity_wish(&self) -> CameraActivityWish {
+        if self.shutter.needs_live_camera() {
+            return CameraActivityWish::Live;
+        }
+        self.settings_view.camera_activity_wish()
+    }
+
+    /// Открыта ли страница настроек (любая подстраница).
+    pub fn is_settings_page_open(&self) -> bool {
+        self.settings_view.route().is_open()
     }
 
     pub fn exposure(&self) -> &ExposureState {
@@ -410,7 +443,8 @@ impl ScreenState {
             | ToolId::Grid
             | ToolId::Level
             | ToolId::Live
-            | ToolId::Night => true,
+            | ToolId::Night
+            | ToolId::Settings => true,
             // Styles — быстрый выбор пресета (решение 201): без фактов о виде выбирать не из чего.
             ToolId::Styles => self.look.facts().is_some(),
         }

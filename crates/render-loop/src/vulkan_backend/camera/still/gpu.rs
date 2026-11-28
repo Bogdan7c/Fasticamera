@@ -21,6 +21,7 @@ use isp_model::params::IspParams;
 use isp_vulkan::photo::{RgbaReadback, ThumbnailOutcome};
 use raw_frame_stream::RawFrameLease;
 use shell_contract::surface::NativeSurface;
+use still_contract::mirror::PixelFlip;
 use still_contract::shot::{RawSamples16, Rgba8Image, StillRotation};
 
 /// Итог опроса копии RAW.
@@ -50,6 +51,9 @@ pub struct DevelopStart<'a, Raw> {
     /// Поворот снимка (`StillFrameFacts::rotation`): пиксели основной картинки не вращаются, миниатюра пишется
     /// уже повёрнутой «как покажет галерея» (14g).
     pub rotation: StillRotation,
+    /// Переворот пикселей основной картинки (зеркало фронтальной камеры, `StillFrameFacts::primary_pixel_flip`):
+    /// GPU пишет пиксели сразу в перевёрнутом порядке, файл, миниатюра и показ в кодер получают зеркальную картинку.
+    pub flip: PixelFlip,
 }
 
 /// Где проявление.

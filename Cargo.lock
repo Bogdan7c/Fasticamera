@@ -32,6 +32,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "84521a3cf562bc62942e294181d9eef17eb38ceb8c68677bc49f144e4c3d4f8d"
 
 [[package]]
+name = "app-config"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "settings-contract",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
 name = "arrayvec"
 version = "0.7.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -153,6 +164,7 @@ dependencies = [
  "scope-contract",
  "serde",
  "serde_json",
+ "settings-contract",
  "shell-contract",
  "still-contract",
  "thiserror",
@@ -212,6 +224,7 @@ version = "0.1.0"
 dependencies = [
  "android-shell",
  "android_log-sys",
+ "app-config",
  "ash",
  "camera-android",
  "camera-contract",
@@ -232,6 +245,7 @@ dependencies = [
  "scope-model",
  "serde",
  "serde_json",
+ "settings-contract",
  "shell-contract",
  "still-contract",
  "thiserror",
@@ -719,6 +733,15 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "settings-contract"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

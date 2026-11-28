@@ -8,6 +8,7 @@ use camera_contract::ids::LensRole;
 use camera_contract::three_a::SensorPoint;
 use camera_core::white::{WhiteFollowSpeed, WhiteFollowState, WhiteResumeRule};
 use fasticamera::camera_config::CameraConfig;
+use fasticamera::white_memory::OpenedWhiteMemory;
 
 use super::awb_support::{phone_hints_at_frame, phone_hints_for_white, planckian_white};
 use super::stand::{Stand, StandOptions};
@@ -144,12 +145,13 @@ fn when_the_light_changes_the_white_goes_smoothly_to_the_phone_value_in_the_conf
 }
 
 #[test]
-fn a_tenth_of_a_second_chosen_by_the_launch_parameter_moves_three_times_faster() {
-    let config = CameraConfig {
-        white_follow_speed_choice: Some(WhiteFollowSpeed::from_millis(100).expect("0,1 с")),
-        ..CameraConfig::default()
+fn a_tenth_of_a_second_chosen_in_settings_moves_three_times_faster() {
+    let mut opened = OpenedWhiteMemory {
+        parts: Default::default(),
+        diagnostics: Default::default(),
     };
-    let Some(mut stand) = stand_with(config, WhiteMemoryHandoff::default()) else {
+    opened.parts.follow.speed = Some(WhiteFollowSpeed::from_millis(100).expect("0,1 с"));
+    let Some(mut stand) = stand_with(CameraConfig::default(), WhiteMemoryHandoff::holding(opened)) else {
         return;
     };
     let hints = lamp_then_daylight(40);
@@ -278,11 +280,12 @@ fn a_hand_white_under_auto_is_shown_at_once_and_stays() {
 
 #[test]
 fn returning_under_keep_last_with_auto_hides_until_the_answer_and_shows_the_new_light_at_once() {
-    let config = CameraConfig {
-        white_resume_choice: Some(WhiteResumeRule::KeepLast),
-        ..CameraConfig::default()
+    let mut opened = OpenedWhiteMemory {
+        parts: Default::default(),
+        diagnostics: Default::default(),
     };
-    let Some(mut stand) = stand_with(config, WhiteMemoryHandoff::default()) else {
+    opened.parts.resume_rule = Some(WhiteResumeRule::KeepLast);
+    let Some(mut stand) = stand_with(CameraConfig::default(), WhiteMemoryHandoff::holding(opened)) else {
         return;
     };
     // Вернулись в другой свет: первые пять кадров нового потока автоматика повторяет прошлый.

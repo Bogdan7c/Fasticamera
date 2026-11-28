@@ -358,6 +358,7 @@ fn real_stand() -> Stand {
             // Камера отвечает `Fired` на каждую команду вспышки, как движок после снятого кадра.
             flash_camera: crate::flash_test_support::FakeFlashCamera::reporting_fired_to(flash_relay.clone()),
             flash_relay,
+            plan_settings: Default::default(),
         },
     )
     .expect("служба запускается");

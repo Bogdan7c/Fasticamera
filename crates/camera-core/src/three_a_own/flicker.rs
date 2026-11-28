@@ -18,29 +18,38 @@
 
 use std::time::Duration;
 
-use camera_contract::three_a::MainsFrequency;
+use camera_contract::three_a::{FlickerProtectionSetting, MainsFrequency};
 
 use super::config::FlickerPolicy;
 
-/// Неизменяемая защита от мерцания для плана: владелец ответа «чему кратна выдержка».
+/// Защита от мерцания для плана: владелец ответа «чему кратна выдержка».
 ///
-/// Состояния нет: политику и частоту сети задаёт человек, поток их не меняет.
+/// Задаёт её человек («Выкл / 50 Гц / 60 Гц»): стартовое значение — из конфига, дальше команда
+/// `SetFlickerProtection` меняет его на лету. Поток значение не меняет.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct FlickerProtection {
-    policy: FlickerPolicy,
-    mains: MainsFrequency,
+    setting: FlickerProtectionSetting,
 }
 
 impl FlickerProtection {
     pub(super) fn new(policy: FlickerPolicy, mains: MainsFrequency) -> Self {
-        Self { policy, mains }
+        Self {
+            setting: policy.setting_for(mains),
+        }
+    }
+
+    /// Поставить выбор человека; `true`, если он отличался (план надо пересчитать).
+    pub(super) fn set(&mut self, setting: FlickerProtectionSetting) -> bool {
+        let changed = self.setting != setting;
+        self.setting = setting;
+        changed
     }
 
     /// Период кратности выдержки (полупериод сети); `None` — защита выключена вручную.
     pub(super) fn period(self) -> Option<Duration> {
-        match self.policy {
-            FlickerPolicy::AlwaysProtect => Some(half_mains_period(self.mains)),
-            FlickerPolicy::NeverProtect => None,
+        match self.setting {
+            FlickerProtectionSetting::Protect(mains) => Some(half_mains_period(mains)),
+            FlickerProtectionSetting::Off => None,
         }
     }
 }

@@ -63,6 +63,8 @@ mod raw_stream;
 mod render;
 #[path = "event_router_saturation_tests.rs"]
 mod saturation;
+#[path = "event_router_settings_tests.rs"]
+mod settings_on_pause;
 #[path = "event_router_text_input_tests.rs"]
 mod text_input;
 #[path = "event_router_three_a_tests.rs"]
@@ -333,6 +335,19 @@ fn build_harness_with_camera(
     render_config: RenderLoopConfig,
     camera: CameraServices,
 ) -> Harness {
+    build_harness_with_settings(config, route, render, diagnostics, render_config, camera, None)
+}
+
+/// Сборка с готовым маршрутом, GPU-сервисами, движком камеры и (по желанию) настройками пользователя.
+fn build_harness_with_settings(
+    config: ScenarioConfig,
+    route: Box<dyn RenderRoute>,
+    render: Arc<FakeRenderStatus>,
+    diagnostics: Arc<FakeGpuDiagnostics>,
+    render_config: RenderLoopConfig,
+    camera: CameraServices,
+    settings: Option<crate::app_settings::SettingsWiring>,
+) -> Harness {
     let (sender, events) = shell_event_channel(ShellQueueConfig::default()).expect("очередь");
     let shell = Arc::new(FakeShell::default());
     let output = CollectedOutput::default();
@@ -373,6 +388,7 @@ fn build_harness_with_camera(
         },
         capture: crate::capture_backend::CaptureWiring::Fake,
         look: None,
+        settings,
     });
     Harness {
         router,

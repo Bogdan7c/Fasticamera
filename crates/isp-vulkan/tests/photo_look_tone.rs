@@ -111,6 +111,7 @@ fn develop_rgba(
         crop,
         readback: RgbaReadback::NotNeeded,
         rotation: StillRotation::None,
+        flip: Default::default(),
     };
     develop_with(context, &mut developer, &request, |_, _| {}).image_rgba
 }

@@ -65,6 +65,8 @@ mod engine_look_tests;
 #[cfg(test)]
 mod engine_loss_tests;
 #[cfg(test)]
+mod engine_mirror_tests;
+#[cfg(test)]
 mod engine_queue_tests;
 #[cfg(test)]
 mod engine_surface_tests;

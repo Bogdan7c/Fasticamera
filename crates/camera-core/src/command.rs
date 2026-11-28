@@ -5,12 +5,13 @@ use camera_contract::control::{CaptureIntent, ExposureBias, ManualControl, White
 use camera_contract::flash::FlashShotId;
 use camera_contract::ids::{CameraTarget, LensRole};
 use camera_contract::stream::StreamMode;
-use camera_contract::three_a::{ExposureBracket, SensorPoint, ThreeAProfile};
+use camera_contract::three_a::{ExposureBracket, FlickerProtectionSetting, SensorPoint, ThreeAProfile};
 use camera_contract::white::{WhiteAdjustment, WhiteSourceId, WhiteTransition};
 
 use serde::Serialize;
 
 use crate::backend::UnsupportedStream;
+use crate::streaming_pause::StreamingPause;
 use crate::white::{WhiteFollowPause, WhiteFollowSpeed, WhiteResumeRule};
 
 /// Номер команды: выдаётся при отправке, по нему итог находится в событиях.
@@ -119,6 +120,21 @@ pub enum CameraCommand {
     SetWhiteFollowPause {
         pause: WhiteFollowPause,
     },
+    /// Тёплая пауза потока (решение 350): пока открыта страница настроек, повторяющийся запрос стоит, а
+    /// устройство и сессия остаются открытыми. Уровневая команда. Желаемое намерение потока, белую и точку
+    /// интереса не трогает; не закрывает устройство (в отличие от `EnterBackground`) и не забывает намерение
+    /// (в отличие от `StopStreaming`). Работает без потока и в фоне: значение запоминается, и открытая позже
+    /// камера не начнёт стримить, пока паузу не снимут. Не запоминается между запусками. Итог: `Accepted`
+    /// (значение сменилось) или `AlreadyInState`.
+    SetStreamingPause {
+        pause: StreamingPause,
+    },
+    /// Защита от мерцания ламп (решения 67, 77): «Выкл / 50 Гц / 60 Гц» на лету. Уровневая команда, работает
+    /// без потока и в фоне; желаемое состояние камеры не меняет, но следующий запрос строится по новой защите
+    /// (наш AE — кратность выдержки, вендорский — режим ANTIBANDING). Итог: `Accepted` или `AlreadyInState`.
+    SetFlickerProtection {
+        setting: FlickerProtectionSetting,
+    },
     /// Камера не нужна: закрыть и забыть желаемое.
     Close,
     /// Приложение ушло с переднего плана: отпустить камеру, желаемое сохранить.
@@ -150,6 +166,8 @@ impl CameraCommand {
             CameraCommand::FollowWhite { .. } => "follow_white",
             CameraCommand::SetWhiteFollowSpeed { .. } => "set_white_follow_speed",
             CameraCommand::SetWhiteFollowPause { .. } => "set_white_follow_pause",
+            CameraCommand::SetStreamingPause { .. } => "set_streaming_pause",
+            CameraCommand::SetFlickerProtection { .. } => "set_flicker_protection",
             CameraCommand::Close => "close",
             CameraCommand::EnterBackground => "enter_background",
             CameraCommand::EnterForeground => "enter_foreground",

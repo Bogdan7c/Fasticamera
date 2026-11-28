@@ -467,6 +467,7 @@ pub fn facts_for(id: StillId) -> Box<StillFrameFacts> {
         outputs: StillOutputs {
             primary: still_contract::plan::PrimaryFormat::Jpeg,
             raw: still_contract::plan::RawOutput::Skip,
+            ..Default::default()
         },
         stream: Arc::new(passport),
         sensor_timestamp: timestamp,
@@ -495,6 +496,8 @@ pub fn facts_for(id: StillId) -> Box<StillFrameFacts> {
         neutral: AsShotNeutral([0.5, 1.0, 0.6]),
         digital_gain: DigitalGainEv(0.0),
         lens_shading: AppliedLensShading::NotApplied(LensShadingNotAppliedReason::NotCalibrated),
+        mirror: Default::default(),
+        media_folder: Default::default(),
     })
 }
 
@@ -518,6 +521,8 @@ pub struct StillRig {
     /// Камера-подделка для вспышки (14d) и мост её итогов к рендеру.
     pub flash_camera: Arc<FakeFlashCamera>,
     pub flash_relay: Arc<FlashStillRelay>,
+    /// Ячейка настроек плана: тест меняет её, как это делал бы владелец настроек.
+    pub plan_settings: crate::still_plan_settings::StillPlanSettingsSource,
 }
 
 /// Поднятая настоящая служба с подделками вокруг неё, без экрана: экран подключает тот, кому он нужен (стенд
@@ -527,6 +532,7 @@ pub struct StartedStill {
     pub sound: Arc<CountingSound>,
     pub service: photo_output::service::StillService,
     pub backend: CaptureBackend,
+    pub plan_settings: crate::still_plan_settings::StillPlanSettingsSource,
 }
 
 /// Запускает настоящую службу снимков вокруг `render` и подделок платформы.
@@ -543,6 +549,7 @@ pub fn start_still_runtime_with_flash(
 ) -> StartedStill {
     let store = Arc::new(FakeStore::default());
     let sound = Arc::new(CountingSound::default());
+    let plan_settings = crate::still_plan_settings::StillPlanSettingsSource::default();
     let deps = StillRuntimeDeps {
         store: store.clone(),
         heif: Arc::new(RefusingHeif),
@@ -555,6 +562,7 @@ pub fn start_still_runtime_with_flash(
         orphan_sweep: Arc::new(FixedSweep(OrphanSweepReport::Removed { count: 0 })),
         flash_camera,
         flash_relay,
+        plan_settings: plan_settings.clone(),
     };
     let runtime = StillRuntime::start(config, deps).expect("служба запускается");
     let (service, backend) = runtime.into_parts();
@@ -563,6 +571,7 @@ pub fn start_still_runtime_with_flash(
         sound,
         service,
         backend,
+        plan_settings,
     }
 }
 
@@ -580,6 +589,7 @@ impl StillRig {
             sound,
             service,
             backend,
+            plan_settings,
         } = start_still_runtime_with_flash(&config, &render, flash_camera.clone(), flash_relay.clone());
         let capture = backend.service();
         let (sender, screen) = screen_input_channel(64);
@@ -594,6 +604,7 @@ impl StillRig {
             screen,
             flash_camera,
             flash_relay,
+            plan_settings,
         }
     }
 

@@ -37,11 +37,12 @@ fn blank_device_value_rejects_the_whole_config() {
 
 #[test]
 fn photo_section_values_reach_the_config_and_typos_are_rejected() {
-    let config = RuntimeConfig::from_json(&config_with(r#","photo":{"service":{"jpeg_quality":70}}"#)).unwrap();
-    assert_eq!(config.photo().service.jpeg_quality, 70);
+    let config = RuntimeConfig::from_json(&config_with(r#","photo":{"service":{"max_open_encoders":3}}"#)).unwrap();
+    assert_eq!(config.photo().service.max_open_encoders, 3);
     let typo = RuntimeConfig::from_json(&config_with(r#","photo":{"servise":{}}"#)).unwrap_err();
     assert!(matches!(typo, ConfigError::Malformed(_)), "{typo}");
-    let bad_value = RuntimeConfig::from_json(&config_with(r#","photo":{"service":{"heif_quality":200}}"#)).unwrap_err();
+    let bad_value =
+        RuntimeConfig::from_json(&config_with(r#","photo":{"service":{"develop_timeout_ms":0}}"#)).unwrap_err();
     assert!(matches!(bad_value, ConfigError::Photo(_)), "{bad_value}");
 }
 

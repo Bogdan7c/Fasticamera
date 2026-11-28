@@ -75,7 +75,7 @@ impl FingerDrive {
 
 /// Пределы шкалы по пределам состояния (шаги → EV).
 pub(crate) fn linear_limits(ctx: &Ctx<'_>) -> LinearLimits {
-    let step = f64::from(ctx.config.exposure.step_ev);
+    let step = f64::from(ctx.state.exposure_config().step_ev);
     let limits: ExposureLimits = ctx.state.exposure().limits();
     LinearLimits {
         min: f64::from(limits.min_steps()) * step,
@@ -86,7 +86,7 @@ pub(crate) fn linear_limits(ctx: &Ctx<'_>) -> LinearLimits {
 /// Модель значений EV: шаг из конфига, «ноль» — опорное значение.
 pub(crate) fn exposure_model(ctx: &Ctx<'_>) -> Result<QuantizedLinear, WidgetError> {
     QuantizedLinear::new(
-        f64::from(ctx.config.exposure.step_ev),
+        f64::from(ctx.state.exposure_config().step_ev),
         ReferenceValue::At(0.0),
         linear_limits(ctx),
     )
@@ -95,13 +95,13 @@ pub(crate) fn exposure_model(ctx: &Ctx<'_>) -> Result<QuantizedLinear, WidgetErr
 
 /// Значение состояния в EV.
 pub(crate) fn state_value_ev(ctx: &Ctx<'_>) -> f64 {
-    f64::from(ctx.state.exposure().steps()) * f64::from(ctx.config.exposure.step_ev)
+    f64::from(ctx.state.exposure().steps()) * f64::from(ctx.state.exposure_config().step_ev)
 }
 
 /// Разошлась ли шкала с состоянием (допуск — доля шага из конфига `state_match_tolerance_steps`).
 pub(crate) fn differs_from_state(ctx: &Ctx<'_>, scale_value_ev: f64) -> bool {
     (scale_value_ev - state_value_ev(ctx)).abs()
-        > f64::from(ctx.config.exposure.step_ev) * ctx.geometry.config().card.state_match_tolerance_steps
+        > f64::from(ctx.state.exposure_config().step_ev) * ctx.geometry.config().card.state_match_tolerance_steps
 }
 
 /// Подпись значения EV в карточке iOS 27: `0.0`, `1.7`, `−2.0` (точка, минус U+2212, без «+»)

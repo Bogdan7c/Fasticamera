@@ -152,7 +152,7 @@ impl Drop for ThreeAMirror {
 /// на [`short_own_config`].
 fn short_config(tune: impl FnOnce(&mut ThreeAScenarioConfig)) -> CameraConfig {
     CameraConfig {
-        exposure_controller: ExposureControllerKind::Vendor,
+        exposure_controller: Some(ExposureControllerKind::Vendor),
         ..short_own_config(tune)
     }
 }
@@ -625,7 +625,7 @@ fn lock_keeps_the_product_constant_while_the_scene_changes_under_our_ae() {
 fn our_ae_without_proposals_from_the_renderer_fails_the_scenario_by_its_own_rule() {
     // Рендера нет (подставной не запущен): предложений нет, AE остаётся на стартовом значении.
     let mut config = short_own_config(|_| {});
-    config.exposure_controller = ExposureControllerKind::Own;
+    config.exposure_controller = Some(ExposureControllerKind::Own);
     let rig = FakeCameraRig::with_config(config);
     let mut harness = harness_for_rig(rig);
     harness.deliver(ShellEvent::Resumed);
@@ -656,7 +656,11 @@ fn unavailable_renderer_gives_the_camera_vendor_ae_visibly_and_the_scenario_pass
 
     let mut config = short_own_config(|_| {});
     config.viewfinder_autostart.enabled = false;
-    assert_eq!(config.exposure_controller, ExposureControllerKind::Own);
+    assert_eq!(
+        config.exposure_controller_or_default(),
+        ExposureControllerKind::Own,
+        "без параметра запуска и настроек — наш AE"
+    );
     let rig = FakeCameraRig::with_product_config_and_render(
         config,
         RenderAutoExposure::Unavailable {

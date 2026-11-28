@@ -74,7 +74,12 @@ fn start_from_idle(ctx: &mut Ctx<'_>, at: MonotonicNanos) -> ActionOutcome {
     if !ctx.state.saving.has_room() {
         return ActionOutcome::Rejected(Rejection::SavingQueueFull);
     }
-    match ctx.config.timer.seconds_for(ctx.state.settings.timer) {
+    match ctx
+        .state
+        .settings_view()
+        .timer_config()
+        .seconds_for(ctx.state.settings.timer)
+    {
         None => request_capture(ctx, at),
         Some(seconds) => {
             ctx.state.shutter = ShutterState::Countdown {
@@ -98,7 +103,7 @@ pub(super) fn request_capture(ctx: &mut Ctx<'_>, pressed_at: MonotonicNanos) {
         pressed_at,
         framing: ctx.state.zoom_framing(),
         orientation: ctx.state.orientation,
-        primary_format: ctx.config.capture.primary_format,
+        primary_format: ctx.state.settings_view().primary_format(),
         flash: ctx.state.effective_flash(),
         raw: ctx.state.settings.raw,
         aspect: ctx.state.settings.aspect,

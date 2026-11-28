@@ -458,6 +458,18 @@ impl CameraScreenSource {
         true
     }
 
+    /// Шаг 2д: настройки пользователя. Доносит их до получателей (движок, рендер, план снимка), ведёт паузу камеры
+    /// по желанию экрана и отдаёт экрану факты настроек и (один раз за экран) запомненную съёмку. `true` — экрану
+    /// отправлено хотя бы одно действие.
+    fn sync_settings(&mut self) -> bool {
+        let actions = self.executor.drive_settings(self.screen.state().camera_activity_wish());
+        let sent = !actions.is_empty();
+        for action in actions {
+            self.screen.handle_action(action);
+        }
+        sent
+    }
+
     /// Шаг 3: гравитация с прореживанием.
     fn feed_gravity(&mut self) {
         let GravityLink::Active(feed) = &mut self.gravity else {
@@ -561,11 +573,15 @@ impl UiFrameSource for CameraScreenSource {
         }
         // Если рендер не принял вид (установка, отпускание «чистяка»), повторяем, пока не примет.
         self.executor.retry_look_render_if_unsure();
+        // Настройки идут ДО входа кадра: новый экран первым делом получает снимок настроек и запомненную съёмку,
+        // а уже потом касания (иначе касание могло бы опередить факты, от которых зависят его эффекты).
+        let settings_synced = self.sync_settings();
         let mut activity = FrameActivity {
             input_applied: self.apply_pending_input(),
             ..FrameActivity::default()
         };
-        activity.facts_changed = self.sync_camera_facts();
+        activity.facts_changed = settings_synced;
+        activity.facts_changed |= self.sync_camera_facts();
         activity.facts_changed |= self.sync_look_facts();
         activity.facts_changed |= self.sync_look_white_stops();
         activity.facts_changed |= self.sync_scope_labels();
@@ -577,6 +593,8 @@ impl UiFrameSource for CameraScreenSource {
         if activity.effects_executed {
             // Эффекты кадра могли изменить библиотеку или породить проблему: экран узнаёт об этом сразу.
             activity.facts_changed |= self.sync_look_facts();
+            // Принятое изменение настройки доходит до получателей и экрана без лишнего кадра.
+            activity.facts_changed |= self.sync_settings();
         }
         if self.report_is_due(request.present_time, activity) {
             self.publish_report(request.present_time);

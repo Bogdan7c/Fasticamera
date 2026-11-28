@@ -337,13 +337,6 @@ impl IspParamsCache {
 
     /// Меняет управление виньетированием на ходу: следующий `prepare` пересчитает параметры потока (ключ кэша
     /// содержит управление), подсказки кадров остаются.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "шов под политику «ослаблять при слабом свете» (бэклог): пока сила задаётся конфигом"
-        )
-    )]
     pub fn set_lens_shading(&mut self, lens_shading: LensShadingControl) {
         self.recipe.lens_shading = lens_shading;
     }
