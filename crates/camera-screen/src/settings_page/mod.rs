@@ -18,7 +18,7 @@ mod text;
 #[path = "content_tests.rs"]
 mod content_tests;
 
-pub use config::{SettingsPageConfig, SettingsPageConfigError};
+pub use config::{HeifQualityRow, SettingsPageConfig, SettingsPageConfigError};
 pub use content::{GroupContent, PageContent, RowContent, RowIntent, ToggleTarget};
 pub use pages::PageInputs;
 pub use text::{FootnoteTexts, GroupCaptions, ItemLabels, NoticeText, NoticeTexts, SettingsPageText, ValueTexts};

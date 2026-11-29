@@ -30,6 +30,24 @@ pub struct SettingsPageConfig {
     pub heif_quality_choices: Vec<u8>,
     /// Варианты качества JPEG. `[estimate]` как у HEIF.
     pub jpeg_quality_choices: Vec<u8>,
+    /// Показывать ли строку «HEIF quality» на главной странице. По умолчанию скрыта (16x): см. [`HeifQualityRow`].
+    pub heif_quality_row: HeifQualityRow,
+}
+
+/// Видимость строки «HEIF quality».
+///
+/// Почему по умолчанию `Hidden` (приёмка 16x, слово владельца): аппаратный кодер HEIC телефона
+/// (`c2.qti.heic.encoder`, режим постоянного качества) игнорирует качество — при 10, 70 и 95 файл весит одинаково,
+/// хотя `HeifWriter` получает выбранное число. Переключателей без поведения у нас нет (решение 351).
+/// Сама настройка, её файл и путь до кодера не тронуты: когда найдётся путь кодера, который слушает качество,
+/// строку возвращает одно значение `Shown` в данных.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeifQualityRow {
+    /// Строки нет: качество HEIF остаётся тем, что лежит в настройках (умолчание 95).
+    Hidden,
+    /// Строка есть и ведёт на подстраницу вариантов.
+    Shown,
 }
 
 impl Default for SettingsPageConfig {
@@ -38,6 +56,7 @@ impl Default for SettingsPageConfig {
             text: SettingsPageText::default(),
             heif_quality_choices: vec![70, 80, 85, 90, 95, 100],
             jpeg_quality_choices: vec![70, 80, 85, 90, 95, 100],
+            heif_quality_row: HeifQualityRow::Hidden,
         }
     }
 }

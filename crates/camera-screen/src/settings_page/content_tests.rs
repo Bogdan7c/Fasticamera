@@ -384,3 +384,88 @@ fn same_layout_ignores_switch_positions_but_not_texts() {
         "значение в строке изменилось — раскладка другая"
     );
 }
+
+/// Главная страница с заданным конфигом (остальное — как у [`simple`]).
+fn main_page_with(config: &SettingsPageConfig, settings: &AppSettings) -> PageContent {
+    build_page(
+        SettingsPage::Main,
+        None,
+        &PageInputs {
+            settings,
+            persistence: &PersistenceState::Saved,
+            warnings: &[],
+            presets: &[],
+            config,
+        },
+    )
+}
+
+fn photo_labels(content: &PageContent) -> Vec<&str> {
+    let photo = content
+        .groups
+        .iter()
+        .find(|group| group.caption.as_deref() == Some("Photo"))
+        .expect("группа Photo");
+    photo.rows.iter().map(|row| row.label.as_str()).collect()
+}
+
+#[test]
+fn by_default_the_photo_group_hides_heif_quality_because_the_phone_encoder_ignores_it() {
+    // 16x: аппаратный кодер HEIC телефона не слушает качество, переключателей без поведения нет (решение 351).
+    let content = simple(SettingsPage::Main, &AppSettings::default());
+
+    assert_eq!(photo_labels(&content), ["Format", "Mirror front camera"]);
+    assert!(
+        rows(&content)
+            .iter()
+            .all(|row| row.intent != RowIntent::Open(SettingsPage::Choice(SettingItem::HeifQuality))),
+        "на подстраницу качества HEIF не ведёт ни одна строка"
+    );
+    // Сноска считается по показанным пунктам: формат и зеркало оба «со следующего снимка».
+    let photo = &content.groups[0];
+    assert_eq!(photo.footnote.as_deref(), Some("Applies from the next shot."));
+}
+
+#[test]
+fn the_heif_quality_row_comes_back_with_one_config_value_and_leads_to_its_page() {
+    let config = SettingsPageConfig {
+        heif_quality_row: super::HeifQualityRow::Shown,
+        ..SettingsPageConfig::default()
+    };
+    let mut settings = AppSettings::default();
+    settings.photo.heif_quality = settings_contract::EncoderQuality::try_from(80).expect("качество");
+
+    let content = main_page_with(&config, &settings);
+
+    assert_eq!(
+        photo_labels(&content),
+        ["Format", "HEIF quality", "Mirror front camera"]
+    );
+    let quality = row(&content, "HEIF quality");
+    assert_eq!(quality.value.as_deref(), Some("80"), "значение — из снимка настроек");
+    assert_eq!(
+        quality.intent,
+        RowIntent::Open(SettingsPage::Choice(SettingItem::HeifQuality))
+    );
+    assert_eq!(
+        content.groups[0].footnote.as_deref(),
+        Some("Applies from the next shot.")
+    );
+}
+
+#[test]
+fn the_heif_quality_row_visibility_is_read_from_config_data() {
+    // Строку возвращает правка данных, а не кода: значение читается из JSON конфига экрана.
+    let shown: SettingsPageConfig =
+        serde_json::from_str(r#"{"heif_quality_row":"shown"}"#).expect("конфиг с видимой строкой");
+    let hidden: SettingsPageConfig =
+        serde_json::from_str(r#"{"heif_quality_row":"hidden"}"#).expect("конфиг со скрытой строкой");
+
+    assert_eq!(shown.heif_quality_row, super::HeifQualityRow::Shown);
+    assert_eq!(hidden.heif_quality_row, super::HeifQualityRow::Hidden);
+    assert_eq!(
+        SettingsPageConfig::default().heif_quality_row,
+        super::HeifQualityRow::Hidden
+    );
+    assert!(serde_json::from_str::<SettingsPageConfig>(r#"{"heif_quality_row":"maybe"}"#).is_err());
+}

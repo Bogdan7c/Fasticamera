@@ -5,7 +5,7 @@ use settings_contract::{
 };
 use ui_kit::list::{CheckState, RowAccessory, SwitchState};
 
-use super::config::SettingsPageConfig;
+use super::config::{HeifQualityRow, SettingsPageConfig};
 use super::content::{GroupContent, RowContent, RowIntent, ToggleTarget};
 use super::labels;
 use super::text::SettingsPageText;
@@ -100,6 +100,46 @@ pub(super) fn notice_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
         .collect()
 }
 
+/// Группа «Photo»: формат, качество HEIF (если строка не скрыта конфигом), зеркало фронта.
+///
+/// Сноска о моменте вступления в силу считается только по показанным пунктам: скрытая строка не должна
+/// влиять на подсказку под группой.
+fn photo_group(inputs: &PageInputs<'_>) -> GroupContent {
+    let text = &inputs.config.text;
+    let settings = inputs.settings;
+    let items = &text.items;
+    // Пары «пункт словаря → строка» в порядке показа; из них же берётся список для сноски.
+    let mut shown: Vec<(SettingItem, RowContent)> = vec![(
+        SettingItem::PhotoFormat,
+        choice_row(
+            SettingItem::PhotoFormat,
+            &items.photo_format,
+            labels::format_name(&text.values, settings.photo.format).to_owned(),
+        ),
+    )];
+    if inputs.config.heif_quality_row == HeifQualityRow::Shown {
+        shown.push((
+            SettingItem::HeifQuality,
+            choice_row(
+                SettingItem::HeifQuality,
+                &items.heif_quality,
+                settings.photo.heif_quality.value().to_string(),
+            ),
+        ));
+    }
+    shown.push((
+        SettingItem::MirrorFront,
+        switch_row(
+            &items.mirror_front,
+            settings.photo.mirror_front == FrontMirror::LikePreview,
+            ToggleTarget::MirrorFront,
+        ),
+    ));
+    let shown_items: Vec<SettingItem> = shown.iter().map(|(item, _)| *item).collect();
+    let rows = shown.into_iter().map(|(_, row)| row).collect();
+    group(&text.groups.photo, rows, apply_moment_footnote(text, &shown_items))
+}
+
 /// Главная страница.
 pub(super) fn main_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
     let text = &inputs.config.text;
@@ -108,34 +148,7 @@ pub(super) fn main_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
     let items = &text.items;
     let mut groups = notice_groups(inputs);
 
-    groups.push(group(
-        &text.groups.photo,
-        vec![
-            choice_row(
-                SettingItem::PhotoFormat,
-                &items.photo_format,
-                labels::format_name(values, settings.photo.format).to_owned(),
-            ),
-            choice_row(
-                SettingItem::HeifQuality,
-                &items.heif_quality,
-                settings.photo.heif_quality.value().to_string(),
-            ),
-            switch_row(
-                &items.mirror_front,
-                settings.photo.mirror_front == FrontMirror::LikePreview,
-                ToggleTarget::MirrorFront,
-            ),
-        ],
-        apply_moment_footnote(
-            text,
-            &[
-                SettingItem::PhotoFormat,
-                SettingItem::HeifQuality,
-                SettingItem::MirrorFront,
-            ],
-        ),
-    ));
+    groups.push(photo_group(inputs));
     groups.push(group(
         &text.groups.exposure,
         vec![
