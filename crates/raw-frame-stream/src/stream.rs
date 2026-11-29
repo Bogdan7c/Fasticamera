@@ -6,6 +6,7 @@
 
 mod deferred;
 mod hub;
+mod lossless;
 mod pairing;
 mod publish;
 mod ring_pick;
@@ -15,7 +16,6 @@ mod state;
 mod tests;
 mod viewfinder_cell;
 
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -35,6 +35,9 @@ use crate::ring_pick::{FlashRingPick, RingPick, RingPickRequest};
 use crate::viewfinder_pacing::{ViewfinderPacing, ViewfinderPacingSwitch};
 use viewfinder_cell::CellTake;
 
+pub use lossless::{
+    LosslessFrames, LosslessPoll, LosslessQueuePlan, ReceiveStopped, StreamInterruption, StreamInterruptionCause,
+};
 pub use standby::{StandbyBegin, StandbyPromotion};
 
 /// Номер сессии потока. Кадры и результаты прошлой эпохи не смешиваются с новой.
@@ -152,14 +155,11 @@ impl RawFrameStream {
         }
     }
 
-    /// Подключает потребителя «ни одного молча» с очередью `capacity`. Его очередь входит
-    /// в план пула со следующего `begin_stream`.
-    pub fn attach_lossless_consumer(&self, capacity: NonZeroUsize) -> LosslessFrames {
-        let index = self.hub.with_state(|state, _| state.attach_lossless(capacity.get()));
-        LosslessFrames {
-            hub: Arc::clone(&self.hub),
-            index,
-        }
+    /// Подключает потребителя «ни одного молча» с очередью по плану `plan`. Приём выключен, пока
+    /// потребитель сам его не включит. Очередь и кадры в руках потребителя входят в план пула
+    /// со следующего `begin_stream`: подключать надо ДО начала потока (или перед его перезапуском).
+    pub fn attach_lossless_consumer(&self, plan: LosslessQueuePlan) -> LosslessFrames {
+        LosslessFrames::attached(Arc::clone(&self.hub), plan)
     }
 
     pub fn counters(&self) -> RawStreamCounters {
@@ -308,31 +308,5 @@ impl SnapshotRingFrames {
     /// Забрать все кадры кольца, от старых к новым.
     pub fn take_all(&self) -> Vec<RawFrameLease> {
         self.hub.with_state(|state, _| state.ring.drain(..).collect())
-    }
-}
-
-/// Потребитель «ни одного молча» (`NeverDropSilently`): каждый кадр либо в очереди, либо брак.
-pub struct LosslessFrames {
-    hub: Arc<StreamHub>,
-    /// Номер очереди этого потребителя в хабе.
-    index: usize,
-}
-
-impl LosslessFrames {
-    /// Следующий кадр очереди (FIFO).
-    pub fn take_next(&self) -> Option<RawFrameLease> {
-        self.hub
-            .with_state(|state, _| state.lossless.get_mut(self.index)?.frames.pop_front())
-    }
-
-    /// События брака с прошлого вызова.
-    pub fn drain_defects(&self) -> Vec<StreamDefect> {
-        self.hub.with_state(|state, _| {
-            state
-                .lossless
-                .get_mut(self.index)
-                .map(|queue| std::mem::take(&mut queue.defects))
-                .unwrap_or_default()
-        })
     }
 }

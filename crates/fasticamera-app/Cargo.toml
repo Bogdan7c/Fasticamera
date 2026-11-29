@@ -17,6 +17,9 @@ crate-type = ["cdylib", "rlib"]
 # Отладочные сценарии (например, намеренная паника). Включает только debug-вариант APK
 # (android/gradle.properties: fasticamera.cargoFeatures.debug), в release их нет физически.
 debug-scenarios = []
+# Сборка REC (denoise 01): запись серий RAW на накопитель. Обычные сборки рекордера не содержат (Gradle `rec`
+# включает фичу, см. android/gradle.properties).
+raw-series = ["dep:raw-series", "dep:raw-series-recorder"]
 
 [dependencies]
 android-shell.workspace = true
@@ -34,6 +37,9 @@ ash.workspace = true
 # Служба записи снимков (сессия 14): допуск, DNG/Exif, MediaStore; приложение только подключает её.
 photo-output.workspace = true
 raw-frame-stream.workspace = true
+# Формат серии и рекордер: только в сборке REC (фича `raw-series`).
+raw-series = { workspace = true, optional = true }
+raw-series-recorder = { workspace = true, optional = true }
 render-loop.workspace = true
 shell-contract.workspace = true
 # Словарь снимка: план, события проявления, фазы.

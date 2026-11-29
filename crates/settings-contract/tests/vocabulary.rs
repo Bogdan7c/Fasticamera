@@ -50,6 +50,7 @@ fn defaults_match_decisions() {
     );
     assert_eq!(settings.advanced.metering, MeteringOwner::Ours, "решение 63");
     assert_eq!(settings.advanced.media_folder.relative_path(), "DCIM/Camera");
+    assert_eq!(settings.recorder.series_length, SeriesLength::ThreeSeconds, "DN18");
     let memory = ShootingMemory::default();
     assert_eq!(memory.aspect, RememberedAspect::FourByThree);
     assert_eq!(memory.raw, RememberedRaw::Off);
@@ -119,6 +120,27 @@ fn every_enum_value_survives_json_round_trip_with_stable_names() {
         round_trip(aspect);
     }
     round_trip(RememberedRaw::On);
+    assert_eq!(round_trip(SeriesLength::FiveSeconds), r#""five_seconds""#);
+    for length in SeriesLength::ALL {
+        round_trip(length);
+    }
+}
+
+#[test]
+fn series_length_durations_are_one_three_and_five_seconds() {
+    let seconds: Vec<u64> = SeriesLength::ALL
+        .iter()
+        .map(|length| length.duration().as_secs())
+        .collect();
+    assert_eq!(seconds, [1, 3, 5]);
+    assert_eq!(SeriesLength::default().duration(), std::time::Duration::from_secs(3));
+}
+
+#[test]
+fn recorder_group_reads_from_file_and_rejects_unknown_length() {
+    let five: AppSettings = serde_json::from_str(r#"{"recorder":{"series_length":"five_seconds"}}"#).expect("файл");
+    assert_eq!(five.recorder.series_length, SeriesLength::FiveSeconds);
+    assert!(serde_json::from_str::<AppSettings>(r#"{"recorder":{"series_length":"ten_seconds"}}"#).is_err());
 }
 
 #[test]
@@ -218,7 +240,14 @@ fn exposure_bias_rejects_non_finite_and_out_of_range() {
 #[test]
 fn apply_moment_table_matches_plan() {
     use SettingItem::*;
-    for item in [PhotoFormat, HeifQuality, JpegQuality, MirrorFront, MediaFolder] {
+    for item in [
+        PhotoFormat,
+        HeifQuality,
+        JpegQuality,
+        MirrorFront,
+        MediaFolder,
+        SeriesLength,
+    ] {
         assert_eq!(item.apply_moment(), ApplyMoment::NextShot, "{item:?}");
     }
     for item in [Metering, StartupPreset] {
@@ -255,6 +284,10 @@ fn change_reports_its_item() {
     assert_eq!(
         SettingChange::HeifQuality(EncoderQuality::DEFAULT).item(),
         SettingItem::HeifQuality
+    );
+    assert_eq!(
+        SettingChange::SeriesLength(SeriesLength::OneSecond).item(),
+        SettingItem::SeriesLength
     );
     assert_eq!(
         SettingChange::PreserveExposure(Preserve::Keep).item(),

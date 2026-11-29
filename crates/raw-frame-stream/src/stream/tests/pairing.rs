@@ -3,7 +3,7 @@
 use camera_contract::capture_result::{CaptureResultMeta, FrameNumber, SensorTimestamp};
 use camera_contract::frame_passport::{CaptureColorHints, FrameCaptureDetails, FrameSequence, MissingCaptureMeta};
 
-use super::support::{Rig, frame_number_for, latest_wins_config};
+use super::support::{Rig, frame_number_for, latest_wins_config, queue_only, take_queued_frame};
 use crate::config::RawFrameStreamConfig;
 use crate::stream::{OfferOutcome, ResultOutcome, ViewfinderPoll};
 
@@ -59,9 +59,10 @@ fn result_then_frame_publishes_immediately_with_zero_wait() {
 #[test]
 fn shuffled_frames_and_results_each_get_exactly_their_own_metadata() {
     let mut rig = Rig::new(config_with_room());
-    let consumer = rig.stream.attach_lossless_consumer(16.try_into().expect("ёмкость"));
+    let consumer = rig.stream.attach_lossless_consumer(queue_only(16));
     // Новая эпоха, чтобы очередь потребителя вошла в план (на раздачу не влияет).
     rig.restart();
+    consumer.start_receiving();
 
     // 20 событий (кадр и результат на каждую метку), перемешанные внутри окон по 4.
     let mut events: Vec<(bool, i64)> = (1..=10_i64)
@@ -86,7 +87,7 @@ fn shuffled_frames_and_results_each_get_exactly_their_own_metadata() {
     }
 
     let mut seen = Vec::new();
-    while let Some(lease) = consumer.take_next() {
+    while let Some(lease) = take_queued_frame(&consumer) {
         let passport = lease.passport();
         let details = passport.capture.details().expect("все 10 кадров спарены");
         assert_eq!(details.result.sensor_timestamp, Some(passport.sensor_timestamp));

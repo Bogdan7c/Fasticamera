@@ -45,7 +45,7 @@ android {
     }
 
     buildTypes {
-        // Debug и release стоят на телефоне рядом (решение владельца, сессия 01).
+        // Debug, release и rec стоят на телефоне рядом (решение владельца, сессия 01; rec — denoise 01).
         getByName("debug") {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
@@ -67,6 +67,17 @@ android {
                 // app/build/outputs/native-debug-symbols/release/native-debug-symbols.zip.
                 debugSymbolLevel = "FULL"
             }
+        }
+        // REC — release с записью серий RAW на диск (cargo-фича `raw-series`, denoise 01). Свой пакет
+        // нужен, чтобы стоять рядом с обычным release; профиль cargo и отладочная подпись те же.
+        // Каталог серий — Android/data/<пакет>/files: удаление этого пакета стирает неперенесённые серии.
+        create("rec") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".rec"
+            versionNameSuffix = "-rec"
+            manifestPlaceholders["appLabel"] = "Fasticamera REC"
+            buildConfigField("String", "LOG_FILTER", "\"${requiredProperty("fasticamera.logFilter.rec")}\"")
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 

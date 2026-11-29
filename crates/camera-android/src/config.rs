@@ -8,6 +8,7 @@ use camera_contract::three_a::MainsFrequency;
 use serde::Deserialize;
 
 use crate::companion_stream::{CompanionConfigError, CompanionStreamConfig};
+use crate::reader_cpu_access::RawReaderCpuAccess;
 use crate::standby_diagnostics::MAX_STANDBY_SLOTS;
 
 /// Настройки `camera-android`.
@@ -53,6 +54,10 @@ pub struct AndroidCameraConfig {
     /// камер: на OnePlus 11 стоимость 66 + 33 ≤ 100, то есть основная и одна тёплая. `0` — тёплые
     /// не поддерживаются (`standby()` отвечает `Unsupported`). Каких соседей греть, решает движок.
     pub standby_capacity: usize,
+    /// Кто читает буферы RAW-кадров reader-а: только GPU (рабочий режим) или ещё и процессор. Процессорное
+    /// чтение (`gpu_and_cpu_read`) нужно только сборке REC для записи серий на диск; флаг usage задаётся
+    /// при создании reader-а и позже не добавляется. Умолчание — только GPU.
+    pub raw_reader_cpu_access: RawReaderCpuAccess,
 }
 
 impl Default for AndroidCameraConfig {
@@ -70,6 +75,7 @@ impl Default for AndroidCameraConfig {
             // Оценка: 8 кадров в пути, и за это время — до двух десятков перестроений шкалой EV.
             repeating_stamp_history: 32,
             standby_capacity: 1,
+            raw_reader_cpu_access: RawReaderCpuAccess::GpuOnly,
         }
     }
 }

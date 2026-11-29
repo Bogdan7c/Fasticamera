@@ -7,6 +7,7 @@ use crate::look::StartupPreset;
 use crate::photo::{FrontMirror, PhotoFormat};
 use crate::preserve::Preserve;
 use crate::quality::EncoderQuality;
+use crate::recorder::SeriesLength;
 use crate::timer::TimerSlotsDraft;
 use crate::white::{ThumbSide, WhiteFollowSpeed, WhiteOnReturn};
 
@@ -66,15 +67,20 @@ pub enum SettingItem {
     Metering,
     /// Папка снимков.
     MediaFolder,
+    /// Длина серии записи RAW.
+    SeriesLength,
 }
 
 impl SettingItem {
     /// Когда изменение пункта вступает в силу (экран показывает подсказку «со следующего снимка»).
     pub const fn apply_moment(self) -> ApplyMoment {
         match self {
-            Self::PhotoFormat | Self::HeifQuality | Self::JpegQuality | Self::MirrorFront | Self::MediaFolder => {
-                ApplyMoment::NextShot
-            }
+            Self::PhotoFormat
+            | Self::HeifQuality
+            | Self::JpegQuality
+            | Self::MirrorFront
+            | Self::MediaFolder
+            | Self::SeriesLength => ApplyMoment::NextShot,
             Self::Metering | Self::StartupPreset => ApplyMoment::NextLaunch,
             Self::Flicker
             | Self::EvStep
@@ -139,6 +145,8 @@ pub enum SettingChange {
     Metering(MeteringOwner),
     /// Папка снимков.
     MediaFolder(MediaFolder),
+    /// Длина серии записи RAW.
+    SeriesLength(SeriesLength),
 }
 
 impl SettingChange {
@@ -166,6 +174,7 @@ impl SettingChange {
             Self::LensShading(_) => SettingItem::LensShading,
             Self::Metering(_) => SettingItem::Metering,
             Self::MediaFolder(_) => SettingItem::MediaFolder,
+            Self::SeriesLength(_) => SettingItem::SeriesLength,
         }
     }
 }

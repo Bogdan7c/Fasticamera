@@ -39,6 +39,7 @@ pub struct GroupCaptions {
     pub timer: String,
     pub preserve: String,
     pub feedback: String,
+    pub recorder: String,
     pub advanced_image: String,
     pub advanced_metering: String,
     pub advanced_storage: String,
@@ -72,6 +73,7 @@ pub struct ItemLabels {
     pub lens_shading: String,
     pub metering: String,
     pub media_folder: String,
+    pub series_length: String,
 }
 
 /// Названия вариантов.
@@ -107,6 +109,9 @@ pub struct ValueTexts {
     pub shading_full: String,
     pub metering_ours: String,
     pub metering_phone: String,
+    pub series_1: String,
+    pub series_3: String,
+    pub series_5: String,
     /// Единица секунд в сводке слотов («3 · 5 · 10 s»).
     pub seconds_unit: String,
     /// Разделитель в сводке слотов.
@@ -137,6 +142,7 @@ pub struct FootnoteTexts {
     pub lens_shading: String,
     pub metering: String,
     pub media_folder: String,
+    pub series_length: String,
 }
 
 /// Пара «заголовок + пояснение» предупреждения.
@@ -198,6 +204,7 @@ impl Default for GroupCaptions {
             timer: owned("Timer"),
             preserve: owned("Preserve settings"),
             feedback: owned("Feedback"),
+            recorder: owned("Recorder"),
             advanced_image: owned("Image"),
             advanced_metering: owned("Metering"),
             advanced_storage: owned("Storage"),
@@ -232,6 +239,7 @@ impl Default for ItemLabels {
             lens_shading: owned("Lens shading"),
             metering: owned("Metering"),
             media_folder: owned("Photo folder"),
+            series_length: owned("Series length"),
         }
     }
 }
@@ -268,6 +276,9 @@ impl Default for ValueTexts {
             shading_full: owned("100%"),
             metering_ours: owned("Ours"),
             metering_phone: owned("Phone"),
+            series_1: owned("1 s"),
+            series_3: owned("3 s"),
+            series_5: owned("5 s"),
             seconds_unit: owned("s"),
             slots_separator: owned(" · "),
         }
@@ -296,6 +307,9 @@ impl Default for FootnoteTexts {
             lens_shading: owned("Evens out the dark corners of the lens."),
             metering: owned("Who measures the light: our own metering or the phone's."),
             media_folder: owned("Where new photos are saved."),
+            series_length: owned(
+                "A series is a burst of RAW frames written straight to storage. A long series on a hot phone may get gaps; every gap is recorded.",
+            ),
         }
     }
 }

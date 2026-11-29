@@ -13,7 +13,7 @@
 
 use std::sync::Arc;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::capabilities::{ColorCalibrationSet, Rational, SensorLevels, VendorProcessingFlags};
 use crate::capture_result::{CaptureResultMeta, SensorTimestamp};
@@ -64,19 +64,19 @@ pub struct StreamPassport {
 ///
 /// Не путать с `FrameNumber` из Camera2: тот есть только у кадров с парой и может прыгать
 /// между сессиями. Этот — непрерывный счёт принятых буферов, по нему видно пропуски у нас.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct FrameSequence(pub u64);
 
 /// Коэффициенты баланса белого, которые применил бы HAL (`ACAMERA_COLOR_CORRECTION_GAINS`),
 /// по каналам в порядке `[R, G_even, G_odd, B]`. Только подсказка: баланс белого наш (решение 9).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ColorCorrectionGains(pub [f32; 4]);
 
 /// Модель шума одного канала CFA: дисперсия шума `σ² = scale·x + offset`, где `x` — сигнал,
 /// нормированный в `[0, 1]` между чёрным и белым уровнем (Camera2 `SENSOR_NOISE_PROFILE`,
 /// DNG 1.7 тег `NoiseProfile` 51041 — та же модель).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NoiseModelCoefficients {
     /// Коэффициент S (зависит от сигнала: фотонный шум).
     pub scale: f64,
@@ -86,11 +86,11 @@ pub struct NoiseModelCoefficients {
 
 /// Профиль шума кадра: пара коэффициентов на каждый канал CFA в порядке HAL
 /// (Camera2: по каналам цветового фильтра, как `SENSOR_BLACK_LEVEL_PATTERN`).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NoiseProfile(pub [NoiseModelCoefficients; 4]);
 
 /// Цветовые подсказки из результата запроса. `None` — HAL ключ не отдал.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct CaptureColorHints {
     /// `ACAMERA_SENSOR_DYNAMIC_BLACK_LEVEL` по каналам квадрата 2×2 (на OnePlus 11 не отдаётся, 00 C3).
     pub dynamic_black_level: Option<[f32; 4]>,
@@ -104,14 +104,14 @@ pub struct CaptureColorHints {
 }
 
 /// Полные покадровые метаданные: то, что движок знает о результате, плюс цветовые подсказки.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct FrameCaptureDetails {
     pub result: CaptureResultMeta,
     pub color: CaptureColorHints,
 }
 
 /// Почему у кадра нет покадровых метаданных.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MissingCaptureMeta {
     /// Результат с такой меткой не пришёл за время ожидания пары (потерян или камера их не шлёт —
@@ -122,7 +122,7 @@ pub enum MissingCaptureMeta {
 }
 
 /// Покадровая часть паспорта.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "state")]
 #[expect(
     clippy::large_enum_variant,
@@ -203,5 +203,26 @@ mod tests {
             json,
             serde_json::json!({"state": "missing", "reason": "stream_stopped"})
         );
+    }
+
+    #[test]
+    fn capture_meta_roundtrips_through_json_unchanged() {
+        let missing = FrameCaptureMeta::Missing {
+            reason: MissingCaptureMeta::PairingTimedOut,
+        };
+        let restored: FrameCaptureMeta =
+            serde_json::from_value(serde_json::to_value(missing).expect("запись")).expect("чтение");
+        assert_eq!(restored, missing);
+
+        let paired = FrameCaptureMeta::Paired(FrameCaptureDetails {
+            result: result_at(1_234_567_890_123),
+            color: CaptureColorHints {
+                dynamic_black_level: Some([64.5, 64.25, 64.75, 65.0]),
+                ..CaptureColorHints::default()
+            },
+        });
+        let restored: FrameCaptureMeta =
+            serde_json::from_str(&serde_json::to_string(&paired).expect("запись")).expect("чтение");
+        assert_eq!(restored, paired);
     }
 }

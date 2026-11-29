@@ -282,3 +282,18 @@ pub(super) fn jitter_buffer_config() -> RawFrameStreamConfig {
         ..RawFrameStreamConfig::default()
     }
 }
+
+/// Следующий кадр очереди «ни одного молча» без ожидания; `None`, если очередь пуста.
+/// Прерывание или выключенный приём тут — ошибка теста (паника), чтобы их не проглотить.
+pub(super) fn take_queued_frame(consumer: &crate::stream::LosslessFrames) -> Option<crate::RawFrameLease> {
+    match consumer.wait_next(Duration::ZERO) {
+        crate::stream::LosslessPoll::Frame(lease) => Some(lease),
+        crate::stream::LosslessPoll::TimedOut => None,
+        other => panic!("ожидался кадр или пустая очередь, пришло {other:?}"),
+    }
+}
+
+/// План очереди без кадров в руках потребителя: только глубина.
+pub(super) fn queue_only(depth: usize) -> crate::stream::LosslessQueuePlan {
+    crate::stream::LosslessQueuePlan::queue_only(depth.try_into().expect("глубина очереди больше нуля"))
+}

@@ -3,7 +3,7 @@
 
 use settings_contract::{
     AppSettings, BuiltinLook, EvRange, EvStep, FlickerProtection, LensShadingSetting, MediaFolder, MeteringOwner,
-    PhotoFormat, ShadingStrength, StartupPreset, ThumbSide, WhiteFollowSpeed, WhiteOnReturn,
+    PhotoFormat, SeriesLength, ShadingStrength, StartupPreset, ThumbSide, WhiteFollowSpeed, WhiteOnReturn,
 };
 
 use super::text::{SettingsPageText, ValueTexts};
@@ -75,6 +75,14 @@ pub(super) fn metering_name(values: &ValueTexts, owner: MeteringOwner) -> &str {
     match owner {
         MeteringOwner::Ours => &values.metering_ours,
         MeteringOwner::Phone => &values.metering_phone,
+    }
+}
+
+pub(super) fn series_length_name(values: &ValueTexts, length: SeriesLength) -> &str {
+    match length {
+        SeriesLength::OneSecond => &values.series_1,
+        SeriesLength::ThreeSeconds => &values.series_3,
+        SeriesLength::FiveSeconds => &values.series_5,
     }
 }
 

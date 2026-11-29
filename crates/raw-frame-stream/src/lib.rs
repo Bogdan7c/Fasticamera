@@ -11,7 +11,7 @@
 //! ```text
 //! camera-android ──RawFrameProducer──▶ [RawFrameStream] ──ViewfinderFrames──▶ render-loop (раз в vsync)
 //!   (кадры + результаты)                  спаривание,     ──SnapshotRingFrames──▶ (сессия 14)
-//!                                          раздача,        ──LosslessFrames──▶ (будущая запись)
+//!                                          раздача,        ──LosslessFrames──▶ (запись серий)
 //!                                          счётчики
 //! ```
 //! `camera-android` и `render-loop` знают только этот crate и словари, но не друг друга.
@@ -42,8 +42,8 @@ pub use pool::PoolPlan;
 pub use producer_frame::{ProducerFrame, ReleaseFences};
 pub use ring_pick::{FlashRingPick, RingPick, RingPickRequest, RingSubstitutionReason, RingUnavailableReason};
 pub use stream::{
-    DefectReason, LosslessFrames, OfferOutcome, OfferedFrame, RawFrameProducer, RawFrameStream, ResultOutcome,
-    SnapshotRingFrames, StandbyBegin, StandbyPromotion, StreamDefect, StreamEpoch, StreamStart, ViewfinderFrames,
-    ViewfinderPoll,
+    DefectReason, LosslessFrames, LosslessPoll, LosslessQueuePlan, OfferOutcome, OfferedFrame, RawFrameProducer,
+    RawFrameStream, ReceiveStopped, ResultOutcome, SnapshotRingFrames, StandbyBegin, StandbyPromotion, StreamDefect,
+    StreamEpoch, StreamInterruption, StreamInterruptionCause, StreamStart, ViewfinderFrames, ViewfinderPoll,
 };
 pub use viewfinder_pacing::{JitterBufferConfig, ViewfinderPacing, ViewfinderPacingSwitch};

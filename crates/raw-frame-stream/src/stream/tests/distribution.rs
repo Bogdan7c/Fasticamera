@@ -5,7 +5,7 @@ use camera_contract::frame_passport::FrameSequence;
 use camera_contract::geometry::PixelSize;
 use camera_contract::raw_format::RawFormat;
 
-use super::support::{Rig, latest_wins_config, passport};
+use super::support::{Rig, latest_wins_config, passport, queue_only, take_queued_frame};
 use crate::config::RawFrameStreamConfig;
 use crate::stream::{DefectReason, ViewfinderPoll};
 
@@ -130,8 +130,9 @@ fn ring_keeps_the_last_n_frames_counts_evictions_and_returns_them_oldest_first()
 #[test]
 fn lossless_consumer_gets_every_frame_in_order_and_defects_when_its_queue_is_full() {
     let mut rig = Rig::new(latest_wins_config());
-    let lossless = rig.stream.attach_lossless_consumer(2.try_into().expect("ёмкость"));
+    let lossless = rig.stream.attach_lossless_consumer(queue_only(2));
     rig.restart();
+    lossless.start_receiving();
     assert_eq!(rig.start.pool.lossless, 2);
 
     for timestamp in [1_000, 2_000, 3_000] {
@@ -146,9 +147,9 @@ fn lossless_consumer_gets_every_frame_in_order_and_defects_when_its_queue_is_ful
     assert_eq!(rig.stream.counters().lossless_defects, 1);
     assert!(lossless.drain_defects().is_empty(), "события отдаются один раз");
 
-    let first = lossless.take_next().expect("первый кадр в очереди");
-    let second = lossless.take_next().expect("второй кадр в очереди");
-    assert!(lossless.take_next().is_none());
+    let first = take_queued_frame(&lossless).expect("первый кадр в очереди");
+    let second = take_queued_frame(&lossless).expect("второй кадр в очереди");
+    assert!(take_queued_frame(&lossless).is_none());
     assert_eq!(first.passport().sensor_timestamp.as_nanos(), 1_000);
     assert_eq!(second.passport().sensor_timestamp.as_nanos(), 2_000);
     first.release_unused();
@@ -158,9 +159,11 @@ fn lossless_consumer_gets_every_frame_in_order_and_defects_when_its_queue_is_ful
 #[test]
 fn each_lossless_consumer_has_its_own_queue() {
     let mut rig = Rig::new(latest_wins_config());
-    let small = rig.stream.attach_lossless_consumer(1.try_into().expect("ёмкость"));
-    let large = rig.stream.attach_lossless_consumer(4.try_into().expect("ёмкость"));
+    let small = rig.stream.attach_lossless_consumer(queue_only(1));
+    let large = rig.stream.attach_lossless_consumer(queue_only(4));
     rig.restart();
+    small.start_receiving();
+    large.start_receiving();
     assert_eq!(rig.start.pool.lossless, 5);
     publish_paired(&rig, 1_000);
     publish_paired(&rig, 2_000);
@@ -168,11 +171,11 @@ fn each_lossless_consumer_has_its_own_queue() {
     assert_eq!(small.drain_defects().len(), 1);
     assert!(large.drain_defects().is_empty());
     let mut taken = Vec::new();
-    while let Some(lease) = large.take_next() {
+    while let Some(lease) = take_queued_frame(&large) {
         taken.push(lease);
     }
     assert_eq!(taken.len(), 2);
-    for lease in taken.into_iter().chain(small.take_next()) {
+    for lease in taken.into_iter().chain(take_queued_frame(&small)) {
         lease.release_unused();
     }
 }

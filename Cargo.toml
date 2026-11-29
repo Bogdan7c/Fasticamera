@@ -25,6 +25,8 @@ android-shell = { path = "crates/android-shell" }
 gpu-vulkan = { path = "crates/gpu-vulkan" }
 render-loop = { path = "crates/render-loop" }
 raw-frame-stream = { path = "crates/raw-frame-stream" }
+raw-series = { path = "crates/raw-series" }
+raw-series-recorder = { path = "crates/raw-series-recorder" }
 isp-model = { path = "crates/isp-model" }
 isp-vulkan = { path = "crates/isp-vulkan" }
 scene-estimation = { path = "crates/scene-estimation" }

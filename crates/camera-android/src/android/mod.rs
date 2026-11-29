@@ -5,6 +5,7 @@
 //!   `camera-ffi-callbacks-only-in-safety-modules`);
 //! * `manager`, `device`, `session`, `outputs`, `request`, `raw_reader`, `companion` (вспомогательный
 //!   поток 3A), `availability` — владельцы объектов NDK;
+//! * `cpu_frame_read` — чтение буфера кадра процессором (сборка REC), без `extern "C"`;
 //! * `producer_frame` — кадр потока (`AImage`) и его возврат камере с fence-ом;
 //! * `standby_slot` — ячейки тёплых камер (13b); `backend/standby_api` — их `StandbyCamera` и обмен ролей;
 //! * `backend` — `AndroidCameraBackend`.
@@ -17,6 +18,7 @@ mod backend;
 mod boottime_clock;
 mod callbacks;
 mod companion;
+mod cpu_frame_read;
 mod device;
 mod manager;
 mod outputs;
@@ -39,6 +41,7 @@ use crate::diagnostics::BackendDiagnostics;
 use camera_contract::lens_shading::LensShadingCalibrations;
 
 pub use backend::AndroidCameraBackend;
+pub use cpu_frame_read::{CpuFrameMapping, CpuFrameRead};
 
 /// Фабрика бэкенда и ручка диагностики, которую приложение может читать снимком.
 pub struct AndroidBackendParts {

@@ -1,6 +1,6 @@
 //! План пула и сквозной путь кадра до потребителя.
 
-use super::support::{Rig, latest_wins_config, signal, unsignaled_fence};
+use super::support::{Rig, latest_wins_config, queue_only, signal, unsignaled_fence};
 use crate::config::RawFrameStreamConfig;
 use crate::stream::{OfferOutcome, ViewfinderPoll};
 
@@ -72,7 +72,7 @@ fn ring_and_lossless_queue_grow_the_pool_to_fifteen_buffers() {
         snapshot_ring_budget_bytes: 4 * RAW10_4096X3072_BYTES,
         ..latest_wins_config()
     });
-    let _lossless = rig.stream.attach_lossless_consumer(2.try_into().expect("ёмкость"));
+    let _lossless = rig.stream.attach_lossless_consumer(queue_only(2));
     assert_eq!(
         rig.start.pool.lossless, 0,
         "очередь входит в план со следующего begin_stream"

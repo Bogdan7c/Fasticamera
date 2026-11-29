@@ -1,9 +1,9 @@
 //! Геометрия в пикселях сенсора.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Размер в пикселях (ширина × высота).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct PixelSize {
     pub width: u32,
     pub height: u32,
@@ -21,7 +21,7 @@ impl PixelSize {
 }
 
 /// Прямоугольник в пикселях сенсора: левый верхний угол и размер.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PixelRect {
     pub left: u32,
     pub top: u32,
@@ -33,7 +33,7 @@ pub struct PixelRect {
 /// сенсора, чтобы он встал прямо на экране в естественной ориентации.
 ///
 /// Camera2 допускает только кратные 90°; другое значение — ошибка разбора, а не округление.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SensorOrientation {
     Degrees0,

@@ -99,7 +99,7 @@ impl GpuConfig {
             (ValidationSetting::Enabled, _) | (ValidationSetting::Auto, BuildType::Debug) => {
                 ValidationMode::full_with_known_deviations(self.known_deviations())
             }
-            (ValidationSetting::Disabled, _) | (ValidationSetting::Auto, BuildType::Release) => {
+            (ValidationSetting::Disabled, _) | (ValidationSetting::Auto, BuildType::Release | BuildType::Rec) => {
                 ValidationMode::Disabled
             }
         }

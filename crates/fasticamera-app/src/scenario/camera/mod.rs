@@ -127,7 +127,7 @@ mod viewfinder_latency_verdict;
 mod viewfinder_metrics;
 mod viewfinder_minutes;
 mod viewfinder_pacing_report;
-mod viewfinder_session;
+pub(crate) mod viewfinder_session;
 mod viewfinder_smoke;
 mod viewfinder_smoke_report;
 mod viewfinder_stage_budget;
@@ -214,6 +214,9 @@ pub enum CameraScenario {
     /// Только отладочная сборка: запускает системную камеру и отнимает у нас камеру.
     #[cfg(feature = "debug-scenarios")]
     Evict,
+    /// `raw-series` (только фича `raw-series`): серия RAW по плану из экстры `raw_series_plan` (denoise 01).
+    #[cfg(feature = "raw-series")]
+    RawSeries,
 }
 
 impl CameraScenario {
@@ -240,6 +243,8 @@ impl CameraScenario {
             CameraScenario::Zoom,
             CameraScenario::Capture,
             CameraScenario::Standby,
+            #[cfg(feature = "raw-series")]
+            CameraScenario::RawSeries,
         ]
     }
 
@@ -271,6 +276,8 @@ impl CameraScenario {
             CameraScenario::Zoom => "zoom",
             CameraScenario::Capture => "capture",
             CameraScenario::Standby => "standby",
+            #[cfg(feature = "raw-series")]
+            CameraScenario::RawSeries => "raw-series",
         }
     }
 
@@ -297,6 +304,8 @@ impl CameraScenario {
             CameraScenario::Zoom => Box::new(ZoomScenario::new()),
             CameraScenario::Capture => Box::new(CaptureScenario::new()),
             CameraScenario::Standby => Box::new(StandbyScenario::new()),
+            #[cfg(feature = "raw-series")]
+            CameraScenario::RawSeries => Box::new(crate::series_recording::scenario::RawSeriesScenario::new()),
         }
     }
 }

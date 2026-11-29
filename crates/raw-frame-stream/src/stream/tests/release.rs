@@ -95,3 +95,30 @@ fn lease_exposes_the_buffer_and_a_usable_acquire_fence() {
     ring_lease.release_unused();
     assert!(rig.log.is_returned(5_000));
 }
+
+#[test]
+fn panic_inside_hub_operation_still_returns_deferred_buffers_to_the_producer() {
+    let (rig, viewfinder_lease, ring_lease) = frame_held_by_viewfinder_and_ring(6_000);
+    viewfinder_lease.release_unused();
+    // Кадр, не ставший лизингом, тоже лежит в копилке.
+    let untouched = super::support::frame_for(&rig.log, 6_001).frame;
+
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        rig.stream.hub.with_state(|_, deferred| {
+            deferred.release_unused_later(ring_lease);
+            deferred.return_untouched_later(untouched);
+            panic!("операция хаба упала до finish()");
+        });
+    }));
+
+    assert!(panicked.is_err());
+    assert!(rig.log.is_returned(6_000), "лизинг из копилки возвращён камере");
+    assert!(
+        rig.log.is_returned(6_001),
+        "необработанный кадр из копилки возвращён камере"
+    );
+    let counters = rig.stream.counters();
+    assert_eq!((counters.leaked_leases, counters.frames_outstanding), (0, 0));
+    // Замок хаба после паники рабочий (Drop не держал его и не завис).
+    assert_eq!(rig.stream.counters().frames_returned, 1);
+}

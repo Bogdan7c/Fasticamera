@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::flash::FlashUnit;
 use crate::geometry::{PixelRect, PixelSize, SensorOrientation};
@@ -15,7 +15,7 @@ use crate::raw_format::{CfaLayout, MosaicPattern, NativeMosaic, RawFormat};
 use crate::three_a::ThreeACapabilities;
 
 /// Длительность кадра (время от начала одного кадра до начала следующего).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct FrameDuration(u64);
 
@@ -55,7 +55,7 @@ pub struct RawStreamOption {
 }
 
 /// Диапазон частоты кадров автоэкспозиции (`ACAMERA_CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FpsRange {
     pub min: u32,
     pub max: u32,
@@ -89,7 +89,7 @@ pub enum ManualSensorRanges {
 }
 
 /// Уровни сенсора: чёрный по каналам CFA и белый (насыщение).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SensorLevels {
     /// `ACAMERA_SENSOR_BLACK_LEVEL_PATTERN`: по каналам квадрата 2×2 в порядке строк.
     pub black_level_pattern: [u32; 4],
@@ -98,7 +98,7 @@ pub struct SensorLevels {
 }
 
 /// Рациональное число из метаданных Camera2 (матрицы цвета хранятся точно, без потери в f32).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rational {
     pub numerator: i32,
     pub denominator: i32,
@@ -115,13 +115,13 @@ impl Rational {
 }
 
 /// Матрица 3×3 в порядке строк (как в DNG и Camera2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Matrix3x3(pub [Rational; 9]);
 
 /// Эталонный источник света калибровки (коды EXIF LightSource, как в
 /// `ACAMERA_SENSOR_REFERENCE_ILLUMINANT1/2` и DNG CalibrationIlluminant).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "code")]
 pub enum ReferenceIlluminant {
     /// 17 — лампа накаливания, стандартный источник A.
@@ -155,7 +155,7 @@ impl ReferenceIlluminant {
 }
 
 /// Один набор калибровки цвета под один эталонный свет (как пара тегов DNG …1 / …2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ColorCalibrationSet {
     pub illuminant: ReferenceIlluminant,
     /// XYZ → камера (`ACAMERA_SENSOR_COLOR_TRANSFORM*`, DNG ColorMatrix).
@@ -281,7 +281,7 @@ impl Optics {
 const FULL_FRAME_DIAGONAL_MM: f64 = 43.266_615_305_567_87;
 
 /// Применил ли вендор коррекцию виньетирования к RAW (`ACAMERA_SENSOR_INFO_LENS_SHADING_APPLIED`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LensShading {
     /// Вендор применил коррекцию, но по документации Camera2 это лишь ЧАСТИЧНАЯ коррекция:
@@ -298,7 +298,7 @@ pub enum LensShading {
 ///
 /// Здесь — факты, а не настройки: то, что можно было бы отключить, отключается запросом,
 /// а то, что не отключается, фиксируется тут.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VendorProcessingFlags {
     pub lens_shading: LensShading,
 }

@@ -469,3 +469,84 @@ fn the_heif_quality_row_visibility_is_read_from_config_data() {
     );
     assert!(serde_json::from_str::<SettingsPageConfig>(r#"{"heif_quality_row":"maybe"}"#).is_err());
 }
+
+fn recorder_config() -> SettingsPageConfig {
+    SettingsPageConfig {
+        recorder_rows: super::RecorderRows::Shown,
+        ..SettingsPageConfig::default()
+    }
+}
+
+#[test]
+fn by_default_the_main_page_has_no_recorder_group_and_the_layout_is_unchanged() {
+    let content = simple(SettingsPage::Main, &AppSettings::default());
+    let captions: Vec<_> = content.groups.iter().map(|group| group.caption.as_deref()).collect();
+    assert_eq!(
+        captions,
+        [
+            Some("Photo"),
+            Some("Exposure"),
+            Some("White balance"),
+            Some("Look"),
+            Some("Timer"),
+            Some("Preserve settings"),
+            Some("Feedback"),
+            None
+        ]
+    );
+    assert!(
+        rows(&content)
+            .iter()
+            .all(|row| row.intent != RowIntent::Open(SettingsPage::Choice(SettingItem::SeriesLength)))
+    );
+}
+
+#[test]
+fn the_recorder_group_shows_current_length_before_the_advanced_entry() {
+    let mut settings = AppSettings::default();
+    settings.recorder.series_length = settings_contract::SeriesLength::FiveSeconds;
+
+    let content = main_page_with(&recorder_config(), &settings);
+
+    let captions: Vec<_> = content.groups.iter().map(|group| group.caption.as_deref()).collect();
+    assert_eq!(captions[captions.len() - 2], Some("Recorder"));
+    assert_eq!(captions[captions.len() - 1], None, "вход на Advanced остался последним");
+    let length = row(&content, "Series length");
+    assert_eq!(length.value.as_deref(), Some("5 s"));
+    assert_eq!(
+        length.intent,
+        RowIntent::Open(SettingsPage::Choice(SettingItem::SeriesLength))
+    );
+}
+
+#[test]
+fn the_series_length_subpage_offers_three_choices_and_sends_the_change() {
+    let mut settings = AppSettings::default();
+    settings.recorder.series_length = settings_contract::SeriesLength::OneSecond;
+    assert!(SettingsPage::Choice(SettingItem::SeriesLength).exists());
+
+    let content = simple(SettingsPage::Choice(SettingItem::SeriesLength), &settings);
+
+    assert_eq!(content.title, "Series length");
+    assert_eq!(
+        rows(&content).iter().map(|row| row.label.as_str()).collect::<Vec<_>>(),
+        ["1 s", "3 s", "5 s"]
+    );
+    assert_eq!(checked_labels(&content), ["1 s"]);
+    assert_eq!(
+        row(&content, "5 s").intent,
+        RowIntent::Choose(SettingChange::SeriesLength(
+            settings_contract::SeriesLength::FiveSeconds
+        ))
+    );
+    let footnote = content.groups[0].footnote.as_deref().expect("пояснение");
+    assert!(footnote.contains("gaps") && footnote.ends_with("Applies from the next shot."));
+}
+
+#[test]
+fn the_recorder_rows_visibility_is_read_from_config_data() {
+    let shown: SettingsPageConfig = serde_json::from_str(r#"{"recorder_rows":"shown"}"#).expect("конфиг");
+    assert_eq!(shown.recorder_rows, super::RecorderRows::Shown);
+    assert_eq!(SettingsPageConfig::default().recorder_rows, super::RecorderRows::Hidden);
+    assert!(serde_json::from_str::<SettingsPageConfig>(r#"{"recorder_rows":"maybe"}"#).is_err());
+}

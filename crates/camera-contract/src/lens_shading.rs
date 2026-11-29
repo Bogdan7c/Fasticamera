@@ -16,7 +16,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::geometry::{PixelRect, PixelSize};
 use crate::ids::CameraId;
@@ -138,7 +138,7 @@ pub struct LensShadingCalibration {
 
 /// Где полезная область буфера лежит на активной области сенсора — единственный владелец
 /// геометрии «поток → сенсор» (калибровка и привязка к кадру читают её отсюда).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ValidAreaOnSensor {
     /// Размер активной области сенсора, в пикселях.
     pub active_array: PixelSize,
@@ -185,7 +185,7 @@ impl ValidAreaOnSensor {
 }
 
 /// Почему у потока нет нашей калибровки виньетирования.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "reason")]
 pub enum NotCalibratedReason {
     /// В профиле устройства нет калибровки для этой камеры.

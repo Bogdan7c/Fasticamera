@@ -15,6 +15,7 @@ mod look;
 mod photo;
 mod preserve;
 mod quality;
+mod recorder;
 mod settings;
 mod snapshot;
 mod timer;
@@ -31,6 +32,7 @@ pub use quality::{
     DEFAULT_ENCODER_QUALITY, EncoderQuality, EncoderQualityError, ExposureBiasError, ExposureBiasEv,
     MAX_ENCODER_QUALITY, MAX_EXPOSURE_BIAS_EV, MIN_ENCODER_QUALITY,
 };
+pub use recorder::{RecorderSettings, SeriesLength};
 pub use settings::AppSettings;
 pub use snapshot::{PersistenceState, SaveRefusal, SettingsGeneration, SettingsSnapshot, SettingsWarning};
 pub use timer::{ALLOWED_TIMER_SECONDS, TimerSeconds, TimerSecondsError, TimerSlots, TimerSlotsDraft, TimerSlotsError};

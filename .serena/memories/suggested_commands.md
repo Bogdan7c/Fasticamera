@@ -25,6 +25,14 @@
   - Зонд 00 для сверки с Java: `cd tools/device-probe && python3 pc/probe.py run control stream camera=0 size=4096x3072 format=0x25 ae_fps=30 frames=150` (flavor `control` = `dev.fasticamera.probe`).
 - Устройство выбирается по модели `CPH2447`; несколько — задать `ANDROID_SERIAL`.
 
+## Запись серий RAW (denoise 01)
+- Сборка REC: `scripts/device-deploy.sh --variant rec` (пакет `dev.fasticamera.rec`; после первой установки `adb shell pm grant dev.fasticamera.rec android.permission.CAMERA`). Скрипты НИКОГДА не делают `uninstall` REC: удаление стирает неперенесённые серии в `Android/data/dev.fasticamera.rec/files/raw-series/`.
+- Штативная серия через adb: `scripts/device-smoke.sh --variant rec --no-build --stop-app-after --raw-series-plan '{"camera_id":"2","manual":{"iso":800,"exposure_ns":16000000},"target":{"frames":128},"regions":["center","corner_top_left"],"crop_size":[512,512],"settle_ms":800}' raw-series` (`manual: null` — авто; `target` `{frames}`/`{duration_ms}`; `regions` `"full"` или список `center|corner_top_left|corner_bottom_right`). Пачки прогонов — с тепловыми воротами (статус ≤ 2, `dumpsys thermalservice`).
+- Перенос на ПК: `python3 scripts/raw_series_pull.py list|pull [--dest DIR] [--include-unfinished] [--keep-on-phone]` (сверка размеров, `raw-series-check`, удаление на телефоне только годных; по умолчанию `~/fasticamera-captures/raw-series/`). Проверка вручную: `cargo run --release -p raw-series --bin raw-series-check -- <каталог серии>` (0 годна, 1 проблемы, 2 не читается).
+- Время на кадр рекордера — строка лога `рекордер серий: время на кадр` (`stage_frame`, `wait_for_cell`, `write_cell`): писать logcat в файл во время серии.
+- Тесты: `cargo test -p raw-frame-stream -p raw-series -p raw-series-recorder`; `cargo test -p fasticamera-app --all-features --test raw_series_end_to_end` и `series_recording`; эталон формата `cargo test -p raw-series --test compat_v1 -- --ignored regenerate_v1_fixture`.
+- Зонд записи: `cd tools/device-probe && python3 pc/probe.py run control series_write mode=main43|wide43|front30 sink=none|copy|file usage=rarely|often ois=auto|force|off record_ms=N [keep=1] [checksum=0]`.
+
 ## UI-рендер и стекло (сессия 11)
 - Сценарий 11/11a: `scripts/device-smoke.sh [--variant release] --timeout 90 glass` (видоискатель + демо-стекло 30 с; скриншоты на стадии `glass_live`; бюджет p95 GPU UI = период × `camera.scenarios.glass.ui_gpu_budget_fraction`, по умолчанию 0,5 — ловушка грубых ошибок, решение 90; рывки судит проверка видоискателя, `late_frames` — только цифра, решение 91; экран во время прогона не трогать — касание включает 120 Гц).
 - Golden: `cargo test -p ui-render-vulkan --test golden`; перегенерация `FASTICAMERA_UPDATE_GOLDEN=1 …`; PNG для глаз `FASTICAMERA_GOLDEN_PREVIEW_DIR=<вне репо> …` (README в `test-assets/ui-render-vulkan/golden/`).

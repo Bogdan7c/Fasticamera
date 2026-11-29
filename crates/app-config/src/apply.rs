@@ -51,5 +51,6 @@ pub(crate) fn apply_change(settings: &mut AppSettings, change: SettingChange) ->
         SettingChange::LensShading(value) => assign(&mut settings.advanced.lens_shading, value),
         SettingChange::Metering(value) => assign(&mut settings.advanced.metering, value),
         SettingChange::MediaFolder(value) => assign(&mut settings.advanced.media_folder, value),
+        SettingChange::SeriesLength(value) => assign(&mut settings.recorder.series_length, value),
     })
 }

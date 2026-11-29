@@ -12,6 +12,7 @@ use settings_contract::{
 };
 
 mod legacy_and_shooting;
+mod recorder;
 
 use crate::schema::{Migration, MigrationError, SchemaPlan};
 use crate::test_support::TempDir;

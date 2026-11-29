@@ -28,13 +28,30 @@ impl Deferred {
     }
 
     /// Выполняет все возвраты. Зовётся строго без замка хаба.
-    pub(super) fn finish(self) {
-        for lease in self.unused_leases {
+    pub(super) fn finish(mut self) {
+        self.run_returns();
+    }
+
+    /// Выполняет накопленное и опустошает копилку (повторный вызов — no-op).
+    fn run_returns(&mut self) {
+        for lease in std::mem::take(&mut self.unused_leases) {
             lease.release_unused();
         }
-        for frame in self.untouched_frames {
+        for frame in std::mem::take(&mut self.untouched_frames) {
             // GPU кадр не видел: fence-ов нет, буфер свободен сразу.
             frame.return_to_producer(ReleaseFences::default());
         }
+    }
+}
+
+/// Страховка от паники: если `operation` в `StreamHub::with_state` упала до `finish()`, копилка
+/// всё равно вернёт буферы камере, а не выбросит лизинги (это была бы утечка, решение 43).
+///
+/// Безопасность относительно замка хаба: в `with_state` `Deferred` объявлен ДО блока с guard-ом
+/// замка, поэтому при раскрутке стека guard отпускается первым, а `Drop` копилки идёт уже без
+/// замка хаба — тот же порядок замков, что и в штатном `finish()`.
+impl Drop for Deferred {
+    fn drop(&mut self) {
+        self.run_returns();
     }
 }

@@ -290,6 +290,10 @@ pub struct CameraScenarioConfig {
     pub capture: CaptureScenarioConfig,
     /// Сценарий `gpu-saturation-bench` (16a, P4b): цена работ GPU при насыщении.
     pub saturation: SaturationScenarioConfig,
+    /// План сценария `raw-series` (сборка REC, denoise 01): приходит одной строкой JSON из экстры
+    /// `raw_series_plan`; без экстры — `None`, и сценарий отказывает с понятной причиной.
+    #[cfg(feature = "raw-series")]
+    pub raw_series: Option<crate::series_recording::plan::RawSeriesPlan>,
     /// Образцы вида для замеров цены (14o, решения 312–316): общие для строк A/B и стенда насыщения.
     pub measurement_look: MeasurementLookConfig,
 }
@@ -352,6 +356,8 @@ impl Default for CameraScenarioConfig {
             zoom: ZoomScenarioConfig::default(),
             capture: CaptureScenarioConfig::default(),
             saturation: SaturationScenarioConfig::default(),
+            #[cfg(feature = "raw-series")]
+            raw_series: None,
             measurement_look: MeasurementLookConfig::default(),
         }
     }

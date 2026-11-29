@@ -1,0 +1,26 @@
+[package]
+name = "raw-series"
+description = "Формат серии RAW-кадров: запись, чтение и проверка каталога серии (манифест, байты кадров, журнал кадров, гироскоп), CRC32C"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+camera-contract.workspace = true
+shell-contract.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+camera-contract = { workspace = true, features = ["fixtures"] }
+
+[[bin]]
+name = "raw-series-check"
+path = "src/bin/raw-series-check.rs"
+
+[lints]
+workspace = true

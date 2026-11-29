@@ -239,6 +239,8 @@ dependencies = [
  "look-presets",
  "photo-output",
  "raw-frame-stream",
+ "raw-series",
+ "raw-series-recorder",
  "render-loop",
  "scene-estimation",
  "scope-contract",
@@ -553,6 +555,32 @@ name = "raw-frame-stream"
 version = "0.1.0"
 dependencies = [
  "camera-contract",
+ "serde",
+ "serde_json",
+ "shell-contract",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
+name = "raw-series"
+version = "0.1.0"
+dependencies = [
+ "camera-contract",
+ "serde",
+ "serde_json",
+ "shell-contract",
+ "thiserror",
+]
+
+[[package]]
+name = "raw-series-recorder"
+version = "0.1.0"
+dependencies = [
+ "camera-contract",
+ "libc",
+ "raw-frame-stream",
+ "raw-series",
  "serde",
  "serde_json",
  "shell-contract",

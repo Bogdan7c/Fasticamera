@@ -64,6 +64,10 @@ pub struct RawStreamCounters {
     pub ring_flash_picks_found: u64,
     /// Потребитель «ни одного молча» не принял кадр — брак (будущая запись).
     pub lossless_defects: u64,
+    /// Кадров, принятых в очереди потребителей «ни одного молча» (по одному на очередь с включённым
+    /// приёмом). Каждый такой кадр — доля лизинга: она возвращается камере потребителем,
+    /// остановкой приёма, прерыванием потока или отключением и входит в `released_*`/`frames_returned`.
+    pub lossless_frames_queued: u64,
 
     // --- Возврат буферов ---
     pub released_after_fence: u64,
@@ -134,6 +138,7 @@ pub(crate) struct StreamAccounting {
     pub(crate) ring_picks_unavailable: AtomicU64,
     pub(crate) ring_flash_picks_found: AtomicU64,
     pub(crate) lossless_defects: AtomicU64,
+    pub(crate) lossless_frames_queued: AtomicU64,
     released_after_fence: AtomicU64,
     released_unused: AtomicU64,
     leaked_leases: AtomicU64,
@@ -230,6 +235,7 @@ impl StreamAccounting {
             ring_picks_unavailable: self.ring_picks_unavailable.load(ORDER),
             ring_flash_picks_found: self.ring_flash_picks_found.load(ORDER),
             lossless_defects: self.lossless_defects.load(ORDER),
+            lossless_frames_queued: self.lossless_frames_queued.load(ORDER),
             released_after_fence: self.released_after_fence.load(ORDER),
             released_unused: self.released_unused.load(ORDER),
             leaked_leases: self.leaked_leases.load(ORDER),

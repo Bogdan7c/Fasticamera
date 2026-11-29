@@ -1,6 +1,6 @@
 //! Режим потока: какой RAW, какая вырезка сенсора, какая частота — и как частота достигнута.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::capabilities::{FpsRange, FrameDuration};
 use crate::geometry::PixelSize;
@@ -11,7 +11,7 @@ use crate::raw_format::RawFormat;
 ///
 /// На основной камере OnePlus 11 оба варианта приходят в одном буфере 4096×3072:
 /// 16:9@60 — это режим сенсора 4096×2304, данные в строках 0–2303, ниже нули (00 C2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReadoutAspect {
     /// Полный кадр 4:3 — фото-видоискатель.
@@ -30,6 +30,14 @@ pub struct TargetFrameRate(u32);
 #[error("целевая частота кадров должна быть от {min} до {max} к/с, а не {requested}", min = TargetFrameRate::MIN, max = TargetFrameRate::MAX)]
 pub struct InvalidFrameRate {
     pub requested: u32,
+}
+
+/// Чтение из файла идёт через [`TargetFrameRate::new`]: частота вне допустимого диапазона — ошибка.
+impl<'de> Deserialize<'de> for TargetFrameRate {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let frames_per_second = u32::deserialize(deserializer)?;
+        Self::new(frames_per_second).map_err(serde::de::Error::custom)
+    }
 }
 
 impl TargetFrameRate {
@@ -80,7 +88,7 @@ pub struct ResolvedStream {
 
 /// Каким рычагом бэкенд просил частоту. Имена вендорских тегов сюда не попадают
 /// (инвариант 7 README): только смысл рычага.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum FrameRateMechanism {
     /// Ничего не задавали: частоту выбирает HAL (обычно 30 к/с).
@@ -116,5 +124,15 @@ mod tests {
         assert_eq!(sixty.frame_duration().as_nanos(), 16_666_667);
         let thirty = TargetFrameRate::new(30).expect("30 к/с допустимы");
         assert_eq!(thirty.frame_duration().as_nanos(), 33_333_333);
+    }
+
+    #[test]
+    fn frame_rate_deserialization_rejects_values_outside_the_allowed_range() {
+        let sixty: TargetFrameRate = serde_json::from_str("60").expect("60 к/с читается");
+        assert_eq!(sixty, TargetFrameRate::new(60).expect("60"));
+        assert_eq!(serde_json::to_string(&sixty).expect("json"), "60");
+        // Ноль и «слишком много» не обходят проверку конструктора.
+        assert!(serde_json::from_str::<TargetFrameRate>("0").is_err());
+        assert!(serde_json::from_str::<TargetFrameRate>("481").is_err());
     }
 }

@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::capabilities::FrameDuration;
 use crate::three_a::ThreeAResultState;
@@ -13,7 +13,7 @@ use crate::three_a::ThreeAResultState;
 ///
 /// На OnePlus 11 источник меток — `REALTIME`, то есть шкала `CLOCK_BOOTTIME` (00 C8, V2):
 /// та же, что у гироскопа. Отдельный тип, чтобы не спутать с `CLOCK_MONOTONIC` касаний.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct SensorTimestamp(i64);
 
@@ -34,7 +34,7 @@ impl SensorTimestamp {
 }
 
 /// Номер кадра в последовательности запросов (`frameNumber` колбэка результата).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct FrameNumber(pub i64);
 
@@ -50,7 +50,7 @@ pub enum ResultKey {
 }
 
 /// Сводка результата одного запроса. `None` в поле значит «HAL ключ не отдал».
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CaptureResultMeta {
     pub frame_number: FrameNumber,
     pub sensor_timestamp: Option<SensorTimestamp>,

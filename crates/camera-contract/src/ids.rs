@@ -1,6 +1,6 @@
 //! Кто есть кто среди камер: ID, роль объектива, направление и устройство камеры.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// ID камеры в терминах Camera2 (строка вроде `"2"`).
 ///
@@ -26,6 +26,14 @@ impl CameraId {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+/// Чтение из файла идёт через [`CameraId::new`]: пустой ID в файле — ошибка, а не молча принятое значение.
+impl<'de> Deserialize<'de> for CameraId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id = String::deserialize(deserializer)?;
+        Self::new(id).map_err(serde::de::Error::custom)
     }
 }
 
@@ -116,5 +124,13 @@ mod tests {
                 serde_json::json!(role.name())
             );
         }
+    }
+
+    #[test]
+    fn deserialization_goes_through_the_checked_constructor() {
+        let id: CameraId = serde_json::from_str("\"2\"").expect("непустой ID читается");
+        assert_eq!(id.as_str(), "2");
+        // Пустой ID в файле — ошибка, а не молча принятое значение в обход `CameraId::new`.
+        assert!(serde_json::from_str::<CameraId>("\"\"").is_err());
     }
 }

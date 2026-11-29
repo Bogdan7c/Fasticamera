@@ -115,6 +115,7 @@ pub(super) fn build_session(
         passport: Arc::new(passport),
         producer: env.producer.clone(),
         probe: env.cpu_probe.clone(),
+        cpu_access: env.config.raw_reader_cpu_access,
         diagnostics: Arc::clone(env.diagnostics),
         retirement: Arc::clone(env.retired_readers),
     })

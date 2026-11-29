@@ -48,7 +48,7 @@ DEFAULT_OUTPUT_DIR = Path(os.environ.get("FASTICAMERA_PROBE_OUT", Path.home() / 
 DEFAULT_JAVA_HOME = os.environ.get("JAVA_HOME", "/usr/lib/jvm/java-21-openjdk")
 DEFAULT_RUN_TIMEOUT_S = 120
 # Сценарии, которым двух минут мало: shading (прогрев + подбор экспозиции + 6 фаз, на каждый кадр CPU-распаковка 12,6 Мпикс).
-SCENARIO_TIMEOUT_S = {"shading": 600}
+SCENARIO_TIMEOUT_S = {"shading": 600, "series_write": 300}
 POLL_INTERVAL_S = 1.0
 
 

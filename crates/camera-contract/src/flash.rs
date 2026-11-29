@@ -15,7 +15,7 @@
 //!
 //! Здесь только данные и их инварианты; формулу и последовательность держит `camera-core`.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::auto_exposure::{CameraTag, ExposureProduct, MeasurementQuality};
 use crate::capture_result::SensorTimestamp;
@@ -60,12 +60,12 @@ pub enum FlashControl {
 
 /// Номер снимка со вспышкой. По нему кадр разового запроса опознаётся в кольце снимков
 /// ([`crate::three_a::RequestOrigin::FlashStill`]) — по запросу, а не по времени.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct FlashShotId(pub u64);
 
 /// Режим вспышки, который HAL сообщил в результате кадра (эхо `android.flash.mode`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FlashModeEcho {
     Off,
@@ -74,7 +74,7 @@ pub enum FlashModeEcho {
 }
 
 /// Состояние вспышки в результате кадра (`android.flash.state`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FlashState {
     /// У камеры нет вспышки.
@@ -90,7 +90,7 @@ pub enum FlashState {
 }
 
 /// Что HAL сообщил о вспышке на одном кадре. `None` — ключ не пришёл.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct FlashResult {
     pub mode: Option<FlashModeEcho>,
     pub state: Option<FlashState>,

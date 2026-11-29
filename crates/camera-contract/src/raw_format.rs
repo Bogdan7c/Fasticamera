@@ -1,11 +1,11 @@
 //! Формат RAW-буфера и мозаика цветного фильтра.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Формат RAW-потока (решение 21: RAW10 по умолчанию, RAW16 на выбор).
 ///
 /// `RAW_PRIVATE` сюда не входит: его раскладка непрозрачна (00 C4), наш ISP его читать не может.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RawFormat {
     /// Упакованный 10-битный (4 пикселя в 5 байтах), `AIMAGE_FORMAT_RAW10`.
@@ -25,7 +25,7 @@ impl RawFormat {
 
 /// Раскладка цветного фильтра в верхнем левом квадрате 2×2
 /// (`ACAMERA_SENSOR_INFO_COLOR_FILTER_ARRANGEMENT`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CfaLayout {
     Rggb,
@@ -44,7 +44,7 @@ pub enum CfaLayout {
 ///
 /// Решение 10: тип мозаики — часть паспорта кадра с первого дня, чтобы полное разрешение
 /// (сырой Quad Bayer) и RGBW-сенсоры не ломали архитектуру.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MosaicKind {
     /// Классический Bayer: период 2×2.
@@ -56,7 +56,7 @@ pub enum MosaicKind {
 }
 
 /// Мозаика конкретного буфера: вид и раскладка.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MosaicPattern {
     pub kind: MosaicKind,
     pub layout: CfaLayout,

@@ -327,8 +327,9 @@ const _: () = assert!(
     "usage GPU_SAMPLED_IMAGE разошёлся с заголовком NDK"
 );
 
-/// `AHARDWAREBUFFER_USAGE_CPU_READ_RARELY`: CPU изредка читает буфер. Нужен только отладочной пробе
-/// «0 копий» (`cpu_access_probe`): с ним gralloc выделяет буфер, который можно `lock`-нуть.
+/// `AHARDWAREBUFFER_USAGE_CPU_READ_RARELY`: CPU изредка читает буфер. Нужен отладочной пробе «0 копий»
+/// (`cpu_access_probe`) и сборке REC (запись серий, `reader_cpu_access`): с ним gralloc выделяет буфер,
+/// который можно `lock`-нуть.
 pub const USAGE_CPU_READ_RARELY: u64 = 1 << 1;
 
 #[cfg(target_os = "android")]

@@ -6,7 +6,7 @@
 //!   баланс белого — отдельный владелец белого в `camera-core` (контракт `white`), своего оценщика света нет;
 //! - здесь только нейтральные типы: ни Camera2, ни GPU.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, PoisonError};
 use thiserror::Error;
 
@@ -95,7 +95,7 @@ impl MeteringRegion {
 
 /// Номер запроса «сфокусируйся сюда». Новый тап — новый номер, поэтому повтор того же
 /// желаемого состояния не перезапускает фокус (движок уровневый: сравнивает номер).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct PointRequestId(pub u64);
 
@@ -123,7 +123,7 @@ pub enum AeAfLock {
 }
 
 /// Состояние автофокуса из результата (`ACAMERA_CONTROL_AF_STATE`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AfState {
     Inactive,
@@ -137,7 +137,7 @@ pub enum AfState {
 
 /// Состояние вендорского AE (`ACAMERA_CONTROL_AE_STATE`). Нужно только временному
 /// вендорскому AE 08 и диагностике; наш AE (08a) его не читает.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AeState {
     Inactive,
@@ -149,7 +149,7 @@ pub enum AeState {
 }
 
 /// Движется ли объектив (`ACAMERA_LENS_STATE`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LensState {
     Stationary,
@@ -157,7 +157,7 @@ pub enum LensState {
 }
 
 /// Мерцание сцены по детектору HAL (`ACAMERA_STATISTICS_SCENE_FLICKER`) — вход для 08a.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SceneFlicker {
     None,
@@ -333,7 +333,7 @@ impl ThreeACapabilities {
 }
 
 /// Номер серии с брекетингом.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct BurstId(pub u64);
 
@@ -382,7 +382,7 @@ impl ExposureBracket {
 
 /// Откуда пришёл результат: какой запрос его породил. Без этого кадры серии и кадр
 /// триггера фокуса не отличить от повторяющегося потока.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum RequestOrigin {
     /// Повторяющийся запрос потока.
@@ -400,7 +400,7 @@ pub enum RequestOrigin {
 
 /// Состояние автоматики, которое HAL сообщил в результате одного кадра.
 /// `None` в поле — HAL ключ не отдал (в RAW-only сессии AF_STATE нет вовсе, факт 08).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ThreeAResultState {
     pub af_state: Option<AfState>,
     pub ae_state: Option<AeState>,

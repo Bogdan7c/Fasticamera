@@ -23,6 +23,7 @@ import dev.fasticamera.probe.scenario.PlatformScenario
 import dev.fasticamera.probe.scenario.ProbeScenario
 import dev.fasticamera.probe.scenario.ScenarioArgs
 import dev.fasticamera.probe.scenario.ScenarioContext
+import dev.fasticamera.probe.scenario.SeriesWriteScenario
 import dev.fasticamera.probe.scenario.ShadingScenario
 import dev.fasticamera.probe.scenario.StreamScenario
 import dev.fasticamera.probe.scenario.ThreeAScenario
@@ -136,6 +137,7 @@ class ProbeActivity : Activity() {
         "dual" -> DualScenario()
         "heif" -> HeifScenario()
         "shading" -> ShadingScenario()
+        "series_write" -> SeriesWriteScenario()
         else -> null
     }
 

@@ -22,6 +22,7 @@ use std::sync::Arc;
 use camera_contract::frame_passport::{FrameCaptureDetails, StreamPassport};
 
 use super::deferred::Deferred;
+use super::lossless::StreamInterruptionCause;
 use super::state::{BufferedResult, HubState};
 use super::viewfinder_cell::PrimingAfterFlush;
 use super::{StreamEpoch, StreamStart};
@@ -194,12 +195,14 @@ impl HubState {
             // Показываемой нет: держать нечего (после `end_stream` всё уже отпущено).
             return None;
         }
-        let held_frames = self.pending.len()
-            + self.viewfinder.queued()
-            + self.ring.len()
-            + self.lossless.iter().map(|queue| queue.frames.len()).sum::<usize>();
+        let held_frames =
+            self.pending.len() + self.viewfinder.queued() + self.ring.len() + self.lossless.queued_frames();
         // Запас буфера видоискателя сохраняется: у нового показываемого первый кадр без повторного набора.
-        self.release_everything(PrimingAfterFlush::Keep, deferred);
+        self.release_everything(
+            PrimingAfterFlush::Keep,
+            StreamInterruptionCause::StandbyPromoted,
+            deferred,
+        );
         self.accounting.add(
             &self.accounting.frames_released_by_promotion,
             u64::try_from(held_frames).unwrap_or(u64::MAX),

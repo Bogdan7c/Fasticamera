@@ -6,6 +6,7 @@
 //!   ([`entry`]), реестр вендорских тегов ([`vendor`]), выбор рычага частоты ([`frame_rate_plan`]),
 //!   план записей запроса ([`request_plan`]), коды NDK → смысловые отказы ([`status_mapping`]),
 //!   таблица режимов сенсора ([`sensor_modes`]), сопоставление номеров кадров ([`frame_numbers`]), паспорт потока ([`stream_passport`]),
+//!   раскладка буфера кадра для чтения процессором ([`cpu_frame_layout`]), usage reader-а ([`reader_cpu_access`]),
 //!   слияние fence-ов ([`fence_fold`]), опустошение reader-а ([`reader_drain`]), отсрочка удаления
 //!   reader-ов ([`retired_readers`]), диагностика ([`diagnostics`]);
 //! * **тонкий слой NDK** (`android`, только под Android): RAII-владельцы объектов Camera2,
@@ -23,15 +24,18 @@ pub mod companion_stream;
 pub mod config;
 pub mod context_leak;
 pub mod cpu_access_probe;
+pub mod cpu_frame_layout;
 pub mod diagnostics;
 pub mod entry;
 pub mod fence_fold;
+pub mod fence_poll;
 pub mod flash_still_plan;
 pub mod frame_numbers;
 pub mod frame_rate_plan;
 pub mod metering_region;
 pub mod outstanding_frames;
 pub mod reader_counters;
+pub mod reader_cpu_access;
 pub mod reader_drain;
 pub mod request_controls_plan;
 pub mod request_origin;
@@ -56,7 +60,9 @@ mod fake_metadata;
 mod android;
 
 #[cfg(target_os = "android")]
-pub use android::{AndroidBackendParts, backend_factory};
+pub use android::{AndroidBackendParts, CpuFrameMapping, CpuFrameRead, backend_factory};
 pub use config::{AndroidCameraConfig, ConfigError};
 pub use cpu_access_probe::{CpuAccessProbe, CpuProbeMode};
+pub use cpu_frame_layout::{CpuFrameLayout, CpuFrameReadError};
 pub use diagnostics::{BackendDiagnostics, DiagnosticsSnapshot};
+pub use reader_cpu_access::RawReaderCpuAccess;

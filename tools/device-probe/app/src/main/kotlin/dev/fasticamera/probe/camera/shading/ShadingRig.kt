@@ -159,11 +159,17 @@ class ShadingRig(
     }
 }
 
-/** Строит запросы фазы: общие продуктовые настройки режима + управление конкретной фазы. */
+/**
+ * Строит запросы фазы: общие продуктовые настройки режима + управление конкретной фазы.
+ *
+ * [requestExtras] — добавки другого замера поверх продуктовых настроек (например, выдача данных OIS
+ * в `series_write`); по умолчанию пусто, и запросы те же, что мерил `shading`.
+ */
 class ShadingRequestFactory(
     private val mode: ShadingMode,
     private val focus: FocusCapabilities,
     private val characteristics: CameraCharacteristics,
+    private val requestExtras: (CaptureRequest.Builder) -> Unit = {},
 ) {
     fun build(device: CameraDevice, targets: List<Surface>, controls: PhaseControls, generation: Int): CaptureRequest {
         val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
@@ -179,6 +185,7 @@ class ShadingRequestFactory(
         applyFocus(builder, controls.focus)
         // Ключи не проглатываем: ошибка типа/тега прерывает шаг и попадает в отчёт.
         mode.vendorKeys().forEach { key -> key.applyTo(builder) }
+        requestExtras(builder)
         builder.setTag(generation)
         return builder.build()
     }

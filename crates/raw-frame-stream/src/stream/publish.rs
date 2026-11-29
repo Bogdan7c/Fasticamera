@@ -4,7 +4,6 @@ use camera_contract::frame_passport::{FrameCaptureMeta, RawFramePassport};
 
 use super::state::HubState;
 use super::state::PendingFrame;
-use super::{DefectReason, StreamDefect};
 use crate::counters::StreamAccounting;
 use crate::lease::{RawFrameLease, SharedFrame};
 use crate::producer_frame::ProducerFrame;
@@ -64,20 +63,8 @@ impl HubState {
     }
 
     /// `NeverDropSilently`: кадр либо в очереди, либо брак с событием — тихо не теряется.
+    /// Очереди с выключенным приёмом кадр не получают (решает `LosslessQueues`).
     fn give_to_lossless_queues(&mut self, lease: &RawFrameLease, deferred: &mut Deferred) {
-        for queue in &mut self.lossless {
-            let share = lease.share();
-            if queue.frames.len() >= queue.capacity {
-                StreamAccounting::bump(&self.accounting.lossless_defects);
-                queue.defects.push(StreamDefect {
-                    sequence: share.passport().sequence,
-                    sensor_timestamp: share.passport().sensor_timestamp,
-                    reason: DefectReason::QueueFull,
-                });
-                deferred.release_unused_later(share);
-            } else {
-                queue.frames.push_back(share);
-            }
-        }
+        self.lossless.offer(lease, &self.accounting, deferred);
     }
 }

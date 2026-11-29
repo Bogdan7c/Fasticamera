@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Сборка, установка и запуск Fasticamera на телефоне, затем живой logcat приложения.
 #
-#   scripts/device-deploy.sh [--variant debug|release] [--no-build] [--log-seconds N]
+#   scripts/device-deploy.sh [--variant debug|release|rec] [--no-build] [--log-seconds N]
 #
 # --log-seconds N — показать N секунд логов и выйти (по умолчанию logcat идёт до Ctrl-C).
 # Правило белого при возврате и скорость слежения — пункты экрана настроек (`app-config`, решение 347), параметров
@@ -31,7 +31,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if ! package="$(package_for_variant "$variant")"; then
-    log_error "вариант должен быть debug или release, а не '$variant'"
+    log_error "вариант должен быть debug, release или rec, а не '$variant'"
     exit "$EXIT_USAGE"
 fi
 if [[ -n "$log_seconds" && ! "$log_seconds" =~ ^[0-9]+$ ]]; then

@@ -26,6 +26,9 @@ use crate::device_config::{DeviceConfig, DeviceIdentityError};
 use crate::gpu_config::GpuConfig;
 use crate::photo_config::{PhotoConfig, PhotoConfigError};
 use crate::scenario::ScenarioConfig;
+#[cfg(feature = "raw-series")]
+use crate::series_recording::config::show_recorder_rows;
+use crate::series_recording::config::{RawSeriesConfigError, RawSeriesSection, SectionPresence, check_consistency};
 
 /// Тип сборки APK (`BuildConfig.BUILD_TYPE` на стороне Kotlin).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +36,8 @@ use crate::scenario::ScenarioConfig;
 pub enum BuildType {
     Debug,
     Release,
+    /// Сборка REC (denoise 01): как release, плюс запись серий RAW (cargo-фича `raw-series`).
+    Rec,
 }
 
 /// Фильтр логов в синтаксисе `tracing_subscriber::filter::Targets`:
@@ -122,6 +127,9 @@ struct RuntimeConfigJson {
     /// Приёмка на телефоне (`device-smoke.sh`) включает `in_memory` параметром запуска `settings_memory none`.
     #[serde(default)]
     app_config: StoreConfig,
+    /// Запись серий RAW (только сборка REC, denoise 01): каталог и параметры рекордера.
+    #[serde(default)]
+    raw_series: Option<RawSeriesSection>,
 }
 
 /// Проверенный конфиг нативной части.
@@ -141,12 +149,34 @@ pub struct RuntimeConfig {
     photo: PhotoConfig,
     look_presets: PresetStoreConfig,
     app_config: StoreConfig,
+    raw_series: Option<RawSeriesSection>,
 }
 
 impl RuntimeConfig {
     /// Разбирает JSON вида `{"build_type":"debug","log_filter":"debug"}`.
     pub fn from_json(config_json: &str) -> Result<Self, ConfigError> {
-        let parsed: RuntimeConfigJson = serde_json::from_str(config_json)?;
+        #[cfg_attr(
+            not(feature = "raw-series"),
+            expect(
+                unused_mut,
+                reason = "флаг строки рекордера ставится только в сборке с фичей raw-series"
+            )
+        )]
+        let mut parsed: RuntimeConfigJson = serde_json::from_str(config_json)?;
+        // Сборка REC ⇔ секция `raw_series` ⇔ чтение буфера процессором: рассогласование отвергает запуск с названием поля.
+        let section = if parsed.raw_series.is_some() {
+            SectionPresence::Present
+        } else {
+            SectionPresence::Absent
+        };
+        check_consistency(parsed.build_type, section, parsed.camera.android.raw_reader_cpu_access)?;
+        #[cfg(feature = "raw-series")]
+        if let Some(raw_series) = &parsed.raw_series {
+            raw_series.validate()?;
+            raw_series.validate_against_screen(parsed.camera_screen.screen.capture.capture_timeout_ms)?;
+            // Строка «Длина серии» есть только в REC (решение владельца): флаг ставит Rust, а не Kotlin.
+            show_recorder_rows(&mut parsed.camera_screen.screen);
+        }
         let validated_shell = parsed.shell.validate()?;
         // Пороги политики проверяет её конструктор; здесь — та же проверка заранее, чтобы
         // неверный конфиг отвергался целиком при initialize, а не позже при установке.
@@ -213,6 +243,7 @@ impl RuntimeConfig {
             photo: parsed.photo,
             look_presets: parsed.look_presets,
             app_config: parsed.app_config,
+            raw_series: parsed.raw_series,
         })
     }
 
@@ -288,6 +319,11 @@ impl RuntimeConfig {
         &self.app_config
     }
 
+    /// Секция записи серий RAW (`None` — не REC).
+    pub fn raw_series(&self) -> Option<&RawSeriesSection> {
+        self.raw_series.as_ref()
+    }
+
     /// Режим validation слоя Vulkan: секция `gpu` с учётом типа сборки.
     pub fn validation_mode(&self) -> gpu_vulkan::validation::ValidationMode {
         self.gpu.validation_mode(self.build_type)
@@ -329,6 +365,8 @@ pub enum ConfigError {
     LookPresets(#[from] look_presets::ConfigError),
     #[error("app_config: {0}")]
     AppConfig(#[from] app_config::ConfigError),
+    #[error("запись серий RAW (raw_series): {0}")]
+    RawSeries(#[from] RawSeriesConfigError),
     #[error(
         "render.release_receipt_budget_ms ({render_budget_ms}) должен быть меньше shell.surface_release_timeout_ms ({shell_timeout_ms})"
     )]
@@ -341,6 +379,9 @@ pub enum ConfigError {
 #[cfg(test)]
 #[path = "runtime_config_photo_tests.rs"]
 mod photo_tests;
+#[cfg(test)]
+#[path = "runtime_config_raw_series_tests.rs"]
+mod raw_series_tests;
 
 #[cfg(test)]
 #[path = "runtime_config_look_tests.rs"]

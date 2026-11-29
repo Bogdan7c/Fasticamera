@@ -5,7 +5,7 @@ use settings_contract::{
 };
 use ui_kit::list::{CheckState, RowAccessory, SwitchState};
 
-use super::config::{HeifQualityRow, SettingsPageConfig};
+use super::config::{HeifQualityRow, RecorderRows, SettingsPageConfig};
 use super::content::{GroupContent, RowContent, RowIntent, ToggleTarget};
 use super::labels;
 use super::text::SettingsPageText;
@@ -140,6 +140,20 @@ fn photo_group(inputs: &PageInputs<'_>) -> GroupContent {
     group(&text.groups.photo, rows, apply_moment_footnote(text, &shown_items))
 }
 
+/// Группа «Recorder» (только когда конфиг её показывает): длина серии RAW.
+fn recorder_group(inputs: &PageInputs<'_>) -> GroupContent {
+    let text = &inputs.config.text;
+    group(
+        &text.groups.recorder,
+        vec![choice_row(
+            SettingItem::SeriesLength,
+            &text.items.series_length,
+            labels::series_length_name(&text.values, inputs.settings.recorder.series_length).to_owned(),
+        )],
+        apply_moment_footnote(text, &[SettingItem::SeriesLength]),
+    )
+}
+
 /// Главная страница.
 pub(super) fn main_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
     let text = &inputs.config.text;
@@ -239,6 +253,9 @@ pub(super) fn main_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
         )],
         None,
     ));
+    if inputs.config.recorder_rows == RecorderRows::Shown {
+        groups.push(recorder_group(inputs));
+    }
     // Вход на «Advanced»: отдельная группа без подписи, только «название ›».
     groups.push(GroupContent {
         caption: None,

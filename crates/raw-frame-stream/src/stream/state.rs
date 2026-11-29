@@ -13,9 +13,10 @@ use camera_contract::raw_format::RawFormat;
 use shell_contract::sync_fence::GpuWaitFence;
 
 use super::deferred::Deferred;
+use super::lossless::{LosslessQueues, StreamInterruptionCause};
 use super::standby::StandbyEpochs;
 use super::viewfinder_cell::{PrimingAfterFlush, ViewfinderCell};
-use super::{StreamDefect, StreamEpoch, StreamStart};
+use super::{StreamEpoch, StreamStart};
 use crate::config::RawFrameStreamConfig;
 use crate::counters::StreamAccounting;
 use crate::lease::RawFrameLease;
@@ -35,13 +36,6 @@ pub(super) struct PendingFrame {
 pub(super) struct BufferedResult {
     pub(super) sensor_timestamp: SensorTimestamp,
     pub(super) details: FrameCaptureDetails,
-}
-
-/// Очередь одного потребителя «ни одного молча».
-pub(super) struct LosslessQueue {
-    pub(super) capacity: usize,
-    pub(super) frames: VecDeque<RawFrameLease>,
-    pub(super) defects: Vec<StreamDefect>,
 }
 
 pub(super) struct HubState {
@@ -68,7 +62,8 @@ pub(super) struct HubState {
     /// По возрастанию `sequence` (старейший спереди).
     pub(super) ring: VecDeque<RawFrameLease>,
     pub(super) ring_capacity: usize,
-    pub(super) lossless: Vec<LosslessQueue>,
+    /// Очереди потребителей «ни одного молча» (см. `lossless.rs`).
+    pub(super) lossless: LosslessQueues,
 }
 
 /// Размер одного RAW-кадра в байтах для расчёта бюджета кольца.
@@ -97,7 +92,7 @@ impl HubState {
             buffered_results: VecDeque::new(),
             ring: VecDeque::new(),
             ring_capacity: 0,
-            lossless: Vec::new(),
+            lossless: LosslessQueues::default(),
         }
     }
 
@@ -106,17 +101,12 @@ impl HubState {
         self.active && self.epoch == epoch
     }
 
-    pub(super) fn attach_lossless(&mut self, capacity: usize) -> usize {
-        self.lossless.push(LosslessQueue {
-            capacity,
-            frames: VecDeque::new(),
-            defects: Vec::new(),
-        });
-        self.lossless.len() - 1
-    }
-
     pub(super) fn begin_stream(&mut self, passport: Arc<StreamPassport>, deferred: &mut Deferred) -> StreamStart {
-        self.release_everything(PrimingAfterFlush::Refill, deferred);
+        self.release_everything(
+            PrimingAfterFlush::Refill,
+            StreamInterruptionCause::StreamRestarted,
+            deferred,
+        );
         self.epoch = self.allocate_epoch();
         self.active = true;
         self.ring_capacity = self.ring_capacity_for(&passport);
@@ -137,7 +127,11 @@ impl HubState {
         if !self.accepts(epoch) {
             return;
         }
-        self.release_everything(PrimingAfterFlush::Refill, deferred);
+        self.release_everything(
+            PrimingAfterFlush::Refill,
+            StreamInterruptionCause::StreamEnded,
+            deferred,
+        );
         self.active = false;
         self.ring_capacity = 0;
     }
@@ -156,7 +150,7 @@ impl HubState {
 
     /// План пула при данной ёмкости кольца (для показываемой и для тёплой эпохи одинаково).
     pub(super) fn pool_plan_for(&self, ring_capacity: usize) -> PoolPlan {
-        let lossless_total: usize = self.lossless.iter().map(|queue| queue.capacity).sum();
+        let lossless_total = self.lossless.pool_slots();
         PoolPlan {
             viewfinder: self.config.viewfinder_pool_cells(),
             pending_pairs: self.config.max_pending_frames,
@@ -175,7 +169,14 @@ impl HubState {
     /// Отпускает всё, что держит поток: ожидающие кадры, результаты, ячейку, кольцо, очереди.
     ///
     /// `priming` — набирает ли буфер видоискателя запас заново (конец потока) или сохраняет его (обмен ролей).
-    pub(super) fn release_everything(&mut self, priming: PrimingAfterFlush, deferred: &mut Deferred) {
+    /// `cause` — как назвать прерывание для потребителей «ни одного молча»; им оно сообщается,
+    /// только если поток действительно шёл (`active`), иначе отпускать и сообщать нечего.
+    pub(super) fn release_everything(
+        &mut self,
+        priming: PrimingAfterFlush,
+        cause: StreamInterruptionCause,
+        deferred: &mut Deferred,
+    ) {
         for pending in self.pending.drain(..) {
             StreamAccounting::bump(&self.accounting.frames_missing_meta_stopped);
             deferred.return_untouched_later(pending.frame);
@@ -187,10 +188,10 @@ impl HubState {
         for lease in self.ring.drain(..) {
             deferred.release_unused_later(lease);
         }
-        for queue in &mut self.lossless {
-            for lease in queue.frames.drain(..) {
-                deferred.release_unused_later(lease);
-            }
+        if self.active {
+            self.lossless.interrupt_all(cause, deferred);
+        } else {
+            self.lossless.release_without_interruption(deferred);
         }
     }
 }

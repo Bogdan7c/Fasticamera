@@ -1,0 +1,200 @@
+{
+  "format": "fasticamera-raw-series",
+  "version": 1,
+  "series_id": "fixture-v1",
+  "origin": {
+    "kind": "shutter"
+  },
+  "requested": {
+    "length": {
+      "kind": "frames",
+      "count": 3
+    },
+    "regions": [
+      {
+        "shape": "whole_buffer",
+        "name": "full"
+      },
+      {
+        "shape": "crop",
+        "name": "center",
+        "rect": {
+          "left": 4,
+          "top": 2,
+          "size": {
+            "width": 8,
+            "height": 4
+          }
+        }
+      }
+    ]
+  },
+  "environment": {
+    "app_build": "test-build 0.1.0",
+    "device": "test-device"
+  },
+  "stream": {
+    "camera": "2",
+    "raw_format": "raw10",
+    "buffer_size": {
+      "width": 16,
+      "height": 8
+    },
+    "readout": "four_by_three",
+    "valid_area": {
+      "left": 0,
+      "top": 0,
+      "size": {
+        "width": 16,
+        "height": 8
+      }
+    },
+    "sensor_area": {
+      "active_array": {
+        "width": 16,
+        "height": 8
+      },
+      "rect": {
+        "left": 0,
+        "top": 0,
+        "size": {
+          "width": 16,
+          "height": 8
+        }
+      }
+    },
+    "mosaic": {
+      "kind": "bayer",
+      "layout": "rggb"
+    },
+    "static_levels": {
+      "black_level_pattern": [
+        64,
+        64,
+        64,
+        64
+      ],
+      "white_level": 1023
+    },
+    "vendor_processing": {
+      "lens_shading": "applied_by_vendor"
+    },
+    "lens_shading": {
+      "state": "calibrated",
+      "camera": "2",
+      "active_array": {
+        "width": 16,
+        "height": 8
+      },
+      "grid_columns": 2,
+      "grid_rows": 2,
+      "points": [
+        [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        [
+          1.2345679,
+          1.1,
+          1.1,
+          1.3
+        ],
+        [
+          1.5,
+          1.4000001,
+          1.4,
+          1.7
+        ],
+        [
+          2.7182817,
+          2.0,
+          2.0,
+          3.1415927
+        ]
+      ]
+    },
+    "sensor_orientation": "degrees90",
+    "frame_rate": 60,
+    "frame_rate_mechanism": {
+      "kind": "hal_default"
+    },
+    "color_calibration": []
+  },
+  "buffer": {
+    "format": "raw10",
+    "width": 16,
+    "height": 8,
+    "row_stride_bytes": 24,
+    "buffer_bytes": 192
+  },
+  "regions": [
+    {
+      "name": "full",
+      "kind": "whole_buffer",
+      "rect": {
+        "left": 0,
+        "top": 0,
+        "size": {
+          "width": 16,
+          "height": 8
+        }
+      },
+      "stored_row_bytes": 24,
+      "stored_rows": 8,
+      "bytes_per_frame": 192
+    },
+    {
+      "name": "center",
+      "kind": "crop",
+      "rect": {
+        "left": 4,
+        "top": 2,
+        "size": {
+          "width": 8,
+          "height": 4
+        }
+      },
+      "stored_row_bytes": 10,
+      "stored_rows": 4,
+      "bytes_per_frame": 40
+    }
+  ],
+  "frame_bytes": 232,
+  "started": {
+    "boottime": 4999000000,
+    "wall_clock_millis": 1800000000000
+  },
+  "start_facts": {
+    "thermal": {
+      "status": "none",
+      "headroom": 0.5
+    },
+    "free_space_bytes": 10000000000
+  },
+  "end_facts": {
+    "thermal": {
+      "status": "none",
+      "headroom": 0.5
+    },
+    "free_space_bytes": 10000000000
+  },
+  "outcome": {
+    "state": "completed_with_skips"
+  },
+  "counters": {
+    "written": 3,
+    "skipped": {
+      "queue_overflow": 1
+    },
+    "interruptions": 0,
+    "camera_dropped_frames": 2
+  },
+  "gyro": {
+    "samples": 5,
+    "first": 4990000000,
+    "last": 5000000000,
+    "largest_gap_nanos": 2500000
+  }
+}

@@ -52,6 +52,7 @@ pub fn stream_delta(before: &RawStreamCounters, after: &RawStreamCounters) -> Ra
         // Кадры снимков со вспышкой (14d), найденные в кольце по метке запроса: накопление.
         ring_flash_picks_found: grew(before.ring_flash_picks_found, after.ring_flash_picks_found),
         lossless_defects: grew(before.lossless_defects, after.lossless_defects),
+        lossless_frames_queued: grew(before.lossless_frames_queued, after.lossless_frames_queued),
         released_after_fence: grew(before.released_after_fence, after.released_after_fence),
         released_unused: grew(before.released_unused, after.released_unused),
         leaked_leases: grew(before.leaked_leases, after.leaked_leases),

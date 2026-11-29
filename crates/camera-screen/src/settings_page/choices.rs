@@ -4,8 +4,9 @@
 
 use settings_contract::{
     ALLOWED_TIMER_SECONDS, AppSettings, ApplyMoment, EncoderQuality, EvRange, EvStep, FlickerProtection,
-    LensShadingSetting, MediaFolder, MeteringOwner, PhotoFormat, SettingChange, SettingItem, ShadingStrength,
-    StartupPreset, ThumbSide, TimerSeconds, TimerSlotsDraft, UserPresetKey, WhiteFollowSpeed, WhiteOnReturn,
+    LensShadingSetting, MediaFolder, MeteringOwner, PhotoFormat, SeriesLength, SettingChange, SettingItem,
+    ShadingStrength, StartupPreset, ThumbSide, TimerSeconds, TimerSlotsDraft, UserPresetKey, WhiteFollowSpeed,
+    WhiteOnReturn,
 };
 
 use super::content::{GroupContent, RowContent, RowIntent};
@@ -208,6 +209,19 @@ pub(super) fn choice_groups(inputs: &PageInputs<'_>, item: SettingItem) -> Vec<G
             })
             .collect();
             single_group(rows, footnote_of(inputs, item, &footnotes.media_folder))
+        }
+        SettingItem::SeriesLength => {
+            let rows = SeriesLength::ALL
+                .into_iter()
+                .map(|length| {
+                    option_row(
+                        labels::series_length_name(values, length),
+                        settings.recorder.series_length == length,
+                        SettingChange::SeriesLength(length),
+                    )
+                })
+                .collect();
+            single_group(rows, footnote_of(inputs, item, &footnotes.series_length))
         }
         SettingItem::TimerSlots => timer_groups(inputs, settings),
         SettingItem::StartupPreset => startup_preset_groups(inputs, settings),

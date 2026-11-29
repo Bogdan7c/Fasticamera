@@ -102,6 +102,7 @@ pub mod scenario;
 pub mod scope_effects;
 pub mod scope_labels;
 pub mod screen_scenario_config;
+pub mod series_recording;
 pub mod stage_budget_scope_page_config;
 pub mod stage_budget_surface_config;
 pub mod still_camera_catalog;

@@ -8,6 +8,7 @@ use crate::exposure::ExposureSettings;
 use crate::look::LookSettings;
 use crate::photo::PhotoSettings;
 use crate::preserve::PreserveSettings;
+use crate::recorder::RecorderSettings;
 use crate::timer::TimerSlots;
 use crate::white::WhiteSettings;
 
@@ -34,4 +35,6 @@ pub struct AppSettings {
     pub feedback: FeedbackSettings,
     /// Дополнительно.
     pub advanced: AdvancedSettings,
+    /// Рекордер серий RAW (значение есть во всех сборках, строка экрана — только в сборке REC).
+    pub recorder: RecorderSettings,
 }

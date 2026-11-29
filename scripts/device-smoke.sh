@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
 # Smoke-сценарий на телефоне: запуск по intent-параметру и проверка строки результата.
 #
-#   scripts/device-smoke.sh [--variant debug|release] [--no-build] [--timeout SEC] [--artifacts-dir DIR]
+#   scripts/device-smoke.sh [--variant debug|release|rec] [--no-build] [--timeout SEC] [--artifacts-dir DIR]
 #                           [--stages LIST] [--surface PLACE] [--scope-page PAGE] [--ab-window-ms MS] [--ab-pairs N] [--endurance-ms MS]
 #                           [--unchanged-frame skip|always] [--exposure-controller own|vendor] [--neutral-card] [--keep-captures] [--stop-app-after]
 #                           [--saturation-workloads LIST] [--saturation-measure-ms MS] [--saturation-warmup-ms MS]
-#                           [--tone-base agx|aces|filmic|legacy]
+#                           [--tone-base agx|aces|filmic|legacy] [--raw-series-plan JSON]
 #                           <сценарий>
 #
 # Сценарии (--timeout в скобках): hello, panic (debug), lifecycle, permission (60), motion, platform,
 # render (120), render-lifecycle (400), ahb-import и gpu-fence (60); камера: camera-catalog (30, сверка с
 # dumpsys), camera-stream (120), camera-evict (debug, 90; сам запускает системную камеру); поток 05:
 # raw-stream (120), raw-stream-endurance (420), raw-stream-cpu-probe (debug, 60).
+# Запись серий RAW (denoise 01, ТОЛЬКО --variant rec): raw-series (180 по умолчанию; снять серию по плану --raw-series-plan JSON,
+# обязателен): {"camera_id":"2","manual":{"iso":100,"exposure_ns":8333333}|null,"target":{"frames":N}|{"duration_ms":N},
+# "regions":"full"|["center","corner_top_left","corner_bottom_right"],"crop_size":[W,H],"settle_ms":N}. Серия лежит на телефоне в
+# Android/data/dev.fasticamera.rec/files/raw-series (забрать: scripts/raw_series_pull.py). JSON без одинарных кавычек.
 # Видоискатель 07: viewfinder (120; ISP за минуту: к/с, GPU, AWB, задержка, скриншоты; --neutral-card —
 # ещё и «серая карта в центре вышла серой», телефон наведён на карту); viewfinder-latency (240; ABBA
 # двух профилей baseline / tuned: 6 окон × 20 с = 120 с + запуск); viewfinder-stage-budget (~6 мин на строку, по умолчанию 9 строк = 3600;
@@ -132,6 +136,8 @@ saturation_workloads=""
 saturation_measure_ms=""
 saturation_warmup_ms=""
 tone_base=""
+raw_series_plan=""
+timeout_given=false
 neutral_card=false
 keep_captures=false
 scenario=""
@@ -140,7 +146,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --variant) variant="${2:-}"; shift 2 ;;
         --no-build) should_build=false; shift ;;
-        --timeout) timeout_seconds="${2:-}"; shift 2 ;;
+        --timeout) timeout_seconds="${2:-}"; timeout_given=true; shift 2 ;;
         --artifacts-dir) artifacts_dir="${2:-}"; shift 2 ;;
         --stages) stages="${2:-}"; shift 2 ;;
         --surface) surface="${2:-}"; shift 2 ;;
@@ -155,6 +161,7 @@ while [[ $# -gt 0 ]]; do
         --saturation-measure-ms) saturation_measure_ms="${2:-}"; shift 2 ;;
         --saturation-warmup-ms) saturation_warmup_ms="${2:-}"; shift 2 ;;
         --tone-base) tone_base="${2:-}"; shift 2 ;;
+        --raw-series-plan) raw_series_plan="${2:-}"; shift 2 ;;
         --neutral-card) neutral_card=true; shift ;;
         --keep-captures) keep_captures=true; shift ;;
         -h|--help) usage; exit "$EXIT_OK" ;;
@@ -174,10 +181,33 @@ if [[ -z "$scenario" ]]; then
     exit "$EXIT_USAGE"
 fi
 if ! package="$(package_for_variant "$variant")"; then
-    log_error "вариант должен быть debug или release, а не '$variant'"
+    log_error "вариант должен быть debug, release или rec, а не '$variant'"
     exit "$EXIT_USAGE"
 fi
 # Строки таблицы — только имена через запятую (их проверит Rust при initialize); ничего, что сломает adb shell.
+# План серии — строка JSON; на устройстве её разбирает командная оболочка, поэтому уходит в одинарных кавычках,
+# а одинарной кавычки внутри быть не может.
+if [[ "$scenario" == "raw-series" ]]; then
+    if [[ "$variant" != "rec" ]]; then
+        log_error "сценарий raw-series есть только в сборке REC: --variant rec"
+        exit "$EXIT_USAGE"
+    fi
+    if [[ -z "$raw_series_plan" ]]; then
+        log_error "сценарию raw-series нужен план: --raw-series-plan '{\"camera_id\":\"2\",...}'"
+        exit "$EXIT_USAGE"
+    fi
+    if [[ "$timeout_given" == false ]]; then
+        timeout_seconds=180
+    fi
+fi
+if [[ -n "$raw_series_plan" && "$scenario" != "raw-series" ]]; then
+    log_error "--raw-series-plan имеет смысл только для raw-series"
+    exit "$EXIT_USAGE"
+fi
+if [[ "$raw_series_plan" == *"'"* ]]; then
+    log_error "--raw-series-plan не может содержать одинарную кавычку"
+    exit "$EXIT_USAGE"
+fi
 if [[ -n "$stages" && ! "$stages" =~ ^[a-z0-9_]+(,[a-z0-9_]+)*$ ]]; then
     log_error "--stages ждёт имена строк через запятую (levels,tone,whole_viewfinder), а не '$stages'"
     exit "$EXIT_USAGE"
@@ -320,8 +350,8 @@ if scenario_resets_camera_permission "$scenario"; then
     }
 fi
 
-stop_other_variant "$serial" "$variant" || {
-    log_error "не удалось остановить второй вариант приложения перед запуском"
+stop_other_variants "$serial" "$variant" || {
+    log_error "не удалось остановить прочие варианты приложения перед запуском"
     exit "$EXIT_BUILD_OR_INSTALL_FAILED"
 }
 since_epoch="$(device_epoch_timestamp "$serial")"
@@ -337,6 +367,7 @@ start_activity "$serial" "$package" -e scenario "$scenario" ${stages:+-e stages 
     ${saturation_warmup_ms:+-e saturation_warmup_ms "$saturation_warmup_ms"} \
     ${exposure_controller:+-e exposure_controller "$exposure_controller"} \
     ${tone_base:+-e tone_base "$tone_base"} \
+    ${raw_series_plan:+-e raw_series_plan "'$raw_series_plan'"} \
     -e white_memory none \
     -e settings_memory none ||
     exit "$EXIT_BUILD_OR_INSTALL_FAILED"

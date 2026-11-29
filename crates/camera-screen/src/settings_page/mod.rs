@@ -18,7 +18,7 @@ mod text;
 #[path = "content_tests.rs"]
 mod content_tests;
 
-pub use config::{HeifQualityRow, SettingsPageConfig, SettingsPageConfigError};
+pub use config::{HeifQualityRow, RecorderRows, SettingsPageConfig, SettingsPageConfigError};
 pub use content::{GroupContent, PageContent, RowContent, RowIntent, ToggleTarget};
 pub use pages::PageInputs;
 pub use text::{FootnoteTexts, GroupCaptions, ItemLabels, NoticeText, NoticeTexts, SettingsPageText, ValueTexts};
@@ -50,6 +50,7 @@ fn item_title(text: &SettingsPageText, item: SettingItem) -> &str {
         SettingItem::LensShading => &items.lens_shading,
         SettingItem::Metering => &items.metering,
         SettingItem::MediaFolder => &items.media_folder,
+        SettingItem::SeriesLength => &items.series_length,
         // Сетка и уровень живут в шторке, своих страниц у них нет.
         SettingItem::Grid | SettingItem::Level => "",
     }

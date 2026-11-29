@@ -72,6 +72,10 @@ struct ShellWiring {
     /// сирот при следующем старте (`still_orphan_sweep`). `None` — работает запасной фейк.
     /// Под `Mutex` ради `Sync` статика (внутри приёмник канала); замок не берётся: служба только держится живой.
     _still_service: Mutex<Option<photo_output::service::StillService>>,
+    /// Запись серий RAW (сборка REC) живёт весь процесс, как и служба снимков: гироскоп включён постоянно, плашка
+    /// статуса и рабочие потоки останавливаются только со смертью процесса.
+    #[cfg(feature = "raw-series")]
+    _raw_series: Mutex<Option<crate::series_recording::session::RawSeriesSession>>,
 }
 
 static SHELL_WIRING: OnceLock<ShellWiring> = OnceLock::new();
@@ -130,6 +134,9 @@ pub fn ensure_installed(
     let validation = config.validation_mode();
     // Поток кадров один на процесс: его концы получают и рендер (видоискатель), и камера (производитель).
     let raw_stream = create_raw_stream(&config.camera().raw_stream);
+    // Сборка REC: очередь рекордера входит в план пула камеры, поэтому подключается ДО старта камеры.
+    #[cfg(feature = "raw-series")]
+    let rec_attachment = crate::series_recording::wiring::attach(config, &raw_stream.stream);
     // Калибровка виньетирования вшита в сборку и сверяется с телефоном (`device.make/model`): битый профиль
     // останавливает запуск явной ошибкой, чужой телефон — пустой набор с записью в лог.
     let lens_shading = embedded_lens_shading(config.device())?;
@@ -183,9 +190,40 @@ pub fn ensure_installed(
     still
         .plan_settings
         .replace(still_plan_settings_of(&settings.snapshot.settings));
+    // Сборка REC: затвор пишет серии вместо фото, плашка записи делит экран подсказок со сценариями.
+    #[cfg(feature = "raw-series")]
+    let rec = rec_attachment.map(|attachment| {
+        attachment.start(
+            crate::series_recording::wiring::RecServices {
+                motion: services.clone(),
+                gyro_request: services.default_gyro_request(),
+                thermal: services.clone(),
+                prompts: services.clone(),
+                series_length: Arc::new(settings.store.clone()),
+            },
+            config.device(),
+            config.camera_screen(),
+        )
+    });
+    #[cfg(feature = "raw-series")]
+    let (capture, rec_prompts, rec_session) = match rec {
+        Some(rec) => (rec.capture, rec.scenario_prompts, rec.session),
+        None => (still.capture, None, None),
+    };
+    #[cfg(not(feature = "raw-series"))]
+    let capture = still.capture;
+    #[allow(
+        unused_mut,
+        reason = "в сборке REC сервис подсказок подменяется обёрткой с правом на плашку"
+    )]
+    let mut router_services = shell_services(&services);
+    #[cfg(feature = "raw-series")]
+    if let Some(prompts) = rec_prompts {
+        router_services.operator_prompt = prompts;
+    }
     let (router, starter) = EventRouter::new(RouterParts {
         events: handles.events,
-        services: shell_services(&services),
+        services: router_services,
         thermal_policy,
         scenario_config: *config.scenarios(),
         gyro_request: services.default_gyro_request(),
@@ -194,7 +232,7 @@ pub fn ensure_installed(
         gpu,
         camera,
         camera_screen: config.camera_screen().clone(),
-        capture: still.capture,
+        capture,
         look: Some(look.handle),
         settings: Some(SettingsWiring {
             store: settings.store.clone(),
@@ -223,6 +261,8 @@ pub fn ensure_installed(
         .set(ShellWiring {
             starter,
             _still_service: Mutex::new(still.service),
+            #[cfg(feature = "raw-series")]
+            _raw_series: Mutex::new(rec_session),
         })
         .is_err()
     {

@@ -28,6 +28,7 @@ use raw_frame_stream::{RawFrameProducer, StandbyBegin, StreamEpoch, StreamStart}
 
 use crate::cpu_access_probe::CpuAccessProbe;
 use crate::diagnostics::BackendDiagnostics;
+use crate::reader_cpu_access::{RawReaderCpuAccess, reader_usage};
 use crate::retired_readers::{RetirableReader, RetiredReaders};
 use crate::status_mapping::media_backend_failure;
 use crate::tags;
@@ -84,6 +85,8 @@ pub(super) struct ReaderSpec {
     pub passport: Arc<StreamPassport>,
     pub producer: RawFrameProducer,
     pub probe: CpuAccessProbe,
+    /// Кто, кроме GPU, читает буферы кадров (из конфига; от этого зависит usage reader-а).
+    pub cpu_access: RawReaderCpuAccess,
     pub diagnostics: Arc<BackendDiagnostics>,
     pub retirement: Arc<RetiredNdkReaders>,
 }
@@ -129,6 +132,7 @@ impl RawReader {
             passport,
             producer,
             probe,
+            cpu_access,
             diagnostics,
             retirement,
         } = spec;
@@ -158,11 +162,7 @@ impl RawReader {
             RawFormat::Raw10 => tags::IMAGE_FORMAT_RAW10,
             RawFormat::Raw16 => tags::IMAGE_FORMAT_RAW16,
         };
-        let usage = if probe.is_armed() {
-            tags::USAGE_GPU_SAMPLED_IMAGE | tags::USAGE_CPU_READ_RARELY
-        } else {
-            tags::USAGE_GPU_SAMPLED_IMAGE
-        };
+        let usage = reader_usage(cpu_access, probe.is_armed());
 
         let mut reader: *mut ndk::AImageReader = ptr::null_mut();
         // SAFETY: аргументы — обычные числа, `reader` — валидное выходное место.

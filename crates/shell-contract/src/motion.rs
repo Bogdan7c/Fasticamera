@@ -12,14 +12,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::clock::BoottimeNanos;
 use crate::gravity::GravitySubscription;
 
 /// Угловая скорость в радианах в секунду по осям устройства Android
 /// (x — вправо по экрану, y — вверх по экрану, z — из экрана к пользователю).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct AngularVelocity {
     pub x_rad_per_s: f32,
     pub y_rad_per_s: f32,
@@ -27,7 +27,7 @@ pub struct AngularVelocity {
 }
 
 /// Одно показание гироскопа.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct GyroSample {
     pub time: BoottimeNanos,
     pub velocity: AngularVelocity,
@@ -356,5 +356,20 @@ mod tests {
     fn sampling_period_matches_rate() {
         let rate = SensorRate::new(NonZeroU32::new(400).expect("частота"));
         assert_eq!(rate.sampling_period(), Duration::from_micros(2_500));
+    }
+
+    #[test]
+    fn gyro_sample_roundtrips_through_json_bit_for_bit() {
+        let original = GyroSample {
+            time: BoottimeNanos::from_nanos(123_456_789_012),
+            velocity: AngularVelocity {
+                x_rad_per_s: 0.1,
+                y_rad_per_s: -3.0e-5,
+                z_rad_per_s: 7.123_456_7,
+            },
+        };
+        let line = serde_json::to_string(&original).expect("запись");
+        let restored: GyroSample = serde_json::from_str(&line).expect("чтение");
+        assert_eq!(restored, original);
     }
 }

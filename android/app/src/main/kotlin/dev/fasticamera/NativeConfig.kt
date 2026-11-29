@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
+import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -86,6 +87,16 @@ import org.json.JSONObject
  * `saturation_warmup_ms`, секция `camera.scenarios.saturation`, 16a P4b). Имена работ Kotlin не разбирает, а передаёт
  * как есть: неизвестное имя и неверные числа Rust отвергает при initialize.
  *
+ * `rawSeriesDirectory` — внешний каталог приложения (`getExternalFilesDir(null)` = `Android/data/<пакет>/files`), куда
+ * сборка REC пишет серии RAW (denoise 01). Только в REC (`BuildConfig.BUILD_TYPE == "rec"`): в других сборках поля
+ * нет, а строгий разбор Rust не знает секции `raw_series`. Вместе с каталогом REC просит у reader-а камеры чтение
+ * буфера процессором (`camera.android.raw_reader_cpu_access = "gpu_and_cpu_read"`).
+ *
+ * `rawSeriesPlan` — план сценария `raw-series` одной строкой JSON (intent-параметр `raw_series_plan`, секция
+ * `camera.scenarios.raw_series`, denoise 01). Kotlin разбирает строку только как JSON и кладёт объект как есть:
+ * поля и значения плана проверяет Rust (неизвестное поле — отказ initialize). Невалидный JSON — громкое исключение
+ * при запуске, а не молча пропущенный план.
+ *
  * `untrustedOpticalAxisCameras` — ID камер, чьей оптической оси из калибровки HAL верить нельзя (профиль
  * телефона из `fasticamera.zoom.untrustedOpticalAxisCameras`, поле `camera.engine.zoom.untrusted_optical_axis_cameras`).
  * Пустой список в JSON не попадает: Rust берёт пустое умолчание. ID проверяет Rust.
@@ -114,6 +125,8 @@ data class NativeConfig(
     val surfaceEdgeAlpha: String? = null,
     val surfaceEdgeWidthPt: String? = null,
     val untrustedOpticalAxisCameras: List<String> = emptyList(),
+    val rawSeriesDirectory: String? = null,
+    val rawSeriesPlan: String? = null,
 ) {
     fun toJson(): String {
         val json = JSONObject()
@@ -152,6 +165,8 @@ data class NativeConfig(
             scenarios.put("saturation", saturation)
         }
         val camera = JSONObject()
+        // План серии — в той же секции `camera.scenarios`, рядом с остальными сценариями (не затирает их).
+        rawSeriesPlan?.let { plan -> scenarios.put("raw_series", JSONObject(plan)) }
         if (scenarios.length() > 0) {
             camera.put("scenarios", scenarios)
         }
@@ -162,9 +177,14 @@ data class NativeConfig(
             val zoom = JSONObject().put("untrusted_optical_axis_cameras", JSONArray(untrustedOpticalAxisCameras))
             camera.put("engine", JSONObject().put("zoom", zoom))
         }
+        // Сборка REC: серии пишутся процессором из буфера камеры, значит reader обязан быть создан с CPU-usage.
+        rawSeriesDirectory?.let {
+            camera.put("android", JSONObject().put("raw_reader_cpu_access", "gpu_and_cpu_read"))
+        }
         if (camera.length() > 0) {
             json.put("camera", camera)
         }
+        rawSeriesDirectory?.let { directory -> json.put("raw_series", JSONObject().put("directory", directory)) }
         val tone = JSONObject()
         toneContrast?.let { value -> tone.put("contrast", numberOrRaw(value)) }
         toneDisplayMiddleGray?.let { value -> tone.put("display_middle_gray", numberOrRaw(value)) }
@@ -239,6 +259,9 @@ data class NativeConfig(
         /** Intent-параметр с числом пар A/B замера тока на строку (строка с целым числом). */
         const val EXTRA_AB_PAIRS = "ab_pairs"
 
+        /** Intent-параметр с планом сценария `raw-series` (одна строка JSON, только сборка REC). */
+        const val EXTRA_RAW_SERIES_PLAN = "raw_series_plan"
+
         /** Intent-параметр со списком работ `gpu-saturation-bench` через запятую (имена каталога). */
         const val EXTRA_SATURATION_WORKLOADS = "saturation_workloads"
 
@@ -287,7 +310,11 @@ data class NativeConfig(
         fun systemReducesMotion(contentResolver: ContentResolver): Boolean =
             Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1.0f) == 0.0f
 
-        fun fromIntent(intent: Intent, contentResolver: ContentResolver): NativeConfig = NativeConfig(
+        fun fromIntent(
+            intent: Intent,
+            contentResolver: ContentResolver,
+            externalFilesDirectory: File?,
+        ): NativeConfig = NativeConfig(
             buildType = BuildConfig.BUILD_TYPE,
             logFilter = intent.getStringExtra(EXTRA_LOG_FILTER) ?: BuildConfig.LOG_FILTER,
             stageBudgetRows = intent.getStringExtra(EXTRA_STAGE_BUDGET_ROWS)
@@ -335,6 +362,25 @@ data class NativeConfig(
                 .split(',')
                 .map { it.trim() }
                 .filter { it.isNotEmpty() },
+            rawSeriesDirectory = rawSeriesDirectoryFor(externalFilesDirectory),
+            rawSeriesPlan = intent.getStringExtra(EXTRA_RAW_SERIES_PLAN),
         )
+
+        /** Сборка, которая пишет серии RAW (`rec`): единственная, чьему конфигу нужен каталог серий. */
+        private const val REC_BUILD_TYPE = "rec"
+
+        /**
+         * Каталог серий для сборки REC; для остальных сборок `null` (поля в JSON нет). Нет внешнего каталога у REC —
+         * громкий отказ запуска: записывать серии некуда, а молча работать без записи нельзя.
+         */
+        fun rawSeriesDirectoryFor(externalFilesDirectory: File?): String? {
+            if (BuildConfig.BUILD_TYPE != REC_BUILD_TYPE) {
+                return null
+            }
+            val directory = checkNotNull(externalFilesDirectory) {
+                "сборка REC: внешний каталог приложения недоступен (getExternalFilesDir вернул null), серии писать некуда"
+            }
+            return directory.absolutePath
+        }
     }
 }

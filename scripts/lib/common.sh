@@ -30,35 +30,49 @@ log_error() {
     printf 'ошибка: %s\n' "$*" >&2
 }
 
-# Имя пакета для варианта сборки (debug и release стоят рядом, решение владельца сессии 01).
+# Варианты сборки, которые стоят на телефоне рядом (каждый — свой пакет и своя иконка).
+# debug и release — решение владельца сессии 01; rec — сборка записи серий RAW (denoise 01).
+readonly FASTICAMERA_VARIANTS=(debug release rec)
+
+# Имя пакета для варианта сборки.
 package_for_variant() {
     case "$1" in
         debug) printf 'dev.fasticamera.debug\n' ;;
         release) printf 'dev.fasticamera\n' ;;
+        rec) printf 'dev.fasticamera.rec\n' ;;
         *) return 1 ;;
     esac
 }
 
-# Пакет второго варианта сборки (debug ↔ release): оба стоят на телефоне рядом.
-other_variant_package() {
-    case "$1" in
-        debug) package_for_variant release ;;
-        release) package_for_variant debug ;;
-        *) return 1 ;;
-    esac
+# Пакеты всех ПРОЧИХ вариантов (по одному в строке): всё, кроме `$1`. Неизвестный вариант — код 1.
+other_variant_packages() {
+    package_for_variant "$1" >/dev/null || return 1
+    local candidate
+    for candidate in "${FASTICAMERA_VARIANTS[@]}"; do
+        if [[ "$candidate" != "$1" ]]; then
+            package_for_variant "$candidate"
+        fi
+    done
 }
 
-# Останавливает второй вариант нашего приложения перед запуском сценария.
+# Останавливает все прочие наши пакеты перед запуском сценария.
 # Зачем (дефект 13a): `am start -S` останавливает только свой пакет. Прогон release сразу после debug
 # застал живой debug-процесс: он ещё повторял свою строку FASTICAMERA_RESULT (повтор результата,
 # решение 58), и ожидание приняло её за итог release, а сам release-прогон никто не дождался. К тому же
-# фоновый вариант держит камеру. `force-stop` касается только нашего пакета; не установлен — no-op.
-stop_other_variant() {
+# фоновый вариант держит камеру. `force-stop` касается только наших пакетов; не установлен — no-op.
+#
+# ВАЖНО (сборка REC): ни один скрипт проекта не делает `adb uninstall` и `pm clear` пакета
+# `dev.fasticamera.rec`. Удаление или очистка стирают его каталог `Android/data/<пакет>/files`, где лежат
+# серии RAW, ещё не перенесённые на ПК. Установка только `install -r` (с сохранением данных); `force-stop`
+# данные не трогает. Это закреплено тестом `scripts/tests/test_device_variants.py`.
+stop_other_variants() {
     local serial="$1" variant="$2"
-    local other_package
-    other_package="$(other_variant_package "$variant")" || return 1
-    log_step "остановка второго варианта $other_package"
-    adb -s "$serial" shell am force-stop "$other_package"
+    local other_packages other_package
+    other_packages="$(other_variant_packages "$variant")" || return 1
+    while IFS= read -r other_package; do
+        log_step "остановка второго варианта $other_package"
+        adb -s "$serial" shell am force-stop "$other_package" || return 1
+    done <<<"$other_packages"
 }
 
 # Путь к APK варианта после `gradlew assemble<Variant>`.

@@ -88,7 +88,7 @@ pub use screen::{
     CalibrationTouchTargets, CameraScreen, GestureCounters, ScreenBuildError, ScreenDiagnostics, ScreenTouch,
     WhiteCardTargets, WhiteTouchTargets,
 };
-pub use settings_page::{HeifQualityRow, PageContent, SettingsPageConfig, SettingsPageText};
+pub use settings_page::{HeifQualityRow, PageContent, RecorderRows, SettingsPageConfig, SettingsPageText};
 pub use settings_view::{BackOutcome, CameraActivityWish, SettingsPage, SettingsRoute, SettingsView};
 pub use state::{PanelState, ScreenState, ShutterVisibility, ViewfinderUnavailable};
 pub use white::{WhiteAxis, WhiteScreenState};

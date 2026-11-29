@@ -135,9 +135,10 @@ class DeviceSmokeScenariosTest(unittest.TestCase):
     def test_other_variant_is_stopped_before_the_launch_and_the_logcat_mark(self) -> None:
         """Дефект 13a: живой debug-процесс повторял свою строку результата, и прогон release «прошёл» чужим
         итогом. Второй вариант обязан быть остановлен ДО отметки logcat и запуска сценария."""
-        for variant, own_package, other_package in (
-            ("debug", "dev.fasticamera.debug", "dev.fasticamera"),
-            ("release", "dev.fasticamera", "dev.fasticamera.debug"),
+        for variant, own_package, other_packages in (
+            ("debug", "dev.fasticamera.debug", ["dev.fasticamera", "dev.fasticamera.rec"]),
+            ("release", "dev.fasticamera", ["dev.fasticamera.debug", "dev.fasticamera.rec"]),
+            ("rec", "dev.fasticamera.rec", ["dev.fasticamera.debug", "dev.fasticamera"]),
         ):
             with self.subTest(variant=variant):
                 self.adb_log.write_text("", encoding="utf-8")
@@ -146,10 +147,16 @@ class DeviceSmokeScenariosTest(unittest.TestCase):
                 )
                 self.assertEqual(completed.returncode, 0, completed.stderr)
                 calls = self.adb_calls()
-                stop = self.index_of(calls, f"shell am force-stop {other_package}")
-                self.assertEqual(calls[stop], f"shell am force-stop {other_package}", "остановлен не тот пакет")
-                self.assertLess(stop, self.index_of(calls, "shell date"), "остановка после отметки logcat")
-                self.assertLess(stop, self.index_of(calls, f"-n {own_package}/"), "остановка после запуска")
+                stops = [call for call in calls if "am force-stop" in call]
+                self.assertEqual(
+                    stops,
+                    [f"shell am force-stop {package}" for package in other_packages],
+                    "остановлены не все прочие пакеты (или остановлен свой)",
+                )
+                for package in other_packages:
+                    stop = self.index_of(calls, f"shell am force-stop {package}")
+                    self.assertLess(stop, self.index_of(calls, "shell date"), "остановка после отметки logcat")
+                    self.assertLess(stop, self.index_of(calls, f"-n {own_package}/"), "остановка после запуска")
 
     # --- точка отсчёта logcat ---
 
@@ -249,6 +256,90 @@ class DeviceSmokeScenariosTest(unittest.TestCase):
     def test_unknown_scenario_is_usage_error(self) -> None:
         completed = self.run_smoke("nope", [])
         self.assertEqual(completed.returncode, 64, completed.stderr)
+
+    # --- raw-series (сборка REC, denoise 01) ---
+
+    RAW_SERIES_PLAN = '{"camera_id":"2","manual":null,"target":{"frames":60},"regions":"full","settle_ms":300}'
+    RAW_SERIES_RESULT = {
+        "scenario": "raw-series",
+        "status": "passed",
+        "report": {
+            "camera_id": "2",
+            "manual": None,
+            "refusal": None,
+            "series": {
+                "series_id": "20261129-183012_cam2",
+                "directory": "/storage/emulated/0/Android/data/dev.fasticamera.rec/files/raw-series/20261129-183012_cam2",
+                "outcome": "годна",
+                "frames_written": 60,
+                "frames_skipped": 0,
+                "camera_dropped_frames": 0,
+                "usable": True,
+            },
+        },
+    }
+
+    def test_raw_series_passes_the_plan_in_single_quotes_to_the_device_shell(self) -> None:
+        completed = self.run_smoke(
+            "raw-series",
+            [result_line(self.RAW_SERIES_RESULT)],
+            extra_arguments=("--variant", "rec", "--raw-series-plan", self.RAW_SERIES_PLAN),
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
+        start = self.adb_calls()[self.index_of(self.adb_calls(), "am start")]
+        # Командная оболочка устройства обязана получить JSON одним словом: без кавычек она порвала бы его по запятым.
+        self.assertIn(f"-e raw_series_plan '{self.RAW_SERIES_PLAN}'", start)
+        self.assertIn("dev.fasticamera.rec/", start)
+        self.assertIn("серия 20261129-183012_cam2: 60 кадров", completed.stdout + completed.stderr)
+
+    def test_raw_series_failed_series_fails_the_script(self) -> None:
+        broken = json.loads(json.dumps(self.RAW_SERIES_RESULT))
+        broken["report"]["series"]["usable"] = False
+        broken["report"]["series"]["outcome"] = "оборвана: смена камеры"
+        completed = self.run_smoke(
+            "raw-series",
+            [result_line(broken)],
+            extra_arguments=("--variant", "rec", "--raw-series-plan", self.RAW_SERIES_PLAN),
+        )
+        self.assertEqual(completed.returncode, 1, completed.stderr + completed.stdout)
+        self.assertIn("оборвана: смена камеры", completed.stdout + completed.stderr)
+
+    def test_raw_series_usage_errors_are_refused_before_touching_the_phone(self) -> None:
+        cases = {
+            "без плана": ("--variant", "rec"),
+            "не rec": ("--raw-series-plan", self.RAW_SERIES_PLAN),
+            "кавычка в плане": ("--variant", "rec", "--raw-series-plan", "{\"a\":\"it's\"}"),
+        }
+        for label, arguments in cases.items():
+            with self.subTest(label):
+                self.adb_log.write_text("", encoding="utf-8")
+                completed = self.run_smoke("raw-series", [], extra_arguments=arguments)
+                self.assertEqual(completed.returncode, 64, completed.stderr)
+                self.assertEqual(self.adb_log.read_text(encoding="utf-8"), "", "adb не должен вызываться")
+
+    def test_plan_flag_is_refused_for_other_scenarios(self) -> None:
+        completed = self.run_smoke("motion", [], extra_arguments=("--raw-series-plan", self.RAW_SERIES_PLAN))
+        self.assertEqual(completed.returncode, 64, completed.stderr)
+
+    def test_raw_series_default_timeout_is_long_enough_for_a_series(self) -> None:
+        environment = dict(os.environ)
+        environment.update(
+            PATH=f"{self.fake_bin}{os.pathsep}{environment['PATH']}",
+            ANDROID_SERIAL=SERIAL,
+            FASTICAMERA_APK_PATH=str(self.apk),
+            FAKE_ADB_LOG=str(self.adb_log),
+            FAKE_LOGCAT_FILE=str(self.logcat_file),
+            FAKE_DUMP_FILE=str(self.dump_file),
+            FAKE_FAILING_PM_COMMAND="",
+        )
+        self.logcat_file.write_text(result_line(self.RAW_SERIES_RESULT), encoding="utf-8")
+        completed = subprocess.run(
+            ["bash", str(SCRIPTS_DIR / "device-smoke.sh"), "--no-build", "--variant", "rec",
+             "--raw-series-plan", self.RAW_SERIES_PLAN, "raw-series"],
+            capture_output=True, text=True, env=environment, timeout=60,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
+        self.assertIn("до 180 с", completed.stdout + completed.stderr)
 
     # --- raw-stream: скриншоты и каталог артефактов ---
 

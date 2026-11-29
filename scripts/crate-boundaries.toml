@@ -20,6 +20,8 @@ roles = ["platform_neutral", "android_platform", "gpu", "output", "composition_r
 "ui-draw" = "platform_neutral"
 "camera-screen" = "platform_neutral"
 "raw-frame-stream" = "platform_neutral"
+"raw-series" = "platform_neutral"
+"raw-series-recorder" = "platform_neutral"
 "still-contract" = "platform_neutral"
 "look-contract" = "platform_neutral"
 "look-presets" = "platform_neutral"
@@ -77,6 +79,28 @@ applies_to_crates = ["camera-contract", "shell-contract"]
 forbid = []
 forbid_other_crates = true
 reason = "camera-contract и shell-contract — общие словари и не зависят от других crate-ов проекта, README «Карта модулей»"
+
+[[rules]]
+id = "raw-series-format-only"
+applies_to_crates = ["raw-series"]
+forbid = [
+  "camera-core", "camera-android", "camera-ndk-sys", "raw-frame-stream", "isp-model", "isp-vulkan",
+  "scene-estimation", "render-loop", "gpu-vulkan", "ui-core", "ui-kit", "ui-draw", "ui-render-vulkan",
+  "camera-screen", "photo-output", "android-shell", "still-contract", "look-contract", "look-presets",
+  "settings-contract", "app-config", "scope-contract", "scope-model",
+]
+reason = "raw-series — единственный владелец формата серии RAW-кадров (запись, чтение, проверка); его читают и телефон, и стенд на ПК, поэтому он видит только словари camera-contract и shell-contract: ни Android, ни GPU, ни лизингов, сессия denoise 01"
+
+[[rules]]
+id = "raw-series-recorder-ports-only"
+applies_to_crates = ["raw-series-recorder"]
+forbid = [
+  "camera-core", "camera-android", "camera-ndk-sys", "isp-model", "isp-vulkan",
+  "scene-estimation", "render-loop", "gpu-vulkan", "ui-core", "ui-kit", "ui-draw", "ui-render-vulkan",
+  "camera-screen", "photo-output", "android-shell", "still-contract", "look-contract", "look-presets",
+  "settings-contract", "app-config", "scope-contract", "scope-model",
+]
+reason = "рекордер серий владеет серией во времени (очередь, поток записи, исход) и видит только формат серии, поток кадров и словари; чтение буфера кадра процессором, место на диске и часы приходят портами из приложения, поэтому ни Android, ни GPU, ни ISP сюда не допускаются, сессия denoise 01"
 
 [[rules]]
 id = "still-contract-vocabulary"

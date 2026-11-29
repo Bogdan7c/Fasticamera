@@ -10,7 +10,7 @@
 
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// Для чего поток: определяет шаблон запроса Camera2 (`ACameraDevice_request_template`).
@@ -129,6 +129,14 @@ impl FocusDistance {
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Serialize)]
 #[serde(transparent)]
 pub struct ExposureBias(f32);
+
+/// Чтение из файла идёт через [`ExposureBias::from_ev`]: нечисловая поправка — ошибка.
+impl<'de> Deserialize<'de> for ExposureBias {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let ev = f32::deserialize(deserializer)?;
+        Self::from_ev(ev).map_err(serde::de::Error::custom)
+    }
+}
 
 impl ExposureBias {
     pub const NONE: ExposureBias = ExposureBias(0.0);

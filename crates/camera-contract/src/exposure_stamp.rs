@@ -9,12 +9,12 @@
 //! толкует и возвращает в результате каждого кадра этого запроса ([`FrameExposureStamp`] в
 //! [`crate::three_a::ThreeAResultState`]), паспорт кадра несёт результат, замер читает.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::control::ExposureBias;
 
 /// Как посчитана экспозиция запроса. Ставит движок, бэкенд только возвращает.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum ExposureStamp {
     /// Экспозицию посчитал наш AE от цели для EV 0 с этой компенсацией: «выдержка × ISO» запроса =
@@ -37,7 +37,7 @@ impl ExposureStamp {
 }
 
 /// Метка экспозиции на результате кадра.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "state")]
 pub enum FrameExposureStamp {
     /// Бэкенд вернул метку запроса, который породил этот кадр.

@@ -192,3 +192,16 @@ fn repeating_stamp_history_comes_from_json_defaults_to_a_margin_and_is_bounded()
         );
     }
 }
+
+#[test]
+fn raw_reader_cpu_access_defaults_to_gpu_only_and_is_switched_by_json() {
+    assert_eq!(
+        AndroidCameraConfig::default().raw_reader_cpu_access,
+        RawReaderCpuAccess::GpuOnly
+    );
+    let parsed: AndroidCameraConfig =
+        serde_json::from_str(r#"{"raw_reader_cpu_access": "gpu_and_cpu_read"}"#).expect("корректный JSON");
+    assert_eq!(parsed.raw_reader_cpu_access, RawReaderCpuAccess::GpuAndCpuRead);
+    assert_eq!(parsed.validate(), Ok(()));
+    assert!(serde_json::from_str::<AndroidCameraConfig>(r#"{"raw_reader_cpu_access": "everyone"}"#).is_err());
+}
