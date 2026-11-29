@@ -9,6 +9,7 @@
 //! * уровни и баланс: кадр камеры (RAW16/RAW10) → мозаика f32 (`isp-model` levels + white_balance);
 //! * [`QualityDemosaic`] — Menon 2007 с шагом уточнения (`isp-model` `DemosaicMethod::Quality`), 8 dispatch:
 //!   шаг решения разбит на «разности» и «решение», чтобы не пересчитывать каждую разность 8 раз;
+//! * [`MosaicStage`] — необязательная стадия над мозаикой (шов стенда алгоритмов, план `denoise`);
 //! * [`TemporalDenoise`] — временной шумодав «на пробу» (без компенсации движения), можно выключить;
 //! * выход: две матрицы цвета → сжатие охвата → тон → sRGB OETF → цель приёмника.
 //!
@@ -22,6 +23,7 @@ pub(crate) mod demosaic;
 mod error;
 pub(crate) mod frame_params;
 pub(crate) mod input;
+mod mosaic_stage;
 pub(crate) mod pass;
 pub(crate) mod planes;
 pub(crate) mod stages;
@@ -39,6 +41,7 @@ pub use self::demosaic::{MenonPass, QualityDemosaic};
 pub use self::error::QualityError;
 pub use self::frame_params::CfaCode;
 pub use self::input::{StreamGeneration, VideoFrameInput};
+pub use self::mosaic_stage::{MosaicStage, MosaicStageFrame, MosaicStageSlot};
 pub use self::planes::{LinearRgbPlanes, QualityPlanes};
 pub use self::temporal::{HistoryState, HistoryUse, TemporalDenoise};
 pub use self::timing::{HeadroomPass, HeadroomTimingCollect, HeadroomTimings, PassTiming};

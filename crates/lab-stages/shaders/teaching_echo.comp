@@ -1,0 +1,43 @@
+#version 450
+// Учебная стадия «эхо прошлого кадра» (стенд алгоритмов, план denoise, сессия 02). НЕ шумодав: она нужна,
+// чтобы доказать шов стадии — ручку без пересборки шейдера и память прошлых кадров со сбросом.
+//
+//   выход  = текущий + w · (память − текущий)     (на месте, в плоскости мозаики)
+//   память = выход
+//
+// w — ручка «Доля прошлого кадра» (0…0,9). При w = 0 выход равен текущему бит-в-бит: текущий + 0 · (…) = текущий
+// для любых конечных чисел. pass_mode = 0 — памяти нет (первый кадр, перемотка, смена потока): память = текущий,
+// мозаика не меняется.
+// Каждая нить читает и пишет только свой пиксель мозаики и памяти.
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+
+// Push-константы (16 байт, раскладку пишет Rust: stages/teaching_echo.rs, `EchoPush`).
+layout(push_constant) uniform EchoPush {
+    uint width;
+    uint height;
+    uint pass_mode;
+    float history_weight;
+} push;
+
+layout(set = 0, binding = 0, std430) buffer MosaicPlane { float values[]; } mosaic;
+layout(set = 0, binding = 1, std430) buffer EchoMemory { float values[]; } memory;
+
+const uint MODE_START_MEMORY = 0u;
+
+void main() {
+    uint x = gl_GlobalInvocationID.x;
+    uint y = gl_GlobalInvocationID.y;
+    if (x >= push.width || y >= push.height) {
+        return;
+    }
+    uint index = y * push.width + x;
+    float current = mosaic.values[index];
+    if (push.pass_mode == MODE_START_MEMORY) {
+        memory.values[index] = current;
+        return;
+    }
+    float echoed = current + push.history_weight * (memory.values[index] - current);
+    mosaic.values[index] = echoed;
+    memory.values[index] = echoed;
+}

@@ -14,17 +14,41 @@ pub(crate) enum MemoryLocation {
     /// Память, видимая CPU и когерентная (readback, staging). Спецификация гарантирует
     /// хотя бы один тип с `HOST_VISIBLE | HOST_COHERENT`, поэтому ручной invalidate не нужен.
     HostVisibleCoherent,
+    /// Как [`Self::HostVisibleCoherent`], но сначала ищется тип с `HOST_CACHED`: CPU много читает (картинка окна
+    /// стенда). Некэшируемая память с комбинированной записью читается процессором медленно: на RADV 780M
+    /// 7,7 МБ — ≈ 12 мс. Кэшируемого когерентного типа нет — берётся обычный когерентный.
+    HostVisibleCoherentPreferCached,
 }
 
 impl MemoryLocation {
     fn required_flags(self) -> vk::MemoryPropertyFlags {
         match self {
             MemoryLocation::DeviceLocal => vk::MemoryPropertyFlags::DEVICE_LOCAL,
-            MemoryLocation::HostVisibleCoherent => {
+            MemoryLocation::HostVisibleCoherent | MemoryLocation::HostVisibleCoherentPreferCached => {
                 vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT
             }
         }
     }
+
+    /// Флаги, которые желательны сверх обязательных (`None` — желательного нет).
+    fn preferred_extra_flags(self) -> Option<vk::MemoryPropertyFlags> {
+        match self {
+            MemoryLocation::DeviceLocal | MemoryLocation::HostVisibleCoherent => None,
+            MemoryLocation::HostVisibleCoherentPreferCached => Some(vk::MemoryPropertyFlags::HOST_CACHED),
+        }
+    }
+}
+
+/// Чистый поиск с предпочтением: сначала тип с обязательными и желательными флагами, иначе — с обязательными.
+pub(crate) fn find_memory_type_index_preferring(
+    properties: &vk::PhysicalDeviceMemoryProperties,
+    memory_type_bits: u32,
+    required: vk::MemoryPropertyFlags,
+    preferred_extra: Option<vk::MemoryPropertyFlags>,
+) -> Option<u32> {
+    preferred_extra
+        .and_then(|extra| find_memory_type_index(properties, memory_type_bits, required | extra))
+        .or_else(|| find_memory_type_index(properties, memory_type_bits, required))
 }
 
 /// Чистый поиск: первый тип памяти из `memory_type_bits` с нужными флагами.
@@ -50,10 +74,11 @@ impl GpuContext {
         location: MemoryLocation,
         purpose: &'static str,
     ) -> Result<OwnedDeviceMemory, GpuError> {
-        let memory_type_index = find_memory_type_index(
+        let memory_type_index = find_memory_type_index_preferring(
             &self.inner.details.memory_properties,
             requirements.memory_type_bits,
             location.required_flags(),
+            location.preferred_extra_flags(),
         )
         .ok_or(GpuError::NoMemoryType { purpose })?;
         let allocate_info = vk::MemoryAllocateInfo::default()
@@ -95,6 +120,31 @@ mod tests {
         assert_eq!(
             find_memory_type_index(&memory, 0b111, vk::MemoryPropertyFlags::DEVICE_LOCAL),
             Some(0)
+        );
+    }
+
+    #[test]
+    fn cached_coherent_type_is_preferred_and_plain_coherent_is_the_fallback() {
+        let coherent = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+        let cached = coherent | vk::MemoryPropertyFlags::HOST_CACHED;
+        // Как у RADV 780M: некэшируемый когерентный тип стоит раньше кэшируемого.
+        let memory = properties(&[vk::MemoryPropertyFlags::DEVICE_LOCAL, coherent, cached]);
+        let location = MemoryLocation::HostVisibleCoherentPreferCached;
+        let prefer = location.preferred_extra_flags();
+        assert_eq!(
+            find_memory_type_index_preferring(&memory, 0b111, location.required_flags(), prefer),
+            Some(2)
+        );
+        // Кэшируемый запрещён маской ресурса — берётся обычный когерентный, а не ошибка.
+        assert_eq!(
+            find_memory_type_index_preferring(&memory, 0b011, location.required_flags(), prefer),
+            Some(1)
+        );
+        // Прежнее место памяти выбирает как раньше: первый когерентный.
+        let plain = MemoryLocation::HostVisibleCoherent;
+        assert_eq!(
+            find_memory_type_index_preferring(&memory, 0b111, plain.required_flags(), plain.preferred_extra_flags()),
+            Some(1)
         );
     }
 }

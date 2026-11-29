@@ -12,6 +12,8 @@ use super::demosaic::MenonPass;
 pub enum HeadroomPass {
     /// 0. Уровни и баланс белого.
     Levels,
+    /// Стадия над мозаикой между уровнями и Menon (шов [`super::MosaicStage`]; есть, только если стадия подана).
+    MosaicStage,
     /// 1–7 (с 2а/2б). Проходы Menon 2007.
     Demosaic(MenonPass),
     /// Временной шумодав.
@@ -22,8 +24,9 @@ pub enum HeadroomPass {
 
 impl HeadroomPass {
     /// Все проходы в порядке исполнения (шумодав — если включён).
-    pub const ORDER: [Self; 11] = [
+    pub const ORDER: [Self; 12] = [
         Self::Levels,
+        Self::MosaicStage,
         Self::Demosaic(MenonPass::DirectionalGreen),
         Self::Demosaic(MenonPass::ColorDifferences),
         Self::Demosaic(MenonPass::Decision),
@@ -40,6 +43,7 @@ impl HeadroomPass {
     pub fn label(self) -> &'static str {
         match self {
             Self::Levels => "levels",
+            Self::MosaicStage => "mosaic_stage",
             Self::Demosaic(pass) => pass.label(),
             Self::TemporalDenoise => "temporal_denoise",
             Self::Output => "output",
@@ -137,12 +141,13 @@ mod tests {
     #[test]
     fn labels_are_unique_and_point_indices_follow_order() {
         let labels = point_labels();
-        assert_eq!(labels.len(), 12);
+        assert_eq!(labels.len(), 13);
         for (index, label) in labels.iter().enumerate() {
             assert!(!labels[..index].contains(label), "повтор метки {label}");
         }
         assert_eq!(HeadroomPass::Levels.point_index(), 1);
-        assert_eq!(HeadroomPass::Output.point_index(), 11);
+        assert_eq!(HeadroomPass::MosaicStage.point_index(), 2);
+        assert_eq!(HeadroomPass::Output.point_index(), 12);
         assert_eq!(labels[HeadroomPass::TemporalDenoise.point_index()], "temporal_denoise");
     }
 

@@ -450,3 +450,18 @@ fn asking_for_the_reading_does_not_disturb_a_pending_request() {
     assert_eq!(reply.request, WhiteRequestId(4));
     assert_eq!(confidence_of(&reply), 1.0);
 }
+
+#[test]
+fn phone_neutral_inverts_gains_and_refuses_dead_or_missing_automation() {
+    // Усиления R = 2, G = 1 и 1, B = 1,6 → нейтраль 1/g: [0,5; 1; 0,625].
+    let neutral = phone_neutral(&hints(2.0, 1.6))
+        .expect("усиления дают нейтраль")
+        .values();
+    assert!((neutral[0] - 0.5).abs() < 1e-12, "{neutral:?}");
+    assert!((neutral[1] - 1.0).abs() < 1e-12, "{neutral:?}");
+    assert!((neutral[2] - 0.625).abs() < 1e-7, "{neutral:?}");
+    // Единичные усиления — мёртвая автоматика, а не «зелёная белая».
+    assert_eq!(phone_neutral(&hints(1.0, 1.0)), None);
+    // Подсказок нет вовсе.
+    assert_eq!(phone_neutral(&CaptureColorHints::default()), None);
+}

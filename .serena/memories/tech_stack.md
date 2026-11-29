@@ -15,3 +15,4 @@
 - С 11: harfrust 0.16.0 (HarfBuzz), skrifa 0.50.0 (Google Fontations), kurbo 0.13.1 (Linebender) — ТОЛЬКО build/dev-зависимости `ui-draw` (решение 87), в APK не попадают; общий read-fonts 0.47. Ассеты: Inter 4.001 VF (OFL, `crates/ui-draw/assets/fonts`), иконки Phosphor (MIT) / Lucide (ISC). `rustybuzz` заархивирован — не брать.
 - Python 3.14 stdlib (tomllib) для скриптов проверок; без pip-пакетов.
 - Зонд `tools/device-probe` — отдельный Gradle+Cargo проект со своим lock-файлом, вне workspace (ash 0.38, ndk-sys 0.6).
+- Стенд алгоритмов `tools/isp-lab` (denoise 02) — отдельный Cargo-проект вне workspace (`exclude` в корне, свой `Cargo.lock` и `rustfmt.toml`), только ПК: eframe 0.37 (рисование glow, без wgpu/accesskit/буфера обмена), egui 0.37 с `monochrome_emoji_fonts` (значки кнопок), winit 0.30.13, glow 0.17, glutin 0.32 — ≈ 125 крейтов окна, в APK не попадают (DN4). Отчёт о зависимостях — `user/denoise/results/02.md`.

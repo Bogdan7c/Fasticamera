@@ -1,0 +1,57 @@
+# Стенд алгоритмов Fasticamera (план denoise, сессия 02): окно на ПК, где записанные серии RAW играют через
+# настоящий ISP продукта, а лабораторные стадии (шумодав и будущие алгоритмы) крутятся ручками.
+#
+# Вне workspace (DN4): свой Cargo.lock, оконные библиотеки (egui, eframe, winit) в граф продукта и APK не попадают.
+# Крейты продукта — зависимостями по пути. Корневой Cargo.toml исключает этот каталог (`exclude`).
+[package]
+name = "isp-lab"
+description = "Стенд алгоритмов на ПК: серии RAW через ISP продукта, стадии над мозаикой, «до / после», ручки, наборы"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT OR Apache-2.0"
+publish = false
+# Шейдер показа (шторка, увеличение) — той же сборкой glslc, что у крейтов продукта (решение 33).
+build = "build.rs"
+
+# Свой workspace из одного пакета: cargo не ищет корневой workspace репозитория.
+[workspace]
+
+[dependencies]
+# Крейты продукта (только чтение их публичного API; математики ISP в стенде нет).
+camera-contract = { path = "../../crates/camera-contract" }
+gpu-vulkan = { path = "../../crates/gpu-vulkan" }
+isp-model = { path = "../../crates/isp-model" }
+isp-vulkan = { path = "../../crates/isp-vulkan" }
+lab-stages = { path = "../../crates/lab-stages" }
+raw-series = { path = "../../crates/raw-series" }
+scene-estimation = { path = "../../crates/scene-estimation" }
+# Те же версии, что у workspace продукта.
+ash = { version = "0.38.0", default-features = false, features = ["loaded", "std", "debug"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+thiserror = "2"
+# Окно: egui (emilk) через eframe с рисованием OpenGL (glow). Без wgpu, без accesskit, без буфера обмена.
+eframe = { version = "0.37", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }
+# monochrome_emoji_fonts: значки кнопок (⏮ ⏸ ↻ ↔) — шрифты emoji-icon-font и NotoEmoji из того же epaint_default_fonts.
+egui = { version = "0.37", default-features = false, features = ["monochrome_emoji_fonts"] }
+
+[dev-dependencies]
+# Синтетический RAW, readback и одноразовые сабмиты для ПК-тестов ядра.
+gpu-vulkan = { path = "../../crates/gpu-vulkan", features = ["test-support"] }
+camera-contract = { path = "../../crates/camera-contract", features = ["fixtures"] }
+# Часы BOOTTIME в синтетической серии тестов.
+shell-contract = { path = "../../crates/shell-contract" }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+
+[profile.dev]
+# Кадр 12 Мп читается и проверяется на CPU (CRC32C): без оптимизаций это сотни мс.
+opt-level = 1

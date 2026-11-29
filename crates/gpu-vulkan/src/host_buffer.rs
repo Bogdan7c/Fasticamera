@@ -78,6 +78,27 @@ impl std::fmt::Debug for HostBuffer {
 impl HostBuffer {
     /// Создаёт буфер `size_bytes` (> 0) и отображает его. Содержимое обнулено.
     pub fn new(context: &GpuContext, size_bytes: u64, usage: HostBufferUsage) -> Result<Self, GpuError> {
+        Self::create(context, size_bytes, usage, MemoryLocation::HostVisibleCoherent)
+    }
+
+    /// Как [`Self::new`], но для буфера, который CPU в основном ЧИТАЕТ большими объёмами (картинка окна стенда
+    /// алгоритмов): память выбирается кэшируемой, если такой когерентный тип есть (иначе — как у [`Self::new`]).
+    /// Запись CPU в кэшируемую память не медленнее, но буферы продукта остаются на прежнем выборе памяти.
+    pub fn new_for_cpu_reads(context: &GpuContext, size_bytes: u64, usage: HostBufferUsage) -> Result<Self, GpuError> {
+        Self::create(
+            context,
+            size_bytes,
+            usage,
+            MemoryLocation::HostVisibleCoherentPreferCached,
+        )
+    }
+
+    fn create(
+        context: &GpuContext,
+        size_bytes: u64,
+        usage: HostBufferUsage,
+        location: MemoryLocation,
+    ) -> Result<Self, GpuError> {
         if size_bytes == 0 {
             return Err(GpuError::InvalidArgument {
                 what: "HostBuffer нулевого размера".to_owned(),
@@ -101,7 +122,7 @@ impl HostBuffer {
         );
         // SAFETY: буфер только что создан этим устройством.
         let requirements = unsafe { device.get_buffer_memory_requirements(buffer.handle()) };
-        let memory = context.allocate_memory(requirements, MemoryLocation::HostVisibleCoherent, "HostBuffer")?;
+        let memory = context.allocate_memory(requirements, location, "HostBuffer")?;
         // SAFETY: память подобрана по требованиям буфера и ещё не привязана; смещение 0.
         run_step(
             unsafe { device.bind_buffer_memory(buffer.handle(), memory.handle(), 0) },

@@ -411,6 +411,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "lab-stages"
+version = "0.1.0"
+dependencies = [
+ "ash",
+ "camera-contract",
+ "gpu-vulkan",
+ "isp-model",
+ "isp-vulkan",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

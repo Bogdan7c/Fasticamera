@@ -2,7 +2,8 @@
 
 Оболочка владельца — fish (`$PIPESTATUS`, heredoc-ы bash в ней не работают; скрипты запускать как файлы).
 
-- Все проверки без телефона: `scripts/ci-checks.sh all` (стадии: fmt, clippy-host, clippy-android, test, scripts-test, boundaries, module-size, apk; можно перечислить отдельные стадии).
+- Все проверки без телефона: `scripts/ci-checks.sh all` (стадии: fmt, clippy-host, clippy-android, test, scripts-test, boundaries, module-size, isp-lab, apk; можно перечислить отдельные стадии). Стадия `isp-lab` — стенд алгоритмов вне workspace: `cargo fmt/clippy/test --manifest-path tools/isp-lab/Cargo.toml --locked` (GPU-тесты на ПК).
+- Стенд алгоритмов (denoise 02): `scripts/isp-lab.sh [--open <каталог серии>] …` из любого каталога (`cargo run` из корня запускает `raw-series-check` workspace, не стенд!), то же что `cd tools/isp-lab && cargo run --release [-- --open <каталог серии>] [--series-root DIR] [--settings-dir DIR] [--warmup-frames N] [--validation]`; умолчания `~/fasticamera-captures/raw-series` (или `FASTICAMERA_SERIES_ROOT`) и `~/fasticamera-captures/isp-lab-settings`. Тесты стенда: `cd tools/isp-lab && cargo test` (у стенда свой `rustfmt.toml` — корневой он не видит). GPU-тесты шва: `cargo test -p lab-stages`.
 - Rust на ПК: `cargo test --workspace` и `cargo test --workspace --all-features` (фича `debug-scenarios` включает отладочные сценарии).
 - Тесты скриптов: `python3 -m unittest discover -s scripts/tests -t scripts/tests`.
 - Guardrail границ: `python3 scripts/check-crate-boundaries.py [--offline] [--manifest-path X]`; правила — `scripts/crate-boundaries.toml`.

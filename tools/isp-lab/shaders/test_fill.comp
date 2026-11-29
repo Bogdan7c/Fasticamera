@@ -1,0 +1,35 @@
+// Тестовая заливка источника «выхода ISP» известным узором (только тесты `gpu::compose`).
+//
+// Режимы (push-константа mode):
+//   0 — равномерный серый `level`;
+//   1 — «код координат»: r = x / 128, g = y / 128, b = 0.25 (каждый отсчёт уникален и точен в fp16);
+//   2 — полосы: r = 0.75 при нечётном x иначе 0.125, g = 0.75 при нечётном y иначе 0.125, b = 0.25
+//       (среднее соседей отличается от любого отдельного отсчёта).
+
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, rgba16f) uniform writeonly image2D target_image;
+
+layout(push_constant) uniform FillParameters {
+    uint width;
+    uint height;
+    uint mode;
+    float level;
+} parameters;
+
+void main() {
+    uvec2 position = gl_GlobalInvocationID.xy;
+    if (position.x >= parameters.width || position.y >= parameters.height) {
+        return;
+    }
+    vec3 color;
+    if (parameters.mode == 0u) {
+        color = vec3(parameters.level);
+    } else if (parameters.mode == 1u) {
+        color = vec3(float(position.x) / 128.0, float(position.y) / 128.0, 0.25);
+    } else {
+        color = vec3((position.x & 1u) == 1u ? 0.75 : 0.125, (position.y & 1u) == 1u ? 0.75 : 0.125, 0.25);
+    }
+    imageStore(target_image, ivec2(position), vec4(color, 1.0));
+}

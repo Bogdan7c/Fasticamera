@@ -4,7 +4,8 @@
 #   scripts/ci-checks.sh all          — все стадии по порядку, итоговая таблица
 #   scripts/ci-checks.sh <стадия>...  — только перечисленные стадии
 #
-# Стадии: fmt, clippy-host, clippy-android, test, scripts-test, boundaries, module-size, apk.
+# Стадии: fmt, clippy-host, clippy-android, test, scripts-test, boundaries, module-size, isp-lab, apk.
+# isp-lab — стенд алгоритмов на ПК (tools/isp-lab, вне workspace): формат, clippy и тесты, только для ПК.
 # Все стадии выполняются даже после провала одной — так за один прогон видно всё.
 # Код выхода: 0 — все выбранные стадии прошли, 1 — хотя бы одна упала, 64 — неверный вызов.
 set -uo pipefail
@@ -12,7 +13,7 @@ set -uo pipefail
 # shellcheck source=lib/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
-readonly ALL_STAGES=(fmt clippy-host clippy-android test scripts-test boundaries module-size apk)
+readonly ALL_STAGES=(fmt clippy-host clippy-android test scripts-test boundaries module-size isp-lab apk)
 
 # Предупреждения clippy (в т.ч. unwrap_used/expect_used/panic из workspace.lints) — ошибки.
 readonly CLIPPY_ARGUMENTS=(--workspace --all-targets --all-features --locked -- -D warnings)
@@ -45,6 +46,15 @@ stage_boundaries() {
 
 stage_module_size() {
     python3 "$FASTICAMERA_ROOT/scripts/module-size-check.py"
+}
+
+# Стенд алгоритмов (план denoise, сессия 02): свой Cargo.lock вне workspace, поэтому стадии workspace его не видят.
+# Только ПК: окно (eframe, winit) под Android не собирается и в APK не попадает (DN4). GPU-тесты идут на GPU ПК.
+stage_isp_lab() {
+    local manifest="$FASTICAMERA_ROOT/tools/isp-lab/Cargo.toml"
+    cargo fmt --manifest-path "$manifest" --check &&
+        cargo clippy --manifest-path "$manifest" --all-targets --locked -- -D warnings &&
+        cargo test --manifest-path "$manifest" --locked
 }
 
 # Debug-APK включает validation layer (решение 34): сначала убеждаемся, что он скачан и проверен.

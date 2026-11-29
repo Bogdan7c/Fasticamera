@@ -110,9 +110,13 @@ pub fn white_of_hints(hints: &CaptureColorHints, profile: &DngColorProfile) -> R
     Ok(cct_duv_from_chromaticity(profile.white_for_neutral(neutral)?.white)?)
 }
 
-/// Нейтраль телефона: сначала усиления (`N_c = 1/g_c`, зелёный — среднее двух), затем нейтральная точка.
-/// `None` — подсказок нет или автоматика мертва.
-fn phone_neutral(hints: &CaptureColorHints) -> Option<CameraNeutral> {
+/// Нейтраль телефона по подсказкам одного кадра: сначала усиления (`N_c = 1/g_c`, зелёный — среднее двух), затем
+/// нейтральная точка. `None` — автоматика белую не называет: подсказок нет, они непригодны или автоматика мертва
+/// (единичные усиления). Свежесть значения здесь не судится — это дело [`PhoneWhiteSource`].
+///
+/// Открыта для стенда алгоритмов на ПК (`tools/isp-lab`): он проигрывает записанную серию с тем же белым, что
+/// назвал телефон, и не повторяет формулу у себя.
+pub fn phone_neutral(hints: &CaptureColorHints) -> Option<CameraNeutral> {
     let from_gains = hints.color_gains.and_then(|gains| {
         let [red, green_even, green_odd, blue] = gains.0.map(f64::from);
         CameraNeutral::new([1.0 / red, 2.0 / (green_even + green_odd), 1.0 / blue]).ok()

@@ -1,0 +1,248 @@
+//! Граница «окно ↔ движок»: команды окна и снимок состояния движка.
+//!
+//! Движок (ISP, стадии, чтение серии) живёт в своём потоке: кадр 12 Мп через Menon стоит ≈ 30 мс на 780M, и окно
+//! не должно ждать GPU. Окно шлёт команды ([`EngineCommand`]) и каждый кадр забирает последний снимок
+//! ([`EngineSnapshot`]). Снимок — только факты для показа: окно ничего не вычисляет про ISP.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use lab_stages::{SettingsSet, StageId, StageMemoryState};
+
+use crate::playback::{LoopMode, PlayState, PlaybackCommand, Tempo};
+use crate::view::{ComparisonLayout, PixelExtent, Side, ViewTransform};
+
+/// Какой путь ISP показывать.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IspPath {
+    /// Качественный путь продукта (цепочка V4: уровни → стадии → Menon → цвет, тон). Стадии работают здесь.
+    Quality,
+    /// Слитый проход видоискателя продукта как есть (без стадий: промежуточной мозаики у него нет).
+    Viewfinder,
+}
+
+/// Что показывает сторона сравнения.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SideSource {
+    /// Продукт без стадий («до»).
+    Product,
+    /// Набор настроек A.
+    SetA,
+    /// Набор настроек B.
+    SetB,
+}
+
+/// Какой набор настроек меняется.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsSlot {
+    /// Набор A.
+    A,
+    /// Набор B.
+    B,
+}
+
+/// Сравнение: что слева, что справа и как они делят окно.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Comparison {
+    /// Левая сторона.
+    pub left: SideSource,
+    /// Правая сторона.
+    pub right: SideSource,
+    /// Раскладка.
+    pub layout: ComparisonLayout,
+}
+
+impl Comparison {
+    /// «До / после» шторкой: слева продукт без стадий, справа набор A.
+    pub fn before_after() -> Self {
+        Self {
+            left: SideSource::Product,
+            right: SideSource::SetA,
+            layout: ComparisonLayout::Shutter { split: 0.5 },
+        }
+    }
+
+    /// Два набора: A слева, B справа, раскладка на выбор.
+    pub fn two_sets(layout: ComparisonLayout) -> Self {
+        Self {
+            left: SideSource::SetA,
+            right: SideSource::SetB,
+            layout,
+        }
+    }
+
+    /// Источник стороны.
+    pub fn source(&self, side: Side) -> SideSource {
+        match side {
+            Side::Left => self.left,
+            Side::Right => self.right,
+        }
+    }
+}
+
+/// Команда окна движку.
+#[derive(Debug, Clone)]
+pub enum EngineCommand {
+    /// Открыть серию из каталога.
+    OpenSeries(PathBuf),
+    /// Проигрывание.
+    Playback(PlaybackCommand),
+    /// Путь ISP.
+    SetPath(IspPath),
+    /// Сравнение.
+    SetComparison(Comparison),
+    /// Новый набор настроек A или B (уже проверен по реестру).
+    SetSettings {
+        /// Какой набор.
+        slot: SettingsSlot,
+        /// Набор.
+        settings: SettingsSet,
+    },
+    /// Размер области кадра в окне, физические пиксели.
+    SetViewport(PixelExtent),
+    /// Масштаб и центр вида.
+    SetView(ViewTransform),
+    /// Пиксель окна под курсором (`None` — курсор вне кадра).
+    SetProbe(Option<[u32; 2]>),
+    /// Сбросить память стадий обоих наборов.
+    ResetMemory,
+    /// Остановить движок (окно закрывается).
+    Shutdown,
+}
+
+/// Картинка для окна: RGBA8 sRGB размера области кадра, без полей между пикселями.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picture {
+    /// Размер.
+    pub extent: PixelExtent,
+    /// Пиксели RGBA8 построчно.
+    pub rgba8: Vec<u8>,
+    /// Номер картинки: растёт с каждой новой (окно перекладывает текстуру только при смене).
+    pub generation: u64,
+}
+
+/// Открытая серия.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SeriesSummary {
+    /// Имя серии (каталог).
+    pub id: String,
+    /// Камера.
+    pub camera: String,
+    /// Размер кадра.
+    pub frame: PixelExtent,
+    /// Записанных кадров.
+    pub frames_written: u64,
+    /// Названных пропусков записи.
+    pub frames_skipped: u64,
+    /// Частота кадров съёмки.
+    pub capture_fps: f64,
+    /// Чем кончилась запись (как в манифесте).
+    pub outcome: String,
+    /// Вырезка, а не весь кадр (виньетирование на стенде выключено).
+    pub is_crop: bool,
+    /// Поворот показа «как на экране телефона» (ориентация сенсора из паспорта потока): умолчание вида окна.
+    pub upright_rotation: crate::view::Rotation,
+}
+
+/// Пропуск записи перед кадром.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GapNote {
+    /// Сколько кадров камеры не записано между этим кадром и прошлым.
+    pub missing_frames: u64,
+    /// Причины из журнала серии (пусто — пропуск виден только по номерам).
+    pub reasons: Vec<String>,
+}
+
+/// Откуда белое кадра.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NeutralSource {
+    /// Подсказки телефона этого кадра.
+    PhoneThisFrame,
+    /// У кадра подсказок нет: белое прошлого кадра с подсказками.
+    PhonePreviousFrame {
+        /// Кадр, чьё белое взято.
+        from_index: u64,
+    },
+    /// Подсказок нет ни у одного кадра до этого: белое D50 по профилю камеры.
+    ProfileFallback,
+}
+
+/// Обработанный кадр.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrameReport {
+    /// Номер среди записанных.
+    pub index: u64,
+    /// Номер кадра камеры.
+    pub sequence: u64,
+    /// Выдержка, мс (`None` — у кадра нет результата камеры).
+    pub exposure_ms: Option<f64>,
+    /// ISO.
+    pub iso: Option<u32>,
+    /// Пропуск записи перед кадром.
+    pub gap_before: Option<GapNote>,
+    /// Откуда белое.
+    pub neutral: NeutralSource,
+}
+
+/// Состояние проигрывания.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlaybackReport {
+    /// Играет или стоит.
+    pub state: PlayState,
+    /// Петля.
+    pub loop_mode: LoopMode,
+    /// Темп.
+    pub tempo: Tempo,
+    /// Сколько кадров в секунду реально показано (скользящее среднее).
+    pub achieved_fps: f64,
+}
+
+/// Время одной стороны на ПК (справочно: не Adreno).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SideTiming {
+    /// Сторона.
+    pub source: SideSource,
+    /// Проходы: метка и мс.
+    pub passes: Vec<(String, f64)>,
+    /// Весь кадр стороны, мс.
+    pub total_ms: f64,
+}
+
+/// Значения под курсором.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProbeReport {
+    /// Пиксель кадра.
+    pub frame_pixel: [u32; 2],
+    /// Код RAW из файла серии (10 бит) и цвет фильтра (`R`, `G`, `B`).
+    pub raw: Option<(u16, char)>,
+    /// Выход левой стороны (0…1 после OETF).
+    pub left_rgb: Option<[f32; 3]>,
+    /// Выход правой стороны.
+    pub right_rgb: Option<[f32; 3]>,
+}
+
+/// Снимок состояния движка для окна.
+#[derive(Debug, Clone, Default)]
+pub struct EngineSnapshot {
+    /// Последняя картинка.
+    pub picture: Option<Arc<Picture>>,
+    /// Открытая серия.
+    pub series: Option<SeriesSummary>,
+    /// Последний обработанный кадр.
+    pub frame: Option<FrameReport>,
+    /// Проигрывание.
+    pub playback: Option<PlaybackReport>,
+    /// Время сторон на ПК.
+    pub timings: Vec<SideTiming>,
+    /// Под курсором.
+    pub probe: Option<ProbeReport>,
+    /// Память стадий по наборам.
+    pub memory: Vec<(SideSource, StageId, StageMemoryState)>,
+    /// Путь ISP.
+    pub path: Option<IspPath>,
+    /// Размер кадра текущего пути (качество — полезная область, видоискатель — вдвое меньше): по нему окно
+    /// считает раскладку, курсор и увеличение. Сменился — вид окна сбрасывается на «вписать».
+    pub frame_extent: Option<PixelExtent>,
+    /// Последняя ошибка (серия не открылась, кадр не прочитался, GPU отказал) — текстом для окна.
+    pub error: Option<String>,
+}

@@ -167,10 +167,11 @@ impl VideoHeadroomConfig {
     }
 
     /// Проходы, которые цепочка записывает с такими настройками, в порядке исполнения (метки времени): шумодав — только
-    /// если включён.
+    /// если включён. Стадии над мозаикой здесь нет: её подаёт кадр ([`super::MosaicStageSlot`]), а не конфиг.
     pub fn active_passes(&self) -> Vec<HeadroomPass> {
         HeadroomPass::ORDER
             .into_iter()
+            .filter(|pass| *pass != HeadroomPass::MosaicStage)
             .filter(|pass| self.temporal_denoise.enabled || *pass != HeadroomPass::TemporalDenoise)
             .collect()
     }

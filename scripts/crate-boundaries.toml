@@ -35,6 +35,8 @@ roles = ["platform_neutral", "android_platform", "gpu", "output", "composition_r
 "gpu-vulkan" = "gpu"
 "render-loop" = "gpu"
 "isp-vulkan" = "gpu"
+# Стадии стенда алгоритмов (план denoise, сессия 02): шов над мозаикой цепочки V4, ручки, наборы настроек.
+"lab-stages" = "gpu"
 "ui-render-vulkan" = "gpu"
 "photo-output" = "output"
 "fasticamera-app" = "composition_root"

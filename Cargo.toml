@@ -1,11 +1,12 @@
 # Cargo workspace Fasticamera. Карта crate-ов и владельцы состояния — user/foundation/README.md.
-# Зонд tools/device-probe/native — отдельный проект со своим Cargo.lock, в workspace не входит.
+# Зонд tools/device-probe/native и стенд алгоритмов tools/isp-lab — отдельные проекты со своим Cargo.lock,
+# в workspace не входят (оконные библиотеки стенда не попадают в граф продукта, решение DN4 плана denoise).
 [workspace]
 resolver = "3"
 members = ["crates/*"]
 # Зонд — свой проект со своим Cargo.lock: без исключения Cargo считает его «потерянным» членом этого
 # workspace и отказывается собирать (`believes it's in a workspace when it's not`).
-exclude = ["tools/device-probe/native"]
+exclude = ["tools/device-probe/native", "tools/isp-lab"]
 
 [workspace.package]
 version = "0.1.0"
@@ -29,6 +30,7 @@ raw-series = { path = "crates/raw-series" }
 raw-series-recorder = { path = "crates/raw-series-recorder" }
 isp-model = { path = "crates/isp-model" }
 isp-vulkan = { path = "crates/isp-vulkan" }
+lab-stages = { path = "crates/lab-stages" }
 scene-estimation = { path = "crates/scene-estimation" }
 ui-core = { path = "crates/ui-core" }
 ui-kit = { path = "crates/ui-kit" }

@@ -1,0 +1,185 @@
+//! Сторона сравнения в качественном пути: цепочка V4 продукта (уровни → стадии → Menon → цвет, тон) со своим
+//! приёмником кадра и, если это набор настроек, своей цепочкой стадий.
+//!
+//! # Владение
+//! * Сторона владеет цепочкой V4, приёмником и цепочкой стадий. У каждого набора (A, B) — своя сторона, поэтому
+//!   память стадий наборов не смешивается.
+//! * Сторона «продукт» стадий не имеет вовсе: её кадр записывается продуктовым `record` (без шва), то есть это
+//!   ровно качественный путь продукта.
+//! * Один слот кадра: стенд отправляет кадр и дожидается его, прежде чем записать следующий.
+
+use ash::vk;
+use gpu_vulkan::context::GpuContext;
+use gpu_vulkan::frame_sink::{FrameSink, OffscreenFrameSink, OffscreenFrameSinkDesc};
+use gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage;
+use gpu_vulkan::storage_image::{StorageImage, StorageImagePreviousUse};
+use isp_vulkan::quality::{
+    HeadroomRecordOutcome, HeadroomTimingCollect, HeadroomTimings, MosaicStage, QualityError, VideoFrameInput,
+    VideoHeadroomConfig, VideoHeadroomWorkload,
+};
+use lab_stages::{
+    MemoryReset, SettingsSet, StageChain, StageCreateError, StageGpuSetup, StageId, StageMemoryState, StageRegistry,
+};
+
+/// Единственный слот кадра стороны (см. модуль).
+const FRAME_SLOT: usize = 0;
+
+/// Ошибка стороны.
+#[derive(Debug, thiserror::Error)]
+pub enum SideError {
+    /// Цепочка V4 или приёмник отказали.
+    #[error("качественный путь: {0}")]
+    Quality(#[from] QualityError),
+    /// Стадия не создалась.
+    #[error(transparent)]
+    Stage(#[from] StageCreateError),
+    /// Приёмник занят: кадр не записан (при одном слоте и ожидании кадра это дефект порядка вызовов).
+    #[error("приёмник кадра занят: кадр не записан")]
+    SinkBusy,
+    /// Картинки нет: кадр ещё не записывался.
+    #[error("у стороны ещё нет картинки")]
+    NoPicture,
+}
+
+/// Есть ли у стороны стадии.
+enum SideStages {
+    /// Продукт: стадий нет, запись без шва.
+    ProductOnly,
+    /// Набор настроек: своя цепочка стадий.
+    Chain(StageChain),
+}
+
+/// Сторона качественного пути (см. модуль).
+pub struct QualitySide {
+    workload: VideoHeadroomWorkload,
+    sink: OffscreenFrameSink,
+    stages: SideStages,
+    recorded: bool,
+}
+
+impl QualitySide {
+    /// Сторона «продукт без стадий».
+    pub fn product(context: &GpuContext, extent: vk::Extent2D) -> Result<Self, SideError> {
+        Self::new(context, extent, SideStages::ProductOnly)
+    }
+
+    /// Сторона набора настроек: все стадии реестра созданы сразу (включение стадии шейдеры не компилирует).
+    pub fn with_stages(
+        context: &GpuContext,
+        extent: vk::Extent2D,
+        registry: &StageRegistry,
+    ) -> Result<Self, SideError> {
+        let chain = StageChain::new(
+            &StageGpuSetup {
+                context,
+                extent,
+                frame_slots: 1,
+            },
+            registry,
+        )?;
+        Self::new(context, extent, SideStages::Chain(chain))
+    }
+
+    fn new(context: &GpuContext, extent: vk::Extent2D, stages: SideStages) -> Result<Self, SideError> {
+        let mut config = VideoHeadroomConfig {
+            frame_slots: 1,
+            ..VideoHeadroomConfig::default()
+        };
+        // Прототип временного шумодава V4 выбрасывается (решение 169): в стенде он выключен всегда.
+        config.temporal_denoise.enabled = false;
+        let workload = VideoHeadroomWorkload::new(context, extent, &config)?;
+        let sink = OffscreenFrameSink::new(
+            context,
+            &OffscreenFrameSinkDesc {
+                extent,
+                format_policy: config.output_format.storage_policy(),
+                frame_slots: 1,
+                // Картинку читает проход сборки окна (compute) в том же командном буфере.
+                reader: ConsumerStage::Compute,
+            },
+        )
+        .map_err(QualityError::from)?;
+        Ok(Self {
+            workload,
+            sink,
+            stages,
+            recorded: false,
+        })
+    }
+
+    /// Применяет набор настроек (у стороны «продукт» — ничего не делает: стадий нет).
+    pub fn apply(&mut self, settings: &SettingsSet) {
+        if let SideStages::Chain(chain) = &mut self.stages {
+            chain.apply(settings);
+        }
+    }
+
+    /// Сбрасывает память стадий.
+    pub fn reset_memory(&mut self, reason: MemoryReset) {
+        if let SideStages::Chain(chain) = &mut self.stages {
+            chain.reset_memory(reason);
+        }
+    }
+
+    /// Память стадий (для строки состояния окна).
+    pub fn memory_states(&self) -> Vec<(StageId, StageMemoryState)> {
+        match &self.stages {
+            SideStages::ProductOnly => Vec::new(),
+            SideStages::Chain(chain) => chain.memory_states(),
+        }
+    }
+
+    /// Записывает кадр. Набор без включённых стадий записывается без шва — как продукт.
+    pub fn record(&mut self, command_buffer: vk::CommandBuffer, input: &VideoFrameInput<'_>) -> Result<(), SideError> {
+        let outcome = match &mut self.stages {
+            SideStages::ProductOnly => self
+                .workload
+                .record(command_buffer, FRAME_SLOT, input, &mut self.sink)?,
+            SideStages::Chain(chain) => self.workload.record_with_mosaic_stage(
+                command_buffer,
+                FRAME_SLOT,
+                input,
+                chain.slot(),
+                &mut self.sink,
+            )?,
+        };
+        match outcome {
+            HeadroomRecordOutcome::Recorded { .. } => {
+                self.recorded = true;
+                Ok(())
+            }
+            HeadroomRecordOutcome::SkippedSinkBusy => Err(SideError::SinkBusy),
+        }
+    }
+
+    /// Сабмит с кадром принят очередью (контракт приёмника).
+    pub fn after_submit(&mut self) -> Result<(), SideError> {
+        self.sink.after_submit(FRAME_SLOT).map_err(QualityError::from)?;
+        Ok(())
+    }
+
+    /// Fence кадра сигнален: освобождает ресурсы слота и отдаёт время проходов (`None` — метки не готовы или
+    /// не поддержаны).
+    pub fn collect(&mut self) -> Result<Option<HeadroomTimings>, SideError> {
+        let timings = self.workload.collect(FRAME_SLOT)?;
+        if let SideStages::Chain(chain) = &mut self.stages {
+            chain.release_slot_after_fence(FRAME_SLOT)?;
+        }
+        Ok(match timings {
+            HeadroomTimingCollect::Ready(timings) => Some(timings),
+            HeadroomTimingCollect::NotReady
+            | HeadroomTimingCollect::NothingRecorded
+            | HeadroomTimingCollect::Unsupported => None,
+        })
+    }
+
+    /// Картинка последнего кадра и как её в последний раз использовали (для прохода сборки окна).
+    pub fn picture(&self) -> Result<(&StorageImage, StorageImagePreviousUse), SideError> {
+        if !self.recorded {
+            return Err(SideError::NoPicture);
+        }
+        let image = self.sink.image(FRAME_SLOT).ok_or(SideError::NoPicture)?;
+        let last_use = self.sink.last_use(FRAME_SLOT).ok_or(SideError::NoPicture)?;
+        Ok((image, last_use))
+    }
+}

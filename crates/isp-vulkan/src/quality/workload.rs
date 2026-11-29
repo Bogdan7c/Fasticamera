@@ -6,7 +6,8 @@
 //! 1. Вызывающий забирает кадр камеры для compute (`MosaicSource::record_acquire_for(.., Compute)`).
 //! 2. [`VideoHeadroomWorkload::record`] — все проверки ДО записи команд; затем приёмник выдаёт цель
 //!    (или `Busy` — кадр пропущен, ничего не записано), проходы с глобальным барьером перед каждым и
-//!    меткой после каждого, передача цели приёмнику.
+//!    меткой после каждого, передача цели приёмнику. [`VideoHeadroomWorkload::record_with_mosaic_stage`] —
+//!    то же со стадией над мозаикой между уровнями и Menon ([`super::MosaicStage`]).
 //! 3. Вызывающий отправляет командный буфер (с `FrameSink::submit_dependencies`), зовёт
 //!    `FrameSink::after_submit`, а после fence слота — [`VideoHeadroomWorkload::collect`] (не ждёт GPU).
 //!
@@ -31,6 +32,7 @@ use super::frame_params::{
     CfaCode, FRAME_PARAMETERS_BYTES, OutputWindowOrigin, check_supported, frame_parameter_bytes,
 };
 use super::input::{VideoFrameInput, source_addressing};
+use super::mosaic_stage::{MosaicStageFrame, MosaicStageSlot};
 use super::pass::PassPushConstants;
 use super::planes::QualityPlanes;
 use super::stages::{LevelsStage, OutputStage, OutputUniforms};
@@ -169,6 +171,19 @@ impl VideoHeadroomWorkload {
         input: &VideoFrameInput<'_>,
         sink: &mut dyn FrameSink,
     ) -> Result<HeadroomRecordOutcome, QualityError> {
+        self.record_with_mosaic_stage(command_buffer, frame_slot, input, MosaicStageSlot::Empty, sink)
+    }
+
+    /// То же, что [`Self::record`], но между уровнями и Menon записывается стадия над мозаикой
+    /// ([`super::MosaicStage`]). С [`MosaicStageSlot::Empty`] команды те же, что у [`Self::record`].
+    pub fn record_with_mosaic_stage(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        frame_slot: usize,
+        input: &VideoFrameInput<'_>,
+        mut mosaic_stage: MosaicStageSlot<'_>,
+        sink: &mut dyn FrameSink,
+    ) -> Result<HeadroomRecordOutcome, QualityError> {
         let extent = self.extent();
         if frame_slot >= self.frame_parameters.len() {
             return Err(QualityError::InvalidInput {
@@ -213,6 +228,9 @@ impl VideoHeadroomWorkload {
             &levels_push,
         )?;
         self.demosaic.check_all(frame_slot, cfa)?;
+        if let MosaicStageSlot::Stage(stage) = &mosaic_stage {
+            stage.check(&self.mosaic_stage_frame(frame_slot, input))?;
+        }
         if let Some(temporal) = &self.temporal {
             temporal.check(frame_slot)?;
         }
@@ -229,7 +247,10 @@ impl VideoHeadroomWorkload {
         let recorded = self.record_passes(
             command_buffer,
             frame_slot,
-            input,
+            FramePasses {
+                input,
+                mosaic_stage: &mut mosaic_stage,
+            },
             &levels_push,
             OutputUniforms {
                 frame_parameters: parameters_binding,
@@ -280,11 +301,12 @@ impl VideoHeadroomWorkload {
         &mut self,
         command_buffer: vk::CommandBuffer,
         frame_slot: usize,
-        input: &VideoFrameInput<'_>,
+        frame: FramePasses<'_, '_, '_>,
         levels_push: &PassPushConstants,
         output_uniforms: OutputUniforms,
         target: &FrameSinkTarget,
     ) -> Result<Option<HistoryUse>, QualityError> {
+        let FramePasses { input, mosaic_stage } = frame;
         let extent = self.extent();
         let cfa = levels_push.cfa;
         self.timestamps.record_reset(command_buffer, frame_slot)?;
@@ -300,6 +322,14 @@ impl VideoHeadroomWorkload {
         self.levels
             .record(command_buffer, frame_slot, input.source, levels_push)?;
         self.mark_pass_done(command_buffer, frame_slot, HeadroomPass::Levels)?;
+
+        // Стадия над мозаикой: без неё — ни одной команды (картинка бит-в-бит как в продукте).
+        if let MosaicStageSlot::Stage(stage) = mosaic_stage {
+            record_compute_pass_dependency(&self.context, command_buffer);
+            let frame = self.mosaic_stage_frame(frame_slot, input);
+            stage.record(command_buffer, &frame)?;
+            self.mark_pass_done(command_buffer, frame_slot, HeadroomPass::MosaicStage)?;
+        }
 
         for pass in MenonPass::ORDER {
             record_compute_pass_dependency(&self.context, command_buffer);
@@ -329,6 +359,22 @@ impl VideoHeadroomWorkload {
         Ok(history)
     }
 
+    /// Описание кадра для стадии над мозаикой: плоскость, размер, раскладка, слот, поток.
+    fn mosaic_stage_frame<'frame>(
+        &'frame self,
+        frame_slot: usize,
+        input: &VideoFrameInput<'_>,
+    ) -> MosaicStageFrame<'frame> {
+        MosaicStageFrame {
+            mosaic: self.demosaic.planes().mosaic(),
+            extent: self.extent(),
+            pattern: input.params.pattern,
+            frame_slot,
+            stream: input.stream,
+            sequence: input.sequence,
+        }
+    }
+
     fn mark_pass_done(
         &mut self,
         command_buffer: vk::CommandBuffer,
@@ -343,6 +389,12 @@ impl VideoHeadroomWorkload {
         )?;
         Ok(())
     }
+}
+
+/// Вход проходов одного кадра: кадр и стадия над мозаикой (если подана).
+struct FramePasses<'input, 'source, 'stage> {
+    input: &'input VideoFrameInput<'source>,
+    mosaic_stage: &'input mut MosaicStageSlot<'stage>,
 }
 
 /// Цель, выданная приёмником, совпадает с его описанием и пригодна для записи compute-шейдером.

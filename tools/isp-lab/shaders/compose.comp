@@ -1,0 +1,152 @@
+// Сборка картинки окна стенда (план denoise, сессия 02): шторка, увеличение, «вписать», бок о бок.
+//
+// Что делает: на каждый пиксель окна находит панель, сторону сравнения и точку кадра (то же отображение, что
+// `Panel::frame_point` в `src/view.rs`), читает выход ISP и пишет RGBA8 в буфер, который потом читает CPU.
+// Цвета НЕ считаются: источники уже закодированы кривой экрана, шейдер только берёт отсчёт (или среднее) и
+// округляет до 8 бит (`packUnorm4x8` = round(clamp(v, 0, 1) * 255)).
+//
+// Правила (ровно как в `src/view.rs`):
+//   * масштаб >= 1: ближайший отсчёт, без сглаживания;
+//   * масштаб < 1: пиксель окна = среднее отсчётов кадра, которые он накрывает (целочисленный диапазон
+//     [round(f - w/2), round(f + w/2)), w = 1 / масштаб); на оси берётся не больше MAX_FOOTPRINT_SAMPLES
+//     отсчётов, равномерно с шагом;
+//   * вне кадра и вне панелей: серый фон BACKGROUND_BYTE;
+//   * шторка: x < shutter_x — левый источник, иначе правый; без шторки сторону задаёт панель.
+//
+// Раскладка push-констант повторена в `src/gpu/compose.rs` (`PushLayout`); порядок и имена полей проверяет тест.
+
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x_id = 0, local_size_y_id = 1) in;
+// Не больше стольких отсчётов на ось в окне усреднения (ограничивает цену «вписать» для кадра 12 Мп).
+layout(constant_id = 2) const uint MAX_FOOTPRINT_SAMPLES = 8u;
+// Серый фон вне кадра, байт 0..255 (значение задаёт Rust-константа `BACKGROUND_BYTE`).
+layout(constant_id = 3) const uint BACKGROUND_BYTE = 28u;
+
+// Выход ISP левой и правой стороны: раскладка SHADER_READ_ONLY_OPTIMAL, значения 0..1 после кривой экрана.
+layout(set = 0, binding = 0) uniform texture2D left_source;
+layout(set = 0, binding = 1) uniform texture2D right_source;
+
+// Выходной буфер: сначала два отсчёта пробника (левый, правый; полная точность), затем пиксели окна построчно,
+// по одному слову RGBA8 (R — младший байт слова).
+layout(set = 0, binding = 2, std430) buffer ComposeOutput {
+    vec4 probe_texels[2];
+    uint pixels[];
+} output_buffer;
+
+struct PanelParameters {
+    uint left;       // левый край панели в окне
+    uint width;      // ширина панели; 0 — панели нет
+    uint side;       // 0 — левый источник, 1 — правый (для шторки не используется)
+    float scale;     // пикселей окна на пиксель кадра
+    float center_x;  // точка кадра в центре панели
+    float center_y;
+};
+
+layout(push_constant) uniform ComposeParameters {
+    uint viewport_width;
+    uint viewport_height;
+    uint frame_width;
+    uint frame_height;
+    uint shutter_x;     // граница шторки; значим при бите FLAG_SHUTTER
+    uint flags;         // бит 0 — шторка есть, бит 1 — пробник включён, биты 2–3 — поворот показа (четверти по часовой)
+    uint probe_x;       // пиксель кадра под курсором (считает CPU по `Placement::hit`)
+    uint probe_y;
+    PanelParameters panels[2];
+} parameters;
+
+const uint FLAG_SHUTTER = 1u;
+const uint FLAG_PROBE = 2u;
+const uint ROTATION_SHIFT = 2u;
+
+// Смещение на экране → смещение в кадре при повороте показа на `turns` четвертей по часовой
+// (как `Rotation::screen_to_frame` в `src/view.rs`): кадр на 90° по часовой виден так, что экран = (−y, x) кадра.
+vec2 screen_to_frame(vec2 offset, uint turns) {
+    if (turns == 1u) {
+        return vec2(offset.y, -offset.x);
+    }
+    if (turns == 2u) {
+        return -offset;
+    }
+    if (turns == 3u) {
+        return vec2(-offset.y, offset.x);
+    }
+    return offset;
+}
+
+// Отсчёт источника `side` в пикселе кадра.
+vec3 fetch_texel(uint side, ivec2 texel) {
+    return side == 0u ? texelFetch(left_source, texel, 0).rgb : texelFetch(right_source, texel, 0).rgb;
+}
+
+// Целочисленный диапазон [first, last) отсчётов на оси: окно усреднения шириной `footprint` вокруг `center`.
+// Соседние пиксели окна делят границы, поэтому каждый отсчёт кадра попадает ровно в один пиксель окна.
+ivec2 footprint_range(float center, float footprint, int frame_size) {
+    int first = int(floor(center - 0.5 * footprint + 0.5));
+    int last = int(floor(center + 0.5 * footprint + 0.5));
+    first = clamp(first, 0, frame_size - 1);
+    last = clamp(last, first + 1, frame_size);
+    return ivec2(first, last);
+}
+
+// Цвет пикселя окна `window` (центр) при точке кадра `frame_point` внутри кадра.
+vec3 sample_frame(uint side, PanelParameters panel, vec2 frame_point) {
+    if (panel.scale >= 1.0) {
+        return fetch_texel(side, ivec2(floor(frame_point)));
+    }
+    float footprint = 1.0 / panel.scale;
+    ivec2 range_x = footprint_range(frame_point.x, footprint, int(parameters.frame_width));
+    ivec2 range_y = footprint_range(frame_point.y, footprint, int(parameters.frame_height));
+    uint count_x = uint(range_x.y - range_x.x);
+    uint count_y = uint(range_y.y - range_y.x);
+    uint samples_x = min(count_x, MAX_FOOTPRINT_SAMPLES);
+    uint samples_y = min(count_y, MAX_FOOTPRINT_SAMPLES);
+    vec3 sum = vec3(0.0);
+    for (uint row = 0u; row < samples_y; ++row) {
+        int texel_y = range_y.x + int((row * count_y) / samples_y);
+        for (uint column = 0u; column < samples_x; ++column) {
+            int texel_x = range_x.x + int((column * count_x) / samples_x);
+            sum += fetch_texel(side, ivec2(texel_x, texel_y));
+        }
+    }
+    return sum / float(samples_x * samples_y);
+}
+
+void main() {
+    uvec2 window = gl_GlobalInvocationID.xy;
+    if (window.x >= parameters.viewport_width || window.y >= parameters.viewport_height) {
+        return;
+    }
+
+    // Пробник: одна нить читает оба источника в пикселе кадра, который уже выбрал CPU, — полная точность.
+    if ((parameters.flags & FLAG_PROBE) != 0u && window == uvec2(0u)) {
+        ivec2 probe_texel = ivec2(parameters.probe_x, parameters.probe_y);
+        output_buffer.probe_texels[0] = vec4(fetch_texel(0u, probe_texel), 1.0);
+        output_buffer.probe_texels[1] = vec4(fetch_texel(1u, probe_texel), 1.0);
+    }
+
+    vec3 color = vec3(float(BACKGROUND_BYTE) / 255.0);
+    for (uint index = 0u; index < 2u; ++index) {
+        PanelParameters panel = parameters.panels[index];
+        if (window.x < panel.left || window.x >= panel.left + panel.width) {
+            continue;
+        }
+        // Центр пикселя окна → точка кадра (как `Panel::frame_point`).
+        vec2 panel_center = vec2(float(panel.left) + float(panel.width) * 0.5, float(parameters.viewport_height) * 0.5);
+        uint turns = (parameters.flags >> ROTATION_SHIFT) & 3u;
+        vec2 screen_offset = (vec2(window) + 0.5 - panel_center) / panel.scale;
+        vec2 frame_point = vec2(panel.center_x, panel.center_y) + screen_to_frame(screen_offset, turns);
+        bool inside = frame_point.x >= 0.0 && frame_point.y >= 0.0
+            && frame_point.x < float(parameters.frame_width) && frame_point.y < float(parameters.frame_height);
+        if (inside) {
+            uint side = panel.side;
+            if ((parameters.flags & FLAG_SHUTTER) != 0u) {
+                side = window.x >= parameters.shutter_x ? 1u : 0u;
+            }
+            color = sample_frame(side, panel, frame_point);
+        }
+        break;
+    }
+    output_buffer.pixels[window.y * parameters.viewport_width + window.x] = packUnorm4x8(vec4(color, 1.0));
+}
