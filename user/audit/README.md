@@ -1,5 +1,7 @@
 # План: аудит кодовой базы
 
+**Статус: отменён после сессии 01 (решение AU6, 30.11.2026).** Отчёт 01 — [results/01.md](results/01.md). Дальше — `user/denoise/04a-audit-fixes.md`.
+
 Отдельный план (слово владельца 30.11.2026, после сессии `denoise` 04). Общие правила — `AGENTS.md` и раздел «Общие правила для всех сессий» в `user/foundation/README.md`.
 
 ## Зачем
@@ -32,6 +34,8 @@
   - Главный агент сессии работает на Claude Fable 5.2: владелец переключает его `/model fable` перед сессией.
   - Главный агент сам код не читает целиком, а режет его на чёткие задачи субагентам и сводит результат.
   - Субагенты — Opus 5.5 medium: поиск, проверка находок, сводка. Sonnet — только сбор фактов и разведка (глобальное правило, хук `agent-model-guard`). У агентов Workflow модель и effort задаются явно, хук их не видит.
+
+- **AU6. План отменён после сессии 01** (слово владельца 30.11.2026: «Давай я отменю этот план, а что связано с денойзером — сделай следующую сессию на починку. Не буду садить токены в никуда»). Сессия 01 проверила горячий путь GPU и рендера и критичного не нашла: 77 находок, из них одна S1 (про прибор, не про продукт) и 18 S2. Владелец счёл, что ещё две сессии такого же объёма не окупятся. Сессии 02 и 03 не выполняются. Находки 01, на которые опирается шумодав, чинит сессия 04a плана `denoise` (решение DN53); остальные — п. 7 общего бэклога `user/general_problems/general_backlog.md`. Решения AU1 («аудит — до `denoise` 05») и AU4 («2–3 сессии») этим отменены; AU2 выполнено для 01.
 
 ## Как устроена каждая сессия
 
@@ -78,14 +82,14 @@
 | № | Файл | Группа | ≈ тыс. строк |
 |---|---|---|---|
 | 01 | [01-gpu-render-hot-path.md](01-gpu-render-hot-path.md) — **DONE**, [results/01.md](results/01.md): 77 находок (S1 — 1, S2 — 18, S3 — 58), `denoise` 05 жёстко ничего не блокирует | Каждый кадр на GPU и поток рендера: `gpu-vulkan`, `isp-vulkan`, `render-loop`, `raw-frame-stream`, `ui-render-vulkan`, стенд насыщения | ≈ 175 |
-| 02 | [02-camera-engine-app.md](02-camera-engine-app.md) | Камера и приложение: `camera-core`, `camera-android`, `camera-ndk-sys`, `android-shell`, `shell-contract`, `camera-contract`, `fasticamera-app`, `raw-series*`, `still-contract`, `photo-output` | ≈ 235 |
-| 03 | [03-models-ui-tools.md](03-models-ui-tools.md) | Эталоны, модели, UI и инструменты: `isp-model`, `scene-estimation`, `noise-model`, `denoise-metrics`, `noise-calibration`, `lab-stages`, `look-*`, `scope-*`, `settings-contract`, `app-config`, `ui-core`, `ui-kit`, `ui-draw`, `camera-screen`, `tools/isp-lab`, `tools/device-probe`; итоговая сводка трёх сессий и план исправлений | ≈ 230 |
+| 02 | [02-camera-engine-app.md](02-camera-engine-app.md) — **ОТМЕНЕНА** (AU6) | Камера и приложение: `camera-core`, `camera-android`, `camera-ndk-sys`, `android-shell`, `shell-contract`, `camera-contract`, `fasticamera-app`, `raw-series*`, `still-contract`, `photo-output` | ≈ 235 |
+| 03 | [03-models-ui-tools.md](03-models-ui-tools.md) — **ОТМЕНЕНА** (AU6) | Эталоны, модели, UI и инструменты: `isp-model`, `scene-estimation`, `noise-model`, `denoise-metrics`, `noise-calibration`, `lab-stages`, `look-*`, `scope-*`, `settings-contract`, `app-config`, `ui-core`, `ui-kit`, `ui-draw`, `camera-screen`, `tools/isp-lab`, `tools/device-probe`; итоговая сводка трёх сессий и план исправлений | ≈ 230 |
 
 `camera-motion`, `motion-calibration` и вид «Совмещение» стенда проверены Opus в `denoise` 04. В аудит они идут только как потребители чужих контрактов.
 
-После 03 — сессии исправлений по выбору владельца, затем `denoise` 05.
+Было задумано: после 03 — сессии исправлений по выбору владельца, затем `denoise` 05. По решению AU6: после 01 — `denoise` 04a (исправления), затем `denoise` 05.
 
-## Опыт сессии 01 (вход для 02 и 03)
+## Опыт сессии 01 (на случай, если аудит когда-нибудь продолжат)
 
 - **Брифы субагентам сохранены:** [brief-search.md](brief-search.md) (поиск) и [brief-verify.md](brief-verify.md) (проверка). Переписывать с нуля не нужно — дополнить «известно и принято» под свою группу модулей.
 - **Как шло:** 19 кусков поиска (по 6–10 тыс. строк продуктового кода; тесты — свидетельство контракта, а не объём) и 3 сквозные нити поперёк модулей; проверяющий запускается сразу, как сдан кусок; он получает только голые утверждения. Для главных находок — третий шаг: временный тест в отдельной копии репозитория (`isolation: worktree`), текст теста — в `results/NN-details/`.
