@@ -1,0 +1,18 @@
+[package]
+name = "camera-motion"
+description = "Движение камеры между двумя кадрами: гироскоп с учётом перекоса затвора и совмещение по картинке; единственный владелец ответа «как кадр A лёг на кадр B» (решение 171, план denoise, сессия 04)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+camera-contract.workspace = true
+shell-contract.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

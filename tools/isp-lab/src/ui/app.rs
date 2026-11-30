@@ -8,7 +8,7 @@ use super::frame_texture::FrameTexture;
 use super::scopes_view::ScopesTextures;
 use super::state::{BottomTab, UiState};
 use super::transport::TransportState;
-use super::{facts, frame_view, keys, measures_panel, panel, scopes_view, transport};
+use super::{alignment_panel, facts, frame_view, keys, measures_panel, panel, scopes_view, transport};
 
 /// Высота нижней панели при запуске (проигрывание, факты, приборы или меры), доля высоты окна: на экране 1080p это
 /// ≈ 400 точек — картинки гистограммы и waveform (170 точек) видны целиком вместе с фактами.
@@ -79,6 +79,7 @@ impl eframe::App for LabApp {
                     match self.state.bottom_tab {
                         BottomTab::Scopes => scopes_view::show(ui, &mut self.state, &self.scopes),
                         BottomTab::Measures => measures_panel::show(ui, &mut self.state, &snapshot),
+                        BottomTab::Alignment => alignment_panel::show(ui, &snapshot),
                     }
                 });
             });
@@ -90,7 +91,7 @@ impl eframe::App for LabApp {
     }
 }
 
-/// Переключатель «Приборы / Меры» под фактами о кадре.
+/// Переключатель «Приборы / Меры / Совмещение» под фактами о кадре.
 fn bottom_tabs(ui: &mut egui::Ui, state: &mut UiState) {
     ui.separator();
     ui.horizontal(|ui| {
@@ -99,6 +100,10 @@ fn bottom_tabs(ui: &mut egui::Ui, state: &mut UiState) {
         ui.selectable_value(&mut state.bottom_tab, BottomTab::Measures, "Меры шумодава")
             .on_hover_text(
                 "Шум, фактура, цветные пятна, сдвиг среднего и мерцание по зонам яркости для серии со штатива.",
+            );
+        ui.selectable_value(&mut state.bottom_tab, BottomTab::Alignment, "Совмещение")
+            .on_hover_text(
+                "Как текущий кадр лёг на прошлый: откуда ответ, ошибка, плитки, сдвиг у оптической оси, разность.",
             );
     });
 }

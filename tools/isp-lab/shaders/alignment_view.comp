@@ -1,0 +1,56 @@
+#version 450
+// Вид «Совмещение» (план denoise, сессия 04): картинка по плоскостям, которые подготовил CPU.
+//
+// Плоскости лежат на сетке уровня 0 пирамиды яркости (пиксель сетки = квадрат 2×2 мозаики), нормированы на белое;
+// картинка вида — размером полезной области кадра, поэтому пиксель картинки читает плоскость в (x / 2, y / 2).
+// Так вид делит окно шторкой с обычными сторонами и сохраняет размер кадра для масштаба и курсора.
+//
+//   режим 0 «разность с совмещением»:  0,5 + (текущий − прошлый_перенесённый) · усиление
+//   режим 1 «разность без совмещения»: 0,5 + (текущий − прошлый) · усиление
+//   режим 2 «наложение»: прошлый перенесённый в пурпурном (R, B), текущий в зелёном (G); где совпало — серый
+//   режим 3 «нет совмещения»: ровно 0,5 (первый кадр, нет ответа модуля)
+//
+// Серый 0,5 — «совпало»; картинка fp16: 0,5 в ней точно представимо.
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform AlignmentPush {
+    uint width;
+    uint height;
+    uint plane_width;
+    uint plane_height;
+    uint mode;
+    float gain;
+} push;
+
+layout(set = 0, binding = 0, std430) readonly buffer CurrentPlane { float values[]; } current_plane;
+layout(set = 0, binding = 1, std430) readonly buffer AlignedPlane { float values[]; } aligned_plane;
+layout(set = 0, binding = 2, std430) readonly buffer UnalignedPlane { float values[]; } unaligned_plane;
+layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D target_image;
+
+const uint MODE_DIFFERENCE_ALIGNED = 0u;
+const uint MODE_DIFFERENCE_UNALIGNED = 1u;
+const uint MODE_OVERLAY = 2u;
+
+void main() {
+    uint x = gl_GlobalInvocationID.x;
+    uint y = gl_GlobalInvocationID.y;
+    if (x >= push.width || y >= push.height) {
+        return;
+    }
+    // Нечётный край картинки читает последний пиксель плоскости, а не за её концом.
+    uint plane_x = min(x / 2u, push.plane_width - 1u);
+    uint plane_y = min(y / 2u, push.plane_height - 1u);
+    uint index = plane_y * push.plane_width + plane_x;
+    vec3 shown = vec3(0.5);
+    if (push.mode == MODE_DIFFERENCE_ALIGNED) {
+        shown = vec3(0.5 + (current_plane.values[index] - aligned_plane.values[index]) * push.gain);
+    } else if (push.mode == MODE_DIFFERENCE_UNALIGNED) {
+        shown = vec3(0.5 + (current_plane.values[index] - unaligned_plane.values[index]) * push.gain);
+    } else if (push.mode == MODE_OVERLAY) {
+        float previous = aligned_plane.values[index];
+        float current = current_plane.values[index];
+        shown = vec3(previous, current, previous);
+    }
+    imageStore(target_image, ivec2(x, y), vec4(shown, 1.0));
+}

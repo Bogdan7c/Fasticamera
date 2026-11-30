@@ -148,7 +148,7 @@ fn comparison_section(ui: &mut Ui, state: &mut UiState) {
             .on_hover_text(candidate.hint());
     }
     state.set_mode(mode);
-    if state.mode.shows_removed() {
+    if state.mode.shows_difference_gain() {
         removed_gain_row(ui, state);
     }
     ui.separator();
@@ -165,8 +165,9 @@ fn removed_gain_row(ui: &mut Ui, state: &mut UiState) {
                 .prefix("×"),
         )
         .on_hover_text(
-            "Во сколько раз усилить разность «до − после». Если в убранном видны контуры и фактура — \
-             шумодав ест детали; ровная «каша» без контуров — убирает шум.",
+            "Во сколько раз усилить разность: «до − после» у вида «что убрано» (контуры и фактура в нём — шумодав ест \
+             детали, ровная «каша» — убирает шум) и «текущий − прошлый» у вида «Совмещение» (контуры — там, где \
+             совмещение не попало).",
         );
     });
     state.set_removed_gain(factor);

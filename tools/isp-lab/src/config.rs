@@ -7,6 +7,8 @@ use std::env;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::view::PixelExtent;
+
 /// Переменная окружения с корнем серий (перекрывает умолчание, аргумент перекрывает её).
 pub const SERIES_ROOT_ENV: &str = "FASTICAMERA_SERIES_ROOT";
 /// Корень серий относительно домашнего каталога.
@@ -17,6 +19,29 @@ const DEFAULT_SETTINGS_DIR: &str = "fasticamera-captures/isp-lab-settings";
 const DEFAULT_PAUSE_WARMUP_FRAMES: u64 = 8;
 /// Сколько ждать GPU на кадр, прежде чем назвать это ошибкой.
 const DEFAULT_GPU_WAIT: Duration = Duration::from_secs(5);
+
+/// Профиль движения устройства относительно корня репозитория: фокус, ось и стабилизация камер телефона.
+const DEFAULT_MOTION_PROFILE: &str = "device-profiles/oneplus-cph2447/camera-motion.json";
+/// Корень репозитория относительно каталога стенда (`tools/isp-lab`).
+const REPOSITORY_ROOT_FROM_LAB: &str = "../..";
+
+/// Где лежит профиль движения по умолчанию: в репозитории рядом со стендом (путь вычислен при сборке из места
+/// пакета, поэтому работает из любого текущего каталога). `--motion-profile` перекрывает.
+pub fn default_motion_profile_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(REPOSITORY_ROOT_FROM_LAB)
+        .join(DEFAULT_MOTION_PROFILE)
+}
+
+/// Наибольшая сторона снимка без окна: картинку собирает GPU в одну storage-картинку, а 16384 — обычный предел
+/// `maxImageDimension2D` настольных GPU (больше устройство откажет посреди кадра, а не на разборе аргументов).
+pub const MAX_SNAPSHOT_SIDE: u32 = 16_384;
+
+/// Размер картинки снимка без окна по умолчанию (`--snapshot-size`).
+pub const DEFAULT_SNAPSHOT_SIZE: PixelExtent = PixelExtent {
+    width: 1600,
+    height: 1200,
+};
 
 /// Слой validation Vulkan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +62,12 @@ pub enum StartView {
     RemovedBySetA,
     /// Что убрал набор B.
     RemovedBySetB,
+    /// «Совмещение»: разность текущего и прошлого кадра с совмещением.
+    Alignment,
+    /// «Совмещение»: шторка «без совмещения / с совмещением».
+    AlignmentShutter,
+    /// «Совмещение»: наложение прошлого кадра на текущий.
+    AlignmentOverlay,
 }
 
 /// Вкладка внизу при запуске (`--start-tab`).
@@ -47,6 +78,8 @@ pub enum StartTab {
     Scopes,
     /// Меры шумодава.
     Measures,
+    /// Числа вида «Совмещение».
+    Alignment,
 }
 
 /// С чего начинается окно: нужно для воспроизводимых снимков окна и запуска «на конкретном виде».
@@ -77,6 +110,12 @@ pub struct LabConfig {
     pub validation: ValidationChoice,
     /// Таймаут GPU на кадр.
     pub gpu_wait: Duration,
+    /// Файл профиля движения устройства (вид «Совмещение»).
+    pub motion_profile: PathBuf,
+    /// Снимок без окна (`--snapshot <out.png>`): куда писать картинку вида; `None` — обычное окно.
+    pub snapshot: Option<PathBuf>,
+    /// Размер картинки снимка (`--snapshot-size WxH`).
+    pub snapshot_size: PixelExtent,
     /// Серия, которую открыть сразу при запуске (`--open <каталог>`); `None` — выбрать в окне.
     pub open_series: Option<PathBuf>,
     /// С чего начинается окно.
@@ -91,9 +130,17 @@ pub enum ConfigError {
     MissingValue(String),
     /// Неизвестный аргумент.
     #[error(
-        "неизвестный аргумент {0} (есть: --series-root, --settings-dir, --open, --warmup-frames, --validation, --start-view, --start-tab, --run-measures, --start-set-a, --start-frame)"
+        "неизвестный аргумент {0} (есть: --series-root, --settings-dir, --open, --warmup-frames, --validation, --start-view, --start-tab, --run-measures, --start-set-a, --start-frame, --motion-profile, --snapshot, --snapshot-size)"
     )]
     Unknown(String),
+    /// Размер не в виде `ШxВ`.
+    #[error("{argument}: «{value}» — нужен размер вида 1600x1200, каждая сторона от 1 до {MAX_SNAPSHOT_SIDE}")]
+    BadSize {
+        /// Аргумент.
+        argument: String,
+        /// Значение.
+        value: String,
+    },
     /// Число не читается.
     #[error("{argument}: «{value}» — не целое число")]
     NotANumber {
@@ -128,6 +175,9 @@ impl LabConfig {
         let mut pause_warmup_frames = DEFAULT_PAUSE_WARMUP_FRAMES;
         let mut validation = ValidationChoice::Off;
         let mut open_series = None;
+        let mut motion_profile = default_motion_profile_path();
+        let mut snapshot = None;
+        let mut snapshot_size = DEFAULT_SNAPSHOT_SIZE;
         let mut start = StartPreset::default();
         let mut args = args.into_iter();
         while let Some(argument) = args.next() {
@@ -144,17 +194,29 @@ impl LabConfig {
                 }
                 "--validation" => validation = ValidationChoice::Full,
                 "--open" => open_series = Some(PathBuf::from(value()?)),
+                "--motion-profile" => motion_profile = PathBuf::from(value()?),
+                "--snapshot" => snapshot = Some(PathBuf::from(value()?)),
+                "--snapshot-size" => {
+                    let text = value()?;
+                    snapshot_size = parse_size(&text).ok_or_else(|| ConfigError::BadSize {
+                        argument: argument.clone(),
+                        value: text,
+                    })?;
+                }
                 "--start-view" => {
                     let text = value()?;
                     start.view = match text.as_str() {
                         "before-after" => StartView::BeforeAfter,
                         "removed-a" => StartView::RemovedBySetA,
                         "removed-b" => StartView::RemovedBySetB,
+                        "alignment" => StartView::Alignment,
+                        "alignment-shutter" => StartView::AlignmentShutter,
+                        "alignment-overlay" => StartView::AlignmentOverlay,
                         _ => {
                             return Err(ConfigError::NotAChoice {
                                 argument: argument.clone(),
                                 value: text,
-                                allowed: "before-after, removed-a, removed-b",
+                                allowed: "before-after, removed-a, removed-b, alignment, alignment-shutter, alignment-overlay",
                             });
                         }
                     };
@@ -164,11 +226,12 @@ impl LabConfig {
                     start.tab = match text.as_str() {
                         "scopes" => StartTab::Scopes,
                         "measures" => StartTab::Measures,
+                        "alignment" => StartTab::Alignment,
                         _ => {
                             return Err(ConfigError::NotAChoice {
                                 argument: argument.clone(),
                                 value: text,
-                                allowed: "scopes, measures",
+                                allowed: "scopes, measures, alignment",
                             });
                         }
                     };
@@ -191,10 +254,21 @@ impl LabConfig {
             pause_warmup_frames,
             validation,
             gpu_wait: DEFAULT_GPU_WAIT,
+            motion_profile,
+            snapshot,
+            snapshot_size,
             open_series,
             start,
         })
     }
+}
+
+/// Размер `ШxВ` (оба числа от 1 до [`MAX_SNAPSHOT_SIDE`]).
+fn parse_size(text: &str) -> Option<PixelExtent> {
+    let (width, height) = text.split_once(['x', 'X'])?;
+    let (width, height) = (width.parse::<u32>().ok()?, height.parse::<u32>().ok()?);
+    let fits = |side: u32| (1..=MAX_SNAPSHOT_SIDE).contains(&side);
+    (fits(width) && fits(height)).then_some(PixelExtent { width, height })
 }
 
 #[cfg(test)]
@@ -226,11 +300,14 @@ mod tests {
             "echo-weak",
             "--start-frame",
             "5",
+            "--motion-profile",
+            "/data/motion.json",
         ]))
         .expect("аргументы верны");
         assert_eq!(config.series_root, PathBuf::from("/data/series"));
         assert_eq!(config.settings_dir, PathBuf::from("/data/sets"));
         assert_eq!(config.pause_warmup_frames, 3);
+        assert_eq!(config.motion_profile, PathBuf::from("/data/motion.json"));
         assert_eq!(config.validation, ValidationChoice::Full);
         assert_eq!(
             config.open_series,
@@ -250,6 +327,57 @@ mod tests {
             LabConfig::from_args(args(&["--start-view", "sideways"])),
             Err(ConfigError::NotAChoice { .. })
         ));
+        // Без аргумента профиль лежит в репозитории рядом со стендом и существует.
+        let defaults = LabConfig::from_args(args(&[
+            "--series-root",
+            "/s",
+            "--settings-dir",
+            "/d",
+            "--start-view",
+            "alignment-overlay",
+        ]))
+        .expect("аргументы верны");
+        assert!(
+            defaults
+                .motion_profile
+                .ends_with("device-profiles/oneplus-cph2447/camera-motion.json")
+        );
+        assert!(
+            defaults.motion_profile.is_file(),
+            "{}",
+            defaults.motion_profile.display()
+        );
+        assert_eq!(defaults.start.view, StartView::AlignmentOverlay);
+        assert_eq!(defaults.snapshot, None);
+        assert_eq!(defaults.snapshot_size, DEFAULT_SNAPSHOT_SIZE);
+        let snap = LabConfig::from_args(args(&[
+            "--series-root",
+            "/s",
+            "--settings-dir",
+            "/d",
+            "--snapshot",
+            "/tmp/a.png",
+            "--snapshot-size",
+            "800x600",
+        ]))
+        .expect("аргументы верны");
+        assert_eq!(snap.snapshot, Some(PathBuf::from("/tmp/a.png")));
+        assert_eq!(
+            snap.snapshot_size,
+            PixelExtent {
+                width: 800,
+                height: 600
+            }
+        );
+        for bad in ["800", "0x600", "axb", "800x", "16385x100", "100x99999"] {
+            assert!(
+                matches!(
+                    LabConfig::from_args(args(&["--snapshot-size", bad])),
+                    Err(ConfigError::BadSize { .. })
+                ),
+                "{bad}"
+            );
+        }
         assert_eq!(
             LabConfig::from_args(args(&["--warmup-frames", "x"])),
             Err(ConfigError::NotANumber {

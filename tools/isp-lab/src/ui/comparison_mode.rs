@@ -1,5 +1,6 @@
 //! Режимы сравнения, как их видит человек в панели, и их перевод в [`Comparison`] для движка.
 
+use crate::engine::alignment_api::AlignmentDisplay;
 use crate::engine::api::{Comparison, SettingsSlot, SideSource};
 use crate::view::{ComparisonLayout, Side};
 
@@ -18,6 +19,12 @@ pub(super) enum ComparisonMode {
     RemovedBySetA,
     /// Что убрал набор B.
     RemovedBySetB,
+    /// Совмещение: разность текущего кадра и прошлого, перенесённого по ответу модуля движения.
+    AlignmentDifference,
+    /// Совмещение: шторка «без совмещения» (слева) и «с совмещением» (справа).
+    AlignmentShutter,
+    /// Совмещение: прошлый кадр в пурпурном, текущий в зелёном.
+    AlignmentOverlay,
 }
 
 /// Подписи сторон для углов кадра и пробы.
@@ -31,14 +38,30 @@ pub(super) struct SideLabels {
 
 impl ComparisonMode {
     /// Все режимы в порядке показа.
-    pub(super) const ALL: [Self; 6] = [
+    pub(super) const ALL: [Self; 9] = [
         Self::BeforeAfter,
         Self::TwoSetsShutter,
         Self::TwoSetsSideBySide,
         Self::OnlySetA,
         Self::RemovedBySetA,
         Self::RemovedBySetB,
+        Self::AlignmentDifference,
+        Self::AlignmentShutter,
+        Self::AlignmentOverlay,
     ];
+
+    /// Режим, который выбирает стартовый вид запуска (`--start-view`).
+    pub(super) fn from_start_view(view: crate::config::StartView) -> Self {
+        use crate::config::StartView;
+        match view {
+            StartView::BeforeAfter => Self::BeforeAfter,
+            StartView::RemovedBySetA => Self::RemovedBySetA,
+            StartView::RemovedBySetB => Self::RemovedBySetB,
+            StartView::Alignment => Self::AlignmentDifference,
+            StartView::AlignmentShutter => Self::AlignmentShutter,
+            StartView::AlignmentOverlay => Self::AlignmentOverlay,
+        }
+    }
 
     /// Подпись в панели.
     pub(super) fn title(self) -> &'static str {
@@ -49,6 +72,9 @@ impl ComparisonMode {
             Self::OnlySetA => "Только набор A",
             Self::RemovedBySetA => "Что убрано: набор A",
             Self::RemovedBySetB => "Что убрано: набор B",
+            Self::AlignmentDifference => "Совмещение: разность",
+            Self::AlignmentShutter => "Совмещение: шторка без / с",
+            Self::AlignmentOverlay => "Совмещение: наложение",
         }
     }
 
@@ -63,6 +89,18 @@ impl ComparisonMode {
                 "Разность «до» и «после» стадий набора, усиленная ручкой: серый — ничего не убрано. \
                  Если в убранном видны контуры и фактура, шумодав ест детали; должен остаться ровный шум."
             }
+            Self::AlignmentDifference => {
+                "Текущий кадр минус прошлый, перенесённый по ответу модуля движения, усиленный ручкой. Серый — совпало; \
+                 светлые и тёмные контуры — там, где совмещение не попало. Первый кадр серии: серый и «нет прошлого кадра»."
+            }
+            Self::AlignmentShutter => {
+                "Та же разность без совмещения (слева) и с совмещением (справа). Границу шторки можно двигать мышью: \
+                 справа контуров должно быть заметно меньше."
+            }
+            Self::AlignmentOverlay => {
+                "Прошлый кадр, перенесённый по ответу, в пурпурном; текущий — в зелёном. Где совпало — серый, \
+                 где не попало — пурпурная и зелёная каёмка."
+            }
         }
     }
 
@@ -74,14 +112,28 @@ impl ComparisonMode {
         )
     }
 
-    /// Показывает ли режим вид «что убрано» (тогда в панели есть ручка усиления).
+    /// Показывает ли режим вид «что убрано».
     pub(super) fn shows_removed(self) -> bool {
         matches!(self, Self::RemovedBySetA | Self::RemovedBySetB)
     }
 
+    /// Показывает ли режим вид «Совмещение» (тогда внизу есть его числа).
+    pub(super) fn shows_alignment(self) -> bool {
+        matches!(
+            self,
+            Self::AlignmentDifference | Self::AlignmentShutter | Self::AlignmentOverlay
+        )
+    }
+
+    /// Есть ли у режима серая разность с усилением (тогда в панели есть ручка усиления). У наложения усиления нет:
+    /// две картинки показаны как есть.
+    pub(super) fn shows_difference_gain(self) -> bool {
+        self.shows_removed() || matches!(self, Self::AlignmentDifference | Self::AlignmentShutter)
+    }
+
     /// Есть ли у режима шторка, которую двигают мышью.
     pub(super) fn has_shutter(self) -> bool {
-        matches!(self, Self::BeforeAfter | Self::TwoSetsShutter)
+        matches!(self, Self::BeforeAfter | Self::TwoSetsShutter | Self::AlignmentShutter)
     }
 
     /// Подписи сторон.
@@ -102,6 +154,18 @@ impl ComparisonMode {
             Self::RemovedBySetB => SideLabels {
                 left: "—",
                 right: "убрано B",
+            },
+            Self::AlignmentDifference => SideLabels {
+                left: "—",
+                right: "разность",
+            },
+            Self::AlignmentShutter => SideLabels {
+                left: "без совмещения",
+                right: "с совмещением",
+            },
+            Self::AlignmentOverlay => SideLabels {
+                left: "—",
+                right: "наложение",
             },
         }
     }
@@ -124,6 +188,22 @@ impl ComparisonMode {
             },
             Self::RemovedBySetA => Self::removed_comparison(SettingsSlot::A),
             Self::RemovedBySetB => Self::removed_comparison(SettingsSlot::B),
+            Self::AlignmentDifference => Self::alignment_comparison(AlignmentDisplay::Aligned),
+            Self::AlignmentShutter => Comparison {
+                left: SideSource::Alignment(AlignmentDisplay::Unaligned),
+                right: SideSource::Alignment(AlignmentDisplay::Aligned),
+                layout: ComparisonLayout::Shutter { split },
+            },
+            Self::AlignmentOverlay => Self::alignment_comparison(AlignmentDisplay::Overlay),
+        }
+    }
+
+    /// Вид «Совмещение» на всё окно (как «что убрано»: левая сторона не считается).
+    fn alignment_comparison(display: AlignmentDisplay) -> Comparison {
+        Comparison {
+            left: SideSource::Product,
+            right: SideSource::Alignment(display),
+            layout: ComparisonLayout::Single(Side::Right),
         }
     }
 
@@ -159,6 +239,21 @@ mod tests {
         assert_eq!(removed_b.source(Side::Right), SideSource::Removed(SettingsSlot::B));
         assert_eq!(removed_b.layout, ComparisonLayout::Single(Side::Right));
 
+        let alignment = ComparisonMode::AlignmentDifference.comparison(0.7);
+        assert_eq!(
+            alignment.source(Side::Right),
+            SideSource::Alignment(AlignmentDisplay::Aligned)
+        );
+        assert_eq!(alignment.layout, ComparisonLayout::Single(Side::Right));
+        let shutter = ComparisonMode::AlignmentShutter.comparison(0.3);
+        assert_eq!(shutter.left, SideSource::Alignment(AlignmentDisplay::Unaligned));
+        assert_eq!(shutter.right, SideSource::Alignment(AlignmentDisplay::Aligned));
+        assert_eq!(shutter.layout, ComparisonLayout::Shutter { split: 0.3 });
+        assert_eq!(
+            ComparisonMode::AlignmentOverlay.comparison(0.5).source(Side::Right),
+            SideSource::Alignment(AlignmentDisplay::Overlay)
+        );
+
         let only_a = ComparisonMode::OnlySetA.comparison(0.7);
         assert_eq!(only_a.layout, ComparisonLayout::Single(Side::Right));
         assert_eq!(only_a.source(Side::Right), SideSource::SetA);
@@ -178,10 +273,18 @@ mod tests {
                 (true, false),
                 (false, false),
                 (false, false),
-                (true, false)
+                (true, false),
+                (false, false),
+                (false, true),
+                (false, false)
             ]
         );
         assert!(ComparisonMode::RemovedBySetA.shows_removed() && !ComparisonMode::OnlySetA.shows_removed());
+        assert!(ComparisonMode::AlignmentShutter.shows_alignment() && !ComparisonMode::OnlySetA.shows_alignment());
+        // Усиление есть у серых разностей, у наложения его нет.
+        assert!(ComparisonMode::AlignmentDifference.shows_difference_gain());
+        assert!(ComparisonMode::AlignmentShutter.shows_difference_gain());
+        assert!(!ComparisonMode::AlignmentOverlay.shows_difference_gain());
         assert_eq!(ComparisonMode::BeforeAfter.side_labels().right, "после");
         assert_eq!(ComparisonMode::TwoSetsSideBySide.side_labels().left, "A");
     }

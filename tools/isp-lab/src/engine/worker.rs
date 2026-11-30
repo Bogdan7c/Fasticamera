@@ -17,6 +17,7 @@ use gpu_vulkan::one_shot_queue::OneShotSubmitter;
 use isp_vulkan::quality::StreamGeneration;
 use lab_stages::{SettingsSet, StageRegistry};
 
+use super::alignment::setup::{LoadedMotionProfile, load_motion_profile};
 use super::api::{
     Comparison, EngineCommand, IspPath, PlaybackReport, ScopesTarget, SeriesSummary, SettingsSlot, SideSource,
 };
@@ -113,6 +114,8 @@ struct Engine {
     removed_gain: RemovedGain,
     /// По какой стороне считать приборы продукта.
     scopes: ScopesTarget,
+    /// Профиль движения устройства для вида «Совмещение»: прочитан при запуске (или причина, почему нет).
+    motion_profile: LoadedMotionProfile,
     series: Option<OpenSeries>,
     playback: Option<Playback>,
     summary: Option<SeriesSummary>,
@@ -162,6 +165,7 @@ impl Engine {
             probe: None,
             removed_gain: RemovedGain::default(),
             scopes: ScopesTarget::Side(SideSource::SetA),
+            motion_profile: load_motion_profile(&config.motion_profile),
             series: None,
             playback: None,
             summary: None,
@@ -268,6 +272,7 @@ impl Engine {
             EngineCommand::ResetMemory => {
                 if let Some(series) = &mut self.series {
                     series.sides.reset_all_memory();
+                    series.alignment.forget();
                 }
                 if let Some(playback) = &mut self.playback {
                     playback.settings_changed();
@@ -341,7 +346,12 @@ impl Engine {
         self.summary = None;
         self.stream_counter += 1;
         self.measures = MeasuresState::Idle;
-        match OpenSeries::open(directory, self.settings.clone(), StreamGeneration(self.stream_counter)) {
+        match OpenSeries::open_with_motion(
+            directory,
+            self.settings.clone(),
+            StreamGeneration(self.stream_counter),
+            &self.motion_profile,
+        ) {
             Ok((series, summary)) => {
                 self.playback = Some(Playback::new(summary.frames_written, self.warmup_frames));
                 self.summary = Some(summary);
@@ -439,6 +449,7 @@ impl Engine {
         }
         if let Some(series) = &mut self.series {
             series.sides.discard_all();
+            series.alignment.discard_gpu();
             series.shown = None;
         }
         match Composer::new(&self.kit.context) {
@@ -602,6 +613,13 @@ impl Engine {
             .as_ref()
             .map(|series| series.sides.memory_report())
             .unwrap_or_default();
+        // Числа совмещения нужны, только пока вид показан: иначе окно показывало бы устаревший ответ.
+        let alignment_shown = !Sides::alignment_displays(self.path, &self.comparison).is_empty();
+        let alignment = self
+            .series
+            .as_ref()
+            .filter(|_| alignment_shown)
+            .and_then(|series| series.alignment.report().cloned());
         self.snapshot.update(|state| {
             state.series = self.summary.clone();
             state.frame = frame;
@@ -612,6 +630,7 @@ impl Engine {
             state.frame_extent = self.path_frame_extent();
             state.error = self.error.clone();
             state.measures = self.measures.clone();
+            state.alignment = alignment;
             if self.series.is_none() {
                 state.picture = None;
                 state.probe = None;

@@ -1,6 +1,8 @@
 //! Движок стенда: поток, который читает серию, гонит кадры через ISP продукта и стадии и собирает картинку для
 //! окна. Окно говорит с ним только через [`EngineHandle`] (команды в одну сторону, снимок состояния в другую).
 
+pub(crate) mod alignment;
+pub mod alignment_api;
 pub mod api;
 mod frame_job;
 pub mod measure_api;
@@ -10,6 +12,9 @@ mod measure_watch;
 mod sides;
 mod worker;
 
+#[cfg(test)]
+#[path = "alignment_tests.rs"]
+mod alignment_tests;
 #[cfg(test)]
 #[path = "core_tests.rs"]
 mod core_tests;

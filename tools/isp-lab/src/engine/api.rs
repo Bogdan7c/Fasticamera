@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use lab_stages::{SettingsSet, StageId, StageMemoryState};
 
+use super::alignment_api::{AlignmentDisplay, AlignmentReport};
 use crate::playback::{LoopMode, PlayState, PlaybackCommand, Tempo};
 use crate::view::{ComparisonLayout, PixelExtent, Side, ViewTransform};
 
@@ -32,6 +33,9 @@ pub enum SideSource {
     SetB,
     /// Вид «что убрано» набора: серая картинка 0,5 + (до − после) · усиление (считается по срезу мозаики набора).
     Removed(SettingsSlot),
+    /// Вид «Совмещение»: картинка по CPU-плоскостям (разность с прошлым кадром, наложение). Стороны качественного
+    /// пути ему не нужны: он строится по самой мозаике кадров.
+    Alignment(AlignmentDisplay),
 }
 
 impl SideSource {
@@ -41,7 +45,16 @@ impl SideSource {
         match self {
             Self::Removed(SettingsSlot::A) => Self::SetA,
             Self::Removed(SettingsSlot::B) => Self::SetB,
-            Self::Product | Self::SetA | Self::SetB => self,
+            // Вид «Совмещение» стороны ISP не считает: `Sides::needed` отбрасывает его из списка сторон.
+            Self::Product | Self::SetA | Self::SetB | Self::Alignment(_) => self,
+        }
+    }
+
+    /// Вариант вида «Совмещение», который это (`None` — другой источник).
+    pub fn alignment_display(self) -> Option<AlignmentDisplay> {
+        match self {
+            Self::Alignment(display) => Some(display),
+            Self::Product | Self::SetA | Self::SetB | Self::Removed(_) => None,
         }
     }
 
@@ -49,7 +62,7 @@ impl SideSource {
     pub fn removed_slot(self) -> Option<SettingsSlot> {
         match self {
             Self::Removed(slot) => Some(slot),
-            Self::Product | Self::SetA | Self::SetB => None,
+            Self::Product | Self::SetA | Self::SetB | Self::Alignment(_) => None,
         }
     }
 }
@@ -296,6 +309,8 @@ pub struct EngineSnapshot {
     /// Размер кадра текущего пути (качество — полезная область, видоискатель — вдвое меньше): по нему окно
     /// считает раскладку, курсор и увеличение. Сменился — вид окна сбрасывается на «вписать».
     pub frame_extent: Option<PixelExtent>,
+    /// Совмещение показанного кадра с прошлым (`None` — вид «Совмещение» не показан или кадра нет).
+    pub alignment: Option<AlignmentReport>,
     /// Последняя ошибка (серия не открылась, кадр не прочитался, GPU отказал) — текстом для окна.
     pub error: Option<String>,
 }

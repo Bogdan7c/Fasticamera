@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use lab_stages::{SettingsSet, StageRegistry};
 
 use crate::catalog::{SeriesCatalog, read_catalog};
-use crate::config::{StartPreset, StartTab, StartView};
+use crate::config::{StartPreset, StartTab};
 use crate::engine::api::{Comparison, EngineCommand, EngineSnapshot, IspPath, ScopesTarget, SettingsSlot, SideSource};
 use crate::engine::measure_api::MeasureRequest;
 use crate::playback::{LoopMode, PlayState, PlaybackCommand, Tempo};
@@ -57,6 +57,8 @@ pub(super) enum BottomTab {
     Scopes,
     /// Меры шумодава.
     Measures,
+    /// Числа вида «Совмещение».
+    Alignment,
 }
 
 /// Состояние окна (см. модуль).
@@ -72,7 +74,7 @@ pub(super) struct UiState {
     pub(super) mode: ComparisonMode,
     /// Путь ISP.
     pub(super) path: IspPath,
-    /// Усиление вида «что убрано».
+    /// Усиление разности видов «что убрано» и «Совмещение» (одна ручка: оба вида — серая разность 0,5 + Δ·усиление).
     pub(super) removed_gain: RemovedGain,
     /// По какой стороне считать приборы продукта.
     pub(super) scopes: ScopesTarget,
@@ -271,14 +273,13 @@ impl UiState {
     /// Применяет стартовые настройки окна (`--start-view`, `--start-tab`, `--run-measures`). Меры сразу после
     /// запуска считаются, только если серия открыта аргументом `--open` (иначе считать не по чему).
     pub(super) fn apply_start_preset(&mut self, preset: &StartPreset, series_opened: bool) {
-        self.set_mode(match preset.view {
-            StartView::BeforeAfter => ComparisonMode::BeforeAfter,
-            StartView::RemovedBySetA => ComparisonMode::RemovedBySetA,
-            StartView::RemovedBySetB => ComparisonMode::RemovedBySetB,
-        });
+        self.set_mode(ComparisonMode::from_start_view(preset.view));
         self.bottom_tab = match preset.tab {
+            // Приборы — умолчание вкладки; у вида «Совмещение» умолчание — его числа.
+            StartTab::Scopes if self.mode.shows_alignment() => BottomTab::Alignment,
             StartTab::Scopes => BottomTab::Scopes,
             StartTab::Measures => BottomTab::Measures,
+            StartTab::Alignment => BottomTab::Alignment,
         };
         if let (Some(frame), true) = (preset.frame, series_opened) {
             self.outbox.push(EngineCommand::Playback(PlaybackCommand::Seek(frame)));

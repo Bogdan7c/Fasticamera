@@ -9,6 +9,8 @@
 //!   [`transport`] и [`facts`] (низ), [`keys`] (клавиши). Они ничего не решают сами — зовут методы состояния.
 //! * [`app`] — собирает всё в приложение `eframe` и отправляет команды движку.
 
+mod alignment_format;
+mod alignment_panel;
 mod app;
 mod comparison_mode;
 mod facts;
@@ -24,8 +26,10 @@ mod panel;
 mod scopes_view;
 mod settings_edit;
 mod settings_files;
+mod snapshot_text;
 mod state;
 mod transport;
 mod view_math;
 
 pub use app::LabApp;
+pub use snapshot_text::{snapshot_comparison, snapshot_text};

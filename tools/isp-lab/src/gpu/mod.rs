@@ -1,5 +1,6 @@
 //! Работа стенда на GPU: стороны сравнения (ISP продукта + стадии) и сборка картинки для окна.
 
+pub mod alignment_view;
 pub mod compose;
 pub mod context;
 pub mod mosaic_tap;

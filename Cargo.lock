@@ -149,6 +149,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "camera-motion"
+version = "0.1.0"
+dependencies = [
+ "camera-contract",
+ "serde",
+ "serde_json",
+ "shell-contract",
+ "thiserror",
+]
+
+[[package]]
 name = "camera-ndk-sys"
 version = "0.1.0"
 dependencies = [
@@ -490,6 +501,20 @@ name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
+
+[[package]]
+name = "motion-calibration"
+version = "0.1.0"
+dependencies = [
+ "camera-contract",
+ "camera-motion",
+ "noise-calibration",
+ "raw-series",
+ "serde",
+ "serde_json",
+ "shell-contract",
+ "thiserror",
+]
 
 [[package]]
 name = "ndk-sys"

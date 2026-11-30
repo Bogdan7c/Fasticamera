@@ -14,9 +14,11 @@ pub mod engine;
 pub mod frame_params;
 pub mod gpu;
 pub mod playback;
+pub mod png_writer;
 pub mod raw10;
 pub mod removed_gain;
 pub mod series_source;
+pub mod snapshot;
 #[cfg(test)]
 mod test_series;
 pub mod ui;

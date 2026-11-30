@@ -83,10 +83,14 @@ pub fn raw_of(sequence: u64) -> Raw10Frame {
 
 /// Паспорт потока основной камеры (калибровка цвета из образца камеры, виньетирование не откалибровано).
 pub fn stream_passport() -> Arc<StreamPassport> {
+    stream_passport_for(PixelSize::new(WIDTH, HEIGHT))
+}
+
+/// Паспорт потока основной камеры для кадра другого размера (серии, которым нужен кадр больше 256×192).
+pub fn stream_passport_for(size: PixelSize) -> Arc<StreamPassport> {
     let RawSupport::Supported(info) = main_wide_camera().capabilities.raw else {
         panic!("у образца основной камеры есть RAW");
     };
-    let size = PixelSize::new(WIDTH, HEIGHT);
     Arc::new(StreamPassport {
         camera: camera_id("2"),
         raw_format: RawFormat::Raw10,

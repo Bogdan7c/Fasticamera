@@ -3,6 +3,7 @@
 
 use lab_stages::{KnobSpec, SettingDifference, SettingsSet, StageActivity, StageInput, StageMemoryState};
 
+use crate::engine::alignment_api::AlignmentDisplay;
 use crate::engine::api::{
     FrameReport, GapNote, NeutralSource, PlaybackReport, ProbeReport, SeriesSummary, SettingsSlot, SideSource,
     SideTiming,
@@ -143,6 +144,9 @@ pub(super) fn source_title(source: SideSource) -> &'static str {
         SideSource::SetB => "Набор B",
         SideSource::Removed(SettingsSlot::A) => "Убрано (A)",
         SideSource::Removed(SettingsSlot::B) => "Убрано (B)",
+        SideSource::Alignment(AlignmentDisplay::Aligned) => "Совмещение: с совмещением",
+        SideSource::Alignment(AlignmentDisplay::Unaligned) => "Совмещение: без совмещения",
+        SideSource::Alignment(AlignmentDisplay::Overlay) => "Совмещение: наложение",
     }
 }
 

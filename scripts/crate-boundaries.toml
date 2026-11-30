@@ -33,6 +33,9 @@ roles = ["platform_neutral", "android_platform", "gpu", "output", "composition_r
 "noise-model" = "platform_neutral"
 "denoise-metrics" = "platform_neutral"
 "noise-calibration" = "platform_neutral"
+# План denoise, сессия 04: модуль движения камеры (решение 171) и замер движения по сериям.
+"camera-motion" = "platform_neutral"
+"motion-calibration" = "platform_neutral"
 "camera-ndk-sys" = "android_platform"
 "camera-android" = "android_platform"
 "android-shell" = "android_platform"
@@ -341,3 +344,27 @@ forbid = [
   "scope-contract", "scope-model", "denoise-metrics", "fasticamera-app",
 ]
 reason = "noise-calibration — замер шума по записанным сериям на ПК: читает формат серии (raw-series), сверяет с моделью шума (noise-model) и берёт карту виньетирования эталона (isp-model); ни Android, ни GPU, ни продукта, сессия denoise 03"
+
+[[rules]]
+id = "camera-motion-vocabulary-only"
+applies_to_crates = ["camera-motion"]
+forbid = [
+  "camera-core", "camera-android", "camera-ndk-sys", "raw-frame-stream", "raw-series",
+  "raw-series-recorder", "isp-model", "isp-vulkan", "scene-estimation", "render-loop", "gpu-vulkan",
+  "lab-stages", "ui-core", "ui-kit", "ui-draw", "ui-render-vulkan", "camera-screen", "photo-output",
+  "android-shell", "still-contract", "look-contract", "look-presets", "settings-contract", "app-config",
+  "scope-contract", "scope-model", "noise-model", "denoise-metrics", "noise-calibration", "motion-calibration",
+  "fasticamera-app",
+]
+reason = "camera-motion — единственный владелец ответа «как кадр A лёг на кадр B» (решение 171); видит только словари camera-contract (метки и паспорт кадра) и shell-contract (показания гироскопа) и не знает потребителей: ни шумодава, ни стенда, ни ISP, ни формата серий, сессия denoise 04"
+
+[[rules]]
+id = "motion-calibration-pc-analysis-only"
+applies_to_crates = ["motion-calibration"]
+forbid = [
+  "camera-core", "camera-android", "camera-ndk-sys", "raw-frame-stream", "raw-series-recorder", "isp-vulkan",
+  "render-loop", "gpu-vulkan", "lab-stages", "ui-core", "ui-kit", "ui-draw", "ui-render-vulkan",
+  "camera-screen", "photo-output", "android-shell", "still-contract", "settings-contract", "app-config",
+  "scope-contract", "scope-model", "fasticamera-app",
+]
+reason = "motion-calibration — замер движения по записанным сериям на ПК: читает формат серии (raw-series) и спрашивает модуль движения (camera-motion); ни Android, ни GPU, ни продукта, сессия denoise 04"

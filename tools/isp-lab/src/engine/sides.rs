@@ -9,6 +9,7 @@ use ash::vk;
 use gpu_vulkan::context::GpuContext;
 use lab_stages::{MemoryReset, SettingsSet, StageId, StageMemoryState, StageRegistry};
 
+use super::alignment_api::AlignmentDisplay;
 use super::api::{Comparison, IspPath, SettingsSlot, SideSource};
 use crate::gpu::mosaic_tap::TapDemand;
 use crate::gpu::quality_side::{QualitySide, SideError};
@@ -142,7 +143,7 @@ impl Sides {
             SideSource::Product => (&mut self.product, None),
             SideSource::SetA => (&mut self.set_a, Some(&self.settings[0])),
             SideSource::SetB => (&mut self.set_b, Some(&self.settings[1])),
-            SideSource::Removed(_) => return Err(SideError::NoPicture),
+            SideSource::Removed(_) | SideSource::Alignment(_) => return Err(SideError::NoPicture),
         };
         let tracked = match slot.take() {
             Some(tracked) => tracked,
@@ -249,7 +250,10 @@ impl Sides {
         };
         // Вид «что убрано» считает та же сторона набора: второй цепочки V4 он не заводит.
         let (left, right) = (left.quality_side(), right.quality_side());
-        if left == right { vec![left] } else { vec![left, right] }
+        let mut sides = if left == right { vec![left] } else { vec![left, right] };
+        // Вид «Совмещение» строится по мозаике кадров: цепочка ISP ему не нужна.
+        sides.retain(|side| side.alignment_display().is_none());
+        sides
     }
 
     /// Стороны, нужные для сравнения и для приборов продукта (`scopes` — сторона, по которой они считаются): сторона
@@ -284,6 +288,29 @@ impl Sides {
             &Self::needed_with_scopes(path, before, scopes),
             &Self::needed_with_scopes(path, after, scopes),
         ) || !same_set(&Self::removed_slots(path, before), &Self::removed_slots(path, after))
+            || !same_set(
+                &Self::alignment_displays(path, before),
+                &Self::alignment_displays(path, after),
+            )
+    }
+
+    /// Варианты вида «Совмещение», показанные в сравнении (без повторов; пусто на пути видоискателя). Они же — спрос:
+    /// пока список пуст, совмещение не считается и не занимает память.
+    pub(crate) fn alignment_displays(path: IspPath, comparison: &Comparison) -> Vec<AlignmentDisplay> {
+        if path == IspPath::Viewfinder {
+            return Vec::new();
+        }
+        let shown: Vec<SideSource> = match comparison.layout {
+            ComparisonLayout::Single(side) => vec![comparison.source(side)],
+            ComparisonLayout::Shutter { .. } | ComparisonLayout::SideBySide => vec![comparison.left, comparison.right],
+        };
+        let mut displays: Vec<AlignmentDisplay> = Vec::new();
+        for display in shown.into_iter().filter_map(SideSource::alignment_display) {
+            if !displays.contains(&display) {
+                displays.push(display);
+            }
+        }
+        displays
     }
 
     /// Наборы, чей вид «что убрано» показан в сравнении (без повторов; пусто на пути видоискателя).
@@ -328,7 +355,7 @@ impl Sides {
             SideSource::Product => self.product.as_ref(),
             SideSource::SetA => self.set_a.as_ref(),
             SideSource::SetB => self.set_b.as_ref(),
-            SideSource::Removed(_) => None,
+            SideSource::Removed(_) | SideSource::Alignment(_) => None,
         }
     }
 
@@ -337,7 +364,7 @@ impl Sides {
             SideSource::Product => self.product.as_mut(),
             SideSource::SetA => self.set_a.as_mut(),
             SideSource::SetB => self.set_b.as_mut(),
-            SideSource::Removed(_) => None,
+            SideSource::Removed(_) | SideSource::Alignment(_) => None,
         }
     }
 }
@@ -410,5 +437,41 @@ mod tests {
             layout: ComparisonLayout::SideBySide,
         };
         assert!(!Sides::work_differs(IspPath::Quality, &side_by_side, &swapped, None));
+    }
+
+    #[test]
+    fn the_alignment_view_needs_no_isp_side_but_changes_the_work_when_shown_or_left() {
+        use super::AlignmentDisplay;
+        let aligned = Comparison {
+            left: SideSource::Product,
+            right: SideSource::Alignment(AlignmentDisplay::Aligned),
+            layout: ComparisonLayout::Single(Side::Right),
+        };
+        assert!(Sides::needed(IspPath::Quality, &aligned).is_empty());
+        assert_eq!(
+            Sides::alignment_displays(IspPath::Quality, &aligned),
+            vec![AlignmentDisplay::Aligned]
+        );
+        assert!(Sides::alignment_displays(IspPath::Viewfinder, &aligned).is_empty());
+        // Шторка из двух вариантов: оба в спросе, без повторов.
+        let shutter = Comparison {
+            left: SideSource::Alignment(AlignmentDisplay::Unaligned),
+            right: SideSource::Alignment(AlignmentDisplay::Aligned),
+            layout: ComparisonLayout::Shutter { split: 0.5 },
+        };
+        assert_eq!(Sides::alignment_displays(IspPath::Quality, &shutter).len(), 2);
+        // Включение вида на паузе обязано пересчитать кадр (иначе пересборка не найдёт картинки), смена варианта — тоже.
+        assert!(Sides::work_differs(
+            IspPath::Quality,
+            &Comparison::before_after(),
+            &aligned,
+            None
+        ));
+        assert!(Sides::work_differs(IspPath::Quality, &aligned, &shutter, None));
+        let same_again = Comparison {
+            layout: ComparisonLayout::SideBySide,
+            ..shutter
+        };
+        assert!(!Sides::work_differs(IspPath::Quality, &shutter, &same_again, None));
     }
 }

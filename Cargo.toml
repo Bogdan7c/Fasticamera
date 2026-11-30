@@ -48,6 +48,8 @@ photo-output = { path = "crates/photo-output" }
 noise-model = { path = "crates/noise-model" }
 denoise-metrics = { path = "crates/denoise-metrics" }
 noise-calibration = { path = "crates/noise-calibration" }
+camera-motion = { path = "crates/camera-motion" }
+motion-calibration = { path = "crates/motion-calibration" }
 serde = { version = "1", features = ["derive"] }
 # float_roundtrip: белая из файла памяти должна возвращаться теми же двоичными числами (К и Duv «ни на бит»).
 serde_json = { version = "1", features = ["float_roundtrip"] }

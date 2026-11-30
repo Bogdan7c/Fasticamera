@@ -573,6 +573,8 @@ fn window_texts_avoid_glyphs_the_window_font_does_not_have() {
         include_str!("facts.rs"),
         include_str!("comparison_mode.rs"),
         include_str!("knobs.rs"),
+        include_str!("alignment_format.rs"),
+        include_str!("alignment_panel.rs"),
     ];
     for source in sources {
         // Тексты в тестах (проверяющие самих себя) в расчёт не идут: смотрим только до блока тестов.

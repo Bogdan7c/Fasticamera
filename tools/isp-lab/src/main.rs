@@ -26,6 +26,16 @@ fn main() -> ExitCode {
             return ExitCode::from(EXIT_BAD_ARGUMENTS);
         }
     };
+    // Снимок без окна: движок, картинка в PNG, выход (агенту не нужен экран владельца).
+    if config.snapshot.is_some() {
+        return match isp_lab::snapshot::run(&config) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("isp-lab: снимок не получился: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     match run_window(config) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

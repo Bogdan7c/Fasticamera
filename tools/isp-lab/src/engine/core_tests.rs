@@ -42,6 +42,9 @@ pub(super) fn config(root: &std::path::Path) -> LabConfig {
         pause_warmup_frames: 2,
         validation: ValidationChoice::Full,
         gpu_wait: Duration::from_secs(10),
+        motion_profile: crate::config::default_motion_profile_path(),
+        snapshot: None,
+        snapshot_size: crate::config::DEFAULT_SNAPSHOT_SIZE,
         open_series: None,
         start: crate::config::StartPreset::default(),
     }
