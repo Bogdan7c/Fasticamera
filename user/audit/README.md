@@ -77,10 +77,19 @@
 
 | № | Файл | Группа | ≈ тыс. строк |
 |---|---|---|---|
-| 01 | [01-gpu-render-hot-path.md](01-gpu-render-hot-path.md) | Каждый кадр на GPU и поток рендера: `gpu-vulkan`, `isp-vulkan`, `render-loop`, `raw-frame-stream`, `ui-render-vulkan`, стенд насыщения | ≈ 175 |
+| 01 | [01-gpu-render-hot-path.md](01-gpu-render-hot-path.md) — **DONE**, [results/01.md](results/01.md): 77 находок (S1 — 1, S2 — 18, S3 — 58), `denoise` 05 жёстко ничего не блокирует | Каждый кадр на GPU и поток рендера: `gpu-vulkan`, `isp-vulkan`, `render-loop`, `raw-frame-stream`, `ui-render-vulkan`, стенд насыщения | ≈ 175 |
 | 02 | [02-camera-engine-app.md](02-camera-engine-app.md) | Камера и приложение: `camera-core`, `camera-android`, `camera-ndk-sys`, `android-shell`, `shell-contract`, `camera-contract`, `fasticamera-app`, `raw-series*`, `still-contract`, `photo-output` | ≈ 235 |
 | 03 | [03-models-ui-tools.md](03-models-ui-tools.md) | Эталоны, модели, UI и инструменты: `isp-model`, `scene-estimation`, `noise-model`, `denoise-metrics`, `noise-calibration`, `lab-stages`, `look-*`, `scope-*`, `settings-contract`, `app-config`, `ui-core`, `ui-kit`, `ui-draw`, `camera-screen`, `tools/isp-lab`, `tools/device-probe`; итоговая сводка трёх сессий и план исправлений | ≈ 230 |
 
 `camera-motion`, `motion-calibration` и вид «Совмещение» стенда проверены Opus в `denoise` 04. В аудит они идут только как потребители чужих контрактов.
 
 После 03 — сессии исправлений по выбору владельца, затем `denoise` 05.
+
+## Опыт сессии 01 (вход для 02 и 03)
+
+- **Брифы субагентам сохранены:** [brief-search.md](brief-search.md) (поиск) и [brief-verify.md](brief-verify.md) (проверка). Переписывать с нуля не нужно — дополнить «известно и принято» под свою группу модулей.
+- **Как шло:** 19 кусков поиска (по 6–10 тыс. строк продуктового кода; тесты — свидетельство контракта, а не объём) и 3 сквозные нити поперёк модулей; проверяющий запускается сразу, как сдан кусок; он получает только голые утверждения. Для главных находок — третий шаг: временный тест в отдельной копии репозитория (`isolation: worktree`), текст теста — в `results/NN-details/`.
+- **Слабое место метода:** «подтверждено частично» оказалось мягким вердиктом (52 из 88, ноль опровержений). В брифе проверки теперь требуется строка «что в утверждении неверно».
+- **Подробности проверок** сохраняются в `results/NN-details/` (Markdown): по ним работают сессии исправлений.
+- **Уже проверено в 01, в 02 не повторять:** `crates/fasticamera-app/src/saturation_bench/`, `crates/fasticamera-app/src/scenario/gpu_saturation*`, `scripts/smoke_checks_saturation.py`.
+- **Карта проекта местами устарела** (находки F-04, I5-03): строки 17 и 27 `.serena/memories/core.md` называют кольцо снимков 0, пул 7 и `poll_latest` — в коде кольцо 12, пул 21 (30 в сборке с рекордером), `poll_for_vsync`; строка 49 называет эталон показа приборов «замороженной копией» — с 14r это то же тело без отбора. Аудиторам, которым эти строки даются как контракт, сказать об этом.
