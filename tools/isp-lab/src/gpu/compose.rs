@@ -76,11 +76,7 @@ const BINDING_LEFT: u32 = 0;
 const BINDING_RIGHT: u32 = 1;
 const BINDING_OUTPUT: u32 = 2;
 
-/// Блоки шейдеров этого крейта (других потребителей blobs пока нет).
-#[cfg_attr(not(test), allow(dead_code, reason = "тестовая заливка нужна только тестам"))]
-mod blobs {
-    include!(concat!(env!("OUT_DIR"), "/shader_blobs.rs"));
-}
+use super::shader_blobs as blobs;
 
 /// Ошибки сборки картинки окна.
 #[derive(Debug, thiserror::Error)]

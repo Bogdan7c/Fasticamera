@@ -3,12 +3,28 @@
 
 pub mod api;
 mod frame_job;
+pub mod measure_api;
+mod measure_job;
+pub(crate) mod measure_table;
+mod measure_watch;
 mod sides;
 mod worker;
 
 #[cfg(test)]
 #[path = "core_tests.rs"]
 mod core_tests;
+#[cfg(test)]
+#[path = "measure_engine_tests.rs"]
+mod measure_engine_tests;
+#[cfg(test)]
+#[path = "measure_tests.rs"]
+mod measure_tests;
+#[cfg(test)]
+#[path = "removed_tests.rs"]
+mod removed_tests;
+#[cfg(test)]
+#[path = "scopes_tests.rs"]
+mod scopes_tests;
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};

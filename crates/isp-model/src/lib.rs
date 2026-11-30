@@ -87,7 +87,7 @@
 //! 1. Без Android и GPU (guardrail `neutral-no-platform`).
 //! 2. Виньетирование HAL частичное (`LENS_SHADING_APPLIED = true` значит «не полностью»): углы RAW
 //!    на 2,2–3 EV темнее центра, поэтому стадия 2 корректирует по нашей статичной калибровке
-//!    камеры; карту HAL не используем. Усиление в углах поднимает и шум — см. [`shading_noise`].
+//!    камеры; карту HAL не используем. Усиление в углах поднимает и шум — см. крейт `noise-model` (`NoiseModel::variance_after_gain`).
 //! 3. Константы алгоритмов — со ссылкой на источник; настраиваемое — в параметрах, не в коде.
 
 pub mod cfa;
@@ -104,7 +104,6 @@ pub mod output;
 pub mod params;
 pub mod pipeline;
 pub mod sensor;
-pub mod shading_noise;
 #[cfg(test)]
 mod shading_pipeline_tests;
 pub mod statistics;

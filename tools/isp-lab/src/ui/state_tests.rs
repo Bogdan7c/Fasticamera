@@ -5,7 +5,7 @@ use std::fs;
 use lab_stages::{KnobId, StageActivity, StageId};
 
 use super::*;
-use crate::engine::api::SeriesSummary;
+use crate::engine::api::{ScopesTarget, SeriesSummary, SideSource};
 use crate::view::{ComparisonLayout, Side};
 
 const ECHO: StageId = StageId("teaching_echo");
@@ -92,8 +92,18 @@ fn startup_sends_path_both_sets_comparison_and_view() {
     assert!(
         matches!(&commands[3], EngineCommand::SetComparison(comparison) if *comparison == Comparison::before_after())
     );
-    assert!(matches!(commands[4], EngineCommand::SetView(_)));
-    assert_eq!(commands.len(), 5);
+    assert!(
+        matches!(commands[4], EngineCommand::SetRemovedGain(gain) if gain == crate::removed_gain::RemovedGain::default())
+    );
+    assert!(
+        matches!(
+            commands[5],
+            EngineCommand::SetScopes(ScopesTarget::Side(SideSource::SetA))
+        ),
+        "приборы по умолчанию — по набору A"
+    );
+    assert!(matches!(commands[6], EngineCommand::SetView(_)));
+    assert_eq!(commands.len(), 7);
     // Каталога серий нет: окно показывает причину, а не молчит.
     assert!(matches!(state.catalog, CatalogState::Failed(_)));
     assert!(state.drain_commands().is_empty());
@@ -423,4 +433,155 @@ fn a_new_series_starts_upright_like_the_phone_and_rotation_buttons_turn_the_view
         ..portrait.clone()
     });
     assert_eq!(state.view, ViewTransform::fit_rotated(half, Rotation::Clockwise270));
+}
+
+#[test]
+fn removed_gain_is_sent_only_when_it_changes_and_typed_values_are_clamped_into_range() {
+    let root = TempRoot::new("removed-gain");
+    let mut state = state_in(&root);
+    state.drain_commands();
+    state.set_removed_gain(crate::removed_gain::DEFAULT_REMOVED_GAIN);
+    assert!(state.drain_commands().is_empty(), "то же усиление не уходит движку");
+    state.set_removed_gain(500.0);
+    let commands = state.drain_commands();
+    assert_eq!(commands.len(), 1);
+    assert!(
+        matches!(commands[0], EngineCommand::SetRemovedGain(gain) if gain.factor() == crate::removed_gain::MAX_REMOVED_GAIN),
+        "{commands:?}"
+    );
+    state.set_removed_gain(f32::NAN);
+    let commands = state.drain_commands();
+    assert!(
+        matches!(commands[0], EngineCommand::SetRemovedGain(gain) if gain.factor() == crate::removed_gain::DEFAULT_REMOVED_GAIN),
+        "не число — умолчание: {commands:?}"
+    );
+}
+
+#[test]
+fn choosing_the_removed_view_sends_a_comparison_with_the_removed_source_and_no_shutter() {
+    let root = TempRoot::new("removed-mode");
+    let mut state = state_in(&root);
+    state.drain_commands();
+    state.set_mode(ComparisonMode::RemovedBySetB);
+    let commands = state.drain_commands();
+    assert!(
+        matches!(&commands[0], EngineCommand::SetComparison(comparison)
+            if comparison.source(Side::Right) == crate::engine::api::SideSource::Removed(SettingsSlot::B)
+                && comparison.layout == ComparisonLayout::Single(Side::Right)),
+        "{commands:?}"
+    );
+}
+
+#[test]
+fn scopes_target_is_sent_only_on_change() {
+    let root = TempRoot::new("scopes-target");
+    let mut state = state_in(&root);
+    state.drain_commands();
+    state.set_scopes(ScopesTarget::Side(SideSource::SetA));
+    assert!(state.drain_commands().is_empty());
+    state.set_scopes(ScopesTarget::Off);
+    let commands = state.drain_commands();
+    assert!(
+        matches!(commands[..], [EngineCommand::SetScopes(ScopesTarget::Off)]),
+        "{commands:?}"
+    );
+}
+
+#[test]
+fn start_measures_sends_the_chosen_frame_count_or_the_automatic_split_and_cancel_goes_through() {
+    let root = TempRoot::new("measures-start");
+    let mut state = state_in(&root);
+    state.drain_commands();
+    state.start_measures();
+    state.measured_frames = 7;
+    state.reference_frames = 20;
+    state.start_measures();
+    state.cancel_measures();
+    let commands = state.drain_commands();
+    assert!(
+        matches!(
+            commands.as_slice(),
+            [
+                EngineCommand::StartMeasures(crate::engine::measure_api::MeasureRequest {
+                    measured_frames: None,
+                    reference_frames: None
+                }),
+                EngineCommand::StartMeasures(crate::engine::measure_api::MeasureRequest {
+                    measured_frames: Some(7),
+                    reference_frames: Some(20)
+                }),
+                EngineCommand::CancelMeasures,
+            ]
+        ),
+        "{commands:?}"
+    );
+}
+
+#[test]
+fn start_preset_selects_the_view_the_tab_and_asks_for_measures_only_with_an_opened_series() {
+    use crate::config::{StartPreset, StartTab, StartView};
+    let root = TempRoot::new("start-preset");
+    let preset = StartPreset {
+        view: StartView::RemovedBySetA,
+        tab: StartTab::Measures,
+        run_measures: true,
+        set_a_file: None,
+        frame: Some(7),
+    };
+    let mut without_series = state_in(&root);
+    without_series.drain_commands();
+    without_series.apply_start_preset(&preset, false);
+    assert_eq!(without_series.mode, ComparisonMode::RemovedBySetA);
+    assert_eq!(without_series.bottom_tab, BottomTab::Measures);
+    let commands = without_series.drain_commands();
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, EngineCommand::StartMeasures(_))),
+        "{commands:?}"
+    );
+
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, EngineCommand::Playback(_))),
+        "без серии перематывать некуда: {commands:?}"
+    );
+
+    let mut with_series = state_in(&root);
+    with_series.drain_commands();
+    with_series.apply_start_preset(&preset, true);
+    let commands = with_series.drain_commands();
+    assert!(
+        matches!(commands.last(), Some(EngineCommand::StartMeasures(_))),
+        "{commands:?}"
+    );
+}
+
+#[test]
+fn window_texts_avoid_glyphs_the_window_font_does_not_have() {
+    // Шрифт окна (Ubuntu-Light + значки) не имеет стрелок «→ ← ⇒ ⟶ ⟷»: на их месте рисуется квадратик. «↔» и «»»
+    // в шрифте есть (проверено по снимкам окна).
+    const MISSING_GLYPHS: [char; 6] = ['→', '←', '⇒', '⟶', '⟷', '➜'];
+    let sources = [
+        include_str!("format.rs"),
+        include_str!("measures_format.rs"),
+        include_str!("measures_panel.rs"),
+        include_str!("scopes_view.rs"),
+        include_str!("panel.rs"),
+        include_str!("transport.rs"),
+        include_str!("facts.rs"),
+        include_str!("comparison_mode.rs"),
+        include_str!("knobs.rs"),
+    ];
+    for source in sources {
+        // Тексты в тестах (проверяющие самих себя) в расчёт не идут: смотрим только до блока тестов.
+        let production = source.split("#[cfg(test)]").next().unwrap_or(source);
+        for glyph in MISSING_GLYPHS {
+            assert!(
+                !production.contains(glyph),
+                "в текстах окна есть «{glyph}», которого нет в шрифте"
+            );
+        }
+    }
 }

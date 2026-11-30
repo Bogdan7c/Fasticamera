@@ -47,7 +47,7 @@ use std::sync::Arc;
 use camera_contract::geometry::PixelSize;
 use camera_contract::lens_shading::{GAIN_CHANNELS, LensShadingCalibration, LensShadingGainGrid, ValidAreaOnSensor};
 
-use crate::cfa::RgbChannel;
+use crate::cfa::{BayerPattern, RgbChannel};
 use crate::demosaic::DemosaicMethod;
 use crate::image::{CameraMosaic, ShadingCorrectedMosaic, mosaic_stage};
 
@@ -452,6 +452,54 @@ impl LensShadingStep {
     }
 }
 
+/// Усиление стадии для одного отсчёта вырезки: единственная формула, общая для применения стадии
+/// ([`apply_lens_shading_sampled`]) и для вопроса «какое усиление применено к отсчёту» ([`LensShadingStep::gain_in_crop`]).
+/// Координаты `(x, y)` — в мозаике вырезки; цвет берётся по месту в ней (начало вырезки чётное).
+fn crop_sample_gain(
+    map: &LensShadingGainMap,
+    crop: CropInValidArea,
+    pattern: BayerPattern,
+    scales: GridScales,
+    (x, y): (u32, u32),
+    sampling: LensShadingSampling,
+) -> f32 {
+    let (valid_x, valid_y) = crop.valid_area_position(x, y);
+    let channel = map_channel(pattern.channel_at(x, y), valid_y);
+    map.gain_at((valid_x, valid_y), crop.valid_area_size, scales, channel, sampling)
+}
+
+/// Что стадия применила к одному отсчёту: усиление или осознанный пропуск (не молчаливая единица).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AppliedShadingGain {
+    /// Стадия пропущена: отсчёт не менялся, усиления нет (потребитель сам решает, что это значит для него).
+    Skipped(LensShadingSkipReason),
+    /// Стадия умножила отсчёт на это число.
+    Gain(f32),
+}
+
+impl LensShadingStep {
+    /// Усиление, которое стадия применила к отсчёту `(x, y)` МОЗАИКИ-ВЫРЕЗКИ `crop` с раскладкой `pattern`:
+    /// ровно то число, на которое [`apply_lens_shading_sampled`] умножил этот отсчёт (общий код
+    /// [`crop_sample_gain`], без второй копии математики). Пропуск стадии отличим от усиления.
+    ///
+    /// Вызывающий отвечает за то, что отсчёт лежит внутри вырезки (как и при применении стадии).
+    pub fn gain_in_crop(
+        &self,
+        crop: CropInValidArea,
+        pattern: BayerPattern,
+        sample: (u32, u32),
+        sampling: LensShadingSampling,
+    ) -> AppliedShadingGain {
+        match self {
+            Self::Skip(reason) => AppliedShadingGain::Skipped(*reason),
+            Self::Apply(map) => {
+                let scales = map.grid_scales(crop.valid_area_size);
+                AppliedShadingGain::Gain(crop_sample_gain(map, crop, pattern, scales, sample, sampling))
+            }
+        }
+    }
+}
+
 /// Что стадия сделала с кадром (для диагностики и паритета).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LensShadingOutcome {
@@ -580,10 +628,7 @@ fn apply_to_region(
             let valid = crop.valid_area_size;
             let scales = map.grid_scales(valid);
             let corrected = mosaic.map_into(mosaic_stage::ShadingCorrected, |x, y, sample| {
-                // Координаты в полезной области; цвет — по месту в мозаике вырезки (начало чётное).
-                let (valid_x, valid_y) = (crop.left + x, crop.top + y);
-                let channel = map_channel(pattern.channel_at(x, y), valid_y);
-                sample * map.gain_at((valid_x, valid_y), valid, scales, channel, sampling)
+                sample * crop_sample_gain(map, crop, pattern, scales, (x, y), sampling)
             });
             (corrected, LensShadingOutcome::Applied)
         }

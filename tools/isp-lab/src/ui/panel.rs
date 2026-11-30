@@ -6,6 +6,7 @@ use egui::{CollapsingHeader, Color32, ComboBox, RichText, ScrollArea, TextEdit, 
 
 use crate::catalog::SeriesEntry;
 use crate::engine::api::{EngineSnapshot, IspPath, SettingsSlot, SideSource};
+use crate::removed_gain::{MAX_REMOVED_GAIN, MIN_REMOVED_GAIN};
 
 use super::comparison_mode::ComparisonMode;
 use super::format::{memory_line, series_lines};
@@ -147,7 +148,28 @@ fn comparison_section(ui: &mut Ui, state: &mut UiState) {
             .on_hover_text(candidate.hint());
     }
     state.set_mode(mode);
+    if state.mode.shows_removed() {
+        removed_gain_row(ui, state);
+    }
     ui.separator();
+}
+
+/// Ручка усиления вида «что убрано».
+fn removed_gain_row(ui: &mut Ui, state: &mut UiState) {
+    let mut factor = state.removed_gain.factor();
+    ui.horizontal(|ui| {
+        ui.label("Усиление:");
+        ui.add(
+            egui::Slider::new(&mut factor, MIN_REMOVED_GAIN..=MAX_REMOVED_GAIN)
+                .logarithmic(true)
+                .prefix("×"),
+        )
+        .on_hover_text(
+            "Во сколько раз усилить разность «до − после». Если в убранном видны контуры и фактура — \
+             шумодав ест детали; ровная «каша» без контуров — убирает шум.",
+        );
+    });
+    state.set_removed_gain(factor);
 }
 
 // ---- Наборы A и B ----

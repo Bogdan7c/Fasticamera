@@ -10,7 +10,9 @@ use gpu_vulkan::context::GpuContext;
 use lab_stages::{MemoryReset, SettingsSet, StageId, StageMemoryState, StageRegistry};
 
 use super::api::{Comparison, IspPath, SettingsSlot, SideSource};
+use crate::gpu::mosaic_tap::TapDemand;
 use crate::gpu::quality_side::{QualitySide, SideError};
+use crate::gpu::removed_view::{RemovedView, RemovedViewError};
 use crate::gpu::viewfinder_side::ViewfinderSide;
 use crate::view::ComparisonLayout;
 
@@ -28,6 +30,10 @@ pub(crate) struct Sides {
     set_b: Option<TrackedSide>,
     viewfinder: Option<ViewfinderSide>,
     settings: [SettingsSet; 2],
+    /// Виды «что убрано» наборов A и B (создаются при первой нужде).
+    removed: [Option<RemovedView>; 2],
+    /// Нужен ли срез мозаики наборам A и B (применяется к стороне при создании и при смене).
+    tap_demand: [TapDemand; 2],
 }
 
 impl Sides {
@@ -40,7 +46,72 @@ impl Sides {
             set_b: None,
             viewfinder: None,
             settings,
+            removed: [None, None],
+            tap_demand: [TapDemand::Off; 2],
         }
+    }
+
+    /// Просит или снимает срез мозаики у набора (применяется и к уже созданной стороне, и к будущей).
+    pub(crate) fn set_tap_demand(&mut self, slot: SettingsSlot, demand: TapDemand) {
+        self.tap_demand[slot_index(slot)] = demand;
+        let source = match slot {
+            SettingsSlot::A => SideSource::SetA,
+            SettingsSlot::B => SideSource::SetB,
+        };
+        if let Some(tracked) = self.tracked_mut(source) {
+            tracked.side.set_tap_demand(demand);
+        }
+    }
+
+    /// Вид «что убрано» набора (создаётся при первой нужде).
+    pub(crate) fn removed_view(
+        &mut self,
+        context: &GpuContext,
+        slot: SettingsSlot,
+    ) -> Result<&mut RemovedView, RemovedViewError> {
+        let entry = &mut self.removed[slot_index(slot)];
+        let view = match entry.take() {
+            Some(view) => view,
+            None => RemovedView::new(context)?,
+        };
+        Ok(entry.insert(view))
+    }
+
+    /// Записывает разность «до − после» набора `slot` в картинку его вида. Вид должен быть создан
+    /// ([`Self::removed_view`]), срез стороны набора — записан (кадр со срезом уже в этом командном буфере или
+    /// в завершённом).
+    pub(crate) fn record_removed(
+        &mut self,
+        slot: SettingsSlot,
+        command_buffer: vk::CommandBuffer,
+        gain: crate::removed_gain::RemovedGain,
+    ) -> Result<(), SideError> {
+        let side = match slot {
+            SettingsSlot::A => self.set_a.as_ref(),
+            SettingsSlot::B => self.set_b.as_ref(),
+        };
+        let planes = side
+            .and_then(|tracked| tracked.side.tap())
+            .and_then(|tap| tap.planes())
+            .ok_or(crate::gpu::mosaic_tap::TapError::NotReady {
+                what: "у набора нет записанного среза",
+            })?;
+        let view = self.removed[slot_index(slot)].as_mut().ok_or(SideError::NoPicture)?;
+        view.record(command_buffer, &planes, gain)?;
+        Ok(())
+    }
+
+    /// Fence кадра сигнален: освобождает наборы дескрипторов видов «что убрано».
+    pub(crate) fn release_removed_after_fence(&self) -> Result<(), SideError> {
+        for view in self.removed.iter().flatten() {
+            view.release_after_fence()?;
+        }
+        Ok(())
+    }
+
+    /// Готовый вид «что убрано» (без создания).
+    pub(crate) fn existing_removed(&self, slot: SettingsSlot) -> Option<&RemovedView> {
+        self.removed[slot_index(slot)].as_ref()
     }
 
     /// Новый набор настроек.
@@ -63,10 +134,15 @@ impl Sides {
         registry: &StageRegistry,
     ) -> Result<&mut QualitySide, SideError> {
         let extent = self.extent;
-        let (slot, settings) = match source {
+        let tap_demand = match source.quality_side() {
+            SideSource::SetB => self.tap_demand[1],
+            _ => self.tap_demand[0],
+        };
+        let (slot, settings) = match source.quality_side() {
             SideSource::Product => (&mut self.product, None),
             SideSource::SetA => (&mut self.set_a, Some(&self.settings[0])),
             SideSource::SetB => (&mut self.set_b, Some(&self.settings[1])),
+            SideSource::Removed(_) => return Err(SideError::NoPicture),
         };
         let tracked = match slot.take() {
             Some(tracked) => tracked,
@@ -77,6 +153,7 @@ impl Sides {
                 };
                 if let Some(settings) = settings {
                     side.apply(settings);
+                    side.set_tap_demand(tap_demand);
                 }
                 TrackedSide { side, last_index: None }
             }
@@ -170,7 +247,61 @@ impl Sides {
             }
             ComparisonLayout::Shutter { .. } | ComparisonLayout::SideBySide => (comparison.left, comparison.right),
         };
+        // Вид «что убрано» считает та же сторона набора: второй цепочки V4 он не заводит.
+        let (left, right) = (left.quality_side(), right.quality_side());
         if left == right { vec![left] } else { vec![left, right] }
+    }
+
+    /// Стороны, нужные для сравнения и для приборов продукта (`scopes` — сторона, по которой они считаются): сторона
+    /// приборов добавляется, если сравнение её не показывает (лишний Menon — цена приборов по невидимой стороне).
+    pub(crate) fn needed_with_scopes(
+        path: IspPath,
+        comparison: &Comparison,
+        scopes: Option<SideSource>,
+    ) -> Vec<SideSource> {
+        let mut sides = Self::needed(path, comparison);
+        if path == IspPath::Quality
+            && let Some(scope_side) = scopes
+            && !sides.contains(&scope_side)
+        {
+            sides.push(scope_side);
+        }
+        sides
+    }
+
+    /// Различается ли работа кадра у двух сравнений: нужные стороны или срезы (порядок не важен). Разная работа —
+    /// кадр надо пересчитать; та же — достаточно пересобрать картинку окна из уже посчитанного.
+    pub(crate) fn work_differs(
+        path: IspPath,
+        before: &Comparison,
+        after: &Comparison,
+        scopes: Option<SideSource>,
+    ) -> bool {
+        fn same_set<T: PartialEq>(first: &[T], second: &[T]) -> bool {
+            first.len() == second.len() && first.iter().all(|item| second.contains(item))
+        }
+        !same_set(
+            &Self::needed_with_scopes(path, before, scopes),
+            &Self::needed_with_scopes(path, after, scopes),
+        ) || !same_set(&Self::removed_slots(path, before), &Self::removed_slots(path, after))
+    }
+
+    /// Наборы, чей вид «что убрано» показан в сравнении (без повторов; пусто на пути видоискателя).
+    pub(crate) fn removed_slots(path: IspPath, comparison: &Comparison) -> Vec<SettingsSlot> {
+        if path == IspPath::Viewfinder {
+            return Vec::new();
+        }
+        let shown: Vec<SideSource> = match comparison.layout {
+            ComparisonLayout::Single(side) => vec![comparison.source(side)],
+            ComparisonLayout::Shutter { .. } | ComparisonLayout::SideBySide => vec![comparison.left, comparison.right],
+        };
+        let mut slots: Vec<SettingsSlot> = Vec::new();
+        for slot in shown.into_iter().filter_map(SideSource::removed_slot) {
+            if !slots.contains(&slot) {
+                slots.push(slot);
+            }
+        }
+        slots
     }
 
     /// Из сторон — только те, у которых есть память стадий (наборы A и B): им нужен разбег на паузе.
@@ -189,22 +320,33 @@ impl Sides {
         self.set_a = None;
         self.set_b = None;
         self.viewfinder = None;
+        self.removed = [None, None];
     }
 
     fn tracked(&self, source: SideSource) -> Option<&TrackedSide> {
-        match source {
+        match source.quality_side() {
             SideSource::Product => self.product.as_ref(),
             SideSource::SetA => self.set_a.as_ref(),
             SideSource::SetB => self.set_b.as_ref(),
+            SideSource::Removed(_) => None,
         }
     }
 
     fn tracked_mut(&mut self, source: SideSource) -> Option<&mut TrackedSide> {
-        match source {
+        match source.quality_side() {
             SideSource::Product => self.product.as_mut(),
             SideSource::SetA => self.set_a.as_mut(),
             SideSource::SetB => self.set_b.as_mut(),
+            SideSource::Removed(_) => None,
         }
+    }
+}
+
+/// Номер набора в массивах `[A, B]`.
+fn slot_index(slot: SettingsSlot) -> usize {
+    match slot {
+        SettingsSlot::A => 0,
+        SettingsSlot::B => 1,
     }
 }
 
@@ -235,5 +377,38 @@ mod tests {
             Sides::with_memory(&[SideSource::Product, SideSource::SetA, SideSource::SetB]),
             vec![SideSource::SetA, SideSource::SetB]
         );
+    }
+
+    #[test]
+    fn work_differs_when_the_computed_sides_or_slices_change_even_for_the_same_pair() {
+        let single = |side| Comparison {
+            left: SideSource::SetA,
+            right: SideSource::Removed(SettingsSlot::A),
+            layout: ComparisonLayout::Single(side),
+        };
+        // Та же пара, но срез нужен только когда показан вид «что убрано».
+        assert!(Sides::work_differs(
+            IspPath::Quality,
+            &single(Side::Left),
+            &single(Side::Right),
+            None
+        ));
+        assert!(!Sides::work_differs(
+            IspPath::Quality,
+            &single(Side::Left),
+            &single(Side::Left),
+            None
+        ));
+        // Шторка и «рядом» с теми же сторонами: заново считать нечего.
+        let shutter = Comparison::two_sets(ComparisonLayout::Shutter { split: 0.3 });
+        let side_by_side = Comparison::two_sets(ComparisonLayout::SideBySide);
+        assert!(!Sides::work_differs(IspPath::Quality, &shutter, &side_by_side, None));
+        // Порядок сторон не важен.
+        let swapped = Comparison {
+            left: SideSource::SetB,
+            right: SideSource::SetA,
+            layout: ComparisonLayout::SideBySide,
+        };
+        assert!(!Sides::work_differs(IspPath::Quality, &side_by_side, &swapped, None));
     }
 }

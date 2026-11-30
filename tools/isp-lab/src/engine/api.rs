@@ -30,10 +30,32 @@ pub enum SideSource {
     SetA,
     /// Набор настроек B.
     SetB,
+    /// Вид «что убрано» набора: серая картинка 0,5 + (до − после) · усиление (считается по срезу мозаики набора).
+    Removed(SettingsSlot),
+}
+
+impl SideSource {
+    /// Сторона качественного пути, которая считает кадр для этого источника. У вида «что убрано» своей стороны
+    /// нет: он строится по срезу стороны набора, второй цепочки V4 не будет.
+    pub fn quality_side(self) -> SideSource {
+        match self {
+            Self::Removed(SettingsSlot::A) => Self::SetA,
+            Self::Removed(SettingsSlot::B) => Self::SetB,
+            Self::Product | Self::SetA | Self::SetB => self,
+        }
+    }
+
+    /// Набор, чей вид «что убрано» это (`None` — обычная сторона).
+    pub fn removed_slot(self) -> Option<SettingsSlot> {
+        match self {
+            Self::Removed(slot) => Some(slot),
+            Self::Product | Self::SetA | Self::SetB => None,
+        }
+    }
 }
 
 /// Какой набор настроек меняется.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SettingsSlot {
     /// Набор A.
     A,
@@ -80,6 +102,25 @@ impl Comparison {
     }
 }
 
+/// По какой стороне считать приборы продукта (гистограмма и waveform).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopesTarget {
+    /// Приборы выключены: ничего не считается.
+    Off,
+    /// Приборы по выходу этой стороны (`Product`, `SetA` или `SetB`; вид «что убрано» — не выход ISP).
+    Side(SideSource),
+}
+
+impl ScopesTarget {
+    /// Сторона качественного пути, по картинке которой считаются приборы (`None` — выключены).
+    pub fn quality_side(self) -> Option<SideSource> {
+        match self {
+            Self::Off => None,
+            Self::Side(source) => Some(source.quality_side()),
+        }
+    }
+}
+
 /// Команда окна движку.
 #[derive(Debug, Clone)]
 pub enum EngineCommand {
@@ -106,6 +147,14 @@ pub enum EngineCommand {
     SetProbe(Option<[u32; 2]>),
     /// Сбросить память стадий обоих наборов.
     ResetMemory,
+    /// По какой стороне считать приборы.
+    SetScopes(ScopesTarget),
+    /// Посчитать меры шумодава по текущей серии и набору A (фоновая работа движка; ход виден в снимке).
+    StartMeasures(super::measure_api::MeasureRequest),
+    /// Прервать расчёт мер (если он идёт).
+    CancelMeasures,
+    /// Усиление вида «что убрано» (пересборка картинки без пересчёта кадра).
+    SetRemovedGain(crate::removed_gain::RemovedGain),
     /// Остановить движок (окно закрывается).
     Shutdown,
 }
@@ -240,6 +289,10 @@ pub struct EngineSnapshot {
     pub memory: Vec<(SideSource, StageId, StageMemoryState)>,
     /// Путь ISP.
     pub path: Option<IspPath>,
+    /// Меры шумодава: ход работы или итог.
+    pub measures: super::measure_api::MeasuresState,
+    /// Картинки приборов продукта последнего кадра (`None` — выключены или кадра нет).
+    pub scopes: Option<Arc<crate::gpu::stand_scopes::ScopePictures>>,
     /// Размер кадра текущего пути (качество — полезная область, видоискатель — вдвое меньше): по нему окно
     /// считает раскладку, курсор и увеличение. Сменился — вид окна сбрасывается на «вписать».
     pub frame_extent: Option<PixelExtent>,

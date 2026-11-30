@@ -35,7 +35,7 @@ use crate::view::{ComparisonLayout, PixelExtent, Side, ViewTransform};
 
 const SKIP_ENV: &str = "FASTICAMERA_SKIP_GPU_TESTS";
 
-fn config(root: &std::path::Path) -> LabConfig {
+pub(super) fn config(root: &std::path::Path) -> LabConfig {
     LabConfig {
         series_root: root.to_owned(),
         settings_dir: root.join("sets"),
@@ -43,11 +43,12 @@ fn config(root: &std::path::Path) -> LabConfig {
         validation: ValidationChoice::Full,
         gpu_wait: Duration::from_secs(10),
         open_series: None,
+        start: crate::config::StartPreset::default(),
     }
 }
 
 /// Объекты GPU движка с полной validation; нет GPU — паника, если пропуск не попросили явно.
-fn kit_or_skip(root: &std::path::Path) -> Option<GpuKit> {
+pub(super) fn kit_or_skip(root: &std::path::Path) -> Option<GpuKit> {
     let context = match create_context(&config(root)) {
         Ok(context) => context,
         Err(error) if std::env::var(SKIP_ENV).as_deref() == Ok("1") => {
@@ -59,41 +60,42 @@ fn kit_or_skip(root: &std::path::Path) -> Option<GpuKit> {
     Some(GpuKit {
         submitter: OneShotSubmitter::new(&context, 2).unwrap(),
         composer: Composer::new(&context).unwrap(),
+        scopes: crate::gpu::stand_scopes::StandScopes::new(&context).unwrap(),
         registry: StageRegistry::builtin(),
         wait: Duration::from_secs(10),
         context,
     })
 }
 
-fn assert_no_validation_errors(kit: &GpuKit) {
+pub(super) fn assert_no_validation_errors(kit: &GpuKit) {
     kit.context.wait_idle().unwrap();
     let report = kit.context.validation_report();
     assert_eq!(report.errors, 0, "validation: {report:?}");
 }
 
-fn open(dir: &TestDir, settings: [SettingsSet; 2]) -> OpenSeries {
+pub(super) fn open(dir: &TestDir, settings: [SettingsSet; 2]) -> OpenSeries {
     let series_dir = write_series(dir.path(), "20261129-120000_cam2");
     OpenSeries::open(&series_dir, settings, StreamGeneration(1)).unwrap().0
 }
 
-fn defaults() -> SettingsSet {
+pub(super) fn defaults() -> SettingsSet {
     SettingsSet::defaults(&StageRegistry::builtin())
 }
 
-fn enabled(stage: lab_stages::StageId) -> SettingsSet {
+pub(super) fn enabled(stage: lab_stages::StageId) -> SettingsSet {
     let mut set = defaults();
     set.set_activity(stage, StageActivity::Enabled).unwrap();
     set
 }
 
-fn echo(weight: f64) -> SettingsSet {
+pub(super) fn echo(weight: f64) -> SettingsSet {
     let mut set = enabled(ECHO.id);
     set.set_knob(ECHO.id, HISTORY_WEIGHT.id, weight).unwrap();
     set
 }
 
 /// Картинка стороны качественного пути после кадра (полная точность).
-fn side_pixels(series: &OpenSeries, source: SideSource) -> Vec<[f32; 4]> {
+pub(super) fn side_pixels(series: &OpenSeries, source: SideSource) -> Vec<[f32; 4]> {
     let (image, last_use) = series.sides.existing_quality(source).unwrap().picture().unwrap();
     read_storage_image_rgba(image, last_use).unwrap()
 }
@@ -153,7 +155,7 @@ fn product_v4(kit: &GpuKit, series: &OpenSeries, sequence: u64) -> Vec<[f32; 4]>
     read_storage_image_rgba(sink.image(0).unwrap(), sink.last_use(0).unwrap()).unwrap()
 }
 
-fn plan(comparison: Comparison, generation: u64) -> ComposePlan {
+pub(super) fn plan(comparison: Comparison, generation: u64) -> ComposePlan {
     let frame = PixelExtent {
         width: WIDTH,
         height: HEIGHT,
@@ -169,6 +171,8 @@ fn plan(comparison: Comparison, generation: u64) -> ComposePlan {
         viewport: frame,
         probe: Some([10, 20]),
         generation,
+        removed_gain: crate::removed_gain::RemovedGain::default(),
+        scopes: super::api::ScopesTarget::Off,
     }
 }
 

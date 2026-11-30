@@ -29,6 +29,10 @@ roles = ["platform_neutral", "android_platform", "gpu", "output", "composition_r
 "app-config" = "platform_neutral"
 "scope-contract" = "platform_neutral"
 "scope-model" = "platform_neutral"
+# План denoise, сессия 03: модель шума (один источник порогов), меры качества шумодава, замер шума по сериям.
+"noise-model" = "platform_neutral"
+"denoise-metrics" = "platform_neutral"
+"noise-calibration" = "platform_neutral"
 "camera-ndk-sys" = "android_platform"
 "camera-android" = "android_platform"
 "android-shell" = "android_platform"
@@ -307,3 +311,33 @@ crate = "camera-ndk-sys"
 pattern = 'extern "C"'
 allowed_files = []
 reason = "объявления NDK генерирует bindgen при сборке; ручной extern в этом crate не нужен, решение 37 сессии 04"
+
+[[rules]]
+id = "noise-model-vocabulary-only"
+applies_to_crates = ["noise-model"]
+forbid = [
+  "shell-contract", "camera-core", "camera-android", "camera-ndk-sys", "raw-frame-stream", "raw-series",
+  "raw-series-recorder", "isp-model", "isp-vulkan", "scene-estimation", "render-loop", "gpu-vulkan",
+  "lab-stages", "ui-core", "ui-kit", "ui-draw", "ui-render-vulkan", "camera-screen", "photo-output",
+  "android-shell", "still-contract", "look-contract", "look-presets", "settings-contract", "app-config",
+  "scope-contract", "scope-model", "denoise-metrics", "noise-calibration",
+]
+reason = "noise-model — единственный владелец ответа «какова дисперсия этого отсчёта» (план denoise, инвариант 4: пороги — от модели шума); видит только словарь camera-contract (профиль шума кадра) и не знает своих потребителей: ни ISP, ни GPU, ни формата серий, сессия denoise 03"
+
+[[rules]]
+id = "denoise-metrics-is-leaf"
+applies_to_crates = ["denoise-metrics"]
+forbid = []
+forbid_other_crates = true
+reason = "denoise-metrics — меры качества шумодава над линейной мозаикой; чистая математика без зависимостей от других crate-ов проекта, чтобы их одинаково звали стенд на ПК и будущие проверки продукта, сессия denoise 03"
+
+[[rules]]
+id = "noise-calibration-pc-analysis-only"
+applies_to_crates = ["noise-calibration"]
+forbid = [
+  "camera-core", "camera-android", "camera-ndk-sys", "raw-frame-stream", "raw-series-recorder", "isp-vulkan",
+  "render-loop", "gpu-vulkan", "lab-stages", "ui-core", "ui-kit", "ui-draw", "ui-render-vulkan",
+  "camera-screen", "photo-output", "android-shell", "still-contract", "settings-contract", "app-config",
+  "scope-contract", "scope-model", "denoise-metrics", "fasticamera-app",
+]
+reason = "noise-calibration — замер шума по записанным сериям на ПК: читает формат серии (raw-series), сверяет с моделью шума (noise-model) и берёт карту виньетирования эталона (isp-model); ни Android, ни GPU, ни продукта, сессия denoise 03"

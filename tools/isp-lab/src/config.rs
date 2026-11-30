@@ -27,6 +27,43 @@ pub enum ValidationChoice {
     Full,
 }
 
+/// Вид сравнения при запуске (`--start-view`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StartView {
+    /// «До / после» шторкой.
+    #[default]
+    BeforeAfter,
+    /// Что убрал набор A.
+    RemovedBySetA,
+    /// Что убрал набор B.
+    RemovedBySetB,
+}
+
+/// Вкладка внизу при запуске (`--start-tab`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StartTab {
+    /// Приборы.
+    #[default]
+    Scopes,
+    /// Меры шумодава.
+    Measures,
+}
+
+/// С чего начинается окно: нужно для воспроизводимых снимков окна и запуска «на конкретном виде».
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StartPreset {
+    /// Вид сравнения.
+    pub view: StartView,
+    /// Вкладка внизу.
+    pub tab: StartTab,
+    /// Сразу посчитать меры после открытия серии (`--run-measures`).
+    pub run_measures: bool,
+    /// Файл набора из каталога наборов, который загрузить в набор A при запуске (`--start-set-a <имя>`).
+    pub set_a_file: Option<String>,
+    /// Кадр, на который перемотать после открытия серии (`--start-frame <N>`).
+    pub frame: Option<u64>,
+}
+
 /// Настройки запуска.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LabConfig {
@@ -42,6 +79,8 @@ pub struct LabConfig {
     pub gpu_wait: Duration,
     /// Серия, которую открыть сразу при запуске (`--open <каталог>`); `None` — выбрать в окне.
     pub open_series: Option<PathBuf>,
+    /// С чего начинается окно.
+    pub start: StartPreset,
 }
 
 /// Ошибка аргументов.
@@ -51,7 +90,9 @@ pub enum ConfigError {
     #[error("у аргумента {0} нет значения")]
     MissingValue(String),
     /// Неизвестный аргумент.
-    #[error("неизвестный аргумент {0} (есть: --series-root, --settings-dir, --open, --warmup-frames, --validation)")]
+    #[error(
+        "неизвестный аргумент {0} (есть: --series-root, --settings-dir, --open, --warmup-frames, --validation, --start-view, --start-tab, --run-measures, --start-set-a, --start-frame)"
+    )]
     Unknown(String),
     /// Число не читается.
     #[error("{argument}: «{value}» — не целое число")]
@@ -60,6 +101,16 @@ pub enum ConfigError {
         argument: String,
         /// Значение.
         value: String,
+    },
+    /// Значение аргумента не из списка.
+    #[error("{argument}: «{value}» не подходит (есть: {allowed})")]
+    NotAChoice {
+        /// Аргумент.
+        argument: String,
+        /// Значение.
+        value: String,
+        /// Допустимые значения.
+        allowed: &'static str,
     },
     /// Нет домашнего каталога, а путь не задан.
     #[error("нет HOME: задайте --series-root и --settings-dir")]
@@ -77,6 +128,7 @@ impl LabConfig {
         let mut pause_warmup_frames = DEFAULT_PAUSE_WARMUP_FRAMES;
         let mut validation = ValidationChoice::Off;
         let mut open_series = None;
+        let mut start = StartPreset::default();
         let mut args = args.into_iter();
         while let Some(argument) = args.next() {
             let mut value = || args.next().ok_or_else(|| ConfigError::MissingValue(argument.clone()));
@@ -92,6 +144,44 @@ impl LabConfig {
                 }
                 "--validation" => validation = ValidationChoice::Full,
                 "--open" => open_series = Some(PathBuf::from(value()?)),
+                "--start-view" => {
+                    let text = value()?;
+                    start.view = match text.as_str() {
+                        "before-after" => StartView::BeforeAfter,
+                        "removed-a" => StartView::RemovedBySetA,
+                        "removed-b" => StartView::RemovedBySetB,
+                        _ => {
+                            return Err(ConfigError::NotAChoice {
+                                argument: argument.clone(),
+                                value: text,
+                                allowed: "before-after, removed-a, removed-b",
+                            });
+                        }
+                    };
+                }
+                "--start-tab" => {
+                    let text = value()?;
+                    start.tab = match text.as_str() {
+                        "scopes" => StartTab::Scopes,
+                        "measures" => StartTab::Measures,
+                        _ => {
+                            return Err(ConfigError::NotAChoice {
+                                argument: argument.clone(),
+                                value: text,
+                                allowed: "scopes, measures",
+                            });
+                        }
+                    };
+                }
+                "--run-measures" => start.run_measures = true,
+                "--start-set-a" => start.set_a_file = Some(value()?),
+                "--start-frame" => {
+                    let text = value()?;
+                    start.frame = Some(text.parse().map_err(|_| ConfigError::NotANumber {
+                        argument: argument.clone(),
+                        value: text,
+                    })?);
+                }
                 _ => return Err(ConfigError::Unknown(argument)),
             }
         }
@@ -102,6 +192,7 @@ impl LabConfig {
             validation,
             gpu_wait: DEFAULT_GPU_WAIT,
             open_series,
+            start,
         })
     }
 }
@@ -126,6 +217,15 @@ mod tests {
             "--validation",
             "--open",
             "/data/series/20261129-211749_cam2",
+            "--start-view",
+            "removed-a",
+            "--start-tab",
+            "measures",
+            "--run-measures",
+            "--start-set-a",
+            "echo-weak",
+            "--start-frame",
+            "5",
         ]))
         .expect("аргументы верны");
         assert_eq!(config.series_root, PathBuf::from("/data/series"));
@@ -136,6 +236,20 @@ mod tests {
             config.open_series,
             Some(PathBuf::from("/data/series/20261129-211749_cam2"))
         );
+        assert_eq!(
+            config.start,
+            StartPreset {
+                view: StartView::RemovedBySetA,
+                tab: StartTab::Measures,
+                run_measures: true,
+                set_a_file: Some("echo-weak".to_owned()),
+                frame: Some(5)
+            }
+        );
+        assert!(matches!(
+            LabConfig::from_args(args(&["--start-view", "sideways"])),
+            Err(ConfigError::NotAChoice { .. })
+        ));
         assert_eq!(
             LabConfig::from_args(args(&["--warmup-frames", "x"])),
             Err(ConfigError::NotANumber {

@@ -20,12 +20,16 @@ build = "build.rs"
 [dependencies]
 # Крейты продукта (только чтение их публичного API; математики ISP в стенде нет).
 camera-contract = { path = "../../crates/camera-contract" }
+denoise-metrics = { path = "../../crates/denoise-metrics" }
 gpu-vulkan = { path = "../../crates/gpu-vulkan" }
 isp-model = { path = "../../crates/isp-model" }
-isp-vulkan = { path = "../../crates/isp-vulkan" }
+# test-support: чтение картинки приборов на CPU (окно показывает её как обычную картинку) и счётчиков в тестах.
+isp-vulkan = { path = "../../crates/isp-vulkan", features = ["test-support"] }
 lab-stages = { path = "../../crates/lab-stages" }
 raw-series = { path = "../../crates/raw-series" }
 scene-estimation = { path = "../../crates/scene-estimation" }
+scope-contract = { path = "../../crates/scope-contract" }
+scope-model = { path = "../../crates/scope-model" }
 # Те же версии, что у workspace продукта.
 ash = { version = "0.38.0", default-features = false, features = ["loaded", "std", "debug"] }
 serde = { version = "1", features = ["derive"] }

@@ -1,0 +1,24 @@
+#version 450
+// Срез мозаики стенда (план denoise, сессия 03): копирует плоскость мозаики `f32` в буфер среза.
+// Нить читает один отсчёт источника и пишет его же в приёмник: арифметики нет, копия бит-в-бит.
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+
+// Размер плоскости (раскладку пишет Rust: gpu/mosaic_tap.rs).
+layout(push_constant) uniform CopyPush {
+    uint width;
+    uint height;
+} push;
+
+layout(set = 0, binding = 0, std430) readonly buffer SourcePlane { float values[]; } source;
+layout(set = 0, binding = 1, std430) buffer TargetPlane { float values[]; } target;
+
+void main() {
+    uint x = gl_GlobalInvocationID.x;
+    uint y = gl_GlobalInvocationID.y;
+    if (x >= push.width || y >= push.height) {
+        return;
+    }
+    uint index = y * push.width + x;
+    target.values[index] = source.values[index];
+}

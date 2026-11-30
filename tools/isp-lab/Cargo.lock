@@ -374,6 +374,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
+name = "denoise-metrics"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "dispatch"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -959,6 +966,7 @@ version = "0.1.0"
 dependencies = [
  "ash",
  "camera-contract",
+ "denoise-metrics",
  "eframe",
  "egui",
  "gpu-vulkan",
@@ -967,6 +975,8 @@ dependencies = [
  "lab-stages",
  "raw-series",
  "scene-estimation",
+ "scope-contract",
+ "scope-model",
  "serde",
  "serde_json",
  "shell-contract",

@@ -1,0 +1,32 @@
+#version 450
+// Вид «что убрано» (план denoise, сессия 03): знаковая разность среза «до» и «после» в серую картинку.
+//
+//   значение = 0,5 + (до − после) · усиление      (r = g = b, альфа 1)
+//
+// Серый 0,5 — «ничего не убрано»; светлее — стадия убрала положительное, темнее — добавила. Если «после» равен
+// «до» (набор без включённых стадий), оба буфера — один и тот же, разность ровно 0 и значение ровно 0,5.
+// Значения линейные (до тона и вида), картинка fp16: 0,5 в ней точно представимо.
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform RemovedPush {
+    uint width;
+    uint height;
+    float gain;
+} push;
+
+layout(set = 0, binding = 0, std430) readonly buffer BeforePlane { float values[]; } before_plane;
+layout(set = 0, binding = 1, std430) readonly buffer AfterPlane { float values[]; } after_plane;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D target_image;
+
+void main() {
+    uint x = gl_GlobalInvocationID.x;
+    uint y = gl_GlobalInvocationID.y;
+    if (x >= push.width || y >= push.height) {
+        return;
+    }
+    uint index = y * push.width + x;
+    float removed = before_plane.values[index] - after_plane.values[index];
+    float shown = 0.5 + removed * push.gain;
+    imageStore(target_image, ivec2(x, y), vec4(vec3(shown), 1.0));
+}

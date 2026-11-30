@@ -8,14 +8,15 @@
 //!   ровно качественный путь продукта.
 //! * Один слот кадра: стенд отправляет кадр и дожидается его, прежде чем записать следующий.
 
+use super::mosaic_tap::{MosaicTap, TapDemand, TapError, TappedChain};
 use ash::vk;
 use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::frame_sink::{FrameSink, OffscreenFrameSink, OffscreenFrameSinkDesc};
 use gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage;
 use gpu_vulkan::storage_image::{StorageImage, StorageImagePreviousUse};
 use isp_vulkan::quality::{
-    HeadroomRecordOutcome, HeadroomTimingCollect, HeadroomTimings, MosaicStage, QualityError, VideoFrameInput,
-    VideoHeadroomConfig, VideoHeadroomWorkload,
+    HeadroomRecordOutcome, HeadroomTimingCollect, HeadroomTimings, MosaicStage, MosaicStageSlot, QualityError,
+    VideoFrameInput, VideoHeadroomConfig, VideoHeadroomWorkload,
 };
 use lab_stages::{
     MemoryReset, SettingsSet, StageChain, StageCreateError, StageGpuSetup, StageId, StageMemoryState, StageRegistry,
@@ -36,17 +37,27 @@ pub enum SideError {
     /// Приёмник занят: кадр не записан (при одном слоте и ожидании кадра это дефект порядка вызовов).
     #[error("приёмник кадра занят: кадр не записан")]
     SinkBusy,
+    /// Вид «что убрано» отказал.
+    #[error(transparent)]
+    Removed(#[from] super::removed_view::RemovedViewError),
+    /// Срез мозаики отказал.
+    #[error(transparent)]
+    Tap(#[from] TapError),
     /// Картинки нет: кадр ещё не записывался.
     #[error("у стороны ещё нет картинки")]
     NoPicture,
 }
 
 /// Есть ли у стороны стадии.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "сторона создаётся один раз на серию; коробка ничего не даёт"
+)]
 enum SideStages {
     /// Продукт: стадий нет, запись без шва.
     ProductOnly,
-    /// Набор настроек: своя цепочка стадий.
-    Chain(StageChain),
+    /// Набор настроек: своя цепочка стадий и срез мозаики (выключен, пока его не просили).
+    Chain { chain: StageChain, tap: MosaicTap },
 }
 
 /// Сторона качественного пути (см. модуль).
@@ -54,6 +65,7 @@ pub struct QualitySide {
     workload: VideoHeadroomWorkload,
     sink: OffscreenFrameSink,
     stages: SideStages,
+    extent: vk::Extent2D,
     recorded: bool,
 }
 
@@ -77,7 +89,8 @@ impl QualitySide {
             },
             registry,
         )?;
-        Self::new(context, extent, SideStages::Chain(chain))
+        let tap = MosaicTap::new(context)?;
+        Self::new(context, extent, SideStages::Chain { chain, tap })
     }
 
     fn new(context: &GpuContext, extent: vk::Extent2D, stages: SideStages) -> Result<Self, SideError> {
@@ -103,20 +116,21 @@ impl QualitySide {
             workload,
             sink,
             stages,
+            extent,
             recorded: false,
         })
     }
 
     /// Применяет набор настроек (у стороны «продукт» — ничего не делает: стадий нет).
     pub fn apply(&mut self, settings: &SettingsSet) {
-        if let SideStages::Chain(chain) = &mut self.stages {
+        if let SideStages::Chain { chain, .. } = &mut self.stages {
             chain.apply(settings);
         }
     }
 
     /// Сбрасывает память стадий.
     pub fn reset_memory(&mut self, reason: MemoryReset) {
-        if let SideStages::Chain(chain) = &mut self.stages {
+        if let SideStages::Chain { chain, .. } = &mut self.stages {
             chain.reset_memory(reason);
         }
     }
@@ -125,7 +139,7 @@ impl QualitySide {
     pub fn memory_states(&self) -> Vec<(StageId, StageMemoryState)> {
         match &self.stages {
             SideStages::ProductOnly => Vec::new(),
-            SideStages::Chain(chain) => chain.memory_states(),
+            SideStages::Chain { chain, .. } => chain.memory_states(),
         }
     }
 
@@ -135,7 +149,19 @@ impl QualitySide {
             SideStages::ProductOnly => self
                 .workload
                 .record(command_buffer, FRAME_SLOT, input, &mut self.sink)?,
-            SideStages::Chain(chain) => self.workload.record_with_mosaic_stage(
+            SideStages::Chain { chain, tap } if tap.demand() == TapDemand::Wanted => {
+                // Срез просили: цепочка идёт через обёртку, даже если стадий нет («до» копируется всё равно).
+                tap.prepare(self.extent, chain.has_enabled_stages())?;
+                let mut tapped = TappedChain::new(chain, tap);
+                self.workload.record_with_mosaic_stage(
+                    command_buffer,
+                    FRAME_SLOT,
+                    input,
+                    MosaicStageSlot::Stage(&mut tapped),
+                    &mut self.sink,
+                )?
+            }
+            SideStages::Chain { chain, .. } => self.workload.record_with_mosaic_stage(
                 command_buffer,
                 FRAME_SLOT,
                 input,
@@ -162,8 +188,9 @@ impl QualitySide {
     /// не поддержаны).
     pub fn collect(&mut self) -> Result<Option<HeadroomTimings>, SideError> {
         let timings = self.workload.collect(FRAME_SLOT)?;
-        if let SideStages::Chain(chain) = &mut self.stages {
+        if let SideStages::Chain { chain, tap } = &mut self.stages {
             chain.release_slot_after_fence(FRAME_SLOT)?;
+            tap.release_slots_after_fence()?;
         }
         Ok(match timings {
             HeadroomTimingCollect::Ready(timings) => Some(timings),
@@ -171,6 +198,21 @@ impl QualitySide {
             | HeadroomTimingCollect::NothingRecorded
             | HeadroomTimingCollect::Unsupported => None,
         })
+    }
+
+    /// Просит или снимает срез мозаики (у стороны «продукт» стадий нет, срез не нужен — вызов ничего не делает).
+    pub fn set_tap_demand(&mut self, demand: TapDemand) {
+        if let SideStages::Chain { tap, .. } = &mut self.stages {
+            tap.set_demand(demand);
+        }
+    }
+
+    /// Срез мозаики (`None` — у стороны «продукт» его нет).
+    pub fn tap(&self) -> Option<&MosaicTap> {
+        match &self.stages {
+            SideStages::ProductOnly => None,
+            SideStages::Chain { tap, .. } => Some(tap),
+        }
     }
 
     /// Картинка последнего кадра и как её в последний раз использовали (для прохода сборки окна).

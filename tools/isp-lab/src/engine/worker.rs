@@ -17,14 +17,22 @@ use gpu_vulkan::one_shot_queue::OneShotSubmitter;
 use isp_vulkan::quality::StreamGeneration;
 use lab_stages::{SettingsSet, StageRegistry};
 
-use super::api::{Comparison, EngineCommand, IspPath, PlaybackReport, SeriesSummary, SettingsSlot};
+use super::api::{
+    Comparison, EngineCommand, IspPath, PlaybackReport, ScopesTarget, SeriesSummary, SettingsSlot, SideSource,
+};
 use super::frame_job::{ComposePlan, FrameJobError, GpuKit, OpenSeries, probe_report, run_compose_only, run_frame};
+use super::measure_api::{MeasureRequest, MeasuresState};
+use super::measure_job::{MeasureEnd, run_measures};
+use super::measure_watch::InboxWatcher;
 use super::sides::Sides;
 use super::{RepaintRequest, SharedSnapshot};
 use crate::config::LabConfig;
 use crate::gpu::compose::Composer;
 use crate::gpu::context::create_context;
+use crate::gpu::mosaic_tap::TapDemand;
+use crate::gpu::stand_scopes::StandScopes;
 use crate::playback::{FrameWork, MemoryContinuity, PlayState, Playback};
+use crate::removed_gain::RemovedGain;
 use crate::view::{PixelExtent, ViewTransform};
 
 /// Слотов очереди отправок: кадр в полёте один, запас — на кадр, чьё завершение ещё не наблюдено.
@@ -56,7 +64,7 @@ pub(crate) fn run(
             return;
         }
     };
-    loop {
+    'engine: loop {
         let commands = match engine.wait_budget() {
             None => match inbox.recv() {
                 Ok(command) => std::iter::once(command).chain(inbox.try_iter()).collect::<Vec<_>>(),
@@ -68,14 +76,19 @@ pub(crate) fn run(
                 Err(RecvTimeoutError::Disconnected) => break,
             },
         };
-        if commands
-            .iter()
-            .any(|command| matches!(command, EngineCommand::Shutdown))
-        {
-            break;
-        }
-        for command in commands {
+        // Команды выполняются по порядку; работа над мерами откладывает всё, что пришло за её время, и эти команды
+        // встают в голову очереди (после работы они выполнятся в порядке прихода).
+        let mut queue: VecDeque<EngineCommand> = commands.into();
+        while let Some(command) = queue.pop_front() {
+            if matches!(command, EngineCommand::Shutdown) {
+                break 'engine;
+            }
             engine.handle(command);
+            if let Some(request) = engine.take_measure_request() {
+                // Команды, уже взятые из очереди, работа видит сама: она вернёт их вместе с пришедшими позже.
+                let already_received: Vec<EngineCommand> = queue.drain(..).collect();
+                queue.extend(engine.run_measures(request, already_received, &inbox, &repaint));
+            }
         }
         if engine.step() {
             engine.publish();
@@ -96,6 +109,10 @@ struct Engine {
     view: Option<ViewTransform>,
     viewport: Option<PixelExtent>,
     probe: Option<[u32; 2]>,
+    /// Усиление вида «что убрано».
+    removed_gain: RemovedGain,
+    /// По какой стороне считать приборы продукта.
+    scopes: ScopesTarget,
     series: Option<OpenSeries>,
     playback: Option<Playback>,
     summary: Option<SeriesSummary>,
@@ -105,6 +122,10 @@ struct Engine {
     needs_reprocess: bool,
     /// Окну надо показать новое состояние, даже если кадра нет (открытие серии, её ошибка).
     needs_publish: bool,
+    /// Меры шумодава: последнее состояние для окна.
+    measures: MeasuresState,
+    /// Запрос на расчёт мер, который цикл выполнит сразу после обработки команды.
+    pending_measures: Option<MeasureRequest>,
     picture_generation: u64,
     stream_counter: u64,
     frame_started: Option<Instant>,
@@ -119,6 +140,7 @@ impl Engine {
         let submitter =
             OneShotSubmitter::new(&context, SUBMIT_SLOTS).map_err(|error| format!("очередь отправок: {error}"))?;
         let composer = Composer::new(&context).map_err(|error| format!("сборка картинки окна: {error}"))?;
+        let scopes = StandScopes::new(&context).map_err(|error| format!("приборы: {error}"))?;
         registry.validate().map_err(|error| format!("реестр стадий: {error}"))?;
         let defaults = SettingsSet::defaults(&registry);
         Ok(Self {
@@ -126,6 +148,7 @@ impl Engine {
                 context,
                 submitter,
                 composer,
+                scopes,
                 registry,
                 wait: config.gpu_wait,
             },
@@ -137,12 +160,16 @@ impl Engine {
             view: None,
             viewport: None,
             probe: None,
+            removed_gain: RemovedGain::default(),
+            scopes: ScopesTarget::Side(SideSource::SetA),
             series: None,
             playback: None,
             summary: None,
             needs_recompose: false,
             needs_reprocess: false,
             needs_publish: false,
+            measures: MeasuresState::Idle,
+            pending_measures: None,
             picture_generation: 0,
             stream_counter: 0,
             frame_started: None,
@@ -198,10 +225,12 @@ impl Engine {
                 }
             }
             EngineCommand::SetComparison(comparison) => {
-                let sides_changed =
-                    (comparison.left, comparison.right) != (self.comparison.left, self.comparison.right);
+                // Пересчёт нужен, когда меняется то, что считает кадр (стороны и срезы), а не просто пара источников:
+                // `Single(Left)` ↔ `Single(Right)` с той же парой показывает другую сторону, которую могли не считать.
+                let work_changed =
+                    Sides::work_differs(self.path, &self.comparison, &comparison, self.scopes.quality_side());
                 self.comparison = comparison;
-                if sides_changed {
+                if work_changed {
                     self.needs_reprocess = true;
                 } else {
                     self.needs_recompose = true;
@@ -244,8 +273,66 @@ impl Engine {
                     playback.settings_changed();
                 }
             }
+            EngineCommand::SetRemovedGain(gain) => {
+                if self.removed_gain != gain {
+                    self.removed_gain = gain;
+                    // Срезы лежат в буферах: вид пересобирается из них, кадр не пересчитывается.
+                    self.needs_recompose = true;
+                }
+            }
+            EngineCommand::SetScopes(target) => {
+                if self.scopes != target {
+                    self.scopes = target;
+                    self.needs_reprocess = true;
+                    if target == ScopesTarget::Off {
+                        self.snapshot.update(|state| state.scopes = None);
+                    }
+                }
+            }
+            EngineCommand::StartMeasures(request) => self.pending_measures = Some(request),
+            // Расчёта нет (иначе команда прервала бы его раньше, чем сюда попала): отменять нечего.
+            EngineCommand::CancelMeasures => {}
             EngineCommand::Shutdown => {}
         }
+    }
+
+    /// Запрос на расчёт мер, ждущий выполнения (забирается один раз).
+    fn take_measure_request(&mut self) -> Option<MeasureRequest> {
+        self.pending_measures.take()
+    }
+
+    /// Считает меры по текущей серии и набору A, пока не закончит или пока не придёт прерывающая команда. Отдаёт
+    /// все команды, пришедшие за время работы: цикл выполнит их после неё в том же порядке.
+    fn run_measures(
+        &mut self,
+        request: MeasureRequest,
+        already_received: Vec<EngineCommand>,
+        inbox: &Receiver<EngineCommand>,
+        repaint: &RepaintRequest,
+    ) -> Vec<EngineCommand> {
+        let Some(series) = self.series.as_mut() else {
+            self.measures = MeasuresState::Failed("серия не открыта: меры считать не по чему".to_owned());
+            self.needs_publish = true;
+            return already_received;
+        };
+        let mut watcher = InboxWatcher::new(inbox, &self.snapshot, repaint, already_received);
+        let result = run_measures(&mut self.kit, series, request, &mut watcher);
+        let deferred = watcher.into_deferred();
+        self.measures = match result {
+            Ok(MeasureEnd::Finished(table)) => MeasuresState::Finished(std::sync::Arc::new(*table)),
+            Ok(MeasureEnd::Interrupted(progress)) => MeasuresState::Interrupted(progress),
+            Err(error) => {
+                if matches!(error, super::measure_job::MeasureJobError::Frame(_)) {
+                    // Кадр отказал посреди работы: состояние сторон неизвестно, как и после сбоя обычного кадра.
+                    self.recover_after_failure();
+                }
+                MeasuresState::Failed(error.to_string())
+            }
+        };
+        // Работа использовала сторону A и срез: показанный кадр надо посчитать заново.
+        self.needs_reprocess = true;
+        self.needs_publish = true;
+        deferred
     }
 
     fn open_series(&mut self, directory: &std::path::Path) {
@@ -253,6 +340,7 @@ impl Engine {
         self.playback = None;
         self.summary = None;
         self.stream_counter += 1;
+        self.measures = MeasuresState::Idle;
         match OpenSeries::open(directory, self.settings.clone(), StreamGeneration(self.stream_counter)) {
             Ok((series, summary)) => {
                 self.playback = Some(Playback::new(summary.frames_written, self.warmup_frames));
@@ -365,10 +453,17 @@ impl Engine {
         let Some(series) = self.series.as_mut() else {
             return Ok(());
         };
-        let needed = Sides::with_memory(&Sides::needed(self.path, &self.comparison));
+        let needed = Sides::with_memory(&Sides::needed_with_scopes(
+            self.path,
+            &self.comparison,
+            self.scopes.quality_side(),
+        ));
         if needed.is_empty() {
             return Ok(());
         }
+        // Кадры разбега ничего не показывают: срез им не нужен.
+        series.sides.set_tap_demand(SettingsSlot::A, TapDemand::Off);
+        series.sides.set_tap_demand(SettingsSlot::B, TapDemand::Off);
         run_frame(&mut self.kit, series, index, reset_memory, None, &needed, self.path).map(|_| ())
     }
 
@@ -378,14 +473,26 @@ impl Engine {
         let Some(series) = self.series.as_mut() else {
             return Ok(());
         };
-        let needed = Sides::needed(self.path, &self.comparison);
+        let needed = Sides::needed_with_scopes(self.path, &self.comparison, self.scopes.quality_side());
+        // Срез мозаики нужен только наборам, чей вид «что убрано» показан.
+        let removed = Sides::removed_slots(self.path, &self.comparison);
+        for slot in [SettingsSlot::A, SettingsSlot::B] {
+            let demand = if removed.contains(&slot) {
+                TapDemand::Wanted
+            } else {
+                TapDemand::Off
+            };
+            series.sides.set_tap_demand(slot, demand);
+        }
         let outcome = run_frame(&mut self.kit, series, index, reset_memory, plan, &needed, self.path)?;
         self.last_timings = outcome.timings;
         if let Some(composed) = outcome.composed {
             let probe = probe_report(series, self.path, &composed);
+            let scopes = outcome.scopes.map(std::sync::Arc::new);
             self.snapshot.update(|state| {
                 state.picture = Some(std::sync::Arc::new(composed.picture));
                 state.probe = probe;
+                state.scopes = scopes;
             });
         }
         Ok(())
@@ -436,6 +543,8 @@ impl Engine {
             viewport,
             probe: self.probe,
             generation: self.picture_generation,
+            removed_gain: self.removed_gain,
+            scopes: self.scopes,
         })
     }
 
@@ -502,9 +611,11 @@ impl Engine {
             state.path = Some(self.path);
             state.frame_extent = self.path_frame_extent();
             state.error = self.error.clone();
+            state.measures = self.measures.clone();
             if self.series.is_none() {
                 state.picture = None;
                 state.probe = None;
+                state.scopes = None;
             }
         });
     }

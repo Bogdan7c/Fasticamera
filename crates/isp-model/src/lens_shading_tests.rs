@@ -4,9 +4,10 @@ use camera_contract::geometry::{PixelRect, PixelSize};
 use camera_contract::lens_shading::{InvalidGainGrid, ValidAreaOnSensor};
 
 use super::{
-    CorrectionStrength, CropInValidArea, InvalidCorrectionStrength, InvalidCrop, LensShadingControl,
-    LensShadingGainMap, LensShadingOutcome, LensShadingSampling, LensShadingSkipReason, LensShadingStep,
-    StreamMapError, apply_lens_shading, apply_lens_shading_at, apply_lens_shading_sampled, apply_lens_shading_with,
+    AppliedShadingGain, CorrectionStrength, CropInValidArea, InvalidCorrectionStrength, InvalidCrop,
+    LensShadingControl, LensShadingGainMap, LensShadingOutcome, LensShadingSampling, LensShadingSkipReason,
+    LensShadingStep, StreamMapError, apply_lens_shading, apply_lens_shading_at, apply_lens_shading_sampled,
+    apply_lens_shading_with,
 };
 use crate::cfa::{BayerPattern, RgbChannel};
 use crate::image::{CameraMosaic, mosaic_stage};
@@ -541,4 +542,49 @@ fn gain_for_sample_of_a_skipped_stage_is_one() {
         LensShadingSampling::PerCellCentre,
     );
     assert_eq!(gain, 1.0);
+}
+
+#[test]
+fn gain_in_crop_equals_the_factor_the_stage_applied_to_every_sample_of_an_offset_crop() {
+    let calibration = asymmetric_calibration(33, 25);
+    let valid = PixelSize::new(64, 36);
+    let map = LensShadingGainMap::for_stream(&calibration, &widescreen_band(), valid, FULL).unwrap();
+    let step = enabled_step(Arc::new(map));
+    for sampling in [LensShadingSampling::PerSample, LensShadingSampling::PerCellCentre] {
+        for (left, top, width, height) in [(0, 0, 64, 36), (6, 4, 20, 10), (40, 30, 24, 6)] {
+            let crop = flat_mosaic(width, height, 1.0);
+            let placement = CropInValidArea::at(left, top, valid).unwrap();
+            let (corrected, _) = apply_lens_shading_sampled(&crop, &step, placement, sampling).unwrap();
+            for y in 0..height {
+                for x in 0..width {
+                    // Мозаика плоская (1.0), поэтому применённый множитель равен самому результату.
+                    let AppliedShadingGain::Gain(gain) = step.gain_in_crop(placement, crop.pattern(), (x, y), sampling)
+                    else {
+                        panic!("стадия применена, а метод вернул пропуск");
+                    };
+                    assert_eq!(
+                        gain.to_bits(),
+                        corrected.sample(x, y).to_bits(),
+                        "вырезка ({left}, {top}) отсчёт ({x}, {y}) {sampling:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn gain_in_crop_reports_a_skipped_stage_with_its_reason_instead_of_a_silent_one() {
+    let valid = PixelSize::new(8, 6);
+    let placement = CropInValidArea::whole(valid);
+    for reason in [
+        LensShadingSkipReason::DisabledByControl,
+        LensShadingSkipReason::NotCalibrated,
+    ] {
+        let step = LensShadingStep::Skip(reason);
+        assert_eq!(
+            step.gain_in_crop(placement, BayerPattern::BGGR, (3, 2), LensShadingSampling::PerSample),
+            AppliedShadingGain::Skipped(reason)
+        );
+    }
 }

@@ -13,8 +13,11 @@ use std::path::PathBuf;
 use lab_stages::{SettingsSet, StageRegistry};
 
 use crate::catalog::{SeriesCatalog, read_catalog};
-use crate::engine::api::{Comparison, EngineCommand, EngineSnapshot, IspPath, SettingsSlot};
+use crate::config::{StartPreset, StartTab, StartView};
+use crate::engine::api::{Comparison, EngineCommand, EngineSnapshot, IspPath, ScopesTarget, SettingsSlot, SideSource};
+use crate::engine::measure_api::MeasureRequest;
 use crate::playback::{LoopMode, PlayState, PlaybackCommand, Tempo};
+use crate::removed_gain::RemovedGain;
 use crate::view::{PixelExtent, Placement, Rotation, ViewTransform, Zoom};
 
 use super::comparison_mode::ComparisonMode;
@@ -47,6 +50,15 @@ pub(super) enum Notice {
     Info(String),
 }
 
+/// Что показано внизу под кадром, кроме проигрывания и фактов: приборы или таблица мер.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BottomTab {
+    /// Гистограмма и waveform.
+    Scopes,
+    /// Меры шумодава.
+    Measures,
+}
+
 /// Состояние окна (см. модуль).
 pub(super) struct UiState {
     registry: StageRegistry,
@@ -60,6 +72,16 @@ pub(super) struct UiState {
     pub(super) mode: ComparisonMode,
     /// Путь ISP.
     pub(super) path: IspPath,
+    /// Усиление вида «что убрано».
+    pub(super) removed_gain: RemovedGain,
+    /// По какой стороне считать приборы продукта.
+    pub(super) scopes: ScopesTarget,
+    /// Вкладка внизу.
+    pub(super) bottom_tab: BottomTab,
+    /// Сколько первых кадров серии мерить (0 — половина серии, остальное идёт в эталон).
+    pub(super) measured_frames: u64,
+    /// Сколько кадров взять в эталон (0 — все оставшиеся).
+    pub(super) reference_frames: u64,
     /// Набор A.
     pub(super) set_a: SettingsSet,
     /// Набор B.
@@ -100,6 +122,11 @@ impl UiState {
             selected_series: None,
             mode: ComparisonMode::BeforeAfter,
             path: IspPath::Quality,
+            removed_gain: RemovedGain::default(),
+            scopes: ScopesTarget::Side(SideSource::SetA),
+            bottom_tab: BottomTab::Scopes,
+            measured_frames: 0,
+            reference_frames: 0,
             set_a: defaults.clone(),
             set_b: defaults,
             view: ViewTransform {
@@ -142,6 +169,8 @@ impl UiState {
             settings: self.set_b.clone(),
         });
         self.outbox.push(EngineCommand::SetComparison(self.comparison()));
+        self.outbox.push(EngineCommand::SetRemovedGain(self.removed_gain));
+        self.outbox.push(EngineCommand::SetScopes(self.scopes));
         self.outbox.push(EngineCommand::SetView(self.view));
     }
 
@@ -220,6 +249,62 @@ impl UiState {
             self.mode = mode;
             self.outbox.push(EngineCommand::SetComparison(self.comparison()));
         }
+    }
+
+    /// Меняет усиление вида «что убрано» (ввод с клавиатуры приводится к допустимому диапазону).
+    pub(super) fn set_removed_gain(&mut self, factor: f32) {
+        let gain = RemovedGain::clamped(factor);
+        if self.removed_gain != gain {
+            self.removed_gain = gain;
+            self.outbox.push(EngineCommand::SetRemovedGain(gain));
+        }
+    }
+
+    /// Выбирает, по какой стороне считать приборы (или выключает их).
+    pub(super) fn set_scopes(&mut self, target: ScopesTarget) {
+        if self.scopes != target {
+            self.scopes = target;
+            self.outbox.push(EngineCommand::SetScopes(target));
+        }
+    }
+
+    /// Применяет стартовые настройки окна (`--start-view`, `--start-tab`, `--run-measures`). Меры сразу после
+    /// запуска считаются, только если серия открыта аргументом `--open` (иначе считать не по чему).
+    pub(super) fn apply_start_preset(&mut self, preset: &StartPreset, series_opened: bool) {
+        self.set_mode(match preset.view {
+            StartView::BeforeAfter => ComparisonMode::BeforeAfter,
+            StartView::RemovedBySetA => ComparisonMode::RemovedBySetA,
+            StartView::RemovedBySetB => ComparisonMode::RemovedBySetB,
+        });
+        self.bottom_tab = match preset.tab {
+            StartTab::Scopes => BottomTab::Scopes,
+            StartTab::Measures => BottomTab::Measures,
+        };
+        if let (Some(frame), true) = (preset.frame, series_opened) {
+            self.outbox.push(EngineCommand::Playback(PlaybackCommand::Seek(frame)));
+        }
+        if let Some(file) = &preset.set_a_file {
+            self.file_name = file.clone();
+            self.load_into(SettingsSlot::A);
+        }
+        if preset.run_measures && series_opened {
+            self.start_measures();
+        }
+    }
+
+    /// Запускает расчёт мер по открытой серии и набору A.
+    pub(super) fn start_measures(&mut self) {
+        let measured_frames = (self.measured_frames > 0).then_some(self.measured_frames);
+        let reference_frames = (self.reference_frames > 0).then_some(self.reference_frames);
+        self.outbox.push(EngineCommand::StartMeasures(MeasureRequest {
+            measured_frames,
+            reference_frames,
+        }));
+    }
+
+    /// Прерывает расчёт мер.
+    pub(super) fn cancel_measures(&mut self) {
+        self.outbox.push(EngineCommand::CancelMeasures);
     }
 
     /// Сравнение, как его видит движок.

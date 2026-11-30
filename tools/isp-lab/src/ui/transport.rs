@@ -62,7 +62,7 @@ fn buttons_row(ui: &mut Ui, state: &mut UiState, play_state: Option<PlayState>, 
         }
         if ui
             .button("|◀")
-            .on_hover_text("Кадр назад (←). Память стадий сбрасывается.")
+            .on_hover_text("Кадр назад (клавиша «стрелка влево»). Память стадий сбрасывается.")
             .clicked()
         {
             state.playback(PlaybackCommand::StepBackward);
@@ -74,7 +74,11 @@ fn buttons_row(ui: &mut Ui, state: &mut UiState, play_state: Option<PlayState>, 
         if ui.button(play_label).on_hover_text(play_hint).clicked() {
             state.toggle_play(play_state);
         }
-        if ui.button("▶|").on_hover_text("Кадр вперёд (→)").clicked() {
+        if ui
+            .button("▶|")
+            .on_hover_text("Кадр вперёд (клавиша «стрелка вправо»)")
+            .clicked()
+        {
             state.playback(PlaybackCommand::StepForward);
         }
         let looping = loop_mode == LoopMode::Loop;

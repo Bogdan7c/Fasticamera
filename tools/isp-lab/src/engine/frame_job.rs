@@ -18,14 +18,16 @@ use isp_vulkan::viewfinder::ViewfinderError;
 use lab_stages::StageRegistry;
 use raw_series::reader::{RecordedFrame, RecordedRegion};
 
-use super::api::{Comparison, FrameReport, IspPath, ProbeReport, SideSource, SideTiming};
+use super::api::{Comparison, FrameReport, IspPath, ProbeReport, ScopesTarget, SideSource, SideTiming};
 use super::sides::Sides;
 use crate::frame_params::{NeutralTracker, ParamsError, SeriesIsp};
 use crate::gpu::compose::{ComposeError, ComposeRequest, ComposeSource, ComposedFrame, Composer};
 use crate::gpu::quality_side::SideError;
+use crate::gpu::stand_scopes::{ScopePictures, StandScopes, StandScopesError};
 use crate::raw10::raw10_code;
+use crate::removed_gain::RemovedGain;
 use crate::series_source::{SeriesSource, SourceError};
-use crate::view::{PixelExtent, Placement, Side, ViewTransform};
+use crate::view::{ComparisonLayout, PixelExtent, Placement, Side, ViewTransform};
 
 /// Ошибка работы над кадром (текстом уходит в строку ошибки окна).
 #[derive(Debug, thiserror::Error)]
@@ -48,6 +50,9 @@ pub(crate) enum FrameJobError {
     /// Видоискатель отказал.
     #[error("видоискатель: {0}")]
     Viewfinder(#[from] ViewfinderError),
+    /// Приборы продукта отказали.
+    #[error(transparent)]
+    Scopes(#[from] StandScopesError),
     /// Сборка картинки окна отказала.
     #[error("картинка окна: {0}")]
     Compose(#[from] ComposeError),
@@ -83,6 +88,10 @@ pub(crate) struct ComposePlan {
     pub probe: Option<[u32; 2]>,
     /// Номер новой картинки.
     pub generation: u64,
+    /// Усиление вида «что убрано».
+    pub removed_gain: RemovedGain,
+    /// По какой стороне считать приборы продукта.
+    pub scopes: ScopesTarget,
 }
 
 /// Объекты GPU движка, общие для всех кадров.
@@ -93,6 +102,8 @@ pub(crate) struct GpuKit {
     pub submitter: OneShotSubmitter,
     /// Сборка картинки окна.
     pub composer: Composer,
+    /// Приборы продукта (гистограмма и waveform).
+    pub scopes: StandScopes,
     /// Реестр стадий.
     pub registry: StageRegistry,
     /// Сколько ждать кадр.
@@ -170,6 +181,8 @@ pub(crate) struct FrameOutcome {
     pub timings: Vec<SideTiming>,
     /// Картинка окна (если её просили).
     pub composed: Option<ComposedFrame>,
+    /// Картинки приборов (если приборы просили и кадр с показом).
+    pub scopes: Option<ScopePictures>,
 }
 
 /// Обрабатывает кадр `index`. `reset_memory` — память стадий сбросить до кадра; `plan` — собрать картинку окна
@@ -206,6 +219,13 @@ pub(crate) fn run_frame(
     if path == IspPath::Viewfinder {
         series.sides.viewfinder(&kit.context)?;
     }
+    let removed_slots = plan.map_or_else(Vec::new, |plan| Sides::removed_slots(plan.path, &plan.comparison));
+    for slot in &removed_slots {
+        series
+            .sides
+            .removed_view(&kit.context, *slot)
+            .map_err(SideError::from)?;
+    }
     let input = VideoFrameInput {
         source: &source,
         params: &params,
@@ -216,7 +236,9 @@ pub(crate) fn run_frame(
     };
     let context = kit.context.clone();
     let composer = &mut kit.composer;
+    let scopes = &mut kit.scopes;
     let sides = &mut series.sides;
+    let scope_side = plan.and_then(|plan| plan.scopes.quality_side());
     let submitted = kit
         .submitter
         .submit(Vec::new(), |command_buffer| -> Result<(), FrameJobError> {
@@ -232,6 +254,16 @@ pub(crate) fn run_frame(
                 viewfinder.record(command_buffer, &source, &params, layout.valid_area)?;
             }
             source.record_release_for(&context, command_buffer, ConsumerStage::Compute);
+            for slot in &removed_slots {
+                if let Some(plan) = plan {
+                    sides.record_removed(*slot, command_buffer, plan.removed_gain)?;
+                }
+            }
+            if let Some(source) = scope_side {
+                let side = sides.existing_quality(source).ok_or(SideError::NoPicture)?;
+                let (image, last_use) = side.picture()?;
+                scopes.record(command_buffer, image, last_use)?;
+            }
             if let Some(plan) = plan {
                 record_compose(composer, sides, &plan, command_buffer)?;
             }
@@ -254,6 +286,14 @@ pub(crate) fn run_frame(
             quality.after_submit()?;
         }
     }
+    series.sides.release_removed_after_fence()?;
+    let scope_pictures = match (scope_side, plan) {
+        (Some(_), Some(plan)) => {
+            kit.scopes.release_after_fence()?;
+            Some(kit.scopes.read_pictures(plan.generation)?)
+        }
+        _ => None,
+    };
     let mut timings = Vec::new();
     for side in sides_needed {
         if let Some(quality) = series.sides.existing_quality_mut(*side)
@@ -293,7 +333,11 @@ pub(crate) fn run_frame(
             region,
         });
     }
-    Ok(FrameOutcome { timings, composed })
+    Ok(FrameOutcome {
+        timings,
+        composed,
+        scopes: scope_pictures,
+    })
 }
 
 /// Собирает картинку окна заново из картинок, которые стороны уже держат (сменился вид, курсор, окно).
@@ -302,9 +346,20 @@ pub(crate) fn run_compose_only(
     series: &mut OpenSeries,
     plan: ComposePlan,
 ) -> Result<ComposedFrame, FrameJobError> {
+    // Срезы лежат в буферах с последнего кадра: вид «что убрано» (смена усиления) пересобирается из них.
+    let removed_slots = Sides::removed_slots(plan.path, &plan.comparison);
+    for slot in &removed_slots {
+        series
+            .sides
+            .removed_view(&kit.context, *slot)
+            .map_err(SideError::from)?;
+    }
     let composer = &mut kit.composer;
-    let sides = &series.sides;
+    let sides = &mut series.sides;
     let submitted = kit.submitter.submit(Vec::new(), |command_buffer| {
+        for slot in &removed_slots {
+            sides.record_removed(*slot, command_buffer, plan.removed_gain)?;
+        }
         record_compose(composer, sides, &plan, command_buffer)
     });
     let work = match submitted {
@@ -317,6 +372,7 @@ pub(crate) fn run_compose_only(
         }
     };
     let proof = wait_for(&kit.context, &mut kit.submitter, &work, kit.wait)?;
+    series.sides.release_removed_after_fence()?;
     Ok(kit.composer.take_frame(&proof, plan.generation)?)
 }
 
@@ -363,8 +419,19 @@ fn record_compose(
 ) -> Result<(), FrameJobError> {
     let (left, right, frame) = match plan.path {
         IspPath::Quality => {
-            let left = quality_source(sides, plan.comparison.source(Side::Left))?;
-            let right = quality_source(sides, plan.comparison.source(Side::Right))?;
+            // Одна сторона на всё окно: вторая не считается (`Sides::needed`), поэтому её картинки может не быть —
+            // источник берётся показанный, как и в `Sides::needed`.
+            let (left_source, right_source) = match plan.comparison.layout {
+                ComparisonLayout::Single(side) => {
+                    let only = plan.comparison.source(side);
+                    (only, only)
+                }
+                ComparisonLayout::Shutter { .. } | ComparisonLayout::SideBySide => {
+                    (plan.comparison.source(Side::Left), plan.comparison.source(Side::Right))
+                }
+            };
+            let left = quality_source(sides, left_source)?;
+            let right = quality_source(sides, right_source)?;
             (left, right, left.content())
         }
         IspPath::Viewfinder => {
@@ -396,8 +463,14 @@ fn record_compose(
 }
 
 fn quality_source(sides: &Sides, source: SideSource) -> Result<ComposeSource<'_>, FrameJobError> {
-    let side = sides.existing_quality(source).ok_or(SideError::NoPicture)?;
-    let (image, last_use) = side.picture()?;
+    let (image, last_use) = match source.removed_slot() {
+        Some(slot) => sides
+            .existing_removed(slot)
+            .ok_or(SideError::NoPicture)?
+            .picture()
+            .map_err(SideError::from)?,
+        None => sides.existing_quality(source).ok_or(SideError::NoPicture)?.picture()?,
+    };
     let extent = image.extent();
     Ok(ComposeSource::new(
         image,

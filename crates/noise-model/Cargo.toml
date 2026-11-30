@@ -1,0 +1,17 @@
+[package]
+name = "noise-model"
+description = "Модель шума сенсора: дисперсия отсчёта по сигналу, каналу мозаики и применённому усилению; источник модели с различимыми исходами (план denoise, сессия 03)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+camera-contract.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

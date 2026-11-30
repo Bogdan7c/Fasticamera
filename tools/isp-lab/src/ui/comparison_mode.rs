@@ -1,6 +1,6 @@
 //! Режимы сравнения, как их видит человек в панели, и их перевод в [`Comparison`] для движка.
 
-use crate::engine::api::{Comparison, SideSource};
+use crate::engine::api::{Comparison, SettingsSlot, SideSource};
 use crate::view::{ComparisonLayout, Side};
 
 /// Режим сравнения из панели.
@@ -14,6 +14,10 @@ pub(super) enum ComparisonMode {
     TwoSetsSideBySide,
     /// Только набор A на всё окно.
     OnlySetA,
+    /// Что убрал набор A: серая картинка 0,5 + (до − после) · усиление.
+    RemovedBySetA,
+    /// Что убрал набор B.
+    RemovedBySetB,
 }
 
 /// Подписи сторон для углов кадра и пробы.
@@ -27,11 +31,13 @@ pub(super) struct SideLabels {
 
 impl ComparisonMode {
     /// Все режимы в порядке показа.
-    pub(super) const ALL: [Self; 4] = [
+    pub(super) const ALL: [Self; 6] = [
         Self::BeforeAfter,
         Self::TwoSetsShutter,
         Self::TwoSetsSideBySide,
         Self::OnlySetA,
+        Self::RemovedBySetA,
+        Self::RemovedBySetB,
     ];
 
     /// Подпись в панели.
@@ -41,6 +47,8 @@ impl ComparisonMode {
             Self::TwoSetsShutter => "Два набора: шторка",
             Self::TwoSetsSideBySide => "Два набора: рядом",
             Self::OnlySetA => "Только набор A",
+            Self::RemovedBySetA => "Что убрано: набор A",
+            Self::RemovedBySetB => "Что убрано: набор B",
         }
     }
 
@@ -51,12 +59,24 @@ impl ComparisonMode {
             Self::TwoSetsShutter => "Слева набор A, справа набор B. Границу шторки можно двигать мышью.",
             Self::TwoSetsSideBySide => "Набор A и набор B рядом, один и тот же участок кадра.",
             Self::OnlySetA => "Только набор A, без сравнения.",
+            Self::RemovedBySetA | Self::RemovedBySetB => {
+                "Разность «до» и «после» стадий набора, усиленная ручкой: серый — ничего не убрано. \
+                 Если в убранном видны контуры и фактура, шумодав ест детали; должен остаться ровный шум."
+            }
         }
     }
 
     /// Участвует ли набор B в картинке.
     pub(super) fn uses_set_b(self) -> bool {
-        matches!(self, Self::TwoSetsShutter | Self::TwoSetsSideBySide)
+        matches!(
+            self,
+            Self::TwoSetsShutter | Self::TwoSetsSideBySide | Self::RemovedBySetB
+        )
+    }
+
+    /// Показывает ли режим вид «что убрано» (тогда в панели есть ручка усиления).
+    pub(super) fn shows_removed(self) -> bool {
+        matches!(self, Self::RemovedBySetA | Self::RemovedBySetB)
     }
 
     /// Есть ли у режима шторка, которую двигают мышью.
@@ -74,6 +94,14 @@ impl ComparisonMode {
             Self::TwoSetsShutter | Self::TwoSetsSideBySide => SideLabels { left: "A", right: "B" },
             Self::OnlySetA => SideLabels {
                 left: "—", right: "A"
+            },
+            Self::RemovedBySetA => SideLabels {
+                left: "—",
+                right: "убрано A",
+            },
+            Self::RemovedBySetB => SideLabels {
+                left: "—",
+                right: "убрано B",
             },
         }
     }
@@ -94,6 +122,17 @@ impl ComparisonMode {
                 right: SideSource::SetA,
                 layout: ComparisonLayout::Single(Side::Right),
             },
+            Self::RemovedBySetA => Self::removed_comparison(SettingsSlot::A),
+            Self::RemovedBySetB => Self::removed_comparison(SettingsSlot::B),
+        }
+    }
+
+    /// Вид «что убрано» набора на всё окно (как «только набор A»: левая сторона не считается).
+    fn removed_comparison(slot: SettingsSlot) -> Comparison {
+        Comparison {
+            left: SideSource::Product,
+            right: SideSource::Removed(slot),
+            layout: ComparisonLayout::Single(Side::Right),
         }
     }
 }
@@ -116,6 +155,10 @@ mod tests {
         let side_by_side = ComparisonMode::TwoSetsSideBySide.comparison(0.7);
         assert_eq!(side_by_side.layout, ComparisonLayout::SideBySide);
 
+        let removed_b = ComparisonMode::RemovedBySetB.comparison(0.7);
+        assert_eq!(removed_b.source(Side::Right), SideSource::Removed(SettingsSlot::B));
+        assert_eq!(removed_b.layout, ComparisonLayout::Single(Side::Right));
+
         let only_a = ComparisonMode::OnlySetA.comparison(0.7);
         assert_eq!(only_a.layout, ComparisonLayout::Single(Side::Right));
         assert_eq!(only_a.source(Side::Right), SideSource::SetA);
@@ -127,7 +170,18 @@ mod tests {
             .iter()
             .map(|mode| (mode.uses_set_b(), mode.has_shutter()))
             .collect();
-        assert_eq!(flags, [(false, true), (true, true), (true, false), (false, false)]);
+        assert_eq!(
+            flags,
+            [
+                (false, true),
+                (true, true),
+                (true, false),
+                (false, false),
+                (false, false),
+                (true, false)
+            ]
+        );
+        assert!(ComparisonMode::RemovedBySetA.shows_removed() && !ComparisonMode::OnlySetA.shows_removed());
         assert_eq!(ComparisonMode::BeforeAfter.side_labels().right, "после");
         assert_eq!(ComparisonMode::TwoSetsSideBySide.side_labels().left, "A");
     }

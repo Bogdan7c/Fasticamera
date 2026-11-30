@@ -11,11 +11,6 @@ use super::state::UiState;
 const GAP_COLOR: Color32 = Color32::from_rgb(240, 160, 50);
 /// Цвет ошибки движка.
 const ERROR_COLOR: Color32 = Color32::from_rgb(235, 90, 80);
-/// Подпись места под приборы (появятся отдельным шагом).
-const SCOPES_PLACEHOLDER: &str = "Приборы — подключаются отдельным шагом";
-/// Высота места под приборы, точки.
-const SCOPES_HEIGHT: f32 = 48.0;
-
 /// Показывает нижнюю информацию.
 pub(super) fn show(ui: &mut Ui, state: &UiState, snapshot: &EngineSnapshot) {
     frame_section(ui, snapshot);
@@ -24,7 +19,6 @@ pub(super) fn show(ui: &mut Ui, state: &UiState, snapshot: &EngineSnapshot) {
     if let Some(error) = &snapshot.error {
         ui.label(RichText::new(error).color(ERROR_COLOR));
     }
-    scopes_slot(ui);
 }
 
 fn frame_section(ui: &mut Ui, snapshot: &EngineSnapshot) {
@@ -66,14 +60,4 @@ fn timings_section(ui: &mut Ui, snapshot: &EngineSnapshot) {
                 }
             });
     }
-}
-
-/// Место под приборы: раскладка уже учитывает его, чтобы позже приборы встали без перестройки окна.
-fn scopes_slot(ui: &mut Ui) {
-    ui.separator();
-    ui.allocate_ui(egui::vec2(ui.available_width(), SCOPES_HEIGHT), |ui| {
-        ui.centered_and_justified(|ui| {
-            ui.label(RichText::new(SCOPES_PLACEHOLDER).weak());
-        });
-    });
 }

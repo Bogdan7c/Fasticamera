@@ -4,7 +4,8 @@
 use lab_stages::{KnobSpec, SettingDifference, SettingsSet, StageActivity, StageInput, StageMemoryState};
 
 use crate::engine::api::{
-    FrameReport, GapNote, NeutralSource, PlaybackReport, ProbeReport, SeriesSummary, SideSource, SideTiming,
+    FrameReport, GapNote, NeutralSource, PlaybackReport, ProbeReport, SeriesSummary, SettingsSlot, SideSource,
+    SideTiming,
 };
 use crate::playback::{PlayState, Tempo};
 
@@ -140,6 +141,8 @@ pub(super) fn source_title(source: SideSource) -> &'static str {
         SideSource::Product => "Продукт",
         SideSource::SetA => "Набор A",
         SideSource::SetB => "Набор B",
+        SideSource::Removed(SettingsSlot::A) => "Убрано (A)",
+        SideSource::Removed(SettingsSlot::B) => "Убрано (B)",
     }
 }
 
@@ -238,13 +241,13 @@ pub(super) fn describe_difference(difference: &SettingDifference, names: &Settin
             let stage_title = descriptor.map_or(stage.0, |descriptor| descriptor.title);
             match descriptor.and_then(|descriptor| descriptor.knob(knob.0)) {
                 Some(spec) => format!(
-                    "«{stage_title}» · {}: A {} → B {}",
+                    "«{stage_title}» · {}: A {}, B {}",
                     spec.title,
                     knob_value_text(spec, first.get()),
                     knob_value_text(spec, second.get())
                 ),
                 None => format!(
-                    "«{stage_title}» · {knob}: A {} → B {}",
+                    "«{stage_title}» · {knob}: A {}, B {}",
                     decimal_trimmed(first.get(), 3),
                     decimal_trimmed(second.get(), 3)
                 ),
@@ -445,7 +448,7 @@ mod tests {
             lines,
             [
                 "«Учебная: эхо прошлого кадра»: в A выключена, в B включена",
-                "«Учебная: эхо прошлого кадра» · Доля прошлого кадра: A 0,25 доля → B 0,7 доля",
+                "«Учебная: эхо прошлого кадра» · Доля прошлого кадра: A 0,25 доля, B 0,7 доля",
             ]
         );
     }
