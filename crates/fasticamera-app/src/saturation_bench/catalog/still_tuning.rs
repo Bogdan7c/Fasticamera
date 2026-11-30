@@ -12,6 +12,7 @@ const fn entry(name: &'static str, tuning: StillTuning, summary: &'static str) -
     CatalogEntry {
         name,
         kind: WorkloadKind::StillTuned { tuning },
+        scene: BenchScene::KindDefault,
         group: WorkloadGroup::StillTuning,
         summary,
     }

@@ -332,7 +332,22 @@ impl CameraBackend for AndroidCameraBackend {
         };
         // Лента запросов вспышки (14d): какая вспышка и экспозиция ушли в повторяющийся запрос.
         tracing::debug!(target: LOG_TARGET, flash = ?controls.flash, exposure = ?controls.exposure, "повторяющийся запрос");
-        apply_repeating_request(&env, device, session, intent, controls)
+        let resumes_stopped_request = !session.is_streaming();
+        if resumes_stopped_request {
+            // Запрос идёт заново после остановки (пауза потока, первый запуск сессии): опора темпа потерь
+            // камеры начинается с нуля. До отправки: первый кадр может прийти раньше, чем вернётся вызов.
+            // Замена идущего запроса (новый план 3A) сюда не попадает — опора не сбрасывается.
+            self.producer.note_repeating_request_resumed(session.epoch());
+        }
+        let outcome = apply_repeating_request(&env, device, session, intent, controls);
+        if outcome.is_err() && resumes_stopped_request {
+            // Запрос не встал (сборка или `setRepeatingRequestV2` отказали): сессия по-прежнему не отдаёт
+            // кадры (`is_streaming` остался ложью), и поток возвращаем в «остановлен» той же эпохи —
+            // иначе хвост прежнего запроса и разовые снимки судились бы как идущий поток. Ошибка
+            // уходит вызывающему без изменений.
+            self.producer.note_repeating_request_stopped(session.epoch());
+        }
+        outcome
     }
 
     fn submit_focus_trigger(
@@ -482,7 +497,11 @@ impl CameraBackend for AndroidCameraBackend {
         let Some(session) = self.session.as_mut() else {
             return Err(RequestFailure::NoSession);
         };
-        session.stop_repeating()
+        session.stop_repeating()?;
+        // Остановка намеренная (пауза потока или «поток не нужен»), сессия и эпоха живут: хвост кадров в
+        // пути и разовые снимки потерями камеры не судятся, пока запрос не пойдёт снова.
+        self.producer.note_repeating_request_stopped(session.epoch());
+        Ok(())
     }
 
     fn close_session(&mut self) {

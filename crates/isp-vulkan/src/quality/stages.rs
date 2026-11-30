@@ -11,6 +11,7 @@ use gpu_vulkan::frame_sink::FrameSinkTarget;
 use gpu_vulkan::raw_mosaic_preview::MosaicSource;
 use gpu_vulkan::storage_image::StorageImageFormat;
 
+use super::error::QualityError;
 use super::frame_params::CfaCode;
 use super::pass::{PassPushConstants, QualityPass};
 use super::planes::LinearRgbPlanes;
@@ -67,15 +68,18 @@ impl LevelsStage {
         self.raw10.release_slot_after_fence(frame_slot)
     }
 
-    /// Привязывает кадр, uniform слота, карту виньетирования слота и мозаику и проверяет dispatch — БЕЗ записи команд (звать до
-    /// первой команды кадра). Возвращает подготовленный проход для [`Self::record`].
+    /// Привязывает кадр, uniform слота, карту виньетирования слота и плоскость выхода и проверяет dispatch — БЕЗ записи
+    /// команд (звать до первой команды кадра). Возвращает подготовленный проход для [`Self::record`].
+    ///
+    /// `levels_output` — плоскость, куда уровни пишут мозаику кадра: обычно мозаика демозаика, а при стадии «чтение
+    /// соседей» — свободная плоскость (решает цепочка V4, `mosaic_stage::StageRoute`).
     pub(crate) fn bind_and_check(
         &mut self,
         frame_slot: usize,
         source: &MosaicSource,
         frame_parameters: DescriptorResource,
         lens_shading_map: DescriptorResource,
-        mosaic: &DeviceBuffer,
+        levels_output: &DeviceBuffer,
         push: &PassPushConstants,
     ) -> Result<(), GpuError> {
         let pass = self.pass_for(source);
@@ -92,7 +96,7 @@ impl LevelsStage {
                 },
                 BindingWrite {
                     binding: 2,
-                    resource: mosaic.read_write_binding(),
+                    resource: levels_output.read_write_binding(),
                 },
                 BindingWrite {
                     binding: 3,
@@ -126,6 +130,8 @@ impl LevelsStage {
 pub(crate) struct OutputStage {
     ten_bit: QualityPass,
     half_float: QualityPass,
+    /// Опыты стенда, с которыми собран 10-битный проход: по ним [`Self::check`] отвергает цель fp16.
+    tuning: HeadroomTuning,
 }
 
 /// Привязки выходного прохода (номера — зеркало `quality_output_main.glsl`): R, G, B (чтение), uniform кадра,
@@ -222,6 +228,7 @@ impl OutputStage {
         };
         Ok(Self {
             ten_bit,
+            tuning,
             half_float: QualityPass::new(
                 context,
                 "isp-quality-output-rgba16f",
@@ -241,12 +248,26 @@ impl OutputStage {
 
     /// Проверяет dispatch выхода для формата цели `format` без записи команд. Цель ещё не выдана, поэтому
     /// набор не проверяется (он полностью переписывается в [`Self::record`]).
-    pub(crate) fn check(&self, format: StorageImageFormat, extent: vk::Extent2D) -> Result<(), GpuError> {
+    ///
+    /// Опыт вывода встроен только в 10-битный проход. Цель fp16 при опыте — `InvalidInput` (находка аудита I3-06):
+    /// иначе кадр молча записался бы продуктовым шейдером и замер показал бы «стадия стоит 0». Сюда доходит и
+    /// молчаливый откат `PreferTenBitUnorm` → fp16 на устройстве без 10-битного storage (явный fp16 в конфиге
+    /// отвергает ещё `VideoHeadroomConfig::validate`).
+    pub(crate) fn check(&self, format: StorageImageFormat, extent: vk::Extent2D) -> Result<(), QualityError> {
         let pass = match format {
             StorageImageFormat::A2B10G10R10Unorm => &self.ten_bit,
+            StorageImageFormat::Rgba16Float if self.tuning.is_output_experiment() => {
+                return Err(QualityError::InvalidInput {
+                    what: format!(
+                        "цель приёмника fp16, а опыт вывода {:?} встроен только в 10-битный проход \
+                         (устройство без 10-битного storage или приёмник не по конфигу стенда)",
+                        self.tuning
+                    ),
+                });
+            }
             StorageImageFormat::Rgba16Float => &self.half_float,
         };
-        pass.check_shape(&output_push(extent))
+        Ok(pass.check_shape(&output_push(extent))?)
     }
 
     /// Привязывает вход, uniform и цель, пишет dispatch по размеру плоскостей.

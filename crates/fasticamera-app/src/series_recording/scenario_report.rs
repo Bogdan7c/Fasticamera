@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use raw_series::SeriesReader;
+use raw_series::{CameraLostFrames, SeriesReader};
 use raw_series_recorder::{LastSeries, SeriesResult};
 use serde::Serialize;
 
@@ -54,8 +54,11 @@ pub struct SeriesReport {
     pub frames_skipped: u64,
     /// Пропуски по причинам (имена причин из формата серии).
     pub skipped_by_reason: BTreeMap<String, u64>,
-    /// Кадры, потерянные камерой до раздачи (в журнале серии они не названы).
-    pub camera_dropped_frames: u64,
+    /// Сколько раз за серию reader камеры упёрся в предел пула (кадры задержаны, но записаны).
+    pub reader_pool_exhaustions: u64,
+    /// Потери камеры за серию — кадры, которых в журнале серии нет вовсе (дыры в метках сенсора).
+    /// В JSON: `{"counted": N}`; `"not_counted"` — счёт недоступен.
+    pub camera_lost_frames: CameraLostFrames,
     pub timing: Option<SeriesTiming>,
     /// Почему тайминга нет (журнал серии не прочитан).
     pub timing_error: Option<String>,
@@ -76,7 +79,8 @@ pub fn series_report(last: &LastSeries, timing: Result<Option<SeriesTiming>, Str
         frames_written: written,
         frames_skipped: skipped,
         skipped_by_reason: by_reason,
-        camera_dropped_frames: last.camera_dropped_frames,
+        reader_pool_exhaustions: last.reader_pool_exhaustions,
+        camera_lost_frames: last.camera_lost_frames,
         timing,
         timing_error,
         usable,
@@ -133,7 +137,7 @@ mod tests {
         LastSeries {
             series_id: SeriesId("20261129-183012_cam2".to_owned()),
             directory: PathBuf::from("/data/raw-series/20261129-183012_cam2"),
-            result: SeriesResult::Closed(SeriesSummary {
+            result: SeriesResult::Closed(Box::new(SeriesSummary {
                 series_id: SeriesId("20261129-183012_cam2".to_owned()),
                 outcome,
                 counters: SeriesCounters {
@@ -144,14 +148,16 @@ mod tests {
                         BTreeMap::new()
                     },
                     interruptions: 0,
-                    camera_dropped_frames: 2,
+                    reader_pool_exhaustions: 1,
+                    camera_lost_frames: CameraLostFrames::Counted(2),
                 },
                 gyro: GyroSummary::default(),
                 frames_bytes_written: 0,
                 frames_io: Box::default(),
-            }),
+            })),
             free_space_bytes_after: None,
-            camera_dropped_frames: 2,
+            reader_pool_exhaustions: 1,
+            camera_lost_frames: CameraLostFrames::Counted(2),
             gyro_tail: GyroTailState::Covered,
         }
     }
@@ -176,7 +182,12 @@ mod tests {
         assert_eq!(report.series_id, "20261129-183012_cam2");
         assert_eq!((report.frames_written, report.frames_skipped), (170, 10));
         assert_eq!(report.skipped_by_reason.get("QueueOverflow"), Some(&10));
-        assert_eq!(report.camera_dropped_frames, 2);
+        assert_eq!(report.reader_pool_exhaustions, 1);
+        assert_eq!(report.camera_lost_frames, CameraLostFrames::Counted(2));
+        // В JSON отчёта smoke оба числа под своими ключами, потери — «посчитано, N».
+        let json = serde_json::to_value(&report).expect("отчёт в JSON");
+        assert_eq!(json["reader_pool_exhaustions"], 1);
+        assert_eq!(json["camera_lost_frames"], serde_json::json!({ "counted": 2 }));
         assert!(report.usable);
         assert!(violations_of(&report).is_empty());
     }

@@ -13,8 +13,8 @@ use std::path::Path;
 
 use common::*;
 use raw_series::{
-    ClosingFacts, DurableWrite, FrameIndex, FramesWriteMode, SeriesOutcome, SeriesReader, SeriesTermination,
-    SeriesWriteError, SeriesWriter, VerifyProblem, WriteAlignment, verify,
+    CameraLostFrames, ClosingFacts, DurableWrite, FrameIndex, FramesWriteMode, SeriesOutcome, SeriesReader,
+    SeriesTermination, SeriesWriteError, SeriesWriter, VerifyProblem, WriteAlignment, verify,
 };
 
 const BLOCK: usize = 4096;
@@ -79,7 +79,8 @@ fn closing() -> ClosingFacts {
     ClosingFacts {
         termination: SeriesTermination::ReachedRequestedLength,
         end_facts: facts(),
-        camera_dropped_frames: 0,
+        reader_pool_exhaustions: 0,
+        camera_lost_frames: CameraLostFrames::Counted(0),
     }
 }
 

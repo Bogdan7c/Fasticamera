@@ -13,7 +13,8 @@ use std::sync::{Arc, Mutex};
 
 use common::*;
 use raw_series::{
-    ClosingFacts, DurableWrite, SeriesManifest, SeriesOutcome, SeriesTermination, SeriesWriteError, SeriesWriter,
+    CameraLostFrames, ClosingFacts, DurableWrite, SeriesManifest, SeriesOutcome, SeriesTermination, SeriesWriteError,
+    SeriesWriter,
 };
 
 /// Подставной приёмник кадров: пишет в файл, а при сбросе подглядывает, какой итог уже лежит в манифесте.
@@ -82,7 +83,8 @@ fn closing(termination: SeriesTermination) -> ClosingFacts {
     ClosingFacts {
         termination,
         end_facts: facts(),
-        camera_dropped_frames: 0,
+        reader_pool_exhaustions: 0,
+        camera_lost_frames: CameraLostFrames::Counted(0),
     }
 }
 

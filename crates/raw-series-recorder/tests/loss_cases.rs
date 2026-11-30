@@ -15,7 +15,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use common::*;
-use raw_series::{InterruptionCause, SeriesOrigin, SeriesOutcome, SkipReason, verify};
+use raw_series::{CameraLostFrames, InterruptionCause, SeriesOrigin, SeriesOutcome, SkipReason, verify};
 use raw_series_recorder::{
     BeginOutcome, GyroTailState, LastSeries, RecorderStatus, RegionPlan, SeriesRequest, SeriesResult, SeriesTarget,
     UnavailableReason,
@@ -394,21 +394,158 @@ fn no_first_frame_means_unavailable_and_idle_recorder() {
 }
 
 #[test]
-fn camera_frames_lost_before_distribution_are_counted_in_the_result() {
-    let rig = Rig::new("pool-loss");
+fn pool_exhaustion_counter_reaches_the_series_without_a_camera_loss() {
+    let rig = Rig::new("pool-exhausted");
     let BeginOutcome::Started(_) = rig.begin_with_first_frame(request(by_frames(6))) else {
         panic!("серия не началась");
     };
-    // Камера сообщает, что два кадра не получила из-за нехватки буферов (она их не отдала потоку).
-    rig.producer.note_pool_exhausted(rig.epoch);
+    rig.offer_frames_paced(2);
+    // Здесь только сигнал «reader упёрся в предел пула» (`note_pool_exhausted` растит счётчик), кадр
+    // ничем не задерживается: тест держит то, что счётчик доходит до серии и манифеста и не
+    // превращается в потерю камеры. Настоящую задержку кадра в очереди reader-а (кадр приходит позже
+    // со своей меткой) проверяет `camera-android`:
+    // `reader_drain_stream_tests::pool_exhaustion_delays_a_frame_but_the_stream_counts_no_camera_loss`.
     rig.producer.note_pool_exhausted(rig.epoch);
     rig.feed_until_idle(100);
+    let (last, reader) = rig.finished_series();
+    assert_eq!(
+        last.reader_pool_exhaustions, 1,
+        "исчерпание за серию, разность счётчиков"
+    );
+    assert_eq!(last.camera_lost_frames, CameraLostFrames::Counted(0), "кадр не потерян");
+    assert_eq!(reader.written_frames().len(), 6, "все кадры серии записаны");
+    // Те же числа видны читателю серии: они лежат в счётчиках манифеста на диске.
+    let report = verify(&last.directory).expect("серия читается");
+    assert_eq!(report.reader_pool_exhaustions, 1);
+    assert_eq!(report.camera_lost_frames, CameraLostFrames::Counted(0));
+    assert!(
+        report.timestamps.gaps.is_empty(),
+        "в метках нет дыр: {:?}",
+        report.timestamps
+    );
+    assert!(report.is_usable(), "проблемы: {:?}", report.problems);
+}
+
+/// В итог серии идут только потери МЕЖДУ её кадрами: дыра до первого кадра серии (даже после команды
+/// `begin`) и дыра после последнего кадра окна (перед кадром, который серию закрыл) — не её. Это то же,
+/// что видит офлайн-проверка по меткам самой серии (`TimestampGaps`), и числа совпадают по кадрам.
+/// Сверка с офлайн-проверкой честна только в серии без названных пропусков (офлайн смотрит на записанные
+/// кадры, и пропуск рекордера выглядел бы для него дырой) и с опорой темпа потока, набранной до серии
+/// (в первые кадры эпохи поток дыры не судит).
+#[test]
+fn only_camera_losses_between_the_frames_of_the_series_count_for_it() {
+    let rig = Rig::new("losses-window");
+    // До серии: опора темпа набрана, reader однажды упёрся в предел пула (исчерпание до серии — не её).
+    for _ in 0..5 {
+        rig.offer_next_frame();
+    }
+    rig.producer.note_pool_exhausted(rig.epoch);
+    // Дыра в 2 кадра прямо перед первым кадром серии: кадр, открывший серию, придёт уже после `begin`.
+    rig.skip_camera_frames(2);
+    let window = Duration::from_nanos(10 * FRAME_STEP_NANOS as u64);
+    let BeginOutcome::Started(_) = rig.begin_with_first_frame(request(SeriesTarget::ByDuration(window))) else {
+        panic!("серия не началась");
+    };
+    // Внутри окна (10 шагов от первого кадра): 4 кадра, дыра в 1 кадр, ещё 4 кадра — последний кадр окна.
+    rig.offer_frames_paced(4);
+    rig.skip_camera_frames(1);
+    rig.offer_frames_paced(4);
+    // Дыра в 2 кадра после последнего кадра окна: следующий кадр уже за границей и закрывает серию.
+    rig.skip_camera_frames(2);
+    rig.feed_until_idle(100);
+    let (last, reader) = rig.finished_series();
+
+    assert!(
+        rig.stream.camera_losses().lost_frames >= 5,
+        "поток увидел все три дыры: {:?}",
+        rig.stream.camera_losses()
+    );
+    assert_eq!(
+        last.camera_lost_frames,
+        CameraLostFrames::Counted(1),
+        "в серии — только дыра между её кадрами"
+    );
+    assert_eq!(last.reader_pool_exhaustions, 0, "исчерпание было до серии");
+    assert_eq!(reader.written_frames().len(), 9, "1 + 4 + 4 кадра окна");
+    // Офлайн-проверка тем же правилом по меткам серии видит ту же потерю — по числу кадров.
+    let report = verify(&last.directory).expect("серия читается");
+    let offline_missing: u64 = report.timestamps.gaps.iter().map(|gap| gap.missing_frames).sum();
+    assert_eq!(offline_missing, 1, "дыры офлайн: {:?}", report.timestamps.gaps);
+    assert_eq!(report.camera_lost_frames, CameraLostFrames::Counted(offline_missing));
+}
+
+#[test]
+fn a_camera_loss_before_a_frame_that_overflowed_the_queue_still_counts_for_the_series() {
+    // Очередь на 3 кадра, порт чтения заперт. Кадр после дыры камеры не влез в очередь и стал пропуском
+    // `QueueOverflow`: до рекордера он дошёл только событием брака, но дыра перед ним — внутри серии.
+    let rig = Rig::with_options(
+        "overflow-after-hole",
+        RigOptions {
+            queue_depth: 3,
+            ..RigOptions::default()
+        },
+    );
+    for _ in 0..5 {
+        rig.offer_next_frame();
+    }
+    rig.gate.close();
+    rig.gate.allow(1); // единственное разрешение уйдёт на пробное чтение раскладки при начале серии
+    let BeginOutcome::Started(_) = rig.begin_with_first_frame(request(by_frames(6))) else {
+        panic!("серия не началась");
+    };
+    for _ in 0..3 {
+        rig.offer_next_frame();
+    }
+    rig.skip_camera_frames(1);
+    rig.offer_next_frame();
+    wait_for(
+        "кадр после дыры стал браком очереди",
+        || rig.stream.counters().lossless_defects == 1,
+    );
+    rig.gate.open_for_good();
+    rig.feed_until_idle(100);
+
     let (last, _) = rig.finished_series();
     assert_eq!(
-        last.camera_dropped_frames, 2,
-        "потери камеры за серию, разность счётчиков"
+        closed_summary(&last).counters.skipped.get(&SkipReason::QueueOverflow),
+        Some(&1)
     );
-    // Те же потери видны читателю серии: они лежат в счётчиках манифеста на диске.
-    let report = raw_series::verify(&last.directory).expect("серия читается");
-    assert_eq!(report.camera_dropped_frames, 2);
+    assert_eq!(last.camera_lost_frames, CameraLostFrames::Counted(1));
+    rig.assert_no_leaked_leases();
+}
+
+#[test]
+fn frames_the_camera_never_delivered_are_counted_as_camera_losses() {
+    let rig = Rig::new("camera-loss");
+    let BeginOutcome::Started(_) = rig.begin_with_first_frame(request(by_frames(10))) else {
+        panic!("серия не началась");
+    };
+    rig.offer_frames_paced(4);
+    // Камера не донесла два кадра (HAL потерял буферы): их меток поток не увидит никогда.
+    rig.skip_camera_frames(2);
+    rig.feed_until_idle(100);
+    let (last, reader) = rig.finished_series();
+    assert_eq!(last.camera_lost_frames, CameraLostFrames::Counted(2));
+    assert_eq!(
+        last.reader_pool_exhaustions, 0,
+        "исчерпаний не было — счётчики не смешаны"
+    );
+    assert_eq!(reader.written_frames().len(), 10);
+    let report = verify(&last.directory).expect("серия читается");
+    assert_eq!(report.camera_lost_frames, CameraLostFrames::Counted(2));
+    assert!(
+        report
+            .warnings
+            .contains(&raw_series::verify::VerifyWarning::CameraLostFrames { frames: 2 }),
+        "предупреждения: {:?}",
+        report.warnings
+    );
+    // Офлайн-проверка тем же правилом видит ту же дыру в записанных метках, и тем же числом кадров.
+    assert_eq!(report.timestamps.gaps.len(), 1);
+    assert_eq!(report.timestamps.gaps[0].missing_frames, 2);
+    assert!(
+        report.is_usable(),
+        "потеря камеры годность не отнимает: {:?}",
+        report.problems
+    );
 }

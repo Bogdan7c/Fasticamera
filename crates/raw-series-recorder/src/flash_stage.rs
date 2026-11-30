@@ -34,8 +34,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use raw_series::{
-    BufferLayout, ClosingFacts, DurableWrite, FrameHeader, FrameStager, Interruption, SeriesSummary, SeriesTermination,
-    SeriesWriter, SkippedFrame, StagedFrame,
+    BufferLayout, CameraLostFrames, ClosingFacts, DurableWrite, FrameHeader, FrameStager, Interruption, SeriesSummary,
+    SeriesTermination, SeriesWriter, SkippedFrame, StagedFrame,
 };
 use shell_contract::motion::GyroSample;
 
@@ -260,7 +260,10 @@ fn run_flash_thread(
                         message: "серия брошена без закрытия: поток записи остановлен аварийно".to_owned(),
                     },
                     end_facts: fallback_end_facts,
-                    camera_dropped_frames: 0,
+                    // Аварийное закрытие: счётчиков потока за серию под рукой нет. Потери камеры — честное
+                    // «не считалось», а не ноль; исчерпаний пула формат хранит числом, серия всё равно брошена.
+                    reader_pool_exhaustions: 0,
+                    camera_lost_frames: CameraLostFrames::NotCounted,
                 };
             }
         }

@@ -22,9 +22,9 @@ use common::*;
 use raw_series::manifest::ManifestReadError;
 use raw_series::verify::VerifyProblem;
 use raw_series::{
-    BufferLayout, ClosingFacts, DurableWrite, FrameIndex, FramesWriteMode, RegionRequest, SeriesManifest,
-    SeriesOutcome, SeriesReadError, SeriesReader, SeriesStart, SeriesSummary, SeriesTermination, SeriesWriter,
-    WriteAlignment, verify,
+    BufferLayout, CameraLostFrames, ClosingFacts, DurableWrite, FrameIndex, FramesWriteMode, RegionRequest,
+    SeriesManifest, SeriesOutcome, SeriesReadError, SeriesReader, SeriesStart, SeriesSummary, SeriesTermination,
+    SeriesWriter, WriteAlignment, verify,
 };
 
 const BLOCK: usize = 4096;
@@ -219,7 +219,8 @@ fn record_series(dir: &Path, start: SeriesStart, sources: &[&[u8]]) -> Recorded 
         .finish(ClosingFacts {
             termination: SeriesTermination::ReachedRequestedLength,
             end_facts: facts(),
-            camera_dropped_frames: 0,
+            reader_pool_exhaustions: 0,
+            camera_lost_frames: CameraLostFrames::Counted(0),
         })
         .expect("закрыть");
     Recorded { summary, journal }
@@ -546,7 +547,8 @@ fn plain_file_sink_keeps_the_unaligned_layout_and_reports_buffered_mode() {
         .finish(ClosingFacts {
             termination: SeriesTermination::ReachedRequestedLength,
             end_facts: facts(),
-            camera_dropped_frames: 0,
+            reader_pool_exhaustions: 0,
+            camera_lost_frames: CameraLostFrames::Counted(0),
         })
         .expect("закрыть");
     assert_eq!(summary.outcome, SeriesOutcome::Completed);

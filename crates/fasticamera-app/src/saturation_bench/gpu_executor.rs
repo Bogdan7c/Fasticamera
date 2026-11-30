@@ -31,7 +31,6 @@ use super::catalog::{
     BackdropRhythm, CatalogEntry, DisplayScreen, ScopeAblation, ScopeInputKind, ScopeShape, ViewfinderVariant,
     WorkloadKind,
 };
-use super::compare_pairs::needs_pixels;
 use super::digest_report::DigestOutcome;
 use super::draw_filter::DrawFilter;
 use super::extras::{PictureSizePx, WorkloadExtras};
@@ -47,6 +46,12 @@ use super::still_variant::StillTuning;
 use super::viewfinder_variant;
 
 mod look_work;
+mod pair_pixels;
+mod pipeline_watch;
+mod scene_choice;
+
+use pipeline_watch::PipelineWatch;
+use scene_choice::{SceneOverride, scene_override};
 
 /// Зерно «натурной» сцены (один и тот же кадр от прогона к прогону).
 const NATURAL_SCENE_SEED: u32 = 0x5EED_16A0;
@@ -333,8 +338,10 @@ impl GpuWorkloadExecutor {
     }
 
     fn build(&mut self, entry: &CatalogEntry) -> Result<Box<dyn BenchWork>, BuildError> {
+        // Сцена каталога: вид работы, который её не умеет, — отказ сборки, а не тихая подмена «натурой».
+        let scene = scene_override(entry.kind, entry.scene)?;
         match entry.kind {
-            WorkloadKind::Viewfinder { variant } => self.build_viewfinder(variant),
+            WorkloadKind::Viewfinder { variant } => self.build_viewfinder(variant, scene),
             WorkloadKind::Scopes { shape, input } => self.build_scopes(shape, input, None),
             WorkloadKind::ScopesAblated { shape, ablation } => {
                 self.build_scopes(shape, ScopeInputKind::Natural, Some(scope_diagnostic(ablation)))
@@ -348,11 +355,11 @@ impl GpuWorkloadExecutor {
             WorkloadKind::Display { screen, rhythm, filter } => {
                 self.build_display(FrameComposition::CompositorThenUi, screen, rhythm, filter)
             }
-            WorkloadKind::HeadroomV4 => self.build_headroom(HeadroomExperiment::PRODUCT),
-            WorkloadKind::HeadroomV4Tuned(experiment) => self.build_headroom(experiment),
-            WorkloadKind::Still => self.build_still(StillTuning::PRODUCT),
-            WorkloadKind::StillTuned { tuning } => self.build_still(tuning),
-            WorkloadKind::ViewfinderLook { look } => self.build_viewfinder_look(&look.recipe(&self.inputs)),
+            WorkloadKind::HeadroomV4 => self.build_headroom(HeadroomExperiment::PRODUCT, scene),
+            WorkloadKind::HeadroomV4Tuned(experiment) => self.build_headroom(experiment, scene),
+            WorkloadKind::Still => self.build_still(StillTuning::PRODUCT, scene),
+            WorkloadKind::StillTuned { tuning } => self.build_still(tuning, scene),
+            WorkloadKind::ViewfinderLook { look } => self.build_viewfinder_look(&look.recipe(&self.inputs), scene),
             WorkloadKind::LookParity { look } => self.build_look_parity(look),
         }
     }
@@ -363,9 +370,14 @@ impl GpuWorkloadExecutor {
         config
     }
 
-    fn build_viewfinder(&self, variant: ViewfinderVariant) -> Result<Box<dyn BenchWork>, BuildError> {
+    fn build_viewfinder(
+        &self,
+        variant: ViewfinderVariant,
+        scene: SceneOverride,
+    ) -> Result<Box<dyn BenchWork>, BuildError> {
         let params = self.inputs.params(PipelineKind::Viewfinder)?;
-        let config = viewfinder_variant::configure(variant, self.viewfinder_config());
+        let mut config = viewfinder_variant::configure(variant, self.viewfinder_config());
+        scene.apply_to(&mut config.content);
         let work = ViewfinderSaturation::new_synthetic(&self.context, config, params)?;
         Ok(Box::new(ViewfinderWork::new(work)))
     }
@@ -491,20 +503,26 @@ impl GpuWorkloadExecutor {
         Ok(ScopesSaturation::new_synthetic(&self.context, config, params)?)
     }
 
-    fn build_headroom(&self, experiment: HeadroomExperiment) -> Result<Box<dyn BenchWork>, BuildError> {
+    fn build_headroom(
+        &self,
+        experiment: HeadroomExperiment,
+        scene: SceneOverride,
+    ) -> Result<Box<dyn BenchWork>, BuildError> {
         let mut config = HeadroomSaturationConfig::default();
         config.headroom.frame_slots = self.slots();
+        scene.apply_to(&mut config.content);
         headroom_variant::apply(experiment, &mut config.headroom);
         let params = self.inputs.params(PipelineKind::Quality)?;
         let work = HeadroomSaturation::new_synthetic(&self.context, config, params)?;
         Ok(Box::new(HeadroomWork(work)))
     }
 
-    fn build_still(&self, tuning: StillTuning) -> Result<Box<dyn BenchWork>, BuildError> {
-        let config = tuning.configure(StillSaturationConfig {
+    fn build_still(&self, tuning: StillTuning, scene: SceneOverride) -> Result<Box<dyn BenchWork>, BuildError> {
+        let mut config = tuning.configure(StillSaturationConfig {
             frame_slots: self.slots(),
             ..StillSaturationConfig::default()
         });
+        scene.apply_to(&mut config.content);
         let params = match tuning.tone_model {
             Some(model) => self.inputs.params_with_tone_model(PipelineKind::Quality, model)?,
             None => self.inputs.params(PipelineKind::Quality)?,
@@ -684,6 +702,7 @@ impl GpuWorkloadExecutor {
         cancel: &CancelToken,
     ) -> Result<ExecutedWorkload, WorkloadFailure> {
         let mut work = self.build(entry).map_err(|error| error.0)?;
+        let pipeline_watch = PipelineWatch::after_build(&self.context);
         let expected_slots = self.slots();
         if work.slots() != expected_slots {
             let actual = work.slots();
@@ -695,6 +714,8 @@ impl GpuWorkloadExecutor {
         }
         let run = self.run_bench(work.as_mut(), cancel);
         let finish = work.finish();
+        let pipelines_created =
+            pipeline_watch.created_during_run(&self.context, work.extras().pipelines_created_during_run);
         let reported = work.take_failure();
         let executed = run.and_then(|report| {
             if let Err(error) = &finish {
@@ -707,13 +728,17 @@ impl GpuWorkloadExecutor {
             // Дайджест строго ПОСЛЕ окна замера, `finish()` и `wait_idle`: чтение блокирующее и цену не искажает.
             let digest = self.digest_of(work.as_mut());
             let pixels = self.pixels_for_comparison(entry, work.as_mut());
+            let extras = WorkloadExtras {
+                pipelines_created_during_run: Some(pipelines_created),
+                ..work.extras()
+            };
             Ok((
                 ExecutedWorkload {
                     measurement,
                     scene: work.scene(),
                     ui: work.ui_counters(),
                     digest,
-                    extras: work.extras(),
+                    extras,
                 },
                 pixels,
             ))
@@ -721,7 +746,8 @@ impl GpuWorkloadExecutor {
         self.release(work);
         // Сравнение «эталон и вариант» — после освобождения работы: картинка уже прочитана в байты.
         executed.map(|(mut done, pixels)| {
-            if let Some(note) = pixels.and_then(|pixels| self.comparison.note_for(entry.name, pixels)) {
+            done.extras.pair_picture = pixels.fact();
+            if let Some(note) = self.comparison.note_for(entry.name, pixels) {
                 done.digest = done.digest.with_extra_note(&note);
             }
             // Паритет на синтетических сценах — после освобождения работы: его линейка заводит свои ISP.
@@ -730,22 +756,6 @@ impl GpuWorkloadExecutor {
             }
             done
         })
-    }
-
-    /// Байты картинки работы, если она входит в пару «эталон и вариант». Отказ чтения — `Err` с причиной (строка не
-    /// срывается). `None` — работа в парах не участвует или картинки не отдаёт.
-    fn pixels_for_comparison(
-        &self,
-        entry: &CatalogEntry,
-        work: &mut dyn BenchWork,
-    ) -> Option<Result<OutputPixels, String>> {
-        if !needs_pixels(entry.name) {
-            return None;
-        }
-        match self.context.wait_idle() {
-            Ok(()) => work.output_pixels().transpose(),
-            Err(error) => Some(Err(format!("ожидание GPU перед чтением картинки: {error}"))),
-        }
     }
 
     /// Дайджест выхода работы после прогона. Отказ не срывает строку: он становится `Unavailable`.

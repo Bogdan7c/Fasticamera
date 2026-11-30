@@ -12,8 +12,8 @@ use std::path::Path;
 use common::*;
 use raw_series::verify::{VerifyProblem, VerifyWarning};
 use raw_series::{
-    ClosingFacts, FrameIndex, ReaderWarning, SeriesCompletion, SeriesReadError, SeriesReader, SeriesTermination,
-    SeriesWriter, verify,
+    CameraLostFrames, ClosingFacts, FrameIndex, ReaderWarning, SeriesCompletion, SeriesReadError, SeriesReader,
+    SeriesTermination, SeriesWriter, verify,
 };
 
 /// Три кадра и гироскоп, писатель брошен без `finish` (убитое приложение).
@@ -141,7 +141,8 @@ fn finished_series_with_a_cut_log_or_gyro_line_stays_an_error_with_the_place() {
         .finish(ClosingFacts {
             termination: SeriesTermination::ReachedRequestedLength,
             end_facts: facts(),
-            camera_dropped_frames: 0,
+            reader_pool_exhaustions: 0,
+            camera_lost_frames: CameraLostFrames::Counted(0),
         })
         .expect("закрыть");
 

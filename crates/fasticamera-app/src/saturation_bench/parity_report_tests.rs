@@ -1,7 +1,7 @@
 //! Итог линейки паритета в строке: худшее по сценам, допуск, компактная строка результата.
 
 use gpu_vulkan::storage_image::StorageImageFormat;
-use isp_vulkan::saturation::parity::{ErrorAllowance, Parity, ParityMeasure};
+use isp_vulkan::saturation::parity::{ErrorAllowance, NanPixels, Parity, ParityMeasure};
 
 use super::*;
 
@@ -10,6 +10,7 @@ fn parity(max_abs: f32, math_excess: f32) -> Parity {
         max_abs,
         over_one_lsb: 0.0,
         math_excess,
+        nan_pixels: None,
     }
 }
 
@@ -112,4 +113,35 @@ fn compact_row_has_five_cells_with_scientific_numbers_the_script_can_parse() {
     assert_eq!(cells[2].parse::<f64>().unwrap(), 4.0e-4);
     assert_eq!(cells[3].parse::<f64>().unwrap(), 1.0e-5);
     assert_eq!(cells[4], "pass");
+}
+
+/// Регрессия S1-01: сцена с не-числом в картинке GPU при нулевой ошибке математики — провал строки с причиной.
+#[test]
+fn a_nan_scene_with_zero_excess_fails_the_row_and_names_the_scene_and_the_nan() {
+    let mut accumulator = ParityAccumulator::new(ErrorAllowance::Standard);
+    accumulator.add_scene(
+        "gray_ramp",
+        &measure(1.0e-6, 1.0e-6, StorageImageFormat::A2B10G10R10Unorm),
+    );
+    let mut poisoned = measure(0.0, 0.0, StorageImageFormat::A2B10G10R10Unorm);
+    poisoned.ten_bit.nan_pixels = Some(NanPixels {
+        count: 3,
+        first_x: 7,
+        first_y: 2,
+    });
+    accumulator.add_scene("hue_sweep", &poisoned);
+    let outcome = accumulator.finish();
+    let record = record_of(outcome.clone());
+    assert!(!record.passed(), "{record:?}");
+    let violation = outcome.violation().expect("не-число — нарушение");
+    assert!(
+        violation.contains("hue_sweep: 10 бит: не-число в 3 пикс., первый (7, 2)"),
+        "{violation}"
+    );
+    // Компактная строка прежней формы: числа остаются числами (скрипт их разберёт), вердикт — провал.
+    let row = outcome.compact_row("look_parity_agx_bands");
+    let cells: Vec<&str> = row.split('|').collect();
+    assert_eq!(cells.len(), 5, "{row}");
+    assert!(cells[1].parse::<f64>().unwrap().is_finite(), "{row}");
+    assert_eq!(cells[4], "fail", "{row}");
 }

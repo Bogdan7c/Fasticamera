@@ -540,6 +540,11 @@ impl Rig {
         frame
     }
 
+    /// Камера не донесла `count` кадров (HAL потерял буферы): их метки пропускаются, поток их не видит.
+    pub fn skip_camera_frames(&self, count: u64) {
+        self.offered.fetch_add(count, Ordering::SeqCst);
+    }
+
     /// Датчик «дошёл» до метки `nanos`: в кольцо ложатся показания 400 Гц после прошлого курсора.
     pub fn advance_gyro_to(&self, nanos: i64) {
         let from = self.gyro_cursor.load(Ordering::SeqCst) + GYRO_STEP_NANOS;

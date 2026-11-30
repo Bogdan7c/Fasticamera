@@ -1,7 +1,7 @@
 //! Пустая стадия: не записывает ни одной команды. Нужна, чтобы проверить сам шов: с ней картинка цепочки
 //! стенда равна картинке продукта бит-в-бит (стадия есть, а мозаика не тронута).
 
-use isp_vulkan::quality::{MosaicStage, MosaicStageFrame, QualityError};
+use isp_vulkan::quality::{MosaicStage, MosaicStageAccess, MosaicStageFrame, QualityError};
 
 use crate::descriptor::{StageDescriptor, StageId};
 use crate::registry::{StageCreateError, StageFactory};
@@ -14,6 +14,7 @@ pub const STAGE: StageDescriptor = StageDescriptor {
     hint: "Ничего не делает. Проверка шва: с ней картинка должна совпасть с продуктом бит-в-бит.",
     knobs: &[],
     inputs: &[],
+    access: MosaicStageAccess::InPlace,
 };
 
 /// Строка реестра.
@@ -31,6 +32,10 @@ fn create(_setup: &StageGpuSetup<'_>) -> Result<Box<dyn LabStage>, StageCreateEr
 }
 
 impl MosaicStage for Passthrough {
+    fn access(&self) -> MosaicStageAccess {
+        STAGE.access
+    }
+
     fn check(&self, _frame: &MosaicStageFrame<'_>) -> Result<(), QualityError> {
         Ok(())
     }

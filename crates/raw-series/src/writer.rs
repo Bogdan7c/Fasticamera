@@ -27,8 +27,8 @@ use crate::frames_io::{FramesIoFacts, FramesWriteMode, WriteAlignment};
 use crate::gyro::GyroSummary;
 use crate::layout::{BufferLayout, FrameRegion, frame_bytes, resolve_regions};
 use crate::manifest::{
-    EnvironmentFacts, FORMAT_MARKER, FORMAT_VERSION, InterruptionCause, RecordingEnvironment, RequestedSeries,
-    SeriesCounters, SeriesId, SeriesManifest, SeriesOrigin, SeriesOutcome, SeriesStamp,
+    CameraLostFrames, EnvironmentFacts, FORMAT_MARKER, FORMAT_VERSION, InterruptionCause, RecordingEnvironment,
+    RequestedSeries, SeriesCounters, SeriesId, SeriesManifest, SeriesOrigin, SeriesOutcome, SeriesStamp,
 };
 use crate::place::{FRAME_LOG_FILE_NAME, FRAMES_FILE_NAME, FilePlace, GYRO_FILE_NAME, MANIFEST_FILE_NAME, SeriesFile};
 use crate::record_writer::{RecordRoute, RecordWriter};
@@ -78,8 +78,12 @@ pub enum SeriesTermination {
 pub struct ClosingFacts {
     pub termination: SeriesTermination,
     pub end_facts: EnvironmentFacts,
-    /// Кадры, потерянные камерой до раздачи за время серии (пишутся в счётчики манифеста).
-    pub camera_dropped_frames: u64,
+    /// Сколько раз за серию reader камеры упёрся в предел пула (кадр при этом не потерян, а задержан).
+    /// Пишется в счётчики манифеста (`reader_pool_exhaustions`).
+    pub reader_pool_exhaustions: u64,
+    /// Сколько кадров камера потеряла за серию до потока (дыры в метках сенсора). Рекордер передаёт
+    /// `Counted(N)`; `NotCounted` — только когда счёт недоступен (аварийное закрытие брошенной серии).
+    pub camera_lost_frames: CameraLostFrames,
 }
 
 /// Итог закрытой серии.
@@ -347,7 +351,8 @@ impl<FramesSink: DurableWrite> SeriesWriter<FramesSink> {
         }
         self.manifest.outcome = outcome;
         self.manifest.end_facts = Some(closing.end_facts);
-        self.manifest.counters.camera_dropped_frames = closing.camera_dropped_frames;
+        self.manifest.counters.reader_pool_exhaustions = closing.reader_pool_exhaustions;
+        self.manifest.counters.camera_lost_frames = closing.camera_lost_frames;
         // Правдивый итог пишем в любом случае, даже если данные не сброшены.
         self.manifest.write_atomically(&self.directory)?;
         durability?;

@@ -53,6 +53,11 @@ impl SeriesWindow {
         }
     }
 
+    /// Этот ли кадр открыл серию. Потеря камеры перед ним случилась ДО серии и в её счёт не входит.
+    pub(crate) fn is_opened_by(&self, sequence: FrameSequence) -> bool {
+        sequence == self.first_sequence
+    }
+
     /// Все кадры окна уже учтены (записаны или названы пропуском)? Только для длины в кадрах:
     /// длина во времени без кадра за границей закончиться не может.
     pub(crate) fn is_fully_accounted(&self, accounted_frames: u64) -> bool {

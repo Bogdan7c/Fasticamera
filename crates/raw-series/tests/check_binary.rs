@@ -9,7 +9,7 @@ use std::fs;
 use std::process::Command;
 
 use common::*;
-use raw_series::{ClosingFacts, SeriesTermination, SeriesWriter};
+use raw_series::{CameraLostFrames, ClosingFacts, SeriesTermination, SeriesWriter};
 
 fn run_check(directory: &std::path::Path) -> (i32, serde_json::Value) {
     let output = Command::new(env!("CARGO_BIN_EXE_raw-series-check"))
@@ -37,7 +37,8 @@ fn write_clean_series(directory: &std::path::Path) {
         .finish(ClosingFacts {
             termination: SeriesTermination::ReachedRequestedLength,
             end_facts: facts(),
-            camera_dropped_frames: 0,
+            reader_pool_exhaustions: 0,
+            camera_lost_frames: CameraLostFrames::Counted(0),
         })
         .expect("закрыть");
 }

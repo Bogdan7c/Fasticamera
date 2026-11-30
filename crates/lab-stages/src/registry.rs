@@ -9,7 +9,7 @@ use isp_vulkan::quality::QualityError;
 use crate::descriptor::StageDescriptor;
 use crate::knob::KnobSpecError;
 use crate::stage::{LabStage, StageGpuSetup};
-use crate::stages::{passthrough, teaching_echo};
+use crate::stages::{passthrough, teaching_echo, teaching_neighbour_mean};
 
 /// Ошибка создания стадии.
 #[derive(Debug, thiserror::Error)]
@@ -45,7 +45,11 @@ pub struct StageFactory {
 }
 
 /// Встроенные стадии стенда, в порядке цепочки.
-pub const BUILTIN_STAGES: &[StageFactory] = &[passthrough::FACTORY, teaching_echo::FACTORY];
+pub const BUILTIN_STAGES: &[StageFactory] = &[
+    passthrough::FACTORY,
+    teaching_echo::FACTORY,
+    teaching_neighbour_mean::FACTORY,
+];
 
 /// Реестр стадий (обычно [`StageRegistry::builtin`]; тесты подают свой список).
 #[derive(Debug, Clone, Copy)]

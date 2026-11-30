@@ -25,6 +25,8 @@
 //! 4. Каждый сброс посчитан: вытеснение «самым свежим», переполнение буфера видоискателя
 //!    (решение 53), вытеснение из кольца, переполнение
 //!    очереди «ни одного молча» (брак), исчерпание пула, неспаренные кадры и результаты.
+//!    Кадры, которые камера вовсе не донесла (дыры в метках сенсора), — отдельный счёт
+//!    [`CameraLossCounters`]; исчерпание пула потерей не является (кадр приходит позже).
 
 mod config;
 mod counters;
@@ -36,7 +38,7 @@ mod stream;
 mod viewfinder_pacing;
 
 pub use config::{DEFAULT_SNAPSHOT_RING_BUDGET_BYTES, RawFrameStreamConfig, RawFrameStreamConfigError};
-pub use counters::RawStreamCounters;
+pub use counters::{CameraLossBeforeFrame, CameraLossCounters, RawStreamCounters};
 pub use lease::RawFrameLease;
 pub use pool::PoolPlan;
 pub use producer_frame::{ProducerFrame, ReleaseFences};

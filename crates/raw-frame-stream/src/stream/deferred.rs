@@ -1,5 +1,7 @@
 //! Отложенные возвраты: всё, что надо вернуть производителю, но нельзя делать под замком хаба.
+//! Туда же — строки лога о потерях камеры: печать под замком хаба держала бы колбэк камеры.
 
+use super::camera_loss_watch::CameraLossLogEvent;
 use crate::lease::RawFrameLease;
 use crate::producer_frame::{ProducerFrame, ReleaseFences};
 
@@ -16,6 +18,8 @@ pub(super) struct Deferred {
     unused_leases: Vec<RawFrameLease>,
     /// Кадры, которые не успели стать лизингом (чужая эпоха, остановка потока).
     untouched_frames: Vec<Box<dyn ProducerFrame>>,
+    /// Строки лога о потерях камеры, решённые под замком (первая дыра отрезка, итог отрезка).
+    camera_loss_log: Vec<CameraLossLogEvent>,
 }
 
 impl Deferred {
@@ -27,9 +31,16 @@ impl Deferred {
         self.untouched_frames.push(frame);
     }
 
-    /// Выполняет все возвраты. Зовётся строго без замка хаба.
+    pub(super) fn log_camera_loss_later(&mut self, event: CameraLossLogEvent) {
+        self.camera_loss_log.push(event);
+    }
+
+    /// Выполняет все возвраты и печатает отложенные строки лога. Зовётся строго без замка хаба.
     pub(super) fn finish(mut self) {
         self.run_returns();
+        for event in std::mem::take(&mut self.camera_loss_log) {
+            event.write_to_log();
+        }
     }
 
     /// Выполняет накопленное и опустошает копилку (повторный вызов — no-op).

@@ -3,7 +3,7 @@
 //!
 //! Тексты русские, числа с десятичной запятой, объём — в десятичных гигабайтах (как показывает Android).
 
-use raw_series::{InterruptionCause, SeriesOutcome};
+use raw_series::{CameraLostFrames, InterruptionCause, SeriesOutcome};
 use raw_series_recorder::{
     BeginOutcome, LastSeries, RecorderStatus, RecordingProgress, SeriesResult, SeriesTarget, UnavailableReason,
 };
@@ -69,15 +69,32 @@ fn idle_plate(last: &LastSeries, free_bytes: Option<u64>) -> OperatorPrompt {
         "последняя {}: {frames} кадров, пропусков {skipped}, {verdict}",
         last.series_id.0
     );
-    if last.camera_dropped_frames > 0 {
-        detail.push_str(&format!(", потерь камеры {}", last.camera_dropped_frames));
-    }
+    detail.push_str(&stream_loss_words(
+        last.reader_pool_exhaustions,
+        last.camera_lost_frames,
+    ));
     let kind = if good {
         OperatorPromptKind::Done
     } else {
         OperatorPromptKind::Act
     };
     OperatorPrompt::new(kind, format!("REC готов · {}", free_space_text(free_bytes)), detail)
+}
+
+/// Счётчики потока за серию словами — хвост строки плашки. Норма (0 исчерпаний, посчитано 0 потерь) не
+/// показывается; «не считалось» показывается словами, чтобы его нельзя было принять за ноль.
+pub fn stream_loss_words(reader_pool_exhaustions: u64, camera_lost_frames: CameraLostFrames) -> String {
+    let mut words = String::new();
+    // Исчерпание пула — кадр задержан, а не потерян: оператору это «пул впритык», а не дыра в серии.
+    if reader_pool_exhaustions > 0 {
+        words.push_str(&format!(", исчерпаний пула {reader_pool_exhaustions}"));
+    }
+    match camera_lost_frames {
+        CameraLostFrames::Counted(0) => {}
+        CameraLostFrames::Counted(frames) => words.push_str(&format!(", потерь камеры {frames}")),
+        CameraLostFrames::NotCounted => words.push_str(", потери камеры не считались"),
+    }
+    words
 }
 
 /// Кадры, пропуски, вердикт словами и «годна ли» (по итогу серии; полную проверку CRC делает `raw-series-check`).
@@ -170,7 +187,14 @@ mod tests {
 
     use super::*;
 
-    fn closed(outcome: SeriesOutcome, written: u64, skipped: u64, camera_dropped: u64) -> RecorderStatus {
+    /// Итог закрытой серии с исчерпаниями пула `pool_exhaustions` и потерями камеры `camera_lost`.
+    fn closed_with_losses(
+        outcome: SeriesOutcome,
+        written: u64,
+        skipped: u64,
+        pool_exhaustions: u64,
+        camera_lost: CameraLostFrames,
+    ) -> RecorderStatus {
         let skipped_map = if skipped > 0 {
             BTreeMap::from([(SkipReason::QueueOverflow, skipped)])
         } else {
@@ -180,24 +204,31 @@ mod tests {
             last: Some(LastSeries {
                 series_id: SeriesId("20261129-183012_cam2".to_owned()),
                 directory: PathBuf::from("/x"),
-                result: SeriesResult::Closed(SeriesSummary {
+                result: SeriesResult::Closed(Box::new(SeriesSummary {
                     series_id: SeriesId("20261129-183012_cam2".to_owned()),
                     outcome,
                     counters: SeriesCounters {
                         written,
                         skipped: skipped_map,
                         interruptions: 0,
-                        camera_dropped_frames: camera_dropped,
+                        reader_pool_exhaustions: pool_exhaustions,
+                        camera_lost_frames: camera_lost,
                     },
                     gyro: GyroSummary::default(),
                     frames_bytes_written: 0,
                     frames_io: Box::default(),
-                }),
+                })),
                 free_space_bytes_after: None,
-                camera_dropped_frames: camera_dropped,
+                reader_pool_exhaustions: pool_exhaustions,
+                camera_lost_frames: camera_lost,
                 gyro_tail: GyroTailState::Covered,
             }),
         }
+    }
+
+    /// Итог закрытой серии с `camera_lost` потерями камеры (посчитанными) и без исчерпаний пула.
+    fn closed(outcome: SeriesOutcome, written: u64, skipped: u64, camera_lost: u64) -> RecorderStatus {
+        closed_with_losses(outcome, written, skipped, 0, CameraLostFrames::Counted(camera_lost))
     }
 
     fn text(prompt: &OperatorPrompt) -> String {
@@ -245,6 +276,46 @@ mod tests {
                 .contains("170 кадров, пропусков 10, годна, потерь камеры 3"),
             "{}",
             text(&lossy)
+        );
+    }
+
+    #[test]
+    fn pool_exhaustion_is_named_as_exhaustion_and_not_as_a_camera_loss() {
+        let prompt = plate_for(
+            &closed_with_losses(SeriesOutcome::Completed, 180, 0, 1, CameraLostFrames::Counted(0)),
+            Some(1_000_000_000),
+        );
+        assert!(
+            prompt
+                .detail()
+                .ends_with("180 кадров, пропусков 0, годна, исчерпаний пула 1"),
+            "{}",
+            text(&prompt)
+        );
+        assert!(!prompt.detail().contains("потер"), "{}", text(&prompt));
+    }
+
+    #[test]
+    fn uncounted_camera_losses_are_named_in_words_not_shown_as_zero() {
+        let counted_zero = plate_for(
+            &closed_with_losses(SeriesOutcome::Completed, 5, 0, 0, CameraLostFrames::Counted(0)),
+            None,
+        );
+        let not_counted = plate_for(
+            &closed_with_losses(SeriesOutcome::Completed, 5, 0, 0, CameraLostFrames::NotCounted),
+            None,
+        );
+        assert!(
+            counted_zero.detail().ends_with("5 кадров, пропусков 0, годна"),
+            "{}",
+            text(&counted_zero)
+        );
+        assert!(
+            not_counted
+                .detail()
+                .ends_with("5 кадров, пропусков 0, годна, потери камеры не считались"),
+            "{}",
+            text(&not_counted)
         );
     }
 

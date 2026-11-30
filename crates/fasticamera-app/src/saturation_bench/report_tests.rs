@@ -280,3 +280,101 @@ fn rounding_keeps_three_significant_digits_at_every_magnitude() {
     assert_eq!(round_to_three_significant(1234.5), 1230.0);
     assert_eq!(round_to_three_significant(0.0), 0.0);
 }
+
+fn measured_row(name: &'static str) -> WorkloadRow {
+    row(
+        name,
+        RowOutcome::Measured {
+            measurement: measured(250.0),
+        },
+    )
+}
+
+/// Находка S2-02: компиляция пайплайна за прогон работы — своё нарушение (не «ошибка работы»), со своим словом.
+#[test]
+fn a_pipeline_compiled_during_the_run_fails_the_row_with_its_own_word_and_zero_does_not() {
+    let mut compiled = measured_row("viewfinder");
+    compiled.extras.pipelines_created_during_run = Some(1);
+    assert_eq!(compiled.verdict_word(), "compiled_in_run");
+    let reason = compiled.violation().expect("компиляция в окне — нарушение");
+    assert!(
+        reason.starts_with("viewfinder:") && reason.contains("создано пайплайнов: 1"),
+        "{reason}"
+    );
+    assert!(compiled.is_measured(), "цифра у строки есть: это не провал работы");
+    for clean in [Some(0), None] {
+        let mut row = measured_row("viewfinder");
+        row.extras.pipelines_created_during_run = clean;
+        assert_eq!(row.violation(), None, "{clean:?}");
+        assert_eq!(row.verdict_word(), "ok", "{clean:?}");
+    }
+}
+
+/// Находка S2-03: член пары без картинки — нарушение `no_picture`; прочитанная, не прочитанная из-за сбоя или вне пар —
+/// нет (сбой чтения — заметка, как и прежде).
+#[test]
+fn a_pair_member_without_a_picture_is_not_ok_and_other_picture_facts_are() {
+    use crate::saturation_bench::pair_comparison::PairPicture;
+    let mut missing = measured_row("look_product");
+    missing.extras.pair_picture = PairPicture::NotGiven;
+    assert_eq!(missing.verdict_word(), "no_picture");
+    assert!(
+        missing
+            .violation()
+            .is_some_and(|reason| reason.contains("картинку не отдаёт")),
+        "{:?}",
+        missing.violation()
+    );
+    // Картинка должна была быть, но не прочиталась — сравнения нет, строка тоже не `ok` (ревью 04a).
+    let mut unread = measured_row("look_product");
+    unread.extras.pair_picture = PairPicture::ReadFailed;
+    assert_eq!(unread.verdict_word(), "picture_unread");
+    assert!(
+        unread
+            .violation()
+            .is_some_and(|reason| reason.contains("не удалось прочитать")),
+        "{:?}",
+        unread.violation()
+    );
+    for fine in [PairPicture::NotInPairs, PairPicture::Read] {
+        let mut row = measured_row("look_product");
+        row.extras.pair_picture = fine;
+        assert_eq!((row.verdict_word(), row.violation()), ("ok", None), "{fine:?}");
+    }
+}
+
+/// Причины не прячут друг друга: компиляция, нет картинки и паритет — все в одном нарушении; слово — по важности.
+#[test]
+fn every_issue_of_a_measured_row_is_listed_and_the_compilation_names_the_verdict() {
+    use crate::saturation_bench::pair_comparison::PairPicture;
+    use crate::saturation_bench::parity_report::ParityOutcome;
+    let mut row = measured_row("look_parity_agx_bands");
+    row.extras.pipelines_created_during_run = Some(2);
+    row.extras.pair_picture = PairPicture::NotGiven;
+    row.extras.parity = Some(ParityOutcome::Unavailable {
+        reason: "линейка не собралась".to_owned(),
+    });
+    let reason = row.violation().expect("нарушение");
+    assert!(reason.contains("пайплайнов: 2"), "{reason}");
+    assert!(reason.contains("картинку не отдаёт"), "{reason}");
+    assert!(reason.contains("линейка не собралась"), "{reason}");
+    assert_eq!(row.verdict_word(), "compiled_in_run");
+    assert_eq!(row.measured_issues().len(), 2);
+}
+
+/// Скрипт ПК проваливает ТЕ ЖЕ слова, что выносит Rust (а не свою копию правила): каждое слово изъяна есть в его
+/// таблице причин.
+#[test]
+fn the_pc_script_knows_every_word_of_a_distrusted_number() {
+    let script = include_str!("../../../../scripts/smoke_checks_saturation.py");
+    let table_start = script
+        .find("DISTRUSTED_NUMBER_VERDICTS = {")
+        .expect("в скрипте есть таблица слов");
+    let table = &script[table_start
+        ..script[table_start..]
+            .find('}')
+            .map_or(script.len(), |end| table_start + end)];
+    for word in MeasuredRowIssue::WORDS {
+        assert!(table.contains(&format!("\"{word}\":")), "скрипт не знает слово {word}");
+    }
+}

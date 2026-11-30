@@ -502,7 +502,7 @@ fn wait_until(
 
 mod failing_stage {
     //! Стадия, чья запись всегда отказывает: проверка, что сбой кадра не «залипает» движок.
-    use isp_vulkan::quality::{MosaicStage, MosaicStageFrame, QualityError};
+    use isp_vulkan::quality::{MosaicStage, MosaicStageAccess, MosaicStageFrame, QualityError};
     use lab_stages::{
         LabStage, MemoryReset, StageCreateError, StageDescriptor, StageFactory, StageGpuSetup, StageId, StageKnobs,
         StageMemoryState,
@@ -514,6 +514,7 @@ mod failing_stage {
         hint: "",
         knobs: &[],
         inputs: &[],
+        access: MosaicStageAccess::InPlace,
     };
 
     pub static REGISTRY: [StageFactory; 2] = [
@@ -531,6 +532,10 @@ mod failing_stage {
     }
 
     impl MosaicStage for AlwaysFails {
+        fn access(&self) -> MosaicStageAccess {
+            STAGE.access
+        }
+
         fn check(&self, _frame: &MosaicStageFrame<'_>) -> Result<(), QualityError> {
             Ok(())
         }

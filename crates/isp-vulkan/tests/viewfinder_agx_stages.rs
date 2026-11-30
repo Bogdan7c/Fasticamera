@@ -29,16 +29,18 @@ use isp_model::tone::agx_settings::AgxSettings;
 use isp_model::tone::base::{ResolvedToneBase, ToneBase};
 use isp_model::transfer::srgb_encode;
 use isp_model::white_level::{WhiteLevelField, WhiteLevelPlane};
+use isp_vulkan::saturation::parity::{ErrorAllowance, Parity};
 use isp_vulkan::viewfinder::{IspStage, IspStageSet, ViewfinderStorageFormat};
 use viewfinder_support::{
     ParamsSpec, RawFrame, RunRequest, ViewfinderRun, assert_no_validation_errors, gpu_context_or_skip,
-    reference_upright_encoded, run_viewfinder, storage_step, test_config,
+    measure_parity_with_pixels, reference_upright_encoded, run_viewfinder, test_config,
 };
 
 const WIDTH: u32 = 48;
 const HEIGHT: u32 = 32;
-/// Допуск ошибки вычислений сверх шага хранения fp16 (обоснование — `viewfinder_parity.rs`).
-const MATH_EXCESS_TOLERANCE: f32 = 1.0e-5;
+/// Допуск ошибки вычислений сверх шага хранения fp16 (обоснование — `viewfinder_parity.rs`): стандартный допуск
+/// линейки, 1e-5.
+const STAGE_ALLOWANCE: ErrorAllowance = ErrorAllowance::Standard;
 
 fn shading_gains(raw: &RawFrame, params: &IspParams) -> ShadingCorrectedMosaic {
     let ones = Mosaic::from_samples(
@@ -164,16 +166,13 @@ fn emulate(raw: &RawFrame, params: &IspParams, stages: IspStageSet) -> (Vec<[f32
     (pixels, lowest_scene)
 }
 
-/// Наибольшая ошибка сверх шага хранения fp16 между GPU и эмуляцией.
-fn excess_over_storage(run: &ViewfinderRun, expected: &[[f32; 3]]) -> f32 {
-    let mut excess = 0.0_f32;
-    for (gpu, cpu) in run.pixels.iter().zip(expected) {
-        for channel in 0..3 {
-            let difference = (gpu[channel] - cpu[channel]).abs();
-            excess = excess.max(difference - storage_step(run.format, cpu[channel]));
-        }
-    }
-    excess
+/// Нарушения прогона `run` против эмуляции `expected` по ОБЩЕЙ мере линейки (`Parity::math_violations`): не-число
+/// в разнице — провал при любом допуске, ошибка сверх шага хранения — сверх [`STAGE_ALLOWANCE`]. Своя свёртка
+/// через `f32::max` здесь была бы слепа к NaN (находка аудита S2-01).
+fn stage_violations(label: &str, run: &ViewfinderRun, expected: &[[f32; 3]]) -> (Parity, Vec<String>) {
+    let parity = measure_parity_with_pixels(run, run.width, run.height, expected);
+    let violations = parity.math_violations(label, STAGE_ALLOWANCE);
+    (parity, violations)
 }
 
 #[test]
@@ -220,7 +219,18 @@ fn each_stage_off_variant_matches_the_cpu_emulation_for_agx() {
         &config,
         &RunRequest::whole_frame(&raw, &params, spec.display()),
     );
-    assert!(excess_over_storage(&product, &reference.pixels) <= MATH_EXCESS_TOLERANCE);
+    let (_, violations) = stage_violations("продукт", &product, &reference.pixels);
+    assert!(violations.is_empty(), "{violations:?}");
+    // Та же мера обязана провалить кадр с одним не-числом: прежняя свёртка через `f32::max` его не видела.
+    let mut poisoned = product.clone();
+    poisoned.pixels[7][1] = f32::NAN;
+    let (_, violations) = stage_violations("продукт с NaN", &poisoned, &reference.pixels);
+    assert!(
+        violations
+            .iter()
+            .any(|violation| violation.contains("не-число в 1 пикс.")),
+        "NaN в картинке стадии не замечен: {violations:?}"
+    );
 
     for stage in IspStage::ALL {
         let stages = IspStageSet::ALL.without(stage);
@@ -230,9 +240,9 @@ fn each_stage_off_variant_matches_the_cpu_emulation_for_agx() {
         };
         let run = run_viewfinder(&context, &config, &request);
         let (expected, _) = emulate(&raw, &params, stages);
-        let excess = excess_over_storage(&run, &expected);
-        eprintln!("без {stage:?}: сверх шага fp16 = {excess:.2e}");
-        assert!(excess <= MATH_EXCESS_TOLERANCE, "без {stage:?}: {excess}");
+        let (parity, violations) = stage_violations(&format!("без {stage:?}"), &run, &expected);
+        eprintln!("без {stage:?}: сверх шага fp16 = {:.2e}", parity.math_excess);
+        assert!(violations.is_empty(), "{violations:?}");
         match stage {
             IspStage::AwbStatistics => {
                 assert_eq!(run.pixels, product.pixels, "статистика не влияет на картинку");

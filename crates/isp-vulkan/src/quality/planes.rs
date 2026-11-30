@@ -18,12 +18,19 @@
 //! | `Blue`             | D_V (2а→2б)           | B (4→6)           | итоговый B (7→выход)   |
 //!
 //! Итог демозаика (линейный RGB камеры) — `Red`, `Mosaic`, `Blue` ([`QualityPlanes::linear_rgb`]).
+//!
+//! # Плоскости стадии «чтение соседей» (шов V4, `mosaic_stage.rs`)
+//! До прохода 1 Menon в кадре занята только `Mosaic`: остальные шесть плоскостей Menon сначала пишет, а не
+//! читает. Поэтому в режиме «чтение соседей» уровни пишут в `ScratchHorizontal` (вход стадии), стадии
+//! одалживается `ScratchVertical` (черновик), а итог стадии ложится в `Mosaic`
+//! ([`QualityPlanes::neighbour_stage_planes`]). Проход 1 Menon затем переписывает обе одолженные плоскости целиком.
 
 use ash::vk;
 use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::device_buffer::DeviceBuffer;
 
 use super::error::QualityError;
+use super::mosaic_stage::NeighbourPlanes;
 
 /// Слот плоскости (см. таблицу в документации модуля).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +98,11 @@ impl std::fmt::Debug for QualityPlanes {
 }
 
 impl QualityPlanes {
+    /// Вход стадии «чтение соседей» (сюда пишут уровни в этом режиме): свободна до прохода 1 Menon.
+    pub(crate) const NEIGHBOUR_STAGE_INPUT: PlaneSlot = PlaneSlot::ScratchHorizontal;
+    /// Черновик стадии «чтение соседей»: свободна до прохода 1 Menon.
+    pub(crate) const NEIGHBOUR_STAGE_SCRATCH: PlaneSlot = PlaneSlot::ScratchVertical;
+
     /// Создаёт плоскости размера `extent` (чётный, ≥ 2×2; одна плоскость ≤ `maxStorageBufferRange`).
     pub fn new(context: &GpuContext, extent: vk::Extent2D) -> Result<Self, QualityError> {
         let bytes = plane_bytes(extent)?;
@@ -116,6 +128,15 @@ impl QualityPlanes {
             red: self.plane(PlaneSlot::Red),
             green: self.plane(PlaneSlot::Mosaic),
             blue: self.plane(PlaneSlot::Blue),
+        }
+    }
+
+    /// Плоскости, одолженные стадии «чтение соседей» на время её прохода (см. документацию модуля).
+    pub(crate) fn neighbour_stage_planes(&self) -> NeighbourPlanes<'_> {
+        NeighbourPlanes {
+            input: self.plane(Self::NEIGHBOUR_STAGE_INPUT),
+            scratch: self.plane(Self::NEIGHBOUR_STAGE_SCRATCH),
+            output: self.mosaic(),
         }
     }
 

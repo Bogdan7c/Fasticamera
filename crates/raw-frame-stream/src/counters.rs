@@ -15,8 +15,11 @@ pub struct RawStreamCounters {
     /// Кадров/результатов прошлой эпохи (после смены сессии) — отпущены без раздачи.
     pub stale_epoch_frames: u64,
     pub stale_epoch_results: u64,
-    /// Производитель не смог взять буфер: пул исчерпан (`AMEDIA_IMGREADER_MAX_IMAGES_ACQUIRED`).
-    /// Признак ошибки расчёта пула, а не норма.
+    /// Сколько раз проход слива reader-а показываемой эпохи упёрся в предел пула
+    /// (`AMEDIA_IMGREADER_MAX_IMAGES_ACQUIRED`): +1 за проход, а не за кадр. Кадр при этом НЕ теряется —
+    /// он ждёт в очереди reader-а, приходит позже и получает номер потока как обычно (несмотря на «dropped»
+    /// в имени, которое оставлено ради ключа JSON smoke). Признак ошибки расчёта пула, а не норма.
+    /// Настоящие потери камеры — [`CameraLossCounters`].
     pub dropped_pool_exhausted: u64,
 
     // --- Спаривание по SENSOR_TIMESTAMP ---
@@ -109,6 +112,48 @@ pub struct RawStreamCounters {
     pub standby_pool_exhausted: u64,
 }
 
+/// Потери камеры: кадры, которые камера не донесла до потока (дыры в метках `SENSOR_TIMESTAMP`
+/// показываемой эпохи против темпа потока, см. `stream/camera_loss_watch.rs`). Монотонны с создания
+/// потока: смена эпохи сбрасывает только опору темпа, но не счёт.
+///
+/// Отдельно от [`RawStreamCounters`], чтобы не смешивать с балансом буферов: потерянные кадры потоку не
+/// предлагались и ни в одном счётчике буферов не участвуют.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub struct CameraLossCounters {
+    /// Сколько кадров потеряно (сумма по всем дырам).
+    pub lost_frames: u64,
+    /// Сколько дыр (одна дыра может стоить нескольких кадров).
+    pub gaps: u64,
+}
+
+/// Что поток знает о потерях камеры прямо перед этим кадром (свойство кадра, его несёт лизинг).
+///
+/// Потребитель, которому важны потери «между своими кадрами» (рекордер серий), складывает
+/// [`Self::lost_frames`] по своим кадрам, кроме первого: потеря перед первым кадром случилась до него.
+/// Ограничения правила (устойчивое падение темпа не считается, начало опоры не судится) — в
+/// `stream/camera_loss_watch.rs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraLossBeforeFrame {
+    /// Судить было не по чему: первый кадр эпохи, опора темпа ещё набирается, повторяющийся запрос
+    /// остановлен (хвост в пути, разовый снимок) или только что возобновлён.
+    NotJudged,
+    /// Кадр пришёл в темпе: перед ним ничего не потеряно.
+    OnPace,
+    /// Перед кадром дыра в метках сенсора: камера не донесла `frames` кадров (всегда ≥ 1).
+    Lost { frames: u64 },
+}
+
+impl CameraLossBeforeFrame {
+    /// Сколько кадров камера потеряла перед этим кадром; «не судилось» — 0 (ничего не насчитано).
+    pub fn lost_frames(self) -> u64 {
+        match self {
+            Self::Lost { frames } => frames,
+            Self::NotJudged | Self::OnPace => 0,
+        }
+    }
+}
+
 /// Живые счётчики. Обновляются из колбэков камеры и потока рендера без замков.
 #[derive(Debug, Default)]
 pub(crate) struct StreamAccounting {
@@ -154,6 +199,9 @@ pub(crate) struct StreamAccounting {
     pub(crate) frames_released_by_promotion: AtomicU64,
     pub(crate) standby_results_evicted: AtomicU64,
     pub(crate) standby_pool_exhausted: AtomicU64,
+    /// Потери камеры (см. [`CameraLossCounters`]).
+    pub(crate) camera_lost_frames: AtomicU64,
+    pub(crate) camera_loss_gaps: AtomicU64,
 }
 
 /// Счётчики — монотонная статистика, порядок между ними не важен: `Relaxed` достаточно.
@@ -205,6 +253,13 @@ impl StreamAccounting {
     pub(crate) fn note_frame_leaked(&self) {
         Self::bump(&self.frames_leaked);
         self.frames_outstanding.fetch_sub(1, ORDER);
+    }
+
+    pub(crate) fn camera_loss_snapshot(&self) -> CameraLossCounters {
+        CameraLossCounters {
+            lost_frames: self.camera_lost_frames.load(ORDER),
+            gaps: self.camera_loss_gaps.load(ORDER),
+        }
     }
 
     pub(crate) fn snapshot(&self) -> RawStreamCounters {

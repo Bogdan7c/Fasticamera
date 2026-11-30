@@ -10,6 +10,7 @@
 
 use gpu_vulkan::kit_test_support::read_storage_image_rgba;
 use lab_stages::stages::passthrough::STAGE as PASSTHROUGH;
+use lab_stages::stages::teaching_neighbour_mean::STAGE as NEIGHBOUR_MEAN;
 
 use super::api::{Comparison, IspPath, SettingsSlot, SideSource};
 use super::core_tests::{assert_no_validation_errors, defaults, echo, enabled, kit_or_skip, open, plan, side_pixels};
@@ -228,6 +229,69 @@ fn the_before_tap_is_the_levels_plane_the_stage_sees_and_passthrough_leaves_it_b
             "позиция {slot}: коэффициент {found}, ожидался {wanted}"
         );
     }
+    assert_no_validation_errors(&kit);
+}
+
+/// Эталон учебной стадии «среднее соседей» (сила 1) на CPU: одноцветные соседи 3×3 с шагом 2, только внутри кадра,
+/// тот же порядок сложения, что в шейдере `lab-stages`.
+fn neighbour_mean(plane: &[f32]) -> Vec<f32> {
+    let (width, height) = (i64::from(WIDTH), i64::from(HEIGHT));
+    let mut result = Vec::with_capacity(plane.len());
+    for y in 0..height {
+        for x in 0..width {
+            let mut sum = 0.0_f32;
+            let mut count = 0_u16;
+            for (dx, dy) in [-2_i64, 0, 2]
+                .into_iter()
+                .flat_map(|dy| [(-2_i64, dy), (0, dy), (2, dy)])
+            {
+                let (nx, ny) = (x + dx, y + dy);
+                if (0..width).contains(&nx) && (0..height).contains(&ny) {
+                    sum += plane[(ny * width + nx) as usize];
+                    count += 1;
+                }
+            }
+            let current = plane[(y * width + x) as usize];
+            result.push(current + 1.0 * (sum / f32::from(count) - current));
+        }
+    }
+    result
+}
+
+#[test]
+fn with_a_neighbour_stage_the_before_tap_is_the_levels_plane_and_the_after_tap_is_the_neighbour_mean() {
+    // Режим шва «чтение соседей»: «до» читается не из мозаики, а из отдельной плоскости выхода уровней.
+    let levels_dir = TestDir::new("tap-neighbours-levels");
+    let Some(mut kit) = kit_or_skip(levels_dir.path()) else {
+        return;
+    };
+    let mut levels_series = open(&levels_dir, [enabled(PASSTHROUGH.id), defaults()]);
+    run_removed_frame(&mut kit, &mut levels_series, 0, true, RemovedGain::default());
+    let levels = levels_series
+        .sides
+        .existing_quality(SideSource::SetA)
+        .unwrap()
+        .tap()
+        .unwrap()
+        .read_before_blocking()
+        .unwrap();
+
+    let dir = TestDir::new("tap-neighbours");
+    let mut series = open(&dir, [enabled(NEIGHBOUR_MEAN.id), defaults()]);
+    run_removed_frame(&mut kit, &mut series, 0, true, RemovedGain::default());
+    let tap = series.sides.existing_quality(SideSource::SetA).unwrap().tap().unwrap();
+    let before = tap.read_before_blocking().unwrap();
+    let after = tap.read_after_blocking().unwrap();
+    assert_eq!(tap.planes().unwrap().after_kind, AfterPlane::Separate);
+    assert_eq!(before, levels, "«до» — не выход уровней");
+    let expected = neighbour_mean(&before);
+    let error = after
+        .iter()
+        .zip(&expected)
+        .map(|(found, wanted)| (found - wanted).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(error <= 2.0e-6, "«после» разошлось со средним соседей на {error}");
+    assert_ne!(before, after, "среднее соседей ничего не изменило");
     assert_no_validation_errors(&kit);
 }
 

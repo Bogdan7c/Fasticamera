@@ -12,13 +12,14 @@ use camera_contract::frame_passport::{FrameCaptureDetails, FrameSequence, Stream
 use camera_contract::raw_format::RawFormat;
 use shell_contract::sync_fence::GpuWaitFence;
 
+use super::camera_loss_watch::CameraLossWatch;
 use super::deferred::Deferred;
 use super::lossless::{LosslessQueues, StreamInterruptionCause};
 use super::standby::StandbyEpochs;
 use super::viewfinder_cell::{PrimingAfterFlush, ViewfinderCell};
 use super::{StreamEpoch, StreamStart};
 use crate::config::RawFrameStreamConfig;
-use crate::counters::StreamAccounting;
+use crate::counters::{CameraLossBeforeFrame, StreamAccounting};
 use crate::lease::RawFrameLease;
 use crate::pool::PoolPlan;
 use crate::producer_frame::ProducerFrame;
@@ -28,6 +29,8 @@ pub(super) struct PendingFrame {
     pub(super) sequence: FrameSequence,
     pub(super) sensor_timestamp: SensorTimestamp,
     pub(super) acquire_fence: GpuWaitFence,
+    /// Потери камеры перед этим кадром (решено при приёме, уходит в лизинг).
+    pub(super) camera_loss_before: CameraLossBeforeFrame,
     pub(super) frame: Box<dyn ProducerFrame>,
     pub(super) arrived_at: Instant,
 }
@@ -64,6 +67,8 @@ pub(super) struct HubState {
     pub(super) ring_capacity: usize,
     /// Очереди потребителей «ни одного молча» (см. `lossless.rs`).
     pub(super) lossless: LosslessQueues,
+    /// Опора темпа показываемой эпохи для счёта потерь камеры (см. `camera_loss_watch.rs`).
+    pub(super) camera_loss_watch: CameraLossWatch,
 }
 
 /// Размер одного RAW-кадра в байтах для расчёта бюджета кольца.
@@ -93,6 +98,7 @@ impl HubState {
             ring: VecDeque::new(),
             ring_capacity: 0,
             lossless: LosslessQueues::default(),
+            camera_loss_watch: CameraLossWatch::default(),
         }
     }
 

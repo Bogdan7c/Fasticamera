@@ -490,17 +490,58 @@ pub fn cpu_counters(shown: &ShownCodes, settings: &ScopeModelSettings, rule: &dy
 }
 
 /// Наибольшее расхождение ПРЕМУЛЬТИПЛИЦИРОВАННЫХ RGBA между чтением картинки GPU и эталоном (прямой цвет при почти
-/// нулевой альфе — шум деления, поэтому сравниваются `rgb·a` и `a`).
+/// нулевой альфе — шум деления, поэтому сравниваются `rgb·a` и `a`). Не-число на любой стороне — паника (см.
+/// [`worst_premultiplied_texel_difference`]).
 pub fn worst_premultiplied_difference(gpu: &[[f32; 4]], cpu: &scope_model::ScopePicture) -> f32 {
-    assert_eq!(gpu.len(), cpu.pixels().len());
+    worst_premultiplied_texel_difference(gpu, cpu.pixels())
+}
+
+/// То же по готовым текселям (GPU и эталон, построчно).
+///
+/// Не-число в разнице (на любой стороне; NaN-цвет при нулевой альфе тоже даёт NaN) — ПАНИКА с местом текселя, а не
+/// число: свёртка через `f32::max` молча выбросила бы его (находка аудита T3-02), а `f32::INFINITY` «прошёл» бы
+/// у вызовов, которые ждут БОЛЬШУЮ разницу (например, сверка с устаревшим эталоном). Паника защищает все вызовы сразу.
+pub fn worst_premultiplied_texel_difference(gpu: &[[f32; 4]], cpu: &[[f32; 4]]) -> f32 {
+    assert_eq!(gpu.len(), cpu.len());
     let premultiplied = |pixel: [f32; 4]| [pixel[0] * pixel[3], pixel[1] * pixel[3], pixel[2] * pixel[3], pixel[3]];
-    gpu.iter()
-        .zip(cpu.pixels())
-        .flat_map(|(gpu_pixel, cpu_pixel)| {
-            let (gpu_premultiplied, cpu_premultiplied) = (premultiplied(*gpu_pixel), premultiplied(*cpu_pixel));
-            (0..4).map(move |channel| (gpu_premultiplied[channel] - cpu_premultiplied[channel]).abs())
-        })
-        .fold(0.0, f32::max)
+    let mut worst = 0.0_f32;
+    for (index, (gpu_pixel, cpu_pixel)) in gpu.iter().zip(cpu).enumerate() {
+        let (gpu_premultiplied, cpu_premultiplied) = (premultiplied(*gpu_pixel), premultiplied(*cpu_pixel));
+        for channel in 0..4 {
+            let difference = (gpu_premultiplied[channel] - cpu_premultiplied[channel]).abs();
+            assert!(
+                !difference.is_nan(),
+                "не-число в сверке картинки прибора: тексель {index}, канал {channel}, GPU {gpu_pixel:?}, эталон {cpu_pixel:?}"
+            );
+            worst = worst.max(difference);
+        }
+    }
+    worst
+}
+
+#[test]
+fn finite_texels_give_the_worst_premultiplied_difference() {
+    // Второй тексель: цвет при нулевой альфе не считается (rgb·0), разница только по альфе первого.
+    let gpu = [[0.5_f32, 0.2, 0.1, 1.0], [0.9, 0.9, 0.9, 0.0]];
+    let cpu = [[0.5_f32, 0.2, 0.1, 0.75], [0.1, 0.1, 0.1, 0.0]];
+    // Тексель 0: rgb·a — 0,5 против 0,375 (Δ 0,125), альфа Δ 0,25.
+    assert_eq!(worst_premultiplied_texel_difference(&gpu, &cpu), 0.25);
+}
+
+#[test]
+#[should_panic(expected = "не-число в сверке картинки прибора: тексель 1")]
+fn nan_texel_on_the_gpu_side_fails_the_comparison() {
+    let cpu = [[0.0_f32, 0.0, 0.0, 0.0]; 2];
+    let gpu = [[0.0_f32, 0.0, 0.0, 0.0], [f32::NAN, 0.0, 0.0, 1.0]];
+    worst_premultiplied_texel_difference(&gpu, &cpu);
+}
+
+#[test]
+#[should_panic(expected = "не-число в сверке картинки прибора: тексель 0")]
+fn nan_colour_under_zero_alpha_in_the_reference_fails_the_comparison() {
+    let cpu = [[f32::NAN, 0.0, 0.0, 0.0]];
+    let gpu = [[0.0_f32, 0.0, 0.0, 0.0]];
+    worst_premultiplied_texel_difference(&gpu, &cpu);
 }
 
 /// Размер картинки прибора для тестов.

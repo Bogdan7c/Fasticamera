@@ -309,6 +309,8 @@ pub struct Stand {
     pub session: RawSeriesSession,
     pub prompts: Arc<RecordingPrompts>,
     pub root: TestDir,
+    /// Эпоха потока подставной камеры (нужна, чтобы сообщить потоку о событиях её reader-а).
+    epoch: StreamEpoch,
     camera: Option<CameraThread>,
 }
 
@@ -440,6 +442,7 @@ impl Stand {
             session,
             prompts,
             root,
+            epoch,
             camera: None,
         };
         stand.start_camera(camera);
@@ -488,6 +491,11 @@ impl Stand {
             camera.stop.store(true, Ordering::SeqCst);
             camera.handle.join().expect("поток камеры не упал");
         }
+    }
+
+    /// Reader камеры упёрся в предел пула: кадр задержан (камера отдаст его следующим, со своей меткой).
+    pub fn note_reader_pool_exhausted(&self) {
+        self.stream.producer().note_pool_exhausted(self.epoch);
     }
 
     /// Каталог серий.

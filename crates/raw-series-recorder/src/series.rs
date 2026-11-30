@@ -16,10 +16,12 @@ use std::time::{Duration, Instant};
 
 use camera_contract::capture_result::SensorTimestamp;
 use camera_contract::frame_passport::FrameSequence;
-use raw_frame_stream::{DefectReason, StreamDefect, StreamInterruption, StreamInterruptionCause};
+use raw_frame_stream::{
+    CameraLossBeforeFrame, DefectReason, StreamDefect, StreamInterruption, StreamInterruptionCause,
+};
 use raw_series::{
-    ClosingFacts, FrameHeader, Interruption, InterruptionCause, SeriesId, SeriesTermination, SeriesWriteError,
-    SkipReason, SkippedFrame, StagedFrame,
+    CameraLostFrames, ClosingFacts, FrameHeader, Interruption, InterruptionCause, SeriesId, SeriesTermination,
+    SeriesWriteError, SkipReason, SkippedFrame, StagedFrame,
 };
 use shell_contract::motion::GyroSample;
 
@@ -28,6 +30,7 @@ use crate::flash_stage::{CellPoll, FlashStage};
 use crate::frame_timing::{FramePhase, FrameTimings};
 use crate::gyro_feed::{GyroFeed, GyroSink, TailOutcome};
 use crate::lease_guard::LeaseGuard;
+use crate::ports::StreamLossTotals;
 use crate::status::{GyroTailState, LastSeries, RecordingProgress, SeriesResult};
 use crate::window::{SeriesWindow, WindowPlace};
 use crate::worker::RecorderContext;
@@ -60,8 +63,11 @@ pub(crate) struct RecordingSeries {
     /// Названные пропуски (в журнал отправлены стадии B).
     skipped_frames: u64,
     last_timestamp: SensorTimestamp,
-    /// Счётчик потерь камеры в момент начала серии (итог — разность).
-    camera_dropped_at_start: u64,
+    /// Счётчик исчерпаний пула в момент начала серии (итог — разность, см. `StreamLossTotals`).
+    losses_at_start: StreamLossTotals,
+    /// Потери камеры МЕЖДУ кадрами серии: сумма «потеряно перед кадром» по кадрам окна, кроме первого
+    /// (как офлайн `TimestampGaps` видит дыры по меткам самой серии).
+    camera_lost_frames: u64,
     /// Где поток записи тратит бюджет кадра (сводка — в лог при закрытии).
     timings: FrameTimings,
 }
@@ -105,7 +111,7 @@ impl RecordingSeries {
         flash: FlashStage,
         window: SeriesWindow,
         gyro: GyroFeed,
-        camera_dropped_at_start: u64,
+        losses_at_start: StreamLossTotals,
     ) -> Self {
         Self {
             series_id,
@@ -117,7 +123,8 @@ impl RecordingSeries {
             gyro,
             accounted_frames: 0,
             skipped_frames: 0,
-            camera_dropped_at_start,
+            losses_at_start,
+            camera_lost_frames: 0,
             timings: FrameTimings::default(),
         }
     }
@@ -186,10 +193,12 @@ impl RecordingSeries {
         let passport = guard.lease().passport();
         let (sequence, timestamp, capture) = (passport.sequence, passport.sensor_timestamp, passport.capture);
         if self.window.place_of(sequence, timestamp) == WindowPlace::Beyond {
-            // Кадр за границей — не потеря: он просто не наш. Серия закрыта.
+            // Кадр за границей — не потеря: он просто не наш. Серия закрыта; дыра перед ним — уже после серии.
             guard.give_back_unused();
             return Step::End(SeriesTermination::ReachedRequestedLength);
         }
+        // Кадр серии (записан он или станет пропуском): потеря перед ним — внутри серии.
+        self.tally_camera_loss(sequence, guard.lease().camera_loss_before());
         let Some(mut cell) = self.spare_cell.take() else {
             // Рабочий цикл берёт ячейку до ожидания кадра; сюда без неё не попасть.
             guard.give_back_unused();
@@ -287,6 +296,15 @@ impl RecordingSeries {
         }
     }
 
+    /// Прибавляет потери камеры перед кадром `sequence` серии. Перед первым кадром — не в счёт: то было
+    /// до серии (снимок ещё не начинался).
+    fn tally_camera_loss(&mut self, sequence: FrameSequence, loss_before: CameraLossBeforeFrame) {
+        if self.window.is_opened_by(sequence) {
+            return;
+        }
+        self.camera_lost_frames = self.camera_lost_frames.saturating_add(loss_before.lost_frames());
+    }
+
     /// Записывает пропуск в журнал. `Err` — писатель не принял событие (серию пора закрывать).
     fn skip(
         &mut self,
@@ -341,6 +359,8 @@ impl RecordingSeries {
             if self.window.place_of(defect.sequence, defect.sensor_timestamp) == WindowPlace::Beyond {
                 continue;
             }
+            // Кадр выпал из очереди, но он кадр серии: дыра камеры перед ним тоже внутри серии.
+            self.tally_camera_loss(defect.sequence, defect.camera_loss_before);
             let reason = match defect.reason {
                 DefectReason::QueueFull => SkipReason::QueueOverflow,
             };
@@ -389,15 +409,13 @@ impl RecordingSeries {
 
         let end_facts = collect_facts(context);
         let free_space_bytes_after = end_facts.free_space_bytes;
-        let camera_dropped_frames = context
-            .stream_loss
-            .camera_dropped_frames_total()
-            .saturating_sub(self.camera_dropped_at_start);
+        let losses = context.stream_loss.loss_totals().since(self.losses_at_start);
         // Стадия B дописывает всё отправленное, закрывает писатель и завершается.
         let closed = self.flash.finish(ClosingFacts {
             termination,
             end_facts,
-            camera_dropped_frames,
+            reader_pool_exhaustions: losses.reader_pool_exhaustions,
+            camera_lost_frames: CameraLostFrames::Counted(self.camera_lost_frames),
         });
         self.timings.extend(FramePhase::WriteCell, closed.write_timings);
         self.timings.log_summary(&self.series_id.0);
@@ -410,7 +428,7 @@ impl RecordingSeries {
             );
         }
         let result = match closed.summary {
-            Ok(summary) => SeriesResult::Closed(summary),
+            Ok(summary) => SeriesResult::Closed(Box::new(summary)),
             Err(message) => {
                 tracing::error!(%message, series = %self.series_id.0, "рекордер серий: манифест с итогом не записан");
                 SeriesResult::CloseFailed { message }
@@ -421,7 +439,8 @@ impl RecordingSeries {
             directory: self.directory,
             result,
             free_space_bytes_after,
-            camera_dropped_frames,
+            reader_pool_exhaustions: losses.reader_pool_exhaustions,
+            camera_lost_frames: CameraLostFrames::Counted(self.camera_lost_frames),
             gyro_tail,
         }
     }

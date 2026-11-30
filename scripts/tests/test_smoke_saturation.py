@@ -73,6 +73,27 @@ class SaturationResultCheckTest(unittest.TestCase):
         self.assertTrue(any("compositor" in text and "no_frames" in text for text in problems), problems)
         self.assertTrue(any("2 работ из 3" in text for text in problems), problems)
 
+    def test_a_number_with_a_pipeline_compiled_during_the_run_fails_naming_the_compilation(self) -> None:
+        # Находка S2-02: цифра есть, но Rust вынес вердикт `compiled_in_run` — скрипт проваливает именно это слово.
+        problems = check(table=["viewfinder|397|2.52|compiled_in_run", "compositor|2550|0.392|ok", "still|26.7|37.5|ok"])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("viewfinder", problems[0])
+        self.assertIn("compiled_in_run", problems[0])
+        self.assertIn("компиляция", problems[0])
+
+    def test_a_pair_member_without_a_picture_fails_naming_the_missing_comparison(self) -> None:
+        problems = check(table=["viewfinder|397|2.52|no_picture", "compositor|2550|0.392|ok", "still|26.7|37.5|ok"])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("no_picture", problems[0])
+        self.assertIn("сравнения нет", problems[0])
+
+    def test_a_pair_member_whose_picture_was_not_read_fails_naming_the_missing_comparison(self) -> None:
+        # Ревью 04a: картинка должна была быть, но не прочиталась — это тоже «сравнения нет», а не `ok`.
+        problems = check(table=["viewfinder|397|2.52|picture_unread", "compositor|2550|0.392|ok", "still|26.7|37.5|ok"])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("picture_unread", problems[0])
+        self.assertIn("не удалось прочитать", problems[0])
+
     def test_a_requested_work_missing_from_the_table_fails(self) -> None:
         problems = check(table=["viewfinder|397|2.52|ok", "still|26.7|37.5|ok"], measured=3)
         self.assertEqual([text for text in problems if "нет в таблице" in text], ["запрошенной работы compositor нет в таблице"])

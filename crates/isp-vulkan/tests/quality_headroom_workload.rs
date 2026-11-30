@@ -139,7 +139,10 @@ fn full_resolution_workload_runs_reports_per_pass_times_and_releases_objects() {
         )
         .unwrap();
         let source = raw.source();
-        let config = VideoHeadroomConfig::default();
+        // Справочный прогон с прототипом шумодава (в умолчании стенда он выключен, решение 169): тест проверяет и
+        // историю шумодава, и время его прохода.
+        let mut config = VideoHeadroomConfig::default();
+        config.temporal_denoise.enabled = true;
         let mut workload = VideoHeadroomWorkload::new(&context, extent(VIDEO_WIDTH, VIDEO_HEIGHT), &config).unwrap();
         let mut frame_sink = sink(&context, VIDEO_WIDTH, VIDEO_HEIGHT, config.frame_slots);
         assert_eq!(workload.collect(0).unwrap(), HeadroomTimingCollect::NothingRecorded);

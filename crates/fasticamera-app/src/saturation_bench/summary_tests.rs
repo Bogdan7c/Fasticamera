@@ -605,3 +605,12 @@ fn a_requested_work_without_a_table_row_is_named_in_the_summary() {
     assert_eq!(summary["requested_count"], 2);
     assert_eq!(summary["requested_missing"], serde_json::json!(["compositor"]));
 }
+
+/// Слова изъянов измеренной строки (04a) укладываются в оценку ширины ячейки вердикта: иначе группа прошла бы проверку
+/// «влезет в строку результата», а на телефоне строка переполнилась бы.
+#[test]
+fn measured_issue_words_fit_the_widest_verdict_cell() {
+    for word in crate::saturation_bench::report::MeasuredRowIssue::WORDS {
+        assert!(word.len() <= WIDEST_VERDICT_BYTES, "{word}: {} байт", word.len());
+    }
+}

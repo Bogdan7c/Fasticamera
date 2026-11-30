@@ -83,7 +83,8 @@ fn recorded_series_reads_back_byte_exact_with_passports_and_leases_return() {
     assert!(viewfinder_frames > 0, "видоискатель во время записи получает кадры");
     rig.assert_no_leaked_leases();
     assert!(last.free_space_bytes_after.is_some());
-    assert_eq!(last.camera_dropped_frames, 0);
+    assert_eq!(last.reader_pool_exhaustions, 0);
+    assert_eq!(last.camera_lost_frames, raw_series::CameraLostFrames::Counted(0));
 }
 
 #[test]

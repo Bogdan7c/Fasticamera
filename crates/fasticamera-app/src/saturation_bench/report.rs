@@ -11,6 +11,7 @@ use shell_contract::thermal::ThermalStatus;
 
 use super::digest_report::DigestOutcome;
 use super::extras::WorkloadExtras;
+use super::pair_comparison::PairPicture;
 use crate::power_measurement::ThermalSnapshot;
 
 /// Время проходов одной метки, мс.
@@ -313,17 +314,22 @@ impl WorkloadRow {
         }
     }
 
-    /// Нарушение для вердикта: `None`, если у работы есть цифра.
+    /// Нарушение для вердикта: `None`, если у работы есть цифра и цифре можно верить.
     pub fn violation(&self) -> Option<String> {
         let reason = match &self.outcome {
             RowOutcome::Measured { measurement } if measurement.end_reason == EndReasonName::Completed => {
-                // Цифра есть; у работ паритета её мало: числа линейки обязаны уложиться в допуск.
-                return self
-                    .extras
-                    .parity
-                    .as_ref()
-                    .and_then(|parity| parity.violation())
-                    .map(|reason| format!("{}: {reason}", self.name));
+                // Цифра есть. Ей не верят, если в цену попала компиляция или член пары не отдал картинку; у работ
+                // паритета числа линейки обязаны уложиться в допуск. Причины собираются ВСЕ: одна не прячет другую.
+                let reasons: Vec<String> = self
+                    .measured_issues()
+                    .into_iter()
+                    .map(MeasuredRowIssue::reason)
+                    .chain(self.extras.parity.as_ref().and_then(|parity| parity.violation()))
+                    .collect();
+                if reasons.is_empty() {
+                    return None;
+                }
+                reasons.join("; ")
             }
             RowOutcome::Measured { .. } => "прогон прерван отменой: окно неполное".to_owned(),
             RowOutcome::NoFramesCompleted { .. } => "в окне не завершился ни один кадр".to_owned(),
@@ -333,14 +339,79 @@ impl WorkloadRow {
         Some(format!("{}: {reason}", self.name))
     }
 
+    /// Изъяны строки, у которой цифра есть (в порядке важности: первый даёт слово вердикта). Ошибкой работы они не
+    /// являются — работа отработала, но цифра или сравнение не то, за что их выдают.
+    pub fn measured_issues(&self) -> Vec<MeasuredRowIssue> {
+        let mut issues = Vec::new();
+        if let Some(count) = self.extras.pipelines_created_during_run
+            && count > 0
+        {
+            issues.push(MeasuredRowIssue::PipelineCompiled { count });
+        }
+        match self.extras.pair_picture {
+            PairPicture::NotGiven => issues.push(MeasuredRowIssue::PairPictureNotGiven),
+            // Картинка должна была быть, но не прочиталась: сравнения в паре нет — прибор обязан сказать
+            // это громко, а не оставить строку `ok` с одной заметкой (ревью 04a к S2-03).
+            PairPicture::ReadFailed => issues.push(MeasuredRowIssue::PairPictureUnreadable),
+            PairPicture::NotInPairs | PairPicture::Read => {}
+        }
+        issues
+    }
+
     /// Короткий вердикт строки для компактной таблицы результата.
     pub fn verdict_word(&self) -> &'static str {
         match &self.outcome {
             RowOutcome::Measured { measurement } if measurement.end_reason == EndReasonName::Cancelled => "cancelled",
-            RowOutcome::Measured { .. } => "ok",
+            RowOutcome::Measured { .. } => self
+                .measured_issues()
+                .first()
+                .map_or(OK_VERDICT_WORD, |issue| issue.word()),
             RowOutcome::NoFramesCompleted { .. } => "no_frames",
             RowOutcome::Failed { failure } => failure_word(failure.kind),
             RowOutcome::NotRun { .. } => "not_run",
+        }
+    }
+}
+
+/// Слово вердикта строки, у которой цифра есть и ей можно верить (его же ждёт `scripts/smoke_checks_saturation.py`).
+pub const OK_VERDICT_WORD: &str = "ok";
+
+/// Изъян измеренной строки (цифра есть, но вердикт не `ok`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeasuredRowIssue {
+    /// За прогон работы создан пайплайн (`count` штук): компиляция попала в прогрев или окно, цена кадра загрязнена.
+    PipelineCompiled { count: u64 },
+    /// Работа — член пары «эталон и вариант», но картинку не отдаёт: сравнения нет по устройству работы.
+    PairPictureNotGiven,
+    /// Работа — член пары и картинку отдаёт, но прочитать её не удалось: сравнения в этом прогоне нет.
+    PairPictureUnreadable,
+}
+
+impl MeasuredRowIssue {
+    /// Все слова изъянов (для проверки бюджета ячейки вердикта и для скрипта ПК).
+    pub const WORDS: [&'static str; 3] = ["compiled_in_run", "no_picture", "picture_unread"];
+
+    /// Слово вердикта в компактной таблице (не длиннее самой широкой ячейки вердикта сводки).
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::PipelineCompiled { .. } => Self::WORDS[0],
+            Self::PairPictureNotGiven => Self::WORDS[1],
+            Self::PairPictureUnreadable => Self::WORDS[2],
+        }
+    }
+
+    /// Причина текстом для списка нарушений сценария.
+    fn reason(self) -> String {
+        match self {
+            Self::PipelineCompiled { count } => format!(
+                "за прогон создано пайплайнов: {count} (компиляция в прогреве или окне замера — цена кадра не цена работы)"
+            ),
+            Self::PairPictureNotGiven => {
+                "работа стоит в паре «эталон и вариант», но картинку не отдаёт — сравнения нет".to_owned()
+            }
+            Self::PairPictureUnreadable => {
+                "работа стоит в паре «эталон и вариант», но её картинку не удалось прочитать — сравнения нет".to_owned()
+            }
         }
     }
 }

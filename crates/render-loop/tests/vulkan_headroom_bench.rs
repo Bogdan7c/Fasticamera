@@ -39,6 +39,7 @@ use gpu_vulkan::live_objects::{LiveObjectKind, LiveObjectSnapshot};
 use gpu_vulkan::raw_mosaic_preview::MosaicSource;
 use gpu_vulkan::raw_mosaic_preview::synthetic::SyntheticRaw16;
 use gpu_vulkan::sync::GpuWaitFence;
+use isp_vulkan::quality::VideoHeadroomConfig;
 use raw_frame_stream::{
     OfferedFrame, ProducerFrame, RawFrameLease, RawFrameStream, RawFrameStreamConfig, ReleaseFences, StreamEpoch,
 };
@@ -215,7 +216,19 @@ struct Bench {
     journal: Arc<Journal>,
 }
 
+/// Стенд с умолчаниями (`VideoHeadroomConfig::default()`: прототип шумодава выключен, решение 169).
 fn start() -> Option<Bench> {
+    start_with(ViewfinderConfig::default().headroom_bench)
+}
+
+/// Умолчания стенда, но с прототипом временного шумодава (справочный прогон): нужен тестам истории шумодава.
+fn headroom_with_denoise_prototype() -> VideoHeadroomConfig {
+    let mut headroom = ViewfinderConfig::default().headroom_bench;
+    headroom.temporal_denoise.enabled = true;
+    headroom
+}
+
+fn start_with(headroom_bench: VideoHeadroomConfig) -> Option<Bench> {
     let render_config = RenderLoopConfig {
         display_color: DisplayColorConfig::SrgbOnly,
         // Композиция на 120 Гц (прокси UI до сессии 11): запасной период пейсинга и показа — 120 Гц.
@@ -227,6 +240,7 @@ fn start() -> Option<Bench> {
                 max_hidden_frames: 0,
                 ..WhiteBalanceConfig::default()
             },
+            headroom_bench,
             ..ViewfinderConfig::default()
         },
         ..RenderLoopConfig::default()
@@ -397,7 +411,8 @@ fn total_count(per_kind: &[(LiveObjectKind, usize)]) -> usize {
 
 #[test]
 fn headroom_bench_records_every_new_frame_at_120_hz_and_frees_its_objects_on_disable() {
-    let Some(mut bench) = start() else {
+    // Справочный прогон с прототипом шумодава: тест проверяет и учёт истории (начало заново на смене потока).
+    let Some(mut bench) = start_with(headroom_with_denoise_prototype()) else {
         return;
     };
     let baseline = bench.backend.context().live_objects();
@@ -529,6 +544,48 @@ fn headroom_bench_records_every_new_frame_at_120_hz_and_frees_its_objects_on_dis
         baseline,
         "объекты Vulkan вернулись к исходным"
     );
+    assert_no_validation_errors(bench.backend.context());
+}
+
+/// I3-05: стенд по умолчанию меряет цепочку БЕЗ прототипа шумодава (как стенд насыщения): прохода
+/// `temporal_denoise` нет, истории шумодава нет, остальные 10 проходов (уровни, 8 Menon, выход) замерены.
+#[test]
+fn default_bench_measures_the_chain_without_the_denoise_prototype() {
+    let Some(mut bench) = start() else {
+        return;
+    };
+    bench.attach(1);
+    let epoch = bench.stream.producer().begin_stream(stream_passport()).epoch;
+    bench.command(ViewfinderCommand::SetHeadroomBench(HeadroomBench::Enabled));
+    const FRAMES_WITH_BENCH: u64 = 3;
+    for _ in 0..FRAMES_WITH_BENCH {
+        bench.camera_frame_at_120_hz(epoch);
+    }
+    for _ in 0..3 {
+        bench.present();
+    }
+    let on = bench.headroom();
+    assert_eq!(on.frames_recorded, FRAMES_WITH_BENCH, "{on:?}");
+    assert_eq!(
+        (on.failures, on.history_restarts),
+        (0, 0),
+        "шумодава нет — истории нет: {on:?}"
+    );
+    let pass_names: Vec<&str> = on.pass_times.iter().map(|time| time.pass).collect();
+    assert!(
+        !pass_names.contains(&"temporal_denoise"),
+        "прототип шумодава в умолчании выключен: {pass_names:?}"
+    );
+    assert_eq!(pass_names.first(), Some(&"levels"), "{pass_names:?}");
+    assert_eq!(pass_names.last(), Some(&"output"), "{pass_names:?}");
+    assert_eq!(
+        pass_names.len(),
+        10,
+        "уровни + 8 проходов Menon + выход: {pass_names:?}"
+    );
+    bench.stream.producer().end_stream(epoch);
+    bench.present();
+    assert!(bench.backend.detach().is_some(), "окно возвращено");
     assert_no_validation_errors(bench.backend.context());
 }
 

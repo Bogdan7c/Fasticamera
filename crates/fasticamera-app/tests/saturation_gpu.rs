@@ -230,6 +230,9 @@ fn every_workload_of_the_catalog_is_measured_on_a_real_gpu_and_released_one_by_o
             assert_eq!(labels, expected, "{}: метки проходов", entry.name);
         }
         assert!(!measurement.timeline_fps.is_empty(), "{}: шкалы нет", entry.name);
+        // 04a (S2-02): создание пайплайнов за прогон считается у ВСЕХ работ (V4, снимок, приборы, показ), и на ПК их 0.
+        assert_eq!(row.extras.pipelines_created_during_run, Some(0), "{}", entry.name);
+        assert_eq!(row.verdict_word(), "ok", "{}", entry.name);
     }
 
     // Работы показа рисуют настоящий экран, а не пустой.

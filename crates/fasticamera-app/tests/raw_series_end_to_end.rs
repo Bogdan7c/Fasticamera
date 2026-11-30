@@ -332,3 +332,65 @@ fn recorder_busy_with_a_scenario_series_rejects_the_shutter_as_busy_and_the_plat
     stand.stop_camera();
     assert_eq!(stand.stream.counters().leaked_leases, 0, "рекордер не ломает лизинг");
 }
+
+/// Исчерпание пула reader-а посреди серии — задержка кадра, а не потеря: в итоге, манифесте, проверке и на
+/// плашке — «исчерпаний пула 1», потери камеры посчитаны и равны нулю, кадры серии без дыр.
+#[test]
+fn pool_exhaustion_during_a_series_is_reported_as_exhaustion_with_zero_camera_losses() {
+    let mut stand = Stand::start("pool-exhausted", Duration::from_millis(100));
+    let access = stand.session.access();
+    let run = SeriesRun::submit(
+        &access.worker,
+        Arc::clone(&access.refusals),
+        SeriesTarget::ByFrames(40.try_into().expect("не ноль")),
+        RegionPlan::FullFrame,
+    )
+    .expect("рекордер свободен");
+    wait_for("серия началась", || {
+        matches!(run.poll(), RunPoll::Pending { started: Some(_) })
+    });
+    stand.note_reader_pool_exhausted();
+    wait_for("серия закончилась", || {
+        matches!(run.poll(), RunPoll::Ended { .. })
+    });
+    let RunPoll::Ended { end, .. } = run.poll() else {
+        panic!("серия не закончилась");
+    };
+    let fasticamera::series_recording::begin_worker::SeriesEnd::Closed(last) = end else {
+        panic!("итог серии пропал");
+    };
+    assert_eq!(last.reader_pool_exhaustions, 1);
+    assert_eq!(last.camera_lost_frames, raw_series::CameraLostFrames::Counted(0));
+
+    // Манифест на диске: оба счётчика под новыми ключами.
+    let manifest_text = std::fs::read_to_string(last.directory.join("series.json")).expect("манифест");
+    let manifest: serde_json::Value = serde_json::from_str(&manifest_text).expect("JSON");
+    assert_eq!(manifest["counters"]["reader_pool_exhaustions"], 1);
+    assert_eq!(
+        manifest["counters"]["camera_lost_frames"],
+        serde_json::json!({ "counted": 0 })
+    );
+    let report = verify(&last.directory).expect("проверка");
+    assert!(report.is_usable(), "{:?}", report.problems);
+    assert!(
+        report.timestamps.gaps.is_empty(),
+        "кадр задержан, а не потерян: {:?}",
+        report.timestamps
+    );
+    assert_eq!(report.sequence_losses.unnamed_total, 0);
+
+    wait_for(
+        "плашка показала итог с исчерпанием пула",
+        || {
+            stand
+                .prompts
+                .shown
+                .lock()
+                .expect("замок")
+                .iter()
+                .any(|prompt| prompt.detail().ends_with("годна, исчерпаний пула 1"))
+        },
+    );
+    stand.stop_camera();
+    assert_eq!(stand.stream.camera_losses().lost_frames, 0);
+}

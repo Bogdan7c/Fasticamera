@@ -119,7 +119,8 @@ pub struct ParityRecord {
     pub preferred_math_excess: f32,
     /// Формат, который устройство дало на запрос продукта (`rgb10a2` или запасной `rgba16f`).
     pub preferred_format: &'static str,
-    /// Нарушения допуска (пусто — паритет держится).
+    /// Нарушения допуска (пусто — паритет держится); не-число в картинке — тоже здесь, с местом первого пикселя
+    /// (в компактную строку оно не идёт: там только вердикт `fail`, причина — в подробностях строки).
     pub violations: Vec<String>,
 }
 
@@ -145,6 +146,11 @@ impl ParityOutcome {
     pub fn violation(&self) -> Option<String> {
         match self {
             Self::Measured(record) if record.passed() => None,
+            // Ошибка в допуске, а провал — значит причина в списке нарушений (например, не-число в картинке):
+            // называть «ошибку математики» худшей сцены было бы ложным следом.
+            Self::Measured(record) if record.worst_math_excess <= record.tolerance => {
+                Some(format!("нарушения паритета: {}", record.violations.join("; ")))
+            }
             Self::Measured(record) => Some(format!(
                 "ошибка математики {:.2e} при допуске {:.0e} (сцена {}): {}",
                 record.worst_math_excess,

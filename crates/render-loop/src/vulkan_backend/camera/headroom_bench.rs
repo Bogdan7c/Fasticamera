@@ -38,7 +38,6 @@ use ash::vk;
 use camera_contract::frame_passport::{RawFramePassport, StreamPassport};
 use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::frame_sink::{FrameSink, OffscreenFrameSink, OffscreenFrameSinkDesc};
-use gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage;
 use gpu_vulkan::raw_mosaic_preview::{MosaicSource, ValidArea};
 use isp_model::demosaic::DemosaicMethod;
 use isp_model::image::DisplayGamut;
@@ -146,6 +145,12 @@ impl<Passport> StreamWatch<Passport> {
         self.inactive_seen = false;
         (StreamGeneration(self.generation), changed)
     }
+}
+
+/// Описание приёмника кадра стенда: то же, что у стенда насыщения (`VideoHeadroomConfig::frame_sink_desc`, читатель —
+/// compute, как будущий вход кодера на той же очереди). Одно место, где стенд его строит, — его и сверяет тест.
+fn sink_desc(config: &VideoHeadroomConfig, extent: vk::Extent2D) -> OffscreenFrameSinkDesc {
+    config.frame_sink_desc(extent)
 }
 
 /// Стенд V4 одной сессии показа (см. модуль).
@@ -345,17 +350,7 @@ impl HeadroomBenchRunner {
             return Ok(());
         }
         let workload = VideoHeadroomWorkload::new(&self.context, extent, &self.config)?;
-        let sink = OffscreenFrameSink::new(
-            &self.context,
-            &OffscreenFrameSinkDesc {
-                extent,
-                format_policy: self.config.output_format.storage_policy(),
-                frame_slots: self.config.frame_slots,
-                // Читателя на экране нет: кадр стенда «потребляет» compute (как будущий вход кодера
-                // на той же очереди). Стадия влияет только на барьер передачи после записи.
-                reader: ConsumerStage::Compute,
-            },
-        )?;
+        let sink = OffscreenFrameSink::new(&self.context, &sink_desc(&self.config, extent))?;
         stats.note_workload_created();
         self.active = Some(BenchObjects {
             workload,
@@ -432,6 +427,36 @@ mod tests {
     /// Паспорт-заглушка: важна только идентичность `Arc`.
     fn passport() -> Arc<u32> {
         Arc::new(7)
+    }
+
+    /// I3-05 и S1-06: стенд в видоискателе по умолчанию строит ту же цепочку и тот же приёмник, что стенд насыщения:
+    /// те же проходы без прототипа шумодава и тот же читатель в барьерах кадра.
+    #[test]
+    fn viewfinder_bench_defaults_match_the_saturation_bench() {
+        use crate::config::ViewfinderConfig;
+        use isp_vulkan::quality::HeadroomPass;
+        use isp_vulkan::saturation::HeadroomSaturationConfig;
+
+        let saturation = HeadroomSaturationConfig::default();
+        let viewfinder = VideoHeadroomConfig {
+            // Слоты стенду видоискателя задаёт цепочка показа (`HeadroomBenchRunner::new`), здесь — как у стенда насыщения.
+            frame_slots: saturation.headroom.frame_slots,
+            ..ViewfinderConfig::default().headroom_bench
+        };
+        assert_eq!(viewfinder, saturation.headroom, "одно умолчание цепочки V4");
+        let passes = viewfinder.active_passes();
+        assert_eq!(passes, saturation.headroom.active_passes());
+        assert!(!passes.contains(&HeadroomPass::TemporalDenoise), "{passes:?}");
+
+        let extent = vk::Extent2D {
+            width: saturation.frame_size.width,
+            height: saturation.frame_size.height,
+        };
+        assert_eq!(
+            sink_desc(&viewfinder, extent),
+            saturation.frame_sink_desc(),
+            "один приёмник: читатель, формат, слоты"
+        );
     }
 
     #[test]

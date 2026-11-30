@@ -14,6 +14,7 @@
 //! `isp-model`. Шейдер стадии живёт здесь, чтобы его же взял стенд насыщения на телефоне.
 
 pub mod chain;
+mod chain_route;
 pub mod descriptor;
 pub mod knob;
 pub mod registry;

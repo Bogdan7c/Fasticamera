@@ -9,7 +9,9 @@ use gpu_vulkan::compute::{
     BindingKind, BindingWrite, ComputePipeline, ComputePipelineDesc, LocalSize, SpecializationConstant, WorkgroupCount,
 };
 use gpu_vulkan::device_buffer::DeviceBuffer;
-use isp_vulkan::quality::{MosaicStage, MosaicStageFrame, QualityError, StreamGeneration};
+use isp_vulkan::quality::{
+    MosaicStage, MosaicStageAccess, MosaicStageFrame, MosaicStagePlanes, QualityError, StreamGeneration,
+};
 
 use crate::descriptor::{StageDescriptor, StageId, StageInput};
 use crate::knob::{KnobId, KnobScale, KnobSpec, KnobUnit};
@@ -37,6 +39,8 @@ pub const STAGE: StageDescriptor = StageDescriptor {
     hint: "Смешивает кадр с памятью прошлых кадров. Нужна, чтобы проверить ручки и сброс памяти при перемотке.",
     knobs: &[HISTORY_WEIGHT],
     inputs: &[StageInput::PreviousFrames],
+    // Поэлементная: каждая нить читает и пишет только свой пиксель мозаики и памяти.
+    access: MosaicStageAccess::InPlace,
 };
 
 /// Строка реестра.
@@ -152,8 +156,26 @@ impl TeachingEcho {
     }
 }
 
+/// Плоскость, которую стадия правит на месте; кадр, разложенный под другой режим, — отказ (дефект вызывающего).
+fn in_place_mosaic<'frame>(frame: &MosaicStageFrame<'frame>) -> Result<&'frame DeviceBuffer, QualityError> {
+    match frame.planes {
+        MosaicStagePlanes::InPlace { mosaic } => Ok(mosaic),
+        MosaicStagePlanes::ReadNeighbours(_) => Err(QualityError::InvalidInput {
+            what: format!(
+                "стадия `{}` поэлементная, а кадр разложен под «чтение соседей»",
+                STAGE.id
+            ),
+        }),
+    }
+}
+
 impl MosaicStage for TeachingEcho {
+    fn access(&self) -> MosaicStageAccess {
+        STAGE.access
+    }
+
     fn check(&self, frame: &MosaicStageFrame<'_>) -> Result<(), QualityError> {
+        in_place_mosaic(frame)?;
         if frame.extent != self.extent {
             return Err(QualityError::InvalidInput {
                 what: format!(
@@ -169,13 +191,14 @@ impl MosaicStage for TeachingEcho {
 
     fn record(&mut self, command_buffer: vk::CommandBuffer, frame: &MosaicStageFrame<'_>) -> Result<(), QualityError> {
         self.check(frame)?;
+        let mosaic = in_place_mosaic(frame)?;
         // Те же ресурсы, что уже в наборе слота, — пустая операция (контракт `ComputePipeline::bind`).
         self.pipeline.bind(
             frame.frame_slot,
             &[
                 BindingWrite {
                     binding: 0,
-                    resource: frame.mosaic.read_write_binding(),
+                    resource: mosaic.read_write_binding(),
                 },
                 BindingWrite {
                     binding: 1,

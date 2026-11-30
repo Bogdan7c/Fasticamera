@@ -21,6 +21,7 @@ use crate::environment::collect_facts;
 use crate::flash_stage::{FlashStage, FramesWriter};
 use crate::gyro_feed::GyroFeed;
 use crate::lease_guard::LeaseGuard;
+use crate::ports::StreamLossTotals;
 use crate::request::{BeginOutcome, CropSize, RegionPlan, SeriesRequest, SeriesTarget, UnavailableReason};
 use crate::series::RecordingSeries;
 use crate::series_name::{series_name, unused_series_location};
@@ -52,10 +53,12 @@ pub(crate) fn prepare_series(context: &RecorderContext, request: &SeriesRequest)
             "рекордер серий: отброшен брак прошлой серии"
         );
     }
-    let camera_dropped_at_start = context.stream_loss.camera_dropped_frames_total();
+    // Снимок счётчика исчерпаний пула ДО включения приёма: всё, что случится после, относится к этой серии.
+    // Потери камеры снимком не берутся: их несёт каждый кадр, рекордер складывает их по кадрам серии.
+    let losses_at_start = context.stream_loss.loss_totals();
     context.lossless.start_receiving();
 
-    let begun = begin_after_receiving_started(context, request, camera_dropped_at_start);
+    let begun = begin_after_receiving_started(context, request, losses_at_start);
     if begun.is_err() {
         // Отказ после включения приёма: приём выключаем, кадры очереди возвращаем камере.
         context.lossless.stop_receiving();
@@ -66,7 +69,7 @@ pub(crate) fn prepare_series(context: &RecorderContext, request: &SeriesRequest)
 fn begin_after_receiving_started(
     context: &RecorderContext,
     request: &SeriesRequest,
-    camera_dropped_at_start: u64,
+    losses_at_start: StreamLossTotals,
 ) -> Result<BegunSeries, BeginOutcome> {
     let first_frame = await_first_frame(context)?;
     let passport = first_frame.lease().passport();
@@ -140,7 +143,7 @@ fn begin_after_receiving_started(
     );
     let window = SeriesWindow::opened_by(first_sequence, first_timestamp, request.target);
     Ok(BegunSeries {
-        series: RecordingSeries::new(series_id, directory, flash, window, gyro, camera_dropped_at_start),
+        series: RecordingSeries::new(series_id, directory, flash, window, gyro, losses_at_start),
         first_frame,
     })
 }

@@ -174,7 +174,7 @@ pub fn last_series(id: &str, outcome: SeriesOutcome, written: u64, skipped: u64)
     LastSeries {
         series_id: SeriesId(id.to_owned()),
         directory: PathBuf::from(format!("/series/{id}")),
-        result: SeriesResult::Closed(SeriesSummary {
+        result: SeriesResult::Closed(Box::new(SeriesSummary {
             series_id: SeriesId(id.to_owned()),
             outcome,
             counters: SeriesCounters {
@@ -185,14 +185,16 @@ pub fn last_series(id: &str, outcome: SeriesOutcome, written: u64, skipped: u64)
                     BTreeMap::new()
                 },
                 interruptions: 0,
-                camera_dropped_frames: 0,
+                reader_pool_exhaustions: 0,
+                camera_lost_frames: raw_series::CameraLostFrames::Counted(0),
             },
             gyro: GyroSummary::default(),
             frames_bytes_written: 0,
             frames_io: Box::default(),
-        }),
+        })),
         free_space_bytes_after: None,
-        camera_dropped_frames: 0,
+        reader_pool_exhaustions: 0,
+        camera_lost_frames: raw_series::CameraLostFrames::Counted(0),
         gyro_tail: GyroTailState::Covered,
     }
 }

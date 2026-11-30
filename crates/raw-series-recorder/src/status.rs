@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use raw_series::{SeriesId, SeriesSummary};
+use raw_series::{CameraLostFrames, SeriesId, SeriesSummary};
 
 use crate::request::SeriesTarget;
 
@@ -43,17 +43,23 @@ pub struct LastSeries {
     pub result: SeriesResult,
     /// Свободное место после серии; `None` — узнать не удалось.
     pub free_space_bytes_after: Option<u64>,
-    /// Сколько кадров камера потеряла за серию ДО раздачи (кончился пул буферов). В журнал серии
-    /// они не попадают: у них нет номера потока. Число лежит и в счётчиках манифеста серии (`camera_dropped_frames`).
-    pub camera_dropped_frames: u64,
+    /// Сколько раз за серию reader камеры упёрся в предел пула (кадры не потеряны, а задержаны и записаны).
+    /// Число лежит и в счётчиках манифеста серии (`reader_pool_exhaustions`).
+    pub reader_pool_exhaustions: u64,
+    /// Сколько кадров камера потеряла за серию до потока (дыры в метках сенсора). В журнал серии они не
+    /// попадают: у них нет номера потока. Рекордер всегда считает их (`Counted`); тип общий с манифестом,
+    /// чтобы показ различал «0» и «не считалось». Лежит и в манифесте (`camera_lost_frames`).
+    pub camera_lost_frames: CameraLostFrames,
     pub gyro_tail: GyroTailState,
 }
 
 /// Закрыт ли манифест серии.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SeriesResult {
-    /// Манифест записан с исходом (он внутри сводки).
-    Closed(SeriesSummary),
+    /// Манифест записан с исходом (он внутри сводки). Сводка в коробке: с двумя счётчиками потока она
+    /// крупная, а `RecorderStatus::Idle` несёт её внутри `LastSeries` — без коробки самый крупный вариант
+    /// статуса разросся бы (clippy `large_enum_variant`, тот же приём, что `SeriesSummary::frames_io`).
+    Closed(Box<SeriesSummary>),
     /// Манифест с итогом записать не удалось: каталог остался с исходом «в процессе», читатель
     /// назовёт такую серию брошенной. Текст — ошибка записи.
     CloseFailed { message: String },

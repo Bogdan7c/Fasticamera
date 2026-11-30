@@ -16,6 +16,7 @@ mod isp_ablation;
 mod isp_tuning;
 mod look_cost;
 mod look_parity;
+mod scene_probe;
 mod scopes_ablation;
 mod scopes_merging;
 mod scopes_pages;
@@ -132,6 +133,10 @@ pub enum ViewfinderVariant {
     AwbEveryFrame,
     /// Одна стадия отключена, каденция AWB продуктовая.
     Without { stage: AblatedStage },
+    /// Одна стадия отключена И статистика AWB не записывается никогда (04a): вариант пары против эталона
+    /// [`Self::AwbNever`] — разница в паре только от стадии, а не от того, кадром со статистикой или без кончился прогон
+    /// (на Adreno эти кадры не обязаны совпадать бит в бит).
+    WithoutAwbNever { stage: AblatedStage },
     /// Пол цены: остаются только `Levels` и `Demosaic` — проход читает всю ячейку RAW 2×2 (4 отсчёта на
     /// выходной пиксель), нормализует, сворачивает в RGB и пишет картинку; всё остальное выключено.
     Minimal,
@@ -169,11 +174,13 @@ pub enum WorkloadGroup {
     /// Паритет GPU с CPU-эталоном стадии полосок 14t (четыре основы). Отдельная группа: вместе с остальной линейкой
     /// паритета (20 работ) сводка не помещается в одну запись logcat.
     LookParityPrimaries,
+    /// Работы на сцене-пробнике (04a): пары «эталон и вариант» видят блики, тени и насыщенные цвета; цена V4 на них.
+    SceneProbe,
 }
 
 impl WorkloadGroup {
     /// Все группы.
-    pub const ALL: [WorkloadGroup; 12] = [
+    pub const ALL: [WorkloadGroup; 13] = [
         Self::Baseline,
         Self::UiAblation,
         Self::IspAblation,
@@ -186,6 +193,7 @@ impl WorkloadGroup {
         Self::LookCost,
         Self::LookParity,
         Self::LookParityPrimaries,
+        Self::SceneProbe,
     ];
 
     /// Имя группы в конфиге и флаге.
@@ -203,6 +211,7 @@ impl WorkloadGroup {
             Self::LookCost => "look_cost",
             Self::LookParity => "look_parity",
             Self::LookParityPrimaries => "look_parity_primaries",
+            Self::SceneProbe => "scene_probe",
         }
     }
 
@@ -246,12 +255,28 @@ pub enum WorkloadKind {
     LookParity { look: ParityLook },
 }
 
+/// На какой синтетической сцене идёт работа (сессия 04a, находка аудита S1-02). Каталог только НАЗЫВАЕТ сцену; что в
+/// ней нарисовано, решает владелец содержимого — `isp_vulkan::saturation::SceneContent`, а перевод «имя → содержимое»
+/// и отказ для вида работы, который такую сцену не умеет, — исполнитель (`gpu_executor::scene_choice`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BenchScene {
+    /// Сцена, которую вид работы строит сам, как до 04a: видоискатель, V4 и снимок — «натура» по умолчанию работы,
+    /// приборы — свой вход ([`ScopeInputKind`]), показ — список рисования экрана. Отпечатки прежних работ не меняются.
+    KindDefault,
+    /// Сцена-пробник: рампа от чёрного до пересвета, насыщенные круги, шахматка — весь диапазон входа ISP. На ней пара
+    /// «эталон и вариант» видит блики, тени и насыщенные цвета, которых в «натуре» нет.
+    Probe,
+}
+
 /// Строка каталога.
 #[derive(Debug, Clone, Copy)]
 pub struct CatalogEntry {
     /// Имя для конфига и флага `--saturation-workloads`.
     pub name: &'static str,
     pub kind: WorkloadKind,
+    /// На какой сцене идёт работа (у почти всех — [`BenchScene::KindDefault`]).
+    pub scene: BenchScene,
     /// В какую группу входит работа.
     pub group: WorkloadGroup,
     /// Что мерит работа (одна строка для справки и ошибок).
@@ -298,7 +323,7 @@ const fn without(stage: AblatedStage) -> WorkloadKind {
 /// Все работы стенда в порядке прогона по умолчанию.
 /// Таблицы групп в порядке каталога. Строки каждой группы лежат в своём модуле (`catalog/<группа>.rs`): каталог
 /// растёт с каждым опытом, а один файл на все группы перерос предел размера модуля.
-const GROUP_TABLES: [&[CatalogEntry]; 11] = [
+const GROUP_TABLES: [&[CatalogEntry]; 12] = [
     baseline::ENTRIES,
     ui_ablation::ENTRIES,
     isp_ablation::ENTRIES,
@@ -310,6 +335,7 @@ const GROUP_TABLES: [&[CatalogEntry]; 11] = [
     still_tuning::ENTRIES,
     look_cost::ENTRIES,
     look_parity::ENTRIES,
+    scene_probe::ENTRIES,
 ];
 
 /// Все работы каталога в порядке каталога (группа за группой).

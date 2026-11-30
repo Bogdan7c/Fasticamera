@@ -1,6 +1,16 @@
 //! Конфиг стенда «запас под видео» (V4): serde, `deny_unknown_fields`, значения по умолчанию с источником.
+//!
+//! # Одно умолчание на два стенда
+//! Цепочку V4 меряют два стенда: стенд насыщения (`saturation::HeadroomSaturation`) и стенд в кадре видоискателя
+//! (`render-loop`, `headroom_bench`). Оба берут [`VideoHeadroomConfig::default()`] — это и есть «умолчание стенда V4»,
+//! в том числе для частичной секции JSON (serde дополняет недостающие поля из `Default` контейнера). Описание
+//! приёмника кадра оба строят через [`VideoHeadroomConfig::frame_sink_desc`]: одинаковые барьеры — один и тот же
+//! кадр, поэтому цифры двух стендов сопоставимы.
 
+use ash::vk;
 use gpu_vulkan::compute::LocalSize;
+use gpu_vulkan::frame_sink::OffscreenFrameSinkDesc;
+use gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage;
 use gpu_vulkan::storage_image::StorageFormatPolicy;
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +27,10 @@ use crate::look::LookLutLimits;
 const MAX_WORKGROUP_INVOCATIONS: u32 = 1024;
 /// Больше слотов кадров стенду не нужно (обычно 2: кадр k на GPU, кадр k+1 записывается).
 const MAX_FRAME_SLOTS: usize = 8;
+/// Кто «читает» готовый кадр стенда V4 (стадия барьеров приёмника после записи и перед следующей записью). Экрана у
+/// стенда нет: кадр потребляет compute — так же будет читать вход кодера на той же очереди. Общая для обоих стендов,
+/// иначе они пишут разные барьеры и меряют разный кадр (находка аудита S1-06).
+const HEADROOM_FRAME_READER: ConsumerStage = ConsumerStage::Compute;
 
 /// Формат выхода (цели приёмника кадра).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -69,7 +83,9 @@ pub const HEADROOM_WORKGROUP: WorkgroupSizeConfig = WorkgroupSizeConfig { x: 128
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TemporalDenoiseConfig {
-    /// Включён ли шумодав (выключенный — проход не записывается вовсе, его время = 0).
+    /// Включён ли шумодав (выключенный — проход не записывается вовсе, его время = 0). Умолчание самого
+    /// `TemporalDenoiseConfig` — включён (настройки прототипа для справочного прогона); в умолчании стенда
+    /// [`VideoHeadroomConfig::default()`] прототип ВЫКЛЮЧЕН (решение 169).
     pub enabled: bool,
     /// Наибольший вес истории, 0…1 (не включая 1). 0,8 — в установившемся режиме дисперсия шума
     /// неподвижной сцены падает в (1 − w)/(1 + w) = 1/9 раза, то есть σ втрое.
@@ -139,12 +155,18 @@ pub struct VideoHeadroomConfig {
 }
 
 impl Default for VideoHeadroomConfig {
+    /// Умолчание стенда V4 — одно на оба стенда (см. описание модуля).
     fn default() -> Self {
         Self {
             frame_slots: 2,
             output_format: QualityOutputFormat::default(),
             workgroup_size: HEADROOM_WORKGROUP,
-            temporal_denoise: TemporalDenoiseConfig::default(),
+            // Прототип временного шумодава выбрасывается (решение 169): в цену цепочки по умолчанию он не входит.
+            // Настройки прототипа остаются, чтобы справочный прогон включал его одним полем `enabled`.
+            temporal_denoise: TemporalDenoiseConfig {
+                enabled: false,
+                ..TemporalDenoiseConfig::default()
+            },
             lens_shading_map: LensShadingMapLimits::default(),
             look_lut: LookLutLimits::default(),
             tuning: HeadroomTuning::PRODUCT,
@@ -163,7 +185,35 @@ impl VideoHeadroomConfig {
         self.local_size()?;
         self.lens_shading_map.validate()?;
         self.look_lut.validate()?;
+        self.check_output_experiment_format()?;
         self.temporal_denoise.validate()
+    }
+
+    /// Опыты вывода (отключение стадий, зафиксированная модель основы, макет стабилизатора) встроены только в
+    /// 10-битный выходной проход. Явный fp16 вместе с таким опытом — ошибка конфига: иначе опыт молча не действует и
+    /// замер показывает «стадия стоит 0» (находка аудита I3-06). Откат `PreferTenBitUnorm` → fp16 на устройстве без
+    /// 10-битного storage виден только по цели приёмника — его отвергает запись кадра до первой команды.
+    fn check_output_experiment_format(&self) -> Result<(), QualityError> {
+        if self.output_format == QualityOutputFormat::HalfFloat && self.tuning.is_output_experiment() {
+            return Err(QualityError::InvalidConfig {
+                what: format!(
+                    "опыт вывода {:?} действует только на 10-битном выходе, а output_format = half_float",
+                    self.tuning
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    /// Описание приёмника кадра стенда V4 размера `extent`: формат по `output_format`, слотов `frame_slots`, читатель —
+    /// compute ([`HEADROOM_FRAME_READER`]). Оба стенда строят приёмник только так, чтобы барьеры кадра совпадали.
+    pub fn frame_sink_desc(&self, extent: vk::Extent2D) -> OffscreenFrameSinkDesc {
+        OffscreenFrameSinkDesc {
+            extent,
+            format_policy: self.output_format.storage_policy(),
+            frame_slots: self.frame_slots,
+            reader: HEADROOM_FRAME_READER,
+        }
     }
 
     /// Проходы, которые цепочка записывает с такими настройками, в порядке исполнения (метки времени): шумодав — только
@@ -212,7 +262,94 @@ mod tests {
         // Частичный конфиг дополняется значениями по умолчанию.
         let partial: VideoHeadroomConfig = serde_json::from_str(r#"{"frame_slots": 3}"#).unwrap();
         assert_eq!(partial.frame_slots, 3);
-        assert_eq!(partial.temporal_denoise, TemporalDenoiseConfig::default());
+        assert_eq!(
+            partial.temporal_denoise,
+            VideoHeadroomConfig::default().temporal_denoise
+        );
+    }
+
+    /// I3-05: умолчание стенда V4 — без прототипа шумодава, и частичный JSON (как секция видоискателя) его не включает.
+    #[test]
+    fn bench_default_has_no_temporal_denoise_prototype_even_from_partial_json() {
+        let default_passes = VideoHeadroomConfig::default().active_passes();
+        assert!(
+            !default_passes.contains(&HeadroomPass::TemporalDenoise),
+            "{default_passes:?}"
+        );
+        let partial: VideoHeadroomConfig = serde_json::from_str(r#"{"workgroup_size": {"x": 8, "y": 4}}"#).unwrap();
+        assert!(!partial.temporal_denoise.enabled);
+        assert_eq!(partial.active_passes(), default_passes);
+        // Настройки прототипа сохранены: справочный прогон включает его одним полем.
+        let reference = VideoHeadroomConfig {
+            temporal_denoise: TemporalDenoiseConfig {
+                enabled: true,
+                ..VideoHeadroomConfig::default().temporal_denoise
+            },
+            ..VideoHeadroomConfig::default()
+        };
+        assert!(reference.active_passes().contains(&HeadroomPass::TemporalDenoise));
+    }
+
+    /// I3-06: явный fp16 + опыт вывода — различимая ошибка конфига; fp16 без опыта и опыт на 10 битах — годны.
+    #[test]
+    fn output_experiment_with_explicit_half_float_is_a_config_error() {
+        use super::super::tuning::{OutputStageSkips, OutputToneModel, StabilizerMock};
+        let half_float = VideoHeadroomConfig {
+            output_format: QualityOutputFormat::HalfFloat,
+            ..VideoHeadroomConfig::default()
+        };
+        assert!(half_float.validate().is_ok(), "fp16 без опыта работает как раньше");
+        let experiments = [
+            HeadroomTuning {
+                output_skips: OutputStageSkips {
+                    tone_base: true,
+                    ..OutputStageSkips::NONE
+                },
+                ..HeadroomTuning::PRODUCT
+            },
+            HeadroomTuning {
+                output_tone_model: OutputToneModel::AgxOnly,
+                ..HeadroomTuning::PRODUCT
+            },
+            HeadroomTuning {
+                stabilizer_mock: StabilizerMock::MergedWithOutput,
+                ..HeadroomTuning::PRODUCT
+            },
+        ];
+        for tuning in experiments {
+            assert!(tuning.is_output_experiment(), "{tuning:?}");
+            let broken = VideoHeadroomConfig { tuning, ..half_float };
+            assert!(
+                matches!(broken.validate(), Err(QualityError::InvalidConfig { ref what }) if what.contains("half_float")),
+                "{tuning:?}: {:?}",
+                broken.validate()
+            );
+            let ten_bit = VideoHeadroomConfig {
+                tuning,
+                ..VideoHeadroomConfig::default()
+            };
+            assert!(ten_bit.validate().is_ok(), "{tuning:?} на 10 битах");
+        }
+    }
+
+    /// S1-06: приёмник стенда V4 читает compute, формат и слоты — из конфига.
+    #[test]
+    fn frame_sink_desc_reads_by_compute_with_config_format_and_slots() {
+        let config = VideoHeadroomConfig {
+            frame_slots: 3,
+            output_format: QualityOutputFormat::HalfFloat,
+            ..VideoHeadroomConfig::default()
+        };
+        let extent = vk::Extent2D { width: 64, height: 32 };
+        assert_eq!(
+            config.frame_sink_desc(extent),
+            OffscreenFrameSinkDesc {
+                extent,
+                format_policy: StorageFormatPolicy::HalfFloatOnly,
+                frame_slots: 3,
+                reader: ConsumerStage::Compute,
+            }
+        );
     }
 
     #[test]

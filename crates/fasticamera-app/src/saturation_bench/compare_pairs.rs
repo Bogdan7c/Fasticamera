@@ -6,6 +6,11 @@
 //! РАНЬШЕ варианта и на той же сцене: иначе отчёт честно говорит «эталон не прогонялся».
 //!
 //! Таблица — данные: новая пара — новая строка, GPU-кода здесь нет.
+//!
+//! Член пары обязан отдавать картинку ([`picture_source`]): иначе сравнивать нечего, и исполнитель честно помечает строку
+//! «картинку не отдаёт» (вердикт `no_picture`), а не оставляет вариант без заметки (сессия 04a, находка S2-03).
+
+use super::catalog::WorkloadKind;
 
 /// Пара: `variant` сравнивается с `reference`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,7 +56,41 @@ pub const PAIRS: &[ComparePair] = &[
         variant: "look_primaries_sample",
         reference: "look_without_primaries",
     },
+    // Группа `scene_probe` (04a): тот же видоискатель без выходного сжатия охвата против продукта — на ПРОБНИКЕ.
+    // Отличие обязано быть ненулевым (механизм сравнения на пробнике видит стадию). На ПК (RADV) эта стадия на пробнике
+    // меняет ≈ 28 % пикселей (max |Δ| 419), на «натуре» — ≈ 0,3 % (max |Δ| 137): насыщенных цветов в «натуре» почти нет.
+    ComparePair {
+        variant: "viewfinder_probe_without_output_gamut_compression",
+        reference: "viewfinder_probe",
+    },
 ];
+
+/// Откуда у работы картинка для сравнения «эталон и вариант».
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PictureSource {
+    /// Картинка выхода слитого прохода видоискателя (`ViewfinderSaturation::output_pixels`).
+    ViewfinderImage,
+    /// Работа картинку для сравнения не отдаёт (только отпечаток).
+    NotGiven,
+}
+
+/// Откуда картинка у работы вида `kind`. Перебор исчерпывающий (без `_`): новый вид работы обязан явно сказать, отдаёт
+/// ли он картинку. По этому же правилу исполнитель решает «картинки нет», а тест — что у каждого члена [`PAIRS`] она есть.
+pub fn picture_source(kind: WorkloadKind) -> PictureSource {
+    match kind {
+        WorkloadKind::Viewfinder { .. } | WorkloadKind::ViewfinderLook { .. } | WorkloadKind::LookParity { .. } => {
+            PictureSource::ViewfinderImage
+        }
+        WorkloadKind::Scopes { .. }
+        | WorkloadKind::ScopesAblated { .. }
+        | WorkloadKind::Compositor
+        | WorkloadKind::Display { .. }
+        | WorkloadKind::HeadroomV4
+        | WorkloadKind::HeadroomV4Tuned(_)
+        | WorkloadKind::Still
+        | WorkloadKind::StillTuned { .. } => PictureSource::NotGiven,
+    }
+}
 
 /// Эталон, с которым сравнивается работа `name` (`None` — работа ни с чем не сравнивается).
 pub fn reference_of(name: &str) -> Option<&'static str> {
@@ -100,5 +139,45 @@ mod tests {
                 pair.reference
             );
         }
+    }
+
+    /// Находка S2-03: пара с работой без картинки молча оставалась без сравнения. Каждый член КАЖДОЙ пары обязан
+    /// отдавать картинку по виду своей работы в каталоге, и оба члена — на одной сцене (иначе Δ — разница сцен).
+    #[test]
+    fn every_member_of_every_pair_gives_a_picture_and_both_members_share_one_scene() {
+        use super::super::catalog::find_entry;
+        for pair in PAIRS {
+            let variant = find_entry(pair.variant).expect("вариант в каталоге");
+            let reference = find_entry(pair.reference).expect("эталон в каталоге");
+            for entry in [variant, reference] {
+                assert_eq!(
+                    picture_source(entry.kind),
+                    PictureSource::ViewfinderImage,
+                    "{}: член пары не отдаёт картинку",
+                    entry.name
+                );
+            }
+            assert_eq!(
+                variant.scene, reference.scene,
+                "{} и {}: разные сцены",
+                pair.variant, pair.reference
+            );
+        }
+    }
+
+    #[test]
+    fn works_without_a_picture_are_named_so_by_their_kind() {
+        use super::super::catalog::find_entry;
+        for name in ["headroom_v4", "still", "display_photo", "scopes_waveform", "compositor"] {
+            assert_eq!(
+                picture_source(find_entry(name).expect("работа").kind),
+                PictureSource::NotGiven,
+                "{name}"
+            );
+        }
+        assert_eq!(
+            picture_source(find_entry("viewfinder").expect("работа").kind),
+            PictureSource::ViewfinderImage
+        );
     }
 }

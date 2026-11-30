@@ -14,8 +14,8 @@ use camera_contract::frame_passport::FrameSequence;
 use common::*;
 use raw_series::verify::{CompletionReport, VerifyProblem, VerifyWarning};
 use raw_series::{
-    ClosingFacts, FrameHeader, FrameIndex, GyroCoverage, Interruption, InterruptionCause, SeriesOutcome,
-    SeriesReadError, SeriesTermination, SeriesWriter, SkipReason, SkippedFrame, verify,
+    CameraLostFrames, ClosingFacts, FrameHeader, FrameIndex, GyroCoverage, Interruption, InterruptionCause,
+    SeriesOutcome, SeriesReadError, SeriesTermination, SeriesWriter, SkipReason, SkippedFrame, verify,
 };
 
 /// Кадр с заданным номером потока и временем (мс от начала).
@@ -28,15 +28,23 @@ fn header_at(sequence: u64, time_ms: i64) -> FrameHeader {
 }
 
 fn finish(writer: SeriesWriter, termination: SeriesTermination) {
-    finish_with_camera_drops(writer, termination, 0);
+    finish_with_stream_losses(writer, termination, StreamLosses::default());
 }
 
-fn finish_with_camera_drops(writer: SeriesWriter, termination: SeriesTermination, camera_dropped_frames: u64) {
+/// Счётчики потока за серию, которые закрывающий передаёт писателю.
+#[derive(Default, Clone, Copy)]
+struct StreamLosses {
+    reader_pool_exhaustions: u64,
+    camera_lost_frames: u64,
+}
+
+fn finish_with_stream_losses(writer: SeriesWriter, termination: SeriesTermination, losses: StreamLosses) {
     writer
         .finish(ClosingFacts {
             termination,
             end_facts: facts(),
-            camera_dropped_frames,
+            reader_pool_exhaustions: losses.reader_pool_exhaustions,
+            camera_lost_frames: CameraLostFrames::Counted(losses.camera_lost_frames),
         })
         .expect("закрыть серию");
 }
@@ -80,10 +88,9 @@ fn a_clean_series_is_usable_with_continuous_timestamps_and_full_gyro() {
     assert_eq!(report.sequence_losses.unnamed_total, 0);
 }
 
-#[test]
-fn camera_losses_before_distribution_are_reported_as_a_warning_not_as_unusable() {
-    let dir = TestDir::new("v-camera-drops");
-    let mut writer = SeriesWriter::create(&dir.series_dir(), default_start("verify")).expect("создать");
+/// Серия с гироскопом из ровных кадров `STEADY`, закрытая с заданными счётчиками потока.
+fn write_steady_series_with_losses(directory: &Path, losses: StreamLosses) {
+    let mut writer = SeriesWriter::create(directory, default_start("verify")).expect("создать");
     for &(sequence, time_ms) in &STEADY {
         writer
             .write_frame(header_at(sequence, time_ms), &buffer_for(sequence))
@@ -95,19 +102,42 @@ fn camera_losses_before_distribution_are_reported_as_a_warning_not_as_unusable()
             FIRST_TIMESTAMP_NANOS + 500_000_000,
         ))
         .expect("гиро");
-    finish_with_camera_drops(writer, SeriesTermination::ReachedRequestedLength, 3);
+    finish_with_stream_losses(writer, SeriesTermination::ReachedRequestedLength, losses);
+}
+
+#[test]
+fn pool_exhaustions_and_camera_losses_are_separate_warnings_not_unusable() {
+    let dir = TestDir::new("v-camera-drops");
+    let losses = StreamLosses {
+        reader_pool_exhaustions: 1,
+        camera_lost_frames: 3,
+    };
+    write_steady_series_with_losses(&dir.series_dir(), losses);
     let report = verify(&dir.series_dir()).expect("читается");
-    assert_eq!(report.camera_dropped_frames, 3);
+    assert_eq!(report.reader_pool_exhaustions, 1);
+    assert_eq!(report.camera_lost_frames, CameraLostFrames::Counted(3));
     assert!(
         report
             .warnings
-            .contains(&VerifyWarning::CameraDroppedFrames { count: 3 })
+            .contains(&VerifyWarning::ReaderPoolExhausted { count: 1 })
     );
+    assert!(report.warnings.contains(&VerifyWarning::CameraLostFrames { frames: 3 }));
     assert!(
         report.is_usable(),
-        "потеря камеры годность не отнимает: {:?}",
+        "исчерпание пула и потеря камеры годность не отнимают: {:?}",
         report.problems
     );
+}
+
+/// Новая серия без потерь: «посчитано, 0» — не «не считалось», и предупреждений нет.
+#[test]
+fn a_new_series_without_losses_reports_counted_zero_and_no_loss_warnings() {
+    let dir = TestDir::new("v-no-losses");
+    write_steady_series_with_losses(&dir.series_dir(), StreamLosses::default());
+    let report = verify(&dir.series_dir()).expect("читается");
+    assert_eq!(report.reader_pool_exhaustions, 0);
+    assert_eq!(report.camera_lost_frames, CameraLostFrames::Counted(0));
+    assert!(report.warnings.is_empty(), "предупреждения: {:?}", report.warnings);
 }
 
 #[test]

@@ -15,7 +15,7 @@ use camera_contract::frame_passport::RawFramePassport;
 use shell_contract::hardware_buffer::BorrowedHardwareBuffer;
 use shell_contract::sync_fence::{GpuReleaseFence, GpuWaitFence};
 
-use crate::counters::StreamAccounting;
+use crate::counters::{CameraLossBeforeFrame, StreamAccounting};
 use crate::producer_frame::{ProducerFrame, ReleaseFences};
 
 /// Буфер кадра, общий для всех держателей.
@@ -25,6 +25,8 @@ pub(crate) struct SharedFrame {
     /// производитель не получил кадр назад (`state.producer` ещё `Some`) — контракт трейта.
     buffer: NonNull<c_void>,
     acquire_fence: GpuWaitFence,
+    /// Потеряла ли камера кадры прямо перед этим (решено потоком при приёме, см. `camera_loss_watch`).
+    camera_loss_before: CameraLossBeforeFrame,
     state: Mutex<ShareState>,
     accounting: Arc<StreamAccounting>,
 }
@@ -52,6 +54,7 @@ impl SharedFrame {
         passport: RawFramePassport,
         producer: Box<dyn ProducerFrame>,
         acquire_fence: GpuWaitFence,
+        camera_loss_before: CameraLossBeforeFrame,
         accounting: Arc<StreamAccounting>,
     ) -> RawFrameLease {
         let buffer = producer.hardware_buffer().as_ptr();
@@ -60,6 +63,7 @@ impl SharedFrame {
             passport,
             buffer,
             acquire_fence,
+            camera_loss_before,
             state: Mutex::new(ShareState {
                 holders: 1,
                 release: ReleaseFences::default(),
@@ -108,6 +112,12 @@ impl RawFrameLease {
 
     pub fn passport(&self) -> &RawFramePassport {
         &self.frame.passport
+    }
+
+    /// Потеряла ли камера кадры прямо перед этим кадром (дыра в метках сенсора показываемой эпохи).
+    /// Сумма по своим кадрам, кроме первого, — потери камеры «между» кадрами потребителя.
+    pub fn camera_loss_before(&self) -> CameraLossBeforeFrame {
+        self.frame.camera_loss_before
     }
 
     /// Буфер для импорта в GPU. Действителен, пока жив этот лизинг; GPU, которому буфер нужен

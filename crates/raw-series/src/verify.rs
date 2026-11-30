@@ -16,17 +16,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use camera_contract::sensor_cadence;
 use serde::Serialize;
 use shell_contract::clock::BoottimeNanos;
 
 use crate::error::SeriesReadError;
 use crate::events::FrameIndex;
 use crate::gyro::{GyroCoverage, GyroPolicy};
-use crate::manifest::{SeriesId, SeriesOutcome, SkipReason};
+use crate::manifest::{CameraLostFrames, SeriesId, SeriesOutcome, SkipReason};
 use crate::reader::{ReaderWarning, SeriesCompletion, SeriesReader};
 
-/// Интервал между кадрами длиннее этой доли медианы считается дырой во времени.
-const GAP_THRESHOLD_MEDIAN_FACTOR: f64 = 1.5;
 /// Сколько номеров потерянных кадров показывать в отчёте (число потерь считается полностью).
 const MAX_LISTED_UNNAMED_SEQUENCES: usize = 50;
 
@@ -47,13 +46,16 @@ pub struct TimestampGap {
     /// Дыра сразу после этого кадра.
     pub after_frame: FrameIndex,
     pub interval_nanos: u64,
+    /// Сколько кадров уместилось в дыру — то же правило, что у потока кадров на лету
+    /// (`camera_contract::sensor_cadence::frames_missing_in_interval`), всегда ≥ 1.
+    pub missing_frames: u64,
 }
 
 /// Непрерывность меток времени.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TimestampReport {
     pub median_interval_nanos: Option<u64>,
-    /// Порог дыры: 1,5 медианы.
+    /// Самый длинный интервал, который ещё не дыра (1,5 медианы без усечения, см. `sensor_cadence`).
     pub gap_threshold_nanos: Option<u64>,
     pub gaps: Vec<TimestampGap>,
 }
@@ -122,9 +124,14 @@ pub enum VerifyWarning {
     TrailingBytesInFrames {
         bytes: u64,
     },
-    /// Камера потеряла кадры до раздачи (кончился пул буферов): в журнале они не названы, номера не получали.
-    CameraDroppedFrames {
+    /// Reader камеры упирался в предел пула (`maxImages`): кадры не потеряны, а задержаны, но пул впритык.
+    ReaderPoolExhausted {
         count: u64,
+    },
+    /// Камера потеряла кадры до потока (дыры в метках сенсора, посчитанные на лету): номера потока
+    /// они не получали, в журнале не названы. Те же дыры обычно видны и как `TimestampGaps`.
+    CameraLostFrames {
+        frames: u64,
     },
     /// У оборванной серии отброшена последняя незавершённая строка файла (процесс убит посреди записи).
     UnfinishedLastLineDropped {
@@ -142,8 +149,11 @@ pub struct VerifyReport {
     pub frames_written: u64,
     pub skipped: BTreeMap<SkipReason, u64>,
     pub interruptions: u64,
-    /// Потери камеры до раздачи за серию (из счётчиков манифеста); больше нуля — ещё и предупреждение.
-    pub camera_dropped_frames: u64,
+    /// Исчерпаний пула reader-а за серию (из счётчиков манифеста); больше нуля — ещё и предупреждение.
+    pub reader_pool_exhaustions: u64,
+    /// Потери камеры за серию (из счётчиков манифеста): у старых серий — «не считалось», а не ноль;
+    /// посчитанные больше нуля — ещё и предупреждение.
+    pub camera_lost_frames: CameraLostFrames,
     pub timestamps: TimestampReport,
     pub sequence_losses: SequenceLossReport,
     /// `None`, если кадров нет и интервала нет.
@@ -192,12 +202,7 @@ pub fn verify_with_policy(directory: &Path, gyro_policy: GyroPolicy) -> Result<V
     let skipped = count_skips(&reader);
     check_counters(&reader, &skipped, &mut problems);
     check_frames_file_length(&reader, &mut problems, &mut warnings)?;
-    let camera_dropped_frames = reader.manifest().counters.camera_dropped_frames;
-    if camera_dropped_frames > 0 {
-        warnings.push(VerifyWarning::CameraDroppedFrames {
-            count: camera_dropped_frames,
-        });
-    }
+    let (reader_pool_exhaustions, camera_lost_frames) = check_stream_losses(&reader, &mut warnings);
     let gyro = check_gyro(&mut reader, gyro_policy, &mut warnings)?;
     // Гироскоп читается лениво, поэтому предупреждения читателя собираем после него.
     warnings.extend(reader.warnings().iter().map(|warning| match warning {
@@ -214,7 +219,8 @@ pub fn verify_with_policy(directory: &Path, gyro_policy: GyroPolicy) -> Result<V
         frames_written,
         skipped,
         interruptions: reader.interruptions().len() as u64,
-        camera_dropped_frames,
+        reader_pool_exhaustions,
+        camera_lost_frames,
         timestamps,
         sequence_losses,
         gyro,
@@ -238,6 +244,24 @@ fn check_completion(reader: &SeriesReader, problems: &mut Vec<VerifyProblem>) ->
             CompletionReport::Finished { outcome }
         }
     }
+}
+
+/// Счётчики потока за серию из манифеста: исчерпания пула и потери камеры. Оба — предупреждения:
+/// задержанный кадр записан, а потерянный и так не числится в журнале (годность от них не зависит).
+fn check_stream_losses(reader: &SeriesReader, warnings: &mut Vec<VerifyWarning>) -> (u64, CameraLostFrames) {
+    let counters = &reader.manifest().counters;
+    if counters.reader_pool_exhaustions > 0 {
+        warnings.push(VerifyWarning::ReaderPoolExhausted {
+            count: counters.reader_pool_exhaustions,
+        });
+    }
+    // «Не считалось» предупреждением не становится: это свойство старой серии, а не находка в ней.
+    if let CameraLostFrames::Counted(frames) = counters.camera_lost_frames
+        && frames > 0
+    {
+        warnings.push(VerifyWarning::CameraLostFrames { frames });
+    }
+    (counters.reader_pool_exhaustions, counters.camera_lost_frames)
 }
 
 /// Читает каждый кадр и сверяет CRC; ошибки данных — в проблемы, ошибки ввода-вывода — наружу.
@@ -274,14 +298,19 @@ fn check_timestamps(reader: &SeriesReader) -> TimestampReport {
             gaps: Vec::new(),
         };
     };
-    let threshold = (median as f64 * GAP_THRESHOLD_MEDIAN_FACTOR) as u64;
+    // Дыру судит одна функция с потоком кадров (`camera_contract::sensor_cadence`): опора здесь — медиана
+    // интервалов всей серии, а поток на лету берёт медиану последних интервалов.
+    let threshold = sensor_cadence::gap_threshold_nanos(median);
     let gaps = intervals
         .iter()
         .enumerate()
-        .filter(|(_, interval)| **interval > threshold)
-        .map(|(position, interval)| TimestampGap {
-            after_frame: FrameIndex(position as u64),
-            interval_nanos: *interval,
+        .filter_map(|(position, &interval_nanos)| {
+            let missing_frames = sensor_cadence::frames_missing_in_interval(interval_nanos, median);
+            (missing_frames > 0).then_some(TimestampGap {
+                after_frame: FrameIndex(position as u64),
+                interval_nanos,
+                missing_frames,
+            })
         })
         .collect();
     TimestampReport {

@@ -575,7 +575,8 @@ pub fn write_series(root: &Path, scenario: &Scenario) {
         .finish(ClosingFacts {
             termination: SeriesTermination::ReachedRequestedLength,
             end_facts: facts(),
-            camera_dropped_frames: 0,
+            reader_pool_exhaustions: 0,
+            camera_lost_frames: raw_series::CameraLostFrames::Counted(0),
         })
         .expect("закрыть серию");
 }

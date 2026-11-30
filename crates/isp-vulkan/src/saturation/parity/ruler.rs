@@ -106,19 +106,17 @@ impl ParityMeasure {
         self.ten_bit_format == StorageImageFormat::A2B10G10R10Unorm
     }
 
-    /// Нарушения допусков по числам (пусто — кадр прошёл): ошибка математики сверх шага хранения не больше
+    /// Нарушения допусков по числам (пусто — кадр прошёл): ни одного не-числа в разнице (при любом допуске),
+    /// ошибка математики сверх шага хранения не больше
     /// `allowance`, max |Δ| ≤ полшага 10 бит + то же, ноль пикселей хуже 1 LSB на fp16. Формат хранения не судится:
     /// на устройстве без rgb10a2 запасной формат — законный исход (см. [`Self::violations`]).
     pub fn math_violations(&self, allowance: ErrorAllowance) -> Vec<String> {
         let tolerance = allowance.math_excess();
         let mut found = Vec::new();
         for (label, parity) in [("fp16", &self.half), ("10 бит", &self.ten_bit)] {
-            if parity.math_excess > tolerance {
-                found.push(format!(
-                    "{label}: ошибка математики {:.3e} > {tolerance:e}",
-                    parity.math_excess
-                ));
-            }
+            // Не-число и ошибка сверх шага хранения — общая мера одного формата (`Parity::math_violations`):
+            // не-число — нарушение при любом допуске.
+            found.extend(parity.math_violations(label, allowance));
             if parity.max_abs > HALF_LSB + tolerance {
                 found.push(format!("{label}: max |Δ| {:.3e} > ½ LSB + допуск", parity.max_abs));
             }

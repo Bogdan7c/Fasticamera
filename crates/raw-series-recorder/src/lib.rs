@@ -55,7 +55,7 @@ pub use frames_file::DIRECT_IO_BLOCK_BYTES;
 pub use handle::{RecorderHandle, RecorderParts, RecorderStartError, SeriesRecorder};
 pub use ports::{
     FileFramesStorage, FrameBytes, FrameBytesPort, FrameReadFailure, FramesStoragePort, FreeSpaceError, FreeSpacePort,
-    LocalDateTime, StreamLossPort, WallClockPort, WallClockReading,
+    LocalDateTime, StreamLossPort, StreamLossTotals, WallClockPort, WallClockReading,
 };
 pub use request::{
     BeginOutcome, CropPlacement, CropRequest, CropSize, RegionPlan, SeriesRequest, SeriesTarget, UnavailableReason,

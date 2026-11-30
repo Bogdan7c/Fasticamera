@@ -143,6 +143,26 @@ fn overflow_is_a_named_defect_with_the_lost_sequence_numbers_and_the_queued_fram
 }
 
 #[test]
+fn a_defect_carries_the_camera_loss_right_before_the_dropped_frame() {
+    let (rig, consumer) = rig_with_receiving_consumer(queue_only(5));
+    // Пять кадров ровно (очередь полна), потом камера не донесла один кадр, и кадр после дыры
+    // уже не влез в очередь: дыра перед ним не должна пропасть вместе с ним.
+    for timestamp in [1_000, 2_000, 3_000, 4_000, 5_000, 7_000] {
+        publish_paired(&rig, timestamp);
+    }
+    let defects = consumer.drain_defects();
+    assert_eq!(defects.len(), 1);
+    assert_eq!(defects[0].sensor_timestamp.as_nanos(), 7_000);
+    assert_eq!(
+        defects[0].camera_loss_before,
+        crate::CameraLossBeforeFrame::Lost { frames: 1 }
+    );
+    while let Some(lease) = take_queued_frame(&consumer) {
+        lease.release_unused();
+    }
+}
+
+#[test]
 fn wait_next_wakes_up_on_a_frame_published_by_another_thread() {
     let (rig, consumer) = rig_with_receiving_consumer(queue_only(2));
 

@@ -12,9 +12,14 @@ use crate::saturation_bench::look_variant::ParityLook;
 impl GpuWorkloadExecutor {
     /// Слитый проход видоискателя продуктового размера с видом `look` вместо активного: остальные параметры — продукта
     /// (сенсор, карта теней, охват), вариант прохода — продуктовый.
-    pub(super) fn build_viewfinder_look(&self, look: &LookRecipe) -> Result<Box<dyn BenchWork>, BuildError> {
+    pub(super) fn build_viewfinder_look(
+        &self,
+        look: &LookRecipe,
+        scene: SceneOverride,
+    ) -> Result<Box<dyn BenchWork>, BuildError> {
         let params = self.inputs.params_with_look(PipelineKind::Viewfinder, look)?;
-        let config = viewfinder_variant::configure(ViewfinderVariant::Product, self.viewfinder_config());
+        let mut config = viewfinder_variant::configure(ViewfinderVariant::Product, self.viewfinder_config());
+        scene.apply_to(&mut config.content);
         let work = ViewfinderSaturation::new_synthetic(&self.context, config, params)?;
         Ok(Box::new(ViewfinderWork::new(work)))
     }
@@ -25,6 +30,7 @@ impl GpuWorkloadExecutor {
         let recipe = look
             .recipe(&self.inputs)
             .map_err(|reason| BuildError(WorkloadFailure::new(FailureKind::BuildFailed, reason)))?;
-        self.build_viewfinder_look(&recipe)
+        // Паритет на сцене прохода не держится (сцены — у линейки): `scene_choice` пробник ему не даёт.
+        self.build_viewfinder_look(&recipe, SceneOverride::KeepKindDefault)
     }
 }

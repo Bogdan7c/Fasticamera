@@ -103,6 +103,12 @@ fn product_defaults_have_denoise_off_and_reference_switch_adds_the_eleventh_pass
     assert_eq!(config.frame_size, PixelSize::new(4096, 2304));
     assert_eq!(HEADROOM_FRAME_SIZE, config.frame_size);
     assert!(!config.headroom.temporal_denoise.enabled);
+    // Одно умолчание цепочки и приёмника со стендом в видоискателе (I3-05, S1-06): читатель кадра — compute.
+    assert_eq!(config.headroom, isp_vulkan::quality::VideoHeadroomConfig::default());
+    assert_eq!(
+        config.frame_sink_desc().reader,
+        gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage::Compute
+    );
     let labels = config.pass_labels();
     assert_eq!(labels.len(), 10);
     assert_eq!((labels[0], labels[9]), ("levels", "output"));
@@ -137,6 +143,13 @@ fn bench_frames_are_executed_published_and_match_the_plain_path_bit_for_bit() {
     let labels: Vec<_> = times.passes.iter().map(|pass| pass.label).collect();
     assert_eq!(labels, work.labels());
     assert_eq!(labels.len(), 10);
+    // S1-06: работа записала барьеры приёмника с читателем compute — как стенд в видоискателе.
+    assert_eq!(
+        work.last_output_use(),
+        Some(gpu_vulkan::storage_image::StorageImagePreviousUse::SampledRead(
+            gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage::Compute
+        ))
+    );
     assert_eq!(times.measured_frames, frames);
     assert_eq!((times.unmeasured_frames, times.mismatched_frames), (0, 0));
     assert!(times.passes.iter().all(|pass| !pass.median.is_zero()), "{times:?}");

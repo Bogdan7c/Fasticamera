@@ -44,9 +44,9 @@ pub use frames_io::{FramesIoFacts, FramesWriteMode, WriteAlignment};
 pub use gyro::{GyroCoverage, GyroPolicy, GyroSlice, GyroSummary};
 pub use layout::{BufferLayout, FrameRegion, LayoutError, RegionKind, RegionRequest};
 pub use manifest::{
-    EnvironmentFacts, FORMAT_MARKER, FORMAT_VERSION, InterruptionCause, RecordingEnvironment, RequestedSeries,
-    SeriesCounters, SeriesId, SeriesLength, SeriesManifest, SeriesOrigin, SeriesOutcome, SeriesStamp, SkipReason,
-    ThermalFacts,
+    CameraLostFrames, EnvironmentFacts, FORMAT_MARKER, FORMAT_VERSION, InterruptionCause, RecordingEnvironment,
+    RequestedSeries, SeriesCounters, SeriesId, SeriesLength, SeriesManifest, SeriesOrigin, SeriesOutcome, SeriesStamp,
+    SkipReason, ThermalFacts,
 };
 pub use reader::{ReaderWarning, RecordedFrame, RecordedRegion, SeriesCompletion, SeriesReader};
 pub use staged_frame::{FrameStager, StagedFrame, StagedFrameFacts};

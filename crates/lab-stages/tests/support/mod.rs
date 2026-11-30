@@ -31,6 +31,9 @@ use isp_vulkan::quality::{
 };
 use isp_vulkan::saturation::{ProductParamsRecipe, Raw10Frame, SceneContent, synthesize_raw10};
 
+pub mod capture;
+pub mod ledger;
+
 /// Размер кадра тестов (кратен 4 для RAW10).
 pub const WIDTH: u32 = 64;
 /// Высота кадра тестов.
@@ -60,6 +63,11 @@ pub fn assert_no_validation_errors(context: &GpuContext) {
 /// Синтетический кадр RAW10 с зерном `seed`.
 pub fn frame(seed: u32) -> Raw10Frame {
     synthesize_raw10(PixelSize::new(WIDTH, HEIGHT), SceneContent::Natural { seed }, 0).unwrap()
+}
+
+/// Сцена-пробник (рампа, круги, шахматка): резкие края, на которых фильтр по соседям заметно меняет мозаику.
+pub fn probe_frame() -> Raw10Frame {
+    synthesize_raw10(PixelSize::new(WIDTH, HEIGHT), SceneContent::Probe, 0).unwrap()
 }
 
 /// Параметры качественного пути продукта для синтетического кадра основной камеры.
@@ -151,6 +159,17 @@ impl V4Bench {
         self.run(raw, stream, sequence, Some(slot))
     }
 
+    /// Как [`Self::run_with`], но ошибку записи кадра возвращает (кадр не отправлен, слот не собирается).
+    pub fn try_run_with(
+        &mut self,
+        raw: &Raw10Frame,
+        stream: StreamGeneration,
+        sequence: u64,
+        slot: MosaicStageSlot<'_>,
+    ) -> Result<FrameRun, String> {
+        self.try_run(raw, stream, sequence, Some(slot))
+    }
+
     fn run(
         &mut self,
         raw: &Raw10Frame,
@@ -158,6 +177,16 @@ impl V4Bench {
         sequence: u64,
         slot: Option<MosaicStageSlot<'_>>,
     ) -> FrameRun {
+        self.try_run(raw, stream, sequence, slot).unwrap()
+    }
+
+    fn try_run(
+        &mut self,
+        raw: &Raw10Frame,
+        stream: StreamGeneration,
+        sequence: u64,
+        slot: Option<MosaicStageSlot<'_>>,
+    ) -> Result<FrameRun, String> {
         let host = HostRawFrame::new(&self.context, raw.width, raw.height, raw.row_stride_bytes, &raw.bytes).unwrap();
         let source = host.source();
         let input = VideoFrameInput {
@@ -188,7 +217,7 @@ impl V4Bench {
             source.record_release_for(&context, command_buffer, ConsumerStage::Compute);
             Ok(())
         })
-        .unwrap();
+        .map_err(|error| error.to_string())?;
         self.sink.after_submit(0).unwrap();
         self.workload.collect(0).unwrap();
         let output = read_storage_image_rgba(self.sink.image(0).unwrap(), self.sink.last_use(0).unwrap()).unwrap();
@@ -201,7 +230,7 @@ impl V4Bench {
             .chunks_exact(4)
             .map(|bytes| f32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
             .collect();
-        FrameRun { output, green_plane }
+        Ok(FrameRun { output, green_plane })
     }
 }
 

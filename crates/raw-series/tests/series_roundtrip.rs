@@ -11,16 +11,17 @@ use std::io::{self, Write};
 use camera_contract::frame_passport::{FrameSequence, RawFramePassport};
 use common::*;
 use raw_series::{
-    ClosingFacts, DurableWrite, FrameIndex, Interruption, InterruptionCause, RegionKind, RegionRequest,
-    SeriesCompletion, SeriesOutcome, SeriesReadError, SeriesReader, SeriesTermination, SeriesWriteError, SeriesWriter,
-    SkipReason, SkippedFrame,
+    CameraLostFrames, ClosingFacts, DurableWrite, FrameIndex, Interruption, InterruptionCause, RegionKind,
+    RegionRequest, SeriesCompletion, SeriesOutcome, SeriesReadError, SeriesReader, SeriesTermination, SeriesWriteError,
+    SeriesWriter, SkipReason, SkippedFrame,
 };
 
 fn closing(termination: SeriesTermination) -> ClosingFacts {
     ClosingFacts {
         termination,
         end_facts: facts(),
-        camera_dropped_frames: 0,
+        reader_pool_exhaustions: 0,
+        camera_lost_frames: CameraLostFrames::Counted(0),
     }
 }
 

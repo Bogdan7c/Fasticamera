@@ -1,0 +1,49 @@
+#version 450
+// Учебная стадия «среднее соседей одного цвета» (стенд алгоритмов, план denoise, сессия 04a). НЕ шумодав: она
+// доказывает режим шва «чтение соседей» — стадия читает окрестность пикселя из входа и пишет весь выход, без копии.
+//
+//   среднее = (сумма отсчётов одного цвета CFA в окне 3×3 с шагом 2) / их число     (только внутри кадра)
+//   выход   = текущий + s · (среднее − текущий)
+//
+// Одноцветные соседи в любой раскладке Bayer — сдвиги на 0 и ±2 по каждой оси. У края кадра берутся только
+// соседи внутри кадра (число делителя меньше 9). s — ручка «Сила» (0…1): при s = 0 выход равен входу бит-в-бит
+// (текущий + 0 · (…) = текущий для конечных чисел), при s = 1 — среднее.
+// Вход только читается, выход только пишется: другая группа не может перезаписать то, что эта ещё читает.
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+
+// Push-константы (12 байт, раскладку пишет Rust: stages/teaching_neighbour_mean.rs, `push_bytes`).
+layout(push_constant) uniform MeanPush {
+    uint width;
+    uint height;
+    float strength;
+} push;
+
+layout(set = 0, binding = 0, std430) readonly buffer InputPlane { float values[]; } input_plane;
+layout(set = 0, binding = 1, std430) writeonly buffer OutputPlane { float values[]; } output_plane;
+
+void main() {
+    uint x = gl_GlobalInvocationID.x;
+    uint y = gl_GlobalInvocationID.y;
+    if (x >= push.width || y >= push.height) {
+        return;
+    }
+    // Порядок сложения — строки сверху вниз, в строке слева направо (так же считает эталон в тестах).
+    float sum = 0.0;
+    uint count = 0u;
+    for (int dy = -2; dy <= 2; dy += 2) {
+        for (int dx = -2; dx <= 2; dx += 2) {
+            int nx = int(x) + dx;
+            int ny = int(y) + dy;
+            if (nx < 0 || ny < 0 || nx >= int(push.width) || ny >= int(push.height)) {
+                continue;
+            }
+            sum += input_plane.values[uint(ny) * push.width + uint(nx)];
+            count += 1u;
+        }
+    }
+    uint index = y * push.width + x;
+    float current = input_plane.values[index];
+    float mean = sum / float(count);
+    output_plane.values[index] = current + push.strength * (mean - current);
+}

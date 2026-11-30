@@ -3,3 +3,4 @@
 
 pub mod passthrough;
 pub mod teaching_echo;
+pub mod teaching_neighbour_mean;

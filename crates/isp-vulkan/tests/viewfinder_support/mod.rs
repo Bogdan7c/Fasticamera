@@ -513,7 +513,31 @@ pub fn parity(gpu: &ViewfinderRun, reference: &UprightReference) -> Parity {
 }
 
 /// Паритет GPU против эталона, заданного пикселями (любая основа тона).
+///
+/// Тесты паритета судят по числам меры (`max_abs`, `math_excess`, `over_one_lsb`), а не-число в эти числа
+/// не входит (оно — отдельный исход `nan_pixels`, аудит 01, S1-01). Поэтому помощник сам проваливает тест на
+/// не-числе в любой из картинок: иначе кадр с NaN прошёл бы сверку как идеальный. Кому нужен сам исход
+/// (тесты стадий проверяют, что NaN ловится) — [`measure_parity_with_pixels`].
 pub fn parity_with_pixels(gpu: &ViewfinderRun, width: u32, height: u32, reference_pixels: &[[f32; 3]]) -> Parity {
+    let parity = measure_parity_with_pixels(gpu, width, height, reference_pixels);
+    // Не-число — провал любой сверки, допуск его не прощает.
+    if let Some(nan_pixels) = parity.nan_pixels {
+        panic!(
+            "не-число в сверке паритета: {} пикс., первый ({}, {})",
+            nan_pixels.count, nan_pixels.first_x, nan_pixels.first_y
+        );
+    }
+    parity
+}
+
+/// Мера паритета как есть, вместе с исходом «не-число» (без паники): для тестов, которые судят через
+/// `Parity::math_violations` и проверяют, что не-число ловится.
+pub fn measure_parity_with_pixels(
+    gpu: &ViewfinderRun,
+    width: u32,
+    height: u32,
+    reference_pixels: &[[f32; 3]],
+) -> Parity {
     isp_vulkan::saturation::parity::compare_with_reference(
         &gpu.pixels,
         (gpu.width, gpu.height),

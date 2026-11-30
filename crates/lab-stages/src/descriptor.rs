@@ -3,6 +3,8 @@
 
 use std::fmt;
 
+use isp_vulkan::quality::MosaicStageAccess;
+
 use crate::knob::{KnobSpec, KnobSpecError};
 
 /// Имя стадии в наборе настроек: латиница, `snake_case`. Переименование ломает сохранённые наборы.
@@ -39,6 +41,9 @@ pub struct StageDescriptor {
     pub knobs: &'static [KnobSpec],
     /// Входы сверх мозаики.
     pub inputs: &'static [StageInput],
+    /// Как стадия обращается с мозаикой: поэлементно на месте или читая соседей. Единственный источник режима:
+    /// реализация `MosaicStage::access` стадии отдаёт это поле, цепочка стенда раскладывает буферы по нему.
+    pub access: MosaicStageAccess,
 }
 
 impl StageDescriptor {

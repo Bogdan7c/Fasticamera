@@ -3,14 +3,16 @@
 //!
 //! # Владение
 //! * Срез принадлежит стороне стенда ([`super::quality_side::QualitySide`]), а не продукту: продуктовый шов
-//!   `MosaicStage` остаётся как есть, срез — обёртка [`TappedChain`] вокруг цепочки стадий.
+//!   `MosaicStage` остаётся как есть, срез — обёртка [`TappedChain`] вокруг цепочки стадий (режим шва — режим
+//!   цепочки: «до» читается из входа стадии, «после» — из её выхода, то есть из мозаики).
 //! * Буферы выделяются лениво и только когда срез просили ([`TapDemand::Wanted`]): плоскость кадра 12 Мп — 48 МБ,
 //!   «до» и «после» вместе ≈ 100 МБ видеопамяти, держать их всегда нельзя.
 //!
 //! # Что в срезе
 //! Плоскость на входе шва: `f32` на отсчёт, после уровней (чёрный вычтен и обрезан снизу нулём, виньетирование и
 //! баланс белого применены, сверху — белая точка). Это значения ДО Menon, тона и вида.
-//! * «До» — плоскость как её получила цепочка стадий.
+//! * «До» — плоскость как её получила цепочка стадий (вход шва: мозаика или, при стадии «чтение соседей», отдельная
+//!   плоскость выхода уровней).
 //! * «После» — она же после включённых стадий. Если включённых стадий нет, «после» равно «до» по определению:
 //!   второй буфер не создаётся и не копируется, [`MosaicTap::planes`] отдаёт «до» дважды ([`AfterPlane::SameAsBefore`]).
 //!
@@ -26,7 +28,7 @@ use gpu_vulkan::compute::{
 use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::device_buffer::{DeviceBuffer, record_compute_pass_dependency};
 use gpu_vulkan::error::GpuError;
-use isp_vulkan::quality::{MosaicStage, MosaicStageFrame, QualityError};
+use isp_vulkan::quality::{MosaicStage, MosaicStageAccess, MosaicStageFrame, QualityError};
 use lab_stages::StageChain;
 
 use super::shader_blobs as blobs;
@@ -310,6 +312,11 @@ impl<'a> TappedChain<'a> {
 }
 
 impl MosaicStage for TappedChain<'_> {
+    fn access(&self) -> MosaicStageAccess {
+        // Срез только читает вход и выход шва: раскладку буферов решает цепочка стадий.
+        self.chain.access()
+    }
+
     fn check(&self, frame: &MosaicStageFrame<'_>) -> Result<(), QualityError> {
         if self.tap.extent != Some(frame.extent) || self.tap.before.is_none() {
             return Err(QualityError::InvalidInput {
@@ -329,7 +336,7 @@ impl MosaicStage for TappedChain<'_> {
         self.tap.record_copy(
             command_buffer,
             SLOT_BEFORE,
-            frame.mosaic,
+            frame.planes.input(),
             CopyTarget::Before,
             frame.extent,
         )?;
@@ -345,7 +352,7 @@ impl MosaicStage for TappedChain<'_> {
         self.tap.record_copy(
             command_buffer,
             SLOT_AFTER,
-            frame.mosaic,
+            frame.planes.output(),
             CopyTarget::After,
             frame.extent,
         )?;

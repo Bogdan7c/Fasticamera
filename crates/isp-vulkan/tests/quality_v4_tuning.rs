@@ -17,14 +17,15 @@ mod saturation_support;
 use ash::vk;
 use camera_contract::geometry::PixelSize;
 use gpu_vulkan::context::GpuContext;
-use gpu_vulkan::frame_sink::{FrameSink, OffscreenFrameSink, OffscreenFrameSinkDesc};
+use gpu_vulkan::frame_sink::{FrameSink, FrameSinkPublish, OffscreenFrameSink, OffscreenFrameSinkDesc};
 use gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage;
 use gpu_vulkan::kit_test_support::{read_storage_image_rgba, run_one_shot_blocking};
 use gpu_vulkan::raw_mosaic_preview::ValidArea;
+use gpu_vulkan::storage_image::StorageFormatPolicy;
 use isp_model::image::DisplayGamut;
 use isp_vulkan::quality::{
-    DemosaicProbe, DemosaicVariant, HeadroomTuning, OutputStageSkips, OutputToneModel, StabilizerMock,
-    StreamGeneration, VideoFrameInput, VideoHeadroomConfig, VideoHeadroomWorkload,
+    DemosaicProbe, DemosaicVariant, HeadroomTuning, OutputStageSkips, OutputToneModel, QualityError,
+    QualityOutputFormat, StabilizerMock, StreamGeneration, VideoFrameInput, VideoHeadroomConfig, VideoHeadroomWorkload,
 };
 use isp_vulkan::saturation::{SceneContent, synthesize_raw10};
 use saturation_support::quality_params;
@@ -42,6 +43,17 @@ fn config_with(tuning: HeadroomTuning) -> VideoHeadroomConfig {
 
 /// Один кадр синтетической сцены через цепочку V4 с настройками `config`: пиксели картинки приёмника.
 fn render_frame(context: &GpuContext, config: &VideoHeadroomConfig) -> Vec<[f32; 4]> {
+    record_frame(context, config, config.output_format.storage_policy()).unwrap()
+}
+
+/// Кадр цепочки V4 в приёмник с политикой формата `sink_policy` (может расходиться с конфигом — так моделируется откат
+/// `PreferTenBitUnorm` → fp16 на устройстве без 10-битного storage). Ошибка записи возвращается как есть; при ошибке
+/// проверяется, что приёмнику публиковать нечего (отказ случился до его первой команды).
+fn record_frame(
+    context: &GpuContext,
+    config: &VideoHeadroomConfig,
+    sink_policy: StorageFormatPolicy,
+) -> Result<Vec<[f32; 4]>, QualityError> {
     let frame = synthesize_raw10(PixelSize::new(WIDTH, HEIGHT), SceneContent::default(), 0).unwrap();
     let raw = gpu_vulkan::raw_mosaic_preview::synthetic::SyntheticRaw10::new(
         context,
@@ -61,7 +73,7 @@ fn render_frame(context: &GpuContext, config: &VideoHeadroomConfig) -> Vec<[f32;
         context,
         &OffscreenFrameSinkDesc {
             extent,
-            format_policy: config.output_format.storage_policy(),
+            format_policy: sink_policy,
             frame_slots: config.frame_slots,
             reader: ConsumerStage::Fragment,
         },
@@ -81,19 +93,72 @@ fn render_frame(context: &GpuContext, config: &VideoHeadroomConfig) -> Vec<[f32;
         sequence: 0,
         presentation_time_ns: 0,
     };
+    let mut recorded = None;
     run_one_shot_blocking(context, |command_buffer| {
         source.record_acquire_for(context, command_buffer, ConsumerStage::Compute);
-        workload.record(command_buffer, 0, &input, &mut sink).map_err(|error| {
-            gpu_vulkan::error::GpuError::InvalidState {
-                what: error.to_string(),
-            }
-        })?;
+        recorded = Some(workload.record(command_buffer, 0, &input, &mut sink));
         source.record_release_for(context, command_buffer, ConsumerStage::Compute);
         Ok(())
     })
     .unwrap();
+    if let Err(error) = recorded.unwrap() {
+        // Отказ — до первой команды приёмника: публиковать нечего, приёмник свободен для следующего кадра.
+        assert!(
+            matches!(sink.after_submit(0).unwrap(), FrameSinkPublish::NothingToPublish),
+            "кадр с ошибкой не должен публиковаться"
+        );
+        assert_eq!(sink.published_frames(), 0);
+        return Err(error);
+    }
     sink.after_submit(0).unwrap();
-    read_storage_image_rgba(sink.image(0).unwrap(), sink.last_use(0).unwrap()).unwrap()
+    Ok(read_storage_image_rgba(sink.image(0).unwrap(), sink.last_use(0).unwrap()).unwrap())
+}
+
+/// I3-06: опыт вывода встроен только в 10-битный проход. Цель fp16 при опыте — различимая ошибка до первой команды, а не
+/// кадр продуктовым шейдером («стадия стоит 0»). Оба пути: явный fp16 в конфиге и откат формата приёмника.
+#[test]
+fn output_experiment_on_a_half_float_target_is_a_distinct_error() {
+    let Some(context) = gpu_context_or_skip() else { return };
+    let experiment = HeadroomTuning {
+        output_skips: OutputStageSkips {
+            tone_base: true,
+            ..OutputStageSkips::NONE
+        },
+        ..HeadroomTuning::PRODUCT
+    };
+    // Явный fp16 в конфиге: отказ ещё в `new`, до объектов Vulkan.
+    let explicit = VideoHeadroomConfig {
+        output_format: QualityOutputFormat::HalfFloat,
+        ..config_with(experiment)
+    };
+    let extent = vk::Extent2D {
+        width: WIDTH,
+        height: HEIGHT,
+    };
+    assert!(matches!(
+        VideoHeadroomWorkload::new(&context, extent, &explicit),
+        Err(QualityError::InvalidConfig { .. })
+    ));
+    // Откат: конфиг просит 10 бит, а приёмник выдал fp16 — запись кадра отказывает.
+    let fallback = record_frame(&context, &config_with(experiment), StorageFormatPolicy::HalfFloatOnly);
+    assert!(
+        matches!(&fallback, Err(QualityError::InvalidInput { what }) if what.contains("fp16")),
+        "{:?}",
+        fallback.as_ref().map(Vec::len)
+    );
+    // Без опыта fp16 работает как раньше: кадр записан и не пустой.
+    let product_half = render_frame(
+        &context,
+        &VideoHeadroomConfig {
+            output_format: QualityOutputFormat::HalfFloat,
+            ..config_with(HeadroomTuning::PRODUCT)
+        },
+    );
+    assert!(
+        product_half.iter().any(|pixel| *pixel != product_half[0]),
+        "кадр не пустой"
+    );
+    assert_no_validation_errors(&context);
 }
 
 #[test]

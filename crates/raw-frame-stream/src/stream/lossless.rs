@@ -222,6 +222,7 @@ impl LosslessQueues {
                 queue.defects.push(StreamDefect {
                     sequence,
                     sensor_timestamp,
+                    camera_loss_before: share.camera_loss_before(),
                     reason: DefectReason::QueueFull,
                 });
                 deferred.release_unused_later(share);

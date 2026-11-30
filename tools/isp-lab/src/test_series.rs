@@ -225,7 +225,8 @@ fn write_frames(root: &Path, id: &str, sequence_count: u64, skipped: Option<u64>
         .finish(ClosingFacts {
             termination: SeriesTermination::ReachedRequestedLength,
             end_facts: facts(),
-            camera_dropped_frames: 0,
+            reader_pool_exhaustions: 0,
+            camera_lost_frames: raw_series::CameraLostFrames::Counted(0),
         })
         .unwrap();
     directory

@@ -342,3 +342,39 @@ fn look_groups_are_registered_by_name_and_do_not_extend_the_default_list() {
     assert_eq!(expand_name("look_parity").unwrap().len(), 16);
     assert!(baseline_names().iter().all(|name| !name.starts_with("look_")));
 }
+
+/// Группа пробника (04a, S1-02): работы на `Probe`, эталон пары раньше варианта; все прочие работы каталога остались на
+/// сцене своего вида (отпечатки прежних групп не меняются), и `baseline` пробник не расширяет.
+#[test]
+fn scene_probe_group_runs_on_the_probe_and_no_other_group_changed_its_scene() {
+    let probe: Vec<&CatalogEntry> = group_entries(WorkloadGroup::SceneProbe);
+    assert_eq!(
+        probe.iter().map(|entry| entry.name).collect::<Vec<_>>(),
+        [
+            "viewfinder_probe",
+            "viewfinder_probe_without_output_gamut_compression",
+            "headroom_v4_probe"
+        ]
+    );
+    assert!(probe.iter().all(|entry| entry.scene == BenchScene::Probe));
+    // Члены пары пробника без статистики AWB (как `viewfinder_awb_never(_twin)`): разница в паре только от стадии.
+    assert_eq!(
+        probe[0].kind,
+        WorkloadKind::Viewfinder {
+            variant: ViewfinderVariant::AwbNever
+        }
+    );
+    assert_eq!(
+        probe[1].kind,
+        WorkloadKind::Viewfinder {
+            variant: ViewfinderVariant::WithoutAwbNever {
+                stage: AblatedStage::OutputGamutCompression
+            }
+        }
+    );
+    assert_eq!(WorkloadGroup::by_name("scene_probe"), Some(WorkloadGroup::SceneProbe));
+    for entry in entries().filter(|entry| entry.group != WorkloadGroup::SceneProbe) {
+        assert_eq!(entry.scene, BenchScene::KindDefault, "{}", entry.name);
+    }
+    assert!(baseline_names().iter().all(|name| !name.contains("probe")));
+}

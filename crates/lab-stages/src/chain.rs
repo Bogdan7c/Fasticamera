@@ -9,12 +9,20 @@
 //! Цепочка сама — [`MosaicStage`]: цепочку V4 зовут с ней одной. Между включёнными стадиями цепочка ставит
 //! барьер «запись → чтение». Нет включённых стадий — [`StageChain::slot`] отдаёт `MosaicStageSlot::Empty`, и
 //! цепочка V4 не записывает ни одной лишней команды (картинка как в продукте).
+//!
+//! # Режим и буферы
+//! Режим цепочки ([`MosaicStage::access`]) считается на каждый кадр по включённым стадиям: есть стадия «чтение
+//! соседей» — цепочка просит у цепочки V4 вход, черновик и выход, иначе правит мозаику на месте. Какой буфер
+//! получает каждая стадия, решает модуль `chain_route` (пинг-понг без копий); цепочка V4 об этом не знает.
 
 use ash::vk;
 use gpu_vulkan::context::GpuContext;
-use gpu_vulkan::device_buffer::record_compute_pass_dependency;
-use isp_vulkan::quality::{MosaicStage, MosaicStageFrame, MosaicStageSlot, QualityError};
+use gpu_vulkan::device_buffer::{DeviceBuffer, record_compute_pass_dependency};
+use isp_vulkan::quality::{
+    MosaicStage, MosaicStageAccess, MosaicStageFrame, MosaicStagePlanes, MosaicStageSlot, NeighbourPlanes, QualityError,
+};
 
+use crate::chain_route::{ChainBuffer, StageStep, chain_access, plan_steps};
 use crate::descriptor::StageId;
 use crate::registry::{StageCreateError, StageRegistry};
 use crate::settings::{SettingsSet, StageActivity};
@@ -117,29 +125,97 @@ impl StageChain {
             .iter()
             .filter(|entry| entry.activity == StageActivity::Enabled)
     }
+
+    /// Режимы включённых стадий по порядку цепочки.
+    fn enabled_accesses(&self) -> Vec<MosaicStageAccess> {
+        self.enabled().map(|entry| entry.stage.access()).collect()
+    }
+
+    /// Шаги кадра: буферы каждой включённой стадии. Кадр, разложенный не под режим цепочки, — отказ: стадии
+    /// получили бы не те буферы.
+    fn plan_for(&self, frame: &MosaicStageFrame<'_>) -> Result<Vec<StageStep>, QualityError> {
+        let accesses = self.enabled_accesses();
+        let expected = chain_access(&accesses);
+        if frame.planes.access() != expected {
+            return Err(QualityError::InvalidInput {
+                what: format!(
+                    "цепочке стадий нужен режим {expected:?}, а кадр разложен под {:?}",
+                    frame.planes.access()
+                ),
+            });
+        }
+        // Три буфера кадра «чтение соседей» обязаны быть разными: иначе пинг-понг шагов писал бы туда, откуда
+        // читает. Проверка дешёвая (сравнение хэндлов) и идёт до первой команды кадра.
+        if let MosaicStagePlanes::ReadNeighbours(neighbours) = &frame.planes {
+            neighbours.check_distinct()?;
+        }
+        Ok(plan_steps(&accesses)?)
+    }
+}
+
+/// Буфер кадра по его роли в цепочке стадий.
+fn chain_buffer<'frame>(
+    planes: &MosaicStagePlanes<'frame>,
+    buffer: ChainBuffer,
+) -> Result<&'frame DeviceBuffer, QualityError> {
+    match (planes, buffer) {
+        (MosaicStagePlanes::InPlace { mosaic }, ChainBuffer::Output) => Ok(mosaic),
+        (MosaicStagePlanes::ReadNeighbours(neighbours), ChainBuffer::Input) => Ok(neighbours.input),
+        (MosaicStagePlanes::ReadNeighbours(neighbours), ChainBuffer::Scratch) => Ok(neighbours.scratch),
+        (MosaicStagePlanes::ReadNeighbours(neighbours), ChainBuffer::Output) => Ok(neighbours.output),
+        // Поэлементному кадру одолжена только мозаика; `plan_steps` других буферов для него не назначает.
+        (MosaicStagePlanes::InPlace { .. }, ChainBuffer::Input | ChainBuffer::Scratch) => {
+            Err(QualityError::InvalidInput {
+                what: format!("шагу цепочки стадий нужен буфер {buffer:?}, а кадр поэлементный"),
+            })
+        }
+    }
+}
+
+/// Кадр одной стадии цепочки: те же размер, слот и поток, буферы — по шагу.
+fn step_frame<'frame>(
+    frame: &MosaicStageFrame<'frame>,
+    step: StageStep,
+) -> Result<MosaicStageFrame<'frame>, QualityError> {
+    let planes = match step {
+        StageStep::InPlace { buffer } => MosaicStagePlanes::InPlace {
+            mosaic: chain_buffer(&frame.planes, buffer)?,
+        },
+        StageStep::ReadNeighbours { input, scratch, output } => MosaicStagePlanes::ReadNeighbours(NeighbourPlanes {
+            input: chain_buffer(&frame.planes, input)?,
+            scratch: chain_buffer(&frame.planes, scratch)?,
+            output: chain_buffer(&frame.planes, output)?,
+        }),
+    };
+    Ok(MosaicStageFrame { planes, ..*frame })
 }
 
 impl MosaicStage for StageChain {
+    fn access(&self) -> MosaicStageAccess {
+        chain_access(&self.enabled_accesses())
+    }
+
     fn check(&self, frame: &MosaicStageFrame<'_>) -> Result<(), QualityError> {
-        for entry in self.enabled() {
-            entry.stage.check(frame)?;
+        let steps = self.plan_for(frame)?;
+        for (entry, step) in self.enabled().zip(steps) {
+            entry.stage.check(&step_frame(frame, step)?)?;
         }
         Ok(())
     }
 
     fn record(&mut self, command_buffer: vk::CommandBuffer, frame: &MosaicStageFrame<'_>) -> Result<(), QualityError> {
-        let mut first = true;
-        for entry in self
+        let steps = self.plan_for(frame)?;
+        let enabled = self
             .entries
             .iter_mut()
-            .filter(|entry| entry.activity == StageActivity::Enabled)
-        {
-            // Барьер перед первой стадией ставит цепочка V4; между стадиями — мы.
-            if !first {
+            .filter(|entry| entry.activity == StageActivity::Enabled);
+        for (position, (entry, step)) in enabled.zip(steps).enumerate() {
+            // Барьер перед первой стадией ставит цепочка V4; между стадиями — мы (запись прошлой стадии видна
+            // следующей, а её чтения закончены до перезаписи того же буфера через шаг).
+            if position > 0 {
                 record_compute_pass_dependency(&self.context, command_buffer);
             }
-            entry.stage.record(command_buffer, frame)?;
-            first = false;
+            entry.stage.record(command_buffer, &step_frame(frame, step)?)?;
         }
         Ok(())
     }

@@ -29,7 +29,7 @@ mod scenes;
 
 pub use self::allowance::{ErrorAllowance, HALF_LSB, MATH_EXCESS_TOLERANCE, ONE_LSB};
 pub use self::frame::SyntheticRawFrame;
-pub use self::metrics::{Parity, compare_with_reference, storage_step};
+pub use self::metrics::{NanPixels, Parity, compare_with_reference, storage_step};
 pub use self::ruler::{ParityError, ParityMeasure, ParityRuler};
 pub use self::scenes::{
     HEIGHT_OF_SYNTHETIC_SCENES, SceneCalibration, WIDTH_OF_SYNTHETIC_SCENES, bright_saturated_scene, hsv_to_rgb,

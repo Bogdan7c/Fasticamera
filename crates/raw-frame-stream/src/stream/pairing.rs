@@ -35,11 +35,14 @@ impl HubState {
             deferred.return_untouched_later(frame);
             return OfferOutcome::StaleEpoch;
         }
+        // Метки показываемой эпохи идут подряд в порядке съёмки: здесь видна дыра, если камера кадр не донесла.
+        let camera_loss_before = self.watch_camera_losses(epoch, offered.sensor_timestamp, deferred);
         self.expire_pending(now, deferred);
         let pending = PendingFrame {
             sequence: self.allocate_sequence(),
             sensor_timestamp: offered.sensor_timestamp,
             acquire_fence: offered.acquire_fence,
+            camera_loss_before,
             frame: offered.frame,
             arrived_at: now,
         };

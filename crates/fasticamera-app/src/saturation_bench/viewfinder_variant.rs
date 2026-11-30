@@ -55,6 +55,12 @@ pub fn configure(variant: ViewfinderVariant, base: ViewfinderSaturationConfig) -
             stages: IspStageSet::ALL.without(isp_stage(stage)),
             ..base
         },
+        ViewfinderVariant::WithoutAwbNever { stage } => ViewfinderSaturationConfig {
+            stages: IspStageSet::ALL
+                .without(IspStage::AwbStatistics)
+                .without(isp_stage(stage)),
+            ..base
+        },
         ViewfinderVariant::Minimal => ViewfinderSaturationConfig {
             stages: minimal_stages(),
             ..base
@@ -181,6 +187,28 @@ mod tests {
                 base().awb_statistics_every_n_frames
             );
         }
+    }
+
+    /// 04a: вариант пары пробника — ровно «эталон `AwbNever` минус одна стадия», никакого другого отличия.
+    #[test]
+    fn without_awb_never_is_awb_never_minus_exactly_one_stage() {
+        let reference = configure(ViewfinderVariant::AwbNever, base());
+        let variant = configure(
+            ViewfinderVariant::WithoutAwbNever {
+                stage: AblatedStage::OutputGamutCompression,
+            },
+            base(),
+        );
+        assert_eq!(
+            enabled(variant.stages),
+            enabled(reference.stages.without(IspStage::OutputGamutCompression))
+        );
+        assert!(!variant.stages.contains(IspStage::AwbStatistics));
+        assert!(reference.stages.contains(IspStage::OutputGamutCompression));
+        assert_eq!(
+            variant.awb_statistics_every_n_frames,
+            reference.awb_statistics_every_n_frames
+        );
     }
 
     #[test]

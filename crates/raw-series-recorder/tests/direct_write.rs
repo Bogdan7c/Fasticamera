@@ -123,7 +123,7 @@ fn record_and_read_back(
     assert!(verify(&last.directory).expect("проверка").is_usable());
     let raw = fs::read(last.directory.join("frames.bin")).expect("frames.bin");
     rig.assert_no_leaked_leases();
-    (summary, raw)
+    (*summary, raw)
 }
 
 #[test]

@@ -104,17 +104,45 @@ pub trait WallClockPort: Send + Sync {
     fn now(&self) -> WallClockReading;
 }
 
-/// Сколько кадров камера потеряла ДО раздачи потребителям (кончился пул буферов). Такие кадры
-/// не получают номера потока, поэтому в журнал серии как пропуски попасть не могут; рекордер
-/// считает дельту за серию и кладёт её в итог (`LastSeries::camera_dropped_frames`).
+/// Накопленные с начала жизни потока счётчики, которые рекордер переносит в итог серии. Только растут;
+/// за серию рекордер берёт разность «при закрытии минус при начале» ([`StreamLossTotals::since`]).
+///
+/// Потерь камеры здесь нет: это свойство кадра (`RawFrameLease::camera_loss_before`), и рекордер
+/// складывает его ровно по кадрам серии — разность счётчика захватила бы дыры до первого кадра серии
+/// и после последнего. Исчерпание пула — событие прохода слива reader-а, а не кадра: к кадру его не
+/// привязать, поэтому оно остаётся разностью (окно чуть шире серии: от снимка до включения приёма до
+/// закрытия; для признака «пул впритык» это не важно).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StreamLossTotals {
+    /// Сколько раз reader камеры упёрся в предел пула. Кадр при этом НЕ потерян: он ждёт в очереди
+    /// reader-а, приходит позже и получает номер потока, как все (в журнале серии он есть).
+    pub reader_pool_exhaustions: u64,
+}
+
+impl StreamLossTotals {
+    /// Приращение с момента `start`. Счётчики монотонны; «стало меньше» (чужой сброс) даёт ноль, а не
+    /// перенос через ноль.
+    pub fn since(self, start: StreamLossTotals) -> StreamLossTotals {
+        StreamLossTotals {
+            reader_pool_exhaustions: self
+                .reader_pool_exhaustions
+                .saturating_sub(start.reader_pool_exhaustions),
+        }
+    }
+}
+
+/// Откуда рекордер берёт счётчики потока за серию. Считает их не рекордер: исчерпание пула видит
+/// сторона reader-а (потери камеры приходят с каждым кадром, см. [`StreamLossTotals`]).
 pub trait StreamLossPort: Send + Sync {
-    /// Накопленный с начала жизни потока счётчик (только растёт).
-    fn camera_dropped_frames_total(&self) -> u64;
+    /// Текущие накопленные значения.
+    fn loss_totals(&self) -> StreamLossTotals;
 }
 
 impl StreamLossPort for RawFrameStream {
-    fn camera_dropped_frames_total(&self) -> u64 {
-        self.counters().dropped_pool_exhausted
+    fn loss_totals(&self) -> StreamLossTotals {
+        StreamLossTotals {
+            reader_pool_exhaustions: self.counters().dropped_pool_exhausted,
+        }
     }
 }
 

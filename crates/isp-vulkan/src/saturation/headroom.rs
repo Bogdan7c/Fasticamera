@@ -7,11 +7,14 @@
 //!
 //! # Откуда умолчания
 //! * кадр 4096×2304 (16:9, основная камера на 60 к/с) — `VideoHeadroomWorkload::new` («на телефоне — 4096×2304»);
-//! * временной шумодав ВЫКЛЮЧЕН (решение владельца 169: прототип шумодава не входит в цену по умолчанию);
-//!   включается параметром [`HeadroomSaturationConfig::with_temporal_denoise_reference`] только «справочно»;
-//! * остальное — `VideoHeadroomConfig::default()` (2 слота, 16×16, формат вывода 10 бит UNORM).
+//! * цепочка — `VideoHeadroomConfig::default()`, то же умолчание, что у стенда V4 в видоискателе (2 слота, рабочая
+//!   группа 128×2, формат вывода 10 бит UNORM, временной шумодав ВЫКЛЮЧЕН — решение владельца 169: прототип шумодава
+//!   не входит в цену по умолчанию); прототип включается [`HeadroomSaturationConfig::with_temporal_denoise_reference`]
+//!   только «справочно».
 //!
 //! # Приёмник и публикация
+//! Описание приёмника — `VideoHeadroomConfig::frame_sink_desc` (читатель — compute), как у стенда в видоискателе:
+//! барьеры кадра те же, значит, и кадр тот же. До 04a здесь стоял читатель `Fragment` (цифры 16a/16b сняты с ним).
 //! `FrameSink::after_submit` вызывается из `release_slot_after_fence`: стенд владеет отправкой, а у
 //! `OffscreenFrameSink` это только учёт публикации (семафоров нет), поэтому порядок безопасен.
 
@@ -32,8 +35,8 @@ use super::scene::{SceneContent, check_raw10_size};
 use super::source::RawFrameHolder;
 use super::viewfinder::{PASS_LOG_CAPACITY_FRAMES, check_source_size};
 use crate::quality::{
-    HeadroomRecordOutcome, HeadroomTimingCollect, StreamGeneration, TemporalDenoiseConfig, VideoFrameInput,
-    VideoHeadroomConfig, VideoHeadroomWorkload,
+    HeadroomRecordOutcome, HeadroomTimingCollect, StreamGeneration, VideoFrameInput, VideoHeadroomConfig,
+    VideoHeadroomWorkload,
 };
 
 /// Кадр бенча V4: основная камера 16:9 на 60 к/с.
@@ -46,7 +49,7 @@ const FRAME_PERIOD_NS_AT_60_FPS: u64 = 16_666_667;
 pub struct HeadroomSaturationConfig {
     /// Размер кадра (RAW10): ширина кратна 4, высота кратна 2.
     pub frame_size: PixelSize,
-    /// Настройки стенда V4 (по умолчанию — продуктовые, но без шумодава).
+    /// Настройки стенда V4 (по умолчанию — `VideoHeadroomConfig::default()`, общее с видоискателем, без шумодава).
     pub headroom: VideoHeadroomConfig,
     /// Содержимое синтетического кадра.
     pub content: SceneContent,
@@ -58,13 +61,7 @@ impl Default for HeadroomSaturationConfig {
     fn default() -> Self {
         Self {
             frame_size: HEADROOM_FRAME_SIZE,
-            headroom: VideoHeadroomConfig {
-                temporal_denoise: TemporalDenoiseConfig {
-                    enabled: false,
-                    ..TemporalDenoiseConfig::default()
-                },
-                ..VideoHeadroomConfig::default()
-            },
+            headroom: VideoHeadroomConfig::default(),
             content: SceneContent::default(),
             raw10_row_padding_bytes: 0,
         }
@@ -84,6 +81,14 @@ impl HeadroomSaturationConfig {
         check_raw10_size(self.frame_size)?;
         self.headroom.validate()?;
         Ok(())
+    }
+
+    /// Описание приёмника кадра работы: общее со стендом в видоискателе (`VideoHeadroomConfig::frame_sink_desc`).
+    pub fn frame_sink_desc(&self) -> OffscreenFrameSinkDesc {
+        self.headroom.frame_sink_desc(ash::vk::Extent2D {
+            width: self.frame_size.width,
+            height: self.frame_size.height,
+        })
     }
 
     /// Метки проходов в порядке записи: шумодав выключен — проходов 10, включён — 11.
@@ -137,15 +142,7 @@ impl HeadroomSaturation {
             height: config.frame_size.height,
         };
         let workload = VideoHeadroomWorkload::new(context, extent, &config.headroom)?;
-        let sink = OffscreenFrameSink::new(
-            context,
-            &OffscreenFrameSinkDesc {
-                extent,
-                format_policy: config.headroom.output_format.storage_policy(),
-                frame_slots: config.headroom.frame_slots,
-                reader: ConsumerStage::Fragment,
-            },
-        )?;
+        let sink = OffscreenFrameSink::new(context, &config.frame_sink_desc())?;
         let labels = config.pass_labels();
         Ok(Self {
             times: PassTimeLog::new(&labels, PASS_LOG_CAPACITY_FRAMES),
@@ -318,5 +315,11 @@ impl HeadroomSaturation {
         let image = self.sink.image(slot).ok_or_else(missing)?;
         let last_use = self.sink.last_use(slot).ok_or_else(missing)?;
         Ok(read_storage_image_rgba(image, last_use)?)
+    }
+    /// Последнее использование картинки последнего кадра у приёмника: после законченного кадра — чтение на стадии
+    /// читателя из описания приёмника (`SampledRead(Compute)`, как у стенда в видоискателе). Тесты сверяют по нему
+    /// барьеры, которые работа действительно записала.
+    pub fn last_output_use(&self) -> Option<gpu_vulkan::storage_image::StorageImagePreviousUse> {
+        self.sink.last_use(self.last_recorded_slot?)
     }
 }

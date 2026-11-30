@@ -4,6 +4,7 @@
 //! `hub` (замок и порядок замков), `state` (эпохи, пул), `pairing` (спаривание),
 //! `publish` (раздача), `viewfinder_cell` (политика видоискателя), `deferred` (возвраты вне замка).
 
+mod camera_loss_watch;
 mod deferred;
 mod hub;
 mod lossless;
@@ -26,8 +27,8 @@ use serde::Serialize;
 use shell_contract::sync_fence::GpuWaitFence;
 
 use crate::config::RawFrameStreamConfig;
-use crate::counters::RawStreamCounters;
 use crate::counters::StreamAccounting;
+use crate::counters::{CameraLossBeforeFrame, CameraLossCounters, RawStreamCounters};
 use crate::lease::RawFrameLease;
 use crate::pool::PoolPlan;
 use crate::producer_frame::ProducerFrame;
@@ -115,6 +116,8 @@ pub enum DefectReason {
 pub struct StreamDefect {
     pub sequence: FrameSequence,
     pub sensor_timestamp: SensorTimestamp,
+    /// Потери камеры перед этим кадром (как у лизинга): кадр выпал из очереди, но дыра перед ним была.
+    pub camera_loss_before: CameraLossBeforeFrame,
     pub reason: DefectReason,
 }
 
@@ -164,6 +167,11 @@ impl RawFrameStream {
 
     pub fn counters(&self) -> RawStreamCounters {
         self.hub.accounting.snapshot()
+    }
+
+    /// Потери камеры с создания потока: дыры в метках сенсора показываемой эпохи (не исчерпания пула).
+    pub fn camera_losses(&self) -> CameraLossCounters {
+        self.hub.accounting.camera_loss_snapshot()
     }
 
     /// Переключает политику видоискателя на ходу (A/B на телефоне, решение 53). Зовёт только
@@ -229,7 +237,8 @@ impl RawFrameProducer {
             .with_state(|state, deferred| state.offer_capture_result(epoch, details, now, deferred))
     }
 
-    /// Reader ответил «все буферы на руках» — посчитать (`dropped_pool_exhausted`).
+    /// Reader ответил «все буферы на руках» — посчитать (`dropped_pool_exhausted`). Это не потеря кадра:
+    /// кадр остаётся в очереди reader-а и будет предложен следующим проходом слива.
     pub fn note_pool_exhausted(&self, epoch: StreamEpoch) {
         self.hub.with_state(|state, _| {
             // Считаем только текущую эпоху: отказ reader-а прошлой сессии к новой не относится.
@@ -240,6 +249,23 @@ impl RawFrameProducer {
                 state.note_standby_pool_exhausted(epoch);
             }
         })
+    }
+
+    /// Владелец запроса (бэкенд камеры) намеренно остановил повторяющийся запрос эпохи `epoch` (пауза
+    /// потока, «поток не нужен»): кадры, что ещё придут (хвост запроса в пути, разовые снимки), не судятся
+    /// как потери камеры — темпа больше нет. Сессия и эпоха при этом живут. Чужая эпоха — no-op.
+    pub fn note_repeating_request_stopped(&self, epoch: StreamEpoch) {
+        self.hub
+            .with_state(|state, deferred| state.note_repeating_request_stopped(epoch, deferred))
+    }
+
+    /// Повторяющийся запрос эпохи `epoch` снова пошёл после остановки: опора темпа начинается с нуля,
+    /// и интервал «длиной в паузу» потерей не считается. Звать ДО отправки запроса камере: первый кадр
+    /// может прийти раньше, чем вернётся вызов. Смена параметров идущего запроса — НЕ возобновление
+    /// (опора не сбрасывается). Чужая эпоха — no-op.
+    pub fn note_repeating_request_resumed(&self, epoch: StreamEpoch) {
+        self.hub
+            .with_state(|state, deferred| state.note_repeating_request_resumed(epoch, deferred))
     }
 
     /// Пиксели кадра скопированы через CPU (отладочная проба инварианта 1).

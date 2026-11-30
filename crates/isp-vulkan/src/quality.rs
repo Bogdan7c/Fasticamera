@@ -41,7 +41,9 @@ pub use self::demosaic::{MenonPass, QualityDemosaic};
 pub use self::error::QualityError;
 pub use self::frame_params::CfaCode;
 pub use self::input::{StreamGeneration, VideoFrameInput};
-pub use self::mosaic_stage::{MosaicStage, MosaicStageFrame, MosaicStageSlot};
+pub use self::mosaic_stage::{
+    MosaicStage, MosaicStageAccess, MosaicStageFrame, MosaicStagePlanes, MosaicStageSlot, NeighbourPlanes,
+};
 pub use self::planes::{LinearRgbPlanes, QualityPlanes};
 pub use self::temporal::{HistoryState, HistoryUse, TemporalDenoise};
 pub use self::timing::{HeadroomPass, HeadroomTimingCollect, HeadroomTimings, PassTiming};

@@ -28,7 +28,13 @@ impl HubState {
             capture,
         };
         let frame: Box<dyn ProducerFrame> = pending.frame;
-        let lease = SharedFrame::lease(passport, frame, pending.acquire_fence, self.accounting.clone());
+        let lease = SharedFrame::lease(
+            passport,
+            frame,
+            pending.acquire_fence,
+            pending.camera_loss_before,
+            self.accounting.clone(),
+        );
         StreamAccounting::bump(&self.accounting.frames_published);
 
         self.give_to_viewfinder(&lease, deferred);

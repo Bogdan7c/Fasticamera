@@ -318,7 +318,8 @@ pub fn write_motion_series(root: &Path, id: &str, spec: &MotionSeriesSpec) -> Pa
         .finish(ClosingFacts {
             termination: SeriesTermination::ReachedRequestedLength,
             end_facts: facts(),
-            camera_dropped_frames: 0,
+            reader_pool_exhaustions: 0,
+            camera_lost_frames: raw_series::CameraLostFrames::Counted(0),
         })
         .unwrap();
     directory

@@ -182,7 +182,7 @@ fn check_zero_copy_and_buffers(observation: &RawStreamObservation, violations: &
     let must_be_zero = [
         ("копий пикселей через CPU (cpu_copies)", stream.cpu_copies),
         (
-            "кадров, потерянных из-за исчерпания пула (dropped_pool_exhausted)",
+            "исчерпаний пула показываемой эпохи, кадр задержан, а не потерян (dropped_pool_exhausted)",
             stream.dropped_pool_exhausted,
         ),
         ("исчерпаний пула у читателя (pool_exhausted)", reader.pool_exhausted),
