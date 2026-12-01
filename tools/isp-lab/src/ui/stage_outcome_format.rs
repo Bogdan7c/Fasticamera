@@ -36,7 +36,9 @@ pub(super) fn stage_outcome_text(outcome: &StageFrameOutcome) -> Option<String> 
 /// Причина учёта памяти словами.
 pub(super) fn restart_reason_text(reason: &RestartReason) -> String {
     match reason {
-        RestartReason::FirstFrame => "первый кадр".to_owned(),
+        RestartReason::FirstFrame => {
+            "первый кадр — инициализация памяти (до = после; перейдите на кадр 2+ или нажмите Пробел)".to_owned()
+        }
         RestartReason::Requested(cause) => format!("сброс — {}", reset_cause_text(*cause)),
         RestartReason::StreamChanged => "другой поток камеры".to_owned(),
         RestartReason::OutOfOrder { memory, frame } => {
@@ -163,7 +165,7 @@ mod tests {
         }));
         assert_eq!(
             stage_outcome_text(&unreliable).as_deref(),
-            Some("память начата заново: совмещение ненадёжно — модуль движения ошибается до 3.46 px, допуск 0.50 px")
+            Some("память начата заново: совмещение ненадёжно — модуль движения ошибается до 3.46 px, допуск 0.60 px")
         );
         let order = RestartReason::OutOfOrder {
             memory: FrameSequence(9),

@@ -210,6 +210,11 @@ impl LensShadingMapBuffer {
         })
     }
 
+    /// Проверяет, поместится ли решение `step` над `valid_area` в буфер, БЕЗ записи (для проверок до мутации слота).
+    pub(crate) fn check(&self, step: &LensShadingStep, valid_area: PixelSize) -> Result<(), LensShadingMapError> {
+        check_lens_shading_step(step, valid_area, self.limits)
+    }
+
     /// Приводит содержимое к решению `step` над полезной областью `valid_area`. Пишет в буфер только если
     /// оно изменилось; карта больше лимита — ошибка и буфер НЕ тронут.
     pub(crate) fn prepare(

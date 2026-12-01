@@ -291,11 +291,22 @@ impl Sides {
                     .map(PlaneViewfinderSide::motion_demands),
             };
             if let Some(side_demands) = side_demands {
-                demands.gyro |= side_demands.gyro;
-                demands.gyro_and_image |= side_demands.gyro_and_image;
+                demands.merge(side_demands);
             }
         }
         demands
+    }
+
+    /// Начала ли хоть одна стадия сторон `sides` опорную память заново на последнем кадре.
+    pub(crate) fn any_anchor_restarted(&self, path: IspPath, sides: &[SideSource]) -> bool {
+        sides.iter().any(|source| match path {
+            IspPath::Quality => self
+                .existing_quality(*source)
+                .is_some_and(QualitySide::any_anchor_restarted_last_frame),
+            IspPath::Viewfinder => self
+                .existing_plane_viewfinder(*source)
+                .is_some_and(PlaneViewfinderSide::any_anchor_restarted_last_frame),
+        })
     }
 
     /// Подаёт факты кадра стадиям сторон `sides` пути `path` (до записи кадра).

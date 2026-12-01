@@ -16,7 +16,7 @@ use denoise_model::RestartReason;
 use gpu_vulkan::kit_test_support::read_storage_image_rgba;
 use isp_vulkan::quality::StreamGeneration;
 use lab_stages::stages::teaching_echo;
-use lab_stages::stages::temporal::common_knobs::{ALIGNMENT, ALIGNMENT_TOLERANCE};
+use lab_stages::stages::temporal::common_knobs::{ALIGNMENT, ALIGNMENT_TOLERANCE, MEMORY_FORM};
 use lab_stages::stages::temporal::{clamp, noise_check};
 use lab_stages::{SettingsSet, StageActivity, StageFrameOutcome, StageId, StageMemoryState, StageRestart};
 
@@ -142,19 +142,61 @@ fn both_candidates_fold_a_moving_series_with_image_alignment_through_the_engine(
     assert_no_validation_errors(&kit);
 }
 
+/// Набор с одной включённой стадией, выбранным совмещением и формой памяти.
+fn temporal_set_with_form(stage: StageId, alignment: &str, memory_form: &str) -> SettingsSet {
+    let mut set = temporal_set(stage, alignment);
+    set.set_choice(stage, MEMORY_FORM.id, memory_form).unwrap();
+    set
+}
+
 #[test]
 fn motion_is_asked_only_for_stages_that_declare_it_and_want_it() {
     let dir = TestDir::new("temporal-demand");
     let Some(mut kit) = kit_or_skip(dir.path()) else { return };
-    let cases: [(SettingsSet, bool, bool); 4] = [
-        (temporal_set(noise_check::STAGE.id, "gyro_and_image"), false, true),
-        (temporal_set(noise_check::STAGE.id, "gyro"), true, false),
+    // (набор, pairwise gyro, pairwise gyro+image, anchor gyro, anchor gyro+image)
+    let cases: [(SettingsSet, bool, bool, bool, bool); 6] = [
+        // По умолчанию стадия noise_check использует опорную память (05c) и просит прямое движение к опоре.
+        (
+            temporal_set(noise_check::STAGE.id, "gyro_and_image"),
+            false,
+            false,
+            false,
+            true,
+        ),
+        (temporal_set(noise_check::STAGE.id, "gyro"), false, false, true, false),
+        // При переключении формы памяти на «За кадром» (сессия 05) стадия просит попарное движение.
+        (
+            temporal_set_with_form(noise_check::STAGE.id, "gyro_and_image", "frame_following"),
+            false,
+            true,
+            false,
+            false,
+        ),
+        (
+            temporal_set_with_form(noise_check::STAGE.id, "gyro", "frame_following"),
+            true,
+            false,
+            false,
+            false,
+        ),
         // «Штатив» движения не просит.
-        (temporal_set(noise_check::STAGE.id, "tripod"), false, false),
+        (
+            temporal_set(noise_check::STAGE.id, "tripod"),
+            false,
+            false,
+            false,
+            false,
+        ),
         // Учебная стадия входа «движение камеры» не объявляет.
-        (super::core_tests::enabled(teaching_echo::STAGE.id), false, false),
+        (
+            super::core_tests::enabled(teaching_echo::STAGE.id),
+            false,
+            false,
+            false,
+            false,
+        ),
     ];
-    for (set, gyro, gyro_and_image) in cases {
+    for (set, gyro, gyro_and_image, anchor_gyro, anchor_gyro_and_image) in cases {
         let mut series = open_motion(&dir, set);
         run_frame(
             &mut kit,
@@ -167,7 +209,15 @@ fn motion_is_asked_only_for_stages_that_declare_it_and_want_it() {
         )
         .unwrap();
         let demands = series.sides.motion_demands(IspPath::Quality, &[SideSource::SetA]);
-        assert_eq!((demands.gyro, demands.gyro_and_image), (gyro, gyro_and_image));
+        assert_eq!(
+            (
+                demands.gyro,
+                demands.gyro_and_image,
+                demands.anchor_gyro,
+                demands.anchor_gyro_and_image,
+            ),
+            (gyro, gyro_and_image, anchor_gyro, anchor_gyro_and_image)
+        );
         // Подача движения помнит кадр всегда (время кадра), даже когда ответ не просили.
         assert_eq!(series.stage_facts.motion_feed().remembered_frame(), Some(0));
     }
@@ -248,7 +298,32 @@ fn the_count_map_view_shows_the_layer_count_map_by_its_colour_rule() {
         .unwrap()
         .count_map()
         .expect("у временной стадии есть карта");
-    let counts = denoise_vulkan::layout::decode_counts(&map.counts.read_back_blocking().unwrap());
+    let counts: Vec<denoise_vulkan::CountSample> = match map.storage {
+        lab_stages::StageCountStorage::HalfFloatBuffer(buf) => {
+            denoise_vulkan::layout::decode_counts(&buf.read_back_blocking().unwrap())
+        }
+        lab_stages::StageCountStorage::ByteImage { image, cell_extent } => {
+            let bytes = image
+                .read_bytes_blocking(gpu_vulkan::storage_image::StorageImagePreviousUse::SampledRead(
+                    gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage::Compute,
+                ))
+                .unwrap();
+            let w = map.extent.width as usize;
+            let h = map.extent.height as usize;
+            let cw = cell_extent.width as usize;
+            let mut out = Vec::with_capacity(w * h);
+            for y in 0..h {
+                for x in 0..w {
+                    let dec = denoise_model::anchored::ByteCount::decode(bytes[(y / 2) * cw + (x / 2)]);
+                    out.push(denoise_vulkan::CountSample {
+                        frames: dec.frames,
+                        saturation: dec.saturation,
+                    });
+                }
+            }
+            out
+        }
+    };
     let limit = map.limit_frames;
     let (image, last_use) = series
         .sides
@@ -374,6 +449,8 @@ fn windowless_snapshots_of_the_count_map_and_the_viewfinder_form_name_the_outcom
             series: series_dir.clone(),
             comparison: snapshot_comparison(view),
             size,
+            zoom: None,
+            center: None,
             frame: Some(3),
             path,
             set_a: Some(temporal_set(noise_check::STAGE.id, "gyro_and_image")),

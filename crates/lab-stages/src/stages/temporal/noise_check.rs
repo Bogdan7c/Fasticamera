@@ -9,7 +9,7 @@
 use denoise_model::{FoldStrength, NoiseCheckParams, ShadowLevel, ShadowStrictness, Strictness, TemporalVariant};
 use isp_vulkan::quality::MosaicStageAccess;
 
-use super::common_knobs::{ACCUMULATION_LIMIT, ALIGNMENT, ALIGNMENT_TOLERANCE, SAMPLER, missing};
+use super::common_knobs::{ACCUMULATION_LIMIT, ALIGNMENT, ALIGNMENT_TOLERANCE, MEMORY_FORM, SAMPLER, missing};
 use super::{TEMPORAL_INPUTS, TemporalLabStage};
 use crate::descriptor::{StageDescriptor, StageId};
 use crate::knob::{KnobId, KnobScale, KnobSpec, KnobUnit, StageKnob};
@@ -77,6 +77,7 @@ pub const STAGE: StageDescriptor = StageDescriptor {
            которое объяснимо шумом этого ISO, складывается; необъяснимое (движение, другой предмет) — память в этом \
            месте отбрасывается. Решает по ячейке 2×2 мозаики.",
     knobs: &[
+        StageKnob::Choice(MEMORY_FORM),
         StageKnob::Number(STRENGTH),
         StageKnob::Number(STRICTNESS),
         StageKnob::Number(SHADOW_STRICTNESS),

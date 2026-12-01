@@ -11,8 +11,8 @@
 //! он начнёт память заново, а не сложит кадр.
 
 use camera_motion::{GyroUnavailable, ImageVerdict, NoMotionReason};
-use denoise_model::{FrameAlignment, FrameExposure, NoiseThresholds};
-use denoise_vulkan::TemporalFrameFacts;
+use denoise_model::{FrameAlignment, FrameExposure, MemoryForm, NoiseThresholds};
+use denoise_vulkan::{AlignmentReference, TemporalFrameFacts};
 use noise_model::NoModelReason;
 
 use super::common_knobs::AlignmentChoice;
@@ -54,8 +54,12 @@ fn motion_placeholder() -> FrameAlignment {
     FrameAlignment::Unavailable(placeholder_reason())
 }
 
-/// Переводит факты кадра стенда в факты временного слоя по правилу совмещения стадии.
-pub fn map_frame_facts(facts: &StageFrameFacts<'_>, alignment: AlignmentChoice) -> MappedFacts {
+/// Переводит факты кадра стенда в факты временного слоя по правилу совмещения и форме памяти стадии.
+pub fn map_frame_facts(
+    facts: &StageFrameFacts<'_>,
+    alignment: AlignmentChoice,
+    memory_form: MemoryForm,
+) -> MappedFacts {
     let (noise, noise_gap) = match facts.noise {
         StageNoise::Resolved(outcome) => (NoiseThresholds::from_outcome(outcome), None),
         StageNoise::SourceUnavailable(reason) => (
@@ -63,7 +67,11 @@ pub fn map_frame_facts(facts: &StageFrameFacts<'_>, alignment: AlignmentChoice) 
             Some(FactsGap::NoiseSourceUnavailable(reason.to_owned())),
         ),
     };
-    let (alignment, motion_gap) = frame_alignment(facts, alignment);
+    let (alignment, motion_gap) = frame_alignment(facts, alignment, memory_form);
+    let alignment_reference = match memory_form {
+        MemoryForm::Anchored => AlignmentReference::AnchorFrame,
+        MemoryForm::FrameFollowing => AlignmentReference::PreviousFrame,
+    };
     let exposure = match (facts.exposure.exposure_time, facts.exposure.iso) {
         (Some(exposure_time), Some(iso)) => FrameExposure::from_result(exposure_time, iso),
         // Нет поля — экспозиция не сообщена (учёт назовёт это своей причиной `ExposureUnreported`).
@@ -75,6 +83,7 @@ pub fn map_frame_facts(facts: &StageFrameFacts<'_>, alignment: AlignmentChoice) 
             sequence: facts.sequence,
             noise,
             alignment,
+            alignment_reference,
             exposure,
         },
         gap: noise_gap.or(motion_gap),
@@ -82,8 +91,12 @@ pub fn map_frame_facts(facts: &StageFrameFacts<'_>, alignment: AlignmentChoice) 
 }
 
 /// Совмещение по правилу стадии: «штатив» — явное допущение, модуль движения — его ответ в координатах плоскости.
-fn frame_alignment(facts: &StageFrameFacts<'_>, choice: AlignmentChoice) -> (FrameAlignment, Option<FactsGap>) {
-    let reply = facts.motion.for_demand(choice.motion_demand());
+fn frame_alignment(
+    facts: &StageFrameFacts<'_>,
+    choice: AlignmentChoice,
+    memory_form: MemoryForm,
+) -> (FrameAlignment, Option<FactsGap>) {
+    let reply = facts.motion.for_demand(choice.motion_demand_for(memory_form));
     let mut gap = None;
     let alignment = FrameAlignment::resolve(choice.policy(), facts.plane_origin, || match reply {
         MotionReply::Answered(answer) => answer.clone(),

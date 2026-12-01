@@ -3,6 +3,7 @@
 
 use camera_contract::frame_passport::FrameSequence;
 use camera_motion::StreamKey;
+use denoise_model::anchored::AlignmentReference;
 use denoise_model::{FoldAlignment, FrameAlignment, FrameExposure, FrameFacts, NoiseThresholds, RestartReason};
 
 /// Факты кадра для учёта памяти (`denoise_model::MemoryLedger`): владелец собирает их из паспорта кадра, источника
@@ -16,8 +17,11 @@ pub struct TemporalFrameFacts {
     pub stream: StreamKey,
     pub sequence: FrameSequence,
     pub noise: NoiseThresholds,
-    /// Как последний кадр памяти лёг на этот, в координатах плоскости.
+    /// Как опорный или прошлый кадр лёг на этот, в координатах плоскости (относительно `alignment_reference`).
     pub alignment: FrameAlignment,
+    /// К какому кадру относится `alignment`: к предыдущему (`PreviousFrame`) или прямо к опорному кадру
+    /// текущей памяти (`AnchorFrame`, убирает накопленный дрейф в опорной памяти).
+    pub alignment_reference: AlignmentReference,
     pub exposure: FrameExposure,
 }
 
@@ -51,6 +55,8 @@ pub enum TemporalRefusal {
     PlaneTooSmall { needed_bytes: u64, actual_bytes: u64 },
     /// Слот кадра вне колец слоя.
     FrameSlotOutOfRange { slot: usize, slots: usize },
+    /// Текущий вариант не поддерживается выбранной формой памяти (`Anchored` работает только с проверкой шума).
+    UnsupportedVariantForMemoryForm,
 }
 
 impl std::fmt::Display for TemporalRefusal {
@@ -83,6 +89,12 @@ impl std::fmt::Display for TemporalRefusal {
             ),
             Self::FrameSlotOutOfRange { slot, slots } => {
                 write!(formatter, "временной слой: слот {slot} вне 0..{slots}")
+            }
+            Self::UnsupportedVariantForMemoryForm => {
+                write!(
+                    formatter,
+                    "временной слой: выбранный вариант не поддерживается формой памяти"
+                )
             }
         }
     }

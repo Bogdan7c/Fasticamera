@@ -27,16 +27,17 @@ mod outcome;
 pub(crate) mod tests_support;
 
 use ash::vk;
-use denoise_model::{MemoryResetCause, TemporalParams, TemporalVariant};
+use denoise_model::{MemoryForm, MemoryResetCause, TemporalParams, TemporalVariant};
 use denoise_vulkan::{
     HistoryPrecision, TemporalCreateError, TemporalDenoiser, TemporalDenoiserConfig, TemporalOutcome,
 };
+use gpu_vulkan::context::GpuContext;
 use isp_vulkan::quality::{MosaicStage, MosaicStageAccess, MosaicStageFrame, QualityError};
 
-use self::common_knobs::{AlignmentChoice, CommonTemporalKnobs, common_knobs};
+use self::common_knobs::{AlignmentChoice, CommonTemporalKnobs, common_knobs, memory_form_from_knobs};
 use self::facts_mapping::{FactsGap, map_frame_facts};
 use crate::descriptor::{StageDescriptor, StageInput};
-use crate::facts::{MotionDemand, StageCountMap, StageFrameFacts, StageFrameOutcome};
+use crate::facts::{MotionDemand, StageCountMap, StageCountStorage, StageFrameFacts, StageFrameOutcome};
 use crate::registry::StageCreateError;
 use crate::stage::{LabStage, MemoryReset, StageGpuSetup, StageKnobs, StageMemoryState};
 
@@ -58,6 +59,10 @@ pub type VariantFromKnobs = fn(&StageKnobs) -> Result<TemporalVariant, String>;
 /// Стадия временного слоя (см. модуль).
 pub struct TemporalLabStage {
     descriptor: &'static StageDescriptor,
+    context: GpuContext,
+    extent: vk::Extent2D,
+    frame_slots: usize,
+    memory_form: MemoryForm,
     denoiser: TemporalDenoiser,
     variant_from_knobs: VariantFromKnobs,
     /// Правило совмещения по ручке.
@@ -98,12 +103,14 @@ impl TemporalLabStage {
         };
         let variant = variant_from_knobs(&defaults).map_err(defect)?;
         let CommonTemporalKnobs { params, alignment } = common_knobs(&defaults).map_err(defect)?;
+        let memory_form = memory_form_from_knobs(&defaults).map_err(defect)?;
         let denoiser = TemporalDenoiser::new(
             setup.context,
             &TemporalDenoiserConfig {
                 extent: setup.extent,
                 frame_slots: setup.frame_slots,
                 precision: HISTORY_PRECISION,
+                memory_form,
                 variant,
                 params,
             },
@@ -111,6 +118,10 @@ impl TemporalLabStage {
         .map_err(|error| create_error(descriptor, error))?;
         Ok(Self {
             descriptor,
+            context: setup.context.clone(),
+            extent: setup.extent,
+            frame_slots: setup.frame_slots,
+            memory_form,
             denoiser,
             variant_from_knobs,
             alignment,
@@ -134,7 +145,13 @@ impl TemporalLabStage {
         self.recorded_gap = self.prepared_gap.take();
         match self.denoiser.last_outcome() {
             TemporalOutcome::Restarted(_) => self.frames_held = 1,
-            TemporalOutcome::Folded { .. } => self.frames_held = self.frames_held.saturating_add(1),
+            TemporalOutcome::Folded { .. } => {
+                self.frames_held = self.frames_held.saturating_add(1);
+                if self.denoiser.needs_reanchor() {
+                    // Накопился сильный крен/масштаб (>24 px у углов): перевязываем якорь на следующем кадре.
+                    self.denoiser.reset(MemoryResetCause::Explicit);
+                }
+            }
             TemporalOutcome::Refused(_) => {
                 self.denoiser.reset(MemoryResetCause::ProcessingFailed);
                 self.frames_held = 0;
@@ -196,12 +213,39 @@ impl LabStage for TemporalLabStage {
     }
 
     fn apply_knobs(&mut self, knobs: &StageKnobs) {
-        let converted =
-            (self.variant_from_knobs)(knobs).and_then(|variant| common_knobs(knobs).map(|common| (variant, common)));
+        let converted = (self.variant_from_knobs)(knobs).and_then(|variant| {
+            common_knobs(knobs).and_then(|common| memory_form_from_knobs(knobs).map(|form| (variant, common, form)))
+        });
         match converted {
-            Ok((variant, common)) => {
-                self.denoiser.set_variant(variant);
-                self.denoiser.set_params(common.params);
+            Ok((variant, common, memory_form)) => {
+                if memory_form != self.memory_form {
+                    // Переключение формы памяти (A/B на стенде ПК) пересоздаёт GPU-исполнитель и сбрасывает память.
+                    let rebuilt = TemporalDenoiser::new(
+                        &self.context,
+                        &TemporalDenoiserConfig {
+                            extent: self.extent,
+                            frame_slots: self.frame_slots,
+                            precision: HISTORY_PRECISION,
+                            memory_form,
+                            variant,
+                            params: common.params,
+                        },
+                    );
+                    match rebuilt {
+                        Ok(denoiser) => {
+                            self.denoiser = denoiser;
+                            self.memory_form = memory_form;
+                            self.frames_held = 0;
+                        }
+                        Err(error) => {
+                            self.knob_problem = Some(format!("не удалось сменить форму памяти: {error}"));
+                            return;
+                        }
+                    }
+                } else {
+                    self.denoiser.set_variant(variant);
+                    self.denoiser.set_params(common.params);
+                }
                 self.params = common.params;
                 self.alignment = common.alignment;
                 self.knob_problem = None;
@@ -224,11 +268,11 @@ impl LabStage for TemporalLabStage {
     }
 
     fn motion_demand(&self) -> MotionDemand {
-        self.alignment.motion_demand()
+        self.alignment.motion_demand_for(self.memory_form)
     }
 
     fn prepare_frame(&mut self, facts: &StageFrameFacts<'_>) {
-        let mapped = map_frame_facts(facts, self.alignment);
+        let mapped = map_frame_facts(facts, self.alignment, self.memory_form);
         if mapped.gap.is_some() {
             // Факт не подан — кадр начинает память заново (выход = вход), причина пробела видна в окне.
             self.denoiser.reset(MemoryResetCause::Explicit);
@@ -247,11 +291,26 @@ impl LabStage for TemporalLabStage {
     }
 
     fn count_map(&self) -> Option<StageCountMap<'_>> {
-        self.denoiser.latest_history().map(|history| StageCountMap {
-            counts: history.counts,
-            extent: history.extent,
+        if let Some(history) = self.denoiser.latest_history() {
+            return Some(StageCountMap {
+                storage: StageCountStorage::HalfFloatBuffer(history.counts),
+                extent: history.extent,
+                limit_frames: self.params.limit.frames(),
+            });
+        }
+        self.denoiser.latest_anchored_history().map(|history| StageCountMap {
+            storage: StageCountStorage::ByteImage {
+                image: history.counts,
+                cell_extent: history.cell_extent,
+            },
+            extent: history.plane_extent,
             limit_frames: self.params.limit.frames(),
         })
+    }
+
+    fn anchor_restarted_last_frame(&self) -> bool {
+        self.memory_form == MemoryForm::Anchored
+            && matches!(self.denoiser.last_outcome(), TemporalOutcome::Restarted(_))
     }
 }
 

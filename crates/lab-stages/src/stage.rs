@@ -126,6 +126,12 @@ pub trait LabStage: MosaicStage {
     fn count_map(&self) -> Option<StageCountMap<'_>> {
         None
     }
+
+    /// Начала ли стадия опорную память заново на последнем записанном кадре (сигнал владельцу
+    /// совмещения `StageMotionFeed` обновить кадр-якорь).
+    fn anchor_restarted_last_frame(&self) -> bool {
+        false
+    }
 }
 
 /// Что нужно стадии, чтобы создать свои объекты GPU.

@@ -21,8 +21,9 @@
 //! драйвере, но не тот же экземпляр слоя, что мерил цену, и не тот же размер сетки групп.
 
 use denoise_model::{
-    BayerLayout, ClipPlane, CountPlane, FrameDecision, FrameFacts, FrameInput, GainPlane, MemoryLedger, MosaicPlane,
-    PlaneGeometry, PlaneOrigin, SaturationMap, SensorSaturation, TemporalMemory, TemporalParams, TemporalVariant,
+    BayerLayout, ClipPlane, CountPlane, FrameDecision, FrameFacts, FrameInput, GainPlane, MemoryForm, MemoryLedger,
+    MosaicPlane, PlaneGeometry, PlaneOrigin, SaturationMap, SensorSaturation, TemporalMemory, TemporalParams,
+    TemporalVariant,
 };
 use denoise_vulkan::layout::{CountSample, decode_counts, decode_values};
 use denoise_vulkan::{HistoryPrecision, TemporalDenoiser, TemporalOutcome};
@@ -80,7 +81,11 @@ pub fn measure_against(
     reference: &CpuReference,
     request: &StageParityRequest<'_>,
 ) -> StageParityOutcome {
-    match run(recipe, reference, request) {
+    let outcome = match recipe.memory_form {
+        MemoryForm::FrameFollowing => run(recipe, reference, request),
+        MemoryForm::Anchored => super::anchored_parity::run(recipe, reference, request),
+    };
+    match outcome {
         Ok(record) => StageParityOutcome::Measured(record),
         Err(reason) => StageParityOutcome::Unavailable { reason },
     }
@@ -118,16 +123,16 @@ impl Tally {
 }
 
 /// Что эталону нужно знать о плоскости: геометрия, усиление и обрезка каждого отсчёта (как их видит шейдер).
-struct ReferencePlane {
-    geometry: PlaneGeometry,
-    gains: GainPlane,
-    clips: ClipPlane,
+pub(super) struct ReferencePlane {
+    pub(super) geometry: PlaneGeometry,
+    pub(super) gains: GainPlane,
+    pub(super) clips: ClipPlane,
     /// Те же уровни обрезки по отсчётам (для учёта покрытия: какие отсчёты входа пересвечены).
-    clip_levels: Vec<f32>,
+    pub(super) clip_levels: Vec<f32>,
 }
 
 impl ReferencePlane {
-    fn new(meaning: &PlaneMeaningFacts) -> Result<Self, String> {
+    pub(super) fn new(meaning: &PlaneMeaningFacts) -> Result<Self, String> {
         let extent = meaning.extent();
         let layout = bayer_layout(meaning.pattern())?;
         let geometry = PlaneGeometry::new(
@@ -163,7 +168,7 @@ fn bayer_layout(pattern: BayerPattern) -> Result<BayerLayout, String> {
 }
 
 /// Учёт трудных отсчётов входа кадра: пересвет (на уровне обрезки отсчёта и выше) и ноль.
-fn count_input_coverage(coverage: &mut ParityCoverage, input: &[f32], clip_levels: &[f32]) {
+pub(super) fn count_input_coverage(coverage: &mut ParityCoverage, input: &[f32], clip_levels: &[f32]) {
     for (value, clip) in input.iter().zip(clip_levels) {
         coverage.input_clipped += u64::from(*value >= *clip);
         coverage.input_zero += u64::from(*value == 0.0);
@@ -247,7 +252,7 @@ impl GpuMemory {
 }
 
 /// Совпал ли вид решения слоя (по итогу кадра) с решением учёта эталона.
-fn same_decision_kind(outcome: &TemporalOutcome, decision: &FrameDecision) -> bool {
+pub(super) fn same_decision_kind(outcome: &TemporalOutcome, decision: &FrameDecision) -> bool {
     matches!(
         (outcome, decision),
         (TemporalOutcome::Folded { .. }, FrameDecision::Fold(_))

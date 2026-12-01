@@ -7,6 +7,7 @@
 use ash::vk;
 use denoise_model::{FrameAlignment, MemoryResetCause};
 use denoise_vulkan::{TemporalDenoiser, TemporalDenoiserConfig};
+use gpu_vulkan::kit_test_support::read_storage_image_bytes;
 use gpu_vulkan::saturation::{DigestPart, Fnv1a64};
 use isp_vulkan::quality::{MosaicStage, MosaicStageAccess, MosaicStageFrame, QualityError};
 use isp_vulkan::saturation::{BenchMosaicStage, SequenceFrameFacts};
@@ -47,6 +48,7 @@ impl DenoiserBenchStage {
             extent: setup.extent,
             frame_slots: setup.frame_slots,
             precision: recipe.precision,
+            memory_form: recipe.memory_form,
             variant: recipe.variant(),
             params: recipe.params()?,
         };
@@ -136,19 +138,34 @@ impl BenchMosaicStage for DenoiserBenchStage {
     /// Память прошлых кадров и карта накопления после последнего кадра. Памяти нет (ни одного записанного кадра или
     /// последний не удался) — ошибка: отпечаток стадии без её памяти выдал бы «совпало» там, где сравнивать нечего.
     fn digest_parts(&self) -> Result<Vec<DigestPart>, QualityError> {
-        let history = self
-            .denoiser
-            .latest_history()
-            .ok_or_else(|| QualityError::InvalidInput {
-                what: format!(
-                    "стадия {}: памяти прошлых кадров нет (итог последнего кадра {:?})",
-                    self.recipe.id.0,
-                    self.denoiser.last_outcome()
-                ),
-            })?;
-        Ok(vec![
-            Self::buffer_part(HISTORY_VALUES_PART_LABEL, history.values)?,
-            Self::buffer_part(HISTORY_COUNTS_PART_LABEL, history.counts)?,
-        ])
+        if let Some(history) = self.denoiser.latest_history() {
+            return Ok(vec![
+                Self::buffer_part(HISTORY_VALUES_PART_LABEL, history.values)?,
+                Self::buffer_part(HISTORY_COUNTS_PART_LABEL, history.counts)?,
+            ]);
+        }
+        if let Some(anchored) = self.denoiser.latest_anchored_history() {
+            let mut values_hash = Fnv1a64::new();
+            values_hash.update(&read_storage_image_bytes(anchored.values_dn, anchored.current_use)?);
+            let mut counts_hash = Fnv1a64::new();
+            counts_hash.update(&anchored.counts.read_bytes_blocking(anchored.current_use)?);
+            return Ok(vec![
+                DigestPart {
+                    label: HISTORY_VALUES_PART_LABEL,
+                    digest: values_hash.finish(),
+                },
+                DigestPart {
+                    label: HISTORY_COUNTS_PART_LABEL,
+                    digest: counts_hash.finish(),
+                },
+            ]);
+        }
+        Err(QualityError::InvalidInput {
+            what: format!(
+                "стадия {}: памяти прошлых кадров нет (итог последнего кадра {:?})",
+                self.recipe.id.0,
+                self.denoiser.last_outcome()
+            ),
+        })
     }
 }

@@ -156,6 +156,12 @@ impl StageChain {
             .find_map(|entry| entry.stage.count_map().map(|map| (entry.stage.descriptor().id, map)))
     }
 
+    /// Начала ли хоть одна включённая стадия опорную память заново на последнем кадре (сигнал
+    /// обновить кадр-якорь прямого совмещения).
+    pub fn any_anchor_restarted_last_frame(&self) -> bool {
+        self.enabled().any(|entry| entry.stage.anchor_restarted_last_frame())
+    }
+
     fn enabled(&self) -> impl Iterator<Item = &ChainEntry> {
         self.entries
             .iter()

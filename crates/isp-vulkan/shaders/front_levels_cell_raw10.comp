@@ -1,0 +1,28 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Передний проход «разреза уровней» по ячейкам 2×2 для RAW10 (Android RAW10: 4 пикселя в 5 байтах).
+// `frame_x0` всегда чётный (полезная область с чётного угла), поэтому `frame_x0` и `frame_x0 + 1`
+// всегда лежат в ОДНОЙ 5-байтовой группе.
+
+#define FRAME_PARAMS_BINDING 1
+#define LENS_SHADING_MAP_BINDING 3
+#include "quality_frame_params.glsl"
+
+layout(set = 0, binding = 0, std430) readonly buffer PackedFrame {
+    uint words[];
+} packed_frame;
+
+uint byte_at(uint byte_offset) {
+    return (packed_frame.words[byte_offset >> 2u] >> ((byte_offset & 3u) * 8u)) & 0xFFu;
+}
+
+uvec2 raw_pair_at(uint frame_x0, uint frame_y) {
+    uint group_offset = frame_y * frame.source_area.z + (frame_x0 >> 2u) * 5u;
+    uint idx0 = frame_x0 & 3u;
+    uint low_byte = byte_at(group_offset + 4u);
+    uint r0 = (byte_at(group_offset + idx0) << 2u) | ((low_byte >> (2u * idx0)) & 3u);
+    uint r1 = (byte_at(group_offset + idx0 + 1u) << 2u) | ((low_byte >> (2u * (idx0 + 1u))) & 3u);
+    return uvec2(r0, r1);
+}
+
+#include "front_levels_cell_main.glsl"

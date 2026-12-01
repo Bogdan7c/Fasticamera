@@ -46,6 +46,8 @@ pub(super) fn config(root: &std::path::Path) -> LabConfig {
         noise_table: crate::config::default_noise_table_path(),
         snapshot: None,
         snapshot_size: crate::config::DEFAULT_SNAPSHOT_SIZE,
+        snapshot_zoom: None,
+        snapshot_center: None,
         open_series: None,
         start: crate::config::StartPreset::default(),
     }

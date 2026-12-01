@@ -105,19 +105,14 @@ pub const PAIRS: &[ComparePair] = &[
         reference: "viewfinder_probe",
         gate: PairGate::AtLeastCodes { min: 1 },
     },
-    // Группа `plane_cut` (`denoise` 05, налог разреза): видоискатель через плоскость против слитого прохода без AWB.
-    // Отличие обязано быть малым и ненулевым: виньетирование «по отсчёту» против «по центру ячейки» (решение 174).
-    // С картой теней настоящей камеры отличие — по замыслу: усиление «по отсчёту» против «центра ячейки» расходится на
-    // ±0,1 % у R и B в левом крае кадра (усиление 5–6×, почти чёрный вход → насыщенный красный), сдвиг R выводит G за
-    // охват, основа filmic растягивает его ≈ 9×, OETF у тёмного G — ≈ 1450–1800 кодов на единицу: 2–3 кода. Эталон CPU
-    // даёт то же (пакет I, `tests/saturation_plane_pair_product_inputs.rs`; телефон 1/3/3, ПК 2/3/3 при виде продукта).
-    // Ворота — 4 кода: число с одним кодом запаса на пресет владельца; «≤ 1 кода» держит пара без карты ниже.
-    // Снизу (пакет J) — 1 код: путь плоскости обязан отличаться (Δ = 0 — тихий откат на слитый проход). Отличие есть
-    // и без карты (ПК: округление плоскости f32 против регистров, `tests/saturation_plane_cut.rs`).
+    // Группа `plane_cut` (`denoise` 05c): после перевода переднего прохода на поклеточное виньетирование 2×2
+    // (`FrontCellLevelsStage`, бэклог 23) путь через плоскость использует ту же выборку карты теней по центру
+    // ячейки, что и слитый проход (решение 174). Поэтому отличие с картой и без неё — не больше 1 разряда 10 бит
+    // (0 кодов на RADV, ≤ 1 кода при разной склейке fma на Adreno).
     ComparePair {
         variant: "plane_cut_plane",
         reference: "plane_cut_fused",
-        gate: PairGate::CodesWithin { min: 1, max: 4 },
+        gate: PairGate::AtMostCodes { codes: 1 },
     },
     // Вторая основа чередования — двойник первой: в одном окне обязана совпасть бит в бит (иначе цены не сравнимы).
     ComparePair {
@@ -125,8 +120,7 @@ pub const PAIRS: &[ComparePair] = &[
         reference: "plane_cut_fused",
         gate: PairGate::BitExact,
     },
-    // Налог разреза БЕЗ виньетирования (`denoise` 05, пакет I): различие путей без карты теней — только округления
-    // (плоскость f32 против регистров слитого прохода), «по отсчёту против центра ячейки» здесь нет.
+    // Налог разреза БЕЗ виньетирования (`denoise` 05, пакет I): различие путей без карты теней — только округления.
     ComparePair {
         variant: "plane_cut_plane_unshaded",
         reference: "plane_cut_fused_unshaded",
@@ -142,6 +136,12 @@ pub const PAIRS: &[ComparePair] = &[
     ComparePair {
         variant: "tvf_ref2",
         reference: "tvf_ref",
+        gate: PairGate::BitExact,
+    },
+    // Группа `temporal_anchored_vf` (`denoise` 05c): вторая основа чередования — двойник первой, бит в бит.
+    ComparePair {
+        variant: "tav_ref2",
+        reference: "tav_ref",
         gate: PairGate::BitExact,
     },
 ];
@@ -271,10 +271,11 @@ mod tests {
         assert_eq!(unshaded.reference, "plane_cut_fused_unshaded");
         assert_eq!(unshaded.gate, PairGate::AtMostCodes { codes: 1 });
         assert!(!PairGate::ReportOnly.is_gated());
-        // С картой теней — по замыслу до 3 кодов на телефоне и ПК, ворота с кодом запаса; ноль — откат пути.
+        // После перевода переднего прохода на поклеточное виньетирование 2×2 (05c, бэклог 23) плоскость
+        // с картой теней сходится со слитым проходом в пределах 1 кода (как и без карты).
         assert_eq!(
             pair_of_variant("plane_cut_plane").map(|pair| pair.gate),
-            Some(PairGate::CodesWithin { min: 1, max: 4 })
+            Some(PairGate::AtMostCodes { codes: 1 })
         );
         assert_eq!(
             pair_of_variant("viewfinder_probe_without_output_gamut_compression").map(|pair| pair.gate),

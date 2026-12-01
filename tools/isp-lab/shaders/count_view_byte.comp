@@ -1,0 +1,42 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+// Вид «Сложилось кадров» для однобайтовой карты опорной памяти (`R8_UINT`, 1 байт на ячейку 2×2).
+//
+// Раскладка байта (`denoise_model::anchored::count_byte::ByteCount`):
+//   0 — памяти нет (тёмно-синий);
+//   биты 0..6 = `q ∈ 1..=127` → `frames = 0.5 + 0.5 * q` (от чёрного 1 до белого = предел);
+//   бит 7 (`0x80`) — метка насыщения (красный той же яркости).
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform CountPush {
+    uint width;
+    uint height;
+    float limit_frames;
+} push;
+
+layout(set = 0, binding = 0) uniform utexture2D count_image;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D target_image;
+
+const vec3 NO_MEMORY = vec3(0.05, 0.10, 0.35);
+
+void main() {
+    uint x = gl_GlobalInvocationID.x;
+    uint y = gl_GlobalInvocationID.y;
+    if (x >= push.width || y >= push.height) {
+        return;
+    }
+    uint byte_val = texelFetch(count_image, ivec2(x >> 1u, y >> 1u), 0).r;
+    uint code = byte_val & 0x7fu;
+    vec3 shown;
+    if (code == 0u) {
+        shown = NO_MEMORY;
+    } else {
+        float frames = 0.5 + 0.5 * float(code);
+        bool saturated = (byte_val & 0x80u) != 0u;
+        float span = max(push.limit_frames - 1.0, 0.0);
+        float level = span > 0.0 ? clamp((frames - 1.0) / span, 0.0, 1.0) : 1.0;
+        shown = saturated ? vec3(0.35 + 0.65 * level, 0.10 * level, 0.10 * level) : vec3(level);
+    }
+    imageStore(target_image, ivec2(x, y), vec4(shown, 1.0));
+}

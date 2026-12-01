@@ -1,0 +1,4 @@
+// Продуктовый проход обновления опорной памяти (`update`, 16×16 shared с 3×3-проверкой).
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "temporal_anchor_update.glsl"

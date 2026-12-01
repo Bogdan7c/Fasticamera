@@ -25,7 +25,7 @@ mod saturation_stage_support;
 use camera_contract::geometry::PixelSize;
 use denoise_model::{FoldStrength, NoiseCheckParams, SaturationLevel, TemporalParams, TemporalVariant};
 use denoise_vulkan::layout::decode_counts;
-use denoise_vulkan::{FRAME_UNIFORM_BYTES, HistoryPrecision};
+use denoise_vulkan::{ANCHORED_FRAME_UNIFORM_BYTES, FRAME_UNIFORM_BYTES, HistoryPrecision};
 use fasticamera::saturation_bench::bench_stage::{BenchStageError, BenchStageFactory, BenchStageId, BenchStageSetup};
 use fasticamera::saturation_bench::catalog::{CatalogEntry, find_entry};
 use fasticamera::saturation_bench::digest_report::DigestOutcome;
@@ -520,4 +520,125 @@ fn probe_scene_parity_of_every_recipe_passes_and_covers_every_hard_case() {
             other => panic!("{}: {other:?}", entry.name),
         }
     }
+}
+
+/// Быстрый пошаговый паритет опорной памяти по всем трём выборкам (`anc_n`, `anc_b`, `anc_c`) и с крутой
+/// картой виньетирования на малом кадре (256×192 × 8): проверяет формулу, память, флаги и отказ на чужих ручках.
+#[test]
+fn anchored_device_parity_passes_for_all_samplers_and_catches_wrong_knobs() {
+    let Some(context) = gpu_context_or_skip() else { return };
+    let params = product_inputs().params(PipelineKind::Viewfinder).unwrap();
+    let request = small_request(&context, &params);
+    for id in ["anc_n", "anc_b", "anc_c"] {
+        let recipe = resolve(BenchStageId(id)).unwrap();
+        let outcome = measure(&recipe, &request);
+        println!("{id} (без карты): {outcome:?}");
+        match outcome {
+            StageParityOutcome::Measured(record) => {
+                assert!(record.passed(), "{id}: {record:?}");
+                assert_eq!(record.folded_frames, 7, "{id}");
+            }
+            other => panic!("{id}: {other:?}"),
+        }
+    }
+    let mut shaded = params.clone();
+    shaded.lens_shading = LensShadingStep::Apply(steep_map());
+    let shaded_request = small_request(&context, &shaded);
+    for id in ["anc_b", "anc_c"] {
+        let outcome = measure(&resolve(BenchStageId(id)).unwrap(), &shaded_request);
+        println!("{id} (с картой): {outcome:?}");
+        match outcome {
+            StageParityOutcome::Measured(record) => assert!(record.passed(), "{id} с картой: {record:?}"),
+            other => panic!("{id} с картой: {other:?}"),
+        }
+    }
+    // Самопроверка паритета: эталон с другой силой сложения обязан провалиться!
+    let recipe = resolve(BenchStageId("anc_c")).unwrap();
+    let weaker = CpuReference {
+        variant: TemporalVariant::NoiseModelCheck(NoiseCheckParams {
+            strength: FoldStrength::new(0.25).unwrap(),
+            ..NoiseCheckParams::default()
+        }),
+        params: recipe.params().unwrap(),
+    };
+    match measure_against(&recipe, &weaker, &request) {
+        StageParityOutcome::Measured(record) => {
+            assert!(!record.passed(), "подмена ручек обязана ломать паритет: {record:?}");
+            assert!(record.memory.counts > 0 || record.over_tolerance > 0, "{record:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Сессия 05c: опорная память (`MemoryForm::Anchored`: `RGBA16F` + `R8_UINT`, 3 пары образов) на обоих
+/// хозяевах (`temporal_anchored_vf`, `temporal_anchored_video`): замер, точный учёт памяти GPU,
+/// стабильный отпечаток, зелёный пошаговый паритет на устройстве и красный при подмене ручек эталона,
+/// плюс чистый прогон абляций `anc_np` и `anc_u` без ошибок validation.
+#[test]
+fn anchored_workloads_measure_pass_device_parity_and_catch_wrong_knobs() {
+    let Some(context) = gpu_context_or_skip() else { return };
+    let names = [
+        "tav_ref",
+        "tav_anc_n",
+        "tav_anc_b",
+        "tav_anc_c",
+        "tav_anc_np",
+        "tav_anc_u",
+        "tav_ref2",
+        "tad_ref",
+        "tad_anc_c",
+        "tad_anc_u",
+        "tad_ref2",
+    ];
+    let summary = run_entries_with(&context, &entries(&names), 100, Box::new(TemporalStageFactory));
+    for name in names {
+        let r = row(&summary, name);
+        assert_eq!(r.verdict_word(), "ok", "{name}: {:?}", r.violation());
+        assert_eq!(r.extras.pipelines_created_during_run, Some(0), "{name}");
+    }
+    // Паритет на устройстве прошёл у всех кандидатов опорной памяти и не пуст.
+    for name in ["tav_anc_n", "tav_anc_b", "tav_anc_c", "tad_anc_c"] {
+        let record = passed_parity(row(&summary, name));
+        assert_eq!(
+            (record.frames, record.folded_frames),
+            (DEFAULT_DIGEST_FRAMES, DEFAULT_DIGEST_FRAMES - 1),
+            "{name}"
+        );
+    }
+    // У абляций `CostOnly` паритета нет (они меняют ответ).
+    assert_eq!(row(&summary, "tav_anc_np").extras.stage_parity, None);
+    assert_eq!(row(&summary, "tav_anc_u").extras.stage_parity, None);
+    // Учёт памяти GPU опорной памяти: 3 × (W/2 × H/2) × (8 + 1) + 2 × ANCHORED_FRAME_UNIFORM_BYTES.
+    let expected_vf = 3 * (4096 / 2) * (3072 / 2) * 9 + BENCH_SLOTS * ANCHORED_FRAME_UNIFORM_BYTES;
+    let expected_vid = 3 * (4096 / 2) * (2304 / 2) * 9 + BENCH_SLOTS * ANCHORED_FRAME_UNIFORM_BYTES;
+    assert_eq!(memory_part(row(&summary, "tav_anc_c"), "stage"), expected_vf);
+    assert_eq!(memory_part(row(&summary, "tad_anc_c"), "stage"), expected_vid);
+    // Двойники эталонов совпали бит-в-бит.
+    assert_eq!(digest_parts(&summary, "tav_ref"), digest_parts(&summary, "tav_ref2"));
+    assert_eq!(digest_parts(&summary, "tad_ref"), digest_parts(&summary, "tad_ref2"));
+
+    // Самопроверка паритета: эталон с другой силой сложения обязан провалиться!
+    let params = product_inputs().params(PipelineKind::Viewfinder).unwrap();
+    let request = small_request(&context, &params);
+    let recipe = resolve(BenchStageId("anc_c")).unwrap();
+    let weaker = CpuReference {
+        variant: TemporalVariant::NoiseModelCheck(NoiseCheckParams {
+            strength: FoldStrength::new(0.25).unwrap(),
+            ..NoiseCheckParams::default()
+        }),
+        params: recipe.params().unwrap(),
+    };
+    match measure_against(&recipe, &weaker, &request) {
+        StageParityOutcome::Measured(record) => {
+            assert!(!record.passed(), "подмена ручек обязана ломать паритет: {record:?}");
+            assert!(record.memory.counts > 0 || record.over_tolerance > 0, "{record:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        context.validation_report().errors,
+        0,
+        "{:?}",
+        context.validation_report()
+    );
 }

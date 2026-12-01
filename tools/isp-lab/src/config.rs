@@ -141,6 +141,10 @@ pub struct LabConfig {
     pub snapshot: Option<PathBuf>,
     /// Размер картинки снимка (`--snapshot-size WxH`).
     pub snapshot_size: PixelExtent,
+    /// Увеличение снимка в процентах (`--snapshot-zoom 100..=800`, `None` — «вписать кадр»).
+    pub snapshot_zoom: Option<u32>,
+    /// Центр снимка в пикселях кадра (`--snapshot-center X,Y`, `None` — центр кадра).
+    pub snapshot_center: Option<[f64; 2]>,
     /// Серия, которую открыть сразу при запуске (`--open <каталог>`); `None` — выбрать в окне.
     pub open_series: Option<PathBuf>,
     /// С чего начинается окно.
@@ -155,12 +159,28 @@ pub enum ConfigError {
     MissingValue(String),
     /// Неизвестный аргумент.
     #[error(
-        "неизвестный аргумент {0} (есть: --series-root, --settings-dir, --open, --warmup-frames, --validation, --start-view, --start-tab, --run-measures, --start-set-a, --start-frame, --start-path, --motion-profile, --noise-table, --snapshot, --snapshot-size)"
+        "неизвестный аргумент {0} (есть: --series-root, --settings-dir, --open, --warmup-frames, --validation, --start-view, --start-tab, --run-measures, --start-set-a, --start-frame, --start-path, --motion-profile, --noise-table, --snapshot, --snapshot-size, --snapshot-zoom, --snapshot-center)"
     )]
     Unknown(String),
     /// Размер не в виде `ШxВ`.
     #[error("{argument}: «{value}» — нужен размер вида 1600x1200, каждая сторона от 1 до {MAX_SNAPSHOT_SIDE}")]
     BadSize {
+        /// Аргумент.
+        argument: String,
+        /// Значение.
+        value: String,
+    },
+    /// Увеличение снимка вне допустимого диапазона `100..=800`.
+    #[error("{argument}: «{value}» — нужно целое увеличение от 100 до 800 (%)")]
+    BadZoom {
+        /// Аргумент.
+        argument: String,
+        /// Значение.
+        value: String,
+    },
+    /// Центр снимка не в виде `X,Y`.
+    #[error("{argument}: «{value}» — нужны координаты кадра вида 2048,1536 (конечные числа ≥ 0)")]
+    BadCenter {
         /// Аргумент.
         argument: String,
         /// Значение.
@@ -204,6 +224,8 @@ impl LabConfig {
         let mut noise_table = default_noise_table_path();
         let mut snapshot = None;
         let mut snapshot_size = DEFAULT_SNAPSHOT_SIZE;
+        let mut snapshot_zoom = None;
+        let mut snapshot_center = None;
         let mut start = StartPreset::default();
         let mut args = args.into_iter();
         while let Some(argument) = args.next() {
@@ -229,6 +251,24 @@ impl LabConfig {
                         argument: argument.clone(),
                         value: text,
                     })?;
+                }
+                "--snapshot-zoom" => {
+                    let text = value()?;
+                    let parsed = text
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|z| (crate::view::ZOOM_PERCENT_MIN..=crate::view::ZOOM_PERCENT_MAX).contains(z));
+                    snapshot_zoom = Some(parsed.ok_or_else(|| ConfigError::BadZoom {
+                        argument: argument.clone(),
+                        value: text,
+                    })?);
+                }
+                "--snapshot-center" => {
+                    let text = value()?;
+                    snapshot_center = Some(parse_center(&text).ok_or_else(|| ConfigError::BadCenter {
+                        argument: argument.clone(),
+                        value: text,
+                    })?);
                 }
                 "--start-view" => {
                     let text = value()?;
@@ -301,10 +341,20 @@ impl LabConfig {
             noise_table,
             snapshot,
             snapshot_size,
+            snapshot_zoom,
+            snapshot_center,
             open_series,
             start,
         })
     }
+}
+
+/// Координаты центра снимка `X,Y` (конечные неотрицательные числа в пикселях кадра).
+fn parse_center(text: &str) -> Option<[f64; 2]> {
+    let (x, y) = text.split_once(',')?;
+    let x = x.trim().parse::<f64>().ok()?;
+    let y = y.trim().parse::<f64>().ok()?;
+    (x.is_finite() && y.is_finite() && x >= 0.0 && y >= 0.0).then_some([x, y])
 }
 
 /// Размер `ШxВ` (оба числа от 1 до [`MAX_SNAPSHOT_SIDE`]).
@@ -451,5 +501,22 @@ mod tests {
             LabConfig::from_args(args(&["--fast"])),
             Err(ConfigError::Unknown(_))
         ));
+        let bad = LabConfig::from_args(args(&["--snapshot-zoom", "900"])).unwrap_err();
+        assert!(matches!(bad, ConfigError::BadZoom { .. }), "{bad:?}");
+        let bad_center = LabConfig::from_args(args(&["--snapshot-center", "nope"])).unwrap_err();
+        assert!(matches!(bad_center, ConfigError::BadCenter { .. }), "{bad_center:?}");
+        let zoomed = LabConfig::from_args(args(&[
+            "--series-root",
+            "/s",
+            "--settings-dir",
+            "/c",
+            "--snapshot-zoom",
+            "400",
+            "--snapshot-center",
+            "1536,2048",
+        ]))
+        .unwrap();
+        assert_eq!(zoomed.snapshot_zoom, Some(400));
+        assert_eq!(zoomed.snapshot_center, Some([1536.0, 2048.0]));
     }
 }

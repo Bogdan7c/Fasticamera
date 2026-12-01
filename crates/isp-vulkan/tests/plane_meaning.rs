@@ -41,7 +41,7 @@ use isp_vulkan::quality::{
 };
 use lens_shading_support::{skipped, with_map};
 use plane_meaning_support::{MeaningProbe, NeighbourReaderStub, ProbedSample};
-use plane_support::{cpu_plane, extent_of, read_plane};
+use plane_support::{cpu_plane, cpu_plane_cell_centre, extent_of, read_plane};
 use viewfinder_support::{
     GpuSource, ParamsSpec, RawFrame, SourceLayout, assert_no_validation_errors, gpu_context_or_skip,
 };
@@ -243,12 +243,19 @@ struct SampleCounts {
 /// Сверка ответов пробника с эталоном CPU (`isp-model` напрямую, не зеркалом `PlaneMeaningFacts`) для каждого отсчёта.
 fn assert_probe_matches_cpu(name: &str, raw: &RawFrame, params: &IspParams, run: &ProbeRun) -> SampleCounts {
     let size = VALID_AREA.size;
-    let expected_plane = cpu_plane(raw, VALID_AREA, params);
+    let sampling = match run.facts.lens_shading() {
+        PlaneLensShading::CellCentre(_) => LensShadingSampling::PerCellCentre,
+        PlaneLensShading::PerSample(_) | PlaneLensShading::NotApplied(_) => LensShadingSampling::PerSample,
+    };
+    let expected_plane = match sampling {
+        LensShadingSampling::PerCellCentre => cpu_plane_cell_centre(raw, VALID_AREA, params),
+        LensShadingSampling::PerSample => cpu_plane(raw, VALID_AREA, params),
+    };
     let white_field = WhiteLevelField::new(
         &params.lens_shading,
         &params.white_balance,
         CropInValidArea::whole(size),
-        LensShadingSampling::PerSample,
+        sampling,
     );
     let black = params.levels.black_pattern();
     let white = params.levels.white();
@@ -260,9 +267,7 @@ fn assert_probe_matches_cpu(name: &str, raw: &RawFrame, params: &IspParams, run:
             let probed = run.samples[index];
             let at = format!("{name} ({x}, {y})");
             let color = params.pattern.channel_at(x, y);
-            let shading = params
-                .lens_shading
-                .gain_for_sample((x, y), size, color, LensShadingSampling::PerSample);
+            let shading = params.lens_shading.gain_for_sample((x, y), size, color, sampling);
             let gain = shading * params.white_balance.gain(color);
             let clip = match params.white_policy {
                 WhitePolicy::SensorLevel => 1.0,
@@ -348,11 +353,11 @@ fn front_pass_stage_gets_per_sample_gain_clip_and_saturation_equal_to_the_cpu_re
             let run = run_front_pass_probe(&context, &gpu_source.source(), &params);
             assert_facts_from_params(&name, &run.facts, &params);
             assert!(
-                matches!(run.facts.lens_shading(), PlaneLensShading::PerSample(map) if Arc::ptr_eq(map, match &params.lens_shading {
+                matches!(run.facts.lens_shading(), PlaneLensShading::CellCentre(map) if Arc::ptr_eq(map, match &params.lens_shading {
                     isp_model::lens_shading::LensShadingStep::Apply(applied) => applied,
                     isp_model::lens_shading::LensShadingStep::Skip(_) => panic!("в параметрах есть карта"),
                 })),
-                "{name}: виньетирование «по отсчёту» той же картой"
+                "{name}: передний проход отдаёт виньетирование по центру ячейки 2×2 той же картой"
             );
             let counts = assert_probe_matches_cpu(&name, &raw, &params, &run);
             assert!(
@@ -386,10 +391,13 @@ fn v4_chain_hands_its_stage_the_same_meaning_as_the_front_pass() {
             counts.sensor_saturated > 0 && counts.faithful > 100,
             "{name}: {counts:?}"
         );
-        // Оба писателя дают стадии одно и то же (те же параметры — тот же смысл и та же плоскость).
+        // V4 работает по отсчёту (`PerSample`), передний проход — по центру ячейки 2×2 (`CellCentre`, бэклог 23);
+        // у каждого своя плоскость бит-в-бит совпадает со своим CPU-эталоном и своим `PlaneMeaningFacts`.
+        assert!(matches!(run.facts.lens_shading(), PlaneLensShading::PerSample(_)));
         let front = run_front_pass_probe(&context, &gpu_source.source(), &params);
-        assert_eq!(front.samples, run.samples, "{name}");
-        assert_eq!(front.facts, run.facts, "{name}");
+        assert!(matches!(front.facts.lens_shading(), PlaneLensShading::CellCentre(_)));
+        let front_counts = assert_probe_matches_cpu(&format!("front {name}"), &raw, &params, &front);
+        assert!(front_counts.sensor_saturated > 0 && front_counts.faithful > 100);
     }
     assert_no_validation_errors(&context);
 }
@@ -447,7 +455,7 @@ fn front_pass_with_an_empty_slot_or_a_read_only_stage_writes_the_reference_plane
     let raw = raw_for(&spec);
     let gpu_source = GpuSource::new(&context, &raw, SourceLayout::Raw10 { padding_bytes: 6 });
     let source = gpu_source.source();
-    let expected = cpu_plane(&raw, VALID_AREA, &params);
+    let expected = cpu_plane_cell_centre(&raw, VALID_AREA, &params);
     let extent = extent_of(VALID_AREA);
     let mut front =
         NormalizedPlaneFrontPass::new(&context, extent, &NormalizedPlaneFrontPassConfig::default()).unwrap();
@@ -517,5 +525,69 @@ fn a_neighbour_stage_without_reserved_planes_is_refused_before_commands() {
         front.plane_for_next_pass(),
         Err(QualityError::NormalizedPlaneNotWritten)
     ));
+    assert_no_validation_errors(&context);
+}
+
+/// Бэклог 28: отказ `stage.check` происходит ДО записи буферов слота и привязки дескрипторов,
+/// поэтому слот остаётся чистым и следующий кадр на том же слоте (без `release_slot_after_fence`)
+/// проходит без ошибок и пишет эталонную плоскость.
+#[test]
+fn failing_stage_check_does_not_mutate_front_pass_slot() {
+    struct RefusingStage;
+    impl MosaicStage for RefusingStage {
+        fn access(&self) -> isp_vulkan::quality::MosaicStageAccess {
+            isp_vulkan::quality::MosaicStageAccess::InPlace
+        }
+        fn check(&self, _frame: &isp_vulkan::quality::MosaicStageFrame<'_>) -> Result<(), QualityError> {
+            Err(QualityError::InvalidInput {
+                what: "тестовый отказ check".to_owned(),
+            })
+        }
+        fn record(
+            &mut self,
+            _command_buffer: ash::vk::CommandBuffer,
+            _frame: &isp_vulkan::quality::MosaicStageFrame<'_>,
+        ) -> Result<(), QualityError> {
+            panic!("record не должен вызываться после отказа check");
+        }
+        fn release_slot_after_fence(&mut self, _frame_slot: usize) -> Result<(), QualityError> {
+            Ok(())
+        }
+    }
+
+    let Some(context) = gpu_context_or_skip() else { return };
+    let (spec, params) = params_for(BayerPattern::RGGB, ToneBase::Legacy);
+    let raw = raw_for(&spec);
+    let gpu_source = GpuSource::new(&context, &raw, SourceLayout::Raw10 { padding_bytes: 6 });
+    let source = gpu_source.source();
+    let extent = extent_of(VALID_AREA);
+    let mut front =
+        NormalizedPlaneFrontPass::new(&context, extent, &NormalizedPlaneFrontPassConfig::default()).unwrap();
+    let mut refusing = RefusingStage;
+    let err = front.record_with_mosaic_stage(
+        ash::vk::CommandBuffer::null(),
+        0,
+        &front_input(&source, &params),
+        MosaicStageSlot::Stage(&mut refusing),
+    );
+    assert!(matches!(err, Err(QualityError::InvalidInput { .. })), "{err:?}");
+    assert!(matches!(
+        front.plane_for_next_pass(),
+        Err(QualityError::NormalizedPlaneNotWritten)
+    ));
+    run_one_shot_blocking(&context, |command_buffer| {
+        source.record_acquire_for(&context, command_buffer, ConsumerStage::Compute);
+        front
+            .record(command_buffer, 0, &front_input(&source, &params))
+            .map_err(|e| gpu_vulkan::error::GpuError::InvalidState { what: e.to_string() })?;
+        source.record_release_for(&context, command_buffer, ConsumerStage::Compute);
+        Ok(())
+    })
+    .unwrap();
+    front.release_slot_after_fence(0).unwrap();
+    let got = read_plane(front.plane_for_next_pass().unwrap().buffer());
+    let expected = cpu_plane_cell_centre(&raw, VALID_AREA, &params);
+    assert_eq!(got.len(), expected.len());
+    assert!(got.iter().zip(&expected).all(|(a, b)| a.to_bits() == b.to_bits()));
     assert_no_validation_errors(&context);
 }

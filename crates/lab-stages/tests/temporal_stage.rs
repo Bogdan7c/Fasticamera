@@ -130,6 +130,25 @@ fn exact_motion(path: CameraPath, frame: usize) -> MotionAnswer {
     })
 }
 
+/// Точный прямой ответ к кадру-якорю (кадр 0) для опорной памяти (`MemoryForm::Anchored`).
+fn exact_anchor_motion(path: CameraPath, frame: usize) -> MotionAnswer {
+    let config = sequence_config(path, SequenceNoise::Off);
+    let (now, anchor) = (config.offset_of(frame), config.offset_of(0));
+    MotionAnswer::Ready(FrameMotion {
+        transform: TargetToReference {
+            matrix: [
+                [1.0, 0.0, f64::from(now.dx - anchor.dx)],
+                [0.0, 1.0, f64::from(now.dy - anchor.dy)],
+                [0.0, 0.0, 1.0],
+            ],
+        },
+        provenance: MotionProvenance::Gyro,
+        expected_error: PixelDistance(0.05),
+        image: ImageCheck::NotProvided,
+        gyro_disagreement: None,
+    })
+}
+
 /// Набор с одной включённой временной стадией: «gyro» — совмещение по «модулю движения» (точные ответы подаёт тест),
 /// «tripod» — допущение неподвижности.
 fn stage_set(stage: StageId, alignment: &str) -> SettingsSet {
@@ -187,17 +206,22 @@ impl TemporalBench {
     }
 
     /// Кадр через передний проход со стадией (факты — до записи) или без неё. Плоскость после кадра.
-    fn run(
+    fn run_with_anchor(
         &mut self,
         raw: &Raw10Frame,
         sequence: u64,
         noise: Option<NoiseFact>,
         motion: Option<&MotionAnswer>,
+        anchor_motion: Option<&MotionAnswer>,
     ) -> Vec<f32> {
         if let Some(noise) = noise {
             let gyro = match motion {
                 Some(answer) => MotionReply::Answered(answer),
                 None => MotionReply::Unavailable("прошлого кадра нет"),
+            };
+            let anchor_gyro = match anchor_motion.or(motion) {
+                Some(answer) => MotionReply::Answered(answer),
+                None => MotionReply::Unavailable("кадра-якоря нет"),
             };
             let stage_noise = match noise {
                 NoiseFact::Model(outcome) => StageNoise::Resolved(outcome),
@@ -214,6 +238,8 @@ impl TemporalBench {
                 motion: StageMotion {
                     gyro,
                     gyro_and_image: MotionReply::NotRequested,
+                    anchor_gyro,
+                    anchor_gyro_and_image: MotionReply::NotRequested,
                 },
                 plane_origin: PlaneOrigin { left: 0, top: 0 },
             };
@@ -266,6 +292,16 @@ impl TemporalBench {
         )
     }
 
+    fn run(
+        &mut self,
+        raw: &Raw10Frame,
+        sequence: u64,
+        noise: Option<NoiseFact>,
+        motion: Option<&MotionAnswer>,
+    ) -> Vec<f32> {
+        self.run_with_anchor(raw, sequence, noise, motion, None)
+    }
+
     fn outcome(&self) -> StageFrameOutcome {
         let outcomes = self.chain.frame_outcomes();
         assert_eq!(outcomes.len(), 1, "включена одна стадия");
@@ -282,16 +318,41 @@ impl TemporalBench {
             .unwrap()
     }
 
-    /// Карта накопления последнего кадра: число кадров по отсчётам.
+    /// Карта накопления последнего кадра: число кадров по отсчётам (для `ByteImage` 2×2 ячейки
+    /// разворачиваются на 4 отсчёта плоскости, чтобы тесты работали одинаково для обеих форм памяти).
     fn counts(&self) -> Vec<f32> {
         let (stage, map) = self.chain.count_map().expect("у временной стадии есть карта");
         assert_eq!(stage, self.stage);
         assert_eq!(map.extent, extent());
         assert_eq!(map.limit_frames, 16.0, "предел по умолчанию");
-        decode_counts(&map.counts.read_back_blocking().unwrap())
+        read_count_map_frames(&map)
+    }
+}
+
+fn read_count_map_frames(map: &lab_stages::StageCountMap<'_>) -> Vec<f32> {
+    match map.storage {
+        lab_stages::StageCountStorage::HalfFloatBuffer(buf) => decode_counts(&buf.read_back_blocking().unwrap())
             .into_iter()
             .map(|sample| sample.frames)
-            .collect()
+            .collect(),
+        lab_stages::StageCountStorage::ByteImage { image, cell_extent } => {
+            let bytes = image
+                .read_bytes_blocking(gpu_vulkan::storage_image::StorageImagePreviousUse::SampledRead(
+                    gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage::Compute,
+                ))
+                .unwrap();
+            let w = map.extent.width as usize;
+            let h = map.extent.height as usize;
+            let cw = cell_extent.width as usize;
+            let mut out = vec![0.0_f32; w * h];
+            for y in 0..h {
+                for x in 0..w {
+                    let b = bytes[(y / 2) * cw + (x / 2)];
+                    out[y * w + x] = denoise_model::anchored::ByteCount::decode(b).frames;
+                }
+            }
+            out
+        }
     }
 }
 
@@ -356,8 +417,9 @@ fn folds_and_restarts_on_seek(stage: StageId, expectation: &FoldExpectation) {
     let clean = sequence(path, SequenceNoise::Off);
     let mut bench = TemporalBench::new(&context, stage, expectation.alignment);
     let model = NoiseFact::Model(sequence_noise_model());
+    let demands = bench.chain.motion_demands();
     assert_eq!(
-        bench.chain.motion_demands().gyro,
+        demands.gyro || demands.anchor_gyro,
         expectation.alignment == "gyro",
         "ответ по гироскопу нужен только при ручке «гироскоп»"
     );
@@ -371,7 +433,14 @@ fn folds_and_restarts_on_seek(stage: StageId, expectation: &FoldExpectation) {
     let mut output = Vec::new();
     for (frame, raw) in noisy.iter().enumerate() {
         let motion = (frame > 0).then(|| exact_motion(path, frame));
-        output = bench.run(raw, frame as u64 + 1, Some(model), motion.as_ref());
+        let anchor_motion = (frame > 0).then(|| exact_anchor_motion(path, frame));
+        output = bench.run_with_anchor(
+            raw,
+            frame as u64 + 1,
+            Some(model),
+            motion.as_ref(),
+            anchor_motion.as_ref(),
+        );
         let outcome = bench.outcome();
         if frame == 0 {
             assert_eq!(
@@ -549,10 +618,7 @@ fn knobs_reach_the_layer_through_the_settings_set_and_the_chain() {
         }
         let (_, map) = bench.chain.count_map().unwrap();
         assert_eq!(map.limit_frames, 4.0, "{stage}");
-        let counts: Vec<f32> = decode_counts(&map.counts.read_back_blocking().unwrap())
-            .into_iter()
-            .map(|sample| sample.frames)
-            .collect();
+        let counts: Vec<f32> = read_count_map_frames(&map);
         let highest = counts.iter().copied().fold(0.0_f32, f32::max);
         assert!(
             (3.9..=4.0).contains(&highest),

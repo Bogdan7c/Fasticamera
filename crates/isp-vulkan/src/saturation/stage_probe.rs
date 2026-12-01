@@ -130,7 +130,7 @@ impl StageParityProbe {
 
     /// Смысл плоскости, который передний проход отдаёт стадии (усиление и обрезка каждого отсчёта — для эталона).
     pub fn meaning_facts(&self) -> PlaneMeaningFacts {
-        PlaneMeaningFacts::for_levels_pass(&self.params, self.front.extent())
+        PlaneMeaningFacts::for_cell_centre_levels_pass(&self.params, self.front.extent())
     }
 
     /// Кадр `frame_index` серии потока отпечатка (см. модуль: две блокирующие отправки). Память стадии вызывающий

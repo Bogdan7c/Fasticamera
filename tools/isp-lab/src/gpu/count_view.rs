@@ -21,7 +21,7 @@ use gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage;
 use gpu_vulkan::storage_image::{
     StorageFormatPolicy, StorageImage, StorageImageDesc, StorageImagePreviousUse, StorageImageUsage,
 };
-use lab_stages::StageCountMap;
+use lab_stages::{StageCountMap, StageCountStorage};
 
 use super::shader_blobs as blobs;
 
@@ -29,8 +29,10 @@ use super::shader_blobs as blobs;
 const WORKGROUP_SIDE: u32 = 16;
 /// Размер push-констант (`CountPush`): ширина, высота, предел накопления.
 const PUSH_CONSTANT_BYTES: u32 = 12;
-/// Привязки: карта, картинка.
-const BINDINGS: [BindingKind; 2] = [BindingKind::ReadOnlyStorageBuffer, BindingKind::StorageImageWrite];
+/// Привязки буферной карты (`FrameFollowing`): storage-буфер, картинка.
+const BUFFER_BINDINGS: [BindingKind; 2] = [BindingKind::ReadOnlyStorageBuffer, BindingKind::StorageImageWrite];
+/// Привязки однобайтовой карты (`Anchored`): `utexture2D` (`R8_UINT`), картинка.
+const BYTE_BINDINGS: [BindingKind; 2] = [BindingKind::SampledImage, BindingKind::StorageImageWrite];
 /// Набор дескрипторов (кадр в полёте один).
 const FRAME_SLOT: usize = 0;
 
@@ -50,7 +52,8 @@ pub enum CountViewError {
 
 /// Вид «Сложилось кадров» одного набора (см. модуль).
 pub struct CountView {
-    pipeline: ComputePipeline,
+    buffer_pipeline: ComputePipeline,
+    byte_pipeline: ComputePipeline,
     local: LocalSize,
     context: GpuContext,
     image: Option<StorageImage>,
@@ -59,32 +62,45 @@ pub struct CountView {
 }
 
 impl CountView {
-    /// Создаёт пайплайн вида; картинка появится при первой записи.
+    /// Создаёт оба пайплайна вида (`HalfFloatBuffer` и `ByteImage`); картинка появится при первой записи.
     pub fn new(context: &GpuContext) -> Result<Self, CountViewError> {
         let local = LocalSize::new(WORKGROUP_SIDE, WORKGROUP_SIDE)?;
         local.validate_for_device(context)?;
-        let pipeline = ComputePipeline::new(
+        let specialization = [
+            SpecializationConstant {
+                constant_id: 0,
+                value: local.x.get(),
+            },
+            SpecializationConstant {
+                constant_id: 1,
+                value: local.y.get(),
+            },
+        ];
+        let buffer_pipeline = ComputePipeline::new(
             context,
             &ComputePipelineDesc {
                 label: "isp-lab-count-view",
                 spirv: blobs::COUNT_VIEW_COMP,
-                bindings: &BINDINGS,
+                bindings: &BUFFER_BINDINGS,
                 push_constant_bytes: PUSH_CONSTANT_BYTES,
-                specialization: &[
-                    SpecializationConstant {
-                        constant_id: 0,
-                        value: local.x.get(),
-                    },
-                    SpecializationConstant {
-                        constant_id: 1,
-                        value: local.y.get(),
-                    },
-                ],
+                specialization: &specialization,
+                frame_slots: 1,
+            },
+        )?;
+        let byte_pipeline = ComputePipeline::new(
+            context,
+            &ComputePipelineDesc {
+                label: "isp-lab-count-view-byte",
+                spirv: blobs::COUNT_VIEW_BYTE_COMP,
+                bindings: &BYTE_BINDINGS,
+                push_constant_bytes: PUSH_CONSTANT_BYTES,
+                specialization: &specialization,
                 frame_slots: 1,
             },
         )?;
         Ok(Self {
-            pipeline,
+            buffer_pipeline,
+            byte_pipeline,
             local,
             context: context.clone(),
             image: None,
@@ -102,19 +118,6 @@ impl CountView {
         let Some(image) = self.image.as_ref() else {
             return Err(CountViewError::NoPicture);
         };
-        self.pipeline.bind(
-            FRAME_SLOT,
-            &[
-                BindingWrite {
-                    binding: 0,
-                    resource: map.counts.read_only_binding(),
-                },
-                BindingWrite {
-                    binding: 1,
-                    resource: image.storage_binding(),
-                },
-            ],
-        )?;
         let push: Vec<u8> = [map.extent.width, map.extent.height]
             .iter()
             .flat_map(|word| word.to_ne_bytes())
@@ -124,17 +127,52 @@ impl CountView {
         // Карту записал compute-проход стадии: её запись должна стать видна этому чтению.
         record_compute_pass_dependency(&self.context, command_buffer);
         image.record_prepare_for_compute_write(command_buffer, self.last_use);
-        self.pipeline
-            .record_dispatch(command_buffer, FRAME_SLOT, &push, groups)?;
+        match map.storage {
+            StageCountStorage::HalfFloatBuffer(counts) => {
+                self.buffer_pipeline.bind(
+                    FRAME_SLOT,
+                    &[
+                        BindingWrite {
+                            binding: 0,
+                            resource: counts.read_only_binding(),
+                        },
+                        BindingWrite {
+                            binding: 1,
+                            resource: image.storage_binding(),
+                        },
+                    ],
+                )?;
+                self.buffer_pipeline
+                    .record_dispatch(command_buffer, FRAME_SLOT, &push, groups)?;
+            }
+            StageCountStorage::ByteImage { image: counts, .. } => {
+                self.byte_pipeline.bind(
+                    FRAME_SLOT,
+                    &[
+                        BindingWrite {
+                            binding: 0,
+                            resource: counts.sampled_binding(),
+                        },
+                        BindingWrite {
+                            binding: 1,
+                            resource: image.storage_binding(),
+                        },
+                    ],
+                )?;
+                self.byte_pipeline
+                    .record_dispatch(command_buffer, FRAME_SLOT, &push, groups)?;
+            }
+        }
         image.record_compute_write_to_sampled_read(command_buffer, ConsumerStage::Compute);
         self.last_use = StorageImagePreviousUse::SampledRead(ConsumerStage::Compute);
         self.recorded = true;
         Ok(())
     }
 
-    /// Fence кадра сигнален: набор дескрипторов снова можно переписывать.
+    /// Fence кадра сигнален: наборы дескрипторов снова можно переписывать.
     pub fn release_after_fence(&self) -> Result<(), CountViewError> {
-        self.pipeline.release_slot_after_fence(FRAME_SLOT)?;
+        self.buffer_pipeline.release_slot_after_fence(FRAME_SLOT)?;
+        self.byte_pipeline.release_slot_after_fence(FRAME_SLOT)?;
         Ok(())
     }
 

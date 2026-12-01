@@ -13,7 +13,9 @@ mod support;
 use denoise_model::{
     ClampParams, FrameAlignment, HistorySampler, MemoryResetCause, NoiseCheckParams, RestartReason, TemporalVariant,
 };
-use denoise_vulkan::{HistoryPrecision, TemporalDenoiser, TemporalDenoiserConfig, TemporalOutcome, TemporalRefusal};
+use denoise_vulkan::{
+    HistoryPrecision, MemoryForm, TemporalDenoiser, TemporalDenoiserConfig, TemporalOutcome, TemporalRefusal,
+};
 use gpu_vulkan::live_objects::LiveObjectKind;
 use isp_model::cfa::BayerPattern;
 use isp_vulkan::quality::{MosaicStage, MosaicStageAccess, MosaicStageFrame, MosaicStagePlanes, NeighbourPlanes};
@@ -203,6 +205,7 @@ fn memory_bytes_do_not_depend_on_the_variant() {
                     },
                     frame_slots: 2,
                     precision,
+                    memory_form: MemoryForm::FrameFollowing,
                     variant,
                     params: temporal_params(16.0, HistorySampler::Bilinear),
                 },

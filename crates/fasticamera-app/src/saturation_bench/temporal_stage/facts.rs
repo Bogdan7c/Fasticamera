@@ -10,7 +10,7 @@ use camera_contract::auto_exposure::ExposureProduct;
 use camera_contract::frame_passport::FrameSequence;
 use camera_contract::ids::CameraId;
 use camera_motion::{NoMotionReason, PixelDistance, StreamEpoch, StreamKey, TargetToReference};
-use denoise_model::{FrameAlignment, FrameExposure, NoiseThresholds, PlaneOrigin, PlaneTransform};
+use denoise_model::{AlignmentReference, FrameAlignment, FrameExposure, NoiseThresholds, PlaneOrigin, PlaneTransform};
 use denoise_vulkan::TemporalFrameFacts;
 use isp_vulkan::saturation::{PlaneShift, PreviousFrameShift, SequenceFrameFacts, SequenceNoiseFacts};
 use noise_model::{ChannelNoise, NoiseModel, NoiseModelOutcome, NoiseModelProvenance, QuadPosition};
@@ -45,6 +45,9 @@ pub fn temporal_facts(facts: &SequenceFrameFacts) -> Result<TemporalFrameFacts, 
         sequence: FrameSequence(facts.sequence),
         noise: noise_thresholds(facts.noise)?,
         alignment: alignment(facts.to_previous_frame),
+        // Синтетическая серия стенда задаёт точный попарный сдвиг `t → t−1` (без дрейфа);
+        // в опорной памяти трекер сам накапливает его относительно якоря.
+        alignment_reference: AlignmentReference::PreviousFrame,
         exposure: exposure(facts.exposure_relative_to_start),
     })
 }

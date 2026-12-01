@@ -523,3 +523,78 @@ fn clipped_reference_never_confirms_motion_and_is_not_zero_motion_without_gyro()
         with_gyro.image
     );
 }
+
+#[test]
+fn align_to_reference_with_seed_refines_shift_and_never_echoes_unconfirmed_seed() {
+    let est = estimator(OpticalStabilization::ActiveUnreported);
+    let reference_stamp = stamp(REFERENCE_START, 1);
+    let target_stamp = stamp(REFERENCE_START + FRAME_INTERVAL * 30, 1);
+    // Сдвиг 18 px (далеко от тождества, но подсказка рядом — 17,5 px): картинка точно сходится.
+    let (reference_image, target_image) = image_pair(18.0, -4.0);
+    let seed = TargetToReference::translation(17.5, -3.5);
+    let ready_motion = ready(est.align_to_reference_with_seed(
+        &reference_stamp,
+        &target_stamp,
+        &seed,
+        ImagePair {
+            reference: &reference_image,
+            target: &target_image,
+        },
+    ));
+    assert_eq!(ready_motion.provenance, MotionProvenance::ImageOnly);
+    assert_eq!(ready_motion.gyro_disagreement, None);
+    let (dx, dy) = ready_motion.transform.displacement_at(center());
+    assert!((dx - 18.0).abs() < 0.15 && (dy - (-4.0)).abs() < 0.15, "({dx}, {dy})");
+
+    // Чужой поток — отказ, не подстановка seed.
+    let other_stream = stamp(REFERENCE_START + FRAME_INTERVAL * 30, 2);
+    assert_eq!(
+        est.align_to_reference_with_seed(
+            &reference_stamp,
+            &other_stream,
+            &seed,
+            ImagePair {
+                reference: &reference_image,
+                target: &target_image,
+            },
+        ),
+        MotionAnswer::Unavailable(NoMotionReason::DifferentStream)
+    );
+
+    // Сдвиг больше предела — `TooLarge`.
+    let huge_seed = TargetToReference::translation(1000.0, 0.0);
+    assert!(matches!(
+        est.align_to_reference_with_seed(
+            &reference_stamp,
+            &target_stamp,
+            &huge_seed,
+            ImagePair {
+                reference: &reference_image,
+                target: &target_image,
+            },
+        ),
+        MotionAnswer::Unavailable(NoMotionReason::TooLarge { .. })
+    ));
+
+    // Пересвеченный опорный кадр: картинка не сходится → честный отказ, seed НЕ возвращается.
+    let (clipped_ref, textured_target) = clipped_reference_pair();
+    let failed = est.align_to_reference_with_seed(
+        &reference_stamp,
+        &target_stamp,
+        &seed,
+        ImagePair {
+            reference: &clipped_ref,
+            target: &textured_target,
+        },
+    );
+    assert!(
+        matches!(
+            failed,
+            MotionAnswer::Unavailable(NoMotionReason::NoEvidence {
+                gyro: GyroUnavailable::NoSamples,
+                image: ImageVerdict::Unreliable(ImageFailure::TooFewInliers { .. }),
+            })
+        ),
+        "{failed:?}"
+    );
+}

@@ -195,11 +195,8 @@ fn assert_triple(summary: &RunSummary, [fused_name, plane_name, again_name]: [&s
         0,
         "отличие больше 1 разряда: {plane_note}"
     );
-    // И не ноль: путь другой (округление f32 плоскости против регистров слитого прохода).
-    assert!(
-        number_after(&plane_note, "Δ≥1: ") > 0,
-        "плоскость неотличима от слитого прохода: {plane_note}"
-    );
+    // После перевода переднего прохода на поклеточное виньетирование 2×2 (05c, бэклог 23)
+    // плоскость сходится со слитым проходом в пределах 1 кода (вплоть до 0 на RADV).
     // Двойник основы: в одном окне бит в бит.
     let (fused_parts, _) = digest_of(summary, fused_name);
     let (again_parts, again_note) = digest_of(summary, again_name);

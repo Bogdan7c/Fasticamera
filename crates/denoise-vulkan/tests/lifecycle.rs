@@ -16,8 +16,8 @@ use denoise_model::{
     RestartReason, TemporalVariant,
 };
 use denoise_vulkan::{
-    FRAME_UNIFORM_BYTES, HistoryPrecision, PIPELINES_PER_DENOISER, TemporalDenoiser, TemporalDenoiserConfig,
-    TemporalOutcome, TemporalRefusal,
+    FRAME_UNIFORM_BYTES, HistoryPrecision, MemoryForm, PIPELINES_PER_DENOISER, TemporalDenoiser,
+    TemporalDenoiserConfig, TemporalOutcome, TemporalRefusal,
 };
 use gpu_vulkan::live_objects::LiveObjectKind;
 use noise_model::NoModelReason;
@@ -242,6 +242,7 @@ fn memory_bytes_are_the_allocations_and_no_pipeline_appears_after_new() {
                 },
                 frame_slots: 3,
                 precision,
+                memory_form: MemoryForm::FrameFollowing,
                 variant: TemporalVariant::NoiseModelCheck(NoiseCheckParams::default()),
                 params: temporal_params(16.0, HistorySampler::Bilinear),
             },
@@ -305,6 +306,7 @@ fn a_shader_ablation_builds_the_same_pipeline_count_for_f16_and_refuses_f32() {
         },
         frame_slots: 2,
         precision,
+        memory_form: MemoryForm::FrameFollowing,
         variant: TemporalVariant::NoiseModelCheck(NoiseCheckParams::default()),
         params: temporal_params(16.0, HistorySampler::Bilinear),
     };

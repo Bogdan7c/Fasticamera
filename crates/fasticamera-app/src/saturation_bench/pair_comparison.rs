@@ -422,18 +422,21 @@ mod tests {
         assert_eq!(report_only.gate, PairGateCheck::NotChecked, "рычаг вида ворот не имеет");
     }
 
-    /// Пакет J: пара, у которой отличие обязано быть по замыслу (плоскость с картой теней, пробник без сжатия охвата),
-    /// с нулевым отличием проваливает ворота: тихий откат пути к слитому дал бы Δ = 0. Пара без карты — только сверху.
+    /// Пакет J + 05c: пара с воротами `AtLeastCodes` (пробник без сжатия охвата) при нулевом отличии проваливает
+    /// ворота; `plane_cut_plane` после поклеточного виньетирования 2×2 (05c) держит ≤ 1 кода (0 и 1 проходят, 2 — нет).
     #[test]
     fn a_pair_that_must_differ_fails_its_gate_when_the_pictures_are_identical() {
         let mut comparison = PairComparison::default();
         comparison.note_for("plane_cut_fused", PairPixels::Read(picture(&[100, 200])));
         let same = comparison.note_for("plane_cut_plane", PairPixels::Read(picture(&[100, 200])));
-        assert!(!gate_passed_or_unchecked(same.gate), "{same:?}");
-        let small = comparison.note_for("plane_cut_plane", PairPixels::Read(picture(&[103, 200])));
-        assert!(matches!(small.gate, PairGateCheck::Held { .. }), "{small:?}");
-        let large = comparison.note_for("plane_cut_plane", PairPixels::Read(picture(&[105, 200])));
-        assert!(!gate_passed_or_unchecked(large.gate), "{large:?}");
+        assert!(matches!(same.gate, PairGateCheck::Held { max_codes: 0 }), "{same:?}");
+        let one_code = comparison.note_for("plane_cut_plane", PairPixels::Read(picture(&[101, 200])));
+        assert!(
+            matches!(one_code.gate, PairGateCheck::Held { max_codes: 1 }),
+            "{one_code:?}"
+        );
+        let too_large = comparison.note_for("plane_cut_plane", PairPixels::Read(picture(&[102, 200])));
+        assert!(!gate_passed_or_unchecked(too_large.gate), "{too_large:?}");
         comparison.note_for("viewfinder_probe", PairPixels::Read(picture(&[300, 700])));
         let probe_same = comparison.note_for(
             "viewfinder_probe_without_output_gamut_compression",

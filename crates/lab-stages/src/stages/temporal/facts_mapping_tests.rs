@@ -65,6 +65,7 @@ fn stream_sequence_noise_and_exposure_pass_through() {
     let mapped = map_frame_facts(
         &facts(&stream, StageNoise::Resolved(ready_noise()), StageMotion::NOT_REQUESTED),
         AlignmentChoice::Tripod,
+        MemoryForm::FrameFollowing,
     );
     assert_eq!(mapped.gap, None);
     assert_eq!(mapped.facts.stream, stream);
@@ -86,6 +87,7 @@ fn iso_outside_the_table_stays_a_distinguishable_reason_not_a_gap() {
     let mapped = map_frame_facts(
         &facts(&stream, StageNoise::Resolved(outside), StageMotion::NOT_REQUESTED),
         AlignmentChoice::Tripod,
+        MemoryForm::FrameFollowing,
     );
     assert_eq!(mapped.gap, None);
     assert_eq!(
@@ -104,6 +106,7 @@ fn missing_noise_source_is_a_gap_with_words_and_never_a_ready_model() {
             StageMotion::NOT_REQUESTED,
         ),
         AlignmentChoice::Tripod,
+        MemoryForm::FrameFollowing,
     );
     assert_eq!(
         mapped.gap,
@@ -120,7 +123,9 @@ fn missing_exposure_field_is_unreported() {
     let mut frame = facts(&stream, StageNoise::Resolved(ready_noise()), StageMotion::NOT_REQUESTED);
     frame.exposure.iso = None;
     assert_eq!(
-        map_frame_facts(&frame, AlignmentChoice::Tripod).facts.exposure,
+        map_frame_facts(&frame, AlignmentChoice::Tripod, MemoryForm::FrameFollowing)
+            .facts
+            .exposure,
         FrameExposure::Unreported
     );
 }
@@ -134,12 +139,16 @@ fn motion_answer_is_conjugated_by_the_plane_origin_and_the_demanded_reply_is_use
     let motion = StageMotion {
         gyro: MotionReply::Answered(&gyro),
         gyro_and_image: MotionReply::Answered(&refined),
+        anchor_gyro: MotionReply::Answered(&gyro),
+        anchor_gyro_and_image: MotionReply::Answered(&refined),
     };
     let mapped = map_frame_facts(
         &facts(&stream, StageNoise::Resolved(ready_noise()), motion),
         AlignmentChoice::Gyro,
+        MemoryForm::FrameFollowing,
     );
     assert_eq!(mapped.gap, None);
+    assert_eq!(mapped.facts.alignment_reference, AlignmentReference::PreviousFrame);
     let FrameAlignment::Aligned {
         transform,
         expected_error,
@@ -156,8 +165,13 @@ fn motion_answer_is_conjugated_by_the_plane_origin_and_the_demanded_reply_is_use
     let refined_mapped = map_frame_facts(
         &facts(&stream, StageNoise::Resolved(ready_noise()), motion),
         AlignmentChoice::GyroAndImage,
+        MemoryForm::Anchored,
     );
     assert_eq!(refined_mapped.gap, None);
+    assert_eq!(
+        refined_mapped.facts.alignment_reference,
+        AlignmentReference::AnchorFrame
+    );
     assert_eq!(
         refined_mapped.facts.alignment,
         FrameAlignment::Unavailable(camera_motion::NoMotionReason::DifferentStream)
@@ -170,10 +184,13 @@ fn motion_that_could_not_be_asked_is_a_gap_and_never_static() {
     let unavailable = StageMotion {
         gyro: MotionReply::Unavailable("у серии нет профиля движения"),
         gyro_and_image: MotionReply::NotRequested,
+        anchor_gyro: MotionReply::NotRequested,
+        anchor_gyro_and_image: MotionReply::NotRequested,
     };
     let mapped = map_frame_facts(
         &facts(&stream, StageNoise::Resolved(ready_noise()), unavailable),
         AlignmentChoice::Gyro,
+        MemoryForm::FrameFollowing,
     );
     assert_eq!(
         mapped.gap,
@@ -184,6 +201,7 @@ fn motion_that_could_not_be_asked_is_a_gap_and_never_static() {
     let mapped = map_frame_facts(
         &facts(&stream, StageNoise::Resolved(ready_noise()), unavailable),
         AlignmentChoice::GyroAndImage,
+        MemoryForm::FrameFollowing,
     );
     assert!(matches!(mapped.gap, Some(FactsGap::MotionNotAsked(_))));
     assert!(matches!(mapped.facts.alignment, FrameAlignment::Unavailable(_)));
@@ -195,10 +213,13 @@ fn noise_gap_is_reported_before_a_motion_gap() {
     let unavailable = StageMotion {
         gyro: MotionReply::Unavailable("нет прошлого кадра"),
         gyro_and_image: MotionReply::NotRequested,
+        anchor_gyro: MotionReply::NotRequested,
+        anchor_gyro_and_image: MotionReply::NotRequested,
     };
     let mapped = map_frame_facts(
         &facts(&stream, StageNoise::SourceUnavailable("у кадра нет ISO"), unavailable),
         AlignmentChoice::Gyro,
+        MemoryForm::FrameFollowing,
     );
     assert_eq!(
         mapped.gap,

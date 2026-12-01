@@ -59,6 +59,11 @@ const CLIP_POLICY_UNIFORM_WORD: u32 = 0;
 /// Слово политики «свой белый точки».
 const CLIP_POLICY_PER_POINT_WORD: u32 = 1;
 
+/// Слово выборки карты виньетирования по отсчёту (`plane_meaning.layout_and_policy.z`).
+const LENS_SAMPLING_PER_SAMPLE_WORD: u32 = 0;
+/// Слово выборки карты виньетирования в центре ячейки 2×2 (`NormalizedPlaneFrontPass`, сессия 05c).
+const LENS_SAMPLING_CELL_CENTRE_WORD: u32 = 1;
+
 /// Чем проход уровней обрезал отсчёт после баланса.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PlaneClipPolicy {
@@ -77,8 +82,10 @@ pub enum PlaneClipPolicy {
 pub enum PlaneLensShading<'a> {
     /// Не применялось (причина — от решения стадии): множитель виньетирования в плоскости отсутствует.
     NotApplied(LensShadingSkipReason),
-    /// Применялось по карте В ТОЧКЕ КАЖДОГО ОТСЧЁТА (`LensShadingSampling::PerSample`).
+    /// Применялось по карте В ТОЧКЕ КАЖДОГО ОТСЧЁТА (`LensShadingSampling::PerSample`, V4 и фото).
     PerSample(&'a Arc<LensShadingGainMap>),
+    /// Применялось по карте В ЦЕНТРЕ ЯЧЕЙКИ 2×2 (`LensShadingSampling::CellCentre`, передний проход 05c).
+    CellCentre(&'a Arc<LensShadingGainMap>),
 }
 
 /// CPU-половина смысла плоскости (см. модуль). Строится из тех же `IspParams`, что получил проход уровней.
@@ -92,11 +99,22 @@ pub struct PlaneMeaningFacts {
     clip: PlaneClipPolicy,
     /// Решение стадии виньетирования как есть: им же считаются усиления (одна формула с эталоном).
     lens_shading: LensShadingStep,
+    /// Способ выборки карты (`PerSample` для V4/фото, `CellCentre` для переднего прохода 05c).
+    lens_shading_sampling: LensShadingSampling,
 }
 
 impl PlaneMeaningFacts {
-    /// Смысл плоскости размера `plane_extent` (= полезная область), записанной проходом уровней по `params`.
+    /// Смысл плоскости размера `plane_extent` (= полезная область), записанной проходом уровней V4 (`PerSample`).
     pub fn for_levels_pass(params: &IspParams, plane_extent: vk::Extent2D) -> Self {
+        Self::with_sampling(params, plane_extent, LensShadingSampling::PerSample)
+    }
+
+    /// Смысл плоскости размера `plane_extent`, записанной передним проходом по ячейкам 2×2 (`PerCellCentre`, бэклог 23).
+    pub fn for_cell_centre_levels_pass(params: &IspParams, plane_extent: vk::Extent2D) -> Self {
+        Self::with_sampling(params, plane_extent, LensShadingSampling::PerCellCentre)
+    }
+
+    fn with_sampling(params: &IspParams, plane_extent: vk::Extent2D, sampling: LensShadingSampling) -> Self {
         let clip = match params.white_policy {
             WhitePolicy::SensorLevel => PlaneClipPolicy::UniformClip {
                 level: SENSOR_CLIP_LEVEL,
@@ -111,6 +129,7 @@ impl PlaneMeaningFacts {
             white_balance: params.white_balance,
             clip,
             lens_shading: params.lens_shading.clone(),
+            lens_shading_sampling: sampling,
         }
     }
 
@@ -146,9 +165,10 @@ impl PlaneMeaningFacts {
 
     /// Виньетирование плоскости.
     pub fn lens_shading(&self) -> PlaneLensShading<'_> {
-        match &self.lens_shading {
-            LensShadingStep::Skip(reason) => PlaneLensShading::NotApplied(*reason),
-            LensShadingStep::Apply(map) => PlaneLensShading::PerSample(map),
+        match (&self.lens_shading, self.lens_shading_sampling) {
+            (LensShadingStep::Skip(reason), _) => PlaneLensShading::NotApplied(*reason),
+            (LensShadingStep::Apply(map), LensShadingSampling::PerSample) => PlaneLensShading::PerSample(map),
+            (LensShadingStep::Apply(map), LensShadingSampling::PerCellCentre) => PlaneLensShading::CellCentre(map),
         }
     }
 
@@ -164,7 +184,7 @@ impl PlaneMeaningFacts {
             (x, y),
             self.valid_area_size(),
             self.sample_color(x, y),
-            LensShadingSampling::PerSample,
+            self.lens_shading_sampling,
         )
     }
 
@@ -183,7 +203,7 @@ impl PlaneMeaningFacts {
                 &self.lens_shading,
                 &self.white_balance,
                 CropInValidArea::whole(self.valid_area_size()),
-                LensShadingSampling::PerSample,
+                self.lens_shading_sampling,
             )
             .level_at(x, y),
         }
@@ -216,10 +236,19 @@ impl PlaneMeaningFacts {
             // Уровень по точке шейдер считает сам по карте; число строки не читается.
             PlaneClipPolicy::PerPointWhiteLevel => (CLIP_POLICY_PER_POINT_WORD, 0.0),
         };
+        let sampling_word = match self.lens_shading_sampling {
+            LensShadingSampling::PerSample => LENS_SAMPLING_PER_SAMPLE_WORD,
+            LensShadingSampling::PerCellCentre => LENS_SAMPLING_CELL_CENTRE_WORD,
+        };
         let mut writer = Std140Writer::default();
         writer.vec4(self.black_levels);
         writer.vec4([self.white_level, gains[0], gains[1], gains[2]]);
-        writer.uvec4([CfaCode::from_pattern(self.pattern).shader_value(), clip_word, 0, 0]);
+        writer.uvec4([
+            CfaCode::from_pattern(self.pattern).shader_value(),
+            clip_word,
+            sampling_word,
+            0,
+        ]);
         writer.vec4([uniform_level, 0.0, 0.0, 0.0]);
         writer.finish()
     }
@@ -310,6 +339,35 @@ impl PlaneMeaningSlots {
             .map(|_| HostBuffer::new(context, PLANE_MEANING_UNIFORM_BYTES, HostBufferUsage::UniformParameters))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self { buffers })
+    }
+
+    /// Собирает [`PlaneMeaning`] для `stage.check` БЕЗ записи байтов в uniform-буфер слота
+    /// (бэклог 28: отказ стадии не меняет состояние слота).
+    pub(crate) fn preview(
+        &self,
+        frame_slot: usize,
+        facts: PlaneMeaningFacts,
+        lens_shading_map: DescriptorResource,
+    ) -> Result<PlaneMeaning, QualityError> {
+        let slots = self.buffers.len();
+        let buffer = self.buffers.get(frame_slot).ok_or_else(|| QualityError::InvalidInput {
+            what: format!("слот смысла плоскости {frame_slot} вне 0..{slots}"),
+        })?;
+        let bindings = PlaneMeaningBindings::new(buffer.binding(), lens_shading_map)?;
+        Ok(PlaneMeaning::new(facts, bindings))
+    }
+
+    /// Записывает байты уже проверенного [`PlaneMeaning`] в uniform слота `frame_slot`.
+    pub(crate) fn write_prepared(&mut self, frame_slot: usize, meaning: &PlaneMeaning) -> Result<(), QualityError> {
+        let slots = self.buffers.len();
+        let buffer = self
+            .buffers
+            .get_mut(frame_slot)
+            .ok_or_else(|| QualityError::InvalidInput {
+                what: format!("слот смысла плоскости {frame_slot} вне 0..{slots}"),
+            })?;
+        buffer.write_bytes(0, &meaning.facts().uniform_bytes())?;
+        Ok(())
     }
 
     /// Пишет смысл плоскости кадра в uniform слота `frame_slot` (слот свободен от GPU — контракт слота писателя) и

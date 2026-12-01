@@ -18,6 +18,7 @@
 //!   текущего кадра прямо из буфера входа, выход пишет целиком.
 
 pub mod ablation;
+pub mod anchored;
 mod denoiser;
 pub mod frame;
 pub mod layout;
@@ -25,12 +26,19 @@ mod pipelines;
 mod shaders;
 mod uniforms;
 
-pub use denoise_model::{ClampParams, NoiseCheckParams, TemporalParams, TemporalVariant};
+pub use anchored::AnchoredHistoryView;
+pub use anchored::uniforms::ANCHORED_FRAME_UNIFORM_BYTES;
+pub use denoise_model::anchored::AlignmentReference;
+pub use denoise_model::{ClampParams, MemoryForm, NoiseCheckParams, TemporalParams, TemporalVariant};
 pub use denoiser::{HistoryView, TemporalCreateError, TemporalDenoiser, TemporalDenoiserConfig, TemporalMemoryBytes};
 pub use frame::{TemporalFrameFacts, TemporalOutcome, TemporalRefusal};
 pub use layout::{CountSample, HistoryPrecision};
 pub use uniforms::FRAME_UNIFORM_BYTES;
 
-/// Сколько пайплайнов создаёт слой (все — в `TemporalDenoiser::new`): два начала памяти (по режиму шва) + варианты ×
-/// способы выборки.
+/// Сколько пайплайнов создаёт слой в форме `FrameFollowing` (все — в `TemporalDenoiser::new`):
+/// два начала памяти (по режиму шва) + варианты × способы выборки.
 pub const PIPELINES_PER_DENOISER: usize = pipelines::TemporalPipelines::COUNT;
+
+/// Сколько пайплайнов создаёт слой в форме `Anchored` (все — в `TemporalDenoiser::new`):
+/// `pack` + `restart` + 3 `update` + 3 `output`.
+pub const ANCHORED_PIPELINES_PER_DENOISER: usize = anchored::pipelines::AnchoredPipelines::COUNT;

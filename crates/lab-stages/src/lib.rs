@@ -35,7 +35,7 @@ pub use choice::{ChoiceId, ChoiceKnobSpec, ChoiceOption};
 pub use descriptor::{StageDescriptor, StageId, StageInput};
 pub use facts::{
     MotionDemand, MotionDemands, MotionReply, PassportExposure, PlaneOrigin, RestartReason, StageCountMap,
-    StageFrameFacts, StageFrameOutcome, StageMotion, StageNoise, StageRestart,
+    StageCountStorage, StageFrameFacts, StageFrameOutcome, StageMotion, StageNoise, StageRestart,
 };
 pub use knob::{
     KnobId, KnobKind, KnobScale, KnobSpec, KnobSpecError, KnobUnit, KnobValue, KnobValueError, StageKnob,

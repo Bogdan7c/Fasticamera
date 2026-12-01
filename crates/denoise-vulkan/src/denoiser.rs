@@ -35,7 +35,8 @@
 //! сохранить `g > 0` или добавить отказ здесь.
 
 use ash::vk;
-use denoise_model::{FrameDecision, MemoryLedger, MemoryResetCause, TemporalParams, TemporalVariant};
+use denoise_model::anchored::AlignmentReference;
+use denoise_model::{FrameDecision, MemoryForm, MemoryLedger, MemoryResetCause, TemporalParams, TemporalVariant};
 use gpu_vulkan::compute::BindingWrite;
 use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::device_buffer::DeviceBuffer;
@@ -43,6 +44,7 @@ use gpu_vulkan::host_buffer::{HostBuffer, HostBufferUsage};
 use isp_vulkan::quality::{MosaicStage, MosaicStageAccess, MosaicStageFrame, MosaicStagePlanes, QualityError};
 
 use crate::ablation::TemporalAblation;
+use crate::anchored::{AnchoredBackend, AnchoredHistoryView};
 use crate::frame::{TemporalFrameFacts, TemporalOutcome, TemporalRefusal};
 use crate::layout::{HistoryLayout, HistoryPrecision};
 use crate::pipelines::{TemporalPipelines, fold_binding, groups_for, restart_binding};
@@ -55,8 +57,11 @@ pub struct TemporalDenoiserConfig {
     pub extent: vk::Extent2D,
     /// Слотов кадра в полёте (uniform-блоки и наборы дескрипторов — по слотам).
     pub frame_slots: usize,
-    /// Точность значений памяти (на всё время жизни слоя).
+    /// Точность значений памяти (на всё время жизни слоя; для `Anchored` используется `RGBA16F`).
     pub precision: HistoryPrecision,
+    /// Форма памяти (сессия 05c): `Anchored` (опорная, без рекурсивного мыла) или `FrameFollowing`
+    /// (прежняя форма сессии 05 для сравнения A/B).
+    pub memory_form: MemoryForm,
     /// Вариант временного слоя и его ручки (меняются между кадрами: [`TemporalDenoiser::set_variant`]).
     pub variant: TemporalVariant,
     /// Общие параметры рамки: предел накопления, способ выборки, порог насыщения.
@@ -70,22 +75,39 @@ pub enum TemporalCreateError {
     Extent(#[from] crate::layout::ExtentError),
     #[error("временному слою нужен хотя бы один слот кадра")]
     NoFrameSlots,
+    #[error("форма памяти {memory_form:?} не поддерживает выбранный вариант")]
+    UnsupportedVariantForMemoryForm { memory_form: MemoryForm },
     #[error(transparent)]
     Ablation(#[from] crate::ablation::AblationError),
     #[error("GPU: {0}")]
     Gpu(#[from] gpu_vulkan::error::GpuError),
 }
 
-/// Одна пара плоскостей памяти.
+/// Одна пара плоскостей памяти (форма `FrameFollowing`).
 struct HistoryPair {
     values: DeviceBuffer,
     counts: DeviceBuffer,
 }
 
+/// Состояние и пайплайны прежней формы памяти (`MemoryForm::FrameFollowing`).
+struct FrameFollowingBackend {
+    pipelines: TemporalPipelines,
+    pairs: [HistoryPair; 2],
+    /// Какая пара держит память последнего записанного кадра (`None` — ещё ни одного).
+    latest: Option<usize>,
+    frame_uniforms: Vec<HostBuffer>,
+}
+
+/// Внутренний исполнитель формы памяти: каждая форма выделяет только свои ресурсы и пайплайны.
+enum DenoiserBackend {
+    FrameFollowing(Box<FrameFollowingBackend>),
+    Anchored(Box<AnchoredBackend>),
+}
+
 /// Байты GPU, выделенные слоем.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TemporalMemoryBytes {
-    /// Две пары «значения + карта накопления» (память устройства).
+    /// Две пары «значения + карта накопления» (плюс буфер упаковки в опорной форме).
     pub history_planes: u64,
     /// Uniform-блоки кадров по слотам (память, видимая CPU).
     pub frame_uniforms: u64,
@@ -111,24 +133,21 @@ pub struct HistoryView<'a> {
 /// Временной слой шумодава на GPU (см. модуль).
 pub struct TemporalDenoiser {
     layout: HistoryLayout,
+    memory_form: MemoryForm,
     variant: TemporalVariant,
     params: TemporalParams,
     ledger: MemoryLedger,
     pending: Option<TemporalFrameFacts>,
     outcome: TemporalOutcome,
-    pipelines: TemporalPipelines,
-    pairs: [HistoryPair; 2],
-    /// Какая пара держит память последнего записанного кадра (`None` — ещё ни одного).
-    latest: Option<usize>,
-    frame_uniforms: Vec<HostBuffer>,
+    backend: DenoiserBackend,
 }
 
 impl std::fmt::Debug for TemporalDenoiser {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             formatter,
-            "TemporalDenoiser({:?}, {:?}, {:?})",
-            self.layout, self.variant, self.outcome
+            "TemporalDenoiser({:?}, {:?}, {:?}, {:?})",
+            self.memory_form, self.layout, self.variant, self.outcome
         )
     }
 }
@@ -145,35 +164,67 @@ impl TemporalDenoiser {
         config: &TemporalDenoiserConfig,
         ablation: TemporalAblation,
     ) -> Result<Self, TemporalCreateError> {
-        // Опыт проверяется до любых объектов GPU: отказ ничего не создаёт.
-        let shaders = ablation.shaders(config.precision)?;
+        // Все проверки до любых объектов GPU: отказ ничего не создаёт.
+        ablation.check_memory_form(config.memory_form)?;
+        if config.memory_form == MemoryForm::Anchored && !matches!(config.variant, TemporalVariant::NoiseModelCheck(_))
+        {
+            return Err(TemporalCreateError::UnsupportedVariantForMemoryForm {
+                memory_form: config.memory_form,
+            });
+        }
         let layout = HistoryLayout::new(config.extent, config.precision)?;
         if config.frame_slots == 0 {
             return Err(TemporalCreateError::NoFrameSlots);
         }
-        let pair = || -> Result<HistoryPair, TemporalCreateError> {
-            Ok(HistoryPair {
-                values: DeviceBuffer::new(context, layout.value_plane_bytes())?,
-                counts: DeviceBuffer::new(context, layout.count_plane_bytes())?,
-            })
+        let backend = match config.memory_form {
+            MemoryForm::FrameFollowing => {
+                let shaders = ablation.shaders(config.precision)?;
+                let pair = || -> Result<HistoryPair, TemporalCreateError> {
+                    Ok(HistoryPair {
+                        values: DeviceBuffer::new(context, layout.value_plane_bytes())?,
+                        counts: DeviceBuffer::new(context, layout.count_plane_bytes())?,
+                    })
+                };
+                let pairs = [pair()?, pair()?];
+                let frame_uniforms = (0..config.frame_slots)
+                    .map(|_| HostBuffer::new(context, FRAME_UNIFORM_BYTES, HostBufferUsage::UniformParameters))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let pipelines = TemporalPipelines::new(context, shaders, config.frame_slots, ablation)?;
+                DenoiserBackend::FrameFollowing(Box::new(FrameFollowingBackend {
+                    pipelines,
+                    pairs,
+                    latest: None,
+                    frame_uniforms,
+                }))
+            }
+            MemoryForm::Anchored => {
+                let anchored = AnchoredBackend::new(context, config.extent, config.frame_slots, ablation)?;
+                DenoiserBackend::Anchored(Box::new(anchored))
+            }
         };
-        let pairs = [pair()?, pair()?];
-        let frame_uniforms = (0..config.frame_slots)
-            .map(|_| HostBuffer::new(context, FRAME_UNIFORM_BYTES, HostBufferUsage::UniformParameters))
-            .collect::<Result<Vec<_>, _>>()?;
-        let pipelines = TemporalPipelines::new(context, shaders, config.frame_slots, ablation)?;
         Ok(Self {
             layout,
+            memory_form: config.memory_form,
             variant: config.variant,
             params: config.params,
             ledger: MemoryLedger::new(),
             pending: None,
             outcome: TemporalOutcome::NoFrameYet,
-            pipelines,
-            pairs,
-            latest: None,
-            frame_uniforms,
+            backend,
         })
+    }
+
+    /// Форма памяти слоя (`Anchored` или `FrameFollowing`).
+    pub const fn memory_form(&self) -> MemoryForm {
+        self.memory_form
+    }
+
+    /// Нужно ли переякорить сетку (накопился сильный поворот/масштаб в `Anchored`).
+    pub fn needs_reanchor(&self) -> bool {
+        match &self.backend {
+            DenoiserBackend::FrameFollowing(_) => false,
+            DenoiserBackend::Anchored(anchored) => anchored.needs_reanchor(),
+        }
     }
 
     /// Факты следующего кадра (до `check`/`record` шва).
@@ -207,36 +258,54 @@ impl TemporalDenoiser {
         self.ledger.accounting()
     }
 
-    /// Байты GPU слоя (сумма выделений). Одинаковы у всех вариантов: плоскости режима «чтение соседей» (вход и черновик
-    /// размера кадра) принадлежат цепочке V4 (`QualityPlanes`, свободные до Menon плоскости), а не слою, и сюда не
-    /// входят; соседей кандидат 2 читает прямо из плоскости входа, своих буферов для окрестности у слоя нет.
+    /// Байты GPU слоя (сумма выделений).
     pub fn memory_bytes(&self) -> TemporalMemoryBytes {
-        let history_planes = self
-            .pairs
-            .iter()
-            .map(|pair| pair.values.size_bytes() + pair.counts.size_bytes())
-            .sum();
-        let frame_uniforms = self.frame_uniforms.iter().map(HostBuffer::size_bytes).sum();
-        TemporalMemoryBytes {
-            history_planes,
-            frame_uniforms,
+        match &self.backend {
+            DenoiserBackend::FrameFollowing(ff) => {
+                let history_planes = ff
+                    .pairs
+                    .iter()
+                    .map(|pair| pair.values.size_bytes() + pair.counts.size_bytes())
+                    .sum();
+                let frame_uniforms = ff.frame_uniforms.iter().map(HostBuffer::size_bytes).sum();
+                TemporalMemoryBytes {
+                    history_planes,
+                    frame_uniforms,
+                }
+            }
+            DenoiserBackend::Anchored(anchored) => anchored.memory_bytes(),
         }
     }
 
-    /// Память последнего записанного кадра (`None` — кадров ещё не было или последний не удался).
+    /// Память последнего записанного кадра для `FrameFollowing` (`None` — кадров ещё не было, последний не удался
+    /// или слой создан в форме `Anchored` — для неё см. [`Self::latest_anchored_history`]).
     pub fn latest_history(&self) -> Option<HistoryView<'_>> {
-        self.latest.map(|index| HistoryView {
-            values: &self.pairs[index].values,
-            counts: &self.pairs[index].counts,
-            precision: self.layout.precision(),
-            extent: self.layout.extent(),
-        })
+        match &self.backend {
+            DenoiserBackend::FrameFollowing(ff) => ff.latest.map(|index| HistoryView {
+                values: &ff.pairs[index].values,
+                counts: &ff.pairs[index].counts,
+                precision: self.layout.precision(),
+                extent: self.layout.extent(),
+            }),
+            DenoiserBackend::Anchored(_) => None,
+        }
+    }
+
+    /// Память последнего записанного кадра для `Anchored` (`RGBA16F` в DN + `R8_UINT` счёт/насыщение).
+    pub fn latest_anchored_history(&self) -> Option<AnchoredHistoryView<'_>> {
+        match &self.backend {
+            DenoiserBackend::FrameFollowing(_) => None,
+            DenoiserBackend::Anchored(anchored) => anchored.latest_history(),
+        }
     }
 
     /// Типизированная проверка кадра без побочных эффектов — та же, что у `check` и `record` шва. Цепочка V4 зовёт
     /// `check`, и при отказе там до `record` дело не доходит: [`Self::last_outcome`] остаётся итогом прошлого
     /// записанного кадра. Владелец, которому нужна причина отказа как тип (стенд, журнал), спрашивает её здесь.
     pub fn refusal_for(&self, frame: &MosaicStageFrame<'_>) -> Result<(), TemporalRefusal> {
+        if self.memory_form == MemoryForm::Anchored && !matches!(self.variant, TemporalVariant::NoiseModelCheck(_)) {
+            return Err(TemporalRefusal::UnsupportedVariantForMemoryForm);
+        }
         if frame.planes.access() != self.access() {
             return Err(TemporalRefusal::WrongPlaneLayout);
         }
@@ -261,10 +330,14 @@ impl TemporalDenoiser {
                 });
             }
         }
-        if frame.frame_slot >= self.frame_uniforms.len() {
+        let slots = match &self.backend {
+            DenoiserBackend::FrameFollowing(ff) => ff.frame_uniforms.len(),
+            DenoiserBackend::Anchored(anchored) => anchored.frame_slot_count(),
+        };
+        if frame.frame_slot >= slots {
             return Err(TemporalRefusal::FrameSlotOutOfRange {
                 slot: frame.frame_slot,
-                slots: self.frame_uniforms.len(),
+                slots,
             });
         }
         match &self.pending {
@@ -277,67 +350,74 @@ impl TemporalDenoiser {
         }
     }
 
-    /// Записать решение учёта: uniform слота и один dispatch. Пара записи — не та, что держит память.
+    /// Записать решение учёта (форма `FrameFollowing` или `Anchored`).
     fn record_decision(
         &mut self,
         command_buffer: vk::CommandBuffer,
         frame: &MosaicStageFrame<'_>,
         decision: &FrameDecision,
-    ) -> Result<usize, QualityError> {
-        let target = self.latest.map_or(0, |latest| 1 - latest);
-        let slot = frame.frame_slot;
-        let source = match decision {
-            FrameDecision::Restart(_) => FrameUniformSource::Restart,
-            FrameDecision::Fold(plan) => FrameUniformSource::Fold(plan),
-        };
-        let bytes = frame_uniform_bytes(source, &self.layout, &self.variant, &self.params);
-        self.frame_uniforms[slot].write_bytes(0, &bytes)?;
-        let frame_binding = self.frame_uniforms[slot].binding();
-        let meaning = frame.meaning.bindings();
-        let written = &self.pairs[target];
-        match decision {
-            FrameDecision::Restart(_) => {
-                let writes = [
-                    write(restart_binding::PLANE_IN, frame.planes.input().read_only_binding()),
-                    write(restart_binding::MEMORY_OUT, written.values.read_write_binding()),
-                    write(restart_binding::COUNT_OUT, written.counts.read_write_binding()),
-                    write(restart_binding::FRAME, frame_binding),
-                    write(restart_binding::MEANING, meaning.parameters()),
-                    write(restart_binding::LENS_SHADING, meaning.lens_shading_map()),
-                    // «На месте» выход — та же плоскость (пайплайн её не пишет); «чтение соседей» — копия входа.
-                    write(restart_binding::PLANE_OUT, frame.planes.output().read_write_binding()),
-                ];
-                let access = frame.planes.access();
-                let groups = groups_for(self.layout.cells(), self.pipelines.restart_local());
-                let pipeline = self.pipelines.restart_mut(access);
-                pipeline.bind(slot, &writes)?;
-                pipeline.record_dispatch(command_buffer, slot, &[], groups)?;
+        reference: AlignmentReference,
+    ) -> Result<(), QualityError> {
+        match &mut self.backend {
+            DenoiserBackend::FrameFollowing(ff) => {
+                let target = ff.latest.map_or(0, |latest| 1 - latest);
+                let slot = frame.frame_slot;
+                let source = match decision {
+                    FrameDecision::Restart(_) => FrameUniformSource::Restart,
+                    FrameDecision::Fold(plan) => FrameUniformSource::Fold(plan),
+                };
+                let bytes = frame_uniform_bytes(source, &self.layout, &self.variant, &self.params);
+                ff.frame_uniforms[slot].write_bytes(0, &bytes)?;
+                let frame_binding = ff.frame_uniforms[slot].binding();
+                let meaning = frame.meaning.bindings();
+                let written = &ff.pairs[target];
+                match decision {
+                    FrameDecision::Restart(_) => {
+                        let writes = [
+                            write(restart_binding::PLANE_IN, frame.planes.input().read_only_binding()),
+                            write(restart_binding::MEMORY_OUT, written.values.read_write_binding()),
+                            write(restart_binding::COUNT_OUT, written.counts.read_write_binding()),
+                            write(restart_binding::FRAME, frame_binding),
+                            write(restart_binding::MEANING, meaning.parameters()),
+                            write(restart_binding::LENS_SHADING, meaning.lens_shading_map()),
+                            // «На месте» выход — та же плоскость (пайплайн её не пишет); «чтение соседей» — копия входа.
+                            write(restart_binding::PLANE_OUT, frame.planes.output().read_write_binding()),
+                        ];
+                        let access = frame.planes.access();
+                        let groups = groups_for(self.layout.cells(), ff.pipelines.restart_local());
+                        let pipeline = ff.pipelines.restart_mut(access);
+                        pipeline.bind(slot, &writes)?;
+                        pipeline.record_dispatch(command_buffer, slot, &[], groups)?;
+                    }
+                    FrameDecision::Fold(_) => {
+                        let latest = ff.latest.ok_or_else(|| QualityError::InvalidInput {
+                            what: "временной слой: решение «сложить», а памяти на GPU нет".to_owned(),
+                        })?;
+                        let read = &ff.pairs[latest];
+                        let writes = [
+                            write(fold_binding::PLANE_IN, frame.planes.input().read_only_binding()),
+                            write(fold_binding::PLANE_OUT, frame.planes.output().read_write_binding()),
+                            write(fold_binding::MEMORY_IN, read.values.read_only_binding()),
+                            write(fold_binding::COUNT_IN, read.counts.read_only_binding()),
+                            write(fold_binding::MEMORY_OUT, written.values.read_write_binding()),
+                            write(fold_binding::COUNT_OUT, written.counts.read_write_binding()),
+                            write(fold_binding::FRAME, frame_binding),
+                            write(fold_binding::MEANING, meaning.parameters()),
+                            write(fold_binding::LENS_SHADING, meaning.lens_shading_map()),
+                        ];
+                        let groups = groups_for(self.layout.cells(), ff.pipelines.fold_local(&self.variant));
+                        let pipeline = ff.pipelines.fold_mut(&self.variant, self.params.sampler);
+                        pipeline.bind(slot, &writes)?;
+                        pipeline.record_dispatch(command_buffer, slot, &[], groups)?;
+                    }
+                }
+                ff.latest = Some(target);
+                Ok(())
             }
-            FrameDecision::Fold(_) => {
-                // Учёт складывает только после начала памяти, а начало всегда записано (иначе учёт уже просил
-                // сброс). Расхождение — ошибка, а не чтение мусора.
-                let latest = self.latest.ok_or_else(|| QualityError::InvalidInput {
-                    what: "временной слой: решение «сложить», а памяти на GPU нет".to_owned(),
-                })?;
-                let read = &self.pairs[latest];
-                let writes = [
-                    write(fold_binding::PLANE_IN, frame.planes.input().read_only_binding()),
-                    write(fold_binding::PLANE_OUT, frame.planes.output().read_write_binding()),
-                    write(fold_binding::MEMORY_IN, read.values.read_only_binding()),
-                    write(fold_binding::COUNT_IN, read.counts.read_only_binding()),
-                    write(fold_binding::MEMORY_OUT, written.values.read_write_binding()),
-                    write(fold_binding::COUNT_OUT, written.counts.read_write_binding()),
-                    write(fold_binding::FRAME, frame_binding),
-                    write(fold_binding::MEANING, meaning.parameters()),
-                    write(fold_binding::LENS_SHADING, meaning.lens_shading_map()),
-                ];
-                let groups = groups_for(self.layout.cells(), self.pipelines.fold_local(&self.variant));
-                let pipeline = self.pipelines.fold_mut(&self.variant, self.params.sampler);
-                pipeline.bind(slot, &writes)?;
-                pipeline.record_dispatch(command_buffer, slot, &[], groups)?;
+            DenoiserBackend::Anchored(anchored) => {
+                anchored.record_decision(command_buffer, frame, decision, reference, &self.variant, &self.params)
             }
         }
-        Ok(target)
     }
 }
 
@@ -377,15 +457,20 @@ impl MosaicStage for TemporalDenoiser {
         self.refusal_for(frame).map_err(|refusal| QualityError::InvalidInput {
             what: refusal.to_string(),
         })?;
-        let restart_groups = groups_for(self.layout.cells(), self.pipelines.restart_local());
-        self.pipelines
-            .restart(self.access())
-            .check_dispatch_shape(0, restart_groups)?;
-        let fold_groups = groups_for(self.layout.cells(), self.pipelines.fold_local(&self.variant));
-        self.pipelines
-            .fold(&self.variant, self.params.sampler)
-            .check_dispatch_shape(0, fold_groups)?;
-        Ok(())
+        match &self.backend {
+            DenoiserBackend::FrameFollowing(ff) => {
+                let restart_groups = groups_for(self.layout.cells(), ff.pipelines.restart_local());
+                ff.pipelines
+                    .restart(self.access())
+                    .check_dispatch_shape(0, restart_groups)?;
+                let fold_groups = groups_for(self.layout.cells(), ff.pipelines.fold_local(&self.variant));
+                ff.pipelines
+                    .fold(&self.variant, self.params.sampler)
+                    .check_dispatch_shape(0, fold_groups)?;
+                Ok(())
+            }
+            DenoiserBackend::Anchored(anchored) => anchored.check_dispatch_shapes(&self.params),
+        }
     }
 
     fn record(&mut self, command_buffer: vk::CommandBuffer, frame: &MosaicStageFrame<'_>) -> Result<(), QualityError> {
@@ -406,16 +491,18 @@ impl MosaicStage for TemporalDenoiser {
         let decision = self
             .ledger
             .decide(&facts.as_ledger_facts(), self.params.alignment_tolerance);
-        match self.record_decision(command_buffer, frame, &decision) {
-            Ok(target) => {
-                self.latest = Some(target);
+        match self.record_decision(command_buffer, frame, &decision, facts.alignment_reference) {
+            Ok(()) => {
                 self.outcome = outcome_of(&decision);
                 Ok(())
             }
             Err(error) => {
                 // Учёт уже считает кадр выполненным (контракт учёта): просим сброс, память GPU не доверяем.
                 self.ledger.request_reset(MemoryResetCause::ProcessingFailed);
-                self.latest = None;
+                match &mut self.backend {
+                    DenoiserBackend::FrameFollowing(ff) => ff.latest = None,
+                    DenoiserBackend::Anchored(anchored) => anchored.clear_latest_on_failure(),
+                }
                 self.outcome = TemporalOutcome::Failed;
                 Err(error)
             }
@@ -423,7 +510,10 @@ impl MosaicStage for TemporalDenoiser {
     }
 
     fn release_slot_after_fence(&mut self, frame_slot: usize) -> Result<(), QualityError> {
-        self.pipelines.release_slot_after_fence(frame_slot)?;
+        match &self.backend {
+            DenoiserBackend::FrameFollowing(ff) => ff.pipelines.release_slot_after_fence(frame_slot)?,
+            DenoiserBackend::Anchored(anchored) => anchored.release_slot_after_fence(frame_slot)?,
+        }
         Ok(())
     }
 }

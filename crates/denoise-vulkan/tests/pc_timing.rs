@@ -16,7 +16,9 @@ use std::time::Instant;
 use ash::vk;
 use camera_contract::frame_passport::FrameSequence;
 use denoise_model::{ClampParams, FrameAlignment, HistorySampler, NoiseCheckParams, TemporalVariant};
-use denoise_vulkan::{HistoryPrecision, TemporalDenoiser, TemporalDenoiserConfig, TemporalFrameFacts};
+use denoise_vulkan::{
+    AlignmentReference, HistoryPrecision, MemoryForm, TemporalDenoiser, TemporalDenoiserConfig, TemporalFrameFacts,
+};
 use gpu_vulkan::device_buffer::{DeviceBuffer, record_compute_pass_dependency};
 use gpu_vulkan::error::GpuError;
 use gpu_vulkan::kit_test_support::run_one_shot_blocking;
@@ -61,6 +63,7 @@ fn pc_cost_per_frame() {
                             extent,
                             frame_slots: 2,
                             precision,
+                            memory_form: MemoryForm::FrameFollowing,
                             variant,
                             params: temporal_params(16.0, sampler),
                         },
@@ -79,6 +82,7 @@ fn pc_cost_per_frame() {
                                     sequence: FrameSequence(sequence),
                                     noise: thresholds(noise_model()),
                                     alignment,
+                                    alignment_reference: AlignmentReference::PreviousFrame,
                                     exposure: exposure(100),
                                 });
                                 let planes = match denoiser.access() {

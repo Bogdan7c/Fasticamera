@@ -51,15 +51,15 @@ pub fn plane_stages() -> IspStageSet {
     IspStageSet::ALL.without(isp_vulkan::viewfinder::IspStage::AwbStatistics)
 }
 
-/// Мозаика после уровней, виньетирования ПО ОТСЧЁТУ и баланса с обрезкой — для кадрирования `region`, лежащего в
-/// полезной области `valid_area` (виньетирование и белый точки — по координатам полезной области).
-pub fn plane_semantics_mosaic(
+/// Мозаика после уровней, виньетирования с выборкой `sampling` и баланса с обрезкой — для
+/// кадрирования `region`, лежащего в полезной области `valid_area`.
+pub fn plane_semantics_mosaic_sampled(
     raw: &RawFrame,
     valid_area: PixelRect,
     region: PixelRect,
     params: &IspParams,
+    sampling: LensShadingSampling,
 ) -> WhiteBalancedMosaic {
-    let sampling = LensShadingSampling::PerSample;
     let normalized = normalize_levels(&raw.mosaic(region).unwrap(), &params.levels);
     let place = CropInValidArea::at(
         region.left - valid_area.left,
@@ -77,9 +77,26 @@ pub fn plane_semantics_mosaic(
     }
 }
 
-/// Нормированная плоскость над всей полезной областью, построчно (то, что пишет передний проход).
+/// Мозаика после уровней, виньетирования ПО ОТСЧЁТУ и баланса с обрезкой (семантика V4 и фото).
+pub fn plane_semantics_mosaic(
+    raw: &RawFrame,
+    valid_area: PixelRect,
+    region: PixelRect,
+    params: &IspParams,
+) -> WhiteBalancedMosaic {
+    plane_semantics_mosaic_sampled(raw, valid_area, region, params, LensShadingSampling::PerSample)
+}
+
+/// Нормированная плоскость над всей полезной областью по отсчётам (`PerSample`, V4 и фото).
 pub fn cpu_plane(raw: &RawFrame, valid_area: PixelRect, params: &IspParams) -> Vec<f32> {
     plane_semantics_mosaic(raw, valid_area, valid_area, params)
+        .samples()
+        .to_vec()
+}
+
+/// Нормированная плоскость над всей полезной областью по центрам ячеек 2×2 (`PerCellCentre`, передний проход 05c).
+pub fn cpu_plane_cell_centre(raw: &RawFrame, valid_area: PixelRect, params: &IspParams) -> Vec<f32> {
+    plane_semantics_mosaic_sampled(raw, valid_area, valid_area, params, LensShadingSampling::PerCellCentre)
         .samples()
         .to_vec()
 }

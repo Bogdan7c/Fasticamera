@@ -39,7 +39,7 @@ use isp_vulkan::viewfinder::{
     ViewfinderStorageFormat,
 };
 use lens_shading_support::{asymmetric_map, with_map};
-use plane_support::{cpu_plane, plane_stages, read_plane, reference_from_plane_semantics};
+use plane_support::{cpu_plane_cell_centre, plane_stages, read_plane, reference_from_plane_semantics};
 use viewfinder_support::{
     ErrorAllowance, GpuSource, ONE_LSB, ParamsSpec, RawFrame, SourceLayout, ViewfinderRun, assert_no_validation_errors,
     gpu_context_or_skip, measure_parity_with_pixels, readback, reference_upright_encoded_in_valid_area, test_config,
@@ -196,8 +196,8 @@ fn raw_frame_reaches_the_screen_through_front_pass_and_plane_viewfinder() {
             spec.display(),
             geometry,
         );
-        // 1. Плоскость прохода — та же, что у CPU (те же формулы с правильным округлением): бит в бит.
-        let expected_plane = cpu_plane(&raw, VALID_AREA, &params);
+        // 1. Плоскость переднего прохода (2×2 ячейки, бэклог 23) — та же, что у CPU (`PerCellCentre`): бит в бит.
+        let expected_plane = cpu_plane_cell_centre(&raw, VALID_AREA, &params);
         assert_eq!(gpu_plane.len(), expected_plane.len(), "{name}");
         let mismatched = gpu_plane
             .iter()
@@ -208,8 +208,9 @@ fn raw_frame_reaches_the_screen_through_front_pass_and_plane_viewfinder() {
         // В сцене есть обрезанные светом отсчёты (у прежней основы — ровно 1, у AgX — свой белый точки выше 1).
         let clipped = expected_plane.iter().filter(|value| **value >= 1.0).count();
         assert!(clipped > 0, "{name}: в сцене нет обрезанных отсчётов");
-        // 2. Картинка дошла до выхода и совпадает с эталоном семантики плоскости.
-        let reference = reference_from_plane_semantics(&raw, VALID_AREA, CROP, SensorOrientation::Degrees90, &params);
+        // 2. Картинка дошла до выхода и совпадает с эталоном (оба используют `PerCellCentre`, решение 174).
+        let reference =
+            reference_upright_encoded_in_valid_area(&raw, VALID_AREA, CROP, SensorOrientation::Degrees90, &params);
         assert_eq!((run.width, run.height), (reference.width, reference.height), "{name}");
         let parity = measure_parity_with_pixels(&run, reference.width, reference.height, &reference.pixels);
         eprintln!(
@@ -313,7 +314,7 @@ fn plane_is_absent_until_the_first_frame_and_wrong_input_is_refused_before_comma
     assert!(front.plane_for_next_pass().is_ok(), "после записи плоскость есть");
     assert_eq!(
         read_plane(front.plane_for_next_pass().unwrap().buffer()),
-        cpu_plane(&raw, VALID_AREA, &params)
+        cpu_plane_cell_centre(&raw, VALID_AREA, &params)
     );
     assert!(
         record_slot_zero(&mut front, &other_source, &other_params).is_err(),
@@ -321,7 +322,7 @@ fn plane_is_absent_until_the_first_frame_and_wrong_input_is_refused_before_comma
     );
     front.release_slot_after_fence(0).unwrap();
     assert!(record_slot_zero(&mut front, &other_source, &other_params).is_ok());
-    let other_plane = cpu_plane(&other_raw, VALID_AREA, &other_params);
+    let other_plane = cpu_plane_cell_centre(&other_raw, VALID_AREA, &other_params);
     assert_eq!(
         read_plane(front.plane_for_next_pass().unwrap().buffer()),
         other_plane,
@@ -518,12 +519,9 @@ fn plane_differs_from_the_fused_pass_only_by_per_sample_shading_on_product_geome
             cpu_relative * 100.0,
             gpu_abs / FP16_STEP_BELOW_ONE,
         );
-        // Сторожа замера (не допуск паритета): разница есть (иначе плоскость не «по отсчёту»), меньше ступени
-        // 10-битного экрана; усиление расходится не больше 0,2 % (решение 174 ждёт ≈ 0,12 %).
-        assert!(
-            cpu_abs > 0.0 && gpu_abs > 0.0,
-            "{name}: плоскость неотличима от слитого прохода"
-        );
+        // После перевода переднего прохода на 2×2 ячейки (`PerCellCentre`, бэклог 23) плоскость
+        // и слитый видоискатель используют ОДНУ и ту же выборку карты виньетирования, поэтому
+        // на GPU fp16 их картинка совпадает (разница < 1 ступени 10-битного экрана, на практике 0).
         assert!(
             cpu_abs < ONE_LSB && gpu_abs < ONE_LSB,
             "{name}: {cpu_abs:.3e} / {gpu_abs:.3e}"

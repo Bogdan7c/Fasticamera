@@ -42,6 +42,23 @@ pub struct PlaneTransform {
 }
 
 impl PlaneTransform {
+    /// Тождественный перенос.
+    pub const IDENTITY: Self = Self {
+        matrix: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+    };
+
+    /// Перенос из готовой матрицы 3×3 по строкам.
+    pub const fn from_matrix(matrix: [[f64; 3]; 3]) -> Self {
+        Self { matrix }
+    }
+
+    /// Чистый сдвиг плоскости на `(dx, dy)`.
+    pub const fn translation(dx: f64, dy: f64) -> Self {
+        Self {
+            matrix: translation(dx, dy),
+        }
+    }
+
     /// Перенос модуля движения (в буфере) в координатах плоскости с углом `origin`.
     pub fn from_buffer(transform: &TargetToReference, origin: PlaneOrigin) -> Self {
         let left = f64::from(origin.left);
@@ -51,6 +68,48 @@ impl PlaneTransform {
         Self {
             matrix: multiply(&to_plane, &multiply(&transform.matrix, &to_buffer)),
         }
+    }
+
+    /// Сначала `self`, затем `after`: `after.map(self.map(p))`.
+    pub fn then(&self, after: &Self) -> Self {
+        Self {
+            matrix: multiply(&after.matrix, &self.matrix),
+        }
+    }
+
+    /// Обратная гомография (`None`, если матрица вырождена или не конечна).
+    pub fn invert(&self) -> Option<Self> {
+        let m = &self.matrix;
+        let c00 = m[1][1] * m[2][2] - m[1][2] * m[2][1];
+        let c01 = -(m[1][0] * m[2][2] - m[1][2] * m[2][0]);
+        let c02 = m[1][0] * m[2][1] - m[1][1] * m[2][0];
+        let c10 = -(m[0][1] * m[2][2] - m[0][2] * m[2][1]);
+        let c11 = m[0][0] * m[2][2] - m[0][2] * m[2][0];
+        let c12 = -(m[0][0] * m[2][1] - m[0][1] * m[2][0]);
+        let c20 = m[0][1] * m[1][2] - m[0][2] * m[1][1];
+        let c21 = -(m[0][0] * m[1][2] - m[0][2] * m[1][0]);
+        let c22 = m[0][0] * m[1][1] - m[0][1] * m[1][0];
+        let det = m[0][0] * c00 + m[0][1] * c01 + m[0][2] * c02;
+        if !(det.is_finite() && det.abs() > 1.0e-18) {
+            return None;
+        }
+        let inv_det = 1.0 / det;
+        let inv = [
+            [c00 * inv_det, c10 * inv_det, c20 * inv_det],
+            [c01 * inv_det, c11 * inv_det, c21 * inv_det],
+            [c02 * inv_det, c12 * inv_det, c22 * inv_det],
+        ];
+        // Нормируем на правый нижний элемент, чтобы w ≈ 1 (устойчиво в f32 шейдера).
+        let scale = inv[2][2];
+        if !(scale.is_finite() && scale.abs() > 1.0e-18) {
+            return None;
+        }
+        let matrix = inv.map(|row| row.map(|value| value / scale));
+        matrix
+            .iter()
+            .flatten()
+            .all(|value| value.is_finite())
+            .then_some(Self { matrix })
     }
 
     /// Матрица по строкам — для параметров шейдера.
@@ -113,7 +172,7 @@ impl FrameAlignment {
 }
 
 /// Матрица чистого сдвига на `(dx, dy)`.
-fn translation(dx: f64, dy: f64) -> [[f64; 3]; 3] {
+const fn translation(dx: f64, dy: f64) -> [[f64; 3]; 3] {
     [[1.0, 0.0, dx], [0.0, 1.0, dy], [0.0, 0.0, 1.0]]
 }
 

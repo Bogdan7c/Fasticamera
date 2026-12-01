@@ -11,7 +11,7 @@
 
 mod format;
 pub(crate) mod readback;
-mod transitions;
+pub(crate) mod transitions;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -196,6 +196,11 @@ impl StorageImage {
     /// Выбранный формат (по нему выбирается вариант шейдера с нужным квалификатором).
     pub fn format(&self) -> StorageImageFormat {
         self.format
+    }
+
+    /// Логический размер данных в байтах (`width × height × bytes_per_texel`).
+    pub fn size_bytes(&self) -> u64 {
+        u64::from(self.extent.width) * u64::from(self.extent.height) * u64::from(self.format.bytes_per_texel())
     }
 
     /// Ресурс для привязки [`crate::compute::BindingKind::StorageImageWrite`] (раскладка `GENERAL`).

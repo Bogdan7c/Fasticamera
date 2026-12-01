@@ -36,8 +36,13 @@
 
 use ash::vk;
 use camera_contract::geometry::PixelSize;
+use gpu_vulkan::compute::{
+    BindingKind, BindingWrite, ComputePipeline, ComputePipelineDesc, DescriptorResource, LocalSize,
+    SpecializationConstant, WorkgroupCount,
+};
 use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::device_buffer::{DeviceBuffer, record_compute_pass_dependency};
+use gpu_vulkan::error::GpuError;
 use gpu_vulkan::host_buffer::{HostBuffer, HostBufferUsage};
 use gpu_vulkan::raw_mosaic_preview::{MosaicSource, ValidArea};
 use isp_model::params::{CURRENT_ISP_PARAMS_VERSION, IspParams};
@@ -50,10 +55,10 @@ use super::mosaic_stage::{
     LevelsTarget, MosaicStageAccess, MosaicStageFrame, MosaicStagePlanes, MosaicStageSlot, NeighbourPlanes, StageRoute,
 };
 use super::pass::PassPushConstants;
-use super::stages::LevelsStage;
 use crate::lens_shading_map::{LensShadingMapBuffer, LensShadingMapLimits};
 use crate::normalized_plane::NormalizedMosaicPlane;
 use crate::plane_meaning::{PlaneMeaning, PlaneMeaningFacts, PlaneMeaningSlots};
+use crate::shaders::blobs;
 
 /// Держит ли проход запасные плоскости для стадии «чтение соседей» (см. модуль: цена памяти).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,11 +124,140 @@ pub struct NormalizedPlaneFrontInput<'a> {
     pub sequence: u64,
 }
 
+/// Проход уровней по ячейкам 2×2 (1 чтение карты виньетирования на ячейку 2×2 — бэклог 23,
+/// шейдеры `front_levels_cell_{raw10,raw16}.comp`; продуктовые шейдеры V4 не тронуты).
+struct FrontCellLevelsStage {
+    raw16: ComputePipeline,
+    raw10: ComputePipeline,
+    local: LocalSize,
+}
+
+impl FrontCellLevelsStage {
+    fn new(context: &GpuContext, local: LocalSize, frame_slots: usize) -> Result<Self, GpuError> {
+        let bindings = |source: BindingKind| {
+            [
+                source,
+                BindingKind::UniformBuffer,
+                BindingKind::ReadWriteStorageBuffer,
+                BindingKind::ReadOnlyStorageBuffer,
+            ]
+        };
+        let specialization = [
+            SpecializationConstant {
+                constant_id: 0,
+                value: local.x.get(),
+            },
+            SpecializationConstant {
+                constant_id: 1,
+                value: local.y.get(),
+            },
+        ];
+        let raw16 = ComputePipeline::new(
+            context,
+            &ComputePipelineDesc {
+                label: "isp-front-cell-levels-raw16",
+                spirv: blobs::FRONT_LEVELS_CELL_RAW16_COMP,
+                bindings: &bindings(BindingKind::SampledImage),
+                push_constant_bytes: PassPushConstants::BYTES,
+                specialization: &specialization,
+                frame_slots,
+            },
+        )?;
+        let raw10 = ComputePipeline::new(
+            context,
+            &ComputePipelineDesc {
+                label: "isp-front-cell-levels-raw10",
+                spirv: blobs::FRONT_LEVELS_CELL_RAW10_COMP,
+                bindings: &bindings(BindingKind::ReadOnlyStorageBuffer),
+                push_constant_bytes: PassPushConstants::BYTES,
+                specialization: &specialization,
+                frame_slots,
+            },
+        )?;
+        Ok(Self { raw16, raw10, local })
+    }
+
+    fn release_slot_after_fence(&self, frame_slot: usize) -> Result<(), GpuError> {
+        self.raw16.release_slot_after_fence(frame_slot)?;
+        self.raw10.release_slot_after_fence(frame_slot)
+    }
+
+    fn groups(&self, extent: vk::Extent2D) -> WorkgroupCount {
+        WorkgroupCount::covering(extent.width / 2, extent.height / 2, self.local)
+    }
+
+    fn pass_for(&self, source: &MosaicSource) -> &ComputePipeline {
+        match source {
+            MosaicSource::SampledR16 { .. } => &self.raw16,
+            MosaicSource::PackedRaw10 { .. } => &self.raw10,
+        }
+    }
+
+    fn pass_for_mut(&mut self, source: &MosaicSource) -> &mut ComputePipeline {
+        match source {
+            MosaicSource::SampledR16 { .. } => &mut self.raw16,
+            MosaicSource::PackedRaw10 { .. } => &mut self.raw10,
+        }
+    }
+
+    /// Проверяет форму dispatch без изменения наборов дескрипторов.
+    fn check_shape(&self, source: &MosaicSource, extent: vk::Extent2D) -> Result<(), GpuError> {
+        self.pass_for(source)
+            .check_dispatch_shape(PassPushConstants::BYTES as usize, self.groups(extent))
+    }
+
+    /// Привязывает ресурсы слота (звать ПОСЛЕ всех проверок, включая `stage.check`, бэклог 28).
+    fn bind(
+        &mut self,
+        frame_slot: usize,
+        source: &MosaicSource,
+        frame_parameters: DescriptorResource,
+        lens_shading_map: DescriptorResource,
+        levels_output: &DeviceBuffer,
+    ) -> Result<(), GpuError> {
+        let pass = self.pass_for_mut(source);
+        pass.bind(
+            frame_slot,
+            &[
+                BindingWrite {
+                    binding: 0,
+                    resource: source.compute_binding(),
+                },
+                BindingWrite {
+                    binding: 1,
+                    resource: frame_parameters,
+                },
+                BindingWrite {
+                    binding: 2,
+                    resource: levels_output.read_write_binding(),
+                },
+                BindingWrite {
+                    binding: 3,
+                    resource: lens_shading_map,
+                },
+            ],
+        )
+    }
+
+    fn record(
+        &self,
+        command_buffer: vk::CommandBuffer,
+        frame_slot: usize,
+        source: &MosaicSource,
+        extent: vk::Extent2D,
+        push: &PassPushConstants,
+    ) -> Result<(), GpuError> {
+        let groups = self.groups(extent);
+        self.pass_for(source)
+            .record_dispatch(command_buffer, frame_slot, &push.to_bytes(), groups)
+    }
+}
+
 /// Передний проход (см. модуль).
 ///
 /// Порядок полей = порядок уничтожения: проход (наборы дескрипторов ссылаются на буферы) раньше буферов.
 pub struct NormalizedPlaneFrontPass {
-    levels: LevelsStage,
+    levels: FrontCellLevelsStage,
     /// Плоскость итога кадра (её читает следующий проход при любом режиме стадии).
     plane: DeviceBuffer,
     /// Вход и черновик стадии «чтение соседей» (`None` — запас не выделен).
@@ -181,7 +315,7 @@ impl NormalizedPlaneFrontPass {
             }),
         };
         Ok(Self {
-            levels: LevelsStage::new(context, local, slots)?,
+            levels: FrontCellLevelsStage::new(context, local, slots)?,
             plane: DeviceBuffer::new(context, plane_bytes)?,
             neighbour_planes,
             frame_parameters,
@@ -235,13 +369,31 @@ impl NormalizedPlaneFrontPass {
         input: &NormalizedPlaneFrontInput<'_>,
         mut mosaic_stage: MosaicStageSlot<'_>,
     ) -> Result<NormalizedMosaicPlane<'_>, QualityError> {
+        // --- Фаза 1: чистые проверки без изменения буферов и дескрипторов слота (бэклог 28) ---
         self.check_slot(frame_slot)?;
         check_params_version(input.params)?;
         let addressing = source_addressing(input.source, input.valid_area, self.extent)?;
-        // Режим стадии — до всего остального: от него зависит, куда пишут уровни, и есть ли для него плоскости.
         let route = StageRoute::for_slot(&mosaic_stage);
         self.check_route_planes(route)?;
-        // Uniform и карта слота свободны от GPU — контракт слота; это ещё не команды.
+        let extent_size = PixelSize::new(self.extent.width, self.extent.height);
+        self.lens_shading_maps[frame_slot].check(&input.params.lens_shading, extent_size)?;
+        self.levels.check_shape(input.source, self.extent)?;
+
+        // Смысл плоскости для `stage.check` без записи байтов в uniform слота.
+        let shading_binding = self.lens_shading_maps[frame_slot].binding();
+        let meaning = match &mosaic_stage {
+            MosaicStageSlot::Empty => None,
+            MosaicStageSlot::Stage(_) => Some(self.plane_meaning.preview(
+                frame_slot,
+                PlaneMeaningFacts::for_cell_centre_levels_pass(input.params, self.extent),
+                shading_binding,
+            )?),
+        };
+        if let (MosaicStageSlot::Stage(stage), Some(meaning)) = (&mosaic_stage, &meaning) {
+            stage.check(&self.stage_frame(route, frame_slot, input, meaning)?)?;
+        }
+
+        // --- Фаза 2: все проверки пройдены; пишем слот и привязываем ресурсы ---
         let parameters = &mut self.frame_parameters[frame_slot];
         parameters.write_bytes(
             0,
@@ -249,41 +401,28 @@ impl NormalizedPlaneFrontPass {
         )?;
         let parameters_binding = parameters.binding();
         let shading_map = &mut self.lens_shading_maps[frame_slot];
-        shading_map.prepare(
-            &input.params.lens_shading,
-            PixelSize::new(self.extent.width, self.extent.height),
-        )?;
+        shading_map.prepare(&input.params.lens_shading, extent_size)?;
         let shading_binding = shading_map.binding();
-        // Смысл плоскости — из тех же параметров и той же карты, что у уровней; без стадии не пишется.
-        let meaning = match &mosaic_stage {
-            MosaicStageSlot::Empty => None,
-            MosaicStageSlot::Stage(_) => Some(self.plane_meaning.prepare(
-                frame_slot,
-                PlaneMeaningFacts::for_levels_pass(input.params, self.extent),
-                shading_binding,
-            )?),
-        };
+        if let Some(meaning) = &meaning {
+            self.plane_meaning.write_prepared(frame_slot, meaning)?;
+        }
         let push = PassPushConstants::geometry(self.extent, CfaCode::from_pattern(input.params.pattern));
-        // Поля по отдельности: уровни берутся изменяемо, плоскости — только для привязки.
         let levels_output = match route.levels_target() {
             LevelsTarget::FinalPlane => &self.plane,
             LevelsTarget::NeighbourStageInput => &reserved(self.neighbour_planes.as_ref())?.input,
         };
-        self.levels.bind_and_check(
+        self.levels.bind(
             frame_slot,
             input.source,
             parameters_binding,
             shading_binding,
             levels_output,
-            &push,
         )?;
-        if let (MosaicStageSlot::Stage(stage), Some(meaning)) = (&mosaic_stage, &meaning) {
-            stage.check(&self.stage_frame(route, frame_slot, input, meaning)?)?;
-        }
 
-        // --- Команды: дальше ошибок проверки быть не может ---
+        // --- Фаза 3: команды GPU ---
         record_compute_pass_dependency(&self.context, command_buffer);
-        self.levels.record(command_buffer, frame_slot, input.source, &push)?;
+        self.levels
+            .record(command_buffer, frame_slot, input.source, self.extent, &push)?;
         record_compute_pass_dependency(&self.context, command_buffer);
         if let (MosaicStageSlot::Stage(stage), Some(meaning)) = (&mut mosaic_stage, &meaning) {
             let frame = self.stage_frame(route, frame_slot, input, meaning)?;

@@ -19,6 +19,8 @@
 //! раз на отсчёт, распаковка f16, кандидат 2 без плитки, группа 32×2); отвергнутые и пустые удалены — цифры в отчёте
 //! пакета H сессии 05.
 
+use denoise_model::MemoryForm;
+
 use crate::layout::HistoryPrecision;
 use crate::shaders::blobs;
 
@@ -35,6 +37,11 @@ pub enum TemporalAblation {
     NoBoundsCheck,
     /// Рабочая группа всех пайплайнов слоя — прежняя 8×8 ячеек вместо 32×2 продукта (шейдеры продукта; ответ прежний).
     SquareCellWorkgroup,
+    /// Опорная память без 3×3-проверки в shared (группа 32×2, только проверка ячейки: цена 3×3-окна).
+    AnchorNoPatch3x3,
+    /// Опорная память: на кадрах сложения исполняется только проход `update` без `pack` и `output`
+    /// (замер стоимости будущего склеенного пути 07/08 на Adreno 740).
+    AnchorUpdateOnly,
 }
 
 /// Почему слой с опытом не создан.
@@ -45,6 +52,12 @@ pub enum AblationError {
     NeedsF16 {
         ablation: TemporalAblation,
         precision: HistoryPrecision,
+    },
+    /// Опыт относится к другой форме памяти (`FrameFollowing` против `Anchored`).
+    #[error("опыт {ablation:?} не применим к форме памяти {memory_form:?}")]
+    WrongMemoryForm {
+        ablation: TemporalAblation,
+        memory_form: MemoryForm,
     },
 }
 
@@ -88,7 +101,30 @@ impl TemporalAblation {
     pub const fn keeps_results(self) -> bool {
         match self {
             Self::None | Self::SquareCellWorkgroup => true,
-            Self::ConstantGain | Self::HardwareHalfDecode | Self::NoBoundsCheck => false,
+            Self::ConstantGain
+            | Self::HardwareHalfDecode
+            | Self::NoBoundsCheck
+            | Self::AnchorNoPatch3x3
+            | Self::AnchorUpdateOnly => false,
+        }
+    }
+
+    /// Проверяет совместимость опыта с формой памяти.
+    pub(crate) fn check_memory_form(self, memory_form: MemoryForm) -> Result<(), AblationError> {
+        let valid = match self {
+            Self::None => true,
+            Self::ConstantGain | Self::HardwareHalfDecode | Self::NoBoundsCheck | Self::SquareCellWorkgroup => {
+                memory_form == MemoryForm::FrameFollowing
+            }
+            Self::AnchorNoPatch3x3 | Self::AnchorUpdateOnly => memory_form == MemoryForm::Anchored,
+        };
+        if valid {
+            Ok(())
+        } else {
+            Err(AblationError::WrongMemoryForm {
+                ablation: self,
+                memory_form,
+            })
         }
     }
 
@@ -107,6 +143,7 @@ impl TemporalAblation {
 
     /// Шейдеры слоя с опытом для точности `precision`: продукт — свои шейдеры точности; опыт шейдера — только f16.
     pub(crate) fn shaders(self, precision: HistoryPrecision) -> Result<ShaderSet, AblationError> {
+        self.check_memory_form(MemoryForm::FrameFollowing)?;
         if self.touches_shaders() && precision != HistoryPrecision::F16 {
             return Err(AblationError::NeedsF16 {
                 ablation: self,
@@ -129,6 +166,7 @@ impl TemporalAblation {
                 neighbourhood_clamp: blobs::TEMPORAL_ABLATION_NEIGHBOURHOOD_CLAMP_NO_BOUNDS_CHECK_COMP,
                 ..product
             },
+            Self::AnchorNoPatch3x3 | Self::AnchorUpdateOnly => unreachable!("отсечено check_memory_form"),
         })
     }
 }

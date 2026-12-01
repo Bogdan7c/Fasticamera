@@ -41,7 +41,8 @@ layout(set = 0, binding = PLANE_MEANING_BINDING, std140) uniform PlaneMeaningPar
     vec4 black_levels;
     // x — белый уровень; y, z, w — усиления баланса R, G, B.
     vec4 white_and_gains;
-    // x — код раскладки CFA; y — политика обрезки (0 — один уровень, 1 — свой белый точки); z, w — 0.
+    // x — код раскладки CFA; y — политика обрезки (0 — один уровень, 1 — свой белый точки);
+    // z — выборка карты виньетирования (0 — по отсчёту V4/фото, 1 — в центре ячейки 2×2 переднего прохода); w — 0.
     uvec4 layout_and_policy;
     // x — уровень обрезки при политике 0; y, z, w — 0.
     vec4 uniform_clip;
@@ -70,7 +71,14 @@ bool plane_lens_shading_applied() {
 vec4 plane_map_gains(uvec2 xy) {
     vec4 map_gains = vec4(1.0);
     if (lens_shading_enabled()) {
-        map_gains = lens_shading_gains(lens_shading_axis_x(xy.x), lens_shading_axis_y(xy.y));
+        if (plane_meaning.layout_and_policy.z != 0u) {
+            uvec2 origin = xy & ~1u;
+            map_gains = lens_shading_gains(
+                lens_shading_axis_cell_centre_x(origin.x),
+                lens_shading_axis_cell_centre_y(origin.y));
+        } else {
+            map_gains = lens_shading_gains(lens_shading_axis_x(xy.x), lens_shading_axis_y(xy.y));
+        }
     }
     return map_gains;
 }

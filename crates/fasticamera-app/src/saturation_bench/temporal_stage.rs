@@ -11,6 +11,7 @@
 //! невозможно по построению.
 
 pub mod adapter;
+pub mod anchored_parity;
 pub mod device_parity;
 pub mod facts;
 pub mod memory_parity;

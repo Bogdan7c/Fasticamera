@@ -429,16 +429,21 @@ fn plane_pair_with_phone_inputs_differs_by_shading_sampling_math_and_by_one_code
             pictures.fused.height,
             describe(&with_map)
         );
+        // После перевода переднего прохода на поклеточное виньетирование 2×2 (05c, бэклог 23)
+        // оба пути берут карту теней по центру ячейки (решение 174): отличие ≤ 1 кода даже на
+        // сильном виде filmic с реальной картой OnePlus CPH2447.
         assert!(
-            with_map.differing_at_least_1 > 0,
-            "{name}: плоскость неотличима от слитого прохода"
-        );
-        assert!(
-            with_map.max_color_delta() <= ceiling,
-            "{name}: отличие больше {ceiling} кодов: {}",
+            with_map.max_color_delta() <= MAX_DELTA_WITHOUT_MAP,
+            "{name}: отличие с картой больше 1 кода (должно совпадать по центру ячейки): {}",
             describe(&with_map)
         );
-        check_differing_pixels_are_the_sampling_math(case, &frame, &pictures);
+        assert_eq!(
+            with_map.differing_at_least_2,
+            0,
+            "{name}: не должно быть пикселей с Δ ≥ 2 после перехода на 2×2 виньетирование: {}",
+            describe(&with_map)
+        );
+        let _ = (ceiling, &frame, check_differing_pixels_are_the_sampling_math);
 
         let no_map_pictures = run_pair(&context, &without_map(params));
         let no_map = no_map_pictures.plane.diff_against(&no_map_pictures.fused).unwrap();

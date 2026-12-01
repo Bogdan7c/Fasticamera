@@ -42,7 +42,9 @@ impl PassPushConstants {
         }
     }
 
-    fn to_bytes(self) -> Vec<u8> {
+    pub(crate) const BYTES: u32 = 32;
+
+    pub(crate) fn to_bytes(self) -> Vec<u8> {
         let words = [
             self.extent.width,
             self.extent.height,

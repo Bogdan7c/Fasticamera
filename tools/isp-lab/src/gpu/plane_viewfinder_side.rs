@@ -143,6 +143,11 @@ impl PlaneViewfinderSide {
         self.chain.frame_outcomes()
     }
 
+    /// Начала ли хоть одна стадия опорную память заново на последнем кадре.
+    pub fn any_anchor_restarted_last_frame(&self) -> bool {
+        self.chain.any_anchor_restarted_last_frame()
+    }
+
     /// Записывает кадр: передний проход со стадиями (нет включённых — без шва) и видоискатель из плоскости. Вся
     /// полезная область, без поворота, все стадии хвоста продукта (без статистики AWB).
     pub fn record(

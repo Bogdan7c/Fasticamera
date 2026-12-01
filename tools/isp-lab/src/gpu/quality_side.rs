@@ -175,6 +175,14 @@ impl QualitySide {
         }
     }
 
+    /// Начала ли хоть одна стадия опорную память заново на последнем кадре.
+    pub fn any_anchor_restarted_last_frame(&self) -> bool {
+        match &self.stages {
+            SideStages::ProductOnly => false,
+            SideStages::Chain { chain, .. } => chain.any_anchor_restarted_last_frame(),
+        }
+    }
+
     /// Записывает кадр. Набор без включённых стадий записывается без шва — как продукт.
     pub fn record(&mut self, command_buffer: vk::CommandBuffer, input: &VideoFrameInput<'_>) -> Result<(), SideError> {
         let outcome = match &mut self.stages {

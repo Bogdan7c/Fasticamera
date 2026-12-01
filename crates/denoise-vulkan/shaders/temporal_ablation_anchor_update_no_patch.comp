@@ -1,0 +1,5 @@
+// Опыт абляции опорной памяти без 3×3-проверки в shared (32×2, только для стенда насыщения).
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define TEMPORAL_ANCHOR_NO_PATCH3X3
+#include "temporal_anchor_update.glsl"

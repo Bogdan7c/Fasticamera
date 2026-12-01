@@ -8,7 +8,7 @@
 //! заново»); модель требует только «больше 0», диапазон ручки 0.1–4 px — решение стенда, умолчание — умолчание модели.
 
 use denoise_model::{
-    AccumulationLimit, AlignmentTolerance, AlignmentUse, HistorySampler, SaturationLevel, TemporalParams,
+    AccumulationLimit, AlignmentTolerance, AlignmentUse, HistorySampler, MemoryForm, SaturationLevel, TemporalParams,
 };
 
 use crate::choice::{ChoiceId, ChoiceKnobSpec, ChoiceOption};
@@ -98,6 +98,52 @@ pub const ALIGNMENT: ChoiceKnobSpec = ChoiceKnobSpec {
     default: ALIGNMENT_GYRO_AND_IMAGE,
 };
 
+/// Возможность формы памяти «Опорная память (05c)».
+pub const MEMORY_FORM_ANCHORED: ChoiceId = ChoiceId("anchored");
+/// Возможность формы памяти «За кадром (сессия 05)».
+pub const MEMORY_FORM_FRAME_FOLLOWING: ChoiceId = ChoiceId("frame_following");
+
+/// Ручка «Форма памяти» (только для кандидата 1: сравнение новой опорной памяти с прежней).
+pub const MEMORY_FORM: ChoiceKnobSpec = ChoiceKnobSpec {
+    id: KnobId("memory_form"),
+    title: "Форма памяти",
+    hint: "Как хранится память прошлых кадров. «Опорная» держит целую сетку якоря без повторной \
+           передискретизации, с прямым совмещением к якорю и 3×3-проверкой движения. «За кадром» — \
+           прежняя форма сессии 05 (для сравнения A/B).",
+    options: &[
+        ChoiceOption {
+            id: MEMORY_FORM_ANCHORED,
+            title: "Опорная (без мыла, 05c)",
+            hint: "Память в координатах якоря, 5-точечный Catmull–Rom через TMU, 3×3-отсечение движения.",
+        },
+        ChoiceOption {
+            id: MEMORY_FORM_FRAME_FOLLOWING,
+            title: "За кадром (сессия 05)",
+            hint: "Прежняя рекурсивная форма памяти (для наглядного сравнения).",
+        },
+    ],
+    default: MEMORY_FORM_ANCHORED,
+};
+
+/// Форма памяти по имени возможности (`None` — неизвестное имя).
+pub fn memory_form_from_choice(option: ChoiceId) -> Option<MemoryForm> {
+    match option {
+        MEMORY_FORM_ANCHORED => Some(MemoryForm::Anchored),
+        MEMORY_FORM_FRAME_FOLLOWING => Some(MemoryForm::FrameFollowing),
+        _ => None,
+    }
+}
+
+/// Форма памяти из набора ручек стадии (`FrameFollowing`, если стадия не объявляет ручку `MEMORY_FORM`,
+/// например кандидат 2).
+pub fn memory_form_from_knobs(knobs: &StageKnobs) -> Result<MemoryForm, String> {
+    match knobs.choice(MEMORY_FORM.id) {
+        None => Ok(MemoryForm::FrameFollowing),
+        Some(option) => memory_form_from_choice(option)
+            .ok_or_else(|| format!("ручка `{}`: неизвестная форма памяти `{option}`", MEMORY_FORM.id)),
+    }
+}
+
 /// Ручка «Допуск совмещения» (пиксели кадра — отсчёты сенсора; ошибку модуль движения называет у оптической оси).
 pub const ALIGNMENT_TOLERANCE: KnobSpec = KnobSpec {
     id: KnobId("alignment_tolerance"),
@@ -142,12 +188,19 @@ impl AlignmentChoice {
         }
     }
 
-    /// Какой ответ модуля движения нужен.
+    /// Какой ответ модуля движения нужен (для прежней формы `FrameFollowing`).
     pub fn motion_demand(self) -> MotionDemand {
-        match self {
-            Self::Tripod => MotionDemand::None,
-            Self::Gyro => MotionDemand::Gyro,
-            Self::GyroAndImage => MotionDemand::GyroAndImage,
+        self.motion_demand_for(MemoryForm::FrameFollowing)
+    }
+
+    /// Какой ответ модуля движения нужен с учётом формы памяти (`Anchored` просит прямой перенос к якорю).
+    pub fn motion_demand_for(self, memory_form: MemoryForm) -> MotionDemand {
+        match (self, memory_form) {
+            (Self::Tripod, _) => MotionDemand::None,
+            (Self::Gyro, MemoryForm::FrameFollowing) => MotionDemand::Gyro,
+            (Self::GyroAndImage, MemoryForm::FrameFollowing) => MotionDemand::GyroAndImage,
+            (Self::Gyro, MemoryForm::Anchored) => MotionDemand::AnchorGyro,
+            (Self::GyroAndImage, MemoryForm::Anchored) => MotionDemand::AnchorGyroAndImage,
         }
     }
 }

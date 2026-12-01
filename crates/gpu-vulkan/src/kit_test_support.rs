@@ -77,6 +77,14 @@ pub fn read_storage_image_rgba(
     crate::storage_image::readback::read_storage_image_rgba(image, current_use)
 }
 
+/// Читает «сырые» байты storage-картинки построчно сверху вниз (для сверки паритета буферов и дайджестов).
+pub fn read_storage_image_bytes(
+    image: &StorageImage,
+    current_use: StorageImagePreviousUse,
+) -> Result<Vec<u8>, GpuError> {
+    crate::storage_image::readback::read_storage_image_bytes(image, current_use)
+}
+
 /// Читает цветовую цель построчно сверху вниз в `[r, g, b, a]` (8/10 бит UNORM и fp16 раскодируются).
 ///
 /// `current_use` — последнее использование цели; после чтения она остаётся в той же раскладке

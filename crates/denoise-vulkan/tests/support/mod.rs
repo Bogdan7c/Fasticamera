@@ -31,7 +31,9 @@ use denoise_model::{
 };
 use denoise_vulkan::ablation::TemporalAblation;
 use denoise_vulkan::layout::{decode_counts, decode_values};
-use denoise_vulkan::{HistoryPrecision, TemporalDenoiser, TemporalDenoiserConfig, TemporalFrameFacts};
+use denoise_vulkan::{
+    AlignmentReference, HistoryPrecision, MemoryForm, TemporalDenoiser, TemporalDenoiserConfig, TemporalFrameFacts,
+};
 use gpu_vulkan::context::{GpuContext, GpuContextConfig};
 use gpu_vulkan::device::DeviceProfile;
 use gpu_vulkan::device_buffer::DeviceBuffer;
@@ -346,6 +348,7 @@ impl Bench {
                 extent,
                 frame_slots: 2,
                 precision,
+                memory_form: MemoryForm::FrameFollowing,
                 variant,
                 params,
             },
@@ -447,6 +450,7 @@ impl Bench {
             sequence: FrameSequence(self.sequence),
             noise,
             alignment,
+            alignment_reference: AlignmentReference::PreviousFrame,
             exposure,
         }
     }

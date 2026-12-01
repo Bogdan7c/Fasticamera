@@ -21,6 +21,7 @@
 //! UI и стекло по тем же правилам, без сырого `ash::Device`.
 
 pub mod backdrop;
+pub mod byte_image;
 mod checksum;
 pub mod color_target;
 pub mod compositor;

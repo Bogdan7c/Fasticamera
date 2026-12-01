@@ -497,6 +497,8 @@ fn a_windowless_snapshot_of_the_alignment_view_writes_a_png_of_the_requested_siz
             width: 320,
             height: 240,
         },
+        zoom: None,
+        center: None,
         frame: Some(1),
         path: crate::engine::api::IspPath::Quality,
         set_a: None,

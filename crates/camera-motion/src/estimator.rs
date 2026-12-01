@@ -110,6 +110,38 @@ impl MotionEstimator {
         }
     }
 
+    /// Как кадр-цель лёг на опорный кадр по картинке от заданного начального приближения `seed`
+    /// (например, при прямом совмещении текущего кадра с кадровым якорем по предыдущему кадру
+    /// `prev_to_anchor` без накопления ошибки гироскопа на OIS-камерах).
+    ///
+    /// В отличие от [`Self::between`], `seed` служит только подсказкой поиска: если картинка
+    /// не сошлась, метод не подставляет неподтверждённый `seed`, а честно возвращает
+    /// [`MotionAnswer::Unavailable`].
+    pub fn align_to_reference_with_seed(
+        &self,
+        reference: &FrameStamp,
+        target: &FrameStamp,
+        seed: &TargetToReference,
+        images: ImagePair<'_>,
+    ) -> MotionAnswer {
+        if let Some(reason) = incompatible_frames(reference, target) {
+            return MotionAnswer::Unavailable(reason);
+        }
+        if let Some(too_large) = self.too_large(seed) {
+            return too_large;
+        }
+        match image_align::align(images.reference, images.target, seed, &self.config.image) {
+            Ok(fit) => self.image_answer(
+                &GyroPrediction::Unavailable(crate::answer::GyroUnavailable::NoSamples),
+                &fit,
+            ),
+            Err(failure) => MotionAnswer::Unavailable(NoMotionReason::NoEvidence {
+                gyro: crate::answer::GyroUnavailable::NoSamples,
+                image: ImageVerdict::Unreliable(failure),
+            }),
+        }
+    }
+
     /// Ответ по сошедшейся картинке: она уточнила подсказку гироскопа или ответила одна.
     fn image_answer(&self, prediction: &GyroPrediction, fit: &ImageFit) -> MotionAnswer {
         if let Some(too_large) = self.too_large(&fit.transform) {

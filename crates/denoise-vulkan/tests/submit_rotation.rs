@@ -13,7 +13,7 @@ mod support;
 use ash::vk;
 use denoise_model::{ClampParams, FrameAlignment, NoiseCheckParams, TemporalVariant};
 use denoise_vulkan::layout::decode_counts;
-use denoise_vulkan::{HistoryPrecision, TemporalDenoiser, TemporalDenoiserConfig};
+use denoise_vulkan::{HistoryPrecision, MemoryForm, TemporalDenoiser, TemporalDenoiserConfig};
 use gpu_vulkan::device_buffer::{DeviceBuffer, record_compute_pass_dependency};
 use gpu_vulkan::error::GpuError;
 use gpu_vulkan::kit_test_support::run_one_shot_blocking;
@@ -87,6 +87,7 @@ fn rotate(variant: TemporalVariant) {
             extent,
             frame_slots: SLOTS,
             precision: HistoryPrecision::F16,
+            memory_form: MemoryForm::FrameFollowing,
             variant,
             params: reference.params,
         },

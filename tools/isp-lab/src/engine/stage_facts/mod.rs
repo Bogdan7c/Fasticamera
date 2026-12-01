@@ -87,6 +87,11 @@ impl SeriesStageFacts {
         }
     }
 
+    /// Сообщает подаче движения, что опорная память начала новый якорь на последнем кадре.
+    pub fn note_anchor_restarted(&mut self) {
+        self.motion.note_anchor_restarted();
+    }
+
     /// Подача движения (тесты правила памяти).
     #[cfg(test)]
     pub fn motion_feed(&self) -> &StageMotionFeed {

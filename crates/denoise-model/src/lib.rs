@@ -32,6 +32,7 @@
 //! * Цвета (включая два зелёных) не смешиваются ни при каком переносе.
 
 pub mod alignment;
+pub mod anchored;
 pub mod candidates;
 pub mod cell_driver;
 pub mod clip;
@@ -39,6 +40,7 @@ pub mod driver;
 pub mod exposure;
 pub mod ledger;
 pub mod memory;
+pub mod memory_form;
 pub mod noise_thresholds;
 pub mod params;
 pub mod plane;
@@ -46,6 +48,11 @@ pub mod rule;
 pub mod sampler;
 
 pub use alignment::{FrameAlignment, PlanePoint, PlaneTransform};
+pub use anchored::{
+    AlignmentReference, AnchorFrameTracker, AnchorStep, AnchorTrackerError, AnchoredError, AnchoredFrameResult,
+    AnchoredMemory, ByteCount, CellGrid, CellRgba, DN_SCALE, MAX_ENCODABLE_COUNT, REANCHOR_CORNER_DRIFT_PX,
+    reconstruct_anchored_output, run_anchored_frame,
+};
 pub use candidates::{
     BoxWidth, ClampKnob, ClampParams, ClampShadowLevel, ClampStrength, CountDropThreshold, FoldStrength,
     InvalidClampKnob, InvalidNoiseCheckKnob, KnobRange, NeighbourhoodBox, NeighbourhoodClampRule, NoiseCheckKnob,
@@ -60,6 +67,7 @@ pub use ledger::{
     RestartReason,
 };
 pub use memory::{FramePart, GeometryMismatch, SaturationLengthMismatch, SaturationMap, TemporalMemory};
+pub use memory_form::MemoryForm;
 pub use noise_thresholds::{NoiseThresholds, SampleNoise, ShaderChannelNoise};
 pub use params::{
     AccumulationLimit, AlignmentTolerance, AlignmentUse, HistorySampler, InvalidAccumulationLimit,

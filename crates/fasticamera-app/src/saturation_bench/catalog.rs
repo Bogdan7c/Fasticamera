@@ -24,6 +24,7 @@ mod scopes_merging;
 mod scopes_pages;
 mod still_tuning;
 mod temporal_ablation;
+mod temporal_anchored;
 mod temporal_candidates;
 mod temporal_probe;
 mod ui_ablation;
@@ -195,11 +196,17 @@ pub enum WorkloadGroup {
     /// Паритет каждого кандидата временного слоя на устройстве на сцене-пробнике (`denoise` 05, пакет I): денормали
     /// `f16`, пересветы и нули, которых в «натуре» почти нет.
     TemporalProbe,
+    /// Опорная память (`denoise` 05c) на кадре видоискателя 4096×3072: чередование с эталоном и прежним `nc16c`,
+    /// память GPU, паритет на устройстве и абляции (`anc_np`, `anc_u`).
+    TemporalAnchoredViewfinder,
+    /// Опорная память (`denoise` 05c) на кадре видео 4K60 V4 4096×2304: чередование с эталоном и прежним `nc16c`,
+    /// память GPU, паритет на устройстве и абляции (`anc_np`, `anc_u` — запас слитого пути 07/08).
+    TemporalAnchoredVideo,
 }
 
 impl WorkloadGroup {
     /// Все группы.
-    pub const ALL: [WorkloadGroup; 18] = [
+    pub const ALL: [WorkloadGroup; 20] = [
         Self::Baseline,
         Self::UiAblation,
         Self::IspAblation,
@@ -218,6 +225,8 @@ impl WorkloadGroup {
         Self::TemporalVideo,
         Self::TemporalAblation,
         Self::TemporalProbe,
+        Self::TemporalAnchoredViewfinder,
+        Self::TemporalAnchoredVideo,
     ];
 
     /// Имя группы в конфиге и флаге.
@@ -241,6 +250,8 @@ impl WorkloadGroup {
             Self::TemporalVideo => "temporal_video",
             Self::TemporalAblation => "temporal_ablation",
             Self::TemporalProbe => "temporal_probe",
+            Self::TemporalAnchoredViewfinder => "temporal_anchored_vf",
+            Self::TemporalAnchoredVideo => "temporal_anchored_video",
         }
     }
 
@@ -249,7 +260,11 @@ impl WorkloadGroup {
     /// результата и бюджет не меняются).
     pub const fn reports_gpu_memory(self) -> bool {
         match self {
-            Self::PlaneCut | Self::TemporalViewfinder | Self::TemporalVideo => true,
+            Self::PlaneCut
+            | Self::TemporalViewfinder
+            | Self::TemporalVideo
+            | Self::TemporalAnchoredViewfinder
+            | Self::TemporalAnchoredVideo => true,
             Self::Baseline
             | Self::UiAblation
             | Self::IspAblation
@@ -397,7 +412,7 @@ const fn without(stage: AblatedStage) -> WorkloadKind {
 /// Все работы стенда в порядке прогона по умолчанию.
 /// Таблицы групп в порядке каталога. Строки каждой группы лежат в своём модуле (`catalog/<группа>.rs`): каталог
 /// растёт с каждым опытом, а один файл на все группы перерос предел размера модуля.
-const GROUP_TABLES: [&[CatalogEntry]; 17] = [
+const GROUP_TABLES: [&[CatalogEntry]; 19] = [
     baseline::ENTRIES,
     ui_ablation::ENTRIES,
     isp_ablation::ENTRIES,
@@ -415,6 +430,8 @@ const GROUP_TABLES: [&[CatalogEntry]; 17] = [
     temporal_candidates::VIDEO_ENTRIES,
     temporal_ablation::ENTRIES,
     temporal_probe::ENTRIES,
+    temporal_anchored::VIEWFINDER_ENTRIES,
+    temporal_anchored::VIDEO_ENTRIES,
 ];
 
 /// Все работы каталога в порядке каталога (группа за группой).

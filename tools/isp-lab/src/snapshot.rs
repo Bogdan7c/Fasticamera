@@ -18,7 +18,7 @@ use crate::engine::api::{Comparison, EngineCommand, EngineSnapshot, IspPath, Sco
 use crate::playback::PlaybackCommand;
 use crate::png_writer::{PngError, encode_rgba8};
 use crate::ui::{ProcessingSpeed, SettingsFileError, SnapshotRun, load_settings, snapshot_comparison, snapshot_text};
-use crate::view::{PixelExtent, ViewTransform};
+use crate::view::{PixelExtent, ViewTransform, Zoom};
 
 /// Сколько ждать движок на каждый шаг снимка (открытие серии, кадр 12 Мп, перемотка).
 const STEP_TIMEOUT: Duration = Duration::from_secs(120);
@@ -65,6 +65,10 @@ pub struct SnapshotJob {
     pub comparison: Comparison,
     /// Размер картинки.
     pub size: PixelExtent,
+    /// Увеличение снимка в процентах (`None` — «вписать кадр»).
+    pub zoom: Option<u32>,
+    /// Центр снимка в пикселях кадра (`None` — середина кадра).
+    pub center: Option<[f64; 2]>,
     /// Кадр (`None` — первый).
     pub frame: Option<u64>,
     /// Путь ISP.
@@ -93,6 +97,8 @@ pub fn run(config: &LabConfig) -> Result<(), SnapshotError> {
         series,
         comparison: snapshot_comparison(config.start.view),
         size: config.snapshot_size,
+        zoom: config.snapshot_zoom,
+        center: config.snapshot_center,
         frame: config.start.frame,
         path: crate::ui::start_isp_path(config.start.path),
         set_a,
@@ -133,10 +139,14 @@ pub fn capture(engine: &EngineHandle, job: &SnapshotJob) -> Result<(EngineSnapsh
             "серия открыта без размера кадра".to_owned(),
         ));
     };
-    engine.send(EngineCommand::SetView(ViewTransform::fit_rotated(
-        frame_extent,
-        series.upright_rotation,
-    )));
+    let mut view = ViewTransform::fit_rotated(frame_extent, series.upright_rotation);
+    if let Some(percent) = job.zoom {
+        view.zoom = Zoom::percent(percent);
+    }
+    if let Some(center) = job.center {
+        view.center = center;
+    }
+    engine.send(EngineCommand::SetView(view));
     let target = job.frame.unwrap_or(0);
     let started = Instant::now();
     if target != 0 {

@@ -10,7 +10,7 @@
 //! от значений ручек не зависит (те же проходы и чтения), а отпечаток — да, поэтому значения одни на все строки.
 
 use denoise_model::{
-    AccumulationLimit, AlignmentTolerance, ClampParams, HistorySampler, NoiseCheckParams, SaturationLevel,
+    AccumulationLimit, AlignmentTolerance, ClampParams, HistorySampler, MemoryForm, NoiseCheckParams, SaturationLevel,
     TemporalParams, TemporalVariant,
 };
 use denoise_vulkan::HistoryPrecision;
@@ -50,7 +50,9 @@ pub struct TemporalRecipe {
     pub candidate: TemporalCandidate,
     pub precision: HistoryPrecision,
     pub sampler: HistorySampler,
-    /// Опыт над шейдерами слоя ([`TemporalAblation::NONE`] у кандидатов).
+    /// Форма памяти (`FrameFollowing` — сессия 05, `Anchored` — опорная память сессии 05c).
+    pub memory_form: MemoryForm,
+    /// Опыт над шейдерами слоя ([`TemporalAblation::None`] у кандидатов).
     pub ablation: TemporalAblation,
     /// Как вести кадры серии.
     pub frame_plan: FramePlan,
@@ -88,7 +90,7 @@ impl TemporalRecipe {
     }
 }
 
-/// Короткая запись рецепта для таблицы.
+/// Короткая запись рецепта для таблицы (форма памяти «за кадром», сессия 05).
 const fn recipe(
     id: &'static str,
     candidate: TemporalCandidate,
@@ -100,7 +102,21 @@ const fn recipe(
         candidate,
         precision,
         sampler,
+        memory_form: MemoryForm::FrameFollowing,
         ablation: TemporalAblation::None,
+        frame_plan: FramePlan::AsSequence,
+    }
+}
+
+/// Короткая запись рецепта опорной памяти (сессия 05c: `RGBA16F` + `R8_UINT`, всегда f16 и кандидат 1).
+const fn anchored_recipe(id: &'static str, sampler: HistorySampler, ablation: TemporalAblation) -> TemporalRecipe {
+    TemporalRecipe {
+        id: BenchStageId(id),
+        candidate: NoiseCheck,
+        precision: F16,
+        sampler,
+        memory_form: MemoryForm::Anchored,
+        ablation,
         frame_plan: FramePlan::AsSequence,
     }
 }
@@ -136,12 +152,16 @@ pub const TEMPORAL_RECIPES: [TemporalRecipe; 8] = [
     recipe("cl32b", NeighbourhoodClamp, F32, Bilinear),
 ];
 
-/// Опыты группы `temporal_ablation` (пакет H сессии 05): из чего складывается цена прохода сложения на телефоне.
-/// Память f16, кадр видоискателя. Имена — `<кандидат><выборка>_<опыт>`: кандидат `nc`/`cl`, выборка — нет (ближайший)
-/// или `c` (Catmull–Rom); опыт `rs` — начало памяти каждый кадр (`rsk` — без карты виньетирования), `k` — без карты
-/// виньетирования, `h` — встроенная распаковка f16 целиком, `q` — прежняя группа 8×8, `b` — без проверки края соседей.
-/// Опыты, меняющие ответ или ход кадров, с эталоном не сверяются ([`TemporalRecipe::compares_with_reference`]).
-pub const ABLATION_RECIPES: [TemporalRecipe; 7] = [
+/// Все кандидаты опорной памяти (сессия 05c) в порядке строк групп `temporal_anchored_vf` и `temporal_anchored_video`.
+pub const ANCHORED_RECIPES: [TemporalRecipe; 3] = [
+    anchored_recipe("anc_n", Nearest, TemporalAblation::None),
+    anchored_recipe("anc_b", Bilinear, TemporalAblation::None),
+    anchored_recipe("anc_c", CatmullRom, TemporalAblation::None),
+];
+
+/// Опыты группы `temporal_ablation` (пакет H сессии 05) и опыты опорной памяти 05c (`anc_np`, `anc_u`):
+/// из чего складывается цена прохода сложения на телефоне и сколько стоит слитый путь 07/08 без `output`.
+pub const ABLATION_RECIPES: [TemporalRecipe; 9] = [
     ablation_recipe(
         "nc_rs",
         NoiseCheck,
@@ -191,12 +211,16 @@ pub const ABLATION_RECIPES: [TemporalRecipe; 7] = [
         TemporalAblation::NoBoundsCheck,
         FramePlan::AsSequence,
     ),
+    // Сессия 05c: цена окна 3×3 в `shared`-памяти (без него) и запас слитого пути 07/08 (только ядро `update`).
+    anchored_recipe("anc_np", CatmullRom, TemporalAblation::AnchorNoPatch3x3),
+    anchored_recipe("anc_u", CatmullRom, TemporalAblation::AnchorUpdateOnly),
 ];
 
 /// Рецепт по имени стадии каталога; незнакомое имя — [`BenchStageError::Unknown`].
 pub fn resolve(id: BenchStageId) -> Result<TemporalRecipe, BenchStageError> {
     TEMPORAL_RECIPES
         .iter()
+        .chain(ANCHORED_RECIPES.iter())
         .chain(ABLATION_RECIPES.iter())
         .copied()
         .find(|recipe| recipe.id == id)

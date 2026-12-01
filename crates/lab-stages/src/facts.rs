@@ -18,6 +18,7 @@ use std::time::Duration;
 use ash::vk;
 use camera_contract::frame_passport::FrameSequence;
 use camera_motion::{MotionAnswer, StreamKey};
+use gpu_vulkan::byte_image::ByteStorageImage;
 use gpu_vulkan::device_buffer::DeviceBuffer;
 use noise_model::NoiseModelOutcome;
 
@@ -41,24 +42,32 @@ pub enum StageNoise<'a> {
     SourceUnavailable(&'a str),
 }
 
-/// Какое движение камеры нужно стадии в этом кадре (по её ручке совмещения).
+/// Какое движение камеры нужно стадии в этом кадре (по её ручке совмещения и форме памяти).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MotionDemand {
     /// Движение не нужно (стадия без памяти или допущение «штатив»).
     None,
-    /// Модуль движения только по гироскопу.
+    /// Модуль движения только по гироскопу (попарно `t−1 → t`).
     Gyro,
-    /// Модуль движения: гироскоп, уточнённый по картинке.
+    /// Модуль движения: гироскоп, уточнённый по картинке (попарно `t−1 → t`).
     GyroAndImage,
+    /// Модуль движения только по гироскопу, накопленный относительно кадра-якоря (`anchor → t`).
+    AnchorGyro,
+    /// Модуль движения: гироскоп + картинка напрямую к кадру-якорю (`anchor → t`, убирает накопленный дрейф).
+    AnchorGyroAndImage,
 }
 
 /// Какие ответы о движении нужны цепочке в этом кадре (объединение спроса включённых стадий).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct MotionDemands {
-    /// Нужен ответ только по гироскопу.
+    /// Нужен попарный ответ только по гироскопу (`t−1 → t`).
     pub gyro: bool,
-    /// Нужен ответ «гироскоп + картинка».
+    /// Нужен попарный ответ «гироскоп + картинка» (`t−1 → t`).
     pub gyro_and_image: bool,
+    /// Нужен прямой к якорю ответ только по гироскопу (`anchor → t`).
+    pub anchor_gyro: bool,
+    /// Нужен прямой к якорю ответ «гироскоп + картинка» (`anchor → t`).
+    pub anchor_gyro_and_image: bool,
 }
 
 impl MotionDemands {
@@ -68,16 +77,26 @@ impl MotionDemands {
             MotionDemand::None => {}
             MotionDemand::Gyro => self.gyro = true,
             MotionDemand::GyroAndImage => self.gyro_and_image = true,
+            MotionDemand::AnchorGyro => self.anchor_gyro = true,
+            MotionDemand::AnchorGyroAndImage => self.anchor_gyro_and_image = true,
         }
+    }
+
+    /// Объединить со спросом другой стороны (например, наборы A и B в режиме сравнения).
+    pub fn merge(&mut self, other: Self) {
+        self.gyro |= other.gyro;
+        self.gyro_and_image |= other.gyro_and_image;
+        self.anchor_gyro |= other.anchor_gyro;
+        self.anchor_gyro_and_image |= other.anchor_gyro_and_image;
     }
 
     /// Нужен ли хоть один ответ.
     pub fn any(self) -> bool {
-        self.gyro || self.gyro_and_image
+        self.gyro || self.gyro_and_image || self.anchor_gyro || self.anchor_gyro_and_image
     }
 }
 
-/// Ответ о движении камеры между прошлым обработанным кадром и этим.
+/// Ответ о движении камеры между прошлым обработанным кадром (или якорем) и этим.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MotionReply<'a> {
     /// Этот ответ в кадре не считали (его никто не просил).
@@ -88,13 +107,18 @@ pub enum MotionReply<'a> {
     Unavailable(&'a str),
 }
 
-/// Ответы о движении на этот кадр.
+/// Ответы о движении на этот кадр (попарные и прямые к якорю — чтобы в сравнении A/B могли одновременно
+/// работать старая форма «за кадром» и новая опорная память).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StageMotion<'a> {
-    /// Только по гироскопу.
+    /// Попарно (`t−1 → t`), только по гироскопу.
     pub gyro: MotionReply<'a>,
-    /// Гироскоп, уточнённый по картинке.
+    /// Попарно (`t−1 → t`), гироскоп + картинка.
     pub gyro_and_image: MotionReply<'a>,
+    /// Напрямую к якорю (`anchor → t`), только по гироскопу.
+    pub anchor_gyro: MotionReply<'a>,
+    /// Напрямую к якорю (`anchor → t`), гироскоп + картинка.
+    pub anchor_gyro_and_image: MotionReply<'a>,
 }
 
 impl StageMotion<'_> {
@@ -102,6 +126,8 @@ impl StageMotion<'_> {
     pub const NOT_REQUESTED: StageMotion<'static> = StageMotion {
         gyro: MotionReply::NotRequested,
         gyro_and_image: MotionReply::NotRequested,
+        anchor_gyro: MotionReply::NotRequested,
+        anchor_gyro_and_image: MotionReply::NotRequested,
     };
 
     /// Ответ под спрос стадии (`MotionDemand::None` — [`MotionReply::NotRequested`]).
@@ -110,6 +136,8 @@ impl StageMotion<'_> {
             MotionDemand::None => MotionReply::NotRequested,
             MotionDemand::Gyro => self.gyro,
             MotionDemand::GyroAndImage => self.gyro_and_image,
+            MotionDemand::AnchorGyro => self.anchor_gyro,
+            MotionDemand::AnchorGyroAndImage => self.anchor_gyro_and_image,
         }
     }
 }
@@ -164,17 +192,26 @@ pub enum StageRestart {
     FactsGap(String),
 }
 
+/// В каком формате лежит карта накопления на GPU.
+#[derive(Debug, Clone, Copy)]
+pub enum StageCountStorage<'a> {
+    /// Прежняя полноразрешённая буферная карта (`f16` парами в `u32`, знак = насыщение; форма `FrameFollowing`).
+    HalfFloatBuffer(&'a DeviceBuffer),
+    /// Однобайтовая полуразрешённая карта (`R8_UINT`, 1 байт на ячейку 2×2: биты 0..6 = `q`, `frames = 0.5 + 0.5*q`,
+    /// бит 7 = насыщение; форма `Anchored`). Раскладка — `SHADER_READ_ONLY_OPTIMAL`.
+    ByteImage {
+        image: &'a ByteStorageImage,
+        cell_extent: vk::Extent2D,
+    },
+}
+
 /// Карта «сколько кадров сложилось» последнего записанного кадра (её читает вид стенда и, позже, пространственный
 /// слой).
-///
-/// Раскладка — `denoise_vulkan::layout`: `f16` на отсчёт плоскости, парами в 32-битных словах (младшая половина —
-/// чётный по строке отсчёт), по строкам ширины `extent.width`. Значение `n ≥ 1` — эффективное число сложенных
-/// кадров, ЗНАК — метка насыщения (`−n`), `0` — памяти нет.
 #[derive(Debug, Clone, Copy)]
 pub struct StageCountMap<'a> {
-    /// Буфер карты (только для чтения следующими compute-проходами того же командного буфера после барьера).
-    pub counts: &'a DeviceBuffer,
-    /// Размер плоскости.
+    /// Буфер или картинка карты (готовы к чтению в compute после барьера).
+    pub storage: StageCountStorage<'a>,
+    /// Размер полной плоскости.
     pub extent: vk::Extent2D,
     /// Предел накопления стадии в кадрах (верх шкалы вида).
     pub limit_frames: f32,

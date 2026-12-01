@@ -379,6 +379,10 @@ pub(crate) fn run_frame(
             return Err(submit_error(error));
         }
     };
+    // Если стадия опорной памяти начала память заново на этом кадре, делаем его новым кадром-якорем.
+    if series.sides.any_anchor_restarted(path, sides_needed) {
+        series.stage_facts.note_anchor_restarted();
+    }
     // Сначала дождаться GPU: пока он читает кадр, буфер `host` нельзя освобождать, поэтому никакой ранний выход
     // ошибкой не должен случиться до этой строки (бухгалтерия приёмников — после ожидания).
     let proof = wait_for(&kit.context, &mut kit.submitter, &work, kit.wait)?;
