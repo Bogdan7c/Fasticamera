@@ -13,6 +13,12 @@
   `parity_expected` Rust берёт из каталога по списку запрошенных), у каждой ошибка математики не больше допуска и
   вердикт `pass`; нет числа (`unavailable`) — провал;
 * размер картинки приборов (14o, пункт 5): у каждой работы `scopes_*` в `scope_pictures` названо `ШxВ` (положительные числа);
+* память GPU (`denoise` 05): если прогон прислал `gpu_memory_expected` (Rust берёт число из каталога: группы, пишущие
+  память, — `plane_cut` и группы кандидатов шумодава), в `gpu_memory_mib` ровно столько строк `имя|МиБ` с положительным
+  числом; `имя|-` (память не учтена) — провал;
+* паритет стадии (`denoise` 05, G2): если прогон прислал `stage_parity_expected`, в `stage_parity` ровно столько строк
+  `имя|max_abs|сверх|не_числа|сложено/кадров|вердикт` («сверх» — отсчёты выхода плюс расхождения памяти слоя с
+  эталоном, пакет J), сверх допуска и не-чисел — ноль, сложения были, вердикт `pass`;
 * камера на время замера была закрыта сценарием (или движка нет вовсе), а поток рендера за замер выполнил продуктовой
   работы GPU не больше допуска (`render_tolerance_frames`).
 Строка таблицы — `имя|к/с|мс/кадр|вердикт` (контракт с `saturation_bench/summary.rs`); подробности по работам лежат в
@@ -40,6 +46,9 @@ from smoke_checks import _is_number, _report_problem
 SCOPE_SIZE = re.compile(r"^(\d+)x(\d+)$")
 """Размер картинки прибора в строке `scope_pictures`: `ШxВ`."""
 
+GPU_MEMORY_MIB = re.compile(r"^\d+\.\d$")
+"""Память GPU работы в строке `gpu_memory_mib`: МиБ с одной цифрой после точки (`summary::gpu_memory_rows`)."""
+
 TABLE_COLUMNS = 4
 """Столбцов в строке таблицы: имя, к/с, мс/кадр, вердикт."""
 
@@ -50,6 +59,8 @@ DISTRUSTED_NUMBER_VERDICTS = {
     "compiled_in_run": "за прогон работы создан пайплайн — в цену кадра попала компиляция (сторож 16a, находка S2-02)",
     "no_picture": "работа стоит в паре «эталон и вариант», но картинку не отдаёт — сравнения нет (находка S2-03)",
     "picture_unread": "работа стоит в паре «эталон и вариант», но её картинку не удалось прочитать — сравнения нет",
+    "stage_parity": "паритет стадии-кандидата с эталоном CPU на устройстве не держится или не измерен (denoise 05, G2)",
+    "pair_gate": "отличие вне ворот пары (сверх или ниже), альфа двойника или пару с воротами не сравнили (denoise 05, I/J)",
 }
 """Слова вердикта строки, у которой цифра ЕСТЬ, но ей нельзя верить (`MeasuredRowIssue::WORDS` в
 `saturation_bench/report.rs`; совпадение слов проверяет тест Rust `report_tests`). Правило решает Rust, скрипт только
@@ -63,6 +74,13 @@ PARITY_COLUMNS = 5
 
 PARITY_PASS_VERDICT = "pass"
 """Вердикт строки паритета, когда допуск держится."""
+
+STAGE_PARITY_COLUMNS = 6
+"""Столбцов в строке паритета стадии: имя, max |Δ|, сверх допуска, не-чисел, сложено/кадров, вердикт
+(`saturation_bench/stage_parity.rs`)."""
+
+STAGE_PARITY_FOLDS = re.compile(r"^(\d+)/(\d+)$")
+"""Ячейка «сложено/кадров» строки паритета стадии."""
 
 PARITY_WORK_PREFIX = "look_parity_"
 """Имя работы паритета в каталоге: подстраховка на случай, когда прогон вообще не прислал поля паритета."""
@@ -94,6 +112,8 @@ def check_gpu_saturation_bench(result: dict) -> list[str]:
     problems.extend(_digest_problems(report, requested))
     problems.extend(_parity_problems(report, requested))
     problems.extend(_scope_picture_problems(report, requested))
+    problems.extend(_gpu_memory_problems(report, requested))
+    problems.extend(_stage_parity_problems(report, requested))
     return problems
 
 
@@ -208,6 +228,73 @@ def _scope_picture_problems(report: dict, requested: list[str]) -> list[str]:
         if name in seen:
             problems.append(f"размер картинки работы {name} дважды")
         seen.add(name)
+    return problems
+
+
+def _gpu_memory_problems(report: dict, requested: list[str]) -> list[str]:
+    """Память GPU работ групп, которые её пишут (`denoise` 05): строка `имя|МиБ` на каждую такую запрошенную работу
+    (число строк — `gpu_memory_expected` из каталога Rust), число положительное; `имя|-` — память не учтена, провал.
+    Без `gpu_memory_expected` проверять нечего: какие группы пишут память, знает только каталог."""
+    expected, problems = _expected_count(report, "gpu_memory_expected")
+    if expected is None:
+        return problems
+    rows, row_problems = _rows_of(report, "gpu_memory_mib")
+    if rows is None:
+        return problems + row_problems
+    if len(rows) != expected:
+        problems.append(f"строк памяти GPU {len(rows)} из {expected} запрошенных работ, пишущих память")
+    seen: set[str] = set()
+    for raw in rows:
+        name, _, mib = str(raw).partition("|")
+        if not name or GPU_MEMORY_MIB.match(mib) is None or float(mib) <= 0:
+            problems.append(f"память GPU {raw!r} не в формате имя|МиБ с положительным числом (память не учтена?)")
+            continue
+        if name not in requested:
+            problems.append(f"память GPU работы {name!r}, которую не просили")
+        if name in seen:
+            problems.append(f"память GPU работы {name} дважды")
+        seen.add(name)
+    return problems
+
+
+def _stage_parity_problems(report: dict, requested: list[str]) -> list[str]:
+    """Паритет стадии-кандидата на устройстве (`denoise` 05, G2): строка на каждую запрошенную строку со стадией
+    (число — `stage_parity_expected` из каталога Rust), ноль отсчётов сверх допуска, ноль не-чисел и вердикт `pass`.
+    Вердикт решает Rust (сложений достаточно, решения учёта совпали); скрипт перепроверяет числа и формат."""
+    expected, problems = _expected_count(report, "stage_parity_expected")
+    if expected is None:
+        return problems
+    rows, row_problems = _rows_of(report, "stage_parity")
+    if rows is None:
+        return problems + row_problems
+    if len(rows) != expected:
+        problems.append(f"строк паритета стадии {len(rows)} из {expected} запрошенных строк со стадией")
+    seen: set[str] = set()
+    for raw in rows:
+        problems.extend(_stage_parity_row_problems(raw, requested, seen))
+    return problems
+
+
+def _stage_parity_row_problems(raw: object, requested: list[str], seen: set[str]) -> list[str]:
+    parts = raw.split("|") if isinstance(raw, str) else []
+    if len(parts) != STAGE_PARITY_COLUMNS or not parts[0]:
+        return [f"строка паритета стадии {raw!r} не в формате имя|max_abs|сверх|не_числа|сложено/кадров|вердикт"]
+    name, max_abs_text, over_text, nan_text, folds_text, verdict = parts
+    problems: list[str] = []
+    if name not in requested:
+        problems.append(f"паритет стадии строки {name!r}, которую не просили")
+    if name in seen:
+        problems.append(f"паритет стадии строки {name} дважды")
+    seen.add(name)
+    folds = STAGE_PARITY_FOLDS.match(folds_text)
+    if not over_text.isdigit() or not nan_text.isdigit() or folds is None:
+        return problems + [f"{name}: паритет стадии не измерен (вердикт {verdict!r})"]
+    if int(over_text) > 0 or int(nan_text) > 0:
+        problems.append(f"{name}: сверх допуска {over_text} отсчётов, не-чисел {nan_text} (max |Δ| {max_abs_text})")
+    if int(folds.group(1)) == 0:
+        problems.append(f"{name}: ни одного сложения из {folds.group(2)} кадров — паритет вырожден")
+    if verdict != PARITY_PASS_VERDICT:
+        problems.append(f"{name}: вердикт паритета стадии {verdict!r}, ожидался {PARITY_PASS_VERDICT!r}")
     return problems
 
 
@@ -349,6 +436,12 @@ def saturation_notes(result: dict) -> list[str]:
     pictures = report.get("scope_pictures")
     if isinstance(pictures, list) and pictures:
         notes.append("размер картинки приборов: " + ", ".join(str(item).replace("|", " ") for item in pictures))
+    stage_parity = report.get("stage_parity")
+    if isinstance(stage_parity, list) and stage_parity:
+        notes.append("паритет стадии на устройстве (имя|max_abs|сверх|NaN|сложено): " + ", ".join(map(str, stage_parity)))
+    memory = report.get("gpu_memory_mib")
+    if isinstance(memory, list) and memory:
+        notes.append("память GPU, МиБ: " + ", ".join(str(item).replace("|", " ") for item in memory))
     look = report.get("look") if isinstance(report.get("look"), dict) else {}
     notes.append(f"вид: {look.get('preset')!r}, основа тона {look.get('tone_base')!r}")
     if report.get("validation") == "enabled":

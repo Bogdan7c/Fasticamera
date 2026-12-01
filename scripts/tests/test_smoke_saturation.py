@@ -94,6 +94,13 @@ class SaturationResultCheckTest(unittest.TestCase):
         self.assertIn("picture_unread", problems[0])
         self.assertIn("не удалось прочитать", problems[0])
 
+    def test_a_pair_over_its_gate_fails_naming_the_gate(self) -> None:
+        # Пакет I (denoise 05): Rust вынес `pair_gate` — двойник или «тот же расчёт» разошёлся сильнее ворот пары.
+        problems = check(table=["viewfinder|397|2.52|pair_gate", "compositor|2550|0.392|ok", "still|26.7|37.5|ok"])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("pair_gate", problems[0])
+        self.assertIn("ворот пары", problems[0])
+
     def test_a_requested_work_missing_from_the_table_fails(self) -> None:
         problems = check(table=["viewfinder|397|2.52|ok", "still|26.7|37.5|ok"], measured=3)
         self.assertEqual([text for text in problems if "нет в таблице" in text], ["запрошенной работы compositor нет в таблице"])
@@ -308,6 +315,110 @@ class SaturationScopePictureSizeTest(unittest.TestCase):
     def test_notes_name_the_picture_sizes(self) -> None:
         notes = smoke_checks_saturation.saturation_notes(passed(SCENARIO, scopes_report()))
         self.assertTrue(any("scopes_waveform 1011x827" in note for note in notes), notes)
+
+
+PLANE_CUT_REQUESTED = ["plane_cut_fused", "plane_cut_plane", "plane_cut_fused_again"]
+
+
+def plane_cut_report(**overrides: object) -> dict:
+    """Здоровый отчёт группы `plane_cut`: три работы с цифрами и памятью GPU."""
+    base = report(
+        requested=list(PLANE_CUT_REQUESTED),
+        table=["plane_cut_fused|180|5.56|ok", "plane_cut_plane|150|6.67|ok", "plane_cut_fused_again|181|5.52|ok"],
+        workloads=3,
+        measured=3,
+        gpu_memory_expected=3,
+        gpu_memory_mib=["plane_cut_fused|39.0", "plane_cut_plane|87.0", "plane_cut_fused_again|39.0"],
+    )
+    base.update(overrides)
+    return base
+
+
+class SaturationGpuMemoryTest(unittest.TestCase):
+    """`denoise` 05: память GPU каждой работы групп, которые её пишут; без числа прогон не принимается."""
+
+    def check_memory(self, **overrides: object) -> list[str]:
+        return smoke_checks_saturation.check_gpu_saturation_bench(passed(SCENARIO, plane_cut_report(**overrides)))
+
+    def test_memory_for_every_work_passes(self) -> None:
+        self.assertEqual(self.check_memory(), [])
+
+    def test_a_work_without_memory_fails_naming_it(self) -> None:
+        problems = self.check_memory(
+            gpu_memory_mib=["plane_cut_fused|39.0", "plane_cut_plane|-", "plane_cut_fused_again|39.0"]
+        )
+        self.assertTrue(any("plane_cut_plane|-" in text for text in problems), problems)
+
+    def test_zero_garbled_missing_foreign_and_duplicate_rows_fail(self) -> None:
+        cases = {
+            "ноль": ["plane_cut_fused|0.0", "plane_cut_plane|87.0", "plane_cut_fused_again|39.0"],
+            "формат": ["plane_cut_fused|39", "plane_cut_plane|87.0", "plane_cut_fused_again|39.0"],
+            "чужая": ["viewfinder|39.0", "plane_cut_plane|87.0", "plane_cut_fused_again|39.0"],
+            "дважды": ["plane_cut_plane|87.0", "plane_cut_plane|87.0", "plane_cut_fused_again|39.0"],
+            "пропала": ["plane_cut_plane|87.0", "plane_cut_fused_again|39.0"],
+        }
+        for name, rows in cases.items():
+            with self.subTest(case=name):
+                self.assertNotEqual(self.check_memory(gpu_memory_mib=rows), [], name)
+
+    def test_runs_of_groups_without_memory_need_no_memory_fields(self) -> None:
+        self.assertEqual(check(), [])
+
+    def test_notes_name_the_memory(self) -> None:
+        notes = smoke_checks_saturation.saturation_notes(passed(SCENARIO, plane_cut_report()))
+        self.assertTrue(any("plane_cut_plane 87.0" in note for note in notes), notes)
+
+
+STAGE_REQUESTED = ["tvf_ref", "tvf_nc16b", "tvf_ref2"]
+
+
+def stage_report(**overrides: object) -> dict:
+    """Здоровый отчёт строк кандидата (`denoise` 05, G2): эталон, кандидат с паритетом стадии, снова эталон."""
+    base = report(
+        requested=list(STAGE_REQUESTED),
+        table=["tvf_ref|150|6.67|ok", "tvf_nc16b|120|8.33|ok", "tvf_ref2|151|6.62|ok"],
+        workloads=3,
+        measured=3,
+        stage_parity_expected=1,
+        stage_parity=["tvf_nc16b|1.19e-7|0|0|15/16|pass"],
+    )
+    base.update(overrides)
+    return base
+
+
+class SaturationStageParityTest(unittest.TestCase):
+    """`denoise` 05, G2: паритет стадии на устройстве у каждой строки-кандидата; провал и «не измерено» — провал прогона."""
+
+    def check_stage(self, **overrides: object) -> list[str]:
+        return smoke_checks_saturation.check_gpu_saturation_bench(passed(SCENARIO, stage_report(**overrides)))
+
+    def test_a_clean_parity_passes(self) -> None:
+        self.assertEqual(self.check_stage(), [])
+
+    def test_the_stage_parity_verdict_word_fails_the_row_naming_the_parity(self) -> None:
+        problems = self.check_stage(table=["tvf_ref|150|6.67|ok", "tvf_nc16b|120|8.33|stage_parity", "tvf_ref2|151|6.62|ok"])
+        self.assertTrue(any("паритет стадии" in text for text in problems), problems)
+
+    def test_samples_over_tolerance_nan_no_folds_unavailable_and_broken_rows_fail(self) -> None:
+        cases = {
+            "сверх допуска": ["tvf_nc16b|3.10e-4|12|0|15/16|fail"],
+            "не-число": ["tvf_nc16b|0.00e0|0|1|15/16|fail"],
+            "без сложений": ["tvf_nc16b|0.00e0|0|0|0/16|pass"],
+            "не измерено": ["tvf_nc16b|-|-|-|-|unavailable"],
+            "формат": ["tvf_nc16b|1.19e-7|0|0|pass"],
+            "чужая": ["tvf_cl16b|1.19e-7|0|0|15/16|pass"],
+            "пропала": [],
+        }
+        for name, rows in cases.items():
+            with self.subTest(case=name):
+                self.assertNotEqual(self.check_stage(stage_parity=rows), [], name)
+
+    def test_runs_without_candidates_need_no_stage_parity_fields(self) -> None:
+        self.assertEqual(check(), [])
+
+    def test_notes_show_the_stage_parity_rows(self) -> None:
+        notes = smoke_checks_saturation.saturation_notes(passed(SCENARIO, stage_report()))
+        self.assertTrue(any("tvf_nc16b|1.19e-7" in note for note in notes), notes)
 
 
 class DeviceSmokeSaturationFlagsTest(unittest.TestCase):

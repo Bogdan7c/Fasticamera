@@ -25,8 +25,9 @@ use super::background_prewarm::BackgroundPrewarm;
 use super::background_prewarm::ManualPrewarmDriver;
 use super::config::{VariantPrewarm, ViewfinderIspConfig};
 use super::error::ViewfinderError;
-use super::geometry::{CheckedGeometry, ViewfinderGeometry, check_geometry};
+use super::geometry::{CheckedGeometry, ViewfinderGeometry};
 use super::image::ViewfinderImage;
+use super::plane_source::FrameRequest;
 use super::retirement::{RecordSerial, RetirementQueue};
 use super::stages::{IspStage, IspStageSet};
 use super::statistics::AwbTileBuffers;
@@ -34,7 +35,7 @@ use super::uniforms::{VIEWFINDER_UNIFORM_BYTES, check_params, pack_uniforms};
 use super::variant_stats::VariantCacheStats;
 use super::variants::{
     BINDING_AWB_TILES, BINDING_LENS_SHADING_MAP, BINDING_LOOK, BINDING_LOOK_LUT, BINDING_OUTPUT, BINDING_PARAMETERS,
-    BINDING_SOURCE, BINDING_TONE_BASE, SourceKind, VariantCache, VariantKey,
+    BINDING_SOURCE, BINDING_TONE_BASE, VariantCache, VariantKey,
 };
 use crate::frame_style::FrameStyleBuffers;
 use crate::lens_shading_map::LensShadingMapBuffer;
@@ -349,9 +350,19 @@ impl ViewfinderIsp {
         command_buffer: vk::CommandBuffer,
         frame: &ViewfinderFrame<'_>,
     ) -> Result<RecordedViewfinderFrame, ViewfinderError> {
+        self.record_request(command_buffer, &FrameRequest::camera(frame))
+    }
+
+    /// Общая запись кадра любого источника ([`Self::record`] — кадр камеры, `record_from_plane` — нормированная
+    /// плоскость): проверки до первой команды, затем команды (см. [`Self::record`]).
+    pub(super) fn record_request(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        frame: &FrameRequest<'_>,
+    ) -> Result<RecordedViewfinderFrame, ViewfinderError> {
         let slot = self.check_slot(frame.frame_slot)?;
         check_params(frame.params, frame.display_color_space)?;
-        let geometry = check_geometry(&frame.geometry, frame.source)?;
+        let geometry = frame.input.check_geometry(&frame.geometry)?;
         let statistics_enabled = frame.stages.contains(IspStage::AwbStatistics);
         if statistics_enabled {
             self.config.awb_statistics.check_for_mosaic(frame.geometry.crop.size)?;
@@ -367,7 +378,7 @@ impl ViewfinderIsp {
             .resolved_for_lens_shading(&frame.params.lens_shading)
             .resolved_for_look_lut(&frame.params.look);
         let key = VariantKey {
-            source: SourceKind::of(frame.source),
+            source: frame.input.source_kind(),
             format: image.format(),
             stages,
             tone_base: ToneBaseKind::of(frame.params),
@@ -393,7 +404,7 @@ impl ViewfinderIsp {
         let writes = [
             BindingWrite {
                 binding: BINDING_SOURCE,
-                resource: frame.source.compute_binding(),
+                resource: frame.input.binding(),
             },
             BindingWrite {
                 binding: BINDING_PARAMETERS,

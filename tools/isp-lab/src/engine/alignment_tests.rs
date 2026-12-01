@@ -72,6 +72,7 @@ fn open_motion(dir: &TestDir, offsets: &[(i32, i32)]) -> OpenSeries {
         [defaults(), defaults()],
         StreamGeneration(1),
         &test_profile(dir.path()),
+        &crate::engine::stage_facts::noise::load_noise_table(&crate::config::default_noise_table_path()),
     )
     .unwrap()
     .0
@@ -497,10 +498,17 @@ fn a_windowless_snapshot_of_the_alignment_view_writes_a_png_of_the_requested_siz
             height: 240,
         },
         frame: Some(1),
+        path: crate::engine::api::IspPath::Quality,
+        set_a: None,
+        warmup_frames: 3,
     };
-    let snapshot = capture(&engine, &job).unwrap();
+    let (snapshot, speed) = capture(&engine, &job).unwrap();
     let output = dir.path().join("view.png");
-    write_files(&output, &snapshot).unwrap();
+    let run = crate::ui::SnapshotRun {
+        comparison: job.comparison,
+        speed: Some(speed),
+    };
+    write_files(&output, &snapshot, &run).unwrap();
 
     let (width, height, pixels) = decode_rgba8(&std::fs::read(&output).unwrap());
     assert_eq!((width, height), (320, 240));

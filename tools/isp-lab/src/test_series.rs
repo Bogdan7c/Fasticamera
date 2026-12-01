@@ -40,6 +40,10 @@ pub const SKIPPED_SEQUENCE: u64 = 2;
 /// Усиления баланса, которые «назвал телефон» на кадрах с метаданными: R, G, G, B.
 pub const PHONE_GAINS: [f32; 4] = [2.0, 1.0, 1.0, 1.6];
 
+/// Устройство серии (как пишет телефон: `Build.MANUFACTURER Build.MODEL`): то же, что у таблицы шума репозитория,
+/// чтобы стадии временного слоя получали модель шума и в тестах.
+pub const TEST_DEVICE: &str = "OnePlus CPH2447";
+
 const FIRST_TIMESTAMP_NANOS: i64 = 5_000_000_000;
 const FRAME_INTERVAL_NANOS: i64 = 16_666_667;
 
@@ -189,7 +193,7 @@ fn write_frames(root: &Path, id: &str, sequence_count: u64, skipped: Option<u64>
         },
         environment: RecordingEnvironment {
             app_build: "isp-lab-test".to_owned(),
-            device: "test-device".to_owned(),
+            device: TEST_DEVICE.to_owned(),
         },
         stream: stream_passport(),
         buffer: BufferLayout {

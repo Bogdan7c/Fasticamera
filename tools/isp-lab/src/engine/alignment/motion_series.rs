@@ -273,7 +273,7 @@ pub fn write_motion_series(root: &Path, id: &str, spec: &MotionSeriesSpec) -> Pa
         },
         environment: RecordingEnvironment {
             app_build: "isp-lab-test".to_owned(),
-            device: "test-device".to_owned(),
+            device: crate::test_series::TEST_DEVICE.to_owned(),
         },
         stream: stream_passport_for(PixelSize::new(WIDTH, HEIGHT)),
         buffer: BufferLayout {

@@ -22,7 +22,7 @@
 use super::awb_group_layout::AwbGroupLayout;
 use super::awb_reduction::AwbReduction;
 use super::stages::IspStage;
-use super::variants::VariantKey;
+use super::variants::{SourceKind, VariantKey};
 use crate::tone_base::ToneBaseKind;
 
 /// Что считает ли кадр статистику AWB и, если считает, как группы лежат на плитках: от этого зависит вариант.
@@ -78,6 +78,11 @@ impl StatisticsClass {
 /// Все классы статистики, которые могут понадобиться рядом с ключом `key`.
 fn statistics_classes(key: &VariantKey, context: FamilyContext) -> Vec<StatisticsClass> {
     let key_has_statistics = key.stages.contains(IspStage::AwbStatistics);
+    // У источника-плоскости статистики нет никогда (кадр со стадией отвергается до кэша): варианты со статистикой
+    // заняли бы места кэша, ни разу не пригодившись, даже если этот ISP считает статистику по кадрам камеры.
+    if key.source == SourceKind::NormalizedPlane {
+        return vec![StatisticsClass::Off];
+    }
     if !key_has_statistics && !context.statistics_in_use {
         return vec![StatisticsClass::Off];
     }
@@ -128,7 +133,6 @@ pub(crate) const VARIANTS_PER_STAGE_SET: usize = STATISTICS_CLASSES_PER_STAGE_SE
 #[cfg(test)]
 pub(crate) fn product_key(tone_base: ToneBaseKind, layout: AwbGroupLayout) -> VariantKey {
     use super::stages::IspStageSet;
-    use super::variants::SourceKind;
     use gpu_vulkan::storage_image::StorageImageFormat;
     VariantKey {
         source: SourceKind::SampledRaw16,
@@ -262,6 +266,38 @@ mod tests {
             assert!(!sibling.stages.contains(IspStage::LensShading));
             assert!(!sibling.stages.contains(IspStage::LookLut));
             assert!(sibling.stages.contains(IspStage::Tone));
+        }
+    }
+
+    #[test]
+    fn plane_source_family_is_only_the_other_tone_bases_without_statistics() {
+        let plane_key = VariantKey {
+            source: SourceKind::NormalizedPlane,
+            stages: IspStageSet::ALL.without(IspStage::AwbStatistics),
+            ..product_key(ToneBaseKind::Legacy, AwbGroupLayout::General)
+        };
+        // Даже когда этот ISP уже считал статистику по кадрам камеры (и при обоих способах сведения).
+        for awb_reduction in [AwbReduction::SharedMemoryWindow, AwbReduction::SubgroupSingleTile] {
+            let context = FamilyContext {
+                awb_reduction,
+                statistics_in_use: true,
+            };
+            let siblings = related_variants(plane_key, context);
+            assert_eq!(
+                siblings.len(),
+                ToneBaseKind::ALL.len() - 1,
+                "{awb_reduction:?}: только другие основы"
+            );
+            for sibling in &siblings {
+                assert_eq!(sibling.source, SourceKind::NormalizedPlane, "источник не меняется");
+                assert!(
+                    !sibling.stages.contains(IspStage::AwbStatistics),
+                    "статистики у плоскости нет"
+                );
+                assert_eq!(sibling.awb_group_layout, AwbGroupLayout::General);
+            }
+            let bases: std::collections::HashSet<_> = siblings.iter().map(|sibling| sibling.tone_base).collect();
+            assert!(!bases.contains(&ToneBaseKind::Legacy) && bases.len() == 3, "{bases:?}");
         }
     }
 }

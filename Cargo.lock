@@ -228,6 +228,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "denoise-model"
+version = "0.1.0"
+dependencies = [
+ "camera-contract",
+ "camera-motion",
+ "noise-model",
+ "thiserror",
+]
+
+[[package]]
+name = "denoise-vulkan"
+version = "0.1.0"
+dependencies = [
+ "ash",
+ "camera-contract",
+ "camera-motion",
+ "denoise-model",
+ "gpu-vulkan",
+ "isp-model",
+ "isp-vulkan",
+ "noise-model",
+ "thiserror",
+]
+
+[[package]]
 name = "euclid"
 version = "0.22.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -247,14 +272,19 @@ dependencies = [
  "camera-android",
  "camera-contract",
  "camera-core",
+ "camera-motion",
  "camera-screen",
+ "denoise-model",
+ "denoise-vulkan",
  "gpu-vulkan",
  "isp-model",
  "isp-vulkan",
  "jni",
+ "lab-stages",
  "libc",
  "look-contract",
  "look-presets",
+ "noise-model",
  "photo-output",
  "raw-frame-stream",
  "raw-series",
@@ -434,9 +464,13 @@ version = "0.1.0"
 dependencies = [
  "ash",
  "camera-contract",
+ "camera-motion",
+ "denoise-model",
+ "denoise-vulkan",
  "gpu-vulkan",
  "isp-model",
  "isp-vulkan",
+ "noise-model",
  "serde",
  "serde_json",
  "thiserror",

@@ -13,7 +13,7 @@ const SETTINGS_EXTENSION: &str = "json";
 
 /// Ошибка работы с файлом набора.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum SettingsFileError {
+pub enum SettingsFileError {
     /// Имя файла не годится.
     #[error("имя файла набора: {reason}")]
     BadName {
@@ -113,7 +113,7 @@ pub(super) fn save_settings(
 }
 
 /// Читает набор из файла каталога и проверяет по реестру.
-pub(super) fn load_settings(
+pub fn load_settings(
     directory: &Path,
     typed_name: &str,
     registry: &StageRegistry,

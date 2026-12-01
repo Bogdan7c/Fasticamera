@@ -26,6 +26,7 @@ use super::measure_api::{MeasureRequest, MeasuresState};
 use super::measure_job::{MeasureEnd, run_measures};
 use super::measure_watch::InboxWatcher;
 use super::sides::Sides;
+use super::stage_facts::noise::{LoadedNoiseTable, load_noise_table};
 use super::{RepaintRequest, SharedSnapshot};
 use crate::config::LabConfig;
 use crate::gpu::compose::Composer;
@@ -116,6 +117,8 @@ struct Engine {
     scopes: ScopesTarget,
     /// Профиль движения устройства для вида «Совмещение»: прочитан при запуске (или причина, почему нет).
     motion_profile: LoadedMotionProfile,
+    /// Таблица шума устройства для стадий: прочитана при запуске (или причина, почему нет); разбирается на серию.
+    noise_table: LoadedNoiseTable,
     series: Option<OpenSeries>,
     playback: Option<Playback>,
     summary: Option<SeriesSummary>,
@@ -166,6 +169,7 @@ impl Engine {
             removed_gain: RemovedGain::default(),
             scopes: ScopesTarget::Side(SideSource::SetA),
             motion_profile: load_motion_profile(&config.motion_profile),
+            noise_table: load_noise_table(&config.noise_table),
             series: None,
             playback: None,
             summary: None,
@@ -351,6 +355,7 @@ impl Engine {
             self.settings.clone(),
             StreamGeneration(self.stream_counter),
             &self.motion_profile,
+            &self.noise_table,
         ) {
             Ok((series, summary)) => {
                 self.playback = Some(Playback::new(summary.frames_written, self.warmup_frames));
@@ -611,8 +616,18 @@ impl Engine {
         let memory = self
             .series
             .as_ref()
-            .map(|series| series.sides.memory_report())
+            .map(|series| series.sides.memory_report(self.path))
             .unwrap_or_default();
+        let stage_outcomes = self
+            .series
+            .as_ref()
+            .map(|series| series.sides.stage_outcomes(self.path))
+            .unwrap_or_default();
+        // Причина «нет модели шума» — серии (или таблицы, если серия не открыта): окно показывает её словами.
+        let noise_model_problem = match &self.series {
+            Some(series) => series.stage_facts.noise_problem().map(str::to_owned),
+            None => self.noise_table.as_ref().err().cloned(),
+        };
         // Числа совмещения нужны, только пока вид показан: иначе окно показывало бы устаревший ответ.
         let alignment_shown = !Sides::alignment_displays(self.path, &self.comparison).is_empty();
         let alignment = self
@@ -626,6 +641,8 @@ impl Engine {
             state.playback = playback;
             state.timings = self.last_timings.clone();
             state.memory = memory;
+            state.stage_outcomes = stage_outcomes;
+            state.noise_model_problem = noise_model_problem;
             state.path = Some(self.path);
             state.frame_extent = self.path_frame_extent();
             state.error = self.error.clone();

@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use lab_stages::{SettingsSet, StageId, StageMemoryState};
+use lab_stages::{SettingsSet, StageFrameOutcome, StageId, StageMemoryState};
 
 use super::alignment_api::{AlignmentDisplay, AlignmentReport};
 use crate::playback::{LoopMode, PlayState, PlaybackCommand, Tempo};
@@ -16,9 +16,10 @@ use crate::view::{ComparisonLayout, PixelExtent, Side, ViewTransform};
 /// Какой путь ISP показывать.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IspPath {
-    /// Качественный путь продукта (цепочка V4: уровни → стадии → Menon → цвет, тон). Стадии работают здесь.
+    /// Качественный путь продукта (цепочка V4: уровни → стадии → Menon → цвет, тон).
     Quality,
-    /// Слитый проход видоискателя продукта как есть (без стадий: промежуточной мозаики у него нет).
+    /// Видоискатель: продукт — слитый проход как есть («до»); наборы — передний проход → стадии набора →
+    /// видоискатель, читающий плоскость (так кандидата видно таким, каким его покажет видоискатель).
     Viewfinder,
 }
 
@@ -36,6 +37,8 @@ pub enum SideSource {
     /// Вид «Совмещение»: картинка по CPU-плоскостям (разность с прошлым кадром, наложение). Стороны качественного
     /// пути ему не нужны: он строится по самой мозаике кадров.
     Alignment(AlignmentDisplay),
+    /// Вид «Сложилось кадров» набора: карта накопления временной стадии (считается по той же стороне набора).
+    CountMap(SettingsSlot),
 }
 
 impl SideSource {
@@ -43,10 +46,27 @@ impl SideSource {
     /// нет: он строится по срезу стороны набора, второй цепочки V4 не будет.
     pub fn quality_side(self) -> SideSource {
         match self {
-            Self::Removed(SettingsSlot::A) => Self::SetA,
-            Self::Removed(SettingsSlot::B) => Self::SetB,
+            Self::Removed(SettingsSlot::A) | Self::CountMap(SettingsSlot::A) => Self::SetA,
+            Self::Removed(SettingsSlot::B) | Self::CountMap(SettingsSlot::B) => Self::SetB,
             // Вид «Совмещение» стороны ISP не считает: `Sides::needed` отбрасывает его из списка сторон.
             Self::Product | Self::SetA | Self::SetB | Self::Alignment(_) => self,
+        }
+    }
+
+    /// Сторона видоискателя для этого источника: продукт и наборы — свои стороны; видов по мозаике (что убрано,
+    /// совмещение, сложилось кадров) у видоискателя нет — там показывается продукт.
+    pub fn viewfinder_side(self) -> SideSource {
+        match self {
+            Self::SetA | Self::SetB => self,
+            Self::Product | Self::Removed(_) | Self::Alignment(_) | Self::CountMap(_) => Self::Product,
+        }
+    }
+
+    /// Набор, чей вид «Сложилось кадров» это (`None` — другой источник).
+    pub fn count_map_slot(self) -> Option<SettingsSlot> {
+        match self {
+            Self::CountMap(slot) => Some(slot),
+            Self::Product | Self::SetA | Self::SetB | Self::Removed(_) | Self::Alignment(_) => None,
         }
     }
 
@@ -54,7 +74,7 @@ impl SideSource {
     pub fn alignment_display(self) -> Option<AlignmentDisplay> {
         match self {
             Self::Alignment(display) => Some(display),
-            Self::Product | Self::SetA | Self::SetB | Self::Removed(_) => None,
+            Self::Product | Self::SetA | Self::SetB | Self::Removed(_) | Self::CountMap(_) => None,
         }
     }
 
@@ -62,7 +82,7 @@ impl SideSource {
     pub fn removed_slot(self) -> Option<SettingsSlot> {
         match self {
             Self::Removed(slot) => Some(slot),
-            Self::Product | Self::SetA | Self::SetB | Self::Alignment(_) => None,
+            Self::Product | Self::SetA | Self::SetB | Self::Alignment(_) | Self::CountMap(_) => None,
         }
     }
 }
@@ -259,6 +279,15 @@ pub struct PlaybackReport {
     pub achieved_fps: f64,
 }
 
+/// Что охватывает время стороны.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimingCoverage {
+    /// Всю работу стороны над кадром.
+    WholeSide,
+    /// Только видоискатель из плоскости: передний проход и стадии набора меток времени не имеют и не входят.
+    PlaneViewfinderPassOnly,
+}
+
 /// Время одной стороны на ПК (справочно: не Adreno).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SideTiming {
@@ -266,8 +295,10 @@ pub struct SideTiming {
     pub source: SideSource,
     /// Проходы: метка и мс.
     pub passes: Vec<(String, f64)>,
-    /// Весь кадр стороны, мс.
+    /// Весь кадр стороны (или то, что охватывает `coverage`), мс.
     pub total_ms: f64,
+    /// Что охватывает время.
+    pub coverage: TimingCoverage,
 }
 
 /// Значения под курсором.
@@ -298,8 +329,13 @@ pub struct EngineSnapshot {
     pub timings: Vec<SideTiming>,
     /// Под курсором.
     pub probe: Option<ProbeReport>,
-    /// Память стадий по наборам.
+    /// Память стадий по наборам (сторон текущего пути).
     pub memory: Vec<(SideSource, StageId, StageMemoryState)>,
+    /// Что включённые стадии наборов сделали с последним кадром (сторон текущего пути).
+    pub stage_outcomes: Vec<(SideSource, StageId, StageFrameOutcome)>,
+    /// Почему у открытой серии нет модели шума для стадий (таблица не прочитана, не разобрана, чужого устройства);
+    /// `None` — модель есть. Это не ошибка движка: кадры обрабатываются, стадии называют причину.
+    pub noise_model_problem: Option<String>,
     /// Путь ISP.
     pub path: Option<IspPath>,
     /// Меры шумодава: ход работы или итог.

@@ -8,6 +8,9 @@
 //!
 //! # Раскладка
 //! * [`catalog`] — имена и виды работ (данные, GPU не нужен);
+//! * [`bench_stage`] — стадии-кандидаты строк по имени и фабрика, которая их создаёт (`denoise` 05);
+//! * [`temporal_stage`] — кандидаты временного слоя шумодава как стадии строк, их фабрика и паритет на устройстве;
+//! * [`stage_parity`] — итог паритета стадии на устройстве в строке результата (`denoise` 05, G2);
 //! * [`compare_pairs`], [`pair_comparison`] — пары «эталон и вариант»: отчёт об отличии картинок (max |Δ|, гистограмма);
 //! * [`look_variant`], [`look_parity_run`], [`parity_report`] — виды картинки для групп `look_cost` и `look_parity` (14o):
 //!   рецепты из рецепта продукта, прогон линейки паритета `isp_vulkan::saturation::parity` на устройстве и её итог в строке;
@@ -29,6 +32,7 @@
 //! Продуктовое поведение модуль не меняет: оптимизаций здесь нет, только замеры.
 
 pub mod backdrop;
+pub mod bench_stage;
 pub mod catalog;
 pub mod catalog_wait;
 pub mod compare_pairs;
@@ -47,8 +51,10 @@ pub mod report;
 pub mod runner;
 pub mod screen_scene;
 pub mod services;
+pub mod stage_parity;
 pub mod still_variant;
 pub mod summary;
+pub mod temporal_stage;
 #[cfg(test)]
 mod test_glass;
 pub mod viewfinder_tuning;

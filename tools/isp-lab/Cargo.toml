@@ -23,6 +23,8 @@ camera-contract = { path = "../../crates/camera-contract" }
 # Модуль движения камеры (план denoise, сессия 04): вид «Совмещение» спрашивает у него, как кадр лёг на прошлый.
 camera-motion = { path = "../../crates/camera-motion" }
 denoise-metrics = { path = "../../crates/denoise-metrics" }
+# Причины учёта памяти временного слоя (сессия 05) — окно называет их словами.
+denoise-model = { path = "../../crates/denoise-model" }
 gpu-vulkan = { path = "../../crates/gpu-vulkan" }
 isp-model = { path = "../../crates/isp-model" }
 # test-support: чтение картинки приборов на CPU (окно показывает её как обычную картинку) и счётчиков в тестах.
@@ -31,6 +33,8 @@ lab-stages = { path = "../../crates/lab-stages" }
 raw-series = { path = "../../crates/raw-series" }
 # Распаковка RAW10 области серии для вида «Совмещение» — общая с замерами на ПК (своей копии формата нет).
 noise-calibration = { path = "../../crates/noise-calibration" }
+# Модель шума кадра для стадий временного слоя: таблица устройства (`device-profiles/<устройство>/noise-profile.json`).
+noise-model = { path = "../../crates/noise-model" }
 scene-estimation = { path = "../../crates/scene-estimation" }
 scope-contract = { path = "../../crates/scope-contract" }
 scope-model = { path = "../../crates/scope-model" }
@@ -50,6 +54,8 @@ egui = { version = "0.37", default-features = false, features = ["monochrome_emo
 # Синтетический RAW, readback и одноразовые сабмиты для ПК-тестов ядра.
 gpu-vulkan = { path = "../../crates/gpu-vulkan", features = ["test-support"] }
 camera-contract = { path = "../../crates/camera-contract", features = ["fixtures"] }
+# Раскладка карты накопления временного слоя: тест вида «Сложилось кадров» сверяет картинку с картой.
+denoise-vulkan = { path = "../../crates/denoise-vulkan" }
 
 [lints.rust]
 unsafe_code = "forbid"

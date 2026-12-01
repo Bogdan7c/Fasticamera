@@ -28,8 +28,8 @@ use ui_render_vulkan::saturation::{
 
 use super::backdrop::{BackdropFailures, IspBackdrop};
 use super::catalog::{
-    BackdropRhythm, CatalogEntry, DisplayScreen, ScopeAblation, ScopeInputKind, ScopeShape, ViewfinderVariant,
-    WorkloadKind,
+    BackdropRhythm, CatalogEntry, DisplayScreen, PlaneCutPath, ScopeAblation, ScopeInputKind, ScopeShape,
+    ViewfinderVariant, WorkloadKind,
 };
 use super::digest_report::DigestOutcome;
 use super::draw_filter::DrawFilter;
@@ -49,6 +49,7 @@ mod look_work;
 mod pair_pixels;
 mod pipeline_watch;
 mod scene_choice;
+mod staged_work;
 
 use pipeline_watch::PipelineWatch;
 use scene_choice::{SceneOverride, scene_override};
@@ -146,6 +147,7 @@ impl BenchWork for ViewfinderWork {
         let created_now = self.work.isp().variant_stats().created_in_frame;
         WorkloadExtras {
             pipelines_created_during_run: Some(created_now.saturating_sub(self.pipelines_created_before_run)),
+            gpu_memory: Some(self.work.gpu_memory()),
             ..WorkloadExtras::default()
         }
     }
@@ -307,6 +309,8 @@ pub struct GpuWorkloadExecutor {
     plan: Option<Result<ScreenPlan, ScreenPlanError>>,
     /// Картинки эталонов прогона и отчёты вариантов («эталон и вариант», см. `compare_pairs`).
     comparison: PairComparison,
+    /// Стадии-кандидаты строк по имени (`bench_stage`; умолчание — без стадий, см. `with_stage_factory`).
+    stages: Box<dyn super::bench_stage::BenchStageFactory>,
 }
 
 impl GpuWorkloadExecutor {
@@ -318,6 +322,7 @@ impl GpuWorkloadExecutor {
             surface,
             plan: None,
             comparison: PairComparison::default(),
+            stages: Box::new(super::bench_stage::NoCandidateStages),
         }
     }
 
@@ -361,6 +366,9 @@ impl GpuWorkloadExecutor {
             WorkloadKind::StillTuned { tuning } => self.build_still(tuning, scene),
             WorkloadKind::ViewfinderLook { look } => self.build_viewfinder_look(&look.recipe(&self.inputs), scene),
             WorkloadKind::LookParity { look } => self.build_look_parity(look),
+            WorkloadKind::PlaneViewfinder { stage } => self.build_plane_viewfinder(stage, scene),
+            WorkloadKind::PlaneCutUnshaded { path } => self.build_plane_cut_unshaded(path, scene),
+            WorkloadKind::HeadroomV4WithStage { stage } => self.build_headroom_with_stage(stage, scene),
         }
     }
 
@@ -376,10 +384,7 @@ impl GpuWorkloadExecutor {
         scene: SceneOverride,
     ) -> Result<Box<dyn BenchWork>, BuildError> {
         let params = self.inputs.params(PipelineKind::Viewfinder)?;
-        let mut config = viewfinder_variant::configure(variant, self.viewfinder_config());
-        scene.apply_to(&mut config.content);
-        let work = ViewfinderSaturation::new_synthetic(&self.context, config, params)?;
-        Ok(Box::new(ViewfinderWork::new(work)))
+        self.build_viewfinder_with_params(variant, scene, params)
     }
 
     fn build_scopes(
@@ -728,10 +733,12 @@ impl GpuWorkloadExecutor {
             // Дайджест строго ПОСЛЕ окна замера, `finish()` и `wait_idle`: чтение блокирующее и цену не искажает.
             let digest = self.digest_of(work.as_mut());
             let pixels = self.pixels_for_comparison(entry, work.as_mut());
-            let extras = WorkloadExtras {
+            let mut extras = WorkloadExtras {
                 pipelines_created_during_run: Some(pipelines_created),
                 ..work.extras()
             };
+            // Память пишут только группы, которые её обещают: строки прежних групп не меняются.
+            extras.gpu_memory = extras.gpu_memory.filter(|_| entry.group.reports_gpu_memory());
             Ok((
                 ExecutedWorkload {
                     measurement,
@@ -747,13 +754,17 @@ impl GpuWorkloadExecutor {
         // Сравнение «эталон и вариант» — после освобождения работы: картинка уже прочитана в байты.
         executed.map(|(mut done, pixels)| {
             done.extras.pair_picture = pixels.fact();
-            if let Some(note) = self.comparison.note_for(entry.name, pixels) {
+            let pair = self.comparison.note_for(entry.name, pixels);
+            done.extras.pair_gate = pair.gate;
+            if let Some(note) = pair.text {
                 done.digest = done.digest.with_extra_note(&note);
             }
             // Паритет на синтетических сценах — после освобождения работы: его линейка заводит свои ISP.
             if let WorkloadKind::LookParity { look } = entry.kind {
                 done.extras.parity = Some(measure_look_parity(&self.context, &self.inputs, look));
             }
+            // Паритет стадии-кандидата на устройстве — тоже после освобождения: свой слой и свой передний проход.
+            done.extras.stage_parity = self.stage_parity_for(entry);
             done
         })
     }

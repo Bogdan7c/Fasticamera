@@ -1,5 +1,10 @@
 //! Стороны сравнения движка: какие цепочки GPU есть, какие кадры они видели и когда их памяти верить.
 //!
+//! # Стороны по путям
+//! * Качественный путь: продукт (цепочка V4 без шва) и наборы A, B (цепочка V4 со своей цепочкой стадий).
+//! * Видоискатель: продукт — слитый проход как есть; наборы A, B — передний проход → стадии набора → видоискатель из
+//!   плоскости (`PlaneViewfinderSide`). Память стадий видоискателя своя: та же стадия качественного пути её не делит.
+//!
 //! # Правило памяти стороны
 //! Память стадий стороны продолжается, только если сторона обработала предыдущий кадр серии. Сторона, которую
 //! какое-то время не показывали (сравнение переключили), пропустила кадры: перед следующим кадром её память
@@ -7,11 +12,16 @@
 
 use ash::vk;
 use gpu_vulkan::context::GpuContext;
-use lab_stages::{MemoryReset, SettingsSet, StageId, StageMemoryState, StageRegistry};
+use lab_stages::{
+    MemoryReset, MotionDemands, SettingsSet, StageFrameFacts, StageFrameOutcome, StageId, StageMemoryState,
+    StageRegistry,
+};
 
 use super::alignment_api::AlignmentDisplay;
 use super::api::{Comparison, IspPath, SettingsSlot, SideSource};
+use crate::gpu::count_view::{CountView, CountViewError};
 use crate::gpu::mosaic_tap::TapDemand;
+use crate::gpu::plane_viewfinder_side::{PlaneSideError, PlaneViewfinderSide};
 use crate::gpu::quality_side::{QualitySide, SideError};
 use crate::gpu::removed_view::{RemovedView, RemovedViewError};
 use crate::gpu::viewfinder_side::ViewfinderSide;
@@ -23,6 +33,17 @@ struct TrackedSide {
     last_index: Option<u64>,
 }
 
+/// Сторона видоискателя набора и последний кадр, который она обработала.
+struct TrackedPlaneSide {
+    side: PlaneViewfinderSide,
+    last_index: Option<u64>,
+}
+
+/// Продолжается ли память стороны на кадре `index` (правило модуля).
+fn memory_continues(last_index: Option<u64>, index: u64, reset_requested: bool) -> bool {
+    !reset_requested && index > 0 && last_index == Some(index - 1)
+}
+
 /// Все стороны движка для одного размера кадра.
 pub(crate) struct Sides {
     extent: vk::Extent2D,
@@ -30,9 +51,13 @@ pub(crate) struct Sides {
     set_a: Option<TrackedSide>,
     set_b: Option<TrackedSide>,
     viewfinder: Option<ViewfinderSide>,
+    /// Видоискатель наборов A и B (передний проход → стадии → видоискатель из плоскости).
+    viewfinder_sets: [Option<TrackedPlaneSide>; 2],
     settings: [SettingsSet; 2],
     /// Виды «что убрано» наборов A и B (создаются при первой нужде).
     removed: [Option<RemovedView>; 2],
+    /// Виды «Сложилось кадров» наборов A и B (создаются при первой нужде).
+    count_views: [Option<CountView>; 2],
     /// Нужен ли срез мозаики наборам A и B (применяется к стороне при создании и при смене).
     tap_demand: [TapDemand; 2],
 }
@@ -46,8 +71,10 @@ impl Sides {
             set_a: None,
             set_b: None,
             viewfinder: None,
+            viewfinder_sets: [None, None],
             settings,
             removed: [None, None],
+            count_views: [None, None],
             tap_demand: [TapDemand::Off; 2],
         }
     }
@@ -124,6 +151,9 @@ impl Sides {
         if let Some(tracked) = tracked {
             tracked.side.apply(&settings);
         }
+        if let Some(tracked) = &mut self.viewfinder_sets[index] {
+            tracked.side.apply(&settings);
+        }
         self.settings[index] = settings;
     }
 
@@ -143,7 +173,9 @@ impl Sides {
             SideSource::Product => (&mut self.product, None),
             SideSource::SetA => (&mut self.set_a, Some(&self.settings[0])),
             SideSource::SetB => (&mut self.set_b, Some(&self.settings[1])),
-            SideSource::Removed(_) | SideSource::Alignment(_) => return Err(SideError::NoPicture),
+            SideSource::Removed(_) | SideSource::Alignment(_) | SideSource::CountMap(_) => {
+                return Err(SideError::NoPicture);
+            }
         };
         let tracked = match slot.take() {
             Some(tracked) => tracked,
@@ -162,21 +194,40 @@ impl Sides {
         Ok(&mut slot.insert(tracked).side)
     }
 
-    /// Готовит сторону к кадру `index`: память продолжается, только если сторона видела `index − 1` и движок
-    /// не просит сброса.
-    pub(crate) fn prepare_for_frame(&mut self, source: SideSource, index: u64, reset_requested: bool) {
-        if let Some(tracked) = self.tracked_mut(source) {
-            let continues = !reset_requested && index > 0 && tracked.last_index == Some(index - 1);
-            if !continues {
-                tracked.side.reset_memory(MemoryReset::Seek);
+    /// Готовит сторону пути `path` к кадру `index`: память продолжается, только если сторона видела `index − 1` и
+    /// движок не просит сброса.
+    pub(crate) fn prepare_for_frame(&mut self, path: IspPath, source: SideSource, index: u64, reset_requested: bool) {
+        match path {
+            IspPath::Quality => {
+                if let Some(tracked) = self.tracked_mut(source)
+                    && !memory_continues(tracked.last_index, index, reset_requested)
+                {
+                    tracked.side.reset_memory(MemoryReset::Seek);
+                }
+            }
+            IspPath::Viewfinder => {
+                if let Some(tracked) = self.plane_tracked_mut(source)
+                    && !memory_continues(tracked.last_index, index, reset_requested)
+                {
+                    tracked.side.reset_memory(MemoryReset::Seek);
+                }
             }
         }
     }
 
-    /// Сторона обработала кадр `index`.
-    pub(crate) fn note_processed(&mut self, source: SideSource, index: u64) {
-        if let Some(tracked) = self.tracked_mut(source) {
-            tracked.last_index = Some(index);
+    /// Сторона пути `path` обработала кадр `index`.
+    pub(crate) fn note_processed(&mut self, path: IspPath, source: SideSource, index: u64) {
+        match path {
+            IspPath::Quality => {
+                if let Some(tracked) = self.tracked_mut(source) {
+                    tracked.last_index = Some(index);
+                }
+            }
+            IspPath::Viewfinder => {
+                if let Some(tracked) = self.plane_tracked_mut(source) {
+                    tracked.last_index = Some(index);
+                }
+            }
         }
     }
 
@@ -186,6 +237,153 @@ impl Sides {
             tracked.side.reset_memory(MemoryReset::Requested);
             tracked.last_index = None;
         }
+        for tracked in self.viewfinder_sets.iter_mut().flatten() {
+            tracked.side.reset_memory(MemoryReset::Requested);
+            tracked.last_index = None;
+        }
+    }
+
+    /// Сторона видоискателя набора (создаётся при первой нужде, с текущим набором). У продукта такой стороны нет:
+    /// его видоискатель — слитый проход ([`Self::viewfinder`]).
+    pub(crate) fn plane_viewfinder(
+        &mut self,
+        context: &GpuContext,
+        source: SideSource,
+        registry: &StageRegistry,
+    ) -> Result<&mut PlaneViewfinderSide, PlaneSideError> {
+        let extent = self.extent;
+        let Some(index) = set_index(source) else {
+            return Err(PlaneSideError::Front(isp_vulkan::quality::QualityError::InvalidInput {
+                what: format!("у источника {source:?} нет стороны видоискателя набора"),
+            }));
+        };
+        let tracked = match self.viewfinder_sets[index].take() {
+            Some(tracked) => tracked,
+            None => {
+                let mut side = PlaneViewfinderSide::new(context, extent, registry)?;
+                side.apply(&self.settings[index]);
+                TrackedPlaneSide { side, last_index: None }
+            }
+        };
+        Ok(&mut self.viewfinder_sets[index].insert(tracked).side)
+    }
+
+    /// Готовая сторона видоискателя набора для записи кадра (без создания).
+    pub(crate) fn existing_plane_viewfinder_mut(&mut self, source: SideSource) -> Option<&mut PlaneViewfinderSide> {
+        self.plane_tracked_mut(source).map(|tracked| &mut tracked.side)
+    }
+
+    /// Готовая сторона видоискателя набора (без создания).
+    pub(crate) fn existing_plane_viewfinder(&self, source: SideSource) -> Option<&PlaneViewfinderSide> {
+        set_index(source)
+            .and_then(|index| self.viewfinder_sets[index].as_ref())
+            .map(|tracked| &tracked.side)
+    }
+
+    /// Какие ответы о движении нужны стадиям сторон `sides` пути `path` в следующем кадре.
+    pub(crate) fn motion_demands(&self, path: IspPath, sides: &[SideSource]) -> MotionDemands {
+        let mut demands = MotionDemands::default();
+        for source in sides {
+            let side_demands = match path {
+                IspPath::Quality => self.existing_quality(*source).map(QualitySide::motion_demands),
+                IspPath::Viewfinder => self
+                    .existing_plane_viewfinder(*source)
+                    .map(PlaneViewfinderSide::motion_demands),
+            };
+            if let Some(side_demands) = side_demands {
+                demands.gyro |= side_demands.gyro;
+                demands.gyro_and_image |= side_demands.gyro_and_image;
+            }
+        }
+        demands
+    }
+
+    /// Подаёт факты кадра стадиям сторон `sides` пути `path` (до записи кадра).
+    pub(crate) fn prepare_stage_frame(&mut self, path: IspPath, sides: &[SideSource], facts: &StageFrameFacts<'_>) {
+        for source in sides {
+            match path {
+                IspPath::Quality => {
+                    if let Some(side) = self.existing_quality_mut(*source) {
+                        side.prepare_stage_frame(facts);
+                    }
+                }
+                IspPath::Viewfinder => {
+                    if let Some(side) = self.existing_plane_viewfinder_mut(*source) {
+                        side.prepare_stage_frame(facts);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Что включённые стадии наборов пути `path` сделали с последним кадром (для окна).
+    pub(crate) fn stage_outcomes(&self, path: IspPath) -> Vec<(SideSource, StageId, StageFrameOutcome)> {
+        [SideSource::SetA, SideSource::SetB]
+            .into_iter()
+            .flat_map(|source| {
+                let outcomes = match path {
+                    IspPath::Quality => self
+                        .existing_quality(source)
+                        .map(QualitySide::stage_outcomes)
+                        .unwrap_or_default(),
+                    IspPath::Viewfinder => self
+                        .existing_plane_viewfinder(source)
+                        .map(PlaneViewfinderSide::stage_outcomes)
+                        .unwrap_or_default(),
+                };
+                outcomes
+                    .into_iter()
+                    .map(move |(stage, outcome)| (source, stage, outcome))
+            })
+            .collect()
+    }
+
+    /// Вид «Сложилось кадров» набора (создаётся при первой нужде).
+    pub(crate) fn count_view(
+        &mut self,
+        context: &GpuContext,
+        slot: SettingsSlot,
+    ) -> Result<&mut CountView, CountViewError> {
+        let entry = &mut self.count_views[slot_index(slot)];
+        let view = match entry.take() {
+            Some(view) => view,
+            None => CountView::new(context)?,
+        };
+        Ok(entry.insert(view))
+    }
+
+    /// Записывает карту накопления стороны набора `slot` в картинку его вида. Вид должен быть создан
+    /// ([`Self::count_view`]), кадр стороны — записан раньше в этом же командном буфере. Нет карты (стадий с памятью
+    /// не включено) — отказ с объяснением: вид показывать нечего.
+    pub(crate) fn record_count_map(
+        &mut self,
+        slot: SettingsSlot,
+        command_buffer: vk::CommandBuffer,
+    ) -> Result<(), CountViewError> {
+        let side = match slot {
+            SettingsSlot::A => self.set_a.as_ref(),
+            SettingsSlot::B => self.set_b.as_ref(),
+        };
+        let Some((_, map)) = side.and_then(|tracked| tracked.side.count_map()) else {
+            return Err(CountViewError::NoCountMap);
+        };
+        let view = self.count_views[slot_index(slot)]
+            .as_mut()
+            .ok_or(CountViewError::NoPicture)?;
+        view.record(command_buffer, &map)
+    }
+
+    /// Fence кадра сигнален: освобождает наборы дескрипторов видов «Сложилось кадров».
+    pub(crate) fn release_count_after_fence(&self) -> Result<(), CountViewError> {
+        for view in self.count_views.iter().flatten() {
+            view.release_after_fence()?;
+        }
+        Ok(())
+    }
+
+    /// Готовый вид «Сложилось кадров» (без создания).
+    pub(crate) fn existing_count_view(&self, slot: SettingsSlot) -> Option<&CountView> {
+        self.count_views[slot_index(slot)].as_ref()
     }
 
     /// Сторона видоискателя (создаётся при первой нужде).
@@ -220,15 +418,19 @@ impl Sides {
         self.tracked_mut(source).map(|tracked| &mut tracked.side)
     }
 
-    /// Память стадий наборов для окна.
-    pub(crate) fn memory_report(&self) -> Vec<(SideSource, StageId, StageMemoryState)> {
+    /// Память стадий наборов пути `path` для окна.
+    pub(crate) fn memory_report(&self, path: IspPath) -> Vec<(SideSource, StageId, StageMemoryState)> {
         [SideSource::SetA, SideSource::SetB]
             .into_iter()
-            .filter_map(|source| self.tracked(source).map(|tracked| (source, tracked)))
-            .flat_map(|(source, tracked)| {
-                tracked
-                    .side
-                    .memory_states()
+            .flat_map(|source| {
+                let states = match path {
+                    IspPath::Quality => self.tracked(source).map(|tracked| tracked.side.memory_states()),
+                    IspPath::Viewfinder => self
+                        .existing_plane_viewfinder(source)
+                        .map(PlaneViewfinderSide::memory_states),
+                };
+                states
+                    .unwrap_or_default()
                     .into_iter()
                     .map(move |(stage, state)| (source, stage, state))
             })
@@ -237,10 +439,10 @@ impl Sides {
 
     /// Какие стороны качественного пути нужны для сравнения (без повторов, слева направо). Одна сторона на всё
     /// окно — считается только она: вторая была бы лишним Menon на кадр.
+    ///
+    /// На пути видоискателя стороны — продукт (слитый проход) и наборы (видоискатель из плоскости со стадиями); виды
+    /// по мозаике там не считаются и показывают продукт.
     pub(crate) fn needed(path: IspPath, comparison: &Comparison) -> Vec<SideSource> {
-        if path == IspPath::Viewfinder {
-            return Vec::new();
-        }
         let (left, right) = match comparison.layout {
             ComparisonLayout::Single(side) => {
                 let only = comparison.source(side);
@@ -248,6 +450,10 @@ impl Sides {
             }
             ComparisonLayout::Shutter { .. } | ComparisonLayout::SideBySide => (comparison.left, comparison.right),
         };
+        if path == IspPath::Viewfinder {
+            let (left, right) = (left.viewfinder_side(), right.viewfinder_side());
+            return if left == right { vec![left] } else { vec![left, right] };
+        }
         // Вид «что убрано» считает та же сторона набора: второй цепочки V4 он не заводит.
         let (left, right) = (left.quality_side(), right.quality_side());
         let mut sides = if left == right { vec![left] } else { vec![left, right] };
@@ -288,6 +494,7 @@ impl Sides {
             &Self::needed_with_scopes(path, before, scopes),
             &Self::needed_with_scopes(path, after, scopes),
         ) || !same_set(&Self::removed_slots(path, before), &Self::removed_slots(path, after))
+            || !same_set(&Self::count_slots(path, before), &Self::count_slots(path, after))
             || !same_set(
                 &Self::alignment_displays(path, before),
                 &Self::alignment_displays(path, after),
@@ -331,6 +538,25 @@ impl Sides {
         slots
     }
 
+    /// Наборы, чей вид «Сложилось кадров» показан в сравнении (без повторов; пусто на пути видоискателя: карта
+    /// видоискателя вдвое мельче по каждой стороне, чем кадр качественного пути, и шторку с ним не составить).
+    pub(crate) fn count_slots(path: IspPath, comparison: &Comparison) -> Vec<SettingsSlot> {
+        if path == IspPath::Viewfinder {
+            return Vec::new();
+        }
+        let shown: Vec<SideSource> = match comparison.layout {
+            ComparisonLayout::Single(side) => vec![comparison.source(side)],
+            ComparisonLayout::Shutter { .. } | ComparisonLayout::SideBySide => vec![comparison.left, comparison.right],
+        };
+        let mut slots: Vec<SettingsSlot> = Vec::new();
+        for slot in shown.into_iter().filter_map(SideSource::count_map_slot) {
+            if !slots.contains(&slot) {
+                slots.push(slot);
+            }
+        }
+        slots
+    }
+
     /// Из сторон — только те, у которых есть память стадий (наборы A и B): им нужен разбег на паузе.
     pub(crate) fn with_memory(sides: &[SideSource]) -> Vec<SideSource> {
         sides
@@ -347,7 +573,9 @@ impl Sides {
         self.set_a = None;
         self.set_b = None;
         self.viewfinder = None;
+        self.viewfinder_sets = [None, None];
         self.removed = [None, None];
+        self.count_views = [None, None];
     }
 
     fn tracked(&self, source: SideSource) -> Option<&TrackedSide> {
@@ -355,8 +583,12 @@ impl Sides {
             SideSource::Product => self.product.as_ref(),
             SideSource::SetA => self.set_a.as_ref(),
             SideSource::SetB => self.set_b.as_ref(),
-            SideSource::Removed(_) | SideSource::Alignment(_) => None,
+            SideSource::Removed(_) | SideSource::Alignment(_) | SideSource::CountMap(_) => None,
         }
+    }
+
+    fn plane_tracked_mut(&mut self, source: SideSource) -> Option<&mut TrackedPlaneSide> {
+        set_index(source).and_then(|index| self.viewfinder_sets[index].as_mut())
     }
 
     fn tracked_mut(&mut self, source: SideSource) -> Option<&mut TrackedSide> {
@@ -364,8 +596,17 @@ impl Sides {
             SideSource::Product => self.product.as_mut(),
             SideSource::SetA => self.set_a.as_mut(),
             SideSource::SetB => self.set_b.as_mut(),
-            SideSource::Removed(_) | SideSource::Alignment(_) => None,
+            SideSource::Removed(_) | SideSource::Alignment(_) | SideSource::CountMap(_) => None,
         }
+    }
+}
+
+/// Номер набора стороны видоискателя (`None` — у источника её нет).
+fn set_index(source: SideSource) -> Option<usize> {
+    match source {
+        SideSource::SetA => Some(0),
+        SideSource::SetB => Some(1),
+        SideSource::Product | SideSource::Removed(_) | SideSource::Alignment(_) | SideSource::CountMap(_) => None,
     }
 }
 
@@ -378,100 +619,5 @@ fn slot_index(slot: SettingsSlot) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::view::Side;
-
-    #[test]
-    fn single_layout_needs_only_the_shown_side_and_warmup_skips_the_product() {
-        let only_a = Comparison {
-            layout: ComparisonLayout::Single(Side::Right),
-            ..Comparison::before_after()
-        };
-        assert_eq!(Sides::needed(IspPath::Quality, &only_a), vec![SideSource::SetA]);
-        assert_eq!(
-            Sides::needed(IspPath::Quality, &Comparison::before_after()),
-            vec![SideSource::Product, SideSource::SetA]
-        );
-        let same = Comparison {
-            left: SideSource::SetB,
-            right: SideSource::SetB,
-            layout: ComparisonLayout::SideBySide,
-        };
-        assert_eq!(Sides::needed(IspPath::Quality, &same), vec![SideSource::SetB]);
-        assert!(Sides::needed(IspPath::Viewfinder, &Comparison::before_after()).is_empty());
-        assert_eq!(
-            Sides::with_memory(&[SideSource::Product, SideSource::SetA, SideSource::SetB]),
-            vec![SideSource::SetA, SideSource::SetB]
-        );
-    }
-
-    #[test]
-    fn work_differs_when_the_computed_sides_or_slices_change_even_for_the_same_pair() {
-        let single = |side| Comparison {
-            left: SideSource::SetA,
-            right: SideSource::Removed(SettingsSlot::A),
-            layout: ComparisonLayout::Single(side),
-        };
-        // Та же пара, но срез нужен только когда показан вид «что убрано».
-        assert!(Sides::work_differs(
-            IspPath::Quality,
-            &single(Side::Left),
-            &single(Side::Right),
-            None
-        ));
-        assert!(!Sides::work_differs(
-            IspPath::Quality,
-            &single(Side::Left),
-            &single(Side::Left),
-            None
-        ));
-        // Шторка и «рядом» с теми же сторонами: заново считать нечего.
-        let shutter = Comparison::two_sets(ComparisonLayout::Shutter { split: 0.3 });
-        let side_by_side = Comparison::two_sets(ComparisonLayout::SideBySide);
-        assert!(!Sides::work_differs(IspPath::Quality, &shutter, &side_by_side, None));
-        // Порядок сторон не важен.
-        let swapped = Comparison {
-            left: SideSource::SetB,
-            right: SideSource::SetA,
-            layout: ComparisonLayout::SideBySide,
-        };
-        assert!(!Sides::work_differs(IspPath::Quality, &side_by_side, &swapped, None));
-    }
-
-    #[test]
-    fn the_alignment_view_needs_no_isp_side_but_changes_the_work_when_shown_or_left() {
-        use super::AlignmentDisplay;
-        let aligned = Comparison {
-            left: SideSource::Product,
-            right: SideSource::Alignment(AlignmentDisplay::Aligned),
-            layout: ComparisonLayout::Single(Side::Right),
-        };
-        assert!(Sides::needed(IspPath::Quality, &aligned).is_empty());
-        assert_eq!(
-            Sides::alignment_displays(IspPath::Quality, &aligned),
-            vec![AlignmentDisplay::Aligned]
-        );
-        assert!(Sides::alignment_displays(IspPath::Viewfinder, &aligned).is_empty());
-        // Шторка из двух вариантов: оба в спросе, без повторов.
-        let shutter = Comparison {
-            left: SideSource::Alignment(AlignmentDisplay::Unaligned),
-            right: SideSource::Alignment(AlignmentDisplay::Aligned),
-            layout: ComparisonLayout::Shutter { split: 0.5 },
-        };
-        assert_eq!(Sides::alignment_displays(IspPath::Quality, &shutter).len(), 2);
-        // Включение вида на паузе обязано пересчитать кадр (иначе пересборка не найдёт картинки), смена варианта — тоже.
-        assert!(Sides::work_differs(
-            IspPath::Quality,
-            &Comparison::before_after(),
-            &aligned,
-            None
-        ));
-        assert!(Sides::work_differs(IspPath::Quality, &aligned, &shutter, None));
-        let same_again = Comparison {
-            layout: ComparisonLayout::SideBySide,
-            ..shutter
-        };
-        assert!(!Sides::work_differs(IspPath::Quality, &shutter, &same_again, None));
-    }
-}
+#[path = "sides_tests.rs"]
+mod tests;

@@ -30,6 +30,12 @@ camera-core.workspace = true
 camera-screen.workspace = true
 gpu-vulkan.workspace = true
 isp-vulkan.workspace = true
+# Стенд насыщения со стадией шумодава (`denoise` 05, G2): кандидаты временного слоя на GPU, их эталон на CPU (паритет на
+# устройстве), модель шума и ключ потока для фактов кадра серии.
+denoise-vulkan.workspace = true
+denoise-model.workspace = true
+noise-model.workspace = true
+camera-motion.workspace = true
 # Стенд насыщения (16a, P4b): кадр показа экрана камеры как работа стенда.
 ui-render-vulkan.workspace = true
 # `vk::Extent2D` цели адаптера кадра UI.
@@ -83,6 +89,9 @@ render-loop = { workspace = true, features = ["test-support"] }
 # Сквозной тест белой (`tests/white_end_to_end.rs`): фальшивый источник белого реализует `WhiteSource` и встаёт в реестр
 # одной строкой; стенды рендера подключены по пути из `render-loop/tests`.
 scene-estimation.workspace = true
+# Стенд насыщения со стадией над мозаикой (`denoise` 05, G1): учебная стадия «эхо прошлого кадра» с памятью —
+# проверка детерминированного отпечатка и учёта памяти стадии на настоящем GPU ПК. В обычные зависимости не входит.
+lab-stages.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni.workspace = true

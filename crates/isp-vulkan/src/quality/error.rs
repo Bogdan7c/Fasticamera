@@ -42,6 +42,10 @@ pub enum QualityError {
         /// Что именно не поддержано.
         what: String,
     },
+    /// Нормированную плоскость просят раньше, чем передний проход записал в неё хоть один кадр: её содержимое не
+    /// определено, читать нечего (план `denoise`, сессия 05).
+    #[error("нормированная плоскость ещё не записана: сначала NormalizedPlaneFrontPass::record")]
+    NormalizedPlaneNotWritten,
 }
 
 impl From<LensShadingMapBufferError> for QualityError {

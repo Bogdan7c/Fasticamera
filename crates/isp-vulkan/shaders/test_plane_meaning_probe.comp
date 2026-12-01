@@ -1,0 +1,53 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// ТОЛЬКО ДЛЯ ТЕСТОВ (tests/plane_meaning.rs): стадия-пробник смысла плоскости. Для каждого отсчёта плоскости пишет
+// ответы общего заголовка mosaic_plane_meaning.glsl — так тесты сверяют их с эталоном CPU, как их увидит любая стадия.
+// В продукте не используется.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+#define PLANE_MEANING_BINDING 0
+#define LENS_SHADING_MAP_BINDING 1
+#include "mosaic_plane_meaning.glsl"
+
+// Push-константы (8 байт): размер плоскости.
+layout(push_constant) uniform ProbePush {
+    uint width;
+    uint height;
+} push;
+
+layout(set = 0, binding = 2, std430) readonly buffer Plane { float values[]; } plane;
+
+// Ответы для одного отсчёта (20 байт, раскладку читает тест).
+struct ProbeSample {
+    // Значение плоскости, которое видела стадия.
+    float value;
+    float sample_gain;
+    float clip_level;
+    float shading_gain;
+    // Биты 0…2: обрезан, насыщен или обрезан, виньетирование применялось; биты 8…15 — цвет фильтра.
+    uint flags_and_color;
+};
+
+layout(set = 0, binding = 3, std430) writeonly buffer Probe { ProbeSample samples[]; } probe;
+
+void main() {
+    uvec2 xy = gl_GlobalInvocationID.xy;
+    if (xy.x >= push.width || xy.y >= push.height) {
+        return;
+    }
+    uint index = xy.y * push.width + xy.x;
+    float value = plane.values[index];
+    uint flags = 0u;
+    if (plane_sample_clipped(xy, value)) {
+        flags |= 1u;
+    }
+    if (plane_sample_saturated_or_clipped(xy, value)) {
+        flags |= 2u;
+    }
+    if (plane_lens_shading_applied()) {
+        flags |= 4u;
+    }
+    probe.samples[index] = ProbeSample(value, plane_sample_gain(xy), plane_clip_level(xy), plane_shading_gain(xy),
+                                       flags | (plane_sample_color(xy) << 8u));
+}

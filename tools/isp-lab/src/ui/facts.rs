@@ -5,15 +5,22 @@ use egui::{CollapsingHeader, Color32, RichText, Ui};
 use crate::engine::api::EngineSnapshot;
 
 use super::format::{frame_facts, gap_label, neutral_label, pass_line, probe_line, source_title, timing_line};
+use super::stage_outcome_format::{COUNT_MAP_LEGEND, builtin_stage_title, stage_report_lines};
 use super::state::UiState;
 
 /// Цвет пропуска записи перед кадром.
 const GAP_COLOR: Color32 = Color32::from_rgb(240, 160, 50);
 /// Цвет ошибки движка.
 const ERROR_COLOR: Color32 = Color32::from_rgb(235, 90, 80);
+/// Цвет строк стадий (исходы кадра временного слоя).
+const STAGE_COLOR: Color32 = Color32::from_rgb(150, 200, 240);
 /// Показывает нижнюю информацию.
 pub(super) fn show(ui: &mut Ui, state: &UiState, snapshot: &EngineSnapshot) {
     frame_section(ui, snapshot);
+    if state.mode.shows_count_map() {
+        ui.label(RichText::new(COUNT_MAP_LEGEND).weak());
+    }
+    stages_section(ui, snapshot);
     probe_section(ui, state, snapshot);
     timings_section(ui, snapshot);
     if let Some(error) = &snapshot.error {
@@ -34,6 +41,17 @@ fn frame_section(ui: &mut Ui, snapshot: &EngineSnapshot) {
     });
     if let Some(gap) = &frame.gap_before {
         ui.label(RichText::new(gap_label(gap)).color(GAP_COLOR));
+    }
+}
+
+/// Стадии наборов: что сделали с последним кадром (сложен, начат заново и почему) и сколько кадров в памяти.
+fn stages_section(ui: &mut Ui, snapshot: &EngineSnapshot) {
+    for line in stage_report_lines(snapshot, builtin_stage_title) {
+        ui.label(RichText::new(line).color(STAGE_COLOR)).on_hover_text(
+            "Что временная стадия сделала с последним кадром: сложила его с памятью прошлых кадров или начала память \
+             заново (и почему: перемотка, движение не известно, нет модели шума). «В памяти» — сколько кадров \
+             подряд вошло в память с её начала.",
+        );
     }
 }
 

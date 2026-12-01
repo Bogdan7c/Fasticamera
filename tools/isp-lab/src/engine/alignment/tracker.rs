@@ -259,6 +259,17 @@ fn prepare_frame(
     region: &RecordedRegion,
 ) -> Result<PreparedFrame, AlignmentUnavailable> {
     let stamp = motion.stamp_of(passport)?;
+    let pyramid = luma_pyramid(motion, passport, region)?;
+    Ok(PreparedFrame { stamp, pyramid })
+}
+
+/// Пирамида яркости кадра для совмещения по картинке (её же строит подача фактов стадиям стенда,
+/// `engine::stage_facts`): своей копии распаковки и проводки пирамиды у них нет.
+pub(crate) fn luma_pyramid(
+    motion: &SeriesMotion,
+    passport: &RawFramePassport,
+    region: &RecordedRegion,
+) -> Result<LumaPyramid, AlignmentUnavailable> {
     // Распаковка RAW10 — общая для замеров на ПК (`noise_calibration::raw10`): своей копии формата у вида нет.
     let samples = noise_calibration::raw10::unpack_region(region)
         .map_err(|error| AlignmentUnavailable::MosaicUnreadable(error.to_string()))?;
@@ -270,8 +281,7 @@ fn prepare_frame(
                 region.name
             ))
         })?;
-    let pyramid = LumaPyramid::from_mosaic(view, motion.image_config()).map_err(AlignmentUnavailable::Pyramid)?;
-    Ok(PreparedFrame { stamp, pyramid })
+    LumaPyramid::from_mosaic(view, motion.image_config()).map_err(AlignmentUnavailable::Pyramid)
 }
 
 /// Выбирает прошлый кадр по правилу памяти (см. модуль).
@@ -326,7 +336,7 @@ fn read_previous_from_disk(
 
 /// Показания гироскопа вокруг интервала двух кадров. Ошибка чтения — пустой набор и текст причины: модуль сам
 /// ответит «нет показаний», а окно покажет, почему.
-fn read_gyro(
+pub(crate) fn read_gyro(
     side_reader: &mut SideReader,
     motion: &SeriesMotion,
     previous: &FrameStamp,

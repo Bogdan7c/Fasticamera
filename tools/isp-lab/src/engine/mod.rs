@@ -5,11 +5,13 @@ pub(crate) mod alignment;
 pub mod alignment_api;
 pub mod api;
 mod frame_job;
+mod frame_sides;
 pub mod measure_api;
 mod measure_job;
 pub(crate) mod measure_table;
 mod measure_watch;
 mod sides;
+pub(crate) mod stage_facts;
 mod worker;
 
 #[cfg(test)]
@@ -30,6 +32,9 @@ mod removed_tests;
 #[cfg(test)]
 #[path = "scopes_tests.rs"]
 mod scopes_tests;
+#[cfg(test)]
+#[path = "temporal_tests.rs"]
+mod temporal_tests;
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};

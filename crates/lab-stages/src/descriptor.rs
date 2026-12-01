@@ -5,7 +5,7 @@ use std::fmt;
 
 use isp_vulkan::quality::MosaicStageAccess;
 
-use crate::knob::{KnobSpec, KnobSpecError};
+use crate::knob::{KnobSpecError, StageKnob};
 
 /// Имя стадии в наборе настроек: латиница, `snake_case`. Переименование ломает сохранённые наборы.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -20,9 +20,10 @@ impl fmt::Display for StageId {
 /// Что стадия берёт на вход, кроме самой мозаики.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StageInput {
-    /// Паспорт кадра (выдержка, ISO, профиль шума). Подаётся с сессии 03 (модель шума).
+    /// Паспорт кадра: выдержка, ISO и модель шума кадра (`crate::StageFrameFacts`, `LabStage::prepare_frame`).
     FramePassport,
-    /// Движение камеры между кадрами. Подаётся с сессии 04 (модуль движения).
+    /// Движение камеры между прошлым обработанным кадром и этим. Владелец цепочки считает его только для стадий,
+    /// объявивших этот вход, и только тот ответ, что стадия попросила (`LabStage::motion_demand`).
     CameraMotion,
     /// Память прошлых кадров: стадия держит её сама и сбрасывает по [`crate::MemoryReset`].
     PreviousFrames,
@@ -37,8 +38,8 @@ pub struct StageDescriptor {
     pub title: &'static str,
     /// Подсказка: что делает стадия.
     pub hint: &'static str,
-    /// Ручки в порядке показа.
-    pub knobs: &'static [KnobSpec],
+    /// Ручки (числа и выборы) в порядке показа.
+    pub knobs: &'static [StageKnob],
     /// Входы сверх мозаики.
     pub inputs: &'static [StageInput],
     /// Как стадия обращается с мозаикой: поэлементно на месте или читая соседей. Единственный источник режима:
@@ -48,22 +49,28 @@ pub struct StageDescriptor {
 
 impl StageDescriptor {
     /// Ручка по имени из набора настроек.
-    pub fn knob(&self, name: &str) -> Option<&'static KnobSpec> {
-        self.knobs.iter().find(|knob| knob.id.0 == name)
+    pub fn knob(&self, name: &str) -> Option<&'static StageKnob> {
+        self.knobs.iter().find(|knob| knob.id().0 == name)
+    }
+
+    /// Объявлен ли вход `input` (владелец стадии готовит только объявленные входы: движение камеры, например,
+    /// не считается для стадии, которая его не объявила).
+    pub fn declares(&self, input: StageInput) -> bool {
+        self.inputs.contains(&input)
     }
 
     /// Держит ли стадия память прошлых кадров (её сбрасывают перемотка и смена потока).
     pub fn keeps_previous_frames(&self) -> bool {
-        self.inputs.contains(&StageInput::PreviousFrames)
+        self.declares(StageInput::PreviousFrames)
     }
 
     /// Описание осмысленно: каждая ручка верна сама по себе, имена ручек не повторяются.
     pub fn validate(&self) -> Result<(), KnobSpecError> {
         for (position, knob) in self.knobs.iter().enumerate() {
             knob.validate()?;
-            if self.knobs[..position].iter().any(|earlier| earlier.id == knob.id) {
+            if self.knobs[..position].iter().any(|earlier| earlier.id() == knob.id()) {
                 return Err(KnobSpecError {
-                    knob: knob.id,
+                    knob: knob.id(),
                     what: format!("имя повторяется в стадии `{}`", self.id),
                 });
             }

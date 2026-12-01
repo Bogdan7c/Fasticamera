@@ -8,10 +8,18 @@
 //!   "format": "fasticamera-lab-settings",
 //!   "version": 1,
 //!   "stages": [
-//!     { "stage": "teaching_echo", "enabled": true, "knobs": { "history_weight": 0.5 } }
+//!     { "stage": "teaching_echo", "enabled": true, "knobs": { "history_weight": 0.5 } },
+//!     { "stage": "temporal_noise_check", "enabled": true,
+//!       "knobs": { "strictness": 2.0, "sampler": "catmull_rom", "alignment": "gyro_and_image" } }
 //!   ]
 //! }
 //! ```
+//! Значение числовой ручки — число, ручки-выбора — имя возможности (строка, [`crate::ChoiceId`]).
+//!
+//! # Версия
+//! Ручки-выборы добавлены в сессии 05 без смены версии (остаётся 1): старые файлы (только числа) читаются как
+//! прежде, новых ключей нет (`deny_unknown_fields` по-прежнему ловит лишние), а новое — только значение-строка в
+//! уже существующей карте `knobs`. Старый стенд на таком файле честно падает с ошибкой разбора, а не молчит.
 //! Продукт позже читает тот же список стадий в своей секции конфига (сессии 08–09 плана `denoise`).
 //!
 //! # Правила чтения
@@ -25,8 +33,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::choice::ChoiceId;
 use crate::descriptor::{StageDescriptor, StageId};
-use crate::knob::{KnobId, KnobValue, KnobValueError};
+use crate::knob::{KnobId, KnobKind, KnobValue, KnobValueError, StageKnob, StageKnobValue};
 use crate::registry::StageRegistry;
 use crate::stage::StageKnobs;
 
@@ -139,7 +148,7 @@ pub enum SettingDifference {
         /// Во втором наборе.
         second: StageActivity,
     },
-    /// Ручка стоит по-разному.
+    /// Числовая ручка стоит по-разному.
     Knob {
         /// Стадия.
         stage: StageId,
@@ -149,6 +158,17 @@ pub enum SettingDifference {
         first: KnobValue,
         /// Во втором наборе.
         second: KnobValue,
+    },
+    /// Ручка-выбор стоит по-разному.
+    Choice {
+        /// Стадия.
+        stage: StageId,
+        /// Ручка.
+        knob: KnobId,
+        /// В первом наборе.
+        first: ChoiceId,
+        /// Во втором наборе.
+        second: ChoiceId,
     },
 }
 
@@ -173,7 +193,36 @@ struct SettingsFile {
 struct StageEntryFile {
     stage: String,
     enabled: bool,
-    knobs: BTreeMap<String, f64>,
+    knobs: BTreeMap<String, KnobFileValue>,
+}
+
+/// Значение ручки в файле: число числовой ручки или имя возможности ручки-выбора.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum KnobFileValue {
+    /// Число.
+    Number(f64),
+    /// Имя возможности.
+    Choice(String),
+}
+
+impl KnobFileValue {
+    /// Значение как есть, текстом (для сообщения «не тот род»).
+    fn describe(&self) -> String {
+        match self {
+            Self::Number(value) => format!("число {value}"),
+            Self::Choice(option) => format!("строка «{option}»"),
+        }
+    }
+}
+
+impl From<StageKnobValue> for KnobFileValue {
+    fn from(value: StageKnobValue) -> Self {
+        match value {
+            StageKnobValue::Number(number) => Self::Number(number.get()),
+            StageKnobValue::Choice(option) => Self::Choice(option.0.to_owned()),
+        }
+    }
 }
 
 impl SettingsSet {
@@ -230,7 +279,7 @@ impl SettingsSet {
                     knobs: settings
                         .knobs
                         .iter()
-                        .map(|(knob, value)| (knob.0.to_owned(), value.get()))
+                        .map(|(knob, value)| (knob.0.to_owned(), KnobFileValue::from(value)))
                         .collect(),
                 })
                 .collect(),
@@ -255,22 +304,46 @@ impl SettingsSet {
         Ok(())
     }
 
-    /// Ставит ручку (с проверкой по описанию).
+    /// Ставит числовую ручку (с проверкой по описанию; ручка-выбор — ошибка рода).
     pub fn set_knob(&mut self, stage: StageId, knob: KnobId, value: f64) -> Result<KnobValue, SettingsError> {
         let settings = self.stage_mut(stage)?;
-        let Some(spec) = settings.descriptor.knob(knob.0) else {
-            return Err(SettingsError::UnknownKnob {
-                stage: stage.0.to_owned(),
-                knob: knob.0.to_owned(),
-            });
-        };
-        let checked = spec.check(value).map_err(|source| SettingsError::BadKnobValue {
-            stage: stage.0.to_owned(),
-            knob: knob.0.to_owned(),
-            source,
-        })?;
+        let spec = knob_spec(settings.descriptor, knob.0)?;
+        let checked = check_file_value(spec, &KnobFileValue::Number(value))
+            .map_err(|source| bad_value(stage.0, knob.0, source))?;
         settings.knobs.set(knob, checked);
-        Ok(checked)
+        match checked {
+            StageKnobValue::Number(number) => Ok(number),
+            // Недостижимо: число прошло проверку только у числовой ручки.
+            StageKnobValue::Choice(_) => Err(bad_value(
+                stage.0,
+                knob.0,
+                KnobValueError::WrongKind {
+                    expected: KnobKind::Number,
+                    found: format!("число {value}"),
+                },
+            )),
+        }
+    }
+
+    /// Ставит ручку-выбор по имени возможности (неизвестное имя — ошибка с ним; числовая ручка — ошибка рода).
+    pub fn set_choice(&mut self, stage: StageId, knob: KnobId, option: &str) -> Result<ChoiceId, SettingsError> {
+        let settings = self.stage_mut(stage)?;
+        let spec = knob_spec(settings.descriptor, knob.0)?;
+        let checked = check_file_value(spec, &KnobFileValue::Choice(option.to_owned()))
+            .map_err(|source| bad_value(stage.0, knob.0, source))?;
+        settings.knobs.set(knob, checked);
+        match checked {
+            StageKnobValue::Choice(chosen) => Ok(chosen),
+            // Недостижимо: строка прошла проверку только у ручки-выбора.
+            StageKnobValue::Number(_) => Err(bad_value(
+                stage.0,
+                knob.0,
+                KnobValueError::WrongKind {
+                    expected: KnobKind::Choice,
+                    found: format!("строка «{option}»"),
+                },
+            )),
+        }
     }
 
     /// Возвращает ручки стадии к умолчаниям (включённость не трогает).
@@ -302,15 +375,28 @@ impl SettingsSet {
                 });
             }
             for (knob, first) in mine.knobs.iter() {
-                if let Some(second) = theirs.knobs.value(knob)
-                    && second != first
-                {
-                    differences.push(SettingDifference::Knob {
-                        stage: mine.descriptor.id,
-                        knob,
-                        first,
-                        second,
-                    });
+                let Some(second) = theirs.knobs.get(knob) else {
+                    continue;
+                };
+                match (first, second) {
+                    (StageKnobValue::Number(first), StageKnobValue::Number(second)) if first != second => {
+                        differences.push(SettingDifference::Knob {
+                            stage: mine.descriptor.id,
+                            knob,
+                            first,
+                            second,
+                        });
+                    }
+                    (StageKnobValue::Choice(first), StageKnobValue::Choice(second)) if first != second => {
+                        differences.push(SettingDifference::Choice {
+                            stage: mine.descriptor.id,
+                            knob,
+                            first,
+                            second,
+                        });
+                    }
+                    // Одинаковые значения; разного рода у одной ручки одного реестра не бывает.
+                    _ => {}
                 }
             }
         }
@@ -335,20 +421,48 @@ fn apply_entry(settings: &mut StageSettings, entry: &StageEntryFile) -> Result<(
         StageActivity::Disabled
     };
     for (name, value) in &entry.knobs {
-        let Some(spec) = settings.descriptor.knob(name) else {
-            return Err(SettingsError::UnknownKnob {
-                stage: entry.stage.clone(),
-                knob: name.clone(),
-            });
-        };
-        let checked = spec.check(*value).map_err(|source| SettingsError::BadKnobValue {
+        let spec = knob_spec(settings.descriptor, name)?;
+        let checked = check_file_value(spec, value).map_err(|source| SettingsError::BadKnobValue {
             stage: entry.stage.clone(),
             knob: name.clone(),
             source,
         })?;
-        settings.knobs.set(spec.id, checked);
+        settings.knobs.set(spec.id(), checked);
     }
     Ok(())
+}
+
+/// Описание ручки стадии по имени из набора (нет — ошибка с именами стадии и ручки).
+fn knob_spec(descriptor: &'static StageDescriptor, name: &str) -> Result<&'static StageKnob, SettingsError> {
+    descriptor.knob(name).ok_or_else(|| SettingsError::UnknownKnob {
+        stage: descriptor.id.0.to_owned(),
+        knob: name.to_owned(),
+    })
+}
+
+/// Проверяет значение по описанию ручки: род (число или выбор) и диапазон или имя возможности.
+fn check_file_value(spec: &StageKnob, value: &KnobFileValue) -> Result<StageKnobValue, KnobValueError> {
+    match (spec, value) {
+        (StageKnob::Number(number), KnobFileValue::Number(given)) => number.check(*given).map(StageKnobValue::Number),
+        (StageKnob::Choice(choice), KnobFileValue::Choice(given)) => choice.check(given).map(StageKnobValue::Choice),
+        (StageKnob::Number(_), KnobFileValue::Choice(_)) => Err(KnobValueError::WrongKind {
+            expected: KnobKind::Number,
+            found: value.describe(),
+        }),
+        (StageKnob::Choice(_), KnobFileValue::Number(_)) => Err(KnobValueError::WrongKind {
+            expected: KnobKind::Choice,
+            found: value.describe(),
+        }),
+    }
+}
+
+/// Ошибка значения с именами стадии и ручки.
+fn bad_value(stage: &str, knob: &str, source: KnobValueError) -> SettingsError {
+    SettingsError::BadKnobValue {
+        stage: stage.to_owned(),
+        knob: knob.to_owned(),
+        source,
+    }
 }
 
 #[cfg(test)]

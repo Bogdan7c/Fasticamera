@@ -5,6 +5,7 @@
 
 use serde::Serialize;
 
+use super::bench_stage::{BenchStageId, StageChoice};
 use super::draw_filter::DrawFilter;
 use super::headroom_tuning::HeadroomExperiment;
 use super::look_variant::{MeasuredLook, ParityLook};
@@ -16,11 +17,15 @@ mod isp_ablation;
 mod isp_tuning;
 mod look_cost;
 mod look_parity;
+mod plane_cut;
 mod scene_probe;
 mod scopes_ablation;
 mod scopes_merging;
 mod scopes_pages;
 mod still_tuning;
+mod temporal_ablation;
+mod temporal_candidates;
+mod temporal_probe;
 mod ui_ablation;
 mod v4_tuning;
 
@@ -176,11 +181,25 @@ pub enum WorkloadGroup {
     LookParityPrimaries,
     /// Работы на сцене-пробнике (04a): пары «эталон и вариант» видят блики, тени и насыщенные цвета; цена V4 на них.
     SceneProbe,
+    /// Налог разреза уровней (`denoise` 05, шаг 0): слитый проход без AWB → видоискатель через плоскость → снова слитый,
+    /// чередованием в одном прогоне; пара «плоскость → слитый» и память GPU строк.
+    PlaneCut,
+    /// Кандидаты временного слоя на кадре видоискателя 4096×3072 (`denoise` 05, G2): эталон «серия без стадии» →
+    /// восемь кандидатов → снова эталон; память GPU и паритет стадии на устройстве у каждой строки-кандидата.
+    TemporalViewfinder,
+    /// Те же кандидаты на кадре видео 4096×2304 (цепочка V4 со стадией в шве), эталон — V4 на серии без стадии.
+    TemporalVideo,
+    /// Опыты абляции прохода сложения временного слоя на кадре видоискателя (`denoise` 05, пакет H): что внутри
+    /// прохода стоит времени на телефоне; кандидат продукта первым и последним.
+    TemporalAblation,
+    /// Паритет каждого кандидата временного слоя на устройстве на сцене-пробнике (`denoise` 05, пакет I): денормали
+    /// `f16`, пересветы и нули, которых в «натуре» почти нет.
+    TemporalProbe,
 }
 
 impl WorkloadGroup {
     /// Все группы.
-    pub const ALL: [WorkloadGroup; 13] = [
+    pub const ALL: [WorkloadGroup; 18] = [
         Self::Baseline,
         Self::UiAblation,
         Self::IspAblation,
@@ -194,6 +213,11 @@ impl WorkloadGroup {
         Self::LookParity,
         Self::LookParityPrimaries,
         Self::SceneProbe,
+        Self::PlaneCut,
+        Self::TemporalViewfinder,
+        Self::TemporalVideo,
+        Self::TemporalAblation,
+        Self::TemporalProbe,
     ];
 
     /// Имя группы в конфиге и флаге.
@@ -212,6 +236,35 @@ impl WorkloadGroup {
             Self::LookParity => "look_parity",
             Self::LookParityPrimaries => "look_parity_primaries",
             Self::SceneProbe => "scene_probe",
+            Self::PlaneCut => "plane_cut",
+            Self::TemporalViewfinder => "temporal_vf",
+            Self::TemporalVideo => "temporal_video",
+            Self::TemporalAblation => "temporal_ablation",
+            Self::TemporalProbe => "temporal_probe",
+        }
+    }
+
+    /// Пишет ли строка результата память GPU работ группы (`gpu_memory_mib`). Перебор исчерпывающий: группа
+    /// кандидатов шумодава обязана явно сказать «да» (память — часть ворот цены), прежние группы — «нет» (их строка
+    /// результата и бюджет не меняются).
+    pub const fn reports_gpu_memory(self) -> bool {
+        match self {
+            Self::PlaneCut | Self::TemporalViewfinder | Self::TemporalVideo => true,
+            Self::Baseline
+            | Self::UiAblation
+            | Self::IspAblation
+            | Self::ScopesAblation
+            | Self::ScopesMerging
+            | Self::ScopesPages
+            | Self::IspTuning
+            | Self::V4Tuning
+            | Self::StillTuning
+            | Self::LookCost
+            | Self::LookParity
+            | Self::LookParityPrimaries
+            | Self::SceneProbe
+            | Self::TemporalAblation
+            | Self::TemporalProbe => false,
         }
     }
 
@@ -253,6 +306,27 @@ pub enum WorkloadKind {
     /// Работа группы `look_parity`: слитый проход с видом `look` (цена строки не важна) и паритет с CPU-эталоном на
     /// синтетических сценах с теми же параметрами.
     LookParity { look: ParityLook },
+    /// Видоискатель через нормированную плоскость (`denoise` 05): передний проход → [стадия] → видоискатель из
+    /// плоскости на кадре 4096×3072, без статистики AWB. Со стадией — серия кадров и детерминированный отпечаток.
+    PlaneViewfinder { stage: StageChoice },
+    /// Член налога разреза с виньетированием, выключенным В ПАРАМЕТРАХ кадра (`denoise` 05, пакет I): тот же слитый
+    /// проход без AWB или тот же путь через плоскость без стадии, что у строк `plane_cut_*`, но карта теней не
+    /// применяется ни в слитом проходе (раз на ячейку 2×2), ни в переднем проходе (раз на отсчёт). Разность пар «с
+    /// картой» и «без карты» отделяет цену разреза от цены обхода карты по каждому отсчёту.
+    PlaneCutUnshaded { path: PlaneCutPath },
+    /// Стенд V4 со стадией в шве над мозаикой (кадр 4096×2304). Со стадией-кандидатом или «без стадии на серии» —
+    /// серия кадров и детерминированный отпечаток; [`StageChoice::NoStage`] — то же, что [`Self::HeadroomV4`].
+    HeadroomV4WithStage { stage: StageChoice },
+}
+
+/// Какой путь видоискателя у члена налога разреза без виньетирования ([`WorkloadKind::PlaneCutUnshaded`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaneCutPath {
+    /// Слитый проход без статистики AWB (как `plane_cut_fused`).
+    Fused,
+    /// Передний проход в плоскость + видоискатель из плоскости, без стадии (как `plane_cut_plane`).
+    Plane,
 }
 
 /// На какой синтетической сцене идёт работа (сессия 04a, находка аудита S1-02). Каталог только НАЗЫВАЕТ сцену; что в
@@ -323,7 +397,7 @@ const fn without(stage: AblatedStage) -> WorkloadKind {
 /// Все работы стенда в порядке прогона по умолчанию.
 /// Таблицы групп в порядке каталога. Строки каждой группы лежат в своём модуле (`catalog/<группа>.rs`): каталог
 /// растёт с каждым опытом, а один файл на все группы перерос предел размера модуля.
-const GROUP_TABLES: [&[CatalogEntry]; 12] = [
+const GROUP_TABLES: [&[CatalogEntry]; 17] = [
     baseline::ENTRIES,
     ui_ablation::ENTRIES,
     isp_ablation::ENTRIES,
@@ -336,6 +410,11 @@ const GROUP_TABLES: [&[CatalogEntry]; 12] = [
     look_cost::ENTRIES,
     look_parity::ENTRIES,
     scene_probe::ENTRIES,
+    plane_cut::ENTRIES,
+    temporal_candidates::VIEWFINDER_ENTRIES,
+    temporal_candidates::VIDEO_ENTRIES,
+    temporal_ablation::ENTRIES,
+    temporal_probe::ENTRIES,
 ];
 
 /// Все работы каталога в порядке каталога (группа за группой).

@@ -343,6 +343,55 @@ fn a_pair_member_without_a_picture_is_not_ok_and_other_picture_facts_are() {
     }
 }
 
+/// Пакет I: отличие пары сверх её ворот — нарушение `pair_gate` с числами; ворота в допуске или не проверенные — нет.
+#[test]
+fn a_pair_over_its_gate_is_not_ok_and_a_held_or_unchecked_gate_is() {
+    use crate::saturation_bench::pair_comparison::PairGateCheck;
+    let mut over = measured_row("plane_cut_plane_unshaded");
+    over.extras.pair_gate = PairGateCheck::Exceeded {
+        allowed_codes: 1,
+        max_codes: 3,
+    };
+    assert_eq!(over.verdict_word(), "pair_gate");
+    assert!(
+        over.violation()
+            .is_some_and(|reason| reason.contains("3 кодов при воротах пары 1")),
+        "{:?}",
+        over.violation()
+    );
+    assert!(over.is_measured(), "цифра у строки есть: это не провал работы");
+    // Пакет J: ниже обязательного отличия, альфа двойника, пара с воротами без сравнения — тоже `pair_gate`, каждая со
+    // своей причиной.
+    for (failed, reason) in [
+        (
+            PairGateCheck::BelowMinimum {
+                required_codes: 1,
+                max_codes: 0,
+            },
+            "не меньше 1",
+        ),
+        (
+            PairGateCheck::AlphaDiffers { max_alpha_delta: 2 },
+            "альфа отличается на 2",
+        ),
+        (PairGateCheck::NotCompared, "сравнить не удалось"),
+    ] {
+        let mut row = measured_row("plane_cut_plane");
+        row.extras.pair_gate = failed;
+        assert_eq!(row.verdict_word(), "pair_gate", "{failed:?}");
+        assert!(
+            row.violation().is_some_and(|text| text.contains(reason)),
+            "{failed:?}: {:?}",
+            row.violation()
+        );
+    }
+    for fine in [PairGateCheck::NotChecked, PairGateCheck::Held { max_codes: 1 }] {
+        let mut row = measured_row("plane_cut_plane_unshaded");
+        row.extras.pair_gate = fine;
+        assert_eq!((row.verdict_word(), row.violation()), ("ok", None), "{fine:?}");
+    }
+}
+
 /// Причины не прячут друг друга: компиляция, нет картинки и паритет — все в одном нарушении; слово — по важности.
 #[test]
 fn every_issue_of_a_measured_row_is_listed_and_the_compilation_names_the_verdict() {

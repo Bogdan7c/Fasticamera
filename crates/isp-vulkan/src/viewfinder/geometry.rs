@@ -11,6 +11,7 @@ use camera_contract::viewfinder_crop::ViewfinderCrop;
 use gpu_vulkan::raw_mosaic_preview::MosaicSource;
 
 use super::error::ViewfinderError;
+use crate::normalized_plane::NormalizedPlaneError;
 
 /// Байт в группе RAW10: 4 пикселя по 10 бит.
 const RAW10_BYTES_PER_GROUP: u64 = 5;
@@ -112,15 +113,94 @@ pub(crate) struct CheckedGeometry {
     pub allocation: vk::Extent2D,
     /// Поворот сенсора, четверти по часовой (0..=3).
     pub quarter_turns: u32,
-    /// Шаг строки RAW10 в байтах; для RAW16 — 0 (шейдер его не читает).
+    /// Шаг строки RAW10 в байтах; для RAW16 и плоскости — 0 (шейдер его не читает).
     pub raw10_row_stride_bytes: u32,
+    /// Ширина строки нормированной плоскости в отсчётах; у кадра камеры — 0 (шейдер камеры его не читает).
+    pub normalized_plane_row_samples: u32,
 }
 
-/// Проверяет геометрию против источника (см. модуль).
+/// Проверяет геометрию против кадра камеры (см. модуль).
 pub(crate) fn check_geometry(
     geometry: &ViewfinderGeometry,
     source: &MosaicSource,
 ) -> Result<CheckedGeometry, ViewfinderError> {
+    check_crop_in_valid_area(geometry)?;
+    let bounds = match *source {
+        MosaicSource::SampledR16 { width, height, .. } => SourceBounds {
+            width,
+            height,
+            addressing: SourceAddressing::Raw16,
+        },
+        MosaicSource::PackedRaw10 {
+            width,
+            height,
+            row_stride_bytes,
+            size_bytes,
+            ..
+        } => {
+            check_raw10_bytes(geometry.crop, row_stride_bytes, size_bytes)?;
+            SourceBounds {
+                width,
+                height,
+                addressing: SourceAddressing::Raw10 { row_stride_bytes },
+            }
+        }
+    };
+    finish_geometry(geometry, bounds)
+}
+
+/// Проверяет геометрию против нормированной плоскости размера `plane_extent` (план `denoise`, сессия 05): плоскость
+/// покрывает ровно полезную область, поэтому её размер обязан совпасть с размером полезной области. Раскладку самого
+/// буфера (байты, чётность) проверяет `NormalizedMosaicPlane::check_layout` до этого вызова.
+pub(crate) fn check_geometry_for_plane(
+    geometry: &ViewfinderGeometry,
+    plane_extent: vk::Extent2D,
+) -> Result<CheckedGeometry, ViewfinderError> {
+    check_crop_in_valid_area(geometry)?;
+    let valid_area = geometry.valid_area;
+    let valid_extent = vk::Extent2D {
+        width: valid_area.size.width,
+        height: valid_area.size.height,
+    };
+    if plane_extent != valid_extent {
+        return Err(NormalizedPlaneError::ExtentMismatch {
+            plane: plane_extent,
+            valid_area: valid_extent,
+        }
+        .into());
+    }
+    // Плоскость и есть полезная область: «буфер» кончается ровно на её правом и нижнем краях.
+    let bounds = SourceBounds {
+        width: valid_area.left + valid_area.size.width,
+        height: valid_area.top + valid_area.size.height,
+        addressing: SourceAddressing::NormalizedPlane {
+            row_samples: valid_area.size.width,
+        },
+    };
+    finish_geometry(geometry, bounds)
+}
+
+/// Как шейдер адресует строки источника (у каждого вида — своё слово uniform-блока).
+#[derive(Debug, Clone, Copy)]
+enum SourceAddressing {
+    /// Картинка `R16_UINT`: адресуется координатами, шага строки нет.
+    Raw16,
+    /// Упакованный RAW10: шаг строки в байтах.
+    Raw10 { row_stride_bytes: u32 },
+    /// Нормированная плоскость: ширина строки в отсчётах `f32`.
+    NormalizedPlane { row_samples: u32 },
+}
+
+/// Размер буфера источника (пиксели) и его адресация.
+#[derive(Debug, Clone, Copy)]
+struct SourceBounds {
+    width: u32,
+    height: u32,
+    addressing: SourceAddressing,
+}
+
+/// Общие проверки любого источника: полезная область и кадрирование выровнены по ячейке, кадрирование внутри области.
+fn check_crop_in_valid_area(geometry: &ViewfinderGeometry) -> Result<(), ViewfinderError> {
     let ViewfinderGeometry { valid_area, crop, .. } = *geometry;
     if !is_cell_aligned(valid_area) {
         return Err(ViewfinderError::not_cell_aligned("полезная область", valid_area));
@@ -133,22 +213,20 @@ pub(crate) fn check_geometry(
             "кадрирование {crop:?} выходит за полезную область {valid_area:?}"
         )));
     }
-    let (source_width, source_height, raw10_row_stride_bytes) = match *source {
-        MosaicSource::SampledR16 { width, height, .. } => (width, height, 0),
-        MosaicSource::PackedRaw10 {
-            width,
-            height,
-            row_stride_bytes,
-            size_bytes,
-            ..
-        } => {
-            check_raw10_bytes(crop, row_stride_bytes, size_bytes)?;
-            (width, height, row_stride_bytes)
-        }
-    };
-    if right(valid_area) > u64::from(source_width) || bottom(valid_area) > u64::from(source_height) {
+    Ok(())
+}
+
+/// Полезная область внутри буфера источника, ёмкость выхода не меньше выхода → проверенная геометрия.
+fn finish_geometry(geometry: &ViewfinderGeometry, bounds: SourceBounds) -> Result<CheckedGeometry, ViewfinderError> {
+    let ViewfinderGeometry { valid_area, crop, .. } = *geometry;
+    let SourceBounds {
+        width,
+        height,
+        addressing,
+    } = bounds;
+    if right(valid_area) > u64::from(width) || bottom(valid_area) > u64::from(height) {
         return Err(ViewfinderError::geometry(format!(
-            "полезная область {valid_area:?} выходит за буфер {source_width}x{source_height}"
+            "полезная область {valid_area:?} выходит за буфер {width}x{height}"
         )));
     }
     let (output, allocation) = (geometry.output_extent(), geometry.allocation_extent());
@@ -157,6 +235,11 @@ pub(crate) fn check_geometry(
             "ёмкость выхода {allocation:?} меньше выхода {output:?}: кадрирование {crop:?} больше зарезервированного"
         )));
     }
+    let (raw10_row_stride_bytes, normalized_plane_row_samples) = match addressing {
+        SourceAddressing::Raw16 => (0, 0),
+        SourceAddressing::Raw10 { row_stride_bytes } => (row_stride_bytes, 0),
+        SourceAddressing::NormalizedPlane { row_samples } => (0, row_samples),
+    };
     Ok(CheckedGeometry {
         valid_area,
         crop,
@@ -164,6 +247,7 @@ pub(crate) fn check_geometry(
         allocation,
         quarter_turns: geometry.sensor_orientation.quarter_turns_clockwise(),
         raw10_row_stride_bytes,
+        normalized_plane_row_samples,
     })
 }
 

@@ -22,6 +22,8 @@ const DEFAULT_GPU_WAIT: Duration = Duration::from_secs(5);
 
 /// Профиль движения устройства относительно корня репозитория: фокус, ось и стабилизация камер телефона.
 const DEFAULT_MOTION_PROFILE: &str = "device-profiles/oneplus-cph2447/camera-motion.json";
+/// Таблица шума устройства относительно корня репозитория (модель шума стадий временного слоя, сессия 05).
+const DEFAULT_NOISE_TABLE: &str = "device-profiles/oneplus-cph2447/noise-profile.json";
 /// Корень репозитория относительно каталога стенда (`tools/isp-lab`).
 const REPOSITORY_ROOT_FROM_LAB: &str = "../..";
 
@@ -31,6 +33,13 @@ pub fn default_motion_profile_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join(REPOSITORY_ROOT_FROM_LAB)
         .join(DEFAULT_MOTION_PROFILE)
+}
+
+/// Где лежит таблица шума по умолчанию: в репозитории рядом со стендом. `--noise-table` перекрывает.
+pub fn default_noise_table_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(REPOSITORY_ROOT_FROM_LAB)
+        .join(DEFAULT_NOISE_TABLE)
 }
 
 /// Наибольшая сторона снимка без окна: картинку собирает GPU в одну storage-картинку, а 16384 — обычный предел
@@ -68,6 +77,18 @@ pub enum StartView {
     AlignmentShutter,
     /// «Совмещение»: наложение прошлого кадра на текущий.
     AlignmentOverlay,
+    /// «Сложилось кадров»: карта накопления временной стадии набора A.
+    CountMapSetA,
+}
+
+/// Путь ISP при запуске (`--start-path`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StartPath {
+    /// Качественный путь (цепочка V4).
+    #[default]
+    Quality,
+    /// Видоискатель: продукт — слитый проход, наборы — видоискатель из плоскости со стадиями.
+    Viewfinder,
 }
 
 /// Вкладка внизу при запуске (`--start-tab`).
@@ -89,6 +110,8 @@ pub struct StartPreset {
     pub view: StartView,
     /// Вкладка внизу.
     pub tab: StartTab,
+    /// Путь ISP.
+    pub path: StartPath,
     /// Сразу посчитать меры после открытия серии (`--run-measures`).
     pub run_measures: bool,
     /// Файл набора из каталога наборов, который загрузить в набор A при запуске (`--start-set-a <имя>`).
@@ -110,8 +133,10 @@ pub struct LabConfig {
     pub validation: ValidationChoice,
     /// Таймаут GPU на кадр.
     pub gpu_wait: Duration,
-    /// Файл профиля движения устройства (вид «Совмещение»).
+    /// Файл профиля движения устройства (вид «Совмещение», стадии временного слоя).
     pub motion_profile: PathBuf,
+    /// Файл таблицы шума устройства (модель шума стадий временного слоя).
+    pub noise_table: PathBuf,
     /// Снимок без окна (`--snapshot <out.png>`): куда писать картинку вида; `None` — обычное окно.
     pub snapshot: Option<PathBuf>,
     /// Размер картинки снимка (`--snapshot-size WxH`).
@@ -130,7 +155,7 @@ pub enum ConfigError {
     MissingValue(String),
     /// Неизвестный аргумент.
     #[error(
-        "неизвестный аргумент {0} (есть: --series-root, --settings-dir, --open, --warmup-frames, --validation, --start-view, --start-tab, --run-measures, --start-set-a, --start-frame, --motion-profile, --snapshot, --snapshot-size)"
+        "неизвестный аргумент {0} (есть: --series-root, --settings-dir, --open, --warmup-frames, --validation, --start-view, --start-tab, --run-measures, --start-set-a, --start-frame, --start-path, --motion-profile, --noise-table, --snapshot, --snapshot-size)"
     )]
     Unknown(String),
     /// Размер не в виде `ШxВ`.
@@ -176,6 +201,7 @@ impl LabConfig {
         let mut validation = ValidationChoice::Off;
         let mut open_series = None;
         let mut motion_profile = default_motion_profile_path();
+        let mut noise_table = default_noise_table_path();
         let mut snapshot = None;
         let mut snapshot_size = DEFAULT_SNAPSHOT_SIZE;
         let mut start = StartPreset::default();
@@ -195,6 +221,7 @@ impl LabConfig {
                 "--validation" => validation = ValidationChoice::Full,
                 "--open" => open_series = Some(PathBuf::from(value()?)),
                 "--motion-profile" => motion_profile = PathBuf::from(value()?),
+                "--noise-table" => noise_table = PathBuf::from(value()?),
                 "--snapshot" => snapshot = Some(PathBuf::from(value()?)),
                 "--snapshot-size" => {
                     let text = value()?;
@@ -212,11 +239,27 @@ impl LabConfig {
                         "alignment" => StartView::Alignment,
                         "alignment-shutter" => StartView::AlignmentShutter,
                         "alignment-overlay" => StartView::AlignmentOverlay,
+                        "count-map-a" => StartView::CountMapSetA,
                         _ => {
                             return Err(ConfigError::NotAChoice {
                                 argument: argument.clone(),
                                 value: text,
-                                allowed: "before-after, removed-a, removed-b, alignment, alignment-shutter, alignment-overlay",
+                                allowed: "before-after, removed-a, removed-b, alignment, alignment-shutter, \
+                                          alignment-overlay, count-map-a",
+                            });
+                        }
+                    };
+                }
+                "--start-path" => {
+                    let text = value()?;
+                    start.path = match text.as_str() {
+                        "quality" => StartPath::Quality,
+                        "viewfinder" => StartPath::Viewfinder,
+                        _ => {
+                            return Err(ConfigError::NotAChoice {
+                                argument: argument.clone(),
+                                value: text,
+                                allowed: "quality, viewfinder",
                             });
                         }
                     };
@@ -255,6 +298,7 @@ impl LabConfig {
             validation,
             gpu_wait: DEFAULT_GPU_WAIT,
             motion_profile,
+            noise_table,
             snapshot,
             snapshot_size,
             open_series,
@@ -302,8 +346,13 @@ mod tests {
             "5",
             "--motion-profile",
             "/data/motion.json",
+            "--noise-table",
+            "/data/noise.json",
+            "--start-path",
+            "viewfinder",
         ]))
         .expect("аргументы верны");
+        assert_eq!(config.noise_table, PathBuf::from("/data/noise.json"));
         assert_eq!(config.series_root, PathBuf::from("/data/series"));
         assert_eq!(config.settings_dir, PathBuf::from("/data/sets"));
         assert_eq!(config.pause_warmup_frames, 3);
@@ -320,8 +369,17 @@ mod tests {
                 tab: StartTab::Measures,
                 run_measures: true,
                 set_a_file: Some("echo-weak".to_owned()),
-                frame: Some(5)
+                frame: Some(5),
+                path: StartPath::Viewfinder,
             }
+        );
+        assert!(matches!(
+            LabConfig::from_args(args(&["--start-path", "sideways"])),
+            Err(ConfigError::NotAChoice { .. })
+        ));
+        assert_eq!(
+            LabConfig::from_args(args(&["--start-view", "count-map-a"])).map(|config| config.start.view),
+            Ok(StartView::CountMapSetA)
         );
         assert!(matches!(
             LabConfig::from_args(args(&["--start-view", "sideways"])),

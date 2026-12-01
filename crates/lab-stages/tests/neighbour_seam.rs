@@ -23,6 +23,7 @@ use gpu_vulkan::compute::DescriptorResource;
 use gpu_vulkan::device_buffer::DeviceBuffer;
 use gpu_vulkan::live_objects::LiveObjectKind;
 use isp_model::cfa::BayerPattern;
+use isp_vulkan::plane_meaning::PlaneMeaning;
 use isp_vulkan::quality::{
     MosaicStage, MosaicStageAccess, MosaicStageFrame, MosaicStagePlanes, MosaicStageSlot, NeighbourPlanes,
     QualityError, StreamGeneration,
@@ -37,7 +38,8 @@ use lab_stages::{
 use support::capture::{CapturedPlanes, PlaneCapture, SeenPlanes, echoed, max_abs_difference, neighbour_mean};
 use support::ledger::{Ledgered, StageWrite, take_ledger};
 use support::{
-    HEIGHT, V4Bench, WIDTH, assert_no_validation_errors, extent, frame, gpu_context_or_skip, green_sites, probe_frame,
+    DetachedMeaning, HEIGHT, V4Bench, WIDTH, assert_no_validation_errors, extent, frame, gpu_context_or_skip,
+    green_sites, probe_frame,
 };
 
 /// Допуск сверки с CPU: деление в шейдере (OpFDiv) — до 2,5 ULP, значения плоскости ≤ 1 (≈ 3·10⁻⁷ на шаг).
@@ -470,8 +472,8 @@ fn wrong_size_or_wrong_mode_is_rejected_before_commands_and_the_next_frame_is_th
     assert_no_validation_errors(&context);
 }
 
-/// Кадр «чтение соседей» с плоскостями `planes` (остальное — как у стенда).
-fn neighbour_frame(planes: NeighbourPlanes<'_>) -> MosaicStageFrame<'_> {
+/// Кадр «чтение соседей» с плоскостями `planes` и смыслом `meaning` (остальное — как у стенда).
+fn neighbour_frame<'a>(planes: NeighbourPlanes<'a>, meaning: &'a PlaneMeaning) -> MosaicStageFrame<'a> {
     MosaicStageFrame {
         planes: MosaicStagePlanes::ReadNeighbours(planes),
         extent: extent(),
@@ -479,6 +481,7 @@ fn neighbour_frame(planes: NeighbourPlanes<'_>) -> MosaicStageFrame<'_> {
         frame_slot: 0,
         stream: StreamGeneration(1),
         sequence: 0,
+        meaning,
     }
 }
 
@@ -496,13 +499,17 @@ fn a_neighbour_frame_with_coinciding_buffers_is_refused_by_the_stage_and_the_cha
     chain.apply(&enabled_set(&registry, &[MEAN.id]));
     let plane = || DeviceBuffer::new(&context, u64::from(WIDTH) * u64::from(HEIGHT) * 4).unwrap();
     let (first, second, third) = (plane(), plane(), plane());
+    let detached = DetachedMeaning::new(&context);
 
     // Контроль: три разных буфера стадия принимает — отказ ниже вызван именно совпадением.
-    let distinct = neighbour_frame(NeighbourPlanes {
-        input: &first,
-        scratch: &second,
-        output: &third,
-    });
+    let distinct = neighbour_frame(
+        NeighbourPlanes {
+            input: &first,
+            scratch: &second,
+            output: &third,
+        },
+        &detached.meaning,
+    );
     stage.check(&distinct).expect("три разных буфера — кадр годится");
     chain
         .check(&distinct)
@@ -535,7 +542,7 @@ fn a_neighbour_frame_with_coinciding_buffers_is_refused_by_the_stage_and_the_cha
         ),
     ];
     for (pair, planes) in coinciding {
-        let frame = neighbour_frame(planes);
+        let frame = neighbour_frame(planes, &detached.meaning);
         let refused = |who: &str, outcome: Result<(), QualityError>| {
             assert!(
                 matches!(&outcome, Err(QualityError::InvalidInput { what }) if what.contains(pair)),

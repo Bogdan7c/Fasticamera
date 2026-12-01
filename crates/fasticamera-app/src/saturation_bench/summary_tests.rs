@@ -525,12 +525,20 @@ fn worst_case_rows(names: &[&'static str]) -> RunSummary {
                         width: 2048,
                         height: 2048,
                     }),
+                    gpu_memory: super::reports_gpu_memory(name).then(worst_case_memory),
                     ..Default::default()
                 },
             )
         })
         .collect();
     RunSummary { rows, cancelled: false }
+}
+
+/// Память с самым длинным итогом, какой бывает (99 999,9 МиБ — сверх любой работы на телефоне).
+fn worst_case_memory() -> isp_vulkan::saturation::GpuMemoryReport {
+    let mut report = isp_vulkan::saturation::GpuMemoryReport::default();
+    report.push("raw_frames", 99_999 * 1024 * 1024 + 900 * 1024);
+    report
 }
 
 #[test]
@@ -613,4 +621,97 @@ fn measured_issue_words_fit_the_widest_verdict_cell() {
     for word in crate::saturation_bench::report::MeasuredRowIssue::WORDS {
         assert!(word.len() <= WIDEST_VERDICT_BYTES, "{word}: {} байт", word.len());
     }
+}
+
+#[test]
+fn memory_rows_go_only_for_groups_that_report_memory_and_name_each_of_their_works() {
+    use crate::saturation_bench::catalog::{WorkloadGroup, group_entries};
+    let names: Vec<&'static str> = group_entries(WorkloadGroup::PlaneCut)
+        .iter()
+        .map(|entry| entry.name)
+        .chain(["viewfinder"])
+        .collect();
+    let mut run = worst_case_rows(&names);
+    // Первая строка дошла до учёта (168 МиБ ровно), вторая — нет.
+    let mut memory = isp_vulkan::saturation::GpuMemoryReport::default();
+    memory.push("raw_frames", 168 * 1024 * 1024);
+    run.rows[0].extras.gpu_memory = Some(memory);
+    run.rows[1].extras.gpu_memory = None;
+    let summary = summary_without_digests(&worst_case_header(names.clone()), &run, &worst_case_silence());
+    assert_eq!(
+        summary["gpu_memory_expected"], 6,
+        "строки `plane_cut` (обе тройки), но не `viewfinder` из baseline"
+    );
+    let rows: Vec<String> = serde_json::from_value(summary["gpu_memory_mib"].clone()).unwrap();
+    assert_eq!(rows.len(), 6);
+    assert_eq!(rows[0], format!("{}|168.0", names[0]));
+    assert_eq!(rows[1], format!("{}|-", names[1]));
+    // Группа без памяти: ключей нет вовсе (строка результата прежних групп не меняется).
+    let baseline_only = summary_without_digests(
+        &worst_case_header(vec!["viewfinder"]),
+        &worst_case_rows(&["viewfinder"]),
+        &worst_case_silence(),
+    );
+    assert!(baseline_only.get("gpu_memory_mib").is_none() && baseline_only.get("gpu_memory_expected").is_none());
+}
+
+/// Пакет J (ревью: «строки, которые с эталоном не сверяются»): у группы `temporal_ablation` паритет стадии ждут ровно от
+/// строк-кандидатов каталога; опыты только цены (`StageChoice::CostOnly`: начало памяти каждый кадр, тождество
+/// совмещения, опыты с другим ответом) ни в `stage_parity_expected`, ни в строках паритета не появляются — их
+/// `…|unavailable` скрипт ПК счёл бы провалом при вердикте строки `ok`. Кандидат без паритета остаётся `unavailable`.
+#[test]
+fn cost_only_ablation_rows_are_not_expected_to_have_stage_parity_and_candidates_are() {
+    use crate::saturation_bench::bench_stage::StageChoice;
+    use crate::saturation_bench::catalog::{WorkloadGroup, WorkloadKind, group_entries};
+    let entries = group_entries(WorkloadGroup::TemporalAblation);
+    let names: Vec<&'static str> = entries.iter().map(|entry| entry.name).collect();
+    let is_cost_only = |kind: WorkloadKind| {
+        matches!(
+            kind,
+            WorkloadKind::PlaneViewfinder {
+                stage: StageChoice::CostOnly { .. }
+            }
+        )
+    };
+    let cost_only: Vec<&'static str> = entries
+        .iter()
+        .filter(|entry| is_cost_only(entry.kind))
+        .map(|entry| entry.name)
+        .collect();
+    assert!(
+        cost_only.contains(&"ta_nc_rs") && cost_only.contains(&"ta_nc_id"),
+        "{cost_only:?}"
+    );
+    let run = RunSummary {
+        rows: names
+            .iter()
+            .map(|name| {
+                row(
+                    name,
+                    RowOutcome::Measured {
+                        measurement: measurement(100.0),
+                    },
+                )
+            })
+            .collect(),
+        cancelled: false,
+    };
+    let summary = build_summary(&header_for(names.clone()), &run, &quiet_silence());
+    let candidates = names.len() - cost_only.len();
+    assert_eq!(summary["stage_parity_expected"], candidates);
+    let rows: Vec<&str> = summary["stage_parity"]
+        .as_array()
+        .expect("строки паритета стадии")
+        .iter()
+        .filter_map(|value| value.as_str())
+        .collect();
+    assert_eq!(rows.len(), candidates);
+    for name in &cost_only {
+        assert!(
+            rows.iter().all(|line| !line.starts_with(&format!("{name}|"))),
+            "{name}: опыт только цены в строках паритета: {rows:?}"
+        );
+    }
+    // Кандидат, не дошедший до паритета, — «не измерено», а не пропуск.
+    assert!(rows.contains(&"ta_nc|-|-|-|-|unavailable"), "{rows:?}");
 }

@@ -1,0 +1,5 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Временной слой шумодава: restart, значения памяти в f16 (см. temporal_restart.glsl, temporal_memory.glsl).
+#define TEMPORAL_MEMORY_F16
+#include "temporal_restart.glsl"

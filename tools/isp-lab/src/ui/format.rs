@@ -1,12 +1,15 @@
 //! Русские подписи для окна: числа с запятой, склонения, строки фактов о кадре, пробы, времени и различий
 //! наборов. Чистые функции без egui: проверяются тестами без экрана.
 
-use lab_stages::{KnobSpec, SettingDifference, SettingsSet, StageActivity, StageInput, StageMemoryState};
+use lab_stages::{
+    ChoiceId, ChoiceKnobSpec, KnobSpec, SettingDifference, SettingsSet, StageActivity, StageInput, StageKnob,
+    StageMemoryState,
+};
 
 use crate::engine::alignment_api::AlignmentDisplay;
 use crate::engine::api::{
     FrameReport, GapNote, NeutralSource, PlaybackReport, ProbeReport, SeriesSummary, SettingsSlot, SideSource,
-    SideTiming,
+    SideTiming, TimingCoverage,
 };
 use crate::playback::{PlayState, Tempo};
 
@@ -147,13 +150,21 @@ pub(super) fn source_title(source: SideSource) -> &'static str {
         SideSource::Alignment(AlignmentDisplay::Aligned) => "Совмещение: с совмещением",
         SideSource::Alignment(AlignmentDisplay::Unaligned) => "Совмещение: без совмещения",
         SideSource::Alignment(AlignmentDisplay::Overlay) => "Совмещение: наложение",
+        SideSource::CountMap(SettingsSlot::A) => "Сложилось кадров (A)",
+        SideSource::CountMap(SettingsSlot::B) => "Сложилось кадров (B)",
     }
 }
 
 /// Итог времени стороны: «Продукт: 30,1 мс (ПК, не Adreno)».
 pub(super) fn timing_line(timing: &SideTiming) -> String {
+    let coverage = match timing.coverage {
+        TimingCoverage::WholeSide => "",
+        TimingCoverage::PlaneViewfinderPassOnly => {
+            ", только видоискатель из плоскости: передний проход и стадии не мерены"
+        }
+    };
     format!(
-        "{}: {} мс (ПК, не Adreno)",
+        "{}: {} мс (ПК, не Adreno{coverage})",
         source_title(timing.source),
         decimal(timing.total_ms, 1)
     )
@@ -244,20 +255,46 @@ pub(super) fn describe_difference(difference: &SettingDifference, names: &Settin
             let descriptor = names.stage(*stage).map(|settings| settings.descriptor());
             let stage_title = descriptor.map_or(stage.0, |descriptor| descriptor.title);
             match descriptor.and_then(|descriptor| descriptor.knob(knob.0)) {
-                Some(spec) => format!(
+                Some(StageKnob::Number(spec)) => format!(
                     "«{stage_title}» · {}: A {}, B {}",
                     spec.title,
                     knob_value_text(spec, first.get()),
                     knob_value_text(spec, second.get())
                 ),
-                None => format!(
+                Some(StageKnob::Choice(_)) | None => format!(
                     "«{stage_title}» · {knob}: A {}, B {}",
                     decimal_trimmed(first.get(), 3),
                     decimal_trimmed(second.get(), 3)
                 ),
             }
         }
+        SettingDifference::Choice {
+            stage,
+            knob,
+            first,
+            second,
+        } => {
+            let descriptor = names.stage(*stage).map(|settings| settings.descriptor());
+            let stage_title = descriptor.map_or(stage.0, |descriptor| descriptor.title);
+            match descriptor
+                .and_then(|descriptor| descriptor.knob(knob.0))
+                .and_then(StageKnob::as_choice)
+            {
+                Some(spec) => format!(
+                    "«{stage_title}» · {}: A «{}», B «{}»",
+                    spec.title,
+                    choice_title(spec, *first),
+                    choice_title(spec, *second)
+                ),
+                None => format!("«{stage_title}» · {knob}: A {first}, B {second}"),
+            }
+        }
     }
+}
+
+/// Подпись возможности выбора (нет такой у описания — её имя из набора).
+pub(super) fn choice_title(spec: &ChoiceKnobSpec, option: ChoiceId) -> &'static str {
+    spec.option(option).map_or(option.0, |found| found.title)
 }
 
 #[cfg(test)]
@@ -379,8 +416,19 @@ mod tests {
             source: SideSource::Product,
             passes: vec![("Menon".to_owned(), 12.3)],
             total_ms: 30.14,
+            coverage: TimingCoverage::WholeSide,
         };
         assert_eq!(timing_line(&timing), "Продукт: 30,1 мс (ПК, не Adreno)");
+        let plane = SideTiming {
+            source: SideSource::SetA,
+            passes: vec![("viewfinder_from_plane".to_owned(), 2.0)],
+            total_ms: 2.0,
+            coverage: TimingCoverage::PlaneViewfinderPassOnly,
+        };
+        assert_eq!(
+            timing_line(&plane),
+            "Набор A: 2,0 мс (ПК, не Adreno, только видоискатель из плоскости: передний проход и стадии не мерены)"
+        );
         assert_eq!(pass_line("Menon", 12.345), "Menon: 12,35 мс");
         assert_eq!(
             memory_line("Эхо", StageMemoryState::Holding { frames: 12 }).as_deref(),

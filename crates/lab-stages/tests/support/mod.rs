@@ -16,6 +16,7 @@ use gpu_vulkan::context::{GpuContext, GpuContextConfig};
 use gpu_vulkan::device::DeviceProfile;
 use gpu_vulkan::frame_sink::{FrameSink, OffscreenFrameSink, OffscreenFrameSinkDesc};
 use gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage;
+use gpu_vulkan::host_buffer::{HostBuffer, HostBufferUsage};
 use gpu_vulkan::kit_test_support::{read_storage_image_rgba, run_one_shot_blocking};
 use gpu_vulkan::raw_mosaic_preview::ValidArea;
 use gpu_vulkan::saturation::HostRawFrame;
@@ -26,6 +27,7 @@ use isp_model::image::DisplayGamut;
 use isp_model::levels::NormalizationLevels;
 use isp_model::params::IspParams;
 use isp_model::sensor::SensorDescription;
+use isp_vulkan::plane_meaning::{PLANE_MEANING_UNIFORM_BYTES, PlaneMeaning, PlaneMeaningBindings, PlaneMeaningFacts};
 use isp_vulkan::quality::{
     MosaicStageSlot, QualityOutputFormat, StreamGeneration, VideoFrameInput, VideoHeadroomConfig, VideoHeadroomWorkload,
 };
@@ -239,5 +241,31 @@ pub fn extent() -> vk::Extent2D {
     vk::Extent2D {
         width: WIDTH,
         height: HEIGHT,
+    }
+}
+
+/// Смысл плоскости для кадра, собранного тестом вручную (без писателя): uniform записан из фактов параметров
+/// [`params`], карта — заглушка «пропуск» (виньетирования в этих параметрах нет). Буферы живут в структуре.
+pub struct DetachedMeaning {
+    _parameters: HostBuffer,
+    _lens_shading_map: HostBuffer,
+    pub meaning: PlaneMeaning,
+}
+
+impl DetachedMeaning {
+    pub fn new(context: &GpuContext) -> Self {
+        let facts = PlaneMeaningFacts::for_levels_pass(&params(), extent());
+        let mut parameters =
+            HostBuffer::new(context, PLANE_MEANING_UNIFORM_BYTES, HostBufferUsage::UniformParameters).unwrap();
+        parameters.write_bytes(0, &facts.uniform_bytes()).unwrap();
+        // Заголовок карты (3 × uvec4) с нулевым флагом «включено» — как заглушка писателя.
+        let mut lens_shading_map = HostBuffer::new(context, 48, HostBufferUsage::ReadOnlyStorage).unwrap();
+        lens_shading_map.write_bytes(0, &[0_u8; 48]).unwrap();
+        let bindings = PlaneMeaningBindings::new(parameters.binding(), lens_shading_map.binding()).unwrap();
+        Self {
+            meaning: PlaneMeaning::new(facts, bindings),
+            _parameters: parameters,
+            _lens_shading_map: lens_shading_map,
+        }
     }
 }

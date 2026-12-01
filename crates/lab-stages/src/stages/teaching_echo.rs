@@ -14,7 +14,7 @@ use isp_vulkan::quality::{
 };
 
 use crate::descriptor::{StageDescriptor, StageId, StageInput};
-use crate::knob::{KnobId, KnobScale, KnobSpec, KnobUnit};
+use crate::knob::{KnobId, KnobScale, KnobSpec, KnobUnit, StageKnob};
 use crate::registry::{StageCreateError, StageFactory};
 use crate::shaders::blobs;
 use crate::stage::{LabStage, MemoryReset, StageGpuSetup, StageKnobs, StageMemoryState};
@@ -37,7 +37,7 @@ pub const STAGE: StageDescriptor = StageDescriptor {
     id: StageId("teaching_echo"),
     title: "Учебная: эхо прошлого кадра",
     hint: "Смешивает кадр с памятью прошлых кадров. Нужна, чтобы проверить ручки и сброс памяти при перемотке.",
-    knobs: &[HISTORY_WEIGHT],
+    knobs: &[StageKnob::Number(HISTORY_WEIGHT)],
     inputs: &[StageInput::PreviousFrames],
     // Поэлементная: каждая нить читает и пишет только свой пиксель мозаики и памяти.
     access: MosaicStageAccess::InPlace,

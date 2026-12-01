@@ -115,6 +115,7 @@ pub(super) fn target_label(target: ScopesTarget) -> &'static str {
         ScopesTarget::Side(SideSource::Product) => "продукт (до)",
         ScopesTarget::Side(SideSource::Removed(_)) => "набор (убрано)",
         ScopesTarget::Side(SideSource::Alignment(_)) => "совмещение",
+        ScopesTarget::Side(SideSource::CountMap(_)) => "набор (сложилось)",
     }
 }
 

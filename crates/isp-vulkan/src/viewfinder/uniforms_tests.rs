@@ -38,6 +38,7 @@ fn geometry() -> CheckedGeometry {
         allocation: vk::Extent2D { width: 10, height: 20 },
         quarter_turns: 1,
         raw10_row_stride_bytes: 64,
+        normalized_plane_row_samples: 0,
     }
 }
 
@@ -206,4 +207,22 @@ fn lens_shading_map_in_params_is_accepted() {
     let mut shaded = real_params(DisplayGamut::DisplayP3, DemosaicMethod::Preview);
     shaded.lens_shading = LensShadingStep::Apply(Arc::new(LensShadingGainMap::new(2, 2, vec![[1.0; 4]; 4]).unwrap()));
     assert_eq!(check_params(&shaded, DisplayColorSpace::DisplayP3), Ok(()));
+}
+
+#[test]
+fn plane_row_width_lands_in_the_third_word_of_the_valid_area_row() {
+    let params = real_params(DisplayGamut::DisplayP3, DemosaicMethod::Preview);
+    let plane_geometry = CheckedGeometry {
+        raw10_row_stride_bytes: 0,
+        normalized_plane_row_samples: 60,
+        ..geometry()
+    };
+    let bytes = pack_uniforms(&params, &plane_geometry, &AwbStatisticsSettings::default());
+    let words = |offset: usize| [0, 4, 8, 12].map(|step| u32_at(&bytes, offset + step));
+    assert_eq!(
+        words(272),
+        [2, 2, 60, 0],
+        "начало полезной области и ширина строки плоскости"
+    );
+    assert_eq!(words(224)[3], 0, "шаг строки RAW10 у плоскости не пишется");
 }

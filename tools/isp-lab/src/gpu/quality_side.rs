@@ -19,7 +19,8 @@ use isp_vulkan::quality::{
     VideoFrameInput, VideoHeadroomConfig, VideoHeadroomWorkload,
 };
 use lab_stages::{
-    MemoryReset, SettingsSet, StageChain, StageCreateError, StageGpuSetup, StageId, StageMemoryState, StageRegistry,
+    MemoryReset, MotionDemands, SettingsSet, StageChain, StageCountMap, StageCreateError, StageFrameFacts,
+    StageFrameOutcome, StageGpuSetup, StageId, StageMemoryState, StageRegistry,
 };
 
 /// Единственный слот кадра стороны (см. модуль).
@@ -140,6 +141,37 @@ impl QualitySide {
         match &self.stages {
             SideStages::ProductOnly => Vec::new(),
             SideStages::Chain { chain, .. } => chain.memory_states(),
+        }
+    }
+
+    /// Какие ответы о движении камеры нужны стадиям стороны в следующем кадре (у стороны «продукт» — никакие).
+    pub fn motion_demands(&self) -> MotionDemands {
+        match &self.stages {
+            SideStages::ProductOnly => MotionDemands::default(),
+            SideStages::Chain { chain, .. } => chain.motion_demands(),
+        }
+    }
+
+    /// Факты следующего кадра для стадий стороны (до [`Self::record`]).
+    pub fn prepare_stage_frame(&mut self, facts: &StageFrameFacts<'_>) {
+        if let SideStages::Chain { chain, .. } = &mut self.stages {
+            chain.prepare_frame(facts);
+        }
+    }
+
+    /// Что каждая включённая стадия сделала с последним кадром.
+    pub fn stage_outcomes(&self) -> Vec<(StageId, StageFrameOutcome)> {
+        match &self.stages {
+            SideStages::ProductOnly => Vec::new(),
+            SideStages::Chain { chain, .. } => chain.frame_outcomes(),
+        }
+    }
+
+    /// Карта «сколько кадров сложилось» последнего кадра (первая включённая стадия, у которой она есть).
+    pub fn count_map(&self) -> Option<(StageId, StageCountMap<'_>)> {
+        match &self.stages {
+            SideStages::ProductOnly => None,
+            SideStages::Chain { chain, .. } => chain.count_map(),
         }
     }
 

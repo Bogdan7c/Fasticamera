@@ -21,9 +21,16 @@
 //!
 //! # Что лежит во входе
 //! `f32` на пиксель, строка за строкой, ширина строки = `extent.width`. Это выход прохода уровней:
-//! `min(max(raw − чёрный, 0) / (белый − чёрный) · виньетирование · баланс белого, белый точки)`.
+//! `min(max(raw − чёрный, 0) / (белый − чёрный) · виньетирование · баланс белого, обрезка)`.
 //! Значит, отрицательные отсчёты уже обрезаны, а баланс белого применён. Для честного шумодава (инвариант 1
 //! плана: «среднее сохраняется») это ограничение снимается разрезом уровней в сессии 08 плана `denoise`.
+//!
+//! Что значит каждое число, стадия узнаёт из [`MosaicStageFrame::meaning`] ([`crate::plane_meaning`]): CPU-факты
+//! (уровни, баланс, политика обрезки, было ли виньетирование) для `check`/`record` и привязки GPU (uniform смысла и
+//! карта виньетирования писателя) для своих шейдеров — через общий заголовок `shaders/mosaic_plane_meaning.glsl`
+//! (`plane_sample_gain`, `plane_clip_level`, `plane_sample_saturated_or_clipped`). Смысл пишет писатель плоскости
+//! (цепочка V4 или передний проход `NormalizedPlaneFrontPass`) из тех же `IspParams`, что получил проход уровней.
+//! Стадия, которая меняет значения, обязана сохранить этот смысл (её выход читают как ту же плоскость).
 //!
 //! Мозаика живёт только до Menon: Menon пишет в этот же буфер итоговый зелёный
 //! ([`LinearRgbPlanes::green`](super::LinearRgbPlanes)). После кадра там зелёный канал, а не мозаика (на зелёных
@@ -56,6 +63,7 @@ use isp_model::cfa::BayerPattern;
 use super::error::QualityError;
 use super::input::StreamGeneration;
 use super::planes::{PlaneSlot, QualityPlanes};
+use crate::plane_meaning::PlaneMeaning;
 
 /// Как стадия обращается с мозаикой кадра (см. модуль). Объявляет стадия, плоскости раскладывает цепочка V4.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -158,6 +166,8 @@ pub struct MosaicStageFrame<'a> {
     pub stream: StreamGeneration,
     /// Номер кадра в потоке (для журнала стадии и проверок порядка).
     pub sequence: u64,
+    /// Смысл чисел плоскости (см. модуль): факты CPU и привязки GPU писателя. Живёт до конца записи кадра.
+    pub meaning: &'a PlaneMeaning,
 }
 
 /// Стадия над мозаикой (см. модуль).
@@ -214,15 +224,24 @@ impl StageRoute {
         }
     }
 
-    /// Плоскость, в которую пишут уровни. «Чтение соседей» — свободная плоскость, иначе мозаика.
-    pub(crate) fn levels_output(self) -> PlaneSlot {
+    /// Роль плоскости, в которую пишут уровни: при «чтении соседей» — вход стадии, иначе итоговая плоскость
+    /// (её прочтёт следующий проход). Одна развилка для всех писателей (цепочка V4, передний проход).
+    pub(crate) fn levels_target(self) -> LevelsTarget {
         match self {
-            Self::NoStage | Self::Stage(MosaicStageAccess::InPlace) => PlaneSlot::Mosaic,
-            Self::Stage(MosaicStageAccess::ReadNeighbours) => QualityPlanes::NEIGHBOUR_STAGE_INPUT,
+            Self::NoStage | Self::Stage(MosaicStageAccess::InPlace) => LevelsTarget::FinalPlane,
+            Self::Stage(MosaicStageAccess::ReadNeighbours) => LevelsTarget::NeighbourStageInput,
         }
     }
 
-    /// Плоскости, одолженные стадии (`None` — стадии нет).
+    /// Плоскость цепочки V4, в которую пишут уровни. «Чтение соседей» — свободная плоскость, иначе мозаика.
+    pub(crate) fn levels_output(self) -> PlaneSlot {
+        match self.levels_target() {
+            LevelsTarget::FinalPlane => PlaneSlot::Mosaic,
+            LevelsTarget::NeighbourStageInput => QualityPlanes::NEIGHBOUR_STAGE_INPUT,
+        }
+    }
+
+    /// Плоскости цепочки V4, одолженные стадии (`None` — стадии нет).
     pub(crate) fn stage_planes(self, planes: &QualityPlanes) -> Option<MosaicStagePlanes<'_>> {
         match self {
             Self::NoStage => None,
@@ -234,6 +253,15 @@ impl StageRoute {
             }
         }
     }
+}
+
+/// Куда пишут уровни при данной раскладке (см. [`StageRoute::levels_target`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LevelsTarget {
+    /// В плоскость, где лежит итог кадра для следующего прохода (стадии нет или она правит на месте).
+    FinalPlane,
+    /// Во вход стадии «чтение соседей»: итог запишет стадия.
+    NeighbourStageInput,
 }
 
 #[cfg(test)]
@@ -262,6 +290,16 @@ mod tests {
             StageRoute::Stage(MosaicStageAccess::ReadNeighbours).levels_output(),
             PlaneSlot::Mosaic,
             "стадия «чтение соседей» не должна читать и писать один буфер"
+        );
+        // Та же развилка в ролях (её берёт передний проход): итог стадии «чтение соседей» пишет стадия.
+        assert_eq!(StageRoute::NoStage.levels_target(), LevelsTarget::FinalPlane);
+        assert_eq!(
+            StageRoute::Stage(MosaicStageAccess::InPlace).levels_target(),
+            LevelsTarget::FinalPlane
+        );
+        assert_eq!(
+            StageRoute::Stage(MosaicStageAccess::ReadNeighbours).levels_target(),
+            LevelsTarget::NeighbourStageInput
         );
     }
 

@@ -112,6 +112,11 @@ impl QualityPlanes {
         Ok(Self { buffers, extent })
     }
 
+    /// Байт памяти GPU всех плоскостей (учёт памяти стенда насыщения, `saturation::memory`).
+    pub fn gpu_bytes(&self) -> u64 {
+        self.buffers.iter().map(DeviceBuffer::size_bytes).sum()
+    }
+
     /// Размер плоскостей, пиксели.
     pub fn extent(&self) -> vk::Extent2D {
         self.extent

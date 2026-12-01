@@ -12,6 +12,13 @@ build = "build.rs"
 
 [dependencies]
 ash.workspace = true
+# Факты кадра стадий (сессия 05): номер кадра, поток и ответ модуля движения, модель шума.
+camera-contract.workspace = true
+camera-motion.workspace = true
+noise-model.workspace = true
+# Стадии временного слоя шумодава — обёртки над GPU-crate-ом шумодава и его правилами.
+denoise-model.workspace = true
+denoise-vulkan.workspace = true
 gpu-vulkan.workspace = true
 isp-model.workspace = true
 isp-vulkan.workspace = true

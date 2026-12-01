@@ -270,10 +270,23 @@ fn run_tool(mut command: Command, description: &str) -> Result<(), String> {
     }
 }
 
+/// Аргументы glslc для поиска `#include`: сначала свой каталог шейдеров (его заголовки главнее), затем
+/// дополнительные каталоги в поданном порядке (общие заголовки других crate, например
+/// `../isp-vulkan/shaders`). Без дополнительных каталогов — ровно прежние `-I <shaders>`: командная строка и
+/// SPIR-V существующих crate не меняются.
+pub fn include_directory_arguments(shaders_directory: &Path, extra_include_directories: &[PathBuf]) -> Vec<PathBuf> {
+    std::iter::once(shaders_directory)
+        .chain(extra_include_directories.iter().map(PathBuf::as_path))
+        .flat_map(|directory| [PathBuf::from("-I"), directory.to_path_buf()])
+        .collect()
+}
+
 /// Компилирует все `*.vert|*.frag|*.comp` каталога `shaders_directory` (общие `*.glsl` подключаются
-/// `#include` из него же), проверяет `spirv-val` и пишет `out_directory/shader_blobs.rs`.
+/// `#include` из него же и из `extra_include_directories`, см. [`include_directory_arguments`]), проверяет
+/// `spirv-val` и пишет `out_directory/shader_blobs.rs`.
 pub fn compile_shader_directory(
     shaders_directory: &Path,
+    extra_include_directories: &[PathBuf],
     out_directory: &Path,
     environment: &ToolchainEnvironment,
 ) -> Result<(), String> {
@@ -296,8 +309,10 @@ pub fn compile_shader_directory(
             .arg(format!("--target-env={TARGET_ENVIRONMENT}"))
             .arg("-Werror")
             .arg("-O")
-            .arg("-I")
-            .arg(shaders_directory)
+            .args(include_directory_arguments(
+                shaders_directory,
+                extra_include_directories,
+            ))
             .arg("-o")
             .arg(&spirv_path)
             .arg(&source);
@@ -332,10 +347,33 @@ fn locate_this_file(workspace_root: Option<&Path>, manifest_directory: &Path) ->
 
 /// Полный шаг build.rs: каталог `shaders/` рядом с `Cargo.toml` вызывающего crate → `$OUT_DIR/shader_blobs.rs`.
 /// Печатает `cargo:rerun-if-*`, чтобы пересборка шла при смене шейдеров, NDK или переменных окружения.
+#[allow(
+    dead_code,
+    reason = "crate с общими заголовками других crate (lab-stages) зовёт только вариант с каталогами заголовков"
+)]
 pub fn build_shader_blobs_from_cargo_env() -> Result<(), String> {
+    build_shader_blobs_with_include_directories_from_cargo_env(&[])
+}
+
+/// То же, что [`build_shader_blobs_from_cargo_env`], плюс каталоги общих заголовков других crate
+/// (`relative_include_directories` — пути относительно `Cargo.toml` вызывающего, например
+/// `"../isp-vulkan/shaders"`). Каталог обязан существовать (иначе ошибка сборки, а не молчаливый пропуск), и
+/// его правка пересобирает шейдеры вызывающего (`rerun-if-changed` на каталог — cargo смотрит его целиком).
+pub fn build_shader_blobs_with_include_directories_from_cargo_env(
+    relative_include_directories: &[&str],
+) -> Result<(), String> {
     let manifest_directory = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").ok_or("нет CARGO_MANIFEST_DIR")?);
     let out_directory = PathBuf::from(env::var_os("OUT_DIR").ok_or("нет OUT_DIR")?);
     let shaders_directory = manifest_directory.join("shaders");
+    let mut extra_include_directories = Vec::with_capacity(relative_include_directories.len());
+    for relative in relative_include_directories {
+        let directory = manifest_directory.join(relative);
+        if !directory.is_dir() {
+            return Err(format!("каталог заголовков шейдеров {} не найден", directory.display()));
+        }
+        println!("cargo:rerun-if-changed={}", directory.display());
+        extra_include_directories.push(directory);
+    }
     let workspace_root = find_workspace_root(&manifest_directory, &|path: &Path| path.is_file());
     let gradle_properties = workspace_root
         .as_ref()
@@ -363,7 +401,12 @@ pub fn build_shader_blobs_from_cargo_env() -> Result<(), String> {
         println!("cargo:rerun-if-env-changed={variable}");
     }
     let environment = read_environment(gradle_properties.as_deref());
-    compile_shader_directory(&shaders_directory, &out_directory, &environment)
+    compile_shader_directory(
+        &shaders_directory,
+        &extra_include_directories,
+        &out_directory,
+        &environment,
+    )
 }
 
 #[cfg(test)]
@@ -511,6 +554,59 @@ mod tests {
         let root = find_workspace_root(manifest, &|path: &Path| path.is_file()).unwrap();
         assert!(root.join("Cargo.toml").is_file(), "{}", root.display());
         assert!(manifest.starts_with(&root));
+    }
+
+    #[test]
+    fn include_arguments_keep_the_old_command_line_without_extra_directories() {
+        let shaders = Path::new("/crate/shaders");
+        assert_eq!(
+            include_directory_arguments(shaders, &[]),
+            vec![PathBuf::from("-I"), PathBuf::from("/crate/shaders")]
+        );
+        // Свой каталог первым: его заголовки главнее общих.
+        assert_eq!(
+            include_directory_arguments(shaders, &[PathBuf::from("/other/shaders"), PathBuf::from("/third")]),
+            ["-I", "/crate/shaders", "-I", "/other/shaders", "-I", "/third"]
+                .map(PathBuf::from)
+                .to_vec()
+        );
+    }
+
+    /// Настоящий glslc: шейдер, включающий заголовок ИЗ ДРУГОГО каталога, собирается только с этим каталогом в
+    /// списке дополнительных (без него — ошибка glslc с именем заголовка, а не молчаливый успех).
+    #[test]
+    fn a_shader_compiles_with_a_header_from_an_extra_include_directory() {
+        let root = env::temp_dir().join(format!("shader-tools-include-test-{}", std::process::id()));
+        let (shaders, shared, out) = (root.join("shaders"), root.join("shared"), root.join("out"));
+        for directory in [&shaders, &shared, &out] {
+            fs::create_dir_all(directory).unwrap();
+        }
+        fs::write(
+            shared.join("shared_value.glsl"),
+            "float shared_value() { return 2.0; }\n",
+        )
+        .unwrap();
+        fs::write(
+            shaders.join("probe.comp"),
+            "#version 450\n#extension GL_GOOGLE_include_directive : require\nlayout(local_size_x = 1) in;\n\
+             #include \"shared_value.glsl\"\nlayout(set = 0, binding = 0) buffer Out { float value; } out_value;\n\
+             void main() { out_value.value = shared_value(); }\n",
+        )
+        .unwrap();
+        let gradle = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../android/gradle.properties");
+        let environment = read_environment(Some(&gradle));
+
+        let without = compile_shader_directory(&shaders, &[], &out, &environment);
+        let with = compile_shader_directory(&shaders, std::slice::from_ref(&shared), &out, &environment);
+        let blobs = fs::read_to_string(out.join(BLOBS_FILE_NAME));
+        let spirv_size = fs::metadata(out.join("probe.comp.spv")).map(|meta| meta.len());
+        fs::remove_dir_all(&root).unwrap();
+
+        let error = without.expect_err("без дополнительного каталога заголовок не найден");
+        assert!(error.contains("shared_value.glsl"), "{error}");
+        with.unwrap();
+        assert!(blobs.unwrap().contains("PROBE_COMP"));
+        assert!(spirv_size.unwrap() > 0);
     }
 
     #[test]

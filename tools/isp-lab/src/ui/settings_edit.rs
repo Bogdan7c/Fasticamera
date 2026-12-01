@@ -3,7 +3,7 @@
 //! Виджеты ручек только описывают правку ([`StageEdit`]); применяет её [`apply_edit`]. Так рисование не знает,
 //! как устроен набор, а применение проверяется тестами без окна.
 
-use lab_stages::{KnobId, SettingsError, SettingsSet, StageActivity, StageId};
+use lab_stages::{ChoiceId, KnobId, SettingsError, SettingsSet, StageActivity, StageId, StageKnobValue};
 
 /// Одна правка набора.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -15,7 +15,7 @@ pub(super) enum StageEdit {
         /// Новая включённость.
         activity: StageActivity,
     },
-    /// Поставить ручку в значение.
+    /// Поставить числовую ручку в значение.
     Knob {
         /// Стадия.
         stage: StageId,
@@ -23,6 +23,15 @@ pub(super) enum StageEdit {
         knob: KnobId,
         /// Новое значение.
         value: f64,
+    },
+    /// Выбрать возможность ручки-выбора.
+    Choice {
+        /// Стадия.
+        stage: StageId,
+        /// Ручка.
+        knob: KnobId,
+        /// Выбранная возможность.
+        option: ChoiceId,
     },
     /// Вернуть одну ручку к умолчанию.
     ResetKnob {
@@ -47,24 +56,31 @@ pub(super) fn apply_edit(settings: &mut SettingsSet, edit: StageEdit) -> Result<
         StageEdit::Knob { stage, knob, value } => {
             settings.set_knob(stage, knob, value)?;
         }
-        StageEdit::ResetKnob { stage, knob } => {
-            let default = knob_default(settings, stage, knob)?;
-            settings.set_knob(stage, knob, default)?;
+        StageEdit::Choice { stage, knob, option } => {
+            settings.set_choice(stage, knob, option.0)?;
         }
+        StageEdit::ResetKnob { stage, knob } => match knob_default(settings, stage, knob)? {
+            StageKnobValue::Number(default) => {
+                settings.set_knob(stage, knob, default.get())?;
+            }
+            StageKnobValue::Choice(default) => {
+                settings.set_choice(stage, knob, default.0)?;
+            }
+        },
         StageEdit::ResetStage { stage } => settings.reset_knobs(stage)?,
     }
     Ok(*settings != before)
 }
 
 /// Умолчание ручки по описанию стадии набора.
-fn knob_default(settings: &SettingsSet, stage: StageId, knob: KnobId) -> Result<f64, SettingsError> {
+fn knob_default(settings: &SettingsSet, stage: StageId, knob: KnobId) -> Result<StageKnobValue, SettingsError> {
     let unknown_stage = || SettingsError::UnknownStage {
         stage: stage.0.to_owned(),
     };
     let descriptor = settings.stage(stage).ok_or_else(unknown_stage)?.descriptor();
     descriptor
         .knob(knob.0)
-        .map(|spec| spec.default)
+        .map(|spec| spec.default_value())
         .ok_or_else(|| SettingsError::UnknownKnob {
             stage: stage.0.to_owned(),
             knob: knob.0.to_owned(),

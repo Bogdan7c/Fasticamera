@@ -209,6 +209,41 @@ fn parity_params_switch_lens_shading_off_while_the_look_and_base_stay_as_request
     assert_eq!(shaded.look, unshaded.look, "вид тот же");
 }
 
+/// Пакет I (`denoise` 05): члены налога разреза «без карты» отличаются от продукта ТОЛЬКО виньетированием — на обоих
+/// конвейерах карта выключена управлением, остальное (тон, вид, уровни, демозаик) как у продукта.
+#[test]
+fn params_without_lens_shading_differ_from_the_product_only_by_the_lens_shading_step() {
+    use isp_model::lens_shading::{LensShadingSkipReason, LensShadingStep};
+    let render = RenderLoopConfig::default();
+    let screen = CameraScreenConfig::default();
+    let none = LensShadingCalibrations::none();
+    let mut inputs = gather_inputs(&sources(&render, &screen, &none, None));
+    let calibrations = embedded_lens_shading(&oneplus_device()).expect("профиль устройства");
+    let (sensor, _, _) = sensor_from_catalog(&oneplus_catalog(), &calibrations).expect("сенсор из каталога");
+    inputs.sensor = sensor;
+    for pipeline in [PipelineKind::Viewfinder, PipelineKind::Quality] {
+        let product = inputs.params(pipeline).expect("продукт");
+        let unshaded = inputs.params_without_lens_shading(pipeline).expect("без карты");
+        assert!(
+            matches!(product.lens_shading, LensShadingStep::Apply(_)),
+            "{pipeline:?}: продукт применяет карту (иначе опыт ничего не выключает)"
+        );
+        assert_eq!(
+            unshaded.lens_shading,
+            LensShadingStep::Skip(LensShadingSkipReason::DisabledByControl),
+            "{pipeline:?}"
+        );
+        let unshaded_with_product_map = isp_model::params::IspParams {
+            lens_shading: product.lens_shading.clone(),
+            ..unshaded
+        };
+        assert_eq!(
+            unshaded_with_product_map, product,
+            "{pipeline:?}: прочие параметры — продукта"
+        );
+    }
+}
+
 #[test]
 fn camera_facts_are_live_with_a_stream_geometry_even_without_an_engine() {
     let render = RenderLoopConfig::default();

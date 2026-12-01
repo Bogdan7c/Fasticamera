@@ -42,6 +42,7 @@ use super::timing::{FRAME_START_POINT, HeadroomPass, HeadroomTimingCollect, poin
 use super::tuning::DemosaicVariant;
 use crate::frame_style::FrameStyleBuffers;
 use crate::lens_shading_map::LensShadingMapBuffer;
+use crate::plane_meaning::{PlaneMeaning, PlaneMeaningFacts, PlaneMeaningSlots};
 
 /// Итог записи кадра.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +71,8 @@ pub struct VideoHeadroomWorkload {
     style_buffers: Vec<FrameStyleBuffers>,
     /// Карта виньетирования по слотам кадра (пишется, только когда карта изменилась).
     lens_shading_maps: Vec<LensShadingMapBuffer>,
+    /// Смысл плоскости мозаики по слотам (uniform для стадии над мозаикой; пишется только в кадре со стадией).
+    plane_meaning: PlaneMeaningSlots,
     config: VideoHeadroomConfig,
     context: GpuContext,
 }
@@ -126,6 +129,7 @@ impl VideoHeadroomWorkload {
             frame_parameters,
             style_buffers,
             lens_shading_maps,
+            plane_meaning: PlaneMeaningSlots::new(context, slots)?,
             config: *config,
             context: context.clone(),
         })
@@ -220,6 +224,16 @@ impl VideoHeadroomWorkload {
         shading_map.prepare(&input.params.lens_shading, PixelSize::new(extent.width, extent.height))?;
         let shading_binding = shading_map.binding();
         let levels_push = PassPushConstants::geometry(extent, cfa);
+        // Смысл мозаики для стадии — из тех же параметров и той же карты, что получат уровни. Без стадии не пишется
+        // (кадр как в продукте).
+        let meaning = match &mosaic_stage {
+            MosaicStageSlot::Empty => None,
+            MosaicStageSlot::Stage(_) => Some(self.plane_meaning.prepare(
+                frame_slot,
+                PlaneMeaningFacts::for_levels_pass(input.params, extent),
+                shading_binding,
+            )?),
+        };
         // Режим стадии — ДО привязки уровней: от него зависит, в какую плоскость они пишут. Спрашивается один раз
         // на кадр, и та же раскладка идёт в проверку и в запись стадии.
         let route = StageRoute::for_slot(&mosaic_stage);
@@ -233,7 +247,7 @@ impl VideoHeadroomWorkload {
         )?;
         self.demosaic.check_all(frame_slot, cfa)?;
         if let MosaicStageSlot::Stage(stage) = &mosaic_stage {
-            stage.check(&self.mosaic_stage_frame(route, frame_slot, input)?)?;
+            stage.check(&self.mosaic_stage_frame(route, frame_slot, input, meaning.as_ref())?)?;
         }
         if let Some(temporal) = &self.temporal {
             temporal.check(frame_slot)?;
@@ -255,6 +269,7 @@ impl VideoHeadroomWorkload {
                 input,
                 mosaic_stage: &mut mosaic_stage,
                 route,
+                meaning: meaning.as_ref(),
             },
             &levels_push,
             OutputUniforms {
@@ -316,6 +331,7 @@ impl VideoHeadroomWorkload {
             input,
             mosaic_stage,
             route,
+            meaning,
         } = frame;
         let extent = self.extent();
         let cfa = levels_push.cfa;
@@ -336,7 +352,7 @@ impl VideoHeadroomWorkload {
         // Стадия над мозаикой: без неё — ни одной команды (картинка бит-в-бит как в продукте).
         if let MosaicStageSlot::Stage(stage) = mosaic_stage {
             record_compute_pass_dependency(&self.context, command_buffer);
-            let frame = self.mosaic_stage_frame(route, frame_slot, input)?;
+            let frame = self.mosaic_stage_frame(route, frame_slot, input, meaning)?;
             stage.record(command_buffer, &frame)?;
             self.mark_pass_done(command_buffer, frame_slot, HeadroomPass::MosaicStage)?;
         }
@@ -369,12 +385,14 @@ impl VideoHeadroomWorkload {
         Ok(history)
     }
 
-    /// Описание кадра для стадии над мозаикой: плоскости по раскладке `route`, размер, раскладка CFA, слот, поток.
+    /// Описание кадра для стадии над мозаикой: плоскости по раскладке `route`, размер, раскладка CFA, слот, поток,
+    /// смысл мозаики.
     fn mosaic_stage_frame<'frame>(
         &'frame self,
         route: StageRoute,
         frame_slot: usize,
         input: &VideoFrameInput<'_>,
+        meaning: Option<&'frame PlaneMeaning>,
     ) -> Result<MosaicStageFrame<'frame>, QualityError> {
         // Сюда зовут только при поданной стадии, а `route` выведен из того же слота: `NoStage` здесь — дефект
         // цепочки. Отказ кадра, а не паника и не молчаливый пропуск стадии.
@@ -383,6 +401,9 @@ impl VideoHeadroomWorkload {
             .ok_or_else(|| QualityError::InvalidInput {
                 what: "стадия подана, а раскладка плоскостей кадра — без стадии (дефект цепочки V4)".to_owned(),
             })?;
+        let meaning = meaning.ok_or_else(|| QualityError::InvalidInput {
+            what: "стадия подана, а смысл мозаики кадра не собран (дефект цепочки V4)".to_owned(),
+        })?;
         Ok(MosaicStageFrame {
             planes,
             extent: self.extent(),
@@ -390,6 +411,7 @@ impl VideoHeadroomWorkload {
             frame_slot,
             stream: input.stream,
             sequence: input.sequence,
+            meaning,
         })
     }
 
@@ -409,12 +431,14 @@ impl VideoHeadroomWorkload {
     }
 }
 
-/// Вход проходов одного кадра: кадр, стадия над мозаикой (если подана) и раскладка плоскостей под неё.
+/// Вход проходов одного кадра: кадр, стадия над мозаикой (если подана), раскладка плоскостей и смысл мозаики.
 struct FramePasses<'input, 'source, 'stage> {
     input: &'input VideoFrameInput<'source>,
     mosaic_stage: &'input mut MosaicStageSlot<'stage>,
     /// Та же раскладка, что привязана к уровням и проверена у стадии (решение кадра, не пересчитывается).
     route: StageRoute,
+    /// Смысл мозаики (`None` — стадии нет).
+    meaning: Option<&'input PlaneMeaning>,
 }
 
 /// Цель, выданная приёмником, совпадает с его описанием и пригодна для записи compute-шейдером.

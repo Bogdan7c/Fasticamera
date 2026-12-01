@@ -1,0 +1,4 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Временной слой шумодава: restart, значения памяти в f32 (см. temporal_restart.glsl, temporal_memory.glsl).
+#include "temporal_restart.glsl"

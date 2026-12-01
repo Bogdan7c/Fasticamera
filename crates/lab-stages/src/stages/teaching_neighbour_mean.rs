@@ -14,7 +14,7 @@ use isp_vulkan::quality::{
 };
 
 use crate::descriptor::{StageDescriptor, StageId};
-use crate::knob::{KnobId, KnobScale, KnobSpec, KnobUnit};
+use crate::knob::{KnobId, KnobScale, KnobSpec, KnobUnit, StageKnob};
 use crate::registry::{StageCreateError, StageFactory};
 use crate::shaders::blobs;
 use crate::stage::{LabStage, MemoryReset, StageGpuSetup, StageKnobs, StageMemoryState};
@@ -38,7 +38,7 @@ pub const STAGE: StageDescriptor = StageDescriptor {
     title: "Учебная: среднее соседей",
     hint: "Заменяет пиксель средним соседей того же цвета (3×3 по мозаике). Нужна, чтобы проверить шов «чтение \
            соседей»: вход читается целиком, выход пишется без копии.",
-    knobs: &[STRENGTH],
+    knobs: &[StageKnob::Number(STRENGTH)],
     inputs: &[],
     // Читает окрестность пикселя: на месте гонялась бы сама с собой.
     access: MosaicStageAccess::ReadNeighbours,

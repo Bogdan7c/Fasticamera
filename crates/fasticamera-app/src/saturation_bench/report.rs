@@ -11,7 +11,7 @@ use shell_contract::thermal::ThermalStatus;
 
 use super::digest_report::DigestOutcome;
 use super::extras::WorkloadExtras;
-use super::pair_comparison::PairPicture;
+use super::pair_comparison::{PairGateCheck, PairPicture};
 use crate::power_measurement::ThermalSnapshot;
 
 /// Время проходов одной метки, мс.
@@ -325,6 +325,7 @@ impl WorkloadRow {
                     .into_iter()
                     .map(MeasuredRowIssue::reason)
                     .chain(self.extras.parity.as_ref().and_then(|parity| parity.violation()))
+                    .chain(self.extras.stage_parity.as_ref().and_then(|parity| parity.violation()))
                     .collect();
                 if reasons.is_empty() {
                     return None;
@@ -354,6 +355,24 @@ impl WorkloadRow {
             // это громко, а не оставить строку `ok` с одной заметкой (ревью 04a к S2-03).
             PairPicture::ReadFailed => issues.push(MeasuredRowIssue::PairPictureUnreadable),
             PairPicture::NotInPairs | PairPicture::Read => {}
+        }
+        // Ворота пары провалены (пакет I, J): «тот же расчёт другим путём» разошёлся сильнее допуска, путь «другой по
+        // замыслу» неотличим от эталона, двойник разошёлся в альфе или пару с воротами не сравнили — цена строки есть,
+        // но это цена не того расчёта, за который её выдают.
+        if self.extras.pair_gate.failure_reason().is_some() {
+            issues.push(MeasuredRowIssue::PairGateFailed {
+                check: self.extras.pair_gate,
+            });
+        }
+        // Паритет стадии на устройстве провален или не измерен: цена кандидата есть, но что именно он посчитал на этом
+        // компиляторе — неизвестно (инвариант 7: бит-в-бит на ПК на Adreno ничего не гарантирует).
+        if self
+            .extras
+            .stage_parity
+            .as_ref()
+            .is_some_and(|parity| parity.violation().is_some())
+        {
+            issues.push(MeasuredRowIssue::StageParityFailed);
         }
         issues
     }
@@ -385,11 +404,22 @@ pub enum MeasuredRowIssue {
     PairPictureNotGiven,
     /// Работа — член пары и картинку отдаёт, но прочитать её не удалось: сравнения в этом прогоне нет.
     PairPictureUnreadable,
+    /// Паритет стадии-кандидата с эталоном CPU на устройстве провален или не измерен (`stage_parity`).
+    StageParityFailed,
+    /// Ворота пары (`compare_pairs::PairGate`) провалены: отличие сверх или ниже ворот, альфа двойника, пара не
+    /// сравнилась (что именно — в `check`).
+    PairGateFailed { check: PairGateCheck },
 }
 
 impl MeasuredRowIssue {
     /// Все слова изъянов (для проверки бюджета ячейки вердикта и для скрипта ПК).
-    pub const WORDS: [&'static str; 3] = ["compiled_in_run", "no_picture", "picture_unread"];
+    pub const WORDS: [&'static str; 5] = [
+        "compiled_in_run",
+        "no_picture",
+        "picture_unread",
+        "stage_parity",
+        "pair_gate",
+    ];
 
     /// Слово вердикта в компактной таблице (не длиннее самой широкой ячейки вердикта сводки).
     pub const fn word(self) -> &'static str {
@@ -397,6 +427,8 @@ impl MeasuredRowIssue {
             Self::PipelineCompiled { .. } => Self::WORDS[0],
             Self::PairPictureNotGiven => Self::WORDS[1],
             Self::PairPictureUnreadable => Self::WORDS[2],
+            Self::StageParityFailed => Self::WORDS[3],
+            Self::PairGateFailed { .. } => Self::WORDS[4],
         }
     }
 
@@ -412,6 +444,11 @@ impl MeasuredRowIssue {
             Self::PairPictureUnreadable => {
                 "работа стоит в паре «эталон и вариант», но её картинку не удалось прочитать — сравнения нет".to_owned()
             }
+            // Подробности (числа, первое нарушение) — отдельной причиной из самого итога паритета (`violation`).
+            Self::StageParityFailed => "паритет стадии на устройстве не держится или не измерен".to_owned(),
+            Self::PairGateFailed { check } => check
+                .failure_reason()
+                .unwrap_or_else(|| format!("ворота пары: {check:?}")),
         }
     }
 }

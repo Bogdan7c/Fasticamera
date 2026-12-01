@@ -1,13 +1,13 @@
-//! Виджеты редактора набора: стадии с галочками и ручки с ползунками.
+//! Виджеты редактора набора: стадии с галочками, числовые ручки с ползунками и ручки-выборы списком.
 //!
 //! Виджеты ничего не применяют сами: они читают набор и возвращают список правок ([`StageEdit`]); применяет
 //! их [`super::state::UiState`]. Ползунок рисуется по позиции 0…1, а число — через раскладку ручки
 //! ([`super::knob_scale`]): логарифмические ручки ведут себя одинаково при перетаскивании и при вводе числа.
 
-use egui::{Slider, SliderClamping, Ui};
-use lab_stages::{KnobSpec, SettingsSet, StageActivity, StageSettings};
+use egui::{ComboBox, Slider, SliderClamping, Ui};
+use lab_stages::{ChoiceKnobSpec, KnobSpec, SettingsSet, StageActivity, StageKnob, StageSettings};
 
-use super::format::{decimal_trimmed, knob_value_text, stage_input_label};
+use super::format::{choice_title, decimal_trimmed, knob_value_text, stage_input_label};
 use super::knob_scale::{position_from_value, value_from_position};
 use super::settings_edit::StageEdit;
 
@@ -54,9 +54,17 @@ fn stage_block(ui: &mut Ui, stage: &StageSettings, edits: &mut Vec<StageEdit>) {
             edits.push(StageEdit::ResetStage { stage: descriptor.id });
         }
     });
-    for spec in descriptor.knobs {
-        let current = stage.knobs().value(spec.id).map_or(spec.default, |value| value.get());
-        knob_row(ui, descriptor.id, spec, current, edits);
+    for knob in descriptor.knobs {
+        match knob {
+            StageKnob::Number(spec) => {
+                let current = stage.knobs().value(spec.id).map_or(spec.default, |value| value.get());
+                knob_row(ui, descriptor.id, spec, current, edits);
+            }
+            StageKnob::Choice(spec) => {
+                let current = stage.knobs().choice(spec.id).unwrap_or(spec.default);
+                choice_row(ui, descriptor.id, spec, current, edits);
+            }
+        }
     }
 }
 
@@ -120,6 +128,59 @@ fn knob_row(ui: &mut Ui, stage: lab_stages::StageId, spec: &KnobSpec, current: f
             stage,
             knob: spec.id,
             value: value_from_position(spec, position),
+        });
+    }
+}
+
+/// Подсказка к ручке-выбору: смысл и что значит каждая возможность.
+fn choice_hint(spec: &ChoiceKnobSpec) -> String {
+    let options: Vec<String> = spec
+        .options
+        .iter()
+        .map(|option| format!("• {} — {}", option.title, option.hint))
+        .collect();
+    format!(
+        "{}\n\n{}\nПо умолчанию: {}.",
+        spec.hint,
+        options.join("\n"),
+        choice_title(spec, spec.default)
+    )
+}
+
+/// Одна ручка-выбор: подпись, кнопка сброса и список возможностей.
+fn choice_row(
+    ui: &mut Ui,
+    stage: lab_stages::StageId,
+    spec: &ChoiceKnobSpec,
+    current: lab_stages::ChoiceId,
+    edits: &mut Vec<StageEdit>,
+) {
+    ui.horizontal(|ui| {
+        ui.label(spec.title).on_hover_text(choice_hint(spec));
+        if ui
+            .small_button("↻")
+            .on_hover_text(format!("Вернуть к умолчанию: {}", choice_title(spec, spec.default)))
+            .clicked()
+        {
+            edits.push(StageEdit::ResetKnob { stage, knob: spec.id });
+        }
+    });
+    let mut chosen = current;
+    ComboBox::from_id_salt(spec.id.0)
+        .selected_text(choice_title(spec, current))
+        .show_ui(ui, |ui| {
+            for option in spec.options {
+                ui.selectable_value(&mut chosen, option.id, option.title)
+                    .on_hover_text(option.hint);
+            }
+        })
+        .response
+        .on_hover_text(choice_hint(spec));
+    if chosen != current {
+        edits.push(StageEdit::Choice {
+            stage,
+            knob: spec.id,
+            option: chosen,
         });
     }
 }

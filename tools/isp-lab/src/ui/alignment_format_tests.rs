@@ -7,6 +7,7 @@
     reason = "в тестах падение и есть сообщение"
 )]
 
+use crate::engine::alignment_api::AlignmentUnavailable;
 use camera_motion::{GyroUnavailable, ImageFailure, ImageVerdict, MotionProvenance, NoMotionReason, PixelDistance};
 use shell_contract::clock::BoottimeNanos;
 

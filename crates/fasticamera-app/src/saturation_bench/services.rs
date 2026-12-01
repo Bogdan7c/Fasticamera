@@ -15,6 +15,7 @@ use super::gpu_executor::GpuWorkloadExecutor;
 use super::inputs::ProductInputs;
 use super::runner::WorkloadExecutor;
 use super::screen_scene::SurfaceSizePx;
+use super::temporal_stage::TemporalStageFactory;
 use crate::gpu_services::ValidationState;
 
 /// Всё, что исполнителю нужно знать о прогоне.
@@ -58,12 +59,11 @@ impl SaturationGpu for UnavailableSaturationGpu {
 
 /// Настоящий исполнитель на уже открытом GPU-контексте (на телефоне — контекст диагностик, в тестах — контекст теста).
 pub fn executor_over_context(context: GpuContext, setup: ExecutorSetup) -> Box<dyn WorkloadExecutor> {
-    Box::new(GpuWorkloadExecutor::new(
-        context,
-        setup.inputs,
-        setup.bench,
-        setup.surface,
-    ))
+    // Кандидаты временного слоя шумодава (`denoise` 05, G2): строки групп `temporal_vf` и `temporal_video`.
+    Box::new(
+        GpuWorkloadExecutor::new(context, setup.inputs, setup.bench, setup.surface)
+            .with_stage_factory(Box::new(TemporalStageFactory)),
+    )
 }
 
 /// Сервисы стенда в `GpuServices`.

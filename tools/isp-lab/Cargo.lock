@@ -392,6 +392,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "denoise-model"
+version = "0.1.0"
+dependencies = [
+ "camera-contract",
+ "camera-motion",
+ "noise-model",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "denoise-vulkan"
+version = "0.1.0"
+dependencies = [
+ "ash",
+ "camera-contract",
+ "camera-motion",
+ "denoise-model",
+ "gpu-vulkan",
+ "isp-vulkan",
+ "noise-model",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "dispatch"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -979,6 +1003,8 @@ dependencies = [
  "camera-contract",
  "camera-motion",
  "denoise-metrics",
+ "denoise-model",
+ "denoise-vulkan",
  "eframe",
  "egui",
  "gpu-vulkan",
@@ -986,6 +1012,7 @@ dependencies = [
  "isp-vulkan",
  "lab-stages",
  "noise-calibration",
+ "noise-model",
  "raw-series",
  "scene-estimation",
  "scope-contract",
@@ -1139,9 +1166,14 @@ name = "lab-stages"
 version = "0.1.0"
 dependencies = [
  "ash",
+ "camera-contract",
+ "camera-motion",
+ "denoise-model",
+ "denoise-vulkan",
  "gpu-vulkan",
  "isp-model",
  "isp-vulkan",
+ "noise-model",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

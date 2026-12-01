@@ -373,8 +373,13 @@ fn scene_probe_group_runs_on_the_probe_and_no_other_group_changed_its_scene() {
         }
     );
     assert_eq!(WorkloadGroup::by_name("scene_probe"), Some(WorkloadGroup::SceneProbe));
-    for entry in entries().filter(|entry| entry.group != WorkloadGroup::SceneProbe) {
+    // Пробник — у двух групп: `scene_probe` (04a) и `temporal_probe` (паритет кандидатов на пробнике, пакет I).
+    let probe_groups = [WorkloadGroup::SceneProbe, WorkloadGroup::TemporalProbe];
+    for entry in entries().filter(|entry| !probe_groups.contains(&entry.group)) {
         assert_eq!(entry.scene, BenchScene::KindDefault, "{}", entry.name);
     }
+    let temporal_probe = group_entries(WorkloadGroup::TemporalProbe);
+    assert_eq!(temporal_probe.len(), 8, "по строке на рецепт");
+    assert!(temporal_probe.iter().all(|entry| entry.scene == BenchScene::Probe));
     assert!(baseline_names().iter().all(|name| !name.contains("probe")));
 }

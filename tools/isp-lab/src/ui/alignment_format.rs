@@ -1,12 +1,12 @@
 //! Тексты вида «Совмещение»: числа ответа модуля движения и причины, по которым ответа нет. Чистые функции без
 //! egui: проверяются тестами без экрана (ответ на вопрос «где совмещение не попало» владелец читает отсюда).
 
-use camera_motion::{GyroUnavailable, ImageFailure, ImageVerdict, MotionProvenance, NoMotionReason};
+use camera_motion::{GyroUnavailable, ImageVerdict, MotionProvenance, NoMotionReason};
 
 use super::format::{decimal, gap_label};
 use crate::engine::alignment_api::{
-    AlignmentNumbers, AlignmentOutcome, AlignmentReport, AlignmentUnavailable, NoPreviousReason, PixelShift,
-    PreviousFrameOrigin,
+    AlignmentNumbers, AlignmentOutcome, AlignmentReport, NoPreviousReason, PixelShift, PreviousFrameOrigin,
+    image_failure_text,
 };
 
 /// Как окрашивать строку состояния.
@@ -61,7 +61,7 @@ pub(super) fn alignment_text(report: &AlignmentReport) -> AlignmentText {
     }
     let (status, tone) = match &report.outcome {
         AlignmentOutcome::NoPreviousFrame(reason) => (no_previous_text(*reason).to_owned(), StatusTone::Neutral),
-        AlignmentOutcome::Unavailable(reason) => (unavailable_text(reason), StatusTone::Problem),
+        AlignmentOutcome::Unavailable(reason) => (reason.describe(), StatusTone::Problem),
         AlignmentOutcome::NoMotion(reason) => (no_motion_text(reason), StatusTone::Problem),
         AlignmentOutcome::Measured(numbers) => {
             rows.extend(measured_rows(numbers));
@@ -106,29 +106,8 @@ fn no_previous_text(reason: NoPreviousReason) -> &'static str {
     }
 }
 
-/// Причина, по которой серию или кадр совместить нельзя.
-fn unavailable_text(reason: &AlignmentUnavailable) -> String {
-    match reason {
-        AlignmentUnavailable::ProfileNotLoaded(text) => format!("Нет профиля движения: {text}"),
-        AlignmentUnavailable::CameraNotInProfile(camera) => {
-            format!("Камеры {camera} нет в профиле движения: геометрию взять негде.")
-        }
-        AlignmentUnavailable::Geometry(text) => format!("Геометрия камеры не получилась: {text}"),
-        AlignmentUnavailable::UnsupportedLayout(text) => format!("Серия не годится для совмещения: {text}"),
-        AlignmentUnavailable::TimingIncomplete(error) => {
-            format!("Нет времени кадра: {error}. Без него гироскоп не привязать к кадру.")
-        }
-        AlignmentUnavailable::Pyramid(failure) => {
-            format!("Яркость кадра не построилась: {}", image_failure_text(*failure))
-        }
-        AlignmentUnavailable::MosaicUnreadable(text) => format!("Мозаика кадра не распаковалась: {text}"),
-        AlignmentUnavailable::PreviousFrameUnreadable(text) => format!("Прошлый кадр не прочитался: {text}"),
-        AlignmentUnavailable::Planes(text) => format!("Картинка вида не собралась: {text}"),
-    }
-}
-
 /// Причина, по которой модуль движения не дал ответа.
-fn no_motion_text(reason: &NoMotionReason) -> String {
+pub(super) fn no_motion_text(reason: &NoMotionReason) -> String {
     match reason {
         NoMotionReason::DifferentStream => "Нет ответа: кадры из разных потоков камеры.".to_owned(),
         NoMotionReason::TargetNotAfterReference => "Нет ответа: порядок кадров перепутан.".to_owned(),
@@ -162,18 +141,6 @@ fn image_verdict_text(verdict: ImageVerdict) -> String {
     match verdict {
         ImageVerdict::NotProvided => "не давали".to_owned(),
         ImageVerdict::Unreliable(failure) => image_failure_text(failure),
-    }
-}
-
-fn image_failure_text(failure: ImageFailure) -> String {
-    match failure {
-        ImageFailure::SizeMismatch => "кадры разного размера".to_owned(),
-        ImageFailure::FrameTooSmall => "кадр мал для пирамиды и сетки плиток".to_owned(),
-        ImageFailure::InvalidSettings(error) => format!("настройки совмещения непригодны: {error}"),
-        ImageFailure::PyramidSettingsMismatch => "пирамида построена под другие настройки совмещения".to_owned(),
-        ImageFailure::TooFewInliers { inliers, usable, total } => {
-            format!("согласных плиток {inliers} из {usable} годных (всего {total}): фактуры мало или всё движется")
-        }
     }
 }
 

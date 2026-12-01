@@ -1,0 +1,75 @@
+//! Эталон временного слоя шумодава на CPU — общий скелет для кандидатов сессии 05 и для
+//! GPU-crate-а шумодава (как `isp-model` для `isp-vulkan`).
+//!
+//! Временной слой складывает текущий кадр мозаики с памятью прошлых кадров (рекурсивное
+//! накопление с переносом по движению камеры). Этот crate владеет тем, что у всех кандидатов
+//! общее, и ничего не знает о GPU:
+//!
+//! * факты кадра с различимым «нет данных»: [`NoiseThresholds`] (модель шума кадра),
+//!   [`FrameAlignment`] (перенос модуля движения в координатах плоскости), [`FrameExposure`] и
+//!   [`ExposureRatio`] (чтобы смена экспозиции не выглядела движением);
+//! * [`MemoryLedger`] — единственный владелец правила «сложить кадр или начать память заново, и
+//!   почему» ([`FrameDecision`], [`RestartReason`], [`MemoryResetCause`]), со счётчиками;
+//! * плоскости ([`MosaicPlane`], [`GainPlane`], [`CountPlane`]) и их геометрия в буфере;
+//! * выборка истории только по своему цвету ([`sample_history`], [`HistorySampler`]);
+//! * рамка сложения по кадру ([`run_frame`]) и шов правила отсчёта ([`TemporalRule`]), который
+//!   реализуют кандидаты; рамка по ячейкам 2×2 ([`run_frame_by_cells`], [`CellRule`]) — для кандидатов,
+//!   решающих по ячейке;
+//! * кандидаты сессии 05 и схема их ручек ([`candidates`], [`TemporalVariant`]) — источник истины
+//!   для шейдеров `denoise-vulkan`.
+//!
+//! # Единицы памяти
+//! Память хранится как линейный сигнал сенсора при ОПОРНОЙ экспозиции (кадр начала памяти, её
+//! держит учёт): `m = плоскость / (g · r)`, где `g` — виньетирование × баланс отсчёта, а
+//! `r = текущая / опорная` экспозиция. История в единицах текущего кадра — `m · g · r`. Смена
+//! экспозиции, баланса белого и виньетирования поэтому не выглядит движением ([`exposure`]).
+//!
+//! # Инварианты
+//! * Отрицательные значения после чёрного нигде не зажимаются (инвариант 1 плана).
+//! * Начало памяти: выход = вход бит-в-бит.
+//! * «Нет ответа» модуля движения или модели шума никогда не превращается в «движения нет» или
+//!   «порог по умолчанию»: кадр начинает память заново с названной причиной.
+//! * Цвета (включая два зелёных) не смешиваются ни при каком переносе.
+
+pub mod alignment;
+pub mod candidates;
+pub mod cell_driver;
+pub mod clip;
+pub mod driver;
+pub mod exposure;
+pub mod ledger;
+pub mod memory;
+pub mod noise_thresholds;
+pub mod params;
+pub mod plane;
+pub mod rule;
+pub mod sampler;
+
+pub use alignment::{FrameAlignment, PlanePoint, PlaneTransform};
+pub use candidates::{
+    BoxWidth, ClampKnob, ClampParams, ClampShadowLevel, ClampStrength, CountDropThreshold, FoldStrength,
+    InvalidClampKnob, InvalidNoiseCheckKnob, KnobRange, NeighbourhoodBox, NeighbourhoodClampRule, NoiseCheckKnob,
+    NoiseCheckParams, NoiseCheckRule, ShadowBoxWidth, ShadowLevel, ShadowStrictness, Strictness, TemporalVariant,
+};
+pub use cell_driver::{CellContext, CellFold, CellRule, CellSlot, run_frame_by_cells};
+pub use clip::{ClipLevel, InvalidClipLevel, InvalidSaturationLevel, SampleClip, SaturationLevel, SensorSaturation};
+pub use driver::{DriverError, FrameInput, FrameResult, RuleViolation, run_frame};
+pub use exposure::{ExposureRatio, FrameExposure};
+pub use ledger::{
+    FoldAlignment, FoldPlan, FrameDecision, FrameFacts, LedgerAccounting, MemoryLedger, MemoryResetCause, RestartKind,
+    RestartReason,
+};
+pub use memory::{FramePart, GeometryMismatch, SaturationLengthMismatch, SaturationMap, TemporalMemory};
+pub use noise_thresholds::{NoiseThresholds, SampleNoise, ShaderChannelNoise};
+pub use params::{
+    AccumulationLimit, AlignmentTolerance, AlignmentUse, HistorySampler, InvalidAccumulationLimit,
+    InvalidAlignmentTolerance, TemporalParams,
+};
+pub use plane::{
+    BayerLayout, ClipPlane, CountPlane, GainPlane, MosaicColour, MosaicPlane, PlaneError, PlaneGeometry,
+    PlaneGeometryError, PlaneOrigin, PlaneValueRule, UnsupportedLayout,
+};
+pub use rule::{
+    FoldedSample, NeighbourStep, PlaneVariance, SameColourNeighbourhood, SampleContext, TemporalRule, WarpedHistory,
+};
+pub use sampler::{HistorySample, HistoryWarp, sample_history};

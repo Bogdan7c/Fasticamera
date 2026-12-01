@@ -27,9 +27,12 @@ mod scopes_view;
 mod settings_edit;
 mod settings_files;
 mod snapshot_text;
+mod stage_outcome_format;
 mod state;
 mod transport;
 mod view_math;
 
 pub use app::LabApp;
-pub use snapshot_text::{snapshot_comparison, snapshot_text};
+pub use settings_files::{SettingsFileError, load_settings};
+pub use snapshot_text::{ProcessingSpeed, SnapshotRun, snapshot_comparison, snapshot_text};
+pub use state::start_isp_path;

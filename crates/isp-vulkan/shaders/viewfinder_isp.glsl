@@ -22,6 +22,9 @@
 //     viewfinder_image;` (формат — по StorageImageFormat::glsl_format_qualifier);
 //   * ПОСЛЕ #include подключает источник `viewfinder_source_<raw10|raw16>.glsl`: привязку 0 (кадр
 //     камеры) и тело `read_raw` (прототип ниже) — значение RAW пикселя (x, y) в координатах буфера.
+//   * вариант `viewfinder_plane_*` объявляет `#define VIEWFINDER_SOURCE_NORMALIZED_PLANE` и подключает
+//     `viewfinder_source_plane.glsl`: вход — плоскость f32 после уровней, виньетирования, баланса и обрезки
+//     (её пишет отдельный проход); main() пропускает эти стадии и статистику AWB, демозаик и хвост цвета — те же строки.
 //
 // Раскладка uniform-блока (binding 1) — зеркало `src/viewfinder/uniforms.rs`; менять только вместе.
 
@@ -65,7 +68,8 @@ layout(set = 0, binding = 1, std140) uniform ViewfinderParameters {
     uvec4 output_geometry;         // x, y — размер выхода; z — поворот сенсора (четверти по часовой); w — шаг строки RAW10, байт
     uvec4 channel_of_position;     // цвет позиции ячейки: 0 — красный, 1 — зелёный, 2 — синий
     uvec4 awb_grid;                // x — столбцов плиток, y — строк плиток
-    uvec4 lens_shading_origin;     // x, y — левый верхний угол полезной области в пикселях буфера (чётный)
+    uvec4 lens_shading_origin;     // x, y — левый верхний угол полезной области в пикселях буфера (чётный); z — ширина строки
+                                   // нормированной плоскости в отсчётах (только у источника-плоскости, иначе 0)
 } parameters;
 
 // --- Карта коррекции виньетирования (storage-буфер слота, привязка 4; раскладка — lens_shading.glsl) ---
@@ -118,6 +122,12 @@ uint read_raw(uint x, uint y);
 // Четыре отсчёта ячейки 2×2 с левым верхним углом `origin` (чётные координаты буфера): [0] — (x, y), [1] — (x+1, y),
 // [2] — (x, y+1), [3] — (x+1, y+1). Источник читает пару соседних отсчётов строки за один заход (см. `viewfinder_source_*`).
 uvec4 read_raw_cell(uvec2 origin);
+#ifdef VIEWFINDER_SOURCE_NORMALIZED_PLANE
+// Источник «нормированная плоскость мозаики» (`viewfinder_source_plane.glsl`, сессия 05 плана denoise): четыре
+// отсчёта ячейки 2×2 с левым верхним углом `origin` (координаты буфера кадра камеры, порядок как у `read_raw_cell`),
+// УЖЕ после уровней, виньетирования по отсчёту, баланса белого и обрезки — их сделал проход, писавший плоскость.
+vec4 read_normalized_cell(uvec2 origin);
+#endif
 
 // ===== Геометрия ===================================================================================
 
@@ -639,6 +649,13 @@ void main() {
     if (inside) {
         cell = cell_of_output(upright, parameters.output_geometry.z, cells_width, cells_height);
         uvec2 origin = parameters.crop.xy + cell * 2u;
+#ifdef VIEWFINDER_SOURCE_NORMALIZED_PLANE
+        // Плоскость уже нормирована, исправлена картой ПО ОТСЧЁТУ, сбалансирована и обрезана своим белым точки
+        // отсчёта: здесь эти стадии не повторяются. Усиления карты в центре ячейки нужны только белому точки L
+        // основы тона (как у камерного источника) — карта остаётся привязанной.
+        corrected = read_normalized_cell(origin);
+        shading_gains = cell_lens_shading_gains(origin);
+#else
         // Без демозаика и без статистики нужна только позиция 0 — читаем один отсчёт вместо четырёх.
         bool needs_whole_cell = STAGE_DEMOSAIC || STAGE_AWB_STATISTICS;
         if (needs_whole_cell) {
@@ -653,18 +670,28 @@ void main() {
         // Коррекция виньетирования — до баланса белого (порядок эталона); исходные отсчёты остаются для пересвета.
         shading_gains = cell_lens_shading_gains(origin);
         corrected = apply_lens_shading(normalized, origin, needs_whole_cell ? 4u : 1u, shading_gains);
+#endif
     }
 
+#ifndef VIEWFINDER_SOURCE_NORMALIZED_PLANE
+    // У плоскости нет отсчёта ДО виньетирования (по нему судится пересвет): статистику считает проход, пишущий
+    // плоскость; Rust отвергает кадр плоскости со стадией статистики до записи команд.
     if (STAGE_AWB_STATISTICS) {
         accumulate_awb_statistics(inside, cell, normalized, corrected, cells_width, cells_height);
     }
+#endif
     if (!inside) {
         return;
     }
 
     // Свой белый точки L: у AgX — уровень обрезки после баланса и вход кривой; у прежней основы не читается.
     float white_level = lens_shading_white_level(shading_gains, tone_base_white_balance());
+#ifdef VIEWFINDER_SOURCE_NORMALIZED_PLANE
+    // Баланс и обрезка уже в плоскости (обрезка — белым точки ОТСЧЁТА); тон ниже берёт белый центра ячейки.
+    vec3 camera_rgb = demosaic_cell(corrected);
+#else
     vec3 camera_rgb = demosaic_cell(apply_white_balance(corrected, white_clip_level(white_level)));
+#endif
     vec3 display_linear;
     if (TONE_BASE_MODEL == TONE_MODEL_AGX) {
         vec3 shaped = apply_agx_tone(apply_agx_input(apply_color_working(camera_rgb)), white_level);

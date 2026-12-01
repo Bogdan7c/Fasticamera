@@ -22,6 +22,7 @@ pub(crate) mod config;
 pub(crate) mod demosaic;
 mod error;
 pub(crate) mod frame_params;
+mod front_pass;
 pub(crate) mod input;
 mod mosaic_stage;
 pub(crate) mod pass;
@@ -40,6 +41,9 @@ pub use self::config::{
 pub use self::demosaic::{MenonPass, QualityDemosaic};
 pub use self::error::QualityError;
 pub use self::frame_params::CfaCode;
+pub use self::front_pass::{
+    NeighbourStagePlanes, NormalizedPlaneFrontInput, NormalizedPlaneFrontPass, NormalizedPlaneFrontPassConfig,
+};
 pub use self::input::{StreamGeneration, VideoFrameInput};
 pub use self::mosaic_stage::{
     MosaicStage, MosaicStageAccess, MosaicStageFrame, MosaicStagePlanes, MosaicStageSlot, NeighbourPlanes,

@@ -18,16 +18,23 @@ use isp_vulkan::viewfinder::ViewfinderError;
 use lab_stages::StageRegistry;
 use raw_series::reader::{RecordedFrame, RecordedRegion};
 
-use super::alignment::setup::LoadedMotionProfile;
 #[cfg(test)]
 use super::alignment::setup::MOTION_PROFILE_NOT_CONFIGURED;
+use super::alignment::setup::{LoadedMotionProfile, SeriesMotion};
+use super::alignment::side_reader::SideReader;
 use super::alignment::stage::AlignmentStage;
 use super::alignment::tracker::CurrentFrame;
 use super::api::{Comparison, FrameReport, IspPath, ProbeReport, ScopesTarget, SideSource, SideTiming};
+use super::frame_sides::{SideFrame, after_submit, collect_sides, feed_stage_facts, prepare_sides, record_sides};
 use super::sides::Sides;
+use super::stage_facts::SeriesStageFacts;
+use super::stage_facts::motion::StageMotionFeed;
+use super::stage_facts::noise::{LoadedNoiseTable, SeriesNoise};
 use crate::frame_params::{NeutralTracker, ParamsError, SeriesIsp};
 use crate::gpu::alignment_view::AlignmentViewError;
 use crate::gpu::compose::{ComposeError, ComposeRequest, ComposeSource, ComposedFrame, Composer};
+use crate::gpu::count_view::CountViewError;
+use crate::gpu::plane_viewfinder_side::PlaneSideError;
 use crate::gpu::quality_side::SideError;
 use crate::gpu::stand_scopes::{ScopePictures, StandScopes, StandScopesError};
 use crate::raw10::raw10_code;
@@ -62,6 +69,12 @@ pub(crate) enum FrameJobError {
     /// Вид «Совмещение» отказал на GPU.
     #[error(transparent)]
     Alignment(#[from] AlignmentViewError),
+    /// Видоискатель набора (передний проход → стадии → видоискатель из плоскости) отказал.
+    #[error(transparent)]
+    PlaneViewfinder(#[from] PlaneSideError),
+    /// Вид «Сложилось кадров» отказал.
+    #[error(transparent)]
+    CountView(#[from] CountViewError),
     /// Сборка картинки окна отказала.
     #[error("картинка окна: {0}")]
     Compose(#[from] ComposeError),
@@ -135,11 +148,13 @@ pub(crate) struct OpenSeries {
     pub shown: Option<ShownFrame>,
     /// Вид «Совмещение»: память прошлого кадра и картинка (работает только пока вид показан).
     pub alignment: AlignmentStage,
+    /// Факты кадра для стадий: модель шума и движение камеры (одни на все стороны).
+    pub stage_facts: SeriesStageFacts,
 }
 
 impl OpenSeries {
-    /// Открывает серию без профиля движения (вид «Совмещение» скажет, что профиля нет): ядро и тесты видов, которым
-    /// совмещение не нужно.
+    /// Открывает серию без профиля движения (вид «Совмещение» и стадии скажут, что профиля нет) с таблицей шума
+    /// репозитория: ядро и тесты видов, которым совмещение не нужно.
     #[cfg(test)]
     pub(crate) fn open(
         directory: &std::path::Path,
@@ -151,15 +166,17 @@ impl OpenSeries {
             settings,
             stream,
             &Err(MOTION_PROFILE_NOT_CONFIGURED.to_owned()),
+            &super::stage_facts::noise::load_noise_table(&crate::config::default_noise_table_path()),
         )
     }
 
-    /// То же, что [`Self::open`], с профилем движения устройства для вида «Совмещение».
+    /// То же, что [`Self::open`], с профилем движения устройства (вид «Совмещение», стадии) и таблицей шума.
     pub(crate) fn open_with_motion(
         directory: &std::path::Path,
         settings: [lab_stages::SettingsSet; 2],
         stream: StreamGeneration,
         motion_profile: &LoadedMotionProfile,
+        noise_table: &LoadedNoiseTable,
     ) -> Result<(Self, super::api::SeriesSummary), String> {
         let source = SeriesSource::open(directory).map_err(|error| error.to_string())?;
         let isp = SeriesIsp::from_manifest(source.manifest()).map_err(|error| error.to_string())?;
@@ -189,6 +206,20 @@ impl OpenSeries {
             camera_motion::StreamEpoch(stream.0),
             extent,
         );
+        let epoch = camera_motion::StreamEpoch(stream.0);
+        let valid_area = isp.layout().valid_area;
+        let stage_facts = SeriesStageFacts::new(
+            SeriesNoise::for_series(noise_table, source.manifest()),
+            StageMotionFeed::new(
+                SeriesMotion::build(motion_profile, source.manifest(), isp.shading(), epoch),
+                SideReader::new(directory.to_owned()),
+            ),
+            epoch,
+            lab_stages::PlaneOrigin {
+                left: valid_area.left,
+                top: valid_area.top,
+            },
+        );
         Ok((
             Self {
                 source,
@@ -198,6 +229,7 @@ impl OpenSeries {
                 stream,
                 shown: None,
                 alignment,
+                stage_facts,
             },
             summary,
         ))
@@ -236,18 +268,16 @@ pub(crate) fn run_frame(
     let RecordedFrame { passport, regions, .. } = series.source.frame(index)?;
     let layout = series.isp.layout().clone();
     let region = take_region(regions, &layout.region)?;
+    let current = CurrentFrame {
+        index,
+        passport: &passport,
+        region: &region,
+        gap_before: series.source.gap_before(index).cloned(),
+    };
     // Вид «Совмещение» считается только когда он показан (ленивый спрос): CPU готовит плоскости до отправки.
     let alignment_displays = plan.map_or_else(Vec::new, |plan| Sides::alignment_displays(plan.path, &plan.comparison));
     if !alignment_displays.is_empty() {
-        series.alignment.prepare_frame(
-            &kit.context,
-            &CurrentFrame {
-                index,
-                passport: &passport,
-                region: &region,
-                gap_before: series.source.gap_before(index).cloned(),
-            },
-        )?;
+        series.alignment.prepare_frame(&kit.context, &current)?;
     } else if plan.is_some() {
         // Вид не показан: его память (пирамида, плоскости, буферы) не держим до закрытия серии.
         series.alignment.release_memory();
@@ -265,12 +295,19 @@ pub(crate) fn run_frame(
         IspPath::Quality => series.isp.quality_params(neutral)?,
         IspPath::Viewfinder => series.isp.viewfinder_params(neutral)?,
     };
-    for side in sides_needed {
-        series.sides.prepare_for_frame(*side, index, reset_memory);
-        series.sides.quality(&kit.context, *side, &kit.registry)?;
-    }
-    if path == IspPath::Viewfinder {
-        series.sides.viewfinder(&kit.context)?;
+    prepare_sides(
+        &kit.context,
+        &kit.registry,
+        &mut series.sides,
+        index,
+        reset_memory,
+        sides_needed,
+        path,
+    )?;
+    feed_stage_facts(series, &current, sides_needed, path);
+    let count_slots = plan.map_or_else(Vec::new, |plan| Sides::count_slots(plan.path, &plan.comparison));
+    for slot in &count_slots {
+        series.sides.count_view(&kit.context, *slot)?;
     }
     let removed_slots = plan.map_or_else(Vec::new, |plan| Sides::removed_slots(plan.path, &plan.comparison));
     for slot in &removed_slots {
@@ -297,17 +334,22 @@ pub(crate) fn run_frame(
         .submitter
         .submit(Vec::new(), |command_buffer| -> Result<(), FrameJobError> {
             source.record_acquire_for(&context, command_buffer, ConsumerStage::Compute);
-            for side in sides_needed {
-                if let Some(quality) = sides.existing_quality_mut(*side) {
-                    quality.record(command_buffer, &input)?;
-                }
-            }
-            if path == IspPath::Viewfinder
-                && let Some(viewfinder) = sides.existing_viewfinder_mut()
-            {
-                viewfinder.record(command_buffer, &source, &params, layout.valid_area)?;
-            }
+            record_sides(
+                sides,
+                command_buffer,
+                sides_needed,
+                path,
+                &SideFrame {
+                    quality: &input,
+                    source: &source,
+                    params: &params,
+                },
+            )?;
             source.record_release_for(&context, command_buffer, ConsumerStage::Compute);
+            // Карта накопления — после записи стороны в этом же буфере: пары памяти слоя меняются каждый кадр.
+            for slot in &count_slots {
+                sides.record_count_map(*slot, command_buffer)?;
+            }
             for slot in &removed_slots {
                 if let Some(plan) = plan {
                     sides.record_removed(*slot, command_buffer, plan.removed_gain)?;
@@ -340,12 +382,9 @@ pub(crate) fn run_frame(
     // Сначала дождаться GPU: пока он читает кадр, буфер `host` нельзя освобождать, поэтому никакой ранний выход
     // ошибкой не должен случиться до этой строки (бухгалтерия приёмников — после ожидания).
     let proof = wait_for(&kit.context, &mut kit.submitter, &work, kit.wait)?;
-    for side in sides_needed {
-        if let Some(quality) = series.sides.existing_quality_mut(*side) {
-            quality.after_submit()?;
-        }
-    }
+    after_submit(&mut series.sides, sides_needed, path)?;
     series.sides.release_removed_after_fence()?;
+    series.sides.release_count_after_fence()?;
     series.alignment.release_after_fence()?;
     let scope_pictures = match (scope_side, plan) {
         (Some(_), Some(plan)) => {
@@ -354,25 +393,7 @@ pub(crate) fn run_frame(
         }
         _ => None,
     };
-    let mut timings = Vec::new();
-    for side in sides_needed {
-        if let Some(quality) = series.sides.existing_quality_mut(*side)
-            && let Some(collected) = quality.collect()?
-        {
-            timings.push(side_timing(*side, &collected));
-        }
-        series.sides.note_processed(*side, index);
-    }
-    if path == IspPath::Viewfinder
-        && let Some(viewfinder) = series.sides.existing_viewfinder_mut()
-        && let Some(total_ms) = viewfinder.collect()?
-    {
-        timings.push(SideTiming {
-            source: SideSource::Product,
-            passes: vec![("viewfinder_fused".to_owned(), total_ms)],
-            total_ms,
-        });
-    }
+    let timings = collect_sides(&mut series.sides, sides_needed, path, index)?;
     let composed = match plan {
         Some(plan) => Some(kit.composer.take_frame(&proof, plan.generation)?),
         None => None,
@@ -493,31 +514,16 @@ fn record_compose(
         IspPath::Quality => {
             // Одна сторона на всё окно: вторая не считается (`Sides::needed`), поэтому её картинки может не быть —
             // источник берётся показанный, как и в `Sides::needed`.
-            let (left_source, right_source) = match plan.comparison.layout {
-                ComparisonLayout::Single(side) => {
-                    let only = plan.comparison.source(side);
-                    (only, only)
-                }
-                ComparisonLayout::Shutter { .. } | ComparisonLayout::SideBySide => {
-                    (plan.comparison.source(Side::Left), plan.comparison.source(Side::Right))
-                }
-            };
+            let (left_source, right_source) = shown_sources(&plan.comparison);
             let left = quality_source(sides, alignment, left_source)?;
             let right = quality_source(sides, alignment, right_source)?;
             (left, right, left.content())
         }
         IspPath::Viewfinder => {
-            let image = sides
-                .existing_viewfinder()
-                .and_then(|viewfinder| viewfinder.image())
-                .ok_or(SideError::NoPicture)?;
-            let content = image.content_extent();
-            let content = PixelExtent {
-                width: content.width,
-                height: content.height,
-            };
-            let source = ComposeSource::new(image.storage_image(), content, image.current_use())?;
-            (source, source, content)
+            let (left_source, right_source) = shown_sources(&plan.comparison);
+            let left = viewfinder_source(sides, left_source)?;
+            let right = viewfinder_source(sides, right_source)?;
+            (left, right, left.content())
         }
     };
     let placement = Placement::new(plan.viewport, frame, plan.comparison.layout, plan.view);
@@ -534,19 +540,54 @@ fn record_compose(
     Ok(())
 }
 
+/// Источники левой и правой половины окна. Одна сторона на всё окно: вторая не считается (`Sides::needed`), поэтому
+/// её картинки может не быть — источник берётся показанный.
+fn shown_sources(comparison: &Comparison) -> (SideSource, SideSource) {
+    match comparison.layout {
+        ComparisonLayout::Single(side) => {
+            let only = comparison.source(side);
+            (only, only)
+        }
+        ComparisonLayout::Shutter { .. } | ComparisonLayout::SideBySide => {
+            (comparison.source(Side::Left), comparison.source(Side::Right))
+        }
+    }
+}
+
+/// Картинка стороны видоискателя: продукт — слитый проход, набор — видоискатель из плоскости (видов по мозаике у
+/// видоискателя нет: они показывают продукт, `SideSource::viewfinder_side`).
+fn viewfinder_source<'a>(sides: &'a Sides, source: SideSource) -> Result<ComposeSource<'a>, FrameJobError> {
+    let image = match source.viewfinder_side() {
+        SideSource::Product => sides.existing_viewfinder().and_then(|viewfinder| viewfinder.image()),
+        set => sides.existing_plane_viewfinder(set).and_then(|plane| plane.image()),
+    }
+    .ok_or(SideError::NoPicture)?;
+    let content = image.content_extent();
+    let content = PixelExtent {
+        width: content.width,
+        height: content.height,
+    };
+    Ok(ComposeSource::new(image.storage_image(), content, image.current_use())?)
+}
+
 fn quality_source<'a>(
     sides: &'a Sides,
     alignment: &'a AlignmentStage,
     source: SideSource,
 ) -> Result<ComposeSource<'a>, FrameJobError> {
-    let (image, last_use) = match (source.removed_slot(), source.alignment_display()) {
-        (Some(slot), _) => sides
+    let (image, last_use) = match (
+        source.removed_slot(),
+        source.alignment_display(),
+        source.count_map_slot(),
+    ) {
+        (Some(slot), _, _) => sides
             .existing_removed(slot)
             .ok_or(SideError::NoPicture)?
             .picture()
             .map_err(SideError::from)?,
-        (None, Some(display)) => alignment.picture(display)?,
-        (None, None) => sides.existing_quality(source).ok_or(SideError::NoPicture)?.picture()?,
+        (None, Some(display), _) => alignment.picture(display)?,
+        (None, None, Some(slot)) => sides.existing_count_view(slot).ok_or(SideError::NoPicture)?.picture()?,
+        (None, None, None) => sides.existing_quality(source).ok_or(SideError::NoPicture)?.picture()?,
     };
     let extent = image.extent();
     Ok(ComposeSource::new(
@@ -604,7 +645,8 @@ fn submit_error(error: SubmitError<FrameJobError>) -> FrameJobError {
     }
 }
 
-fn side_timing(source: SideSource, timings: &HeadroomTimings) -> SideTiming {
+/// Время стороны качественного пути по проходам цепочки V4.
+pub(crate) fn side_timing(source: SideSource, timings: &HeadroomTimings) -> SideTiming {
     SideTiming {
         source,
         passes: timings
@@ -613,5 +655,6 @@ fn side_timing(source: SideSource, timings: &HeadroomTimings) -> SideTiming {
             .map(|pass| (pass.pass.label().to_owned(), pass.duration_ns as f64 / 1.0e6))
             .collect(),
         total_ms: timings.total_ns as f64 / 1.0e6,
+        coverage: super::api::TimingCoverage::WholeSide,
     }
 }

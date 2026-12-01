@@ -17,26 +17,37 @@
 //! барьеры кадра те же, значит, и кадр тот же. До 04a здесь стоял читатель `Fragment` (цифры 16a/16b сняты с ним).
 //! `FrameSink::after_submit` вызывается из `release_slot_after_fence`: стенд владеет отправкой, а у
 //! `OffscreenFrameSink` это только учёт публикации (семафоров нет), поэтому порядок безопасен.
+//!
+//! # Стадия над мозаикой (пакет G1 сессии `denoise` 05)
+//! [`HeadroomSaturation::new_synthetic_with_stage`] ставит стадию-кандидата в шов V4 (уровни → стадия → Menon,
+//! `VideoHeadroomWorkload::record_with_mosaic_stage`): в журнале появляется проход `mosaic_stage`, слот стадии
+//! освобождается рядом со своим (`collect`). Стадия требует серию кадров и детерминированный отпечаток
+//! ([`super::frames`]); после окна [`HeadroomSaturation::replay_for_digest_blocking`] сбрасывает стадию и гонит K кадров.
+//! Без стадии ([`HostedStage::NoStage`], умолчание) команды, кадр и отпечаток — прежние.
 
 use camera_contract::geometry::PixelSize;
 use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::error::GpuError;
 use gpu_vulkan::frame_sink::{FrameSink, FrameSinkPublish, OffscreenFrameSink, OffscreenFrameSinkDesc};
 use gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage;
-use gpu_vulkan::raw_mosaic_preview::{MosaicSource, ValidArea};
+use gpu_vulkan::raw_mosaic_preview::ValidArea;
 use gpu_vulkan::saturation::{
     FrameRecording, PassTimeLog, PassTimeSummary, SaturationWorkload, SlotId, WorkloadDigest, digest_storage_image,
 };
 use isp_model::params::IspParams;
 use std::time::Duration;
 
+use super::bench_stage::HostedStage;
+use super::blocking::run_blocking;
 use super::error::{FirstFailure, SaturationWorkError};
+use super::frames::{BenchFrames, DIGEST_STREAM, DigestRecipe, FrameSet, WINDOW_STREAM, check_stage_frames};
+use super::memory::{GpuMemoryReport, image_bytes};
 use super::scene::{SceneContent, check_raw10_size};
 use super::source::RawFrameHolder;
 use super::viewfinder::{PASS_LOG_CAPACITY_FRAMES, check_source_size};
 use crate::quality::{
-    HeadroomRecordOutcome, HeadroomTimingCollect, StreamGeneration, VideoFrameInput, VideoHeadroomConfig,
-    VideoHeadroomWorkload,
+    HeadroomPass, HeadroomRecordOutcome, HeadroomTimingCollect, MosaicStageSlot, StreamGeneration, VideoFrameInput,
+    VideoHeadroomConfig, VideoHeadroomWorkload,
 };
 
 /// Кадр бенча V4: основная камера 16:9 на 60 к/с.
@@ -55,6 +66,10 @@ pub struct HeadroomSaturationConfig {
     pub content: SceneContent,
     /// Паддинг конца строки RAW10, байты.
     pub raw10_row_padding_bytes: u32,
+    /// Кадры RAW: один по кругу с `content` (умолчание, как до G1) или серия (строки со стадией).
+    pub frames: BenchFrames,
+    /// Как снимается отпечаток (умолчание — последний кадр окна, как до G1).
+    pub digest: DigestRecipe,
 }
 
 impl Default for HeadroomSaturationConfig {
@@ -64,6 +79,8 @@ impl Default for HeadroomSaturationConfig {
             headroom: VideoHeadroomConfig::default(),
             content: SceneContent::default(),
             raw10_row_padding_bytes: 0,
+            frames: BenchFrames::RepeatedContent,
+            digest: DigestRecipe::LastWindowFrame,
         }
     }
 }
@@ -91,9 +108,19 @@ impl HeadroomSaturationConfig {
         })
     }
 
-    /// Метки проходов в порядке записи: шумодав выключен — проходов 10, включён — 11.
+    /// Метки проходов в порядке записи без стадии над мозаикой: шумодав выключен — проходов 10, включён — 11.
     pub fn pass_labels(&self) -> Vec<&'static str> {
         self.headroom.active_passes().iter().map(|pass| pass.label()).collect()
+    }
+
+    /// Метки проходов со стадией над мозаикой (`mosaic_stage` — после уровней, как в `HeadroomPass::ORDER`) или без.
+    pub fn pass_labels_for(&self, stage: &HostedStage) -> Vec<&'static str> {
+        let active = self.headroom.active_passes();
+        HeadroomPass::ORDER
+            .into_iter()
+            .filter(|pass| active.contains(pass) || (*pass == HeadroomPass::MosaicStage && stage.is_present()))
+            .map(|pass| pass.label())
+            .collect()
     }
 }
 
@@ -113,18 +140,32 @@ pub struct HeadroomSaturation {
     // Порядок полей = порядок уничтожения: работа и приёмник раньше источника.
     workload: VideoHeadroomWorkload,
     sink: OffscreenFrameSink,
+    stage: HostedStage,
     params: IspParams,
     config: HeadroomSaturationConfig,
-    source: MosaicSource,
-    _holder: Box<dyn RawFrameHolder>,
+    frames: FrameSet,
     context: GpuContext,
     labels: Vec<&'static str>,
     times: PassTimeLog,
     counters: HeadroomCounters,
     /// Слот последнего записанного кадра: из его картинки читают результат в тестах.
     last_recorded_slot: Option<usize>,
+    /// Кадров отпечатка прогнано (`replay_for_digest_blocking`).
+    digest_frames: u64,
     failure: FirstFailure,
 }
+
+/// Писать ли кадр в журнал времён и счётчики окна.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrameAccounting {
+    /// Кадр окна стенда.
+    Window,
+    /// Кадр отпечатка после окна: цену не трогает.
+    OutsideWindow,
+}
+
+/// Слот кадров отпечатка.
+const BLOCKING_SLOT: usize = 0;
 
 impl HeadroomSaturation {
     /// Создаёт работу. `params` — параметры `Quality` ([`ProductParamsRecipe::quality`](super::ProductParamsRecipe)).
@@ -135,27 +176,48 @@ impl HeadroomSaturation {
         holder: Box<dyn RawFrameHolder>,
     ) -> Result<Self, SaturationWorkError> {
         config.validate()?;
-        let source = holder.source();
-        check_source_size(&source, config.frame_size)?;
+        let gpu_bytes = raw10_frame_bytes(&config);
+        Self::with_frames(
+            context,
+            config,
+            params,
+            FrameSet::single(holder, gpu_bytes),
+            HostedStage::NoStage,
+        )
+    }
+
+    /// Общая часть конструкторов: кадры уже загружены, стадия создана вызывающим.
+    fn with_frames(
+        context: &GpuContext,
+        config: HeadroomSaturationConfig,
+        params: IspParams,
+        frames: FrameSet,
+        stage: HostedStage,
+    ) -> Result<Self, SaturationWorkError> {
+        check_stage_frames(stage.is_present(), &config.frames, config.digest)?;
+        for source in frames.sources() {
+            check_source_size(source, config.frame_size)?;
+        }
         let extent = ash::vk::Extent2D {
             width: config.frame_size.width,
             height: config.frame_size.height,
         };
         let workload = VideoHeadroomWorkload::new(context, extent, &config.headroom)?;
         let sink = OffscreenFrameSink::new(context, &config.frame_sink_desc())?;
-        let labels = config.pass_labels();
+        let labels = config.pass_labels_for(&stage);
         Ok(Self {
             times: PassTimeLog::new(&labels, PASS_LOG_CAPACITY_FRAMES),
             workload,
             sink,
+            stage,
             params,
             config,
-            source,
-            _holder: holder,
+            frames,
             context: context.clone(),
             labels,
             counters: HeadroomCounters::default(),
             last_recorded_slot: None,
+            digest_frames: 0,
             failure: FirstFailure::default(),
         })
     }
@@ -197,15 +259,32 @@ impl HeadroomSaturation {
     }
 
     fn record_inner(&mut self, recording: FrameRecording) -> Result<(), SaturationWorkError> {
-        let slot = recording.slot().index();
+        self.record_commands(
+            recording.command_buffer(),
+            recording.slot().index(),
+            recording.frame_index(),
+            WINDOW_STREAM,
+        )
+    }
+
+    /// Команды кадра: приём RAW → цепочка V4 [со стадией в шве] → возврат RAW.
+    fn record_commands(
+        &mut self,
+        command_buffer: ash::vk::CommandBuffer,
+        slot: usize,
+        frame_index: u64,
+        stream: StreamGeneration,
+    ) -> Result<(), SaturationWorkError> {
         let slots = self.slots();
         if slot >= slots {
             return Err(SaturationWorkError::SlotOutOfRange { slot, slots });
         }
-        let frame_index = recording.frame_index();
-        let command_buffer = recording.command_buffer();
+        if let Some(facts) = self.frames.facts_for(frame_index, stream) {
+            self.stage.prepare_frame(&facts)?;
+        }
+        let source = self.frames.source_for(frame_index);
         let input = VideoFrameInput {
-            source: &self.source,
+            source: &source,
             params: &self.params,
             valid_area: ValidArea {
                 left: 0,
@@ -213,19 +292,26 @@ impl HeadroomSaturation {
                 width: self.config.frame_size.width,
                 height: self.config.frame_size.height,
             },
-            stream: StreamGeneration(1),
+            stream,
             sequence: frame_index,
             presentation_time_ns: frame_index * FRAME_PERIOD_NS_AT_60_FPS,
         };
-        self.source
-            .record_acquire_for(&self.context, command_buffer, ConsumerStage::Compute);
-        let outcome = self.workload.record(command_buffer, slot, &input, &mut self.sink);
+        source.record_acquire_for(&self.context, command_buffer, ConsumerStage::Compute);
+        let stage_slot = match &mut self.stage {
+            HostedStage::NoStage => MosaicStageSlot::Empty,
+            HostedStage::Stage(stage) => MosaicStageSlot::Stage(stage.as_mut()),
+        };
+        let outcome = self
+            .workload
+            .record_with_mosaic_stage(command_buffer, slot, &input, stage_slot, &mut self.sink);
         // Возврат кадра записан всегда (как у бенча продукта).
-        self.source
-            .record_release_for(&self.context, command_buffer, ConsumerStage::Compute);
+        source.record_release_for(&self.context, command_buffer, ConsumerStage::Compute);
         match outcome? {
             HeadroomRecordOutcome::Recorded { .. } => {
-                self.counters.frames_recorded += 1;
+                // Счётчик окна — только у кадров окна (кадры отпечатка идут на своём потоке).
+                if stream == WINDOW_STREAM {
+                    self.counters.frames_recorded += 1;
+                }
                 self.last_recorded_slot = Some(slot);
                 Ok(())
             }
@@ -237,19 +323,41 @@ impl HeadroomSaturation {
     }
 
     fn release_inner(&mut self, slot: SlotId) -> Result<(), SaturationWorkError> {
-        let index = slot.index();
+        self.release(slot.index(), FrameAccounting::Window)
+    }
+
+    /// Освобождение слота `index`: приёмник, цепочка, стадия. Все шаги выполняются всегда, первая ошибка — итог.
+    fn release(&mut self, index: usize, accounting: FrameAccounting) -> Result<(), SaturationWorkError> {
         // Порядок: сначала публикация в приёмнике (учёт), потом сбор меток, но обе операции выполняются всегда.
         let published = self.sink.after_submit(index);
         let collected = self.workload.collect(index);
+        // Слот стадии освобождает её владелец — работа — рядом с `collect` того же слота (контракт шва).
+        let stage_released = self.stage.release_slot_after_fence(index);
+        let collected = collected?;
+        stage_released?;
+        if accounting == FrameAccounting::OutsideWindow {
+            published?;
+            return Ok(());
+        }
         self.counters.frames_released += 1;
-        match collected? {
+        match collected {
             HeadroomTimingCollect::Ready(timings) => {
-                let durations: Vec<Duration> = timings
-                    .passes
+                // По метке прохода, в порядке журнала: проход без отрезка — кадр «без замера», а не сдвиг столбцов.
+                let durations: Option<Vec<Duration>> = self
+                    .labels
                     .iter()
-                    .map(|timing| Duration::from_nanos(timing.duration_ns))
+                    .map(|label| {
+                        timings
+                            .passes
+                            .iter()
+                            .find(|timing| timing.pass.label() == *label)
+                            .map(|timing| Duration::from_nanos(timing.duration_ns))
+                    })
                     .collect();
-                self.times.record_frame(&durations);
+                match durations {
+                    Some(durations) => self.times.record_frame(&durations),
+                    None => self.times.record_unmeasured_frame(),
+                }
             }
             HeadroomTimingCollect::NotReady
             | HeadroomTimingCollect::NothingRecorded
@@ -275,17 +383,93 @@ impl SaturationWorkload for HeadroomSaturation {
 }
 
 impl HeadroomSaturation {
-    /// Работа на синтетическом RAW10 (ПК, фича `test-support`).
+    /// Работа на синтетических кадрах `config.frames` без стадии (ПК и телефон).
     pub fn new_synthetic(
         context: &GpuContext,
         config: HeadroomSaturationConfig,
         params: IspParams,
     ) -> Result<Self, SaturationWorkError> {
-        config.validate()?;
-        let frame = super::scene::synthesize_raw10(config.frame_size, config.content, config.raw10_row_padding_bytes)?;
-        let holder = super::source::synthetic_raw10_holder(context, &frame)?;
-        Self::new(context, config, params, holder)
+        Self::new_synthetic_with_stage(context, config, params, HostedStage::NoStage)
     }
+
+    /// Работа на синтетических кадрах со стадией над мозаикой в шве V4 (см. модуль). Стадию вызывающий создаёт
+    /// целиком заранее (размер плоскости — `config.frame_size`, слотов — `config.headroom.frame_slots`).
+    pub fn new_synthetic_with_stage(
+        context: &GpuContext,
+        config: HeadroomSaturationConfig,
+        params: IspParams,
+        stage: HostedStage,
+    ) -> Result<Self, SaturationWorkError> {
+        config.validate()?;
+        check_stage_frames(stage.is_present(), &config.frames, config.digest)?;
+        let frames = FrameSet::synthesize(
+            context,
+            &config.frames,
+            config.content,
+            config.frame_size,
+            config.raw10_row_padding_bytes,
+        )?;
+        Self::with_frames(context, config, params, frames, stage)
+    }
+
+    /// Кадры отпечатка после окна (у [`DigestRecipe::LastWindowFrame`] — ничего): ожидание GPU, сброс стадии, ровно K
+    /// блокирующих кадров с кадра 0 серии на новом потоке. Журнал времён и счётчики окна не трогает.
+    pub fn replay_for_digest_blocking(&mut self) -> Result<(), SaturationWorkError> {
+        let DigestRecipe::DeterministicTail { frames } = self.config.digest else {
+            return Ok(());
+        };
+        self.context.wait_idle()?;
+        self.stage.reset_for_digest();
+        for frame_index in 0..u64::from(frames) {
+            let mut recorded: Result<(), SaturationWorkError> = Ok(());
+            let context = self.context.clone();
+            run_blocking(&context, |command_buffer| {
+                recorded = self.record_commands(command_buffer, BLOCKING_SLOT, frame_index, DIGEST_STREAM);
+                recorded.as_ref().map_err(SaturationWorkError::to_gpu_error).map(|_| ())
+            })
+            .map_err(|error| match std::mem::replace(&mut recorded, Ok(())) {
+                Err(typed) => typed,
+                Ok(()) => SaturationWorkError::Gpu(error),
+            })?;
+            self.release(BLOCKING_SLOT, FrameAccounting::OutsideWindow)?;
+            self.digest_frames += 1;
+        }
+        Ok(())
+    }
+
+    /// Сколько кадров отпечатка прогнано.
+    pub fn digest_frames(&self) -> u64 {
+        self.digest_frames
+    }
+
+    /// Память GPU работы по долям (см. `memory`): кадры RAW, плоскости V4, прототип шумодава (если включён),
+    /// картинки приёмника, стадия.
+    pub fn gpu_memory(&self) -> GpuMemoryReport {
+        let mut report = GpuMemoryReport::default();
+        report.push("raw_frames", self.frames.gpu_bytes());
+        report.push("quality_planes", self.workload.planes().gpu_bytes());
+        if self.config.headroom.temporal_denoise.enabled {
+            // Три плоскости истории прототипа (`TemporalDenoise::new`): R, G, B по f32.
+            let size = self.config.frame_size;
+            report.push(
+                "temporal_denoise_prototype",
+                3 * u64::from(size.width) * u64::from(size.height) * 4,
+            );
+        }
+        let sink_bytes: u64 = (0..self.slots())
+            .filter_map(|slot| self.sink.image(slot))
+            .map(|image| image_bytes(image.extent().width, image.extent().height, image.format()))
+            .sum();
+        report.push("frame_sink", sink_bytes);
+        report.push("stage", self.stage.memory_bytes());
+        report
+    }
+}
+
+/// Байт упакованного RAW10 кадра работы (шаг строки × высота).
+fn raw10_frame_bytes(config: &HeadroomSaturationConfig) -> u64 {
+    let row_stride = u64::from(config.frame_size.width / 4 * 5 + config.raw10_row_padding_bytes);
+    row_stride * u64::from(config.frame_size.height)
 }
 
 impl HeadroomSaturation {
@@ -299,7 +483,12 @@ impl HeadroomSaturation {
         let image = self.sink.image(slot).ok_or_else(missing)?;
         let last_use = self.sink.last_use(slot).ok_or_else(missing)?;
         let digest = digest_storage_image(image, last_use, image.extent())?;
-        Ok(WorkloadDigest::single("output", digest))
+        let mut parts = vec![gpu_vulkan::saturation::DigestPart {
+            label: "output",
+            digest,
+        }];
+        parts.extend(self.stage.digest_parts()?);
+        Ok(WorkloadDigest::from_parts(parts))
     }
 }
 

@@ -128,7 +128,11 @@ fn scopes_need_the_side_even_when_the_comparison_does_not_show_it() {
         Sides::needed_with_scopes(IspPath::Quality, &single_b, Some(SideSource::SetB)),
         vec![SideSource::SetB]
     );
-    assert!(Sides::needed_with_scopes(IspPath::Viewfinder, &single_b, Some(SideSource::SetA)).is_empty());
+    // На пути видоискателя приборов продукта нет: сторона приборов не добавляется, считается только показанная.
+    assert_eq!(
+        Sides::needed_with_scopes(IspPath::Viewfinder, &single_b, Some(SideSource::SetA)),
+        vec![SideSource::SetB]
+    );
 }
 
 /// Приборы на кадре настоящей серии (`ISP_LAB_REAL_SERIES`, например полный кадр 12 Мп): входные размеры и лимиты

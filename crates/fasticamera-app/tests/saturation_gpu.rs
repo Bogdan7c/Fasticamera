@@ -178,6 +178,10 @@ fn expected_labels(entry: &CatalogEntry) -> Vec<&'static str> {
         WorkloadKind::Compositor => vec!["compose"],
         WorkloadKind::Display { .. } => vec!["compose", "pyramid", "ui"],
         WorkloadKind::HeadroomV4 | WorkloadKind::HeadroomV4Tuned(_) => v4_pass_labels(entry.kind),
+        // `denoise` 05: эти строки сверяет `tests/saturation_plane_cut.rs`, в baseline их нет.
+        WorkloadKind::PlaneViewfinder { .. }
+        | WorkloadKind::PlaneCutUnshaded { .. }
+        | WorkloadKind::HeadroomV4WithStage { .. } => unreachable!("не baseline"),
         // Снимок: образцовая полоса по проходам и отрезки «до/после образца» и отделки (`photo::timing`).
         WorkloadKind::Still | WorkloadKind::StillTuned { .. } => isp_vulkan::photo::PhotoGpuPoint::span_labels(),
     }

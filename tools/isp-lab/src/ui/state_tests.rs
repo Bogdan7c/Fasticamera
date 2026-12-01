@@ -527,6 +527,7 @@ fn start_preset_selects_the_view_the_tab_and_asks_for_measures_only_with_an_open
         run_measures: true,
         set_a_file: None,
         frame: Some(7),
+        path: crate::config::StartPath::Quality,
     };
     let mut without_series = state_in(&root);
     without_series.drain_commands();
@@ -575,6 +576,7 @@ fn window_texts_avoid_glyphs_the_window_font_does_not_have() {
         include_str!("knobs.rs"),
         include_str!("alignment_format.rs"),
         include_str!("alignment_panel.rs"),
+        include_str!("stage_outcome_format.rs"),
     ];
     for source in sources {
         // Тексты в тестах (проверяющие самих себя) в расчёт не идут: смотрим только до блока тестов.

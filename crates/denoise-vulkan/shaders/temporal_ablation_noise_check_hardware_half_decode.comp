@@ -1,0 +1,6 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Опыт стенда насыщения (пакет H сессии 05, denoise-vulkan/src/ablation.rs): кандидат 1, встроенная распаковка f16, память f16.
+#define TEMPORAL_MEMORY_F16
+#define TEMPORAL_ABLATION_HARDWARE_HALF_DECODE
+#include "temporal_noise_check.glsl"

@@ -25,6 +25,8 @@ pub(super) enum ComparisonMode {
     AlignmentShutter,
     /// Совмещение: прошлый кадр в пурпурном, текущий в зелёном.
     AlignmentOverlay,
+    /// Сколько кадров сложила временная стадия набора A в каждой точке (карта накопления).
+    CountMapSetA,
 }
 
 /// Подписи сторон для углов кадра и пробы.
@@ -38,7 +40,7 @@ pub(super) struct SideLabels {
 
 impl ComparisonMode {
     /// Все режимы в порядке показа.
-    pub(super) const ALL: [Self; 9] = [
+    pub(super) const ALL: [Self; 10] = [
         Self::BeforeAfter,
         Self::TwoSetsShutter,
         Self::TwoSetsSideBySide,
@@ -48,6 +50,7 @@ impl ComparisonMode {
         Self::AlignmentDifference,
         Self::AlignmentShutter,
         Self::AlignmentOverlay,
+        Self::CountMapSetA,
     ];
 
     /// Режим, который выбирает стартовый вид запуска (`--start-view`).
@@ -60,6 +63,7 @@ impl ComparisonMode {
             StartView::Alignment => Self::AlignmentDifference,
             StartView::AlignmentShutter => Self::AlignmentShutter,
             StartView::AlignmentOverlay => Self::AlignmentOverlay,
+            StartView::CountMapSetA => Self::CountMapSetA,
         }
     }
 
@@ -75,6 +79,7 @@ impl ComparisonMode {
             Self::AlignmentDifference => "Совмещение: разность",
             Self::AlignmentShutter => "Совмещение: шторка без / с",
             Self::AlignmentOverlay => "Совмещение: наложение",
+            Self::CountMapSetA => "Сложилось кадров: набор A",
         }
     }
 
@@ -100,6 +105,11 @@ impl ComparisonMode {
             Self::AlignmentOverlay => {
                 "Прошлый кадр, перенесённый по ответу, в пурпурном; текущий — в зелёном. Где совпало — серый, \
                  где не попало — пурпурная и зелёная каёмка."
+            }
+            Self::CountMapSetA => {
+                "Сколько кадров сложила временная стадия набора A в каждой точке: чёрный — один кадр (память здесь \
+                 только что сброшена — движение, другой предмет), белый — предел накопления. Красный — насыщенные \
+                 отсчёты, тёмно-синий — памяти нет. Нужна включённая временная стадия в наборе A."
             }
         }
     }
@@ -167,6 +177,10 @@ impl ComparisonMode {
                 left: "—",
                 right: "наложение",
             },
+            Self::CountMapSetA => SideLabels {
+                left: "—",
+                right: "сложилось A",
+            },
         }
     }
 
@@ -195,7 +209,18 @@ impl ComparisonMode {
                 layout: ComparisonLayout::Shutter { split },
             },
             Self::AlignmentOverlay => Self::alignment_comparison(AlignmentDisplay::Overlay),
+            // Как «что убрано»: карта набора на всё окно, левая сторона не считается.
+            Self::CountMapSetA => Comparison {
+                left: SideSource::Product,
+                right: SideSource::CountMap(SettingsSlot::A),
+                layout: ComparisonLayout::Single(Side::Right),
+            },
         }
+    }
+
+    /// Показывает ли режим карту накопления (тогда под кадром — её легенда).
+    pub(super) fn shows_count_map(self) -> bool {
+        matches!(self, Self::CountMapSetA)
     }
 
     /// Вид «Совмещение» на всё окно (как «что убрано»: левая сторона не считается).
@@ -276,9 +301,14 @@ mod tests {
                 (true, false),
                 (false, false),
                 (false, true),
+                (false, false),
                 (false, false)
             ]
         );
+        assert!(ComparisonMode::CountMapSetA.shows_count_map() && !ComparisonMode::OnlySetA.shows_count_map());
+        let count_map = ComparisonMode::CountMapSetA.comparison(0.5);
+        assert_eq!(count_map.source(Side::Right), SideSource::CountMap(SettingsSlot::A));
+        assert_eq!(count_map.layout, ComparisonLayout::Single(Side::Right));
         assert!(ComparisonMode::RemovedBySetA.shows_removed() && !ComparisonMode::OnlySetA.shows_removed());
         assert!(ComparisonMode::AlignmentShutter.shows_alignment() && !ComparisonMode::OnlySetA.shows_alignment());
         // Усиление есть у серых разностей, у наложения его нет.

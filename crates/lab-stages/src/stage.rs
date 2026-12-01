@@ -11,8 +11,10 @@ use ash::vk;
 use gpu_vulkan::context::GpuContext;
 use isp_vulkan::quality::MosaicStage;
 
+use crate::choice::ChoiceId;
 use crate::descriptor::StageDescriptor;
-use crate::knob::{KnobId, KnobValue};
+use crate::facts::{MotionDemand, StageCountMap, StageFrameFacts, StageFrameOutcome};
+use crate::knob::{KnobId, KnobValue, StageKnobValue};
 
 /// Почему память стадии сброшена.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,7 +44,7 @@ pub enum StageMemoryState {
 /// Проверенные значения ручек одной стадии (по описанию стадии, в порядке её ручек).
 #[derive(Debug, Clone, PartialEq)]
 pub struct StageKnobs {
-    values: Vec<(KnobId, KnobValue)>,
+    values: Vec<(KnobId, StageKnobValue)>,
 }
 
 impl StageKnobs {
@@ -52,23 +54,39 @@ impl StageKnobs {
             values: descriptor
                 .knobs
                 .iter()
-                .map(|knob| (knob.id, knob.default_value()))
+                .map(|knob| (knob.id(), knob.default_value()))
                 .collect(),
         }
     }
 
-    /// Значение ручки; `None` — у стадии такой ручки нет (дефект вызывающего, не пользователя).
-    pub fn value(&self, knob: KnobId) -> Option<KnobValue> {
+    /// Значение ручки любого рода; `None` — у стадии такой ручки нет (дефект вызывающего, не пользователя).
+    pub fn get(&self, knob: KnobId) -> Option<StageKnobValue> {
         self.values.iter().find(|(id, _)| *id == knob).map(|(_, value)| *value)
     }
 
+    /// Число числовой ручки; `None` — такой ручки нет или она — выбор.
+    pub fn value(&self, knob: KnobId) -> Option<KnobValue> {
+        match self.get(knob)? {
+            StageKnobValue::Number(value) => Some(value),
+            StageKnobValue::Choice(_) => None,
+        }
+    }
+
+    /// Выбранная возможность ручки-выбора; `None` — такой ручки нет или она числовая.
+    pub fn choice(&self, knob: KnobId) -> Option<ChoiceId> {
+        match self.get(knob)? {
+            StageKnobValue::Choice(option) => Some(option),
+            StageKnobValue::Number(_) => None,
+        }
+    }
+
     /// Все значения в порядке ручек стадии.
-    pub fn iter(&self) -> impl Iterator<Item = (KnobId, KnobValue)> + '_ {
+    pub fn iter(&self) -> impl Iterator<Item = (KnobId, StageKnobValue)> + '_ {
         self.values.iter().copied()
     }
 
     /// Меняет значение уже проверенной ручки (проверку делает [`crate::SettingsSet`]).
-    pub(crate) fn set(&mut self, knob: KnobId, value: KnobValue) {
+    pub(crate) fn set(&mut self, knob: KnobId, value: StageKnobValue) {
         if let Some(slot) = self.values.iter_mut().find(|(id, _)| *id == knob) {
             slot.1 = value;
         }
@@ -88,6 +106,26 @@ pub trait LabStage: MosaicStage {
 
     /// Что сейчас в памяти.
     fn memory_state(&self) -> StageMemoryState;
+
+    /// Какое движение камеры нужно стадии в следующем кадре (по её ручке совмещения). Владелец цепочки спрашивает
+    /// только стадии, объявившие [`crate::StageInput::CameraMotion`]; по умолчанию движение не нужно.
+    fn motion_demand(&self) -> MotionDemand {
+        MotionDemand::None
+    }
+
+    /// Факты следующего кадра (до `check`/`record` шва). Стадии без входов сверх мозаики они не нужны: по
+    /// умолчанию ничего не делает.
+    fn prepare_frame(&mut self, _facts: &StageFrameFacts<'_>) {}
+
+    /// Что стадия сделала с последним записанным кадром. По умолчанию стадия об этом не рассказывает.
+    fn frame_outcome(&self) -> StageFrameOutcome {
+        StageFrameOutcome::NotReported
+    }
+
+    /// Карта «сколько кадров сложилось» последнего записанного кадра (`None` — у стадии её нет или кадров не было).
+    fn count_map(&self) -> Option<StageCountMap<'_>> {
+        None
+    }
 }
 
 /// Что нужно стадии, чтобы создать свои объекты GPU.

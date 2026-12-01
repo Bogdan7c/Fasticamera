@@ -1,0 +1,48 @@
+#version 450
+// Вид «Сложилось кадров» (план denoise, сессия 05): карта накопления временного слоя в картинку.
+//
+// Карта — f16 на отсчёт парами в 32-битных словах (младшая половина — чётный по строке отсчёт), раскладка
+// denoise-vulkan (`layout.rs`, `temporal_memory.glsl`):
+//   n >= 1 — эффективное число сложенных кадров; ЗНАК — метка насыщения (−n); 0 — памяти нет.
+//
+// Цвет:
+//   серый от чёрного (1 кадр: память здесь сброшена или только начата) до белого (предел накопления), линейно по n;
+//   насыщенные отсчёты — красные той же яркости; «памяти нет» — тёмно-синий.
+// Значения уже «для экрана» (сборка окна показывает их как есть), картинка fp16.
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform CountPush {
+    uint width;
+    uint height;
+    float limit_frames;
+} push;
+
+layout(set = 0, binding = 0, std430) readonly buffer CountPlane { uint words[]; } count_plane;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D target_image;
+
+// Цвет «памяти нет» (тёмно-синий: отличим и от чёрного «1 кадр», и от красного насыщения).
+const vec3 NO_MEMORY = vec3(0.05, 0.10, 0.35);
+
+void main() {
+    uint x = gl_GlobalInvocationID.x;
+    uint y = gl_GlobalInvocationID.y;
+    if (x >= push.width || y >= push.height) {
+        return;
+    }
+    uint index = y * push.width + x;
+    // unpackHalf2x16 переводит f16 в f32 точно (каждое f16 представимо в f32); округления тут нет.
+    vec2 pair = unpackHalf2x16(count_plane.words[index >> 1u]);
+    float signed_count = ((index & 1u) == 0u) ? pair.x : pair.y;
+    float frames = abs(signed_count);
+    vec3 shown;
+    if (frames == 0.0) {
+        shown = NO_MEMORY;
+    } else {
+        // Предел 1 — память не копится: весь кадр «1 кадр = предел», показываем белым.
+        float span = max(push.limit_frames - 1.0, 0.0);
+        float level = span > 0.0 ? clamp((frames - 1.0) / span, 0.0, 1.0) : 1.0;
+        shown = signed_count < 0.0 ? vec3(0.35 + 0.65 * level, 0.10 * level, 0.10 * level) : vec3(level);
+    }
+    imageStore(target_image, ivec2(x, y), vec4(shown, 1.0));
+}

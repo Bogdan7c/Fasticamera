@@ -43,6 +43,7 @@ pub(super) fn config(root: &std::path::Path) -> LabConfig {
         validation: ValidationChoice::Full,
         gpu_wait: Duration::from_secs(10),
         motion_profile: crate::config::default_motion_profile_path(),
+        noise_table: crate::config::default_noise_table_path(),
         snapshot: None,
         snapshot_size: crate::config::DEFAULT_SNAPSHOT_SIZE,
         open_series: None,
@@ -206,7 +207,17 @@ fn viewfinder_side_equals_the_product_fused_pass_bit_for_bit() {
     let dir = TestDir::new("viewfinder");
     let Some(mut kit) = kit_or_skip(dir.path()) else { return };
     let mut series = open(&dir, [defaults(), defaults()]);
-    run_frame(&mut kit, &mut series, 0, true, None, &[], IspPath::Viewfinder).unwrap();
+    // Сторона «продукт» на пути видоискателя — слитый проход.
+    run_frame(
+        &mut kit,
+        &mut series,
+        0,
+        true,
+        None,
+        &[SideSource::Product],
+        IspPath::Viewfinder,
+    )
+    .unwrap();
     let image = series.sides.existing_viewfinder().unwrap().image().unwrap();
     let lab = read_storage_image_rgba(image.storage_image(), image.current_use()).unwrap();
 
@@ -693,13 +704,13 @@ fn stage_memory_continues_across_a_named_recording_gap() {
     }
     // Кадр с индексом 2 записан после пропуска, но он следующий по порядку: память набрала все 4 кадра.
     assert!(
-        series.sides.memory_report().contains(&(
+        series.sides.memory_report(IspPath::Quality).contains(&(
             SideSource::SetA,
             ECHO.id,
             lab_stages::StageMemoryState::Holding { frames: 4 }
         )),
         "{:?}",
-        series.sides.memory_report()
+        series.sides.memory_report(IspPath::Quality)
     );
     assert_no_validation_errors(&kit);
 }

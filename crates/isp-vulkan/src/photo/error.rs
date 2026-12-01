@@ -76,6 +76,10 @@ impl From<QualityError> for PhotoError {
             QualityError::LensShadingMap(map) => Self::LensShadingMap(map),
             QualityError::LookLut(lut) => Self::LookLut(lut),
             QualityError::UnsupportedOutputProfile(profile) => Self::UnsupportedOutputProfile(profile),
+            // Снимок передним проходом плоскости не пользуется; если путь когда-нибудь появится, это ошибка порядка вызовов.
+            QualityError::NormalizedPlaneNotWritten => Self::OutOfOrder {
+                what: "нормированная плоскость прочитана до первой записи переднего прохода",
+            },
         }
     }
 }

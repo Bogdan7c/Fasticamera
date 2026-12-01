@@ -9,6 +9,7 @@ use isp_vulkan::quality::QualityError;
 use crate::descriptor::StageDescriptor;
 use crate::knob::KnobSpecError;
 use crate::stage::{LabStage, StageGpuSetup};
+use crate::stages::temporal::{clamp, noise_check};
 use crate::stages::{passthrough, teaching_echo, teaching_neighbour_mean};
 
 /// Ошибка создания стадии.
@@ -49,6 +50,9 @@ pub const BUILTIN_STAGES: &[StageFactory] = &[
     passthrough::FACTORY,
     teaching_echo::FACTORY,
     teaching_neighbour_mean::FACTORY,
+    // Кандидаты временного слоя шумодава (сессия 05).
+    noise_check::FACTORY,
+    clamp::FACTORY,
 ];
 
 /// Реестр стадий (обычно [`StageRegistry::builtin`]; тесты подают свой список).

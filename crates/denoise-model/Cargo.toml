@@ -1,0 +1,17 @@
+[package]
+name = "denoise-model"
+description = "Эталон временного слоя шумодава на CPU: факты кадра (пороги шума, совмещение, экспозиция), правила памяти прошлых кадров, плоскости мозаики, выборка истории по своему цвету и рамка сложения (план denoise, сессия 05)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+camera-contract.workspace = true
+noise-model.workspace = true
+camera-motion.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

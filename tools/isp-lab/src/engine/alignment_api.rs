@@ -82,6 +82,42 @@ pub enum AlignmentUnavailable {
     Planes(String),
 }
 
+impl AlignmentUnavailable {
+    /// Причина словами (окно, исход кадра стадии): почему серию или кадр совместить нельзя.
+    pub fn describe(&self) -> String {
+        match self {
+            AlignmentUnavailable::ProfileNotLoaded(text) => format!("Нет профиля движения: {text}"),
+            AlignmentUnavailable::CameraNotInProfile(camera) => {
+                format!("Камеры {camera} нет в профиле движения: геометрию взять негде.")
+            }
+            AlignmentUnavailable::Geometry(text) => format!("Геометрия камеры не получилась: {text}"),
+            AlignmentUnavailable::UnsupportedLayout(text) => format!("Серия не годится для совмещения: {text}"),
+            AlignmentUnavailable::TimingIncomplete(error) => {
+                format!("Нет времени кадра: {error}. Без него гироскоп не привязать к кадру.")
+            }
+            AlignmentUnavailable::Pyramid(failure) => {
+                format!("Яркость кадра не построилась: {}", image_failure_text(*failure))
+            }
+            AlignmentUnavailable::MosaicUnreadable(text) => format!("Мозаика кадра не распаковалась: {text}"),
+            AlignmentUnavailable::PreviousFrameUnreadable(text) => format!("Прошлый кадр не прочитался: {text}"),
+            AlignmentUnavailable::Planes(text) => format!("Картинка вида не собралась: {text}"),
+        }
+    }
+}
+
+/// Почему картинке нельзя верить, словами.
+pub fn image_failure_text(failure: ImageFailure) -> String {
+    match failure {
+        ImageFailure::SizeMismatch => "кадры разного размера".to_owned(),
+        ImageFailure::FrameTooSmall => "кадр мал для пирамиды и сетки плиток".to_owned(),
+        ImageFailure::InvalidSettings(error) => format!("настройки совмещения непригодны: {error}"),
+        ImageFailure::PyramidSettingsMismatch => "пирамида построена под другие настройки совмещения".to_owned(),
+        ImageFailure::TooFewInliers { inliers, usable, total } => {
+            format!("согласных плиток {inliers} из {usable} годных (всего {total}): фактуры мало или всё движется")
+        }
+    }
+}
+
 /// Сдвиг в пикселях RAW-буфера.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PixelShift {

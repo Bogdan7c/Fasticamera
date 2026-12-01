@@ -265,6 +265,22 @@ impl ViewfinderSaturation {
         &self.isp
     }
 
+    /// Память GPU работы по долям (см. `memory`): упакованный кадр RAW10 и картинка видоискателя (после первого кадра).
+    pub fn gpu_memory(&self) -> super::memory::GpuMemoryReport {
+        let mut report = super::memory::GpuMemoryReport::default();
+        let size = self.config.frame_size;
+        let row_stride = u64::from(size.width / 4 * 5 + self.config.raw10_row_padding_bytes);
+        report.push("raw_frames", row_stride * u64::from(size.height));
+        if let Some(image) = self.isp.image() {
+            let capacity = image.extent();
+            report.push(
+                "viewfinder_image",
+                super::memory::image_bytes(capacity.width, capacity.height, image.format()),
+            );
+        }
+        report
+    }
+
     fn record_inner(&mut self, recording: FrameRecording) -> Result<(), SaturationWorkError> {
         let slot = recording.slot().index();
         let slots = self.isp.frame_slots();

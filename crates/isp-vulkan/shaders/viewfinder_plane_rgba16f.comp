@@ -1,0 +1,8 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// ISP видоискателя: вход — нормированная плоскость мозаики f32, выход — storage-картинка формата rgba16f
+// (см. viewfinder_isp.glsl и viewfinder_source_plane.glsl).
+#define VIEWFINDER_SOURCE_NORMALIZED_PLANE
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D viewfinder_image;
+#include "viewfinder_isp.glsl"
+#include "viewfinder_source_plane.glsl"

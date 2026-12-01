@@ -4,16 +4,20 @@
 //!
 //! Картинка берётся из снимка движка (`EngineSnapshot::picture`) — тот же RGBA8, что окно кладёт в текстуру;
 //! вид выставляется так, как его выставило бы окно при запуске (вписать, поворот «как на экране телефона»).
+//!
+//! Как окно при запуске, снимок принимает путь ISP (`--start-path`) и набор A из каталога наборов
+//! (`--start-set-a`). Текст снимка называет исходы стадий и скорость обработки кадров снимка (разбег памяти стадий
+//! `--warmup-frames` и показанный кадр, с чтением с диска).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::config::LabConfig;
 use crate::engine::EngineHandle;
-use crate::engine::api::{Comparison, EngineCommand, EngineSnapshot, ScopesTarget};
+use crate::engine::api::{Comparison, EngineCommand, EngineSnapshot, IspPath, ScopesTarget, SettingsSlot};
 use crate::playback::PlaybackCommand;
 use crate::png_writer::{PngError, encode_rgba8};
-use crate::ui::{snapshot_comparison, snapshot_text};
+use crate::ui::{ProcessingSpeed, SettingsFileError, SnapshotRun, load_settings, snapshot_comparison, snapshot_text};
 use crate::view::{PixelExtent, ViewTransform};
 
 /// Сколько ждать движок на каждый шаг снимка (открытие серии, кадр 12 Мп, перемотка).
@@ -39,6 +43,9 @@ pub enum SnapshotError {
     /// PNG не закодировался.
     #[error(transparent)]
     Png(#[from] PngError),
+    /// Набор A не загрузился (`--start-set-a`).
+    #[error("набор A: {0}")]
+    SetA(#[from] SettingsFileError),
     /// Файл не записался.
     #[error("запись {path}: {source}")]
     Write {
@@ -60,6 +67,12 @@ pub struct SnapshotJob {
     pub size: PixelExtent,
     /// Кадр (`None` — первый).
     pub frame: Option<u64>,
+    /// Путь ISP.
+    pub path: IspPath,
+    /// Набор A (`None` — умолчания: все стадии выключены).
+    pub set_a: Option<lab_stages::SettingsSet>,
+    /// Кадров разбега памяти стадий перед показанным (как у движка, для строки скорости).
+    pub warmup_frames: u64,
 }
 
 /// Снимает вид по настройкам запуска и пишет файлы. `Ok(false)`-подобных исходов нет: любая беда — ошибка.
@@ -68,22 +81,45 @@ pub fn run(config: &LabConfig) -> Result<(), SnapshotError> {
         return Ok(());
     };
     let series = config.open_series.clone().ok_or(SnapshotError::NoSeries)?;
+    let set_a = match &config.start.set_a_file {
+        Some(name) => Some(load_settings(
+            &config.settings_dir,
+            name,
+            &lab_stages::StageRegistry::builtin(),
+        )?),
+        None => None,
+    };
     let job = SnapshotJob {
         series,
         comparison: snapshot_comparison(config.start.view),
         size: config.snapshot_size,
         frame: config.start.frame,
+        path: crate::ui::start_isp_path(config.start.path),
+        set_a,
+        warmup_frames: config.pause_warmup_frames,
     };
     let engine = EngineHandle::spawn(config.clone(), Box::new(|| {}))?;
-    let snapshot = capture(&engine, &job)?;
-    write_files(output, &snapshot)
+    let (snapshot, speed) = capture(&engine, &job)?;
+    let run = SnapshotRun {
+        comparison: job.comparison,
+        speed: Some(speed),
+    };
+    write_files(output, &snapshot, &run)
 }
 
-/// Просит у движка вид и ждёт картинку нужного кадра.
-pub fn capture(engine: &EngineHandle, job: &SnapshotJob) -> Result<EngineSnapshot, SnapshotError> {
+/// Просит у движка вид и ждёт картинку нужного кадра. Вместе со снимком — скорость обработки кадра снимка (от
+/// просьбы показать кадр до картинки).
+pub fn capture(engine: &EngineHandle, job: &SnapshotJob) -> Result<(EngineSnapshot, ProcessingSpeed), SnapshotError> {
     engine.send(EngineCommand::SetViewport(job.size));
     // Приборы для снимка не нужны: лишняя цепочка ISP на кадр.
     engine.send(EngineCommand::SetScopes(ScopesTarget::Off));
+    engine.send(EngineCommand::SetPath(job.path));
+    if let Some(settings) = &job.set_a {
+        engine.send(EngineCommand::SetSettings {
+            slot: SettingsSlot::A,
+            settings: settings.clone(),
+        });
+    }
     engine.send(EngineCommand::SetComparison(job.comparison));
     engine.send(EngineCommand::OpenSeries(job.series.clone()));
     let opened = wait_until(
@@ -102,6 +138,7 @@ pub fn capture(engine: &EngineHandle, job: &SnapshotJob) -> Result<EngineSnapsho
         series.upright_rotation,
     )));
     let target = job.frame.unwrap_or(0);
+    let started = Instant::now();
     if target != 0 {
         engine.send(EngineCommand::Playback(PlaybackCommand::Seek(target)));
     }
@@ -109,7 +146,7 @@ pub fn capture(engine: &EngineHandle, job: &SnapshotJob) -> Result<EngineSnapsho
     let alignment_shown = [job.comparison.left, job.comparison.right]
         .iter()
         .any(|source| source.alignment_display().is_some());
-    wait_until(engine, "кадра и картинки вида", |snapshot| {
+    let shown = wait_until(engine, "кадра и картинки вида", |snapshot| {
         snapshot.frame.as_ref().is_some_and(|frame| frame.index == target)
             && snapshot
                 .picture
@@ -120,7 +157,19 @@ pub fn capture(engine: &EngineHandle, job: &SnapshotJob) -> Result<EngineSnapsho
                     .alignment
                     .as_ref()
                     .is_some_and(|report| report.frame_index == target))
-    })
+    })?;
+    // Перемотка на кадр N пересчитывает разбег (до `warmup_frames` кадров перед N) и сам кадр; первый кадр серии
+    // — только он (и он уже был при открытии: тогда время — пересборка картинки).
+    let frames = if target == 0 {
+        1
+    } else {
+        target.min(job.warmup_frames) + 1
+    };
+    let speed = ProcessingSpeed {
+        frames,
+        seconds: started.elapsed().as_secs_f64(),
+    };
+    Ok((shown, speed))
 }
 
 fn wait_until(
@@ -145,7 +194,7 @@ fn wait_until(
 }
 
 /// Пишет PNG и `<out>.txt` (имя файла с добавленным `.txt`).
-pub fn write_files(output: &Path, snapshot: &EngineSnapshot) -> Result<(), SnapshotError> {
+pub fn write_files(output: &Path, snapshot: &EngineSnapshot, run: &SnapshotRun) -> Result<(), SnapshotError> {
     let picture = snapshot
         .picture
         .as_ref()
@@ -154,7 +203,7 @@ pub fn write_files(output: &Path, snapshot: &EngineSnapshot) -> Result<(), Snaps
     write(output, &png)?;
     let mut text_path = output.as_os_str().to_owned();
     text_path.push(".txt");
-    write(Path::new(&text_path), snapshot_text(snapshot).as_bytes())
+    write(Path::new(&text_path), snapshot_text(snapshot, run).as_bytes())
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), SnapshotError> {

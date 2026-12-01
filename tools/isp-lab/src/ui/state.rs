@@ -273,6 +273,7 @@ impl UiState {
     /// Применяет стартовые настройки окна (`--start-view`, `--start-tab`, `--run-measures`). Меры сразу после
     /// запуска считаются, только если серия открыта аргументом `--open` (иначе считать не по чему).
     pub(super) fn apply_start_preset(&mut self, preset: &StartPreset, series_opened: bool) {
+        self.set_path(start_isp_path(preset.path));
         self.set_mode(ComparisonMode::from_start_view(preset.view));
         self.bottom_tab = match preset.tab {
             // Приборы — умолчание вкладки; у вида «Совмещение» умолчание — его числа.
@@ -577,3 +578,11 @@ fn slot_name(slot: SettingsSlot) -> &'static str {
 #[cfg(test)]
 #[path = "state_tests.rs"]
 mod tests;
+
+/// Путь ISP стартового аргумента `--start-path` (тот же выбор у окна и у снимка без окна).
+pub fn start_isp_path(path: crate::config::StartPath) -> IspPath {
+    match path {
+        crate::config::StartPath::Quality => IspPath::Quality,
+        crate::config::StartPath::Viewfinder => IspPath::Viewfinder,
+    }
+}

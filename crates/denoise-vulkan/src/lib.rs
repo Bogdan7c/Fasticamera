@@ -1,0 +1,36 @@
+//! Временной слой шумодава на GPU (план `denoise`, сессия 05): стадия шва V4 «над мозаикой»
+//! (`isp_vulkan::quality::MosaicStage`), которая складывает текущий кадр с памятью прошлых кадров.
+//!
+//! # Кто чем владеет
+//! * Этот crate — GPU-состоянием: память прошлых кадров, карта «сколько кадров сложилось» с меткой насыщения,
+//!   uniform-блоки кадров, пайплайны ([`TemporalDenoiser`], раскладка — [`layout`]).
+//! * [`ablation`] — опыты стенда насыщения над шейдерами слоя (свой SPIR-V у опыта, продукт их не видит;
+//!   `TemporalDenoiser::new_with_ablation`).
+//! * `denoise-model` — правилами: учёт памяти (`MemoryLedger`: сложить или начать заново, и почему), единицы
+//!   памяти, выборка истории по своему цвету, правила кандидатов (`TemporalVariant`). Шейдеры повторяют их строка в
+//!   строку и сверяются с ними паритетом (`tests/`), источник истины — CPU.
+//!
+//! # Кандидаты
+//! [`TemporalVariant`] — семейство вариантов (перечисление, DN15/DN63), у каждого свой шейдер, свои пайплайны (все
+//! созданы в `TemporalDenoiser::new`) и свой режим шва:
+//! * кандидат 1 «проверка по модели шума» (`shaders/temporal_noise_check.glsl`) — `InPlace`;
+//! * кандидат 2 «зажим к окрестности» (`shaders/temporal_neighbourhood_clamp.glsl`) — `ReadNeighbours`: читает соседей
+//!   текущего кадра прямо из буфера входа, выход пишет целиком.
+
+pub mod ablation;
+mod denoiser;
+pub mod frame;
+pub mod layout;
+mod pipelines;
+mod shaders;
+mod uniforms;
+
+pub use denoise_model::{ClampParams, NoiseCheckParams, TemporalParams, TemporalVariant};
+pub use denoiser::{HistoryView, TemporalCreateError, TemporalDenoiser, TemporalDenoiserConfig, TemporalMemoryBytes};
+pub use frame::{TemporalFrameFacts, TemporalOutcome, TemporalRefusal};
+pub use layout::{CountSample, HistoryPrecision};
+pub use uniforms::FRAME_UNIFORM_BYTES;
+
+/// Сколько пайплайнов создаёт слой (все — в `TemporalDenoiser::new`): два начала памяти (по режиму шва) + варианты ×
+/// способы выборки.
+pub const PIPELINES_PER_DENOISER: usize = pipelines::TemporalPipelines::COUNT;

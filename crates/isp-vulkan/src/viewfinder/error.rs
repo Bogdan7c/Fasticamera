@@ -8,10 +8,12 @@ use isp_model::image::DisplayGamut;
 use isp_model::params::IspParamsVersion;
 use isp_model::statistics::{InvalidAwbStatistics, TileCountMismatch};
 
+use super::stages::IspStage;
 use crate::frame_style::FrameStyleError;
 use crate::lens_shading_map::{LensShadingMapBufferError, LensShadingMapError};
 use crate::look::LookLutError;
 use crate::look::lut_buffer::LookLutBufferError;
+use crate::normalized_plane::NormalizedPlaneError;
 
 /// Почему кадр нельзя обработать (или объект нельзя создать).
 #[derive(Debug, PartialEq, thiserror::Error)]
@@ -80,6 +82,22 @@ pub enum ViewfinderError {
     /// Ошибка GPU-набора.
     #[error("GPU: {0}")]
     Gpu(#[from] GpuError),
+    /// Кадр из нормированной плоскости просит статистику AWB: у плоскости нет отсчёта ДО виньетирования (по нему
+    /// судится пересвет), поэтому честно посчитать её здесь нельзя. Статистику считает проход, пишущий плоскость.
+    #[error("статистика AWB не считается по нормированной плоскости: её считает проход, который пишет плоскость")]
+    AwbStatisticsNeedCameraSource,
+    /// Кадр из нормированной плоскости выключил стадию, которую уже сделал проход, писавший плоскость (уровни,
+    /// виньетирование, баланс белого): выключить её здесь нельзя, а молча проигнорировать выключатель — обман A/B.
+    #[error(
+        "стадию {stage:?} уже применил проход, писавший нормированную плоскость: у кадра плоскости её не выключить"
+    )]
+    StageAppliedByPlaneWriter {
+        /// Выключенная стадия.
+        stage: IspStage,
+    },
+    /// Нормированная плоскость не подходит к кадру: размер буфера, нечётный размер или не та полезная область.
+    #[error("нормированная плоскость: {0}")]
+    NormalizedPlane(#[from] NormalizedPlaneError),
 }
 
 impl From<LensShadingMapBufferError> for ViewfinderError {

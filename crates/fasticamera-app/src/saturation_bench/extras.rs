@@ -1,13 +1,16 @@
 //! Дополнительные факты строки стенда, которых нет у обычного замера цены (сессия 14o): паритет с эталоном, размер
-//! картинки прибора, счётчик созданных пайплайнов.
+//! картинки прибора, счётчик созданных пайплайнов, память GPU (`denoise` 05).
 //!
 //! Всё это лежит в ОДНОМ значении с умолчанием «ничего»: обычная работа, как и прежде, не знает про них, а новые поля
 //! строки не требуют правки каждой подставной работы в тестах.
 
 use serde::Serialize;
 
-use super::pair_comparison::PairPicture;
+use isp_vulkan::saturation::GpuMemoryReport;
+
+use super::pair_comparison::{PairGateCheck, PairPicture};
 use super::parity_report::ParityOutcome;
+use super::stage_parity::StageParityOutcome;
 
 /// Размер картинки цветового прибора в пикселях, на котором мерила работа `scopes_*`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -39,4 +42,12 @@ pub struct WorkloadExtras {
     pub pipelines_created_during_run: Option<u64>,
     /// Картинка строки для пар «эталон и вариант» (04a): член пары без картинки — нарушение `no_picture`.
     pub pair_picture: PairPicture,
+    /// Ворота пары у строки-варианта (`denoise` 05, пакет I): отличие сверх допуска пары — нарушение `pair_gate`.
+    pub pair_gate: PairGateCheck,
+    /// Память GPU работы по долям (`denoise` 05): только у строк групп, которые её пишут
+    /// (`WorkloadGroup::reports_gpu_memory`); в строке результата — итог в МиБ (`summary::gpu_memory_rows`).
+    pub gpu_memory: Option<GpuMemoryReport>,
+    /// Паритет стадии-кандидата с эталоном CPU на устройстве (`denoise` 05, G2): только у строк со стадией-кандидатом,
+    /// чья фабрика паритет умеет; провал — нарушение строки `stage_parity` (`WorkloadRow::violation`).
+    pub stage_parity: Option<StageParityOutcome>,
 }

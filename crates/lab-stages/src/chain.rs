@@ -23,7 +23,8 @@ use isp_vulkan::quality::{
 };
 
 use crate::chain_route::{ChainBuffer, StageStep, chain_access, plan_steps};
-use crate::descriptor::StageId;
+use crate::descriptor::{StageId, StageInput};
+use crate::facts::{MotionDemands, StageCountMap, StageFrameFacts, StageFrameOutcome};
 use crate::registry::{StageCreateError, StageRegistry};
 use crate::settings::{SettingsSet, StageActivity};
 use crate::stage::{LabStage, MemoryReset, StageGpuSetup, StageMemoryState};
@@ -118,6 +119,41 @@ impl StageChain {
             .iter()
             .map(|entry| (entry.stage.descriptor().id, entry.stage.memory_state()))
             .collect()
+    }
+
+    /// Какие ответы о движении камеры нужны включённым стадиям в следующем кадре. Спрашиваются только стадии,
+    /// объявившие вход [`StageInput::CameraMotion`]: для остальных движение не считается вовсе.
+    pub fn motion_demands(&self) -> MotionDemands {
+        let mut demands = MotionDemands::default();
+        for entry in self.enabled() {
+            if entry.stage.descriptor().declares(StageInput::CameraMotion) {
+                demands.include(entry.stage.motion_demand());
+            }
+        }
+        demands
+    }
+
+    /// Подаёт факты следующего кадра включённым стадиям (до записи кадра). Выключенным не подаёт: их память
+    /// при включении начнётся заново ([`MemoryReset::Reenabled`]).
+    pub fn prepare_frame(&mut self, facts: &StageFrameFacts<'_>) {
+        for entry in &mut self.entries {
+            if entry.activity == StageActivity::Enabled {
+                entry.stage.prepare_frame(facts);
+            }
+        }
+    }
+
+    /// Что каждая включённая стадия сделала с последним кадром (учебные стадии — `NotReported`).
+    pub fn frame_outcomes(&self) -> Vec<(StageId, StageFrameOutcome)> {
+        self.enabled()
+            .map(|entry| (entry.stage.descriptor().id, entry.stage.frame_outcome()))
+            .collect()
+    }
+
+    /// Карта «сколько кадров сложилось» первой по порядку включённой стадии, у которой она есть.
+    pub fn count_map(&self) -> Option<(StageId, StageCountMap<'_>)> {
+        self.enabled()
+            .find_map(|entry| entry.stage.count_map().map(|map| (entry.stage.descriptor().id, map)))
     }
 
     fn enabled(&self) -> impl Iterator<Item = &ChainEntry> {

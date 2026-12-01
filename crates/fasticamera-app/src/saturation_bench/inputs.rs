@@ -130,6 +130,17 @@ impl ProductInputs {
         self.resolve_recipe(pipeline, self.recipe.clone())
     }
 
+    /// Параметры ISP для конвейера как у [`Self::params`], но с выключенной коррекцией виньетирования (опыт налога
+    /// разреза `denoise` 05: цена разреза отдельно от обхода карты теней по отсчётам). Стадия в параметрах — «пропуск
+    /// по управлению», поэтому её вырезают из прохода сами конвейеры, а не набор стадий стенда.
+    pub fn params_without_lens_shading(&self, pipeline: PipelineKind) -> Result<IspParams, SaturationWorkError> {
+        let recipe = ProductParamsRecipe {
+            lens_shading: LensShadingControl::Disabled,
+            ..self.recipe.clone()
+        };
+        self.resolve_recipe(pipeline, recipe)
+    }
+
     /// Параметры ISP для конвейера, но с основой тона ДРУГОЙ модели: секция модели берётся из конфига продукта тем же
     /// `tone_base_for`, что у видоискателя и снимка; ручки, вид и всё остальное — как у [`Self::params`].
     pub fn params_with_tone_model(
