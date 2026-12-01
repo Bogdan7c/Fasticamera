@@ -186,6 +186,9 @@ fn every_motion_unavailable_reason_restarts_with_that_reason() {
         NoMotionReason::TooLarge {
             center_shift: PixelDistance(300.0),
         },
+        NoMotionReason::ExcessiveMotionBlur {
+            blur_px: PixelDistance(35.0),
+        },
         NoMotionReason::NoEvidence {
             gyro: GyroUnavailable::NoSamples,
             image: ImageVerdict::NotProvided,

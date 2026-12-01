@@ -69,6 +69,8 @@ pub enum MotionConfigError {
     RollingShutterBandsOutOfRange { configured: u32 },
     #[error("предел сдвига середины кадра должен быть положительным числом")]
     NonPositiveCenterShiftLimit,
+    #[error("предел смаза за выдержку должен быть положительным числом")]
+    NonPositiveExposureBlurLimit,
     #[error("правило ошибки «только гироскоп» ({rule:?}): пол и доля — неотрицательные числа")]
     InvalidGyroOnlyError { rule: GyroOnlyRule },
     #[error("совмещение по картинке: {0}")]
@@ -104,6 +106,9 @@ impl MotionLimits {
     pub fn validate(&self) -> Result<(), MotionConfigError> {
         if !is_positive(self.max_center_shift_px) {
             return Err(MotionConfigError::NonPositiveCenterShiftLimit);
+        }
+        if !is_positive(self.max_exposure_blur_px) {
+            return Err(MotionConfigError::NonPositiveExposureBlurLimit);
         }
         let rules = [
             (self.gyro_only_without_stabilization, GyroOnlyRule::WithoutStabilization),

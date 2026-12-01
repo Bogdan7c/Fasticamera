@@ -284,6 +284,7 @@ dependencies = [
  "libc",
  "look-contract",
  "look-presets",
+ "motion-vulkan",
  "noise-model",
  "photo-output",
  "raw-frame-stream",
@@ -546,6 +547,20 @@ dependencies = [
  "raw-series",
  "serde",
  "serde_json",
+ "shell-contract",
+ "thiserror",
+]
+
+[[package]]
+name = "motion-vulkan"
+version = "0.1.0"
+dependencies = [
+ "ash",
+ "camera-contract",
+ "camera-motion",
+ "gpu-vulkan",
+ "noise-calibration",
+ "raw-series",
  "shell-contract",
  "thiserror",
 ]

@@ -172,6 +172,7 @@ pub fn picture_source(kind: WorkloadKind) -> PictureSource {
         | WorkloadKind::HeadroomV4
         | WorkloadKind::HeadroomV4Tuned(_)
         | WorkloadKind::HeadroomV4WithStage { .. }
+        | WorkloadKind::MotionAlign { .. }
         | WorkloadKind::Still
         | WorkloadKind::StillTuned { .. } => PictureSource::NotGiven,
     }

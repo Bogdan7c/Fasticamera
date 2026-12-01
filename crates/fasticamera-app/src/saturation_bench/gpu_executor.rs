@@ -46,6 +46,7 @@ use super::still_variant::StillTuning;
 use super::viewfinder_variant;
 
 mod look_work;
+mod motion_work;
 mod pair_pixels;
 mod pipeline_watch;
 mod scene_choice;
@@ -369,6 +370,7 @@ impl GpuWorkloadExecutor {
             WorkloadKind::PlaneViewfinder { stage } => self.build_plane_viewfinder(stage, scene),
             WorkloadKind::PlaneCutUnshaded { path } => self.build_plane_cut_unshaded(path, scene),
             WorkloadKind::HeadroomV4WithStage { stage } => self.build_headroom_with_stage(stage, scene),
+            WorkloadKind::MotionAlign { resolution, variant } => self.build_motion_align(resolution, variant),
         }
     }
 

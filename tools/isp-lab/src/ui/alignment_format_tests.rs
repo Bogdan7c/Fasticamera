@@ -160,6 +160,13 @@ fn every_way_to_have_no_answer_names_its_reason_in_russian() {
         center_shift: PixelDistance(312.0),
     })));
     assert!(too_large.status.contains("312,0 px"), "{}", too_large.status);
+
+    let blurred = alignment_text(&report_with(AlignmentOutcome::NoMotion(
+        NoMotionReason::ExcessiveMotionBlur {
+            blur_px: PixelDistance(42.5),
+        },
+    )));
+    assert!(blurred.status.contains("42,5 px"), "{}", blurred.status);
 }
 
 #[test]

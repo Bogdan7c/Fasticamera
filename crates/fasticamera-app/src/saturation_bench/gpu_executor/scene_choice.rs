@@ -69,6 +69,8 @@ pub(super) fn scene_override(kind: WorkloadKind, scene: BenchScene) -> Result<Sc
         WorkloadKind::Display { .. } => Err("display"),
         // Паритет: числа считает линейка на своих сценах, сцена прохода ничего бы не значила.
         WorkloadKind::LookParity { .. } => Err("look_parity"),
+        // GPU-совмещение работает на собственной синтетике мозаики/пирамиды.
+        WorkloadKind::MotionAlign { .. } => Err("motion_align"),
     };
     match (scene, probe_capable) {
         (BenchScene::KindDefault, _) => Ok(SceneOverride::KeepKindDefault),

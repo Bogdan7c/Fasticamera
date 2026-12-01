@@ -73,3 +73,78 @@ fn degenerate_system_is_reported_instead_of_a_silent_zero_step() {
     let refinement = refine_on_level(&flat, &patch, TileFlow::START, limits, 1.0).expect("плитка в кадре");
     assert_eq!(refinement.ending, LevelEnding::SystemDegenerate);
 }
+
+#[test]
+fn monotonic_drift_does_not_falsely_converge_even_with_small_steps() {
+    // Пологий нелинейный профиль: на 2 итерациях шаг ~0,15 px идёт строго в одном направлении
+    // (сдвиг 2,2 px слишком велик для одного линейного шага на волне частоты 0,7 рад/пикс):
+    // без проверки разворота и сужения порога (0,25 → 0,10) плитка ложно считалась сошедшейся.
+    let make_wave = |shift_x: f64| LumaLevel {
+        pixels: (0..SIDE * SIDE)
+            .map(|i| {
+                let (x, y) = ((i % SIDE) as f64 + shift_x, (i / SIDE) as f64);
+                (500.0 + 40.0 * (x * 0.7).sin() + 15.0 * (y * 0.15).cos()) as f32
+            })
+            .collect(),
+        ..noise_level(1)
+    };
+    let reference = make_wave(0.0);
+    let target = make_wave(2.2);
+    let tile = TileBounds {
+        x_start: 20,
+        x_end: 60,
+        y_start: 20,
+        y_end: 60,
+    };
+    let patch = TilePatch::build(&target, &reference, &tile, &TargetToReference::IDENTITY);
+    let limits = FlowIterationLimits {
+        max_iterations: 2,
+        convergence_level_px: 0.01,
+    };
+    let refinement = refine_on_level(&reference, &patch, TileFlow::START, limits, 0.0).expect("плитка в кадре");
+    assert_eq!(
+        refinement.ending,
+        LevelEnding::IterationLimitReached,
+        "монотонный дрейф без разворота не должен ложно сходиться"
+    );
+}
+
+#[test]
+fn kink_oscillation_damps_and_converges_cleanly() {
+    // На зашумлённой границе целого пикселя поправка шума создаёт излом стоимости;
+    // половинное демпфирование при развороте сходится быстро и точно на границу.
+    let make_step_edge = |seed, shift_x: f64| {
+        let mut rng = Rng::new(seed);
+        LumaLevel {
+            width: SIDE,
+            height: SIDE,
+            pixels: (0..SIDE * SIDE)
+                .map(|i| {
+                    let x = (i % SIDE) as f64 + shift_x;
+                    let y = (i / SIDE) as f64;
+                    let signal = 500.0 + 18.0 * (x * 0.25).sin() + 12.0 * (y * 0.2).cos();
+                    (signal + 4.0 * rng.gaussian()) as f32
+                })
+                .collect(),
+            buffer_px_per_pixel: 2.0,
+            origin_in_buffer: BufferPoint::new(0.0, 0.0),
+        }
+    };
+    let reference = make_step_edge(101, 0.0);
+    let target = make_step_edge(102, 1.0);
+    let tile = TileBounds {
+        x_start: 20,
+        x_end: 80,
+        y_start: 20,
+        y_end: 80,
+    };
+    let patch = TilePatch::build(&target, &reference, &tile, &TargetToReference::IDENTITY);
+    let limits = FlowIterationLimits {
+        max_iterations: 12,
+        convergence_level_px: 0.01,
+    };
+    let refinement = refine_on_level(&reference, &patch, TileFlow::START, limits, 4.0).expect("плитка в кадре");
+    assert_eq!(refinement.ending, LevelEnding::Converged);
+    let dx = refinement.flow.offset_buffer_px.0 / 2.0;
+    assert!((dx - 1.0).abs() < 0.15, "dx={dx}");
+}

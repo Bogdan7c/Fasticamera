@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::bench_stage::StageChoice;
-use super::catalog::{CatalogEntry, WorkloadKind, find_entry};
+use super::catalog::{CatalogEntry, MotionAlignVariant, WorkloadKind, find_entry};
 use super::digest_report::{DigestOutcome, NO_DIGEST_CELL};
 use super::inputs::{LookSummary, SensorSource};
 use super::parity_report::ParityOutcome;
@@ -106,7 +106,7 @@ fn is_parity_kind(kind: WorkloadKind) -> bool {
     matches!(kind, WorkloadKind::LookParity { .. })
 }
 
-/// Строка со стадией-кандидатом: у неё паритет стадии на устройстве (`stage_parity`, `denoise` 05).
+/// Строка со стадией-кандидатом (или GPU-совмещением): у неё паритет на устройстве (`stage_parity`).
 fn is_stage_parity_kind(kind: WorkloadKind) -> bool {
     matches!(
         kind,
@@ -114,6 +114,9 @@ fn is_stage_parity_kind(kind: WorkloadKind) -> bool {
             stage: StageChoice::Candidate { .. }
         } | WorkloadKind::HeadroomV4WithStage {
             stage: StageChoice::Candidate { .. }
+        } | WorkloadKind::MotionAlign {
+            variant: MotionAlignVariant::CoarseThenFine | MotionAlignVariant::FullTwoStage,
+            ..
         }
     )
 }

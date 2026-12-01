@@ -87,6 +87,8 @@ pub enum NoMotionReason {
     TargetNotAfterReference,
     /// Сдвиг середины кадра больше предела: совмещать бесполезно.
     TooLarge { center_shift: PixelDistance },
+    /// Сдвиг за время выдержки целевого кадра больше предела: кадр смазан движением (бэклог 14).
+    ExcessiveMotionBlur { blur_px: PixelDistance },
     /// Нет ни гироскопа, ни картинки, которой можно верить.
     NoEvidence { gyro: GyroUnavailable, image: ImageVerdict },
 }

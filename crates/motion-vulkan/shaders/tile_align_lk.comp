@@ -1,0 +1,800 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Уточнение сдвига плиток по пирамиде яркости (Лукас–Канаде, 6 параметров: dx, dy, gain, bias, ramp_x, ramp_y).
+// Одна рабочая группа (128 нитей) обрабатывает одну плитку независимо от остальных.
+//
+// Инвариант Adreno: в горячем цикле по пикселям используются только именованные скалярные переменные
+// (без индексируемых локальных массивов и без циклов с рантаймовым числом каналов).
+// Инвариант точности f32: базис яркости сдвигается на среднее плитки `c0` и масштабируется на `inv_scale`,
+// чтобы исключить взаимную компенсацию `gain` и `bias` в нормальных уравнениях.
+
+#include "histogram_common.glsl"
+
+// Specialization-константы 0/1: см. комментарий в `pyramid_base_common.glsl` (единое правило для Adreno 740).
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer RefPyramid {
+    float pixels[];
+} ref_pyr;
+
+layout(set = 0, binding = 1, std430) readonly buffer TgtPyramid {
+    float pixels[];
+} tgt_pyr;
+
+layout(set = 0, binding = 2, std140) uniform AlignParams {
+    // Гомография `seed`, уже сопряжённая к началу мозаики (относительные координаты буфера).
+    vec4 seed_row0;
+    vec4 seed_row1;
+    vec4 seed_row2;
+    // (convergence_level_px, min_tile_information, reference_texture_share, min_visible_share)
+    vec4 thresholds;
+    // (grid_cols, grid_rows, start_level, end_level)
+    uvec4 grid_and_levels;
+    // (max_iterations, check_texture_level [0xFFFFFFFF = пропуск], compute_residual_noise, use_capped_noise)
+    uvec4 flags;
+    // Для каждого уровня 0..7: (width, height, offset_pixels, buffer_px_per_pixel).
+    uvec4 level_dims[8];
+} params;
+
+layout(set = 0, binding = 3, std430) readonly buffer TileNoise {
+    // (ref_single_base_sigma, ref_capped_base_sigma, target_base_sigma, cached_target_info)
+    vec4 entries[];
+} tile_noise;
+
+struct TileGpuResult {
+    float offset_x_buf;
+    float offset_y_buf;
+    float gain;
+    float bias;
+    float ramp_x;
+    float ramp_y;
+    float target_info;
+    uint status;
+};
+
+layout(set = 0, binding = 4, std430) writeonly buffer TileResults {
+    TileGpuResult items[];
+} results;
+
+layout(set = 0, binding = 5, std430) writeonly buffer ResidualHist {
+    uint bins[];
+} res_hist;
+
+const uint STATUS_CONVERGED = 0u;
+const uint STATUS_NOT_CONVERGED = 1u;
+const uint STATUS_DEGENERATE = 2u;
+const uint STATUS_DIVERGED = 3u;
+const uint STATUS_LEFT_THE_FRAME = 4u;
+const uint STATUS_NO_TEXTURE_TARGET = 5u;
+const uint STATUS_NO_TEXTURE_REFERENCE = 6u;
+
+const float MAX_STEP_LEVEL_PX = 2.0;
+const float MAX_SETTLING_OSCILLATION_LEVEL_PX = 0.10;
+const float GAIN_MIN = 0.25;
+const float GAIN_MAX = 4.0;
+const float SINGULAR_PIVOT = 1e-7;
+
+shared float s_red[14][128];
+shared uint s_hist[256];
+shared float s_mat[6][7];
+shared float s_sol[6];
+shared float s_scale_vec[6];
+
+shared uint s_lvl_w;
+shared uint s_lvl_h;
+shared uint s_lvl_off;
+shared float s_lvl_scale;
+shared float s_c0;
+shared float s_inv_scale;
+
+shared uint s_tx0;
+shared uint s_tx1;
+shared uint s_ty0;
+shared uint s_ty1;
+shared int s_rx0;
+shared int s_rx1;
+shared int s_ry0;
+shared int s_ry1;
+
+shared float s_target_info;
+shared uint s_abort_status;
+shared uint s_solve_ok;
+shared uint s_ending;
+
+shared float s_off_buf_x;
+shared float s_off_buf_y;
+shared float s_gain;
+shared float s_bias;
+shared float s_ramp_x;
+shared float s_ramp_y;
+
+shared float s_prev0;
+shared float s_prev1;
+shared float s_prev2;
+shared float s_prev3;
+shared float s_prev4;
+shared float s_prev5;
+shared uint s_has_prev;
+shared uint s_last_reversed;
+
+vec2 seed_map(vec2 target_rel_buf) {
+    vec3 p = vec3(target_rel_buf, 1.0);
+    float w = dot(params.seed_row2.xyz, p);
+    if (abs(w) < 1e-12 || isnan(w) || isinf(w)) {
+        return vec2(1e30, 1e30);
+    }
+    return vec2(dot(params.seed_row0.xyz, p) / w, dot(params.seed_row1.xyz, p) / w);
+}
+
+bool sample_ref_bilinear(
+    uint ref_off,
+    uint w,
+    uint h,
+    float u,
+    float v,
+    out float val,
+    out float gu,
+    out float gv,
+    out float fu,
+    out float fv
+) {
+    if (w < 2u || h < 2u) {
+        return false;
+    }
+    float max_u = float(w - 1u);
+    float max_v = float(h - 1u);
+    if (!(u >= 0.0 && u <= max_u && v >= 0.0 && v <= max_v)) {
+        return false;
+    }
+    uint left = min(uint(floor(u)), w - 2u);
+    uint top = min(uint(floor(v)), h - 2u);
+    fu = u - float(left);
+    fv = v - float(top);
+
+    uint row0 = ref_off + top * w + left;
+    uint row1 = row0 + w;
+    float tl = ref_pyr.pixels[row0];
+    float tr = ref_pyr.pixels[row0 + 1u];
+    float bl = ref_pyr.pixels[row1];
+    float br = ref_pyr.pixels[row1 + 1u];
+
+    float top_b = tl + fu * (tr - tl);
+    float bot_b = bl + fu * (br - bl);
+    val = top_b + fv * (bot_b - top_b);
+    gu = (1.0 - fv) * (tr - tl) + fv * (br - bl);
+    gv = bot_b - top_b;
+    return true;
+}
+
+float interp_noise_weight(float f) {
+    float omp = 1.0 - f;
+    return omp * omp + f * f;
+}
+
+float interp_second_diff_gain(float along, float across) {
+    float c0 = 1.0 - along;
+    float c1 = 3.0 * along - 2.0;
+    float c2 = 1.0 - 3.0 * along;
+    float c3 = along;
+    return (c0 * c0 + c1 * c1 + c2 * c2 + c3 * c3) * interp_noise_weight(across);
+}
+
+void reduce_14(uint tid, uint active_slots) {
+    barrier();
+    for (uint s = 64u; s > 0u; s >>= 1u) {
+        if (tid < s) {
+            for (uint i = 0u; i < active_slots; i++) {
+                s_red[i][tid] += s_red[i][tid + s];
+            }
+        }
+        barrier();
+    }
+}
+
+void load_level_bounds(uint lvl, uint tile_col, uint tile_row, uint grid_cols, uint grid_rows) {
+    uvec4 d = params.level_dims[lvl];
+    s_lvl_w = d.x;
+    s_lvl_h = d.y;
+    s_lvl_off = d.z;
+    s_lvl_scale = float(d.w);
+    s_tx0 = (tile_col * d.x) / grid_cols;
+    s_tx1 = ((tile_col + 1u) * d.x) / grid_cols;
+    s_ty0 = (tile_row * d.y) / grid_rows;
+    s_ty1 = ((tile_row + 1u) * d.y) / grid_rows;
+}
+
+bool solve_6x6_in_thread0() {
+    for (int i = 0; i < 6; i++) {
+        float diag = s_mat[i][i];
+        if (!(diag > 0.0) || isnan(diag) || isinf(diag)) {
+            return false;
+        }
+        s_scale_vec[i] = inversesqrt(diag);
+    }
+    for (int r = 0; r < 6; r++) {
+        for (int c = 0; c < 6; c++) {
+            s_mat[r][c] = s_mat[r][c] * s_scale_vec[r] * s_scale_vec[c];
+        }
+        s_mat[r][6] = s_mat[r][6] * s_scale_vec[r];
+    }
+
+    for (int col = 0; col < 6; col++) {
+        int best = col;
+        float best_val = abs(s_mat[col][col]);
+        for (int r = col + 1; r < 6; r++) {
+            float v = abs(s_mat[r][col]);
+            if (v > best_val) {
+                best_val = v;
+                best = r;
+            }
+        }
+        if (!(best_val > SINGULAR_PIVOT) || isnan(best_val) || isinf(best_val)) {
+            return false;
+        }
+        if (best != col) {
+            for (int c = col; c < 7; c++) {
+                float tmp = s_mat[col][c];
+                s_mat[col][c] = s_mat[best][c];
+                s_mat[best][c] = tmp;
+            }
+        }
+        float inv_piv = 1.0 / s_mat[col][col];
+        for (int r = col + 1; r < 6; r++) {
+            float factor = s_mat[r][col] * inv_piv;
+            for (int c = col; c < 7; c++) {
+                s_mat[r][c] -= factor * s_mat[col][c];
+            }
+        }
+    }
+
+    for (int r = 5; r >= 0; r--) {
+        float known = 0.0;
+        for (int c = r + 1; c < 6; c++) {
+            known += s_mat[r][c] * s_sol[c];
+        }
+        float val = (s_mat[r][6] - known) / s_mat[r][r];
+        if (isnan(val) || isinf(val)) {
+            return false;
+        }
+        s_sol[r] = val;
+    }
+
+    for (int i = 0; i < 6; i++) {
+        s_sol[i] *= s_scale_vec[i];
+        if (isnan(s_sol[i]) || isinf(s_sol[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool is_brightness_plausible(float g, float b, float rx, float ry) {
+    float spread = abs(rx) + abs(ry);
+    bool finite_ok = !isnan(g) && !isinf(g) && !isnan(b) && !isinf(b) && !isnan(spread) && !isinf(spread);
+    return finite_ok && (g - spread) >= GAIN_MIN && (g + spread) <= GAIN_MAX;
+}
+
+void write_result(uint tile_idx, uint status) {
+    results.items[tile_idx].offset_x_buf = s_off_buf_x;
+    results.items[tile_idx].offset_y_buf = s_off_buf_y;
+    results.items[tile_idx].gain = s_gain;
+    results.items[tile_idx].bias = s_bias;
+    results.items[tile_idx].ramp_x = s_ramp_x;
+    results.items[tile_idx].ramp_y = s_ramp_y;
+    results.items[tile_idx].target_info = s_target_info;
+    results.items[tile_idx].status = status;
+}
+
+bool eval_residual_at(
+    uint x,
+    uint y,
+    uint tx0,
+    uint ty0,
+    float half_w,
+    float half_h,
+    uint lvl_w,
+    uint lvl_h,
+    uint lvl_off,
+    float lvl_scale,
+    vec2 off_lvl,
+    float gain_c,
+    float bias_c,
+    float ramp_x_c,
+    float ramp_y_c,
+    out float residual,
+    out float fu,
+    out float fv
+) {
+    vec2 tgt_rel = vec2((float(x) + 0.5) * lvl_scale, (float(y) + 0.5) * lvl_scale);
+    vec2 ref_rel = seed_map(tgt_rel);
+    vec2 base_uv = ref_rel / lvl_scale - 0.5;
+    float val, gu, gv;
+    if (!sample_ref_bilinear(lvl_off, lvl_w, lvl_h, base_uv.x + off_lvl.x, base_uv.y + off_lvl.y, val, gu, gv, fu, fv)) {
+        return false;
+    }
+    float xi = (float(x - tx0) + 0.5 - half_w) / half_w;
+    float eta = (float(y - ty0) + 0.5 - half_h) / half_h;
+    float g = gain_c + ramp_x_c * xi + ramp_y_c * eta;
+    float t_val = tgt_pyr.pixels[lvl_off + y * lvl_w + x];
+    residual = g * val + bias_c - t_val;
+    return true;
+}
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    uint tile_idx = gl_WorkGroupID.x;
+    uint grid_cols = params.grid_and_levels.x;
+    uint grid_rows = params.grid_and_levels.y;
+    uint tile_col = tile_idx % grid_cols;
+    uint tile_row = tile_idx / grid_cols;
+
+    vec4 t_noise = tile_noise.entries[tile_idx];
+    if (tid == 0u) {
+        s_abort_status = 0u;
+        s_target_info = t_noise.w;
+        s_off_buf_x = 0.0;
+        s_off_buf_y = 0.0;
+        s_gain = 1.0;
+        s_bias = 0.0;
+        s_ramp_x = 0.0;
+        s_ramp_y = 0.0;
+        s_c0 = 0.0;
+        s_inv_scale = 1.0 / 1024.0;
+    }
+    barrier();
+
+    uint check_tex_lvl = params.flags.y;
+    if (check_tex_lvl != 0xFFFFFFFFu) {
+        if (tid == 0u) {
+            load_level_bounds(check_tex_lvl, tile_col, tile_row, grid_cols, grid_rows);
+        }
+        barrier();
+
+        uint w = s_lvl_w;
+        uint h = s_lvl_h;
+        uint off = s_lvl_off;
+        uint tx0 = s_tx0;
+        uint tx1 = s_tx1;
+        uint ty0 = s_ty0;
+        uint ty1 = s_ty1;
+        uint tw = tx1 - tx0;
+        uint th = ty1 - ty0;
+
+        float l_xx = 0.0;
+        float l_xy = 0.0;
+        float l_yy = 0.0;
+        float l_sum = 0.0;
+        if (tw >= 3u && th >= 3u) {
+            uint iw = tw - 2u;
+            uint ih = th - 2u;
+            uint inner = iw * ih;
+            for (uint k = tid; k < inner; k += 128u) {
+                uint x = tx0 + 1u + (k % iw);
+                uint y = ty0 + 1u + (k / iw);
+                uint idx = off + y * w + x;
+                float gx = 0.5 * (tgt_pyr.pixels[idx + 1u] - tgt_pyr.pixels[idx - 1u]);
+                float gy = 0.5 * (tgt_pyr.pixels[idx + w] - tgt_pyr.pixels[idx - w]);
+                l_xx += gx * gx;
+                l_xy += gx * gy;
+                l_yy += gy * gy;
+                l_sum += tgt_pyr.pixels[idx];
+            }
+        }
+        s_red[0][tid] = l_xx;
+        s_red[1][tid] = l_xy;
+        s_red[2][tid] = l_yy;
+        s_red[3][tid] = l_sum;
+        reduce_14(tid, 4u);
+
+        if (tid == 0u) {
+            if (tw < 3u || th < 3u) {
+                s_target_info = 0.0;
+                s_abort_status = STATUS_NO_TEXTURE_TARGET;
+            } else {
+                float cnt = float((tw - 2u) * (th - 2u));
+                float xx = s_red[0][0] / cnt;
+                float xy = s_red[1][0] / cnt;
+                float yy = s_red[2][0] / cnt;
+                s_c0 = s_red[3][0] / cnt;
+                s_inv_scale = 1.0 / max(1.0, abs(s_c0) + 1024.0);
+                float t_sigma = t_noise.z / exp2(float(check_tex_lvl));
+                float t_var = t_sigma * t_sigma;
+                float half_tr = 0.5 * (xx + yy);
+                float half_sp = sqrt(0.25 * (xx - yy) * (xx - yy) + xy * xy);
+                float min_eig = max(0.0, half_tr - half_sp - 0.5 * t_var);
+                float info = cnt * min_eig / t_var;
+                s_target_info = info;
+                if (isnan(info) || info < params.thresholds.y) {
+                    s_abort_status = STATUS_NO_TEXTURE_TARGET;
+                } else {
+                    float mid_x = float(tx0 + tx1) * 0.5 - 0.5;
+                    float mid_y = float(ty0 + ty1) * 0.5 - 0.5;
+                    vec2 center_rel = vec2((mid_x + 0.5) * s_lvl_scale, (mid_y + 0.5) * s_lvl_scale);
+                    vec2 ref_rel = seed_map(center_rel);
+                    float du = ref_rel.x / s_lvl_scale - 0.5 - mid_x;
+                    float dv = ref_rel.y / s_lvl_scale - 0.5 - mid_y;
+                    if (isnan(du) || isinf(du) || isnan(dv) || isinf(dv) || abs(du) > 1e8 || abs(dv) > 1e8) {
+                        s_abort_status = STATUS_LEFT_THE_FRAME;
+                    } else {
+                        int sx = int(round(du));
+                        int sy = int(round(dv));
+                        int rx0 = clamp(int(tx0) + sx, 0, int(w));
+                        int rx1 = max(rx0, clamp(int(tx1) + sx, 0, int(w)));
+                        int ry0 = clamp(int(ty0) + sy, 0, int(h));
+                        int ry1 = max(ry0, clamp(int(ty1) + sy, 0, int(h)));
+                        s_rx0 = rx0;
+                        s_rx1 = rx1;
+                        s_ry0 = ry0;
+                        s_ry1 = ry1;
+                        float in_area = float((rx1 - rx0) * (ry1 - ry0));
+                        if (in_area < params.thresholds.w * float(tw * th)) {
+                            s_abort_status = STATUS_LEFT_THE_FRAME;
+                        } else if ((rx1 - rx0) < 3 || (ry1 - ry0) < 3) {
+                            s_abort_status = STATUS_NO_TEXTURE_REFERENCE;
+                        }
+                    }
+                }
+            }
+        }
+        barrier();
+        if (s_abort_status != 0u) {
+            if (tid == 0u) {
+                write_result(tile_idx, s_abort_status);
+            }
+            return;
+        }
+
+        uint r_iw = uint(s_rx1 - s_rx0 - 2);
+        uint r_ih = uint(s_ry1 - s_ry0 - 2);
+        uint r_inner = r_iw * r_ih;
+        float r_xx = 0.0;
+        float r_xy = 0.0;
+        float r_yy = 0.0;
+        for (uint k = tid; k < r_inner; k += 128u) {
+            uint x = uint(s_rx0) + 1u + (k % r_iw);
+            uint y = uint(s_ry0) + 1u + (k / r_iw);
+            uint idx = off + y * w + x;
+            float gx = 0.5 * (ref_pyr.pixels[idx + 1u] - ref_pyr.pixels[idx - 1u]);
+            float gy = 0.5 * (ref_pyr.pixels[idx + w] - ref_pyr.pixels[idx - w]);
+            r_xx += gx * gx;
+            r_xy += gx * gy;
+            r_yy += gy * gy;
+        }
+        s_red[0][tid] = r_xx;
+        s_red[1][tid] = r_xy;
+        s_red[2][tid] = r_yy;
+        reduce_14(tid, 3u);
+
+        if (tid == 0u) {
+            float r_cnt = float(r_inner);
+            float xx = s_red[0][0] / r_cnt;
+            float xy = s_red[1][0] / r_cnt;
+            float yy = s_red[2][0] / r_cnt;
+            float r_sigma = t_noise.x / exp2(float(check_tex_lvl));
+            float r_var = r_sigma * r_sigma;
+            float half_tr = 0.5 * (xx + yy);
+            float half_sp = sqrt(0.25 * (xx - yy) * (xx - yy) + xy * xy);
+            float min_eig = max(0.0, half_tr - half_sp - 0.5 * r_var);
+            float r_info = r_cnt * min_eig / r_var;
+            if (isnan(r_info) || r_info < params.thresholds.y * params.thresholds.z) {
+                s_abort_status = STATUS_NO_TEXTURE_REFERENCE;
+            }
+        }
+        barrier();
+        if (s_abort_status != 0u) {
+            if (tid == 0u) {
+                write_result(tile_idx, s_abort_status);
+            }
+            return;
+        }
+    } else {
+        // Если проверка фактуры пропущена (вторая ступень), вычисляем среднее `c0` на `end_level` для масштабирования `f32`.
+        if (tid == 0u) {
+            load_level_bounds(params.grid_and_levels.w, tile_col, tile_row, grid_cols, grid_rows);
+        }
+        barrier();
+        uint tw = s_tx1 - s_tx0;
+        uint th = s_ty1 - s_ty0;
+        uint area = tw * th;
+        float l_sum = 0.0;
+        for (uint k = tid; k < area; k += 128u) {
+            uint x = s_tx0 + (k % tw);
+            uint y = s_ty0 + (k / tw);
+            l_sum += tgt_pyr.pixels[s_lvl_off + y * s_lvl_w + x];
+        }
+        s_red[0][tid] = l_sum;
+        reduce_14(tid, 1u);
+        if (tid == 0u) {
+            s_c0 = (area > 0u) ? (s_red[0][0] / float(area)) : 0.0;
+            s_inv_scale = 1.0 / max(1.0, abs(s_c0) + 1024.0);
+        }
+        barrier();
+    }
+
+    uint start_lvl = params.grid_and_levels.z;
+    uint end_lvl = params.grid_and_levels.w;
+    uint max_iters = params.flags.x;
+    float conv_px = params.thresholds.x;
+    float ref_base_sigma = (params.flags.w != 0u && t_noise.y > 0.0) ? min(t_noise.x, t_noise.y) : t_noise.x;
+    float c0 = s_c0;
+    float inv_scale = s_inv_scale;
+
+    for (uint lvl = start_lvl; ; lvl--) {
+        if (tid == 0u) {
+            load_level_bounds(lvl, tile_col, tile_row, grid_cols, grid_rows);
+            s_ending = STATUS_NOT_CONVERGED;
+            s_has_prev = 0u;
+            s_last_reversed = 0u;
+        }
+        barrier();
+
+        uint w = s_lvl_w;
+        uint h = s_lvl_h;
+        uint off = s_lvl_off;
+        float lvl_scale = s_lvl_scale;
+        uint tx0 = s_tx0;
+        uint ty0 = s_ty0;
+        uint tw = s_tx1 - tx0;
+        uint th = s_ty1 - ty0;
+        uint area = tw * th;
+        float half_w = float(tw) * 0.5;
+        float half_h = float(th) * 0.5;
+        float max_off_lvl = max(float(min(tw, th)), MAX_STEP_LEVEL_PX);
+        float lvl_sigma = ref_base_sigma / exp2(float(lvl));
+        float lvl_var = lvl_sigma * lvl_sigma;
+
+        float off_u = s_off_buf_x / lvl_scale;
+        float off_v = s_off_buf_y / lvl_scale;
+        float gain_c = s_gain;
+        float bias_c = s_bias;
+        float ramp_x_c = s_ramp_x;
+        float ramp_y_c = s_ramp_y;
+
+        for (uint iter = 0u; iter < max_iters; iter++) {
+            float g0 = 0.0, g1 = 0.0, g2 = 0.0, g3 = 0.0, g4 = 0.0, g5 = 0.0;
+            float h00 = 0.0, h01 = 0.0, h02 = 0.0, h03 = 0.0, h04 = 0.0, h05 = 0.0;
+            float h11 = 0.0, h12 = 0.0, h13 = 0.0, h14 = 0.0, h15 = 0.0;
+            float h22 = 0.0, h23 = 0.0, h24 = 0.0, h25 = 0.0;
+            float h33 = 0.0, h34 = 0.0, h35 = 0.0;
+            float h44 = 0.0, h45 = 0.0, h55 = 0.0;
+            float vis = 0.0;
+
+            for (uint k = tid; k < area; k += 128u) {
+                uint lx = k % tw;
+                uint ly = k / tw;
+                uint x = tx0 + lx;
+                uint y = ty0 + ly;
+                vec2 tgt_rel = vec2((float(x) + 0.5) * lvl_scale, (float(y) + 0.5) * lvl_scale);
+                vec2 ref_rel = seed_map(tgt_rel);
+                vec2 base_uv = ref_rel / lvl_scale - 0.5;
+
+                float r_val, gu, gv, fu, fv;
+                if (!sample_ref_bilinear(off, w, h, base_uv.x + off_u, base_uv.y + off_v, r_val, gu, gv, fu, fv)) {
+                    continue;
+                }
+                float xi = (float(lx) + 0.5 - half_w) / half_w;
+                float eta = (float(ly) + 0.5 - half_h) / half_h;
+                float g_pix = gain_c + ramp_x_c * xi + ramp_y_c * eta;
+                float t_val = tgt_pyr.pixels[off + y * w + x];
+                float res = g_pix * r_val + bias_c - t_val;
+
+                float j0 = g_pix * gu;
+                float j1 = g_pix * gv;
+                float j2 = (r_val - c0) * inv_scale;
+                float j3 = 1.0;
+                float j4 = r_val * xi * inv_scale;
+                float j5 = r_val * eta * inv_scale;
+
+                g0 += j0 * res;
+                g1 += j1 * res;
+                g2 += j2 * res;
+                g3 += j3 * res;
+                g4 += j4 * res;
+                g5 += j5 * res;
+
+                float wu = interp_noise_weight(fu);
+                float wv = interp_noise_weight(fv);
+                float su = 4.0 * fu - 2.0;
+                float sv = 4.0 * fv - 2.0;
+                float gg_var = g_pix * g_pix * lvl_var;
+                float g_noise = g_pix * lvl_var * wu * wv * inv_scale;
+                g0 -= 0.5 * gg_var * su * wv;
+                g1 -= 0.5 * gg_var * sv * wu;
+                g2 -= g_noise;
+                g4 -= g_noise * xi;
+                g5 -= g_noise * eta;
+
+                h00 += j0 * j0; h01 += j0 * j1; h02 += j0 * j2; h03 += j0 * j3; h04 += j0 * j4; h05 += j0 * j5;
+                h11 += j1 * j1; h12 += j1 * j2; h13 += j1 * j3; h14 += j1 * j4; h15 += j1 * j5;
+                h22 += j2 * j2; h23 += j2 * j3; h24 += j2 * j4; h25 += j2 * j5;
+                h33 += j3 * j3; h34 += j3 * j4; h35 += j3 * j5;
+                h44 += j4 * j4; h45 += j4 * j5; h55 += j5 * j5;
+                vis += 1.0;
+            }
+
+            s_red[0][tid] = g0;  s_red[1][tid] = g1;  s_red[2][tid] = g2;  s_red[3][tid] = g3;
+            s_red[4][tid] = g4;  s_red[5][tid] = g5;
+            s_red[6][tid] = h00; s_red[7][tid] = h01; s_red[8][tid] = h02; s_red[9][tid] = h03;
+            s_red[10][tid] = h04; s_red[11][tid] = h05; s_red[12][tid] = h11; s_red[13][tid] = h12;
+            reduce_14(tid, 14u);
+
+            if (tid == 0u) {
+                s_mat[0][6] = -s_red[0][0]; s_mat[1][6] = -s_red[1][0]; s_mat[2][6] = -s_red[2][0];
+                s_mat[3][6] = -s_red[3][0]; s_mat[4][6] = -s_red[4][0]; s_mat[5][6] = -s_red[5][0];
+                s_mat[0][0] = s_red[6][0];
+                s_mat[0][1] = s_red[7][0];  s_mat[1][0] = s_red[7][0];
+                s_mat[0][2] = s_red[8][0];  s_mat[2][0] = s_red[8][0];
+                s_mat[0][3] = s_red[9][0];  s_mat[3][0] = s_red[9][0];
+                s_mat[0][4] = s_red[10][0]; s_mat[4][0] = s_red[10][0];
+                s_mat[0][5] = s_red[11][0]; s_mat[5][0] = s_red[11][0];
+                s_mat[1][1] = s_red[12][0];
+                s_mat[1][2] = s_red[13][0]; s_mat[2][1] = s_red[13][0];
+            }
+
+            s_red[0][tid] = h13; s_red[1][tid] = h14; s_red[2][tid] = h15;
+            s_red[3][tid] = h22; s_red[4][tid] = h23; s_red[5][tid] = h24; s_red[6][tid] = h25;
+            s_red[7][tid] = h33; s_red[8][tid] = h34; s_red[9][tid] = h35;
+            s_red[10][tid] = h44; s_red[11][tid] = h45; s_red[12][tid] = h55; s_red[13][tid] = vis;
+            reduce_14(tid, 14u);
+
+            if (tid == 0u) {
+                s_mat[1][3] = s_red[0][0];  s_mat[3][1] = s_red[0][0];
+                s_mat[1][4] = s_red[1][0];  s_mat[4][1] = s_red[1][0];
+                s_mat[1][5] = s_red[2][0];  s_mat[5][1] = s_red[2][0];
+                s_mat[2][2] = s_red[3][0];
+                s_mat[2][3] = s_red[4][0];  s_mat[3][2] = s_red[4][0];
+                s_mat[2][4] = s_red[5][0];  s_mat[4][2] = s_red[5][0];
+                s_mat[2][5] = s_red[6][0];  s_mat[5][2] = s_red[6][0];
+                s_mat[3][3] = s_red[7][0];
+                s_mat[3][4] = s_red[8][0];  s_mat[4][3] = s_red[8][0];
+                s_mat[3][5] = s_red[9][0];  s_mat[5][3] = s_red[9][0];
+                s_mat[4][4] = s_red[10][0];
+                s_mat[4][5] = s_red[11][0]; s_mat[5][4] = s_red[11][0];
+                s_mat[5][5] = s_red[12][0];
+                float vis_total = s_red[13][0];
+
+                if (vis_total < params.thresholds.w * float(area)) {
+                    s_abort_status = STATUS_LEFT_THE_FRAME;
+                } else if (!solve_6x6_in_thread0()) {
+                    s_solve_ok = 0u;
+                    s_ending = STATUS_DEGENERATE;
+                } else {
+                    s_solve_ok = 1u;
+                    // Переводим шаг из нормированного базиса (p2..p5) в (dgain, dbias, dramp_x, dramp_y).
+                    float u0 = s_sol[0];
+                    float u1 = s_sol[1];
+                    float u2 = s_sol[2] * inv_scale;
+                    float u3 = s_sol[3] - c0 * u2;
+                    float u4 = s_sol[4] * inv_scale;
+                    float u5 = s_sol[5] * inv_scale;
+
+                    float shift_len = length(vec2(u0, u1));
+                    if (shift_len > MAX_STEP_LEVEL_PX) {
+                        float k = MAX_STEP_LEVEL_PX / shift_len;
+                        u0 *= k; u1 *= k; u2 *= k; u3 *= k; u4 *= k; u5 *= k;
+                    }
+
+                    bool has_prev = (s_has_prev != 0u);
+                    float sum_len = length(vec2(s_prev0 + u0, s_prev1 + u1));
+                    float swing = length(vec2(u0, u1));
+                    bool settles = has_prev && (sum_len < conv_px) && (swing <= MAX_SETTLING_OSCILLATION_LEVEL_PX);
+                    bool reversed = has_prev && ((s_prev0 * u0 + s_prev1 * u1) < 0.0);
+                    float damp = (settles || reversed) ? 0.5 : 1.0;
+
+                    float a0 = u0 * damp;
+                    float a1 = u1 * damp;
+                    float a2 = u2 * damp;
+                    float a3 = u3 * damp;
+                    float a4 = u4 * damp;
+                    float a5 = u5 * damp;
+
+                    float next_u = off_u + a0;
+                    float next_v = off_v + a1;
+                    float next_g = gain_c + a2;
+                    float next_b = bias_c + a3;
+                    float next_rx = ramp_x_c + a4;
+                    float next_ry = ramp_y_c + a5;
+
+                    float next_off_len = length(vec2(next_u, next_v));
+                    bool off_ok = !isnan(next_off_len) && !isinf(next_off_len) && next_off_len <= max_off_lvl;
+                    if (!off_ok || !is_brightness_plausible(next_g, next_b, next_rx, next_ry)) {
+                        s_abort_status = STATUS_DIVERGED;
+                    } else {
+                        s_off_buf_x = next_u * lvl_scale;
+                        s_off_buf_y = next_v * lvl_scale;
+                        s_gain = next_g;
+                        s_bias = next_b;
+                        s_ramp_x = next_rx;
+                        s_ramp_y = next_ry;
+                        s_last_reversed = reversed ? 1u : 0u;
+                        s_prev0 = a0; s_prev1 = a1; s_prev2 = a2;
+                        s_prev3 = a3; s_prev4 = a4; s_prev5 = a5;
+                        s_has_prev = 1u;
+                        if (settles || length(vec2(a0, a1)) < conv_px) {
+                            s_ending = STATUS_CONVERGED;
+                        }
+                    }
+                }
+            }
+            barrier();
+
+            if (s_abort_status != 0u) {
+                if (tid == 0u) {
+                    write_result(tile_idx, s_abort_status);
+                }
+                return;
+            }
+            if (s_solve_ok == 0u || s_ending == STATUS_CONVERGED) {
+                break;
+            }
+            off_u = s_off_buf_x / lvl_scale;
+            off_v = s_off_buf_y / lvl_scale;
+            gain_c = s_gain;
+            bias_c = s_bias;
+            ramp_x_c = s_ramp_x;
+            ramp_y_c = s_ramp_y;
+        }
+
+        if (tid == 0u) {
+            if (s_ending == STATUS_NOT_CONVERGED && s_last_reversed != 0u && s_has_prev != 0u) {
+                if (length(vec2(s_prev0, s_prev1)) <= MAX_SETTLING_OSCILLATION_LEVEL_PX) {
+                    s_off_buf_x -= 0.5 * s_prev0 * lvl_scale;
+                    s_off_buf_y -= 0.5 * s_prev1 * lvl_scale;
+                    s_gain -= 0.5 * s_prev2;
+                    s_bias -= 0.5 * s_prev3;
+                    s_ramp_x -= 0.5 * s_prev4;
+                    s_ramp_y -= 0.5 * s_prev5;
+                    s_ending = STATUS_CONVERGED;
+                }
+            }
+        }
+        barrier();
+
+        if (lvl == end_lvl) {
+            break;
+        }
+    }
+
+    if (tid == 0u) {
+        write_result(tile_idx, s_ending);
+    }
+
+    if (params.flags.z != 0u && s_ending == STATUS_CONVERGED) {
+        s_hist[tid] = 0u;
+        s_hist[tid + 128u] = 0u;
+        barrier();
+
+        uint tw = s_tx1 - s_tx0;
+        uint th = s_ty1 - s_ty0;
+        if (tw >= 3u && th >= 3u) {
+            uint iw = tw - 2u;
+            uint ih = th - 2u;
+            uint inner = iw * ih;
+            float half_w = float(tw) * 0.5;
+            float half_h = float(th) * 0.5;
+            vec2 off_lvl = vec2(s_off_buf_x / s_lvl_scale, s_off_buf_y / s_lvl_scale);
+            float g2 = s_gain * s_gain;
+            for (uint k = tid; k < inner; k += 128u) {
+                uint x = s_tx0 + 1u + (k % iw);
+                uint y = s_ty0 + 1u + (k / iw);
+                float rc, fu, fv, rl, rr, ra, rb, d1, d2;
+                bool ok = eval_residual_at(x, y, s_tx0, s_ty0, half_w, half_h, s_lvl_w, s_lvl_h, s_lvl_off, s_lvl_scale, off_lvl, s_gain, s_bias, s_ramp_x, s_ramp_y, rc, fu, fv)
+                    && eval_residual_at(x - 1u, y, s_tx0, s_ty0, half_w, half_h, s_lvl_w, s_lvl_h, s_lvl_off, s_lvl_scale, off_lvl, s_gain, s_bias, s_ramp_x, s_ramp_y, rl, d1, d2)
+                    && eval_residual_at(x + 1u, y, s_tx0, s_ty0, half_w, half_h, s_lvl_w, s_lvl_h, s_lvl_off, s_lvl_scale, off_lvl, s_gain, s_bias, s_ramp_x, s_ramp_y, rr, d1, d2)
+                    && eval_residual_at(x, y - 1u, s_tx0, s_ty0, half_w, half_h, s_lvl_w, s_lvl_h, s_lvl_off, s_lvl_scale, off_lvl, s_gain, s_bias, s_ramp_x, s_ramp_y, ra, d1, d2)
+                    && eval_residual_at(x, y + 1u, s_tx0, s_ty0, half_w, half_h, s_lvl_w, s_lvl_h, s_lvl_off, s_lvl_scale, off_lvl, s_gain, s_bias, s_ramp_x, s_ramp_y, rb, d1, d2);
+                if (ok) {
+                    float along_x = 6.0 + g2 * interp_second_diff_gain(fu, fv);
+                    float along_y = 6.0 + g2 * interp_second_diff_gain(fv, fu);
+                    float nx = abs(rl - 2.0 * rc + rr) * inversesqrt(along_x);
+                    float ny = abs(ra - 2.0 * rc + rb) * inversesqrt(along_y);
+                    atomicAdd(s_hist[encode_hist_bin(nx)], 1u);
+                    atomicAdd(s_hist[encode_hist_bin(ny)], 1u);
+                }
+            }
+        }
+        barrier();
+        res_hist.bins[tile_idx * 256u + tid] = s_hist[tid];
+        res_hist.bins[tile_idx * 256u + tid + 128u] = s_hist[tid + 128u];
+    }
+}

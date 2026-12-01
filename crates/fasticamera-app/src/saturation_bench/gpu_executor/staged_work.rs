@@ -247,6 +247,9 @@ impl GpuWorkloadExecutor {
     /// замера и вне сторожа пайплайнов (паритет создаёт свой слой и свой передний проход). `None` — у строки нет
     /// стадии-кандидата или фабрика паритета не умеет.
     pub(super) fn stage_parity_for(&self, entry: &CatalogEntry) -> Option<StageParityOutcome> {
+        if let WorkloadKind::MotionAlign { resolution, variant } = entry.kind {
+            return self.motion_stage_parity(resolution, variant);
+        }
         let (id, pipeline, host_size) = match entry.kind {
             WorkloadKind::PlaneViewfinder {
                 stage: StageChoice::Candidate { id },

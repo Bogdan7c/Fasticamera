@@ -78,6 +78,9 @@ fn every_unavailable_answer_stays_unavailable_with_its_reason() {
         NoMotionReason::TooLarge {
             center_shift: PixelDistance(400.0),
         },
+        NoMotionReason::ExcessiveMotionBlur {
+            blur_px: PixelDistance(35.0),
+        },
         NoMotionReason::NoEvidence {
             gyro: GyroUnavailable::NoSamples,
             image: ImageVerdict::NotProvided,

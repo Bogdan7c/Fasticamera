@@ -598,3 +598,57 @@ fn align_to_reference_with_seed_refines_shift_and_never_echoes_unconfirmed_seed(
         "{failed:?}"
     );
 }
+
+fn stamp_with_exposure(start: i64, exposure_ms: u64, epoch: u64) -> FrameStamp {
+    let timing = FrameTiming::new(FrameTimingParts {
+        rows: HEIGHT,
+        ..frame(start, exposure_ms, 10).into()
+    })
+    .expect("время кадра теста");
+    FrameStamp {
+        stream: stream(epoch),
+        timing,
+    }
+}
+
+#[test]
+fn exposure_blur_limit_rejects_smeared_pan_but_accepts_short_daylight_exposure_and_anchor_gap() {
+    let mut motion_config = config();
+    motion_config.limits.max_center_shift_px = 256.0;
+    motion_config.limits.max_exposure_blur_px = 20.0;
+    let est = MotionEstimator::new(motion_config, geometry(OpticalStabilization::Absent)).expect("настройки годны");
+
+    // Панорама 2.4 рад/с: между кадрами 16.67 мс сдвиг ~40 px (< 256 px),
+    // при выдержке 16 мс смаз за выдержку ~38.4 px > 20 px -> ExcessiveMotionBlur.
+    let gyro = steady_yaw(2.4);
+    let ref_long = stamp_with_exposure(REFERENCE_START, 16, 1);
+    let tgt_long = stamp_with_exposure(REFERENCE_START + FRAME_INTERVAL, 16, 1);
+    match est.between(&ref_long, &tgt_long, &gyro, None) {
+        MotionAnswer::Unavailable(NoMotionReason::ExcessiveMotionBlur { blur_px }) => {
+            assert!(blur_px.pixels() > 35.0 && blur_px.pixels() < 42.0, "{blur_px:?}");
+        }
+        other => panic!("ждали ExcessiveMotionBlur при длинной выдержке, получили {other:?}"),
+    }
+
+    // Та же панорама 2.4 рад/с (~40 px между кадрами), но дневная выдержка 1 мс -> смаз ~2.4 px -> Ready.
+    let ref_short = stamp_with_exposure(REFERENCE_START, 1, 1);
+    let tgt_short = stamp_with_exposure(REFERENCE_START + FRAME_INTERVAL, 1, 1);
+    let sharp = ready(est.between(&ref_short, &tgt_short, &gyro, None));
+    assert!(sharp.transform.displacement_at(center()).0.abs() > 35.0);
+
+    // Прямое совмещение с кадровым якорем через 30 кадров (~500 мс), сдвиг 18 px (при выдержке 16 мс
+    // смаз за кадр всего ~0.58 px): не должен ложно отсекаться как смаз.
+    let (ref_img, tgt_img) = image_pair(18.0, 0.0);
+    let anchor_ref = stamp_with_exposure(REFERENCE_START, 16, 1);
+    let anchor_tgt = stamp_with_exposure(REFERENCE_START + FRAME_INTERVAL * 30, 16, 1);
+    let anchor_motion = ready(est.align_to_reference_with_seed(
+        &anchor_ref,
+        &anchor_tgt,
+        &TargetToReference::translation(18.0, 0.0),
+        ImagePair {
+            reference: &ref_img,
+            target: &tgt_img,
+        },
+    ));
+    assert!((anchor_motion.transform.displacement_at(center()).0 - 18.0).abs() < 0.15);
+}

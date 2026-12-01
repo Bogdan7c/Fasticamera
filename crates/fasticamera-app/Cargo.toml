@@ -34,6 +34,7 @@ isp-vulkan.workspace = true
 # устройстве), модель шума и ключ потока для фактов кадра серии.
 denoise-vulkan.workspace = true
 denoise-model.workspace = true
+motion-vulkan.workspace = true
 noise-model.workspace = true
 camera-motion.workspace = true
 # Стенд насыщения (16a, P4b): кадр показа экрана камеры как работа стенда.

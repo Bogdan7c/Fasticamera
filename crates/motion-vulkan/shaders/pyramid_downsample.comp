@@ -1,0 +1,87 @@
+#version 450
+// Понижение пирамиды яркости до 4 ступеней за один проход (`0.25 * (a + b + c + d)`).
+// Рабочая группа 16×16 на выходе первой ступени читает 32×32 пикселя исходного уровня
+// и каскадно считает в shared-памяти до 4 следующих уровней (достаточно для 6 уровней за 1 вызов).
+
+// Specialization-константы 0/1: см. комментарий в `pyramid_base_common.glsl` (обход бага Adreno 740).
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) buffer PyramidBuffer {
+    float pixels[];
+} pyr;
+
+layout(push_constant) uniform DownsamplePush {
+    uvec4 src;       // (w_src, h_src, off_src, steps)
+    uvec4 dst1;      // (w_1, h_1, off_1, 0)
+    uvec4 dst2;      // (w_2, h_2, off_2, 0)
+    uvec4 dst3;      // (w_3, h_3, off_3, 0)
+    uvec4 dst4;      // (w_4, h_4, off_4, 0)
+} pc;
+
+shared float s_buf[16][16];
+
+void main() {
+    uint lx = gl_LocalInvocationID.x;
+    uint ly = gl_LocalInvocationID.y;
+    uint x1 = gl_GlobalInvocationID.x;
+    uint y1 = gl_GlobalInvocationID.y;
+
+    uint w_src = pc.src.x;
+    uint off_src = pc.src.z;
+    uint steps = pc.src.w;
+
+    float v1 = 0.0;
+    if (x1 < pc.dst1.x && y1 < pc.dst1.y) {
+        uint sx = x1 * 2u;
+        uint sy = y1 * 2u;
+        uint row0 = off_src + sy * w_src + sx;
+        uint row1 = row0 + w_src;
+        v1 = 0.25 * (pyr.pixels[row0] + pyr.pixels[row0 + 1u] + pyr.pixels[row1] + pyr.pixels[row1 + 1u]);
+        pyr.pixels[pc.dst1.z + y1 * pc.dst1.x + x1] = v1;
+        s_buf[ly][lx] = v1;
+    }
+
+    if (steps < 2u) {
+        return;
+    }
+    barrier();
+
+    if ((lx & 1u) == 0u && (ly & 1u) == 0u) {
+        uint x2 = gl_WorkGroupID.x * 8u + (lx >> 1u);
+        uint y2 = gl_WorkGroupID.y * 8u + (ly >> 1u);
+        if (x2 < pc.dst2.x && y2 < pc.dst2.y) {
+            float v2 = 0.25 * (s_buf[ly][lx] + s_buf[ly][lx + 1u] + s_buf[ly + 1u][lx] + s_buf[ly + 1u][lx + 1u]);
+            pyr.pixels[pc.dst2.z + y2 * pc.dst2.x + x2] = v2;
+            s_buf[ly][lx] = v2;
+        }
+    }
+
+    if (steps < 3u) {
+        return;
+    }
+    barrier();
+
+    if ((lx & 3u) == 0u && (ly & 3u) == 0u) {
+        uint x3 = gl_WorkGroupID.x * 4u + (lx >> 2u);
+        uint y3 = gl_WorkGroupID.y * 4u + (ly >> 2u);
+        if (x3 < pc.dst3.x && y3 < pc.dst3.y) {
+            float v3 = 0.25 * (s_buf[ly][lx] + s_buf[ly][lx + 2u] + s_buf[ly + 2u][lx] + s_buf[ly + 2u][lx + 2u]);
+            pyr.pixels[pc.dst3.z + y3 * pc.dst3.x + x3] = v3;
+            s_buf[ly][lx] = v3;
+        }
+    }
+
+    if (steps < 4u) {
+        return;
+    }
+    barrier();
+
+    if ((lx & 7u) == 0u && (ly & 7u) == 0u) {
+        uint x4 = gl_WorkGroupID.x * 2u + (lx >> 3u);
+        uint y4 = gl_WorkGroupID.y * 2u + (ly >> 3u);
+        if (x4 < pc.dst4.x && y4 < pc.dst4.y) {
+            float v4 = 0.25 * (s_buf[ly][lx] + s_buf[ly][lx + 4u] + s_buf[ly + 4u][lx] + s_buf[ly + 4u][lx + 4u]);
+            pyr.pixels[pc.dst4.z + y4 * pc.dst4.x + x4] = v4;
+        }
+    }
+}

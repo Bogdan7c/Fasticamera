@@ -18,7 +18,9 @@
 
 use shell_contract::motion::GyroSample;
 
-use crate::answer::{FrameMotion, ImageCheck, ImageVerdict, MotionAnswer, MotionProvenance, NoMotionReason};
+use crate::answer::{
+    FrameMotion, ImageCheck, ImageFailure, ImageVerdict, MotionAnswer, MotionProvenance, NoMotionReason,
+};
 use crate::config::MotionConfig;
 use crate::config_validation::MotionConfigError;
 use crate::geometry::{CameraGeometry, OpticalStabilization};
@@ -33,6 +35,21 @@ use crate::units::PixelDistance;
 pub struct ImagePair<'a> {
     pub reference: &'a LumaPyramid,
     pub target: &'a LumaPyramid,
+}
+
+/// Предсказание гироскопа и начальное приближение, подготовленные до запуска совмещения по картинке.
+/// Используется как единая граница для CPU-эталона и GPU-совмещения (`motion-vulkan`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreparedGyroSeed {
+    prediction: GyroPrediction,
+    seed: TargetToReference,
+}
+
+impl PreparedGyroSeed {
+    /// Начальное приближение для уточнения по картинке (`IDENTITY`, если гироскоп недоступен).
+    pub fn seed(&self) -> TargetToReference {
+        self.seed
+    }
 }
 
 /// Оценщик движения одной камеры: её геометрия и настройки. Состояния между запросами нет.
@@ -68,8 +85,29 @@ impl MotionEstimator {
         gyro: &[GyroSample],
         images: Option<ImagePair<'_>>,
     ) -> MotionAnswer {
+        let prepared = match self.prepare_gyro_seed(reference, target, gyro) {
+            Ok(prepared) => prepared,
+            Err(early_answer) => return early_answer,
+        };
+        let image =
+            images.map(|pair| image_align::align(pair.reference, pair.target, &prepared.seed, &self.config.image));
+        self.resolve_with_prepared_seed(reference, target, gyro, prepared, image)
+    }
+
+    /// Первый шаг сведения: проверяет совместимость кадров, считает предсказание гироскопа
+    /// и отсекает «слишком велико» / «сильный смаз за выдержку» до тяжёлого поиска по картинке.
+    #[expect(
+        clippy::result_large_err,
+        reason = "MotionAnswer возвращается только при редком раннем отказе; на стеке без лишних аллокаций"
+    )]
+    pub fn prepare_gyro_seed(
+        &self,
+        reference: &FrameStamp,
+        target: &FrameStamp,
+        gyro: &[GyroSample],
+    ) -> Result<PreparedGyroSeed, MotionAnswer> {
         if let Some(reason) = incompatible_frames(reference, target) {
-            return MotionAnswer::Unavailable(reason);
+            return Err(MotionAnswer::Unavailable(reason));
         }
         let prediction = gyro::predict(
             &self.geometry,
@@ -81,15 +119,30 @@ impl MotionEstimator {
         let seed = match &prediction {
             GyroPrediction::Ready(motion) => {
                 if let Some(too_large) = self.too_large(&motion.transform) {
-                    return too_large;
+                    return Err(too_large);
+                }
+                if let Some(blurred) = self.excessive_blur(reference, target, gyro, &motion.transform) {
+                    return Err(blurred);
                 }
                 motion.transform
             }
             GyroPrediction::Unavailable(_) => TargetToReference::IDENTITY,
         };
-        let image = images.map(|pair| image_align::align(pair.reference, pair.target, &seed, &self.config.image));
-        match (prediction, image) {
-            (prediction, Some(Ok(fit))) => self.image_answer(&prediction, &fit),
+        Ok(PreparedGyroSeed { prediction, seed })
+    }
+
+    /// Второй шаг сведения: принимает готовый [`ImageFit`] (например, от GPU-совмещения) и
+    /// применяет единые правила источника, ожидаемой ошибки, смаза и отказов.
+    pub fn resolve_with_prepared_seed(
+        &self,
+        reference: &FrameStamp,
+        target: &FrameStamp,
+        gyro: &[GyroSample],
+        prepared: PreparedGyroSeed,
+        image: Option<Result<ImageFit, ImageFailure>>,
+    ) -> MotionAnswer {
+        match (prepared.prediction, image) {
+            (prediction, Some(Ok(fit))) => self.image_answer(reference, target, gyro, &prediction, &fit),
             (GyroPrediction::Ready(motion), image) => MotionAnswer::Ready(FrameMotion {
                 transform: motion.transform,
                 provenance: MotionProvenance::Gyro,
@@ -100,13 +153,28 @@ impl MotionEstimator {
                 },
                 gyro_disagreement: None,
             }),
-            (GyroPrediction::Unavailable(gyro), image) => MotionAnswer::Unavailable(NoMotionReason::NoEvidence {
-                gyro,
+            (GyroPrediction::Unavailable(gyro_err), image) => MotionAnswer::Unavailable(NoMotionReason::NoEvidence {
+                gyro: gyro_err,
                 image: match image {
                     Some(Err(failure)) => ImageVerdict::Unreliable(failure),
                     _ => ImageVerdict::NotProvided,
                 },
             }),
+        }
+    }
+
+    /// Упрощённый вызов [`Self::prepare_gyro_seed`] + [`Self::resolve_with_prepared_seed`] для готового
+    /// результата совмещения по картинке.
+    pub fn resolve_with_image_fit(
+        &self,
+        reference: &FrameStamp,
+        target: &FrameStamp,
+        gyro: &[GyroSample],
+        image: Option<Result<ImageFit, ImageFailure>>,
+    ) -> MotionAnswer {
+        match self.prepare_gyro_seed(reference, target, gyro) {
+            Ok(prepared) => self.resolve_with_prepared_seed(reference, target, gyro, prepared, image),
+            Err(early_answer) => early_answer,
         }
     }
 
@@ -130,8 +198,29 @@ impl MotionEstimator {
         if let Some(too_large) = self.too_large(seed) {
             return too_large;
         }
-        match image_align::align(images.reference, images.target, seed, &self.config.image) {
+        if let Some(blurred) = self.excessive_blur_from_shift(reference, target, seed) {
+            return blurred;
+        }
+        let image = image_align::align(images.reference, images.target, seed, &self.config.image);
+        self.resolve_anchor_with_image_fit(reference, target, image)
+    }
+
+    /// Завершает прямое совмещение с якорем по готовому [`ImageFit`] (например, с GPU) без
+    /// подстановки неподтверждённого `seed` при отказе картинки.
+    pub fn resolve_anchor_with_image_fit(
+        &self,
+        reference: &FrameStamp,
+        target: &FrameStamp,
+        image: Result<ImageFit, ImageFailure>,
+    ) -> MotionAnswer {
+        if let Some(reason) = incompatible_frames(reference, target) {
+            return MotionAnswer::Unavailable(reason);
+        }
+        match image {
             Ok(fit) => self.image_answer(
+                reference,
+                target,
+                &[],
                 &GyroPrediction::Unavailable(crate::answer::GyroUnavailable::NoSamples),
                 &fit,
             ),
@@ -143,9 +232,19 @@ impl MotionEstimator {
     }
 
     /// Ответ по сошедшейся картинке: она уточнила подсказку гироскопа или ответила одна.
-    fn image_answer(&self, prediction: &GyroPrediction, fit: &ImageFit) -> MotionAnswer {
+    fn image_answer(
+        &self,
+        reference: &FrameStamp,
+        target: &FrameStamp,
+        gyro: &[GyroSample],
+        prediction: &GyroPrediction,
+        fit: &ImageFit,
+    ) -> MotionAnswer {
         if let Some(too_large) = self.too_large(&fit.transform) {
             return too_large;
+        }
+        if let Some(blurred) = self.excessive_blur(reference, target, gyro, &fit.transform) {
+            return blurred;
         }
         let axis = self.geometry.principal_point();
         let (provenance, gyro_disagreement) = match prediction {
@@ -182,6 +281,48 @@ impl MotionEstimator {
         // `!(≤)`, а не `>`: перенос с NaN тоже «слишком велик», а не молча годен.
         let within_limit = center_shift.pixels() <= self.config.limits.max_center_shift_px;
         (!within_limit).then_some(MotionAnswer::Unavailable(NoMotionReason::TooLarge { center_shift }))
+    }
+
+    /// Исход «сильный смаз за выдержку» (бэклог 14): сначала интеграл гироскопа за время выдержки
+    /// целевого кадра; без гироскопа — оценка по скорости `сдвиг · выдержка / Δt_кадров`.
+    fn excessive_blur(
+        &self,
+        reference: &FrameStamp,
+        target: &FrameStamp,
+        gyro: &[GyroSample],
+        transform: &TargetToReference,
+    ) -> Option<MotionAnswer> {
+        if let Some(blur_px) = gyro::predict_exposure_blur(&self.geometry, &self.config.gyro, &target.timing, gyro) {
+            let within_limit = blur_px.pixels() <= self.config.limits.max_exposure_blur_px;
+            return (!within_limit).then_some(MotionAnswer::Unavailable(NoMotionReason::ExcessiveMotionBlur {
+                blur_px,
+            }));
+        }
+        self.excessive_blur_from_shift(reference, target, transform)
+    }
+
+    /// Оценка смаза за выдержку по среднему сдвигу между кадрами: `сдвиг · выдержка / Δt_кадров`.
+    /// Для длинной выдержки при панораме срабатывает, а при короткой дневной выдержке или большом
+    /// интервале до кадрового якоря (многокадровый разрыв) — нет.
+    fn excessive_blur_from_shift(
+        &self,
+        reference: &FrameStamp,
+        target: &FrameStamp,
+        transform: &TargetToReference,
+    ) -> Option<MotionAnswer> {
+        let clock = self.geometry.clock_offset();
+        let dt_ns = target.timing.center_mid_exposure_nanos(clock) - reference.timing.center_mid_exposure_nanos(clock);
+        let exposure_ns = target.timing.exposure().as_nanos() as f64;
+        if !(dt_ns.is_finite() && dt_ns > 0.0 && exposure_ns.is_finite()) {
+            return None;
+        }
+        let axis = self.geometry.principal_point();
+        let center_shift = axis.distance_to(transform.map(axis)).pixels();
+        let blur_px = PixelDistance(center_shift * (exposure_ns / dt_ns));
+        let within_limit = blur_px.pixels() <= self.config.limits.max_exposure_blur_px;
+        (!within_limit).then_some(MotionAnswer::Unavailable(NoMotionReason::ExcessiveMotionBlur {
+            blur_px,
+        }))
     }
 }
 

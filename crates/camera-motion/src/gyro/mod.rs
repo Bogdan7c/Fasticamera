@@ -181,6 +181,34 @@ fn homography(geometry: &CameraGeometry, rotation: Quaternion) -> TargetToRefere
     TargetToReference { matrix }
 }
 
+/// Оценивает смаз оптической оси за выдержку целевого кадра по гироскопу (бэклог 14).
+/// Интегрирует угловую скорость на интервале `[середина − выдержка/2, середина + выдержка/2]`
+/// средней строки; `None`, если показания гироскопа не покрывают окно выдержки или время нечисловое.
+pub fn predict_exposure_blur(
+    geometry: &CameraGeometry,
+    config: &GyroConfig,
+    target: &FrameTiming,
+    samples: &[GyroSample],
+) -> Option<crate::units::PixelDistance> {
+    let center_row = f64::from(target.rows()) / 2.0;
+    let mid_time = target.row_mid_exposure_nanos(center_row, geometry.clock_offset());
+    let half_exposure = target.exposure().as_nanos() as f64 * 0.5;
+    if !mid_time.is_finite() || !half_exposure.is_finite() {
+        return None;
+    }
+    if half_exposure == 0.0 {
+        return Some(crate::units::PixelDistance(0.0));
+    }
+    let start_time = mid_time - half_exposure;
+    let end_time = mid_time + half_exposure;
+    let timeline = GyroTimeline::new(samples, geometry.gyro_axes());
+    timeline.check_coverage(start_time, end_time, config.max_gap).ok()?;
+    let rotation = timeline.rotation_between(start_time, end_time);
+    let transform = homography(geometry, rotation);
+    let axis = geometry.principal_point();
+    Some(axis.distance_to(transform.map(axis)))
+}
+
 #[cfg(test)]
 #[path = "gyro_shutter_tests.rs"]
 mod gyro_shutter_tests;

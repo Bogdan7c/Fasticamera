@@ -181,7 +181,8 @@ fn expected_labels(entry: &CatalogEntry) -> Vec<&'static str> {
         // `denoise` 05: эти строки сверяет `tests/saturation_plane_cut.rs`, в baseline их нет.
         WorkloadKind::PlaneViewfinder { .. }
         | WorkloadKind::PlaneCutUnshaded { .. }
-        | WorkloadKind::HeadroomV4WithStage { .. } => unreachable!("не baseline"),
+        | WorkloadKind::HeadroomV4WithStage { .. }
+        | WorkloadKind::MotionAlign { .. } => unreachable!("не baseline"),
         // Снимок: образцовая полоса по проходам и отрезки «до/после образца» и отделки (`photo::timing`).
         WorkloadKind::Still | WorkloadKind::StillTuned { .. } => isp_vulkan::photo::PhotoGpuPoint::span_labels(),
     }

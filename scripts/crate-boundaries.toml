@@ -36,6 +36,8 @@ roles = ["platform_neutral", "android_platform", "gpu", "output", "composition_r
 # План denoise, сессия 04: модуль движения камеры (решение 171) и замер движения по сериям.
 "camera-motion" = "platform_neutral"
 "motion-calibration" = "platform_neutral"
+# План denoise, сессия 05b: совмещение по картинке на GPU (порт эталона camera-motion::image_align).
+"motion-vulkan" = "gpu"
 # План denoise, сессия 05: эталон временного слоя шумодава на CPU (правила памяти, выборка истории, рамка сложения).
 "denoise-model" = "platform_neutral"
 "camera-ndk-sys" = "android_platform"
@@ -385,3 +387,15 @@ forbid = [
   "scope-contract", "scope-model", "fasticamera-app",
 ]
 reason = "motion-calibration — замер движения по записанным сериям на ПК: читает формат серии (raw-series) и спрашивает модуль движения (camera-motion); ни Android, ни GPU, ни продукта, сессия denoise 04"
+
+[[rules]]
+id = "motion-vulkan-motion-only"
+applies_to_crates = ["motion-vulkan"]
+forbid = [
+  "camera-core", "camera-android", "camera-ndk-sys", "raw-frame-stream", "raw-series", "raw-series-recorder",
+  "isp-model", "isp-vulkan", "scene-estimation", "render-loop", "lab-stages", "denoise-model", "denoise-vulkan",
+  "ui-core", "ui-kit", "ui-draw", "ui-render-vulkan", "camera-screen", "photo-output", "android-shell",
+  "still-contract", "look-contract", "look-presets", "settings-contract", "app-config", "scope-contract",
+  "scope-model", "noise-model", "denoise-metrics", "noise-calibration", "motion-calibration", "fasticamera-app",
+]
+reason = "motion-vulkan — порт совмещения по картинке на GPU (сессия denoise 05b): видит только Vulkan-ядро (gpu-vulkan) и модуль движения (camera-motion, с его словарями); ни шумодава, ни ISP, ни камеры, ни UI"

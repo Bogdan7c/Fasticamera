@@ -115,6 +115,10 @@ pub(super) fn no_motion_text(reason: &NoMotionReason) -> String {
             "Нет ответа: движение слишком велико, оптическая ось сдвинулась на {} px.",
             decimal(center_shift.pixels(), 1)
         ),
+        NoMotionReason::ExcessiveMotionBlur { blur_px } => format!(
+            "Нет ответа: сильный смаз за выдержку, сдвиг оптической оси за выдержку {} px.",
+            decimal(blur_px.pixels(), 1)
+        ),
         NoMotionReason::NoEvidence { gyro, image } => format!(
             "Нет данных: гироскоп — {}; картинка — {}.",
             gyro_unavailable_text(*gyro),

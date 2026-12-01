@@ -41,7 +41,7 @@ pub use answer::{
 };
 pub use config::{GyroConfig, GyroOnlyError, ImageAlignConfig, MotionConfig, MotionLimits};
 pub use config_validation::{GyroOnlyRule, ImageAlignConfigError, MotionConfigError, PositiveImageSetting};
-pub use estimator::{ImagePair, MotionEstimator};
+pub use estimator::{ImagePair, MotionEstimator, PreparedGyroSeed};
 pub use geometry::{CameraGeometry, CameraGeometrySpec, GeometryError, GyroAxes, GyroAxesError, OpticalStabilization};
 pub use profile::{
     CameraMotionEntry, DeviceMotionProfile, MOTION_PROFILE_SCHEMA, MotionProfileError, MotionProfileLookupError,

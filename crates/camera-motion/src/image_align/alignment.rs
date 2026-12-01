@@ -26,7 +26,7 @@ use super::{ImageFit, LumaLevel, LumaPyramid, TextureMissingIn, TileState};
 
 /// Наименьшая сторона плитки на самом грубом уровне (пикселей уровня): меньше — в плитке нет
 /// ни фактуры, ни градиентов, чтобы мерить сдвиг.
-const MIN_TILE_SIDE_LEVEL_PX: usize = 4;
+pub(super) const MIN_TILE_SIDE_LEVEL_PX: usize = 4;
 
 /// Доля порога фактуры, которой должен достичь опорный кадр в точке подсказки. Проверка опорного кадра
 /// ловит потерю фактуры (пересвет, ровный кадр — информация там почти ноль), а не переоценивает плитки
@@ -34,7 +34,7 @@ const MIN_TILE_SIDE_LEVEL_PX: usize = 4;
 /// оценки. Замер на штативных сериях основной (`20261129-211731_cam2`, `-211749_cam2`): полный порог
 /// выкидывал 1–2 годные плитки из 24 и поднимал дно оценки до 0,21/0,32 px, четверть порога — дно
 /// 0,19–0,21 / 0,30–0,31 px, как до проверки (0,19–0,20 / 0,30–0,32 px).
-const REFERENCE_TEXTURE_SHARE: f64 = 0.25;
+pub(super) const REFERENCE_TEXTURE_SHARE: f64 = 0.25;
 
 /// Совмещает цель с опорным кадром, начиная с подсказки `seed`.
 ///
@@ -69,7 +69,7 @@ pub fn align(
 const REFINEMENT_MIN_CORRECTION_PX: f64 = 0.25;
 
 /// Нужна ли вторая ступень: поправка первой подгонки к подсказке где-то больше порога.
-fn correction_needs_refinement(first: &ImageFit, seed: &TargetToReference) -> bool {
+pub(super) fn correction_needs_refinement(first: &ImageFit, seed: &TargetToReference) -> bool {
     first.tiles.iter().any(|tile| {
         let guessed = seed.map(tile.center);
         let refined = first.transform.map(tile.center);
@@ -79,7 +79,7 @@ fn correction_needs_refinement(first: &ImageFit, seed: &TargetToReference) -> bo
 
 /// Вторая ступень мерила плитки от `refined_seed`; в итоге смещение плитки считаем, как и раньше,
 /// относительно исходной подсказки `original_seed`.
-fn rebase_onto_original_seed(
+pub(super) fn rebase_onto_original_seed(
     mut second: ImageFit,
     refined_seed: &TargetToReference,
     original_seed: &TargetToReference,
@@ -141,11 +141,11 @@ fn fit_once(
 /// (`20261129-211731_cam2`, `-211749_cam2`) дно одинаково до тысячной. Меньше — оценки согласуются, и потолок не применяется: на реальных
 /// тёмных сериях применение потолка (оценка занижена на неучтённую корреляцию шума) давало «дно» 0,44 px
 /// вместо 0,17 px, потому что поправка на шум там решает всё.
-const OVERESTIMATE_RATIO: f64 = 3.0;
+pub(super) const OVERESTIMATE_RATIO: f64 = 3.0;
 
 /// Потолки шума плиток для второй ступени: оценка по остатку совмещения, но только там, где оценка по одному
 /// кадру явно завышена (см. `OVERESTIMATE_RATIO`).
-fn residual_noise_caps(measurements: &[TileMeasurement]) -> Vec<Option<f64>> {
+pub(super) fn residual_noise_caps(measurements: &[TileMeasurement]) -> Vec<Option<f64>> {
     measurements
         .iter()
         .map(|measurement| {
@@ -169,7 +169,7 @@ struct AlignPlan<'a> {
 
 /// Что вышло у плитки до общей подгонки.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct TileMeasurement {
+pub struct TileMeasurement {
     pub cell: TileCell,
     pub center: BufferPoint,
     pub outcome: MeasurementOutcome,
@@ -181,7 +181,7 @@ pub(super) struct TileMeasurement {
 
 impl TileMeasurement {
     /// Плитка без измерения (нет фактуры, ушла за край, не сошлась).
-    pub(super) fn without_measurement(cell: TileCell, center: BufferPoint, outcome: MeasurementOutcome) -> Self {
+    pub fn without_measurement(cell: TileCell, center: BufferPoint, outcome: MeasurementOutcome) -> Self {
         Self {
             cell,
             center,
@@ -194,7 +194,7 @@ impl TileMeasurement {
 
 /// Исход плитки до общей подгонки.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum MeasurementOutcome {
+pub enum MeasurementOutcome {
     /// Фактуры не хватает (у цели или у опорного кадра в точке подсказки): сдвиг не мерился.
     NoTexture(TextureMissingIn),
     /// Мерилась, но не измерилась: такую плитку честно считаем «измерявшейся» (чаще всего — движущийся
@@ -210,7 +210,7 @@ pub(super) enum MeasurementOutcome {
 
 /// Почему мерившаяся плитка не измерилась.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum UnstableTile {
+pub enum UnstableTile {
     /// Сдвиг ушёл дальше плитки, усиление нереально или числа стали нечисловыми.
     Diverged,
     /// На последней ступени итерации кончились раньше сходимости.

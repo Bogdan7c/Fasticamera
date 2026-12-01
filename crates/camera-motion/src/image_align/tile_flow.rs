@@ -34,7 +34,7 @@ use super::tile_grid::TileBounds;
 /// Один шаг не может сдвинуть плитку дальше этого (в пикселях уровня). Захват пирамиды — порядка
 /// пары пикселей грубого уровня; больший шаг означает, что линеаризация уже не работает, и без
 /// ограничения Гаусс–Ньютон перепрыгивал бы на соседний период фактуры.
-const MAX_STEP_LEVEL_PX: f64 = 2.0;
+pub(super) const MAX_STEP_LEVEL_PX: f64 = 2.0;
 
 /// Допустимая доля пикселей плитки, чьи опорные точки попали за край опорного кадра.
 /// Больше — «плитка уехала за край»: мерить по остатку честно нельзя.
@@ -42,7 +42,7 @@ pub(super) const MIN_VISIBLE_SHARE: f64 = 0.5;
 
 /// Правдоподобный диапазон усиления яркости плитки. Вне него плитка принимает за «сдвиг
 /// экспозиции» что-то другое (например, закрытый объектив или пересвет) — считаем её разошедшейся.
-const GAIN_RANGE: (f64, f64) = (0.25, 4.0);
+pub(super) const GAIN_RANGE: (f64, f64) = (0.25, 4.0);
 
 /// Для нормального распределения медиана модуля = 0,6745·σ, то есть σ = 1,4826·медиана.
 const MEDIAN_ABS_TO_SIGMA: f64 = 1.4826;
@@ -232,6 +232,7 @@ pub(super) fn refine_on_level(
     let mut brightness = start.brightness;
     let mut ending = LevelEnding::IterationLimitReached;
     let mut previous_update: Option<[f64; PARAMETER_COUNT]> = None;
+    let mut last_reversed = false;
     for _ in 0..limits.max_iterations {
         let system = accumulate_system(patch, reference_level, offset_level, brightness, reference_noise_sigma);
         if (system.visible_pixels as f64) < MIN_VISIBLE_SHARE * patch.target_values.len() as f64 {
@@ -246,13 +247,17 @@ pub(super) fn refine_on_level(
         let update = clamp_step(update);
         let settles_between_two_points =
             previous_update.is_some_and(|previous| steps_cancel(&previous, &update, limits));
+        // Разворот сдвига вокруг излома поправки шума (бэклог 15): гасим шаг вдвое, чтобы быстрее
+        // сесть в точку равновесия; монотонный дрейф без разворота не демпфируется.
+        let reversed = previous_update.is_some_and(|previous| previous[0] * update[0] + previous[1] * update[1] < 0.0);
         // Качание вокруг излома: шаг возвращает плитку туда, откуда пришёл прошлый. Точка равновесия —
         // посередине между двумя состояниями, туда и ставим.
-        let applied = if settles_between_two_points {
+        let applied = if settles_between_two_points || reversed {
             update.map(|value| value * 0.5)
         } else {
             update
         };
+        last_reversed = reversed;
         offset_level = (offset_level.0 + applied[0], offset_level.1 + applied[1]);
         brightness = BrightnessModel {
             gain: brightness.gain + applied[2],
@@ -261,16 +266,16 @@ pub(super) fn refine_on_level(
             ramp_y: brightness.ramp_y + applied[5],
         };
         ensure_plausible(offset_level, &brightness, max_offset_level_px)?;
-        if settles_between_two_points || update[0].hypot(update[1]) < limits.convergence_level_px {
+        if settles_between_two_points || applied[0].hypot(applied[1]) < limits.convergence_level_px {
             ending = LevelEnding::Converged;
             break;
         }
-        previous_update = Some(update);
+        previous_update = Some(applied);
     }
-    // Итерации кончились, но плитка лишь качается в пределах малого размаха (шум делает стоимость
-    // изломанной не только ровно в целых долях): ставим её посередине последнего шага — это и есть
-    // измерение с точностью до половины размаха. Размах больше — честное «не сошлась».
+    // Итерации кончились, но плитка разворачивалась и лишь качается в узких пределах (бэклог 15):
+    // ставим её посередине последнего шага. Монотонный дрейф без разворота честно остаётся «не сошлась».
     if ending == LevelEnding::IterationLimitReached
+        && last_reversed
         && let Some(last) = previous_update
         && last[0].hypot(last[1]) <= MAX_SETTLING_OSCILLATION_LEVEL_PX
     {
@@ -375,12 +380,12 @@ fn solve_update(system: &GaussNewtonSystem) -> Option<[f64; PARAMETER_COUNT]> {
     solve_normal_equations(&system.hessian, &negative_gradient)
 }
 
-/// Наибольший размах качания (пиксели уровня), которое ещё считается «сошлась к излому». Поправка шума
-/// опорного кадра делает стоимость изломанной в целых долях пикселя (вес шума `W(f)` там максимален), и
-/// Гаусс–Ньютон с гладким гессианом качается вокруг излома с периодом 2: на синтетике размах
-/// 0,01–0,05 пикселя уровня. Качание шире четверти пикселя — уже не излом, а два разных минимума, и
-/// середина между ними ничего не значит.
-const MAX_SETTLING_OSCILLATION_LEVEL_PX: f64 = 0.25;
+/// Наибольший размах качания (пиксели уровня), которое ещё считается «сошлась к излому» (бэклог 15:
+/// сужено с 0,25 до 0,10 при обязательном развороте направления и половинном демпфировании). Поправка
+/// шума опорного кадра делает стоимость изломанной в целых долях пикселя (вес шума `W(f)` там максимален),
+/// и Гаусс–Ньютон с гладким гессианом качается вокруг излома с периодом 2: на синтетике размах
+/// 0,01–0,05 пикселя уровня. Качание шире 0,10 пикселя уровня или монотонный дрейф — не излом.
+pub(super) const MAX_SETTLING_OSCILLATION_LEVEL_PX: f64 = 0.10;
 
 /// Шаг `update` почти точно отменяет прошлый шаг `previous` (их сумма по сдвигу меньше порога
 /// сходимости), а сам невелик: плитка качается между двумя точками вокруг излома стоимости.

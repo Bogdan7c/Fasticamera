@@ -126,6 +126,12 @@ fn gyro_and_limit_errors_are_distinct() {
     assert_eq!(config.validate(), Err(MotionConfigError::NonPositiveCenterShiftLimit));
 
     let mut config = defaults();
+    config.limits.max_exposure_blur_px = 0.0;
+    assert_eq!(config.validate(), Err(MotionConfigError::NonPositiveExposureBlurLimit));
+    config.limits.max_exposure_blur_px = f64::NAN;
+    assert_eq!(config.validate(), Err(MotionConfigError::NonPositiveExposureBlurLimit));
+
+    let mut config = defaults();
     config.limits.gyro_only_with_stabilization.share_of_predicted_shift = -0.1;
     assert_eq!(
         config.validate(),

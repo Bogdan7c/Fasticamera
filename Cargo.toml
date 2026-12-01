@@ -50,6 +50,7 @@ denoise-metrics = { path = "crates/denoise-metrics" }
 noise-calibration = { path = "crates/noise-calibration" }
 camera-motion = { path = "crates/camera-motion" }
 motion-calibration = { path = "crates/motion-calibration" }
+motion-vulkan = { path = "crates/motion-vulkan" }
 denoise-model = { path = "crates/denoise-model" }
 denoise-vulkan = { path = "crates/denoise-vulkan" }
 serde = { version = "1", features = ["derive"] }

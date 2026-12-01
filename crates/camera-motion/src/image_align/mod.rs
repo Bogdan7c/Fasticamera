@@ -30,6 +30,7 @@ mod normal_equations;
 mod pyramid;
 mod sampling;
 mod texture;
+pub mod tile_fit;
 mod tile_flow;
 mod tile_grid;
 mod warp;
