@@ -61,6 +61,9 @@ object ShellBridge {
 
     @JvmStatic external fun nativeCameraPermissionResult(grantResults: IntArray, shouldShowRationale: Boolean)
 
+    /** Ответ запроса разрешения микрофона (только проба 06a). */
+    @JvmStatic external fun nativeAudioPermissionResult(grantResults: IntArray, shouldShowRationale: Boolean)
+
     /**
      * Ответ диалога ввода текста ([TextInputDialog]): [id] — номер запроса из `ShellPlatform.requestText`, [outcome] — один
      * из `TextInputDialog.OUTCOME_*`, [text] — введённая строка только для «введено», иначе `null`. Не блокирует.

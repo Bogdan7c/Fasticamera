@@ -365,6 +365,7 @@ fn build_harness_with_settings(
             vsync: shell.clone(),
             facts: shell.clone(),
             power: shell.clone(),
+            video_probe: None,
         },
         thermal_policy: Arc::clone(&policy),
         scenario_config: config,

@@ -1,0 +1,167 @@
+//! Контракт приёмника видеокодера (измерительная проба 06a) между приложением, ящиком и потоком рендера.
+//!
+//! Здесь нет Vulkan: только команды подключения/отключения `Surface` видеокодера, итоги команд,
+//! диагностика счёта отправленных кадров (`SENSOR_TIMESTAMP` + `present_id`) и явная классификация
+//! каждого пропуска ([`VideoProbeDropEvent`], решение V1).
+//!
+//! По умолчанию проба ВЫКЛЮЧЕНА: пока не пришла команда [`VideoProbeCommand::Attach`], поток рендера
+//! не выделяет ресурсов кодера и не добавляет никакой работы к кадрам видоискателя.
+
+use serde::{Deserialize, Serialize};
+use shell_contract::surface::NativeSurface;
+use shell_contract::video_probe::VideoProbeDropReason;
+
+/// Цветовой режим цепочки видеокодера.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoProbeColorMode {
+    /// 10 бит HLG (`VK_FORMAT_A2B10G10R10_UNORM_PACK32` / HLG).
+    #[default]
+    Hlg10,
+    /// 8 бит SDR (`R8G8B8A8_UNORM`).
+    Sdr8,
+}
+
+/// Целевой размер буфера видеокодера (обычно 3840×2160 или 1920×1080).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoProbeTargetExtent {
+    /// Ширина кодируемого видео, пиксели.
+    pub width: u32,
+    /// Высота кодируемого видео, пиксели.
+    pub height: u32,
+}
+
+/// Запрос на подключение входной `Surface` аппаратного видеокодера.
+#[derive(Debug)]
+pub struct VideoProbeAttachRequest {
+    /// Окно входной `Surface` из `MediaCodec.createInputSurface()`.
+    pub surface: NativeSurface,
+    /// Размер swapchain кодера.
+    pub extent: VideoProbeTargetExtent,
+    /// Цветовой режим кодера (10-бит HLG или 8-бит SDR).
+    pub color_mode: VideoProbeColorMode,
+}
+
+/// Команда потоку рендера для управления приёмником видеопробы 06a.
+///
+/// Не `Clone` (вариант `Attach` владеет `NativeSurface`) и не схлопывается в почтовом ящике:
+/// порядок `Attach` / `Detach` сохраняется строго.
+#[derive(Debug)]
+pub enum VideoProbeCommand {
+    /// Подключить swapchain кодера к уже активной камере и surface показа.
+    Attach(VideoProbeAttachRequest),
+    /// Отсоединить swapchain кодера (с предварительным ожиданием текущих сабмитов показа).
+    Detach,
+}
+
+/// Вид выполненной команды видеопробы (хранится в журнале статуса потока).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoProbeCommandKind {
+    Attach,
+    Detach,
+}
+
+/// Итог обработки [`VideoProbeCommand`] бэкендом.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VideoProbeCommandOutcome {
+    /// Команда выполнена: swapchain кодера подключён или отсоединен.
+    Applied,
+    /// Приёмник уже подключён; входящая `Surface` отпущена без замены текущего.
+    AlreadyAttached,
+    /// Просили `Detach`, но приёмник не был подключён.
+    NothingToDetach,
+    /// Бэкенд не поддерживает камеру/видеопробу или неисправен.
+    Unsupported,
+    /// Подключение невозможно на текущем состоянии (напр. нет surface показа) или отклонено swapchain.
+    Rejected { reason: String },
+}
+
+/// Запись об одной обработанной команде видеопробы.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoProbeCommandRecord {
+    pub kind: VideoProbeCommandKind,
+    pub outcome: VideoProbeCommandOutcome,
+}
+
+/// Журнал команд видеопробы в [`crate::thread::RenderStatus`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VideoProbeCommandLog {
+    pub applied: u64,
+    pub already_attached: u64,
+    pub nothing_to_detach: u64,
+    pub rejected: u64,
+    pub unsupported: u64,
+    pub last: Option<VideoProbeCommandRecord>,
+}
+
+impl VideoProbeCommandLog {
+    /// Учитывает итог выполненной команды видеопробы.
+    pub fn note(&mut self, kind: VideoProbeCommandKind, outcome: VideoProbeCommandOutcome) {
+        match &outcome {
+            VideoProbeCommandOutcome::Applied => self.applied += 1,
+            VideoProbeCommandOutcome::AlreadyAttached => self.already_attached += 1,
+            VideoProbeCommandOutcome::NothingToDetach => self.nothing_to_detach += 1,
+            VideoProbeCommandOutcome::Rejected { .. } => self.rejected += 1,
+            VideoProbeCommandOutcome::Unsupported => self.unsupported += 1,
+        }
+        self.last = Some(VideoProbeCommandRecord { kind, outcome });
+    }
+}
+
+/// Подтверждённая отправка кадра на входную `Surface` видеокодера.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct VideoProbeSubmittedStamp {
+    /// Монотонный порядковый номер события (1, 2, …) внутри жизни бэкенда: позволяет опрашивать
+    /// `RenderStatus` без потери записей между кадрами.
+    pub seq: u64,
+    /// `present_id`, переданный в `VK_GOOGLE_display_timing`.
+    pub present_id: u32,
+    /// Метка времени сенсора (`CLOCK_BOOTTIME`), нс, переданная как `desiredPresentTime`.
+    pub sensor_timestamp_ns: i64,
+}
+
+/// Зафиксированный пропуск или потеря кадра в активной видеопробе.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct VideoProbeDropEvent {
+    /// Монотонный порядковый номер события пропуска внутри жизни бэкенда.
+    pub seq: u64,
+    /// Метка времени сенсора, если она известна для пропущенного кадра.
+    pub sensor_timestamp_ns: Option<i64>,
+    /// Номер кадра потока/камеры, если известен.
+    pub sequence: Option<u64>,
+    /// Явная причина потери (решение V1).
+    pub reason: VideoProbeDropReason,
+}
+
+/// Диагностика приёмника видеопробы в [`super::ViewfinderDiagnostics`].
+///
+/// При выключенной пробе все счётчики равны 0, списки событий пусты.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VideoProbeSinkDiagnostics {
+    /// Приёмник подключён и принимает кадры.
+    pub active: bool,
+    /// Приёмник перешёл в состояние сбоя после ошибки записи/показа (дальше кадры не шлёт, экран жив).
+    pub failed: bool,
+    /// Цветовой режим активного (или последнего) подключения.
+    pub color_mode: Option<VideoProbeColorMode>,
+    /// Целевой размер активного (или последнего) подключения.
+    pub target_extent: Option<VideoProbeTargetExtent>,
+    /// Поддержано ли `VK_GOOGLE_display_timing` для передачи `SENSOR_TIMESTAMP`.
+    pub display_timing_supported: bool,
+    /// Сколько кадров успешно скомпоновано и поставлено в `vkQueuePresentKHR` кодера.
+    pub frames_composed: u64,
+    /// Потери кадров до потока рендера (`CameraLossBeforeFrame`).
+    pub drops_camera_lost: u64,
+    /// Пропуски из-за обратного давления кодера (`EncoderBusy`).
+    pub drops_encoder_busy: u64,
+    /// Ошибки записи композиции, сабмита или `vkQueuePresentKHR` кодера (`EncoderError`).
+    pub drops_encoder_error: u64,
+    /// Новые кадры камеры, не попавшие в кодер из-за неготовности видоискателя (`RenderNotLive`).
+    pub drops_render_not_live: u64,
+    /// Текст последней ошибки приёмника (если была).
+    pub last_error: Option<String>,
+    /// Скользящее окно последних отправленных меток (ёмкость 512, с монотонным `seq`).
+    pub submitted_stamps: Vec<VideoProbeSubmittedStamp>,
+    /// Скользящее окно последних пропусков (ёмкость 512, с монотонным `seq`).
+    pub drop_events: Vec<VideoProbeDropEvent>,
+}

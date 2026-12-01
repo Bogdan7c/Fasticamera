@@ -78,3 +78,65 @@ pub(super) fn create_camera_painter(
         session: Box::new(session),
     })
 }
+
+impl super::AttachedDisplay {
+    /// Подключает или отсоединяет приёмник видеопробы 06a у текущей сессии камеры.
+    pub(in crate::vulkan_backend) fn apply_video_probe_command(
+        &mut self,
+        mode: crate::vulkan_backend::PresentationMode,
+        command: crate::viewfinder::VideoProbeCommand,
+    ) -> crate::viewfinder::VideoProbeCommandOutcome {
+        let Some(chain) = self.chain.as_mut() else {
+            return match command {
+                crate::viewfinder::VideoProbeCommand::Attach(_) => {
+                    crate::viewfinder::VideoProbeCommandOutcome::Rejected {
+                        reason: "цепочка показа уже освобождена".to_owned(),
+                    }
+                }
+                crate::viewfinder::VideoProbeCommand::Detach => {
+                    crate::viewfinder::VideoProbeCommandOutcome::NothingToDetach
+                }
+            };
+        };
+        let super::Painter::Camera { session, .. } = &mut chain.painter else {
+            return crate::viewfinder::VideoProbeCommandOutcome::Unsupported;
+        };
+        match command {
+            crate::viewfinder::VideoProbeCommand::Attach(request) => {
+                let (presentation, held_surface) = mode.wrap_window(request.surface);
+                let frame_slots = session.video_probe_frame_slots();
+                match crate::vulkan_backend::camera::VulkanVideoEncoderSink::attach(
+                    &self.context,
+                    presentation,
+                    held_surface,
+                    request.extent,
+                    request.color_mode,
+                    frame_slots,
+                ) {
+                    Ok(sink) => session.attach_video_probe_sink(sink),
+                    Err(outcome) => outcome,
+                }
+            }
+            crate::viewfinder::VideoProbeCommand::Detach => session.detach_video_probe(&chain.target),
+        }
+    }
+
+    /// Подключает тестовый приёмник видеопробы поверх настоящего показа камеры.
+    #[cfg(feature = "test-support")]
+    pub(in crate::vulkan_backend) fn install_video_probe_sink_for_test(
+        &mut self,
+        sink: Box<dyn crate::vulkan_backend::camera::VideoProbeSinkBackend>,
+    ) -> crate::viewfinder::VideoProbeCommandOutcome {
+        let Some(chain) = self.chain.as_mut() else {
+            let _ = sink.detach();
+            return crate::viewfinder::VideoProbeCommandOutcome::Rejected {
+                reason: "цепочка показа не присоединена".to_owned(),
+            };
+        };
+        let super::Painter::Camera { session, .. } = &mut chain.painter else {
+            let _ = sink.detach();
+            return crate::viewfinder::VideoProbeCommandOutcome::Unsupported;
+        };
+        session.attach_video_probe_sink(sink)
+    }
+}

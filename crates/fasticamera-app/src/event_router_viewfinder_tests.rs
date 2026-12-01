@@ -172,6 +172,7 @@ fn fresh_viewfinder() -> ViewfinderDiagnostics {
         }),
         ui_overlay: render_loop::ui_overlay::UiOverlayDiagnostics::default(),
         continuity: Default::default(),
+        video_probe: Default::default(),
     }
 }
 

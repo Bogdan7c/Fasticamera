@@ -40,6 +40,7 @@ pub mod system_gesture_decode;
 pub mod text_input_wire;
 pub mod thermal_codes;
 pub mod touch_decode;
+pub mod video_probe_wire;
 pub mod vsync_timeline;
 
 #[cfg(target_os = "android")]

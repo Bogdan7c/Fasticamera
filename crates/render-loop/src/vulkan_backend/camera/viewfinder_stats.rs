@@ -15,6 +15,7 @@ use isp_vulkan::viewfinder::{VariantCacheStats, ViewfinderImage};
 use super::headroom_stats::{HeadroomBenchStats, HeadroomLiveState};
 use super::isp_params::{HintsSource, ParamsDecision, ParamsOutcome, ParamsUnavailable};
 use super::settings::ViewfinderSettings;
+use super::video_probe::VideoProbeStats;
 use crate::thread::RollingDurations;
 use crate::ui_overlay::UiOverlayDiagnostics;
 use crate::viewfinder::{
@@ -65,6 +66,8 @@ pub struct ViewfinderStats {
     /// пересоздании (пересоздание поверхности): здесь только последняя копия, поэтому окно отчёта сценария, внутри
     /// которого ISP пересоздавался, занижает создания (приращение насыщается до нуля).
     pipeline_variants: VariantCacheStats,
+    /// Диагностика приёмника видеопробы 06a (живёт здесь, чтобы переживать `Detach` и пересоздание).
+    video_probe: VideoProbeStats,
 }
 
 impl ViewfinderStats {
@@ -84,7 +87,13 @@ impl ViewfinderStats {
             scope_counters: ScopeCounters::default(),
             scope_gpu: RollingDurations::new(window_frames),
             pipeline_variants: VariantCacheStats::default(),
+            video_probe: VideoProbeStats::default(),
         }
+    }
+
+    /// Изменяемый доступ к статистике видеопробы 06a.
+    pub(super) fn video_probe_mut(&mut self) -> &mut VideoProbeStats {
+        &mut self.video_probe
     }
 
     /// Запоминает снимок кэша вариантов пайплайна ISP (после записи кадра; снимок дешёвый — копия счётчиков).
@@ -226,6 +235,7 @@ impl ViewfinderStats {
             },
             gpu_work_suppression: settings.gpu_work_suppression,
             pipeline_variants: self.pipeline_variants,
+            video_probe: self.video_probe.snapshot(),
         }
     }
 }

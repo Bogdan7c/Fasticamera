@@ -5,7 +5,7 @@
 #                           [--stages LIST] [--surface PLACE] [--scope-page PAGE] [--ab-window-ms MS] [--ab-pairs N] [--endurance-ms MS]
 #                           [--unchanged-frame skip|always] [--exposure-controller own|vendor] [--neutral-card] [--keep-captures] [--stop-app-after]
 #                           [--saturation-workloads LIST] [--saturation-measure-ms MS] [--saturation-warmup-ms MS]
-#                           [--tone-base agx|aces|filmic|legacy] [--raw-series-plan JSON]
+#                           [--tone-base agx|aces|filmic|legacy] [--raw-series-plan JSON] [--video-probe-plan JSON]
 #                           <сценарий>
 #
 # Сценарии (--timeout в скобках): hello, panic (debug), lifecycle, permission (60), motion, platform,
@@ -16,6 +16,8 @@
 # обязателен): {"camera_id":"2","manual":{"iso":100,"exposure_ns":8333333}|null,"target":{"frames":N}|{"duration_ms":N},
 # "regions":"full"|["center","corner_top_left","corner_bottom_right"],"crop_size":[W,H],"settle_ms":N}. Серия лежит на телефоне в
 # Android/data/dev.fasticamera.rec/files/raw-series (забрать: scripts/raw_series_pull.py). JSON без одинарных кавычек.
+# Видеопроба 06a (denoise 06a): video-probe (180 по умолчанию; опциональный --video-probe-plan JSON, без одинарных кавычек):
+# {"mode":"single"|"ab_power"|"endurance","width":3840,"height":2160,"fps":60,"format":"hlg10"|"sdr8","duration_ms":N,"audio":true|false,"keep_file":true|false,...}.
 # Видоискатель 07: viewfinder (120; ISP за минуту: к/с, GPU, AWB, задержка, скриншоты; --neutral-card —
 # ещё и «серая карта в центре вышла серой», телефон наведён на карту); viewfinder-latency (240; ABBA
 # двух профилей baseline / tuned: 6 окон × 20 с = 120 с + запуск); viewfinder-stage-budget (~6 мин на строку, по умолчанию 9 строк = 3600;
@@ -137,6 +139,7 @@ saturation_measure_ms=""
 saturation_warmup_ms=""
 tone_base=""
 raw_series_plan=""
+video_probe_plan=""
 timeout_given=false
 neutral_card=false
 keep_captures=false
@@ -162,6 +165,7 @@ while [[ $# -gt 0 ]]; do
         --saturation-warmup-ms) saturation_warmup_ms="${2:-}"; shift 2 ;;
         --tone-base) tone_base="${2:-}"; shift 2 ;;
         --raw-series-plan) raw_series_plan="${2:-}"; shift 2 ;;
+        --video-probe-plan) video_probe_plan="${2:-}"; shift 2 ;;
         --neutral-card) neutral_card=true; shift ;;
         --keep-captures) keep_captures=true; shift ;;
         -h|--help) usage; exit "$EXIT_OK" ;;
@@ -206,6 +210,17 @@ if [[ -n "$raw_series_plan" && "$scenario" != "raw-series" ]]; then
 fi
 if [[ "$raw_series_plan" == *"'"* ]]; then
     log_error "--raw-series-plan не может содержать одинарную кавычку"
+    exit "$EXIT_USAGE"
+fi
+if [[ "$scenario" == "video-probe" && "$timeout_given" == false ]]; then
+    timeout_seconds=180
+fi
+if [[ -n "$video_probe_plan" && "$scenario" != "video-probe" ]]; then
+    log_error "--video-probe-plan имеет смысл только для video-probe"
+    exit "$EXIT_USAGE"
+fi
+if [[ "$video_probe_plan" == *"'"* ]]; then
+    log_error "--video-probe-plan не может содержать одинарную кавычку"
     exit "$EXIT_USAGE"
 fi
 if [[ -n "$stages" && ! "$stages" =~ ^[a-z0-9_]+(,[a-z0-9_]+)*$ ]]; then
@@ -368,6 +383,7 @@ start_activity "$serial" "$package" -e scenario "$scenario" ${stages:+-e stages 
     ${exposure_controller:+-e exposure_controller "$exposure_controller"} \
     ${tone_base:+-e tone_base "$tone_base"} \
     ${raw_series_plan:+-e raw_series_plan "'$raw_series_plan'"} \
+    ${video_probe_plan:+-e video_probe_plan "'$video_probe_plan'"} \
     -e white_memory none \
     -e settings_memory none ||
     exit "$EXIT_BUILD_OR_INSTALL_FAILED"

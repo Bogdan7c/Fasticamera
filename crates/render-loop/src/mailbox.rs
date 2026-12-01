@@ -21,7 +21,7 @@ use shell_contract::surface::{NativeSurface, SurfaceGeneration, SurfaceReleaseRe
 use crate::still::StillCommand;
 use crate::thread::{AdpfCommand, PresentTargetCommand};
 use crate::ui_overlay::UiOverlayCommand;
-use crate::viewfinder::ViewfinderCommand;
+use crate::viewfinder::{VideoProbeCommand, ViewfinderCommand};
 
 /// Событие жизненного цикла для потока рендера.
 #[derive(Debug)]
@@ -55,6 +55,8 @@ pub enum InboxEvent {
     /// Команда снимка (сессия 14): начать снимок или передать цель кодера. Не схлопывается. Если поток уже
     /// завершён, команда уничтожается при доставке (`ReceiverGone`): отправитель сам завершает снимок.
     Still(StillCommand),
+    /// Команда измерительной пробы видео 06a: подключить или отсоединить `Surface` кодера.
+    VideoProbe(VideoProbeCommand),
 }
 
 /// Событие с моментом постановки в ящик: по нему считается задержка освобождения surface,
@@ -180,6 +182,11 @@ impl RenderInbox {
     /// учёт команд — `RenderStatus::still_commands`.
     pub fn still_command(&self, command: StillCommand) -> InboxDelivery {
         self.push(InboxEvent::Still(command))
+    }
+
+    /// Передаёт команду видеопробы 06a; итог — `RenderStatus::video_probe_commands`.
+    pub fn video_probe_command(&self, command: VideoProbeCommand) -> InboxDelivery {
+        self.push(InboxEvent::VideoProbe(command))
     }
 
     /// Просит поток завершиться (после обработки уже лежащих событий).
@@ -367,6 +374,7 @@ mod tests {
                 InboxEvent::Adpf(_) => "adpf",
                 InboxEvent::UiOverlay(_) => "ui_overlay",
                 InboxEvent::Still(_) => "still",
+                InboxEvent::VideoProbe(_) => "video_probe",
             })
             .collect();
         assert_eq!(kinds, ["created", "changed", "destroyed"]);

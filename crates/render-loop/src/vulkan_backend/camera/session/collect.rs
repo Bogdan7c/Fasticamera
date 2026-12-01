@@ -20,6 +20,7 @@ impl CameraSession {
     pub(super) fn collect_slot(&mut self, pipelines: &mut CameraPipelines, slot: usize, ui: &mut UiOverlayState) {
         let collected = pipelines.collect_slot(slot);
         self.bench.collect_slot(slot, self.viewfinder.headroom_mut());
+        self.video_probe.collect_slot(slot);
         let slot_frame = self.slot_frames.get_mut(slot).and_then(Option::take);
         match collected.isp {
             Ok(report) => {

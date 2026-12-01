@@ -40,6 +40,8 @@ pub enum PlatformCall {
     PlayShutterSound,
     /// Диалог ввода текста (`ShellPlatform.requestText`).
     RequestText(TextRequest),
+    /// Запрос разрешения микрофона (только проба 06a, `ShellPlatform.requestAudioPermission`).
+    RequestAudioPermission,
 }
 
 impl PlatformCall {
@@ -53,6 +55,7 @@ impl PlatformCall {
             PlatformCall::ClearOperatorPrompt => PlatformCommand::ClearOperatorPrompt,
             PlatformCall::PlayShutterSound => PlatformCommand::PlayShutterSound,
             PlatformCall::RequestText(_) => PlatformCommand::RequestTextInput,
+            PlatformCall::RequestAudioPermission => PlatformCommand::RequestAudioPermission,
         }
     }
 }
@@ -150,6 +153,9 @@ fn invoke(env: &mut Env<'_>, platform: &JObject<'_>, call: &PlatformCall) -> jni
             env.call_method(platform, jni_str!("playShutterSound"), jni_sig!("()V"), &[])?;
         }
         PlatformCall::RequestText(request) => request_text(env, platform, request)?,
+        PlatformCall::RequestAudioPermission => {
+            env.call_method(platform, jni_str!("requestAudioPermission"), jni_sig!("()V"), &[])?;
+        }
     }
     Ok(())
 }

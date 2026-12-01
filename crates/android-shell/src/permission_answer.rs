@@ -8,7 +8,7 @@
 //! * отказ и rationale = false — второй отказ («больше не спрашивать» неявно), система
 //!   диалог больше не покажет.
 
-use shell_contract::permission::CameraPermission;
+use shell_contract::permission::{AudioPermission, CameraPermission};
 
 /// `PackageManager.PERMISSION_GRANTED` (android.jar SDK 36).
 const PERMISSION_GRANTED: i32 = 0;
@@ -39,6 +39,16 @@ pub fn classify_permission_answer(grant_results: &[i32], rationale: RationaleVis
             RationaleVisibility::CanAskAgain => CameraPermission::Denied,
             RationaleVisibility::SystemStopsAsking => CameraPermission::DeniedPermanently,
         },
+    }
+}
+
+/// Классифицирует ответ на запрос разрешения микрофона (проба 06a).
+pub fn classify_audio_permission_answer(grant_results: &[i32], rationale: RationaleVisibility) -> AudioPermission {
+    match classify_permission_answer(grant_results, rationale) {
+        CameraPermission::Granted => AudioPermission::Granted,
+        CameraPermission::Denied => AudioPermission::Denied,
+        CameraPermission::DeniedPermanently => AudioPermission::DeniedPermanently,
+        CameraPermission::Cancelled => AudioPermission::Cancelled,
     }
 }
 

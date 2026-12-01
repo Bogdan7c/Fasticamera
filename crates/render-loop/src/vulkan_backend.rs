@@ -25,6 +25,8 @@ mod session;
 
 #[cfg(target_os = "android")]
 pub use camera::AndroidCameraImporter;
+#[cfg(feature = "test-support")]
+pub use camera::VideoProbeSinkBackend;
 pub use camera::{CameraFeed, CameraFrameImporter, CameraImportError, CameraImporterFactory, SubmissionSerial};
 pub use config::VulkanBackendConfig;
 
@@ -43,8 +45,8 @@ use crate::pipeline_cache_store::PipelineCacheSaver;
 use crate::still::{StillCommand, StillCommandOutcome, StillWorkload};
 use crate::ui_overlay::{UiOverlayCommand, UiOverlayOutcome};
 use crate::viewfinder::{
-    AutoExposureLinks, AwbStatisticsFeed, AwbStatisticsReader, ViewfinderCommand, ViewfinderCommandOutcome,
-    ViewfinderDiagnostics, WhiteBalanceDiagnostics, WhiteLinks,
+    AutoExposureLinks, AwbStatisticsFeed, AwbStatisticsReader, VideoProbeCommand, VideoProbeCommandOutcome,
+    ViewfinderCommand, ViewfinderCommandOutcome, ViewfinderDiagnostics, WhiteBalanceDiagnostics, WhiteLinks,
 };
 use camera::{
     AutoExposureParts, GpuMaker, ResidualGainLimits, StillDiagnostics, StillEngine, SystemStillClock, UiOverlayState,
@@ -690,5 +692,41 @@ impl DisplayBackend for VulkanDisplayBackend {
             self.prepare_ui_renderer_between_frames();
         }
         outcome
+    }
+
+    fn apply_video_probe_command(&mut self, command: VideoProbeCommand) -> VideoProbeCommandOutcome {
+        if self.camera_feed.is_none() {
+            return VideoProbeCommandOutcome::Unsupported;
+        }
+        let Some(display) = self.attached.as_mut() else {
+            return match command {
+                VideoProbeCommand::Attach(_) => VideoProbeCommandOutcome::Rejected {
+                    reason: "surface показа не присоединена".to_owned(),
+                },
+                VideoProbeCommand::Detach => VideoProbeCommandOutcome::NothingToDetach,
+            };
+        };
+        display.apply_video_probe_command(self.mode, command)
+    }
+}
+
+impl VulkanDisplayBackend {
+    /// Подключает подставной приёмник видеопробы в тестах GPU на ПК без `ANativeWindow`.
+    #[cfg(feature = "test-support")]
+    pub fn install_video_probe_sink_for_test(
+        &mut self,
+        sink: Box<dyn VideoProbeSinkBackend>,
+    ) -> VideoProbeCommandOutcome {
+        if self.camera_feed.is_none() {
+            let _ = sink.detach();
+            return VideoProbeCommandOutcome::Unsupported;
+        }
+        let Some(display) = self.attached.as_mut() else {
+            let _ = sink.detach();
+            return VideoProbeCommandOutcome::Rejected {
+                reason: "surface показа не присоединена".to_owned(),
+            };
+        };
+        display.install_video_probe_sink_for_test(sink)
     }
 }

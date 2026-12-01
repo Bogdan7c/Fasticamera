@@ -119,6 +119,11 @@ mod three_a_steps_focus;
 mod three_a_verdict;
 mod video_headroom;
 mod video_headroom_report;
+mod video_probe;
+mod video_probe_ab;
+mod video_probe_report;
+mod video_probe_telemetry;
+mod video_probe_verdict;
 mod viewfinder_endurance;
 mod viewfinder_endurance_report;
 mod viewfinder_latency;
@@ -168,6 +173,7 @@ pub use standby_config::{StandbyScenarioConfig, StandbyScenarioConfigError};
 pub use stream::CameraStreamScenario;
 pub use three_a::ThreeAScenario;
 pub use video_headroom::VideoHeadroomScenario;
+pub use video_probe::VideoProbeScenario;
 pub use viewfinder_endurance::ViewfinderEnduranceScenario;
 pub use viewfinder_latency::ViewfinderLatencyScenario;
 pub use viewfinder_smoke::ViewfinderSmokeScenario;
@@ -197,6 +203,8 @@ pub enum CameraScenario {
     ViewfinderEndurance,
     /// `video-headroom-bench`: стенд запаса под видео (V4), 16:9@60 и экран 120 Гц.
     VideoHeadroomBench,
+    /// `video-probe`: измерительная проба записи видео 4K60 HLG10/SDR8 + звук (сессия 06a).
+    VideoProbe,
     /// `glass`: стекло поверх живого видоискателя, GPU-время UI и пропуски кадров (сессия 11).
     Glass,
     /// `screen`: экран камеры iOS, касания по плану скрипта, доказательство «тап дошёл до HAL» (сессия 12).
@@ -236,6 +244,7 @@ impl CameraScenario {
             CameraScenario::ViewfinderStageBudget,
             CameraScenario::ViewfinderEndurance,
             CameraScenario::VideoHeadroomBench,
+            CameraScenario::VideoProbe,
             CameraScenario::ThreeA,
             CameraScenario::AeTrace,
             CameraScenario::Glass,
@@ -269,6 +278,7 @@ impl CameraScenario {
             CameraScenario::ViewfinderStageBudget => "viewfinder-stage-budget",
             CameraScenario::ViewfinderEndurance => "viewfinder-endurance",
             CameraScenario::VideoHeadroomBench => "video-headroom-bench",
+            CameraScenario::VideoProbe => "video-probe",
             CameraScenario::ThreeA => "3a",
             CameraScenario::AeTrace => "ae-trace",
             CameraScenario::Glass => "glass",
@@ -297,6 +307,7 @@ impl CameraScenario {
             CameraScenario::ViewfinderStageBudget => Box::new(ViewfinderStageBudgetScenario::new()),
             CameraScenario::ViewfinderEndurance => Box::new(ViewfinderEnduranceScenario::new()),
             CameraScenario::VideoHeadroomBench => Box::new(VideoHeadroomScenario::new()),
+            CameraScenario::VideoProbe => Box::new(VideoProbeScenario::new()),
             CameraScenario::ThreeA => Box::new(ThreeAScenario::new()),
             CameraScenario::AeTrace => Box::new(AeTraceScenario::new()),
             CameraScenario::Glass => Box::new(GlassScenario::new()),

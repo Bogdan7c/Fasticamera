@@ -54,10 +54,12 @@ impl CameraSession {
             importer,
             export,
             waits_in_flight,
-            viewfinder,
+            mut viewfinder,
             bench,
+            video_probe,
             ..
         } = self;
+        video_probe.shutdown(gpu_wait.is_ok(), &mut viewfinder);
         if gpu_wait.is_err() {
             // Импортёр, семафор экспорта, семафоры ожидания и объекты стенда V4 может ещё использовать
             // GPU: не уничтожаем.

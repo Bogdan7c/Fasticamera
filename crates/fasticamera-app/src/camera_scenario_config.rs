@@ -24,6 +24,7 @@ use crate::raw_stream_scenario_config::{RawStreamScenarioConfig, RawStreamScenar
 use crate::saturation_scenario_config::{SaturationScenarioConfig, SaturationScenarioConfigError};
 use crate::screen_scenario_config::{ScreenScenarioConfig, ScreenScenarioConfigError};
 use crate::three_a_scenario_config::{ThreeAScenarioConfig, ThreeAScenarioConfigError};
+use crate::video_probe_config::{VideoProbeConfig, VideoProbeConfigError};
 use crate::viewfinder_scenario_config::{ViewfinderScenarioConfig, ViewfinderScenarioConfigError};
 use crate::zoom_scenario_config::{ZoomScenarioConfig, ZoomScenarioConfigError};
 
@@ -296,6 +297,8 @@ pub struct CameraScenarioConfig {
     pub raw_series: Option<crate::series_recording::plan::RawSeriesPlan>,
     /// Образцы вида для замеров цены (14o, решения 312–316): общие для строк A/B и стенда насыщения.
     pub measurement_look: MeasurementLookConfig,
+    /// План измерительной пробы записи видео 06a (intent-параметр `video_probe_plan`).
+    pub video_probe: VideoProbeConfig,
 }
 
 fn step(
@@ -359,6 +362,7 @@ impl Default for CameraScenarioConfig {
             #[cfg(feature = "raw-series")]
             raw_series: None,
             measurement_look: MeasurementLookConfig::default(),
+            video_probe: VideoProbeConfig::default(),
         }
     }
 }
@@ -398,6 +402,8 @@ pub enum CameraScenarioConfigError {
     MeasurementLook(#[from] MeasurementLookConfigError),
     #[error("ID камеры: {0}")]
     InvalidCameraId(#[from] EmptyCameraId),
+    #[error("{0}")]
+    VideoProbe(#[from] VideoProbeConfigError),
     #[error(
         "шаг {index} stream_steps: min_measured_fps ({min_measured_fps}) должно быть конечным, больше нуля и не больше цели ({frame_rate})"
     )]
@@ -454,6 +460,7 @@ impl CameraScenarioConfig {
         self.capture.validate()?;
         self.saturation.validate()?;
         self.measurement_look.validate()?;
+        self.video_probe.validate()?;
         Ok(())
     }
 }

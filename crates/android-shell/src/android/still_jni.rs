@@ -86,3 +86,17 @@ pub(super) fn jpeg_compressor_object<'local>(
     )?
     .l()
 }
+
+/// `ShellPlatform.videoProbeRecorder()`.
+pub(super) fn video_probe_recorder_object<'local>(
+    env: &mut Env<'local>,
+    platform: &JObject<'_>,
+) -> jni::errors::Result<JObject<'local>> {
+    env.call_method(
+        platform,
+        jni_str!("videoProbeRecorder"),
+        jni_sig!("()Ldev/fasticamera/VideoProbeRecorder;"),
+        &[],
+    )?
+    .l()
+}

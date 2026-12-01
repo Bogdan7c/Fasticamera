@@ -80,6 +80,8 @@ pub enum PlatformCommand {
     PlayShutterSound,
     /// Показать диалог ввода текста (системная клавиатура).
     RequestTextInput,
+    /// Запросить разрешение записи звука (`RECORD_AUDIO`, только для пробы 06a).
+    RequestAudioPermission,
 }
 
 /// Отказ платформы выполнить ранее принятую команду.

@@ -41,6 +41,7 @@ import smoke_checks_saturation
 import smoke_checks_screen
 import smoke_checks_raw_series
 import smoke_checks_standby
+import smoke_checks_video_probe
 import smoke_checks_zoom
 import smoke_checks_viewfinder
 import smoke_logcat
@@ -214,6 +215,7 @@ CHECKS: dict[str, ScenarioCheck] = {
     "standby": ignoring_observations(smoke_checks_standby.check_standby),
     "gpu-saturation-bench": ignoring_observations(smoke_checks_saturation.check_gpu_saturation_bench),
     "raw-series": ignoring_observations(smoke_checks_raw_series.check_raw_series),
+    "video-probe": ignoring_observations(smoke_checks_video_probe.check_video_probe),
 }
 
 NOTES: dict[str, Callable[[dict], list[str]]] = {
@@ -225,6 +227,7 @@ NOTES: dict[str, Callable[[dict], list[str]]] = {
     "standby": smoke_checks_standby.standby_notes,
     "gpu-saturation-bench": smoke_checks_saturation.saturation_notes,
     "raw-series": smoke_checks_raw_series.raw_series_notes,
+    "video-probe": smoke_checks_video_probe.video_probe_notes,
 }
 """Пояснения к вердикту прошедшего сценария (не провал): печатаются после вердикта, как заметки пост-проверок."""
 

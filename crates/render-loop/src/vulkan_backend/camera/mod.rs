@@ -50,6 +50,7 @@ mod statistics_schedule;
 mod still;
 mod submissions;
 mod ui_state;
+mod video_probe;
 mod viewfinder_stats;
 mod white_balance;
 
@@ -78,6 +79,9 @@ pub(super) use self::still::{
     GpuMaker, StillDiagnostics, StillEngine, StillFeed, SystemStillClock, VulkanStillGpu, VulkanStillSettings,
 };
 pub(super) use self::ui_state::{UiOverlayFrame, UiOverlayState};
+#[cfg(feature = "test-support")]
+pub use self::video_probe::VideoProbeSinkBackend;
+pub(super) use self::video_probe::VulkanVideoEncoderSink;
 pub(super) use self::viewfinder_stats::ViewfinderStats;
 pub(super) use self::white_balance::WhiteBalanceParts;
 

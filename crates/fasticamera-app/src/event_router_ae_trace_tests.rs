@@ -87,6 +87,7 @@ fn viewfinder_without_ae() -> ViewfinderDiagnostics {
         }),
         ui_overlay: render_loop::ui_overlay::UiOverlayDiagnostics::default(),
         continuity: Default::default(),
+        video_probe: Default::default(),
     }
 }
 

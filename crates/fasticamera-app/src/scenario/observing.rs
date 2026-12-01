@@ -19,12 +19,13 @@ use shell_contract::haptics::HapticsService;
 use shell_contract::motion::{GyroRequest, MotionSource};
 use shell_contract::operator_prompt::OperatorPromptService;
 use shell_contract::orientation::DeviceOrientation;
-use shell_contract::permission::CameraPermission;
+use shell_contract::permission::{AudioPermission, CameraPermission};
 use shell_contract::power::PowerSource;
 use shell_contract::safe_area::SafeAreaInsets;
 use shell_contract::surface::{SurfaceGeneration, SurfaceSize};
 use shell_contract::thermal::ThermalSource;
 use shell_contract::thermal_policy::ThermalPolicy;
+use shell_contract::video_probe::VideoProbeRecorderService;
 use shell_contract::vsync::VsyncSource;
 
 use crate::camera_screen_service::{CameraScreenPolicy, CameraScreenService};
@@ -71,6 +72,8 @@ pub struct ShellServices {
     pub facts: Arc<dyn PlatformFacts>,
     /// Показания батареи (ток, заряд, температура) для замера цены стадий ISP (сессия 07).
     pub power: Arc<dyn PowerSource>,
+    /// Служба аппаратного кодера/аудио/муксера измерительной пробы видео 06a (`None` — в стендах без видеопробы).
+    pub video_probe: Option<Arc<dyn VideoProbeRecorderService>>,
 }
 
 /// Что маршрутизатор знает об экране: только ФАКТЫ. Сама surface принадлежит получателю событий
@@ -162,6 +165,7 @@ impl DisplayState {
 pub struct ObservedEvent {
     pub kind: ShellEventKind,
     pub camera_permission: Option<CameraPermission>,
+    pub audio_permission: Option<AudioPermission>,
     pub failed_command: Option<PlatformCommand>,
 }
 
@@ -171,6 +175,10 @@ impl ObservedEvent {
             kind: event.kind(),
             camera_permission: match event {
                 ShellEvent::CameraPermission(permission) => Some(*permission),
+                _ => None,
+            },
+            audio_permission: match event {
+                ShellEvent::AudioPermission(permission) => Some(*permission),
                 _ => None,
             },
             failed_command: match event {

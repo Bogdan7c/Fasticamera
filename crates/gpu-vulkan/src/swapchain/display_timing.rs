@@ -59,7 +59,7 @@ pub(super) fn present_time_entry(present_id: u32, desired: Option<MonotonicNanos
 }
 
 /// Включено ли расширение в контексте.
-pub(super) fn is_supported(context: &GpuContext) -> bool {
+pub(crate) fn is_supported(context: &GpuContext) -> bool {
     context.display_timing_loader().is_ok()
 }
 

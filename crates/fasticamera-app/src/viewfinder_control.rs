@@ -25,7 +25,9 @@ use render_loop::config::{AdpfMode, DepthReductionMode, LateLatchMode, PresentTi
 use render_loop::mailbox::{InboxDelivery, RenderInbox};
 use render_loop::thread::{AdpfCommand, PresentTargetCommand};
 use render_loop::ui_overlay::UiOverlayCommand;
-use render_loop::viewfinder::{GpuWorkSuppression, HeadroomBench, ViewfinderCommand, ViewfinderPainter};
+use render_loop::viewfinder::{
+    GpuWorkSuppression, HeadroomBench, VideoProbeCommand, ViewfinderCommand, ViewfinderPainter,
+};
 use serde::Serialize;
 use shell_contract::commands::{FrameRate, FrameRateOutcome, InvalidFrameRate, ShellCommands};
 use ui_draw::frame_source::UiFrameSource;
@@ -94,6 +96,13 @@ pub trait RenderControl: Send + Sync {
     /// в диагностику (`ViewfinderDiagnostics::ui_overlay`); здесь — только доставка.
     fn ui_overlay(&self, command: UiOverlayCommand) -> ControlDelivery;
 
+    /// Подключить или отсоединить приёмник видеокодера измерительной пробы 06a.
+    fn video_probe(&self, _command: VideoProbeCommand) -> ControlDelivery {
+        ControlDelivery::RenderUnavailable {
+            reason: "video_probe не поддержан этим управлением рендером".to_owned(),
+        }
+    }
+
     /// Заявка на «какой вид сейчас на рендере» (14o): общая у сценария замера и исполнителя вида экрана. Управление
     /// рендером отдаёт ТОТ ЖЕ объект каждому, кто спросит (клоны делят состояние). Умолчание — новая свободная заявка:
     /// фейкам без вида она ни к чему, а исполнитель вида на ней просто никогда не увидит заявки.
@@ -136,6 +145,10 @@ impl RenderControl for InboxRenderControl {
         ControlDelivery::of_inbox(self.inbox.ui_overlay_command(command))
     }
 
+    fn video_probe(&self, command: VideoProbeCommand) -> ControlDelivery {
+        ControlDelivery::of_inbox(self.inbox.video_probe_command(command))
+    }
+
     fn look_claim(&self) -> LookRenderClaim {
         self.look_claim.clone()
     }
@@ -161,6 +174,12 @@ impl RenderControl for UnavailableRenderControl {
 
     fn ui_overlay(&self, _command: UiOverlayCommand) -> ControlDelivery {
         // Источник из `Install` уничтожается здесь же вместе с командой: ставить его некуда.
+        ControlDelivery::RenderUnavailable {
+            reason: self.reason.clone(),
+        }
+    }
+
+    fn video_probe(&self, _command: VideoProbeCommand) -> ControlDelivery {
         ControlDelivery::RenderUnavailable {
             reason: self.reason.clone(),
         }
@@ -191,6 +210,8 @@ struct TouchedRenderSettings {
     ui_overlay: bool,
     /// Сценарий заявил вид на рендере (14o): конец сценария снимает заявку и возвращает вид продукта.
     look: bool,
+    /// Сценарий подключал входную `Surface` видеопробы 06a: конец сценария отсоединит её.
+    video_probe: bool,
 }
 
 impl TouchedRenderSettings {
@@ -204,6 +225,7 @@ impl TouchedRenderSettings {
             || self.display_refresh
             || self.ui_overlay
             || self.look
+            || self.video_probe
     }
 }
 
@@ -359,6 +381,24 @@ impl GpuServices {
         delivery
     }
 
+    /// Сценарий 06a: подключить входную `Surface` видеокодера к видоискателю.
+    pub fn attach_video_probe_for_scenario(
+        &self,
+        request: render_loop::viewfinder::VideoProbeAttachRequest,
+    ) -> ControlDelivery {
+        self.scenario_claim.note(|touched| touched.video_probe = true);
+        self.control.video_probe(VideoProbeCommand::Attach(request))
+    }
+
+    /// Сценарий 06a: отсоединить приёмник видеокодера от потока рендера.
+    pub fn detach_video_probe_for_scenario(&self) -> ControlDelivery {
+        let delivery = self.control.video_probe(VideoProbeCommand::Detach);
+        if delivery.is_delivered() {
+            self.scenario_claim.note(|touched| touched.video_probe = false);
+        }
+        delivery
+    }
+
     /// Продукт: поставить источник кадра UI экрана камеры БЕЗ учёта сценария. Постоянная установка: конец
     /// сценария её не снимает (экран снимает и возвращает сервис экрана, `camera_screen_service`).
     pub fn install_product_ui_overlay(&self, source: Box<dyn UiFrameSource>) -> ControlDelivery {
@@ -400,6 +440,13 @@ impl GpuServices {
                 tracing::warn!(target: LOG_TARGET, setting = "ui_overlay", ?delivery, "снятие источника UI не доставлено");
             }
             effects.adjustments.push(("ui_overlay", delivery));
+        }
+        if touched.video_probe {
+            let delivery = self.control.video_probe(VideoProbeCommand::Detach);
+            if !delivery.is_delivered() {
+                tracing::warn!(target: LOG_TARGET, setting = "video_probe", ?delivery, "отсоединение видеокодера не доставлено");
+            }
+            effects.adjustments.push(("video_probe", delivery));
         }
         if touched.look {
             // Заявку снимаем и возвращаем вид продукта сами (экрана может не быть: голый видоискатель), а исполнитель

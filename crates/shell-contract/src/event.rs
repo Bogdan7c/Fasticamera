@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::commands::PlatformCommandFailure;
 use crate::hardware_key::HardwareKeyEvent;
 use crate::orientation::DeviceOrientation;
-use crate::permission::CameraPermission;
+use crate::permission::{AudioPermission, CameraPermission};
 use crate::safe_area::SafeAreaInsets;
 use crate::surface::{NativeSurface, SurfaceGeneration, SurfaceReleaseRequest, SurfaceSize};
 use crate::system_gesture::SystemGestureZones;
@@ -58,6 +58,8 @@ pub enum ShellEvent {
     ThermalStatus(ThermalReading),
     /// Ответ на запрос разрешения камеры.
     CameraPermission(CameraPermission),
+    /// Ответ на запрос разрешения микрофона (только проба 06a).
+    AudioPermission(AudioPermission),
     /// Платформа не смогла выполнить ранее принятую команду.
     PlatformCommandFailed(PlatformCommandFailure),
     /// Ответ на запрос текста (диалог ввода): введено, отмена или диалог недоступен. Редкое событие, «критичное»
@@ -82,6 +84,7 @@ pub enum ShellEventKind {
     SafeArea,
     ThermalStatus,
     CameraPermission,
+    AudioPermission,
     PlatformCommandFailed,
     TextInput,
 }
@@ -103,6 +106,7 @@ impl ShellEventKind {
             ShellEventKind::SafeArea => "safe_area",
             ShellEventKind::ThermalStatus => "thermal_status",
             ShellEventKind::CameraPermission => "camera_permission",
+            ShellEventKind::AudioPermission => "audio_permission",
             ShellEventKind::PlatformCommandFailed => "platform_command_failed",
             ShellEventKind::TextInput => "text_input",
         }
@@ -125,6 +129,7 @@ impl ShellEvent {
             ShellEvent::SafeArea(_) => ShellEventKind::SafeArea,
             ShellEvent::ThermalStatus(_) => ShellEventKind::ThermalStatus,
             ShellEvent::CameraPermission(_) => ShellEventKind::CameraPermission,
+            ShellEvent::AudioPermission(_) => ShellEventKind::AudioPermission,
             ShellEvent::PlatformCommandFailed(_) => ShellEventKind::PlatformCommandFailed,
             ShellEvent::TextInput(_) => ShellEventKind::TextInput,
         }
@@ -151,6 +156,7 @@ mod tests {
             ShellEventKind::SafeArea,
             ShellEventKind::ThermalStatus,
             ShellEventKind::CameraPermission,
+            ShellEventKind::AudioPermission,
             ShellEventKind::PlatformCommandFailed,
             ShellEventKind::TextInput,
         ] {

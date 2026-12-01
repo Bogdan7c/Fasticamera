@@ -73,6 +73,13 @@ pub(in crate::vulkan_backend::camera) fn mirror_of(mirror: PreviewMirror) -> Hor
 }
 
 impl CameraPipelines {
+    /// Живое изображение ISP и его окно содержимого в `SHADER_READ_ONLY_OPTIMAL` для чтения видеокодером.
+    pub(in crate::vulkan_backend::camera) fn live_video_source(
+        &self,
+    ) -> Option<(gpu_vulkan::storage_image::SampledImageView, SourceWindow)> {
+        Some((self.isp.image()?.sampled_view(), self.live_window()?))
+    }
+
     /// Начинает удержание: текущая выходная картинка ISP переходит в удержанный кадр. Вызывать ДО записи
     /// кадра, который иначе перезаписал бы её (кадр нового потока). Прежний удержанный кадр (быть не должно)
     /// возвращается ISP на уничтожение.

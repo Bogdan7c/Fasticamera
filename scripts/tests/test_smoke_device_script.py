@@ -387,6 +387,61 @@ class DeviceSmokeScenariosTest(unittest.TestCase):
         self.assertTrue((directory / "viewfinder_a.screencap").is_file())
         self.assertNotIn(str(SCRIPTS_DIR.parent), str(directory), "скриншоты не должны попадать в репозиторий")
 
+    # --- video-probe: план видеопробы, маршрут через intent и таймаут по умолчанию ---
+
+    VIDEO_PROBE_PLAN = '{"mode":"single","format":"hlg10","width":3840,"height":2160,"fps":60,"duration_ms":5000,"audio":true}'
+    VIDEO_PROBE_RESULT = {
+        "scenario": "video-probe",
+        "status": "passed",
+        "report": {
+            "mode": "single",
+            "format": "hlg10",
+            "codec": "c2.qti.hevc.encoder.hdr",
+            "audio": True,
+            "frames_submitted_to_surface": 300,
+            "video_frames_encoded": 300,
+            "audio_samples_encoded": 230,
+            "dropped_frames_total": 0,
+            "drop_ratio": 0.0,
+            "outcome": {"outcome": "recorded", "stats": {"encoded_video_frames": 300}},
+        },
+    }
+
+    def test_video_probe_passes_plan_in_single_quotes_and_sets_long_timeout(self) -> None:
+        environment = dict(os.environ)
+        environment.update(
+            PATH=f"{self.fake_bin}{os.pathsep}{environment['PATH']}",
+            ANDROID_SERIAL=SERIAL,
+            FASTICAMERA_APK_PATH=str(self.apk),
+            FAKE_ADB_LOG=str(self.adb_log),
+            FAKE_LOGCAT_FILE=str(self.logcat_file),
+            FAKE_DUMP_FILE=str(self.dump_file),
+            FAKE_FAILING_PM_COMMAND="",
+        )
+        self.logcat_file.write_text(result_line(self.VIDEO_PROBE_RESULT), encoding="utf-8")
+        completed = subprocess.run(
+            ["bash", str(SCRIPTS_DIR / "device-smoke.sh"), "--no-build", "--variant", "release",
+             "--video-probe-plan", self.VIDEO_PROBE_PLAN, "video-probe"],
+            capture_output=True, text=True, env=environment, timeout=60,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
+        start = self.adb_calls()[self.index_of(self.adb_calls(), "am start")]
+        self.assertIn(f"-e video_probe_plan '{self.VIDEO_PROBE_PLAN}'", start)
+        self.assertIn("до 180 с", completed.stdout + completed.stderr)
+
+    def test_video_probe_usage_errors_are_refused_before_touching_the_phone(self) -> None:
+        cases = {
+            "кавычка в плане": ("--variant", "release", "--video-probe-plan", "{\"a\":\"it's\"}"),
+            "другой сценарий": ("--video-probe-plan", self.VIDEO_PROBE_PLAN),
+        }
+        for label, arguments in cases.items():
+            scenario = "video-probe" if label == "кавычка в плане" else "motion"
+            with self.subTest(label):
+                self.adb_log.write_text("", encoding="utf-8")
+                completed = self.run_smoke(scenario, [], extra_arguments=arguments)
+                self.assertEqual(completed.returncode, 64, completed.stderr)
+                self.assertEqual(self.adb_log.read_text(encoding="utf-8"), "", "adb не должен вызываться")
+
     def test_scenario_without_screenshots_makes_no_artifacts_directory(self) -> None:
         completed = self.run_smoke("lifecycle", [result_line(LIFECYCLE_OK)])
         self.assertEqual(completed.returncode, 0, completed.stderr)

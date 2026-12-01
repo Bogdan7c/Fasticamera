@@ -33,7 +33,9 @@ use crate::mailbox::{InboxEvent, RenderInboxReceiver, StampedEvent};
 use crate::pacing::{PacingParams, PacingTracker};
 use crate::surface_state::{SurfaceAction, SurfacePhase, SurfaceStateMachine};
 use crate::ui_overlay::{UiOverlayCommand, UiOverlayOutcome};
-use crate::viewfinder::{ViewfinderCommand, ViewfinderCommandOutcome};
+use crate::viewfinder::{
+    VideoProbeCommand, VideoProbeCommandKind, VideoProbeCommandOutcome, ViewfinderCommand, ViewfinderCommandOutcome,
+};
 
 mod frame_accounting;
 mod still_steps;
@@ -279,6 +281,22 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
             }
             InboxEvent::Still(command) => {
                 self.apply_still_command(command);
+                Vec::new()
+            }
+            InboxEvent::VideoProbe(command) => {
+                let kind = match &command {
+                    VideoProbeCommand::Attach(_) => VideoProbeCommandKind::Attach,
+                    VideoProbeCommand::Detach => VideoProbeCommandKind::Detach,
+                };
+                let outcome = self
+                    .guarded(|backend| backend.apply_video_probe_command(command))
+                    .unwrap_or(VideoProbeCommandOutcome::Unsupported);
+                self.status.video_probe_commands.note(kind, outcome);
+                // Обновляем диагностику бэкенда сразу при ответе на Attach/Detach, чтобы сценарий
+                // увидел последние метки и счётчик `frames_composed` до закрытия кодера (`finish()`).
+                if let Some(diagnostics) = self.guarded(|backend| backend.diagnostics()) {
+                    self.adopt_backend_health(&diagnostics);
+                }
                 Vec::new()
             }
         };

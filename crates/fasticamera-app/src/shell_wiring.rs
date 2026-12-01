@@ -19,7 +19,10 @@
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
-use android_shell::android::{AndroidPerformanceHints, AndroidShellServices, ShellInstallError, ThermalListenerState};
+use android_shell::android::{
+    AndroidPerformanceHints, AndroidShellServices, AndroidVideoProbeRecorderService, ShellInstallError,
+    ThermalListenerState,
+};
 use camera_contract::lens_shading::LensShadingCalibrations;
 use gpu_vulkan::validation::ValidationMode;
 use look_contract::LookRecipe;
@@ -388,6 +391,7 @@ fn shell_services(services: &Arc<AndroidShellServices>) -> ShellServices {
         vsync: services.clone(),
         facts: Arc::new(AndroidFacts(Arc::clone(services))),
         power: services.clone(),
+        video_probe: Some(Arc::new(AndroidVideoProbeRecorderService::new(services))),
     }
 }
 

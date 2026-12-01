@@ -298,6 +298,13 @@ impl FrameRing {
                     .stage_mask(sync.camera_acquire_wait_stage()),
             );
         }
+        if let Some((extra_sem, extra_stage)) = sync.extra_wait() {
+            waits.push(
+                vk::SemaphoreSubmitInfo::default()
+                    .semaphore(extra_sem)
+                    .stage_mask(extra_stage),
+            );
+        }
         let mut signals = vec![
             vk::SemaphoreSubmitInfo::default()
                 .semaphore(render_finished)
@@ -308,6 +315,13 @@ impl FrameRing {
                 vk::SemaphoreSubmitInfo::default()
                     .semaphore(export.handle())
                     .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
+            );
+        }
+        if let Some((extra_sem, extra_stage)) = sync.extra_signal() {
+            signals.push(
+                vk::SemaphoreSubmitInfo::default()
+                    .semaphore(extra_sem)
+                    .stage_mask(extra_stage),
             );
         }
         let command_buffers = [vk::CommandBufferSubmitInfo::default().command_buffer(frame.command_buffer)];

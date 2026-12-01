@@ -37,6 +37,8 @@ use crate::sync::{ExportableSemaphore, PendingReleaseSignal, WaitSemaphore};
 pub struct PresentSync<'resources> {
     camera_acquire: Option<&'resources WaitSemaphore>,
     release_export: Option<&'resources ExportableSemaphore>,
+    extra_wait: Option<(ash::vk::Semaphore, ash::vk::PipelineStageFlags2)>,
+    extra_signal: Option<(ash::vk::Semaphore, ash::vk::PipelineStageFlags2)>,
 }
 
 impl<'resources> PresentSync<'resources> {
@@ -74,6 +76,34 @@ impl<'resources> PresentSync<'resources> {
 
     pub(crate) fn release_export(&self) -> Option<&'resources ExportableSemaphore> {
         self.release_export
+    }
+
+    /// Дополнительный семафор ожидания (например, acquire картинки кодера видеопробы).
+    /// При обычном показе не задан (`None`).
+    #[must_use]
+    pub fn wait_extra_semaphore(mut self, semaphore: ash::vk::Semaphore, stage: ash::vk::PipelineStageFlags2) -> Self {
+        self.extra_wait = Some((semaphore, stage));
+        self
+    }
+
+    /// Дополнительный семафор сигнала после сабмита (например, `render_finished` кодера видеопробы).
+    /// При обычном показе не задан (`None`).
+    #[must_use]
+    pub fn signal_extra_semaphore(
+        mut self,
+        semaphore: ash::vk::Semaphore,
+        stage: ash::vk::PipelineStageFlags2,
+    ) -> Self {
+        self.extra_signal = Some((semaphore, stage));
+        self
+    }
+
+    pub(crate) fn extra_wait(&self) -> Option<(ash::vk::Semaphore, ash::vk::PipelineStageFlags2)> {
+        self.extra_wait
+    }
+
+    pub(crate) fn extra_signal(&self) -> Option<(ash::vk::Semaphore, ash::vk::PipelineStageFlags2)> {
+        self.extra_signal
     }
 }
 
@@ -130,5 +160,7 @@ mod tests {
         // `NoWait` не добавляет семафор; экспорт не затронут.
         assert_eq!(waiting.camera_acquire_semaphore(), None);
         assert!(waiting.release_export().is_none());
+        assert!(waiting.extra_wait().is_none());
+        assert!(waiting.extra_signal().is_none());
     }
 }

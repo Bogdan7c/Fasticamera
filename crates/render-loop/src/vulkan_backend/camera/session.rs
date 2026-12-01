@@ -31,6 +31,7 @@ mod slot;
 mod still_feed;
 mod transition;
 mod unchanged;
+mod video_probe;
 
 use camera_contract::flash::FrameLight;
 use gpu_vulkan::context::GpuContext;
@@ -67,6 +68,7 @@ use super::statistics_schedule::{StatisticsDecision, StatisticsSchedule};
 use super::still::StillFeedRecorder;
 use super::submissions::SubmissionTracker;
 use super::ui_state::UiOverlayFrame;
+use super::video_probe::VideoProbeController;
 use super::viewfinder_stats::ViewfinderStats;
 use super::white_balance::{FramePlan, WhiteBalanceParts, WhiteBalanceRunner};
 use super::{CameraFrameImporter, CameraImportError, SharedImporterFactory, SubmissionSerial};
@@ -219,6 +221,8 @@ pub struct CameraSession {
     still_feed: StillFeedRecorder,
     /// Решение «рисовать ли тик» и эталон сравнения — последний кадр, принятый очередью показа (решение 214).
     unchanged: UnchangedFrameGate,
+    video_probe: VideoProbeController,
+    frame_slots: usize,
     context: GpuContext,
 }
 
@@ -326,6 +330,8 @@ impl CameraSession {
             continuity_config: continuity,
             still_feed: StillFeedRecorder::default(),
             unchanged: UnchangedFrameGate::new(unchanged_frame),
+            video_probe: VideoProbeController::default(),
+            frame_slots: headroom.frame_slots,
             context: context.clone(),
         })
     }
@@ -483,6 +489,8 @@ impl CameraSession {
                 self.commit_transition(pipelines, now, transition, composed, processed),
             )
         });
+        let pending_video_probe =
+            self.try_record_video_probe(frame.command_buffer(), slot, pipelines, &content, processed);
         let wants_release_fence = self.ledger.needs_release_fence(change) && self.recovery.can_export();
         let mut sync = PresentSync::none();
         if let Some(wait) = &camera_wait {
@@ -490,6 +498,17 @@ impl CameraSession {
         }
         if wants_release_fence {
             sync = sync.export_release_after_submit(&self.export);
+        }
+        if let Some(pending) = &pending_video_probe {
+            sync = sync
+                .wait_extra_semaphore(
+                    pending.acquired.acquire_semaphore,
+                    ash::vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+                )
+                .signal_extra_semaphore(
+                    pending.acquired.render_finished_semaphore,
+                    ash::vk::PipelineStageFlags2::ALL_COMMANDS,
+                );
         }
         let synced = display.present_with_sync(frame, request, &sync);
         let SyncedPresent {
@@ -518,9 +537,11 @@ impl CameraSession {
                     .finish_frame(slot, BenchSubmit::NotSubmitted, self.viewfinder.headroom_mut());
                 self.note_slot_frame(slot, None);
                 self.isp_image_shown = false;
+                self.finish_video_probe_not_submitted(pending_video_probe);
                 FrameDisposition::of_present(outcome)
             }
             SubmitProgress::Submitted => {
+                self.finish_video_probe_submitted(pending_video_probe);
                 self.tracker.note_submitted(slot, serial);
                 self.note_slot_frame_index(slot, Some(frame_index));
                 if let Some(wait) = camera_wait {

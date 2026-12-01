@@ -16,6 +16,7 @@ use crate::still::{StillCommand, StillCommandOutcome, StillWorkload};
 use crate::still_diagnostics::StillDiagnostics;
 use crate::thread::{SleepUntil, SleepUntilOutcome, SystemMonotonicTimer, sleep_until};
 use crate::ui_overlay::{UiOverlayCommand, UiOverlayOutcome};
+use crate::viewfinder::{VideoProbeCommand, VideoProbeCommandOutcome};
 use crate::viewfinder::{ViewfinderCommand, ViewfinderCommandOutcome, ViewfinderDiagnostics};
 use shell_contract::surface::{NativeSurface, SurfaceSize};
 
@@ -327,6 +328,12 @@ pub trait DisplayBackend: Send + 'static {
     fn apply_ui_overlay_command(&mut self, command: UiOverlayCommand) -> UiOverlayOutcome {
         let _ = command;
         UiOverlayOutcome::Unsupported
+    }
+
+    /// Подключает или отсоединяет входную `Surface` видеокодера (измерительная проба 06a).
+    fn apply_video_probe_command(&mut self, command: VideoProbeCommand) -> VideoProbeCommandOutcome {
+        let _ = command;
+        VideoProbeCommandOutcome::Unsupported
     }
 
     /// Принимает команду снимка (между кадрами). По умолчанию снимков нет — команда возвращается потоку,

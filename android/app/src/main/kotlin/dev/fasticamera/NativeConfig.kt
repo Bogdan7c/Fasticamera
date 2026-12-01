@@ -127,6 +127,8 @@ data class NativeConfig(
     val untrustedOpticalAxisCameras: List<String> = emptyList(),
     val rawSeriesDirectory: String? = null,
     val rawSeriesPlan: String? = null,
+    val videoProbeDirectory: String? = null,
+    val videoProbePlan: String? = null,
 ) {
     fun toJson(): String {
         val json = JSONObject()
@@ -167,6 +169,15 @@ data class NativeConfig(
         val camera = JSONObject()
         // План серии — в той же секции `camera.scenarios`, рядом с остальными сценариями (не затирает их).
         rawSeriesPlan?.let { plan -> scenarios.put("raw_series", JSONObject(plan)) }
+        if (videoProbePlan != null || videoProbeDirectory != null) {
+            val videoProbe = videoProbePlan?.let { JSONObject(it) } ?: JSONObject()
+            videoProbeDirectory?.let { dir ->
+                if (!videoProbe.has("output_dir")) {
+                    videoProbe.put("output_dir", dir)
+                }
+            }
+            scenarios.put("video_probe", videoProbe)
+        }
         if (scenarios.length() > 0) {
             camera.put("scenarios", scenarios)
         }
@@ -261,6 +272,9 @@ data class NativeConfig(
 
         /** Intent-параметр с планом сценария `raw-series` (одна строка JSON, только сборка REC). */
         const val EXTRA_RAW_SERIES_PLAN = "raw_series_plan"
+
+        /** Intent-параметр с планом сценария `video-probe` (одна строка JSON, проба 06a). */
+        const val EXTRA_VIDEO_PROBE_PLAN = "video_probe_plan"
 
         /** Intent-параметр со списком работ `gpu-saturation-bench` через запятую (имена каталога). */
         const val EXTRA_SATURATION_WORKLOADS = "saturation_workloads"
@@ -364,7 +378,19 @@ data class NativeConfig(
                 .filter { it.isNotEmpty() },
             rawSeriesDirectory = rawSeriesDirectoryFor(externalFilesDirectory),
             rawSeriesPlan = intent.getStringExtra(EXTRA_RAW_SERIES_PLAN),
+            videoProbeDirectory = videoProbeDirectoryFor(intent, externalFilesDirectory),
+            videoProbePlan = intent.getStringExtra(EXTRA_VIDEO_PROBE_PLAN),
         )
+
+        /** Каталог видеопробы 06a (`Android/data/<пакет>/files/video-probe`): передаётся только при запуске пробы. */
+        fun videoProbeDirectoryFor(intent: Intent, externalFilesDirectory: File?): String? {
+            val isProbeScenario = intent.getStringExtra(MainActivity.EXTRA_SCENARIO) == "video-probe"
+            val hasPlan = intent.getStringExtra(EXTRA_VIDEO_PROBE_PLAN) != null
+            if (!isProbeScenario && !hasPlan) {
+                return null
+            }
+            return externalFilesDirectory?.let { File(it, "video-probe").absolutePath }
+        }
 
         /** Сборка, которая пишет серии RAW (`rec`): единственная, чьему конфигу нужен каталог серий. */
         private const val REC_BUILD_TYPE = "rec"

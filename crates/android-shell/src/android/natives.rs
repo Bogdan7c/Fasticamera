@@ -19,7 +19,7 @@ use super::native_window::NativeWindowRef;
 use super::runtime::{AttachedPlatform, CountedGlobal, ShellRuntime, installed_runtime};
 use crate::command_codes::platform_command_from_code;
 use crate::key_decode::{DecodedKey, KeyConsumption, RawKeyEvent, decode_key_event};
-use crate::permission_answer::{RationaleVisibility, classify_permission_answer};
+use crate::permission_answer::{RationaleVisibility, classify_audio_permission_answer, classify_permission_answer};
 use crate::safe_area_decode::decode_safe_area;
 use crate::surface_registry::frame_rate_outcome;
 use crate::system_gesture_decode::decode_system_gesture_zones;
@@ -76,6 +76,10 @@ const SHELL_NATIVE_METHODS: &[NativeMethod] = &[
     },
     native_method! {
         static fn native_camera_permission_result(grant_results: jint[], should_show_rationale: bool),
+        error_policy = LogAndCountCallbackFailure,
+    },
+    native_method! {
+        static fn native_audio_permission_result(grant_results: jint[], should_show_rationale: bool),
         error_policy = LogAndCountCallbackFailure,
     },
     native_method! {
@@ -388,6 +392,27 @@ fn native_camera_permission_result<'local>(
     );
     tracing::info!(target: "fasticamera::shell", permission = permission.name(), "ответ на запрос разрешения камеры");
     runtime.send_event(ShellEvent::CameraPermission(permission));
+    Ok(())
+}
+
+fn native_audio_permission_result<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
+    grant_results: JIntArray<'local>,
+    should_show_rationale: bool,
+) -> jni::errors::Result<()> {
+    let Some(runtime) = runtime_or_warn("audio_permission_result") else {
+        return Ok(());
+    };
+    let length = grant_results.len(env)?;
+    let mut results = vec![0; length];
+    grant_results.get_region(env, 0, &mut results)?;
+    let permission = classify_audio_permission_answer(
+        &results,
+        RationaleVisibility::from_should_show_rationale(should_show_rationale),
+    );
+    tracing::info!(target: "fasticamera::shell", permission = permission.name(), "ответ на запрос разрешения микрофона");
+    runtime.send_event(ShellEvent::AudioPermission(permission));
     Ok(())
 }
 

@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Гироскоп 400 Гц (V3): без этого разрешения частота датчиков ограничена 200 Гц. -->
     <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
+    <!-- Запись звука только для измерительной пробы 06a (DN73); в обычной камере диалог не показывается. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <application
         android:allowBackup="false"

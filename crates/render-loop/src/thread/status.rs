@@ -13,7 +13,7 @@ use super::present_target_stats::PresentTargetDiagnostics;
 use crate::backend::{BackendDiagnostics, DisplayInfo, PastPresentation};
 use crate::camera_diagnostics::CameraStreamDiagnostics;
 use crate::pacing::PacingSnapshot;
-use crate::viewfinder::{ViewfinderCommandLog, ViewfinderDiagnostics};
+use crate::viewfinder::{VideoProbeCommandLog, ViewfinderCommandLog, ViewfinderDiagnostics};
 
 /// Общее состояние потока.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,6 +160,8 @@ pub struct RenderStatus {
     pub adpf: AdpfDiagnostics,
     /// Учёт команд ADPF.
     pub adpf_commands: AdpfCommandLog,
+    /// Команды измерительной пробы видео 06a и их итоги.
+    pub video_probe_commands: VideoProbeCommandLog,
 }
 
 impl RenderStatus {
@@ -195,6 +197,7 @@ impl RenderStatus {
             still_commands: StillCommandLog::default(),
             adpf: AdpfDiagnostics::default(),
             adpf_commands: AdpfCommandLog::default(),
+            video_probe_commands: VideoProbeCommandLog::default(),
         }
     }
 

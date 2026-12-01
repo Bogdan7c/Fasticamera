@@ -31,6 +31,28 @@ impl CameraPermission {
     }
 }
 
+/// Итог запроса разрешения микрофона (`RECORD_AUDIO`, только проба 06a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioPermission {
+    Granted,
+    Denied,
+    DeniedPermanently,
+    Cancelled,
+}
+
+impl AudioPermission {
+    /// Имя для логов и отчётов (совпадает с serde).
+    pub fn name(self) -> &'static str {
+        match self {
+            AudioPermission::Granted => "granted",
+            AudioPermission::Denied => "denied",
+            AudioPermission::DeniedPermanently => "denied_permanently",
+            AudioPermission::Cancelled => "cancelled",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

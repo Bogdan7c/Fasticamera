@@ -32,6 +32,11 @@
   - Зонд 00 для сверки с Java: `cd tools/device-probe && python3 pc/probe.py run control stream camera=0 size=4096x3072 format=0x25 ae_fps=30 frames=150` (flavor `control` = `dev.fasticamera.probe`).
 - Устройство выбирается по модели `CPH2447`; несколько — задать `ANDROID_SERIAL`.
 
+## Проба записи видео (denoise 06a)
+- Запуск на телефоне (`--variant release` для реальной скорости/тока, `--variant debug` для Vulkan validation): `scripts/device-smoke.sh --variant release --no-build --timeout 180 --video-probe-plan '<JSON>' video-probe`. Поля плана: `mode` (`single|endurance|ab_power`), `format` (`hlg10|sdr8`), `width`, `height`, `fps`, `bitrate_bps`, `duration_ms`, `snapshot_interval_ms`, `audio`, `clap_prompts`, `ab_pairs`, `ab_window_ms`, `keep_file`.
+- Разбор выгруженного MP4 на ПК (`ffprobe` + `ffmpeg` + A/V окна хлопков): `python3 scripts/video_probe_analyze.py <MP4> --expect-format hlg10|sdr8 --expect-audio --min-fps 54 [--clap-window A_S,B_S]`.
+- Сквозные и GPU-тесты пробы на ПК: `cargo test -p render-loop --all-features --test vulkan_video_probe`, `cargo test -p fasticamera-app --test video_probe_end_to_end`, `python3 -m unittest scripts/tests/test_video_probe_analyze.py scripts/tests/test_smoke_device_script.py`.
+
 ## Запись серий RAW (denoise 01)
 - Сборка REC: `scripts/device-deploy.sh --variant rec` (пакет `dev.fasticamera.rec`; после первой установки `adb shell pm grant dev.fasticamera.rec android.permission.CAMERA`). Скрипты НИКОГДА не делают `uninstall` REC: удаление стирает неперенесённые серии в `Android/data/dev.fasticamera.rec/files/raw-series/`.
 - Штативная серия через adb: `scripts/device-smoke.sh --variant rec --no-build --stop-app-after --raw-series-plan '{"camera_id":"2","manual":{"iso":800,"exposure_ns":16000000},"target":{"frames":128},"regions":["center","corner_top_left"],"crop_size":[512,512],"settle_ms":800}' raw-series` (`manual: null` — авто; `target` `{frames}`/`{duration_ms}`; `regions` `"full"` или список `center|corner_top_left|corner_bottom_right`). Пачки прогонов — с тепловыми воротами (статус ≤ 2, `dumpsys thermalservice`).

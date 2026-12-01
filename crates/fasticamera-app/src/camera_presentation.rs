@@ -13,7 +13,7 @@ use render_loop::pacing::PacingSnapshot;
 use render_loop::thread::{
     AdpfCommandLog, AdpfDiagnostics, PresentTargetCommandLog, PresentTargetDiagnostics, RenderState,
 };
-use render_loop::viewfinder::{ViewfinderCommandLog, ViewfinderDiagnostics};
+use render_loop::viewfinder::{VideoProbeCommandLog, ViewfinderCommandLog, ViewfinderDiagnostics};
 
 use crate::gpu_services::{GpuServices, RenderObservation};
 use crate::scenario::render_metrics::ValidationReportPart;
@@ -42,6 +42,8 @@ pub struct CameraPresentation {
     pub adpf: AdpfDiagnostics,
     /// Итоги команд ADPF — чтобы сценарий видел, что режим применён.
     pub adpf_commands: AdpfCommandLog,
+    /// Итоги команд пробы видео 06a.
+    pub video_probe_commands: VideoProbeCommandLog,
     /// Ритм показа (окно пейсинга потока рендера).
     pub pacing: PacingSnapshot,
     /// Период обновления экрана по данным драйвера (`VK_GOOGLE_display_timing`); `None` — неизвестен.
@@ -87,6 +89,7 @@ impl GpuServices {
                         present_target_commands: status.present_target_commands,
                         adpf: status.adpf,
                         adpf_commands: status.adpf_commands,
+                        video_probe_commands: status.video_probe_commands,
                         pacing: status.pacing,
                         display_refresh_cycle: status.display.and_then(|display| display.refresh_cycle),
                     })),

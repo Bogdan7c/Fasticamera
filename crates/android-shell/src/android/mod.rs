@@ -23,6 +23,7 @@ mod still_media_store;
 mod still_unsafe;
 mod thermal_ffi;
 mod thermal_monitor;
+mod video_probe_recorder;
 
 pub use natives::register_natives;
 pub use performance_hint_ffi::AndroidPerformanceHints;
@@ -32,3 +33,4 @@ pub use still_heif_encoder::AndroidHeifEncoderService;
 pub use still_jpeg::AndroidJpegCompressor;
 pub use still_media_store::AndroidMediaStoreService;
 pub use thermal_monitor::ThermalListenerState;
+pub use video_probe_recorder::AndroidVideoProbeRecorderService;

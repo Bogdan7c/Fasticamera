@@ -24,6 +24,7 @@ pub mod headroom;
 pub mod scope_diagnostics;
 pub mod statistics;
 pub mod unchanged_frames;
+pub mod video_probe;
 pub mod white_balance;
 pub mod white_links;
 pub mod work_suppression;
@@ -48,6 +49,11 @@ pub use headroom::{HeadroomBench, HeadroomBenchDiagnostics, HeadroomPassTime};
 pub use scope_diagnostics::{ScopeCounters, ScopeDiagnostics, ScopeEvents, ScopeResidency, ScopeResources};
 pub use statistics::StatisticsDiagnostics;
 pub use unchanged_frames::{DrawReason, UnchangedFrameCounters};
+pub use video_probe::{
+    VideoProbeAttachRequest, VideoProbeColorMode, VideoProbeCommand, VideoProbeCommandKind, VideoProbeCommandLog,
+    VideoProbeCommandOutcome, VideoProbeCommandRecord, VideoProbeDropEvent, VideoProbeSinkDiagnostics,
+    VideoProbeSubmittedStamp, VideoProbeTargetExtent,
+};
 pub use white_balance::{ColdStartState, WhiteBalanceDiagnostics, WhiteDelta, WhiteReading};
 pub use white_links::{WhiteLinks, WhiteSourceBuildError, WhiteSourceRegistry};
 pub use work_suppression::{GpuWorkSuppression, SuppressibleGpuWork};

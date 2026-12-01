@@ -17,6 +17,7 @@ use super::headroom::HeadroomBenchDiagnostics;
 use super::scope_diagnostics::ScopeDiagnostics;
 use super::statistics::StatisticsDiagnostics;
 use super::unchanged_frames::UnchangedFrameCounters;
+use super::video_probe::VideoProbeSinkDiagnostics;
 use super::white_balance::WhiteBalanceDiagnostics;
 use super::work_suppression::GpuWorkSuppression;
 use crate::thread::DurationSummary;
@@ -173,4 +174,6 @@ pub struct ViewfinderDiagnostics {
     /// Кэш вариантов пайплайна ISP (пакет I5): сколько вариантов создано в кадре и заготовкой, вытеснено, сколько
     /// CPU-времени ушло. Рост `created_in_frame` после прогрева = компиляция пайплайна посреди кадра (рывок).
     pub pipeline_variants: VariantCacheStats,
+    /// Измерительная проба записи видео 06a (по умолчанию выключена: нули и пустые списки).
+    pub video_probe: VideoProbeSinkDiagnostics,
 }

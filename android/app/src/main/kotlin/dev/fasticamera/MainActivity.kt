@@ -164,6 +164,9 @@ class MainActivity : Activity() {
             // Значение rationale — после ответа: по нему Rust отличает первый отказ от постоянного.
             val showRationale = shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)
             ShellBridge.nativeCameraPermissionResult(grantResults, showRationale)
+        } else if (requestCode == ShellPlatform.AUDIO_PERMISSION_REQUEST) {
+            val showRationale = shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
+            ShellBridge.nativeAudioPermissionResult(grantResults, showRationale)
         }
     }
 

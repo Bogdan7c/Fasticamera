@@ -37,6 +37,7 @@ class ShellPlatform(private val activity: Activity, private val promptView: Oper
     private val heifEncoder = StillHeifEncoder(mediaStore)
     private val jpegCompressor = StillJpegCompressor()
     private val shutterSound = StillShutterSound()
+    private val videoProbeRecorder = VideoProbeRecorder(activity.applicationContext)
 
     /** Диалог ввода текста с системной клавиатурой (решение 197). */
     private val textInput = TextInputDialog(activity)
@@ -49,6 +50,9 @@ class ShellPlatform(private val activity: Activity, private val promptView: Oper
 
     /** Сжатие JPEG снимка (Rust: `still_jpeg`). */
     fun stillJpegCompressor(): StillJpegCompressor = jpegCompressor
+
+    /** Прибор пробы записи видео 06a (Rust: `video_probe_recorder`). */
+    fun videoProbeRecorder(): VideoProbeRecorder = videoProbeRecorder
 
     /**
      * Звук затвора. Вызывается с потока `fasticamera-platform`; исключение уходит в Rust как отказ
@@ -132,6 +136,11 @@ class ShellPlatform(private val activity: Activity, private val promptView: Oper
         activity.requestPermissions(arrayOf(Manifest.permission.CAMERA), CAMERA_PERMISSION_REQUEST)
     }
 
+    /** Запрос разрешения микрофона (только проба 06a, DN73). Ответ придёт в `MainActivity.onRequestPermissionsResult`. */
+    fun requestAudioPermission() = onMainThread(COMMAND_REQUEST_AUDIO_PERMISSION) {
+        activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), AUDIO_PERMISSION_REQUEST)
+    }
+
     fun openSystemGallery() = onMainThread(COMMAND_OPEN_SYSTEM_GALLERY) {
         val gallery = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_GALLERY)
         activity.startActivity(gallery.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -172,12 +181,15 @@ class ShellPlatform(private val activity: Activity, private val promptView: Oper
         const val COMMAND_CLEAR_OPERATOR_PROMPT = 6
         const val COMMAND_PLAY_SHUTTER_SOUND = 7
         const val COMMAND_REQUEST_TEXT_INPUT = 8
+        const val COMMAND_REQUEST_AUDIO_PERMISSION = 9
 
         /** Версия раскладки `readBatterySnapshot` — контракт с `BATTERY_SNAPSHOT_LAYOUT_VERSION` в Rust. */
         const val BATTERY_SNAPSHOT_LAYOUT_VERSION = 1L
 
         /** requestCode запроса разрешения камеры (MainActivity маршрутизирует ответ по нему). */
         const val CAMERA_PERMISSION_REQUEST = 1001
+        /** requestCode запроса разрешения микрофона для пробы 06a. */
+        const val AUDIO_PERMISSION_REQUEST = 1002
 
         /** `createWaveform(..., repeat = -1)`: волна играет один раз. */
         private const val NO_REPEAT = -1

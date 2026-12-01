@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 shell-contract.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
@@ -18,9 +19,6 @@ jni.workspace = true
 ndk-sys.workspace = true
 # Только `gettid()` — идентификатор потока рендера для сессии ADPF (`android/performance_hint_ffi.rs`).
 libc.workspace = true
-
-[dev-dependencies]
-serde_json.workspace = true
 
 [lints]
 workspace = true

@@ -112,6 +112,8 @@ impl CameraSession {
         color_space: DisplayColorSpace,
         now: MonotonicNanos,
     ) -> Prepared {
+        self.video_probe
+            .note_camera_frame_arrival(lease.camera_loss_before().lost_frames(), &mut self.viewfinder);
         let gamut = gamut_for_display(color_space);
         // Белая решается до параметров: какая белая идёт в ISP и показывать ли кадр (статистика — расписание AE).
         let plan = self.white.plan_frame(lease.passport());
@@ -139,6 +141,11 @@ impl CameraSession {
         self.look_stops.sync(&self.params);
         if let ParamsOutcome::Unavailable(reason) = &decision.outcome {
             tracing::debug!(target: LOG_TARGET, ?reason, "параметров ISP нет: кадр не показывается");
+            self.video_probe.note_render_not_live(
+                Some(lease.passport().sensor_timestamp.as_nanos()),
+                None,
+                &mut self.viewfinder,
+            );
             lease.release_unused();
             return self.prepare_isp_without_new_frame(now, StreamEvent::Unpresentable);
         }
@@ -158,8 +165,13 @@ impl CameraSession {
         let geometry = match ViewfinderGeometry::from_crop(stream.valid_area, &framed.crop, stream.sensor_orientation) {
             Ok(geometry) => geometry,
             Err(error) => {
-                self.viewfinder.counters_mut().frames_rejected_geometry += 1;
                 tracing::warn!(target: LOG_TARGET, %error, "геометрия кадра не подходит ISP: кадр возвращён нетронутым");
+                self.viewfinder.counters_mut().frames_rejected_geometry += 1;
+                self.video_probe.note_render_not_live(
+                    Some(lease.passport().sensor_timestamp.as_nanos()),
+                    None,
+                    &mut self.viewfinder,
+                );
                 lease.release_unused();
                 return self.prepare_isp_without_new_frame(now, StreamEvent::Unpresentable);
             }
@@ -197,6 +209,11 @@ impl CameraSession {
             Err(error) => {
                 self.stats.camera_frame_failures += 1;
                 tracing::warn!(target: LOG_TARGET, %error, "кадр камеры не подготовлен: возвращён нетронутым");
+                self.video_probe.note_render_not_live(
+                    Some(lease.passport().sensor_timestamp.as_nanos()),
+                    None,
+                    &mut self.viewfinder,
+                );
                 lease.release_unused();
                 self.prepare_isp_without_new_frame(now, StreamEvent::Unpresentable)
             }
