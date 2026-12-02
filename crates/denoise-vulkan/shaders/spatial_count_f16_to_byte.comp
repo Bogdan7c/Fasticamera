@@ -1,0 +1,63 @@
+// Преобразование полноразрешённой буферной карты накопления прежней формы `FrameFollowing`
+// (пары `f16` со знаком насыщения в `u32`) в полуразрешённую однобайтовую карту `R8_UINT`
+// для пространственного слоя на стенде `isp-lab`.
+#version 450
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer HalfFloatCounts {
+    uint words[];
+} hf_counts;
+
+layout(set = 0, binding = 1, r8ui) uniform writeonly uimage2D byte_count_out;
+
+layout(push_constant) uniform ConvertExtent {
+    uint width;
+    uint height;
+} conv;
+
+float unpack_signed_count(uint half_bits, out bool saturated) {
+    saturated = (half_bits & 0x8000u) != 0u;
+    uint mag = half_bits & 0x7fffu;
+    if (mag == 0u) {
+        return 0.0;
+    }
+    return unpackHalf2x16(mag).x;
+}
+
+uint encode_count_byte(float frames, bool saturated) {
+    if (!(frames > 0.0)) {
+        return 0u;
+    }
+    float clamped = clamp(frames, 1.0, 64.0);
+    uint code = uint(clamp(floor(2.0 * clamped - 0.5), 1.0, 127.0));
+    return saturated ? (code | 0x80u) : code;
+}
+
+void main() {
+    uvec2 cell = gl_GlobalInvocationID.xy;
+    uint cw = conv.width >> 1u;
+    uint ch = conv.height >> 1u;
+    if (cell.x >= cw || cell.y >= ch) {
+        return;
+    }
+    uint x0 = cell.x * 2u;
+    uint y0 = cell.y * 2u;
+    uint idx00 = y0 * conv.width + x0;
+    uint idx10 = idx00 + 1u;
+    uint idx01 = (y0 + 1u) * conv.width + x0;
+    uint idx11 = idx01 + 1u;
+
+    // В `FrameFollowing` ширина чётная, поэтому пара горизонтальных отсчётов лежит в одном слове `u32`.
+    uint w0 = hf_counts.words[idx00 >> 1u];
+    uint w1 = hf_counts.words[idx01 >> 1u];
+    bool s00; bool s10; bool s01; bool s11;
+    float c00 = unpack_signed_count(w0 & 0xffffu, s00);
+    float c10 = unpack_signed_count(w0 >> 16u, s10);
+    float c01 = unpack_signed_count(w1 & 0xffffu, s01);
+    float c11 = unpack_signed_count(w1 >> 16u, s11);
+
+    float min_c = min(min(c00, c10), min(c01, c11));
+    bool all_sat = s00 && s10 && s01 && s11;
+    imageStore(byte_count_out, ivec2(cell), uvec4(encode_count_byte(min_c, all_sat), 0u, 0u, 0u));
+}

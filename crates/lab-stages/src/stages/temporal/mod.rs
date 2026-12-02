@@ -298,14 +298,20 @@ impl LabStage for TemporalLabStage {
                 limit_frames: self.params.limit.frames(),
             });
         }
-        self.denoiser.latest_anchored_history().map(|history| StageCountMap {
-            storage: StageCountStorage::ByteImage {
-                image: history.counts,
-                cell_extent: history.cell_extent,
-            },
-            extent: history.plane_extent,
-            limit_frames: self.params.limit.frames(),
-        })
+        if let (Some(frame_counts), Some(history)) = (
+            self.denoiser.latest_frame_counts(),
+            self.denoiser.latest_anchored_history(),
+        ) {
+            return Some(StageCountMap {
+                storage: StageCountStorage::ByteImage {
+                    image: frame_counts,
+                    cell_extent: history.cell_extent,
+                },
+                extent: history.plane_extent,
+                limit_frames: self.params.limit.frames(),
+            });
+        }
+        None
     }
 
     fn anchor_restarted_last_frame(&self) -> bool {

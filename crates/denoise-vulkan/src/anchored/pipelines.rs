@@ -34,7 +34,7 @@ const UPDATE_BINDINGS: [BindingKind; 7] = [
     BindingKind::UniformBuffer,        // 6 — AnchoredFrame
 ];
 
-const OUTPUT_BINDINGS: [BindingKind; 7] = [
+const OUTPUT_BINDINGS: [BindingKind; 8] = [
     BindingKind::ReadWriteStorageBuffer, // 0 — plane_out (InPlace)
     BindingKind::CombinedImageSampler,   // 1 — memory_tex (sampler2D, TMU)
     BindingKind::SampledImage,           // 2 — count_tex (utexture2D)
@@ -42,6 +42,7 @@ const OUTPUT_BINDINGS: [BindingKind; 7] = [
     BindingKind::UniformBuffer,          // 4 — AnchoredFrame
     PlaneMeaningBindings::PARAMETERS_KIND,
     PlaneMeaningBindings::LENS_SHADING_MAP_KIND,
+    BindingKind::StorageImageWrite, // 7 — frame_count_out (r8ui, координаты текущего кадра)
 ];
 
 pub(crate) mod pack_binding {
@@ -71,6 +72,7 @@ pub(crate) mod output_binding {
     pub const FRAME: u32 = 4;
     pub const MEANING: u32 = 5;
     pub const LENS_SHADING: u32 = 6;
+    pub const FRAME_COUNT_OUT: u32 = 7;
 }
 
 /// Все пайплайны опорной памяти.

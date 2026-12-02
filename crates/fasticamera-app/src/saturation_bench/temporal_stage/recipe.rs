@@ -246,10 +246,22 @@ mod tests {
         }
     }
 
+    fn is_temporal_group(group: WorkloadGroup) -> bool {
+        matches!(
+            group,
+            WorkloadGroup::TemporalViewfinder
+                | WorkloadGroup::TemporalVideo
+                | WorkloadGroup::TemporalAblation
+                | WorkloadGroup::TemporalProbe
+                | WorkloadGroup::TemporalAnchoredViewfinder
+                | WorkloadGroup::TemporalAnchoredVideo
+        )
+    }
+
     #[test]
     fn rows_with_device_parity_are_exactly_the_recipes_that_compare_with_the_reference() {
         let mut cost_only_rows = 0;
-        for entry in entries() {
+        for entry in entries().filter(|e| is_temporal_group(e.group)) {
             let (stage, expects_parity) = match entry.kind {
                 WorkloadKind::PlaneViewfinder { stage } | WorkloadKind::HeadroomV4WithStage { stage } => match stage {
                     StageChoice::Candidate { id } => (id, true),
@@ -274,7 +286,7 @@ mod tests {
 
     #[test]
     fn every_candidate_row_of_the_catalog_resolves_to_a_valid_recipe() {
-        for entry in entries() {
+        for entry in entries().filter(|e| is_temporal_group(e.group)) {
             if let Some(id) = candidate_of(entry.kind) {
                 let recipe = resolve(id).unwrap_or_else(|error| panic!("{}: {error}", entry.name));
                 assert!(recipe.params().is_ok(), "{}", entry.name);

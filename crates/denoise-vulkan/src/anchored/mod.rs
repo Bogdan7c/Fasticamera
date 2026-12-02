@@ -12,6 +12,7 @@ use ash::vk;
 use camera_contract::geometry::PixelSize;
 use denoise_model::anchored::{AlignmentReference, AnchorFrameTracker, AnchorStep};
 use denoise_model::{BayerLayout, FrameDecision, PlaneGeometry, PlaneOrigin, TemporalParams, TemporalVariant};
+use gpu_vulkan::byte_image::ByteStorageImage;
 use gpu_vulkan::compute::{BindingWrite, DescriptorResource};
 use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage;
@@ -34,6 +35,7 @@ pub(crate) struct AnchoredBackend {
     frame_uniforms: Vec<HostBuffer>,
     tracker: AnchorFrameTracker,
     latest: Option<usize>,
+    last_was_restart: bool,
     last_step: Option<AnchorStep>,
     ablation: TemporalAblation,
 }
@@ -62,6 +64,7 @@ impl AnchoredBackend {
             frame_uniforms,
             tracker: AnchorFrameTracker::new(),
             latest: None,
+            last_was_restart: false,
             last_step: None,
             ablation,
         })
@@ -93,12 +96,27 @@ impl AnchoredBackend {
         })
     }
 
+    /// Однобайтовая карта накопления В КООРДИНАТАХ ТЕКУЩЕГО КАДРА (для пространственного слоя 06
+    /// и вида «Сложилось кадров»): на кадре рестарта — из новой пары памяти (совпадает с кадром),
+    /// на кадре сложения — из `frame_counts`, записанной проходом `output`.
+    pub(crate) fn latest_frame_counts(&self) -> Option<&ByteStorageImage> {
+        let latest = self.latest?;
+        if self.last_was_restart {
+            Some(&self.resources.pairs[latest].counts)
+        } else if self.ablation == TemporalAblation::AnchorUpdateOnly {
+            None
+        } else {
+            Some(&self.resources.frame_counts)
+        }
+    }
+
     pub(crate) fn needs_reanchor(&self) -> bool {
         self.last_step.is_some_and(|step| step.needs_reanchor())
     }
 
     pub(crate) fn clear_latest_on_failure(&mut self) {
         self.latest = None;
+        self.last_was_restart = false;
         self.last_step = None;
         self.tracker.reset();
     }
@@ -182,6 +200,7 @@ impl AnchoredBackend {
                 }
 
                 self.latest = Some(target);
+                self.last_was_restart = true;
                 self.last_step = None;
                 Ok(())
             }
@@ -264,8 +283,11 @@ impl AnchoredBackend {
                     .record_compute_write_to_sampled_read(command_buffer, ConsumerStage::Compute);
                 written.prev_use = StorageImagePreviousUse::SampledRead(ConsumerStage::Compute);
 
-                // Проход 3: output (`written` + `current_flags` → `plane_out` InPlace).
+                // Проход 3: output (`written` + `current_flags` → `plane_out` InPlace + `frame_counts`).
                 if !update_only {
+                    self.resources
+                        .frame_counts
+                        .record_prepare_for_compute_write(command_buffer, self.resources.frame_counts_prev_use);
                     let output_writes = [
                         write(output_binding::PLANE_OUT, frame.planes.output().read_write_binding()),
                         write(output_binding::MEMORY_IN, written.values_dn.read_only_binding()),
@@ -277,13 +299,22 @@ impl AnchoredBackend {
                         write(output_binding::FRAME, frame_binding),
                         write(output_binding::MEANING, meaning.parameters()),
                         write(output_binding::LENS_SHADING, meaning.lens_shading_map()),
+                        write(
+                            output_binding::FRAME_COUNT_OUT,
+                            self.resources.frame_counts.storage_binding(),
+                        ),
                     ];
                     let output_pipeline = self.pipelines.output_pipeline_mut(params.sampler);
                     output_pipeline.bind(slot, &output_writes)?;
                     output_pipeline.record_dispatch(command_buffer, slot, &[], wide_groups)?;
+                    self.resources
+                        .frame_counts
+                        .record_compute_write_to_sampled_read(command_buffer, ConsumerStage::Compute);
+                    self.resources.frame_counts_prev_use = StorageImagePreviousUse::SampledRead(ConsumerStage::Compute);
                 }
 
                 self.latest = Some(target);
+                self.last_was_restart = false;
                 self.last_step = Some(step);
                 Ok(())
             }

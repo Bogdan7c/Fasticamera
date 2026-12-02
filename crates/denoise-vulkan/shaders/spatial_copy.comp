@@ -1,0 +1,35 @@
+// Побитовое копирование плоскости мозаики `plane_in -> plane_out` при пропуске стадии
+// (отсутствует модель шума / карта накопления / нулевая сила).
+#version 450
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer PlaneIn {
+    float samples[];
+} plane_in;
+
+layout(set = 0, binding = 1, std430) writeonly buffer PlaneOut {
+    float samples[];
+} plane_out;
+
+layout(push_constant) uniform CopyExtent {
+    uint width;
+    uint height;
+} copy_extent;
+
+void main() {
+    uvec2 cell = gl_GlobalInvocationID.xy;
+    uint cw = copy_extent.width >> 1u;
+    uint ch = copy_extent.height >> 1u;
+    if (cell.x >= cw || cell.y >= ch) {
+        return;
+    }
+    uint x0 = cell.x * 2u;
+    uint y0 = cell.y * 2u;
+    uint row0 = y0 * copy_extent.width + x0;
+    uint row1 = (y0 + 1u) * copy_extent.width + x0;
+    plane_out.samples[row0] = plane_in.samples[row0];
+    plane_out.samples[row0 + 1u] = plane_in.samples[row0 + 1u];
+    plane_out.samples[row1] = plane_in.samples[row1];
+    plane_out.samples[row1 + 1u] = plane_in.samples[row1 + 1u];
+}

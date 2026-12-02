@@ -1,12 +1,16 @@
 //! Тексты и сравнение снимка без окна (`--snapshot`): то же, что владелец увидел бы в окне, но строками для файла.
 //! Чистые функции: берут снимок движка и пользуются теми же подписями, что и окно.
 
+use denoise_metrics::Zone;
+
 use crate::config::StartView;
 use crate::engine::api::{Comparison, EngineSnapshot};
+use crate::engine::measure_api::MeasuresState;
 
 use super::alignment_format::alignment_text;
 use super::comparison_mode::ComparisonMode;
-use super::format::{frame_counter, frame_facts, gap_label, series_lines, timing_line};
+use super::format::{decimal, frame_counter, frame_facts, gap_label, series_lines, timing_line};
+use super::measures_format::{measure_lines, zone_title};
 use super::stage_outcome_format::{COUNT_MAP_LEGEND, builtin_stage_title, stage_report_lines};
 
 /// Положение шторки в снимке: посередине, как при запуске окна.
@@ -93,6 +97,25 @@ pub fn snapshot_text(snapshot: &EngineSnapshot, run: &SnapshotRun) -> String {
             lines.extend(text.rows.iter().map(|row| format!("{}: {}", row.label, row.value)));
         }
         None => lines.push("Совмещение: вид не показан".to_owned()),
+    }
+    match &snapshot.measures {
+        MeasuresState::Finished(table) => {
+            lines.push(String::new());
+            lines.push(format!(
+                "Меры шумодава (кадров {}, эталон {}, мс/кадр {}) · {}",
+                table.measured_frames,
+                table.reference_frames,
+                decimal(table.milliseconds_per_measured_frame, 1),
+                Zone::ALL.map(zone_title).join(" | ")
+            ));
+            for row in measure_lines(table) {
+                lines.push(format!("{}: {}", row.label, row.cells.join(" | ")));
+            }
+        }
+        MeasuresState::Failed(reason) => {
+            lines.push(format!("Меры шумодава: ошибка — {reason}"));
+        }
+        MeasuresState::Idle | MeasuresState::Running(_) | MeasuresState::Interrupted(_) => {}
     }
     if let Some(error) = &snapshot.error {
         lines.push(format!("ОШИБКА: {error}"));

@@ -503,6 +503,7 @@ fn a_windowless_snapshot_of_the_alignment_view_writes_a_png_of_the_requested_siz
         path: crate::engine::api::IspPath::Quality,
         set_a: None,
         warmup_frames: 3,
+        run_measures: false,
     };
     let (snapshot, speed) = capture(&engine, &job).unwrap();
     let output = dir.path().join("view.png");

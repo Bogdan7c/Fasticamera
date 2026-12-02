@@ -34,8 +34,8 @@ pub use chain::StageChain;
 pub use choice::{ChoiceId, ChoiceKnobSpec, ChoiceOption};
 pub use descriptor::{StageDescriptor, StageId, StageInput};
 pub use facts::{
-    MotionDemand, MotionDemands, MotionReply, PassportExposure, PlaneOrigin, RestartReason, StageCountMap,
-    StageCountStorage, StageFrameFacts, StageFrameOutcome, StageMotion, StageNoise, StageRestart,
+    ChainCountInput, MotionDemand, MotionDemands, MotionReply, PassportExposure, PlaneOrigin, RestartReason,
+    StageCountMap, StageCountStorage, StageFrameFacts, StageFrameOutcome, StageMotion, StageNoise, StageRestart,
 };
 pub use knob::{
     KnobId, KnobKind, KnobScale, KnobSpec, KnobSpecError, KnobUnit, KnobValue, KnobValueError, StageKnob,

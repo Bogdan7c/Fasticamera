@@ -223,6 +223,7 @@ pub(super) fn stage_input_label(input: StageInput) -> &'static str {
         StageInput::FramePassport => "паспорт кадра",
         StageInput::CameraMotion => "движение камеры",
         StageInput::PreviousFrames => "память прошлых кадров",
+        StageInput::AccumulationMap => "карта накопления",
     }
 }
 
@@ -471,11 +472,20 @@ mod tests {
             StageInput::FramePassport,
             StageInput::CameraMotion,
             StageInput::PreviousFrames,
+            StageInput::AccumulationMap,
         ]
         .into_iter()
         .map(stage_input_label)
         .collect();
-        assert_eq!(names, ["паспорт кадра", "движение камеры", "память прошлых кадров"]);
+        assert_eq!(
+            names,
+            [
+                "паспорт кадра",
+                "движение камеры",
+                "память прошлых кадров",
+                "карта накопления",
+            ]
+        );
     }
 
     #[test]

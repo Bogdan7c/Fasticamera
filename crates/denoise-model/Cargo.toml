@@ -11,6 +11,8 @@ publish.workspace = true
 camera-contract.workspace = true
 noise-model.workspace = true
 camera-motion.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 [lints]

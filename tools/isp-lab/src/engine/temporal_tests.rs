@@ -455,6 +455,7 @@ fn windowless_snapshots_of_the_count_map_and_the_viewfinder_form_name_the_outcom
             path,
             set_a: Some(temporal_set(noise_check::STAGE.id, "gyro_and_image")),
             warmup_frames: engine_config.pause_warmup_frames,
+            run_measures: false,
         };
         let started = Instant::now();
         let (snapshot, speed) = capture(&engine, &job).unwrap();

@@ -1,0 +1,105 @@
+// Проход 2 кандидата Wavelet (`à trous`, уровни 0, 1, 2 с шагами 1, 2, 4):
+// отделимый биномиальный фильтр 3×3 с зажатыми краями, нечётное сжатие Гаррота
+// для (Y, Dg) и связанное векторное сжатие для (Cr, Cb), накопление в `detail_acc`.
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform texture2D ycc_in;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D ycc_out;
+layout(set = 0, binding = 2, rgba16f) uniform image2D detail_acc;
+layout(set = 0, binding = 3) uniform texture2D sigma_eff_tex;
+
+// Зеркало `SpatialFrame` из `spatial_common.glsl` / `common_uniforms.rs`.
+layout(set = 0, binding = 4, std140) uniform SpatialFrame {
+    uvec4 extent_and_mode;
+    vec4 params_a;
+    vec4 params_b;
+    vec4 quarter_info;
+    vec4 noise_shot;
+    vec4 noise_read;
+} spatial_frame;
+
+layout(push_constant) uniform AtrousStep {
+    uint level;
+    uint step_size;
+} atrous_step;
+
+void main() {
+    uvec2 cell = gl_GlobalInvocationID.xy;
+    uint cw = spatial_frame.extent_and_mode.x >> 1u;
+    uint ch = spatial_frame.extent_and_mode.y >> 1u;
+    if (cell.x >= cw || cell.y >= ch) {
+        return;
+    }
+
+    ivec2 c = ivec2(cell);
+    ivec2 max_cell = ivec2(int(cw) - 1, int(ch) - 1);
+    int s = int(atrous_step.step_size);
+    int xm = max(c.x - s, 0);
+    int xp = min(c.x + s, max_cell.x);
+    int ym = max(c.y - s, 0);
+    int yp = min(c.y + s, max_cell.y);
+
+    vec4 cur = texelFetch(ycc_in, c, 0);
+    vec4 row_m = texelFetch(ycc_in, ivec2(xm, ym), 0)
+               + 2.0 * texelFetch(ycc_in, ivec2(c.x, ym), 0)
+               + texelFetch(ycc_in, ivec2(xp, ym), 0);
+    vec4 row_0 = texelFetch(ycc_in, ivec2(xm, c.y), 0)
+               + 2.0 * cur
+               + texelFetch(ycc_in, ivec2(xp, c.y), 0);
+    vec4 row_p = texelFetch(ycc_in, ivec2(xm, yp), 0)
+               + 2.0 * texelFetch(ycc_in, ivec2(c.x, yp), 0)
+               + texelFetch(ycc_in, ivec2(xp, yp), 0);
+    vec4 low = (row_m + 2.0 * row_0 + row_p) * (1.0 / 16.0);
+    vec4 d = cur - low;
+
+    float level_y = 0.25;
+    float level_c = 0.50;
+    if (atrous_step.level == 0u) {
+        level_y = 0.80;
+        level_c = 0.85;
+    } else if (atrous_step.level == 1u) {
+        level_y = 0.45;
+        level_c = 0.65;
+    }
+
+    vec4 sig = texelFetch(sigma_eff_tex, c, 0);
+    float luma_strength = spatial_frame.params_a.x;
+    float chroma_strength = spatial_frame.params_a.y;
+    float detail_preserve = spatial_frame.params_b.x;
+    float p_inv2 = 1.0 / (detail_preserve * detail_preserve);
+
+    float d_y_clean = d.x;
+    float d_dg_clean = d.w;
+    if (luma_strength != 0.0) {
+        float t_y = sig.x * level_y;
+        float t_dg = sig.w * level_y;
+        float dy2 = d.x * d.x;
+        float keep_y = dy2 / (dy2 + t_y * t_y * p_inv2 + 1e-12);
+        d_y_clean = d.x * keep_y;
+        float ddg2 = d.w * d.w;
+        float keep_dg = ddg2 / (ddg2 + t_dg * t_dg * p_inv2 + 1e-12);
+        d_dg_clean = d.w * keep_dg;
+    }
+
+    float d_cr_clean = d.y;
+    float d_cb_clean = d.z;
+    if (chroma_strength != 0.0) {
+        float t_cr = max(sig.y * level_c, 1e-6);
+        float t_cb = max(sig.z * level_c, 1e-6);
+        float nr = d.y / t_cr;
+        float nb = d.z / t_cb;
+        float r2 = nr * nr + nb * nb;
+        float keep_c = r2 / (r2 + p_inv2 + 1e-12);
+        d_cr_clean = d.y * keep_c;
+        d_cb_clean = d.z * keep_c;
+    }
+
+    // На уровне 0 обнуляем аккумулятор без отдельного прохода очистки.
+    vec4 prev_acc = (atrous_step.level == 0u) ? vec4(0.0) : imageLoad(detail_acc, c);
+    vec4 new_acc = prev_acc + vec4(d_y_clean, d_cr_clean, d_cb_clean, d_dg_clean);
+    imageStore(ycc_out, c, low);
+    imageStore(detail_acc, c, new_acc);
+}

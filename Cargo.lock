@@ -234,6 +234,8 @@ dependencies = [
  "camera-contract",
  "camera-motion",
  "noise-model",
+ "serde",
+ "serde_json",
  "thiserror",
 ]
 

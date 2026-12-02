@@ -1,0 +1,159 @@
+// Проход 3 кандидата 2 (`LumaChroma`): яркость-направленный апсемпл цветности из четверти разрешения,
+// лёгкий двусторонний фильтр 3×3 для яркости `Y` (в нечётном преобразовании Анскомба) и `Dg`,
+// обратное преобразование в отсчёты мозаики и побитовое сохранение обрезанных отсчётов (`>= clip`).
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+
+#define SPATIAL_FRAME_BINDING 4
+#define PLANE_MEANING_BINDING 5
+#define LENS_SHADING_MAP_BINDING 6
+#include "spatial_common.glsl"
+
+layout(set = 0, binding = 0, std430) readonly buffer PlaneIn {
+    float samples[];
+} plane_in;
+
+layout(set = 0, binding = 1, std430) writeonly buffer PlaneOut {
+    float samples[];
+} plane_out;
+
+layout(set = 0, binding = 2) uniform utexture2D count_tex;
+layout(set = 0, binding = 3) uniform texture2D q_chroma_clean_tex;
+
+vec4 load_cell(uint width, uvec2 cell) {
+    uint x0 = cell.x * 2u;
+    uint y0 = cell.y * 2u;
+    uint row0 = y0 * width + x0;
+    uint row1 = (y0 + 1u) * width + x0;
+    return vec4(
+        plane_in.samples[row0],
+        plane_in.samples[row0 + 1u],
+        plane_in.samples[row1],
+        plane_in.samples[row1 + 1u]);
+}
+
+void main() {
+    uvec2 cell = gl_GlobalInvocationID.xy;
+    uint width = spatial_frame.extent_and_mode.x;
+    uint height = spatial_frame.extent_and_mode.y;
+    uint cw = width >> 1u;
+    uint ch = height >> 1u;
+    if (cell.x >= cw || cell.y >= ch) {
+        return;
+    }
+    uint qw = (cw + 1u) >> 1u;
+    uint qh = (ch + 1u) >> 1u;
+
+    vec4 orig_p = load_cell(width, cell);
+    vec4 orig_ycc = spatial_cell_to_ycc(orig_p * SPATIAL_DN_SCALE);
+    SpatialCellGains gc = spatial_exact_cell_gains_and_clip(cell);
+    SpatialCellYccNoise cns = spatial_cell_ycc_noise(orig_p * SPATIAL_DN_SCALE, gc.gains);
+
+    uint count_mode = spatial_frame.extent_and_mode.z;
+    float n_eff_c = (count_mode == SPATIAL_COUNT_SINGLE)
+        ? 1.0
+        : spatial_decode_count_frames(texelFetch(count_tex, ivec2(cell), 0).r);
+
+    float luma_strength = spatial_frame.params_a.x;
+    float chroma_strength = spatial_frame.params_a.y;
+    float shadow_boost = spatial_frame.params_a.z;
+    float shadow_level = spatial_frame.params_a.w;
+    float detail_preserve = spatial_frame.params_b.x;
+    float fresh_boost = spatial_frame.params_b.y;
+
+    float scale_c = spatial_count_noise_scale(n_eff_c, fresh_boost)
+        * spatial_shadow_multiplier(abs(orig_ycc.x) * SPATIAL_INV_DN_SCALE, shadow_boost, shadow_level);
+
+    // 1. Апсемпл цветности `(Cr, Cb)` из 2×2 ближайших текселей четверти с joint-весом по яркости.
+    float cr_clean = orig_ycc.y;
+    float cb_clean = orig_ycc.z;
+    if (chroma_strength != 0.0) {
+        vec2 q_pos = (vec2(cell) - vec2(0.5)) * 0.5;
+        ivec2 base_q = ivec2(floor(q_pos));
+        vec2 frac = q_pos - vec2(base_q);
+        ivec2 q_max = ivec2(int(qw) - 1, int(qh) - 1);
+
+        float sy_up = (cns.sigma_y_dn * scale_c * 2.0) / detail_preserve;
+        float denom_y_up = max(2.0 * sy_up * sy_up, 1e-4);
+
+        float sum_w_c = 0.0;
+        float sum_cr = 0.0;
+        float sum_cb = 0.0;
+        for (int oy = 0; oy < 2; ++oy) {
+            float wy = (oy == 0) ? (1.0 - frac.y) : frac.y;
+            int sy = clamp(base_q.y + oy, 0, q_max.y);
+            for (int ox = 0; ox < 2; ++ox) {
+                float wx = (ox == 0) ? (1.0 - frac.x) : frac.x;
+                int sx = clamp(base_q.x + ox, 0, q_max.x);
+                vec4 qn = texelFetch(q_chroma_clean_tex, ivec2(sx, sy), 0);
+                float dy_up = qn.x - orig_ycc.x;
+                float w = wx * wy * exp(-(dy_up * dy_up) / denom_y_up);
+                sum_w_c += w;
+                sum_cr += w * qn.y;
+                sum_cb += w * qn.z;
+            }
+        }
+        if (sum_w_c > 1e-20) {
+            cr_clean = sum_cr / sum_w_c;
+            cb_clean = sum_cb / sum_w_c;
+        }
+    }
+
+    // 2. Лёгкий двусторонний фильтр 3×3 по ячейкам для `Y` и `Dg`.
+    float y_clean = orig_ycc.x;
+    float dg_clean = orig_ycc.w;
+    if (luma_strength != 0.0) {
+        float ans_c = spatial_odd_anscombe(orig_ycc.x, cns.a_y_dn, cns.b_y_dn);
+        float sigma_ans = max((luma_strength * scale_c) / detail_preserve, 1e-4);
+        float inv_2_sigma_ans2 = 0.5 / (sigma_ans * sigma_ans);
+        float sdg = (cns.sigma_dg_dn * scale_c * luma_strength) / detail_preserve;
+        float denom_dg = max(2.0 * sdg * sdg, 1e-4);
+
+        float sum_wy = 0.0;
+        float sum_y = 0.0;
+        float sum_wdg = 0.0;
+        float sum_dg = 0.0;
+        ivec2 c_max = ivec2(int(cw) - 1, int(ch) - 1);
+
+        for (int dy = -1; dy <= 1; ++dy) {
+            float wy = (dy == 0) ? 2.0 : 1.0;
+            int ny = clamp(int(cell.y) + dy, 0, c_max.y);
+            for (int dx = -1; dx <= 1; ++dx) {
+                float wx = (dx == 0) ? 2.0 : 1.0;
+                float w_sp = (wx * wy) * 0.0625;
+                int nx = clamp(int(cell.x) + dx, 0, c_max.x);
+
+                vec4 n_ycc = (dx == 0 && dy == 0)
+                    ? orig_ycc
+                    : spatial_cell_to_ycc(load_cell(width, uvec2(nx, ny)) * SPATIAL_DN_SCALE);
+
+                float ans_n = spatial_odd_anscombe(n_ycc.x, cns.a_y_dn, cns.b_y_dn);
+                float d_ans = ans_n - ans_c;
+                float w_y = w_sp * exp(-(d_ans * d_ans) * inv_2_sigma_ans2);
+
+                float d_dg = n_ycc.w - orig_ycc.w;
+                float w_dg = w_sp * exp(-(d_dg * d_dg) / denom_dg);
+
+                sum_wy += w_y;
+                sum_y += w_y * n_ycc.x;
+                sum_wdg += w_dg;
+                sum_dg += w_dg * n_ycc.w;
+            }
+        }
+        y_clean = sum_y / sum_wy;
+        dg_clean = sum_dg / sum_wdg;
+    }
+
+    vec4 clean_p = spatial_ycc_to_cell(vec4(y_clean, cr_clean, cb_clean, dg_clean)) * SPATIAL_INV_DN_SCALE;
+
+    uint x0 = cell.x * 2u;
+    uint y0 = cell.y * 2u;
+    uint row0 = y0 * width + x0;
+    uint row1 = (y0 + 1u) * width + x0;
+    plane_out.samples[row0] = (orig_p.x >= gc.clip_level) ? orig_p.x : clean_p.x;
+    plane_out.samples[row0 + 1u] = (orig_p.y >= gc.clip_level) ? orig_p.y : clean_p.y;
+    plane_out.samples[row1] = (orig_p.z >= gc.clip_level) ? orig_p.z : clean_p.z;
+    plane_out.samples[row1 + 1u] = (orig_p.w >= gc.clip_level) ? orig_p.w : clean_p.w;
+}

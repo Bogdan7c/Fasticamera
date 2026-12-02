@@ -9,6 +9,8 @@ use isp_vulkan::quality::QualityError;
 use crate::descriptor::StageDescriptor;
 use crate::knob::KnobSpecError;
 use crate::stage::{LabStage, StageGpuSetup};
+use crate::stages::hot_pixels;
+use crate::stages::spatial;
 use crate::stages::temporal::{clamp, noise_check};
 use crate::stages::{passthrough, teaching_echo, teaching_neighbour_mean};
 
@@ -50,9 +52,15 @@ pub const BUILTIN_STAGES: &[StageFactory] = &[
     passthrough::FACTORY,
     teaching_echo::FACTORY,
     teaching_neighbour_mean::FACTORY,
+    // Горячие/дефектные пиксели идут ДО временного слоя (неподвижные дефекты не копятся как сигнал).
+    hot_pixels::FACTORY,
     // Кандидаты временного слоя шумодава (сессия 05).
     noise_check::FACTORY,
     clamp::FACTORY,
+    // Кандидаты пространственного слоя шумодава (сессия 06) идут ПОСЛЕ временного и читают его карту накопления.
+    spatial::wavelet::FACTORY,
+    spatial::luma_chroma::FACTORY,
+    spatial::bilateral::FACTORY,
 ];
 
 /// Реестр стадий (обычно [`StageRegistry::builtin`]; тесты подают свой список).

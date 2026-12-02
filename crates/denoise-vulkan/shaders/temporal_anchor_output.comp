@@ -20,6 +20,7 @@ layout(set = 0, binding = 0, std430) writeonly buffer PlaneOut {
 layout(set = 0, binding = 1) uniform sampler2D memory_tex;
 layout(set = 0, binding = 2) uniform utexture2D count_tex;
 layout(set = 0, binding = 3) uniform utexture2D current_flags_tex;
+layout(set = 0, binding = 7, r8ui) uniform writeonly uimage2D frame_count_out;
 
 void main() {
     uvec2 cell = gl_GlobalInvocationID.xy;
@@ -33,6 +34,7 @@ void main() {
     // Если все 4 канала текущего кадра недоверены — оставляем ячейку на месте бит-в-бит.
     uint cur_mask = texelFetch(current_flags_tex, ivec2(cell), 0).r & 0xfu;
     if (cur_mask == 0xfu) {
+        imageStore(frame_count_out, ivec2(cell), uvec4(0x81u, 0u, 0u, 0u));
         return;
     }
 
@@ -44,15 +46,18 @@ void main() {
             ivec2(cell),
             cell_extent,
             anchor_uv)) {
+        imageStore(frame_count_out, ivec2(cell), uvec4(0x01u, 0u, 0u, 0u));
         return;
     }
 
     ivec2 nearest_anchor = clamp(ivec2(floor(anchor_uv + vec2(0.5))), ivec2(0), cell_extent - ivec2(1));
     uint cbyte = texelFetch(count_tex, nearest_anchor, 0).r;
     if (temporal_decode_count_frames(cbyte) <= 1.0 || temporal_decode_count_saturated(cbyte)) {
-        // Свежий отсчёт (движущийся объект) или полностью насыщенная память — оставляем текущий кадр.
+        // Свежий отсчёт (движущийся объект) или полностью насыщенная память — оставляем текущий кадр (`count = 1`).
+        imageStore(frame_count_out, ivec2(cell), uvec4(0x01u, 0u, 0u, 0u));
         return;
     }
+    imageStore(frame_count_out, ivec2(cell), uvec4(cbyte, 0u, 0u, 0u));
 
     vec4 mem_dn = temporal_anchor_sample(
         memory_tex,

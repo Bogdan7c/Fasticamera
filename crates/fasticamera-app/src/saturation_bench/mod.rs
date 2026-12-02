@@ -51,6 +51,7 @@ pub mod report;
 pub mod runner;
 pub mod screen_scene;
 pub mod services;
+pub mod spatial_stage;
 pub mod stage_parity;
 pub mod still_variant;
 pub mod summary;

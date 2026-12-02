@@ -38,6 +38,7 @@ pub mod cell_driver;
 pub mod clip;
 pub mod driver;
 pub mod exposure;
+pub mod hot_pixels;
 pub mod ledger;
 pub mod memory;
 pub mod memory_form;
@@ -46,6 +47,7 @@ pub mod params;
 pub mod plane;
 pub mod rule;
 pub mod sampler;
+pub mod spatial;
 
 pub use alignment::{FrameAlignment, PlanePoint, PlaneTransform};
 pub use anchored::{

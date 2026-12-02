@@ -28,6 +28,8 @@ pub(super) fn stage_outcome_text(outcome: &StageFrameOutcome) -> Option<String> 
             format!("память начата заново: {}", restart_reason_text(reason))
         }
         StageFrameOutcome::Restarted(StageRestart::FactsGap(reason)) => format!("память начата заново: {reason}"),
+        StageFrameOutcome::Applied { detail } => format!("применена: {detail}"),
+        StageFrameOutcome::Bypassed { reason } => format!("пропущена: {reason}"),
         StageFrameOutcome::Refused { reason } => format!("кадр не записан стадией: {reason}"),
         StageFrameOutcome::Failed => "запись кадра не удалась — следующий кадр начнёт память заново".to_owned(),
     })

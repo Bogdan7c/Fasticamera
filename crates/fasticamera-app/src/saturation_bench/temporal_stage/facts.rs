@@ -54,7 +54,7 @@ pub fn temporal_facts(facts: &SequenceFrameFacts) -> Result<TemporalFrameFacts, 
 
 /// Пороги шума: та же модель, по которой генератор серии клал шум (`дисперсия = shot · s + read` в единицах
 /// нормированного сенсора, одна на все четыре места ячейки; в плоскости после усиления `g` — `g·shot·p + g²·read`).
-fn noise_thresholds(noise: SequenceNoiseFacts) -> Result<NoiseThresholds, FactsConversionError> {
+pub(crate) fn noise_thresholds(noise: SequenceNoiseFacts) -> Result<NoiseThresholds, FactsConversionError> {
     let channel = ChannelNoise {
         shot: f64::from(noise.shot_variance_per_unit),
         read: f64::from(noise.read_variance),

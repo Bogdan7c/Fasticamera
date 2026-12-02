@@ -50,6 +50,10 @@ pub(crate) struct AnchoredResources {
     pub current_dn: StorageImage,
     pub current_flags: ByteStorageImage,
     pub current_prev_use: StorageImagePreviousUse,
+    /// Карта накопления в координатах ТЕКУЩЕГО кадра (`R8_UINT`, `W/2 × H/2`),
+    /// записываемая проходом `output` для пространственного слоя (сессия 06).
+    pub frame_counts: ByteStorageImage,
+    pub frame_counts_prev_use: StorageImagePreviousUse,
 }
 
 impl AnchoredResources {
@@ -77,6 +81,8 @@ impl AnchoredResources {
             current_dn: StorageImage::new(context, &rgba_desc)?,
             current_flags: ByteStorageImage::new(context, cell_extent)?,
             current_prev_use: StorageImagePreviousUse::NotUsedYet,
+            frame_counts: ByteStorageImage::new(context, cell_extent)?,
+            frame_counts_prev_use: StorageImagePreviousUse::NotUsedYet,
         })
     }
 
@@ -84,13 +90,13 @@ impl AnchoredResources {
         (self.cell_extent.width, self.cell_extent.height)
     }
 
-    /// Суммарный логический объём всех картинок (2 пары памяти + пара упаковки текущего кадра).
+    /// Суммарный логический объём всех картинок (2 пары памяти + пара упаковки текущего кадра + карта текущего кадра).
     pub(crate) fn image_bytes(&self) -> u64 {
         let pairs_bytes: u64 = self
             .pairs
             .iter()
             .map(|pair| pair.values_dn.size_bytes() + pair.counts.size_bytes())
             .sum();
-        pairs_bytes + self.current_dn.size_bytes() + self.current_flags.size_bytes()
+        pairs_bytes + self.current_dn.size_bytes() + self.current_flags.size_bytes() + self.frame_counts.size_bytes()
     }
 }

@@ -24,7 +24,7 @@ use isp_vulkan::quality::{
 
 use crate::chain_route::{ChainBuffer, StageStep, chain_access, plan_steps};
 use crate::descriptor::{StageId, StageInput};
-use crate::facts::{MotionDemands, StageCountMap, StageFrameFacts, StageFrameOutcome};
+use crate::facts::{ChainCountInput, MotionDemands, StageCountMap, StageFrameFacts, StageFrameOutcome};
 use crate::registry::{StageCreateError, StageRegistry};
 use crate::settings::{SettingsSet, StageActivity};
 use crate::stage::{LabStage, MemoryReset, StageGpuSetup, StageMemoryState};
@@ -247,17 +247,38 @@ impl MosaicStage for StageChain {
 
     fn record(&mut self, command_buffer: vk::CommandBuffer, frame: &MosaicStageFrame<'_>) -> Result<(), QualityError> {
         let steps = self.plan_for(frame)?;
-        let enabled = self
+        let enabled_indices: Vec<usize> = self
             .entries
-            .iter_mut()
-            .filter(|entry| entry.activity == StageActivity::Enabled);
-        for (position, (entry, step)) in enabled.zip(steps).enumerate() {
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, entry)| (entry.activity == StageActivity::Enabled).then_some(idx))
+            .collect();
+        let mut upstream_temporal_idx: Option<usize> = None;
+
+        for (position, (entry_idx, step)) in enabled_indices.into_iter().zip(steps).enumerate() {
             // Барьер перед первой стадией ставит цепочка V4; между стадиями — мы (запись прошлой стадии видна
             // следующей, а её чтения закончены до перезаписи того же буфера через шаг).
             if position > 0 {
                 record_compute_pass_dependency(&self.context, command_buffer);
             }
-            entry.stage.record(command_buffer, &step_frame(frame, step)?)?;
+            let step_frame = step_frame(frame, step)?;
+            let (before, at_and_after) = self.entries.split_at_mut(entry_idx);
+            let current = &mut at_and_after[0];
+            let count_input = match upstream_temporal_idx {
+                Some(t_idx) if current.stage.descriptor().declares(StageInput::AccumulationMap) => {
+                    match before[t_idx].stage.count_map() {
+                        Some(map) => ChainCountInput::Available(map),
+                        None => ChainCountInput::Missing,
+                    }
+                }
+                _ => ChainCountInput::SingleFrame,
+            };
+            current
+                .stage
+                .record_in_chain(command_buffer, &step_frame, count_input)?;
+            if current.stage.descriptor().declares(StageInput::PreviousFrames) {
+                upstream_temporal_idx = Some(entry_idx);
+            }
         }
         Ok(())
     }

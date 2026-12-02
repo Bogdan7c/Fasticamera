@@ -9,11 +9,11 @@
 
 use ash::vk;
 use gpu_vulkan::context::GpuContext;
-use isp_vulkan::quality::MosaicStage;
+use isp_vulkan::quality::{MosaicStage, MosaicStageFrame, QualityError};
 
 use crate::choice::ChoiceId;
 use crate::descriptor::StageDescriptor;
-use crate::facts::{MotionDemand, StageCountMap, StageFrameFacts, StageFrameOutcome};
+use crate::facts::{ChainCountInput, MotionDemand, StageCountMap, StageFrameFacts, StageFrameOutcome};
 use crate::knob::{KnobId, KnobValue, StageKnobValue};
 
 /// Почему память стадии сброшена.
@@ -125,6 +125,17 @@ pub trait LabStage: MosaicStage {
     /// Карта «сколько кадров сложилось» последнего записанного кадра (`None` — у стадии её нет или кадров не было).
     fn count_map(&self) -> Option<StageCountMap<'_>> {
         None
+    }
+
+    /// Запись кадра в цепочке стадий с возможным входом карты накопления от временного слоя.
+    /// По умолчанию вызывает [`MosaicStage::record`].
+    fn record_in_chain(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        frame: &MosaicStageFrame<'_>,
+        _count_input: ChainCountInput<'_>,
+    ) -> Result<(), QualityError> {
+        self.record(command_buffer, frame)
     }
 
     /// Начала ли стадия опорную память заново на последнем записанном кадре (сигнал владельцу

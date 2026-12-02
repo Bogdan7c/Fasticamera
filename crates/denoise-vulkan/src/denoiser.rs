@@ -299,6 +299,15 @@ impl TemporalDenoiser {
         }
     }
 
+    /// Карта накопления в координатах ТЕКУЩЕГО кадра для `Anchored` (`R8_UINT`, `W/2 × H/2`),
+    /// готовая для пространственного слоя (сессия 06).
+    pub fn latest_frame_counts(&self) -> Option<&gpu_vulkan::byte_image::ByteStorageImage> {
+        match &self.backend {
+            DenoiserBackend::FrameFollowing(_) => None,
+            DenoiserBackend::Anchored(anchored) => anchored.latest_frame_counts(),
+        }
+    }
+
     /// Типизированная проверка кадра без побочных эффектов — та же, что у `check` и `record` шва. Цепочка V4 зовёт
     /// `check`, и при отказе там до `record` дело не доходит: [`Self::last_outcome`] остаётся итогом прошлого
     /// записанного кадра. Владелец, которому нужна причина отказа как тип (стенд, журнал), спрашивает её здесь.

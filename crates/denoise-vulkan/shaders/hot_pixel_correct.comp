@@ -1,0 +1,274 @@
+// Коррекция горячих, холодных и статически дефектных пикселей (`ReadNeighbours`, 1 нить = ячейка 2×2).
+//
+// Двойник CPU — `denoise_model::hot_pixels::reference::run_hot_pixel_correction`.
+// Без изменяемых локальных массивов (регистры Adreno 740); 1 чтение карты виньетирования на ячейку.
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+
+#define PLANE_MEANING_BINDING 4
+#define LENS_SHADING_MAP_BINDING 5
+#include "mosaic_plane_meaning.glsl"
+
+layout(set = 0, binding = 0, std430) readonly buffer PlaneIn {
+    float samples[];
+} plane_in;
+
+layout(set = 0, binding = 1, std430) writeonly buffer PlaneOut {
+    float samples[];
+} plane_out;
+
+layout(set = 0, binding = 2, std430) readonly buffer StaticDefectMask {
+    uint words[];
+} defect_mask;
+
+layout(set = 0, binding = 3, std140) uniform HotPixelFrame {
+    // x, y — ширина/высота плоскости; z — bypass (0/1); w — static_map_active (0/1).
+    uvec4 extent_and_flags;
+    // x — hot_sigma, y — cold_sigma, z — point_protect_sigma, w — 0.
+    vec4 thresholds;
+    // Коэффициенты шума по 4 позициям ячейки плоскости.
+    vec4 noise_shot;
+    vec4 noise_read;
+} hp_frame;
+
+#define HP_SWAP(u, v) { float lo = min(u, v); float hi = max(u, v); u = lo; v = hi; }
+
+uint hp_clamp_same_parity(uint coord, int delta, uint limit) {
+    int target = int(coord) + delta;
+    int max_valid = int(limit) - 1;
+    if (target < 0) {
+        return uint(min(int(coord) - delta, max_valid));
+    }
+    if (target > max_valid) {
+        return uint(max(int(coord) - delta, 0));
+    }
+    return uint(target);
+}
+
+float hp_load(uint x, uint y, uint width) {
+    return plane_in.samples[y * width + x];
+}
+
+float hp_sigma(float shot, float read, float gain, float val) {
+    float var = gain * shot * max(val, 0.0) + gain * gain * read;
+    return sqrt(max(var, 0.0));
+}
+
+// Несмещённая медиана 8 соседей: сеть сортировки Бэтчера из 19 сравнений без массивов.
+float hp_median8(float a0, float a1, float a2, float a3, float a4, float a5, float a6, float a7) {
+    HP_SWAP(a0, a1); HP_SWAP(a2, a3); HP_SWAP(a4, a5); HP_SWAP(a6, a7);
+    HP_SWAP(a0, a2); HP_SWAP(a1, a3); HP_SWAP(a4, a6); HP_SWAP(a5, a7);
+    HP_SWAP(a1, a2); HP_SWAP(a5, a6);
+    HP_SWAP(a0, a4); HP_SWAP(a1, a5); HP_SWAP(a2, a6); HP_SWAP(a3, a7);
+    HP_SWAP(a2, a4); HP_SWAP(a3, a5);
+    HP_SWAP(a1, a2); HP_SWAP(a3, a4); HP_SWAP(a5, a6);
+    return 0.25 * (a2 + a3 + a4 + a5);
+}
+
+bool hp_axis_supported(
+    float shot,
+    float read,
+    float gain,
+    float in0,
+    float in1,
+    float out0,
+    float out1,
+    float out2,
+    float out3,
+    bool is_hot,
+    float protect_sigma
+) {
+    if (is_hot) {
+        float in_max = max(in0, in1);
+        float out_max = max(max(out0, out1), max(out2, out3));
+        return in_max > out_max + protect_sigma * hp_sigma(shot, read, gain, out_max);
+    } else {
+        float in_min = min(in0, in1);
+        float out_min = min(min(out0, out1), min(out2, out3));
+        return in_min < out_min - protect_sigma * hp_sigma(shot, read, gain, out_min);
+    }
+}
+
+bool hp_diag_supported(
+    float shot,
+    float read,
+    float gain,
+    float d0,
+    float d1,
+    float d2,
+    float d3,
+    bool is_hot,
+    float protect_sigma
+) {
+    HP_SWAP(d0, d1); HP_SWAP(d2, d3);
+    HP_SWAP(d0, d2); HP_SWAP(d1, d3);
+    HP_SWAP(d1, d2);
+    if (is_hot) {
+        return (d2 > d0 + protect_sigma * hp_sigma(shot, read, gain, d0))
+            || (d3 > d2 + (protect_sigma + 0.5) * hp_sigma(shot, read, gain, d2));
+    } else {
+        return (d1 < d3 - protect_sigma * hp_sigma(shot, read, gain, d3))
+            || (d0 < d1 - (protect_sigma + 0.5) * hp_sigma(shot, read, gain, d1));
+    }
+}
+
+float hp_gain_at(uint pos_idx, vec4 cell_gains) {
+    if (pos_idx == 0u) return cell_gains.x;
+    if (pos_idx == 1u) return cell_gains.y;
+    if (pos_idx == 2u) return cell_gains.z;
+    return cell_gains.w;
+}
+
+float hp_shot_at(uint pos_idx) {
+    if (pos_idx == 0u) return hp_frame.noise_shot.x;
+    if (pos_idx == 1u) return hp_frame.noise_shot.y;
+    if (pos_idx == 2u) return hp_frame.noise_shot.z;
+    return hp_frame.noise_shot.w;
+}
+
+float hp_read_at(uint pos_idx) {
+    if (pos_idx == 0u) return hp_frame.noise_read.x;
+    if (pos_idx == 1u) return hp_frame.noise_read.y;
+    if (pos_idx == 2u) return hp_frame.noise_read.z;
+    return hp_frame.noise_read.w;
+}
+
+bool hp_is_static(uint x, uint y, uint width) {
+    if (hp_frame.extent_and_flags.w == 0u) {
+        return false;
+    }
+    uint idx = y * width + x;
+    return ((defect_mask.words[idx >> 5u] >> (idx & 31u)) & 1u) != 0u;
+}
+
+float hp_process_pixel(uint x, uint y, uint width, uint height, vec4 cell_gains, float cell_clip) {
+    float p = hp_load(x, y, width);
+    uint xm2 = hp_clamp_same_parity(x, -2, width);
+    uint xp2 = hp_clamp_same_parity(x, 2, width);
+    uint ym2 = hp_clamp_same_parity(y, -2, height);
+    uint yp2 = hp_clamp_same_parity(y, 2, height);
+
+    float n0 = hp_load(xm2, ym2, width);
+    float n1 = hp_load(x,   ym2, width);
+    float n2 = hp_load(xp2, ym2, width);
+    float n3 = hp_load(xm2, y,   width);
+    float n4 = hp_load(xp2, y,   width);
+    float n5 = hp_load(xm2, yp2, width);
+    float n6 = hp_load(x,   yp2, width);
+    float n7 = hp_load(xp2, yp2, width);
+
+    if (hp_is_static(x, y, width)) {
+        return hp_median8(n0, n1, n2, n3, n4, n5, n6, n7);
+    }
+
+    float n_min = min(min(min(n0, n1), min(n2, n3)), min(min(n4, n5), min(n6, n7)));
+    float n_max = max(max(max(n0, n1), max(n2, n3)), max(max(n4, n5), max(n6, n7)));
+
+    uint pos = (y & 1u) * 2u + (x & 1u);
+    float gain = hp_gain_at(pos, cell_gains);
+    float shot = hp_shot_at(pos);
+    float read = hp_read_at(pos);
+
+    bool is_hot = p > n_max + hp_frame.thresholds.x * hp_sigma(shot, read, gain, n_max);
+    bool is_cold = p < n_min - hp_frame.thresholds.y * hp_sigma(shot, read, gain, n_min);
+    if (!is_hot && !is_cold) {
+        return p;
+    }
+
+    uint xm1 = hp_clamp_same_parity(x, -1, width);
+    uint xp1 = hp_clamp_same_parity(x, 1, width);
+    uint ym1 = hp_clamp_same_parity(y, -1, height);
+    uint yp1 = hp_clamp_same_parity(y, 1, height);
+
+    if (is_hot && p >= cell_clip) {
+        if (hp_load(xm1, y, width) >= cell_clip
+            || hp_load(xp1, y, width) >= cell_clip
+            || hp_load(x, ym1, width) >= cell_clip
+            || hp_load(x, yp1, width) >= cell_clip) {
+            return p;
+        }
+    }
+
+    float protect = hp_frame.thresholds.z;
+    uint h_pos = (y & 1u) * 2u + (xm1 & 1u);
+    if (hp_axis_supported(
+            hp_shot_at(h_pos), hp_read_at(h_pos), hp_gain_at(h_pos, cell_gains),
+            hp_load(xm1, y, width), hp_load(xp1, y, width),
+            hp_load(xm1, ym2, width), hp_load(xp1, ym2, width), hp_load(xm1, yp2, width), hp_load(xp1, yp2, width),
+            is_hot, protect)) {
+        return p;
+    }
+
+    uint v_pos = (ym1 & 1u) * 2u + (x & 1u);
+    if (hp_axis_supported(
+            hp_shot_at(v_pos), hp_read_at(v_pos), hp_gain_at(v_pos, cell_gains),
+            hp_load(x, ym1, width), hp_load(x, yp1, width),
+            hp_load(xm2, ym1, width), hp_load(xp2, ym1, width), hp_load(xm2, yp1, width), hp_load(xp2, yp1, width),
+            is_hot, protect)) {
+        return p;
+    }
+
+    uint d_pos = (ym1 & 1u) * 2u + (xm1 & 1u);
+    if (hp_diag_supported(
+            hp_shot_at(d_pos), hp_read_at(d_pos), hp_gain_at(d_pos, cell_gains),
+            hp_load(xm1, ym1, width), hp_load(xp1, ym1, width), hp_load(xm1, yp1, width), hp_load(xp1, yp1, width),
+            is_hot, protect)) {
+        return p;
+    }
+
+    return hp_median8(n0, n1, n2, n3, n4, n5, n6, n7);
+}
+
+void main() {
+    uvec2 cell = gl_GlobalInvocationID.xy;
+    uint width = hp_frame.extent_and_flags.x;
+    uint height = hp_frame.extent_and_flags.y;
+    if (cell.x >= (width >> 1u) || cell.y >= (height >> 1u)) {
+        return;
+    }
+
+    uint x0 = cell.x * 2u;
+    uint y0 = cell.y * 2u;
+    uint row0 = y0 * width + x0;
+    uint row1 = (y0 + 1u) * width + x0;
+
+    if (hp_frame.extent_and_flags.z != 0u) {
+        plane_out.samples[row0] = plane_in.samples[row0];
+        plane_out.samples[row0 + 1u] = plane_in.samples[row0 + 1u];
+        plane_out.samples[row1] = plane_in.samples[row1];
+        plane_out.samples[row1 + 1u] = plane_in.samples[row1 + 1u];
+        return;
+    }
+
+    // Одно обращение к карте виньетирования на ячейку 2×2.
+    vec4 map_gains = vec4(1.0);
+    bool shaded = lens_shading_enabled();
+    if (shaded) {
+        map_gains = lens_shading_gains(
+            lens_shading_axis_cell_centre_x(x0),
+            lens_shading_axis_cell_centre_y(y0));
+    }
+    uint c00 = plane_sample_color(uvec2(x0, y0));
+    uint c10 = plane_sample_color(uvec2(x0 + 1u, y0));
+    uint c01 = plane_sample_color(uvec2(x0, y0 + 1u));
+    uint c11 = plane_sample_color(uvec2(x0 + 1u, y0 + 1u));
+    float s00 = shaded ? map_gains[lens_shading_map_channel(c00, y0)] : 1.0;
+    float s10 = shaded ? map_gains[lens_shading_map_channel(c10, y0)] : 1.0;
+    float s01 = shaded ? map_gains[lens_shading_map_channel(c01, y0 + 1u)] : 1.0;
+    float s11 = shaded ? map_gains[lens_shading_map_channel(c11, y0 + 1u)] : 1.0;
+    precise float g00 = s00 * plane_meaning.white_and_gains[1u + c00];
+    precise float g10 = s10 * plane_meaning.white_and_gains[1u + c10];
+    precise float g01 = s01 * plane_meaning.white_and_gains[1u + c01];
+    precise float g11 = s11 * plane_meaning.white_and_gains[1u + c11];
+    vec4 cell_gains = vec4(g00, g10, g01, g11);
+    float cell_clip = (plane_meaning.layout_and_policy.y == PLANE_CLIP_UNIFORM)
+        ? plane_meaning.uniform_clip.x
+        : lens_shading_white_level(map_gains, plane_meaning.white_and_gains.yzw);
+
+    plane_out.samples[row0] = hp_process_pixel(x0, y0, width, height, cell_gains, cell_clip);
+    plane_out.samples[row0 + 1u] = hp_process_pixel(x0 + 1u, y0, width, height, cell_gains, cell_clip);
+    plane_out.samples[row1] = hp_process_pixel(x0, y0 + 1u, width, height, cell_gains, cell_clip);
+    plane_out.samples[row1 + 1u] = hp_process_pixel(x0 + 1u, y0 + 1u, width, height, cell_gains, cell_clip);
+}

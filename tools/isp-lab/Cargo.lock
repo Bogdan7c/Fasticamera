@@ -398,6 +398,8 @@ dependencies = [
  "camera-contract",
  "camera-motion",
  "noise-model",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use crate::config::LabConfig;
 use crate::engine::EngineHandle;
 use crate::engine::api::{Comparison, EngineCommand, EngineSnapshot, IspPath, ScopesTarget, SettingsSlot};
+use crate::engine::measure_api::{MeasureRequest, MeasuresState};
 use crate::playback::PlaybackCommand;
 use crate::png_writer::{PngError, encode_rgba8};
 use crate::ui::{ProcessingSpeed, SettingsFileError, SnapshotRun, load_settings, snapshot_comparison, snapshot_text};
@@ -77,6 +78,8 @@ pub struct SnapshotJob {
     pub set_a: Option<lab_stages::SettingsSet>,
     /// Кадров разбега памяти стадий перед показанным (как у движка, для строки скорости).
     pub warmup_frames: u64,
+    /// Посчитать меры шумодава (`--run-measures`) и включить таблицу мер в `.txt`.
+    pub run_measures: bool,
 }
 
 /// Снимает вид по настройкам запуска и пишет файлы. `Ok(false)`-подобных исходов нет: любая беда — ошибка.
@@ -103,6 +106,7 @@ pub fn run(config: &LabConfig) -> Result<(), SnapshotError> {
         path: crate::ui::start_isp_path(config.start.path),
         set_a,
         warmup_frames: config.pause_warmup_frames,
+        run_measures: config.start.run_measures,
     };
     let engine = EngineHandle::spawn(config.clone(), Box::new(|| {}))?;
     let (snapshot, speed) = capture(&engine, &job)?;
@@ -179,7 +183,15 @@ pub fn capture(engine: &EngineHandle, job: &SnapshotJob) -> Result<(EngineSnapsh
         frames,
         seconds: started.elapsed().as_secs_f64(),
     };
-    Ok((shown, speed))
+    let final_snapshot = if job.run_measures {
+        engine.send(EngineCommand::StartMeasures(MeasureRequest::default()));
+        wait_until(engine, "расчёта мер шумодава", |s| {
+            matches!(s.measures, MeasuresState::Finished(_) | MeasuresState::Failed(_))
+        })?
+    } else {
+        shown
+    };
+    Ok((final_snapshot, speed))
 }
 
 fn wait_until(

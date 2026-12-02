@@ -25,6 +25,8 @@ mod scene_probe;
 mod scopes_ablation;
 mod scopes_merging;
 mod scopes_pages;
+mod spatial_candidates;
+mod spatial_pairs;
 mod still_tuning;
 mod temporal_ablation;
 mod temporal_anchored;
@@ -208,11 +210,19 @@ pub enum WorkloadGroup {
     /// Совмещение кадров по картинке на GPU (`denoise` 05b): пирамида и два расписания ЛК на 12 Мп и 4K60,
     /// память GPU и паритет с CPU на устройстве.
     MotionAlign,
+    /// Одиночные стадии сессии 06 (`hot_pixels` и 3 пространственных кандидата) на видоискателе 12 Мп.
+    SpatialViewfinder,
+    /// Одиночные стадии сессии 06 на 4K60 V4.
+    SpatialVideo,
+    /// Связка `HotPixels + Anchored CR5 + Spatial` на видоискателе 12 Мп.
+    SpatialPairViewfinder,
+    /// Связка `HotPixels + Anchored CR5 + Spatial` на 4K60 V4.
+    SpatialPairVideo,
 }
 
 impl WorkloadGroup {
     /// Все группы.
-    pub const ALL: [WorkloadGroup; 21] = [
+    pub const ALL: [WorkloadGroup; 25] = [
         Self::Baseline,
         Self::UiAblation,
         Self::IspAblation,
@@ -234,6 +244,10 @@ impl WorkloadGroup {
         Self::TemporalAnchoredViewfinder,
         Self::TemporalAnchoredVideo,
         Self::MotionAlign,
+        Self::SpatialViewfinder,
+        Self::SpatialVideo,
+        Self::SpatialPairViewfinder,
+        Self::SpatialPairVideo,
     ];
 
     /// Имя группы в конфиге и флаге.
@@ -260,6 +274,10 @@ impl WorkloadGroup {
             Self::TemporalAnchoredViewfinder => "temporal_anchored_vf",
             Self::TemporalAnchoredVideo => "temporal_anchored_video",
             Self::MotionAlign => "motion_align",
+            Self::SpatialViewfinder => "spatial_vf",
+            Self::SpatialVideo => "spatial_video",
+            Self::SpatialPairViewfinder => "spatial_pair_vf",
+            Self::SpatialPairVideo => "spatial_pair_video",
         }
     }
 
@@ -273,7 +291,11 @@ impl WorkloadGroup {
             | Self::TemporalVideo
             | Self::TemporalAnchoredViewfinder
             | Self::TemporalAnchoredVideo
-            | Self::MotionAlign => true,
+            | Self::MotionAlign
+            | Self::SpatialViewfinder
+            | Self::SpatialVideo
+            | Self::SpatialPairViewfinder
+            | Self::SpatialPairVideo => true,
             Self::Baseline
             | Self::UiAblation
             | Self::IspAblation
@@ -426,7 +448,7 @@ const fn without(stage: AblatedStage) -> WorkloadKind {
 /// Все работы стенда в порядке прогона по умолчанию.
 /// Таблицы групп в порядке каталога. Строки каждой группы лежат в своём модуле (`catalog/<группа>.rs`): каталог
 /// растёт с каждым опытом, а один файл на все группы перерос предел размера модуля.
-const GROUP_TABLES: [&[CatalogEntry]; 20] = [
+const GROUP_TABLES: [&[CatalogEntry]; 24] = [
     baseline::ENTRIES,
     ui_ablation::ENTRIES,
     isp_ablation::ENTRIES,
@@ -447,6 +469,10 @@ const GROUP_TABLES: [&[CatalogEntry]; 20] = [
     temporal_anchored::VIEWFINDER_ENTRIES,
     temporal_anchored::VIDEO_ENTRIES,
     motion_align::ENTRIES,
+    spatial_candidates::VIEWFINDER_ENTRIES,
+    spatial_candidates::VIDEO_ENTRIES,
+    spatial_pairs::VIEWFINDER_ENTRIES,
+    spatial_pairs::VIDEO_ENTRIES,
 ];
 
 /// Все работы каталога в порядке каталога (группа за группой).

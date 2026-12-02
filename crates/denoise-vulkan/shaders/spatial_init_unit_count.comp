@@ -1,0 +1,12 @@
+// Однократная инициализация 1×1 заглушки `R8_UINT` единичным счётом (`q = 1`, 1.0 кадра).
+#version 450
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, r8ui) uniform writeonly uimage2D unit_count_out;
+
+void main() {
+    if (gl_GlobalInvocationID.x == 0u && gl_GlobalInvocationID.y == 0u) {
+        imageStore(unit_count_out, ivec2(0, 0), uvec4(1u, 0u, 0u, 0u));
+    }
+}

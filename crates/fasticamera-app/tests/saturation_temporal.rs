@@ -608,9 +608,9 @@ fn anchored_workloads_measure_pass_device_parity_and_catch_wrong_knobs() {
     // У абляций `CostOnly` паритета нет (они меняют ответ).
     assert_eq!(row(&summary, "tav_anc_np").extras.stage_parity, None);
     assert_eq!(row(&summary, "tav_anc_u").extras.stage_parity, None);
-    // Учёт памяти GPU опорной памяти: 3 × (W/2 × H/2) × (8 + 1) + 2 × ANCHORED_FRAME_UNIFORM_BYTES.
-    let expected_vf = 3 * (4096 / 2) * (3072 / 2) * 9 + BENCH_SLOTS * ANCHORED_FRAME_UNIFORM_BYTES;
-    let expected_vid = 3 * (4096 / 2) * (2304 / 2) * 9 + BENCH_SLOTS * ANCHORED_FRAME_UNIFORM_BYTES;
+    // Учёт памяти GPU опорной памяти: 3 × (W/2 × H/2) × (8 + 1) + frame_counts (W/2 × H/2) + 2 × ANCHORED_FRAME_UNIFORM_BYTES.
+    let expected_vf = (4096 / 2) * (3072 / 2) * (3 * 9 + 1) + BENCH_SLOTS * ANCHORED_FRAME_UNIFORM_BYTES;
+    let expected_vid = (4096 / 2) * (2304 / 2) * (3 * 9 + 1) + BENCH_SLOTS * ANCHORED_FRAME_UNIFORM_BYTES;
     assert_eq!(memory_part(row(&summary, "tav_anc_c"), "stage"), expected_vf);
     assert_eq!(memory_part(row(&summary, "tad_anc_c"), "stage"), expected_vid);
     // Двойники эталонов совпали бит-в-бит.

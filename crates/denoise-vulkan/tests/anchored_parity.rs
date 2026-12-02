@@ -156,7 +156,8 @@ fn anchored_lifecycle_memory_accounting_and_error_boundaries() {
         ANCHORED_PIPELINES_PER_DENOISER
     );
     let cells = u64::from((WIDTH / 2) * (HEIGHT / 2));
-    let expected_images = 3 * cells * (8 + 1);
+    // 3 пары (RGBA16F + R8_UINT) + 1 карта текущего кадра `frame_counts` (R8_UINT).
+    let expected_images = 3 * cells * (8 + 1) + cells;
     let mem = denoiser.memory_bytes();
     assert_eq!(mem.history_planes, expected_images);
     assert_eq!(mem.frame_uniforms, 2 * ANCHORED_FRAME_UNIFORM_BYTES);
@@ -345,6 +346,38 @@ fn anchored_gpu_matches_cpu_reference_across_samplers_pan_exposure_and_clip() {
                 count_mismatches, 0,
                 "{sampler:?} frame {frame_idx}: count mismatches={count_mismatches}"
             );
+
+            // Сессия 06: проверяем карту накопления в координатах ТЕКУЩЕГО кадра (`latest_frame_counts`).
+            let frame_counts_img = denoiser
+                .latest_frame_counts()
+                .expect("опорная память всегда отдаёт карту накопления текущего кадра");
+            let frame_counts = frame_counts_img
+                .read_bytes_blocking(gpu_vulkan::storage_image::StorageImagePreviousUse::SampledRead(
+                    gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage::Compute,
+                ))
+                .expect("read frame_counts bytes");
+            assert_eq!(frame_counts.len(), cpu_res.memory.counts().len());
+            let corner_dec = ByteCount::decode(frame_counts[0]);
+            assert!(
+                corner_dec.saturation == denoise_model::SensorSaturation::Saturated
+                    && (corner_dec.frames - 1.0).abs() < 1e-6,
+                "{sampler:?} frame {frame_idx}: засвеченный угол должен быть помечен count=1 + saturation, получено {corner_dec:?}"
+            );
+            let cw = (WIDTH / 2) as usize;
+            let ch = (HEIGHT / 2) as usize;
+            let center_dec = ByteCount::decode(frame_counts[(ch / 2) * cw + (cw / 2)]);
+            if frame_idx == 0 {
+                assert_eq!(
+                    frame_counts, gpu_counts,
+                    "на рестарте frame_counts совпадает с картой якоря"
+                );
+                assert!((center_dec.frames - 1.0).abs() < 1e-6);
+            } else {
+                assert!(
+                    center_dec.frames > 1.5,
+                    "{sampler:?} frame {frame_idx}: центр кадра после сложения должен копить кадры, получено {center_dec:?}"
+                );
+            }
 
             let mut max_out_diff = 0.0_f32;
             let mut max_idx = 0usize;
