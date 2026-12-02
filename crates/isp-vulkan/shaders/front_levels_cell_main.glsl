@@ -27,7 +27,11 @@ float front_finish_sample(
 ) {
     float black = frame.black_levels[cell_idx];
     precise float range = frame.white_and_gains.x - black;
+#ifdef FRONT_LEVELS_SIGNED_BELOW_BLACK
+    precise float linear = divide_correctly_rounded(float(raw) - black, range);
+#else
     precise float linear = divide_correctly_rounded(max(float(raw) - black, 0.0), range);
+#endif
     uint color = channel_at(x, y);
     precise float shaded_val = linear;
     if (shaded) {

@@ -131,6 +131,17 @@ pub const PAIRS: &[ComparePair] = &[
         reference: "plane_cut_fused_unshaded",
         gate: PairGate::BitExact,
     },
+    // Группа `plane_cut_awb` (`denoise` 08): продуктовый передний проход с AWB + видоискатель из очищенной мозаики.
+    ComparePair {
+        variant: "pca_split",
+        reference: "pca_fused",
+        gate: PairGate::AtMostCodes { codes: 1 },
+    },
+    ComparePair {
+        variant: "pca_fused_again",
+        reference: "pca_fused",
+        gate: PairGate::BitExact,
+    },
     // Группа `temporal_vf` (`denoise` 05, G2): вторая основа — двойник первой (оба без стадии на одной серии, оба после
     // сброса и тех же K кадров отпечатка): бит в бит. Пар «кандидат → эталон» нет — они различаются по замыслу.
     ComparePair {
@@ -224,6 +235,7 @@ pub fn picture_source(kind: WorkloadKind) -> PictureSource {
         | WorkloadKind::ViewfinderLook { .. }
         | WorkloadKind::LookParity { .. }
         | WorkloadKind::PlaneViewfinder { .. }
+        | WorkloadKind::ProductSplitViewfinder
         | WorkloadKind::PlaneCutUnshaded { .. } => PictureSource::ViewfinderImage,
         WorkloadKind::HeadroomV4Tuned(_) => PictureSource::HeadroomV4Image,
         WorkloadKind::Scopes { .. }

@@ -35,18 +35,20 @@ use gpu_vulkan::source_window::{HorizontalMirror, SourceWindow};
 use gpu_vulkan::storage_image::SampledImageView;
 use gpu_vulkan::swapchain::DisplayTargetInfo;
 use isp_model::params::IspParams;
+use isp_vulkan::quality::StreamGeneration;
 use isp_vulkan::viewfinder::{
-    IspStageSet, ViewfinderError, ViewfinderFrame, ViewfinderGeometry, ViewfinderIsp, ViewfinderIspConfig,
+    IspStageSet, ViewfinderError, ViewfinderFrontPass, ViewfinderGeometry, ViewfinderIsp, ViewfinderIspConfig,
     ViewfinderSlotReport,
 };
 
 use super::placement::{PlaneSize, logical_target_size, resolve_destination};
 use super::viewfinder_stats::{FRAME_POINT_COMPOSE_DONE, FRAME_POINT_ISP_DONE, FRAME_POINT_START, FRAME_POINTS};
 use crate::config::{ScopesConfig, UiOverlayConfig};
-use crate::viewfinder::EffectivePlacement;
+use crate::viewfinder::{EffectivePlacement, ViewfinderMosaicPath};
 
 mod frame_target;
 mod held;
+mod mosaic_path;
 #[cfg(test)]
 mod scope_frame_tests;
 mod scope_labels_publisher;
@@ -109,7 +111,11 @@ pub struct NewIspFrame<'a> {
     pub geometry: ViewfinderGeometry,
     /// Включённые стадии.
     pub stages: IspStageSet,
-    /// Номер кадра (`FrameSequence`) для подложки стекла.
+    /// Каким путём мозаика идёт в ISP (`Fused` — слитый проход, `CleanedMosaic` — через передний проход).
+    pub mosaic_path: ViewfinderMosaicPath,
+    /// Поколение потока камеры для проверки принадлежности очищенной мозаики потоку.
+    pub stream: StreamGeneration,
+    /// Номер кадра (`FrameSequence`) для подложки стекла и очищенной мозаики.
     pub frame_number: u64,
     /// Что реально положить на экран (решение машины непрерывности: живое, удержанное или чёрное).
     pub show: ShowFrameAs,
@@ -165,6 +171,7 @@ pub struct CameraPipelines {
     /// Отладочная мозаика 05 и чёрный кадр.
     pub preview: RawMosaicPreview,
     isp: ViewfinderIsp,
+    mosaic_path: mosaic_path::MosaicPathState,
     compositor: ImageCompositor,
     frame_timestamps: GpuTimestamps,
     /// Рендер UI поверх видоискателя: создаётся лениво при первом кадре с установленным источником.
@@ -183,6 +190,7 @@ impl CameraPipelines {
         context: &GpuContext,
         target: &DisplayTargetInfo,
         isp_config: &ViewfinderIspConfig,
+        initial_mosaic_path: ViewfinderMosaicPath,
         ui_config: &UiOverlayConfig,
         scopes_config: &ScopesConfig,
     ) -> Result<Self, CameraPipelinesError> {
@@ -194,6 +202,7 @@ impl CameraPipelines {
         Ok(Self {
             preview: RawMosaicPreview::new(context, target_format, frames_in_flight)?,
             isp: ViewfinderIsp::new(context, &isp_config)?,
+            mosaic_path: mosaic_path::MosaicPathState::new(context, &isp_config, initial_mosaic_path)?,
             compositor: ImageCompositor::new(context, target_format, frames_in_flight)?,
             frame_timestamps: GpuTimestamps::new(context, frames_in_flight, &FRAME_POINTS)?,
             ui: UiPass::new(context, target, ui_config),
@@ -219,13 +228,20 @@ impl CameraPipelines {
         &self.isp
     }
 
+    /// Передний проход видоискателя, если он поднят (`CleanedMosaic`).
+    #[allow(dead_code)]
+    pub fn front_pass(&self) -> Option<&ViewfinderFrontPass> {
+        self.mosaic_path.front_pass()
+    }
+
     /// Итоги слота: вызывать для КАЖДОГО слота, выданного кольцом (его fence пройден). Заодно ISP
     /// уничтожает выведенные из обращения объекты. Никогда не ждёт GPU.
     pub fn collect_slot(&mut self, slot: usize) -> SlotCollection {
         // Слот собран: приборы освобождают его у своих наборов и уничтожают выведенные, которые больше никто не читает.
         self.scopes.collect_slot(slot);
+        let isp_result = self.isp.collect(slot);
         SlotCollection {
-            isp: self.isp.collect(slot),
+            isp: self.mosaic_path.collect_slot(slot, isp_result),
             frame: self.frame_timestamps.try_collect(slot),
             // Набор дескрипторов компоновщика этого слота снова можно переписывать (новое изображение
             // видоискателя после смены размера): fence слота пройден.
@@ -235,11 +251,17 @@ impl CameraPipelines {
     }
 
     /// Записанный кадр слота `slot` НЕ отправлен (сбой сабмита после успешной записи): части, которые помнят
-    /// записанную, но не выполненную работу (загрузки картинок UI, 14g), её забывают. Сам слот освобождается
-    /// обычным `collect_slot`, когда кольцо выдаст его снова.
+    /// записанную, но не выполненную работу (загрузки картинок UI, 14g, передний проход мозаики), её забывают.
+    /// Сам слот освобождается обычным `collect_slot`, когда кольцо выдаст его снова.
     pub fn note_frame_not_submitted(&mut self, slot: usize) -> Result<(), ui_render_vulkan::UiRenderError> {
+        self.mosaic_path.note_frame_not_submitted(slot);
         self.scopes.frame_not_submitted(slot);
         self.ui.frame_not_submitted(slot)
+    }
+
+    /// Поток ушёл (смена камеры / остановка): протухшая очищенная мозаика больше не может читаться.
+    pub fn note_stream_inactive(&mut self) {
+        self.mosaic_path.note_stream_inactive();
     }
 
     /// Записывает новый кадр (см. порядок в описании модуля). Никогда не оставляет командный буфер
@@ -264,22 +286,7 @@ impl CameraPipelines {
         input
             .source
             .record_acquire_for(&self.context, command_buffer, ConsumerStage::Compute);
-        let isp = self
-            .isp
-            .record(
-                command_buffer,
-                &ViewfinderFrame {
-                    source: input.source,
-                    params: input.params,
-                    geometry: input.geometry,
-                    display_color_space: frame.display_color_space,
-                    stages: input.stages,
-                    frame: gpu_vulkan::backdrop::BackdropFrameNumber(input.frame_number),
-                    frame_slot: slot,
-                    reader: ConsumerStage::Fragment,
-                },
-            )
-            .map(|_recorded| ());
+        let isp = self.mosaic_path.record_frame(&mut self.isp, frame, input);
         if let Some(reader) = extra_reader {
             reader.record_while_acquired(command_buffer, slot, input.source);
         }

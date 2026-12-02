@@ -11,7 +11,7 @@ use look_contract::{LookSettings, ToneBaseModel};
 
 use super::auto_exposure::AutoExposureDiagnostics;
 use super::continuity::ContinuityDiagnostics;
-use super::control::ViewfinderPainter;
+use super::control::{ViewfinderMosaicPath, ViewfinderPainter};
 use super::framing::EffectivePlacement;
 use super::headroom::HeadroomBenchDiagnostics;
 use super::scope_diagnostics::ScopeDiagnostics;
@@ -131,6 +131,8 @@ pub struct ViewfinderCounters {
 pub struct ViewfinderDiagnostics {
     /// Чем рисует.
     pub painter: ViewfinderPainter,
+    /// Как мозаика попадает в ISP (слитый проход или разделённый путь через очищенную мозаику, 08 denoise).
+    pub mosaic_path: ViewfinderMosaicPath,
     /// Включённые стадии ISP.
     pub stages: IspStageSet,
     /// Вид картинки, действующий на видоискателе (решение 178): по нему сквозной тест видит, что стартовый вид

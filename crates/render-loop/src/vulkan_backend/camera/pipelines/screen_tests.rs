@@ -93,6 +93,7 @@ impl Stand {
                 context,
                 &info,
                 &ViewfinderIspConfig::default(),
+                crate::viewfinder::ViewfinderMosaicPath::default(),
                 &UiOverlayConfig::default(),
                 scopes,
             )

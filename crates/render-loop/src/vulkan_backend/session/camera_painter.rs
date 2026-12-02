@@ -26,6 +26,7 @@ pub(super) fn create_camera_painter(
         context,
         info,
         &config.viewfinder.isp,
+        camera.settings.mosaic_path,
         &config.ui_overlay,
         &config.viewfinder.scopes,
     )

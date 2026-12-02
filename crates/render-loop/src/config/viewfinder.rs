@@ -16,7 +16,7 @@ use super::lens_shading::ViewfinderLensShadingConfig;
 use super::scopes::{ScopesConfig, ScopesConfigError};
 use super::tone::{ToneConfigError, ViewfinderToneConfig};
 use super::white_balance::{WhiteBalanceConfig, WhiteBalanceConfigError};
-use crate::viewfinder::ViewfinderPainter;
+use crate::viewfinder::{ViewfinderMosaicPath, ViewfinderPainter};
 
 /// Наибольшее окно статистики времени GPU видоискателя, кадров (~28 минут при 60 к/с).
 pub const MAX_VIEWFINDER_GPU_TIME_WINDOW_FRAMES: usize = 100_000;
@@ -107,6 +107,8 @@ pub enum ViewfinderPlacement {
 pub struct ViewfinderConfig {
     /// Чем рисовать на старте (меняется на ходу командой). По умолчанию — ISP.
     pub painter: ViewfinderPainter,
+    /// Как мозаика попадает в ISP на старте (меняется на ходу командой). По умолчанию — слитый проход.
+    pub mosaic_path: ViewfinderMosaicPath,
     /// ISP видоискателя. `frame_slots` здесь НЕ действует: слотов столько, сколько кадров в полёте
     /// у цепочки показа (`frames_in_flight`), — слоты ISP обязаны совпадать со слотами кольца кадров.
     pub isp: ViewfinderIspConfig,
@@ -148,6 +150,7 @@ impl Default for ViewfinderConfig {
     fn default() -> Self {
         Self {
             painter: ViewfinderPainter::default(),
+            mosaic_path: ViewfinderMosaicPath::default(),
             isp: ViewfinderIspConfig::default(),
             crop: ViewfinderCropConfig::default(),
             placement: ViewfinderPlacement::default(),
@@ -354,5 +357,16 @@ mod tests {
             ..ViewfinderConfig::default()
         };
         assert_eq!(config.validate(), Ok(()));
+    }
+
+    #[test]
+    fn mosaic_path_defaults_to_fused_round_trips_and_rejects_unknown_value() {
+        assert_eq!(ViewfinderConfig::default().mosaic_path, ViewfinderMosaicPath::Fused);
+        let parsed: ViewfinderConfig = serde_json::from_str(r#"{"mosaic_path":"cleaned_mosaic"}"#).unwrap();
+        assert_eq!(parsed.mosaic_path, ViewfinderMosaicPath::CleanedMosaic);
+        let serialized = serde_json::to_string(&parsed).unwrap();
+        let reparsed: ViewfinderConfig = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(reparsed.mosaic_path, ViewfinderMosaicPath::CleanedMosaic);
+        assert!(serde_json::from_str::<ViewfinderConfig>(r#"{"mosaic_path":"bogus"}"#).is_err());
     }
 }

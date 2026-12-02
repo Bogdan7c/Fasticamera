@@ -11,6 +11,7 @@ use gpu_vulkan::raw_mosaic_preview::MosaicSource;
 use gpu_vulkan::swapchain::DisplayColorSpace;
 use gpu_vulkan::sync::{WaitSemaphore, import_wait_fence};
 use isp_model::exposure::ExposureGain;
+use isp_vulkan::quality::StreamGeneration;
 use isp_vulkan::viewfinder::{ViewfinderGeometry, gamut_for_display};
 use raw_frame_stream::{RawFrameLease, ViewfinderPoll};
 
@@ -73,6 +74,8 @@ impl CameraSession {
             (ViewfinderPoll::StreamInactive, _) => {
                 // Следующий кадр — уже другой поток: подсказки и параметры ISP прежнего потока ему
                 // чужие (решение 42), история шумодава стенда V4 его не смешает.
+                self.active_stream_passport = None;
+                self.stream_generation = StreamGeneration(self.stream_generation.0.wrapping_add(1));
                 self.params.forget_stream();
                 // Упоры забытого потока чужие: на доске снова «неизвестно».
                 self.look_stops.sync(&self.params);
@@ -159,6 +162,14 @@ impl CameraSession {
             },
         );
         let stream = &lease.passport().stream;
+        if self
+            .active_stream_passport
+            .as_ref()
+            .is_none_or(|previous| !std::sync::Arc::ptr_eq(previous, stream))
+        {
+            self.active_stream_passport = Some(std::sync::Arc::clone(stream));
+            self.stream_generation = StreamGeneration(self.stream_generation.0.wrapping_add(1));
+        }
         // Кадрирование — для камеры ЭТОГО кадра (по паспорту его потока), а не «текущей»: кадр старой камеры,
         // ещё идущий через ISP во время переключения, не получает кадрирование новой (нет скачка на кадр).
         let framed = self.settings.crop.framed_for(&stream.camera);

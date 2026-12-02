@@ -251,6 +251,7 @@ impl VulkanDisplayBackend {
             tracing::error!(target: LOG_TARGET, %error, "секция viewfinder отвергнута: кадрирование по умолчанию");
             ViewfinderSettings {
                 painter: config.viewfinder.painter,
+                mosaic_path: config.viewfinder.mosaic_path,
                 stages: isp_vulkan::viewfinder::IspStageSet::ALL,
                 crop: crate::viewfinder::FramingCrop::Fixed(
                     camera_contract::viewfinder_crop::ViewfinderCrop::FULL_SENSOR,

@@ -32,6 +32,7 @@ mod memory;
 mod params;
 pub mod parity;
 mod plane_viewfinder;
+mod product_split_viewfinder;
 mod scene;
 mod scene_probe;
 mod scopes;
@@ -55,6 +56,7 @@ pub use self::plane_viewfinder::{
     FRONT_PASS_LABEL, PlaneViewfinderCounters, PlaneViewfinderSaturation, PlaneViewfinderSaturationConfig,
     STAGE_PASS_LABEL,
 };
+pub use self::product_split_viewfinder::ProductSplitViewfinderSaturation;
 pub use self::scene::{
     DEFAULT_GRAY_CODE, Raw10Frame, SENSOR_BLACK_CODE, SENSOR_WHITE_CODE, SceneContent, synthesize_raw10,
 };

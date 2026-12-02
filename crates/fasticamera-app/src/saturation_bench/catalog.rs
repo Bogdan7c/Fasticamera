@@ -21,6 +21,7 @@ mod look_cost;
 mod look_parity;
 mod motion_align;
 mod plane_cut;
+mod plane_cut_awb;
 
 pub use motion_align::{MotionAlignResolution, MotionAlignVariant};
 mod scene_probe;
@@ -193,6 +194,8 @@ pub enum WorkloadGroup {
     /// Налог разреза уровней (`denoise` 05, шаг 0): слитый проход без AWB → видоискатель через плоскость → снова слитый,
     /// чередованием в одном прогоне; пара «плоскость → слитый» и память GPU строк.
     PlaneCut,
+    /// Налог разреза ПРОДУКТОВОГО пути со статистикой AWB каждый 4-й кадр (`denoise` 08).
+    PlaneCutAwb,
     /// Кандидаты временного слоя на кадре видоискателя 4096×3072 (`denoise` 05, G2): эталон «серия без стадии» →
     /// восемь кандидатов → снова эталон; память GPU и паритет стадии на устройстве у каждой строки-кандидата.
     TemporalViewfinder,
@@ -231,7 +234,7 @@ pub enum WorkloadGroup {
 
 impl WorkloadGroup {
     /// Все группы.
-    pub const ALL: [WorkloadGroup; 28] = [
+    pub const ALL: [WorkloadGroup; 29] = [
         Self::Baseline,
         Self::UiAblation,
         Self::IspAblation,
@@ -246,6 +249,7 @@ impl WorkloadGroup {
         Self::LookParityPrimaries,
         Self::SceneProbe,
         Self::PlaneCut,
+        Self::PlaneCutAwb,
         Self::TemporalViewfinder,
         Self::TemporalVideo,
         Self::TemporalAblation,
@@ -279,6 +283,7 @@ impl WorkloadGroup {
             Self::LookParityPrimaries => "look_parity_primaries",
             Self::SceneProbe => "scene_probe",
             Self::PlaneCut => "plane_cut",
+            Self::PlaneCutAwb => "plane_cut_awb",
             Self::TemporalViewfinder => "temporal_vf",
             Self::TemporalVideo => "temporal_video",
             Self::TemporalAblation => "temporal_ablation",
@@ -302,6 +307,7 @@ impl WorkloadGroup {
     pub const fn reports_gpu_memory(self) -> bool {
         match self {
             Self::PlaneCut
+            | Self::PlaneCutAwb
             | Self::TemporalViewfinder
             | Self::TemporalVideo
             | Self::TemporalAnchoredViewfinder
@@ -373,6 +379,9 @@ pub enum WorkloadKind {
     /// Видоискатель через нормированную плоскость (`denoise` 05): передний проход → [стадия] → видоискатель из
     /// плоскости на кадре 4096×3072, без статистики AWB. Со стадией — серия кадров и детерминированный отпечаток.
     PlaneViewfinder { stage: StageChoice },
+    /// Продуктовый разделённый видоискатель со статистикой AWB (`denoise` 08): `ViewfinderFrontPass` →
+    /// `ViewfinderIsp::record_from_cleaned_mosaic`.
+    ProductSplitViewfinder,
     /// Член налога разреза с виньетированием, выключенным В ПАРАМЕТРАХ кадра (`denoise` 05, пакет I): тот же слитый
     /// проход без AWB или тот же путь через плоскость без стадии, что у строк `plane_cut_*`, но карта теней не
     /// применяется ни в слитом проходе (раз на ячейку 2×2), ни в переднем проходе (раз на отсчёт). Разность пар «с
@@ -466,7 +475,7 @@ const fn without(stage: AblatedStage) -> WorkloadKind {
 /// Все работы стенда в порядке прогона по умолчанию.
 /// Таблицы групп в порядке каталога. Строки каждой группы лежат в своём модуле (`catalog/<группа>.rs`): каталог
 /// растёт с каждым опытом, а один файл на все группы перерос предел размера модуля.
-const GROUP_TABLES: [&[CatalogEntry]; 27] = [
+const GROUP_TABLES: [&[CatalogEntry]; 28] = [
     baseline::ENTRIES,
     ui_ablation::ENTRIES,
     isp_ablation::ENTRIES,
@@ -480,6 +489,7 @@ const GROUP_TABLES: [&[CatalogEntry]; 27] = [
     look_parity::ENTRIES,
     scene_probe::ENTRIES,
     plane_cut::ENTRIES,
+    plane_cut_awb::ENTRIES,
     temporal_candidates::VIEWFINDER_ENTRIES,
     temporal_candidates::VIDEO_ENTRIES,
     temporal_ablation::ENTRIES,

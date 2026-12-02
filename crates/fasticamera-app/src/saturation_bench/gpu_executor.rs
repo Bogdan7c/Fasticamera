@@ -369,6 +369,7 @@ impl GpuWorkloadExecutor {
             WorkloadKind::ViewfinderLook { look } => self.build_viewfinder_look(&look.recipe(&self.inputs), scene),
             WorkloadKind::LookParity { look } => self.build_look_parity(look),
             WorkloadKind::PlaneViewfinder { stage } => self.build_plane_viewfinder(stage, scene),
+            WorkloadKind::ProductSplitViewfinder => self.build_product_split_viewfinder(scene),
             WorkloadKind::PlaneCutUnshaded { path } => self.build_plane_cut_unshaded(path, scene),
             WorkloadKind::HeadroomV4WithStage { stage } => self.build_headroom_with_stage(stage, scene),
             WorkloadKind::MotionAlign { resolution, variant } => self.build_motion_align(resolution, variant),

@@ -37,7 +37,8 @@ use super::geometry::{CheckedGeometry, ViewfinderGeometry, check_geometry, check
 use super::isp::{RecordedViewfinderFrame, ViewfinderFrame, ViewfinderIsp};
 use super::stages::{IspStage, IspStageSet};
 use super::variants::SourceKind;
-use crate::normalized_plane::NormalizedMosaicPlane;
+use crate::normalized_plane::{CleanedMosaic, NormalizedMosaicPlane};
+use crate::quality::StreamGeneration;
 
 /// Стадии, которые уже сделал писатель плоскости: у кадра плоскости они обязаны быть включены.
 const STAGES_APPLIED_BY_PLANE_WRITER: [IspStage; 3] = [IspStage::Levels, IspStage::LensShading, IspStage::WhiteBalance];
@@ -59,6 +60,29 @@ pub struct ViewfinderPlaneFrame<'a> {
     /// Номер кадра (для подложки стекла).
     pub frame: BackdropFrameNumber,
     /// Слот кадра: его fence вызывающий дождался (или слот ещё не использовался).
+    pub frame_slot: usize,
+    /// Кто читает изображение после записи.
+    pub reader: ConsumerStage,
+}
+
+/// Кадр из очищенной мозаики с проверкой принадлежности потоку (единый контракт `CleanedMosaic`, сессия 08).
+#[derive(Debug, Clone, Copy)]
+pub struct ViewfinderCleanedFrame<'a> {
+    /// Очищенная мозаика (`Absent`, `NotReady`, `Ready`).
+    pub mosaic: CleanedMosaic<'a>,
+    /// Ожидаемое поколение потока кадра: плоскость чужого потока отвергается до команд.
+    pub expected_stream: StreamGeneration,
+    /// Параметры обработки — те же, с какими писалась мозаика.
+    pub params: &'a IspParams,
+    /// Полезная область, кадрирование и ориентация сенсора.
+    pub geometry: ViewfinderGeometry,
+    /// Цветовое пространство цели показа.
+    pub display_color_space: DisplayColorSpace,
+    /// Включённые стадии (без [`IspStage::AwbStatistics`]).
+    pub stages: IspStageSet,
+    /// Номер кадра (для подложки стекла).
+    pub frame: BackdropFrameNumber,
+    /// Слот кадра.
     pub frame_slot: usize,
     /// Кто читает изображение после записи.
     pub reader: ConsumerStage,
@@ -173,6 +197,28 @@ impl ViewfinderIsp {
         frame: &ViewfinderPlaneFrame<'_>,
     ) -> Result<RecordedViewfinderFrame, ViewfinderError> {
         let request = FrameRequest::normalized_plane(frame)?;
+        self.record_request(command_buffer, &request)
+    }
+
+    /// Записывает кадр из единого контракта очищенной мозаики (`CleanedMosaic`): сначала проверяет стадии и
+    /// наличие/готовность/поток плоскости (`Absent` / `NotReady` / `StreamMismatch`), не трогая пайплайны и команды.
+    pub fn record_from_cleaned_mosaic(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        frame: &ViewfinderCleanedFrame<'_>,
+    ) -> Result<RecordedViewfinderFrame, ViewfinderError> {
+        check_plane_stages(frame.stages)?;
+        let plane = frame.mosaic.resolve_for_stream(frame.expected_stream)?;
+        let request = FrameRequest {
+            input: FrameInput::NormalizedPlane(plane),
+            params: frame.params,
+            geometry: frame.geometry,
+            display_color_space: frame.display_color_space,
+            stages: frame.stages,
+            frame: frame.frame,
+            frame_slot: frame.frame_slot,
+            reader: frame.reader,
+        };
         self.record_request(command_buffer, &request)
     }
 }

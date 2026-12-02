@@ -62,6 +62,7 @@ fn ae_diagnostics(scene_seconds_iso: f64) -> AutoExposureDiagnostics {
 fn viewfinder_diagnostics() -> ViewfinderDiagnostics {
     ViewfinderDiagnostics {
         painter: ViewfinderPainter::Isp,
+        mosaic_path: Default::default(),
         // Место видоискателя — из конфига рендера (решение 93: экран камеры задаёт его командой `SetFraming`).
         placement: render_loop::viewfinder::EffectivePlacement::Configured(
             render_loop::config::ViewfinderPlacement::default(),

@@ -109,7 +109,8 @@ fn effective(adjustments: &[RenderAdjustment]) -> Effective {
                 ViewfinderCommand::SetCrop(_)
                 | ViewfinderCommand::SetFraming(_)
                 | ViewfinderCommand::Scopes(_)
-                | ViewfinderCommand::SetLensShading(_),
+                | ViewfinderCommand::SetLensShading(_)
+                | ViewfinderCommand::SetMosaicPath(_),
             ) => {}
             RenderAdjustment::Viewfinder(ViewfinderCommand::SuppressGpuWork(mask)) => current.suppression = *mask,
             RenderAdjustment::PresentTarget(setting) => {
@@ -142,6 +143,7 @@ fn isp_micros(stages: IspStageSet) -> u64 {
 fn fresh_viewfinder() -> ViewfinderDiagnostics {
     ViewfinderDiagnostics {
         painter: ViewfinderPainter::Isp,
+        mosaic_path: Default::default(),
         // Место видоискателя — из конфига рендера (решение 93: экран камеры задаёт его командой `SetFraming`).
         placement: render_loop::viewfinder::EffectivePlacement::Configured(
             render_loop::config::ViewfinderPlacement::default(),

@@ -93,7 +93,7 @@ fn waveform_request() -> ScopeRequest {
     }
 }
 
-fn stream_passport() -> Arc<StreamPassport> {
+pub(super) fn stream_passport() -> Arc<StreamPassport> {
     let size = PixelSize::new(RAW_WIDTH, RAW_HEIGHT);
     let color_calibration = match main_wide_camera().capabilities.raw {
         RawSupport::Supported(info) => info.color_calibration,
@@ -128,7 +128,7 @@ fn stream_passport() -> Arc<StreamPassport> {
 }
 
 /// Параметры ISP кадра: дневной свет, охват sRGB (цель стенда — sRGB).
-fn isp_params_of(passport: &Arc<StreamPassport>) -> IspParams {
+pub(super) fn isp_params_of(passport: &Arc<StreamPassport>) -> IspParams {
     let frame = RawFramePassport {
         stream: Arc::clone(passport),
         sequence: FrameSequence(1),
@@ -215,6 +215,8 @@ fn record_viewfinder_frame(
             params,
             geometry,
             stages: IspStageSet::ALL,
+            mosaic_path: crate::viewfinder::ViewfinderMosaicPath::default(),
+            stream: isp_vulkan::quality::StreamGeneration(1),
             frame_number: serial,
             show: ShowFrameAs::Live,
             mirror: HorizontalMirror::Off,

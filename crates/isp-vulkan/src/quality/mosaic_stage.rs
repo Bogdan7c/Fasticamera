@@ -184,6 +184,10 @@ pub trait MosaicStage {
 
     /// Fence последнего сабмита слота сигнален: ресурсы слота стадии снова свободны.
     fn release_slot_after_fence(&mut self, frame_slot: usize) -> Result<(), QualityError>;
+
+    /// Записанный в `frame_slot` кадр НЕ был отправлен в очередь GPU (сбой сабмита):
+    /// стадия с памятью откатывает незафиксированное состояние слота, не трогая отправленные кадры.
+    fn note_frame_not_submitted(&mut self, _frame_slot: usize) {}
 }
 
 /// Есть ли в кадре стадия над мозаикой.

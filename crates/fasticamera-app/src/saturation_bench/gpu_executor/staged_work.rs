@@ -16,8 +16,8 @@
 use camera_contract::geometry::PixelSize;
 use isp_model::params::IspParams;
 use isp_vulkan::saturation::{
-    BenchFrames, DigestRecipe, HostedStage, PlaneViewfinderSaturation, PlaneViewfinderSaturationConfig, SequenceConfig,
-    SequenceScene,
+    BenchFrames, DigestRecipe, HostedStage, PlaneViewfinderSaturation, PlaneViewfinderSaturationConfig,
+    ProductSplitViewfinderSaturation, SequenceConfig, SequenceScene,
 };
 
 use super::*;
@@ -58,6 +58,50 @@ impl BenchWork for PlaneViewfinderWork {
     fn digest_note(&self) -> Option<String> {
         let frames = self.work.counters().digest_frames;
         (frames > 0).then(|| format!("digest_after_reset_frames={frames}"))
+    }
+    fn extras(&self) -> WorkloadExtras {
+        let created_now = self.work.isp().variant_stats().created_in_frame;
+        WorkloadExtras {
+            pipelines_created_during_run: Some(created_now.saturating_sub(self.pipelines_created_before_run)),
+            gpu_memory: Some(self.work.gpu_memory()),
+            ..WorkloadExtras::default()
+        }
+    }
+}
+
+/// Продуктовый разделённый видоискатель со статистикой AWB (`plane_cut_awb`, 08).
+struct ProductSplitViewfinderWork {
+    work: ProductSplitViewfinderSaturation,
+    pipelines_created_before_run: u64,
+}
+
+impl BenchWork for ProductSplitViewfinderWork {
+    fn workload(&mut self) -> &mut dyn SaturationWorkload {
+        &mut self.work
+    }
+    fn slots(&self) -> usize {
+        self.work.slots()
+    }
+    fn pass_times(&self) -> PassTimeSummary {
+        self.work.pass_times()
+    }
+    fn take_failure(&mut self) -> Option<String> {
+        failure_text(self.work.take_failure())
+    }
+    fn output_digest(&mut self) -> Result<WorkloadDigest, String> {
+        self.work.output_digest().map_err(|error| error.to_string())
+    }
+    fn output_pixels(&mut self) -> Result<Option<OutputPixels>, String> {
+        self.work.output_pixels().map(Some).map_err(|error| error.to_string())
+    }
+    fn digest_note(&self) -> Option<String> {
+        self.work.counters().last_frame_had_statistics.map(|had| {
+            if had {
+                "last_frame=awb_statistics".to_owned()
+            } else {
+                "last_frame=no_awb_statistics".to_owned()
+            }
+        })
     }
     fn extras(&self) -> WorkloadExtras {
         let created_now = self.work.isp().variant_stats().created_in_frame;
@@ -211,6 +255,19 @@ impl GpuWorkloadExecutor {
         let work = PlaneViewfinderSaturation::new_synthetic(&self.context, config, params, hosted)?;
         let pipelines_created_before_run = work.isp().variant_stats().created_in_frame;
         Ok(Box::new(PlaneViewfinderWork {
+            work,
+            pipelines_created_before_run,
+        }))
+    }
+
+    /// Продуктовый разделённый видоискатель со статистикой AWB (`plane_cut_awb`).
+    pub(super) fn build_product_split_viewfinder(&self, scene: SceneOverride) -> Result<Box<dyn BenchWork>, BuildError> {
+        let params = self.inputs.params(PipelineKind::Viewfinder)?;
+        let mut config = viewfinder_variant::configure(ViewfinderVariant::Product, self.viewfinder_config());
+        scene.apply_to(&mut config.content);
+        let work = ProductSplitViewfinderSaturation::new_synthetic(&self.context, config, params)?;
+        let pipelines_created_before_run = work.isp().variant_stats().created_in_frame;
+        Ok(Box::new(ProductSplitViewfinderWork {
             work,
             pipelines_created_before_run,
         }))

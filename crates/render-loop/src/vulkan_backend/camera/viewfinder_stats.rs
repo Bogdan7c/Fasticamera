@@ -202,6 +202,7 @@ impl ViewfinderStats {
     ) -> ViewfinderDiagnostics {
         ViewfinderDiagnostics {
             painter: settings.painter,
+            mosaic_path: settings.mosaic_path,
             stages: settings.stages,
             look: std::sync::Arc::clone(&settings.look),
             tone_base: settings.tone_base,

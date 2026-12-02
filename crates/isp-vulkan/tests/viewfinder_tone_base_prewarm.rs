@@ -208,8 +208,8 @@ fn prewarm_never_evicts_the_variant_in_use_when_the_cache_is_tight() {
     assert_no_validation_errors(&context);
 }
 
-/// Ёмкость по умолчанию вмещает продукт целиком: 4 набора стадий (виньетирование × таблица вида) × 3 класса статистики
-/// (без неё и две раскладки групп по плиткам AWB; статистика идёт каждый 4-й кадр, зум меняет раскладку) × 4 модели.
+/// Ёмкость по умолчанию вмещает продукт целиком для обоих источников:
+/// 4 набора стадий × (3 класса статистики × 4 основы у камеры + 4 основы у очищенной мозаики) = 64.
 #[test]
 fn default_capacity_holds_every_product_stage_set_in_every_base() {
     let stage_sets_in_product = 2 * 2;
@@ -217,9 +217,9 @@ fn default_capacity_holds_every_product_stage_set_in_every_base() {
     let bases = every_base().len();
     assert_eq!(
         DEFAULT_PIPELINE_VARIANT_CAPACITY,
-        stage_sets_in_product * statistics_classes * bases
+        stage_sets_in_product * (statistics_classes * bases + bases)
     );
-    assert_eq!(DEFAULT_PIPELINE_VARIANT_CAPACITY, 48);
+    assert_eq!(DEFAULT_PIPELINE_VARIANT_CAPACITY, 64);
     assert_eq!(
         isp_vulkan::viewfinder::ViewfinderIspConfig::default().pipeline_variant_capacity,
         DEFAULT_PIPELINE_VARIANT_CAPACITY

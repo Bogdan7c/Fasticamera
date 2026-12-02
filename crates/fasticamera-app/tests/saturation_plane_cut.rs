@@ -161,6 +161,58 @@ fn plane_cut_group_measures_interleaved_with_passes_memory_and_a_small_picture_d
     );
 }
 
+#[test]
+fn plane_cut_awb_group_matches_fused_with_awb_statistics_and_reports_pass_times_and_memory() {
+    let Some(context) = gpu_context_or_skip() else { return };
+    let baseline = context.live_objects();
+    let entries = group_entries(WorkloadGroup::PlaneCutAwb);
+    let names: Vec<&str> = entries.iter().map(|entry| entry.name).collect();
+    assert_eq!(names, ["pca_fused", "pca_split", "pca_fused_again"]);
+
+    let summary = run_entries(&context, &entries, 300);
+
+    for row in &summary.rows {
+        assert_eq!(row.verdict_word(), "ok", "{}: {:?}", row.name, row.violation());
+        assert_eq!(row.extras.pipelines_created_during_run, Some(0), "{}", row.name);
+    }
+    assert_eq!(pass_labels(row(&summary, "pca_fused")), ["isp-end"]);
+    assert_eq!(pass_labels(row(&summary, "pca_split")), ["front_pass", "isp-end"]);
+    assert_eq!(pass_labels(row(&summary, "pca_fused_again")), ["isp-end"]);
+
+    // Пара «разделённый продукт → слитый продукт»: ≤ 1 кода 10 бит; двойник основы → бит в бит.
+    let (_, split_note) = digest_of(&summary, "pca_split");
+    assert!(split_note.contains("diff_vs=pca_fused:"), "{split_note}");
+    assert_eq!(number_after(&split_note, "Δ≥2: "), 0, "{split_note}");
+    let (fused_parts, _) = digest_of(&summary, "pca_fused");
+    let (again_parts, again_note) = digest_of(&summary, "pca_fused_again");
+    assert_eq!(fused_parts, again_parts);
+    assert!(again_note.contains("diff_vs=pca_fused:"), "{again_note}");
+    assert_eq!(number_after(&again_note, "Δ≥1: "), 0, "{again_note}");
+
+    // Память GPU разделённого прохода: RAW10 + плоскость f32 + картинка выхода.
+    let split = row(&summary, "pca_split");
+    assert_eq!(memory_part(split, "raw_frames"), RAW10_VIEWFINDER_FRAME_BYTES);
+    assert_eq!(memory_part(split, "normalized_plane"), VIEWFINDER_PLANE_BYTES);
+    let image = memory_part(split, "viewfinder_image");
+    assert!(image == 2048 * 1536 * 4 || image == 2048 * 1536 * 8, "{image}");
+
+    let rows = gpu_memory_rows(&summary);
+    assert_eq!(rows.len(), 3, "{rows:?}");
+
+    context.wait_idle().unwrap();
+    assert_eq!(
+        context.live_objects().differences_from(&baseline),
+        Vec::new(),
+        "всё освобождено"
+    );
+    assert_eq!(
+        context.validation_report().errors,
+        0,
+        "{:?}",
+        context.validation_report()
+    );
+}
+
 /// Тройки налога разреза: «слитый → плоскость → слитый» с картой теней продукта и с картой, выключенной в параметрах.
 const TRIPLES: [[&str; 3]; 2] = [
     ["plane_cut_fused", "plane_cut_plane", "plane_cut_fused_again"],

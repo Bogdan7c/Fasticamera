@@ -165,6 +165,8 @@ impl CameraSession {
                         params,
                         geometry: *geometry,
                         stages: effective_stages(self.settings.stages, statistics.gpu),
+                        mosaic_path: self.settings.mosaic_path,
+                        stream: self.stream_generation,
                         frame_number: identity.sequence,
                         show,
                         mirror: transition

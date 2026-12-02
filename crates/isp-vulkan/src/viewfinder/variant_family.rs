@@ -125,9 +125,14 @@ pub(crate) fn related_variants(key: VariantKey, context: FamilyContext) -> Vec<V
     candidates.into_iter().map(|(_, _, sibling)| sibling).collect()
 }
 
-/// Сколько вариантов у ОДНОГО набора стадий (остальных стадий) в худшем случае: класс статистики × модель основы.
+/// Сколько вариантов у ОДНОГО набора стадий (остальных стадий) для источника камеры в худшем случае:
+/// класс статистики × модель основы.
 /// Основа ёмкости кэша ([`crate::viewfinder::DEFAULT_PIPELINE_VARIANT_CAPACITY`]).
 pub(crate) const VARIANTS_PER_STAGE_SET: usize = STATISTICS_CLASSES_PER_STAGE_SET * ToneBaseKind::ALL.len();
+
+/// Сколько вариантов у ОДНОГО набора стадий для источника `NormalizedPlane` (очищенная мозаика):
+/// статистики у плоскости нет, поэтому только все модели основы тона.
+pub(crate) const PLANE_VARIANTS_PER_STAGE_SET: usize = ToneBaseKind::ALL.len();
 
 /// Для тестов других модулей: набор стадий без побочных ограничений.
 #[cfg(test)]

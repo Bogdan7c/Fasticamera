@@ -19,9 +19,21 @@
 use ash::vk;
 use gpu_vulkan::compute::DescriptorResource;
 use gpu_vulkan::device_buffer::DeviceBuffer;
+use gpu_vulkan::raw_mosaic_preview::MosaicSource;
+
+use crate::quality::StreamGeneration;
 
 /// Байт на отсчёт плоскости (`f32`).
 pub const NORMALIZED_PLANE_BYTES_PER_SAMPLE: u64 = 4;
+
+/// Политика нижней границы нормированной плоскости мозаики (бэклог № 2, DN87).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MosaicPlaneFloor {
+    /// Отрицательные отсчёты ниже чёрного обрезаны в `0.0` (прежний проход уровней V4).
+    ClampedAtZero,
+    /// Знаковые значения ниже чёрного сохраняются в плоскости до демозаика (честный ноль для шумодава).
+    SignedBelowBlack,
+}
 
 /// Заём нормированной плоскости мозаики: буфер и размер полезной области, которую он покрывает (см. модуль).
 #[derive(Debug, Clone, Copy)]
@@ -30,9 +42,82 @@ pub struct NormalizedMosaicPlane<'a> {
     extent: vk::Extent2D,
 }
 
+/// Готовая очищенная (или прошедшая передний проход) плоскость мозаики конкретного кадра потока.
+#[derive(Debug, Clone, Copy)]
+pub struct CleanedMosaicFrame<'a> {
+    /// Буфер и размер полезной области.
+    pub plane: NormalizedMosaicPlane<'a>,
+    /// Поколение потока камеры, которому принадлежит кадр.
+    pub stream: StreamGeneration,
+    /// Порядковый номер кадра в потоке.
+    pub sequence: u64,
+}
+
+/// Единый контракт источника очищенной мозаики для ISP (видоискатель, снимок, видео):
+/// состояния «плоскости нет», «ещё не готова» и «готова» различимы явно и не сводятся к `Option`.
+#[derive(Debug, Clone, Copy)]
+pub enum CleanedMosaic<'a> {
+    /// Плоскость мозаики не выделена (передний проход/шумодав не открывали буфер).
+    Absent,
+    /// Буфер есть, но валидный кадр ещё не записан (или отменён после сбоя сабмита / смены потока).
+    NotReady,
+    /// Валидная очищенная мозаика кадра потока `stream`.
+    Ready(CleanedMosaicFrame<'a>),
+}
+
+impl<'a> CleanedMosaic<'a> {
+    /// Проверяет, что очищенная мозаика готова, принадлежит ожидаемому потоку `expected_stream` и имеет
+    /// корректную раскладку. Все отказы различимы и происходят до записи команд GPU.
+    pub fn resolve_for_stream(
+        &self,
+        expected_stream: StreamGeneration,
+    ) -> Result<NormalizedMosaicPlane<'a>, NormalizedPlaneError> {
+        match *self {
+            Self::Absent => Err(NormalizedPlaneError::Absent),
+            Self::NotReady => Err(NormalizedPlaneError::NotReady),
+            Self::Ready(frame) => {
+                if frame.stream != expected_stream {
+                    return Err(NormalizedPlaneError::StreamMismatch {
+                        expected: expected_stream,
+                        actual: frame.stream,
+                    });
+                }
+                frame.plane.check_layout()?;
+                Ok(frame.plane)
+            }
+        }
+    }
+}
+
+/// Вход мозаики для ISP: либо прямой кадр камеры (слитый путь), либо очищенная плоскость потока.
+#[derive(Debug, Clone, Copy)]
+pub enum IspMosaicInput<'a> {
+    /// Прямой буфер кадра камеры (RAW10 / RAW16).
+    Camera(&'a MosaicSource),
+    /// Очищенная мозаика от переднего прохода / шумодава с проверкой принадлежности потоку.
+    Cleaned {
+        source: CleanedMosaic<'a>,
+        expected_stream: StreamGeneration,
+    },
+}
+
 /// Почему плоскость нельзя прочитать как нормированную мозаику.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum NormalizedPlaneError {
+    /// Плоскость мозаики отсутствует (не создана).
+    #[error("очищенная мозаика отсутствует (ресурс не создан)")]
+    Absent,
+    /// Плоскость ещё не записана или её содержимое сброшено (смена потока / отменённый сабмит).
+    #[error("очищенная мозаика ещё не готова для чтения")]
+    NotReady,
+    /// Плоскость принадлежит другому поколению потока (запрещено показывать чужой кадр).
+    #[error("очищенная мозаика чужого потока: ожидался {expected:?}, получен {actual:?}")]
+    StreamMismatch {
+        /// Ожидаемое поколение потока.
+        expected: StreamGeneration,
+        /// Поколение потока, записанное в плоскость.
+        actual: StreamGeneration,
+    },
     /// Размер пустой или нечётный: плоскость обязана состоять из целых ячеек CFA 2×2.
     #[error("плоскость {width}x{height}: стороны должны быть чётными и не меньше 2 (ячейка CFA 2×2)")]
     NotCellAligned {
@@ -115,6 +200,23 @@ pub(crate) fn check_plane_layout(extent: vk::Extent2D, actual_bytes: u64) -> Res
     Ok(())
 }
 
+/// Чистая проверка состояния источника очищенной мозаики без GPU-раскладки (для unit-тестов).
+#[cfg(test)]
+pub(crate) fn check_cleaned_state(
+    state: Result<(StreamGeneration, vk::Extent2D, u64), NormalizedPlaneError>,
+    expected_stream: StreamGeneration,
+) -> Result<vk::Extent2D, NormalizedPlaneError> {
+    let (actual_stream, extent, actual_bytes) = state?;
+    if actual_stream != expected_stream {
+        return Err(NormalizedPlaneError::StreamMismatch {
+            expected: expected_stream,
+            actual: actual_stream,
+        });
+    }
+    check_plane_layout(extent, actual_bytes)?;
+    Ok(extent)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,5 +254,34 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn cleaned_mosaic_states_and_stream_mismatch_are_distinct() {
+        assert_eq!(
+            CleanedMosaic::Absent.resolve_for_stream(StreamGeneration(1)).unwrap_err(),
+            NormalizedPlaneError::Absent
+        );
+        assert_eq!(
+            CleanedMosaic::NotReady.resolve_for_stream(StreamGeneration(1)).unwrap_err(),
+            NormalizedPlaneError::NotReady
+        );
+        assert_eq!(
+            check_cleaned_state(
+                Ok((StreamGeneration(2), extent(8, 4), 8 * 4 * 4)),
+                StreamGeneration(3)
+            ),
+            Err(NormalizedPlaneError::StreamMismatch {
+                expected: StreamGeneration(3),
+                actual: StreamGeneration(2),
+            })
+        );
+        assert_eq!(
+            check_cleaned_state(
+                Ok((StreamGeneration(3), extent(8, 4), 8 * 4 * 4)),
+                StreamGeneration(3)
+            ),
+            Ok(extent(8, 4))
+        );
     }
 }

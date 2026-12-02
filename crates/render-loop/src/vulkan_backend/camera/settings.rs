@@ -15,7 +15,7 @@ use super::ui_state::UiSourcePresence;
 use crate::config::{ViewfinderConfig, ViewfinderConfigError, ViewfinderPlacement};
 use crate::viewfinder::{
     EffectivePlacement, FramingCrop, FramingDestination, GpuWorkSuppression, HeadroomBench, SuppressibleGpuWork,
-    ViewfinderCommand, ViewfinderCommandOutcome, ViewfinderPainter,
+    ViewfinderCommand, ViewfinderCommandOutcome, ViewfinderMosaicPath, ViewfinderPainter,
 };
 
 /// Действующие настройки видоискателя.
@@ -23,6 +23,8 @@ use crate::viewfinder::{
 pub struct ViewfinderSettings {
     /// Чем рисовать.
     pub painter: ViewfinderPainter,
+    /// Как мозаика попадает в ISP (слитый проход или разделённый путь через очищенную мозаику).
+    pub mosaic_path: ViewfinderMosaicPath,
     /// Включённые стадии ISP.
     pub stages: IspStageSet,
     /// Кадрирование.
@@ -73,6 +75,7 @@ impl ViewfinderSettings {
     pub fn from_config(config: &ViewfinderConfig) -> Result<Self, ViewfinderConfigError> {
         Ok(Self {
             painter: config.painter,
+            mosaic_path: config.mosaic_path,
             stages: IspStageSet::ALL,
             crop: FramingCrop::Fixed(config.crop.to_crop()?),
             placement: config.placement,
@@ -176,6 +179,7 @@ impl ViewfinderSettings {
             ViewfinderCommand::Scopes(ScopeIntent::Show(request)) => self.scopes = Some(request),
             ViewfinderCommand::Scopes(ScopeIntent::Hide) => self.scopes = None,
             ViewfinderCommand::SuppressGpuWork(suppression) => self.gpu_work_suppression = suppression,
+            ViewfinderCommand::SetMosaicPath(mosaic_path) => self.mosaic_path = mosaic_path,
         }
         if *self == before {
             ViewfinderCommandOutcome::AlreadyInEffect
@@ -583,6 +587,29 @@ mod tests {
             settings.apply(ViewfinderCommand::Scopes(ScopeIntent::Show(at_limit))),
             ViewfinderCommandOutcome::Applied,
             "ровно предел допустим"
+        );
+    }
+
+    #[test]
+    fn set_mosaic_path_applies_once_and_preserves_other_settings() {
+        let mut settings = defaults();
+        assert_eq!(settings.mosaic_path, ViewfinderMosaicPath::Fused);
+        let before = settings.clone();
+        assert_eq!(
+            settings.apply(ViewfinderCommand::SetMosaicPath(ViewfinderMosaicPath::CleanedMosaic)),
+            ViewfinderCommandOutcome::Applied
+        );
+        assert_eq!(settings.mosaic_path, ViewfinderMosaicPath::CleanedMosaic);
+        assert_eq!(
+            ViewfinderSettings {
+                mosaic_path: ViewfinderMosaicPath::Fused,
+                ..settings.clone()
+            },
+            before
+        );
+        assert_eq!(
+            settings.apply(ViewfinderCommand::SetMosaicPath(ViewfinderMosaicPath::CleanedMosaic)),
+            ViewfinderCommandOutcome::AlreadyInEffect
         );
     }
 

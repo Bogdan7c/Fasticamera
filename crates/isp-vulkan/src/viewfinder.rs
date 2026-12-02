@@ -26,6 +26,7 @@ mod awb_reduction;
 mod background_prewarm;
 mod config;
 mod error;
+pub mod front_pass;
 mod geometry;
 mod image;
 mod isp;
@@ -47,10 +48,13 @@ pub use self::config::{
     ViewfinderIspConfig, ViewfinderStorageFormat, WorkgroupSizeConfig,
 };
 pub use self::error::ViewfinderError;
+pub use self::front_pass::{
+    FrontPassAwbMode, FrontPassSlotReport, ViewfinderFrontFrame, ViewfinderFrontPass, ViewfinderFrontPassConfig,
+};
 pub use self::geometry::{OutputAllocation, ViewfinderGeometry};
 pub use self::image::ViewfinderImage;
 pub use self::isp::{RecordedViewfinderFrame, ViewfinderFrame, ViewfinderIsp, ViewfinderSlotReport};
-pub use self::plane_source::ViewfinderPlaneFrame;
+pub use self::plane_source::{ViewfinderCleanedFrame, ViewfinderPlaneFrame};
 pub use self::stages::{IspStage, IspStageSet};
 pub use self::uniforms::{VIEWFINDER_UNIFORM_BYTES, gamut_for_display};
 pub use self::variant_stats::VariantCacheStats;

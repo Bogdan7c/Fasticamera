@@ -25,7 +25,7 @@ mod fast_video;
 pub(crate) mod frame_params;
 mod front_pass;
 pub(crate) mod input;
-mod mosaic_stage;
+pub(crate) mod mosaic_stage;
 pub(crate) mod pass;
 pub(crate) mod planes;
 pub(crate) mod stages;

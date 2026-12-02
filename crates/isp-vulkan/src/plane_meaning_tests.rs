@@ -68,6 +68,7 @@ fn uniform_rows_follow_the_glsl_block_member_order() {
 
     let params = quality_params(BayerPattern::GRBG);
     let facts = PlaneMeaningFacts::for_levels_pass(&params, EXTENT);
+    assert_eq!(facts.floor_policy(), MosaicPlaneFloor::ClampedAtZero);
     let bytes = facts.uniform_bytes();
     assert_eq!(bytes.len() as u64, PLANE_MEANING_UNIFORM_BYTES);
     let words = words(&bytes);
@@ -77,9 +78,14 @@ fn uniform_rows_follow_the_glsl_block_member_order() {
         words[4..8],
         [params.levels.white(), gains[0], gains[1], gains[2]].map(f32::to_bits)
     );
-    // GRBG — код 1; прежняя основа — политика 0 и уровень 1,0.
+    // GRBG — код 1; прежняя основа — политика 0 и уровень 1,0, нижняя граница 0.
     assert_eq!(words[8..12], [1, 0, 0, 0]);
     assert_eq!(words[12..16], [1.0_f32.to_bits(), 0, 0, 0]);
+
+    let vf_facts = PlaneMeaningFacts::for_viewfinder_front_pass(&params, EXTENT);
+    assert_eq!(vf_facts.floor_policy(), MosaicPlaneFloor::SignedBelowBlack);
+    let vf_words = self::words(&vf_facts.uniform_bytes());
+    assert_eq!(vf_words[8..12], [1, 0, 1, 1]);
 }
 
 #[test]

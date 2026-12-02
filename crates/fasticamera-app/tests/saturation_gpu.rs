@@ -180,6 +180,7 @@ fn expected_labels(entry: &CatalogEntry) -> Vec<&'static str> {
         WorkloadKind::HeadroomV4 | WorkloadKind::HeadroomV4Tuned(_) => v4_pass_labels(entry.kind),
         // `denoise` 05: эти строки сверяет `tests/saturation_plane_cut.rs`, в baseline их нет.
         WorkloadKind::PlaneViewfinder { .. }
+        | WorkloadKind::ProductSplitViewfinder
         | WorkloadKind::PlaneCutUnshaded { .. }
         | WorkloadKind::HeadroomV4WithStage { .. }
         | WorkloadKind::MotionAlign { .. } => unreachable!("не baseline"),

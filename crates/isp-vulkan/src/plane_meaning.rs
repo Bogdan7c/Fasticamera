@@ -47,6 +47,7 @@ use isp_model::tone::base::WhitePolicy;
 use isp_model::white_balance::{SENSOR_CLIP_LEVEL, WhiteBalanceGains};
 use isp_model::white_level::WhiteLevelField;
 
+use crate::normalized_plane::MosaicPlaneFloor;
 use crate::quality::{CfaCode, QualityError};
 use crate::std140::Std140Writer;
 
@@ -63,6 +64,11 @@ const CLIP_POLICY_PER_POINT_WORD: u32 = 1;
 const LENS_SAMPLING_PER_SAMPLE_WORD: u32 = 0;
 /// Слово выборки карты виньетирования в центре ячейки 2×2 (`NormalizedPlaneFrontPass`, сессия 05c).
 const LENS_SAMPLING_CELL_CENTRE_WORD: u32 = 1;
+
+/// Слово политики нижней границы плоскости (`plane_meaning.layout_and_policy.w`): 0 — обрезка в 0, 1 — знаковые
+/// значения ниже чёрного (сессия 08, DN87).
+const FLOOR_CLAMPED_AT_ZERO_WORD: u32 = 0;
+const FLOOR_SIGNED_BELOW_BLACK_WORD: u32 = 1;
 
 /// Чем проход уровней обрезал отсчёт после баланса.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -101,20 +107,48 @@ pub struct PlaneMeaningFacts {
     lens_shading: LensShadingStep,
     /// Способ выборки карты (`PerSample` для V4/фото, `CellCentre` для переднего прохода 05c).
     lens_shading_sampling: LensShadingSampling,
+    /// Политика нижней границы (обрезано в 0 или знаковые значения ниже чёрного).
+    floor: MosaicPlaneFloor,
 }
 
 impl PlaneMeaningFacts {
     /// Смысл плоскости размера `plane_extent` (= полезная область), записанной проходом уровней V4 (`PerSample`).
     pub fn for_levels_pass(params: &IspParams, plane_extent: vk::Extent2D) -> Self {
-        Self::with_sampling(params, plane_extent, LensShadingSampling::PerSample)
+        Self::with_sampling(
+            params,
+            plane_extent,
+            LensShadingSampling::PerSample,
+            MosaicPlaneFloor::ClampedAtZero,
+        )
     }
 
-    /// Смысл плоскости размера `plane_extent`, записанной передним проходом по ячейкам 2×2 (`PerCellCentre`, бэклог 23).
+    /// Смысл плоскости размера `plane_extent`, записанной передним проходом стенда по ячейкам 2×2 (`PerCellCentre`, бэклог 23).
     pub fn for_cell_centre_levels_pass(params: &IspParams, plane_extent: vk::Extent2D) -> Self {
-        Self::with_sampling(params, plane_extent, LensShadingSampling::PerCellCentre)
+        Self::with_sampling(
+            params,
+            plane_extent,
+            LensShadingSampling::PerCellCentre,
+            MosaicPlaneFloor::ClampedAtZero,
+        )
     }
 
-    fn with_sampling(params: &IspParams, plane_extent: vk::Extent2D, sampling: LensShadingSampling) -> Self {
+    /// Смысл плоскости размера `plane_extent`, записанной продуктовым передним проходом видоискателя
+    /// (`PerCellCentre` + знаковые значения ниже чёрного, сессия 08, DN87).
+    pub fn for_viewfinder_front_pass(params: &IspParams, plane_extent: vk::Extent2D) -> Self {
+        Self::with_sampling(
+            params,
+            plane_extent,
+            LensShadingSampling::PerCellCentre,
+            MosaicPlaneFloor::SignedBelowBlack,
+        )
+    }
+
+    fn with_sampling(
+        params: &IspParams,
+        plane_extent: vk::Extent2D,
+        sampling: LensShadingSampling,
+        floor: MosaicPlaneFloor,
+    ) -> Self {
         let clip = match params.white_policy {
             WhitePolicy::SensorLevel => PlaneClipPolicy::UniformClip {
                 level: SENSOR_CLIP_LEVEL,
@@ -130,6 +164,7 @@ impl PlaneMeaningFacts {
             clip,
             lens_shading: params.lens_shading.clone(),
             lens_shading_sampling: sampling,
+            floor,
         }
     }
 
@@ -161,6 +196,11 @@ impl PlaneMeaningFacts {
     /// Политика обрезки.
     pub fn clip_policy(&self) -> PlaneClipPolicy {
         self.clip
+    }
+
+    /// Политика нижней границы (обрезано в 0 или знаковые значения ниже чёрного).
+    pub fn floor_policy(&self) -> MosaicPlaneFloor {
+        self.floor
     }
 
     /// Виньетирование плоскости.
@@ -240,6 +280,10 @@ impl PlaneMeaningFacts {
             LensShadingSampling::PerSample => LENS_SAMPLING_PER_SAMPLE_WORD,
             LensShadingSampling::PerCellCentre => LENS_SAMPLING_CELL_CENTRE_WORD,
         };
+        let floor_word = match self.floor {
+            MosaicPlaneFloor::ClampedAtZero => FLOOR_CLAMPED_AT_ZERO_WORD,
+            MosaicPlaneFloor::SignedBelowBlack => FLOOR_SIGNED_BELOW_BLACK_WORD,
+        };
         let mut writer = Std140Writer::default();
         writer.vec4(self.black_levels);
         writer.vec4([self.white_level, gains[0], gains[1], gains[2]]);
@@ -247,7 +291,7 @@ impl PlaneMeaningFacts {
             CfaCode::from_pattern(self.pattern).shader_value(),
             clip_word,
             sampling_word,
-            0,
+            floor_word,
         ]);
         writer.vec4([uniform_level, 0.0, 0.0, 0.0]);
         writer.finish()

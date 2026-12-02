@@ -380,7 +380,7 @@ impl ViewfinderSaturation {
 
 /// Плитки статистики по порядку как плоский список слов u32 (порядок полей `AwbTile`: суммы R, G, B, учтённые и
 /// пересвеченные ячейки) — то, что шейдер пишет в буфер.
-fn awb_statistics_words(statistics: &AwbStatistics) -> Vec<u32> {
+pub(super) fn awb_statistics_words(statistics: &AwbStatistics) -> Vec<u32> {
     statistics
         .tiles()
         .iter()

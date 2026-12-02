@@ -36,7 +36,8 @@ pub use continuity::{
     HoldEnd, HoldReason, TransitionKind,
 };
 pub use control::{
-    ViewfinderCommand, ViewfinderCommandLog, ViewfinderCommandOutcome, ViewfinderCommandRecord, ViewfinderPainter,
+    ViewfinderCommand, ViewfinderCommandLog, ViewfinderCommandOutcome, ViewfinderCommandRecord, ViewfinderMosaicPath,
+    ViewfinderPainter,
 };
 pub use diagnostics::{
     ViewfinderColorSpace, ViewfinderCounters, ViewfinderDiagnostics, ViewfinderExtent, ViewfinderGpuTimes,

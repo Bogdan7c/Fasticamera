@@ -10,7 +10,7 @@ use isp_model::statistics::{AwbStatisticsSettings, MAX_SUPPORTED_MOSAIC};
 
 use super::awb_reduction::AwbReductionPolicy;
 use super::error::ViewfinderError;
-use super::variant_family::VARIANTS_PER_STAGE_SET;
+use super::variant_family::{PLANE_VARIANTS_PER_STAGE_SET, VARIANTS_PER_STAGE_SET};
 use crate::lens_shading_map::LensShadingMapLimits;
 use crate::look::LookLutLimits;
 
@@ -93,10 +93,12 @@ const PRODUCT_STAGE_SETS: usize = 2 * 2;
 
 /// Ёмкость кэша вариантов по умолчанию: ВСЕ варианты, которыми продукт пользуется по очереди, без вытеснения.
 ///
-/// Выводится из перечислений, а не задана числом: набор стадий (4) × класс статистики AWB (без статистики + каждая
-/// раскладка групп по плиткам: сейчас 3, потому что кадр со статистикой идёт каждый 4-й, а зум переключает
-/// раскладку) × модель основы тона (4) = 48. Добавление модели основы или раскладки меняет число само.
-pub const DEFAULT_PIPELINE_VARIANT_CAPACITY: usize = PRODUCT_STAGE_SETS * VARIANTS_PER_STAGE_SET;
+/// Выводится из перечислений, а не задана числом:
+/// набор стадий (4) × (варианты источника камеры: 3 класса статистики × 4 основы = 12
+///                 + варианты очищенной мозаики `NormalizedPlane`: 4 основы = 4) = 64.
+/// Оба пути (`Fused` и `CleanedMosaic`) умещаются одновременно без вытеснения друг друга.
+pub const DEFAULT_PIPELINE_VARIANT_CAPACITY: usize =
+    PRODUCT_STAGE_SETS * (VARIANTS_PER_STAGE_SET + PLANE_VARIANTS_PER_STAGE_SET);
 
 /// Верхняя граница слотов кадров: больше двух-трёх кадров в полёте видоискателю не нужно никогда.
 pub const MAX_FRAME_SLOTS: usize = 8;

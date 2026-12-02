@@ -19,6 +19,9 @@ vec4 read_normalized_cell(uvec2 origin) {
     uint upper_left = plane_origin.y * row_samples + plane_origin.x;
     uint lower_left = upper_left + row_samples;
     // Порядок позиций — как у `read_raw_cell`: (x, y), (x+1, y), (x, y+1), (x+1, y+1).
-    return vec4(normalized_plane.samples[upper_left], normalized_plane.samples[upper_left + 1u],
-                normalized_plane.samples[lower_left], normalized_plane.samples[lower_left + 1u]);
+    // Отрицательные значения ниже чёрного живут в плоскости для честного среднего шумодава (DN87) и
+    // обрезаются в 0 прямо перед демозаиком (без шумодава картинка равна слитому проходу бит в бит).
+    return max(vec4(normalized_plane.samples[upper_left], normalized_plane.samples[upper_left + 1u],
+                    normalized_plane.samples[lower_left], normalized_plane.samples[lower_left + 1u]),
+               vec4(0.0));
 }

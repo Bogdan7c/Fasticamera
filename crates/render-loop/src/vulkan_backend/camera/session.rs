@@ -34,6 +34,7 @@ mod unchanged;
 mod video_probe;
 
 use camera_contract::flash::FrameLight;
+use camera_contract::frame_passport::StreamPassport;
 use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::error::GpuError;
 use gpu_vulkan::raw_mosaic_preview::{MosaicPreviewParams, MosaicSource};
@@ -43,6 +44,7 @@ use gpu_vulkan::swapchain::{
 };
 use gpu_vulkan::sync::{ExportableSemaphore, GpuReleaseFence, WaitSemaphore};
 use isp_model::look::model::LookModelSettings;
+use isp_vulkan::quality::StreamGeneration;
 use isp_vulkan::viewfinder::ViewfinderGeometry;
 use raw_frame_stream::{RawFrameLease, ViewfinderFrames};
 use std::num::NonZeroU32;
@@ -219,6 +221,9 @@ pub struct CameraSession {
     continuity_config: ContinuityConfig,
     /// Лента для снимков (сессия 14): что лежало на экране и с какими параметрами обработан каждый кадр.
     still_feed: StillFeedRecorder,
+    /// Поколение текущего потока камеры (обновляется при смене паспорта потока или уходе потока) и его паспорт.
+    active_stream_passport: Option<Arc<StreamPassport>>,
+    stream_generation: StreamGeneration,
     /// Решение «рисовать ли тик» и эталон сравнения — последний кадр, принятый очередью показа (решение 214).
     unchanged: UnchangedFrameGate,
     video_probe: VideoProbeController,
@@ -329,6 +334,8 @@ impl CameraSession {
             continuity: ContinuityMachine::new(continuity),
             continuity_config: continuity,
             still_feed: StillFeedRecorder::default(),
+            active_stream_passport: None,
+            stream_generation: StreamGeneration(0),
             unchanged: UnchangedFrameGate::new(unchanged_frame),
             video_probe: VideoProbeController::default(),
             frame_slots: headroom.frame_slots,
@@ -440,6 +447,7 @@ impl CameraSession {
             transition,
         } = prepared;
         if stream_inactive {
+            pipelines.note_stream_inactive();
             self.release_imports_when_gpu_is_done();
         }
 

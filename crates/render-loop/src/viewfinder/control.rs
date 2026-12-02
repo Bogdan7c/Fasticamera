@@ -34,6 +34,18 @@ pub enum ViewfinderPainter {
     DebugMosaic,
 }
 
+/// Как мозаика попадает в ISP видоискателя (сессия 08 плана denoise).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewfinderMosaicPath {
+    /// По умолчанию: слитый проход прямо с RAW-буфера (0 лишних команд и барьеров).
+    #[default]
+    Fused,
+    /// Разделённый путь: продуктовый передний проход (уровни, виньетирование, баланс, AWB/AE) →
+    /// очищенная мозаика (место для шумодава) → хвост `ViewfinderIsp::record_from_cleaned_mosaic`.
+    CleanedMosaic,
+}
+
 /// Команда видоискателю. Каждая описывает намерение целиком (никаких «флагов»). Не `Copy`: кадрирование по
 /// зуму держит общий каталог шкал камер (`Arc`).
 #[derive(Debug, Clone, PartialEq)]
@@ -80,6 +92,8 @@ pub enum ViewfinderCommand {
     /// без нового `Scopes(Show)`). Подавленные приборы не считаются, подавленный UI не записывается в GPU, но его
     /// источник по-прежнему вызывается раз на показанный кадр.
     SuppressGpuWork(GpuWorkSuppression),
+    /// Переключение пути мозаики: слитый по умолчанию или через очищенную мозаику (сессия 08 denoise).
+    SetMosaicPath(ViewfinderMosaicPath),
 }
 
 /// Чем закончилась команда.

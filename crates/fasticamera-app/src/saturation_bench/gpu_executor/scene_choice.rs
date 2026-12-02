@@ -58,7 +58,9 @@ pub(super) fn scene_override(kind: WorkloadKind, scene: BenchScene) -> Result<Sc
         | WorkloadKind::StillTuned { .. } => Ok(()),
         // Видоискатель через плоскость и V4 со стадией: один кадр — из `SceneContent`, серия — своей сценой
         // (`SequenceScene`, перевод — у исполнителя, `staged_work::sequence_scene`).
-        WorkloadKind::PlaneViewfinder { .. } | WorkloadKind::HeadroomV4WithStage { .. } => Ok(()),
+        WorkloadKind::PlaneViewfinder { .. }
+        | WorkloadKind::ProductSplitViewfinder
+        | WorkloadKind::HeadroomV4WithStage { .. } => Ok(()),
         // Члены налога разреза без виньетирования — те же два пути, сцена из `SceneContent` конфига.
         WorkloadKind::PlaneCutUnshaded { .. } => Ok(()),
         // Приборы: вход задаёт `ScopeInputKind` каталога (две сцены у одной работы — путаница, не выбор).
