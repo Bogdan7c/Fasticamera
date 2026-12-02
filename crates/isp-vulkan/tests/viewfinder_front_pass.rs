@@ -9,10 +9,8 @@
 //!    очищенной мозаики и обрезаются в 0 перед демозаиком так, что выход совпадает со слитым бит в бит.
 //! 3. Паритет статистики AWB переднего прохода со слитым проходом и CPU-эталоном (`isp_model::compute_awb_statistics`)
 //!    для обеих раскладок (`SingleTilePerGroup` и `General`), включая пересвеченные ячейки и отрицательные отсчёты.
-//! 4. Явные отказы `Absent` / `NotReady` / `StreamMismatch` и `note_frame_not_submitted` до записи команд GPU.
-//! 5. Ноль компиляций пайплайнов посреди сессии (`created_in_frame`, `evictions == 0`) при смене основ тона, зума
-//!    (переход `SingleTilePerGroup ↔ General`), `AwbMode`, пути `Fused ↔ CleanedMosaic` и смене `valid_area` (объектив)
-//!    с освобождением выведенной плоскости после fence (`retired_planes_count == 0`).
+//!
+//! Отказы состояния и прогрев вариантов без компиляций в кадре — в `viewfinder_front_pass_lifecycle.rs`.
 
 #![allow(
     clippy::unwrap_used,
@@ -40,12 +38,12 @@ use isp_model::tone::aces::AcesSettings;
 use isp_model::tone::agx_settings::AgxSettings;
 use isp_model::tone::base::ToneBase;
 use isp_model::tone::filmic::FilmicSettings;
-use isp_vulkan::normalized_plane::{CleanedMosaic, NormalizedPlaneError};
+use isp_vulkan::normalized_plane::CleanedMosaic;
 use isp_vulkan::quality::{MosaicStageSlot, StreamGeneration};
 use isp_vulkan::viewfinder::{
-    AwbGroupLayout, FrontPassAwbMode, IspStageSet, OutputAllocation, VariantPrewarm, ViewfinderCleanedFrame,
-    ViewfinderError, ViewfinderFrontFrame, ViewfinderFrontPass, ViewfinderFrontPassConfig, ViewfinderGeometry,
-    ViewfinderIsp, ViewfinderIspConfig, ViewfinderStorageFormat,
+    AwbGroupLayout, FrontPassAwbMode, IspStageSet, OutputAllocation, ViewfinderCleanedFrame, ViewfinderFrontFrame,
+    ViewfinderFrontPass, ViewfinderFrontPassConfig, ViewfinderGeometry, ViewfinderIsp, ViewfinderIspConfig,
+    ViewfinderStorageFormat,
 };
 use lens_shading_support::{asymmetric_map, with_map};
 use plane_support::{plane_stages, read_plane};
@@ -262,12 +260,8 @@ fn full_parity_matrix_against_fused_viewfinder() {
                             .iter()
                             .map(|pixel| [pixel[0], pixel[1], pixel[2]])
                             .collect();
-                        let parity = measure_parity_with_pixels(
-                            &split_run,
-                            fused_run.width,
-                            fused_run.height,
-                            &fused_as_ref,
-                        );
+                        let parity =
+                            measure_parity_with_pixels(&split_run, fused_run.width, fused_run.height, &fused_as_ref);
                         assert!(
                             parity.nan_pixels.is_none(),
                             "NaN при {base_name} {layout:?} shaded={shaded} {pattern:?} {orientation:?}"
@@ -481,13 +475,7 @@ fn awb_statistics_match_fused_and_cpu_across_single_tile_general_saturated_and_n
             1,
         );
         let front_awb = front_awb.expect("AWB статистика переднего прохода");
-        let reference = reference_upright_in_valid_area(
-            &raw,
-            full_rect,
-            crop,
-            SensorOrientation::Degrees0,
-            &params,
-        );
+        let reference = reference_upright_in_valid_area(&raw, full_rect, crop, SensorOrientation::Degrees0, &params);
         let cpu_awb = cpu_awb_statistics(&reference.run, &isp_config.awb_statistics);
         assert!(
             front_awb.tiles().iter().map(|t| t.saturated_cells).sum::<u32>() > 0,
@@ -521,304 +509,6 @@ fn awb_statistics_match_fused_and_cpu_across_single_tile_general_saturated_and_n
     }
 
     drop((gpu_source, front, split_isp, fused_isp));
-    assert_no_validation_errors(&context);
-    assert_eq!(context.live_objects(), baseline);
-}
-
-#[test]
-fn cleaned_mosaic_refusals_and_not_submitted_preserve_state_and_commands() {
-    let Some(context) = gpu_context_or_skip() else { return };
-    let baseline = context.live_objects();
-    let isp_config = test_config(ViewfinderStorageFormat::PreferTenBitUnorm);
-    let mut front = ViewfinderFrontPass::new(&context, &front_config_matching(&isp_config)).unwrap();
-    let mut isp = ViewfinderIsp::new(&context, &isp_config).unwrap();
-
-    let spec = ParamsSpec::default();
-    let params = spec.build();
-    let geometry = ViewfinderGeometry {
-        valid_area: VALID_AREA,
-        crop: CROP,
-        sensor_orientation: SensorOrientation::Degrees0,
-        allocation: OutputAllocation::Exact,
-    };
-    let raw = padded_frame(&spec);
-    let gpu_source = GpuSource::new(&context, &raw, SourceLayout::Raw16);
-
-    // 1. Absent до первой записи плоскости.
-    assert!(matches!(front.current_cleaned_mosaic(), CleanedMosaic::Absent));
-    run_one_shot_blocking(&context, |cb| {
-        let err = isp
-            .record_from_cleaned_mosaic(
-                cb,
-                &ViewfinderCleanedFrame {
-                    mosaic: front.current_cleaned_mosaic(),
-                    expected_stream: StreamGeneration(1),
-                    params: &params,
-                    geometry,
-                    display_color_space: spec.display(),
-                    stages: plane_stages(),
-                    frame: BackdropFrameNumber(1),
-                    frame_slot: 0,
-                    reader: ConsumerStage::Fragment,
-                },
-            )
-            .unwrap_err();
-        assert_eq!(err, ViewfinderError::NormalizedPlane(NormalizedPlaneError::Absent));
-        assert_eq!(isp.variant_stats().created_in_frame, 0, "отказ до создания пайплайна");
-        Ok(())
-    })
-    .unwrap();
-
-    // 2. Включённая AwbStatistics отвергается для CleanedMosaic.
-    run_one_shot_blocking(&context, |cb| {
-        let err = isp
-            .record_from_cleaned_mosaic(
-                cb,
-                &ViewfinderCleanedFrame {
-                    mosaic: CleanedMosaic::Absent,
-                    expected_stream: StreamGeneration(1),
-                    params: &params,
-                    geometry,
-                    display_color_space: spec.display(),
-                    stages: IspStageSet::ALL,
-                    frame: BackdropFrameNumber(1),
-                    frame_slot: 0,
-                    reader: ConsumerStage::Fragment,
-                },
-            )
-            .unwrap_err();
-        assert_eq!(err, ViewfinderError::AwbStatisticsNeedCameraSource);
-        Ok(())
-    })
-    .unwrap();
-
-    // 3. Запись в передний проход даёт Ready для StreamGeneration(1), затем StreamMismatch для (2).
-    let _ = run_split_frame(
-        &context,
-        &mut front,
-        &mut isp,
-        &gpu_source.source(),
-        &params,
-        spec.display(),
-        geometry,
-        FrontPassAwbMode::Compute,
-        StreamGeneration(1),
-        1,
-    );
-    let created_before_refusals = isp.variant_stats().created_in_frame;
-    run_one_shot_blocking(&context, |cb| {
-        let err = isp
-            .record_from_cleaned_mosaic(
-                cb,
-                &ViewfinderCleanedFrame {
-                    mosaic: front.current_cleaned_mosaic(),
-                    expected_stream: StreamGeneration(2),
-                    params: &params,
-                    geometry,
-                    display_color_space: spec.display(),
-                    stages: plane_stages(),
-                    frame: BackdropFrameNumber(2),
-                    frame_slot: 0,
-                    reader: ConsumerStage::Fragment,
-                },
-            )
-            .unwrap_err();
-        assert_eq!(
-            err,
-            ViewfinderError::NormalizedPlane(NormalizedPlaneError::StreamMismatch {
-                expected: StreamGeneration(2),
-                actual: StreamGeneration(1),
-            })
-        );
-        Ok(())
-    })
-    .unwrap();
-
-    // 4. Неотправленный кадр (`note_frame_not_submitted`) сбрасывает плоскость в NotReady и снимает AWB.
-    front.note_frame_not_submitted(0);
-    assert!(matches!(front.current_cleaned_mosaic(), CleanedMosaic::NotReady));
-    run_one_shot_blocking(&context, |cb| {
-        let err = isp
-            .record_from_cleaned_mosaic(
-                cb,
-                &ViewfinderCleanedFrame {
-                    mosaic: front.current_cleaned_mosaic(),
-                    expected_stream: StreamGeneration(1),
-                    params: &params,
-                    geometry,
-                    display_color_space: spec.display(),
-                    stages: plane_stages(),
-                    frame: BackdropFrameNumber(3),
-                    frame_slot: 0,
-                    reader: ConsumerStage::Fragment,
-                },
-            )
-            .unwrap_err();
-        assert_eq!(err, ViewfinderError::NormalizedPlane(NormalizedPlaneError::NotReady));
-        assert_eq!(isp.variant_stats().created_in_frame, created_before_refusals);
-        Ok(())
-    })
-    .unwrap();
-    let collected = front.collect(0).unwrap();
-    assert_eq!(collected.awb_statistics, None, "отменённый слот не читает AWB");
-
-    drop((gpu_source, front, isp));
-    assert_no_validation_errors(&context);
-    assert_eq!(context.live_objects(), baseline);
-}
-
-#[test]
-fn zero_mid_session_compilations_across_tone_bases_zoom_and_lens_changes() {
-    let Some(context) = gpu_context_or_skip() else { return };
-    let baseline = context.live_objects();
-
-    let mut isp_config = test_config(ViewfinderStorageFormat::PreferTenBitUnorm);
-    isp_config.variant_prewarm = VariantPrewarm::OnRenderThread;
-    isp_config.largest_mosaic = isp_vulkan::viewfinder::LargestMosaicConfig {
-        width: 256,
-        height: 192,
-    };
-    let mut front = ViewfinderFrontPass::new(&context, &front_config_matching(&isp_config)).unwrap();
-    let mut isp = ViewfinderIsp::new(&context, &isp_config).unwrap();
-
-    let spec = ParamsSpec::default();
-    let raw_small = padded_frame(&spec);
-    let gpu_small = GpuSource::new(&context, &raw_small, SourceLayout::Raw16);
-    let large_area = PixelRect {
-        left: 0,
-        top: 0,
-        size: PixelSize::new(256, 192),
-    };
-    let raw_large = RawFrame::from_fn(256, 192, spec.pattern, |x, y, _| 200 + ((x + y) % 500) as u16);
-    let gpu_large = GpuSource::new(&context, &raw_large, SourceLayout::Raw16);
-
-    // Прогреваем семейство CleanedMosaic и семейство Fused по одному кадру (оба пути в кэше 64).
-    let base_params = spec.build();
-    let geom_small = ViewfinderGeometry {
-        valid_area: VALID_AREA,
-        crop: CROP,
-        sensor_orientation: SensorOrientation::Degrees0,
-        allocation: OutputAllocation::Exact,
-    };
-    let _ = run_split_frame(
-        &context,
-        &mut front,
-        &mut isp,
-        &gpu_small.source(),
-        &base_params,
-        spec.display(),
-        geom_small,
-        FrontPassAwbMode::Compute,
-        StreamGeneration(1),
-        1,
-    );
-    let fused_warmup = RunRequest {
-        raw: &raw_small,
-        layout: SourceLayout::Raw16,
-        params: &base_params,
-        geometry: geom_small,
-        display: spec.display(),
-        stages: IspStageSet::ALL,
-    };
-    record_and_submit(
-        &context,
-        &mut isp,
-        &fused_warmup,
-        &gpu_small.source(),
-        0,
-        BackdropFrameNumber(2),
-    );
-    let _ = isp.collect(0).unwrap();
-
-    let created_after_warmup = isp.variant_stats().created_in_frame;
-    assert_eq!(isp.variant_stats().evicted, 0, "не должно быть вытеснений после прогрева обоих семейств");
-
-    // 1. Все 4 основы тона × AWB Compute/Skip на CleanedMosaic.
-    for (_, base) in all_tone_bases() {
-        let params = ParamsSpec {
-            tone_base: base,
-            ..spec
-        }
-        .build();
-        for awb_mode in [FrontPassAwbMode::Compute, FrontPassAwbMode::Skip] {
-            let _ = run_split_frame(
-                &context,
-                &mut front,
-                &mut isp,
-                &gpu_small.source(),
-                &params,
-                spec.display(),
-                geom_small,
-                awb_mode,
-                StreamGeneration(1),
-                3,
-            );
-            assert_eq!(isp.variant_stats().created_in_frame, created_after_warmup);
-        }
-    }
-
-    // 2. Смена объектива (valid_area 64×48 -> 256×192) + смена зума (full SingleTile -> zoom General).
-    let initial_plane_bytes = front.plane_memory_bytes();
-    let geom_large_full = ViewfinderGeometry {
-        valid_area: large_area,
-        crop: large_area,
-        sensor_orientation: SensorOrientation::Degrees0,
-        allocation: OutputAllocation::Exact,
-    };
-    let _ = run_split_frame(
-        &context,
-        &mut front,
-        &mut isp,
-        &gpu_large.source(),
-        &base_params,
-        spec.display(),
-        geom_large_full,
-        FrontPassAwbMode::Compute,
-        StreamGeneration(2),
-        4,
-    );
-    assert!(front.plane_memory_bytes() > initial_plane_bytes);
-    assert_eq!(front.retired_planes_count(), 0, "collect(0) уже освободил старую плоскость");
-    assert_eq!(isp.variant_stats().created_in_frame, created_after_warmup);
-
-    let geom_large_zoom = ViewfinderGeometry {
-        valid_area: large_area,
-        crop: PixelRect {
-            left: 28,
-            top: 24,
-            size: PixelSize::new(200, 144),
-        },
-        sensor_orientation: SensorOrientation::Degrees0,
-        allocation: OutputAllocation::Exact,
-    };
-    let _ = run_split_frame(
-        &context,
-        &mut front,
-        &mut isp,
-        &gpu_large.source(),
-        &base_params,
-        spec.display(),
-        geom_large_zoom,
-        FrontPassAwbMode::Compute,
-        StreamGeneration(2),
-        5,
-    );
-    assert_eq!(isp.variant_stats().created_in_frame, created_after_warmup);
-    assert_eq!(isp.variant_stats().evicted, 0);
-
-    // Проверка на обратную смену + выход Fused: тоже 0 компиляций.
-    record_and_submit(
-        &context,
-        &mut isp,
-        &fused_warmup,
-        &gpu_small.source(),
-        0,
-        BackdropFrameNumber(6),
-    );
-    let _ = isp.collect(0).unwrap();
-    assert_eq!(isp.variant_stats().created_in_frame, created_after_warmup);
-
-    drop((gpu_small, gpu_large, front, isp));
     assert_no_validation_errors(&context);
     assert_eq!(context.live_objects(), baseline);
 }

@@ -218,7 +218,8 @@ impl ProductSplitViewfinderSaturation {
             return Err(SaturationWorkError::SlotOutOfRange { slot, slots });
         }
         let frame_index = recording.frame_index();
-        let statistics_due = self.config.stages.contains(IspStage::AwbStatistics) && self.config.statistics_due(frame_index);
+        let statistics_due =
+            self.config.stages.contains(IspStage::AwbStatistics) && self.config.statistics_due(frame_index);
         let awb_mode = if statistics_due {
             FrontPassAwbMode::Compute
         } else {

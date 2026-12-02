@@ -41,8 +41,7 @@ use gpu_vulkan::raw_mosaic_preview::{MosaicSource, ValidArea};
 use isp_model::demosaic::DemosaicMethod;
 use isp_model::image::DisplayGamut;
 use isp_vulkan::quality::{
-    HeadroomRecordOutcome, QualityError, StreamGeneration, VideoFrameInput, VideoHeadroomConfig,
-    VideoHeadroomWorkload,
+    HeadroomRecordOutcome, QualityError, StreamGeneration, VideoFrameInput, VideoHeadroomConfig, VideoHeadroomWorkload,
 };
 
 use super::SubmissionSerial;

@@ -221,8 +221,14 @@ mod tests {
             format: gpu_vulkan::offscreen::OffscreenTarget::FORMAT,
             color_space: ash::vk::ColorSpaceKHR::SRGB_NONLINEAR,
             display_color_space: DisplayColorSpace::Srgb,
-            extent: ash::vk::Extent2D { width: 100, height: 200 },
-            logical_extent: ash::vk::Extent2D { width: 100, height: 200 },
+            extent: ash::vk::Extent2D {
+                width: 100,
+                height: 200,
+            },
+            logical_extent: ash::vk::Extent2D {
+                width: 100,
+                height: 200,
+            },
             transform: SurfaceTransform::Identity,
             image_count: 1,
             composite_alpha: ash::vk::CompositeAlphaFlagsKHR::OPAQUE,
@@ -303,9 +309,8 @@ mod tests {
                     None,
                     rect(0.0, 0.0, 1.0, 1.0),
                 );
-                rec.isp.map_err(|e| gpu_vulkan::error::GpuError::InvalidState {
-                    what: e.to_string(),
-                })
+                rec.isp
+                    .map_err(|e| gpu_vulkan::error::GpuError::InvalidState { what: e.to_string() })
             })
             .expect("кадр записан");
 
@@ -322,7 +327,10 @@ mod tests {
         let report = collected.isp.expect("итог слота");
         assert_eq!(report.awb_statistics, None, "отменённый сабмит не отдаёт AWB");
         assert!(
-            matches!(report.isp_gpu_time, TimestampCollect::Ready(_) | TimestampCollect::NothingRecorded),
+            matches!(
+                report.isp_gpu_time,
+                TimestampCollect::Ready(_) | TimestampCollect::NothingRecorded
+            ),
             "{:?}",
             report.isp_gpu_time
         );
@@ -356,9 +364,8 @@ mod tests {
                     None,
                     rect(0.0, 0.0, 1.0, 1.0),
                 );
-                rec.isp.map_err(|e| gpu_vulkan::error::GpuError::InvalidState {
-                    what: e.to_string(),
-                })
+                rec.isp
+                    .map_err(|e| gpu_vulkan::error::GpuError::InvalidState { what: e.to_string() })
             })
             .expect("восстановленный кадр");
         let recovered = pipelines.collect_slot(0).isp.expect("итог слота");

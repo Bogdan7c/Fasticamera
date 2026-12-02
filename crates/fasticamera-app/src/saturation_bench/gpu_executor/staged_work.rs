@@ -261,7 +261,10 @@ impl GpuWorkloadExecutor {
     }
 
     /// Продуктовый разделённый видоискатель со статистикой AWB (`plane_cut_awb`).
-    pub(super) fn build_product_split_viewfinder(&self, scene: SceneOverride) -> Result<Box<dyn BenchWork>, BuildError> {
+    pub(super) fn build_product_split_viewfinder(
+        &self,
+        scene: SceneOverride,
+    ) -> Result<Box<dyn BenchWork>, BuildError> {
         let params = self.inputs.params(PipelineKind::Viewfinder)?;
         let mut config = viewfinder_variant::configure(ViewfinderVariant::Product, self.viewfinder_config());
         scene.apply_to(&mut config.content);

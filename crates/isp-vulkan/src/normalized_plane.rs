@@ -259,28 +259,26 @@ mod tests {
     #[test]
     fn cleaned_mosaic_states_and_stream_mismatch_are_distinct() {
         assert_eq!(
-            CleanedMosaic::Absent.resolve_for_stream(StreamGeneration(1)).unwrap_err(),
+            CleanedMosaic::Absent
+                .resolve_for_stream(StreamGeneration(1))
+                .unwrap_err(),
             NormalizedPlaneError::Absent
         );
         assert_eq!(
-            CleanedMosaic::NotReady.resolve_for_stream(StreamGeneration(1)).unwrap_err(),
+            CleanedMosaic::NotReady
+                .resolve_for_stream(StreamGeneration(1))
+                .unwrap_err(),
             NormalizedPlaneError::NotReady
         );
         assert_eq!(
-            check_cleaned_state(
-                Ok((StreamGeneration(2), extent(8, 4), 8 * 4 * 4)),
-                StreamGeneration(3)
-            ),
+            check_cleaned_state(Ok((StreamGeneration(2), extent(8, 4), 8 * 4 * 4)), StreamGeneration(3)),
             Err(NormalizedPlaneError::StreamMismatch {
                 expected: StreamGeneration(3),
                 actual: StreamGeneration(2),
             })
         );
         assert_eq!(
-            check_cleaned_state(
-                Ok((StreamGeneration(3), extent(8, 4), 8 * 4 * 4)),
-                StreamGeneration(3)
-            ),
+            check_cleaned_state(Ok((StreamGeneration(3), extent(8, 4), 8 * 4 * 4)), StreamGeneration(3)),
             Ok(extent(8, 4))
         );
     }

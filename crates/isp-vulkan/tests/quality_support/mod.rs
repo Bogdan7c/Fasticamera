@@ -25,8 +25,8 @@ use isp_model::image::RawMosaic;
 use isp_model::params::IspParams;
 use isp_vulkan::quality::LinearRgbPlanes;
 use isp_vulkan::quality::{
-    HeadroomRecordOutcome, QualityError, QualityOutputFormat, StreamGeneration, VideoFrameInput,
-    VideoHeadroomConfig, VideoHeadroomWorkload,
+    HeadroomRecordOutcome, QualityError, QualityOutputFormat, StreamGeneration, VideoFrameInput, VideoHeadroomConfig,
+    VideoHeadroomWorkload,
 };
 
 const SKIP_ENV: &str = "FASTICAMERA_SKIP_GPU_TESTS";

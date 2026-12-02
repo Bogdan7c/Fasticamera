@@ -19,9 +19,7 @@ mod vulkan_support;
 
 use render_loop::backend::DisplayBackend;
 use render_loop::config::{DisplayColorConfig, RenderLoopConfig, ScopesConfig, ViewfinderConfig};
-use render_loop::viewfinder::{
-    ScopeResources, ViewfinderCommand, ViewfinderCommandOutcome, ViewfinderMosaicPath,
-};
+use render_loop::viewfinder::{ScopeResources, ViewfinderCommand, ViewfinderCommandOutcome, ViewfinderMosaicPath};
 use scope_contract::{ScopeIntent, ScopeKind, ScopeScan, VectorscopeAxes};
 use scope_model::{HorizontalOrder, ResolvedScope, ScopeRule, ShownCodes, accumulate};
 use scope_rig::{
@@ -138,7 +136,14 @@ fn cleaned_mosaic_viewfinder_matches_fused_pixels_and_supports_runtime_switching
 fn cleaned_mosaic_delivers_awb_and_ae_statistics() {
     let mut config = config_with_path(ViewfinderMosaicPath::CleanedMosaic);
     config.viewfinder.auto_exposure.statistics_every_n_frames = 2;
-    let scenes = [neutral_gray(), reddish(), neutral_gray(), bluish(), neutral_gray(), reddish()];
+    let scenes = [
+        neutral_gray(),
+        reddish(),
+        neutral_gray(),
+        bluish(),
+        neutral_gray(),
+        reddish(),
+    ];
     let Some(mut bench) = ViewfinderBench::start_with_scenes_and_auto_exposure(&config, &scenes) else {
         return;
     };
@@ -151,7 +156,11 @@ fn cleaned_mosaic_delivers_awb_and_ae_statistics() {
     }
     settle(&bench);
 
-    let diag = bench.backend.diagnostics().viewfinder.expect("диагностика видоискателя");
+    let diag = bench
+        .backend
+        .diagnostics()
+        .viewfinder
+        .expect("диагностика видоискателя");
     assert_eq!(diag.mosaic_path, ViewfinderMosaicPath::CleanedMosaic);
     let stats_diag = diag.statistics.expect("расписание статистики включено с AE");
     assert!(stats_diag.requested >= 3, "{stats_diag:?}");
@@ -177,13 +186,7 @@ fn cleaned_mosaic_delivers_live_images_to_color_scopes() {
         model: small_model(),
         ..ScopesConfig::default()
     };
-    let scenes = [
-        neutral_gray(),
-        reddish(),
-        bluish(),
-        neutral_gray(),
-        reddish(),
-    ];
+    let scenes = [neutral_gray(), reddish(), bluish(), neutral_gray(), reddish()];
     let Some(mut bench) = ViewfinderBench::start_with_scenes(&cfg, &scenes) else {
         return;
     };
@@ -193,7 +196,13 @@ fn cleaned_mosaic_delivers_live_images_to_color_scopes() {
     settle(&bench);
     let baseline = pipeline_objects(&bench);
 
-    let scope = scope_rig::request_with_scan(ScopeKind::Waveform, VectorscopeAxes::YCbCrBt709, ScopeScan::Upright, 160, 96);
+    let scope = scope_rig::request_with_scan(
+        ScopeKind::Waveform,
+        VectorscopeAxes::YCbCrBt709,
+        ScopeScan::Upright,
+        160,
+        96,
+    );
     assert_eq!(
         apply_scopes(&mut bench, ScopeIntent::Show(scope)),
         ViewfinderCommandOutcome::Applied
@@ -218,7 +227,10 @@ fn cleaned_mosaic_delivers_live_images_to_color_scopes() {
             &rule as &dyn ScopeRule,
         )
         .expect("эталон");
-        assert_eq!(gpu_counters, expected, "шаг {step}: прибор измерил картинку CleanedMosaic");
+        assert_eq!(
+            gpu_counters, expected,
+            "шаг {step}: прибор измерил картинку CleanedMosaic"
+        );
     }
 
     assert_eq!(

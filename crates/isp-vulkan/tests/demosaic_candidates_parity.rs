@@ -150,10 +150,7 @@ fn single_pass_demosaic_candidates_match_cpu_reference_across_patterns_and_scene
                 run_one_shot_blocking(&context, |cb| {
                     source.record_acquire_for(&context, cb, ConsumerStage::Compute);
                     let outcome = workload.record(cb, 0, &input, &mut sink).unwrap();
-                    assert!(matches!(
-                        outcome,
-                        isp_vulkan::quality::HeadroomRecordOutcome::Recorded
-                    ));
+                    assert!(matches!(outcome, isp_vulkan::quality::HeadroomRecordOutcome::Recorded));
                     source.record_release_for(&context, cb, ConsumerStage::Compute);
                     Ok(())
                 })

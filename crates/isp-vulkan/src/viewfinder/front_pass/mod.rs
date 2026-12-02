@@ -213,7 +213,9 @@ impl AllocatedFrontPlane {
     fn stage_planes(&self, route: StageRoute) -> Result<Option<MosaicStagePlanes<'_>>, ViewfinderError> {
         match route {
             StageRoute::NoStage => Ok(None),
-            StageRoute::Stage(MosaicStageAccess::InPlace) => Ok(Some(MosaicStagePlanes::InPlace { mosaic: &self.plane })),
+            StageRoute::Stage(MosaicStageAccess::InPlace) => {
+                Ok(Some(MosaicStagePlanes::InPlace { mosaic: &self.plane }))
+            }
             StageRoute::Stage(MosaicStageAccess::ReadNeighbours) => {
                 let reserved = self
                     .neighbour_planes
@@ -455,9 +457,7 @@ impl ViewfinderFrontPass {
 
     /// Память GPU активной плоскости переднего прохода (с запасными плоскостями стадии, если они зарезервированы).
     pub fn plane_memory_bytes(&self) -> u64 {
-        self.active_plane
-            .as_ref()
-            .map_or(0, AllocatedFrontPlane::total_bytes)
+        self.active_plane.as_ref().map_or(0, AllocatedFrontPlane::total_bytes)
     }
 
     /// Сколько старых плоскостей (после смены объектива) ждут завершения GPU.
@@ -538,12 +538,13 @@ impl ViewfinderFrontPass {
         } else {
             None
         };
-        let target_plane_ref = candidate_plane
-            .as_ref()
-            .or(self.active_plane.as_ref())
-            .ok_or_else(|| ViewfinderError::InvalidConfig {
-                what: "внутренняя ошибка: плоскость переднего прохода не подготовлена".to_owned(),
-            })?;
+        let target_plane_ref =
+            candidate_plane
+                .as_ref()
+                .or(self.active_plane.as_ref())
+                .ok_or_else(|| ViewfinderError::InvalidConfig {
+                    what: "внутренняя ошибка: плоскость переднего прохода не подготовлена".to_owned(),
+                })?;
 
         let shading_binding_preview = self.lens_shading_maps[slot].binding();
         let meaning = match &mosaic_stage {
@@ -598,9 +599,12 @@ impl ViewfinderFrontPass {
         let awb_buffer_binding = self.awb_buffers.slot(slot)?.binding();
         let uniform_binding = self.uniform_buffers[slot].binding();
         let levels_target_binding = {
-            let active = self.active_plane.as_ref().ok_or_else(|| ViewfinderError::InvalidConfig {
-                what: "плоскость переднего прохода отсутствует".to_owned(),
-            })?;
+            let active = self
+                .active_plane
+                .as_ref()
+                .ok_or_else(|| ViewfinderError::InvalidConfig {
+                    what: "плоскость переднего прохода отсутствует".to_owned(),
+                })?;
             match route.levels_target() {
                 LevelsTarget::FinalPlane => active.plane.read_write_binding(),
                 LevelsTarget::NeighbourStageInput => active
@@ -656,9 +660,12 @@ impl ViewfinderFrontPass {
         record_compute_pass_dependency(&self.context, command_buffer);
 
         if let (MosaicStageSlot::Stage(stage), Some(meaning)) = (&mut mosaic_stage, &meaning) {
-            let active = self.active_plane.as_ref().ok_or_else(|| ViewfinderError::InvalidConfig {
-                what: "плоскость переднего прохода отсутствует перед стадией".to_owned(),
-            })?;
+            let active = self
+                .active_plane
+                .as_ref()
+                .ok_or_else(|| ViewfinderError::InvalidConfig {
+                    what: "плоскость переднего прохода отсутствует перед стадией".to_owned(),
+                })?;
             if let Some(planes) = active.stage_planes(route)? {
                 let stage_frame = MosaicStageFrame {
                     planes,
@@ -767,9 +774,9 @@ fn map_quality_error(error: QualityError) -> ViewfinderError {
         QualityError::Gpu(gpu) => ViewfinderError::Gpu(gpu),
         QualityError::InvalidConfig { what } => ViewfinderError::InvalidConfig { what },
         QualityError::InvalidInput { what } => ViewfinderError::InvalidGeometry { what },
-        QualityError::NormalizedPlaneNotWritten => ViewfinderError::NormalizedPlane(
-            crate::normalized_plane::NormalizedPlaneError::NotReady,
-        ),
+        QualityError::NormalizedPlaneNotWritten => {
+            ViewfinderError::NormalizedPlane(crate::normalized_plane::NormalizedPlaneError::NotReady)
+        }
         QualityError::LensShadingMap(map) => ViewfinderError::LensShadingMap(map),
         QualityError::UnsupportedOutputProfile(profile) => ViewfinderError::UnsupportedOutputProfile(profile),
         QualityError::LookLut(lut) => ViewfinderError::LookLut(lut),
