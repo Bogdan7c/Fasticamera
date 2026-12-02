@@ -242,15 +242,18 @@ impl StageRoute {
     }
 
     /// Плоскости цепочки V4, одолженные стадии (`None` — стадии нет).
-    pub(crate) fn stage_planes(self, planes: &QualityPlanes) -> Option<MosaicStagePlanes<'_>> {
+    pub(crate) fn stage_planes(
+        self,
+        planes: &QualityPlanes,
+    ) -> Result<Option<MosaicStagePlanes<'_>>, crate::quality::QualityError> {
         match self {
-            Self::NoStage => None,
-            Self::Stage(MosaicStageAccess::InPlace) => Some(MosaicStagePlanes::InPlace {
+            Self::NoStage => Ok(None),
+            Self::Stage(MosaicStageAccess::InPlace) => Ok(Some(MosaicStagePlanes::InPlace {
                 mosaic: planes.mosaic(),
-            }),
-            Self::Stage(MosaicStageAccess::ReadNeighbours) => {
-                Some(MosaicStagePlanes::ReadNeighbours(planes.neighbour_stage_planes()))
-            }
+            })),
+            Self::Stage(MosaicStageAccess::ReadNeighbours) => Ok(Some(MosaicStagePlanes::ReadNeighbours(
+                planes.neighbour_stage_planes()?,
+            ))),
         }
     }
 }

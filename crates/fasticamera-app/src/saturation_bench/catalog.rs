@@ -13,6 +13,8 @@ use super::still_variant::StillTuning;
 use super::viewfinder_tuning::{AwbSchedule, ViewfinderTuning};
 
 mod baseline;
+mod color_lut_video;
+mod demosaic_video;
 mod isp_ablation;
 mod isp_tuning;
 mod look_cost;
@@ -34,6 +36,7 @@ mod temporal_candidates;
 mod temporal_probe;
 mod ui_ablation;
 mod v4_tuning;
+mod video_4k60_combo;
 
 /// Какой прибор считает работа `scopes_*`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -218,11 +221,17 @@ pub enum WorkloadGroup {
     SpatialPairViewfinder,
     /// Связка `HotPixels + Anchored CR5 + Spatial` на 4K60 V4.
     SpatialPairVideo,
+    /// Кандидаты демозаика на 4K60 (сессия 07, вилка DN6).
+    DemosaicVideo,
+    /// Цена и точность 3D-LUT цветового хвоста на 4K60 (сессия 07, вилка DN6).
+    ColorLutVideo,
+    /// Полные связки видео 4K60 и видоискателя 12 Мп (`Cell2x2` + демозаик + слитый `3D-LUT` ± шумодав).
+    Video4k60Combo,
 }
 
 impl WorkloadGroup {
     /// Все группы.
-    pub const ALL: [WorkloadGroup; 25] = [
+    pub const ALL: [WorkloadGroup; 28] = [
         Self::Baseline,
         Self::UiAblation,
         Self::IspAblation,
@@ -248,6 +257,9 @@ impl WorkloadGroup {
         Self::SpatialVideo,
         Self::SpatialPairViewfinder,
         Self::SpatialPairVideo,
+        Self::DemosaicVideo,
+        Self::ColorLutVideo,
+        Self::Video4k60Combo,
     ];
 
     /// Имя группы в конфиге и флаге.
@@ -278,6 +290,9 @@ impl WorkloadGroup {
             Self::SpatialVideo => "spatial_video",
             Self::SpatialPairViewfinder => "spatial_pair_vf",
             Self::SpatialPairVideo => "spatial_pair_video",
+            Self::DemosaicVideo => "demosaic_video",
+            Self::ColorLutVideo => "color_lut_video",
+            Self::Video4k60Combo => "video_4k60_combo",
         }
     }
 
@@ -295,7 +310,10 @@ impl WorkloadGroup {
             | Self::SpatialViewfinder
             | Self::SpatialVideo
             | Self::SpatialPairViewfinder
-            | Self::SpatialPairVideo => true,
+            | Self::SpatialPairVideo
+            | Self::DemosaicVideo
+            | Self::ColorLutVideo
+            | Self::Video4k60Combo => true,
             Self::Baseline
             | Self::UiAblation
             | Self::IspAblation
@@ -448,7 +466,7 @@ const fn without(stage: AblatedStage) -> WorkloadKind {
 /// Все работы стенда в порядке прогона по умолчанию.
 /// Таблицы групп в порядке каталога. Строки каждой группы лежат в своём модуле (`catalog/<группа>.rs`): каталог
 /// растёт с каждым опытом, а один файл на все группы перерос предел размера модуля.
-const GROUP_TABLES: [&[CatalogEntry]; 24] = [
+const GROUP_TABLES: [&[CatalogEntry]; 27] = [
     baseline::ENTRIES,
     ui_ablation::ENTRIES,
     isp_ablation::ENTRIES,
@@ -473,6 +491,9 @@ const GROUP_TABLES: [&[CatalogEntry]; 24] = [
     spatial_candidates::VIDEO_ENTRIES,
     spatial_pairs::VIEWFINDER_ENTRIES,
     spatial_pairs::VIDEO_ENTRIES,
+    demosaic_video::ENTRIES,
+    color_lut_video::ENTRIES,
+    video_4k60_combo::ENTRIES,
 ];
 
 /// Все работы каталога в порядке каталога (группа за группой).

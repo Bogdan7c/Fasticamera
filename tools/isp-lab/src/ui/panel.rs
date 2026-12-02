@@ -5,7 +5,7 @@
 use egui::{CollapsingHeader, Color32, ComboBox, RichText, ScrollArea, TextEdit, Ui};
 
 use crate::catalog::SeriesEntry;
-use crate::engine::api::{EngineSnapshot, IspPath, SettingsSlot, SideSource};
+use crate::engine::api::{EngineSnapshot, IspPath, LabDemosaic, SettingsSlot, SideSource};
 use crate::removed_gain::{MAX_REMOVED_GAIN, MIN_REMOVED_GAIN};
 
 use super::comparison_mode::ComparisonMode;
@@ -201,6 +201,18 @@ fn set_section(ui: &mut Ui, state: &mut UiState, snapshot: &EngineSnapshot, slot
         .default_open(in_use)
         .open(open)
         .show(ui, |ui| {
+            let mut chosen_demosaic = state.demosaic(slot);
+            ui.horizontal(|ui| {
+                ui.label("Демозаик:");
+                ComboBox::from_id_salt((salt, "demosaic"))
+                    .selected_text(chosen_demosaic.label())
+                    .show_ui(ui, |ui| {
+                        for candidate in LabDemosaic::ALL {
+                            ui.selectable_value(&mut chosen_demosaic, candidate, candidate.label());
+                        }
+                    });
+            });
+            state.set_demosaic(slot, chosen_demosaic);
             let edits = stage_editor(ui, salt, state.settings(slot));
             for edit in edits {
                 state.edit_settings(slot, edit);

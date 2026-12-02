@@ -92,6 +92,7 @@
 
 pub mod cfa;
 pub mod color;
+pub mod color_lut_probe;
 pub mod demosaic;
 pub mod exposure;
 pub mod gamut;

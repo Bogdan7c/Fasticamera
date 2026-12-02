@@ -32,7 +32,8 @@ use gpu_vulkan::frame_sink::{FrameSink, FrameSinkPublish, OffscreenFrameSink, Of
 use gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage;
 use gpu_vulkan::raw_mosaic_preview::ValidArea;
 use gpu_vulkan::saturation::{
-    FrameRecording, PassTimeLog, PassTimeSummary, SaturationWorkload, SlotId, WorkloadDigest, digest_storage_image,
+    FrameRecording, OutputPixels, PassTimeLog, PassTimeSummary, SaturationWorkload, SlotId, WorkloadDigest,
+    digest_storage_image, read_storage_image_pixels,
 };
 use isp_model::params::IspParams;
 use std::time::Duration;
@@ -448,6 +449,10 @@ impl HeadroomSaturation {
         let mut report = GpuMemoryReport::default();
         report.push("raw_frames", self.frames.gpu_bytes());
         report.push("quality_planes", self.workload.planes().gpu_bytes());
+        let lut_bytes = self.workload.lut_gpu_bytes();
+        if lut_bytes > 0 {
+            report.push("color_lut_3d", lut_bytes);
+        }
         if self.config.headroom.temporal_denoise.enabled {
             // Три плоскости истории прототипа (`TemporalDenoise::new`): R, G, B по f32.
             let size = self.config.frame_size;
@@ -473,6 +478,18 @@ fn raw10_frame_bytes(config: &HeadroomSaturationConfig) -> u64 {
 }
 
 impl HeadroomSaturation {
+    /// Пиксели картинки последнего записанного кадра для пар «эталон и вариант» (`read_storage_image_pixels`).
+    /// Звать ПОСЛЕ конца прогона стенда и `wait_idle`; работает без `test-support`.
+    pub fn output_pixels(&self) -> Result<OutputPixels, SaturationWorkError> {
+        let missing = || SaturationWorkError::EmptyFrame {
+            what: "ни один кадр ещё не записан".to_owned(),
+        };
+        let slot = self.last_recorded_slot.ok_or_else(missing)?;
+        let image = self.sink.image(slot).ok_or_else(missing)?;
+        let last_use = self.sink.last_use(slot).ok_or_else(missing)?;
+        Ok(read_storage_image_pixels(image, last_use, image.extent())?)
+    }
+
     /// Дайджест картинки последнего записанного кадра (выход приёмника). Звать после конца прогона стенда и
     /// `wait_idle`; работает без `test-support`.
     pub fn output_digest(&self) -> Result<WorkloadDigest, SaturationWorkError> {

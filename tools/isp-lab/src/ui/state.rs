@@ -14,7 +14,9 @@ use lab_stages::{SettingsSet, StageRegistry};
 
 use crate::catalog::{SeriesCatalog, read_catalog};
 use crate::config::{StartPreset, StartTab};
-use crate::engine::api::{Comparison, EngineCommand, EngineSnapshot, IspPath, ScopesTarget, SettingsSlot, SideSource};
+use crate::engine::api::{
+    Comparison, EngineCommand, EngineSnapshot, IspPath, LabDemosaic, ScopesTarget, SettingsSlot, SideSource,
+};
 use crate::engine::measure_api::MeasureRequest;
 use crate::playback::{LoopMode, PlayState, PlaybackCommand, Tempo};
 use crate::removed_gain::RemovedGain;
@@ -88,6 +90,8 @@ pub(super) struct UiState {
     pub(super) set_a: SettingsSet,
     /// Набор B.
     pub(super) set_b: SettingsSet,
+    /// Демозаик сторон A и B.
+    demosaic: [LabDemosaic; 2],
     /// Вид кадра.
     pub(super) view: ViewTransform,
     /// Поле «имя файла набора».
@@ -131,6 +135,7 @@ impl UiState {
             reference_frames: 0,
             set_a: defaults.clone(),
             set_b: defaults,
+            demosaic: [LabDemosaic::default(); 2],
             view: ViewTransform {
                 zoom: Zoom::Fit,
                 center: [0.0, 0.0],
@@ -289,6 +294,12 @@ impl UiState {
             self.file_name = file.clone();
             self.load_into(SettingsSlot::A);
         }
+        if let Some(file) = &preset.set_b_file {
+            self.file_name = file.clone();
+            self.load_into(SettingsSlot::B);
+        }
+        self.set_demosaic(SettingsSlot::A, preset.demosaic_a);
+        self.set_demosaic(SettingsSlot::B, preset.demosaic_b);
         if preset.run_measures && series_opened {
             self.start_measures();
         }
@@ -325,6 +336,26 @@ impl UiState {
     }
 
     // ---- Наборы настроек ----
+
+    /// Выбранный демозаик стороны A или B.
+    pub(super) fn demosaic(&self, slot: SettingsSlot) -> LabDemosaic {
+        match slot {
+            SettingsSlot::A => self.demosaic[0],
+            SettingsSlot::B => self.demosaic[1],
+        }
+    }
+
+    /// Меняет демозаик стороны A или B; команда уходит движку только при изменении.
+    pub(super) fn set_demosaic(&mut self, slot: SettingsSlot, demosaic: LabDemosaic) {
+        let index = match slot {
+            SettingsSlot::A => 0,
+            SettingsSlot::B => 1,
+        };
+        if self.demosaic[index] != demosaic {
+            self.demosaic[index] = demosaic;
+            self.outbox.push(EngineCommand::SetDemosaic { slot, demosaic });
+        }
+    }
 
     /// Набор по слоту.
     pub(super) fn settings(&self, slot: SettingsSlot) -> &SettingsSet {

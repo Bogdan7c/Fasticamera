@@ -54,8 +54,91 @@ pub enum DemosaicVariant {
     /// Прежние восемь проходов Menon (продукт до слияния).
     #[default]
     Reference,
+    /// Билинейная интерполяция 3×3 (нижняя граница цены и качества).
+    Bilinear,
+    /// Однопроходный направленный демозаик Hamilton–Adams (5×5, с гладким весом градиента).
+    HamiltonAdams,
+    /// Полная направленная яркость G_full + половинная цветоразность со сдвинутых решёток R/B.
+    HalfResGuided,
     /// Пробы вместо проходов Menon: замер цены памяти и запуска групп, картинка бессмысленна.
     Probe(DemosaicProbe),
+}
+
+impl DemosaicVariant {
+    /// Однопроходный кандидат (не 8-проходный Menon и не его проба).
+    pub const fn is_single_pass(self) -> bool {
+        matches!(self, Self::Bilinear | Self::HamiltonAdams | Self::HalfResGuided)
+    }
+}
+
+/// Каким проходом считаются передние уровни и баланс белого.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LevelsVariant {
+    /// Поотсчётная выборка карты виньетирования (`QUALITY_LEVELS_*`, продукт до слияния).
+    #[default]
+    PerSample,
+    /// Обработка ячейкой 2×2 с одной выборкой карты в центре ячейки (`FRONT_LEVELS_CELL_*`).
+    Cell2x2,
+}
+
+/// Размер решётки 3D-LUT цветового хвоста.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LutGridSize {
+    /// Куб 33×33×33 (меньше полосы и кэша).
+    #[default]
+    Grid33,
+    /// Куб 65×65×65 (выше точность, больше кэш).
+    Grid65,
+}
+
+impl LutGridSize {
+    /// Число узлов по каждой оси куба.
+    pub const fn size(self) -> u32 {
+        match self {
+            Self::Grid33 => 33,
+            Self::Grid65 => 65,
+        }
+    }
+}
+
+/// Схема учёта собственного белого точки виньетирования `L(pos)` в 3D-LUT.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LutWhiteScheme {
+    /// Одна 3D-LUT, запечённая для центрального белого кадра.
+    #[default]
+    SingleCenter,
+    /// Две 3D-LUT (центр и крайний белый по карте) со смешиванием по `log2(L)`.
+    DualCenterCorner,
+}
+
+/// Как считается цветовой хвост после демозаика (кривая тона + вид + выходное сжатие + OETF).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputColorTail {
+    /// Точный попиксельный расчёт формул (продукт).
+    #[default]
+    Exact,
+    /// Предзапечённая 3D-LUT с логарифмическим шейпером `ALLOCATION_LG2`.
+    LogShaperLut {
+        /// Размер решётки куба 3D-LUT.
+        size: LutGridSize,
+        /// Схема учёта белого точки карты виньетирования.
+        white_scheme: LutWhiteScheme,
+    },
+}
+
+/// Как связаны демозаик и выходной цветовой хвост.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DemosaicOutputCoupling {
+    /// Демозаик пишет три f32 плоскости R/G/B в память, выход читает их отдельным dispatch.
+    #[default]
+    SeparatePlanes,
+    /// Однопроходный демозаик слит с выходом в один dispatch без промежуточных плоскостей R/G/B.
+    FusedDirect,
 }
 
 /// Какие стадии выходного прохода отключены (биты — константы `SKIP_*` в `v4_output_main.glsl`).
@@ -145,6 +228,12 @@ pub enum StabilizerMock {
 pub struct HeadroomTuning {
     /// Какой демозаик стоит в цепочке.
     pub demosaic: DemosaicVariant,
+    /// Передний проход уровней и баланса белого.
+    pub levels: LevelsVariant,
+    /// Хвост цвета (точный попиксельный или 3D-LUT с лог-шейпером).
+    pub color_tail: OutputColorTail,
+    /// Связь демозаика и выхода (через плоскости f32 или слитый проход).
+    pub coupling: DemosaicOutputCoupling,
     /// Отключённые стадии вывода.
     pub output_skips: OutputStageSkips,
     /// Как выбирается модель основы тона на выходе.
@@ -157,24 +246,31 @@ impl HeadroomTuning {
     /// Продукт: ничего не заменено и не отключено.
     pub const PRODUCT: Self = Self {
         demosaic: DemosaicVariant::Reference,
+        levels: LevelsVariant::PerSample,
+        color_tail: OutputColorTail::Exact,
+        coupling: DemosaicOutputCoupling::SeparatePlanes,
         output_skips: OutputStageSkips::NONE,
         output_tone_model: OutputToneModel::Dynamic,
         stabilizer_mock: StabilizerMock::Off,
     };
 
-    /// Опыт затрагивает выходной проход (нужен шейдер стенда со specialization-константами, а не продуктовый).
+    /// Опыт затрагивает штатный 10-битный выходной проход `v4_output_*` (маски, модель, макет стабилизатора).
     pub fn is_output_experiment(self) -> bool {
         self.output_skips.any()
             || self.output_tone_model != OutputToneModel::Dynamic
             || self.stabilizer_mock != StabilizerMock::Off
     }
 
-    /// Хоть что-то отличается от продукта (картинка такого прогона не имеет смысла).
+    /// Конфигурация требует 10-битного приёмника кадра (`A2B10G10R10Unorm`), а не `Rgba16Float`.
+    pub fn requires_ten_bit_output(self) -> bool {
+        self.is_output_experiment()
+            || matches!(self.color_tail, OutputColorTail::LogShaperLut { .. })
+            || self.coupling == DemosaicOutputCoupling::FusedDirect
+    }
+
+    /// Хоть что-то заменяет алгоритмы пустышками/макетами (картинка такого прогона не имеет смысла).
     pub fn is_experiment(self) -> bool {
-        matches!(self.demosaic, DemosaicVariant::Probe(_))
-            || self.output_skips.any()
-            || self.output_tone_model != OutputToneModel::Dynamic
-            || self.stabilizer_mock != StabilizerMock::Off
+        matches!(self.demosaic, DemosaicVariant::Probe(_)) || self.is_output_experiment()
     }
 }
 

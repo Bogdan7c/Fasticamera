@@ -145,6 +145,30 @@ impl QualityPass {
         self.pipeline.check_dispatch_shape(PUSH_CONSTANT_BYTES as usize, groups)
     }
 
+    /// Проверяет dispatch по плоскости `dispatch_extent` без записи команд (например, ячейки 2×2 при полных `push.extent`).
+    pub(crate) fn check_with_dispatch_extent(
+        &self,
+        frame_slot: usize,
+        dispatch_extent: vk::Extent2D,
+    ) -> Result<(), GpuError> {
+        let groups = WorkgroupCount::covering(dispatch_extent.width, dispatch_extent.height, self.local);
+        self.pipeline
+            .check_dispatch(frame_slot, PUSH_CONSTANT_BYTES as usize, groups)
+    }
+
+    /// Записывает dispatch размера `dispatch_extent`, передавая `push` как push-константы.
+    pub(crate) fn record_with_dispatch_extent(
+        &self,
+        command_buffer: vk::CommandBuffer,
+        frame_slot: usize,
+        dispatch_extent: vk::Extent2D,
+        push: &PassPushConstants,
+    ) -> Result<(), GpuError> {
+        let groups = WorkgroupCount::covering(dispatch_extent.width, dispatch_extent.height, self.local);
+        self.pipeline
+            .record_dispatch(command_buffer, frame_slot, &push.to_bytes(), groups)
+    }
+
     /// Записывает dispatch, покрывающий плоскость `push.extent`.
     pub(crate) fn record(
         &self,
@@ -153,6 +177,36 @@ impl QualityPass {
         push: &PassPushConstants,
     ) -> Result<(), GpuError> {
         let groups = WorkgroupCount::covering(push.extent.width, push.extent.height, self.local);
+        self.pipeline
+            .record_dispatch(command_buffer, frame_slot, &push.to_bytes(), groups)
+    }
+
+    /// Проверяет 3D dispatch размера `push.extent × depth` без записи команд (для выпечки 3D-LUT).
+    pub(crate) fn check_volume(&self, frame_slot: usize, push: &PassPushConstants, depth: u32) -> Result<(), GpuError> {
+        let base = WorkgroupCount::covering(push.extent.width, push.extent.height, self.local);
+        let groups = WorkgroupCount {
+            x: base.x,
+            y: base.y,
+            z: depth,
+        };
+        self.pipeline
+            .check_dispatch(frame_slot, PUSH_CONSTANT_BYTES as usize, groups)
+    }
+
+    /// Записывает 3D dispatch размера `push.extent × depth` (Z рабочей группы = 1).
+    pub(crate) fn record_volume(
+        &self,
+        command_buffer: vk::CommandBuffer,
+        frame_slot: usize,
+        push: &PassPushConstants,
+        depth: u32,
+    ) -> Result<(), GpuError> {
+        let base = WorkgroupCount::covering(push.extent.width, push.extent.height, self.local);
+        let groups = WorkgroupCount {
+            x: base.x,
+            y: base.y,
+            z: depth,
+        };
         self.pipeline
             .record_dispatch(command_buffer, frame_slot, &push.to_bytes(), groups)
     }

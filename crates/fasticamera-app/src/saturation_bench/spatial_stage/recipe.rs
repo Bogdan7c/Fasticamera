@@ -26,7 +26,7 @@ impl SpatialBenchRecipe {
     }
 }
 
-pub const SPATIAL_RECIPES: [SpatialBenchRecipe; 7] = [
+pub const SPATIAL_RECIPES: [SpatialBenchRecipe; 9] = [
     SpatialBenchRecipe {
         id: BenchStageId("hot_px"),
         kind: SpatialBenchKind::HotPixels,
@@ -44,6 +44,10 @@ pub const SPATIAL_RECIPES: [SpatialBenchRecipe; 7] = [
         kind: SpatialBenchKind::Spatial(SpatialVariant::Bilateral),
     },
     SpatialBenchRecipe {
+        id: BenchStageId("sp_chalf"),
+        kind: SpatialBenchKind::Spatial(SpatialVariant::ChromaOnlyHalfRes),
+    },
+    SpatialBenchRecipe {
         id: BenchStageId("pr_wav"),
         kind: SpatialBenchKind::Pair(SpatialVariant::Wavelet),
     },
@@ -54,6 +58,10 @@ pub const SPATIAL_RECIPES: [SpatialBenchRecipe; 7] = [
     SpatialBenchRecipe {
         id: BenchStageId("pr_bil"),
         kind: SpatialBenchKind::Pair(SpatialVariant::Bilateral),
+    },
+    SpatialBenchRecipe {
+        id: BenchStageId("pr_chalf"),
+        kind: SpatialBenchKind::Pair(SpatialVariant::ChromaOnlyHalfRes),
     },
 ];
 

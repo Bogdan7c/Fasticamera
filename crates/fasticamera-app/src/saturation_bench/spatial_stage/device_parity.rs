@@ -126,7 +126,7 @@ fn run(recipe: &SpatialBenchRecipe, request: &StageParityRequest<'_>) -> Result<
         }
         SpatialBenchKind::Spatial(variant) => {
             let tolerance = match variant {
-                SpatialVariant::Bilateral => BILATERAL_TOLERANCE,
+                SpatialVariant::Bilateral | SpatialVariant::ChromaOnlyHalfRes => BILATERAL_TOLERANCE,
                 SpatialVariant::Wavelet | SpatialVariant::LumaChroma => FP16_SPATIAL_TOLERANCE,
             };
             let mut stage = SpatialBenchStage::new(recipe.id, variant, &setup).map_err(|e| e.to_string())?;

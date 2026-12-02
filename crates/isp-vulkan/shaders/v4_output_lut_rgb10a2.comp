@@ -1,0 +1,27 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Отдельный выходной проход стенда V4 через одиночную 3D-LUT (SingleCenter) в A2B10G10R10_UNORM.
+
+#define FRAME_PARAMS_BINDING 3
+#define TONE_BASE_PARAMS_BINDING 5
+#define COLOR_LUT_BINDING 6
+#include "quality_frame_params.glsl"
+#include "quality_common.glsl"
+
+layout(set = 0, binding = 0, std430) readonly buffer LinearRed { float values[]; } linear_red;
+layout(set = 0, binding = 1, std430) readonly buffer LinearGreen { float values[]; } linear_green;
+layout(set = 0, binding = 2, std430) readonly buffer LinearBlue { float values[]; } linear_blue;
+layout(set = 0, binding = 4, rgb10_a2) uniform writeonly image2D output_image;
+
+#include "v4_lut_sample_single.glsl"
+
+void main() {
+    uint x;
+    uint y;
+    if (!pixel_coordinates(x, y)) {
+        return;
+    }
+    uint index = y * geometry.width + x;
+    vec3 camera_rgb = vec3(linear_red.values[index], linear_green.values[index], linear_blue.values[index]);
+    imageStore(output_image, ivec2(x, y), vec4(encoded_color_single_lut(camera_rgb), 1.0));
+}

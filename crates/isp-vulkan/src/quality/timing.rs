@@ -12,21 +12,28 @@ use super::demosaic::MenonPass;
 pub enum HeadroomPass {
     /// 0. Уровни и баланс белого.
     Levels,
-    /// Стадия над мозаикой между уровнями и Menon (шов [`super::MosaicStage`]; есть, только если стадия подана).
+    /// Стадия над мозаикой между уровнями и демозаиком (шов [`super::MosaicStage`]; есть, только если стадия подана).
     MosaicStage,
+    /// Предвыпечка 3D-LUT цветового хвоста (при смене стиля кадра или на первом кадре).
+    LutBake,
     /// 1–7 (с 2а/2б). Проходы Menon 2007.
     Demosaic(MenonPass),
+    /// Однопроходный демозаик (Bilinear / Hamilton–Adams / HalfResGuided) при раздельном выходе.
+    SinglePassDemosaic,
     /// Временной шумодав.
     TemporalDenoise,
     /// Цвет → охват → тон → OETF → приёмник кадра.
     Output,
+    /// Слитый проход «однопроходный демозаик + цветовой хвост» в приёмник кадра.
+    FusedDemosaicOutput,
 }
 
 impl HeadroomPass {
-    /// Все проходы в порядке исполнения (шумодав — если включён).
-    pub const ORDER: [Self; 12] = [
+    /// Все возможные проходы в порядке исполнения (пропущенные на кадре отсутствуют в отчёте).
+    pub const ORDER: [Self; 15] = [
         Self::Levels,
         Self::MosaicStage,
+        Self::LutBake,
         Self::Demosaic(MenonPass::DirectionalGreen),
         Self::Demosaic(MenonPass::ColorDifferences),
         Self::Demosaic(MenonPass::Decision),
@@ -35,8 +42,10 @@ impl HeadroomPass {
         Self::Demosaic(MenonPass::RefineGreen),
         Self::Demosaic(MenonPass::RefineChromaAtGreen),
         Self::Demosaic(MenonPass::RefineChromaAtOpposite),
+        Self::SinglePassDemosaic,
         Self::TemporalDenoise,
         Self::Output,
+        Self::FusedDemosaicOutput,
     ];
 
     /// Короткое имя (метка «конец прохода»).
@@ -44,9 +53,12 @@ impl HeadroomPass {
         match self {
             Self::Levels => "levels",
             Self::MosaicStage => "mosaic_stage",
+            Self::LutBake => "lut_bake",
             Self::Demosaic(pass) => pass.label(),
+            Self::SinglePassDemosaic => "demosaic_single",
             Self::TemporalDenoise => "temporal_denoise",
             Self::Output => "output",
+            Self::FusedDemosaicOutput => "fused_demosaic_output",
         }
     }
 
@@ -141,13 +153,15 @@ mod tests {
     #[test]
     fn labels_are_unique_and_point_indices_follow_order() {
         let labels = point_labels();
-        assert_eq!(labels.len(), 13);
+        assert_eq!(labels.len(), HeadroomPass::ORDER.len() + 1);
         for (index, label) in labels.iter().enumerate() {
             assert!(!labels[..index].contains(label), "повтор метки {label}");
         }
         assert_eq!(HeadroomPass::Levels.point_index(), 1);
         assert_eq!(HeadroomPass::MosaicStage.point_index(), 2);
-        assert_eq!(HeadroomPass::Output.point_index(), 12);
+        assert_eq!(HeadroomPass::LutBake.point_index(), 3);
+        assert_eq!(HeadroomPass::Output.point_index(), 14);
+        assert_eq!(HeadroomPass::FusedDemosaicOutput.point_index(), 15);
         assert_eq!(labels[HeadroomPass::TemporalDenoise.point_index()], "temporal_denoise");
     }
 

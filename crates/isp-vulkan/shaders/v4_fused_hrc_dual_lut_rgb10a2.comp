@@ -1,0 +1,27 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Слитый проход «HalfResGuided + двойная 3D-LUT» в A2B10G10R10_UNORM.
+
+#define FRAME_PARAMS_BINDING 1
+#define TONE_BASE_PARAMS_BINDING 3
+#define LENS_SHADING_MAP_BINDING 4
+#define COLOR_LUT_LOW_BINDING 5
+#define COLOR_LUT_HIGH_BINDING 6
+#include "quality_frame_params.glsl"
+#include "quality_common.glsl"
+
+layout(set = 0, binding = 0, std430) readonly buffer MosaicPlane { float values[]; } mosaic;
+layout(set = 0, binding = 2, rgb10_a2) uniform writeonly image2D output_image;
+
+#include "v4_demosaic_candidates.glsl"
+#include "v4_lut_sample_dual.glsl"
+
+void main() {
+    uint x;
+    uint y;
+    if (!pixel_coordinates(x, y)) {
+        return;
+    }
+    vec3 camera_rgb = demosaic_half_res_guided_rgb(x, y);
+    imageStore(output_image, ivec2(x, y), vec4(encoded_color_dual_lut(camera_rgb, uvec2(x, y)), 1.0));
+}

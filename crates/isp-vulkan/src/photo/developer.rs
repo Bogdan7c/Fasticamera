@@ -250,7 +250,7 @@ impl PhotoDeveloper {
     /// шириной области проявления, строк столько, сколько в области полосы. Содержимое определено после fence
     /// сабмита этой полосы и до записи следующей. Нет проявителя (уничтожается) — `None`.
     pub fn linear_rgb_planes(&self) -> Option<LinearRgbPlanes<'_>> {
-        self.parts.as_ref().map(|parts| parts.planes.linear_rgb())
+        self.parts.as_ref().and_then(|parts| parts.planes.linear_rgb().ok())
     }
 
     /// Память плоскостей, байт (7 плоскостей f32 под область полосы): для отчётов и диагностики.
@@ -513,7 +513,7 @@ impl DeveloperParts {
             style: style.bindings(),
             lens_shading_map: lens_shading_map.binding(),
         };
-        let writes = output_binding_writes(self.planes.linear_rgb(), uniforms, image.storage_binding());
+        let writes = output_binding_writes(self.planes.linear_rgb()?, uniforms, image.storage_binding());
         self.output.bind_for(tone, &writes)?;
         Ok(())
     }

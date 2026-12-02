@@ -15,7 +15,7 @@ use super::error::QualityError;
 use super::frame_params::CfaCode;
 use super::pass::{PassPushConstants, QualityPass};
 use super::planes::LinearRgbPlanes;
-use super::tuning::{HeadroomTuning, StabilizerMock};
+use super::tuning::{HeadroomTuning, LevelsVariant, StabilizerMock};
 use crate::frame_style::FrameStyleBindings;
 use crate::shaders::blobs;
 
@@ -30,10 +30,16 @@ const STABILIZER_MOCK_ID: u32 = 4;
 pub(crate) struct LevelsStage {
     raw16: QualityPass,
     raw10: QualityPass,
+    variant: LevelsVariant,
 }
 
 impl LevelsStage {
-    pub(crate) fn new(context: &GpuContext, local: LocalSize, frame_slots: usize) -> Result<Self, GpuError> {
+    pub(crate) fn new(
+        context: &GpuContext,
+        local: LocalSize,
+        frame_slots: usize,
+        variant: LevelsVariant,
+    ) -> Result<Self, GpuError> {
         let bindings = |source: BindingKind| {
             [
                 source,
@@ -42,23 +48,38 @@ impl LevelsStage {
                 BindingKind::ReadOnlyStorageBuffer,
             ]
         };
+        let (label16, spirv16, label10, spirv10): (&str, &[u8], &str, &[u8]) = match variant {
+            LevelsVariant::PerSample => (
+                "isp-quality-levels-raw16",
+                blobs::QUALITY_LEVELS_RAW16_COMP,
+                "isp-quality-levels-raw10",
+                blobs::QUALITY_LEVELS_RAW10_COMP,
+            ),
+            LevelsVariant::Cell2x2 => (
+                "isp-quality-levels-cell-raw16",
+                blobs::FRONT_LEVELS_CELL_RAW16_COMP,
+                "isp-quality-levels-cell-raw10",
+                blobs::FRONT_LEVELS_CELL_RAW10_COMP,
+            ),
+        };
         Ok(Self {
             raw16: QualityPass::new(
                 context,
-                "isp-quality-levels-raw16",
-                blobs::QUALITY_LEVELS_RAW16_COMP,
+                label16,
+                spirv16,
                 &bindings(BindingKind::SampledImage),
                 local,
                 frame_slots,
             )?,
             raw10: QualityPass::new(
                 context,
-                "isp-quality-levels-raw10",
-                blobs::QUALITY_LEVELS_RAW10_COMP,
+                label10,
+                spirv10,
                 &bindings(BindingKind::ReadOnlyStorageBuffer),
                 local,
                 frame_slots,
             )?,
+            variant,
         })
     }
 
@@ -82,6 +103,7 @@ impl LevelsStage {
         levels_output: &DeviceBuffer,
         push: &PassPushConstants,
     ) -> Result<(), GpuError> {
+        let dispatch_extent = self.dispatch_extent(push.extent);
         let pass = self.pass_for(source);
         pass.bind(
             frame_slot,
@@ -104,7 +126,7 @@ impl LevelsStage {
                 },
             ],
         )?;
-        pass.check(frame_slot, push)
+        pass.check_with_dispatch_extent(frame_slot, dispatch_extent)
     }
 
     /// Пишет dispatch прохода, подготовленного [`Self::bind_and_check`] для того же кадра.
@@ -115,7 +137,19 @@ impl LevelsStage {
         source: &MosaicSource,
         push: &PassPushConstants,
     ) -> Result<(), GpuError> {
-        self.pass_for(source).record(command_buffer, frame_slot, push)
+        let dispatch_extent = self.dispatch_extent(push.extent);
+        self.pass_for(source)
+            .record_with_dispatch_extent(command_buffer, frame_slot, dispatch_extent, push)
+    }
+
+    fn dispatch_extent(&self, full: vk::Extent2D) -> vk::Extent2D {
+        match self.variant {
+            LevelsVariant::PerSample => full,
+            LevelsVariant::Cell2x2 => vk::Extent2D {
+                width: full.width / 2,
+                height: full.height / 2,
+            },
+        }
     }
 
     fn pass_for(&mut self, source: &MosaicSource) -> &mut QualityPass {

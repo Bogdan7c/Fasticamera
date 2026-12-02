@@ -117,7 +117,7 @@ fn sequence_scene(scene: SceneOverride) -> SequenceScene {
 }
 
 /// Серия кадров строки со стадией на сцене `scene`.
-fn stage_sequence(scene: SceneOverride) -> SequenceConfig {
+pub(super) fn stage_sequence(scene: SceneOverride) -> SequenceConfig {
     SequenceConfig {
         scene: sequence_scene(scene),
         ..SequenceConfig::default()
@@ -139,7 +139,7 @@ impl GpuWorkloadExecutor {
     }
 
     /// Стадия `id` под плоскость `width × height` со слотами стенда (создаётся целиком до окна замера).
-    fn create_stage(&self, id: BenchStageId, width: u32, height: u32) -> Result<HostedStage, BuildError> {
+    pub(super) fn create_stage(&self, id: BenchStageId, width: u32, height: u32) -> Result<HostedStage, BuildError> {
         let setup = BenchStageSetup {
             context: &self.context,
             extent: ash::vk::Extent2D { width, height },

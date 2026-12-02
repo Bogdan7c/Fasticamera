@@ -502,6 +502,9 @@ fn a_windowless_snapshot_of_the_alignment_view_writes_a_png_of_the_requested_siz
         frame: Some(1),
         path: crate::engine::api::IspPath::Quality,
         set_a: None,
+        set_b: None,
+        demosaic_a: crate::engine::api::LabDemosaic::Menon,
+        demosaic_b: crate::engine::api::LabDemosaic::Menon,
         warmup_frames: 3,
         run_measures: false,
     };

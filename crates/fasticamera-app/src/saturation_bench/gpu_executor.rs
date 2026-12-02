@@ -45,6 +45,7 @@ use super::screen_scene::{ScreenPlan, ScreenPlanError, SurfaceSizePx, summarize}
 use super::still_variant::StillTuning;
 use super::viewfinder_variant;
 
+mod demosaic_work;
 mod look_work;
 mod motion_work;
 mod pair_pixels;
@@ -362,7 +363,7 @@ impl GpuWorkloadExecutor {
                 self.build_display(FrameComposition::CompositorThenUi, screen, rhythm, filter)
             }
             WorkloadKind::HeadroomV4 => self.build_headroom(HeadroomExperiment::PRODUCT, scene),
-            WorkloadKind::HeadroomV4Tuned(experiment) => self.build_headroom(experiment, scene),
+            WorkloadKind::HeadroomV4Tuned(experiment) => self.build_tuned_headroom(experiment, scene),
             WorkloadKind::Still => self.build_still(StillTuning::PRODUCT, scene),
             WorkloadKind::StillTuned { tuning } => self.build_still(tuning, scene),
             WorkloadKind::ViewfinderLook { look } => self.build_viewfinder_look(&look.recipe(&self.inputs), scene),

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use crate::config::LabConfig;
 use crate::engine::EngineHandle;
-use crate::engine::api::{Comparison, EngineCommand, EngineSnapshot, IspPath, ScopesTarget, SettingsSlot};
+use crate::engine::api::{Comparison, EngineCommand, EngineSnapshot, IspPath, LabDemosaic, ScopesTarget, SettingsSlot};
 use crate::engine::measure_api::{MeasureRequest, MeasuresState};
 use crate::playback::PlaybackCommand;
 use crate::png_writer::{PngError, encode_rgba8};
@@ -76,6 +76,12 @@ pub struct SnapshotJob {
     pub path: IspPath,
     /// Набор A (`None` — умолчания: все стадии выключены).
     pub set_a: Option<lab_stages::SettingsSet>,
+    /// Набор B (`None` — умолчания: все стадии выключены).
+    pub set_b: Option<lab_stages::SettingsSet>,
+    /// Демозаик стороны A.
+    pub demosaic_a: LabDemosaic,
+    /// Демозаик стороны B.
+    pub demosaic_b: LabDemosaic,
     /// Кадров разбега памяти стадий перед показанным (как у движка, для строки скорости).
     pub warmup_frames: u64,
     /// Посчитать меры шумодава (`--run-measures`) и включить таблицу мер в `.txt`.
@@ -96,6 +102,14 @@ pub fn run(config: &LabConfig) -> Result<(), SnapshotError> {
         )?),
         None => None,
     };
+    let set_b = match &config.start.set_b_file {
+        Some(name) => Some(load_settings(
+            &config.settings_dir,
+            name,
+            &lab_stages::StageRegistry::builtin(),
+        )?),
+        None => None,
+    };
     let job = SnapshotJob {
         series,
         comparison: snapshot_comparison(config.start.view),
@@ -105,6 +119,9 @@ pub fn run(config: &LabConfig) -> Result<(), SnapshotError> {
         frame: config.start.frame,
         path: crate::ui::start_isp_path(config.start.path),
         set_a,
+        set_b,
+        demosaic_a: config.start.demosaic_a,
+        demosaic_b: config.start.demosaic_b,
         warmup_frames: config.pause_warmup_frames,
         run_measures: config.start.run_measures,
     };
@@ -130,6 +147,20 @@ pub fn capture(engine: &EngineHandle, job: &SnapshotJob) -> Result<(EngineSnapsh
             settings: settings.clone(),
         });
     }
+    if let Some(settings) = &job.set_b {
+        engine.send(EngineCommand::SetSettings {
+            slot: SettingsSlot::B,
+            settings: settings.clone(),
+        });
+    }
+    engine.send(EngineCommand::SetDemosaic {
+        slot: SettingsSlot::A,
+        demosaic: job.demosaic_a,
+    });
+    engine.send(EngineCommand::SetDemosaic {
+        slot: SettingsSlot::B,
+        demosaic: job.demosaic_b,
+    });
     engine.send(EngineCommand::SetComparison(job.comparison));
     engine.send(EngineCommand::OpenSeries(job.series.clone()));
     let opened = wait_until(

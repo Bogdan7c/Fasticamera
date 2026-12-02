@@ -106,6 +106,7 @@ struct Engine {
     snapshot: SharedSnapshot,
     warmup_frames: u64,
     settings: [SettingsSet; 2],
+    demosaic: [super::api::LabDemosaic; 2],
     comparison: Comparison,
     path: IspPath,
     view: Option<ViewTransform>,
@@ -161,6 +162,7 @@ impl Engine {
             snapshot,
             warmup_frames: config.pause_warmup_frames,
             settings: [defaults.clone(), defaults],
+            demosaic: [super::api::LabDemosaic::default(); 2],
             comparison: Comparison::before_after(),
             path: IspPath::Quality,
             view: None,
@@ -255,6 +257,22 @@ impl Engine {
                 }
                 if let Some(playback) = &mut self.playback {
                     playback.settings_changed();
+                }
+            }
+            EngineCommand::SetDemosaic { slot, demosaic } => {
+                let index = match slot {
+                    SettingsSlot::A => 0,
+                    SettingsSlot::B => 1,
+                };
+                if self.demosaic[index] != demosaic {
+                    self.demosaic[index] = demosaic;
+                    if let Some(series) = &mut self.series {
+                        series.sides.set_demosaic(slot, demosaic);
+                    }
+                    self.needs_reprocess = true;
+                    if let Some(playback) = &mut self.playback {
+                        playback.settings_changed();
+                    }
                 }
             }
             EngineCommand::SetViewport(viewport) => {
@@ -357,7 +375,9 @@ impl Engine {
             &self.motion_profile,
             &self.noise_table,
         ) {
-            Ok((series, summary)) => {
+            Ok((mut series, summary)) => {
+                series.sides.set_demosaic(SettingsSlot::A, self.demosaic[0]);
+                series.sides.set_demosaic(SettingsSlot::B, self.demosaic[1]);
                 self.playback = Some(Playback::new(summary.frames_written, self.warmup_frames));
                 self.summary = Some(summary);
                 self.series = Some(series);

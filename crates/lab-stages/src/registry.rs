@@ -61,6 +61,7 @@ pub const BUILTIN_STAGES: &[StageFactory] = &[
     spatial::wavelet::FACTORY,
     spatial::luma_chroma::FACTORY,
     spatial::bilateral::FACTORY,
+    spatial::chroma_half::FACTORY,
 ];
 
 /// Реестр стадий (обычно [`StageRegistry::builtin`]; тесты подают свой список).

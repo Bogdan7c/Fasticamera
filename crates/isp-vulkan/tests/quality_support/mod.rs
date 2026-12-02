@@ -189,7 +189,7 @@ pub fn run_gpu(
     .unwrap();
     assert_eq!(outcome, Some(HeadroomRecordOutcome::Recorded { history: None }));
     frame_sink.after_submit(0).unwrap();
-    let linear = read_rgb(workload.planes().linear_rgb());
+    let linear = read_rgb(workload.planes().linear_rgb().unwrap());
     let image = frame_sink.image(0).unwrap();
     let display = read_storage_image_rgba(image, frame_sink.last_use(0).unwrap())
         .unwrap()

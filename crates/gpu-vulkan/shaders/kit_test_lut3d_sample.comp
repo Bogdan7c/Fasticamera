@@ -1,0 +1,25 @@
+#version 450
+// Тест 3D-LUT: читает sampler3D в заданных координатах [0..1]³ с полутексельным сдвигом (t*(N-1)+0.5)/N.
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+layout(set = 0, binding = 0) uniform sampler3D source_lut;
+layout(set = 0, binding = 1, std430) readonly buffer Queries {
+    vec4 coords[];
+} queries;
+layout(set = 0, binding = 2, std430) writeonly buffer Results {
+    vec4 values[];
+} results;
+layout(push_constant) uniform QueryParams {
+    uint count;
+    uint grid_size;
+} params;
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= params.count) {
+        return;
+    }
+    vec3 t = queries.coords[idx].xyz;
+    float n = float(params.grid_size);
+    vec3 uvw = (t * (n - 1.0) + 0.5) / n;
+    results.values[idx] = textureLod(source_lut, uvw, 0.0);
+}

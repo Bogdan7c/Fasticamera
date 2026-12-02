@@ -1,0 +1,179 @@
+// Быстрый пространственный вариант ChromaOnlyHalfRes (сессия 07 / бэклог #33):
+// однопроходный двусторонний фильтр 5×5 ТОЛЬКО по цветности `(Cr, Cb)` в полуразрешении ячеек 2×2.
+//
+// Двойник CPU — `denoise_model::spatial::chroma_half::run_chroma_only_half_res`.
+// Отсчёты `G1`/`G2` (полная яркостная направляющая для демозаика и края) не изменяются бит в бит,
+// а `shared`-тайл хранит 3 компоненты вместо 4 (`4800` байт SLM) и не считает Анскомба/яркость.
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+
+#define SPATIAL_FRAME_BINDING 3
+#define PLANE_MEANING_BINDING 4
+#define LENS_SHADING_MAP_BINDING 5
+#include "spatial_common.glsl"
+
+layout(set = 0, binding = 0, std430) readonly buffer PlaneIn {
+    float samples[];
+} plane_in;
+
+layout(set = 0, binding = 1, std430) writeonly buffer PlaneOut {
+    float samples[];
+} plane_out;
+
+layout(set = 0, binding = 2) uniform utexture2D count_tex;
+
+// Тайл 16×16 ячеек + гало 2 = 20×20 × vec3 (4800 байт SLM): (Y, Cr, Cb).
+shared vec3 tile_ycc[20][20];
+
+vec4 load_cell(uint x0, uint y0, uint width) {
+    uint r0 = y0 * width + x0;
+    uint r1 = (y0 + 1u) * width + x0;
+    return vec4(
+        plane_in.samples[r0],
+        plane_in.samples[r0 + 1u],
+        plane_in.samples[r1],
+        plane_in.samples[r1 + 1u]
+    );
+}
+
+void main() {
+    uint width = spatial_frame.extent_and_mode.x;
+    uint height = spatial_frame.extent_and_mode.y;
+    uint cw = width >> 1u;
+    uint ch = height >> 1u;
+
+    uvec2 local_id = gl_LocalInvocationID.xy;
+    uint local_linear = local_id.y * 16u + local_id.x;
+    ivec2 tile_origin = ivec2(gl_WorkGroupID.xy) * 16 - ivec2(2, 2);
+    ivec2 max_cell = ivec2(int(cw) - 1, int(ch) - 1);
+
+    for (uint idx = local_linear; idx < 400u; idx += 256u) {
+        uint ty = idx / 20u;
+        uint tx = idx % 20u;
+        ivec2 c = clamp(tile_origin + ivec2(int(tx), int(ty)), ivec2(0), max_cell);
+        vec4 p = load_cell(uint(c.x) * 2u, uint(c.y) * 2u, width);
+        tile_ycc[ty][tx] = spatial_cell_to_ycc(p * SPATIAL_DN_SCALE).xyz;
+    }
+    barrier();
+
+    uvec2 cell = gl_GlobalInvocationID.xy;
+    if (cell.x >= cw || cell.y >= ch) {
+        return;
+    }
+
+    uint x0 = cell.x * 2u;
+    uint y0 = cell.y * 2u;
+    uint r0 = y0 * width + x0;
+    uint r1 = (y0 + 1u) * width + x0;
+    vec4 orig_p = vec4(
+        plane_in.samples[r0],
+        plane_in.samples[r0 + 1u],
+        plane_in.samples[r1],
+        plane_in.samples[r1 + 1u]
+    );
+
+    float chroma_strength = spatial_frame.params_a.y;
+    if (spatial_frame.extent_and_mode.w != 0u || chroma_strength == 0.0) {
+        plane_out.samples[r0] = orig_p.x;
+        plane_out.samples[r0 + 1u] = orig_p.y;
+        plane_out.samples[r1] = orig_p.z;
+        plane_out.samples[r1 + 1u] = orig_p.w;
+        return;
+    }
+
+    vec3 center_ycc = tile_ycc[local_id.y + 2u][local_id.x + 2u];
+    SpatialCellGains gc = spatial_exact_cell_gains_and_clip(cell);
+
+    float n_eff = 1.0;
+    if (spatial_frame.extent_and_mode.z == SPATIAL_COUNT_BYTE_IMAGE) {
+        uint count_byte = texelFetch(count_tex, ivec2(cell), 0).r;
+        n_eff = spatial_decode_count_frames(count_byte);
+    }
+
+    SpatialCellYccNoise cns = spatial_cell_ycc_noise(orig_p * SPATIAL_DN_SCALE, gc.gains);
+
+    float shadow_boost = spatial_frame.params_a.z;
+    float shadow_level = spatial_frame.params_a.w;
+    float detail_preserve = spatial_frame.params_b.x;
+    float fresh_boost = spatial_frame.params_b.y;
+
+    float scale = spatial_count_noise_scale(n_eff, fresh_boost)
+        * spatial_shadow_multiplier(abs(center_ycc.x) * SPATIAL_INV_DN_SCALE, shadow_boost, shadow_level);
+
+    float sig_y_edge = max((cns.sigma_y_dn * scale * 2.0) / detail_preserve, 1e-4);
+    float inv_2_sig_yedge2 = 0.5 / (sig_y_edge * sig_y_edge);
+    float sig_cr = max(cns.sigma_cr_dn * scale * chroma_strength, 1e-4);
+    float inv_2_sig_cr2 = 0.5 / (sig_cr * sig_cr);
+    float sig_cb = max(cns.sigma_cb_dn * scale * chroma_strength, 1e-4);
+    float inv_2_sig_cb2 = 0.5 / (sig_cb * sig_cb);
+
+    float sum_w_c = 0.0;
+    float sum_cr = 0.0;
+    float sum_cb = 0.0;
+
+    uint cy_base = local_id.y + 2u;
+    uint cx_base = local_id.x + 2u;
+    const float inv_2_chroma_sp2 = 0.5 / (1.8 * 1.8);
+
+    for (int dy = -2; dy <= 2; ++dy) {
+        uint ty = uint(int(cy_base) + dy);
+        for (int dx = -2; dx <= 2; ++dx) {
+            uint tx = uint(int(cx_base) + dx);
+            vec3 nb = tile_ycc[ty][tx];
+
+            float r2 = float(dx * dx + dy * dy);
+            float ws_c = exp(-r2 * inv_2_chroma_sp2);
+
+            float dy_dn = nb.x - center_ycc.x;
+            float dcr = nb.y - center_ycc.y;
+            float dcb = nb.z - center_ycc.z;
+
+            float w_c = ws_c * exp(
+                -dy_dn * dy_dn * inv_2_sig_yedge2
+                - dcr * dcr * inv_2_sig_cr2
+                - dcb * dcb * inv_2_sig_cb2
+            );
+
+            sum_w_c += w_c;
+            sum_cr += w_c * nb.y;
+            sum_cb += w_c * nb.z;
+        }
+    }
+
+    float cr_out = sum_cr / sum_w_c;
+    float cb_out = sum_cb / sum_w_c;
+
+    uint cfa = plane_meaning.layout_and_policy.x;
+    float g1;
+    float g2;
+    if (cfa == 0u) {
+        g1 = orig_p.y; g2 = orig_p.z;
+    } else if (cfa == 1u) {
+        g1 = orig_p.x; g2 = orig_p.w;
+    } else if (cfa == 2u) {
+        g1 = orig_p.w; g2 = orig_p.x;
+    } else {
+        g1 = orig_p.z; g2 = orig_p.y;
+    }
+    float g_avg_dn = 0.5 * (g1 + g2) * SPATIAL_DN_SCALE;
+    float r_new = (g_avg_dn + cr_out) * SPATIAL_INV_DN_SCALE;
+    float b_new = (g_avg_dn + cb_out) * SPATIAL_INV_DN_SCALE;
+
+    vec4 clean_p;
+    if (cfa == 0u) {
+        clean_p = vec4(r_new, orig_p.y, orig_p.z, b_new);
+    } else if (cfa == 1u) {
+        clean_p = vec4(orig_p.x, r_new, b_new, orig_p.w);
+    } else if (cfa == 2u) {
+        clean_p = vec4(orig_p.x, b_new, r_new, orig_p.w);
+    } else {
+        clean_p = vec4(b_new, orig_p.y, orig_p.z, r_new);
+    }
+
+    plane_out.samples[r0] = (orig_p.x >= gc.clip_level) ? orig_p.x : clean_p.x;
+    plane_out.samples[r0 + 1u] = (orig_p.y >= gc.clip_level) ? orig_p.y : clean_p.y;
+    plane_out.samples[r1] = (orig_p.z >= gc.clip_level) ? orig_p.z : clean_p.z;
+    plane_out.samples[r1 + 1u] = (orig_p.w >= gc.clip_level) ? orig_p.w : clean_p.w;
+}

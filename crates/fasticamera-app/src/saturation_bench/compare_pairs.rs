@@ -144,6 +144,64 @@ pub const PAIRS: &[ComparePair] = &[
         reference: "tav_ref",
         gate: PairGate::BitExact,
     },
+    // Группа `demosaic_video` (`denoise` 07): слитый путь обязан совпасть с разрезанным до округления FMA (≤ 1 кода),
+    // а повтор эталона в конце группы — бит в бит.
+    ComparePair {
+        variant: "dm_bil_fused",
+        reference: "dm_bil_sep",
+        gate: PairGate::AtMostCodes { codes: 1 },
+    },
+    ComparePair {
+        variant: "dm_ha_fused",
+        reference: "dm_ha_sep",
+        gate: PairGate::AtMostCodes { codes: 1 },
+    },
+    ComparePair {
+        variant: "dm_hrc_fused",
+        reference: "dm_hrc_sep",
+        gate: PairGate::AtMostCodes { codes: 1 },
+    },
+    ComparePair {
+        variant: "dm_v4_ref2",
+        reference: "dm_v4_ref",
+        gate: PairGate::BitExact,
+    },
+    // Группа `color_lut_video` (`denoise` 07): отклонение 3D-LUT от точного хвоста на пробнике (сообщается).
+    ComparePair {
+        variant: "cl_lut33_1_ha",
+        reference: "cl_exact_ha",
+        gate: PairGate::ReportOnly,
+    },
+    ComparePair {
+        variant: "cl_lut65_1_ha",
+        reference: "cl_exact_ha",
+        gate: PairGate::ReportOnly,
+    },
+    ComparePair {
+        variant: "cl_lut33_2_ha",
+        reference: "cl_exact_ha",
+        gate: PairGate::ReportOnly,
+    },
+    ComparePair {
+        variant: "cl_lut65_2_ha",
+        reference: "cl_exact_ha",
+        gate: PairGate::ReportOnly,
+    },
+    ComparePair {
+        variant: "cl_lut33_2_ha_fused",
+        reference: "cl_exact_ha",
+        gate: PairGate::ReportOnly,
+    },
+    ComparePair {
+        variant: "cl_lut65_2_ha_fused",
+        reference: "cl_exact_ha",
+        gate: PairGate::ReportOnly,
+    },
+    ComparePair {
+        variant: "cl_lut65_2_hrc_fused",
+        reference: "cl_exact_hrc",
+        gate: PairGate::ReportOnly,
+    },
 ];
 
 /// Откуда у работы картинка для сравнения «эталон и вариант».
@@ -152,6 +210,8 @@ pub enum PictureSource {
     /// Картинка выхода видоискателя: слитого прохода (`ViewfinderSaturation::output_pixels`) или видоискателя через
     /// плоскость (`PlaneViewfinderSaturation::output_pixels`, тот же размер и формат картинки).
     ViewfinderImage,
+    /// Картинка выхода настроенной цепочки V4 (`HeadroomSaturation::output_pixels`).
+    HeadroomV4Image,
     /// Работа картинку для сравнения не отдаёт (только отпечаток).
     NotGiven,
 }
@@ -165,12 +225,12 @@ pub fn picture_source(kind: WorkloadKind) -> PictureSource {
         | WorkloadKind::LookParity { .. }
         | WorkloadKind::PlaneViewfinder { .. }
         | WorkloadKind::PlaneCutUnshaded { .. } => PictureSource::ViewfinderImage,
+        WorkloadKind::HeadroomV4Tuned(_) => PictureSource::HeadroomV4Image,
         WorkloadKind::Scopes { .. }
         | WorkloadKind::ScopesAblated { .. }
         | WorkloadKind::Compositor
         | WorkloadKind::Display { .. }
         | WorkloadKind::HeadroomV4
-        | WorkloadKind::HeadroomV4Tuned(_)
         | WorkloadKind::HeadroomV4WithStage { .. }
         | WorkloadKind::MotionAlign { .. }
         | WorkloadKind::Still
@@ -241,9 +301,9 @@ mod tests {
             let variant = find_entry(pair.variant).expect("вариант в каталоге");
             let reference = find_entry(pair.reference).expect("эталон в каталоге");
             for entry in [variant, reference] {
-                assert_eq!(
+                assert_ne!(
                     picture_source(entry.kind),
-                    PictureSource::ViewfinderImage,
+                    PictureSource::NotGiven,
                     "{}: член пары не отдаёт картинку",
                     entry.name
                 );

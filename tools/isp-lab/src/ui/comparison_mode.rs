@@ -58,6 +58,7 @@ impl ComparisonMode {
         use crate::config::StartView;
         match view {
             StartView::BeforeAfter => Self::BeforeAfter,
+            StartView::SetAVsSetB => Self::TwoSetsShutter,
             StartView::RemovedBySetA => Self::RemovedBySetA,
             StartView::RemovedBySetB => Self::RemovedBySetB,
             StartView::Alignment => Self::AlignmentDifference,

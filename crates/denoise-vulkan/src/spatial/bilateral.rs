@@ -41,17 +41,26 @@ pub(crate) struct BilateralBackend {
 impl BilateralBackend {
     /// Создать пайплайн двустороннего фильтра и рассчитать сетку групп под `plane_extent`.
     pub(crate) fn new(context: &GpuContext, plane_extent: vk::Extent2D, frame_slots: usize) -> Result<Self, GpuError> {
-        let local = LocalSize::new(BILATERAL_LOCAL_X, BILATERAL_LOCAL_Y)?;
-        local.validate_for_device(context)?;
-        let pipeline = create_spatial_pipeline(
+        Self::new_with_shader(
             context,
             "denoise_spatial_bilateral",
             blobs::SPATIAL_BILATERAL_COMP,
-            &BILATERAL_BINDINGS,
-            local,
-            0,
+            plane_extent,
             frame_slots,
-        )?;
+        )
+    }
+
+    /// Создать однопроходный 5×5 фильтр в `shared`-памяти с заданным SPIR-V (`Bilateral` или `ChromaOnlyHalfRes`).
+    pub(crate) fn new_with_shader(
+        context: &GpuContext,
+        label: &'static str,
+        spirv: &'static [u8],
+        plane_extent: vk::Extent2D,
+        frame_slots: usize,
+    ) -> Result<Self, GpuError> {
+        let local = LocalSize::new(BILATERAL_LOCAL_X, BILATERAL_LOCAL_Y)?;
+        local.validate_for_device(context)?;
+        let pipeline = create_spatial_pipeline(context, label, spirv, &BILATERAL_BINDINGS, local, 0, frame_slots)?;
         let cell_extent = vk::Extent2D {
             width: plane_extent.width / 2,
             height: plane_extent.height / 2,

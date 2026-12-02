@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use super::error::QualityError;
 use super::timing::HeadroomPass;
-use super::tuning::HeadroomTuning;
+use super::tuning::{DemosaicOutputCoupling, HeadroomTuning, OutputColorTail, StabilizerMock};
 use crate::lens_shading_map::LensShadingMapLimits;
 use crate::look::LookLutLimits;
 
@@ -189,18 +189,49 @@ impl VideoHeadroomConfig {
         self.temporal_denoise.validate()
     }
 
-    /// Опыты вывода (отключение стадий, зафиксированная модель основы, макет стабилизатора) встроены только в
-    /// 10-битный выходной проход. Явный fp16 вместе с таким опытом — ошибка конфига: иначе опыт молча не действует и
-    /// замер показывает «стадия стоит 0» (находка аудита I3-06). Откат `PreferTenBitUnorm` → fp16 на устройстве без
-    /// 10-битного storage виден только по цели приёмника — его отвергает запись кадра до первой команды.
+    /// Опыты вывода, 3D-LUT и слитый выход работают только с 10-битным приёмником (`A2B10G10R10Unorm`).
+    /// Также проверяются недопустимые сочетания: `FusedDirect` требует однопроходного демозаика без временного
+    /// шумодава и макета стабилизатора, а `LogShaperLut` несовместим с маской пропуска стадий и стабилизатором.
     fn check_output_experiment_format(&self) -> Result<(), QualityError> {
-        if self.output_format == QualityOutputFormat::HalfFloat && self.tuning.is_output_experiment() {
+        if self.output_format == QualityOutputFormat::HalfFloat && self.tuning.requires_ten_bit_output() {
             return Err(QualityError::InvalidConfig {
                 what: format!(
-                    "опыт вывода {:?} действует только на 10-битном выходе, а output_format = half_float",
+                    "опыт/режим {:?} действует только на 10-битном выходе, а output_format = half_float",
                     self.tuning
                 ),
             });
+        }
+        if self.tuning.coupling == DemosaicOutputCoupling::FusedDirect {
+            if !self.tuning.demosaic.is_single_pass() {
+                return Err(QualityError::InvalidConfig {
+                    what: format!(
+                        "слитый выход FusedDirect требует однопроходного демозаика, задан {:?}",
+                        self.tuning.demosaic
+                    ),
+                });
+            }
+            if self.temporal_denoise.enabled {
+                return Err(QualityError::InvalidConfig {
+                    what: "слитый выход FusedDirect несовместим с temporal_denoise".to_owned(),
+                });
+            }
+            if self.tuning.stabilizer_mock != StabilizerMock::Off {
+                return Err(QualityError::InvalidConfig {
+                    what: "слитый выход FusedDirect несовместим с макетом стабилизатора".to_owned(),
+                });
+            }
+        }
+        if matches!(self.tuning.color_tail, OutputColorTail::LogShaperLut { .. }) {
+            if self.tuning.output_skips.any() {
+                return Err(QualityError::InvalidConfig {
+                    what: "3D-LUT цветового хвоста несовместима с маской пропуска стадий output_skips".to_owned(),
+                });
+            }
+            if self.tuning.stabilizer_mock != StabilizerMock::Off {
+                return Err(QualityError::InvalidConfig {
+                    what: "3D-LUT цветового хвоста несовместима с макетом стабилизатора".to_owned(),
+                });
+            }
         }
         Ok(())
     }
@@ -216,14 +247,28 @@ impl VideoHeadroomConfig {
         }
     }
 
-    /// Проходы, которые цепочка записывает с такими настройками, в порядке исполнения (метки времени): шумодав — только
-    /// если включён. Стадии над мозаикой здесь нет: её подаёт кадр ([`super::MosaicStageSlot`]), а не конфиг.
+    /// Проходы установившегося кадра, которые цепочка записывает с такими настройками, в порядке исполнения:
+    /// одноразовые (`LutBake`) и подаваемые кадром (`MosaicStage`) здесь не перечисляются.
     pub fn active_passes(&self) -> Vec<HeadroomPass> {
-        HeadroomPass::ORDER
-            .into_iter()
-            .filter(|pass| *pass != HeadroomPass::MosaicStage)
-            .filter(|pass| self.temporal_denoise.enabled || *pass != HeadroomPass::TemporalDenoise)
-            .collect()
+        let mut passes = vec![HeadroomPass::Levels];
+        if self.tuning.coupling == DemosaicOutputCoupling::FusedDirect {
+            passes.push(HeadroomPass::FusedDemosaicOutput);
+            return passes;
+        }
+        if self.tuning.demosaic.is_single_pass() {
+            passes.push(HeadroomPass::SinglePassDemosaic);
+        } else {
+            passes.extend(
+                super::demosaic::MenonPass::ORDER
+                    .into_iter()
+                    .map(HeadroomPass::Demosaic),
+            );
+        }
+        if self.temporal_denoise.enabled {
+            passes.push(HeadroomPass::TemporalDenoise);
+        }
+        passes.push(HeadroomPass::Output);
+        passes
     }
 
     /// Размер рабочей группы как `LocalSize` (ноль и больше 1024 нитей — ошибка конфига).
@@ -283,11 +328,53 @@ mod tests {
         let reference = VideoHeadroomConfig {
             temporal_denoise: TemporalDenoiseConfig {
                 enabled: true,
-                ..VideoHeadroomConfig::default().temporal_denoise
+                ..TemporalDenoiseConfig::default()
             },
             ..VideoHeadroomConfig::default()
         };
-        assert!(reference.active_passes().contains(&HeadroomPass::TemporalDenoise));
+        let with_prototype = reference.active_passes();
+        assert_eq!(with_prototype.len(), default_passes.len() + 1);
+        assert!(with_prototype.contains(&HeadroomPass::TemporalDenoise));
+    }
+
+    #[test]
+    fn active_passes_follow_demosaic_and_coupling_modes() {
+        let product = VideoHeadroomConfig::default().active_passes();
+        assert_eq!(product.len(), 10);
+        assert!(!product.contains(&HeadroomPass::SinglePassDemosaic));
+        assert!(!product.contains(&HeadroomPass::FusedDemosaicOutput));
+
+        let sep = VideoHeadroomConfig {
+            tuning: HeadroomTuning {
+                demosaic: super::super::tuning::DemosaicVariant::HamiltonAdams,
+                ..HeadroomTuning::PRODUCT
+            },
+            ..VideoHeadroomConfig::default()
+        }
+        .active_passes();
+        assert_eq!(
+            sep,
+            vec![
+                HeadroomPass::Levels,
+                HeadroomPass::SinglePassDemosaic,
+                HeadroomPass::Output
+            ]
+        );
+
+        let fused = VideoHeadroomConfig {
+            tuning: HeadroomTuning {
+                demosaic: super::super::tuning::DemosaicVariant::HalfResGuided,
+                coupling: DemosaicOutputCoupling::FusedDirect,
+                color_tail: OutputColorTail::LogShaperLut {
+                    size: super::super::tuning::LutGridSize::Grid33,
+                    white_scheme: super::super::tuning::LutWhiteScheme::DualCenterCorner,
+                },
+                ..HeadroomTuning::PRODUCT
+            },
+            ..VideoHeadroomConfig::default()
+        }
+        .active_passes();
+        assert_eq!(fused, vec![HeadroomPass::Levels, HeadroomPass::FusedDemosaicOutput]);
     }
 
     /// I3-06: явный fp16 + опыт вывода — различимая ошибка конфига; fp16 без опыта и опыт на 10 битах — годны.

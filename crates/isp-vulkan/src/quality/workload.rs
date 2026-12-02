@@ -29,17 +29,18 @@ use gpu_vulkan::host_buffer::{HostBuffer, HostBufferUsage};
 use super::config::VideoHeadroomConfig;
 use super::demosaic::{MenonPass, QualityDemosaic};
 use super::error::QualityError;
+use super::fast_video::{ColorLutCache, FastTailPass, PendingLutBake};
 use super::frame_params::{
     CfaCode, FRAME_PARAMETERS_BYTES, OutputWindowOrigin, check_supported, frame_parameter_bytes,
 };
 use super::input::{VideoFrameInput, source_addressing};
-use super::mosaic_stage::{MosaicStageFrame, MosaicStageSlot, StageRoute};
+use super::mosaic_stage::{MosaicStageAccess, MosaicStageFrame, MosaicStageSlot, StageRoute};
 use super::pass::PassPushConstants;
 use super::planes::QualityPlanes;
 use super::stages::{LevelsStage, OutputStage, OutputUniforms};
 use super::temporal::{HistoryUse, TemporalDenoise};
 use super::timing::{FRAME_START_POINT, HeadroomPass, HeadroomTimingCollect, point_labels, timings_from_collect};
-use super::tuning::DemosaicVariant;
+use super::tuning::{DemosaicVariant, OutputColorTail};
 use crate::frame_style::FrameStyleBuffers;
 use crate::lens_shading_map::LensShadingMapBuffer;
 use crate::plane_meaning::{PlaneMeaning, PlaneMeaningFacts, PlaneMeaningSlots};
@@ -63,6 +64,8 @@ pub enum HeadroomRecordOutcome {
 pub struct VideoHeadroomWorkload {
     timestamps: GpuTimestamps,
     output: OutputStage,
+    fast_tail: Option<FastTailPass>,
+    lut_cache: Option<ColorLutCache>,
     levels: LevelsStage,
     temporal: Option<TemporalDenoise>,
     demosaic: QualityDemosaic,
@@ -98,11 +101,14 @@ impl VideoHeadroomWorkload {
         let demosaic = match config.tuning.demosaic {
             DemosaicVariant::Reference => QualityDemosaic::new(context, extent, local, slots)?,
             DemosaicVariant::Probe(probe) => QualityDemosaic::new_with_probe(context, extent, local, slots, probe)?,
+            variant => {
+                QualityDemosaic::new_single_pass(context, extent, local, slots, variant, config.tuning.coupling)?
+            }
         };
         let temporal = if config.temporal_denoise.enabled {
             Some(TemporalDenoise::new(
                 context,
-                demosaic.planes().linear_rgb(),
+                demosaic.planes().linear_rgb()?,
                 extent,
                 config.temporal_denoise,
                 local,
@@ -111,6 +117,17 @@ impl VideoHeadroomWorkload {
         } else {
             None
         };
+        let lut_cache = match config.tuning.color_tail {
+            OutputColorTail::Exact => None,
+            OutputColorTail::LogShaperLut { size, white_scheme } => Some(ColorLutCache::new(
+                context,
+                slots,
+                size.size(),
+                white_scheme,
+                config.tuning,
+            )?),
+        };
+        let fast_tail = FastTailPass::try_new(context, local, slots, config.tuning)?;
         let frame_parameters = (0..slots)
             .map(|_| HostBuffer::new(context, FRAME_PARAMETERS_BYTES, HostBufferUsage::UniformParameters))
             .collect::<Result<Vec<_>, _>>()?;
@@ -123,7 +140,9 @@ impl VideoHeadroomWorkload {
         Ok(Self {
             timestamps: GpuTimestamps::new(context, slots, &point_labels())?,
             output: OutputStage::new(context, local, slots, config.tuning)?,
-            levels: LevelsStage::new(context, local, slots)?,
+            fast_tail,
+            lut_cache,
+            levels: LevelsStage::new(context, local, slots, config.tuning.levels)?,
             temporal,
             demosaic,
             frame_parameters,
@@ -148,6 +167,11 @@ impl VideoHeadroomWorkload {
     /// Плоскости демозаика (диагностика и тесты: линейный RGB камеры последнего кадра).
     pub fn planes(&self) -> &QualityPlanes {
         self.demosaic.planes()
+    }
+
+    /// Память 3D-LUT кэша (0, если используется точный цветовой хвост).
+    pub fn lut_gpu_bytes(&self) -> u64 {
+        self.lut_cache.as_ref().map_or(0, ColorLutCache::gpu_bytes)
     }
 
     /// Шумодав (если включён): история и её состояние.
@@ -207,12 +231,10 @@ impl VideoHeadroomWorkload {
             });
         }
         let cfa = CfaCode::from_pattern(input.params.pattern);
+        let frame_bytes = frame_parameter_bytes(input.params, addressing, OutputWindowOrigin::WHOLE_FRAME);
         // Uniform и наборы слота свободны от GPU — контракт слота; это ещё не команды.
         let parameters = &mut self.frame_parameters[frame_slot];
-        parameters.write_bytes(
-            0,
-            &frame_parameter_bytes(input.params, addressing, OutputWindowOrigin::WHOLE_FRAME),
-        )?;
+        parameters.write_bytes(0, &frame_bytes)?;
         let parameters_binding = parameters.binding();
         // Основа тона, цвет вида и таблица слота; таблица больше буфера — ошибка кадра ДО команд.
         let style = &mut self.style_buffers[frame_slot];
@@ -237,12 +259,15 @@ impl VideoHeadroomWorkload {
         // Режим стадии — ДО привязки уровней: от него зависит, в какую плоскость они пишут. Спрашивается один раз
         // на кадр, и та же раскладка идёт в проверку и в запись стадии.
         let route = StageRoute::for_slot(&mosaic_stage);
+        if route == StageRoute::Stage(MosaicStageAccess::ReadNeighbours) {
+            self.demosaic.planes_mut().ensure_neighbour_scratch(&self.context)?;
+        }
         self.levels.bind_and_check(
             frame_slot,
             input.source,
             parameters_binding,
             shading_binding,
-            self.demosaic.planes().plane(route.levels_output()),
+            self.demosaic.planes().plane(route.levels_output())?,
             &levels_push,
         )?;
         self.demosaic.check_all(frame_slot, cfa)?;
@@ -252,7 +277,21 @@ impl VideoHeadroomWorkload {
         if let Some(temporal) = &self.temporal {
             temporal.check(frame_slot)?;
         }
-        self.output.check(sink_description.format, extent)?;
+        let output_uniforms = OutputUniforms {
+            frame_parameters: parameters_binding,
+            style: style_bindings,
+            lens_shading_map: shading_binding,
+        };
+        let pending_lut_bake = if let Some(cache) = &mut self.lut_cache {
+            cache.prepare_if_dirty(frame_slot, input.params, extent, &frame_bytes, output_uniforms)?
+        } else {
+            None
+        };
+        if let Some(fast) = &self.fast_tail {
+            fast.check(sink_description.format, extent, cfa)?;
+        } else {
+            self.output.check(sink_description.format, extent)?;
+        }
 
         // --- Первая команда: подготовка цели приёмником ---
         let FrameSinkGrant::Ready(target) = sink.begin_frame(command_buffer, frame_slot)? else {
@@ -270,13 +309,10 @@ impl VideoHeadroomWorkload {
                 mosaic_stage: &mut mosaic_stage,
                 route,
                 meaning: meaning.as_ref(),
+                pending_lut_bake,
             },
             &levels_push,
-            OutputUniforms {
-                frame_parameters: parameters_binding,
-                style: style_bindings,
-                lens_shading_map: shading_binding,
-            },
+            output_uniforms,
             &target,
         );
         match recorded {
@@ -314,6 +350,12 @@ impl VideoHeadroomWorkload {
         }
         self.levels.release_slot_after_fence(frame_slot)?;
         self.output.release_slot_after_fence(frame_slot)?;
+        if let Some(cache) = &self.lut_cache {
+            cache.release_slot_after_fence(frame_slot)?;
+        }
+        if let Some(fast) = &self.fast_tail {
+            fast.release_slot_after_fence(frame_slot)?;
+        }
         Ok(timings_from_collect(self.timestamps.try_collect(frame_slot)?))
     }
 
@@ -332,6 +374,7 @@ impl VideoHeadroomWorkload {
             mosaic_stage,
             route,
             meaning,
+            pending_lut_bake,
         } = frame;
         let extent = self.extent();
         let cfa = levels_push.cfa;
@@ -357,10 +400,41 @@ impl VideoHeadroomWorkload {
             self.mark_pass_done(command_buffer, frame_slot, HeadroomPass::MosaicStage)?;
         }
 
-        for pass in MenonPass::ORDER {
+        if let (Some(pending), Some(cache)) = (pending_lut_bake, &mut self.lut_cache) {
             record_compute_pass_dependency(&self.context, command_buffer);
-            self.demosaic.record_pass(command_buffer, frame_slot, pass, cfa)?;
-            self.mark_pass_done(command_buffer, frame_slot, HeadroomPass::Demosaic(pass))?;
+            cache.record_bake(command_buffer, frame_slot, pending)?;
+            self.mark_pass_done(command_buffer, frame_slot, HeadroomPass::LutBake)?;
+        }
+
+        if self.fast_tail.as_ref().is_some_and(FastTailPass::is_fused) {
+            record_compute_pass_dependency(&self.context, command_buffer);
+            let Some(fast) = &mut self.fast_tail else {
+                unreachable!("fast_tail проверен выше");
+            };
+            fast.record_fused(
+                command_buffer,
+                frame_slot,
+                self.demosaic.planes().mosaic(),
+                output_uniforms,
+                self.lut_cache.as_ref(),
+                target,
+                extent,
+                cfa,
+            )?;
+            self.mark_pass_done(command_buffer, frame_slot, HeadroomPass::FusedDemosaicOutput)?;
+            return Ok(None);
+        }
+
+        if self.demosaic.is_single_pass() {
+            record_compute_pass_dependency(&self.context, command_buffer);
+            self.demosaic.record_single_pass(command_buffer, frame_slot, cfa)?;
+            self.mark_pass_done(command_buffer, frame_slot, HeadroomPass::SinglePassDemosaic)?;
+        } else {
+            for pass in MenonPass::ORDER {
+                record_compute_pass_dependency(&self.context, command_buffer);
+                self.demosaic.record_pass(command_buffer, frame_slot, pass, cfa)?;
+                self.mark_pass_done(command_buffer, frame_slot, HeadroomPass::Demosaic(pass))?;
+            }
         }
 
         let history = match &mut self.temporal {
@@ -377,10 +451,25 @@ impl VideoHeadroomWorkload {
         record_compute_pass_dependency(&self.context, command_buffer);
         let linear = match &self.temporal {
             Some(temporal) => temporal.output(),
-            None => self.demosaic.planes().linear_rgb(),
+            None => self.demosaic.planes().linear_rgb()?,
         };
-        self.output
-            .record(command_buffer, frame_slot, linear, output_uniforms, target, extent)?;
+        match (&mut self.fast_tail, &self.lut_cache) {
+            (Some(fast), Some(cache)) => {
+                fast.record_separate(
+                    command_buffer,
+                    frame_slot,
+                    linear,
+                    output_uniforms,
+                    cache,
+                    target,
+                    extent,
+                )?;
+            }
+            _ => {
+                self.output
+                    .record(command_buffer, frame_slot, linear, output_uniforms, target, extent)?;
+            }
+        }
         self.mark_pass_done(command_buffer, frame_slot, HeadroomPass::Output)?;
         Ok(history)
     }
@@ -397,7 +486,7 @@ impl VideoHeadroomWorkload {
         // Сюда зовут только при поданной стадии, а `route` выведен из того же слота: `NoStage` здесь — дефект
         // цепочки. Отказ кадра, а не паника и не молчаливый пропуск стадии.
         let planes = route
-            .stage_planes(self.demosaic.planes())
+            .stage_planes(self.demosaic.planes())?
             .ok_or_else(|| QualityError::InvalidInput {
                 what: "стадия подана, а раскладка плоскостей кадра — без стадии (дефект цепочки V4)".to_owned(),
             })?;
@@ -439,6 +528,8 @@ struct FramePasses<'input, 'source, 'stage> {
     route: StageRoute,
     /// Смысл мозаики (`None` — стадии нет).
     meaning: Option<&'input PlaneMeaning>,
+    /// Предстоящая выпечка 3D-LUT (если кэш пуст или сменился стиль).
+    pending_lut_bake: Option<PendingLutBake>,
 }
 
 /// Цель, выданная приёмником, совпадает с его описанием и пригодна для записи compute-шейдером.

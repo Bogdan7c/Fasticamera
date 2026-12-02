@@ -528,6 +528,7 @@ fn start_preset_selects_the_view_the_tab_and_asks_for_measures_only_with_an_open
         set_a_file: None,
         frame: Some(7),
         path: crate::config::StartPath::Quality,
+        ..StartPreset::default()
     };
     let mut without_series = state_in(&root);
     without_series.drain_commands();

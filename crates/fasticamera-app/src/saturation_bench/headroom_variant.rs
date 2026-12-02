@@ -2,13 +2,18 @@
 //!
 //! Отдельный модуль (как `viewfinder_variant` для видоискателя): каталог не знает GPU, а настройки не знают каталога.
 
+use camera_contract::geometry::PixelSize;
 use isp_vulkan::quality::{
-    DemosaicProbe, DemosaicVariant, HeadroomTuning, OutputStageSkips, OutputToneModel, StabilizerMock,
-    VideoHeadroomConfig, WorkgroupSizeConfig,
+    DemosaicOutputCoupling, DemosaicProbe, DemosaicVariant, HeadroomTuning, LevelsVariant, LutGridSize, LutWhiteScheme,
+    OutputColorTail, OutputStageSkips, OutputToneModel, StabilizerMock, VideoHeadroomConfig, WorkgroupSizeConfig,
 };
+use isp_vulkan::saturation::HeadroomSaturationConfig;
 
 use super::catalog::WorkloadKind;
-use super::headroom_tuning::{DemosaicChoice, HeadroomExperiment, OutputSkipChoice, StabilizerChoice, ToneModelChoice};
+use super::headroom_tuning::{
+    ColorTailChoice, CouplingChoice, DemosaicChoice, HeadroomExperiment, HeadroomFrameSize, LevelsChoice,
+    LutSizeChoice, LutWhiteChoice, OutputSkipChoice, StabilizerChoice, ToneModelChoice,
+};
 
 /// Применяет опыт к продуктовым настройкам цепочки V4 (то, чего опыт не задаёт, остаётся как есть).
 pub fn apply(experiment: HeadroomExperiment, config: &mut VideoHeadroomConfig) {
@@ -17,6 +22,27 @@ pub fn apply(experiment: HeadroomExperiment, config: &mut VideoHeadroomConfig) {
     }
     config.tuning = HeadroomTuning {
         demosaic: demosaic_variant(experiment.demosaic),
+        levels: match experiment.levels {
+            LevelsChoice::PerSample => LevelsVariant::PerSample,
+            LevelsChoice::Cell2x2 => LevelsVariant::Cell2x2,
+        },
+        color_tail: match experiment.color_tail {
+            ColorTailChoice::Exact => OutputColorTail::Exact,
+            ColorTailChoice::LogShaperLut { size, white } => OutputColorTail::LogShaperLut {
+                size: match size {
+                    LutSizeChoice::Grid33 => LutGridSize::Grid33,
+                    LutSizeChoice::Grid65 => LutGridSize::Grid65,
+                },
+                white_scheme: match white {
+                    LutWhiteChoice::SingleCenter => LutWhiteScheme::SingleCenter,
+                    LutWhiteChoice::DualCenterCorner => LutWhiteScheme::DualCenterCorner,
+                },
+            },
+        },
+        coupling: match experiment.coupling {
+            CouplingChoice::SeparatePlanes => DemosaicOutputCoupling::SeparatePlanes,
+            CouplingChoice::FusedDirect => DemosaicOutputCoupling::FusedDirect,
+        },
         output_skips: output_skips(experiment.output_skips),
         output_tone_model: match experiment.tone_model {
             ToneModelChoice::Dynamic => OutputToneModel::Dynamic,
@@ -29,20 +55,42 @@ pub fn apply(experiment: HeadroomExperiment, config: &mut VideoHeadroomConfig) {
     };
 }
 
+/// Целевой размер кадра опыта стенда V4.
+pub const fn frame_size_for(choice: HeadroomFrameSize) -> PixelSize {
+    match choice {
+        HeadroomFrameSize::Video4k60 => PixelSize::new(4096, 2304),
+        HeadroomFrameSize::Viewfinder12Mp => PixelSize::new(4096, 3072),
+    }
+}
+
 /// Метки проходов работы стенда V4 (продуктовой или с опытом): тесты сверяют по ним строки отчёта.
 pub fn pass_labels(kind: WorkloadKind) -> Vec<&'static str> {
     let experiment = match kind {
         WorkloadKind::HeadroomV4Tuned(experiment) => experiment,
         _ => HeadroomExperiment::PRODUCT,
     };
-    let mut config = isp_vulkan::saturation::HeadroomSaturationConfig::default();
+    let mut config = HeadroomSaturationConfig::default();
     apply(experiment, &mut config.headroom);
-    config.pass_labels()
+    if experiment.spatial_stage.is_some() {
+        isp_vulkan::quality::HeadroomPass::ORDER
+            .into_iter()
+            .filter(|pass| {
+                config.headroom.active_passes().contains(pass)
+                    || *pass == isp_vulkan::quality::HeadroomPass::MosaicStage
+            })
+            .map(|pass| pass.label())
+            .collect()
+    } else {
+        config.pass_labels()
+    }
 }
 
 fn demosaic_variant(choice: DemosaicChoice) -> DemosaicVariant {
     match choice {
         DemosaicChoice::Real => DemosaicVariant::Reference,
+        DemosaicChoice::Bilinear => DemosaicVariant::Bilinear,
+        DemosaicChoice::HamiltonAdams => DemosaicVariant::HamiltonAdams,
+        DemosaicChoice::HalfResGuided => DemosaicVariant::HalfResGuided,
         DemosaicChoice::ProbeEmpty => DemosaicVariant::Probe(DemosaicProbe::Empty),
         DemosaicChoice::ProbeCopyF32 => DemosaicVariant::Probe(DemosaicProbe::CopyF32),
         DemosaicChoice::ProbeCopyHalf => DemosaicVariant::Probe(DemosaicProbe::CopyHalf),

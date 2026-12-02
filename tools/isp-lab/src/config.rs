@@ -67,6 +67,8 @@ pub enum StartView {
     /// «До / после» шторкой.
     #[default]
     BeforeAfter,
+    /// Два набора A / B шторкой (`--start-view a-vs-b`).
+    SetAVsSetB,
     /// Что убрал набор A.
     RemovedBySetA,
     /// Что убрал набор B.
@@ -116,6 +118,12 @@ pub struct StartPreset {
     pub run_measures: bool,
     /// Файл набора из каталога наборов, который загрузить в набор A при запуске (`--start-set-a <имя>`).
     pub set_a_file: Option<String>,
+    /// Файл набора из каталога наборов, который загрузить в набор B при запуске (`--start-set-b <имя>`).
+    pub set_b_file: Option<String>,
+    /// Демозаик стороны A (`--demosaic-a menon|ha|hrc|bilinear`).
+    pub demosaic_a: crate::engine::api::LabDemosaic,
+    /// Демозаик стороны B (`--demosaic-b menon|ha|hrc|bilinear`).
+    pub demosaic_b: crate::engine::api::LabDemosaic,
     /// Кадр, на который перемотать после открытия серии (`--start-frame <N>`).
     pub frame: Option<u64>,
 }
@@ -274,6 +282,7 @@ impl LabConfig {
                     let text = value()?;
                     start.view = match text.as_str() {
                         "before-after" => StartView::BeforeAfter,
+                        "a-vs-b" => StartView::SetAVsSetB,
                         "removed-a" => StartView::RemovedBySetA,
                         "removed-b" => StartView::RemovedBySetB,
                         "alignment" => StartView::Alignment,
@@ -284,7 +293,7 @@ impl LabConfig {
                             return Err(ConfigError::NotAChoice {
                                 argument: argument.clone(),
                                 value: text,
-                                allowed: "before-after, removed-a, removed-b, alignment, alignment-shutter, \
+                                allowed: "before-after, a-vs-b, removed-a, removed-b, alignment, alignment-shutter, \
                                           alignment-overlay, count-map-a",
                             });
                         }
@@ -321,6 +330,27 @@ impl LabConfig {
                 }
                 "--run-measures" => start.run_measures = true,
                 "--start-set-a" => start.set_a_file = Some(value()?),
+                "--start-set-b" => start.set_b_file = Some(value()?),
+                "--demosaic-a" => {
+                    let text = value()?;
+                    start.demosaic_a = crate::engine::api::LabDemosaic::from_cli_name(&text).ok_or_else(|| {
+                        ConfigError::NotAChoice {
+                            argument: argument.clone(),
+                            value: text,
+                            allowed: "menon, ha, hrc, bilinear",
+                        }
+                    })?;
+                }
+                "--demosaic-b" => {
+                    let text = value()?;
+                    start.demosaic_b = crate::engine::api::LabDemosaic::from_cli_name(&text).ok_or_else(|| {
+                        ConfigError::NotAChoice {
+                            argument: argument.clone(),
+                            value: text,
+                            allowed: "menon, ha, hrc, bilinear",
+                        }
+                    })?;
+                }
                 "--start-frame" => {
                     let text = value()?;
                     start.frame = Some(text.parse().map_err(|_| ConfigError::NotANumber {
@@ -419,6 +449,9 @@ mod tests {
                 tab: StartTab::Measures,
                 run_measures: true,
                 set_a_file: Some("echo-weak".to_owned()),
+                set_b_file: None,
+                demosaic_a: crate::engine::api::LabDemosaic::Menon,
+                demosaic_b: crate::engine::api::LabDemosaic::Menon,
                 frame: Some(5),
                 path: StartPath::Viewfinder,
             }

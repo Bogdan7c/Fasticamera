@@ -16,7 +16,7 @@ use super::error::QualityError;
 use super::frame_params::CfaCode;
 use super::pass::{PassPushConstants, QualityPass};
 use super::planes::{PlaneSlot, QualityPlanes};
-use super::tuning::DemosaicProbe;
+use super::tuning::{DemosaicOutputCoupling, DemosaicProbe, DemosaicVariant};
 use crate::shaders::blobs;
 
 /// Проход демозаика (в порядке исполнения).
@@ -174,27 +174,28 @@ pub(crate) fn create_pass_pipelines_with(
             })
             .collect();
         let mut pipeline = QualityPass::new(context, pass.label(), spirv_for(pass)?, &kinds, local, frame_slots)?;
-        let writes: Vec<BindingWrite> = (0_u32..)
+        let writes = (0_u32..)
             .zip(accesses)
-            .map(|(binding, access)| BindingWrite {
-                binding,
-                resource: match *access {
-                    PlaneAccess::Read(slot) => planes.plane(slot).read_only_binding(),
-                    PlaneAccess::Write(slot) => planes.plane(slot).read_write_binding(),
-                },
+            .map(|(binding, access)| {
+                let resource = match *access {
+                    PlaneAccess::Read(slot) => planes.plane(slot)?.read_only_binding(),
+                    PlaneAccess::Write(slot) => planes.plane(slot)?.read_write_binding(),
+                };
+                Ok(BindingWrite { binding, resource })
             })
-            .collect();
+            .collect::<Result<Vec<_>, GpuError>>()?;
         pipeline.bind_all_slots(&writes)?;
         passes.push((pass, pipeline));
     }
     Ok(passes)
 }
 
-/// Демозаик Menon 2007 на GPU: владеет плоскостями и пайплайнами проходов.
+/// Демозаик на GPU: 8-проходный Menon 2007 (или проба) либо однопроходный кандидат, владеет плоскостями.
 ///
 /// Порядок полей = порядок уничтожения: пайплайны (их наборы ссылаются на плоскости) → плоскости.
 pub struct QualityDemosaic {
     passes: Vec<(MenonPass, QualityPass)>,
+    single_pass: Option<QualityPass>,
     planes: QualityPlanes,
 }
 
@@ -205,7 +206,7 @@ impl std::fmt::Debug for QualityDemosaic {
 }
 
 impl QualityDemosaic {
-    /// Создаёт плоскости размера `extent` и пайплайны; привязки плоскостей пишутся сразу во все слоты.
+    /// Создаёт плоскости размера `extent` и пайплайны Menon; привязки плоскостей пишутся сразу во все слоты.
     pub fn new(
         context: &GpuContext,
         extent: vk::Extent2D,
@@ -214,7 +215,11 @@ impl QualityDemosaic {
     ) -> Result<Self, QualityError> {
         let planes = QualityPlanes::new(context, extent)?;
         let passes = create_pass_pipelines(context, &planes, local, frame_slots)?;
-        Ok(Self { passes, planes })
+        Ok(Self {
+            passes,
+            single_pass: None,
+            planes,
+        })
     }
 
     /// Как [`Self::new`], но проходы заменены пробами `probe` (замер цены памяти и запуска групп; картинка бессмысленна).
@@ -235,12 +240,90 @@ impl QualityDemosaic {
                     what: format!("для прохода {pass:?} нет пробы {probe:?}"),
                 })
         })?;
-        Ok(Self { passes, planes })
+        Ok(Self {
+            passes,
+            single_pass: None,
+            planes,
+        })
+    }
+
+    /// Создаёт плоскости и (если выход раздельный) однопроходный пайплайн демозаика для кандидата `variant`.
+    pub(crate) fn new_single_pass(
+        context: &GpuContext,
+        extent: vk::Extent2D,
+        local: LocalSize,
+        frame_slots: usize,
+        variant: DemosaicVariant,
+        coupling: DemosaicOutputCoupling,
+    ) -> Result<Self, QualityError> {
+        let (label, spirv): (&str, &[u8]) = match variant {
+            DemosaicVariant::Bilinear => ("v4_demosaic_bilinear", blobs::V4_DEMOSAIC_BILINEAR_COMP),
+            DemosaicVariant::HamiltonAdams => ("v4_demosaic_hamilton_adams", blobs::V4_DEMOSAIC_HAMILTON_ADAMS_COMP),
+            DemosaicVariant::HalfResGuided => ("v4_demosaic_half_res_guided", blobs::V4_DEMOSAIC_HALF_RES_GUIDED_COMP),
+            DemosaicVariant::Reference | DemosaicVariant::Probe(_) => {
+                return Err(QualityError::InvalidConfig {
+                    what: format!("вариант {variant:?} не является однопроходным демозаиком"),
+                });
+            }
+        };
+        match coupling {
+            DemosaicOutputCoupling::FusedDirect => {
+                let planes = QualityPlanes::new_fused_only(context, extent)?;
+                Ok(Self {
+                    passes: Vec::new(),
+                    single_pass: None,
+                    planes,
+                })
+            }
+            DemosaicOutputCoupling::SeparatePlanes => {
+                let planes = QualityPlanes::new_single_pass_separate(context, extent)?;
+                let bindings = [
+                    BindingKind::ReadOnlyStorageBuffer,
+                    BindingKind::ReadWriteStorageBuffer,
+                    BindingKind::ReadWriteStorageBuffer,
+                    BindingKind::ReadWriteStorageBuffer,
+                ];
+                let mut pipeline = QualityPass::new(context, label, spirv, &bindings, local, frame_slots)?;
+                let writes = [
+                    BindingWrite {
+                        binding: 0,
+                        resource: planes.plane(PlaneSlot::Mosaic)?.read_only_binding(),
+                    },
+                    BindingWrite {
+                        binding: 1,
+                        resource: planes.plane(PlaneSlot::Red)?.read_write_binding(),
+                    },
+                    BindingWrite {
+                        binding: 2,
+                        resource: planes.plane(PlaneSlot::Green)?.read_write_binding(),
+                    },
+                    BindingWrite {
+                        binding: 3,
+                        resource: planes.plane(PlaneSlot::Blue)?.read_write_binding(),
+                    },
+                ];
+                pipeline.bind_all_slots(&writes)?;
+                Ok(Self {
+                    passes: Vec::new(),
+                    single_pass: Some(pipeline),
+                    planes,
+                })
+            }
+        }
     }
 
     /// Плоскости (мозаика — вход, `linear_rgb` — итог).
     pub fn planes(&self) -> &QualityPlanes {
         &self.planes
+    }
+
+    pub(crate) fn planes_mut(&mut self) -> &mut QualityPlanes {
+        &mut self.planes
+    }
+
+    /// Однопроходный режим (не 8-проходный Menon).
+    pub(crate) fn is_single_pass(&self) -> bool {
+        self.passes.is_empty()
     }
 
     /// Проверяет dispatch всех проходов слота без записи команд (звать до первой команды кадра).
@@ -249,7 +332,29 @@ impl QualityDemosaic {
         for (_, pipeline) in &self.passes {
             pipeline.check(frame_slot, &push)?;
         }
+        if let Some(single) = &self.single_pass {
+            single.check(frame_slot, &push)?;
+        }
         Ok(())
+    }
+
+    /// Записывает однопроходный демозаик (при раздельном выходе).
+    pub(crate) fn record_single_pass(
+        &self,
+        command_buffer: vk::CommandBuffer,
+        frame_slot: usize,
+        cfa: CfaCode,
+    ) -> Result<(), GpuError> {
+        let Some(single) = &self.single_pass else {
+            return Err(GpuError::InvalidState {
+                what: "однопроходный демозаик не создан".to_owned(),
+            });
+        };
+        single.record(
+            command_buffer,
+            frame_slot,
+            &PassPushConstants::geometry(self.planes.extent(), cfa),
+        )
     }
 
     /// Записывает один проход. Барьер перед ним (зависимость от прошлого прохода) пишет вызывающий:
@@ -284,6 +389,14 @@ impl QualityDemosaic {
         frame_slot: usize,
         cfa: CfaCode,
     ) -> Result<(), GpuError> {
+        if let Some(single) = &self.single_pass {
+            record_compute_pass_dependency(context, command_buffer);
+            return single.record(
+                command_buffer,
+                frame_slot,
+                &PassPushConstants::geometry(self.planes.extent(), cfa),
+            );
+        }
         for pass in MenonPass::ORDER {
             record_compute_pass_dependency(context, command_buffer);
             self.record_pass(command_buffer, frame_slot, pass, cfa)?;

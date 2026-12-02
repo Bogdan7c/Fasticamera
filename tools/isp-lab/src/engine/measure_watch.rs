@@ -24,7 +24,7 @@ pub(crate) fn cancels_measures(command: &EngineCommand) -> bool {
         | EngineCommand::CancelMeasures
         | EngineCommand::Shutdown => true,
         // Набор A — то, что меряется; набор B на меры не влияет.
-        EngineCommand::SetSettings { slot, .. } => *slot == SettingsSlot::A,
+        EngineCommand::SetSettings { slot, .. } | EngineCommand::SetDemosaic { slot, .. } => *slot == SettingsSlot::A,
         EngineCommand::SetComparison(_)
         | EngineCommand::SetViewport(_)
         | EngineCommand::SetView(_)

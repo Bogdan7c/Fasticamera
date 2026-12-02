@@ -5,6 +5,7 @@
 
 pub mod bilateral;
 pub mod cell_transform;
+pub mod chroma_half;
 pub mod count_input;
 pub mod luma_chroma;
 pub mod params;
@@ -126,6 +127,9 @@ pub fn run_spatial_frame(
         SpatialVariant::Wavelet => wavelet::run_wavelet(input, sample_noise, counts, params)?,
         SpatialVariant::LumaChroma => luma_chroma::run_luma_chroma(input, sample_noise, counts, params)?,
         SpatialVariant::Bilateral => bilateral::run_bilateral(input, sample_noise, counts, params)?,
+        SpatialVariant::ChromaOnlyHalfRes => {
+            chroma_half::run_chroma_only_half_res(input, sample_noise, counts, params)?
+        }
     };
     Ok((output, SpatialOutcome::Applied { count_source }))
 }

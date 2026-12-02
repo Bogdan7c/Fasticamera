@@ -15,8 +15,8 @@ use gpu_vulkan::frame_sink::{FrameSink, OffscreenFrameSink, OffscreenFrameSinkDe
 use gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage;
 use gpu_vulkan::storage_image::{StorageImage, StorageImagePreviousUse};
 use isp_vulkan::quality::{
-    HeadroomRecordOutcome, HeadroomTimingCollect, HeadroomTimings, MosaicStage, MosaicStageSlot, QualityError,
-    VideoFrameInput, VideoHeadroomConfig, VideoHeadroomWorkload,
+    DemosaicVariant, HeadroomRecordOutcome, HeadroomTimingCollect, HeadroomTimings, HeadroomTuning, MosaicStage,
+    MosaicStageSlot, QualityError, QualityOutputFormat, VideoFrameInput, VideoHeadroomConfig, VideoHeadroomWorkload,
 };
 use lab_stages::{
     MemoryReset, MotionDemands, SettingsSet, StageChain, StageCountMap, StageCreateError, StageFrameFacts,
@@ -73,7 +73,7 @@ pub struct QualitySide {
 impl QualitySide {
     /// Сторона «продукт без стадий».
     pub fn product(context: &GpuContext, extent: vk::Extent2D) -> Result<Self, SideError> {
-        Self::new(context, extent, SideStages::ProductOnly)
+        Self::new(context, extent, SideStages::ProductOnly, DemosaicVariant::Reference)
     }
 
     /// Сторона набора настроек: все стадии реестра созданы сразу (включение стадии шейдеры не компилирует).
@@ -81,6 +81,16 @@ impl QualitySide {
         context: &GpuContext,
         extent: vk::Extent2D,
         registry: &StageRegistry,
+    ) -> Result<Self, SideError> {
+        Self::with_stages_and_demosaic(context, extent, registry, DemosaicVariant::Reference)
+    }
+
+    /// Сторона набора настроек с выбранным демозаиком (развилка `denoise 07`).
+    pub fn with_stages_and_demosaic(
+        context: &GpuContext,
+        extent: vk::Extent2D,
+        registry: &StageRegistry,
+        demosaic: DemosaicVariant,
     ) -> Result<Self, SideError> {
         let chain = StageChain::new(
             &StageGpuSetup {
@@ -91,12 +101,26 @@ impl QualitySide {
             registry,
         )?;
         let tap = MosaicTap::new(context)?;
-        Self::new(context, extent, SideStages::Chain { chain, tap })
+        Self::new(context, extent, SideStages::Chain { chain, tap }, demosaic)
     }
 
-    fn new(context: &GpuContext, extent: vk::Extent2D, stages: SideStages) -> Result<Self, SideError> {
+    fn new(
+        context: &GpuContext,
+        extent: vk::Extent2D,
+        stages: SideStages,
+        demosaic: DemosaicVariant,
+    ) -> Result<Self, SideError> {
         let mut config = VideoHeadroomConfig {
             frame_slots: 1,
+            output_format: if demosaic == DemosaicVariant::Reference {
+                VideoHeadroomConfig::default().output_format
+            } else {
+                QualityOutputFormat::PreferTenBitUnorm
+            },
+            tuning: HeadroomTuning {
+                demosaic,
+                ..HeadroomTuning::PRODUCT
+            },
             ..VideoHeadroomConfig::default()
         };
         // Прототип временного шумодава V4 выбрасывается (решение 169): в стенде он выключен всегда.

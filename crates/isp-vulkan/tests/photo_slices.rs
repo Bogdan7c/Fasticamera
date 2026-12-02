@@ -140,7 +140,7 @@ fn single_slice_linear_rgb_matches_reference_and_the_v4_workload_demosaic_exactl
             v4.record_all(&context, command_buffer, 0, CfaCode::from_pattern(frame.params.pattern))
         })
         .unwrap();
-        let v4_linear = read_rgb(v4.planes().linear_rgb());
+        let v4_linear = read_rgb(v4.planes().linear_rgb().unwrap());
         let (difference, at) = max_rgb_difference(&linear, &v4_linear, size.width);
         assert!(
             difference <= LINEAR_TOLERANCE,

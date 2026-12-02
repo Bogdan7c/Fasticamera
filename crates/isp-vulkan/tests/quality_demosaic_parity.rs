@@ -71,7 +71,7 @@ fn demosaic_both(
         gpu_demosaic.record_all(context, command_buffer, 0, CfaCode::from_pattern(pattern))
     })
     .unwrap();
-    let gpu = read_rgb(gpu_demosaic.planes().linear_rgb());
+    let gpu = read_rgb(gpu_demosaic.planes().linear_rgb().unwrap());
     (gpu, cpu.pixels().to_vec())
 }
 

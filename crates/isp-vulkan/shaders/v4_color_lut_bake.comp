@@ -1,0 +1,55 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Выпечка 3D-LUT цветового хвоста стенда V4: `entering ∈ W` → `display_encoded ∈ [0, 1]³`.
+// Диспетчер запускается с Z = grid_size; `geometry.width` = grid_size, `pass_parameters = [offset, log_min, inv_log_span, white_level]`.
+
+#define FRAME_PARAMS_BINDING 1
+#define TONE_BASE_PARAMS_BINDING 2
+#define LENS_SHADING_MAP_BINDING 3
+#define LOOK_PARAMS_BINDING 4
+#define LOOK_LUT_BINDING 5
+#include "quality_frame_params.glsl"
+#include "quality_common.glsl"
+#include "v4_output_color.glsl"
+#include "v4_color_lut_common.glsl"
+
+layout(set = 0, binding = 0, rgba16f) uniform writeonly image3D lut_out;
+
+vec3 bake_entering_to_encoded(vec3 entering, float white_level) {
+    uint model = output_tone_model();
+    vec3 display_linear = vec3(0.0);
+    if (model == TONE_MODEL_AGX) {
+        vec3 shaped = agx_apply_base(entering, white_level);
+        vec3 looked = look_apply_display(shaped);
+        display_linear = agx_clamp_output(agx_compress_output_gamut(agx_working_to_output(looked)));
+    } else if (model == TONE_MODEL_FILMIC) {
+        vec3 shaped = filmic_apply_base(entering, white_level);
+        vec3 looked = look_apply_display(shaped);
+        display_linear = filmic_clamp_output(filmic_compress_output_gamut(filmic_working_to_output(looked)));
+    } else if (model == TONE_MODEL_ACES) {
+        vec3 shaped = aces_apply_base(entering, white_level);
+        vec3 looked = look_apply_display(shaped);
+        display_linear = aces_clamp_output(aces_compress_output_gamut(aces_working_to_output(looked)));
+    }
+    return color_tail_encode_output(display_linear);
+}
+
+void main() {
+    uint grid_size = geometry.width;
+    uint rx = gl_GlobalInvocationID.x;
+    uint gy = gl_GlobalInvocationID.y;
+    uint bz = gl_GlobalInvocationID.z;
+    if (rx >= grid_size || gy >= grid_size || bz >= grid_size) {
+        return;
+    }
+
+    float max_idx = float(grid_size - 1u);
+    vec3 normalized = vec3(float(rx), float(gy), float(bz)) / max_idx;
+    vec3 entering = log_shaper_decode_vec3(
+        normalized,
+        geometry.pass_parameters.x,
+        geometry.pass_parameters.y,
+        geometry.pass_parameters.z);
+    vec3 encoded = bake_entering_to_encoded(entering, geometry.pass_parameters.w);
+    imageStore(lut_out, ivec3(rx, gy, bz), vec4(encoded, 1.0));
+}

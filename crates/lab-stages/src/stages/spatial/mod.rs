@@ -1,6 +1,7 @@
 //! Стадии пространственного слоя на стенде (`Wavelet`, `LumaChroma`, `Bilateral`).
 
 pub mod bilateral;
+pub mod chroma_half;
 pub mod common_knobs;
 pub mod luma_chroma;
 pub mod wavelet;

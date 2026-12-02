@@ -312,6 +312,14 @@ impl AcesBase {
             return [0.0; 3];
         }
         let entering = self.apply_input(scene);
+        self.map_entering_pixel(entering, white)
+    }
+
+    /// Основа ACES для пикселя, уже прошедшего [`Self::apply_input`], со своим белым `white` → свет экрана в W.
+    pub fn map_entering_pixel(&self, entering: [f32; 3], white: f32) -> [f32; 3] {
+        if entering.iter().any(|channel| channel.is_nan()) {
+            return [0.0; 3];
+        }
         let aces = entering.map(|channel| (channel * self.exposure_scale).clamp(0.0, HALF_MAX));
         let ap0 = self.working_to_ap0.apply(aces);
         let sweetened = apply_sweeteners(&self.sweeteners, ap0);

@@ -373,8 +373,12 @@ fn scene_probe_group_runs_on_the_probe_and_no_other_group_changed_its_scene() {
         }
     );
     assert_eq!(WorkloadGroup::by_name("scene_probe"), Some(WorkloadGroup::SceneProbe));
-    // Пробник — у двух групп: `scene_probe` (04a) и `temporal_probe` (паритет кандидатов на пробнике, пакет I).
-    let probe_groups = [WorkloadGroup::SceneProbe, WorkloadGroup::TemporalProbe];
+    // Пробник — у групп `scene_probe` (04a), `temporal_probe` (паритет кандидатов на пробнике, пакет I) и `color_lut_video` (сессия 07).
+    let probe_groups = [
+        WorkloadGroup::SceneProbe,
+        WorkloadGroup::TemporalProbe,
+        WorkloadGroup::ColorLutVideo,
+    ];
     for entry in entries().filter(|entry| !probe_groups.contains(&entry.group)) {
         assert_eq!(entry.scene, BenchScene::KindDefault, "{}", entry.name);
     }

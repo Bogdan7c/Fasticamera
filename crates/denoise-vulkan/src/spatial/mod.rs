@@ -199,6 +199,15 @@ impl SpatialDenoiser {
                 config.extent,
                 config.frame_slots,
             )?)),
+            SpatialVariant::ChromaOnlyHalfRes => {
+                SpatialBackend::Bilateral(Box::new(BilateralBackend::new_with_shader(
+                    context,
+                    "denoise_spatial_chroma_half",
+                    blobs::SPATIAL_CHROMA_HALF_COMP,
+                    config.extent,
+                    config.frame_slots,
+                )?))
+            }
         };
 
         let copy_local = LocalSize::new(32, 2)?;

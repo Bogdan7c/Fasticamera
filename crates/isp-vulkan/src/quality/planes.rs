@@ -28,6 +28,7 @@
 use ash::vk;
 use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::device_buffer::DeviceBuffer;
+use gpu_vulkan::error::GpuError;
 
 use super::error::QualityError;
 use super::mosaic_stage::NeighbourPlanes;
@@ -85,10 +86,14 @@ pub(crate) fn plane_bytes(extent: vk::Extent2D) -> Result<u64, QualityError> {
     Ok(u64::from(width) * u64::from(height) * BYTES_PER_SAMPLE)
 }
 
-/// Семь плоскостей демозаика (владелец буферов).
+/// Набор плоскостей качественного стенда: до семи буферов (для Menon — все 7, для однопроходных в отдельные
+/// плоскости — 4 [Mosaic, Red, Green, Blue], для слитого вывода — 1 [Mosaic]).
 pub struct QualityPlanes {
-    buffers: Vec<DeviceBuffer>,
+    mosaic: DeviceBuffer,
+    buffers: [Option<DeviceBuffer>; PlaneSlot::COUNT],
     extent: vk::Extent2D,
+    /// Для однопроходного демозаика зелёный канал лежит в `PlaneSlot::Green`, для Menon — в `Mosaic`.
+    separate_green: bool,
 }
 
 impl std::fmt::Debug for QualityPlanes {
@@ -103,18 +108,75 @@ impl QualityPlanes {
     /// Черновик стадии «чтение соседей»: свободна до прохода 1 Menon.
     pub(crate) const NEIGHBOUR_STAGE_SCRATCH: PlaneSlot = PlaneSlot::ScratchVertical;
 
-    /// Создаёт плоскости размера `extent` (чётный, ≥ 2×2; одна плоскость ≤ `maxStorageBufferRange`).
-    pub fn new(context: &GpuContext, extent: vk::Extent2D) -> Result<Self, QualityError> {
+    fn allocate_slots(
+        context: &GpuContext,
+        extent: vk::Extent2D,
+        extra_slots: &[PlaneSlot],
+        separate_green: bool,
+    ) -> Result<Self, QualityError> {
         let bytes = plane_bytes(extent)?;
-        let buffers = (0..PlaneSlot::COUNT)
-            .map(|_| DeviceBuffer::new(context, bytes))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self { buffers, extent })
+        let mosaic = DeviceBuffer::new(context, bytes)?;
+        let mut buffers: [Option<DeviceBuffer>; PlaneSlot::COUNT] = std::array::from_fn(|_| None);
+        for &slot in extra_slots {
+            if slot != PlaneSlot::Mosaic {
+                buffers[slot.index()] = Some(DeviceBuffer::new(context, bytes)?);
+            }
+        }
+        Ok(Self {
+            mosaic,
+            buffers,
+            extent,
+            separate_green,
+        })
     }
 
-    /// Байт памяти GPU всех плоскостей (учёт памяти стенда насыщения, `saturation::memory`).
+    /// Создаёт все семь плоскостей (для Menon 2007 и проб).
+    pub fn new(context: &GpuContext, extent: vk::Extent2D) -> Result<Self, QualityError> {
+        Self::allocate_slots(
+            context,
+            extent,
+            &[
+                PlaneSlot::ScratchHorizontal,
+                PlaneSlot::ScratchVertical,
+                PlaneSlot::Green,
+                PlaneSlot::Direction,
+                PlaneSlot::Red,
+                PlaneSlot::Blue,
+            ],
+            false,
+        )
+    }
+
+    /// Четыре плоскости для однопроходного демозаика с раздельным выходом (Mosaic + Red/Green/Blue).
+    pub(crate) fn new_single_pass_separate(context: &GpuContext, extent: vk::Extent2D) -> Result<Self, QualityError> {
+        Self::allocate_slots(
+            context,
+            extent,
+            &[PlaneSlot::Green, PlaneSlot::Red, PlaneSlot::Blue],
+            true,
+        )
+    }
+
+    /// Одна плоскость мозаики для слитого «демозаик + выход» (экономия 6 плоскостей = 216 МиБ на 4K).
+    pub(crate) fn new_fused_only(context: &GpuContext, extent: vk::Extent2D) -> Result<Self, QualityError> {
+        Self::allocate_slots(context, extent, &[], true)
+    }
+
+    /// Довыделяет рабочие плоскости стадии «чтение соседей» (`ScratchHorizontal`, `ScratchVertical`), если
+    /// стадия подана поверх минимального набора плоскостей.
+    pub(crate) fn ensure_neighbour_scratch(&mut self, context: &GpuContext) -> Result<(), QualityError> {
+        let bytes = plane_bytes(self.extent)?;
+        for slot in [Self::NEIGHBOUR_STAGE_INPUT, Self::NEIGHBOUR_STAGE_SCRATCH] {
+            if self.buffers[slot.index()].is_none() {
+                self.buffers[slot.index()] = Some(DeviceBuffer::new(context, bytes)?);
+            }
+        }
+        Ok(())
+    }
+
+    /// Байт памяти GPU всех выделенных плоскостей (учёт памяти стенда насыщения, `saturation::memory`).
     pub fn gpu_bytes(&self) -> u64 {
-        self.buffers.iter().map(DeviceBuffer::size_bytes).sum()
+        self.mosaic.size_bytes() + self.buffers.iter().flatten().map(DeviceBuffer::size_bytes).sum::<u64>()
     }
 
     /// Размер плоскостей, пиксели.
@@ -124,30 +186,41 @@ impl QualityPlanes {
 
     /// Плоскость мозаики (вход демозаика; тесты загружают её напрямую).
     pub fn mosaic(&self) -> &DeviceBuffer {
-        self.plane(PlaneSlot::Mosaic)
+        &self.mosaic
     }
 
-    /// Итог демозаика: линейный RGB камеры (действителен после прохода 7 и до следующего кадра).
-    pub fn linear_rgb(&self) -> LinearRgbPlanes<'_> {
-        LinearRgbPlanes {
-            red: self.plane(PlaneSlot::Red),
-            green: self.plane(PlaneSlot::Mosaic),
-            blue: self.plane(PlaneSlot::Blue),
-        }
+    /// Итог демозаика: линейный RGB камеры (действителен после завершения демозаика и до следующего кадра).
+    pub fn linear_rgb(&self) -> Result<LinearRgbPlanes<'_>, GpuError> {
+        let green = if self.separate_green {
+            PlaneSlot::Green
+        } else {
+            PlaneSlot::Mosaic
+        };
+        Ok(LinearRgbPlanes {
+            red: self.plane(PlaneSlot::Red)?,
+            green: self.plane(green)?,
+            blue: self.plane(PlaneSlot::Blue)?,
+        })
     }
 
     /// Плоскости, одолженные стадии «чтение соседей» на время её прохода (см. документацию модуля).
-    pub(crate) fn neighbour_stage_planes(&self) -> NeighbourPlanes<'_> {
-        NeighbourPlanes {
-            input: self.plane(Self::NEIGHBOUR_STAGE_INPUT),
-            scratch: self.plane(Self::NEIGHBOUR_STAGE_SCRATCH),
-            output: self.mosaic(),
-        }
+    pub(crate) fn neighbour_stage_planes(&self) -> Result<NeighbourPlanes<'_>, GpuError> {
+        Ok(NeighbourPlanes {
+            input: self.plane(Self::NEIGHBOUR_STAGE_INPUT)?,
+            scratch: self.plane(Self::NEIGHBOUR_STAGE_SCRATCH)?,
+            output: &self.mosaic,
+        })
     }
 
-    pub(crate) fn plane(&self, slot: PlaneSlot) -> &DeviceBuffer {
-        // Вектор создаётся ровно из COUNT буферов, индекс слота всегда в пределах.
-        &self.buffers[slot.index()]
+    pub(crate) fn plane(&self, slot: PlaneSlot) -> Result<&DeviceBuffer, GpuError> {
+        if slot == PlaneSlot::Mosaic {
+            return Ok(&self.mosaic);
+        }
+        self.buffers[slot.index()]
+            .as_ref()
+            .ok_or_else(|| GpuError::InvalidState {
+                what: format!("плоскость {slot:?} не выделена выбранной схемой конвейера"),
+            })
     }
 }
 

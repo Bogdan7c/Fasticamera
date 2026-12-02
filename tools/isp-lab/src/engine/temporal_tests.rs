@@ -454,6 +454,9 @@ fn windowless_snapshots_of_the_count_map_and_the_viewfinder_form_name_the_outcom
             frame: Some(3),
             path,
             set_a: Some(temporal_set(noise_check::STAGE.id, "gyro_and_image")),
+            set_b: None,
+            demosaic_a: crate::engine::api::LabDemosaic::Menon,
+            demosaic_b: crate::engine::api::LabDemosaic::Menon,
             warmup_frames: engine_config.pause_warmup_frames,
             run_measures: false,
         };

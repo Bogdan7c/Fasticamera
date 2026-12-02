@@ -29,7 +29,7 @@ impl PairPixels {
     pub fn of_pair_member(source: PictureSource, read: impl FnOnce() -> Result<Option<OutputPixels>, String>) -> Self {
         match source {
             PictureSource::NotGiven => Self::NotGiven,
-            PictureSource::ViewfinderImage => match read() {
+            PictureSource::ViewfinderImage | PictureSource::HeadroomV4Image => match read() {
                 Ok(Some(pixels)) => Self::Read(pixels),
                 Ok(None) => Self::NotGiven,
                 Err(reason) => Self::Unreadable(reason),

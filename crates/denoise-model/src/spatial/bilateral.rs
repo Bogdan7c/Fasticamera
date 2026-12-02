@@ -18,24 +18,24 @@ use super::params::{SpatialParams, count_noise_scale, shadow_multiplier};
 use super::{SpatialError, cell_effective_count};
 
 /// Обратный масштаб DN для перевода результата и яркости обратно в единицы плоскости.
-const INV_DN_SCALE: f32 = 1.0 / SPATIAL_DN_SCALE;
+pub(super) const INV_DN_SCALE: f32 = 1.0 / SPATIAL_DN_SCALE;
 /// Порог защиты от деления на ноль при вычислении обратных дисперсий `1 / (2σ²)`.
 const MIN_SIGMA_DN: f32 = 1e-4;
 /// Пространственная σ (в ячейках 2×2) для яркости `Y` и разности зелёных `Dg`.
 const LUMA_SPATIAL_SIGMA: f32 = 1.2;
 /// Пространственная σ (в ячейках 2×2) для цветности `(Cr, Cb)`.
-const CHROMA_SPATIAL_SIGMA: f32 = 1.8;
+pub(super) const CHROMA_SPATIAL_SIGMA: f32 = 1.8;
 
 /// Предвычисленные обратные удвоенные дисперсии для одного центра фильтрации (ячейки 2×2).
-struct CellRangeScales {
-    ans_center: f32,
-    inv_2_sig_ans2: f32,
-    inv_2_sig_dg2: f32,
-    inv_2_sig_yedge2: f32,
-    inv_2_sig_cr2: f32,
-    inv_2_sig_cb2: f32,
-    a_y_dn: f32,
-    b_y_dn: f32,
+pub(super) struct CellRangeScales {
+    pub(super) ans_center: f32,
+    pub(super) inv_2_sig_ans2: f32,
+    pub(super) inv_2_sig_dg2: f32,
+    pub(super) inv_2_sig_yedge2: f32,
+    pub(super) inv_2_sig_cr2: f32,
+    pub(super) inv_2_sig_cb2: f32,
+    pub(super) a_y_dn: f32,
+    pub(super) b_y_dn: f32,
 }
 
 /// Выполнить однопроходный двусторонний фильтр 5×5 по ячейкам 2×2 на CPU.
@@ -98,7 +98,7 @@ pub fn run_bilateral(
     Ok(MosaicPlane::from_checked(geometry, output))
 }
 
-fn validate_inputs(
+pub(super) fn validate_inputs(
     input: &FrameInput<'_>,
     geometry: &PlaneGeometry,
     counts: SpatialCountInput<'_>,
@@ -136,7 +136,7 @@ fn validate_inputs(
 }
 
 /// Перевести все ячейки 2×2 мозаики в пространство `(Y, Cr, Cb, Dg)` в единицах DN (`× 1024`).
-fn build_ycc_cells(
+pub(super) fn build_ycc_cells(
     mosaic: &MosaicPlane,
     geometry: &PlaneGeometry,
     layout: BayerLayout,
@@ -161,7 +161,7 @@ fn build_ycc_cells(
 }
 
 #[inline]
-fn read_cell_samples(mosaic: &MosaicPlane, cx: u32, cy: u32) -> [f32; 4] {
+pub(super) fn read_cell_samples(mosaic: &MosaicPlane, cx: u32, cy: u32) -> [f32; 4] {
     let x0 = cx * 2;
     let y0 = cy * 2;
     [
@@ -178,7 +178,7 @@ fn read_cell_samples(mosaic: &MosaicPlane, cx: u32, cy: u32) -> [f32; 4] {
     clippy::too_many_arguments,
     reason = "локальный расчёт шумовых масштабов одной ячейки без дублирования ссылок"
 )]
-fn compute_cell_scales(
+pub(super) fn compute_cell_scales(
     input: &FrameInput<'_>,
     geometry: &PlaneGeometry,
     layout: BayerLayout,
@@ -305,7 +305,7 @@ fn filter_cell_5x5(
 }
 
 /// Записать очищенную ячейку обратно в плоскость, сохраняя обрезанные отсчёты бит-в-бит.
-fn write_cell_preserving_clipped(
+pub(super) fn write_cell_preserving_clipped(
     input: &FrameInput<'_>,
     geometry: &PlaneGeometry,
     cx: u32,

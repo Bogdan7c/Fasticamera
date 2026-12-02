@@ -18,7 +18,7 @@ use lab_stages::{
 };
 
 use super::alignment_api::AlignmentDisplay;
-use super::api::{Comparison, IspPath, SettingsSlot, SideSource};
+use super::api::{Comparison, IspPath, LabDemosaic, SettingsSlot, SideSource};
 use crate::gpu::count_view::{CountView, CountViewError};
 use crate::gpu::mosaic_tap::TapDemand;
 use crate::gpu::plane_viewfinder_side::{PlaneSideError, PlaneViewfinderSide};
@@ -54,6 +54,7 @@ pub(crate) struct Sides {
     /// Видоискатель наборов A и B (передний проход → стадии → видоискатель из плоскости).
     viewfinder_sets: [Option<TrackedPlaneSide>; 2],
     settings: [SettingsSet; 2],
+    demosaic: [LabDemosaic; 2],
     /// Виды «что убрано» наборов A и B (создаются при первой нужде).
     removed: [Option<RemovedView>; 2],
     /// Виды «Сложилось кадров» наборов A и B (создаются при первой нужде).
@@ -73,6 +74,7 @@ impl Sides {
             viewfinder: None,
             viewfinder_sets: [None, None],
             settings,
+            demosaic: [LabDemosaic::default(); 2],
             removed: [None, None],
             count_views: [None, None],
             tap_demand: [TapDemand::Off; 2],
@@ -157,6 +159,18 @@ impl Sides {
         self.settings[index] = settings;
     }
 
+    /// Меняет демозаик стороны A или B (пересоздаёт пайплайн качественной стороны при следующем кадре).
+    pub(crate) fn set_demosaic(&mut self, slot: SettingsSlot, demosaic: LabDemosaic) {
+        let index = slot_index(slot);
+        if self.demosaic[index] != demosaic {
+            self.demosaic[index] = demosaic;
+            match slot {
+                SettingsSlot::A => self.set_a = None,
+                SettingsSlot::B => self.set_b = None,
+            }
+        }
+    }
+
     /// Сторона качественного пути (создаётся при первой нужде, с текущим набором).
     pub(crate) fn quality(
         &mut self,
@@ -169,10 +183,10 @@ impl Sides {
             SideSource::SetB => self.tap_demand[1],
             _ => self.tap_demand[0],
         };
-        let (slot, settings) = match source.quality_side() {
-            SideSource::Product => (&mut self.product, None),
-            SideSource::SetA => (&mut self.set_a, Some(&self.settings[0])),
-            SideSource::SetB => (&mut self.set_b, Some(&self.settings[1])),
+        let (slot, settings, demosaic) = match source.quality_side() {
+            SideSource::Product => (&mut self.product, None, LabDemosaic::Menon),
+            SideSource::SetA => (&mut self.set_a, Some(&self.settings[0]), self.demosaic[0]),
+            SideSource::SetB => (&mut self.set_b, Some(&self.settings[1]), self.demosaic[1]),
             SideSource::Removed(_) | SideSource::Alignment(_) | SideSource::CountMap(_) => {
                 return Err(SideError::NoPicture);
             }
@@ -182,7 +196,7 @@ impl Sides {
             None => {
                 let mut side = match settings {
                     None => QualitySide::product(context, extent)?,
-                    Some(_) => QualitySide::with_stages(context, extent, registry)?,
+                    Some(_) => QualitySide::with_stages_and_demosaic(context, extent, registry, demosaic.to_variant())?,
                 };
                 if let Some(settings) = settings {
                     side.apply(settings);

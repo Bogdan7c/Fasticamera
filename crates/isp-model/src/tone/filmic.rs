@@ -363,10 +363,16 @@ impl FilmicBase {
         if scene.iter().any(|channel| channel.is_nan()) {
             return [0.0; 3];
         }
-        let light = self
-            .io
-            .apply_input(scene)
-            .map(|channel| channel.clamp(0.0, MAX_SCENE_LIGHT));
+        let entering = self.io.apply_input(scene);
+        self.map_entering_pixel(entering, white)
+    }
+
+    /// Основа filmic для пикселя, уже прошедшего [`Self::apply_input`], со своим белым `white` → свет экрана в W.
+    pub fn map_entering_pixel(&self, entering: [f32; 3], white: f32) -> [f32; 3] {
+        if entering.iter().any(|channel| channel.is_nan()) {
+            return [0.0; 3];
+        }
+        let light = entering.map(|channel| channel.clamp(0.0, MAX_SCENE_LIGHT));
         let curve = &self.curve;
         if self.norm == FilmicNorm::PerChannel {
             return light.map(|channel| curve.map_light(channel, white).powf(curve.gamma));

@@ -1,0 +1,25 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Однопроходный билинейный демозаик (3×3) в отдельные плоскости линейного RGB стенда V4.
+
+#include "quality_common.glsl"
+
+layout(set = 0, binding = 0, std430) readonly buffer MosaicPlane { float values[]; } mosaic;
+layout(set = 0, binding = 1, std430) writeonly buffer LinearRed { float values[]; } linear_red;
+layout(set = 0, binding = 2, std430) writeonly buffer LinearGreen { float values[]; } linear_green;
+layout(set = 0, binding = 3, std430) writeonly buffer LinearBlue { float values[]; } linear_blue;
+
+#include "v4_demosaic_candidates.glsl"
+
+void main() {
+    uint x;
+    uint y;
+    if (!pixel_coordinates(x, y)) {
+        return;
+    }
+    vec3 rgb = demosaic_bilinear_rgb(x, y);
+    uint index = y * geometry.width + x;
+    linear_red.values[index] = rgb.r;
+    linear_green.values[index] = rgb.g;
+    linear_blue.values[index] = rgb.b;
+}

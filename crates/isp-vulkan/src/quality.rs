@@ -21,6 +21,7 @@
 pub(crate) mod config;
 pub(crate) mod demosaic;
 mod error;
+mod fast_video;
 pub(crate) mod frame_params;
 mod front_pass;
 pub(crate) mod input;
@@ -52,6 +53,7 @@ pub use self::planes::{LinearRgbPlanes, QualityPlanes};
 pub use self::temporal::{HistoryState, HistoryUse, TemporalDenoise};
 pub use self::timing::{HeadroomPass, HeadroomTimingCollect, HeadroomTimings, PassTiming};
 pub use self::tuning::{
-    DemosaicProbe, DemosaicVariant, HeadroomTuning, OutputStageSkips, OutputToneModel, StabilizerMock,
+    DemosaicOutputCoupling, DemosaicProbe, DemosaicVariant, HeadroomTuning, LevelsVariant, LutGridSize, LutWhiteScheme,
+    OutputColorTail, OutputStageSkips, OutputToneModel, StabilizerMock,
 };
 pub use self::workload::{HeadroomRecordOutcome, VideoHeadroomWorkload};

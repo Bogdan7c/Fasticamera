@@ -96,6 +96,66 @@ pub enum SettingsSlot {
     B,
 }
 
+/// Демозаик стороны A/B на стенде `isp-lab` (ветка 07: оценка качества кандидатов в полном кадре).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum LabDemosaic {
+    /// Эталон фото: Menon 2007 (8 проходов).
+    #[default]
+    Menon,
+    /// Однопроходный направленный Hamilton–Adams 5×5.
+    HamiltonAdams,
+    /// Направленная яркость G_full + половинная цветоразность.
+    HalfResGuided,
+    /// Простейший билинейный 3×3.
+    Bilinear,
+}
+
+impl LabDemosaic {
+    /// Все варианты для выпадающего списка UI.
+    pub const ALL: [Self; 4] = [Self::Menon, Self::HamiltonAdams, Self::HalfResGuided, Self::Bilinear];
+
+    /// Подпись в интерфейсе.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Menon => "Menon 2007",
+            Self::HamiltonAdams => "Hamilton–Adams 5×5",
+            Self::HalfResGuided => "HalfResGuided",
+            Self::Bilinear => "Bilinear 3×3",
+        }
+    }
+
+    /// Имя для аргументов CLI (`--demosaic-a` / `--demosaic-b`).
+    pub const fn cli_name(self) -> &'static str {
+        match self {
+            Self::Menon => "menon",
+            Self::HamiltonAdams => "ha",
+            Self::HalfResGuided => "hrc",
+            Self::Bilinear => "bilinear",
+        }
+    }
+
+    /// Разбор имени из CLI.
+    pub fn from_cli_name(name: &str) -> Option<Self> {
+        match name {
+            "menon" => Some(Self::Menon),
+            "ha" | "hamilton-adams" => Some(Self::HamiltonAdams),
+            "hrc" | "half-res-guided" => Some(Self::HalfResGuided),
+            "bilinear" | "bil" => Some(Self::Bilinear),
+            _ => None,
+        }
+    }
+
+    /// Вариант для `VideoHeadroomWorkload`.
+    pub const fn to_variant(self) -> isp_vulkan::quality::DemosaicVariant {
+        match self {
+            Self::Menon => isp_vulkan::quality::DemosaicVariant::Reference,
+            Self::HamiltonAdams => isp_vulkan::quality::DemosaicVariant::HamiltonAdams,
+            Self::HalfResGuided => isp_vulkan::quality::DemosaicVariant::HalfResGuided,
+            Self::Bilinear => isp_vulkan::quality::DemosaicVariant::Bilinear,
+        }
+    }
+}
+
 /// Сравнение: что слева, что справа и как они делят окно.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Comparison {
@@ -171,6 +231,13 @@ pub enum EngineCommand {
         slot: SettingsSlot,
         /// Набор.
         settings: SettingsSet,
+    },
+    /// Демозаик стороны A или B в качественном пути.
+    SetDemosaic {
+        /// Какой набор.
+        slot: SettingsSlot,
+        /// Выбранный алгоритм демозаика.
+        demosaic: LabDemosaic,
     },
     /// Размер области кадра в окне, физические пиксели.
     SetViewport(PixelExtent),
