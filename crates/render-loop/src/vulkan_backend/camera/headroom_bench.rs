@@ -23,8 +23,7 @@
 //!
 //! # Смена потока
 //! Поколение потока ([`StreamGeneration`]) растёт, когда сменился паспорт потока (новый `Arc`) или
-//! поток был неактивен. Шумодав сам начинает историю заново, увидев новое поколение
-//! (`HistoryUse::Restarted`): кадры разных сессий камеры не смешиваются.
+//! поток был неактивен: кадры разных сессий камеры различаются по поколению потока.
 //! TODO(raw-frame-stream): лизинг пока не отдаёт эпоху потока; когда отдаст — брать поколение из неё.
 //!
 //! # Отказ
@@ -42,7 +41,7 @@ use gpu_vulkan::raw_mosaic_preview::{MosaicSource, ValidArea};
 use isp_model::demosaic::DemosaicMethod;
 use isp_model::image::DisplayGamut;
 use isp_vulkan::quality::{
-    HeadroomRecordOutcome, HistoryUse, QualityError, StreamGeneration, VideoFrameInput, VideoHeadroomConfig,
+    HeadroomRecordOutcome, QualityError, StreamGeneration, VideoFrameInput, VideoHeadroomConfig,
     VideoHeadroomWorkload,
 };
 
@@ -105,8 +104,8 @@ impl BenchObjects {
 /// Итог записи текущего кадра, ждущий итога сабмита.
 #[derive(Debug)]
 enum PendingRecord {
-    /// Кадр записан (`history` — что сделал шумодав).
-    Recorded { history: Option<HistoryUse> },
+    /// Кадр записан.
+    Recorded,
     /// Приёмник занят: ничего не записано.
     SinkBusy,
     /// Запись отказала (причина в тексте).
@@ -265,8 +264,8 @@ impl HeadroomBenchRunner {
             return;
         };
         match (pending, submit) {
-            (PendingRecord::Recorded { history }, BenchSubmit::Submitted(serial)) => {
-                stats.note_frame_recorded(history);
+            (PendingRecord::Recorded, BenchSubmit::Submitted(serial)) => {
+                stats.note_frame_recorded();
                 if let Some(active) = &mut self.active {
                     active.last_submitted = Some(serial);
                     if let Err(error) = active.sink.after_submit(frame_slot) {
@@ -274,7 +273,7 @@ impl HeadroomBenchRunner {
                     }
                 }
             }
-            (PendingRecord::Recorded { .. }, BenchSubmit::NotSubmitted) => {
+            (PendingRecord::Recorded, BenchSubmit::NotSubmitted) => {
                 // Приёмник и наборы дескрипторов помнят команды, которые GPU не исполнит: такую
                 // нагрузку дальше использовать нельзя (правило `OffscreenFrameSink`). Это не отказ
                 // стенда — следующий кадр создаст новую.
@@ -413,7 +412,7 @@ impl AcquiredSourceReader for HeadroomRecorder<'_> {
             _ => Err("нет нагрузки или параметров стенда".to_owned()),
         };
         runner.pending = Some(match outcome {
-            Ok(HeadroomRecordOutcome::Recorded { history }) => PendingRecord::Recorded { history },
+            Ok(HeadroomRecordOutcome::Recorded) => PendingRecord::Recorded,
             Ok(HeadroomRecordOutcome::SkippedSinkBusy) => PendingRecord::SinkBusy,
             Err(reason) => PendingRecord::Failed(reason),
         });
@@ -429,12 +428,10 @@ mod tests {
         Arc::new(7)
     }
 
-    /// I3-05 и S1-06: стенд в видоискателе по умолчанию строит ту же цепочку и тот же приёмник, что стенд насыщения:
-    /// те же проходы без прототипа шумодава и тот же читатель в барьерах кадра.
+    /// I3-05 и S1-06: стенд в видоискателе по умолчанию строит ту же цепочку и тот же приёмник, что стенд насыщения.
     #[test]
     fn viewfinder_bench_defaults_match_the_saturation_bench() {
         use crate::config::ViewfinderConfig;
-        use isp_vulkan::quality::HeadroomPass;
         use isp_vulkan::saturation::HeadroomSaturationConfig;
 
         let saturation = HeadroomSaturationConfig::default();
@@ -446,7 +443,6 @@ mod tests {
         assert_eq!(viewfinder, saturation.headroom, "одно умолчание цепочки V4");
         let passes = viewfinder.active_passes();
         assert_eq!(passes, saturation.headroom.active_passes());
-        assert!(!passes.contains(&HeadroomPass::TemporalDenoise), "{passes:?}");
 
         let extent = vk::Extent2D {
             width: saturation.frame_size.width,

@@ -120,12 +120,11 @@ pub struct V4Bench {
 
 impl V4Bench {
     pub fn new(context: &GpuContext) -> Self {
-        let mut config = VideoHeadroomConfig {
+        let config = VideoHeadroomConfig {
             frame_slots: 1,
             output_format: QualityOutputFormat::HalfFloat,
             ..VideoHeadroomConfig::default()
         };
-        config.temporal_denoise.enabled = false;
         let workload = VideoHeadroomWorkload::new(context, extent(), &config).unwrap();
         let sink = OffscreenFrameSink::new(
             context,

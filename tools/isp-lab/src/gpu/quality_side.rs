@@ -110,7 +110,7 @@ impl QualitySide {
         stages: SideStages,
         demosaic: DemosaicVariant,
     ) -> Result<Self, SideError> {
-        let mut config = VideoHeadroomConfig {
+        let config = VideoHeadroomConfig {
             frame_slots: 1,
             output_format: if demosaic == DemosaicVariant::Reference {
                 VideoHeadroomConfig::default().output_format
@@ -123,8 +123,6 @@ impl QualitySide {
             },
             ..VideoHeadroomConfig::default()
         };
-        // Прототип временного шумодава V4 выбрасывается (решение 169): в стенде он выключен всегда.
-        config.temporal_denoise.enabled = false;
         let workload = VideoHeadroomWorkload::new(context, extent, &config)?;
         let sink = OffscreenFrameSink::new(
             context,
@@ -234,7 +232,7 @@ impl QualitySide {
             )?,
         };
         match outcome {
-            HeadroomRecordOutcome::Recorded { .. } => {
+            HeadroomRecordOutcome::Recorded => {
                 self.recorded = true;
                 Ok(())
             }

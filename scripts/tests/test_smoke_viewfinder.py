@@ -385,7 +385,7 @@ class LatencyBudgetEnduranceHeadroomCheckTest(unittest.TestCase):
             "bench": {
                 "frames_recorded": 36_000,
                 "total": {"p95_ms": 14.2},
-                "passes": [{"pass": "temporal_denoise", "gpu_time": {"p95_ms": 4.0}}],
+                "passes": [{"pass": "output", "gpu_time": {"p95_ms": 4.0}}],
             },
             "display": {"refresh_hz": 60.0},
             "fits_frame_budget": True,

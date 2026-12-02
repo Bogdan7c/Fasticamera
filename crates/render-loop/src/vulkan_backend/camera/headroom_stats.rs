@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use isp_vulkan::quality::{HeadroomPass, HeadroomTimingCollect, HistoryUse};
+use isp_vulkan::quality::{HeadroomPass, HeadroomTimingCollect};
 
 use crate::thread::RollingDurations;
 use crate::viewfinder::{HeadroomBench, HeadroomBenchDiagnostics, HeadroomPassTime, ViewfinderExtent};
@@ -43,11 +43,8 @@ impl HeadroomBenchStats {
     }
 
     /// Кадр записан через стенд в сабмит, принятый очередью.
-    pub fn note_frame_recorded(&mut self, history: Option<HistoryUse>) {
+    pub fn note_frame_recorded(&mut self) {
         self.counters.frames_recorded += 1;
-        if history == Some(HistoryUse::Restarted) {
-            self.counters.history_restarts += 1;
-        }
     }
 
     /// Приёмник занят: кадр пропущен (ничего не записано).
@@ -60,7 +57,7 @@ impl HeadroomBenchStats {
         self.counters.frames_skipped_no_params += 1;
     }
 
-    /// Поток камеры сменился (история шумодава начнётся заново).
+    /// Поток камеры сменился.
     pub fn note_stream_change(&mut self) {
         self.counters.stream_changes += 1;
     }
@@ -180,9 +177,9 @@ mod tests {
     fn counters_accumulate_and_live_state_comes_from_the_snapshot_argument() {
         let mut stats = HeadroomBenchStats::new(4);
         stats.note_workload_created();
-        stats.note_frame_recorded(Some(HistoryUse::Restarted));
-        stats.note_frame_recorded(Some(HistoryUse::Blended));
-        stats.note_frame_recorded(None);
+        stats.note_frame_recorded();
+        stats.note_frame_recorded();
+        stats.note_frame_recorded();
         stats.note_sink_busy();
         stats.note_no_params();
         stats.note_stream_change();
@@ -200,7 +197,6 @@ mod tests {
         assert_eq!(snapshot.workloads_awaiting_release, 2);
         assert_eq!((snapshot.workloads_created, snapshot.workloads_released), (1, 1));
         assert_eq!(snapshot.frames_recorded, 3);
-        assert_eq!(snapshot.history_restarts, 1, "смешивание с историей — не перезапуск");
         assert_eq!(
             (
                 snapshot.sink_busy_skips,

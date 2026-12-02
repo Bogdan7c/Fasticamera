@@ -31,7 +31,7 @@ fn bench(total_p95_ms: u64) -> HeadroomBenchDiagnostics {
                 gpu_time: summary(1, 1),
             },
             HeadroomPassTime {
-                pass: "temporal_denoise",
+                pass: "output",
                 gpu_time: summary(3, 4),
             },
         ],
@@ -46,7 +46,7 @@ fn snapshot_counts_frames_since_start_and_lists_passes_in_ms() {
     assert!(snapshot.enabled);
     assert_eq!(snapshot.frames_recorded, 36_000);
     assert_eq!(snapshot.workload_extent, Some([4096, 2304]));
-    assert_eq!(snapshot.passes[1].pass, "temporal_denoise");
+    assert_eq!(snapshot.passes[1].pass, "output");
     assert_eq!(snapshot.passes[1].gpu_time.p95_ms, 4.0);
     assert_eq!(snapshot.total.map(|total| total.p95_ms), Some(12.0));
 }
@@ -184,8 +184,8 @@ fn worst_case_failure_line_fits_the_logcat_record_and_keeps_the_full_reason_in_d
         "menon_red_blue_at_red",
         "menon_refine_green",
         "menon_refine_red_blue",
-        "temporal_denoise",
         "output",
+        "pass_10",
         "pass_11",
         "pass_12",
         "pass_13",

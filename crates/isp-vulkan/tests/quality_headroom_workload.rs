@@ -31,8 +31,8 @@ use isp_model::image::DisplayGamut;
 use isp_model::params::{FrameInputs, IspParams, ProcessingControls};
 use isp_support::real_capture::load_real_capture;
 use isp_vulkan::quality::{
-    HeadroomPass, HeadroomRecordOutcome, HeadroomTimingCollect, HeadroomTimings, HistoryUse, QualityError,
-    StreamGeneration, TemporalDenoiseConfig, VideoFrameInput, VideoHeadroomConfig, VideoHeadroomWorkload,
+    HeadroomPass, HeadroomRecordOutcome, HeadroomTimingCollect, HeadroomTimings, QualityError, StreamGeneration,
+    VideoFrameInput, VideoHeadroomConfig, VideoHeadroomWorkload,
 };
 use quality_support::{assert_no_validation_errors, extent, gpu_context_or_skip};
 
@@ -139,10 +139,7 @@ fn full_resolution_workload_runs_reports_per_pass_times_and_releases_objects() {
         )
         .unwrap();
         let source = raw.source();
-        // Справочный прогон с прототипом шумодава (в умолчании стенда он выключен, решение 169): тест проверяет и
-        // историю шумодава, и время его прохода.
-        let mut config = VideoHeadroomConfig::default();
-        config.temporal_denoise.enabled = true;
+        let config = VideoHeadroomConfig::default();
         let mut workload = VideoHeadroomWorkload::new(&context, extent(VIDEO_WIDTH, VIDEO_HEIGHT), &config).unwrap();
         let mut frame_sink = sink(&context, VIDEO_WIDTH, VIDEO_HEIGHT, config.frame_slots);
         assert_eq!(workload.collect(0).unwrap(), HeadroomTimingCollect::NothingRecorded);
@@ -165,22 +162,12 @@ fn full_resolution_workload_runs_reports_per_pass_times_and_releases_objects() {
                 presentation_time_ns: sequence * 16_666_667,
             };
             let outcome = run_frame(&context, &mut workload, &mut frame_sink, frame_slot, &input);
-            let expected_history = if sequence == 0 {
-                HistoryUse::Restarted
-            } else {
-                HistoryUse::Blended
-            };
-            assert_eq!(
-                outcome,
-                HeadroomRecordOutcome::Recorded {
-                    history: Some(expected_history)
-                }
-            );
+            assert_eq!(outcome, HeadroomRecordOutcome::Recorded);
             assert!(
                 matches!(frame_sink.after_submit(frame_slot).unwrap(), FrameSinkPublish::Published(stamp) if stamp.sequence == sequence)
             );
             let timings = collect_ready(&mut workload, frame_slot);
-            // Все 11 проходов (шумодав включён) с положительным временем, сумма не больше полного кадра.
+            // Все 10 проходов с положительным временем, сумма не больше полного кадра.
             assert_eq!(timings.passes.len(), config.active_passes().len(), "{timings:?}");
             let sum: u64 = timings.passes.iter().map(|timing| timing.duration_ns).sum();
             assert!(
@@ -243,18 +230,11 @@ fn full_resolution_workload_runs_reports_per_pass_times_and_releases_objects() {
 }
 
 #[test]
-fn disabled_denoise_skips_its_pass_and_invalid_input_records_nothing() {
+fn records_active_passes_and_invalid_input_records_nothing() {
     let Some(context) = gpu_context_or_skip() else { return };
     let (width, height) = (64, 32);
-    let config = VideoHeadroomConfig {
-        temporal_denoise: TemporalDenoiseConfig {
-            enabled: false,
-            ..TemporalDenoiseConfig::default()
-        },
-        ..VideoHeadroomConfig::default()
-    };
+    let config = VideoHeadroomConfig::default();
     let mut workload = VideoHeadroomWorkload::new(&context, extent(width, height), &config).unwrap();
-    assert!(workload.temporal_denoise().is_none());
     let mut frame_sink = sink(&context, width, height, config.frame_slots);
     let raw = SyntheticRaw16::new(&context, width + 2, height + 2, &synthetic_raw(width + 2, height + 2)).unwrap();
     let source: MosaicSource = raw.source();
@@ -267,10 +247,9 @@ fn disabled_denoise_skips_its_pass_and_invalid_input_records_nothing() {
         1,
         &input(full_area(width, height), &quality),
     );
-    assert_eq!(outcome, HeadroomRecordOutcome::Recorded { history: None });
+    assert_eq!(outcome, HeadroomRecordOutcome::Recorded);
     let timings = collect_ready(&mut workload, 1);
     let passes: Vec<HeadroomPass> = timings.passes.iter().map(|timing| timing.pass).collect();
-    assert!(!passes.contains(&HeadroomPass::TemporalDenoise), "{passes:?}");
     assert_eq!(passes.len(), config.active_passes().len());
     assert_eq!(passes.last(), Some(&HeadroomPass::Output));
 
@@ -369,7 +348,7 @@ fn the_workload_records_a_frame_with_every_tone_base() {
             &frame_input(&source, &params, full_area(width, height)),
         );
         assert!(
-            matches!(outcome, HeadroomRecordOutcome::Recorded { .. }),
+            matches!(outcome, HeadroomRecordOutcome::Recorded),
             "{name}: {outcome:?}"
         );
     }
@@ -469,7 +448,7 @@ fn bad_sink_target_aborts_the_frame_and_the_sink_stays_usable() {
             .map_err(|error| GpuError::InvalidState {
                 what: format!("второй кадр: {error}"),
             })?;
-        assert!(matches!(outcome, HeadroomRecordOutcome::Recorded { .. }), "{outcome:?}");
+        assert!(matches!(outcome, HeadroomRecordOutcome::Recorded), "{outcome:?}");
         Ok(())
     })
     .unwrap();

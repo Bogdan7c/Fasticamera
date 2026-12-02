@@ -2,15 +2,13 @@
 //!
 //! # Чему соответствует
 //! Один кадр работы = один кадр бенча «запас под видео» (`render-loop/.../headroom_bench.rs`): приём RAW для
-//! compute → `VideoHeadroomWorkload::record` (уровни → 8 проходов Menon 2007 → [шумодав] → вывод) → возврат RAW.
+//! compute → `VideoHeadroomWorkload::record` (уровни → 8 проходов Menon 2007 → вывод) → возврат RAW.
 //! Приёмник кадра — `OffscreenFrameSink` (картинка на слот). Это цена будущего видео-ISP на кадре 4096×2304.
 //!
 //! # Откуда умолчания
 //! * кадр 4096×2304 (16:9, основная камера на 60 к/с) — `VideoHeadroomWorkload::new` («на телефоне — 4096×2304»);
 //! * цепочка — `VideoHeadroomConfig::default()`, то же умолчание, что у стенда V4 в видоискателе (2 слота, рабочая
-//!   группа 128×2, формат вывода 10 бит UNORM, временной шумодав ВЫКЛЮЧЕН — решение владельца 169: прототип шумодава
-//!   не входит в цену по умолчанию); прототип включается [`HeadroomSaturationConfig::with_temporal_denoise_reference`]
-//!   только «справочно».
+//!   группа 128×2, формат вывода 10 бит UNORM).
 //!
 //! # Приёмник и публикация
 //! Описание приёмника — `VideoHeadroomConfig::frame_sink_desc` (читатель — compute), как у стенда в видоискателе:
@@ -87,13 +85,6 @@ impl Default for HeadroomSaturationConfig {
 }
 
 impl HeadroomSaturationConfig {
-    /// Справочный вариант с прототипом временного шумодава (решение 169: не входит в цену по умолчанию).
-    #[must_use]
-    pub fn with_temporal_denoise_reference(mut self) -> Self {
-        self.headroom.temporal_denoise.enabled = true;
-        self
-    }
-
     /// Проверка без GPU.
     pub fn validate(&self) -> Result<(), SaturationWorkError> {
         check_raw10_size(self.frame_size)?;
@@ -308,7 +299,7 @@ impl HeadroomSaturation {
         // Возврат кадра записан всегда (как у бенча продукта).
         source.record_release_for(&self.context, command_buffer, ConsumerStage::Compute);
         match outcome? {
-            HeadroomRecordOutcome::Recorded { .. } => {
+            HeadroomRecordOutcome::Recorded => {
                 // Счётчик окна — только у кадров окна (кадры отпечатка идут на своём потоке).
                 if stream == WINDOW_STREAM {
                     self.counters.frames_recorded += 1;
@@ -452,14 +443,6 @@ impl HeadroomSaturation {
         let lut_bytes = self.workload.lut_gpu_bytes();
         if lut_bytes > 0 {
             report.push("color_lut_3d", lut_bytes);
-        }
-        if self.config.headroom.temporal_denoise.enabled {
-            // Три плоскости истории прототипа (`TemporalDenoise::new`): R, G, B по f32.
-            let size = self.config.frame_size;
-            report.push(
-                "temporal_denoise_prototype",
-                3 * u64::from(size.width) * u64::from(size.height) * 4,
-            );
         }
         let sink_bytes: u64 = (0..self.slots())
             .filter_map(|slot| self.sink.image(slot))

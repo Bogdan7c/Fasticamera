@@ -25,7 +25,7 @@ use isp_model::image::RawMosaic;
 use isp_model::params::IspParams;
 use isp_vulkan::quality::LinearRgbPlanes;
 use isp_vulkan::quality::{
-    HeadroomRecordOutcome, QualityError, QualityOutputFormat, StreamGeneration, TemporalDenoiseConfig, VideoFrameInput,
+    HeadroomRecordOutcome, QualityError, QualityOutputFormat, StreamGeneration, VideoFrameInput,
     VideoHeadroomConfig, VideoHeadroomWorkload,
 };
 
@@ -135,10 +135,6 @@ pub fn workload_config() -> VideoHeadroomConfig {
     VideoHeadroomConfig {
         frame_slots: 1,
         output_format: QualityOutputFormat::HalfFloat,
-        temporal_denoise: TemporalDenoiseConfig {
-            enabled: false,
-            ..TemporalDenoiseConfig::default()
-        },
         ..VideoHeadroomConfig::default()
     }
 }
@@ -187,7 +183,7 @@ pub fn run_gpu(
         Ok(())
     })
     .unwrap();
-    assert_eq!(outcome, Some(HeadroomRecordOutcome::Recorded { history: None }));
+    assert_eq!(outcome, Some(HeadroomRecordOutcome::Recorded));
     frame_sink.after_submit(0).unwrap();
     let linear = read_rgb(workload.planes().linear_rgb().unwrap());
     let image = frame_sink.image(0).unwrap();

@@ -36,8 +36,7 @@ pub enum HeadroomBench {
 /// Окно времени GPU одного прохода стенда.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeadroomPassTime {
-    /// Имя прохода (`isp_vulkan::quality::HeadroomPass::label`): `levels`, проходы Menon,
-    /// `temporal_denoise`, `output`.
+    /// Имя прохода (`isp_vulkan::quality::HeadroomPass::label`): `levels`, проходы Menon, `output`.
     pub pass: &'static str,
     /// p50/p95/max по окну `viewfinder.gpu_time_window_frames`.
     pub gpu_time: DurationSummary,
@@ -66,10 +65,8 @@ pub struct HeadroomBenchDiagnostics {
     pub sink_busy_skips: u64,
     /// Сколько новых кадров не записано, потому что параметров качественного ISP нет.
     pub frames_skipped_no_params: u64,
-    /// Сколько раз сменился поток камеры (новая сессия): история шумодава начата заново.
+    /// Сколько раз сменился поток камеры (новая сессия).
     pub stream_changes: u64,
-    /// Сколько кадров начали историю шумодава заново (первый кадр нагрузки, смена потока).
-    pub history_restarts: u64,
     /// Сколько раз стенд отказал (создание, параметры, запись). После отказа стенд стоит до
     /// повторного включения командой (выключить → включить): отказ — сигнал оператору, а не повод
     /// пересоздавать ~360 МиБ на каждом кадре.

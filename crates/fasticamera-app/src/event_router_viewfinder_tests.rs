@@ -299,7 +299,7 @@ impl RenderMirror {
                         viewfinder.headroom.frames_recorded = presented - start;
                         viewfinder.headroom.total = Some(micros(12_000));
                         viewfinder.headroom.pass_times = vec![HeadroomPassTime {
-                            pass: "temporal_denoise",
+                            pass: "output",
                             gpu_time: micros(4_000),
                         }];
                     }

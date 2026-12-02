@@ -20,8 +20,6 @@ pub enum HeadroomPass {
     Demosaic(MenonPass),
     /// Однопроходный демозаик (Bilinear / Hamilton–Adams / HalfResGuided) при раздельном выходе.
     SinglePassDemosaic,
-    /// Временной шумодав.
-    TemporalDenoise,
     /// Цвет → охват → тон → OETF → приёмник кадра.
     Output,
     /// Слитый проход «однопроходный демозаик + цветовой хвост» в приёмник кадра.
@@ -30,7 +28,7 @@ pub enum HeadroomPass {
 
 impl HeadroomPass {
     /// Все возможные проходы в порядке исполнения (пропущенные на кадре отсутствуют в отчёте).
-    pub const ORDER: [Self; 15] = [
+    pub const ORDER: [Self; 14] = [
         Self::Levels,
         Self::MosaicStage,
         Self::LutBake,
@@ -43,7 +41,6 @@ impl HeadroomPass {
         Self::Demosaic(MenonPass::RefineChromaAtGreen),
         Self::Demosaic(MenonPass::RefineChromaAtOpposite),
         Self::SinglePassDemosaic,
-        Self::TemporalDenoise,
         Self::Output,
         Self::FusedDemosaicOutput,
     ];
@@ -56,7 +53,6 @@ impl HeadroomPass {
             Self::LutBake => "lut_bake",
             Self::Demosaic(pass) => pass.label(),
             Self::SinglePassDemosaic => "demosaic_single",
-            Self::TemporalDenoise => "temporal_denoise",
             Self::Output => "output",
             Self::FusedDemosaicOutput => "fused_demosaic_output",
         }
@@ -160,9 +156,8 @@ mod tests {
         assert_eq!(HeadroomPass::Levels.point_index(), 1);
         assert_eq!(HeadroomPass::MosaicStage.point_index(), 2);
         assert_eq!(HeadroomPass::LutBake.point_index(), 3);
-        assert_eq!(HeadroomPass::Output.point_index(), 14);
-        assert_eq!(HeadroomPass::FusedDemosaicOutput.point_index(), 15);
-        assert_eq!(labels[HeadroomPass::TemporalDenoise.point_index()], "temporal_denoise");
+        assert_eq!(HeadroomPass::Output.point_index(), 13);
+        assert_eq!(HeadroomPass::FusedDemosaicOutput.point_index(), 14);
     }
 
     #[test]

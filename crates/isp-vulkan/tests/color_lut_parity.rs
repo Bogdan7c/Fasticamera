@@ -30,8 +30,7 @@ use isp_model::white_level::WhiteLevelField;
 use isp_vulkan::quality::{
     DemosaicOutputCoupling, DemosaicProbe, DemosaicVariant, HeadroomPass, HeadroomTimingCollect, HeadroomTuning,
     LevelsVariant, LutGridSize, LutWhiteScheme, OutputColorTail, OutputStageSkips, OutputToneModel, QualityError,
-    QualityOutputFormat, StabilizerMock, StreamGeneration, TemporalDenoiseConfig, VideoFrameInput, VideoHeadroomConfig,
-    VideoHeadroomWorkload,
+    QualityOutputFormat, StabilizerMock, StreamGeneration, VideoFrameInput, VideoHeadroomConfig, VideoHeadroomWorkload,
 };
 use isp_vulkan::saturation::{SceneContent, synthesize_raw10};
 use lens_shading_support::asymmetric_map;
@@ -417,18 +416,6 @@ fn disallowed_fast_video_combinations_are_rejected_honestly() {
         VideoHeadroomConfig {
             tuning: HeadroomTuning {
                 demosaic: DemosaicVariant::Probe(DemosaicProbe::Empty),
-                coupling: DemosaicOutputCoupling::FusedDirect,
-                ..HeadroomTuning::PRODUCT
-            },
-            ..base
-        },
-        VideoHeadroomConfig {
-            temporal_denoise: TemporalDenoiseConfig {
-                enabled: true,
-                ..TemporalDenoiseConfig::default()
-            },
-            tuning: HeadroomTuning {
-                demosaic: DemosaicVariant::HamiltonAdams,
                 coupling: DemosaicOutputCoupling::FusedDirect,
                 ..HeadroomTuning::PRODUCT
             },

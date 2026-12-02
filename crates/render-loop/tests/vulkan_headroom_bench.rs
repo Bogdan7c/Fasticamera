@@ -216,16 +216,9 @@ struct Bench {
     journal: Arc<Journal>,
 }
 
-/// Стенд с умолчаниями (`VideoHeadroomConfig::default()`: прототип шумодава выключен, решение 169).
+/// Стенд с умолчаниями (`VideoHeadroomConfig::default()`).
 fn start() -> Option<Bench> {
     start_with(ViewfinderConfig::default().headroom_bench)
-}
-
-/// Умолчания стенда, но с прототипом временного шумодава (справочный прогон): нужен тестам истории шумодава.
-fn headroom_with_denoise_prototype() -> VideoHeadroomConfig {
-    let mut headroom = ViewfinderConfig::default().headroom_bench;
-    headroom.temporal_denoise.enabled = true;
-    headroom
 }
 
 fn start_with(headroom_bench: VideoHeadroomConfig) -> Option<Bench> {
@@ -411,8 +404,7 @@ fn total_count(per_kind: &[(LiveObjectKind, usize)]) -> usize {
 
 #[test]
 fn headroom_bench_records_every_new_frame_at_120_hz_and_frees_its_objects_on_disable() {
-    // Справочный прогон с прототипом шумодава: тест проверяет и учёт истории (начало заново на смене потока).
-    let Some(mut bench) = start_with(headroom_with_denoise_prototype()) else {
+    let Some(mut bench) = start() else {
         return;
     };
     let baseline = bench.backend.context().live_objects();
@@ -461,24 +453,20 @@ fn headroom_bench_records_every_new_frame_at_120_hz_and_frees_its_objects_on_dis
     assert_eq!(on.workload_extent, Some(ViewfinderExtent { width: 64, height: 48 }));
     assert_eq!(on.workloads_created, 1);
     assert_eq!(
-        on.history_restarts, 1,
-        "история начата первым кадром и дальше смешивается"
-    );
-    assert_eq!(
         (on.failures, on.sink_busy_skips, on.frames_skipped_no_params),
         (0, 0, 0),
         "{on:?}"
     );
     let pass_names: Vec<&str> = on.pass_times.iter().map(|time| time.pass).collect();
-    for expected in ["levels", "temporal_denoise", "output"] {
+    for expected in ["levels", "output"] {
         assert!(
             pass_names.contains(&expected),
             "нет времени прохода {expected}: {pass_names:?}"
         );
     }
     assert!(
-        pass_names.len() >= 11,
-        "Menon — 8 проходов + уровни, шумодав, выход: {pass_names:?}"
+        pass_names.len() >= 10,
+        "Menon — 8 проходов + уровни, выход: {pass_names:?}"
     );
     let total = on.total.expect("время кадра стенда");
     assert!(total.samples >= 1 && !total.max.is_zero(), "{total:?}");
@@ -494,7 +482,7 @@ fn headroom_bench_records_every_new_frame_at_120_hz_and_frees_its_objects_on_dis
         viewfinder.counters
     );
 
-    // 3. Новая сессия камеры (тот же размер): история шумодава начинается заново.
+    // 3. Новая сессия камеры (тот же размер): счётчик смены потока растёт, нагрузка переиспользуется.
     bench.stream.producer().end_stream(first_epoch);
     bench.present();
     let second_epoch = bench.stream.producer().begin_stream(stream_passport()).epoch;
@@ -502,10 +490,6 @@ fn headroom_bench_records_every_new_frame_at_120_hz_and_frees_its_objects_on_dis
     bench.camera_frame_at_120_hz(second_epoch);
     let changed = bench.headroom();
     assert_eq!(changed.stream_changes, 1, "{changed:?}");
-    assert_eq!(
-        changed.history_restarts, 2,
-        "первый кадр нового потока не смешан со старым"
-    );
     assert_eq!(changed.frames_recorded, FRAMES_WITH_BENCH + 2);
     assert_eq!(
         changed.workloads_created, 1,
@@ -547,10 +531,9 @@ fn headroom_bench_records_every_new_frame_at_120_hz_and_frees_its_objects_on_dis
     assert_no_validation_errors(bench.backend.context());
 }
 
-/// I3-05: стенд по умолчанию меряет цепочку БЕЗ прототипа шумодава (как стенд насыщения): прохода
-/// `temporal_denoise` нет, истории шумодава нет, остальные 10 проходов (уровни, 8 Menon, выход) замерены.
+/// I3-05: стенд по умолчанию меряет 10 проходов цепочки (уровни, 8 Menon, выход).
 #[test]
-fn default_bench_measures_the_chain_without_the_denoise_prototype() {
+fn default_bench_measures_all_ten_passes() {
     let Some(mut bench) = start() else {
         return;
     };
@@ -566,16 +549,8 @@ fn default_bench_measures_the_chain_without_the_denoise_prototype() {
     }
     let on = bench.headroom();
     assert_eq!(on.frames_recorded, FRAMES_WITH_BENCH, "{on:?}");
-    assert_eq!(
-        (on.failures, on.history_restarts),
-        (0, 0),
-        "шумодава нет — истории нет: {on:?}"
-    );
+    assert_eq!(on.failures, 0, "{on:?}");
     let pass_names: Vec<&str> = on.pass_times.iter().map(|time| time.pass).collect();
-    assert!(
-        !pass_names.contains(&"temporal_denoise"),
-        "прототип шумодава в умолчании выключен: {pass_names:?}"
-    );
     assert_eq!(pass_names.first(), Some(&"levels"), "{pass_names:?}");
     assert_eq!(pass_names.last(), Some(&"output"), "{pass_names:?}");
     assert_eq!(

@@ -118,11 +118,10 @@ fn product_v4(kit: &GpuKit, series: &OpenSeries, sequence: u64) -> Vec<[f32; 4]>
     let host = HostRawFrame::new(&kit.context, raw.width, raw.height, raw.row_stride_bytes, &raw.bytes).unwrap();
     let source = host.source();
     let params = series.isp.quality_params(phone_neutral()).unwrap();
-    let mut config = VideoHeadroomConfig {
+    let config = VideoHeadroomConfig {
         frame_slots: 1,
         ..VideoHeadroomConfig::default()
     };
-    config.temporal_denoise.enabled = false;
     let extent = ash::vk::Extent2D {
         width: WIDTH,
         height: HEIGHT,

@@ -37,7 +37,7 @@ use isp_vulkan::plane_meaning::{PlaneClipPolicy, PlaneLensShading, PlaneMeaningF
 use isp_vulkan::quality::{
     HeadroomRecordOutcome, MosaicStage, MosaicStageSlot, NeighbourStagePlanes, NormalizedPlaneFrontInput,
     NormalizedPlaneFrontPass, NormalizedPlaneFrontPassConfig, QualityError, QualityOutputFormat, StreamGeneration,
-    TemporalDenoiseConfig, VideoFrameInput, VideoHeadroomConfig, VideoHeadroomWorkload,
+    VideoFrameInput, VideoHeadroomConfig, VideoHeadroomWorkload,
 };
 use lens_shading_support::{skipped, with_map};
 use plane_meaning_support::{MeaningProbe, NeighbourReaderStub, ProbedSample};
@@ -182,10 +182,6 @@ fn run_v4_probe(context: &GpuContext, source: &MosaicSource, params: &IspParams)
     let config = VideoHeadroomConfig {
         frame_slots: 1,
         output_format: QualityOutputFormat::HalfFloat,
-        temporal_denoise: TemporalDenoiseConfig {
-            enabled: false,
-            ..TemporalDenoiseConfig::default()
-        },
         ..VideoHeadroomConfig::default()
     };
     let mut workload = VideoHeadroomWorkload::new(context, extent, &config).unwrap();
@@ -222,7 +218,7 @@ fn run_v4_probe(context: &GpuContext, source: &MosaicSource, params: &IspParams)
         Ok(())
     })
     .unwrap();
-    assert_eq!(outcome, Some(HeadroomRecordOutcome::Recorded { history: None }));
+    assert_eq!(outcome, Some(HeadroomRecordOutcome::Recorded));
     sink.after_submit(0).unwrap();
     workload.collect(0).unwrap();
     probe.release_slot_after_fence(0).unwrap();

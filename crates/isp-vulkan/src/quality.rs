@@ -29,7 +29,6 @@ pub(crate) mod mosaic_stage;
 pub(crate) mod pass;
 pub(crate) mod planes;
 pub(crate) mod stages;
-mod temporal;
 #[cfg(test)]
 pub(crate) mod test_params;
 mod timing;
@@ -37,7 +36,7 @@ pub(crate) mod tuning;
 mod workload;
 
 pub use self::config::{
-    HEADROOM_WORKGROUP, QualityOutputFormat, TemporalDenoiseConfig, VideoHeadroomConfig, WorkgroupSizeConfig,
+    HEADROOM_WORKGROUP, QualityOutputFormat, VideoHeadroomConfig, WorkgroupSizeConfig,
 };
 pub use self::demosaic::{MenonPass, QualityDemosaic};
 pub use self::error::QualityError;
@@ -50,7 +49,6 @@ pub use self::mosaic_stage::{
     MosaicStage, MosaicStageAccess, MosaicStageFrame, MosaicStagePlanes, MosaicStageSlot, NeighbourPlanes,
 };
 pub use self::planes::{LinearRgbPlanes, QualityPlanes};
-pub use self::temporal::{HistoryState, HistoryUse, TemporalDenoise};
 pub use self::timing::{HeadroomPass, HeadroomTimingCollect, HeadroomTimings, PassTiming};
 pub use self::tuning::{
     DemosaicOutputCoupling, DemosaicProbe, DemosaicVariant, HeadroomTuning, LevelsVariant, LutGridSize, LutWhiteScheme,

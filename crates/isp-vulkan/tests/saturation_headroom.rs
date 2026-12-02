@@ -1,7 +1,7 @@
 //! Адаптер `HeadroomSaturation` (цепочка стенда V4) под стендом насыщения на ПК (RADV, полная validation).
 //!
 //! Итог: картинка приёмника после прогона стенда равна картинке `VideoHeadroomWorkload` вне стенда на том же
-//! входе (бит в бит); метки проходов — 10 в нужном порядке (шумодав выключен) или 11 (справочно включён).
+//! входе (бит в бит); метки проходов — 10 в нужном порядке.
 
 #![allow(
     clippy::unwrap_used,
@@ -98,11 +98,10 @@ fn plain_output(context: &gpu_vulkan::context::GpuContext, config: &HeadroomSatu
 }
 
 #[test]
-fn product_defaults_have_denoise_off_and_reference_switch_adds_the_eleventh_pass() {
+fn product_defaults_use_ten_passes_with_compute_sink_reader() {
     let config = HeadroomSaturationConfig::default();
     assert_eq!(config.frame_size, PixelSize::new(4096, 2304));
     assert_eq!(HEADROOM_FRAME_SIZE, config.frame_size);
-    assert!(!config.headroom.temporal_denoise.enabled);
     // Одно умолчание цепочки и приёмника со стендом в видоискателе (I3-05, S1-06): читатель кадра — compute.
     assert_eq!(config.headroom, isp_vulkan::quality::VideoHeadroomConfig::default());
     assert_eq!(
@@ -112,10 +111,6 @@ fn product_defaults_have_denoise_off_and_reference_switch_adds_the_eleventh_pass
     let labels = config.pass_labels();
     assert_eq!(labels.len(), 10);
     assert_eq!((labels[0], labels[9]), ("levels", "output"));
-    let with_denoise = config.with_temporal_denoise_reference();
-    let labels = with_denoise.pass_labels();
-    assert_eq!(labels.len(), 11);
-    assert_eq!(labels[9], "temporal_denoise");
 }
 
 #[test]
@@ -162,20 +157,6 @@ fn bench_frames_are_executed_published_and_match_the_plain_path_bit_for_bit() {
     assert!(via_bench.iter().any(|pixel| *pixel != via_bench[0]));
     drop(work);
     assert_no_validation_errors(&context);
-}
-
-#[test]
-fn reference_denoise_adds_a_pass_and_still_measures_every_frame() {
-    let _serial = serialize_gpu_timing();
-    let Some(context) = gpu_context_or_skip() else { return };
-    let config = small_config().with_temporal_denoise_reference();
-    let mut work = HeadroomSaturation::new_synthetic(&context, config, quality_params(DisplayGamut::Srgb)).unwrap();
-    let report = run_quick(&context, &mut work, 2);
-    let times = work.pass_times();
-    assert_eq!(times.passes.len(), 11);
-    assert_eq!(times.measured_frames, report.total_completed_frames());
-    assert_eq!(times.mismatched_frames, 0);
-    assert!(work.take_failure().is_none());
 }
 
 #[test]

@@ -152,7 +152,7 @@ fn single_pass_demosaic_candidates_match_cpu_reference_across_patterns_and_scene
                     let outcome = workload.record(cb, 0, &input, &mut sink).unwrap();
                     assert!(matches!(
                         outcome,
-                        isp_vulkan::quality::HeadroomRecordOutcome::Recorded { .. }
+                        isp_vulkan::quality::HeadroomRecordOutcome::Recorded
                     ));
                     source.record_release_for(&context, cb, ConsumerStage::Compute);
                     Ok(())

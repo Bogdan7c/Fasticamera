@@ -74,65 +74,8 @@ impl Default for WorkgroupSizeConfig {
 /// цепочка при 16×16 стоит 65,6 мс, при 128×2 — 60,6 мс: группа тянется вдоль строки плоскостей f32, и соседние нити читают
 /// подряд идущие адреса. Картинка от формы группы не зависит (тест `workgroup_shape_does_not_change_the_image`).
 /// Только для цепочки V4: проявление снимка (`photo`) берёт `WorkgroupSizeConfig::default()` и остаётся 16×16.
+/// Размер рабочей группы: 128 нитей по X (два кеш-сегмента Adreno 740). Только для V4.
 pub const HEADROOM_WORKGROUP: WorkgroupSizeConfig = WorkgroupSizeConfig { x: 128, y: 2 };
-
-/// Настройки временного шумодава «на пробу» (формулы — `shaders/quality_temporal_denoise.comp`).
-///
-/// Значения по умолчанию — оценка для стенда, а не калибровка: модель шума сенсора (профиль C7 из 00)
-/// подставится в плане `video`, вместе с компенсацией движения.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TemporalDenoiseConfig {
-    /// Включён ли шумодав (выключенный — проход не записывается вовсе, его время = 0). Умолчание самого
-    /// `TemporalDenoiseConfig` — включён (настройки прототипа для справочного прогона); в умолчании стенда
-    /// [`VideoHeadroomConfig::default()`] прототип ВЫКЛЮЧЕН (решение 169).
-    pub enabled: bool,
-    /// Наибольший вес истории, 0…1 (не включая 1). 0,8 — в установившемся режиме дисперсия шума
-    /// неподвижной сцены падает в (1 − w)/(1 + w) = 1/9 раза, то есть σ втрое.
-    pub strength: f32,
-    /// Порог движения T в единицах σ шума: средняя по каналам разность ≥ T·σ — движение, история
-    /// отбрасывается; от T/2 до T вес плавно спадает.
-    pub motion_threshold_sigmas: f32,
-    /// σ шума в чёрном (шум чтения), в нормированном свете 0…1 (> 0). 0,002 ≈ 2 единицы RAW10 после уровней.
-    pub noise_floor: f32,
-    /// Дробовой шум: прибавка к дисперсии на единицу сигнала (≥ 0).
-    pub shot_noise_gain: f32,
-}
-
-impl Default for TemporalDenoiseConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            strength: 0.8,
-            motion_threshold_sigmas: 3.0,
-            noise_floor: 0.002,
-            shot_noise_gain: 0.0004,
-        }
-    }
-}
-
-impl TemporalDenoiseConfig {
-    /// Проверяет диапазоны (до создания объектов Vulkan).
-    pub fn validate(&self) -> Result<(), QualityError> {
-        let invalid = |what: String| Err(QualityError::InvalidConfig { what });
-        if !(self.strength.is_finite() && (0.0..1.0).contains(&self.strength)) {
-            return invalid(format!("strength {} вне [0, 1)", self.strength));
-        }
-        if !(self.motion_threshold_sigmas.is_finite() && self.motion_threshold_sigmas > 0.0) {
-            return invalid(format!(
-                "motion_threshold_sigmas {} должен быть > 0",
-                self.motion_threshold_sigmas
-            ));
-        }
-        if !(self.noise_floor.is_finite() && self.noise_floor > 0.0) {
-            return invalid(format!("noise_floor {} должен быть > 0", self.noise_floor));
-        }
-        if !(self.shot_noise_gain.is_finite() && self.shot_noise_gain >= 0.0) {
-            return invalid(format!("shot_noise_gain {} должен быть ≥ 0", self.shot_noise_gain));
-        }
-        Ok(())
-    }
-}
 
 /// Конфиг стенда V4.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -144,8 +87,6 @@ pub struct VideoHeadroomConfig {
     pub output_format: QualityOutputFormat,
     /// Размер рабочей группы.
     pub workgroup_size: WorkgroupSizeConfig,
-    /// Временной шумодав.
-    pub temporal_denoise: TemporalDenoiseConfig,
     /// Наибольшая карта коррекции виньетирования (буфер на слот кадра). Карта больше — ошибка кадра.
     pub lens_shading_map: LensShadingMapLimits,
     /// Наибольшая таблица вида (LUT; буфер на слот кадра). Таблица больше — ошибка кадра.
@@ -161,12 +102,6 @@ impl Default for VideoHeadroomConfig {
             frame_slots: 2,
             output_format: QualityOutputFormat::default(),
             workgroup_size: HEADROOM_WORKGROUP,
-            // Прототип временного шумодава выбрасывается (решение 169): в цену цепочки по умолчанию он не входит.
-            // Настройки прототипа остаются, чтобы справочный прогон включал его одним полем `enabled`.
-            temporal_denoise: TemporalDenoiseConfig {
-                enabled: false,
-                ..TemporalDenoiseConfig::default()
-            },
             lens_shading_map: LensShadingMapLimits::default(),
             look_lut: LookLutLimits::default(),
             tuning: HeadroomTuning::PRODUCT,
@@ -185,13 +120,12 @@ impl VideoHeadroomConfig {
         self.local_size()?;
         self.lens_shading_map.validate()?;
         self.look_lut.validate()?;
-        self.check_output_experiment_format()?;
-        self.temporal_denoise.validate()
+        self.check_output_experiment_format()
     }
 
     /// Опыты вывода, 3D-LUT и слитый выход работают только с 10-битным приёмником (`A2B10G10R10Unorm`).
-    /// Также проверяются недопустимые сочетания: `FusedDirect` требует однопроходного демозаика без временного
-    /// шумодава и макета стабилизатора, а `LogShaperLut` несовместим с маской пропуска стадий и стабилизатором.
+    /// Также проверяются недопустимые сочетания: `FusedDirect` требует однопроходного демозаика без макета
+    /// стабилизатора, а `LogShaperLut` несовместим с маской пропуска стадий и стабилизатором.
     fn check_output_experiment_format(&self) -> Result<(), QualityError> {
         if self.output_format == QualityOutputFormat::HalfFloat && self.tuning.requires_ten_bit_output() {
             return Err(QualityError::InvalidConfig {
@@ -208,11 +142,6 @@ impl VideoHeadroomConfig {
                         "слитый выход FusedDirect требует однопроходного демозаика, задан {:?}",
                         self.tuning.demosaic
                     ),
-                });
-            }
-            if self.temporal_denoise.enabled {
-                return Err(QualityError::InvalidConfig {
-                    what: "слитый выход FusedDirect несовместим с temporal_denoise".to_owned(),
                 });
             }
             if self.tuning.stabilizer_mock != StabilizerMock::Off {
@@ -264,9 +193,6 @@ impl VideoHeadroomConfig {
                     .map(HeadroomPass::Demosaic),
             );
         }
-        if self.temporal_denoise.enabled {
-            passes.push(HeadroomPass::TemporalDenoise);
-        }
         passes.push(HeadroomPass::Output);
         passes
     }
@@ -307,34 +233,6 @@ mod tests {
         // Частичный конфиг дополняется значениями по умолчанию.
         let partial: VideoHeadroomConfig = serde_json::from_str(r#"{"frame_slots": 3}"#).unwrap();
         assert_eq!(partial.frame_slots, 3);
-        assert_eq!(
-            partial.temporal_denoise,
-            VideoHeadroomConfig::default().temporal_denoise
-        );
-    }
-
-    /// I3-05: умолчание стенда V4 — без прототипа шумодава, и частичный JSON (как секция видоискателя) его не включает.
-    #[test]
-    fn bench_default_has_no_temporal_denoise_prototype_even_from_partial_json() {
-        let default_passes = VideoHeadroomConfig::default().active_passes();
-        assert!(
-            !default_passes.contains(&HeadroomPass::TemporalDenoise),
-            "{default_passes:?}"
-        );
-        let partial: VideoHeadroomConfig = serde_json::from_str(r#"{"workgroup_size": {"x": 8, "y": 4}}"#).unwrap();
-        assert!(!partial.temporal_denoise.enabled);
-        assert_eq!(partial.active_passes(), default_passes);
-        // Настройки прототипа сохранены: справочный прогон включает его одним полем.
-        let reference = VideoHeadroomConfig {
-            temporal_denoise: TemporalDenoiseConfig {
-                enabled: true,
-                ..TemporalDenoiseConfig::default()
-            },
-            ..VideoHeadroomConfig::default()
-        };
-        let with_prototype = reference.active_passes();
-        assert_eq!(with_prototype.len(), default_passes.len() + 1);
-        assert!(with_prototype.contains(&HeadroomPass::TemporalDenoise));
     }
 
     #[test]
@@ -450,9 +348,6 @@ mod tests {
     #[test]
     fn unknown_fields_are_rejected() {
         assert!(serde_json::from_str::<VideoHeadroomConfig>(r#"{"frame_slot": 2}"#).is_err());
-        let typo = r#"{"temporal_denoise": {"enabled": true, "strenght": 0.5, "motion_threshold_sigmas": 3.0,
-            "noise_floor": 0.002, "shot_noise_gain": 0.0}}"#;
-        assert!(serde_json::from_str::<VideoHeadroomConfig>(typo).is_err());
     }
 
     #[test]
@@ -468,30 +363,6 @@ mod tests {
                 ..VideoHeadroomConfig::default()
             };
             assert!(workgroup.validate().is_err(), "рабочая группа {x}x{y}");
-        }
-        for broken in [
-            TemporalDenoiseConfig {
-                strength: 1.0,
-                ..TemporalDenoiseConfig::default()
-            },
-            TemporalDenoiseConfig {
-                strength: f32::NAN,
-                ..TemporalDenoiseConfig::default()
-            },
-            TemporalDenoiseConfig {
-                motion_threshold_sigmas: 0.0,
-                ..TemporalDenoiseConfig::default()
-            },
-            TemporalDenoiseConfig {
-                noise_floor: 0.0,
-                ..TemporalDenoiseConfig::default()
-            },
-            TemporalDenoiseConfig {
-                shot_noise_gain: -1.0,
-                ..TemporalDenoiseConfig::default()
-            },
-        ] {
-            assert!(broken.validate().is_err(), "{broken:?}");
         }
     }
 
