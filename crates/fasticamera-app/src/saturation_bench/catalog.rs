@@ -15,6 +15,10 @@ use super::viewfinder_tuning::{AwbSchedule, ViewfinderTuning};
 mod baseline;
 mod color_lut_video;
 mod demosaic_video;
+mod denoise_fused;
+mod denoise_fused_fast;
+mod denoise_fused_video;
+mod denoise_fused_video_fast;
 mod isp_ablation;
 mod isp_tuning;
 mod look_cost;
@@ -230,11 +234,19 @@ pub enum WorkloadGroup {
     ColorLutVideo,
     /// Полные связки видео 4K60 и видоискателя 12 Мп (`Cell2x2` + демозаик + слитый `3D-LUT` ± шумодав).
     Video4k60Combo,
+    /// Слитый шумодав под Adreno 740 (`denoise` 08b): 12 Мп `RAW10 -> FusedDenoiser -> CellImageDn -> ISP` с AWB.
+    DenoiseFused,
+    /// Быстрые кандидаты слитого шумодава для 60 к/с видоискателя 12 Мп (`Bilinear` + `3×3`, `08b`).
+    DenoiseFusedFast,
+    /// Слитый шумодав (`denoise` 08b) на 4K60 в форме `16b` (`Cell2x2 + HA + LUT 65³`).
+    DenoiseFusedVideo,
+    /// Быстрые кандидаты слитого шумодава на 4K60 в форме `16b` (`Bilinear` + `3×3`, `08b`).
+    DenoiseFusedVideoFast,
 }
 
 impl WorkloadGroup {
     /// Все группы.
-    pub const ALL: [WorkloadGroup; 29] = [
+    pub const ALL: [WorkloadGroup; 33] = [
         Self::Baseline,
         Self::UiAblation,
         Self::IspAblation,
@@ -264,6 +276,10 @@ impl WorkloadGroup {
         Self::DemosaicVideo,
         Self::ColorLutVideo,
         Self::Video4k60Combo,
+        Self::DenoiseFused,
+        Self::DenoiseFusedFast,
+        Self::DenoiseFusedVideo,
+        Self::DenoiseFusedVideoFast,
     ];
 
     /// Имя группы в конфиге и флаге.
@@ -298,6 +314,10 @@ impl WorkloadGroup {
             Self::DemosaicVideo => "demosaic_video",
             Self::ColorLutVideo => "color_lut_video",
             Self::Video4k60Combo => "video_4k60_combo",
+            Self::DenoiseFused => "denoise_fused",
+            Self::DenoiseFusedFast => "denoise_fused_fast",
+            Self::DenoiseFusedVideo => "denoise_fused_video",
+            Self::DenoiseFusedVideoFast => "denoise_fused_video_fast",
         }
     }
 
@@ -319,7 +339,11 @@ impl WorkloadGroup {
             | Self::SpatialPairVideo
             | Self::DemosaicVideo
             | Self::ColorLutVideo
-            | Self::Video4k60Combo => true,
+            | Self::Video4k60Combo
+            | Self::DenoiseFused
+            | Self::DenoiseFusedFast
+            | Self::DenoiseFusedVideo
+            | Self::DenoiseFusedVideoFast => true,
             Self::Baseline
             | Self::UiAblation
             | Self::IspAblation
@@ -394,6 +418,61 @@ pub enum WorkloadKind {
     MotionAlign {
         resolution: MotionAlignResolution,
         variant: MotionAlignVariant,
+    },
+    /// Прямой RAW -> CellImageDn видоискатель сессии `08b`: только разделённый `CellImageDn` или слитый `FusedDenoiser`.
+    FusedRawViewfinder { mode: FusedViewfinderBenchMode },
+}
+
+/// Сэмплер временной истории для каталога `denoise_fused` (без зависимости от GPU).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FusedTemporalBenchSampler {
+    CatmullRom,
+    Bilinear,
+}
+
+impl FusedTemporalBenchSampler {
+    /// Переводит выбор каталога в [`denoise_model::HistorySampler`].
+    pub const fn into_model(self) -> denoise_model::HistorySampler {
+        match self {
+            Self::CatmullRom => denoise_model::HistorySampler::CatmullRom,
+            Self::Bilinear => denoise_model::HistorySampler::Bilinear,
+        }
+    }
+}
+
+/// Пространственный режим для каталога (без зависимости от GPU).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FusedSpatialBenchMode {
+    Off,
+    Bilateral5x5,
+    ChromaOnlyHalfRes,
+    Bilateral3x3,
+    ChromaOnlyHalfRes3x3,
+}
+
+impl FusedSpatialBenchMode {
+    /// Переводит выбор каталога в [`denoise_model::FusedSpatialMode`].
+    pub const fn into_model(self) -> denoise_model::FusedSpatialMode {
+        match self {
+            Self::Off => denoise_model::FusedSpatialMode::Off,
+            Self::Bilateral5x5 => denoise_model::FusedSpatialMode::Bilateral5x5,
+            Self::ChromaOnlyHalfRes => denoise_model::FusedSpatialMode::ChromaOnlyHalfRes,
+            Self::Bilateral3x3 => denoise_model::FusedSpatialMode::Bilateral3x3,
+            Self::ChromaOnlyHalfRes3x3 => denoise_model::FusedSpatialMode::ChromaOnlyHalfRes3x3,
+        }
+    }
+}
+
+/// Вариант прямого `CellImageDn`-пути видоискателя (`denoise_fused`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(tag = "fused_mode", rename_all = "snake_case")]
+pub enum FusedViewfinderBenchMode {
+    SplitCellOnly,
+    Fused {
+        sampler: FusedTemporalBenchSampler,
+        spatial: FusedSpatialBenchMode,
     },
 }
 
@@ -475,7 +554,7 @@ const fn without(stage: AblatedStage) -> WorkloadKind {
 /// Все работы стенда в порядке прогона по умолчанию.
 /// Таблицы групп в порядке каталога. Строки каждой группы лежат в своём модуле (`catalog/<группа>.rs`): каталог
 /// растёт с каждым опытом, а один файл на все группы перерос предел размера модуля.
-const GROUP_TABLES: [&[CatalogEntry]; 28] = [
+const GROUP_TABLES: [&[CatalogEntry]; 32] = [
     baseline::ENTRIES,
     ui_ablation::ENTRIES,
     isp_ablation::ENTRIES,
@@ -504,6 +583,10 @@ const GROUP_TABLES: [&[CatalogEntry]; 28] = [
     demosaic_video::ENTRIES,
     color_lut_video::ENTRIES,
     video_4k60_combo::ENTRIES,
+    denoise_fused::ENTRIES,
+    denoise_fused_fast::ENTRIES,
+    denoise_fused_video::ENTRIES,
+    denoise_fused_video_fast::ENTRIES,
 ];
 
 /// Все работы каталога в порядке каталога (группа за группой).

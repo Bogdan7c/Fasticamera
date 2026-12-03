@@ -82,7 +82,11 @@ pub const SPATIAL_KNOBS: &[StageKnob] = &[
     StageKnob::Number(FRESH_BOOST),
 ];
 
-pub fn spatial_params_from_knobs(knobs: &StageKnobs) -> Result<SpatialParams, String> {
+/// Переводит общие пространственные ручки в [`SpatialParams`] с указанной ручкой уровня теней.
+pub fn spatial_params_from_knobs_with_shadow_level(
+    knobs: &StageKnobs,
+    shadow_level_spec: KnobSpec,
+) -> Result<SpatialParams, String> {
     let get = |spec: KnobSpec| {
         knobs
             .value(spec.id)
@@ -93,8 +97,12 @@ pub fn spatial_params_from_knobs(knobs: &StageKnobs) -> Result<SpatialParams, St
         luma_strength: LumaStrength::new(get(LUMA_STRENGTH)?).map_err(|e| e.to_string())?,
         chroma_strength: ChromaStrength::new(get(CHROMA_STRENGTH)?).map_err(|e| e.to_string())?,
         shadow_boost: ShadowBoost::new(get(SHADOW_BOOST)?).map_err(|e| e.to_string())?,
-        shadow_level: SpatialShadowLevel::new(get(SHADOW_LEVEL)?).map_err(|e| e.to_string())?,
+        shadow_level: SpatialShadowLevel::new(get(shadow_level_spec)?).map_err(|e| e.to_string())?,
         detail_preserve: DetailPreserve::new(get(DETAIL_PRESERVE)?).map_err(|e| e.to_string())?,
         fresh_boost: FreshBoost::new(get(FRESH_BOOST)?).map_err(|e| e.to_string())?,
     })
+}
+
+pub fn spatial_params_from_knobs(knobs: &StageKnobs) -> Result<SpatialParams, String> {
+    spatial_params_from_knobs_with_shadow_level(knobs, SHADOW_LEVEL)
 }

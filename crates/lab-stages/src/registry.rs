@@ -12,7 +12,7 @@ use crate::stage::{LabStage, StageGpuSetup};
 use crate::stages::hot_pixels;
 use crate::stages::spatial;
 use crate::stages::temporal::{clamp, noise_check};
-use crate::stages::{passthrough, teaching_echo, teaching_neighbour_mean};
+use crate::stages::{fused_denoise, passthrough, teaching_echo, teaching_neighbour_mean};
 
 /// Ошибка создания стадии.
 #[derive(Debug, thiserror::Error)]
@@ -62,6 +62,8 @@ pub const BUILTIN_STAGES: &[StageFactory] = &[
     spatial::luma_chroma::FACTORY,
     spatial::bilateral::FACTORY,
     spatial::chroma_half::FACTORY,
+    // Слитый путь под Adreno 740: горячие пиксели + опорное временное накопление + пространственный слой.
+    fused_denoise::FACTORY,
 ];
 
 /// Реестр стадий (обычно [`StageRegistry::builtin`]; тесты подают свой список).

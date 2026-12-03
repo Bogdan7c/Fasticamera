@@ -371,14 +371,14 @@ impl PlaneMeaning {
     }
 }
 
-/// Uniform-буферы смысла по слотам кадра писателя (внутренний помощник писателей `isp-vulkan`).
-pub(crate) struct PlaneMeaningSlots {
+/// Uniform-буферы смысла по слотам кадра писателя.
+pub struct PlaneMeaningSlots {
     buffers: Vec<HostBuffer>,
 }
 
 impl PlaneMeaningSlots {
     /// По буферу на слот.
-    pub(crate) fn new(context: &GpuContext, frame_slots: usize) -> Result<Self, QualityError> {
+    pub fn new(context: &GpuContext, frame_slots: usize) -> Result<Self, QualityError> {
         let buffers = (0..frame_slots)
             .map(|_| HostBuffer::new(context, PLANE_MEANING_UNIFORM_BYTES, HostBufferUsage::UniformParameters))
             .collect::<Result<Vec<_>, _>>()?;
@@ -416,7 +416,7 @@ impl PlaneMeaningSlots {
 
     /// Пишет смысл плоскости кадра в uniform слота `frame_slot` (слот свободен от GPU — контракт слота писателя) и
     /// собирает [`PlaneMeaning`] с картой `lens_shading_map`, которую писатель привязал к проходу уровней.
-    pub(crate) fn prepare(
+    pub fn prepare(
         &mut self,
         frame_slot: usize,
         facts: PlaneMeaningFacts,

@@ -123,16 +123,16 @@ impl Tally {
 }
 
 /// Что эталону нужно знать о плоскости: геометрия, усиление и обрезка каждого отсчёта (как их видит шейдер).
-pub(super) struct ReferencePlane {
-    pub(super) geometry: PlaneGeometry,
-    pub(super) gains: GainPlane,
-    pub(super) clips: ClipPlane,
+pub(crate) struct ReferencePlane {
+    pub(crate) geometry: PlaneGeometry,
+    pub(crate) gains: GainPlane,
+    pub(crate) clips: ClipPlane,
     /// Те же уровни обрезки по отсчётам (для учёта покрытия: какие отсчёты входа пересвечены).
-    pub(super) clip_levels: Vec<f32>,
+    pub(crate) clip_levels: Vec<f32>,
 }
 
 impl ReferencePlane {
-    pub(super) fn new(meaning: &PlaneMeaningFacts) -> Result<Self, String> {
+    pub(crate) fn new(meaning: &PlaneMeaningFacts) -> Result<Self, String> {
         let extent = meaning.extent();
         let layout = bayer_layout(meaning.pattern())?;
         let geometry = PlaneGeometry::new(
@@ -168,7 +168,7 @@ fn bayer_layout(pattern: BayerPattern) -> Result<BayerLayout, String> {
 }
 
 /// Учёт трудных отсчётов входа кадра: пересвет (на уровне обрезки отсчёта и выше) и ноль.
-pub(super) fn count_input_coverage(coverage: &mut ParityCoverage, input: &[f32], clip_levels: &[f32]) {
+pub(crate) fn count_input_coverage(coverage: &mut ParityCoverage, input: &[f32], clip_levels: &[f32]) {
     for (value, clip) in input.iter().zip(clip_levels) {
         coverage.input_clipped += u64::from(*value >= *clip);
         coverage.input_zero += u64::from(*value == 0.0);

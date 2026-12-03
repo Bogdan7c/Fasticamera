@@ -16,6 +16,7 @@ camera-contract.workspace = true
 camera-motion.workspace = true
 denoise-model.workspace = true
 gpu-vulkan.workspace = true
+isp-model.workspace = true
 isp-vulkan.workspace = true
 noise-model.workspace = true
 thiserror.workspace = true

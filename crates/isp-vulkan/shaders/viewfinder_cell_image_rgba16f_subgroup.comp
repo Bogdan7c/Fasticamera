@@ -1,0 +1,11 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+// Пара с _subgroup для ячейкового входа RGBA16F (статистики нет, но набор вариантов единый).
+#define AWB_SUBGROUP_REDUCTION
+#define VIEWFINDER_SOURCE_NORMALIZED_PLANE
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D viewfinder_image;
+#include "viewfinder_isp.glsl"
+#include "viewfinder_source_cell_image.glsl"

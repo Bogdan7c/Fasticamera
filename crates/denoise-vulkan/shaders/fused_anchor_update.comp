@@ -1,0 +1,4 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Слитый Проход 2 (`anchor_update`): переносимый вариант SLM через `packHalf2x16`.
+#include "fused_anchor_update_main.glsl"

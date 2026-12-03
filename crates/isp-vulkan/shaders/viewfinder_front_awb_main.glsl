@@ -37,9 +37,13 @@ layout(set = 0, binding = 1, std140) uniform ViewfinderFrontParams {
     uvec4 channel_of_position;
 } front;
 
+#ifdef VIEWFINDER_FRONT_OUTPUT_CELL_IMAGE
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D mosaic_cells;
+#else
 layout(set = 0, binding = 2, std430) writeonly buffer MosaicPlane {
     float values[];
 } mosaic;
+#endif
 
 #define LENS_SHADING_MAP_BINDING 3
 #include "lens_shading.glsl"
@@ -238,12 +242,16 @@ void main() {
 #endif
         }
 
+#ifdef VIEWFINDER_FRONT_OUTPUT_CELL_IMAGE
+        imageStore(mosaic_cells, ivec2(cell), plane_out * 1024.0);
+#else
         uint row0 = y0 * valid_width + x0;
         uint row1 = (y0 + 1u) * valid_width + x0;
         mosaic.values[row0] = plane_out.x;
         mosaic.values[row0 + 1u] = plane_out.y;
         mosaic.values[row1] = plane_out.z;
         mosaic.values[row1 + 1u] = plane_out.w;
+#endif
     }
 
 #ifdef VIEWFINDER_FRONT_AWB

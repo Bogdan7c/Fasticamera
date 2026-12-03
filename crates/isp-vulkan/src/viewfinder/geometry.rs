@@ -156,26 +156,40 @@ pub(crate) fn check_geometry_for_plane(
     geometry: &ViewfinderGeometry,
     plane_extent: vk::Extent2D,
 ) -> Result<CheckedGeometry, ViewfinderError> {
+    check_cleaned_geometry(geometry, plane_extent, plane_extent.width)
+}
+
+/// Проверяет геометрию против ячейкового изображения `RGBA16F`, покрывающего полезную область `mosaic_extent`.
+pub(crate) fn check_geometry_for_cell_image(
+    geometry: &ViewfinderGeometry,
+    mosaic_extent: vk::Extent2D,
+) -> Result<CheckedGeometry, ViewfinderError> {
+    check_cleaned_geometry(geometry, mosaic_extent, 0)
+}
+
+fn check_cleaned_geometry(
+    geometry: &ViewfinderGeometry,
+    cleaned_extent: vk::Extent2D,
+    row_samples: u32,
+) -> Result<CheckedGeometry, ViewfinderError> {
     check_crop_in_valid_area(geometry)?;
     let valid_area = geometry.valid_area;
     let valid_extent = vk::Extent2D {
         width: valid_area.size.width,
         height: valid_area.size.height,
     };
-    if plane_extent != valid_extent {
+    if cleaned_extent != valid_extent {
         return Err(NormalizedPlaneError::ExtentMismatch {
-            plane: plane_extent,
+            plane: cleaned_extent,
             valid_area: valid_extent,
         }
         .into());
     }
-    // Плоскость и есть полезная область: «буфер» кончается ровно на её правом и нижнем краях.
+    // Плоскость/ячейки и есть полезная область: «буфер» кончается ровно на её правом и нижнем краях.
     let bounds = SourceBounds {
         width: valid_area.left + valid_area.size.width,
         height: valid_area.top + valid_area.size.height,
-        addressing: SourceAddressing::NormalizedPlane {
-            row_samples: valid_area.size.width,
-        },
+        addressing: SourceAddressing::NormalizedPlane { row_samples },
     };
     finish_geometry(geometry, bounds)
 }

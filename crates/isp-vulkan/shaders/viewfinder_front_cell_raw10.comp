@@ -1,0 +1,8 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Продуктовый передний проход видоискателя (RAW10 → ячейковое RGBA16F 0..1024, без AWB).
+
+#define VIEWFINDER_FRONT_OUTPUT_CELL_IMAGE
+
+#include "viewfinder_front_awb_main.glsl"
+#include "viewfinder_front_source_raw10.glsl"

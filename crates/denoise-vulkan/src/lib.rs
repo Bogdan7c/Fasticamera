@@ -21,6 +21,7 @@ pub mod ablation;
 pub mod anchored;
 mod denoiser;
 pub mod frame;
+pub mod fused;
 pub mod hot_pixels;
 pub mod layout;
 mod pipelines;
@@ -33,9 +34,13 @@ pub use anchored::uniforms::ANCHORED_FRAME_UNIFORM_BYTES;
 pub use denoise_model::anchored::AlignmentReference;
 pub use denoise_model::hot_pixels::HotPixelParams;
 pub use denoise_model::spatial::{SpatialParams, SpatialVariant};
-pub use denoise_model::{ClampParams, MemoryForm, NoiseCheckParams, TemporalParams, TemporalVariant};
+pub use denoise_model::{ClampParams, FusedSpatialMode, MemoryForm, NoiseCheckParams, TemporalParams, TemporalVariant};
 pub use denoiser::{HistoryView, TemporalCreateError, TemporalDenoiser, TemporalDenoiserConfig, TemporalMemoryBytes};
 pub use frame::{TemporalFrameFacts, TemporalOutcome, TemporalRefusal};
+pub use fused::{
+    FusedCreateError, FusedDenoiser, FusedDenoiserConfig, FusedMemoryBytes, FusedOutcome, FusedRawConfig,
+    FusedRawFrame, FusedRawReport,
+};
 pub use hot_pixels::{HotPixelConfig, HotPixelCorrector, HotPixelCreateError, HotPixelGpuOutcome, HotPixelRefusal};
 pub use layout::{CountSample, HistoryPrecision};
 pub use spatial::{

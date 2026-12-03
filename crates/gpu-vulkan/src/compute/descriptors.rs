@@ -26,18 +26,19 @@ use ash::vk;
 use super::binding::{BindingKind, BindingWrite, DescriptorResource, validate_write};
 use crate::context::GpuContext;
 use crate::error::{GpuError, run_step};
-use crate::linear_sampler::create_linear_clamp_sampler;
+use crate::linear_sampler::{create_linear_clamp_sampler, create_nearest_clamp_sampler};
 use crate::live_objects::{OwnedDescriptorPool, OwnedDescriptorSetLayout, OwnedSampler};
 
 /// Больше привязок в одном наборе не бывает: маска «записано» — `u64`.
 const MAX_BINDINGS: usize = 64;
 
-/// Кольцо наборов. Порядок полей = порядок уничтожения: пул (с наборами) → раскладка → сэмплер
-/// (неизменяемый сэмплер раскладки уничтожается последним).
+/// Кольцо наборов. Порядок полей = порядок уничтожения: пул (с наборами) → раскладка → сэмплеры
+/// (неизменяемые сэмплеры раскладки уничтожаются последними).
 pub(crate) struct DescriptorRing {
     _pool: OwnedDescriptorPool,
     set_layout: OwnedDescriptorSetLayout,
-    _sampler: Option<OwnedSampler>,
+    _linear_sampler: Option<OwnedSampler>,
+    _nearest_sampler: Option<OwnedSampler>,
     sets: Vec<vk::DescriptorSet>,
     /// По слоту: битовая маска привязок, которые хоть раз записаны.
     written: Vec<u64>,
@@ -75,11 +76,21 @@ impl DescriptorRing {
             .filter(|count| *count > 0)
             .ok_or_else(|| invalid(format!("{label}: число слотов {slot_count} вне 1..=u32::MAX")))?;
 
-        let needs_sampler = kinds.contains(&BindingKind::CombinedImageSampler);
-        let sampler = needs_sampler
-            .then(|| create_linear_clamp_sampler(context, "vkCreateSampler(набор дескрипторов)"))
+        let needs_linear = kinds.contains(&BindingKind::CombinedImageSampler);
+        let linear_sampler = needs_linear
+            .then(|| create_linear_clamp_sampler(context, "vkCreateSampler(линейный набор дескрипторов)"))
             .transpose()?;
-        let immutable_samplers = [sampler.as_ref().map_or(vk::Sampler::null(), OwnedSampler::handle)];
+        let linear_samplers = [linear_sampler
+            .as_ref()
+            .map_or(vk::Sampler::null(), OwnedSampler::handle)];
+
+        let needs_nearest = kinds.contains(&BindingKind::CombinedNearestSampler);
+        let nearest_sampler = needs_nearest
+            .then(|| create_nearest_clamp_sampler(context, "vkCreateSampler(ближайший набор дескрипторов)"))
+            .transpose()?;
+        let nearest_samplers = [nearest_sampler
+            .as_ref()
+            .map_or(vk::Sampler::null(), OwnedSampler::handle)];
 
         let bindings: Vec<vk::DescriptorSetLayoutBinding<'_>> = (0_u32..)
             .zip(kinds)
@@ -90,14 +101,16 @@ impl DescriptorRing {
                     .descriptor_count(1)
                     .stage_flags(stage);
                 if *kind == BindingKind::CombinedImageSampler {
-                    layout_binding.immutable_samplers(&immutable_samplers)
+                    layout_binding.immutable_samplers(&linear_samplers)
+                } else if *kind == BindingKind::CombinedNearestSampler {
+                    layout_binding.immutable_samplers(&nearest_samplers)
                 } else {
                     layout_binding
                 }
             })
             .collect();
         let layout_info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings);
-        // SAFETY: устройство валидно; bindings и immutable_samplers живут до конца вызова.
+        // SAFETY: устройство валидно; bindings, linear_samplers и nearest_samplers живут до конца вызова.
         let set_layout = OwnedDescriptorSetLayout::from_raw(
             context,
             run_step(
@@ -130,7 +143,8 @@ impl DescriptorRing {
         Ok(Self {
             _pool: pool,
             set_layout,
-            _sampler: sampler,
+            _linear_sampler: linear_sampler,
+            _nearest_sampler: nearest_sampler,
             sets,
             written: vec![0; slot_count],
             current: vec![vec![None; kinds.len()]; slot_count],

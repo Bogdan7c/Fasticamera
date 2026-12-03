@@ -213,6 +213,33 @@ pub const PAIRS: &[ComparePair] = &[
         reference: "cl_exact_hrc",
         gate: PairGate::ReportOnly,
     },
+    // Группа `denoise_fused` (`denoise` 08b): разделённый `CellImageDn` (RGBA16F) против слитого продукта (tolerance <= 2 кода на fp16)
+    // и повтор эталона в конце обеих групп — бит в бит.
+    ComparePair {
+        variant: "df_split_cell",
+        reference: "df_ref",
+        gate: PairGate::AtMostCodes { codes: 2 },
+    },
+    ComparePair {
+        variant: "df_ref2",
+        reference: "df_ref",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "dfv_ref2",
+        reference: "dfv_ref",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "dff_ref2",
+        reference: "dff_ref",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "dfvf_ref2",
+        reference: "dfvf_ref",
+        gate: PairGate::BitExact,
+    },
 ];
 
 /// Откуда у работы картинка для сравнения «эталон и вариант».
@@ -236,6 +263,7 @@ pub fn picture_source(kind: WorkloadKind) -> PictureSource {
         | WorkloadKind::LookParity { .. }
         | WorkloadKind::PlaneViewfinder { .. }
         | WorkloadKind::ProductSplitViewfinder
+        | WorkloadKind::FusedRawViewfinder { .. }
         | WorkloadKind::PlaneCutUnshaded { .. } => PictureSource::ViewfinderImage,
         WorkloadKind::HeadroomV4Tuned(_) => PictureSource::HeadroomV4Image,
         WorkloadKind::Scopes { .. }

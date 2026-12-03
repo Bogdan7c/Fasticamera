@@ -190,7 +190,7 @@ impl Contents {
 ///
 /// Контракт записи тот же, что у uniform-буфера слота: писать, только когда GPU закончил читать прошлое
 /// содержимое (fence слота сигнален).
-pub(crate) struct LensShadingMapBuffer {
+pub struct LensShadingMapBuffer {
     buffer: HostBuffer,
     limits: LensShadingMapLimits,
     contents: Contents,
@@ -199,7 +199,7 @@ pub(crate) struct LensShadingMapBuffer {
 impl LensShadingMapBuffer {
     /// Выделяет буфер под наибольшую карту `limits`. Содержимое — заглушка «пропуск» (буфер всегда пригоден
     /// для привязки, даже если карту не пришлось писать).
-    pub(crate) fn new(context: &GpuContext, limits: LensShadingMapLimits) -> Result<Self, LensShadingMapBufferError> {
+    pub fn new(context: &GpuContext, limits: LensShadingMapLimits) -> Result<Self, LensShadingMapBufferError> {
         limits.validate()?;
         let mut buffer = HostBuffer::new(context, limits.buffer_bytes(), HostBufferUsage::ReadOnlyStorage)?;
         buffer.write_bytes(0, &pack_header(false, 0, 0, PixelSize::new(0, 0), [0.0, 0.0]))?;
@@ -211,17 +211,13 @@ impl LensShadingMapBuffer {
     }
 
     /// Проверяет, поместится ли решение `step` над `valid_area` в буфер, БЕЗ записи (для проверок до мутации слота).
-    pub(crate) fn check(&self, step: &LensShadingStep, valid_area: PixelSize) -> Result<(), LensShadingMapError> {
+    pub fn check(&self, step: &LensShadingStep, valid_area: PixelSize) -> Result<(), LensShadingMapError> {
         check_lens_shading_step(step, valid_area, self.limits)
     }
 
     /// Приводит содержимое к решению `step` над полезной областью `valid_area`. Пишет в буфер только если
     /// оно изменилось; карта больше лимита — ошибка и буфер НЕ тронут.
-    pub(crate) fn prepare(
-        &mut self,
-        step: &LensShadingStep,
-        valid_area: PixelSize,
-    ) -> Result<(), LensShadingMapBufferError> {
+    pub fn prepare(&mut self, step: &LensShadingStep, valid_area: PixelSize) -> Result<(), LensShadingMapBufferError> {
         if self.contents.matches(step, valid_area) {
             return Ok(());
         }
@@ -240,14 +236,14 @@ impl LensShadingMapBuffer {
     }
 
     /// Ресурс для привязки (`BindingKind::ReadOnlyStorageBuffer`).
-    pub(crate) fn binding(&self) -> DescriptorResource {
+    pub fn binding(&self) -> DescriptorResource {
         self.buffer.binding()
     }
 }
 
 /// Ошибка буфера карты: карта не годится или сломался GPU — вызывающие переводят каждую в свою ошибку.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum LensShadingMapBufferError {
+pub enum LensShadingMapBufferError {
     /// Карта не помещается или область слишком мала.
     #[error(transparent)]
     Map(#[from] LensShadingMapError),

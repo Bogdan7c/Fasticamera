@@ -181,6 +181,7 @@ fn expected_labels(entry: &CatalogEntry) -> Vec<&'static str> {
         // `denoise` 05: эти строки сверяет `tests/saturation_plane_cut.rs`, в baseline их нет.
         WorkloadKind::PlaneViewfinder { .. }
         | WorkloadKind::ProductSplitViewfinder
+        | WorkloadKind::FusedRawViewfinder { .. }
         | WorkloadKind::PlaneCutUnshaded { .. }
         | WorkloadKind::HeadroomV4WithStage { .. }
         | WorkloadKind::MotionAlign { .. } => unreachable!("не baseline"),

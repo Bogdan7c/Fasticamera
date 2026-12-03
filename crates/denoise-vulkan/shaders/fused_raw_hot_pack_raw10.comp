@@ -1,0 +1,5 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Слитый Проход 1: RAW10 без AWB.
+#include "fused_raw_hot_pack_main.glsl"
+#include "viewfinder_front_source_raw10.glsl"

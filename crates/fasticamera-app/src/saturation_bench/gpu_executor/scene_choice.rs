@@ -60,6 +60,7 @@ pub(super) fn scene_override(kind: WorkloadKind, scene: BenchScene) -> Result<Sc
         // (`SequenceScene`, перевод — у исполнителя, `staged_work::sequence_scene`).
         WorkloadKind::PlaneViewfinder { .. }
         | WorkloadKind::ProductSplitViewfinder
+        | WorkloadKind::FusedRawViewfinder { .. }
         | WorkloadKind::HeadroomV4WithStage { .. } => Ok(()),
         // Члены налога разреза без виньетирования — те же два пути, сцена из `SceneContent` конфига.
         WorkloadKind::PlaneCutUnshaded { .. } => Ok(()),

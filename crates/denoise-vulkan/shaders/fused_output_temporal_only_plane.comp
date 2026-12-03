@@ -1,0 +1,5 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Слитый Проход 3: только временной выход (Off) → NormalizedMosaicPlane f32.
+#define FUSED_SPATIAL_OFF
+#include "fused_output_spatial_main.glsl"

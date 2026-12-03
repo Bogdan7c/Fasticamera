@@ -1,0 +1,5 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Слитый Проход 3b: чистый Bilateral 5×5 → CleanedCellImage RGBA16F.
+#define FUSED_OUTPUT_CELL_IMAGE
+#include "fused_spatial_main.glsl"

@@ -20,11 +20,15 @@ use ash::vk;
 use gpu_vulkan::compute::DescriptorResource;
 use gpu_vulkan::device_buffer::DeviceBuffer;
 use gpu_vulkan::raw_mosaic_preview::MosaicSource;
+use gpu_vulkan::storage_image::StorageImage;
 
 use crate::quality::StreamGeneration;
 
 /// Байт на отсчёт плоскости (`f32`).
 pub const NORMALIZED_PLANE_BYTES_PER_SAMPLE: u64 = 4;
+
+/// Масштаб перевода нормированной единицы `[0..~1]` в безразмерный DN `0..1024` для ячейкового `RGBA16F`.
+pub const CLEANED_CELL_DN_SCALE: f32 = 1024.0;
 
 /// Политика нижней границы нормированной плоскости мозаики (бэклог № 2, DN87).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -42,15 +46,67 @@ pub struct NormalizedMosaicPlane<'a> {
     extent: vk::Extent2D,
 }
 
-/// Готовая очищенная (или прошедшая передний проход) плоскость мозаики конкретного кадра потока.
+/// Заём готового ячейкового изображения `RGBA16F` (DN в масштабе `0..1024`, один тексел = одна ячейка CFA 2×2).
+#[derive(Debug, Clone, Copy)]
+pub struct CleanedCellImage<'a> {
+    image: &'a StorageImage,
+    mosaic_extent: vk::Extent2D,
+}
+
+/// Хранилище очищенной мозаики для читателя (ISP / следующий этап конвейера).
+#[derive(Debug, Clone, Copy)]
+pub enum CleanedMosaicStorage<'a> {
+    /// Поотсчётная плоскость `f32` в нормированных единицах `[~0..white_point]`.
+    FloatPlane(NormalizedMosaicPlane<'a>),
+    /// Ячейковое изображение `RGBA16F` в шкале `0..1024` (`1024 == 1.0`, каналы `R, G1, G2, B`).
+    CellImageDn(CleanedCellImage<'a>),
+}
+
+/// Готовая очищенная (или прошедшая передний проход) мозаика конкретного кадра потока.
 #[derive(Debug, Clone, Copy)]
 pub struct CleanedMosaicFrame<'a> {
-    /// Буфер и размер полезной области.
-    pub plane: NormalizedMosaicPlane<'a>,
+    /// Носитель очищенной мозаики кадра (плоскость `f32` или ячейковое изображение `RGBA16F`).
+    pub storage: CleanedMosaicStorage<'a>,
     /// Поколение потока камеры, которому принадлежит кадр.
     pub stream: StreamGeneration,
     /// Порядковый номер кадра в потоке.
     pub sequence: u64,
+}
+
+impl<'a> CleanedMosaicFrame<'a> {
+    /// Конструирует кадр поверх плоскости `f32`.
+    pub fn from_plane(plane: NormalizedMosaicPlane<'a>, stream: StreamGeneration, sequence: u64) -> Self {
+        Self {
+            storage: CleanedMosaicStorage::FloatPlane(plane),
+            stream,
+            sequence,
+        }
+    }
+
+    /// Конструирует кадр поверх ячейкового изображения `RGBA16F`.
+    pub fn from_cell_image(cell_image: CleanedCellImage<'a>, stream: StreamGeneration, sequence: u64) -> Self {
+        Self {
+            storage: CleanedMosaicStorage::CellImageDn(cell_image),
+            stream,
+            sequence,
+        }
+    }
+
+    /// Возвращает `NormalizedMosaicPlane`, если кадр хранится как плоскость `f32`.
+    pub fn float_plane(&self) -> Option<NormalizedMosaicPlane<'a>> {
+        match self.storage {
+            CleanedMosaicStorage::FloatPlane(plane) => Some(plane),
+            CleanedMosaicStorage::CellImageDn(_) => None,
+        }
+    }
+
+    /// Размер полезной области мозаики в отсчётах (ширина × высота, кратные 2).
+    pub fn mosaic_extent(&self) -> vk::Extent2D {
+        match self.storage {
+            CleanedMosaicStorage::FloatPlane(plane) => plane.extent(),
+            CleanedMosaicStorage::CellImageDn(cell) => cell.mosaic_extent(),
+        }
+    }
 }
 
 /// Единый контракт источника очищенной мозаики для ISP (видоискатель, снимок, видео):
@@ -67,11 +123,11 @@ pub enum CleanedMosaic<'a> {
 
 impl<'a> CleanedMosaic<'a> {
     /// Проверяет, что очищенная мозаика готова, принадлежит ожидаемому потоку `expected_stream` и имеет
-    /// корректную раскладку. Все отказы различимы и происходят до записи команд GPU.
-    pub fn resolve_for_stream(
+    /// корректную раскладку (плоскость `f32` либо ячейковое изображение `RGBA16F`).
+    pub fn resolve_storage_for_stream(
         &self,
         expected_stream: StreamGeneration,
-    ) -> Result<NormalizedMosaicPlane<'a>, NormalizedPlaneError> {
+    ) -> Result<CleanedMosaicStorage<'a>, NormalizedPlaneError> {
         match *self {
             Self::Absent => Err(NormalizedPlaneError::Absent),
             Self::NotReady => Err(NormalizedPlaneError::NotReady),
@@ -82,9 +138,28 @@ impl<'a> CleanedMosaic<'a> {
                         actual: frame.stream,
                     });
                 }
-                frame.plane.check_layout()?;
-                Ok(frame.plane)
+                match frame.storage {
+                    CleanedMosaicStorage::FloatPlane(plane) => {
+                        plane.check_layout()?;
+                        Ok(CleanedMosaicStorage::FloatPlane(plane))
+                    }
+                    CleanedMosaicStorage::CellImageDn(cell) => {
+                        cell.check_layout()?;
+                        Ok(CleanedMosaicStorage::CellImageDn(cell))
+                    }
+                }
             }
+        }
+    }
+
+    /// Проверяет, что очищенная мозаика готова, принадлежит `expected_stream` и хранится в плоскости `f32`.
+    pub fn resolve_for_stream(
+        &self,
+        expected_stream: StreamGeneration,
+    ) -> Result<NormalizedMosaicPlane<'a>, NormalizedPlaneError> {
+        match self.resolve_storage_for_stream(expected_stream)? {
+            CleanedMosaicStorage::FloatPlane(plane) => Ok(plane),
+            CleanedMosaicStorage::CellImageDn(_) => Err(NormalizedPlaneError::ExpectedFloatPlane),
         }
     }
 }
@@ -146,6 +221,81 @@ pub enum NormalizedPlaneError {
         /// Размер полезной области кадра.
         valid_area: vk::Extent2D,
     },
+    /// Ячейковое изображение `RGBA16F` имеет неподходящий размер относительно `mosaic_extent`.
+    #[error("ячейковое изображение {actual_image:?}, а под мозаику нужно {expected_cells:?}")]
+    CellImageExtentMismatch {
+        /// Ожидаемый размер в ячейках 2×2.
+        expected_cells: vk::Extent2D,
+        /// Фактический размер изображения.
+        actual_image: vk::Extent2D,
+    },
+    /// Ячейковое изображение имеет формат отличный от `R16G16B16A16_SFLOAT`.
+    #[error("ячейковое изображение должно быть R16G16B16A16_SFLOAT, а передан {actual:?}")]
+    CellImageFormatMismatch {
+        /// Фактический формат `StorageImage`.
+        actual: vk::Format,
+    },
+    /// Потребителю требуется плоскость `f32`, а передано ячейковое изображение `RGBA16F`.
+    #[error("потребителю нужна плоскость f32, а очищенная мозаика дана в ячейковом RGBA16F")]
+    ExpectedFloatPlane,
+}
+
+impl<'a> CleanedCellImage<'a> {
+    /// Заём ячейкового изображения `image` для мозаики полезной области `mosaic_extent`.
+    pub fn new(image: &'a StorageImage, mosaic_extent: vk::Extent2D) -> Self {
+        Self { image, mosaic_extent }
+    }
+
+    /// Размер полезной области мозаики в отсчётах (кратно 2).
+    pub fn mosaic_extent(&self) -> vk::Extent2D {
+        self.mosaic_extent
+    }
+
+    /// Ожидаемый размер изображения в ячейках `(width / 2, height / 2)`.
+    pub fn cell_extent(mosaic_extent: vk::Extent2D) -> vk::Extent2D {
+        vk::Extent2D {
+            width: mosaic_extent.width / 2,
+            height: mosaic_extent.height / 2,
+        }
+    }
+
+    /// Хранилище изображения для привязки или диагностического чтения.
+    pub fn image(&self) -> &'a StorageImage {
+        self.image
+    }
+
+    /// Проверяет чётность размера мозаики, соответствие размера изображения и формат `RGBA16F`.
+    pub fn check_layout(&self) -> Result<(), NormalizedPlaneError> {
+        check_cell_image_layout(self.mosaic_extent, self.image.extent(), self.image.format().vk_format())
+    }
+
+    /// Ресурс привязки «только чтение» (`BindingKind::SampledImage`) для прохода-читателя.
+    pub fn read_only_binding(&self) -> DescriptorResource {
+        self.image.read_only_binding()
+    }
+}
+
+/// Чистая проверка раскладки ячейкового изображения без GPU.
+pub(crate) fn check_cell_image_layout(
+    mosaic_extent: vk::Extent2D,
+    image_extent: vk::Extent2D,
+    format: vk::Format,
+) -> Result<(), NormalizedPlaneError> {
+    let (width, height) = (mosaic_extent.width, mosaic_extent.height);
+    if width < 2 || height < 2 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+        return Err(NormalizedPlaneError::NotCellAligned { width, height });
+    }
+    let expected_cells = CleanedCellImage::cell_extent(mosaic_extent);
+    if image_extent != expected_cells {
+        return Err(NormalizedPlaneError::CellImageExtentMismatch {
+            expected_cells,
+            actual_image: image_extent,
+        });
+    }
+    if format != vk::Format::R16G16B16A16_SFLOAT {
+        return Err(NormalizedPlaneError::CellImageFormatMismatch { actual: format });
+    }
+    Ok(())
 }
 
 impl<'a> NormalizedMosaicPlane<'a> {
@@ -280,6 +430,31 @@ mod tests {
         assert_eq!(
             check_cleaned_state(Ok((StreamGeneration(3), extent(8, 4), 8 * 4 * 4)), StreamGeneration(3)),
             Ok(extent(8, 4))
+        );
+    }
+
+    #[test]
+    fn cell_image_layout_validates_alignment_extent_and_format() {
+        assert_eq!(
+            check_cell_image_layout(extent(8, 4), extent(4, 2), vk::Format::R16G16B16A16_SFLOAT),
+            Ok(())
+        );
+        assert_eq!(
+            check_cell_image_layout(extent(7, 4), extent(3, 2), vk::Format::R16G16B16A16_SFLOAT),
+            Err(NormalizedPlaneError::NotCellAligned { width: 7, height: 4 })
+        );
+        assert_eq!(
+            check_cell_image_layout(extent(8, 4), extent(4, 3), vk::Format::R16G16B16A16_SFLOAT),
+            Err(NormalizedPlaneError::CellImageExtentMismatch {
+                expected_cells: extent(4, 2),
+                actual_image: extent(4, 3),
+            })
+        );
+        assert_eq!(
+            check_cell_image_layout(extent(8, 4), extent(4, 2), vk::Format::R8G8B8A8_UNORM),
+            Err(NormalizedPlaneError::CellImageFormatMismatch {
+                actual: vk::Format::R8G8B8A8_UNORM,
+            })
         );
     }
 }

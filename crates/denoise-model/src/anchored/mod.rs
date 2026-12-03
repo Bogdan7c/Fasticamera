@@ -27,7 +27,8 @@ pub mod tracker;
 
 pub use count_byte::{ByteCount, MAX_ENCODABLE_COUNT};
 pub use driver::{
-    AnchoredError, AnchoredFrameResult, AnchoredMemory, DN_SCALE, reconstruct_anchored_output, run_anchored_frame,
+    AnchoredError, AnchoredFrameResult, AnchoredMemory, DN_SCALE, reconstruct_anchored_frame_counts,
+    reconstruct_anchored_output, run_anchored_frame,
 };
 pub use sampler::{CellGrid, CellRgba, sample_cell_rgba, sample_flags_footprint};
 pub use tracker::{AlignmentReference, AnchorFrameTracker, AnchorStep, AnchorTrackerError, REANCHOR_CORNER_DRIFT_PX};

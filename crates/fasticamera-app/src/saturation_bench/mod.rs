@@ -39,6 +39,7 @@ pub mod compare_pairs;
 pub mod digest_report;
 pub mod draw_filter;
 pub mod extras;
+pub mod fused_stage;
 pub mod gpu_executor;
 pub mod headroom_tuning;
 pub mod headroom_variant;

@@ -13,6 +13,7 @@
 //! | 7 | 112 | vec4 | порог пересвета AWB, потолок сумм AWB `sum_headroom`, 0, 0 |
 //! | 8 | 128 | uvec4 | цвет фильтра позиций 0..3 (0 — R, 1 — G, 2 — B) |
 
+use camera_contract::geometry::PixelRect;
 use isp_model::cfa::CfaCell;
 use isp_model::params::IspParams;
 use isp_model::statistics::AwbStatisticsSettings;
@@ -23,13 +24,25 @@ use crate::quality::CfaCode;
 use crate::std140::Std140Writer;
 
 /// Размер uniform-блока переднего прохода видоискателя: 9 строк по 16 байт.
-pub(crate) const FRONT_PASS_UNIFORM_BYTES: u64 = 9 * 16;
+pub const FRONT_PASS_UNIFORM_BYTES: u64 = 9 * 16;
 
-/// Собирает байты uniform-блока `ViewfinderFrontParams`.
-pub(crate) fn pack_front_uniforms(
+/// Проверенная геометрия RAW-кадра для переднего прохода и слитого шумодава (без выходов видоискателя).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CheckedFrontGeometry {
+    /// Полезная область сенсора (чётные координаты/стороны).
+    pub valid_area: PixelRect,
+    /// Кадрирование внутри полезной области (для AWB-статистики).
+    pub crop: PixelRect,
+    /// Шаг строки RAW10 в байтах (`0` для RAW16).
+    pub raw10_row_stride_bytes: u32,
+    /// Размер полезной области в отсчётах мозаики.
+    pub valid_extent: ash::vk::Extent2D,
+}
+
+/// Собирает байты uniform-блока `ViewfinderFrontParams` (совместимого со слитым шумодавом RAW).
+pub fn pack_front_uniforms_raw(
     params: &IspParams,
-    geometry: &CheckedGeometry,
-    raw10_row_stride_bytes: u32,
+    geometry: &CheckedFrontGeometry,
     awb: &AwbStatisticsSettings,
 ) -> [u8; FRONT_PASS_UNIFORM_BYTES as usize] {
     let mut writer = Std140Writer::default();
@@ -49,7 +62,7 @@ pub(crate) fn pack_front_uniforms(
     writer.uvec4([
         geometry.valid_area.left,
         geometry.valid_area.top,
-        raw10_row_stride_bytes,
+        geometry.raw10_row_stride_bytes,
         cfa_code,
     ]);
     writer.uvec4([
@@ -71,6 +84,28 @@ pub(crate) fn pack_front_uniforms(
     writer.vec4([awb.saturation_threshold, awb.sum_headroom, 0.0, 0.0]);
     writer.uvec4(channel_indices);
     writer.finish::<{ FRONT_PASS_UNIFORM_BYTES as usize }>()
+}
+
+/// Собирает байты uniform-блока `ViewfinderFrontParams` из геометрии видоискателя.
+pub(crate) fn pack_front_uniforms(
+    params: &IspParams,
+    geometry: &CheckedGeometry,
+    raw10_row_stride_bytes: u32,
+    awb: &AwbStatisticsSettings,
+) -> [u8; FRONT_PASS_UNIFORM_BYTES as usize] {
+    pack_front_uniforms_raw(
+        params,
+        &CheckedFrontGeometry {
+            valid_area: geometry.valid_area,
+            crop: geometry.crop,
+            raw10_row_stride_bytes,
+            valid_extent: ash::vk::Extent2D {
+                width: geometry.valid_area.size.width,
+                height: geometry.valid_area.size.height,
+            },
+        },
+        awb,
+    )
 }
 
 #[cfg(test)]

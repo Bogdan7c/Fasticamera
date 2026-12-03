@@ -49,7 +49,8 @@ pub use self::config::{
 };
 pub use self::error::ViewfinderError;
 pub use self::front_pass::{
-    FrontPassAwbMode, FrontPassSlotReport, ViewfinderFrontFrame, ViewfinderFrontPass, ViewfinderFrontPassConfig,
+    FrontPassAwbMode, FrontPassOutputStorage, FrontPassSlotReport, ViewfinderFrontFrame, ViewfinderFrontPass,
+    ViewfinderFrontPassConfig,
 };
 pub use self::geometry::{OutputAllocation, ViewfinderGeometry};
 pub use self::image::ViewfinderImage;

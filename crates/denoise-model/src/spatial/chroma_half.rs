@@ -18,8 +18,12 @@ use super::count_input::SpatialCountInput;
 use super::params::SpatialParams;
 use super::{SpatialError, cell_effective_count};
 
-/// Фильтрация цветности `(Cr, Cb)` в окне 5×5 с защитой краёв яркости `Y`.
-fn filter_chroma_5x5(
+/// Фильтрация цветности `(Cr, Cb)` в окне `(2*radius+1)×(2*radius+1)` с защитой краёв яркости `Y`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "локальная фильтрация окна цветности по радиусу без промежуточного объекта"
+)]
+fn filter_chroma_window(
     ycc_cells: &[[f32; 4]],
     cw: u32,
     ch: u32,
@@ -27,6 +31,7 @@ fn filter_chroma_5x5(
     cy: u32,
     center_ycc: [f32; 4],
     scales: &CellRangeScales,
+    radius: i32,
 ) -> [f32; 2] {
     let mut sum_w_c = 0.0_f32;
     let mut sum_cr = 0.0_f32;
@@ -36,9 +41,9 @@ fn filter_chroma_5x5(
     let max_y = ch as i32 - 1;
     let inv_2_chroma_sp2 = 0.5 / (CHROMA_SPATIAL_SIGMA * CHROMA_SPATIAL_SIGMA);
 
-    for dy in -2_i32..=2 {
+    for dy in -radius..=radius {
         let ny = (cy as i32 + dy).clamp(0, max_y) as usize;
-        for dx in -2_i32..=2 {
+        for dx in -radius..=radius {
             let nx = (cx as i32 + dx).clamp(0, max_x) as usize;
             let nb = ycc_cells[ny * cw as usize + nx];
 
@@ -63,12 +68,32 @@ fn filter_chroma_5x5(
     [sum_cr / sum_w_c, sum_cb / sum_w_c]
 }
 
-/// Запускает однопроходную фильтрацию только цветности `(Cr, Cb)` в полуразрешении `W/2 × H/2`.
+/// Запускает однопроходную фильтрацию только цветности `(Cr, Cb)` 5×5 в полуразрешении `W/2 × H/2`.
 pub fn run_chroma_only_half_res(
     input: &FrameInput<'_>,
     noise: &SampleNoise,
     counts: SpatialCountInput<'_>,
     params: &SpatialParams,
+) -> Result<MosaicPlane, SpatialError> {
+    run_chroma_only_half_res_with_radius(input, noise, counts, params, 2)
+}
+
+/// Запускает однопроходную фильтрацию только цветности `(Cr, Cb)` 3×3 в полуразрешении `W/2 × H/2`.
+pub fn run_chroma_only_half_res_3x3(
+    input: &FrameInput<'_>,
+    noise: &SampleNoise,
+    counts: SpatialCountInput<'_>,
+    params: &SpatialParams,
+) -> Result<MosaicPlane, SpatialError> {
+    run_chroma_only_half_res_with_radius(input, noise, counts, params, 1)
+}
+
+fn run_chroma_only_half_res_with_radius(
+    input: &FrameInput<'_>,
+    noise: &SampleNoise,
+    counts: SpatialCountInput<'_>,
+    params: &SpatialParams,
+    radius: i32,
 ) -> Result<MosaicPlane, SpatialError> {
     let geometry = *input.mosaic.geometry();
     validate_inputs(input, &geometry, counts)?;
@@ -96,7 +121,7 @@ pub fn run_chroma_only_half_res(
             let scales = compute_cell_scales(
                 input, &geometry, layout, &coeffs, cx, cy, orig_p, center_ycc, n_eff, params,
             );
-            let [cr_out, cb_out] = filter_chroma_5x5(&ycc_cells, cw, ch, cx, cy, center_ycc, &scales);
+            let [cr_out, cb_out] = filter_chroma_window(&ycc_cells, cw, ch, cx, cy, center_ycc, &scales, radius);
 
             // Яркость ячеек G1 и G2 остаётся нетронутой: восстанавливаем только R' = G_avg + Cr' и B' = G_avg + Cb'.
             let g_avg_dn = 0.5 * (orig_p[ig1] + orig_p[ig2]) * SPATIAL_DN_SCALE;
@@ -297,6 +322,45 @@ mod tests {
         assert!(
             diff1 > diff16,
             "N=1 должен чистить цветность сильнее N=16: {diff1} vs {diff16}"
+        );
+    }
+
+    #[test]
+    fn chroma_half_3x3_keeps_green_bit_exact_and_ignores_distance2_chroma() {
+        let geom = PlaneGeometry::new(
+            PixelSize::new(24, 24),
+            PlaneOrigin { left: 0, top: 0 },
+            BayerLayout::Rggb,
+        )
+        .unwrap();
+        let gains = GainPlane::unity(geom);
+        let clip = ClipPlane::uniform(geom, ClipLevel::new(1.0).unwrap());
+        let noise = test_noise();
+        let model = match &noise {
+            NoiseThresholds::Ready(m) => m,
+            NoiseThresholds::Unavailable(_) => unreachable!(),
+        };
+
+        let mut samples = vec![0.15_f32; geom.sample_count()];
+        // Красный выброс в (4, 4) — ячейка (2, 2); R-канал в (12, 8) на расстоянии dx = +2 ячейки.
+        samples[geom.index(8, 8)] = 0.165;
+        samples[geom.index(12, 8)] = 0.185;
+        let mosaic = MosaicPlane::new(geom, samples).unwrap();
+        let input = FrameInput {
+            mosaic: &mosaic,
+            gains: &gains,
+            clip: &clip,
+        };
+        let params = SpatialParams::default();
+        let out_3x3 = run_chroma_only_half_res_3x3(&input, model, SpatialCountInput::SingleFrame, &params).unwrap();
+        let out_5x5 = run_chroma_only_half_res(&input, model, SpatialCountInput::SingleFrame, &params).unwrap();
+
+        assert_eq!(out_3x3.value(9, 8).to_bits(), mosaic.value(9, 8).to_bits());
+        assert_eq!(out_3x3.value(8, 9).to_bits(), mosaic.value(8, 9).to_bits());
+        assert!(out_3x3.value(8, 8) < mosaic.value(8, 8));
+        assert!(
+            (out_3x3.value(8, 8) - out_5x5.value(8, 8)).abs() > 1e-4,
+            "сосед Cr на расстоянии 2 ячейки должен влиять на 5×5, но не на 3×3"
         );
     }
 }

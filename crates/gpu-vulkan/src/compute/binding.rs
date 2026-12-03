@@ -24,6 +24,10 @@ pub enum BindingKind {
     /// `sampler2D`: картинка + неизменяемый линейный сэмплер пайплайна (края зажаты).
     /// Раскладка — `SHADER_READ_ONLY_OPTIMAL`.
     CombinedImageSampler,
+    /// `usampler2D`/`sampler2D`: картинка + неизменяемый сэмплер ближайшего текселя (края зажаты).
+    /// Нужен для одноинструкционного `textureGather` на целочисленных `R8_UINT` картинках.
+    /// Раскладка — `SHADER_READ_ONLY_OPTIMAL`.
+    CombinedNearestSampler,
 }
 
 impl BindingKind {
@@ -34,7 +38,7 @@ impl BindingKind {
             Self::SampledImage => vk::DescriptorType::SAMPLED_IMAGE,
             Self::ReadOnlyStorageBuffer | Self::ReadWriteStorageBuffer => vk::DescriptorType::STORAGE_BUFFER,
             Self::UniformBuffer => vk::DescriptorType::UNIFORM_BUFFER,
-            Self::CombinedImageSampler => vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
+            Self::CombinedImageSampler | Self::CombinedNearestSampler => vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
         }
     }
 }
@@ -87,7 +91,7 @@ impl DescriptorResource {
             (Self::StorageImage { .. }, BindingKind::StorageImageWrite)
                 | (
                     Self::ReadOnlyImage { .. },
-                    BindingKind::SampledImage | BindingKind::CombinedImageSampler
+                    BindingKind::SampledImage | BindingKind::CombinedImageSampler | BindingKind::CombinedNearestSampler
                 )
                 | (Self::ReadOnlyBuffer { .. }, BindingKind::ReadOnlyStorageBuffer)
                 | (

@@ -581,3 +581,49 @@ fn missing_memory_errors_and_clipped_or_negative_samples_obey_invariants() {
         r2.output.value(8, 8)
     );
 }
+
+#[test]
+fn tracker_snapshot_and_restore_rollback_aborted_step() {
+    let geom = geometry(128, 96);
+    let mut tracker = AnchorFrameTracker::new();
+    let step1 = tracker
+        .advance(
+            &geom,
+            FoldAlignment::Motion {
+                transform: PlaneTransform::translation(6.0, -4.0),
+                expected_error: PixelDistance(0.05),
+            },
+            AlignmentReference::PreviousFrame,
+        )
+        .unwrap();
+    let snap = tracker.snapshot();
+    let origin_before = tracker.origin_cells();
+    assert_eq!(origin_before, step1.shift_cells);
+
+    let aborted = tracker
+        .advance(
+            &geom,
+            FoldAlignment::Motion {
+                transform: PlaneTransform::translation(10.0, 8.0),
+                expected_error: PixelDistance(0.05),
+            },
+            AlignmentReference::PreviousFrame,
+        )
+        .unwrap();
+    assert_ne!(tracker.origin_cells(), origin_before);
+    assert_ne!(aborted.shift_cells, [0, 0]);
+
+    tracker.restore(snap);
+    assert_eq!(tracker.origin_cells(), origin_before);
+    let replay = tracker
+        .advance(
+            &geom,
+            FoldAlignment::Motion {
+                transform: PlaneTransform::translation(10.0, 8.0),
+                expected_error: PixelDistance(0.05),
+            },
+            AlignmentReference::PreviousFrame,
+        )
+        .unwrap();
+    assert_eq!(replay, aborted);
+}

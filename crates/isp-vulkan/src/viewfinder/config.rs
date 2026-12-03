@@ -95,10 +95,10 @@ const PRODUCT_STAGE_SETS: usize = 2 * 2;
 ///
 /// Выводится из перечислений, а не задана числом:
 /// набор стадий (4) × (варианты источника камеры: 3 класса статистики × 4 основы = 12
-///                 + варианты очищенной мозаики `NormalizedPlane`: 4 основы = 4) = 64.
-/// Оба пути (`Fused` и `CleanedMosaic`) умещаются одновременно без вытеснения друг друга.
+///                 + варианты очищенной мозаики `NormalizedPlane` и `CleanedCellImage`: 2 × 4 = 8) = 80.
+/// Пути (`Fused`, `CleanedMosaic` плоскость и ячейковое `RGBA16F`) умещаются одновременно без вытеснения.
 pub const DEFAULT_PIPELINE_VARIANT_CAPACITY: usize =
-    PRODUCT_STAGE_SETS * (VARIANTS_PER_STAGE_SET + PLANE_VARIANTS_PER_STAGE_SET);
+    PRODUCT_STAGE_SETS * (VARIANTS_PER_STAGE_SET + 2 * PLANE_VARIANTS_PER_STAGE_SET);
 
 /// Верхняя граница слотов кадров: больше двух-трёх кадров в полёте видоискателю не нужно никогда.
 pub const MAX_FRAME_SLOTS: usize = 8;

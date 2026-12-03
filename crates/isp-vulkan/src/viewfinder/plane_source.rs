@@ -33,11 +33,13 @@ use isp_model::params::IspParams;
 use ash::vk;
 
 use super::error::ViewfinderError;
-use super::geometry::{CheckedGeometry, ViewfinderGeometry, check_geometry, check_geometry_for_plane};
+use super::geometry::{
+    CheckedGeometry, ViewfinderGeometry, check_geometry, check_geometry_for_cell_image, check_geometry_for_plane,
+};
 use super::isp::{RecordedViewfinderFrame, ViewfinderFrame, ViewfinderIsp};
 use super::stages::{IspStage, IspStageSet};
 use super::variants::SourceKind;
-use crate::normalized_plane::{CleanedMosaic, NormalizedMosaicPlane};
+use crate::normalized_plane::{CleanedCellImage, CleanedMosaic, CleanedMosaicStorage, NormalizedMosaicPlane};
 use crate::quality::StreamGeneration;
 
 /// Стадии, которые уже сделал писатель плоскости: у кадра плоскости они обязаны быть включены.
@@ -95,6 +97,8 @@ pub(super) enum FrameInput<'a> {
     Camera(&'a MosaicSource),
     /// Нормированная плоскость: демозаик и хвост цвета.
     NormalizedPlane(NormalizedMosaicPlane<'a>),
+    /// Ячейковое изображение `RGBA16F` (`DN 0..1024`): демозаик и хвост цвета.
+    CleanedCellImage(CleanedCellImage<'a>),
 }
 
 impl FrameInput<'_> {
@@ -103,6 +107,7 @@ impl FrameInput<'_> {
         match self {
             Self::Camera(source) => SourceKind::of(source),
             Self::NormalizedPlane(_) => SourceKind::NormalizedPlane,
+            Self::CleanedCellImage(_) => SourceKind::CleanedCellImage,
         }
     }
 
@@ -111,16 +116,21 @@ impl FrameInput<'_> {
         match self {
             Self::Camera(source) => source.compute_binding(),
             Self::NormalizedPlane(plane) => plane.read_only_binding(),
+            Self::CleanedCellImage(cell) => cell.read_only_binding(),
         }
     }
 
-    /// Проверяет геометрию против источника; у плоскости сначала — её собственная раскладка.
+    /// Проверяет геометрию против источника; у очищенной мозаики сначала — её собственная раскладка.
     pub(super) fn check_geometry(&self, geometry: &ViewfinderGeometry) -> Result<CheckedGeometry, ViewfinderError> {
         match self {
             Self::Camera(source) => check_geometry(geometry, source),
             Self::NormalizedPlane(plane) => {
                 plane.check_layout()?;
                 check_geometry_for_plane(geometry, plane.extent())
+            }
+            Self::CleanedCellImage(cell) => {
+                cell.check_layout()?;
+                check_geometry_for_cell_image(geometry, cell.mosaic_extent())
             }
         }
     }
@@ -208,9 +218,12 @@ impl ViewfinderIsp {
         frame: &ViewfinderCleanedFrame<'_>,
     ) -> Result<RecordedViewfinderFrame, ViewfinderError> {
         check_plane_stages(frame.stages)?;
-        let plane = frame.mosaic.resolve_for_stream(frame.expected_stream)?;
+        let input = match frame.mosaic.resolve_storage_for_stream(frame.expected_stream)? {
+            CleanedMosaicStorage::FloatPlane(plane) => FrameInput::NormalizedPlane(plane),
+            CleanedMosaicStorage::CellImageDn(cell) => FrameInput::CleanedCellImage(cell),
+        };
         let request = FrameRequest {
-            input: FrameInput::NormalizedPlane(plane),
+            input,
             params: frame.params,
             geometry: frame.geometry,
             display_color_space: frame.display_color_space,

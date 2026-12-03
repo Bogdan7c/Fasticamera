@@ -1,0 +1,6 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Слитый Проход 3: только временной выход (Off) → CleanedCellImage RGBA16F.
+#define FUSED_SPATIAL_OFF
+#define FUSED_OUTPUT_CELL_IMAGE
+#include "fused_output_spatial_main.glsl"

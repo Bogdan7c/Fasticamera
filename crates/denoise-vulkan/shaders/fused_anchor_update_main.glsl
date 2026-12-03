@@ -1,0 +1,216 @@
+// Проход 2 слитого шумодава (`anchor_update`, только кадры Fold):
+// * вся математика `cur_dn`/`hist_dn`/`z`/`rho`/`weight`/`folded_dn` строго в highp f32 (точный паритет у `sat_dn`);
+// * общая память `uvec2 s_z_half[16][17]` через `packHalf2x16` (быстрее нативного `f16vec4` на Adreno 740).
+#extension GL_GOOGLE_include_directive : require
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+layout(constant_id = 2) const uint TEMPORAL_SAMPLER = 2u;
+
+#define FUSED_FRAME_BINDING 6
+#include "fused_common.glsl"
+#include "temporal_falloff.glsl"
+
+layout(set = 0, binding = 0) uniform texture2D memory_in_tex;
+layout(set = 0, binding = 1) uniform utexture2D count_in_tex;
+layout(set = 0, binding = 2) uniform sampler2D current_dn_tex;
+layout(set = 0, binding = 3) uniform usampler2D current_flags_tex;
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D memory_out;
+layout(set = 0, binding = 5, r8ui) uniform writeonly uimage2D count_out;
+
+shared uvec2 s_z_half[16][17];
+shared uint s_state[16][17];
+
+uint fused_flags_footprint_gather(vec2 uv, ivec2 cell_extent, vec2 inv_cell_size) {
+    if (TEMPORAL_SAMPLER == FUSED_SAMPLER_NEAREST) {
+        ivec2 p = clamp(ivec2(floor(uv + vec2(0.5))), ivec2(0), cell_extent - ivec2(1));
+        return texelFetch(current_flags_tex, p, 0).r & 0xfu;
+    }
+    ivec2 b = ivec2(floor(uv));
+    vec2 f = uv - vec2(b);
+    uvec4 g = textureGather(current_flags_tex, (vec2(b) + vec2(1.0)) * inv_cell_size, 0);
+    uint mask = g.w;
+    if (f.x > 1e-6) {
+        mask |= g.z;
+    }
+    if (f.y > 1e-6) {
+        mask |= g.x;
+    }
+    if (f.x > 1e-6 && f.y > 1e-6) {
+        mask |= g.y;
+    }
+    return mask & 0xfu;
+}
+
+void main() {
+    ivec2 cell_extent = ivec2(fused_frame.anchor_shift.zw);
+    ivec2 shift_cells = ivec2(int(fused_frame.anchor_shift.x), int(fused_frame.anchor_shift.y));
+
+    uvec2 local_id = gl_LocalInvocationID.xy;
+    ivec2 tile_origin = ivec2(gl_WorkGroupID.xy) * 14;
+    ivec2 raw_cell = tile_origin + ivec2(local_id) - ivec2(1, 1);
+    ivec2 cell = clamp(raw_cell, ivec2(0), cell_extent - ivec2(1));
+
+    vec2 cur_uv;
+    bool has_current = fused_anchor_project(
+        fused_frame.anchor_to_frame_row0,
+        fused_frame.anchor_to_frame_row1,
+        fused_frame.anchor_to_frame_row2,
+        cell,
+        cell_extent,
+        cur_uv);
+
+    vec4 cur_dn = vec4(0.0);
+    uint cur_flags = 0u;
+    if (has_current) {
+        cur_dn = fused_anchor_sample(
+            current_dn_tex,
+            cur_uv,
+            cell_extent,
+            fused_frame.inv_cell_and_exposure.xy,
+            TEMPORAL_SAMPLER);
+        cur_flags = fused_flags_footprint_gather(cur_uv, cell_extent, fused_frame.inv_cell_and_exposure.xy);
+    }
+
+    ivec2 prev_cell = cell + shift_cells;
+    bool in_prev = prev_cell.x >= 0 && prev_cell.y >= 0
+        && prev_cell.x < cell_extent.x && prev_cell.y < cell_extent.y;
+    vec4 old_mem_dn = vec4(0.0);
+    float old_count = 0.0;
+    bool old_sat = false;
+    if (in_prev) {
+        uint cbyte = texelFetch(count_in_tex, prev_cell, 0).r;
+        old_count = fused_decode_count_frames(cbyte);
+        if (old_count > 0.0) {
+            old_mem_dn = texelFetch(memory_in_tex, prev_cell, 0);
+            old_sat = fused_decode_count_saturated(cbyte);
+        }
+    }
+
+    float ratio = fused_frame.inv_cell_and_exposure.z;
+    float inv_ratio = fused_frame.inv_cell_and_exposure.w;
+    float sat_dn = fused_frame.temporal_params.y;
+
+    uint trusted_mask = 0u;
+    bool unexplained = false;
+    vec4 hist_dn = vec4(0.0);
+    vec4 z = vec4(0.0);
+
+    if (has_current && old_count > 0.0 && !old_sat) {
+        hist_dn = old_mem_dn * ratio;
+        if ((cur_flags & 1u) == 0u && hist_dn.x < sat_dn) trusted_mask |= 1u;
+        if ((cur_flags & 2u) == 0u && hist_dn.y < sat_dn) trusted_mask |= 2u;
+        if ((cur_flags & 4u) == 0u && hist_dn.z < sat_dn) trusted_mask |= 4u;
+        if ((cur_flags & 8u) == 0u && hist_dn.w < sat_dn) trusted_mask |= 8u;
+        if (trusted_mask != 0u) {
+            float inv_n = 1.0 / old_count;
+            vec4 var_dn = (FUSED_DN_SCALE * fused_frame.noise_shot) * max(hist_dn, vec4(0.0))
+                        + (FUSED_DN_SCALE * FUSED_DN_SCALE) * fused_frame.noise_read;
+            vec4 denom = var_dn * (1.0 + inv_n);
+            vec4 inv_sd = inversesqrt(max(denom, vec4(1e-30)));
+            vec4 diff = cur_dn - hist_dn;
+            if ((trusted_mask & 1u) != 0u) {
+                if (denom.x > 0.0) z.x = diff.x * inv_sd.x; else if (diff.x != 0.0) unexplained = true;
+            }
+            if ((trusted_mask & 2u) != 0u) {
+                if (denom.y > 0.0) z.y = diff.y * inv_sd.y; else if (diff.y != 0.0) unexplained = true;
+            }
+            if ((trusted_mask & 4u) != 0u) {
+                if (denom.z > 0.0) z.z = diff.z * inv_sd.z; else if (diff.z != 0.0) unexplained = true;
+            }
+            if ((trusted_mask & 8u) != 0u) {
+                if (denom.w > 0.0) z.w = diff.w * inv_sd.w; else if (diff.w != 0.0) unexplained = true;
+            }
+        }
+    }
+
+    vec4 z_clamped = clamp(z, vec4(-64.0), vec4(64.0));
+    s_z_half[local_id.y][local_id.x] = uvec2(packHalf2x16(z_clamped.xy), packHalf2x16(z_clamped.zw));
+    s_state[local_id.y][local_id.x] = trusted_mask | (unexplained ? 16u : 0u);
+    barrier();
+
+    if (local_id.x == 0u || local_id.x == 15u || local_id.y == 0u || local_id.y == 15u) {
+        return;
+    }
+    if (raw_cell.x < 0 || raw_cell.y < 0 || raw_cell.x >= cell_extent.x || raw_cell.y >= cell_extent.y) {
+        return;
+    }
+
+    if (!has_current) {
+        imageStore(memory_out, raw_cell, old_count > 0.0 ? old_mem_dn : vec4(0.0));
+        imageStore(count_out, raw_cell, uvec4(fused_encode_count_byte(old_count, old_sat), 0u, 0u, 0u));
+        return;
+    }
+
+    if (trusted_mask == 0u) {
+        bool all_sat =
+            ((cur_flags & 1u) != 0u || cur_dn.x >= sat_dn) &&
+            ((cur_flags & 2u) != 0u || cur_dn.y >= sat_dn) &&
+            ((cur_flags & 4u) != 0u || cur_dn.z >= sat_dn) &&
+            ((cur_flags & 8u) != 0u || cur_dn.w >= sat_dn);
+        imageStore(memory_out, raw_cell, cur_dn * inv_ratio);
+        imageStore(count_out, raw_cell, uvec4(fused_encode_count_byte(1.0, all_sat), 0u, 0u, 0u));
+        return;
+    }
+
+    vec4 ch_mask = vec4(
+        float((trusted_mask & 1u) != 0u),
+        float((trusted_mask & 2u) != 0u),
+        float((trusted_mask & 4u) != 0u),
+        float((trusted_mask & 8u) != 0u));
+    float inv_ch_count = 1.0 / max(ch_mask.x + ch_mask.y + ch_mask.z + ch_mask.w, 1.0);
+    float d2_cell = dot(z * z, ch_mask) * inv_ch_count;
+
+    uint lx = local_id.x;
+    uint ly = local_id.y;
+    bool any_unexplained = unexplained;
+    uint st;
+
+    vec4 sum_z = vec4(0.0);
+    vec4 nb_cnt = vec4(0.0);
+    uvec2 zp;
+    #define FUSED_ACCUM_NB(Y, X) \
+        st = s_state[Y][X]; \
+        if ((st & 15u) != 0u) { \
+            zp = s_z_half[Y][X]; \
+            sum_z += vec4(unpackHalf2x16(zp.x), unpackHalf2x16(zp.y)); \
+            nb_cnt += vec4(float(st & 1u), float((st >> 1u) & 1u), float((st >> 2u) & 1u), float((st >> 3u) & 1u)); \
+            any_unexplained = any_unexplained || ((st & 16u) != 0u); \
+        }
+
+    FUSED_ACCUM_NB(ly - 1u, lx - 1u);
+    FUSED_ACCUM_NB(ly - 1u, lx     );
+    FUSED_ACCUM_NB(ly - 1u, lx + 1u);
+    FUSED_ACCUM_NB(ly     , lx - 1u);
+    FUSED_ACCUM_NB(ly     , lx     );
+    FUSED_ACCUM_NB(ly     , lx + 1u);
+    FUSED_ACCUM_NB(ly + 1u, lx - 1u);
+    FUSED_ACCUM_NB(ly + 1u, lx     );
+    FUSED_ACCUM_NB(ly + 1u, lx + 1u);
+    #undef FUSED_ACCUM_NB
+    vec4 patch_terms = (sum_z * sum_z) / max(nb_cnt, vec4(1.0));
+    float d2_patch = dot(patch_terms, ch_mask) * inv_ch_count;
+    float d2 = max(d2_cell, d2_patch);
+
+    float rho = 0.0;
+    if (!any_unexplained) {
+        float mean_linear = dot(hist_dn, ch_mask) * (inv_ch_count * FUSED_INV_DN_SCALE);
+        float brightness = clamp(mean_linear / fused_frame.shadow_and_sat.y, 0.0, 1.0);
+        float eff_strictness = fused_frame.temporal_params.w * mix(fused_frame.shadow_and_sat.x, 1.0, brightness);
+        rho = temporal_reliability(d2, eff_strictness);
+    }
+
+    float limit = fused_frame.temporal_params.x;
+    float strength = fused_frame.temporal_params.z;
+    float n_next = min(old_count + 1.0, limit);
+    float weight = rho * strength * (n_next - 1.0) / n_next;
+    float new_count = min(1.0 / (1.0 - weight), limit);
+    vec4 folded_dn = mix(cur_dn, hist_dn, ch_mask * weight);
+    bool all_sat =
+        ((cur_flags & 1u) != 0u || folded_dn.x >= sat_dn) &&
+        ((cur_flags & 2u) != 0u || folded_dn.y >= sat_dn) &&
+        ((cur_flags & 4u) != 0u || folded_dn.z >= sat_dn) &&
+        ((cur_flags & 8u) != 0u || folded_dn.w >= sat_dn);
+
+    imageStore(memory_out, raw_cell, folded_dn * inv_ratio);
+    imageStore(count_out, raw_cell, uvec4(fused_encode_count_byte(new_count, all_sat), 0u, 0u, 0u));
+}

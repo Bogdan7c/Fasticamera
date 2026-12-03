@@ -163,6 +163,7 @@ pub struct SpatialDenoiser {
     frame_uniforms: Vec<HostBuffer>,
     pending: Option<PreparedSpatialFrame>,
     outcome: SpatialGpuOutcome,
+    last_rollback: Option<(SpatialGpuOutcome, bool)>,
 }
 
 impl SpatialDenoiser {
@@ -258,6 +259,7 @@ impl SpatialDenoiser {
             frame_uniforms,
             pending: None,
             outcome: SpatialGpuOutcome::NoFrameYet,
+            last_rollback: None,
         })
     }
 
@@ -275,6 +277,15 @@ impl SpatialDenoiser {
 
     pub fn last_outcome(&self) -> &SpatialGpuOutcome {
         &self.outcome
+    }
+
+    /// Откатить итог и инициализацию единичной карты последнего записанного кадра (если буфер не отправили на GPU).
+    pub fn note_frame_not_submitted(&mut self) {
+        self.pending = None;
+        if let Some((prev_outcome, prev_init)) = self.last_rollback.take() {
+            self.outcome = prev_outcome;
+            self.unit_count_initialized = prev_init;
+        }
     }
 
     pub fn memory_bytes(&self) -> SpatialMemoryBytes {
@@ -465,6 +476,8 @@ impl MosaicStage for SpatialDenoiser {
                 what: SpatialRefusal::FactsMissing.to_string(),
             });
         };
+        let prev_outcome = self.outcome.clone();
+        let prev_init = self.unit_count_initialized;
 
         let bypass_reason = match prepared.noise {
             NoiseThresholds::Unavailable(reason) => Some(SpatialBypassReason::NoNoiseModel(reason)),
@@ -476,10 +489,12 @@ impl MosaicStage for SpatialDenoiser {
         };
         if let Some(reason) = bypass_reason {
             if let Err(error) = self.record_bypass_copy(command_buffer, frame) {
+                self.last_rollback = None;
                 self.outcome = SpatialGpuOutcome::Failed;
                 return Err(error);
             }
             self.outcome = SpatialGpuOutcome::Processed(SpatialOutcome::Bypassed(reason));
+            self.last_rollback = Some((prev_outcome, prev_init));
             return Ok(());
         }
 
@@ -529,9 +544,11 @@ impl MosaicStage for SpatialDenoiser {
         match record_result {
             Ok(()) => {
                 self.outcome = SpatialGpuOutcome::Processed(SpatialOutcome::Applied { count_source });
+                self.last_rollback = Some((prev_outcome, prev_init));
                 Ok(())
             }
             Err(error) => {
+                self.last_rollback = None;
                 self.outcome = SpatialGpuOutcome::Failed;
                 Err(error)
             }

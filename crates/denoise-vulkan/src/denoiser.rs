@@ -36,7 +36,9 @@
 
 use ash::vk;
 use denoise_model::anchored::AlignmentReference;
-use denoise_model::{FrameDecision, MemoryForm, MemoryLedger, MemoryResetCause, TemporalParams, TemporalVariant};
+use denoise_model::{
+    FrameDecision, MemoryForm, MemoryLedger, MemoryLedgerSnapshot, MemoryResetCause, TemporalParams, TemporalVariant,
+};
 use gpu_vulkan::compute::BindingWrite;
 use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::device_buffer::DeviceBuffer;
@@ -44,7 +46,7 @@ use gpu_vulkan::host_buffer::{HostBuffer, HostBufferUsage};
 use isp_vulkan::quality::{MosaicStage, MosaicStageAccess, MosaicStageFrame, MosaicStagePlanes, QualityError};
 
 use crate::ablation::TemporalAblation;
-use crate::anchored::{AnchoredBackend, AnchoredHistoryView};
+use crate::anchored::{AnchoredBackend, AnchoredHistoryView, AnchoredRollbackSnapshot};
 use crate::frame::{TemporalFrameFacts, TemporalOutcome, TemporalRefusal};
 use crate::layout::{HistoryLayout, HistoryPrecision};
 use crate::pipelines::{TemporalPipelines, fold_binding, groups_for, restart_binding};
@@ -130,6 +132,17 @@ pub struct HistoryView<'a> {
     pub extent: vk::Extent2D,
 }
 
+enum BackendRollback {
+    FrameFollowing { latest: Option<usize> },
+    Anchored(Box<AnchoredRollbackSnapshot>),
+}
+
+struct TemporalRollback {
+    ledger: MemoryLedgerSnapshot,
+    outcome: TemporalOutcome,
+    backend: BackendRollback,
+}
+
 /// Временной слой шумодава на GPU (см. модуль).
 pub struct TemporalDenoiser {
     layout: HistoryLayout,
@@ -139,6 +152,7 @@ pub struct TemporalDenoiser {
     ledger: MemoryLedger,
     pending: Option<TemporalFrameFacts>,
     outcome: TemporalOutcome,
+    last_rollback: Option<TemporalRollback>,
     backend: DenoiserBackend,
 }
 
@@ -210,6 +224,7 @@ impl TemporalDenoiser {
             ledger: MemoryLedger::new(),
             pending: None,
             outcome: TemporalOutcome::NoFrameYet,
+            last_rollback: None,
             backend,
         })
     }
@@ -234,7 +249,28 @@ impl TemporalDenoiser {
 
     /// Сбросить память: следующий кадр начнёт её заново с причиной `cause`.
     pub fn reset(&mut self, cause: MemoryResetCause) {
+        self.last_rollback = None;
         self.ledger.request_reset(cause);
+    }
+
+    /// Откатить учёт и состояние памяти последнего записанного кадра, если командный буфер не отправили на GPU
+    /// (бэклог № 27). Повторный вызов или вызов до первой записи безопасен (no-op).
+    pub fn note_frame_not_submitted(&mut self) {
+        self.pending = None;
+        let Some(snap) = self.last_rollback.take() else {
+            return;
+        };
+        self.ledger.restore(snap.ledger);
+        self.outcome = snap.outcome;
+        match (&mut self.backend, snap.backend) {
+            (DenoiserBackend::FrameFollowing(ff), BackendRollback::FrameFollowing { latest }) => {
+                ff.latest = latest;
+            }
+            (DenoiserBackend::Anchored(anchored), BackendRollback::Anchored(state)) => {
+                anchored.restore(*state);
+            }
+            _ => {}
+        }
     }
 
     /// Сменить вариант или его ручки (со следующего кадра; пайплайны всех вариантов уже созданы). Режим шва
@@ -497,16 +533,28 @@ impl MosaicStage for TemporalDenoiser {
                 what: TemporalRefusal::FactsMissing.to_string(),
             });
         };
+        let ledger_snap = self.ledger.snapshot();
+        let backend_snap = match &self.backend {
+            DenoiserBackend::FrameFollowing(ff) => BackendRollback::FrameFollowing { latest: ff.latest },
+            DenoiserBackend::Anchored(anchored) => BackendRollback::Anchored(Box::new(anchored.snapshot())),
+        };
+        let outcome_snap = self.outcome.clone();
         let decision = self
             .ledger
             .decide(&facts.as_ledger_facts(), self.params.alignment_tolerance);
         match self.record_decision(command_buffer, frame, &decision, facts.alignment_reference) {
             Ok(()) => {
                 self.outcome = outcome_of(&decision);
+                self.last_rollback = Some(TemporalRollback {
+                    ledger: ledger_snap,
+                    outcome: outcome_snap,
+                    backend: backend_snap,
+                });
                 Ok(())
             }
             Err(error) => {
                 // Учёт уже считает кадр выполненным (контракт учёта): просим сброс, память GPU не доверяем.
+                self.last_rollback = None;
                 self.ledger.request_reset(MemoryResetCause::ProcessingFailed);
                 match &mut self.backend {
                     DenoiserBackend::FrameFollowing(ff) => ff.latest = None,

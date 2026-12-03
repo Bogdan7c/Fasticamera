@@ -1,0 +1,6 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Слитый Проход 3b: быстрый Bilateral 3×3 → CleanedCellImage RGBA16F.
+#define FUSED_OUTPUT_CELL_IMAGE
+#define FUSED_SPATIAL_RADIUS 1
+#include "fused_spatial_main.glsl"

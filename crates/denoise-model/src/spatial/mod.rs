@@ -58,14 +58,22 @@ pub fn cell_effective_count(counts: SpatialCountInput<'_>, cx: u32, cy: u32, cel
     }
 }
 
-/// Выполнить один кадр пространственного слоя на CPU.
-pub fn run_spatial_frame(
-    variant: SpatialVariant,
+/// Общая обёртка проверки границ/пропуска/силы над любым пространственным фильтром ячейки 2×2.
+pub(crate) fn run_spatial_with_filter<F>(
     input: &FrameInput<'_>,
     noise: &NoiseThresholds,
     counts: SpatialCountInput<'_>,
     params: &SpatialParams,
-) -> Result<(MosaicPlane, SpatialOutcome), SpatialError> {
+    filter: F,
+) -> Result<(MosaicPlane, SpatialOutcome), SpatialError>
+where
+    F: FnOnce(
+        &FrameInput<'_>,
+        &crate::noise_thresholds::SampleNoise,
+        SpatialCountInput<'_>,
+        &SpatialParams,
+    ) -> Result<MosaicPlane, SpatialError>,
+{
     let geometry = *input.mosaic.geometry();
     if input.gains.geometry() != &geometry {
         return Err(SpatialError::Geometry(GeometryMismatch { part: FramePart::Gains }));
@@ -123,13 +131,22 @@ pub fn run_spatial_frame(
         ));
     }
 
-    let output = match variant {
-        SpatialVariant::Wavelet => wavelet::run_wavelet(input, sample_noise, counts, params)?,
-        SpatialVariant::LumaChroma => luma_chroma::run_luma_chroma(input, sample_noise, counts, params)?,
-        SpatialVariant::Bilateral => bilateral::run_bilateral(input, sample_noise, counts, params)?,
-        SpatialVariant::ChromaOnlyHalfRes => {
-            chroma_half::run_chroma_only_half_res(input, sample_noise, counts, params)?
-        }
-    };
+    let output = filter(input, sample_noise, counts, params)?;
     Ok((output, SpatialOutcome::Applied { count_source }))
+}
+
+/// Выполнить один кадр пространственного слоя на CPU.
+pub fn run_spatial_frame(
+    variant: SpatialVariant,
+    input: &FrameInput<'_>,
+    noise: &NoiseThresholds,
+    counts: SpatialCountInput<'_>,
+    params: &SpatialParams,
+) -> Result<(MosaicPlane, SpatialOutcome), SpatialError> {
+    run_spatial_with_filter(input, noise, counts, params, |inp, sample_noise, c, p| match variant {
+        SpatialVariant::Wavelet => wavelet::run_wavelet(inp, sample_noise, c, p),
+        SpatialVariant::LumaChroma => luma_chroma::run_luma_chroma(inp, sample_noise, c, p),
+        SpatialVariant::Bilateral => bilateral::run_bilateral(inp, sample_noise, c, p),
+        SpatialVariant::ChromaOnlyHalfRes => chroma_half::run_chroma_only_half_res(inp, sample_noise, c, p),
+    })
 }

@@ -153,6 +153,13 @@ impl ByteStorageImage {
         }
     }
 
+    /// Ресурс для чтения в compute через [`crate::compute::BindingKind::CombinedNearestSampler`]
+    /// (`usampler2D`, `SHADER_READ_ONLY_OPTIMAL`, `textureGather`). Сэмплер ближайшего текселя
+    /// с зажимом краёв задаётся неизменяемо на уровне раскладки пайплайна.
+    pub fn nearest_sampler_binding(&self) -> DescriptorResource {
+        self.sampled_binding()
+    }
+
     /// Готовит картинку к записи в compute после `previous` (раскладка `GENERAL`).
     pub fn record_prepare_for_compute_write(
         &self,

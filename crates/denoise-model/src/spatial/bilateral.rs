@@ -45,6 +45,26 @@ pub fn run_bilateral(
     counts: SpatialCountInput<'_>,
     params: &SpatialParams,
 ) -> Result<MosaicPlane, SpatialError> {
+    run_bilateral_with_radius(input, noise, counts, params, 2)
+}
+
+/// Выполнить однопроходный двусторонний фильтр 3×3 по ячейкам 2×2 на CPU (радиус 1 ячейка).
+pub fn run_bilateral_3x3(
+    input: &FrameInput<'_>,
+    noise: &SampleNoise,
+    counts: SpatialCountInput<'_>,
+    params: &SpatialParams,
+) -> Result<MosaicPlane, SpatialError> {
+    run_bilateral_with_radius(input, noise, counts, params, 1)
+}
+
+fn run_bilateral_with_radius(
+    input: &FrameInput<'_>,
+    noise: &SampleNoise,
+    counts: SpatialCountInput<'_>,
+    params: &SpatialParams,
+    radius: i32,
+) -> Result<MosaicPlane, SpatialError> {
     let geometry = *input.mosaic.geometry();
     validate_inputs(input, &geometry, counts)?;
 
@@ -67,7 +87,7 @@ pub fn run_bilateral(
                 input, &geometry, layout, &coeffs, cx, cy, orig_p, center_ycc, n_eff, params,
             );
 
-            let filtered = filter_cell_5x5(&ycc_cells, cw, ch, cx, cy, center_ycc, &scales);
+            let filtered = filter_cell_window(&ycc_cells, cw, ch, cx, cy, center_ycc, &scales, radius);
 
             let y_out = if luma_strength == 0.0 {
                 center_ycc[0]
@@ -241,8 +261,12 @@ pub(super) fn compute_cell_scales(
     }
 }
 
-/// Окно 5×5 ячеек с зажимом на границу кадра (полное совпадение с загрузкой тайла 20×20 на GPU).
-fn filter_cell_5x5(
+/// Окно `(2*radius+1)×(2*radius+1)` ячеек с зажимом на границу кадра (полное совпадение с загрузкой тайла на GPU).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "локальная фильтрация одного окна ячеек по радиусу без промежуточного объекта"
+)]
+fn filter_cell_window(
     ycc_cells: &[[f32; 4]],
     cw: u32,
     ch: u32,
@@ -250,6 +274,7 @@ fn filter_cell_5x5(
     cy: u32,
     center_ycc: [f32; 4],
     scales: &CellRangeScales,
+    radius: i32,
 ) -> [f32; 4] {
     let mut sum_w_y = 0.0_f32;
     let mut sum_y = 0.0_f32;
@@ -264,9 +289,9 @@ fn filter_cell_5x5(
     let inv_2_luma_sp2 = 0.5 / (LUMA_SPATIAL_SIGMA * LUMA_SPATIAL_SIGMA);
     let inv_2_chroma_sp2 = 0.5 / (CHROMA_SPATIAL_SIGMA * CHROMA_SPATIAL_SIGMA);
 
-    for dy in -2_i32..=2 {
+    for dy in -radius..=radius {
         let ny = (cy as i32 + dy).clamp(0, max_y) as usize;
-        for dx in -2_i32..=2 {
+        for dx in -radius..=radius {
             let nx = (cx as i32 + dx).clamp(0, max_x) as usize;
             let nb = ycc_cells[ny * cw as usize + nx];
 
@@ -614,5 +639,49 @@ mod tests {
             SpatialOutcome::Bypassed(SpatialBypassReason::NoCountMap)
         );
         assert_eq!(bypass_out.values(), mosaic.values());
+    }
+
+    #[test]
+    fn bilateral_3x3_reduces_noise_preserves_clipped_and_ignores_distance2_impulse() {
+        let geom = PlaneGeometry::new(
+            PixelSize::new(24, 24),
+            PlaneOrigin { left: 0, top: 0 },
+            BayerLayout::Rggb,
+        )
+        .unwrap();
+        let gains = GainPlane::unity(geom);
+        let clip = ClipPlane::uniform(geom, ClipLevel::new(0.9).unwrap());
+        let noise = test_noise();
+        let model = match &noise {
+            NoiseThresholds::Ready(m) => m,
+            NoiseThresholds::Unavailable(_) => unreachable!(),
+        };
+        let mut samples = vec![0.15_f32; geom.sample_count()];
+        // Небольшой шум в центре (8, 8) и обрезанный отсчёт в (2, 2), а также импульс на расстоянии 2 ячейки.
+        samples[geom.index(8, 8)] = 0.16;
+        samples[geom.index(9, 8)] = 0.14;
+        samples[geom.index(2, 2)] = 0.95;
+        // Ячейка (6, 4) отстоит на dx = +2 ячейки от (4, 4) -> вне окна 3×3, но внутри 5×5.
+        samples[geom.index(12, 8)] = 0.175;
+        samples[geom.index(13, 8)] = 0.175;
+        samples[geom.index(12, 9)] = 0.175;
+        samples[geom.index(13, 9)] = 0.175;
+
+        let mosaic = MosaicPlane::new(geom, samples).unwrap();
+        let input = FrameInput {
+            mosaic: &mosaic,
+            gains: &gains,
+            clip: &clip,
+        };
+        let params = SpatialParams::default();
+        let out_3x3 = run_bilateral_3x3(&input, model, SpatialCountInput::SingleFrame, &params).unwrap();
+        let out_5x5 = run_bilateral(&input, model, SpatialCountInput::SingleFrame, &params).unwrap();
+
+        assert!((out_3x3.value(8, 8) - 0.15).abs() < (mosaic.value(8, 8) - 0.15).abs());
+        assert_eq!(out_3x3.value(2, 2).to_bits(), 0.95_f32.to_bits());
+        assert!(
+            (out_3x3.value(8, 8) - out_5x5.value(8, 8)).abs() > 1e-4,
+            "импульс на расстоянии 2 ячейки должен влиять на 5×5, но не на 3×3"
+        );
     }
 }

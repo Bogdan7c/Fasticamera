@@ -1,0 +1,41 @@
+// Проход 1c на RAW-пути: точечная перезапись редких исправленных ячеек из `HotPatchList`.
+// При отсутствии горячих пикселей (`count == 0`) 1024 нити сразу выходят за микросекунды.
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+#define FUSED_FRAME_BINDING 4
+#include "fused_common.glsl"
+
+struct HotPatchEntry {
+    uvec4 cell_and_flags;
+    vec4 dn;
+};
+
+layout(set = 0, binding = 0, std430) readonly buffer HotPatchList {
+    uint count;
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
+    HotPatchEntry entries[];
+} hot_patches;
+
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D target_dn_out;
+layout(set = 0, binding = 2, r8ui) uniform writeonly uimage2D current_flags_out;
+layout(set = 0, binding = 3, r8ui) uniform writeonly uimage2D count_out;
+
+const uint MAX_HOT_PATCHES = 65536u;
+
+void main() {
+    uint total = min(hot_patches.count, MAX_HOT_PATCHES);
+    for (uint i = gl_GlobalInvocationID.x; i < total; i += 1024u) {
+        HotPatchEntry entry = hot_patches.entries[i];
+        ivec2 cell = ivec2(int(entry.cell_and_flags.x), int(entry.cell_and_flags.y));
+        imageStore(target_dn_out, cell, entry.dn);
+        imageStore(current_flags_out, cell, uvec4(entry.cell_and_flags.z, 0u, 0u, 0u));
+        if (fused_frame.extent_and_flags.z != 0u) {
+            imageStore(count_out, cell, uvec4(entry.cell_and_flags.w, 0u, 0u, 0u));
+        }
+    }
+}

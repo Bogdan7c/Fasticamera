@@ -355,7 +355,7 @@ fn signed_below_black_preserved_in_plane_and_clamped_before_demosaic() {
     let CleanedMosaic::Ready(cleaned) = front.current_cleaned_mosaic() else {
         panic!("плоскость должна быть Ready");
     };
-    let plane_values = read_plane(cleaned.plane.buffer());
+    let plane_values = read_plane(cleaned.float_plane().expect("ожидалась плоскость f32").buffer());
     let negative_count = plane_values.iter().filter(|&&v| v < 0.0).count();
     let positive_count = plane_values.iter().filter(|&&v| v > 0.0).count();
     assert!(

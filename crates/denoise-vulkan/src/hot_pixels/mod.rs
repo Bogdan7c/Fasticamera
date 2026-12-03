@@ -98,6 +98,7 @@ pub struct HotPixelCorrector {
     static_map_active: bool,
     pending: Option<PreparedHotPixelFrame>,
     outcome: HotPixelGpuOutcome,
+    last_outcome_before_record: Option<HotPixelGpuOutcome>,
 }
 
 impl HotPixelCorrector {
@@ -159,6 +160,7 @@ impl HotPixelCorrector {
             static_map_active,
             pending: None,
             outcome: HotPixelGpuOutcome::NoFrameYet,
+            last_outcome_before_record: None,
         })
     }
 
@@ -172,6 +174,14 @@ impl HotPixelCorrector {
 
     pub fn last_outcome(&self) -> &HotPixelGpuOutcome {
         &self.outcome
+    }
+
+    /// Откатить итог последнего записанного кадра, если командный буфер не отправили на GPU (бэклог № 27).
+    pub fn note_frame_not_submitted(&mut self) {
+        self.pending = None;
+        if let Some(prev) = self.last_outcome_before_record.take() {
+            self.outcome = prev;
+        }
     }
 
     pub fn memory_bytes(&self) -> u64 {
@@ -314,6 +324,7 @@ impl MosaicStage for HotPixelCorrector {
             return Err(error.into());
         }
 
+        let prev_outcome = self.outcome.clone();
         self.outcome = if !prepared.enabled {
             HotPixelGpuOutcome::Disabled
         } else {
@@ -324,6 +335,7 @@ impl MosaicStage for HotPixelCorrector {
                 NoiseThresholds::Unavailable(reason) => HotPixelGpuOutcome::Bypassed(reason),
             }
         };
+        self.last_outcome_before_record = Some(prev_outcome);
         Ok(())
     }
 

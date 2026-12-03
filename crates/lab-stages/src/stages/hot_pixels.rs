@@ -192,7 +192,7 @@ impl LabStage for HotPixelLabStage {
     }
 }
 
-fn params_from_knobs(knobs: &StageKnobs) -> Result<HotPixelParams, String> {
+pub(crate) fn params_from_knobs(knobs: &StageKnobs) -> Result<HotPixelParams, String> {
     let hot = knobs
         .value(HOT_SIGMA.id)
         .ok_or_else(|| format!("нет ручки `{}`", HOT_SIGMA.id))?;

@@ -1,0 +1,4 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Проход 1b на RAW-пути: переносимый поиск горячих пикселей поверх `RGBA16F` DN.
+#include "fused_hot_detect_main.glsl"

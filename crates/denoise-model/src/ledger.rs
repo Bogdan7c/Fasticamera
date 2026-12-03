@@ -170,6 +170,15 @@ struct HeldMemory {
     frames_held: u64,
 }
 
+/// Снимок состояния учёта памяти для отката неотправленного кадра (бэклог № 27).
+#[derive(Debug, Clone)]
+pub struct MemoryLedgerSnapshot {
+    memory: Option<HeldMemory>,
+    pending_reset: Option<MemoryResetCause>,
+    seen_frame: bool,
+    accounting: LedgerAccounting,
+}
+
 /// Учёт памяти временного слоя.
 #[derive(Debug, Clone, Default)]
 pub struct MemoryLedger {
@@ -184,6 +193,25 @@ pub struct MemoryLedger {
 impl MemoryLedger {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Снять снимок состояния учёта перед записью команд GPU, чтобы при отмене сабмита
+    /// откатить незафиксированный кадр через [`Self::restore`].
+    pub fn snapshot(&self) -> MemoryLedgerSnapshot {
+        MemoryLedgerSnapshot {
+            memory: self.memory.clone(),
+            pending_reset: self.pending_reset,
+            seen_frame: self.seen_frame,
+            accounting: self.accounting.clone(),
+        }
+    }
+
+    /// Восстановить состояние учёта из снимка (отмена неотправленного на GPU кадра).
+    pub fn restore(&mut self, snapshot: MemoryLedgerSnapshot) {
+        self.memory = snapshot.memory;
+        self.pending_reset = snapshot.pending_reset;
+        self.seen_frame = snapshot.seen_frame;
+        self.accounting = snapshot.accounting;
     }
 
     /// Попросить сброс памяти. Память перестаёт считаться действительной сразу; причина станет

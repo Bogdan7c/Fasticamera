@@ -28,6 +28,17 @@ use crate::denoiser::{TemporalCreateError, TemporalMemoryBytes};
 
 pub use self::resources::AnchoredHistoryView;
 
+/// Снимок состояния опорного исполнителя до записи кадра (для отката при отмене сабмита, бэклог № 27).
+pub(crate) struct AnchoredRollbackSnapshot {
+    tracker: AnchorFrameTracker,
+    latest: Option<usize>,
+    last_was_restart: bool,
+    last_step: Option<AnchorStep>,
+    pair_prev_uses: [StorageImagePreviousUse; 2],
+    current_prev_use: StorageImagePreviousUse,
+    frame_counts_prev_use: StorageImagePreviousUse,
+}
+
 /// GPU-исполнитель опорной памяти (`MemoryForm::Anchored`).
 pub(crate) struct AnchoredBackend {
     resources: AnchoredResources,
@@ -119,6 +130,31 @@ impl AnchoredBackend {
         self.last_was_restart = false;
         self.last_step = None;
         self.tracker.reset();
+    }
+
+    /// Снимает копию внутреннего состояния перед записью команд кадра (для отката при отмене сабмита).
+    pub(crate) fn snapshot(&self) -> AnchoredRollbackSnapshot {
+        AnchoredRollbackSnapshot {
+            tracker: self.tracker.snapshot(),
+            latest: self.latest,
+            last_was_restart: self.last_was_restart,
+            last_step: self.last_step,
+            pair_prev_uses: [self.resources.pairs[0].prev_use, self.resources.pairs[1].prev_use],
+            current_prev_use: self.resources.current_prev_use,
+            frame_counts_prev_use: self.resources.frame_counts_prev_use,
+        }
+    }
+
+    /// Восстанавливает состояние и отслеженные раскладки картинок, если записанный командный буфер не отправили на GPU.
+    pub(crate) fn restore(&mut self, snap: AnchoredRollbackSnapshot) {
+        self.tracker.restore(snap.tracker);
+        self.latest = snap.latest;
+        self.last_was_restart = snap.last_was_restart;
+        self.last_step = snap.last_step;
+        self.resources.pairs[0].prev_use = snap.pair_prev_uses[0];
+        self.resources.pairs[1].prev_use = snap.pair_prev_uses[1];
+        self.resources.current_prev_use = snap.current_prev_use;
+        self.resources.frame_counts_prev_use = snap.frame_counts_prev_use;
     }
 
     pub(crate) fn check_dispatch_shapes(&self, params: &TemporalParams) -> Result<(), QualityError> {

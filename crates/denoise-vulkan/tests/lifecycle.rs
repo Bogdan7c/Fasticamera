@@ -337,3 +337,135 @@ fn a_shader_ablation_builds_the_same_pipeline_count_for_f16_and_refuses_f32() {
         "опыт не меняет число пайплайнов"
     );
 }
+
+#[test]
+fn note_frame_not_submitted_rolls_back_restart_and_fold_on_both_memory_forms() {
+    use denoise_model::NoiseCheckParams;
+    use gpu_vulkan::error::GpuError;
+    use gpu_vulkan::kit_test_support::run_one_shot_blocking;
+    use isp_vulkan::quality::{MosaicStage, MosaicStageFrame, MosaicStagePlanes, StreamGeneration};
+
+    for form in [MemoryForm::FrameFollowing, MemoryForm::Anchored] {
+        let Some(mut bench) = Bench::default_check(WIDTH, HEIGHT, HistoryPrecision::F16, 16.0) else {
+            return;
+        };
+        bench.denoiser = TemporalDenoiser::new(
+            &bench.context,
+            &TemporalDenoiserConfig {
+                extent: ash::vk::Extent2D {
+                    width: WIDTH,
+                    height: HEIGHT,
+                },
+                frame_slots: 2,
+                precision: HistoryPrecision::F16,
+                memory_form: form,
+                variant: TemporalVariant::NoiseModelCheck(NoiseCheckParams::default()),
+                params: temporal_params(16.0, HistorySampler::Bilinear),
+            },
+        )
+        .unwrap();
+
+        let record_unsubmitted = |bench: &mut Bench, values: &[f32], facts: &denoise_vulkan::TemporalFrameFacts| {
+            bench.denoiser.prepare_frame(facts);
+            bench.plane.upload_blocking(&support::floats_to_bytes(values)).unwrap();
+            let frame = MosaicStageFrame {
+                planes: MosaicStagePlanes::InPlace { mosaic: &bench.plane },
+                extent: bench.extent,
+                pattern: bench.pattern,
+                frame_slot: 0,
+                stream: StreamGeneration(1),
+                sequence: facts.sequence.0,
+                meaning: &bench.meaning.meaning,
+            };
+            let denoiser = &mut bench.denoiser;
+            let err = run_one_shot_blocking(&bench.context, |cmd| {
+                denoiser.check(&frame).unwrap();
+                denoiser.record(cmd, &frame).unwrap();
+                Err(GpuError::InvalidState {
+                    what: "отмена сабмита".to_owned(),
+                })
+            })
+            .unwrap_err();
+            assert!(err.to_string().contains("отмена сабмита"));
+            bench.denoiser.release_slot_after_fence(0).unwrap();
+        };
+
+        let run_submitted = |bench: &mut Bench, values: &[f32], facts: &denoise_vulkan::TemporalFrameFacts| {
+            bench.denoiser.prepare_frame(facts);
+            bench.plane.upload_blocking(&support::floats_to_bytes(values)).unwrap();
+            let frame = MosaicStageFrame {
+                planes: MosaicStagePlanes::InPlace { mosaic: &bench.plane },
+                extent: bench.extent,
+                pattern: bench.pattern,
+                frame_slot: 0,
+                stream: StreamGeneration(1),
+                sequence: facts.sequence.0,
+                meaning: &bench.meaning.meaning,
+            };
+            let denoiser = &mut bench.denoiser;
+            run_one_shot_blocking(&bench.context, |cmd| {
+                denoiser.check(&frame).unwrap();
+                denoiser
+                    .record(cmd, &frame)
+                    .map_err(|e| GpuError::InvalidState { what: e.to_string() })
+            })
+            .unwrap();
+            bench.denoiser.release_slot_after_fence(0).unwrap();
+            bench.advance();
+        };
+
+        // 1. Откат первого Restart: командный буфер записан и НЕ отправлен.
+        let values1 = static_frame(&bench, 50);
+        let facts1 = bench.facts(thresholds(noise_model()), FrameAlignment::AssumedStatic, exposure(100));
+        record_unsubmitted(&mut bench, &values1, &facts1);
+        bench.denoiser.note_frame_not_submitted();
+        assert_eq!(bench.denoiser.last_outcome(), &TemporalOutcome::NoFrameYet, "{form:?}");
+        assert_eq!(bench.denoiser.accounting().total_restarts(), 0, "{form:?}");
+
+        // Следующий кадр по-прежнему начинается как Restart(FirstFrame)!
+        run_submitted(&mut bench, &values1, &facts1);
+        assert_eq!(
+            bench.denoiser.last_outcome(),
+            &TemporalOutcome::Restarted(RestartReason::FirstFrame),
+            "{form:?}"
+        );
+
+        // 2. Откат Fold: второй кадр записан, но НЕ отправлен — учёт и память обязаны вернуться к состоянию кадра 1.
+        let values2 = static_frame(&bench, 51);
+        let facts2 = bench.facts(thresholds(noise_model()), shift(1.0, 0.0), exposure(100));
+        record_unsubmitted(&mut bench, &values2, &facts2);
+        bench.denoiser.note_frame_not_submitted();
+        assert_eq!(
+            bench.denoiser.last_outcome(),
+            &TemporalOutcome::Restarted(RestartReason::FirstFrame),
+            "{form:?}"
+        );
+        assert_eq!(bench.denoiser.accounting().total_restarts(), 1, "{form:?}");
+
+        // Реальный второй кадр (сдвиг 0,0) складывается с первым кадром, давая счёт = 2 без порчи якоря/ping-pong.
+        let values3 = static_frame(&bench, 52);
+        let facts3 = bench.facts(thresholds(noise_model()), shift(0.0, 0.0), exposure(100));
+        run_submitted(&mut bench, &values3, &facts3);
+        assert!(
+            matches!(bench.denoiser.last_outcome(), TemporalOutcome::Folded { .. }),
+            "{form:?}"
+        );
+        match form {
+            MemoryForm::FrameFollowing => {
+                let mem = bench.read_memory();
+                assert!(mem.counts().counts().contains(&2.0));
+            }
+            MemoryForm::Anchored => {
+                let counts = bench.denoiser.latest_frame_counts().unwrap();
+                let bytes = counts
+                    .read_bytes_blocking(gpu_vulkan::storage_image::StorageImagePreviousUse::SampledRead(
+                        gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage::Compute,
+                    ))
+                    .unwrap();
+                // В ByteCount Anchored: frames = 0.5 + 0.5 * q, значит q == 3 отвечает 2.0 кадрам.
+                assert!(bytes.iter().any(|&b| (b & 0x7f) == 3), "bytes[..8]={:?}", &bytes[..8]);
+            }
+        }
+        support::assert_no_validation_errors(&bench.context);
+    }
+}

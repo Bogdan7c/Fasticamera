@@ -1,0 +1,4 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Слитый Проход 3b: чистый Bilateral 5×5 → NormalizedMosaicPlane f32.
+#include "fused_spatial_main.glsl"

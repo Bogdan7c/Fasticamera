@@ -46,12 +46,12 @@ const ANCHORED_TMU_OUT_REL_TOL: f32 = 0.005;
 /// Допуск значения памяти в DN (0…1024): 8-битный шаг TMU (`1024 / 256 = 4,0 DN`) с коэффициентом
 /// отрицательных лепестков `CR5` (`× 1,5 = 6,0 DN`) + шаг квантования `f16` (`0,5…1,0 DN` в верхней
 /// части диапазона `512…1024 DN`) = `7,0 DN`; берём `8,0 DN` (< 0,8 % полного размаха).
-const ANCHORED_MEM_DN_TOL: f32 = 8.0;
+pub(crate) const ANCHORED_MEM_DN_TOL: f32 = 8.0;
 /// Порог денормали f16 (2⁻¹⁴).
 const F16_MIN_NORMAL: f32 = 6.103_515_6e-5;
 
 /// Допуск по выходу: для `Nearest` — точность `f32`, для TMU (`Bilinear`/`CatmullRom`) — 8-битный TMU.
-fn within_anchored_output_tolerance(gpu: f32, cpu: f32, sampler: HistorySampler) -> bool {
+pub(crate) fn within_anchored_output_tolerance(gpu: f32, cpu: f32, sampler: HistorySampler) -> bool {
     if !gpu.is_finite() || !cpu.is_finite() {
         return false;
     }
@@ -66,7 +66,7 @@ fn within_anchored_output_tolerance(gpu: f32, cpu: f32, sampler: HistorySampler)
 /// Допуск по счёту `ByteCount`: 2 шага квантования (`1,0` кадра) на малом счёте и до 25 % на
 /// высоком, где крутизна `1 / (1 − w)` усиливает 8-битный шаг TMU (`1/256`); чужие ручки или
 /// сломанная формула дают массовое расхождение в разы по всему кадру.
-fn within_anchored_count_tolerance(gpu_frames: f32, cpu_frames: f32) -> bool {
+pub(crate) fn within_anchored_count_tolerance(gpu_frames: f32, cpu_frames: f32) -> bool {
     let tol = 1.0_f32.max(0.25 * cpu_frames);
     (gpu_frames - cpu_frames).abs() <= tol
 }

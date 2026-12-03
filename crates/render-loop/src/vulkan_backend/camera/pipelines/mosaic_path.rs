@@ -11,9 +11,9 @@ use gpu_vulkan::gpu_timing::TimestampCollect;
 use gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage;
 use isp_vulkan::quality::MosaicStageSlot;
 use isp_vulkan::viewfinder::{
-    FrontPassAwbMode, FrontPassSlotReport, IspStage, ViewfinderCleanedFrame, ViewfinderError, ViewfinderFrame,
-    ViewfinderFrontFrame, ViewfinderFrontPass, ViewfinderFrontPassConfig, ViewfinderIsp, ViewfinderIspConfig,
-    ViewfinderSlotReport,
+    FrontPassAwbMode, FrontPassOutputStorage, FrontPassSlotReport, IspStage, ViewfinderCleanedFrame, ViewfinderError,
+    ViewfinderFrame, ViewfinderFrontFrame, ViewfinderFrontPass, ViewfinderFrontPassConfig, ViewfinderIsp,
+    ViewfinderIspConfig, ViewfinderSlotReport,
 };
 
 use super::{FrameTarget, NewIspFrame};
@@ -44,6 +44,8 @@ impl MosaicPathState {
             awb_statistics: isp_config.awb_statistics,
             lens_shading_map: isp_config.lens_shading_map,
             largest_mosaic: isp_config.largest_mosaic,
+            // Слитый/фронт путь продуктов теперь передаёт мозаику в half-float CellImageDn (`RGBA16F`, `DN 0..1024`).
+            output_storage: FrontPassOutputStorage::CellImageDn,
             ..ViewfinderFrontPassConfig::default()
         };
         let front_pass = match initial_path {

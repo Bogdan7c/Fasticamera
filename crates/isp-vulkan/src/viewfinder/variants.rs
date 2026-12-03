@@ -40,6 +40,8 @@ pub(crate) enum SourceKind {
     /// Нормированная плоскость мозаики f32 (`crate::normalized_plane`): уровни, виньетирование, баланс и обрезку уже
     /// сделал проход, писавший её; статистики AWB у этого источника нет.
     NormalizedPlane,
+    /// Ячейковое изображение `RGBA16F` (`DN 0..1024` после уровней, виньетирования, баланса и шумодава).
+    CleanedCellImage,
 }
 
 impl SourceKind {
@@ -82,7 +84,7 @@ const AWB_GROUP_LAYOUT_CONSTANT_ID: u32 = 16;
 /// путём `subgroupAdd`; его можно создавать только на устройстве с арифметикой subgroup в compute).
 fn spirv(source: SourceKind, format: StorageImageFormat, reduction: AwbReduction) -> &'static [u8] {
     use AwbReduction::{SharedMemoryWindow, SubgroupSingleTile};
-    use SourceKind::{NormalizedPlane, PackedRaw10, SampledRaw16};
+    use SourceKind::{CleanedCellImage, NormalizedPlane, PackedRaw10, SampledRaw16};
     use StorageImageFormat::{A2B10G10R10Unorm, Rgba16Float};
     match (source, format, reduction) {
         (PackedRaw10, Rgba16Float, SharedMemoryWindow) => blobs::VIEWFINDER_RAW10_RGBA16F_COMP,
@@ -97,13 +99,17 @@ fn spirv(source: SourceKind, format: StorageImageFormat, reduction: AwbReduction
         (NormalizedPlane, A2B10G10R10Unorm, SharedMemoryWindow) => blobs::VIEWFINDER_PLANE_RGB10A2_COMP,
         (NormalizedPlane, Rgba16Float, SubgroupSingleTile) => blobs::VIEWFINDER_PLANE_RGBA16F_SUBGROUP_COMP,
         (NormalizedPlane, A2B10G10R10Unorm, SubgroupSingleTile) => blobs::VIEWFINDER_PLANE_RGB10A2_SUBGROUP_COMP,
+        (CleanedCellImage, Rgba16Float, SharedMemoryWindow) => blobs::VIEWFINDER_CELL_IMAGE_RGBA16F_COMP,
+        (CleanedCellImage, A2B10G10R10Unorm, SharedMemoryWindow) => blobs::VIEWFINDER_CELL_IMAGE_RGB10A2_COMP,
+        (CleanedCellImage, Rgba16Float, SubgroupSingleTile) => blobs::VIEWFINDER_CELL_IMAGE_RGBA16F_SUBGROUP_COMP,
+        (CleanedCellImage, A2B10G10R10Unorm, SubgroupSingleTile) => blobs::VIEWFINDER_CELL_IMAGE_RGB10A2_SUBGROUP_COMP,
     }
 }
 
 fn source_binding_kind(source: SourceKind) -> BindingKind {
     match source {
         SourceKind::PackedRaw10 | SourceKind::NormalizedPlane => BindingKind::ReadOnlyStorageBuffer,
-        SourceKind::SampledRaw16 => BindingKind::SampledImage,
+        SourceKind::SampledRaw16 | SourceKind::CleanedCellImage => BindingKind::SampledImage,
     }
 }
 

@@ -46,6 +46,7 @@ use super::still_variant::StillTuning;
 use super::viewfinder_variant;
 
 mod demosaic_work;
+mod fused_work;
 mod look_work;
 mod motion_work;
 mod pair_pixels;
@@ -373,6 +374,7 @@ impl GpuWorkloadExecutor {
             WorkloadKind::PlaneCutUnshaded { path } => self.build_plane_cut_unshaded(path, scene),
             WorkloadKind::HeadroomV4WithStage { stage } => self.build_headroom_with_stage(stage, scene),
             WorkloadKind::MotionAlign { resolution, variant } => self.build_motion_align(resolution, variant),
+            WorkloadKind::FusedRawViewfinder { mode } => self.build_fused_raw_viewfinder(mode, scene),
         }
     }
 

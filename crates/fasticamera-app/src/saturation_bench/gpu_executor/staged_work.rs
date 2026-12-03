@@ -22,6 +22,9 @@ use isp_vulkan::saturation::{
 
 use super::*;
 use crate::saturation_bench::bench_stage::{BenchStageFactory, BenchStageId, BenchStageSetup, StageChoice};
+use crate::saturation_bench::catalog::FusedViewfinderBenchMode;
+use crate::saturation_bench::fused_stage;
+use crate::saturation_bench::headroom_variant;
 use crate::saturation_bench::stage_parity::{StageParityOutcome, StageParityRequest};
 
 /// Видоискатель через плоскость и число пайплайнов, созданных до прогона (после конструктора с прогревом).
@@ -314,6 +317,13 @@ impl GpuWorkloadExecutor {
             WorkloadKind::PlaneViewfinder {
                 stage: StageChoice::Candidate { id },
             } => (id, PipelineKind::Viewfinder, self.viewfinder_config().frame_size),
+            WorkloadKind::FusedRawViewfinder {
+                mode: FusedViewfinderBenchMode::Fused { sampler, spatial },
+            } => (
+                fused_stage::stage_id_for(spatial.into_model(), sampler.into_model()),
+                PipelineKind::Viewfinder,
+                self.viewfinder_config().frame_size,
+            ),
             WorkloadKind::HeadroomV4WithStage {
                 stage: StageChoice::Candidate { id },
             } => (
@@ -321,6 +331,17 @@ impl GpuWorkloadExecutor {
                 PipelineKind::Quality,
                 HeadroomSaturationConfig::default().frame_size,
             ),
+            WorkloadKind::HeadroomV4Tuned(experiment) => {
+                let id = experiment.spatial_stage?;
+                if fused_stage::resolve(id).is_err() {
+                    return None;
+                }
+                (
+                    id,
+                    PipelineKind::Quality,
+                    headroom_variant::frame_size_for(experiment.frame_size),
+                )
+            }
             _ => return None,
         };
         // Сцена — как у строки (сборка строки уже проверила, что вид её умеет).

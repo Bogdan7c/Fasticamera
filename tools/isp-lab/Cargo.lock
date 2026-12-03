@@ -412,6 +412,7 @@ dependencies = [
  "camera-motion",
  "denoise-model",
  "gpu-vulkan",
+ "isp-model",
  "isp-vulkan",
  "noise-model",
  "thiserror 2.0.21",

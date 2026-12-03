@@ -383,6 +383,59 @@ fn reset_request_does_not_count_a_restart_before_a_frame_arrives() {
     assert_eq!(ledger.accounting().last_restart(), before.last_restart());
 }
 
+#[test]
+fn snapshot_and_restore_rollback_unsubmitted_restart_and_fold() {
+    // 1. Откат первого кадра: следующий кадр всё ещё должен получить FirstFrame.
+    let mut fresh = MemoryLedger::new();
+    let before_first = fresh.snapshot();
+    assert_eq!(
+        decide(&mut fresh, &frame(0)),
+        FrameDecision::Restart(RestartReason::FirstFrame)
+    );
+    assert_eq!(fresh.frames_held(), 1);
+    fresh.restore(before_first);
+    assert_eq!(fresh.frames_held(), 0);
+    assert_eq!(fresh.accounting().total_restarts(), 0);
+    assert_eq!(
+        decide(&mut fresh, &frame(0)),
+        FrameDecision::Restart(RestartReason::FirstFrame)
+    );
+
+    // 2. Откат сложения (в том числе через пропуск) и откат запрошенного сброса.
+    let mut ledger = started();
+    let _ = fold_plan(decide(&mut ledger, &frame(1)));
+    let before_fold = ledger.snapshot();
+    let aborted_plan = fold_plan(decide(&mut ledger, &frame(5)));
+    assert_eq!(aborted_plan.skipped_frames, 3);
+    assert_eq!(ledger.frames_held(), 3);
+    assert_eq!(ledger.accounting().folds(), 2);
+    assert_eq!(ledger.accounting().folds_across_gap(), 1);
+
+    ledger.restore(before_fold);
+    assert_eq!(ledger.frames_held(), 2);
+    assert_eq!(ledger.accounting().folds(), 1);
+    assert_eq!(ledger.accounting().folds_across_gap(), 0);
+
+    // Повторный кадр № 2 после отката кадра № 5 не считается OutOfOrder и складывается с № 1.
+    let next_plan = fold_plan(decide(&mut ledger, &frame(2)));
+    assert_eq!(next_plan.skipped_frames, 0);
+    assert_eq!(ledger.frames_held(), 3);
+
+    // 3. Откат запрошенного сброса сохраняет pending_reset для следующего кадра.
+    ledger.request_reset(MemoryResetCause::Explicit);
+    let before_reset_frame = ledger.snapshot();
+    assert_eq!(
+        decide(&mut ledger, &frame(3)),
+        FrameDecision::Restart(RestartReason::Requested(MemoryResetCause::Explicit))
+    );
+    ledger.restore(before_reset_frame);
+    assert_eq!(ledger.frames_held(), 0);
+    assert_eq!(
+        decide(&mut ledger, &frame(3)),
+        FrameDecision::Restart(RestartReason::Requested(MemoryResetCause::Explicit))
+    );
+}
+
 mod motion_reliability {
     //! Допуск совмещения: неуверенный ответ модуля движения начинает память заново со своей причиной.
 

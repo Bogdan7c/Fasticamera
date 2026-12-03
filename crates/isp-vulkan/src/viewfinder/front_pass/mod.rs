@@ -2,9 +2,9 @@
 //!
 //! # Зачем
 //! Делит прежний слитый проход видоискателя на уровне границы:
-//! `RAW10/RAW16` → [`ViewfinderFrontPass`] (нормированная плоскость 2×2 со знаковыми значениями ниже чёрного,
-//! `SignedBelowBlack`, DN87 + статистика AWB/AE по кадрированию) → [шов `MosaicStage` для шумодава] →
-//! [`super::ViewfinderIsp::record_from_cleaned_mosaic`].
+//! `RAW10/RAW16` → [`ViewfinderFrontPass`] (нормированная плоскость `f32` или ячейковое изображение `RGBA16F`
+//! со знаковыми значениями ниже чёрного, `SignedBelowBlack`, DN87 + статистика AWB/AE по кадрированию) →
+//! [шов `MosaicStage` для шумодава] → [`super::ViewfinderIsp::record_from_cleaned_mosaic`].
 //!
 //! # Постоянные пайплайны и смена камеры
 //! Все 6 пайплайнов (`RAW10`/`RAW16` × без AWB / AWB `SingleTile` / AWB `General`) создаются ОДИН раз в
@@ -14,15 +14,14 @@
 //! (`collect`), без ожиданий GPU.
 
 pub mod awb_layout;
+mod output_storage;
 mod uniforms;
 
 use ash::vk;
 use camera_contract::geometry::PixelSize;
-use gpu_vulkan::compute::{
-    BindingKind, BindingWrite, ComputePipeline, ComputePipelineDesc, LocalSize, SpecializationConstant, WorkgroupCount,
-};
+use gpu_vulkan::compute::{BindingWrite, LocalSize, WorkgroupCount};
 use gpu_vulkan::context::GpuContext;
-use gpu_vulkan::device_buffer::{DeviceBuffer, record_compute_pass_dependency};
+use gpu_vulkan::device_buffer::record_compute_pass_dependency;
 use gpu_vulkan::gpu_timing::{GpuTimestamps, TimestampCollect, TimestampStage};
 use gpu_vulkan::host_buffer::{HostBuffer, HostBufferUsage};
 use gpu_vulkan::raw_mosaic_preview::{MosaicSource, ValidArea};
@@ -30,23 +29,23 @@ use isp_model::demosaic::DemosaicMethod;
 use isp_model::params::{CURRENT_ISP_PARAMS_VERSION, IspParams};
 use isp_model::statistics::{AwbStatistics, AwbStatisticsSettings};
 
-use self::awb_layout::FrontPassAwbShape;
-use self::uniforms::{FRONT_PASS_UNIFORM_BYTES, pack_front_uniforms};
+pub use self::awb_layout::FrontPassAwbShape;
+pub use self::output_storage::FrontPassOutputStorage;
+use self::output_storage::{AllocatedFrontOutput, FrontPassPipelines};
+use self::uniforms::pack_front_uniforms;
+pub use self::uniforms::{CheckedFrontGeometry, FRONT_PASS_UNIFORM_BYTES, pack_front_uniforms_raw};
 use super::awb_group_layout::AwbGroupLayout;
 use super::config::{LargestMosaicConfig, MAX_FRAME_SLOTS, WorkgroupSizeConfig};
 use super::error::ViewfinderError;
 use super::geometry::{CheckedGeometry, ViewfinderGeometry, check_geometry};
 use super::retirement::{RecordSerial, RetirementQueue};
-use super::statistics::AwbTileBuffers;
+pub use super::statistics::AwbTileBuffers;
 use crate::lens_shading_map::{LensShadingMapBuffer, LensShadingMapLimits};
-use crate::normalized_plane::{CleanedMosaic, CleanedMosaicFrame, NormalizedMosaicPlane};
+use crate::normalized_plane::CleanedMosaic;
 use crate::plane_meaning::{PlaneMeaningFacts, PlaneMeaningSlots};
 use crate::quality::input::source_addressing;
-use crate::quality::mosaic_stage::{
-    LevelsTarget, MosaicStageAccess, MosaicStageFrame, MosaicStagePlanes, MosaicStageSlot, NeighbourPlanes, StageRoute,
-};
+use crate::quality::mosaic_stage::{LevelsTarget, MosaicStageFrame, MosaicStageSlot, StageRoute};
 use crate::quality::{NeighbourStagePlanes, QualityError, StreamGeneration};
-use crate::shaders::blobs;
 
 const TIMESTAMP_POINTS: [&str; 2] = ["front-start", "front-end"];
 const POINT_START: usize = 0;
@@ -77,6 +76,8 @@ pub struct ViewfinderFrontPassConfig {
     pub largest_mosaic: LargestMosaicConfig,
     /// Выделять ли запасные плоскости для стадий режима `ReadNeighbours` (шумодав).
     pub neighbour_stage_planes: NeighbourStagePlanes,
+    /// Формат выхода очищенной мозаики (`FloatPlane` для внешних `f32`-стадий или `CellImageDn`).
+    pub output_storage: FrontPassOutputStorage,
 }
 
 impl Default for ViewfinderFrontPassConfig {
@@ -90,6 +91,7 @@ impl Default for ViewfinderFrontPassConfig {
             lens_shading_map: LensShadingMapLimits::default(),
             largest_mosaic: LargestMosaicConfig::default(),
             neighbour_stage_planes: NeighbourStagePlanes::NotReserved,
+            output_storage: FrontPassOutputStorage::FloatPlane,
         }
     }
 }
@@ -108,6 +110,11 @@ impl ViewfinderFrontPassConfig {
                 "рабочая группа переднего прохода {x}x{y}: нужно x, y > 0 и x·y ≤ {}",
                 super::config::MAX_WORKGROUP_INVOCATIONS
             ));
+        }
+        if self.output_storage == FrontPassOutputStorage::CellImageDn
+            && self.neighbour_stage_planes == NeighbourStagePlanes::Reserved
+        {
+            return invalid("CellImageDn не поддерживает запасные плоскости ReadNeighbours".to_owned());
         }
         self.lens_shading_map.validate()?;
         let settings = self.awb_statistics;
@@ -161,233 +168,11 @@ struct FrontSlotState {
     awb_pending: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct WrittenPlane {
-    stream: StreamGeneration,
-    sequence: u64,
-}
-
-struct ReservedNeighbourBuffers {
-    input: DeviceBuffer,
-    scratch: DeviceBuffer,
-}
-
-struct AllocatedFrontPlane {
-    plane: DeviceBuffer,
-    neighbour_planes: Option<ReservedNeighbourBuffers>,
-    extent: vk::Extent2D,
-    last_written: Option<WrittenPlane>,
-}
-
-impl AllocatedFrontPlane {
-    fn new(
-        context: &GpuContext,
-        extent: vk::Extent2D,
-        neighbour_policy: NeighbourStagePlanes,
-    ) -> Result<Self, ViewfinderError> {
-        let bytes = NormalizedMosaicPlane::bytes_for(extent);
-        let plane = DeviceBuffer::new(context, bytes)?;
-        let neighbour_planes = match neighbour_policy {
-            NeighbourStagePlanes::NotReserved => None,
-            NeighbourStagePlanes::Reserved => Some(ReservedNeighbourBuffers {
-                input: DeviceBuffer::new(context, bytes)?,
-                scratch: DeviceBuffer::new(context, bytes)?,
-            }),
-        };
-        Ok(Self {
-            plane,
-            neighbour_planes,
-            extent,
-            last_written: None,
-        })
-    }
-
-    fn total_bytes(&self) -> u64 {
-        let neighbour_bytes = self
-            .neighbour_planes
-            .as_ref()
-            .map_or(0, |n| n.input.size_bytes() + n.scratch.size_bytes());
-        self.plane.size_bytes() + neighbour_bytes
-    }
-
-    fn stage_planes(&self, route: StageRoute) -> Result<Option<MosaicStagePlanes<'_>>, ViewfinderError> {
-        match route {
-            StageRoute::NoStage => Ok(None),
-            StageRoute::Stage(MosaicStageAccess::InPlace) => {
-                Ok(Some(MosaicStagePlanes::InPlace { mosaic: &self.plane }))
-            }
-            StageRoute::Stage(MosaicStageAccess::ReadNeighbours) => {
-                let reserved = self
-                    .neighbour_planes
-                    .as_ref()
-                    .ok_or_else(|| ViewfinderError::InvalidConfig {
-                        what: "стадия «чтение соседей» без выделенных запасных плоскостей".to_owned(),
-                    })?;
-                Ok(Some(MosaicStagePlanes::ReadNeighbours(NeighbourPlanes {
-                    input: &reserved.input,
-                    scratch: &reserved.scratch,
-                    output: &self.plane,
-                })))
-            }
-        }
-    }
-}
-
-struct FrontPassPipelines {
-    raw10: ComputePipeline,
-    raw16: ComputePipeline,
-    raw10_awb_single: ComputePipeline,
-    raw10_awb_general: ComputePipeline,
-    raw16_awb_single: ComputePipeline,
-    raw16_awb_general: ComputePipeline,
-}
-
-impl FrontPassPipelines {
-    fn new(context: &GpuContext, local: LocalSize, frame_slots: usize) -> Result<Self, ViewfinderError> {
-        let make = |label: &'static str,
-                    spirv: &'static [u8],
-                    source: BindingKind,
-                    awb_layout: Option<AwbGroupLayout>|
-         -> Result<ComputePipeline, ViewfinderError> {
-            let mut bindings = vec![
-                source,
-                BindingKind::UniformBuffer,
-                BindingKind::ReadWriteStorageBuffer,
-                BindingKind::ReadOnlyStorageBuffer,
-            ];
-            let mut spec = vec![
-                SpecializationConstant {
-                    constant_id: 0,
-                    value: local.x.get(),
-                },
-                SpecializationConstant {
-                    constant_id: 1,
-                    value: local.y.get(),
-                },
-            ];
-            if let Some(layout) = awb_layout {
-                bindings.push(BindingKind::ReadWriteStorageBuffer);
-                spec.push(SpecializationConstant {
-                    constant_id: AWB_LAYOUT_CONSTANT_ID,
-                    value: layout.specialization_value(),
-                });
-            }
-            Ok(ComputePipeline::new(
-                context,
-                &ComputePipelineDesc {
-                    label,
-                    spirv,
-                    bindings: &bindings,
-                    push_constant_bytes: 0,
-                    specialization: &spec,
-                    frame_slots,
-                },
-            )?)
-        };
-        Ok(Self {
-            raw10: make(
-                "isp-vf-front-raw10",
-                blobs::VIEWFINDER_FRONT_RAW10_COMP,
-                BindingKind::ReadOnlyStorageBuffer,
-                None,
-            )?,
-            raw16: make(
-                "isp-vf-front-raw16",
-                blobs::VIEWFINDER_FRONT_RAW16_COMP,
-                BindingKind::SampledImage,
-                None,
-            )?,
-            raw10_awb_single: make(
-                "isp-vf-front-raw10-awb-single",
-                blobs::VIEWFINDER_FRONT_RAW10_AWB_COMP,
-                BindingKind::ReadOnlyStorageBuffer,
-                Some(AwbGroupLayout::SingleTilePerGroup),
-            )?,
-            raw10_awb_general: make(
-                "isp-vf-front-raw10-awb-general",
-                blobs::VIEWFINDER_FRONT_RAW10_AWB_COMP,
-                BindingKind::ReadOnlyStorageBuffer,
-                Some(AwbGroupLayout::General),
-            )?,
-            raw16_awb_single: make(
-                "isp-vf-front-raw16-awb-single",
-                blobs::VIEWFINDER_FRONT_RAW16_AWB_COMP,
-                BindingKind::SampledImage,
-                Some(AwbGroupLayout::SingleTilePerGroup),
-            )?,
-            raw16_awb_general: make(
-                "isp-vf-front-raw16-awb-general",
-                blobs::VIEWFINDER_FRONT_RAW16_AWB_COMP,
-                BindingKind::SampledImage,
-                Some(AwbGroupLayout::General),
-            )?,
-        })
-    }
-
-    fn select(&self, source: &MosaicSource, awb: FrontPassAwbMode, layout: AwbGroupLayout) -> &ComputePipeline {
-        match (source, awb, layout) {
-            (MosaicSource::PackedRaw10 { .. }, FrontPassAwbMode::Skip, _) => &self.raw10,
-            (MosaicSource::SampledR16 { .. }, FrontPassAwbMode::Skip, _) => &self.raw16,
-            (MosaicSource::PackedRaw10 { .. }, FrontPassAwbMode::Compute, AwbGroupLayout::SingleTilePerGroup) => {
-                &self.raw10_awb_single
-            }
-            (MosaicSource::PackedRaw10 { .. }, FrontPassAwbMode::Compute, AwbGroupLayout::General) => {
-                &self.raw10_awb_general
-            }
-            (MosaicSource::SampledR16 { .. }, FrontPassAwbMode::Compute, AwbGroupLayout::SingleTilePerGroup) => {
-                &self.raw16_awb_single
-            }
-            (MosaicSource::SampledR16 { .. }, FrontPassAwbMode::Compute, AwbGroupLayout::General) => {
-                &self.raw16_awb_general
-            }
-        }
-    }
-
-    fn select_mut(
-        &mut self,
-        source: &MosaicSource,
-        awb: FrontPassAwbMode,
-        layout: AwbGroupLayout,
-    ) -> &mut ComputePipeline {
-        match (source, awb, layout) {
-            (MosaicSource::PackedRaw10 { .. }, FrontPassAwbMode::Skip, _) => &mut self.raw10,
-            (MosaicSource::SampledR16 { .. }, FrontPassAwbMode::Skip, _) => &mut self.raw16,
-            (MosaicSource::PackedRaw10 { .. }, FrontPassAwbMode::Compute, AwbGroupLayout::SingleTilePerGroup) => {
-                &mut self.raw10_awb_single
-            }
-            (MosaicSource::PackedRaw10 { .. }, FrontPassAwbMode::Compute, AwbGroupLayout::General) => {
-                &mut self.raw10_awb_general
-            }
-            (MosaicSource::SampledR16 { .. }, FrontPassAwbMode::Compute, AwbGroupLayout::SingleTilePerGroup) => {
-                &mut self.raw16_awb_single
-            }
-            (MosaicSource::SampledR16 { .. }, FrontPassAwbMode::Compute, AwbGroupLayout::General) => {
-                &mut self.raw16_awb_general
-            }
-        }
-    }
-
-    fn release_slot_after_fence(&self, slot: usize) -> Result<(), ViewfinderError> {
-        for pipeline in [
-            &self.raw10,
-            &self.raw16,
-            &self.raw10_awb_single,
-            &self.raw10_awb_general,
-            &self.raw16_awb_single,
-            &self.raw16_awb_general,
-        ] {
-            pipeline.release_slot_after_fence(slot)?;
-        }
-        Ok(())
-    }
-}
-
-/// Продуктовый передний проход видоискателя (см. модуль).
+/// Продуктовый передний проход видоискателя (уровни + виньетирование + баланс белого + опционально AWB и стадия).
 pub struct ViewfinderFrontPass {
-    // Порядок полей = порядок уничтожения: пайплайны раньше буферов!
     pipelines: FrontPassPipelines,
-    active_plane: Option<AllocatedFrontPlane>,
-    retired_planes: RetirementQueue<AllocatedFrontPlane>,
+    active_output: Option<AllocatedFrontOutput>,
+    retired_outputs: RetirementQueue<AllocatedFrontOutput>,
     uniform_buffers: Vec<HostBuffer>,
     lens_shading_maps: Vec<LensShadingMapBuffer>,
     plane_meaning: PlaneMeaningSlots,
@@ -400,18 +185,8 @@ pub struct ViewfinderFrontPass {
     context: GpuContext,
 }
 
-impl std::fmt::Debug for ViewfinderFrontPass {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("ViewfinderFrontPass")
-            .field("active_extent", &self.active_plane.as_ref().map(|p| p.extent))
-            .field("next_serial", &self.next_serial)
-            .finish()
-    }
-}
-
 impl ViewfinderFrontPass {
-    /// Создаёт передний проход и компилирует все 6 его пайплайнов заранее (0 компиляций в кадре).
+    /// Создаёт передний проход: проверяет конфиг и компилирует постоянные пайплайны.
     pub fn new(context: &GpuContext, config: &ViewfinderFrontPassConfig) -> Result<Self, ViewfinderError> {
         config.validate()?;
         let local_size = config.local_size()?;
@@ -424,9 +199,9 @@ impl ViewfinderFrontPass {
             .map(|_| LensShadingMapBuffer::new(context, config.lens_shading_map))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
-            pipelines: FrontPassPipelines::new(context, local_size, slots)?,
-            active_plane: None,
-            retired_planes: RetirementQueue::default(),
+            pipelines: FrontPassPipelines::new(context, local_size, slots, config.output_storage)?,
+            active_output: None,
+            retired_outputs: RetirementQueue::default(),
             uniform_buffers,
             lens_shading_maps,
             plane_meaning: PlaneMeaningSlots::new(context, slots).map_err(map_quality_error)?,
@@ -442,39 +217,32 @@ impl ViewfinderFrontPass {
 
     /// Текущая очищенная мозаика (`Absent`, `NotReady` или `Ready`).
     pub fn current_cleaned_mosaic(&self) -> CleanedMosaic<'_> {
-        let Some(active) = self.active_plane.as_ref() else {
-            return CleanedMosaic::Absent;
-        };
-        let Some(written) = active.last_written else {
-            return CleanedMosaic::NotReady;
-        };
-        CleanedMosaic::Ready(CleanedMosaicFrame {
-            plane: NormalizedMosaicPlane::new(&active.plane, active.extent),
-            stream: written.stream,
-            sequence: written.sequence,
-        })
+        match self.active_output.as_ref() {
+            Some(active) => active.cleaned_mosaic(),
+            None => CleanedMosaic::Absent,
+        }
     }
 
-    /// Память GPU активной плоскости переднего прохода (с запасными плоскостями стадии, если они зарезервированы).
+    /// Память GPU активного выхода переднего прохода (с запасными плоскостями стадии, если они зарезервированы).
     pub fn plane_memory_bytes(&self) -> u64 {
-        self.active_plane.as_ref().map_or(0, AllocatedFrontPlane::total_bytes)
+        self.active_output.as_ref().map_or(0, AllocatedFrontOutput::total_bytes)
     }
 
-    /// Сколько старых плоскостей (после смены объектива) ждут завершения GPU.
+    /// Сколько старых выходов (после смены объектива) ждут завершения GPU.
     pub fn retired_planes_count(&self) -> usize {
-        self.retired_planes.len()
+        self.retired_outputs.len()
     }
 
-    /// Сбрасывает готовность плоскости при уходе потока (смена камеры / остановка потока):
-    /// протухшая плоскость не может быть прочитана следующим потоком.
+    /// Сбрасывает готовность очищенной мозаики при уходе потока (смена камеры / остановка потока):
+    /// протухший буфер не может быть прочитан следующим потоком.
     pub fn invalidate_plane(&mut self) {
-        if let Some(active) = self.active_plane.as_mut() {
-            active.last_written = None;
+        if let Some(active) = self.active_output.as_mut() {
+            active.invalidate();
         }
     }
 
     /// Сигнал «записанный в `frame_slot` кадр НЕ был отправлен на GPU» (бэклог № 27):
-    /// снимает ожидание AWB слота и помечает плоскость неготовностью.
+    /// снимает ожидание AWB слота и помечает выход неготовностью.
     pub fn note_frame_not_submitted(&mut self, frame_slot: usize) {
         if let Some(slot) = self.slots.get_mut(frame_slot) {
             slot.awb_pending = false;
@@ -512,6 +280,12 @@ impl ViewfinderFrontPass {
                 .check_for_mosaic(checked_geometry.crop.size)?;
         }
         let route = StageRoute::for_slot(&mosaic_stage);
+        if self.config.output_storage == FrontPassOutputStorage::CellImageDn && route != StageRoute::NoStage {
+            return Err(ViewfinderError::InvalidConfig {
+                what: "внешняя стадия MosaicStage требует FloatPlane, а передний проход настроен на CellImageDn"
+                    .to_owned(),
+            });
+        }
         if route.levels_target() == LevelsTarget::NeighbourStageInput
             && self.config.neighbour_stage_planes == NeighbourStagePlanes::NotReserved
         {
@@ -527,24 +301,24 @@ impl ViewfinderFrontPass {
             .select(input.source, input.awb_mode, awb_layout)
             .check_dispatch_shape(0, groups)?;
 
-        // Ленивое выделение / пересоздание плоскости (пока локально, не ломая старую до проверки стадии).
-        let needs_new_plane = self.active_plane.as_ref().is_none_or(|p| p.extent != valid_extent);
-        let mut candidate_plane = if needs_new_plane {
-            Some(AllocatedFrontPlane::new(
+        // Ленивое выделение / пересоздание выхода (пока локально, не ломая старое до проверки стадии).
+        let needs_new_output = self.active_output.as_ref().is_none_or(|p| p.extent() != valid_extent);
+        let mut candidate_output = if needs_new_output {
+            Some(AllocatedFrontOutput::new(
                 &self.context,
                 valid_extent,
+                self.config.output_storage,
                 self.config.neighbour_stage_planes,
             )?)
         } else {
             None
         };
-        let target_plane_ref =
-            candidate_plane
-                .as_ref()
-                .or(self.active_plane.as_ref())
-                .ok_or_else(|| ViewfinderError::InvalidConfig {
-                    what: "внутренняя ошибка: плоскость переднего прохода не подготовлена".to_owned(),
-                })?;
+        let target_output_ref = candidate_output
+            .as_ref()
+            .or(self.active_output.as_ref())
+            .ok_or_else(|| ViewfinderError::InvalidConfig {
+                what: "внутренняя ошибка: выход переднего прохода не подготовлен".to_owned(),
+            })?;
 
         let shading_binding_preview = self.lens_shading_maps[slot].binding();
         let meaning = match &mosaic_stage {
@@ -560,7 +334,7 @@ impl ViewfinderFrontPass {
             ),
         };
         if let (MosaicStageSlot::Stage(stage), Some(meaning)) = (&mosaic_stage, &meaning)
-            && let Some(planes) = target_plane_ref.stage_planes(route)?
+            && let Some(planes) = target_output_ref.stage_planes(route)?
         {
             let stage_frame = MosaicStageFrame {
                 planes,
@@ -574,12 +348,12 @@ impl ViewfinderFrontPass {
             stage.check(&stage_frame).map_err(map_quality_error)?;
         }
 
-        // --- Фаза 2: проверки пройдены — закрепляем плоскость, пишем буферы и привязки ---
+        // --- Фаза 2: проверки пройдены — закрепляем выход, пишем буферы и привязки ---
         let serial = self.next_serial;
-        if let Some(new_plane) = candidate_plane.take()
-            && let Some(old_plane) = self.active_plane.replace(new_plane)
+        if let Some(new_output) = candidate_output.take()
+            && let Some(old_output) = self.active_output.replace(new_output)
         {
-            self.retired_planes.retire(old_plane, serial);
+            self.retired_outputs.retire(old_output, serial);
         }
         let uniform_bytes = pack_front_uniforms(
             input.params,
@@ -598,25 +372,13 @@ impl ViewfinderFrontPass {
 
         let awb_buffer_binding = self.awb_buffers.slot(slot)?.binding();
         let uniform_binding = self.uniform_buffers[slot].binding();
-        let levels_target_binding = {
-            let active = self
-                .active_plane
-                .as_ref()
-                .ok_or_else(|| ViewfinderError::InvalidConfig {
-                    what: "плоскость переднего прохода отсутствует".to_owned(),
-                })?;
-            match route.levels_target() {
-                LevelsTarget::FinalPlane => active.plane.read_write_binding(),
-                LevelsTarget::NeighbourStageInput => active
-                    .neighbour_planes
-                    .as_ref()
-                    .ok_or_else(|| ViewfinderError::InvalidConfig {
-                        what: "запасные плоскости стадии не выделены".to_owned(),
-                    })?
-                    .input
-                    .read_write_binding(),
-            }
-        };
+        let levels_target_binding = self
+            .active_output
+            .as_ref()
+            .ok_or_else(|| ViewfinderError::InvalidConfig {
+                what: "выход переднего прохода отсутствует".to_owned(),
+            })?
+            .levels_target_binding(route)?;
 
         let mut writes = vec![
             BindingWrite {
@@ -652,6 +414,9 @@ impl ViewfinderFrontPass {
             self.awb_buffers.slot(slot)?.record_clear_for_compute(command_buffer)?;
         }
         record_compute_pass_dependency(&self.context, command_buffer);
+        if let Some(active) = self.active_output.as_ref() {
+            active.record_prepare_write(command_buffer);
+        }
         self.timestamps
             .record_point(command_buffer, slot, POINT_START, TimestampStage::AllCommandsDone)?;
         self.pipelines
@@ -661,10 +426,10 @@ impl ViewfinderFrontPass {
 
         if let (MosaicStageSlot::Stage(stage), Some(meaning)) = (&mut mosaic_stage, &meaning) {
             let active = self
-                .active_plane
+                .active_output
                 .as_ref()
                 .ok_or_else(|| ViewfinderError::InvalidConfig {
-                    what: "плоскость переднего прохода отсутствует перед стадией".to_owned(),
+                    what: "выход переднего прохода отсутствует перед стадией".to_owned(),
                 })?;
             if let Some(planes) = active.stage_planes(route)? {
                 let stage_frame = MosaicStageFrame {
@@ -680,6 +445,9 @@ impl ViewfinderFrontPass {
                 record_compute_pass_dependency(&self.context, command_buffer);
             }
         }
+        if let Some(active) = self.active_output.as_mut() {
+            active.record_finish_write(command_buffer);
+        }
         self.timestamps
             .record_point(command_buffer, slot, POINT_END, TimestampStage::ComputeShaderDone)?;
         if input.awb_mode == FrontPassAwbMode::Compute {
@@ -688,11 +456,8 @@ impl ViewfinderFrontPass {
                 .record_compute_write_to_host_read(command_buffer);
         }
 
-        if let Some(active) = self.active_plane.as_mut() {
-            active.last_written = Some(WrittenPlane {
-                stream: input.stream,
-                sequence: input.sequence,
-            });
+        if let Some(active) = self.active_output.as_mut() {
+            active.mark_written(input.stream, input.sequence);
         }
         self.slots[slot] = FrontSlotState {
             last_record: Some(serial),
@@ -702,13 +467,13 @@ impl ViewfinderFrontPass {
         Ok(self.current_cleaned_mosaic())
     }
 
-    /// Собирает итоги слота после fence: освобождает выведенные плоскости, сбрасывает наборы дескрипторов и
+    /// Собирает итоги слота после fence: освобождает выведенные выходы, сбрасывает наборы дескрипторов и
     /// при наличии забирает статистику AWB.
     pub fn collect(&mut self, frame_slot: usize) -> Result<FrontPassSlotReport, ViewfinderError> {
         let slot = self.check_slot(frame_slot)?;
         let state = self.slots[slot];
         if let Some(completed) = state.last_record {
-            self.retired_planes.release_completed(completed);
+            self.retired_outputs.release_completed(completed);
         }
         self.pipelines.release_slot_after_fence(slot)?;
         let front_gpu_time = self.timestamps.try_collect(slot)?;
@@ -753,7 +518,8 @@ impl ViewfinderFrontPass {
     }
 }
 
-fn check_front_params(params: &IspParams) -> Result<(), ViewfinderError> {
+/// Проверяет параметры переднего прохода / слитого RAW-шумодава.
+pub fn check_front_params(params: &IspParams) -> Result<(), ViewfinderError> {
     if params.version != CURRENT_ISP_PARAMS_VERSION {
         return Err(ViewfinderError::ParamsVersionMismatch {
             expected: CURRENT_ISP_PARAMS_VERSION,
@@ -767,6 +533,31 @@ fn check_front_params(params: &IspParams) -> Result<(), ViewfinderError> {
     }
     params.output_profile.check_supported()?;
     Ok(())
+}
+
+/// Проверяет геометрию RAW-источника для переднего прохода / слитого RAW-шумодава.
+pub fn check_front_raw_geometry(
+    geometry: &ViewfinderGeometry,
+    source: &MosaicSource,
+) -> Result<CheckedFrontGeometry, ViewfinderError> {
+    let checked = check_geometry(geometry, source)?;
+    let valid_area = ValidArea {
+        left: geometry.valid_area.left,
+        top: geometry.valid_area.top,
+        width: geometry.valid_area.size.width,
+        height: geometry.valid_area.size.height,
+    };
+    let valid_extent = vk::Extent2D {
+        width: valid_area.width,
+        height: valid_area.height,
+    };
+    let addressing = source_addressing(source, valid_area, valid_extent).map_err(map_quality_error)?;
+    Ok(CheckedFrontGeometry {
+        valid_area: checked.valid_area,
+        crop: checked.crop,
+        raw10_row_stride_bytes: addressing.row_stride_bytes,
+        valid_extent,
+    })
 }
 
 fn map_quality_error(error: QualityError) -> ViewfinderError {

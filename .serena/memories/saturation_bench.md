@@ -103,3 +103,15 @@ $1
 - **Новая группа `plane_cut_awb` (`catalog/plane_cut_awb.rs` + `ProductSplitViewfinderSaturation`):** 3 строки (`pca_fused` → `pca_split` → `pca_fused_again`), `4096×3072` RAW10 со статистикой AWB каждый 4-й кадр и реальной картой теней; ворота пары `pca_split → pca_fused` = `AtMostCodes { codes: 1 }`, `pca_fused_again → pca_fused` = `BitExact`.
 - **`baseline` без устаревшего прототипа `quality_temporal_denoise`:** удалён из `VideoHeadroomConfig` / `HeadroomSaturationConfig` (`10` проходов `levels → 8 Menon → output`).
 - **Цифры OnePlus 11 (`Adreno 740`, `release` APK, `0` пайплайнов в окне):** A/B/A `baseline` (`840b0dc → 8608cd3 → 840b0dc`) **14/14** бит-в-бит; `plane_cut` `6,17 → 7,08 мс` (`front_pass 1,57 + isp-end 5,46`, `+0,91 мс`, `28` Δ=1, `0` Δ≥2); `plane_cut_awb` `pca_fused` `7,52/7,50 мс` (`isp-end` med `6,14` / p95 `11,48`) против **`pca_split` `7,41 мс`** (`front_pass` `1,58` / p95 `2,92` + `isp-end` `5,46` / p95 `5,49`, паритет картинки `max|Δ|=1`, `28` Δ=1, `0` Δ≥2; дайджест `awb_statistics` различается на 1 LSB из-за `OpFDiv ≤ 2,5 ULP` в слитом против `divide_correctly_rounded 0,5 ULP` в переднем проходе). Дальнейшее слияние проходов шумодава вынесено в `08b`.
+
+## После denoise 08b (`user/denoise/results/08b.md`)
+- **Новые группы (`catalog/denoise_fused*.rs`, `fused_stage/`):**
+  - `denoise_fused` (`4096×3072` RAW10): `df_ref`, `df_split_cell` (`CellImageDn`), `df_fused_{off,bil,chalf}`, `df_ref2`;
+  - `denoise_fused_fast` (`4096×3072` RAW10): `dff_ref`, `dff_bilin_{off,chalf3,bil3}`, `dff_cr5_{chalf3,bil3}`, `dff_ref2`;
+  - `denoise_fused_video` (`4096×2304` 16b + форма `16b` `Cell2x2 + HA + LUT 65³`): `dfv_ref`, `dfv_fused_{off,bil,chalf}`, `dfv_ref2`;
+  - `denoise_fused_video_fast` (`4096×2304` 16b): `dfvf_ref`, `dfvf_bilin_{off,chalf3,bil3}`, `dfvf_cr5_chalf3`, `dfvf_ref2`.
+- **Попиксельный паритет слитого шумодава (`fused_stage/device_parity.rs`):** сверка выхода и опорной памяти против `denoise_model::run_fused_spatial_frame` (`0` сверх допуска, `0` NaN, `memory = {0, 0, 0}`, `0` пересозданий pipeline при смене режима).
+- **Уроки Adreno 740 (`08b`):**
+  - `shared float tile_ans` в `Bilateral` снижает occupancy и замедляет `Pass 3b` на `+2,3..3,0 мс` (`7,31 → 9,63 мс` на 12 МП, `28,7 → 31,7 мс` на 4K); явный `f16vec4` в SLM давал `+3,3 мс` — держим `shared uvec2 tile_ycc` + регистровый расчёт;
+  - `5×5 → 3×3` экономит `-2,0 мс` (`ChromaHalf`) и `-3,5 мс` (`Bilateral`) на 12 МП, `-1,55 мс` в 4K; `CR5 → Bilinear` даёт только `-0,4..-0,5 мс` при вдвое худшей фактуре.
+- **Цифры OnePlus 11 (`release` APK, `stage_parity = pass`, `ref2 max_codes = 0`):** 12 МП `df_ref 7,51`, `df_split_cell 7,22` (`max_codes=2`, `51 MiB`), `df_fused_off 14,1`, `dff_cr5_chalf3 16,5` (`60,6 к/с`), `dff_cr5_bil3 17,9`, `df_fused_chalf 18,5`, `df_fused_bil 21,4 мс` (`242 MiB`); 4K60 `dfv_ref 10,4`, `dfv_fused_off 22,0`, `dfvf_cr5_chalf3 24,3`, `dfv_fused_chalf 25,7`, `dfv_fused_bil 28,7 мс` (`267,2 MiB`). `debug` `denoise_fused` с `validation = enabled` прошёл без ошибок.

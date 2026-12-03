@@ -568,6 +568,67 @@ pub fn reconstruct_anchored_output(
     Ok(reconstruct_output(input, memory, &current_flags, step, plan, params))
 }
 
+/// Восстановить однобайтовую карту накопления в координатах ТЕКУЩЕГО кадра (`W/2 × H/2`)
+/// по тем же правилам, что проход `output` в шейдере: `0x81` при полностью недоверенной ячейке
+/// текущего кадра, `0x01` при выходе за якорь или `count ≤ 1 / saturated`, иначе байт якоря.
+pub fn reconstruct_anchored_frame_counts(
+    input: &FrameInput<'_>,
+    memory: &AnchoredMemory,
+    step: &AnchorStep,
+    params: &TemporalParams,
+) -> Result<Vec<u8>, AnchoredError> {
+    validate_frame_input(input)?;
+    let geometry = *input.mosaic.geometry();
+    if !geometry.width().is_multiple_of(2) || !geometry.height().is_multiple_of(2) {
+        return Err(AnchoredError::OddPlaneExtent {
+            width: geometry.width(),
+            height: geometry.height(),
+        });
+    }
+    let cw = geometry.width() / 2;
+    let ch = geometry.height() / 2;
+    if memory.values_dn.width() != cw || memory.values_dn.height() != ch {
+        return Err(AnchoredError::MemoryExtentMismatch {
+            memory_w: memory.values_dn.width(),
+            memory_h: memory.values_dn.height(),
+            frame_w: cw,
+            frame_h: ch,
+        });
+    }
+    let (_, current_flags) = pack_current(input, params, false);
+    let mut frame_counts = vec![0x01_u8; cw as usize * ch as usize];
+    for cy in 0..ch {
+        for cx in 0..cw {
+            let cell_idx = cy as usize * cw as usize + cx as usize;
+            let cur_mask = current_flags[cell_idx] & 0x0f;
+            if cur_mask == 0x0f {
+                frame_counts[cell_idx] = 0x81;
+                continue;
+            }
+            let plane_pt = PlanePoint {
+                x: f64::from(2 * cx) + 1.0,
+                y: f64::from(2 * cy) + 1.0,
+            };
+            let Some(mapped) = step.frame_to_anchor.map(plane_pt) else {
+                continue;
+            };
+            let u = (mapped.x - 1.0) * 0.5;
+            let v = (mapped.y - 1.0) * 0.5;
+            if !(u >= 0.0 && u <= f64::from(cw - 1) && v >= 0.0 && v <= f64::from(ch - 1)) {
+                continue;
+            }
+            let nx = (u + 0.5).floor().clamp(0.0, f64::from(cw - 1)) as usize;
+            let ny = (v + 0.5).floor().clamp(0.0, f64::from(ch - 1)) as usize;
+            let cbyte = memory.counts[ny * cw as usize + nx];
+            let count = ByteCount::decode(cbyte);
+            if count.frames > 1.0 && count.saturation == SensorSaturation::Unsaturated {
+                frame_counts[cell_idx] = cbyte;
+            }
+        }
+    }
+    Ok(frame_counts)
+}
+
 /// Шаг 3 (`output`): чтение обновлённой опорной памяти обратно в сетку текущего кадра.
 /// При `count ≤ 1`, насыщении, недоверенном текущем кадре или выходе за якорь — отдаём
 /// неперенесённый текущий кадр бит-в-бит.

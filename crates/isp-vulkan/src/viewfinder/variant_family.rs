@@ -78,9 +78,8 @@ impl StatisticsClass {
 /// Все классы статистики, которые могут понадобиться рядом с ключом `key`.
 fn statistics_classes(key: &VariantKey, context: FamilyContext) -> Vec<StatisticsClass> {
     let key_has_statistics = key.stages.contains(IspStage::AwbStatistics);
-    // У источника-плоскости статистики нет никогда (кадр со стадией отвергается до кэша): варианты со статистикой
-    // заняли бы места кэша, ни разу не пригодившись, даже если этот ISP считает статистику по кадрам камеры.
-    if key.source == SourceKind::NormalizedPlane {
+    // У очищенной мозаики (плоскость или ячейки) статистики нет никогда (кадр со стадией отвергается до кэша).
+    if matches!(key.source, SourceKind::NormalizedPlane | SourceKind::CleanedCellImage) {
         return vec![StatisticsClass::Off];
     }
     if !key_has_statistics && !context.statistics_in_use {

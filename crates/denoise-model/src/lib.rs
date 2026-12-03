@@ -38,6 +38,7 @@ pub mod cell_driver;
 pub mod clip;
 pub mod driver;
 pub mod exposure;
+pub mod fused_reference;
 pub mod hot_pixels;
 pub mod ledger;
 pub mod memory;
@@ -53,7 +54,7 @@ pub use alignment::{FrameAlignment, PlanePoint, PlaneTransform};
 pub use anchored::{
     AlignmentReference, AnchorFrameTracker, AnchorStep, AnchorTrackerError, AnchoredError, AnchoredFrameResult,
     AnchoredMemory, ByteCount, CellGrid, CellRgba, DN_SCALE, MAX_ENCODABLE_COUNT, REANCHOR_CORNER_DRIFT_PX,
-    reconstruct_anchored_output, run_anchored_frame,
+    reconstruct_anchored_frame_counts, reconstruct_anchored_output, run_anchored_frame,
 };
 pub use candidates::{
     BoxWidth, ClampKnob, ClampParams, ClampShadowLevel, ClampStrength, CountDropThreshold, FoldStrength,
@@ -64,9 +65,13 @@ pub use cell_driver::{CellContext, CellFold, CellRule, CellSlot, run_frame_by_ce
 pub use clip::{ClipLevel, InvalidClipLevel, InvalidSaturationLevel, SampleClip, SaturationLevel, SensorSaturation};
 pub use driver::{DriverError, FrameInput, FrameResult, RuleViolation, run_frame};
 pub use exposure::{ExposureRatio, FrameExposure};
+pub use fused_reference::{
+    FusedReferenceConfig, FusedReferenceError, FusedReferenceResult, FusedSpatialMode, run_fused_reference_frame,
+    run_fused_spatial_frame,
+};
 pub use ledger::{
-    FoldAlignment, FoldPlan, FrameDecision, FrameFacts, LedgerAccounting, MemoryLedger, MemoryResetCause, RestartKind,
-    RestartReason,
+    FoldAlignment, FoldPlan, FrameDecision, FrameFacts, LedgerAccounting, MemoryLedger, MemoryLedgerSnapshot,
+    MemoryResetCause, RestartKind, RestartReason,
 };
 pub use memory::{FramePart, GeometryMismatch, SaturationLengthMismatch, SaturationMap, TemporalMemory};
 pub use memory_form::MemoryForm;

@@ -37,12 +37,13 @@ pub(crate) fn tile_buffer_bytes(grid: TileGrid) -> Result<u64, ViewfinderError> 
 }
 
 /// Буферы статистики — по одному на слот кадра.
-pub(crate) struct AwbTileBuffers {
+pub struct AwbTileBuffers {
     buffers: Vec<HostBuffer>,
     grid: TileGrid,
 }
 
 impl AwbTileBuffers {
+    /// Выделяет буферы статистики по числу слотов.
     pub fn new(context: &GpuContext, frame_slots: usize, grid: TileGrid) -> Result<Self, ViewfinderError> {
         let size_bytes = tile_buffer_bytes(grid)?;
         let buffers = (0..frame_slots)

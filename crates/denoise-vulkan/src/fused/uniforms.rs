@@ -1,0 +1,200 @@
+//! Uniform-блок слитого шумодава (`FusedFrame` в `shaders/fused_common.glsl`,
+//! std140, 17 строк × 16 байт = 272 байта).
+
+use ash::vk;
+use denoise_model::anchored::{AnchorStep, DN_SCALE, MAX_ENCODABLE_COUNT};
+use denoise_model::hot_pixels::HotPixelParams;
+use denoise_model::spatial::SpatialParams;
+use denoise_model::{FoldPlan, NoiseCheckParams, NoiseThresholds, PlaneTransform, TemporalParams};
+
+/// Размер uniform-блока `FusedFrame`, байт.
+pub const FUSED_UNIFORM_BYTES: u64 = 17 * 16;
+
+/// Режим кадра для упаковки uniform-блока `FusedFrame`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum FusedUniformStep<'a> {
+    Restart,
+    Fold { plan: &'a FoldPlan, step: &'a AnchorStep },
+}
+
+/// Все параметры одного кадра для `FusedFrame`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FusedUniformInput<'a> {
+    pub extent: vk::Extent2D,
+    pub step: FusedUniformStep<'a>,
+    pub noise: &'a NoiseThresholds,
+    pub hot_enabled: bool,
+    pub static_map_active: bool,
+    pub write_frame_counts: bool,
+    pub temporal_knobs: &'a NoiseCheckParams,
+    pub temporal_params: &'a TemporalParams,
+    pub hot_params: &'a HotPixelParams,
+    pub spatial_params: &'a SpatialParams,
+}
+
+/// Собирает std140-блок `FusedFrame` (272 байта).
+pub(crate) fn fused_uniform_bytes(input: &FusedUniformInput<'_>) -> [u8; FUSED_UNIFORM_BYTES as usize] {
+    let cw = (input.extent.width / 2).max(1);
+    let ch = (input.extent.height / 2).max(1);
+
+    // Шумовые коэффициенты нужны и на Restart (HotPixels + Spatial), и на Fold (Temporal + HotPixels + Spatial).
+    let (noise_shot, noise_read, has_noise) = match input.noise {
+        NoiseThresholds::Ready(ready) => {
+            let coeffs = ready.shader_coefficients();
+            (coeffs.map(|c| c.shot), coeffs.map(|c| c.read), true)
+        }
+        NoiseThresholds::Unavailable(_) => ([0.0_f32; 4], [0.0_f32; 4], false),
+    };
+
+    let (is_restart, shift_cells, ratio, a2f, f2a) = match input.step {
+        FusedUniformStep::Restart => (
+            1_u32,
+            [0_i32, 0_i32],
+            1.0_f32,
+            PlaneTransform::IDENTITY.matrix(),
+            PlaneTransform::IDENTITY.matrix(),
+        ),
+        FusedUniformStep::Fold { plan, step } => (
+            0_u32,
+            step.shift_cells,
+            plan.exposure_ratio.value() as f32,
+            step.anchor_to_frame.matrix(),
+            step.frame_to_anchor.matrix(),
+        ),
+    };
+
+    let limit = input.temporal_params.limit.frames().min(MAX_ENCODABLE_COUNT);
+    let sat_linear = input.temporal_params.saturation.level() as f32;
+    let sat_dn = sat_linear * DN_SCALE;
+    let hot_active = u32::from(input.hot_enabled && has_noise);
+
+    let mut w = UniformWriter::default();
+    w.uvec4([
+        input.extent.width,
+        input.extent.height,
+        is_restart,
+        u32::from(input.static_map_active),
+    ]);
+    w.uvec4([hot_active, u32::from(input.write_frame_counts), 0, 0]);
+    w.uvec4([shift_cells[0] as u32, shift_cells[1] as u32, cw, ch]);
+    w.vec4([1.0 / cw as f32, 1.0 / ch as f32, ratio, 1.0 / ratio]);
+    w.vec4([
+        limit,
+        sat_dn,
+        input.temporal_knobs.strength.value(),
+        input.temporal_knobs.strictness.sigmas(),
+    ]);
+    w.vec4([
+        input.temporal_knobs.shadow_strictness.multiplier(),
+        input.temporal_knobs.shadow_level.fraction_of_white(),
+        sat_linear,
+        input.spatial_params.fresh_boost.value(),
+    ]);
+    w.vec4(noise_shot);
+    w.vec4(noise_read);
+    for row in a2f {
+        w.vec4([row[0] as f32, row[1] as f32, row[2] as f32, 0.0]);
+    }
+    for row in f2a {
+        w.vec4([row[0] as f32, row[1] as f32, row[2] as f32, 0.0]);
+    }
+    w.vec4([
+        input.hot_params.hot_sigma.sigmas(),
+        input.hot_params.cold_sigma.sigmas(),
+        input.hot_params.point_protect_sigma.sigmas(),
+        0.0,
+    ]);
+    w.vec4([
+        input.spatial_params.luma_strength.value(),
+        input.spatial_params.chroma_strength.value(),
+        input.spatial_params.shadow_boost.multiplier(),
+        input.spatial_params.shadow_level.fraction_of_white(),
+    ]);
+    w.vec4([input.spatial_params.detail_preserve.value(), 0.0, 0.0, 0.0]);
+    w.finish()
+}
+
+#[derive(Default)]
+struct UniformWriter {
+    bytes: Vec<u8>,
+}
+
+impl UniformWriter {
+    fn vec4(&mut self, values: [f32; 4]) {
+        self.bytes.extend(values.iter().flat_map(|v| v.to_le_bytes()));
+    }
+
+    fn uvec4(&mut self, values: [u32; 4]) {
+        self.bytes.extend(values.iter().flat_map(|v| v.to_le_bytes()));
+    }
+
+    fn finish(self) -> [u8; FUSED_UNIFORM_BYTES as usize] {
+        let mut out = [0_u8; FUSED_UNIFORM_BYTES as usize];
+        out.copy_from_slice(&self.bytes);
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use denoise_model::clip::SaturationLevel;
+    use denoise_model::params::{AccumulationLimit, AlignmentTolerance, HistorySampler};
+    use denoise_model::spatial::SpatialParams;
+
+    #[test]
+    fn fused_uniform_layout_matches_glsl_member_order() {
+        let shader = include_str!("../../shaders/fused_common.glsl");
+        let block = shader
+            .split("uniform FusedFrame {")
+            .nth(1)
+            .and_then(|rest| rest.split("} fused_frame;").next())
+            .expect("FusedFrame block");
+        let members: Vec<&str> = block
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.starts_with("//") && !line.is_empty())
+            .collect();
+        assert_eq!(
+            members,
+            [
+                "uvec4 extent_and_flags;",
+                "uvec4 mode_flags;",
+                "uvec4 anchor_shift;",
+                "vec4 inv_cell_and_exposure;",
+                "vec4 temporal_params;",
+                "vec4 shadow_and_sat;",
+                "vec4 noise_shot;",
+                "vec4 noise_read;",
+                "vec4 anchor_to_frame_row0;",
+                "vec4 anchor_to_frame_row1;",
+                "vec4 anchor_to_frame_row2;",
+                "vec4 frame_to_anchor_row0;",
+                "vec4 frame_to_anchor_row1;",
+                "vec4 frame_to_anchor_row2;",
+                "vec4 hot_thresholds;",
+                "vec4 spatial_a;",
+                "vec4 spatial_b;",
+            ]
+        );
+        let temporal_params = TemporalParams {
+            limit: AccumulationLimit::new(16.0).unwrap(),
+            sampler: HistorySampler::CatmullRom,
+            saturation: SaturationLevel::DEFAULT,
+            alignment_tolerance: AlignmentTolerance::DEFAULT,
+        };
+        let bytes = fused_uniform_bytes(&FusedUniformInput {
+            extent: vk::Extent2D { width: 64, height: 48 },
+            step: FusedUniformStep::Restart,
+            noise: &NoiseThresholds::Unavailable(noise_model::NoModelReason::ProfileAbsent),
+            hot_enabled: true,
+            static_map_active: false,
+            write_frame_counts: true,
+            temporal_knobs: &NoiseCheckParams::default(),
+            temporal_params: &temporal_params,
+            hot_params: &HotPixelParams::default(),
+            spatial_params: &SpatialParams::default(),
+        });
+        assert_eq!(bytes.len() as u64, FUSED_UNIFORM_BYTES);
+    }
+}
