@@ -11,6 +11,7 @@ use settings_contract::{
     SettingChange, SettingsGeneration, SettingsWarning, TimerSeconds, TimerSlotsDraft,
 };
 
+mod exposure;
 mod legacy_and_shooting;
 mod recorder;
 

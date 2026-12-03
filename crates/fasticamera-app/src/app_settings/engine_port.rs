@@ -4,7 +4,8 @@
 //! экрана зависит от `CameraIntentPort`). Порт различает «принято», «очередь полна» и «движка нет»: от этого
 //! зависит повтор (см. [`super::delivery`]).
 
-use camera_contract::three_a::FlickerProtectionSetting;
+use camera_contract::control::ExposureTime;
+use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority};
 use camera_core::white::{WhiteFollowSpeed, WhiteResumeRule};
 use camera_core::{CameraHandle, CommandId, CommandRejected, StreamingPause};
 
@@ -14,6 +15,10 @@ use super::delivery::Delivery;
 pub trait EngineSettingsPort: Send {
     /// Защита от мерцания («Выкл / 50 Гц / 60 Гц»).
     fn set_flicker_protection(&self, setting: FlickerProtectionSetting) -> Delivery;
+    /// Приоритет частоты кадров / выдержки в темноте.
+    fn set_low_light_priority(&self, priority: LowLightPriority) -> Delivery;
+    /// Потолок авто-выдержки в фото-режиме.
+    fn set_photo_auto_max_shutter(&self, max_shutter: ExposureTime) -> Delivery;
     /// Правило возврата белого.
     fn set_white_resume_rule(&self, rule: WhiteResumeRule) -> Delivery;
     /// Скорость слежения за белым.
@@ -47,6 +52,14 @@ impl EngineSettingsPort for HandleEnginePort {
         delivery_of(self.handle.set_flicker_protection(setting))
     }
 
+    fn set_low_light_priority(&self, priority: LowLightPriority) -> Delivery {
+        delivery_of(self.handle.set_low_light_priority(priority))
+    }
+
+    fn set_photo_auto_max_shutter(&self, max_shutter: ExposureTime) -> Delivery {
+        delivery_of(self.handle.set_photo_auto_max_shutter(max_shutter))
+    }
+
     fn set_white_resume_rule(&self, rule: WhiteResumeRule) -> Delivery {
         delivery_of(self.handle.set_white_resume_rule(rule))
     }
@@ -65,6 +78,14 @@ pub struct AbsentEnginePort;
 
 impl EngineSettingsPort for AbsentEnginePort {
     fn set_flicker_protection(&self, _setting: FlickerProtectionSetting) -> Delivery {
+        Delivery::Unavailable
+    }
+
+    fn set_low_light_priority(&self, _priority: LowLightPriority) -> Delivery {
+        Delivery::Unavailable
+    }
+
+    fn set_photo_auto_max_shutter(&self, _max_shutter: ExposureTime) -> Delivery {
         Delivery::Unavailable
     }
 

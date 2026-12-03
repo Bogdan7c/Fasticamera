@@ -178,12 +178,17 @@ fn camera_controls_are_data_of_the_mode_not_a_mode_check() {
 
 #[test]
 fn white_controls_and_tracking_hold_are_data_of_the_mode() {
-    use crate::mode_behaviour::{WhiteControls, WhiteTrackingHold};
+    use crate::mode_behaviour::{ExposureTrackingHold, WhiteControls, WhiteTrackingHold};
     assert_eq!(ModeBehaviour::PHOTO.white_controls, WhiteControls::Full);
     assert_eq!(ModeBehaviour::PHOTO.white_tracking, WhiteTrackingHold::Running);
+    assert_eq!(ModeBehaviour::PHOTO.exposure_tracking, ExposureTrackingHold::Running);
     assert_eq!(ModeBehaviour::CALIBRATE.white_controls, WhiteControls::ManualOnly);
     assert_eq!(
         ModeBehaviour::CALIBRATE.white_tracking,
         WhiteTrackingHold::PausedForCalibration
+    );
+    assert_eq!(
+        ModeBehaviour::CALIBRATE.exposure_tracking,
+        ExposureTrackingHold::PausedForCalibration
     );
 }

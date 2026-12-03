@@ -70,6 +70,7 @@ class ThreeAPhases(
                 applyManualExposure(it, AE_OFF_EXPOSURE_NS, AE_OFF_ISO)
                 it.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
             } },
+            "variable_fps_sweep" to ::variableFpsSweep,
         )
         for ((name, body) in plan) {
             if (only == null || name in only) guarded(name, body)
@@ -159,6 +160,78 @@ class ThreeAPhases(
             applyManualExposure(it, STICKY_CHECK_EXPOSURE_NS, MANUAL_ISO)
             applyVendor(it, "select_priority:int=0", "use_iso_exp_priority:long=0")
         }
+    }
+
+    /** Плавное растяжение и возврат длительности кадра на лету в одной сессии (`AE_MODE_OFF`, непрерывный AF). */
+    private fun variableFpsSweep() {
+        val phase = "variable_fps_sweep"
+        val stepsPlan = if (settings.frameDurationNs <= 20_000_000L) {
+            VARIABLE_FPS_STEPS_60
+        } else {
+            VARIABLE_FPS_STEPS_30
+        }
+        val vendorOverrideEnabled = session.hasVendorFrameDurationOverride
+        val stepSummaries = JSONArray()
+        var previousLastTimestampNs: Long? = null
+
+        stepsPlan.forEachIndexed { index, (exposureNs, frameDurationNs) ->
+            val tag = ThreeATag(phase, ThreeATag.Kind.REPEATING, round = index, requestedExposureNs = exposureNs)
+            session.setRepeating(session.newRequest(tag) { builder ->
+                builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+                builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposureNs)
+                builder.set(CaptureRequest.SENSOR_SENSITIVITY, STEP_ISO)
+                builder.set(CaptureRequest.SENSOR_FRAME_DURATION, frameDurationNs)
+                // Ключ CamX ставим только тогда, когда он уже разрешён для этой камеры в сессии (cam2).
+                if (vendorOverrideEnabled) {
+                    VendorKeyValue.parseOne("$VENDOR_OVERRIDE_FRAME_DURATION_KEY:long=$frameDurationNs").applyTo(builder)
+                }
+            })
+            val holdMs = maxOf(1500L, (frameDurationNs / 1_000_000L) * 6L)
+            Thread.sleep(holdMs)
+            val stepRows = recorder.rowsOfPhase(phase).filter { it.tag.round == index }.sortedBy { it.frameNumber }
+            if (stepRows.isEmpty()) {
+                Thread.sleep(settings.firstFrameGraceMs)
+            }
+            val finalRows = recorder.rowsOfPhase(phase).filter { it.tag.round == index }.sortedBy { it.frameNumber }
+            val pairedCount = finalRows.count { it.sensorTimestampNs?.let(recorder::hasImageWithTimestamp) == true }
+            val settled = finalRows.drop(finalRows.size / 2)
+            val settledTimestamps = settled.mapNotNull { it.sensorTimestampNs }.sorted()
+            val settledIntervalsNs = settledTimestamps.zipWithNext { a, b -> b - a }.filter { it > 0 }.sorted()
+            val medianIntervalNs = settledIntervalsNs.getOrNull(settledIntervalsNs.size / 2)
+            val settledReportedFrameNs = settled.mapNotNull { row ->
+                row.json.takeIf { it.has("frame_duration_ns") && !it.isNull("frame_duration_ns") }
+                    ?.optLong("frame_duration_ns")
+            }.sorted()
+            val settledExposuresNs = settled.mapNotNull { it.exposureNs }.sorted()
+            val firstTimestampNs = finalRows.firstNotNullOfOrNull { it.sensorTimestampNs }
+            val transitionGapMs = if (previousLastTimestampNs != null && firstTimestampNs != null) {
+                (firstTimestampNs - previousLastTimestampNs!!) / 1_000_000.0
+            } else {
+                null
+            }
+            previousLastTimestampNs = finalRows.lastOrNull()?.sensorTimestampNs ?: previousLastTimestampNs
+
+            stepSummaries.put(
+                JSONObject()
+                    .put("step", index)
+                    .put("requested_exposure_ns", exposureNs)
+                    .put("requested_frame_duration_ns", frameDurationNs)
+                    .put("vendor_override_updated", vendorOverrideEnabled)
+                    .put("results", finalRows.size)
+                    .put("raw_images_paired", pairedCount)
+                    .put("settled_median_exposure_ns", settledExposuresNs.getOrNull(settledExposuresNs.size / 2) ?: JSONObject.NULL)
+                    .put("settled_median_reported_frame_duration_ns", settledReportedFrameNs.getOrNull(settledReportedFrameNs.size / 2) ?: JSONObject.NULL)
+                    .put("settled_interval_median_ms", medianIntervalNs?.let { it / 1_000_000.0 } ?: JSONObject.NULL)
+                    .put("settled_interval_min_ms", settledIntervalsNs.firstOrNull()?.let { it / 1_000_000.0 } ?: JSONObject.NULL)
+                    .put("settled_interval_max_ms", settledIntervalsNs.lastOrNull()?.let { it / 1_000_000.0 } ?: JSONObject.NULL)
+                    .put("settled_fps", medianIntervalNs?.let { 1_000_000_000.0 / it } ?: JSONObject.NULL)
+                    .put("distinct_current_mode", JSONArray(finalRows.map { it.json.opt("v_current_mode") }.distinct()))
+                    .put("transition_gap_ms", transitionGapMs ?: JSONObject.NULL)
+                    .put("af_states_seen", JSONArray(finalRows.map { it.afState }.distinct())),
+            )
+        }
+        finishPhase(phase, -1)
+        log.result("variable_fps_sweep", JSONObject().put("steps", stepSummaries))
     }
 
     /** Ступени выдержки при ручной экспозиции и непрерывном AF: AF не должен сбрасываться, считаем задержку применения. */
@@ -333,5 +406,22 @@ class ThreeAPhases(
         const val BURST_REPEATING_EXPOSURE_NS = 8_000_000L
         const val BURST_ROUNDS = 3
         const val BURST_SETTLE_MS = 700L
+        const val VENDOR_OVERRIDE_FRAME_DURATION_KEY = "org.quic.camera.manualExposure.overrideSensorFrameDuration"
+        val VARIABLE_FPS_STEPS_60 = listOf(
+            16_000_000L to 16_666_667L,
+            30_000_000L to 33_333_333L,
+            50_000_000L to 50_000_000L,
+            66_000_000L to 66_666_667L,
+            200_000_000L to 200_000_000L,
+            500_000_000L to 500_000_000L,
+            16_000_000L to 16_666_667L,
+        )
+        val VARIABLE_FPS_STEPS_30 = listOf(
+            30_000_000L to 33_333_333L,
+            50_000_000L to 50_000_000L,
+            66_000_000L to 66_666_667L,
+            200_000_000L to 200_000_000L,
+            30_000_000L to 33_333_333L,
+        )
     }
 }

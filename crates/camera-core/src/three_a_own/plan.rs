@@ -7,15 +7,17 @@
 use camera_contract::auto_exposure::{ExposureProduct, ProductReach};
 use camera_contract::control::{Control, ExposureBias, ExposureTime, Iso};
 use camera_contract::exposure_stamp::ExposureStamp;
+use camera_contract::three_a::LowLightPriority;
 use std::time::Duration;
 
 use super::flicker::FlickerProtection;
-use super::split::{Anchor, Split, SplitLimits, split};
+use super::split::{Anchor, LowLightShutterState, Split, SplitLimits, next_low_light_state, split, split_with_policy};
 use crate::command::UnsupportedThreeA;
 use crate::request_controls::ExposurePlan;
 use crate::three_a_control::{ExposureDecision, ThreeAContext};
 use crate::three_a_exposure_limits::{
-    limit_manual_iso, limit_manual_shutter, longest_usable_shutter, manual_sensor_ranges, plan_manual_sensor,
+    ShutterCapPolicy, is_video_locked, limit_manual_iso, limit_manual_shutter, longest_usable_shutter,
+    manual_sensor_ranges, plan_manual_sensor,
 };
 use crate::three_a_status::{AdjustmentReason, ControlAdjustment, ControlParameter};
 
@@ -25,6 +27,16 @@ pub(super) struct PlanBasis {
     /// Цель без компенсации: принятое предложение, память прошлого потока или стартовое.
     pub(super) target: ExposureProduct,
     pub(super) flicker: FlickerProtection,
+    /// Политика снижения частоты в темноте.
+    pub(super) low_light_priority: LowLightPriority,
+    /// Принятое состояние гистерезиса «быстрые к/с ↔ длинная выдержка».
+    pub(super) low_light_state: LowLightShutterState,
+    /// Потолок авто-выдержки фото с рук.
+    pub(super) photo_auto_max_shutter: Duration,
+    /// Потолок ручной выдержки фото-видоискателя.
+    pub(super) photo_manual_max_shutter: Duration,
+    /// Полоса гистерезиса в EV.
+    pub(super) low_light_hysteresis_ev: f32,
     /// Допуск «цель достигнута», EV.
     pub(super) not_reached_tolerance_ev: f32,
     /// Шаг округления сообщаемой нехватки, EV.
@@ -42,8 +54,24 @@ pub(super) fn plan_exposure(
     };
     // Обе величины вручную: тот же план, что у вендорского AE (общий код и те же поправки).
     if let (Control::Manual(iso), Control::Manual(shutter)) = (controls.iso, controls.shutter) {
-        return plan_manual_sensor(context, iso, shutter);
+        return plan_manual_sensor(context, iso, shutter, basis.photo_manual_max_shutter);
     }
+
+    let video_locked = is_video_locked(context);
+    let auto_policy = if video_locked {
+        ShutterCapPolicy::StrictFrameDuration
+    } else {
+        ShutterCapPolicy::PhotoAuto {
+            handheld_cap: basis.photo_auto_max_shutter,
+        }
+    };
+    let manual_policy = if video_locked {
+        ShutterCapPolicy::StrictFrameDuration
+    } else {
+        ShutterCapPolicy::PhotoManual {
+            preview_cap: basis.photo_manual_max_shutter,
+        }
+    };
 
     let mut adjustments = Vec::new();
     // Компенсация непрерывная, без квантования шагом HAL: сенсор ведём сами.
@@ -69,6 +97,7 @@ pub(super) fn plan_exposure(
             shutter,
             shutter_range,
             context.stream_frame_duration,
+            manual_policy,
             &mut adjustments,
         )),
         (Control::Auto, Control::Auto) => Anchor::Free,
@@ -77,9 +106,25 @@ pub(super) fn plan_exposure(
         iso_min: iso_range.min,
         iso_max: iso_range.max,
         shutter_shortest: shutter_range.shortest,
-        shutter_cap: longest_usable_shutter(shutter_range, context.stream_frame_duration),
+        shutter_cap: longest_usable_shutter(shutter_range, context.stream_frame_duration, auto_policy),
+        nominal_frame_duration: context.stream_frame_duration.as_duration(),
     };
-    let divided = split(requested.seconds_iso(), anchor, limits, basis.flicker.period());
+    let effective_state = next_low_light_state(
+        basis.low_light_state,
+        requested.seconds_iso(),
+        limits,
+        basis.flicker.period(),
+        basis.low_light_priority,
+        basis.low_light_hysteresis_ev,
+    );
+    let divided = split_with_policy(
+        requested.seconds_iso(),
+        anchor,
+        limits,
+        basis.flicker.period(),
+        basis.low_light_priority,
+        effective_state,
+    );
     // Нулевые границы диапазонов — нелепые характеристики камеры, а не ошибка пользователя.
     let (Ok(iso), Ok(exposure_time)) = (Iso::new(divided.iso), ExposureTime::new(divided.shutter)) else {
         return Err(UnsupportedThreeA::ManualSensor);

@@ -206,6 +206,18 @@ impl ProductReach {
     }
 }
 
+/// Пауза слежения нашего AE (сессия 08d): в разделе калибровки выдержка и ISO замораживаются,
+/// чтобы картинка и приборы не плавали, а при возврате в PHOTO слежение возобновляется.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExposureTrackingPause {
+    /// Слежение за сценой работает как обычно.
+    #[default]
+    Running,
+    /// Пауза на время раздела калибровки: замер сцены не меняет цель и не шлёт новых предложений.
+    Paused,
+}
+
 /// Указание нашему AE на потоке рендера (движок → рендер).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct ExposureDirective {
@@ -213,6 +225,8 @@ pub struct ExposureDirective {
     pub metering: PointOfInterest,
     /// Блокировка AE/AF: рендер досчитывает замер в области и замораживает цель.
     pub lock: AeAfLock,
+    /// Пауза слежения за сценой (например, пока открыт раздел калибровки).
+    pub pause: ExposureTrackingPause,
     pub profile: ThreeAProfile,
     pub authority: ExposureAuthority,
     /// Компенсация EV пользователя (её применяет движок к запросу; рендеру она нужна для
@@ -232,6 +246,7 @@ impl ExposureDirective {
     pub const DEFAULT: ExposureDirective = ExposureDirective {
         metering: PointOfInterest::WholeFrame,
         lock: AeAfLock::Unlocked,
+        pause: ExposureTrackingPause::Running,
         profile: ThreeAProfile::Photo,
         authority: ExposureAuthority::Automatic,
         bias: ExposureBias::NONE,

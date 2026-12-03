@@ -124,10 +124,15 @@ fn the_shutter_does_nothing_under_the_page_even_when_pressed_in_its_place() {
 
     let effects = rig.effects();
     assert!(
-        !effects.iter().any(|effect| matches!(effect, Effect::Capture(_))),
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Capture(_) | Effect::PlayShutterSound)),
         "снимка нет: {effects:?}"
     );
-    assert_eq!(route_current(&rig), Some(SettingsPage::Main));
+    assert!(
+        route_current(&rig).is_some(),
+        "страница перехватила касание и осталась открыта"
+    );
 }
 
 #[test]

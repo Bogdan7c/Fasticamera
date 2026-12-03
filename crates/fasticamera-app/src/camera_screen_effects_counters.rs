@@ -4,6 +4,7 @@
 use shell_contract::clock::MonotonicNanos;
 
 use crate::app_settings::SettingsCounters;
+use crate::camera_exposure_hold::ExposureHoldCounters;
 use crate::camera_white_effects::WhiteIntentCounters;
 use crate::camera_white_hold::WhiteHoldCounters;
 use crate::look_effects::LookCounters;
@@ -164,6 +165,8 @@ pub struct EffectCounters {
     pub white: WhiteIntentCounters,
     /// Пауза слежения за белым на время раздела калибровки: принятое и отказы (решение 289).
     pub white_hold: WhiteHoldCounters,
+    /// Пауза автоэкспозиции на время CALIBRATE: принятое и отказы (08d).
+    pub exposure_hold: ExposureHoldCounters,
     /// Настройки пользователя (16): изменения, память съёмки, доставка значений получателям (`app_settings`).
     pub settings: SettingsCounters,
 }

@@ -6,12 +6,14 @@
 //! диапазон (скорость слежения, сила коррекции, качество кодера), настройки уже гарантируют диапазон, поэтому
 //! отказ проверки невозможен; на «невозможное» стоит запасное значение с громкой записью в журнал, а не паника.
 
-use camera_contract::three_a::{FlickerProtectionSetting, MainsFrequency};
+use camera_contract::control::ExposureTime;
+use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority, MainsFrequency};
 use camera_core::three_a_own::FlickerPolicy;
 use camera_core::white::{WhiteFollowSpeed as EngineFollowSpeed, WhiteResumeRule};
 use render_loop::config::{LensShadingMode, ViewfinderLensShadingConfig, lens_shading_control_of};
 use settings_contract::{
-    AppSettings, FlickerProtection, FrontMirror, LensShadingSetting, MeteringOwner, WhiteFollowSpeed, WhiteOnReturn,
+    AppSettings, FlickerProtection, FrontMirror, LensShadingSetting, LowLightIsoThreshold, LowLightMaxShutter,
+    LowLightPrioritySetting, MeteringOwner, WhiteFollowSpeed, WhiteOnReturn,
 };
 use still_contract::lens_shading::{PlannedLensShading, PlannedShadingStrength};
 use still_contract::media_path::MediaRelativePath;
@@ -43,6 +45,25 @@ pub fn flicker_policy_of(
         FlickerProtectionSetting::Off => (FlickerPolicy::NeverProtect, configured_mains),
         FlickerProtectionSetting::Protect(mains) => (FlickerPolicy::AlwaysProtect, mains),
     }
+}
+
+/// Приоритет темноты (фото-авто) и порог ISO → словарь движка.
+pub fn low_light_priority_of(
+    priority: LowLightPrioritySetting,
+    iso_threshold: LowLightIsoThreshold,
+) -> LowLightPriority {
+    match priority {
+        LowLightPrioritySetting::FrameRateFirst => LowLightPriority::FrameRateFirst {
+            iso_threshold: iso_threshold.as_iso(),
+        },
+        LowLightPrioritySetting::ShutterFirst => LowLightPriority::ShutterFirst,
+    }
+}
+
+/// Потолок авто-выдержки фото → `ExposureTime` для движка.
+pub fn photo_auto_max_shutter_of(limit: LowLightMaxShutter) -> ExposureTime {
+    let millis = std::num::NonZeroU64::new(u64::from(limit.duration_ms())).unwrap_or(std::num::NonZeroU64::MIN);
+    ExposureTime::from_nonzero_millis(millis)
 }
 
 /// Правило возврата: выбор человека → правило движка.

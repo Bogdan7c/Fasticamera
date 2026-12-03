@@ -32,6 +32,16 @@ class ThreeAScenario : ProbeScenario {
         val activeArray = requireNotNull(characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)) {
             "нет SENSOR_INFO_ACTIVE_ARRAY_SIZE"
         }
+        val aeFpsMin = args.intOrNull("ae_fps_min")
+        val aeFpsMax = args.intOrNull("ae_fps_max")
+        require((aeFpsMin == null) == (aeFpsMax == null)) {
+            "ae_fps_min и ae_fps_max должны задаваться парой"
+        }
+        val aeFpsRange = if (aeFpsMin != null && aeFpsMax != null) {
+            android.util.Range(aeFpsMin, aeFpsMax)
+        } else {
+            args.intOrNull("ae_fps")?.let { android.util.Range(it, it) }
+        }
         val sessionConfig = ThreeASessionConfig(
             cameraId = cameraId,
             size = Size(args.int("width", DEFAULT_WIDTH), args.int("height", DEFAULT_HEIGHT)),
@@ -40,9 +50,10 @@ class ThreeAScenario : ProbeScenario {
             maxImages = args.int("max_images", DEFAULT_MAX_IMAGES),
             perRequestVendorKeys = VendorKeyValue.parseList(
                 // "-" = явно без вендорских ключей; без ae_fps и без req_keys — режим 4:3@60 основной камеры.
-                args.string("req_keys")?.takeIf { it != "-" } ?: DEFAULT_60FPS_KEYS.takeIf { args.string("req_keys") == null && args.intOrNull("ae_fps") == null },
+                args.string("req_keys")?.takeIf { it != "-" } ?: DEFAULT_60FPS_KEYS.takeIf { args.string("req_keys") == null && aeFpsRange == null },
             ) + VendorKeyValue.parseList(args.string("extra_req_keys")),
             aeTargetFps = args.intOrNull("ae_fps"),
+            aeTargetFpsRange = aeFpsRange,
             sessionVendorKeys = VendorKeyValue.parseList(args.string("sess_keys")),
             openTimeoutMs = args.long("open_timeout_ms", DEFAULT_OPEN_TIMEOUT_MS),
             companionYuvSize = args.string("yuv")?.let(StreamExperimentConfig::parseSize),
@@ -51,6 +62,7 @@ class ThreeAScenario : ProbeScenario {
         )
         context.log.event("session_config", JSONObject().put("camera", cameraId).put("size", sessionConfig.size.toString())
             .put("format", sessionConfig.format).put("usage", sessionConfig.readerUsage)
+            .put("ae_fps_range", sessionConfig.effectiveAeTargetFpsRange?.toString() ?: JSONObject.NULL)
             .put("companion_yuv", sessionConfig.companionYuvSize?.toString() ?: JSONObject.NULL).put("vendor_keys", JSONArray(sessionConfig.perRequestVendorKeys.map { it.describe() })))
 
         val contentEvery = args.int("content_every", 0)

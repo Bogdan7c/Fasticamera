@@ -11,7 +11,7 @@ use shell_contract::haptics::HapticPattern;
 use shell_contract::text_input::TextPurpose;
 
 use crate::layout::FramingIntent;
-use crate::mode_behaviour::WhiteTrackingHold;
+use crate::mode_behaviour::{ExposureTrackingHold, WhiteTrackingHold};
 use crate::shutter::ShotRequest;
 
 /// Намерение камере. Имена совпадают с методами `CameraHandle` (`camera-core/src/handle.rs`),
@@ -41,6 +41,9 @@ pub enum ScreenCameraIntent {
     /// кадр сверяет желание с принятым движком и строит это намерение само, пока разница не принята (уровень, а не
     /// событие). Вариант здесь лишь для того, чтобы порт камеры нёс его тем же словарём, что остальные намерения.
     HoldWhiteTracking(WhiteTrackingHold),
+    /// `set_exposure_pause`: пауза автоэкспозиции на время CALIBRATE (08d). Та же модель уровня через
+    /// `ScreenState::exposure_tracking_hold()`, не одноразовое событие.
+    HoldExposureTracking(ExposureTrackingHold),
 }
 
 /// Намерение наружу. С сессии 13 не `Copy`: кадрирование несёт общий каталог зума (`Arc`).

@@ -14,7 +14,7 @@ use camera_contract::control::{Control, ExposureBias, ExposureTime, Iso, ManualC
 use camera_contract::fixtures::camera_id;
 use camera_contract::ids::{CameraTarget, LensRole};
 use camera_contract::three_a::{
-    DirectiveGeneration, DirectiveSlot, MainsFrequency, PointOfInterest, RequestOrigin, SceneFlicker,
+    DirectiveGeneration, DirectiveSlot, MainsFrequency, PointOfInterest, RequestOrigin, SceneFlicker, ThreeAProfile,
 };
 
 use super::three_a_support::*;
@@ -136,7 +136,7 @@ impl OwnRig {
         }
     }
 
-    fn directive(&self) -> (DirectiveGeneration, ExposureDirective) {
+    pub(super) fn directive(&self) -> (DirectiveGeneration, ExposureDirective) {
         self.directives.latest().expect("указание опубликовано с самого начала")
     }
 
@@ -455,10 +455,10 @@ fn directive_reports_the_honest_shortfall_when_camera_limits_are_hit() {
     let first = own.feed_repeating(None);
     own.propose(first, 1_000.0, ProposalConvergence::Searching);
     let applied = own.directive().1.applied.expect("запрос стоит");
-    // Защита 50 Гц держит выдержку 10 мс: потолок 10 мс × ISO 6400 = 64 с·ISO, 1000 → 64 ≈ −3,97 EV.
+    // В Фото с защитой 50 Гц автопотолок выдержки 50 мс: 50 мс × ISO 6400 = 320 с·ISO, 1000 → 320 ≈ −1,6 EV (округляется до 0,1).
     assert!(
-        (applied.shortfall_ev + 3.97).abs() < 0.06,
-        "честная нехватка около −4 EV, а не {}",
+        (applied.shortfall_ev + 1.6).abs() < 1e-6,
+        "честная нехватка в фото −1,6 EV, а не {}",
         applied.shortfall_ev
     );
     // Указание несёт стабильный достижимый отрезок: рендер срезает по нему цель, а не по нехватке выше.
@@ -466,14 +466,37 @@ fn directive_reports_the_honest_shortfall_when_camera_limits_are_hit() {
         panic!("наш AE обязан отдать достижимый отрезок: {:?}", applied.reach);
     };
     assert!(
-        (brightest.seconds_iso() - 64.0).abs() < 1e-6,
-        "10 мс × ISO 6400, а не {brightest:?}"
+        (brightest.seconds_iso() - 320.0).abs() < 1e-6,
+        "50 мс × ISO 6400, а не {brightest:?}"
     );
     let expected = own.rig.engine.status().three_a.adjustments;
     assert!(expected.iter().any(|adjustment| {
         adjustment.parameter == ControlParameter::ExposureTarget
             && adjustment.reason == AdjustmentReason::TargetNotReached
     }));
+
+    // В Видео кадр 16,67 мс и защита 50 Гц держат 10 мс: потолок 10 мс × ISO 6400 = 64 с·ISO, 1000 → 64 ≈ −3,97 EV.
+    own.rig.send(CameraCommand::SetThreeAProfile {
+        profile: ThreeAProfile::Video,
+    });
+    own.propose(first + 1, 1_000.0, ProposalConvergence::Searching);
+    let video_applied = own.directive().1.applied.expect("запрос стоит");
+    assert!(
+        (video_applied.shortfall_ev + 3.97).abs() < 0.06,
+        "честная нехватка в видео около −3,97 EV, а не {}",
+        video_applied.shortfall_ev
+    );
+    let ProductReach::Between {
+        brightest: video_brightest,
+        ..
+    } = video_applied.reach
+    else {
+        panic!("наш AE обязан отдать достижимый отрезок: {:?}", video_applied.reach);
+    };
+    assert!(
+        (video_brightest.seconds_iso() - 64.0).abs() < 1e-6,
+        "10 мс × ISO 6400 в видео, а не {video_brightest:?}"
+    );
 }
 
 #[test]
@@ -533,9 +556,9 @@ fn target_jitter_at_a_rounding_boundary_with_the_same_shortfall_gives_one_adjust
     });
     let first = own.feed_repeating(None);
     own.rig.fresh_events();
-    // Потолок 16,667 мс × ISO 6400 ≈ 2^6,74; цели 2^7,63 и 2^7,67 дают нехватку −0,89 и −0,93 EV,
-    // обе округляются в −0,9, хотя log2 самой цели лежит по обе стороны границы 7,65.
-    for (index, log2_target) in [7.63_f64, 7.67, 7.63, 7.67].into_iter().enumerate() {
+    // Потолок в Фото 50 мс × ISO 6400 = 320 = 2^8,3219; цели 2^9,21 и 2^9,25 дают нехватку −0,89 и −0,93 EV,
+    // обе округляются в −0,9, хотя log2 самой цели лежит по обе стороны границы 9,23.
+    for (index, log2_target) in [9.21_f64, 9.25, 9.21, 9.25].into_iter().enumerate() {
         own.propose(first + index as i64, log2_target.exp2(), ProposalConvergence::Searching);
     }
     let events = adjustment_events(&own.rig.fresh_events());
@@ -588,3 +611,7 @@ fn engine_status_counts_proposals_measured_on_another_camera_and_stays_zero_othe
 /// Метка экспозиции в запросе (14q, решения 344–345).
 #[path = "three_a_own_stamp.rs"]
 mod stamp;
+
+/// Переменные к/с в темноте, живой приоритет и пауза экспозиции (08d).
+#[path = "three_a_own_variable_fps.rs"]
+mod variable_fps;

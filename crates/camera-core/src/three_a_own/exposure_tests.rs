@@ -14,7 +14,7 @@ use camera_contract::capture_result::{CaptureResultMeta, FrameNumber, SensorTime
 use camera_contract::control::{CaptureIntent, Control, ExposureBias, ExposureTime, Iso, ManualControl};
 use camera_contract::fixtures::{camera_id, main_wide_camera};
 use camera_contract::stream::TargetFrameRate;
-use camera_contract::three_a::{MainsFrequency, RequestOrigin, SceneFlicker, ThreeAResultState};
+use camera_contract::three_a::{MainsFrequency, RequestOrigin, SceneFlicker, ThreeAProfile, ThreeAResultState};
 
 use super::config::{FlickerPolicy, OwnExposureConfig};
 use super::exposure::RawStatsExposure;
@@ -72,7 +72,16 @@ impl Fixture {
     }
 
     fn plan_for(&mut self, controls: ManualControl) -> Result<ExposureDecision, UnsupportedThreeA> {
+        self.plan_for_profile(ThreeAProfile::Photo, controls)
+    }
+
+    fn plan_for_profile(
+        &mut self,
+        profile: ThreeAProfile,
+        controls: ManualControl,
+    ) -> Result<ExposureDecision, UnsupportedThreeA> {
         let intent = ThreeAIntent {
+            profile,
             controls,
             ..ThreeAIntent::AUTOMATIC
         };
@@ -458,24 +467,28 @@ fn fully_manual_plan_is_exactly_the_vendor_one() {
         exposure_bias: ExposureBias::from_ev(1.0).expect("EV"),
         ..ManualControl::AUTOMATIC
     };
-    let own = fixture.plan_for(controls).expect("план");
-    let intent = ThreeAIntent {
-        controls,
-        ..ThreeAIntent::AUTOMATIC
-    };
-    let vendor = VendorExposure
-        .plan(&ThreeAContext {
-            intent: &intent,
-            capture_intent: CaptureIntent::Preview,
-            capabilities: &fixture.capabilities,
-            stream_frame_duration: TargetFrameRate::new(60).expect("60 к/с").frame_duration(),
-        })
-        .expect("вендорский план");
-    assert_eq!(
-        own, vendor,
-        "те же значения и те же поправки (ISO 50 → 100, 40 мс → 16,7 мс, EV проигнорирован)"
-    );
-    assert!(own.adjustments.len() >= 3);
+    for profile in [ThreeAProfile::Photo, ThreeAProfile::Video] {
+        let own = fixture.plan_for_profile(profile, controls).expect("план");
+        let intent = ThreeAIntent {
+            profile,
+            controls,
+            ..ThreeAIntent::AUTOMATIC
+        };
+        let vendor = VendorExposure
+            .plan(&ThreeAContext {
+                intent: &intent,
+                capture_intent: CaptureIntent::Preview,
+                capabilities: &fixture.capabilities,
+                stream_frame_duration: TargetFrameRate::new(60).expect("60 к/с").frame_duration(),
+            })
+            .expect("вендорский план");
+        assert_eq!(own, vendor, "для профиля {profile:?} те же значения и те же поправки");
+        if profile == ThreeAProfile::Video {
+            assert!(own.adjustments.len() >= 3);
+        } else {
+            assert_eq!(own.adjustments.len(), 2, "в фото 40 мс не режется кадром");
+        }
+    }
 }
 
 #[test]
@@ -493,14 +506,21 @@ fn semi_automatic_with_manual_iso_lets_the_shutter_compensate() {
     assert_eq!(sensor_of(&decision.plan), (Duration::from_millis(4), 200));
     assert!(decision.adjustments.is_empty());
 
-    // Нужно 4 с·ISO при ISO 100: желаемая выдержка 40 мс, защита и кадр дают лишь 10 мс.
+    // Нужно 4 с·ISO при ISO 100: в Фото выдержка удлиняется до 40 мс без нехватки.
     fixture.publish(3_000, 4.0, ProposalConvergence::Settled);
     fixture.exposure.refresh();
     let controls = ManualControl {
         iso: Control::Manual(Iso::new(100).expect("ISO")),
         ..ManualControl::AUTOMATIC
     };
-    let decision = fixture.plan_for(controls).expect("полуавтомат");
+    let photo_decision = fixture.plan_for(controls).expect("полуавтомат фото");
+    assert_eq!(sensor_of(&photo_decision.plan), (Duration::from_millis(40), 100));
+    assert!(photo_decision.adjustments.is_empty());
+
+    // В Видео кадр 16,67 мс и защита 50 Гц дают лишь 10 мс: нехватка ровно −2 EV.
+    let decision = fixture
+        .plan_for_profile(ThreeAProfile::Video, controls)
+        .expect("полуавтомат видео");
     assert_eq!(sensor_of(&decision.plan), (Duration::from_millis(10), 100));
     let [adjustment] = decision.adjustments.as_slice() else {
         panic!("нужна ровно одна поправка: {:?}", decision.adjustments);
@@ -512,6 +532,16 @@ fn semi_automatic_with_manual_iso_lets_the_shutter_compensate() {
         (adjustment.applied - adjustment.requested + 2.0).abs() < 1e-6 && adjustment.applied < 0.0,
         "набрано 1,0 из 4,0 с·ISO — нехватка ровно −2 EV"
     );
+
+    // В Фото с потолком 50 мс цель 10 с·ISO при ISO 100 даёт 50 мс и нехватку −1 EV.
+    fixture.publish(4_000, 10.0, ProposalConvergence::Settled);
+    fixture.exposure.refresh();
+    let capped_photo = fixture.plan_for(controls).expect("полуавтомат фото у потолка");
+    assert_eq!(sensor_of(&capped_photo.plan), (Duration::from_millis(50), 100));
+    let [photo_adj] = capped_photo.adjustments.as_slice() else {
+        panic!("нужна ровно одна поправка: {:?}", capped_photo.adjustments);
+    };
+    assert!((photo_adj.applied + 1.0).abs() < 1e-6);
 }
 
 #[test]
@@ -528,12 +558,35 @@ fn semi_automatic_with_manual_shutter_lets_iso_compensate_and_clamps_the_manual_
     assert_eq!(sensor_of(&decision.plan), (Duration::from_millis(4), 1_000));
     assert!(decision.adjustments.is_empty());
 
-    // Ручная выдержка длиннее кадра получает те же поправки, что у вендорского плана.
-    let long = ManualControl {
+    // В Фото ручная выдержка 50 мс разрешена (до потолка предпросмотра 1 с), а 2 с режется до 1 с.
+    // При 4,0 с·ISO минимальное ISO 100 даёт 5,0 (+0,3 EV сверх цели); при 10,0 с·ISO хватает ISO 200.
+    fixture.publish(2_500, 10.0, ProposalConvergence::Settled);
+    fixture.exposure.refresh();
+    let fifty_ms = ManualControl {
         shutter: Control::Manual(ExposureTime::new(Duration::from_millis(50)).expect("выдержка")),
         ..ManualControl::AUTOMATIC
     };
-    let decision = fixture.plan_for(long).expect("полуавтомат");
+    let photo_decision = fixture.plan_for(fifty_ms).expect("полуавтомат фото");
+    assert_eq!(sensor_of(&photo_decision.plan), (Duration::from_millis(50), 200));
+    assert!(photo_decision.adjustments.is_empty());
+
+    let two_seconds = ManualControl {
+        shutter: Control::Manual(ExposureTime::new(Duration::from_secs(2)).expect("выдержка")),
+        ..ManualControl::AUTOMATIC
+    };
+    let photo_capped = fixture.plan_for(two_seconds).expect("полуавтомат фото > 1 с");
+    assert_eq!(sensor_of(&photo_capped.plan).0, Duration::from_secs(1));
+    assert!(
+        photo_capped
+            .adjustments
+            .iter()
+            .any(|adjustment| adjustment.reason == AdjustmentReason::LimitedByPreviewShutterCap)
+    );
+
+    // В Видео ручная выдержка длиннее кадра режется до длительности кадра, как и раньше.
+    let decision = fixture
+        .plan_for_profile(ThreeAProfile::Video, fifty_ms)
+        .expect("полуавтомат видео");
     assert_eq!(sensor_of(&decision.plan).0, Duration::from_nanos(16_666_667));
     assert!(
         decision
@@ -598,8 +651,8 @@ fn plan_reports_the_reachable_segment_that_the_extreme_targets_actually_hit() {
         "10 мкс × ISO 100, а не {darkest}"
     );
     assert!(
-        (brightest / (0.016_666_667 * 6_400.0) - 1.0).abs() < 1e-6,
-        "кадр × ISO 6400, а не {brightest}"
+        (brightest / (0.050 * 6_400.0) - 1.0).abs() < 1e-6,
+        "автопотолок фото 50 мс × ISO 6400, а не {brightest}"
     );
 
     // Отрезок совпадает с тем, что реально ставится при заведомо недостижимых целях.
@@ -623,7 +676,7 @@ fn reachable_segment_follows_the_manual_anchor_and_the_flicker_protection() {
     fixture.exposure.observe_result(&repeating(1_000));
     fixture.publish(2_000, 0.5, ProposalConvergence::Settled);
     fixture.exposure.refresh();
-    // ISO закреплён на 200: отрезок — выдержки камеры, умноженные на 200.
+    // ISO закреплён на 200: в Фото потолок выдержки 50 мс, в Видео — кадр 16,67 мс.
     let iso_anchored = fixture
         .plan_for(ManualControl {
             iso: Control::Manual(Iso::new(200).expect("ISO")),
@@ -632,17 +685,41 @@ fn reachable_segment_follows_the_manual_anchor_and_the_flicker_protection() {
         .expect("полуавтомат");
     let (darkest, brightest) = reach_bounds(&iso_anchored);
     assert!((darkest - 10e-6 * 200.0).abs() < 1e-9, "{darkest}");
-    assert!((brightest / (0.016_666_667 * 200.0) - 1.0).abs() < 1e-6, "{brightest}");
+    assert!((brightest / (0.050 * 200.0) - 1.0).abs() < 1e-6, "{brightest}");
 
-    // Защита 50 Гц: выдержка кратна 10 мс, потолок кадра 16,67 мс даёт одну кратную.
+    let video_iso_anchored = fixture
+        .plan_for_profile(
+            ThreeAProfile::Video,
+            ManualControl {
+                iso: Control::Manual(Iso::new(200).expect("ISO")),
+                ..ManualControl::AUTOMATIC
+            },
+        )
+        .expect("полуавтомат видео");
+    let (_, video_brightest) = reach_bounds(&video_iso_anchored);
+    assert!(
+        (video_brightest / (0.016_666_667 * 200.0) - 1.0).abs() < 1e-6,
+        "{video_brightest}"
+    );
+
+    // Защита 50 Гц: в Фото максимальная кратная <= 50 мс — 50 мс, в Видео <= 16,67 мс — 10 мс.
     let mut protected = Fixture::new();
     protected.exposure.observe_result(&repeating(1_000));
     protected.publish(2_000, 0.5, ProposalConvergence::Settled);
     protected.exposure.refresh();
     let (_, protected_brightest) = reach_bounds(&protected.plan());
     assert!(
-        (protected_brightest / (0.010 * 6_400.0) - 1.0).abs() < 1e-6,
+        (protected_brightest / (0.050 * 6_400.0) - 1.0).abs() < 1e-6,
         "{protected_brightest}"
+    );
+    let (_, video_protected_brightest) = reach_bounds(
+        &protected
+            .plan_for_profile(ThreeAProfile::Video, ManualControl::AUTOMATIC)
+            .expect("видео"),
+    );
+    assert!(
+        (video_protected_brightest / (0.010 * 6_400.0) - 1.0).abs() < 1e-6,
+        "{video_protected_brightest}"
     );
 }
 

@@ -5,9 +5,10 @@
 //! исполнителя и подключение потока рендера не требуют правки движка.
 
 use camera_contract::auto_exposure::{ExposureDirective, ExposureProposalChannel};
-use camera_contract::three_a::{DirectiveSlot, FlickerProtectionSetting, MainsFrequency};
+use camera_contract::three_a::{DirectiveSlot, FlickerProtectionSetting, LowLightPriority, MainsFrequency};
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::config::ThreeAConfig;
 use crate::flash_status::FlashStillObserver;
@@ -32,6 +33,10 @@ pub struct ThreeAWiring {
     /// корень композиции обязан поставить сюда то же, что лежит в конфиге: для вендорского AE — частоту сети
     /// из конфига Android (`with_flicker_protection`), для нашего AE `own` выводит значение сам.
     pub flicker: FlickerProtectionSetting,
+    /// Политика частоты в темноте на старте (из конфига); дальше её меняет `SetLowLightPriority`.
+    pub low_light_priority: LowLightPriority,
+    /// Потолок авто-выдержки фото на старте (из конфига); дальше меняет `SetPhotoAutoMaxShutter`.
+    pub photo_auto_max_shutter: Duration,
 }
 
 impl ThreeAWiring {
@@ -45,6 +50,8 @@ impl ThreeAWiring {
             flash_observer: None,
             // Умолчание конфига Android: 50 Гц (решение 67); корень композиции уточняет `with_flicker_protection`.
             flicker: FlickerProtectionSetting::Protect(MainsFrequency::Hz50),
+            low_light_priority: config.exposure.low_light_priority,
+            photo_auto_max_shutter: Duration::from_millis(u64::from(config.exposure.photo_auto_max_shutter_ms)),
         }
     }
 
@@ -57,11 +64,27 @@ impl ThreeAWiring {
                 Box::new(VendorFocus::new(config.focus_marker_grace_frames)),
             )
             .with_flicker_protection(config.exposure.flicker.setting_for(mains))
+            .with_low_light_priority(config.exposure.low_light_priority)
+            .with_photo_auto_max_shutter(Duration::from_millis(u64::from(
+                config.exposure.photo_auto_max_shutter_ms,
+            )))
     }
 
     /// Тот же состав, но с другой защитой от мерцания на старте (вендорский AE: частота сети из конфига).
     pub fn with_flicker_protection(mut self, setting: FlickerProtectionSetting) -> Self {
         self.flicker = setting;
+        self
+    }
+
+    /// Тот же состав, но с другой политикой частоты в темноте на старте.
+    pub fn with_low_light_priority(mut self, priority: LowLightPriority) -> Self {
+        self.low_light_priority = priority;
+        self
+    }
+
+    /// Тот же состав, но с другим потолком авто-выдержки фото на старте.
+    pub fn with_photo_auto_max_shutter(mut self, max_shutter: Duration) -> Self {
+        self.photo_auto_max_shutter = max_shutter;
         self
     }
 

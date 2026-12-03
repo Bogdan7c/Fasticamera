@@ -1,11 +1,14 @@
 //! Команды движку (intent-методы [`crate::CameraHandle`]) и их явные итоги.
 
+use camera_contract::auto_exposure::ExposureTrackingPause;
 use camera_contract::catalog::TargetUnavailable;
-use camera_contract::control::{CaptureIntent, ExposureBias, ManualControl, WhiteBalanceSetting};
+use camera_contract::control::{CaptureIntent, ExposureBias, ExposureTime, ManualControl, WhiteBalanceSetting};
 use camera_contract::flash::FlashShotId;
 use camera_contract::ids::{CameraTarget, LensRole};
 use camera_contract::stream::StreamMode;
-use camera_contract::three_a::{ExposureBracket, FlickerProtectionSetting, SensorPoint, ThreeAProfile};
+use camera_contract::three_a::{
+    ExposureBracket, FlickerProtectionSetting, LowLightPriority, SensorPoint, ThreeAProfile,
+};
 use camera_contract::white::{WhiteAdjustment, WhiteSourceId, WhiteTransition};
 
 use serde::Serialize;
@@ -135,6 +138,21 @@ pub enum CameraCommand {
     SetFlickerProtection {
         setting: FlickerProtectionSetting,
     },
+    /// Политика снижения частоты кадров в темноте (сессия 08d): держать 60 к/с до порога ISO или
+    /// раньше удлинять выдержку. Уровневая команда, работает без потока и в фоне. Итог: `Accepted` или `AlreadyInState`.
+    SetLowLightPriority {
+        priority: LowLightPriority,
+    },
+    /// Потолок авто-выдержки в фото-режиме (до какого значения автоэкспозиция имеет право растягивать кадр
+    /// в темноте; не влияет на видео-режим). Значение ограничивается сверху `MAX_PHOTO_AUTO_SHUTTER_MS`.
+    SetPhotoAutoMaxShutter {
+        max_shutter: ExposureTime,
+    },
+    /// Пауза слежения нашего AE (сессия 08d): экран ставит её, пока открыта секция CALIBRATE, и снимает
+    /// при закрытии. Уровневая команда, работает без потока и в фоне; выдержка и ISO держатся замороженными.
+    SetExposurePause {
+        pause: ExposureTrackingPause,
+    },
     /// Камера не нужна: закрыть и забыть желаемое.
     Close,
     /// Приложение ушло с переднего плана: отпустить камеру, желаемое сохранить.
@@ -168,6 +186,9 @@ impl CameraCommand {
             CameraCommand::SetWhiteFollowPause { .. } => "set_white_follow_pause",
             CameraCommand::SetStreamingPause { .. } => "set_streaming_pause",
             CameraCommand::SetFlickerProtection { .. } => "set_flicker_protection",
+            CameraCommand::SetLowLightPriority { .. } => "set_low_light_priority",
+            CameraCommand::SetPhotoAutoMaxShutter { .. } => "set_photo_auto_max_shutter",
+            CameraCommand::SetExposurePause { .. } => "set_exposure_pause",
             CameraCommand::Close => "close",
             CameraCommand::EnterBackground => "enter_background",
             CameraCommand::EnterForeground => "enter_foreground",

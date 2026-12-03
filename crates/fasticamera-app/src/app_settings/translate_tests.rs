@@ -1,5 +1,7 @@
 //! Тесты переводов: каждое значение настроек даёт ожидаемое значение получателя, а переводы туда и обратно сходятся.
 
+use std::time::Duration;
+
 use super::*;
 use settings_contract::{EncoderQuality, MediaFolder, ShadingStrength};
 
@@ -130,4 +132,36 @@ fn every_media_folder_of_the_settings_is_accepted_by_the_plan_without_the_fallba
 fn default_settings_equal_the_todays_behaviour_of_the_plan() {
     let plan = still_plan_settings_of(&AppSettings::default());
     assert_eq!(plan, StillPlanSettings::default());
+}
+
+#[test]
+fn low_light_priority_maps_priority_and_iso_threshold() {
+    for (threshold, iso) in [
+        (LowLightIsoThreshold::Iso200, 200),
+        (LowLightIsoThreshold::Iso400, 400),
+        (LowLightIsoThreshold::Iso800, 800),
+        (LowLightIsoThreshold::Iso1600, 1_600),
+    ] {
+        assert_eq!(
+            low_light_priority_of(LowLightPrioritySetting::FrameRateFirst, threshold),
+            LowLightPriority::FrameRateFirst { iso_threshold: iso }
+        );
+        assert_eq!(
+            low_light_priority_of(LowLightPrioritySetting::ShutterFirst, threshold),
+            LowLightPriority::ShutterFirst
+        );
+    }
+}
+
+#[test]
+fn low_light_max_shutter_maps_every_step_to_expected_duration() {
+    for (limit, ms) in [
+        (LowLightMaxShutter::Fps30, 33),
+        (LowLightMaxShutter::Fps20, 50),
+        (LowLightMaxShutter::Fps15, 67),
+        (LowLightMaxShutter::Fps10, 100),
+        (LowLightMaxShutter::Fps5, 200),
+    ] {
+        assert_eq!(photo_auto_max_shutter_of(limit).duration(), Duration::from_millis(ms));
+    }
 }

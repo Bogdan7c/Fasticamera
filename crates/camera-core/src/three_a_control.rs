@@ -9,12 +9,12 @@
 //! Баланс белого сюда не входит: его владелец — `engine/white` (план white-balance), а движок
 //! публикует рендеру указание через `DirectiveSlot<WhiteDirective>`.
 
-use camera_contract::auto_exposure::ProductReach;
+use camera_contract::auto_exposure::{ExposureTrackingPause, ProductReach};
 use camera_contract::capabilities::{CameraCapabilities, FrameDuration};
 use camera_contract::capture_result::CaptureResultMeta;
 use camera_contract::control::{CaptureIntent, ManualControl};
 use camera_contract::exposure_stamp::ExposureStamp;
-use camera_contract::three_a::{AeAfLock, PointOfInterest, PointRequestId, ThreeAProfile};
+use camera_contract::three_a::{AeAfLock, LowLightPriority, PointOfInterest, PointRequestId, ThreeAProfile};
 
 use crate::command::UnsupportedThreeA;
 use crate::request_controls::{AfTrigger, ExposurePlan, FocusPlan};
@@ -158,6 +158,26 @@ pub trait ExposureController: Send {
     fn set_flicker_protection(&mut self, _setting: camera_contract::three_a::FlickerProtectionSetting) -> PlanRefresh {
         PlanRefresh::Unchanged
     }
+
+    /// Человек выбрал политику частоты в темноте (сессия 08d): «сначала 60 к/с до порога ISO»
+    /// или «сначала удлинять выдержку». Вендорский AE политику не хранит.
+    fn set_low_light_priority(&mut self, _priority: LowLightPriority) -> PlanRefresh {
+        PlanRefresh::Unchanged
+    }
+
+    /// Человек изменил потолок авто-выдержки фото (сессия 08d); вендорский AE потолок не хранит.
+    fn set_photo_auto_max_shutter(&mut self, _max_shutter: std::time::Duration) -> PlanRefresh {
+        PlanRefresh::Unchanged
+    }
+
+    /// Пауза слежения нашего AE (раздел CALIBRATE): замораживает текущие выдержку и ISO.
+    fn set_exposure_pause(&mut self, _pause: ExposureTrackingPause) -> PlanRefresh {
+        PlanRefresh::Unchanged
+    }
+
+    /// Сообщает исполнителю фактически поставленный план экспозиции, чтобы обновить
+    /// состояние гистерезиса длинной выдержки (быстрые к/с ↔ удлинённая выдержка).
+    fn note_applied_plan(&mut self, _plan: &ExposurePlan, _nominal_frame_duration: FrameDuration) {}
 
     /// Поток или камера сменились: забыть всё, что относится к прошлому потоку.
     fn reset_for_new_stream(&mut self);

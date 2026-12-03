@@ -4,9 +4,9 @@
 
 use settings_contract::{
     ALLOWED_TIMER_SECONDS, AppSettings, ApplyMoment, EncoderQuality, EvRange, EvStep, FlickerProtection,
-    LensShadingSetting, MediaFolder, MeteringOwner, PhotoFormat, SeriesLength, SettingChange, SettingItem,
-    ShadingStrength, StartupPreset, ThumbSide, TimerSeconds, TimerSlotsDraft, UserPresetKey, WhiteFollowSpeed,
-    WhiteOnReturn,
+    LensShadingSetting, LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting, MediaFolder, MeteringOwner,
+    PhotoFormat, SeriesLength, SettingChange, SettingItem, ShadingStrength, StartupPreset, ThumbSide, TimerSeconds,
+    TimerSlotsDraft, UserPresetKey, WhiteFollowSpeed, WhiteOnReturn,
 };
 
 use super::content::{GroupContent, RowContent, RowIntent};
@@ -119,6 +119,59 @@ pub(super) fn choice_groups(inputs: &PageInputs<'_>, item: SettingItem) -> Vec<G
                 })
                 .collect();
             single_group(rows, footnote_of(inputs, item, &footnotes.ev_range))
+        }
+        SettingItem::LowLightPriority => {
+            let rows = [
+                LowLightPrioritySetting::FrameRateFirst,
+                LowLightPrioritySetting::ShutterFirst,
+            ]
+            .into_iter()
+            .map(|priority| {
+                option_row(
+                    labels::low_light_priority_name(values, priority),
+                    settings.exposure.low_light_priority == priority,
+                    SettingChange::LowLightPriority(priority),
+                )
+            })
+            .collect();
+            single_group(rows, footnote_of(inputs, item, &footnotes.low_light_priority))
+        }
+        SettingItem::LowLightIsoThreshold => {
+            let rows = [
+                LowLightIsoThreshold::Iso200,
+                LowLightIsoThreshold::Iso400,
+                LowLightIsoThreshold::Iso800,
+                LowLightIsoThreshold::Iso1600,
+            ]
+            .into_iter()
+            .map(|threshold| {
+                option_row(
+                    labels::low_light_iso_threshold_name(values, threshold),
+                    settings.exposure.low_light_iso_threshold == threshold,
+                    SettingChange::LowLightIsoThreshold(threshold),
+                )
+            })
+            .collect();
+            single_group(rows, footnote_of(inputs, item, &footnotes.low_light_iso_threshold))
+        }
+        SettingItem::LowLightMaxShutter => {
+            let rows = [
+                LowLightMaxShutter::Fps30,
+                LowLightMaxShutter::Fps20,
+                LowLightMaxShutter::Fps15,
+                LowLightMaxShutter::Fps10,
+                LowLightMaxShutter::Fps5,
+            ]
+            .into_iter()
+            .map(|limit| {
+                option_row(
+                    labels::low_light_max_shutter_name(values, limit),
+                    settings.exposure.low_light_max_shutter == limit,
+                    SettingChange::LowLightMaxShutter(limit),
+                )
+            })
+            .collect();
+            single_group(rows, footnote_of(inputs, item, &footnotes.low_light_max_shutter))
         }
         SettingItem::WhiteOnReturn => {
             let rows = [WhiteOnReturn::TakeFromPhone, WhiteOnReturn::KeepLast]

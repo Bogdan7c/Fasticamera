@@ -2,9 +2,9 @@
 
 use std::time::Duration;
 
-use camera_contract::capabilities::ManualSensorRanges;
+use camera_contract::capabilities::{FrameDuration, ManualSensorRanges};
 use camera_contract::control::{Control, ExposureBias, ExposureTime, Iso, ManualControl};
-use camera_contract::three_a::{AeState, PointOfInterest};
+use camera_contract::three_a::{AeState, PointOfInterest, ThreeAProfile};
 use camera_core::CameraEvent;
 use camera_core::three_a_status::{AdjustmentReason, ControlParameter};
 
@@ -100,8 +100,14 @@ impl ManualStep {
     }
 
     fn send_long_shutter(&mut self, env: &mut StepEnv<'_>) -> StepProgress {
-        let command = manual_exposure(env.config.manual.iso, env.config.manual.long_shutter_ns)
-            .and_then(|controls| sent("apply_controls", env.running.handle().apply_controls(controls)));
+        // Ограничение длительностью кадра (`LimitedByFrameDuration`) действует в профиле Video;
+        // в Photo длинная выдержка до 1 с разрешена (08d).
+        let command = sent(
+            "set_three_a_profile(Video)",
+            env.running.handle().set_three_a_profile(ThreeAProfile::Video),
+        )
+        .and_then(|_| manual_exposure(env.config.manual.iso, env.config.manual.long_shutter_ns))
+        .and_then(|controls| sent("apply_controls", env.running.handle().apply_controls(controls)));
         match command {
             Ok(_) => {
                 self.phase = Some(ManualPhase::WaitLimited {
@@ -140,6 +146,8 @@ impl ManualStep {
             self.phase = Some(ManualPhase::WaitLimited { deadline, marker });
             return StepProgress::Pending;
         }
+        // Возвращаем рабочий профиль Photo после проверки ограничения кадра в Video.
+        let _ = env.running.handle().set_three_a_profile(ThreeAProfile::Photo);
         observation.manual = Some(ManualReport {
             requested_exposure_ns: env.config.manual.shutter_ns,
             requested_iso: env.config.manual.iso,
@@ -191,16 +199,34 @@ impl ThreeAStep for ManualStep {
 pub fn product_limits(env: &StepEnv<'_>) -> Option<(f64, f64)> {
     let stream = &env.status.configured.as_ref()?.stream;
     let camera = env.status.catalog.camera(&stream.camera)?;
-    let ManualSensorRanges::Supported { iso, exposure_time, .. } = camera.capabilities.manual_sensor else {
+    product_limits_for(
+        camera.capabilities.manual_sensor,
+        env.status.stream.target_frame_duration,
+        env.status.three_a.profile,
+        env.status.three_a.photo_auto_max_shutter,
+    )
+}
+
+/// Чистый расчёт пределов «выдержка × ISO» (нс·ISO): в `Video` держим потолок кадра, в `Photo` — действующий фото-потолок.
+pub(crate) fn product_limits_for(
+    manual_sensor: ManualSensorRanges,
+    target_frame_duration: Option<FrameDuration>,
+    profile: ThreeAProfile,
+    photo_auto_max_shutter: Duration,
+) -> Option<(f64, f64)> {
+    let ManualSensorRanges::Supported { iso, exposure_time, .. } = manual_sensor else {
         return None;
     };
-    let longest = env
-        .status
-        .stream
-        .target_frame_duration
-        .map_or(exposure_time.longest, |frame| {
+    let longest = match profile {
+        ThreeAProfile::Video => target_frame_duration.map_or(exposure_time.longest, |frame| {
             frame.as_duration().min(exposure_time.longest)
-        });
+        }),
+        ThreeAProfile::Photo => target_frame_duration
+            .map_or(photo_auto_max_shutter, |frame| {
+                frame.as_duration().max(photo_auto_max_shutter)
+            })
+            .min(exposure_time.longest),
+    };
     Some((
         exposure_time.shortest.as_nanos() as f64 * f64::from(iso.min),
         longest.as_nanos() as f64 * f64::from(iso.max),
@@ -505,5 +531,21 @@ mod tests {
         let mut points = vec![point(0.0, 0.99e9, false), point(-1.0, 0.8e9, false)];
         judge_points_against_baseline(&mut points, LIMITS);
         assert!(!points[1].verifiable);
+    }
+
+    #[test]
+    fn product_limits_use_photo_auto_shutter_ceiling_in_photo_and_frame_duration_in_video() {
+        let caps = camera_contract::fixtures::main_wide_camera().capabilities;
+        let frame_60 = Some(FrameDuration::from_nanos(16_666_667));
+        let auto_cap = Duration::from_millis(200);
+        let (_, photo_max) = product_limits_for(caps.manual_sensor, frame_60, ThreeAProfile::Photo, auto_cap)
+            .expect("ручной сенсор есть");
+        let (_, video_max) = product_limits_for(caps.manual_sensor, frame_60, ThreeAProfile::Video, auto_cap)
+            .expect("ручной сенсор есть");
+        assert!(
+            (photo_max / (200_000_000.0 * 6_400.0) - 1.0).abs() < 1e-6,
+            "{photo_max}"
+        );
+        assert!((video_max / (16_666_667.0 * 6_400.0) - 1.0).abs() < 1e-6, "{video_max}");
     }
 }

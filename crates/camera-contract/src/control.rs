@@ -94,6 +94,11 @@ impl ExposureTime {
         Ok(Self(duration))
     }
 
+    /// Длительность гарантированно больше нуля по типу — не может вернуть ошибку.
+    pub const fn from_nonzero_millis(millis: std::num::NonZeroU64) -> Self {
+        Self(Duration::from_millis(millis.get()))
+    }
+
     pub fn duration(self) -> Duration {
         self.0
     }

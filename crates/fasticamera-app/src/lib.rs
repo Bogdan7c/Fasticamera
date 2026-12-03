@@ -21,6 +21,7 @@ pub mod app_settings;
 pub mod auto_exposure_link;
 pub mod build_info;
 pub mod camera_config;
+pub mod camera_exposure_hold;
 pub mod camera_lifecycle;
 pub mod camera_presentation;
 pub mod camera_scenario_config;

@@ -7,14 +7,36 @@ use camera_contract::auto_exposure::ProductReach;
 use camera_contract::capabilities::{
     CameraCapabilities, ExposureTimeRange, FrameDuration, IsoRange, ManualSensorRanges,
 };
-use camera_contract::control::{ExposureTime, Iso};
+use camera_contract::control::{CaptureIntent, ExposureTime, Iso};
 use camera_contract::exposure_stamp::ExposureStamp;
+use camera_contract::three_a::ThreeAProfile;
 use std::time::Duration;
 
 use crate::command::UnsupportedThreeA;
 use crate::request_controls::ExposurePlan;
 use crate::three_a_control::{ExposureDecision, ThreeAContext};
 use crate::three_a_status::{AdjustmentReason, ControlAdjustment, ControlParameter};
+
+/// Потолок ручной выдержки живого фото-видоискателя по умолчанию: 1 с, чтобы превью не замирало
+/// на десятки секунд при случайном сдвиге.
+pub(crate) const DEFAULT_MANUAL_PREVIEW_SHUTTER_CAP: Duration = Duration::from_secs(1);
+
+/// Политика потолка выдержки для текущего режима съёмки (сессия 08d).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ShutterCapPolicy {
+    /// Жёсткий потолок длительностью кадра потока (видео, тёплая камера, предвспышка).
+    StrictFrameDuration,
+    /// Авто-фото: в темноте разрешено растяжение кадра до потолка выдержки с рук.
+    PhotoAuto { handheld_cap: Duration },
+    /// Ручное фото (или закреплённая выдержка полуавтомата): разрешена длинная выдержка
+    /// до потолка живого превью (или полного диапазона при выборе такого предела).
+    PhotoManual { preview_cap: Duration },
+}
+
+/// Запрещено ли текущему контексту опускать частоту ниже номинальной длительности кадра (видео).
+pub(crate) fn is_video_locked(context: &ThreeAContext<'_>) -> bool {
+    context.capture_intent == CaptureIntent::VideoRecord || context.intent.profile == ThreeAProfile::Video
+}
 
 /// Диапазоны ручного сенсора камеры; `None` — камера ручного сенсора не умеет.
 pub(crate) fn manual_sensor_ranges(capabilities: &CameraCapabilities) -> Option<(IsoRange, ExposureTimeRange)> {
@@ -24,18 +46,32 @@ pub(crate) fn manual_sensor_ranges(capabilities: &CameraCapabilities) -> Option<
     }
 }
 
-/// Обе величины вручную: ISO и выдержка внутри диапазона камеры, выдержка не длиннее кадра.
+/// Обе величины вручную: ISO и выдержка внутри диапазона камеры, с политикой потолка по режиму.
 pub(crate) fn plan_manual_sensor(
     context: &ThreeAContext<'_>,
     iso: Iso,
     shutter: ExposureTime,
+    manual_preview_cap: Duration,
 ) -> Result<ExposureDecision, UnsupportedThreeA> {
     let Some((iso_range, shutter_range)) = manual_sensor_ranges(context.capabilities) else {
         return Err(UnsupportedThreeA::ManualSensor);
     };
+    let policy = if is_video_locked(context) {
+        ShutterCapPolicy::StrictFrameDuration
+    } else {
+        ShutterCapPolicy::PhotoManual {
+            preview_cap: manual_preview_cap,
+        }
+    };
     let mut adjustments = Vec::new();
     let applied_iso = limit_manual_iso(iso, iso_range, &mut adjustments);
-    let applied_shutter = limit_manual_shutter(shutter, shutter_range, context.stream_frame_duration, &mut adjustments);
+    let applied_shutter = limit_manual_shutter(
+        shutter,
+        shutter_range,
+        context.stream_frame_duration,
+        policy,
+        &mut adjustments,
+    );
     // Компенсация при полностью ручной экспозиции не действует — говорим об этом явно.
     let bias_ev = f64::from(context.intent.controls.exposure_bias.ev());
     if bias_ev != 0.0 {
@@ -74,12 +110,13 @@ pub(crate) fn limit_manual_iso(iso: Iso, range: IsoRange, adjustments: &mut Vec<
     )
 }
 
-/// Ручная выдержка внутри диапазона камеры и не длиннее кадра потока (60 к/с держим только
-/// короткой выдержкой); каждая подтяжка записана в `adjustments` со своей причиной.
+/// Ручная выдержка внутри диапазона камеры и потолка режима `policy`; каждая подтяжка
+/// записана в `adjustments` со своей причиной.
 pub(crate) fn limit_manual_shutter(
     shutter: ExposureTime,
     range: ExposureTimeRange,
     stream_frame_duration: FrameDuration,
+    policy: ShutterCapPolicy,
     adjustments: &mut Vec<ControlAdjustment>,
 ) -> Duration {
     let mut applied_shutter = clamp_with_note(
@@ -90,23 +127,47 @@ pub(crate) fn limit_manual_shutter(
         |value| value.as_nanos() as f64,
         adjustments,
     );
-    let frame_limit = frame_limit(stream_frame_duration, range.shortest);
-    if let Some(limit) = frame_limit.filter(|limit| applied_shutter > *limit) {
+    let upper_cap = match policy {
+        ShutterCapPolicy::StrictFrameDuration => frame_limit(stream_frame_duration, range.shortest)
+            .map(|limit| (limit, AdjustmentReason::LimitedByFrameDuration)),
+        ShutterCapPolicy::PhotoAuto { handheld_cap } => {
+            let cap = frame_limit(stream_frame_duration, range.shortest)
+                .map_or(handheld_cap, |frame| frame.max(handheld_cap));
+            (cap >= range.shortest && !cap.is_zero()).then_some((cap, AdjustmentReason::LimitedByPreviewShutterCap))
+        }
+        ShutterCapPolicy::PhotoManual { preview_cap } => (preview_cap >= range.shortest && !preview_cap.is_zero())
+            .then_some((preview_cap, AdjustmentReason::LimitedByPreviewShutterCap)),
+    };
+    if let Some((limit, reason)) = upper_cap.filter(|(limit, _)| applied_shutter > *limit) {
         adjustments.push(ControlAdjustment {
             parameter: ControlParameter::Shutter,
             requested: shutter.duration().as_nanos() as f64,
             applied: limit.as_nanos() as f64,
-            reason: AdjustmentReason::LimitedByFrameDuration,
+            reason,
         });
         applied_shutter = limit;
     }
     applied_shutter
 }
 
-/// Самая длинная выдержка, которую можно просить на этом потоке: меньшее из предела камеры
-/// и длительности кадра.
-pub(crate) fn longest_usable_shutter(range: ExposureTimeRange, stream_frame_duration: FrameDuration) -> Duration {
-    frame_limit(stream_frame_duration, range.shortest).map_or(range.longest, |limit| limit.min(range.longest))
+/// Самая длинная выдержка, которую можно просить на этом потоке при политике `policy`.
+pub(crate) fn longest_usable_shutter(
+    range: ExposureTimeRange,
+    stream_frame_duration: FrameDuration,
+    policy: ShutterCapPolicy,
+) -> Duration {
+    let cap = match policy {
+        ShutterCapPolicy::StrictFrameDuration => frame_limit(stream_frame_duration, range.shortest),
+        ShutterCapPolicy::PhotoAuto { handheld_cap } => {
+            let candidate = frame_limit(stream_frame_duration, range.shortest)
+                .map_or(handheld_cap, |frame| frame.max(handheld_cap));
+            (candidate >= range.shortest && !candidate.is_zero()).then_some(candidate)
+        }
+        ShutterCapPolicy::PhotoManual { preview_cap } => {
+            (preview_cap >= range.shortest && !preview_cap.is_zero()).then_some(preview_cap)
+        }
+    };
+    cap.map_or(range.longest, |limit| limit.min(range.longest))
 }
 
 /// Предел выдержки по длительности кадра; `None`, если кадр нулевой (HAL не ограничил) или

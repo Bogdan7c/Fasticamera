@@ -192,9 +192,11 @@ struct SwitchablePort {
 
 impl CameraIntentPort for SwitchablePort {
     fn deliver(&self, intent: ScreenCameraIntent) -> CameraIntentOutcome {
-        // Пауза слежения идёт отдельным уровнем каждый кадр (`camera_white_hold`) и не относится к проверяемым здесь
-        // намерениям: её не записываем и ответом теста не отказываем (её доставку проверяют тесты паузы).
-        if matches!(intent, ScreenCameraIntent::HoldWhiteTracking(_)) {
+        // Паузы слежения идут отдельными уровнями каждый кадр (`camera_white_hold`, `camera_exposure_hold`).
+        if matches!(
+            intent,
+            ScreenCameraIntent::HoldWhiteTracking(_) | ScreenCameraIntent::HoldExposureTracking(_)
+        ) {
             return CameraIntentOutcome::Sent(CommandId(0));
         }
         self.received.lock().expect("замок").push(intent);
@@ -576,6 +578,9 @@ fn quiet_frames_do_not_rebuild_look_facts_and_one_edit_rebuilds_once() {
 
 #[path = "camera_screen_source_white_hold_tests.rs"]
 mod white_hold;
+
+#[path = "camera_screen_source_exposure_hold_tests.rs"]
+mod exposure_hold;
 
 #[path = "camera_screen_source_settings_tests.rs"]
 mod settings;

@@ -37,6 +37,15 @@ pub enum WhiteTrackingHold {
     PausedForCalibration,
 }
 
+/// Что режим делает со слежением автоэкспозиции (08d) — данные, а не проверка имени режима.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExposureTrackingHold {
+    /// Автоэкспозиция отслеживает сцену как обычно.
+    Running,
+    /// Слежение на паузе, пока открыт CALIBRATE: экспозиция и ISO остаются с которыми вошли (08d).
+    PausedForCalibration,
+}
+
 /// Какие органы белого есть у режима.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WhiteControls {
@@ -99,6 +108,8 @@ pub struct ModeBehaviour {
     pub camera_controls: CameraControls,
     /// Что режим хочет от слежения за белым.
     pub white_tracking: WhiteTrackingHold,
+    /// Что режим хочет от слежения автоэкспозиции.
+    pub exposure_tracking: ExposureTrackingHold,
     /// Какие органы белого есть в режиме.
     pub white_controls: WhiteControls,
 }
@@ -113,6 +124,7 @@ impl ModeBehaviour {
         calibration: CalibrationSurface::Absent,
         camera_controls: CameraControls::Present,
         white_tracking: WhiteTrackingHold::Running,
+        exposure_tracking: ExposureTrackingHold::Running,
         white_controls: WhiteControls::Full,
     };
 
@@ -125,6 +137,7 @@ impl ModeBehaviour {
         calibration: CalibrationSurface::Present,
         camera_controls: CameraControls::Absent,
         white_tracking: WhiteTrackingHold::PausedForCalibration,
+        exposure_tracking: ExposureTrackingHold::PausedForCalibration,
         white_controls: WhiteControls::ManualOnly,
     };
 

@@ -72,6 +72,8 @@ struct Rig {
     /// отставанием сенсора, что и произведение.
     stamp_history: Vec<ExposureStamp>,
     frame: i64,
+    clock_nanos: i64,
+    frame_nanos: i64,
     noise: Option<Noise>,
     /// Столбцы плиток, где свет далеко за белым при любой экспозиции (окно контровой сцены).
     window_columns: Option<std::ops::Range<u32>>,
@@ -124,6 +126,8 @@ impl Rig {
             history: Vec::new(),
             stamp_history: Vec::new(),
             frame: 0,
+            clock_nanos: 0,
+            frame_nanos: FRAME_NANOS,
             noise: None,
             window_columns: None,
             log: Vec::new(),
@@ -257,7 +261,8 @@ impl Rig {
         let index = self.frame;
         let applied = self.applied_at(index as usize);
         let stamp = self.stamp_at(index as usize);
-        let timestamp = SensorTimestamp::from_nanos(index * FRAME_NANOS);
+        let timestamp = SensorTimestamp::from_nanos(self.clock_nanos);
+        self.clock_nanos += self.frame_nanos;
         if index % STATS_EVERY == 0 {
             self.measure(
                 index,
@@ -608,6 +613,34 @@ fn screen_holds_the_sensor_limit_without_chasing_the_unreachable_target() {
     );
     // Недостижимая цель так и осталась недостижимой: кадр темнее нужного ровно на нехватку.
     assert!((rig.error_ev(last) + 1.4).abs() < 0.15, "{}", rig.error_ev(last));
+}
+
+#[test]
+fn variable_fps_sixty_to_twenty_and_back_keeps_closed_loop_residual_gain_bounded() {
+    let mut rig = settled_rig(ExposureDirective::DEFAULT);
+    // Темнеем (уходим в зону 20 к/с = 50 мс/кадр): симулируем переменную частоту кадров.
+    rig.change_scene_by(-2.0);
+    rig.frame_nanos = 50_000_000;
+    rig.run(40);
+    assert!(
+        rig.error_ev(rig.log.len() - 1).abs() <= 0.1,
+        "при 20 к/с экспозиция должна сойтись: {}",
+        rig.error_ev(rig.log.len() - 1)
+    );
+
+    // Возвращаемся на свет и 60 к/с (16,67 мс/кадр).
+    rig.change_scene_by(2.0);
+    rig.frame_nanos = FRAME_NANOS;
+    rig.run(PHOTO_CONVERGENCE_FRAMES as i64);
+    assert!(
+        rig.error_ev(rig.log.len() - 1).abs() <= 0.1,
+        "при возврате на 60 к/с экспозиция должна сойтись: {}",
+        rig.error_ev(rig.log.len() - 1)
+    );
+    assert!(
+        rig.log.iter().all(|entry| entry.gain.ev().abs() <= 0.5 + 1e-6),
+        "подтяжка ISP при переходах 60 <-> 20 к/с остаётся в допустимых пределах"
+    );
 }
 
 /// Общее для тестов со всегда-белым окном.

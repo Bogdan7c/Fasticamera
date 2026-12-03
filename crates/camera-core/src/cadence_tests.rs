@@ -17,10 +17,18 @@ fn tracker_for(fps: u32) -> CadenceTracker {
 }
 
 fn complete_meta(frame: i64, timestamp: Option<i64>) -> CaptureResultMeta {
+    complete_meta_with_exposure(frame, timestamp, Some(Duration::from_millis(8)))
+}
+
+fn complete_meta_with_exposure(
+    frame: i64,
+    timestamp: Option<i64>,
+    exposure_time: Option<Duration>,
+) -> CaptureResultMeta {
     CaptureResultMeta {
         frame_number: FrameNumber(frame),
         sensor_timestamp: timestamp.map(SensorTimestamp::from_nanos),
-        exposure_time: Some(Duration::from_millis(8)),
+        exposure_time,
         sensitivity_iso: Some(100),
         reported_frame_duration: Some(FrameDuration::from_nanos(33_333_333)),
         rolling_shutter_skew: Some(Duration::from_micros(13_660)),
@@ -165,4 +173,93 @@ fn new_session_resets_everything_and_records_session_and_target() {
     assert_eq!(stats.intervals, 0);
     assert_eq!(stats.capture_failures, 0);
     assert_eq!(stats.first_timestamp, None);
+}
+
+#[test]
+fn slow_variable_fps_frames_do_not_count_as_gaps() {
+    let mut tracker = tracker_for(60);
+    let ms_50 = 50_000_000_i64;
+    let ms_500 = 500_000_000_i64;
+
+    // 10 честных кадров по 50 мс (20 к/с) и переходы 16,67 -> 50 -> 500 -> 16,67 мс.
+    let mut t = 1_000_000_000_i64;
+    let mut frame = 0_i64;
+    tracker.record_completed(&complete_meta_with_exposure(
+        frame,
+        Some(t),
+        Some(Duration::from_millis(8)),
+    ));
+    frame += 1;
+    t += PERIOD_60;
+    tracker.record_completed(&complete_meta_with_exposure(
+        frame,
+        Some(t),
+        Some(Duration::from_millis(50)),
+    ));
+    for _ in 0..10 {
+        frame += 1;
+        t += ms_50;
+        tracker.record_completed(&complete_meta_with_exposure(
+            frame,
+            Some(t),
+            Some(Duration::from_millis(50)),
+        ));
+    }
+    frame += 1;
+    t += ms_50;
+    tracker.record_completed(&complete_meta_with_exposure(
+        frame,
+        Some(t),
+        Some(Duration::from_millis(500)),
+    ));
+    frame += 1;
+    t += ms_500;
+    tracker.record_completed(&complete_meta_with_exposure(
+        frame,
+        Some(t),
+        Some(Duration::from_millis(8)),
+    ));
+    frame += 1;
+    t += PERIOD_60;
+    tracker.record_completed(&complete_meta_with_exposure(
+        frame,
+        Some(t),
+        Some(Duration::from_millis(8)),
+    ));
+
+    let stats = tracker.stats();
+    assert_eq!(
+        stats.gaps, 0,
+        "переменная выдержка не должна давать ложных дыр: {stats:?}"
+    );
+    assert_eq!(stats.frames_missed_in_gaps, 0);
+}
+
+#[test]
+fn missed_frame_after_long_exposure_and_out_of_order_exposure_bookkeeping() {
+    let mut tracker = tracker_for(60);
+    let ms_50 = 50_000_000_i64;
+
+    // Кадр 0: выдержка 50 мс; кадр 1 выпал; кадр 2 пришёл через 100 мс (дыра 1 кадр).
+    tracker.record_completed(&complete_meta_with_exposure(
+        0,
+        Some(1_000_000_000),
+        Some(Duration::from_millis(50)),
+    ));
+    // Внеочередной более ранний кадр не должен затирать last_exposure_time от 1_000_000_000.
+    tracker.record_completed(&complete_meta_with_exposure(
+        99,
+        Some(999_000_000),
+        Some(Duration::from_millis(4)),
+    ));
+    tracker.record_completed(&complete_meta_with_exposure(
+        2,
+        Some(1_000_000_000 + 2 * ms_50),
+        Some(Duration::from_millis(50)),
+    ));
+
+    let stats = tracker.stats();
+    assert_eq!(stats.timestamps_out_of_order, 1);
+    assert_eq!(stats.gaps, 1);
+    assert_eq!(stats.frames_missed_in_gaps, 1);
 }

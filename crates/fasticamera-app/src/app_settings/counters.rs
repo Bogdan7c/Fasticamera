@@ -27,6 +27,10 @@ pub struct SettingsCounters {
     pub persistence_failures: u64,
     /// Доставка защиты от мерцания движку.
     pub flicker: DeliveryCounters,
+    /// Доставка приоритета частоты кадров / выдержки в темноте движку.
+    pub low_light_priority: DeliveryCounters,
+    /// Доставка потолка авто-выдержки фото движку.
+    pub low_light_max_shutter: DeliveryCounters,
     /// Доставка правила возврата белого движку.
     pub white_rule: DeliveryCounters,
     /// Доставка скорости слежения за белым движку.

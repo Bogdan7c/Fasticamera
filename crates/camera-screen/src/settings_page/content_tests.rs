@@ -1,8 +1,9 @@
 //! Тесты модели страницы настроек: что она показывает по снимку и что отправляет по нажатию (без сцены и GPU).
 
 use settings_contract::{
-    AppSettings, EvStep, FlickerProtection, Haptics, PersistenceState, PhotoFormat, SaveRefusal, SettingChange,
-    SettingItem, SettingsWarning, StartupPreset, TimerSeconds, TimerSlotsDraft, UserPresetKey,
+    AppSettings, EvStep, FlickerProtection, Haptics, LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting,
+    PersistenceState, PhotoFormat, SaveRefusal, SettingChange, SettingItem, SettingsWarning, StartupPreset,
+    TimerSeconds, TimerSlotsDraft, UserPresetKey,
 };
 use ui_kit::list::{CheckState, RowAccessory, SwitchState};
 
@@ -549,4 +550,88 @@ fn the_recorder_rows_visibility_is_read_from_config_data() {
     assert_eq!(shown.recorder_rows, super::RecorderRows::Shown);
     assert_eq!(SettingsPageConfig::default().recorder_rows, super::RecorderRows::Hidden);
     assert!(serde_json::from_str::<SettingsPageConfig>(r#"{"recorder_rows":"maybe"}"#).is_err());
+}
+
+#[test]
+fn exposure_group_shows_low_light_rows_and_hides_iso_limit_under_shutter_first() {
+    let mut settings = AppSettings::default();
+    let main = simple(SettingsPage::Main, &settings);
+    assert_eq!(row(&main, "Low-light FPS").value.as_deref(), Some("Keep 60 fps"));
+    assert_eq!(row(&main, "60 fps ISO limit").value.as_deref(), Some("800"));
+    assert_eq!(row(&main, "Max auto shutter").value.as_deref(), Some("1/20 s (20 fps)"));
+
+    // При ShutterFirst строка порога ISO скрыта, но «Max auto shutter» остаётся видна.
+    settings.exposure.low_light_priority = LowLightPrioritySetting::ShutterFirst;
+    let shutter_first = simple(SettingsPage::Main, &settings);
+    assert_eq!(
+        row(&shutter_first, "Low-light FPS").value.as_deref(),
+        Some("Longer shutter")
+    );
+    assert_eq!(
+        row(&shutter_first, "Max auto shutter").value.as_deref(),
+        Some("1/20 s (20 fps)")
+    );
+    assert!(
+        rows(&shutter_first)
+            .iter()
+            .all(|entry| entry.label != "60 fps ISO limit")
+    );
+}
+
+#[test]
+fn low_light_subpages_offer_expected_choices_and_send_changes() {
+    assert!(SettingsPage::Choice(SettingItem::LowLightPriority).exists());
+    assert!(SettingsPage::Choice(SettingItem::LowLightIsoThreshold).exists());
+    assert!(SettingsPage::Choice(SettingItem::LowLightMaxShutter).exists());
+
+    let mut settings = AppSettings::default();
+    let priority_page = simple(SettingsPage::Choice(SettingItem::LowLightPriority), &settings);
+    assert_eq!(
+        rows(&priority_page)
+            .iter()
+            .map(|entry| entry.label.as_str())
+            .collect::<Vec<_>>(),
+        ["Keep 60 fps", "Longer shutter"]
+    );
+    assert_eq!(checked_labels(&priority_page), ["Keep 60 fps"]);
+    assert_eq!(
+        row(&priority_page, "Longer shutter").intent,
+        RowIntent::Choose(SettingChange::LowLightPriority(LowLightPrioritySetting::ShutterFirst))
+    );
+
+    settings.exposure.low_light_iso_threshold = LowLightIsoThreshold::Iso1600;
+    let iso_page = simple(SettingsPage::Choice(SettingItem::LowLightIsoThreshold), &settings);
+    assert_eq!(
+        rows(&iso_page)
+            .iter()
+            .map(|entry| entry.label.as_str())
+            .collect::<Vec<_>>(),
+        ["200", "400", "800", "1600"]
+    );
+    assert_eq!(checked_labels(&iso_page), ["1600"]);
+    assert_eq!(
+        row(&iso_page, "400").intent,
+        RowIntent::Choose(SettingChange::LowLightIsoThreshold(LowLightIsoThreshold::Iso400))
+    );
+
+    settings.exposure.low_light_max_shutter = LowLightMaxShutter::Fps10;
+    let shutter_page = simple(SettingsPage::Choice(SettingItem::LowLightMaxShutter), &settings);
+    assert_eq!(
+        rows(&shutter_page)
+            .iter()
+            .map(|entry| entry.label.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "1/30 s (30 fps)",
+            "1/20 s (20 fps)",
+            "1/15 s (15 fps)",
+            "1/10 s (10 fps)",
+            "1/5 s (5 fps)"
+        ]
+    );
+    assert_eq!(checked_labels(&shutter_page), ["1/10 s (10 fps)"]);
+    assert_eq!(
+        row(&shutter_page, "1/5 s (5 fps)").intent,
+        RowIntent::Choose(SettingChange::LowLightMaxShutter(LowLightMaxShutter::Fps5))
+    );
 }

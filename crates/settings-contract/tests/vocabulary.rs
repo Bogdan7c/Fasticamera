@@ -23,6 +23,14 @@ fn defaults_match_decisions() {
     assert_eq!(settings.exposure.flicker, FlickerProtection::Off, "решение 77");
     assert_eq!(settings.exposure.ev_step, EvStep::Third);
     assert_eq!(settings.exposure.ev_range, EvRange::TwoStops);
+    assert_eq!(
+        settings.exposure.low_light_priority,
+        LowLightPrioritySetting::FrameRateFirst
+    );
+    assert_eq!(settings.exposure.low_light_iso_threshold, LowLightIsoThreshold::Iso800);
+    assert_eq!(settings.exposure.low_light_iso_threshold.as_iso(), 800);
+    assert_eq!(settings.exposure.low_light_max_shutter, LowLightMaxShutter::Fps20);
+    assert_eq!(settings.exposure.low_light_max_shutter.duration_ms(), 50);
     assert_eq!(settings.white.on_return, WhiteOnReturn::TakeFromPhone, "WB37");
     assert_eq!(settings.white.follow_speed.transition_ms(), 300, "WB45");
     assert_eq!(settings.white.button_side, ThumbSide::Right, "WB35");
@@ -76,6 +84,29 @@ fn every_enum_value_survives_json_round_trip_with_stable_names() {
     }
     for range in [EvRange::TwoStops, EvRange::ThreeStops] {
         round_trip(range);
+    }
+    for priority in [
+        LowLightPrioritySetting::FrameRateFirst,
+        LowLightPrioritySetting::ShutterFirst,
+    ] {
+        round_trip(priority);
+    }
+    for iso in [
+        LowLightIsoThreshold::Iso200,
+        LowLightIsoThreshold::Iso400,
+        LowLightIsoThreshold::Iso800,
+        LowLightIsoThreshold::Iso1600,
+    ] {
+        round_trip(iso);
+    }
+    for (limit, expected_json) in [
+        (LowLightMaxShutter::Fps30, r#""fps_30""#),
+        (LowLightMaxShutter::Fps20, r#""fps_20""#),
+        (LowLightMaxShutter::Fps15, r#""fps_15""#),
+        (LowLightMaxShutter::Fps10, r#""fps_10""#),
+        (LowLightMaxShutter::Fps5, r#""fps_5""#),
+    ] {
+        assert_eq!(round_trip(limit), expected_json);
     }
     assert_eq!(round_trip(WhiteOnReturn::KeepLast), r#""keep_last""#);
     for speed in WhiteFollowSpeed::ALL {
@@ -257,6 +288,9 @@ fn apply_moment_table_matches_plan() {
         Flicker,
         EvStep,
         EvRange,
+        LowLightPriority,
+        LowLightIsoThreshold,
+        LowLightMaxShutter,
         WhiteOnReturn,
         WhiteFollowSpeed,
         WhiteButtonSide,
@@ -292,6 +326,18 @@ fn change_reports_its_item() {
     assert_eq!(
         SettingChange::PreserveExposure(Preserve::Keep).item(),
         SettingItem::PreserveExposure
+    );
+    assert_eq!(
+        SettingChange::LowLightPriority(LowLightPrioritySetting::ShutterFirst).item(),
+        SettingItem::LowLightPriority
+    );
+    assert_eq!(
+        SettingChange::LowLightIsoThreshold(LowLightIsoThreshold::Iso1600).item(),
+        SettingItem::LowLightIsoThreshold
+    );
+    assert_eq!(
+        SettingChange::LowLightMaxShutter(LowLightMaxShutter::Fps5).item(),
+        SettingItem::LowLightMaxShutter
     );
 }
 

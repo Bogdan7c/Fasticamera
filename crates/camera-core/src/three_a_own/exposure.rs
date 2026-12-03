@@ -26,22 +26,28 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use camera_contract::auto_exposure::{
-    CameraTag, ExposureProduct, ExposureProposal, ExposureProposalChannel, ProposalConvergence,
+    CameraTag, ExposureProduct, ExposureProposal, ExposureProposalChannel, ExposureTrackingPause, ProposalConvergence,
 };
+use camera_contract::capabilities::FrameDuration;
 use camera_contract::capture_result::CaptureResultMeta;
 use camera_contract::flash::PreflashSamples;
 use camera_contract::ids::CameraId;
 use camera_contract::scene_change::PointObsolete;
-use camera_contract::three_a::{DirectiveGeneration, FlickerProtectionSetting, MainsFrequency, RequestOrigin};
+use camera_contract::three_a::{
+    DirectiveGeneration, FlickerProtectionSetting, LowLightPriority, MainsFrequency, RequestOrigin,
+};
 
 use super::config::OwnExposureConfig;
 use super::flicker::FlickerProtection;
 use super::plan::{PlanBasis, plan_exposure};
 use super::proposal_gate::{GateVerdict, ProposalGate};
+use super::split::LowLightShutterState;
 use crate::command::UnsupportedThreeA;
 use crate::exposure_transfer::ExposureTransfer;
+use crate::request_controls::ExposurePlan;
 use crate::three_a_control::{ExposureController, ExposureDecision, PlanRefresh, SceneForFlash, ThreeAContext};
 use crate::three_a_status::AutoExposureProgress;
 
@@ -57,8 +63,16 @@ pub struct RawStatsExposure {
     accepted: Option<ExposureProposal>,
     /// Цель, по которой построен текущий план; `None` — стартовое значение.
     driving_target: Option<ExposureProduct>,
-    /// Защита от мерцания: задана человеком (конфиг + частота сети), за поток не меняется.
+    /// Защита от мерцания: задана человеком (конфиг + частота сети), меняется на лету.
     flicker: FlickerProtection,
+    /// Политика частоты в темноте: задана человеком, меняется на лету.
+    low_light_priority: LowLightPriority,
+    /// Потолок авто-выдержки фото (длительность): задан человеком, меняется на лету.
+    photo_auto_max_shutter: Duration,
+    /// Принятое состояние гистерезиса «быстрые к/с ↔ длинная выдержка» (обновляется по факту плана).
+    low_light_state: LowLightShutterState,
+    /// Пауза слежения (например, раздел CALIBRATE).
+    pause: ExposureTrackingPause,
     /// Цель последнего принятого предложения прошлого потока.
     memory: Option<ExposureProduct>,
     /// Стартовая цель из конфига; `None` только при заведомо негодном конфиге (недостижимо
@@ -71,6 +85,10 @@ impl RawStatsExposure {
         let flicker = FlickerProtection::new(config.flicker, mains);
         let configured_start = ExposureProduct::from_seconds_iso(config.initial_exposure_seconds_iso).ok();
         Self {
+            low_light_priority: config.low_light_priority,
+            photo_auto_max_shutter: Duration::from_millis(u64::from(config.photo_auto_max_shutter_ms)),
+            low_light_state: LowLightShutterState::FastFrameRate,
+            pause: ExposureTrackingPause::Running,
             config,
             proposals,
             seen: None,
@@ -108,6 +126,11 @@ impl RawStatsExposure {
         Some(PlanBasis {
             target: self.current_target()?,
             flicker: self.flicker,
+            low_light_priority: self.low_light_priority,
+            low_light_state: self.low_light_state,
+            photo_auto_max_shutter: self.photo_auto_max_shutter,
+            photo_manual_max_shutter: Duration::from_millis(u64::from(self.config.photo_manual_max_shutter_ms)),
+            low_light_hysteresis_ev: self.config.low_light_hysteresis_ev,
             not_reached_tolerance_ev: self.config.not_reached_tolerance_ev,
             shortfall_report_step_ev: self.config.shortfall_report_step_ev,
         })
@@ -160,7 +183,14 @@ impl ExposureController for RawStatsExposure {
     fn refresh(&mut self) -> PlanRefresh {
         if let Some((generation, proposal)) = self.proposals.newer_than(self.seen) {
             self.seen = Some(generation);
+            if self.pause == ExposureTrackingPause::Paused {
+                // На паузе не даём устаревшим предложениям копиться и не меняем цель.
+                return PlanRefresh::Unchanged;
+            }
             self.gate.offer(proposal);
+        }
+        if self.pause == ExposureTrackingPause::Paused {
+            return PlanRefresh::Unchanged;
         }
         match self.gate.review() {
             GateVerdict::Accepted(proposal) => self.adopt(proposal),
@@ -217,11 +247,51 @@ impl ExposureController for RawStatsExposure {
         }
     }
 
+    fn set_low_light_priority(&mut self, priority: LowLightPriority) -> PlanRefresh {
+        if self.low_light_priority == priority {
+            return PlanRefresh::Unchanged;
+        }
+        self.low_light_priority = priority;
+        PlanRefresh::Changed
+    }
+
+    fn set_photo_auto_max_shutter(&mut self, max_shutter: Duration) -> PlanRefresh {
+        let clamped = max_shutter.min(Duration::from_millis(OwnExposureConfig::MAX_PHOTO_AUTO_SHUTTER_MS));
+        if self.photo_auto_max_shutter == clamped {
+            return PlanRefresh::Unchanged;
+        }
+        self.photo_auto_max_shutter = clamped;
+        PlanRefresh::Changed
+    }
+
+    fn set_exposure_pause(&mut self, pause: ExposureTrackingPause) -> PlanRefresh {
+        if self.pause == pause {
+            return PlanRefresh::Unchanged;
+        }
+        self.pause = pause;
+        PlanRefresh::Unchanged
+    }
+
+    fn note_applied_plan(&mut self, plan: &ExposurePlan, nominal_frame_duration: FrameDuration) {
+        let nominal = nominal_frame_duration.as_duration();
+        if nominal.is_zero() {
+            return;
+        }
+        if let ExposurePlan::Sensor { exposure_time, .. } = plan {
+            self.low_light_state = if exposure_time.duration() > nominal {
+                LowLightShutterState::ExtendedShutter
+            } else {
+                LowLightShutterState::FastFrameRate
+            };
+        }
+    }
+
     fn reset_for_new_stream(&mut self) {
         if let Some(proposal) = self.accepted.take() {
             self.memory = Some(proposal.target);
         }
         self.driving_target = None;
+        self.low_light_state = LowLightShutterState::FastFrameRate;
         self.gate.reset_for_new_stream();
     }
 

@@ -488,6 +488,11 @@ impl ScreenState {
         self.mode_behaviour().white_tracking
     }
 
+    /// Чего режим хочет от слежения автоэкспозиции (08d).
+    pub fn exposure_tracking_hold(&self) -> crate::mode_behaviour::ExposureTrackingHold {
+        self.mode_behaviour().exposure_tracking
+    }
+
     /// Открыта ли карточка инструмента (подменю или Exposure).
     pub fn is_tool_card_open(&self) -> bool {
         matches!(self.panel, PanelState::Submenu(_) | PanelState::ExposurePanel)

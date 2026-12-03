@@ -656,6 +656,7 @@ fn changes_decision(previous: &ExposureDirective, next: &ExposureDirective) -> b
         lock,
         profile,
         authority,
+        pause,
         bias,
         applied: _,
         stream_start,
@@ -665,6 +666,7 @@ fn changes_decision(previous: &ExposureDirective, next: &ExposureDirective) -> b
         || previous.lock != lock
         || previous.profile != profile
         || previous.authority != authority
+        || previous.pause != pause
         || previous.bias != bias
         || previous.stream_start != stream_start
         || previous.flash != flash

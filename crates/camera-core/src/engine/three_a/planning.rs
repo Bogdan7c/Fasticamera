@@ -198,6 +198,13 @@ impl CameraEngine {
         now: Instant,
     ) -> Result<(), Halt> {
         // Повторяющийся запрос уже стоит: рендеру можно сказать, что в нём (и где мерить).
+        let nominal_frame_duration = self
+            .desired
+            .mode
+            .map_or_else(unconstrained_frame_duration, |mode| mode.frame_rate.frame_duration());
+        self.three_a
+            .exposure
+            .note_applied_plan(&planned.controls.exposure, nominal_frame_duration);
         let applied = applied_from_plan(&planned.controls.exposure, &planned.adjustments, planned.exposure_reach);
         self.three_a
             .exposure_directive

@@ -88,6 +88,11 @@ impl CameraEngine {
             CameraCommand::SetWhiteFollowPause { pause } => self.decide_set_white_follow_pause(*pause),
             CameraCommand::SetStreamingPause { pause } => self.decide_set_streaming_pause(*pause),
             CameraCommand::SetFlickerProtection { setting } => self.decide_set_flicker_protection(*setting),
+            CameraCommand::SetLowLightPriority { priority } => self.decide_set_low_light_priority(*priority),
+            CameraCommand::SetPhotoAutoMaxShutter { max_shutter } => {
+                self.decide_set_photo_auto_max_shutter(*max_shutter)
+            }
+            CameraCommand::SetExposurePause { pause } => self.decide_set_exposure_pause(*pause),
             CameraCommand::Close => self.decide_close(),
             CameraCommand::EnterBackground => self.decide_enter_background(),
             CameraCommand::EnterForeground => self.decide_enter_foreground(),
@@ -107,6 +112,9 @@ impl CameraEngine {
             | CameraCommand::EnterBackground
             | CameraCommand::SetStreamingPause { .. }
             | CameraCommand::SetFlickerProtection { .. }
+            | CameraCommand::SetLowLightPriority { .. }
+            | CameraCommand::SetPhotoAutoMaxShutter { .. }
+            | CameraCommand::SetExposurePause { .. }
             | CameraCommand::SetWhiteResumeRule { .. }
             | CameraCommand::SetWhiteFollowSpeed { .. }
             | CameraCommand::SetWhiteFollowPause { .. } => true,
@@ -267,6 +275,9 @@ impl CameraEngine {
             // Пауза и защита от мерцания живут вне желаемого состояния; их эффект — сам `reconcile`.
             CameraCommand::SetStreamingPause { .. } => self.apply_streaming_pause(now),
             CameraCommand::SetFlickerProtection { .. } => self.apply_flicker_protection(now),
+            CameraCommand::SetLowLightPriority { .. } => self.apply_low_light_priority(now),
+            CameraCommand::SetPhotoAutoMaxShutter { .. } => self.apply_photo_auto_max_shutter(now),
+            CameraCommand::SetExposurePause { .. } => self.apply_exposure_pause(now),
             CameraCommand::Close => self.apply_close(),
             CameraCommand::EnterBackground => self.apply_enter_background(),
             CameraCommand::EnterForeground => self.apply_enter_foreground(now),

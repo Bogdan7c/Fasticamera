@@ -188,6 +188,31 @@ pub enum FlickerProtectionSetting {
     Protect(MainsFrequency),
 }
 
+/// Приоритет автоэкспозиции фото в темноте (сессия 08d): плавность 60 к/с против минимального ISO.
+///
+/// Команда `SetLowLightPriority` меняет политику на лету из настроек приложения.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "mode")]
+pub enum LowLightPriority {
+    /// Сначала держим номинальные к/с (60 к/с) до порога ISO, затем удлиняем выдержку до потолка с рук.
+    FrameRateFirst { iso_threshold: u32 },
+    /// Сначала удлиняем выдержку до потолка с рук (минимум ISO и шума), 60 к/с — только на свету.
+    ShutterFirst,
+}
+
+impl LowLightPriority {
+    /// Порог ISO по умолчанию для режима «сначала 60 к/с».
+    pub const DEFAULT_ISO_THRESHOLD: u32 = 800;
+}
+
+impl Default for LowLightPriority {
+    fn default() -> Self {
+        Self::FrameRateFirst {
+            iso_threshold: Self::DEFAULT_ISO_THRESHOLD,
+        }
+    }
+}
+
 /// Номер публикации в [`DirectiveSlot`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]

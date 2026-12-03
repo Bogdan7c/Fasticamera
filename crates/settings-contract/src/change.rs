@@ -2,7 +2,9 @@
 
 use crate::advanced::{LensShadingSetting, MediaFolder, MeteringOwner};
 use crate::aids::{Aid, Haptics};
-use crate::exposure::{EvRange, EvStep, FlickerProtection};
+use crate::exposure::{
+    EvRange, EvStep, FlickerProtection, LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting,
+};
 use crate::look::StartupPreset;
 use crate::photo::{FrontMirror, PhotoFormat};
 use crate::preserve::Preserve;
@@ -37,6 +39,12 @@ pub enum SettingItem {
     EvStep,
     /// Размах EV.
     EvRange,
+    /// Приоритет частоты кадров / выдержки в темноте.
+    LowLightPriority,
+    /// Порог ISO до снижения частоты кадров в темноте.
+    LowLightIsoThreshold,
+    /// Потолок авто-выдержки фото в темноте.
+    LowLightMaxShutter,
     /// Белое при возврате.
     WhiteOnReturn,
     /// Скорость слежения за белым.
@@ -85,6 +93,9 @@ impl SettingItem {
             Self::Flicker
             | Self::EvStep
             | Self::EvRange
+            | Self::LowLightPriority
+            | Self::LowLightIsoThreshold
+            | Self::LowLightMaxShutter
             | Self::WhiteOnReturn
             | Self::WhiteFollowSpeed
             | Self::WhiteButtonSide
@@ -115,6 +126,12 @@ pub enum SettingChange {
     EvStep(EvStep),
     /// Размах EV.
     EvRange(EvRange),
+    /// Приоритет частоты кадров / выдержки в темноте.
+    LowLightPriority(LowLightPrioritySetting),
+    /// Порог ISO до снижения частоты кадров в темноте.
+    LowLightIsoThreshold(LowLightIsoThreshold),
+    /// Потолок авто-выдержки фото в темноте.
+    LowLightMaxShutter(LowLightMaxShutter),
     /// Белое при возврате.
     WhiteOnReturn(WhiteOnReturn),
     /// Скорость слежения.
@@ -159,6 +176,9 @@ impl SettingChange {
             Self::Flicker(_) => SettingItem::Flicker,
             Self::EvStep(_) => SettingItem::EvStep,
             Self::EvRange(_) => SettingItem::EvRange,
+            Self::LowLightPriority(_) => SettingItem::LowLightPriority,
+            Self::LowLightIsoThreshold(_) => SettingItem::LowLightIsoThreshold,
+            Self::LowLightMaxShutter(_) => SettingItem::LowLightMaxShutter,
             Self::WhiteOnReturn(_) => SettingItem::WhiteOnReturn,
             Self::WhiteFollowSpeed(_) => SettingItem::WhiteFollowSpeed,
             Self::WhiteButtonSide(_) => SettingItem::WhiteButtonSide,

@@ -12,7 +12,7 @@
 //! движка; её перевод в теги живёт в `request_controls_plan`, а здесь — то, что общее для **любого**
 //! запроса: шаблон, рычаг частоты кадров, вендорские ключи потока.
 
-use camera_contract::capabilities::CameraCapabilities;
+use camera_contract::capabilities::{CameraCapabilities, FrameDuration};
 use camera_contract::control::CaptureIntent;
 use camera_contract::exposure_stamp::ExposureStamp;
 use camera_contract::stream::{FrameRateMechanism, TargetFrameRate};
@@ -90,7 +90,7 @@ pub struct PlannedRequest {
 /// потока идут **первыми и всегда** — ключи CamX «липкие» в HAL (зонд 08), а разовый запрос без
 /// них сменил бы режим сенсора; затем управляющая часть из плана движка.
 pub fn plan_request(inputs: &RequestInputs<'_>) -> PlannedRequest {
-    let mut entries = frame_rate_entries(inputs.mechanism);
+    let mut entries = frame_rate_entries(request_mechanism(inputs.mechanism, inputs.controls));
     let controls = controls_entries(
         &ControlsContext {
             intent: inputs.intent,
@@ -149,6 +149,30 @@ pub fn plan_session_parameters(intent: CaptureIntent, mechanism: FrameRateMechan
         template: intent.into(),
         entries,
     })
+}
+
+/// Для вендорского рычага `overrideSensorFrameDuration` растягиваем длительность кадра вместе
+/// с длинной выдержкой `ExposurePlan::Sensor`, чтобы CamX не сбрасывал её к 60 к/с; на светлой
+/// сцене и для `VendorAuto` сохраняем номинал потока.
+fn request_mechanism(mechanism: FrameRateMechanism, controls: &RequestControls) -> FrameRateMechanism {
+    match mechanism {
+        FrameRateMechanism::VendorSensorFrameDurationOverride { frame_duration } => {
+            FrameRateMechanism::VendorSensorFrameDurationOverride {
+                frame_duration: effective_frame_duration(frame_duration, controls),
+            }
+        }
+        other => other,
+    }
+}
+
+fn effective_frame_duration(nominal: FrameDuration, controls: &RequestControls) -> FrameDuration {
+    match controls.exposure {
+        ExposurePlan::Sensor { exposure_time, .. } => {
+            let exposure_nanos = u64::try_from(exposure_time.duration().as_nanos()).unwrap_or(u64::MAX);
+            FrameDuration::from_nanos(nominal.as_nanos().max(exposure_nanos))
+        }
+        ExposurePlan::VendorAuto { .. } => nominal,
+    }
 }
 
 /// Записи рычага частоты (`HalDefault` — пусто).
@@ -231,3 +255,7 @@ mod oneshot_tests;
 #[cfg(test)]
 #[path = "request_plan_flash_tests.rs"]
 mod flash_tests;
+
+#[cfg(test)]
+#[path = "request_plan_variable_fps_tests.rs"]
+mod variable_fps_tests;

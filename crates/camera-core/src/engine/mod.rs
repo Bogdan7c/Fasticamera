@@ -51,14 +51,15 @@ mod three_a;
 mod white;
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use camera_contract::auto_exposure::ExposureTrackingPause;
 use camera_contract::availability::CameraUnavailableReason;
 use camera_contract::catalog::CameraCatalog;
 use camera_contract::control::CaptureIntent;
 use camera_contract::ids::CameraId;
 use camera_contract::stream::ConfiguredStream;
-use camera_contract::three_a::FlickerProtectionSetting;
+use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority};
 
 use crate::backend::{BackendEvent, BackendFailure, CameraBackend, DeviceGeneration, SessionGeneration};
 use crate::cadence::CadenceTracker;
@@ -244,6 +245,12 @@ pub struct CameraEngine {
     /// Защита от мерцания, действующая сейчас (старт — из конфига через `ThreeAWiring`). Вне `Desired`
     /// по той же причине: это выбор человека, а не желаемое состояние камеры.
     flicker: FlickerProtectionSetting,
+    /// Политика снижения частоты в темноте, действующая сейчас (старт — из конфига).
+    low_light_priority: LowLightPriority,
+    /// Потолок авто-выдержки в фото-режиме, действующий сейчас (старт — из конфига).
+    photo_auto_max_shutter: Duration,
+    /// Пауза слежения нашего AE (старт — `Running`; раздел CALIBRATE ставит `Paused`).
+    exposure_pause: ExposureTrackingPause,
     last_unavailable: Option<CameraUnavailableReason>,
     events: Vec<CameraEvent>,
     /// После паники внутри итерации бэкенд и внутренности в неизвестном состоянии:
@@ -279,7 +286,12 @@ impl CameraEngine {
             exposure_directives,
             flash_observer,
             flicker,
+            low_light_priority,
+            photo_auto_max_shutter,
         } = wiring;
+        let photo_auto_max_shutter = photo_auto_max_shutter.min(Duration::from_millis(
+            crate::three_a_own::OwnExposureConfig::MAX_PHOTO_AUTO_SHUTTER_MS,
+        ));
         let flash = FlashEngine::new(flash_observer);
         let white = WhiteEngine::new(config.three_a.white, white);
         let mut engine = Self {
@@ -307,12 +319,17 @@ impl CameraEngine {
             standby: StandbyEngine::new(),
             streaming_pause: StreamingPause::default(),
             flicker,
+            low_light_priority,
+            photo_auto_max_shutter,
+            exposure_pause: ExposureTrackingPause::Running,
             last_unavailable: None,
             events: Vec::new(),
             poisoned: false,
         };
         // Стартовая белая (из памяти или запасная) и её прижим к пределам видны с первого статуса.
         engine.flush_white_events();
+        engine.three_a.set_low_light_priority(low_light_priority);
+        engine.three_a.set_photo_auto_max_shutter(photo_auto_max_shutter);
         engine
     }
 
@@ -416,6 +433,7 @@ impl CameraEngine {
     fn three_a_status(&self) -> crate::three_a_status::ThreeAStatus {
         crate::three_a_status::ThreeAStatus {
             flash: self.flash_status(),
+            photo_auto_max_shutter: self.photo_auto_max_shutter,
             white: self.white.status(),
             ..self.three_a.status(&self.desired.three_a)
         }

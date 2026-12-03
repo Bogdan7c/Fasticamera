@@ -79,8 +79,8 @@ pub use facts::{
 pub use layout::{FramingIntent, LayoutConfig, LayoutError, NormalizedScreenRect, ScreenLayout};
 pub use look_view::{LookView, ProblemBanner, ProblemKind};
 pub use mode_behaviour::{
-    CalibrationAvailability, CalibrationSurface, LayoutPolicy, ModeBehaviour, ShutterPresence, ViewfinderPlacement,
-    VolumeKeyRole, WhiteControls, WhiteTrackingHold,
+    CalibrationAvailability, CalibrationSurface, ExposureTrackingHold, LayoutPolicy, ModeBehaviour, ShutterPresence,
+    ViewfinderPlacement, VolumeKeyRole, WhiteControls, WhiteTrackingHold,
 };
 pub use outcome::{ActionOutcome, NoChangeReason, Rejection, RejectionCounters};
 pub use reduce::{ScreenTransition, reduce};

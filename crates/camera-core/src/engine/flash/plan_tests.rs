@@ -17,6 +17,7 @@ fn limits() -> SplitLimits {
         iso_max: 6400,
         shutter_shortest: Duration::from_micros(10),
         shutter_cap: Duration::from_nanos(16_666_667),
+        nominal_frame_duration: Duration::ZERO,
     }
 }
 

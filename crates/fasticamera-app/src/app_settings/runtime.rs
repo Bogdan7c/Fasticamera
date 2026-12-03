@@ -32,11 +32,13 @@ use super::counters::SettingsCounters;
 use super::delivery::{AcknowledgedLevel, Delivery};
 use super::engine_port::EngineSettingsPort;
 use super::translate::{
-    flicker_setting_of, follow_speed_of, lens_shading_control_for, resume_rule_of, still_plan_settings_of,
+    flicker_setting_of, follow_speed_of, lens_shading_control_for, low_light_priority_of, photo_auto_max_shutter_of,
+    resume_rule_of, still_plan_settings_of,
 };
 use crate::still_plan_settings::StillPlanSettingsSource;
 use crate::viewfinder_control::{ControlDelivery, RenderAdjustment, RenderControl};
-use camera_contract::three_a::FlickerProtectionSetting;
+use camera_contract::control::ExposureTime;
+use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority};
 use camera_core::white::{WhiteFollowSpeed as EngineFollowSpeed, WhiteResumeRule};
 use settings_contract::LensShadingSetting;
 
@@ -72,6 +74,8 @@ impl SettingsWiring {
             seen_snapshot: None,
             restore_sent: false,
             flicker: AcknowledgedLevel::new("защита от мерцания"),
+            low_light_priority: AcknowledgedLevel::new("приоритет в темноте"),
+            low_light_max_shutter: AcknowledgedLevel::new("потолок авто-выдержки фото"),
             white_rule: AcknowledgedLevel::new("правило возврата белого"),
             white_speed: AcknowledgedLevel::new("скорость слежения за белым"),
             lens_shading: AcknowledgedLevel::new("коррекция виньетирования"),
@@ -100,6 +104,8 @@ pub struct SettingsRuntime {
     /// Запомненная съёмка этому экрану уже отправлена (один раз за экран).
     restore_sent: bool,
     flicker: AcknowledgedLevel<FlickerProtectionSetting>,
+    low_light_priority: AcknowledgedLevel<LowLightPriority>,
+    low_light_max_shutter: AcknowledgedLevel<ExposureTime>,
     white_rule: AcknowledgedLevel<WhiteResumeRule>,
     white_speed: AcknowledgedLevel<EngineFollowSpeed>,
     lens_shading: AcknowledgedLevel<LensShadingSetting>,
@@ -112,6 +118,8 @@ impl SettingsRuntime {
     pub fn counters(&self) -> SettingsCounters {
         SettingsCounters {
             flicker: self.flicker.counters(),
+            low_light_priority: self.low_light_priority.counters(),
+            low_light_max_shutter: self.low_light_max_shutter.counters(),
             white_rule: self.white_rule.counters(),
             white_speed: self.white_speed.counters(),
             lens_shading: self.lens_shading.counters(),
@@ -168,6 +176,17 @@ impl SettingsRuntime {
             .drive(flicker_setting_of(settings.exposure.flicker), |setting| {
                 engine.set_flicker_protection(setting)
             });
+        self.low_light_priority.drive(
+            low_light_priority_of(
+                settings.exposure.low_light_priority,
+                settings.exposure.low_light_iso_threshold,
+            ),
+            |priority| engine.set_low_light_priority(priority),
+        );
+        self.low_light_max_shutter.drive(
+            photo_auto_max_shutter_of(settings.exposure.low_light_max_shutter),
+            |max_shutter| engine.set_photo_auto_max_shutter(max_shutter),
+        );
         self.white_rule.drive(resume_rule_of(settings.white.on_return), |rule| {
             engine.set_white_resume_rule(rule)
         });

@@ -100,6 +100,8 @@ impl ThreeAEngine {
             },
             // Вспышку собирает `CameraEngine::status`: статусу нужны возможности камеры и поток.
             flash: FlashStatus::default(),
+            // Потолок авто-выдержки фото хранит `CameraEngine` и подставляет в `three_a_status`.
+            photo_auto_max_shutter: std::time::Duration::ZERO,
             // Белую собирает `CameraEngine::status`: её владелец — не 3A.
             white: WhiteStatus::initial(),
         }
@@ -128,6 +130,31 @@ impl ThreeAEngine {
         setting: camera_contract::three_a::FlickerProtectionSetting,
     ) -> crate::three_a_control::PlanRefresh {
         self.exposure.set_flicker_protection(setting)
+    }
+
+    /// Выбор человека «сначала 60 к/с / сначала выдержка» — исполнителю экспозиции.
+    pub(in crate::engine) fn set_low_light_priority(
+        &mut self,
+        priority: camera_contract::three_a::LowLightPriority,
+    ) -> crate::three_a_control::PlanRefresh {
+        self.exposure.set_low_light_priority(priority)
+    }
+
+    /// Потолок авто-выдержки фото — исполнителю экспозиции.
+    pub(in crate::engine) fn set_photo_auto_max_shutter(
+        &mut self,
+        max_shutter: std::time::Duration,
+    ) -> crate::three_a_control::PlanRefresh {
+        self.exposure.set_photo_auto_max_shutter(max_shutter)
+    }
+
+    /// Пауза слежения нашего AE (раздел CALIBRATE) — в ящик рендера и исполнителю.
+    pub(in crate::engine) fn set_exposure_pause(
+        &mut self,
+        pause: camera_contract::auto_exposure::ExposureTrackingPause,
+    ) -> crate::three_a_control::PlanRefresh {
+        self.exposure_directive.update_pause(pause);
+        self.exposure.set_exposure_pause(pause)
     }
 
     /// Намерение могло измениться командой без пересборки запроса — донести его до рендера.

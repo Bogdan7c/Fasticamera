@@ -1,7 +1,8 @@
 //! Сборка главной страницы и страницы «Advanced»: группы, строки, пояснения по моменту вступления в силу.
 
 use settings_contract::{
-    AppSettings, ApplyMoment, FrontMirror, Haptics, PersistenceState, Preserve, SettingItem, SettingsWarning,
+    AppSettings, ApplyMoment, FrontMirror, Haptics, LowLightPrioritySetting, PersistenceState, Preserve, SettingItem,
+    SettingsWarning,
 };
 use ui_kit::list::{CheckState, RowAccessory, SwitchState};
 
@@ -163,27 +164,41 @@ pub(super) fn main_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
     let mut groups = notice_groups(inputs);
 
     groups.push(photo_group(inputs));
-    groups.push(group(
-        &text.groups.exposure,
-        vec![
-            choice_row(
-                SettingItem::Flicker,
-                &items.flicker,
-                labels::flicker_name(values, settings.exposure.flicker).to_owned(),
-            ),
-            choice_row(
-                SettingItem::EvStep,
-                &items.ev_step,
-                labels::ev_step_name(values, settings.exposure.ev_step).to_owned(),
-            ),
-            choice_row(
-                SettingItem::EvRange,
-                &items.ev_range,
-                labels::ev_range_name(values, settings.exposure.ev_range).to_owned(),
-            ),
-        ],
-        None,
+    let mut exposure_rows = vec![
+        choice_row(
+            SettingItem::Flicker,
+            &items.flicker,
+            labels::flicker_name(values, settings.exposure.flicker).to_owned(),
+        ),
+        choice_row(
+            SettingItem::EvStep,
+            &items.ev_step,
+            labels::ev_step_name(values, settings.exposure.ev_step).to_owned(),
+        ),
+        choice_row(
+            SettingItem::EvRange,
+            &items.ev_range,
+            labels::ev_range_name(values, settings.exposure.ev_range).to_owned(),
+        ),
+        choice_row(
+            SettingItem::LowLightPriority,
+            &items.low_light_priority,
+            labels::low_light_priority_name(values, settings.exposure.low_light_priority).to_owned(),
+        ),
+    ];
+    if settings.exposure.low_light_priority == LowLightPrioritySetting::FrameRateFirst {
+        exposure_rows.push(choice_row(
+            SettingItem::LowLightIsoThreshold,
+            &items.low_light_iso_threshold,
+            labels::low_light_iso_threshold_name(values, settings.exposure.low_light_iso_threshold).to_owned(),
+        ));
+    }
+    exposure_rows.push(choice_row(
+        SettingItem::LowLightMaxShutter,
+        &items.low_light_max_shutter,
+        labels::low_light_max_shutter_name(values, settings.exposure.low_light_max_shutter).to_owned(),
     ));
+    groups.push(group(&text.groups.exposure, exposure_rows, None));
     groups.push(group(
         &text.groups.white,
         vec![

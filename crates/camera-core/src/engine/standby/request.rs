@@ -17,7 +17,7 @@ use camera_contract::three_a::AeAfLock;
 
 use crate::exposure_transfer::exposure_transfer;
 use crate::request_controls::{ExposurePlan, FocusPlan, RequestControls};
-use crate::three_a_exposure_limits::{longest_usable_shutter, manual_sensor_ranges};
+use crate::three_a_exposure_limits::{ShutterCapPolicy, longest_usable_shutter, manual_sensor_ranges};
 use crate::three_a_own::{Anchor, SplitLimits, split};
 
 /// Запрос тёплой, как его хочет движок сейчас.
@@ -93,7 +93,8 @@ fn sensor_plan_for(
         iso_min: iso_range.min,
         iso_max: iso_range.max,
         shutter_shortest: shutter_range.shortest,
-        shutter_cap: longest_usable_shutter(shutter_range, frame_duration),
+        shutter_cap: longest_usable_shutter(shutter_range, frame_duration, ShutterCapPolicy::StrictFrameDuration),
+        nominal_frame_duration: std::time::Duration::ZERO,
     };
     // Мерцание тёплой не защищаем: кадры не показываются, а после повышения запрос перестроит 3A.
     let divided = split(product.seconds_iso(), Anchor::Free, limits, None);

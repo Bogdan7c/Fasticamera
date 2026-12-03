@@ -22,14 +22,17 @@
 
 use std::sync::Arc;
 
-use camera_contract::auto_exposure::SignalDelivery;
+use camera_contract::auto_exposure::{ExposureTrackingPause, SignalDelivery};
 use camera_contract::control::ExposureBias;
 use camera_contract::white::WhiteTransition;
 use camera_contract::zoom::{LensIntent, LensIntentChannel, StandbyDemand, ZoomGesture};
 use camera_core::white::WhiteFollowPause;
 use camera_core::{CameraHandle, CommandId, CommandRejected};
 use camera_screen::shutter::{CaptureFailureReason, CaptureOutcome, ShotRequest};
-use camera_screen::{CameraActivityWish, Effect, FramingIntent, ScreenAction, ScreenCameraIntent, WhiteTrackingHold};
+use camera_screen::{
+    CameraActivityWish, Effect, ExposureTrackingHold, FramingIntent, ScreenAction, ScreenCameraIntent,
+    WhiteTrackingHold,
+};
 use look_contract::LookIntent;
 use render_loop::viewfinder::{
     FramingCrop, FramingDestination, NormalizedScreenRect, ViewfinderCommand, ViewfinderFraming,
@@ -41,6 +44,7 @@ use shell_contract::still_media::ShutterSoundService;
 use shell_contract::text_input::TextPurpose;
 
 use crate::app_settings::SettingsRuntime;
+use crate::camera_exposure_hold::ExposureHoldLink;
 use crate::camera_screen_capture::{CaptureService, SubmitOutcome, SubmitRejection};
 use crate::camera_white_effects::{ManualWhiteEdit, PendingWhite, WhiteEffects};
 use crate::camera_white_hold::WhiteHoldLink;
@@ -100,6 +104,10 @@ impl CameraIntentPort for HandleCameraPort {
                 WhiteTrackingHold::Running => WhiteFollowPause::Running,
                 WhiteTrackingHold::PausedForCalibration => WhiteFollowPause::Paused,
             }),
+            ScreenCameraIntent::HoldExposureTracking(hold) => self.handle.set_exposure_pause(match hold {
+                ExposureTrackingHold::Running => ExposureTrackingPause::Running,
+                ExposureTrackingHold::PausedForCalibration => ExposureTrackingPause::Paused,
+            }),
         };
         match sent {
             Ok(command) => CameraIntentOutcome::Sent(command),
@@ -155,6 +163,8 @@ pub struct EffectExecutor {
     white: WhiteEffects,
     /// Пауза слежения за белым: желаемое против принятого (см. [`WhiteHoldLink`]).
     white_hold: WhiteHoldLink,
+    /// Пауза автоэкспозиции в CALIBRATE: желаемое против принятого (см. [`ExposureHoldLink`]).
+    exposure_hold: ExposureHoldLink,
     /// Исполнитель настроек пользователя; `None` — в сборке нет хранилища настроек (тесты, стенды).
     settings: Option<Box<SettingsRuntime>>,
 }
@@ -187,6 +197,7 @@ impl EffectExecutor {
             pending_exposure_bias: None,
             white: WhiteEffects::default(),
             white_hold: WhiteHoldLink::default(),
+            exposure_hold: ExposureHoldLink::default(),
             settings: None,
         }
     }
@@ -292,10 +303,21 @@ impl EffectExecutor {
         self.white_hold.acknowledged()
     }
 
+    /// Каждый кадр: приводит паузу автоэкспозиции в движке к желанию экрана (`ExposureHoldLink`).
+    pub fn drive_exposure_tracking_hold(&mut self, desired: ExposureTrackingHold) {
+        self.exposure_hold.drive(desired, self.targets.camera.as_ref());
+    }
+
+    /// Что движок принял последним по паузе автоэкспозиции; `None` — ещё ничего.
+    pub fn acknowledged_exposure_tracking_hold(&self) -> Option<ExposureTrackingHold> {
+        self.exposure_hold.acknowledged()
+    }
+
     pub fn counters(&self) -> EffectCounters {
         EffectCounters {
             white: self.white.counters(),
             white_hold: self.white_hold.counters(),
+            exposure_hold: self.exposure_hold.counters(),
             settings: self
                 .settings
                 .as_ref()
@@ -365,6 +387,10 @@ impl EffectExecutor {
                 self.white_hold.drive(hold, camera);
                 None
             }
+            ScreenCameraIntent::HoldExposureTracking(hold) => {
+                self.exposure_hold.drive(hold, camera);
+                None
+            }
             ScreenCameraIntent::FocusAndExposeAt(_)
             | ScreenCameraIntent::LockFocusAndExposureAt(_)
             | ScreenCameraIntent::ResetPointOfInterest
@@ -388,8 +414,9 @@ impl EffectExecutor {
             | ScreenCameraIntent::AdjustWhite(_)
             | ScreenCameraIntent::TakeWhite(_)
             | ScreenCameraIntent::FollowWhite(_)
-            // Паузу слежения ведёт `WhiteHoldLink` по уровню (`drive_white_tracking_hold`), не по эффекту.
-            | ScreenCameraIntent::HoldWhiteTracking(_) => None,
+            // Паузу слежения ведёт `WhiteHoldLink` / `ExposureHoldLink` по уровню, не по эффекту.
+            | ScreenCameraIntent::HoldWhiteTracking(_)
+            | ScreenCameraIntent::HoldExposureTracking(_) => None,
         };
         match self.targets.camera.deliver(intent) {
             CameraIntentOutcome::Sent(_) => {

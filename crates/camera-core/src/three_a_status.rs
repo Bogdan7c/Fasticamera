@@ -79,8 +79,10 @@ pub enum AdjustmentReason {
     BelowCameraRange,
     /// Больше максимума камеры — опущено до максимума.
     AboveCameraRange,
-    /// Выдержка длиннее длительности кадра потока (60 к/с → ≤ 16,67 мс).
+    /// Выдержка длиннее длительности кадра потока (видео 60 к/с → ≤ 16,67 мс).
     LimitedByFrameDuration,
+    /// Ручная выдержка фото длиннее потолка живого превью (по умолчанию 1 с).
+    LimitedByPreviewShutterCap,
     /// Округлено до шага HAL (компенсация вендорского AE — 1/6 EV).
     QuantizedToStep,
     /// Камера параметр не поддерживает (например, фокус на фронтальной) — проигнорирован.
@@ -186,6 +188,8 @@ pub struct ThreeAStatus {
     pub counters: ThreeACounters,
     /// Вспышка активной камеры, совет для Auto и последовательность снимка со вспышкой (14d).
     pub flash: FlashStatus,
+    /// Потолок авто-выдержки в фото-режиме (сессия 08d; видео остаётся ограничено кадром).
+    pub photo_auto_max_shutter: Duration,
     /// Белая: действующее значение и происхождение, заявка источнику, память (собирает `CameraEngine::status`).
     pub white: WhiteStatus,
 }
@@ -204,6 +208,9 @@ impl ThreeAStatus {
             last_result: None,
             counters: ThreeACounters::default(),
             flash: FlashStatus::default(),
+            photo_auto_max_shutter: Duration::from_millis(u64::from(
+                crate::three_a_own::OwnExposureConfig::default().photo_auto_max_shutter_ms,
+            )),
             white: WhiteStatus::initial(),
         }
     }

@@ -9,12 +9,15 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use camera_contract::auto_exposure::ExposureTrackingPause;
 use camera_contract::catalog::CameraCatalog;
-use camera_contract::control::{CaptureIntent, ExposureBias, ManualControl, WhiteBalanceSetting};
+use camera_contract::control::{CaptureIntent, ExposureBias, ExposureTime, ManualControl, WhiteBalanceSetting};
 use camera_contract::flash::FlashShotId;
 use camera_contract::ids::{CameraTarget, LensRole};
 use camera_contract::stream::StreamMode;
-use camera_contract::three_a::{ExposureBracket, FlickerProtectionSetting, SensorPoint, ThreeAProfile};
+use camera_contract::three_a::{
+    ExposureBracket, FlickerProtectionSetting, LowLightPriority, SensorPoint, ThreeAProfile,
+};
 use camera_contract::white::{WhiteAdjustment, WhiteSourceId, WhiteTransition};
 
 use crate::command::{CameraCommand, CommandId, CommandRejected};
@@ -266,6 +269,21 @@ impl CameraHandle {
     /// `AlreadyInState`; следующий запрос камеры строится по новому выбору.
     pub fn set_flicker_protection(&self, setting: FlickerProtectionSetting) -> Result<CommandId, CommandRejected> {
         self.send(CameraCommand::SetFlickerProtection { setting })
+    }
+
+    /// Выбрать политику частоты в темноте на лету (сессия 08d).
+    pub fn set_low_light_priority(&self, priority: LowLightPriority) -> Result<CommandId, CommandRejected> {
+        self.send(CameraCommand::SetLowLightPriority { priority })
+    }
+
+    /// Задать потолок авто-выдержки фото на лету (сессия 08d; видео-режим не затрагивает).
+    pub fn set_photo_auto_max_shutter(&self, max_shutter: ExposureTime) -> Result<CommandId, CommandRejected> {
+        self.send(CameraCommand::SetPhotoAutoMaxShutter { max_shutter })
+    }
+
+    /// Поставить слежение нашего AE на паузу или возобновить (раздел CALIBRATE).
+    pub fn set_exposure_pause(&self, pause: ExposureTrackingPause) -> Result<CommandId, CommandRejected> {
+        self.send(CameraCommand::SetExposurePause { pause })
     }
 
     /// Камера не нужна: закрыть и забыть желаемое.

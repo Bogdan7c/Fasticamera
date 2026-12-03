@@ -25,7 +25,7 @@
 
 use camera_contract::auto_exposure::{
     AppliedExposure, CameraTag, ExposureAuthority, ExposureDirective, ExposureProduct, ExposureProposal,
-    MeasurementQuality, MeteredArea, ProposalConvergence,
+    ExposureTrackingPause, MeasurementQuality, MeteredArea, ProposalConvergence,
 };
 use camera_contract::capture_result::SensorTimestamp;
 use camera_contract::three_a::{AeAfLock, ThreeAProfile};
@@ -185,6 +185,13 @@ impl AutoExposureController {
             self.moving = false;
             self.settled_latched = false;
         }
+        if directive.pause != self.directive.pause && directive.pause == ExposureTrackingPause::Running {
+            // Пока пауза стояла (например в CALIBRATE), замеры отбрасывались: при возврате
+            // сбрасываем устаревшую оценку, чтобы экспозиция дождалась свежего замера сцены.
+            self.scene = None;
+            self.moving = false;
+            self.settled_latched = false;
+        }
         self.directive = directive;
     }
 
@@ -243,7 +250,7 @@ impl AutoExposureController {
             self.counters.ignored_manual += 1;
             return IngestOutcome::IgnoredManual;
         }
-        if self.lock == LockPhase::Holding {
+        if self.directive.pause == ExposureTrackingPause::Paused || self.lock == LockPhase::Holding {
             self.counters.ignored_holding += 1;
             return IngestOutcome::IgnoredHolding;
         }
@@ -272,7 +279,9 @@ impl AutoExposureController {
         if self.last_advance.is_none_or(|last| sensor_timestamp > last) {
             self.last_advance = Some(sensor_timestamp);
         }
-        if self.directive.authority == ExposureAuthority::Manual {
+        if self.directive.authority == ExposureAuthority::Manual
+            || self.directive.pause == ExposureTrackingPause::Paused
+        {
             return;
         }
         self.update_lock_phase(sensor_timestamp);
@@ -298,7 +307,9 @@ impl AutoExposureController {
     /// `measured_on` — камера кадра, по которому идёт замер: предложение несёт её, чтобы движок не принял
     /// замер другой (одновременно стримящей) камеры.
     pub fn proposal(&mut self, sensor_timestamp: SensorTimestamp, measured_on: CameraTag) -> Option<ExposureProposal> {
-        if self.directive.authority == ExposureAuthority::Manual {
+        if self.directive.authority == ExposureAuthority::Manual
+            || self.directive.pause == ExposureTrackingPause::Paused
+        {
             return None;
         }
         let (current, scene) = (self.smoothed_log2?, self.scene?);

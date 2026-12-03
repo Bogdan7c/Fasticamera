@@ -14,7 +14,7 @@ use super::super::{CameraEngine, LOG_TARGET};
 use super::plan::{FlashPlanInputs, plan_flash_frame};
 use super::{FlashRun, Preflash, PreflashExposure, Stage};
 use crate::request_controls::ExposurePlan;
-use crate::three_a_exposure_limits::{longest_usable_shutter, manual_sensor_ranges};
+use crate::three_a_exposure_limits::{ShutterCapPolicy, longest_usable_shutter, manual_sensor_ranges};
 use crate::three_a_own::{Anchor, SplitLimits, split};
 use camera_contract::control::{ExposureTime, Iso};
 
@@ -55,7 +55,8 @@ impl CameraEngine {
             iso_min: iso_range.min,
             iso_max: iso_range.max,
             shutter_shortest: shutter_range.shortest,
-            shutter_cap: longest_usable_shutter(shutter_range, frame_duration),
+            shutter_cap: longest_usable_shutter(shutter_range, frame_duration, ShutterCapPolicy::StrictFrameDuration),
+            nominal_frame_duration: Duration::ZERO,
         })
     }
 

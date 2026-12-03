@@ -2,8 +2,9 @@
 //! в строку для страницы, поэтому главная страница и подстраницы называют вариант одинаково.
 
 use settings_contract::{
-    AppSettings, BuiltinLook, EvRange, EvStep, FlickerProtection, LensShadingSetting, MediaFolder, MeteringOwner,
-    PhotoFormat, SeriesLength, ShadingStrength, StartupPreset, ThumbSide, WhiteFollowSpeed, WhiteOnReturn,
+    AppSettings, BuiltinLook, EvRange, EvStep, FlickerProtection, LensShadingSetting, LowLightIsoThreshold,
+    LowLightMaxShutter, LowLightPrioritySetting, MediaFolder, MeteringOwner, PhotoFormat, SeriesLength,
+    ShadingStrength, StartupPreset, ThumbSide, WhiteFollowSpeed, WhiteOnReturn,
 };
 
 use super::text::{SettingsPageText, ValueTexts};
@@ -35,6 +36,32 @@ pub(super) fn ev_range_name(values: &ValueTexts, range: EvRange) -> &str {
     match range {
         EvRange::TwoStops => &values.ev_range_two,
         EvRange::ThreeStops => &values.ev_range_three,
+    }
+}
+
+pub(super) fn low_light_priority_name(values: &ValueTexts, priority: LowLightPrioritySetting) -> &str {
+    match priority {
+        LowLightPrioritySetting::FrameRateFirst => &values.low_light_keep_fps,
+        LowLightPrioritySetting::ShutterFirst => &values.low_light_longer_shutter,
+    }
+}
+
+pub(super) fn low_light_iso_threshold_name(values: &ValueTexts, threshold: LowLightIsoThreshold) -> &str {
+    match threshold {
+        LowLightIsoThreshold::Iso200 => &values.low_light_iso_200,
+        LowLightIsoThreshold::Iso400 => &values.low_light_iso_400,
+        LowLightIsoThreshold::Iso800 => &values.low_light_iso_800,
+        LowLightIsoThreshold::Iso1600 => &values.low_light_iso_1600,
+    }
+}
+
+pub(super) fn low_light_max_shutter_name(values: &ValueTexts, limit: LowLightMaxShutter) -> &str {
+    match limit {
+        LowLightMaxShutter::Fps30 => &values.low_light_shutter_30,
+        LowLightMaxShutter::Fps20 => &values.low_light_shutter_20,
+        LowLightMaxShutter::Fps15 => &values.low_light_shutter_15,
+        LowLightMaxShutter::Fps10 => &values.low_light_shutter_10,
+        LowLightMaxShutter::Fps5 => &values.low_light_shutter_5,
     }
 }
 

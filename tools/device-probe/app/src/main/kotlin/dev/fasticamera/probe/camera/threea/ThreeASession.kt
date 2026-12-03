@@ -30,9 +30,14 @@ data class ThreeASessionConfig(
     val companionTargeted: Boolean = true,
     /** Публичный AE target fps [N,N] (сессионный параметр и в каждом запросе); null — не задавать. */
     val aeTargetFps: Int? = null,
+    /** Явный диапазон AE target fps [min, max]; имеет приоритет над [aeTargetFps]. */
+    val aeTargetFpsRange: android.util.Range<Int>? = null,
     /** Вендорские сессионные параметры (SessionConfiguration.sessionParameters). */
     val sessionVendorKeys: List<VendorKeyValue> = emptyList(),
-)
+) {
+    val effectiveAeTargetFpsRange: android.util.Range<Int>?
+        get() = aeTargetFpsRange ?: aeTargetFps?.let { android.util.Range(it, it) }
+}
 
 /**
  * Жизненный цикл одной RAW-only сессии и фабрика запросов.
@@ -48,6 +53,12 @@ class ThreeASession private constructor(
     private val callbackHandler: Handler,
 ) {
 
+    /** Наличие вендорского переопределения длительности кадра (CamX `overrideSensorFrameDuration`). */
+    val hasVendorFrameDurationOverride: Boolean
+        get() = config.perRequestVendorKeys.any {
+            it.name == "org.quic.camera.manualExposure.overrideSensorFrameDuration"
+        }
+
     /** Любое исключение Camera2 пробрасывается: сценарий пишет его в JSONL как ошибку фазы. */
     fun newRequest(tag: ThreeATag, configure: (CaptureRequest.Builder) -> Unit = {}): CaptureRequest {
         val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
@@ -58,7 +69,7 @@ class ThreeASession private constructor(
         builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
         builder.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
         builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
-        config.aeTargetFps?.let { builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, android.util.Range(it, it)) }
+        config.effectiveAeTargetFpsRange?.let { builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
         config.perRequestVendorKeys.forEach { it.applyTo(builder) }
         configure(builder)
         builder.setTag(tag)
@@ -104,9 +115,10 @@ class ThreeASession private constructor(
 
         /** Сессионные параметры: AE fps range — сессионный ключ, по нему HAL выбирает режим сенсора. */
         private fun sessionParameters(device: CameraDevice, config: ThreeASessionConfig): CaptureRequest? {
-            if (config.aeTargetFps == null && config.sessionVendorKeys.isEmpty()) return null
+            val fpsRange = config.effectiveAeTargetFpsRange
+            if (fpsRange == null && config.sessionVendorKeys.isEmpty()) return null
             val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
-            config.aeTargetFps?.let { builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, android.util.Range(it, it)) }
+            fpsRange?.let { builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
             config.sessionVendorKeys.forEach { it.applyTo(builder) }
             return builder.build()
         }

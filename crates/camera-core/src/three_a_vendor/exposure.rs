@@ -10,7 +10,7 @@ use camera_contract::three_a::{AeAfLock, ExposureCompensationSupport, LockSuppor
 use crate::command::UnsupportedThreeA;
 use crate::request_controls::ExposurePlan;
 use crate::three_a_control::{ExposureController, ExposureDecision, PlanRefresh, ThreeAContext};
-use crate::three_a_exposure_limits::plan_manual_sensor;
+use crate::three_a_exposure_limits::{DEFAULT_MANUAL_PREVIEW_SHUTTER_CAP, plan_manual_sensor};
 use crate::three_a_status::{AdjustmentReason, ControlAdjustment, ControlParameter};
 
 /// Допуск, с которым дробное число шагов компенсации считается целым. `ExposureBias` хранится
@@ -28,7 +28,9 @@ impl ExposureController for VendorExposure {
         let controls = &context.intent.controls;
         match (controls.iso, controls.shutter) {
             (Control::Auto, Control::Auto) => plan_vendor_auto(context),
-            (Control::Manual(iso), Control::Manual(shutter)) => plan_manual_sensor(context, iso, shutter),
+            (Control::Manual(iso), Control::Manual(shutter)) => {
+                plan_manual_sensor(context, iso, shutter, DEFAULT_MANUAL_PREVIEW_SHUTTER_CAP)
+            }
             // Вендорский AE не умеет «одно вручную, другое само»; подмена любой из сторон
             // скрыла бы от пользователя, что его значение не применено (решение 63).
             (Control::Auto, Control::Manual(_)) | (Control::Manual(_), Control::Auto) => {

@@ -3,7 +3,7 @@
 
 #![allow(clippy::unwrap_used, reason = "в тестах падение — сигнал провала")]
 
-use camera_contract::auto_exposure::MeteredArea;
+use camera_contract::auto_exposure::{ExposureTrackingPause, MeteredArea};
 
 use super::tests::{
     above, controller, directive, measured, run_frames, started_at, ts, video, whole_frame_measurement,
@@ -158,4 +158,39 @@ fn the_measurement_phase_stays_cold_until_the_first_reliable_estimate_of_the_str
     // Новый поток начинает холодный старт заново.
     controller.begin_stream();
     assert_eq!(controller.measurement_phase(), MeasurementPhase::ColdStart);
+}
+
+#[test]
+fn exposure_tracking_pause_freezes_target_and_resumes_only_on_fresh_measurement() {
+    let mut controller = started_at(directive(), 0.01);
+    let frozen = controller.target_log2().unwrap();
+    let initial_ignored = controller.counters().ignored_holding;
+
+    controller.set_directive(ExposureDirective {
+        pause: ExposureTrackingPause::Paused,
+        ..directive()
+    });
+    assert_eq!(
+        controller.ingest(&whole_frame_measurement(1, above(0.01, 2.5))),
+        IngestOutcome::IgnoredHolding
+    );
+    assert_eq!(controller.counters().ignored_holding, initial_ignored + 1);
+    assert!(controller.last_observed_log2().is_some());
+    controller.advance(ts(1));
+    assert_eq!(controller.target_log2().unwrap(), frozen);
+    assert!(controller.proposal(ts(1), test_camera()).is_none());
+
+    // Снятие паузы не тащит цель к устаревшей сцене до прихода свежего замера.
+    controller.set_directive(directive());
+    run_frames(&mut controller, 2, 120);
+    assert_eq!(controller.target_log2().unwrap(), frozen);
+    assert!(controller.proposal(ts(120), test_camera()).is_none());
+
+    // Свежий замер возобновляет слежение и публикует новое предложение.
+    assert_eq!(
+        controller.ingest(&whole_frame_measurement(121, above(0.01, 2.5))),
+        IngestOutcome::Accepted
+    );
+    run_frames(&mut controller, 121, 300);
+    assert!((controller.target_log2().unwrap() - frozen - 2.5).abs() < 0.05);
 }

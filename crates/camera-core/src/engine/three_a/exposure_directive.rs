@@ -7,7 +7,8 @@
 //! рендер считает остаточную цифровую подтяжку, пока сенсор догоняет новую экспозицию.
 
 use camera_contract::auto_exposure::{
-    AppliedExposure, CarriedSceneExposure, ExposureAuthority, ExposureDirective, ExposureProduct, ProductReach,
+    AppliedExposure, CarriedSceneExposure, ExposureAuthority, ExposureDirective, ExposureProduct,
+    ExposureTrackingPause, ProductReach,
 };
 use camera_contract::control::{Control, ManualControl};
 use camera_contract::flash::FlashDirective;
@@ -24,6 +25,8 @@ pub(super) struct ExposurePublisher {
     /// Часть указания про вспышку: живёт дольше намерения и запроса (как `stream_start`), поэтому
     /// указание, пересобранное из намерения после любой команды, её не сбрасывает.
     flash: FlashDirective,
+    /// Пауза слежения (раздел CALIBRATE): тоже живёт дольше намерения и запроса.
+    pause: ExposureTrackingPause,
 }
 
 impl ExposurePublisher {
@@ -32,6 +35,7 @@ impl ExposurePublisher {
             slot,
             last_published: None,
             flash: FlashDirective::INACTIVE,
+            pause: ExposureTrackingPause::Running,
         }
     }
 
@@ -42,6 +46,7 @@ impl ExposurePublisher {
         self.publish_directive_if_changed(ExposureDirective {
             stream_start,
             flash: self.flash,
+            pause: self.pause,
             ..directive_for(intent, applied)
         });
     }
@@ -54,6 +59,13 @@ impl ExposurePublisher {
             flash: self.flash,
             ..base
         });
+    }
+
+    /// Изменить паузу слежения и опубликовать указание, если оно изменилось.
+    pub(super) fn update_pause(&mut self, pause: ExposureTrackingPause) {
+        self.pause = pause;
+        let base = self.last_published.unwrap_or(ExposureDirective::DEFAULT);
+        self.publish_directive_if_changed(ExposureDirective { pause, ..base });
     }
 
     /// Сообщить рендеру, какую экспозицию ожидать от НОВОГО потока до его первого замера (`None` — ожидать
@@ -96,6 +108,7 @@ pub(super) fn directive_for(intent: &ThreeAIntent, applied: Option<AppliedExposu
     ExposureDirective {
         metering: intent.point,
         lock: intent.lock,
+        pause: ExposureTrackingPause::Running,
         profile: intent.profile,
         authority: authority_of(&intent.controls),
         bias: intent.controls.exposure_bias,

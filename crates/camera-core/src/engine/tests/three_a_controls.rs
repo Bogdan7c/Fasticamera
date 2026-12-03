@@ -104,10 +104,21 @@ fn iso_above_camera_maximum_is_lowered() {
 }
 
 #[test]
-fn shutter_longer_than_the_60_fps_frame_is_limited_to_the_frame() {
+fn shutter_longer_than_the_60_fps_frame_is_allowed_in_photo_and_limited_in_video() {
     let mut rig = streaming_rig();
     rig.send(CameraCommand::ApplyControls {
         controls: fully_manual(100, Duration::from_millis(100)),
+    });
+    assert!(matches!(
+        current_plan(&rig).exposure,
+        ExposurePlan::Sensor { exposure_time, .. }
+            if exposure_time.duration() == Duration::from_millis(100)
+    ));
+    assert!(adjustment_events(&rig.fresh_events()).is_empty());
+
+    let _ = rig.fresh_events();
+    rig.send(CameraCommand::SetThreeAProfile {
+        profile: ThreeAProfile::Video,
     });
     let frame = mode_raw10_60().frame_rate.frame_duration().as_duration();
     assert!(matches!(

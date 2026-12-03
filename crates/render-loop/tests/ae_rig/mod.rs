@@ -559,6 +559,7 @@ impl AeRig {
                 }),
             stream_start: None,
             flash: camera_contract::flash::FlashDirective::INACTIVE,
+            ..ExposureDirective::DEFAULT
         });
     }
 

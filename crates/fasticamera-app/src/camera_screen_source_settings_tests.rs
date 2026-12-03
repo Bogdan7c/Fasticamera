@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use app_config::{LegacyWhiteSource, SettingsStore, StoreConfig};
-use camera_contract::control::ExposureBias;
-use camera_contract::three_a::{FlickerProtectionSetting, MainsFrequency};
+use camera_contract::control::{ExposureBias, ExposureTime};
+use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority, MainsFrequency};
 use camera_core::StreamingPause;
 use camera_core::white::{WhiteFollowSpeed, WhiteResumeRule};
 use camera_screen::modes::CaptureMode;
@@ -16,8 +16,9 @@ use camera_screen::{CameraFacts, CameraPresence, ScreenAction};
 use isp_model::lens_shading::LensShadingControl;
 use render_loop::viewfinder::ViewfinderCommand;
 use settings_contract::{
-    EncoderQuality, ExposureBiasEv, FlickerProtection, Haptics, LensShadingSetting, PhotoFormat, Preserve,
-    RememberedAspect, RememberedRaw, SettingChange, ShootingMemory, TimerSeconds, TimerSlotsDraft,
+    EncoderQuality, ExposureBiasEv, FlickerProtection, Haptics, LensShadingSetting, LowLightIsoThreshold,
+    LowLightMaxShutter, LowLightPrioritySetting, PhotoFormat, Preserve, RememberedAspect, RememberedRaw, SettingChange,
+    ShootingMemory, TimerSeconds, TimerSlotsDraft,
 };
 use still_contract::plan::PrimaryFormat;
 
@@ -32,6 +33,8 @@ use crate::viewfinder_control::{ControlDelivery, RenderAdjustment, RenderControl
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum EngineCall {
     Flicker(FlickerProtectionSetting),
+    LowLight(LowLightPriority),
+    MaxShutter(ExposureTime),
     Rule(WhiteResumeRule),
     Speed(WhiteFollowSpeed),
     Pause(StreamingPause),
@@ -80,6 +83,26 @@ impl FakeEngine {
             .collect()
     }
 
+    fn low_lights(&self) -> Vec<LowLightPriority> {
+        self.calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                EngineCall::LowLight(priority) => Some(priority),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn max_shutters(&self) -> Vec<ExposureTime> {
+        self.calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                EngineCall::MaxShutter(max_shutter) => Some(max_shutter),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn answer_with(&self, answer: Delivery) {
         *self.answer.lock().expect("замок") = answer;
     }
@@ -90,6 +113,12 @@ struct SharedEngine(Arc<FakeEngine>);
 impl EngineSettingsPort for SharedEngine {
     fn set_flicker_protection(&self, setting: FlickerProtectionSetting) -> Delivery {
         self.0.record(EngineCall::Flicker(setting))
+    }
+    fn set_low_light_priority(&self, priority: LowLightPriority) -> Delivery {
+        self.0.record(EngineCall::LowLight(priority))
+    }
+    fn set_photo_auto_max_shutter(&self, max_shutter: ExposureTime) -> Delivery {
+        self.0.record(EngineCall::MaxShutter(max_shutter))
     }
     fn set_white_resume_rule(&self, rule: WhiteResumeRule) -> Delivery {
         self.0.record(EngineCall::Rule(rule))
@@ -669,4 +698,28 @@ fn a_restored_ev_arriving_before_the_camera_is_live_reaches_the_camera_when_it_b
         "новый экран тоже получил запомненную съёмку"
     );
     let _ = CaptureMode::Photo;
+}
+
+#[test]
+fn low_light_priority_and_iso_limit_changes_reach_the_engine_live() {
+    let mut stand = Stand::start(memory_store());
+    stand.open_settings_page();
+    stand.change(SettingChange::LowLightIsoThreshold(LowLightIsoThreshold::Iso400));
+    stand.change(SettingChange::LowLightPriority(LowLightPrioritySetting::ShutterFirst));
+    stand.change(SettingChange::LowLightMaxShutter(LowLightMaxShutter::Fps5));
+    assert_eq!(
+        stand.engine.low_lights(),
+        vec![
+            LowLightPriority::FrameRateFirst { iso_threshold: 800 },
+            LowLightPriority::FrameRateFirst { iso_threshold: 400 },
+            LowLightPriority::ShutterFirst,
+        ]
+    );
+    assert_eq!(
+        stand.engine.max_shutters(),
+        vec![
+            ExposureTime::new(Duration::from_millis(50)).expect("50 ms"),
+            ExposureTime::new(Duration::from_millis(200)).expect("200 ms"),
+        ]
+    );
 }

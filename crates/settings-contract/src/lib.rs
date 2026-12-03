@@ -24,7 +24,10 @@ mod white;
 pub use advanced::{AdvancedSettings, LensShadingSetting, MediaFolder, MeteringOwner, ShadingStrength};
 pub use aids::{Aid, FeedbackSettings, FramingAids, Haptics};
 pub use change::{ApplyMoment, RejectionReason, SettingChange, SettingItem, SettingRejected};
-pub use exposure::{EvRange, EvStep, ExposureSettings, FlickerProtection};
+pub use exposure::{
+    EvRange, EvStep, ExposureSettings, FlickerProtection, LowLightIsoThreshold, LowLightMaxShutter,
+    LowLightPrioritySetting,
+};
 pub use look::{BuiltinLook, LookSettings, StartupPreset, UserPresetKey};
 pub use photo::{FrontMirror, PhotoFormat, PhotoSettings};
 pub use preserve::{Preserve, PreserveSettings, RememberedAspect, RememberedRaw, RestoredShooting, ShootingMemory};

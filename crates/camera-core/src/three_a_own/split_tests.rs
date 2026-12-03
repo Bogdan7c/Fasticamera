@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use super::split::{Anchor, Split, SplitLimits, split};
+use camera_contract::three_a::LowLightPriority;
+
+use super::split::{Anchor, LowLightShutterState, Split, SplitLimits, next_low_light_state, split, split_with_policy};
 
 const PERIOD_50HZ: Duration = Duration::from_millis(10);
 const PERIOD_60HZ: Duration = Duration::from_nanos(8_333_333);
@@ -14,6 +16,7 @@ fn limits() -> SplitLimits {
         iso_max: 6_400,
         shutter_shortest: Duration::from_micros(100),
         shutter_cap: Duration::from_nanos(16_666_667),
+        nominal_frame_duration: Duration::ZERO,
     }
 }
 
@@ -154,6 +157,7 @@ fn degenerate_camera_limits_do_not_panic() {
         iso_max: 0,
         shutter_shortest: Duration::ZERO,
         shutter_cap: Duration::ZERO,
+        nominal_frame_duration: Duration::ZERO,
     };
     let divided = split(f64::MAX, Anchor::Free, broken, Some(PERIOD_50HZ));
     assert_eq!(divided.iso, 0);
@@ -182,4 +186,160 @@ fn fixed_iso_rounds_to_the_nearest_period_multiple_but_free_split_rounds_down() 
     let free = split(0.95, Anchor::Free, roomy, Some(PERIOD_50HZ));
     assert_eq!(free.shutter, PERIOD_50HZ);
     assert_eq!(free.iso, 95);
+}
+
+#[test]
+fn frame_rate_first_vs_shutter_first_and_50hz_low_light_steps() {
+    let photo_limits = SplitLimits {
+        shutter_cap: Duration::from_millis(50),
+        nominal_frame_duration: Duration::from_nanos(16_666_667),
+        ..limits()
+    };
+    let priority = LowLightPriority::FrameRateFirst { iso_threshold: 800 };
+
+    // При яркости в зоне 60 к/с (8 с·ISO): держим 10 мс × ISO 800 при FrameRateFirst,
+    // тогда как ShutterFirst сразу вытягивает выдержку до 50 мс при ISO 160.
+    let fast = split_with_policy(
+        8.0,
+        Anchor::Free,
+        photo_limits,
+        Some(PERIOD_50HZ),
+        priority,
+        LowLightShutterState::FastFrameRate,
+    );
+    assert_eq!(fast.shutter, PERIOD_50HZ);
+    assert_eq!(fast.iso, 800);
+
+    let shutter_first = split_with_policy(
+        8.0,
+        Anchor::Free,
+        photo_limits,
+        Some(PERIOD_50HZ),
+        LowLightPriority::ShutterFirst,
+        LowLightShutterState::ExtendedShutter,
+    );
+    assert_eq!(shutter_first.shutter, Duration::from_millis(50));
+    assert_eq!(shutter_first.iso, 160);
+
+    // Ступени 50 Гц в ExtendedShutter с порогом ISO 800: 20, 30, 40, 50 мс.
+    for (target, expected_ms, expected_iso) in [
+        (20.0, 20, 1_000),
+        (24.0, 30, 800),
+        (32.0, 40, 800),
+        (40.0, 50, 800),
+        (80.0, 50, 1_600),
+    ] {
+        let step = split_with_policy(
+            target,
+            Anchor::Free,
+            photo_limits,
+            Some(PERIOD_50HZ),
+            priority,
+            LowLightShutterState::ExtendedShutter,
+        );
+        assert_eq!(step.shutter, Duration::from_millis(expected_ms), "target={target}");
+        assert_eq!(step.iso, expected_iso, "target={target}");
+        assert_close(step.product_seconds_iso(), target, "непрерывность произведения");
+    }
+}
+
+#[test]
+fn low_light_hysteresis_prevents_oscillation_with_and_without_flicker() {
+    let photo_limits = SplitLimits {
+        shutter_cap: Duration::from_millis(50),
+        nominal_frame_duration: Duration::from_nanos(16_666_667),
+        ..limits()
+    };
+    let priority = LowLightPriority::FrameRateFirst { iso_threshold: 800 };
+
+    // С защитой 50 Гц: граница у 20 мс × 800 = 16,0; с полосой ±0,125 EV пороги ≈ 14,67 и 17,45.
+    assert_eq!(
+        next_low_light_state(
+            LowLightShutterState::FastFrameRate,
+            16.5,
+            photo_limits,
+            Some(PERIOD_50HZ),
+            priority,
+            0.25,
+        ),
+        LowLightShutterState::FastFrameRate
+    );
+    let entered = next_low_light_state(
+        LowLightShutterState::FastFrameRate,
+        18.0,
+        photo_limits,
+        Some(PERIOD_50HZ),
+        priority,
+        0.25,
+    );
+    assert_eq!(entered, LowLightShutterState::ExtendedShutter);
+    // Внутри гистерезиса возврата нет.
+    assert_eq!(
+        next_low_light_state(
+            LowLightShutterState::ExtendedShutter,
+            15.5,
+            photo_limits,
+            Some(PERIOD_50HZ),
+            priority,
+            0.25,
+        ),
+        LowLightShutterState::ExtendedShutter
+    );
+    assert_eq!(
+        next_low_light_state(
+            LowLightShutterState::ExtendedShutter,
+            14.0,
+            photo_limits,
+            Some(PERIOD_50HZ),
+            priority,
+            0.25,
+        ),
+        LowLightShutterState::FastFrameRate
+    );
+
+    // Без защиты от мерцания: выход гладкий на 16,667 мс × 800 ≈ 13,33, вход ≈ 15,86.
+    assert_eq!(
+        next_low_light_state(
+            LowLightShutterState::FastFrameRate,
+            14.5,
+            photo_limits,
+            None,
+            priority,
+            0.25,
+        ),
+        LowLightShutterState::FastFrameRate
+    );
+    assert_eq!(
+        next_low_light_state(
+            LowLightShutterState::FastFrameRate,
+            16.5,
+            photo_limits,
+            None,
+            priority,
+            0.25,
+        ),
+        LowLightShutterState::ExtendedShutter
+    );
+    assert_eq!(
+        next_low_light_state(
+            LowLightShutterState::ExtendedShutter,
+            14.5,
+            photo_limits,
+            None,
+            priority,
+            0.25,
+        ),
+        LowLightShutterState::ExtendedShutter
+    );
+    assert_eq!(
+        next_low_light_state(
+            LowLightShutterState::ExtendedShutter,
+            13.0,
+            photo_limits,
+            None,
+            priority,
+            0.25,
+        ),
+        LowLightShutterState::FastFrameRate
+    );
 }
