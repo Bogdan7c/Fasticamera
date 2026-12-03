@@ -1,5 +1,7 @@
 // Проход 1a слитого шумодава напрямую от RAW10/RAW16 (группа 32×4, 0 Б SLM для HotPixels):
 //   * вычисляет уровни (`divide_correctly_rounded`, SignedBelowBlack) + виньетирование + ББ;
+//   * при `#ifdef FUSED_RAW_AREA_BOX` делает сепарабельное area-box усреднение по фазам CFA;
+//   * иначе читает ячейки 1:1 начиная со смещения `preview_cells_and_virtual.zw`;
 //   * при `#ifdef FUSED_RAW_AWB` считает точную статистику AWB/AE ДО HotPixels;
 //   * при `is_restart != 0` пишет `memory_out` + `count_out`, иначе `current_dn_out`, а также `current_flags_out`.
 // Поиск редких горячих/холодных/битых пикселей вынесен в отдельный проход `fused_hot_detect.comp`.
@@ -10,7 +12,7 @@ layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
 layout(constant_id = 2) const bool AWB_GROUPS_IN_ONE_TILE = false;
 #endif
 
-// Зеркало `isp_vulkan::viewfinder::front_pass::uniforms::ViewfinderFrontParams` (144 байта).
+// Зеркало `isp_vulkan::viewfinder::front_pass::uniforms::ViewfinderFrontParams` (176 байт, 11 строк).
 layout(set = 0, binding = 1, std140) uniform ViewfinderFrontParams {
     uvec4 source_area;
     uvec4 valid_extent_and_policy;
@@ -21,6 +23,8 @@ layout(set = 0, binding = 1, std140) uniform ViewfinderFrontParams {
     uvec4 awb_grid;
     vec4 awb_thresholds;
     uvec4 channel_of_position;
+    uvec4 preview_cells_and_virtual;
+    vec4 preview_scale;
 } front;
 
 layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D current_dn_out;
@@ -68,9 +72,15 @@ bool is_saturated_sample(float normalized) {
 }
 
 uvec2 front_tile_of_cell(uvec2 crop_cell) {
+#ifdef FUSED_RAW_AREA_BOX
+    return uvec2(
+        crop_cell.x * front.awb_grid.x / front.preview_cells_and_virtual.x,
+        crop_cell.y * front.awb_grid.y / front.preview_cells_and_virtual.y);
+#else
     return uvec2(
         crop_cell.x * front.awb_grid.x / front.crop_cells.z,
         crop_cell.y * front.awb_grid.y / front.crop_cells.w);
+#endif
 }
 
 uint awb_global_word(uvec2 tile, uint field) {
@@ -182,15 +192,17 @@ void accumulate_awb_group_in_one_tile(bool in_crop, uvec2 tile, vec4 normalized,
 }
 #endif
 
-vec4 fhp_eval_raw_cell(
-    uvec2 cell,
+vec4 fhp_eval_shading_and_clip(
+    uvec2 virt_cell,
+    vec4 signed_linear,
+    bool any_raw_sat,
     out vec4 out_gains,
     out float out_clip,
     out vec4 out_awb_norm,
     out vec4 out_awb_corr
 ) {
-    uint x0 = cell.x * 2u;
-    uint y0 = cell.y * 2u;
+    uint x0 = virt_cell.x * 2u;
+    uint y0 = virt_cell.y * 2u;
     bool shaded = lens_shading_enabled();
     vec4 map_gains = vec4(1.0);
     if (shaded) {
@@ -201,14 +213,6 @@ vec4 fhp_eval_raw_cell(
     float clip_level = (front.valid_extent_and_policy.z != 0u)
         ? lens_shading_white_level(map_gains, front.white_and_gains.yzw)
         : 1.0;
-
-    uvec2 frame_origin = front.source_area.xy + uvec2(x0, y0);
-    uvec4 raw_cell = front_read_raw_cell(frame_origin);
-
-    precise float sl0 = divide_correctly_rounded(float(raw_cell.x) - front.black_levels.x, front.level_ranges.x);
-    precise float sl1 = divide_correctly_rounded(float(raw_cell.y) - front.black_levels.y, front.level_ranges.y);
-    precise float sl2 = divide_correctly_rounded(float(raw_cell.z) - front.black_levels.z, front.level_ranges.z);
-    precise float sl3 = divide_correctly_rounded(float(raw_cell.w) - front.black_levels.w, front.level_ranges.w);
 
     uint c0 = front.channel_of_position.x;
     uint c1 = front.channel_of_position.y;
@@ -225,17 +229,12 @@ vec4 fhp_eval_raw_cell(
     float wb2 = front.white_and_gains[1u + c2];
     float wb3 = front.white_and_gains[1u + c3];
 
-    precise float sh0 = shaded ? (sl0 * s0) : sl0;
-    precise float sh1 = shaded ? (sl1 * s1) : sl1;
-    precise float sh2 = shaded ? (sl2 * s2) : sl2;
-    precise float sh3 = shaded ? (sl3 * s3) : sl3;
+    precise float sh0 = shaded ? (signed_linear.x * s0) : signed_linear.x;
+    precise float sh1 = shaded ? (signed_linear.y * s1) : signed_linear.y;
+    precise float sh2 = shaded ? (signed_linear.z * s2) : signed_linear.z;
+    precise float sh3 = shaded ? (signed_linear.w * s3) : signed_linear.w;
 
-    precise float g0 = s0 * wb0;
-    precise float g1 = s1 * wb1;
-    precise float g2 = s2 * wb2;
-    precise float g3 = s3 * wb3;
-
-    out_gains = vec4(g0, g1, g2, g3);
+    out_gains = vec4(s0 * wb0, s1 * wb1, s2 * wb2, s3 * wb3);
     out_clip = clip_level;
 
     precise float b0 = min(sh0 * wb0, clip_level);
@@ -243,15 +242,109 @@ vec4 fhp_eval_raw_cell(
     precise float b2 = min(sh2 * wb2, clip_level);
     precise float b3 = min(sh3 * wb3, clip_level);
 
-    precise float n0 = max(sl0, 0.0);
-    precise float n1 = max(sl1, 0.0);
-    precise float n2 = max(sl2, 0.0);
-    precise float n3 = max(sl3, 0.0);
+    precise float n0 = any_raw_sat ? front.awb_thresholds.x : max(signed_linear.x, 0.0);
+    precise float n1 = any_raw_sat ? front.awb_thresholds.x : max(signed_linear.y, 0.0);
+    precise float n2 = any_raw_sat ? front.awb_thresholds.x : max(signed_linear.z, 0.0);
+    precise float n3 = any_raw_sat ? front.awb_thresholds.x : max(signed_linear.w, 0.0);
     out_awb_norm = vec4(n0, n1, n2, n3);
     out_awb_corr = shaded ? vec4(n0 * s0, n1 * s1, n2 * s2, n3 * s3) : out_awb_norm;
 
     return vec4(b0, b1, b2, b3);
 }
+
+#ifdef FUSED_RAW_AREA_BOX
+vec4 fhp_eval_area_box_cell(
+    uvec2 cell,
+    out vec4 out_gains,
+    out float out_clip,
+    out vec4 out_awb_norm,
+    out vec4 out_awb_corr
+) {
+    uint src_crop_x0 = front.crop_cells.x;
+    uint src_crop_y0 = front.crop_cells.y;
+    uint src_crop_cw = front.crop_cells.z;
+    uint src_crop_ch = front.crop_cells.w;
+    float scale_x = front.preview_scale.x;
+    float scale_y = front.preview_scale.y;
+
+    float x0f = float(cell.x) * scale_x;
+    float x1f = float(cell.x + 1u) * scale_x;
+    uint ix_start = min(uint(floor(x0f)), src_crop_cw - 1u);
+    uint ix_end = min(max(uint(ceil(x1f)), ix_start + 1u), src_crop_cw);
+
+    float y0f = float(cell.y) * scale_y;
+    float y1f = float(cell.y + 1u) * scale_y;
+    uint iy_start = min(uint(floor(y0f)), src_crop_ch - 1u);
+    uint iy_end = min(max(uint(ceil(y1f)), iy_start + 1u), src_crop_ch);
+
+    vec4 sum_linear = vec4(0.0);
+    float sum_w = 0.0;
+    bool any_raw_sat = false;
+
+    for (uint iy = iy_start; iy < iy_end; ++iy) {
+        float wy = min(float(iy + 1u), y1f) - max(float(iy), y0f);
+        if (wy <= 0.0) {
+            continue;
+        }
+        for (uint ix = ix_start; ix < ix_end; ++ix) {
+            float wx = min(float(ix + 1u), x1f) - max(float(ix), x0f);
+            if (wx <= 0.0) {
+                continue;
+            }
+            float w = wx * wy;
+            uvec2 src_origin = front.source_area.xy + uvec2((src_crop_x0 + ix) * 2u, (src_crop_y0 + iy) * 2u);
+            uvec4 raw_cell = front_read_raw_cell(src_origin);
+            for (uint p = 0u; p < 4u; ++p) {
+                precise float sl = divide_correctly_rounded(
+                    float(raw_cell[p]) - front.black_levels[p],
+                    front.level_ranges[p]);
+                sum_linear[p] += w * sl;
+#ifdef FUSED_RAW_AWB
+                if (!(max(sl, 0.0) < front.awb_thresholds.x)) {
+                    any_raw_sat = true;
+                }
+#endif
+            }
+            sum_w += w;
+        }
+    }
+    vec4 mean_linear = sum_w > 0.0 ? (sum_linear / sum_w) : vec4(0.0);
+    uvec2 virt_cell = cell + front.preview_cells_and_virtual.zw;
+    return fhp_eval_shading_and_clip(
+        virt_cell,
+        mean_linear,
+        any_raw_sat,
+        out_gains,
+        out_clip,
+        out_awb_norm,
+        out_awb_corr);
+}
+#else
+vec4 fhp_eval_raw_cell(
+    uvec2 src_cell,
+    out vec4 out_gains,
+    out float out_clip,
+    out vec4 out_awb_norm,
+    out vec4 out_awb_corr
+) {
+    uvec2 frame_origin = front.source_area.xy + src_cell * 2u;
+    uvec4 raw_cell = front_read_raw_cell(frame_origin);
+
+    precise float sl0 = divide_correctly_rounded(float(raw_cell.x) - front.black_levels.x, front.level_ranges.x);
+    precise float sl1 = divide_correctly_rounded(float(raw_cell.y) - front.black_levels.y, front.level_ranges.y);
+    precise float sl2 = divide_correctly_rounded(float(raw_cell.z) - front.black_levels.z, front.level_ranges.z);
+    precise float sl3 = divide_correctly_rounded(float(raw_cell.w) - front.black_levels.w, front.level_ranges.w);
+
+    return fhp_eval_shading_and_clip(
+        src_cell,
+        vec4(sl0, sl1, sl2, sl3),
+        false,
+        out_gains,
+        out_clip,
+        out_awb_norm,
+        out_awb_corr);
+}
+#endif
 
 void main() {
     uint width = fused_frame.extent_and_flags.x;
@@ -268,7 +361,12 @@ void main() {
     if (inside) {
         vec4 cell_gains;
         float cell_clip;
-        vec4 v = fhp_eval_raw_cell(cell, cell_gains, cell_clip, awb_norm, awb_corr);
+#ifdef FUSED_RAW_AREA_BOX
+        vec4 v = fhp_eval_area_box_cell(cell, cell_gains, cell_clip, awb_norm, awb_corr);
+#else
+        uvec2 src_cell = cell + front.preview_cells_and_virtual.zw;
+        vec4 v = fhp_eval_raw_cell(src_cell, cell_gains, cell_clip, awb_norm, awb_corr);
+#endif
         vec4 linear = v / cell_gains;
         float sat = fused_frame.shadow_and_sat.z;
 
@@ -296,24 +394,39 @@ void main() {
     }
 
 #ifdef FUSED_RAW_AWB
+#ifdef FUSED_RAW_AREA_BOX
     uint wg_x0 = gl_WorkGroupID.x * gl_WorkGroupSize.x;
     uint wg_y0 = gl_WorkGroupID.y * gl_WorkGroupSize.y;
-    uint wg_x1 = min(wg_x0 + gl_WorkGroupSize.x, cw);
-    uint wg_y1 = min(wg_y0 + gl_WorkGroupSize.y, ch);
+    if (wg_x0 < cw && wg_y0 < ch) {
+        if (AWB_GROUPS_IN_ONE_TILE) {
+            uvec2 tile = front_tile_of_cell(uvec2(wg_x0, wg_y0));
+            accumulate_awb_group_in_one_tile(inside, tile, awb_norm, awb_corr);
+        } else {
+            uvec2 crop_cell = inside ? cell : uvec2(0u);
+            accumulate_awb_window(inside, crop_cell, awb_norm, awb_corr);
+        }
+    }
+#else
+    uint wg_x0 = front.preview_cells_and_virtual.z + gl_WorkGroupID.x * gl_WorkGroupSize.x;
+    uint wg_y0 = front.preview_cells_and_virtual.w + gl_WorkGroupID.y * gl_WorkGroupSize.y;
+    uint wg_x1 = min(wg_x0 + gl_WorkGroupSize.x, front.preview_cells_and_virtual.z + cw);
+    uint wg_y1 = min(wg_y0 + gl_WorkGroupSize.y, front.preview_cells_and_virtual.w + ch);
     uint crop_x0 = front.crop_cells.x;
     uint crop_y0 = front.crop_cells.y;
     uint crop_x1 = crop_x0 + front.crop_cells.z;
     uint crop_y1 = crop_y0 + front.crop_cells.w;
+    uvec2 src_cell = cell + front.preview_cells_and_virtual.zw;
     if (wg_x1 > crop_x0 && wg_x0 < crop_x1 && wg_y1 > crop_y0 && wg_y0 < crop_y1) {
-        bool in_crop = inside && cell.x >= crop_x0 && cell.x < crop_x1 && cell.y >= crop_y0 && cell.y < crop_y1;
+        bool in_crop = inside && src_cell.x >= crop_x0 && src_cell.x < crop_x1 && src_cell.y >= crop_y0 && src_cell.y < crop_y1;
         if (AWB_GROUPS_IN_ONE_TILE) {
             uvec2 inter_cell = uvec2(max(wg_x0, crop_x0) - crop_x0, max(wg_y0, crop_y0) - crop_y0);
             uvec2 tile = front_tile_of_cell(inter_cell);
             accumulate_awb_group_in_one_tile(in_crop, tile, awb_norm, awb_corr);
         } else {
-            uvec2 crop_cell = in_crop ? uvec2(cell.x - crop_x0, cell.y - crop_y0) : uvec2(0u);
+            uvec2 crop_cell = in_crop ? uvec2(src_cell.x - crop_x0, src_cell.y - crop_y0) : uvec2(0u);
             accumulate_awb_window(in_crop, crop_cell, awb_norm, awb_corr);
         }
     }
+#endif
 #endif
 }

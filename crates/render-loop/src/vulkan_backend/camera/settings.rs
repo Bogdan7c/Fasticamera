@@ -15,7 +15,7 @@ use super::ui_state::UiSourcePresence;
 use crate::config::{ViewfinderConfig, ViewfinderConfigError, ViewfinderPlacement};
 use crate::viewfinder::{
     EffectivePlacement, FramingCrop, FramingDestination, GpuWorkSuppression, HeadroomBench, SuppressibleGpuWork,
-    ViewfinderCommand, ViewfinderCommandOutcome, ViewfinderMosaicPath, ViewfinderPainter,
+    ViewfinderCommand, ViewfinderCommandOutcome, ViewfinderMosaicPath, ViewfinderPainter, ViewfinderPreviewScale,
 };
 
 /// Действующие настройки видоискателя.
@@ -25,6 +25,8 @@ pub struct ViewfinderSettings {
     pub painter: ViewfinderPainter,
     /// Как мозаика попадает в ISP (слитый проход или разделённый путь через очищенную мозаику).
     pub mosaic_path: ViewfinderMosaicPath,
+    /// Масштаб превью на разделённом пути (`FullSensor` или `ScreenSize`).
+    pub preview_scale: ViewfinderPreviewScale,
     /// Включённые стадии ISP.
     pub stages: IspStageSet,
     /// Кадрирование.
@@ -76,6 +78,7 @@ impl ViewfinderSettings {
         Ok(Self {
             painter: config.painter,
             mosaic_path: config.mosaic_path,
+            preview_scale: config.preview_scale,
             stages: IspStageSet::ALL,
             crop: FramingCrop::Fixed(config.crop.to_crop()?),
             placement: config.placement,
@@ -180,6 +183,7 @@ impl ViewfinderSettings {
             ViewfinderCommand::Scopes(ScopeIntent::Hide) => self.scopes = None,
             ViewfinderCommand::SuppressGpuWork(suppression) => self.gpu_work_suppression = suppression,
             ViewfinderCommand::SetMosaicPath(mosaic_path) => self.mosaic_path = mosaic_path,
+            ViewfinderCommand::SetPreviewScale(preview_scale) => self.preview_scale = preview_scale,
         }
         if *self == before {
             ViewfinderCommandOutcome::AlreadyInEffect
@@ -593,22 +597,45 @@ mod tests {
     #[test]
     fn set_mosaic_path_applies_once_and_preserves_other_settings() {
         let mut settings = defaults();
-        assert_eq!(settings.mosaic_path, ViewfinderMosaicPath::Fused);
+        assert_eq!(settings.mosaic_path, ViewfinderMosaicPath::CleanedMosaic);
         let before = settings.clone();
         assert_eq!(
-            settings.apply(ViewfinderCommand::SetMosaicPath(ViewfinderMosaicPath::CleanedMosaic)),
+            settings.apply(ViewfinderCommand::SetMosaicPath(ViewfinderMosaicPath::Fused)),
             ViewfinderCommandOutcome::Applied
         );
-        assert_eq!(settings.mosaic_path, ViewfinderMosaicPath::CleanedMosaic);
+        assert_eq!(settings.mosaic_path, ViewfinderMosaicPath::Fused);
         assert_eq!(
             ViewfinderSettings {
-                mosaic_path: ViewfinderMosaicPath::Fused,
+                mosaic_path: ViewfinderMosaicPath::CleanedMosaic,
                 ..settings.clone()
             },
             before
         );
         assert_eq!(
-            settings.apply(ViewfinderCommand::SetMosaicPath(ViewfinderMosaicPath::CleanedMosaic)),
+            settings.apply(ViewfinderCommand::SetMosaicPath(ViewfinderMosaicPath::Fused)),
+            ViewfinderCommandOutcome::AlreadyInEffect
+        );
+    }
+
+    #[test]
+    fn set_preview_scale_applies_once_and_preserves_other_settings() {
+        let mut settings = defaults();
+        assert_eq!(settings.preview_scale, ViewfinderPreviewScale::ScreenSize);
+        let before = settings.clone();
+        assert_eq!(
+            settings.apply(ViewfinderCommand::SetPreviewScale(ViewfinderPreviewScale::FullSensor)),
+            ViewfinderCommandOutcome::Applied
+        );
+        assert_eq!(settings.preview_scale, ViewfinderPreviewScale::FullSensor);
+        assert_eq!(
+            ViewfinderSettings {
+                preview_scale: ViewfinderPreviewScale::ScreenSize,
+                ..settings.clone()
+            },
+            before
+        );
+        assert_eq!(
+            settings.apply(ViewfinderCommand::SetPreviewScale(ViewfinderPreviewScale::FullSensor)),
             ViewfinderCommandOutcome::AlreadyInEffect
         );
     }

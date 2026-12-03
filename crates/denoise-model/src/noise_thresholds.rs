@@ -5,6 +5,7 @@
 
 use noise_model::{
     AppliedGain, NoModelReason, NoiseModel, NoiseModelOutcome, NoiseVariance, NormalizedSignal, QuadPosition,
+    SampleAveragingFactor,
 };
 
 /// Пороги шума кадра.
@@ -23,6 +24,15 @@ impl NoiseThresholds {
         match outcome {
             NoiseModelOutcome::Ready { model, .. } => Self::Ready(SampleNoise { model }),
             NoiseModelOutcome::Unavailable(reason) => Self::Unavailable(reason),
+        }
+    }
+
+    /// Масштабирует модель шума на коэффициент усреднения отсчётов сетки превью (`K_eff ≥ 1`).
+    /// Состояние `Unavailable` не подменяется и сохраняет исходную причину.
+    pub fn scaled_for_averaging(&self, factor: SampleAveragingFactor) -> Self {
+        match self {
+            Self::Ready(noise) => Self::Ready(noise.scaled_for_averaging(factor)),
+            Self::Unavailable(reason) => Self::Unavailable(*reason),
         }
     }
 }
@@ -68,6 +78,13 @@ impl SampleNoise {
                 read: channel.read as f32,
             }
         })
+    }
+
+    /// Возвращает модель шума после линейного усреднения `factor = K_eff` независимых отсчётов.
+    pub fn scaled_for_averaging(&self, factor: SampleAveragingFactor) -> Self {
+        Self {
+            model: self.model.scaled_for_averaging(factor),
+        }
     }
 }
 

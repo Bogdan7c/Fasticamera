@@ -130,7 +130,7 @@ impl FrameInput<'_> {
             }
             Self::CleanedCellImage(cell) => {
                 cell.check_layout()?;
-                check_geometry_for_cell_image(geometry, cell.mosaic_extent())
+                check_geometry_for_cell_image(geometry, cell.mosaic_extent(), cell.origin_in_valid_area())
             }
         }
     }

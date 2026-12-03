@@ -1,5 +1,7 @@
 use super::{ChannelNoise, InvalidChannelNoise, NoiseModel};
-use crate::units::{AppliedGain, NoiseField, NormalizedSignal, QuadPosition};
+use crate::units::{
+    AppliedGain, InvalidAveragingFactor, NoiseField, NormalizedSignal, QuadPosition, SampleAveragingFactor,
+};
 
 /// Модель с РАЗНЫМИ числами в четырёх каналах: перепутанная позиция сразу меняет ответ.
 fn distinct_model() -> NoiseModel {
@@ -203,4 +205,76 @@ fn unit_gain_returns_the_original_noise_model() {
     let after = model.variance_after_gain(position, signal(0.5), AppliedGain::UNITY);
     assert_eq!(after.value(), 0.002 * 0.5 + 0.00001);
     assert_eq!(after, model.raw_variance(position, signal(0.5)));
+}
+
+#[test]
+fn averaging_factor_validates_inputs_and_computes_exact_weight_ratio() {
+    assert!(SampleAveragingFactor::new(0.99).is_err());
+    assert!(SampleAveragingFactor::new(f64::NAN).is_err());
+    assert!(SampleAveragingFactor::new(f64::INFINITY).is_err());
+    assert_eq!(
+        SampleAveragingFactor::from_normalized_weights(&[]),
+        Err(InvalidAveragingFactor::EmptyWeights)
+    );
+    assert_eq!(
+        SampleAveragingFactor::from_normalized_weights(&[0.5, -0.1]),
+        Err(InvalidAveragingFactor::InvalidWeight { value: -0.1 })
+    );
+    assert_eq!(
+        SampleAveragingFactor::from_normalized_weights(&[0.0, 0.0]),
+        Err(InvalidAveragingFactor::NonPositiveWeightSum { sum: 0.0 })
+    );
+
+    // 4 равных веса -> K_eff = 4.0.
+    let equal_four = SampleAveragingFactor::from_normalized_weights(&[0.25, 0.25, 0.25, 0.25]).unwrap();
+    assert!((equal_four.value() - 4.0).abs() < 1e-12);
+
+    // Неравные веса [1, 0.422] -> K_eff = 1.422^2 / (1 + 0.422^2) ≈ 1.716.
+    let asymmetric = SampleAveragingFactor::from_normalized_weights(&[1.0, 0.422]).unwrap();
+    let expected = (1.422_f64 * 1.422_f64) / (1.0 + 0.422 * 0.422);
+    assert!((asymmetric.value() - expected).abs() < 1e-12);
+
+    let combined = equal_four.combine(asymmetric).unwrap();
+    assert!((combined.value() - 4.0 * expected).abs() < 1e-12);
+}
+
+#[test]
+fn scaled_for_averaging_matches_empirical_weighted_variance_with_gain() {
+    let model = distinct_model();
+    let pos = QuadPosition::of_sample(1, 0);
+    let channel = model.channel(pos);
+    let raw_signal = 0.25;
+    let applied_gain = 3.2;
+    let weights = [1.0, 0.422];
+    let factor_1d = SampleAveragingFactor::from_normalized_weights(&weights).unwrap();
+    let factor_2d = factor_1d.combine(factor_1d).unwrap();
+    let scaled_model = model.scaled_for_averaging(factor_2d);
+
+    // Независимые 2×2 отсчёты одной фазы CFA с теми же весами по X и Y, затем усиление угла g = 3.2.
+    let norm_w: Vec<f64> = weights.iter().map(|w| w / weights.iter().sum::<f64>()).collect();
+    let mut rng = Uniform(0xD1B5_4A32_D192_ED03);
+    let sigma = (channel.shot * raw_signal + channel.read).sqrt();
+    let trials = 120_000;
+    let mut averaged = Vec::with_capacity(trials);
+    for _ in 0..trials {
+        let mut acc = 0.0;
+        for &wy in &norm_w {
+            for &wx in &norm_w {
+                let sample = raw_signal + sigma * rng.gaussian();
+                acc += wx * wy * sample;
+            }
+        }
+        averaged.push(applied_gain * acc);
+    }
+    let mean = averaged.iter().sum::<f64>() / trials as f64;
+    let measured = averaged.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (trials - 1) as f64;
+
+    let predicted = scaled_model
+        .variance_after_gain(pos, signal(mean), gain(applied_gain))
+        .value();
+    let rel_err = (measured - predicted).abs() / predicted;
+    assert!(
+        rel_err < 0.03,
+        "измерено {measured:e}, модель после K_eff {predicted:e}, ошибка {rel_err:.4}"
+    );
 }

@@ -19,6 +19,7 @@ mod denoise_fused;
 mod denoise_fused_fast;
 mod denoise_fused_video;
 mod denoise_fused_video_fast;
+mod denoise_screen;
 mod isp_ablation;
 mod isp_tuning;
 mod look_cost;
@@ -242,11 +243,13 @@ pub enum WorkloadGroup {
     DenoiseFusedVideo,
     /// Быстрые кандидаты слитого шумодава на 4K60 в форме `16b` (`Bilinear` + `3×3`, `08b`).
     DenoiseFusedVideoFast,
+    /// Превью под размер экрана 1080×1440 (`denoise` 08c, решение `218`): `AreaBox` + `K_eff` в `FusedDenoiser`.
+    DenoiseScreen,
 }
 
 impl WorkloadGroup {
     /// Все группы.
-    pub const ALL: [WorkloadGroup; 33] = [
+    pub const ALL: [WorkloadGroup; 34] = [
         Self::Baseline,
         Self::UiAblation,
         Self::IspAblation,
@@ -280,6 +283,7 @@ impl WorkloadGroup {
         Self::DenoiseFusedFast,
         Self::DenoiseFusedVideo,
         Self::DenoiseFusedVideoFast,
+        Self::DenoiseScreen,
     ];
 
     /// Имя группы в конфиге и флаге.
@@ -318,6 +322,7 @@ impl WorkloadGroup {
             Self::DenoiseFusedFast => "denoise_fused_fast",
             Self::DenoiseFusedVideo => "denoise_fused_video",
             Self::DenoiseFusedVideoFast => "denoise_fused_video_fast",
+            Self::DenoiseScreen => "denoise_screen",
         }
     }
 
@@ -343,7 +348,8 @@ impl WorkloadGroup {
             | Self::DenoiseFused
             | Self::DenoiseFusedFast
             | Self::DenoiseFusedVideo
-            | Self::DenoiseFusedVideoFast => true,
+            | Self::DenoiseFusedVideoFast
+            | Self::DenoiseScreen => true,
             Self::Baseline
             | Self::UiAblation
             | Self::IspAblation
@@ -421,6 +427,8 @@ pub enum WorkloadKind {
     },
     /// Прямой RAW -> CellImageDn видоискатель сессии `08b`: только разделённый `CellImageDn` или слитый `FusedDenoiser`.
     FusedRawViewfinder { mode: FusedViewfinderBenchMode },
+    /// Превью под размер экрана 1080×1440 (сессия `08c`, решение `218`): `AreaBox` + `K_eff` в `FusedDenoiser`.
+    ScreenPreviewViewfinder { mode: FusedViewfinderBenchMode },
 }
 
 /// Сэмплер временной истории для каталога `denoise_fused` (без зависимости от GPU).
@@ -554,7 +562,7 @@ const fn without(stage: AblatedStage) -> WorkloadKind {
 /// Все работы стенда в порядке прогона по умолчанию.
 /// Таблицы групп в порядке каталога. Строки каждой группы лежат в своём модуле (`catalog/<группа>.rs`): каталог
 /// растёт с каждым опытом, а один файл на все группы перерос предел размера модуля.
-const GROUP_TABLES: [&[CatalogEntry]; 32] = [
+const GROUP_TABLES: [&[CatalogEntry]; 33] = [
     baseline::ENTRIES,
     ui_ablation::ENTRIES,
     isp_ablation::ENTRIES,
@@ -587,6 +595,7 @@ const GROUP_TABLES: [&[CatalogEntry]; 32] = [
     denoise_fused_fast::ENTRIES,
     denoise_fused_video::ENTRIES,
     denoise_fused_video_fast::ENTRIES,
+    denoise_screen::ENTRIES,
 ];
 
 /// Все работы каталога в порядке каталога (группа за группой).

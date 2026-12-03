@@ -264,5 +264,44 @@ class DeviceSmokeMosaicPathFlagTest(unittest.TestCase):
                 self.assertFalse(any("am start" in call for call in self.adb_calls()))
 
 
+class DeviceSmokePreviewScaleFlagTest(unittest.TestCase):
+    """`device-smoke.sh --preview-scale` на фейковом adb."""
+
+    setUp = device_script.DeviceSmokeScenariosTest.setUp
+    run_smoke = device_script.DeviceSmokeScenariosTest.run_smoke
+    adb_calls = device_script.DeviceSmokeScenariosTest.adb_calls
+
+    def test_screen_size_reaches_the_intent_as_an_extra(self) -> None:
+        report = budget_report(
+            surface="bare_viewfinder",
+            requested_rows=["look_layer"],
+            table=["look_layer | 1.00 / 1.20 | 5.0 ± 1.0 | measured"],
+            scopes={},
+            **stage_budget_look_fields(["look_layer"]),
+        )
+        for value in ("screen_size", "full_sensor"):
+            with self.subTest(value=value):
+                completed = self.run_smoke(
+                    SCENARIO,
+                    [result_line(passed(SCENARIO, report))],
+                    extra_arguments=("--preview-scale", value),
+                )
+                self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+                start = next(call for call in reversed(self.adb_calls()) if "am start" in call)
+                self.assertIn(f"-e preview_scale {value}", start)
+
+    def test_bad_value_or_non_camera_scenario_is_rejected(self) -> None:
+        for arguments, scenario in (
+            (("--preview-scale", "half"), "viewfinder"),
+            (("--preview-scale", "screen_size;ls"), "viewfinder"),
+            (("--preview-scale", "screen_size"), "gpu-saturation-bench"),
+            (("--preview-scale", "full_sensor"), "hello"),
+        ):
+            with self.subTest(arguments=arguments, scenario=scenario):
+                completed = self.run_smoke(scenario, [], extra_arguments=arguments)
+                self.assertEqual(completed.returncode, 64, completed.stderr)
+                self.assertFalse(any("am start" in call for call in self.adb_calls()))
+
+
 if __name__ == "__main__":
     unittest.main()

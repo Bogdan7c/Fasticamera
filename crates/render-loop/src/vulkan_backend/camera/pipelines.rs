@@ -37,8 +37,8 @@ use gpu_vulkan::swapchain::DisplayTargetInfo;
 use isp_model::params::IspParams;
 use isp_vulkan::quality::StreamGeneration;
 use isp_vulkan::viewfinder::{
-    IspStageSet, ViewfinderError, ViewfinderFrontPass, ViewfinderGeometry, ViewfinderIsp, ViewfinderIspConfig,
-    ViewfinderSlotReport,
+    IspStageSet, PreviewGridPlan, ViewfinderError, ViewfinderFrontPass, ViewfinderGeometry, ViewfinderIsp,
+    ViewfinderIspConfig, ViewfinderSlotReport,
 };
 
 use super::placement::{PlaneSize, logical_target_size, resolve_destination};
@@ -113,6 +113,8 @@ pub struct NewIspFrame<'a> {
     pub stages: IspStageSet,
     /// Каким путём мозаика идёт в ISP (`Fused` — слитый проход, `CleanedMosaic` — через передний проход).
     pub mosaic_path: ViewfinderMosaicPath,
+    /// Предварительно решённый план сетки превью (для `CleanedMosaic + ScreenSize`; `None` на `Fused` и `FullSensor`).
+    pub preview_plan: Option<PreviewGridPlan>,
     /// Поколение потока камеры для проверки принадлежности очищенной мозаики потоку.
     pub stream: StreamGeneration,
     /// Номер кадра (`FrameSequence`) для подложки стекла и очищенной мозаики.

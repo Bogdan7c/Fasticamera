@@ -37,7 +37,7 @@ pub use continuity::{
 };
 pub use control::{
     ViewfinderCommand, ViewfinderCommandLog, ViewfinderCommandOutcome, ViewfinderCommandRecord, ViewfinderMosaicPath,
-    ViewfinderPainter,
+    ViewfinderPainter, ViewfinderPreviewScale,
 };
 pub use diagnostics::{
     ViewfinderColorSpace, ViewfinderCounters, ViewfinderDiagnostics, ViewfinderExtent, ViewfinderGpuTimes,

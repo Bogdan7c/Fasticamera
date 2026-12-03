@@ -49,8 +49,10 @@
 # look_tone_base_aces, look_tone_base_filmic (основа против legacy), look_layer (вид продукта против нейтрали на той же основе),
 # look_wheels (колёса образца против без колёс), look_tone (ручки тона образца против без них), look_primaries (12 полосок
 # образца 14t против без полосок); допустимы на всех трёх местах.
-# --mosaic-path fused|cleaned_mosaic — путь мозаики видоискателя (сессия 08 denoise): уходит extra'ом `mosaic_path`
-# в `render.viewfinder.mosaic_path` для сценариев с камерой. По умолчанию (без флага) extra не передаётся (`fused`).
+# --mosaic-path fused|cleaned_mosaic — путь мозаики видоискателя (сессия 08 / 08c denoise): уходит extra'ом `mosaic_path`
+# в `render.viewfinder.mosaic_path` для сценариев с камерой. По умолчанию (без флага) extra не передаётся (`cleaned_mosaic`, DN92).
+# --preview-scale full_sensor|screen_size — масштаб сетки превью видоискателя (сессия 08c): уходит extra'ом
+# `preview_scale` в `render.viewfinder.preview_scale` для сценариев с камерой. По умолчанию extra не передаётся (`screen_size`, DN92).
 # --stop-app-after — после получения результата сделать am force-stop нашего пакета (иначе приложение остаётся на экране и греет
 # телефон между замерами; по умолчанию выключено). Внешнее питание отвергает замер, как и раньше.
 # Стенд насыщения 16a: gpu-saturation-bench (по умолчанию 14 работ × ~16 с + паузы ≈ 5 мин, --timeout 600; камера на время замера
@@ -142,6 +144,7 @@ saturation_measure_ms=""
 saturation_warmup_ms=""
 tone_base=""
 mosaic_path=""
+preview_scale=""
 raw_series_plan=""
 video_probe_plan=""
 timeout_given=false
@@ -169,6 +172,7 @@ while [[ $# -gt 0 ]]; do
         --saturation-warmup-ms) saturation_warmup_ms="${2:-}"; shift 2 ;;
         --tone-base) tone_base="${2:-}"; shift 2 ;;
         --mosaic-path) mosaic_path="${2:-}"; shift 2 ;;
+        --preview-scale) preview_scale="${2:-}"; shift 2 ;;
         --raw-series-plan) raw_series_plan="${2:-}"; shift 2 ;;
         --video-probe-plan) video_probe_plan="${2:-}"; shift 2 ;;
         --neutral-card) neutral_card=true; shift ;;
@@ -327,6 +331,14 @@ if [[ -n "$mosaic_path" && ! "$scenario" =~ ^(viewfinder|viewfinder-latency|view
     log_error "--mosaic-path имеет смысл только для сценариев с видоискателем камеры, а не '$scenario'"
     exit "$EXIT_USAGE"
 fi
+if [[ -n "$preview_scale" && ! "$preview_scale" =~ ^(full_sensor|screen_size)$ ]]; then
+    log_error "--preview-scale ждёт full_sensor или screen_size, а не '$preview_scale'"
+    exit "$EXIT_USAGE"
+fi
+if [[ -n "$preview_scale" && ! "$scenario" =~ ^(viewfinder|viewfinder-latency|viewfinder-stage-budget|viewfinder-endurance|screen|zoom|3a|glass|capture|standby)$ ]]; then
+    log_error "--preview-scale имеет смысл только для сценариев с видоискателем камеры, а не '$scenario'"
+    exit "$EXIT_USAGE"
+fi
 if [[ "$neutral_card" == true && "$scenario" != "viewfinder" && "$scenario" != "3a" ]]; then
     log_error "--neutral-card имеет смысл только для viewfinder и 3a"
     exit "$EXIT_USAGE"
@@ -396,6 +408,7 @@ start_activity "$serial" "$package" -e scenario "$scenario" ${stages:+-e stages 
     ${exposure_controller:+-e exposure_controller "$exposure_controller"} \
     ${tone_base:+-e tone_base "$tone_base"} \
     ${mosaic_path:+-e mosaic_path "$mosaic_path"} \
+    ${preview_scale:+-e preview_scale "$preview_scale"} \
     ${raw_series_plan:+-e raw_series_plan "'$raw_series_plan'"} \
     ${video_probe_plan:+-e video_probe_plan "'$video_probe_plan'"} \
     -e white_memory none \

@@ -47,4 +47,7 @@ pub use table::{
     TableProvenance,
 };
 pub use table_format::{TABLE_NORMALIZATION, TABLE_SCHEMA, TableParseError, TableWriteError};
-pub use units::{AppliedGain, InvalidGain, InvalidSignal, NoiseField, NoiseVariance, NormalizedSignal, QuadPosition};
+pub use units::{
+    AppliedGain, InvalidAveragingFactor, InvalidGain, InvalidSignal, NoiseField, NoiseVariance, NormalizedSignal,
+    QuadPosition, SampleAveragingFactor,
+};

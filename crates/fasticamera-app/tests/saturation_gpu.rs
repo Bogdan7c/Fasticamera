@@ -182,6 +182,7 @@ fn expected_labels(entry: &CatalogEntry) -> Vec<&'static str> {
         WorkloadKind::PlaneViewfinder { .. }
         | WorkloadKind::ProductSplitViewfinder
         | WorkloadKind::FusedRawViewfinder { .. }
+        | WorkloadKind::ScreenPreviewViewfinder { .. }
         | WorkloadKind::PlaneCutUnshaded { .. }
         | WorkloadKind::HeadroomV4WithStage { .. }
         | WorkloadKind::MotionAlign { .. } => unreachable!("не baseline"),

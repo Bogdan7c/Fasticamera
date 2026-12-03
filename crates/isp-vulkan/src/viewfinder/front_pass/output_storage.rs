@@ -25,6 +25,7 @@ use crate::quality::{NeighbourStagePlanes, StreamGeneration};
 use crate::shaders::blobs;
 use crate::viewfinder::awb_group_layout::AwbGroupLayout;
 use crate::viewfinder::error::ViewfinderError;
+use crate::viewfinder::preview_grid::PreviewSamplingMode;
 
 /// Куда продуктовый передний проход записывает очищенную мозаику кадра.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -40,6 +41,8 @@ pub enum FrontPassOutputStorage {
 pub(super) struct WrittenPlane {
     pub stream: StreamGeneration,
     pub sequence: u64,
+    pub active_extent: vk::Extent2D,
+    pub origin_in_valid_area: vk::Offset2D,
 }
 
 struct ReservedNeighbourBuffers {
@@ -58,9 +61,9 @@ enum OutputBacking {
     },
 }
 
-/// Выделенный буфер или `StorageImage` очищенной мозаики полезной области `extent`.
+/// Выделенный буфер или `StorageImage` очищенной мозаики с ёмкостью `capacity_extent`.
 pub(super) struct AllocatedFrontOutput {
-    extent: vk::Extent2D,
+    capacity_extent: vk::Extent2D,
     last_written: Option<WrittenPlane>,
     backing: OutputBacking,
 }
@@ -105,14 +108,14 @@ impl AllocatedFrontOutput {
             }
         };
         Ok(Self {
-            extent,
+            capacity_extent: extent,
             last_written: None,
             backing,
         })
     }
 
-    pub fn extent(&self) -> vk::Extent2D {
-        self.extent
+    pub fn capacity_extent(&self) -> vk::Extent2D {
+        self.capacity_extent
     }
 
     pub fn total_bytes(&self) -> u64 {
@@ -200,8 +203,19 @@ impl AllocatedFrontOutput {
         self.last_written = None;
     }
 
-    pub fn mark_written(&mut self, stream: StreamGeneration, sequence: u64) {
-        self.last_written = Some(WrittenPlane { stream, sequence });
+    pub fn mark_written(
+        &mut self,
+        active_extent: vk::Extent2D,
+        origin_in_valid_area: vk::Offset2D,
+        stream: StreamGeneration,
+        sequence: u64,
+    ) {
+        self.last_written = Some(WrittenPlane {
+            stream,
+            sequence,
+            active_extent,
+            origin_in_valid_area,
+        });
     }
 
     pub fn cleaned_mosaic(&self) -> CleanedMosaic<'_> {
@@ -210,12 +224,12 @@ impl AllocatedFrontOutput {
         };
         let frame = match &self.backing {
             OutputBacking::FloatPlane { plane, .. } => CleanedMosaicFrame::from_plane(
-                NormalizedMosaicPlane::new(plane, self.extent),
+                NormalizedMosaicPlane::new(plane, written.active_extent),
                 written.stream,
                 written.sequence,
             ),
             OutputBacking::CellImageDn { image, .. } => CleanedMosaicFrame::from_cell_image(
-                CleanedCellImage::new(image, self.extent),
+                CleanedCellImage::with_origin_in_valid_area(image, written.active_extent, written.origin_in_valid_area),
                 written.stream,
                 written.sequence,
             ),
@@ -224,8 +238,7 @@ impl AllocatedFrontOutput {
     }
 }
 
-/// Шесть постоянных пайплайнов переднего прохода под выбранное хранилище (`FloatPlane` или `CellImageDn`).
-pub(super) struct FrontPassPipelines {
+struct FrontPassPipelineFamily {
     raw10: ComputePipeline,
     raw16: ComputePipeline,
     raw10_awb_single: ComputePipeline,
@@ -234,17 +247,22 @@ pub(super) struct FrontPassPipelines {
     raw16_awb_general: ComputePipeline,
 }
 
-impl FrontPassPipelines {
-    pub fn new(
+impl FrontPassPipelineFamily {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "четыре предкомпилированных SPIR-V варианта переднего прохода"
+    )]
+    fn new(
         context: &GpuContext,
         local: LocalSize,
         frame_slots: usize,
-        output_storage: FrontPassOutputStorage,
+        output_binding: BindingKind,
+        prefix: &str,
+        spv_r10: &'static [u8],
+        spv_r16: &'static [u8],
+        spv_r10_awb: &'static [u8],
+        spv_r16_awb: &'static [u8],
     ) -> Result<Self, ViewfinderError> {
-        let output_binding = match output_storage {
-            FrontPassOutputStorage::FloatPlane => BindingKind::ReadWriteStorageBuffer,
-            FrontPassOutputStorage::CellImageDn => BindingKind::StorageImageWrite,
-        };
         let make = |label: &'static str,
                     spirv: &'static [u8],
                     source: BindingKind,
@@ -285,43 +303,45 @@ impl FrontPassPipelines {
                 },
             )?)
         };
-        let (spv_r10, spv_r16, spv_r10_awb, spv_r16_awb) = match output_storage {
-            FrontPassOutputStorage::FloatPlane => (
-                blobs::VIEWFINDER_FRONT_RAW10_COMP,
-                blobs::VIEWFINDER_FRONT_RAW16_COMP,
-                blobs::VIEWFINDER_FRONT_RAW10_AWB_COMP,
-                blobs::VIEWFINDER_FRONT_RAW16_AWB_COMP,
-            ),
-            FrontPassOutputStorage::CellImageDn => (
-                blobs::VIEWFINDER_FRONT_CELL_RAW10_COMP,
-                blobs::VIEWFINDER_FRONT_CELL_RAW16_COMP,
-                blobs::VIEWFINDER_FRONT_CELL_RAW10_AWB_COMP,
-                blobs::VIEWFINDER_FRONT_CELL_RAW16_AWB_COMP,
-            ),
+        let label = |suffix: &'static str| -> &'static str {
+            match (prefix, suffix) {
+                ("area", "r10") => "isp-vf-front-area-raw10",
+                ("area", "r16") => "isp-vf-front-area-raw16",
+                ("area", "r10s") => "isp-vf-front-area-raw10-awb-single",
+                ("area", "r10g") => "isp-vf-front-area-raw10-awb-general",
+                ("area", "r16s") => "isp-vf-front-area-raw16-awb-single",
+                ("area", "r16g") => "isp-vf-front-area-raw16-awb-general",
+                (_, "r10") => "isp-vf-front-raw10",
+                (_, "r16") => "isp-vf-front-raw16",
+                (_, "r10s") => "isp-vf-front-raw10-awb-single",
+                (_, "r10g") => "isp-vf-front-raw10-awb-general",
+                (_, "r16s") => "isp-vf-front-raw16-awb-single",
+                _ => "isp-vf-front-raw16-awb-general",
+            }
         };
         Ok(Self {
-            raw10: make("isp-vf-front-raw10", spv_r10, BindingKind::ReadOnlyStorageBuffer, None)?,
-            raw16: make("isp-vf-front-raw16", spv_r16, BindingKind::SampledImage, None)?,
+            raw10: make(label("r10"), spv_r10, BindingKind::ReadOnlyStorageBuffer, None)?,
+            raw16: make(label("r16"), spv_r16, BindingKind::SampledImage, None)?,
             raw10_awb_single: make(
-                "isp-vf-front-raw10-awb-single",
+                label("r10s"),
                 spv_r10_awb,
                 BindingKind::ReadOnlyStorageBuffer,
                 Some(AwbGroupLayout::SingleTilePerGroup),
             )?,
             raw10_awb_general: make(
-                "isp-vf-front-raw10-awb-general",
+                label("r10g"),
                 spv_r10_awb,
                 BindingKind::ReadOnlyStorageBuffer,
                 Some(AwbGroupLayout::General),
             )?,
             raw16_awb_single: make(
-                "isp-vf-front-raw16-awb-single",
+                label("r16s"),
                 spv_r16_awb,
                 BindingKind::SampledImage,
                 Some(AwbGroupLayout::SingleTilePerGroup),
             )?,
             raw16_awb_general: make(
-                "isp-vf-front-raw16-awb-general",
+                label("r16g"),
                 spv_r16_awb,
                 BindingKind::SampledImage,
                 Some(AwbGroupLayout::General),
@@ -329,7 +349,7 @@ impl FrontPassPipelines {
         })
     }
 
-    pub fn select(&self, source: &MosaicSource, awb: FrontPassAwbMode, layout: AwbGroupLayout) -> &ComputePipeline {
+    fn select(&self, source: &MosaicSource, awb: FrontPassAwbMode, layout: AwbGroupLayout) -> &ComputePipeline {
         match (source, awb, layout) {
             (MosaicSource::PackedRaw10 { .. }, FrontPassAwbMode::Skip, _) => &self.raw10,
             (MosaicSource::SampledR16 { .. }, FrontPassAwbMode::Skip, _) => &self.raw16,
@@ -348,7 +368,7 @@ impl FrontPassPipelines {
         }
     }
 
-    pub fn select_mut(
+    fn select_mut(
         &mut self,
         source: &MosaicSource,
         awb: FrontPassAwbMode,
@@ -372,13 +392,117 @@ impl FrontPassPipelines {
         }
     }
 
-    pub fn release_slot_after_fence(&mut self, slot: usize) -> Result<(), ViewfinderError> {
+    fn release_slot_after_fence(&mut self, slot: usize) -> Result<(), ViewfinderError> {
         self.raw10.release_slot_after_fence(slot)?;
         self.raw16.release_slot_after_fence(slot)?;
         self.raw10_awb_single.release_slot_after_fence(slot)?;
         self.raw10_awb_general.release_slot_after_fence(slot)?;
         self.raw16_awb_single.release_slot_after_fence(slot)?;
         self.raw16_awb_general.release_slot_after_fence(slot)?;
+        Ok(())
+    }
+}
+
+/// Постоянные пайплайны переднего прохода под выбранное хранилище (`1:1`, а для `CellImageDn` также `AreaBox`).
+pub(super) struct FrontPassPipelines {
+    native: FrontPassPipelineFamily,
+    area_box: Option<FrontPassPipelineFamily>,
+}
+
+impl FrontPassPipelines {
+    pub fn new(
+        context: &GpuContext,
+        local: LocalSize,
+        frame_slots: usize,
+        output_storage: FrontPassOutputStorage,
+    ) -> Result<Self, ViewfinderError> {
+        let output_binding = match output_storage {
+            FrontPassOutputStorage::FloatPlane => BindingKind::ReadWriteStorageBuffer,
+            FrontPassOutputStorage::CellImageDn => BindingKind::StorageImageWrite,
+        };
+        let (spv_r10, spv_r16, spv_r10_awb, spv_r16_awb) = match output_storage {
+            FrontPassOutputStorage::FloatPlane => (
+                blobs::VIEWFINDER_FRONT_RAW10_COMP,
+                blobs::VIEWFINDER_FRONT_RAW16_COMP,
+                blobs::VIEWFINDER_FRONT_RAW10_AWB_COMP,
+                blobs::VIEWFINDER_FRONT_RAW16_AWB_COMP,
+            ),
+            FrontPassOutputStorage::CellImageDn => (
+                blobs::VIEWFINDER_FRONT_CELL_RAW10_COMP,
+                blobs::VIEWFINDER_FRONT_CELL_RAW16_COMP,
+                blobs::VIEWFINDER_FRONT_CELL_RAW10_AWB_COMP,
+                blobs::VIEWFINDER_FRONT_CELL_RAW16_AWB_COMP,
+            ),
+        };
+        let native = FrontPassPipelineFamily::new(
+            context,
+            local,
+            frame_slots,
+            output_binding,
+            "native",
+            spv_r10,
+            spv_r16,
+            spv_r10_awb,
+            spv_r16_awb,
+        )?;
+        let area_box = match output_storage {
+            FrontPassOutputStorage::FloatPlane => None,
+            FrontPassOutputStorage::CellImageDn => Some(FrontPassPipelineFamily::new(
+                context,
+                local,
+                frame_slots,
+                output_binding,
+                "area",
+                blobs::VIEWFINDER_FRONT_CELL_AREA_RAW10_COMP,
+                blobs::VIEWFINDER_FRONT_CELL_AREA_RAW16_COMP,
+                blobs::VIEWFINDER_FRONT_CELL_AREA_RAW10_AWB_COMP,
+                blobs::VIEWFINDER_FRONT_CELL_AREA_RAW16_AWB_COMP,
+            )?),
+        };
+        Ok(Self { native, area_box })
+    }
+
+    pub fn select(
+        &self,
+        source: &MosaicSource,
+        awb: FrontPassAwbMode,
+        layout: AwbGroupLayout,
+        sampling: PreviewSamplingMode,
+    ) -> Result<&ComputePipeline, ViewfinderError> {
+        match sampling {
+            PreviewSamplingMode::Native1x1 => Ok(self.native.select(source, awb, layout)),
+            PreviewSamplingMode::AreaBox { .. } => {
+                let family = self.area_box.as_ref().ok_or_else(|| ViewfinderError::InvalidConfig {
+                    what: "area-box превью поддержано только для CellImageDn".to_owned(),
+                })?;
+                Ok(family.select(source, awb, layout))
+            }
+        }
+    }
+
+    pub fn select_mut(
+        &mut self,
+        source: &MosaicSource,
+        awb: FrontPassAwbMode,
+        layout: AwbGroupLayout,
+        sampling: PreviewSamplingMode,
+    ) -> Result<&mut ComputePipeline, ViewfinderError> {
+        match sampling {
+            PreviewSamplingMode::Native1x1 => Ok(self.native.select_mut(source, awb, layout)),
+            PreviewSamplingMode::AreaBox { .. } => {
+                let family = self.area_box.as_mut().ok_or_else(|| ViewfinderError::InvalidConfig {
+                    what: "area-box превью поддержано только для CellImageDn".to_owned(),
+                })?;
+                Ok(family.select_mut(source, awb, layout))
+            }
+        }
+    }
+
+    pub fn release_slot_after_fence(&mut self, slot: usize) -> Result<(), ViewfinderError> {
+        self.native.release_slot_after_fence(slot)?;
+        if let Some(area) = self.area_box.as_mut() {
+            area.release_slot_after_fence(slot)?;
+        }
         Ok(())
     }
 }

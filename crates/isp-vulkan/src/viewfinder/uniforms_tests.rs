@@ -39,6 +39,7 @@ fn geometry() -> CheckedGeometry {
         quarter_turns: 1,
         raw10_row_stride_bytes: 64,
         normalized_plane_row_samples: 0,
+        cell_image_origin_in_valid: [0, 0],
     }
 }
 
@@ -215,6 +216,7 @@ fn plane_row_width_lands_in_the_third_word_of_the_valid_area_row() {
     let plane_geometry = CheckedGeometry {
         raw10_row_stride_bytes: 0,
         normalized_plane_row_samples: 60,
+        cell_image_origin_in_valid: [0, 0],
         ..geometry()
     };
     let bytes = pack_uniforms(&params, &plane_geometry, &AwbStatisticsSettings::default());

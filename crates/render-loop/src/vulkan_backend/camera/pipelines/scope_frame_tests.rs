@@ -216,6 +216,7 @@ fn record_viewfinder_frame(
             geometry,
             stages: IspStageSet::ALL,
             mosaic_path: crate::viewfinder::ViewfinderMosaicPath::default(),
+            preview_plan: None,
             stream: isp_vulkan::quality::StreamGeneration(1),
             frame_number: serial,
             show: ShowFrameAs::Live,

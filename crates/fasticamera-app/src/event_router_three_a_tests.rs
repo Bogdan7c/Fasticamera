@@ -63,6 +63,7 @@ fn viewfinder_diagnostics() -> ViewfinderDiagnostics {
     ViewfinderDiagnostics {
         painter: ViewfinderPainter::Isp,
         mosaic_path: Default::default(),
+        preview_scale: Default::default(),
         // Место видоискателя — из конфига рендера (решение 93: экран камеры задаёт его командой `SetFraming`).
         placement: render_loop::viewfinder::EffectivePlacement::Configured(
             render_loop::config::ViewfinderPlacement::default(),

@@ -1,0 +1,32 @@
+# Конфигурация cargo-nextest для локального CI и запуска тестов на ПК.
+# Важно: nextest не запускает доктесты — в scripts/ci-checks.sh они идут отдельной командой
+# `cargo test --doc` (в isp-model есть compile_fail-доктесты стадий ISP).
+
+[test-groups.gpu-radv]
+# Ограничиваем параллельность Vulkan/RADV-тестов, чтобы не было гонок памяти/очередей и флейков.
+max-threads = 4
+
+[profile.default]
+# По умолчанию держим умеренный параллелизм (~75% от 16 ядер); scripts/ci-checks.sh дополнительно
+# передаёт --test-threads по числу ядер текущей машины.
+test-threads = 12
+# Предупреждаем каждые 60 с и принудительно снимаем зависший/взаимоблокированный тест через 5 минут.
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+[profile.ci]
+# В CI прогоняем все тесты до конца, чтобы за один запуск увидеть все падения.
+fail-fast = false
+status-level = "fail"
+final-status-level = "flaky"
+
+# Первое совпадение выигрывает: тесты, замеряющие реальное время/FPS на GPU (RADV),
+# занимают всю группу gpu-radv целиком и не конкурируют с другими Vulkan-тестами.
+[[profile.default.overrides]]
+filter = '(package(render-loop) and (binary(latency_profiles_bench) + binary(vulkan_headroom_bench))) + (package(gpu-vulkan) and binary(saturation))'
+test-group = 'gpu-radv'
+threads-required = 4
+
+# Все Vulkan/RADV-крейты и интеграционные тесты fasticamera-app идут через ограниченный пул gpu-radv.
+[[profile.default.overrides]]
+filter = 'package(gpu-vulkan) + package(isp-vulkan) + package(ui-render-vulkan) + package(render-loop) + package(denoise-vulkan) + package(motion-vulkan) + package(lab-stages) + (package(fasticamera-app) and kind(test))'
+test-group = 'gpu-radv'

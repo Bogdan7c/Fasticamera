@@ -16,6 +16,14 @@ use super::resources::HOT_PATCH_HEADER_BYTES;
 use super::{FusedDenoiser, FusedOutcome, fused_outcome_of, write};
 use crate::frame::TemporalRefusal;
 
+pub(super) struct Pass2Dispatch {
+    active_cells: (u32, u32),
+    is_restart: bool,
+    target: usize,
+    latest_before: Option<usize>,
+    frame_binding: DescriptorResource,
+}
+
 impl FusedDenoiser {
     /// Переводит буферы Прохода 1a в режим чтения и при active `HotPixels` запускает общие Проходы 1b/1c.
     #[expect(
@@ -26,6 +34,7 @@ impl FusedDenoiser {
         &mut self,
         command_buffer: vk::CommandBuffer,
         slot: usize,
+        active_cells: (u32, u32),
         is_restart: bool,
         hot_active: bool,
         target: usize,
@@ -60,8 +69,7 @@ impl FusedDenoiser {
             return Ok(());
         }
 
-        let cells = self.resources.cells();
-        let hot_detect_groups = self.pipelines.pass1_plane_groups(cells);
+        let hot_detect_groups = self.pipelines.pass1_plane_groups(active_cells);
         self.resources
             .hot_patch_buffer
             .record_clear_for_compute(command_buffer, HOT_PATCH_HEADER_BYTES)?;
@@ -151,18 +159,38 @@ impl FusedDenoiser {
         }
         Ok(())
     }
+    /// Параметры запуска Прохода 2 (`anchor_update`).
+    pub(super) fn pass2_args(
+        active_cells: (u32, u32),
+        is_restart: bool,
+        target: usize,
+        latest_before: Option<usize>,
+        frame_binding: DescriptorResource,
+    ) -> Pass2Dispatch {
+        Pass2Dispatch {
+            active_cells,
+            is_restart,
+            target,
+            latest_before,
+            frame_binding,
+        }
+    }
+
     /// Записывает Проход 2 (`anchor_update` только на кадрах `Fold`).
     pub(super) fn record_pass2(
         &mut self,
         command_buffer: vk::CommandBuffer,
         slot: usize,
-        is_restart: bool,
-        target: usize,
-        latest_before: Option<usize>,
-        frame_binding: DescriptorResource,
+        dispatch: Pass2Dispatch,
     ) -> Result<(), QualityError> {
-        let cells = self.resources.cells();
-        let update_groups = self.pipelines.update_groups(cells);
+        let Pass2Dispatch {
+            active_cells,
+            is_restart,
+            target,
+            latest_before,
+            frame_binding,
+        } = dispatch;
+        let update_groups = self.pipelines.update_groups(active_cells);
         let sampler = self.temporal_params.sampler;
 
         record_compute_pass_dependency(&self.context, command_buffer);
@@ -222,6 +250,7 @@ impl FusedDenoiser {
         &mut self,
         command_buffer: vk::CommandBuffer,
         slot: usize,
+        active_cells: (u32, u32),
         is_restart: bool,
         target: usize,
         frame_binding: DescriptorResource,
@@ -230,8 +259,7 @@ impl FusedDenoiser {
         target_out_binding: DescriptorResource,
         output_to_cell_image: bool,
     ) -> Result<(), QualityError> {
-        let cells = self.resources.cells();
-        let out_groups = self.pipelines.temporal_out_groups(cells);
+        let out_groups = self.pipelines.temporal_out_groups(active_cells);
         let sampler = self.temporal_params.sampler;
         let uses_spatial = spatial_mode != FusedSpatialMode::Off;
         let scratch = 1 - target;
@@ -311,6 +339,7 @@ impl FusedDenoiser {
         &mut self,
         command_buffer: vk::CommandBuffer,
         slot: usize,
+        active_cells: (u32, u32),
         is_restart: bool,
         step: Option<denoise_model::anchored::AnchorStep>,
         target: usize,
@@ -321,8 +350,7 @@ impl FusedDenoiser {
         output_to_cell_image: bool,
     ) -> Result<(), QualityError> {
         if spatial_mode != FusedSpatialMode::Off {
-            let cells = self.resources.cells();
-            let spatial_groups = self.pipelines.spatial_groups(cells);
+            let spatial_groups = self.pipelines.spatial_groups(active_cells);
             let scratch = 1 - target;
 
             if output_to_cell_image && let Some(cell_img) = self.resources.cell_output.as_ref() {
@@ -423,7 +451,15 @@ impl FusedDenoiser {
         let target = self.latest.map_or(0, |l| 1 - l);
         let latest_before = self.latest;
         let slot = frame.frame_slot;
-        let (step, frame_binding) = self.resolve_step_and_uniforms(slot, facts, decision)?;
+        let (step, frame_binding) = self.resolve_step_and_uniforms(
+            slot,
+            self.extent,
+            [0, 0],
+            &facts.noise,
+            self.resources.static_map_active,
+            facts,
+            decision,
+        )?;
         let spatial_mode = self.effective_spatial_mode(&facts.noise);
         let meaning = frame.meaning.bindings();
         let cells = self.resources.cells();
@@ -466,6 +502,7 @@ impl FusedDenoiser {
         self.record_pass1_hot_pixels(
             command_buffer,
             slot,
+            cells,
             is_restart,
             hot_active,
             target,
@@ -474,10 +511,15 @@ impl FusedDenoiser {
         )?;
 
         let plane_out_binding = frame.planes.output().read_write_binding();
-        self.record_pass2(command_buffer, slot, is_restart, target, latest_before, frame_binding)?;
+        self.record_pass2(
+            command_buffer,
+            slot,
+            Self::pass2_args(cells, is_restart, target, latest_before, frame_binding),
+        )?;
         self.record_pass3a(
             command_buffer,
             slot,
+            cells,
             is_restart,
             target,
             frame_binding,
@@ -489,6 +531,7 @@ impl FusedDenoiser {
         self.record_pass3b(
             command_buffer,
             slot,
+            cells,
             is_restart,
             step,
             target,

@@ -34,16 +34,27 @@ pub enum ViewfinderPainter {
     DebugMosaic,
 }
 
-/// Как мозаика попадает в ISP видоискателя (сессия 08 плана denoise).
+/// Как мозаика попадает в ISP видоискателя (сессия 08 / 08c плана denoise).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ViewfinderMosaicPath {
-    /// По умолчанию: слитый проход прямо с RAW-буфера (0 лишних команд и барьеров).
-    #[default]
+    /// Запасной путь без переключения сетки: слитый проход прямо с RAW-буфера.
     Fused,
-    /// Разделённый путь: продуктовый передний проход (уровни, виньетирование, баланс, AWB/AE) →
-    /// очищенная мозаика (место для шумодава) → хвост `ViewfinderIsp::record_from_cleaned_mosaic`.
+    /// По умолчанию (решение DN92): продуктовый передний проход (уровни, виньетирование, баланс, AWB/AE) →
+    /// очищенная мозаика (`CellImageDn`) → хвост `ViewfinderIsp::record_from_cleaned_mosaic`.
+    #[default]
     CleanedMosaic,
+}
+
+/// Разрешение превью видоискателя на разделённом пути (`CleanedMosaic`, сессия 08c, решения 218 / DN92).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewfinderPreviewScale {
+    /// Запасной режим: полное разрешение полезной области сенсора (`12 Мп`).
+    FullSensor,
+    /// По умолчанию (решение DN92): подгонка под логический размер экрана: area-box по фазам CFA до зума `1:1` и честный `1:1` при приближении.
+    #[default]
+    ScreenSize,
 }
 
 /// Команда видоискателю. Каждая описывает намерение целиком (никаких «флагов»). Не `Copy`: кадрирование по
@@ -94,6 +105,8 @@ pub enum ViewfinderCommand {
     SuppressGpuWork(GpuWorkSuppression),
     /// Переключение пути мозаики: слитый по умолчанию или через очищенную мозаику (сессия 08 denoise).
     SetMosaicPath(ViewfinderMosaicPath),
+    /// Переключение политики разрешения превью (`FullSensor` или под размер экрана `ScreenSize`, сессия 08c).
+    SetPreviewScale(ViewfinderPreviewScale),
 }
 
 /// Чем закончилась команда.

@@ -1,0 +1,6 @@
+# Ускорение линковки на хосте (Linux x86_64) через mold.
+# Секция строго привязана к хост-таргету, чтобы НЕ затрагивать кросс-компиляцию
+# aarch64-linux-android под NDK (cargo-ndk использует свой clang/lld из NDK).
+# tools/isp-lab (отдельный workspace внутри репозитория) подхватывает этот файл автоматически.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]

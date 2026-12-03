@@ -1,6 +1,6 @@
 //! Модель шума: четыре канала `(S, O)` и ответы «какова дисперсия отсчёта».
 
-use crate::units::{AppliedGain, NoiseField, NoiseVariance, NormalizedSignal, QuadPosition};
+use crate::units::{AppliedGain, NoiseField, NoiseVariance, NormalizedSignal, QuadPosition, SampleAveragingFactor};
 
 /// Шум одного канала квадрата 2×2: `σ²(x) = shot·x + read`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -77,6 +77,18 @@ impl NoiseModel {
         let channel = self.channel(position);
         let gain = gain.value();
         NoiseVariance::from_value(gain * channel.shot * gained_signal.photon_signal() + gain * gain * channel.read)
+    }
+
+    /// Возвращает модель шума после линейного усреднения независимых отсчётов одной фазы CFA
+    /// с эффективным коэффициентом `factor = K_eff ≥ 1.0`:
+    /// `Var(∑ w_i X_i) = (1 / K_eff) · (S · max(x, 0) + O)`.
+    pub fn scaled_for_averaging(&self, factor: SampleAveragingFactor) -> Self {
+        let k = factor.value();
+        let channels = self.channels.map(|channel| ChannelNoise {
+            shot: channel.shot / k,
+            read: channel.read / k,
+        });
+        Self::from_validated_channels(channels)
     }
 }
 

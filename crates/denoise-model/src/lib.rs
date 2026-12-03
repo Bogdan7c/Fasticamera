@@ -46,6 +46,7 @@ pub mod memory_form;
 pub mod noise_thresholds;
 pub mod params;
 pub mod plane;
+pub mod preview_resample;
 pub mod rule;
 pub mod sampler;
 pub mod spatial;

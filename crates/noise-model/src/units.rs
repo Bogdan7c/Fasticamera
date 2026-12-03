@@ -126,3 +126,76 @@ pub enum NoiseField {
     /// Сумма `S + O`: дисперсия при белом `x = 1` (проверка правдоподобия «шум в целом»).
     VarianceAtWhite,
 }
+
+/// Эффективный коэффициент усреднения независимых однофазных отсчётов (`K_eff ≥ 1.0`).
+///
+/// При линейном объединении с нормированными весами `w_i` (`∑ w_i = 1`) дисперсия суммы
+/// уменьшается в `K_eff = 1 / ∑ w_i²` раз: и дробовой шум `S`, и шум чтения `O` делятся на `K_eff`.
+/// Для `1:1` (один отсчёт) `K_eff = 1.0`; для непересекающегося блока `2×2` `K_eff = 4.0`; для
+/// билинейного/боксового фильтра на дробном шаге `K_eff` учитывает перекрытие весов.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+pub struct SampleAveragingFactor(f64);
+
+/// Причина отказа при построении [`SampleAveragingFactor`].
+#[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
+pub enum InvalidAveragingFactor {
+    /// Значение не конечное или меньше 1.0.
+    #[error("коэффициент усреднения должен быть конечным и ≥ 1.0, получено {value}")]
+    OutOfRange { value: f64 },
+    /// Пустой список весов.
+    #[error("для расчёта коэффициента усреднения нужен хотя бы один вес")]
+    EmptyWeights,
+    /// Вес не конечный или отрицательный.
+    #[error("вес усреднения должен быть конечным и ≥ 0, получено {value}")]
+    InvalidWeight { value: f64 },
+    /// Сумма весов не положительна.
+    #[error("сумма весов усреднения должна быть больше нуля, получено {sum}")]
+    NonPositiveWeightSum { sum: f64 },
+}
+
+impl SampleAveragingFactor {
+    /// Без усреднения (`1:1`, один исходный отсчёт на выходной).
+    pub const UNITY: Self = Self(1.0);
+
+    /// Создаёт коэффициент из готового числа (`≥ 1.0` и конечного).
+    pub fn new(value: f64) -> Result<Self, InvalidAveragingFactor> {
+        if value.is_finite() && value >= 1.0 {
+            Ok(Self(value))
+        } else {
+            Err(InvalidAveragingFactor::OutOfRange { value })
+        }
+    }
+
+    /// Вычисляет эффективное число усреднённых независимых отсчётов `K_eff = (∑ w_i)² / ∑ w_i²`
+    /// по неотрицательным весам `weights`.
+    pub fn from_normalized_weights(weights: &[f64]) -> Result<Self, InvalidAveragingFactor> {
+        if weights.is_empty() {
+            return Err(InvalidAveragingFactor::EmptyWeights);
+        }
+        let mut sum = 0.0_f64;
+        let mut sum_sq = 0.0_f64;
+        for &w in weights {
+            if !w.is_finite() || w < 0.0 {
+                return Err(InvalidAveragingFactor::InvalidWeight { value: w });
+            }
+            sum += w;
+            sum_sq += w * w;
+        }
+        if !sum.is_finite() || sum <= 0.0 || !sum_sq.is_finite() || sum_sq <= 0.0 {
+            return Err(InvalidAveragingFactor::NonPositiveWeightSum { sum });
+        }
+        // По Коши–Буняковскому `(∑ w)² / ∑ w² ≥ 1` всегда, `.max(1.0)` страхует от 1 ULP округления.
+        let factor = ((sum * sum) / sum_sq).max(1.0);
+        Self::new(factor)
+    }
+
+    /// Произведение двух независимых разделимых коэффициентов (например, `K_x · K_y`).
+    pub fn combine(self, other: Self) -> Result<Self, InvalidAveragingFactor> {
+        Self::new(self.0 * other.0)
+    }
+
+    /// Значение `K_eff ≥ 1.0`.
+    pub const fn value(self) -> f64 {
+        self.0
+    }
+}

@@ -1,0 +1,7 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Слитый Проход 1 для уменьшения area-box: RAW16 без AWB.
+#extension GL_EXT_samplerless_texture_functions : require
+#define FUSED_RAW_AREA_BOX
+#include "fused_raw_hot_pack_main.glsl"
+#include "viewfinder_front_source_raw16.glsl"

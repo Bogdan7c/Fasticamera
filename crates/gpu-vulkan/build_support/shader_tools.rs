@@ -31,7 +31,9 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::{env, fs};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::{env, fs, thread};
 
 /// Каталог инструментов шейдеров внутри NDK (после каталога версии).
 pub const SHADER_TOOLS_DIRECTORY: &str = "shader-tools";
@@ -281,6 +283,56 @@ pub fn include_directory_arguments(shaders_directory: &Path, extra_include_direc
         .collect()
 }
 
+/// Выбирает число воркеров для сборки шейдеров (~75% доступных ядер, чтобы не душить ПК).
+pub fn shader_worker_count(available_parallelism: usize, shader_count: usize) -> usize {
+    if shader_count == 0 {
+        return 0;
+    }
+    let available = available_parallelism.max(1);
+    let budget = if available <= 2 {
+        available
+    } else {
+        (available * 3 / 4).max(1)
+    };
+    shader_count.min(budget)
+}
+
+/// Компилирует и валидирует один шейдер; возвращает готовую строку-объявление для `shader_blobs.rs`.
+fn compile_one_shader(
+    source: &Path,
+    include_args: &[PathBuf],
+    out_directory: &Path,
+    glslc: &Path,
+    spirv_val: &Path,
+) -> Result<String, String> {
+    let file_name = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| format!("странное имя файла шейдера: {}", source.display()))?;
+    let constant = constant_name_for(file_name).ok_or_else(|| format!("не шейдер: {file_name}"))?;
+    let spirv_path = out_directory.join(format!("{file_name}.spv"));
+
+    let mut compile = Command::new(glslc);
+    compile
+        .arg(format!("--target-env={TARGET_ENVIRONMENT}"))
+        .arg("-Werror")
+        .arg("-O")
+        .args(include_args)
+        .arg("-o")
+        .arg(&spirv_path)
+        .arg(source);
+    run_tool(compile, &format!("glslc {file_name}"))?;
+
+    let mut validate = Command::new(spirv_val);
+    // spirv-val принимает значение --target-env отдельным аргументом (форма с `=` не работает).
+    validate.arg("--target-env").arg(TARGET_ENVIRONMENT).arg(&spirv_path);
+    run_tool(validate, &format!("spirv-val {file_name}"))?;
+    Ok(format!(
+        "/// SPIR-V шейдера `{file_name}`.\npub const {constant}: &[u8] = include_bytes!({:?});\n",
+        spirv_path.display().to_string()
+    ))
+}
+
 /// Компилирует все `*.vert|*.frag|*.comp` каталога `shaders_directory` (общие `*.glsl` подключаются
 /// `#include` из него же и из `extra_include_directories`, см. [`include_directory_arguments`]), проверяет
 /// `spirv-val` и пишет `out_directory/shader_blobs.rs`.
@@ -290,43 +342,63 @@ pub fn compile_shader_directory(
     out_directory: &Path,
     environment: &ToolchainEnvironment,
 ) -> Result<(), String> {
+    let available = thread::available_parallelism().map(usize::from).unwrap_or(1);
+    let workers = shader_worker_count(available, usize::MAX);
+    compile_shader_directory_with_workers(
+        shaders_directory,
+        extra_include_directories,
+        out_directory,
+        environment,
+        workers,
+    )
+}
+
+/// Вариант [`compile_shader_directory`] с явным числом потоков-воркеров.
+/// Порядок констант в `shader_blobs.rs` и выбор первой ошибки детерминированы по алфавиту имён файлов.
+pub fn compile_shader_directory_with_workers(
+    shaders_directory: &Path,
+    extra_include_directories: &[PathBuf],
+    out_directory: &Path,
+    environment: &ToolchainEnvironment,
+    max_workers: usize,
+) -> Result<(), String> {
     let exists = |path: &Path| path.is_file();
     let glslc = resolve_glslc(environment, &exists).map_err(|error| error.to_string())?;
     let spirv_val = sibling_tool(&glslc, "spirv-val", &exists).map_err(|error| error.to_string())?;
+    let sources = list_shader_sources(shaders_directory)?;
+    let include_args = include_directory_arguments(shaders_directory, extra_include_directories);
 
     let mut generated =
         String::from("// Сгенерировано build.rs: SPIR-V шейдеров, вшитый в бинарь. Не редактировать.\n\n");
-    for source in list_shader_sources(shaders_directory)? {
-        let file_name = source
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| format!("странное имя файла шейдера: {}", source.display()))?;
-        let constant = constant_name_for(file_name).ok_or_else(|| format!("не шейдер: {file_name}"))?;
-        let spirv_path = out_directory.join(format!("{file_name}.spv"));
+    if !sources.is_empty() {
+        let workers = max_workers.max(1).min(sources.len());
+        let next_index = AtomicUsize::new(0);
+        let slots = Mutex::new(Vec::from_iter((0..sources.len()).map(|_| None)));
+        let worker_loop = || loop {
+            let index = next_index.fetch_add(1, Ordering::Relaxed);
+            let Some(source) = sources.get(index) else { break };
+            let outcome = compile_one_shader(source, &include_args, out_directory, &glslc, &spirv_val);
+            if let Some(slot) = slots.lock().unwrap_or_else(PoisonError::into_inner).get_mut(index) {
+                *slot = Some(outcome);
+            }
+        };
+        if workers <= 1 {
+            worker_loop();
+        } else {
+            thread::scope(|scope| {
+                for _ in 0..workers {
+                    scope.spawn(worker_loop);
+                }
+            });
+        }
 
-        let mut compile = Command::new(&glslc);
-        compile
-            .arg(format!("--target-env={TARGET_ENVIRONMENT}"))
-            .arg("-Werror")
-            .arg("-O")
-            .args(include_directory_arguments(
-                shaders_directory,
-                extra_include_directories,
-            ))
-            .arg("-o")
-            .arg(&spirv_path)
-            .arg(&source);
-        run_tool(compile, &format!("glslc {file_name}"))?;
-
-        let mut validate = Command::new(&spirv_val);
-        // spirv-val принимает значение --target-env отдельным аргументом (форма с `=` не работает).
-        validate.arg("--target-env").arg(TARGET_ENVIRONMENT).arg(&spirv_path);
-        run_tool(validate, &format!("spirv-val {file_name}"))?;
-
-        generated.push_str(&format!(
-            "/// SPIR-V шейдера `{file_name}`.\npub const {constant}: &[u8] = include_bytes!({:?});\n",
-            spirv_path.display().to_string()
-        ));
+        // Собираем результаты строго в порядке отсортированных исходников: константы и ошибки детерминированы.
+        for slot in &mut slots.into_inner().unwrap_or_else(PoisonError::into_inner) {
+            let entry = slot
+                .take()
+                .ok_or_else(|| "внутренняя ошибка: не все шейдеры обработаны".to_owned())??;
+            generated.push_str(&entry);
+        }
     }
     fs::write(out_directory.join(BLOBS_FILE_NAME), generated)
         .map_err(|error| format!("не удалось записать {BLOBS_FILE_NAME}: {error}"))

@@ -121,6 +121,7 @@ data class NativeConfig(
     val toneDisplayMiddleGray: String? = null,
     val toneBase: String? = null,
     val mosaicPath: String? = null,
+    val previewScale: String? = null,
     val unchangedFrame: String? = null,
     val surfacePanelDensity: String? = null,
     val surfaceEdgeAlpha: String? = null,
@@ -210,6 +211,7 @@ data class NativeConfig(
             viewfinder.put("tone", tone)
         }
         mosaicPath?.let { value -> viewfinder.put("mosaic_path", value.trim()) }
+        previewScale?.let { value -> viewfinder.put("preview_scale", value.trim()) }
         if (viewfinder.length() > 0) {
             render.put("viewfinder", viewfinder)
         }
@@ -314,6 +316,9 @@ data class NativeConfig(
         const val EXTRA_TONE_BASE = "tone_base"
         /** Intent-параметр пути мозаики видоискателя: `fused` или `cleaned_mosaic` (проверяет Rust). */
         const val EXTRA_MOSAIC_PATH = "mosaic_path"
+
+        /** Intent-параметр масштаба сетки превью видоискателя: `full_sensor` или `screen_size` (проверяет Rust). */
+        const val EXTRA_PREVIEW_SCALE = "preview_scale"
         /** Intent-параметр с политикой пропуска тиков без изменений: `skip` или `always` (проверяет Rust). */
         const val EXTRA_UNCHANGED_FRAME = "unchanged_frame"
 
@@ -375,6 +380,7 @@ data class NativeConfig(
             toneDisplayMiddleGray = intent.getStringExtra(EXTRA_TONE_DISPLAY_MIDDLE_GRAY),
             toneBase = intent.getStringExtra(EXTRA_TONE_BASE),
             mosaicPath = intent.getStringExtra(EXTRA_MOSAIC_PATH),
+            previewScale = intent.getStringExtra(EXTRA_PREVIEW_SCALE),
             // Нет параметра — null, секция в JSON не попадает, Rust берёт умолчание (always_redraw).
             unchangedFrame = intent.getStringExtra(EXTRA_UNCHANGED_FRAME),
             // Нет параметров — null, секция токенов в JSON не попадает, Rust берёт умолчание (решения 263, 297).

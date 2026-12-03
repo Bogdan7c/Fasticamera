@@ -313,6 +313,9 @@ impl GpuWorkloadExecutor {
         if let WorkloadKind::MotionAlign { resolution, variant } = entry.kind {
             return self.motion_stage_parity(resolution, variant);
         }
+        if let WorkloadKind::ScreenPreviewViewfinder { mode } = entry.kind {
+            return Some(self.screen_preview_stage_parity(mode, entry.scene));
+        }
         let (id, pipeline, host_size) = match entry.kind {
             WorkloadKind::PlaneViewfinder {
                 stage: StageChoice::Candidate { id },

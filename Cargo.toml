@@ -92,6 +92,12 @@ unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"
 
+# Лёгкая оптимизация циклов для хост-тестов: попиксельные CPU-эталоны (isp-model, denoise-model,
+# camera-motion) работают в разы быстрее, при этом debug-assertions, overflow-checks и debuginfo
+# остаются включёнными (аналогично tools/isp-lab и android-debug).
+[profile.dev]
+opt-level = 1
+
 # Профиль отладочного APK: быстрая сборка, полные символы, debug-assertions включены.
 [profile.android-debug]
 inherits = "dev"
@@ -103,8 +109,9 @@ panic = "unwind"
 # и кладёт неурезанную копию рядом для ndk-stack (debugSymbolLevel = FULL в android/app).
 [profile.release]
 opt-level = 3
-lto = "fat"
-codegen-units = 1
+# ThinLTO + дефолтные 16 codegen-units ускоряют перелинковку release примерно в 2,4 раза
+# (ценой ~+1,9 МиБ урезанного .so) и не затрагивают GPU-шейдеры SPIR-V.
+lto = "thin"
 debug = "line-tables-only"
 strip = "none"
 # unwind, а не abort: паника ловится на границе JNI и превращается в отчёт (решение владельца, сессия 01).

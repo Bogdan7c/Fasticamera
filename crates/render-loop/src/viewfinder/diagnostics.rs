@@ -11,7 +11,7 @@ use look_contract::{LookSettings, ToneBaseModel};
 
 use super::auto_exposure::AutoExposureDiagnostics;
 use super::continuity::ContinuityDiagnostics;
-use super::control::{ViewfinderMosaicPath, ViewfinderPainter};
+use super::control::{ViewfinderMosaicPath, ViewfinderPainter, ViewfinderPreviewScale};
 use super::framing::EffectivePlacement;
 use super::headroom::HeadroomBenchDiagnostics;
 use super::scope_diagnostics::ScopeDiagnostics;
@@ -133,6 +133,8 @@ pub struct ViewfinderDiagnostics {
     pub painter: ViewfinderPainter,
     /// Как мозаика попадает в ISP (слитый проход или разделённый путь через очищенную мозаику, 08 denoise).
     pub mosaic_path: ViewfinderMosaicPath,
+    /// Политика масштабирования превью (`FullSensor` или `ScreenSize`, 08c).
+    pub preview_scale: ViewfinderPreviewScale,
     /// Включённые стадии ISP.
     pub stages: IspStageSet,
     /// Вид картинки, действующий на видоискателе (решение 178): по нему сквозной тест видит, что стартовый вид

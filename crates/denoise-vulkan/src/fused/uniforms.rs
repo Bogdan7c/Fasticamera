@@ -20,7 +20,12 @@ pub(crate) enum FusedUniformStep<'a> {
 /// Все параметры одного кадра для `FusedFrame`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FusedUniformInput<'a> {
+    /// Активный размер текущего кадра в отсчётах (чётные стороны `cw*2, ch*2`).
     pub extent: vk::Extent2D,
+    /// Размер текстур-ёмкости в ячейках 2×2 (для `inv_cell_size = 1.0 / texture_cells`).
+    pub texture_cells: vk::Extent2D,
+    /// Чётное смещение ячейкового образа внутри `isp_geometry.valid_area` (пиксели мозаики).
+    pub cell_origin_in_valid_px: [u32; 2],
     pub step: FusedUniformStep<'a>,
     pub noise: &'a NoiseThresholds,
     pub hot_enabled: bool,
@@ -36,6 +41,8 @@ pub(crate) struct FusedUniformInput<'a> {
 pub(crate) fn fused_uniform_bytes(input: &FusedUniformInput<'_>) -> [u8; FUSED_UNIFORM_BYTES as usize] {
     let cw = (input.extent.width / 2).max(1);
     let ch = (input.extent.height / 2).max(1);
+    let tex_cw = input.texture_cells.width.max(1);
+    let tex_ch = input.texture_cells.height.max(1);
 
     // Шумовые коэффициенты нужны и на Restart (HotPixels + Spatial), и на Fold (Temporal + HotPixels + Spatial).
     let (noise_shot, noise_read, has_noise) = match input.noise {
@@ -75,9 +82,14 @@ pub(crate) fn fused_uniform_bytes(input: &FusedUniformInput<'_>) -> [u8; FUSED_U
         is_restart,
         u32::from(input.static_map_active),
     ]);
-    w.uvec4([hot_active, u32::from(input.write_frame_counts), 0, 0]);
+    w.uvec4([
+        hot_active,
+        u32::from(input.write_frame_counts),
+        input.cell_origin_in_valid_px[0],
+        input.cell_origin_in_valid_px[1],
+    ]);
     w.uvec4([shift_cells[0] as u32, shift_cells[1] as u32, cw, ch]);
-    w.vec4([1.0 / cw as f32, 1.0 / ch as f32, ratio, 1.0 / ratio]);
+    w.vec4([1.0 / tex_cw as f32, 1.0 / tex_ch as f32, ratio, 1.0 / ratio]);
     w.vec4([
         limit,
         sat_dn,
@@ -185,6 +197,8 @@ mod tests {
         };
         let bytes = fused_uniform_bytes(&FusedUniformInput {
             extent: vk::Extent2D { width: 64, height: 48 },
+            texture_cells: vk::Extent2D { width: 32, height: 24 },
+            cell_origin_in_valid_px: [0, 0],
             step: FusedUniformStep::Restart,
             noise: &NoiseThresholds::Unavailable(noise_model::NoModelReason::ProfileAbsent),
             hot_enabled: true,

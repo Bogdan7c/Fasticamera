@@ -16,7 +16,7 @@ use super::lens_shading::ViewfinderLensShadingConfig;
 use super::scopes::{ScopesConfig, ScopesConfigError};
 use super::tone::{ToneConfigError, ViewfinderToneConfig};
 use super::white_balance::{WhiteBalanceConfig, WhiteBalanceConfigError};
-use crate::viewfinder::{ViewfinderMosaicPath, ViewfinderPainter};
+use crate::viewfinder::{ViewfinderMosaicPath, ViewfinderPainter, ViewfinderPreviewScale};
 
 /// Наибольшее окно статистики времени GPU видоискателя, кадров (~28 минут при 60 к/с).
 pub const MAX_VIEWFINDER_GPU_TIME_WINDOW_FRAMES: usize = 100_000;
@@ -109,6 +109,8 @@ pub struct ViewfinderConfig {
     pub painter: ViewfinderPainter,
     /// Как мозаика попадает в ISP на старте (меняется на ходу командой). По умолчанию — слитый проход.
     pub mosaic_path: ViewfinderMosaicPath,
+    /// Масштаб превью на разделённом пути (`FullSensor` или `ScreenSize`). По умолчанию — `FullSensor`.
+    pub preview_scale: ViewfinderPreviewScale,
     /// ISP видоискателя. `frame_slots` здесь НЕ действует: слотов столько, сколько кадров в полёте
     /// у цепочки показа (`frames_in_flight`), — слоты ISP обязаны совпадать со слотами кольца кадров.
     pub isp: ViewfinderIspConfig,
@@ -150,6 +152,7 @@ impl Default for ViewfinderConfig {
         Self {
             painter: ViewfinderPainter::default(),
             mosaic_path: ViewfinderMosaicPath::default(),
+            preview_scale: ViewfinderPreviewScale::default(),
             isp: ViewfinderIspConfig::default(),
             crop: ViewfinderCropConfig::default(),
             placement: ViewfinderPlacement::default(),
@@ -359,13 +362,24 @@ mod tests {
     }
 
     #[test]
-    fn mosaic_path_defaults_to_fused_round_trips_and_rejects_unknown_value() {
-        assert_eq!(ViewfinderConfig::default().mosaic_path, ViewfinderMosaicPath::Fused);
-        let parsed: ViewfinderConfig = serde_json::from_str(r#"{"mosaic_path":"cleaned_mosaic"}"#).unwrap();
-        assert_eq!(parsed.mosaic_path, ViewfinderMosaicPath::CleanedMosaic);
+    fn mosaic_path_and_preview_scale_default_and_round_trip() {
+        assert_eq!(
+            ViewfinderConfig::default().mosaic_path,
+            ViewfinderMosaicPath::CleanedMosaic
+        );
+        assert_eq!(
+            ViewfinderConfig::default().preview_scale,
+            ViewfinderPreviewScale::ScreenSize
+        );
+        let parsed: ViewfinderConfig =
+            serde_json::from_str(r#"{"mosaic_path":"fused","preview_scale":"full_sensor"}"#).unwrap();
+        assert_eq!(parsed.mosaic_path, ViewfinderMosaicPath::Fused);
+        assert_eq!(parsed.preview_scale, ViewfinderPreviewScale::FullSensor);
         let serialized = serde_json::to_string(&parsed).unwrap();
         let reparsed: ViewfinderConfig = serde_json::from_str(&serialized).unwrap();
-        assert_eq!(reparsed.mosaic_path, ViewfinderMosaicPath::CleanedMosaic);
+        assert_eq!(reparsed.mosaic_path, ViewfinderMosaicPath::Fused);
+        assert_eq!(reparsed.preview_scale, ViewfinderPreviewScale::FullSensor);
         assert!(serde_json::from_str::<ViewfinderConfig>(r#"{"mosaic_path":"bogus"}"#).is_err());
+        assert!(serde_json::from_str::<ViewfinderConfig>(r#"{"preview_scale":"bogus"}"#).is_err());
     }
 }

@@ -1,0 +1,11 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_samplerless_texture_functions : require
+// Продуктовый передний проход видоискателя с area-box уменьшением под экран (RAW16 + AWB → ячейковое RGBA16F 0..1024).
+
+#define VIEWFINDER_FRONT_AWB
+#define VIEWFINDER_FRONT_OUTPUT_CELL_IMAGE
+#define VIEWFINDER_FRONT_AREA_BOX
+
+#include "viewfinder_front_awb_main.glsl"
+#include "viewfinder_front_source_raw16.glsl"

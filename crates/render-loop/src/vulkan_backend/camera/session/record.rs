@@ -130,6 +130,7 @@ impl CameraSession {
             Content::IspNew {
                 source,
                 geometry,
+                preview_plan,
                 identity,
                 light: _,
                 plan: _,
@@ -166,6 +167,7 @@ impl CameraSession {
                         geometry: *geometry,
                         stages: effective_stages(self.settings.stages, statistics.gpu),
                         mosaic_path: self.settings.mosaic_path,
+                        preview_plan: *preview_plan,
                         stream: self.stream_generation,
                         frame_number: identity.sequence,
                         show,

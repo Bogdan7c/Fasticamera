@@ -51,6 +51,8 @@ pub struct NormalizedMosaicPlane<'a> {
 pub struct CleanedCellImage<'a> {
     image: &'a StorageImage,
     mosaic_extent: vk::Extent2D,
+    /// Смещение левого верхнего отсчёта изображения внутри `valid_area` (пиксели мозаики, чётное `≥ 0`).
+    origin_in_valid_area: vk::Offset2D,
 }
 
 /// Хранилище очищенной мозаики для читателя (ISP / следующий этап конвейера).
@@ -229,6 +231,14 @@ pub enum NormalizedPlaneError {
         /// Фактический размер изображения.
         actual_image: vk::Extent2D,
     },
+    /// Смещение ячейкового изображения в полезной области отрицательно или нечётно.
+    #[error("смещение ячейкового изображения ({x}, {y}) должно быть неотрицательным и чётным")]
+    CellImageOriginInvalid {
+        /// Смещение по X, отсчётов.
+        x: i32,
+        /// Смещение по Y, отсчётов.
+        y: i32,
+    },
     /// Ячейковое изображение имеет формат отличный от `R16G16B16A16_SFLOAT`.
     #[error("ячейковое изображение должно быть R16G16B16A16_SFLOAT, а передан {actual:?}")]
     CellImageFormatMismatch {
@@ -241,14 +251,36 @@ pub enum NormalizedPlaneError {
 }
 
 impl<'a> CleanedCellImage<'a> {
-    /// Заём ячейкового изображения `image` для мозаики полезной области `mosaic_extent`.
+    /// Заём ячейкового изображения `image` для мозаики полезной области `mosaic_extent` от угла `(0, 0)`.
     pub fn new(image: &'a StorageImage, mosaic_extent: vk::Extent2D) -> Self {
-        Self { image, mosaic_extent }
+        Self {
+            image,
+            mosaic_extent,
+            origin_in_valid_area: vk::Offset2D { x: 0, y: 0 },
+        }
     }
 
-    /// Размер полезной области мозаики в отсчётах (кратно 2).
+    /// Заём ячейкового изображения с явным чётным смещением `origin_in_valid_area` внутри полезной области.
+    pub fn with_origin_in_valid_area(
+        image: &'a StorageImage,
+        mosaic_extent: vk::Extent2D,
+        origin_in_valid_area: vk::Offset2D,
+    ) -> Self {
+        Self {
+            image,
+            mosaic_extent,
+            origin_in_valid_area,
+        }
+    }
+
+    /// Размер покрытой мозаики в отсчётах (кратно 2).
     pub fn mosaic_extent(&self) -> vk::Extent2D {
         self.mosaic_extent
+    }
+
+    /// Смещение левого верхнего угла мозаики внутри `valid_area` (пиксели мозаики, чётное `≥ 0`).
+    pub fn origin_in_valid_area(&self) -> vk::Offset2D {
+        self.origin_in_valid_area
     }
 
     /// Ожидаемый размер изображения в ячейках `(width / 2, height / 2)`.
@@ -264,9 +296,14 @@ impl<'a> CleanedCellImage<'a> {
         self.image
     }
 
-    /// Проверяет чётность размера мозаики, соответствие размера изображения и формат `RGBA16F`.
+    /// Проверяет чётность размера мозаики и смещения, достаточность размера изображения и формат `RGBA16F`.
     pub fn check_layout(&self) -> Result<(), NormalizedPlaneError> {
-        check_cell_image_layout(self.mosaic_extent, self.image.extent(), self.image.format().vk_format())
+        check_cell_image_layout(
+            self.mosaic_extent,
+            self.origin_in_valid_area,
+            self.image.extent(),
+            self.image.format().vk_format(),
+        )
     }
 
     /// Ресурс привязки «только чтение» (`BindingKind::SampledImage`) для прохода-читателя.
@@ -278,15 +315,26 @@ impl<'a> CleanedCellImage<'a> {
 /// Чистая проверка раскладки ячейкового изображения без GPU.
 pub(crate) fn check_cell_image_layout(
     mosaic_extent: vk::Extent2D,
+    origin_in_valid_area: vk::Offset2D,
     image_extent: vk::Extent2D,
     format: vk::Format,
 ) -> Result<(), NormalizedPlaneError> {
+    if origin_in_valid_area.x < 0
+        || origin_in_valid_area.y < 0
+        || origin_in_valid_area.x % 2 != 0
+        || origin_in_valid_area.y % 2 != 0
+    {
+        return Err(NormalizedPlaneError::CellImageOriginInvalid {
+            x: origin_in_valid_area.x,
+            y: origin_in_valid_area.y,
+        });
+    }
     let (width, height) = (mosaic_extent.width, mosaic_extent.height);
     if width < 2 || height < 2 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
         return Err(NormalizedPlaneError::NotCellAligned { width, height });
     }
     let expected_cells = CleanedCellImage::cell_extent(mosaic_extent);
-    if image_extent != expected_cells {
+    if image_extent.width < expected_cells.width || image_extent.height < expected_cells.height {
         return Err(NormalizedPlaneError::CellImageExtentMismatch {
             expected_cells,
             actual_image: image_extent,
@@ -435,23 +483,43 @@ mod tests {
 
     #[test]
     fn cell_image_layout_validates_alignment_extent_and_format() {
+        let zero = vk::Offset2D { x: 0, y: 0 };
         assert_eq!(
-            check_cell_image_layout(extent(8, 4), extent(4, 2), vk::Format::R16G16B16A16_SFLOAT),
+            check_cell_image_layout(extent(8, 4), zero, extent(4, 2), vk::Format::R16G16B16A16_SFLOAT),
+            Ok(())
+        );
+        // Ёмкость больше активных ячеек допустима (резервирование при зуме).
+        assert_eq!(
+            check_cell_image_layout(
+                extent(8, 4),
+                vk::Offset2D { x: 2, y: 0 },
+                extent(8, 6),
+                vk::Format::R16G16B16A16_SFLOAT
+            ),
             Ok(())
         );
         assert_eq!(
-            check_cell_image_layout(extent(7, 4), extent(3, 2), vk::Format::R16G16B16A16_SFLOAT),
+            check_cell_image_layout(
+                extent(8, 4),
+                vk::Offset2D { x: 1, y: 0 },
+                extent(4, 2),
+                vk::Format::R16G16B16A16_SFLOAT
+            ),
+            Err(NormalizedPlaneError::CellImageOriginInvalid { x: 1, y: 0 })
+        );
+        assert_eq!(
+            check_cell_image_layout(extent(7, 4), zero, extent(3, 2), vk::Format::R16G16B16A16_SFLOAT),
             Err(NormalizedPlaneError::NotCellAligned { width: 7, height: 4 })
         );
         assert_eq!(
-            check_cell_image_layout(extent(8, 4), extent(4, 3), vk::Format::R16G16B16A16_SFLOAT),
+            check_cell_image_layout(extent(8, 4), zero, extent(3, 2), vk::Format::R16G16B16A16_SFLOAT),
             Err(NormalizedPlaneError::CellImageExtentMismatch {
                 expected_cells: extent(4, 2),
-                actual_image: extent(4, 3),
+                actual_image: extent(3, 2),
             })
         );
         assert_eq!(
-            check_cell_image_layout(extent(8, 4), extent(4, 2), vk::Format::R8G8B8A8_UNORM),
+            check_cell_image_layout(extent(8, 4), zero, extent(4, 2), vk::Format::R8G8B8A8_UNORM),
             Err(NormalizedPlaneError::CellImageFormatMismatch {
                 actual: vk::Format::R8G8B8A8_UNORM,
             })

@@ -560,6 +560,7 @@ fn base_viewfinder() -> ViewfinderDiagnostics {
     ViewfinderDiagnostics {
         painter: ViewfinderPainter::Isp,
         mosaic_path: Default::default(),
+        preview_scale: Default::default(),
         placement: EffectivePlacement::Configured(render_loop::config::ViewfinderPlacement::default()),
         stages: IspStageSet::ALL,
         look: Arc::new(look_contract::LookSettings::NEUTRAL),

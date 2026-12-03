@@ -1,5 +1,7 @@
 //! Снимок состояния [`super::FusedDenoiser`] для отката при отмене отправки командного буфера (бэклог № 27).
 
+use ash::vk;
+use camera_contract::geometry::PixelRect;
 use denoise_model::MemoryLedgerSnapshot;
 use denoise_model::anchored::{AnchorFrameTracker, AnchorStep};
 use gpu_vulkan::storage_image::StorageImagePreviousUse;
@@ -11,6 +13,8 @@ use super::FusedOutcome;
 pub(crate) struct WrittenCellOutput {
     pub stream: StreamGeneration,
     pub sequence: u64,
+    pub active_extent: vk::Extent2D,
+    pub origin_in_valid_area: vk::Offset2D,
 }
 
 pub(crate) struct FusedRollbackSnapshot {
@@ -27,5 +31,6 @@ pub(crate) struct FusedRollbackSnapshot {
     pub cell_output_prev_use: StorageImagePreviousUse,
     pub last_cell_written: Option<WrittenCellOutput>,
     pub has_cell_written_ever: bool,
+    pub last_preview_key: Option<(PixelRect, vk::Extent2D)>,
     pub awb_slot_to_clear: Option<(usize, bool)>,
 }

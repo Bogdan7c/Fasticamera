@@ -115,8 +115,10 @@ pub(crate) struct CheckedGeometry {
     pub quarter_turns: u32,
     /// Шаг строки RAW10 в байтах; для RAW16 и плоскости — 0 (шейдер его не читает).
     pub raw10_row_stride_bytes: u32,
-    /// Ширина строки нормированной плоскости в отсчётах; у кадра камеры — 0 (шейдер камеры его не читает).
+    /// Ширина строки нормированной плоскости в отсчётах; у кадра камеры и ячеек — 0.
     pub normalized_plane_row_samples: u32,
+    /// Смещение левого верхнего угла `CleanedCellImage` в `valid_area` (пиксели мозаики, чётное); иначе `[0, 0]`.
+    pub cell_image_origin_in_valid: [u32; 2],
 }
 
 /// Проверяет геометрию против кадра камеры (см. модуль).
@@ -156,40 +158,72 @@ pub(crate) fn check_geometry_for_plane(
     geometry: &ViewfinderGeometry,
     plane_extent: vk::Extent2D,
 ) -> Result<CheckedGeometry, ViewfinderError> {
-    check_cleaned_geometry(geometry, plane_extent, plane_extent.width)
-}
-
-/// Проверяет геометрию против ячейкового изображения `RGBA16F`, покрывающего полезную область `mosaic_extent`.
-pub(crate) fn check_geometry_for_cell_image(
-    geometry: &ViewfinderGeometry,
-    mosaic_extent: vk::Extent2D,
-) -> Result<CheckedGeometry, ViewfinderError> {
-    check_cleaned_geometry(geometry, mosaic_extent, 0)
-}
-
-fn check_cleaned_geometry(
-    geometry: &ViewfinderGeometry,
-    cleaned_extent: vk::Extent2D,
-    row_samples: u32,
-) -> Result<CheckedGeometry, ViewfinderError> {
     check_crop_in_valid_area(geometry)?;
     let valid_area = geometry.valid_area;
     let valid_extent = vk::Extent2D {
         width: valid_area.size.width,
         height: valid_area.size.height,
     };
-    if cleaned_extent != valid_extent {
+    if plane_extent != valid_extent {
         return Err(NormalizedPlaneError::ExtentMismatch {
-            plane: cleaned_extent,
+            plane: plane_extent,
             valid_area: valid_extent,
         }
         .into());
     }
-    // Плоскость/ячейки и есть полезная область: «буфер» кончается ровно на её правом и нижнем краях.
     let bounds = SourceBounds {
         width: valid_area.left + valid_area.size.width,
         height: valid_area.top + valid_area.size.height,
-        addressing: SourceAddressing::NormalizedPlane { row_samples },
+        addressing: SourceAddressing::NormalizedPlane {
+            row_samples: plane_extent.width,
+        },
+    };
+    finish_geometry(geometry, bounds)
+}
+
+/// Проверяет геометрию против ячейкового изображения `RGBA16F`: допускается либо покрытие всей `valid_area`
+/// со смещением `(0, 0)`, либо покрытие ровно `crop` со смещением `(crop - valid_area)`.
+pub(crate) fn check_geometry_for_cell_image(
+    geometry: &ViewfinderGeometry,
+    mosaic_extent: vk::Extent2D,
+    origin_in_valid: vk::Offset2D,
+) -> Result<CheckedGeometry, ViewfinderError> {
+    check_crop_in_valid_area(geometry)?;
+    if origin_in_valid.x < 0 || origin_in_valid.y < 0 || origin_in_valid.x % 2 != 0 || origin_in_valid.y % 2 != 0 {
+        return Err(NormalizedPlaneError::CellImageOriginInvalid {
+            x: origin_in_valid.x,
+            y: origin_in_valid.y,
+        }
+        .into());
+    }
+    let valid_area = geometry.valid_area;
+    let valid_extent = vk::Extent2D {
+        width: valid_area.size.width,
+        height: valid_area.size.height,
+    };
+    let crop_extent = vk::Extent2D {
+        width: geometry.crop.size.width,
+        height: geometry.crop.size.height,
+    };
+    let crop_offset = vk::Offset2D {
+        x: (geometry.crop.left - valid_area.left) as i32,
+        y: (geometry.crop.top - valid_area.top) as i32,
+    };
+    let full_valid_match = origin_in_valid == vk::Offset2D { x: 0, y: 0 } && mosaic_extent == valid_extent;
+    let crop_local_match = origin_in_valid == crop_offset && mosaic_extent == crop_extent;
+    if !full_valid_match && !crop_local_match {
+        return Err(NormalizedPlaneError::ExtentMismatch {
+            plane: mosaic_extent,
+            valid_area: valid_extent,
+        }
+        .into());
+    }
+    let bounds = SourceBounds {
+        width: valid_area.left + valid_area.size.width,
+        height: valid_area.top + valid_area.size.height,
+        addressing: SourceAddressing::CleanedCellImage {
+            origin_in_valid: [origin_in_valid.x as u32, origin_in_valid.y as u32],
+        },
     };
     finish_geometry(geometry, bounds)
 }
@@ -203,6 +237,8 @@ enum SourceAddressing {
     Raw10 { row_stride_bytes: u32 },
     /// Нормированная плоскость: ширина строки в отсчётах `f32`.
     NormalizedPlane { row_samples: u32 },
+    /// Ячейковое изображение `RGBA16F`: смещение левого верхнего угла в `valid_area` (отсчёты).
+    CleanedCellImage { origin_in_valid: [u32; 2] },
 }
 
 /// Размер буфера источника (пиксели) и его адресация.
@@ -249,10 +285,11 @@ fn finish_geometry(geometry: &ViewfinderGeometry, bounds: SourceBounds) -> Resul
             "ёмкость выхода {allocation:?} меньше выхода {output:?}: кадрирование {crop:?} больше зарезервированного"
         )));
     }
-    let (raw10_row_stride_bytes, normalized_plane_row_samples) = match addressing {
-        SourceAddressing::Raw16 => (0, 0),
-        SourceAddressing::Raw10 { row_stride_bytes } => (row_stride_bytes, 0),
-        SourceAddressing::NormalizedPlane { row_samples } => (0, row_samples),
+    let (raw10_row_stride_bytes, normalized_plane_row_samples, cell_image_origin_in_valid) = match addressing {
+        SourceAddressing::Raw16 => (0, 0, [0, 0]),
+        SourceAddressing::Raw10 { row_stride_bytes } => (row_stride_bytes, 0, [0, 0]),
+        SourceAddressing::NormalizedPlane { row_samples } => (0, row_samples, [0, 0]),
+        SourceAddressing::CleanedCellImage { origin_in_valid } => (0, 0, origin_in_valid),
     };
     Ok(CheckedGeometry {
         valid_area,
@@ -262,6 +299,7 @@ fn finish_geometry(geometry: &ViewfinderGeometry, bounds: SourceBounds) -> Resul
         quarter_turns: geometry.sensor_orientation.quarter_turns_clockwise(),
         raw10_row_stride_bytes,
         normalized_plane_row_samples,
+        cell_image_origin_in_valid,
     })
 }
 

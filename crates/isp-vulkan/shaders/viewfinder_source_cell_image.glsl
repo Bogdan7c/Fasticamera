@@ -6,6 +6,6 @@
 layout(set = 0, binding = 0) uniform texture2D cleaned_cell_image;
 
 vec4 read_normalized_cell(uvec2 origin) {
-    ivec2 cell = ivec2((origin - parameters.lens_shading_origin.xy) >> 1u);
+    ivec2 cell = ivec2((origin - parameters.lens_shading_origin.xy - parameters.lens_shading_origin.zw) >> 1u);
     return max(texelFetch(cleaned_cell_image, cell, 0) * (1.0 / 1024.0), vec4(0.0));
 }

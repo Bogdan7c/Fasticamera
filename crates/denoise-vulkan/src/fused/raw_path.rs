@@ -1,7 +1,7 @@
 //! Прямой RAW-путь [`super::FusedDenoiser`]: `RAW10`/`RAW16` → `CellImageDn` (`RGBA16F 0..1024`) + AWB.
 
 use ash::vk;
-use camera_contract::geometry::PixelSize;
+use camera_contract::geometry::{PixelRect, PixelSize};
 use denoise_model::{FrameDecision, FusedSpatialMode, MemoryResetCause, NoiseThresholds};
 use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::device_buffer::record_compute_pass_dependency;
@@ -15,12 +15,14 @@ use isp_vulkan::normalized_plane::CleanedMosaic;
 use isp_vulkan::plane_meaning::{PLANE_MEANING_UNIFORM_BYTES, PlaneMeaningFacts, PlaneMeaningSlots};
 use isp_vulkan::quality::{QualityError, StreamGeneration};
 use isp_vulkan::viewfinder::front_pass::{
-    AwbTileBuffers, CheckedFrontGeometry, FRONT_PASS_UNIFORM_BYTES, FrontPassAwbShape, check_front_params,
-    check_front_raw_geometry, pack_front_uniforms_raw,
+    AwbTileBuffers, CheckedFrontGeometry, FRONT_PASS_UNIFORM_BYTES, FrontPassAwbShape, FrontPreviewPacking,
+    check_front_params, check_front_raw_geometry, pack_front_uniforms_raw, pack_front_uniforms_raw_with_preview,
 };
 use isp_vulkan::viewfinder::{
-    AwbGroupLayout, FrontPassAwbMode, LargestMosaicConfig, ViewfinderError, ViewfinderGeometry,
+    AwbGroupLayout, FrontPassAwbMode, LargestMosaicConfig, PreviewGridPlan, PreviewSamplingMode, ViewfinderError,
+    ViewfinderGeometry,
 };
+use noise_model::SampleAveragingFactor;
 
 use super::pipelines::{self, raw_hot_binding};
 use super::rollback::WrittenCellOutput;
@@ -75,6 +77,7 @@ pub(crate) struct RawState {
     pub awb_pending: Vec<bool>,
     pub last_cell_written: Option<WrittenCellOutput>,
     pub has_written_ever: bool,
+    pub last_preview_key: Option<(PixelRect, vk::Extent2D)>,
 }
 
 impl RawState {
@@ -101,6 +104,7 @@ impl RawState {
             awb_pending: vec![false; slots],
             last_cell_written: None,
             has_written_ever: false,
+            last_preview_key: None,
         })
     }
 
@@ -110,12 +114,47 @@ impl RawState {
     }
 }
 
+struct ResolvedPreviewPlan {
+    sampling: PreviewSamplingMode,
+    active_cells: (u32, u32),
+    active_extent: vk::Extent2D,
+    origin_in_valid: vk::Offset2D,
+    lens_shading_size: PixelSize,
+    front_packing: Option<FrontPreviewPacking>,
+    awb_extent: PixelSize,
+    preview_key: Option<(PixelRect, vk::Extent2D)>,
+    averaging_factor: Option<SampleAveragingFactor>,
+    static_map_active: bool,
+}
+
 impl FusedDenoiser {
-    /// Прямая запись RAW10/RAW16 → слитый шумодав → `CellImageDn` (`RGBA16F` 0..1024) + опциональный AWB.
+    /// Прямая запись RAW10/RAW16 → слитый шумодав → `CellImageDn` (`RGBA16F` 0..1024) + опциональный AWB
+    /// в полном разрешении полезной области (`self.extent`).
     pub fn record_from_raw(
         &mut self,
         command_buffer: vk::CommandBuffer,
         raw_frame: &FusedRawFrame<'_>,
+    ) -> Result<CleanedMosaic<'_>, QualityError> {
+        self.record_raw_inner(command_buffer, raw_frame, None)
+    }
+
+    /// Прямая запись RAW10/RAW16 → слитый шумодав в экранной сетке [`PreviewGridPlan`] (`AreaBox` или зум `1:1`)
+    /// поверх заранее выделенной ёмкости без переаллокаций GPU-памяти и без компиляции пайплайнов.
+    /// Масштабирует пороги модели шума `σ² / K_eff` строго один раз внутри.
+    pub fn record_preview_raw(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        raw_frame: &FusedRawFrame<'_>,
+        preview_grid: &PreviewGridPlan,
+    ) -> Result<CleanedMosaic<'_>, QualityError> {
+        self.record_raw_inner(command_buffer, raw_frame, Some(preview_grid))
+    }
+
+    fn record_raw_inner(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        raw_frame: &FusedRawFrame<'_>,
+        preview_grid: Option<&PreviewGridPlan>,
     ) -> Result<CleanedMosaic<'_>, QualityError> {
         let Some(raw_cfg) = self.raw.as_ref().map(|r| r.config) else {
             return Err(QualityError::InvalidConfig {
@@ -136,26 +175,102 @@ impl FusedDenoiser {
         check_front_params(raw_frame.params).map_err(|e| QualityError::InvalidInput { what: e.to_string() })?;
         let checked_geom: CheckedFrontGeometry = check_front_raw_geometry(&raw_frame.geometry, raw_frame.source)
             .map_err(|e| QualityError::InvalidInput { what: e.to_string() })?;
-        if checked_geom.valid_extent != self.extent {
-            return Err(QualityError::InvalidInput {
-                what: TemporalRefusal::ExtentMismatch {
-                    expected: (self.extent.width, self.extent.height),
-                    actual: (checked_geom.valid_extent.width, checked_geom.valid_extent.height),
+
+        let capacity_cells = self.resources.cells();
+        let preview = match preview_grid {
+            None => {
+                if checked_geom.valid_extent != self.extent {
+                    return Err(QualityError::InvalidInput {
+                        what: TemporalRefusal::ExtentMismatch {
+                            expected: (self.extent.width, self.extent.height),
+                            actual: (checked_geom.valid_extent.width, checked_geom.valid_extent.height),
+                        }
+                        .to_string(),
+                    });
                 }
-                .to_string(),
-            });
-        }
+                ResolvedPreviewPlan {
+                    sampling: PreviewSamplingMode::Native1x1,
+                    active_cells: capacity_cells,
+                    active_extent: self.extent,
+                    origin_in_valid: vk::Offset2D { x: 0, y: 0 },
+                    lens_shading_size: checked_geom.valid_area.size,
+                    front_packing: None,
+                    awb_extent: checked_geom.crop.size,
+                    preview_key: None,
+                    averaging_factor: None,
+                    static_map_active: self.resources.static_map_active,
+                }
+            }
+            Some(grid) => {
+                if grid.source_crop != checked_geom.crop {
+                    return Err(QualityError::InvalidInput {
+                        what: format!(
+                            "кадрирование сетки превью {:?} не совпадает с геометрией кадра {:?}",
+                            grid.source_crop, checked_geom.crop
+                        ),
+                    });
+                }
+                if grid.output_cells.width == 0
+                    || grid.output_cells.height == 0
+                    || grid.output_cells.width > capacity_cells.0
+                    || grid.output_cells.height > capacity_cells.1
+                {
+                    return Err(QualityError::InvalidInput {
+                        what: format!(
+                            "размер сетки превью {}x{} превышает ёмкость шумодава {}x{}",
+                            grid.output_cells.width, grid.output_cells.height, capacity_cells.0, capacity_cells.1
+                        ),
+                    });
+                }
+                let active_extent = vk::Extent2D {
+                    width: grid.output_cells.width * 2,
+                    height: grid.output_cells.height * 2,
+                };
+                let packing = FrontPreviewPacking::from_plan(grid, raw_frame.geometry.valid_area);
+                let awb_extent = if packing.offset_cells == (0, 0) && grid.sampling == PreviewSamplingMode::Native1x1 {
+                    checked_geom.crop.size
+                } else {
+                    PixelSize::new(active_extent.width, active_extent.height)
+                };
+                let averaging_factor = if grid.noise_averaging_factor > 1.0 {
+                    Some(SampleAveragingFactor::new(grid.noise_averaging_factor).map_err(|e| {
+                        QualityError::InvalidInput {
+                            what: format!("коэффициент усреднения сетки превью: {e}"),
+                        }
+                    })?)
+                } else {
+                    None
+                };
+                // Статическая карта дефектов 12 Мп привязана к координатам полного сенсора 1:1.
+                let static_map_active = self.resources.static_map_active
+                    && matches!(grid.sampling, PreviewSamplingMode::Native1x1)
+                    && grid.cell_image_origin_in_valid == vk::Offset2D { x: 0, y: 0 };
+                ResolvedPreviewPlan {
+                    sampling: grid.sampling,
+                    active_cells: (grid.output_cells.width, grid.output_cells.height),
+                    active_extent,
+                    origin_in_valid: grid.cell_image_origin_in_valid,
+                    lens_shading_size: grid.isp_geometry.valid_area.size,
+                    front_packing: Some(packing),
+                    awb_extent,
+                    preview_key: Some((grid.source_crop, grid.output_cells)),
+                    averaging_factor,
+                    static_map_active,
+                }
+            }
+        };
+
         if raw_frame.awb_mode == FrontPassAwbMode::Compute {
             raw_cfg
                 .awb_statistics
-                .check_for_mosaic(checked_geom.crop.size)
+                .check_for_mosaic(preview.awb_extent)
                 .map_err(|e| QualityError::InvalidInput {
                     what: format!("AWB: {e}"),
                 })?;
         }
         if let Some(raw_state) = self.raw.as_ref() {
             raw_state.lens_shading_maps[slot]
-                .check(&raw_frame.params.lens_shading, checked_geom.valid_area.size)
+                .check(&raw_frame.params.lens_shading, preview.lens_shading_size)
                 .map_err(|e| QualityError::InvalidInput {
                     what: format!("lens_shading: {e}"),
                 })?;
@@ -185,9 +300,31 @@ impl FusedDenoiser {
 
         let prev_awb_pending = self.raw.as_ref().is_some_and(|r| r.awb_pending[slot]);
         let rollback = self.take_rollback(Some((slot, prev_awb_pending)));
-        let decision = self
-            .ledger
-            .decide(&facts.as_ledger_facts(), self.temporal_params.alignment_tolerance);
+
+        // Смена кадрирования/размера сетки превью при зуме или переходе AreaBox ↔ Native1x1 меняет сетку,
+        // поэтому временная память обязана сброситься до выбора шага (со снэпшотом для отката!).
+        if let Some(raw_state) = self.raw.as_mut()
+            && raw_state.last_preview_key != preview.preview_key
+        {
+            if raw_state.has_written_ever {
+                self.ledger.request_reset(MemoryResetCause::ModeChanged);
+            }
+            raw_state.last_preview_key = preview.preview_key;
+        }
+
+        // Масштабируем дисперсию шума ровно один раз (при `AreaBox`: `σ² / K_eff`), не меняя `Unavailable`.
+        let effective_noise = match preview.averaging_factor {
+            Some(factor) => facts.noise.scaled_for_averaging(factor),
+            None => facts.noise,
+        };
+        let ledger_facts = crate::frame::TemporalFrameFacts {
+            noise: effective_noise,
+            ..facts.clone()
+        };
+        let decision = self.ledger.decide(
+            &ledger_facts.as_ledger_facts(),
+            self.temporal_params.alignment_tolerance,
+        );
 
         let result = self.execute_raw_frame(
             command_buffer,
@@ -195,13 +332,19 @@ impl FusedDenoiser {
             raw_cfg,
             raw_frame,
             checked_geom,
+            &preview,
+            &effective_noise,
             &facts,
             &decision,
         );
 
         match result {
             Ok(()) => {
-                self.outcome = fused_outcome_of(&decision, self.hot_enabled, self.effective_spatial_mode(&facts.noise));
+                self.outcome = fused_outcome_of(
+                    &decision,
+                    self.hot_enabled,
+                    self.effective_spatial_mode(&effective_noise),
+                );
                 self.last_rollback = Some(rollback);
                 Ok(self.current_cleaned_mosaic())
             }
@@ -225,28 +368,59 @@ impl FusedDenoiser {
         raw_cfg: FusedRawConfig,
         raw_frame: &FusedRawFrame<'_>,
         checked_geom: CheckedFrontGeometry,
+        preview: &ResolvedPreviewPlan,
+        effective_noise: &NoiseThresholds,
         facts: &crate::frame::TemporalFrameFacts,
         decision: &FrameDecision,
     ) -> Result<(), QualityError> {
         let is_restart = matches!(decision, FrameDecision::Restart(_));
-        let hot_active = self.hot_enabled && !matches!(facts.noise, NoiseThresholds::Unavailable(_));
+        let hot_active = self.hot_enabled && !matches!(effective_noise, NoiseThresholds::Unavailable(_));
         let target = self.latest.map_or(0, |l| 1 - l);
         let latest_before = self.latest;
-        let (step, frame_binding) = self.resolve_step_and_uniforms(slot, facts, decision)?;
-        let spatial_mode = self.effective_spatial_mode(&facts.noise);
-        let cells = self.resources.cells();
+        let origin_px = [
+            u32::try_from(preview.origin_in_valid.x).unwrap_or(0),
+            u32::try_from(preview.origin_in_valid.y).unwrap_or(0),
+        ];
+        let (step, frame_binding) = self.resolve_step_and_uniforms(
+            slot,
+            preview.active_extent,
+            origin_px,
+            effective_noise,
+            preview.static_map_active,
+            facts,
+            decision,
+        )?;
+        let spatial_mode = self.effective_spatial_mode(effective_noise);
+        let cells = preview.active_cells;
         let pass1_raw_groups = self.pipelines.pass1_raw_groups(cells);
         let hot_detect_groups = self.pipelines.pass1_plane_groups(cells);
         let temporal_out_groups = self.pipelines.temporal_out_groups(cells);
         let spatial_groups = self.pipelines.spatial_groups(cells);
         let sampler = self.temporal_params.sampler;
 
-        let front_bytes = pack_front_uniforms_raw(raw_frame.params, &checked_geom, &raw_cfg.awb_statistics);
+        let front_bytes = match preview.front_packing {
+            Some(packing) => {
+                pack_front_uniforms_raw_with_preview(raw_frame.params, &checked_geom, &raw_cfg.awb_statistics, packing)
+            }
+            None => pack_front_uniforms_raw(raw_frame.params, &checked_geom, &raw_cfg.awb_statistics),
+        };
         let awb_layout = if raw_frame.awb_mode == FrontPassAwbMode::Skip {
             AwbGroupLayout::General
+        } else if matches!(preview.sampling, PreviewSamplingMode::AreaBox { .. }) {
+            FrontPassAwbShape {
+                valid_cells: cells,
+                crop_offset_cells: (0, 0),
+                crop_cells: cells,
+                group: (pipelines::PASS1_RAW_WG_X, pipelines::PASS1_RAW_WG_Y),
+                grid: raw_cfg.awb_statistics.grid,
+            }
+            .group_layout()
         } else {
             FrontPassAwbShape {
-                valid_cells: (cells.0, cells.1),
+                valid_cells: (
+                    checked_geom.valid_extent.width / 2,
+                    checked_geom.valid_extent.height / 2,
+                ),
                 crop_offset_cells: (
                     (checked_geom.crop.left - checked_geom.valid_area.left) / 2,
                     (checked_geom.crop.top - checked_geom.valid_area.top) / 2,
@@ -264,14 +438,18 @@ impl FusedDenoiser {
             })?;
             raw_state.front_uniforms[slot].write_bytes(0, &front_bytes)?;
             raw_state.lens_shading_maps[slot]
-                .prepare(&raw_frame.params.lens_shading, checked_geom.valid_area.size)
+                .prepare(&raw_frame.params.lens_shading, preview.lens_shading_size)
                 .map_err(|e| QualityError::InvalidInput {
                     what: format!("lens_shading: {e}"),
                 })?;
             let shading_binding = raw_state.lens_shading_maps[slot].binding();
+            let lens_extent = vk::Extent2D {
+                width: preview.lens_shading_size.width,
+                height: preview.lens_shading_size.height,
+            };
             let meaning = raw_state.meaning_slots.prepare(
                 slot,
-                PlaneMeaningFacts::for_viewfinder_front_pass(raw_frame.params, self.extent),
+                PlaneMeaningFacts::for_viewfinder_front_pass(raw_frame.params, lens_extent),
                 shading_binding,
             )?;
             let awb_slot = raw_state
@@ -294,7 +472,7 @@ impl FusedDenoiser {
             .ok_or_else(|| QualityError::InvalidConfig {
                 what: "RAW-пайплайны не созданы".to_owned(),
             })?
-            .select(raw_frame.source, raw_frame.awb_mode, awb_layout)
+            .select(preview.sampling, raw_frame.source, raw_frame.awb_mode, awb_layout)
             .check_dispatch_shape(0, pass1_raw_groups)?;
         if hot_active {
             self.pipelines.hot_detect.check_dispatch_shape(0, hot_detect_groups)?;
@@ -368,13 +546,14 @@ impl FusedDenoiser {
             .ok_or_else(|| QualityError::InvalidConfig {
                 what: "RAW-пайплайны не созданы".to_owned(),
             })?
-            .select_mut(raw_frame.source, raw_frame.awb_mode, awb_layout);
+            .select_mut(preview.sampling, raw_frame.source, raw_frame.awb_mode, awb_layout);
         raw_pipe.bind(slot, &pass1_writes)?;
         raw_pipe.record_dispatch(command_buffer, slot, &[], pass1_raw_groups)?;
 
         self.record_pass1_hot_pixels(
             command_buffer,
             slot,
+            cells,
             is_restart,
             hot_active,
             target,
@@ -398,7 +577,11 @@ impl FusedDenoiser {
             })?
             .storage_binding();
 
-        self.record_pass2(command_buffer, slot, is_restart, target, latest_before, frame_binding)?;
+        self.record_pass2(
+            command_buffer,
+            slot,
+            Self::pass2_args(cells, is_restart, target, latest_before, frame_binding),
+        )?;
         if let Some(raw_state) = self.raw.as_mut() {
             raw_state
                 .timestamps
@@ -409,6 +592,7 @@ impl FusedDenoiser {
         self.record_pass3a(
             command_buffer,
             slot,
+            cells,
             is_restart,
             target,
             frame_binding,
@@ -427,6 +611,7 @@ impl FusedDenoiser {
         self.record_pass3b(
             command_buffer,
             slot,
+            cells,
             is_restart,
             step,
             target,
@@ -453,13 +638,15 @@ impl FusedDenoiser {
             raw_state.last_cell_written = Some(WrittenCellOutput {
                 stream: raw_frame.stream,
                 sequence: raw_frame.sequence,
+                active_extent: preview.active_extent,
+                origin_in_valid_area: preview.origin_in_valid,
             });
             raw_state.has_written_ever = true;
         }
         Ok(())
     }
 
-    /// Собирает тайминги и статистику AWB после завершения fence слота для `record_from_raw`.
+    /// Собирает тайминги и статистику AWB после завершения fence слота для `record_from_raw` и `record_preview_raw`.
     pub fn collect_raw_slot(&mut self, frame_slot: usize) -> Result<FusedRawReport, QualityError> {
         self.pipelines.release_slot_after_fence(frame_slot)?;
         let raw_state = self.raw.as_mut().ok_or_else(|| QualityError::InvalidConfig {

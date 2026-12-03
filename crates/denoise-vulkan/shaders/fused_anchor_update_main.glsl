@@ -27,6 +27,20 @@ uint fused_flags_footprint_gather(vec2 uv, ivec2 cell_extent, vec2 inv_cell_size
     }
     ivec2 b = ivec2(floor(uv));
     vec2 f = uv - vec2(b);
+    if (b.x < 0 || b.y < 0 || b.x + 1 >= cell_extent.x || b.y + 1 >= cell_extent.y) {
+        ivec2 p00 = clamp(b, ivec2(0), cell_extent - ivec2(1));
+        uint mask = texelFetch(current_flags_tex, p00, 0).r;
+        if (f.x > 1e-6) {
+            mask |= texelFetch(current_flags_tex, clamp(b + ivec2(1, 0), ivec2(0), cell_extent - ivec2(1)), 0).r;
+        }
+        if (f.y > 1e-6) {
+            mask |= texelFetch(current_flags_tex, clamp(b + ivec2(0, 1), ivec2(0), cell_extent - ivec2(1)), 0).r;
+        }
+        if (f.x > 1e-6 && f.y > 1e-6) {
+            mask |= texelFetch(current_flags_tex, clamp(b + ivec2(1, 1), ivec2(0), cell_extent - ivec2(1)), 0).r;
+        }
+        return mask & 0xfu;
+    }
     uvec4 g = textureGather(current_flags_tex, (vec2(b) + vec2(1.0)) * inv_cell_size, 0);
     uint mask = g.w;
     if (f.x > 1e-6) {

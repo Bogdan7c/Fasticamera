@@ -107,19 +107,40 @@ impl MosaicPathState {
                 } else {
                     FrontPassAwbMode::Skip
                 };
-                let mosaic = front_pass.record_with_mosaic_stage(
-                    frame.command_buffer,
-                    &ViewfinderFrontFrame {
-                        source: input.source,
-                        params: input.params,
-                        geometry: input.geometry,
-                        awb_mode,
-                        frame_slot: slot,
-                        stream: input.stream,
-                        sequence: input.frame_number,
-                    },
-                    MosaicStageSlot::Empty,
-                )?;
+                let (mosaic, isp_geometry) = match &input.preview_plan {
+                    Some(plan) => (
+                        front_pass.record_preview_grid(
+                            frame.command_buffer,
+                            &ViewfinderFrontFrame {
+                                source: input.source,
+                                params: input.params,
+                                geometry: input.geometry,
+                                awb_mode,
+                                frame_slot: slot,
+                                stream: input.stream,
+                                sequence: input.frame_number,
+                            },
+                            plan,
+                        )?,
+                        plan.isp_geometry,
+                    ),
+                    None => (
+                        front_pass.record_with_mosaic_stage(
+                            frame.command_buffer,
+                            &ViewfinderFrontFrame {
+                                source: input.source,
+                                params: input.params,
+                                geometry: input.geometry,
+                                awb_mode,
+                                frame_slot: slot,
+                                stream: input.stream,
+                                sequence: input.frame_number,
+                            },
+                            MosaicStageSlot::Empty,
+                        )?,
+                        input.geometry,
+                    ),
+                };
                 if let Some(used) = self.front_recorded_in_slot.get_mut(slot) {
                     *used = true;
                 }
@@ -129,7 +150,7 @@ impl MosaicPathState {
                         mosaic,
                         expected_stream: input.stream,
                         params: input.params,
-                        geometry: input.geometry,
+                        geometry: isp_geometry,
                         display_color_space: frame.display_color_space,
                         // Статистику AWB в этом пути уже посчитал передний проход.
                         stages: input.stages.without(IspStage::AwbStatistics),
@@ -302,6 +323,7 @@ mod tests {
                         geometry,
                         stages: IspStageSet::ALL,
                         mosaic_path: ViewfinderMosaicPath::CleanedMosaic,
+                        preview_plan: None,
                         stream: StreamGeneration(1),
                         frame_number: 1,
                         show: ShowFrameAs::Live,
@@ -357,6 +379,7 @@ mod tests {
                         geometry,
                         stages: IspStageSet::ALL,
                         mosaic_path: ViewfinderMosaicPath::CleanedMosaic,
+                        preview_plan: None,
                         stream: StreamGeneration(1),
                         frame_number: 2,
                         show: ShowFrameAs::Live,

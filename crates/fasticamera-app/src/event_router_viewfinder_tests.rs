@@ -110,7 +110,8 @@ fn effective(adjustments: &[RenderAdjustment]) -> Effective {
                 | ViewfinderCommand::SetFraming(_)
                 | ViewfinderCommand::Scopes(_)
                 | ViewfinderCommand::SetLensShading(_)
-                | ViewfinderCommand::SetMosaicPath(_),
+                | ViewfinderCommand::SetMosaicPath(_)
+                | ViewfinderCommand::SetPreviewScale(_),
             ) => {}
             RenderAdjustment::Viewfinder(ViewfinderCommand::SuppressGpuWork(mask)) => current.suppression = *mask,
             RenderAdjustment::PresentTarget(setting) => {
@@ -144,6 +145,7 @@ fn fresh_viewfinder() -> ViewfinderDiagnostics {
     ViewfinderDiagnostics {
         painter: ViewfinderPainter::Isp,
         mosaic_path: Default::default(),
+        preview_scale: Default::default(),
         // Место видоискателя — из конфига рендера (решение 93: экран камеры задаёт его командой `SetFraming`).
         placement: render_loop::viewfinder::EffectivePlacement::Configured(
             render_loop::config::ViewfinderPlacement::default(),

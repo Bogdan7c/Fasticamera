@@ -252,6 +252,7 @@ impl VulkanDisplayBackend {
             ViewfinderSettings {
                 painter: config.viewfinder.painter,
                 mosaic_path: config.viewfinder.mosaic_path,
+                preview_scale: config.viewfinder.preview_scale,
                 stages: isp_vulkan::viewfinder::IspStageSet::ALL,
                 crop: crate::viewfinder::FramingCrop::Fixed(
                     camera_contract::viewfinder_crop::ViewfinderCrop::FULL_SENSOR,

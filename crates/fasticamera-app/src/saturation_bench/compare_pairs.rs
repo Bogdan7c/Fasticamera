@@ -240,6 +240,11 @@ pub const PAIRS: &[ComparePair] = &[
         reference: "dfvf_ref",
         gate: PairGate::BitExact,
     },
+    ComparePair {
+        variant: "ds_ref2",
+        reference: "ds_ref",
+        gate: PairGate::BitExact,
+    },
 ];
 
 /// Откуда у работы картинка для сравнения «эталон и вариант».
@@ -264,6 +269,7 @@ pub fn picture_source(kind: WorkloadKind) -> PictureSource {
         | WorkloadKind::PlaneViewfinder { .. }
         | WorkloadKind::ProductSplitViewfinder
         | WorkloadKind::FusedRawViewfinder { .. }
+        | WorkloadKind::ScreenPreviewViewfinder { .. }
         | WorkloadKind::PlaneCutUnshaded { .. } => PictureSource::ViewfinderImage,
         WorkloadKind::HeadroomV4Tuned(_) => PictureSource::HeadroomV4Image,
         WorkloadKind::Scopes { .. }

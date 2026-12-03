@@ -34,11 +34,11 @@ const uint FUSED_SAMPLER_CATMULL_ROM = 2u;
 layout(set = 0, binding = FUSED_FRAME_BINDING, std140) uniform FusedFrame {
     // x, y — ширина/высота полезной области в отсчётах; z — is_restart (0/1); w — static_map_active (0/1).
     uvec4 extent_and_flags;
-    // x — hot_enabled (0/1); y — write_frame_counts (0/1); z — 0; w — 0.
+    // x — hot_enabled (0/1); y — write_frame_counts (0/1); z, w — смещение ячейкового образа в valid_area (пикс., чётное).
     uvec4 mode_flags;
-    // x, y — целый сдвиг окна якоря (int битово в uint); z, w — cw, ch (ширина/высота в ячейках).
+    // x, y — целый сдвиг окна якоря (int битово в uint); z, w — cw, ch (активный размер в ячейках).
     uvec4 anchor_shift;
-    // x, y — 1/cw, 1/ch; z — exposure_ratio (r); w — 1/r.
+    // x, y — 1/tex_cw, 1/tex_ch (обратный размер текстуры-ёмкости); z — exposure_ratio (r); w — 1/r.
     vec4 inv_cell_and_exposure;
     // x — limit; y — sat_dn (sat * 1024); z — strength; w — strictness.
     vec4 temporal_params;
@@ -99,7 +99,7 @@ bool fused_anchor_project(vec4 row0, vec4 row1, vec4 row2, ivec2 cell, ivec2 cel
     return uv.x >= 0.0 && uv.x <= limit.x && uv.y >= 0.0 && uv.y <= limit.y;
 }
 
-vec4 fused_sample_cr5(sampler2D tex, vec2 uv, vec2 inv_cell_size) {
+vec4 fused_sample_cr5(sampler2D tex, vec2 uv, ivec2 cell_extent, vec2 inv_cell_size) {
     vec2 base = floor(uv);
     vec2 f = uv - base;
     vec2 f2 = f * f;
@@ -110,9 +110,11 @@ vec4 fused_sample_cr5(sampler2D tex, vec2 uv, vec2 inv_cell_size) {
     vec2 w3 = 0.5 * (f3 - f2);
     vec2 w12 = w1 + w2;
     vec2 off12 = w2 / w12;
-    vec2 tc0 = (base - 0.5) * inv_cell_size;
-    vec2 tc12 = (base + off12 + 0.5) * inv_cell_size;
-    vec2 tc3 = (base + 2.5) * inv_cell_size;
+    vec2 min_tc = vec2(0.5) * inv_cell_size;
+    vec2 max_tc = (vec2(cell_extent) - vec2(0.5)) * inv_cell_size;
+    vec2 tc0 = clamp((base - 0.5) * inv_cell_size, min_tc, max_tc);
+    vec2 tc12 = clamp((base + off12 + 0.5) * inv_cell_size, min_tc, max_tc);
+    vec2 tc3 = clamp((base + 2.5) * inv_cell_size, min_tc, max_tc);
     float wt = w12.x * w0.y;
     float wl = w0.x * w12.y;
     float wm = w12.x * w12.y;
@@ -132,9 +134,11 @@ vec4 fused_anchor_sample(sampler2D tex, vec2 uv, ivec2 cell_extent, vec2 inv_cel
         return texelFetch(tex, p, 0);
     }
     if (sampler_mode == FUSED_SAMPLER_BILINEAR) {
-        return textureLod(tex, (uv + vec2(0.5)) * inv_cell_size, 0.0);
+        vec2 min_tc = vec2(0.5) * inv_cell_size;
+        vec2 max_tc = (vec2(cell_extent) - vec2(0.5)) * inv_cell_size;
+        return textureLod(tex, clamp((uv + vec2(0.5)) * inv_cell_size, min_tc, max_tc), 0.0);
     }
-    return fused_sample_cr5(tex, uv, inv_cell_size);
+    return fused_sample_cr5(tex, uv, cell_extent, inv_cell_size);
 }
 
 #ifdef FUSED_NEEDS_PLANE_MEANING
@@ -144,7 +148,7 @@ struct FusedCellGains {
 };
 
 FusedCellGains fused_cell_gains_and_clip_centre(uvec2 cell) {
-    uvec2 origin = cell * 2u;
+    uvec2 origin = fused_frame.mode_flags.zw + cell * 2u;
     vec4 map_gains = vec4(1.0);
     bool shaded = lens_shading_enabled();
     if (shaded) {

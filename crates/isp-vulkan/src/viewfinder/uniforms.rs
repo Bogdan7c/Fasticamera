@@ -120,14 +120,17 @@ pub(crate) fn pack_uniforms(
     writer.uvec4(position_channels(params).map(|channel| channel.index() as u32));
     writer.uvec4([awb.grid.columns, awb.grid.rows, 0, 0]);
     // Карта виньетирования лежит над полезной областью, а шейдер адресует пиксели буфера: смещение между ними.
-    // Третье слово — ширина строки нормированной плоскости (только у источника-плоскости; у камеры 0, шейдер камеры
-    // его не читает): плоскость лежит над той же полезной областью.
-    writer.uvec4([
-        geometry.valid_area.left,
-        geometry.valid_area.top,
-        geometry.normalized_plane_row_samples,
-        0,
-    ]);
+    // Третье слово — ширина строки нормированной плоскости (для источника-плоскости) либо X-смещение
+    // `CleanedCellImage` в полезной области; четвёртое — Y-смещение `CleanedCellImage` в полезной области (иначе 0).
+    let (word2, word3) = if geometry.normalized_plane_row_samples != 0 {
+        (geometry.normalized_plane_row_samples, 0)
+    } else {
+        (
+            geometry.cell_image_origin_in_valid[0],
+            geometry.cell_image_origin_in_valid[1],
+        )
+    };
+    writer.uvec4([geometry.valid_area.left, geometry.valid_area.top, word2, word3]);
     writer.finish::<VIEWFINDER_UNIFORM_BYTES>()
 }
 

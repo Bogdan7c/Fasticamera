@@ -233,6 +233,7 @@ impl FusedDenoiser {
         self.ledger.request_reset(cause);
         if let Some(raw) = self.raw.as_mut() {
             raw.last_cell_written = None;
+            raw.last_preview_key = None;
         }
     }
 
@@ -285,7 +286,7 @@ impl FusedDenoiser {
             return CleanedMosaic::NotReady;
         };
         CleanedMosaic::Ready(CleanedMosaicFrame::from_cell_image(
-            CleanedCellImage::new(img, self.extent),
+            CleanedCellImage::with_origin_in_valid_area(img, written.active_extent, written.origin_in_valid_area),
             written.stream,
             written.sequence,
         ))
@@ -323,6 +324,7 @@ impl FusedDenoiser {
         if let Some(raw) = self.raw.as_mut() {
             raw.last_cell_written = snap.last_cell_written;
             raw.has_written_ever = snap.has_cell_written_ever;
+            raw.last_preview_key = snap.last_preview_key;
             if let Some((slot, prev_pending)) = snap.awb_slot_to_clear
                 && let Some(entry) = raw.awb_pending.get_mut(slot)
             {
@@ -346,6 +348,7 @@ impl FusedDenoiser {
     pub(super) fn take_rollback(&self, awb_slot_to_clear: Option<(usize, bool)>) -> FusedRollbackSnapshot {
         let last_cell_written = self.raw.as_ref().and_then(|r| r.last_cell_written);
         let has_cell_written_ever = self.raw.as_ref().is_some_and(|r| r.has_written_ever);
+        let last_preview_key = self.raw.as_ref().and_then(|r| r.last_preview_key);
         FusedRollbackSnapshot {
             ledger: self.ledger.snapshot(),
             tracker: self.tracker.snapshot(),
@@ -369,13 +372,22 @@ impl FusedDenoiser {
             cell_output_prev_use: self.resources.cell_output_prev_use,
             last_cell_written,
             has_cell_written_ever,
+            last_preview_key,
             awb_slot_to_clear,
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "упаковка FusedFrame с активным размером и шумом"
+    )]
     pub(super) fn resolve_step_and_uniforms(
         &mut self,
         slot: usize,
+        active_extent: vk::Extent2D,
+        cell_origin_in_valid_px: [u32; 2],
+        noise_override: &NoiseThresholds,
+        static_map_active: bool,
         facts: &TemporalFrameFacts,
         decision: &FrameDecision,
     ) -> Result<(Option<denoise_model::anchored::AnchorStep>, DescriptorResource), QualityError> {
@@ -386,7 +398,7 @@ impl FusedDenoiser {
             }
             FrameDecision::Fold(plan) => {
                 let geom = PlaneGeometry::new(
-                    PixelSize::new(self.extent.width, self.extent.height),
+                    PixelSize::new(active_extent.width, active_extent.height),
                     PlaneOrigin { left: 0, top: 0 },
                     BayerLayout::Bggr,
                 )
@@ -408,11 +420,13 @@ impl FusedDenoiser {
             Some((plan, step)) => FusedUniformStep::Fold { plan, step },
         };
         let bytes = fused_uniform_bytes(&FusedUniformInput {
-            extent: self.extent,
+            extent: active_extent,
+            texture_cells: self.resources.cell_extent,
+            cell_origin_in_valid_px,
             step: uniform_step,
-            noise: &facts.noise,
+            noise: noise_override,
             hot_enabled: self.hot_enabled,
-            static_map_active: self.resources.static_map_active,
+            static_map_active,
             write_frame_counts: true,
             temporal_knobs: &self.temporal_knobs,
             temporal_params: &self.temporal_params,
@@ -431,6 +445,7 @@ impl FusedDenoiser {
         self.outcome = FusedOutcome::Failed;
         if let Some(raw) = self.raw.as_mut() {
             raw.last_cell_written = None;
+            raw.last_preview_key = None;
         }
     }
 }

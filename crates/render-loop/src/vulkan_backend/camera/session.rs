@@ -45,7 +45,7 @@ use gpu_vulkan::swapchain::{
 use gpu_vulkan::sync::{ExportableSemaphore, GpuReleaseFence, WaitSemaphore};
 use isp_model::look::model::LookModelSettings;
 use isp_vulkan::quality::StreamGeneration;
-use isp_vulkan::viewfinder::ViewfinderGeometry;
+use isp_vulkan::viewfinder::{PreviewGridPlan, ViewfinderGeometry};
 use raw_frame_stream::{RawFrameLease, ViewfinderFrames};
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -91,6 +91,10 @@ pub enum CameraDrawError {
 }
 
 /// Что рисуем в этом кадре.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "IspNew собирается на стеке раз в кадр без лишней кучной аллокации на 60 к/с"
+)]
 enum Content {
     /// Отладочная мозаика кадра камеры (05).
     Mosaic {
@@ -101,6 +105,7 @@ enum Content {
     IspNew {
         source: MosaicSource,
         geometry: ViewfinderGeometry,
+        preview_plan: Option<PreviewGridPlan>,
         identity: AwbFrameIdentity,
         /// Чем освещён кадр (по его результату): светодиод не питает AE и AWB видоискателя.
         light: FrameLight,
@@ -430,7 +435,19 @@ impl CameraSession {
 
         // 2. Что показывать.
         let now = ui.present_time;
-        let prepared = self.prepare_content(serial, frame.display_color_space(), now);
+        let physical_target = frame.pattern_target().extent;
+        let logical_size = super::placement::logical_target_size(
+            super::placement::PlaneSize {
+                width: physical_target.width,
+                height: physical_target.height,
+            },
+            frame.transform().quarter_turns().unwrap_or(0),
+        );
+        let display_logical = ash::vk::Extent2D {
+            width: logical_size.width,
+            height: logical_size.height,
+        };
+        let prepared = self.prepare_content(serial, frame.display_color_space(), display_logical, now);
         // 2а. UI тика и решение «рисовать ли»: источник UI спрашивается на КАЖДОМ тике (его контракт), в том числе на
         // пропускаемом; пропуск возможен, только если ничего не изменилось с последнего принятого показа.
         let ui_tick = self.prepare_ui_tick(pipelines, &frame, ui, &prepared);

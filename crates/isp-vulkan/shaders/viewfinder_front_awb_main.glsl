@@ -35,6 +35,10 @@ layout(set = 0, binding = 1, std140) uniform ViewfinderFrontParams {
     vec4 awb_thresholds;
     // Цвет фильтра позиций 0..3 ячейки: 0 — R, 1 — G, 2 — B.
     uvec4 channel_of_position;
+    // x, y — размер выхода (ячейки 2×2); z, w — смещение чтения (1:1) или виртуального кадрирования (area-box), ячейки.
+    uvec4 preview_cells_and_virtual;
+    // Шаг area-box по осям: x = scale_x, y = scale_y, z, w = 0.
+    vec4 preview_scale;
 } front;
 
 #ifdef VIEWFINDER_FRONT_OUTPUT_CELL_IMAGE
@@ -84,9 +88,15 @@ bool is_saturated_sample(float normalized) {
 }
 
 uvec2 front_tile_of_cell(uvec2 crop_cell) {
+#ifdef VIEWFINDER_FRONT_AREA_BOX
+    return uvec2(
+        crop_cell.x * front.awb_grid.x / front.preview_cells_and_virtual.x,
+        crop_cell.y * front.awb_grid.y / front.preview_cells_and_virtual.y);
+#else
     return uvec2(
         crop_cell.x * front.awb_grid.x / front.crop_cells.z,
         crop_cell.y * front.awb_grid.y / front.crop_cells.w);
+#endif
 }
 
 uint awb_global_word(uvec2 tile, uint field) {
@@ -197,18 +207,114 @@ void accumulate_awb_group_in_one_tile(bool in_crop, uvec2 tile, vec4 normalized,
 
 void main() {
     uvec2 cell = gl_GlobalInvocationID.xy;
-    uint valid_width = front.valid_extent_and_policy.x;
-    uint valid_height = front.valid_extent_and_policy.y;
-    uint valid_cells_w = valid_width >> 1u;
-    uint valid_cells_h = valid_height >> 1u;
-    bool inside = cell.x < valid_cells_w && cell.y < valid_cells_h;
+    uint out_cells_w = front.preview_cells_and_virtual.x;
+    uint out_cells_h = front.preview_cells_and_virtual.y;
+    bool inside = cell.x < out_cells_w && cell.y < out_cells_h;
 
     vec4 awb_norm = vec4(0.0);
     vec4 awb_corr = vec4(0.0);
 
+#ifdef VIEWFINDER_FRONT_AREA_BOX
     if (inside) {
-        uint x0 = cell.x * 2u;
-        uint y0 = cell.y * 2u;
+        uint src_crop_x0 = front.crop_cells.x;
+        uint src_crop_y0 = front.crop_cells.y;
+        uint src_crop_cw = front.crop_cells.z;
+        uint src_crop_ch = front.crop_cells.w;
+        float scale_x = front.preview_scale.x;
+        float scale_y = front.preview_scale.y;
+
+        float x0f = float(cell.x) * scale_x;
+        float x1f = float(cell.x + 1u) * scale_x;
+        uint ix_start = min(uint(floor(x0f)), src_crop_cw - 1u);
+        uint ix_end = min(max(uint(ceil(x1f)), ix_start + 1u), src_crop_cw);
+
+        float y0f = float(cell.y) * scale_y;
+        float y1f = float(cell.y + 1u) * scale_y;
+        uint iy_start = min(uint(floor(y0f)), src_crop_ch - 1u);
+        uint iy_end = min(max(uint(ceil(y1f)), iy_start + 1u), src_crop_ch);
+
+        vec4 sum_linear = vec4(0.0);
+        float sum_w = 0.0;
+        bool any_raw_sat = false;
+
+        for (uint iy = iy_start; iy < iy_end; ++iy) {
+            float wy = min(float(iy + 1u), y1f) - max(float(iy), y0f);
+            if (wy <= 0.0) {
+                continue;
+            }
+            for (uint ix = ix_start; ix < ix_end; ++ix) {
+                float wx = min(float(ix + 1u), x1f) - max(float(ix), x0f);
+                if (wx <= 0.0) {
+                    continue;
+                }
+                float w = wx * wy;
+                uvec2 src_origin = front.source_area.xy + uvec2((src_crop_x0 + ix) * 2u, (src_crop_y0 + iy) * 2u);
+                uvec4 raw_cell = front_read_raw_cell(src_origin);
+                for (uint p = 0u; p < 4u; ++p) {
+                    precise float signed_linear = divide_correctly_rounded(
+                        float(raw_cell[p]) - front.black_levels[p],
+                        front.level_ranges[p]);
+                    sum_linear[p] += w * signed_linear;
+#ifdef VIEWFINDER_FRONT_AWB
+                    if (!(max(signed_linear, 0.0) < front.awb_thresholds.x)) {
+                        any_raw_sat = true;
+                    }
+#endif
+                }
+                sum_w += w;
+            }
+        }
+        vec4 mean_linear = sum_w > 0.0 ? (sum_linear / sum_w) : vec4(0.0);
+
+        uint x0_virt = (front.preview_cells_and_virtual.z + cell.x) * 2u;
+        uint y0_virt = (front.preview_cells_and_virtual.w + cell.y) * 2u;
+        bool shaded = lens_shading_enabled();
+        vec4 map_gains = vec4(1.0);
+        if (shaded) {
+            map_gains = lens_shading_gains(
+                lens_shading_axis_cell_centre_x(x0_virt),
+                lens_shading_axis_cell_centre_y(y0_virt));
+        }
+        float clip_level = (front.valid_extent_and_policy.z != 0u)
+            ? lens_shading_white_level(map_gains, front.white_and_gains.yzw)
+            : 1.0;
+
+        vec4 plane_out;
+        for (uint p = 0u; p < 4u; ++p) {
+            uint color = front.channel_of_position[p];
+            uint row_y = y0_virt + (p >> 1u);
+            precise float shading_gain = shaded ? map_gains[lens_shading_map_channel(color, row_y)] : 1.0;
+            precise float shaded_signed = shaded ? (mean_linear[p] * shading_gain) : mean_linear[p];
+            float wb = front.white_and_gains[1u + color];
+            precise float balanced = min(shaded_signed * wb, clip_level);
+            plane_out[p] = balanced;
+#ifdef VIEWFINDER_FRONT_AWB
+            precise float norm_clamped = any_raw_sat ? front.awb_thresholds.x : max(mean_linear[p], 0.0);
+            awb_norm[p] = norm_clamped;
+            awb_corr[p] = shaded ? (norm_clamped * shading_gain) : norm_clamped;
+#endif
+        }
+        imageStore(mosaic_cells, ivec2(cell), plane_out * 1024.0);
+    }
+
+#ifdef VIEWFINDER_FRONT_AWB
+    uint wg_x0 = gl_WorkGroupID.x * gl_WorkGroupSize.x;
+    uint wg_y0 = gl_WorkGroupID.y * gl_WorkGroupSize.y;
+    if (wg_x0 < out_cells_w && wg_y0 < out_cells_h) {
+        if (AWB_GROUPS_IN_ONE_TILE) {
+            uvec2 tile = front_tile_of_cell(uvec2(wg_x0, wg_y0));
+            accumulate_awb_group_in_one_tile(inside, tile, awb_norm, awb_corr);
+        } else {
+            uvec2 crop_cell = inside ? cell : uvec2(0u);
+            accumulate_awb_window(inside, crop_cell, awb_norm, awb_corr);
+        }
+    }
+#endif
+#else
+    if (inside) {
+        uvec2 src_cell = cell + front.preview_cells_and_virtual.zw;
+        uint x0 = src_cell.x * 2u;
+        uint y0 = src_cell.y * 2u;
         bool shaded = lens_shading_enabled();
         vec4 map_gains = vec4(1.0);
         if (shaded) {
@@ -245,6 +351,7 @@ void main() {
 #ifdef VIEWFINDER_FRONT_OUTPUT_CELL_IMAGE
         imageStore(mosaic_cells, ivec2(cell), plane_out * 1024.0);
 #else
+        uint valid_width = front.valid_extent_and_policy.x;
         uint row0 = y0 * valid_width + x0;
         uint row1 = (y0 + 1u) * valid_width + x0;
         mosaic.values[row0] = plane_out.x;
@@ -255,25 +362,27 @@ void main() {
     }
 
 #ifdef VIEWFINDER_FRONT_AWB
-    uint wg_x0 = gl_WorkGroupID.x * gl_WorkGroupSize.x;
-    uint wg_y0 = gl_WorkGroupID.y * gl_WorkGroupSize.y;
-    uint wg_x1 = min(wg_x0 + gl_WorkGroupSize.x, valid_cells_w);
-    uint wg_y1 = min(wg_y0 + gl_WorkGroupSize.y, valid_cells_h);
+    uint wg_x0 = front.preview_cells_and_virtual.z + gl_WorkGroupID.x * gl_WorkGroupSize.x;
+    uint wg_y0 = front.preview_cells_and_virtual.w + gl_WorkGroupID.y * gl_WorkGroupSize.y;
+    uint wg_x1 = min(wg_x0 + gl_WorkGroupSize.x, front.preview_cells_and_virtual.z + out_cells_w);
+    uint wg_y1 = min(wg_y0 + gl_WorkGroupSize.y, front.preview_cells_and_virtual.w + out_cells_h);
     uint crop_x0 = front.crop_cells.x;
     uint crop_y0 = front.crop_cells.y;
     uint crop_x1 = crop_x0 + front.crop_cells.z;
     uint crop_y1 = crop_y0 + front.crop_cells.w;
+    uvec2 src_cell = cell + front.preview_cells_and_virtual.zw;
     // Проверка пересечения группы с кадрированием однородна для всех нитей рабочей группы.
     if (wg_x1 > crop_x0 && wg_x0 < crop_x1 && wg_y1 > crop_y0 && wg_y0 < crop_y1) {
-        bool in_crop = inside && cell.x >= crop_x0 && cell.x < crop_x1 && cell.y >= crop_y0 && cell.y < crop_y1;
+        bool in_crop = inside && src_cell.x >= crop_x0 && src_cell.x < crop_x1 && src_cell.y >= crop_y0 && src_cell.y < crop_y1;
         if (AWB_GROUPS_IN_ONE_TILE) {
             uvec2 inter_cell = uvec2(max(wg_x0, crop_x0) - crop_x0, max(wg_y0, crop_y0) - crop_y0);
             uvec2 tile = front_tile_of_cell(inter_cell);
             accumulate_awb_group_in_one_tile(in_crop, tile, awb_norm, awb_corr);
         } else {
-            uvec2 crop_cell = in_crop ? uvec2(cell.x - crop_x0, cell.y - crop_y0) : uvec2(0u);
+            uvec2 crop_cell = in_crop ? uvec2(src_cell.x - crop_x0, src_cell.y - crop_y0) : uvec2(0u);
             accumulate_awb_window(in_crop, crop_cell, awb_norm, awb_corr);
         }
     }
+#endif
 #endif
 }

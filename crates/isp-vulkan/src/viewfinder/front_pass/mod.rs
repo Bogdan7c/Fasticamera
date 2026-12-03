@@ -33,11 +33,15 @@ pub use self::awb_layout::FrontPassAwbShape;
 pub use self::output_storage::FrontPassOutputStorage;
 use self::output_storage::{AllocatedFrontOutput, FrontPassPipelines};
 use self::uniforms::pack_front_uniforms;
-pub use self::uniforms::{CheckedFrontGeometry, FRONT_PASS_UNIFORM_BYTES, pack_front_uniforms_raw};
+pub use self::uniforms::{
+    CheckedFrontGeometry, FRONT_PASS_UNIFORM_BYTES, FrontPreviewPacking, pack_front_uniforms_raw,
+    pack_front_uniforms_raw_with_preview,
+};
 use super::awb_group_layout::AwbGroupLayout;
 use super::config::{LargestMosaicConfig, MAX_FRAME_SLOTS, WorkgroupSizeConfig};
 use super::error::ViewfinderError;
 use super::geometry::{CheckedGeometry, ViewfinderGeometry, check_geometry};
+use super::preview_grid::{PreviewGridPlan, PreviewSamplingMode};
 use super::retirement::{RecordSerial, RetirementQueue};
 pub use super::statistics::AwbTileBuffers;
 use crate::lens_shading_map::{LensShadingMapBuffer, LensShadingMapLimits};
@@ -256,7 +260,33 @@ impl ViewfinderFrontPass {
         &mut self,
         command_buffer: vk::CommandBuffer,
         input: &ViewfinderFrontFrame<'_>,
+        mosaic_stage: MosaicStageSlot<'_>,
+    ) -> Result<CleanedMosaic<'_>, ViewfinderError> {
+        self.record_inner(command_buffer, input, mosaic_stage, None)
+    }
+
+    /// Записывает передний проход в сетке превью [`PreviewGridPlan`] (`AreaBox` под экран или `Native1x1` при зуме)
+    /// в ячейковое хранилище `CellImageDn` без перевыделения буферов при изменении зума.
+    pub fn record_preview_grid(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        input: &ViewfinderFrontFrame<'_>,
+        preview_grid: &PreviewGridPlan,
+    ) -> Result<CleanedMosaic<'_>, ViewfinderError> {
+        if self.config.output_storage != FrontPassOutputStorage::CellImageDn {
+            return Err(ViewfinderError::InvalidConfig {
+                what: "сетка превью PreviewGridPlan требует FrontPassOutputStorage::CellImageDn".to_owned(),
+            });
+        }
+        self.record_inner(command_buffer, input, MosaicStageSlot::Empty, Some(preview_grid))
+    }
+
+    fn record_inner(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        input: &ViewfinderFrontFrame<'_>,
         mut mosaic_stage: MosaicStageSlot<'_>,
+        preview_grid: Option<&PreviewGridPlan>,
     ) -> Result<CleanedMosaic<'_>, ViewfinderError> {
         // --- Фаза 1: чистые проверки без изменения состояния слота и буферов ---
         let slot = self.check_slot(input.frame_slot)?;
@@ -274,10 +304,68 @@ impl ViewfinderFrontPass {
             height: valid_area.height,
         };
         let addressing = source_addressing(input.source, valid_area, valid_extent).map_err(map_quality_error)?;
+
+        let (
+            sampling,
+            dispatch_cells,
+            active_extent,
+            capacity_extent,
+            origin_in_valid,
+            lens_shading_size,
+            preview_packing,
+            awb_extent,
+        ) = match preview_grid {
+            None => {
+                let cells = (valid_extent.width / 2, valid_extent.height / 2);
+                (
+                    PreviewSamplingMode::Native1x1,
+                    cells,
+                    valid_extent,
+                    valid_extent,
+                    vk::Offset2D { x: 0, y: 0 },
+                    valid_area_rect.size,
+                    None,
+                    checked_geometry.crop.size,
+                )
+            }
+            Some(plan) => {
+                if plan.source_crop != checked_geometry.crop {
+                    return Err(ViewfinderError::InvalidGeometry {
+                        what: format!(
+                            "кадрирование плана превью {:?} не совпадает с геометрией кадра {:?}",
+                            plan.source_crop, checked_geometry.crop
+                        ),
+                    });
+                }
+                let active_extent = vk::Extent2D {
+                    width: plan.output_cells.width * 2,
+                    height: plan.output_cells.height * 2,
+                };
+                let capacity_extent = vk::Extent2D {
+                    width: plan.capacity_cells.width * 2,
+                    height: plan.capacity_cells.height * 2,
+                };
+                let packing = FrontPreviewPacking::from_plan(plan, valid_area_rect);
+                let awb_extent = if packing.offset_cells == (0, 0) && plan.sampling == PreviewSamplingMode::Native1x1 {
+                    checked_geometry.crop.size
+                } else {
+                    PixelSize::new(active_extent.width, active_extent.height)
+                };
+                (
+                    plan.sampling,
+                    (plan.output_cells.width, plan.output_cells.height),
+                    active_extent,
+                    capacity_extent,
+                    plan.cell_image_origin_in_valid,
+                    plan.isp_geometry.valid_area.size,
+                    Some(packing),
+                    awb_extent,
+                )
+            }
+        };
+
         if input.awb_mode == FrontPassAwbMode::Compute {
-            self.config
-                .awb_statistics
-                .check_for_mosaic(checked_geometry.crop.size)?;
+            self.config.awb_statistics.check_for_mosaic(awb_extent)?;
         }
         let route = StageRoute::for_slot(&mosaic_stage);
         if self.config.output_storage == FrontPassOutputStorage::CellImageDn && route != StageRoute::NoStage {
@@ -293,20 +381,23 @@ impl ViewfinderFrontPass {
                 what: "стадия «чтение соседей» требует NeighbourStagePlanes::Reserved".to_owned(),
             });
         }
-        self.lens_shading_maps[slot].check(&input.params.lens_shading, valid_area_rect.size)?;
+        self.lens_shading_maps[slot].check(&input.params.lens_shading, lens_shading_size)?;
 
-        let awb_layout = self.awb_layout_for(input.awb_mode, &checked_geometry);
-        let groups = WorkgroupCount::covering(valid_extent.width / 2, valid_extent.height / 2, self.local_size);
+        let awb_layout = self.awb_layout_for(input.awb_mode, &checked_geometry, preview_grid, preview_packing);
+        let groups = WorkgroupCount::covering(dispatch_cells.0, dispatch_cells.1, self.local_size);
         self.pipelines
-            .select(input.source, input.awb_mode, awb_layout)
+            .select(input.source, input.awb_mode, awb_layout, sampling)?
             .check_dispatch_shape(0, groups)?;
 
-        // Ленивое выделение / пересоздание выхода (пока локально, не ломая старое до проверки стадии).
-        let needs_new_output = self.active_output.as_ref().is_none_or(|p| p.extent() != valid_extent);
+        // Ленивое выделение / пересоздание выхода (ёмкость меняется только при смене потока или соотношения сторон).
+        let needs_new_output = self
+            .active_output
+            .as_ref()
+            .is_none_or(|p| p.capacity_extent() != capacity_extent);
         let mut candidate_output = if needs_new_output {
             Some(AllocatedFrontOutput::new(
                 &self.context,
-                valid_extent,
+                capacity_extent,
                 self.config.output_storage,
                 self.config.neighbour_stage_planes,
             )?)
@@ -327,7 +418,7 @@ impl ViewfinderFrontPass {
                 self.plane_meaning
                     .preview(
                         slot,
-                        PlaneMeaningFacts::for_viewfinder_front_pass(input.params, valid_extent),
+                        PlaneMeaningFacts::for_viewfinder_front_pass(input.params, active_extent),
                         shading_binding_preview,
                     )
                     .map_err(map_quality_error)?,
@@ -338,7 +429,7 @@ impl ViewfinderFrontPass {
         {
             let stage_frame = MosaicStageFrame {
                 planes,
-                extent: valid_extent,
+                extent: active_extent,
                 pattern: input.params.pattern,
                 frame_slot: slot,
                 stream: input.stream,
@@ -360,9 +451,10 @@ impl ViewfinderFrontPass {
             &checked_geometry,
             addressing.row_stride_bytes,
             &self.config.awb_statistics,
+            preview_packing,
         );
         self.uniform_buffers[slot].write_bytes(0, &uniform_bytes)?;
-        self.lens_shading_maps[slot].prepare(&input.params.lens_shading, valid_area_rect.size)?;
+        self.lens_shading_maps[slot].prepare(&input.params.lens_shading, lens_shading_size)?;
         let shading_binding = self.lens_shading_maps[slot].binding();
         if let Some(meaning) = &meaning {
             self.plane_meaning
@@ -405,7 +497,7 @@ impl ViewfinderFrontPass {
             });
         }
         self.pipelines
-            .select_mut(input.source, input.awb_mode, awb_layout)
+            .select_mut(input.source, input.awb_mode, awb_layout, sampling)?
             .bind(slot, &writes)?;
 
         // --- Фаза 3: запись команд GPU ---
@@ -420,7 +512,7 @@ impl ViewfinderFrontPass {
         self.timestamps
             .record_point(command_buffer, slot, POINT_START, TimestampStage::AllCommandsDone)?;
         self.pipelines
-            .select(input.source, input.awb_mode, awb_layout)
+            .select(input.source, input.awb_mode, awb_layout, sampling)?
             .record_dispatch(command_buffer, slot, &[], groups)?;
         record_compute_pass_dependency(&self.context, command_buffer);
 
@@ -434,7 +526,7 @@ impl ViewfinderFrontPass {
             if let Some(planes) = active.stage_planes(route)? {
                 let stage_frame = MosaicStageFrame {
                     planes,
-                    extent: valid_extent,
+                    extent: active_extent,
                     pattern: input.params.pattern,
                     frame_slot: slot,
                     stream: input.stream,
@@ -457,7 +549,7 @@ impl ViewfinderFrontPass {
         }
 
         if let Some(active) = self.active_output.as_mut() {
-            active.mark_written(input.stream, input.sequence);
+            active.mark_written(active_extent, origin_in_valid, input.stream, input.sequence);
         }
         self.slots[slot] = FrontSlotState {
             last_record: Some(serial),
@@ -489,21 +581,42 @@ impl ViewfinderFrontPass {
         })
     }
 
-    fn awb_layout_for(&self, awb_mode: FrontPassAwbMode, geometry: &CheckedGeometry) -> AwbGroupLayout {
+    fn awb_layout_for(
+        &self,
+        awb_mode: FrontPassAwbMode,
+        geometry: &CheckedGeometry,
+        preview_grid: Option<&PreviewGridPlan>,
+        preview_packing: Option<FrontPreviewPacking>,
+    ) -> AwbGroupLayout {
         if awb_mode == FrontPassAwbMode::Skip {
             return AwbGroupLayout::General;
         }
-        FrontPassAwbShape {
-            valid_cells: (geometry.valid_area.size.width / 2, geometry.valid_area.size.height / 2),
-            crop_offset_cells: (
-                (geometry.crop.left - geometry.valid_area.left) / 2,
-                (geometry.crop.top - geometry.valid_area.top) / 2,
-            ),
-            crop_cells: (geometry.crop.size.width / 2, geometry.crop.size.height / 2),
-            group: (self.local_size.x.get(), self.local_size.y.get()),
-            grid: self.config.awb_statistics.grid,
+        match (preview_grid, preview_packing) {
+            (Some(plan), Some(packing))
+                if !(packing.offset_cells == (0, 0) && plan.sampling == PreviewSamplingMode::Native1x1) =>
+            {
+                let cells = (plan.output_cells.width, plan.output_cells.height);
+                FrontPassAwbShape {
+                    valid_cells: cells,
+                    crop_offset_cells: (0, 0),
+                    crop_cells: cells,
+                    group: (self.local_size.x.get(), self.local_size.y.get()),
+                    grid: self.config.awb_statistics.grid,
+                }
+                .group_layout()
+            }
+            _ => FrontPassAwbShape {
+                valid_cells: (geometry.valid_area.size.width / 2, geometry.valid_area.size.height / 2),
+                crop_offset_cells: (
+                    (geometry.crop.left - geometry.valid_area.left) / 2,
+                    (geometry.crop.top - geometry.valid_area.top) / 2,
+                ),
+                crop_cells: (geometry.crop.size.width / 2, geometry.crop.size.height / 2),
+                group: (self.local_size.x.get(), self.local_size.y.get()),
+                grid: self.config.awb_statistics.grid,
+            }
+            .group_layout(),
         }
-        .group_layout()
     }
 
     fn check_slot(&self, frame_slot: usize) -> Result<usize, ViewfinderError> {

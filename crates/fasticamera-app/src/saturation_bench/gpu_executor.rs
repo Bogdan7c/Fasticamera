@@ -52,6 +52,7 @@ mod motion_work;
 mod pair_pixels;
 mod pipeline_watch;
 mod scene_choice;
+mod screen_preview_work;
 mod staged_work;
 
 use pipeline_watch::PipelineWatch;
@@ -375,6 +376,7 @@ impl GpuWorkloadExecutor {
             WorkloadKind::HeadroomV4WithStage { stage } => self.build_headroom_with_stage(stage, scene),
             WorkloadKind::MotionAlign { resolution, variant } => self.build_motion_align(resolution, variant),
             WorkloadKind::FusedRawViewfinder { mode } => self.build_fused_raw_viewfinder(mode, scene),
+            WorkloadKind::ScreenPreviewViewfinder { mode } => self.build_screen_preview_viewfinder(mode, scene),
         }
     }
 

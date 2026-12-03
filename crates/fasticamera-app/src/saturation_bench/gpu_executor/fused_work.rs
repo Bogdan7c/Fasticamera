@@ -41,33 +41,34 @@ use super::*;
 
 const IMAGE_PART_LABEL: &str = "image";
 const AWB_STATISTICS_PART_LABEL: &str = "awb_statistics";
-const WARMUP_SLOT: usize = 0;
-const WINDOW_STREAM: StreamGeneration = StreamGeneration(1);
-const DIGEST_STREAM: StreamGeneration = StreamGeneration(2);
+pub(super) const WARMUP_SLOT: usize = 0;
+pub(super) const WINDOW_STREAM: StreamGeneration = StreamGeneration(1);
+pub(super) const DIGEST_STREAM: StreamGeneration = StreamGeneration(2);
 
-const FUSED_PASS_LABELS: [&str; 5] = ["fused-pass1", "fused-pass2", "fused-pass3a", "fused-pass3b", "isp-end"];
+pub(super) const FUSED_PASS_LABELS: [&str; 5] =
+    ["fused-pass1", "fused-pass2", "fused-pass3a", "fused-pass3b", "isp-end"];
 
 #[derive(Default)]
-struct FailureSlot(Option<String>);
+pub(super) struct FailureSlot(Option<String>);
 
 impl FailureSlot {
-    fn note(&mut self, message: String) -> GpuError {
+    pub(super) fn note(&mut self, message: String) -> GpuError {
         if self.0.is_none() {
             self.0 = Some(message.clone());
         }
         GpuError::InvalidState { what: message }
     }
 
-    fn take(&mut self) -> Option<String> {
+    pub(super) fn take(&mut self) -> Option<String> {
         self.0.take()
     }
 }
 
-fn build_err(what: impl std::fmt::Display) -> BuildError {
+pub(super) fn build_err(what: impl std::fmt::Display) -> BuildError {
     BuildError(WorkloadFailure::new(FailureKind::BuildFailed, what.to_string()))
 }
 
-fn find_span_duration(collect: &TimestampCollect, label: &str) -> Option<Duration> {
+pub(super) fn find_span_duration(collect: &TimestampCollect, label: &str) -> Option<Duration> {
     let TimestampCollect::Ready(spans) = collect else {
         return None;
     };
@@ -94,17 +95,17 @@ fn awb_statistics_words(statistics: &AwbStatistics) -> Vec<u32> {
         .collect()
 }
 
-struct CleanedIspArgs<'a> {
-    mosaic: CleanedMosaic<'a>,
-    stream: StreamGeneration,
-    params: &'a IspParams,
-    geometry: ViewfinderGeometry,
-    config: &'a ViewfinderSaturationConfig,
-    frame_index: u64,
-    slot: usize,
+pub(super) struct CleanedIspArgs<'a> {
+    pub(super) mosaic: CleanedMosaic<'a>,
+    pub(super) stream: StreamGeneration,
+    pub(super) params: &'a IspParams,
+    pub(super) geometry: ViewfinderGeometry,
+    pub(super) config: &'a ViewfinderSaturationConfig,
+    pub(super) frame_index: u64,
+    pub(super) slot: usize,
 }
 
-fn record_isp_cleaned(
+pub(super) fn record_isp_cleaned(
     isp: &mut ViewfinderIsp,
     command_buffer: ash::vk::CommandBuffer,
     args: CleanedIspArgs<'_>,
@@ -127,7 +128,11 @@ fn record_isp_cleaned(
     .map_err(|e| e.to_string())
 }
 
-fn sequence_facts_for(config: &SequenceConfig, frame_index: u64, stream: StreamGeneration) -> SequenceFrameFacts {
+pub(super) fn sequence_facts_for(
+    config: &SequenceConfig,
+    frame_index: u64,
+    stream: StreamGeneration,
+) -> SequenceFrameFacts {
     let length = config.frames as u64;
     let current = (frame_index % length) as usize;
     let previous = ((frame_index + length - 1) % length) as usize;
@@ -149,7 +154,7 @@ fn sequence_facts_for(config: &SequenceConfig, frame_index: u64, stream: StreamG
     }
 }
 
-fn isp_output_digest(isp: &ViewfinderIsp, awb: Option<&AwbStatistics>) -> Result<Vec<DigestPart>, String> {
+pub(super) fn isp_output_digest(isp: &ViewfinderIsp, awb: Option<&AwbStatistics>) -> Result<Vec<DigestPart>, String> {
     let image = isp
         .image()
         .ok_or_else(|| "картинка видоискателя ещё не создана".to_owned())?;
@@ -168,7 +173,7 @@ fn isp_output_digest(isp: &ViewfinderIsp, awb: Option<&AwbStatistics>) -> Result
     Ok(parts)
 }
 
-fn isp_output_pixels(isp: &ViewfinderIsp) -> Result<Option<OutputPixels>, String> {
+pub(super) fn isp_output_pixels(isp: &ViewfinderIsp) -> Result<Option<OutputPixels>, String> {
     let image = isp
         .image()
         .ok_or_else(|| "картинка видоискателя ещё не создана".to_owned())?;
@@ -177,7 +182,7 @@ fn isp_output_pixels(isp: &ViewfinderIsp) -> Result<Option<OutputPixels>, String
         .map_err(|e| e.to_string())
 }
 
-fn push_viewfinder_image_memory(report: &mut GpuMemoryReport, isp: &ViewfinderIsp) {
+pub(super) fn push_viewfinder_image_memory(report: &mut GpuMemoryReport, isp: &ViewfinderIsp) {
     if let Some(image) = isp.image() {
         let capacity = image.extent();
         report.push(

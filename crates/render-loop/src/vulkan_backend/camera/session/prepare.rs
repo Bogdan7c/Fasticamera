@@ -12,7 +12,7 @@ use gpu_vulkan::swapchain::DisplayColorSpace;
 use gpu_vulkan::sync::{WaitSemaphore, import_wait_fence};
 use isp_model::exposure::ExposureGain;
 use isp_vulkan::quality::StreamGeneration;
-use isp_vulkan::viewfinder::{ViewfinderGeometry, gamut_for_display};
+use isp_vulkan::viewfinder::{PreviewGridPlan, PreviewResolutionPolicy, ViewfinderGeometry, gamut_for_display};
 use raw_frame_stream::{RawFrameLease, ViewfinderPoll};
 
 use camera_contract::zoom::FramedCrop;
@@ -26,7 +26,9 @@ use super::super::passport::preview_params;
 use super::super::statistics_schedule::{ColdStartCover, StatisticsNeeds};
 use super::transition::TransitionFrame;
 use super::{CameraSession, Content, LOG_TARGET, NewFrameError, Prepared};
-use crate::viewfinder::{AwbFrameIdentity, FrameCropReport, ViewfinderPainter};
+use crate::viewfinder::{
+    AwbFrameIdentity, FrameCropReport, ViewfinderMosaicPath, ViewfinderPainter, ViewfinderPreviewScale,
+};
 use crate::vulkan_backend::camera::SubmissionSerial;
 use crate::vulkan_backend::camera::lease::FrameChange;
 use crate::vulkan_backend::camera::pipelines::IspPresentation;
@@ -40,6 +42,7 @@ impl CameraSession {
         &mut self,
         serial: SubmissionSerial,
         color_space: DisplayColorSpace,
+        display_logical: ash::vk::Extent2D,
         now: MonotonicNanos,
     ) -> Prepared {
         let painter = self.settings.painter;
@@ -64,7 +67,7 @@ impl CameraSession {
                 }
             }
             (ViewfinderPoll::NewFrame(lease), ViewfinderPainter::Isp) => {
-                self.prepare_isp_new(lease, serial, color_space, now)
+                self.prepare_isp_new(lease, serial, color_space, display_logical, now)
             }
             (ViewfinderPoll::NewFrame(lease), ViewfinderPainter::DebugMosaic) => self.prepare_mosaic_new(lease, serial),
             (ViewfinderPoll::NoNewFrame, ViewfinderPainter::Isp) => {
@@ -113,6 +116,7 @@ impl CameraSession {
         lease: RawFrameLease,
         serial: SubmissionSerial,
         color_space: DisplayColorSpace,
+        display_logical: ash::vk::Extent2D,
         now: MonotonicNanos,
     ) -> Prepared {
         self.video_probe
@@ -187,6 +191,31 @@ impl CameraSession {
                 return self.prepare_isp_without_new_frame(now, StreamEvent::Unpresentable);
             }
         };
+        let preview_plan = if self.settings.mosaic_path == ViewfinderMosaicPath::CleanedMosaic
+            && self.settings.preview_scale == ViewfinderPreviewScale::ScreenSize
+        {
+            match PreviewGridPlan::resolve(
+                stream.valid_area,
+                &framed.crop,
+                stream.sensor_orientation,
+                PreviewResolutionPolicy::ScreenSize { display_logical },
+            ) {
+                Ok(plan) => Some(plan),
+                Err(error) => {
+                    tracing::warn!(target: LOG_TARGET, %error, "сетка превью не подходит ISP: кадр возвращён нетронутым");
+                    self.viewfinder.counters_mut().frames_rejected_geometry += 1;
+                    self.video_probe.note_render_not_live(
+                        Some(lease.passport().sensor_timestamp.as_nanos()),
+                        None,
+                        &mut self.viewfinder,
+                    );
+                    lease.release_unused();
+                    return self.prepare_isp_without_new_frame(now, StreamEvent::Unpresentable);
+                }
+            }
+        } else {
+            None
+        };
         match self.import_with_fence(&lease, serial) {
             Ok((source, wait)) => {
                 self.stats.camera_frames_imported += 1;
@@ -204,6 +233,7 @@ impl CameraSession {
                     content: Content::IspNew {
                         source,
                         geometry,
+                        preview_plan,
                         identity,
                         light,
                         plan,

@@ -8,7 +8,7 @@ use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::error::GpuError;
 use gpu_vulkan::raw_mosaic_preview::MosaicSource;
 use isp_vulkan::plane_meaning::PlaneMeaningBindings;
-use isp_vulkan::viewfinder::{AwbGroupLayout, FrontPassAwbMode};
+use isp_vulkan::viewfinder::{AwbGroupLayout, FrontPassAwbMode, PreviewSamplingMode};
 
 use super::spatial_pipelines::SpatialModeSet;
 use crate::shaders::blobs;
@@ -176,7 +176,7 @@ pub(crate) mod spatial_binding {
     pub const LENS_SHADING: u32 = 6;
 }
 
-pub(crate) struct RawHotPackPipelines {
+struct RawHotPackVariantSet {
     raw10: ComputePipeline,
     raw16: ComputePipeline,
     raw10_awb_single: ComputePipeline,
@@ -185,10 +185,18 @@ pub(crate) struct RawHotPackPipelines {
     raw16_awb_general: ComputePipeline,
 }
 
-impl RawHotPackPipelines {
-    fn new(context: &GpuContext, frame_slots: usize) -> Result<Self, GpuError> {
+impl RawHotPackVariantSet {
+    fn new(
+        context: &GpuContext,
+        frame_slots: usize,
+        prefix: &'static str,
+        raw10_spirv: &'static [u8],
+        raw16_spirv: &'static [u8],
+        raw10_awb_spirv: &'static [u8],
+        raw16_awb_spirv: &'static [u8],
+    ) -> Result<Self, GpuError> {
         let make =
-            |label: &'static str, spirv: &'static [u8], source: BindingKind, awb_layout: Option<AwbGroupLayout>| {
+            |suffix: &'static str, spirv: &'static [u8], source: BindingKind, awb_layout: Option<AwbGroupLayout>| {
                 let mut bindings = vec![
                     source,
                     BindingKind::UniformBuffer,
@@ -219,7 +227,20 @@ impl RawHotPackPipelines {
                 ComputePipeline::new(
                     context,
                     &ComputePipelineDesc {
-                        label,
+                        label: match suffix {
+                            "raw10" if prefix == "native" => "denoise-fused-raw10-pack",
+                            "raw16" if prefix == "native" => "denoise-fused-raw16-pack",
+                            "raw10-awb-s" if prefix == "native" => "denoise-fused-raw10-awb-single",
+                            "raw10-awb-g" if prefix == "native" => "denoise-fused-raw10-awb-general",
+                            "raw16-awb-s" if prefix == "native" => "denoise-fused-raw16-awb-single",
+                            "raw16-awb-g" if prefix == "native" => "denoise-fused-raw16-awb-general",
+                            "raw10" => "denoise-fused-area-raw10-pack",
+                            "raw16" => "denoise-fused-area-raw16-pack",
+                            "raw10-awb-s" => "denoise-fused-area-raw10-awb-single",
+                            "raw10-awb-g" => "denoise-fused-area-raw10-awb-general",
+                            "raw16-awb-s" => "denoise-fused-area-raw16-awb-single",
+                            _ => "denoise-fused-area-raw16-awb-general",
+                        },
                         spirv,
                         bindings: &bindings,
                         push_constant_bytes: 0,
@@ -229,46 +250,36 @@ impl RawHotPackPipelines {
                 )
             };
         Ok(Self {
-            raw10: make(
-                "denoise-fused-raw10-pack",
-                blobs::FUSED_RAW_HOT_PACK_RAW10_COMP,
-                BindingKind::ReadOnlyStorageBuffer,
-                None,
-            )?,
-            raw16: make(
-                "denoise-fused-raw16-pack",
-                blobs::FUSED_RAW_HOT_PACK_RAW16_COMP,
-                BindingKind::SampledImage,
-                None,
-            )?,
+            raw10: make("raw10", raw10_spirv, BindingKind::ReadOnlyStorageBuffer, None)?,
+            raw16: make("raw16", raw16_spirv, BindingKind::SampledImage, None)?,
             raw10_awb_single: make(
-                "denoise-fused-raw10-awb-single",
-                blobs::FUSED_RAW_HOT_PACK_RAW10_AWB_COMP,
+                "raw10-awb-s",
+                raw10_awb_spirv,
                 BindingKind::ReadOnlyStorageBuffer,
                 Some(AwbGroupLayout::SingleTilePerGroup),
             )?,
             raw10_awb_general: make(
-                "denoise-fused-raw10-awb-general",
-                blobs::FUSED_RAW_HOT_PACK_RAW10_AWB_COMP,
+                "raw10-awb-g",
+                raw10_awb_spirv,
                 BindingKind::ReadOnlyStorageBuffer,
                 Some(AwbGroupLayout::General),
             )?,
             raw16_awb_single: make(
-                "denoise-fused-raw16-awb-single",
-                blobs::FUSED_RAW_HOT_PACK_RAW16_AWB_COMP,
+                "raw16-awb-s",
+                raw16_awb_spirv,
                 BindingKind::SampledImage,
                 Some(AwbGroupLayout::SingleTilePerGroup),
             )?,
             raw16_awb_general: make(
-                "denoise-fused-raw16-awb-general",
-                blobs::FUSED_RAW_HOT_PACK_RAW16_AWB_COMP,
+                "raw16-awb-g",
+                raw16_awb_spirv,
                 BindingKind::SampledImage,
                 Some(AwbGroupLayout::General),
             )?,
         })
     }
 
-    pub fn select(&self, source: &MosaicSource, awb: FrontPassAwbMode, layout: AwbGroupLayout) -> &ComputePipeline {
+    fn select(&self, source: &MosaicSource, awb: FrontPassAwbMode, layout: AwbGroupLayout) -> &ComputePipeline {
         match (source, awb, layout) {
             (MosaicSource::PackedRaw10 { .. }, FrontPassAwbMode::Skip, _) => &self.raw10,
             (MosaicSource::SampledR16 { .. }, FrontPassAwbMode::Skip, _) => &self.raw16,
@@ -287,7 +298,7 @@ impl RawHotPackPipelines {
         }
     }
 
-    pub fn select_mut(
+    fn select_mut(
         &mut self,
         source: &MosaicSource,
         awb: FrontPassAwbMode,
@@ -323,6 +334,67 @@ impl RawHotPackPipelines {
             p.release_slot_after_fence(slot)?;
         }
         Ok(())
+    }
+}
+
+pub(crate) struct RawHotPackPipelines {
+    native: RawHotPackVariantSet,
+    area: RawHotPackVariantSet,
+}
+
+impl RawHotPackPipelines {
+    fn new(context: &GpuContext, frame_slots: usize) -> Result<Self, GpuError> {
+        Ok(Self {
+            native: RawHotPackVariantSet::new(
+                context,
+                frame_slots,
+                "native",
+                blobs::FUSED_RAW_HOT_PACK_RAW10_COMP,
+                blobs::FUSED_RAW_HOT_PACK_RAW16_COMP,
+                blobs::FUSED_RAW_HOT_PACK_RAW10_AWB_COMP,
+                blobs::FUSED_RAW_HOT_PACK_RAW16_AWB_COMP,
+            )?,
+            area: RawHotPackVariantSet::new(
+                context,
+                frame_slots,
+                "area",
+                blobs::FUSED_RAW_AREA_HOT_PACK_RAW10_COMP,
+                blobs::FUSED_RAW_AREA_HOT_PACK_RAW16_COMP,
+                blobs::FUSED_RAW_AREA_HOT_PACK_RAW10_AWB_COMP,
+                blobs::FUSED_RAW_AREA_HOT_PACK_RAW16_AWB_COMP,
+            )?,
+        })
+    }
+
+    pub fn select(
+        &self,
+        sampling: PreviewSamplingMode,
+        source: &MosaicSource,
+        awb: FrontPassAwbMode,
+        layout: AwbGroupLayout,
+    ) -> &ComputePipeline {
+        match sampling {
+            PreviewSamplingMode::Native1x1 => self.native.select(source, awb, layout),
+            PreviewSamplingMode::AreaBox { .. } => self.area.select(source, awb, layout),
+        }
+    }
+
+    pub fn select_mut(
+        &mut self,
+        sampling: PreviewSamplingMode,
+        source: &MosaicSource,
+        awb: FrontPassAwbMode,
+        layout: AwbGroupLayout,
+    ) -> &mut ComputePipeline {
+        match sampling {
+            PreviewSamplingMode::Native1x1 => self.native.select_mut(source, awb, layout),
+            PreviewSamplingMode::AreaBox { .. } => self.area.select_mut(source, awb, layout),
+        }
+    }
+
+    fn release_slot_after_fence(&self, slot: usize) -> Result<(), GpuError> {
+        self.native.release_slot_after_fence(slot)?;
+        self.area.release_slot_after_fence(slot)
     }
 }
 
