@@ -16,8 +16,7 @@ use isp_vulkan::quality::MosaicStageAccess;
 
 use crate::ablation::{ShaderSet, TemporalAblation};
 
-/// Привязки пайплайна сложения (номер = позиция; одни у всех вариантов: `temporal_noise_check.glsl`,
-/// `temporal_neighbourhood_clamp.glsl`).
+/// Привязки пайплайна сложения (номер = позиция: `temporal_noise_check.glsl`).
 const FOLD_BINDINGS: [BindingKind; 9] = [
     BindingKind::ReadOnlyStorageBuffer,  // 0 — плоскость кадра (вход)
     BindingKind::ReadWriteStorageBuffer, // 1 — плоскость кадра (выход)
@@ -78,7 +77,6 @@ pub(crate) struct TemporalPipelines {
     /// Начало памяти «чтение соседей»: вход копируется в выход целиком.
     restart_with_copy: ComputePipeline,
     noise_check: VariantPipelines,
-    neighbourhood_clamp: VariantPipelines,
     /// Рабочая группа обоих пайплайнов начала памяти.
     restart_local: LocalSize,
 }
@@ -93,8 +91,8 @@ enum RestartOutput {
 }
 
 impl TemporalPipelines {
-    /// Число пайплайнов слоя (для проверок «ничего не создано позже»): 2 начала памяти + 2 варианта × 3 выборки.
-    pub(crate) const COUNT: usize = 2 + 2 * 3;
+    /// Число пайплайнов слоя (для проверок «ничего не создано позже»): 2 начала памяти + 1 вариант × 3 выборки.
+    pub(crate) const COUNT: usize = 2 + 3;
 
     /// Пайплайны слоя под опыт `ablation` ([`TemporalAblation::None`] у продукта): SPIR-V — из набора опыта
     /// (`crate::ablation`), форма группы — одна на все пайплайны (32×2 ячейки у продукта). Набор шейдеров уже
@@ -111,7 +109,6 @@ impl TemporalPipelines {
         let ShaderSet {
             restart: restart_spirv,
             noise_check: noise_check_spirv,
-            neighbourhood_clamp: clamp_spirv,
         } = shaders;
         let restart = |output: RestartOutput| {
             let words = match output {
@@ -141,13 +138,6 @@ impl TemporalPipelines {
                 cell_local,
                 frame_slots,
             )?,
-            neighbourhood_clamp: VariantPipelines::new(
-                context,
-                "denoise-temporal-neighbourhood-clamp",
-                clamp_spirv,
-                cell_local,
-                frame_slots,
-            )?,
             restart_local: cell_local,
         })
     }
@@ -161,7 +151,6 @@ impl TemporalPipelines {
     pub(crate) fn fold_local(&self, variant: &TemporalVariant) -> LocalSize {
         match variant {
             TemporalVariant::NoiseModelCheck(_) => self.noise_check.local,
-            TemporalVariant::NeighbourhoodClamp(_) => self.neighbourhood_clamp.local,
         }
     }
 
@@ -184,14 +173,12 @@ impl TemporalPipelines {
     pub(crate) fn fold_mut(&mut self, variant: &TemporalVariant, sampler: HistorySampler) -> &mut ComputePipeline {
         match variant {
             TemporalVariant::NoiseModelCheck(_) => &mut self.noise_check.by_sampler[sampler_slot(sampler)],
-            TemporalVariant::NeighbourhoodClamp(_) => &mut self.neighbourhood_clamp.by_sampler[sampler_slot(sampler)],
         }
     }
 
     pub(crate) fn fold(&self, variant: &TemporalVariant, sampler: HistorySampler) -> &ComputePipeline {
         match variant {
             TemporalVariant::NoiseModelCheck(_) => &self.noise_check.by_sampler[sampler_slot(sampler)],
-            TemporalVariant::NeighbourhoodClamp(_) => &self.neighbourhood_clamp.by_sampler[sampler_slot(sampler)],
         }
     }
 
@@ -200,12 +187,7 @@ impl TemporalPipelines {
     pub(crate) fn release_slot_after_fence(&self, frame_slot: usize) -> Result<(), GpuError> {
         self.restart_in_place.release_slot_after_fence(frame_slot)?;
         self.restart_with_copy.release_slot_after_fence(frame_slot)?;
-        for pipeline in self
-            .noise_check
-            .by_sampler
-            .iter()
-            .chain(&self.neighbourhood_clamp.by_sampler)
-        {
+        for pipeline in &self.noise_check.by_sampler {
             pipeline.release_slot_after_fence(frame_slot)?;
         }
         Ok(())

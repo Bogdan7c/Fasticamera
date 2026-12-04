@@ -1,10 +1,8 @@
-//! Стадии пространственного слоя на стенде (`Wavelet`, `LumaChroma`, `Bilateral`).
+//! Стадии пространственного слоя на стенде (`Bilateral` и `ChromaOnlyHalfRes`).
 
 pub mod bilateral;
 pub mod chroma_half;
 pub mod common_knobs;
-pub mod luma_chroma;
-pub mod wavelet;
 
 use ash::vk;
 use camera_contract::frame_passport::FrameSequence;

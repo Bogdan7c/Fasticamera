@@ -77,8 +77,6 @@ pub enum TemporalCreateError {
     Extent(#[from] crate::layout::ExtentError),
     #[error("временному слою нужен хотя бы один слот кадра")]
     NoFrameSlots,
-    #[error("форма памяти {memory_form:?} не поддерживает выбранный вариант")]
-    UnsupportedVariantForMemoryForm { memory_form: MemoryForm },
     #[error(transparent)]
     Ablation(#[from] crate::ablation::AblationError),
     #[error("GPU: {0}")]
@@ -180,12 +178,6 @@ impl TemporalDenoiser {
     ) -> Result<Self, TemporalCreateError> {
         // Все проверки до любых объектов GPU: отказ ничего не создаёт.
         ablation.check_memory_form(config.memory_form)?;
-        if config.memory_form == MemoryForm::Anchored && !matches!(config.variant, TemporalVariant::NoiseModelCheck(_))
-        {
-            return Err(TemporalCreateError::UnsupportedVariantForMemoryForm {
-                memory_form: config.memory_form,
-            });
-        }
         let layout = HistoryLayout::new(config.extent, config.precision)?;
         if config.frame_slots == 0 {
             return Err(TemporalCreateError::NoFrameSlots);
@@ -348,9 +340,6 @@ impl TemporalDenoiser {
     /// `check`, и при отказе там до `record` дело не доходит: [`Self::last_outcome`] остаётся итогом прошлого
     /// записанного кадра. Владелец, которому нужна причина отказа как тип (стенд, журнал), спрашивает её здесь.
     pub fn refusal_for(&self, frame: &MosaicStageFrame<'_>) -> Result<(), TemporalRefusal> {
-        if self.memory_form == MemoryForm::Anchored && !matches!(self.variant, TemporalVariant::NoiseModelCheck(_)) {
-            return Err(TemporalRefusal::UnsupportedVariantForMemoryForm);
-        }
         if frame.planes.access() != self.access() {
             return Err(TemporalRefusal::WrongPlaneLayout);
         }
@@ -494,7 +483,6 @@ impl MosaicStage for TemporalDenoiser {
     fn access(&self) -> MosaicStageAccess {
         match self.variant {
             TemporalVariant::NoiseModelCheck(_) => MosaicStageAccess::InPlace,
-            TemporalVariant::NeighbourhoodClamp(_) => MosaicStageAccess::ReadNeighbours,
         }
     }
 

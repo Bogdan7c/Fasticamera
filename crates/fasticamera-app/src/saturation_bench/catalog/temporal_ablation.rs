@@ -53,10 +53,6 @@ pub(super) const ENTRIES: &[CatalogEntry] = &[
         "ncc_h",
         "кандидат 1, Catmull–Rom: встроенная распаковка f16 целиком",
     ),
-    ablation_row("ta_cl", "cl16n", "кандидат 2 продукта: ближайший"),
-    cost_row("ta_cl_b", "cl_b", "кандидат 2: без проверки края соседей"),
-    ablation_row("ta_clb", "cl16b", "кандидат 2 продукта: билинейная"),
-    ablation_row("ta_clc", "cl16c", "кандидат 2 продукта: Catmull–Rom"),
     ablation_row(
         "ta_nc2",
         "nc16n",

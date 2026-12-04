@@ -36,7 +36,7 @@ fn spatial_candidates_and_pairs_run_cleanly_on_gpu_bench_with_device_parity() {
             assert_eq!(parity.violation(), None, "{}: {parity:?}", row.name);
         }
         assert_eq!(row.extras.pipelines_created_during_run.unwrap_or(0), 0);
-        if row.name.contains("_wav") || row.name.contains("_lc") || row.name.contains("_bil") {
+        if row.name.contains("_bil") {
             assert!(row.extras.gpu_memory.as_ref().unwrap().total_bytes() > 0);
         }
     }

@@ -10,7 +10,7 @@
 //! от значений ручек не зависит (те же проходы и чтения), а отпечаток — да, поэтому значения одни на все строки.
 
 use denoise_model::{
-    AccumulationLimit, AlignmentTolerance, ClampParams, HistorySampler, MemoryForm, NoiseCheckParams, SaturationLevel,
+    AccumulationLimit, AlignmentTolerance, HistorySampler, MemoryForm, NoiseCheckParams, SaturationLevel,
     TemporalParams, TemporalVariant,
 };
 use denoise_vulkan::HistoryPrecision;
@@ -22,13 +22,11 @@ use crate::saturation_bench::bench_stage::{BenchStageError, BenchStageId};
 /// проходит два круга и упирается в предел только там, где сцена стоит).
 const BENCH_ACCUMULATION_LIMIT_FRAMES: f32 = 16.0;
 
-/// Какой кандидат временного слоя.
+/// Выбранный вариант временного слоя.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TemporalCandidate {
-    /// Кандидат 1: накопление с проверкой отличия по модели шума (режим шва «на месте»).
+    /// Накопление с проверкой отличия по модели шума (режим шва «на месте»).
     NoiseCheck,
-    /// Кандидат 2: накопление с зажимом памяти к окрестности текущего кадра (режим шва «чтение соседей»).
-    NeighbourhoodClamp,
 }
 
 /// Как стадия ведёт кадры серии (опыт абляции `temporal_ablation`; у кандидатов — [`FramePlan::AsSequence`]).
@@ -70,7 +68,6 @@ impl TemporalRecipe {
     pub fn variant(&self) -> TemporalVariant {
         match self.candidate {
             TemporalCandidate::NoiseCheck => TemporalVariant::NoiseModelCheck(NoiseCheckParams::default()),
-            TemporalCandidate::NeighbourhoodClamp => TemporalVariant::NeighbourhoodClamp(ClampParams::default()),
         }
     }
 
@@ -138,18 +135,14 @@ const fn ablation_recipe(
 
 use HistoryPrecision::{F16, F32};
 use HistorySampler::{Bilinear, CatmullRom, Nearest};
-use TemporalCandidate::{NeighbourhoodClamp, NoiseCheck};
+use TemporalCandidate::NoiseCheck;
 
-/// Все кандидаты стенда в порядке строк групп `temporal_vf` и `temporal_video`.
-pub const TEMPORAL_RECIPES: [TemporalRecipe; 8] = [
+/// Все варианты стенда в порядке строк групп `temporal_vf` и `temporal_video`.
+pub const TEMPORAL_RECIPES: [TemporalRecipe; 4] = [
     recipe("nc16n", NoiseCheck, F16, Nearest),
     recipe("nc16b", NoiseCheck, F16, Bilinear),
     recipe("nc16c", NoiseCheck, F16, CatmullRom),
     recipe("nc32b", NoiseCheck, F32, Bilinear),
-    recipe("cl16n", NeighbourhoodClamp, F16, Nearest),
-    recipe("cl16b", NeighbourhoodClamp, F16, Bilinear),
-    recipe("cl16c", NeighbourhoodClamp, F16, CatmullRom),
-    recipe("cl32b", NeighbourhoodClamp, F32, Bilinear),
 ];
 
 /// Все кандидаты опорной памяти (сессия 05c) в порядке строк групп `temporal_anchored_vf` и `temporal_anchored_video`.
@@ -161,7 +154,7 @@ pub const ANCHORED_RECIPES: [TemporalRecipe; 3] = [
 
 /// Опыты группы `temporal_ablation` (пакет H сессии 05) и опыты опорной памяти 05c (`anc_np`, `anc_u`):
 /// из чего складывается цена прохода сложения на телефоне и сколько стоит слитый путь 07/08 без `output`.
-pub const ABLATION_RECIPES: [TemporalRecipe; 9] = [
+pub const ABLATION_RECIPES: [TemporalRecipe; 8] = [
     ablation_recipe(
         "nc_rs",
         NoiseCheck,
@@ -202,13 +195,6 @@ pub const ABLATION_RECIPES: [TemporalRecipe; 9] = [
         NoiseCheck,
         CatmullRom,
         TemporalAblation::HardwareHalfDecode,
-        FramePlan::AsSequence,
-    ),
-    ablation_recipe(
-        "cl_b",
-        NeighbourhoodClamp,
-        Nearest,
-        TemporalAblation::NoBoundsCheck,
         FramePlan::AsSequence,
     ),
     // Сессия 05c: цена окна 3×3 в `shared`-памяти (без него) и запас слитого пути 07/08 (только ядро `update`).
@@ -337,12 +323,11 @@ mod tests {
 
     #[test]
     fn the_recipe_names_its_candidate_precision_and_sampler() {
-        let recipe = resolve(BenchStageId("cl32b")).unwrap();
+        let recipe = resolve(BenchStageId("nc32b")).unwrap();
         assert_eq!(
             (recipe.candidate, recipe.precision, recipe.sampler),
-            (NeighbourhoodClamp, F32, Bilinear)
+            (NoiseCheck, F32, Bilinear)
         );
-        assert!(matches!(recipe.variant(), TemporalVariant::NeighbourhoodClamp(_)));
         assert!(matches!(
             resolve(BenchStageId("nc16c")).unwrap().variant(),
             TemporalVariant::NoiseModelCheck(_)

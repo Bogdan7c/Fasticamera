@@ -11,7 +11,7 @@ use crate::knob::KnobSpecError;
 use crate::stage::{LabStage, StageGpuSetup};
 use crate::stages::hot_pixels;
 use crate::stages::spatial;
-use crate::stages::temporal::{clamp, noise_check};
+use crate::stages::temporal::noise_check;
 use crate::stages::{fused_denoise, passthrough, teaching_echo, teaching_neighbour_mean};
 
 /// Ошибка создания стадии.
@@ -54,12 +54,9 @@ pub const BUILTIN_STAGES: &[StageFactory] = &[
     teaching_neighbour_mean::FACTORY,
     // Горячие/дефектные пиксели идут ДО временного слоя (неподвижные дефекты не копятся как сигнал).
     hot_pixels::FACTORY,
-    // Кандидаты временного слоя шумодава (сессия 05).
+    // Временной слой шумодава (сессия 05).
     noise_check::FACTORY,
-    clamp::FACTORY,
-    // Кандидаты пространственного слоя шумодава (сессия 06) идут ПОСЛЕ временного и читают его карту накопления.
-    spatial::wavelet::FACTORY,
-    spatial::luma_chroma::FACTORY,
+    // Пространственный слой шумодава (сессия 06/07) идёт ПОСЛЕ временного и читает его карту накопления.
     spatial::bilateral::FACTORY,
     spatial::chroma_half::FACTORY,
     // Слитый путь под Adreno 740: горячие пиксели + опорное временное накопление + пространственный слой.

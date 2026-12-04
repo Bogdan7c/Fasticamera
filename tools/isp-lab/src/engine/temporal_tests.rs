@@ -17,7 +17,7 @@ use gpu_vulkan::kit_test_support::read_storage_image_rgba;
 use isp_vulkan::quality::StreamGeneration;
 use lab_stages::stages::teaching_echo;
 use lab_stages::stages::temporal::common_knobs::{ALIGNMENT, ALIGNMENT_TOLERANCE, MEMORY_FORM};
-use lab_stages::stages::temporal::{clamp, noise_check};
+use lab_stages::stages::temporal::noise_check;
 use lab_stages::{SettingsSet, StageActivity, StageFrameOutcome, StageId, StageMemoryState, StageRestart};
 
 use super::alignment::motion_series::{HEIGHT, MotionSeriesSpec, WIDTH, test_profile, write_motion_series};
@@ -119,26 +119,25 @@ fn assert_first_restarts_then_folds(outcomes: &[StageFrameOutcome]) {
 fn both_candidates_fold_a_moving_series_with_image_alignment_through_the_engine() {
     let dir = TestDir::new("temporal-fold");
     let Some(mut kit) = kit_or_skip(dir.path()) else { return };
-    for stage in [noise_check::STAGE.id, clamp::STAGE.id] {
-        let mut series = open_motion(&dir, temporal_set(stage, "gyro_and_image"));
-        let outcomes = run_frames(
-            &mut kit,
-            &mut series,
-            IspPath::Quality,
-            &[SideSource::SetA],
-            stage,
-            OFFSETS.len() as u64,
-        );
-        assert_first_restarts_then_folds(&outcomes);
-        assert_eq!(
-            memory_of(&series, IspPath::Quality, stage),
-            StageMemoryState::Holding {
-                frames: OFFSETS.len() as u64
-            }
-        );
-        // Модель шума у серии есть: таблица репозитория, устройство серии то же.
-        assert_eq!(series.stage_facts.noise_problem(), None);
-    }
+    let stage = noise_check::STAGE.id;
+    let mut series = open_motion(&dir, temporal_set(stage, "gyro_and_image"));
+    let outcomes = run_frames(
+        &mut kit,
+        &mut series,
+        IspPath::Quality,
+        &[SideSource::SetA],
+        stage,
+        OFFSETS.len() as u64,
+    );
+    assert_first_restarts_then_folds(&outcomes);
+    assert_eq!(
+        memory_of(&series, IspPath::Quality, stage),
+        StageMemoryState::Holding {
+            frames: OFFSETS.len() as u64
+        }
+    );
+    // Модель шума у серии есть: таблица репозитория, устройство серии то же.
+    assert_eq!(series.stage_facts.noise_problem(), None);
     assert_no_validation_errors(&kit);
 }
 
@@ -487,7 +486,7 @@ fn windowless_snapshots_of_the_count_map_and_the_viewfinder_form_name_the_outcom
 
 /// Настоящая серия (`ISP_LAB_REAL_SERIES=<каталог>`): N кадров подряд через стадию набора A на качественном пути с
 /// профилем движения и таблицей шума репозитория; печатает исходы по видам и скорость. Настройки — переменными:
-/// `ISP_LAB_REAL_FRAMES` (умолчание 30), `ISP_LAB_REAL_STAGE` (`temporal_noise_check` | `temporal_clamp`),
+/// `ISP_LAB_REAL_FRAMES` (умолчание 30), `ISP_LAB_REAL_STAGE` (`temporal_noise_check`),
 /// `ISP_LAB_REAL_ALIGNMENT` (`tripod` | `gyro` | `gyro_and_image`, умолчание — ручки стадии), `ISP_LAB_REAL_TOLERANCE`
 /// (допуск совмещения, px; умолчание — ручки стадии). Печатает и распределение ответов модуля движения (источник,
 /// ожидаемая ошибка). Проверки: кадр с ответом движения сложен, если ошибка ответа не выше допуска, и начат заново с
@@ -502,7 +501,6 @@ fn real_series_temporal_stage_reports_outcomes() {
     };
     let frames: u64 = std::env::var("ISP_LAB_REAL_FRAMES").map_or(30, |text| text.parse().unwrap());
     let stage = match std::env::var("ISP_LAB_REAL_STAGE").as_deref() {
-        Ok("temporal_clamp") => clamp::STAGE.id,
         Ok("temporal_noise_check") | Err(_) => noise_check::STAGE.id,
         Ok(other) => panic!("неизвестная стадия {other}"),
     };

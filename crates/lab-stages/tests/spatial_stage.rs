@@ -34,7 +34,7 @@ use isp_vulkan::saturation::{
     Raw10Frame, SensorNoiseLevels, SequenceConfig, SequenceExposure, SequenceNoise, SequenceScene, synthesize_sequence,
 };
 use lab_stages::stages::hot_pixels;
-use lab_stages::stages::spatial::{bilateral, luma_chroma, wavelet};
+use lab_stages::stages::spatial::{bilateral, chroma_half};
 use lab_stages::stages::temporal::common_knobs::ALIGNMENT;
 use lab_stages::stages::temporal::noise_check;
 use lab_stages::{
@@ -172,12 +172,11 @@ fn registry_orders_hot_pixels_before_temporal_and_spatial_after_temporal() {
     let ids: Vec<&str> = registry.factories().iter().map(|f| f.descriptor.id.0).collect();
     let pos_hot = ids.iter().position(|&id| id == hot_pixels::STAGE.id.0).unwrap();
     let pos_temp = ids.iter().position(|&id| id == noise_check::STAGE.id.0).unwrap();
-    let pos_wav = ids.iter().position(|&id| id == wavelet::STAGE.id.0).unwrap();
-    let pos_lc = ids.iter().position(|&id| id == luma_chroma::STAGE.id.0).unwrap();
     let pos_bil = ids.iter().position(|&id| id == bilateral::STAGE.id.0).unwrap();
+    let pos_chalf = ids.iter().position(|&id| id == chroma_half::STAGE.id.0).unwrap();
 
     assert!(pos_hot < pos_temp, "горячие пиксели должны идти до временного слоя");
-    assert!(pos_temp < pos_wav && pos_temp < pos_lc && pos_temp < pos_bil);
+    assert!(pos_temp < pos_bil && pos_temp < pos_chalf);
 }
 
 #[test]
@@ -229,7 +228,7 @@ fn spatial_stages_work_both_alone_and_chained_after_anchored_temporal() {
     );
     let rmse_raw = rmse(&raw_plane, &clean_plane);
 
-    for spatial_id in [wavelet::STAGE.id, luma_chroma::STAGE.id, bilateral::STAGE.id] {
+    for spatial_id in [bilateral::STAGE.id, chroma_half::STAGE.id] {
         // 1. Одиночная пространственная стадия (`SingleFrame`).
         let mut chain = StageChain::new(
             &StageGpuSetup {
@@ -259,7 +258,37 @@ fn spatial_stages_work_both_alone_and_chained_after_anchored_temporal() {
             outcomes.as_slice(),
             [(id, StageFrameOutcome::Applied { detail })] if *id == spatial_id && detail.contains("одиночный кадр")
         ));
-        assert!(rmse(&single_out, &clean_plane) < rmse_raw * 0.75);
+        if spatial_id == bilateral::STAGE.id {
+            assert!(rmse(&single_out, &clean_plane) < rmse_raw * 0.75);
+        } else {
+            // Для `chroma_half` зелёные G1/G2 (`(x + y) % 2 == 1`) нетронуты, а цветоразностный
+            // шум (`R`/`B` против `G`) заметно падает.
+            let rb_rmse = |plane: &[f32]| {
+                let mut sum = 0.0_f64;
+                let mut n = 0usize;
+                for y in 0..HEIGHT as usize {
+                    for x in 0..WIDTH as usize {
+                        if !(x + y).is_multiple_of(2) {
+                            continue;
+                        }
+                        let idx = y * WIDTH as usize + x;
+                        let d = f64::from(plane[idx] - clean_plane[idx]);
+                        sum += d * d;
+                        n += 1;
+                    }
+                }
+                (sum / n as f64).sqrt()
+            };
+            for y in 0..HEIGHT as usize {
+                for x in 0..WIDTH as usize {
+                    if !(x + y).is_multiple_of(2) {
+                        let idx = y * WIDTH as usize + x;
+                        assert_eq!(single_out[idx].to_bits(), raw_plane[idx].to_bits());
+                    }
+                }
+            }
+            assert!(rb_rmse(&single_out) < rb_rmse(&raw_plane) * 0.85);
+        }
 
         // 2. Полная связка: hot_pixels -> temporal_noise_check (Anchored, штатив) -> spatial_*.
         let mut pair_set = SettingsSet::defaults(&StageRegistry::builtin());

@@ -7,12 +7,10 @@ pub mod bilateral;
 pub mod cell_transform;
 pub mod chroma_half;
 pub mod count_input;
-pub mod luma_chroma;
 pub mod params;
 #[cfg(test)]
 mod spatial_tests;
 pub mod variant;
-pub mod wavelet;
 
 use crate::anchored::ByteCount;
 use crate::driver::FrameInput;
@@ -144,8 +142,6 @@ pub fn run_spatial_frame(
     params: &SpatialParams,
 ) -> Result<(MosaicPlane, SpatialOutcome), SpatialError> {
     run_spatial_with_filter(input, noise, counts, params, |inp, sample_noise, c, p| match variant {
-        SpatialVariant::Wavelet => wavelet::run_wavelet(inp, sample_noise, c, p),
-        SpatialVariant::LumaChroma => luma_chroma::run_luma_chroma(inp, sample_noise, c, p),
         SpatialVariant::Bilateral => bilateral::run_bilateral(inp, sample_noise, c, p),
         SpatialVariant::ChromaOnlyHalfRes => chroma_half::run_chroma_only_half_res(inp, sample_noise, c, p),
     })

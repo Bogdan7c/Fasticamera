@@ -166,9 +166,7 @@ fn parse_knobs(knobs: &StageKnobs) -> Result<ParsedFusedKnobs, String> {
         other => return Err(format!("ручка `{}`: неизвестная возможность `{other}`", HOT_ENABLED.id)),
     };
     let hot_params = hot_pixels::params_from_knobs(knobs)?;
-    let TemporalVariant::NoiseModelCheck(temporal_knobs) = variant_from_knobs(knobs)? else {
-        return Err("неверный вариант временного слоя для слитого шумодава".to_owned());
-    };
+    let TemporalVariant::NoiseModelCheck(temporal_knobs) = variant_from_knobs(knobs)?;
     let common = common_knobs(knobs)?;
     let spatial_choice = knobs
         .choice(SPATIAL_MODE.id)

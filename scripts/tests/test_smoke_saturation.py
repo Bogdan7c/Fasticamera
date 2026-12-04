@@ -406,7 +406,7 @@ class SaturationStageParityTest(unittest.TestCase):
             "без сложений": ["tvf_nc16b|0.00e0|0|0|0/16|pass"],
             "не измерено": ["tvf_nc16b|-|-|-|-|unavailable"],
             "формат": ["tvf_nc16b|1.19e-7|0|0|pass"],
-            "чужая": ["tvf_cl16b|1.19e-7|0|0|15/16|pass"],
+            "чужая": ["tvf_nc16c|1.19e-7|0|0|15/16|pass"],
             "пропала": [],
         }
         for name, rows in cases.items():

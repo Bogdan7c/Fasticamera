@@ -77,9 +77,7 @@ pub fn run(
     reference: &CpuReference,
     request: &StageParityRequest<'_>,
 ) -> Result<StageParityRecord, String> {
-    let TemporalVariant::NoiseModelCheck(knobs) = reference.variant else {
-        return Err("опорная память поддерживает только вариант NoiseModelCheck".to_owned());
-    };
+    let TemporalVariant::NoiseModelCheck(knobs) = reference.variant;
     let probe_config = StageParityProbeConfig {
         frame_size: request.frame_size,
         sequence: request.sequence,

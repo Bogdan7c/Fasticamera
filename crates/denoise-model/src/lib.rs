@@ -58,9 +58,8 @@ pub use anchored::{
     reconstruct_anchored_frame_counts, reconstruct_anchored_output, run_anchored_frame,
 };
 pub use candidates::{
-    BoxWidth, ClampKnob, ClampParams, ClampShadowLevel, ClampStrength, CountDropThreshold, FoldStrength,
-    InvalidClampKnob, InvalidNoiseCheckKnob, KnobRange, NeighbourhoodBox, NeighbourhoodClampRule, NoiseCheckKnob,
-    NoiseCheckParams, NoiseCheckRule, ShadowBoxWidth, ShadowLevel, ShadowStrictness, Strictness, TemporalVariant,
+    FoldStrength, InvalidNoiseCheckKnob, KnobRange, NoiseCheckKnob, NoiseCheckParams, NoiseCheckRule, ShadowLevel,
+    ShadowStrictness, Strictness, TemporalVariant,
 };
 pub use cell_driver::{CellContext, CellFold, CellRule, CellSlot, run_frame_by_cells};
 pub use clip::{ClipLevel, InvalidClipLevel, InvalidSaturationLevel, SampleClip, SaturationLevel, SensorSaturation};

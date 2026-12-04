@@ -113,7 +113,7 @@ fn candidate_rows_on_both_hosts_measure_pass_device_parity_and_keep_their_digest
         "tvf_nc16b",
         "tvf_ref2",
         "tvid_ref",
-        "tvid_cl16b",
+        "tvid_nc16c",
         "tvid_ref2",
     ];
     let short = run_entries_with(&context, &entries(&names), 100, Box::new(TemporalStageFactory));
@@ -142,7 +142,7 @@ fn candidate_rows_on_both_hosts_measure_pass_device_parity_and_keep_their_digest
     // Эталоны паритета не имеют (стадии нет), кандидаты — имеют и проходят на кадре паритета.
     assert_eq!(row(&short, "tvf_ref").extras.stage_parity, None);
     let viewfinder_parity = passed_parity(row(&short, "tvf_nc16b"));
-    let video_parity = passed_parity(row(&short, "tvid_cl16b"));
+    let video_parity = passed_parity(row(&short, "tvid_nc16c"));
     for record in [viewfinder_parity, video_parity] {
         assert_eq!(
             (record.frames, record.folded_frames),
@@ -196,7 +196,7 @@ fn candidate_rows_on_both_hosts_measure_pass_device_parity_and_keep_their_digest
     );
     assert_eq!(memory_part(plane, "normalized_plane"), 4096 * 3072 * 4);
     assert_eq!(memory_part(plane, "raw_frames"), 8 * 5120 * 3072);
-    let video = row(&short, "tvid_cl16b");
+    let video = row(&short, "tvid_nc16c");
     assert_eq!(
         memory_part(video, "stage"),
         denoiser_bytes(4096, 2304, HistoryPrecision::F16)
@@ -257,7 +257,7 @@ fn device_parity_passes_with_the_recipe_and_fails_when_the_cpu_reference_has_oth
     let Some(context) = gpu_context_or_skip() else { return };
     let params = product_inputs().params(PipelineKind::Viewfinder).unwrap();
     let request = small_request(&context, &params);
-    for id in ["nc16c", "cl32b"] {
+    for id in ["nc16c", "nc32b"] {
         let recipe = resolve(BenchStageId(id)).unwrap();
         match measure(&recipe, &request) {
             StageParityOutcome::Measured(record) => {
@@ -278,7 +278,7 @@ fn device_parity_passes_with_the_recipe_and_fails_when_the_cpu_reference_has_oth
     let mut shaded = params.clone();
     shaded.lens_shading = LensShadingStep::Apply(steep_map());
     let shaded_request = small_request(&context, &shaded);
-    for id in ["nc16b", "cl16c"] {
+    for id in ["nc16b", "nc16c"] {
         match measure(&resolve(BenchStageId(id)).unwrap(), &shaded_request) {
             StageParityOutcome::Measured(record) => assert!(record.passed(), "{id} с картой: {record:?}"),
             other => panic!("{id} с картой: {other:?}"),
@@ -317,7 +317,7 @@ fn device_parity_fails_when_only_the_written_memory_differs_from_the_reference()
         frames: 1,
         ..small_request(&context, &params)
     };
-    for id in ["nc16b", "cl32b"] {
+    for id in ["nc16b", "nc32b"] {
         let recipe = resolve(BenchStageId(id)).unwrap();
         let other_marks = CpuReference {
             variant: recipe.variant(),
@@ -374,7 +374,7 @@ fn sequence_facts_make_the_denoiser_accumulate_over_most_of_the_frame() {
         path_radius_px: 3.0,
         ..SequenceConfig::default()
     };
-    for id in ["nc16b", "cl16b"] {
+    for id in ["nc16b", "nc16n"] {
         let recipe = resolve(BenchStageId(id)).unwrap();
         let setup = BenchStageSetup {
             context: &context,
@@ -461,7 +461,7 @@ fn pc_cost_of_both_groups() {
         }
     }
     let params = product_inputs().params(PipelineKind::Viewfinder).unwrap();
-    for id in ["nc16c", "cl32b"] {
+    for id in ["nc16c", "nc32b"] {
         let request = StageParityRequest {
             frame_size: PixelSize::new(1024, 768),
             frames: DEFAULT_DIGEST_FRAMES,

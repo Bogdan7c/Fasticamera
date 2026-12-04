@@ -1,6 +1,0 @@
-#version 450
-#extension GL_GOOGLE_include_directive : require
-// Опыт стенда насыщения (пакет H сессии 05, denoise-vulkan/src/ablation.rs): кандидат 2 без проверки края у соседей, память f16.
-#define TEMPORAL_MEMORY_F16
-#define TEMPORAL_ABLATION_NO_BOUNDS_CHECK
-#include "temporal_neighbourhood_clamp.glsl"

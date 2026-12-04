@@ -144,9 +144,7 @@ mod tests {
     #[test]
     fn every_knob_reaches_its_own_parameter() {
         let mut knobs = StageKnobs::defaults(&STAGE);
-        let TemporalVariant::NoiseModelCheck(defaults) = variant_from_knobs(&knobs).unwrap() else {
-            panic!("не тот вариант");
-        };
+        let TemporalVariant::NoiseModelCheck(defaults) = variant_from_knobs(&knobs).unwrap();
         assert_eq!(defaults, NoiseCheckParams::default());
         // Каждая ручка меняет ровно свой параметр (а не соседний): ставим по одной.
         let settings = |knobs: &mut StageKnobs, spec: &KnobSpec, value: f64| {
@@ -156,9 +154,7 @@ mod tests {
         settings(&mut knobs, &STRICTNESS, 3.5);
         settings(&mut knobs, &SHADOW_STRICTNESS, 0.5);
         settings(&mut knobs, &SHADOW_LEVEL, 0.1);
-        let TemporalVariant::NoiseModelCheck(params) = variant_from_knobs(&knobs).unwrap() else {
-            panic!("не тот вариант");
-        };
+        let TemporalVariant::NoiseModelCheck(params) = variant_from_knobs(&knobs).unwrap();
         assert_eq!(params.strength.value(), 0.25);
         assert_eq!(params.strictness.sigmas(), 3.5);
         assert_eq!(params.shadow_strictness.multiplier(), 0.5);

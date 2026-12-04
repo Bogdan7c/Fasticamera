@@ -181,11 +181,7 @@ impl AnchoredBackend {
         variant: &TemporalVariant,
         params: &TemporalParams,
     ) -> Result<(), QualityError> {
-        let TemporalVariant::NoiseModelCheck(knobs) = variant else {
-            return Err(QualityError::InvalidInput {
-                what: "опорная память поддерживает только вариант «проверка по модели шума»".to_owned(),
-            });
-        };
+        let TemporalVariant::NoiseModelCheck(knobs) = variant;
         let target = self.latest.map_or(0, |latest| 1 - latest);
         let slot = frame.frame_slot;
         let extent = self.resources.plane_extent;

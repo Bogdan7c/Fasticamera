@@ -42,7 +42,7 @@ use isp_vulkan::saturation::{
     Raw10Frame, SensorNoiseLevels, SequenceConfig, SequenceExposure, SequenceNoise, SequenceScene, synthesize_sequence,
 };
 use lab_stages::stages::temporal::common_knobs::ALIGNMENT;
-use lab_stages::stages::temporal::{clamp, noise_check};
+use lab_stages::stages::temporal::noise_check;
 use lab_stages::{
     MemoryReset, MotionReply, PassportExposure, PlaneOrigin, SettingsSet, StageActivity, StageChain, StageFrameFacts,
     StageFrameOutcome, StageGpuSetup, StageId, StageMemoryState, StageMotion, StageNoise, StageRegistry, StageRestart,
@@ -512,18 +512,8 @@ fn noise_check_folds_a_still_series_close_to_root_n() {
 }
 
 #[test]
-fn clamp_folds_a_still_series_close_to_root_n() {
-    folds_and_restarts_on_seek(clamp::STAGE.id, &STILL);
-}
-
-#[test]
 fn noise_check_folds_a_moving_series_and_restarts_on_seek() {
     folds_and_restarts_on_seek(noise_check::STAGE.id, &MOVING);
-}
-
-#[test]
-fn clamp_folds_a_moving_series_and_restarts_on_seek() {
-    folds_and_restarts_on_seek(clamp::STAGE.id, &MOVING);
 }
 
 #[test]
@@ -560,7 +550,7 @@ fn iso_outside_the_table_never_folds_and_names_the_reason() {
 fn a_missing_noise_source_is_named_as_a_gap_and_nothing_folds() {
     let Some(context) = gpu_context_or_skip() else { return };
     let noisy = sequence(CameraPath::Circle, SequenceNoise::Sensor(SensorNoiseLevels::DEFAULT));
-    let mut bench = TemporalBench::new(&context, clamp::STAGE.id, "gyro");
+    let mut bench = TemporalBench::new(&context, noise_check::STAGE.id, "gyro");
     let missing = NoiseFact::SourceMissing("таблица шума не загрузилась");
     for (frame, raw) in noisy.iter().enumerate().take(3) {
         let motion = (frame > 0).then(|| exact_motion(CameraPath::Circle, frame));
@@ -585,46 +575,45 @@ fn knobs_reach_the_layer_through_the_settings_set_and_the_chain() {
     let Some(context) = gpu_context_or_skip() else { return };
     let noisy = sequence(CameraPath::Still, SequenceNoise::Sensor(SensorNoiseLevels::DEFAULT));
     let model = NoiseFact::Model(sequence_noise_model());
-    for stage in [noise_check::STAGE.id, clamp::STAGE.id] {
-        let mut bench = TemporalBench::new(&context, stage, "tripod");
-        let mut weak = stage_set(stage, "tripod");
-        weak.set_knob(stage, lab_stages::KnobId("strength"), 0.0).unwrap();
-        bench.chain.apply(&weak);
-        for (frame, raw) in noisy.iter().enumerate().take(3) {
-            let output = bench.run(raw, frame as u64 + 1, Some(model), None);
-            let plain = bench.run(raw, frame as u64 + 100, None, None);
-            if frame > 0 {
-                assert_eq!(bench.outcome(), StageFrameOutcome::Folded { skipped_frames: 0 });
-            }
-            assert_eq!(
-                bits(&output),
-                bits(&plain),
-                "{stage}, кадр {frame}: сила 0 — выход = вход"
-            );
+    let stage = noise_check::STAGE.id;
+    let mut bench = TemporalBench::new(&context, stage, "tripod");
+    let mut weak = stage_set(stage, "tripod");
+    weak.set_knob(stage, lab_stages::KnobId("strength"), 0.0).unwrap();
+    bench.chain.apply(&weak);
+    for (frame, raw) in noisy.iter().enumerate().take(3) {
+        let output = bench.run(raw, frame as u64 + 1, Some(model), None);
+        let plain = bench.run(raw, frame as u64 + 100, None, None);
+        if frame > 0 {
+            assert_eq!(bench.outcome(), StageFrameOutcome::Folded { skipped_frames: 0 });
         }
-
-        let mut bench = TemporalBench::new(&context, stage, "tripod");
-        let mut short = stage_set(stage, "tripod");
-        short
-            .set_knob(
-                stage,
-                lab_stages::stages::temporal::common_knobs::ACCUMULATION_LIMIT.id,
-                4.0,
-            )
-            .unwrap();
-        bench.chain.apply(&short);
-        for (frame, raw) in noisy.iter().enumerate().take(8) {
-            bench.run(raw, frame as u64 + 1, Some(model), None);
-        }
-        let (_, map) = bench.chain.count_map().unwrap();
-        assert_eq!(map.limit_frames, 4.0, "{stage}");
-        let counts: Vec<f32> = read_count_map_frames(&map);
-        let highest = counts.iter().copied().fold(0.0_f32, f32::max);
-        assert!(
-            (3.9..=4.0).contains(&highest),
-            "{stage}: предел 4, а карта до {highest}"
+        assert_eq!(
+            bits(&output),
+            bits(&plain),
+            "{stage}, кадр {frame}: сила 0 — выход = вход"
         );
     }
+
+    let mut bench = TemporalBench::new(&context, stage, "tripod");
+    let mut short = stage_set(stage, "tripod");
+    short
+        .set_knob(
+            stage,
+            lab_stages::stages::temporal::common_knobs::ACCUMULATION_LIMIT.id,
+            4.0,
+        )
+        .unwrap();
+    bench.chain.apply(&short);
+    for (frame, raw) in noisy.iter().enumerate().take(8) {
+        bench.run(raw, frame as u64 + 1, Some(model), None);
+    }
+    let (_, map) = bench.chain.count_map().unwrap();
+    assert_eq!(map.limit_frames, 4.0, "{stage}");
+    let counts: Vec<f32> = read_count_map_frames(&map);
+    let highest = counts.iter().copied().fold(0.0_f32, f32::max);
+    assert!(
+        (3.9..=4.0).contains(&highest),
+        "{stage}: предел 4, а карта до {highest}"
+    );
     assert_no_validation_errors(&context);
 }
 

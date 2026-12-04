@@ -55,8 +55,6 @@ pub enum TemporalRefusal {
     PlaneTooSmall { needed_bytes: u64, actual_bytes: u64 },
     /// Слот кадра вне колец слоя.
     FrameSlotOutOfRange { slot: usize, slots: usize },
-    /// Текущий вариант не поддерживается выбранной формой памяти (`Anchored` работает только с проверкой шума).
-    UnsupportedVariantForMemoryForm,
 }
 
 impl std::fmt::Display for TemporalRefusal {
@@ -89,12 +87,6 @@ impl std::fmt::Display for TemporalRefusal {
             ),
             Self::FrameSlotOutOfRange { slot, slots } => {
                 write!(formatter, "временной слой: слот {slot} вне 0..{slots}")
-            }
-            Self::UnsupportedVariantForMemoryForm => {
-                write!(
-                    formatter,
-                    "временной слой: выбранный вариант не поддерживается формой памяти"
-                )
             }
         }
     }

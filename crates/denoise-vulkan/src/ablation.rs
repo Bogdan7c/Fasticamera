@@ -33,8 +33,6 @@ pub enum TemporalAblation {
     ConstantGain,
     /// Встроенная распаковка f16 (`unpackHalf2x16`) вместо целочисленной (ответ другой: денормали Adreno в ноль).
     HardwareHalfDecode,
-    /// Кандидат 2 без проверки края у соседей окрестности (ответ другой у края кадра: цена проверки).
-    NoBoundsCheck,
     /// Рабочая группа всех пайплайнов слоя — прежняя 8×8 ячеек вместо 32×2 продукта (шейдеры продукта; ответ прежний).
     SquareCellWorkgroup,
     /// Опорная память без 3×3-проверки в shared (группа 32×2, только проверка ячейки: цена 3×3-окна).
@@ -61,12 +59,11 @@ pub enum AblationError {
     },
 }
 
-/// SPIR-V трёх семейств шейдеров слоя.
+/// SPIR-V семейств шейдеров слоя.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ShaderSet {
     pub restart: &'static [u8],
     pub noise_check: &'static [u8],
-    pub neighbourhood_clamp: &'static [u8],
 }
 
 /// Форма рабочей группы всех пайплайнов слоя (начало памяти и оба кандидата).
@@ -101,11 +98,7 @@ impl TemporalAblation {
     pub const fn keeps_results(self) -> bool {
         match self {
             Self::None | Self::SquareCellWorkgroup => true,
-            Self::ConstantGain
-            | Self::HardwareHalfDecode
-            | Self::NoBoundsCheck
-            | Self::AnchorNoPatch3x3
-            | Self::AnchorUpdateOnly => false,
+            Self::ConstantGain | Self::HardwareHalfDecode | Self::AnchorNoPatch3x3 | Self::AnchorUpdateOnly => false,
         }
     }
 
@@ -113,7 +106,7 @@ impl TemporalAblation {
     pub(crate) fn check_memory_form(self, memory_form: MemoryForm) -> Result<(), AblationError> {
         let valid = match self {
             Self::None => true,
-            Self::ConstantGain | Self::HardwareHalfDecode | Self::NoBoundsCheck | Self::SquareCellWorkgroup => {
+            Self::ConstantGain | Self::HardwareHalfDecode | Self::SquareCellWorkgroup => {
                 memory_form == MemoryForm::FrameFollowing
             }
             Self::AnchorNoPatch3x3 | Self::AnchorUpdateOnly => memory_form == MemoryForm::Anchored,
@@ -156,14 +149,9 @@ impl TemporalAblation {
             Self::ConstantGain => ShaderSet {
                 restart: blobs::TEMPORAL_ABLATION_RESTART_CONSTANT_GAIN_COMP,
                 noise_check: blobs::TEMPORAL_ABLATION_NOISE_CHECK_CONSTANT_GAIN_COMP,
-                ..product
             },
             Self::HardwareHalfDecode => ShaderSet {
                 noise_check: blobs::TEMPORAL_ABLATION_NOISE_CHECK_HARDWARE_HALF_DECODE_COMP,
-                ..product
-            },
-            Self::NoBoundsCheck => ShaderSet {
-                neighbourhood_clamp: blobs::TEMPORAL_ABLATION_NEIGHBOURHOOD_CLAMP_NO_BOUNDS_CHECK_COMP,
                 ..product
             },
             Self::AnchorNoPatch3x3 | Self::AnchorUpdateOnly => unreachable!("отсечено check_memory_form"),
@@ -177,12 +165,10 @@ fn product_shaders(precision: HistoryPrecision) -> ShaderSet {
         HistoryPrecision::F32 => ShaderSet {
             restart: blobs::TEMPORAL_RESTART_F32_COMP,
             noise_check: blobs::TEMPORAL_NOISE_CHECK_F32_COMP,
-            neighbourhood_clamp: blobs::TEMPORAL_NEIGHBOURHOOD_CLAMP_F32_COMP,
         },
         HistoryPrecision::F16 => ShaderSet {
             restart: blobs::TEMPORAL_RESTART_F16_COMP,
             noise_check: blobs::TEMPORAL_NOISE_CHECK_F16_COMP,
-            neighbourhood_clamp: blobs::TEMPORAL_NEIGHBOURHOOD_CLAMP_F16_COMP,
         },
     }
 }
@@ -191,11 +177,10 @@ fn product_shaders(precision: HistoryPrecision) -> ShaderSet {
 mod tests {
     use super::*;
 
-    const ALL: [TemporalAblation; 5] = [
+    const ALL: [TemporalAblation; 4] = [
         TemporalAblation::None,
         TemporalAblation::ConstantGain,
         TemporalAblation::HardwareHalfDecode,
-        TemporalAblation::NoBoundsCheck,
         TemporalAblation::SquareCellWorkgroup,
     ];
 
@@ -204,10 +189,7 @@ mod tests {
         for precision in HistoryPrecision::ALL {
             let set = TemporalAblation::None.shaders(precision).unwrap();
             let product = product_shaders(precision);
-            assert_eq!(
-                (set.restart, set.noise_check, set.neighbourhood_clamp),
-                (product.restart, product.noise_check, product.neighbourhood_clamp)
-            );
+            assert_eq!((set.restart, set.noise_check), (product.restart, product.noise_check));
         }
         assert_eq!(TemporalAblation::None.cell_workgroup().cells(), (32, 2));
         assert_eq!(TemporalAblation::SquareCellWorkgroup.cell_workgroup().cells(), (8, 8));
@@ -218,9 +200,7 @@ mod tests {
         let product = product_shaders(HistoryPrecision::F16);
         for ablation in ALL {
             let set = ablation.shaders(HistoryPrecision::F16).unwrap();
-            let changed = set.restart != product.restart
-                || set.noise_check != product.noise_check
-                || set.neighbourhood_clamp != product.neighbourhood_clamp;
+            let changed = set.restart != product.restart || set.noise_check != product.noise_check;
             assert_eq!(changed, ablation.touches_shaders(), "{ablation:?}");
             assert_eq!(
                 ablation.shaders(HistoryPrecision::F32).is_err(),

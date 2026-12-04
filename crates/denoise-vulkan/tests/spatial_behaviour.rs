@@ -28,11 +28,7 @@ use noise_model::NoModelReason;
 
 use crate::support::{DetachedMeaning, Noise, bytes_to_floats, floats_to_bytes, noise_model, thresholds};
 
-const ALL_VARIANTS: [SpatialVariant; 3] = [
-    SpatialVariant::Wavelet,
-    SpatialVariant::LumaChroma,
-    SpatialVariant::Bilateral,
-];
+const ALL_VARIANTS: [SpatialVariant; 2] = [SpatialVariant::Bilateral, SpatialVariant::ChromaOnlyHalfRes];
 
 fn run_gpu_spatial(
     context: &gpu_vulkan::context::GpuContext,
@@ -173,10 +169,34 @@ fn texture_edge_preservation_and_flat_near_black_on_gpu() {
         let (mean_flat_out, std_flat_out) = stats(&flat_out);
         let bias_dn = (mean_flat_out - mean_flat_in).abs() * 1024.0;
         assert!(bias_dn < 0.25, "{variant:?}: flat bias {bias_dn:.4} DN");
-        assert!(
-            std_flat_out < std_flat_in * 0.65,
-            "{variant:?}: flat std {std_flat_in:.5} -> {std_flat_out:.5}"
-        );
+        match variant {
+            SpatialVariant::Bilateral => {
+                assert!(
+                    std_flat_out < std_flat_in * 0.65,
+                    "{variant:?}: flat std {std_flat_in:.5} -> {std_flat_out:.5}"
+                );
+            }
+            SpatialVariant::ChromaOnlyHalfRes => {
+                // В `ChromaOnlyHalfRes` зелёные G1/G2 нетронуты, падает цветоразность (R - B).
+                let mut chroma_in = Vec::new();
+                let mut chroma_out = Vec::new();
+                for cy in 2..(h / 4 - 8) {
+                    for cx in 2..(w / 2 - 2) {
+                        let (x, y) = (cx * 2, cy * 2);
+                        assert_eq!(out[y * w + x + 1].to_bits(), input[y * w + x + 1].to_bits());
+                        assert_eq!(out[(y + 1) * w + x].to_bits(), input[(y + 1) * w + x].to_bits());
+                        chroma_in.push(input[(y + 1) * w + x + 1] - input[y * w + x]);
+                        chroma_out.push(out[(y + 1) * w + x + 1] - out[y * w + x]);
+                    }
+                }
+                let (_, c_in) = stats(&chroma_in);
+                let (_, c_out) = stats(&chroma_out);
+                assert!(
+                    c_out < c_in * 0.65,
+                    "{variant:?}: flat chroma std {c_in:.5} -> {c_out:.5}"
+                );
+            }
+        }
 
         // Резкая граница (x = 3*w/4): перепад сразу слева (x-2) и справа (x+2) должен сохранять >90% контраста 0.40.
         let edge_x = (3 * w) / 4;
@@ -277,14 +297,32 @@ fn gpu_count_map_modulation_and_bypasses_and_oneplus11_synthetic_anomalies() {
             })
         );
 
-        let fresh_vals: Vec<f32> = (4..(h - 4))
-            .flat_map(|y| (4..(w / 2 - 4)).map(move |x| (x, y)))
-            .map(|(x, y)| out[y * w + x])
-            .collect();
-        let acc_vals: Vec<f32> = (4..(h - 4))
-            .flat_map(|y| ((w / 2 + 4)..(w - 4)).map(move |x| (x, y)))
-            .map(|(x, y)| out[y * w + x])
-            .collect();
+        let mut fresh_vals = Vec::new();
+        let mut acc_vals = Vec::new();
+        match variant {
+            SpatialVariant::Bilateral => {
+                for y in 4..(h - 4) {
+                    for x in 4..(w / 2 - 4) {
+                        fresh_vals.push(out[y * w + x]);
+                    }
+                    for x in (w / 2 + 4)..(w - 4) {
+                        acc_vals.push(out[y * w + x]);
+                    }
+                }
+            }
+            SpatialVariant::ChromaOnlyHalfRes => {
+                for cy in 2..(h / 2 - 2) {
+                    for cx in 2..(w / 4 - 2) {
+                        let (x, y) = (cx * 2, cy * 2);
+                        fresh_vals.push(out[(y + 1) * w + x + 1] - out[y * w + x]);
+                    }
+                    for cx in (w / 4 + 2)..(w / 2 - 2) {
+                        let (x, y) = (cx * 2, cy * 2);
+                        acc_vals.push(out[(y + 1) * w + x + 1] - out[y * w + x]);
+                    }
+                }
+            }
+        }
         let (_, std_fresh) = stats(&fresh_vals);
         let (_, std_acc) = stats(&acc_vals);
         eprintln!("[oneplus11-synth {variant:?}] std_fresh(N=1)={std_fresh:.5} std_acc(N=16)={std_acc:.5}");

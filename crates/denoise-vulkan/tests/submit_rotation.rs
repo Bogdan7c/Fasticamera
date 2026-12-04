@@ -11,7 +11,7 @@
 mod support;
 
 use ash::vk;
-use denoise_model::{ClampParams, FrameAlignment, NoiseCheckParams, TemporalVariant};
+use denoise_model::{FrameAlignment, NoiseCheckParams, TemporalVariant};
 use denoise_vulkan::layout::decode_counts;
 use denoise_vulkan::{HistoryPrecision, MemoryForm, TemporalDenoiser, TemporalDenoiserConfig};
 use gpu_vulkan::device_buffer::{DeviceBuffer, record_compute_pass_dependency};
@@ -39,12 +39,6 @@ fn alignment(frame: u64) -> FrameAlignment {
 #[test]
 fn rotating_slots_and_batched_frames_give_the_per_frame_result() {
     rotate(TemporalVariant::NoiseModelCheck(NoiseCheckParams::default()));
-}
-
-/// То же у кандидата 2: у каждого слота свои вход, черновик и выход «чтения соседей».
-#[test]
-fn clamp_rotating_slots_and_batched_frames_give_the_per_frame_result() {
-    rotate(TemporalVariant::NeighbourhoodClamp(ClampParams::default()));
 }
 
 fn rotate(variant: TemporalVariant) {

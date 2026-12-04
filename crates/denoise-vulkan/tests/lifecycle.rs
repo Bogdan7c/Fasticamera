@@ -263,8 +263,8 @@ fn memory_bytes_are_the_allocations_and_no_pipeline_appears_after_new() {
             after.count(LiveObjectKind::Pipeline) - before.count(LiveObjectKind::Pipeline),
             PIPELINES_PER_DENOISER
         );
-        // 2 начала памяти (по режиму шва) + 2 варианта × 3 способа выборки.
-        assert_eq!(PIPELINES_PER_DENOISER, 8);
+        // 2 начала памяти (по режиму шва) + 1 вариант × 3 способа выборки.
+        assert_eq!(PIPELINES_PER_DENOISER, 5);
     }
     // Кадры со всеми способами выборки и сбросом — ни одного нового пайплайна.
     let Some(mut bench) = Bench::default_check(WIDTH, HEIGHT, HistoryPrecision::F16, 16.0) else {

@@ -13,9 +13,7 @@
 //! # Кандидаты
 //! [`TemporalVariant`] — семейство вариантов (перечисление, DN15/DN63), у каждого свой шейдер, свои пайплайны (все
 //! созданы в `TemporalDenoiser::new`) и свой режим шва:
-//! * кандидат 1 «проверка по модели шума» (`shaders/temporal_noise_check.glsl`) — `InPlace`;
-//! * кандидат 2 «зажим к окрестности» (`shaders/temporal_neighbourhood_clamp.glsl`) — `ReadNeighbours`: читает соседей
-//!   текущего кадра прямо из буфера входа, выход пишет целиком.
+//! * вариант «проверка по модели шума» (`shaders/temporal_noise_check.glsl`) — `InPlace`.
 
 pub mod ablation;
 pub mod anchored;
@@ -34,7 +32,7 @@ pub use anchored::uniforms::ANCHORED_FRAME_UNIFORM_BYTES;
 pub use denoise_model::anchored::AlignmentReference;
 pub use denoise_model::hot_pixels::HotPixelParams;
 pub use denoise_model::spatial::{SpatialParams, SpatialVariant};
-pub use denoise_model::{ClampParams, FusedSpatialMode, MemoryForm, NoiseCheckParams, TemporalParams, TemporalVariant};
+pub use denoise_model::{FusedSpatialMode, MemoryForm, NoiseCheckParams, TemporalParams, TemporalVariant};
 pub use denoiser::{HistoryView, TemporalCreateError, TemporalDenoiser, TemporalDenoiserConfig, TemporalMemoryBytes};
 pub use frame::{TemporalFrameFacts, TemporalOutcome, TemporalRefusal};
 pub use fused::{

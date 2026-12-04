@@ -1,4 +1,4 @@
-//! Сводные тесты поведения и общих инвариантов всех трёх пространственных кандидатов (`Wavelet`, `LumaChroma`, `Bilateral`).
+//! Сводные тесты поведения и общих инвариантов выбранных пространственных вариантов (`Bilateral`, `ChromaOnlyHalfRes`).
 
 use camera_contract::geometry::PixelSize;
 use noise_model::{ChannelNoise, NoModelReason, NoiseModel, NoiseModelOutcome, NoiseModelProvenance};
@@ -13,11 +13,7 @@ use super::count_input::{SpatialBypassReason, SpatialCountInput, SpatialCountKin
 use super::params::{ChromaStrength, FreshBoost, LumaStrength, SpatialParams};
 use super::{SpatialVariant, run_spatial_frame};
 
-const ALL_VARIANTS: [SpatialVariant; 3] = [
-    SpatialVariant::Wavelet,
-    SpatialVariant::LumaChroma,
-    SpatialVariant::Bilateral,
-];
+const ALL_VARIANTS: [SpatialVariant; 2] = [SpatialVariant::Bilateral, SpatialVariant::ChromaOnlyHalfRes];
 
 fn test_noise() -> NoiseModel {
     NoiseModel::from_channels([
@@ -149,10 +145,35 @@ fn flat_field_near_black_has_zero_bias_and_reduces_noise_across_all_candidates()
             bias_dn < 0.25,
             "{variant:?}: конечная выборка сдвиг чёрного {bias_dn:.4} DN >= 0.25 DN"
         );
-        assert!(
-            std_out < std_in * 0.6,
-            "{variant:?}: шум упал недостаточно: std_in={std_in:.5} -> std_out={std_out:.5}"
-        );
+        match variant {
+            SpatialVariant::Bilateral => {
+                assert!(
+                    std_out < std_in * 0.6,
+                    "{variant:?}: шум упал недостаточно: std_in={std_in:.5} -> std_out={std_out:.5}"
+                );
+            }
+            SpatialVariant::ChromaOnlyHalfRes => {
+                // В `ChromaOnlyHalfRes` зелёные G1/G2 (BGGR: (1,0) и (0,1) каждой ячейки 2×2) нетронуты,
+                // а цветоразностный шум (R - B) заметно подавлен.
+                let mut chroma_in = Vec::new();
+                let mut chroma_out = Vec::new();
+                for cy in 0..(h / 2) {
+                    for cx in 0..(w / 2) {
+                        let (x, y) = (cx * 2, cy * 2);
+                        assert_eq!(out.value(x + 1, y).to_bits(), plane.value(x + 1, y).to_bits());
+                        assert_eq!(out.value(x, y + 1).to_bits(), plane.value(x, y + 1).to_bits());
+                        chroma_in.push(plane.value(x + 1, y + 1) - plane.value(x, y));
+                        chroma_out.push(out.value(x + 1, y + 1) - out.value(x, y));
+                    }
+                }
+                let c_in = std_dev(&chroma_in);
+                let c_out = std_dev(&chroma_out);
+                assert!(
+                    c_out < c_in * 0.6,
+                    "{variant:?}: цветной шум упал недостаточно: {c_in:.5} -> {c_out:.5}"
+                );
+            }
+        }
     }
 }
 
@@ -234,15 +255,29 @@ fn count_map_modulates_denoising_and_all_zeros_matches_single_frame() {
         )
         .unwrap();
 
-        // Считаем СКО по внутренним отсчётам левой свежей и правой накопленной половин.
+        // Считаем СКО по внутренним отсчётам (для ChromaOnlyHalfRes — по цветоразности R - B).
         let mut fresh_vals = Vec::new();
         let mut acc_vals = Vec::new();
-        for y in 4..(h - 4) {
-            for x in 4..(w / 2 - 4) {
-                fresh_vals.push(out_split.value(x, y));
+        match variant {
+            SpatialVariant::Bilateral => {
+                for y in 4..(h - 4) {
+                    for x in 4..(w / 2 - 4) {
+                        fresh_vals.push(out_split.value(x, y));
+                    }
+                    for x in (w / 2 + 4)..(w - 4) {
+                        acc_vals.push(out_split.value(x, y));
+                    }
+                }
             }
-            for x in (w / 2 + 4)..(w - 4) {
-                acc_vals.push(out_split.value(x, y));
+            SpatialVariant::ChromaOnlyHalfRes => {
+                for cy in 2..(ch as u32 - 2) {
+                    for cx in 2..(cw as u32 / 2 - 2) {
+                        fresh_vals.push(out_split.value(cx * 2 + 1, cy * 2 + 1) - out_split.value(cx * 2, cy * 2));
+                    }
+                    for cx in (cw as u32 / 2 + 2)..(cw as u32 - 2) {
+                        acc_vals.push(out_split.value(cx * 2 + 1, cy * 2 + 1) - out_split.value(cx * 2, cy * 2));
+                    }
+                }
             }
         }
         let std_fresh = std_dev(&fresh_vals);

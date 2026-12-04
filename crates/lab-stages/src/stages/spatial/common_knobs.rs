@@ -1,4 +1,4 @@
-//! Общие ручки пространственного слоя (едины у `Wavelet`, `LumaChroma` и `Bilateral`).
+//! Общие ручки пространственного слоя (`Bilateral` и `ChromaOnlyHalfRes`).
 
 use denoise_model::spatial::{
     ChromaStrength, DetailPreserve, FreshBoost, LumaStrength, ShadowBoost, SpatialParams, SpatialShadowLevel,

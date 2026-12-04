@@ -1,24 +1,23 @@
-//! Стадии временного слоя шумодава на стенде (сессия 05): обёртка [`TemporalLabStage`] над
-//! `denoise_vulkan::TemporalDenoiser` и два кандидата — [`noise_check`] и [`clamp`].
+//! Стадия временного слоя шумодава на стенде: обёртка [`TemporalLabStage`] над
+//! `denoise_vulkan::TemporalDenoiser` ([`noise_check`]).
 //!
 //! # Кто чем владеет
 //! * GPU-состояние (память прошлых кадров, карта накопления) и правило «сложить или начать заново» — у шумодава
 //!   (`denoise-vulkan` и его учёт `denoise_model::MemoryLedger`). Обёртка их не повторяет.
-//! * Обёртка владеет только переводом: ручки → параметры кандидата ([`noise_check::variant_from_knobs`],
-//!   [`clamp::variant_from_knobs`], [`common_knobs::common_knobs`]), факты кадра стенда → факты слоя
-//!   ([`facts_mapping`]), сброс стенда → причина сброса учёта, исход слоя → слова для окна, и счётом «сколько кадров
+//! * Обёртка владеет только переводом: ручки → параметры (`noise_check::variant_from_knobs`,
+//!   `common_knobs::common_knobs`), факты кадра стенда → факты слоя (`facts_mapping`),
+//!   сброс стенда → причина сброса учёта, исход слоя → слова для окна, и счётом «сколько кадров
 //!   в памяти» (у слоя такого вопроса нет; счёт ведётся по исходам кадров).
 //!
 //! # Инварианты
 //! * Ручки — множители к модели шума (инвариант 4): абсолютных порогов среди ручек нет.
 //! * Ручка не пересобирает шейдеры: все пайплайны слоя созданы в `TemporalDenoiser::new`, ручки — `set_variant` /
 //!   `set_params` (данные uniform следующего кадра).
-//! * Несовпавшее не подмешивается (инвариант 3): пробел фактов ([`facts_mapping::FactsGap`]), отказ слоя или сбой
+//! * Несовпавшее не подмешивается (инвариант 3): пробел фактов (`facts_mapping::FactsGap`), отказ слоя или сбой
 //!   записи начинают память заново, а не складывают кадр «как получится».
-//! * Точность памяти — `f16` на всё время жизни стадии ([`HISTORY_PRECISION`]): смена точности пересоздавала бы слой
+//! * Точность памяти — `f16` на всё время жизни стадии (`HISTORY_PRECISION`): смена точности пересоздавала бы слой
 //!   с компиляцией шейдеров, поэтому ручкой она не выставлена.
 
-pub mod clamp;
 pub mod common_knobs;
 pub mod facts_mapping;
 pub mod noise_check;
@@ -323,7 +322,7 @@ impl LabStage for TemporalLabStage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stages::temporal::{clamp, noise_check};
+    use crate::stages::temporal::noise_check;
 
     #[test]
     fn every_lab_reset_maps_to_its_own_ledger_cause() {
@@ -340,9 +339,6 @@ mod tests {
         let check = noise_check::variant_from_knobs(&StageKnobs::defaults(&noise_check::STAGE)).unwrap();
         assert!(matches!(check, TemporalVariant::NoiseModelCheck(_)));
         assert_eq!(noise_check::STAGE.access, MosaicStageAccess::InPlace);
-        let clamp_variant = clamp::variant_from_knobs(&StageKnobs::defaults(&clamp::STAGE)).unwrap();
-        assert!(matches!(clamp_variant, TemporalVariant::NeighbourhoodClamp(_)));
-        assert_eq!(clamp::STAGE.access, MosaicStageAccess::ReadNeighbours);
     }
 
     #[test]
@@ -379,24 +375,23 @@ mod tests {
         use crate::knob::StageKnobValue;
         use crate::stages::temporal::common_knobs::ALIGNMENT_TOLERANCE;
         use denoise_model::AlignmentTolerance;
-        for descriptor in [&noise_check::STAGE, &clamp::STAGE] {
-            assert!(
-                descriptor.knobs.iter().any(|knob| knob.id() == ALIGNMENT_TOLERANCE.id),
-                "ручка допуска есть у {}",
-                descriptor.id
-            );
-            let mut knobs = StageKnobs::defaults(descriptor);
-            // Умолчание ручки — умолчание модели.
-            assert_eq!(
-                common_knobs(&knobs).unwrap().params.alignment_tolerance,
-                AlignmentTolerance::DEFAULT
-            );
-            knobs.set(
-                ALIGNMENT_TOLERANCE.id,
-                StageKnobValue::Number(ALIGNMENT_TOLERANCE.check(2.0).unwrap()),
-            );
-            assert_eq!(common_knobs(&knobs).unwrap().params.alignment_tolerance.pixels(), 2.0);
-        }
+        let descriptor = &noise_check::STAGE;
+        assert!(
+            descriptor.knobs.iter().any(|knob| knob.id() == ALIGNMENT_TOLERANCE.id),
+            "ручка допуска есть у {}",
+            descriptor.id
+        );
+        let mut knobs = StageKnobs::defaults(descriptor);
+        // Умолчание ручки — умолчание модели.
+        assert_eq!(
+            common_knobs(&knobs).unwrap().params.alignment_tolerance,
+            AlignmentTolerance::DEFAULT
+        );
+        knobs.set(
+            ALIGNMENT_TOLERANCE.id,
+            StageKnobValue::Number(ALIGNMENT_TOLERANCE.check(2.0).unwrap()),
+        );
+        assert_eq!(common_knobs(&knobs).unwrap().params.alignment_tolerance.pixels(), 2.0);
         // Оба края ручки допустимы для модели, а за краями ручка отказывает сама.
         for edge in [ALIGNMENT_TOLERANCE.min, ALIGNMENT_TOLERANCE.max] {
             assert_eq!(AlignmentTolerance::new(edge).map(AlignmentTolerance::pixels), Ok(edge));

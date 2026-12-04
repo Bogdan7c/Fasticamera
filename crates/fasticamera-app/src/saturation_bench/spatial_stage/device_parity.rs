@@ -1,4 +1,4 @@
-//! Паритет одиночных стадий сессии 06 (`hot_px`, `sp_wav`, `sp_lc`, `sp_bil`) на устройстве.
+//! Паритет одиночных стадий сессии 06 (`hot_px`, `sp_bil`, `sp_chalf`) на устройстве.
 
 use denoise_model::hot_pixels::{HotPixelOutcome, HotPixelParams, run_hot_pixel_correction};
 use denoise_model::spatial::{SpatialCountInput, SpatialOutcome, SpatialParams, SpatialVariant, run_spatial_frame};
@@ -40,14 +40,6 @@ const BILATERAL_TOLERANCE: SampleTolerance = SampleTolerance {
     abs: 2e-4,
     rel: 0.0,
     label: "2e-4",
-};
-/// Промежуточные буферы `RGBA16F` (10 бит мантиссы) в DN = 1024·x дают относительный шаг квантования
-/// ~2⁻¹⁰ ≈ 10⁻³ на проход; в светах с балансом белого и виньетированием (`|cpu| = 2…6`) за 4–5 проходов
-/// накапливается до 2–3 ULP, тогда как в тенях и середине допуск `1e-3 + 4e-3·|cpu|` строже плоских `4e-3`.
-const FP16_SPATIAL_TOLERANCE: SampleTolerance = SampleTolerance {
-    abs: 1e-3,
-    rel: 4e-3,
-    label: "1e-3 + 4e-3·|cpu| (fp16)",
 };
 
 pub fn measure(recipe: &SpatialBenchRecipe, request: &StageParityRequest<'_>) -> StageParityOutcome {
@@ -127,7 +119,6 @@ fn run(recipe: &SpatialBenchRecipe, request: &StageParityRequest<'_>) -> Result<
         SpatialBenchKind::Spatial(variant) => {
             let tolerance = match variant {
                 SpatialVariant::Bilateral | SpatialVariant::ChromaOnlyHalfRes => BILATERAL_TOLERANCE,
-                SpatialVariant::Wavelet | SpatialVariant::LumaChroma => FP16_SPATIAL_TOLERANCE,
             };
             let mut stage = SpatialBenchStage::new(recipe.id, variant, &setup).map_err(|e| e.to_string())?;
             run_frames(request, &probe_config, frames, &mut stage, tolerance, |s, f, r| {
@@ -222,21 +213,6 @@ fn run_frames<S: isp_vulkan::saturation::BenchMosaicStage>(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn fp16_tolerance_is_strict_in_shadows_and_tracks_ulp_in_highlights() {
-        // В тенях и середине (|cpu| <= 0.5) допуск строже плоских 4e-3.
-        assert!(FP16_SPATIAL_TOLERANCE.admits(0.100_8, 0.100));
-        assert!(!FP16_SPATIAL_TOLERANCE.admits(0.103_0, 0.100));
-
-        // В светах с усилением (2.25…4.5) укладывается в 2–3 ULP fp16.
-        assert!(FP16_SPATIAL_TOLERANCE.admits(2.241_965_5, 2.246_018_4));
-        assert!(FP16_SPATIAL_TOLERANCE.admits(4.512_5, 4.500_0));
-
-        // Реальный дефект алгоритма в светах по-прежнему отсекается.
-        assert!(!FP16_SPATIAL_TOLERANCE.admits(2.280, 2.246));
-        assert!(!FP16_SPATIAL_TOLERANCE.admits(4.550, 4.500));
-    }
 
     #[test]
     fn hot_and_bilateral_tolerances_stay_flat() {

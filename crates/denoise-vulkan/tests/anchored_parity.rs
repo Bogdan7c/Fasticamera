@@ -32,7 +32,7 @@ use denoise_model::{
 use denoise_vulkan::ablation::{AblationError, TemporalAblation};
 use denoise_vulkan::{
     ANCHORED_FRAME_UNIFORM_BYTES, ANCHORED_PIPELINES_PER_DENOISER, HistoryPrecision, TemporalCreateError,
-    TemporalDenoiser, TemporalDenoiserConfig, TemporalFrameFacts, TemporalOutcome, TemporalRefusal,
+    TemporalDenoiser, TemporalDenoiserConfig, TemporalFrameFacts, TemporalOutcome,
 };
 use gpu_vulkan::device_buffer::DeviceBuffer;
 use gpu_vulkan::kit_test_support::{read_storage_image_rgba, run_one_shot_blocking};
@@ -109,28 +109,8 @@ fn anchored_lifecycle_memory_accounting_and_error_boundaries() {
         height: HEIGHT,
     };
 
-    // Отказ на несовместимом варианте не создаёт ни одного объекта GPU.
-    let before_err = context.live_objects();
-    let bad_variant = TemporalDenoiser::new(
-        &context,
-        &TemporalDenoiserConfig {
-            extent,
-            frame_slots: 2,
-            precision: HistoryPrecision::F16,
-            memory_form: MemoryForm::Anchored,
-            variant: TemporalVariant::NeighbourhoodClamp(denoise_model::ClampParams::default()),
-            params: temporal_params(16.0, HistorySampler::CatmullRom),
-        },
-    );
-    assert!(matches!(
-        bad_variant,
-        Err(TemporalCreateError::UnsupportedVariantForMemoryForm {
-            memory_form: MemoryForm::Anchored
-        })
-    ));
-    assert_eq!(context.live_objects(), before_err);
-
     // Отказ на несовместимой абляции не создаёт ни одного объекта GPU.
+    let before_err = context.live_objects();
     let bad_ablation = TemporalDenoiser::new_with_ablation(
         &context,
         &anchored_config(extent, HistorySampler::CatmullRom, 16.0),
@@ -147,7 +127,7 @@ fn anchored_lifecycle_memory_accounting_and_error_boundaries() {
 
     // Создание Anchored: ровно 8 пайплайнов и точный объём 3 пар (RGBA16F + R8_UINT) = 3 * 768 * 9 = 20736 байт.
     let before = context.live_objects();
-    let mut denoiser = TemporalDenoiser::new(&context, &anchored_config(extent, HistorySampler::CatmullRom, 16.0))
+    let denoiser = TemporalDenoiser::new(&context, &anchored_config(extent, HistorySampler::CatmullRom, 16.0))
         .expect("Anchored создан");
     let after = context.live_objects();
     assert_eq!(denoiser.memory_form(), MemoryForm::Anchored);
@@ -163,34 +143,6 @@ fn anchored_lifecycle_memory_accounting_and_error_boundaries() {
     assert_eq!(mem.frame_uniforms, 2 * ANCHORED_FRAME_UNIFORM_BYTES);
     assert!(denoiser.latest_history().is_none());
     assert!(denoiser.latest_anchored_history().is_none());
-
-    // Переключение варианта на NeighbourhoodClamp даёт явный отказ refusal_for без записи.
-    let meaning = DetachedMeaning::new(&context, BayerPattern::BGGR, extent);
-    let plane_buf = DeviceBuffer::new(&context, u64::from(WIDTH * HEIGHT * 4)).unwrap();
-    denoiser.set_variant(TemporalVariant::NeighbourhoodClamp(
-        denoise_model::ClampParams::default(),
-    ));
-    denoiser.prepare_frame(&TemporalFrameFacts {
-        stream: stream(),
-        sequence: FrameSequence(1),
-        noise: thresholds(noise_model()),
-        alignment: FrameAlignment::AssumedStatic,
-        alignment_reference: AlignmentReference::AnchorFrame,
-        exposure: exposure(100),
-    });
-    let frame = MosaicStageFrame {
-        planes: MosaicStagePlanes::InPlace { mosaic: &plane_buf },
-        meaning: &meaning.meaning,
-        extent,
-        pattern: BayerPattern::BGGR,
-        frame_slot: 0,
-        stream: StreamGeneration(1),
-        sequence: 1,
-    };
-    assert_eq!(
-        denoiser.refusal_for(&frame),
-        Err(TemporalRefusal::UnsupportedVariantForMemoryForm)
-    );
     support::assert_no_validation_errors(&context);
 }
 

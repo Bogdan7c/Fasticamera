@@ -1,13 +1,11 @@
 //! GPU-исполнитель пространственного слоя шумодава (`SpatialDenoiser`: `MosaicStage`).
 //!
-//! Реализует три кандидата ([`SpatialVariant`]): `Wavelet`, `LumaChroma`, `Bilateral`.
+//! Реализует выбранные варианты ([`SpatialVariant`]): `Bilateral` и `ChromaOnlyHalfRes`.
 //! Выделяет промежуточные GPU-картинки и пайплайны ТОЛЬКО выбранного при создании варианта.
 
 pub mod bilateral;
 pub mod common_uniforms;
 pub mod count_adapter;
-pub mod luma_chroma;
-pub mod wavelet;
 
 use ash::vk;
 use camera_contract::frame_passport::FrameSequence;
@@ -28,8 +26,6 @@ use self::common_uniforms::{
     groups_for_extent, spatial_frame_uniform_bytes,
 };
 use self::count_adapter::LegacyCountAdapter;
-use self::luma_chroma::LumaChromaBackend;
-use self::wavelet::WaveletBackend;
 use crate::layout::ExtentError;
 use crate::shaders::blobs;
 
@@ -142,8 +138,6 @@ struct PreparedSpatialFrame {
 }
 
 enum SpatialBackend {
-    Wavelet(Box<WaveletBackend>),
-    LumaChroma(Box<LumaChromaBackend>),
     Bilateral(Box<BilateralBackend>),
 }
 
@@ -185,16 +179,6 @@ impl SpatialDenoiser {
             height: config.extent.height / 2,
         };
         let backend = match config.variant {
-            SpatialVariant::Wavelet => SpatialBackend::Wavelet(Box::new(WaveletBackend::new(
-                context,
-                config.extent,
-                config.frame_slots,
-            )?)),
-            SpatialVariant::LumaChroma => SpatialBackend::LumaChroma(Box::new(LumaChromaBackend::new(
-                context,
-                config.extent,
-                config.frame_slots,
-            )?)),
             SpatialVariant::Bilateral => SpatialBackend::Bilateral(Box::new(BilateralBackend::new(
                 context,
                 config.extent,
@@ -290,8 +274,6 @@ impl SpatialDenoiser {
 
     pub fn memory_bytes(&self) -> SpatialMemoryBytes {
         let intermediate_images = match &self.backend {
-            SpatialBackend::Wavelet(w) => w.intermediate_bytes(),
-            SpatialBackend::LumaChroma(lc) => lc.intermediate_bytes(),
             SpatialBackend::Bilateral(b) => b.intermediate_bytes(),
         };
         let count_adapter_image = self.count_adapter.as_ref().map_or(0, LegacyCountAdapter::memory_bytes);
@@ -455,8 +437,6 @@ impl MosaicStage for SpatialDenoiser {
             adapter.check(self.cell_extent)?;
         }
         match &self.backend {
-            SpatialBackend::Wavelet(w) => w.check()?,
-            SpatialBackend::LumaChroma(lc) => lc.check()?,
             SpatialBackend::Bilateral(b) => b.check()?,
         }
         Ok(())
@@ -537,8 +517,6 @@ impl MosaicStage for SpatialDenoiser {
         let frame_uniform = self.frame_uniforms[slot].binding();
 
         let record_result = match &mut self.backend {
-            SpatialBackend::Wavelet(w) => w.record(command_buffer, frame, frame_uniform, count_resource),
-            SpatialBackend::LumaChroma(lc) => lc.record(command_buffer, frame, frame_uniform, count_resource),
             SpatialBackend::Bilateral(b) => b.record(command_buffer, frame, frame_uniform, count_resource),
         };
         match record_result {
@@ -562,8 +540,6 @@ impl MosaicStage for SpatialDenoiser {
             adapter.release_slot_after_fence(frame_slot)?;
         }
         match &self.backend {
-            SpatialBackend::Wavelet(w) => w.release_slot_after_fence(frame_slot)?,
-            SpatialBackend::LumaChroma(lc) => lc.release_slot_after_fence(frame_slot)?,
             SpatialBackend::Bilateral(b) => b.release_slot_after_fence(frame_slot)?,
         }
         Ok(())

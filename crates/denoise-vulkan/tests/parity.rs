@@ -21,10 +21,7 @@
 
 mod support;
 
-use denoise_model::{
-    BoxWidth, ClampParams, ClampShadowLevel, ClampStrength, CountDropThreshold, FrameAlignment, HistorySampler,
-    NoiseCheckParams, ShadowBoxWidth, TemporalVariant,
-};
+use denoise_model::{FrameAlignment, HistorySampler, NoiseCheckParams, TemporalVariant};
 use denoise_vulkan::ablation::TemporalAblation;
 use denoise_vulkan::layout::round_to_f16;
 use denoise_vulkan::{HistoryPrecision, TemporalOutcome};
@@ -111,7 +108,7 @@ struct ParityCase {
 }
 
 impl ParityCase {
-    /// Кандидат 1 без виньетирования (обрезка одна на кадр).
+    /// Вариант проверки по модели шума без виньетирования (обрезка одна на кадр).
     fn noise_check(pattern: BayerPattern, precision: HistoryPrecision, sampler: HistorySampler) -> Self {
         Self {
             pattern,
@@ -121,14 +118,6 @@ impl ParityCase {
             shading: Shading::NotApplied,
             peak_count: 5.0,
             ablation: TemporalAblation::None,
-        }
-    }
-
-    /// Кандидат 2 без виньетирования.
-    fn clamp(pattern: BayerPattern, precision: HistoryPrecision, sampler: HistorySampler) -> Self {
-        Self {
-            variant: TemporalVariant::NeighbourhoodClamp(ClampParams::default()),
-            ..Self::noise_check(pattern, precision, sampler)
         }
     }
 }
@@ -237,28 +226,26 @@ fn result_preserving_ablations_match_the_cpu_reference() {
             HistorySampler::Bilinear,
             HistorySampler::CatmullRom,
         ] {
-            for case in [
-                ParityCase::noise_check(BayerPattern::GRBG, HistoryPrecision::F16, sampler),
-                ParityCase::clamp(BayerPattern::RGGB, HistoryPrecision::F16, sampler),
-            ] {
-                let case = ParityCase { ablation, ..case };
-                run_parity(&case, |_| shift(SHIFT.0, SHIFT.1), SHIFT, f32_tolerance);
-                run_parity(&case, |_| FrameAlignment::AssumedStatic, (0.0, 0.0), f32_tolerance);
-                // Общая гомография: у отсчётов разные дроби, в том числе у края подсетки.
-                let matrix = [[1.002, -0.005, 0.31], [0.005, 1.002, -0.43], [1.0e-5, -2.0e-5, 1.0]];
-                run_parity(
-                    &case,
-                    |_| homography(matrix),
-                    (0.0, 0.0),
-                    |value| 5e-5 + 5e-5 * value.abs(),
-                );
-                let shaded = ParityCase {
-                    shading: Shading::Map(steep_map()),
-                    ..case
-                };
-                if let Some(bench) = run_parity(&shaded, |_| shift(SHIFT.0, SHIFT.1), SHIFT, f32_tolerance) {
-                    assert_clip_varies_and_matters(&bench);
-                }
+            let case = ParityCase {
+                ablation,
+                ..ParityCase::noise_check(BayerPattern::GRBG, HistoryPrecision::F16, sampler)
+            };
+            run_parity(&case, |_| shift(SHIFT.0, SHIFT.1), SHIFT, f32_tolerance);
+            run_parity(&case, |_| FrameAlignment::AssumedStatic, (0.0, 0.0), f32_tolerance);
+            // Общая гомография: у отсчётов разные дроби, в том числе у края подсетки.
+            let matrix = [[1.002, -0.005, 0.31], [0.005, 1.002, -0.43], [1.0e-5, -2.0e-5, 1.0]];
+            run_parity(
+                &case,
+                |_| homography(matrix),
+                (0.0, 0.0),
+                |value| 5e-5 + 5e-5 * value.abs(),
+            );
+            let shaded = ParityCase {
+                shading: Shading::Map(steep_map()),
+                ..case
+            };
+            if let Some(bench) = run_parity(&shaded, |_| shift(SHIFT.0, SHIFT.1), SHIFT, f32_tolerance) {
+                assert_clip_varies_and_matters(&bench);
             }
         }
     }
@@ -305,21 +292,17 @@ fn general_homography_matches_within_the_f32_coordinate_bound() {
 /// меняется по кадру. Сцена проверена на различимость: при одном уровне на кадр часть отсчётов легла бы иначе.
 #[test]
 fn per_point_clip_and_real_lens_shading_match_the_cpu_reference() {
-    for variant in [
-        TemporalVariant::NoiseModelCheck(NoiseCheckParams::default()),
-        TemporalVariant::NeighbourhoodClamp(ClampParams::default()),
-    ] {
-        for precision in HistoryPrecision::ALL {
-            let case = ParityCase {
-                shading: Shading::Map(steep_map()),
-                variant,
-                ..ParityCase::noise_check(BayerPattern::GBRG, precision, HistorySampler::Bilinear)
-            };
-            let Some(bench) = run_parity(&case, |_| shift(SHIFT.0, SHIFT.1), SHIFT, f32_tolerance) else {
-                return;
-            };
-            assert_clip_varies_and_matters(&bench);
-        }
+    let variant = TemporalVariant::NoiseModelCheck(NoiseCheckParams::default());
+    for precision in HistoryPrecision::ALL {
+        let case = ParityCase {
+            shading: Shading::Map(steep_map()),
+            variant,
+            ..ParityCase::noise_check(BayerPattern::GBRG, precision, HistorySampler::Bilinear)
+        };
+        let Some(bench) = run_parity(&case, |_| shift(SHIFT.0, SHIFT.1), SHIFT, f32_tolerance) else {
+            return;
+        };
+        assert_clip_varies_and_matters(&bench);
     }
 }
 
@@ -344,69 +327,4 @@ fn assert_clip_varies_and_matters(bench: &Bench) {
         clipped > 50 && differ > 50,
         "обрезано {clipped}, иначе по углу {differ}"
     );
-}
-
-/// Кандидат 2 «зажим к окрестности» (режим шва «чтение соседей»): тот же паритет — все раскладки и обе точности при
-/// дробном сдвиге, смене экспозиции, обрезке, тенях с отрицательными значениями и движущемся предмете.
-#[test]
-fn clamp_every_layout_and_precision_matches_the_cpu_reference() {
-    for (pattern, _) in LAYOUTS {
-        for precision in HistoryPrecision::ALL {
-            run_parity(
-                &ParityCase::clamp(pattern, precision, HistorySampler::Bilinear),
-                |_| shift(SHIFT.0, SHIFT.1),
-                SHIFT,
-                f32_tolerance,
-            );
-        }
-    }
-}
-
-#[test]
-fn clamp_every_sampler_static_camera_and_homography_match_the_cpu_reference() {
-    for sampler in [HistorySampler::Nearest, HistorySampler::CatmullRom] {
-        for precision in HistoryPrecision::ALL {
-            run_parity(
-                &ParityCase::clamp(BayerPattern::GRBG, precision, sampler),
-                |_| shift(SHIFT.0, SHIFT.1),
-                SHIFT,
-                f32_tolerance,
-            );
-        }
-    }
-    run_parity(
-        &ParityCase::clamp(BayerPattern::BGGR, HistoryPrecision::F32, HistorySampler::CatmullRom),
-        |_| FrameAlignment::AssumedStatic,
-        (0.0, 0.0),
-        f32_tolerance,
-    );
-    let matrix = [[1.002, -0.005, 0.31], [0.005, 1.002, -0.43], [1.0e-5, -2.0e-5, 1.0]];
-    run_parity(
-        &ParityCase::clamp(BayerPattern::RGGB, HistoryPrecision::F16, HistorySampler::CatmullRom),
-        |_| homography(matrix),
-        (0.0, 0.0),
-        |value| 5e-5 + 5e-5 * value.abs(),
-    );
-}
-
-/// Ручки кандидата 2 доходят до шейдера каждая на своё место: пять разных значений не по умолчанию (множитель теней
-/// ≠ 1, поэтому и уровень теней из второй строки ручек меняет коробку в тёмной полосе сцены).
-#[test]
-fn clamp_non_default_knobs_reach_the_shader_in_their_places() {
-    let knobs = ClampParams {
-        strength: ClampStrength::new(0.75).unwrap(),
-        box_width: BoxWidth::new(1.5).unwrap(),
-        count_drop: CountDropThreshold::new(0.5).unwrap(),
-        shadow_box_width: ShadowBoxWidth::new(0.5).unwrap(),
-        shadow_level: ClampShadowLevel::new(0.1).unwrap(),
-    };
-    for precision in HistoryPrecision::ALL {
-        let case = ParityCase {
-            variant: TemporalVariant::NeighbourhoodClamp(knobs),
-            // Сила 0,75: предел счёта 4, за 7 сложений — ≈ 3,6.
-            peak_count: 3.5,
-            ..ParityCase::clamp(BayerPattern::RGGB, precision, HistorySampler::Bilinear)
-        };
-        run_parity(&case, |_| shift(SHIFT.0, SHIFT.1), SHIFT, f32_tolerance);
-    }
 }

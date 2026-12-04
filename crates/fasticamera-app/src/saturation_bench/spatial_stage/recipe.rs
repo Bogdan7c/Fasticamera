@@ -1,5 +1,5 @@
-//! Рецепты стадий сессии 06 на стенде насыщения: одиночные (`hot_px`, `sp_wav`, `sp_lc`, `sp_bil`)
-//! и полные связки (`pr_wav`, `pr_lc`, `pr_bil`).
+//! Рецепты стадий сессии 06/07 на стенде насыщения: одиночные (`hot_px`, `sp_bil`, `sp_chalf`)
+//! и полные связки (`pr_bil`, `pr_chalf`).
 
 use denoise_model::spatial::SpatialVariant;
 
@@ -26,18 +26,10 @@ impl SpatialBenchRecipe {
     }
 }
 
-pub const SPATIAL_RECIPES: [SpatialBenchRecipe; 9] = [
+pub const SPATIAL_RECIPES: [SpatialBenchRecipe; 5] = [
     SpatialBenchRecipe {
         id: BenchStageId("hot_px"),
         kind: SpatialBenchKind::HotPixels,
-    },
-    SpatialBenchRecipe {
-        id: BenchStageId("sp_wav"),
-        kind: SpatialBenchKind::Spatial(SpatialVariant::Wavelet),
-    },
-    SpatialBenchRecipe {
-        id: BenchStageId("sp_lc"),
-        kind: SpatialBenchKind::Spatial(SpatialVariant::LumaChroma),
     },
     SpatialBenchRecipe {
         id: BenchStageId("sp_bil"),
@@ -46,14 +38,6 @@ pub const SPATIAL_RECIPES: [SpatialBenchRecipe; 9] = [
     SpatialBenchRecipe {
         id: BenchStageId("sp_chalf"),
         kind: SpatialBenchKind::Spatial(SpatialVariant::ChromaOnlyHalfRes),
-    },
-    SpatialBenchRecipe {
-        id: BenchStageId("pr_wav"),
-        kind: SpatialBenchKind::Pair(SpatialVariant::Wavelet),
-    },
-    SpatialBenchRecipe {
-        id: BenchStageId("pr_lc"),
-        kind: SpatialBenchKind::Pair(SpatialVariant::LumaChroma),
     },
     SpatialBenchRecipe {
         id: BenchStageId("pr_bil"),

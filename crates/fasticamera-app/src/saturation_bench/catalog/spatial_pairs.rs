@@ -48,16 +48,6 @@ pub(super) const VIEWFINDER_ENTRIES: &[CatalogEntry] = &[
         "только временной слой Anchored CR5 (база внутри прогона пары)",
     ),
     vf_row(
-        "pv_wav",
-        cost_only("pr_wav"),
-        "связка HotPixels + Anchored CR5 + Spatial Wavelet",
-    ),
-    vf_row(
-        "pv_lc",
-        cost_only("pr_lc"),
-        "связка HotPixels + Anchored CR5 + Spatial Luma/Chroma",
-    ),
-    vf_row(
         "pv_bil",
         cost_only("pr_bil"),
         "связка HotPixels + Anchored CR5 + Spatial Bilateral",
@@ -80,16 +70,6 @@ pub(super) const VIDEO_ENTRIES: &[CatalogEntry] = &[
         "pd_anc",
         candidate("anc_c"),
         "стенд V4 4K60 + только временной слой Anchored CR5",
-    ),
-    video_row(
-        "pd_wav",
-        cost_only("pr_wav"),
-        "стенд V4 4K60 + HotPixels + Anchored CR5 + Spatial Wavelet",
-    ),
-    video_row(
-        "pd_lc",
-        cost_only("pr_lc"),
-        "стенд V4 4K60 + HotPixels + Anchored CR5 + Spatial Luma/Chroma",
     ),
     video_row(
         "pd_bil",

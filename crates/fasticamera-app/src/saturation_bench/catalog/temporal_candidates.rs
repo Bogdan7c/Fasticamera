@@ -75,26 +75,6 @@ pub(super) const VIEWFINDER_ENTRIES: &[CatalogEntry] = &[
         "кандидат 1 (модель шума), память f32, билинейная",
     ),
     viewfinder_row(
-        "tvf_cl16n",
-        candidate("cl16n"),
-        "кандидат 2 (зажим), память f16, ближайший",
-    ),
-    viewfinder_row(
-        "tvf_cl16b",
-        candidate("cl16b"),
-        "кандидат 2 (зажим), память f16, билинейная",
-    ),
-    viewfinder_row(
-        "tvf_cl16c",
-        candidate("cl16c"),
-        "кандидат 2 (зажим), память f16, Catmull–Rom",
-    ),
-    viewfinder_row(
-        "tvf_cl32b",
-        candidate("cl32b"),
-        "кандидат 2 (зажим), память f32, билинейная",
-    ),
-    viewfinder_row(
         "tvf_ref2",
         StageChoice::NoStageOnSequence,
         "снова эталон без стадии (вторая основа чередования, двойник первой)",
@@ -127,26 +107,6 @@ pub(super) const VIDEO_ENTRIES: &[CatalogEntry] = &[
         "tvid_nc32b",
         candidate("nc32b"),
         "V4 + кандидат 1, память f32, билинейная",
-    ),
-    video_row(
-        "tvid_cl16n",
-        candidate("cl16n"),
-        "V4 + кандидат 2, память f16, ближайший",
-    ),
-    video_row(
-        "tvid_cl16b",
-        candidate("cl16b"),
-        "V4 + кандидат 2, память f16, билинейная",
-    ),
-    video_row(
-        "tvid_cl16c",
-        candidate("cl16c"),
-        "V4 + кандидат 2, память f16, Catmull–Rom",
-    ),
-    video_row(
-        "tvid_cl32b",
-        candidate("cl32b"),
-        "V4 + кандидат 2, память f32, билинейная",
     ),
     video_row(
         "tvid_ref2",
