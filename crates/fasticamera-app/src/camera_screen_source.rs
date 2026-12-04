@@ -381,6 +381,11 @@ impl CameraScreenSource {
         self.screen.calibration_touch_targets()
     }
 
+    /// Цели касаний ручной выдержки и ISO в `PHOTO`; `None` — раскладки ещё нет.
+    pub fn manual_exposure_touch_targets(&self) -> Option<camera_screen::ManualExposureTouchTargets> {
+        self.screen.manual_exposure_touch_targets()
+    }
+
     /// Шаг 1: вход из канала. Забираем всё, что накопилось к этому кадру (очередь ограничена конфигом).
     fn apply_pending_input(&mut self) -> bool {
         let mut any = false;
@@ -486,6 +491,7 @@ impl CameraScreenSource {
         // Не принятое ранее желаемое EV идёт первым: свежее значение этого кадра пойдёт после и победит.
         self.executor.resend_pending_exposure_bias();
         self.executor.resend_pending_white();
+        self.executor.resend_pending_manual_exposure();
         // Пауза слежения за белым и автоэкспозиции — уровни режима: сверяются каждый кадр.
         self.executor
             .drive_white_tracking_hold(self.screen.state().white_tracking_hold());

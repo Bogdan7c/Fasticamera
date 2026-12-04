@@ -38,6 +38,7 @@ use crate::widget::kit::SceneKit;
 use crate::widget::layers::{DrawLayers, VisualIndex};
 use crate::widget::level_indicator::LevelIndicatorWidget;
 use crate::widget::lock_banner::LockBannerWidget;
+use crate::widget::manual_exposure_button::ManualExposureButtonWidget;
 use crate::widget::menu_button::MenuButtonWidget;
 use crate::widget::menu_glide::{GlideDirection, GlideEndpoint, GlideFrame, MenuButtonGlide};
 use crate::widget::mode_carousel::ModeCarouselWidget;
@@ -81,6 +82,8 @@ pub(crate) struct Stage {
     menu_button: MenuButtonWidget,
     /// Кнопка белого в ряду затвора (WB35).
     white_button: WhiteButtonWidget,
+    /// Быстрая капля выдержки и режима у затвора на противоположной от белого стороне (сессия 08e).
+    manual_exposure_button: ManualExposureButtonWidget,
     carousel: ModeCarouselWidget,
     top_bar: TopBarWidget,
     drawer: ControlsDrawerWidget,
@@ -141,6 +144,7 @@ impl Stage {
         let zoom_strip = ZoomStripWidget::build(&mut kit, ctx, photo_root)?;
         let menu_button = MenuButtonWidget::build(&mut kit, ctx, photo_root)?;
         let white_button = WhiteButtonWidget::build(&mut kit, ctx, photo_root)?;
+        let manual_exposure_button = ManualExposureButtonWidget::build(&mut kit, ctx, photo_root)?;
         let drawer = ControlsDrawerWidget::build(&mut kit, ctx, photo_root)?;
         // Карточка — над шторкой и в хит-тесте (шторка под ней ждёт «‹» и касаний не ловит).
         let card = ToolCardWidget::build(&mut kit, ctx, photo_root)?;
@@ -163,6 +167,7 @@ impl Stage {
             thumbnail,
             menu_button,
             white_button,
+            manual_exposure_button,
             carousel,
             top_bar,
             drawer,
@@ -329,6 +334,7 @@ impl Stage {
         }
         Ok(self.shutter.handle_gesture(event, out)?
             || self.white_button.handle_gesture(event, out)?
+            || self.manual_exposure_button.handle_gesture(event, out)?
             || self.flip.handle_gesture(event, out)?
             || self.zoom_strip.handle_gesture(event, out)?
             || self.zoom_wheel.handle_gesture(event, out)?
@@ -381,6 +387,7 @@ impl Stage {
         }
         self.shutter.sync(&mut self.kit, ctx)?;
         self.white_button.sync(&mut self.kit, ctx)?;
+        self.manual_exposure_button.sync(&mut self.kit, ctx)?;
         self.thumbnail.sync(&mut self.kit, ctx)?;
         self.flip.sync(&mut self.kit, ctx)?;
         self.zoom_strip.sync(&mut self.kit, ctx)?;
@@ -572,6 +579,8 @@ impl Stage {
             )?,
         }
         self.white_button.draw(ctx, &visuals, &mut layers, &mut self.texts)?;
+        self.manual_exposure_button
+            .draw(ctx, &visuals, &mut layers, &mut self.texts)?;
         self.carousel.draw(ctx, &visuals, &mut layers, PHOTO_SURFACE_MATERIAL)?;
         self.top_bar.draw(ctx, &visuals, &mut layers, &mut self.texts)?;
         CountdownWidget::draw(ctx, &mut layers, &mut self.texts)?;
@@ -631,47 +640,7 @@ impl Stage {
 
     /// Счётчик вида жеста для диагностики.
     pub(crate) fn count_gesture(counters: &mut GestureCounters, event: &GestureEvent<ScreenGesture>) {
-        if event.state == GestureState::Cancelled {
-            counters.cancelled += 1;
-            return;
-        }
-        match (event.intent, event.state) {
-            (
-                ScreenGesture::ViewfinderTap
-                | ScreenGesture::CapsuleTap
-                | ScreenGesture::CalibrationBaseTap
-                | ScreenGesture::CalibrationMenuScrimTap,
-                GestureState::Ended,
-            ) => counters.taps += 1,
-            (ScreenGesture::ViewfinderLongPress | ScreenGesture::WhiteButtonLongPress, GestureState::Began) => {
-                counters.long_presses += 1
-            }
-            (
-                ScreenGesture::ModesPan
-                | ScreenGesture::MenuOpenPan
-                | ScreenGesture::SunPan
-                | ScreenGesture::DrawerClosePan
-                | ScreenGesture::ExposureSliderPan
-                | ScreenGesture::WhiteRulerPan
-                | ScreenGesture::ZoomStripPan
-                | ScreenGesture::ZoomWheelPan
-                | ScreenGesture::CalibrationRulerPan(_)
-                | ScreenGesture::CalibrationWheelPadPan
-                | ScreenGesture::CalibrationListPan
-                | ScreenGesture::CalibrationBasePan
-                | ScreenGesture::CalibrationScopePan
-                | ScreenGesture::CalibrationModesPan
-                | ScreenGesture::StyleChipsPan
-                | ScreenGesture::CalibrationChipsPan
-                | ScreenGesture::CalibrationMenuClosePan
-                | ScreenGesture::SectionWhiteRulerPan
-                | ScreenGesture::SettingsListPan,
-                GestureState::Began,
-            ) => counters.pans += 1,
-            (ScreenGesture::ViewfinderPinch, GestureState::Began) => counters.pinches += 1,
-            (ScreenGesture::Press(_), GestureState::Ended) => counters.button_presses += 1,
-            _ => {}
-        }
+        super::diagnostics::count_gesture(counters, event);
     }
 
     /// Значения шкал EV, не ставшие величиной компенсации (диагностика).
@@ -682,6 +651,15 @@ impl Stage {
     /// Значения шкал белого, не принятые как невозможные (диагностика).
     pub(crate) fn invalid_white_values(&self) -> u64 {
         self.card.invalid_white_values()
+    }
+
+    /// Значения шкал ручной выдержки/ISO, не принятые как невозможные (диагностика).
+    pub(crate) fn invalid_manual_exposure_values(&self) -> u64 {
+        self.card.invalid_manual_exposure_values()
+            + self
+                .calibration
+                .as_deref()
+                .map_or(0, CalibrationSection::invalid_manual_exposure_values)
     }
 
     /// Центры (pt, поверхность) всех видимых узлов с подписью `label`, в порядке сборки (проба для тестов касаний и

@@ -272,6 +272,10 @@ impl ExposureController for RawStatsExposure {
         PlanRefresh::Unchanged
     }
 
+    fn photo_manual_max_shutter(&self) -> Duration {
+        Duration::from_millis(u64::from(self.config.photo_manual_max_shutter_ms))
+    }
+
     fn note_applied_plan(&mut self, plan: &ExposurePlan, nominal_frame_duration: FrameDuration) {
         let nominal = nominal_frame_duration.as_duration();
         if nominal.is_zero() {

@@ -95,23 +95,23 @@ impl ScreenGeometry {
         Rect::centered_at(center, Size::new(width, white.ruler_touch_height_pt))
     }
 
-    /// На сколько pt белая карточка выше обычной (0 для любой другой карточки).
+    /// На сколько pt карточка выше обычной (0 для обычной карточки, +24 для белого, +52 для выдержки/ISO).
     pub(crate) fn card_extra_height_pt(&self, tool: Option<ToolId>) -> f64 {
-        if tool == Some(ToolId::White) {
-            self.config().white_card.extra_height_pt
-        } else {
-            0.0
+        match tool {
+            Some(ToolId::White) => self.config().white_card.extra_height_pt,
+            Some(ToolId::ManualExposure) => self.config().manual_exposure_card.extra_height_pt,
+            _ => 0.0,
         }
     }
 
     /// На сколько pt поднят ряд затвора над своим обычным местом, пока открыта карточка `tool`:
-    /// обычные 100 pt, у белой карточки ещё `raised_shutter_extra_pt`.
+    /// обычные 100 pt, у белой карточки ещё `raised_shutter_extra_pt`, у выдержки/ISO — своя надбавка.
     pub(crate) fn raised_shutter_offset_pt(&self, tool: Option<ToolId>) -> f64 {
         let base = self.config().card.raised_shutter_offset_pt;
-        if tool == Some(ToolId::White) {
-            base + self.config().white_card.raised_shutter_extra_pt
-        } else {
-            base
+        match tool {
+            Some(ToolId::White) => base + self.config().white_card.raised_shutter_extra_pt,
+            Some(ToolId::ManualExposure) => base + self.config().manual_exposure_card.raised_shutter_extra_pt,
+            _ => base,
         }
     }
 }

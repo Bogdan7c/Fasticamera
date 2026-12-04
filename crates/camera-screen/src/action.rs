@@ -9,7 +9,7 @@ use shell_contract::safe_area::SafeAreaInsets;
 use shell_contract::surface::SurfaceSize;
 use ui_core::geometry::Point;
 
-use camera_contract::control::{ColorTemperature, ExposureBias, Tint};
+use camera_contract::control::{ColorTemperature, ExposureBias, ExposureTime, Iso, Tint};
 use camera_contract::zoom::ZoomRatio;
 use look_contract::{
     BandAxis, GlobalKnob, HueBandId, LookControl, LookFacts, LookIntent, LookKnob, LookProblemKind, LookWhiteStops,
@@ -41,6 +41,10 @@ pub enum KeyPhase {
 
 /// Действие над экраном. С сессии 13 не `Copy`: факты камеры несут общий каталог зума (`Arc`).
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "содержит `CameraFacts` ради плоской передачи без дополнительной аллокации на каждый кадр; упаковывать в `Box` нецелесообразно из-за массового pattern-matching"
+)]
 pub enum ScreenAction {
     /// Тап по видоискателю (фону): точка в pt. При открытой панели закрывает её.
     ViewfinderTapped { point: Point, at: MonotonicNanos },
@@ -243,6 +247,20 @@ pub enum ScreenAction {
     WhiteFollowNotDelivered,
     /// Рендер потерял спрос на прибор (экран UI переустановлен, 14h): экран шлёт запрос заново.
     ScopeDemandLost,
+
+    // ----- Ручная выдержка и ISO (сессия 08e). Истина у движка (`ManualExposureFacts`). -----
+    /// Тап по капле выдержки у затвора (`PHOTO`) или по капсуле выдержки (`CALIBRATE`).
+    ManualExposureButtonTapped,
+    /// Долгое нажатие на каплю или капсулу выдержки: мгновенный сброс обеих осей в `AUTO`.
+    ManualExposureButtonLongPressed,
+    /// Шкала выдержки сдвинута пальцем до `ExposureTime` (включает ручную ось выдержки).
+    ManualShutterDragged(ExposureTime),
+    /// Шкала ISO сдвинута пальцем до `Iso` (включает ручную ось ISO).
+    ManualIsoDragged(Iso),
+    /// Кнопка `Auto` шкалы выдержки: вернуть выдержку в `Auto`, не трогая ISO.
+    ManualShutterAutoTapped,
+    /// Кнопка `Auto` шкалы ISO: вернуть ISO в `Auto`, не трогая выдержку.
+    ManualIsoAutoTapped,
 
     // ----- Настройки приложения (16, решения 346–357). Значений экран не хранит: берёт из снимка. -----
     /// Новый снимок настроек (при старте и после каждого принятого изменения).

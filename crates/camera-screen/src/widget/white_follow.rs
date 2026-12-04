@@ -19,6 +19,7 @@ use std::collections::VecDeque;
 
 use ui_core::time::MonotonicNanos;
 
+use crate::manual_exposure_layout::ManualExposureCardLayout;
 use crate::white_layout::WhiteCardLayout;
 
 /// Что делать шкале с очередным фактом.
@@ -50,6 +51,14 @@ pub(crate) struct EchoRules {
 
 impl EchoRules {
     pub(crate) fn from_layout(layout: &WhiteCardLayout) -> Self {
+        Self {
+            match_tolerance_units: layout.echo_match_tolerance_units,
+            memory_nanos: (layout.echo_memory_ms * 1_000_000.0) as i64,
+            memory_len: layout.echo_memory_len,
+        }
+    }
+
+    pub(crate) fn from_manual_exposure_layout(layout: &ManualExposureCardLayout) -> Self {
         Self {
             match_tolerance_units: layout.echo_match_tolerance_units,
             memory_nanos: (layout.echo_memory_ms * 1_000_000.0) as i64,

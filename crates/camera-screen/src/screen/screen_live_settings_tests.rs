@@ -19,15 +19,19 @@ const WHITE_CARD: PanelState = PanelState::Submenu(ToolId::White);
 /// Диаметр кнопки белого, pt.
 const BUTTON_DIAMETER_PT: f64 = 44.0;
 
-/// Нарисована ли стеклянная кнопка белого с центром по x = `center_x_pt`.
+/// Нарисована ли стеклянная кнопка и подпись единицы «K» белого с центром по x ≈ `center_x_pt`.
 fn white_button_drawn_at(rig: &Rig, center_x_pt: f64) -> bool {
-    element_members(&rig.last).into_iter().any(|(geometry, x, _)| {
+    let has_circle = element_members(&rig.last).into_iter().any(|(geometry, x, _)| {
         matches!(
             geometry,
             ui_draw::shape::ShapeGeometry::Circle { diameter }
                 if (diameter - px(BUTTON_DIAMETER_PT)).abs() < 1.0 && (x - px(center_x_pt)).abs() < 1.0
         )
-    })
+    });
+    let has_kelvin_unit = texts_of(&rig.last, crate::white_display::KELVIN_UNIT, TextRoleKind::StripUnit)
+        .into_iter()
+        .any(|text| (text.transform.tx - px(center_x_pt)).abs() < px(20.0));
+    has_circle && has_kelvin_unit
 }
 
 #[test]
@@ -58,11 +62,15 @@ fn white_button_side_change_moves_the_drawn_button_and_its_touch_zone_without_a_
 
     rig.tap(right_spot);
     rig.run(700);
-    assert_ne!(
+    assert_eq!(
         rig.screen.state().panel(),
-        WHITE_CARD,
-        "старое место справа больше не кнопка"
+        PanelState::Submenu(ToolId::ManualExposure),
+        "справа теперь кнопка выдержки/ISO, а не белого"
     );
+    rig.act(ScreenAction::ManualExposureButtonTapped);
+    rig.run(700);
+    assert_eq!(rig.screen.state().panel(), PanelState::Closed);
+
     rig.tap(left_spot);
     rig.run(700);
     assert_eq!(rig.screen.state().panel(), WHITE_CARD, "тап слева открывает карточку");

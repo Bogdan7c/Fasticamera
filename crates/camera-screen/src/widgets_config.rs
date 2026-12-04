@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use ui_draw::color::DisplayColor;
 
+use crate::manual_exposure_layout::ManualExposureCardLayout;
 use crate::white_button_layout::WhiteButtonLayout;
 use crate::white_layout::WhiteCardLayout;
 
@@ -35,6 +36,9 @@ pub enum WidgetConfigError {
     /// Раскладка кнопки белого у затвора (WB35).
     #[error("кнопка белого: {0}")]
     WhiteButton(#[from] crate::white_button_layout::WhiteButtonLayoutError),
+    /// Раскладка карточки выдержки и ISO (сессия 08e).
+    #[error("карточка выдержки и ISO: {0}")]
+    ManualExposureCard(#[from] crate::manual_exposure_layout::ManualExposureLayoutError),
 }
 
 /// Ряд значков над кадром.
@@ -406,6 +410,8 @@ pub struct WidgetLayoutConfig {
     pub white_card: WhiteCardLayout,
     /// Кнопка белого в ряду затвора (`white_button_layout.rs`, WB35).
     pub white_button: WhiteButtonLayout,
+    /// Карточка ручной выдержки и ISO (`manual_exposure_layout.rs`, 08e).
+    pub manual_exposure_card: ManualExposureCardLayout,
     pub focus: FocusLayout,
     pub overlay: OverlayLayout,
     /// Ёмкость очереди эффектов до опустошения приложением. `[estimate]` 64: за кадр экран выдаёт единицы
@@ -429,6 +435,7 @@ impl Default for WidgetLayoutConfig {
             card: CardLayout::default(),
             white_card: WhiteCardLayout::default(),
             white_button: WhiteButtonLayout::default(),
+            manual_exposure_card: ManualExposureCardLayout::default(),
             focus: FocusLayout::default(),
             overlay: OverlayLayout::default(),
             effect_queue_capacity: 64,
@@ -599,6 +606,7 @@ impl WidgetLayoutConfig {
         Self::validate_card_placement(card)?;
         self.white_card.validate(card)?;
         self.white_button.validate()?;
+        self.manual_exposure_card.validate(card)?;
         positive("stage_rebuild_backoff_ms", self.stage_rebuild_backoff_ms)?;
         if !strip.raw_strike_angle_rad.is_finite() {
             return Err(WidgetConfigError::NotFinite {

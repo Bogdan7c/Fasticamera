@@ -14,7 +14,29 @@ use super::scale::PxPerPt;
 use crate::focus_frame::{FocusFrameSnapshot, SunInteraction};
 use crate::tokens::{ColorTokens, FocusTokens};
 
-/// Рамка фокуса и «солнце». `placement` — размещение узла рамки (центр — точка фокуса); масштаб
+/// Видимо ли «солнце» компенсации EV рядом с рамкой фокуса.
+///
+/// В полном ручном режиме `M` (когда и выдержка, и ISO заданы вручную) EV не действует, поэтому
+/// ползунок солнца скрывается, оставляя только рамку фокуса (AF).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FocusSunVisibility {
+    #[default]
+    Visible,
+    Hidden,
+}
+
+/// Рамка фокуса и «солнце» (для существующих вызывающих — всегда с солнцем).
+pub fn focus_frame_items<V>(
+    placement: &NodePlacementPx,
+    snapshot: &FocusFrameSnapshot<V>,
+    scale: PxPerPt,
+    tokens: &FocusTokens,
+    colors: &ColorTokens,
+) -> Result<Vec<DrawItem>, ViewError> {
+    focus_frame_items_with_sun(placement, snapshot, scale, tokens, colors, FocusSunVisibility::Visible)
+}
+
+/// Рамка фокуса с управляемой видимостью «солнца». `placement` — размещение узла рамки (центр — точка фокуса); масштаб
 /// появления и прозрачность берутся из снимка. «Солнце» ставится в системе рамки: правее правой
 /// стороны и выше центра на токены, плюс ход по значению шкалы (`sun_travel_up_pt`).
 ///
@@ -24,12 +46,13 @@ use crate::tokens::{ColorTokens, FocusTokens};
 /// вращаются только значки на месте, а рамка фокуса — не значок, экран её узел не вращает
 /// (ход «солнца» остаётся вертикальным на экране). Делать вид «верным для любого трансформа»
 /// не стали: нужной семантики для повёрнутой рамки (куда «вверх»?) у iOS нет.
-pub fn focus_frame_items<V>(
+pub fn focus_frame_items_with_sun<V>(
     placement: &NodePlacementPx,
     snapshot: &FocusFrameSnapshot<V>,
     scale: PxPerPt,
     tokens: &FocusTokens,
     colors: &ColorTokens,
+    sun: FocusSunVisibility,
 ) -> Result<Vec<DrawItem>, ViewError> {
     let combined = placement.opacity * snapshot.opacity;
     let opacity = Opacity::new(combined).map_err(|_| ViewError::InvalidOpacity {
@@ -76,6 +99,10 @@ pub fn focus_frame_items<V>(
         (horizontal_tick, half_width - tick_px * 0.5, 0.0),
     ] {
         items.push(shape(size, Affine2::translate(dx, dy), color, None));
+    }
+
+    if sun == FocusSunVisibility::Hidden {
+        return Ok(items);
     }
 
     // Положение «солнца» в системе рамки: правее правой стороны; значение шкалы двигает его вверх/вниз.

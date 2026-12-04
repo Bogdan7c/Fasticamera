@@ -177,6 +177,14 @@ pub struct CalibrationWidgetsConfig {
     pub scope_swipe_min_pt: f64,
     /// Запас пилюли режима по бокам подписи в разделе. `[estimate]`.
     pub mode_pill_padding_pt: f64,
+    /// Половина ширины капсулы режимов справа от центра (`carousel_center.x`) в `CALIBRATE` (сессия 08e):
+    /// пустой правый хвост капсулы обрезается сразу за пилюлей `CALIBRATE`, освобождая место в нижнем ряду
+    /// под капсулу ручной выдержки и ISO. `[estimate]`.
+    pub calibrate_capsule_right_half_pt: f64,
+    /// Ширина капсулы ручной выдержки и ISO в нижнем ряду `CALIBRATE` (зона касания ≥ 44 pt). `[invented]`.
+    pub exposure_capsule_width_pt: f64,
+    /// Видимая высота капсулы ручной выдержки и ISO в нижнем ряду `CALIBRATE`. `[invented]`.
+    pub exposure_capsule_height_pt: f64,
     /// Высота «таблетки» в ряду имён пресетов и в ряду действий (NEW / RENAME / SAVE / DELETE); общая для карточки
     /// Styles и карточек меню раздела. `[estimate]` (зона касания расширяется до 44 pt отдельно).
     pub chip_height_pt: f64,
@@ -275,6 +283,9 @@ impl Default for CalibrationWidgetsConfig {
             scope_page_dot_dim_alpha: 0.5,
             scope_swipe_min_pt: 20.0,
             mode_pill_padding_pt: 20.0,
+            calibrate_capsule_right_half_pt: 64.0,
+            exposure_capsule_width_pt: 50.0,
+            exposure_capsule_height_pt: 36.0,
             chip_height_pt: 32.0,
             chip_padding_pt: 16.0,
             chip_gap_pt: 8.0,
@@ -398,6 +409,9 @@ impl CalibrationWidgetsConfig {
             ("scope_white_capsule_padding_pt", self.scope_white_capsule_padding_pt),
             ("scope_level_label_inset_pt", self.scope_level_label_inset_pt),
             ("mode_pill_padding_pt", self.mode_pill_padding_pt),
+            ("calibrate_capsule_right_half_pt", self.calibrate_capsule_right_half_pt),
+            ("exposure_capsule_width_pt", self.exposure_capsule_width_pt),
+            ("exposure_capsule_height_pt", self.exposure_capsule_height_pt),
             ("chip_height_pt", self.chip_height_pt),
             ("chip_padding_pt", self.chip_padding_pt),
             ("chip_gap_pt", self.chip_gap_pt),

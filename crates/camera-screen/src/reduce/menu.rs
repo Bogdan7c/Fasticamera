@@ -133,6 +133,7 @@ pub(super) fn on_strip_tool_tapped(ctx: &mut Ctx<'_>, tool: ToolId) -> ActionOut
         // ToolSet::new не пускает в ряд значков другие инструменты (белое тоже — у него своя кнопка у затвора,
         // `white::on_button_tapped`); ветка недостижима, но отказ явный.
         ToolId::White
+        | ToolId::ManualExposure
         | ToolId::Aspect
         | ToolId::Grid
         | ToolId::Level

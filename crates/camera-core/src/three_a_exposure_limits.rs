@@ -46,6 +46,33 @@ pub(crate) fn manual_sensor_ranges(capabilities: &CameraCapabilities) -> Option<
     }
 }
 
+/// Действующие диапазоны ISO и выдержки для ручной съёмки в текущем потоке и профиле 3A.
+/// Единственный источник правды для движка (`limit_manual_shutter`) и шкал интерфейса:
+/// в видео потолок выдержки равен длительности кадра, в фото — потолку превью (`photo_manual_max_shutter`).
+pub fn usable_manual_exposure_ranges(
+    capabilities: &CameraCapabilities,
+    stream_frame_duration: FrameDuration,
+    profile: ThreeAProfile,
+    photo_manual_max_shutter: Duration,
+) -> Option<(IsoRange, ExposureTimeRange)> {
+    let (iso_range, shutter_range) = manual_sensor_ranges(capabilities)?;
+    let policy = if profile == ThreeAProfile::Video {
+        ShutterCapPolicy::StrictFrameDuration
+    } else {
+        ShutterCapPolicy::PhotoManual {
+            preview_cap: photo_manual_max_shutter,
+        }
+    };
+    let longest = longest_usable_shutter(shutter_range, stream_frame_duration, policy);
+    Some((
+        iso_range,
+        ExposureTimeRange {
+            shortest: shutter_range.shortest,
+            longest: longest.max(shutter_range.shortest),
+        },
+    ))
+}
+
 /// Обе величины вручную: ISO и выдержка внутри диапазона камеры, с политикой потолка по режиму.
 pub(crate) fn plan_manual_sensor(
     context: &ThreeAContext<'_>,

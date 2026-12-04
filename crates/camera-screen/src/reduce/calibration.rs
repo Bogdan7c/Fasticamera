@@ -211,8 +211,11 @@ pub(super) fn reselect_band_after_facts(ctx: &mut Ctx<'_>) {
 
 /// Кнопка меню в режиме с разделом: сразу открыть карточку пресетов (решение 283).
 pub(super) fn open_menu(ctx: &mut Ctx<'_>) -> ActionOutcome {
-    // Карточка белого уже закрывает кнопку меню (нижний ряд скрыт, решение 292): действие не от виджета — отказ.
-    if ctx.state.calibration.card() == SectionCard::White {
+    // Карточка белого или выдержки уже закрывает кнопку меню (нижний ряд скрыт): действие не от виджета — отказ.
+    if matches!(
+        ctx.state.calibration.card(),
+        SectionCard::White | SectionCard::ManualExposure
+    ) {
         return ActionOutcome::Rejected(Rejection::PanelBlocksAction);
     }
     ctx.state.calibration.set_card(SectionCard::Presets);
@@ -220,11 +223,11 @@ pub(super) fn open_menu(ctx: &mut Ctx<'_>) -> ActionOutcome {
 }
 
 /// Тап по капсуле белого в полоске прибора: открывает карточку белого, повторный тап её закрывает (решения 290, 292).
-/// Открывается карточка всегда с шкалы Кельвинов, как в PHOTO. Пока открыта карточка пресетов — отказ: завеса её
+/// Открывается карточка всегда с шкалы Кельвинов, как в PHOTO. Пока открыта другая карточка — отказ: завеса её
 /// модальная, капсула лежит под ней.
 pub(super) fn toggle_white_card(ctx: &mut Ctx<'_>) -> ActionOutcome {
     match ctx.state.calibration.card() {
-        SectionCard::Presets => ActionOutcome::Rejected(Rejection::PanelBlocksAction),
+        SectionCard::Presets | SectionCard::ManualExposure => ActionOutcome::Rejected(Rejection::PanelBlocksAction),
         SectionCard::White => {
             ctx.state.calibration.set_card(SectionCard::Closed);
             ActionOutcome::Applied
@@ -232,6 +235,21 @@ pub(super) fn toggle_white_card(ctx: &mut Ctx<'_>) -> ActionOutcome {
         SectionCard::Closed => {
             ctx.state.calibration.set_card(SectionCard::White);
             ctx.state.white.reset_axis();
+            ActionOutcome::Applied
+        }
+    }
+}
+
+/// Тап по капсуле выдержки в нижнем ряду раздела: открывает/закрывает карточку «Выдержка + ISO» (08e).
+pub(super) fn toggle_manual_exposure_card(ctx: &mut Ctx<'_>) -> ActionOutcome {
+    match ctx.state.calibration.card() {
+        SectionCard::Presets | SectionCard::White => ActionOutcome::Rejected(Rejection::PanelBlocksAction),
+        SectionCard::ManualExposure => {
+            ctx.state.calibration.set_card(SectionCard::Closed);
+            ActionOutcome::Applied
+        }
+        SectionCard::Closed => {
+            ctx.state.calibration.set_card(SectionCard::ManualExposure);
             ActionOutcome::Applied
         }
     }

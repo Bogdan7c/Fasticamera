@@ -247,6 +247,7 @@ impl CameraEngine {
                         generation,
                         configured,
                         repeating: None,
+                        slow_pipeline: crate::engine::slow_pipeline::SlowShutterPipeline::default(),
                     });
                     state.phase = Phase::Configured;
                 }

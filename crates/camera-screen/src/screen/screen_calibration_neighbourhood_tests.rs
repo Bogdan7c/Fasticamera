@@ -103,6 +103,17 @@ const WHITE_LAYER: [&str; 6] = [
     "white_ruler",
 ];
 
+/// Подписи слоя открытой карточки «Выдержка + ISO»: затемнение, карточка, «×», кнопки `Auto` и две шкалы.
+const MANUAL_EXPOSURE_LAYER: [&str; 7] = [
+    "calib_menu_scrim",
+    "manual_exposure_card",
+    "card_button",
+    "manual_shutter_auto",
+    "manual_iso_auto",
+    "manual_shutter_ruler",
+    "manual_iso_ruler",
+];
+
 /// Открытая нижняя карточка модальна: каждая точка раздела принадлежит её слою (затемнению или самой карточке), а
 /// внутри слоя элементы друг друга не перекрывают.
 fn assert_the_open_card_is_modal(card: SectionCard, layer: &[&str]) {
@@ -114,6 +125,10 @@ fn assert_the_open_card_is_modal(card: SectionCard, layer: &[&str]) {
         match card {
             SectionCard::White => {
                 let capsule = center(&rig, "calib_white_capsule", 0);
+                rig.tap(capsule);
+            }
+            SectionCard::ManualExposure => {
+                let capsule = center(&rig, "calib_exposure_capsule", 0);
                 rig.tap(capsule);
             }
             _ => {
@@ -173,6 +188,12 @@ fn the_open_white_card_is_modal_too_and_its_elements_do_not_overlap_in_every_ori
 }
 
 #[test]
+fn the_open_manual_exposure_card_is_modal_and_its_elements_do_not_overlap_in_every_orientation() {
+    // Сессия 08e: карточка «Выдержка + ISO» в CALIBRATE модальна и элементы её не перекрывают друг друга.
+    assert_the_open_card_is_modal(SectionCard::ManualExposure, &MANUAL_EXPOSURE_LAYER);
+}
+
+#[test]
 fn the_touch_map_sees_every_kind_of_live_section_element() {
     // Опора самой проверки: если карта перестанет видеть элементы раздела, оба теста выше станут пустыми.
     let rig = section(look_facts(), DeviceOrientation::Portrait, ControlViewKind::Scales);
@@ -186,6 +207,7 @@ fn the_touch_map_sees_every_kind_of_live_section_element() {
         "calib_scope",
         "calib_scope_page_dot",
         "calib_white_capsule",
+        "calib_exposure_capsule",
         "calib_clean",
         "mode_capsule",
     ] {

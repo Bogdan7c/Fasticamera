@@ -5,6 +5,7 @@ use shell_contract::clock::MonotonicNanos;
 
 use crate::app_settings::SettingsCounters;
 use crate::camera_exposure_hold::ExposureHoldCounters;
+use crate::camera_manual_exposure_effects::ManualExposureIntentCounters;
 use crate::camera_white_effects::WhiteIntentCounters;
 use crate::camera_white_hold::WhiteHoldCounters;
 use crate::look_effects::LookCounters;
@@ -163,6 +164,8 @@ pub struct EffectCounters {
     pub text: TextRequestCounters,
     /// Ручное белое и команда «взять» (white-balance 02): принятое, отказы, досылки, недоставленные команды.
     pub white: WhiteIntentCounters,
+    /// Ручная выдержка и ISO (сессия 08e): принятое, отказы и досылки по `QueueFull`.
+    pub manual_exposure: ManualExposureIntentCounters,
     /// Пауза слежения за белым на время раздела калибровки: принятое и отказы (решение 289).
     pub white_hold: WhiteHoldCounters,
     /// Пауза автоэкспозиции на время CALIBRATE: принятое и отказы (08d).

@@ -43,6 +43,23 @@ pub fn text_items(list: &DrawList, text: &str, role: TextRoleKind) -> Vec<TextIt
         .collect()
 }
 
+/// Заметные экземпляры строки этой ролью внутри прямоугольника `bounds_pt` (в координатах экрана `pt`).
+pub fn text_items_in_rect(
+    list: &DrawList,
+    text: &str,
+    role: TextRoleKind,
+    bounds_pt: ui_core::geometry::Rect,
+) -> Vec<TextItem> {
+    text_items(list, text, role)
+        .into_iter()
+        .filter(|item| {
+            let x_pt = f64::from(item.transform.tx / PX_PER_PT);
+            let y_pt = f64::from(item.transform.ty / PX_PER_PT);
+            bounds_pt.contains(ui_core::geometry::Point::new(x_pt, y_pt))
+        })
+        .collect()
+}
+
 /// Цвета экрана по умолчанию: белый текст и жёлтый «ручного».
 pub fn colors() -> (DisplayColor, DisplayColor) {
     let tokens = UiKitTokens::default();

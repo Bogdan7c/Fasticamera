@@ -1,7 +1,7 @@
 //! Намерения экрана наружу. Экран ничего не вызывает — эффекты исполняет приложение
 //! (`fasticamera-app`): камеру, сервис снимка, хаптику, галерею и рендер.
 
-use camera_contract::control::{ExposureBias, WhiteBalanceSetting};
+use camera_contract::control::{ExposureBias, ManualExposureAdjustment, WhiteBalanceSetting};
 use camera_contract::three_a::SensorPoint;
 use camera_contract::white::{WhiteAdjustment, WhiteSourceId};
 use camera_contract::zoom::LensIntent;
@@ -44,6 +44,8 @@ pub enum ScreenCameraIntent {
     /// `set_exposure_pause`: пауза автоэкспозиции на время CALIBRATE (08d). Та же модель уровня через
     /// `ScreenState::exposure_tracking_hold()`, не одноразовое событие.
     HoldExposureTracking(ExposureTrackingHold),
+    /// `adjust_exposure`: точечная правка выдержки, ISO или сброс обеих осей в `Auto` (08e).
+    AdjustExposure(ManualExposureAdjustment),
 }
 
 /// Намерение наружу. С сессии 13 не `Copy`: кадрирование несёт общий каталог зума (`Arc`).

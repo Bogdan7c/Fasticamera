@@ -231,6 +231,7 @@ impl CameraEngine {
                     generation,
                     configured,
                     repeating: None,
+                    slow_pipeline: super::slow_pipeline::SlowShutterPipeline::default(),
                 });
                 Ok(())
             }
@@ -370,6 +371,21 @@ impl CameraEngine {
     }
 
     fn start_repeating(&mut self, request: RepeatingRequest, now: Instant) -> Result<(), Halt> {
+        let should_flush = self.session.as_ref().is_some_and(|session| {
+            session.repeating.is_some()
+                && !self.three_a.has_active_bracket()
+                && !self.flash.in_progress()
+                && session.slow_pipeline.should_flush_for(request.controls.exposure)
+        });
+        if should_flush {
+            if let Err(failure) = self.backend.abort_captures() {
+                return Err(self.fail_from_request_failure(failure, now));
+            }
+            if let Some(session) = &mut self.session {
+                session.repeating = None;
+                session.slow_pipeline.note_flushed(request.controls.exposure);
+            }
+        }
         // Защита от мерцания — до запроса: бэкенд строит режим ANTIBANDING из неё (вендорский AE).
         self.backend.set_flicker_protection(request.flicker);
         match self.backend.set_repeating_request(request.intent, &request.controls) {
@@ -378,6 +394,7 @@ impl CameraEngine {
                     return Ok(());
                 };
                 session.repeating = Some(request);
+                session.slow_pipeline.note_submitted(request.controls.exposure);
                 let stream = session.configured.clone();
                 self.reconfiguring = false;
                 self.transition(CameraState::Streaming { stream });
@@ -394,6 +411,7 @@ impl CameraEngine {
             Ok(()) => {
                 if let Some(session) = &mut self.session {
                     session.repeating = None;
+                    session.slow_pipeline.reset();
                 }
                 self.end_three_a_stream();
                 self.settle_opened()

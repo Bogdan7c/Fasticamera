@@ -7,7 +7,7 @@ use ui_core::geometry::{Point, Rect};
 use ui_core::time::MotionPreference;
 use ui_draw::draw_list::DrawList;
 use ui_draw::shape::ShapeGeometry;
-use ui_kit::tokens::UiKitTokens;
+use ui_kit::tokens::{TextRoleKind, UiKitTokens};
 
 use super::test_rig::*;
 use super::white_test_support::*;
@@ -77,6 +77,12 @@ fn the_right_button_is_a_44_pt_circle_at_the_shutter_height_between_shutter_and_
     );
 }
 
+fn white_unit_at(list: &DrawList, center_x_pt: f64) -> bool {
+    texts_of(list, crate::white_display::KELVIN_UNIT, TextRoleKind::StripUnit)
+        .into_iter()
+        .any(|text| (text.transform.tx - px(center_x_pt)).abs() < px(20.0))
+}
+
 #[test]
 fn the_left_side_mirrors_the_button_around_the_shutter() {
     let mut rig = Rig::with(config_with_side(WhiteButtonSide::Left), MotionPreference::Full);
@@ -84,7 +90,9 @@ fn the_left_side_mirrors_the_button_around_the_shutter() {
     let shutter = rig.shutter_center();
     let (x, _) = white_circle(&rig.last, shutter.x - 92.0).expect("круг слева");
     assert!(near(x, px(shutter.x - 92.0), 0.5));
-    assert!(white_circle(&rig.last, shutter.x + 92.0).is_none(), "справа круга нет");
+    assert!(white_unit_at(&rig.last, shutter.x - 92.0), "подпись белого слева");
+    // Справа теперь стоит капля выдержки/ISO (сессия 08e), а не кнопка белого.
+    assert!(!white_unit_at(&rig.last, shutter.x + 92.0), "справа кнопки белого нет");
     assert!((targets(&rig).button.center().x - (shutter.x - 92.0)).abs() < 1e-9);
 }
 

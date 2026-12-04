@@ -310,6 +310,7 @@ impl CameraEngine {
             Some(revert.from)
         };
         self.reset_point_for_camera_change();
+        self.clamp_manual_exposure_for_camera_change();
         self.retarget_reconfiguring_state();
         self.lens.revert_reconcile_pending = true;
         Halt

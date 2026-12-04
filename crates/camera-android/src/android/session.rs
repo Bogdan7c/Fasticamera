@@ -340,6 +340,19 @@ impl ActiveSession {
         }
     }
 
+    /// Срочно отменяет поставленные в очередь и выполняющиеся запросы сессии, чтобы следующий
+    /// повторяющийся запрос (например, возврат с `1 s` на `Auto`) сработал без ожидания длинной очереди.
+    pub(super) fn abort_captures(&mut self) -> Result<(), RequestFailure> {
+        // SAFETY: сессия жива и принадлежит нам.
+        let status = unsafe { ndk::ACameraCaptureSession_abortCaptures(self.handle.raw.as_ptr()) };
+        if status == tags::STATUS_OK {
+            self.repeating_active = false;
+            Ok(())
+        } else {
+            Err(request_failure("ACameraCaptureSession_abortCaptures", status))
+        }
+    }
+
     /// Закрывает сессию и останавливает приём кадров, но читатели не отбрасывает, а отдаёт вызывающему:
     /// отложить RAW-читатель (а потом удалить) и удалить вспомогательный можно только после того, как
     /// устройство отпустило окна (следующая сессия или закрытие устройства).

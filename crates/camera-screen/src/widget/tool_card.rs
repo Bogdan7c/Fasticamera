@@ -41,6 +41,8 @@ use super::exposure_ruler::ExposureRuler;
 use super::intent::{ButtonId, ScreenGesture};
 use super::kit::SceneKit;
 use super::layers::{DrawLayers, Layer, VisualIndex};
+use super::manual_exposure_card::ManualExposureCardWidget;
+use super::manual_exposure_card_site::ManualExposureCardSite;
 use super::side_button::{IconTurn, SideButton, SideButtonLook};
 use super::text_runs::{TextRuns, displayable_text};
 use super::tool_card_content::{
@@ -127,6 +129,8 @@ pub(crate) struct ToolCardWidget {
     shown: Option<ShownCard>,
     /// Содержимое белой карточки (свой узел высотой в белую карточку).
     white: WhiteCardWidget,
+    /// Содержимое карточки «Выдержка + ISO» (свой узел увеличенной высоты).
+    manual_exposure: ManualExposureCardWidget,
     /// Ось, выбранная на белой карточке (читается из состояния в `sync`, чтобы жест не ходил за состоянием).
     white_axis: WhiteAxis,
     /// Узел-метка: его сдвиг по вертикали = на сколько рамка стекла выше обычной (минус pt). Никаких касаний.
@@ -170,8 +174,10 @@ impl ToolCardWidget {
             IconTurn::FollowsPhone,
         )?;
         kit.set_interactive(node, false)?;
-        // Белая карточка и метка высоты — после обычной: выше в хит-тесте.
+        // Белая карточка, карточка выдержки/ISO и метка высоты — после обычной: выше в хит-тесте.
         let white = WhiteCardWidget::build(kit, ctx, parent, WhiteCardSite::photo(ctx.geometry))?;
+        let manual_exposure =
+            ManualExposureCardWidget::build(kit, ctx, parent, ManualExposureCardSite::photo(ctx.geometry))?;
         let extra_node = kit.add_node(parent, "card_extra", card_rect, ctx.geometry.screen())?;
         kit.set_interactive(extra_node, false)?;
         Ok(Self {
@@ -186,6 +192,7 @@ impl ToolCardWidget {
             open_wanted: false,
             shown: None,
             white,
+            manual_exposure,
             white_axis: WhiteAxis::default(),
             extra_node,
             extra_target_pt: 0.0,
@@ -219,7 +226,8 @@ impl ToolCardWidget {
             _ => Ok(self.options.handle_gesture(event, out)?
                 || self.styles.handle_gesture(kit, event, &mut out.actions)?
                 || self.ruler.handle_gesture(event)?
-                || self.white.handle_gesture(kit, event, self.white_axis, out)?),
+                || self.white.handle_gesture(kit, event, self.white_axis, out)?
+                || self.manual_exposure.handle_gesture(kit, event, out)?),
         }
     }
 
@@ -287,8 +295,11 @@ impl ToolCardWidget {
         self.ruler.sync(ctx)?;
         self.white_axis = ctx.state.white().axis();
         let open_tool = open_card_tool(ctx.state);
-        // Шкалы белого следуют за фактами всегда; касания включены, только пока открыта именно белая карточка.
+        // Шкалы белого и ручной выдержки/ISO следуют за фактами всегда; касания включены, пока открыта
+        // соответствующая карточка.
         self.white.sync(kit, ctx, open_tool == Some(ToolId::White))?;
+        self.manual_exposure
+            .sync(kit, ctx, open_tool == Some(ToolId::ManualExposure))?;
         let Some(tool) = open_tool else {
             if self.open_wanted {
                 self.open_wanted = false;
@@ -310,8 +321,9 @@ impl ToolCardWidget {
             LeftButtonFace::Close
         };
         self.refresh_shown(ctx, tool, left_face);
-        // У белой карточки свой узел и своя «×»: узел обычной карточки под ней касаний не ловит.
-        let standard_card = tool != ToolId::White;
+        // У белой карточки и карточки «Выдержка + ISO» свой узел и своя «×»: узел обычной карточки под ними
+        // касаний не ловит.
+        let standard_card = !matches!(tool, ToolId::White | ToolId::ManualExposure);
         kit.set_interactive(self.node, standard_card)?;
         kit.set_interactive(self.left.button.node(), standard_card)?;
         let is_exposure = tool == ToolId::Exposure;
@@ -433,6 +445,7 @@ impl ToolCardWidget {
     pub(crate) fn advance(&mut self, ctx: &Ctx<'_>, out: &mut Outputs) {
         self.ruler.advance(ctx, out);
         self.white.advance(ctx, out);
+        self.manual_exposure.advance(ctx, out);
         if let Some(morph) = &mut self.morph {
             morph.advance(ctx.now);
             let _lifecycle = morph.drain_events();
@@ -477,6 +490,13 @@ impl ToolCardWidget {
             // У белой карточки своё содержимое (заголовка и крупного значения нет): растёт вместе со стеклом.
             let growth = self.white_growth();
             return self.white.draw(ctx, visuals, layers, texts, (alpha * growth, slide_px));
+        }
+        if shown.tool == ToolId::ManualExposure {
+            // Карточка «Выдержка + ISO» растёт вместе со стеклом, как и белая карточка.
+            let growth = self.white_growth();
+            return self
+                .manual_exposure
+                .draw(ctx, visuals, layers, texts, (alpha * growth, slide_px));
         }
         self.draw_texts(ctx, layers, texts, shown, alpha, slide_px)?;
         if shown.tool == ToolId::Exposure {
@@ -596,6 +616,11 @@ impl ToolCardWidget {
     /// Сколько значений или пределов шкал белого отвергнуто как невозможные.
     pub(crate) fn invalid_white_values(&self) -> u64 {
         self.white.invalid_values()
+    }
+
+    /// Сколько значений или пределов шкал выдержки/ISO отвергнуто как невозможные.
+    pub(crate) fn invalid_manual_exposure_values(&self) -> u64 {
+        self.manual_exposure.invalid_values()
     }
 
     #[cfg(test)]

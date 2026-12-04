@@ -46,6 +46,7 @@ mod lens_switch;
 mod live_settings;
 mod reconcile;
 mod recovery;
+mod slow_pipeline;
 mod standby;
 mod three_a;
 mod white;
@@ -111,6 +112,7 @@ struct LiveSession {
     generation: SessionGeneration,
     configured: ConfiguredStream,
     repeating: Option<RepeatingRequest>,
+    slow_pipeline: slow_pipeline::SlowShutterPipeline,
 }
 
 /// Шаг доведения остановлен (ошибка или ожидание): дальше идти нельзя. Состояние ошибки
@@ -199,6 +201,10 @@ impl CameraBackend for DeadBackend {
     }
 
     fn stop_repeating(&mut self) -> Result<(), crate::backend::RequestFailure> {
+        Ok(())
+    }
+
+    fn abort_captures(&mut self) -> Result<(), crate::backend::RequestFailure> {
         Ok(())
     }
 

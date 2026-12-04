@@ -70,6 +70,7 @@ impl CameraEngine {
             CameraCommand::StopStreaming => self.decide_stop_streaming(),
             CameraCommand::SwitchTo { role } => self.decide_switch_to(*role, RetargetCause::Command, now),
             CameraCommand::ApplyControls { controls } => self.decide_apply_controls(*controls),
+            CameraCommand::AdjustExposure { adjustment } => self.decide_adjust_exposure(*adjustment),
             CameraCommand::FocusAndExposeAt { point } => self.decide_point_of_interest(id, *point, AeAfLock::Unlocked),
             CameraCommand::LockFocusAndExposureAt { point } => {
                 self.decide_point_of_interest(id, *point, AeAfLock::Locked)
@@ -137,6 +138,7 @@ impl CameraEngine {
         }
         self.desired.target = Some(target.clone());
         self.reset_point_for_camera_change();
+        self.clamp_manual_exposure_for_camera_change();
         self.note_lens_target_changed(&descriptor.id, RetargetCause::Command, now);
         CommandOutcome::Accepted
     }
@@ -204,6 +206,7 @@ impl CameraEngine {
         }
         self.desired.target = Some(target);
         self.reset_point_for_camera_change();
+        self.clamp_manual_exposure_for_camera_change();
         self.note_lens_target_changed(&descriptor.id, cause, now);
         CommandOutcome::Accepted
     }
@@ -256,6 +259,7 @@ impl CameraEngine {
             | CameraCommand::StartStreaming { .. }
             | CameraCommand::StopStreaming
             | CameraCommand::ApplyControls { .. }
+            | CameraCommand::AdjustExposure { .. }
             | CameraCommand::FocusAndExposeAt { .. }
             | CameraCommand::LockFocusAndExposureAt { .. }
             | CameraCommand::ResetPointOfInterest

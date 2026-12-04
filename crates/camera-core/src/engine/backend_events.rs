@@ -78,6 +78,12 @@ impl CameraEngine {
                     // `Unknown` считаем как поток: так он был до 08, и это большинство кадров.
                     if matches!(result.three_a.origin, RequestOrigin::Repeating | RequestOrigin::Unknown) {
                         self.cadence.record_completed(result);
+                        if let Some(session_state) = self.session.as_mut() {
+                            let repeating = session_state.repeating.map(|req| req.controls.exposure);
+                            session_state
+                                .slow_pipeline
+                                .observe_completed(result.exposure_time, repeating);
+                        }
                         self.note_stable_frame();
                         self.note_lens_frame(now);
                         self.note_white_stream_frame(result, now);

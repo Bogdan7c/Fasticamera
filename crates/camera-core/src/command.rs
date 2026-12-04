@@ -2,7 +2,9 @@
 
 use camera_contract::auto_exposure::ExposureTrackingPause;
 use camera_contract::catalog::TargetUnavailable;
-use camera_contract::control::{CaptureIntent, ExposureBias, ExposureTime, ManualControl, WhiteBalanceSetting};
+use camera_contract::control::{
+    CaptureIntent, ExposureBias, ExposureTime, ManualControl, ManualExposureAdjustment, WhiteBalanceSetting,
+};
 use camera_contract::flash::FlashShotId;
 use camera_contract::ids::{CameraTarget, LensRole};
 use camera_contract::stream::StreamMode;
@@ -48,6 +50,11 @@ pub enum CameraCommand {
     /// событием `ControlsAdjusted` и в снимке, а не молча.
     ApplyControls {
         controls: ManualControl,
+    },
+    /// Точечная правка выдержки или ISO (сессия 08e): меняет только одну ось (или сбрасывает обе в `Auto`),
+    /// не трогая фокус, EV и вторую ось.
+    AdjustExposure {
+        adjustment: ManualExposureAdjustment,
     },
     /// Тап: однократный фокус и замер в точке (iOS: жёлтый квадрат). Номер тапа — номер
     /// этой команды (`PointRequestId` = `CommandId`). Снимает блокировку AE/AF.
@@ -170,6 +177,7 @@ impl CameraCommand {
             CameraCommand::StopStreaming => "stop_streaming",
             CameraCommand::SwitchTo { .. } => "switch_to",
             CameraCommand::ApplyControls { .. } => "apply_controls",
+            CameraCommand::AdjustExposure { .. } => "adjust_exposure",
             CameraCommand::FocusAndExposeAt { .. } => "focus_and_expose_at",
             CameraCommand::LockFocusAndExposureAt { .. } => "lock_focus_and_exposure_at",
             CameraCommand::ResetPointOfInterest => "reset_point_of_interest",

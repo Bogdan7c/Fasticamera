@@ -190,6 +190,8 @@ pub struct ThreeAStatus {
     pub flash: FlashStatus,
     /// Потолок авто-выдержки в фото-режиме (сессия 08d; видео остаётся ограничено кадром).
     pub photo_auto_max_shutter: Duration,
+    /// Потолок ручной выдержки в фото-превью (сессия 08e; по умолчанию 1 с).
+    pub photo_manual_max_shutter: Duration,
     /// Белая: действующее значение и происхождение, заявка источнику, память (собирает `CameraEngine::status`).
     pub white: WhiteStatus,
 }
@@ -211,6 +213,7 @@ impl ThreeAStatus {
             photo_auto_max_shutter: Duration::from_millis(u64::from(
                 crate::three_a_own::OwnExposureConfig::default().photo_auto_max_shutter_ms,
             )),
+            photo_manual_max_shutter: crate::three_a_exposure_limits::DEFAULT_MANUAL_PREVIEW_SHUTTER_CAP,
             white: WhiteStatus::initial(),
         }
     }

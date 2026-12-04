@@ -70,6 +70,7 @@ pub enum BackendCall {
         shot: camera_contract::flash::FlashShotId,
     },
     StopRepeating,
+    AbortCaptures,
     CloseSession,
     CloseDevice,
     OpenStandbyDevice {
@@ -106,6 +107,7 @@ pub enum BackendMethod {
     SubmitBracket,
     SubmitFlashStill,
     StopRepeating,
+    AbortCaptures,
     CloseSession,
     CloseDevice,
     OpenStandbyDevice,
@@ -139,6 +141,7 @@ struct FakeState {
     configure_script: VecDeque<ConfigureStep>,
     request_script: VecDeque<Result<(), RequestFailure>>,
     stop_script: VecDeque<Result<(), RequestFailure>>,
+    abort_script: VecDeque<Result<(), RequestFailure>>,
     panic_script: VecDeque<BackendMethod>,
     calls: Vec<BackendCall>,
     device: Option<(CameraId, DeviceGeneration)>,
@@ -181,6 +184,7 @@ impl FakeBackendControl {
                 configure_script: VecDeque::new(),
                 request_script: VecDeque::new(),
                 stop_script: VecDeque::new(),
+                abort_script: VecDeque::new(),
                 panic_script: VecDeque::new(),
                 calls: Vec::new(),
                 device: None,
@@ -256,6 +260,11 @@ impl FakeBackendControl {
 
     pub fn push_stop_result(&self, result: Result<(), RequestFailure>) {
         self.lock().stop_script.push_back(result);
+    }
+
+    /// Следующий `abort_captures` вернёт этот итог.
+    pub fn push_abort_result(&self, result: Result<(), RequestFailure>) {
+        self.lock().abort_script.push_back(result);
     }
 
     /// Следующий вызов этого метода запаникует (для проверки перехвата паники движком).
@@ -561,6 +570,16 @@ impl CameraBackend for FakeCameraBackend {
         self.enter(BackendMethod::StopRepeating, BackendCall::StopRepeating);
         let mut state = self.control.lock();
         if let Some(scripted) = state.stop_script.pop_front() {
+            return scripted;
+        }
+        state.repeating = None;
+        Ok(())
+    }
+
+    fn abort_captures(&mut self) -> Result<(), RequestFailure> {
+        self.enter(BackendMethod::AbortCaptures, BackendCall::AbortCaptures);
+        let mut state = self.control.lock();
+        if let Some(scripted) = state.abort_script.pop_front() {
             return scripted;
         }
         state.repeating = None;

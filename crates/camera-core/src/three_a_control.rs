@@ -175,6 +175,11 @@ pub trait ExposureController: Send {
         PlanRefresh::Unchanged
     }
 
+    /// Потолок ручной выдержки фото-превью (сессия 08e); по умолчанию `DEFAULT_MANUAL_PREVIEW_SHUTTER_CAP`.
+    fn photo_manual_max_shutter(&self) -> std::time::Duration {
+        crate::three_a_exposure_limits::DEFAULT_MANUAL_PREVIEW_SHUTTER_CAP
+    }
+
     /// Сообщает исполнителю фактически поставленный план экспозиции, чтобы обновить
     /// состояние гистерезиса длинной выдержки (быстрые к/с ↔ удлинённая выдержка).
     fn note_applied_plan(&mut self, _plan: &ExposurePlan, _nominal_frame_duration: FrameDuration) {}

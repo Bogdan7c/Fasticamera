@@ -11,6 +11,7 @@ use camera_contract::three_a::{AeAfLock, PointOfInterest};
 use camera_contract::zoom::ZoomCatalog;
 
 use crate::exposure::ExposureRangeFact;
+use crate::manual_exposure_facts::ManualExposureFacts;
 use crate::viewfinder_map::StreamGeometry;
 use crate::white_facts::WhiteFacts;
 
@@ -143,6 +144,8 @@ pub struct CameraFacts {
     pub flash: FlashAvailability,
     /// Белое: действующее значение, пределы, ожидание и исход команды «взять» (white-balance 02).
     pub white: WhiteFacts,
+    /// Ручные/живые выдержка и ISO, текущий режим (`AUTO / S / ISO / M`) и диапазоны активной камеры (08e).
+    pub manual_exposure: ManualExposureFacts,
 }
 
 impl CameraFacts {
@@ -157,6 +160,7 @@ impl CameraFacts {
         lens: LensFacts::NONE,
         flash: FlashAvailability::Unavailable,
         white: WhiteFacts::STARTING,
+        manual_exposure: ManualExposureFacts::STARTING,
     };
 }
 

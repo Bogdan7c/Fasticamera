@@ -133,6 +133,16 @@ pub enum WhiteButtonSide {
     Left,
 }
 
+impl WhiteButtonSide {
+    /// Противоположная сторона от затвора (где всегда стоит капля выдержки, сессия 08e).
+    pub const fn opposite(self) -> Self {
+        match self {
+            Self::Right => Self::Left,
+            Self::Left => Self::Right,
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for WhiteButtonSide {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let word = String::deserialize(deserializer)?;

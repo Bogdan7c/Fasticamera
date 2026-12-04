@@ -167,6 +167,29 @@ impl CalibrationLayout {
         self.carousel_center
     }
 
+    /// Прямоугольник укороченной справа капсулы режимов в `CALIBRATE` (глазные координаты).
+    ///
+    /// Левый край совпадает с полной капсулой (оставляя видимой подпись «PHOTO»), а правый обрезается
+    /// на расстоянии `right_half_pt` от `carousel_center.x` сразу после пилюли `[ CALIBRATE ]`.
+    pub fn trimmed_mode_capsule(&self, full_capsule: Size, right_half_pt: f64) -> Rect {
+        let left_x = self.carousel_center.x - full_capsule.width / 2.0;
+        let right_x = self.carousel_center.x + right_half_pt.min(full_capsule.width / 2.0);
+        Rect::from_xywh(
+            left_x,
+            self.carousel_center.y - full_capsule.height / 2.0,
+            (right_x - left_x).max(0.0),
+            full_capsule.height,
+        )
+    }
+
+    /// Прямоугольник видимой капсулы выдержки/ISO в нижнем ряду `CALIBRATE` (глазные координаты),
+    /// отцентрованный в просвете между укороченной капсулой режимов и кнопкой меню `( ⋯ )`.
+    pub fn exposure_capsule_slot(&self, trimmed_capsule: Rect, menu_button_width_pt: f64, capsule_size: Size) -> Rect {
+        let menu_left_x = self.menu_button_center.x - menu_button_width_pt / 2.0;
+        let center_x = (trimmed_capsule.max_x() + menu_left_x) / 2.0;
+        Rect::centered_at(Point::new(center_x, self.carousel_center.y), capsule_size)
+    }
+
     /// Поворот всего содержимого раздела относительно поверхности, градусы по часовой.
     pub fn rotation_clockwise_degrees(&self) -> f32 {
         icon_rotation_clockwise_degrees(self.eye.orientation())

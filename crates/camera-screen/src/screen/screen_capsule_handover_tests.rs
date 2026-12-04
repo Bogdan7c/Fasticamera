@@ -42,7 +42,7 @@ struct LabelTrace {
     flip_frame: usize,
 }
 
-/// Положение подписи `label` вдоль её оси относительно центра капсулы режимов, px; `None` — подписи нет в кадре.
+/// Положение подписи `label` вдоль её оси относительно центра карусели, px; `None` — подписи нет в кадре.
 fn label_position(list: &DrawList, label: &str) -> Option<f32> {
     let capsule = panel_members(list).into_iter().find(|(shape, ..)| {
         matches!(shape, ShapeGeometry::Capsule { size } if size.height > px(40.0) && size.height < px(60.0))
@@ -51,10 +51,22 @@ fn label_position(list: &DrawList, label: &str) -> Option<f32> {
     // Ось строки: образ локальной оси x (столбец `a`, `c` преобразования) (в повёрнутом разделе это глазная горизонталь).
     let axis_length = text.transform.a.hypot(text.transform.c);
     let (axis_x, axis_y) = (text.transform.a / axis_length, text.transform.c / axis_length);
+    let config = ScreenConfig::default();
+    let full_width_pt = config.widgets.bottom.capsule_width_pt;
+    let right_half_pt = config.calibration.widgets.calibrate_capsule_right_half_pt;
+    // В CALIBRATE капсула укорочена справа: её центр сдвинут влево относительно центра карусели.
+    let trimmed = matches!(capsule.0, ShapeGeometry::Capsule { size } if size.width < px(full_width_pt - 5.0));
+    let shift_px = if trimmed {
+        px((full_width_pt * 0.5 - right_half_pt) * 0.5)
+    } else {
+        0.0
+    };
+    let carousel_x = capsule.1 + shift_px * axis_x;
+    let carousel_y = capsule.2 + shift_px * axis_y;
     let half_width = text.run.advance_px / 2.0;
     let centre_x = text.transform.tx + axis_x * half_width;
     let centre_y = text.transform.ty + axis_y * half_width;
-    Some((centre_x - capsule.1) * axis_x + (centre_y - capsule.2) * axis_y)
+    Some((centre_x - carousel_x) * axis_x + (centre_y - carousel_y) * axis_y)
 }
 
 /// Ведёт палец от `from` на `delta` (pt поверхности), записывая подпись `label` после каждого кадра; затем ждёт

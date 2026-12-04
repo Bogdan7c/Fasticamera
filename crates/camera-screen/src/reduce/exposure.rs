@@ -35,6 +35,9 @@ pub(super) fn on_drag(ctx: &mut Ctx<'_>, requested: ExposureBias, at: MonotonicN
 /// Только срок индикатора: значение EV не трогается и камере ничего не уходит (никакого эха). Если
 /// индикатор уже скрыт, действие ничего не оживляет — скрытый индикатор возвращает только новый тап.
 pub(super) fn on_sun_held(ctx: &mut Ctx<'_>, at: MonotonicNanos) -> ActionOutcome {
+    if ctx.state.facts.manual_exposure.is_fully_manual() {
+        return ActionOutcome::Rejected(Rejection::ExposureUnsupported);
+    }
     ctx.state.focus.keep_alive(at);
     ActionOutcome::Applied
 }
@@ -81,6 +84,9 @@ pub(super) fn send_current_bias(ctx: &mut Ctx<'_>) {
 fn check_adjustable(ctx: &Ctx<'_>) -> Option<Rejection> {
     if ctx.state.facts.presence != CameraPresence::Live {
         return Some(Rejection::CameraNotLive);
+    }
+    if ctx.state.facts.manual_exposure.is_fully_manual() {
+        return Some(Rejection::ExposureUnsupported);
     }
     if !ctx.state.exposure.limits().is_adjustable() {
         return Some(Rejection::ExposureUnsupported);

@@ -20,6 +20,7 @@
 
 mod card;
 mod card_morph;
+mod exposure_card;
 mod white_card;
 
 use ui_core::geometry::{Point, Rect};
@@ -28,6 +29,7 @@ use ui_core::id::NodeId;
 use ui_kit::pan::PanUpdate;
 
 use self::card::MenuCard;
+use self::exposure_card::SectionExposureCard;
 use self::white_card::SectionWhiteCard;
 use super::host::RootHost;
 use super::space::SectionSpace;
@@ -49,6 +51,8 @@ pub(super) struct SectionCards {
     card: MenuCard,
     /// В куче: карточка несёт две шкалы и ряд кнопок, а `Stage` лежит на стеке целиком (тесты со многими экранами).
     white: Box<SectionWhiteCard>,
+    /// Карточка «Выдержка + ISO» в разделе: две логарифмические шкалы и кнопки `Auto` для каждой оси.
+    exposure: Box<SectionExposureCard>,
     /// Последнее смещение пальца по глазной вертикали за идущий свайп, pt (вниз — положительное).
     close_drag_dy: f64,
 }
@@ -71,6 +75,7 @@ impl SectionCards {
         kit.set_interactive(scrim, false)?;
         let card = MenuCard::build(kit, ctx, (&eye, space), (root, root_frame))?;
         let white = Box::new(SectionWhiteCard::build(kit, ctx, (&eye, space), root)?);
+        let exposure = Box::new(SectionExposureCard::build(kit, ctx, (&eye, space), root)?);
         Ok(Self {
             space: *space,
             root,
@@ -78,6 +83,7 @@ impl SectionCards {
             scrim,
             card,
             white,
+            exposure,
             close_drag_dy: 0.0,
         })
     }
@@ -89,12 +95,16 @@ impl SectionCards {
             SectionCard::Closed => None,
             SectionCard::Presets => Some(self.card.rect().min_y()),
             SectionCard::White => Some(self.white.rect().min_y()),
+            SectionCard::ManualExposure => Some(self.exposure.rect().min_y()),
         }
     }
 
     /// Лежит ли какая-нибудь карточка над нижним рядом (в том числе пока растворяется): ряд не рисуется.
     pub(super) fn covers_bottom_row(&self, ctx: &Ctx<'_>) -> bool {
-        ctx.state.calibration().card() != SectionCard::Closed || self.card.is_visible(ctx) || self.white.is_visible(ctx)
+        ctx.state.calibration().card() != SectionCard::Closed
+            || self.card.is_visible(ctx)
+            || self.white.is_visible(ctx)
+            || self.exposure.is_visible(ctx)
     }
 
     /// Нужны ли кадры из-за карточки белого (мерцание «Phone», тряска).
@@ -105,6 +115,11 @@ impl SectionCards {
     /// Сколько значений шкал белого не стали белым (диагностика).
     pub(super) fn invalid_white_values(&self) -> u64 {
         self.white.invalid_values()
+    }
+
+    /// Сколько значений шкал выдержки/ISO не приняты (диагностика).
+    pub(super) fn invalid_manual_exposure_values(&self) -> u64 {
+        self.exposure.invalid_values()
     }
 
     /// Имена пресетов, не поместившиеся в ряд карточки (диагностика).
@@ -131,7 +146,9 @@ impl SectionCards {
                 self.handle_close_pan(event, out)?;
                 Ok(true)
             }
-            _ => Ok(self.card.handle_gesture(kit, event, out)? || self.white.handle_gesture(kit, event, ctx, out)?),
+            _ => Ok(self.card.handle_gesture(kit, event, out)?
+                || self.white.handle_gesture(kit, event, ctx, out)?
+                || self.exposure.handle_gesture(kit, event, out)?),
         }
     }
 
@@ -159,12 +176,14 @@ impl SectionCards {
     pub(super) fn sync(&mut self, kit: &mut SceneKit, ctx: &Ctx<'_>) -> Result<(), WidgetError> {
         kit.set_interactive(self.scrim, ctx.state.calibration().card() != SectionCard::Closed)?;
         self.card.sync(kit, ctx)?;
-        self.white.sync(kit, ctx)
+        self.white.sync(kit, ctx)?;
+        self.exposure.sync(kit, ctx)
     }
 
     pub(super) fn advance(&mut self, ctx: &Ctx<'_>, out: &mut Outputs) {
         self.card.advance(ctx);
         self.white.advance(ctx, out);
+        self.exposure.advance(ctx, out);
     }
 
     /// Рисует карточки поверх всего раздела.
@@ -181,6 +200,7 @@ impl SectionCards {
         let mut card_layers = DrawLayers::default();
         self.card.draw(ctx, (visuals, &host), &mut card_layers, texts)?;
         self.white.draw(ctx, (visuals, &host), &mut card_layers, texts)?;
+        self.exposure.draw(ctx, (visuals, &host), &mut card_layers, texts)?;
         layers.stack_on_top(card_layers);
         Ok(())
     }

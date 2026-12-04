@@ -102,16 +102,22 @@ impl ThreeAEngine {
             flash: FlashStatus::default(),
             // Потолок авто-выдержки фото хранит `CameraEngine` и подставляет в `three_a_status`.
             photo_auto_max_shutter: std::time::Duration::ZERO,
+            photo_manual_max_shutter: self.exposure.photo_manual_max_shutter(),
             // Белую собирает `CameraEngine::status`: её владелец — не 3A.
             white: WhiteStatus::initial(),
         }
     }
 
     /// Ближайший срок таймеров 3A (итог тапа, результаты серии).
-    pub(super) fn next_deadline(&self) -> Option<Instant> {
+    pub(in crate::engine) fn next_deadline(&self) -> Option<Instant> {
         let focus = self.focus_settle_deadline.map(|(_, deadline)| deadline);
         let bracket = self.bracket.as_ref().and_then(BracketRun::deadline);
         [focus, bracket].into_iter().flatten().min()
+    }
+
+    /// Есть ли активная серия с брекетингом (пока не завершена, сбрасывать очередь нельзя).
+    pub(in crate::engine) fn has_active_bracket(&self) -> bool {
+        self.bracket.is_some()
     }
 
     /// Состояние нашего AE для снимка (см. [`refine_progress`]).
@@ -146,6 +152,11 @@ impl ThreeAEngine {
         max_shutter: std::time::Duration,
     ) -> crate::three_a_control::PlanRefresh {
         self.exposure.set_photo_auto_max_shutter(max_shutter)
+    }
+
+    /// Потолок ручной выдержки фото-превью (сессия 08e).
+    pub(in crate::engine) fn photo_manual_max_shutter(&self) -> std::time::Duration {
+        self.exposure.photo_manual_max_shutter()
     }
 
     /// Пауза слежения нашего AE (раздел CALIBRATE) — в ящик рендера и исполнителю.

@@ -24,6 +24,12 @@ pub struct CalibrationTouchTargets {
     pub band_dots: Vec<Point>,
     /// Центр капсулы белого в полоске прибора (решение 290).
     pub white_capsule: Option<Point>,
+    /// Центр капсулы ручной выдержки и ISO в нижнем ряду `CALIBRATE` (сессия 08e).
+    pub exposure_capsule: Option<Point>,
+    /// Центр шкалы выдержки карточки «Выдержка + ISO» в `CALIBRATE`.
+    pub manual_shutter_ruler: Option<Point>,
+    /// Центр шкалы ISO карточки «Выдержка + ISO» в `CALIBRATE`.
+    pub manual_iso_ruler: Option<Point>,
     /// Центры чисел осей карточки белого: Кельвины, потом оттенок. Карточка закрыта — узлы стоят на месте, но
     /// касаний не ловят: сначала откройте её тапом по капсуле.
     pub white_axis_numbers: Vec<Point>,
@@ -48,6 +54,9 @@ impl CameraScreen {
             resets: stage.node_centers("calib_reset"),
             band_dots: stage.node_centers("calib_band_dot"),
             white_capsule: stage.node_centers("calib_white_capsule").first().copied(),
+            exposure_capsule: stage.node_centers("calib_exposure_capsule").first().copied(),
+            manual_shutter_ruler: stage.node_centers("manual_shutter_ruler").first().copied(),
+            manual_iso_ruler: stage.node_centers("manual_iso_ruler").first().copied(),
             white_axis_numbers: stage.node_centers("white_axis"),
             white_row: stage.node_centers("white_light"),
             white_ruler: stage.node_centers("white_ruler").first().copied(),

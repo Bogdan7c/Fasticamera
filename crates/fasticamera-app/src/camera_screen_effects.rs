@@ -45,6 +45,7 @@ use shell_contract::text_input::TextPurpose;
 
 use crate::app_settings::SettingsRuntime;
 use crate::camera_exposure_hold::ExposureHoldLink;
+use crate::camera_manual_exposure_effects::{ManualExposureEffects, PendingManualExposure};
 use crate::camera_screen_capture::{CaptureService, SubmitOutcome, SubmitRejection};
 use crate::camera_white_effects::{ManualWhiteEdit, PendingWhite, WhiteEffects};
 use crate::camera_white_hold::WhiteHoldLink;
@@ -108,6 +109,7 @@ impl CameraIntentPort for HandleCameraPort {
                 ExposureTrackingHold::Running => ExposureTrackingPause::Running,
                 ExposureTrackingHold::PausedForCalibration => ExposureTrackingPause::Paused,
             }),
+            ScreenCameraIntent::AdjustExposure(adjustment) => self.handle.adjust_exposure(adjustment),
         };
         match sent {
             Ok(command) => CameraIntentOutcome::Sent(command),
@@ -161,6 +163,8 @@ pub struct EffectExecutor {
     pending_exposure_bias: Option<ExposureBias>,
     /// Ручное белое: отложенные правки и счётчики (см. [`WhiteEffects`]).
     white: WhiteEffects,
+    /// Ручная выдержка и ISO: отложенные правки и счётчики (сессия 08e).
+    manual_exposure: ManualExposureEffects,
     /// Пауза слежения за белым: желаемое против принятого (см. [`WhiteHoldLink`]).
     white_hold: WhiteHoldLink,
     /// Пауза автоэкспозиции в CALIBRATE: желаемое против принятого (см. [`ExposureHoldLink`]).
@@ -196,6 +200,7 @@ impl EffectExecutor {
             frame_time: MonotonicNanos::from_nanos(0),
             pending_exposure_bias: None,
             white: WhiteEffects::default(),
+            manual_exposure: ManualExposureEffects::default(),
             white_hold: WhiteHoldLink::default(),
             exposure_hold: ExposureHoldLink::default(),
             settings: None,
@@ -292,6 +297,16 @@ impl EffectExecutor {
         self.white.resend_pending(self.targets.camera.as_ref());
     }
 
+    /// Отложенные правки ручной выдержки/ISO, которые движок ещё не принял.
+    pub fn pending_manual_exposure(&self) -> PendingManualExposure {
+        self.manual_exposure.pending()
+    }
+
+    /// Досылает ручную выдержку и ISO при полной очереди движка (каждый кадр до новых эффектов).
+    pub fn resend_pending_manual_exposure(&mut self) {
+        self.manual_exposure.resend_pending(self.targets.camera.as_ref());
+    }
+
     /// Каждый кадр: приводит паузу слежения за белым в движке к желанию экрана (см. [`WhiteHoldLink`]). Зовётся
     /// даже когда эффектов нет: уровень сверяется независимо от действий человека.
     pub fn drive_white_tracking_hold(&mut self, desired: WhiteTrackingHold) {
@@ -316,6 +331,7 @@ impl EffectExecutor {
     pub fn counters(&self) -> EffectCounters {
         EffectCounters {
             white: self.white.counters(),
+            manual_exposure: self.manual_exposure.counters(),
             white_hold: self.white_hold.counters(),
             exposure_hold: self.exposure_hold.counters(),
             settings: self
@@ -391,6 +407,10 @@ impl EffectExecutor {
                 self.exposure_hold.drive(hold, camera);
                 None
             }
+            ScreenCameraIntent::AdjustExposure(adjustment) => {
+                self.manual_exposure.run_adjustment(camera, adjustment);
+                None
+            }
             ScreenCameraIntent::FocusAndExposeAt(_)
             | ScreenCameraIntent::LockFocusAndExposureAt(_)
             | ScreenCameraIntent::ResetPointOfInterest
@@ -414,9 +434,10 @@ impl EffectExecutor {
             | ScreenCameraIntent::AdjustWhite(_)
             | ScreenCameraIntent::TakeWhite(_)
             | ScreenCameraIntent::FollowWhite(_)
-            // Паузу слежения ведёт `WhiteHoldLink` / `ExposureHoldLink` по уровню, не по эффекту.
+            // Паузу слежения ведёт `WhiteHoldLink` / `ExposureHoldLink` по уровню, ручную выдержку — `ManualExposureEffects`.
             | ScreenCameraIntent::HoldWhiteTracking(_)
-            | ScreenCameraIntent::HoldExposureTracking(_) => None,
+            | ScreenCameraIntent::HoldExposureTracking(_)
+            | ScreenCameraIntent::AdjustExposure(_) => None,
         };
         match self.targets.camera.deliver(intent) {
             CameraIntentOutcome::Sent(_) => {

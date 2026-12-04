@@ -40,8 +40,13 @@ use crate::modes::CaptureMode;
 pub(crate) enum CarouselHome {
     /// Нижний ряд экрана PHOTO.
     Screen,
-    /// Нижний ряд раздела калибровки: рамка капсулы и пространство раздела.
-    Section { frame: Rect, space: SectionSpace },
+    /// Нижний ряд раздела калибровки: рамка капсулы (может быть укорочена справа), координата X центра пилюли
+    /// («CALIBRATE» остаётся по центру ширины), и пространство раздела.
+    Section {
+        frame: Rect,
+        content_center_x: f64,
+        space: SectionSpace,
+    },
 }
 
 pub(crate) struct ModeCarouselWidget {
@@ -194,6 +199,14 @@ impl ModeCarouselWidget {
         }
     }
 
+    /// Горизонтальное смещение содержимого (пилюли и подписей) относительно геометрического центра рамки `self.frame`.
+    fn content_offset_x_pt(&self) -> f64 {
+        match self.home {
+            CarouselHome::Screen => 0.0,
+            CarouselHome::Section { content_center_x, .. } => content_center_x - self.frame.center().x,
+        }
+    }
+
     /// Тап по капсуле в точке `position` (pt, система рамки капсулы): режим под пальцем, а если мимо подписей —
     /// текущий.
     fn tapped_at(
@@ -202,9 +215,10 @@ impl ModeCarouselWidget {
         event: &GestureEvent<ScreenGesture>,
         out: &mut Outputs,
     ) -> Result<(), WidgetError> {
+        let content_center_x = self.frame.center().x + self.content_offset_x_pt();
         let index = self
             .carousel
-            .item_index_at(position.x - self.frame.center().x, event.time)
+            .item_index_at(position.x - content_center_x, event.time)
             .unwrap_or_else(|| self.carousel.selected_index());
         let outcome = self
             .carousel
@@ -319,14 +333,21 @@ impl ModeCarouselWidget {
     fn pill_width_pt(&self, ctx: &Ctx<'_>) -> f64 {
         match self.home {
             CarouselHome::Screen => ctx.geometry.mode_pill().size.width,
-            CarouselHome::Section { .. } => {
+            CarouselHome::Section {
+                frame,
+                content_center_x,
+                ..
+            } => {
                 let label_pt = self
                     .carousel
                     .entries()
                     .get(self.carousel.selected_index())
                     .map_or(0.0, |entry| entry.width_points);
-                (label_pt + 2.0 * ctx.config.calibration.widgets.mode_pill_padding_pt)
-                    .max(ctx.geometry.mode_pill().size.width)
+                let ideal = (label_pt + 2.0 * ctx.config.calibration.widgets.mode_pill_padding_pt)
+                    .max(ctx.geometry.mode_pill().size.width);
+                // Половина пилюли не вылезает за правый край укороченной капсулы.
+                let right_rim = (frame.max_x() - content_center_x - 4.0).max(0.0);
+                ideal.min(2.0 * right_rim)
             }
         }
     }
@@ -355,22 +376,33 @@ impl ModeCarouselWidget {
         // Слой тот же, что у стекла: подписи и пилюля по-прежнему поверх (порядок рисования не меняется).
         layers.push(Layer::Glass, item);
         let opacity = opacity_of_placement(&placement, "mode_labels")?;
-        // Пилюля выбранного режима стоит по центру капсулы: подписи едут под ней, как в камере iOS.
+        // Пилюля выбранного режима и карусель подписей центрируются по `content_center_x` даже если сама стеклянная
+        // капсула справа укорочена (сессия 08e в `CALIBRATE`).
+        let content_host =
+            ui_draw::transform::Affine2::translate(ctx.px.px(self.content_offset_x_pt()), 0.0).then(host);
         layers.push(
             Layer::Content,
-            Self::selected_pill(ctx, host, opacity, self.pill_width_pt(ctx)),
+            Self::selected_pill(ctx, content_host, opacity, self.pill_width_pt(ctx)),
         );
-        // Подписи ставит вид `ui-kit`: выбранная — `selected_label`, остальные — приглушённые. Окно — сама капсула:
-        // соседняя подпись гаснет у её края, а что не поместилось, режется ровно по стеклу (решение 232).
+        // Подписи ставит вид `ui-kit`: выбранная — `selected_label`, остальные — приглушённые. Левый край окна
+        // оставляет видимой «PHOTO», а справа всё режется ровно по стеклу (`capsule_rect`, решение 232).
+        let window_half_width_pt = match self.home {
+            CarouselHome::Screen => self.frame.size.width / 2.0,
+            CarouselHome::Section {
+                frame,
+                content_center_x,
+                ..
+            } => (content_center_x - frame.min_x()).max(0.0),
+        };
         let labels = carousel_items_in_window(
-            host,
+            content_host,
             opacity,
             &self.carousel,
             ctx.now,
             &self.labels,
             ctx.px,
             &ctx.tokens.colors,
-            self.frame.size.width / 2.0,
+            window_half_width_pt,
         )?;
         let Some(capsule_rect) = placement.screen_rect_px() else {
             return Ok(());

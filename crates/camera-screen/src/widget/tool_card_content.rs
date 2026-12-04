@@ -43,6 +43,7 @@ pub(crate) fn open_card_tool(state: &ScreenState) -> Option<ToolId> {
 pub(crate) fn tool_title(tool: ToolId) -> &'static str {
     match tool {
         ToolId::White => "WHITE",
+        ToolId::ManualExposure => "SHUTTER",
         ToolId::Timer => "TIMER",
         ToolId::Flash => "FLASH",
         ToolId::Aspect => "ASPECT",
@@ -111,6 +112,9 @@ pub(crate) fn card_value(state: &ScreenState, config: &ScreenConfig, tool: ToolI
         ToolId::White => {
             crate::white_display::kelvin_text(state.camera_facts().white.held.setting.temperature, &config.white)
         }
+        ToolId::ManualExposure => crate::manual_exposure_display::format_shutter_or_missing(
+            state.camera_facts().manual_exposure.displayed_shutter(),
+        ),
         ToolId::Live | ToolId::Styles | ToolId::Night | ToolId::Settings => String::new(),
     }
 }
@@ -134,7 +138,13 @@ fn icon(option: ToolOption, icon: IconId) -> OptionEntry {
 pub(crate) fn has_option_row(tool: ToolId) -> bool {
     match tool {
         ToolId::Timer | ToolId::Flash | ToolId::Aspect | ToolId::Raw | ToolId::Grid | ToolId::Level => true,
-        ToolId::White | ToolId::Exposure | ToolId::Live | ToolId::Styles | ToolId::Night | ToolId::Settings => false,
+        ToolId::White
+        | ToolId::ManualExposure
+        | ToolId::Exposure
+        | ToolId::Live
+        | ToolId::Styles
+        | ToolId::Night
+        | ToolId::Settings => false,
     }
 }
 
@@ -169,9 +179,13 @@ pub(crate) fn option_entries(timer: &crate::shutter::TimerConfig, tool: ToolId) 
         ToolId::Raw => off_on(ToolOption::Raw(RawCapture::Off), ToolOption::Raw(RawCapture::On)),
         ToolId::Grid => off_on(ToolOption::Grid(Aid::Off), ToolOption::Grid(Aid::On)),
         ToolId::Level => off_on(ToolOption::Level(Aid::Off), ToolOption::Level(Aid::On)),
-        ToolId::White | ToolId::Exposure | ToolId::Live | ToolId::Styles | ToolId::Night | ToolId::Settings => {
-            Vec::new()
-        }
+        ToolId::White
+        | ToolId::ManualExposure
+        | ToolId::Exposure
+        | ToolId::Live
+        | ToolId::Styles
+        | ToolId::Night
+        | ToolId::Settings => Vec::new(),
     }
 }
 
@@ -185,7 +199,13 @@ pub(crate) fn current_option(state: &ScreenState, tool: ToolId) -> Option<ToolOp
         ToolId::Aspect => Some(ToolOption::Aspect(settings.aspect)),
         ToolId::Grid => Some(ToolOption::Grid(state.settings_view().framing_aids().grid)),
         ToolId::Level => Some(ToolOption::Level(state.settings_view().framing_aids().level)),
-        ToolId::White | ToolId::Exposure | ToolId::Live | ToolId::Styles | ToolId::Night | ToolId::Settings => None,
+        ToolId::White
+        | ToolId::ManualExposure
+        | ToolId::Exposure
+        | ToolId::Live
+        | ToolId::Styles
+        | ToolId::Night
+        | ToolId::Settings => None,
     }
 }
 

@@ -34,6 +34,10 @@ pub mod focus;
 pub mod layout;
 pub mod level;
 pub mod look_view;
+pub mod manual_exposure_display;
+pub mod manual_exposure_facts;
+pub mod manual_exposure_layout;
+pub mod manual_exposure_scale;
 pub mod mode_behaviour;
 pub mod modes;
 pub mod orientation;
@@ -78,6 +82,8 @@ pub use facts::{
 };
 pub use layout::{FramingIntent, LayoutConfig, LayoutError, NormalizedScreenRect, ScreenLayout};
 pub use look_view::{LookView, ProblemBanner, ProblemKind};
+pub use manual_exposure_facts::{ManualExposureFacts, ManualExposureMode, ManualExposureRanges, ManualExposureSupport};
+pub use manual_exposure_layout::{ManualExposureCardLayout, ManualExposureLayoutError};
 pub use mode_behaviour::{
     CalibrationAvailability, CalibrationSurface, ExposureTrackingHold, LayoutPolicy, ModeBehaviour, ShutterPresence,
     ViewfinderPlacement, VolumeKeyRole, WhiteControls, WhiteTrackingHold,
@@ -85,8 +91,8 @@ pub use mode_behaviour::{
 pub use outcome::{ActionOutcome, NoChangeReason, Rejection, RejectionCounters};
 pub use reduce::{ScreenTransition, reduce};
 pub use screen::{
-    CalibrationTouchTargets, CameraScreen, GestureCounters, ScreenBuildError, ScreenDiagnostics, ScreenTouch,
-    WhiteCardTargets, WhiteTouchTargets,
+    CalibrationTouchTargets, CameraScreen, GestureCounters, ManualExposureCardTargets, ManualExposureTouchTargets,
+    ScreenBuildError, ScreenDiagnostics, ScreenTouch, WhiteCardTargets, WhiteTouchTargets,
 };
 pub use settings_page::{HeifQualityRow, PageContent, RecorderRows, SettingsPageConfig, SettingsPageText};
 pub use settings_view::{BackOutcome, CameraActivityWish, SettingsPage, SettingsRoute, SettingsView};

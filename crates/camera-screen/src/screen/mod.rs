@@ -37,6 +37,7 @@ mod capsule_handover;
 mod diagnostics;
 mod effect_queue;
 mod error;
+mod manual_exposure_targets;
 mod retired_gestures;
 #[cfg(test)]
 mod settings_probe;
@@ -62,6 +63,7 @@ use ui_kit::view::PxPerPt;
 pub use calibration_targets::CalibrationTouchTargets;
 pub use diagnostics::{GestureCounters, ScreenDiagnostics};
 pub use error::ScreenBuildError;
+pub use manual_exposure_targets::{ManualExposureCardTargets, ManualExposureTouchTargets};
 pub use white_targets::{WhiteCardTargets, WhiteTouchTargets};
 
 use crate::action::ScreenAction;
@@ -354,6 +356,7 @@ impl CameraScreen {
             snapshot.orphan_pan_continuations = stage.orphan_pan_continuations();
             snapshot.finger_focus_refusals = stage.finger_focus_refusals();
             snapshot.invalid_white_values = stage.invalid_white_values();
+            snapshot.invalid_manual_exposure_values = stage.invalid_manual_exposure_values();
             snapshot.preset_chips_overflowed = stage.overflowed_preset_chips();
             snapshot.text_layouts = stage.text_layouts();
             snapshot.text_cache_evictions = stage.text_cache_evictions();
@@ -668,40 +671,31 @@ mod screen_calibration_strip_tests;
 #[path = "screen_calibration_tests.rs"]
 mod screen_calibration_tests;
 #[cfg(test)]
-mod screen_capsule_handover_tests;
-#[cfg(test)]
-#[path = "screen_menu_glide_tests.rs"]
-mod screen_menu_glide_tests;
-#[cfg(test)]
-mod screen_photo_touch_reach_tests;
-
-#[cfg(test)]
-#[path = "screen_calibration_wheels_tests.rs"]
-mod screen_calibration_wheels_tests;
-
-#[cfg(test)]
 #[path = "screen_calibration_wheel_feedback_tests.rs"]
 mod screen_calibration_wheel_feedback_tests;
 #[cfg(test)]
 #[path = "screen_calibration_wheels_pad_tests.rs"]
 mod screen_calibration_wheels_pad_tests;
 #[cfg(test)]
+#[path = "screen_calibration_wheels_tests.rs"]
+mod screen_calibration_wheels_tests;
+#[cfg(test)]
 #[path = "screen_calibration_zero_magnet_tests.rs"]
 mod screen_calibration_zero_magnet_tests;
+#[cfg(test)]
+mod screen_capsule_handover_tests;
 #[cfg(test)]
 #[path = "screen_card_close_tests.rs"]
 mod screen_card_close_tests;
 #[cfg(test)]
+#[path = "screen_card_layout_tests.rs"]
+mod screen_card_layout_tests;
+#[cfg(test)]
 #[path = "screen_card_tests.rs"]
 mod screen_card_tests;
-
 #[cfg(test)]
 #[path = "screen_draw_tests.rs"]
 mod screen_draw_tests;
-
-#[cfg(test)]
-#[path = "screen_card_layout_tests.rs"]
-mod screen_card_layout_tests;
 #[cfg(test)]
 #[path = "screen_failure_tests.rs"]
 mod screen_failure_tests;
@@ -712,27 +706,31 @@ mod screen_interaction_tests;
 #[path = "screen_kit_tests.rs"]
 mod screen_kit_tests;
 #[cfg(test)]
-#[path = "screen_problem_banner_tests.rs"]
-mod screen_problem_banner_tests;
-
+#[path = "screen_live_settings_tests.rs"]
+mod screen_live_settings_tests;
 #[cfg(test)]
-#[path = "screen_section_surface_tests.rs"]
-mod screen_section_surface_tests;
-
+#[path = "screen_manual_exposure_tests.rs"]
+mod screen_manual_exposure_tests;
+#[cfg(test)]
+#[path = "screen_menu_glide_tests.rs"]
+mod screen_menu_glide_tests;
 #[cfg(test)]
 #[path = "screen_photo_surface_tests.rs"]
 mod screen_photo_surface_tests;
-
+#[cfg(test)]
+mod screen_photo_touch_reach_tests;
+#[cfg(test)]
+#[path = "screen_problem_banner_tests.rs"]
+mod screen_problem_banner_tests;
+#[cfg(test)]
+#[path = "screen_section_surface_tests.rs"]
+mod screen_section_surface_tests;
 #[cfg(test)]
 #[path = "screen_settings_page_tests.rs"]
 mod screen_settings_page_tests;
 #[cfg(test)]
 #[path = "screen_sheet_tests.rs"]
 mod screen_sheet_tests;
-
-#[cfg(test)]
-#[path = "screen_live_settings_tests.rs"]
-mod screen_live_settings_tests;
 #[cfg(test)]
 #[path = "screen_styles_card_tests.rs"]
 mod screen_styles_card_tests;

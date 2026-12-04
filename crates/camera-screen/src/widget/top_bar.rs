@@ -193,6 +193,7 @@ impl TopBarWidget {
                 }
                 // В ряд над кадром другие инструменты не пускает `ToolSet::new`.
                 ToolId::White
+                | ToolId::ManualExposure
                 | ToolId::Aspect
                 | ToolId::Grid
                 | ToolId::Level

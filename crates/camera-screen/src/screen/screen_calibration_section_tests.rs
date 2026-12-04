@@ -90,9 +90,10 @@ fn mode_capsule_swipes_and_taps_between_calibrate_and_photo() {
     );
 }
 
-/// Подписи режимов в списке относительно центра капсулы режимов: (подпись, центр, ширина, прозрачность), px; и
-/// полуширина капсулы-стекла.
-fn mode_label_geometry(list: &ui_draw::draw_list::DrawList) -> (Vec<(&'static str, f32, f32, f32)>, f32) {
+/// Положения и прозрачности подписей относительно центра карусели, а также ширина стекла капсулы, px.
+type ModeLabelGeometry = (Vec<(&'static str, f32, f32, f32)>, f32, f32);
+
+fn mode_label_geometry(list: &ui_draw::draw_list::DrawList) -> ModeLabelGeometry {
     let capsule = panel_members(list)
         .into_iter()
         .find(|(shape, ..)| {
@@ -102,29 +103,41 @@ fn mode_label_geometry(list: &ui_draw::draw_list::DrawList) -> (Vec<(&'static st
     let ui_draw::shape::ShapeGeometry::Capsule { size } = capsule.0 else {
         unreachable!("капсулу выбрали выше")
     };
+    let config = crate::config::ScreenConfig::default();
+    let full_width_pt = config.widgets.bottom.capsule_width_pt;
+    let right_half_pt = config.calibration.widgets.calibrate_capsule_right_half_pt;
+    // В CALIBRATE капсула укорочена справа (`110,7 + right_half_pt`), при этом центр карусели стоит в середине экрана.
+    let trimmed = size.width < px(full_width_pt - 5.0);
+    let carousel_center_x = if trimmed {
+        capsule.1 + px((full_width_pt * 0.5 - right_half_pt) * 0.5)
+    } else {
+        capsule.1
+    };
     let mut labels = Vec::new();
     for name in ["PHOTO", "CALIBRATE"] {
         for text in texts_of(list, name, TextRoleKind::ModeLabel) {
             // Подпись ставится от левого края: `tx` — начало строки.
             let width = text.run.advance_px;
-            let center = text.transform.tx - capsule.1 + width / 2.0;
+            let center = text.transform.tx - carousel_center_x + width / 2.0;
             labels.push((name, center, width, text.opacity.get()));
         }
     }
-    (labels, size.width / 2.0)
+    (labels, size.width, px(full_width_pt * 0.5))
 }
 
-/// Капсула сохраняет измеренный размер и промежуток (221,4 pt; 35,4 pt, `[measured: R00/C]`): выбранная подпись
-/// стоит по центру, соседняя видна у края и гаснет, а не втискивается в расширенную рамку.
+/// Капсула сохраняет измеренный размер и промежуток (35,4 pt, `[measured: R00/C]`, а в `CALIBRATE` правый хвост
+/// укорочен по решению 08e с сохранением левой половины 110,7 pt): выбранная подпись стоит по центру, соседняя
+/// видна у левого/правого края и гаснет.
 fn assert_measured_capsule_with_faded_neighbour(
     list: &ui_draw::draw_list::DrawList,
     (selected, neighbour): (&str, &str),
+    expected_width_pt: f64,
     context: &str,
 ) {
-    let (labels, half) = mode_label_geometry(list);
+    let (labels, width_px, untrimmed_half_px) = mode_label_geometry(list);
     assert!(
-        near(half, px(221.4) / 2.0, 1.5),
-        "{context}: полуширина капсулы {half} px, измерено 221,4 pt"
+        near(width_px, px(expected_width_pt), 2.5),
+        "{context}: ширина капсулы {width_px} px, ожидалось {expected_width_pt} pt"
     );
     let find = |name: &str| {
         *labels
@@ -150,8 +163,8 @@ fn assert_measured_capsule_with_faded_neighbour(
     // Соседка заходит за край стекла (видна лишь частично) и поэтому гаснет, но не исчезает.
     let neighbour_far_edge = neighbour_center.abs() + neighbour_width / 2.0;
     assert!(
-        neighbour_far_edge > half,
-        "{context}: {neighbour} целиком внутри капсулы: {neighbour_far_edge} <= {half}"
+        neighbour_far_edge > untrimmed_half_px,
+        "{context}: {neighbour} целиком внутри капсулы: {neighbour_far_edge} <= {untrimmed_half_px}"
     );
     assert!(
         neighbour_opacity > 0.0 && neighbour_opacity < selected_opacity,
@@ -161,13 +174,26 @@ fn assert_measured_capsule_with_faded_neighbour(
 
 #[test]
 fn the_capsule_keeps_the_measured_size_and_fades_the_neighbour_label_in_photo_and_in_the_section() {
-    // Раздел: выбран CALIBRATE, PHOTO стоит слева.
+    let config = crate::config::ScreenConfig::default();
+    let calibrated_width_pt =
+        config.widgets.bottom.capsule_width_pt * 0.5 + config.calibration.widgets.calibrate_capsule_right_half_pt;
+    // Раздел: выбран CALIBRATE, правый хвост капсулы укорочен, PHOTO стоит слева.
     let mut rig = portrait(look_facts());
-    assert_measured_capsule_with_faded_neighbour(&rig.frame().clone(), ("CALIBRATE", "PHOTO"), "раздел");
-    // PHOTO: выбран PHOTO, CALIBRATE стоит справа (пружина карусели оседает дольше 600 мс — ждём с запасом).
+    assert_measured_capsule_with_faded_neighbour(
+        &rig.frame().clone(),
+        ("CALIBRATE", "PHOTO"),
+        calibrated_width_pt,
+        "раздел",
+    );
+    // PHOTO: выбран PHOTO, полная измеренная ширина 221,4 pt, CALIBRATE стоит справа.
     rig.act(ScreenAction::ModeSelected(CaptureMode::Photo));
     let photo_list = rig.run(3000).clone();
-    assert_measured_capsule_with_faded_neighbour(&photo_list, ("PHOTO", "CALIBRATE"), "PHOTO");
+    assert_measured_capsule_with_faded_neighbour(
+        &photo_list,
+        ("PHOTO", "CALIBRATE"),
+        config.widgets.bottom.capsule_width_pt,
+        "PHOTO",
+    );
     // Капсула и выбранная подпись стоят на измеренном x = 220 pt (середина экрана).
     let capsule_x = element_members(&photo_list)
         .into_iter()

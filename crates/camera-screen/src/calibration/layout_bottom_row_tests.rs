@@ -177,3 +177,39 @@ fn both_buttons_stay_inside_the_owner_safe_area_sideways_and_their_centres_stay_
         }
     }
 }
+
+#[test]
+fn trimmed_mode_capsule_and_exposure_capsule_fit_between_capsule_and_menu_without_overlap() {
+    let config = CalibrationConfig::default();
+    let full_capsule = Size::new(
+        ScreenConfig::default().widgets.bottom.capsule_width_pt,
+        ScreenConfig::default().widgets.bottom.capsule_height_pt,
+    );
+    let menu_width = ScreenConfig::default().widgets.bottom.menu_button.diameter_pt;
+    let exposure_size = Size::new(
+        config.widgets.exposure_capsule_width_pt,
+        config.widgets.exposure_capsule_height_pt,
+    );
+    for insets in [SafeAreaInsets::NONE, distinct_insets(), owner_insets()] {
+        for orientation in ALL_ORIENTATIONS {
+            let layout = calibration_layout_in(orientation, insets).expect("раскладка");
+            let trimmed = layout.trimmed_mode_capsule(full_capsule, config.widgets.calibrate_capsule_right_half_pt);
+            let exposure = layout.exposure_capsule_slot(trimmed, menu_width, exposure_size);
+            let menu_left = layout.menu_button_center().x - menu_width / 2.0;
+
+            assert!(
+                (trimmed.min_x() - (layout.carousel_center().x - full_capsule.width / 2.0)).abs() < 1e-9,
+                "{orientation:?}: левый край укороченной капсулы оставляет видимым «PHOTO»"
+            );
+            assert_eq!(exposure.center().y, layout.carousel_center().y);
+            assert!(
+                exposure.min_x() > trimmed.max_x() + 4.0,
+                "{orientation:?} insets={insets:?}: капсула выдержки ({exposure:?}) перекрыла капсулу режимов ({trimmed:?})"
+            );
+            assert!(
+                menu_left > exposure.max_x() + 4.0,
+                "{orientation:?} insets={insets:?}: кнопка меню (left={menu_left}) перекрыла капсулу выдержки ({exposure:?})"
+            );
+        }
+    }
+}

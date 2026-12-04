@@ -172,6 +172,13 @@ fn a_tap_on_auto_lights_nothing_until_the_engine_reports_the_follow() {
 fn under_follow_the_shutter_button_shows_a_white_live_number_over_auto_instead_of_k() {
     let mut rig = Rig::new();
     let tokens = ui_kit::tokens::UiKitTokens::default();
+    let white_unit_at = |rig: &Rig, label: &str| {
+        let center_x = px(targets(rig).button.center().x);
+        texts_of(&rig.last, label, TextRoleKind::StripUnit)
+            .into_iter()
+            .filter(|text| (text.transform.tx - center_x).abs() < px(30.0))
+            .collect::<Vec<_>>()
+    };
     // Держимое происхождение ещё «ручное» (ответа источника на включение не было): без слежения число жёлтое.
     set_facts(
         &mut rig,
@@ -181,11 +188,11 @@ fn under_follow_the_shutter_button_shows_a_white_live_number_over_auto_instead_o
         texts_of(&rig.last, "3200", TextRoleKind::StripValue)[0].color,
         tokens.colors.focus_yellow
     );
-    assert_eq!(text_count_of(&rig.last, KELVIN_UNIT, TextRoleKind::StripUnit), 1);
+    assert_eq!(white_unit_at(&rig, KELVIN_UNIT).len(), 1);
     assert_eq!(
-        text_count_of(&rig.last, AUTO_UNIT, TextRoleKind::StripUnit),
+        white_unit_at(&rig, AUTO_UNIT).len(),
         0,
-        "«AUTO» только при слежении"
+        "«AUTO» на кнопке белого — только при слежении"
     );
 
     set_facts(
@@ -195,22 +202,18 @@ fn under_follow_the_shutter_button_shows_a_white_live_number_over_auto_instead_o
     let number = texts_of(&rig.last, "3200", TextRoleKind::StripValue);
     assert_eq!(number.len(), 1, "число живое: то, что держит движок");
     assert_eq!(number[0].color, tokens.colors.text_primary, "при слежении число белое");
-    let unit = texts_of(&rig.last, AUTO_UNIT, TextRoleKind::StripUnit);
+    let unit = white_unit_at(&rig, AUTO_UNIT);
     assert_eq!(unit.len(), 1);
     assert_eq!(unit[0].color, tokens.colors.text_primary);
-    assert_eq!(
-        text_count_of(&rig.last, KELVIN_UNIT, TextRoleKind::StripUnit),
-        0,
-        "«K» заменена на «AUTO»"
-    );
+    assert_eq!(white_unit_at(&rig, KELVIN_UNIT).len(), 0, "«K» заменена на «AUTO»");
 
     // Слежение выключено — возвращается прежний вид.
     set_facts(
         &mut rig,
         follow_facts(3_200.0, 0.0, WhiteOrigin::Manual, WhiteFollowFacts::Off),
     );
-    assert_eq!(text_count_of(&rig.last, AUTO_UNIT, TextRoleKind::StripUnit), 0);
-    assert_eq!(text_count_of(&rig.last, KELVIN_UNIT, TextRoleKind::StripUnit), 1);
+    assert_eq!(white_unit_at(&rig, AUTO_UNIT).len(), 0);
+    assert_eq!(white_unit_at(&rig, KELVIN_UNIT).len(), 1);
 }
 
 #[test]

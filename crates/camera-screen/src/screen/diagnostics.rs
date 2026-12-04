@@ -1,5 +1,9 @@
 //! Диагностика экрана: счётчики, по которым видно, что экран жив и куда уходят события (ничего не глотается молча).
 
+use ui_core::gesture::{GestureEvent, GestureState};
+
+use crate::widget::intent::ScreenGesture;
+
 /// Жесты по видам: «распознан» (`Began`/`Ended` по виду) и «отменён» (`Cancelled`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct GestureCounters {
@@ -71,6 +75,8 @@ pub struct ScreenDiagnostics {
     pub invalid_knob_values: u64,
     /// Значения шкал белого или пределы от движка, которые шкала не приняла как невозможные (действие не выдано).
     pub invalid_white_values: u64,
+    /// Значения шкал ручной выдержки/ISO или пределы от движка, не принятые как невозможные (действие не выдано).
+    pub invalid_manual_exposure_values: u64,
     /// Имена пресетов, не поместившиеся в ряд таблеток (карточка STYLES или меню раздела): показаны первые
     /// `chip_pool_size`, остальные недоступны для выбора из ряда.
     pub preset_chips_overflowed: u64,
@@ -88,4 +94,57 @@ pub struct ScreenDiagnostics {
     pub text_cache_evictions: u64,
     /// Миниатюра последнего снимка (14g): сколько картинок показано и что потеряно.
     pub thumbnail: crate::thumbnail::ThumbnailCounters,
+}
+
+/// Учитывает событие жеста в счётчиках диагностики экрана.
+pub(crate) fn count_gesture(counters: &mut GestureCounters, event: &GestureEvent<ScreenGesture>) {
+    if event.state == GestureState::Cancelled {
+        counters.cancelled += 1;
+        return;
+    }
+    match (event.intent, event.state) {
+        (
+            ScreenGesture::ViewfinderTap
+            | ScreenGesture::CapsuleTap
+            | ScreenGesture::CalibrationBaseTap
+            | ScreenGesture::CalibrationMenuScrimTap,
+            GestureState::Ended,
+        ) => counters.taps += 1,
+        (
+            ScreenGesture::ViewfinderLongPress
+            | ScreenGesture::WhiteButtonLongPress
+            | ScreenGesture::ManualExposureButtonLongPress
+            | ScreenGesture::SectionManualExposureCapsuleLongPress,
+            GestureState::Began,
+        ) => counters.long_presses += 1,
+        (
+            ScreenGesture::ModesPan
+            | ScreenGesture::MenuOpenPan
+            | ScreenGesture::SunPan
+            | ScreenGesture::DrawerClosePan
+            | ScreenGesture::ExposureSliderPan
+            | ScreenGesture::WhiteRulerPan
+            | ScreenGesture::ManualShutterRulerPan
+            | ScreenGesture::ManualIsoRulerPan
+            | ScreenGesture::ZoomStripPan
+            | ScreenGesture::ZoomWheelPan
+            | ScreenGesture::CalibrationRulerPan(_)
+            | ScreenGesture::CalibrationWheelPadPan
+            | ScreenGesture::CalibrationListPan
+            | ScreenGesture::CalibrationBasePan
+            | ScreenGesture::CalibrationScopePan
+            | ScreenGesture::CalibrationModesPan
+            | ScreenGesture::StyleChipsPan
+            | ScreenGesture::CalibrationChipsPan
+            | ScreenGesture::CalibrationMenuClosePan
+            | ScreenGesture::SectionWhiteRulerPan
+            | ScreenGesture::SectionManualShutterRulerPan
+            | ScreenGesture::SectionManualIsoRulerPan
+            | ScreenGesture::SettingsListPan,
+            GestureState::Began,
+        ) => counters.pans += 1,
+        (ScreenGesture::ViewfinderPinch, GestureState::Began) => counters.pinches += 1,
+        (ScreenGesture::Press(_), GestureState::Ended) => counters.button_presses += 1,
+        _ => {}
+    }
 }

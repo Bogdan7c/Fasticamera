@@ -20,6 +20,7 @@ mod calibration;
 mod exposure;
 mod facts;
 mod look;
+mod manual_exposure;
 mod menu;
 mod mode_change;
 mod mode_guard;
@@ -58,6 +59,9 @@ mod flash_tests;
 #[cfg(test)]
 #[path = "look_tests.rs"]
 mod look_tests;
+#[cfg(test)]
+#[path = "manual_exposure_tests.rs"]
+mod manual_exposure_tests;
 #[cfg(test)]
 #[path = "menu_tests.rs"]
 mod menu_tests;
@@ -365,6 +369,12 @@ fn dispatch_action(ctx: &mut Ctx<'_>, action: ScreenAction) -> ActionOutcome {
         ScreenAction::WhiteTintDragged(tint) => white::on_tint_dragged(ctx, tint),
         ScreenAction::WhiteTakeNotDelivered => white::on_take_not_delivered(ctx),
         ScreenAction::WhiteFollowNotDelivered => white::on_follow_not_delivered(ctx),
+        ScreenAction::ManualExposureButtonTapped => manual_exposure::on_button_tapped(ctx),
+        ScreenAction::ManualExposureButtonLongPressed => manual_exposure::on_button_long_pressed(ctx),
+        ScreenAction::ManualShutterDragged(shutter) => manual_exposure::on_shutter_dragged(ctx, shutter),
+        ScreenAction::ManualIsoDragged(iso) => manual_exposure::on_iso_dragged(ctx, iso),
+        ScreenAction::ManualShutterAutoTapped => manual_exposure::on_shutter_auto_tapped(ctx),
+        ScreenAction::ManualIsoAutoTapped => manual_exposure::on_iso_auto_tapped(ctx),
         ScreenAction::SettingsFactsChanged(snapshot) => settings::on_facts_changed(ctx, snapshot),
         ScreenAction::SettingRejected(rejected) => settings::on_setting_rejected(ctx, rejected),
         ScreenAction::ShootingRestored(restored) => settings::on_shooting_restored(ctx, restored),

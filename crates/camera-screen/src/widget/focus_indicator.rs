@@ -18,7 +18,7 @@ use ui_kit::pan::PanUpdate;
 use ui_kit::scale::{ScaleSpec, TickVisibility};
 use ui_kit::tokens::ScaleDensity;
 use ui_kit::value::{QuantizedLinear, ValueModel};
-use ui_kit::view::focus_frame_items;
+use ui_kit::view::{FocusSunVisibility, focus_frame_items_with_sun};
 
 use super::error::{WidgetError, element};
 use super::exposure_link::{FingerDrive, differs_from_state, exposure_model, linear_limits, state_value_ev};
@@ -119,9 +119,12 @@ impl FocusIndicatorWidget {
         if event.intent != ScreenGesture::SunPan {
             return Ok(false);
         }
-        // Индикатор в состоянии экрана скрыт (рамка может ещё затухать): пан не оживляет рамку, иначе она
-        // зависла бы без владельца срока жизни до следующего тапа.
-        if ctx.state.focus().indicator() == FocusIndicator::Hidden || self.frame.phase() == FocusPhase::Hidden {
+        // Индикатор в состоянии экрана скрыт (рамка может ещё затухать) или активен полный ручной режим `M`:
+        // пан не оживляет рамку и не шлёт EV, иначе рамка зависла бы без владельца срока жизни.
+        if ctx.state.focus().indicator() == FocusIndicator::Hidden
+            || self.frame.phase() == FocusPhase::Hidden
+            || ctx.state.camera_facts().manual_exposure.is_fully_manual()
+        {
             self.ignored_sun_pans += 1;
             return Ok(true);
         }
@@ -175,7 +178,9 @@ impl FocusIndicatorWidget {
                     self.placed_at = Some(at);
                 }
                 self.placed_presentation = Some(presentation);
-                kit.set_interactive(self.sun_node, ctx.state.panel() == PanelState::Closed)?;
+                let sun_active = ctx.state.panel() == PanelState::Closed
+                    && !ctx.state.camera_facts().manual_exposure.is_fully_manual();
+                kit.set_interactive(self.sun_node, sun_active)?;
             }
             FocusIndicator::Hidden => {
                 self.placed_presentation = None;
@@ -218,9 +223,14 @@ impl FocusIndicatorWidget {
             transform: Affine2::translate(ctx.px.px(snapshot.center.x), ctx.px.px(snapshot.center.y)),
             opacity: 1.0,
         };
+        let sun_visibility = if ctx.state.camera_facts().manual_exposure.is_fully_manual() {
+            FocusSunVisibility::Hidden
+        } else {
+            FocusSunVisibility::Visible
+        };
         layers.extend(
             Layer::Plain,
-            focus_frame_items(&placement, &snapshot, ctx.px, focus, &ctx.tokens.colors)?,
+            focus_frame_items_with_sun(&placement, &snapshot, ctx.px, focus, &ctx.tokens.colors, sun_visibility)?,
         );
         Ok(())
     }

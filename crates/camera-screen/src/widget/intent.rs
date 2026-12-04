@@ -6,6 +6,7 @@ use scope_contract::{CieDiagram, HistogramMode, ScopeKind, VectorscopeAxes, Vect
 
 use crate::calibration::ControlViewKind;
 use crate::white::WhiteAxis;
+use crate::widget::manual_exposure_card_site::ManualExposureCardButton;
 use crate::widget::white_card_site::WhiteCardButton;
 
 /// Кнопка экрана (нажатие = `Press` для подсветки/срабатывания + `Tap` для арбитража, дока `UiScene`).
@@ -74,6 +75,16 @@ pub enum ButtonId {
     /// Кнопка карточки белого В РАЗДЕЛЕ калибровки (решение 292). Отдельные номера от PHOTO нужны, потому что карточка
     /// белого PHOTO живёт всегда, и событие с общим номером ушло бы не в тот виджет.
     SectionWhite(WhiteCardButton),
+    /// Капля выдержки рядом с затвором (сессия 08e, всегда с противоположной стороны от капли белого).
+    ManualExposureButton,
+    /// Кнопка карточки «Выдержка + ISO» в экране `PHOTO`.
+    ManualExposureClose,
+    ManualExposureShutterAuto,
+    ManualExposureIsoAuto,
+    /// Капсула ручной выдержки и ISO в нижнем ряду раздела калибровки (сессия 08e).
+    SectionManualExposureCapsule,
+    /// Кнопка карточки «Выдержка + ISO» В РАЗДЕЛЕ калибровки (отдельные номера от PHOTO).
+    SectionManualExposure(ManualExposureCardButton),
     /// Левая кнопка карточки меню раздела: «‹» закрыть меню.
     CalibrationCardLeft,
     /// Правая кнопка карточки меню раздела: «↻» сбросить правки пресета.
@@ -117,6 +128,12 @@ pub enum ScreenGesture {
     WhiteButtonLongPress,
     /// Горизонтальный пан шкалы на карточке белого (ведёт шкалу выбранной оси).
     WhiteRulerPan,
+    /// Долгое нажатие на каплю или капсулу выдержки (мгновенный сброс обеих осей в `AUTO`, 08e).
+    ManualExposureButtonLongPress,
+    /// Горизонтальный пан логарифмической шкалы выдержки в карточке `PHOTO`.
+    ManualShutterRulerPan,
+    /// Горизонтальный пан логарифмической шкалы ISO в карточке `PHOTO`.
+    ManualIsoRulerPan,
     /// Щипок по видоискателю: зум. Побеждает пан и тапы видоискателя вторым пальцем (`ExtraFingers::FailOrCancel`).
     ViewfinderPinch,
     /// Долгий тап по ленте зума: открывает колесо, палец ведёт его.
@@ -153,6 +170,12 @@ pub enum ScreenGesture {
     CalibrationMenuClosePan,
     /// Пан шкалы карточки белого в разделе калибровки (в глазных осях; свой номер, как у кнопок карточки).
     SectionWhiteRulerPan,
+    /// Пан шкалы выдержки в разделе калибровки (в глазных осях).
+    SectionManualShutterRulerPan,
+    /// Пан шкалы ISO в разделе калибровки (в глазных осях).
+    SectionManualIsoRulerPan,
+    /// Долгое нажатие на капсулу выдержки в разделе калибровки (мгновенный сброс обеих осей в `AUTO`, 08e).
+    SectionManualExposureCapsuleLongPress,
     /// Вертикальная прокрутка страницы настроек.
     SettingsListPan,
 }
@@ -173,7 +196,10 @@ impl ScreenGesture {
             | ScreenGesture::CalibrationChipsPan
             | ScreenGesture::CalibrationMenuScrimTap
             | ScreenGesture::CalibrationMenuClosePan
-            | ScreenGesture::SectionWhiteRulerPan => true,
+            | ScreenGesture::SectionWhiteRulerPan
+            | ScreenGesture::SectionManualShutterRulerPan
+            | ScreenGesture::SectionManualIsoRulerPan
+            | ScreenGesture::SectionManualExposureCapsuleLongPress => true,
             ScreenGesture::Press(button) | ScreenGesture::ButtonTapGuard(button) => matches!(
                 button,
                 ButtonId::CalibrationReset(_)
@@ -190,6 +216,8 @@ impl ScreenGesture {
                     | ButtonId::ScopeCieDiagram(_)
                     | ButtonId::SectionWhiteCapsule
                     | ButtonId::SectionWhite(_)
+                    | ButtonId::SectionManualExposureCapsule
+                    | ButtonId::SectionManualExposure(_)
                     | ButtonId::CalibrationCardLeft
                     | ButtonId::CalibrationCardRight
                     | ButtonId::CalibrationChip(_)

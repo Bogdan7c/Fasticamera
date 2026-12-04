@@ -60,7 +60,9 @@ fn tool_is_active(ctx: &Ctx<'_>, tool: ToolId) -> bool {
         ToolId::Level => ctx.state.settings_view().level_is_on(),
         // Белого в шторке Controls нет (значок только верхнего ряда); ветка нужна полноте match. «Настройки» — вход на
         // страницу, не включаемый режим: круг не жёлтый.
-        ToolId::White | ToolId::Live | ToolId::Styles | ToolId::Night | ToolId::Settings => false,
+        ToolId::White | ToolId::ManualExposure | ToolId::Live | ToolId::Styles | ToolId::Night | ToolId::Settings => {
+            false
+        }
     }
 }
 
@@ -281,6 +283,6 @@ fn tool_icon(ctx: &Ctx<'_>, tool: ToolId) -> Option<IconId> {
         ToolId::Settings => Some(IconId::Gear),
         // RAW у iOS остаётся подписью внутри круга, не значком. Для STYLES подходящего значка в наборе нет
         // (палитра, фильтр): подпись в круге, а не новый рисунок.
-        ToolId::White | ToolId::Raw | ToolId::Live | ToolId::Styles | ToolId::Night => None,
+        ToolId::White | ToolId::ManualExposure | ToolId::Raw | ToolId::Live | ToolId::Styles | ToolId::Night => None,
     }
 }

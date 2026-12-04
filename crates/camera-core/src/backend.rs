@@ -293,6 +293,10 @@ pub trait CameraBackend {
     /// Остановить повторяющийся запрос; сессия остаётся.
     fn stop_repeating(&mut self) -> Result<(), RequestFailure>;
 
+    /// Сбросить все поставленные в очередь и выполняющиеся запросы сессии (`ACameraCaptureSession_abortCaptures`),
+    /// чтобы последующий `set_repeating_request` пошёл в освободившийся конвейер без ожидания длинных кадров.
+    fn abort_captures(&mut self) -> Result<(), RequestFailure>;
+
     /// Защита от мерцания для следующих запросов: бэкенд строит по ней режим подавления полос HAL
     /// (ANTIBANDING). Движок зовёт перед каждым `set_repeating_request`, поэтому метод идемпотентен и
     /// ничего не отправляет сам. По умолчанию (бэкенды без такого ключа) — ничего.

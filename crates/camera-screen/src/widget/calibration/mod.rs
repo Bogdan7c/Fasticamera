@@ -23,6 +23,7 @@ mod bars;
 mod clean_button;
 mod clean_zone;
 mod control_view;
+mod exposure_capsule;
 mod finger_focus;
 mod host;
 mod knob_row;
@@ -50,6 +51,7 @@ use ui_core::id::NodeId;
 use ui_kit::carousel::CarouselMotion;
 
 use self::clean_button::CleanButton;
+use self::exposure_capsule::ExposureCapsule;
 use self::knobs_column::KnobsColumn;
 use self::menu::SectionCards;
 use self::scope_panel::ScopePanel;
@@ -112,6 +114,8 @@ pub(crate) struct CalibrationSection {
     /// CLEAN внизу слева, зеркально кнопке меню (решение 259).
     clean: CleanButton,
     carousel: ModeCarouselWidget,
+    /// Капсула ручной выдержки и ISO между укороченной капсулой режимов и кнопкой меню (сессия 08e).
+    exposure_capsule: ExposureCapsule,
     menu_button: MenuButtonWidget,
     /// Завеса и нижние карточки (пресеты, белое): лежат над всем остальным разделом.
     cards: SectionCards,
@@ -144,18 +148,21 @@ impl CalibrationSection {
         let scope = ScopePanel::build(kit, ctx, &space, (root, root_frame), &key.layout)?;
         // Чистая зона: невидимый узел свайпа режимов в глазных осях (в альбоме жесты видоискателя идут в осях поверхности).
         clean_zone::build_mode_swipe_zone(kit, &space, (root, root_frame), space.scene_rect(zones.clean_preview))?;
-        // Капсула раздела — тот же измеренный размер, что на экране PHOTO (221,4 × 48,9 pt): соседняя подпись
-        // видна у края и гаснет в окне капсулы.
-        let capsule_frame = Rect::centered_at(
-            space.scene_point(key.layout.carousel_center()),
-            ctx.geometry.capsule().size,
-        );
+        // В CALIBRATE правый хвост капсулы режимов укорочен сразу за пилюлей «CALIBRATE», чтобы слева от кнопки
+        // меню `( ⋯ )` поместилась капсула ручной выдержки и ISO (сессия 08e).
+        let widgets = &ctx.config.calibration.widgets;
+        let capsule_eye = key
+            .layout
+            .trimmed_mode_capsule(ctx.geometry.capsule().size, widgets.calibrate_capsule_right_half_pt);
+        let capsule_frame = space.scene_rect(capsule_eye);
+        let carousel_center = space.scene_point(key.layout.carousel_center());
         let carousel = ModeCarouselWidget::build_at(
             kit,
             ctx,
             (root, root_frame),
             CarouselHome::Section {
                 frame: capsule_frame,
+                content_center_x: carousel_center.x,
                 space,
             },
         )?;
@@ -165,10 +172,14 @@ impl CalibrationSection {
             (root, root_frame),
             space.scene_point(key.layout.clean_button_center()),
         )?;
-        let menu_frame = Rect::centered_at(
-            space.scene_point(key.layout.menu_button_center()),
-            ctx.geometry.menu_button().size,
+        let menu_size = ctx.geometry.menu_button().size;
+        let exposure_eye = key.layout.exposure_capsule_slot(
+            capsule_eye,
+            menu_size.width,
+            ui_core::geometry::Size::new(widgets.exposure_capsule_width_pt, widgets.exposure_capsule_height_pt),
         );
+        let exposure_capsule = ExposureCapsule::build(kit, ctx, (root, root_frame), space.scene_rect(exposure_eye))?;
+        let menu_frame = Rect::centered_at(space.scene_point(key.layout.menu_button_center()), menu_size);
         let menu_button = MenuButtonWidget::build_at(
             kit,
             ctx,
@@ -185,6 +196,7 @@ impl CalibrationSection {
             scope,
             clean,
             carousel,
+            exposure_capsule,
             menu_button,
             cards,
         })
@@ -212,6 +224,7 @@ impl CalibrationSection {
             || self.scope.handle_gesture(kit, ctx, event, out)?
             || self.clean.handle_gesture(kit, event, out)?
             || self.carousel.handle_gesture(kit, event, out)?
+            || self.exposure_capsule.handle_gesture(kit, event, out)?
             || self.menu_button.handle_gesture(kit, event, out)?
             || self.cards.handle_gesture(kit, ctx, event, out)?)
     }
@@ -249,6 +262,7 @@ impl CalibrationSection {
         if !self.cards.covers_bottom_row(ctx) {
             self.clean.draw(ctx, visuals, layers, texts)?;
             self.carousel.draw(ctx, visuals, layers, SECTION_PANEL_MATERIAL)?;
+            self.exposure_capsule.draw(ctx, visuals, layers, texts)?;
             if menu_button == MenuButtonDrawing::Static {
                 self.menu_button
                     .draw(ctx, visuals, layers, 1.0, SECTION_PANEL_MATERIAL)?;
@@ -329,6 +343,11 @@ impl CalibrationSection {
     /// Сколько значений линеек не стали значениями вида (диагностика).
     pub(crate) fn invalid_values(&self) -> u64 {
         self.knobs.invalid_values() + self.cards.invalid_white_values()
+    }
+
+    /// Сколько значений шкал выдержки/ISO в карточке раздела не приняты (диагностика).
+    pub(crate) fn invalid_manual_exposure_values(&self) -> u64 {
+        self.cards.invalid_manual_exposure_values()
     }
 
     /// Отказы «картинки под пальцем» из-за пустого списка ведомых узлов (диагностика, на нормальном пути 0).

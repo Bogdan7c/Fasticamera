@@ -47,7 +47,7 @@ pub use content::{
 };
 pub use disc_pad::disc_pad_items;
 pub use error::ViewError;
-pub use focus::focus_frame_items;
+pub use focus::{FocusSunVisibility, focus_frame_items, focus_frame_items_with_sun};
 pub use glass_surface::{GlassGroupBuilder, GlassShape, MemberIndex, member_transform};
 pub use list::list_group_items;
 pub use navigation::navigation_header_items;

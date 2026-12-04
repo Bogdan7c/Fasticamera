@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 
 use camera_contract::auto_exposure::ExposureTrackingPause;
 use camera_contract::catalog::CameraCatalog;
-use camera_contract::control::{CaptureIntent, ExposureBias, ExposureTime, ManualControl, WhiteBalanceSetting};
+use camera_contract::control::{
+    CaptureIntent, ExposureBias, ExposureTime, ManualControl, ManualExposureAdjustment, WhiteBalanceSetting,
+};
 use camera_contract::flash::FlashShotId;
 use camera_contract::ids::{CameraTarget, LensRole};
 use camera_contract::stream::StreamMode;
@@ -178,6 +180,11 @@ impl CameraHandle {
     /// Ручные параметры целиком; поправки под камеру — в снимке и событии `ControlsAdjusted`.
     pub fn apply_controls(&self, controls: ManualControl) -> Result<CommandId, CommandRejected> {
         self.send(CameraCommand::ApplyControls { controls })
+    }
+
+    /// Точечная правка выдержки или ISO (сессия 08e) без перезаписи фокуса, EV и второй оси.
+    pub fn adjust_exposure(&self, adjustment: ManualExposureAdjustment) -> Result<CommandId, CommandRejected> {
+        self.send(CameraCommand::AdjustExposure { adjustment })
     }
 
     /// Тап: фокус и замер в точке. Номер команды — номер тапа в `FocusSettled`.

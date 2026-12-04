@@ -9,7 +9,7 @@ use camera_screen::white_display::PHONE_LABEL;
 use ui_draw::color::DisplayColor;
 use ui_kit::tokens::TextRoleKind;
 
-use super::panel_view::{colors, strip_number, strip_number_any_opacity, text_items};
+use super::panel_view::{colors, strip_number, strip_number_any_opacity, text_items, text_items_in_rect};
 use super::session::{PHONE, WhiteSession, lamp_after, opening_setting};
 use super::white_engine::setting_of;
 
@@ -29,9 +29,17 @@ fn color_of(session: &WhiteSession, text: &str, role: TextRoleKind) -> Option<Di
     found.pop().map(|item| item.color)
 }
 
-/// Подпись под числом на кнопке у затвора.
+/// Подпись под числом на кнопке белого у затвора (проверяется строго в границах самой кнопки белого, чтобы
+/// не путать с индикатором `AUTO` на симметричной кнопке выдержки).
 fn unit_color(session: &WhiteSession, text: &str) -> Option<DisplayColor> {
-    color_of(session, text, TextRoleKind::StripUnit)
+    let mut found = text_items_in_rect(
+        session.stand.ui_list(),
+        text,
+        TextRoleKind::StripUnit,
+        session.stand.white_targets().button,
+    );
+    assert!(found.len() <= 1, "«{text}» на кнопке белого нарисовано дважды");
+    found.pop().map(|item| item.color)
 }
 
 /// Подпись кнопки ряда карточки.

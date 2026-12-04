@@ -62,6 +62,12 @@ const fn is_blocked_by_page(action: &ScreenAction) -> bool {
             | ScreenAction::WhiteButtonLongPressed
             | ScreenAction::WhiteAutoTapped
             | ScreenAction::WhitePhoneTapped
+            | ScreenAction::ManualExposureButtonTapped
+            | ScreenAction::ManualExposureButtonLongPressed
+            | ScreenAction::ManualShutterDragged(_)
+            | ScreenAction::ManualIsoDragged(_)
+            | ScreenAction::ManualShutterAutoTapped
+            | ScreenAction::ManualIsoAutoTapped
     )
 }
 

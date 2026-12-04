@@ -140,6 +140,9 @@ impl CameraBackend for GatedBackend {
     fn stop_repeating(&mut self) -> Result<(), RequestFailure> {
         self.inner.stop_repeating()
     }
+    fn abort_captures(&mut self) -> Result<(), RequestFailure> {
+        self.inner.abort_captures()
+    }
     fn close_session(&mut self) {
         self.inner.close_session();
     }

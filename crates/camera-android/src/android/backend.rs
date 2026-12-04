@@ -504,6 +504,23 @@ impl CameraBackend for AndroidCameraBackend {
         Ok(())
     }
 
+    fn abort_captures(&mut self) -> Result<(), RequestFailure> {
+        self.reap_retired_readers();
+        let Some(session) = self.session.as_mut() else {
+            return Err(RequestFailure::NoSession);
+        };
+        let outcome = session.abort_captures().inspect_err(|failure| {
+            self.diagnostics
+                .record_failure("abort_captures", 0, &failure.to_string());
+        });
+        if outcome.is_ok() {
+            // Конвейер принудительно сброшен до следующего `set_repeating_request`, поэтому отмеченные
+            // сбросом кадры не должны засчитываться как внезапный провал активного потока.
+            self.producer.note_repeating_request_stopped(session.epoch());
+        }
+        outcome
+    }
+
     fn close_session(&mut self) {
         self.reap_retired_readers();
         if let Some(session) = self.session.take() {

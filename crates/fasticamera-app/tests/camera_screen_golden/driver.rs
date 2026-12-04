@@ -77,6 +77,7 @@ pub fn live_facts() -> CameraFacts {
         // скрытие значка без вспышки доказывает `camera-screen` тест рисования, а не golden.
         flash: camera_screen::FlashAvailability::Available,
         white: camera_screen::WhiteFacts::STARTING,
+        manual_exposure: camera_screen::ManualExposureFacts::STARTING,
     }
 }
 

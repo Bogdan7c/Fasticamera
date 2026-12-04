@@ -99,6 +99,11 @@ impl ExposureTime {
         Self(Duration::from_millis(millis.get()))
     }
 
+    /// Длительность в наносекундах гарантированно больше нуля по типу.
+    pub const fn from_nonzero_nanos(nanos: std::num::NonZeroU64) -> Self {
+        Self(Duration::from_nanos(nanos.get()))
+    }
+
     pub fn duration(self) -> Duration {
         self.0
     }
@@ -239,6 +244,16 @@ impl Default for ManualControl {
     fn default() -> Self {
         Self::AUTOMATIC
     }
+}
+
+/// Точечная правка ручной экспозиции (сессия 08e): меняет только одну ось (или сбрасывает обе в `Auto`),
+/// оставляя фокус, компенсацию EV и вторую ось ровно теми, что держит движок.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "axis")]
+pub enum ManualExposureAdjustment {
+    Shutter { value: Control<ExposureTime> },
+    Iso { value: Control<Iso> },
+    ResetToAuto,
 }
 
 #[cfg(test)]

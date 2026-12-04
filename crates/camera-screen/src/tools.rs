@@ -19,6 +19,9 @@ pub enum ToolId {
     /// Белое (white-balance 02, WB35): инструмент карточки `Submenu(White)`. Ни значка верхнего ряда, ни пункта меню
     /// Controls у него нет: карточку открывает отдельная кнопка рядом с затвором.
     White,
+    /// Ручная выдержка + ISO (сессия 08e): инструмент карточки `Submenu(ManualExposure)`.
+    /// Ни значка верхнего ряда, ни пункта меню Controls — карточку открывает капля выдержки у затвора.
+    ManualExposure,
     Flash,
     Raw,
     Timer,
@@ -41,7 +44,7 @@ impl ToolId {
     /// Может ли инструмент стоять пунктом меню Controls. Белое — нет: его карточку открывает кнопка у затвора
     /// (WB35), а шторка Controls не меняется.
     pub const fn can_be_menu_item(self) -> bool {
-        !matches!(self, ToolId::White)
+        !matches!(self, ToolId::White | ToolId::ManualExposure)
     }
 
     /// Реализован ли инструмент в v1. Нереализованные нельзя положить в конфиг.

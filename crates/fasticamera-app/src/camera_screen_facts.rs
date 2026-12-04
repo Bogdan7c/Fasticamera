@@ -26,6 +26,7 @@
 //! Факты считаются на каждом кадре UI; шлются экрану только при реальном изменении ([`CameraFactsWatcher`]).
 
 use crate::camera_screen_lens_facts::{LensFactsBuilder, LensFactsDiagnostics};
+use crate::camera_screen_manual_exposure_facts::manual_exposure_facts_of;
 use crate::camera_screen_white_facts::white_facts_of;
 use camera_android::stream_passport::{PassportError, build_stream_passport};
 use camera_contract::availability::CameraUnavailableReason;
@@ -74,6 +75,7 @@ pub fn camera_facts_with_cache(status: &CameraStatus, cache: &mut FactsCache) ->
         lens: cache.lens.facts_of(&status.lens),
         flash: flash_availability_of(status),
         white: white_facts_of(status, &cache.white_readings),
+        manual_exposure: manual_exposure_facts_of(status, active),
     }
 }
 

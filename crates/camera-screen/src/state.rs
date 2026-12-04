@@ -436,6 +436,7 @@ impl ScreenState {
         match tool {
             ToolId::Flash => self.facts.flash == FlashAvailability::Available,
             ToolId::White
+            | ToolId::ManualExposure
             | ToolId::Raw
             | ToolId::Timer
             | ToolId::Exposure
@@ -479,6 +480,12 @@ impl ScreenState {
     pub fn is_white_card_open(&self) -> bool {
         self.panel == PanelState::Submenu(ToolId::White)
             || self.calibration.card() == crate::calibration::SectionCard::White
+    }
+
+    /// Открыта ли карточка «Выдержка + ISO» (в `PHOTO` или в разделе калибровки).
+    pub fn is_manual_exposure_card_open(&self) -> bool {
+        self.panel == PanelState::Submenu(ToolId::ManualExposure)
+            || self.calibration.card() == crate::calibration::SectionCard::ManualExposure
     }
 
     /// Чего режим хочет от слежения за белым. Приложение спрашивает это каждый кадр и досылает движку разницу, пока

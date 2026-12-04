@@ -68,5 +68,6 @@ pub use runtime::{CameraRuntime, RuntimeSpawnError, ShutdownReport};
 pub use state::{CameraError, CameraState, ClosedReason, RecoveryPlan};
 pub use status::{AppPresence, CameraCounters, CameraStatus, StreamStats};
 pub use streaming_pause::StreamingPause;
+pub use three_a_exposure_limits::usable_manual_exposure_ranges;
 pub use three_a_wiring::ThreeAWiring;
 pub use white::{WhiteConfig, WhiteStatus, WhiteWiring};

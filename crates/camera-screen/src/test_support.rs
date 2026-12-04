@@ -53,6 +53,7 @@ pub(crate) fn live_facts() -> CameraFacts {
         // Большинство тестов проверяют вспышку как возможность камеры; «вспышки нет» — отдельные тесты.
         flash: crate::facts::FlashAvailability::Available,
         white: crate::white_facts::WhiteFacts::STARTING,
+        manual_exposure: crate::manual_exposure_facts::ManualExposureFacts::STARTING,
     }
 }
 

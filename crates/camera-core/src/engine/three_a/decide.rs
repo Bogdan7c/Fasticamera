@@ -9,8 +9,10 @@
 //!   отказ — `Unsupported`, желаемое не меняется, обращений к бэкенду нет;
 //! * то же значение ещё раз — `AlreadyInState`.
 
-use camera_contract::capabilities::RequestCapability;
-use camera_contract::control::{ExposureBias, ManualControl};
+use camera_contract::capabilities::{FrameDuration, RequestCapability};
+use camera_contract::control::{
+    CaptureIntent, Control, ExposureBias, ExposureTime, Iso, ManualControl, ManualExposureAdjustment,
+};
 use camera_contract::three_a::{
     AeAfLock, ExposureBracket, MeteringRegion, PointOfInterest, PointRequestId, SensorPoint, ThreeAProfile,
 };
@@ -94,6 +96,20 @@ impl CameraEngine {
         self.accept_three_a_intent(candidate)
     }
 
+    /// Точечная правка выдержки или ISO: вторая ось, фокус и компенсация EV не меняются.
+    pub(in crate::engine) fn decide_adjust_exposure(&mut self, adjustment: ManualExposureAdjustment) -> CommandOutcome {
+        let mut candidate = self.desired.three_a;
+        match adjustment {
+            ManualExposureAdjustment::Shutter { value } => candidate.controls.shutter = value,
+            ManualExposureAdjustment::Iso { value } => candidate.controls.iso = value,
+            ManualExposureAdjustment::ResetToAuto => {
+                candidate.controls.shutter = Control::Auto;
+                candidate.controls.iso = Control::Auto;
+            }
+        }
+        self.accept_three_a_intent(candidate)
+    }
+
     /// Серия с брекетингом: нужен идущий поток, ручной сенсор, длина в пределах конфига и
     /// отсутствие незавершённой серии. Принятая серия ждёт отправки в `apply_command_effects`.
     pub(in crate::engine) fn decide_capture_bracket(
@@ -133,6 +149,50 @@ impl CameraEngine {
         if self.config.three_a.reset_point_on_camera_switch {
             self.desired.three_a.point = PointOfInterest::WholeFrame;
             self.desired.three_a.lock = AeAfLock::Unlocked;
+        }
+    }
+
+    /// При переключении камеры (`.6 ↔ 1 ↔ фронт`) ручные выдержка и ISO честно поджимаются
+    /// в диапазон новой камеры, а оси на `Auto` остаются `Auto`.
+    pub(in crate::engine) fn clamp_manual_exposure_for_camera_change(&mut self) {
+        let Some(camera_id) = self.desired_camera_id() else {
+            return;
+        };
+        let Some(descriptor) = self.catalog.camera(&camera_id) else {
+            return;
+        };
+        let Some((iso_range, shutter_range)) =
+            crate::three_a_exposure_limits::manual_sensor_ranges(&descriptor.capabilities)
+        else {
+            return;
+        };
+        let controls = &mut self.desired.three_a.controls;
+        if let Control::Manual(iso) = controls.iso {
+            let clamped = iso.value().clamp(iso_range.min, iso_range.max);
+            if let Ok(next_iso) = Iso::new(clamped) {
+                controls.iso = Control::Manual(next_iso);
+            }
+        }
+        if let Control::Manual(shutter) = controls.shutter {
+            let video_locked = self.desired.streaming == Some(CaptureIntent::VideoRecord)
+                || self.desired.three_a.profile == ThreeAProfile::Video;
+            let policy = if video_locked {
+                crate::three_a_exposure_limits::ShutterCapPolicy::StrictFrameDuration
+            } else {
+                crate::three_a_exposure_limits::ShutterCapPolicy::PhotoManual {
+                    preview_cap: self.three_a.photo_manual_max_shutter(),
+                }
+            };
+            let stream_frame_duration = self
+                .desired
+                .mode
+                .map_or_else(|| FrameDuration::from_nanos(0), |mode| mode.frame_rate.frame_duration());
+            let max_shutter =
+                crate::three_a_exposure_limits::longest_usable_shutter(shutter_range, stream_frame_duration, policy);
+            let clamped = shutter.duration().clamp(shutter_range.shortest, max_shutter);
+            if let Ok(next_shutter) = ExposureTime::new(clamped) {
+                controls.shutter = Control::Manual(next_shutter);
+            }
         }
     }
 }
