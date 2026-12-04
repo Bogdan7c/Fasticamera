@@ -125,6 +125,8 @@ fn each_reset_cause_is_its_own_reason_and_counter() {
         MemoryResetCause::LensChanged,
         MemoryResetCause::ModeChanged,
         MemoryResetCause::StreamRestarted,
+        MemoryResetCause::ReturnedFromBackground,
+        MemoryResetCause::SurfaceLost,
         MemoryResetCause::ProcessingFailed,
         MemoryResetCause::Explicit,
     ];

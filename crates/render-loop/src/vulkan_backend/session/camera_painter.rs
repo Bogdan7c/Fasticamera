@@ -27,6 +27,8 @@ pub(super) fn create_camera_painter(
         info,
         &config.viewfinder.isp,
         camera.settings.mosaic_path,
+        camera.denoise_runtime,
+        camera.initial_denoise_reset,
         &config.ui_overlay,
         &config.viewfinder.scopes,
     )

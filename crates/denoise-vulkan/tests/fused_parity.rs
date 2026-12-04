@@ -27,7 +27,7 @@ use denoise_model::{
     BayerLayout, FrameAlignment, FrameFacts, FusedReferenceConfig, FusedSpatialMode, MemoryLedger, MosaicColour,
     NoiseCheckParams, PlaneGeometry, PlaneOrigin, TemporalParams, run_fused_reference_frame,
 };
-use denoise_vulkan::{FusedDenoiser, FusedDenoiserConfig, FusedRawConfig, FusedRawFrame};
+use denoise_vulkan::{FusedDenoiser, FusedDenoiserConfig, FusedPipelineProfile, FusedRawConfig, FusedRawFrame};
 use gpu_vulkan::backdrop::BackdropFrameNumber;
 use gpu_vulkan::device_buffer::DeviceBuffer;
 use gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage;
@@ -139,6 +139,7 @@ fn mosaic_stage_parity_matches_cpu_fused_reference_across_modes_and_cfa() {
                 spatial_mode: mode,
                 spatial_params,
                 raw_support: None,
+                pipeline_profile: FusedPipelineProfile::All,
             },
         )
         .unwrap();
@@ -354,6 +355,7 @@ fn raw_path_cell_image_matches_front_pass_plus_fused_and_drives_viewfinder_isp()
             spatial_mode: FusedSpatialMode::Bilateral5x5,
             spatial_params: SpatialParams::default(),
             raw_support,
+            pipeline_profile: FusedPipelineProfile::All,
         };
 
         let raw_cfg = FusedRawConfig {

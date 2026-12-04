@@ -8,7 +8,7 @@ use denoise_model::{
     AccumulationLimit, AlignmentTolerance, FusedSpatialMode, HistorySampler, MemoryResetCause, NoiseCheckParams,
     SaturationLevel, TemporalParams,
 };
-use denoise_vulkan::{FusedDenoiser, FusedDenoiserConfig};
+use denoise_vulkan::{FusedDenoiser, FusedDenoiserConfig, FusedPipelineProfile};
 use gpu_vulkan::kit_test_support::read_storage_image_bytes;
 use gpu_vulkan::saturation::{DigestPart, Fnv1a64};
 use isp_vulkan::quality::{MosaicStage, MosaicStageAccess, MosaicStageFrame, QualityError};
@@ -69,6 +69,7 @@ impl FusedBenchStage {
                 spatial_mode,
                 spatial_params: SpatialParams::default(),
                 raw_support: None,
+                pipeline_profile: FusedPipelineProfile::All,
             },
         )
         .map_err(|error| BenchStageError::CreateFailed {

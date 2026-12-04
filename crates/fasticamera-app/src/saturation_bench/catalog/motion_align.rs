@@ -26,6 +26,8 @@ pub enum MotionAlignVariant {
     CoarseThenFine,
     /// Пирамида + 2 ступени Лукаса–Канаде с полным спуском `coarsest -> finest` на обеих ступенях.
     FullTwoStage,
+    /// Живое превью экрана: пирамида со 2-го уровня (2 МБ на 12 Мп) + один спуск ЛК `coarsest -> finest`.
+    ScreenPreviewFast,
     /// Только построение пирамиды яркости + гистограмма шума (без проходов ЛК).
     PyramidOnly,
 }
@@ -89,6 +91,16 @@ pub(super) const ENTRIES: &[CatalogEntry] = &[
         scene: BenchScene::KindDefault,
         group: WorkloadGroup::MotionAlign,
         summary: "Только построение пирамиды яркости и шума видео 4K60 4096×2304 (без ЛК)",
+    },
+    CatalogEntry {
+        name: "ma_vf_preview",
+        kind: motion(
+            MotionAlignResolution::Viewfinder4096x3072,
+            MotionAlignVariant::ScreenPreviewFast,
+        ),
+        scene: BenchScene::KindDefault,
+        group: WorkloadGroup::MotionAlign,
+        summary: "GPU-совмещение превью видоискателя 4096×3072: пирамида со 2-го уровня (2 МБ) + 1 проход ЛК",
     },
     CatalogEntry {
         name: "ma_vf_ctf2",

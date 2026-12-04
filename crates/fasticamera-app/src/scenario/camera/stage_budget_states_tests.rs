@@ -49,6 +49,20 @@ fn color_scopes_suppresses_only_the_scopes_in_window_b() {
 }
 
 #[test]
+fn denoise_row_suppresses_only_viewfinder_denoise_in_window_b() {
+    let states = RowStates::of(StageBudgetRowSetting::Denoise);
+    assert_eq!(states.on, WorkState::PRODUCT);
+    assert_eq!(
+        states.off.suppression,
+        suppressing(&[SuppressibleGpuWork::ViewfinderDenoise])
+    );
+    assert_eq!(states.off.painter, ViewfinderPainter::Isp);
+    assert_eq!(states.off.stages, IspStageSet::ALL);
+    assert_eq!(states.cost, CostMetric::FrameTotal);
+    assert!(states.drives_suppression());
+}
+
+#[test]
 fn ui_overlay_suppresses_only_the_ui_drawing_in_window_b() {
     let states = RowStates::of(StageBudgetRowSetting::UiOverlay);
     assert_eq!(states.on, WorkState::PRODUCT);

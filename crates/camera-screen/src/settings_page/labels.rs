@@ -2,9 +2,9 @@
 //! в строку для страницы, поэтому главная страница и подстраницы называют вариант одинаково.
 
 use settings_contract::{
-    AppSettings, BuiltinLook, EvRange, EvStep, FlickerProtection, LensShadingSetting, LowLightIsoThreshold,
-    LowLightMaxShutter, LowLightPrioritySetting, MediaFolder, MeteringOwner, PhotoFormat, SeriesLength,
-    ShadingStrength, StartupPreset, ThumbSide, WhiteFollowSpeed, WhiteOnReturn,
+    AppSettings, BuiltinLook, DenoiseModeSetting, EvRange, EvStep, FlickerProtection, LensShadingSetting,
+    LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting, MediaFolder, MeteringOwner, PhotoFormat,
+    SeriesLength, ShadingStrength, StartupPreset, ThumbSide, WhiteFollowSpeed, WhiteOnReturn,
 };
 
 use super::text::{SettingsPageText, ValueTexts};
@@ -110,6 +110,14 @@ pub(super) fn series_length_name(values: &ValueTexts, length: SeriesLength) -> &
         SeriesLength::OneSecond => &values.series_1,
         SeriesLength::ThreeSeconds => &values.series_3,
         SeriesLength::FiveSeconds => &values.series_5,
+    }
+}
+
+pub(super) fn denoise_mode_name(values: &ValueTexts, mode: DenoiseModeSetting) -> &str {
+    match mode {
+        DenoiseModeSetting::Off => &values.denoise_off,
+        DenoiseModeSetting::Bilateral5x5 => &values.denoise_bilateral,
+        DenoiseModeSetting::ChromaOnly => &values.denoise_chroma_only,
     }
 }
 

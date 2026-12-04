@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::advanced::AdvancedSettings;
 use crate::aids::{FeedbackSettings, FramingAids};
+use crate::denoise::DenoiseSettings;
 use crate::exposure::ExposureSettings;
 use crate::look::LookSettings;
 use crate::photo::PhotoSettings;
@@ -37,4 +38,6 @@ pub struct AppSettings {
     pub advanced: AdvancedSettings,
     /// Рекордер серий RAW (значение есть во всех сборках, строка экрана — только в сборке REC).
     pub recorder: RecorderSettings,
+    /// Шумодав видоискателя (DN102–DN104).
+    pub denoise: DenoiseSettings,
 }

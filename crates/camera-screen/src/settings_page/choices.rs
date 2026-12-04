@@ -3,10 +3,10 @@
 //! Галочка всегда следует **снимку**, а не нажатию: нажатие только просит владельца изменить значение.
 
 use settings_contract::{
-    ALLOWED_TIMER_SECONDS, AppSettings, ApplyMoment, EncoderQuality, EvRange, EvStep, FlickerProtection,
-    LensShadingSetting, LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting, MediaFolder, MeteringOwner,
-    PhotoFormat, SeriesLength, SettingChange, SettingItem, ShadingStrength, StartupPreset, ThumbSide, TimerSeconds,
-    TimerSlotsDraft, UserPresetKey, WhiteFollowSpeed, WhiteOnReturn,
+    ALLOWED_TIMER_SECONDS, AppSettings, ApplyMoment, DenoiseModeSetting, EncoderQuality, EvRange, EvStep,
+    FlickerProtection, LensShadingSetting, LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting,
+    MediaFolder, MeteringOwner, PhotoFormat, SeriesLength, SettingChange, SettingItem, ShadingStrength, StartupPreset,
+    ThumbSide, TimerSeconds, TimerSlotsDraft, UserPresetKey, WhiteFollowSpeed, WhiteOnReturn,
 };
 
 use super::content::{GroupContent, RowContent, RowIntent};
@@ -276,6 +276,23 @@ pub(super) fn choice_groups(inputs: &PageInputs<'_>, item: SettingItem) -> Vec<G
                 .collect();
             single_group(rows, footnote_of(inputs, item, &footnotes.series_length))
         }
+        SettingItem::DenoiseMode => {
+            let rows = [
+                DenoiseModeSetting::Off,
+                DenoiseModeSetting::Bilateral5x5,
+                DenoiseModeSetting::ChromaOnly,
+            ]
+            .into_iter()
+            .map(|mode| {
+                option_row(
+                    labels::denoise_mode_name(values, mode),
+                    settings.denoise.mode == mode,
+                    SettingChange::DenoiseMode(mode),
+                )
+            })
+            .collect();
+            single_group(rows, footnote_of(inputs, item, &footnotes.denoise_mode))
+        }
         SettingItem::TimerSlots => timer_groups(inputs, settings),
         SettingItem::StartupPreset => startup_preset_groups(inputs, settings),
         // У переключателей и пунктов шторки подстраницы нет (`SettingsPage::exists` не пускает сюда).
@@ -285,7 +302,8 @@ pub(super) fn choice_groups(inputs: &PageInputs<'_>, item: SettingItem) -> Vec<G
         | SettingItem::PreserveExposure
         | SettingItem::Grid
         | SettingItem::Level
-        | SettingItem::Haptics => Vec::new(),
+        | SettingItem::Haptics
+        | SettingItem::DenoiseImageAlignment => Vec::new(),
     }
 }
 

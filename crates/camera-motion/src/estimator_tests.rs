@@ -652,3 +652,76 @@ fn exposure_blur_limit_rejects_smeared_pan_but_accepts_short_daylight_exposure_a
     ));
     assert!((anchor_motion.transform.displacement_at(center()).0 - 18.0).abs() < 0.15);
 }
+
+#[test]
+fn prepare_gyro_seed_from_base_composes_step_matches_direct_and_catches_total_too_large() {
+    let mut cfg = config();
+    cfg.limits.max_center_shift_px = 50.0;
+    let est = MotionEstimator::new(cfg, geometry(OpticalStabilization::Absent)).expect("настройки годны");
+    let anchor = stamp_with_exposure(REFERENCE_START, 2, 1);
+    let mid = stamp_with_exposure(REFERENCE_START + FRAME_INTERVAL, 2, 1);
+    let next = stamp_with_exposure(REFERENCE_START + FRAME_INTERVAL * 2, 2, 1);
+    let gyro = samples_400hz(REFERENCE_START - 40 * MS, REFERENCE_START + FRAME_INTERVAL * 4, |_| {
+        [0.0, 1.2, 0.0]
+    });
+    let base_to_anchor = est
+        .prepare_gyro_seed(&anchor, &mid, &gyro)
+        .expect("до середины < 50 px")
+        .seed();
+    let incremental = est
+        .prepare_gyro_seed_from_base(&mid, &base_to_anchor, &next, &gyro)
+        .expect("суммарно ~40 px");
+    let direct = est.prepare_gyro_seed(&anchor, &next, &gyro).expect("прямой отсчёт");
+    let (p_inc, p_dir) = (incremental.seed().map(center()), direct.seed().map(center()));
+    assert!(
+        (p_inc.x - p_dir.x).abs() < 0.02 && (p_inc.y - p_dir.y).abs() < 0.02,
+        "{p_inc:?} vs {p_dir:?}"
+    );
+    let far = stamp_with_exposure(REFERENCE_START + FRAME_INTERVAL * 3, 2, 1);
+    let next_to_anchor = incremental.seed();
+    assert!(matches!(
+        est.prepare_gyro_seed_from_base(&next, &next_to_anchor, &far, &gyro),
+        Err(MotionAnswer::Unavailable(NoMotionReason::TooLarge { .. }))
+    ));
+}
+
+#[test]
+fn prepare_gyro_seed_from_base_catches_exposure_blur_on_short_step() {
+    let mut cfg = config();
+    cfg.limits.max_exposure_blur_px = 20.0;
+    let est = MotionEstimator::new(cfg, geometry(OpticalStabilization::Absent)).expect("настройки годны");
+    let mid = stamp_with_exposure(REFERENCE_START + FRAME_INTERVAL, 16, 1);
+    let next = stamp_with_exposure(REFERENCE_START + FRAME_INTERVAL * 2, 16, 1);
+    let gyro = samples_400hz(
+        REFERENCE_START - 20 * MS,
+        REFERENCE_START + FRAME_INTERVAL * 3 + 40 * MS,
+        |_| [0.0, 2.4, 0.0],
+    );
+    let res = est.prepare_gyro_seed_from_base(&mid, &TargetToReference::translation(5.0, 0.0), &next, &gyro);
+    assert!(
+        matches!(
+            res,
+            Err(MotionAnswer::Unavailable(NoMotionReason::ExcessiveMotionBlur { .. }))
+        ),
+        "{res:?}"
+    );
+}
+
+#[test]
+fn prepare_gyro_seed_from_base_keeps_base_seed_when_gyro_unavailable() {
+    let est = estimator(OpticalStabilization::Absent);
+    let base = stamp(REFERENCE_START, 1);
+    let target = stamp(REFERENCE_START + FRAME_INTERVAL, 1);
+    let base_seed = TargetToReference::translation(7.5, -3.25);
+    let prepared = est
+        .prepare_gyro_seed_from_base(&base, &base_seed, &target, &[])
+        .expect("без гироскопа seed сохраняется");
+    assert_eq!(prepared.seed(), base_seed);
+    assert!(matches!(
+        est.resolve_with_prepared_seed(&base, &target, &[], prepared, None),
+        MotionAnswer::Unavailable(NoMotionReason::NoEvidence {
+            gyro: GyroUnavailable::NoSamples,
+            ..
+        })
+    ));
+}

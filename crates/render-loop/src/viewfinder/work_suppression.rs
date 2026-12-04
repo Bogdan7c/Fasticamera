@@ -20,6 +20,9 @@ pub enum SuppressibleGpuWork {
     /// установленным и по-прежнему получает `produce_frame` раз на показанный кадр (контракт `UiFrameSource` и разбор
     /// касаний не ломаются); кадр на экране — только компоновщик.
     UiOverlayDrawing,
+    /// Продуктовый шумодав видоискателя и GPU-совмещение (сессия 09): подавляется для A/B-замера цены в мА и мс GPU
+    /// без изменения пользовательской настройки `denoise_mode`.
+    ViewfinderDenoise,
 }
 
 impl SuppressibleGpuWork {
@@ -28,6 +31,7 @@ impl SuppressibleGpuWork {
         match self {
             Self::ColorScopes => 1 << 0,
             Self::UiOverlayDrawing => 1 << 1,
+            Self::ViewfinderDenoise => 1 << 2,
         }
     }
 }
@@ -62,8 +66,11 @@ impl GpuWorkSuppression {
 mod tests {
     use super::*;
 
-    const ALL_WORK: [SuppressibleGpuWork; 2] =
-        [SuppressibleGpuWork::ColorScopes, SuppressibleGpuWork::UiOverlayDrawing];
+    const ALL_WORK: [SuppressibleGpuWork; 3] = [
+        SuppressibleGpuWork::ColorScopes,
+        SuppressibleGpuWork::UiOverlayDrawing,
+        SuppressibleGpuWork::ViewfinderDenoise,
+    ];
 
     #[test]
     fn none_is_the_default_and_suppresses_nothing() {
@@ -94,8 +101,12 @@ mod tests {
             "повтор ничего не меняет"
         );
         let both = scopes.suppressing(SuppressibleGpuWork::UiOverlayDrawing);
+        assert!(both.suppresses(SuppressibleGpuWork::ColorScopes));
+        assert!(both.suppresses(SuppressibleGpuWork::UiOverlayDrawing));
+        assert!(!both.suppresses(SuppressibleGpuWork::ViewfinderDenoise));
+        let all = both.suppressing(SuppressibleGpuWork::ViewfinderDenoise);
         for work in ALL_WORK {
-            assert!(both.suppresses(work), "{work:?}");
+            assert!(all.suppresses(work), "{work:?}");
         }
         assert_ne!(both, scopes);
         assert_eq!(

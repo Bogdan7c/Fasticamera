@@ -71,20 +71,24 @@ fn margin_strip_is_black(snapshot: &Snapshot) -> bool {
     snapshot.count_in((0, top, MARGIN_STRIP_PX, bottom), |pixel| !near_black(pixel)) == 0
 }
 
-/// Центр жёлтой «пилюли» переключателя (капсула цвета акцента), px.
-fn yellow_switch_center_px(driver: &ScreenDriver) -> Option<(f32, f32)> {
+/// Центры жёлтых «пилюль» включённых переключателей (капсулы цвета акцента), px.
+fn yellow_switch_centers_px(driver: &ScreenDriver) -> Vec<(f32, f32)> {
     let accent = UiKitTokens::default().colors.focus_yellow;
-    driver.list().leaf_items().find_map(|item| match item {
-        DrawItem::Shape(shape) if matches!(shape.geometry, ShapeGeometry::Capsule { .. }) => {
-            let colour = shape.fill;
-            // Дорожка включённого переключателя перекрашена в акцент целиком (прогресс ползунка = 1).
-            ((colour.r - accent.r).abs() < 0.02
-                && (colour.g - accent.g).abs() < 0.02
-                && (colour.b - accent.b).abs() < 0.02)
-                .then_some((shape.transform.tx, shape.transform.ty))
-        }
-        _ => None,
-    })
+    driver
+        .list()
+        .leaf_items()
+        .filter_map(|item| match item {
+            DrawItem::Shape(shape) if matches!(shape.geometry, ShapeGeometry::Capsule { .. }) => {
+                let colour = shape.fill;
+                // Дорожка включённого переключателя перекрашена в акцент целиком (прогресс ползунка = 1).
+                ((colour.r - accent.r).abs() < 0.02
+                    && (colour.g - accent.g).abs() < 0.02
+                    && (colour.b - accent.b).abs() < 0.02)
+                    .then_some((shape.transform.tx, shape.transform.ty))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 fn window_around(center: (f32, f32), half_px: f32) -> (u32, u32, u32, u32) {
@@ -108,22 +112,34 @@ fn the_main_page_is_opaque_and_the_haptics_switch_shows_the_accent_when_on() {
             margin_strip_is_black(&on_snapshot),
             "под страницей виден кадр камеры или другая картинка"
         );
-        let switch = yellow_switch_center_px(&on).expect("у включённого «Haptics» есть жёлтая дорожка");
-        let window = window_around(switch, 22.0);
-        assert!(
-            on_snapshot.count_in(window, focus_yellow) >= MIN_ACCENT_PIXELS,
-            "жёлтый акцент включённого переключателя виден в пикселях: {} шт.",
-            on_snapshot.count_in(window, focus_yellow)
-        );
-
-        // Тот же кадр с выключенным «Haptics»: на месте дорожки жёлтого нет (проверка различает состояния).
+        let on_switches = yellow_switch_centers_px(&on);
         let mut off = driver_with_page(|settings| settings.feedback.haptics = Haptics::Off);
         scroll_to_bottom(&mut off);
         let off_snapshot = render(rig, &off);
         save_if_asked("settings-main-haptics-off", &off_snapshot);
+        let off_switches = yellow_switch_centers_px(&off);
+
+        assert_eq!(
+            off_switches.len() + 1,
+            on_switches.len(),
+            "выключение «Haptics» должно убрать ровно один жёлтый переключатель: on={on_switches:?}, off={off_switches:?}"
+        );
+        // Находим именно тот жёлтый переключатель («Haptics»), который исчез при Haptics::Off
+        // (под ним остаётся включённый по умолчанию переключатель совмещения картинок).
+        let haptics = on_switches
+            .iter()
+            .copied()
+            .find(|&(cx, cy)| {
+                off_switches
+                    .iter()
+                    .all(|&(ox, oy)| (ox - cx).abs() > 10.0 || (oy - cy).abs() > 10.0)
+            })
+            .expect("у включённого «Haptics» есть жёлтая дорожка");
+        let window = window_around(haptics, 22.0);
         assert!(
-            yellow_switch_center_px(&off).is_none(),
-            "выключенный переключатель не жёлтый"
+            on_snapshot.count_in(window, focus_yellow) >= MIN_ACCENT_PIXELS,
+            "жёлтый акцент включённого переключателя виден в пикселях: {} шт.",
+            on_snapshot.count_in(window, focus_yellow)
         );
         assert_eq!(
             off_snapshot.count_in(window, focus_yellow),

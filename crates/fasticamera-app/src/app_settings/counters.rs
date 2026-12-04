@@ -37,6 +37,10 @@ pub struct SettingsCounters {
     pub white_speed: DeliveryCounters,
     /// Доставка коррекции виньетирования рендеру.
     pub lens_shading: DeliveryCounters,
+    /// Доставка режима шумодава видоискателя рендеру.
+    pub denoise_mode: DeliveryCounters,
+    /// Доставка политики совмещения кадров по картинке рендеру.
+    pub denoise_alignment: DeliveryCounters,
     /// Доставка паузы потока камеры движку.
     pub pause: DeliveryCounters,
     /// Значения плана снимка заменены (после изменения снимка настроек).

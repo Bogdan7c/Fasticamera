@@ -30,6 +30,9 @@ pub(crate) fn encode_pyramid_params(
     let l1 = layout.levels.get(1);
     let (l1_width, l1_height, l1_offset_pixels) =
         l1.map_or((0, 0, 0), |lvl| (lvl.width, lvl.height, lvl.offset_pixels));
+    let l2 = layout.levels.get(2);
+    let (l2_width, l2_height, l2_offset_pixels) =
+        l2.map_or((0, 0, 0), |lvl| (lvl.width, lvl.height, lvl.offset_pixels));
     let black_sum: f32 = black_level.iter().sum();
     let mut bytes = Vec::with_capacity(80);
     push_u32s(
@@ -48,9 +51,9 @@ pub(crate) fn encode_pyramid_params(
             layout.grid.rows,
             src_offset_x,
             src_offset_y,
-            0,
-            0,
-            0,
+            l2_width,
+            l2_height,
+            l2_offset_pixels,
         ],
     );
     push_f32s(&mut bytes, &[black_sum, 0.0, 0.0, 0.0]);

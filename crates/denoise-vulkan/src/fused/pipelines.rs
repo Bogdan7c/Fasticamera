@@ -8,8 +8,10 @@ use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::error::GpuError;
 use gpu_vulkan::raw_mosaic_preview::MosaicSource;
 use isp_vulkan::plane_meaning::PlaneMeaningBindings;
+use isp_vulkan::quality::QualityError;
 use isp_vulkan::viewfinder::{AwbGroupLayout, FrontPassAwbMode, PreviewSamplingMode};
 
+use super::FusedPipelineProfile;
 use super::spatial_pipelines::SpatialModeSet;
 use crate::shaders::blobs;
 
@@ -399,14 +401,14 @@ impl RawHotPackPipelines {
 }
 
 pub(crate) struct FusedPipelines {
-    pub plane_hot_pack: ComputePipeline,
+    pub plane_hot_pack: Option<ComputePipeline>,
     pub raw_hot_pack: Option<RawHotPackPipelines>,
     pub hot_detect: ComputePipeline,
     pub hot_apply: ComputePipeline,
-    pub anchor_update: [ComputePipeline; 3],
-    pub temporal_out_cell: [ComputePipeline; 3],
-    pub temporal_out_plane: [ComputePipeline; 3],
-    pub spatial_plane: SpatialModeSet,
+    pub anchor_update: [Option<ComputePipeline>; 3],
+    pub temporal_out_cell: [Option<ComputePipeline>; 3],
+    pub temporal_out_plane: [Option<ComputePipeline>; 3],
+    pub spatial_plane: Option<SpatialModeSet>,
     pub spatial_cell: Option<SpatialModeSet>,
     pub pass1_plane_local: LocalSize,
     pub pass1_raw_local: LocalSize,
@@ -415,7 +417,12 @@ pub(crate) struct FusedPipelines {
 }
 
 impl FusedPipelines {
-    pub(crate) fn new(context: &GpuContext, frame_slots: usize, with_raw: bool) -> Result<Self, GpuError> {
+    pub(crate) fn new(
+        context: &GpuContext,
+        frame_slots: usize,
+        with_raw: bool,
+        profile: FusedPipelineProfile,
+    ) -> Result<Self, GpuError> {
         let pass1_plane_local = LocalSize::new(PASS1_PLANE_WG_X, PASS1_PLANE_WG_Y)?;
         pass1_plane_local.validate_for_device(context)?;
         let pass1_raw_local = LocalSize::new(PASS1_RAW_WG_X, PASS1_RAW_WG_Y)?;
@@ -439,19 +446,26 @@ impl FusedPipelines {
             },
         ];
         let use_fp16 = context.capabilities().shader_16bit.float16_arithmetic;
-        let plane_hot_pack = ComputePipeline::new(
-            context,
-            &ComputePipelineDesc {
-                label: "denoise-fused-plane-hot",
-                spirv: blobs::FUSED_PLANE_HOT_PACK_COMP,
-                bindings: &PLANE_HOT_PACK_BINDINGS,
-                push_constant_bytes: 0,
-                specialization: &plane_hot_spec,
-                frame_slots,
-            },
-        )?;
+        let all = profile == FusedPipelineProfile::All;
+        let catmull_only = !all;
 
-        let anchor_update = make_sampler_triple(
+        let plane_hot_pack = all
+            .then(|| {
+                ComputePipeline::new(
+                    context,
+                    &ComputePipelineDesc {
+                        label: "denoise-fused-plane-hot",
+                        spirv: blobs::FUSED_PLANE_HOT_PACK_COMP,
+                        bindings: &PLANE_HOT_PACK_BINDINGS,
+                        push_constant_bytes: 0,
+                        specialization: &plane_hot_spec,
+                        frame_slots,
+                    },
+                )
+            })
+            .transpose()?;
+
+        let anchor_update = make_sampler_slots(
             context,
             "denoise-fused-update",
             blobs::FUSED_ANCHOR_UPDATE_COMP,
@@ -459,10 +473,11 @@ impl FusedPipelines {
             frame_slots,
             UPDATE_WG_SIZE,
             UPDATE_WG_SIZE,
+            catmull_only,
         )?;
         let cell_out_bindings = temporal_out_bindings(false);
         let plane_out_bindings = temporal_out_bindings(true);
-        let temporal_out_cell = make_sampler_triple(
+        let temporal_out_cell = make_sampler_slots(
             context,
             "denoise-fused-temporal-cell",
             blobs::FUSED_OUTPUT_TEMPORAL_ONLY_CELL_COMP,
@@ -470,17 +485,25 @@ impl FusedPipelines {
             frame_slots,
             TEMPORAL_OUT_WG_X,
             TEMPORAL_OUT_WG_Y,
+            catmull_only,
         )?;
-        let temporal_out_plane = make_sampler_triple(
-            context,
-            "denoise-fused-temporal-plane",
-            blobs::FUSED_OUTPUT_TEMPORAL_ONLY_PLANE_COMP,
-            &plane_out_bindings,
-            frame_slots,
-            TEMPORAL_OUT_WG_X,
-            TEMPORAL_OUT_WG_Y,
-        )?;
-        let spatial_plane = SpatialModeSet::new(context, frame_slots, true)?;
+        let temporal_out_plane = if all {
+            make_sampler_slots(
+                context,
+                "denoise-fused-temporal-plane",
+                blobs::FUSED_OUTPUT_TEMPORAL_ONLY_PLANE_COMP,
+                &plane_out_bindings,
+                frame_slots,
+                TEMPORAL_OUT_WG_X,
+                TEMPORAL_OUT_WG_Y,
+                false,
+            )?
+        } else {
+            [None, None, None]
+        };
+        let spatial_plane = all
+            .then(|| SpatialModeSet::new(context, frame_slots, true, true))
+            .transpose()?;
         let hot_detect = ComputePipeline::new(
             context,
             &ComputePipelineDesc {
@@ -511,7 +534,7 @@ impl FusedPipelines {
         let (raw_hot_pack, spatial_cell) = if with_raw {
             (
                 Some(RawHotPackPipelines::new(context, frame_slots)?),
-                Some(SpatialModeSet::new(context, frame_slots, false)?),
+                Some(SpatialModeSet::new(context, frame_slots, false, all)?),
             )
         } else {
             (None, None)
@@ -558,53 +581,90 @@ impl FusedPipelines {
         }
     }
 
-    pub(crate) fn update_pipeline(&self, sampler: HistorySampler) -> &ComputePipeline {
-        &self.anchor_update[sampler_index(sampler)]
+    pub(crate) fn plane_hot_pack(&self) -> Result<&ComputePipeline, QualityError> {
+        self.plane_hot_pack.as_ref().ok_or_else(|| QualityError::InvalidConfig {
+            what: "плоскостные пайплайны не созданы в профиле ViewfinderRaw".to_owned(),
+        })
     }
 
-    pub(crate) fn update_pipeline_mut(&mut self, sampler: HistorySampler) -> &mut ComputePipeline {
-        &mut self.anchor_update[sampler_index(sampler)]
+    pub(crate) fn plane_hot_pack_mut(&mut self) -> Result<&mut ComputePipeline, QualityError> {
+        self.plane_hot_pack.as_mut().ok_or_else(|| QualityError::InvalidConfig {
+            what: "плоскостные пайплайны не созданы в профиле ViewfinderRaw".to_owned(),
+        })
     }
 
-    pub(crate) fn temporal_out_pipeline(&self, cell_image: bool, sampler: HistorySampler) -> &ComputePipeline {
+    pub(crate) fn update_pipeline(&self, sampler: HistorySampler) -> Result<&ComputePipeline, QualityError> {
+        self.anchor_update[sampler_index(sampler)]
+            .as_ref()
+            .ok_or_else(|| QualityError::InvalidConfig {
+                what: format!("выборка {sampler:?} не входит в профиль пайплайнов слитого шумодава"),
+            })
+    }
+
+    pub(crate) fn update_pipeline_mut(
+        &mut self,
+        sampler: HistorySampler,
+    ) -> Result<&mut ComputePipeline, QualityError> {
+        self.anchor_update[sampler_index(sampler)]
+            .as_mut()
+            .ok_or_else(|| QualityError::InvalidConfig {
+                what: format!("выборка {sampler:?} не входит в профиль пайплайнов слитого шумодава"),
+            })
+    }
+
+    pub(crate) fn temporal_out_pipeline(
+        &self,
+        cell_image: bool,
+        sampler: HistorySampler,
+    ) -> Result<&ComputePipeline, QualityError> {
         let idx = sampler_index(sampler);
-        if cell_image {
+        let slot = if cell_image {
             &self.temporal_out_cell[idx]
         } else {
             &self.temporal_out_plane[idx]
-        }
+        };
+        slot.as_ref().ok_or_else(|| QualityError::InvalidConfig {
+            what: format!("выходной пайплайн (cell_image={cell_image}, {sampler:?}) не создан в текущем профиле"),
+        })
     }
 
     pub(crate) fn temporal_out_pipeline_mut(
         &mut self,
         cell_image: bool,
         sampler: HistorySampler,
-    ) -> &mut ComputePipeline {
+    ) -> Result<&mut ComputePipeline, QualityError> {
         let idx = sampler_index(sampler);
-        if cell_image {
+        let slot = if cell_image {
             &mut self.temporal_out_cell[idx]
         } else {
             &mut self.temporal_out_plane[idx]
-        }
+        };
+        slot.as_mut().ok_or_else(|| QualityError::InvalidConfig {
+            what: format!("выходной пайплайн (cell_image={cell_image}, {sampler:?}) не создан в текущем профиле"),
+        })
     }
 
     pub(crate) fn release_slot_after_fence(&self, slot: usize) -> Result<(), GpuError> {
-        self.plane_hot_pack.release_slot_after_fence(slot)?;
+        if let Some(p) = &self.plane_hot_pack {
+            p.release_slot_after_fence(slot)?;
+        }
         if let Some(raw) = &self.raw_hot_pack {
             raw.release_slot_after_fence(slot)?;
         }
         self.hot_detect.release_slot_after_fence(slot)?;
         self.hot_apply.release_slot_after_fence(slot)?;
-        for p in &self.anchor_update {
+        for p in self
+            .anchor_update
+            .iter()
+            .chain(self.temporal_out_cell.iter())
+            .chain(self.temporal_out_plane.iter())
+            .flatten()
+        {
             p.release_slot_after_fence(slot)?;
         }
-        for p in &self.temporal_out_cell {
-            p.release_slot_after_fence(slot)?;
+        if let Some(plane) = &self.spatial_plane {
+            plane.release_slot_after_fence(slot)?;
         }
-        for p in &self.temporal_out_plane {
-            p.release_slot_after_fence(slot)?;
-        }
-        self.spatial_plane.release_slot_after_fence(slot)?;
         if let Some(cell) = &self.spatial_cell {
             cell.release_slot_after_fence(slot)?;
         }
@@ -612,7 +672,11 @@ impl FusedPipelines {
     }
 }
 
-fn make_sampler_triple(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "генерация 1 (CatmullRom) или всех 3 пайплайнов по режимам выборки"
+)]
+fn make_sampler_slots(
     context: &GpuContext,
     label: &'static str,
     spirv: &'static [u8],
@@ -620,12 +684,16 @@ fn make_sampler_triple(
     frame_slots: usize,
     local_x: u32,
     local_y: u32,
-) -> Result<[ComputePipeline; 3], GpuError> {
-    Ok([
-        create_sampler_pipeline(context, label, spirv, bindings, frame_slots, local_x, local_y, 0)?,
-        create_sampler_pipeline(context, label, spirv, bindings, frame_slots, local_x, local_y, 1)?,
-        create_sampler_pipeline(context, label, spirv, bindings, frame_slots, local_x, local_y, 2)?,
-    ])
+    catmull_only: bool,
+) -> Result<[Option<ComputePipeline>; 3], GpuError> {
+    let make = |idx: u32| {
+        if catmull_only && idx != 2 {
+            Ok(None)
+        } else {
+            create_sampler_pipeline(context, label, spirv, bindings, frame_slots, local_x, local_y, idx).map(Some)
+        }
+    };
+    Ok([make(0)?, make(1)?, make(2)?])
 }
 
 #[expect(

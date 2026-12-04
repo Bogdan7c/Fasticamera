@@ -16,12 +16,13 @@ pub enum ToggleTarget {
     PreserveRaw,
     PreserveExposure,
     Haptics,
+    DenoiseImageAlignment,
 }
 
 impl ToggleTarget {
     /// Изменение настройки для нового положения переключателя.
     pub fn change_for(self, state: SwitchState) -> SettingChange {
-        use settings_contract::{FrontMirror, Haptics, Preserve};
+        use settings_contract::{FrontMirror, Haptics, ImageAlignmentSetting, Preserve};
         let on = state == SwitchState::On;
         let preserve = if on { Preserve::Keep } else { Preserve::Reset };
         match self {
@@ -34,6 +35,11 @@ impl ToggleTarget {
             ToggleTarget::PreserveRaw => SettingChange::PreserveRaw(preserve),
             ToggleTarget::PreserveExposure => SettingChange::PreserveExposure(preserve),
             ToggleTarget::Haptics => SettingChange::Haptics(if on { Haptics::On } else { Haptics::Off }),
+            ToggleTarget::DenoiseImageAlignment => SettingChange::DenoiseImageAlignment(if on {
+                ImageAlignmentSetting::On
+            } else {
+                ImageAlignmentSetting::Off
+            }),
         }
     }
 }

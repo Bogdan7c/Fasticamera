@@ -46,6 +46,7 @@ pub mod memory_form;
 pub mod noise_thresholds;
 pub mod params;
 pub mod plane;
+pub mod preset;
 pub mod preview_resample;
 pub mod rule;
 pub mod sampler;
@@ -84,6 +85,7 @@ pub use plane::{
     BayerLayout, ClipPlane, CountPlane, GainPlane, MosaicColour, MosaicPlane, PlaneError, PlaneGeometry,
     PlaneGeometryError, PlaneOrigin, PlaneValueRule, UnsupportedLayout,
 };
+pub use preset::{DenoisePreset, DenoisePresetError, PRESET_FORMAT, PRESET_VERSION, PresetAlignment};
 pub use rule::{
     FoldedSample, NeighbourStep, PlaneVariance, SameColourNeighbourhood, SampleContext, TemporalRule, WarpedHistory,
 };

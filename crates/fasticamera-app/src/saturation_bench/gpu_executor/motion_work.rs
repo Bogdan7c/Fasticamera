@@ -65,6 +65,7 @@ impl GpuWorkloadExecutor {
         let mode = match variant {
             MotionAlignVariant::CoarseThenFine => MotionAlignBenchMode::CoarseThenFine,
             MotionAlignVariant::FullTwoStage => MotionAlignBenchMode::FullTwoStage,
+            MotionAlignVariant::ScreenPreviewFast => MotionAlignBenchMode::ScreenPreviewFast,
             MotionAlignVariant::PyramidOnly => MotionAlignBenchMode::PyramidOnly,
         };
         let work = MotionAlignSaturation::new(
@@ -88,6 +89,7 @@ impl GpuWorkloadExecutor {
         let schedule = match variant {
             MotionAlignVariant::CoarseThenFine => AlignmentSchedule::CoarseThenFine,
             MotionAlignVariant::FullTwoStage => AlignmentSchedule::FullTwoStage,
+            MotionAlignVariant::ScreenPreviewFast => AlignmentSchedule::SingleStageFromSeed,
             MotionAlignVariant::PyramidOnly => return None,
         };
         let frame_size = parity_frame_size_for(resolution);

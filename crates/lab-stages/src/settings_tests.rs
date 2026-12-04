@@ -311,4 +311,27 @@ mod choices {
             }]
         );
     }
+
+    #[test]
+    fn repo_default_denoise_preset_opens_cleanly_in_lab_stages() {
+        let json = include_str!("../../../device-profiles/denoise/06-bilateral-default.json");
+        let set = SettingsSet::from_json(json, &StageRegistry::builtin())
+            .expect("06-bilateral-default.json должен читаться стендом (DN15)");
+        assert_eq!(
+            set.stage(crate::stages::hot_pixels::STAGE.id).unwrap().activity(),
+            StageActivity::Enabled
+        );
+        assert_eq!(
+            set.stage(crate::stages::temporal::noise_check::STAGE.id)
+                .unwrap()
+                .activity(),
+            StageActivity::Enabled
+        );
+        assert_eq!(
+            set.stage(crate::stages::spatial::bilateral::STAGE.id)
+                .unwrap()
+                .activity(),
+            StageActivity::Enabled
+        );
+    }
 }

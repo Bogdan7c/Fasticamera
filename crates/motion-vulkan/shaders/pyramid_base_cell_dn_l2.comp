@@ -1,0 +1,7 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_samplerless_texture_functions : require
+// Уровень 2 (+ гистограмма шума уровня 0) напрямую из готовой упаковки ячеек `RGBA16F` без повторного чтения RAW10.
+#define WRITE_LEVEL2
+#include "pyramid_source_cell_dn.glsl"
+#include "pyramid_base_common.glsl"

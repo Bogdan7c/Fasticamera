@@ -19,6 +19,12 @@ gpu-vulkan.workspace = true
 isp-vulkan.workspace = true
 # Параметры ISP на кадр (`IspParams::resolve` из паспорта и подсказок кадра) и статистика AWB.
 isp-model.workspace = true
+# Временный+пространственный шумодав видоискателя и оценка движения (план denoise, сессия 09).
+denoise-model.workspace = true
+denoise-vulkan.workspace = true
+noise-model.workspace = true
+camera-motion.workspace = true
+motion-vulkan.workspace = true
 # Только `clock_gettime(CLOCK_MONOTONIC)` в safety-модуле `thread/monotonic_clock.rs` (план позднего захвата).
 libc.workspace = true
 # Наш AE (замер, контроллер цели) и источники белого («телефон»); нейтральный crate.

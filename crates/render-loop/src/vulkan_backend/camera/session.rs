@@ -24,6 +24,7 @@
 
 mod acquired;
 mod collect;
+mod denoise;
 mod prepare;
 mod record;
 mod shutdown;
@@ -467,6 +468,7 @@ impl CameraSession {
             pipelines.note_stream_inactive();
             self.release_imports_when_gpu_is_done();
         }
+        self.sync_and_prepare_denoise(pipelines, &content, new_lease.as_ref());
 
         // 3. Запись команд.
         let plan = OwnershipPlan::for_change(change, self.displayed_source.is_some());
@@ -558,6 +560,7 @@ impl CameraSession {
                 if let Err(error) = pipelines.note_frame_not_submitted(slot) {
                     tracing::warn!(target: LOG_TARGET, %error, slot, "рендер UI не принял отказ отправки кадра");
                 }
+                self.note_denoise_not_submitted(pipelines);
                 self.bench
                     .finish_frame(slot, BenchSubmit::NotSubmitted, self.viewfinder.headroom_mut());
                 self.note_slot_frame(slot, None);
@@ -575,6 +578,7 @@ impl CameraSession {
                 self.note_submitted_content(&content, recorded, change, new_lease.as_ref(), &outcome);
                 self.note_still_present(&content, recorded, composed, new_lease.as_ref(), &outcome);
                 self.note_submitted_viewfinder(slot, &content, recorded);
+                pipelines.finish_denoise_submitted(slot, self.viewfinder.denoise_mut());
                 if let Some((transition, report)) = committed {
                     let replaced_by_held = processed && composed == Composed::Held;
                     self.note_transition_presented(now, transition, report, replaced_by_held);

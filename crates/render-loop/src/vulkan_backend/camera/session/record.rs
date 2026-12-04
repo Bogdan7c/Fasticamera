@@ -167,6 +167,7 @@ impl CameraSession {
                         geometry: *geometry,
                         stages: effective_stages(self.settings.stages, statistics.gpu),
                         mosaic_path: self.settings.mosaic_path,
+                        denoise_mode: self.settings.effective_denoise_mode(),
                         preview_plan: *preview_plan,
                         stream: self.stream_generation,
                         frame_number: identity.sequence,

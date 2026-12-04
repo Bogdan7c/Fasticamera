@@ -18,7 +18,9 @@ use denoise_model::{
     GainPlane, HistorySampler, MemoryLedger, MemoryResetCause, MosaicColour, MosaicPlane, NoiseCheckParams,
     PlaneGeometry, PlaneOrigin, SensorSaturation, run_fused_reference_frame, run_fused_spatial_frame,
 };
-use denoise_vulkan::{FusedDenoiser, FusedDenoiserConfig, FusedOutcome, FusedRawConfig, FusedRawFrame};
+use denoise_vulkan::{
+    FusedDenoiser, FusedDenoiserConfig, FusedOutcome, FusedPipelineProfile, FusedRawConfig, FusedRawFrame,
+};
 use gpu_vulkan::error::GpuError;
 use gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage;
 use gpu_vulkan::kit_test_support::{read_storage_image_rgba, run_one_shot_blocking};
@@ -419,6 +421,7 @@ fn run_fused(
                 lens_shading_map: vf_config.isp.lens_shading_map,
                 largest_mosaic: vf_config.isp.largest_mosaic,
             }),
+            pipeline_profile: FusedPipelineProfile::All,
         },
     )
     .map_err(|e| e.to_string())?;

@@ -1,0 +1,84 @@
+#version 450
+// Восстанавливает MAD-шум каждой плитки из 256-корзинной гистограммы вторых разностей прямо на GPU
+// (совпадает с `histogram::base_noise_sigma_from_histogram` и избавляет CPU от readback).
+
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer HistIn {
+    uint bins[];
+} hist_in;
+
+layout(set = 0, binding = 1, std430) readonly buffer AnchorNoiseIn {
+    vec4 items[];
+} anchor_in;
+
+layout(set = 0, binding = 2, std430) writeonly buffer AnchorNoiseOut {
+    vec4 items[];
+} anchor_out;
+
+layout(set = 0, binding = 3, std430) writeonly buffer TileNoiseOut {
+    vec4 items[];
+} slot_noise_out;
+
+layout(push_constant) uniform NoiseHistPush {
+    // 0 — сохранить шум опоры в anchor_out; 1 — собрать пару (anchor, target) в slot_noise_out для LK.
+    uint mode;
+    float base_noise_floor;
+    uint pad0;
+    uint pad1;
+} push;
+
+shared uint s_pref[256];
+shared float s_sigma;
+
+void main() {
+    uint tile = gl_WorkGroupID.x;
+    uint tid = gl_LocalInvocationID.x;
+
+    uint count = hist_in.bins[tile * 256u + tid];
+    s_pref[tid] = count;
+    if (tid == 0u) {
+        s_sigma = push.base_noise_floor;
+    }
+    barrier();
+
+    // Восьмишаговый параллельный префиксный скан по 256 корзинам.
+    for (uint step_stride = 1u; step_stride < 256u; step_stride <<= 1u) {
+        uint add_val = (tid >= step_stride) ? s_pref[tid - step_stride] : 0u;
+        barrier();
+        s_pref[tid] += add_val;
+        barrier();
+    }
+
+    uint total = s_pref[255];
+    if (total > 0u && count > 0u) {
+        uint cur = s_pref[tid];
+        uint prev = cur - count;
+        float target = 0.5 * float(total);
+        if (float(prev) < target && float(cur) >= target) {
+            float fraction = clamp((target - float(prev)) / float(count), 0.0, 1.0);
+            float low;
+            float high;
+            if (tid < 128u) {
+                low = float(tid) * 0.25;
+                high = low + 0.25;
+            } else {
+                low = exp2(5.0 + float(tid - 128u) / 8.0);
+                high = exp2(5.0 + float(tid - 127u) / 8.0);
+            }
+            float median = low + fraction * (high - low);
+            // 1.4826 * median / sqrt(6.0)
+            s_sigma = max(1.4826 * median / 2.449489742783178, push.base_noise_floor);
+        }
+    }
+    barrier();
+
+    if (tid == 0u) {
+        if (push.mode == 0u) {
+            anchor_out.items[tile] = vec4(s_sigma, 0.0, 0.0, 0.0);
+        } else {
+            float anchor_sigma = anchor_in.items[tile].x;
+            slot_noise_out.items[tile] = vec4(anchor_sigma, 0.0, s_sigma, 0.0);
+        }
+    }
+}

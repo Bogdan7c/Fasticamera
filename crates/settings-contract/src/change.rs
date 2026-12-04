@@ -2,6 +2,7 @@
 
 use crate::advanced::{LensShadingSetting, MediaFolder, MeteringOwner};
 use crate::aids::{Aid, Haptics};
+use crate::denoise::{DenoiseModeSetting, ImageAlignmentSetting};
 use crate::exposure::{
     EvRange, EvStep, FlickerProtection, LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting,
 };
@@ -77,6 +78,10 @@ pub enum SettingItem {
     MediaFolder,
     /// Длина серии записи RAW.
     SeriesLength,
+    /// Режим шумодава видоискателя.
+    DenoiseMode,
+    /// Уточнение совмещения кадров по картинке.
+    DenoiseImageAlignment,
 }
 
 impl SettingItem {
@@ -106,7 +111,9 @@ impl SettingItem {
             | Self::Grid
             | Self::Level
             | Self::Haptics
-            | Self::LensShading => ApplyMoment::Immediately,
+            | Self::LensShading
+            | Self::DenoiseMode
+            | Self::DenoiseImageAlignment => ApplyMoment::Immediately,
         }
     }
 }
@@ -164,6 +171,10 @@ pub enum SettingChange {
     MediaFolder(MediaFolder),
     /// Длина серии записи RAW.
     SeriesLength(SeriesLength),
+    /// Режим шумодава видоискателя.
+    DenoiseMode(DenoiseModeSetting),
+    /// Уточнение совмещения кадров по картинке.
+    DenoiseImageAlignment(ImageAlignmentSetting),
 }
 
 impl SettingChange {
@@ -195,6 +206,8 @@ impl SettingChange {
             Self::Metering(_) => SettingItem::Metering,
             Self::MediaFolder(_) => SettingItem::MediaFolder,
             Self::SeriesLength(_) => SettingItem::SeriesLength,
+            Self::DenoiseMode(_) => SettingItem::DenoiseMode,
+            Self::DenoiseImageAlignment(_) => SettingItem::DenoiseImageAlignment,
         }
     }
 }

@@ -29,7 +29,10 @@
 
 use camera_android::companion_stream::CompanionStreamStatus;
 use isp_vulkan::viewfinder::IspStageSet;
-use render_loop::viewfinder::{ViewfinderDiagnostics, ViewfinderGpuTimes, ViewfinderPainter, ViewfinderStorage};
+use render_loop::config::{ViewfinderDenoiseAlignment, ViewfinderDenoiseMode};
+use render_loop::viewfinder::{
+    ViewfinderDenoiseDiagnostics, ViewfinderDiagnostics, ViewfinderGpuTimes, ViewfinderPainter, ViewfinderStorage,
+};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -147,6 +150,51 @@ pub fn viewfinder_summary(config: &ViewfinderSmokeConfig, observation: &Viewfind
     summary
 }
 
+/// Компактный отчёт живого шумодава видоискателя (сессия 09) для `FASTICAMERA_DETAIL`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ViewfinderDenoiseReport {
+    pub configured_mode: &'static str,
+    pub effective_mode: &'static str,
+    pub configured_alignment: &'static str,
+    pub denoise_gpu_bytes: u64,
+    pub alignment_gpu_bytes: u64,
+    pub frames_folded: u64,
+    pub frames_restarted: u64,
+    pub frames_bypassed_no_noise: u64,
+    pub frames_motion_unavailable: u64,
+    pub last_reset_cause: Option<String>,
+    pub gpu_time: Option<GpuTimeMs>,
+    pub alignment_time: Option<GpuTimeMs>,
+}
+
+impl ViewfinderDenoiseReport {
+    pub fn of(diag: &ViewfinderDenoiseDiagnostics) -> Self {
+        let mode_name = |mode: ViewfinderDenoiseMode| match mode {
+            ViewfinderDenoiseMode::Off => "off",
+            ViewfinderDenoiseMode::Bilateral5x5 => "bilateral_5x5",
+            ViewfinderDenoiseMode::ChromaOnlyHalfRes => "chroma_only_half_res",
+        };
+        let align_name = |alignment: ViewfinderDenoiseAlignment| match alignment {
+            ViewfinderDenoiseAlignment::GyroAndImage => "gyro_and_image",
+            ViewfinderDenoiseAlignment::GyroOnly => "gyro_only",
+        };
+        Self {
+            configured_mode: mode_name(diag.configured_mode),
+            effective_mode: mode_name(diag.effective_mode),
+            configured_alignment: align_name(diag.configured_alignment),
+            denoise_gpu_bytes: diag.denoise_gpu_bytes,
+            alignment_gpu_bytes: diag.alignment_gpu_bytes,
+            frames_folded: diag.frames_folded,
+            frames_restarted: diag.frames_restarted,
+            frames_bypassed_no_noise: diag.frames_bypassed_no_noise,
+            frames_motion_unavailable: diag.frames_motion_unavailable,
+            last_reset_cause: diag.last_reset_cause.map(|cause| format!("{cause:?}")),
+            gpu_time: GpuTimeMs::of_optional(diag.gpu_time.as_ref()),
+            alignment_time: GpuTimeMs::of_optional(diag.alignment_time.as_ref()),
+        }
+    }
+}
+
 /// Наблюдения прогона `viewfinder`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ViewfinderSmokeObservation {
@@ -180,6 +228,8 @@ pub struct ViewfinderSmokeObservation {
     /// Расписание статистики кадра на конец замера; `None` — потребителей статистики на потоке рендера нет
     /// (вендорский AE): публикаций ждать не нужно.
     pub frame_statistics: Option<FrameStatisticsReport>,
+    /// Телеметрия продуктового шумодава видоискателя (сессия 09, попадает в `detail_items`).
+    pub denoise: Option<ViewfinderDenoiseReport>,
     /// Вспомогательный поток 3A последней сессии камеры (решение 62).
     pub companion: CompanionStreamStatus,
 }
@@ -445,6 +495,7 @@ impl ViewfinderSmokeObservation {
                 "last_isp_failure": self.last_isp_failure,
                 "last_params_failure": self.last_params_failure,
                 "validation": self.validation,
+                "denoise": self.denoise,
             }),
         ]
     }

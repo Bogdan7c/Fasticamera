@@ -1,8 +1,8 @@
 //! Сборка главной страницы и страницы «Advanced»: группы, строки, пояснения по моменту вступления в силу.
 
 use settings_contract::{
-    AppSettings, ApplyMoment, FrontMirror, Haptics, LowLightPrioritySetting, PersistenceState, Preserve, SettingItem,
-    SettingsWarning,
+    AppSettings, ApplyMoment, DenoiseModeSetting, FrontMirror, Haptics, ImageAlignmentSetting, LowLightPrioritySetting,
+    PersistenceState, Preserve, SettingItem, SettingsWarning,
 };
 use ui_kit::list::{CheckState, RowAccessory, SwitchState};
 
@@ -268,6 +268,19 @@ pub(super) fn main_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
         )],
         None,
     ));
+    let mut denoise_rows = vec![choice_row(
+        SettingItem::DenoiseMode,
+        &items.denoise_mode,
+        labels::denoise_mode_name(values, settings.denoise.mode).to_owned(),
+    )];
+    if settings.denoise.mode != DenoiseModeSetting::Off {
+        denoise_rows.push(switch_row(
+            &items.denoise_image_alignment,
+            settings.denoise.image_alignment == ImageAlignmentSetting::On,
+            ToggleTarget::DenoiseImageAlignment,
+        ));
+    }
+    groups.push(group(&text.groups.denoise, denoise_rows, None));
     if inputs.config.recorder_rows == RecorderRows::Shown {
         groups.push(recorder_group(inputs));
     }

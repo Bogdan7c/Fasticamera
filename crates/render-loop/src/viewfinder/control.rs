@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use super::framing::ViewfinderFraming;
 use super::headroom::HeadroomBench;
 use super::work_suppression::GpuWorkSuppression;
+use crate::config::{ViewfinderDenoiseAlignment, ViewfinderDenoiseMode};
 
 /// Чем видоискатель рисует кадры камеры.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -107,6 +108,10 @@ pub enum ViewfinderCommand {
     SetMosaicPath(ViewfinderMosaicPath),
     /// Переключение политики разрешения превью (`FullSensor` или под размер экрана `ScreenSize`, сессия 08c).
     SetPreviewScale(ViewfinderPreviewScale),
+    /// Переключение режима шумодава видоискателя на ходу (сессия 09: `Off / Bilateral5x5 / ChromaOnlyHalfRes`).
+    SetDenoiseMode(ViewfinderDenoiseMode),
+    /// Включение или отключение уточнения сдвигов по пирамиде картинки на ходу (`DN104`: `GyroAndImage / GyroOnly`).
+    SetDenoiseAlignment(ViewfinderDenoiseAlignment),
 }
 
 /// Чем закончилась команда.

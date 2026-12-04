@@ -1,10 +1,10 @@
 //! Группа `motion_align` стенда насыщения на GPU ПК (RADV, полная validation).
 //!
-//! Проверяет весь контракт для `05b`:
-//! * каталог раскрывает `motion_align` в 7 строк (`ma_vf_ctf`, `ma_vf_full`, `ma_vf_pyr`,
-//!   `ma_vid_ctf`, `ma_vid_full`, `ma_vid_pyr`, `ma_vf_ctf2`) и сводка с дайджестами укладывается в бюджет logcat;
-//! * на настоящем GPU все 7 строк измеряются со статусом `ok`, `compiled_in_run == 0`, ненулевой памятью GPU,
-//!   паритетом на устройстве `pass` у 5 строк совмещения и одинаковым отпечатком близнецов `ma_vf_ctf` / `ma_vf_ctf2`;
+//! Проверяет весь контракт для `05b` (плюс облегчённую строку видоискателя `ma_vf_preview` сессии `09`):
+//! * каталог раскрывает `motion_align` в 8 строк (`ma_vf_ctf`, `ma_vf_full`, `ma_vf_pyr`,
+//!   `ma_vid_ctf`, `ma_vid_full`, `ma_vid_pyr`, `ma_vf_preview`, `ma_vf_ctf2`) и сводка с дайджестами укладывается в бюджет logcat;
+//! * на настоящем GPU все 8 строк измеряются со статусом `ok`, `compiled_in_run == 0`, ненулевой памятью GPU,
+//!   паритетом на устройстве `pass` у 6 строк совмещения и одинаковым отпечатком близнецов `ma_vf_ctf` / `ma_vf_ctf2`;
 //! * после прогона нет ошибок Vulkan validation и утечек живых объектов.
 
 #![cfg(not(target_os = "android"))]
@@ -43,10 +43,11 @@ fn motion_align_catalog_and_summary_fit_logcat_budget() {
             "ma_vid_ctf",
             "ma_vid_full",
             "ma_vid_pyr",
+            "ma_vf_preview",
             "ma_vf_ctf2",
         ]
     );
-    assert_eq!(group_entries(WorkloadGroup::MotionAlign).len(), 7);
+    assert_eq!(group_entries(WorkloadGroup::MotionAlign).len(), 8);
     let worst_bytes = worst_case_summary_bytes(&entries);
     assert!(
         worst_bytes <= summary_budget_bytes(),
@@ -147,7 +148,7 @@ fn motion_align_group_runs_on_gpu_with_zero_leaks_stage_parity_and_twin_digest_m
         json_text.len(),
         SUMMARY_BUDGET_WITH_DIGESTS_BYTES
     );
-    assert_eq!(json["stage_parity_expected"], 5);
-    assert_eq!(json["gpu_memory_expected"], 7);
+    assert_eq!(json["stage_parity_expected"], 6);
+    assert_eq!(json["gpu_memory_expected"], 8);
     assert!(json.get("digests").is_some(), "дайджесты должны помещаться в summary");
 }

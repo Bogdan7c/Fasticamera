@@ -54,6 +54,8 @@ fn item_title(text: &SettingsPageText, item: SettingItem) -> &str {
         SettingItem::Metering => &items.metering,
         SettingItem::MediaFolder => &items.media_folder,
         SettingItem::SeriesLength => &items.series_length,
+        SettingItem::DenoiseMode => &items.denoise_mode,
+        SettingItem::DenoiseImageAlignment => &items.denoise_image_alignment,
         // Сетка и уровень живут в шторке, своих страниц у них нет.
         SettingItem::Grid | SettingItem::Level => "",
     }

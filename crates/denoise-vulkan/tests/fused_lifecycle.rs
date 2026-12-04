@@ -22,7 +22,9 @@ use denoise_model::hot_pixels::HotPixelParams;
 use denoise_model::params::{AccumulationLimit, AlignmentTolerance, HistorySampler};
 use denoise_model::spatial::SpatialParams;
 use denoise_model::{FrameAlignment, FusedSpatialMode, MemoryResetCause, NoiseCheckParams, TemporalParams};
-use denoise_vulkan::{FusedDenoiser, FusedDenoiserConfig, FusedOutcome, FusedRawConfig, FusedRawFrame};
+use denoise_vulkan::{
+    FusedDenoiser, FusedDenoiserConfig, FusedOutcome, FusedPipelineProfile, FusedRawConfig, FusedRawFrame,
+};
 use gpu_vulkan::error::GpuError;
 use gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage;
 use gpu_vulkan::kit_test_support::run_one_shot_blocking;
@@ -68,6 +70,7 @@ fn live_spatial_mode_switch_preserves_memory_and_creates_no_pipelines() {
             spatial_mode: FusedSpatialMode::Off,
             spatial_params: SpatialParams::default(),
             raw_support: Some(raw_cfg),
+            pipeline_profile: FusedPipelineProfile::All,
         },
     )
     .unwrap();
@@ -189,6 +192,7 @@ fn rollback_and_cleaned_mosaic_states_on_raw_path() {
                 },
                 ..FusedRawConfig::default()
             }),
+            pipeline_profile: FusedPipelineProfile::All,
         },
     )
     .unwrap();

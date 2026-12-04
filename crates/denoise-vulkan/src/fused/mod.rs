@@ -1,6 +1,7 @@
 //! Слитый GPU-шумодав `HotPixels → Anchored CR5 → {Off | Bilateral 5×5 | ChromaOnlyHalfRes}`
 //! под Adreno 740 (`FusedDenoiser`, сессия `08b`, решения `DN81`–`DN82`).
 
+pub(crate) mod inline_align;
 pub(crate) mod pipelines;
 mod plane_path;
 mod raw_path;
@@ -36,7 +37,19 @@ use crate::anchored::AnchoredHistoryView;
 use crate::frame::{TemporalFrameFacts, TemporalRefusal};
 use crate::layout::ExtentError;
 
+pub use self::inline_align::{InlineAlignPatch, InlineAlignmentHook, InlineAlignmentStage};
 pub use self::raw_path::{FusedRawConfig, FusedRawFrame, FusedRawReport};
+
+/// Профиль набора компилируемых compute-пайплайнов [`FusedDenoiser`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FusedPipelineProfile {
+    /// Все 32 пайплайна (плоскостной путь стенда, `Nearest`/`Bilinear`/`CatmullRom`, 5×5 и 3×3).
+    #[default]
+    All,
+    /// Только прямой путь живого видоискателя `RAW -> CellImageDn` с `CatmullRom` и 5×5 (`Bilateral5x5` /
+    /// `ChromaOnlyHalfRes`): 18 пайплайнов вместо 32 для ускорения холодного старта на Adreno 740.
+    ViewfinderRaw,
+}
 
 /// Конфигурация [`FusedDenoiser`].
 #[derive(Debug, Clone, PartialEq)]
@@ -61,6 +74,8 @@ pub struct FusedDenoiserConfig {
     pub spatial_params: SpatialParams,
     /// Включить прямой вход `RAW10`/`RAW16` + выход `CellImageDn` + AWB.
     pub raw_support: Option<FusedRawConfig>,
+    /// Какие пайплайны создавать при старте ([`FusedPipelineProfile::All`] для стенда, `ViewfinderRaw` для продукта).
+    pub pipeline_profile: FusedPipelineProfile,
 }
 
 /// Ошибка создания [`FusedDenoiser`].
@@ -154,6 +169,11 @@ impl FusedDenoiser {
         if config.frame_slots == 0 {
             return Err(FusedCreateError::NoFrameSlots);
         }
+        if config.pipeline_profile == FusedPipelineProfile::ViewfinderRaw && config.raw_support.is_none() {
+            return Err(FusedCreateError::Quality(QualityError::InvalidConfig {
+                what: "профиль FusedPipelineProfile::ViewfinderRaw требует raw_support".to_owned(),
+            }));
+        }
 
         let slots = config.frame_slots;
         let raw_state = if let Some(raw_cfg) = config.raw_support {
@@ -167,9 +187,9 @@ impl FusedDenoiser {
             config.static_defect_map.as_ref(),
             config.raw_support.is_some(),
         )?;
-        let pipelines = FusedPipelines::new(context, slots, config.raw_support.is_some())?;
+        let pipelines = FusedPipelines::new(context, slots, config.raw_support.is_some(), config.pipeline_profile)?;
         let fused_uniforms = (0..slots)
-            .map(|_| HostBuffer::new(context, FUSED_UNIFORM_BYTES, HostBufferUsage::UniformParameters))
+            .map(|_| HostBuffer::new(context, FUSED_UNIFORM_BYTES, HostBufferUsage::UniformAndStorage))
             .collect::<Result<Vec<_>, _>>()?;
 
         Ok(Self {

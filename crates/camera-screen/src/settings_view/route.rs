@@ -15,7 +15,7 @@ pub enum SettingsPage {
 
 impl SettingsPage {
     /// Пункты, у которых есть подстраница вариантов. Остальные — переключатели прямо в строке.
-    pub const CHOICE_ITEMS: [SettingItem; 18] = [
+    pub const CHOICE_ITEMS: [SettingItem; 19] = [
         SettingItem::PhotoFormat,
         SettingItem::HeifQuality,
         SettingItem::Flicker,
@@ -34,6 +34,7 @@ impl SettingsPage {
         SettingItem::Metering,
         SettingItem::MediaFolder,
         SettingItem::SeriesLength,
+        SettingItem::DenoiseMode,
     ];
 
     /// Есть ли такая страница (подстраница пункта-переключателя не существует).

@@ -49,6 +49,7 @@ pub mod capture_backend;
 pub mod capture_scenario_config;
 mod capture_switch;
 pub mod clock_offset;
+pub mod denoise_profiles;
 pub mod device_config;
 pub mod event_router;
 #[cfg(test)]

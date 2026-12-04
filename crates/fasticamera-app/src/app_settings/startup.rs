@@ -19,8 +19,8 @@ use camera_core::white::{NoWhiteMemory, WhiteMemoryLoad};
 use settings_contract::{SettingsSnapshot, SettingsWarning};
 
 use super::translate::{
-    exposure_controller_of, flicker_policy_of, follow_speed_of, lens_shading_config_of, low_light_priority_of,
-    on_return_of, resume_rule_of,
+    denoise_config_of, exposure_controller_of, flicker_policy_of, follow_speed_of, lens_shading_config_of,
+    low_light_priority_of, on_return_of, resume_rule_of,
 };
 use super::white_adapter::SettingsOwnedWhiteMemory;
 use crate::app_directory::AppDirectory;
@@ -108,6 +108,7 @@ fn overlay_user_settings(config: &mut RuntimeConfig, snapshot: &SettingsSnapshot
     let (render, camera) = config.sections_for_user_settings();
     render.viewfinder.lens_shading =
         lens_shading_config_of(settings.advanced.lens_shading, render.viewfinder.lens_shading);
+    render.viewfinder.denoise = denoise_config_of(settings.denoise);
     let (policy, mains) = flicker_policy_of(settings.exposure.flicker, camera.android.mains_frequency);
     camera.engine.three_a.exposure.flicker = policy;
     camera.engine.three_a.exposure.low_light_priority = low_light_priority_of(

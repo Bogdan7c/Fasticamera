@@ -78,6 +78,7 @@ fn the_main_page_has_the_groups_of_the_approved_layout_in_order() {
             Some("Timer"),
             Some("Preserve settings"),
             Some("Feedback"),
+            Some("Denoise"),
             None
         ]
     );
@@ -492,6 +493,7 @@ fn by_default_the_main_page_has_no_recorder_group_and_the_layout_is_unchanged() 
             Some("Timer"),
             Some("Preserve settings"),
             Some("Feedback"),
+            Some("Denoise"),
             None
         ]
     );
@@ -633,5 +635,65 @@ fn low_light_subpages_offer_expected_choices_and_send_changes() {
     assert_eq!(
         row(&shutter_page, "1/5 s (5 fps)").intent,
         RowIntent::Choose(SettingChange::LowLightMaxShutter(LowLightMaxShutter::Fps5))
+    );
+}
+
+#[test]
+fn denoise_group_shows_mode_and_hides_image_alignment_when_denoise_is_off() {
+    use settings_contract::{DenoiseModeSetting, ImageAlignmentSetting};
+
+    assert!(SettingsPage::Choice(SettingItem::DenoiseMode).exists());
+    assert!(!SettingsPage::Choice(SettingItem::DenoiseImageAlignment).exists());
+
+    // По умолчанию (DN102/DN104): Bilateral 5×5 + Image alignment On.
+    let mut settings = AppSettings::default();
+    let main_default = simple(SettingsPage::Main, &settings);
+    assert_eq!(row(&main_default, "Denoise").value.as_deref(), Some("Bilateral 5×5"));
+    assert_eq!(
+        row(&main_default, "Image alignment").accessory,
+        RowAccessory::Switch(SwitchState::On)
+    );
+    assert_eq!(
+        row(&main_default, "Image alignment").intent,
+        RowIntent::Toggle(ToggleTarget::DenoiseImageAlignment)
+    );
+    assert_eq!(
+        ToggleTarget::DenoiseImageAlignment.change_for(SwitchState::Off),
+        SettingChange::DenoiseImageAlignment(ImageAlignmentSetting::Off)
+    );
+
+    // Chroma only: Image alignment остаётся видимым.
+    settings.denoise.mode = DenoiseModeSetting::ChromaOnly;
+    settings.denoise.image_alignment = ImageAlignmentSetting::Off;
+    let main_chroma = simple(SettingsPage::Main, &settings);
+    assert_eq!(row(&main_chroma, "Denoise").value.as_deref(), Some("Chroma only"));
+    assert_eq!(
+        row(&main_chroma, "Image alignment").accessory,
+        RowAccessory::Switch(SwitchState::Off)
+    );
+
+    // Off: строка Image alignment скрыта (DN104).
+    settings.denoise.mode = DenoiseModeSetting::Off;
+    let main_off = simple(SettingsPage::Main, &settings);
+    assert_eq!(row(&main_off, "Denoise").value.as_deref(), Some("Off"));
+    assert!(
+        rows(&main_off).iter().all(|r| r.label != "Image alignment"),
+        "при Denoise == Off строка Image alignment должна быть скрыта"
+    );
+
+    // Подстраница выбора режима шумодава.
+    let choice_page = simple(SettingsPage::Choice(SettingItem::DenoiseMode), &settings);
+    assert_eq!(
+        rows(&choice_page).iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
+        ["Off", "Bilateral 5×5", "Chroma only"]
+    );
+    assert_eq!(checked_labels(&choice_page), ["Off"]);
+    assert_eq!(
+        row(&choice_page, "Bilateral 5×5").intent,
+        RowIntent::Choose(SettingChange::DenoiseMode(DenoiseModeSetting::Bilateral5x5))
+    );
+    assert_eq!(
+        row(&choice_page, "Chroma only").intent,
+        RowIntent::Choose(SettingChange::DenoiseMode(DenoiseModeSetting::ChromaOnly))
     );
 }

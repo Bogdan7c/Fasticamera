@@ -175,6 +175,14 @@ impl RowStates {
                 },
                 cost: CostMetric::FrameTotal,
             },
+            StageBudgetRowSetting::Denoise => Self {
+                on: WorkState::PRODUCT,
+                off: WorkState {
+                    suppression: GpuWorkSuppression::NONE.suppressing(SuppressibleGpuWork::ViewfinderDenoise),
+                    ..WorkState::PRODUCT
+                },
+                cost: CostMetric::FrameTotal,
+            },
         }
     }
 

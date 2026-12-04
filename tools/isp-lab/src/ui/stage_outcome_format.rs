@@ -67,6 +67,8 @@ fn reset_cause_text(cause: MemoryResetCause) -> &'static str {
         MemoryResetCause::LensChanged => "смена объектива",
         MemoryResetCause::ModeChanged => "смена режима",
         MemoryResetCause::StreamRestarted => "поток перезапущен",
+        MemoryResetCause::ReturnedFromBackground => "возврат из фона",
+        MemoryResetCause::SurfaceLost => "поверхность пересоздана",
         MemoryResetCause::ProcessingFailed => "прошлый кадр не записан",
         MemoryResetCause::Explicit => "по просьбе",
     }

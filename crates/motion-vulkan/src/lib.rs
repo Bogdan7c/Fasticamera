@@ -7,14 +7,21 @@
 mod aligner;
 mod error;
 mod histogram;
+mod inline_pipelines;
+mod inline_session;
+mod inline_uniforms;
 mod layout;
 mod pipelines;
 mod pyramid;
 pub mod saturation;
+mod session;
 mod shaders;
 mod uniforms;
 
 pub use aligner::GpuImageAligner;
 pub use error::MotionVulkanError;
-pub use layout::{AlignmentSchedule, LevelLayout, MAX_PYRAMID_LEVELS, PyramidLayout};
+pub use inline_session::{InlineAlignRequest, InlineAlignSlotReport, InlineAlignmentSession};
+pub use inline_uniforms::{InlineAlignDiagnostics, InlineAlignModel, InlineAlignStatus, inline_preview_align_config};
+pub use layout::{AlignmentSchedule, LevelLayout, MAX_PYRAMID_LEVELS, PyramidLayout, screen_preview_align_config};
 pub use pyramid::{GpuLumaPyramid, PyramidInput};
+pub use session::{LiveAlignmentProfile, LiveAlignmentSession, SourceQueueHandoff};

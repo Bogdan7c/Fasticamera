@@ -562,6 +562,7 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
     }
 
     fn handle_surface_lost(&mut self) {
+        self.guarded(DisplayBackend::note_surface_lost);
         let actions = self.machine.on_surface_lost();
         self.execute_actions(actions, &mut ActionContext::default());
     }

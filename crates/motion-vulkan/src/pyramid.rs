@@ -25,8 +25,23 @@ pub enum PyramidInput<'a> {
         /// Уровень чёрного по четырём фазам мозаики BGGR/RGGB (покадрово передаётся как `[f32; 4]`).
         black_level: [f32; 4],
     },
+    /// Sampled `R16_UINT` изображение на стороне GPU (`MosaicSource::SampledR16`).
+    SampledR16 {
+        /// Описание текстуры RAW16 в видеопамяти.
+        source: MosaicSource,
+        /// Уровень чёрного по четырём фазам мозаики BGGR/RGGB.
+        black_level: [f32; 4],
+    },
     /// Распакованный срез отсчётов `u16` (для тестов паритета и серий).
     UnpackedU16(MosaicView<'a>),
+}
+
+/// Тип источника для выбора базового compute-пайплайна пирамиды.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PyramidSourceKind {
+    Raw10,
+    SampledR16,
+    UnpackedU16,
 }
 
 /// Пирамида яркости кадра в видеопамяти GPU.
@@ -132,6 +147,19 @@ pub(crate) fn upload_u16_mosaic(
 pub(crate) fn validate_raw10_source(
     source: &MosaicSource,
 ) -> Result<(DescriptorResource, u32, u32, u32), MotionVulkanError> {
+    let (binding, kind, width, height, row_stride_bytes) = validate_mosaic_source(source)?;
+    match kind {
+        PyramidSourceKind::Raw10 => Ok((binding, width, height, row_stride_bytes)),
+        PyramidSourceKind::SampledR16 | PyramidSourceKind::UnpackedU16 => Err(MotionVulkanError::InvalidInputLayout {
+            what: "ожидался источник PackedRaw10".to_owned(),
+        }),
+    }
+}
+
+/// Проверяет `MosaicSource` (RAW10 или SampledR16) и возвращает дескриптор, вид, геометрию и шаг.
+pub(crate) fn validate_mosaic_source(
+    source: &MosaicSource,
+) -> Result<(DescriptorResource, PyramidSourceKind, u32, u32, u32), MotionVulkanError> {
     match *source {
         MosaicSource::PackedRaw10 {
             buffer,
@@ -156,14 +184,28 @@ pub(crate) fn validate_raw10_source(
                     buffer,
                     range_bytes: size_bytes,
                 },
+                PyramidSourceKind::Raw10,
                 width,
                 height,
                 row_stride_bytes,
             ))
         }
-        MosaicSource::SampledR16 { .. } => Err(MotionVulkanError::InvalidInputLayout {
-            what: "SampledR16 пока не поддержан в motion-vulkan (нужен PackedRaw10 или UnpackedU16)".to_owned(),
-        }),
+        MosaicSource::SampledR16 {
+            view, width, height, ..
+        } => {
+            if width < 2 || height < 2 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+                return Err(MotionVulkanError::InvalidInputLayout {
+                    what: format!("SampledR16 {width}x{height} должен иметь чётные стороны ≥ 2"),
+                });
+            }
+            Ok((
+                DescriptorResource::ReadOnlyImage { view },
+                PyramidSourceKind::SampledR16,
+                width,
+                height,
+                width,
+            ))
+        }
     }
 }
 
@@ -174,7 +216,7 @@ pub(crate) struct BuildPyramidRecord<'a> {
     pub frame_slot: usize,
     pub layout: &'a PyramidLayout,
     pub raw_binding: DescriptorResource,
-    pub is_raw10: bool,
+    pub source_kind: PyramidSourceKind,
     pub src_row_stride: u32,
     pub src_offset: (u32, u32),
     pub black_level: [f32; 4],
@@ -198,12 +240,17 @@ pub(crate) fn record_build_pyramid(
     rec.params_buffer.write_bytes(0, &params_bytes)?;
     rec.noise_hist_buffer.record_clear_for_compute(command_buffer)?;
 
-    let store_l0 = rec.layout.levels[0].stored_in_buffer;
-    let base_pipeline = match (rec.is_raw10, store_l0) {
-        (true, false) => &mut rec.pipelines.base_raw10,
-        (true, true) => &mut rec.pipelines.base_raw10_l0,
-        (false, false) => &mut rec.pipelines.base_u16,
-        (false, true) => &mut rec.pipelines.base_u16_l0,
+    let first_stored = rec.layout.first_stored_level();
+    let base_pipeline = match (rec.source_kind, first_stored) {
+        (PyramidSourceKind::Raw10, 0) => &mut rec.pipelines.base_raw10_l0,
+        (PyramidSourceKind::Raw10, 1) => &mut rec.pipelines.base_raw10,
+        (PyramidSourceKind::Raw10, _) => &mut rec.pipelines.base_raw10_l2,
+        (PyramidSourceKind::SampledR16, 0) => &mut rec.pipelines.base_r16_l0,
+        (PyramidSourceKind::SampledR16, 1) => &mut rec.pipelines.base_r16,
+        (PyramidSourceKind::SampledR16, _) => &mut rec.pipelines.base_r16_l2,
+        (PyramidSourceKind::UnpackedU16, 0) => &mut rec.pipelines.base_u16_l0,
+        (PyramidSourceKind::UnpackedU16, 1) => &mut rec.pipelines.base_u16,
+        (PyramidSourceKind::UnpackedU16, _) => &mut rec.pipelines.base_u16_l2,
     };
     base_pipeline.bind(
         rec.frame_slot,
@@ -236,7 +283,8 @@ pub(crate) fn record_build_pyramid(
     base_pipeline.record_dispatch(command_buffer, rec.frame_slot, &[], base_groups)?;
 
     let level_count = rec.layout.levels.len();
-    if level_count > 2 {
+    let mut src_level = if first_stored >= 2 { 2 } else { 1 };
+    if src_level + 1 < level_count {
         record_compute_pass_dependency(rec.context, command_buffer);
         rec.pipelines.downsample.bind(
             rec.frame_slot,
@@ -246,7 +294,6 @@ pub(crate) fn record_build_pyramid(
             }],
         )?;
 
-        let mut src_level = 1;
         while src_level + 1 < level_count {
             let steps = (level_count - 1 - src_level).min(4);
             let push = encode_downsample_push(rec.layout, src_level, steps);
@@ -290,8 +337,8 @@ pub(crate) fn decode_tile_noises(hist_buffer: &HostBuffer, tile_count: usize) ->
 /// Извлекает геометрию входа и `MosaicOrigin` из `PyramidInput`.
 pub(crate) fn input_dimensions(input: &PyramidInput<'_>) -> Result<(u32, u32, MosaicOrigin), MotionVulkanError> {
     match input {
-        PyramidInput::PackedRaw10 { source, .. } => {
-            let (_, width, height, _) = validate_raw10_source(source)?;
+        PyramidInput::PackedRaw10 { source, .. } | PyramidInput::SampledR16 { source, .. } => {
+            let (_, _, width, height, _) = validate_mosaic_source(source)?;
             Ok((width, height, MosaicOrigin::BUFFER_CORNER))
         }
         PyramidInput::UnpackedU16(view) => Ok((view.width, view.height, view.origin)),

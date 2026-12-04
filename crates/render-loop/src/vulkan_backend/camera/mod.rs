@@ -30,6 +30,7 @@
 //! 3. Выброшенный лизинг при зависшем GPU — намеренная учтённая утечка, а не возврат.
 
 mod continuity;
+mod denoise_runtime;
 mod export_recovery;
 mod exposure;
 mod flash_facts;
@@ -66,6 +67,7 @@ pub use gpu_vulkan::hardware_buffer_cache::SubmissionSerial;
 use gpu_vulkan::raw_mosaic_preview::MosaicSource;
 use raw_frame_stream::{RawFrameLease, ViewfinderFrames};
 
+pub use self::denoise_runtime::ViewfinderDenoiseRuntime;
 pub(super) use self::exposure::AutoExposureParts;
 pub(super) use self::exposure::ResidualGainLimits;
 pub(super) use self::headroom_bench::HeadroomBenchParts;

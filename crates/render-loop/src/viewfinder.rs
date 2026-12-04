@@ -18,6 +18,7 @@ pub mod auto_exposure;
 pub mod awb_feed;
 pub mod continuity;
 pub mod control;
+pub mod denoise_diagnostics;
 pub mod diagnostics;
 pub mod framing;
 pub mod headroom;
@@ -39,6 +40,7 @@ pub use control::{
     ViewfinderCommand, ViewfinderCommandLog, ViewfinderCommandOutcome, ViewfinderCommandRecord, ViewfinderMosaicPath,
     ViewfinderPainter, ViewfinderPreviewScale,
 };
+pub use denoise_diagnostics::ViewfinderDenoiseDiagnostics;
 pub use diagnostics::{
     ViewfinderColorSpace, ViewfinderCounters, ViewfinderDiagnostics, ViewfinderExtent, ViewfinderGpuTimes,
     ViewfinderStorage,

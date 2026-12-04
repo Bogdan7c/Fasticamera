@@ -723,3 +723,46 @@ fn low_light_priority_and_iso_limit_changes_reach_the_engine_live() {
         ]
     );
 }
+
+#[test]
+fn denoise_mode_and_alignment_changes_reach_the_renderer_live() {
+    use render_loop::config::{ViewfinderDenoiseAlignment, ViewfinderDenoiseMode};
+    use settings_contract::{DenoiseModeSetting, ImageAlignmentSetting};
+
+    let mut stand = Stand::start(memory_store());
+    stand.open_settings_page();
+    stand.change(SettingChange::DenoiseMode(DenoiseModeSetting::ChromaOnly));
+    stand.change(SettingChange::DenoiseImageAlignment(ImageAlignmentSetting::Off));
+    stand.change(SettingChange::DenoiseMode(DenoiseModeSetting::Off));
+
+    let adjustments = stand.render.adjustments.lock().expect("замок");
+    let modes: Vec<ViewfinderDenoiseMode> = adjustments
+        .iter()
+        .filter_map(|adj| match adj {
+            RenderAdjustment::Viewfinder(ViewfinderCommand::SetDenoiseMode(mode)) => Some(*mode),
+            _ => None,
+        })
+        .collect();
+    let alignments: Vec<ViewfinderDenoiseAlignment> = adjustments
+        .iter()
+        .filter_map(|adj| match adj {
+            RenderAdjustment::Viewfinder(ViewfinderCommand::SetDenoiseAlignment(align)) => Some(*align),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        modes,
+        vec![
+            ViewfinderDenoiseMode::Bilateral5x5,
+            ViewfinderDenoiseMode::ChromaOnlyHalfRes,
+            ViewfinderDenoiseMode::Off,
+        ]
+    );
+    assert_eq!(
+        alignments,
+        vec![
+            ViewfinderDenoiseAlignment::GyroAndImage,
+            ViewfinderDenoiseAlignment::GyroOnly,
+        ]
+    );
+}

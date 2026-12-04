@@ -106,29 +106,58 @@ impl MotionEstimator {
         target: &FrameStamp,
         gyro: &[GyroSample],
     ) -> Result<PreparedGyroSeed, MotionAnswer> {
-        if let Some(reason) = incompatible_frames(reference, target) {
+        self.prepare_gyro_seed_from_base(reference, &TargetToReference::IDENTITY, target, gyro)
+    }
+
+    /// Пошаговое предсказание от недавнего кадра-базы `base_stamp` (уже привязанного к якорю
+    /// матрицей `base_to_anchor`) к `target`.
+    ///
+    /// Позволяет в длинном потоке (видоискатель / видео) интегрировать гироскоп только за
+    /// короткий шаг `base -> target` (O(1) по CPU и без выпадения старого якоря из кольца
+    /// гироскопа), при этом проверяя `too_large` по суммарному смещению до якоря и
+    /// `excessive_blur` по скорости на текущем кадре.
+    #[expect(
+        clippy::result_large_err,
+        reason = "MotionAnswer возвращается только при редком раннем отказе; на стеке без лишних аллокаций"
+    )]
+    pub fn prepare_gyro_seed_from_base(
+        &self,
+        base_stamp: &FrameStamp,
+        base_to_anchor: &TargetToReference,
+        target: &FrameStamp,
+        step_gyro: &[GyroSample],
+    ) -> Result<PreparedGyroSeed, MotionAnswer> {
+        if let Some(reason) = incompatible_frames(base_stamp, target) {
             return Err(MotionAnswer::Unavailable(reason));
         }
         let prediction = gyro::predict(
             &self.geometry,
             &self.config.gyro,
-            &reference.timing,
+            &base_stamp.timing,
             &target.timing,
-            gyro,
+            step_gyro,
         );
-        let seed = match &prediction {
-            GyroPrediction::Ready(motion) => {
-                if let Some(too_large) = self.too_large(&motion.transform) {
+        match prediction {
+            GyroPrediction::Ready(mut step_motion) => {
+                // `step_motion.transform` переводит `target -> base`, затем `base_to_anchor` переводит `base -> anchor`.
+                let total = normalize_homography(step_motion.transform.then(base_to_anchor));
+                if let Some(too_large) = self.too_large(&total) {
                     return Err(too_large);
                 }
-                if let Some(blurred) = self.excessive_blur(reference, target, gyro, &motion.transform) {
+                if let Some(blurred) = self.excessive_blur(base_stamp, target, step_gyro, &step_motion.transform) {
                     return Err(blurred);
                 }
-                motion.transform
+                step_motion.transform = total;
+                Ok(PreparedGyroSeed {
+                    prediction: GyroPrediction::Ready(step_motion),
+                    seed: total,
+                })
             }
-            GyroPrediction::Unavailable(_) => TargetToReference::IDENTITY,
-        };
-        Ok(PreparedGyroSeed { prediction, seed })
+            GyroPrediction::Unavailable(err) => Ok(PreparedGyroSeed {
+                prediction: GyroPrediction::Unavailable(err),
+                seed: normalize_homography(*base_to_anchor),
+            }),
+        }
     }
 
     /// Второй шаг сведения: принимает готовый [`ImageFit`] (например, от GPU-совмещения) и
@@ -323,6 +352,19 @@ impl MotionEstimator {
         (!within_limit).then_some(MotionAnswer::Unavailable(NoMotionReason::ExcessiveMotionBlur {
             blur_px,
         }))
+    }
+}
+
+/// Нормализует однородную матрицу делением на `m[2][2]`, чтобы многократная композиция шагов
+/// не уводила масштаб чисел с плавающей точкой (для вырожденной/нечисловой матрицы оставляет как есть).
+fn normalize_homography(transform: TargetToReference) -> TargetToReference {
+    let scale = transform.matrix[2][2];
+    if scale.is_finite() && scale.abs() > 1e-12 {
+        TargetToReference {
+            matrix: transform.matrix.map(|row| row.map(|value| value / scale)),
+        }
+    } else {
+        transform
     }
 }
 

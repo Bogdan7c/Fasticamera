@@ -225,6 +225,16 @@ pub struct FakeFrame {
     returned: Arc<Returned>,
 }
 
+impl FakeFrame {
+    pub fn new(sensor_ts: i64, returned: Arc<Returned>) -> Self {
+        Self {
+            sensor_ts,
+            storage: Box::new(0),
+            returned,
+        }
+    }
+}
+
 // SAFETY: указатель из `hardware_buffer` указывает на `storage`, живой до `return_to_producer`.
 unsafe impl ProducerFrame for FakeFrame {
     fn hardware_buffer(&self) -> BorrowedHardwareBuffer<'_> {

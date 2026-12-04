@@ -115,7 +115,9 @@ fn is_stage_parity_kind(kind: WorkloadKind) -> bool {
         } | WorkloadKind::HeadroomV4WithStage {
             stage: StageChoice::Candidate { .. }
         } | WorkloadKind::MotionAlign {
-            variant: MotionAlignVariant::CoarseThenFine | MotionAlignVariant::FullTwoStage,
+            variant: MotionAlignVariant::CoarseThenFine
+                | MotionAlignVariant::FullTwoStage
+                | MotionAlignVariant::ScreenPreviewFast,
             ..
         }
     )

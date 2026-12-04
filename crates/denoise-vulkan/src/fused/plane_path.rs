@@ -223,7 +223,7 @@ impl FusedDenoiser {
                 write(update_binding::COUNT_OUT, write_pair.counts.storage_binding()),
                 write(update_binding::FRAME, frame_binding),
             ];
-            let update_pipe = self.pipelines.update_pipeline_mut(sampler);
+            let update_pipe = self.pipelines.update_pipeline_mut(sampler)?;
             update_pipe.bind(slot, &update_writes)?;
             update_pipe.record_dispatch(command_buffer, slot, &[], update_groups)?;
 
@@ -308,7 +308,7 @@ impl FusedDenoiser {
         ];
 
         let cell_pipe_output = uses_spatial || output_to_cell_image;
-        let out_pipe = self.pipelines.temporal_out_pipeline_mut(cell_pipe_output, sampler);
+        let out_pipe = self.pipelines.temporal_out_pipeline_mut(cell_pipe_output, sampler)?;
         out_pipe.bind(slot, &out_writes)?;
         out_pipe.record_dispatch(command_buffer, slot, &[], out_groups)?;
 
@@ -382,7 +382,10 @@ impl FusedDenoiser {
                     .as_mut()
                     .and_then(|set| set.select_mut(spatial_mode))
             } else {
-                self.pipelines.spatial_plane.select_mut(spatial_mode)
+                self.pipelines
+                    .spatial_plane
+                    .as_mut()
+                    .and_then(|set| set.select_mut(spatial_mode))
             }
             .ok_or_else(|| QualityError::InvalidConfig {
                 what: "пространственный пайплайн не найден".to_owned(),
@@ -494,10 +497,9 @@ impl FusedDenoiser {
             write(plane_hot_binding::MEANING, meaning.parameters()),
             write(plane_hot_binding::LENS_SHADING, meaning.lens_shading_map()),
         ];
-        self.pipelines.plane_hot_pack.bind(slot, &writes)?;
-        self.pipelines
-            .plane_hot_pack
-            .record_dispatch(command_buffer, slot, &[], pass1_groups)?;
+        let plane_hot_pack = self.pipelines.plane_hot_pack_mut()?;
+        plane_hot_pack.bind(slot, &writes)?;
+        plane_hot_pack.record_dispatch(command_buffer, slot, &[], pass1_groups)?;
 
         self.record_pass1_hot_pixels(
             command_buffer,
@@ -554,7 +556,7 @@ impl MosaicStage for FusedDenoiser {
             .map_err(|r| QualityError::InvalidInput { what: r.to_string() })?;
         let cells = self.resources.cells();
         self.pipelines
-            .plane_hot_pack
+            .plane_hot_pack()?
             .check_dispatch_shape(0, self.pipelines.pass1_plane_groups(cells))?;
         if self.hot_enabled {
             self.pipelines
@@ -565,7 +567,7 @@ impl MosaicStage for FusedDenoiser {
                 .check_dispatch_shape(0, pipelines::HOT_APPLY_GROUPS)?;
         }
         self.pipelines
-            .update_pipeline(self.temporal_params.sampler)
+            .update_pipeline(self.temporal_params.sampler)?
             .check_dispatch_shape(0, self.pipelines.update_groups(cells))?;
         let mode = self
             .pending
@@ -573,9 +575,9 @@ impl MosaicStage for FusedDenoiser {
             .map_or(self.spatial_mode, |f| self.effective_spatial_mode(&f.noise));
         let uses_spatial = mode != FusedSpatialMode::Off;
         self.pipelines
-            .temporal_out_pipeline(uses_spatial, self.temporal_params.sampler)
+            .temporal_out_pipeline(uses_spatial, self.temporal_params.sampler)?
             .check_dispatch_shape(0, self.pipelines.temporal_out_groups(cells))?;
-        if let Some(sp) = self.pipelines.spatial_plane.select(mode) {
+        if let Some(sp) = self.pipelines.spatial_plane.as_ref().and_then(|s| s.select(mode)) {
             sp.check_dispatch_shape(0, self.pipelines.spatial_groups(cells))?;
         }
         Ok(())

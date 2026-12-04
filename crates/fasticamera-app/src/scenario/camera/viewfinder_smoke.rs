@@ -17,7 +17,8 @@ use super::viewfinder_metrics::{GpuTimeMs, WindowBaseline, WindowDelta, collect_
 use super::viewfinder_pacing_report::PacingWindowReport;
 use super::viewfinder_session::{SessionTick, SessionTiming, ViewfinderSession};
 use super::viewfinder_smoke_report::{
-    ViewfinderGpuTimesMs, ViewfinderLook, ViewfinderSmokeObservation, evaluate_viewfinder, viewfinder_summary,
+    ViewfinderDenoiseReport, ViewfinderGpuTimesMs, ViewfinderLook, ViewfinderSmokeObservation, evaluate_viewfinder,
+    viewfinder_summary,
 };
 use super::viewfinder_tuning_report::{AdpfReport, PresentTargetReport};
 use super::white_balance_report::WhiteBalanceReport;
@@ -244,6 +245,7 @@ impl SmokeRun {
                 )
             }),
             frame_statistics: viewfinder.and_then(FrameStatisticsReport::of),
+            denoise: viewfinder.map(|viewfinder| ViewfinderDenoiseReport::of(&viewfinder.denoise)),
             companion: running.diagnostics_snapshot().three_a_companion,
         }
     }

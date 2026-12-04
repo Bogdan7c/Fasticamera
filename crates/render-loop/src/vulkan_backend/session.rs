@@ -88,6 +88,10 @@ pub(super) struct CameraAttach<'a> {
     pub(super) white_balance: WhiteBalanceParts,
     /// Наш AE: настройки и ящики движка (`None` — вендорский AE, подтяжки и предложений нет).
     pub(super) auto_exposure: Option<AutoExposureParts>,
+    /// Профили шумодава, шума и движения + источник гироскопа (сессия 09).
+    pub(super) denoise_runtime: super::camera::ViewfinderDenoiseRuntime,
+    /// Отложенная причина сброса памяти шумодава (до появления первой surface/цепочки показа).
+    pub(super) initial_denoise_reset: Option<denoise_model::MemoryResetCause>,
 }
 
 /// Чем рисуется содержимое кадра. Пайплайн всегда записан в кадры цели, поэтому уничтожается только
@@ -531,6 +535,9 @@ impl AttachedDisplay {
                 let mut diagnostics = session.viewfinder_diagnostics();
                 diagnostics.scopes.residency = pipelines.scope_residency();
                 diagnostics.scopes.float32_controls = pipelines.scope_float32_controls();
+                let (denoise_bytes, alignment_bytes) = pipelines.denoise_memory_bytes();
+                diagnostics.denoise.denoise_gpu_bytes = denoise_bytes;
+                diagnostics.denoise.alignment_gpu_bytes = alignment_bytes;
                 Some(diagnostics)
             }
             Painter::TestPattern(_) => None,
@@ -560,9 +567,17 @@ impl AttachedDisplay {
         }
     }
 
+    /// Сообщает шумодаву о жизненном сбросе (выход из фона / потеря поверхности).
+    pub(super) fn note_denoise_lifecycle_reset(&mut self, cause: denoise_model::MemoryResetCause) {
+        if let Some(Painter::Camera { pipelines, .. }) = self.chain.as_mut().map(|c| &mut c.painter) {
+            pipelines.note_denoise_lifecycle_reset(cause);
+        }
+    }
+
     /// Новые настройки видоискателя для живой сессии показа.
     pub(super) fn apply_viewfinder_settings(&mut self, settings: ViewfinderSettings) {
-        if let Some(Painter::Camera { session, .. }) = self.chain.as_mut().map(|chain| &mut chain.painter) {
+        if let Some(Painter::Camera { session, pipelines }) = self.chain.as_mut().map(|chain| &mut chain.painter) {
+            pipelines.sync_denoise_mode(settings.effective_denoise_mode(), settings.denoise_alignment);
             session.apply_settings(settings);
         }
     }

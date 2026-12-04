@@ -111,7 +111,9 @@ fn effective(adjustments: &[RenderAdjustment]) -> Effective {
                 | ViewfinderCommand::Scopes(_)
                 | ViewfinderCommand::SetLensShading(_)
                 | ViewfinderCommand::SetMosaicPath(_)
-                | ViewfinderCommand::SetPreviewScale(_),
+                | ViewfinderCommand::SetPreviewScale(_)
+                | ViewfinderCommand::SetDenoiseMode(_)
+                | ViewfinderCommand::SetDenoiseAlignment(_),
             ) => {}
             RenderAdjustment::Viewfinder(ViewfinderCommand::SuppressGpuWork(mask)) => current.suppression = *mask,
             RenderAdjustment::PresentTarget(setting) => {
@@ -177,6 +179,7 @@ fn fresh_viewfinder() -> ViewfinderDiagnostics {
         ui_overlay: render_loop::ui_overlay::UiOverlayDiagnostics::default(),
         continuity: Default::default(),
         video_probe: Default::default(),
+        denoise: Default::default(),
     }
 }
 

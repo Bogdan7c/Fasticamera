@@ -33,6 +33,8 @@ pub enum TextureFormat {
     R8Unorm,
     /// Четыре канала по 8 бит (`R8G8B8A8_UNORM`).
     Rgba8Unorm,
+    /// Четыре канала half-float (`R16G16B16A16_SFLOAT`), 8 байт на тексель.
+    Rgba16Float,
 }
 
 impl TextureFormat {
@@ -41,6 +43,7 @@ impl TextureFormat {
         match self {
             Self::R8Unorm => vk::Format::R8_UNORM,
             Self::Rgba8Unorm => vk::Format::R8G8B8A8_UNORM,
+            Self::Rgba16Float => vk::Format::R16G16B16A16_SFLOAT,
         }
     }
 
@@ -49,6 +52,7 @@ impl TextureFormat {
         match self {
             Self::R8Unorm => 1,
             Self::Rgba8Unorm => 4,
+            Self::Rgba16Float => 8,
         }
     }
 }
@@ -414,6 +418,7 @@ mod tests {
     fn expected_bytes_follow_format_and_extent_without_overflow() {
         assert_eq!(expected_texel_bytes(&desc(4, 3, TextureFormat::R8Unorm)), 12);
         assert_eq!(expected_texel_bytes(&desc(4, 3, TextureFormat::Rgba8Unorm)), 48);
+        assert_eq!(expected_texel_bytes(&desc(4, 3, TextureFormat::Rgba16Float)), 96);
         // Лимит размера картинки (≤ 2^16..2^17) проверяется раньше, но и на 65535² 32 бит не хватило бы.
         assert_eq!(
             expected_texel_bytes(&desc(65_535, 65_535, TextureFormat::Rgba8Unorm)),

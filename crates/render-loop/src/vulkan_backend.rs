@@ -27,7 +27,10 @@ mod session;
 pub use camera::AndroidCameraImporter;
 #[cfg(feature = "test-support")]
 pub use camera::VideoProbeSinkBackend;
-pub use camera::{CameraFeed, CameraFrameImporter, CameraImportError, CameraImporterFactory, SubmissionSerial};
+pub use camera::{
+    CameraFeed, CameraFrameImporter, CameraImportError, CameraImporterFactory, SubmissionSerial,
+    ViewfinderDenoiseRuntime,
+};
 pub use config::VulkanBackendConfig;
 
 use gpu_vulkan::context::{GpuContext, GpuContextConfig};
@@ -127,6 +130,10 @@ pub struct VulkanDisplayBackend {
     /// Движок снимков (сессия 14): выбор кадра «что было на экране», очередь, проявление. `None` — снимков нет,
     /// команды снимка завершаются честным `NotSecured` (поток рендера сам).
     still: Option<StillEngine<VulkanStillGpu>>,
+    /// Профили и источник движения для продуктового шумодава видоискателя (сессия 09).
+    denoise_runtime: ViewfinderDenoiseRuntime,
+    /// Жизненный сброс памяти шумодава, пришедший пока surface не была прикреплена.
+    pending_denoise_reset: Option<denoise_model::MemoryResetCause>,
 }
 
 impl VulkanDisplayBackend {
@@ -266,6 +273,8 @@ impl VulkanDisplayBackend {
                 scopes: None,
                 scope_picture_side_limit_px: config.viewfinder.scopes.max_picture_side_px,
                 gpu_work_suppression: crate::viewfinder::GpuWorkSuppression::NONE,
+                denoise_mode: config.viewfinder.denoise.mode,
+                denoise_alignment: config.viewfinder.denoise.alignment,
             }
         });
         let viewfinder_stats = Some(ViewfinderStats::new(config.viewfinder.gpu_time_window_frames));
@@ -287,7 +296,16 @@ impl VulkanDisplayBackend {
             ui_overlay,
             scope_withdrawals: 0,
             still: None,
+            denoise_runtime: ViewfinderDenoiseRuntime::default(),
+            pending_denoise_reset: None,
         })
+    }
+
+    /// Передаёт бэкенду профили и источник движения для продуктового шумодава видоискателя (сессия 09).
+    #[must_use]
+    pub fn with_denoise_runtime(mut self, runtime: ViewfinderDenoiseRuntime) -> Self {
+        self.denoise_runtime = runtime;
+        self
     }
 
     /// Включает наш AE на потоке рендера: композиция передаёт ящики между рендером и движком камеры (писатель
@@ -440,6 +458,8 @@ impl VulkanDisplayBackend {
         );
         snapshot.ui_overlay = self.ui_overlay.snapshot();
         snapshot.scopes.withdrawals = self.scope_withdrawals;
+        snapshot.denoise.denoise_gpu_bytes = 0;
+        snapshot.denoise.alignment_gpu_bytes = 0;
         Some(snapshot)
     }
 
@@ -495,6 +515,8 @@ impl DisplayBackend for VulkanDisplayBackend {
                 directives: links.directives.clone(),
                 proposals: links.proposals.clone(),
             }),
+            denoise_runtime: self.denoise_runtime.clone(),
+            initial_denoise_reset: self.pending_denoise_reset.take(),
         });
         let display = AttachedDisplay::attach(&self.context, &self.config, presentation, held_surface, size, camera)?;
         self.attached = Some(display);
@@ -671,6 +693,17 @@ impl DisplayBackend for VulkanDisplayBackend {
     fn presentation_resumed(&mut self) {
         if let Some(display) = self.attached.as_mut() {
             display.forget_shown_frame();
+            display.note_denoise_lifecycle_reset(denoise_model::MemoryResetCause::ReturnedFromBackground);
+        } else {
+            self.pending_denoise_reset = Some(denoise_model::MemoryResetCause::ReturnedFromBackground);
+        }
+    }
+
+    fn note_surface_lost(&mut self) {
+        if let Some(display) = self.attached.as_mut() {
+            display.note_denoise_lifecycle_reset(denoise_model::MemoryResetCause::SurfaceLost);
+        } else {
+            self.pending_denoise_reset = Some(denoise_model::MemoryResetCause::SurfaceLost);
         }
     }
 

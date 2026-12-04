@@ -10,10 +10,14 @@ use camera_contract::control::ExposureTime;
 use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority, MainsFrequency};
 use camera_core::three_a_own::FlickerPolicy;
 use camera_core::white::{WhiteFollowSpeed as EngineFollowSpeed, WhiteResumeRule};
-use render_loop::config::{LensShadingMode, ViewfinderLensShadingConfig, lens_shading_control_of};
+use render_loop::config::{
+    LensShadingMode, ViewfinderDenoiseAlignment, ViewfinderDenoiseConfig, ViewfinderDenoiseMode,
+    ViewfinderLensShadingConfig, lens_shading_control_of,
+};
 use settings_contract::{
-    AppSettings, FlickerProtection, FrontMirror, LensShadingSetting, LowLightIsoThreshold, LowLightMaxShutter,
-    LowLightPrioritySetting, MeteringOwner, WhiteFollowSpeed, WhiteOnReturn,
+    AppSettings, DenoiseModeSetting, DenoiseSettings, FlickerProtection, FrontMirror, ImageAlignmentSetting,
+    LensShadingSetting, LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting, MeteringOwner,
+    WhiteFollowSpeed, WhiteOnReturn,
 };
 use still_contract::lens_shading::{PlannedLensShading, PlannedShadingStrength};
 use still_contract::media_path::MediaRelativePath;
@@ -157,6 +161,31 @@ pub fn still_plan_settings_of(settings: &AppSettings) -> StillPlanSettings {
             FrontMirror::LikePreview => StillMirror::FrontLikePreview,
         },
         lens_shading: planned_lens_shading_of(settings.advanced.lens_shading),
+    }
+}
+
+/// Режим шумодава видоискателя человека → словарь рендера.
+pub fn denoise_mode_of(mode: DenoiseModeSetting) -> ViewfinderDenoiseMode {
+    match mode {
+        DenoiseModeSetting::Off => ViewfinderDenoiseMode::Off,
+        DenoiseModeSetting::Bilateral5x5 => ViewfinderDenoiseMode::Bilateral5x5,
+        DenoiseModeSetting::ChromaOnly => ViewfinderDenoiseMode::ChromaOnlyHalfRes,
+    }
+}
+
+/// Политика совмещения по картинке → словарь рендера.
+pub fn denoise_alignment_of(alignment: ImageAlignmentSetting) -> ViewfinderDenoiseAlignment {
+    match alignment {
+        ImageAlignmentSetting::On => ViewfinderDenoiseAlignment::GyroAndImage,
+        ImageAlignmentSetting::Off => ViewfinderDenoiseAlignment::GyroOnly,
+    }
+}
+
+/// Полная секция `viewfinder.denoise` из настроек пользователя.
+pub fn denoise_config_of(settings: DenoiseSettings) -> ViewfinderDenoiseConfig {
+    ViewfinderDenoiseConfig {
+        mode: denoise_mode_of(settings.mode),
+        alignment: denoise_alignment_of(settings.image_alignment),
     }
 }
 

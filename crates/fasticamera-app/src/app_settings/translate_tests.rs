@@ -165,3 +165,31 @@ fn low_light_max_shutter_maps_every_step_to_expected_duration() {
         assert_eq!(photo_auto_max_shutter_of(limit).duration(), Duration::from_millis(ms));
     }
 }
+
+#[test]
+fn denoise_settings_map_total_to_render_loop_vocabulary() {
+    use render_loop::config::{ViewfinderDenoiseAlignment, ViewfinderDenoiseMode};
+    use settings_contract::{DenoiseModeSetting, DenoiseSettings, ImageAlignmentSetting};
+
+    assert_eq!(denoise_mode_of(DenoiseModeSetting::Off), ViewfinderDenoiseMode::Off);
+    assert_eq!(
+        denoise_mode_of(DenoiseModeSetting::Bilateral5x5),
+        ViewfinderDenoiseMode::Bilateral5x5
+    );
+    assert_eq!(
+        denoise_mode_of(DenoiseModeSetting::ChromaOnly),
+        ViewfinderDenoiseMode::ChromaOnlyHalfRes
+    );
+    assert_eq!(
+        denoise_alignment_of(ImageAlignmentSetting::On),
+        ViewfinderDenoiseAlignment::GyroAndImage
+    );
+    assert_eq!(
+        denoise_alignment_of(ImageAlignmentSetting::Off),
+        ViewfinderDenoiseAlignment::GyroOnly
+    );
+
+    let default_cfg = denoise_config_of(DenoiseSettings::default());
+    assert_eq!(default_cfg.mode, ViewfinderDenoiseMode::Bilateral5x5);
+    assert_eq!(default_cfg.alignment, ViewfinderDenoiseAlignment::GyroAndImage);
+}

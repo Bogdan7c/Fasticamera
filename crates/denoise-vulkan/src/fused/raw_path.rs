@@ -24,6 +24,7 @@ use isp_vulkan::viewfinder::{
 };
 use noise_model::SampleAveragingFactor;
 
+use super::inline_align::InlineAlignmentHook;
 use super::pipelines::{self, raw_hot_binding};
 use super::rollback::WrittenCellOutput;
 use super::{FusedCreateError, FusedDenoiser, FusedOutcome, fused_outcome_of, write};
@@ -135,7 +136,17 @@ impl FusedDenoiser {
         command_buffer: vk::CommandBuffer,
         raw_frame: &FusedRawFrame<'_>,
     ) -> Result<CleanedMosaic<'_>, QualityError> {
-        self.record_raw_inner(command_buffer, raw_frame, None)
+        self.record_raw_inner(command_buffer, raw_frame, None, None)
+    }
+
+    /// То же с опциональным встроенным проходом GPU-совмещения между Проходом 1 и Проходом 2.
+    pub fn record_from_raw_with_alignment(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        raw_frame: &FusedRawFrame<'_>,
+        inline_align: Option<InlineAlignmentHook<'_>>,
+    ) -> Result<CleanedMosaic<'_>, QualityError> {
+        self.record_raw_inner(command_buffer, raw_frame, None, inline_align)
     }
 
     /// Прямая запись RAW10/RAW16 → слитый шумодав в экранной сетке [`PreviewGridPlan`] (`AreaBox` или зум `1:1`)
@@ -147,7 +158,18 @@ impl FusedDenoiser {
         raw_frame: &FusedRawFrame<'_>,
         preview_grid: &PreviewGridPlan,
     ) -> Result<CleanedMosaic<'_>, QualityError> {
-        self.record_raw_inner(command_buffer, raw_frame, Some(preview_grid))
+        self.record_raw_inner(command_buffer, raw_frame, Some(preview_grid), None)
+    }
+
+    /// То же для экранной сетки с опциональным встроенным проходом GPU-совмещения между Проходом 1 и Проходом 2.
+    pub fn record_preview_raw_with_alignment(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        raw_frame: &FusedRawFrame<'_>,
+        preview_grid: &PreviewGridPlan,
+        inline_align: Option<InlineAlignmentHook<'_>>,
+    ) -> Result<CleanedMosaic<'_>, QualityError> {
+        self.record_raw_inner(command_buffer, raw_frame, Some(preview_grid), inline_align)
     }
 
     fn record_raw_inner(
@@ -155,6 +177,7 @@ impl FusedDenoiser {
         command_buffer: vk::CommandBuffer,
         raw_frame: &FusedRawFrame<'_>,
         preview_grid: Option<&PreviewGridPlan>,
+        inline_align: Option<InlineAlignmentHook<'_>>,
     ) -> Result<CleanedMosaic<'_>, QualityError> {
         let Some(raw_cfg) = self.raw.as_ref().map(|r| r.config) else {
             return Err(QualityError::InvalidConfig {
@@ -336,6 +359,7 @@ impl FusedDenoiser {
             &effective_noise,
             &facts,
             &decision,
+            inline_align,
         );
 
         match result {
@@ -372,6 +396,7 @@ impl FusedDenoiser {
         effective_noise: &NoiseThresholds,
         facts: &crate::frame::TemporalFrameFacts,
         decision: &FrameDecision,
+        inline_align: Option<InlineAlignmentHook<'_>>,
     ) -> Result<(), QualityError> {
         let is_restart = matches!(decision, FrameDecision::Restart(_));
         let hot_active = self.hot_enabled && !matches!(effective_noise, NoiseThresholds::Unavailable(_));
@@ -482,11 +507,11 @@ impl FusedDenoiser {
         }
         if !is_restart {
             self.pipelines
-                .update_pipeline(sampler)
+                .update_pipeline(sampler)?
                 .check_dispatch_shape(0, self.pipelines.update_groups(cells))?;
         }
         self.pipelines
-            .temporal_out_pipeline(true, sampler)
+            .temporal_out_pipeline(true, sampler)?
             .check_dispatch_shape(0, temporal_out_groups)?;
         if spatial_mode != FusedSpatialMode::Off {
             self.pipelines
@@ -567,6 +592,8 @@ impl FusedDenoiser {
                 .record_point(command_buffer, slot, 1, TimestampStage::ComputeShaderDone)
                 .map_err(QualityError::Gpu)?;
         }
+
+        self.run_inline_alignment_stage(command_buffer, slot, is_restart, target, cells, inline_align)?;
 
         let cell_out_binding = self
             .resources

@@ -23,6 +23,9 @@ pub struct InvalidAccumulationLimit {
 }
 
 impl AccumulationLimit {
+    /// Значение предела накопления по умолчанию: 16 кадров.
+    pub const DEFAULT: Self = Self(16.0);
+
     /// Предел в кадрах.
     pub fn new(frames: f32) -> Result<Self, InvalidAccumulationLimit> {
         if frames.is_finite() && frames >= 1.0 {

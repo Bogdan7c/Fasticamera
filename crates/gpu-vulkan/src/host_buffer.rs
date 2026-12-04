@@ -38,6 +38,9 @@ pub enum HostBufferUsage {
     /// растрового прохода (`raster`) в вершинном шейдере, а также staging-источник копирования в картинку
     /// (`SampledTexture`). Привязывается как [`BindingKind::ReadOnlyStorageBuffer`](crate::compute::BindingKind).
     ReadOnlyStorage,
+    /// Общий буфер, который CPU заполняет исходными параметрами, compute-шейдер может пропатчить как
+    /// `STORAGE_BUFFER`, а последующие compute-проходы читают как `UNIFORM_BUFFER` (`UNIFORM | STORAGE`).
+    UniformAndStorage,
 }
 
 impl HostBufferUsage {
@@ -46,6 +49,7 @@ impl HostBufferUsage {
             Self::UniformParameters => vk::BufferUsageFlags::UNIFORM_BUFFER,
             Self::ReadWriteStorage => vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
             Self::ReadOnlyStorage => vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_SRC,
+            Self::UniformAndStorage => vk::BufferUsageFlags::UNIFORM_BUFFER | vk::BufferUsageFlags::STORAGE_BUFFER,
         }
     }
 }
@@ -186,13 +190,15 @@ impl HostBuffer {
         Ok(bytes)
     }
 
-    /// Ресурс для привязки: uniform-буфер, storage чтения-записи или storage только чтения (весь буфер).
+    /// Ресурс для привязки по основному назначению буфера (для `UniformAndStorage` — uniform-привязка).
     pub fn binding(&self) -> DescriptorResource {
         match self.usage {
-            HostBufferUsage::UniformParameters => DescriptorResource::UniformBuffer {
-                buffer: self.buffer.handle(),
-                range_bytes: self.size_bytes,
-            },
+            HostBufferUsage::UniformParameters | HostBufferUsage::UniformAndStorage => {
+                DescriptorResource::UniformBuffer {
+                    buffer: self.buffer.handle(),
+                    range_bytes: self.size_bytes,
+                }
+            }
             HostBufferUsage::ReadWriteStorage => DescriptorResource::ReadWriteBuffer {
                 buffer: self.buffer.handle(),
                 range_bytes: self.size_bytes,
@@ -201,6 +207,21 @@ impl HostBuffer {
                 buffer: self.buffer.handle(),
                 range_bytes: self.size_bytes,
             },
+        }
+    }
+
+    /// Storage-привязка записи-чтения для `ReadWriteStorage` и `UniformAndStorage`.
+    pub fn storage_binding(&self) -> Result<DescriptorResource, GpuError> {
+        match self.usage {
+            HostBufferUsage::ReadWriteStorage | HostBufferUsage::UniformAndStorage => {
+                Ok(DescriptorResource::ReadWriteBuffer {
+                    buffer: self.buffer.handle(),
+                    range_bytes: self.size_bytes,
+                })
+            }
+            other => Err(GpuError::InvalidState {
+                what: format!("буфер {other:?} не поддерживает storage-привязку на запись"),
+            }),
         }
     }
 
@@ -257,6 +278,24 @@ impl HostBuffer {
                 vk::AccessFlags2::SHADER_STORAGE_WRITE,
             ),
             (vk::PipelineStageFlags2::HOST, vk::AccessFlags2::HOST_READ),
+        );
+        // SAFETY: командный буфер в состоянии записи (контракт вызывающего); буфер принадлежит устройству.
+        unsafe {
+            self.context.device().cmd_pipeline_barrier2(
+                command_buffer,
+                &vk::DependencyInfo::default().buffer_memory_barriers(&[barrier]),
+            );
+        }
+    }
+
+    /// Делает записи compute-шейдера в storage-буфер видимыми последующим compute-проходам как `UNIFORM_BUFFER`.
+    pub fn record_compute_write_to_uniform_read(&self, command_buffer: vk::CommandBuffer) {
+        let barrier = self.barrier(
+            (
+                vk::PipelineStageFlags2::COMPUTE_SHADER,
+                vk::AccessFlags2::SHADER_STORAGE_WRITE,
+            ),
+            (vk::PipelineStageFlags2::COMPUTE_SHADER, vk::AccessFlags2::UNIFORM_READ),
         );
         // SAFETY: командный буфер в состоянии записи (контракт вызывающего); буфер принадлежит устройству.
         unsafe {
@@ -378,5 +417,31 @@ mod tests {
             "{:?}",
             context.validation_report()
         );
+    }
+
+    #[test]
+    fn uniform_and_storage_supports_both_bindings_and_barrier() {
+        let Some(context) = gpu_context_or_skip() else { return };
+        let baseline = context.live_objects();
+        {
+            let mut buf = HostBuffer::new(&context, 32, HostBufferUsage::UniformAndStorage).unwrap();
+            buf.write_bytes(0, &[7; 32]).unwrap();
+            assert!(matches!(
+                buf.binding(),
+                DescriptorResource::UniformBuffer { range_bytes: 32, .. }
+            ));
+            assert!(matches!(
+                buf.storage_binding().unwrap(),
+                DescriptorResource::ReadWriteBuffer { range_bytes: 32, .. }
+            ));
+            context
+                .run_one_shot(|cb| {
+                    buf.record_compute_write_to_uniform_read(cb);
+                    Ok(())
+                })
+                .unwrap();
+        }
+        assert_eq!(context.live_objects(), baseline);
+        assert_eq!(context.validation_report().errors, 0);
     }
 }

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 mod adpf;
 mod auto_exposure;
 mod continuity;
+mod denoise;
 mod lens_shading;
 mod look;
 pub(crate) mod look_lut;
@@ -28,6 +29,7 @@ pub use adpf::{AdpfConfig, AdpfConfigError, AdpfMode, MAX_ADPF_GPU_WAIT_FRAMES, 
 
 pub use auto_exposure::{AutoExposureConfig, AutoExposureConfigError};
 pub use continuity::{ContinuityConfig, ContinuityConfigError, RevealExposureCheck};
+pub use denoise::{ViewfinderDenoiseAlignment, ViewfinderDenoiseConfig, ViewfinderDenoiseMode};
 pub use lens_shading::{LensShadingMode, ViewfinderLensShadingConfig, lens_shading_control_of, planned_lens_shading};
 pub use look::LookConfigError;
 pub use look_lut::{LookLutLimitConflict, look_lut_limits};

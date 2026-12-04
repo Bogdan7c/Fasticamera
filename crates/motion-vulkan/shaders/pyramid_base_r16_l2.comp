@@ -1,0 +1,7 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_samplerless_texture_functions : require
+// Уровень 2 (+ гистограмма шума уровня 0) из sampled `R16_UINT` (`finest_level = 2` в превью экрана).
+#define WRITE_LEVEL2
+#include "pyramid_source_r16.glsl"
+#include "pyramid_base_common.glsl"

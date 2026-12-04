@@ -1,0 +1,6 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_samplerless_texture_functions : require
+// Уровень 1 (+ гистограмма шума) из sampled `R16_UINT` (тесты и RAW16-источники).
+#include "pyramid_source_r16.glsl"
+#include "pyramid_base_common.glsl"

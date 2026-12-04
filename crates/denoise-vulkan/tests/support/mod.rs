@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub mod lens_map;
+pub mod preview_raw;
 pub mod scenes;
 
 use ash::vk;

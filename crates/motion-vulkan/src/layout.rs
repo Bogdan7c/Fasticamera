@@ -1,8 +1,9 @@
 //! Разметка уровней пирамиды яркости в буфере GPU и расписание ступеней совмещения.
 
+use camera_contract::geometry::PixelSize;
 use camera_motion::image_align::MosaicOrigin;
 use camera_motion::image_align::tile_fit::{FrameBounds, MIN_TILE_SIDE_LEVEL_PX, TileBounds, TileGrid};
-use camera_motion::{ImageAlignConfig, ImageFailure};
+use camera_motion::{ImageAlignConfig, ImageFailure, MotionConfig};
 
 /// Наибольшее число уровней пирамиды, которое помещается в uniform `level_dims[8]`.
 pub const MAX_PYRAMID_LEVELS: usize = 8;
@@ -17,6 +18,21 @@ pub enum AlignmentSchedule {
     CoarseThenFine,
     /// Полное повторение расписания эталона CPU: обе ступени идут до `finest_level`.
     FullTwoStage,
+    /// Один спуск `coarsest -> finest` от гироподсказки (вторая ступень запускается только при нехватке точности
+    /// или необходимости уточнить шумовой порог по невязкам).
+    SingleStageFromSeed,
+}
+
+/// Быстрый профиль выравнивания для экранного превью видоискателя (`ScreenSize`):
+/// стартует со 2-го уровня (шаг 8 отсчётов сенсора, 2 МБ пирамид вместо 8 МБ на 12 Мп).
+pub fn screen_preview_align_config(frame_size: PixelSize) -> ImageAlignConfig {
+    let min_side = frame_size.width.min(frame_size.height);
+    let levels = if min_side >= 1024 { 6 } else { 4 };
+    ImageAlignConfig {
+        levels,
+        finest_level: 2.min(levels.saturating_sub(1)),
+        ..MotionConfig::default().image
+    }
 }
 
 /// Геометрия одного уровня пирамиды в общем `DeviceBuffer`.
@@ -75,13 +91,13 @@ impl PyramidLayout {
             columns: config.tile_columns,
             rows: config.tile_rows,
         };
-        let store_level0 = config.finest_level == 0;
+        let first_stored = (config.finest_level as usize).min(2);
         let mut levels = Vec::with_capacity(level_count);
         let mut offset = 0_u32;
         for index in 0..level_count {
             let width = base_width >> index;
             let height = base_height >> index;
-            let stored = index > 0 || store_level0;
+            let stored = index >= first_stored;
             let level_offset = if stored {
                 let current = offset;
                 let count = width.checked_mul(height).ok_or(ImageFailure::FrameTooSmall)?;
@@ -135,6 +151,11 @@ impl PyramidLayout {
         }
     }
 
+    /// Индекс первого уровня, реально сохранённого в `DeviceBuffer` (0, 1 или 2).
+    pub fn first_stored_level(&self) -> usize {
+        self.levels.iter().position(|lvl| lvl.stored_in_buffer).unwrap_or(0)
+    }
+
     /// Совпадают ли размеры мозаики и разметка сетки/уровней под `config`.
     pub fn matches(&self, other: &Self, config: &ImageAlignConfig) -> bool {
         self.mosaic_width == other.mosaic_width
@@ -142,7 +163,7 @@ impl PyramidLayout {
             && self.levels.len() == config.levels as usize
             && self.grid.columns == config.tile_columns
             && self.grid.rows == config.tile_rows
-            && self.levels[0].stored_in_buffer == (config.finest_level == 0)
+            && self.first_stored_level() == (config.finest_level as usize).min(2)
     }
 
     /// Совпадает ли пирамида с настройками `config`.
@@ -150,6 +171,6 @@ impl PyramidLayout {
         self.levels.len() == config.levels as usize
             && self.grid.columns == config.tile_columns
             && self.grid.rows == config.tile_rows
-            && self.levels[0].stored_in_buffer == (config.finest_level == 0)
+            && self.first_stored_level() == (config.finest_level as usize).min(2)
     }
 }

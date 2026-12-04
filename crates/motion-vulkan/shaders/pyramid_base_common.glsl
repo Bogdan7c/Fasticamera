@@ -14,6 +14,9 @@
 layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
 
 shared float s_l0[32][32];
+#ifdef WRITE_LEVEL2
+shared float s_l1[16][16];
+#endif
 shared uint s_hist[256];
 
 // Индекс плитки вдоль одной оси, точно совпадающий с целочисленным делением `TileBounds::of_cell`.
@@ -26,6 +29,7 @@ uint tile_axis_index(uint coord, uint extent, uint grid_count) {
     return cell;
 }
 
+#ifndef CELL_DN_L0_DIRECT
 float compute_l0_cell(uint gx0, uint gy0) {
     uint rx = params.offsets.w + gx0 * 2u;
     uint ry = params.extras.x + gy0 * 2u;
@@ -35,6 +39,7 @@ float compute_l0_cell(uint gx0, uint gy0) {
     // Отрицательные значения ниже чёрного СОХРАНЯЮТСЯ (без обрезки — инвариант пирамиды).
     return float(sum) - params.black_sum_and_pad.x;
 }
+#endif
 
 void record_second_diffs_for_pixel(
     uint px,
@@ -133,11 +138,31 @@ void main() {
 #endif
     }
 
+    float l1_val = 0.25 * (v00 + v10 + v01 + v11);
+#ifdef WRITE_LEVEL2
+    s_l1[ly][lx] = l1_val;
+#else
     if (x1 < l1_w && y1 < l1_h) {
-        pyr.pixels[params.offsets.x + y1 * l1_w + x1] = 0.25 * (v00 + v10 + v01 + v11);
+        pyr.pixels[params.offsets.x + y1 * l1_w + x1] = l1_val;
     }
+#endif
 
     barrier();
+
+#ifdef WRITE_LEVEL2
+    if ((lx & 1u) == 0u && (ly & 1u) == 0u) {
+        uint x2 = x1 >> 1u;
+        uint y2 = y1 >> 1u;
+        uint l2_w = params.extras.y;
+        uint l2_h = params.extras.z;
+        if (x2 < l2_w && y2 < l2_h) {
+            float l2_val = 0.25 * (
+                s_l1[ly][lx] + s_l1[ly][lx + 1u] + s_l1[ly + 1u][lx] + s_l1[ly + 1u][lx + 1u]
+            );
+            pyr.pixels[params.extras.w + y2 * l2_w + x2] = l2_val;
+        }
+    }
+#endif
 
     uint grid_cols = params.offsets.y;
     uint grid_rows = params.offsets.z;

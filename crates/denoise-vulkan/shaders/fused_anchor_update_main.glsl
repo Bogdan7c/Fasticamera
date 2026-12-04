@@ -62,6 +62,29 @@ void main() {
     uvec2 local_id = gl_LocalInvocationID.xy;
     ivec2 tile_origin = ivec2(gl_WorkGroupID.xy) * 14;
     ivec2 raw_cell = tile_origin + ivec2(local_id) - ivec2(1, 1);
+
+    // Динамический откат GPU-совмещения (FallbackReset): обновляет опору текущим кадром со счётом 1.0,
+    // чтобы не копить привидение при провале картинки и высоком гиро-допуске.
+    if (fused_frame.extent_and_flags.z != 0u) {
+        if (local_id.x == 0u || local_id.x == 15u || local_id.y == 0u || local_id.y == 15u) {
+            return;
+        }
+        if (raw_cell.x < 0 || raw_cell.y < 0 || raw_cell.x >= cell_extent.x || raw_cell.y >= cell_extent.y) {
+            return;
+        }
+        vec4 cur_dn0 = texelFetch(current_dn_tex, raw_cell, 0);
+        uint cflags = texelFetch(current_flags_tex, raw_cell, 0).r & 0xfu;
+        float sat_dn0 = fused_frame.temporal_params.y;
+        bool all_sat0 =
+            ((cflags & 1u) != 0u || cur_dn0.x >= sat_dn0) &&
+            ((cflags & 2u) != 0u || cur_dn0.y >= sat_dn0) &&
+            ((cflags & 4u) != 0u || cur_dn0.z >= sat_dn0) &&
+            ((cflags & 8u) != 0u || cur_dn0.w >= sat_dn0);
+        imageStore(memory_out, raw_cell, cur_dn0);
+        imageStore(count_out, raw_cell, uvec4(fused_encode_count_byte(1.0, all_sat0), 0u, 0u, 0u));
+        return;
+    }
+
     ivec2 cell = clamp(raw_cell, ivec2(0), cell_extent - ivec2(1));
 
     vec2 cur_uv;

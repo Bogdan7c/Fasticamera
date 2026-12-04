@@ -694,3 +694,45 @@ fn invalid_config_is_rejected_with_field_name() {
         "при ошибке конфига файлов нет"
     );
 }
+
+#[test]
+fn denoise_settings_roundtrip_and_legacy_v1_without_denoise_defaults_cleanly() {
+    use settings_contract::{DenoiseModeSetting, ImageAlignmentSetting};
+
+    let dir = TempDir::new("denoise-legacy");
+    // Старый settings.json схемы v1 без поля `denoise` внутри `settings`.
+    let legacy = json!({
+        "schema_version": 1,
+        "settings": {
+            "photo": { "format": "jpeg" }
+        },
+        "imported": { "legacy_white": true }
+    });
+    fs::write(dir.path().join(FILE_NAME), serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
+
+    let opened = open(dir.path());
+    assert_eq!(opened.outcome, LoadOutcome::Loaded { migrated_from: None });
+    let snap = opened.store.snapshot();
+    assert_eq!(snap.settings.photo.format, PhotoFormat::Jpeg);
+    assert_eq!(snap.settings.denoise.mode, DenoiseModeSetting::Bilateral5x5);
+    assert_eq!(snap.settings.denoise.image_alignment, ImageAlignmentSetting::On);
+
+    let snap2 = applied(
+        opened
+            .store
+            .apply(SettingChange::DenoiseMode(DenoiseModeSetting::ChromaOnly)),
+    );
+    assert_eq!(snap2.settings.denoise.mode, DenoiseModeSetting::ChromaOnly);
+    let snap3 = applied(
+        opened
+            .store
+            .apply(SettingChange::DenoiseImageAlignment(ImageAlignmentSetting::Off)),
+    );
+    assert_eq!(snap3.settings.denoise.image_alignment, ImageAlignmentSetting::Off);
+    assert_eq!(opened.store.flush(), FlushOutcome::Completed);
+
+    let reopened = open(dir.path());
+    let snap4 = reopened.store.snapshot();
+    assert_eq!(snap4.settings.denoise.mode, DenoiseModeSetting::ChromaOnly);
+    assert_eq!(snap4.settings.denoise.image_alignment, ImageAlignmentSetting::Off);
+}

@@ -45,6 +45,7 @@ use crate::auto_exposure_link::RenderAutoExposure;
 use crate::camera_config::CameraConfig;
 use crate::camera_service::CameraServices;
 use crate::camera_wiring::{CameraBackendParts, CameraLinks, RenderLinks, start_camera_with_links};
+use crate::denoise_profiles::{DenoiseProfileError, embedded_denoise_runtime};
 use crate::event_router::{EventRouter, LogcatScenarioOutput, RouterParts, ScenarioStarter};
 use crate::flash_still_relay::FlashStillRelay;
 use crate::gpu_services::{GpuDiagnostics, GpuServices, ValidationState};
@@ -92,8 +93,11 @@ pub enum ShellWiringError {
     ThermalPolicy(#[from] ThermalPolicyConfigError),
     #[error("поток маршрутизатора не создан: {0}")]
     RouterThread(std::io::Error),
+    /// Профиль калибровки виньетирования: {0}
     #[error("профиль калибровки виньетирования: {0}")]
     LensShadingProfile(#[from] LensShadingProfileError),
+    #[error("профили шумодава видоискателя: {0}")]
+    DenoiseProfile(#[from] DenoiseProfileError),
     /// Конфиг хранилища пресетов вида не годится (его проверяет и `RuntimeConfig::from_json`: сюда доходит только в обход).
     #[error("хранилище пресетов вида: {0}")]
     LookPresets(#[from] look_presets::ConfigError),
@@ -144,6 +148,11 @@ pub fn ensure_installed(
     // останавливает запуск явной ошибкой, чужой телефон — пустой набор с записью в лог.
     let lens_shading = embedded_lens_shading(config.device())?;
     let lens_shading_for_saturation = lens_shading.clone();
+    // Вшитые пресет шумодава, таблица шума и профиль движения + источник гироскопа оболочки (сессия 09).
+    let denoise_runtime = embedded_denoise_runtime(
+        config.device(),
+        Some(Arc::clone(&services) as Arc<dyn shell_contract::motion::MotionSource>),
+    )?;
     // Ящики связи камеры с рендером один набор на процесс: AWB и наш AE. Камера получает свою половину,
     // рендер — свою (клоны делят состояние).
     // Память белой уже открыта запуском настроек (раньше всего): стартовая белая известна при сборке движка, а
@@ -168,6 +177,7 @@ pub fn ensure_installed(
         &services,
         &raw_stream.stream,
         render_links,
+        denoise_runtime,
         // Стартовый рецепт — основа и ручки активного пресета из файла (решение 195): основа тоже действует с
         // первого кадра, конфиг `viewfinder.tone.base` лишь умолчание встроенных пресетов библиотеки.
         look.handle.active_recipe(),
@@ -278,12 +288,17 @@ pub fn ensure_installed(
 }
 
 /// Поднимает GPU, vsync и поток рендера. Любой отказ — `RenderRuntime::unavailable` с причиной.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "собирает единый поток рендера из всех его зависимостей"
+)]
 fn start_render(
     render_config: &RenderLoopConfig,
     validation: ValidationMode,
     services: &Arc<AndroidShellServices>,
     raw_stream: &RawFrameStream,
     links: RenderLinks,
+    denoise_runtime: render_loop::vulkan_backend::ViewfinderDenoiseRuntime,
     initial_look: LookRecipe,
     pipeline_cache: SharedPipelineCacheStore,
 ) -> (RenderRuntime, RenderAutoExposure) {
@@ -293,6 +308,7 @@ fn start_render(
         services,
         raw_stream,
         links,
+        denoise_runtime,
         initial_look,
         pipeline_cache,
     ) {
@@ -304,12 +320,17 @@ fn start_render(
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "собирает VulkanDisplayBackend и запускает поток рендера"
+)]
 fn try_start_render(
     render_config: &RenderLoopConfig,
     validation: ValidationMode,
     services: &Arc<AndroidShellServices>,
     raw_stream: &RawFrameStream,
     links: RenderLinks,
+    denoise_runtime: render_loop::vulkan_backend::ViewfinderDenoiseRuntime,
     initial_look: LookRecipe,
     pipeline_cache: SharedPipelineCacheStore,
 ) -> Result<RenderRuntime, String> {
@@ -320,6 +341,7 @@ fn try_start_render(
     // Режим показа камеры всегда: видоискатель отдаёт кадры, пока камера не стримит — рисуется чёрное.
     let backend = VulkanDisplayBackend::new_android_camera_preview(backend_config, raw_stream.viewfinder(), white)
         .map_err(|error| format!("GPU не поднялся: {error}"))?
+        .with_denoise_runtime(denoise_runtime)
         // Стартовый вид — активный пресет из файла: ручки и основа действуют с первого кадра (решения 99, 195).
         .with_initial_look(Arc::new(initial_look.settings))
         .with_initial_tone_base(initial_look.base);

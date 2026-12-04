@@ -12,6 +12,7 @@ use look_contract::{LookSettings, ToneBaseModel};
 use super::auto_exposure::AutoExposureDiagnostics;
 use super::continuity::ContinuityDiagnostics;
 use super::control::{ViewfinderMosaicPath, ViewfinderPainter, ViewfinderPreviewScale};
+use super::denoise_diagnostics::ViewfinderDenoiseDiagnostics;
 use super::framing::EffectivePlacement;
 use super::headroom::HeadroomBenchDiagnostics;
 use super::scope_diagnostics::ScopeDiagnostics;
@@ -180,4 +181,6 @@ pub struct ViewfinderDiagnostics {
     pub pipeline_variants: VariantCacheStats,
     /// Измерительная проба записи видео 06a (по умолчанию выключена: нули и пустые списки).
     pub video_probe: VideoProbeSinkDiagnostics,
+    /// Состояние, память GPU и счётчики шумодава видоискателя (сессия 09).
+    pub denoise: ViewfinderDenoiseDiagnostics,
 }

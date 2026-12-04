@@ -32,15 +32,15 @@ use super::counters::SettingsCounters;
 use super::delivery::{AcknowledgedLevel, Delivery};
 use super::engine_port::EngineSettingsPort;
 use super::translate::{
-    flicker_setting_of, follow_speed_of, lens_shading_control_for, low_light_priority_of, photo_auto_max_shutter_of,
-    resume_rule_of, still_plan_settings_of,
+    denoise_alignment_of, denoise_mode_of, flicker_setting_of, follow_speed_of, lens_shading_control_for,
+    low_light_priority_of, photo_auto_max_shutter_of, resume_rule_of, still_plan_settings_of,
 };
 use crate::still_plan_settings::StillPlanSettingsSource;
 use crate::viewfinder_control::{ControlDelivery, RenderAdjustment, RenderControl};
 use camera_contract::control::ExposureTime;
 use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority};
 use camera_core::white::{WhiteFollowSpeed as EngineFollowSpeed, WhiteResumeRule};
-use settings_contract::LensShadingSetting;
+use settings_contract::{DenoiseModeSetting, ImageAlignmentSetting, LensShadingSetting};
 
 const LOG_TARGET: &str = "fasticamera::settings";
 
@@ -79,6 +79,8 @@ impl SettingsWiring {
             white_rule: AcknowledgedLevel::new("правило возврата белого"),
             white_speed: AcknowledgedLevel::new("скорость слежения за белым"),
             lens_shading: AcknowledgedLevel::new("коррекция виньетирования"),
+            denoise_mode: AcknowledgedLevel::new("режим шумодава видоискателя"),
+            denoise_alignment: AcknowledgedLevel::new("совмещение шумодава по картинке"),
             pause: AcknowledgedLevel::new("пауза потока камеры"),
             counters: SettingsCounters::default(),
         }
@@ -109,6 +111,8 @@ pub struct SettingsRuntime {
     white_rule: AcknowledgedLevel<WhiteResumeRule>,
     white_speed: AcknowledgedLevel<EngineFollowSpeed>,
     lens_shading: AcknowledgedLevel<LensShadingSetting>,
+    denoise_mode: AcknowledgedLevel<DenoiseModeSetting>,
+    denoise_alignment: AcknowledgedLevel<ImageAlignmentSetting>,
     pause: AcknowledgedLevel<StreamingPause>,
     counters: SettingsCounters,
 }
@@ -123,6 +127,8 @@ impl SettingsRuntime {
             white_rule: self.white_rule.counters(),
             white_speed: self.white_speed.counters(),
             lens_shading: self.lens_shading.counters(),
+            denoise_mode: self.denoise_mode.counters(),
+            denoise_alignment: self.denoise_alignment.counters(),
             pause: self.pause.counters(),
             ..self.counters
         }
@@ -198,6 +204,12 @@ impl SettingsRuntime {
         self.lens_shading.drive(settings.advanced.lens_shading, |setting| {
             deliver_lens_shading(render, setting)
         });
+        self.denoise_mode
+            .drive(settings.denoise.mode, |mode| deliver_denoise_mode(render, mode));
+        self.denoise_alignment
+            .drive(settings.denoise.image_alignment, |alignment| {
+                deliver_denoise_alignment(render, alignment)
+            });
     }
 
     /// Исходы записей `settings.json`: неудачные считаем (предупреждение `SaveFailed` уже лежит в снимке).
@@ -261,6 +273,24 @@ impl SettingsRuntime {
 /// Коррекция виньетирования видоискателю: команда рендеру.
 fn deliver_lens_shading(render: &dyn RenderControl, setting: LensShadingSetting) -> Delivery {
     let command = ViewfinderCommand::SetLensShading(lens_shading_control_for(setting));
+    match render.adjust(RenderAdjustment::Viewfinder(command)) {
+        ControlDelivery::Delivered => Delivery::Accepted,
+        ControlDelivery::RenderGone | ControlDelivery::RenderUnavailable { .. } => Delivery::Unavailable,
+    }
+}
+
+/// Режим шумодава видоискателю: команда рендеру (DN103).
+fn deliver_denoise_mode(render: &dyn RenderControl, mode: DenoiseModeSetting) -> Delivery {
+    let command = ViewfinderCommand::SetDenoiseMode(denoise_mode_of(mode));
+    match render.adjust(RenderAdjustment::Viewfinder(command)) {
+        ControlDelivery::Delivered => Delivery::Accepted,
+        ControlDelivery::RenderGone | ControlDelivery::RenderUnavailable { .. } => Delivery::Unavailable,
+    }
+}
+
+/// Политика совмещения по картинке видоискателю: команда рендеру (DN104).
+fn deliver_denoise_alignment(render: &dyn RenderControl, alignment: ImageAlignmentSetting) -> Delivery {
+    let command = ViewfinderCommand::SetDenoiseAlignment(denoise_alignment_of(alignment));
     match render.adjust(RenderAdjustment::Viewfinder(command)) {
         ControlDelivery::Delivered => Delivery::Accepted,
         ControlDelivery::RenderGone | ControlDelivery::RenderUnavailable { .. } => Delivery::Unavailable,

@@ -35,9 +35,13 @@ pub use denoise_model::spatial::{SpatialParams, SpatialVariant};
 pub use denoise_model::{FusedSpatialMode, MemoryForm, NoiseCheckParams, TemporalParams, TemporalVariant};
 pub use denoiser::{HistoryView, TemporalCreateError, TemporalDenoiser, TemporalDenoiserConfig, TemporalMemoryBytes};
 pub use frame::{TemporalFrameFacts, TemporalOutcome, TemporalRefusal};
+pub use fused::uniforms::{
+    FUSED_UNIFORM_ANCHOR_TO_FRAME_VEC4_OFFSET, FUSED_UNIFORM_EXTENT_FLAGS_VEC4_OFFSET,
+    FUSED_UNIFORM_FRAME_TO_ANCHOR_VEC4_OFFSET,
+};
 pub use fused::{
-    FusedCreateError, FusedDenoiser, FusedDenoiserConfig, FusedMemoryBytes, FusedOutcome, FusedRawConfig,
-    FusedRawFrame, FusedRawReport,
+    FusedCreateError, FusedDenoiser, FusedDenoiserConfig, FusedMemoryBytes, FusedOutcome, FusedPipelineProfile,
+    FusedRawConfig, FusedRawFrame, FusedRawReport, InlineAlignPatch, InlineAlignmentHook, InlineAlignmentStage,
 };
 pub use hot_pixels::{HotPixelConfig, HotPixelCorrector, HotPixelCreateError, HotPixelGpuOutcome, HotPixelRefusal};
 pub use layout::{CountSample, HistoryPrecision};

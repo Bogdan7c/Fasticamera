@@ -39,6 +39,7 @@ pub struct GroupCaptions {
     pub timer: String,
     pub preserve: String,
     pub feedback: String,
+    pub denoise: String,
     pub recorder: String,
     pub advanced_image: String,
     pub advanced_metering: String,
@@ -77,6 +78,8 @@ pub struct ItemLabels {
     pub metering: String,
     pub media_folder: String,
     pub series_length: String,
+    pub denoise_mode: String,
+    pub denoise_image_alignment: String,
 }
 
 /// Названия вариантов.
@@ -126,6 +129,9 @@ pub struct ValueTexts {
     pub series_1: String,
     pub series_3: String,
     pub series_5: String,
+    pub denoise_off: String,
+    pub denoise_bilateral: String,
+    pub denoise_chroma_only: String,
     /// Единица секунд в сводке слотов («3 · 5 · 10 s»).
     pub seconds_unit: String,
     /// Разделитель в сводке слотов.
@@ -160,6 +166,7 @@ pub struct FootnoteTexts {
     pub metering: String,
     pub media_folder: String,
     pub series_length: String,
+    pub denoise_mode: String,
 }
 
 /// Пара «заголовок + пояснение» предупреждения.
@@ -221,6 +228,7 @@ impl Default for GroupCaptions {
             timer: owned("Timer"),
             preserve: owned("Preserve settings"),
             feedback: owned("Feedback"),
+            denoise: owned("Denoise"),
             recorder: owned("Recorder"),
             advanced_image: owned("Image"),
             advanced_metering: owned("Metering"),
@@ -260,6 +268,8 @@ impl Default for ItemLabels {
             metering: owned("Metering"),
             media_folder: owned("Photo folder"),
             series_length: owned("Series length"),
+            denoise_mode: owned("Denoise"),
+            denoise_image_alignment: owned("Image alignment"),
         }
     }
 }
@@ -310,6 +320,9 @@ impl Default for ValueTexts {
             series_1: owned("1 s"),
             series_3: owned("3 s"),
             series_5: owned("5 s"),
+            denoise_off: owned("Off"),
+            denoise_bilateral: owned("Bilateral 5×5"),
+            denoise_chroma_only: owned("Chroma only"),
             seconds_unit: owned("s"),
             slots_separator: owned(" · "),
         }
@@ -347,6 +360,9 @@ impl Default for FootnoteTexts {
             media_folder: owned("Where new photos are saved."),
             series_length: owned(
                 "A series is a burst of RAW frames written straight to storage. A long series on a hot phone may get gaps; every gap is recorded.",
+            ),
+            denoise_mode: owned(
+                "Bilateral 5×5 reduces both luma and chroma noise. Chroma only cleans color noise while keeping raw luma untouched.",
             ),
         }
     }

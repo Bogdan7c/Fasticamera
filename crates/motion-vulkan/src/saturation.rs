@@ -21,9 +21,11 @@ use gpu_vulkan::saturation::{
 
 use crate::aligner::GpuImageAligner;
 use crate::error::MotionVulkanError;
-use crate::layout::{AlignmentSchedule, PyramidLayout};
+use crate::layout::{AlignmentSchedule, PyramidLayout, screen_preview_align_config};
 use crate::pipelines::MotionPipelines;
-use crate::pyramid::{BuildPyramidRecord, GpuLumaPyramid, PyramidInput, record_build_pyramid, validate_raw10_source};
+use crate::pyramid::{
+    BuildPyramidRecord, GpuLumaPyramid, PyramidInput, PyramidSourceKind, record_build_pyramid, validate_raw10_source,
+};
 use crate::uniforms::{AlignDispatchParams, TILE_RESULT_BYTES};
 
 /// Размер кадра видоискателя OnePlus 11 (4:3, 12 MP).
@@ -32,6 +34,7 @@ pub const VIEWFINDER_FRAME_SIZE: PixelSize = PixelSize::new(4096, 3072);
 pub const VIDEO_FRAME_SIZE: PixelSize = PixelSize::new(4096, 2304);
 
 const PASS_LABELS_ALIGN: [&str; 3] = ["pyramid", "lk_stage1", "lk_stage2"];
+const PASS_LABELS_SINGLE: [&str; 2] = ["pyramid", "lk_single"];
 const PASS_LABELS_PYR_ONLY: [&str; 1] = ["pyramid"];
 const PASS_LOG_CAPACITY: usize = 4096;
 
@@ -42,6 +45,8 @@ pub enum MotionAlignBenchMode {
     CoarseThenFine,
     /// Пирамида + обе полные ступени до `finest` (`FullTwoStage`).
     FullTwoStage,
+    /// Профиль живого превью экрана (`finest_level = 2`, 2 МБ пирамид + один спуск ЛК `coarsest -> finest`).
+    ScreenPreviewFast,
     /// Абляция: только построение пирамиды яркости и шума плиток (без проходов Лукаса–Канаде).
     PyramidOnly,
 }
@@ -111,7 +116,12 @@ impl MotionAlignSaturation {
                 what: "число слотов стенда должно быть больше нуля".to_owned(),
             });
         }
-        let align_config = align_config_for(config.frame_size);
+        let align_config = match config.mode {
+            MotionAlignBenchMode::ScreenPreviewFast => screen_preview_align_config(config.frame_size),
+            MotionAlignBenchMode::CoarseThenFine
+            | MotionAlignBenchMode::FullTwoStage
+            | MotionAlignBenchMode::PyramidOnly => align_config_for(config.frame_size),
+        };
         let layout = PyramidLayout::new(
             config.frame_size.width,
             config.frame_size.height,
@@ -148,12 +158,14 @@ impl MotionAlignSaturation {
 
         let point_labels: &[&str] = match config.mode {
             MotionAlignBenchMode::PyramidOnly => &["start", "pyramid"],
+            MotionAlignBenchMode::ScreenPreviewFast => &["start", "pyramid", "lk_single"],
             MotionAlignBenchMode::CoarseThenFine | MotionAlignBenchMode::FullTwoStage => {
                 &["start", "pyramid", "lk_stage1", "lk_stage2"]
             }
         };
         let pass_labels: &[&str] = match config.mode {
             MotionAlignBenchMode::PyramidOnly => &PASS_LABELS_PYR_ONLY,
+            MotionAlignBenchMode::ScreenPreviewFast => &PASS_LABELS_SINGLE,
             MotionAlignBenchMode::CoarseThenFine | MotionAlignBenchMode::FullTwoStage => &PASS_LABELS_ALIGN,
         };
         let timestamps = GpuTimestamps::new(context, config.frame_slots, point_labels)?;
@@ -276,7 +288,7 @@ impl SaturationWorkload for MotionAlignSaturation {
                     frame_slot: slot_idx,
                     layout: &layout,
                     raw_binding,
-                    is_raw10: true,
+                    source_kind: PyramidSourceKind::Raw10,
                     src_row_stride: stride,
                     src_offset: (0, 0),
                     black_level: [64.0; 4],
@@ -288,77 +300,117 @@ impl SaturationWorkload for MotionAlignSaturation {
             self.timestamps
                 .record_point(cb, slot_idx, 1, TimestampStage::ComputeShaderDone)?;
 
-            if self.config.mode != MotionAlignBenchMode::PyramidOnly {
-                record_compute_pass_dependency(context, cb);
-                let coarsest = self.align_config.levels - 1;
-                let finest = self.align_config.finest_level;
-                let stage1_end = match self.config.mode {
-                    MotionAlignBenchMode::CoarseThenFine => (finest + 1).min(coarsest),
-                    MotionAlignBenchMode::FullTwoStage | MotionAlignBenchMode::PyramidOnly => finest,
-                };
-                let ref_noise = self.reference_pyramid.tile_noise_base();
-                let seed1 = TargetToReference::IDENTITY;
-                GpuImageAligner::record_lk_pass_for_bench(
-                    pipelines,
-                    &mut slot.align_uniforms,
-                    &mut slot.tile_noise,
-                    &slot.tile_results,
-                    &slot.residual_hist,
-                    slot_idx * 2,
-                    cb,
-                    self.reference_pyramid.buffer(),
-                    &extra.target_pyramid,
-                    &layout,
-                    &AlignDispatchParams {
-                        layout: &layout,
-                        seed: &seed1,
-                        config: &self.align_config,
-                        start_level: coarsest,
-                        end_level: stage1_end,
-                        check_texture_level: Some(finest),
-                        compute_residual_noise: false,
-                        use_capped_noise: false,
-                    },
-                    ref_noise,
-                    ref_noise,
-                )?;
-                self.timestamps
-                    .record_point(cb, slot_idx, 2, TimestampStage::ComputeShaderDone)?;
+            match self.config.mode {
+                MotionAlignBenchMode::PyramidOnly => {}
+                MotionAlignBenchMode::ScreenPreviewFast => {
+                    record_compute_pass_dependency(context, cb);
+                    let coarsest = self.align_config.levels - 1;
+                    let finest = self.align_config.finest_level;
+                    let ref_noise = self.reference_pyramid.tile_noise_base();
+                    let seed = TargetToReference::translation(3.37, -1.82);
+                    slot.residual_hist.record_clear_for_compute(cb)?;
+                    GpuImageAligner::record_lk_pass_for_bench(
+                        pipelines,
+                        &mut slot.align_uniforms,
+                        &mut slot.tile_noise,
+                        &extra.stage2_results,
+                        &slot.residual_hist,
+                        slot_idx * 2,
+                        cb,
+                        self.reference_pyramid.buffer(),
+                        &extra.target_pyramid,
+                        &layout,
+                        &AlignDispatchParams {
+                            layout: &layout,
+                            seed: &seed,
+                            config: &self.align_config,
+                            start_level: coarsest,
+                            end_level: finest,
+                            check_texture_level: Some(finest),
+                            compute_residual_noise: true,
+                            use_capped_noise: false,
+                        },
+                        ref_noise,
+                        ref_noise,
+                    )?;
+                    extra.stage2_results.record_compute_write_to_host_read(cb);
+                    self.timestamps
+                        .record_point(cb, slot_idx, 2, TimestampStage::ComputeShaderDone)?;
+                }
+                MotionAlignBenchMode::CoarseThenFine | MotionAlignBenchMode::FullTwoStage => {
+                    record_compute_pass_dependency(context, cb);
+                    let coarsest = self.align_config.levels - 1;
+                    let finest = self.align_config.finest_level;
+                    let stage1_end = match self.config.mode {
+                        MotionAlignBenchMode::CoarseThenFine => (finest + 1).min(coarsest),
+                        MotionAlignBenchMode::FullTwoStage => finest,
+                        MotionAlignBenchMode::PyramidOnly | MotionAlignBenchMode::ScreenPreviewFast => unreachable!(),
+                    };
+                    let ref_noise = self.reference_pyramid.tile_noise_base();
+                    let seed1 = TargetToReference::IDENTITY;
+                    GpuImageAligner::record_lk_pass_for_bench(
+                        pipelines,
+                        &mut slot.align_uniforms,
+                        &mut slot.tile_noise,
+                        &slot.tile_results,
+                        &slot.residual_hist,
+                        slot_idx * 2,
+                        cb,
+                        self.reference_pyramid.buffer(),
+                        &extra.target_pyramid,
+                        &layout,
+                        &AlignDispatchParams {
+                            layout: &layout,
+                            seed: &seed1,
+                            config: &self.align_config,
+                            start_level: coarsest,
+                            end_level: stage1_end,
+                            check_texture_level: Some(finest),
+                            compute_residual_noise: false,
+                            use_capped_noise: false,
+                        },
+                        ref_noise,
+                        ref_noise,
+                    )?;
+                    self.timestamps
+                        .record_point(cb, slot_idx, 2, TimestampStage::ComputeShaderDone)?;
 
-                record_compute_pass_dependency(context, cb);
-                slot.residual_hist.record_clear_for_compute(cb)?;
-                let stage2_start = match self.config.mode {
-                    MotionAlignBenchMode::CoarseThenFine => finest,
-                    MotionAlignBenchMode::FullTwoStage | MotionAlignBenchMode::PyramidOnly => coarsest,
-                };
-                let seed2 = TargetToReference::translation(3.37, -1.82);
-                GpuImageAligner::record_lk_pass_for_bench(
-                    pipelines,
-                    &mut extra.stage2_uniforms,
-                    &mut slot.tile_noise,
-                    &extra.stage2_results,
-                    &slot.residual_hist,
-                    slot_idx * 2 + 1,
-                    cb,
-                    self.reference_pyramid.buffer(),
-                    &extra.target_pyramid,
-                    &layout,
-                    &AlignDispatchParams {
-                        layout: &layout,
-                        seed: &seed2,
-                        config: &self.align_config,
-                        start_level: stage2_start,
-                        end_level: finest,
-                        check_texture_level: Some(finest),
-                        compute_residual_noise: true,
-                        use_capped_noise: false,
-                    },
-                    ref_noise,
-                    ref_noise,
-                )?;
-                extra.stage2_results.record_compute_write_to_host_read(cb);
-                self.timestamps
-                    .record_point(cb, slot_idx, 3, TimestampStage::ComputeShaderDone)?;
+                    record_compute_pass_dependency(context, cb);
+                    slot.residual_hist.record_clear_for_compute(cb)?;
+                    let stage2_start = match self.config.mode {
+                        MotionAlignBenchMode::CoarseThenFine => finest,
+                        MotionAlignBenchMode::FullTwoStage => coarsest,
+                        MotionAlignBenchMode::PyramidOnly | MotionAlignBenchMode::ScreenPreviewFast => unreachable!(),
+                    };
+                    let seed2 = TargetToReference::translation(3.37, -1.82);
+                    GpuImageAligner::record_lk_pass_for_bench(
+                        pipelines,
+                        &mut extra.stage2_uniforms,
+                        &mut slot.tile_noise,
+                        &extra.stage2_results,
+                        &slot.residual_hist,
+                        slot_idx * 2 + 1,
+                        cb,
+                        self.reference_pyramid.buffer(),
+                        &extra.target_pyramid,
+                        &layout,
+                        &AlignDispatchParams {
+                            layout: &layout,
+                            seed: &seed2,
+                            config: &self.align_config,
+                            start_level: stage2_start,
+                            end_level: finest,
+                            check_texture_level: Some(finest),
+                            compute_residual_noise: true,
+                            use_capped_noise: false,
+                        },
+                        ref_noise,
+                        ref_noise,
+                    )?;
+                    extra.stage2_results.record_compute_write_to_host_read(cb);
+                    self.timestamps
+                        .record_point(cb, slot_idx, 3, TimestampStage::ComputeShaderDone)?;
+                }
             }
             Ok(())
         })();
@@ -430,7 +482,10 @@ pub fn run_motion_device_parity(
     frame_size: PixelSize,
     schedule: AlignmentSchedule,
 ) -> Result<MotionDeviceParityRecord, MotionVulkanError> {
-    let config = align_config_for(frame_size);
+    let config = match schedule {
+        AlignmentSchedule::SingleStageFromSeed => screen_preview_align_config(frame_size),
+        AlignmentSchedule::CoarseThenFine | AlignmentSchedule::FullTwoStage => align_config_for(frame_size),
+    };
     let mut aligner = GpuImageAligner::new(context, 1)?;
 
     let ref_raw = build_synthetic_raw10(context, frame_size, (0.0, 0.0), 101)?;

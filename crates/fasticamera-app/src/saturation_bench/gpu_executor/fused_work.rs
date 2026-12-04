@@ -10,7 +10,7 @@ use camera_contract::geometry::PixelRect;
 use denoise_model::hot_pixels::HotPixelParams;
 use denoise_model::spatial::SpatialParams;
 use denoise_model::{FusedSpatialMode, HistorySampler, MemoryResetCause, NoiseCheckParams};
-use denoise_vulkan::{FusedDenoiser, FusedDenoiserConfig, FusedRawConfig, FusedRawFrame};
+use denoise_vulkan::{FusedDenoiser, FusedDenoiserConfig, FusedPipelineProfile, FusedRawConfig, FusedRawFrame};
 use gpu_vulkan::backdrop::BackdropFrameNumber;
 use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::error::GpuError;
@@ -260,6 +260,7 @@ impl FusedRawViewfinderWork {
                     lens_shading_map: config.isp.lens_shading_map,
                     largest_mosaic: config.isp.largest_mosaic,
                 }),
+                pipeline_profile: FusedPipelineProfile::All,
             },
         )
         .map_err(|e| e.to_string())?;

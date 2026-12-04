@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::auto_exposure::{AutoExposureConfig, AutoExposureConfigError};
 use super::continuity::{ContinuityConfig, ContinuityConfigError};
+use super::denoise::ViewfinderDenoiseConfig;
 use super::lens_shading::ViewfinderLensShadingConfig;
 use super::scopes::{ScopesConfig, ScopesConfigError};
 use super::tone::{ToneConfigError, ViewfinderToneConfig};
@@ -145,6 +146,8 @@ pub struct ViewfinderConfig {
     pub continuity: ContinuityConfig,
     /// Цветовые приборы (14h): настройки модели, «каждый N-й кадр», предел размера картинки прибора.
     pub scopes: ScopesConfig,
+    /// Продуктовый шумодав живого видоискателя (сессия 09, решения DN102–DN105).
+    pub denoise: ViewfinderDenoiseConfig,
 }
 
 impl Default for ViewfinderConfig {
@@ -165,6 +168,7 @@ impl Default for ViewfinderConfig {
             look_model: LookModelSettings::default(),
             continuity: ContinuityConfig::default(),
             scopes: ScopesConfig::default(),
+            denoise: ViewfinderDenoiseConfig::default(),
         }
     }
 }

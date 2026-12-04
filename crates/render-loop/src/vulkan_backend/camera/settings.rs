@@ -12,7 +12,9 @@ use look_contract::{LookSettings, ToneBaseModel};
 use scope_contract::{ScopeIntent, ScopeRequest};
 
 use super::ui_state::UiSourcePresence;
-use crate::config::{ViewfinderConfig, ViewfinderConfigError, ViewfinderPlacement};
+use crate::config::{
+    ViewfinderConfig, ViewfinderConfigError, ViewfinderDenoiseAlignment, ViewfinderDenoiseMode, ViewfinderPlacement,
+};
 use crate::viewfinder::{
     EffectivePlacement, FramingCrop, FramingDestination, GpuWorkSuppression, HeadroomBench, SuppressibleGpuWork,
     ViewfinderCommand, ViewfinderCommandOutcome, ViewfinderMosaicPath, ViewfinderPainter, ViewfinderPreviewScale,
@@ -57,6 +59,10 @@ pub struct ViewfinderSettings {
     /// `SuppressGpuWork`. Маска НЕ трогает запрос приборов (`scopes`), рисовальщик, стадии и установленный источник UI:
     /// после её снятия работа возобновляется сама.
     pub gpu_work_suppression: GpuWorkSuppression,
+    /// Пользовательский режим шумодава видоискателя (`Off / Bilateral5x5 / ChromaOnlyHalfRes`, решение DN103).
+    pub denoise_mode: ViewfinderDenoiseMode,
+    /// Политика совмещения кадров шумодава (`GyroAndImage / GyroOnly`, решение DN104).
+    pub denoise_alignment: ViewfinderDenoiseAlignment,
 }
 
 /// Причина отказа `Scopes(Show)` без источника UI.
@@ -90,7 +96,23 @@ impl ViewfinderSettings {
             scopes: None,
             scope_picture_side_limit_px: config.scopes.max_picture_side_px,
             gpu_work_suppression: GpuWorkSuppression::NONE,
+            denoise_mode: config.denoise.mode,
+            denoise_alignment: config.denoise.alignment,
         })
+    }
+
+    /// Фактический режим шумодава с учётом рисовальщика, пути мозаики и подавления `ViewfinderDenoise`.
+    pub const fn effective_denoise_mode(&self) -> ViewfinderDenoiseMode {
+        if !matches!(self.painter, ViewfinderPainter::Isp)
+            || !matches!(self.mosaic_path, ViewfinderMosaicPath::CleanedMosaic)
+            || self
+                .gpu_work_suppression
+                .suppresses(SuppressibleGpuWork::ViewfinderDenoise)
+        {
+            ViewfinderDenoiseMode::Off
+        } else {
+            self.denoise_mode
+        }
     }
 
     /// Отзывает запрос приборов, не дожидаясь команды экрана: источник UI, которому показывали картинку прибора,
@@ -184,6 +206,8 @@ impl ViewfinderSettings {
             ViewfinderCommand::SuppressGpuWork(suppression) => self.gpu_work_suppression = suppression,
             ViewfinderCommand::SetMosaicPath(mosaic_path) => self.mosaic_path = mosaic_path,
             ViewfinderCommand::SetPreviewScale(preview_scale) => self.preview_scale = preview_scale,
+            ViewfinderCommand::SetDenoiseMode(mode) => self.denoise_mode = mode,
+            ViewfinderCommand::SetDenoiseAlignment(alignment) => self.denoise_alignment = alignment,
         }
         if *self == before {
             ViewfinderCommandOutcome::AlreadyInEffect
@@ -675,5 +699,54 @@ mod tests {
             ViewfinderCommandOutcome::AlreadyInEffect,
             "после отзыва скрывать нечего"
         );
+    }
+
+    #[test]
+    fn denoise_commands_update_effective_mode_and_respect_suppression_and_mosaic_path() {
+        let mut settings = defaults();
+        assert_eq!(settings.denoise_mode, ViewfinderDenoiseMode::Bilateral5x5);
+        assert_eq!(settings.denoise_alignment, ViewfinderDenoiseAlignment::GyroAndImage);
+        assert_eq!(settings.effective_denoise_mode(), ViewfinderDenoiseMode::Bilateral5x5);
+
+        assert_eq!(
+            settings.apply(ViewfinderCommand::SetDenoiseMode(
+                ViewfinderDenoiseMode::ChromaOnlyHalfRes
+            )),
+            ViewfinderCommandOutcome::Applied
+        );
+        assert_eq!(
+            settings.effective_denoise_mode(),
+            ViewfinderDenoiseMode::ChromaOnlyHalfRes
+        );
+        assert_eq!(
+            settings.apply(ViewfinderCommand::SetDenoiseAlignment(
+                ViewfinderDenoiseAlignment::GyroOnly
+            )),
+            ViewfinderCommandOutcome::Applied
+        );
+        assert_eq!(settings.denoise_alignment, ViewfinderDenoiseAlignment::GyroOnly);
+
+        // Подавление замером A/B выключает фактический шумодав, не меняя пользовательскую настройку.
+        assert_eq!(
+            settings.apply(ViewfinderCommand::SuppressGpuWork(
+                GpuWorkSuppression::NONE.suppressing(SuppressibleGpuWork::ViewfinderDenoise)
+            )),
+            ViewfinderCommandOutcome::Applied
+        );
+        assert_eq!(settings.effective_denoise_mode(), ViewfinderDenoiseMode::Off);
+        assert_eq!(settings.denoise_mode, ViewfinderDenoiseMode::ChromaOnlyHalfRes);
+
+        assert_eq!(
+            settings.apply(ViewfinderCommand::SuppressGpuWork(GpuWorkSuppression::NONE)),
+            ViewfinderCommandOutcome::Applied
+        );
+        assert_eq!(
+            settings.effective_denoise_mode(),
+            ViewfinderDenoiseMode::ChromaOnlyHalfRes
+        );
+
+        // На слитом пути без CleanedMosaic шумодав тоже не работает.
+        settings.apply(ViewfinderCommand::SetMosaicPath(ViewfinderMosaicPath::Fused));
+        assert_eq!(settings.effective_denoise_mode(), ViewfinderDenoiseMode::Off);
     }
 }

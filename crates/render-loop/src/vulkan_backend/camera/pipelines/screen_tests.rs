@@ -94,6 +94,8 @@ impl Stand {
                 &info,
                 &ViewfinderIspConfig::default(),
                 crate::viewfinder::ViewfinderMosaicPath::default(),
+                crate::vulkan_backend::camera::ViewfinderDenoiseRuntime::default(),
+                None,
                 &UiOverlayConfig::default(),
                 scopes,
             )
@@ -124,7 +126,8 @@ impl Stand {
             })
             .expect("кадр записан и выполнен");
         // Кадр выполнен (блокирующая отправка): слот снова свободен.
-        let collected = self.pipelines.collect_slot(0);
+        let mut denoise_stats = crate::vulkan_backend::camera::viewfinder_stats::DenoiseStats::test_dummy(4);
+        let collected = self.pipelines.collect_slot(0, &mut denoise_stats);
         assert!(collected.compositor.is_ok(), "{:?}", collected.compositor);
         assert!(collected.ui.is_ok(), "{:?}", collected.ui);
         self.target.readback().expect("чтение цели")

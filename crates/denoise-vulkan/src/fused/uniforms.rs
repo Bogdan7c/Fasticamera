@@ -9,6 +9,12 @@ use denoise_model::{FoldPlan, NoiseCheckParams, NoiseThresholds, PlaneTransform,
 
 /// Размер uniform-блока `FusedFrame`, байт.
 pub const FUSED_UNIFORM_BYTES: u64 = 17 * 16;
+/// Индекс строки `vec4` поля `extent_and_flags` (`.z` = `is_restart`) в `FusedFrame`.
+pub const FUSED_UNIFORM_EXTENT_FLAGS_VEC4_OFFSET: u32 = 0;
+/// Начальный индекс трёх строк `vec4` гомографии `anchor_to_frame_row0..2` в `FusedFrame`.
+pub const FUSED_UNIFORM_ANCHOR_TO_FRAME_VEC4_OFFSET: u32 = 8;
+/// Начальный индекс трёх строк `vec4` гомографии `frame_to_anchor_row0..2` в `FusedFrame`.
+pub const FUSED_UNIFORM_FRAME_TO_ANCHOR_VEC4_OFFSET: u32 = 11;
 
 /// Режим кадра для упаковки uniform-блока `FusedFrame`.
 #[derive(Debug, Clone, Copy)]
@@ -210,5 +216,8 @@ mod tests {
             spatial_params: &SpatialParams::default(),
         });
         assert_eq!(bytes.len() as u64, FUSED_UNIFORM_BYTES);
+        assert_eq!(FUSED_UNIFORM_EXTENT_FLAGS_VEC4_OFFSET, 0);
+        assert_eq!(FUSED_UNIFORM_ANCHOR_TO_FRAME_VEC4_OFFSET, 8);
+        assert_eq!(FUSED_UNIFORM_FRAME_TO_ANCHOR_VEC4_OFFSET, 11);
     }
 }

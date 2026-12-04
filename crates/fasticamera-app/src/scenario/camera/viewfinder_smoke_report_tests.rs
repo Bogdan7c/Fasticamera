@@ -124,6 +124,7 @@ pub(in crate::scenario::camera) fn healthy() -> ViewfinderSmokeObservation {
         last_params_failure: None,
         white_balance: Some(working_awb()),
         frame_statistics: Some(FrameStatisticsReport::four_for_tests()),
+        denoise: None,
         companion: CompanionStreamStatus::Active {
             width: 640,
             height: 480,

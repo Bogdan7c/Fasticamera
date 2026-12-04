@@ -19,8 +19,8 @@ use crate::histogram::{HISTOGRAM_BINS, residual_noise_base_from_histogram};
 use crate::layout::{AlignmentSchedule, PyramidLayout};
 use crate::pipelines::MotionPipelines;
 use crate::pyramid::{
-    BuildPyramidRecord, GpuLumaPyramid, PyramidInput, decode_tile_noises, input_dimensions, record_build_pyramid,
-    upload_u16_mosaic, validate_raw10_source,
+    BuildPyramidRecord, GpuLumaPyramid, PyramidInput, PyramidSourceKind, decode_tile_noises, input_dimensions,
+    record_build_pyramid, upload_u16_mosaic, validate_mosaic_source,
 };
 use crate::uniforms::{
     AlignDispatchParams, TILE_RESULT_BYTES, decode_tile_result, encode_align_params, encode_tile_noise_entries,
@@ -129,16 +129,22 @@ impl GpuImageAligner {
 
         let out_buffer = DeviceBuffer::new(&self.context, layout.buffer_bytes())?;
         let mut u16_holder: Option<HostBuffer> = None;
-        let (raw_binding, is_raw10, row_stride, src_offset, black_level) = match input {
-            PyramidInput::PackedRaw10 { source, black_level } => {
-                let (binding, _, _, stride) = validate_raw10_source(&source)?;
-                (binding, true, stride, (0, 0), black_level)
+        let (raw_binding, source_kind, row_stride, src_offset, black_level) = match input {
+            PyramidInput::PackedRaw10 { source, black_level } | PyramidInput::SampledR16 { source, black_level } => {
+                let (binding, kind, _, _, stride) = validate_mosaic_source(&source)?;
+                (binding, kind, stride, (0, 0), black_level)
             }
             PyramidInput::UnpackedU16(view) => {
                 let (host, stride, ox, oy) = upload_u16_mosaic(&self.context, &view)?;
                 let binding = host.binding();
                 u16_holder = Some(host);
-                (binding, false, stride, (ox, oy), view.black_level)
+                (
+                    binding,
+                    PyramidSourceKind::UnpackedU16,
+                    stride,
+                    (ox, oy),
+                    view.black_level,
+                )
             }
         };
 
@@ -154,7 +160,7 @@ impl GpuImageAligner {
                     frame_slot: 0,
                     layout: &layout,
                     raw_binding,
-                    is_raw10,
+                    source_kind,
                     src_row_stride: row_stride,
                     src_offset,
                     black_level,
@@ -369,46 +375,17 @@ impl GpuImageAligner {
         let pipelines = &mut self.pipelines;
         let compute_res_noise = stage.compute_residual_noise;
         run_one_shot_blocking(&self.context, |command_buffer| {
-            if compute_res_noise {
-                slot.residual_hist.record_clear_for_compute(command_buffer)?;
-            }
-            pipelines.tile_align_lk.bind(
+            Self::record_lk_dispatch(
+                pipelines,
+                slot,
                 0,
-                &[
-                    BindingWrite {
-                        binding: 0,
-                        resource: reference.buffer.read_only_binding(),
-                    },
-                    BindingWrite {
-                        binding: 1,
-                        resource: target.buffer.read_only_binding(),
-                    },
-                    BindingWrite {
-                        binding: 2,
-                        resource: slot.align_uniforms.binding(),
-                    },
-                    BindingWrite {
-                        binding: 3,
-                        resource: slot.tile_noise.binding(),
-                    },
-                    BindingWrite {
-                        binding: 4,
-                        resource: slot.tile_results.binding(),
-                    },
-                    BindingWrite {
-                        binding: 5,
-                        resource: slot.residual_hist.binding(),
-                    },
-                ],
-            )?;
-            let groups = WorkgroupCount {
-                x: tile_count as u32,
-                y: 1,
-                z: 1,
-            };
-            pipelines
-                .tile_align_lk
-                .record_dispatch(command_buffer, 0, &[], groups)?;
+                command_buffer,
+                &reference.buffer,
+                &target.buffer,
+                tile_count,
+                compute_res_noise,
+            )
+            .map_err(|e| gpu_vulkan::error::GpuError::InvalidState { what: e.to_string() })?;
             slot.tile_results.record_compute_write_to_host_read(command_buffer);
             if compute_res_noise {
                 slot.residual_hist.record_compute_write_to_host_read(command_buffer);
@@ -417,28 +394,117 @@ impl GpuImageAligner {
         })?;
         self.pipelines.release_slot_after_fence(0)?;
 
+        Self::decode_slot_measurements(
+            slot,
+            reference.tile_noise_base(),
+            &target.layout,
+            config,
+            stage.compute_residual_noise,
+            stage.capped_noise,
+            stage.cached_target_info,
+        )
+    }
+
+    /// Проверяет вместимость буферов слота под `tile_count` плиток и отдаёт сырые части.
+    pub(crate) fn ensure_slot_and_parts(
+        &mut self,
+        slot_idx: usize,
+        tile_count: usize,
+    ) -> Result<(&GpuContext, &mut MotionPipelines, &mut AlignSlotBuffers), MotionVulkanError> {
+        self.slots[slot_idx].ensure_capacity(&self.context, tile_count)?;
+        Ok((&self.context, &mut self.pipelines, &mut self.slots[slot_idx]))
+    }
+
+    /// Записывает привязки и dispatch `tile_align_lk` в командный буфер с буферами слота.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "внутренний помощник записи ЛК для aligner и session"
+    )]
+    pub(crate) fn record_lk_dispatch(
+        pipelines: &mut MotionPipelines,
+        slot: &AlignSlotBuffers,
+        descriptor_slot: usize,
+        command_buffer: vk::CommandBuffer,
+        reference_buf: &DeviceBuffer,
+        target_buf: &DeviceBuffer,
+        tile_count: usize,
+        compute_res_noise: bool,
+    ) -> Result<(), MotionVulkanError> {
+        if compute_res_noise {
+            slot.residual_hist.record_clear_for_compute(command_buffer)?;
+        }
+        pipelines.tile_align_lk.bind(
+            descriptor_slot,
+            &[
+                BindingWrite {
+                    binding: 0,
+                    resource: reference_buf.read_only_binding(),
+                },
+                BindingWrite {
+                    binding: 1,
+                    resource: target_buf.read_only_binding(),
+                },
+                BindingWrite {
+                    binding: 2,
+                    resource: slot.align_uniforms.binding(),
+                },
+                BindingWrite {
+                    binding: 3,
+                    resource: slot.tile_noise.binding(),
+                },
+                BindingWrite {
+                    binding: 4,
+                    resource: slot.tile_results.binding(),
+                },
+                BindingWrite {
+                    binding: 5,
+                    resource: slot.residual_hist.binding(),
+                },
+            ],
+        )?;
+        let groups = WorkgroupCount {
+            x: tile_count as u32,
+            y: 1,
+            z: 1,
+        };
+        pipelines
+            .tile_align_lk
+            .record_dispatch(command_buffer, descriptor_slot, &[], groups)?;
+        Ok(())
+    }
+
+    /// Декодирует результаты плиток и остаточные шумы слота после завершения fence.
+    pub(crate) fn decode_slot_measurements(
+        slot: &AlignSlotBuffers,
+        ref_noise: &[f64],
+        layout: &PyramidLayout,
+        config: &ImageAlignConfig,
+        compute_residual_noise: bool,
+        capped_noise: Option<&[Option<f64>]>,
+        cached_target_info: Option<&[f64]>,
+    ) -> Result<Vec<TileMeasurementInput>, MotionVulkanError> {
+        let tile_count = layout.grid.tile_count();
         let result_bytes = slot.tile_results.read_bytes(0, tile_count * TILE_RESULT_BYTES)?;
-        let hist_bytes = if compute_res_noise {
+        let hist_bytes = if compute_residual_noise {
             Some(slot.residual_hist.read_bytes(0, tile_count * HISTOGRAM_BINS * 4)?)
         } else {
             None
         };
 
-        let finest_level = &target.layout.levels[config.finest_level as usize];
+        let finest_level = &layout.levels[config.finest_level as usize];
         let mut measurements = Vec::with_capacity(tile_count);
-        for (index, cell) in target.layout.grid.cells().enumerate() {
+        for (index, cell) in layout.grid.cells().enumerate() {
             let tile = camera_motion::image_align::tile_fit::TileBounds::of_extent_cell(
                 finest_level.width,
                 finest_level.height,
-                target.layout.grid,
+                layout.grid,
                 cell,
             );
-            let center = tile.center_in_buffer_for(target.layout.origin, f64::from(finest_level.buffer_px_per_pixel));
-            let cached_info = stage.cached_target_info.and_then(|v| v.get(index).copied());
+            let center = tile.center_in_buffer_for(layout.origin, f64::from(finest_level.buffer_px_per_pixel));
+            let cached_info = cached_target_info.and_then(|v| v.get(index).copied());
             let outcome = decode_tile_result(&result_bytes, index, cached_info);
-            let single_noise = reference.tile_noise_base[index];
-            let used_noise = stage
-                .capped_noise
+            let single_noise = ref_noise[index];
+            let used_noise = capped_noise
                 .and_then(|caps| caps.get(index).copied().flatten())
                 .map_or(single_noise, |cap| cap.min(single_noise));
 
@@ -467,6 +533,11 @@ impl GpuImageAligner {
             });
         }
         Ok(measurements)
+    }
+
+    /// Контекст GPU (для внутренней сессии живого выравнивания).
+    pub(crate) fn context(&self) -> &GpuContext {
+        &self.context
     }
 
     /// Доступ к контексту, пайплайнам и слотам для стенда насыщения (без дублирования создания ресурсов).

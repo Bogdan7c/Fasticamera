@@ -1,0 +1,6 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Уровень 2 (+ гистограмма шума уровня 0) из Android RAW10 (для `finest_level = 2` в превью экрана).
+#define WRITE_LEVEL2
+#include "pyramid_source_raw10.glsl"
+#include "pyramid_base_common.glsl"

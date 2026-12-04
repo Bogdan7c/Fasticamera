@@ -31,7 +31,8 @@
 # --stages (имена через запятую вместе со старыми): color_scopes (только calibrate_screen: приборы вкл/выкл), ui_overlay
 # (photo_screen, calibrate_screen: рисование UI вкл/выкл), whole_product (photo_screen, calibrate_screen: продукт против «камеры
 # без нашей обработки и UI», даёт базу camera_without_product_gpu), display_120hz (все места: 120 Гц с удерживаемым касанием
-# против 60 Гц; драйвер держит палец ФОНОВОЙ командой input на всё окно A, окно проверяет реальную частоту показа). Недопустимое
+# против 60 Гц; драйвер держит палец ФОНОВОЙ командой input на всё окно A, окно проверяет реальную частоту показа),
+# denoise (все места: шумодав видоискателя вкл/подавлен). Недопустимое
 # сочетание строки и места — отказ Rust при initialize ДО замера. --ab-pairs N — число пар A/B на строку (по умолчанию 3,
 # ≈ 6 окон по 60 с). Примеры: --surface photo_screen --stages ui_overlay,whole_product --timeout 1500 viewfinder-stage-budget;
 # --surface calibrate_screen --stages color_scopes,ui_overlay,whole_product,display_120hz --timeout 2400 viewfinder-stage-budget.

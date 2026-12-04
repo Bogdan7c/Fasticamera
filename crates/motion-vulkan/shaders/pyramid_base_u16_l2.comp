@@ -1,0 +1,6 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Уровень 2 (+ гистограмма шума уровня 0) из буфера u16 (`finest_level = 2`).
+#define WRITE_LEVEL2
+#include "pyramid_source_u16.glsl"
+#include "pyramid_base_common.glsl"

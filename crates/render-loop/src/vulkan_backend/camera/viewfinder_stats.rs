@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use denoise_model::{MemoryResetCause, RestartReason};
 use gpu_vulkan::gpu_timing::{TimestampCollect, TimestampSpans};
 use gpu_vulkan::storage_image::StorageImageFormat;
 use gpu_vulkan::swapchain::DisplayColorSpace;
@@ -20,7 +21,8 @@ use crate::thread::RollingDurations;
 use crate::ui_overlay::UiOverlayDiagnostics;
 use crate::viewfinder::{
     ContinuityStats, ScopeCounters, ScopeDiagnostics, ScopeEvents, ViewfinderColorSpace, ViewfinderCounters,
-    ViewfinderDiagnostics, ViewfinderExtent, ViewfinderGpuTimes, ViewfinderStorage, WhiteBalanceDiagnostics,
+    ViewfinderDenoiseDiagnostics, ViewfinderDiagnostics, ViewfinderExtent, ViewfinderGpuTimes, ViewfinderStorage,
+    WhiteBalanceDiagnostics,
 };
 
 /// Точка «начало команд кадра видоискателя».
@@ -68,6 +70,97 @@ pub struct ViewfinderStats {
     pipeline_variants: VariantCacheStats,
     /// Диагностика приёмника видеопробы 06a (живёт здесь, чтобы переживать `Detach` и пересоздание).
     video_probe: VideoProbeStats,
+    /// Статистика и окна времени живого шумодава видоискателя (сессия 09).
+    denoise: DenoiseStats,
+}
+
+/// Накопленная статистика шумодава видоискателя за жизнь бэкенда.
+#[derive(Debug)]
+pub struct DenoiseStats {
+    frames_folded: u64,
+    frames_restarted: u64,
+    frames_bypassed_no_noise: u64,
+    frames_motion_unavailable: u64,
+    last_reset_cause: Option<MemoryResetCause>,
+    denoise_gpu_bytes: u64,
+    alignment_gpu_bytes: u64,
+    gpu_time: RollingDurations,
+    alignment_time: RollingDurations,
+}
+
+impl DenoiseStats {
+    #[cfg(test)]
+    pub(super) fn test_dummy(window_frames: usize) -> Self {
+        Self::new(window_frames)
+    }
+
+    fn new(window_frames: usize) -> Self {
+        Self {
+            frames_folded: 0,
+            frames_restarted: 0,
+            frames_bypassed_no_noise: 0,
+            frames_motion_unavailable: 0,
+            last_reset_cause: None,
+            denoise_gpu_bytes: 0,
+            alignment_gpu_bytes: 0,
+            gpu_time: RollingDurations::new(window_frames),
+            alignment_time: RollingDurations::new(window_frames),
+        }
+    }
+
+    pub fn note_folded(&mut self) {
+        self.frames_folded += 1;
+    }
+
+    pub fn note_restarted(&mut self, reason: &RestartReason) {
+        self.frames_restarted += 1;
+        match reason {
+            RestartReason::Requested(cause) => self.last_reset_cause = Some(*cause),
+            RestartReason::NoNoiseModel(_) => self.frames_bypassed_no_noise += 1,
+            RestartReason::MotionUnavailable(_) | RestartReason::MotionUnreliable { .. } => {
+                self.frames_motion_unavailable += 1;
+            }
+            _ => {}
+        }
+    }
+
+    pub fn note_explicit_reset(&mut self, cause: MemoryResetCause) {
+        self.last_reset_cause = Some(cause);
+    }
+
+    pub fn note_memory_bytes(&mut self, denoise_bytes: u64, alignment_bytes: u64) {
+        self.denoise_gpu_bytes = denoise_bytes;
+        self.alignment_gpu_bytes = alignment_bytes;
+    }
+
+    pub fn note_gpu_time(&mut self, collected: &TimestampCollect) {
+        if let TimestampCollect::Ready(spans) = collected {
+            self.gpu_time.push(Duration::from_nanos(spans.total_ns));
+        }
+    }
+
+    pub fn note_alignment_time(&mut self, elapsed: Option<Duration>) {
+        if let Some(duration) = elapsed {
+            self.alignment_time.push(duration);
+        }
+    }
+
+    fn snapshot(&mut self, settings: &ViewfinderSettings) -> ViewfinderDenoiseDiagnostics {
+        ViewfinderDenoiseDiagnostics {
+            configured_mode: settings.denoise_mode,
+            effective_mode: settings.effective_denoise_mode(),
+            configured_alignment: settings.denoise_alignment,
+            denoise_gpu_bytes: self.denoise_gpu_bytes,
+            alignment_gpu_bytes: self.alignment_gpu_bytes,
+            frames_folded: self.frames_folded,
+            frames_restarted: self.frames_restarted,
+            frames_bypassed_no_noise: self.frames_bypassed_no_noise,
+            frames_motion_unavailable: self.frames_motion_unavailable,
+            last_reset_cause: self.last_reset_cause,
+            gpu_time: self.gpu_time.summary(),
+            alignment_time: self.alignment_time.summary(),
+        }
+    }
 }
 
 impl ViewfinderStats {
@@ -88,7 +181,13 @@ impl ViewfinderStats {
             scope_gpu: RollingDurations::new(window_frames),
             pipeline_variants: VariantCacheStats::default(),
             video_probe: VideoProbeStats::default(),
+            denoise: DenoiseStats::new(window_frames),
         }
+    }
+
+    /// Изменяемый доступ к статистике шумодава видоискателя.
+    pub(super) fn denoise_mut(&mut self) -> &mut DenoiseStats {
+        &mut self.denoise
     }
 
     /// Изменяемый доступ к статистике видеопробы 06a.
@@ -238,6 +337,7 @@ impl ViewfinderStats {
             gpu_work_suppression: settings.gpu_work_suppression,
             pipeline_variants: self.pipeline_variants,
             video_probe: self.video_probe.snapshot(),
+            denoise: self.denoise.snapshot(settings),
         }
     }
 }

@@ -12,13 +12,14 @@ const ALL_SURFACES: [StageBudgetSurface; 3] = [
 #[test]
 fn every_row_is_allowed_exactly_where_the_table_says() {
     use StageBudgetSurface::{BareViewfinder, CalibrateScreen, PhotoScreen};
-    let table: [(StageBudgetRowSetting, [bool; 3]); 6] = [
+    let table: [(StageBudgetRowSetting, [bool; 3]); 7] = [
         (StageBudgetRowSetting::Stage(IspStageSetting::Tone), [true, true, true]),
         (StageBudgetRowSetting::WholeViewfinder, [true, true, true]),
         (StageBudgetRowSetting::ColorScopes, [false, false, true]),
         (StageBudgetRowSetting::UiOverlay, [false, true, true]),
         (StageBudgetRowSetting::WholeProduct, [false, true, true]),
         (StageBudgetRowSetting::Display120Hz, [true, true, true]),
+        (StageBudgetRowSetting::Denoise, [true, true, true]),
     ];
     for (row, expected) in table {
         for (surface, want) in [BareViewfinder, PhotoScreen, CalibrateScreen].into_iter().zip(expected) {

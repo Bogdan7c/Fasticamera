@@ -8,7 +8,7 @@ use denoise_model::spatial::SpatialParams;
 use denoise_model::{
     FusedSpatialMode, MemoryForm, MemoryResetCause, NoiseCheckParams, RestartReason, TemporalParams, TemporalVariant,
 };
-use denoise_vulkan::{FusedCreateError, FusedDenoiser, FusedDenoiserConfig, FusedOutcome};
+use denoise_vulkan::{FusedCreateError, FusedDenoiser, FusedDenoiserConfig, FusedOutcome, FusedPipelineProfile};
 use isp_vulkan::quality::{MosaicStage, MosaicStageAccess, MosaicStageFrame, QualityError};
 
 use crate::choice::{ChoiceId, ChoiceKnobSpec, ChoiceOption};
@@ -240,6 +240,7 @@ impl FusedLabStage {
                 spatial_mode: parsed.spatial_mode,
                 spatial_params: parsed.spatial_params,
                 raw_support: None,
+                pipeline_profile: FusedPipelineProfile::All,
             },
         )
         .map_err(map_create_error)?;

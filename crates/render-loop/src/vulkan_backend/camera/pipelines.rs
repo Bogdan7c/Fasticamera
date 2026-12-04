@@ -42,13 +42,17 @@ use isp_vulkan::viewfinder::{
 };
 
 use super::placement::{PlaneSize, logical_target_size, resolve_destination};
-use super::viewfinder_stats::{FRAME_POINT_COMPOSE_DONE, FRAME_POINT_ISP_DONE, FRAME_POINT_START, FRAME_POINTS};
-use crate::config::{ScopesConfig, UiOverlayConfig};
+use super::viewfinder_stats::{
+    DenoiseStats, FRAME_POINT_COMPOSE_DONE, FRAME_POINT_ISP_DONE, FRAME_POINT_START, FRAME_POINTS,
+};
+use crate::config::{ScopesConfig, UiOverlayConfig, ViewfinderDenoiseAlignment, ViewfinderDenoiseMode};
 use crate::viewfinder::{EffectivePlacement, ViewfinderMosaicPath};
+use crate::vulkan_backend::camera::denoise_runtime::ViewfinderDenoiseRuntime;
 
 mod frame_target;
 mod held;
 mod mosaic_path;
+mod motion_bridge;
 #[cfg(test)]
 mod scope_frame_tests;
 mod scope_labels_publisher;
@@ -56,6 +60,7 @@ mod scope_pass;
 #[cfg(test)]
 mod screen_tests;
 mod ui_pass;
+mod viewfinder_denoise;
 
 pub use frame_target::FrameTarget;
 pub use held::ShowFrameAs;
@@ -113,6 +118,8 @@ pub struct NewIspFrame<'a> {
     pub stages: IspStageSet,
     /// Каким путём мозаика идёт в ISP (`Fused` — слитый проход, `CleanedMosaic` — через передний проход).
     pub mosaic_path: ViewfinderMosaicPath,
+    /// Эффективный режим шумодава видоискателя (учитывает подавление стадии замером бюджета).
+    pub denoise_mode: ViewfinderDenoiseMode,
     /// Предварительно решённый план сетки превью (для `CleanedMosaic + ScreenSize`; `None` на `Fused` и `FullSensor`).
     pub preview_plan: Option<PreviewGridPlan>,
     /// Поколение потока камеры для проверки принадлежности очищенной мозаики потоку.
@@ -188,11 +195,14 @@ pub struct CameraPipelines {
 impl CameraPipelines {
     /// Создаёт объекты под формат цели. Слотов ISP — столько же, сколько кадров в полёте у кольца
     /// (`frame_slots` из конфига заменяется: слот ISP обязан совпадать со слотом кольца кадров).
+    #[allow(clippy::too_many_arguments, reason = "собирает все проходы показа одной поверхности")]
     pub fn new(
         context: &GpuContext,
         target: &DisplayTargetInfo,
         isp_config: &ViewfinderIspConfig,
         initial_mosaic_path: ViewfinderMosaicPath,
+        denoise_runtime: ViewfinderDenoiseRuntime,
+        initial_denoise_reset: Option<denoise_model::MemoryResetCause>,
         ui_config: &UiOverlayConfig,
         scopes_config: &ScopesConfig,
     ) -> Result<Self, CameraPipelinesError> {
@@ -204,7 +214,13 @@ impl CameraPipelines {
         Ok(Self {
             preview: RawMosaicPreview::new(context, target_format, frames_in_flight)?,
             isp: ViewfinderIsp::new(context, &isp_config)?,
-            mosaic_path: mosaic_path::MosaicPathState::new(context, &isp_config, initial_mosaic_path)?,
+            mosaic_path: mosaic_path::MosaicPathState::new(
+                context,
+                &isp_config,
+                initial_mosaic_path,
+                denoise_runtime,
+                initial_denoise_reset,
+            )?,
             compositor: ImageCompositor::new(context, target_format, frames_in_flight)?,
             frame_timestamps: GpuTimestamps::new(context, frames_in_flight, &FRAME_POINTS)?,
             ui: UiPass::new(context, target, ui_config),
@@ -212,6 +228,40 @@ impl CameraPipelines {
             view: held::ViewState::default(),
             context: context.clone(),
         })
+    }
+
+    /// Синхронизирует живые ресурсы шумодава и гироскопа с действующими настройками.
+    pub fn sync_denoise_mode(&mut self, mode: ViewfinderDenoiseMode, alignment: ViewfinderDenoiseAlignment) {
+        self.mosaic_path.sync_denoise_mode(mode, alignment);
+    }
+
+    /// Готовит движение и факты шумодава до записи командного буфера кадра.
+    pub fn prepare_denoise_frame(
+        &mut self,
+        geometry: ViewfinderGeometry,
+        preview_plan: Option<&PreviewGridPlan>,
+        stream_gen: StreamGeneration,
+        passport: &camera_contract::frame_passport::RawFramePassport,
+        mode: ViewfinderDenoiseMode,
+        alignment: ViewfinderDenoiseAlignment,
+    ) {
+        self.mosaic_path
+            .prepare_denoise_frame(geometry, preview_plan, stream_gen, passport, mode, alignment);
+    }
+
+    /// Фиксирует успешный сабмит кадра для шумодава и опорной пирамиды.
+    pub fn finish_denoise_submitted(&mut self, slot: usize, stats: &mut DenoiseStats) {
+        self.mosaic_path.finish_denoise_submitted(slot, stats);
+    }
+
+    /// Сообщает шумодаву о жизненном сбросе (выход из фона / потеря поверхности).
+    pub fn note_denoise_lifecycle_reset(&mut self, cause: denoise_model::MemoryResetCause) {
+        self.mosaic_path.note_denoise_lifecycle_reset(cause);
+    }
+
+    /// Память GPU, удерживаемая шумодавом и пирамидами совмещения, байт.
+    pub fn denoise_memory_bytes(&self) -> (u64, u64) {
+        self.mosaic_path.denoise_memory_bytes()
     }
 
     /// Пересоздаёт то, что зависит от формата цели (мозаика, компоновщик и рендер UI). Вызывающий уже
@@ -238,12 +288,12 @@ impl CameraPipelines {
 
     /// Итоги слота: вызывать для КАЖДОГО слота, выданного кольцом (его fence пройден). Заодно ISP
     /// уничтожает выведенные из обращения объекты. Никогда не ждёт GPU.
-    pub fn collect_slot(&mut self, slot: usize) -> SlotCollection {
+    pub fn collect_slot(&mut self, slot: usize, denoise_stats: &mut DenoiseStats) -> SlotCollection {
         // Слот собран: приборы освобождают его у своих наборов и уничтожают выведенные, которые больше никто не читает.
         self.scopes.collect_slot(slot);
         let isp_result = self.isp.collect(slot);
         SlotCollection {
-            isp: self.mosaic_path.collect_slot(slot, isp_result),
+            isp: self.mosaic_path.collect_slot(slot, isp_result, denoise_stats),
             frame: self.frame_timestamps.try_collect(slot),
             // Набор дескрипторов компоновщика этого слота снова можно переписывать (новое изображение
             // видоискателя после смены размера): fence слота пройден.
