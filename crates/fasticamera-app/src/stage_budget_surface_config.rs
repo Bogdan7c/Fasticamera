@@ -58,8 +58,16 @@ pub fn row_allowed_on(row: StageBudgetRowSetting, surface: StageBudgetSurface) -
     match row {
         // Старые строки меряют работу видоискателя и годятся где угодно.
         StageBudgetRowSetting::Stage(_) | StageBudgetRowSetting::WholeViewfinder => true,
-        // Частота экрана и шумодав видоискателя от места не зависят.
-        StageBudgetRowSetting::Display120Hz | StageBudgetRowSetting::Denoise => true,
+        // Частота экрана и режимы шумодава видоискателя от места не зависят.
+        StageBudgetRowSetting::Display120Hz
+        | StageBudgetRowSetting::Denoise
+        | StageBudgetRowSetting::DenoiseBilateralNoAlign
+        | StageBudgetRowSetting::DenoiseChromaAlign
+        | StageBudgetRowSetting::DenoiseChromaNoAlign
+        | StageBudgetRowSetting::DenoiseAlignmentOnly
+        | StageBudgetRowSetting::DenoiseBilateral3x3Align
+        | StageBudgetRowSetting::DenoiseChroma3x3Align
+        | StageBudgetRowSetting::DenoiseSpatialDelta => true,
         // Вид (14o) считается шейдером видоискателя и годится на всех трёх местах.
         StageBudgetRowSetting::Look(_) => true,
         // Приборы есть только в разделе калибровки.

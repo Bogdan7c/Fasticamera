@@ -107,7 +107,8 @@ fn still_plan_settings_follow_every_field_of_the_settings() {
     settings.photo.mirror_front = FrontMirror::LikePreview;
     settings.photo.dng_mode = DngModeSetting::Cleaned;
     settings.advanced.lens_shading = LensShadingSetting::Off;
-    settings.denoise.mode = DenoiseModeSetting::ChromaOnly;
+    settings.denoise.photo_mode = DenoiseModeSetting::ChromaOnly5x5;
+    settings.denoise.preview_mode = DenoiseModeSetting::Off;
     settings.denoise.image_alignment = ImageAlignmentSetting::Off;
     let plan = still_plan_settings_of(&settings);
     assert_eq!((plan.quality.heif.get(), plan.quality.jpeg.get()), (80, 60));
@@ -175,19 +176,41 @@ fn low_light_max_shutter_maps_every_step_to_expected_duration() {
 }
 
 #[test]
-fn denoise_settings_map_total_to_render_loop_vocabulary() {
+fn denoise_settings_map_total_to_render_loop_and_still_vocabularies() {
     use render_loop::config::{ViewfinderDenoiseAlignment, ViewfinderDenoiseMode};
     use settings_contract::{DenoiseModeSetting, DenoiseSettings, ImageAlignmentSetting};
+    use still_contract::denoise::StillDenoiseMode;
 
-    assert_eq!(denoise_mode_of(DenoiseModeSetting::Off), ViewfinderDenoiseMode::Off);
-    assert_eq!(
-        denoise_mode_of(DenoiseModeSetting::Bilateral5x5),
-        ViewfinderDenoiseMode::Bilateral5x5
-    );
-    assert_eq!(
-        denoise_mode_of(DenoiseModeSetting::ChromaOnly),
-        ViewfinderDenoiseMode::ChromaOnlyHalfRes
-    );
+    for (setting, vf_mode, still_mode) in [
+        (
+            DenoiseModeSetting::Off,
+            ViewfinderDenoiseMode::Off,
+            StillDenoiseMode::Off,
+        ),
+        (
+            DenoiseModeSetting::ChromaOnly3x3,
+            ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3,
+            StillDenoiseMode::ChromaOnlyHalfRes3x3,
+        ),
+        (
+            DenoiseModeSetting::Bilateral3x3,
+            ViewfinderDenoiseMode::Bilateral3x3,
+            StillDenoiseMode::Bilateral3x3,
+        ),
+        (
+            DenoiseModeSetting::ChromaOnly5x5,
+            ViewfinderDenoiseMode::ChromaOnlyHalfRes,
+            StillDenoiseMode::ChromaOnlyHalfRes,
+        ),
+        (
+            DenoiseModeSetting::Bilateral5x5,
+            ViewfinderDenoiseMode::Bilateral5x5,
+            StillDenoiseMode::Bilateral5x5,
+        ),
+    ] {
+        assert_eq!(denoise_mode_of(setting), vf_mode);
+        assert_eq!(still_denoise_mode_of(setting), still_mode);
+    }
     assert_eq!(
         denoise_alignment_of(ImageAlignmentSetting::On),
         ViewfinderDenoiseAlignment::GyroAndImage
@@ -198,6 +221,6 @@ fn denoise_settings_map_total_to_render_loop_vocabulary() {
     );
 
     let default_cfg = denoise_config_of(DenoiseSettings::default());
-    assert_eq!(default_cfg.mode, ViewfinderDenoiseMode::Bilateral5x5);
+    assert_eq!(default_cfg.mode, ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3);
     assert_eq!(default_cfg.alignment, ViewfinderDenoiseAlignment::GyroAndImage);
 }

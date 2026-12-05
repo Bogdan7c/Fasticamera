@@ -289,22 +289,31 @@ pub(super) fn choice_groups(inputs: &PageInputs<'_>, item: SettingItem) -> Vec<G
                 .collect();
             single_group(rows, footnote_of(inputs, item, &footnotes.series_length))
         }
-        SettingItem::DenoiseMode => {
-            let rows = [
-                DenoiseModeSetting::Off,
-                DenoiseModeSetting::Bilateral5x5,
-                DenoiseModeSetting::ChromaOnly,
-            ]
-            .into_iter()
-            .map(|mode| {
-                option_row(
-                    labels::denoise_mode_name(values, mode),
-                    settings.denoise.mode == mode,
-                    SettingChange::DenoiseMode(mode),
-                )
-            })
-            .collect();
-            single_group(rows, footnote_of(inputs, item, &footnotes.denoise_mode))
+        SettingItem::DenoisePreviewMode => {
+            let rows = DenoiseModeSetting::ALL
+                .into_iter()
+                .map(|mode| {
+                    option_row(
+                        labels::denoise_mode_name(values, mode),
+                        settings.denoise.preview_mode == mode,
+                        SettingChange::DenoisePreviewMode(mode),
+                    )
+                })
+                .collect();
+            single_group(rows, footnote_of(inputs, item, &footnotes.denoise_preview_mode))
+        }
+        SettingItem::DenoisePhotoMode => {
+            let rows = DenoiseModeSetting::ALL
+                .into_iter()
+                .map(|mode| {
+                    option_row(
+                        labels::denoise_mode_name(values, mode),
+                        settings.denoise.photo_mode == mode,
+                        SettingChange::DenoisePhotoMode(mode),
+                    )
+                })
+                .collect();
+            single_group(rows, footnote_of(inputs, item, &footnotes.denoise_photo_mode))
         }
         SettingItem::TimerSlots => timer_groups(inputs, settings),
         SettingItem::StartupPreset => startup_preset_groups(inputs, settings),

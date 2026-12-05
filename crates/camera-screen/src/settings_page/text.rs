@@ -13,6 +13,8 @@ pub struct SettingsPageText {
     pub back_to_camera: String,
     /// Заголовок главной страницы и подпись «назад» на подстраницах.
     pub settings_title: String,
+    /// Строка «Denoise ›» и заголовок подраздела шумодава.
+    pub denoise_title: String,
     /// Строка «Advanced ›» и заголовок страницы дополнительных настроек.
     pub advanced_title: String,
     /// Подписи групп.
@@ -79,7 +81,8 @@ pub struct ItemLabels {
     pub metering: String,
     pub media_folder: String,
     pub series_length: String,
-    pub denoise_mode: String,
+    pub denoise_preview_mode: String,
+    pub denoise_photo_mode: String,
     pub denoise_image_alignment: String,
 }
 
@@ -133,8 +136,10 @@ pub struct ValueTexts {
     pub series_3: String,
     pub series_5: String,
     pub denoise_off: String,
-    pub denoise_bilateral: String,
-    pub denoise_chroma_only: String,
+    pub denoise_chroma_3x3: String,
+    pub denoise_bilateral_3x3: String,
+    pub denoise_chroma_5x5: String,
+    pub denoise_bilateral_5x5: String,
     /// Единица секунд в сводке слотов («3 · 5 · 10 s»).
     pub seconds_unit: String,
     /// Разделитель в сводке слотов.
@@ -170,7 +175,8 @@ pub struct FootnoteTexts {
     pub metering: String,
     pub media_folder: String,
     pub series_length: String,
-    pub denoise_mode: String,
+    pub denoise_preview_mode: String,
+    pub denoise_photo_mode: String,
 }
 
 /// Пара «заголовок + пояснение» предупреждения.
@@ -211,6 +217,7 @@ impl Default for SettingsPageText {
         Self {
             back_to_camera: owned("Camera"),
             settings_title: owned("Settings"),
+            denoise_title: owned("Denoise"),
             advanced_title: owned("Advanced"),
             groups: GroupCaptions::default(),
             items: ItemLabels::default(),
@@ -273,7 +280,8 @@ impl Default for ItemLabels {
             metering: owned("Metering"),
             media_folder: owned("Photo folder"),
             series_length: owned("Series length"),
-            denoise_mode: owned("Denoise"),
+            denoise_preview_mode: owned("Preview & video"),
+            denoise_photo_mode: owned("Photo"),
             denoise_image_alignment: owned("Image alignment"),
         }
     }
@@ -328,8 +336,10 @@ impl Default for ValueTexts {
             series_3: owned("3 s"),
             series_5: owned("5 s"),
             denoise_off: owned("Off"),
-            denoise_bilateral: owned("Bilateral 5×5"),
-            denoise_chroma_only: owned("Chroma only"),
+            denoise_chroma_3x3: owned("Chroma 3×3"),
+            denoise_bilateral_3x3: owned("Bilateral 3×3"),
+            denoise_chroma_5x5: owned("Chroma 5×5"),
+            denoise_bilateral_5x5: owned("Bilateral 5×5"),
             seconds_unit: owned("s"),
             slots_separator: owned(" · "),
         }
@@ -371,8 +381,11 @@ impl Default for FootnoteTexts {
             series_length: owned(
                 "A series is a burst of RAW frames written straight to storage. A long series on a hot phone may get gaps; every gap is recorded.",
             ),
-            denoise_mode: owned(
-                "Bilateral 5×5 reduces both luma and chroma noise. Chroma only cleans color noise while keeping raw luma untouched.",
+            denoise_preview_mode: owned(
+                "Denoise for live viewfinder and video. Chroma 3×3 cleans color noise cleanly at 60 fps; 5×5 modes increase power use.",
+            ),
+            denoise_photo_mode: owned(
+                "Denoise for still capture. Bilateral cleans both luma and chroma; Chroma only leaves raw luma grain untouched.",
             ),
         }
     }

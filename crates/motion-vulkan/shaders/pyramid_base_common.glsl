@@ -13,10 +13,9 @@
 // `OpExecutionModeId LocalSizeId` с обычной константой, и Adreno 740 исполняет его с y=1.
 layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
 
-shared float s_l0[32][32];
-#ifdef WRITE_LEVEL2
-shared float s_l1[16][16];
-#endif
+// Паддинг `+1` исключает конфликты банков SLM на Adreno 740 при чтении вертикальных соседей.
+// При WRITE_LEVEL2 уровень 2 считается напрямую из `s_l0` (без отдельного `s_l1`, экономит 1 КБ SLM).
+shared float s_l0[32][33];
 shared uint s_hist[256];
 
 // Индекс плитки вдоль одной оси, точно совпадающий с целочисленным делением `TileBounds::of_cell`.
@@ -138,10 +137,8 @@ void main() {
 #endif
     }
 
+#ifndef WRITE_LEVEL2
     float l1_val = 0.25 * (v00 + v10 + v01 + v11);
-#ifdef WRITE_LEVEL2
-    s_l1[ly][lx] = l1_val;
-#else
     if (x1 < l1_w && y1 < l1_h) {
         pyr.pixels[params.offsets.x + y1 * l1_w + x1] = l1_val;
     }
@@ -156,8 +153,11 @@ void main() {
         uint l2_w = params.extras.y;
         uint l2_h = params.extras.z;
         if (x2 < l2_w && y2 < l2_h) {
-            float l2_val = 0.25 * (
-                s_l1[ly][lx] + s_l1[ly][lx + 1u] + s_l1[ly + 1u][lx] + s_l1[ly + 1u][lx + 1u]
+            float l2_val = 0.0625 * (
+                s_l0[py0][px0] + s_l0[py0][px0 + 1u] + s_l0[py0][px0 + 2u] + s_l0[py0][px0 + 3u]
+                + s_l0[py0 + 1u][px0] + s_l0[py0 + 1u][px0 + 1u] + s_l0[py0 + 1u][px0 + 2u] + s_l0[py0 + 1u][px0 + 3u]
+                + s_l0[py0 + 2u][px0] + s_l0[py0 + 2u][px0 + 1u] + s_l0[py0 + 2u][px0 + 2u] + s_l0[py0 + 2u][px0 + 3u]
+                + s_l0[py0 + 3u][px0] + s_l0[py0 + 3u][px0 + 1u] + s_l0[py0 + 3u][px0 + 2u] + s_l0[py0 + 3u][px0 + 3u]
             );
             pyr.pixels[params.extras.w + y2 * l2_w + x2] = l2_val;
         }
@@ -184,10 +184,16 @@ void main() {
         }
     }
 
+#ifdef CELL_DN_L0_DIRECT
+    if ((lx & 1u) == 0u && (ly & 1u) == 0u) {
+        record_second_diffs_for_pixel(px0, py0, gx0, gy0, l0_w, l0_h, grid_cols, grid_rows, uniform_tile, uniform_tile_idx);
+    }
+#else
     record_second_diffs_for_pixel(px0, py0, gx0, gy0, l0_w, l0_h, grid_cols, grid_rows, uniform_tile, uniform_tile_idx);
     record_second_diffs_for_pixel(px0 + 1u, py0, gx0 + 1u, gy0, l0_w, l0_h, grid_cols, grid_rows, uniform_tile, uniform_tile_idx);
     record_second_diffs_for_pixel(px0, py0 + 1u, gx0, gy0 + 1u, l0_w, l0_h, grid_cols, grid_rows, uniform_tile, uniform_tile_idx);
     record_second_diffs_for_pixel(px0 + 1u, py0 + 1u, gx0 + 1u, gy0 + 1u, l0_w, l0_h, grid_cols, grid_rows, uniform_tile, uniform_tile_idx);
+#endif
 
     if (uniform_tile) {
         barrier();

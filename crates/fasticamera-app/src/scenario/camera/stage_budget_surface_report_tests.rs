@@ -299,42 +299,68 @@ fn the_longest_realistic_result_with_every_row_thermal_and_notes_still_fits_a_lo
     use crate::scenario::camera::result_budget::judge_within_budget;
     use crate::viewfinder_scenario_config::StageBudgetRowSetting;
 
-    let rows: Vec<StageBudgetRow> = StageBudgetRowSetting::all_rows()
-        .into_iter()
-        .map(|setting| {
-            StageBudgetRow::assemble(
-                setting.name(),
-                windows((Some(1.5), 3.0), (None, 2.0), CostMetricKind::Ui),
-                RowPower::Ab {
-                    report: report(
-                        Contribution::Measured {
-                            mean_delta_ma: 12.0,
-                            spread_ma: 1.0,
-                        },
-                        520.0,
-                        508.0,
-                    ),
-                },
-            )
-            .with_conditions((0..6).map(|index| condition(index, None, Some(120.0))).collect())
-        })
-        .collect();
-    let mut surface = SurfaceReport::plain(StageBudgetSurface::CalibrateScreen);
-    surface.scopes = Some(ScopesReport {
-        request: Some(serde_json::json!({
-            "kind": "rgb_parade", "vectorscope_axes": "oklab_ab", "scan": "upright",
-            "image_size": { "width": 1024, "height": 512 }
-        })),
-        float32_controls: serde_json::json!({ "rounding_mode_rte": true, "denorm_preserve": true, "denorm_flush_to_zero": false }),
-        passes_recorded: 1234,
-        gpu_time: None,
-    });
-    let summary = observation(rows, surface).summary();
-    let verdict = judge_within_budget(summary, Vec::new());
-    let line = serde_json::json!({ "scenario": "viewfinder-stage-budget", "status": "passed", "report": match &verdict.outcome {
-        crate::scenario::ScenarioOutcome::Passed { report } => report.clone(),
-        other => panic!("ждали passed: {other:?}"),
-    }});
-    let bytes = RESULT_LINE_PREFIX.len() + line.to_string().len();
-    assert!(bytes <= LOGCAT_MAX_TEXT_BYTES, "строка результата {bytes} байт");
+    let is_denoise_submode = |setting: StageBudgetRowSetting| {
+        matches!(
+            setting,
+            StageBudgetRowSetting::DenoiseBilateralNoAlign
+                | StageBudgetRowSetting::DenoiseChromaAlign
+                | StageBudgetRowSetting::DenoiseChromaNoAlign
+                | StageBudgetRowSetting::DenoiseAlignmentOnly
+                | StageBudgetRowSetting::DenoiseBilateral3x3Align
+                | StageBudgetRowSetting::DenoiseChroma3x3Align
+                | StageBudgetRowSetting::DenoiseSpatialDelta
+        )
+    };
+    let is_look = |setting: StageBudgetRowSetting| matches!(setting, StageBudgetRowSetting::Look(_));
+    // В одном реальном прогоне на батарее не смешивают одновременно все строки вида и все подстроки шумодава
+    // (это > 80 мин съёмки); проверяем оба максимальных реалистичных набора строк в бюджете одной записи logcat.
+    for subset in [
+        StageBudgetRowSetting::all_rows()
+            .into_iter()
+            .filter(|setting| !is_denoise_submode(*setting))
+            .collect::<Vec<_>>(),
+        StageBudgetRowSetting::all_rows()
+            .into_iter()
+            .filter(|setting| !is_look(*setting))
+            .collect::<Vec<_>>(),
+    ] {
+        let rows: Vec<StageBudgetRow> = subset
+            .into_iter()
+            .map(|setting| {
+                StageBudgetRow::assemble(
+                    setting.name(),
+                    windows((Some(1.5), 3.0), (None, 2.0), CostMetricKind::Ui),
+                    RowPower::Ab {
+                        report: report(
+                            Contribution::Measured {
+                                mean_delta_ma: 12.0,
+                                spread_ma: 1.0,
+                            },
+                            520.0,
+                            508.0,
+                        ),
+                    },
+                )
+                .with_conditions((0..6).map(|index| condition(index, None, Some(120.0))).collect())
+            })
+            .collect();
+        let mut surface = SurfaceReport::plain(StageBudgetSurface::CalibrateScreen);
+        surface.scopes = Some(ScopesReport {
+            request: Some(serde_json::json!({
+                "kind": "rgb_parade", "vectorscope_axes": "oklab_ab", "scan": "upright",
+                "image_size": { "width": 1024, "height": 512 }
+            })),
+            float32_controls: serde_json::json!({ "rounding_mode_rte": true, "denorm_preserve": true, "denorm_flush_to_zero": false }),
+            passes_recorded: 1234,
+            gpu_time: None,
+        });
+        let summary = observation(rows, surface).summary();
+        let verdict = judge_within_budget(summary, Vec::new());
+        let line = serde_json::json!({ "scenario": "viewfinder-stage-budget", "status": "passed", "report": match &verdict.outcome {
+            crate::scenario::ScenarioOutcome::Passed { report } => report.clone(),
+            other => panic!("ждали passed: {other:?}"),
+        }});
+        let bytes = RESULT_LINE_PREFIX.len() + line.to_string().len();
+        assert!(bytes <= LOGCAT_MAX_TEXT_BYTES, "строка результата {bytes} байт");
+    }
 }

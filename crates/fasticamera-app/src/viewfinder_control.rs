@@ -21,7 +21,10 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use isp_vulkan::viewfinder::IspStageSet;
-use render_loop::config::{AdpfMode, DepthReductionMode, LateLatchMode, PresentTimelinePolicy};
+use render_loop::config::{
+    AdpfMode, DepthReductionMode, LateLatchMode, PresentTimelinePolicy, ViewfinderDenoiseAlignment,
+    ViewfinderDenoiseMode,
+};
 use render_loop::mailbox::{InboxDelivery, RenderInbox};
 use render_loop::thread::{AdpfCommand, PresentTargetCommand};
 use render_loop::ui_overlay::UiOverlayCommand;
@@ -212,6 +215,10 @@ struct TouchedRenderSettings {
     look: bool,
     /// Сценарий подключал входную `Surface` видеопробы 06a: конец сценария отсоединит её.
     video_probe: bool,
+    /// Сценарий менял режим шумодава видоискателя (10a): конец сценария вернёт конфиг.
+    denoise_mode: bool,
+    /// Сценарий менял политику совмещения шумодава (10a): конец сценария вернёт конфиг.
+    denoise_alignment: bool,
 }
 
 impl TouchedRenderSettings {
@@ -226,6 +233,8 @@ impl TouchedRenderSettings {
             || self.ui_overlay
             || self.look
             || self.video_probe
+            || self.denoise_mode
+            || self.denoise_alignment
     }
 }
 
@@ -298,6 +307,22 @@ impl GpuServices {
         self.control
             .adjust(RenderAdjustment::Viewfinder(ViewfinderCommand::SuppressGpuWork(
                 suppression,
+            )))
+    }
+
+    /// Сценарий замера (10a): переключить режим шумодава видоискателя на ходу; конец сценария вернёт конфиг.
+    pub fn set_denoise_mode_for_scenario(&self, mode: ViewfinderDenoiseMode) -> ControlDelivery {
+        self.scenario_claim.note(|touched| touched.denoise_mode = true);
+        self.control
+            .adjust(RenderAdjustment::Viewfinder(ViewfinderCommand::SetDenoiseMode(mode)))
+    }
+
+    /// Сценарий замера (10a): переключить политику совмещения шумодава; конец сценария вернёт конфиг.
+    pub fn set_denoise_alignment_for_scenario(&self, alignment: ViewfinderDenoiseAlignment) -> ControlDelivery {
+        self.scenario_claim.note(|touched| touched.denoise_alignment = true);
+        self.control
+            .adjust(RenderAdjustment::Viewfinder(ViewfinderCommand::SetDenoiseAlignment(
+                alignment,
             )))
     }
 
@@ -491,6 +516,22 @@ impl GpuServices {
             send(
                 "isp_stages",
                 RenderAdjustment::Viewfinder(ViewfinderCommand::SetIspStages(IspStageSet::ALL)),
+            );
+        }
+        if touched.denoise_mode {
+            send(
+                "denoise_mode",
+                RenderAdjustment::Viewfinder(ViewfinderCommand::SetDenoiseMode(
+                    self.render_config.viewfinder.denoise.mode,
+                )),
+            );
+        }
+        if touched.denoise_alignment {
+            send(
+                "denoise_alignment",
+                RenderAdjustment::Viewfinder(ViewfinderCommand::SetDenoiseAlignment(
+                    self.render_config.viewfinder.denoise.alignment,
+                )),
             );
         }
         if touched.present_target {

@@ -1,4 +1,4 @@
-//! Профиль `FusedPipelineProfile::ViewfinderRaw` (18 пайплайнов, бит-в-бит паритет с `All`
+//! Профиль `FusedPipelineProfile::ViewfinderRaw` (20 пайплайнов включая 3×3, бит-в-бит паритет с `All`
 //! и честный отказ неподдерживаемых путей) + байпас `Unavailable` модели шума с сохранением AWB.
 
 #![allow(
@@ -42,7 +42,7 @@ use support::preview_raw::{make_raw10_padded, read_cell_dn_as_mosaic, synthetic_
 use support::{exposure, noise_model, shift, thresholds};
 
 #[test]
-fn viewfinder_raw_profile_builds_18_pipelines_matches_all_and_refuses_unsupported_paths() {
+fn viewfinder_raw_profile_builds_20_pipelines_matches_all_and_refuses_unsupported_paths() {
     let Some(context) = support::gpu_context_or_skip() else {
         return;
     };
@@ -111,8 +111,8 @@ fn viewfinder_raw_profile_builds_18_pipelines_matches_all_and_refuses_unsupporte
         FusedDenoiser::new(&context, &make_cfg(FusedPipelineProfile::ViewfinderRaw, Some(raw_cfg))).unwrap();
     let pipelines_vf = context.live_objects().count(LiveObjectKind::Pipeline) - before_vf;
     assert_eq!(
-        pipelines_vf, 18,
-        "профиль ViewfinderRaw должен создавать ровно 18 пайплайнов"
+        pipelines_vf, 20,
+        "профиль ViewfinderRaw должен создавать ровно 20 пайплайнов (включая 3×3)"
     );
 
     let meaning = support::DetachedMeaning::new(&context, BayerPattern::BGGR, capacity_extent);
@@ -142,40 +142,15 @@ fn viewfinder_raw_profile_builds_18_pipelines_matches_all_and_refuses_unsupporte
     params.demosaic = isp_model::demosaic::DemosaicMethod::Preview;
     let (raw_samples, _) = synthetic_raw_frame(src_w, src_h, &params, 101, 0.0);
     let raw10 = make_raw10_padded(&context, src_w, src_h, &raw_samples);
-    let src = raw10.source();
     let geom = ViewfinderGeometry::from_crop(valid_area, &crop, SensorOrientation::Degrees90).unwrap();
 
-    gpu_vf.set_spatial_mode(FusedSpatialMode::Bilateral3x3);
-    gpu_vf.prepare_frame(&TemporalFrameFacts {
-        stream: support::stream(),
-        sequence: FrameSequence(1),
-        noise: thresholds(noise_model()),
-        alignment: FrameAlignment::AssumedStatic,
-        alignment_reference: AlignmentReference::PreviousFrame,
-        exposure: exposure(100),
-    });
-    let err_3x3 = run_one_shot_blocking(&context, |cmd| {
-        gpu_vf
-            .record_preview_raw(
-                cmd,
-                &FusedRawFrame {
-                    source: &src,
-                    params: &params,
-                    geometry: geom,
-                    awb_mode: FrontPassAwbMode::Skip,
-                    frame_slot: 0,
-                    stream: StreamGeneration(1),
-                    sequence: 1,
-                },
-                &plan,
-            )
-            .map(|_| ())
-            .map_err(|e| gpu_vulkan::error::GpuError::InvalidState { what: e.to_string() })
-    });
-    assert!(err_3x3.is_err());
-
     let mut seq = 10_u64;
-    for mode in [FusedSpatialMode::Bilateral5x5, FusedSpatialMode::ChromaOnlyHalfRes] {
+    for mode in [
+        FusedSpatialMode::Bilateral5x5,
+        FusedSpatialMode::ChromaOnlyHalfRes,
+        FusedSpatialMode::Bilateral3x3,
+        FusedSpatialMode::ChromaOnlyHalfRes3x3,
+    ] {
         gpu_all.set_spatial_mode(mode);
         gpu_vf.set_spatial_mode(mode);
         gpu_all.reset(denoise_model::MemoryResetCause::ModeChanged);
@@ -369,6 +344,154 @@ fn unavailable_noise_model_restarts_bypasses_and_preserves_awb_statistics() {
             hot_enabled: true,
             spatial_mode: FusedSpatialMode::Off,
         }
+    );
+
+    drop(raw10);
+    drop(gpu);
+    support::assert_no_validation_errors(&context);
+    assert_eq!(context.live_objects(), baseline);
+}
+
+#[test]
+fn raw_path_records_all_six_granular_timestamp_spans_for_restart_and_fold() {
+    let Some(context) = support::gpu_context_or_skip() else {
+        return;
+    };
+    if context.capabilities().timestamps.is_none() {
+        return;
+    }
+    let baseline = context.live_objects();
+    let (src_w, src_h) = (128_u32, 96_u32);
+    let valid_area = PixelRect {
+        left: 0,
+        top: 0,
+        size: PixelSize::new(src_w, src_h),
+    };
+    let crop = ViewfinderCrop::FULL_SENSOR;
+    let plan = PreviewGridPlan::resolve(
+        valid_area,
+        &crop,
+        SensorOrientation::Degrees90,
+        PreviewResolutionPolicy::ScreenSize {
+            display_logical: vk::Extent2D { width: 45, height: 100 },
+        },
+    )
+    .unwrap();
+    let capacity_extent = vk::Extent2D {
+        width: plan.capacity_cells.width * 2,
+        height: plan.capacity_cells.height * 2,
+    };
+    let mut gpu = FusedDenoiser::new(
+        &context,
+        &FusedDenoiserConfig {
+            extent: capacity_extent,
+            frame_slots: 2,
+            hot_enabled: true,
+            hot_params: HotPixelParams::default(),
+            static_defect_map: None,
+            temporal_knobs: NoiseCheckParams::default(),
+            temporal_params: TemporalParams {
+                limit: AccumulationLimit::new(8.0).unwrap(),
+                sampler: HistorySampler::CatmullRom,
+                saturation: SaturationLevel::DEFAULT,
+                alignment_tolerance: AlignmentTolerance::DEFAULT,
+            },
+            spatial_mode: FusedSpatialMode::Bilateral5x5,
+            spatial_params: SpatialParams::default(),
+            raw_support: Some(FusedRawConfig {
+                awb_statistics: AwbStatisticsSettings {
+                    grid: TileGrid { columns: 4, rows: 3 },
+                    ..AwbStatisticsSettings::default()
+                },
+                lens_shading_map: LensShadingMapLimits::default(),
+                largest_mosaic: LargestMosaicConfig {
+                    width: src_w,
+                    height: src_h,
+                },
+            }),
+            pipeline_profile: FusedPipelineProfile::ViewfinderRaw,
+        },
+    )
+    .unwrap();
+
+    let mut params = support::isp_params(BayerPattern::RGGB);
+    params.demosaic = isp_model::demosaic::DemosaicMethod::Preview;
+    let geom = ViewfinderGeometry::from_crop(valid_area, &crop, SensorOrientation::Degrees90).unwrap();
+    let (samples, _) = synthetic_raw_frame(src_w, src_h, &params, 777, 0.0);
+    let raw10 = make_raw10_padded(&context, src_w, src_h, &samples);
+    let src = raw10.source();
+
+    let run_one = |gpu: &mut FusedDenoiser, seq: u64, hot_enabled: bool, spatial: FusedSpatialMode| {
+        gpu.set_hot_enabled(hot_enabled);
+        gpu.set_spatial_mode(spatial);
+        gpu.prepare_frame(&TemporalFrameFacts {
+            stream: support::stream(),
+            sequence: FrameSequence(seq),
+            noise: thresholds(noise_model()),
+            alignment: if seq == 1 {
+                FrameAlignment::AssumedStatic
+            } else {
+                shift(0.25, 0.0)
+            },
+            alignment_reference: AlignmentReference::PreviousFrame,
+            exposure: exposure(100),
+        });
+        let slot = (seq as usize) % 2;
+        run_one_shot_blocking(&context, |cmd| {
+            src.record_acquire_for(&context, cmd, ConsumerStage::Compute);
+            gpu.record_preview_raw(
+                cmd,
+                &FusedRawFrame {
+                    source: &src,
+                    params: &params,
+                    geometry: geom,
+                    awb_mode: FrontPassAwbMode::Skip,
+                    frame_slot: slot,
+                    stream: StreamGeneration(1),
+                    sequence: seq,
+                },
+                &plan,
+            )
+            .map_err(|e| gpu_vulkan::error::GpuError::InvalidState { what: e.to_string() })?;
+            src.record_release_for(&context, cmd, ConsumerStage::Compute);
+            Ok(())
+        })
+        .unwrap();
+        gpu.collect_raw_slot(slot).unwrap()
+    };
+
+    let expected_labels = [
+        "fused-pass1a-pack",
+        "fused-pass1b-hot",
+        "fused-align-inline",
+        "fused-pass2-anchor",
+        "fused-pass3a-temporal",
+        "fused-pass3b-spatial",
+    ];
+    let assert_six_spans = |report: denoise_vulkan::FusedRawReport| -> Vec<u64> {
+        let gpu_vulkan::gpu_timing::TimestampCollect::Ready(spans) = report.gpu_time else {
+            panic!("ожидались готовые метки времени, получено: {:?}", report.gpu_time);
+        };
+        let to_labels: Vec<&str> = spans.spans.iter().map(|s| s.to).collect();
+        assert_eq!(to_labels, expected_labels);
+        spans.spans.iter().map(|s| s.duration_ns).collect()
+    };
+
+    // Кадр 1 (Restart) с hot + Bilateral5x5.
+    let _r1 = assert_six_spans(run_one(&mut gpu, 1, true, FusedSpatialMode::Bilateral5x5));
+    // Кадр 2 (Fold) с hot + Bilateral5x5.
+    let _r2 = assert_six_spans(run_one(&mut gpu, 2, true, FusedSpatialMode::Bilateral5x5));
+    // Кадр 3 (Fold) с отключённым hot_pixels и spatial Off -> p1b и p3b практически нулевые.
+    let r3 = assert_six_spans(run_one(&mut gpu, 3, false, FusedSpatialMode::Off));
+    assert!(
+        r3[1] <= 50_000,
+        "при hot_enabled=false fused-pass1b-hot должен быть ~0: {} ns",
+        r3[1]
+    );
+    assert!(
+        r3[5] <= 50_000,
+        "при Off fused-pass3b-spatial должен быть ~0: {} ns",
+        r3[5]
     );
 
     drop(raw10);

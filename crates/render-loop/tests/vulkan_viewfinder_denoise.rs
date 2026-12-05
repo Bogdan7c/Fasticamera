@@ -157,6 +157,35 @@ fn noise_reduction_zero_dark_bias_and_off_zero_memory() {
         "переключение Bilateral5x5 → ChromaOnlyHalfRes не должно компилировать пайплайны в кадре"
     );
 
+    // Живое переключение на облегчённые режимы 3×3 тоже не компилирует пайплайны и чистит шум.
+    for mode_3x3 in [
+        ViewfinderDenoiseMode::Bilateral3x3,
+        ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3,
+    ] {
+        bil_bench.apply(ViewfinderCommand::SetDenoiseMode(mode_3x3));
+        for seed in 13..=16_u64 {
+            bil_bench.push_next_frame(OfferOptions {
+                spec: FrameSpec {
+                    seed,
+                    ..FrameSpec::default()
+                },
+                ..OfferOptions::default()
+            });
+        }
+        let m3_flat = measure_patch_normalized(&bil_bench.read_image(), FLAT_X_FRAC, FLAT_Y_FRAC);
+        assert!(
+            m3_flat.std_chroma < off_flat.std_chroma * 0.65,
+            "{mode_3x3:?} должен чистить цветной шум: off={}, 3x3={}",
+            off_flat.std_chroma,
+            m3_flat.std_chroma
+        );
+        assert_eq!(
+            bil_bench.diag().pipeline_variants.created_in_frame,
+            created_after_warmup,
+            "переключение на {mode_3x3:?} не должно компилировать пайплайны в кадре"
+        );
+    }
+
     // Одиночный свежий кадр (после сброса потока, без временного сложения) должен явно отличаться по яркости:
     // ChromaOnlyHalfRes оставляет шум яркости нетронутым относительно Bilateral5x5.
     bil_bench.apply(ViewfinderCommand::SetDenoiseMode(ViewfinderDenoiseMode::Bilateral5x5));

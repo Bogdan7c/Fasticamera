@@ -1,8 +1,8 @@
 //! Сборка главной страницы и страницы «Advanced»: группы, строки, пояснения по моменту вступления в силу.
 
 use settings_contract::{
-    AppSettings, ApplyMoment, DenoiseModeSetting, FrontMirror, Haptics, ImageAlignmentSetting, LowLightPrioritySetting,
-    PersistenceState, Preserve, SettingItem, SettingsWarning,
+    AppSettings, ApplyMoment, FrontMirror, Haptics, ImageAlignmentSetting, LowLightPrioritySetting, PersistenceState,
+    Preserve, SettingItem, SettingsWarning,
 };
 use ui_kit::list::{CheckState, RowAccessory, SwitchState};
 
@@ -278,19 +278,17 @@ pub(super) fn main_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
         )],
         None,
     ));
-    let mut denoise_rows = vec![choice_row(
-        SettingItem::DenoiseMode,
-        &items.denoise_mode,
-        labels::denoise_mode_name(values, settings.denoise.mode).to_owned(),
-    )];
-    if settings.denoise.mode != DenoiseModeSetting::Off {
-        denoise_rows.push(switch_row(
-            &items.denoise_image_alignment,
-            settings.denoise.image_alignment == ImageAlignmentSetting::On,
-            ToggleTarget::DenoiseImageAlignment,
-        ));
-    }
-    groups.push(group(&text.groups.denoise, denoise_rows, None));
+    // Вход в раздел «Denoise»: отдельная группа без подписи («Denoise ›») до Advanced.
+    groups.push(GroupContent {
+        caption: None,
+        rows: vec![RowContent {
+            label: text.denoise_title.clone(),
+            value: None,
+            accessory: RowAccessory::Chevron,
+            intent: RowIntent::Open(SettingsPage::Denoise),
+        }],
+        footnote: None,
+    });
     if inputs.config.recorder_rows == RecorderRows::Shown {
         groups.push(recorder_group(inputs));
     }
@@ -305,6 +303,42 @@ pub(super) fn main_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
         }],
         footnote: None,
     });
+    groups
+}
+
+/// Страница «Denoise»: раздельные режимы превью/видео и снимка + переключатель совмещения.
+pub(super) fn denoise_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
+    let text = &inputs.config.text;
+    let denoise = inputs.settings.denoise;
+    let values = &text.values;
+    let items = &text.items;
+    let mut groups = vec![group(
+        &text.groups.denoise,
+        vec![
+            choice_row(
+                SettingItem::DenoisePreviewMode,
+                &items.denoise_preview_mode,
+                labels::denoise_mode_name(values, denoise.preview_mode).to_owned(),
+            ),
+            choice_row(
+                SettingItem::DenoisePhotoMode,
+                &items.denoise_photo_mode,
+                labels::denoise_mode_name(values, denoise.photo_mode).to_owned(),
+            ),
+        ],
+        None,
+    )];
+    if denoise.any_mode_enabled() {
+        groups.push(GroupContent {
+            caption: None,
+            rows: vec![switch_row(
+                &items.denoise_image_alignment,
+                denoise.image_alignment == ImageAlignmentSetting::On,
+                ToggleTarget::DenoiseImageAlignment,
+            )],
+            footnote: None,
+        });
+    }
     groups
 }
 

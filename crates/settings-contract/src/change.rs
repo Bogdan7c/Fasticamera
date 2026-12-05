@@ -80,8 +80,10 @@ pub enum SettingItem {
     MediaFolder,
     /// Длина серии записи RAW.
     SeriesLength,
-    /// Режим шумодава видоискателя.
-    DenoiseMode,
+    /// Режим шумодава превью и видео.
+    DenoisePreviewMode,
+    /// Режим шумодава снимка.
+    DenoisePhotoMode,
     /// Уточнение совмещения кадров по картинке.
     DenoiseImageAlignment,
 }
@@ -96,7 +98,8 @@ impl SettingItem {
             | Self::JpegQuality
             | Self::MirrorFront
             | Self::MediaFolder
-            | Self::SeriesLength => ApplyMoment::NextShot,
+            | Self::SeriesLength
+            | Self::DenoisePhotoMode => ApplyMoment::NextShot,
             Self::Metering | Self::StartupPreset => ApplyMoment::NextLaunch,
             Self::Flicker
             | Self::EvStep
@@ -115,7 +118,7 @@ impl SettingItem {
             | Self::Level
             | Self::Haptics
             | Self::LensShading
-            | Self::DenoiseMode
+            | Self::DenoisePreviewMode
             | Self::DenoiseImageAlignment => ApplyMoment::Immediately,
         }
     }
@@ -176,8 +179,10 @@ pub enum SettingChange {
     MediaFolder(MediaFolder),
     /// Длина серии записи RAW.
     SeriesLength(SeriesLength),
-    /// Режим шумодава видоискателя.
-    DenoiseMode(DenoiseModeSetting),
+    /// Режим шумодава превью и видео.
+    DenoisePreviewMode(DenoiseModeSetting),
+    /// Режим шумодава снимка.
+    DenoisePhotoMode(DenoiseModeSetting),
     /// Уточнение совмещения кадров по картинке.
     DenoiseImageAlignment(ImageAlignmentSetting),
 }
@@ -212,7 +217,8 @@ impl SettingChange {
             Self::Metering(_) => SettingItem::Metering,
             Self::MediaFolder(_) => SettingItem::MediaFolder,
             Self::SeriesLength(_) => SettingItem::SeriesLength,
-            Self::DenoiseMode(_) => SettingItem::DenoiseMode,
+            Self::DenoisePreviewMode(_) => SettingItem::DenoisePreviewMode,
+            Self::DenoisePhotoMode(_) => SettingItem::DenoisePhotoMode,
             Self::DenoiseImageAlignment(_) => SettingItem::DenoiseImageAlignment,
         }
     }

@@ -251,11 +251,31 @@ fn chroma_only_reduces_chroma_noise_while_keeping_luma_closer_to_off_than_bilate
         DngOutputMode::Untouched,
         false,
     ));
+    let (_, _, _, bil3_rgba) = rig.run_shot_idle(still_plan(
+        4,
+        press,
+        FrameSelection::ShownAtPress,
+        StillDenoiseMode::Bilateral3x3,
+        StillDenoiseAlignment::GyroAndImage,
+        None,
+        DngOutputMode::Untouched,
+        false,
+    ));
     assert_eq!(chroma_facts.runup, StillRunupOutcome::Full { frames_used: 4 });
 
     let off = measure_rgba_patch(&off_rgba, size, 80..240, 112..208);
     let chroma = measure_rgba_patch(&chroma_rgba, size, 80..240, 112..208);
     let bil = measure_rgba_patch(&bil_rgba, size, 80..240, 112..208);
+    let bil3 = measure_rgba_patch(&bil3_rgba, size, 80..240, 112..208);
+
+    assert!(
+        bil3.std_luma < off.std_luma * 0.65 && bil3.std_chroma < off.std_chroma * 0.65,
+        "Bilateral3x3 должен снижать яркостный и цветной шум снимка: off=({}, {}), bil3=({}, {})",
+        off.std_luma,
+        off.std_chroma,
+        bil3.std_luma,
+        bil3.std_chroma
+    );
 
     assert!(
         chroma.std_chroma < off.std_chroma * 0.65,

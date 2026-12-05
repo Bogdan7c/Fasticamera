@@ -734,15 +734,22 @@ fn denoise_settings_roundtrip_and_legacy_v1_without_denoise_defaults_cleanly() {
     assert_eq!(opened.outcome, LoadOutcome::Loaded { migrated_from: None });
     let snap = opened.store.snapshot();
     assert_eq!(snap.settings.photo.format, PhotoFormat::Jpeg);
-    assert_eq!(snap.settings.denoise.mode, DenoiseModeSetting::Bilateral5x5);
+    assert_eq!(snap.settings.denoise.preview_mode, DenoiseModeSetting::ChromaOnly3x3);
+    assert_eq!(snap.settings.denoise.photo_mode, DenoiseModeSetting::Bilateral3x3);
     assert_eq!(snap.settings.denoise.image_alignment, ImageAlignmentSetting::On);
 
     let snap2 = applied(
         opened
             .store
-            .apply(SettingChange::DenoiseMode(DenoiseModeSetting::ChromaOnly)),
+            .apply(SettingChange::DenoisePreviewMode(DenoiseModeSetting::ChromaOnly5x5)),
     );
-    assert_eq!(snap2.settings.denoise.mode, DenoiseModeSetting::ChromaOnly);
+    assert_eq!(snap2.settings.denoise.preview_mode, DenoiseModeSetting::ChromaOnly5x5);
+    let snap2b = applied(
+        opened
+            .store
+            .apply(SettingChange::DenoisePhotoMode(DenoiseModeSetting::Bilateral5x5)),
+    );
+    assert_eq!(snap2b.settings.denoise.photo_mode, DenoiseModeSetting::Bilateral5x5);
     let snap3 = applied(
         opened
             .store
@@ -753,6 +760,7 @@ fn denoise_settings_roundtrip_and_legacy_v1_without_denoise_defaults_cleanly() {
 
     let reopened = open(dir.path());
     let snap4 = reopened.store.snapshot();
-    assert_eq!(snap4.settings.denoise.mode, DenoiseModeSetting::ChromaOnly);
+    assert_eq!(snap4.settings.denoise.preview_mode, DenoiseModeSetting::ChromaOnly5x5);
+    assert_eq!(snap4.settings.denoise.photo_mode, DenoiseModeSetting::Bilateral5x5);
     assert_eq!(snap4.settings.denoise.image_alignment, ImageAlignmentSetting::Off);
 }

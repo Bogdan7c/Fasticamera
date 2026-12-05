@@ -5,7 +5,7 @@
 
 use serde::Serialize;
 
-/// Пространственно-временной режим шумодава для снимка (DN8, DN81).
+/// Пространственно-временной режим шумодава для снимка (DN8, DN81, DN114).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StillDenoiseMode {
@@ -16,6 +16,10 @@ pub enum StillDenoiseMode {
     Bilateral5x5,
     /// `HotPixels + Anchored CR5 + ChromaOnlyHalfRes 5×5`.
     ChromaOnlyHalfRes,
+    /// `HotPixels + Anchored CR5 + Bilateral 3×3`.
+    Bilateral3x3,
+    /// `HotPixels + Anchored CR5 + ChromaOnlyHalfRes 3×3`.
+    ChromaOnlyHalfRes3x3,
 }
 
 impl StillDenoiseMode {

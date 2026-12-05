@@ -46,6 +46,7 @@ use super::still_variant::StillTuning;
 use super::viewfinder_variant;
 
 mod demosaic_work;
+mod denoise_profile_work;
 mod fused_work;
 mod look_work;
 mod motion_work;
@@ -377,6 +378,7 @@ impl GpuWorkloadExecutor {
             WorkloadKind::MotionAlign { resolution, variant } => self.build_motion_align(resolution, variant),
             WorkloadKind::FusedRawViewfinder { mode } => self.build_fused_raw_viewfinder(mode, scene),
             WorkloadKind::ScreenPreviewViewfinder { mode } => self.build_screen_preview_viewfinder(mode, scene),
+            WorkloadKind::DenoiseProfile { variant } => self.build_denoise_profile(variant, scene),
         }
     }
 

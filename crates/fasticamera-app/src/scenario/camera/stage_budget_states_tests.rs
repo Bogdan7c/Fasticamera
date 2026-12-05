@@ -162,3 +162,76 @@ fn rows_that_are_not_look_rows_never_set_a_look_lever() {
         assert_eq!(states.off.look, None);
     }
 }
+
+#[test]
+fn denoise_submode_rows_isolate_modes_and_alignment_without_polluting_other_rows() {
+    use render_loop::config::{ViewfinderDenoiseAlignment, ViewfinderDenoiseMode};
+
+    let bil_no_align = RowStates::of(StageBudgetRowSetting::DenoiseBilateralNoAlign);
+    assert!(bil_no_align.drives_denoise());
+    assert!(bil_no_align.drives_suppression());
+    assert_eq!(bil_no_align.on.denoise_mode, Some(ViewfinderDenoiseMode::Bilateral5x5));
+    assert_eq!(
+        bil_no_align.on.denoise_alignment,
+        Some(ViewfinderDenoiseAlignment::GyroOnly)
+    );
+    assert_eq!(
+        bil_no_align.off.suppression,
+        suppressing(&[SuppressibleGpuWork::ViewfinderDenoise])
+    );
+
+    let align_only = RowStates::of(StageBudgetRowSetting::DenoiseAlignmentOnly);
+    assert!(align_only.drives_denoise());
+    assert!(!align_only.drives_suppression());
+    assert_eq!(
+        align_only.on.denoise_alignment,
+        Some(ViewfinderDenoiseAlignment::GyroAndImage)
+    );
+    assert_eq!(
+        align_only.off.denoise_alignment,
+        Some(ViewfinderDenoiseAlignment::GyroOnly)
+    );
+
+    let spatial_delta = RowStates::of(StageBudgetRowSetting::DenoiseSpatialDelta);
+    assert!(spatial_delta.drives_denoise());
+    assert_eq!(spatial_delta.on.denoise_mode, Some(ViewfinderDenoiseMode::Bilateral5x5));
+    assert_eq!(
+        spatial_delta.off.denoise_mode,
+        Some(ViewfinderDenoiseMode::ChromaOnlyHalfRes)
+    );
+
+    let chroma_3x3 = RowStates::of(StageBudgetRowSetting::DenoiseChroma3x3Align);
+    assert!(chroma_3x3.drives_denoise());
+    assert!(chroma_3x3.drives_suppression());
+    assert_eq!(
+        chroma_3x3.on.denoise_mode,
+        Some(ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3)
+    );
+    assert_eq!(
+        chroma_3x3.on.denoise_alignment,
+        Some(ViewfinderDenoiseAlignment::GyroAndImage)
+    );
+
+    let bil_3x3 = RowStates::of(StageBudgetRowSetting::DenoiseBilateral3x3Align);
+    assert!(bil_3x3.drives_denoise());
+    assert!(bil_3x3.drives_suppression());
+    assert_eq!(bil_3x3.on.denoise_mode, Some(ViewfinderDenoiseMode::Bilateral3x3));
+    assert_eq!(
+        bil_3x3.on.denoise_alignment,
+        Some(ViewfinderDenoiseAlignment::GyroAndImage)
+    );
+
+    for row in StageBudgetRowSetting::all_rows() {
+        let is_submode = matches!(
+            row,
+            StageBudgetRowSetting::DenoiseBilateralNoAlign
+                | StageBudgetRowSetting::DenoiseChromaAlign
+                | StageBudgetRowSetting::DenoiseChromaNoAlign
+                | StageBudgetRowSetting::DenoiseAlignmentOnly
+                | StageBudgetRowSetting::DenoiseBilateral3x3Align
+                | StageBudgetRowSetting::DenoiseChroma3x3Align
+                | StageBudgetRowSetting::DenoiseSpatialDelta
+        );
+        assert_eq!(RowStates::of(row).drives_denoise(), is_submode, "{}", row.name());
+    }
+}

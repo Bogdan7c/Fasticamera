@@ -201,6 +201,24 @@ fn inline_gpu_solver_matches_cpu_and_handles_outlier_and_fallback_reset() {
         assert!(session.has_anchor());
         let anchor_report = session.collect_slot(0).unwrap();
         assert!(anchor_report.solver.is_none());
+        if context.capabilities().timestamps.is_some() {
+            let anchor_stages = anchor_report
+                .stage_times_ms
+                .expect("ожидаются 5 подотрезков тайминга на record_anchor");
+            assert!(
+                anchor_stages.pyr_base_ms >= 0.0
+                    && anchor_stages.pyr_down_ms >= 0.0
+                    && anchor_stages.noise_hist_ms >= 0.0
+                    && anchor_stages.pyr_base_ms.is_finite()
+                    && anchor_stages.pyr_down_ms.is_finite()
+                    && anchor_stages.noise_hist_ms.is_finite(),
+                "некорректные времена пирамиды опоры: {anchor_stages:?}"
+            );
+            assert!(
+                anchor_stages.lk_ms <= 0.05 && anchor_stages.solve_ms <= 0.05,
+                "на record_anchor LK и solve не должны запускаться: {anchor_stages:?}"
+            );
+        }
 
         // Кадр 1: смещённый кадр с выбросом -> патч матриц в fused_buf.
         let origin_cells = [1_i32, -1_i32];
@@ -229,6 +247,24 @@ fn inline_gpu_solver_matches_cpu_and_handles_outlier_and_fallback_reset() {
         .unwrap();
 
         let report = session.collect_slot(1).unwrap();
+        if context.capabilities().timestamps.is_some() {
+            let fold_stages = report
+                .stage_times_ms
+                .expect("ожидаются 5 подотрезков тайминга на record_align_and_patch");
+            let durs = fold_stages.to_durations();
+            assert!(
+                fold_stages.total_ms() >= 0.0 && durs.iter().all(|d| d.as_secs_f64().is_finite()),
+                "некорректные времена inline alignment: {fold_stages:?}"
+            );
+            assert!(
+                fold_stages.pyr_base_ms >= 0.0
+                    && fold_stages.pyr_down_ms >= 0.0
+                    && fold_stages.noise_hist_ms >= 0.0
+                    && fold_stages.lk_ms >= 0.0
+                    && fold_stages.solve_ms >= 0.0,
+                "отрицательные времена подотрезков: {fold_stages:?}"
+            );
+        }
         let solver = report.solver.expect("диагностика решателя");
         assert_eq!(solver.status, InlineAlignStatus::AppliedImageFit, "{solver:?}");
         assert!(

@@ -56,7 +56,8 @@ pub(crate) fn apply_change(settings: &mut AppSettings, change: SettingChange) ->
         SettingChange::Metering(value) => assign(&mut settings.advanced.metering, value),
         SettingChange::MediaFolder(value) => assign(&mut settings.advanced.media_folder, value),
         SettingChange::SeriesLength(value) => assign(&mut settings.recorder.series_length, value),
-        SettingChange::DenoiseMode(value) => assign(&mut settings.denoise.mode, value),
+        SettingChange::DenoisePreviewMode(value) => assign(&mut settings.denoise.preview_mode, value),
+        SettingChange::DenoisePhotoMode(value) => assign(&mut settings.denoise.photo_mode, value),
         SettingChange::DenoiseImageAlignment(value) => assign(&mut settings.denoise.image_alignment, value),
     })
 }

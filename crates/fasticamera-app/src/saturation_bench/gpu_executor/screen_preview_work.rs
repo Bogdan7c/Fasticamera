@@ -53,7 +53,7 @@ const PREVIEW_DISPLAY_LOGICAL: vk::Extent2D = vk::Extent2D {
 
 const SPLIT_PASS_LABELS: [&str; 2] = ["front_pass", "isp-end"];
 
-fn resolve_screen_preview_plan(
+pub(super) fn resolve_screen_preview_plan(
     config: &ViewfinderSaturationConfig,
 ) -> Result<(ViewfinderGeometry, PreviewGridPlan), String> {
     let valid_area = PixelRect {
@@ -94,7 +94,7 @@ pub(super) fn scale_facts_for_preview(mut facts: SequenceFrameFacts, plan: &Prev
 }
 
 /// Разделённый путь 1080×1440 через `ViewfinderFrontPass::record_preview_grid` без шумодава (`ds_split_1080`).
-struct SplitScreenPreviewWork {
+pub(super) struct SplitScreenPreviewWork {
     isp: ViewfinderIsp,
     front: ViewfinderFrontPass,
     params: IspParams,
@@ -112,7 +112,11 @@ struct SplitScreenPreviewWork {
 }
 
 impl SplitScreenPreviewWork {
-    fn new(context: &GpuContext, config: ViewfinderSaturationConfig, params: IspParams) -> Result<Self, String> {
+    pub(super) fn new(
+        context: &GpuContext,
+        config: ViewfinderSaturationConfig,
+        params: IspParams,
+    ) -> Result<Self, String> {
         config.validate().map_err(|e| e.to_string())?;
         let raw = synthesize_raw10(config.frame_size, config.content, config.raw10_row_padding_bytes)
             .map_err(|e| e.to_string())?;
@@ -590,14 +594,15 @@ impl SaturationWorkload for FusedScreenPreviewWork {
                     self.last_awb = Some(stats);
                 }
                 match (
-                    find_span_duration(&raw.gpu_time, "fused-pass1"),
-                    find_span_duration(&raw.gpu_time, "fused-pass2"),
-                    find_span_duration(&raw.gpu_time, "fused-pass3a"),
-                    find_span_duration(&raw.gpu_time, "fused-pass3b"),
+                    find_span_duration(&raw.gpu_time, "fused-pass1a-pack"),
+                    find_span_duration(&raw.gpu_time, "fused-pass1b-hot"),
+                    find_span_duration(&raw.gpu_time, "fused-pass2-anchor"),
+                    find_span_duration(&raw.gpu_time, "fused-pass3a-temporal"),
+                    find_span_duration(&raw.gpu_time, "fused-pass3b-spatial"),
                     find_span_duration(&isp.isp_gpu_time, "isp-end"),
                 ) {
-                    (Some(p1), Some(p2), Some(p3a), Some(p3b), Some(isp_d)) => {
-                        self.times.record_frame(&[p1, p2, p3a, p3b, isp_d])
+                    (Some(p1a), Some(p1b), Some(p2), Some(p3a), Some(p3b), Some(isp_d)) => {
+                        self.times.record_frame(&[p1a, p1b, p2, p3a, p3b, isp_d])
                     }
                     _ => self.times.record_unmeasured_frame(),
                 }

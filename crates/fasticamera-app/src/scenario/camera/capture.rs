@@ -194,7 +194,8 @@ impl ObservingScenario for CaptureScenario {
                 if streaming && report.presence == camera_screen::CameraPresence::Live && live_on_screen {
                     for change in [
                         run.config.dng_mode.map(SettingChange::DngMode),
-                        run.config.denoise_mode.map(SettingChange::DenoiseMode),
+                        run.config.denoise_mode.map(SettingChange::DenoisePhotoMode),
+                        run.config.denoise_mode.map(SettingChange::DenoisePreviewMode),
                     ]
                     .into_iter()
                     .flatten()

@@ -45,8 +45,7 @@ pub(super) const WARMUP_SLOT: usize = 0;
 pub(super) const WINDOW_STREAM: StreamGeneration = StreamGeneration(1);
 pub(super) const DIGEST_STREAM: StreamGeneration = StreamGeneration(2);
 
-pub(super) const FUSED_PASS_LABELS: [&str; 5] =
-    ["fused-pass1", "fused-pass2", "fused-pass3a", "fused-pass3b", "isp-end"];
+pub(super) const FUSED_PASS_LABELS: [&str; 6] = ["p1a_pack", "p1b_hot", "p2_anchor", "p3a_temp", "p3b_spat", "isp-end"];
 
 #[derive(Default)]
 pub(super) struct FailureSlot(Option<String>);
@@ -438,14 +437,15 @@ impl SaturationWorkload for FusedRawViewfinderWork {
                     self.last_awb = Some(stats);
                 }
                 match (
-                    find_span_duration(&raw.gpu_time, "fused-pass1"),
-                    find_span_duration(&raw.gpu_time, "fused-pass2"),
-                    find_span_duration(&raw.gpu_time, "fused-pass3a"),
-                    find_span_duration(&raw.gpu_time, "fused-pass3b"),
+                    find_span_duration(&raw.gpu_time, "fused-pass1a-pack"),
+                    find_span_duration(&raw.gpu_time, "fused-pass1b-hot"),
+                    find_span_duration(&raw.gpu_time, "fused-pass2-anchor"),
+                    find_span_duration(&raw.gpu_time, "fused-pass3a-temporal"),
+                    find_span_duration(&raw.gpu_time, "fused-pass3b-spatial"),
                     find_span_duration(&isp.isp_gpu_time, "isp-end"),
                 ) {
-                    (Some(p1), Some(p2), Some(p3a), Some(p3b), Some(isp_d)) => {
-                        self.times.record_frame(&[p1, p2, p3a, p3b, isp_d])
+                    (Some(p1a), Some(p1b), Some(p2), Some(p3a), Some(p3b), Some(isp_d)) => {
+                        self.times.record_frame(&[p1a, p1b, p2, p3a, p3b, isp_d])
                     }
                     _ => self.times.record_unmeasured_frame(),
                 }

@@ -106,6 +106,16 @@ shared uint s_req_inliers;
 shared float s_min_area_norm;
 shared uint s_stride;
 shared uint s_total_sampled;
+shared float s_obs_w[64];
+shared uint s_inlier_cnt;
+shared uint s_ok;
+shared uint s_pivot;
+shared uint s_done;
+shared uint s_cur_model;
+shared float s_rss_aff[64];
+shared float s_rss_persp[64];
+shared float s_r2_unweighted[64];
+shared float s_r2_weighted[64];
 
 // Оценивает остаток плитки i в пикселях для нормированной поправки 8 параметров (в s_sol[0..8]).
 // Единый `return` внизу: без ранних return glslc не генерит `OpSwitch %uint_0` внутри циклов (баг Adreno 740).
@@ -125,141 +135,133 @@ float residual_px_for(uint idx, float a11, float a12, float tx, float a21, float
     return res;
 }
 
-void clear_equations() {
-    for (uint i = 0u; i < 8u; i++) {
-        for (uint j = 0u; j < 9u; j++) {
-            s_aug[i][j] = 0.0;
-        }
-    }
-}
-
-void mirror_equations_symmetric() {
-    for (uint i = 0u; i < 8u; i++) {
-        for (uint j = 0u; j < i; j++) {
-            s_aug[i][j] = s_aug[j][i];
-        }
-    }
-}
-
-void accumulate_obs(uint idx, float weight) {
-    float x = s_qx[idx];
-    float y = s_qy[idx];
-    float dx = s_dx[idx];
-    float dy = s_dy[idx];
-    float rx = x + dx;
-    float ry = y + dy;
-
-    // Строка X: верхний треугольник для ненулевых столбцов [0, 1, 2, 6, 7] -> target dx.
-    float x6 = -x * rx;
-    float x7 = -y * rx;
-    float wx0 = weight * x;
-    float wx1 = weight * y;
-    float wx2 = weight;
-    float wx6 = weight * x6;
-    float wx7 = weight * x7;
-    s_aug[0][0] += wx0 * x;  s_aug[0][1] += wx0 * y;  s_aug[0][2] += wx0; s_aug[0][6] += wx0 * x6; s_aug[0][7] += wx0 * x7; s_aug[0][8] += wx0 * dx;
-    s_aug[1][1] += wx1 * y;  s_aug[1][2] += wx1;      s_aug[1][6] += wx1 * x6; s_aug[1][7] += wx1 * x7; s_aug[1][8] += wx1 * dx;
-    s_aug[2][2] += wx2;      s_aug[2][6] += wx2 * x6; s_aug[2][7] += wx2 * x7; s_aug[2][8] += wx2 * dx;
-    s_aug[6][6] += wx6 * x6; s_aug[6][7] += wx6 * x7; s_aug[6][8] += wx6 * dx;
-    s_aug[7][7] += wx7 * x7; s_aug[7][8] += wx7 * dx;
-
-    // Строка Y: верхний треугольник для ненулевых столбцов [3, 4, 5, 6, 7] -> target dy.
-    float y6 = -x * ry;
-    float y7 = -y * ry;
-    float wy3 = weight * x;
-    float wy4 = weight * y;
-    float wy5 = weight;
-    float wy6 = weight * y6;
-    float wy7 = weight * y7;
-    s_aug[3][3] += wy3 * x;  s_aug[3][4] += wy3 * y;  s_aug[3][5] += wy3; s_aug[3][6] += wy3 * y6; s_aug[3][7] += wy3 * y7; s_aug[3][8] += wy3 * dy;
-    s_aug[4][4] += wy4 * y;  s_aug[4][5] += wy4;      s_aug[4][6] += wy4 * y6; s_aug[4][7] += wy4 * y7; s_aug[4][8] += wy4 * dy;
-    s_aug[5][5] += wy5;      s_aug[5][6] += wy5 * y6; s_aug[5][7] += wy5 * y7; s_aug[5][8] += wy5 * dy;
-    s_aug[6][6] += wy6 * y6; s_aug[6][7] += wy6 * y7; s_aug[6][8] += wy6 * dy;
-    s_aug[7][7] += wy7 * y7; s_aug[7][8] += wy7 * dy;
-}
-
-void save_equations_backup() {
-    for (uint i = 0u; i < 8u; i++) {
-        for (uint j = 0u; j < 9u; j++) {
-            s_aug_backup[i][j] = s_aug[i][j];
-        }
-    }
-}
-
-void restore_equations_with_rhs_from_row(uint dim) {
-    for (uint i = 0u; i < dim; i++) {
-        for (uint j = 0u; j < dim; j++) {
-            s_aug[i][j] = s_aug_backup[i][j];
-        }
-        s_aug[i][dim] = s_row[i];
-    }
-}
-
-void copy_backup_equations(uint dim) {
-    for (uint i = 0u; i < dim; i++) {
-        for (uint j = 0u; j < dim; j++) {
-            s_aug[i][j] = s_aug_backup[i][j];
-        }
-        s_aug[i][dim] = s_aug_backup[i][8];
-    }
-}
-
-// Решает s_aug[0..dim][0..dim+1] с диагональным масштабированием и выбором главного элемента.
-// Единый `return ok;` без ранних выходов избавляет SPIR-V от вложенных `OpSwitch %uint_0`.
-bool solve_linear_shared(uint dim) {
-    for (uint i = 0u; i < 8u; i++) {
-        s_sol[i] = 0.0;
-    }
-    bool ok = true;
-    for (uint i = 0u; i < dim; i++) {
-        float d = s_aug[i][i];
-        if (!(d > 0.0) || isnan(d) || isinf(d)) {
-            ok = false;
-            break;
-        }
-        s_scale[i] = inversesqrt(d);
-    }
-    if (ok) {
-        for (uint r = 0u; r < dim; r++) {
-            for (uint c = 0u; c < dim; c++) {
-                s_aug[r][c] *= s_scale[r] * s_scale[c];
+// Накапливает верхнетреугольную часть нормальных уравнений и правую часть параллельно на 72 нитях.
+// Сложение по `m = 0..usable` идёт в строгом порядке наблюдений, без атомарных операций в SLM.
+void accumulate_obs_parallel(uint tid, uint usable) {
+    if (tid < 72u) {
+        uint r = tid / 9u;
+        uint c = tid % 9u;
+        float acc = 0.0;
+        for (uint m = 0u; m < usable; m++) {
+            float w = s_obs_w[m];
+            if (w <= 0.0) {
+                continue;
             }
-            s_aug[r][dim] *= s_scale[r];
+            float x = s_qx[m];
+            float y = s_qy[m];
+            float dx = s_dx[m];
+            float dy = s_dy[m];
+            float rx = x + dx;
+            float ry = y + dy;
+            float vx_r = (r == 0u) ? x : ((r == 1u) ? y : ((r == 2u) ? 1.0 : ((r == 6u) ? (-x * rx) : ((r == 7u) ? (-y * rx) : 0.0))));
+            float vx_c = (c == 0u) ? x : ((c == 1u) ? y : ((c == 2u) ? 1.0 : ((c == 6u) ? (-x * rx) : ((c == 7u) ? (-y * rx) : ((c == 8u) ? dx : 0.0)))));
+            float vy_r = (r == 3u) ? x : ((r == 4u) ? y : ((r == 5u) ? 1.0 : ((r == 6u) ? (-x * ry) : ((r == 7u) ? (-y * ry) : 0.0))));
+            float vy_c = (c == 3u) ? x : ((c == 4u) ? y : ((c == 5u) ? 1.0 : ((c == 6u) ? (-x * ry) : ((c == 7u) ? (-y * ry) : ((c == 8u) ? dy : 0.0)))));
+            acc += (w * vx_r) * vx_c + (w * vy_r) * vy_c;
         }
+        s_aug[r][c] = acc;
+    }
+    barrier();
+}
 
-        for (uint col = 0u; col < dim; col++) {
-            uint pivot = col;
-            float best = abs(s_aug[col][col]);
-            for (uint row = col + 1u; row < dim; row++) {
-                float v = abs(s_aug[row][col]);
-                if (v > best) {
-                    best = v;
-                    pivot = row;
-                }
-            }
-            if (!(best > SINGULAR_PIVOT) || isnan(best) || isinf(best)) {
-                ok = false;
+void save_equations_backup_parallel(uint tid) {
+    if (tid < 72u) {
+        uint r = tid / 9u;
+        uint c = tid % 9u;
+        s_aug_backup[r][c] = s_aug[r][c];
+    }
+    barrier();
+}
+
+void restore_equations_with_rhs_from_row_parallel(uint tid, uint dim) {
+    if (tid < dim * (dim + 1u)) {
+        uint stride_c = dim + 1u;
+        uint r = tid / stride_c;
+        uint c = tid % stride_c;
+        s_aug[r][c] = (c < dim) ? s_aug_backup[r][c] : s_row[r];
+    }
+    barrier();
+}
+
+void copy_backup_equations_parallel(uint tid, uint dim) {
+    if (tid < dim * (dim + 1u)) {
+        uint stride_c = dim + 1u;
+        uint r = tid / stride_c;
+        uint c = tid % stride_c;
+        s_aug[r][c] = (c < dim) ? s_aug_backup[r][c] : s_aug_backup[r][8];
+    }
+    barrier();
+}
+
+// Параллельное по всей группе решение СЛАУ `dim`×`dim` (6 или 8) без ранних возвратов перед barrier().
+bool solve_linear_parallel(uint tid, uint dim) {
+    if (tid < 8u) {
+        s_sol[tid] = 0.0;
+    }
+    if (tid == 0u) {
+        s_ok = 1u;
+        for (uint i = 0u; i < dim; i++) {
+            float d = s_aug[i][i];
+            if (!(d > 0.0) || isnan(d) || isinf(d)) {
+                s_ok = 0u;
                 break;
             }
-            if (pivot != col) {
-                for (uint c = col; c <= dim; c++) {
-                    float tmp = s_aug[col][c];
-                    s_aug[col][c] = s_aug[pivot][c];
-                    s_aug[pivot][c] = tmp;
+            s_scale[i] = inversesqrt(d);
+        }
+    }
+    barrier();
+
+    if (s_ok != 0u) {
+        uint stride_c = dim + 1u;
+        if (tid < dim * stride_c) {
+            uint r = tid / stride_c;
+            uint c = tid % stride_c;
+            float sc = (c < dim) ? (s_scale[r] * s_scale[c]) : s_scale[r];
+            s_aug[r][c] *= sc;
+        }
+        barrier();
+
+        for (uint col = 0u; col < dim; col++) {
+            if (tid == 0u) {
+                uint pivot = col;
+                float best = abs(s_aug[col][col]);
+                for (uint row = col + 1u; row < dim; row++) {
+                    float v = abs(s_aug[row][col]);
+                    if (v > best) {
+                        best = v;
+                        pivot = row;
+                    }
+                }
+                if (!(best > SINGULAR_PIVOT) || isnan(best) || isinf(best)) {
+                    s_ok = 0u;
+                }
+                s_pivot = pivot;
+            }
+            barrier();
+            if (s_ok == 0u) {
+                break;
+            }
+            if (s_pivot != col) {
+                if (tid >= col && tid <= dim) {
+                    float tmp = s_aug[col][tid];
+                    s_aug[col][tid] = s_aug[s_pivot][tid];
+                    s_aug[s_pivot][tid] = tmp;
+                }
+                barrier();
+            }
+            if (tid < 72u) {
+                uint r = tid / 9u;
+                uint c = tid % 9u;
+                if (r > col && r < dim && c > col && c <= dim) {
+                    float factor = s_aug[r][col] / s_aug[col][col];
+                    s_aug[r][c] -= factor * s_aug[col][c];
                 }
             }
-            float diag = s_aug[col][col];
-            for (uint row = col + 1u; row < dim; row++) {
-                float factor = s_aug[row][col] / diag;
-                s_aug[row][col] = 0.0;
-                for (uint c = col + 1u; c <= dim; c++) {
-                    s_aug[row][c] -= factor * s_aug[col][c];
-                }
-            }
+            barrier();
         }
     }
 
-    if (ok) {
+    if (tid == 0u && s_ok != 0u) {
         for (int row = int(dim) - 1; row >= 0; row--) {
             uint ur = uint(row);
             float sum = s_aug[ur][dim];
@@ -268,48 +270,48 @@ bool solve_linear_shared(uint dim) {
             }
             float scaled_val = sum / s_aug[ur][ur];
             if (isnan(scaled_val) || isinf(scaled_val)) {
-                ok = false;
+                s_ok = 0u;
                 break;
             }
             s_sol[ur] = scaled_val;
         }
-    }
-    if (ok) {
-        for (uint i = 0u; i < dim; i++) {
-            float val = s_sol[i] * s_scale[i];
-            if (isnan(val) || isinf(val)) {
-                ok = false;
-                break;
+        if (s_ok != 0u) {
+            for (uint i = 0u; i < dim; i++) {
+                float val = s_sol[i] * s_scale[i];
+                if (isnan(val) || isinf(val)) {
+                    s_ok = 0u;
+                    break;
+                }
+                s_sol[i] = val;
             }
-            s_sol[i] = val;
+        }
+        if (s_ok != 0u && dim == 6u) {
+            s_sol[6] = 0.0;
+            s_sol[7] = 0.0;
         }
     }
-    if (ok && dim == 6u) {
-        s_sol[6] = 0.0;
-        s_sol[7] = 0.0;
-    }
-    return ok;
+    barrier();
+    return s_ok != 0u;
 }
 
-bool solve_current_fit(uint preferred_model, out uint out_model) {
+bool solve_current_fit_parallel(uint tid, uint preferred_model, out uint out_model) {
     bool ok = false;
     out_model = MODEL_NONE;
     if (preferred_model == MODEL_PERSPECTIVE) {
-        save_equations_backup();
-        copy_backup_equations(8u);
-        if (solve_linear_shared(8u)) {
+        save_equations_backup_parallel(tid);
+        if (solve_linear_parallel(tid, 8u)) {
             out_model = MODEL_PERSPECTIVE;
             ok = true;
         } else {
-            copy_backup_equations(6u);
+            copy_backup_equations_parallel(tid, 6u);
         }
     } else {
-        // Копируем RHS из столбца 8 в столбец 6.
-        for (uint i = 0u; i < 6u; i++) {
-            s_aug[i][6] = s_aug[i][8];
+        if (tid < 6u) {
+            s_aug[tid][6] = s_aug[tid][8];
         }
+        barrier();
     }
-    if (!ok && solve_linear_shared(6u)) {
+    if (!ok && solve_linear_parallel(tid, 6u)) {
         out_model = MODEL_AFFINE;
         ok = true;
     }
@@ -503,6 +505,8 @@ void main() {
         float a22 = (dx1 * dv2 - dx2 * dv1) * inv_det;
         float ty  = v0 - a21 * x0 - a22 * y0;
 
+        float outlier_norm = outlier_px * inv_half;
+        float outlier_norm_sq = outlier_norm * outlier_norm;
         uint agree = 0u;
         float cost = 0.0;
         for (uint m = 0u; m < usable; m++) {
@@ -510,12 +514,13 @@ void main() {
             float qy = s_qy[m];
             float pdx = a11 * qx + a12 * qy + tx;
             float pdy = a21 * qx + a22 * qy + ty;
-            float r = half_extent * length(vec2(s_dx[m] - pdx, s_dy[m] - pdy));
-            if (r < outlier_px) {
+            float ex = s_dx[m] - pdx;
+            float ey = s_dy[m] - pdy;
+            float r2 = ex * ex + ey * ey;
+            if (r2 < outlier_norm_sq) {
                 agree += 1u;
             }
-            float rc = min(r, outlier_px);
-            cost += rc * rc;
+            cost += min(r2, outlier_norm_sq);
         }
         if (agree > best_agree || (agree == best_agree && cost < best_cost)) {
             best_agree = agree;
@@ -548,235 +553,292 @@ void main() {
         barrier();
     }
 
-    if (tid != 0u) {
-        return;
-    }
-
-    // 3. Поток 0: IRLS (10 итераций), до 3 уточнений согласных, F-критерий, ковариация и патч FusedFrame.
+    // 3. Вся группа 128 нитей параллельно ведёт IRLS (10 итераций), до 3 уточнений согласных и ковариацию.
     uint fallback_status = (solve.counts_and_flags.w != 0u) ? SOLVE_STATUS_FALLBACK_GYRO : SOLVE_STATUS_FALLBACK_RESET;
     uint win = s_best_triple[0];
     if (win == 0xffffffffu) {
-        write_diag_fallback(fallback_status, usable, 0u, s_attempted, s_req_inliers, 0.0, 0.0);
+        if (tid == 0u) {
+            write_diag_fallback(fallback_status, usable, 0u, s_attempted, s_req_inliers, 0.0, 0.0);
+        }
         return;
     }
 
+    if (tid == 0u) {
+        s_done = 0u;
+        s_cur_model = MODEL_AFFINE;
+    }
     uint wi = win & 0xffu;
     uint wj = (win >> 8u) & 0xffu;
     uint wk = (win >> 16u) & 0xffu;
-    clear_equations();
-    accumulate_obs(wi, 1.0);
-    accumulate_obs(wj, 1.0);
-    accumulate_obs(wk, 1.0);
-    mirror_equations_symmetric();
-    uint cur_model;
-    if (!solve_current_fit(MODEL_AFFINE, cur_model)) {
-        write_diag_fallback(fallback_status, usable, 0u, s_attempted, s_req_inliers, 0.0, 0.0);
+    if (tid < usable) {
+        s_obs_w[tid] = (tid == wi || tid == wj || tid == wk) ? 1.0 : 0.0;
+    }
+    barrier();
+    accumulate_obs_parallel(tid, usable);
+    uint init_model;
+    bool init_ok = solve_current_fit_parallel(tid, MODEL_AFFINE, init_model);
+    if (!init_ok) {
+        if (tid == 0u) {
+            write_diag_fallback(fallback_status, usable, 0u, s_attempted, s_req_inliers, 0.0, 0.0);
+        }
         return;
     }
-    uint win_agree = s_best_agree[0];
-    uint min_persp = solve.counts_and_flags.z;
-    cur_model = (win_agree >= min_persp) ? MODEL_PERSPECTIVE : MODEL_AFFINE;
+    if (tid == 0u) {
+        uint win_agree = s_best_agree[0];
+        s_cur_model = (win_agree >= solve.counts_and_flags.z) ? MODEL_PERSPECTIVE : MODEL_AFFINE;
+    }
+    barrier();
 
+    uint min_persp = solve.counts_and_flags.z;
     for (uint iter = 0u; iter < IRLS_ITERATIONS; iter++) {
         float c0 = s_sol[0], c1 = s_sol[1], c2 = s_sol[2], c3 = s_sol[3];
         float c4 = s_sol[4], c5 = s_sol[5], c6 = s_sol[6], c7 = s_sol[7];
-        clear_equations();
-        for (uint m = 0u; m < usable; m++) {
-            float r = residual_px_for(m, c0, c1, c2, c3, c4, c5, c6, c7, half_extent);
+        if (tid < usable) {
+            float r = residual_px_for(tid, c0, c1, c2, c3, c4, c5, c6, c7, half_extent);
+            float ow = 0.0;
             if (r < outlier_px) {
                 float u = r / outlier_px;
                 float t = 1.0 - u * u;
-                accumulate_obs(m, s_w[m] * t * t);
+                ow = s_w[tid] * t * t;
+            }
+            s_obs_w[tid] = ow;
+        }
+        barrier();
+        accumulate_obs_parallel(tid, usable);
+        uint next_model;
+        if (!solve_current_fit_parallel(tid, s_cur_model, next_model)) {
+            if (tid == 0u) {
+                s_done = 1u;
+                write_diag_fallback(fallback_status, usable, 0u, s_attempted, s_req_inliers, 0.0, 0.0);
+            }
+        } else if (tid == 0u) {
+            s_cur_model = next_model;
+            float max_delta = max(
+                max(max(abs(s_sol[0] - c0), abs(s_sol[1] - c1)), max(abs(s_sol[2] - c2), abs(s_sol[3] - c3))),
+                max(max(abs(s_sol[4] - c4), abs(s_sol[5] - c5)), max(abs(s_sol[6] - c6), abs(s_sol[7] - c7)))
+            );
+            if (iter >= 2u && max_delta < 1e-4) {
+                s_done = 2u;
             }
         }
-        mirror_equations_symmetric();
-        uint next_model;
-        if (!solve_current_fit(cur_model, next_model)) {
-            write_diag_fallback(fallback_status, usable, 0u, s_attempted, s_req_inliers, 0.0, 0.0);
+        barrier();
+        if (s_done == 1u) {
             return;
         }
-        cur_model = next_model;
-        float max_delta = max(
-            max(max(abs(s_sol[0] - c0), abs(s_sol[1] - c1)), max(abs(s_sol[2] - c2), abs(s_sol[3] - c3))),
-            max(max(abs(s_sol[4] - c4), abs(s_sol[5] - c5)), max(abs(s_sol[6] - c6), abs(s_sol[7] - c7)))
-        );
-        if (iter >= 2u && max_delta < 1e-4) {
+        if (s_done == 2u) {
             break;
         }
+    }
+    if (tid == 0u) {
+        s_done = 0u;
     }
 
     float f0 = s_sol[0], f1 = s_sol[1], f2 = s_sol[2], f3 = s_sol[3];
     float f4 = s_sol[4], f5 = s_sol[5], f6 = s_sol[6], f7 = s_sol[7];
-    uint inliers = 0u;
-    for (uint m = 0u; m < usable; m++) {
-        float r = residual_px_for(m, f0, f1, f2, f3, f4, f5, f6, f7, half_extent);
-        if (r < outlier_px) {
-            s_inlier[m] = 1u;
-            inliers += 1u;
-        } else {
-            s_inlier[m] = 0u;
-        }
+    if (tid < usable) {
+        float r = residual_px_for(tid, f0, f1, f2, f3, f4, f5, f6, f7, half_extent);
+        s_inlier[tid] = (r < outlier_px) ? 1u : 0u;
     }
+    barrier();
+    if (tid == 0u) {
+        uint cnt = 0u;
+        for (uint m = 0u; m < usable; m++) {
+            cnt += s_inlier[m];
+        }
+        s_inlier_cnt = cnt;
+    }
+    barrier();
+    uint inliers = s_inlier_cnt;
     if (inliers < 3u) {
-        write_diag_fallback(fallback_status, usable, inliers, s_attempted, s_req_inliers, 0.0, 0.0);
+        if (tid == 0u) {
+            write_diag_fallback(fallback_status, usable, inliers, s_attempted, s_req_inliers, 0.0, 0.0);
+        }
         return;
     }
 
     float sig_ratio = solve.thresholds.z;
     float noise_floor = solve.thresholds.w;
     for (uint round = 0u; round <= FINAL_REFIT_ROUNDS; round++) {
-        clear_equations();
-        for (uint m = 0u; m < usable; m++) {
-            if (s_inlier[m] != 0u) {
-                accumulate_obs(m, s_w[m]);
-            }
+        if (tid < usable) {
+            s_obs_w[tid] = (s_inlier[tid] != 0u) ? s_w[tid] : 0.0;
         }
-        mirror_equations_symmetric();
-        save_equations_backup();
+        barrier();
+        accumulate_obs_parallel(tid, usable);
+        save_equations_backup_parallel(tid);
 
         // Решаем аффинную модель и (при достаточном числе согласных) перспективную.
-        copy_backup_equations(6u);
-        bool ok_aff = solve_linear_shared(6u);
-        for (uint p = 0u; p < 8u; p++) {
-            s_sol_aff[p] = s_sol[p];
+        copy_backup_equations_parallel(tid, 6u);
+        bool ok_aff = solve_linear_parallel(tid, 6u);
+        if (tid < 8u) {
+            s_sol_aff[tid] = s_sol[tid];
         }
 
         bool ok_persp = false;
         if (inliers >= min_persp) {
-            copy_backup_equations(8u);
-            ok_persp = solve_linear_shared(8u);
-            for (uint p = 0u; p < 8u; p++) {
-                s_sol_persp[p] = s_sol[p];
+            copy_backup_equations_parallel(tid, 8u);
+            ok_persp = solve_linear_parallel(tid, 8u);
+            if (tid < 8u) {
+                s_sol_persp[tid] = s_sol[tid];
             }
         }
+        barrier();
 
         if (!ok_aff && !ok_persp) {
-            write_diag_fallback(fallback_status, usable, inliers, s_attempted, s_req_inliers, 0.0, 0.0);
+            if (tid == 0u) {
+                write_diag_fallback(fallback_status, usable, inliers, s_attempted, s_req_inliers, 0.0, 0.0);
+            }
             return;
         }
         if (ok_aff && ok_persp) {
-            float rss_aff = 0.0;
-            float rss_persp = 0.0;
-            for (uint m = 0u; m < usable; m++) {
-                if (s_inlier[m] != 0u) {
-                    float ra = residual_px_for(m, s_sol_aff[0], s_sol_aff[1], s_sol_aff[2], s_sol_aff[3], s_sol_aff[4], s_sol_aff[5], 0.0, 0.0, half_extent);
-                    float rp = residual_px_for(m, s_sol_persp[0], s_sol_persp[1], s_sol_persp[2], s_sol_persp[3], s_sol_persp[4], s_sol_persp[5], s_sol_persp[6], s_sol_persp[7], half_extent);
-                    rss_aff += ra * ra;
-                    rss_persp += rp * rp;
+            if (tid < usable) {
+                float ra = 0.0;
+                float rp = 0.0;
+                if (s_inlier[tid] != 0u) {
+                    ra = residual_px_for(tid, s_sol_aff[0], s_sol_aff[1], s_sol_aff[2], s_sol_aff[3], s_sol_aff[4], s_sol_aff[5], 0.0, 0.0, half_extent);
+                    rp = residual_px_for(tid, s_sol_persp[0], s_sol_persp[1], s_sol_persp[2], s_sol_persp[3], s_sol_persp[4], s_sol_persp[5], s_sol_persp[6], s_sol_persp[7], half_extent);
                 }
+                s_rss_aff[tid] = ra * ra;
+                s_rss_persp[tid] = rp * rp;
             }
-            float free_deg = float(2u * inliers) - 8.0;
-            float nvar = max(rss_persp / free_deg, 0.5 * noise_floor * noise_floor);
-            float f_ratio = 0.5 * (rss_aff - rss_persp) / nvar;
-            if (f_ratio >= sig_ratio) {
-                cur_model = MODEL_PERSPECTIVE;
-                for (uint p = 0u; p < 8u; p++) {
-                    s_sol[p] = s_sol_persp[p];
+            barrier();
+            if (tid == 0u) {
+                float rss_aff = 0.0;
+                float rss_persp = 0.0;
+                for (uint m = 0u; m < usable; m++) {
+                    rss_aff += s_rss_aff[m];
+                    rss_persp += s_rss_persp[m];
                 }
-            } else {
-                cur_model = MODEL_AFFINE;
-                for (uint p = 0u; p < 8u; p++) {
-                    s_sol[p] = s_sol_aff[p];
-                }
+                float free_deg = float(2u * inliers) - 8.0;
+                float nvar = max(rss_persp / free_deg, 0.5 * noise_floor * noise_floor);
+                float f_ratio = 0.5 * (rss_aff - rss_persp) / nvar;
+                s_cur_model = (f_ratio >= sig_ratio) ? MODEL_PERSPECTIVE : MODEL_AFFINE;
+            }
+            barrier();
+            if (tid < 8u) {
+                s_sol[tid] = (s_cur_model == MODEL_PERSPECTIVE) ? s_sol_persp[tid] : s_sol_aff[tid];
             }
         } else if (ok_aff) {
-            cur_model = MODEL_AFFINE;
-            for (uint p = 0u; p < 8u; p++) {
-                s_sol[p] = s_sol_aff[p];
+            if (tid == 0u) {
+                s_cur_model = MODEL_AFFINE;
+            }
+            if (tid < 8u) {
+                s_sol[tid] = s_sol_aff[tid];
             }
         } else {
-            cur_model = MODEL_PERSPECTIVE;
-            for (uint p = 0u; p < 8u; p++) {
-                s_sol[p] = s_sol_persp[p];
+            if (tid == 0u) {
+                s_cur_model = MODEL_PERSPECTIVE;
+            }
+            if (tid < 8u) {
+                s_sol[tid] = s_sol_persp[tid];
             }
         }
+        barrier();
 
         if (round == FINAL_REFIT_ROUNDS) {
             break;
         }
         float r0 = s_sol[0], r1 = s_sol[1], r2 = s_sol[2], r3 = s_sol[3];
         float r4 = s_sol[4], r5 = s_sol[5], r6 = s_sol[6], r7 = s_sol[7];
-        bool changed = false;
-        uint next_inliers = 0u;
-        for (uint m = 0u; m < usable; m++) {
-            float r = residual_px_for(m, r0, r1, r2, r3, r4, r5, r6, r7, half_extent);
-            uint keep = 0u;
-            if (r < outlier_px) {
-                keep = 1u;
-            }
-            if (keep != s_inlier[m]) {
-                changed = true;
-            }
-            s_inlier[m] = keep;
-            next_inliers += keep;
+        if (tid < usable) {
+            float r = residual_px_for(tid, r0, r1, r2, r3, r4, r5, r6, r7, half_extent);
+            uint keep = (r < outlier_px) ? 1u : 0u;
+            s_rss_aff[tid] = (keep != s_inlier[tid]) ? 1.0 : 0.0;
+            s_inlier[tid] = keep;
         }
-        inliers = next_inliers;
-        if (!changed || inliers < 3u) {
+        barrier();
+        if (tid == 0u) {
+            bool changed = false;
+            uint next_inliers = 0u;
+            for (uint m = 0u; m < usable; m++) {
+                changed = changed || (s_rss_aff[m] > 0.5);
+                next_inliers += s_inlier[m];
+            }
+            s_inlier_cnt = next_inliers;
+            s_done = (!changed || next_inliers < 3u) ? 2u : 0u;
+        }
+        barrier();
+        inliers = s_inlier_cnt;
+        if (s_done == 2u) {
             break;
         }
     }
 
     // Проверяем долю согласных и разброс по обеим осям сетки.
     if (inliers < s_req_inliers || !spans_both_axes(usable)) {
-        write_diag_fallback(fallback_status, usable, inliers, s_attempted, s_req_inliers, 0.0, 0.0);
+        if (tid == 0u) {
+            write_diag_fallback(fallback_status, usable, inliers, s_attempted, s_req_inliers, 0.0, 0.0);
+        }
         return;
     }
 
-    // Честный остаток и ковариационная ошибка у оптической оси (s_aug_backup уже содержит веса согласных).
+    // Честный остаток и ковариационная ошибка у оптической оси (`s_aug_backup` уже содержит веса согласных).
     float h0 = s_sol[0], h1 = s_sol[1], h2 = s_sol[2], h3 = s_sol[3];
     float h4 = s_sol[4], h5 = s_sol[5], h6 = s_sol[6], h7 = s_sol[7];
+    if (tid < usable) {
+        float rw = 0.0;
+        float ru = 0.0;
+        if (s_inlier[tid] != 0u) {
+            float r = residual_px_for(tid, h0, h1, h2, h3, h4, h5, h6, h7, half_extent);
+            ru = r * r;
+            rw = s_w[tid] * ru;
+        }
+        s_r2_unweighted[tid] = ru;
+        s_r2_weighted[tid] = rw;
+    }
+    if (tid < 8u) {
+        s_sol_aff[tid] = s_sol[tid];
+    }
+    barrier();
+
+    uint param_cnt = (s_cur_model == MODEL_PERSPECTIVE) ? 8u : 6u;
+    float ex = solve.half_extent_and_eval.y;
+    float ey = solve.half_extent_and_eval.z;
+    if (tid == 0u) {
+        s_row[0] = ex; s_row[1] = ey; s_row[2] = 1.0;
+        s_row[3] = 0.0; s_row[4] = 0.0; s_row[5] = 0.0;
+        s_row[6] = -ex * ex; s_row[7] = -ey * ex;
+    }
+    barrier();
+    restore_equations_with_rhs_from_row_parallel(tid, param_cnt);
+    bool cov_x_ok = solve_linear_parallel(tid, param_cnt);
+    if (tid == 0u) {
+        float lev = 0.0;
+        if (cov_x_ok) {
+            for (uint p = 0u; p < param_cnt; p++) {
+                lev += s_row[p] * s_sol[p];
+            }
+        }
+        s_best_cost[0] = lev;
+        s_row[0] = 0.0; s_row[1] = 0.0; s_row[2] = 0.0;
+        s_row[3] = ex; s_row[4] = ey; s_row[5] = 1.0;
+        s_row[6] = -ex * ey; s_row[7] = -ey * ey;
+    }
+    barrier();
+    restore_equations_with_rhs_from_row_parallel(tid, param_cnt);
+    bool cov_y_ok = solve_linear_parallel(tid, param_cnt);
+
+    if (tid != 0u) {
+        return;
+    }
     float sum_r2_unweighted = 0.0;
     float sum_r2_weighted = 0.0;
     for (uint m = 0u; m < usable; m++) {
-        if (s_inlier[m] != 0u) {
-            float r = residual_px_for(m, h0, h1, h2, h3, h4, h5, h6, h7, half_extent);
-            sum_r2_unweighted += r * r;
-            sum_r2_weighted += s_w[m] * r * r;
-        }
+        sum_r2_unweighted += s_r2_unweighted[m];
+        sum_r2_weighted += s_r2_weighted[m];
     }
-    uint param_cnt = (cur_model == MODEL_PERSPECTIVE) ? 8u : 6u;
     float free_res = float(inliers) - 0.5 * float(param_cnt);
     float honest_res = (free_res >= 1.0) ? max(sqrt(sum_r2_unweighted / free_res), noise_floor) : noise_floor;
-
     float free_var = 2.0 * float(inliers) - float(param_cnt);
     float floor_per_axis = 0.5 * noise_floor * noise_floor;
     float var_per_axis = (free_var >= 1.0) ? max(sum_r2_weighted / free_var, floor_per_axis) : floor_per_axis;
 
-    // Считаем φᵀ N⁻¹ φ в нормированной точке оптической оси (eval_nx, eval_ny).
-    float ex = solve.half_extent_and_eval.y;
-    float ey = solve.half_extent_and_eval.z;
-    // Сохраняем решение s_sol[0..8] до перезаписи solve_linear_shared.
-    for (uint p = 0u; p < 8u; p++) {
-        s_sol_aff[p] = s_sol[p];
-    }
-
-    float leverage = 0.0;
-    bool cov_ok = true;
-    // Ось X
-    s_row[0] = ex; s_row[1] = ey; s_row[2] = 1.0;
-    s_row[3] = 0.0; s_row[4] = 0.0; s_row[5] = 0.0;
-    s_row[6] = -ex * ex; s_row[7] = -ey * ex;
-    restore_equations_with_rhs_from_row(param_cnt);
-    if (solve_linear_shared(param_cnt)) {
+    float leverage = s_best_cost[0];
+    bool cov_ok = cov_x_ok && cov_y_ok;
+    if (cov_ok) {
         for (uint p = 0u; p < param_cnt; p++) {
             leverage += s_row[p] * s_sol[p];
         }
-    } else {
-        cov_ok = false;
     }
-    // Ось Y
-    s_row[0] = 0.0; s_row[1] = 0.0; s_row[2] = 0.0;
-    s_row[3] = ex; s_row[4] = ey; s_row[5] = 1.0;
-    s_row[6] = -ex * ey; s_row[7] = -ey * ey;
-    restore_equations_with_rhs_from_row(param_cnt);
-    if (solve_linear_shared(param_cnt)) {
-        for (uint p = 0u; p < param_cnt; p++) {
-            leverage += s_row[p] * s_sol[p];
-        }
-    } else {
-        cov_ok = false;
-    }
-
     float expected_err = cov_ok
         ? max(sqrt(max(var_per_axis * leverage, 0.0)) * solve.error_and_norm.x, noise_floor)
         : honest_res;
@@ -784,6 +846,7 @@ void main() {
         write_diag_fallback(fallback_status, usable, inliers, s_attempted, s_req_inliers, honest_res, expected_err);
         return;
     }
+    uint cur_model = s_cur_model;
 
     // 4. Собираем C_pix = P_from_norm * M_norm * P_to_norm, затем H_total = C_pix * Seed.
     // Заметь: в GLSL `mat3` строят по СТОЛБЦАМ, поэтому применяем `transpose` на строчные матрицы или собираем явно.

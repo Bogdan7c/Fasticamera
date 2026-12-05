@@ -704,9 +704,12 @@ mod tests {
     #[test]
     fn denoise_commands_update_effective_mode_and_respect_suppression_and_mosaic_path() {
         let mut settings = defaults();
-        assert_eq!(settings.denoise_mode, ViewfinderDenoiseMode::Bilateral5x5);
+        assert_eq!(settings.denoise_mode, ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3);
         assert_eq!(settings.denoise_alignment, ViewfinderDenoiseAlignment::GyroAndImage);
-        assert_eq!(settings.effective_denoise_mode(), ViewfinderDenoiseMode::Bilateral5x5);
+        assert_eq!(
+            settings.effective_denoise_mode(),
+            ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3
+        );
 
         assert_eq!(
             settings.apply(ViewfinderCommand::SetDenoiseMode(

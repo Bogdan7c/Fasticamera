@@ -21,6 +21,7 @@
 use std::sync::Arc;
 
 use look_contract::{LookRecipe, LookSettings, ToneBaseModel};
+use render_loop::config::{ViewfinderDenoiseAlignment, ViewfinderDenoiseMode};
 use render_loop::viewfinder::{SuppressibleGpuWork, ViewfinderDiagnostics};
 use serde::Serialize;
 
@@ -169,6 +170,8 @@ pub enum StateMismatch {
     LookNotApplied,
     /// В разделе калибровки строилась пирамида размытия фона: размытия там быть не должно (решение 261).
     BackdropBlurBuilt,
+    /// Режим или совмещение шумодава в диагностике рендера не совпали с заданием окна (10a).
+    DenoiseState,
 }
 
 /// Находит расхождения «ожидали / увидели» (чистая функция: на ней стоят тесты без рендера).
@@ -188,6 +191,16 @@ fn find_mismatches(
     }
     if latest.suppression != state.suppression {
         mismatches.push(StateMismatch::GpuWorkSuppression);
+    }
+    if state
+        .denoise_mode
+        .is_some_and(|expected| latest.denoise_effective_mode != expected)
+        || state.denoise_alignment.is_some_and(|expected_align| {
+            state.denoise_mode.is_none_or(|mode| mode != ViewfinderDenoiseMode::Off)
+                && latest.denoise_alignment != expected_align
+        })
+    {
+        mismatches.push(StateMismatch::DenoiseState);
     }
     if let Some(expected) = expected_look
         && (latest.tone_base != expected.base || *latest.look != expected.settings)
@@ -230,6 +243,8 @@ struct Reading {
     /// Значения ручек и основа, как их применил рендер (14o).
     look: Arc<LookSettings>,
     tone_base: ToneBaseModel,
+    denoise_effective_mode: ViewfinderDenoiseMode,
+    denoise_alignment: ViewfinderDenoiseAlignment,
     isp_dispatch: Option<GpuTimeMs>,
     frame_total: Option<GpuTimeMs>,
     ui_overlay_gpu: Option<GpuTimeMs>,
@@ -244,6 +259,8 @@ impl Reading {
             suppression: viewfinder.gpu_work_suppression,
             look: Arc::clone(&viewfinder.look),
             tone_base: viewfinder.tone_base,
+            denoise_effective_mode: viewfinder.denoise.effective_mode,
+            denoise_alignment: viewfinder.denoise.configured_alignment,
             isp_dispatch: GpuTimeMs::of_optional(viewfinder.gpu_time.isp_dispatch.as_ref()),
             frame_total: GpuTimeMs::of_optional(viewfinder.gpu_time.frame_total.as_ref()),
             ui_overlay_gpu: GpuTimeMs::of_optional(viewfinder.ui_overlay.gpu_time.as_ref()),

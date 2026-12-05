@@ -277,38 +277,61 @@ vec4 fhp_eval_area_box_cell(
     uint iy_start = min(uint(floor(y0f)), src_crop_ch - 1u);
     uint iy_end = min(max(uint(ceil(y1f)), iy_start + 1u), src_crop_ch);
 
-    vec4 sum_linear = vec4(0.0);
+    // Линейную нормировку и переполнение порога AWB выносим за цикл по боксу:
+    // сумма весов линейна по отсчётам, а условие пересвета монотонно по `max_raw`.
+    vec4 sum_raw = vec4(0.0);
     float sum_w = 0.0;
-    bool any_raw_sat = false;
+#ifdef FUSED_RAW_AWB
+    uvec4 max_raw = uvec4(0u);
+#endif
 
     for (uint iy = iy_start; iy < iy_end; ++iy) {
         float wy = min(float(iy + 1u), y1f) - max(float(iy), y0f);
         if (wy <= 0.0) {
             continue;
         }
+        vec4 row_raw = vec4(0.0);
+        float row_w = 0.0;
+        uint src_y = front.source_area.y + (src_crop_y0 + iy) * 2u;
         for (uint ix = ix_start; ix < ix_end; ++ix) {
             float wx = min(float(ix + 1u), x1f) - max(float(ix), x0f);
             if (wx <= 0.0) {
                 continue;
             }
-            float w = wx * wy;
-            uvec2 src_origin = front.source_area.xy + uvec2((src_crop_x0 + ix) * 2u, (src_crop_y0 + iy) * 2u);
-            uvec4 raw_cell = front_read_raw_cell(src_origin);
-            for (uint p = 0u; p < 4u; ++p) {
-                precise float sl = divide_correctly_rounded(
-                    float(raw_cell[p]) - front.black_levels[p],
-                    front.level_ranges[p]);
-                sum_linear[p] += w * sl;
+            uint src_x = front.source_area.x + (src_crop_x0 + ix) * 2u;
+            uvec4 raw_cell = front_read_raw_cell(uvec2(src_x, src_y));
+            row_raw += wx * vec4(raw_cell);
+            row_w += wx;
 #ifdef FUSED_RAW_AWB
-                if (!(max(sl, 0.0) < front.awb_thresholds.x)) {
-                    any_raw_sat = true;
-                }
+            max_raw = max(max_raw, raw_cell);
 #endif
-            }
-            sum_w += w;
+        }
+        sum_raw += wy * row_raw;
+        sum_w += wy * row_w;
+    }
+    vec4 mean_linear = vec4(0.0);
+    if (sum_w > 0.0) {
+        vec4 mean_raw = sum_raw / sum_w;
+        for (uint p = 0u; p < 4u; ++p) {
+            mean_linear[p] = divide_correctly_rounded(
+                mean_raw[p] - front.black_levels[p],
+                front.level_ranges[p]);
         }
     }
-    vec4 mean_linear = sum_w > 0.0 ? (sum_linear / sum_w) : vec4(0.0);
+    bool any_raw_sat = false;
+#ifdef FUSED_RAW_AWB
+    vec4 sat_raw_guard = front.black_levels + (front.awb_thresholds.x - 1e-4) * front.level_ranges;
+    if (sum_w > 0.0 && (front.awb_thresholds.x <= 1e-4 || any(greaterThanEqual(vec4(max_raw), sat_raw_guard)))) {
+        for (uint p = 0u; p < 4u; ++p) {
+            precise float max_sl = divide_correctly_rounded(
+                float(max_raw[p]) - front.black_levels[p],
+                front.level_ranges[p]);
+            if (!(max(max_sl, 0.0) < front.awb_thresholds.x)) {
+                any_raw_sat = true;
+            }
+        }
+    }
+#endif
     uvec2 virt_cell = cell + front.preview_cells_and_virtual.zw;
     return fhp_eval_shading_and_clip(
         virt_cell,

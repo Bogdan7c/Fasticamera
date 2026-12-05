@@ -29,12 +29,14 @@ use super::still_path::{FusedSpatialStage, ResolvedPreviewPlan, awb_layout_for_r
 use super::{FusedCreateError, FusedDenoiser, FusedOutcome, fused_outcome_of, write};
 use crate::frame::TemporalRefusal;
 
-const RAW_TIMESTAMP_POINTS: [&str; 5] = [
+const RAW_TIMESTAMP_POINTS: [&str; 7] = [
     "fused-raw-start",
-    "fused-pass1",
-    "fused-pass2",
-    "fused-pass3a",
-    "fused-pass3b",
+    "fused-pass1a-pack",
+    "fused-pass1b-hot",
+    "fused-align-inline",
+    "fused-pass2-anchor",
+    "fused-pass3a-temporal",
+    "fused-pass3b-spatial",
 ];
 
 /// Настройки прямого входа `RAW10`/`RAW16` → `CellImageDn` для [`FusedDenoiser`].
@@ -492,6 +494,12 @@ impl FusedDenoiser {
             .select_mut(preview.sampling, raw_frame.source, raw_frame.awb_mode, awb_layout);
         raw_pipe.bind(slot, &pass1_writes)?;
         raw_pipe.record_dispatch(command_buffer, slot, &[], pass1_raw_groups)?;
+        if let Some(raw_state) = self.raw.as_mut() {
+            raw_state
+                .timestamps
+                .record_point(command_buffer, slot, 1, TimestampStage::ComputeShaderDone)
+                .map_err(QualityError::Gpu)?;
+        }
 
         self.record_pass1_hot_pixels(
             command_buffer,
@@ -507,11 +515,17 @@ impl FusedDenoiser {
         if let Some(raw_state) = self.raw.as_mut() {
             raw_state
                 .timestamps
-                .record_point(command_buffer, slot, 1, TimestampStage::ComputeShaderDone)
+                .record_point(command_buffer, slot, 2, TimestampStage::ComputeShaderDone)
                 .map_err(QualityError::Gpu)?;
         }
 
         self.run_inline_alignment_stage(command_buffer, slot, is_restart, target, cells, inline_align)?;
+        if let Some(raw_state) = self.raw.as_mut() {
+            raw_state
+                .timestamps
+                .record_point(command_buffer, slot, 3, TimestampStage::ComputeShaderDone)
+                .map_err(QualityError::Gpu)?;
+        }
 
         let cell_out_binding = self
             .resources
@@ -530,7 +544,7 @@ impl FusedDenoiser {
         if let Some(raw_state) = self.raw.as_mut() {
             raw_state
                 .timestamps
-                .record_point(command_buffer, slot, 2, TimestampStage::ComputeShaderDone)
+                .record_point(command_buffer, slot, 4, TimestampStage::ComputeShaderDone)
                 .map_err(QualityError::Gpu)?;
         }
 
@@ -550,7 +564,7 @@ impl FusedDenoiser {
             if let Some(raw_state) = self.raw.as_mut() {
                 raw_state
                     .timestamps
-                    .record_point(command_buffer, slot, 3, TimestampStage::ComputeShaderDone)
+                    .record_point(command_buffer, slot, 5, TimestampStage::ComputeShaderDone)
                     .map_err(QualityError::Gpu)?;
             }
 
@@ -570,19 +584,19 @@ impl FusedDenoiser {
             if let Some(raw_state) = self.raw.as_mut() {
                 raw_state
                     .timestamps
-                    .record_point(command_buffer, slot, 4, TimestampStage::ComputeShaderDone)
+                    .record_point(command_buffer, slot, 6, TimestampStage::ComputeShaderDone)
                     .map_err(QualityError::Gpu)?;
             }
         } else {
-            // При RunupTemporalOnly Проходы 3a/3b не запускались — закрываем метки 3/4 и обновляем active ping-pong.
+            // При RunupTemporalOnly Проходы 3a/3b не запускались — закрываем метки 5/6 и обновляем active ping-pong.
             if let Some(raw_state) = self.raw.as_mut() {
                 raw_state
                     .timestamps
-                    .record_point(command_buffer, slot, 3, TimestampStage::ComputeShaderDone)
+                    .record_point(command_buffer, slot, 5, TimestampStage::ComputeShaderDone)
                     .map_err(QualityError::Gpu)?;
                 raw_state
                     .timestamps
-                    .record_point(command_buffer, slot, 4, TimestampStage::ComputeShaderDone)
+                    .record_point(command_buffer, slot, 6, TimestampStage::ComputeShaderDone)
                     .map_err(QualityError::Gpu)?;
             }
             self.latest = Some(target);

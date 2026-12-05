@@ -20,7 +20,7 @@ mod uniforms;
 
 pub use aligner::GpuImageAligner;
 pub use error::MotionVulkanError;
-pub use inline_session::{InlineAlignRequest, InlineAlignSlotReport, InlineAlignmentSession};
+pub use inline_session::{InlineAlignRequest, InlineAlignSlotReport, InlineAlignStageTimesMs, InlineAlignmentSession};
 pub use inline_uniforms::{InlineAlignDiagnostics, InlineAlignModel, InlineAlignStatus, inline_preview_align_config};
 pub use layout::{AlignmentSchedule, LevelLayout, MAX_PYRAMID_LEVELS, PyramidLayout, screen_preview_align_config};
 pub use pyramid::{GpuLumaPyramid, PyramidInput};

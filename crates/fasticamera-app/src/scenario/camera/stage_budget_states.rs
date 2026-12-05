@@ -13,6 +13,7 @@
 //! «не трогать»), поэтому их поведение не изменилось.
 
 use isp_vulkan::viewfinder::IspStageSet;
+use render_loop::config::{ViewfinderDenoiseAlignment, ViewfinderDenoiseMode};
 use render_loop::viewfinder::{GpuWorkSuppression, SuppressibleGpuWork, ViewfinderPainter};
 
 use crate::measurement_look::MeasurementLook;
@@ -56,6 +57,10 @@ pub struct WorkState {
     /// Какой вид показать на рендере (14o). `None` — строка вида не трогает: рендер показывает вид продукта и
     /// заявка сценария на вид не ставится.
     pub look: Option<MeasurementLook>,
+    /// Режим шумодава видоискателя (10a). `None` — строка режим шумодава не трогает.
+    pub denoise_mode: Option<ViewfinderDenoiseMode>,
+    /// Политика совмещения шумодава видоискателя (10a). `None` — строка совмещение не трогает.
+    pub denoise_alignment: Option<ViewfinderDenoiseAlignment>,
 }
 
 impl WorkState {
@@ -66,6 +71,8 @@ impl WorkState {
         suppression: GpuWorkSuppression::NONE,
         display: DisplayDemand::Untouched,
         look: None,
+        denoise_mode: None,
+        denoise_alignment: None,
     };
 
     fn with_look(look: MeasurementLook) -> Self {
@@ -183,6 +190,92 @@ impl RowStates {
                 },
                 cost: CostMetric::FrameTotal,
             },
+            StageBudgetRowSetting::DenoiseBilateralNoAlign => Self {
+                on: WorkState {
+                    denoise_mode: Some(ViewfinderDenoiseMode::Bilateral5x5),
+                    denoise_alignment: Some(ViewfinderDenoiseAlignment::GyroOnly),
+                    ..WorkState::PRODUCT
+                },
+                off: WorkState {
+                    suppression: GpuWorkSuppression::NONE.suppressing(SuppressibleGpuWork::ViewfinderDenoise),
+                    ..WorkState::PRODUCT
+                },
+                cost: CostMetric::FrameTotal,
+            },
+            StageBudgetRowSetting::DenoiseChromaAlign => Self {
+                on: WorkState {
+                    denoise_mode: Some(ViewfinderDenoiseMode::ChromaOnlyHalfRes),
+                    denoise_alignment: Some(ViewfinderDenoiseAlignment::GyroAndImage),
+                    ..WorkState::PRODUCT
+                },
+                off: WorkState {
+                    suppression: GpuWorkSuppression::NONE.suppressing(SuppressibleGpuWork::ViewfinderDenoise),
+                    ..WorkState::PRODUCT
+                },
+                cost: CostMetric::FrameTotal,
+            },
+            StageBudgetRowSetting::DenoiseChromaNoAlign => Self {
+                on: WorkState {
+                    denoise_mode: Some(ViewfinderDenoiseMode::ChromaOnlyHalfRes),
+                    denoise_alignment: Some(ViewfinderDenoiseAlignment::GyroOnly),
+                    ..WorkState::PRODUCT
+                },
+                off: WorkState {
+                    suppression: GpuWorkSuppression::NONE.suppressing(SuppressibleGpuWork::ViewfinderDenoise),
+                    ..WorkState::PRODUCT
+                },
+                cost: CostMetric::FrameTotal,
+            },
+            StageBudgetRowSetting::DenoiseAlignmentOnly => Self {
+                on: WorkState {
+                    denoise_mode: Some(ViewfinderDenoiseMode::Bilateral5x5),
+                    denoise_alignment: Some(ViewfinderDenoiseAlignment::GyroAndImage),
+                    ..WorkState::PRODUCT
+                },
+                off: WorkState {
+                    denoise_mode: Some(ViewfinderDenoiseMode::Bilateral5x5),
+                    denoise_alignment: Some(ViewfinderDenoiseAlignment::GyroOnly),
+                    ..WorkState::PRODUCT
+                },
+                cost: CostMetric::FrameTotal,
+            },
+            StageBudgetRowSetting::DenoiseBilateral3x3Align => Self {
+                on: WorkState {
+                    denoise_mode: Some(ViewfinderDenoiseMode::Bilateral3x3),
+                    denoise_alignment: Some(ViewfinderDenoiseAlignment::GyroAndImage),
+                    ..WorkState::PRODUCT
+                },
+                off: WorkState {
+                    suppression: GpuWorkSuppression::NONE.suppressing(SuppressibleGpuWork::ViewfinderDenoise),
+                    ..WorkState::PRODUCT
+                },
+                cost: CostMetric::FrameTotal,
+            },
+            StageBudgetRowSetting::DenoiseChroma3x3Align => Self {
+                on: WorkState {
+                    denoise_mode: Some(ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3),
+                    denoise_alignment: Some(ViewfinderDenoiseAlignment::GyroAndImage),
+                    ..WorkState::PRODUCT
+                },
+                off: WorkState {
+                    suppression: GpuWorkSuppression::NONE.suppressing(SuppressibleGpuWork::ViewfinderDenoise),
+                    ..WorkState::PRODUCT
+                },
+                cost: CostMetric::FrameTotal,
+            },
+            StageBudgetRowSetting::DenoiseSpatialDelta => Self {
+                on: WorkState {
+                    denoise_mode: Some(ViewfinderDenoiseMode::Bilateral5x5),
+                    denoise_alignment: Some(ViewfinderDenoiseAlignment::GyroAndImage),
+                    ..WorkState::PRODUCT
+                },
+                off: WorkState {
+                    denoise_mode: Some(ViewfinderDenoiseMode::ChromaOnlyHalfRes),
+                    denoise_alignment: Some(ViewfinderDenoiseAlignment::GyroAndImage),
+                    ..WorkState::PRODUCT
+                },
+                cost: CostMetric::FrameTotal,
+            },
         }
     }
 
@@ -197,6 +290,14 @@ impl RowStates {
     /// Трогает ли строка рычаг вида (заявка сценария на вид рендера).
     pub fn drives_look(&self) -> bool {
         self.on.look.is_some() || self.off.look.is_some()
+    }
+
+    /// Трогает ли строка режим или совмещение шумодава видоискателя (10a).
+    pub fn drives_denoise(&self) -> bool {
+        self.on.denoise_mode.is_some()
+            || self.on.denoise_alignment.is_some()
+            || self.off.denoise_mode.is_some()
+            || self.off.denoise_alignment.is_some()
     }
 
     /// Трогает ли строка рычаг подавления GPU (старые строки — нет, и команда `SuppressGpuWork` для них не уходит).

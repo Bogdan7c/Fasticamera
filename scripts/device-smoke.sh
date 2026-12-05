@@ -56,7 +56,7 @@
 # `preview_scale` в `render.viewfinder.preview_scale` для сценариев с камерой. По умолчанию extra не передаётся (`screen_size`, DN92).
 # --dng-mode untouched|cleaned — режим записи DNG для сценария `capture` (сессия 10 `denoise`, DN9): уходит extra'ом `dng_mode`
 # в `camera.scenarios.capture.dng_mode`.
-# --denoise-mode off|bilateral_5x5|chroma_only — режим базового шумодава для сценария `capture` (сессия 10 `denoise`): уходит
+# --denoise-mode off|chroma_only_3x3|bilateral_3x3|chroma_only_5x5|bilateral_5x5|chroma_only — режим базового шумодава для сценария `capture` (сессия 10 `denoise`): уходит
 # extra'ом `denoise_mode` в `camera.scenarios.capture.denoise_mode`.
 # --stop-app-after — после получения результата сделать am force-stop нашего пакета (иначе приложение остаётся на экране и греет
 # телефон между замерами; по умолчанию выключено). Внешнее питание отвергает замер, как и раньше.
@@ -348,8 +348,8 @@ if [[ -n "$dng_mode" && "$scenario" != "capture" ]]; then
     log_error "--dng-mode имеет смысл только для capture, а не '$scenario'"
     exit "$EXIT_USAGE"
 fi
-if [[ -n "$denoise_mode" && ! "$denoise_mode" =~ ^(off|bilateral_5x5|chroma_only)$ ]]; then
-    log_error "--denoise-mode ждёт off, bilateral_5x5 или chroma_only, а не '$denoise_mode'"
+if [[ -n "$denoise_mode" && ! "$denoise_mode" =~ ^(off|chroma_only_3x3|bilateral_3x3|chroma_only_5x5|bilateral_5x5|chroma_only)$ ]]; then
+    log_error "--denoise-mode ждёт off, chroma_only_3x3, bilateral_3x3, chroma_only_5x5 или bilateral_5x5, а не '$denoise_mode'"
     exit "$EXIT_USAGE"
 fi
 if [[ -n "$denoise_mode" && "$scenario" != "capture" ]]; then

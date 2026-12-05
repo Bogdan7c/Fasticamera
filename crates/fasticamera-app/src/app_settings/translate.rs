@@ -179,8 +179,10 @@ pub fn dng_mode_of(mode: DngModeSetting) -> DngOutputMode {
 pub fn still_denoise_mode_of(mode: DenoiseModeSetting) -> StillDenoiseMode {
     match mode {
         DenoiseModeSetting::Off => StillDenoiseMode::Off,
+        DenoiseModeSetting::ChromaOnly3x3 => StillDenoiseMode::ChromaOnlyHalfRes3x3,
+        DenoiseModeSetting::Bilateral3x3 => StillDenoiseMode::Bilateral3x3,
+        DenoiseModeSetting::ChromaOnly5x5 => StillDenoiseMode::ChromaOnlyHalfRes,
         DenoiseModeSetting::Bilateral5x5 => StillDenoiseMode::Bilateral5x5,
-        DenoiseModeSetting::ChromaOnly => StillDenoiseMode::ChromaOnlyHalfRes,
     }
 }
 
@@ -195,7 +197,7 @@ pub fn still_denoise_alignment_of(alignment: ImageAlignmentSetting) -> StillDeno
 /// Живые настройки шумодава → план снимка на момент нажатия (`runup_frames` решает конфиг рендера).
 pub fn still_denoise_plan_of(settings: DenoiseSettings) -> StillDenoisePlan {
     StillDenoisePlan {
-        mode: still_denoise_mode_of(settings.mode),
+        mode: still_denoise_mode_of(settings.photo_mode),
         alignment: still_denoise_alignment_of(settings.image_alignment),
         runup_frames: None,
     }
@@ -205,8 +207,10 @@ pub fn still_denoise_plan_of(settings: DenoiseSettings) -> StillDenoisePlan {
 pub fn denoise_mode_of(mode: DenoiseModeSetting) -> ViewfinderDenoiseMode {
     match mode {
         DenoiseModeSetting::Off => ViewfinderDenoiseMode::Off,
+        DenoiseModeSetting::ChromaOnly3x3 => ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3,
+        DenoiseModeSetting::Bilateral3x3 => ViewfinderDenoiseMode::Bilateral3x3,
+        DenoiseModeSetting::ChromaOnly5x5 => ViewfinderDenoiseMode::ChromaOnlyHalfRes,
         DenoiseModeSetting::Bilateral5x5 => ViewfinderDenoiseMode::Bilateral5x5,
-        DenoiseModeSetting::ChromaOnly => ViewfinderDenoiseMode::ChromaOnlyHalfRes,
     }
 }
 
@@ -221,7 +225,7 @@ pub fn denoise_alignment_of(alignment: ImageAlignmentSetting) -> ViewfinderDenoi
 /// Полная секция `viewfinder.denoise` из настроек пользователя.
 pub fn denoise_config_of(settings: DenoiseSettings) -> ViewfinderDenoiseConfig {
     ViewfinderDenoiseConfig {
-        mode: denoise_mode_of(settings.mode),
+        mode: denoise_mode_of(settings.preview_mode),
         alignment: denoise_alignment_of(settings.image_alignment),
     }
 }

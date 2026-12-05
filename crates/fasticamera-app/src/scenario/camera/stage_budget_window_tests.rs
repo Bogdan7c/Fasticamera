@@ -30,6 +30,8 @@ fn product_reading() -> Reading {
         suppression: GpuWorkSuppression::NONE,
         look: std::sync::Arc::new(look_contract::LookSettings::NEUTRAL),
         tone_base: look_contract::ToneBaseModel::Agx,
+        denoise_effective_mode: render_loop::config::ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3,
+        denoise_alignment: render_loop::config::ViewfinderDenoiseAlignment::GyroAndImage,
         isp_dispatch: Some(gpu_time(2.0)),
         frame_total: Some(gpu_time(3.0)),
         ui_overlay_gpu: Some(gpu_time(1.5)),
@@ -635,4 +637,38 @@ fn the_look_samples_used_by_window_tests_really_differ_from_the_product() {
     let off = wheels_recipe(StageSetting::Off);
     assert_ne!(on, off);
     assert_eq!(MeasurementLook::WheelsSample, LookRow::Wheels.on_look());
+}
+
+#[test]
+fn denoise_submode_window_accepts_exact_mode_and_alignment_and_rejects_mismatch() {
+    use render_loop::config::{ViewfinderDenoiseAlignment, ViewfinderDenoiseMode};
+
+    let mut matching = observer(
+        StageBudgetRowSetting::DenoiseChromaNoAlign,
+        StageSetting::On,
+        StageBudgetSurface::PhotoScreen,
+    );
+    let exact_reading = Reading {
+        denoise_effective_mode: ViewfinderDenoiseMode::ChromaOnlyHalfRes,
+        denoise_alignment: ViewfinderDenoiseAlignment::GyroOnly,
+        ..product_reading()
+    };
+    run_window(&mut matching, exact_reading, (0, 500, 0), (0, 800, 0), None);
+    let closed = matching.finish(quiet_thermal()).expect("окно закрыто");
+    assert_eq!(closed.condition.refusal, None);
+
+    // Несовпадающее совмещение (GyroAndImage вместо GyroOnly) обязано отвергнуть окно как `DenoiseState`.
+    let mut wrong_align = observer(
+        StageBudgetRowSetting::DenoiseChromaNoAlign,
+        StageSetting::On,
+        StageBudgetSurface::PhotoScreen,
+    );
+    let stale_align_reading = Reading {
+        denoise_effective_mode: ViewfinderDenoiseMode::ChromaOnlyHalfRes,
+        denoise_alignment: ViewfinderDenoiseAlignment::GyroAndImage,
+        ..product_reading()
+    };
+    run_window(&mut wrong_align, stale_align_reading, (0, 500, 0), (0, 800, 0), None);
+    let closed = wrong_align.finish(quiet_thermal()).expect("окно закрыто");
+    assert_eq!(mismatches_of(&closed), vec![StateMismatch::DenoiseState]);
 }

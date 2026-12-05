@@ -7,6 +7,8 @@ use settings_contract::SettingItem;
 pub enum SettingsPage {
     /// Главная страница с группами.
     Main,
+    /// Отдельный раздел «Denoise»: режимы превью/видео, снимка и совмещение.
+    Denoise,
     /// «Advanced»: качество JPEG, виньетирование, экспонометрия, папка.
     Advanced,
     /// Подстраница вариантов одного пункта (список с галочкой и пояснением).
@@ -15,7 +17,7 @@ pub enum SettingsPage {
 
 impl SettingsPage {
     /// Пункты, у которых есть подстраница вариантов. Остальные — переключатели прямо в строке.
-    pub const CHOICE_ITEMS: [SettingItem; 20] = [
+    pub const CHOICE_ITEMS: [SettingItem; 21] = [
         SettingItem::PhotoFormat,
         SettingItem::DngMode,
         SettingItem::HeifQuality,
@@ -35,13 +37,14 @@ impl SettingsPage {
         SettingItem::Metering,
         SettingItem::MediaFolder,
         SettingItem::SeriesLength,
-        SettingItem::DenoiseMode,
+        SettingItem::DenoisePreviewMode,
+        SettingItem::DenoisePhotoMode,
     ];
 
     /// Есть ли такая страница (подстраница пункта-переключателя не существует).
     pub fn exists(self) -> bool {
         match self {
-            SettingsPage::Main | SettingsPage::Advanced => true,
+            SettingsPage::Main | SettingsPage::Denoise | SettingsPage::Advanced => true,
             SettingsPage::Choice(item) => Self::CHOICE_ITEMS.contains(&item),
         }
     }

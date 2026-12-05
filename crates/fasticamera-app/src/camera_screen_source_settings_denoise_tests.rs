@@ -4,15 +4,25 @@
 use super::*;
 
 #[test]
-fn denoise_mode_and_alignment_changes_reach_the_renderer_live() {
+fn denoise_preview_and_alignment_changes_reach_renderer_without_touching_still_plan() {
     use render_loop::config::{ViewfinderDenoiseAlignment, ViewfinderDenoiseMode};
     use settings_contract::{DenoiseModeSetting, ImageAlignmentSetting};
+    use still_contract::denoise::StillDenoiseMode;
 
     let mut stand = Stand::start(memory_store());
     stand.open_settings_page();
-    stand.change(SettingChange::DenoiseMode(DenoiseModeSetting::ChromaOnly));
+    // Смена режима снимка не должна слать команду живому рендеру.
+    stand.change(SettingChange::DenoisePhotoMode(DenoiseModeSetting::Bilateral5x5));
+    assert_eq!(stand.still_plan.current().denoise.mode, StillDenoiseMode::Bilateral5x5);
+
+    stand.change(SettingChange::DenoisePreviewMode(DenoiseModeSetting::ChromaOnly5x5));
     stand.change(SettingChange::DenoiseImageAlignment(ImageAlignmentSetting::Off));
-    stand.change(SettingChange::DenoiseMode(DenoiseModeSetting::Off));
+    stand.change(SettingChange::DenoisePreviewMode(DenoiseModeSetting::Off));
+    assert_eq!(
+        stand.still_plan.current().denoise.mode,
+        StillDenoiseMode::Bilateral5x5,
+        "смена режима превью не меняет выбранный режим снимка"
+    );
 
     let adjustments = stand.render.adjustments.lock().expect("замок");
     let modes: Vec<ViewfinderDenoiseMode> = adjustments
@@ -32,7 +42,7 @@ fn denoise_mode_and_alignment_changes_reach_the_renderer_live() {
     assert_eq!(
         modes,
         vec![
-            ViewfinderDenoiseMode::Bilateral5x5,
+            ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3,
             ViewfinderDenoiseMode::ChromaOnlyHalfRes,
             ViewfinderDenoiseMode::Off,
         ]
@@ -47,7 +57,7 @@ fn denoise_mode_and_alignment_changes_reach_the_renderer_live() {
 }
 
 #[test]
-fn dng_mode_and_denoise_changes_reach_the_still_plan_live() {
+fn dng_mode_and_photo_denoise_changes_reach_the_still_plan_live() {
     use settings_contract::{DenoiseModeSetting, DngModeSetting, ImageAlignmentSetting};
     use still_contract::denoise::{DngOutputMode, StillDenoiseAlignment, StillDenoiseMode};
     use still_contract::plan::{FrameSelection, StillId};
@@ -57,11 +67,11 @@ fn dng_mode_and_denoise_changes_reach_the_still_plan_live() {
 
     let planned_before = stand.still_plan.current();
     assert_eq!(planned_before.dng_mode, DngOutputMode::Untouched);
-    assert_eq!(planned_before.denoise.mode, StillDenoiseMode::Bilateral5x5);
+    assert_eq!(planned_before.denoise.mode, StillDenoiseMode::Bilateral3x3);
     assert_eq!(planned_before.denoise.alignment, StillDenoiseAlignment::GyroAndImage);
 
     stand.change(SettingChange::DngMode(DngModeSetting::Cleaned));
-    stand.change(SettingChange::DenoiseMode(DenoiseModeSetting::ChromaOnly));
+    stand.change(SettingChange::DenoisePhotoMode(DenoiseModeSetting::ChromaOnly5x5));
     stand.change(SettingChange::DenoiseImageAlignment(ImageAlignmentSetting::Off));
 
     let planned_after = stand.still_plan.current();
@@ -92,7 +102,7 @@ fn dng_mode_and_denoise_changes_reach_the_still_plan_live() {
 
     stand.open_settings_page();
     stand.change(SettingChange::DngMode(DngModeSetting::Untouched));
-    stand.change(SettingChange::DenoiseMode(DenoiseModeSetting::Off));
+    stand.change(SettingChange::DenoisePhotoMode(DenoiseModeSetting::Off));
     let planned_off = stand.still_plan.current();
     assert_eq!(planned_off.dng_mode, DngOutputMode::Untouched);
     assert_eq!(planned_off.denoise.mode, StillDenoiseMode::Off);

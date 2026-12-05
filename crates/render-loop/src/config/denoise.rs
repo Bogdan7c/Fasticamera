@@ -1,4 +1,4 @@
-//! Конфигурация продуктового шумодава видоискателя (сессия `09`, решения `DN102`–`DN105`).
+//! Конфигурация продуктового шумодава видоискателя (сессии `09`, `10a`, решения `DN102`–`DN105`, `DN114`).
 
 use serde::{Deserialize, Serialize};
 
@@ -8,11 +8,15 @@ use serde::{Deserialize, Serialize};
 pub enum ViewfinderDenoiseMode {
     /// Шумодав выключен: работает чистый `ViewfinderFrontPass` без выделения памяти шумодава и пирамид.
     Off,
-    /// Продуктовый режим по умолчанию (`DN102`): `HotPixels + Anchored CR5 + Bilateral 5×5`.
-    #[default]
+    /// Полный двусторонний фильтр (`HotPixels + Anchored CR5 + Bilateral 5×5`).
     Bilateral5x5,
-    /// Быстрый хроматический режим (`HotPixels + Anchored CR5 + ChromaOnlyHalfRes 5×5`).
+    /// Усиленный хроматический режим (`HotPixels + Anchored CR5 + ChromaOnlyHalfRes 5×5`).
     ChromaOnlyHalfRes,
+    /// Облегчённый двусторонний фильтр (`HotPixels + Anchored CR5 + Bilateral 3×3`).
+    Bilateral3x3,
+    /// Продуктовый режим по умолчанию (`DN114`): `HotPixels + Anchored CR5 + ChromaOnlyHalfRes 3×3`.
+    #[default]
+    ChromaOnlyHalfRes3x3,
 }
 
 impl ViewfinderDenoiseMode {
@@ -48,9 +52,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_match_dn102_and_dn104() {
+    fn defaults_match_dn114_and_dn104() {
         let cfg = ViewfinderDenoiseConfig::default();
-        assert_eq!(cfg.mode, ViewfinderDenoiseMode::Bilateral5x5);
+        assert_eq!(cfg.mode, ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3);
         assert_eq!(cfg.alignment, ViewfinderDenoiseAlignment::GyroAndImage);
         assert!(cfg.mode.is_enabled());
         assert!(!ViewfinderDenoiseMode::Off.is_enabled());

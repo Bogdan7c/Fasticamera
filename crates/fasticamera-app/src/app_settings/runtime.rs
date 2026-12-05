@@ -205,7 +205,7 @@ impl SettingsRuntime {
             deliver_lens_shading(render, setting)
         });
         self.denoise_mode
-            .drive(settings.denoise.mode, |mode| deliver_denoise_mode(render, mode));
+            .drive(settings.denoise.preview_mode, |mode| deliver_denoise_mode(render, mode));
         self.denoise_alignment
             .drive(settings.denoise.image_alignment, |alignment| {
                 deliver_denoise_alignment(render, alignment)

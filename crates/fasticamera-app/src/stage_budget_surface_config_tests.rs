@@ -12,7 +12,7 @@ const ALL_SURFACES: [StageBudgetSurface; 3] = [
 #[test]
 fn every_row_is_allowed_exactly_where_the_table_says() {
     use StageBudgetSurface::{BareViewfinder, CalibrateScreen, PhotoScreen};
-    let table: [(StageBudgetRowSetting, [bool; 3]); 7] = [
+    let table: [(StageBudgetRowSetting, [bool; 3]); 14] = [
         (StageBudgetRowSetting::Stage(IspStageSetting::Tone), [true, true, true]),
         (StageBudgetRowSetting::WholeViewfinder, [true, true, true]),
         (StageBudgetRowSetting::ColorScopes, [false, false, true]),
@@ -20,6 +20,13 @@ fn every_row_is_allowed_exactly_where_the_table_says() {
         (StageBudgetRowSetting::WholeProduct, [false, true, true]),
         (StageBudgetRowSetting::Display120Hz, [true, true, true]),
         (StageBudgetRowSetting::Denoise, [true, true, true]),
+        (StageBudgetRowSetting::DenoiseBilateralNoAlign, [true, true, true]),
+        (StageBudgetRowSetting::DenoiseChromaAlign, [true, true, true]),
+        (StageBudgetRowSetting::DenoiseChromaNoAlign, [true, true, true]),
+        (StageBudgetRowSetting::DenoiseAlignmentOnly, [true, true, true]),
+        (StageBudgetRowSetting::DenoiseBilateral3x3Align, [true, true, true]),
+        (StageBudgetRowSetting::DenoiseChroma3x3Align, [true, true, true]),
+        (StageBudgetRowSetting::DenoiseSpatialDelta, [true, true, true]),
     ];
     for (row, expected) in table {
         for (surface, want) in [BareViewfinder, PhotoScreen, CalibrateScreen].into_iter().zip(expected) {

@@ -55,7 +55,8 @@ fn item_title(text: &SettingsPageText, item: SettingItem) -> &str {
         SettingItem::Metering => &items.metering,
         SettingItem::MediaFolder => &items.media_folder,
         SettingItem::SeriesLength => &items.series_length,
-        SettingItem::DenoiseMode => &items.denoise_mode,
+        SettingItem::DenoisePreviewMode => &items.denoise_preview_mode,
+        SettingItem::DenoisePhotoMode => &items.denoise_photo_mode,
         SettingItem::DenoiseImageAlignment => &items.denoise_image_alignment,
         // Сетка и уровень живут в шторке, своих страниц у них нет.
         SettingItem::Grid | SettingItem::Level => "",
@@ -66,6 +67,7 @@ fn item_title(text: &SettingsPageText, item: SettingItem) -> &str {
 fn page_title(text: &SettingsPageText, page: SettingsPage) -> &str {
     match page {
         SettingsPage::Main => &text.settings_title,
+        SettingsPage::Denoise => &text.denoise_title,
         SettingsPage::Advanced => &text.advanced_title,
         SettingsPage::Choice(item) => item_title(text, item),
     }
@@ -76,6 +78,7 @@ pub fn build_page(page: SettingsPage, parent: Option<SettingsPage>, inputs: &Pag
     let text = &inputs.config.text;
     let groups = match page {
         SettingsPage::Main => pages::main_groups(inputs),
+        SettingsPage::Denoise => pages::denoise_groups(inputs),
         SettingsPage::Advanced => pages::advanced_groups(inputs),
         SettingsPage::Choice(item) => choices::choice_groups(inputs, item),
     };

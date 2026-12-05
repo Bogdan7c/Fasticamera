@@ -151,6 +151,11 @@ fn unknown_or_closed_page_actions_are_rejected_without_changing_anything() {
     let mut screen = Screen::ready();
     let closed = screen.step(ScreenAction::SettingsPagePushed(SettingsPage::Advanced));
     assert_eq!(closed.outcome, ActionOutcome::Rejected(Rejection::SettingsPageClosed));
+    let closed_denoise = screen.step(ScreenAction::SettingsPagePushed(SettingsPage::Denoise));
+    assert_eq!(
+        closed_denoise.outcome,
+        ActionOutcome::Rejected(Rejection::SettingsPageClosed)
+    );
     let back = screen.step(ScreenAction::SettingsBackRequested);
     assert_eq!(back.outcome, ActionOutcome::Rejected(Rejection::SettingsPageClosed));
 

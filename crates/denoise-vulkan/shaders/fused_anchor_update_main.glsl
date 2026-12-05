@@ -199,20 +199,19 @@ void main() {
 
     uint lx = local_id.x;
     uint ly = local_id.y;
-    bool any_unexplained = unexplained;
     uint st;
+    uint st_or = unexplained ? 16u : 0u;
 
     vec4 sum_z = vec4(0.0);
     vec4 nb_cnt = vec4(0.0);
     uvec2 zp;
+    // При `trusted_mask == 0` в SLM лежит `(0, 0)` и `s_state == 0`, поэтому безветвевое сложение точно.
     #define FUSED_ACCUM_NB(Y, X) \
         st = s_state[Y][X]; \
-        if ((st & 15u) != 0u) { \
-            zp = s_z_half[Y][X]; \
-            sum_z += vec4(unpackHalf2x16(zp.x), unpackHalf2x16(zp.y)); \
-            nb_cnt += vec4(float(st & 1u), float((st >> 1u) & 1u), float((st >> 2u) & 1u), float((st >> 3u) & 1u)); \
-            any_unexplained = any_unexplained || ((st & 16u) != 0u); \
-        }
+        zp = s_z_half[Y][X]; \
+        sum_z += vec4(unpackHalf2x16(zp.x), unpackHalf2x16(zp.y)); \
+        nb_cnt += vec4(float(st & 1u), float((st >> 1u) & 1u), float((st >> 2u) & 1u), float((st >> 3u) & 1u)); \
+        st_or |= st;
 
     FUSED_ACCUM_NB(ly - 1u, lx - 1u);
     FUSED_ACCUM_NB(ly - 1u, lx     );
@@ -224,6 +223,7 @@ void main() {
     FUSED_ACCUM_NB(ly + 1u, lx     );
     FUSED_ACCUM_NB(ly + 1u, lx + 1u);
     #undef FUSED_ACCUM_NB
+    bool any_unexplained = (st_or & 16u) != 0u;
     vec4 patch_terms = (sum_z * sum_z) / max(nb_cnt, vec4(1.0));
     float d2_patch = dot(patch_terms, ch_mask) * inv_ch_count;
     float d2 = max(d2_cell, d2_patch);

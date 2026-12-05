@@ -30,6 +30,8 @@ pub struct LeverHistory {
     pub display: bool,
     /// Хоть раз ставилась заявка на вид рендера (14o): следующая строка без вида её снимает.
     pub look: bool,
+    /// Хоть раз менялись режим или совмещение шумодава (10a): следующая строка без них вернёт конфиг.
+    pub denoise_override: bool,
 }
 
 impl LeverHistory {
@@ -38,6 +40,7 @@ impl LeverHistory {
         self.suppression |= states.drives_suppression();
         self.display |= state.display.target_hz().is_some();
         self.look |= states.drives_look();
+        self.denoise_override |= states.drives_denoise();
     }
 }
 
@@ -69,6 +72,21 @@ pub fn apply_work_state(
             "подавление работы GPU",
             suppression.is_delivered(),
             format!("{suppression:?}"),
+        );
+    }
+    if states.drives_denoise() || history.denoise_override {
+        let product_denoise = context.gpu.render_config.viewfinder.denoise;
+        let mode = context
+            .gpu
+            .set_denoise_mode_for_scenario(state.denoise_mode.unwrap_or(product_denoise.mode));
+        record("режим шумодава", mode.is_delivered(), format!("{mode:?}"));
+        let alignment = context
+            .gpu
+            .set_denoise_alignment_for_scenario(state.denoise_alignment.unwrap_or(product_denoise.alignment));
+        record(
+            "совмещение шумодава",
+            alignment.is_delivered(),
+            format!("{alignment:?}"),
         );
     }
     match look {
@@ -123,6 +141,19 @@ pub fn restore_product_levers(context: &ScenarioContext<'_>, history: LeverHisto
         let suppression = context.gpu.suppress_gpu_work_for_scenario(product.suppression);
         if !suppression.is_delivered() {
             undelivered.push(format!("возврат подавления работы GPU: {suppression:?}"));
+        }
+    }
+    if history.denoise_override {
+        let product_denoise = context.gpu.render_config.viewfinder.denoise;
+        let mode = context.gpu.set_denoise_mode_for_scenario(product_denoise.mode);
+        if !mode.is_delivered() {
+            undelivered.push(format!("возврат режима шумодава: {mode:?}"));
+        }
+        let alignment = context
+            .gpu
+            .set_denoise_alignment_for_scenario(product_denoise.alignment);
+        if !alignment.is_delivered() {
+            undelivered.push(format!("возврат совмещения шумодава: {alignment:?}"));
         }
     }
 }

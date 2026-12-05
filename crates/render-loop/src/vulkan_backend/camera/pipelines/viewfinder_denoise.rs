@@ -1,7 +1,7 @@
 //! Владелец продуктового GPU-шумодава живого видоискателя (`FusedDenoiser` + `MotionBridge`, сессия `09`).
 //!
 //! Обеспечивает:
-//! * Ленивое создание `FusedDenoiser` с профилем [`FusedPipelineProfile::ViewfinderRaw`] (18 пайплайнов)
+//! * Ленивое создание `FusedDenoiser` с профилем [`FusedPipelineProfile::ViewfinderRaw`] (20 пайплайнов)
 //!   под ёмкость превью (`plan.capacity_cells * 2` для `ScreenSize`, `valid_area` для `FullSensor`).
 //! * Безопасный вывод объектов GPU из обращения через слотовый учёт (`retiring` + `slots_in_use`), чтобы
 //!   `FusedDenoiser` никогда не уничтожался, пока ранний слот кольца кадров ещё на GPU (`VUID-vkDestroyPipeline-00765`).
@@ -563,6 +563,8 @@ fn spatial_mode_of(mode: ViewfinderDenoiseMode) -> Option<FusedSpatialMode> {
         ViewfinderDenoiseMode::Off => None,
         ViewfinderDenoiseMode::Bilateral5x5 => Some(FusedSpatialMode::Bilateral5x5),
         ViewfinderDenoiseMode::ChromaOnlyHalfRes => Some(FusedSpatialMode::ChromaOnlyHalfRes),
+        ViewfinderDenoiseMode::Bilateral3x3 => Some(FusedSpatialMode::Bilateral3x3),
+        ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3 => Some(FusedSpatialMode::ChromaOnlyHalfRes3x3),
     }
 }
 

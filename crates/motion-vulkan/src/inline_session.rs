@@ -31,7 +31,43 @@ use crate::uniforms::{
     AlignDispatchParams, TILE_RESULT_BYTES, encode_align_params, encode_downsample_push, encode_pyramid_params,
 };
 
-const INLINE_TIMESTAMP_POINTS: [&str; 4] = ["inline-align-start", "inline-pyr-noise", "inline-lk", "inline-solve"];
+const INLINE_TIMESTAMP_POINTS: [&str; 6] = [
+    "inline-align-start",
+    "inline-pyr-base",
+    "inline-pyr-down",
+    "inline-noise-hist",
+    "inline-lk",
+    "inline-solve",
+];
+
+/// Длительности отдельных проходов встроенного GPU-совмещения на кадр, мс.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InlineAlignStageTimesMs {
+    pub pyr_base_ms: f32,
+    pub pyr_down_ms: f32,
+    pub noise_hist_ms: f32,
+    pub lk_ms: f32,
+    pub solve_ms: f32,
+}
+
+impl InlineAlignStageTimesMs {
+    /// Суммарное время всех проходов встроенного выравнивания, мс.
+    pub fn total_ms(&self) -> f32 {
+        self.pyr_base_ms + self.pyr_down_ms + self.noise_hist_ms + self.lk_ms + self.solve_ms
+    }
+
+    /// Переводит длительности подотрезков в `[Duration; 5]` (база пирамиды, даунсэмпл, шум, LK, решатель).
+    pub fn to_durations(&self) -> [Duration; 5] {
+        let to_dur = |ms: f32| Duration::from_secs_f64(f64::from(ms.max(0.0)) * 1e-3);
+        [
+            to_dur(self.pyr_base_ms),
+            to_dur(self.pyr_down_ms),
+            to_dur(self.noise_hist_ms),
+            to_dur(self.lk_ms),
+            to_dur(self.solve_ms),
+        ]
+    }
+}
 
 /// Запрос записи встроенного выравнивания для одного кадра.
 #[derive(Debug, Clone, Copy)]
@@ -55,8 +91,8 @@ pub struct InlineAlignRequest {
 pub struct InlineAlignSlotReport {
     /// Время чисто на GPU (пирамида + шум + LK + решатель), если очередь поддерживает метки времени.
     pub gpu_time: Option<Duration>,
-    /// Длительности подотрезков `[pyr_noise, lk, solve]`, мс (если очередь поддерживает метки).
-    pub stage_times_ms: Option<[f32; 3]>,
+    /// Длительности подотрезков встроенного выравнивания, мс (если очередь поддерживает метки).
+    pub stage_times_ms: Option<InlineAlignStageTimesMs>,
     /// Диагностика решателя (`None`, если кадр был опорой/перезапуском без подгонки).
     pub solver: Option<InlineAlignDiagnostics>,
 }
@@ -229,6 +265,7 @@ impl InlineAlignmentSession {
         record_cell_pyramid_and_noise(
             &self.context,
             &mut self.pipelines,
+            &mut self.timestamps,
             command_buffer,
             frame_slot,
             &layout,
@@ -238,7 +275,7 @@ impl InlineAlignmentSession {
             tile_count,
         )?;
 
-        for pt in 1..=3 {
+        for pt in 4..=5 {
             self.timestamps
                 .record_point(command_buffer, frame_slot, pt, TimestampStage::ComputeShaderDone)
                 .map_err(MotionVulkanError::Gpu)?;
@@ -307,6 +344,7 @@ impl InlineAlignmentSession {
         record_cell_pyramid_and_noise(
             &self.context,
             &mut self.pipelines,
+            &mut self.timestamps,
             command_buffer,
             frame_slot,
             &layout,
@@ -315,9 +353,6 @@ impl InlineAlignmentSession {
             NoiseHistTarget::SlotPair,
             tile_count,
         )?;
-        self.timestamps
-            .record_point(command_buffer, frame_slot, 1, TimestampStage::ComputeShaderDone)
-            .map_err(MotionVulkanError::Gpu)?;
         record_compute_pass_dependency(&self.context, command_buffer);
 
         let align_bytes = encode_align_params(&AlignDispatchParams {
@@ -371,7 +406,7 @@ impl InlineAlignmentSession {
             },
         )?;
         self.timestamps
-            .record_point(command_buffer, frame_slot, 2, TimestampStage::ComputeShaderDone)
+            .record_point(command_buffer, frame_slot, 4, TimestampStage::ComputeShaderDone)
             .map_err(MotionVulkanError::Gpu)?;
         record_compute_pass_dependency(&self.context, command_buffer);
 
@@ -416,7 +451,7 @@ impl InlineAlignmentSession {
         slot.solve_diag.record_compute_write_to_host_read(command_buffer);
 
         self.timestamps
-            .record_point(command_buffer, frame_slot, 3, TimestampStage::ComputeShaderDone)
+            .record_point(command_buffer, frame_slot, 5, TimestampStage::ComputeShaderDone)
             .map_err(MotionVulkanError::Gpu)?;
 
         slot.pending_is_restart = false;
@@ -438,12 +473,12 @@ impl InlineAlignmentSession {
 
         let (gpu_time, stage_times_ms) = match self.timestamps.try_collect(frame_slot)? {
             TimestampCollect::Ready(spans) => {
-                let stages = (spans.spans.len() >= 3).then(|| {
-                    [
-                        spans.spans[0].duration_ns as f32 * 1e-6,
-                        spans.spans[1].duration_ns as f32 * 1e-6,
-                        spans.spans[2].duration_ns as f32 * 1e-6,
-                    ]
+                let stages = (spans.spans.len() >= 5).then(|| InlineAlignStageTimesMs {
+                    pyr_base_ms: spans.spans[0].duration_ns as f32 * 1e-6,
+                    pyr_down_ms: spans.spans[1].duration_ns as f32 * 1e-6,
+                    noise_hist_ms: spans.spans[2].duration_ns as f32 * 1e-6,
+                    lk_ms: spans.spans[3].duration_ns as f32 * 1e-6,
+                    solve_ms: spans.spans[4].duration_ns as f32 * 1e-6,
                 });
                 (Some(Duration::from_nanos(spans.total_ns)), stages)
             }
@@ -525,6 +560,7 @@ fn ensure_pyramid_slot(
 fn record_cell_pyramid_and_noise(
     context: &GpuContext,
     pipelines: &mut InlinePipelines,
+    timestamps: &mut GpuTimestamps,
     command_buffer: vk::CommandBuffer,
     frame_slot: usize,
     layout: &PyramidLayout,
@@ -570,6 +606,9 @@ fn record_cell_pyramid_and_noise(
     pipelines
         .base_cell_dn_l2
         .record_dispatch(command_buffer, frame_slot, &[], base_groups)?;
+    timestamps
+        .record_point(command_buffer, frame_slot, 1, TimestampStage::ComputeShaderDone)
+        .map_err(MotionVulkanError::Gpu)?;
     record_compute_pass_dependency(context, command_buffer);
 
     // Даунсэмпл L2 -> L3 -> L4 и декодирование MAD-шума идут над непересекающимися буферами.
@@ -597,6 +636,9 @@ fn record_cell_pyramid_and_noise(
             }
         }
     }
+    timestamps
+        .record_point(command_buffer, frame_slot, 2, TimestampStage::ComputeShaderDone)
+        .map_err(MotionVulkanError::Gpu)?;
 
     pipelines.tile_noise_from_hist.bind(
         frame_slot,
@@ -630,6 +672,9 @@ fn record_cell_pyramid_and_noise(
             z: 1,
         },
     )?;
+    timestamps
+        .record_point(command_buffer, frame_slot, 3, TimestampStage::ComputeShaderDone)
+        .map_err(MotionVulkanError::Gpu)?;
     Ok(())
 }
 

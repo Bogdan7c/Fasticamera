@@ -534,7 +534,7 @@ impl FusedPipelines {
         let (raw_hot_pack, spatial_cell) = if with_raw {
             (
                 Some(RawHotPackPipelines::new(context, frame_slots)?),
-                Some(SpatialModeSet::new(context, frame_slots, false, all)?),
+                Some(SpatialModeSet::new(context, frame_slots, false, true)?),
             )
         } else {
             (None, None)

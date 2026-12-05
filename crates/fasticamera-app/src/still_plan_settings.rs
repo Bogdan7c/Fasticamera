@@ -37,7 +37,7 @@ pub struct StillPlanSettings {
 }
 
 impl Default for StillPlanSettings {
-    /// Прежнее поведение приложения (живой шумодав видоискателя по умолчанию — `Bilateral5x5 + GyroAndImage`).
+    /// По умолчанию снимок использует `Bilateral3x3 + GyroAndImage` (`DN114`).
     fn default() -> Self {
         Self {
             quality: StillQuality::default(),
@@ -46,7 +46,7 @@ impl Default for StillPlanSettings {
             lens_shading: PlannedLensShading::default(),
             dng_mode: DngOutputMode::Untouched,
             denoise: StillDenoisePlan {
-                mode: StillDenoiseMode::Bilateral5x5,
+                mode: StillDenoiseMode::Bilateral3x3,
                 alignment: StillDenoiseAlignment::GyroAndImage,
                 runup_frames: None,
             },

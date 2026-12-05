@@ -19,6 +19,7 @@ mod denoise_fused;
 mod denoise_fused_fast;
 mod denoise_fused_video;
 mod denoise_fused_video_fast;
+mod denoise_profile;
 mod denoise_screen;
 mod isp_ablation;
 mod isp_tuning;
@@ -28,6 +29,7 @@ mod motion_align;
 mod plane_cut;
 mod plane_cut_awb;
 
+pub use denoise_profile::{BenchHotPixels, BenchInlineAlignment, DenoiseProfileVariant};
 pub use motion_align::{MotionAlignResolution, MotionAlignVariant};
 mod scene_probe;
 mod scopes_ablation;
@@ -245,11 +247,13 @@ pub enum WorkloadGroup {
     DenoiseFusedVideoFast,
     /// Превью под размер экрана 1080×1440 (`denoise` 08c, решение `218`): `AreaBox` + `K_eff` в `FusedDenoiser`.
     DenoiseScreen,
+    /// Постадийное профилирование проходов `FusedDenoiser` + `InlineAlignmentSession` (`denoise` 10a).
+    DenoiseProfile,
 }
 
 impl WorkloadGroup {
     /// Все группы.
-    pub const ALL: [WorkloadGroup; 34] = [
+    pub const ALL: [WorkloadGroup; 35] = [
         Self::Baseline,
         Self::UiAblation,
         Self::IspAblation,
@@ -284,6 +288,7 @@ impl WorkloadGroup {
         Self::DenoiseFusedVideo,
         Self::DenoiseFusedVideoFast,
         Self::DenoiseScreen,
+        Self::DenoiseProfile,
     ];
 
     /// Имя группы в конфиге и флаге.
@@ -323,6 +328,7 @@ impl WorkloadGroup {
             Self::DenoiseFusedVideo => "denoise_fused_video",
             Self::DenoiseFusedVideoFast => "denoise_fused_video_fast",
             Self::DenoiseScreen => "denoise_screen",
+            Self::DenoiseProfile => "denoise_profile",
         }
     }
 
@@ -349,7 +355,8 @@ impl WorkloadGroup {
             | Self::DenoiseFusedFast
             | Self::DenoiseFusedVideo
             | Self::DenoiseFusedVideoFast
-            | Self::DenoiseScreen => true,
+            | Self::DenoiseScreen
+            | Self::DenoiseProfile => true,
             Self::Baseline
             | Self::UiAblation
             | Self::IspAblation
@@ -429,6 +436,8 @@ pub enum WorkloadKind {
     FusedRawViewfinder { mode: FusedViewfinderBenchMode },
     /// Превью под размер экрана 1080×1440 (сессия `08c`, решение `218`): `AreaBox` + `K_eff` в `FusedDenoiser`.
     ScreenPreviewViewfinder { mode: FusedViewfinderBenchMode },
+    /// Постадийное профилирование живого шумодава + встроенного GPU-совмещения (сессия `10a`).
+    DenoiseProfile { variant: DenoiseProfileVariant },
 }
 
 /// Сэмплер временной истории для каталога `denoise_fused` (без зависимости от GPU).
@@ -562,7 +571,7 @@ const fn without(stage: AblatedStage) -> WorkloadKind {
 /// Все работы стенда в порядке прогона по умолчанию.
 /// Таблицы групп в порядке каталога. Строки каждой группы лежат в своём модуле (`catalog/<группа>.rs`): каталог
 /// растёт с каждым опытом, а один файл на все группы перерос предел размера модуля.
-const GROUP_TABLES: [&[CatalogEntry]; 33] = [
+const GROUP_TABLES: [&[CatalogEntry]; 34] = [
     baseline::ENTRIES,
     ui_ablation::ENTRIES,
     isp_ablation::ENTRIES,
@@ -596,6 +605,7 @@ const GROUP_TABLES: [&[CatalogEntry]; 33] = [
     denoise_fused_video::ENTRIES,
     denoise_fused_video_fast::ENTRIES,
     denoise_screen::ENTRIES,
+    denoise_profile::ENTRIES,
 ];
 
 /// Все работы каталога в порядке каталога (группа за группой).

@@ -173,6 +173,8 @@ impl ViewfinderDenoiseReport {
             ViewfinderDenoiseMode::Off => "off",
             ViewfinderDenoiseMode::Bilateral5x5 => "bilateral_5x5",
             ViewfinderDenoiseMode::ChromaOnlyHalfRes => "chroma_only_half_res",
+            ViewfinderDenoiseMode::Bilateral3x3 => "bilateral_3x3",
+            ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3 => "chroma_only_half_res_3x3",
         };
         let align_name = |alignment: ViewfinderDenoiseAlignment| match alignment {
             ViewfinderDenoiseAlignment::GyroAndImage => "gyro_and_image",

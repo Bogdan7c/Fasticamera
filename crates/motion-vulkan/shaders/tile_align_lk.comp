@@ -368,9 +368,13 @@ void main() {
             uint iw = tw - 2u;
             uint ih = th - 2u;
             uint inner = iw * ih;
+            uint lx = tid % iw;
+            uint ly = tid / iw;
+            uint step_y = 128u / iw;
+            uint step_x = 128u - step_y * iw;
             for (uint k = tid; k < inner; k += 128u) {
-                uint x = tx0 + 1u + (k % iw);
-                uint y = ty0 + 1u + (k / iw);
+                uint x = tx0 + 1u + lx;
+                uint y = ty0 + 1u + ly;
                 uint idx = off + y * w + x;
                 float gx = 0.5 * (tgt_pyr.pixels[idx + 1u] - tgt_pyr.pixels[idx - 1u]);
                 float gy = 0.5 * (tgt_pyr.pixels[idx + w] - tgt_pyr.pixels[idx - w]);
@@ -378,6 +382,12 @@ void main() {
                 l_xy += gx * gy;
                 l_yy += gy * gy;
                 l_sum += tgt_pyr.pixels[idx];
+                lx += step_x;
+                ly += step_y;
+                if (lx >= iw) {
+                    lx -= iw;
+                    ly += 1u;
+                }
             }
         }
         s_red[0][tid] = l_xx;
@@ -450,15 +460,25 @@ void main() {
         float r_xx = 0.0;
         float r_xy = 0.0;
         float r_yy = 0.0;
+        uint r_lx = tid % r_iw;
+        uint r_ly = tid / r_iw;
+        uint r_step_y = 128u / r_iw;
+        uint r_step_x = 128u - r_step_y * r_iw;
         for (uint k = tid; k < r_inner; k += 128u) {
-            uint x = uint(s_rx0) + 1u + (k % r_iw);
-            uint y = uint(s_ry0) + 1u + (k / r_iw);
+            uint x = uint(s_rx0) + 1u + r_lx;
+            uint y = uint(s_ry0) + 1u + r_ly;
             uint idx = off + y * w + x;
             float gx = 0.5 * (ref_pyr.pixels[idx + 1u] - ref_pyr.pixels[idx - 1u]);
             float gy = 0.5 * (ref_pyr.pixels[idx + w] - ref_pyr.pixels[idx - w]);
             r_xx += gx * gx;
             r_xy += gx * gy;
             r_yy += gy * gy;
+            r_lx += r_step_x;
+            r_ly += r_step_y;
+            if (r_lx >= r_iw) {
+                r_lx -= r_iw;
+                r_ly += 1u;
+            }
         }
         s_red[0][tid] = r_xx;
         s_red[1][tid] = r_xy;
@@ -497,10 +517,22 @@ void main() {
         uint th = s_ty1 - s_ty0;
         uint area = tw * th;
         float l_sum = 0.0;
-        for (uint k = tid; k < area; k += 128u) {
-            uint x = s_tx0 + (k % tw);
-            uint y = s_ty0 + (k / tw);
-            l_sum += tgt_pyr.pixels[s_lvl_off + y * s_lvl_w + x];
+        if (tw > 0u && th > 0u) {
+            uint lx = tid % tw;
+            uint ly = tid / tw;
+            uint step_y = 128u / tw;
+            uint step_x = 128u - step_y * tw;
+            for (uint k = tid; k < area; k += 128u) {
+                uint x = s_tx0 + lx;
+                uint y = s_ty0 + ly;
+                l_sum += tgt_pyr.pixels[s_lvl_off + y * s_lvl_w + x];
+                lx += step_x;
+                ly += step_y;
+                if (lx >= tw) {
+                    lx -= tw;
+                    ly += 1u;
+                }
+            }
         }
         s_red[0][tid] = l_sum;
         reduce_14(tid, 1u);
@@ -539,12 +571,19 @@ void main() {
         uint area = tw * th;
         float half_w = float(tw) * 0.5;
         float half_h = float(th) * 0.5;
+        float inv_lvl_scale = 1.0 / lvl_scale;
+        float inv_half_w = 1.0 / max(half_w, 0.5);
+        float inv_half_h = 1.0 / max(half_h, 0.5);
+        uint start_lx = (tw > 0u) ? (tid % tw) : 0u;
+        uint start_ly = (tw > 0u) ? (tid / tw) : 0u;
+        uint step_y = (tw > 0u) ? (128u / tw) : 0u;
+        uint step_x = (tw > 0u) ? (128u - step_y * tw) : 0u;
         float max_off_lvl = max(float(min(tw, th)), MAX_STEP_LEVEL_PX);
         float lvl_sigma = ref_base_sigma / exp2(float(lvl));
         float lvl_var = lvl_sigma * lvl_sigma;
 
-        float off_u = s_off_buf_x / lvl_scale;
-        float off_v = s_off_buf_y / lvl_scale;
+        float off_u = s_off_buf_x * inv_lvl_scale;
+        float off_v = s_off_buf_y * inv_lvl_scale;
         float gain_c = s_gain;
         float bias_c = s_bias;
         float ramp_x_c = s_ramp_x;
@@ -559,57 +598,63 @@ void main() {
             float h44 = 0.0, h45 = 0.0, h55 = 0.0;
             float vis = 0.0;
 
+            uint lx = start_lx;
+            uint ly = start_ly;
             for (uint k = tid; k < area; k += 128u) {
-                uint lx = k % tw;
-                uint ly = k / tw;
                 uint x = tx0 + lx;
                 uint y = ty0 + ly;
                 vec2 tgt_rel = vec2((float(x) + 0.5) * lvl_scale, (float(y) + 0.5) * lvl_scale);
                 vec2 ref_rel = seed_map(tgt_rel);
-                vec2 base_uv = ref_rel / lvl_scale - 0.5;
+                vec2 base_uv = ref_rel * inv_lvl_scale - 0.5;
 
                 float r_val, gu, gv, fu, fv;
-                if (!sample_ref_bilinear(off, w, h, base_uv.x + off_u, base_uv.y + off_v, r_val, gu, gv, fu, fv)) {
-                    continue;
+                bool hit = sample_ref_bilinear(off, w, h, base_uv.x + off_u, base_uv.y + off_v, r_val, gu, gv, fu, fv);
+                if (hit) {
+                    float xi = (float(lx) + 0.5 - half_w) * inv_half_w;
+                    float eta = (float(ly) + 0.5 - half_h) * inv_half_h;
+                    float g_pix = gain_c + ramp_x_c * xi + ramp_y_c * eta;
+                    float t_val = tgt_pyr.pixels[off + y * w + x];
+                    float res = g_pix * r_val + bias_c - t_val;
+
+                    float j0 = g_pix * gu;
+                    float j1 = g_pix * gv;
+                    float j2 = (r_val - c0) * inv_scale;
+                    float j3 = 1.0;
+                    float j4 = r_val * xi * inv_scale;
+                    float j5 = r_val * eta * inv_scale;
+
+                    g0 += j0 * res;
+                    g1 += j1 * res;
+                    g2 += j2 * res;
+                    g3 += j3 * res;
+                    g4 += j4 * res;
+                    g5 += j5 * res;
+
+                    float wu = interp_noise_weight(fu);
+                    float wv = interp_noise_weight(fv);
+                    float su = 4.0 * fu - 2.0;
+                    float sv = 4.0 * fv - 2.0;
+                    float gg_var = g_pix * g_pix * lvl_var;
+                    float g_noise = g_pix * lvl_var * wu * wv * inv_scale;
+                    g0 -= 0.5 * gg_var * su * wv;
+                    g1 -= 0.5 * gg_var * sv * wu;
+                    g2 -= g_noise;
+                    g4 -= g_noise * xi;
+                    g5 -= g_noise * eta;
+
+                    h00 += j0 * j0; h01 += j0 * j1; h02 += j0 * j2; h03 += j0 * j3; h04 += j0 * j4; h05 += j0 * j5;
+                    h11 += j1 * j1; h12 += j1 * j2; h13 += j1 * j3; h14 += j1 * j4; h15 += j1 * j5;
+                    h22 += j2 * j2; h23 += j2 * j3; h24 += j2 * j4; h25 += j2 * j5;
+                    h33 += j3 * j3; h34 += j3 * j4; h35 += j3 * j5;
+                    h44 += j4 * j4; h45 += j4 * j5; h55 += j5 * j5;
+                    vis += 1.0;
                 }
-                float xi = (float(lx) + 0.5 - half_w) / half_w;
-                float eta = (float(ly) + 0.5 - half_h) / half_h;
-                float g_pix = gain_c + ramp_x_c * xi + ramp_y_c * eta;
-                float t_val = tgt_pyr.pixels[off + y * w + x];
-                float res = g_pix * r_val + bias_c - t_val;
-
-                float j0 = g_pix * gu;
-                float j1 = g_pix * gv;
-                float j2 = (r_val - c0) * inv_scale;
-                float j3 = 1.0;
-                float j4 = r_val * xi * inv_scale;
-                float j5 = r_val * eta * inv_scale;
-
-                g0 += j0 * res;
-                g1 += j1 * res;
-                g2 += j2 * res;
-                g3 += j3 * res;
-                g4 += j4 * res;
-                g5 += j5 * res;
-
-                float wu = interp_noise_weight(fu);
-                float wv = interp_noise_weight(fv);
-                float su = 4.0 * fu - 2.0;
-                float sv = 4.0 * fv - 2.0;
-                float gg_var = g_pix * g_pix * lvl_var;
-                float g_noise = g_pix * lvl_var * wu * wv * inv_scale;
-                g0 -= 0.5 * gg_var * su * wv;
-                g1 -= 0.5 * gg_var * sv * wu;
-                g2 -= g_noise;
-                g4 -= g_noise * xi;
-                g5 -= g_noise * eta;
-
-                h00 += j0 * j0; h01 += j0 * j1; h02 += j0 * j2; h03 += j0 * j3; h04 += j0 * j4; h05 += j0 * j5;
-                h11 += j1 * j1; h12 += j1 * j2; h13 += j1 * j3; h14 += j1 * j4; h15 += j1 * j5;
-                h22 += j2 * j2; h23 += j2 * j3; h24 += j2 * j4; h25 += j2 * j5;
-                h33 += j3 * j3; h34 += j3 * j4; h35 += j3 * j5;
-                h44 += j4 * j4; h45 += j4 * j5; h55 += j5 * j5;
-                vis += 1.0;
+                lx += step_x;
+                ly += step_y;
+                if (lx >= tw) {
+                    lx -= tw;
+                    ly += 1u;
+                }
             }
 
             s_red[0][tid] = g0;  s_red[1][tid] = g1;  s_red[2][tid] = g2;  s_red[3][tid] = g3;
@@ -774,9 +819,13 @@ void main() {
             float half_h = float(th) * 0.5;
             vec2 off_lvl = vec2(s_off_buf_x / s_lvl_scale, s_off_buf_y / s_lvl_scale);
             float g2 = s_gain * s_gain;
+            uint lx = tid % iw;
+            uint ly = tid / iw;
+            uint step_y = 128u / iw;
+            uint step_x = 128u - step_y * iw;
             for (uint k = tid; k < inner; k += 128u) {
-                uint x = s_tx0 + 1u + (k % iw);
-                uint y = s_ty0 + 1u + (k / iw);
+                uint x = s_tx0 + 1u + lx;
+                uint y = s_ty0 + 1u + ly;
                 float rc, fu, fv, rl, rr, ra, rb, d1, d2;
                 bool ok = eval_residual_at(x, y, s_tx0, s_ty0, half_w, half_h, s_lvl_w, s_lvl_h, s_lvl_off, s_lvl_scale, off_lvl, s_gain, s_bias, s_ramp_x, s_ramp_y, rc, fu, fv)
                     && eval_residual_at(x - 1u, y, s_tx0, s_ty0, half_w, half_h, s_lvl_w, s_lvl_h, s_lvl_off, s_lvl_scale, off_lvl, s_gain, s_bias, s_ramp_x, s_ramp_y, rl, d1, d2)
@@ -790,6 +839,12 @@ void main() {
                     float ny = abs(ra - 2.0 * rc + rb) * inversesqrt(along_y);
                     atomicAdd(s_hist[encode_hist_bin(nx)], 1u);
                     atomicAdd(s_hist[encode_hist_bin(ny)], 1u);
+                }
+                lx += step_x;
+                ly += step_y;
+                if (lx >= iw) {
+                    lx -= iw;
+                    ly += 1u;
                 }
             }
         }

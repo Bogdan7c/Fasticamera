@@ -122,6 +122,20 @@ pub enum StageBudgetRowSetting {
     Display120Hz,
     /// Цена продуктового шумодава видоискателя (denoise 09): A = продукт (включён), B = подавлен (`ViewfinderDenoise`).
     Denoise,
+    /// Цена двустороннего фильтра без GPU-совмещения (10a): A = `Bilateral5x5 + GyroOnly`, B = подавлен.
+    DenoiseBilateralNoAlign,
+    /// Цена полуразрешающей хромы с GPU-совмещением (10a): A = `ChromaOnlyHalfRes + GyroAndImage`, B = подавлен.
+    DenoiseChromaAlign,
+    /// Цена полуразрешающей хромы без GPU-совмещения (10a): A = `ChromaOnlyHalfRes + GyroOnly`, B = подавлен.
+    DenoiseChromaNoAlign,
+    /// Чистая дельта GPU-совмещения (10a): A = `Bilateral5x5 + GyroAndImage`, B = `Bilateral5x5 + GyroOnly`.
+    DenoiseAlignmentOnly,
+    /// Цена двустороннего фильтра 3×3 с GPU-совмещением (10a): A = `Bilateral3x3 + GyroAndImage`, B = подавлен.
+    DenoiseBilateral3x3Align,
+    /// Цена полуразрешающей хромы 3×3 с GPU-совмещением (10a): A = `ChromaOnlyHalfRes3x3 + GyroAndImage`, B = подавлен.
+    DenoiseChroma3x3Align,
+    /// Дельта пространственного фильтра (10a): A = `Bilateral5x5 + GyroAndImage`, B = `ChromaOnlyHalfRes + GyroAndImage`.
+    DenoiseSpatialDelta,
     /// Цена вида (14o): основа, слой вида, колёса, тон; что в окнах A и B — в [`LookRow`](crate::look_row::LookRow).
     Look(crate::look_row::LookRow),
 }
@@ -146,6 +160,13 @@ impl StageBudgetRowSetting {
             Self::WholeProduct,
             Self::Display120Hz,
             Self::Denoise,
+            Self::DenoiseBilateralNoAlign,
+            Self::DenoiseChromaAlign,
+            Self::DenoiseChromaNoAlign,
+            Self::DenoiseAlignmentOnly,
+            Self::DenoiseBilateral3x3Align,
+            Self::DenoiseChroma3x3Align,
+            Self::DenoiseSpatialDelta,
         ]);
         rows.extend(crate::look_row::LookRow::ALL.into_iter().map(Self::Look));
         rows
@@ -161,6 +182,13 @@ impl StageBudgetRowSetting {
             Self::WholeProduct => "whole_product",
             Self::Display120Hz => "display_120hz",
             Self::Denoise => "denoise",
+            Self::DenoiseBilateralNoAlign => "denoise_bilateral_no_align",
+            Self::DenoiseChromaAlign => "denoise_chroma_align",
+            Self::DenoiseChromaNoAlign => "denoise_chroma_no_align",
+            Self::DenoiseAlignmentOnly => "denoise_alignment_only",
+            Self::DenoiseBilateral3x3Align => "denoise_bilateral_3x3_align",
+            Self::DenoiseChroma3x3Align => "denoise_chroma_3x3_align",
+            Self::DenoiseSpatialDelta => "denoise_spatial_delta",
             Self::Look(row) => row.name(),
         }
     }

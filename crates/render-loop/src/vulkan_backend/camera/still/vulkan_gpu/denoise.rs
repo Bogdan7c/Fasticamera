@@ -668,6 +668,8 @@ fn map_spatial_mode(mode: StillDenoiseMode) -> Option<FusedSpatialMode> {
         StillDenoiseMode::Off => None,
         StillDenoiseMode::Bilateral5x5 => Some(FusedSpatialMode::Bilateral5x5),
         StillDenoiseMode::ChromaOnlyHalfRes => Some(FusedSpatialMode::ChromaOnlyHalfRes),
+        StillDenoiseMode::Bilateral3x3 => Some(FusedSpatialMode::Bilateral3x3),
+        StillDenoiseMode::ChromaOnlyHalfRes3x3 => Some(FusedSpatialMode::ChromaOnlyHalfRes3x3),
     }
 }
 
@@ -676,6 +678,8 @@ fn map_vf_mode(mode: StillDenoiseMode) -> ViewfinderDenoiseMode {
         StillDenoiseMode::Off => ViewfinderDenoiseMode::Off,
         StillDenoiseMode::Bilateral5x5 => ViewfinderDenoiseMode::Bilateral5x5,
         StillDenoiseMode::ChromaOnlyHalfRes => ViewfinderDenoiseMode::ChromaOnlyHalfRes,
+        StillDenoiseMode::Bilateral3x3 => ViewfinderDenoiseMode::Bilateral3x3,
+        StillDenoiseMode::ChromaOnlyHalfRes3x3 => ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3,
     }
 }
 

@@ -89,13 +89,18 @@ mod tests {
             ScenarioSettingOutcome::AlreadyInState
         );
         assert_eq!(
-            service.apply_setting_for_scenario(SettingChange::DenoiseMode(DenoiseModeSetting::Off)),
+            service.apply_setting_for_scenario(SettingChange::DenoisePhotoMode(DenoiseModeSetting::Off)),
+            ScenarioSettingOutcome::Applied
+        );
+        assert_eq!(
+            service.apply_setting_for_scenario(SettingChange::DenoisePreviewMode(DenoiseModeSetting::Bilateral3x3)),
             ScenarioSettingOutcome::Applied
         );
 
         let after = &store.snapshot().settings;
         assert_eq!(after.photo.dng_mode, DngModeSetting::Cleaned);
-        assert_eq!(after.denoise.mode, DenoiseModeSetting::Off);
+        assert_eq!(after.denoise.photo_mode, DenoiseModeSetting::Off);
+        assert_eq!(after.denoise.preview_mode, DenoiseModeSetting::Bilateral3x3);
         // Соседние настройки не должны сдвигаться.
         assert_eq!(after.photo.format, before.photo.format);
         assert_eq!(after.photo.heif_quality, before.photo.heif_quality);

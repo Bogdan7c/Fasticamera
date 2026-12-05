@@ -123,8 +123,10 @@ pub(super) fn series_length_name(values: &ValueTexts, length: SeriesLength) -> &
 pub(super) fn denoise_mode_name(values: &ValueTexts, mode: DenoiseModeSetting) -> &str {
     match mode {
         DenoiseModeSetting::Off => &values.denoise_off,
-        DenoiseModeSetting::Bilateral5x5 => &values.denoise_bilateral,
-        DenoiseModeSetting::ChromaOnly => &values.denoise_chroma_only,
+        DenoiseModeSetting::ChromaOnly3x3 => &values.denoise_chroma_3x3,
+        DenoiseModeSetting::Bilateral3x3 => &values.denoise_bilateral_3x3,
+        DenoiseModeSetting::ChromaOnly5x5 => &values.denoise_chroma_5x5,
+        DenoiseModeSetting::Bilateral5x5 => &values.denoise_bilateral_5x5,
     }
 }
 
