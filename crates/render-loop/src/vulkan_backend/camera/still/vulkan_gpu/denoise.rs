@@ -214,6 +214,7 @@ impl StillDenoiseGpu {
                 alignment: FrameAlignment::Unavailable(NoMotionReason::DifferentStream),
                 target_stamp: None,
                 sensor_to_anchor: None,
+                promoted_keyframe: false,
                 inline_plan: InlineAlignPlan::Skip,
             }
         };
@@ -367,6 +368,7 @@ impl StillDenoiseGpu {
                 resources.motion_bridge.commit_after_submit(
                     restarted,
                     recorded_anchor,
+                    false,
                     target_stamp.clone(),
                     sensor_to_anchor,
                 );

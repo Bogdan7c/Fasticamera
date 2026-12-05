@@ -20,12 +20,22 @@ pub enum BenchInlineAlignment {
     On,
 }
 
-/// Режим работы профилирования `denoise_profile`.
+/// Выходная сетка работы `DenoiseProfile`: экран видоискателя `1440×1080` или видеопотоки `1080p` / `4K`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DenoiseProfileGrid {
+    Screen1440x1080,
+    Video1080p,
+    Video4k,
+}
+
+/// Режим работы профилирования `denoise_profile` и `denoise_video_modes`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(tag = "profile_mode", rename_all = "snake_case")]
 pub enum DenoiseProfileVariant {
     SplitCellOnly,
     Fused {
+        grid: DenoiseProfileGrid,
         spatial: FusedSpatialBenchMode,
         align: BenchInlineAlignment,
         hot_pixels: BenchHotPixels,
@@ -43,6 +53,7 @@ const fn fused_profile_row(
         name,
         kind: WorkloadKind::DenoiseProfile {
             variant: DenoiseProfileVariant::Fused {
+                grid: DenoiseProfileGrid::Screen1440x1080,
                 spatial,
                 align,
                 hot_pixels,

@@ -265,10 +265,15 @@ impl FusedLabStage {
         match self.denoiser.last_outcome() {
             FusedOutcome::Restarted { .. } => self.frames_held = 1,
             FusedOutcome::Folded { .. } => {
-                self.frames_held = self.frames_held.saturating_add(1);
+                if self.denoiser.last_was_soft_rebase() {
+                    // При SoftRebase старая память переносится с ограничением вклада <= 4 кадров + новый кадр.
+                    self.frames_held = self.frames_held.saturating_add(1).min(5);
+                } else {
+                    self.frames_held = self.frames_held.saturating_add(1);
+                }
                 if self.denoiser.needs_reanchor() {
-                    // Накопился сильный крен/масштаб: на следующем кадре перевязываем якорь.
-                    self.denoiser.reset(MemoryResetCause::Explicit);
+                    // Накопился сильный крен/масштаб (>128 px у углов): мягкая перевязка на следующем кадре.
+                    self.denoiser.request_soft_rebase();
                 }
             }
             FusedOutcome::Refused(_) => {
@@ -403,7 +408,7 @@ impl LabStage for FusedLabStage {
     }
 
     fn anchor_restarted_last_frame(&self) -> bool {
-        matches!(self.denoiser.last_outcome(), FusedOutcome::Restarted { .. })
+        matches!(self.denoiser.last_outcome(), FusedOutcome::Restarted { .. }) || self.denoiser.last_was_soft_rebase()
     }
 }
 

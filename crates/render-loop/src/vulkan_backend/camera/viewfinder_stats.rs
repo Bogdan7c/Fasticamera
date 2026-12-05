@@ -81,6 +81,10 @@ pub struct DenoiseStats {
     frames_restarted: u64,
     frames_bypassed_no_noise: u64,
     frames_motion_unavailable: u64,
+    keyframe_promotions: u64,
+    translation_fallbacks: u64,
+    soft_rebases: u64,
+    gpu_fallback_resets: u64,
     last_reset_cause: Option<MemoryResetCause>,
     denoise_gpu_bytes: u64,
     alignment_gpu_bytes: u64,
@@ -100,6 +104,10 @@ impl DenoiseStats {
             frames_restarted: 0,
             frames_bypassed_no_noise: 0,
             frames_motion_unavailable: 0,
+            keyframe_promotions: 0,
+            translation_fallbacks: 0,
+            soft_rebases: 0,
+            gpu_fallback_resets: 0,
             last_reset_cause: None,
             denoise_gpu_bytes: 0,
             alignment_gpu_bytes: 0,
@@ -126,6 +134,22 @@ impl DenoiseStats {
 
     pub fn note_explicit_reset(&mut self, cause: MemoryResetCause) {
         self.last_reset_cause = Some(cause);
+    }
+
+    pub fn note_keyframe_promoted(&mut self) {
+        self.keyframe_promotions += 1;
+    }
+
+    pub fn note_translation_fallback(&mut self) {
+        self.translation_fallbacks += 1;
+    }
+
+    pub fn note_soft_rebase(&mut self) {
+        self.soft_rebases += 1;
+    }
+
+    pub fn note_gpu_fallback_reset(&mut self) {
+        self.gpu_fallback_resets += 1;
     }
 
     pub fn note_memory_bytes(&mut self, denoise_bytes: u64, alignment_bytes: u64) {
@@ -156,6 +180,10 @@ impl DenoiseStats {
             frames_restarted: self.frames_restarted,
             frames_bypassed_no_noise: self.frames_bypassed_no_noise,
             frames_motion_unavailable: self.frames_motion_unavailable,
+            keyframe_promotions: self.keyframe_promotions,
+            translation_fallbacks: self.translation_fallbacks,
+            soft_rebases: self.soft_rebases,
+            gpu_fallback_resets: self.gpu_fallback_resets,
             last_reset_cause: self.last_reset_cause,
             gpu_time: self.gpu_time.summary(),
             alignment_time: self.alignment_time.summary(),

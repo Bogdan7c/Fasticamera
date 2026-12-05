@@ -260,22 +260,46 @@ void main() {
     float clip_dn = center_gc.clip_level * FUSED_DN_SCALE;
 
 #ifdef FUSED_SPATIAL_CHROMA_HALF
-    if (chroma_strength == 0.0) {
+    // Smart Chroma в ОДИН компактный цикл: на накопленном фоне (`n_eff >= 3.0`) или при
+    // `luma_strength == 0` зелёные G1/G2 не трогаются бит в бит; на свежих краях (`n_eff < 3.0`)
+    // яркость Y чистится по готовой `cns.sigma_y_dn` без второго цикла и без `sqrt` Анскомба,
+    // что убирает перерасход регистров и расхождение подгрупп (warp divergence) на Adreno 740.
+    float fresh_luma_mix = (luma_strength > 0.0) ? clamp((3.0 - n_eff) * 0.5, 0.0, 1.0) : 0.0;
+    if (chroma_strength == 0.0 && fresh_luma_mix == 0.0) {
         fused_store_spatial_output(cell, width, orig_dn);
         return;
     }
+
+    bool do_y = fresh_luma_mix > 0.0;
+    float sig_y_fresh = max((cns.sigma_y_dn * scale * luma_strength) / detail_preserve, 1e-4);
+    FHP_FLOAT s_y = FHP_CONST(SQRT_HALF_LOG2E / sig_y_fresh);
+    FHP_FLOAT k_sp_y = FHP_CONST((-FUSED_LOG2E * 0.5) / (1.2 * 1.2));
+
+    FHP_FLOAT sum_w_y = FHP_CONST(0.0);
+    FHP_FLOAT sum_dy = FHP_CONST(0.0);
     FHP_FLOAT sum_w_c = FHP_CONST(0.0);
     FHP_FLOAT sum_dcr = FHP_CONST(0.0);
     FHP_FLOAT sum_dcb = FHP_CONST(0.0);
 
     for (int dy = -FUSED_SPATIAL_RADIUS; dy <= FUSED_SPATIAL_RADIUS; ++dy) {
         uint ty = uint(int(cy_base) + dy);
-        FHP_FLOAT sp_c_row = FHP_CONST(dy * dy) * k_sp_c;
+        FHP_FLOAT dy2 = FHP_CONST(dy * dy);
+        FHP_FLOAT sp_c_row = dy2 * k_sp_c;
         for (int dx = -FUSED_SPATIAL_RADIUS; dx <= FUSED_SPATIAL_RADIUS; ++dx) {
             uint tx = uint(int(cx_base) + dx);
             FHP_VEC4 nb = FUSED_READ_TILE(ty, tx);
-            FHP_FLOAT sp_c = sp_c_row + FHP_CONST(dx * dx) * k_sp_c;
+            FHP_FLOAT dx2 = FHP_CONST(dx * dx);
             FHP_FLOAT dy_dn = nb.x - cy.x;
+
+            if (do_y) {
+                FHP_FLOAT sp_y = (dy2 + dx2) * k_sp_y;
+                FHP_FLOAT ay_y = min(abs(dy_dn * s_y), clamp8);
+                FHP_FLOAT w_y = exp2(sp_y - ay_y * ay_y);
+                sum_w_y += w_y;
+                sum_dy += w_y * dy_dn;
+            }
+
+            FHP_FLOAT sp_c = sp_c_row + dx2 * k_sp_c;
             FHP_FLOAT dcr = nb.y - cy.y;
             FHP_FLOAT dcb = nb.z - cy.z;
             FHP_FLOAT ay = min(abs(dy_dn * s_yedge), clamp8);
@@ -288,8 +312,10 @@ void main() {
         }
     }
 
-    float cr_out = float(cy.y) + float(sum_dcr) / float(sum_w_c);
-    float cb_out = float(cy.z) + float(sum_dcb) / float(sum_w_c);
+    float y_delta_dn = do_y ? (float(sum_dy) / float(sum_w_y)) * fresh_luma_mix : 0.0;
+    float cr_out = (chroma_strength == 0.0) ? float(cy.y) : (float(cy.y) + float(sum_dcr) / float(sum_w_c));
+    float cb_out = (chroma_strength == 0.0) ? float(cy.z) : (float(cy.z) + float(sum_dcb) / float(sum_w_c));
+
     uint cfa = plane_meaning.layout_and_policy.x;
     float g1;
     float g2;
@@ -302,18 +328,20 @@ void main() {
     } else {
         g1 = orig_dn.z; g2 = orig_dn.y;
     }
-    float g_avg_dn = 0.5 * (g1 + g2);
+    float g1_out = (fresh_luma_mix == 0.0) ? g1 : (g1 + y_delta_dn);
+    float g2_out = (fresh_luma_mix == 0.0) ? g2 : (g2 + y_delta_dn);
+    float g_avg_dn = 0.5 * (g1_out + g2_out);
     float r_new = g_avg_dn + cr_out;
     float b_new = g_avg_dn + cb_out;
     vec4 clean_dn;
     if (cfa == 0u) {
-        clean_dn = vec4(r_new, orig_dn.y, orig_dn.z, b_new);
+        clean_dn = vec4(r_new, g1_out, g2_out, b_new);
     } else if (cfa == 1u) {
-        clean_dn = vec4(orig_dn.x, r_new, b_new, orig_dn.w);
+        clean_dn = vec4(g1_out, r_new, b_new, g2_out);
     } else if (cfa == 2u) {
-        clean_dn = vec4(orig_dn.x, b_new, r_new, orig_dn.w);
+        clean_dn = vec4(g2_out, b_new, r_new, g1_out);
     } else {
-        clean_dn = vec4(b_new, orig_dn.y, orig_dn.z, r_new);
+        clean_dn = vec4(b_new, g2_out, g1_out, r_new);
     }
 #else
     float sigma_ans = max((luma_strength * scale) / detail_preserve, 1e-4);

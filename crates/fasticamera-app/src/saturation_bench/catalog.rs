@@ -21,6 +21,7 @@ mod denoise_fused_video;
 mod denoise_fused_video_fast;
 mod denoise_profile;
 mod denoise_screen;
+mod denoise_video_modes;
 mod isp_ablation;
 mod isp_tuning;
 mod look_cost;
@@ -29,7 +30,7 @@ mod motion_align;
 mod plane_cut;
 mod plane_cut_awb;
 
-pub use denoise_profile::{BenchHotPixels, BenchInlineAlignment, DenoiseProfileVariant};
+pub use denoise_profile::{BenchHotPixels, BenchInlineAlignment, DenoiseProfileGrid, DenoiseProfileVariant};
 pub use motion_align::{MotionAlignResolution, MotionAlignVariant};
 mod scene_probe;
 mod scopes_ablation;
@@ -249,11 +250,13 @@ pub enum WorkloadGroup {
     DenoiseScreen,
     /// Постадийное профилирование проходов `FusedDenoiser` + `InlineAlignmentSession` (`denoise` 10a).
     DenoiseProfile,
+    /// Постадийный бюджет видеорежимов `1080p` и `4K` с `InlineAlignmentSession` (`denoise` 10b).
+    DenoiseVideoModes,
 }
 
 impl WorkloadGroup {
     /// Все группы.
-    pub const ALL: [WorkloadGroup; 35] = [
+    pub const ALL: [WorkloadGroup; 36] = [
         Self::Baseline,
         Self::UiAblation,
         Self::IspAblation,
@@ -289,6 +292,7 @@ impl WorkloadGroup {
         Self::DenoiseFusedVideoFast,
         Self::DenoiseScreen,
         Self::DenoiseProfile,
+        Self::DenoiseVideoModes,
     ];
 
     /// Имя группы в конфиге и флаге.
@@ -329,6 +333,7 @@ impl WorkloadGroup {
             Self::DenoiseFusedVideoFast => "denoise_fused_video_fast",
             Self::DenoiseScreen => "denoise_screen",
             Self::DenoiseProfile => "denoise_profile",
+            Self::DenoiseVideoModes => "denoise_video_modes",
         }
     }
 
@@ -356,7 +361,8 @@ impl WorkloadGroup {
             | Self::DenoiseFusedVideo
             | Self::DenoiseFusedVideoFast
             | Self::DenoiseScreen
-            | Self::DenoiseProfile => true,
+            | Self::DenoiseProfile
+            | Self::DenoiseVideoModes => true,
             Self::Baseline
             | Self::UiAblation
             | Self::IspAblation
@@ -571,7 +577,7 @@ const fn without(stage: AblatedStage) -> WorkloadKind {
 /// Все работы стенда в порядке прогона по умолчанию.
 /// Таблицы групп в порядке каталога. Строки каждой группы лежат в своём модуле (`catalog/<группа>.rs`): каталог
 /// растёт с каждым опытом, а один файл на все группы перерос предел размера модуля.
-const GROUP_TABLES: [&[CatalogEntry]; 34] = [
+const GROUP_TABLES: [&[CatalogEntry]; 35] = [
     baseline::ENTRIES,
     ui_ablation::ENTRIES,
     isp_ablation::ENTRIES,
@@ -606,6 +612,7 @@ const GROUP_TABLES: [&[CatalogEntry]; 34] = [
     denoise_fused_video_fast::ENTRIES,
     denoise_screen::ENTRIES,
     denoise_profile::ENTRIES,
+    denoise_video_modes::ENTRIES,
 ];
 
 /// Все работы каталога в порядке каталога (группа за группой).

@@ -15,11 +15,12 @@ const PYRAMID_CELL_DN_BINDINGS: [BindingKind; 4] = [
 
 const DOWNSAMPLE_BINDINGS: [BindingKind; 1] = [BindingKind::ReadWriteStorageBuffer];
 
-const NOISE_HIST_BINDINGS: [BindingKind; 4] = [
+const NOISE_HIST_BINDINGS: [BindingKind; 5] = [
     BindingKind::ReadOnlyStorageBuffer,  // 0 — HistIn
     BindingKind::ReadOnlyStorageBuffer,  // 1 — AnchorNoiseIn
     BindingKind::ReadWriteStorageBuffer, // 2 — AnchorNoiseOut
     BindingKind::ReadWriteStorageBuffer, // 3 — TileNoiseOut
+    BindingKind::ReadWriteStorageBuffer, // 4 — AnchorStateBuf
 ];
 
 const TILE_ALIGN_BINDINGS: [BindingKind; 6] = [
@@ -31,11 +32,12 @@ const TILE_ALIGN_BINDINGS: [BindingKind; 6] = [
     BindingKind::ReadWriteStorageBuffer, // 5 — ResidualHist
 ];
 
-const TILE_SOLVE_BINDINGS: [BindingKind; 4] = [
+const TILE_SOLVE_BINDINGS: [BindingKind; 5] = [
     BindingKind::ReadOnlyStorageBuffer,  // 0 — TileResults
     BindingKind::UniformBuffer,          // 1 — SolveParams
     BindingKind::ReadWriteStorageBuffer, // 2 — FusedFrameOut
     BindingKind::ReadWriteStorageBuffer, // 3 — SolveDiagOut
+    BindingKind::ReadWriteStorageBuffer, // 4 — AnchorStateBuf
 ];
 
 /// Пять compute-пайплайнов встроенного выравнивания (0 компиляций в кадре).

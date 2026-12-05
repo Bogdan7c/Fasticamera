@@ -62,7 +62,7 @@ const HOT_APPLY_BINDINGS: [BindingKind; 5] = [
 ];
 
 const UPDATE_BINDINGS: [BindingKind; 7] = [
-    BindingKind::SampledImage,
+    BindingKind::CombinedImageSampler,
     BindingKind::SampledImage,
     BindingKind::CombinedImageSampler,
     BindingKind::CombinedNearestSampler,

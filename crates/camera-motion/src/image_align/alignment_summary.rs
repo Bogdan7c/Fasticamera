@@ -7,7 +7,9 @@ use crate::transform::TargetToReference;
 use crate::units::{BufferPoint, PixelDistance};
 
 use super::alignment::{MeasurementOutcome, TileMeasurement};
-use super::global_fit::{FrameNormalization, ModelSelection, RobustFit, TileObservation, fit_robust_correction};
+use super::global_fit::{
+    FrameNormalization, ModelSelection, RobustFit, TileObservation, fit_robust_correction, fit_translation_correction,
+};
 use super::normal_equations::CorrectionUncertainty;
 use super::tile_grid::{TileCell, TileGrid};
 use super::{ImageFit, TileMatch, TileState};
@@ -58,27 +60,42 @@ pub(super) fn summarize(
         total: total_tiles,
     };
 
-    let fit = fit_robust_correction(
-        &observations,
-        frame,
-        config.outlier_threshold_px,
-        ModelSelection {
-            min_perspective_inliers: config.min_perspective_inliers as usize,
-            significance_ratio: config.perspective_significance_ratio,
-            noise_floor_px: config.residual_noise_floor_px,
-        },
-    )
-    .ok_or_else(|| too_few(0))?;
-    let inlier_cells: Vec<TileCell> = measured
-        .iter()
-        .zip(&fit.is_inlier)
-        .filter(|&(_, &is_inlier)| is_inlier)
-        .map(|(&(cell, _), _)| cell)
-        .collect();
-    let inlier_tiles = inlier_cells.len();
-    if inlier_tiles < required_inliers(measurements, config) || !cells_span_both_axes(&inlier_cells) {
-        return Err(too_few(inlier_tiles as u32));
-    }
+    let selection = ModelSelection {
+        min_perspective_inliers: config.min_perspective_inliers as usize,
+        significance_ratio: config.perspective_significance_ratio,
+        noise_floor_px: config.residual_noise_floor_px,
+    };
+    // Сначала пробуем полную 6/8-DOF модель (требует обеих осей и минимума аффинных плиток); если сцена
+    // дала лишь узкую полосу фактуры или 3–5 плиток, падаем на честный 2-DOF перенос `(tx, ty)`.
+    let full_fit = fit_robust_correction(&observations, frame, config.outlier_threshold_px, selection);
+    let mut best_rejected_inliers: u32 = 0;
+    let fit = if let Some(candidate) = full_fit {
+        let inlier_cells = inlier_cells_of(&measured, &candidate);
+        let inliers = inlier_cells.len();
+        best_rejected_inliers = best_rejected_inliers.max(inliers as u32);
+        if inliers >= required_inliers(measurements, config) && cells_span_both_axes(&inlier_cells) {
+            Some(candidate)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let fit = match fit {
+        Some(accepted) => accepted,
+        None if config.allow_translation_fallback => {
+            let translation_fit =
+                fit_translation_correction(&observations, frame, config.outlier_threshold_px, selection)
+                    .ok_or_else(|| too_few(best_rejected_inliers))?;
+            let inliers = count_inliers(&translation_fit);
+            if inliers < required_translation_inliers(measurements, config) {
+                return Err(too_few(best_rejected_inliers.max(inliers as u32)));
+            }
+            translation_fit
+        }
+        None => return Err(too_few(best_rejected_inliers)),
+    };
+    let inlier_tiles = count_inliers(&fit);
 
     let tiles = build_tile_matches(measurements, &fit)?;
     let residual = PixelDistance(honest_residual(&fit, config.residual_noise_floor_px));
@@ -106,6 +123,16 @@ pub(super) fn summarize(
 /// панораме и плитки без фактуры законны и в знаменатель не входят) и не меньше минимума для аффинной
 /// модели из настроек (настройки проверены: минимум не меньше 4).
 pub(super) fn required_inliers(measurements: &[TileMeasurement], config: &ImageAlignConfig) -> usize {
+    required_inliers_with_floor(measurements, config, config.min_affine_inliers as usize)
+}
+
+/// Сколько согласных плиток нужно для запасного 2-DOF переноса: та же доля от «измерявшихся»,
+/// но с полом `min_translation_inliers` (по умолчанию 3).
+pub(super) fn required_translation_inliers(measurements: &[TileMeasurement], config: &ImageAlignConfig) -> usize {
+    required_inliers_with_floor(measurements, config, config.min_translation_inliers as usize)
+}
+
+fn required_inliers_with_floor(measurements: &[TileMeasurement], config: &ImageAlignConfig, floor: usize) -> usize {
     let attempted = measurements
         .iter()
         .filter(|measurement| {
@@ -116,7 +143,20 @@ pub(super) fn required_inliers(measurements: &[TileMeasurement], config: &ImageA
         })
         .count();
     let by_share = (config.min_inlier_share * attempted as f64).ceil() as usize;
-    by_share.max(config.min_affine_inliers as usize)
+    by_share.max(floor)
+}
+
+fn inlier_cells_of(measured: &[(TileCell, TileObservation)], fit: &RobustFit) -> Vec<TileCell> {
+    measured
+        .iter()
+        .zip(&fit.is_inlier)
+        .filter(|&(_, &is_inlier)| is_inlier)
+        .map(|(&(cell, _), _)| cell)
+        .collect()
+}
+
+fn count_inliers(fit: &RobustFit) -> usize {
+    fit.is_inlier.iter().filter(|&&is_inlier| is_inlier).count()
 }
 
 /// Согласные плитки должны лежать минимум в двух строках и двух столбцах сетки: иначе (все в одной полосе)

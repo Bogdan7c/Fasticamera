@@ -90,6 +90,10 @@ fn inlier_rules_without_degrees_of_freedom_are_rejected() {
         Err(ImageAlignConfigError::TooFewPerspectiveInliers { configured: 4 })
     );
     assert_eq!(
+        image_error(|config| config.min_translation_inliers = 2),
+        Err(ImageAlignConfigError::TooFewTranslationInliers { configured: 2 })
+    );
+    assert_eq!(
         image_error(|config| config.min_inlier_share = 0.0),
         Err(ImageAlignConfigError::InlierShareOutOfRange)
     );
@@ -130,6 +134,13 @@ fn gyro_and_limit_errors_are_distinct() {
     assert_eq!(config.validate(), Err(MotionConfigError::NonPositiveExposureBlurLimit));
     config.limits.max_exposure_blur_px = f64::NAN;
     assert_eq!(config.validate(), Err(MotionConfigError::NonPositiveExposureBlurLimit));
+
+    let mut config = defaults();
+    config.limits.ois_max_exposure_blur_px = 0.0;
+    assert_eq!(
+        config.validate(),
+        Err(MotionConfigError::NonPositiveOisExposureBlurLimit)
+    );
 
     let mut config = defaults();
     config.limits.gyro_only_with_stabilization.share_of_predicted_shift = -0.1;

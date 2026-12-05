@@ -14,7 +14,7 @@
 //!   памяти и без роста времени чтения гироскопа.
 
 use camera_motion::image_align::LumaPyramid;
-use camera_motion::{FrameMotion, FrameStamp, ImagePair, MotionAnswer, OpticalStabilization, TargetToReference};
+use camera_motion::{FrameMotion, FrameStamp, ImagePair, MotionAnswer, TargetToReference};
 use lab_stages::{MotionDemands, MotionReply, StageMotion};
 
 use crate::engine::alignment::setup::SeriesMotion;
@@ -287,24 +287,18 @@ impl StageMotionFeed {
                     } else {
                         match (&anchor_kf.frame.pyramid, &pyramid) {
                             (Some(reference), Some(target)) => {
-                                // На OIS-камерах (cam2) линза гасит дрожание руки, поэтому многокадровый
-                                // гироскоп уходит на 20–40 px мимо картинки. Начальное приближение от
-                                // предыдущего кадра (`prev_to_kf`, а без OIS — с 1-кадровым шагом гироскопа)
-                                // всегда лежит в пределах ~1 px от истинного сдвига.
-                                let seed = match motion.estimator().geometry().stabilization() {
-                                    OpticalStabilization::ActiveUnreported => prev_to_kf,
-                                    OpticalStabilization::Absent => {
-                                        let (step_samples, step_err) =
-                                            read_gyro(&mut self.side_reader, motion, &kept.stamp, &stamp);
-                                        if step_err.is_none()
-                                            && let MotionAnswer::Ready(step) =
-                                                motion.estimator().between(&kept.stamp, &stamp, &step_samples, None)
-                                        {
-                                            compose_target_to_reference(&prev_to_kf, &step.transform)
-                                        } else {
-                                            prev_to_kf
-                                        }
-                                    }
+                                // Подсказка от подтверждённого прошлого кадра (`prev_to_kf`) + 1-кадровый шаг гироскопа:
+                                // без OIS гироскоп точен; при OIS за один кадр (~16 мс) гироскоп не успевает накопить
+                                // дрейф линзы, зато удерживает быструю панораму внутри радиуса захвата пирамиды.
+                                let (step_samples, step_err) =
+                                    read_gyro(&mut self.side_reader, motion, &kept.stamp, &stamp);
+                                let seed = if step_err.is_none()
+                                    && let MotionAnswer::Ready(step) =
+                                        motion.estimator().between(&kept.stamp, &stamp, &step_samples, None)
+                                {
+                                    compose_target_to_reference(&prev_to_kf, &step.transform)
+                                } else {
+                                    prev_to_kf
                                 };
                                 wrap_anchor_answer(motion.estimator().align_to_reference_with_seed(
                                     &kf_stamp,

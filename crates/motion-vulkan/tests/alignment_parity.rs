@@ -539,7 +539,8 @@ fn gpu_alignment_matches_all_cpu_refusals_and_blur_limit_integration() {
             }))
         ));
 
-        // Полоса фактуры только в одном ряду плиток (192..384) -> TooFewInliers / UnconstrainedGeometry.
+        // Полоса фактуры только в одном ряду плиток (192..384):
+        // при запрещённом 2-DOF фолбэке -> TooFewInliers; при разрешённом -> Translation.
         let mut band_s = tex_s.clone();
         for (i, v) in band_s.iter_mut().enumerate() {
             let y = i as u32 / WIDTH;
@@ -548,12 +549,14 @@ fn gpu_alignment_matches_all_cpu_refusals_and_blur_limit_integration() {
             }
         }
         let g_band = upload(&mut aligner, &band_s, WIDTH, HEIGHT, &cfg).unwrap();
+        let mut cfg_no_trans = cfg;
+        cfg_no_trans.allow_translation_fallback = false;
         assert!(matches!(
             aligner.align_blocking(
                 &g_band,
                 &g_band,
                 &TargetToReference::IDENTITY,
-                &cfg,
+                &cfg_no_trans,
                 AlignmentSchedule::CoarseThenFine
             ),
             Err(MotionVulkanError::Align(ImageFailure::TooFewInliers {
@@ -562,6 +565,25 @@ fn gpu_alignment_matches_all_cpu_refusals_and_blur_limit_integration() {
                 ..
             }))
         ));
+        let band_fit = aligner
+            .align_blocking(
+                &g_band,
+                &g_band,
+                &TargetToReference::IDENTITY,
+                &cfg,
+                AlignmentSchedule::CoarseThenFine,
+            )
+            .expect("при включённом 2-DOF фолбэке полоса из 6 плиток даёт перенос Translation");
+        assert_eq!(band_fit.evidence.usable_tiles, 6);
+        assert_eq!(band_fit.evidence.inlier_tiles, 6);
+        let band_diff = worst_corner_diff(
+            &band_fit.transform,
+            &TargetToReference::IDENTITY,
+            WIDTH,
+            HEIGHT,
+            MosaicOrigin::BUFFER_CORNER,
+        );
+        assert!(band_diff <= 0.10, "ошибка 2-DOF фолбэка на полосе: {band_diff:.4} px");
 
         // SizeMismatch, FrameTooSmall, InvalidSettings, PyramidSettingsMismatch.
         let small = vec![200_u16; 512 * 512];

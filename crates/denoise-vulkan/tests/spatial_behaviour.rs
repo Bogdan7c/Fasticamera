@@ -177,14 +177,13 @@ fn texture_edge_preservation_and_flat_near_black_on_gpu() {
                 );
             }
             SpatialVariant::ChromaOnlyHalfRes => {
-                // В `ChromaOnlyHalfRes` зелёные G1/G2 нетронуты, падает цветоразность (R - B).
+                // Smart Chroma при SingleFrame (n_eff = 1) подавляет и цветной шум (R - B), и яркостный шум,
+                // сохраняя резкий край ниже.
                 let mut chroma_in = Vec::new();
                 let mut chroma_out = Vec::new();
                 for cy in 2..(h / 4 - 8) {
                     for cx in 2..(w / 2 - 2) {
                         let (x, y) = (cx * 2, cy * 2);
-                        assert_eq!(out[y * w + x + 1].to_bits(), input[y * w + x + 1].to_bits());
-                        assert_eq!(out[(y + 1) * w + x].to_bits(), input[(y + 1) * w + x].to_bits());
                         chroma_in.push(input[(y + 1) * w + x + 1] - input[y * w + x]);
                         chroma_out.push(out[(y + 1) * w + x + 1] - out[y * w + x]);
                     }
@@ -194,6 +193,10 @@ fn texture_edge_preservation_and_flat_near_black_on_gpu() {
                 assert!(
                     c_out < c_in * 0.65,
                     "{variant:?}: flat chroma std {c_in:.5} -> {c_out:.5}"
+                );
+                assert!(
+                    std_flat_out < std_flat_in * 0.85,
+                    "{variant:?} (n_eff=1): flat luma std {std_flat_in:.5} -> {std_flat_out:.5}"
                 );
             }
         }

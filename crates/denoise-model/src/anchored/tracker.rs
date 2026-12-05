@@ -166,6 +166,45 @@ impl AnchorFrameTracker {
             max_corner_drift_px,
         })
     }
+
+    /// Мягкая перевязка якоря (`SoftRebase`): текущий кадр становится новым якорем (`origin_cells = [0, 0]`,
+    /// `previous_to_initial_anchor = I`), но возвращаемый `frame_to_anchor` отображает текущий кадр в старое
+    /// окно памяти, чтобы шейдер смог перенести и сложить прежнее накопление без вспышки шума.
+    pub fn rebase_onto_current_frame(
+        &mut self,
+        geometry: &PlaneGeometry,
+        alignment: FoldAlignment,
+        reference: AlignmentReference,
+    ) -> Result<AnchorStep, AnchorTrackerError> {
+        let to_initial_anchor = match alignment {
+            FoldAlignment::AssumedStatic => match reference {
+                AlignmentReference::AnchorFrame => PlaneTransform::IDENTITY,
+                AlignmentReference::PreviousFrame => self.previous_to_initial_anchor,
+            },
+            FoldAlignment::Motion { transform, .. } => match reference {
+                AlignmentReference::AnchorFrame => transform,
+                AlignmentReference::PreviousFrame => transform.then(&self.previous_to_initial_anchor),
+            },
+        };
+        let to_old_memory_window = to_initial_anchor.then(&PlaneTransform::translation(
+            -2.0 * f64::from(self.origin_cells[0]),
+            -2.0 * f64::from(self.origin_cells[1]),
+        ));
+        let inverse_old = to_old_memory_window
+            .invert()
+            .ok_or(AnchorTrackerError::SingularTransform)?;
+        let max_corner_drift_px = corner_drift(geometry, &to_old_memory_window)?;
+
+        self.origin_cells = [0, 0];
+        self.previous_to_initial_anchor = PlaneTransform::IDENTITY;
+
+        Ok(AnchorStep {
+            shift_cells: [0, 0],
+            frame_to_anchor: to_old_memory_window,
+            anchor_to_frame: inverse_old,
+            max_corner_drift_px,
+        })
+    }
 }
 
 /// Наибольшее смещение четырёх углов плоскости под действием `frame_to_anchor`.

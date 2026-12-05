@@ -725,3 +725,63 @@ fn prepare_gyro_seed_from_base_keeps_base_seed_when_gyro_unavailable() {
         })
     ));
 }
+
+#[test]
+fn ois_smooth_pan_with_moderate_gyro_blur_passes_to_image_align_while_extreme_jerk_fails() {
+    let mut cfg = config();
+    cfg.limits.max_exposure_blur_px = 20.0;
+    cfg.limits.ois_max_exposure_blur_px = 80.0;
+    let ois_est =
+        MotionEstimator::new(cfg.clone(), geometry(OpticalStabilization::ActiveUnreported)).expect("настройки годны");
+    let no_ois_est = MotionEstimator::new(cfg, geometry(OpticalStabilization::Absent)).expect("настройки годны");
+
+    // Выдержка 50 мс (1/20 с), плавная панорама 0.5 рад/с -> 25 px по гироскопу (> 20 px, <= 80 px).
+    let ref_s = stamp_with_exposure(REFERENCE_START, 50, 1);
+    let tgt_s = stamp_with_exposure(REFERENCE_START + FRAME_INTERVAL, 50, 1);
+    let smooth_gyro = steady_yaw(0.5);
+
+    // Без OIS отсекается сразу по смазу 25 px > 20 px.
+    assert!(matches!(
+        no_ois_est.between(&ref_s, &tgt_s, &smooth_gyro, None),
+        MotionAnswer::Unavailable(NoMotionReason::ExcessiveMotionBlur { .. })
+    ));
+
+    // С OIS пропускается к совмещению по картинке даже при сдвиге-подсказке 35 px за интервал (= 35 px смаза при exp == dt).
+    let (ref_img, tgt_img) = image_pair(35.0, 0.0);
+    let shift_seed = TargetToReference::translation(35.0, 0.0);
+    let shift_ref = stamp_with_exposure(REFERENCE_START, 50, 1);
+    let shift_tgt = stamp_with_exposure(REFERENCE_START + 50_000_000, 50, 1);
+    assert!(matches!(
+        no_ois_est.align_to_reference_with_seed(
+            &shift_ref,
+            &shift_tgt,
+            &shift_seed,
+            ImagePair {
+                reference: &ref_img,
+                target: &tgt_img,
+            },
+        ),
+        MotionAnswer::Unavailable(NoMotionReason::ExcessiveMotionBlur { .. })
+    ));
+    let ans = ready(ois_est.align_to_reference_with_seed(
+        &shift_ref,
+        &shift_tgt,
+        &shift_seed,
+        ImagePair {
+            reference: &ref_img,
+            target: &tgt_img,
+        },
+    ));
+    assert!((ans.transform.displacement_at(center()).0 - 35.0).abs() < 0.25);
+    assert!(matches!(
+        ois_est.between(&ref_s, &tgt_s, &smooth_gyro, None),
+        MotionAnswer::Ready(_)
+    ));
+
+    // Явный рывок 2.5 рад/с за 50 мс -> 125 px > 80 px отсекается даже с OIS.
+    let jerk_gyro = steady_yaw(2.5);
+    assert!(matches!(
+        ois_est.between(&ref_s, &tgt_s, &jerk_gyro, None),
+        MotionAnswer::Unavailable(NoMotionReason::ExcessiveMotionBlur { .. })
+    ));
+}

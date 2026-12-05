@@ -111,3 +111,40 @@ fn too_few_tiles_for_perspective_fall_back_to_affine_on_the_same_data() {
 
     assert_eq!(fit.model, CorrectionModel::Affine);
 }
+
+#[test]
+fn translation_fallback_recovers_single_row_shift_and_rejects_outliers() {
+    // 3 согласные плитки на одной горизонтальной прямой + 1 выброс на той же прямой.
+    let single_row = [
+        TileObservation {
+            reference_point: BufferPoint::new(500.0, 1500.0),
+            displacement: (4.2, -2.1),
+            weight: 1.0,
+        },
+        TileObservation {
+            reference_point: BufferPoint::new(1500.0, 1500.0),
+            displacement: (4.15, -2.05),
+            weight: 1.0,
+        },
+        TileObservation {
+            reference_point: BufferPoint::new(2500.0, 1500.0),
+            displacement: (4.25, -2.15),
+            weight: 1.0,
+        },
+        TileObservation {
+            reference_point: BufferPoint::new(3500.0, 1500.0),
+            displacement: (-12.0, 9.0),
+            weight: 1.0,
+        },
+    ];
+    let fit = fit_translation_correction(&single_row, frame(), 1.5, selection()).expect("2-DOF консенсус");
+    assert_eq!(fit.model, CorrectionModel::Translation);
+    assert_eq!(fit.is_inlier, vec![true, true, true, false]);
+    let corner_disp = fit.correction.displacement_at(BufferPoint::new(WIDTH, HEIGHT));
+    assert!((corner_disp.0 - 4.2).abs() < 0.05 && (corner_disp.1 + 2.1).abs() < 0.05);
+    let corner_se = fit
+        .uncertainty
+        .standard_error_px_at(BufferPoint::new(WIDTH, HEIGHT))
+        .expect("ковариация переноса");
+    assert!(corner_se.is_finite() && corner_se > 0.0);
+}

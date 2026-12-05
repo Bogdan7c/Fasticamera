@@ -18,6 +18,7 @@ use camera_motion::{
     ProfileFacing,
 };
 use isp_vulkan::viewfinder::PreviewResolutionPolicy;
+use shell_contract::clock::BoottimeNanos;
 use shell_contract::gravity::GravitySubscription;
 use shell_contract::motion::{AngularVelocity, GyroSample, MotionRing, OrientationSubscription, SensorSourceError};
 
@@ -368,7 +369,7 @@ fn long_stream_past_five_second_gyro_retention_stays_aligned_without_restarts() 
         0.6,
     );
     assert!(matches!(prep0.alignment, FrameAlignment::Unavailable(_)));
-    bridge.commit_after_submit(true, false, prep0.target_stamp, prep0.sensor_to_anchor);
+    bridge.commit_after_submit(true, false, false, prep0.target_stamp, prep0.sensor_to_anchor);
 
     for k in 1_u64..=600 {
         let ts = base_ns + (k as i64) * step_ns;
@@ -387,7 +388,7 @@ fn long_stream_past_five_second_gyro_retention_stays_aligned_without_restarts() 
             "кадр {k} не должен срываться: {:?}",
             prep.alignment
         );
-        bridge.commit_after_submit(false, false, prep.target_stamp, prep.sensor_to_anchor);
+        bridge.commit_after_submit(false, false, false, prep.target_stamp, prep.sensor_to_anchor);
     }
     assert!(ring.stats().evicted > 0, "якорь обязан был вытесниться из 5с кольца");
 
@@ -409,7 +410,7 @@ fn long_stream_past_five_second_gyro_retention_stays_aligned_without_restarts() 
         ViewfinderDenoiseAlignment::GyroOnly,
         0.6,
     );
-    bridge.commit_after_submit(true, false, preb0.target_stamp, preb0.sensor_to_anchor);
+    bridge.commit_after_submit(true, false, false, preb0.target_stamp, preb0.sensor_to_anchor);
 
     let mut stamps: Vec<FrameStamp> = Vec::with_capacity(601);
     let identity_f2a = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -436,10 +437,11 @@ fn long_stream_past_five_second_gyro_retention_stays_aligned_without_restarts() 
             assert!(disp < 1.0, "дрейф гироскопа не снят GPU-подтверждением: disp={disp} px");
         }
         stamps.push(prep.target_stamp.clone().expect("stamp"));
-        bridge.commit_after_submit(false, false, prep.target_stamp, prep.sensor_to_anchor);
+        bridge.commit_after_submit(false, false, false, prep.target_stamp, prep.sensor_to_anchor);
         if k >= 2 {
             let meta = SlotAlignMeta {
                 anchor_generation: bridge.anchor_generation,
+                keyframe_generation: bridge.keyframe_generation,
                 stamp: stamps[(k - 2) as usize].clone(),
                 mapping: (1.0, 1.0, 0.0, 0.0),
                 anchor_origin_cells: [0, 0],
@@ -447,6 +449,91 @@ fn long_stream_past_five_second_gyro_retention_stays_aligned_without_restarts() 
             bridge.apply_confirmed_gpu_fit(&meta, identity_f2a);
         }
     }
+}
+
+#[test]
+fn sliding_keyframe_promotion_resets_gyro_base_keeps_anchor_gen_and_filters_stale_fit() {
+    let Some(context) = super::super::screen_tests::context_or_skip() else {
+        return;
+    };
+    let source = RetentionRingMotionSource::new();
+    let motion_src: Arc<dyn MotionSource> = source.clone();
+    let mut bridge = MotionBridge::new(&context, 3, Some(test_motion_profile()), Some(motion_src));
+    bridge.enable_sliding_keyframe();
+    bridge.sync_mode(
+        ViewfinderDenoiseMode::Bilateral5x5,
+        ViewfinderDenoiseAlignment::GyroAndImage,
+    );
+    let ring = source.ring();
+    let stream = test_stream_passport();
+    let base_ns: i64 = 2_000_000_000;
+    let step_ns: i64 = 33_333_333;
+    for t in (base_ns - 60_000_000..=base_ns + 200_000_000).step_by(2_500_000) {
+        let _ = ring.push(GyroSample {
+            time: BoottimeNanos::from_nanos(t),
+            velocity: AngularVelocity {
+                x_rad_per_s: 0.0,
+                y_rad_per_s: 0.0,
+                z_rad_per_s: 0.0,
+            },
+        });
+    }
+
+    // Холодный старт -> опора.
+    let p0 = test_passport(&stream, 0, base_ns);
+    let prep0 = bridge.prepare_alignment(
+        &p0,
+        StreamGeneration(1),
+        None,
+        ViewfinderDenoiseAlignment::GyroAndImage,
+        0.6,
+    );
+    bridge.commit_after_submit(true, true, false, prep0.target_stamp, prep0.sensor_to_anchor);
+    let anc_gen0 = bridge.anchor_generation;
+    let kf_gen0 = bridge.keyframe_generation;
+
+    // Промоушен ключевого кадра на следующем кадре (promoted_keyframe = true):
+    // `anchor_generation` сохраняется (для FallbackReset), `keyframe_generation` растёт, база -> IDENTITY.
+    let p1 = test_passport(&stream, 1, base_ns + step_ns);
+    let s1 = frame_stamp_of(&p1, StreamGeneration(1)).unwrap();
+    bridge.commit_after_submit(
+        false,
+        false,
+        true,
+        Some(s1.clone()),
+        Some(TargetToReference::translation(50.0, 0.0)),
+    );
+    assert_eq!(bridge.anchor_generation, anc_gen0);
+    assert_eq!(bridge.keyframe_generation, kf_gen0 + 1);
+    assert_eq!(bridge.frames_since_keyframe, 0);
+    let cb = bridge.confirmed_base.as_ref().expect("confirmed_base");
+    assert_eq!(cb.to_anchor, TargetToReference::IDENTITY);
+
+    // Запоздавший GPU-ответ с предыдущим `keyframe_generation` не должен затирать новый `IDENTITY`.
+    let stale_meta = SlotAlignMeta {
+        anchor_generation: anc_gen0,
+        keyframe_generation: kf_gen0,
+        stamp: frame_stamp_of(&test_passport(&stream, 2, base_ns + 2 * step_ns), StreamGeneration(1)).unwrap(),
+        mapping: (1.0, 1.0, 0.0, 0.0),
+        anchor_origin_cells: [0, 0],
+    };
+    if stale_meta.anchor_generation == bridge.anchor_generation
+        && stale_meta.keyframe_generation == bridge.keyframe_generation
+    {
+        bridge.apply_confirmed_gpu_fit(&stale_meta, [[1.0, 0.0, 99.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+    }
+    assert_eq!(
+        bridge.confirmed_base.as_ref().unwrap().to_anchor,
+        TargetToReference::IDENTITY
+    );
+
+    // Заодно проверяем `exposure_product_of`: валидная пара (8 мс * ISO 100 = 0.8) и Missing -> 0.0.
+    assert!((sliding::exposure_product_of(&p1) - 0.8).abs() < 1e-4);
+    let mut missing = p1;
+    missing.capture = FrameCaptureMeta::Missing {
+        reason: camera_contract::frame_passport::MissingCaptureMeta::PairingTimedOut,
+    };
+    assert_eq!(sliding::exposure_product_of(&missing), 0.0);
 }
 
 fn ts_after(base: i64, k: i64, step: i64) -> i64 {

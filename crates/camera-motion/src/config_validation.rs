@@ -19,6 +19,8 @@ use crate::gyro::MAX_ROLLING_SHUTTER_BANDS;
 pub const MIN_AFFINE_INLIERS: u32 = 4;
 /// Наименьший разрешённый `min_perspective_inliers`: 8 параметров, нужен запас хотя бы в одну степень.
 pub const MIN_PERSPECTIVE_INLIERS: u32 = 5;
+/// Наименьший разрешённый `min_translation_inliers`: 2 параметра, нужен запас хотя бы в 3 согласные плитки.
+pub const MIN_TRANSLATION_INLIERS: u32 = 3;
 /// Наименьшая сетка плиток по каждой оси (согласные обязаны занимать две строки и два столбца).
 pub const MIN_TILE_GRID_SIDE: u32 = 2;
 
@@ -49,6 +51,8 @@ pub enum ImageAlignConfigError {
     TooFewAffineInliers { configured: u32 },
     #[error("минимум согласных для гомографии {configured} меньше {MIN_PERSPECTIVE_INLIERS}")]
     TooFewPerspectiveInliers { configured: u32 },
+    #[error("минимум согласных для переноса {configured} меньше {MIN_TRANSLATION_INLIERS}")]
+    TooFewTranslationInliers { configured: u32 },
     #[error("множитель заявляемой ошибки должен быть конечным числом не меньше 1")]
     ExpectedErrorGainBelowOne,
 }
@@ -71,6 +75,8 @@ pub enum MotionConfigError {
     NonPositiveCenterShiftLimit,
     #[error("предел смаза за выдержку должен быть положительным числом")]
     NonPositiveExposureBlurLimit,
+    #[error("предел смаза при OIS за выдержку должен быть положительным числом")]
+    NonPositiveOisExposureBlurLimit,
     #[error("правило ошибки «только гироскоп» ({rule:?}): пол и доля — неотрицательные числа")]
     InvalidGyroOnlyError { rule: GyroOnlyRule },
     #[error("совмещение по картинке: {0}")]
@@ -109,6 +115,9 @@ impl MotionLimits {
         }
         if !is_positive(self.max_exposure_blur_px) {
             return Err(MotionConfigError::NonPositiveExposureBlurLimit);
+        }
+        if !is_positive(self.ois_max_exposure_blur_px) {
+            return Err(MotionConfigError::NonPositiveOisExposureBlurLimit);
         }
         let rules = [
             (self.gyro_only_without_stabilization, GyroOnlyRule::WithoutStabilization),
@@ -161,6 +170,11 @@ impl ImageAlignConfig {
         if self.min_perspective_inliers < MIN_PERSPECTIVE_INLIERS {
             return Err(ImageAlignConfigError::TooFewPerspectiveInliers {
                 configured: self.min_perspective_inliers,
+            });
+        }
+        if self.min_translation_inliers < MIN_TRANSLATION_INLIERS {
+            return Err(ImageAlignConfigError::TooFewTranslationInliers {
+                configured: self.min_translation_inliers,
             });
         }
         // Меньше 1 значило бы заявлять ошибку меньше той, что даёт сама ковариация.

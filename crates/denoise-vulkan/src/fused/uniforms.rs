@@ -20,7 +20,16 @@ pub const FUSED_UNIFORM_FRAME_TO_ANCHOR_VEC4_OFFSET: u32 = 11;
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum FusedUniformStep<'a> {
     Restart,
-    Fold { plan: &'a FoldPlan, step: &'a AnchorStep },
+    Fold {
+        plan: &'a FoldPlan,
+        step: &'a AnchorStep,
+    },
+    /// Мягкая перевязка якоря (`extent_and_flags.z = 2`): текущий кадр становится новой
+    /// сеткой якоря, а `frame_to_anchor` отображает его в прежнюю память для переноса `CR5`.
+    SoftRebase {
+        plan: &'a FoldPlan,
+        step: &'a AnchorStep,
+    },
 }
 
 /// Все параметры одного кадра для `FusedFrame`.
@@ -72,6 +81,13 @@ pub(crate) fn fused_uniform_bytes(input: &FusedUniformInput<'_>) -> [u8; FUSED_U
             step.shift_cells,
             plan.exposure_ratio.value() as f32,
             step.anchor_to_frame.matrix(),
+            step.frame_to_anchor.matrix(),
+        ),
+        FusedUniformStep::SoftRebase { plan, step } => (
+            2_u32,
+            [0_i32, 0_i32],
+            plan.exposure_ratio.value() as f32,
+            PlaneTransform::IDENTITY.matrix(),
             step.frame_to_anchor.matrix(),
         ),
     };

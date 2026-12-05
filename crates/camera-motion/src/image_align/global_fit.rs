@@ -93,6 +93,8 @@ impl FrameNormalization {
 /// Модель поправки.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CorrectionModel {
+    /// 2 параметра: чистый перенос (tx, ty) для сцен с узкой полосой фактуры.
+    Translation,
     /// 6 параметров: перенос, поворот, масштаб, перекос.
     Affine,
     /// 8 параметров: аффинные и два перспективных.
@@ -102,6 +104,7 @@ pub(super) enum CorrectionModel {
 impl CorrectionModel {
     pub(super) fn parameter_count(self) -> usize {
         match self {
+            Self::Translation => 2,
             Self::Affine => 6,
             Self::Perspective => 8,
         }
@@ -218,6 +221,79 @@ pub(super) fn fit_robust_correction(
     Some(RobustFit {
         correction,
         model,
+        residuals_px,
+        is_inlier: fitted_set,
+        uncertainty,
+    })
+}
+
+/// Запасная 2-параметрическая подгонка чистого переноса `(tx, ty)` для сцен с узкой полосой фактуры
+/// или 3–5 годными плитками: перебирает сдвиг каждой плитки как кандидата консенсуса, выбирает набор
+/// с наибольшим числом согласных и уточняет взвешенным МНК без перекоса углов.
+pub(super) fn fit_translation_correction(
+    observations: &[TileObservation],
+    frame: FrameNormalization,
+    outlier_threshold_px: f64,
+    selection: ModelSelection,
+) -> Option<RobustFit> {
+    if observations.is_empty() {
+        return None;
+    }
+    let mut best_candidate: Option<(usize, f64, PixelCorrection)> = None;
+    for candidate in observations {
+        let (dx, dy) = candidate.displacement;
+        let correction = PixelCorrection::from_transform(TargetToReference {
+            matrix: [[1.0, 0.0, dx], [0.0, 1.0, dy], [0.0, 0.0, 1.0]],
+        });
+        let (agreeing, weighted_rss) = score(&correction, observations, outlier_threshold_px);
+        let better = match best_candidate {
+            None => true,
+            Some((best_count, best_rss, _)) => {
+                agreeing > best_count || (agreeing == best_count && weighted_rss < best_rss)
+            }
+        };
+        if better {
+            best_candidate = Some((agreeing, weighted_rss, correction));
+        }
+    }
+    let (best_count, _, mut correction) = best_candidate?;
+    if best_count == 0 {
+        return None;
+    }
+    let mut fitted_set = classify(&correction, observations, outlier_threshold_px);
+    correction = NormalEquations::accumulate(inlier_pairs(observations, &fitted_set), frame)
+        .solve(CorrectionModel::Translation, frame)?;
+    for _ in 0..FINAL_REFIT_ROUNDS {
+        let reclassified = classify(&correction, observations, outlier_threshold_px);
+        if reclassified == fitted_set || count_kept(&reclassified) == 0 {
+            break;
+        }
+        fitted_set = reclassified;
+        correction = NormalEquations::accumulate(inlier_pairs(observations, &fitted_set), frame)
+            .solve(CorrectionModel::Translation, frame)?;
+    }
+
+    let residuals_px: Vec<f64> = observations
+        .iter()
+        .map(|observation| residual_px(&correction, observation))
+        .collect();
+    let fitted: Vec<(&TileObservation, f64)> = inlier_pairs(observations, &fitted_set).collect();
+    let fitted_residuals: Vec<f64> = residuals_px
+        .iter()
+        .zip(&fitted_set)
+        .filter(|&(_, &keep)| keep)
+        .map(|(&residual, _)| residual)
+        .collect();
+    let uncertainty = CorrectionUncertainty::new(
+        &fitted,
+        &fitted_residuals,
+        CorrectionModel::Translation,
+        frame,
+        selection.noise_floor_px,
+    );
+    Some(RobustFit {
+        correction,
+        model: CorrectionModel::Translation,
         residuals_px,
         is_inlier: fitted_set,
         uncertainty,

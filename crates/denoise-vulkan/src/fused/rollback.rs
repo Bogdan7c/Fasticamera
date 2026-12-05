@@ -22,6 +22,8 @@ pub(crate) struct FusedRollbackSnapshot {
     pub tracker: AnchorFrameTracker,
     pub latest: Option<usize>,
     pub last_was_restart: bool,
+    pub pending_soft_rebase: bool,
+    pub last_was_soft_rebase: bool,
     pub last_step: Option<AnchorStep>,
     pub outcome: FusedOutcome,
     pub pair_prev_uses: [(StorageImagePreviousUse, StorageImagePreviousUse); 2],

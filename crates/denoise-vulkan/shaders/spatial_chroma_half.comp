@@ -24,8 +24,8 @@ layout(set = 0, binding = 1, std430) writeonly buffer PlaneOut {
 
 layout(set = 0, binding = 2) uniform utexture2D count_tex;
 
-// Тайл 16×16 ячеек + гало 2 = 20×20 × vec3 (4800 байт SLM): (Y, Cr, Cb).
-shared vec3 tile_ycc[20][20];
+// Тайл 16×16 ячеек + гало 2 = 20×20 + 1 паддинг строки против bank-конфликтов SLM.
+shared vec3 tile_ycc[20][21];
 
 vec4 load_cell(uint x0, uint y0, uint width) {
     uint r0 = y0 * width + x0;
@@ -74,8 +74,16 @@ void main() {
         plane_in.samples[r1 + 1u]
     );
 
+    float luma_strength = spatial_frame.params_a.x;
     float chroma_strength = spatial_frame.params_a.y;
-    if (spatial_frame.extent_and_mode.w != 0u || chroma_strength == 0.0) {
+    float n_eff = 1.0;
+    if (spatial_frame.extent_and_mode.z == SPATIAL_COUNT_BYTE_IMAGE) {
+        uint count_byte = texelFetch(count_tex, ivec2(cell), 0).r;
+        n_eff = spatial_decode_count_frames(count_byte);
+    }
+    float fresh_luma_mix = (luma_strength > 0.0) ? clamp((3.0 - n_eff) * 0.5, 0.0, 1.0) : 0.0;
+
+    if (spatial_frame.extent_and_mode.w != 0u || (chroma_strength == 0.0 && fresh_luma_mix == 0.0)) {
         plane_out.samples[r0] = orig_p.x;
         plane_out.samples[r0 + 1u] = orig_p.y;
         plane_out.samples[r1] = orig_p.z;
@@ -85,13 +93,6 @@ void main() {
 
     vec3 center_ycc = tile_ycc[local_id.y + 2u][local_id.x + 2u];
     SpatialCellGains gc = spatial_exact_cell_gains_and_clip(cell);
-
-    float n_eff = 1.0;
-    if (spatial_frame.extent_and_mode.z == SPATIAL_COUNT_BYTE_IMAGE) {
-        uint count_byte = texelFetch(count_tex, ivec2(cell), 0).r;
-        n_eff = spatial_decode_count_frames(count_byte);
-    }
-
     SpatialCellYccNoise cns = spatial_cell_ycc_noise(orig_p * SPATIAL_DN_SCALE, gc.gains);
 
     float shadow_boost = spatial_frame.params_a.z;
@@ -104,18 +105,26 @@ void main() {
 
     float sig_y_edge = max((cns.sigma_y_dn * scale * 2.0) / detail_preserve, 1e-4);
     float inv_2_sig_yedge2 = 0.5 / (sig_y_edge * sig_y_edge);
+    float sig_y_fresh = max((cns.sigma_y_dn * scale * luma_strength) / detail_preserve, 1e-4);
+    float inv_2_sig_y_fresh2 = 0.5 / (sig_y_fresh * sig_y_fresh);
     float sig_cr = max(cns.sigma_cr_dn * scale * chroma_strength, 1e-4);
     float inv_2_sig_cr2 = 0.5 / (sig_cr * sig_cr);
     float sig_cb = max(cns.sigma_cb_dn * scale * chroma_strength, 1e-4);
     float inv_2_sig_cb2 = 0.5 / (sig_cb * sig_cb);
 
-    float sum_w_c = 0.0;
-    float sum_cr = 0.0;
-    float sum_cb = 0.0;
-
     uint cy_base = local_id.y + 2u;
     uint cx_base = local_id.x + 2u;
+    const float inv_2_luma_sp2 = 0.5 / (1.2 * 1.2);
     const float inv_2_chroma_sp2 = 0.5 / (1.8 * 1.8);
+
+    // Единый цикл Smart Chroma без Анскомба: на накопленном фоне (`fresh_luma_mix == 0`) яркость не трогается,
+    // а на свежих краях (`n_eff < 3.0`) используется готовая `sigma_y_dn`.
+    bool do_y = fresh_luma_mix > 0.0;
+    float sum_w_y = 0.0;
+    float sum_dy = 0.0;
+    float sum_w_c = 0.0;
+    float sum_dcr = 0.0;
+    float sum_dcb = 0.0;
 
     for (int dy = -2; dy <= 2; ++dy) {
         uint ty = uint(int(cy_base) + dy);
@@ -124,26 +133,31 @@ void main() {
             vec3 nb = tile_ycc[ty][tx];
 
             float r2 = float(dx * dx + dy * dy);
-            float ws_c = exp(-r2 * inv_2_chroma_sp2);
-
             float dy_dn = nb.x - center_ycc.x;
+
+            if (do_y) {
+                float w_y = exp(-r2 * inv_2_luma_sp2 - dy_dn * dy_dn * inv_2_sig_y_fresh2);
+                sum_w_y += w_y;
+                sum_dy += w_y * dy_dn;
+            }
+
+            float ws_c = exp(-r2 * inv_2_chroma_sp2);
             float dcr = nb.y - center_ycc.y;
             float dcb = nb.z - center_ycc.z;
-
             float w_c = ws_c * exp(
                 -dy_dn * dy_dn * inv_2_sig_yedge2
                 - dcr * dcr * inv_2_sig_cr2
                 - dcb * dcb * inv_2_sig_cb2
             );
-
             sum_w_c += w_c;
-            sum_cr += w_c * nb.y;
-            sum_cb += w_c * nb.z;
+            sum_dcr += w_c * dcr;
+            sum_dcb += w_c * dcb;
         }
     }
 
-    float cr_out = sum_cr / sum_w_c;
-    float cb_out = sum_cb / sum_w_c;
+    float y_delta_dn = do_y ? (sum_dy / sum_w_y) * fresh_luma_mix : 0.0;
+    float cr_out = (chroma_strength == 0.0) ? center_ycc.y : (center_ycc.y + sum_dcr / sum_w_c);
+    float cb_out = (chroma_strength == 0.0) ? center_ycc.z : (center_ycc.z + sum_dcb / sum_w_c);
 
     uint cfa = plane_meaning.layout_and_policy.x;
     float g1;
@@ -157,19 +171,22 @@ void main() {
     } else {
         g1 = orig_p.z; g2 = orig_p.y;
     }
-    float g_avg_dn = 0.5 * (g1 + g2) * SPATIAL_DN_SCALE;
+    float y_delta = y_delta_dn * SPATIAL_INV_DN_SCALE;
+    float g1_out = (fresh_luma_mix == 0.0) ? g1 : (g1 + y_delta);
+    float g2_out = (fresh_luma_mix == 0.0) ? g2 : (g2 + y_delta);
+    float g_avg_dn = 0.5 * (g1_out + g2_out) * SPATIAL_DN_SCALE;
     float r_new = (g_avg_dn + cr_out) * SPATIAL_INV_DN_SCALE;
     float b_new = (g_avg_dn + cb_out) * SPATIAL_INV_DN_SCALE;
 
     vec4 clean_p;
     if (cfa == 0u) {
-        clean_p = vec4(r_new, orig_p.y, orig_p.z, b_new);
+        clean_p = vec4(r_new, g1_out, g2_out, b_new);
     } else if (cfa == 1u) {
-        clean_p = vec4(orig_p.x, r_new, b_new, orig_p.w);
+        clean_p = vec4(g1_out, r_new, b_new, g2_out);
     } else if (cfa == 2u) {
-        clean_p = vec4(orig_p.x, b_new, r_new, orig_p.w);
+        clean_p = vec4(g2_out, b_new, r_new, g1_out);
     } else {
-        clean_p = vec4(b_new, orig_p.y, orig_p.z, r_new);
+        clean_p = vec4(b_new, g2_out, g1_out, r_new);
     }
 
     plane_out.samples[r0] = (orig_p.x >= gc.clip_level) ? orig_p.x : clean_p.x;

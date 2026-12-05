@@ -22,7 +22,7 @@ pub(super) const INV_DN_SCALE: f32 = 1.0 / SPATIAL_DN_SCALE;
 /// Порог защиты от деления на ноль при вычислении обратных дисперсий `1 / (2σ²)`.
 const MIN_SIGMA_DN: f32 = 1e-4;
 /// Пространственная σ (в ячейках 2×2) для яркости `Y` и разности зелёных `Dg`.
-const LUMA_SPATIAL_SIGMA: f32 = 1.2;
+pub(super) const LUMA_SPATIAL_SIGMA: f32 = 1.2;
 /// Пространственная σ (в ячейках 2×2) для цветности `(Cr, Cb)`.
 pub(super) const CHROMA_SPATIAL_SIGMA: f32 = 1.8;
 
@@ -32,6 +32,7 @@ pub(super) struct CellRangeScales {
     pub(super) inv_2_sig_ans2: f32,
     pub(super) inv_2_sig_dg2: f32,
     pub(super) inv_2_sig_yedge2: f32,
+    pub(super) inv_2_sig_y_fresh2: f32,
     pub(super) inv_2_sig_cr2: f32,
     pub(super) inv_2_sig_cb2: f32,
     pub(super) a_y_dn: f32,
@@ -246,6 +247,7 @@ pub(super) fn compute_cell_scales(
     let sigma_ans = ((luma_strength * scale) / detail_preserve).max(MIN_SIGMA_DN);
     let sig_dg = ((cns.sigma_dg_dn * scale * luma_strength) / detail_preserve).max(MIN_SIGMA_DN);
     let sig_y_edge = ((cns.sigma_y_dn * scale * 2.0) / detail_preserve).max(MIN_SIGMA_DN);
+    let sig_y_fresh = ((cns.sigma_y_dn * scale * luma_strength) / detail_preserve).max(MIN_SIGMA_DN);
     let sig_cr = (cns.sigma_cr_dn * scale * chroma_strength).max(MIN_SIGMA_DN);
     let sig_cb = (cns.sigma_cb_dn * scale * chroma_strength).max(MIN_SIGMA_DN);
 
@@ -254,6 +256,7 @@ pub(super) fn compute_cell_scales(
         inv_2_sig_ans2: 0.5 / (sigma_ans * sigma_ans),
         inv_2_sig_dg2: 0.5 / (sig_dg * sig_dg),
         inv_2_sig_yedge2: 0.5 / (sig_y_edge * sig_y_edge),
+        inv_2_sig_y_fresh2: 0.5 / (sig_y_fresh * sig_y_fresh),
         inv_2_sig_cr2: 0.5 / (sig_cr * sig_cr),
         inv_2_sig_cb2: 0.5 / (sig_cb * sig_cb),
         a_y_dn: cns.a_y_dn,

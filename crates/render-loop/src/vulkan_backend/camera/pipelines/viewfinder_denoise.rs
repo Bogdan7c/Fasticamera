@@ -81,6 +81,7 @@ struct PendingSlotCommit {
     target_stamp: Option<camera_motion::FrameStamp>,
     sensor_to_anchor: Option<camera_motion::TargetToReference>,
     recorded_anchor: bool,
+    promoted_keyframe: bool,
 }
 
 /// Управляет жизненным циклом `FusedDenoiser` и `MotionBridge` внутри показа видоискателя.
@@ -114,18 +115,21 @@ impl ViewfinderDenoisePass {
             lens_shading_map: front_config.lens_shading_map,
             largest_mosaic: front_config.largest_mosaic,
         };
+        let mut motion_bridge = MotionBridge::new(
+            context,
+            front_config.frame_slots,
+            runtime.motion_profile,
+            runtime.motion_source,
+        );
+        // Видоискатель и видео всегда используют автономный скользящий ключевой кадр и SoftRebase.
+        motion_bridge.enable_sliding_keyframe();
         Self {
             context: context.clone(),
             raw_config,
             frame_slots: front_config.frame_slots,
             preset: runtime.preset,
             noise_table: runtime.noise_table,
-            motion_bridge: MotionBridge::new(
-                context,
-                front_config.frame_slots,
-                runtime.motion_profile,
-                runtime.motion_source,
-            ),
+            motion_bridge,
             live: None,
             retiring: Vec::new(),
             last_mode: ViewfinderDenoiseMode::Off,
@@ -149,7 +153,9 @@ impl ViewfinderDenoisePass {
     ) {
         self.preset = preset;
         self.noise_table = noise_table;
-        self.motion_bridge = MotionBridge::new(&self.context, self.frame_slots, motion_profile, motion_source);
+        let mut motion_bridge = MotionBridge::new(&self.context, self.frame_slots, motion_profile, motion_source);
+        motion_bridge.enable_sliding_keyframe();
+        self.motion_bridge = motion_bridge;
     }
 
     /// Общее кольцо живой подписки гироскопа (если активна).
@@ -258,6 +264,7 @@ impl ViewfinderDenoisePass {
                 alignment: FrameAlignment::Unavailable(NoMotionReason::DifferentStream),
                 target_stamp: None,
                 sensor_to_anchor: None,
+                promoted_keyframe: false,
                 inline_plan: InlineAlignPlan::Skip,
             }
         };
@@ -341,6 +348,7 @@ impl ViewfinderDenoisePass {
 
         let target_stamp = prepared.motion.target_stamp;
         let sensor_to_anchor = prepared.motion.sensor_to_anchor;
+        let promoted_keyframe = prepared.motion.promoted_keyframe;
         let inline_plan = prepared.motion.inline_plan;
         let mut recorded_anchor = false;
         let motion_bridge = &mut self.motion_bridge;
@@ -376,6 +384,7 @@ impl ViewfinderDenoisePass {
                         target_stamp,
                         sensor_to_anchor,
                         recorded_anchor,
+                        promoted_keyframe,
                     });
                 }
                 Ok(live.denoiser.current_cleaned_mosaic())
@@ -407,6 +416,7 @@ impl ViewfinderDenoisePass {
         self.motion_bridge.commit_after_submit(
             restarted,
             commit.recorded_anchor,
+            commit.promoted_keyframe,
             commit.target_stamp,
             commit.sensor_to_anchor,
         );

@@ -363,7 +363,48 @@ mod tests {
         )
         .unwrap();
 
-        // В ChromaOnlyHalfRes зелёные отсчёты G1/G2 равны выходу временного слоя (Off) бит-в-бит.
+        // На n_eff = 2.0 (после 1 сложения) Smart Chroma подмешивает очистку Y (fresh_luma_mix = 0.5),
+        // снижая яркостный шум относительно Off; при n_eff >= 3.0 зелёные G1/G2 остаются бит-в-бит.
+        let std_luma = |plane: &MosaicPlane| -> f32 {
+            let mean = plane.values().iter().sum::<f32>() / plane.values().len() as f32;
+            (plane.values().iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / plane.values().len() as f32).sqrt()
+        };
+        assert!(std_luma(&r_chalf.output) <= std_luma(&r_off.output));
+        assert!(std_luma(&r_bil.output) < std_luma(&r_off.output));
+
+        // Добираем до n_eff >= 3.0 ещё двумя статическими кадрами и сверяем бит-в-бит сохранность G1/G2.
+        let mut r_off_4 = r_off;
+        let mut r_chalf_4 = r_chalf;
+        for _ in 0..2 {
+            r_off_4 = run_fused_reference_frame(
+                &FrameInput {
+                    mosaic: &m1,
+                    gains: &gains,
+                    clip: &clip,
+                },
+                &noise,
+                Some(&r_off_4.memory),
+                &mut t_off,
+                &fold,
+                AlignmentReference::PreviousFrame,
+                &cfg_off,
+            )
+            .unwrap();
+            r_chalf_4 = run_fused_reference_frame(
+                &FrameInput {
+                    mosaic: &m1,
+                    gains: &gains,
+                    clip: &clip,
+                },
+                &noise,
+                Some(&r_chalf_4.memory),
+                &mut t_chalf,
+                &fold,
+                AlignmentReference::PreviousFrame,
+                &cfg_chalf,
+            )
+            .unwrap();
+        }
         let layout = plane_cell_layout(&geom);
         let [_ir, ig1, ig2, _ib] = bayer_indices(layout);
         let offsets = [(0u32, 0u32), (1, 0), (0, 1), (1, 1)];
@@ -374,20 +415,13 @@ mod tests {
                     let x = cx * 2 + ox;
                     let y = cy * 2 + oy;
                     assert_eq!(
-                        r_chalf.output.value(x, y).to_bits(),
-                        r_off.output.value(x, y).to_bits(),
-                        "G1/G2 в ChromaOnlyHalfRes должны совпадать с временным слоем бит-в-бит"
+                        r_chalf_4.output.value(x, y).to_bits(),
+                        r_off_4.output.value(x, y).to_bits(),
+                        "G1/G2 в ChromaOnlyHalfRes при n_eff >= 3.0 должны совпадать с временным слоем бит-в-бит"
                     );
                 }
             }
         }
-
-        // Bilateral5x5 сглаживает яркость сильнее Off.
-        let std_luma = |plane: &MosaicPlane| -> f32 {
-            let mean = plane.values().iter().sum::<f32>() / plane.values().len() as f32;
-            (plane.values().iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / plane.values().len() as f32).sqrt()
-        };
-        assert!(std_luma(&r_bil.output) < std_luma(&r_off.output));
         let _ = LumaStrength::new(0.5);
     }
 

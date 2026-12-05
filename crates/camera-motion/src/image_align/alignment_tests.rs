@@ -631,11 +631,10 @@ fn texture_only_in_rows(
 }
 
 #[test]
-fn tiles_gathered_in_one_band_do_not_define_the_correction() {
-    // Фактура только в одном ряду плиток (строки 192..384 мозаики), подсказка слегка повёрнута, поэтому
-    // центры плиток по подсказке не лежат строго на одной прямой и мимо порога вырождения решателя проходили.
-    // Но по другой оси у такой поправки опоры нет, и на краях кадра она «взрывается».
-    let truth = rotated_about_center(0.1, (1.0, 1.0));
+fn tiles_gathered_in_one_band_fall_back_to_translation_or_reject_when_disabled() {
+    // Фактура только в одном ряду плиток (строки 192..384 мозаики):
+    // 1) При выключенном 2-DOF фоллбеке аффинной модели по другой оси опоры нет -> TooFewInliers.
+    let truth_rot = rotated_about_center(0.1, (1.0, 1.0));
     let (sin, cos) = 0.1_f64.to_radians().sin_cos();
     let (cx, cy) = (f64::from(WIDTH) / 2.0, f64::from(HEIGHT) / 2.0);
     let seed = TargetToReference {
@@ -646,20 +645,92 @@ fn tiles_gathered_in_one_band_do_not_define_the_correction() {
         ],
     };
     let reference = texture_only_in_rows(&capture(), &|x, y| (x, y), 192..384);
-    let target = texture_only_in_rows(&capture(), &truth, 192..384);
-
-    let result = align(&reference, &target, &seed, &test_config());
-
+    let target_rot = texture_only_in_rows(&capture(), &truth_rot, 192..384);
+    let no_fallback_cfg = ImageAlignConfig {
+        allow_translation_fallback: false,
+        ..test_config()
+    };
+    let disabled_res = align(&reference, &target_rot, &seed, &no_fallback_cfg);
     assert!(
         matches!(
-            result,
+            disabled_res,
             Err(ImageFailure::TooFewInliers {
                 usable: 6,
                 total: 24,
                 ..
             })
         ),
-        "{result:?}"
+        "{disabled_res:?}"
+    );
+
+    // 2) При включённом 2-DOF фоллбеке (по умолчанию) сценка с фактурой только в одной горизонтальной полосе
+    //    (граница полосы задана гладко в субпиксельных координатах сцены без ступеньки на сетке Байера)
+    //    точно совмещается без разлёта углов (< 0.25 px).
+    let smooth_band = |shift: (f64, f64), width_cols: Option<f64>| {
+        let mut samples = render_mosaic(&capture(), &Scene::textured(), &shifted(shift));
+        for row in 0..HEIGHT {
+            for col in 0..WIDTH {
+                let sy = f64::from(row) + shift.1;
+                let sx = f64::from(col) + shift.0;
+                // Плавный переход шириной 16 px в координатах сцены убирает целое квантование края маски.
+                let wy = ((sy - 196.0) / 16.0).clamp(0.0, 1.0) * ((380.0 - sy) / 16.0).clamp(0.0, 1.0);
+                let wx = width_cols.map_or(1.0, |limit| ((limit - sx) / 16.0).clamp(0.0, 1.0));
+                let w = wy * wx;
+                let idx = (row * WIDTH + col) as usize;
+                let val = 200.0 + (f64::from(samples[idx]) - 200.0) * w;
+                samples[idx] = val.round().clamp(0.0, 1023.0) as u16;
+            }
+        }
+        pyramid_of(&samples, &capture(), TEST_LEVELS)
+    };
+    let shift = (2.4, -1.6);
+    let band_ref = smooth_band((0.0, 0.0), None);
+    let band_tgt = smooth_band(shift, None);
+    let fit = align(&band_ref, &band_tgt, &TargetToReference::IDENTITY, &test_config())
+        .expect("одна полоса фактуры должна совмещаться через 2-DOF перенос");
+    let err = worst_error(&fit.transform, &shifted(shift));
+    assert!(err < 0.25, "ошибка 2-DOF переноса {err} px");
+    let expected = fit.expected_error_at(BufferPoint::new(0.0, 0.0)).pixels();
+    assert!(expected.is_finite() && expected >= 0.05, "expected_error={expected}");
+}
+
+#[test]
+fn three_inliers_in_single_band_succeed_and_two_inliers_are_rejected() {
+    // 3 согласные плитки (остальные без фактуры) при min_translation_inliers=3 должны совмещаться,
+    // а при min_translation_inliers=4 — честно отвергаться.
+    let make_3tile_band = |shift: (f64, f64)| {
+        let mut samples = render_mosaic(&capture(), &Scene::textured(), &shifted(shift));
+        for row in 0..HEIGHT {
+            for col in 0..WIDTH {
+                let sy = f64::from(row) + shift.1;
+                let sx = f64::from(col) + shift.0;
+                let wy = ((sy - 196.0) / 16.0).clamp(0.0, 1.0) * ((380.0 - sy) / 16.0).clamp(0.0, 1.0);
+                let wx = ((480.0 - sx) / 16.0).clamp(0.0, 1.0);
+                let w = wy * wx;
+                let idx = (row * WIDTH + col) as usize;
+                let val = 200.0 + (f64::from(samples[idx]) - 200.0) * w;
+                samples[idx] = val.round().clamp(0.0, 1023.0) as u16;
+            }
+        }
+        pyramid_of(&samples, &capture(), TEST_LEVELS)
+    };
+    let shift = (1.75, -0.9);
+    let reference = make_3tile_band((0.0, 0.0));
+    let target = make_3tile_band(shift);
+
+    let fit = align(&reference, &target, &TargetToReference::IDENTITY, &test_config())
+        .expect("3 согласные плитки должны совмещаться");
+    assert_eq!(fit.evidence.inlier_tiles, 3);
+    assert!(worst_error(&fit.transform, &shifted(shift)) < 0.25);
+
+    let stricter = ImageAlignConfig {
+        min_translation_inliers: 4,
+        ..test_config()
+    };
+    let rejected = align(&reference, &target, &TargetToReference::IDENTITY, &stricter);
+    assert!(
+        matches!(rejected, Err(ImageFailure::TooFewInliers { .. })),
+        "{rejected:?}"
     );
 }
 

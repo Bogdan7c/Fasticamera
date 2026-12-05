@@ -312,6 +312,15 @@ impl MotionEstimator {
         (!within_limit).then_some(MotionAnswer::Unavailable(NoMotionReason::TooLarge { center_shift }))
     }
 
+    fn exposure_blur_limit_px(&self) -> f64 {
+        // При OIS линза стабилизирует кадр на длинных выдержках, пока гироскоп видит плавную панораму;
+        // используем отдельный более высокий порог, отсекающий только явный рывок руки.
+        match self.geometry.stabilization() {
+            OpticalStabilization::ActiveUnreported => self.config.limits.ois_max_exposure_blur_px,
+            OpticalStabilization::Absent => self.config.limits.max_exposure_blur_px,
+        }
+    }
+
     /// Исход «сильный смаз за выдержку» (бэклог 14): сначала интеграл гироскопа за время выдержки
     /// целевого кадра; без гироскопа — оценка по скорости `сдвиг · выдержка / Δt_кадров`.
     fn excessive_blur(
@@ -322,7 +331,7 @@ impl MotionEstimator {
         transform: &TargetToReference,
     ) -> Option<MotionAnswer> {
         if let Some(blur_px) = gyro::predict_exposure_blur(&self.geometry, &self.config.gyro, &target.timing, gyro) {
-            let within_limit = blur_px.pixels() <= self.config.limits.max_exposure_blur_px;
+            let within_limit = blur_px.pixels() <= self.exposure_blur_limit_px();
             return (!within_limit).then_some(MotionAnswer::Unavailable(NoMotionReason::ExcessiveMotionBlur {
                 blur_px,
             }));
@@ -348,7 +357,7 @@ impl MotionEstimator {
         let axis = self.geometry.principal_point();
         let center_shift = axis.distance_to(transform.map(axis)).pixels();
         let blur_px = PixelDistance(center_shift * (exposure_ns / dt_ns));
-        let within_limit = blur_px.pixels() <= self.config.limits.max_exposure_blur_px;
+        let within_limit = blur_px.pixels() <= self.exposure_blur_limit_px();
         (!within_limit).then_some(MotionAnswer::Unavailable(NoMotionReason::ExcessiveMotionBlur {
             blur_px,
         }))

@@ -10,7 +10,7 @@ layout(constant_id = 2) const uint TEMPORAL_SAMPLER = 2u;
 #include "fused_common.glsl"
 #include "temporal_falloff.glsl"
 
-layout(set = 0, binding = 0) uniform texture2D memory_in_tex;
+layout(set = 0, binding = 0) uniform sampler2D memory_in_tex;
 layout(set = 0, binding = 1) uniform utexture2D count_in_tex;
 layout(set = 0, binding = 2) uniform sampler2D current_dn_tex;
 layout(set = 0, binding = 3) uniform usampler2D current_flags_tex;
@@ -63,9 +63,11 @@ void main() {
     ivec2 tile_origin = ivec2(gl_WorkGroupID.xy) * 14;
     ivec2 raw_cell = tile_origin + ivec2(local_id) - ivec2(1, 1);
 
+    // Режим кадра: 0 = Fold (в окне старого якоря), 1 = Restart/FallbackReset, 2 = SoftRebase (в окне текущего кадра).
+    uint mode = fused_frame.extent_and_flags.z;
     // Динамический откат GPU-совмещения (FallbackReset): обновляет опору текущим кадром со счётом 1.0,
     // чтобы не копить привидение при провале картинки и высоком гиро-допуске.
-    if (fused_frame.extent_and_flags.z != 0u) {
+    if (mode == 1u) {
         if (local_id.x == 0u || local_id.x == 15u || local_id.y == 0u || local_id.y == 15u) {
             return;
         }
@@ -87,44 +89,78 @@ void main() {
 
     ivec2 cell = clamp(raw_cell, ivec2(0), cell_extent - ivec2(1));
 
-    vec2 cur_uv;
-    bool has_current = fused_anchor_project(
-        fused_frame.anchor_to_frame_row0,
-        fused_frame.anchor_to_frame_row1,
-        fused_frame.anchor_to_frame_row2,
-        cell,
-        cell_extent,
-        cur_uv);
-
     vec4 cur_dn = vec4(0.0);
     uint cur_flags = 0u;
-    if (has_current) {
-        cur_dn = fused_anchor_sample(
-            current_dn_tex,
-            cur_uv,
-            cell_extent,
-            fused_frame.inv_cell_and_exposure.xy,
-            TEMPORAL_SAMPLER);
-        cur_flags = fused_flags_footprint_gather(cur_uv, cell_extent, fused_frame.inv_cell_and_exposure.xy);
-    }
-
-    ivec2 prev_cell = cell + shift_cells;
-    bool in_prev = prev_cell.x >= 0 && prev_cell.y >= 0
-        && prev_cell.x < cell_extent.x && prev_cell.y < cell_extent.y;
+    bool has_current = false;
     vec4 old_mem_dn = vec4(0.0);
     float old_count = 0.0;
     bool old_sat = false;
-    if (in_prev) {
-        uint cbyte = texelFetch(count_in_tex, prev_cell, 0).r;
-        old_count = fused_decode_count_frames(cbyte);
-        if (old_count > 0.0) {
-            old_mem_dn = texelFetch(memory_in_tex, prev_cell, 0);
+
+    if (mode == 2u) {
+        // SoftRebase (решение A1): текущий кадр становится новой сеткой якоря; старую память
+        // перепроецируем через CR5 по `frame_to_anchor` и ограничиваем её вес `old_count <= 4.0`.
+        has_current = true;
+        cur_dn = texelFetch(current_dn_tex, cell, 0);
+        cur_flags = texelFetch(current_flags_tex, cell, 0).r & 0xfu;
+
+        vec2 old_uv;
+        bool in_prev = fused_anchor_project(
+            fused_frame.frame_to_anchor_row0,
+            fused_frame.frame_to_anchor_row1,
+            fused_frame.frame_to_anchor_row2,
+            cell,
+            cell_extent,
+            old_uv);
+        if (in_prev) {
+            ivec2 nearest_old = clamp(ivec2(floor(old_uv + vec2(0.5))), ivec2(0), cell_extent - ivec2(1));
+            uint cbyte = texelFetch(count_in_tex, nearest_old, 0).r;
+            old_count = min(fused_decode_count_frames(cbyte), 4.0);
             old_sat = fused_decode_count_saturated(cbyte);
+            if (old_count > 0.0 && !old_sat) {
+                old_mem_dn = fused_anchor_sample(
+                    memory_in_tex,
+                    old_uv,
+                    cell_extent,
+                    fused_frame.inv_cell_and_exposure.xy,
+                    TEMPORAL_SAMPLER);
+            }
+        }
+    } else {
+        vec2 cur_uv;
+        has_current = fused_anchor_project(
+            fused_frame.anchor_to_frame_row0,
+            fused_frame.anchor_to_frame_row1,
+            fused_frame.anchor_to_frame_row2,
+            cell,
+            cell_extent,
+            cur_uv);
+        if (has_current) {
+            cur_dn = fused_anchor_sample(
+                current_dn_tex,
+                cur_uv,
+                cell_extent,
+                fused_frame.inv_cell_and_exposure.xy,
+                TEMPORAL_SAMPLER);
+            cur_flags = fused_flags_footprint_gather(cur_uv, cell_extent, fused_frame.inv_cell_and_exposure.xy);
+        }
+
+        ivec2 prev_cell = cell + shift_cells;
+        bool in_prev = prev_cell.x >= 0 && prev_cell.y >= 0
+            && prev_cell.x < cell_extent.x && prev_cell.y < cell_extent.y;
+        if (in_prev) {
+            uint cbyte = texelFetch(count_in_tex, prev_cell, 0).r;
+            old_count = fused_decode_count_frames(cbyte);
+            if (old_count > 0.0) {
+                old_mem_dn = texelFetch(memory_in_tex, prev_cell, 0);
+                old_sat = fused_decode_count_saturated(cbyte);
+            }
         }
     }
 
     float ratio = fused_frame.inv_cell_and_exposure.z;
     float inv_ratio = fused_frame.inv_cell_and_exposure.w;
+    // При SoftRebase новая память хранится в экспозиции текущего кадра (без деления на прежний exposure_ratio).
+    float store_scale = (mode == 2u) ? 1.0 : inv_ratio;
     float sat_dn = fused_frame.temporal_params.y;
 
     uint trusted_mask = 0u;
@@ -184,7 +220,7 @@ void main() {
             ((cur_flags & 2u) != 0u || cur_dn.y >= sat_dn) &&
             ((cur_flags & 4u) != 0u || cur_dn.z >= sat_dn) &&
             ((cur_flags & 8u) != 0u || cur_dn.w >= sat_dn);
-        imageStore(memory_out, raw_cell, cur_dn * inv_ratio);
+        imageStore(memory_out, raw_cell, cur_dn * store_scale);
         imageStore(count_out, raw_cell, uvec4(fused_encode_count_byte(1.0, all_sat), 0u, 0u, 0u));
         return;
     }
@@ -248,6 +284,6 @@ void main() {
         ((cur_flags & 4u) != 0u || folded_dn.z >= sat_dn) &&
         ((cur_flags & 8u) != 0u || folded_dn.w >= sat_dn);
 
-    imageStore(memory_out, raw_cell, folded_dn * inv_ratio);
+    imageStore(memory_out, raw_cell, folded_dn * store_scale);
     imageStore(count_out, raw_cell, uvec4(fused_encode_count_byte(new_count, all_sat), 0u, 0u, 0u));
 }

@@ -154,6 +154,8 @@ pub struct FusedDenoiser {
     pub(super) pending: Option<TemporalFrameFacts>,
     pub(super) latest: Option<usize>,
     pub(super) last_was_restart: bool,
+    pub(super) pending_soft_rebase: bool,
+    pub(super) last_was_soft_rebase: bool,
     pub(super) last_step: Option<denoise_model::anchored::AnchorStep>,
     pub(super) outcome: FusedOutcome,
     pub(super) last_rollback: Option<FusedRollbackSnapshot>,
@@ -214,6 +216,8 @@ impl FusedDenoiser {
             pending: None,
             latest: None,
             last_was_restart: false,
+            pending_soft_rebase: false,
+            last_was_soft_rebase: false,
             last_step: None,
             outcome: FusedOutcome::NoFrameYet,
             last_rollback: None,
@@ -254,6 +258,8 @@ impl FusedDenoiser {
 
     pub fn reset(&mut self, cause: MemoryResetCause) {
         self.last_rollback = None;
+        self.pending_soft_rebase = false;
+        self.last_was_soft_rebase = false;
         self.ledger.request_reset(cause);
         if let Some(raw) = self.raw.as_mut() {
             raw.last_cell_written = None;
@@ -268,6 +274,19 @@ impl FusedDenoiser {
     /// Нужно ли на следующем кадре перевязать якорь из-за накопленного крена/масштаба.
     pub fn needs_reanchor(&self) -> bool {
         self.last_step.is_some_and(|step| step.needs_reanchor())
+    }
+
+    /// Попросить мягкую перевязку якоря (`SoftRebase`) на следующем кадре `Fold`: память переедет
+    /// в сетку нового кадра с сохранением до 4 эффективных кадров без сбрасывающей вспышки шума.
+    pub fn request_soft_rebase(&mut self) {
+        if self.latest.is_some() {
+            self.pending_soft_rebase = true;
+        }
+    }
+
+    /// Выполнилась ли на последнем записанном кадре мягкая перевязка якоря (`SoftRebase`).
+    pub fn last_was_soft_rebase(&self) -> bool {
+        self.last_was_soft_rebase
     }
 
     pub fn accounting(&self) -> &LedgerAccounting {
@@ -335,6 +354,8 @@ impl FusedDenoiser {
         self.tracker.restore(snap.tracker);
         self.latest = snap.latest;
         self.last_was_restart = snap.last_was_restart;
+        self.pending_soft_rebase = snap.pending_soft_rebase;
+        self.last_was_soft_rebase = snap.last_was_soft_rebase;
         self.last_step = snap.last_step;
         self.outcome = snap.outcome;
         self.resources.pairs[0].values_prev_use = snap.pair_prev_uses[0].0;
@@ -361,11 +382,6 @@ impl FusedDenoiser {
         if matches!(noise, NoiseThresholds::Unavailable(_)) || self.spatial_params.is_zero_strength() {
             return FusedSpatialMode::Off;
         }
-        if self.spatial_mode == FusedSpatialMode::ChromaOnlyHalfRes
-            && self.spatial_params.chroma_strength.value() == 0.0
-        {
-            return FusedSpatialMode::Off;
-        }
         self.spatial_mode
     }
 
@@ -378,6 +394,8 @@ impl FusedDenoiser {
             tracker: self.tracker.snapshot(),
             latest: self.latest,
             last_was_restart: self.last_was_restart,
+            pending_soft_rebase: self.pending_soft_rebase,
+            last_was_soft_rebase: self.last_was_soft_rebase,
             last_step: self.last_step,
             outcome: self.outcome.clone(),
             pair_prev_uses: [
@@ -415,10 +433,11 @@ impl FusedDenoiser {
         facts: &TemporalFrameFacts,
         decision: &FrameDecision,
     ) -> Result<(Option<denoise_model::anchored::AnchorStep>, DescriptorResource), QualityError> {
-        let fold_info = match decision {
+        let (is_soft_rebase, fold_info) = match decision {
             FrameDecision::Restart(_) => {
                 self.tracker.reset();
-                None
+                self.pending_soft_rebase = false;
+                (false, None)
             }
             FrameDecision::Fold(plan) => {
                 let geom = PlaneGeometry::new(
@@ -429,19 +448,33 @@ impl FusedDenoiser {
                 .map_err(|err| QualityError::InvalidInput {
                     what: format!("слитый шумодав: геометрия: {err}"),
                 })?;
-                let step = self
-                    .tracker
-                    .advance(&geom, plan.alignment, facts.alignment_reference)
-                    .map_err(|err| QualityError::InvalidInput {
-                        what: format!("слитый шумодав: шаг якоря: {err}"),
-                    })?;
-                Some((plan, step))
+                if self.pending_soft_rebase {
+                    let step = self
+                        .tracker
+                        .rebase_onto_current_frame(&geom, plan.alignment, facts.alignment_reference)
+                        .map_err(|err| QualityError::InvalidInput {
+                            what: format!("слитый шумодав: перевязка якоря: {err}"),
+                        })?;
+                    self.ledger.rebase_reference_exposure(facts.exposure);
+                    self.pending_soft_rebase = false;
+                    (true, Some((plan, step)))
+                } else {
+                    let step = self
+                        .tracker
+                        .advance(&geom, plan.alignment, facts.alignment_reference)
+                        .map_err(|err| QualityError::InvalidInput {
+                            what: format!("слитый шумодав: шаг якоря: {err}"),
+                        })?;
+                    (false, Some((plan, step)))
+                }
             }
         };
+        self.last_was_soft_rebase = is_soft_rebase;
 
-        let uniform_step = match &fold_info {
-            None => FusedUniformStep::Restart,
-            Some((plan, step)) => FusedUniformStep::Fold { plan, step },
+        let uniform_step = match (&fold_info, is_soft_rebase) {
+            (None, _) => FusedUniformStep::Restart,
+            (Some((plan, step)), true) => FusedUniformStep::SoftRebase { plan, step },
+            (Some((plan, step)), false) => FusedUniformStep::Fold { plan, step },
         };
         let bytes = fused_uniform_bytes(&FusedUniformInput {
             extent: active_extent,
@@ -464,6 +497,8 @@ impl FusedDenoiser {
     pub(super) fn clear_state_on_failure(&mut self) {
         self.latest = None;
         self.last_was_restart = false;
+        self.pending_soft_rebase = false;
+        self.last_was_soft_rebase = false;
         self.last_step = None;
         self.tracker.reset();
         self.outcome = FusedOutcome::Failed;

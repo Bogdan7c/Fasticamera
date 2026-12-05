@@ -20,12 +20,21 @@ layout(set = 0, binding = 3, std430) writeonly buffer TileNoiseOut {
     vec4 items[];
 } slot_noise_out;
 
+// Общее состояние опорного якоря и скользящего ключевого кадра (обновляется при Anchor-сбросе).
+layout(set = 0, binding = 4, std430) buffer AnchorStateBuf {
+    vec4 kf_to_anchor_0;
+    vec4 kf_to_anchor_1;
+    vec4 kf_to_anchor_2;
+    ivec4 origin_and_valid;
+    vec4 exposure_and_pad;
+} anchor_state;
+
 layout(push_constant) uniform NoiseHistPush {
-    // 0 — сохранить шум опоры в anchor_out; 1 — собрать пару (anchor, target) в slot_noise_out для LK.
+    // 0 — сохранить шум опоры в anchor_out и сбросить AnchorStateBuf; 1 — собрать пару (anchor, target) в slot_noise_out.
     uint mode;
     float base_noise_floor;
-    uint pad0;
-    uint pad1;
+    uint epoch;
+    float cur_exposure_product;
 } push;
 
 shared uint s_pref[256];
@@ -74,8 +83,15 @@ void main() {
     barrier();
 
     if (tid == 0u) {
+        anchor_out.items[tile] = vec4(s_sigma, 0.0, 0.0, 0.0);
         if (push.mode == 0u) {
-            anchor_out.items[tile] = vec4(s_sigma, 0.0, 0.0, 0.0);
+            if (tile == 0u) {
+                anchor_state.kf_to_anchor_0 = vec4(1.0, 0.0, 0.0, 0.0);
+                anchor_state.kf_to_anchor_1 = vec4(0.0, 1.0, 0.0, 0.0);
+                anchor_state.kf_to_anchor_2 = vec4(0.0, 0.0, 1.0, 0.0);
+                anchor_state.origin_and_valid = ivec4(0, 0, 1, int(push.epoch));
+                anchor_state.exposure_and_pad = vec4(push.cur_exposure_product, 0.0, 0.0, 0.0);
+            }
         } else {
             float anchor_sigma = anchor_in.items[tile].x;
             slot_noise_out.items[tile] = vec4(anchor_sigma, 0.0, s_sigma, 0.0);

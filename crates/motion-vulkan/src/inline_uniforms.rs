@@ -5,6 +5,7 @@ use camera_motion::image_align::tile_fit::{MIN_TILE_SIDE_LEVEL_PX, TileBounds, T
 use camera_motion::{ImageAlignConfig, MotionConfig, TargetToReference};
 
 use crate::error::MotionVulkanError;
+use crate::inline_state::InlineAnchorMode;
 use crate::layout::PyramidLayout;
 
 /// Размер uniform-блока `SolveParams` (`tile_solve_homography.comp`), байт.
@@ -43,6 +44,7 @@ pub enum InlineAlignModel {
     None = 0,
     Affine = 1,
     Perspective = 2,
+    Translation = 3,
 }
 
 impl InlineAlignModel {
@@ -50,6 +52,7 @@ impl InlineAlignModel {
         match value {
             1 => Self::Affine,
             2 => Self::Perspective,
+            3 => Self::Translation,
             _ => Self::None,
         }
     }
@@ -66,7 +69,13 @@ pub struct InlineAlignDiagnostics {
     pub required_inliers: u32,
     pub residual_px: f32,
     pub expected_error_px: f32,
+    /// В `LegacyCpuOrigin`: `frame -> anchor` со сдвигом `anchor_origin_cells`;
+    /// В `GpuSlidingKeyframe`: `frame -> active_keyframe` для обновления подтверждённой базы.
     pub frame_to_anchor: [[f64; 3]; 3],
+    /// Выполнена ли на GPU мягкая перевязка якоря (`extent_and_flags.z = 2`).
+    pub did_soft_rebase: bool,
+    /// Перенесён ли ключевой кадр в `AnchorGpuState` на GPU после успешной подгонки.
+    pub did_promote_kf: bool,
 }
 
 /// Строит настройки пирамиды для готового образа ячеек `2×2` (`cw*2 × ch*2` мозаики превью):
@@ -111,6 +120,7 @@ pub(crate) struct SolveUniformInput<'a> {
     pub gyro_fallback_allowed: bool,
     pub anchor_origin_cells: [i32; 2],
     pub patch_fused_enabled: bool,
+    pub anchor_mode: InlineAnchorMode,
 }
 
 /// Упаковывает std140-буфер `SolveParams` (144 байта).
@@ -130,6 +140,27 @@ pub(crate) fn encode_solve_uniforms(input: &SolveUniformInput<'_>) -> [u8; SOLVE
     let eval_nx = ((eval_ref.x - norm_cx) / half_extent) as f32;
     let eval_ny = ((eval_ref.y - norm_cy) / half_extent) as f32;
 
+    let (use_gpu_state, promote_kf, rebase_drift_px, cur_exposure) = match input.anchor_mode {
+        InlineAnchorMode::LegacyCpuOrigin => (false, false, 0.0_f32, 0.0_f32),
+        InlineAnchorMode::GpuSlidingKeyframe {
+            promote_kf_candidate,
+            rebase_corner_drift_px,
+            cur_exposure_product,
+        } => (true, promote_kf_candidate, rebase_corner_drift_px, cur_exposure_product),
+    };
+    let mut solver_flags = u32::from(input.gyro_fallback_allowed);
+    if input.config.allow_translation_fallback {
+        solver_flags |= 2_u32;
+    }
+    if use_gpu_state {
+        solver_flags |= 4_u32;
+    }
+    if promote_kf {
+        solver_flags |= 8_u32;
+    }
+    let packed_min_inliers =
+        (input.config.min_affine_inliers & 0xffff) | ((input.config.min_translation_inliers & 0xffff) << 16);
+
     let m = &input.seed.matrix;
     let mut bytes = Vec::with_capacity(SOLVE_UNIFORM_BYTES as usize);
     for row in m {
@@ -143,9 +174,9 @@ pub(crate) fn encode_solve_uniforms(input: &SolveUniformInput<'_>) -> [u8; SOLVE
             finest.width,
             finest.height,
             finest.buffer_px_per_pixel,
-            input.config.min_affine_inliers,
+            packed_min_inliers,
             input.config.min_perspective_inliers,
-            u32::from(input.gyro_fallback_allowed),
+            solver_flags,
         ],
     );
     push_f32s(
@@ -167,10 +198,10 @@ pub(crate) fn encode_solve_uniforms(input: &SolveUniformInput<'_>) -> [u8; SOLVE
             input.anchor_origin_cells[0],
             input.anchor_origin_cells[1],
             i32::from(input.patch_fused_enabled),
-            0,
+            cur_exposure.to_bits() as i32,
         ],
     );
-    push_f32s(&mut bytes, &[half_extent as f32, eval_nx, eval_ny, 0.0]);
+    push_f32s(&mut bytes, &[half_extent as f32, eval_nx, eval_ny, rebase_drift_px]);
     bytes.try_into().unwrap_or([0_u8; SOLVE_UNIFORM_BYTES as usize])
 }
 
@@ -191,6 +222,7 @@ pub(crate) fn decode_solve_diagnostics(bytes: &[u8]) -> Result<InlineAlignDiagno
         ]
     };
 
+    let diag_flags = read_u32(44);
     Ok(InlineAlignDiagnostics {
         status: InlineAlignStatus::from_u32(read_u32(0)),
         model: InlineAlignModel::from_u32(read_u32(4)),
@@ -201,6 +233,8 @@ pub(crate) fn decode_solve_diagnostics(bytes: &[u8]) -> Result<InlineAlignDiagno
         residual_px: read_f32(24),
         expected_error_px: read_f32(28),
         frame_to_anchor: [read_row(32), read_row(48), read_row(64)],
+        did_soft_rebase: (diag_flags & 1) != 0,
+        did_promote_kf: (diag_flags & 2) != 0,
     })
 }
 
@@ -257,6 +291,7 @@ mod tests {
             gyro_fallback_allowed: true,
             anchor_origin_cells: [3, -2],
             patch_fused_enabled: true,
+            anchor_mode: InlineAnchorMode::LegacyCpuOrigin,
         });
         assert_eq!(packed.len() as u64, SOLVE_UNIFORM_BYTES);
 

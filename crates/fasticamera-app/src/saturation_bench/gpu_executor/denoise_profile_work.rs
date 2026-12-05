@@ -5,7 +5,8 @@
 use std::time::Duration;
 
 use ash::vk;
-use camera_contract::geometry::PixelSize;
+use camera_contract::geometry::{PixelRect, PixelSize};
+use camera_contract::viewfinder_crop::{CropAspect, ViewfinderCrop};
 use camera_motion::TargetToReference;
 use denoise_model::hot_pixels::HotPixelParams;
 use denoise_model::spatial::SpatialParams;
@@ -30,8 +31,10 @@ use isp_vulkan::saturation::{
     DEFAULT_DIGEST_FRAMES, GpuMemoryReport, PASS_LOG_CAPACITY_FRAMES, PlaneShift, RawFrameHolder, SequenceConfig,
     ViewfinderCounters, ViewfinderSaturationConfig, synthesize_sequence, synthetic_raw10_holder,
 };
-use isp_vulkan::viewfinder::{FrontPassAwbMode, IspStage, PreviewGridPlan, ViewfinderGeometry, ViewfinderIsp};
-use motion_vulkan::{InlineAlignRequest, InlineAlignStatus, InlineAlignmentSession};
+use isp_vulkan::viewfinder::{
+    FrontPassAwbMode, IspStage, PreviewGridPlan, PreviewResolutionPolicy, ViewfinderGeometry, ViewfinderIsp,
+};
+use motion_vulkan::{InlineAlignRequest, InlineAlignStatus, InlineAlignmentSession, InlineAnchorMode};
 
 use super::fused_work::{
     CleanedIspArgs, DIGEST_STREAM, FailureSlot, WARMUP_SLOT, WINDOW_STREAM, build_err, find_span_duration,
@@ -40,7 +43,7 @@ use super::fused_work::{
 use super::screen_preview_work::{SplitScreenPreviewWork, resolve_screen_preview_plan, scale_facts_for_preview};
 use super::{BenchWork, BuildError, GpuWorkloadExecutor, PipelineKind, SceneOverride, staged_work, viewfinder_variant};
 use crate::saturation_bench::catalog::{
-    BenchHotPixels, BenchInlineAlignment, DenoiseProfileVariant, ViewfinderVariant,
+    BenchHotPixels, BenchInlineAlignment, DenoiseProfileGrid, DenoiseProfileVariant, ViewfinderVariant,
 };
 use crate::saturation_bench::extras::WorkloadExtras;
 use crate::saturation_bench::temporal_stage::adapter::{HISTORY_COUNTS_PART_LABEL, HISTORY_VALUES_PART_LABEL};
@@ -55,6 +58,7 @@ const PROFILE_PASS_LABELS: [&str; 11] = [
 const SEED_PERTURBATION_PX: (f64, f64) = (1.5, -1.0);
 
 struct DenoiseProfileWork {
+    grid: DenoiseProfileGrid,
     isp: ViewfinderIsp,
     denoiser: FusedDenoiser,
     align_session: Option<InlineAlignmentSession>,
@@ -77,12 +81,52 @@ struct DenoiseProfileWork {
     failure: FailureSlot,
 }
 
+fn resolve_profile_grid(
+    config: &mut ViewfinderSaturationConfig,
+    grid: DenoiseProfileGrid,
+) -> Result<(ViewfinderGeometry, PreviewGridPlan), String> {
+    let logical_display = match grid {
+        DenoiseProfileGrid::Screen1440x1080 => return resolve_screen_preview_plan(config),
+        DenoiseProfileGrid::Video1080p => vk::Extent2D {
+            width: 540,
+            height: 960,
+        },
+        DenoiseProfileGrid::Video4k => vk::Extent2D {
+            width: 2160,
+            height: 3840,
+        },
+    };
+    config.crop = ViewfinderCrop {
+        aspect: CropAspect::LongToShort { long: 16, short: 9 },
+        ..config.crop
+    };
+    let valid_area = PixelRect {
+        left: 0,
+        top: 0,
+        size: config.frame_size,
+    };
+    let full_geometry = ViewfinderGeometry::from_crop(valid_area, &config.crop, config.sensor_orientation)
+        .map_err(|e| e.to_string())?;
+    let plan = PreviewGridPlan::resolve(
+        valid_area,
+        &config.crop,
+        config.sensor_orientation,
+        PreviewResolutionPolicy::ScreenSize {
+            display_logical: logical_display,
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    Ok((full_geometry, plan))
+}
+
 impl DenoiseProfileWork {
+    #[expect(clippy::too_many_arguments, reason = "сборка профильной/видео работы по сетке")]
     fn new(
         context: &GpuContext,
-        config: ViewfinderSaturationConfig,
+        mut config: ViewfinderSaturationConfig,
         params: IspParams,
         sequence: SequenceConfig,
+        grid: DenoiseProfileGrid,
         spatial_mode: FusedSpatialMode,
         align: BenchInlineAlignment,
         hot_pixels: BenchHotPixels,
@@ -98,7 +142,7 @@ impl DenoiseProfileWork {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
         let sources = holders.iter().map(|h| h.source()).collect();
-        let (full_geometry, plan) = resolve_screen_preview_plan(&config)?;
+        let (full_geometry, plan) = resolve_profile_grid(&mut config, grid)?;
         let capacity_extent = vk::Extent2D {
             width: plan.capacity_cells.width * 2,
             height: plan.capacity_cells.height * 2,
@@ -134,6 +178,7 @@ impl DenoiseProfileWork {
         };
         let slots = config.isp.frame_slots;
         let mut work = Self {
+            grid,
             isp: ViewfinderIsp::new(context, &config.isp).map_err(|e| e.to_string())?,
             denoiser,
             align_session,
@@ -175,6 +220,7 @@ impl DenoiseProfileWork {
         reason = "общая запись кадра профиля с опциональным inline-совмещением"
     )]
     fn record_with_optional_align<'a>(
+        grid: DenoiseProfileGrid,
         denoiser: &'a mut FusedDenoiser,
         align_session: &mut Option<InlineAlignmentSession>,
         anchor_shift_preview: &mut PlaneShift,
@@ -186,20 +232,30 @@ impl DenoiseProfileWork {
         cur_shift_preview: PlaneShift,
     ) -> Result<isp_vulkan::normalized_plane::CleanedMosaic<'a>, String> {
         let slot = raw_frame.frame_slot;
+        let use_sliding = !matches!(grid, DenoiseProfileGrid::Screen1440x1080);
         if let Some(session) = align_session.as_mut() {
             let mut hook = |stage: &InlineAlignmentStage| {
                 let mosaic_extent = PixelSize::new(stage.active_cells.width * 2, stage.active_cells.height * 2);
                 if stage.is_restart {
                     *anchor_shift_preview = cur_shift_preview;
                     slot_used_solver[slot] = false;
-                    session
-                        .record_anchor(
+                    let res = if use_sliding {
+                        session.record_anchor_with_exposure(
+                            stage.command_buffer,
+                            stage.frame_slot,
+                            mosaic_extent,
+                            stage.packed_cell_dn,
+                            1.0,
+                        )
+                    } else {
+                        session.record_anchor(
                             stage.command_buffer,
                             stage.frame_slot,
                             mosaic_extent,
                             stage.packed_cell_dn,
                         )
-                        .map_err(|e| isp_vulkan::quality::QualityError::InvalidConfig { what: e.to_string() })?;
+                    };
+                    res.map_err(|e| isp_vulkan::quality::QualityError::InvalidConfig { what: e.to_string() })?;
                     return Ok(InlineAlignPatch::Unchanged);
                 }
                 let true_shift = PlaneShift {
@@ -210,6 +266,16 @@ impl DenoiseProfileWork {
                     f64::from(true_shift.dx) + SEED_PERTURBATION_PX.0,
                     f64::from(true_shift.dy) + SEED_PERTURBATION_PX.1,
                 );
+                let promote_kf = use_sliding && raw_frame.sequence > 0 && raw_frame.sequence.is_multiple_of(45);
+                let anchor_mode = if use_sliding {
+                    InlineAnchorMode::GpuSlidingKeyframe {
+                        promote_kf_candidate: promote_kf,
+                        rebase_corner_drift_px: 64.0,
+                        cur_exposure_product: 1.0,
+                    }
+                } else {
+                    InlineAnchorMode::LegacyCpuOrigin
+                };
                 let patched = session
                     .record_align_and_patch(
                         stage.command_buffer,
@@ -227,9 +293,13 @@ impl DenoiseProfileWork {
                             packed_cell_dn: stage.packed_cell_dn,
                             fused_frame_storage: stage.fused_frame_storage,
                             patch_fused_enabled: true,
+                            anchor_mode,
                         },
                     )
                     .map_err(|e| isp_vulkan::quality::QualityError::InvalidConfig { what: e.to_string() })?;
+                if promote_kf {
+                    *anchor_shift_preview = cur_shift_preview;
+                }
                 slot_used_solver[slot] = patched;
                 Ok(if patched {
                     InlineAlignPatch::PatchedFusedFrame
@@ -263,6 +333,7 @@ impl DenoiseProfileWork {
         run_one_shot_blocking(&self.context, |cmd| {
             source.record_acquire_for(&self.context, cmd, ConsumerStage::Compute);
             let res = Self::record_with_optional_align(
+                self.grid,
                 &mut self.denoiser,
                 &mut self.align_session,
                 &mut self.anchor_shift_preview,
@@ -364,6 +435,7 @@ impl SaturationWorkload for DenoiseProfileWork {
         let cmd = recording.command_buffer();
         source.record_acquire_for(&self.context, cmd, ConsumerStage::Compute);
         let res = Self::record_with_optional_align(
+            self.grid,
             &mut self.denoiser,
             &mut self.align_session,
             &mut self.anchor_shift_preview,
@@ -564,6 +636,7 @@ impl GpuWorkloadExecutor {
                 Ok(Box::new(work))
             }
             DenoiseProfileVariant::Fused {
+                grid,
                 spatial,
                 align,
                 hot_pixels,
@@ -574,6 +647,7 @@ impl GpuWorkloadExecutor {
                     config,
                     params,
                     sequence,
+                    grid,
                     spatial.into_model(),
                     align,
                     hot_pixels,
@@ -582,5 +656,28 @@ impl GpuWorkloadExecutor {
                 Ok(Box::new(work))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_profile_grid_matches_screen_1080p_and_4k_extents() {
+        let mut cfg_screen = ViewfinderSaturationConfig::default();
+        let (_, screen_plan) = resolve_profile_grid(&mut cfg_screen, DenoiseProfileGrid::Screen1440x1080).unwrap();
+        assert_eq!(screen_plan.output_cells.width, 1440);
+        assert_eq!(screen_plan.output_cells.height, 1080);
+
+        let mut cfg_1080p = ViewfinderSaturationConfig::default();
+        let (_, p1080) = resolve_profile_grid(&mut cfg_1080p, DenoiseProfileGrid::Video1080p).unwrap();
+        assert_eq!(p1080.output_cells.width * 2, 1920);
+        assert_eq!(p1080.output_cells.height * 2, 1080);
+
+        let mut cfg_4k = ViewfinderSaturationConfig::default();
+        let (_, p4k) = resolve_profile_grid(&mut cfg_4k, DenoiseProfileGrid::Video4k).unwrap();
+        assert_eq!(p4k.output_cells.width * 2, 4096);
+        assert_eq!(p4k.output_cells.height * 2, 2304);
     }
 }

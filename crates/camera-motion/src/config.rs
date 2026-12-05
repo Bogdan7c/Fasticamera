@@ -86,6 +86,21 @@ pub struct ImageAlignConfig {
     /// Часть расхождения может быть настоящим дрожанием штатива или линзы, поэтому 1,6 — осторожная
     /// верхняя оценка, а не точная поправка.
     pub expected_error_gain: f64,
+    /// Разрешать ли запасную 2-параметрическую модель переноса (tx, ty), когда текстурные
+    /// плитки лежат в одной полосе или их 3–5 (мало для 6-DOF аффинной модели).
+    #[serde(default = "default_allow_translation_fallback")]
+    pub allow_translation_fallback: bool,
+    /// Наименьшее число согласных плиток для запасного 2-DOF переноса (не меньше 3).
+    #[serde(default = "default_min_translation_inliers")]
+    pub min_translation_inliers: u32,
+}
+
+const fn default_allow_translation_fallback() -> bool {
+    true
+}
+
+const fn default_min_translation_inliers() -> u32 {
+    3
 }
 
 /// Пределы ответа.
@@ -100,6 +115,11 @@ pub struct MotionLimits {
     /// между кадрами (длинная серия при короткой выдержке остаётся резкой).
     #[serde(default = "default_max_exposure_blur_px")]
     pub max_exposure_blur_px: f64,
+    /// Предел смаза за выдержку при работающей оптической стабилизации (OIS), пиксели буфера:
+    /// на 1/20–1/12 с гладкая панорама по гироскопу выглядит как 25–40 px, хотя линза удерживает
+    /// резкость и картинка совмещается. Отсекает только явный рывок >80 px.
+    #[serde(default = "default_ois_max_exposure_blur_px")]
+    pub ois_max_exposure_blur_px: f64,
     /// Ожидаемая ошибка ответа только по гироскопу у оптической оси, когда стабилизации нет (ширик, фронт).
     pub gyro_only_without_stabilization: GyroOnlyError,
     /// Ожидаемая ошибка ответа только по гироскопу при работающей стабилизации без данных линзы
@@ -109,6 +129,10 @@ pub struct MotionLimits {
 
 const fn default_max_exposure_blur_px() -> f64 {
     20.0
+}
+
+const fn default_ois_max_exposure_blur_px() -> f64 {
+    80.0
 }
 
 /// Ожидаемая ошибка ответа только по гироскопу: `пол + доля · |предсказанный сдвиг у оси|`.
@@ -154,10 +178,13 @@ impl Default for MotionConfig {
                 perspective_significance_ratio: 10.0,
                 residual_noise_floor_px: 0.05,
                 expected_error_gain: 1.6,
+                allow_translation_fallback: default_allow_translation_fallback(),
+                min_translation_inliers: default_min_translation_inliers(),
             },
             limits: MotionLimits {
                 max_center_shift_px: 256.0,
                 max_exposure_blur_px: default_max_exposure_blur_px(),
+                ois_max_exposure_blur_px: default_ois_max_exposure_blur_px(),
                 // Без стабилизации: ширик на дрожи — остаток к картинке p90 0,5–1,3 px, на панорамах
                 // картинка расходится с гироскопом на 12–18 % сдвига (замер 04).
                 gyro_only_without_stabilization: GyroOnlyError {

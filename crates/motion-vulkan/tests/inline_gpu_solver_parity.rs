@@ -27,7 +27,8 @@ use gpu_vulkan::host_buffer::{HostBuffer, HostBufferUsage};
 use gpu_vulkan::kit_test_support::run_one_shot_blocking;
 use gpu_vulkan::sampled_texture::{SampledTexture, TextureDesc, TextureFormat};
 use motion_vulkan::{
-    GpuImageAligner, InlineAlignRequest, InlineAlignStatus, InlineAlignmentSession, inline_preview_align_config,
+    GpuImageAligner, InlineAlignRequest, InlineAlignStatus, InlineAlignmentSession, InlineAnchorMode,
+    inline_preview_align_config,
 };
 use support::{BLACK, assert_no_validation_errors, cpu_pyramid, gpu_context_or_skip, worst_corner_diff};
 
@@ -237,6 +238,7 @@ fn inline_gpu_solver_matches_cpu_and_handles_outlier_and_fallback_reset() {
                         packed_cell_dn: cur_tex.read_only_binding(),
                         fused_frame_storage: fused_buf.storage_binding()?,
                         patch_fused_enabled: true,
+                        anchor_mode: InlineAnchorMode::LegacyCpuOrigin,
                     },
                 )
                 .map_err(|e| gpu_vulkan::error::GpuError::InvalidState { what: e.to_string() })?;
@@ -326,6 +328,7 @@ fn inline_gpu_solver_matches_cpu_and_handles_outlier_and_fallback_reset() {
                         packed_cell_dn: flat_tex.read_only_binding(),
                         fused_frame_storage: flat_fused.storage_binding()?,
                         patch_fused_enabled: true,
+                        anchor_mode: InlineAnchorMode::LegacyCpuOrigin,
                     },
                 )
                 .map_err(|e| gpu_vulkan::error::GpuError::InvalidState { what: e.to_string() })?;
@@ -385,6 +388,7 @@ fn inline_gpu_solver_matches_cpu_and_handles_outlier_and_fallback_reset() {
                         packed_cell_dn: cur_tex.read_only_binding(),
                         fused_frame_storage: fused1.storage_binding()?,
                         patch_fused_enabled: true,
+                        anchor_mode: InlineAnchorMode::LegacyCpuOrigin,
                     },
                 )
                 .map_err(|e| gpu_vulkan::error::GpuError::InvalidState { what: e.to_string() })?;
@@ -402,6 +406,7 @@ fn inline_gpu_solver_matches_cpu_and_handles_outlier_and_fallback_reset() {
                         packed_cell_dn: flat_tex.read_only_binding(),
                         fused_frame_storage: fused2.storage_binding()?,
                         patch_fused_enabled: true,
+                        anchor_mode: InlineAnchorMode::LegacyCpuOrigin,
                     },
                 )
                 .map_err(|e| gpu_vulkan::error::GpuError::InvalidState { what: e.to_string() })?;

@@ -26,6 +26,14 @@ pub struct ViewfinderDenoiseDiagnostics {
     pub frames_bypassed_no_noise: u64,
     /// Кадров, где движение не сошлось или было недоступно.
     pub frames_motion_unavailable: u64,
+    /// Переключений скользящего ключевого кадра для длинных панорам.
+    pub keyframe_promotions: u64,
+    /// Успешных 2-DOF фолбэков (`Translation`) на узкой/тёмной фактуре.
+    pub translation_fallbacks: u64,
+    /// Мягких перевязок `SoftRebase` без сброса памяти в ноль.
+    pub soft_rebases: u64,
+    /// Динамических сбросов памяти на GPU (`FallbackReset`).
+    pub gpu_fallback_resets: u64,
     /// Последняя причина явного или вынужденного сброса памяти (`None` — только холодный старт).
     pub last_reset_cause: Option<MemoryResetCause>,
     /// Время GPU шумодава + AWB (окно замеров).

@@ -20,6 +20,10 @@ use crate::units::BufferPoint;
 const FULL_PARAMETERS: usize = 8;
 /// Число параметров аффинной модели.
 const AFFINE_PARAMETERS: usize = 6;
+/// Число параметров модели чистого переноса `(tx, ty)`.
+const TRANSLATION_PARAMETERS: usize = 2;
+/// Индексы `tx` и `ty` в векторе параметров `[a11, a12, tx, a21, a22, ty, g, h]`.
+const TRANSLATION_INDICES: [usize; TRANSLATION_PARAMETERS] = [2, 5];
 
 /// Суммы `N = Σ w·φφᵀ` и `b = Σ w·φ·δ` по плиткам (в нормированных координатах).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -109,6 +113,20 @@ impl NormalEquations {
                 let solved = solve_normal_equations(&small, &small_vector)?;
                 let mut full = [0.0; FULL_PARAMETERS];
                 full[..AFFINE_PARAMETERS].copy_from_slice(&solved);
+                Some(full)
+            }
+            CorrectionModel::Translation => {
+                // Подпространство 2×2 параметров `(tx, ty)` в нормированных координатах кадра.
+                let [ix, iy] = TRANSLATION_INDICES;
+                let small = [
+                    [self.matrix[ix][ix], self.matrix[ix][iy]],
+                    [self.matrix[iy][ix], self.matrix[iy][iy]],
+                ];
+                let small_vector = [vector[ix], vector[iy]];
+                let solved = solve_normal_equations(&small, &small_vector)?;
+                let mut full = [0.0; FULL_PARAMETERS];
+                full[ix] = solved[0];
+                full[iy] = solved[1];
                 Some(full)
             }
         }

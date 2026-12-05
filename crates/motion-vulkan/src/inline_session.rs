@@ -9,9 +9,8 @@ use std::time::Duration;
 
 use ash::vk;
 use camera_contract::geometry::PixelSize;
+use camera_motion::TargetToReference;
 use camera_motion::image_align::MosaicOrigin;
-use camera_motion::image_align::tile_fit::BASE_NOISE_FLOOR;
-use camera_motion::{ImageAlignConfig, TargetToReference};
 use gpu_vulkan::compute::{BindingWrite, DescriptorResource, WorkgroupCount};
 use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::device_buffer::{DeviceBuffer, record_compute_pass_dependency};
@@ -21,15 +20,17 @@ use gpu_vulkan::host_buffer::{HostBuffer, HostBufferUsage};
 use crate::error::MotionVulkanError;
 use crate::histogram::HISTOGRAM_BINS;
 use crate::inline_pipelines::InlinePipelines;
+use crate::inline_state::{
+    AnchorGpuState, AnchorGpuStateBuffer, InlineAnchorMode, NoiseHistTarget, PyramidBuildTarget, ensure_pyramid_slot,
+    record_cell_pyramid_and_noise,
+};
 use crate::inline_uniforms::{
     INLINE_MAX_TILES, InlineAlignDiagnostics, SOLVE_DIAG_BYTES, SOLVE_UNIFORM_BYTES, SolveUniformInput,
     decode_solve_diagnostics, encode_solve_uniforms, inline_preview_align_config,
 };
 use crate::layout::PyramidLayout;
-use crate::pyramid::{GpuLumaPyramid, downsample_groups};
-use crate::uniforms::{
-    AlignDispatchParams, TILE_RESULT_BYTES, encode_align_params, encode_downsample_push, encode_pyramid_params,
-};
+use crate::pyramid::GpuLumaPyramid;
+use crate::uniforms::{AlignDispatchParams, TILE_RESULT_BYTES, encode_align_params};
 
 const INLINE_TIMESTAMP_POINTS: [&str; 6] = [
     "inline-align-start",
@@ -84,6 +85,8 @@ pub struct InlineAlignRequest {
     pub fused_frame_storage: DescriptorResource,
     /// Если `false` (например, изолированный тест решателя), `fused_frame_storage` не перезаписывается.
     pub patch_fused_enabled: bool,
+    /// Режим опоры: классический CPU origin или автономный GPU `AnchorGpuState` со скользящим ключевым кадром.
+    pub anchor_mode: InlineAnchorMode,
 }
 
 /// Итог сбора слота после завершения fence кадра.
@@ -112,6 +115,8 @@ struct InlineSlotBuffers {
     pending_has_solver: bool,
     pending_prev_anchor_idx: Option<usize>,
     pending_prev_next_anchor: usize,
+    pending_prev_epoch: u32,
+    pending_swapped_anchor_slot: Option<usize>,
 }
 
 impl InlineSlotBuffers {
@@ -133,6 +138,8 @@ impl InlineSlotBuffers {
             pending_has_solver: false,
             pending_prev_anchor_idx: None,
             pending_prev_next_anchor: 0,
+            pending_prev_epoch: 0,
+            pending_swapped_anchor_slot: None,
         })
     }
 
@@ -152,15 +159,17 @@ impl InlineSlotBuffers {
 
 /// Полностью GPU-конвейерная сессия совмещения кадров в одном командном буфере с `FusedDenoiser`.
 ///
-/// Держит кольцо опорных пирамид (`frame_slots + 1`) и отдельную пирамиду `current_pyr` внутри каждого
+/// Держит кольцо опорных пирамид (`frame_slots + 2`) и отдельную пирамиду `current_pyr` внутри каждого
 /// слота `frame_slot`, поэтому конвейерные кадры в полёте никогда не перезаписывают данные друг друга.
 pub struct InlineAlignmentSession {
     context: GpuContext,
     pipelines: InlinePipelines,
     anchors: Vec<Option<GpuLumaPyramid>>,
     anchor_noise: Vec<DeviceBuffer>,
+    anchor_state: AnchorGpuStateBuffer,
     anchor_idx: Option<usize>,
     next_anchor_slot: usize,
+    epoch: u32,
     slots: Vec<InlineSlotBuffers>,
     timestamps: GpuTimestamps,
 }
@@ -173,13 +182,15 @@ impl InlineAlignmentSession {
             });
         }
         let pipelines = InlinePipelines::new(context, frame_slots)?;
-        let anchor_ring_len = frame_slots + 1;
+        // Кольцо длины `frame_slots + 2`: активный ключ + до `frame_slots` слотов в полёте + свободный слот назначения.
+        let anchor_ring_len = frame_slots + 2;
         let mut anchors = Vec::with_capacity(anchor_ring_len);
         let mut anchor_noise = Vec::with_capacity(anchor_ring_len);
         for _ in 0..anchor_ring_len {
             anchors.push(None);
             anchor_noise.push(DeviceBuffer::new(context, (INLINE_MAX_TILES * 16) as u64)?);
         }
+        let anchor_state = AnchorGpuStateBuffer::new(context)?;
         let mut slots = Vec::with_capacity(frame_slots);
         for _ in 0..frame_slots {
             slots.push(InlineSlotBuffers::new(context)?);
@@ -190,8 +201,10 @@ impl InlineAlignmentSession {
             pipelines,
             anchors,
             anchor_noise,
+            anchor_state,
             anchor_idx: None,
             next_anchor_slot: 0,
+            epoch: 0,
             slots,
             timestamps,
         })
@@ -203,17 +216,22 @@ impl InlineAlignmentSession {
 
     pub fn clear_anchor(&mut self) {
         self.anchor_idx = None;
+        self.epoch = self.epoch.wrapping_add(1);
+    }
+
+    /// Читает текущее GPU-состояние якоря (блокирующая диагностическая операция для тестов).
+    pub fn anchor_gpu_state_blocking(&self) -> Result<AnchorGpuState, MotionVulkanError> {
+        self.anchor_state.read_back_blocking().map_err(MotionVulkanError::Gpu)
     }
 
     pub fn memory_bytes(&self) -> u64 {
         let anchor_pyr: u64 = self.anchors.iter().flatten().map(GpuLumaPyramid::memory_bytes).sum();
         let noise: u64 = self.anchor_noise.iter().map(DeviceBuffer::size_bytes).sum();
         let slots: u64 = self.slots.iter().map(InlineSlotBuffers::memory_bytes).sum();
-        anchor_pyr + noise + slots
+        anchor_pyr + noise + self.anchor_state.size_bytes() + slots
     }
 
-    /// Записывает построение опорной пирамиды и её шумов из `packed_cell_dn` (`Restart`).
-    /// Потребитель должен защитить слот `frame_slot` его обычным fence цикла рендера.
+    /// Записывает построение опорной пирамиды и её шумов из `packed_cell_dn` (`Restart`) с экспозицией 0.
     pub fn record_anchor(
         &mut self,
         command_buffer: vk::CommandBuffer,
@@ -221,9 +239,24 @@ impl InlineAlignmentSession {
         mosaic_extent: PixelSize,
         packed_cell_dn: DescriptorResource,
     ) -> Result<(), MotionVulkanError> {
+        self.record_anchor_with_exposure(command_buffer, frame_slot, mosaic_extent, packed_cell_dn, 0.0)
+    }
+
+    /// Записывает построение опорной пирамиды, её шумов и начального `AnchorGpuState` (`Restart`).
+    /// Потребитель должен защитить слот `frame_slot` его обычным fence цикла рендера.
+    pub fn record_anchor_with_exposure(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        frame_slot: usize,
+        mosaic_extent: PixelSize,
+        packed_cell_dn: DescriptorResource,
+        cur_exposure_product: f32,
+    ) -> Result<(), MotionVulkanError> {
         self.validate_slot(frame_slot)?;
         let prev_anchor = self.anchor_idx;
         let prev_next = self.next_anchor_slot;
+        let prev_epoch = self.epoch;
+        let next_epoch = prev_epoch.wrapping_add(1);
         let target_idx = prev_next;
         let next_after = (prev_next + 1) % self.anchors.len();
 
@@ -261,6 +294,7 @@ impl InlineAlignmentSession {
             dst_pyr: pyr_buf,
             anchor_noise_in: dummy_noise_in,
             anchor_noise_out,
+            anchor_state: &self.anchor_state,
         };
         record_cell_pyramid_and_noise(
             &self.context,
@@ -271,9 +305,14 @@ impl InlineAlignmentSession {
             &layout,
             packed_cell_dn,
             build_target,
-            NoiseHistTarget::Anchor,
+            NoiseHistTarget::Anchor {
+                epoch: next_epoch,
+                cur_exposure_product,
+            },
             tile_count,
         )?;
+        // Делаем обновлённый `AnchorGpuState` видимым последующим проходам/слотам в этом же command buffer.
+        record_compute_pass_dependency(&self.context, command_buffer);
 
         for pt in 4..=5 {
             self.timestamps
@@ -285,8 +324,11 @@ impl InlineAlignmentSession {
         slot.pending_has_solver = false;
         slot.pending_prev_anchor_idx = prev_anchor;
         slot.pending_prev_next_anchor = prev_next;
+        slot.pending_prev_epoch = prev_epoch;
+        slot.pending_swapped_anchor_slot = None;
         self.anchor_idx = Some(target_idx);
         self.next_anchor_slot = next_after;
+        self.epoch = next_epoch;
         Ok(())
     }
 
@@ -340,6 +382,7 @@ impl InlineAlignmentSession {
             dst_pyr: current_pyr_buf,
             anchor_noise_in: anchor_noise_buf,
             anchor_noise_out: &slot.current_noise,
+            anchor_state: &self.anchor_state,
         };
         record_cell_pyramid_and_noise(
             &self.context,
@@ -419,6 +462,7 @@ impl InlineAlignmentSession {
             gyro_fallback_allowed: req.gyro_fallback_allowed,
             anchor_origin_cells: req.anchor_origin_cells,
             patch_fused_enabled: req.patch_fused_enabled,
+            anchor_mode: req.anchor_mode,
         });
         slot.solve_uniforms.write_bytes(0, &solve_bytes)?;
         self.pipelines.tile_solve_homography.bind(
@@ -440,6 +484,10 @@ impl InlineAlignmentSession {
                     binding: 3,
                     resource: slot.solve_diag.binding(),
                 },
+                BindingWrite {
+                    binding: 4,
+                    resource: self.anchor_state.read_write_binding(),
+                },
             ],
         )?;
         self.pipelines.tile_solve_homography.record_dispatch(
@@ -449,6 +497,10 @@ impl InlineAlignmentSession {
             WorkgroupCount { x: 1, y: 1, z: 1 },
         )?;
         slot.solve_diag.record_compute_write_to_host_read(command_buffer);
+        // Гарантируем видимость обновлённого `AnchorGpuState` для последующих кадров в том же command buffer.
+        if matches!(req.anchor_mode, InlineAnchorMode::GpuSlidingKeyframe { .. }) {
+            record_compute_pass_dependency(&self.context, command_buffer);
+        }
 
         self.timestamps
             .record_point(command_buffer, frame_slot, 5, TimestampStage::ComputeShaderDone)
@@ -456,7 +508,28 @@ impl InlineAlignmentSession {
 
         slot.pending_is_restart = false;
         slot.pending_has_solver = true;
-        slot.pending_prev_anchor_idx = None;
+        slot.pending_swapped_anchor_slot = None;
+        if matches!(
+            req.anchor_mode,
+            InlineAnchorMode::GpuSlidingKeyframe {
+                promote_kf_candidate: true,
+                ..
+            }
+        ) {
+            // Zero-copy своп: пирамида и шум текущего слота становятся новым ключевым кадром в кольце,
+            // а старый свободный слот кольца переходит в `slot.current_*` на следующий цикл.
+            let promote_idx = self.next_anchor_slot;
+            let next_after = (promote_idx + 1) % self.anchors.len();
+            std::mem::swap(&mut self.anchors[promote_idx], &mut slot.current_pyr);
+            std::mem::swap(&mut self.anchor_noise[promote_idx], &mut slot.current_noise);
+            slot.pending_swapped_anchor_slot = Some(promote_idx);
+            slot.pending_prev_anchor_idx = Some(anchor_idx);
+            slot.pending_prev_next_anchor = promote_idx;
+            self.anchor_idx = Some(promote_idx);
+            self.next_anchor_slot = next_after;
+        } else {
+            slot.pending_prev_anchor_idx = None;
+        }
         Ok(true)
     }
 
@@ -470,6 +543,7 @@ impl InlineAlignmentSession {
         slot.pending_has_solver = false;
         slot.pending_is_restart = false;
         slot.pending_prev_anchor_idx = None;
+        slot.pending_swapped_anchor_slot = None;
 
         let (gpu_time, stage_times_ms) = match self.timestamps.try_collect(frame_slot)? {
             TimestampCollect::Ready(spans) => {
@@ -509,6 +583,13 @@ impl InlineAlignmentSession {
         if slot.pending_is_restart {
             self.anchor_idx = slot.pending_prev_anchor_idx;
             self.next_anchor_slot = slot.pending_prev_next_anchor;
+            self.epoch = slot.pending_prev_epoch;
+        } else if let Some(promote_idx) = slot.pending_swapped_anchor_slot.take() {
+            // Откатываем zero-copy своп буферов ключевого кадра.
+            std::mem::swap(&mut self.anchors[promote_idx], &mut slot.current_pyr);
+            std::mem::swap(&mut self.anchor_noise[promote_idx], &mut slot.current_noise);
+            self.anchor_idx = slot.pending_prev_anchor_idx;
+            self.next_anchor_slot = slot.pending_prev_next_anchor;
         }
         slot.pending_is_restart = false;
         slot.pending_has_solver = false;
@@ -523,174 +604,4 @@ impl InlineAlignmentSession {
         }
         Ok(())
     }
-}
-
-struct PyramidBuildTarget<'a> {
-    pyr_uniforms: &'a mut HostBuffer,
-    pyr_noise_hist: &'a DeviceBuffer,
-    tile_noise: &'a DeviceBuffer,
-    dst_pyr: &'a DeviceBuffer,
-    anchor_noise_in: &'a DeviceBuffer,
-    anchor_noise_out: &'a DeviceBuffer,
-}
-
-fn ensure_pyramid_slot(
-    context: &GpuContext,
-    slot_pyr: &mut Option<GpuLumaPyramid>,
-    layout: &PyramidLayout,
-    config: &ImageAlignConfig,
-) -> Result<(), MotionVulkanError> {
-    let needs_alloc = slot_pyr.as_ref().is_none_or(|p| !p.layout.matches(layout, config));
-    if needs_alloc {
-        let buffer = DeviceBuffer::new(context, layout.buffer_bytes())?;
-        let tile_count = layout.grid.tile_count();
-        *slot_pyr = Some(GpuLumaPyramid {
-            layout: layout.clone(),
-            buffer,
-            tile_noise_base: vec![0.0; tile_count],
-        });
-    }
-    Ok(())
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "общая запись пирамиды L2..Lk + шума из гистограммы"
-)]
-fn record_cell_pyramid_and_noise(
-    context: &GpuContext,
-    pipelines: &mut InlinePipelines,
-    timestamps: &mut GpuTimestamps,
-    command_buffer: vk::CommandBuffer,
-    frame_slot: usize,
-    layout: &PyramidLayout,
-    packed_cell_dn: DescriptorResource,
-    target: PyramidBuildTarget<'_>,
-    target_mode: NoiseHistTarget,
-    tile_count: usize,
-) -> Result<(), MotionVulkanError> {
-    let params_bytes = encode_pyramid_params(layout, 0, 0, 0, [0.0; 4]);
-    target.pyr_uniforms.write_bytes(0, &params_bytes)?;
-    let hist_bytes = (tile_count * HISTOGRAM_BINS * 4) as u64;
-    target
-        .pyr_noise_hist
-        .record_clear_for_compute(command_buffer, hist_bytes)?;
-
-    pipelines.base_cell_dn_l2.bind(
-        frame_slot,
-        &[
-            BindingWrite {
-                binding: 0,
-                resource: packed_cell_dn,
-            },
-            BindingWrite {
-                binding: 1,
-                resource: target.dst_pyr.read_write_binding(),
-            },
-            BindingWrite {
-                binding: 2,
-                resource: target.pyr_uniforms.binding(),
-            },
-            BindingWrite {
-                binding: 3,
-                resource: target.pyr_noise_hist.read_write_binding(),
-            },
-        ],
-    )?;
-    let l0 = &layout.levels[0];
-    let base_groups = WorkgroupCount::covering(
-        l0.width.div_ceil(2).max(1),
-        l0.height.div_ceil(2).max(1),
-        pipelines.local_16x16,
-    );
-    pipelines
-        .base_cell_dn_l2
-        .record_dispatch(command_buffer, frame_slot, &[], base_groups)?;
-    timestamps
-        .record_point(command_buffer, frame_slot, 1, TimestampStage::ComputeShaderDone)
-        .map_err(MotionVulkanError::Gpu)?;
-    record_compute_pass_dependency(context, command_buffer);
-
-    // Даунсэмпл L2 -> L3 -> L4 и декодирование MAD-шума идут над непересекающимися буферами.
-    let level_count = layout.levels.len();
-    let mut src_level = 2_usize;
-    if src_level + 1 < level_count {
-        pipelines.downsample.bind(
-            frame_slot,
-            &[BindingWrite {
-                binding: 0,
-                resource: target.dst_pyr.read_write_binding(),
-            }],
-        )?;
-        while src_level + 1 < level_count {
-            let steps = (level_count - 1 - src_level).min(4);
-            let push = encode_downsample_push(layout, src_level, steps);
-            let dst1 = &layout.levels[src_level + 1];
-            let groups = downsample_groups(dst1.width, dst1.height, pipelines.local_16x16);
-            pipelines
-                .downsample
-                .record_dispatch(command_buffer, frame_slot, &push, groups)?;
-            src_level += steps;
-            if src_level + 1 < level_count {
-                record_compute_pass_dependency(context, command_buffer);
-            }
-        }
-    }
-    timestamps
-        .record_point(command_buffer, frame_slot, 2, TimestampStage::ComputeShaderDone)
-        .map_err(MotionVulkanError::Gpu)?;
-
-    pipelines.tile_noise_from_hist.bind(
-        frame_slot,
-        &[
-            BindingWrite {
-                binding: 0,
-                resource: target.pyr_noise_hist.read_only_binding(),
-            },
-            BindingWrite {
-                binding: 1,
-                resource: target.anchor_noise_in.read_only_binding(),
-            },
-            BindingWrite {
-                binding: 2,
-                resource: target.anchor_noise_out.read_write_binding(),
-            },
-            BindingWrite {
-                binding: 3,
-                resource: target.tile_noise.read_write_binding(),
-            },
-        ],
-    )?;
-    let push = encode_noise_hist_push(target_mode, BASE_NOISE_FLOOR as f32);
-    pipelines.tile_noise_from_hist.record_dispatch(
-        command_buffer,
-        frame_slot,
-        &push,
-        WorkgroupCount {
-            x: tile_count as u32,
-            y: 1,
-            z: 1,
-        },
-    )?;
-    timestamps
-        .record_point(command_buffer, frame_slot, 3, TimestampStage::ComputeShaderDone)
-        .map_err(MotionVulkanError::Gpu)?;
-    Ok(())
-}
-
-#[derive(Clone, Copy)]
-enum NoiseHistTarget {
-    Anchor,
-    SlotPair,
-}
-
-fn encode_noise_hist_push(target: NoiseHistTarget, base_noise_floor: f32) -> [u8; 16] {
-    let mode: u32 = match target {
-        NoiseHistTarget::Anchor => 0,
-        NoiseHistTarget::SlotPair => 1,
-    };
-    let mut out = [0_u8; 16];
-    out[0..4].copy_from_slice(&mode.to_le_bytes());
-    out[4..8].copy_from_slice(&base_noise_floor.to_le_bytes());
-    out
 }

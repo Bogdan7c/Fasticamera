@@ -15,6 +15,8 @@ mod support;
 use ash::vk;
 use camera_contract::frame_passport::FrameSequence;
 use camera_contract::geometry::PixelSize;
+use denoise_model::SensorSaturation;
+use denoise_model::anchored::ByteCount;
 use denoise_model::spatial::cell_transform::bayer_indices;
 use denoise_model::spatial::{
     ChromaStrength, DetailPreserve, FreshBoost, LumaStrength, ShadowBoost, SpatialCountInput, SpatialOutcome,
@@ -145,20 +147,117 @@ fn chroma_half_gpu_matches_cpu_and_preserves_green_bit_for_bit() {
             .zip(cpu_out.values())
             .map(|(&g, &c)| (g - c).abs())
             .fold(0.0_f32, f32::max);
-        assert!(max_diff < 1e-5, "{layout:?}: GPU vs CPU diff = {max_diff:e}");
+        assert!(
+            max_diff < 1e-5,
+            "{layout:?} SingleFrame: GPU vs CPU diff = {max_diff:e}"
+        );
+
+        // Смешанная карта счётов [1, 2, 3, 16]: проверяем паритет Smart Chroma и бит-в-бит зелёных при n_eff >= 3.0.
+        let mut counts_byte = Vec::with_capacity((cw * ch) as usize);
+        let mut hf_words = Vec::with_capacity((WIDTH * HEIGHT / 2) as usize);
+        let count_levels = [1.0_f32, 2.0, 3.0, 16.0];
+        let count_f16_bits = [0x3c00_u32, 0x4000, 0x4200, 0x4c00];
+        for y in 0..HEIGHT {
+            for cx in 0..cw {
+                let k = (cx as usize) % 4;
+                if y == 0 {
+                    // Заполняем `counts_byte` ровно 1 раз per cell при первой паре y.
+                }
+                let bits = count_f16_bits[k];
+                hf_words.push(bits | (bits << 16));
+            }
+        }
+        for _cy in 0..ch {
+            for cx in 0..cw {
+                counts_byte.push(ByteCount::encode(
+                    count_levels[(cx as usize) % 4],
+                    SensorSaturation::Unsaturated,
+                ));
+            }
+        }
+        let hf_bytes: Vec<u8> = hf_words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let count_buf = DeviceBuffer::new(&context, hf_bytes.len() as u64).unwrap();
+        count_buf.upload_blocking(&hf_bytes).unwrap();
+
+        let (cpu_mixed, _) = run_spatial_frame(
+            SpatialVariant::ChromaOnlyHalfRes,
+            &FrameInput {
+                mosaic: &mosaic,
+                gains: &gains,
+                clip: &clip,
+            },
+            &noise,
+            SpatialCountInput::CellByteCounts {
+                counts: &counts_byte,
+                cell_width: cw,
+                cell_height: ch,
+            },
+            &params,
+        )
+        .unwrap();
+
+        let mut denoiser_mixed = SpatialDenoiser::new(
+            &context,
+            SpatialDenoiserConfig {
+                extent,
+                frame_slots: 1,
+                variant: SpatialVariant::ChromaOnlyHalfRes,
+                params,
+                allow_legacy_half_float_counts: true,
+            },
+        )
+        .unwrap();
+        denoiser_mixed.prepare_frame(
+            FrameSequence(2),
+            noise,
+            SpatialCountBinding::LegacyHalfFloatBuffer(&count_buf),
+        );
+        let frame_mixed = MosaicStageFrame {
+            planes: MosaicStagePlanes::ReadNeighbours(NeighbourPlanes {
+                input: &in_buf,
+                scratch: &scratch_buf,
+                output: &out_buf,
+            }),
+            extent,
+            pattern,
+            frame_slot: 0,
+            stream: StreamGeneration(1),
+            sequence: 2,
+            meaning: &meaning.meaning,
+        };
+        denoiser_mixed.check(&frame_mixed).unwrap();
+        run_one_shot_blocking(&context, |cb| {
+            denoiser_mixed.record(cb, &frame_mixed).unwrap();
+            Ok(())
+        })
+        .unwrap();
+        denoiser_mixed.release_slot_after_fence(0).unwrap();
+
+        let gpu_mixed = bytes_to_floats(&out_buf.read_back_blocking().unwrap());
+        let max_diff_mixed = gpu_mixed
+            .iter()
+            .zip(cpu_mixed.values())
+            .map(|(&g, &c)| (g - c).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_diff_mixed < 1e-4,
+            "{layout:?} mixed n_eff: GPU vs CPU diff = {max_diff_mixed:e}"
+        );
 
         let [_, ig1, ig2, _] = bayer_indices(layout);
         let cell_offsets = [(0_u32, 0_u32), (1, 0), (0, 1), (1, 1)];
         for cy in 0..ch {
             for cx in 0..cw {
-                for idx in [ig1, ig2] {
-                    let (ox, oy) = cell_offsets[idx];
-                    let p = ((cy * 2 + oy) * WIDTH + (cx * 2 + ox)) as usize;
-                    assert_eq!(
-                        gpu_out[p].to_bits(),
-                        input_samples[p].to_bits(),
-                        "{layout:?}: зелёный отсчёт ({cx},{cy},{idx}) изменился"
-                    );
+                if (cx as usize) % 4 >= 2 {
+                    for idx in [ig1, ig2] {
+                        let (ox, oy) = cell_offsets[idx];
+                        let p = ((cy * 2 + oy) * WIDTH + (cx * 2 + ox)) as usize;
+                        assert_eq!(
+                            gpu_mixed[p].to_bits(),
+                            input_samples[p].to_bits(),
+                            "{layout:?}: при n_eff >= 3.0 зелёный отсчёт ({cx},{cy},{idx}) изменился"
+                        );
+                    }
                 }
             }
         }

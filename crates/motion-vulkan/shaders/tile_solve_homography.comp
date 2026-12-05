@@ -28,15 +28,16 @@ layout(set = 0, binding = 1, std140) uniform SolveParams {
     vec4 seed_row2;
     // (grid_cols, grid_rows, finest_w, finest_h)
     uvec4 grid_and_finest;
-    // (finest_px_per_pixel, min_affine_inliers, min_perspective_inliers, gyro_fallback_allowed)
+    // (finest_px_per_pixel, min_affine_inliers | (min_trans_inliers<<16), min_perspective_inliers, flags)
+    // flags: bit0=gyro_fallback, bit1=allow_translation_fallback, bit2=use_gpu_anchor_state, bit3=promote_kf
     uvec4 counts_and_flags;
     // (outlier_threshold_px, min_inlier_share, significance_ratio, residual_noise_floor_px)
     vec4 thresholds;
     // (expected_error_gain, alignment_tolerance_px, norm_center_x, norm_center_y)
     vec4 error_and_norm;
-    // (origin_cells_x, origin_cells_y, patch_fused_enabled, 0)
+    // (origin_cells_x, origin_cells_y, patch_fused_enabled, floatBitsToInt(cur_exposure_product))
     ivec4 origin_and_patch;
-    // (half_extent_px, eval_norm_x, eval_norm_y, 0.0)
+    // (half_extent_px, eval_norm_x, eval_norm_y, rebase_corner_drift_px)
     vec4 half_extent_and_eval;
 } solve;
 
@@ -46,14 +47,14 @@ layout(set = 0, binding = 2, std430) buffer FusedFrameOut {
 
 struct SolveDiag {
     uint status;            // 0 = AppliedImageFit, 1 = FallbackGyro, 2 = FallbackReset
-    uint model;             // 0 = None, 1 = Affine, 2 = Perspective
+    uint model;             // 0 = None, 1 = Affine, 2 = Perspective, 3 = Translation
     uint usable_tiles;
     uint inlier_tiles;
     uint attempted_tiles;
     uint required_inliers;
     float residual_px;
     float expected_error_px;
-    vec4 frame_to_anchor_row0;
+    vec4 frame_to_anchor_row0; // w = uintBitsToFloat(diag_flags): bit0=soft_rebase, bit1=promote_kf
     vec4 frame_to_anchor_row1;
     vec4 frame_to_anchor_row2;
 };
@@ -61,6 +62,14 @@ struct SolveDiag {
 layout(set = 0, binding = 3, std430) writeonly buffer SolveDiagOut {
     SolveDiag diag;
 } diag_out;
+
+layout(set = 0, binding = 4, std430) buffer AnchorStateBuf {
+    vec4 kf_to_anchor_0;
+    vec4 kf_to_anchor_1;
+    vec4 kf_to_anchor_2;
+    ivec4 origin_and_valid;
+    vec4 exposure_and_pad;
+} anchor_state;
 
 const uint TILE_STATUS_CONVERGED = 0u;
 const uint TILE_STATUS_DIVERGED = 3u;
@@ -70,6 +79,15 @@ const uint SOLVE_STATUS_FALLBACK_RESET = 2u;
 const uint MODEL_NONE = 0u;
 const uint MODEL_AFFINE = 1u;
 const uint MODEL_PERSPECTIVE = 2u;
+const uint MODEL_TRANSLATION = 3u;
+
+const uint FLAG_GYRO_FALLBACK_ALLOWED = 1u;
+const uint FLAG_ALLOW_TRANSLATION_FALLBACK = 2u;
+const uint FLAG_USE_GPU_ANCHOR_STATE = 4u;
+const uint FLAG_PROMOTE_KF_CANDIDATE = 8u;
+
+const uint DIAG_FLAG_DID_SOFT_REBASE = 1u;
+const uint DIAG_FLAG_DID_PROMOTE_KF = 2u;
 
 const float SINGULAR_PIVOT = 1e-7;
 const float MIN_TRIPLE_AREA_SHARE = 0.01;
@@ -116,6 +134,16 @@ shared float s_rss_aff[64];
 shared float s_rss_persp[64];
 shared float s_r2_unweighted[64];
 shared float s_r2_weighted[64];
+
+shared uint s_anchor_valid;
+shared uint s_req_trans;
+shared uint s_try_full;
+shared uint s_full_stage_ok;
+shared uint s_fit_ready;
+shared uint s_final_model;
+shared uint s_final_inliers;
+shared float s_final_res;
+shared float s_final_err;
 
 // Оценивает остаток плитки i в пикселях для нормированной поправки 8 параметров (в s_sol[0..8]).
 // Единый `return` внизу: без ранних return glslc не генерит `OpSwitch %uint_0` внутри циклов (баг Adreno 740).
@@ -331,10 +359,13 @@ bool spans_both_axes(uint usable) {
     return bitCount(col_mask) >= 2 && bitCount(row_mask) >= 2;
 }
 
-void write_diag_fallback(uint status, uint usable, uint inliers, uint attempted, uint req_inliers, float res_px, float err_px) {
+void write_diag_fallback(uint status, uint usable, uint inliers, uint attempted, uint req_inliers, float res_px, float err_px, uint diag_flags) {
     if (status == SOLVE_STATUS_FALLBACK_RESET && solve.origin_and_patch.z != 0) {
         // Сигнал динамического рестарта для Pass 2 и Pass 3a.
         fused_out.rows[0].z = uintBitsToFloat(1u);
+        if ((solve.counts_and_flags.w & FLAG_USE_GPU_ANCHOR_STATE) != 0u) {
+            fused_out.rows[2].xy = vec2(0.0, 0.0);
+        }
     }
     diag_out.diag.status = status;
     diag_out.diag.model = MODEL_NONE;
@@ -344,19 +375,185 @@ void write_diag_fallback(uint status, uint usable, uint inliers, uint attempted,
     diag_out.diag.required_inliers = req_inliers;
     diag_out.diag.residual_px = res_px;
     diag_out.diag.expected_error_px = err_px;
-    diag_out.diag.frame_to_anchor_row0 = vec4(1.0, 0.0, 0.0, 0.0);
+    diag_out.diag.frame_to_anchor_row0 = vec4(1.0, 0.0, 0.0, uintBitsToFloat(diag_flags));
     diag_out.diag.frame_to_anchor_row1 = vec4(0.0, 1.0, 0.0, 0.0);
     diag_out.diag.frame_to_anchor_row2 = vec4(0.0, 0.0, 1.0, 0.0);
 }
 
+// Запасной 2-DOF консенсус чистого переноса `(tx, ty)` в нормированных координатах (запускается на tid == 0).
+void try_translation_fallback(
+    uint usable,
+    float half_extent,
+    float inv_half,
+    float outlier_px,
+    uint req_trans,
+    float noise_floor,
+    float err_gain,
+    float tol_px
+) {
+    float outlier_norm = outlier_px * inv_half;
+    uint best_agree = 0u;
+    float best_cost = 1e30;
+    uint best_cand = 0xffffffffu;
+    for (uint c = 0u; c < usable; c++) {
+        float cdx = s_dx[c];
+        float cdy = s_dy[c];
+        uint agree = 0u;
+        float cost = 0.0;
+        for (uint m = 0u; m < usable; m++) {
+            float ex = s_dx[m] - cdx;
+            float ey = s_dy[m] - cdy;
+            float r_px = half_extent * length(vec2(ex, ey));
+            if (r_px < outlier_px) {
+                agree += 1u;
+            }
+            float r2n = min(ex * ex + ey * ey, outlier_norm * outlier_norm);
+            cost += s_w[m] * r2n;
+        }
+        if (agree > best_agree || (agree == best_agree && cost < best_cost)) {
+            best_agree = agree;
+            best_cost = cost;
+            best_cand = c;
+        }
+    }
+    if (best_cand == 0xffffffffu || best_agree == 0u) {
+        return;
+    }
+
+    float tx = s_dx[best_cand];
+    float ty = s_dy[best_cand];
+    for (uint m = 0u; m < usable; m++) {
+        float r_px = half_extent * length(vec2(s_dx[m] - tx, s_dy[m] - ty));
+        s_inlier[m] = (r_px < outlier_px) ? 1u : 0u;
+    }
+
+    uint inliers = 0u;
+    for (uint round = 0u; round <= FINAL_REFIT_ROUNDS; round++) {
+        float sum_w = 0.0;
+        float sum_wx = 0.0;
+        float sum_wy = 0.0;
+        inliers = 0u;
+        for (uint m = 0u; m < usable; m++) {
+            if (s_inlier[m] != 0u) {
+                float w = s_w[m];
+                sum_w += w;
+                sum_wx += w * s_dx[m];
+                sum_wy += w * s_dy[m];
+                inliers += 1u;
+            }
+        }
+        if (inliers == 0u || sum_w <= 1e-12) {
+            return;
+        }
+        tx = sum_wx / sum_w;
+        ty = sum_wy / sum_w;
+        if (round == FINAL_REFIT_ROUNDS) {
+            break;
+        }
+        bool changed = false;
+        uint next_cnt = 0u;
+        for (uint m = 0u; m < usable; m++) {
+            float r_px = half_extent * length(vec2(s_dx[m] - tx, s_dy[m] - ty));
+            uint keep = (r_px < outlier_px) ? 1u : 0u;
+            changed = changed || (keep != s_inlier[m]);
+            s_inlier[m] = keep;
+            next_cnt += keep;
+        }
+        if (!changed || next_cnt == 0u) {
+            inliers = next_cnt;
+            break;
+        }
+    }
+
+    if (inliers > s_final_inliers) {
+        s_final_inliers = inliers;
+    }
+    if (inliers < req_trans) {
+        return;
+    }
+
+    float sum_w = 0.0;
+    float sum_r2_unw = 0.0;
+    float sum_r2_w = 0.0;
+    for (uint m = 0u; m < usable; m++) {
+        if (s_inlier[m] != 0u) {
+            float r = half_extent * length(vec2(s_dx[m] - tx, s_dy[m] - ty));
+            float ru = r * r;
+            sum_r2_unw += ru;
+            sum_r2_w += s_w[m] * ru;
+            sum_w += s_w[m];
+        }
+    }
+    float free_res = float(inliers) - 1.0;
+    float honest_res = (free_res >= 1.0) ? max(sqrt(sum_r2_unw / free_res), noise_floor) : noise_floor;
+    float free_var = 2.0 * float(inliers) - 2.0;
+    float floor_per_axis = 0.5 * noise_floor * noise_floor;
+    float var_per_axis = (free_var >= 1.0) ? max(sum_r2_w / free_var, floor_per_axis) : floor_per_axis;
+    float leverage = 2.0 / max(sum_w, 1e-12);
+    float expected_err = max(sqrt(max(var_per_axis * leverage, 0.0)) * err_gain, noise_floor);
+
+    s_final_res = honest_res;
+    s_final_err = expected_err;
+    if (isnan(expected_err) || isinf(expected_err) || expected_err > tol_px) {
+        return;
+    }
+
+    s_sol_aff[0] = 0.0; s_sol_aff[1] = 0.0; s_sol_aff[2] = tx;
+    s_sol_aff[3] = 0.0; s_sol_aff[4] = 0.0; s_sol_aff[5] = ty;
+    s_sol_aff[6] = 0.0; s_sol_aff[7] = 0.0;
+    s_final_model = MODEL_TRANSLATION;
+    s_final_inliers = inliers;
+    s_fit_ready = 1u;
+}
+
+bool normalize_homography_rows(mat3 math_mat, out mat3 rows_out, out mat3 math_out) {
+    mat3 t = transpose(math_mat);
+    float h22 = t[2].z;
+    if (abs(h22) < 1e-9 || isnan(h22) || isinf(h22)) {
+        rows_out = mat3(1.0);
+        math_out = mat3(1.0);
+        return false;
+    }
+    float inv_h22 = 1.0 / h22;
+    rows_out = mat3(t[0] * inv_h22, t[1] * inv_h22, t[2] * inv_h22);
+    math_out = transpose(rows_out);
+    float det = determinant(math_out);
+    if (abs(det) < 1e-12 || isnan(det) || isinf(det)) {
+        return false;
+    }
+    return true;
+}
+
 void main() {
     uint tid = gl_LocalInvocationID.x;
+    uint flags = solve.counts_and_flags.w;
+    bool gyro_fallback_allowed = (flags & FLAG_GYRO_FALLBACK_ALLOWED) != 0u;
+    bool allow_translation = (flags & FLAG_ALLOW_TRANSLATION_FALLBACK) != 0u;
+    bool use_gpu_state = (flags & FLAG_USE_GPU_ANCHOR_STATE) != 0u;
+    bool promote_kf = (flags & FLAG_PROMOTE_KF_CANDIDATE) != 0u;
+
+    // 0. Защита от гонки конвейера (3 слота): если предыдущий слот выставил FallbackReset (`valid = 0`),
+    //    текущий и последующие слоты в полёте обязаны отбросить старую память (Restart = 1).
+    if (tid == 0u) {
+        s_anchor_valid = (!use_gpu_state || anchor_state.origin_and_valid.z != 0) ? 1u : 0u;
+    }
+    barrier();
+    if (s_anchor_valid == 0u) {
+        if (tid == 0u) {
+            write_diag_fallback(SOLVE_STATUS_FALLBACK_RESET, 0u, 0u, 0u, 0u, 0.0, 0.0, 0u);
+        }
+        return;
+    }
+
     uint grid_cols = solve.grid_and_finest.x;
     uint grid_rows = solve.grid_and_finest.y;
     uint tile_count = min(grid_cols * grid_rows, 64u);
     float half_extent = max(solve.half_extent_and_eval.x, 1.0);
     float inv_half = 1.0 / half_extent;
     float outlier_px = solve.thresholds.x;
+    float sig_ratio = solve.thresholds.z;
+    float noise_floor = solve.thresholds.w;
+    uint min_persp = solve.counts_and_flags.z;
 
     // 1. Поток 0 собирает годные измерения и нормирует их.
     if (tid == 0u) {
@@ -401,13 +598,26 @@ void main() {
             }
         }
 
+        uint min_aff_cfg = solve.counts_and_flags.y & 0xffffu;
+        uint min_trans_cfg = solve.counts_and_flags.y >> 16u;
+        if (min_trans_cfg == 0u) {
+            min_trans_cfg = 3u;
+        }
         float by_share = ceil(solve.thresholds.y * float(attempted));
-        uint req_inliers = max(uint(by_share), solve.counts_and_flags.y);
+        uint req_inliers = max(uint(by_share), min_aff_cfg);
+        uint req_trans = max(uint(by_share), min_trans_cfg);
         s_usable = usable;
         s_attempted = attempted;
         s_req_inliers = req_inliers;
+        s_req_trans = req_trans;
+        s_fit_ready = 0u;
+        s_final_model = MODEL_NONE;
+        s_final_inliers = 0u;
+        s_final_res = 0.0;
+        s_final_err = 0.0;
+        s_full_stage_ok = 1u;
 
-        if (usable >= 3u) {
+        if (usable > 0u) {
             // Сортируем s_sort[0..usable] для медианы уверенности.
             for (uint i = 1u; i < usable; i++) {
                 float key = s_sort[i];
@@ -429,6 +639,9 @@ void main() {
                 max_qy = max(max_qy, s_qy[i]);
             }
             s_min_area_norm = MIN_TRIPLE_AREA_SHARE * (max_qx - min_qx) * (max_qy - min_qy);
+        }
+
+        if (usable >= 3u && usable >= req_inliers) {
             uint total_triples = (usable * (usable - 1u) * (usable - 2u)) / 6u;
             uint stride = max((total_triples + MAX_TRIPLES - 1u) / MAX_TRIPLES, 1u);
             s_stride = stride;
@@ -438,485 +651,691 @@ void main() {
                 uint cnt_i = (i + 2u < usable) ? (((usable - 1u - i) * (usable - 2u - i)) / 2u) : 0u;
                 s_i_prefix[i + 1u] = s_i_prefix[i] + cnt_i;
             }
+            s_try_full = (total_triples > 0u) ? 1u : 0u;
+        } else {
+            s_stride = 1u;
+            s_total_sampled = 0u;
+            s_try_full = 0u;
         }
     }
     barrier();
 
     uint usable = s_usable;
-    if (usable < 3u || usable < s_req_inliers) {
-        if (tid == 0u) {
-            uint st = (solve.counts_and_flags.w != 0u) ? SOLVE_STATUS_FALLBACK_GYRO : SOLVE_STATUS_FALLBACK_RESET;
-            write_diag_fallback(st, usable, 0u, s_attempted, s_req_inliers, 0.0, 0.0);
-        }
-        return;
-    }
 
-    // 2. Параллельный бездивергентный перебор троек по 128 нитям (binary search по s_i_prefix).
-    uint best_agree = 0u;
-    float best_cost = 1e30;
-    uint best_triple = 0xffffffffu;
-    uint stride = s_stride;
-    uint total_sampled = s_total_sampled;
-    float min_area = s_min_area_norm;
+    // 2–3. Полная 6/8-DOF подгонка (перебор троек + IRLS + уточнения + ковариация).
+    if (s_try_full != 0u) {
+        uint best_agree = 0u;
+        float best_cost = 1e30;
+        uint best_triple = 0xffffffffu;
+        uint stride = s_stride;
+        uint total_sampled = s_total_sampled;
+        float min_area = s_min_area_norm;
 
-    for (uint s_idx = tid; s_idx < total_sampled; s_idx += 128u) {
-        uint t = s_idx * stride;
-        uint lo = 0u;
-        uint hi = usable - 2u;
-        while (lo + 1u < hi) {
-            uint mid = (lo + hi) >> 1u;
-            if (s_i_prefix[mid] <= t) {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        uint i = lo;
-        uint rem = t - s_i_prefix[i];
-        uint j = i + 1u;
-        while (true) {
-            uint k_cnt = usable - 1u - j;
-            if (rem < k_cnt) {
-                break;
-            }
-            rem -= k_cnt;
-            j += 1u;
-        }
-        uint k = j + 1u + rem;
-
-        float x0 = s_qx[i]; float y0 = s_qy[i];
-        float x1 = s_qx[j]; float y1 = s_qy[j];
-        float x2 = s_qx[k]; float y2 = s_qy[k];
-        float dx1 = x1 - x0; float dy1 = y1 - y0;
-        float dx2 = x2 - x0; float dy2 = y2 - y0;
-        float det = dx1 * dy2 - dx2 * dy1;
-        if (0.5 * abs(det) < min_area || abs(det) < 1e-8) {
-            continue;
-        }
-        float inv_det = 1.0 / det;
-        float u0 = s_dx[i]; float v0 = s_dy[i];
-        float du1 = s_dx[j] - u0; float dv1 = s_dy[j] - v0;
-        float du2 = s_dx[k] - u0; float dv2 = s_dy[k] - v0;
-
-        float a11 = (du1 * dy2 - du2 * dy1) * inv_det;
-        float a12 = (dx1 * du2 - dx2 * du1) * inv_det;
-        float tx  = u0 - a11 * x0 - a12 * y0;
-        float a21 = (dv1 * dy2 - dv2 * dy1) * inv_det;
-        float a22 = (dx1 * dv2 - dx2 * dv1) * inv_det;
-        float ty  = v0 - a21 * x0 - a22 * y0;
-
-        float outlier_norm = outlier_px * inv_half;
-        float outlier_norm_sq = outlier_norm * outlier_norm;
-        uint agree = 0u;
-        float cost = 0.0;
-        for (uint m = 0u; m < usable; m++) {
-            float qx = s_qx[m];
-            float qy = s_qy[m];
-            float pdx = a11 * qx + a12 * qy + tx;
-            float pdy = a21 * qx + a22 * qy + ty;
-            float ex = s_dx[m] - pdx;
-            float ey = s_dy[m] - pdy;
-            float r2 = ex * ex + ey * ey;
-            if (r2 < outlier_norm_sq) {
-                agree += 1u;
-            }
-            cost += min(r2, outlier_norm_sq);
-        }
-        if (agree > best_agree || (agree == best_agree && cost < best_cost)) {
-            best_agree = agree;
-            best_cost = cost;
-            best_triple = i | (j << 8u) | (k << 16u);
-        }
-    }
-
-    s_best_agree[tid] = best_agree;
-    s_best_cost[tid] = best_cost;
-    s_best_triple[tid] = best_triple;
-    barrier();
-
-    for (uint s = 64u; s > 0u; s >>= 1u) {
-        if (tid < s) {
-            uint ot = s_best_triple[tid + s];
-            uint oa = s_best_agree[tid + s];
-            float oc = s_best_cost[tid + s];
-            bool take = (ot != 0xffffffffu) && (
-                s_best_triple[tid] == 0xffffffffu
-                || oa > s_best_agree[tid]
-                || (oa == s_best_agree[tid] && oc < s_best_cost[tid])
-            );
-            if (take) {
-                s_best_agree[tid] = oa;
-                s_best_cost[tid] = oc;
-                s_best_triple[tid] = ot;
-            }
-        }
-        barrier();
-    }
-
-    // 3. Вся группа 128 нитей параллельно ведёт IRLS (10 итераций), до 3 уточнений согласных и ковариацию.
-    uint fallback_status = (solve.counts_and_flags.w != 0u) ? SOLVE_STATUS_FALLBACK_GYRO : SOLVE_STATUS_FALLBACK_RESET;
-    uint win = s_best_triple[0];
-    if (win == 0xffffffffu) {
-        if (tid == 0u) {
-            write_diag_fallback(fallback_status, usable, 0u, s_attempted, s_req_inliers, 0.0, 0.0);
-        }
-        return;
-    }
-
-    if (tid == 0u) {
-        s_done = 0u;
-        s_cur_model = MODEL_AFFINE;
-    }
-    uint wi = win & 0xffu;
-    uint wj = (win >> 8u) & 0xffu;
-    uint wk = (win >> 16u) & 0xffu;
-    if (tid < usable) {
-        s_obs_w[tid] = (tid == wi || tid == wj || tid == wk) ? 1.0 : 0.0;
-    }
-    barrier();
-    accumulate_obs_parallel(tid, usable);
-    uint init_model;
-    bool init_ok = solve_current_fit_parallel(tid, MODEL_AFFINE, init_model);
-    if (!init_ok) {
-        if (tid == 0u) {
-            write_diag_fallback(fallback_status, usable, 0u, s_attempted, s_req_inliers, 0.0, 0.0);
-        }
-        return;
-    }
-    if (tid == 0u) {
-        uint win_agree = s_best_agree[0];
-        s_cur_model = (win_agree >= solve.counts_and_flags.z) ? MODEL_PERSPECTIVE : MODEL_AFFINE;
-    }
-    barrier();
-
-    uint min_persp = solve.counts_and_flags.z;
-    for (uint iter = 0u; iter < IRLS_ITERATIONS; iter++) {
-        float c0 = s_sol[0], c1 = s_sol[1], c2 = s_sol[2], c3 = s_sol[3];
-        float c4 = s_sol[4], c5 = s_sol[5], c6 = s_sol[6], c7 = s_sol[7];
-        if (tid < usable) {
-            float r = residual_px_for(tid, c0, c1, c2, c3, c4, c5, c6, c7, half_extent);
-            float ow = 0.0;
-            if (r < outlier_px) {
-                float u = r / outlier_px;
-                float t = 1.0 - u * u;
-                ow = s_w[tid] * t * t;
-            }
-            s_obs_w[tid] = ow;
-        }
-        barrier();
-        accumulate_obs_parallel(tid, usable);
-        uint next_model;
-        if (!solve_current_fit_parallel(tid, s_cur_model, next_model)) {
-            if (tid == 0u) {
-                s_done = 1u;
-                write_diag_fallback(fallback_status, usable, 0u, s_attempted, s_req_inliers, 0.0, 0.0);
-            }
-        } else if (tid == 0u) {
-            s_cur_model = next_model;
-            float max_delta = max(
-                max(max(abs(s_sol[0] - c0), abs(s_sol[1] - c1)), max(abs(s_sol[2] - c2), abs(s_sol[3] - c3))),
-                max(max(abs(s_sol[4] - c4), abs(s_sol[5] - c5)), max(abs(s_sol[6] - c6), abs(s_sol[7] - c7)))
-            );
-            if (iter >= 2u && max_delta < 1e-4) {
-                s_done = 2u;
-            }
-        }
-        barrier();
-        if (s_done == 1u) {
-            return;
-        }
-        if (s_done == 2u) {
-            break;
-        }
-    }
-    if (tid == 0u) {
-        s_done = 0u;
-    }
-
-    float f0 = s_sol[0], f1 = s_sol[1], f2 = s_sol[2], f3 = s_sol[3];
-    float f4 = s_sol[4], f5 = s_sol[5], f6 = s_sol[6], f7 = s_sol[7];
-    if (tid < usable) {
-        float r = residual_px_for(tid, f0, f1, f2, f3, f4, f5, f6, f7, half_extent);
-        s_inlier[tid] = (r < outlier_px) ? 1u : 0u;
-    }
-    barrier();
-    if (tid == 0u) {
-        uint cnt = 0u;
-        for (uint m = 0u; m < usable; m++) {
-            cnt += s_inlier[m];
-        }
-        s_inlier_cnt = cnt;
-    }
-    barrier();
-    uint inliers = s_inlier_cnt;
-    if (inliers < 3u) {
-        if (tid == 0u) {
-            write_diag_fallback(fallback_status, usable, inliers, s_attempted, s_req_inliers, 0.0, 0.0);
-        }
-        return;
-    }
-
-    float sig_ratio = solve.thresholds.z;
-    float noise_floor = solve.thresholds.w;
-    for (uint round = 0u; round <= FINAL_REFIT_ROUNDS; round++) {
-        if (tid < usable) {
-            s_obs_w[tid] = (s_inlier[tid] != 0u) ? s_w[tid] : 0.0;
-        }
-        barrier();
-        accumulate_obs_parallel(tid, usable);
-        save_equations_backup_parallel(tid);
-
-        // Решаем аффинную модель и (при достаточном числе согласных) перспективную.
-        copy_backup_equations_parallel(tid, 6u);
-        bool ok_aff = solve_linear_parallel(tid, 6u);
-        if (tid < 8u) {
-            s_sol_aff[tid] = s_sol[tid];
-        }
-
-        bool ok_persp = false;
-        if (inliers >= min_persp) {
-            copy_backup_equations_parallel(tid, 8u);
-            ok_persp = solve_linear_parallel(tid, 8u);
-            if (tid < 8u) {
-                s_sol_persp[tid] = s_sol[tid];
-            }
-        }
-        barrier();
-
-        if (!ok_aff && !ok_persp) {
-            if (tid == 0u) {
-                write_diag_fallback(fallback_status, usable, inliers, s_attempted, s_req_inliers, 0.0, 0.0);
-            }
-            return;
-        }
-        if (ok_aff && ok_persp) {
-            if (tid < usable) {
-                float ra = 0.0;
-                float rp = 0.0;
-                if (s_inlier[tid] != 0u) {
-                    ra = residual_px_for(tid, s_sol_aff[0], s_sol_aff[1], s_sol_aff[2], s_sol_aff[3], s_sol_aff[4], s_sol_aff[5], 0.0, 0.0, half_extent);
-                    rp = residual_px_for(tid, s_sol_persp[0], s_sol_persp[1], s_sol_persp[2], s_sol_persp[3], s_sol_persp[4], s_sol_persp[5], s_sol_persp[6], s_sol_persp[7], half_extent);
+        for (uint s_idx = tid; s_idx < total_sampled; s_idx += 128u) {
+            uint t = s_idx * stride;
+            uint lo = 0u;
+            uint hi = usable - 2u;
+            while (lo + 1u < hi) {
+                uint mid = (lo + hi) >> 1u;
+                if (s_i_prefix[mid] <= t) {
+                    lo = mid;
+                } else {
+                    hi = mid;
                 }
-                s_rss_aff[tid] = ra * ra;
-                s_rss_persp[tid] = rp * rp;
+            }
+            uint i = lo;
+            uint rem = t - s_i_prefix[i];
+            uint j = i + 1u;
+            while (true) {
+                uint k_cnt = usable - 1u - j;
+                if (rem < k_cnt) {
+                    break;
+                }
+                rem -= k_cnt;
+                j += 1u;
+            }
+            uint k = j + 1u + rem;
+
+            float x0 = s_qx[i]; float y0 = s_qy[i];
+            float x1 = s_qx[j]; float y1 = s_qy[j];
+            float x2 = s_qx[k]; float y2 = s_qy[k];
+            float dx1 = x1 - x0; float dy1 = y1 - y0;
+            float dx2 = x2 - x0; float dy2 = y2 - y0;
+            float det = dx1 * dy2 - dx2 * dy1;
+            if (0.5 * abs(det) < min_area || abs(det) < 1e-8) {
+                continue;
+            }
+            float inv_det = 1.0 / det;
+            float u0 = s_dx[i]; float v0 = s_dy[i];
+            float du1 = s_dx[j] - u0; float dv1 = s_dy[j] - v0;
+            float du2 = s_dx[k] - u0; float dv2 = s_dy[k] - v0;
+
+            float a11 = (du1 * dy2 - du2 * dy1) * inv_det;
+            float a12 = (dx1 * du2 - dx2 * du1) * inv_det;
+            float tx  = u0 - a11 * x0 - a12 * y0;
+            float a21 = (dv1 * dy2 - dv2 * dy1) * inv_det;
+            float a22 = (dx1 * dv2 - dx2 * dv1) * inv_det;
+            float ty  = v0 - a21 * x0 - a22 * y0;
+
+            float outlier_norm = outlier_px * inv_half;
+            float outlier_norm_sq = outlier_norm * outlier_norm;
+            uint agree = 0u;
+            float cost = 0.0;
+            for (uint m = 0u; m < usable; m++) {
+                float qx = s_qx[m];
+                float qy = s_qy[m];
+                float pdx = a11 * qx + a12 * qy + tx;
+                float pdy = a21 * qx + a22 * qy + ty;
+                float ex = s_dx[m] - pdx;
+                float ey = s_dy[m] - pdy;
+                float r2 = ex * ex + ey * ey;
+                if (r2 < outlier_norm_sq) {
+                    agree += 1u;
+                }
+                cost += min(r2, outlier_norm_sq);
+            }
+            if (agree > best_agree || (agree == best_agree && cost < best_cost)) {
+                best_agree = agree;
+                best_cost = cost;
+                best_triple = i | (j << 8u) | (k << 16u);
+            }
+        }
+
+        s_best_agree[tid] = best_agree;
+        s_best_cost[tid] = best_cost;
+        s_best_triple[tid] = best_triple;
+        barrier();
+
+        for (uint s = 64u; s > 0u; s >>= 1u) {
+            if (tid < s) {
+                uint ot = s_best_triple[tid + s];
+                uint oa = s_best_agree[tid + s];
+                float oc = s_best_cost[tid + s];
+                bool take = (ot != 0xffffffffu) && (
+                    s_best_triple[tid] == 0xffffffffu
+                    || oa > s_best_agree[tid]
+                    || (oa == s_best_agree[tid] && oc < s_best_cost[tid])
+                );
+                if (take) {
+                    s_best_agree[tid] = oa;
+                    s_best_cost[tid] = oc;
+                    s_best_triple[tid] = ot;
+                }
             }
             barrier();
+        }
+
+        uint win = s_best_triple[0];
+        if (win == 0xffffffffu) {
             if (tid == 0u) {
-                float rss_aff = 0.0;
-                float rss_persp = 0.0;
-                for (uint m = 0u; m < usable; m++) {
-                    rss_aff += s_rss_aff[m];
-                    rss_persp += s_rss_persp[m];
-                }
-                float free_deg = float(2u * inliers) - 8.0;
-                float nvar = max(rss_persp / free_deg, 0.5 * noise_floor * noise_floor);
-                float f_ratio = 0.5 * (rss_aff - rss_persp) / nvar;
-                s_cur_model = (f_ratio >= sig_ratio) ? MODEL_PERSPECTIVE : MODEL_AFFINE;
-            }
-            barrier();
-            if (tid < 8u) {
-                s_sol[tid] = (s_cur_model == MODEL_PERSPECTIVE) ? s_sol_persp[tid] : s_sol_aff[tid];
-            }
-        } else if (ok_aff) {
-            if (tid == 0u) {
-                s_cur_model = MODEL_AFFINE;
-            }
-            if (tid < 8u) {
-                s_sol[tid] = s_sol_aff[tid];
+                s_full_stage_ok = 0u;
             }
         } else {
             if (tid == 0u) {
-                s_cur_model = MODEL_PERSPECTIVE;
+                s_done = 0u;
+                s_cur_model = MODEL_AFFINE;
             }
-            if (tid < 8u) {
-                s_sol[tid] = s_sol_persp[tid];
+            uint wi = win & 0xffu;
+            uint wj = (win >> 8u) & 0xffu;
+            uint wk = (win >> 16u) & 0xffu;
+            if (tid < usable) {
+                s_obs_w[tid] = (tid == wi || tid == wj || tid == wk) ? 1.0 : 0.0;
+            }
+            barrier();
+            accumulate_obs_parallel(tid, usable);
+            uint init_model;
+            bool init_ok = solve_current_fit_parallel(tid, MODEL_AFFINE, init_model);
+            if (!init_ok) {
+                if (tid == 0u) {
+                    s_full_stage_ok = 0u;
+                }
+            } else if (tid == 0u) {
+                uint win_agree = s_best_agree[0];
+                s_cur_model = (win_agree >= min_persp) ? MODEL_PERSPECTIVE : MODEL_AFFINE;
             }
         }
         barrier();
 
-        if (round == FINAL_REFIT_ROUNDS) {
-            break;
-        }
-        float r0 = s_sol[0], r1 = s_sol[1], r2 = s_sol[2], r3 = s_sol[3];
-        float r4 = s_sol[4], r5 = s_sol[5], r6 = s_sol[6], r7 = s_sol[7];
-        if (tid < usable) {
-            float r = residual_px_for(tid, r0, r1, r2, r3, r4, r5, r6, r7, half_extent);
-            uint keep = (r < outlier_px) ? 1u : 0u;
-            s_rss_aff[tid] = (keep != s_inlier[tid]) ? 1.0 : 0.0;
-            s_inlier[tid] = keep;
-        }
-        barrier();
-        if (tid == 0u) {
-            bool changed = false;
-            uint next_inliers = 0u;
-            for (uint m = 0u; m < usable; m++) {
-                changed = changed || (s_rss_aff[m] > 0.5);
-                next_inliers += s_inlier[m];
+        if (s_full_stage_ok != 0u) {
+            for (uint iter = 0u; iter < IRLS_ITERATIONS; iter++) {
+                float c0 = s_sol[0], c1 = s_sol[1], c2 = s_sol[2], c3 = s_sol[3];
+                float c4 = s_sol[4], c5 = s_sol[5], c6 = s_sol[6], c7 = s_sol[7];
+                if (tid < usable) {
+                    float r = residual_px_for(tid, c0, c1, c2, c3, c4, c5, c6, c7, half_extent);
+                    float ow = 0.0;
+                    if (r < outlier_px) {
+                        float u = r / outlier_px;
+                        float t = 1.0 - u * u;
+                        ow = s_w[tid] * t * t;
+                    }
+                    s_obs_w[tid] = ow;
+                }
+                barrier();
+                accumulate_obs_parallel(tid, usable);
+                uint next_model;
+                bool step_ok = solve_current_fit_parallel(tid, s_cur_model, next_model);
+                if (!step_ok) {
+                    if (tid == 0u) {
+                        s_done = 1u;
+                        s_full_stage_ok = 0u;
+                    }
+                } else if (tid == 0u) {
+                    s_cur_model = next_model;
+                    float max_delta = max(
+                        max(max(abs(s_sol[0] - c0), abs(s_sol[1] - c1)), max(abs(s_sol[2] - c2), abs(s_sol[3] - c3))),
+                        max(max(abs(s_sol[4] - c4), abs(s_sol[5] - c5)), max(abs(s_sol[6] - c6), abs(s_sol[7] - c7)))
+                    );
+                    if (iter >= 2u && max_delta < 1e-4) {
+                        s_done = 2u;
+                    }
+                }
+                barrier();
+                if (s_done != 0u) {
+                    break;
+                }
             }
-            s_inlier_cnt = next_inliers;
-            s_done = (!changed || next_inliers < 3u) ? 2u : 0u;
+            if (tid == 0u) {
+                s_done = 0u;
+            }
+            barrier();
         }
-        barrier();
-        inliers = s_inlier_cnt;
-        if (s_done == 2u) {
-            break;
-        }
-    }
 
-    // Проверяем долю согласных и разброс по обеим осям сетки.
-    if (inliers < s_req_inliers || !spans_both_axes(usable)) {
-        if (tid == 0u) {
-            write_diag_fallback(fallback_status, usable, inliers, s_attempted, s_req_inliers, 0.0, 0.0);
+        if (s_full_stage_ok != 0u) {
+            float f0 = s_sol[0], f1 = s_sol[1], f2 = s_sol[2], f3 = s_sol[3];
+            float f4 = s_sol[4], f5 = s_sol[5], f6 = s_sol[6], f7 = s_sol[7];
+            if (tid < usable) {
+                float r = residual_px_for(tid, f0, f1, f2, f3, f4, f5, f6, f7, half_extent);
+                s_inlier[tid] = (r < outlier_px) ? 1u : 0u;
+            }
+            barrier();
+            if (tid == 0u) {
+                uint cnt = 0u;
+                for (uint m = 0u; m < usable; m++) {
+                    cnt += s_inlier[m];
+                }
+                s_inlier_cnt = cnt;
+                if (cnt < 3u) {
+                    s_full_stage_ok = 0u;
+                }
+            }
+            barrier();
         }
-        return;
-    }
 
-    // Честный остаток и ковариационная ошибка у оптической оси (`s_aug_backup` уже содержит веса согласных).
-    float h0 = s_sol[0], h1 = s_sol[1], h2 = s_sol[2], h3 = s_sol[3];
-    float h4 = s_sol[4], h5 = s_sol[5], h6 = s_sol[6], h7 = s_sol[7];
-    if (tid < usable) {
-        float rw = 0.0;
-        float ru = 0.0;
-        if (s_inlier[tid] != 0u) {
-            float r = residual_px_for(tid, h0, h1, h2, h3, h4, h5, h6, h7, half_extent);
-            ru = r * r;
-            rw = s_w[tid] * ru;
-        }
-        s_r2_unweighted[tid] = ru;
-        s_r2_weighted[tid] = rw;
-    }
-    if (tid < 8u) {
-        s_sol_aff[tid] = s_sol[tid];
-    }
-    barrier();
+        if (s_full_stage_ok != 0u) {
+            uint inliers = s_inlier_cnt;
+            for (uint round = 0u; round <= FINAL_REFIT_ROUNDS; round++) {
+                if (tid < usable) {
+                    s_obs_w[tid] = (s_inlier[tid] != 0u) ? s_w[tid] : 0.0;
+                }
+                barrier();
+                accumulate_obs_parallel(tid, usable);
+                save_equations_backup_parallel(tid);
 
-    uint param_cnt = (s_cur_model == MODEL_PERSPECTIVE) ? 8u : 6u;
-    float ex = solve.half_extent_and_eval.y;
-    float ey = solve.half_extent_and_eval.z;
-    if (tid == 0u) {
-        s_row[0] = ex; s_row[1] = ey; s_row[2] = 1.0;
-        s_row[3] = 0.0; s_row[4] = 0.0; s_row[5] = 0.0;
-        s_row[6] = -ex * ex; s_row[7] = -ey * ex;
-    }
-    barrier();
-    restore_equations_with_rhs_from_row_parallel(tid, param_cnt);
-    bool cov_x_ok = solve_linear_parallel(tid, param_cnt);
-    if (tid == 0u) {
-        float lev = 0.0;
-        if (cov_x_ok) {
-            for (uint p = 0u; p < param_cnt; p++) {
-                lev += s_row[p] * s_sol[p];
+                copy_backup_equations_parallel(tid, 6u);
+                bool ok_aff = solve_linear_parallel(tid, 6u);
+                if (tid < 8u) {
+                    s_sol_aff[tid] = s_sol[tid];
+                }
+
+                bool ok_persp = false;
+                if (inliers >= min_persp) {
+                    copy_backup_equations_parallel(tid, 8u);
+                    ok_persp = solve_linear_parallel(tid, 8u);
+                    if (tid < 8u) {
+                        s_sol_persp[tid] = s_sol[tid];
+                    }
+                }
+                barrier();
+
+                if (!ok_aff && !ok_persp) {
+                    if (tid == 0u) {
+                        s_full_stage_ok = 0u;
+                    }
+                    barrier();
+                    break;
+                }
+                if (ok_aff && ok_persp) {
+                    if (tid < usable) {
+                        float ra = 0.0;
+                        float rp = 0.0;
+                        if (s_inlier[tid] != 0u) {
+                            ra = residual_px_for(tid, s_sol_aff[0], s_sol_aff[1], s_sol_aff[2], s_sol_aff[3], s_sol_aff[4], s_sol_aff[5], 0.0, 0.0, half_extent);
+                            rp = residual_px_for(tid, s_sol_persp[0], s_sol_persp[1], s_sol_persp[2], s_sol_persp[3], s_sol_persp[4], s_sol_persp[5], s_sol_persp[6], s_sol_persp[7], half_extent);
+                        }
+                        s_rss_aff[tid] = ra * ra;
+                        s_rss_persp[tid] = rp * rp;
+                    }
+                    barrier();
+                    if (tid == 0u) {
+                        float rss_aff = 0.0;
+                        float rss_persp = 0.0;
+                        for (uint m = 0u; m < usable; m++) {
+                            rss_aff += s_rss_aff[m];
+                            rss_persp += s_rss_persp[m];
+                        }
+                        float free_deg = float(2u * inliers) - 8.0;
+                        float nvar = max(rss_persp / free_deg, 0.5 * noise_floor * noise_floor);
+                        float f_ratio = 0.5 * (rss_aff - rss_persp) / nvar;
+                        s_cur_model = (f_ratio >= sig_ratio) ? MODEL_PERSPECTIVE : MODEL_AFFINE;
+                    }
+                    barrier();
+                    if (tid < 8u) {
+                        s_sol[tid] = (s_cur_model == MODEL_PERSPECTIVE) ? s_sol_persp[tid] : s_sol_aff[tid];
+                    }
+                } else if (ok_aff) {
+                    if (tid == 0u) {
+                        s_cur_model = MODEL_AFFINE;
+                    }
+                    if (tid < 8u) {
+                        s_sol[tid] = s_sol_aff[tid];
+                    }
+                } else {
+                    if (tid == 0u) {
+                        s_cur_model = MODEL_PERSPECTIVE;
+                    }
+                    if (tid < 8u) {
+                        s_sol[tid] = s_sol_persp[tid];
+                    }
+                }
+                barrier();
+
+                if (round == FINAL_REFIT_ROUNDS) {
+                    break;
+                }
+                float r0 = s_sol[0], r1 = s_sol[1], r2 = s_sol[2], r3 = s_sol[3];
+                float r4 = s_sol[4], r5 = s_sol[5], r6 = s_sol[6], r7 = s_sol[7];
+                if (tid < usable) {
+                    float r = residual_px_for(tid, r0, r1, r2, r3, r4, r5, r6, r7, half_extent);
+                    uint keep = (r < outlier_px) ? 1u : 0u;
+                    s_rss_aff[tid] = (keep != s_inlier[tid]) ? 1.0 : 0.0;
+                    s_inlier[tid] = keep;
+                }
+                barrier();
+                if (tid == 0u) {
+                    bool changed = false;
+                    uint next_inliers = 0u;
+                    for (uint m = 0u; m < usable; m++) {
+                        changed = changed || (s_rss_aff[m] > 0.5);
+                        next_inliers += s_inlier[m];
+                    }
+                    s_inlier_cnt = next_inliers;
+                    s_done = (!changed || next_inliers < 3u) ? 2u : 0u;
+                }
+                barrier();
+                inliers = s_inlier_cnt;
+                if (s_done == 2u) {
+                    break;
+                }
             }
         }
-        s_best_cost[0] = lev;
-        s_row[0] = 0.0; s_row[1] = 0.0; s_row[2] = 0.0;
-        s_row[3] = ex; s_row[4] = ey; s_row[5] = 1.0;
-        s_row[6] = -ex * ey; s_row[7] = -ey * ey;
+
+        if (s_full_stage_ok != 0u) {
+            uint inliers = s_inlier_cnt;
+            if (tid == 0u) {
+                s_final_inliers = inliers;
+                if (inliers < s_req_inliers || !spans_both_axes(usable)) {
+                    s_full_stage_ok = 0u;
+                }
+            }
+            barrier();
+
+            if (s_full_stage_ok != 0u) {
+                float h0 = s_sol[0], h1 = s_sol[1], h2 = s_sol[2], h3 = s_sol[3];
+                float h4 = s_sol[4], h5 = s_sol[5], h6 = s_sol[6], h7 = s_sol[7];
+                if (tid < usable) {
+                    float rw = 0.0;
+                    float ru = 0.0;
+                    if (s_inlier[tid] != 0u) {
+                        float r = residual_px_for(tid, h0, h1, h2, h3, h4, h5, h6, h7, half_extent);
+                        ru = r * r;
+                        rw = s_w[tid] * ru;
+                    }
+                    s_r2_unweighted[tid] = ru;
+                    s_r2_weighted[tid] = rw;
+                }
+                if (tid < 8u) {
+                    s_sol_aff[tid] = s_sol[tid];
+                }
+                barrier();
+
+                uint param_cnt = (s_cur_model == MODEL_PERSPECTIVE) ? 8u : 6u;
+                float ex = solve.half_extent_and_eval.y;
+                float ey = solve.half_extent_and_eval.z;
+                if (tid == 0u) {
+                    s_row[0] = ex; s_row[1] = ey; s_row[2] = 1.0;
+                    s_row[3] = 0.0; s_row[4] = 0.0; s_row[5] = 0.0;
+                    s_row[6] = -ex * ex; s_row[7] = -ey * ex;
+                }
+                barrier();
+                restore_equations_with_rhs_from_row_parallel(tid, param_cnt);
+                bool cov_x_ok = solve_linear_parallel(tid, param_cnt);
+                if (tid == 0u) {
+                    float lev = 0.0;
+                    if (cov_x_ok) {
+                        for (uint p = 0u; p < param_cnt; p++) {
+                            lev += s_row[p] * s_sol[p];
+                        }
+                    }
+                    s_best_cost[0] = lev;
+                    s_row[0] = 0.0; s_row[1] = 0.0; s_row[2] = 0.0;
+                    s_row[3] = ex; s_row[4] = ey; s_row[5] = 1.0;
+                    s_row[6] = -ex * ey; s_row[7] = -ey * ey;
+                }
+                barrier();
+                restore_equations_with_rhs_from_row_parallel(tid, param_cnt);
+                bool cov_y_ok = solve_linear_parallel(tid, param_cnt);
+
+                if (tid == 0u) {
+                    float sum_r2_unweighted = 0.0;
+                    float sum_r2_weighted = 0.0;
+                    for (uint m = 0u; m < usable; m++) {
+                        sum_r2_unweighted += s_r2_unweighted[m];
+                        sum_r2_weighted += s_r2_weighted[m];
+                    }
+                    float free_res = float(inliers) - 0.5 * float(param_cnt);
+                    float honest_res = (free_res >= 1.0) ? max(sqrt(sum_r2_unweighted / free_res), noise_floor) : noise_floor;
+                    float free_var = 2.0 * float(inliers) - float(param_cnt);
+                    float floor_per_axis = 0.5 * noise_floor * noise_floor;
+                    float var_per_axis = (free_var >= 1.0) ? max(sum_r2_weighted / free_var, floor_per_axis) : floor_per_axis;
+
+                    float leverage = s_best_cost[0];
+                    bool cov_ok = cov_x_ok && cov_y_ok;
+                    if (cov_ok) {
+                        for (uint p = 0u; p < param_cnt; p++) {
+                            leverage += s_row[p] * s_sol[p];
+                        }
+                    }
+                    float expected_err = cov_ok
+                        ? max(sqrt(max(var_per_axis * leverage, 0.0)) * solve.error_and_norm.x, noise_floor)
+                        : honest_res;
+                    s_final_res = honest_res;
+                    s_final_err = expected_err;
+                    if (!isnan(expected_err) && !isinf(expected_err) && expected_err <= solve.error_and_norm.y) {
+                        s_final_model = s_cur_model;
+                        s_fit_ready = 1u;
+                    }
+                }
+            }
+        }
     }
     barrier();
-    restore_equations_with_rhs_from_row_parallel(tid, param_cnt);
-    bool cov_y_ok = solve_linear_parallel(tid, param_cnt);
+
+    // 3b. Запасная 2-DOF модель чистого переноса (tx, ty) при узкой полосе или 3–5 плитках.
+    if (tid == 0u && s_fit_ready == 0u && allow_translation && usable >= 3u && usable >= s_req_trans) {
+        try_translation_fallback(
+            usable,
+            half_extent,
+            inv_half,
+            outlier_px,
+            s_req_trans,
+            noise_floor,
+            solve.error_and_norm.x,
+            solve.error_and_norm.y
+        );
+    }
 
     if (tid != 0u) {
         return;
     }
-    float sum_r2_unweighted = 0.0;
-    float sum_r2_weighted = 0.0;
-    for (uint m = 0u; m < usable; m++) {
-        sum_r2_unweighted += s_r2_unweighted[m];
-        sum_r2_weighted += s_r2_weighted[m];
-    }
-    float free_res = float(inliers) - 0.5 * float(param_cnt);
-    float honest_res = (free_res >= 1.0) ? max(sqrt(sum_r2_unweighted / free_res), noise_floor) : noise_floor;
-    float free_var = 2.0 * float(inliers) - float(param_cnt);
-    float floor_per_axis = 0.5 * noise_floor * noise_floor;
-    float var_per_axis = (free_var >= 1.0) ? max(sum_r2_weighted / free_var, floor_per_axis) : floor_per_axis;
 
-    float leverage = s_best_cost[0];
-    bool cov_ok = cov_x_ok && cov_y_ok;
-    if (cov_ok) {
-        for (uint p = 0u; p < param_cnt; p++) {
-            leverage += s_row[p] * s_sol[p];
-        }
-    }
-    float expected_err = cov_ok
-        ? max(sqrt(max(var_per_axis * leverage, 0.0)) * solve.error_and_norm.x, noise_floor)
-        : honest_res;
-    if (isnan(expected_err) || isinf(expected_err) || expected_err > solve.error_and_norm.y) {
-        write_diag_fallback(fallback_status, usable, inliers, s_attempted, s_req_inliers, honest_res, expected_err);
-        return;
-    }
-    uint cur_model = s_cur_model;
-
-    // 4. Собираем C_pix = P_from_norm * M_norm * P_to_norm, затем H_total = C_pix * Seed.
-    // Заметь: в GLSL `mat3` строят по СТОЛБЦАМ, поэтому применяем `transpose` на строчные матрицы или собираем явно.
-    mat3 m_norm = transpose(mat3(
-        vec3(1.0 + s_sol_aff[0], s_sol_aff[1], s_sol_aff[2]),
-        vec3(s_sol_aff[3], 1.0 + s_sol_aff[4], s_sol_aff[5]),
-        vec3(s_sol_aff[6], s_sol_aff[7], 1.0)
-    ));
+    // 4. Финальное формирование гомографии, композиция с `AnchorGpuState`, сдвиг окна, SoftRebase и запись диагностик.
     float cx = solve.error_and_norm.z;
     float cy = solve.error_and_norm.w;
-    mat3 p_to_norm = transpose(mat3(
-        vec3(inv_half, 0.0, -cx * inv_half),
-        vec3(0.0, inv_half, -cy * inv_half),
-        vec3(0.0, 0.0, 1.0)
-    ));
-    mat3 p_from_norm = transpose(mat3(
-        vec3(half_extent, 0.0, cx),
-        vec3(0.0, half_extent, cy),
-        vec3(0.0, 0.0, 1.0)
-    ));
     mat3 seed_mat = transpose(mat3(
         solve.seed_row0.xyz,
         solve.seed_row1.xyz,
         solve.seed_row2.xyz
     ));
-    mat3 h_total_row_t = p_from_norm * m_norm * p_to_norm * seed_mat;
-    mat3 h_total = transpose(h_total_row_t); // Теперь столбцы этого mat3 — СТРОКИ h_total (h_total[0] = строка 0!).
 
-    float h22 = h_total[2].z;
-    if (abs(h22) < 1e-9 || isnan(h22) || isinf(h22)) {
-        write_diag_fallback(fallback_status, usable, inliers, s_attempted, s_req_inliers, honest_res, expected_err);
+    bool has_image_fit = (s_fit_ready != 0u);
+    mat3 f2k_rows = mat3(1.0);
+    mat3 f2k_math = mat3(1.0);
+    if (has_image_fit) {
+        mat3 m_norm = transpose(mat3(
+            vec3(1.0 + s_sol_aff[0], s_sol_aff[1], s_sol_aff[2]),
+            vec3(s_sol_aff[3], 1.0 + s_sol_aff[4], s_sol_aff[5]),
+            vec3(s_sol_aff[6], s_sol_aff[7], 1.0)
+        ));
+        mat3 p_to_norm = transpose(mat3(
+            vec3(inv_half, 0.0, -cx * inv_half),
+            vec3(0.0, inv_half, -cy * inv_half),
+            vec3(0.0, 0.0, 1.0)
+        ));
+        mat3 p_from_norm = transpose(mat3(
+            vec3(half_extent, 0.0, cx),
+            vec3(0.0, half_extent, cy),
+            vec3(0.0, 0.0, 1.0)
+        ));
+        mat3 raw_math = p_from_norm * m_norm * p_to_norm * seed_mat;
+        if (!normalize_homography_rows(raw_math, f2k_rows, f2k_math)) {
+            has_image_fit = false;
+        }
+    }
+
+    if (!has_image_fit && !gyro_fallback_allowed) {
+        if (use_gpu_state) {
+            // Отравляем якорь для последующих кадров в полёте, чтобы 3-слотовый конвейер не перемешал память.
+            anchor_state.origin_and_valid.z = 0;
+        }
+        write_diag_fallback(
+            SOLVE_STATUS_FALLBACK_RESET,
+            usable,
+            s_final_inliers,
+            s_attempted,
+            s_req_inliers,
+            s_final_res,
+            s_final_err,
+            0u
+        );
         return;
     }
-    vec3 f2a_r0 = h_total[0] / h22;
-    vec3 f2a_r1 = h_total[1] / h22;
-    vec3 f2a_r2 = h_total[2] / h22;
 
-    float ox = 2.0 * float(solve.origin_and_patch.x);
-    float oy = 2.0 * float(solve.origin_and_patch.y);
-    f2a_r0 -= ox * f2a_r2;
-    f2a_r1 -= oy * f2a_r2;
+    uint out_status = has_image_fit ? SOLVE_STATUS_APPLIED : SOLVE_STATUS_FALLBACK_GYRO;
+    uint out_model = has_image_fit ? s_final_model : MODEL_NONE;
+    if (!has_image_fit) {
+        if (!normalize_homography_rows(seed_mat, f2k_rows, f2k_math)) {
+            if (use_gpu_state) {
+                anchor_state.origin_and_valid.z = 0;
+            }
+            write_diag_fallback(
+                SOLVE_STATUS_FALLBACK_RESET,
+                usable,
+                s_final_inliers,
+                s_attempted,
+                s_req_inliers,
+                s_final_res,
+                s_final_err,
+                0u
+            );
+            return;
+        }
+    }
 
-    // Обращаем f2a: `inverse` в GLSL работает над column-major матрицей; наша f2a в строках = transpose(mat3(r0,r1,r2)).
-    mat3 f2a_mat = transpose(mat3(f2a_r0, f2a_r1, f2a_r2));
-    float fdet = determinant(f2a_mat);
-    if (abs(fdet) < 1e-12 || isnan(fdet) || isinf(fdet)) {
-        write_diag_fallback(fallback_status, usable, inliers, s_attempted, s_req_inliers, honest_res, expected_err);
+    if (!use_gpu_state) {
+        if (!has_image_fit) {
+            write_diag_fallback(
+                SOLVE_STATUS_FALLBACK_GYRO,
+                usable,
+                s_final_inliers,
+                s_attempted,
+                s_req_inliers,
+                s_final_res,
+                s_final_err,
+                0u
+            );
+            return;
+        }
+        float ox = 2.0 * float(solve.origin_and_patch.x);
+        float oy = 2.0 * float(solve.origin_and_patch.y);
+        vec3 f2a_r0 = f2k_rows[0] - ox * f2k_rows[2];
+        vec3 f2a_r1 = f2k_rows[1] - oy * f2k_rows[2];
+        vec3 f2a_r2 = f2k_rows[2];
+        mat3 f2a_mat = transpose(mat3(f2a_r0, f2a_r1, f2a_r2));
+        float fdet = determinant(f2a_mat);
+        if (abs(fdet) < 1e-12 || isnan(fdet) || isinf(fdet)) {
+            uint fb_st = gyro_fallback_allowed ? SOLVE_STATUS_FALLBACK_GYRO : SOLVE_STATUS_FALLBACK_RESET;
+            write_diag_fallback(fb_st, usable, s_final_inliers, s_attempted, s_req_inliers, s_final_res, s_final_err, 0u);
+            return;
+        }
+        mat3 a2f_rows = transpose(inverse(f2a_mat));
+        if (solve.origin_and_patch.z != 0) {
+            fused_out.rows[8]  = vec4(a2f_rows[0], 0.0);
+            fused_out.rows[9]  = vec4(a2f_rows[1], 0.0);
+            fused_out.rows[10] = vec4(a2f_rows[2], 0.0);
+            fused_out.rows[11] = vec4(f2a_r0, 0.0);
+            fused_out.rows[12] = vec4(f2a_r1, 0.0);
+            fused_out.rows[13] = vec4(f2a_r2, 0.0);
+        }
+        diag_out.diag.status = SOLVE_STATUS_APPLIED;
+        diag_out.diag.model = out_model;
+        diag_out.diag.usable_tiles = usable;
+        diag_out.diag.inlier_tiles = s_final_inliers;
+        diag_out.diag.attempted_tiles = s_attempted;
+        diag_out.diag.required_inliers = s_req_inliers;
+        diag_out.diag.residual_px = s_final_res;
+        diag_out.diag.expected_error_px = s_final_err;
+        diag_out.diag.frame_to_anchor_row0 = vec4(f2a_r0, 0.0);
+        diag_out.diag.frame_to_anchor_row1 = vec4(f2a_r1, 0.0);
+        diag_out.diag.frame_to_anchor_row2 = vec4(f2a_r2, 0.0);
         return;
     }
-    mat3 a2f_rows = transpose(inverse(f2a_mat));
 
-    if (solve.origin_and_patch.z != 0) {
-        // Индексы строгих смещений `fused_common.glsl`: 8..10 = anchor_to_frame, 11..13 = frame_to_anchor.
-        fused_out.rows[8]  = vec4(a2f_rows[0], 0.0);
-        fused_out.rows[9]  = vec4(a2f_rows[1], 0.0);
-        fused_out.rows[10] = vec4(a2f_rows[2], 0.0);
-        fused_out.rows[11] = vec4(f2a_r0, 0.0);
-        fused_out.rows[12] = vec4(f2a_r1, 0.0);
-        fused_out.rows[13] = vec4(f2a_r2, 0.0);
+    // Автономный режим `AnchorGpuState`: композиция `kf_to_anchor * frame_to_kf`, окно сдвига и SoftRebase.
+    mat3 kf_to_anc_math = transpose(mat3(
+        anchor_state.kf_to_anchor_0.xyz,
+        anchor_state.kf_to_anchor_1.xyz,
+        anchor_state.kf_to_anchor_2.xyz
+    ));
+    mat3 h_init_rows;
+    mat3 h_init_math;
+    if (!normalize_homography_rows(kf_to_anc_math * f2k_math, h_init_rows, h_init_math)) {
+        anchor_state.origin_and_valid.z = 0;
+        write_diag_fallback(
+            SOLVE_STATUS_FALLBACK_RESET,
+            usable,
+            s_final_inliers,
+            s_attempted,
+            s_req_inliers,
+            s_final_res,
+            s_final_err,
+            0u
+        );
+        return;
     }
 
-    diag_out.diag.status = SOLVE_STATUS_APPLIED;
-    diag_out.diag.model = cur_model;
+    ivec2 old_origin = anchor_state.origin_and_valid.xy;
+    float old_ox = 2.0 * float(old_origin.x);
+    float old_oy = 2.0 * float(old_origin.y);
+    vec3 prev_r0 = h_init_rows[0] - old_ox * h_init_rows[2];
+    vec3 prev_r1 = h_init_rows[1] - old_oy * h_init_rows[2];
+    vec3 prev_r2 = h_init_rows[2];
+
+    float mc_w = dot(prev_r2, vec3(cx, cy, 1.0));
+    float mc_x = dot(prev_r0, vec3(cx, cy, 1.0)) / mc_w;
+    float mc_y = dot(prev_r1, vec3(cx, cy, 1.0)) / mc_w;
+    ivec2 shift_cells = ivec2(int(round((mc_x - cx) * 0.5)), int(round((mc_y - cy) * 0.5)));
+    ivec2 new_origin = old_origin + shift_cells;
+
+    float new_ox = 2.0 * float(new_origin.x);
+    float new_oy = 2.0 * float(new_origin.y);
+    vec3 win_r0 = h_init_rows[0] - new_ox * h_init_rows[2];
+    vec3 win_r1 = h_init_rows[1] - new_oy * h_init_rows[2];
+    vec3 win_r2 = h_init_rows[2];
+
+    float max_corner_drift = 0.0;
+    float fw_px = 2.0 * cx;
+    float fh_px = 2.0 * cy;
+    for (uint ci = 0u; ci < 4u; ci++) {
+        float px = ((ci & 1u) != 0u) ? fw_px : 0.0;
+        float py = ((ci & 2u) != 0u) ? fh_px : 0.0;
+        vec3 cp = vec3(px, py, 1.0);
+        float cw = dot(win_r2, cp);
+        if (abs(cw) > 1e-6) {
+            float mx = dot(win_r0, cp) / cw;
+            float my = dot(win_r1, cp) / cw;
+            max_corner_drift = max(max_corner_drift, length(vec2(mx - px, my - py)));
+        } else {
+            max_corner_drift = 1e6;
+        }
+    }
+
+    float cur_exp = intBitsToFloat(solve.origin_and_patch.w);
+    float anc_exp = anchor_state.exposure_and_pad.x;
+    if (solve.origin_and_patch.z != 0 && cur_exp > 0.0 && anc_exp > 0.0) {
+        float ratio = cur_exp / anc_exp;
+        fused_out.rows[3].z = ratio;
+        fused_out.rows[3].w = 1.0 / ratio;
+    }
+
+    float rebase_px = solve.half_extent_and_eval.w;
+    bool do_soft_rebase = (rebase_px > 0.0) && (max_corner_drift > rebase_px);
+    uint diag_flags = 0u;
+
+    if (do_soft_rebase) {
+        diag_flags |= DIAG_FLAG_DID_SOFT_REBASE;
+        if (solve.origin_and_patch.z != 0) {
+            fused_out.rows[0].z = uintBitsToFloat(2u);
+            fused_out.rows[2].x = intBitsToFloat(0);
+            fused_out.rows[2].y = intBitsToFloat(0);
+            fused_out.rows[8]  = vec4(1.0, 0.0, 0.0, 0.0);
+            fused_out.rows[9]  = vec4(0.0, 1.0, 0.0, 0.0);
+            fused_out.rows[10] = vec4(0.0, 0.0, 1.0, 0.0);
+            fused_out.rows[11] = vec4(prev_r0, 0.0);
+            fused_out.rows[12] = vec4(prev_r1, 0.0);
+            fused_out.rows[13] = vec4(prev_r2, 0.0);
+        }
+        anchor_state.origin_and_valid.xy = ivec2(0, 0);
+        if (cur_exp > 0.0) {
+            anchor_state.exposure_and_pad.x = cur_exp;
+        }
+        if (promote_kf) {
+            diag_flags |= DIAG_FLAG_DID_PROMOTE_KF;
+            anchor_state.kf_to_anchor_0 = vec4(1.0, 0.0, 0.0, 0.0);
+            anchor_state.kf_to_anchor_1 = vec4(0.0, 1.0, 0.0, 0.0);
+            anchor_state.kf_to_anchor_2 = vec4(0.0, 0.0, 1.0, 0.0);
+        } else {
+            mat3 f2k_inv_rows;
+            mat3 f2k_inv_math;
+            if (normalize_homography_rows(inverse(f2k_math), f2k_inv_rows, f2k_inv_math)) {
+                anchor_state.kf_to_anchor_0 = vec4(f2k_inv_rows[0], 0.0);
+                anchor_state.kf_to_anchor_1 = vec4(f2k_inv_rows[1], 0.0);
+                anchor_state.kf_to_anchor_2 = vec4(f2k_inv_rows[2], 0.0);
+            } else {
+                anchor_state.origin_and_valid.z = 0;
+            }
+        }
+    } else {
+        mat3 f2a_mat = transpose(mat3(win_r0, win_r1, win_r2));
+        mat3 a2f_rows = transpose(inverse(f2a_mat));
+        if (solve.origin_and_patch.z != 0) {
+            fused_out.rows[0].z = uintBitsToFloat(0u);
+            fused_out.rows[2].x = intBitsToFloat(shift_cells.x);
+            fused_out.rows[2].y = intBitsToFloat(shift_cells.y);
+            fused_out.rows[8]  = vec4(a2f_rows[0], 0.0);
+            fused_out.rows[9]  = vec4(a2f_rows[1], 0.0);
+            fused_out.rows[10] = vec4(a2f_rows[2], 0.0);
+            fused_out.rows[11] = vec4(win_r0, 0.0);
+            fused_out.rows[12] = vec4(win_r1, 0.0);
+            fused_out.rows[13] = vec4(win_r2, 0.0);
+        }
+        anchor_state.origin_and_valid.xy = new_origin;
+        if (promote_kf) {
+            diag_flags |= DIAG_FLAG_DID_PROMOTE_KF;
+            anchor_state.kf_to_anchor_0 = vec4(h_init_rows[0], 0.0);
+            anchor_state.kf_to_anchor_1 = vec4(h_init_rows[1], 0.0);
+            anchor_state.kf_to_anchor_2 = vec4(h_init_rows[2], 0.0);
+        }
+    }
+
+    diag_out.diag.status = out_status;
+    diag_out.diag.model = out_model;
     diag_out.diag.usable_tiles = usable;
-    diag_out.diag.inlier_tiles = inliers;
+    diag_out.diag.inlier_tiles = s_final_inliers;
     diag_out.diag.attempted_tiles = s_attempted;
     diag_out.diag.required_inliers = s_req_inliers;
-    diag_out.diag.residual_px = honest_res;
-    diag_out.diag.expected_error_px = expected_err;
-    diag_out.diag.frame_to_anchor_row0 = vec4(f2a_r0, 0.0);
-    diag_out.diag.frame_to_anchor_row1 = vec4(f2a_r1, 0.0);
-    diag_out.diag.frame_to_anchor_row2 = vec4(f2a_r2, 0.0);
+    diag_out.diag.residual_px = s_final_res;
+    diag_out.diag.expected_error_px = s_final_err;
+    diag_out.diag.frame_to_anchor_row0 = vec4(f2k_rows[0], uintBitsToFloat(diag_flags));
+    diag_out.diag.frame_to_anchor_row1 = vec4(f2k_rows[1], 0.0);
+    diag_out.diag.frame_to_anchor_row2 = vec4(f2k_rows[2], 0.0);
 }

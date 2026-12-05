@@ -229,6 +229,14 @@ impl MemoryLedger {
         }
     }
 
+    /// Обновить эталонную экспозицию удерживаемой памяти после мягкой перевязки якоря (`SoftRebase`):
+    /// начиная со следующего кадра память хранится в экспозиции текущего кадра.
+    pub fn rebase_reference_exposure(&mut self, exposure: FrameExposure) {
+        if let Some(memory) = &mut self.memory {
+            memory.reference_exposure = exposure;
+        }
+    }
+
     /// Решение по кадру. `alignment_tolerance` — допуск совмещения из общих параметров слоя
     /// (`TemporalParams::alignment_tolerance`); подаётся на каждый кадр, потому что параметры
     /// могут смениться между кадрами. Учёт сразу считает решение выполненным (см. модуль-док).

@@ -64,7 +64,7 @@ void main() {
 
     imageStore(current_flags_out, ivec2(cell), uvec4(untrusted_bits | clipped_bits, 0u, 0u, 0u));
     vec4 dn = linear * FUSED_DN_SCALE;
-    if (fused_frame.extent_and_flags.z != 0u) {
+    if (fused_frame.extent_and_flags.z == 1u) {
         bool all_untrusted = (untrusted_bits == 0xfu);
         imageStore(memory_out, ivec2(cell), dn);
         imageStore(count_out, ivec2(cell), uvec4(fused_encode_count_byte(1.0, all_untrusted), 0u, 0u, 0u));

@@ -15,23 +15,25 @@ use std::time::Duration;
 use camera_contract::frame_passport::RawFramePassport;
 use camera_contract::geometry::PixelSize;
 use camera_motion::{
-    CameraGeometry, DeviceMotionProfile, FrameStamp, MotionAnswer, MotionConfig, MotionEstimator, NoMotionReason,
-    PixelDistance, StreamGeometryFacts, TargetToReference,
+    DeviceMotionProfile, FrameStamp, MotionAnswer, MotionConfig, MotionEstimator, NoMotionReason, PixelDistance,
+    TargetToReference,
 };
-use denoise_model::{AlignmentUse, FrameAlignment, PlaneTransform};
+use denoise_model::{FrameAlignment, PlaneTransform};
 use denoise_vulkan::{InlineAlignPatch, InlineAlignmentStage};
 use gpu_vulkan::context::GpuContext;
 use isp_vulkan::quality::{QualityError, StreamGeneration};
 use isp_vulkan::viewfinder::PreviewGridPlan;
-use motion_vulkan::{InlineAlignRequest, InlineAlignStatus, InlineAlignmentSession};
-use shell_contract::clock::BoottimeNanos;
+use motion_vulkan::{InlineAlignRequest, InlineAlignStatus, InlineAlignmentSession, InlineAnchorMode};
 use shell_contract::motion::{GyroRequest, GyroSubscription, MotionRing, MotionSource, SensorRate};
 
 #[path = "motion_bridge_mapping.rs"]
 mod mapping;
+#[path = "motion_bridge_sliding.rs"]
+mod sliding;
 
 pub use mapping::transform_sensor_to_preview;
 use mapping::{conjugate_sensor_to_preview, frame_stamp_of, preview_mapping, recover_sensor_transform_from_gpu_fit};
+use sliding::{CachedEstimator, InlineAlignSet};
 
 use crate::config::{ViewfinderDenoiseAlignment, ViewfinderDenoiseMode};
 use crate::vulkan_backend::camera::viewfinder_stats::DenoiseStats;
@@ -41,8 +43,6 @@ const LOG_TARGET: &str = "fasticamera::render::denoise";
 /// Частота опроса гироскопа для шумодава видоискателя (запас над 402 Гц датчика, окно 5 с).
 const GYRO_RATE_HZ: u32 = 400;
 const GYRO_RETAINED: Duration = Duration::from_secs(5);
-/// Поля по краям окна гироскопа (сдвиг часов + полуинтервал соседних отсчётов датчика).
-const GYRO_WINDOW_MARGIN_NS: i64 = 35_000_000;
 /// Возраст подтверждённой GPU-базы, после которого переходим на свежий пошаговый отсчёт гироскопа (меньше `GYRO_RETAINED`).
 const MAX_CONFIRMED_BASE_AGE_NS: i64 = 1_500_000_000;
 
@@ -50,13 +50,17 @@ const MAX_CONFIRMED_BASE_AGE_NS: i64 = 1_500_000_000;
 #[derive(Debug, Clone, Copy)]
 pub(in crate::vulkan_backend::camera) enum InlineAlignPlan {
     Skip,
-    AnchorOnly,
+    AnchorOnly {
+        cur_exposure_product: f32,
+    },
     Align {
         seed_preview: TargetToReference,
         eval_point_preview: (f64, f64),
         alignment_tolerance_px: f64,
         gyro_fallback_allowed: bool,
         preview_mapping: (f64, f64, f64, f64),
+        anchor_mode: InlineAnchorMode,
+        cur_exposure_product: f32,
     },
 }
 
@@ -66,6 +70,7 @@ pub(in crate::vulkan_backend::camera) struct PreparedMotion {
     pub target_stamp: Option<FrameStamp>,
     /// Подтверждённый гироскопом перенос `target -> anchor` в координатах сенсора для следующего шага.
     pub sensor_to_anchor: Option<TargetToReference>,
+    pub promoted_keyframe: bool,
     pub inline_plan: InlineAlignPlan,
 }
 
@@ -78,34 +83,10 @@ struct GyroBase {
 #[derive(Clone)]
 struct SlotAlignMeta {
     anchor_generation: u64,
+    keyframe_generation: u64,
     stamp: FrameStamp,
     mapping: (f64, f64, f64, f64),
     anchor_origin_cells: [i32; 2],
-}
-
-#[derive(Clone, PartialEq)]
-struct CachedEstimator {
-    camera: camera_contract::ids::CameraId,
-    stream_facts: StreamGeometryFacts,
-    estimator: MotionEstimator,
-}
-
-struct InlineAlignSet {
-    session: InlineAlignmentSession,
-    slots_in_use: Vec<bool>,
-}
-
-impl InlineAlignSet {
-    fn new(session: InlineAlignmentSession, frame_slots: usize) -> Self {
-        Self {
-            session,
-            slots_in_use: vec![false; frame_slots],
-        }
-    }
-
-    fn is_in_flight(&self) -> bool {
-        self.slots_in_use.iter().any(|&busy| busy)
-    }
 }
 
 /// Владелец живой подписки гироскопа, `InlineAlignmentSession` и опорной базы шагового совмещения.
@@ -127,7 +108,10 @@ pub(in crate::vulkan_backend::camera) struct MotionBridge {
     confirmed_base: Option<GyroBase>,
     /// Последний успешно отправленный кадр с интегрированным гироскопом (не даёт базе устареть > 5 с).
     gyro_base: Option<GyroBase>,
+    sliding_keyframe: bool,
     anchor_generation: u64,
+    keyframe_generation: u64,
+    frames_since_keyframe: u32,
     slot_meta: Vec<Option<SlotAlignMeta>>,
 }
 
@@ -153,9 +137,17 @@ impl MotionBridge {
             anchor_stamp: None,
             confirmed_base: None,
             gyro_base: None,
+            sliding_keyframe: false,
             anchor_generation: 0,
+            keyframe_generation: 0,
+            frames_since_keyframe: 0,
             slot_meta: vec![None; frame_slots],
         }
+    }
+
+    /// Включает автономный GPU-режим со скользящим ключевым кадром и мягкой перевязкой (для видоискателя).
+    pub(in crate::vulkan_backend::camera) fn enable_sliding_keyframe(&mut self) {
+        self.sliding_keyframe = true;
     }
 
     /// Возвращает активное кольцо гироскопа (собственной подписки видоискателя или внешнее).
@@ -237,7 +229,9 @@ impl MotionBridge {
         self.anchor_stamp = None;
         self.confirmed_base = None;
         self.gyro_base = None;
+        self.frames_since_keyframe = 0;
         self.anchor_generation = self.anchor_generation.wrapping_add(1);
+        self.keyframe_generation = self.keyframe_generation.wrapping_add(1);
         self.slot_meta.fill(None);
         if let Some(set) = self.live_align.as_mut() {
             set.session.clear_anchor();
@@ -296,9 +290,10 @@ impl MotionBridge {
         alignment_tolerance_px: f64,
     ) -> PreparedMotion {
         let target_stamp = frame_stamp_of(passport, stream_gen);
+        let cur_exposure_product = sliding::exposure_product_of(passport);
         let inline_active = policy == ViewfinderDenoiseAlignment::GyroAndImage && self.live_align.is_some();
         let restart_plan = if inline_active {
-            InlineAlignPlan::AnchorOnly
+            InlineAlignPlan::AnchorOnly { cur_exposure_product }
         } else {
             InlineAlignPlan::Skip
         };
@@ -321,6 +316,7 @@ impl MotionBridge {
                 alignment: FrameAlignment::Unavailable(reason),
                 target_stamp,
                 sensor_to_anchor: None,
+                promoted_keyframe: false,
                 inline_plan: restart_plan,
             };
         };
@@ -334,6 +330,7 @@ impl MotionBridge {
                 alignment: FrameAlignment::Unavailable(reason),
                 target_stamp,
                 sensor_to_anchor: None,
+                promoted_keyframe: false,
                 inline_plan: restart_plan,
             };
         };
@@ -342,11 +339,18 @@ impl MotionBridge {
                 alignment: FrameAlignment::Unavailable(NoMotionReason::DifferentStream),
                 target_stamp,
                 sensor_to_anchor: None,
+                promoted_keyframe: false,
                 inline_plan: InlineAlignPlan::Skip,
             };
         };
 
-        let gyro_samples = self.gyro_samples_for_interval(&base.stamp, &target, estimator.geometry());
+        let ring = self
+            .gyro_sub
+            .as_ref()
+            .map(GyroSubscription::ring)
+            .or(self.external_gyro_ring.as_ref())
+            .map(Arc::as_ref);
+        let gyro_samples = sliding::read_gyro_samples_for_interval(ring, &base.stamp, &target, estimator.geometry());
         let prepared_seed =
             match estimator.prepare_gyro_seed_from_base(&base.stamp, &base.to_anchor, &target, &gyro_samples) {
                 Ok(seed) => seed,
@@ -355,6 +359,7 @@ impl MotionBridge {
                         alignment: transform_sensor_to_preview(&early, passport.stream.valid_area, preview_plan),
                         target_stamp,
                         sensor_to_anchor: None,
+                        promoted_keyframe: false,
                         inline_plan: restart_plan,
                     };
                 }
@@ -375,6 +380,7 @@ impl MotionBridge {
                 alignment: gyro_only_alignment,
                 target_stamp,
                 sensor_to_anchor,
+                promoted_keyframe: false,
                 inline_plan: InlineAlignPlan::Skip,
             };
         }
@@ -389,6 +395,25 @@ impl MotionBridge {
             FrameAlignment::Aligned { expected_error, .. }
                 if expected_error.pixels().is_finite() && expected_error.pixels() <= alignment_tolerance_px
         );
+        let (anchor_mode, promoted_keyframe) = if self.sliding_keyframe {
+            let promote = sliding::should_promote_keyframe(
+                &sensor_seed,
+                &seed_preview,
+                passport.stream.valid_area,
+                preview_plan,
+                self.frames_since_keyframe,
+            );
+            (
+                InlineAnchorMode::GpuSlidingKeyframe {
+                    promote_kf_candidate: promote,
+                    rebase_corner_drift_px: sliding::GPU_REBASE_CORNER_DRIFT_PX,
+                    cur_exposure_product,
+                },
+                promote,
+            )
+        } else {
+            (InlineAnchorMode::LegacyCpuOrigin, false)
+        };
 
         // Передаём `FusedDenoiser` ожидание Fold с предсказанием гироскопа; если GPU-решатель не сойдётся
         // и откат на гироскоп запрещён — он сам перезапишет `FusedFrame.extent_and_flags.z = 1` до Прохода 2.
@@ -399,12 +424,15 @@ impl MotionBridge {
             },
             target_stamp,
             sensor_to_anchor,
+            promoted_keyframe,
             inline_plan: InlineAlignPlan::Align {
                 seed_preview,
                 eval_point_preview,
                 alignment_tolerance_px,
                 gyro_fallback_allowed,
                 preview_mapping: mapping,
+                anchor_mode,
+                cur_exposure_product,
             },
         }
     }
@@ -425,12 +453,20 @@ impl MotionBridge {
         };
         let mosaic_extent = PixelSize::new(stage.active_cells.width * 2, stage.active_cells.height * 2);
 
-        if stage.is_restart || matches!(plan, InlineAlignPlan::AnchorOnly) {
-            let res = set.session.record_anchor(
+        if stage.is_restart || matches!(plan, InlineAlignPlan::AnchorOnly { .. }) {
+            let cur_exposure = match *plan {
+                InlineAlignPlan::AnchorOnly { cur_exposure_product }
+                | InlineAlignPlan::Align {
+                    cur_exposure_product, ..
+                } => cur_exposure_product,
+                InlineAlignPlan::Skip => 0.0,
+            };
+            let res = set.session.record_anchor_with_exposure(
                 stage.command_buffer,
                 stage.frame_slot,
                 mosaic_extent,
                 stage.packed_cell_dn,
+                cur_exposure,
             );
             match res {
                 Ok(()) => {
@@ -451,9 +487,16 @@ impl MotionBridge {
             alignment_tolerance_px,
             gyro_fallback_allowed,
             preview_mapping,
+            anchor_mode,
+            cur_exposure_product: _,
         } = *plan
         else {
             return Ok((InlineAlignPatch::Unchanged, false));
+        };
+        let meta_origin_cells = if matches!(anchor_mode, InlineAnchorMode::GpuSlidingKeyframe { .. }) {
+            [0, 0]
+        } else {
+            stage.anchor_origin_cells
         };
         let request = InlineAlignRequest {
             mosaic_extent,
@@ -465,6 +508,7 @@ impl MotionBridge {
             packed_cell_dn: stage.packed_cell_dn,
             fused_frame_storage: stage.fused_frame_storage,
             patch_fused_enabled: true,
+            anchor_mode,
         };
         match set
             .session
@@ -473,9 +517,10 @@ impl MotionBridge {
             Ok(patched) => {
                 let meta = target_stamp.map(|stamp| SlotAlignMeta {
                     anchor_generation: self.anchor_generation,
+                    keyframe_generation: self.keyframe_generation,
                     stamp: stamp.clone(),
                     mapping: preview_mapping,
-                    anchor_origin_cells: stage.anchor_origin_cells,
+                    anchor_origin_cells: meta_origin_cells,
                 });
                 self.mark_in_flight(stage.frame_slot, meta);
                 let patch = if patched {
@@ -497,6 +542,7 @@ impl MotionBridge {
         &mut self,
         restarted: bool,
         recorded_anchor: bool,
+        promoted_keyframe: bool,
         target_stamp: Option<FrameStamp>,
         sensor_to_anchor: Option<TargetToReference>,
     ) {
@@ -509,13 +555,29 @@ impl MotionBridge {
                 });
                 self.confirmed_base = anchor_base.clone();
                 self.gyro_base = anchor_base;
+                self.frames_since_keyframe = 0;
                 self.anchor_generation = self.anchor_generation.wrapping_add(1);
+                self.keyframe_generation = self.keyframe_generation.wrapping_add(1);
                 self.slot_meta.fill(None);
             } else {
                 self.invalidate_anchor();
             }
             return;
         }
+        if promoted_keyframe {
+            // Новый ключевой кадр: `anchor_generation` не меняем (чтобы в полёте работал `FallbackReset`),
+            // но базу для следующего шага обнуляем в `IDENTITY` относительно нового ключевого кадра.
+            self.keyframe_generation = self.keyframe_generation.wrapping_add(1);
+            self.frames_since_keyframe = 0;
+            let kf_base = target_stamp.map(|stamp| GyroBase {
+                stamp,
+                to_anchor: TargetToReference::IDENTITY,
+            });
+            self.confirmed_base = kf_base.clone();
+            self.gyro_base = kf_base;
+            return;
+        }
+        self.frames_since_keyframe = self.frames_since_keyframe.saturating_add(1);
         if let (Some(stamp), Some(to_anchor)) = (target_stamp, sensor_to_anchor) {
             self.gyro_base = Some(GyroBase { stamp, to_anchor });
         }
@@ -564,13 +626,7 @@ impl MotionBridge {
     }
 
     fn collect_slot_inner(&mut self, slot: usize, stats: Option<&mut DenoiseStats>) {
-        for set in &mut self.retiring_align {
-            if set.slots_in_use.get(slot).copied().unwrap_or(false) {
-                set.slots_in_use[slot] = false;
-                let _ = set.session.collect_slot(slot);
-            }
-        }
-        self.retiring_align.retain(InlineAlignSet::is_in_flight);
+        sliding::collect_retiring_sets(&mut self.retiring_align, slot);
 
         let meta = self.slot_meta.get_mut(slot).and_then(Option::take);
         let collect_res = {
@@ -585,14 +641,22 @@ impl MotionBridge {
         };
         match collect_res {
             Ok(report) => {
-                if let Some(stats) = stats {
+                let stats_ref = stats;
+                if let Some(stats) = stats_ref {
                     stats.note_alignment_time(report.gpu_time);
+                    if let Some(diag) = report.solver.as_ref() {
+                        sliding::record_solver_stats(stats, diag);
+                    }
                 }
                 if let (Some(diag), Some(meta)) = (report.solver, meta)
                     && meta.anchor_generation == self.anchor_generation
                 {
                     match diag.status {
-                        InlineAlignStatus::AppliedImageFit => self.apply_confirmed_gpu_fit(&meta, diag.frame_to_anchor),
+                        InlineAlignStatus::AppliedImageFit => {
+                            if meta.keyframe_generation == self.keyframe_generation {
+                                self.apply_confirmed_gpu_fit(&meta, diag.frame_to_anchor);
+                            }
+                        }
                         InlineAlignStatus::FallbackReset => {
                             tracing::debug!(
                                 target: LOG_TARGET,
@@ -617,75 +681,14 @@ impl MotionBridge {
         }
     }
 
-    fn gyro_samples_for_interval(
-        &self,
-        anchor: &FrameStamp,
-        target: &FrameStamp,
-        geometry: &CameraGeometry,
-    ) -> Vec<shell_contract::motion::GyroSample> {
-        let Some(ring) = self
-            .gyro_sub
-            .as_ref()
-            .map(GyroSubscription::ring)
-            .or(self.external_gyro_ring.as_ref())
-        else {
-            return Vec::new();
-        };
-        let clock_ns = geometry.clock_offset().as_nanos();
-        let anchor_start = anchor.timing.exposure_start().as_nanos().saturating_add(clock_ns);
-        let target_end = target
-            .timing
-            .exposure_start()
-            .as_nanos()
-            .saturating_add(target.timing.exposure().as_nanos() as i64)
-            .saturating_add(target.timing.readout_skew().as_nanos() as i64)
-            .saturating_add(clock_ns);
-        let from = BoottimeNanos::from_nanos(anchor_start.saturating_sub(GYRO_WINDOW_MARGIN_NS));
-        let to = BoottimeNanos::from_nanos(target_end.saturating_add(GYRO_WINDOW_MARGIN_NS));
-        ring.samples_between(from, to)
-    }
-
     fn estimator_for(&mut self, passport: &RawFramePassport) -> Option<&MotionEstimator> {
-        let profile = self.motion_profile.as_ref()?;
-        let stream = &passport.stream;
-        let facts = StreamGeometryFacts {
-            sensor_orientation: stream.sensor_orientation,
-            valid_area: stream.valid_area,
-            sensor_area: stream.sensor_area,
-        };
-        let cache_hit = self
-            .estimator_cache
-            .as_ref()
-            .is_some_and(|c| c.camera == stream.camera && c.stream_facts == facts);
-        if !cache_hit {
-            match profile.geometry_for(stream.camera.as_str(), &facts) {
-                Ok(geom) => match MotionEstimator::new(self.motion_config.clone(), geom) {
-                    Ok(estimator) => {
-                        self.estimator_cache = Some(CachedEstimator {
-                            camera: stream.camera.clone(),
-                            stream_facts: facts,
-                            estimator,
-                        });
-                    }
-                    Err(error) => {
-                        tracing::warn!(target: LOG_TARGET, %error, "оценка движения не создана");
-                        return None;
-                    }
-                },
-                Err(error) => {
-                    tracing::debug!(target: LOG_TARGET, %error, camera = %stream.camera, "камеры нет в профиле движения");
-                    return None;
-                }
-            }
-        }
-        self.estimator_cache.as_ref().map(|c| &c.estimator)
+        sliding::resolve_cached_estimator(
+            &mut self.estimator_cache,
+            self.motion_profile.as_deref(),
+            &self.motion_config,
+            passport,
+        )
     }
-}
-
-/// Упаковывает policy + alignment в явный `AlignmentUse` пресета при запросе.
-#[allow(dead_code)]
-pub(super) fn alignment_use_policy() -> AlignmentUse {
-    AlignmentUse::MotionModule
 }
 
 #[cfg(test)]

@@ -153,15 +153,12 @@ fn flat_field_near_black_has_zero_bias_and_reduces_noise_across_all_candidates()
                 );
             }
             SpatialVariant::ChromaOnlyHalfRes => {
-                // В `ChromaOnlyHalfRes` зелёные G1/G2 (BGGR: (1,0) и (0,1) каждой ячейки 2×2) нетронуты,
-                // а цветоразностный шум (R - B) заметно подавлен.
+                // Smart Chroma при n_eff = 1.0 подавляет цветной шум (R - B) и снижает шум яркости.
                 let mut chroma_in = Vec::new();
                 let mut chroma_out = Vec::new();
                 for cy in 0..(h / 2) {
                     for cx in 0..(w / 2) {
                         let (x, y) = (cx * 2, cy * 2);
-                        assert_eq!(out.value(x + 1, y).to_bits(), plane.value(x + 1, y).to_bits());
-                        assert_eq!(out.value(x, y + 1).to_bits(), plane.value(x, y + 1).to_bits());
                         chroma_in.push(plane.value(x + 1, y + 1) - plane.value(x, y));
                         chroma_out.push(out.value(x + 1, y + 1) - out.value(x, y));
                     }
@@ -172,6 +169,35 @@ fn flat_field_near_black_has_zero_bias_and_reduces_noise_across_all_candidates()
                     c_out < c_in * 0.6,
                     "{variant:?}: цветной шум упал недостаточно: {c_in:.5} -> {c_out:.5}"
                 );
+                assert!(
+                    std_out < std_in * 0.85,
+                    "{variant:?}: яркостный шум при n_eff=1.0 должен снижаться: {std_in:.5} -> {std_out:.5}"
+                );
+                // На накопленном фоне (n_eff = 3.0) зелёные G1/G2 остаются нетронутыми бит в бит.
+                let counts_n3 = vec![ByteCount::encode(3.0, SensorSaturation::Unsaturated); (w / 2 * h / 2) as usize];
+                let (out_n3, _) = run_spatial_frame(
+                    variant,
+                    &FrameInput {
+                        mosaic: &plane,
+                        gains: &gains,
+                        clip: &clip,
+                    },
+                    &noise,
+                    SpatialCountInput::CellByteCounts {
+                        counts: &counts_n3,
+                        cell_width: w / 2,
+                        cell_height: h / 2,
+                    },
+                    &SpatialParams::default(),
+                )
+                .unwrap();
+                for cy in 0..(h / 2) {
+                    for cx in 0..(w / 2) {
+                        let (x, y) = (cx * 2, cy * 2);
+                        assert_eq!(out_n3.value(x + 1, y).to_bits(), plane.value(x + 1, y).to_bits());
+                        assert_eq!(out_n3.value(x, y + 1).to_bits(), plane.value(x, y + 1).to_bits());
+                    }
+                }
             }
         }
     }

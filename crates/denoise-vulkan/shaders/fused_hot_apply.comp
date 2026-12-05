@@ -34,7 +34,7 @@ void main() {
         ivec2 cell = ivec2(int(entry.cell_and_flags.x), int(entry.cell_and_flags.y));
         imageStore(target_dn_out, cell, entry.dn);
         imageStore(current_flags_out, cell, uvec4(entry.cell_and_flags.z, 0u, 0u, 0u));
-        if (fused_frame.extent_and_flags.z != 0u) {
+        if (fused_frame.extent_and_flags.z == 1u) {
             imageStore(count_out, cell, uvec4(entry.cell_and_flags.w, 0u, 0u, 0u));
         }
     }
