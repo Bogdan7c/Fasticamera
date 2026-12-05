@@ -302,6 +302,7 @@ fn map_larger_than_the_developer_buffer_is_refused_by_begin_and_check_request_wi
             max_columns: 4,
             max_rows: 4,
         },
+        demosaic: isp_vulkan::photo::PhotoDemosaic::MenonReference,
         ..PhotoConfig::default()
     };
     let mut developer = isp_vulkan::photo::PhotoDeveloper::new(&context, &config, 96).unwrap();

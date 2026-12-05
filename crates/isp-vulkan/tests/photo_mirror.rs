@@ -73,6 +73,7 @@ fn develop_once(
     let config = PhotoConfig {
         slice_rows: 16,
         thumbnail_long_side_px: LONG_SIDE,
+        demosaic: isp_vulkan::photo::PhotoDemosaic::MenonReference,
         ..PhotoConfig::default()
     };
     let mut developer = PhotoDeveloper::new(context, &config, WIDTH).unwrap();

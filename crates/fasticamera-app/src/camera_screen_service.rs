@@ -73,6 +73,10 @@ use crate::viewfinder_control::ControlDelivery;
 
 #[path = "camera_screen_service_edges.rs"]
 mod edges;
+#[path = "camera_screen_service_settings.rs"]
+mod settings;
+
+pub use settings::ScenarioSettingOutcome;
 
 const LOG_TARGET: &str = "fasticamera::camera_screen";
 

@@ -154,6 +154,8 @@ pub struct StillStepCpu {
     pub develop: DurationStat,
     /// Показы в кодер: запуск ожидающих и опрос идущих.
     pub present: DurationStat,
+    /// Разбег и проход шумодава снимка.
+    pub denoise: DurationStat,
     /// Из `develop`: только запуск проявления (`develop_start` — картинка, параметры, дескрипторы).
     pub develop_begin: DurationStat,
     /// Из `develop`/`present`: только запуск показа в кодер (`present_start` — поверхность, swapchain,
@@ -200,6 +202,27 @@ pub struct FlashStillCounters {
     pub lit_check_skipped_samples_unavailable: u64,
 }
 
+/// Счётчики шумодава снимка (сессия 10 `denoise`, DN8/DN9).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub struct StillDenoiseCounters {
+    /// Снимков с полным разбегом по кольцу.
+    pub runup_full: u64,
+    /// Снимков с укороченным разбегом (в кольце меньше кадров, чем запрошено).
+    pub runup_short: u64,
+    /// Снимков без разбега (сконфигурировано 0 кадров разбега).
+    pub runup_skipped_zero: u64,
+    /// Снимков со вспышкой (разбег запрещён, чистится один кадр).
+    pub runup_skipped_flash: u64,
+    /// Снимков без разбега (в кольце не нашлось предшественников).
+    pub runup_skipped_empty_ring: u64,
+    /// Шумодав снимка пропущен (отсутствует модель шума для кадра/потока).
+    pub runup_skipped_no_noise_model: u64,
+    /// Очищенных DNG экспортировано (`CleanedRaw16Exporter`).
+    pub cleaned_dng_exported: u64,
+    /// Полное время стенки шумодава снимка от старта разбега до готовности очищенной мозаики.
+    pub denoise_wall: DurationStat,
+}
+
 /// Диагностика снимков.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct StillDiagnostics {
@@ -217,6 +240,8 @@ pub struct StillDiagnostics {
     pub outcomes: OutcomeCounters,
     /// Снимки со вспышкой.
     pub flash: FlashStillCounters,
+    /// Шумодав снимков.
+    pub denoise: StillDenoiseCounters,
     /// Копии RAW: запущено / готово.
     pub captures_started: u64,
     pub captures_completed: u64,

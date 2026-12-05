@@ -55,8 +55,8 @@ impl Default for RawFrameStreamConfig {
             viewfinder_render_holds: 2,
             snapshot_ring_budget_bytes: DEFAULT_SNAPSHOT_RING_BUDGET_BYTES,
             snapshot_ring_max_frames: 12,
-            // [estimate] снимок копирует кадр за 1–2 кадра; 10 быстрых нажатий идут по одному.
-            snapshot_capture_holds: 2,
+            // Целевой кадр + 4 кадра разбега шумодава по кольцу (освобождаются по одному после GPU fence) + запас на перекрытие.
+            snapshot_capture_holds: 6,
             pool_slack: 1,
             viewfinder_pacing: ViewfinderPacing::default(),
             viewfinder_jitter_buffer: JitterBufferConfig::default(),
@@ -96,8 +96,8 @@ mod bounds {
     pub(super) const VIEWFINDER_RENDER_HOLDS: RangeInclusive<u64> = 1..=4;
     /// Потолок кольца: 64 кадра 4096x3072 RAW10 уже около 1 ГиБ.
     pub(super) const SNAPSHOT_RING_MAX_FRAMES: RangeInclusive<u64> = 0..=64;
-    /// Каждая доля — буфер камеры; десять одновременно удерживаемых — уже перерасход памяти.
-    pub(super) const SNAPSHOT_CAPTURE_HOLDS: RangeInclusive<u64> = 0..=8;
+    /// Каждая доля — буфер камеры; больше двенадцати одновременно удерживаемых — уже перерасход памяти.
+    pub(super) const SNAPSHOT_CAPTURE_HOLDS: RangeInclusive<u64> = 0..=12;
     pub(super) const POOL_SLACK: RangeInclusive<u64> = 0..=4;
     /// Запас больше 4 кадров — больше 66 мс задержки при 60 Гц: это уже не сглаживание дрожания.
     /// Тёплых больше четырёх — это уже второй показываемый поток по памяти (каждый reader ≈ 15 буферов).
@@ -218,7 +218,7 @@ mod tests {
             ("viewfinder_render_holds", |c| c.viewfinder_render_holds = 0, 1, 4),
             ("viewfinder_render_holds", |c| c.viewfinder_render_holds = 5, 1, 4),
             ("snapshot_ring_max_frames", |c| c.snapshot_ring_max_frames = 65, 0, 64),
-            ("snapshot_capture_holds", |c| c.snapshot_capture_holds = 9, 0, 8),
+            ("snapshot_capture_holds", |c| c.snapshot_capture_holds = 13, 0, 12),
             ("pool_slack", |c| c.pool_slack = 5, 0, 4),
             ("max_buffered_results", |c| c.max_buffered_results = 65, 1, 64),
             ("max_standby_streams", |c| c.max_standby_streams = 5, 0, 4),
@@ -268,7 +268,7 @@ mod tests {
         assert_eq!(config.snapshot_ring_max_frames, 12);
         assert_eq!(config.snapshot_ring_budget_bytes, 301_989_888);
         assert_eq!(config.snapshot_ring_budget_bytes / 25_165_824, 12);
-        assert_eq!(config.snapshot_capture_holds, 2);
+        assert_eq!(config.snapshot_capture_holds, 6);
     }
 
     #[test]

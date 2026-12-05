@@ -42,7 +42,9 @@ pub use counters::{CameraLossBeforeFrame, CameraLossCounters, RawStreamCounters}
 pub use lease::RawFrameLease;
 pub use pool::PoolPlan;
 pub use producer_frame::{ProducerFrame, ReleaseFences};
-pub use ring_pick::{FlashRingPick, RingPick, RingPickRequest, RingSubstitutionReason, RingUnavailableReason};
+pub use ring_pick::{
+    FlashRingPick, RingPick, RingPickRequest, RingPickWithPredecessors, RingSubstitutionReason, RingUnavailableReason,
+};
 pub use stream::{
     DefectReason, LosslessFrames, LosslessPoll, LosslessQueuePlan, OfferOutcome, OfferedFrame, RawFrameProducer,
     RawFrameStream, ReceiveStopped, ResultOutcome, SnapshotRingFrames, StandbyBegin, StandbyPromotion, StreamDefect,

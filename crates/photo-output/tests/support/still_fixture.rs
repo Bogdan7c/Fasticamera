@@ -125,6 +125,8 @@ pub fn still_facts(stream: StreamPassport, crop: PixelRect) -> StillFrameFacts {
         lens_shading: AppliedLensShading::NotApplied(LensShadingNotAppliedReason::NotCalibrated),
         mirror: Default::default(),
         media_folder: Default::default(),
+        runup: Default::default(),
+        dng_samples: Default::default(),
     }
 }
 

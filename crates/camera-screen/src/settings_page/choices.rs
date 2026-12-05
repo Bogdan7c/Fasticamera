@@ -3,8 +3,8 @@
 //! Галочка всегда следует **снимку**, а не нажатию: нажатие только просит владельца изменить значение.
 
 use settings_contract::{
-    ALLOWED_TIMER_SECONDS, AppSettings, ApplyMoment, DenoiseModeSetting, EncoderQuality, EvRange, EvStep,
-    FlickerProtection, LensShadingSetting, LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting,
+    ALLOWED_TIMER_SECONDS, AppSettings, ApplyMoment, DenoiseModeSetting, DngModeSetting, EncoderQuality, EvRange,
+    EvStep, FlickerProtection, LensShadingSetting, LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting,
     MediaFolder, MeteringOwner, PhotoFormat, SeriesLength, SettingChange, SettingItem, ShadingStrength, StartupPreset,
     ThumbSide, TimerSeconds, TimerSlotsDraft, UserPresetKey, WhiteFollowSpeed, WhiteOnReturn,
 };
@@ -60,6 +60,19 @@ pub(super) fn choice_groups(inputs: &PageInputs<'_>, item: SettingItem) -> Vec<G
                 })
                 .collect();
             single_group(rows, footnote_of(inputs, item, &footnotes.photo_format))
+        }
+        SettingItem::DngMode => {
+            let rows = [DngModeSetting::Untouched, DngModeSetting::Cleaned]
+                .into_iter()
+                .map(|mode| {
+                    option_row(
+                        labels::dng_mode_name(values, mode),
+                        settings.photo.dng_mode == mode,
+                        SettingChange::DngMode(mode),
+                    )
+                })
+                .collect();
+            single_group(rows, footnote_of(inputs, item, &footnotes.dng_mode))
         }
         SettingItem::HeifQuality => single_group(
             quality_rows(

@@ -56,6 +56,7 @@ pub struct GroupCaptions {
 #[serde(deny_unknown_fields, default)]
 pub struct ItemLabels {
     pub photo_format: String,
+    pub dng_mode: String,
     pub heif_quality: String,
     pub mirror_front: String,
     pub flicker: String,
@@ -88,6 +89,8 @@ pub struct ItemLabels {
 pub struct ValueTexts {
     pub format_heif: String,
     pub format_jpeg: String,
+    pub dng_untouched: String,
+    pub dng_cleaned: String,
     pub flicker_off: String,
     pub flicker_50: String,
     pub flicker_60: String,
@@ -149,6 +152,7 @@ pub struct FootnoteTexts {
     /// Под группой «Сохранять настройки».
     pub preserve: String,
     pub photo_format: String,
+    pub dng_mode: String,
     pub heif_quality: String,
     pub flicker: String,
     pub ev_step: String,
@@ -246,6 +250,7 @@ impl Default for ItemLabels {
     fn default() -> Self {
         Self {
             photo_format: owned("Format"),
+            dng_mode: owned("DNG"),
             heif_quality: owned("HEIF quality"),
             mirror_front: owned("Mirror front camera"),
             flicker: owned("Flicker protection"),
@@ -279,6 +284,8 @@ impl Default for ValueTexts {
         Self {
             format_heif: owned("HEIF"),
             format_jpeg: owned("JPEG"),
+            dng_untouched: owned("Untouched"),
+            dng_cleaned: owned("Cleaned"),
             flicker_off: owned("Off"),
             flicker_50: owned("50 Hz"),
             flicker_60: owned("60 Hz"),
@@ -336,6 +343,9 @@ impl Default for FootnoteTexts {
             next_launch: owned("Applies on next launch."),
             preserve: owned("Keeps your last choice when the camera restarts. Flash and timer always start off."),
             photo_format: owned("HEIF is smaller at the same quality. JPEG opens everywhere."),
+            dng_mode: owned(
+                "Untouched saves raw sensor data as captured. Cleaned saves the denoised mosaic with updated levels.",
+            ),
             heif_quality: owned("Higher quality means bigger files."),
             flicker: owned(
                 "Lamps on 50 or 60 Hz mains flicker. Protection keeps the exposure a multiple of the flicker period.",

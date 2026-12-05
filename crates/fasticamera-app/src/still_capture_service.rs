@@ -80,6 +80,7 @@ pub fn plan_from_shot(
                 camera_screen::settings::RawCapture::Off => RawOutput::Skip,
                 camera_screen::settings::RawCapture::On => RawOutput::Dng,
             },
+            dng_mode: settings.dng_mode,
             // Качество и зеркало — настройки на момент нажатия (сессия 16), а не конфиг службы.
             quality: settings.quality,
             mirror: settings.mirror,
@@ -90,6 +91,7 @@ pub fn plan_from_shot(
         tone_base: look.base,
         media_folder: settings.media_folder.clone(),
         lens_shading: settings.lens_shading,
+        denoise: settings.denoise,
     }
 }
 

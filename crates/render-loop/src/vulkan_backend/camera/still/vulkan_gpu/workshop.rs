@@ -199,6 +199,62 @@ fn run_jobs(inbox: &Receiver<Job>, stopping: &AtomicBool) {
     }
 }
 
+use camera_contract::geometry::PixelSize;
+use gpu_vulkan::context::GpuContext;
+use gpu_vulkan::error::GpuError;
+use gpu_vulkan::host_readback::HostReadbackBuffer;
+use isp_vulkan::photo::RawCapturer;
+
+/// Буфер следующей копии RAW в мастерской (если есть) или сразу на потоке рендера.
+pub(super) fn request_next_capture_buffer(
+    context: &GpuContext,
+    workshop: Option<&Arc<StillWorkshop>>,
+    capturer: &mut RawCapturer,
+    ticket_slot: &mut Option<Ticket<Result<HostReadbackBuffer, GpuError>>>,
+    valid_size: PixelSize,
+) {
+    let Some(workshop) = workshop else {
+        if let Err(error) = capturer.prepare(valid_size) {
+            tracing::warn!(target: super::super::LOG_TARGET, %error, "буфер следующей копии не подготовлен");
+        }
+        return;
+    };
+    let context = context.clone();
+    let size_bytes = RawCapturer::buffer_bytes(valid_size);
+    match workshop.submit("буфер копии RAW", move || {
+        HostReadbackBuffer::new(&context, size_bytes)
+    }) {
+        Ok(ticket) => *ticket_slot = Some(ticket),
+        Err(error) => tracing::warn!(target: super::super::LOG_TARGET, %error, "буфер следующей копии не заказан"),
+    }
+}
+
+/// Забирает готовый буфер следующей копии из мастерской без ожидания.
+pub(super) fn collect_next_capture_buffer(
+    ticket_slot: &mut Option<Ticket<Result<HostReadbackBuffer, GpuError>>>,
+    capturer: &mut RawCapturer,
+) {
+    let Some(ticket) = ticket_slot.take() else {
+        return;
+    };
+    match ticket.poll() {
+        TicketPoll::Ready(Ok(buffer)) => capturer.install_prepared(buffer),
+        TicketPoll::Ready(Err(error)) => {
+            tracing::warn!(target: super::super::LOG_TARGET, %error, "мастерская не выделила буфер копии RAW");
+        }
+        TicketPoll::Pending => {
+            tracing::warn!(
+                target: super::super::LOG_TARGET,
+                "буфер копии RAW из мастерской не успел к снимку: выделение на потоке рендера"
+            );
+            *ticket_slot = Some(ticket);
+        }
+        TicketPoll::NoResult => {
+            tracing::warn!(target: super::super::LOG_TARGET, "работа мастерской с буфером копии RAW упала");
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "workshop_tests.rs"]
 mod tests;

@@ -54,6 +54,10 @@
 # в `render.viewfinder.mosaic_path` для сценариев с камерой. По умолчанию (без флага) extra не передаётся (`cleaned_mosaic`, DN92).
 # --preview-scale full_sensor|screen_size — масштаб сетки превью видоискателя (сессия 08c): уходит extra'ом
 # `preview_scale` в `render.viewfinder.preview_scale` для сценариев с камерой. По умолчанию extra не передаётся (`screen_size`, DN92).
+# --dng-mode untouched|cleaned — режим записи DNG для сценария `capture` (сессия 10 `denoise`, DN9): уходит extra'ом `dng_mode`
+# в `camera.scenarios.capture.dng_mode`.
+# --denoise-mode off|bilateral_5x5|chroma_only — режим базового шумодава для сценария `capture` (сессия 10 `denoise`): уходит
+# extra'ом `denoise_mode` в `camera.scenarios.capture.denoise_mode`.
 # --stop-app-after — после получения результата сделать am force-stop нашего пакета (иначе приложение остаётся на экране и греет
 # телефон между замерами; по умолчанию выключено). Внешнее питание отвергает замер, как и раньше.
 # Стенд насыщения 16a: gpu-saturation-bench (по умолчанию 14 работ × ~16 с + паузы ≈ 5 мин, --timeout 600; камера на время замера
@@ -146,6 +150,8 @@ saturation_warmup_ms=""
 tone_base=""
 mosaic_path=""
 preview_scale=""
+dng_mode=""
+denoise_mode=""
 raw_series_plan=""
 video_probe_plan=""
 timeout_given=false
@@ -174,6 +180,8 @@ while [[ $# -gt 0 ]]; do
         --tone-base) tone_base="${2:-}"; shift 2 ;;
         --mosaic-path) mosaic_path="${2:-}"; shift 2 ;;
         --preview-scale) preview_scale="${2:-}"; shift 2 ;;
+        --dng-mode) dng_mode="${2:-}"; shift 2 ;;
+        --denoise-mode) denoise_mode="${2:-}"; shift 2 ;;
         --raw-series-plan) raw_series_plan="${2:-}"; shift 2 ;;
         --video-probe-plan) video_probe_plan="${2:-}"; shift 2 ;;
         --neutral-card) neutral_card=true; shift ;;
@@ -332,6 +340,22 @@ if [[ -n "$mosaic_path" && ! "$scenario" =~ ^(viewfinder|viewfinder-latency|view
     log_error "--mosaic-path имеет смысл только для сценариев с видоискателем камеры, а не '$scenario'"
     exit "$EXIT_USAGE"
 fi
+if [[ -n "$dng_mode" && ! "$dng_mode" =~ ^(untouched|cleaned)$ ]]; then
+    log_error "--dng-mode ждёт untouched или cleaned, а не '$dng_mode'"
+    exit "$EXIT_USAGE"
+fi
+if [[ -n "$dng_mode" && "$scenario" != "capture" ]]; then
+    log_error "--dng-mode имеет смысл только для capture, а не '$scenario'"
+    exit "$EXIT_USAGE"
+fi
+if [[ -n "$denoise_mode" && ! "$denoise_mode" =~ ^(off|bilateral_5x5|chroma_only)$ ]]; then
+    log_error "--denoise-mode ждёт off, bilateral_5x5 или chroma_only, а не '$denoise_mode'"
+    exit "$EXIT_USAGE"
+fi
+if [[ -n "$denoise_mode" && "$scenario" != "capture" ]]; then
+    log_error "--denoise-mode имеет смысл только для capture, а не '$scenario'"
+    exit "$EXIT_USAGE"
+fi
 if [[ -n "$preview_scale" && ! "$preview_scale" =~ ^(full_sensor|screen_size)$ ]]; then
     log_error "--preview-scale ждёт full_sensor или screen_size, а не '$preview_scale'"
     exit "$EXIT_USAGE"
@@ -410,6 +434,8 @@ start_activity "$serial" "$package" -e scenario "$scenario" ${stages:+-e stages 
     ${tone_base:+-e tone_base "$tone_base"} \
     ${mosaic_path:+-e mosaic_path "$mosaic_path"} \
     ${preview_scale:+-e preview_scale "$preview_scale"} \
+    ${dng_mode:+-e dng_mode "$dng_mode"} \
+    ${denoise_mode:+-e denoise_mode "$denoise_mode"} \
     ${raw_series_plan:+-e raw_series_plan "'$raw_series_plan'"} \
     ${video_probe_plan:+-e video_probe_plan "'$video_probe_plan'"} \
     -e white_memory none \

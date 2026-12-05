@@ -2,9 +2,9 @@
 //! в строку для страницы, поэтому главная страница и подстраницы называют вариант одинаково.
 
 use settings_contract::{
-    AppSettings, BuiltinLook, DenoiseModeSetting, EvRange, EvStep, FlickerProtection, LensShadingSetting,
-    LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting, MediaFolder, MeteringOwner, PhotoFormat,
-    SeriesLength, ShadingStrength, StartupPreset, ThumbSide, WhiteFollowSpeed, WhiteOnReturn,
+    AppSettings, BuiltinLook, DenoiseModeSetting, DngModeSetting, EvRange, EvStep, FlickerProtection,
+    LensShadingSetting, LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting, MediaFolder, MeteringOwner,
+    PhotoFormat, SeriesLength, ShadingStrength, StartupPreset, ThumbSide, WhiteFollowSpeed, WhiteOnReturn,
 };
 
 use super::text::{SettingsPageText, ValueTexts};
@@ -13,6 +13,13 @@ pub(super) fn format_name(values: &ValueTexts, format: PhotoFormat) -> &str {
     match format {
         PhotoFormat::Heif => &values.format_heif,
         PhotoFormat::Jpeg => &values.format_jpeg,
+    }
+}
+
+pub(super) fn dng_mode_name(values: &ValueTexts, dng: DngModeSetting) -> &str {
+    match dng {
+        DngModeSetting::Untouched => &values.dng_untouched,
+        DngModeSetting::Cleaned => &values.dng_cleaned,
     }
 }
 

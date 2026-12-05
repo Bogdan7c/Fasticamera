@@ -15,12 +15,16 @@
 //! * Лизинг кадра, отданный в [`StillGpu::capture_start`], реализация возвращает камере САМА: после fence копии
 //!   (`release_after_gpu_fence`) или сразу при отказе (`release_unused`: GPU кадр не читал).
 
+use std::sync::Arc;
+
 use camera_contract::frame_passport::StreamPassport;
 use camera_contract::geometry::PixelRect;
 use isp_model::params::IspParams;
 use isp_vulkan::photo::{RgbaReadback, ThumbnailOutcome};
 use raw_frame_stream::RawFrameLease;
+use shell_contract::motion::MotionRing;
 use shell_contract::surface::NativeSurface;
+use still_contract::denoise::{StillDenoiseAlignment, StillDenoiseMode};
 use still_contract::mirror::PixelFlip;
 use still_contract::shot::{RawSamples16, Rgba8Image, StillRotation};
 
@@ -54,6 +58,81 @@ pub struct DevelopStart<'a, Raw> {
     /// Переворот пикселей основной картинки (зеркало фронтальной камеры, `StillFrameFacts::primary_pixel_flip`):
     /// GPU пишет пиксели сразу в перевёрнутом порядке, файл, миниатюра и показ в кодер получают зеркальную картинку.
     pub flip: PixelFlip,
+}
+
+/// Что нужно, чтобы начать проявление из очищенной шумодавом мозаики (`CleanedPhotoMosaic`).
+pub struct DevelopCleanedStart<'a, Denoised> {
+    pub cleaned: &'a Denoised,
+    pub params: &'a IspParams,
+    /// Область снимка в координатах полезной области (`0..valid_size`).
+    pub crop_in_valid: PixelRect,
+    /// Нужна ли копия готовой картинки в память (JPEG).
+    pub readback: RgbaReadback,
+    pub rotation: StillRotation,
+    pub flip: PixelFlip,
+}
+
+/// Нужна ли нетронутая сырая копия `RawCapture` на финальном шаге шумодава снимка
+/// (требуется для проверки освещённости вспышки и Untouched DNG).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FinalRawCaptureMode {
+    NotNeeded,
+    CaptureUntouched,
+}
+
+/// Какой шаг шумодава снимка запускается на GPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DenoiseStepKind {
+    /// Предшественник из разбега по кольцу: только Проходы 1–2 (без 3a/3b и без экспорта).
+    Runup,
+    /// Целевой кадр снимка: полный проход до очищенной мозаики + опциональные сырые копия/Cleaned DNG.
+    Final {
+        raw_capture: FinalRawCaptureMode,
+        cleaned_dng_level_scale: Option<u16>,
+    },
+}
+
+/// Сбрасывать ли временную память шумодава перед шагом.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DenoiseResetPolicy {
+    /// Продолжить серию разбега того же снимка.
+    ContinueRun,
+    /// Начать чистый разбег нового снимка (сброс временной памяти и якоря).
+    ResetForNewShot,
+}
+
+/// Вход одного шага шумодава снимка на GPU.
+pub struct DenoiseStepInput<'a> {
+    pub lease: RawFrameLease,
+    pub params: &'a IspParams,
+    pub mode: StillDenoiseMode,
+    pub alignment: StillDenoiseAlignment,
+    pub kind: DenoiseStepKind,
+    pub reset: DenoiseResetPolicy,
+    pub step_sequence: u64,
+}
+
+/// Готовый результат финального шага шумодава снимка.
+pub struct DenoiseCompleted<Raw, Denoised> {
+    pub cleaned: Denoised,
+    pub raw: Option<Raw>,
+    pub cleaned_samples: Option<RawSamples16>,
+}
+
+/// Итог опроса активного шага шумодава снимка на GPU.
+pub enum DenoiseStepPoll<Raw, Denoised> {
+    /// Шаг не запускался (или итог уже выдан).
+    NothingInFlight,
+    /// GPU ещё работает.
+    Pending,
+    /// Кадр разбега завершён; лизинг возвращён камере после fence.
+    RunupStepDone,
+    /// Целевой кадр готов; лизинг возвращён камере после fence.
+    FinalReady(DenoiseCompleted<Raw, Denoised>),
+    /// Шаг сорвался; GPU закончил работу (fence сигнален), лизинг возвращён камере.
+    Failed(String),
+    /// Опрос fence не удался: исход на GPU неизвестен. Лизинг в учтённой утечке, GPU снимков потерян.
+    Lost(String),
 }
 
 /// Где проявление.
@@ -104,6 +183,8 @@ pub struct AbandonReport {
 pub trait StillGpu: Send + Sized {
     /// Принадлежащая снимку копия RAW. Дёшево клонируется (общий владелец буфера).
     type Raw: Clone + Send;
+    /// Очищенная шумодавом мозаика снимка на GPU (держится до конца проявления).
+    type Denoised: Send;
     /// Проявленная картинка снимка (держит память GPU).
     type Image: Send;
 
@@ -112,20 +193,31 @@ pub trait StillGpu: Send + Sized {
 
     /// Идёт ли копия RAW.
     fn capture_in_flight(&self) -> bool;
+    /// Идёт ли шаг шумодава снимка (разбег или финальный кадр).
+    fn denoise_in_flight(&self) -> bool;
     /// Идёт ли проявление.
     fn develop_in_flight(&self) -> bool;
     /// Идёт ли показ в кодер.
     fn present_in_flight(&self) -> bool;
 
+    /// Обновляет общее кольцо живой подписки гироскопа (без открытия второй подписки на датчик).
+    fn set_gyro_ring(&mut self, ring: Option<Arc<MotionRing>>);
+
     /// Запускает копию полезной области кадра. Лизинг принимается в любом случае (см. модуль).
     fn capture_start(&mut self, lease: RawFrameLease) -> Result<(), String>;
     /// Опрос копии без ожидания.
     fn capture_poll(&mut self) -> CapturePoll<Self::Raw>;
+    /// Запускает один шаг шумодава снимка (`Runup` или `Final`). Лизинг принимается в любом случае.
+    fn denoise_step_start(&mut self, input: DenoiseStepInput<'_>) -> Result<(), String>;
+    /// Опрос активного шага шумодава без ожидания.
+    fn denoise_step_poll(&mut self) -> DenoiseStepPoll<Self::Raw, Self::Denoised>;
     /// Сырые отсчёты копии для DNG.
     fn raw_samples(&self, raw: &Self::Raw) -> Result<RawSamples16, String>;
 
-    /// Начинает проявление (память и привязки; GPU не трогает).
+    /// Начинает проявление из сырой копии (память и привязки; GPU не трогает).
     fn develop_start(&mut self, request: DevelopStart<'_, Self::Raw>) -> Result<(), String>;
+    /// Начинает проявление из очищенной мозаики `CleanedPhotoMosaic` (DN8).
+    fn develop_start_cleaned(&mut self, request: DevelopCleanedStart<'_, Self::Denoised>) -> Result<(), String>;
     /// Отправляет не больше `max_new_slices` новых полос и опрашивает завершённые.
     fn develop_advance(&mut self, max_new_slices: u32) -> DevelopProgress<Self::Image>;
     /// Забирает копию картинки в памяти (если просили `RgbaReadback::ForJpeg`).

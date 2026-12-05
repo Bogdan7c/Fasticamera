@@ -99,15 +99,23 @@ fn lens_shading_reaches_the_render_config_the_plan_and_the_isp_control_consisten
 
 #[test]
 fn still_plan_settings_follow_every_field_of_the_settings() {
+    use still_contract::denoise::{DngOutputMode, StillDenoiseAlignment, StillDenoiseMode};
+
     let mut settings = AppSettings::default();
     settings.photo.heif_quality = EncoderQuality::try_from(80).expect("в диапазоне");
     settings.advanced.jpeg_quality = EncoderQuality::try_from(60).expect("в диапазоне");
     settings.photo.mirror_front = FrontMirror::LikePreview;
+    settings.photo.dng_mode = DngModeSetting::Cleaned;
     settings.advanced.lens_shading = LensShadingSetting::Off;
+    settings.denoise.mode = DenoiseModeSetting::ChromaOnly;
+    settings.denoise.image_alignment = ImageAlignmentSetting::Off;
     let plan = still_plan_settings_of(&settings);
     assert_eq!((plan.quality.heif.get(), plan.quality.jpeg.get()), (80, 60));
     assert_eq!(plan.mirror, StillMirror::FrontLikePreview);
     assert_eq!(plan.lens_shading, PlannedLensShading::Disabled);
+    assert_eq!(plan.dng_mode, DngOutputMode::Cleaned);
+    assert_eq!(plan.denoise.mode, StillDenoiseMode::ChromaOnlyHalfRes);
+    assert_eq!(plan.denoise.alignment, StillDenoiseAlignment::GyroOnly);
     assert_eq!(plan.media_folder.as_str(), "DCIM/Camera");
 }
 

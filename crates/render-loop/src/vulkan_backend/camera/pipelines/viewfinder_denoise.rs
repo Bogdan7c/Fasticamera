@@ -152,6 +152,11 @@ impl ViewfinderDenoisePass {
         self.motion_bridge = MotionBridge::new(&self.context, self.frame_slots, motion_profile, motion_source);
     }
 
+    /// Общее кольцо живой подписки гироскопа (если активна).
+    pub(super) fn gyro_ring(&self) -> Option<Arc<shell_contract::motion::MotionRing>> {
+        self.motion_bridge.gyro_ring()
+    }
+
     /// Суммарная память GPU, занятая живым и уходящими шумодавами, байт.
     pub(super) fn denoise_memory_bytes(&self) -> u64 {
         let live_bytes = self.live.as_ref().map_or(0, DenoiserSet::total_bytes);
@@ -236,7 +241,7 @@ impl ViewfinderDenoisePass {
         }
 
         let noise = self.resolve_noise_thresholds(passport);
-        let exposure = resolve_exposure(passport);
+        let exposure = resolve_frame_exposure(passport);
         let stream_key = StreamKey {
             camera: passport.stream.camera.clone(),
             epoch: StreamEpoch(stream_gen.0),
@@ -502,33 +507,7 @@ impl ViewfinderDenoisePass {
     }
 
     fn resolve_noise_thresholds(&self, passport: &RawFramePassport) -> NoiseThresholds {
-        let (iso, phone_profile) = match &passport.capture {
-            FrameCaptureMeta::Paired(details) => {
-                let Some(iso) = details.result.sensitivity_iso else {
-                    return NoiseThresholds::Unavailable(NoModelReason::ProfileAbsent);
-                };
-                (iso, details.color.noise_profile.as_ref())
-            }
-            FrameCaptureMeta::Missing { .. } => {
-                return NoiseThresholds::Unavailable(NoModelReason::ProfileAbsent);
-            }
-        };
-        let facts = FrameNoiseFacts {
-            camera: &passport.stream.camera,
-            iso,
-            phone_profile,
-        };
-        let outcome = match self.noise_table.as_ref() {
-            Some(table) => match NoiseModelSource::DeviceTable(Arc::clone(table)).resolve(&facts) {
-                ready @ noise_model::NoiseModelOutcome::Ready { .. } => ready,
-                noise_model::NoiseModelOutcome::Unavailable(NoModelReason::CameraNotInTable) => {
-                    NoiseModelSource::PhoneProfile(ProfilePlausibility::default()).resolve(&facts)
-                }
-                other => other,
-            },
-            None => NoiseModelSource::PhoneProfile(ProfilePlausibility::default()).resolve(&facts),
-        };
-        NoiseThresholds::from_outcome(outcome)
+        resolve_noise_thresholds_with_table(self.noise_table.as_ref(), passport)
     }
 
     fn ensure_live_for_extent(
@@ -587,7 +566,41 @@ fn spatial_mode_of(mode: ViewfinderDenoiseMode) -> Option<FusedSpatialMode> {
     }
 }
 
-fn resolve_exposure(passport: &RawFramePassport) -> FrameExposure {
+/// Разрешает пороги модели шума по таблице устройства (приоритетно) или встроенному DNG-профилю кадра.
+pub(in crate::vulkan_backend::camera) fn resolve_noise_thresholds_with_table(
+    noise_table: Option<&Arc<DeviceNoiseTable>>,
+    passport: &RawFramePassport,
+) -> NoiseThresholds {
+    let (iso, phone_profile) = match &passport.capture {
+        FrameCaptureMeta::Paired(details) => {
+            let Some(iso) = details.result.sensitivity_iso else {
+                return NoiseThresholds::Unavailable(NoModelReason::ProfileAbsent);
+            };
+            (iso, details.color.noise_profile.as_ref())
+        }
+        FrameCaptureMeta::Missing { .. } => {
+            return NoiseThresholds::Unavailable(NoModelReason::ProfileAbsent);
+        }
+    };
+    let facts = FrameNoiseFacts {
+        camera: &passport.stream.camera,
+        iso,
+        phone_profile,
+    };
+    let outcome = match noise_table {
+        Some(table) => match NoiseModelSource::DeviceTable(Arc::clone(table)).resolve(&facts) {
+            ready @ noise_model::NoiseModelOutcome::Ready { .. } => ready,
+            noise_model::NoiseModelOutcome::Unavailable(NoModelReason::CameraNotInTable) => {
+                NoiseModelSource::PhoneProfile(ProfilePlausibility::default()).resolve(&facts)
+            }
+            other => other,
+        },
+        None => NoiseModelSource::PhoneProfile(ProfilePlausibility::default()).resolve(&facts),
+    };
+    NoiseThresholds::from_outcome(outcome)
+}
+
+pub(in crate::vulkan_backend::camera) fn resolve_frame_exposure(passport: &RawFramePassport) -> FrameExposure {
     match &passport.capture {
         FrameCaptureMeta::Paired(details) => match (details.result.exposure_time, details.result.sensitivity_iso) {
             (Some(exposure_time), Some(sensitivity_iso)) => FrameExposure::from_result(exposure_time, sensitivity_iso),

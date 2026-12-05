@@ -11,6 +11,7 @@ use serde::Serialize;
 use shell_contract::clock::MonotonicNanos;
 use shell_contract::orientation::DeviceOrientation;
 
+use crate::denoise::{DngOutputMode, StillDenoisePlan};
 use crate::lens_shading::PlannedLensShading;
 use crate::media_path::MediaRelativePath;
 use crate::mirror::StillMirror;
@@ -84,11 +85,13 @@ pub enum RawOutput {
 
 /// Набор выходов снимка. В v1 — «основной + DNG по кнопке»; «спутники» (видео Live, глубина) — позже.
 ///
-/// Качество кодера и политика зеркала фиксируются за снимок (сессия 16): значения — как были на момент нажатия.
+/// Качество кодера, вид DNG (`DN9`) и политика зеркала фиксируются за снимок: значения — как были на момент нажатия.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 pub struct StillOutputs {
     pub primary: PrimaryFormat,
     pub raw: RawOutput,
+    /// Вид DNG: нетронутый кадр сенсора или очищенная шумодавом мозаика (`DN9`).
+    pub dng_mode: DngOutputMode,
     /// Качество кодеров HEIF и JPEG этого снимка.
     pub quality: StillQuality,
     /// Зеркалить ли снимок фронтальной камеры как видоискатель (решения 115, 352).
@@ -101,6 +104,7 @@ impl StillOutputs {
     pub const DEFAULT: Self = Self {
         primary: PrimaryFormat::Heif,
         raw: RawOutput::Skip,
+        dng_mode: DngOutputMode::Untouched,
         quality: StillQuality::DEFAULT,
         mirror: StillMirror::AsSensor,
     };
@@ -146,4 +150,6 @@ pub struct StillPlan {
     /// Коррекция виньетирования ЭТОГО снимка (решение 173): по настройке на момент нажатия, а не по конфигу
     /// процесса. DNG описывает ту же коррекцию (`StillFrameFacts::lens_shading` берётся из тех же параметров ISP).
     pub lens_shading: PlannedLensShading,
+    /// Настройки шумодава ЭТОГО снимка (DN8, DN81): режим и политика разбега на момент нажатия.
+    pub denoise: StillDenoisePlan,
 }

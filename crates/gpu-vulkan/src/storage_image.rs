@@ -35,6 +35,8 @@ pub enum StorageImageUsage {
     /// копирование для readback. Usage: `STORAGE | SAMPLED | TRANSFER_SRC`.
     #[default]
     ComputeWriteSampledRead,
+    /// То же + приёмник копирования (`TRANSFER_DST`), например для снятой мозаики `CleanedPhotoMosaic`.
+    ComputeWriteSampledReadTransferDst,
 }
 
 impl StorageImageUsage {
@@ -42,6 +44,12 @@ impl StorageImageUsage {
         match self {
             Self::ComputeWriteSampledRead => {
                 vk::ImageUsageFlags::STORAGE | vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_SRC
+            }
+            Self::ComputeWriteSampledReadTransferDst => {
+                vk::ImageUsageFlags::STORAGE
+                    | vk::ImageUsageFlags::SAMPLED
+                    | vk::ImageUsageFlags::TRANSFER_SRC
+                    | vk::ImageUsageFlags::TRANSFER_DST
             }
         }
     }
@@ -272,6 +280,90 @@ impl StorageImage {
     /// То же для фрагментного шейдера (компоновщик видоискателя на экран).
     pub fn record_compute_write_to_fragment_read(&self, command_buffer: vk::CommandBuffer) {
         self.record_compute_write_to_sampled_read(command_buffer, ConsumerStage::Fragment);
+    }
+
+    /// Копирует всё содержимое этой картинки в `destination` и сразу переводит `destination` в
+    /// `SHADER_READ_ONLY_OPTIMAL` для чтения на стадии `dst_reader`. Вызывающий обновляет слежение за
+    /// прошлым использованием: у источника оно становится `TransferRead`, у приёмника — `SampledRead(dst_reader)`.
+    pub fn record_copy_to(
+        &self,
+        command_buffer: vk::CommandBuffer,
+        self_previous: StorageImagePreviousUse,
+        destination: &Self,
+        destination_previous: StorageImagePreviousUse,
+        destination_reader: ConsumerStage,
+    ) -> Result<(), GpuError> {
+        if self.extent != destination.extent || self.format != destination.format {
+            return Err(GpuError::InvalidArgument {
+                what: format!(
+                    "нельзя скопировать картинку {:?} ({:?}) в {:?} ({:?})",
+                    self.extent, self.format, destination.extent, destination.format
+                ),
+            });
+        }
+        let device = self.context.device();
+        record_image_barrier(
+            device,
+            command_buffer,
+            self.image.handle(),
+            self_previous.source_scope(),
+            transitions::DestinationScope {
+                layout: vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                stage: vk::PipelineStageFlags2::COPY,
+                access: vk::AccessFlags2::TRANSFER_READ,
+            },
+        );
+        record_image_barrier(
+            device,
+            command_buffer,
+            destination.image.handle(),
+            destination_previous.source_scope(),
+            transitions::DestinationScope {
+                layout: vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                stage: vk::PipelineStageFlags2::COPY,
+                access: vk::AccessFlags2::TRANSFER_WRITE,
+            },
+        );
+        let subresource = vk::ImageSubresourceLayers {
+            aspect_mask: vk::ImageAspectFlags::COLOR,
+            mip_level: 0,
+            base_array_layer: 0,
+            layer_count: 1,
+        };
+        let region = vk::ImageCopy {
+            src_subresource: subresource,
+            src_offset: vk::Offset3D::default(),
+            dst_subresource: subresource,
+            dst_offset: vk::Offset3D::default(),
+            extent: vk::Extent3D {
+                width: self.extent.width,
+                height: self.extent.height,
+                depth: 1,
+            },
+        };
+        // SAFETY: обе картинки принадлежат устройству, переведены в TRANSFER_SRC/DST_OPTIMAL, размеры/формат равны.
+        unsafe {
+            device.cmd_copy_image(
+                command_buffer,
+                self.image.handle(),
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                destination.image.handle(),
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                std::slice::from_ref(&region),
+            );
+        }
+        record_image_barrier(
+            device,
+            command_buffer,
+            destination.image.handle(),
+            transitions::SourceScope {
+                layout: vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                stage: vk::PipelineStageFlags2::COPY,
+                access: vk::AccessFlags2::TRANSFER_WRITE,
+            },
+            sampled_read(destination_reader),
+        );
+        Ok(())
     }
 
     /// Сам `VkImage` (для барьеров внутри crate: readback, backdrop).

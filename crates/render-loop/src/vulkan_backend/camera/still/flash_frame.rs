@@ -91,8 +91,18 @@ impl<G: StillGpu> StillEngine<G> {
                     sensor_timestamp: lease.passport().sensor_timestamp,
                     shot,
                 };
-                let waiting =
-                    self.launch_capture(entry, lease, choice, Stage::AwaitingFlashFrame { shot, deadline })?;
+                let waiting = if entry.plan.denoise.mode == still_contract::denoise::StillDenoiseMode::Off {
+                    self.launch_capture(entry, lease, choice, Stage::AwaitingFlashFrame { shot, deadline })?
+                } else {
+                    // Вспышка: предшественники из кольца запрещены (иное освещение), чистится один кадр.
+                    self.launch_denoise(
+                        entry,
+                        lease,
+                        Vec::new(),
+                        choice,
+                        Stage::AwaitingFlashFrame { shot, deadline },
+                    )?
+                };
                 // GPU занят другим снимком и кадр вернулся в кольцо: ждём, но не дольше срока записи.
                 if matches!(waiting.stage, Stage::AwaitingFlashFrame { .. }) {
                     return self.keep_waiting_for_free_gpu(waiting, now, deadline);

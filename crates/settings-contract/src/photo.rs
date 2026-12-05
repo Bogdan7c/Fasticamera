@@ -26,6 +26,18 @@ pub enum FrontMirror {
     LikePreview,
 }
 
+/// Режим записи DNG (решение DN9 плана `denoise`): нетронутый кадр сенсора или очищенная мозаика.
+/// `[ПРИМЕНЯЕТСЯ: со следующего снимка]`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DngModeSetting {
+    /// Нетронутый сырой кадр сенсора как снят (умолчание DN9).
+    #[default]
+    Untouched,
+    /// Мозаика после базового шумодава (`NoiseReductionApplied = 1/1`, без сенсорного `NoiseProfile`).
+    Cleaned,
+}
+
 /// Группа «Фото».
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -36,4 +48,6 @@ pub struct PhotoSettings {
     pub heif_quality: EncoderQuality,
     /// Зеркало фронтальной камеры.
     pub mirror_front: FrontMirror,
+    /// Вид сырого файла DNG (`DN9`): нетронутый или очищенный шумодавом.
+    pub dng_mode: DngModeSetting,
 }

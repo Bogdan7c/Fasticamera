@@ -1,0 +1,32 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_samplerless_texture_functions : require
+// Распаковка очищенного ячейкового образа RGBA16F (DN 0..1024, после FusedDenoiser) в плоскость мозаики
+// полосы проявления снимка (f32, нормированная и сбалансированная):
+//   out = max(cell * (1.0 / 1024.0), 0.0).
+// Виньетирование, баланс белого и защита насыщения уже применены в `cell_output`, а сохранение
+// запаса > 1.0 оставляет работу основе тона (например, AgX с по-пиксельным белым точки).
+
+#include "quality_common.glsl"
+
+layout(set = 0, binding = 0) uniform texture2D cleaned_cells;
+layout(set = 0, binding = 1, std430) writeonly buffer MosaicPlane {
+    float values[];
+} mosaic;
+
+void main() {
+    uint x;
+    uint y;
+    if (!pixel_coordinates(x, y)) {
+        return;
+    }
+    uint valid_x = x + uint(geometry.pass_parameters.x);
+    uint valid_y = y + uint(geometry.pass_parameters.y);
+    vec4 cell_dn = texelFetch(cleaned_cells, ivec2(valid_x >> 1u, valid_y >> 1u), 0);
+    uint sub = ((valid_y & 1u) << 1u) | (valid_x & 1u);
+    float sample_dn = (sub == 0u) ? cell_dn.x
+                    : (sub == 1u) ? cell_dn.y
+                    : (sub == 2u) ? cell_dn.z
+                    : cell_dn.w;
+    mosaic.values[y * geometry.width + x] = max(sample_dn * (1.0 / 1024.0), 0.0);
+}

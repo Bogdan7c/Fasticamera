@@ -15,6 +15,7 @@ use super::capture_render_still::StillDiagnosticsDelta;
 use super::detail::to_value;
 use crate::capture_backend::CaptureMode;
 use crate::capture_scenario_config::FullFrameSize;
+use crate::scenario::render_metrics::ValidationReportPart;
 use crate::still_capture_service::FlashModeName;
 
 /// Чем кончился снимок.
@@ -109,6 +110,8 @@ pub struct CaptureObservationReport {
     /// Приращение диагностики снимков рендера за прогон (`backend.still`): выбор кадра по причинам, потеря GPU,
     /// отказы. `None` — рендер недоступен или не публикует диагностику снимков.
     pub render_still_detail: Option<StillDiagnosticsDelta>,
+    /// Состояние Vulkan Validation Layers (в debug проверяется `errors == 0`; в release `disabled`).
+    pub validation: Option<ValidationReportPart>,
     /// Полный кадр основной камеры из конфига: ПК по нему ждёт размеры файлов 4:3 при 1×.
     pub full_frame: FullFrameSize,
 }
@@ -168,6 +171,7 @@ impl CaptureObservationReport {
             "unfinished": self.unfinished,
             "frame_summary": to_value(&self.frame_summary()),
             "render_still_detail": self.render_still_detail.as_ref().map(to_value),
+            "validation": self.validation,
         })];
         items.extend(self.steps.iter().map(to_value));
         items.extend(self.burst.iter().map(to_value));

@@ -106,3 +106,35 @@ fn develop_failure_becomes_still_failure_with_text() {
         StillFailure::Develop("ошибка GPU при проявлении: device lost".to_owned())
     );
 }
+
+#[test]
+fn denoise_plan_defaults_match_locked_session10_contract() {
+    use still_contract::denoise::{
+        DngOutputMode, DngSampleState, StillDenoiseAlignment, StillDenoiseMode, StillDenoisePlan, StillRunupOutcome,
+        StillRunupSkipReason,
+    };
+
+    let plan = StillDenoisePlan::default();
+    assert_eq!(plan.mode, StillDenoiseMode::Off);
+    assert_eq!(plan.alignment, StillDenoiseAlignment::GyroAndImage);
+    assert_eq!(plan.runup_frames, None);
+    assert!(!plan.mode.is_enabled());
+
+    let bilateral = StillDenoisePlan {
+        mode: StillDenoiseMode::Bilateral5x5,
+        alignment: StillDenoiseAlignment::GyroOnly,
+        runup_frames: Some(4),
+    };
+    assert!(bilateral.mode.is_enabled());
+    assert_eq!(bilateral.runup_frames, Some(4));
+
+    assert_eq!(DngOutputMode::default(), DngOutputMode::Untouched);
+    assert_eq!(DngSampleState::default(), DngSampleState::Untouched);
+    assert_eq!(
+        StillRunupOutcome::default(),
+        StillRunupOutcome::Skipped {
+            reason: StillRunupSkipReason::DenoiseDisabled,
+        }
+    );
+    assert_eq!(StillOutputs::DEFAULT.dng_mode, DngOutputMode::Untouched);
+}

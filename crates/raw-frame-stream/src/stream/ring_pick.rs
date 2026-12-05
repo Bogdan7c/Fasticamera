@@ -20,7 +20,9 @@ use camera_contract::three_a::RequestOrigin;
 use super::state::HubState;
 use crate::counters::StreamAccounting;
 use crate::lease::RawFrameLease;
-use crate::ring_pick::{FlashRingPick, RingPick, RingPickRequest, RingSubstitutionReason, RingUnavailableReason};
+use crate::ring_pick::{
+    FlashRingPick, RingPick, RingPickRequest, RingPickWithPredecessors, RingSubstitutionReason, RingUnavailableReason,
+};
 
 /// Чем кадр кольца для снимка: годен или почему нет.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +54,42 @@ impl HubState {
             RingPick::Unavailable(_) => StreamAccounting::bump(&self.accounting.ring_picks_unavailable),
         }
         outcome
+    }
+
+    /// Атомарный снимок под замком хаба: выбирает целевой кадр и забирает до `max_predecessors`
+    /// годных повторяющихся кадров строго старше выбранного, в хронологическом порядке.
+    pub(super) fn pick_from_ring_with_predecessors(
+        &self,
+        request: RingPickRequest,
+        max_predecessors: usize,
+    ) -> RingPickWithPredecessors {
+        let chosen = self.pick_from_ring(request);
+        let chosen_ts = match &chosen {
+            RingPick::Exact(lease) | RingPick::Substituted { lease, .. } => lease.passport().sensor_timestamp,
+            RingPick::Unavailable(_) => {
+                return RingPickWithPredecessors {
+                    chosen,
+                    predecessors: Vec::new(),
+                };
+            }
+        };
+        if max_predecessors == 0 {
+            return RingPickWithPredecessors {
+                chosen,
+                predecessors: Vec::new(),
+            };
+        }
+
+        let mut eligible_older: Vec<&RawFrameLease> = self
+            .ring
+            .iter()
+            .filter(|held| held.passport().sensor_timestamp < chosen_ts && eligibility(held) == Eligibility::Eligible)
+            .collect();
+        eligible_older.sort_by_key(|held| held.passport().sensor_timestamp);
+        let start = eligible_older.len().saturating_sub(max_predecessors);
+        let predecessors = eligible_older[start..].iter().map(|held| held.share()).collect();
+
+        RingPickWithPredecessors { chosen, predecessors }
     }
 
     /// Найти кадр разового запроса со вспышкой `shot`: точное совпадение метки запроса и

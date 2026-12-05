@@ -46,6 +46,10 @@ pub struct FrameSpec {
     pub detail_bars: bool,
     /// Переопределить уровень ровной середины (`0.35` по умолчанию), например для проверки смены линзы.
     pub flat_override: Option<f64>,
+    /// Насыщенный нейтрально-белый участок (`x in 280..360, y in 120..200`, `WHITE_LEVEL`) для проверки highlight fallback.
+    pub highlight_patch: bool,
+    /// Общий множитель яркости всей сцены (`1.0` по умолчанию; например `0.25` для тёмного окружающего света перед вспышкой).
+    pub scene_scale: f64,
 }
 
 impl Default for FrameSpec {
@@ -57,6 +61,8 @@ impl Default for FrameSpec {
             add_noise: true,
             detail_bars: false,
             flat_override: None,
+            highlight_patch: false,
+            scene_scale: 1.0,
         }
     }
 }
@@ -96,6 +102,7 @@ pub fn generate_raw_frame(spec: FrameSpec) -> Vec<u16> {
             let sx = x as i32 + spec.shift_px.0;
             let sy = y as i32 + spec.shift_px.1;
             let in_flat_mid = (64..256).contains(&sx) && (96..224).contains(&sy);
+            let in_highlight = spec.highlight_patch && (280..360).contains(&sx) && (120..200).contains(&sy);
             let in_dark_strip = (320..448).contains(&sx) && (260..360).contains(&sy);
             let in_detail_bars = spec.detail_bars && (64..160).contains(&sx) && (260..340).contains(&sy);
             let in_moving = spec.moving_box.is_some_and(|(bx, by)| {
@@ -103,6 +110,11 @@ pub fn generate_raw_frame(spec: FrameSpec) -> Vec<u16> {
                 let by = by as i32;
                 (bx..(bx + 28)).contains(&sx) && (by..(by + 28)).contains(&sy)
             });
+
+            if in_highlight {
+                raw[(y * w + x) as usize] = WHITE_LEVEL;
+                continue;
+            }
 
             let clean = if in_moving {
                 0.82
@@ -118,6 +130,7 @@ pub fn generate_raw_frame(spec: FrameSpec) -> Vec<u16> {
                 let fy = f64::from(sy) / 9.0;
                 (0.40 + 0.25 * fx.sin() * fy.cos() + 0.12 * (fx * 2.3 + fy * 1.7).sin()).clamp(0.05, 0.85)
             };
+            let clean = (clean * spec.scene_scale).clamp(0.0, 0.98);
 
             // На ровных и текстурных участках лёгкий tint в BGGR, чтобы ChromaOnly тоже снижал цветной шум.
             let channel_clean = match (x % 2, y % 2) {

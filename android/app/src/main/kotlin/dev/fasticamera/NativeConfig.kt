@@ -131,6 +131,8 @@ data class NativeConfig(
     val rawSeriesPlan: String? = null,
     val videoProbeDirectory: String? = null,
     val videoProbePlan: String? = null,
+    val dngMode: String? = null,
+    val denoiseMode: String? = null,
 ) {
     fun toJson(): String {
         val json = JSONObject()
@@ -171,6 +173,12 @@ data class NativeConfig(
         val camera = JSONObject()
         // План серии — в той же секции `camera.scenarios`, рядом с остальными сценариями (не затирает их).
         rawSeriesPlan?.let { plan -> scenarios.put("raw_series", JSONObject(plan)) }
+        val captureScenario = JSONObject()
+        dngMode?.let { mode -> captureScenario.put("dng_mode", mode.trim()) }
+        denoiseMode?.let { mode -> captureScenario.put("denoise_mode", mode.trim()) }
+        if (captureScenario.length() > 0) {
+            scenarios.put("capture", captureScenario)
+        }
         if (videoProbePlan != null || videoProbeDirectory != null) {
             val videoProbe = videoProbePlan?.let { JSONObject(it) } ?: JSONObject()
             videoProbeDirectory?.let { dir ->
@@ -319,6 +327,10 @@ data class NativeConfig(
 
         /** Intent-параметр масштаба сетки превью видоискателя: `full_sensor` или `screen_size` (проверяет Rust). */
         const val EXTRA_PREVIEW_SCALE = "preview_scale"
+        /** Intent-параметр режима DNG сценария `capture`: `untouched` или `cleaned` (проверяет Rust). */
+        const val EXTRA_DNG_MODE = "dng_mode"
+        /** Intent-параметр режима шумодава сценария `capture`: `off`, `bilateral_5x5` или `chroma_only` (проверяет Rust). */
+        const val EXTRA_DENOISE_MODE = "denoise_mode"
         /** Intent-параметр с политикой пропуска тиков без изменений: `skip` или `always` (проверяет Rust). */
         const val EXTRA_UNCHANGED_FRAME = "unchanged_frame"
 
@@ -396,6 +408,8 @@ data class NativeConfig(
             rawSeriesPlan = intent.getStringExtra(EXTRA_RAW_SERIES_PLAN),
             videoProbeDirectory = videoProbeDirectoryFor(intent, externalFilesDirectory),
             videoProbePlan = intent.getStringExtra(EXTRA_VIDEO_PROBE_PLAN),
+            dngMode = intent.getStringExtra(EXTRA_DNG_MODE),
+            denoiseMode = intent.getStringExtra(EXTRA_DENOISE_MODE),
         )
 
         /** Каталог видеопробы 06a (`Android/data/<пакет>/files/video-probe`): передаётся только при запуске пробы. */

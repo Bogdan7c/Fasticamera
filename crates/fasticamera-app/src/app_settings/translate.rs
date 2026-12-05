@@ -15,10 +15,11 @@ use render_loop::config::{
     ViewfinderLensShadingConfig, lens_shading_control_of,
 };
 use settings_contract::{
-    AppSettings, DenoiseModeSetting, DenoiseSettings, FlickerProtection, FrontMirror, ImageAlignmentSetting,
-    LensShadingSetting, LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting, MeteringOwner,
-    WhiteFollowSpeed, WhiteOnReturn,
+    AppSettings, DenoiseModeSetting, DenoiseSettings, DngModeSetting, FlickerProtection, FrontMirror,
+    ImageAlignmentSetting, LensShadingSetting, LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting,
+    MeteringOwner, WhiteFollowSpeed, WhiteOnReturn,
 };
+use still_contract::denoise::{DngOutputMode, StillDenoiseAlignment, StillDenoiseMode, StillDenoisePlan};
 use still_contract::lens_shading::{PlannedLensShading, PlannedShadingStrength};
 use still_contract::media_path::MediaRelativePath;
 use still_contract::mirror::StillMirror;
@@ -161,6 +162,42 @@ pub fn still_plan_settings_of(settings: &AppSettings) -> StillPlanSettings {
             FrontMirror::LikePreview => StillMirror::FrontLikePreview,
         },
         lens_shading: planned_lens_shading_of(settings.advanced.lens_shading),
+        dng_mode: dng_mode_of(settings.photo.dng_mode),
+        denoise: still_denoise_plan_of(settings.denoise),
+    }
+}
+
+/// Режим DNG человека → словарь плана снимка.
+pub fn dng_mode_of(mode: DngModeSetting) -> DngOutputMode {
+    match mode {
+        DngModeSetting::Untouched => DngOutputMode::Untouched,
+        DngModeSetting::Cleaned => DngOutputMode::Cleaned,
+    }
+}
+
+/// Режим шумодава человека → словарь плана снимка.
+pub fn still_denoise_mode_of(mode: DenoiseModeSetting) -> StillDenoiseMode {
+    match mode {
+        DenoiseModeSetting::Off => StillDenoiseMode::Off,
+        DenoiseModeSetting::Bilateral5x5 => StillDenoiseMode::Bilateral5x5,
+        DenoiseModeSetting::ChromaOnly => StillDenoiseMode::ChromaOnlyHalfRes,
+    }
+}
+
+/// Политика совмещения человека → словарь плана снимка.
+pub fn still_denoise_alignment_of(alignment: ImageAlignmentSetting) -> StillDenoiseAlignment {
+    match alignment {
+        ImageAlignmentSetting::On => StillDenoiseAlignment::GyroAndImage,
+        ImageAlignmentSetting::Off => StillDenoiseAlignment::GyroOnly,
+    }
+}
+
+/// Живые настройки шумодава → план снимка на момент нажатия (`runup_frames` решает конфиг рендера).
+pub fn still_denoise_plan_of(settings: DenoiseSettings) -> StillDenoisePlan {
+    StillDenoisePlan {
+        mode: still_denoise_mode_of(settings.mode),
+        alignment: still_denoise_alignment_of(settings.image_alignment),
+        runup_frames: None,
     }
 }
 

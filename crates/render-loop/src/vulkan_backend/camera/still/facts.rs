@@ -107,6 +107,8 @@ pub fn build_facts(
         // Зеркало решает политика плана для камеры ЭТОГО кадра (снимается может быть не та камера, что выбрана на экране).
         mirror: plan.outputs.mirror.resolve(group.facing),
         media_folder: plan.media_folder.clone(),
+        runup: Default::default(),
+        dng_samples: Default::default(),
     })
 }
 

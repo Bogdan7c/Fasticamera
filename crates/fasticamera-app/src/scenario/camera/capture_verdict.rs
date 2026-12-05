@@ -272,10 +272,15 @@ fn jitter_overflow_share_violation(view: &LiveDelta, max_share: f64) -> Option<S
 
 /// Рендер принял столько команд снимка, сколько принято службой, и ничего не потерял.
 fn render_violations(report: &CaptureObservationReport) -> Vec<String> {
-    let Some(delta) = report.render_still else {
-        return Vec::new();
-    };
     let mut violations = Vec::new();
+    if let Some(validation) = &report.validation
+        && let Some(violation) = validation.violation()
+    {
+        violations.push(violation);
+    }
+    let Some(delta) = report.render_still else {
+        return violations;
+    };
     for (what, count) in [
         ("снимок не умеет бэкенд рендера", delta.begins_unsupported),
         ("цель кодера отброшена рендером", delta.targets_dropped),

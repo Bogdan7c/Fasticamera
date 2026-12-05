@@ -89,7 +89,7 @@ fn standby_frames_never_enter_the_ring_pick_but_its_pool_plan_keeps_the_ring_for
     });
     let standby = begin_standby(&rig);
     assert_eq!(standby.pool.snapshot_ring, 3, "полный план: ring нужен после обмена");
-    assert_eq!(standby.pool.snapshot_capture_holds, 2);
+    assert_eq!(standby.pool.snapshot_capture_holds, 6);
 
     offer_result_on(&rig, standby.epoch, 1_000, 0);
     offer_frame_on(&rig, standby.epoch, 1_000, 0);

@@ -280,7 +280,7 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
                 Vec::new()
             }
             InboxEvent::Still(command) => {
-                self.apply_still_command(command);
+                self.apply_still_command(*command);
                 Vec::new()
             }
             InboxEvent::VideoProbe(command) => {

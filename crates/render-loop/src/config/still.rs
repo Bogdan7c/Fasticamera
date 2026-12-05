@@ -19,6 +19,51 @@ pub const MAX_STEP_INTERVAL_WITHOUT_DISPLAY_MS: u32 = 1_000;
 
 /// Наибольший шаг выборки проверки света вспышки, ячеек: больше — на кадре остаётся пара десятков точек.
 pub const MAX_FLASH_LIT_SAMPLE_STRIDE_CELLS: u32 = 256;
+/// Наибольшая длина разбега шумодава снимка по кольцу, кадров.
+pub const MAX_STILL_DENOISE_RUNUP_FRAMES: u32 = 12;
+
+/// Настройки шумодава снимка (`still.denoise`, сессия 10 `denoise`, DN8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct StillDenoiseConfig {
+    /// Сколько предшествующих кадров кольца прогнать до выбранного кадра (0 = без разбега).
+    /// Решение владельца: фиксированно 4 кадра разбега (N = 5 всего), без ручек в UI.
+    pub runup_frames: u32,
+    /// Сколько ждать одного шага GPU шумодава (разбег или финальный кадр), мс.
+    pub denoise_step_timeout_ms: u32,
+}
+
+impl Default for StillDenoiseConfig {
+    fn default() -> Self {
+        Self {
+            runup_frames: 4,
+            denoise_step_timeout_ms: 5_000,
+        }
+    }
+}
+
+impl StillDenoiseConfig {
+    /// Проверяет границы настроек шумодава снимка.
+    pub fn validate(&self) -> Result<(), StillConfigError> {
+        if self.runup_frames > MAX_STILL_DENOISE_RUNUP_FRAMES {
+            return Err(StillConfigError::OutOfRange {
+                field: "denoise.runup_frames",
+                value: self.runup_frames,
+                min: 0,
+                max: MAX_STILL_DENOISE_RUNUP_FRAMES,
+            });
+        }
+        if self.denoise_step_timeout_ms == 0 || self.denoise_step_timeout_ms > MAX_STILL_WAIT_MS {
+            return Err(StillConfigError::OutOfRange {
+                field: "denoise.denoise_step_timeout_ms",
+                value: self.denoise_step_timeout_ms,
+                min: 1,
+                max: MAX_STILL_WAIT_MS,
+            });
+        }
+        Ok(())
+    }
+}
 
 /// Секция `still` конфига потока рендера.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -90,6 +135,8 @@ pub struct StillDevelopConfig {
     pub flash_lit_sample_stride_cells: u32,
     /// Проявление: высота полосы, рабочая группа (`isp_vulkan::photo`).
     pub photo: PhotoConfig,
+    /// Разбег и сроки шумодава снимка (сессия 10 `denoise`).
+    pub denoise: StillDenoiseConfig,
 }
 
 impl Default for StillDevelopConfig {
@@ -112,6 +159,7 @@ impl Default for StillDevelopConfig {
             flash_lit_check_min_predicted_share: 0.2,
             flash_lit_sample_stride_cells: 8,
             photo: PhotoConfig::default(),
+            denoise: StillDenoiseConfig::default(),
         }
     }
 }
@@ -225,6 +273,7 @@ impl StillDevelopConfig {
                 max: MAX_STILL_LOG_CAPACITY,
             });
         }
+        self.denoise.validate()?;
         self.photo
             .validate()
             .map_err(|error: PhotoError| StillConfigError::Photo(error.to_string()))

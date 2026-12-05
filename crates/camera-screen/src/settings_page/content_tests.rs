@@ -416,7 +416,7 @@ fn by_default_the_photo_group_hides_heif_quality_because_the_phone_encoder_ignor
     // 16x: аппаратный кодер HEIC телефона не слушает качество, переключателей без поведения нет (решение 351).
     let content = simple(SettingsPage::Main, &AppSettings::default());
 
-    assert_eq!(photo_labels(&content), ["Format", "Mirror front camera"]);
+    assert_eq!(photo_labels(&content), ["Format", "DNG", "Mirror front camera"]);
     assert!(
         rows(&content)
             .iter()
@@ -441,7 +441,7 @@ fn the_heif_quality_row_comes_back_with_one_config_value_and_leads_to_its_page()
 
     assert_eq!(
         photo_labels(&content),
-        ["Format", "HEIF quality", "Mirror front camera"]
+        ["Format", "DNG", "HEIF quality", "Mirror front camera"]
     );
     let quality = row(&content, "HEIF quality");
     assert_eq!(quality.value.as_deref(), Some("80"), "значение — из снимка настроек");
@@ -695,5 +695,36 @@ fn denoise_group_shows_mode_and_hides_image_alignment_when_denoise_is_off() {
     assert_eq!(
         row(&choice_page, "Chroma only").intent,
         RowIntent::Choose(SettingChange::DenoiseMode(DenoiseModeSetting::ChromaOnly))
+    );
+}
+
+#[test]
+fn photo_group_shows_dng_mode_and_its_choice_page_works() {
+    use settings_contract::{ApplyMoment, DngModeSetting};
+
+    assert!(SettingsPage::Choice(SettingItem::DngMode).exists());
+    assert_eq!(SettingItem::DngMode.apply_moment(), ApplyMoment::NextShot);
+
+    let mut settings = AppSettings::default();
+    let main_default = simple(SettingsPage::Main, &settings);
+    assert_eq!(row(&main_default, "DNG").value.as_deref(), Some("Untouched"));
+
+    settings.photo.dng_mode = DngModeSetting::Cleaned;
+    let main_cleaned = simple(SettingsPage::Main, &settings);
+    assert_eq!(row(&main_cleaned, "DNG").value.as_deref(), Some("Cleaned"));
+
+    let choice_page = simple(SettingsPage::Choice(SettingItem::DngMode), &settings);
+    assert_eq!(
+        rows(&choice_page).iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
+        ["Untouched", "Cleaned"]
+    );
+    assert_eq!(checked_labels(&choice_page), ["Cleaned"]);
+    assert_eq!(
+        row(&choice_page, "Untouched").intent,
+        RowIntent::Choose(SettingChange::DngMode(DngModeSetting::Untouched))
+    );
+    assert_eq!(
+        row(&choice_page, "Cleaned").intent,
+        RowIntent::Choose(SettingChange::DngMode(DngModeSetting::Cleaned))
     );
 }

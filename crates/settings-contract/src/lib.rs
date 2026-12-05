@@ -31,7 +31,7 @@ pub use exposure::{
     LowLightPrioritySetting,
 };
 pub use look::{BuiltinLook, LookSettings, StartupPreset, UserPresetKey};
-pub use photo::{FrontMirror, PhotoFormat, PhotoSettings};
+pub use photo::{DngModeSetting, FrontMirror, PhotoFormat, PhotoSettings};
 pub use preserve::{Preserve, PreserveSettings, RememberedAspect, RememberedRaw, RestoredShooting, ShootingMemory};
 pub use quality::{
     DEFAULT_ENCODER_QUALITY, EncoderQuality, EncoderQualityError, ExposureBiasError, ExposureBiasEv,

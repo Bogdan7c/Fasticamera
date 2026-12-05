@@ -13,6 +13,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use still_contract::denoise::{DngOutputMode, StillDenoiseAlignment, StillDenoiseMode, StillDenoisePlan};
 use still_contract::lens_shading::PlannedLensShading;
 use still_contract::media_path::MediaRelativePath;
 use still_contract::mirror::StillMirror;
@@ -29,16 +30,26 @@ pub struct StillPlanSettings {
     pub mirror: StillMirror,
     /// Коррекция виньетирования снимка.
     pub lens_shading: PlannedLensShading,
+    /// Режим DNG (`Untouched` по умолчанию / `Cleaned`).
+    pub dng_mode: DngOutputMode,
+    /// Настройки шумодава снимка (живой выбор видоискателя).
+    pub denoise: StillDenoisePlan,
 }
 
 impl Default for StillPlanSettings {
-    /// Прежнее поведение приложения.
+    /// Прежнее поведение приложения (живой шумодав видоискателя по умолчанию — `Bilateral5x5 + GyroAndImage`).
     fn default() -> Self {
         Self {
             quality: StillQuality::default(),
             media_folder: MediaRelativePath::default(),
             mirror: StillMirror::default(),
             lens_shading: PlannedLensShading::default(),
+            dng_mode: DngOutputMode::Untouched,
+            denoise: StillDenoisePlan {
+                mode: StillDenoiseMode::Bilateral5x5,
+                alignment: StillDenoiseAlignment::GyroAndImage,
+                runup_frames: None,
+            },
         }
     }
 }

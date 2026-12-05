@@ -34,6 +34,7 @@
 pub mod choice;
 pub mod diagnostics;
 pub mod engine;
+mod engine_denoise;
 mod engine_present;
 mod engine_steps;
 mod engine_surface;
@@ -54,6 +55,8 @@ pub mod rotation;
 mod step_timing;
 pub mod vulkan_gpu;
 
+#[cfg(test)]
+mod engine_denoise_tests;
 #[cfg(test)]
 mod engine_flash_lit_tests;
 #[cfg(test)]

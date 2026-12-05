@@ -1,0 +1,74 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_samplerless_texture_functions : require
+// Обратный экспорт очищенной мозаики `cell_output` (`RGBA16F`, `DN 0..1024`, с применёнными виньетированием и
+// балансом белого по центру ячейки) обратно в плотные 16-битные отсчёты сенсора (`u16` little-endian, по два
+// отсчёта в `uint`) для записи Cleaned DNG (сессия 10, DN9).
+//
+// Инвариант двойного усиления: `fused_exact_cell_gains_and_clip(cell)` с `FUSED_FORCE_CELL_CENTRE` считает ТО ЖЕ
+// произведение `s * wb`, что и Проход 3a/3b при записи `cell_output`, поэтому деление на `1024 * gc.gains` точно
+// возвращает линейные отсчёты сенсора ДО баланса белого и виньетирования.
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
+
+#define FUSED_FRAME_BINDING 6
+#define FUSED_NEEDS_PLANE_MEANING
+#define PLANE_MEANING_BINDING 3
+#define LENS_SHADING_MAP_BINDING 4
+#define FUSED_FORCE_CELL_CENTRE
+#include "fused_common.glsl"
+
+layout(set = 0, binding = 0) uniform texture2D cell_in;
+layout(set = 0, binding = 1) uniform utexture2D current_flags_in;
+layout(set = 0, binding = 2, std430) readonly buffer RawFallback {
+    uint words[];
+} raw_fallback;
+layout(set = 0, binding = 5, std430) writeonly buffer Raw16Out {
+    uint words[];
+} raw_out;
+
+layout(push_constant) uniform ExportParams {
+    uint valid_width;
+    uint valid_height;
+    uint level_scale;
+    uint use_raw_fallback;
+} export_params;
+
+uint export_sample(float cell_dn, float gain, float black, float white, float scale, bool fallback, uint raw_u16) {
+    if (fallback) {
+        return min(raw_u16 * export_params.level_scale, 65535u);
+    }
+    float linear = max(cell_dn / (FUSED_DN_SCALE * max(gain, 1e-6)), 0.0);
+    float scaled = (black + linear * (white - black)) * scale;
+    return uint(clamp(floor(scaled + 0.5), 0.0, 65535.0));
+}
+
+void main() {
+    uint cw = export_params.valid_width >> 1u;
+    uint ch = export_params.valid_height >> 1u;
+    uvec2 cell = gl_GlobalInvocationID.xy;
+    if (cell.x >= cw || cell.y >= ch) {
+        return;
+    }
+
+    FusedCellGains gc = fused_exact_cell_gains_and_clip(cell);
+    vec4 dn = texelFetch(cell_in, ivec2(cell), 0);
+    uint flags = texelFetch(current_flags_in, ivec2(cell), 0).r;
+    vec4 black = plane_meaning.black_levels;
+    float white = plane_meaning.white_and_gains.x;
+    float scale = float(export_params.level_scale);
+
+    uint w0 = (cell.y * 2u) * cw + cell.x;
+    uint w1 = (cell.y * 2u + 1u) * cw + cell.x;
+
+    uint fb_w0 = (export_params.use_raw_fallback != 0u) ? raw_fallback.words[w0] : 0u;
+    uint fb_w1 = (export_params.use_raw_fallback != 0u) ? raw_fallback.words[w1] : 0u;
+    bool allow_fb = export_params.use_raw_fallback != 0u;
+
+    uint s00 = export_sample(dn.x, gc.gains.x, black.x, white, scale, allow_fb && ((flags & 16u) != 0u), fb_w0 & 0xFFFFu);
+    uint s10 = export_sample(dn.y, gc.gains.y, black.y, white, scale, allow_fb && ((flags & 32u) != 0u), fb_w0 >> 16u);
+    uint s01 = export_sample(dn.z, gc.gains.z, black.z, white, scale, allow_fb && ((flags & 64u) != 0u), fb_w1 & 0xFFFFu);
+    uint s11 = export_sample(dn.w, gc.gains.w, black.w, white, scale, allow_fb && ((flags & 128u) != 0u), fb_w1 >> 16u);
+
+    raw_out.words[w0] = (s00 & 0xFFFFu) | ((s10 & 0xFFFFu) << 16u);
+    raw_out.words[w1] = (s01 & 0xFFFFu) | ((s11 & 0xFFFFu) << 16u);
+}

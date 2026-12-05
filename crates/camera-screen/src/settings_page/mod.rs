@@ -32,6 +32,7 @@ fn item_title(text: &SettingsPageText, item: SettingItem) -> &str {
     let items = &text.items;
     match item {
         SettingItem::PhotoFormat => &items.photo_format,
+        SettingItem::DngMode => &items.dng_mode,
         SettingItem::HeifQuality => &items.heif_quality,
         SettingItem::MirrorFront => &items.mirror_front,
         SettingItem::Flicker => &items.flicker,

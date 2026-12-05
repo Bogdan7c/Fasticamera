@@ -545,3 +545,31 @@ fn a_flash_step_must_leave_exactly_one_saved_shot() {
         "{violations:?}"
     );
 }
+
+#[test]
+fn validation_errors_fail_only_when_layer_is_enabled() {
+    use std::collections::BTreeMap;
+
+    use crate::gpu_services::ValidationState;
+    use crate::scenario::render_metrics::ValidationReportPart;
+
+    let enabled = violations_of(|report| {
+        report.validation = Some(ValidationReportPart {
+            mode: ValidationState::Enabled,
+            errors: 2,
+            warnings: 1,
+            known_deviations: BTreeMap::new(),
+        });
+    });
+    assert!(has(&enabled, "validation"), "{enabled:?}");
+
+    let disabled = violations_of(|report| {
+        report.validation = Some(ValidationReportPart {
+            mode: ValidationState::Disabled,
+            errors: 2,
+            warnings: 1,
+            known_deviations: BTreeMap::new(),
+        });
+    });
+    assert!(disabled.is_empty(), "{disabled:?}");
+}

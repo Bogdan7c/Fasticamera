@@ -433,6 +433,15 @@ impl PlaneMeaningSlots {
         let bindings = PlaneMeaningBindings::new(buffer.binding(), lens_shading_map)?;
         Ok(PlaneMeaning::new(facts, bindings))
     }
+
+    /// Дескриптор uniform-буфера уже подготовленного слота `frame_slot`.
+    pub fn slot_binding(&self, frame_slot: usize) -> Result<DescriptorResource, QualityError> {
+        let slots = self.buffers.len();
+        let buffer = self.buffers.get(frame_slot).ok_or_else(|| QualityError::InvalidInput {
+            what: format!("слот смысла плоскости {frame_slot} вне 0..{slots}"),
+        })?;
+        Ok(buffer.binding())
+    }
 }
 
 #[cfg(test)]

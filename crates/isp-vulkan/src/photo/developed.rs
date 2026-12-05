@@ -9,6 +9,7 @@ use still_contract::mirror::PixelFlip;
 use still_contract::shot::{Rgba8Image, StillRotation};
 
 use super::capture::RawCapture;
+use super::cleaned_mosaic::CleanedPhotoMosaic;
 use super::thumbnail::ThumbnailOutcome;
 use super::thumbnail_pass::ThumbnailSlot;
 
@@ -38,6 +39,23 @@ pub struct DevelopRequest<'a> {
     /// Переворот пикселей основной картинки (зеркало фронтальной камеры, сессия 16): выходной проход пишет пиксели
     /// в перевёрнутые позиции, поэтому и файл, и миниатюра, и показ в кодер получают уже зеркальную картинку.
     /// Ось — в координатах картинки (ориентация сенсора), её выбирает `MirrorState::pixel_flip` по повороту.
+    pub flip: PixelFlip,
+}
+
+/// Запрос проявления из очищенного шумодавом ячейкового образа [`CleanedPhotoMosaic`] (DN8).
+#[derive(Debug, Clone, Copy)]
+pub struct DevelopCleanedRequest<'a> {
+    /// Очищенная мозаика `RGBA16F` (DN 0..1024, покрывает полезную область кадра от `(0, 0)`).
+    pub cleaned: &'a CleanedPhotoMosaic,
+    /// Параметры обработки (цветовые матрицы, тон, виньетирование для белого точки); баланс/виньетирование уже в ячейках.
+    pub params: &'a IspParams,
+    /// Область снимка в КООРДИНАТАХ ПОЛЕЗНОЙ ОБЛАСТИ (`0..cleaned.valid_size()`).
+    pub crop_in_valid: PixelRect,
+    /// Нужна ли копия в память процессора.
+    pub readback: RgbaReadback,
+    /// Поворот снимка по часовой стрелке (`StillFrameFacts::rotation`).
+    pub rotation: StillRotation,
+    /// Переворот пикселей основной картинки (зеркало).
     pub flip: PixelFlip,
 }
 

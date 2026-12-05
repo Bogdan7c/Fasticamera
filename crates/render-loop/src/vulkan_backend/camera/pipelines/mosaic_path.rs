@@ -91,6 +91,10 @@ impl MosaicPathState {
         self.denoise.sync_mode(mode, alignment);
     }
 
+    pub(super) fn denoise_gyro_ring(&self) -> Option<std::sync::Arc<shell_contract::motion::MotionRing>> {
+        self.denoise.gyro_ring()
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "готовит движение и факты шумодава до записи кадра"

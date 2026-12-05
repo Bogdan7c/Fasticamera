@@ -383,5 +383,7 @@ fn facts_from_passport(frame: &Value, camera_id: &str, size: PixelSize) -> Still
         lens_shading: AppliedLensShading::NotApplied(LensShadingNotAppliedReason::NotCalibrated),
         mirror: Default::default(),
         media_folder: Default::default(),
+        runup: Default::default(),
+        dng_samples: Default::default(),
     }
 }

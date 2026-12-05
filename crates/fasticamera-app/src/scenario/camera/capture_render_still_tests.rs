@@ -92,3 +92,30 @@ fn gpu_creation_cost_reaches_the_capture_details() {
     assert_eq!(detail["step_cpu"]["gpu_creation"]["count"], 1);
     assert_eq!(detail["step_cpu"]["gpu_creation"]["max_ms"], 85.5);
 }
+
+#[test]
+fn denoise_delta_counts_only_this_run_and_preserves_denoise_wall() {
+    let mut before = StillDiagnostics::default();
+    before.denoise.runup_full = 2;
+    before.denoise.cleaned_dng_exported = 1;
+
+    let mut after = before.clone();
+    after.denoise.runup_full += 3;
+    after.denoise.runup_short += 1;
+    after.denoise.runup_skipped_flash += 1;
+    after.denoise.cleaned_dng_exported += 1;
+    after.denoise.denoise_wall.observe(18.5);
+
+    let delta = StillDiagnosticsDelta::between(&before, &after);
+    assert_eq!(delta.denoise.runup_full, 3);
+    assert_eq!(delta.denoise.runup_short, 1);
+    assert_eq!(delta.denoise.runup_skipped_flash, 1);
+    assert_eq!(delta.denoise.cleaned_dng_exported, 1);
+    assert_eq!(delta.denoise.denoise_wall.count, 1);
+    assert_eq!(delta.denoise.denoise_wall.max_ms, 18.5);
+
+    // При перезапуске бэкенда (`after` < `before`) насыщающее вычитание не даёт переполнений.
+    let restarted = StillDiagnosticsDelta::between(&after, &StillDiagnostics::default());
+    assert_eq!(restarted.denoise.runup_full, 0);
+    assert_eq!(restarted.denoise.cleaned_dng_exported, 0);
+}

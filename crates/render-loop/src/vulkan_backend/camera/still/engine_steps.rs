@@ -17,16 +17,17 @@ use still_contract::frame_choice::{FrameChoice, NoFrameReason};
 
 use super::choice::{PickDetail, ShownAt, TranslatedPick, translate_pick};
 use super::engine::StillEngine;
-use super::entry::{DevelopInputs, EstimateBasis, PickPlan, Stage, StillEntry, StillOutcome};
+use super::entry::{DevelopInputs, EstimateBasis, PickPlan, Stage, StillCapturePayload, StillEntry, StillOutcome};
 use super::facts::{FactsRefusal, applied_lens_shading, build_facts};
-use super::feed::ShownContent;
-use super::gpu::{CapturePoll, DevelopProgress, DevelopStart, StillGpu};
+use super::feed::{FrameStillParams, ShownContent};
+use super::gpu::{CapturePoll, DevelopCleanedStart, DevelopProgress, DevelopStart, StillGpu};
 use super::present_log::{PressResolution, Unprovable};
 use super::step_timing::StillStep;
 use crate::config::lens_shading_control_of;
 use crate::vulkan_backend::camera::isp_params::{IspParamsCache, ParamsOutcome};
-use raw_frame_stream::RingPickRequest;
+use raw_frame_stream::{RawFrameLease, RingPickRequest};
 use std::time::Instant;
+use still_contract::denoise::StillDenoiseMode;
 
 /// Что с GPU снимков перед копированием.
 pub(super) enum GpuReadiness {
@@ -49,6 +50,7 @@ impl<G: StillGpu> StillEngine<G> {
             let now = engine.clock.now();
             engine.timed(StillStep::Choosing, |engine| engine.step_choosing(now));
             engine.timed(StillStep::Choosing, |engine| engine.step_flash_frames(now));
+            engine.timed(StillStep::Denoise, |engine| engine.step_denoise_poll(now));
             engine.timed(StillStep::CapturePoll, |engine| engine.step_capture_poll(now));
             engine.timed(StillStep::CaptureStart, StillEngine::step_capture_start);
             engine.step_target_timeouts(now);
@@ -165,10 +167,12 @@ impl<G: StillGpu> StillEngine<G> {
 
     // ---- копия RAW ----
 
-    /// Занят ли слот копии RAW: одна копия за раз (память), её ведёт GPU или запись в стадии `Capturing`.
+    /// Занят ли слот копии RAW или шага шумодава: один захват/разбег за раз (память и лизинги).
     pub(super) fn capture_slot_busy(&self) -> bool {
-        self.gpu.as_ref().is_some_and(StillGpu::capture_in_flight)
-            || self.any_in_stage(|stage| matches!(stage, Stage::Capturing { .. }))
+        self.gpu
+            .as_ref()
+            .is_some_and(|gpu| gpu.capture_in_flight() || gpu.denoise_in_flight())
+            || self.any_in_stage(|stage| matches!(stage, Stage::Capturing { .. } | Stage::Denoising(_)))
     }
 
     /// Готов ли GPU снимков к копии ДО того, как кадр изъят из кольца (изымать кадр, который некуда копировать,
@@ -204,23 +208,27 @@ impl<G: StillGpu> StillEngine<G> {
             GpuReadiness::Busy => return Some(entry),
             GpuReadiness::Unavailable(reason) => return self.refuse_capture_gpu(entry, &reason),
         }
-        let pick = translate_pick(self.ring.pick(plan.request), plan.shown_at);
-        let (lease, choice, detail) = match pick {
-            TranslatedPick::Frame { lease, choice, detail } => (lease, choice, detail),
-            TranslatedPick::NoFrame { reason, detail } => {
-                self.count_no_frame(reason, detail);
-                self.finish(entry, StillOutcome::NotSecured(reason));
-                return None;
+        if entry.plan.denoise.mode == StillDenoiseMode::Off {
+            let pick = translate_pick(self.ring.pick(plan.request), plan.shown_at);
+            let (lease, choice, detail) = match pick {
+                TranslatedPick::Frame { lease, choice, detail } => (lease, choice, detail),
+                TranslatedPick::NoFrame { reason, detail } => {
+                    self.count_no_frame(reason, detail);
+                    self.finish(entry, StillOutcome::NotSecured(reason));
+                    return None;
+                }
+            };
+            self.count_choice(&choice, detail);
+            if let FrameChoice::ShownAtPress { shown_at, .. } = &choice {
+                // Обе метки — `MONOTONIC` (нажатие и первый показ кадра): вычитание корректно. Метку сенсора (`BOOTTIME`)
+                // с ними не смешиваем никогда.
+                let after_shown_ms = (entry.plan.press.at.as_nanos() - shown_at.as_nanos()) as f64 / 1_000_000.0;
+                self.counters.exact_press_after_shown.observe(after_shown_ms);
             }
-        };
-        self.count_choice(&choice, detail);
-        if let FrameChoice::ShownAtPress { shown_at, .. } = &choice {
-            // Обе метки — `MONOTONIC` (нажатие и первый показ кадра): вычитание корректно. Метку сенсора (`BOOTTIME`)
-            // с ними не смешиваем никогда.
-            let after_shown_ms = (entry.plan.press.at.as_nanos() - shown_at.as_nanos()) as f64 / 1_000_000.0;
-            self.counters.exact_press_after_shown.observe(after_shown_ms);
+            self.launch_capture(entry, lease, choice, Stage::AwaitingCapture(plan))
+        } else {
+            self.start_capture_with_denoise(entry, plan)
         }
-        self.launch_capture(entry, lease, choice, Stage::AwaitingCapture(plan))
     }
 
     /// Общая часть запуска копии для выбранного кадра (обычный снимок и кадр со вспышкой): GPU под поток кадра,
@@ -229,7 +237,7 @@ impl<G: StillGpu> StillEngine<G> {
     pub(super) fn launch_capture(
         &mut self,
         mut entry: StillEntry<G>,
-        lease: raw_frame_stream::RawFrameLease,
+        lease: RawFrameLease,
         choice: FrameChoice,
         retry: Stage<G>,
     ) -> Option<StillEntry<G>> {
@@ -248,8 +256,8 @@ impl<G: StillGpu> StillEngine<G> {
                 return self.refuse_capture_gpu(entry, &reason);
             }
         }
-        let prepared = self.prepare_frame(&entry, &lease, choice);
-        let (facts, params) = match prepared {
+        let prepared = self.prepare_frame_with_feed(&entry, &lease, choice);
+        let (facts, params, _) = match prepared {
             Ok(prepared) => prepared,
             Err(refusal) => {
                 lease.release_unused();
@@ -257,6 +265,17 @@ impl<G: StillGpu> StillEngine<G> {
                 return None;
             }
         };
+        self.launch_raw_capture_prepared(entry, lease, facts, params)
+    }
+
+    /// Запускает сырую копию RAW для уже подготовленных фактов и параметров кадра.
+    pub(super) fn launch_raw_capture_prepared(
+        &mut self,
+        mut entry: StillEntry<G>,
+        lease: RawFrameLease,
+        facts: Box<still_contract::shot::StillFrameFacts>,
+        params: Box<IspParamsCache>,
+    ) -> Option<StillEntry<G>> {
         let Some(gpu) = self.gpu.as_mut() else {
             lease.release_unused();
             return self.refuse_capture_gpu(entry, "GPU снимков потерян");
@@ -281,22 +300,29 @@ impl<G: StillGpu> StillEngine<G> {
         }
     }
 
-    fn refuse_capture_gpu(&mut self, entry: StillEntry<G>, reason: &str) -> Option<StillEntry<G>> {
+    pub(super) fn refuse_capture_gpu(&mut self, entry: StillEntry<G>, reason: &str) -> Option<StillEntry<G>> {
         tracing::warn!(target: super::LOG_TARGET, reason, "GPU снимков недоступен");
         self.counters.refusals.gpu_unavailable += 1;
         self.finish(entry, StillOutcome::NotSecured(NoFrameReason::CaptureFailed));
         None
     }
 
-    /// Факты кадра и параметры ISP снимка. Отказ — «кадра нет» (до захвата, затвор не освобождался).
-    fn prepare_frame(
+    /// Факты кадра и параметры ISP снимка (включая исходные `white`/`gain` для разбега).
+    pub(super) fn prepare_frame_with_feed(
         &mut self,
         entry: &StillEntry<G>,
-        lease: &raw_frame_stream::RawFrameLease,
+        lease: &RawFrameLease,
         choice: FrameChoice,
-    ) -> Result<(Box<still_contract::shot::StillFrameFacts>, Box<IspParamsCache>), NoFrameReason> {
+    ) -> Result<
+        (
+            Box<still_contract::shot::StillFrameFacts>,
+            Box<IspParamsCache>,
+            FrameStillParams,
+        ),
+        NoFrameReason,
+    > {
         let passport = lease.passport();
-        let params = match choice {
+        let frame_params = match choice {
             // Кадр со вспышкой проявляется параметрами плана движка камеры и белой светодиода, а не записью показа.
             FrameChoice::FlashFrame { shot, .. } => self.flash_frame_params(shot, passport)?,
             FrameChoice::ShownAtPress { .. } | FrameChoice::Substituted { .. } => {
@@ -321,7 +347,8 @@ impl<G: StillGpu> StillEngine<G> {
             .with_look(Arc::new(entry.plan.look.clone()));
         // Лог вида снимка (14o): разбор сверяет его со строкой нажатия приложения.
         super::look_log::log_still_render(entry.plan.tone_base, &entry.plan.look);
-        let decision = cache.prepare_with_exposure_gain(passport, params.white, params.gain, DisplayGamut::Srgb);
+        let decision =
+            cache.prepare_with_exposure_gain(passport, frame_params.white, frame_params.gain, DisplayGamut::Srgb);
         let resolved = match decision.outcome {
             ParamsOutcome::Resolved | ParamsOutcome::Unchanged => cache.current(),
             ParamsOutcome::ReusedAfterFailure(_) | ParamsOutcome::Unavailable(_) => None,
@@ -331,7 +358,7 @@ impl<G: StillGpu> StillEngine<G> {
             return Err(NoFrameReason::FrameUnusable);
         };
         let facts = applied_lens_shading(&isp_params.lens_shading)
-            .and_then(|lens_shading| build_facts(&entry.plan, passport, choice, &params, lens_shading));
+            .and_then(|lens_shading| build_facts(&entry.plan, passport, choice, &frame_params, lens_shading));
         let facts = match facts {
             Ok(facts) => facts,
             Err(refusal) => {
@@ -345,10 +372,11 @@ impl<G: StillGpu> StillEngine<G> {
                 return Err(NoFrameReason::FrameUnusable);
             }
         };
-        Ok((Box::new(facts), Box::new(cache)))
+        Ok((Box::new(facts), Box::new(cache), frame_params))
     }
 
-    fn count_no_frame(&mut self, reason: NoFrameReason, detail: PickDetail) {
+    /// Считает отказ выбора кадра.
+    pub(super) fn count_no_frame(&mut self, reason: NoFrameReason, detail: PickDetail) {
         let picks = &mut self.counters.picks;
         match (reason, detail) {
             (NoFrameReason::RingDisabled, _) => picks.no_frame_ring_disabled += 1,
@@ -369,7 +397,8 @@ impl<G: StillGpu> StillEngine<G> {
         }
     }
 
-    fn count_choice(&mut self, choice: &FrameChoice, detail: PickDetail) {
+    /// Считает выбор кадра.
+    pub(super) fn count_choice(&mut self, choice: &FrameChoice, detail: PickDetail) {
         use still_contract::frame_choice::SubstitutionReason as Reason;
         let picks = &mut self.counters.picks;
         match choice {
@@ -470,7 +499,11 @@ impl<G: StillGpu> StillEngine<G> {
         let deadline = self.clock.now() + Duration::from_millis(u64::from(self.config.target_timeout_ms));
         entry.stage = Stage::AwaitingTarget {
             deadline,
-            inputs: DevelopInputs { raw, facts, params },
+            inputs: DevelopInputs {
+                payload: StillCapturePayload::Raw(raw),
+                facts,
+                params,
+            },
         };
         Some(entry)
     }
@@ -531,14 +564,32 @@ impl<G: StillGpu> StillEngine<G> {
             return None;
         };
         let begin_started = self.clock.now();
-        let started = gpu.develop_start(DevelopStart {
-            raw: &inputs.raw,
-            params: isp_params,
-            crop: inputs.facts.crop,
-            readback,
-            rotation: inputs.facts.rotation,
-            flip: inputs.facts.primary_pixel_flip(),
-        });
+        let started = match &inputs.payload {
+            StillCapturePayload::Raw(raw) => gpu.develop_start(DevelopStart {
+                raw,
+                params: isp_params,
+                crop: inputs.facts.crop,
+                readback,
+                rotation: inputs.facts.rotation,
+                flip: inputs.facts.primary_pixel_flip(),
+            }),
+            StillCapturePayload::Denoised(cleaned) => {
+                let valid = inputs.facts.stream.valid_area;
+                let crop_in_valid = camera_contract::geometry::PixelRect {
+                    left: inputs.facts.crop.left.saturating_sub(valid.left),
+                    top: inputs.facts.crop.top.saturating_sub(valid.top),
+                    size: inputs.facts.crop.size,
+                };
+                gpu.develop_start_cleaned(DevelopCleanedStart {
+                    cleaned,
+                    params: isp_params,
+                    crop_in_valid,
+                    readback,
+                    rotation: inputs.facts.rotation,
+                    flip: inputs.facts.primary_pixel_flip(),
+                })
+            }
+        };
         self.record_step_cpu(StillStep::DevelopBegin, begin_started);
         match started {
             Ok(()) => {
@@ -654,7 +705,8 @@ impl<G: StillGpu> StillEngine<G> {
             if gpu.serves(stream) {
                 return GpuReadiness::Ready;
             }
-            if gpu.capture_in_flight() || gpu.develop_in_flight() || gpu.present_in_flight() {
+            if gpu.capture_in_flight() || gpu.denoise_in_flight() || gpu.develop_in_flight() || gpu.present_in_flight()
+            {
                 return GpuReadiness::Busy;
             }
         }
@@ -668,7 +720,8 @@ impl<G: StillGpu> StillEngine<G> {
         let made = (self.maker)(stream);
         self.record_step_cpu(StillStep::GpuCreation, creation_started);
         match made {
-            Ok(gpu) => {
+            Ok(mut gpu) => {
+                gpu.set_gyro_ring(self.gyro_ring.clone());
                 self.counters.gpu_created += 1;
                 self.gpu = Some(gpu);
                 GpuReadiness::Ready

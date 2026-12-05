@@ -54,7 +54,7 @@ pub enum InboxEvent {
     UiOverlay(UiOverlayCommand),
     /// Команда снимка (сессия 14): начать снимок или передать цель кодера. Не схлопывается. Если поток уже
     /// завершён, команда уничтожается при доставке (`ReceiverGone`): отправитель сам завершает снимок.
-    Still(StillCommand),
+    Still(Box<StillCommand>),
     /// Команда измерительной пробы видео 06a: подключить или отсоединить `Surface` кодера.
     VideoProbe(VideoProbeCommand),
 }
@@ -181,7 +181,7 @@ impl RenderInbox {
     /// Передаёт команду снимка. Итог снимка придёт событием в приёмник из `StillCommand::Begin`;
     /// учёт команд — `RenderStatus::still_commands`.
     pub fn still_command(&self, command: StillCommand) -> InboxDelivery {
-        self.push(InboxEvent::Still(command))
+        self.push(InboxEvent::Still(Box::new(command)))
     }
 
     /// Передаёт команду видеопробы 06a; итог — `RenderStatus::video_probe_commands`.

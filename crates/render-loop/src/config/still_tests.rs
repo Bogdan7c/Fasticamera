@@ -10,6 +10,8 @@ fn defaults_are_valid_and_carry_the_owner_decisions() {
     // Решение 140: очередь ждущих снимков — 10; решение 137: одна полоса на кадр видоискателя.
     assert_eq!(config.queue_capacity, 10);
     assert_eq!(config.slices_per_frame, 1);
+    assert_eq!(config.denoise.runup_frames, 4);
+    assert_eq!(config.denoise.denoise_step_timeout_ms, 5_000);
     // Решение 150: без экрана снимки шагают с периодом кадра 60 Гц (решение 36) — темп тот же, что с экраном.
     assert_eq!(
         config.step_interval_without_display(),
@@ -129,4 +131,28 @@ fn flash_settings_have_validated_ranges_and_the_wait_covers_the_camera_worst_cas
             "{broken}"
         );
     }
+}
+
+#[test]
+fn denoise_config_validates_runup_and_timeout_bounds() {
+    let mut config = StillDevelopConfig::default();
+    config.denoise.runup_frames = 0;
+    assert_eq!(config.validate(), Ok(()));
+    config.denoise.runup_frames = MAX_STILL_DENOISE_RUNUP_FRAMES + 1;
+    assert!(matches!(
+        config.validate(),
+        Err(StillConfigError::OutOfRange {
+            field: "denoise.runup_frames",
+            ..
+        })
+    ));
+    config.denoise.runup_frames = 4;
+    config.denoise.denoise_step_timeout_ms = 0;
+    assert!(matches!(
+        config.validate(),
+        Err(StillConfigError::OutOfRange {
+            field: "denoise.denoise_step_timeout_ms",
+            ..
+        })
+    ));
 }

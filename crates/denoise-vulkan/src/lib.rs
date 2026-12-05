@@ -40,8 +40,9 @@ pub use fused::uniforms::{
     FUSED_UNIFORM_FRAME_TO_ANCHOR_VEC4_OFFSET,
 };
 pub use fused::{
-    FusedCreateError, FusedDenoiser, FusedDenoiserConfig, FusedMemoryBytes, FusedOutcome, FusedPipelineProfile,
-    FusedRawConfig, FusedRawFrame, FusedRawReport, InlineAlignPatch, InlineAlignmentHook, InlineAlignmentStage,
+    CleanedRaw16Exporter, FusedCreateError, FusedDenoiser, FusedDenoiserConfig, FusedMemoryBytes, FusedOutcome,
+    FusedPipelineProfile, FusedRawConfig, FusedRawFrame, FusedRawReport, FusedSpatialStage, InlineAlignPatch,
+    InlineAlignmentHook, InlineAlignmentStage, PendingCleanedRaw16, cleaned_dng_level_scale,
 };
 pub use hot_pixels::{HotPixelConfig, HotPixelCorrector, HotPixelCreateError, HotPixelGpuOutcome, HotPixelRefusal};
 pub use layout::{CountSample, HistoryPrecision};

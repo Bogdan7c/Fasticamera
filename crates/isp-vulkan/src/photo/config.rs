@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use still_contract::shot::StillRotation;
 
+use super::demosaic::PhotoDemosaic;
 use super::error::PhotoError;
 use super::thumbnail::ThumbnailPlan;
 use crate::lens_shading_map::LensShadingMapLimits;
@@ -56,6 +57,8 @@ pub struct PhotoConfig {
     pub workgroup_size: WorkgroupSizeConfig,
     /// Как выходной проход получает модель основы тона (умолчание — вариант пайплайна на модель).
     pub tone_model_specialization: ToneModelSpecialization,
+    /// Демозаик полосы проявления (умолчание — однопроходный `Hamilton–Adams 5×5`, DN83).
+    pub demosaic: PhotoDemosaic,
     /// Длинная сторона миниатюры снимка, пиксели: 16…1024 (решение 155). Миниатюра — маленькая копия для экрана
     /// камеры (кружок в углу), уменьшается на GPU внутри последней полосы проявки и уходит в обычную память.
     pub thumbnail_long_side_px: u32,
@@ -74,6 +77,7 @@ impl Default for PhotoConfig {
             slice_rows: 256,
             workgroup_size: DEFAULT_WORKGROUP_SIZE,
             tone_model_specialization: ToneModelSpecialization::default(),
+            demosaic: PhotoDemosaic::default(),
             thumbnail_long_side_px: DEFAULT_THUMBNAIL_LONG_SIDE_PX,
             lens_shading_map: LensShadingMapLimits::default(),
             look_lut: LookLutLimits::default(),

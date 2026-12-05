@@ -110,14 +110,24 @@ fn photo_group(inputs: &PageInputs<'_>) -> GroupContent {
     let settings = inputs.settings;
     let items = &text.items;
     // Пары «пункт словаря → строка» в порядке показа; из них же берётся список для сноски.
-    let mut shown: Vec<(SettingItem, RowContent)> = vec![(
-        SettingItem::PhotoFormat,
-        choice_row(
+    let mut shown: Vec<(SettingItem, RowContent)> = vec![
+        (
             SettingItem::PhotoFormat,
-            &items.photo_format,
-            labels::format_name(&text.values, settings.photo.format).to_owned(),
+            choice_row(
+                SettingItem::PhotoFormat,
+                &items.photo_format,
+                labels::format_name(&text.values, settings.photo.format).to_owned(),
+            ),
         ),
-    )];
+        (
+            SettingItem::DngMode,
+            choice_row(
+                SettingItem::DngMode,
+                &items.dng_mode,
+                labels::dng_mode_name(&text.values, settings.photo.dng_mode).to_owned(),
+            ),
+        ),
+    ];
     if inputs.config.heif_quality_row == HeifQualityRow::Shown {
         shown.push((
             SettingItem::HeifQuality,

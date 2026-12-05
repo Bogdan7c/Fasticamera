@@ -52,7 +52,7 @@ use crate::vulkan_backend::camera::denoise_runtime::ViewfinderDenoiseRuntime;
 mod frame_target;
 mod held;
 mod mosaic_path;
-mod motion_bridge;
+pub(in crate::vulkan_backend::camera) mod motion_bridge;
 #[cfg(test)]
 mod scope_frame_tests;
 mod scope_labels_publisher;
@@ -60,7 +60,7 @@ mod scope_pass;
 #[cfg(test)]
 mod screen_tests;
 mod ui_pass;
-mod viewfinder_denoise;
+pub(in crate::vulkan_backend::camera) mod viewfinder_denoise;
 
 pub use frame_target::FrameTarget;
 pub use held::ShowFrameAs;
@@ -233,6 +233,11 @@ impl CameraPipelines {
     /// Синхронизирует живые ресурсы шумодава и гироскопа с действующими настройками.
     pub fn sync_denoise_mode(&mut self, mode: ViewfinderDenoiseMode, alignment: ViewfinderDenoiseAlignment) {
         self.mosaic_path.sync_denoise_mode(mode, alignment);
+    }
+
+    /// Кольцо живой подписки гироскопа видоискателя (`None`, если шумодав выключен или датчик не запущен).
+    pub fn denoise_gyro_ring(&self) -> Option<std::sync::Arc<shell_contract::motion::MotionRing>> {
+        self.mosaic_path.denoise_gyro_ring()
     }
 
     /// Готовит движение и факты шумодава до записи командного буфера кадра.

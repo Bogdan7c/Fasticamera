@@ -330,6 +330,11 @@ impl PendingRawCapture {
     pub fn valid_area(&self) -> ValidArea {
         self.valid_area
     }
+
+    /// Буфер чтения только для compute-прохода в том же командном буфере (fallback пересветов Cleaned DNG).
+    pub fn buffer_read_only_binding(&self) -> Option<gpu_vulkan::compute::DescriptorResource> {
+        self.buffer.as_ref().map(HostReadbackBuffer::read_only_binding)
+    }
 }
 
 impl Drop for PendingRawCapture {

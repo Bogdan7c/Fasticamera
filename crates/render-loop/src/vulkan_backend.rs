@@ -33,6 +33,8 @@ pub use camera::{
 };
 pub use config::VulkanBackendConfig;
 
+use std::sync::Arc;
+
 use gpu_vulkan::context::{GpuContext, GpuContextConfig};
 use gpu_vulkan::device::DeviceProfile;
 use gpu_vulkan::error::GpuInitError;
@@ -132,6 +134,8 @@ pub struct VulkanDisplayBackend {
     still: Option<StillEngine<VulkanStillGpu>>,
     /// Профили и источник движения для продуктового шумодава видоискателя (сессия 09).
     denoise_runtime: ViewfinderDenoiseRuntime,
+    /// Общий runtime шумодава для фабрики GPU снимков (не зависит от порядка builder-вызовов).
+    shared_still_denoise_runtime: Arc<std::sync::Mutex<ViewfinderDenoiseRuntime>>,
     /// Жизненный сброс памяти шумодава, пришедший пока surface не была прикреплена.
     pending_denoise_reset: Option<denoise_model::MemoryResetCause>,
 }
@@ -297,14 +301,22 @@ impl VulkanDisplayBackend {
             scope_withdrawals: 0,
             still: None,
             denoise_runtime: ViewfinderDenoiseRuntime::default(),
+            shared_still_denoise_runtime: Arc::new(std::sync::Mutex::new(ViewfinderDenoiseRuntime::default())),
             pending_denoise_reset: None,
         })
     }
 
-    /// Передаёт бэкенду профили и источник движения для продуктового шумодава видоискателя (сессия 09).
+    /// Передаёт бэкенду профили и источник движения для продуктового шумодава видоискателя и снимков (сессии 09–10).
     #[must_use]
     pub fn with_denoise_runtime(mut self, runtime: ViewfinderDenoiseRuntime) -> Self {
-        self.denoise_runtime = runtime;
+        self.denoise_runtime = runtime.clone();
+        *self
+            .shared_still_denoise_runtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = runtime.clone();
+        if let Some(still) = self.still.as_mut() {
+            still.set_denoise_noise_table(runtime.noise_table);
+        }
         self
     }
 
@@ -345,7 +357,12 @@ impl VulkanDisplayBackend {
             return self;
         };
         let settings = VulkanStillSettings::from_config(&self.config.still, self.config.teardown_timeout);
-        let maker: GpuMaker<VulkanStillGpu> = VulkanStillGpu::maker(&self.context, settings, &feed.make_importer);
+        let maker: GpuMaker<VulkanStillGpu> = VulkanStillGpu::maker_with_denoise(
+            &self.context,
+            settings,
+            &feed.make_importer,
+            Arc::clone(&self.shared_still_denoise_runtime),
+        );
         self.still = Some(
             StillEngine::new(
                 self.config.still,
@@ -355,7 +372,8 @@ impl VulkanDisplayBackend {
                 maker,
                 Box::new(SystemStillClock),
             )
-            .with_look_model(std::sync::Arc::new(self.config.viewfinder.look_model.clone())),
+            .with_look_model(std::sync::Arc::new(self.config.viewfinder.look_model.clone()))
+            .with_denoise_noise_table(self.denoise_runtime.noise_table.clone()),
         );
         self
     }
@@ -677,12 +695,14 @@ impl DisplayBackend for VulkanDisplayBackend {
     }
 
     fn advance_stills(&mut self) {
+        let gyro_ring = self.attached.as_ref().and_then(AttachedDisplay::denoise_gyro_ring);
         let Some(still) = self.still.as_mut() else {
             return;
         };
         if let Some(feed) = self.attached.as_mut().and_then(AttachedDisplay::take_still_feed) {
             still.ingest_feed(feed);
         }
+        still.set_gyro_ring(gyro_ring);
         still.advance();
     }
 

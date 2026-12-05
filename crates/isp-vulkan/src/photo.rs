@@ -26,7 +26,9 @@
 //! * fence-ы и сабмиты: рендер. Этот модуль не ждёт GPU и не создаёт fence-ов.
 
 pub mod capture;
+pub mod cleaned_mosaic;
 mod config;
+pub mod demosaic;
 pub mod developed;
 pub mod developer;
 mod error;
@@ -36,18 +38,26 @@ mod pixels;
 pub mod quantize;
 mod slice_pushes;
 pub mod slicing;
+mod source_pass;
 mod targets;
 pub mod thumbnail;
 mod thumbnail_pass;
 pub mod timing;
 
 pub use self::capture::{PendingRawCapture, RawCapture, RawCapturer};
+pub use self::cleaned_mosaic::CleanedPhotoMosaic;
 pub use self::config::{PhotoConfig, ToneModelSpecialization};
-pub use self::developed::{DevelopRequest, DevelopedPhoto, DevelopmentStart, RgbaReadback, SliceOutcome};
+pub use self::demosaic::PhotoDemosaic;
+pub use self::developed::{
+    DevelopCleanedRequest, DevelopRequest, DevelopedPhoto, DevelopmentStart, RgbaReadback, SliceOutcome,
+};
 pub use self::developer::PhotoDeveloper;
 pub use self::error::PhotoError;
 pub use self::quantize::quantize_display_encoded;
-pub use self::slicing::{DEMOSAIC_HALO, DevelopmentPlan, SlicePlan, max_region_rows, plan_development};
+pub use self::slicing::{
+    DEMOSAIC_HALO, DevelopmentPlan, SlicePlan, max_region_rows, max_region_rows_for_halo, plan_development,
+    plan_development_with_halo,
+};
 pub use self::targets::DevelopTargets;
 pub use self::thumbnail::{ThumbnailOutcome, ThumbnailPlan, ThumbnailUnavailable, reference_thumbnail, rotated_size};
 pub use self::thumbnail_pass::ThumbnailTargets;

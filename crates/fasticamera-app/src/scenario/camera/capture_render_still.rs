@@ -4,7 +4,9 @@
 //! выбор кадра по видам и причинам замены, потеря GPU снимков, отказы до захвата, итоги. Это независимая от журнала
 //! выборов сверка: журнал говорит «что выбрано для каждого снимка», счётчики рендера — «что рендер учёл».
 
-use render_loop::still_diagnostics::{FlashStillCounters, StillDiagnostics, StillStepCpu};
+use render_loop::still_diagnostics::{
+    DurationStat, FlashStillCounters, StillDenoiseCounters, StillDiagnostics, StillStepCpu,
+};
 use serde::Serialize;
 
 /// Выбор кадра: приращения по видам.
@@ -59,6 +61,36 @@ impl FlashDelta {
     }
 }
 
+/// Счётчики шумодава снимков (сессия 10 `denoise`, DN8/DN9): что рендер учёл за прогон.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
+pub struct StillDenoiseDelta {
+    pub runup_full: u64,
+    pub runup_short: u64,
+    pub runup_skipped_zero: u64,
+    pub runup_skipped_flash: u64,
+    pub runup_skipped_empty_ring: u64,
+    pub runup_skipped_no_noise_model: u64,
+    pub cleaned_dng_exported: u64,
+    /// Полное время стенки шумодава — НАКОПЛЕННОЕ за жизнь бэкенда (как `step_cpu`).
+    pub denoise_wall: DurationStat,
+}
+
+impl StillDenoiseDelta {
+    fn between(before: &StillDenoiseCounters, after: &StillDenoiseCounters) -> Self {
+        let sub = |after: u64, before: u64| after.saturating_sub(before);
+        Self {
+            runup_full: sub(after.runup_full, before.runup_full),
+            runup_short: sub(after.runup_short, before.runup_short),
+            runup_skipped_zero: sub(after.runup_skipped_zero, before.runup_skipped_zero),
+            runup_skipped_flash: sub(after.runup_skipped_flash, before.runup_skipped_flash),
+            runup_skipped_empty_ring: sub(after.runup_skipped_empty_ring, before.runup_skipped_empty_ring),
+            runup_skipped_no_noise_model: sub(after.runup_skipped_no_noise_model, before.runup_skipped_no_noise_model),
+            cleaned_dng_exported: sub(after.cleaned_dng_exported, before.cleaned_dng_exported),
+            denoise_wall: after.denoise_wall,
+        }
+    }
+}
+
 /// Приращение диагностики снимков рендера.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
 pub struct StillDiagnosticsDelta {
@@ -82,6 +114,8 @@ pub struct StillDiagnosticsDelta {
     pub step_cpu: StillStepCpu,
     /// Снимки со вспышкой (14d).
     pub flash: FlashDelta,
+    /// Шумодав снимков и очищенные DNG (сессия 10 `denoise`).
+    pub denoise: StillDenoiseDelta,
 }
 
 impl StillDiagnosticsDelta {
@@ -156,6 +190,7 @@ impl StillDiagnosticsDelta {
             exact_press_after_shown_mean_ms: (shown_count > 0).then(|| shown_total_ms / shown_count as f64),
             step_cpu: after.step_cpu,
             flash: FlashDelta::between(&before.flash, &after.flash),
+            denoise: StillDenoiseDelta::between(&before.denoise, &after.denoise),
         }
     }
 }

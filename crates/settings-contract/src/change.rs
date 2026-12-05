@@ -7,7 +7,7 @@ use crate::exposure::{
     EvRange, EvStep, FlickerProtection, LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting,
 };
 use crate::look::StartupPreset;
-use crate::photo::{FrontMirror, PhotoFormat};
+use crate::photo::{DngModeSetting, FrontMirror, PhotoFormat};
 use crate::preserve::Preserve;
 use crate::quality::EncoderQuality;
 use crate::recorder::SeriesLength;
@@ -30,6 +30,8 @@ pub enum ApplyMoment {
 pub enum SettingItem {
     /// Формат фото.
     PhotoFormat,
+    /// Режим DNG (нетронутый / очищенный).
+    DngMode,
     /// Качество HEIF.
     HeifQuality,
     /// Зеркало фронталки.
@@ -89,6 +91,7 @@ impl SettingItem {
     pub const fn apply_moment(self) -> ApplyMoment {
         match self {
             Self::PhotoFormat
+            | Self::DngMode
             | Self::HeifQuality
             | Self::JpegQuality
             | Self::MirrorFront
@@ -123,6 +126,8 @@ impl SettingItem {
 pub enum SettingChange {
     /// Формат фото.
     PhotoFormat(PhotoFormat),
+    /// Режим DNG (нетронутый / очищенный).
+    DngMode(DngModeSetting),
     /// Качество HEIF.
     HeifQuality(EncoderQuality),
     /// Зеркало фронталки.
@@ -182,6 +187,7 @@ impl SettingChange {
     pub const fn item(&self) -> SettingItem {
         match self {
             Self::PhotoFormat(_) => SettingItem::PhotoFormat,
+            Self::DngMode(_) => SettingItem::DngMode,
             Self::HeifQuality(_) => SettingItem::HeifQuality,
             Self::MirrorFront(_) => SettingItem::MirrorFront,
             Self::Flicker(_) => SettingItem::Flicker,

@@ -12,6 +12,7 @@ use camera_contract::frame_passport::{FrameCaptureDetails, StreamPassport};
 use camera_contract::geometry::{PixelRect, PixelSize};
 use serde::Serialize;
 
+use crate::denoise::{DngSampleState, StillRunupOutcome};
 use crate::frame_choice::FrameChoice;
 use crate::lens_shading::AppliedLensShading;
 use crate::media_path::MediaRelativePath;
@@ -95,6 +96,10 @@ pub struct StillFrameFacts {
     pub mirror: MirrorState,
     /// Каталог снимка в хранилище (из плана): рабочий поток службы записи открывает по нему черновики.
     pub media_folder: MediaRelativePath,
+    /// Честный исход разбега шумодава по кольцу перед проявкой этого кадра.
+    pub runup: StillRunupOutcome,
+    /// Вид и шкала отсчётов [`RawSamples16`], подготовленных для записи DNG (нетронутые или очищенные).
+    pub dng_samples: DngSampleState,
 }
 
 impl StillFrameFacts {

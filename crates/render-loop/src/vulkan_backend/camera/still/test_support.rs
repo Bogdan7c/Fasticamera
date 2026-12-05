@@ -127,6 +127,7 @@ pub fn plan(id: u64, press_ms: i64) -> StillPlan {
         tone_base: look_contract::ToneBaseModel::Agx,
         media_folder: Default::default(),
         lens_shading: Default::default(),
+        denoise: Default::default(),
     }
 }
 

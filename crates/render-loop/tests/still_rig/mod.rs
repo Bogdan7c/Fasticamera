@@ -169,6 +169,7 @@ pub fn plan(id: u64, press: MonotonicNanos, outputs: StillOutputs) -> StillPlan 
         tone_base: look_contract::ToneBaseModel::Agx,
         media_folder: Default::default(),
         lens_shading: Default::default(),
+        denoise: Default::default(),
     }
 }
 

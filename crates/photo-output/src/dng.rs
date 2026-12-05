@@ -15,6 +15,7 @@ use std::io::Write;
 
 use camera_contract::frame_passport::StreamPassport;
 use camera_contract::geometry::PixelRect;
+use still_contract::denoise::DngSampleState;
 use still_contract::shot::{RawSamples16, StillFrameFacts};
 
 use crate::exif::{
@@ -87,6 +88,8 @@ const BLACK_LEVEL_DENOMINATOR: u32 = 1024;
 const DNG_VERSION: [u8; 4] = [1, 4, 0, 0];
 /// `DNGBackwardVersion` 1.1.0.0 (см. шапку модуля).
 const DNG_BACKWARD_VERSION: [u8; 4] = [1, 1, 0, 0];
+/// `DNGBackwardVersion` 1.2.0.0: тег `NoiseReductionApplied` в очищенном DNG описан с версии 1.2.0.0.
+const DNG_BACKWARD_VERSION_CLEANED: [u8; 4] = [1, 2, 0, 0];
 /// `DNGBackwardVersion` 1.3.0.0: нужен, когда в файле есть опкод `GainMap` версии 1.3.0.0.
 const DNG_BACKWARD_VERSION_WITH_OPCODES: [u8; 4] = opcodes::GAIN_MAP_OPCODE_VERSION;
 /// `CFALayout` = 1: прямоугольная сетка (DNG 1.7.1.0, CFALayout).
@@ -178,7 +181,30 @@ fn validate_inputs(inputs: &DngInputs<'_>) -> Result<(), DngError> {
             "цифровая подтяжка экспозиции не число".to_owned(),
         ));
     }
+    let _ = sample_level_scale(inputs)?;
     Ok(())
+}
+
+/// Множитель шкалы отсчётов DNG (`1` для нетронутого сенсорного DNG; `level_scale` для очищенного).
+fn sample_level_scale(inputs: &DngInputs<'_>) -> Result<u32, DngError> {
+    match inputs.facts.dng_samples {
+        DngSampleState::Untouched => Ok(1),
+        DngSampleState::Cleaned { level_scale } => {
+            if level_scale == 0 {
+                return Err(DngError::InvalidInput(
+                    "множитель шкалы очищенного DNG (level_scale) не может быть 0".to_owned(),
+                ));
+            }
+            let white = white_level(inputs);
+            let scale = u32::from(level_scale);
+            if white.checked_mul(scale).is_none_or(|scaled| scaled > 65_535) {
+                return Err(DngError::InvalidInput(format!(
+                    "уровень белого {white} × level_scale {scale} превышает 16 бит (65535)"
+                )));
+            }
+            Ok(scale)
+        }
+    }
 }
 
 /// Уровень белого: динамический из результата кадра, если HAL его дал (Camera2 рекомендует его для DNG),
@@ -240,6 +266,8 @@ fn build_ifd0(inputs: &DngInputs<'_>, rows_per_strip: u32) -> Result<Ifd, DngErr
 
     // Версии DNG и модель камеры.
     ifd.set(tags::DNG_VERSION, TiffValue::Byte(DNG_VERSION.to_vec()));
+    let scale = sample_level_scale(inputs)?;
+    let is_cleaned = matches!(facts.dng_samples, DngSampleState::Cleaned { .. });
     // Коррекция виньетирования, применённая к кадру, едет описанием; без неё список не пишется.
     let backward_version = match facts.lens_shading.grid() {
         Some(grid) => {
@@ -248,6 +276,7 @@ fn build_ifd0(inputs: &DngInputs<'_>, rows_per_strip: u32) -> Result<Ifd, DngErr
             ifd.set(tags::OPCODE_LIST_2, TiffValue::Undefined(list));
             DNG_BACKWARD_VERSION_WITH_OPCODES
         }
+        None if is_cleaned => DNG_BACKWARD_VERSION_CLEANED,
         None => DNG_BACKWARD_VERSION,
     };
     ifd.set(tags::DNG_BACKWARD_VERSION, TiffValue::Byte(backward_version.to_vec()));
@@ -265,9 +294,10 @@ fn build_ifd0(inputs: &DngInputs<'_>, rows_per_strip: u32) -> Result<Ifd, DngErr
     ifd.set(tags::CFA_PLANE_COLOR, TiffValue::Byte(vec![0, 1, 2]));
     ifd.set(tags::CFA_LAYOUT, TiffValue::short(CFA_LAYOUT_RECTANGULAR));
 
-    // Уровни: чёрный по позициям записанного изображения, белый.
-    let black_levels = cfa::apply_shift(black_levels_at_buffer_origin(inputs), positions);
-    let white = white_level(inputs);
+    // Уровни: чёрный по позициям записанного изображения, белый (оба масштабируются в очищенном DNG).
+    let black_levels =
+        cfa::apply_shift(black_levels_at_buffer_origin(inputs), positions).map(|level| level * f64::from(scale));
+    let white = white_level(inputs) * scale;
     let mut black_pairs = Vec::with_capacity(4);
     for level in black_levels {
         let pair = unsigned_rational(level, BLACK_LEVEL_DENOMINATOR)
@@ -308,7 +338,11 @@ fn build_ifd0(inputs: &DngInputs<'_>, rows_per_strip: u32) -> Result<Ifd, DngErr
         .ok_or_else(|| DngError::InvalidInput("цифровая подтяжка не выражается дробью".to_owned()))?;
     ifd.set(tags::BASELINE_EXPOSURE, TiffValue::SRational(vec![baseline]));
 
-    if let Some(profile) = facts.capture.color.noise_profile {
+    if is_cleaned {
+        // Очищенные отсчёты несут факт шумоподавления (`NoiseReductionApplied = 1/1`), а сырой профиль шума
+        // сенсора `NoiseProfile` намеренно опускается, чтобы внешний редактор не крутил повторно шумодав по нему.
+        ifd.set(tags::NOISE_REDUCTION_APPLIED, TiffValue::Rational(vec![(1, 1)]));
+    } else if let Some(profile) = facts.capture.color.noise_profile {
         match cfa::noise_profile_per_plane(&profile, buffer_quad) {
             Some(pairs) => {
                 ifd.set(tags::NOISE_PROFILE, TiffValue::Double(pairs.to_vec()));

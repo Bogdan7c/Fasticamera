@@ -25,6 +25,7 @@ fn assign<T: PartialEq>(slot: &mut T, value: T) -> ApplyEffect {
 pub(crate) fn apply_change(settings: &mut AppSettings, change: SettingChange) -> Result<ApplyEffect, SettingRejected> {
     Ok(match change {
         SettingChange::PhotoFormat(value) => assign(&mut settings.photo.format, value),
+        SettingChange::DngMode(value) => assign(&mut settings.photo.dng_mode, value),
         SettingChange::HeifQuality(value) => assign(&mut settings.photo.heif_quality, value),
         SettingChange::MirrorFront(value) => assign(&mut settings.photo.mirror_front, value),
         SettingChange::Flicker(value) => assign(&mut settings.exposure.flicker, value),

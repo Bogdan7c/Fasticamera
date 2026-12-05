@@ -1,6 +1,7 @@
 //! Слитый GPU-шумодав `HotPixels → Anchored CR5 → {Off | Bilateral 5×5 | ChromaOnlyHalfRes}`
 //! под Adreno 740 (`FusedDenoiser`, сессия `08b`, решения `DN81`–`DN82`).
 
+pub(crate) mod export_pipeline;
 pub(crate) mod inline_align;
 pub(crate) mod pipelines;
 mod plane_path;
@@ -8,6 +9,7 @@ mod raw_path;
 mod resources;
 mod rollback;
 mod spatial_pipelines;
+mod still_path;
 pub mod uniforms;
 
 use ash::vk;
@@ -37,8 +39,10 @@ use crate::anchored::AnchoredHistoryView;
 use crate::frame::{TemporalFrameFacts, TemporalRefusal};
 use crate::layout::ExtentError;
 
+pub use self::export_pipeline::{CleanedRaw16Exporter, PendingCleanedRaw16, cleaned_dng_level_scale};
 pub use self::inline_align::{InlineAlignPatch, InlineAlignmentHook, InlineAlignmentStage};
 pub use self::raw_path::{FusedRawConfig, FusedRawFrame, FusedRawReport};
+pub use self::still_path::FusedSpatialStage;
 
 /// Профиль набора компилируемых compute-пайплайнов [`FusedDenoiser`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

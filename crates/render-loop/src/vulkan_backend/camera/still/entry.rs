@@ -5,12 +5,15 @@
 //! забирает у неё приёмник событий. Повторно доставить итог нельзя по построению: записи уже нет. Если запись
 //! уничтожена, не получив итога (паника, ранний выход), `Drop` доставляет запасной итог и пишет ошибку в журнал.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Instant;
 
 use camera_contract::capture_result::SensorTimestamp;
 use camera_contract::flash::FlashShotId;
-use raw_frame_stream::RingPickRequest;
+use isp_model::color::chromaticity::Chromaticity;
+use isp_model::exposure::ExposureGain;
+use raw_frame_stream::{RawFrameLease, RingPickRequest};
 use still_contract::develop::{DevelopEvent, DevelopFailure, PrimaryTarget};
 use still_contract::frame_choice::NoFrameReason;
 use still_contract::plan::StillPlan;
@@ -39,13 +42,59 @@ pub struct PickPlan {
     pub shown_at: ShownAt,
 }
 
+/// Результат захвата/очистки кадра до стадии проявления.
+pub enum StillCapturePayload<G: StillGpu> {
+    /// Сырая копия кадра (`Off` или откат при отсутствии модели шума).
+    Raw(G::Raw),
+    /// Очищенная шумодавом мозаика (`Bilateral5x5` / `ChromaOnlyHalfRes`).
+    Denoised(G::Denoised),
+}
+
 /// Всё, что нужно проявлению снимка после захвата.
 pub struct DevelopInputs<G: StillGpu> {
-    /// Копия RAW снимка (живёт до конца проявления: GPU читает её полосами).
-    pub raw: G::Raw,
+    /// Копия RAW или очищенная мозаика (живёт до конца проявления: GPU читает её полосами).
+    pub payload: StillCapturePayload<G>,
     pub facts: Box<StillFrameFacts>,
     /// Параметры ISP снимка (кэш с посчитанными параметрами этого кадра).
     pub params: Box<IspParamsCache>,
+}
+
+/// Неотправленные лизинги разбега: при обычном/аварийном сбросе стадии безопасно возвращаются в кольцо.
+pub struct UnsubmittedDenoiseLeases {
+    /// Неотправленные предшественники из кольца (`старейший -> новейший`).
+    pub predecessors: VecDeque<RawFrameLease>,
+    /// Выбранный кадр снимка, ожидающий окончания разбега (`None`, когда уже передан GPU на финальный шаг).
+    pub chosen: Option<RawFrameLease>,
+}
+
+impl UnsubmittedDenoiseLeases {
+    /// Явно возвращает в кольцо все лизинги, которые ещё НЕ передавались GPU.
+    pub fn release_all(&mut self) {
+        while let Some(lease) = self.predecessors.pop_front() {
+            lease.release_unused();
+        }
+        if let Some(lease) = self.chosen.take() {
+            lease.release_unused();
+        }
+    }
+}
+
+impl Drop for UnsubmittedDenoiseLeases {
+    fn drop(&mut self) {
+        self.release_all();
+    }
+}
+
+/// Состояние многошагового шумодава снимка в очереди: ожидающие очереди GPU лизинги (не переданы GPU!).
+pub struct DenoiseRunState {
+    pub leases: UnsubmittedDenoiseLeases,
+    pub facts: Box<StillFrameFacts>,
+    pub params: Box<IspParamsCache>,
+    pub white: Chromaticity,
+    pub gain: ExposureGain,
+    pub next_sequence: u64,
+    pub step_deadline: Instant,
+    pub started: Instant,
 }
 
 /// Где снимок в очереди.
@@ -57,6 +106,8 @@ pub enum Stage<G: StillGpu> {
     AwaitingFlashFrame { shot: FlashShotId, deadline: Instant },
     /// Кадр определён, ждёт свободного копирования.
     AwaitingCapture(PickPlan),
+    /// Идёт разбег и финальный шаг шумодава снимка на GPU (активный лизинг — у GPU, остальные — в `DenoiseRunState`).
+    Denoising(DenoiseRunState),
     /// Копия RAW идёт на GPU (кадр уже изъят из кольца).
     Capturing {
         facts: Box<StillFrameFacts>,
@@ -101,7 +152,8 @@ impl<G: StillGpu> Stage<G> {
     /// нельзя просто выбросить, когда исход GPU неизвестен: их объекты остаются в учтённой утечке.
     pub fn holds_gpu_objects(&self) -> bool {
         match self {
-            Self::Capturing { .. }
+            Self::Denoising { .. }
+            | Self::Capturing { .. }
             | Self::AwaitingTarget { .. }
             | Self::AwaitingDevelop { .. }
             | Self::Developing { .. }
@@ -203,8 +255,13 @@ impl<G: StillGpu> StillEntry<G> {
 
     /// Намеренно оставляет объекты GPU записи в утечку (GPU не освободился: уничтожать память, которую ещё может
     /// писать GPU, нельзя; соглашение crate «лучше утечка, чем use-after-free»).
+    /// Неотправленные лизинги разбега (`Denoising`) GPU не видел — их можно безопасно вернуть в кольцо.
     pub fn leak_gpu_objects(&mut self) {
-        std::mem::forget(self.take_stage());
+        let mut stage = self.take_stage();
+        if let Stage::Denoising(state) = &mut stage {
+            state.leases.release_all();
+        }
+        std::mem::forget(stage);
     }
 
     /// Забирает стадию, оставляя [`Stage::Transit`]: так данные стадии переезжают в следующую по значению

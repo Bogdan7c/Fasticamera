@@ -25,6 +25,7 @@ use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::error::GpuError;
 use gpu_vulkan::gpu_timing::{GpuTimestamps, TimestampCollect, TimestampSpans, TimestampStage};
 
+use super::demosaic::PhotoDemosaic;
 use crate::quality::demosaic::MenonPass;
 
 /// Слот меток: проявитель один за раз.
@@ -37,8 +38,10 @@ pub enum PhotoGpuPoint {
     Start,
     /// Конец всех полос ДО образцовой (отрезок «до образца»).
     BeforeSample,
-    /// Уровни и баланс белого образцовой полосы.
+    /// Уровни и баланс белого (или распаковка очищенных ячеек) образцовой полосы.
     Levels,
+    /// Однопроходный демозаик `Hamilton–Adams 5×5` образцовой полосы (DN83).
+    HamiltonAdams,
     /// Один из восьми проходов Menon образцовой полосы.
     Demosaic(MenonPass),
     /// Вывод образцовой полосы (матрицы, охват, тон, OETF, квантование).
@@ -71,12 +74,33 @@ impl PhotoGpuPoint {
         Self::Finishing,
     ];
 
+    /// Метки в порядке записи для однопроходного `Hamilton–Adams 5×5`.
+    pub const ORDER_HA: [Self; 8] = [
+        Self::Start,
+        Self::BeforeSample,
+        Self::Levels,
+        Self::HamiltonAdams,
+        Self::Output,
+        Self::AfterSample,
+        Self::Thumbnail,
+        Self::Finishing,
+    ];
+
+    /// Порядок точек для выбранного демозаика.
+    pub fn order_for(demosaic: PhotoDemosaic) -> &'static [Self] {
+        match demosaic {
+            PhotoDemosaic::HamiltonAdams5x5 => &Self::ORDER_HA,
+            PhotoDemosaic::MenonReference => &Self::ORDER,
+        }
+    }
+
     /// Короткое имя (метка отрезка в журнале стенда).
     pub fn label(self) -> &'static str {
         match self {
             Self::Start => "start",
             Self::BeforeSample => "before_sample",
             Self::Levels => "levels",
+            Self::HamiltonAdams => "hamilton_adams",
             Self::Demosaic(pass) => pass.label(),
             Self::Output => "output",
             Self::AfterSample => "after_sample",
@@ -85,9 +109,9 @@ impl PhotoGpuPoint {
         }
     }
 
-    /// Номер точки в слоте меток.
-    fn index(self) -> usize {
-        Self::ORDER
+    /// Номер точки в активном наборе меток `order`.
+    fn index_in(self, order: &[Self]) -> usize {
+        order
             .iter()
             .position(|candidate| *candidate == self)
             .unwrap_or_default()
@@ -102,9 +126,18 @@ impl PhotoGpuPoint {
         }
     }
 
-    /// Имена отрезков для журнала стенда в порядке записи (без `Start`: у неё отрезка нет).
+    /// Имена отрезков для журнала стенда в порядке записи для эталонного Menon 2007 (без `Start`).
     pub fn span_labels() -> Vec<&'static str> {
-        Self::ORDER.iter().skip(1).map(|point| point.label()).collect()
+        Self::span_labels_for(PhotoDemosaic::MenonReference)
+    }
+
+    /// Имена отрезков для выбранного алгоритма демозаика (без `Start`).
+    pub fn span_labels_for(demosaic: PhotoDemosaic) -> Vec<&'static str> {
+        Self::order_for(demosaic)
+            .iter()
+            .skip(1)
+            .map(|point| point.label())
+            .collect()
     }
 }
 
@@ -155,13 +188,16 @@ impl SliceStep {
 /// Метки проявителя: пул запросов и номер образцовой полосы.
 pub(crate) struct PhotoGpuTimer {
     timestamps: GpuTimestamps,
+    order: &'static [PhotoGpuPoint],
 }
 
 impl PhotoGpuTimer {
-    pub(crate) fn new(context: &GpuContext) -> Result<Self, GpuError> {
-        let labels: Vec<&'static str> = PhotoGpuPoint::ORDER.iter().map(|point| point.label()).collect();
+    pub(crate) fn new(context: &GpuContext, demosaic: PhotoDemosaic) -> Result<Self, GpuError> {
+        let order = PhotoGpuPoint::order_for(demosaic);
+        let labels: Vec<&'static str> = order.iter().map(|point| point.label()).collect();
         Ok(Self {
             timestamps: GpuTimestamps::new(context, 1, &labels)?,
+            order,
         })
     }
 
@@ -191,7 +227,7 @@ impl PhotoGpuTimer {
     /// Пишет метку конца прохода.
     pub(crate) fn mark(&mut self, command_buffer: vk::CommandBuffer, point: PhotoGpuPoint) -> Result<(), GpuError> {
         self.timestamps
-            .record_point(command_buffer, SLOT, point.index(), point.stage())
+            .record_point(command_buffer, SLOT, point.index_in(self.order), point.stage())
     }
 
     /// Забирает метки; не ждёт GPU.
@@ -224,9 +260,12 @@ mod tests {
             assert!(!labels[..index].contains(label), "повтор метки {label}");
         }
         for (index, point) in PhotoGpuPoint::ORDER.iter().enumerate() {
-            assert_eq!(point.index(), index, "{}", point.label());
+            assert_eq!(point.index_in(&PhotoGpuPoint::ORDER), index, "{}", point.label());
         }
         assert_eq!(PhotoGpuPoint::span_labels().len(), PhotoGpuPoint::ORDER.len() - 1);
+        for (index, point) in PhotoGpuPoint::ORDER_HA.iter().enumerate() {
+            assert_eq!(point.index_in(&PhotoGpuPoint::ORDER_HA), index, "{}", point.label());
+        }
     }
 
     #[test]

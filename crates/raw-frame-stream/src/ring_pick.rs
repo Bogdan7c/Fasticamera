@@ -72,6 +72,19 @@ pub enum RingPick {
     Unavailable(RingUnavailableReason),
 }
 
+/// Итог [`SnapshotRingFrames::pick_with_predecessors`](crate::SnapshotRingFrames::pick_with_predecessors):
+/// выбранный кадр и до `max_predecessors` годных предшествующих кадров из кольца в хронологическом
+/// порядке (`старейший -> новейший`) для разбега шумодава снимка (сессия 10 `denoise`).
+///
+/// И `chosen`, и каждый элемент `predecessors` — отдельные доли `share()`; кольцо свои хранит.
+/// Потребитель обязан вернуть каждую долю явно.
+#[derive(Debug)]
+#[must_use = "выданные доли выбранного кадра и предшественников надо вернуть явно"]
+pub struct RingPickWithPredecessors {
+    pub chosen: RingPick,
+    pub predecessors: Vec<RawFrameLease>,
+}
+
 /// Итог [`SnapshotRingFrames::pick_flash_frame`](crate::SnapshotRingFrames::pick_flash_frame):
 /// поиск кадра разового запроса со вспышкой (14d) ТОЛЬКО по метке запроса.
 ///

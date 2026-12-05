@@ -18,11 +18,11 @@ mod saturation_support;
 use camera_contract::geometry::{PixelRect, PixelSize};
 use gpu_vulkan::saturation::{CancelToken, SaturationBench, SaturationError};
 use isp_model::image::DisplayGamut;
-use isp_vulkan::photo::{PhotoConfig, PhotoGpuPoint, RawCapturer, RgbaReadback};
+use isp_vulkan::photo::{PhotoConfig, PhotoDeveloper, PhotoGpuPoint, RawCapturer, RgbaReadback};
 use isp_vulkan::saturation::{
     SaturationWorkError, StillSaturation, StillSaturationConfig, synthesize_raw10, synthetic_raw10_holder,
 };
-use photo_support::{Placement, SourceFrame, SourceKind, capture, develop, developer_for, upload};
+use photo_support::{Placement, SourceFrame, SourceKind, capture, develop, upload};
 use saturation_support::viewfinder_support::{assert_no_validation_errors, gpu_context_or_skip};
 use saturation_support::{quality_params, quick_bench_config, run_quick, serialize_gpu_timing};
 
@@ -66,7 +66,7 @@ fn plain_image(context: &gpu_vulkan::context::GpuContext, config: &StillSaturati
     );
     let mut capturer = RawCapturer::new(context, &config.photo).unwrap();
     let raw = capture(context, &mut capturer, &gpu_frame);
-    let mut developer = developer_for(context, config.photo.slice_rows, config.frame_size.width);
+    let mut developer = PhotoDeveloper::new(context, &config.photo, config.frame_size.width).unwrap();
     let crop = PixelRect {
         left: 0,
         top: 0,
@@ -100,7 +100,7 @@ fn bench_developments_are_finished_with_thumbnails_and_match_the_plain_path() {
     assert_eq!((times.measured_frames, times.mismatched_frames), (frames, 0));
     assert_eq!(times.unmeasured_frames, 0);
     let labels: Vec<_> = times.passes.iter().map(|pass| pass.label).collect();
-    assert_eq!(labels, PhotoGpuPoint::span_labels());
+    assert_eq!(labels, PhotoGpuPoint::span_labels_for(config.photo.demosaic));
     for pass in &times.passes {
         let sampled_pass = pass.label != "before_sample" && pass.label != "after_sample";
         if sampled_pass {

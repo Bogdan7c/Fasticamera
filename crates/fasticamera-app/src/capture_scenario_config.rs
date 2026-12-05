@@ -5,6 +5,7 @@
 //! по самому факту вызова. Числа сроков — `[estimate]`: настоящие времена снимка замеряет 14c на телефоне.
 
 use serde::{Deserialize, Serialize};
+use settings_contract::{DenoiseModeSetting, DngModeSetting};
 
 /// Размер полного кадра сенсора основной камеры, по которому скрипт ПК сверяет размеры файлов 4:3 при 1×.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,6 +98,10 @@ pub struct CaptureScenarioConfig {
     /// сценария приходится на момент показа кадра, живой палец добавляет до периода кадра камеры (≈ 17–33 мс);
     /// 90 + 33 + запас на тик и джиттер часов ≈ 150. Это порог «без заметной задержки затвора», а не рекорд.
     pub max_press_to_frame_ms: f64,
+    /// Переопределение режима DNG для прогона сценария `capture` (`--dng-mode` в `device-smoke.sh`). `None` — текущее умолчание.
+    pub dng_mode: Option<DngModeSetting>,
+    /// Переопределение режима шумодава для прогона сценария `capture` (`--denoise-mode` в `device-smoke.sh`). `None` — текущее умолчание.
+    pub denoise_mode: Option<DenoiseModeSetting>,
 }
 
 impl Default for CaptureScenarioConfig {
@@ -112,6 +117,8 @@ impl Default for CaptureScenarioConfig {
             full_frame: FullFrameSize::default(),
             min_exact_frame_share: 0.9,
             max_press_to_frame_ms: 150.0,
+            dng_mode: None,
+            denoise_mode: None,
         }
     }
 }

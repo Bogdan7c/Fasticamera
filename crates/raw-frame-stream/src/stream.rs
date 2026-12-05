@@ -325,6 +325,17 @@ impl SnapshotRingFrames {
         self.hub.with_state(|state, _| state.pick_from_ring(request))
     }
 
+    /// Атомарный выбор целевого кадра и до `max_predecessors` годных предшественников для
+    /// разбега шумодава снимка (от старых к новым). Кольцо сохраняет свои доли.
+    pub fn pick_with_predecessors(
+        &self,
+        request: RingPickRequest,
+        max_predecessors: usize,
+    ) -> crate::ring_pick::RingPickWithPredecessors {
+        self.hub
+            .with_state(|state, _| state.pick_from_ring_with_predecessors(request, max_predecessors))
+    }
+
     /// Найти в кольце кадр разового запроса со вспышкой снимка `shot` (14d): строго по метке
     /// запроса, без замены другим кадром. Доля отдельная, её надо вернуть явно.
     pub fn pick_flash_frame(&self, shot: FlashShotId) -> FlashRingPick {

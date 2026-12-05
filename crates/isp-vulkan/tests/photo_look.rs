@@ -248,6 +248,7 @@ fn table_larger_than_the_developer_buffer_is_refused_by_begin_and_check_request_
     let crop = crop_in_buffer(gpu_frame.valid_area, 0, 0, 96, 80);
     let config = PhotoConfig {
         look_lut: LookLutLimits { max_size: 5 },
+        demosaic: isp_vulkan::photo::PhotoDemosaic::MenonReference,
         ..PhotoConfig::default()
     };
     let mut developer = PhotoDeveloper::new(&context, &config, 96).unwrap();

@@ -498,6 +498,8 @@ pub fn facts_for(id: StillId) -> Box<StillFrameFacts> {
         lens_shading: AppliedLensShading::NotApplied(LensShadingNotAppliedReason::NotCalibrated),
         mirror: Default::default(),
         media_folder: Default::default(),
+        runup: Default::default(),
+        dng_samples: Default::default(),
     })
 }
 

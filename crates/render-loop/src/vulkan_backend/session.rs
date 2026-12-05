@@ -526,6 +526,14 @@ impl AttachedDisplay {
         }
     }
 
+    /// Общее кольцо гироскопа живого видоискателя для шумодава снимков (без второй подписки на датчик).
+    pub(super) fn denoise_gyro_ring(&self) -> Option<std::sync::Arc<shell_contract::motion::MotionRing>> {
+        match &self.chain.as_ref()?.painter {
+            Painter::Camera { pipelines, .. } => pipelines.denoise_gyro_ring(),
+            Painter::TestPattern(_) => None,
+        }
+    }
+
     /// Диагностика видоискателя (`None` — показывается тестовый паттерн).
     pub(super) fn viewfinder_diagnostics(&mut self) -> Option<ViewfinderDiagnostics> {
         match &mut self.chain.as_mut()?.painter {

@@ -167,6 +167,14 @@ impl HostReadbackBuffer {
         }
     }
 
+    /// Привязка «только чтение» для следующего compute-прохода в том же командном буфере (после барьера compute->compute).
+    pub fn read_only_binding(&self) -> DescriptorResource {
+        DescriptorResource::ReadOnlyBuffer {
+            buffer: self.inner.buffer.handle(),
+            range_bytes: self.inner.size_bytes,
+        }
+    }
+
     /// Делает записи compute-шейдера видимыми хосту (после последней записи, до конца командного буфера).
     pub fn record_compute_write_to_host_read(&self, command_buffer: vk::CommandBuffer) {
         self.record_write_to_host_read(

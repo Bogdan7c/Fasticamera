@@ -116,6 +116,26 @@ fn apply_bumps_generation_by_one_and_value_is_visible_and_persisted() {
 }
 
 #[test]
+fn dng_mode_defaults_to_untouched_on_legacy_json_and_persists_cleaned() {
+    let legacy: settings_contract::AppSettings = serde_json::from_str("{}").expect("пустой JSON валиден");
+    assert_eq!(legacy.photo.dng_mode, settings_contract::DngModeSetting::Untouched);
+
+    let dir = TempDir::new("dng_mode");
+    let opened = open(dir.path());
+    let after = applied(
+        opened
+            .store
+            .apply(SettingChange::DngMode(settings_contract::DngModeSetting::Cleaned)),
+    );
+    assert_eq!(
+        after.settings.photo.dng_mode,
+        settings_contract::DngModeSetting::Cleaned
+    );
+    assert_eq!(opened.store.flush(), FlushOutcome::Completed);
+    assert_eq!(read_json(dir.path())["settings"]["photo"]["dng_mode"], json!("cleaned"));
+}
+
+#[test]
 fn reopen_in_same_directory_sees_applied_values() {
     let dir = TempDir::new("reopen");
     {

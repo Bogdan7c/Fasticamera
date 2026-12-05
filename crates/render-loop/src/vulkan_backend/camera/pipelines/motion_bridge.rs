@@ -25,7 +25,7 @@ use isp_vulkan::quality::{QualityError, StreamGeneration};
 use isp_vulkan::viewfinder::PreviewGridPlan;
 use motion_vulkan::{InlineAlignRequest, InlineAlignStatus, InlineAlignmentSession};
 use shell_contract::clock::BoottimeNanos;
-use shell_contract::motion::{GyroRequest, GyroSubscription, MotionSource, SensorRate};
+use shell_contract::motion::{GyroRequest, GyroSubscription, MotionRing, MotionSource, SensorRate};
 
 #[path = "motion_bridge_mapping.rs"]
 mod mapping;
@@ -48,7 +48,7 @@ const MAX_CONFIRMED_BASE_AGE_NS: i64 = 1_500_000_000;
 
 /// План встроенного GPU-совмещения, подготовленный на CPU и исполняемый внутри `record_frame`.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum InlineAlignPlan {
+pub(in crate::vulkan_backend::camera) enum InlineAlignPlan {
     Skip,
     AnchorOnly,
     Align {
@@ -61,7 +61,7 @@ pub(super) enum InlineAlignPlan {
 }
 
 /// Решение о движении и план встроенного GPU-совмещения, подготовленные на CPU до записи команд.
-pub(super) struct PreparedMotion {
+pub(in crate::vulkan_backend::camera) struct PreparedMotion {
     pub alignment: FrameAlignment,
     pub target_stamp: Option<FrameStamp>,
     /// Подтверждённый гироскопом перенос `target -> anchor` в координатах сенсора для следующего шага.
@@ -109,11 +109,13 @@ impl InlineAlignSet {
 }
 
 /// Владелец живой подписки гироскопа, `InlineAlignmentSession` и опорной базы шагового совмещения.
-pub(super) struct MotionBridge {
+pub(in crate::vulkan_backend::camera) struct MotionBridge {
     context: GpuContext,
     frame_slots: usize,
     motion_profile: Option<Arc<DeviceMotionProfile>>,
     motion_source: Option<Arc<dyn MotionSource>>,
+    /// Общее кольцо гироскопа видоискателя (используется снимком без повторного `start_gyro`).
+    external_gyro_ring: Option<Arc<MotionRing>>,
     motion_config: MotionConfig,
     gyro_sub: Option<GyroSubscription>,
     gyro_failed: bool,
@@ -130,7 +132,7 @@ pub(super) struct MotionBridge {
 }
 
 impl MotionBridge {
-    pub(super) fn new(
+    pub(in crate::vulkan_backend::camera) fn new(
         context: &GpuContext,
         frame_slots: usize,
         motion_profile: Option<Arc<DeviceMotionProfile>>,
@@ -141,6 +143,7 @@ impl MotionBridge {
             frame_slots,
             motion_profile,
             motion_source,
+            external_gyro_ring: None,
             motion_config: MotionConfig::default(),
             gyro_sub: None,
             gyro_failed: false,
@@ -155,8 +158,25 @@ impl MotionBridge {
         }
     }
 
+    /// Возвращает активное кольцо гироскопа (собственной подписки видоискателя или внешнее).
+    pub(in crate::vulkan_backend::camera) fn gyro_ring(&self) -> Option<Arc<MotionRing>> {
+        self.gyro_sub
+            .as_ref()
+            .map(|sub| Arc::clone(sub.ring()))
+            .or_else(|| self.external_gyro_ring.clone())
+    }
+
+    /// Передаёт общее кольцо гироскопа без создания второй подписки на `MotionSource`.
+    pub(in crate::vulkan_backend::camera) fn set_external_gyro_ring(&mut self, ring: Option<Arc<MotionRing>>) {
+        self.external_gyro_ring = ring;
+    }
+
     /// Синхронизирует живые ресурсы движения (гироскоп и встроенное GPU-совмещение) с режимом и политикой.
-    pub(super) fn sync_mode(&mut self, mode: ViewfinderDenoiseMode, policy: ViewfinderDenoiseAlignment) {
+    pub(in crate::vulkan_backend::camera) fn sync_mode(
+        &mut self,
+        mode: ViewfinderDenoiseMode,
+        policy: ViewfinderDenoiseAlignment,
+    ) {
         if !mode.is_enabled() {
             // При выключении шумодава останавливаем и гироскоп, и GPU-совмещение (0 мА, 0 байт VRAM после слотов).
             self.gyro_sub = None;
@@ -213,7 +233,7 @@ impl MotionBridge {
     }
 
     /// Сбрасывает опорный кадр и пирамиду при смене потока/камеры/сетки превью.
-    pub(super) fn invalidate_anchor(&mut self) {
+    pub(in crate::vulkan_backend::camera) fn invalidate_anchor(&mut self) {
         self.anchor_stamp = None;
         self.confirmed_base = None;
         self.gyro_base = None;
@@ -267,7 +287,7 @@ impl MotionBridge {
     }
 
     /// Чисто на CPU готовит предсказание гироскопа и план встроенного GPU-совмещения (без `vkWaitForFences`).
-    pub(super) fn prepare_alignment(
+    pub(in crate::vulkan_backend::camera) fn prepare_alignment(
         &mut self,
         passport: &RawFramePassport,
         stream_gen: StreamGeneration,
@@ -391,7 +411,7 @@ impl MotionBridge {
 
     /// Записывает пирамиду/решатель встроенного GPU-совмещения между Проходом 1 и Проходом 2 `FusedDenoiser`.
     /// Возвращает `(patch, recorded_anchor)`.
-    pub(super) fn record_inline_stage(
+    pub(in crate::vulkan_backend::camera) fn record_inline_stage(
         &mut self,
         stage: &InlineAlignmentStage,
         plan: &InlineAlignPlan,
@@ -473,7 +493,7 @@ impl MotionBridge {
     }
 
     /// Фиксирует опорный штамп при `Restarted` или сдвигает пошаговую базу гироскопа при `Folded`.
-    pub(super) fn commit_after_submit(
+    pub(in crate::vulkan_backend::camera) fn commit_after_submit(
         &mut self,
         restarted: bool,
         recorded_anchor: bool,
@@ -502,7 +522,8 @@ impl MotionBridge {
     }
 
     /// Откатывает состояние встроенного GPU-совмещения, если командный буфер слота не ушёл на GPU.
-    pub(super) fn note_frame_not_submitted(&mut self, slot: usize) {
+    #[allow(dead_code, reason = "общая граница сброса несостоявшегося сабмита")]
+    pub(in crate::vulkan_backend::camera) fn note_frame_not_submitted(&mut self, slot: usize) {
         if let Some(entry) = self.slot_meta.get_mut(slot) {
             *entry = None;
         }
@@ -533,7 +554,16 @@ impl MotionBridge {
     }
 
     /// Собирает GPU-тайминги и диагностику решателя после завершения fence слота, освобождая уходящие наборы.
-    pub(super) fn collect_slot(&mut self, slot: usize, stats: &mut DenoiseStats) {
+    pub(in crate::vulkan_backend::camera) fn collect_slot(&mut self, slot: usize, stats: &mut DenoiseStats) {
+        self.collect_slot_inner(slot, Some(stats));
+    }
+
+    /// То же для шумодава снимка без статистики видоискателя.
+    pub(in crate::vulkan_backend::camera) fn collect_slot_without_stats(&mut self, slot: usize) {
+        self.collect_slot_inner(slot, None);
+    }
+
+    fn collect_slot_inner(&mut self, slot: usize, stats: Option<&mut DenoiseStats>) {
         for set in &mut self.retiring_align {
             if set.slots_in_use.get(slot).copied().unwrap_or(false) {
                 set.slots_in_use[slot] = false;
@@ -555,7 +585,9 @@ impl MotionBridge {
         };
         match collect_res {
             Ok(report) => {
-                stats.note_alignment_time(report.gpu_time);
+                if let Some(stats) = stats {
+                    stats.note_alignment_time(report.gpu_time);
+                }
                 if let (Some(diag), Some(meta)) = (report.solver, meta)
                     && meta.anchor_generation == self.anchor_generation
                 {
@@ -591,7 +623,12 @@ impl MotionBridge {
         target: &FrameStamp,
         geometry: &CameraGeometry,
     ) -> Vec<shell_contract::motion::GyroSample> {
-        let Some(sub) = self.gyro_sub.as_ref() else {
+        let Some(ring) = self
+            .gyro_sub
+            .as_ref()
+            .map(GyroSubscription::ring)
+            .or(self.external_gyro_ring.as_ref())
+        else {
             return Vec::new();
         };
         let clock_ns = geometry.clock_offset().as_nanos();
@@ -605,7 +642,7 @@ impl MotionBridge {
             .saturating_add(clock_ns);
         let from = BoottimeNanos::from_nanos(anchor_start.saturating_sub(GYRO_WINDOW_MARGIN_NS));
         let to = BoottimeNanos::from_nanos(target_end.saturating_add(GYRO_WINDOW_MARGIN_NS));
-        sub.ring().samples_between(from, to)
+        ring.samples_between(from, to)
     }
 
     fn estimator_for(&mut self, passport: &RawFramePassport) -> Option<&MotionEstimator> {

@@ -447,6 +447,24 @@ class DeviceSmokeScenariosTest(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertNotIn("каталог артефактов", completed.stderr)
 
+    def test_capture_denoise_and_dng_mode_flags_reject_bad_values_and_other_scenarios(self) -> None:
+        for arguments in (
+            ("--dng-mode", "raw"),
+            ("--denoise-mode", "bm3d"),
+        ):
+            self.adb_log.write_text("", encoding="utf-8")
+            completed = self.run_smoke("capture", [], extra_arguments=arguments)
+            self.assertEqual(completed.returncode, 64, completed.stderr)
+            self.assertEqual(self.adb_log.read_text(encoding="utf-8"), "")
+        for arguments in (
+            ("--dng-mode", "cleaned"),
+            ("--denoise-mode", "chroma_only"),
+        ):
+            self.adb_log.write_text("", encoding="utf-8")
+            completed = self.run_smoke("viewfinder", [], extra_arguments=arguments)
+            self.assertEqual(completed.returncode, 64, completed.stderr)
+            self.assertEqual(self.adb_log.read_text(encoding="utf-8"), "")
+
 
 if __name__ == "__main__":
     unittest.main()

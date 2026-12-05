@@ -23,7 +23,9 @@ use std::time::Instant;
 
 use camera_contract::frame_passport::StreamPassport;
 use isp_model::look::model::LookModelSettings;
+use noise_model::DeviceNoiseTable;
 use raw_frame_stream::SnapshotRingFrames;
+use shell_contract::motion::MotionRing;
 use still_contract::develop::{DevelopFailure, PrimaryTargetOffer};
 use still_contract::frame_choice::NoFrameReason;
 
@@ -84,6 +86,10 @@ pub struct StillEngine<G: StillGpu> {
     pub(super) prewarm_failed_for: Option<Arc<StreamPassport>>,
     /// Есть ли у видоискателя surface: без неё опустевшая очередь освобождает GPU снимков (`engine_surface`).
     pub(super) surface: SurfaceLink,
+    /// Таблица модели шума устройства для проверки пригодности и разбега шумодава снимка.
+    pub(super) denoise_noise_table: Option<Arc<DeviceNoiseTable>>,
+    /// Общее кольцо живой подписки гироскопа видоискателя (обновляется из бэкенда перед `advance`).
+    pub(super) gyro_ring: Option<Arc<MotionRing>>,
     pub(super) counters: StillDiagnostics,
 }
 
@@ -93,6 +99,26 @@ impl<G: StillGpu> StillEngine<G> {
     pub fn with_look_model(mut self, look_model: Arc<LookModelSettings>) -> Self {
         self.look_model = look_model;
         self
+    }
+
+    /// Передаёт движку таблицу модели шума устройства (для проверки модели до старта разбега).
+    #[must_use]
+    pub fn with_denoise_noise_table(mut self, noise_table: Option<Arc<DeviceNoiseTable>>) -> Self {
+        self.denoise_noise_table = noise_table;
+        self
+    }
+
+    /// Обновляет таблицу модели шума устройства.
+    pub fn set_denoise_noise_table(&mut self, noise_table: Option<Arc<DeviceNoiseTable>>) {
+        self.denoise_noise_table = noise_table;
+    }
+
+    /// Передаёт общее кольцо гироскопа движку и живому GPU снимков.
+    pub fn set_gyro_ring(&mut self, ring: Option<Arc<MotionRing>>) {
+        self.gyro_ring = ring.clone();
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.set_gyro_ring(ring);
+        }
     }
 
     /// Движок поверх кольца снимков. GPU создаётся лениво через `maker`.
@@ -123,6 +149,8 @@ impl<G: StillGpu> StillEngine<G> {
             prewarm_failed_for: None,
             // До первой ленты видоискателя surface у движка не было: так честнее, чем «присоединена».
             surface: SurfaceLink::Detached,
+            denoise_noise_table: None,
+            gyro_ring: None,
             counters: StillDiagnostics::default(),
         }
     }

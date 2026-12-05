@@ -395,6 +395,16 @@ pub fn crop_in_buffer(valid_area: ValidArea, left: u32, top: u32, width: u32, he
 pub fn developer_for(context: &GpuContext, slice_rows: u32, max_width: u32) -> PhotoDeveloper {
     let config = PhotoConfig {
         slice_rows,
+        demosaic: isp_vulkan::photo::PhotoDemosaic::MenonReference,
+        ..PhotoConfig::default()
+    };
+    PhotoDeveloper::new(context, &config, max_width).unwrap()
+}
+
+pub fn ha_developer_for(context: &GpuContext, slice_rows: u32, max_width: u32) -> PhotoDeveloper {
+    let config = PhotoConfig {
+        slice_rows,
+        demosaic: isp_vulkan::photo::PhotoDemosaic::HamiltonAdams5x5,
         ..PhotoConfig::default()
     };
     PhotoDeveloper::new(context, &config, max_width).unwrap()

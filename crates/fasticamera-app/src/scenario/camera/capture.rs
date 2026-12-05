@@ -24,6 +24,7 @@ use camera_screen::tools::ToolId;
 use render_loop::still::StillCommandLog;
 use render_loop::still_diagnostics::StillDiagnostics;
 use render_loop::viewfinder::ViewfinderDiagnostics;
+use settings_contract::SettingChange;
 
 use super::capture_frame_timing::ClockBridge;
 use super::capture_observation::{CaptureObservation, LiveCounters, RenderFrameTiming, SubmitCounts, TimingSummaryMs};
@@ -38,7 +39,7 @@ use super::result_budget::finish_within_budget;
 use super::zoom_views::screen_shows_live_picture_of;
 use crate::camera_presentation::CameraPresentationObservation;
 use crate::camera_screen_input::{InputDelivery, ScreenInputInjector};
-use crate::camera_screen_service::CameraScreenPolicy;
+use crate::camera_screen_service::{CameraScreenPolicy, ScenarioSettingOutcome};
 use crate::capture_backend::CaptureMode;
 use crate::capture_scenario_config::CaptureScenarioConfig;
 use crate::clock_offset::monotonic_now;
@@ -46,6 +47,7 @@ use crate::gpu_services::RenderObservation;
 use crate::scenario::observing::{
     ObservedEvent, ObservingScenario, ScenarioContext, ScenarioStep, failed, stage_fields,
 };
+use crate::scenario::render_metrics::ValidationReportPart;
 use crate::still_phase_log::PhaseCursor;
 
 /// Чем занят прогон.
@@ -70,6 +72,7 @@ struct Stepping {
 struct RenderStillSnapshot {
     commands: StillCommandLog,
     diagnostics: Option<StillDiagnostics>,
+    validation: ValidationReportPart,
 }
 
 struct CaptureRun {
@@ -189,6 +192,26 @@ impl ObservingScenario for CaptureScenario {
                     .as_ref()
                     .is_some_and(|active| screen_shows_live_picture_of(frames, &active.camera));
                 if streaming && report.presence == camera_screen::CameraPresence::Live && live_on_screen {
+                    for change in [
+                        run.config.dng_mode.map(SettingChange::DngMode),
+                        run.config.denoise_mode.map(SettingChange::DenoiseMode),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        match context.camera_screen.apply_setting_for_scenario(change) {
+                            ScenarioSettingOutcome::Applied | ScenarioSettingOutcome::AlreadyInState => {}
+                            ScenarioSettingOutcome::Rejected(reason) => {
+                                return self.finish(context, Some(format!("настройка capture отвергнута: {reason:?}")));
+                            }
+                            ScenarioSettingOutcome::SettingsUnavailable => {
+                                return self.finish(
+                                    context,
+                                    Some("настройки приложения не подключены к экрану камеры".to_owned()),
+                                );
+                            }
+                        }
+                    }
                     run.phase = Phase::Settling { since: context.now };
                     context.emit_stage("capture_ready", stage_fields([]));
                     return ScenarioStep::Continue;
@@ -364,9 +387,10 @@ fn not_real_reason(mode: &CaptureMode) -> String {
 /// Учёт команд снимка и диагностика снимков в рендере; `None` — рендер недоступен.
 fn still_snapshot(context: &ScenarioContext<'_>) -> Option<RenderStillSnapshot> {
     match context.gpu.render.observe() {
-        RenderObservation::Live { status, .. } => Some(RenderStillSnapshot {
+        RenderObservation::Live { status, validation } => Some(RenderStillSnapshot {
             commands: status.still_commands,
             diagnostics: backend_still_diagnostics(&status),
+            validation: ValidationReportPart::of(&status, validation),
         }),
         RenderObservation::Unavailable { .. } => None,
     }
@@ -470,6 +494,7 @@ fn observation_of(
         ),
     };
     let input_failure = (run.input_refusals > 0).then(|| "канал входа экрана не принял вложение сценария".to_owned());
+    let validation = render_after.as_ref().map(|snapshot| snapshot.validation.clone());
     CaptureObservationReport {
         planned_steps: planned.len(),
         steps,
@@ -491,6 +516,7 @@ fn observation_of(
             (Some(before), Some(after)) => Some(StillDiagnosticsDelta::between(&before, &after)),
             _ => None,
         },
+        validation,
         full_frame: run.config.full_frame,
     }
 }

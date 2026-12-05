@@ -48,8 +48,8 @@ use super::scene::{SceneContent, check_raw10_size};
 use super::source::RawFrameHolder;
 use super::viewfinder::check_source_size;
 use crate::photo::{
-    DevelopRequest, PhotoConfig, PhotoDeveloper, PhotoGpuPoint, PhotoGpuTimingCollect, RawCapture, RawCapturer,
-    RgbaReadback, SliceOutcome, ThumbnailOutcome,
+    DevelopRequest, PhotoConfig, PhotoDemosaic, PhotoDeveloper, PhotoGpuPoint, PhotoGpuTimingCollect, RawCapture,
+    RawCapturer, RgbaReadback, SliceOutcome, ThumbnailOutcome,
 };
 
 /// Размер кольца журнала проходов (кадров).
@@ -94,7 +94,10 @@ impl Default for StillSaturationConfig {
     fn default() -> Self {
         Self {
             frame_size: STILL_FRAME_SIZE,
-            photo: PhotoConfig::default(),
+            photo: PhotoConfig {
+                demosaic: PhotoDemosaic::MenonReference,
+                ..PhotoConfig::default()
+            },
             rotation: StillRotation::None,
             readback: RgbaReadback::NotNeeded,
             frame_slots: 2,
@@ -210,7 +213,10 @@ impl StillSaturation {
             slot_developer: vec![None; config.frame_slots],
             last_image: None,
             last_thumbnail_digest: None,
-            times: PassTimeLog::new(&PhotoGpuPoint::span_labels(), PASS_LOG_CAPACITY_FRAMES),
+            times: PassTimeLog::new(
+                &PhotoGpuPoint::span_labels_for(config.photo.demosaic),
+                PASS_LOG_CAPACITY_FRAMES,
+            ),
             counters: StillCounters::default(),
             failure: FirstFailure::default(),
             _holder: holder,
@@ -284,7 +290,7 @@ impl StillSaturation {
             self.times.record_unmeasured_frame();
             return;
         };
-        let durations: Option<Vec<Duration>> = PhotoGpuPoint::span_labels()
+        let durations: Option<Vec<Duration>> = PhotoGpuPoint::span_labels_for(self.config.photo.demosaic)
             .iter()
             .map(|label| {
                 timings

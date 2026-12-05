@@ -181,6 +181,7 @@ fn full_settings_round_trip_with_non_default_values() {
             format: PhotoFormat::Jpeg,
             heif_quality: EncoderQuality::try_from(80).expect("80"),
             mirror_front: FrontMirror::LikePreview,
+            dng_mode: DngModeSetting::Cleaned,
         },
         timer: TimerSlots::try_from(TimerSlotsDraft {
             short: TimerSeconds::try_from(2).expect("2"),

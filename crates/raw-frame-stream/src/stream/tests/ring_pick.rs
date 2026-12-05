@@ -424,3 +424,97 @@ fn flash_pick_on_a_disabled_ring_reports_disabled_and_a_found_share_is_returned_
     );
     assert_eq!(ring.capacity(), 2);
 }
+
+#[test]
+fn pick_with_predecessors_returns_up_to_four_oldest_to_newest_and_leaves_ring_intact() {
+    let rig = rig_with_ring(8);
+    for ts in [1_000, 2_000, 3_000, 4_000, 5_000, 6_000, 7_000] {
+        publish_repeating(&rig, ts);
+    }
+    let ring = rig.stream.snapshot_ring();
+    let before = rig.stream.counters();
+    let pick = ring.pick_with_predecessors(RingPickRequest::ShownFrame(stamp(6_000)), 4);
+
+    let chosen_ts = match pick.chosen {
+        RingPick::Exact(lease) => {
+            let ts = lease.passport().sensor_timestamp.as_nanos();
+            lease.release_unused();
+            ts
+        }
+        other => panic!("ожидалось точное попадание, получено {other:?}"),
+    };
+    assert_eq!(chosen_ts, 6_000);
+
+    let pred_ts: Vec<i64> = pick
+        .predecessors
+        .into_iter()
+        .map(|lease| {
+            let ts = lease.passport().sensor_timestamp.as_nanos();
+            lease.release_unused();
+            ts
+        })
+        .collect();
+    assert_eq!(pred_ts, vec![2_000, 3_000, 4_000, 5_000]);
+
+    let counters = rig.stream.counters();
+    assert_eq!(counters.released_unused, before.released_unused + 5);
+    assert_eq!(counters.ring_picks_exact, before.ring_picks_exact + 1);
+    assert_eq!(
+        counters.ring_evicted, before.ring_evicted,
+        "выбор с разбегом не вытесняет кольцо"
+    );
+    let remaining: Vec<i64> = ring
+        .take_all()
+        .into_iter()
+        .map(|lease| lease.passport().sensor_timestamp.as_nanos())
+        .collect();
+    assert_eq!(remaining, vec![1_000, 2_000, 3_000, 4_000, 5_000, 6_000, 7_000]);
+}
+
+#[test]
+fn pick_with_predecessors_returns_fewer_on_short_ring_and_skips_ineligible_frames() {
+    let rig = rig_with_ring(8);
+    publish_repeating(&rig, 1_000);
+    publish_with_origin(&rig, 1_500, burst_origin());
+    publish_without_meta(&rig, 2_000);
+    publish_repeating(&rig, 2_500);
+    publish_with_origin(&rig, 3_000, RequestOrigin::FlashStill { shot: FlashShotId(9) });
+    publish_repeating(&rig, 4_000);
+
+    let ring = rig.stream.snapshot_ring();
+    let pick = ring.pick_with_predecessors(RingPickRequest::ShownFrame(stamp(4_000)), 4);
+    let chosen_ts = match pick.chosen {
+        RingPick::Exact(lease) => {
+            let ts = lease.passport().sensor_timestamp.as_nanos();
+            lease.release_unused();
+            ts
+        }
+        other => panic!("ожидалось точное попадание, получено {other:?}"),
+    };
+    assert_eq!(chosen_ts, 4_000);
+
+    let pred_ts: Vec<i64> = pick
+        .predecessors
+        .into_iter()
+        .map(|lease| {
+            let ts = lease.passport().sensor_timestamp.as_nanos();
+            lease.release_unused();
+            ts
+        })
+        .collect();
+    assert_eq!(pred_ts, vec![1_000, 2_500]);
+}
+
+#[test]
+fn pick_with_predecessors_returns_empty_predecessors_when_unavailable() {
+    let rig = rig_with_ring(4);
+    let pick = rig
+        .stream
+        .snapshot_ring()
+        .pick_with_predecessors(RingPickRequest::ShownFrame(stamp(1_000)), 4);
+    assert!(matches!(
+        pick.chosen,
+        RingPick::Unavailable(RingUnavailableReason::RingEmpty)
+    ));
+    assert!(pick.predecessors.is_empty());
+}

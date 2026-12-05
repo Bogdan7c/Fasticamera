@@ -435,6 +435,7 @@ pub fn report_of(records: super::capture_runner::RunnerRecords) -> super::captur
             ..RenderStillDelta::default()
         }),
         render_still_detail: None,
+        validation: None,
         full_frame: Default::default(),
     }
 }

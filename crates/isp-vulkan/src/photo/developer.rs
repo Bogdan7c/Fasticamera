@@ -30,52 +30,35 @@
 use std::sync::Arc;
 
 use ash::vk;
-use camera_contract::geometry::{PixelRect, PixelSize};
-use gpu_vulkan::compute::{BindingKind, BindingWrite};
+use camera_contract::geometry::PixelSize;
 use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::device_buffer::record_compute_pass_dependency;
-use gpu_vulkan::host_buffer::{HostBuffer, HostBufferUsage};
 use gpu_vulkan::host_readback::HostReadbackBuffer;
 use gpu_vulkan::one_shot_queue::{CompletedWork, SubmittedWork};
 use gpu_vulkan::rgba8_image::Rgba8StorageImage;
 use still_contract::mirror::PixelFlip;
 use still_contract::shot::Rgba8Image;
 
-use super::capture::RawCapture;
-use super::config::{PhotoConfig, ToneModelSpecialization};
-use super::developed::{DevelopRequest, DevelopedPhoto, DevelopmentStart, SliceOutcome};
+use super::config::PhotoConfig;
+use super::demosaic::PhotoDemosaicPipelines;
+use super::developed::{DevelopCleanedRequest, DevelopRequest, DevelopedPhoto, DevelopmentStart, SliceOutcome};
 use super::error::PhotoError;
 use super::finishing;
 use super::output_pass::OutputPasses;
 use super::pixels::{GpuPixels, seal_or_leak};
 use super::slice_pushes::SlicePushes;
-use super::slicing::{DevelopmentPlan, crop_outside, max_region_rows, plan_development};
+use super::slicing::{DevelopmentPlan, max_region_rows_for_halo};
+use super::source_pass::{
+    ActivePhotoSource, CommonDevelopTarget, JobUniformBuffers, PhotoDevelopInput, PhotoFrontPasses,
+    validate_and_plan_input,
+};
 use super::targets::DevelopTargets;
-use super::thumbnail::ThumbnailPlan;
 use super::thumbnail_pass::{ThumbnailJob, ThumbnailPass};
 use super::timing::{PhotoGpuPoint, PhotoGpuTimer, PhotoGpuTimingCollect, SliceStep};
-use crate::frame_style::{FrameStyleBuffers, check_style_fits};
-use crate::lens_shading_map::{LensShadingMapBuffer, check_lens_shading_step};
-use crate::quality::demosaic::{MenonPass, create_pass_pipelines};
-use crate::quality::frame_params::{
-    CfaCode, FRAME_PARAMETERS_BYTES, OutputWindowOrigin, SourceAddressing, check_supported, frame_parameter_bytes,
-};
-use crate::quality::pass::QualityPass;
+use crate::quality::frame_params::CfaCode;
 use crate::quality::planes::{LinearRgbPlanes, QualityPlanes};
 use crate::quality::stages::{OutputUniforms, output_binding_writes};
-use crate::shaders::blobs;
 use crate::tone_base::ToneBaseKind;
-
-/// Единственный слот наборов дескрипторов: проявление одно за раз.
-const SLOT: usize = 0;
-
-/// Привязки шейдера уровней: сырые отсчёты (чтение), uniform кадра, мозаика (запись), карта виньетирования.
-const LEVELS_BINDINGS: [BindingKind; 4] = [
-    BindingKind::ReadOnlyStorageBuffer,
-    BindingKind::UniformBuffer,
-    BindingKind::ReadWriteStorageBuffer,
-    BindingKind::ReadOnlyStorageBuffer,
-];
 
 /// Проявитель снимка. Живёт долго (пайплайны и плоскости создаются один раз); проявляет одну картинку за раз.
 pub struct PhotoDeveloper {
@@ -105,22 +88,16 @@ impl PhotoDeveloper {
         config.validate()?;
         let local = config.local_size()?;
         local.validate_for_device(context)?;
-        let planes = QualityPlanes::new(
+        let planes = PhotoDemosaicPipelines::allocate_planes(
             context,
+            config.demosaic,
             vk::Extent2D {
                 width: max_valid_width,
-                height: max_region_rows(config.slice_rows),
+                height: max_region_rows_for_halo(config.slice_rows, config.demosaic.halo()),
             },
         )?;
-        let menon = create_pass_pipelines(context, &planes, local, 1)?;
-        let levels = QualityPass::new(
-            context,
-            "isp-photo-levels",
-            blobs::PHOTO_LEVELS_COMP,
-            &LEVELS_BINDINGS,
-            local,
-            1,
-        )?;
+        let demosaic = PhotoDemosaicPipelines::new(context, config.demosaic, &planes, local)?;
+        let front = PhotoFrontPasses::new(context, local)?;
         let output = OutputPasses::new(context, local, config.tone_model_specialization)?;
         // Миниатюра необязательна: нет пайплайна — снимки проявляются без неё (причина — в `ThumbnailOutcome`).
         let thumbnail_pass = ThumbnailPass::new(context)
@@ -134,8 +111,8 @@ impl PhotoDeveloper {
                 timer: None,
                 thumbnail_pass,
                 output,
-                menon,
-                levels,
+                demosaic,
+                front,
                 planes,
                 config: *config,
                 max_valid_width,
@@ -144,43 +121,149 @@ impl PhotoDeveloper {
         })
     }
 
-    /// Начинает проявление: проверяет вход, строит план полос, выделяет картинку снимка (и буфер для JPEG по
+    /// Начинает проявление сырого кадра: проверяет вход, строит план полос, выделяет картинку снимка (и буфер для JPEG по
     /// запросу), привязывает ресурсы. GPU не трогает и команд не пишет.
     ///
     /// Ошибка не оставляет активной проявки. Пока проявка не завершена ([`Self::finish`]) или не отменена
     /// ([`Self::cancel`]), повторный `begin` — `Busy`.
     pub fn begin(&mut self, request: &DevelopRequest<'_>) -> Result<DevelopmentStart, PhotoError> {
-        // Сначала вход (те же отказы `Busy`/`InvalidInput`, что и раньше), только потом — выделение целей.
-        self.check_request(request)?;
+        let input = PhotoDevelopInput::Raw {
+            capture: request.raw,
+            crop_in_buffer: request.crop,
+        };
+        let target = CommonDevelopTarget {
+            params: request.params,
+            readback: request.readback,
+            rotation: request.rotation,
+            flip: request.flip,
+        };
+        self.begin_input(input, &target)
+    }
+
+    /// Начинает проявление из очищенного шумодавом ячейкового образа [`CleanedPhotoMosaic`](super::CleanedPhotoMosaic).
+    pub fn begin_cleaned(&mut self, request: &DevelopCleanedRequest<'_>) -> Result<DevelopmentStart, PhotoError> {
+        let input = PhotoDevelopInput::Cleaned {
+            mosaic: request.cleaned,
+            crop_in_valid: request.crop_in_valid,
+        };
+        let target = CommonDevelopTarget {
+            params: request.params,
+            readback: request.readback,
+            rotation: request.rotation,
+            flip: request.flip,
+        };
+        self.begin_input(input, &target)
+    }
+
+    fn begin_input(
+        &mut self,
+        input: PhotoDevelopInput<'_>,
+        target: &CommonDevelopTarget<'_>,
+    ) -> Result<DevelopmentStart, PhotoError> {
+        let crop_in_valid = self.check_input(input, target)?;
         let parts = self.parts_mut()?;
-        let thumbnail = parts.thumbnail_plan_for(request)?;
+        let thumbnail = parts.config.thumbnail_plan(crop_in_valid.size, target.rotation)?;
         let context = parts.context.clone();
-        let targets = DevelopTargets::allocate(&context, request.crop.size, request.readback, thumbnail)?;
-        self.begin_with_targets(request, targets)
+        let targets = DevelopTargets::allocate(&context, crop_in_valid.size, target.readback, thumbnail)?;
+        parts.begin(input, target, targets)
     }
 
     /// Проверяет запрос так же, как `begin` (занятость, параметры, область снимка, план полос), но ничего не
     /// выделяет и не меняет: вызывающий узнаёт об отказе ДО того, как закажет цели на другом потоке.
     pub fn check_request(&self, request: &DevelopRequest<'_>) -> Result<(), PhotoError> {
+        let input = PhotoDevelopInput::Raw {
+            capture: request.raw,
+            crop_in_buffer: request.crop,
+        };
+        let target = CommonDevelopTarget {
+            params: request.params,
+            readback: request.readback,
+            rotation: request.rotation,
+            flip: request.flip,
+        };
+        self.check_input(input, &target).map(|_| ())
+    }
+
+    /// Проверяет запрос из очищенной мозаики до выделения целей.
+    pub fn check_cleaned_request(&self, request: &DevelopCleanedRequest<'_>) -> Result<(), PhotoError> {
+        let input = PhotoDevelopInput::Cleaned {
+            mosaic: request.cleaned,
+            crop_in_valid: request.crop_in_valid,
+        };
+        let target = CommonDevelopTarget {
+            params: request.params,
+            readback: request.readback,
+            rotation: request.rotation,
+            flip: request.flip,
+        };
+        self.check_input(input, &target).map(|_| ())
+    }
+
+    fn check_input(
+        &self,
+        input: PhotoDevelopInput<'_>,
+        target: &CommonDevelopTarget<'_>,
+    ) -> Result<camera_contract::geometry::PixelRect, PhotoError> {
         let parts = self.parts.as_deref().ok_or(PhotoError::OutOfOrder {
             what: "проявитель уже уничтожается",
         })?;
-        parts.plan_for(request).map(|_| ())
+        parts
+            .plan_for(input, target)
+            .map(|_| ())
+            .and_then(|()| input.crop_in_valid())
     }
 
-    /// То же, но цели (картинка и копия для JPEG) выделены заранее, возможно на другом потоке
-    /// ([`DevelopTargets::allocate`]): здесь — только проверка, что они подходят запросу, и привязки.
+    /// То же, что `begin`, но цели выделены заранее ([`DevelopTargets::allocate`]).
     pub fn begin_with_targets(
         &mut self,
         request: &DevelopRequest<'_>,
         targets: DevelopTargets,
     ) -> Result<DevelopmentStart, PhotoError> {
+        let input = PhotoDevelopInput::Raw {
+            capture: request.raw,
+            crop_in_buffer: request.crop,
+        };
+        let target = CommonDevelopTarget {
+            params: request.params,
+            readback: request.readback,
+            rotation: request.rotation,
+            flip: request.flip,
+        };
+        self.begin_input_with_targets(input, &target, targets)
+    }
+
+    /// То же, что `begin_cleaned`, но цели выделены заранее ([`DevelopTargets::allocate`]).
+    pub fn begin_cleaned_with_targets(
+        &mut self,
+        request: &DevelopCleanedRequest<'_>,
+        targets: DevelopTargets,
+    ) -> Result<DevelopmentStart, PhotoError> {
+        let input = PhotoDevelopInput::Cleaned {
+            mosaic: request.cleaned,
+            crop_in_valid: request.crop_in_valid,
+        };
+        let target = CommonDevelopTarget {
+            params: request.params,
+            readback: request.readback,
+            rotation: request.rotation,
+            flip: request.flip,
+        };
+        self.begin_input_with_targets(input, &target, targets)
+    }
+
+    fn begin_input_with_targets(
+        &mut self,
+        input: PhotoDevelopInput<'_>,
+        target: &CommonDevelopTarget<'_>,
+        targets: DevelopTargets,
+    ) -> Result<DevelopmentStart, PhotoError> {
         let parts = self.parts_mut()?;
-        let thumbnail = parts.thumbnail_plan_for(request)?;
-        if let Some(mismatch) = targets.mismatch_with(request.crop.size, request.readback, thumbnail) {
+        let crop_in_valid = input.crop_in_valid()?;
+        let thumbnail = parts.config.thumbnail_plan(crop_in_valid.size, target.rotation)?;
+        if let Some(mismatch) = targets.mismatch_with(crop_in_valid.size, target.readback, thumbnail) {
             return Err(PhotoError::InvalidInput { what: mismatch });
         }
-        parts.begin(request, targets)
+        parts.begin(input, target, targets)
     }
 
     /// Записывает следующую полосу в `command_buffer` (состояние записи, вне рендеринга). Все проверки — до
@@ -232,7 +315,7 @@ impl PhotoDeveloper {
             });
         }
         if parts.timer.is_none() {
-            parts.timer = Some(PhotoGpuTimer::new(&parts.context)?);
+            parts.timer = Some(PhotoGpuTimer::new(&parts.context, parts.config.demosaic)?);
         }
         Ok(())
     }
@@ -253,12 +336,9 @@ impl PhotoDeveloper {
         self.parts.as_ref().and_then(|parts| parts.planes.linear_rgb().ok())
     }
 
-    /// Память плоскостей, байт (7 плоскостей f32 под область полосы): для отчётов и диагностики.
+    /// Память выделенных рабочих плоскостей f32 (4 плоскости для `HamiltonAdams5x5`, 7 для `MenonReference`), байт.
     pub fn plane_memory_bytes(&self) -> u64 {
-        self.parts.as_ref().map_or(0, |parts| {
-            let planes = parts.planes.extent();
-            u64::from(planes.width) * u64::from(planes.height) * 4 * 7
-        })
+        self.parts.as_ref().map_or(0, |parts| parts.planes.gpu_bytes())
     }
 
     fn parts_mut(&mut self) -> Result<&mut DeveloperParts, PhotoError> {
@@ -290,8 +370,8 @@ struct DeveloperParts {
     /// Пайплайн миниатюры; `None` — не создался (проявка идёт без миниатюры).
     thumbnail_pass: Option<ThumbnailPass>,
     output: OutputPasses,
-    menon: Vec<(MenonPass, QualityPass)>,
-    levels: QualityPass,
+    demosaic: PhotoDemosaicPipelines,
+    front: PhotoFrontPasses,
     planes: QualityPlanes,
     config: PhotoConfig,
     max_valid_width: u32,
@@ -301,7 +381,7 @@ struct DeveloperParts {
 /// Активная проявка.
 struct Job {
     plan: DevelopmentPlan,
-    raw: RawCapture,
+    source: ActivePhotoSource,
     cfa: CfaCode,
     /// Модель основы тона проявки: по ней выбран вариант выходного прохода.
     tone: ToneBaseKind,
@@ -311,12 +391,8 @@ struct Job {
     readback: Option<HostReadbackBuffer>,
     /// Миниатюра: записывается в последнюю полосу, печатается тем же доказательством.
     thumbnail: ThumbnailJob,
-    /// Uniform-параметры кадра: на них ссылается набор дескрипторов, пока GPU не закончит.
-    _parameters: HostBuffer,
-    /// Основа тона, цвет вида и таблица вида проявки: на них тоже ссылается набор выхода.
-    _style: FrameStyleBuffers,
-    /// Карта виньетирования проявки (над полезной областью кадра): на неё тоже ссылается набор уровней.
-    _lens_shading_map: LensShadingMapBuffer,
+    /// Uniform-параметры кадра, стиль и карта виньетирования: живут на время проявки.
+    _uniforms: JobUniformBuffers,
     /// Сколько полос записано (индекс следующей).
     recorded: usize,
     /// Сколько записанных полос ещё не подтверждено fence-ом.
@@ -328,123 +404,54 @@ struct Job {
 }
 
 impl DeveloperParts {
-    /// План миниатюры запроса при конфиге проявителя.
-    fn thumbnail_plan_for(&self, request: &DevelopRequest<'_>) -> Result<ThumbnailPlan, PhotoError> {
-        self.config.thumbnail_plan(request.crop.size, request.rotation)
-    }
-
     fn has_unconfirmed_slices(&self) -> bool {
         self.job.as_ref().is_some_and(|job| job.unconfirmed > 0)
     }
 
-    fn begin(&mut self, request: &DevelopRequest<'_>, targets: DevelopTargets) -> Result<DevelopmentStart, PhotoError> {
-        let plan = self.plan_for(request)?;
-        let valid = request.raw.valid_area();
-        let cfa = CfaCode::from_pattern(request.params.pattern);
-        // Левый/верхний край адресации не нужен: области полос задаются push-константами; шаг строки — только
-        // для порядка (шейдер уровней берёт ширину буфера захвата из push-констант).
-        let source = SourceAddressing {
-            left: 0,
-            top: 0,
-            row_stride_bytes: valid.width.saturating_mul(2),
-        };
-        self.begin_planned(request, targets, plan, cfa, source)
+    fn begin(
+        &mut self,
+        input: PhotoDevelopInput<'_>,
+        target: &CommonDevelopTarget<'_>,
+        targets: DevelopTargets,
+    ) -> Result<DevelopmentStart, PhotoError> {
+        let plan = self.plan_for(input, target)?;
+        let active_source = ActivePhotoSource::from_input(input, target.params)?;
+        let cfa = CfaCode::from_pattern(target.params.pattern);
+        self.begin_planned(active_source, target, targets, plan, cfa)
     }
 
     /// Проверка входа и план полос (без выделений и без изменения состояния).
-    fn plan_for(&self, request: &DevelopRequest<'_>) -> Result<DevelopmentPlan, PhotoError> {
+    fn plan_for(
+        &self,
+        input: PhotoDevelopInput<'_>,
+        target: &CommonDevelopTarget<'_>,
+    ) -> Result<DevelopmentPlan, PhotoError> {
         if self.job.is_some() {
             return Err(PhotoError::Busy {
                 what: "предыдущая проявка не завершена (finish или cancel)",
             });
         }
-        check_supported(request.params)?;
-        // Замороженный прежний выходной шейдер (`Runtime`, A/B-эталон) переворота не умеет и трогать его нельзя:
-        // отказ до выделений, а не молчаливо незеркальный снимок.
-        if request.flip != PixelFlip::None && self.config.tone_model_specialization == ToneModelSpecialization::Runtime
-        {
-            return Err(PhotoError::InvalidInput {
-                what: "переворот снимка (зеркало) не поддержан замороженным путём ToneModelSpecialization::Runtime"
-                    .to_owned(),
-            });
-        }
-        // Карта виньетирования помещается в буфер проявки — отказ тот же `begin`/`check_request`, до выделений.
-        check_lens_shading_step(
-            &request.params.lens_shading,
-            request.raw.size(),
-            self.config.lens_shading_map,
-        )?;
-        // Таблица вида помещается в буфер проявки — тот же отказ до выделений.
-        check_style_fits(request.params, self.config.look_lut)?;
-        let valid = request.raw.valid_area();
-        // Область снимка — в координатах буфера кадра; план считается в координатах полезной области.
-        let crop_in_valid = PixelRect {
-            left: request
-                .crop
-                .left
-                .checked_sub(valid.left)
-                .ok_or_else(|| crop_outside(request.crop, valid.left))?,
-            top: request
-                .crop
-                .top
-                .checked_sub(valid.top)
-                .ok_or_else(|| crop_outside(request.crop, valid.top))?,
-            size: request.crop.size,
-        };
-        let plan = plan_development(request.raw.size(), crop_in_valid, self.config.slice_rows)?;
-        if plan.region_width > self.max_valid_width {
-            return Err(PhotoError::InvalidInput {
-                what: format!(
-                    "ширина области проявления {} больше ширины, под которую выделены плоскости ({})",
-                    plan.region_width, self.max_valid_width
-                ),
-            });
-        }
-        Ok(plan)
+        validate_and_plan_input(&self.config, self.max_valid_width, input, target)
     }
 
     /// Начало проверенной проявки: uniform-параметры, привязки, задание.
     fn begin_planned(
         &mut self,
-        request: &DevelopRequest<'_>,
+        source: ActivePhotoSource,
+        target: &CommonDevelopTarget<'_>,
         targets: DevelopTargets,
         plan: DevelopmentPlan,
         cfa: CfaCode,
-        source: SourceAddressing,
     ) -> Result<DevelopmentStart, PhotoError> {
-        let mut parameters = HostBuffer::new(
-            &self.context,
-            FRAME_PARAMETERS_BYTES,
-            HostBufferUsage::UniformParameters,
-        )?;
-        // Выходной проход находит координаты пикселя в полезной области по началу области снимка (белый точки).
-        let crop_origin = plan.crop_in_valid_area();
-        let output_origin = OutputWindowOrigin {
-            left: crop_origin.left,
-            top: crop_origin.top,
-        };
-        parameters.write_bytes(0, &frame_parameter_bytes(request.params, source, output_origin))?;
-        // Стиль проявки: основа тона, цвет вида и таблица. Таблица больше буфера — отказ `begin` до выделения
-        // чего-либо ещё.
-        let mut style = FrameStyleBuffers::new(&self.context, self.config.look_lut)?;
-        style.prepare(request.params)?;
-        // Карта лежит над ПОЛЕЗНОЙ областью кадра (размер — размер захваченного буфера), а полосы адресуют её
-        // абсолютными координатами (смещение области полосы — push-константы). Карта больше буфера — отказ
-        // `begin` до выделения чего-либо ещё.
-        let mut lens_shading_map = LensShadingMapBuffer::new(&self.context, self.config.lens_shading_map)?;
-        lens_shading_map.prepare(&request.params.lens_shading, request.raw.size())?;
-        // Цели выделены заранее (`DevelopTargets`) и уже проверены на размер (`plan.crop_size == crop.size`).
+        let uniforms = JobUniformBuffers::prepare(&self.context, &self.config, target.params, &plan, &source)?;
         let DevelopTargets {
             image,
             readback,
             thumbnail,
         } = targets;
-        let tone = ToneBaseKind::of(request.params);
-        if let Err(error) = self.bind_job_resources(request.raw, &parameters, &style, &lens_shading_map, &image, tone) {
-            // Ресурсы проявки (картинка, uniform) сейчас уничтожатся, а наборы могли запомнить их хэндлы: сброс
-            // запомненного обязателен (см. `DescriptorRing::release_after_fence`). Наборы ни в одном
-            // отправленном буфере не использовались, поэтому освободить их можно сразу.
-            self.release_descriptor_slots()?;
+        let tone = ToneBaseKind::of(target.params);
+        if let Err(error) = self.bind_job_resources(&source, &uniforms, &image, tone) {
+            self.release_descriptor_slots(&source)?;
             return Err(error);
         }
 
@@ -460,16 +467,14 @@ impl DeveloperParts {
         };
         self.job = Some(Job {
             plan,
-            raw: request.raw.clone(),
+            source,
             cfa,
             tone,
-            flip: request.flip,
+            flip: target.flip,
             image,
             readback,
             thumbnail,
-            _parameters: parameters,
-            _style: style,
-            _lens_shading_map: lens_shading_map,
+            _uniforms: uniforms,
             recorded: 0,
             unconfirmed: 0,
             last_proof: None,
@@ -477,43 +482,26 @@ impl DeveloperParts {
         Ok(start)
     }
 
-    /// Привязывает ресурсы проявки к наборам уровней и выхода (плоскости Menon привязаны при создании).
+    /// Привязывает ресурсы проявки к наборам входного прохода и выхода (плоскости демозаика привязаны при создании).
     fn bind_job_resources(
         &mut self,
-        raw: &RawCapture,
-        parameters: &HostBuffer,
-        style: &FrameStyleBuffers,
-        lens_shading_map: &LensShadingMapBuffer,
+        source: &ActivePhotoSource,
+        uniforms: &JobUniformBuffers,
         image: &Rgba8StorageImage,
         tone: ToneBaseKind,
     ) -> Result<(), PhotoError> {
-        self.levels.bind(
-            SLOT,
-            &[
-                BindingWrite {
-                    binding: 0,
-                    resource: raw.read_only_binding(),
-                },
-                BindingWrite {
-                    binding: 1,
-                    resource: parameters.binding(),
-                },
-                BindingWrite {
-                    binding: 2,
-                    resource: self.planes.mosaic().read_write_binding(),
-                },
-                BindingWrite {
-                    binding: 3,
-                    resource: lens_shading_map.binding(),
-                },
-            ],
+        self.front.bind(
+            source,
+            &uniforms.parameters,
+            self.planes.mosaic(),
+            &uniforms.lens_shading_map,
         )?;
-        let uniforms = OutputUniforms {
-            frame_parameters: parameters.binding(),
-            style: style.bindings(),
-            lens_shading_map: lens_shading_map.binding(),
+        let out_uniforms = OutputUniforms {
+            frame_parameters: uniforms.parameters.binding(),
+            style: uniforms.style.bindings(),
+            lens_shading_map: uniforms.lens_shading_map.binding(),
         };
-        let writes = output_binding_writes(self.planes.linear_rgb()?, uniforms, image.storage_binding());
+        let writes = output_binding_writes(self.planes.linear_rgb()?, out_uniforms, image.storage_binding());
         self.output.bind_for(tone, &writes)?;
         Ok(())
     }
@@ -543,8 +531,8 @@ impl DeveloperParts {
             )?;
             return self.note_step_recorded();
         };
-        let pushes = SlicePushes::new(&job.plan, &slice, job.cfa, job.raw.size().width, job.flip);
-        self.check_slice(&pushes, job.tone)?;
+        let pushes = SlicePushes::new(&job.plan, &slice, job.cfa, job.source.source_width(), job.flip);
+        self.check_slice(&job.source, &pushes, job.tone)?;
 
         // --- Команды (все проверки пройдены) ---
         let step = SliceStep::new(job.recorded, job.plan.slices.len());
@@ -559,17 +547,17 @@ impl DeveloperParts {
         if step.is_sample {
             PhotoGpuTimer::mark_if_enabled(&mut self.timer, command_buffer, PhotoGpuPoint::BeforeSample)?;
         }
-        self.levels.record(command_buffer, SLOT, &pushes.levels)?;
+        self.front.record(&job.source, command_buffer, &pushes.levels)?;
         if step.is_sample {
             PhotoGpuTimer::mark_if_enabled(&mut self.timer, command_buffer, PhotoGpuPoint::Levels)?;
         }
-        for (menon_pass, pass) in &self.menon {
-            record_compute_pass_dependency(&self.context, command_buffer);
-            pass.record(command_buffer, SLOT, &pushes.geometry)?;
-            if step.is_sample {
-                PhotoGpuTimer::mark_if_enabled(&mut self.timer, command_buffer, PhotoGpuPoint::Demosaic(*menon_pass))?;
-            }
-        }
+        self.demosaic.record(
+            &self.context,
+            command_buffer,
+            &pushes.geometry,
+            step.is_sample,
+            &mut self.timer,
+        )?;
         record_compute_pass_dependency(&self.context, command_buffer);
         self.output.record_for(job.tone, command_buffer, &pushes.output)?;
         if step.is_sample {
@@ -596,11 +584,14 @@ impl DeveloperParts {
     }
 
     /// Проверки dispatch всех проходов полосы без записи команд.
-    fn check_slice(&self, pushes: &SlicePushes, tone: ToneBaseKind) -> Result<(), PhotoError> {
-        self.levels.check(SLOT, &pushes.levels)?;
-        for (_, pass) in &self.menon {
-            pass.check(SLOT, &pushes.geometry)?;
-        }
+    fn check_slice(
+        &self,
+        source: &ActivePhotoSource,
+        pushes: &SlicePushes,
+        tone: ToneBaseKind,
+    ) -> Result<(), PhotoError> {
+        self.front.check(source, &pushes.levels)?;
+        self.demosaic.check(&pushes.geometry)?;
         self.output.check_for(tone, &pushes.output)?;
         Ok(())
     }
@@ -650,7 +641,7 @@ impl DeveloperParts {
                 what: "finish: есть полосы без подтверждения fence-ом",
             });
         }
-        self.release_descriptor_slots()?;
+        self.release_descriptor_slots(&job.source)?;
         let Some(job) = self.job.take() else {
             return Err(PhotoError::OutOfOrder {
                 what: "проявка пропала при завершении",
@@ -689,24 +680,22 @@ impl DeveloperParts {
             Some(job) if job.unconfirmed > 0 => Err(PhotoError::Busy {
                 what: "есть полосы без подтверждения fence-ом: GPU ещё пишет в картинку снимка",
             }),
-            Some(_) => {
-                self.release_descriptor_slots()?;
+            Some(job) => {
+                self.release_descriptor_slots(&job.source)?;
                 self.job = None;
                 Ok(())
             }
         }
     }
 
-    /// Fence всех сабмитов проявки подтверждены: наборы уровней и выхода можно привязывать к новым ресурсам.
-    fn release_descriptor_slots(&self) -> Result<(), PhotoError> {
-        self.levels.release_slot_after_fence(SLOT)?;
+    /// Fence всех сабмитов проявки подтверждены: наборы уровней/распаковки и выхода можно привязывать к новым ресурсам.
+    fn release_descriptor_slots(&self, source: &ActivePhotoSource) -> Result<(), PhotoError> {
+        self.front.release_slot_after_fence(source)?;
         self.output.release_slot_after_fence()?;
         if let Some(pass) = &self.thumbnail_pass {
             pass.release_slot_after_fence()?;
         }
-        for (_, pass) in &self.menon {
-            pass.release_slot_after_fence(SLOT)?;
-        }
+        self.demosaic.release_slot_after_fence()?;
         Ok(())
     }
 }

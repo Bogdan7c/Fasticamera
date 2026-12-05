@@ -98,16 +98,34 @@ impl DevelopmentPlan {
     }
 }
 
-/// Наибольшее число строк области полосы высотой `slice_rows`: полоса + ореол с двух сторон + по одной строке
-/// выравнивания на чётную границу с каждой стороны. Столько строк должны вмещать плоскости.
+/// Наибольшее число строк области полосы высотой `slice_rows` для эталонного Menon 2007:
+/// полоса + ореол с двух сторон + по одной строке выравнивания на чётную границу с каждой стороны.
 pub fn max_region_rows(slice_rows: u32) -> u32 {
-    slice_rows + 2 * DEMOSAIC_HALO + 2
+    max_region_rows_for_halo(slice_rows, DEMOSAIC_HALO)
 }
 
-/// Строит план. `valid` — размер полезной области (чётный), `crop` — область снимка В КООРДИНАТАХ ПОЛЕЗНОЙ
-/// ОБЛАСТИ (не буфера кадра), `slice_rows` — высота полосы (чётная, ≥ 2).
+/// То же для произвольного чётного ореола (например, 4 для `Hamilton–Adams 5×5`).
+pub const fn max_region_rows_for_halo(slice_rows: u32, halo: u32) -> u32 {
+    slice_rows + 2 * halo + 2
+}
+
+/// Строит план под эталонный ореол Menon 2007. `valid` — размер полезной области (чётный), `crop` —
+/// область снимка В КООРДИНАТАХ ПОЛЕЗНОЙ ОБЛАСТИ (не буфера кадра), `slice_rows` — высота полосы (чётная, ≥ 2).
 pub fn plan_development(valid: PixelSize, crop: PixelRect, slice_rows: u32) -> Result<DevelopmentPlan, PhotoError> {
+    plan_development_with_halo(valid, crop, slice_rows, DEMOSAIC_HALO)
+}
+
+/// Строит план проявления под заданный чётный ореол `halo` (пиксели).
+pub fn plan_development_with_halo(
+    valid: PixelSize,
+    crop: PixelRect,
+    slice_rows: u32,
+    halo: u32,
+) -> Result<DevelopmentPlan, PhotoError> {
     let invalid = |what: String| Err(PhotoError::InvalidInput { what });
+    if !halo.is_multiple_of(2) {
+        return invalid(format!("ореол {halo}: нужен чётный размер (шаг ячейки CFA)"));
+    }
     if valid.width < 2 || valid.height < 2 || !valid.width.is_multiple_of(2) || !valid.height.is_multiple_of(2) {
         return invalid(format!(
             "полезная область {}x{}: нужен чётный размер не меньше 2x2 (ячейка CFA)",
@@ -137,16 +155,16 @@ pub fn plan_development(valid: PixelSize, crop: PixelRect, slice_rows: u32) -> R
     }
 
     // По горизонтали область одна на все полосы: crop ± ореол, края — на границах ячеек CFA.
-    let region_left = floor_even(crop.left.saturating_sub(DEMOSAIC_HALO));
-    let region_right = ceil_even(crop.left + crop.size.width + DEMOSAIC_HALO).min(valid.width);
+    let region_left = floor_even(crop.left.saturating_sub(halo));
+    let region_right = ceil_even(crop.left + crop.size.width + halo).min(valid.width);
 
     let mut slices = Vec::new();
     let mut destination_row = 0;
     while destination_row < crop.size.height {
         let output_rows = slice_rows.min(crop.size.height - destination_row);
         let output_top = crop.top + destination_row;
-        let region_top = floor_even(output_top.saturating_sub(DEMOSAIC_HALO));
-        let region_bottom = ceil_even(output_top + output_rows + DEMOSAIC_HALO).min(valid.height);
+        let region_top = floor_even(output_top.saturating_sub(halo));
+        let region_bottom = ceil_even(output_top + output_rows + halo).min(valid.height);
         slices.push(SlicePlan {
             region_top,
             region_rows: region_bottom - region_top,

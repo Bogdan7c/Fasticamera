@@ -18,11 +18,15 @@ use camera_contract::geometry::PixelSize;
 use gpu_vulkan::sync::GpuReleaseFence;
 use isp_vulkan::photo::{ThumbnailOutcome, ThumbnailUnavailable};
 use raw_frame_stream::RawFrameLease;
+use shell_contract::motion::MotionRing;
 use shell_contract::surface::NativeSurface;
+use still_contract::denoise::{StillDenoiseAlignment, StillDenoiseMode};
 use still_contract::shot::{OwnedPixels, RawSamples16, Rgba8Image};
 
 use super::gpu::{
-    AbandonReport, CapturePoll, DevelopProgress, DevelopStart, PresentProgress, PresentRefusal, StillGpu,
+    AbandonReport, CapturePoll, DenoiseCompleted, DenoiseResetPolicy, DenoiseStepInput, DenoiseStepKind,
+    DenoiseStepPoll, DevelopCleanedStart, DevelopProgress, DevelopStart, FinalRawCaptureMode, PresentProgress,
+    PresentRefusal, StillGpu,
 };
 use super::test_support::FRAME_SIZE;
 
@@ -89,6 +93,23 @@ pub struct FakeGpuState {
     /// Лизинг копии: живёт, пока копия не готова.
     pub lease: Option<RawFrameLease>,
     pub readback_available: bool,
+    /// Поведение и наблюдения шумодава снимка в `FakeGpu`.
+    pub denoise_polls_needed: u32,
+    pub denoise_polls_done: u32,
+    pub fail_denoise_start: bool,
+    pub fail_denoise_poll: bool,
+    pub lose_denoise: bool,
+    pub denoise_forever: bool,
+    pub pending_denoise_kind: Option<DenoiseStepKind>,
+    pub denoise_steps: Vec<(
+        SensorTimestamp,
+        StillDenoiseMode,
+        StillDenoiseAlignment,
+        DenoiseStepKind,
+        DenoiseResetPolicy,
+    )>,
+    pub cleaned_develops: u32,
+    pub gyro_ring_updates: u32,
     /// Сколько «стоят» вызовы на часах движка: поддельный GPU сдвигает ручные часы внутри вызова.
     pub costs: CallCosts,
 }
@@ -115,6 +136,7 @@ impl CallCosts {
 #[derive(Default, Clone, Copy)]
 pub struct Flight {
     pub capture: bool,
+    pub denoise: bool,
     pub develop: bool,
     pub present: bool,
 }
@@ -132,6 +154,11 @@ pub fn gpu_state() -> SharedState {
 
 #[derive(Clone)]
 pub struct FakeRaw {
+    pub marker: Arc<Vec<u8>>,
+}
+
+#[derive(Clone)]
+pub struct FakeDenoised {
     pub marker: Arc<Vec<u8>>,
 }
 
@@ -170,6 +197,7 @@ impl FakeGpu {
 
 impl StillGpu for FakeGpu {
     type Raw = FakeRaw;
+    type Denoised = FakeDenoised;
     type Image = FakeImage;
 
     fn serves(&self, stream: &StreamPassport) -> bool {
@@ -180,12 +208,20 @@ impl StillGpu for FakeGpu {
         self.lock().flight.capture
     }
 
+    fn denoise_in_flight(&self) -> bool {
+        self.lock().flight.denoise
+    }
+
     fn develop_in_flight(&self) -> bool {
         self.lock().flight.develop
     }
 
     fn present_in_flight(&self) -> bool {
         self.lock().flight.present
+    }
+
+    fn set_gyro_ring(&mut self, _ring: Option<Arc<MotionRing>>) {
+        self.lock().gyro_ring_updates += 1;
     }
 
     fn capture_start(&mut self, lease: RawFrameLease) -> Result<(), String> {
@@ -237,6 +273,93 @@ impl StillGpu for FakeGpu {
         }
     }
 
+    fn denoise_step_start(&mut self, input: DenoiseStepInput<'_>) -> Result<(), String> {
+        let mut state = self.lock();
+        assert!(!state.flight.denoise, "движок запустил второй шаг шумодава при занятом");
+        if state.fail_denoise_start {
+            input.lease.release_unused();
+            state.released_unused += 1;
+            return Err("шаг шумодава отклонён".to_owned());
+        }
+        state.denoise_steps.push((
+            input.lease.passport().sensor_timestamp,
+            input.mode,
+            input.alignment,
+            input.kind,
+            input.reset,
+        ));
+        state.pending_denoise_kind = Some(input.kind);
+        state.denoise_polls_done = 0;
+        state.flight.denoise = true;
+        state.lease = Some(input.lease);
+        Ok(())
+    }
+
+    fn denoise_step_poll(&mut self) -> DenoiseStepPoll<FakeRaw, FakeDenoised> {
+        let mut state = self.lock();
+        if !state.flight.denoise {
+            return DenoiseStepPoll::NothingInFlight;
+        }
+        if state.lose_denoise {
+            state.flight.denoise = false;
+            state.pending_denoise_kind = None;
+            if let Some(lease) = state.lease.take() {
+                drop(lease);
+                state.leases_leaked += 1;
+            }
+            return DenoiseStepPoll::Lost("опрос шага шумодава не удался".to_owned());
+        }
+        if state.denoise_forever {
+            return DenoiseStepPoll::Pending;
+        }
+        if state.denoise_polls_done < state.denoise_polls_needed {
+            state.denoise_polls_done += 1;
+            return DenoiseStepPoll::Pending;
+        }
+        state.flight.denoise = false;
+        let kind = state.pending_denoise_kind.take().unwrap_or(DenoiseStepKind::Runup);
+        if let Some(lease) = state.lease.take() {
+            lease.release_after_gpu_fence(GpuReleaseFence::already_signaled());
+        }
+        if state.fail_denoise_poll {
+            return DenoiseStepPoll::Failed("шаг шумодава сорвался".to_owned());
+        }
+        match kind {
+            DenoiseStepKind::Runup => DenoiseStepPoll::RunupStepDone,
+            DenoiseStepKind::Final {
+                raw_capture,
+                cleaned_dng_level_scale,
+            } => {
+                let bytes = FRAME_SIZE.width as usize * FRAME_SIZE.height as usize * 2;
+                let make_samples = || {
+                    RawSamples16::new(FRAME_SIZE, Arc::new(OwnedPixels(fill_bytes(state.raw_fill, bytes))))
+                        .map_err(|error| error.to_string())
+                };
+                let raw = (raw_capture == FinalRawCaptureMode::CaptureUntouched).then(|| FakeRaw {
+                    marker: Arc::new(vec![0; 4]),
+                });
+                let cleaned_samples = if let Some(scale) = cleaned_dng_level_scale {
+                    match make_samples() {
+                        Ok(samples) => {
+                            let _ = scale;
+                            Some(samples)
+                        }
+                        Err(err) => return DenoiseStepPoll::Failed(err),
+                    }
+                } else {
+                    None
+                };
+                DenoiseStepPoll::FinalReady(DenoiseCompleted {
+                    cleaned: FakeDenoised {
+                        marker: Arc::new(vec![1; 4]),
+                    },
+                    raw,
+                    cleaned_samples,
+                })
+            }
+        }
+    }
+
     fn raw_samples(&self, _raw: &FakeRaw) -> Result<RawSamples16, String> {
         if self.lock().fail_raw_samples {
             return Err("отсчёты не читаются".to_owned());
@@ -261,6 +384,22 @@ impl StillGpu for FakeGpu {
         state.flight.develop = true;
         state.slices_sent = 0;
         state.developments_started += 1;
+        Ok(())
+    }
+
+    fn develop_start_cleaned(&mut self, request: DevelopCleanedStart<'_, FakeDenoised>) -> Result<(), String> {
+        let mut state = self.lock();
+        state.develop_rotations.push(request.rotation);
+        state.develop_flips.push(request.flip);
+        state.costs.spend(state.costs.develop_start);
+        assert!(
+            !state.flight.develop,
+            "движок начал второе проявление при идущем первом"
+        );
+        state.flight.develop = true;
+        state.slices_sent = 0;
+        state.developments_started += 1;
+        state.cleaned_develops += 1;
         Ok(())
     }
 

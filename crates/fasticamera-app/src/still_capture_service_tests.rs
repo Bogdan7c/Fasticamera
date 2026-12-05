@@ -405,6 +405,12 @@ fn plan_carries_the_settings_read_at_press_and_a_later_change_does_not_touch_the
         media_folder: MediaRelativePath::new("Pictures/Fasticamera").unwrap(),
         mirror: StillMirror::FrontLikePreview,
         lens_shading: PlannedLensShading::Disabled,
+        dng_mode: still_contract::denoise::DngOutputMode::Cleaned,
+        denoise: still_contract::denoise::StillDenoisePlan {
+            mode: still_contract::denoise::StillDenoiseMode::ChromaOnlyHalfRes,
+            alignment: still_contract::denoise::StillDenoiseAlignment::GyroOnly,
+            runup_frames: None,
+        },
     };
     rig.plan_settings.replace(custom.clone());
     let look = crate::look_test_support::neutral_recipe;
@@ -423,6 +429,15 @@ fn plan_carries_the_settings_read_at_press_and_a_later_change_does_not_touch_the
     assert_eq!(first.media_folder.as_str(), "Pictures/Fasticamera");
     assert_eq!(first.outputs.mirror, StillMirror::FrontLikePreview);
     assert_eq!(first.lens_shading, PlannedLensShading::Disabled);
+    assert_eq!(first.outputs.dng_mode, still_contract::denoise::DngOutputMode::Cleaned);
+    assert_eq!(
+        first.denoise.mode,
+        still_contract::denoise::StillDenoiseMode::ChromaOnlyHalfRes
+    );
+    assert_eq!(
+        first.denoise.alignment,
+        still_contract::denoise::StillDenoiseAlignment::GyroOnly
+    );
     let second = &plans[1];
     assert_eq!(
         (second.outputs.quality.heif.get(), second.outputs.quality.jpeg.get()),
