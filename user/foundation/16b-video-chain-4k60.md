@@ -1,13 +1,13 @@
 # Сессия 16b: цепочка V4 под видео 4K60 — реализация выбранного пути
 
-> **Статус развилки (решение 362 foundation / DN81–DN85) и обновление 03.12.2026 (решение 363 / DN88–DN90):**
-> - Развилка **решена** в сессии `07` плана `denoise` ([../denoise/results/07.md](../denoise/results/07.md)).
-> - После слияния шумодава в [`denoise 08b`](../denoise/results/08b.md) зафиксировано (`DN88`–`DN89`): фото, превью, **1080p60** и **4K30** оставляют полное качество `CR5 + 5×5`, поиск порога и дальнейшее сжатие `mosaic_stage + fused_demosaic_output` под полный бюджет **4K60 (`≤ 16,67 мс`)** перенесены сюда (база `08b` на `4096×2304`: `dfv_ref 10,4 мс`, `dfv_fused_off 22,0 мс`, `dfvf_cr5_chalf3 24,3 мс`, `dfv_fused_chalf 25,7 мс`, `dfv_fused_bil 28,7 мс`).
-> - Сессия `16c` отменена решением `363`: при нехватке запаса на 4K60 сюда также подключаются оставшиеся рычаги Qualcomm (профилировщик, растровый путь GMEM/UBWC, разбор тока `430–470 мА`). Перед стартом прочитать `user/foundation/README.md` (решения 61, 166–171, 209–218, 224, 361–363), `user/denoise/results/07.md`, `06a.md`, `08b.md` и `user/foundation/results/16a.md`. Стоп-вопрос «Развилка» **не задаётся**, кроме неожиданных блокеров по качеству/теплу/току.
+> **Статус и входы из закрытого плана `denoise` (обновлено 06.12.2026, решения `362`–`365`, `DN115`–`DN126`):**
+> - План [`user/denoise/`](../denoise/README.md) **завершён** ([../denoise/results/12.md](../denoise/results/12.md)). Развилка **решена** в [`denoise 07`](../denoise/results/07.md), а видео-контур шумодава доведён в [`10b`](../denoise/results/10b.md), [`10c`](../denoise/results/10c.md) и [`11`](../denoise/results/11.md).
+> - **Актуальный видео-контракт (`DN117`, `DN119`, `365`):** `1080p30/60` (`5,13 мс` / `195 fps`) и `4K30` (`15,0 мс` / `66,8 fps`) работают на полном `Chroma 3×3 + InlineAlign`; **`4K60`** работает на **`Temporal-only + InlineAlign`** (`12,1 мс` / `82,3 fps` в группе `denoise_video_modes`), уже подключены контексты политики `DenoiseContext::{Video1080p, Video4k30, Video4k60}`, `GpuSlidingKeyframe` + `SoftRebase` + `2-DOF Translation` и общая настройка `DenoiseStrength` (`Light / Standard / Strong`). На полнокадровой цепочке V4 в `08b`/`10b` получено `dfv_fused_chalf = 26,8 мс` (`mosaic_stage = 16,24 мс`, `dfv_ref = 10,4 мс`).
+> - **Маршрут (`365`):** сразу после `denoise 12` выполняется **`16b`**, затем [`17`](17-performance-acceptance.md). Сессия `16c` отменена решением `363` (её рычаги — в резерве при нехватке запаса). Перед стартом прочитать `user/foundation/README.md` (решения 61, 166–171, 209–218, 224, 361–365), `user/denoise/results/{06a,07,10b,12}.md` и `user/foundation/results/16a.md`. Стоп-вопрос «Развилка» **не задаётся**.
 
 Приложи этот файл и скопируй абзац ниже в сообщение.
 
-> Выполни сессию 16b плана `user/foundation/`: реализуй и доведи на телефоне выбранный в `denoise 07` (`DN81–DN85`, решение 362) видео-путь `4K60` — `Cell2x2` передние уровни → общий шумодав (`HotPixels + Anchored CR5 + {Bilateral 5×5 | ChromaOnlyHalfRes}`) → обрезка под кадр кодера с запасом стабилизации → слитый `Hamilton–Adams 5×5 + LogShaper 3D-LUT 65³ DualCenterCorner` (с подстройкой верхнего предела шейпера под `Probe`/пересветы), проверь паритет и длинный 30-минутный прогон `60 к/с`. Сначала прочитай `user/foundation/README.md`, `results/16a.md`, `user/denoise/results/07.md` и `results/06a.md`, потом этот файл.
+> Выполни сессию 16b плана `user/foundation/`: реализуй и доведи на телефоне выбранный в `denoise 07` (`DN81–DN85`, решение 362) видео-путь `4K60` — `Cell2x2` передние уровни → общий видео-шумодав (`Temporal-only + InlineAlign` на `4K60`, `Chroma 3×3 + InlineAlign` на `1080p/4K30`, c `GpuSlidingKeyframe`, `SoftRebase` и `DenoiseStrength`) → обрезка под кадр кодера с запасом стабилизации → слитый `Hamilton–Adams 5×5 + LogShaper 3D-LUT 65³ DualCenterCorner` (с подстройкой верхнего предела шейпера под `Probe`/пересветы), проверь паритет, единое уменьшенное превью из того же кадра и длинный 30-минутный прогон `60 к/с`. Сначала прочитай `user/foundation/README.md`, `results/16a.md` и `user/denoise/results/{06a,07,10b,12}.md`, потом этот файл.
 
 ---
 
@@ -23,7 +23,7 @@
 
 1. **Единый видео-путь (вариант 2 + 3 из исходной развилки):**
    - **Передний проход:** `Cell2x2` (`LevelsVariant::Cell2x2`: `1,12 мс` на 4K60 вместо `3,66 мс` у `PerSample`).
-   - **Шумодав (`DN84`, без компромиссов):** общий с видоискателем и снимком контур `HotPixels + Anchored CR5` + оба живых переключаемых пространственных режима (`Bilateral 5×5` и `ChromaOnlyHalfRes`).
+   - **Шумодав (`DN117`, `DN119`, `DN124`, `365`):** общий с видоискателем и снимком контур `HotPixels + Anchored CR5` (`GpuSlidingKeyframe` + `SoftRebase`) + `InlineAlign`; **`1080p30/60`** и **`4K30`** — `Chroma 3×3 + InlineAlign`, **`4K60`** — `Temporal-only + InlineAlign` (`spatial = Off`), с единой настройкой `DenoiseStrength` (`Light / Standard / Strong`). Отдельный видео-профиль против «дыхания» шума в темноте — в плане `video` (`DN117`).
    - **Область обработки:** кадр кодера `3840×2160` + запас под стабилизацию (вариант 3: ещё `−10…12 %` площади против полного `4096×2304`).
    - **Демозаик и цвет (`DN83`):** слитый проход **`FusedDirect Hamilton–Adams 5×5 + LogShaper 3D-LUT 65³ DualCenterCorner`** (без 6 промежуточных плоскостей `f32`, минус `212 МиБ` VRAM; на `LogShaper` уходит ~20 мс точной арифметики цвета и исчезает регистровый сброс на `Adreno 740`).
    - **Стабилизатор (макет 16a):** перепроекция по линейному сигналу в слитом проходе (`~+0,56 мс` по замеру 16a; полный модуль `video` подключает реальный поворот + rolling shutter).
@@ -48,7 +48,8 @@
 - **`crates/gpu-vulkan/src/lut3d_image.rs`:** устройство-локальная 3D-текстура `R16G16B16A16_SFLOAT` (`2..=65`) с линейным семплером и явными барьерами.
 - **`crates/isp-vulkan/src/quality/fast_video/` (`mod.rs`, `lut_cache.rs`):** кэш запекания `3D-LUT` по отпечатку стиля/экспозиции/белого точки виньетирования (`WhiteLevelRange::{SingleCenter, DualCenterCorner}`, пропуск `LutBake` на установившемся кадре) и слитые compute-шейдеры `v4_fused_ha_{exact,lut,dual_lut}_rgb10a2.comp` (`local_size_x_id = 0, local_size_y_id = 1`).
 - **`crates/isp-model`:** `demosaic::{bilinear, hamilton_adams, half_res_guided, candidates}` и `color_lut_probe` (`LogShaper`, `CpuColorLut` с эталонным трилинейным расчётом).
-- **`crates/fasticamera-app/src/saturation_bench/`:** группы `demosaic_video`, `color_lut_video`, `video_4k60_combo`, чтение выхода `HeadroomSaturation::output_pixels`, парные проверки `compare_pairs` для V4.
+- **`crates/denoise-model::policy`, `crates/denoise-vulkan::FusedDenoiser`, `crates/motion-vulkan::InlineAlignmentSession` (`08b`, `10b`, `10c`, `11`):** слитый шумодав с `GpuSlidingKeyframe` + `SoftRebase`, видео-контексты политики `DenoiseContext::{Video1080p, Video4k30, Video4k60}`, `DenoisePresetBank` (`Light / Standard / Strong`).
+- **`crates/fasticamera-app/src/saturation_bench/`:** группы `demosaic_video`, `color_lut_video`, `video_4k60_combo`, `denoise_video_modes` (`1080p chalf3 = 5,13 мс`, `4K30 chalf3 = 15,0 мс`, `4K60 off_align = 12,1 мс / 82,3 fps`), чтение выхода `HeadroomSaturation::output_pixels`, парные проверки `compare_pairs` для V4.
 - **Прототип и проба кодера:** макет стабилизатора `v4_stabilizer_mock` (`16a`), измерительная проба `video-probe` (`06a`: остаток `~3,2–4,0 мс` p95 рядом с прежним видоискателем, кодер `4K60 HLG10` `+365,4 мА`, `VK_GOOGLE_display_timing` 0 мкс).
 
 ---
@@ -56,10 +57,10 @@
 ## Что нужно сделать в `16b`
 
 1. **Подстроить верхнюю границу `LogShaper` (и проверку `DualCenterCorner`) под реальные пересветы + `filmic`/`AgX`/`ACES`:** в чистом тесте `[0,001..=16,0]` `LogShaper 65³ DualCenterCorner` дал `max = 7 / mean = 2,52` кода 10 бит, но на синтетическом `BenchScene::Probe` через `filmic` на телефоне пик дошёл до `85` кодов на `2,4 %` крайних пикселей (выход за `max = 8.0` шейпера и резкие переходы), хотя `63 %` пикселей уже `≤ 1` кода. Довести ошибку на `Probe` / реальных пересветах всех 4 основ (без `Legacy` либо с отдельной проверкой `Legacy`) под явные ворота пары в `compare_pairs`.
-2. **Подключить общий контур из `denoise 08–09` + обрезку области под кадр кодера (`3840×2160 + стаб`):** убедиться, что видоискатель при записи получает картинку из того же обработанного кадра (второго прогона шумодава/демозаика нет, решение 166/217).
+2. **Подключить общий контур из `denoise 08–11` + обрезку области под кадр кодера (`3840×2160 + стаб`):** убедиться, что видоискатель при записи получает картинку из того же обработанного кадра (второго прогона шумодава/демозаика нет, решение 166/217).
 3. **Замерить на телефоне (`Adreno 740`, `release`) и довести:**
    - чистый видео-ISP (`≤ 9–10 мс`, `≤ 125 МиБ` на 4K60 с обрезкой под кодер);
-   - оба режима шумодава (`Bilateral 5×5` и `ChromaOnlyHalfRes`) внутри полного видео-контура;
+   - оба видео-режима шумодава (`Temporal-only + InlineAlign` в `4K60` и `Chroma 3×3 + InlineAlign` в `1080p/4K30`) внутри полного видео-контура с целью **`≤ 16,67 мс`** на `4K60`;
    - **30-минутный живой прогон в темпе 60 к/с** вместе с интерфейсом и записью/приёмником V5: пропусков `< 0,5 %`, без срывов и с допустимым теплом/током (`06a` как ориентир).
 4. **Зачистка временных контрольных вариантов после закрытия 16b (по желанию `DN83`):** удалить `Bilinear 3×3`, `HalfResGuided` и диагностические пробы LUT, если они больше не нужны на стенде, либо оставить зафиксированным списком.
 
