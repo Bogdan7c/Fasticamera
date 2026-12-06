@@ -14,12 +14,27 @@
 
 mod saturation_stage_support;
 
+use camera_contract::capabilities::{ColorCalibrationSet, Matrix3x3, Rational, RawSupport, ReferenceIlluminant};
+use camera_contract::catalog::CameraCatalog;
+use camera_contract::fixtures::{front_camera, main_wide_camera, ultra_wide_camera};
+use camera_core::role_classifier::classify_catalog;
+use fasticamera::camera_screen_config::CameraScreenConfig;
+use fasticamera::device_config::DeviceConfig;
+use fasticamera::lens_shading_profile::embedded_lens_shading;
+use fasticamera::look_service::LookHandle;
+use fasticamera::look_startup::catalog_environment;
 use fasticamera::saturation_bench::catalog::{WorkloadGroup, expand_name, group_entries};
 use fasticamera::saturation_bench::digest_report::DigestOutcome;
+use fasticamera::saturation_bench::inputs::{
+    InputSources, ProductInputs, SensorSource, gather_inputs, sensor_from_catalog,
+};
 use fasticamera::saturation_bench::report::{RowOutcome, WorkloadRow};
 use fasticamera::saturation_bench::spatial_stage::DenoiseStageFactory;
 use fasticamera::saturation_bench::summary::{summary_budget_bytes, worst_case_summary_bytes};
-use saturation_stage_support::{gpu_context_or_skip, run_entries_with};
+use isp_model::color::chromaticity::Chromaticity;
+use look_presets::PresetStoreConfig;
+use render_loop::config::RenderLoopConfig;
+use saturation_stage_support::{gpu_context_or_skip, run_entries_with, run_entries_with_inputs};
 
 fn digest_note(row: &WorkloadRow) -> Option<&str> {
     match row.digest.as_ref()? {
@@ -169,5 +184,125 @@ fn color_lut_video_tightened_gates_pass_cleanly_on_gpu() {
         context.live_objects().differences_from(&baseline),
         Vec::new(),
         "утечки объектов Vulkan в color_lut_video"
+    );
+}
+
+fn rat_matrix(values: [f64; 9]) -> Matrix3x3 {
+    const DENOM: i32 = 1_280_000;
+    Matrix3x3(values.map(|v| Rational {
+        numerator: (v * f64::from(DENOM)).round() as i32,
+        denominator: DENOM,
+    }))
+}
+
+fn oneplus11_shaded_inputs() -> ProductInputs {
+    let render = RenderLoopConfig::default();
+    let look = LookHandle::in_memory(&PresetStoreConfig::default(), &catalog_environment(&render)).expect("библиотека");
+    let screen = CameraScreenConfig::default();
+    let calibrations = embedded_lens_shading(&DeviceConfig {
+        make: Some("OnePlus".to_owned()),
+        model: Some("CPH2447".to_owned()),
+    })
+    .expect("профиль виньетирования OnePlus 11");
+    let mut inputs = gather_inputs(&InputSources {
+        engine_status: None,
+        lens_shading: &calibrations,
+        render_config: &render,
+        look: Some(&look),
+        screen: &screen,
+    });
+    let mut wide = main_wide_camera();
+    let forward = rat_matrix([
+        0.4375, 0.3828125, 0.140625, 0.21875, 0.71875, 0.0625, 0.015625, 0.09375, 0.7109375,
+    ]);
+    if let RawSupport::Supported(raw) = &mut wide.capabilities.raw {
+        raw.color_calibration = vec![
+            ColorCalibrationSet {
+                illuminant: ReferenceIlluminant::D65,
+                color_matrix: rat_matrix([
+                    0.9848, -0.3684, -0.1011, -0.2682, 1.1295, 0.1152, 0.0588, 0.0403, 0.5348,
+                ]),
+                forward_matrix: forward,
+                calibration_transform: rat_matrix([1.0078125, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0078125]),
+            },
+            ColorCalibrationSet {
+                illuminant: ReferenceIlluminant::StandardA,
+                color_matrix: rat_matrix([1.9084, -1.3277, 0.1113, -0.2221, 1.1645, 0.2236, 0.141, -0.0884, 0.8508]),
+                forward_matrix: forward,
+                calibration_transform: rat_matrix([0.9921875, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.9765625]),
+            },
+        ];
+    }
+    let catalog: CameraCatalog = classify_catalog(
+        vec![wide, ultra_wide_camera(), front_camera()],
+        &camera_core::config::CameraEngineConfig::default().roles,
+    )
+    .expect("каталог камер OnePlus 11")
+    .catalog;
+    let (sensor, source, _) = sensor_from_catalog(&catalog, &calibrations).expect("сенсор камеры 2 с виньетированием");
+    assert_eq!(
+        source,
+        SensorSource::Engine {
+            camera: "2".to_owned(),
+            lens_shading_calibrated: true,
+        },
+        "как на телефоне: камера 2 с картой теней CPH2447"
+    );
+    inputs.neutral = sensor
+        .color_profile()
+        .neutral_for_white(Chromaticity::D65)
+        .expect("нейтраль D65");
+    inputs.sensor = sensor;
+    inputs.sensor_source = source;
+    inputs
+}
+
+#[test]
+fn video_lut_parity_passes_with_oneplus11_lens_shading() {
+    let Some(context) = gpu_context_or_skip() else {
+        return;
+    };
+    let baseline = context.live_objects();
+
+    let label = "video_lut_parity_oneplus11";
+    let entries = group_entries(WorkloadGroup::VideoLutParity);
+    let summary = run_entries_with_inputs(
+        &context,
+        oneplus11_shaded_inputs(),
+        &entries,
+        120,
+        Box::new(DenoiseStageFactory),
+    );
+    assert_eq!(summary.rows.len(), entries.len(), "{label}");
+
+    for row in &summary.rows {
+        assert_eq!(
+            row.verdict_word(),
+            "ok",
+            "{label} строка {} провалилась: verdict={}, violation={:?}, pair_gate={:?}, note={:?}",
+            row.name,
+            row.verdict_word(),
+            row.violation(),
+            row.extras.pair_gate,
+            digest_note(row),
+        );
+        assert!(matches!(row.outcome, RowOutcome::Measured { .. }), "{}", row.name);
+        assert_eq!(row.extras.pipelines_created_during_run, Some(0), "{}", row.name);
+        if let RowOutcome::Measured { ref measurement } = row.outcome {
+            eprintln!(
+                "[{label}] {}: frame_cost_ms={:?}, pair_gate={:?}, diff_note={:?}",
+                row.name,
+                measurement.frame_cost_ms,
+                row.extras.pair_gate,
+                digest_note(row),
+            );
+        }
+    }
+
+    context.wait_idle().unwrap();
+    assert_eq!(
+        context.live_objects().differences_from(&baseline),
+        Vec::new(),
+        "утечки объектов Vulkan в shaded video_lut_parity"
     );
 }

@@ -67,22 +67,26 @@ pub(crate) struct WhiteLevelRange {
 }
 
 impl WhiteLevelRange {
-    /// Считает центральный белый (`SingleCenter`) или пару `(min, max)` по сетке кадра (`DualCenterCorner`).
+    /// Считает центральный белый (`SingleCenter`) или пару `(min, max)` по сетке вырезки `crop` (`DualCenterCorner`).
     /// Для `Legacy` белый уровень фиксирован (`1.0`).
-    pub(crate) fn from_params(params: &IspParams, extent: vk::Extent2D, scheme: LutWhiteScheme) -> Self {
+    pub(crate) fn from_crop(
+        params: &IspParams,
+        crop: CropInValidArea,
+        crop_extent: vk::Extent2D,
+        scheme: LutWhiteScheme,
+    ) -> Self {
         if matches!(params.tone_base, ResolvedToneBase::Legacy) {
             return Self { low: 1.0, high: 1.0 };
         }
-        let valid_size = PixelSize::new(extent.width, extent.height);
         let field = WhiteLevelField::new(
             &params.lens_shading,
             &params.white_balance,
-            CropInValidArea::whole(valid_size),
+            crop,
             LensShadingSampling::PerSample,
         );
         match scheme {
             LutWhiteScheme::SingleCenter => {
-                let center = field.level_at(extent.width / 2, extent.height / 2).max(1.0);
+                let center = field.level_at(crop_extent.width / 2, crop_extent.height / 2).max(1.0);
                 Self {
                     low: center,
                     high: center,
@@ -92,8 +96,8 @@ impl WhiteLevelRange {
                 let mut low = f32::INFINITY;
                 let mut high = 1.0_f32;
                 let grid_steps = 8_u32;
-                let max_x = extent.width.saturating_sub(1);
-                let max_y = extent.height.saturating_sub(1);
+                let max_x = crop_extent.width.saturating_sub(1);
+                let max_y = crop_extent.height.saturating_sub(1);
                 for iy in 0..=grid_steps {
                     let y = (iy * max_y) / grid_steps;
                     for ix in 0..=grid_steps {
@@ -109,6 +113,14 @@ impl WhiteLevelRange {
                 }
             }
         }
+    }
+
+    /// Считает центральный белый (`SingleCenter`) или пару `(min, max)` по сетке всего кадра (`DualCenterCorner`).
+    /// Для `Legacy` белый уровень фиксирован (`1.0`).
+    #[cfg(test)]
+    pub(crate) fn from_params(params: &IspParams, extent: vk::Extent2D, scheme: LutWhiteScheme) -> Self {
+        let valid_size = PixelSize::new(extent.width, extent.height);
+        Self::from_crop(params, CropInValidArea::whole(valid_size), extent, scheme)
     }
 }
 
@@ -254,7 +266,7 @@ impl ColorLutCache {
         Ok(())
     }
 
-    /// Проверяет необходимость перепекания, при необходимости привязывает и проверяет 3D dispatch (без записи команд).
+    /// Проверяет необходимость перепекания для всего кадра, при необходимости привязывает и проверяет 3D dispatch.
     pub(crate) fn prepare_if_dirty(
         &mut self,
         frame_slot: usize,
@@ -263,7 +275,28 @@ impl ColorLutCache {
         frame_bytes: &[u8],
         uniforms: OutputUniforms,
     ) -> Result<Option<PendingLutBake>, QualityError> {
-        let white_range = WhiteLevelRange::from_params(params, extent, self.white_scheme);
+        let valid_size = PixelSize::new(extent.width, extent.height);
+        self.prepare_if_dirty_for_crop(
+            frame_slot,
+            params,
+            CropInValidArea::whole(valid_size),
+            extent,
+            frame_bytes,
+            uniforms,
+        )
+    }
+
+    /// Проверяет необходимость перепекания с учётом диапазона белого именно внутри активной вырезки `crop`.
+    pub(crate) fn prepare_if_dirty_for_crop(
+        &mut self,
+        frame_slot: usize,
+        params: &IspParams,
+        crop: CropInValidArea,
+        crop_extent: vk::Extent2D,
+        frame_bytes: &[u8],
+        uniforms: OutputUniforms,
+    ) -> Result<Option<PendingLutBake>, QualityError> {
+        let white_range = WhiteLevelRange::from_crop(params, crop, crop_extent, self.white_scheme);
         let shaper = ShaperConstants::for_white_level(white_range.high);
         let fingerprint = color_lut_fingerprint(params, frame_bytes, white_range, shaper);
         if self.has_baked && self.last_fingerprint == Some(fingerprint) {
@@ -403,4 +436,75 @@ pub(crate) struct PendingLutBake {
     shaper: ShaperConstants,
     push_low: PassPushConstants,
     push_high: Option<PassPushConstants>,
+}
+
+impl PendingLutBake {
+    pub(crate) fn white_range(&self) -> WhiteLevelRange {
+        self.white_range
+    }
+
+    pub(crate) fn shaper(&self) -> ShaperConstants {
+        self.shaper
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use isp_model::cfa::BayerPattern;
+    use isp_model::exposure::ExposureGain;
+    use isp_model::image::DisplayGamut;
+    use isp_model::lens_shading::{LensShadingGainMap, LensShadingStep};
+    use isp_model::look::LookControls;
+    use isp_model::tone::base::ToneBase;
+
+    use super::*;
+    use crate::quality::test_params::quality_params_with_look;
+
+    #[test]
+    fn crop_white_range_is_tighter_than_full_sensor_when_corners_vignette() {
+        let mut points = Vec::new();
+        for y in 0..9_u32 {
+            for x in 0..12_u32 {
+                let dx = (x as f32 - 5.5) / 5.5;
+                let dy = (y as f32 - 4.0) / 4.0;
+                let g = 1.0 + 4.5 * (dx * dx + dy * dy);
+                points.push([g; 4]);
+            }
+        }
+        let map = Arc::new(LensShadingGainMap::new(12, 9, points).unwrap());
+        let mut params = quality_params_with_look(
+            BayerPattern::RGGB,
+            ToneBase::Agx(Default::default()),
+            LookControls::default(),
+        );
+        params.lens_shading = LensShadingStep::Apply(map);
+
+        let full_extent = vk::Extent2D {
+            width: 4096,
+            height: 3072,
+        };
+        let full_range = WhiteLevelRange::from_params(&params, full_extent, LutWhiteScheme::DualCenterCorner);
+        let crop_extent = vk::Extent2D {
+            width: 3840,
+            height: 2160,
+        };
+        let crop = CropInValidArea::at(128, 456, PixelSize::new(4096, 3072)).unwrap();
+        let crop_range = WhiteLevelRange::from_crop(&params, crop, crop_extent, LutWhiteScheme::DualCenterCorner);
+        assert!(
+            crop_range.high < full_range.high,
+            "диапазон белого в центре 16:9 должен быть уже полного 4:3: crop={}, full={}",
+            crop_range.high,
+            full_range.high
+        );
+
+        let mut legacy = params;
+        legacy.tone_base = ToneBase::Legacy
+            .resolve(ExposureGain::UNITY, DisplayGamut::Srgb)
+            .unwrap();
+        let legacy_range = WhiteLevelRange::from_crop(&legacy, crop, crop_extent, LutWhiteScheme::DualCenterCorner);
+        assert_eq!(legacy_range.low, 1.0);
+        assert_eq!(legacy_range.high, 1.0);
+    }
 }

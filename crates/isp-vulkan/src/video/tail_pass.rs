@@ -10,7 +10,7 @@ use isp_model::params::IspParams;
 use super::config::VideoTailColorMode;
 use crate::frame_style::FrameStyleBindings;
 use crate::normalized_plane::CleanedCellImage;
-use crate::quality::fast_video::{ColorLutCache, FIXED_TONE_MODEL_ID};
+use crate::quality::fast_video::{ColorLutCache, FIXED_TONE_MODEL_ID, ShaperConstants, WhiteLevelRange};
 use crate::quality::frame_params::CfaCode;
 use crate::quality::pass::{PassPushConstants, QualityPass};
 use crate::quality::tuning::LutWhiteScheme;
@@ -115,6 +115,7 @@ impl VideoTailPass {
         style: FrameStyleBindings,
         lens_shading_binding: DescriptorResource,
         lut_cache: Option<&ColorLutCache>,
+        effective_lut_params: Option<(ShaperConstants, WhiteLevelRange)>,
         target_extent: vk::Extent2D,
         crop_offset_cells: vk::Offset2D,
     ) -> Result<PassPushConstants, GpuError> {
@@ -170,7 +171,16 @@ impl VideoTailPass {
                     ],
                 )?;
                 pass.check_with_dispatch_extent(frame_slot, out_cells)?;
-                Ok(video_lut_push(cache, target_extent, cfa, packed_crop))
+                let (shaper, white_range) =
+                    effective_lut_params.unwrap_or_else(|| (cache.shaper(), cache.white_range()));
+                Ok(video_lut_push(
+                    cache.white_scheme(),
+                    shaper,
+                    white_range,
+                    target_extent,
+                    cfa,
+                    packed_crop,
+                ))
             }
             Self::Exact(pass) => {
                 pass.bind(
@@ -248,16 +258,16 @@ fn tone_base_slot(kind: ToneBaseKind) -> usize {
 }
 
 fn video_lut_push(
-    cache: &ColorLutCache,
+    white_scheme: LutWhiteScheme,
+    shaper: ShaperConstants,
+    range: WhiteLevelRange,
     target_extent: vk::Extent2D,
     cfa: CfaCode,
     packed_crop: u32,
 ) -> PassPushConstants {
-    let shaper = cache.shaper();
-    let parameters = match cache.white_scheme() {
+    let parameters = match white_scheme {
         LutWhiteScheme::SingleCenter => [shaper.offset, shaper.log_min, shaper.inv_log_span, 0.0],
         LutWhiteScheme::DualCenterCorner => {
-            let range = cache.white_range();
             let inv_white_span = if range.high > range.low + 1e-4 {
                 1.0 / (range.high.log2() - range.low.log2())
             } else {

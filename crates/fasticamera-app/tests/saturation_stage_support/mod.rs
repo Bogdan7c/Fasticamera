@@ -114,16 +114,27 @@ pub fn run_entries(context: &GpuContext, entries: &[&'static CatalogEntry], meas
     run_entries_with(context, entries, measure_ms, Box::new(EchoFactory))
 }
 
-/// То же с фабрикой стадий `factory` (кандидаты шумодава — `TemporalStageFactory`).
+/// То же с фабрикой стадий `factory` и входами продукта (кандидаты шумодава — `TemporalStageFactory`).
 pub fn run_entries_with(
     context: &GpuContext,
     entries: &[&'static CatalogEntry],
     measure_ms: u64,
     factory: Box<dyn BenchStageFactory>,
 ) -> RunSummary {
+    run_entries_with_inputs(context, product_inputs(), entries, measure_ms, factory)
+}
+
+/// Прогон работ раннером с явно переданными [`ProductInputs`] (например, с реальной картой теней устройства).
+pub fn run_entries_with_inputs(
+    context: &GpuContext,
+    inputs: ProductInputs,
+    entries: &[&'static CatalogEntry],
+    measure_ms: u64,
+    factory: Box<dyn BenchStageFactory>,
+) -> RunSummary {
     let mut executor = GpuWorkloadExecutor::new(
         context.clone(),
-        product_inputs(),
+        inputs,
         bench_window(measure_ms),
         SurfaceSizePx::ONEPLUS_11,
     )

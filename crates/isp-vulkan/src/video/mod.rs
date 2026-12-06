@@ -16,6 +16,7 @@ use gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage;
 use gpu_vulkan::host_buffer::{HostBuffer, HostBufferUsage};
 use gpu_vulkan::storage_image::StorageImagePreviousUse;
 use gpu_vulkan::swapchain::DisplayColorSpace;
+use isp_model::lens_shading::CropInValidArea;
 use isp_model::params::IspParams;
 
 pub use self::config::{
@@ -235,15 +236,34 @@ impl VideoFastIsp {
             style,
             lens_shading_map: lens_shading_binding,
         };
-        let valid_vk = vk::Extent2D {
-            width: window.valid_area_size.width,
-            height: window.valid_area_size.height,
-        };
+        let active_crop =
+            CropInValidArea::at(output_origin.left, output_origin.top, window.valid_area_size).map_err(|e| {
+                QualityError::InvalidInput {
+                    what: format!("video_fast_isp crop: {e}"),
+                }
+            })?;
         let pending_bake = match &mut self.lut_cache {
-            Some(cache) => cache.prepare_if_dirty(frame_slot, params, valid_vk, &frame_bytes, uniforms)?,
+            Some(cache) => cache.prepare_if_dirty_for_crop(
+                frame_slot,
+                params,
+                active_crop,
+                self.config.target_extent,
+                &frame_bytes,
+                uniforms,
+            )?,
             None => None,
         };
         let baked_lut = pending_bake.is_some();
+        // На первом кадре и при смене стиля `cache.record_bake` обновит шейпер/диапазон белого ПОСЛЕ `prepare_and_check`,
+        // поэтому сразу передаём новые значения из `pending_bake`, чтобы push-константы кадра 0 не оставались устаревшими.
+        let effective_lut_params = pending_bake
+            .as_ref()
+            .map(|pending| (pending.shaper(), pending.white_range()))
+            .or_else(|| {
+                self.lut_cache
+                    .as_ref()
+                    .map(|cache| (cache.shaper(), cache.white_range()))
+            });
 
         let push = self.tail_pass.prepare_and_check(
             frame_slot,
@@ -254,6 +274,7 @@ impl VideoFastIsp {
             style,
             lens_shading_binding,
             self.lut_cache.as_ref(),
+            effective_lut_params,
             self.config.target_extent,
             window.cell_crop_offset,
         )?;

@@ -9,13 +9,13 @@ use crate::params::IspParams;
 use crate::tone::base::ResolvedToneBase;
 
 /// Вычисляет верхнюю границу логарифмического шейпера по максимальному белому кадра `max_white_level`.
-/// Множитель `2.5` с минимумом `16.0` покрывает перекосы матриц `camera → XYZ → W` и пересветы углов
-/// при реальном виньетировании (в `denoise 07` потолок `8.0` резал углы на `BenchScene::Probe`).
+/// Минимум `4.0` покрывает перекосы матриц `camera → XYZ → W` на `filmic`/`AgX`/`ACES` при `L = 1.0`,
+/// а множитель `2.5 * L` расширяет верх при виньетировании углов, оставаясь заметно уже прежнего потолка `16.0`.
 pub fn shaper_max_for_white_level(max_white_level: f32) -> f32 {
     if max_white_level.is_finite() && max_white_level > 0.0 {
-        (max_white_level * 2.5).max(16.0)
+        (max_white_level * 2.5).max(4.0)
     } else {
-        16.0
+        4.0
     }
 }
 

@@ -470,6 +470,8 @@ fn video_fast_isp_dual_lut_supports_all_four_bases_stab_margin_and_cache_rollbac
     };
 
     let mut baked_runs = Vec::new();
+    let mut frame_first_baked = Vec::new();
+    let mut frame_cached = Vec::new();
     for step in 0..3 {
         let mut baked = false;
         let run_result = run_one_shot_blocking(&context, |cb| {
@@ -510,10 +512,23 @@ fn video_fast_isp_dual_lut_supports_all_four_bases_stab_margin_and_cache_rollbac
             run_result.unwrap();
             let _ = front.collect(0).unwrap();
             let _ = video.collect_slot(0).unwrap();
+            let img = video.output_image();
+            let px = read_storage_image_rgba(img.storage_image(), img.current_use()).unwrap();
+            if step == 1 {
+                frame_first_baked = px;
+            } else {
+                frame_cached = px;
+            }
         }
         baked_runs.push(baked);
     }
     assert_eq!(baked_runs, vec![true, true, false]);
+    // Кадр с первой выпечкой LUT обязан совпадать с последующим кэшированным кадром бит-в-бит (`0` кодов).
+    let (bake_vs_cached_max, _) = max_and_mean_codes(&frame_first_baked, &frame_cached);
+    assert_eq!(
+        bake_vs_cached_max, 0.0,
+        "первый кадр выпечки LUT разошёлся с кэшированным кадром на {bake_vs_cached_max} кодов"
+    );
     assert!(video.gpu_memory_bytes() > 0);
 
     drop(video);
