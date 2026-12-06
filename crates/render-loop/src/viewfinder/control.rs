@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use super::framing::ViewfinderFraming;
 use super::headroom::HeadroomBench;
 use super::work_suppression::GpuWorkSuppression;
-use crate::config::{ViewfinderDenoiseAlignment, ViewfinderDenoiseMode};
+use crate::config::{DenoiseStrength, ViewfinderDenoiseAlignment, ViewfinderDenoiseMode};
 
 /// Чем видоискатель рисует кадры камеры.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -114,6 +114,8 @@ pub enum ViewfinderCommand {
     SetDenoiseAlignment(ViewfinderDenoiseAlignment),
     /// Переключение политики и ручных слоёв шумодава на ходу (`DN113`, `DN119`, `DN121`).
     SetDenoisePolicy(crate::config::ViewfinderDenoisePolicy),
+    /// Переключение общей силы шумодава на ходу без сброса памяти и перекомпиляции шейдеров (`DN124`).
+    SetDenoiseStrength(DenoiseStrength),
 }
 
 /// Чем закончилась команда.

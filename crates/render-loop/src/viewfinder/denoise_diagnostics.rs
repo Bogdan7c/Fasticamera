@@ -2,7 +2,7 @@
 
 use denoise_model::{MemoryResetCause, ViewfinderPolicyState};
 
-use crate::config::{ViewfinderDenoiseAlignment, ViewfinderDenoiseMode, ViewfinderDenoisePolicy};
+use crate::config::{DenoiseStrength, ViewfinderDenoiseAlignment, ViewfinderDenoiseMode, ViewfinderDenoisePolicy};
 use crate::thread::DurationSummary;
 
 /// Снимок состояния, памяти GPU и счётчиков шумодава видоискателя.
@@ -16,6 +16,8 @@ pub struct ViewfinderDenoiseDiagnostics {
     pub configured_alignment: ViewfinderDenoiseAlignment,
     /// Политика шумодава (`Auto` + пресет или `Manual` + ручные слои).
     pub policy: ViewfinderDenoisePolicy,
+    /// Выбранная сила базового шумодава (`Light / Standard / Strong`).
+    pub strength: DenoiseStrength,
     /// Текущее состояние автомата политики (`Active / DaylightBypass / BurstBypass / ManualOff`).
     pub policy_state: ViewfinderPolicyState,
     /// Удерживается ли VRAM `FusedDenoiser` тёплой во время bypass (защита от фризов на границе).

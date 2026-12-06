@@ -4,10 +4,10 @@
 
 use settings_contract::{
     ALLOWED_TIMER_SECONDS, AppSettings, ApplyMoment, AutoDenoisePresetSetting, DenoiseModeSetting,
-    DenoisePolicySetting, DngModeSetting, EncoderQuality, EvRange, EvStep, FlickerProtection, LensShadingSetting,
-    LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting, MediaFolder, MeteringOwner, PhotoFormat,
-    SeriesLength, SettingChange, SettingItem, ShadingStrength, StartupPreset, ThumbSide, TimerSeconds, TimerSlotsDraft,
-    UserPresetKey, WhiteFollowSpeed, WhiteOnReturn,
+    DenoisePolicySetting, DenoiseStrengthSetting, DngModeSetting, EncoderQuality, EvRange, EvStep, FlickerProtection,
+    LensShadingSetting, LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting, MediaFolder, MeteringOwner,
+    PhotoFormat, SeriesLength, SettingChange, SettingItem, ShadingStrength, StartupPreset, ThumbSide, TimerSeconds,
+    TimerSlotsDraft, UserPresetKey, WhiteFollowSpeed, WhiteOnReturn,
 };
 
 use super::content::{GroupContent, RowContent, RowIntent};
@@ -345,6 +345,19 @@ pub(super) fn choice_groups(inputs: &PageInputs<'_>, item: SettingItem) -> Vec<G
                 })
                 .collect();
             single_group(rows, footnote_of(inputs, item, &footnotes.denoise_photo_mode))
+        }
+        SettingItem::DenoiseStrength => {
+            let rows = DenoiseStrengthSetting::ALL
+                .into_iter()
+                .map(|strength| {
+                    option_row(
+                        labels::denoise_strength_name(values, strength),
+                        settings.denoise.strength == strength,
+                        SettingChange::DenoiseStrength(strength),
+                    )
+                })
+                .collect();
+            single_group(rows, footnote_of(inputs, item, &footnotes.denoise_strength))
         }
         SettingItem::TimerSlots => timer_groups(inputs, settings),
         SettingItem::StartupPreset => startup_preset_groups(inputs, settings),

@@ -52,6 +52,7 @@ pub mod preview_resample;
 pub mod rule;
 pub mod sampler;
 pub mod spatial;
+pub mod strength;
 
 pub use alignment::{FrameAlignment, PlanePoint, PlaneTransform};
 pub use anchored::{
@@ -97,3 +98,4 @@ pub use rule::{
     FoldedSample, NeighbourStep, PlaneVariance, SameColourNeighbourhood, SampleContext, TemporalRule, WarpedHistory,
 };
 pub use sampler::{HistorySample, HistoryWarp, sample_history};
+pub use strength::{DenoisePresetBank, DenoisePresetBankError, DenoiseStrength};

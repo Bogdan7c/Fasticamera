@@ -1,6 +1,6 @@
 //! Конфигурация продуктового шумодава видоискателя (сессии `09`, `10a`, `10c`, решения `DN102`–`DN105`, `DN114`, `DN118`–`DN121`).
 
-pub use denoise_model::{AutoPolicyPreset, DenoisePolicyConfig, PolicyConfigError};
+pub use denoise_model::{AutoPolicyPreset, DenoisePolicyConfig, DenoiseStrength, PolicyConfigError};
 use denoise_model::{DenoisePolicyMode, LayerState, ManualDenoiseLayers};
 use serde::{Deserialize, Serialize};
 
@@ -138,6 +138,8 @@ pub struct ViewfinderDenoiseConfig {
     pub alignment: ViewfinderDenoiseAlignment,
     /// Политика шумодава при старте (`Auto` / `Manual`).
     pub policy: ViewfinderDenoisePolicy,
+    /// Общая сила базового шумодава (`Light / Standard / Strong`, решение `DN124`).
+    pub strength: DenoiseStrength,
     /// Пороги ISO, теней, удержания и освобождения VRAM для авто-политики.
     pub policy_thresholds: DenoisePolicyConfig,
 }
@@ -158,6 +160,7 @@ mod tests {
         let cfg = ViewfinderDenoiseConfig::default();
         assert_eq!(cfg.mode, ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3);
         assert_eq!(cfg.alignment, ViewfinderDenoiseAlignment::GyroAndImage);
+        assert_eq!(cfg.strength, DenoiseStrength::Standard);
         assert_eq!(
             cfg.policy,
             ViewfinderDenoisePolicy::Auto {

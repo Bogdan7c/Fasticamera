@@ -60,6 +60,7 @@ pub(crate) fn apply_change(settings: &mut AppSettings, change: SettingChange) ->
         SettingChange::DenoiseAutoPreset(value) => assign(&mut settings.denoise.auto_preset, value),
         SettingChange::DenoisePreviewMode(value) => assign(&mut settings.denoise.preview_mode, value),
         SettingChange::DenoisePhotoMode(value) => assign(&mut settings.denoise.photo_mode, value),
+        SettingChange::DenoiseStrength(value) => assign(&mut settings.denoise.strength, value),
         SettingChange::DenoiseImageAlignment(value) => assign(&mut settings.denoise.image_alignment, value),
         SettingChange::DenoiseHotPixels(value) => assign(&mut settings.denoise.hot_pixels, value),
         SettingChange::DenoiseTemporal(value) => assign(&mut settings.denoise.temporal, value),

@@ -47,6 +47,7 @@ fn fast_policy_config() -> ViewfinderDenoiseConfig {
             preset: AutoPolicyPreset::Balanced,
         },
         policy_thresholds: thresholds,
+        ..ViewfinderDenoiseConfig::default()
     }
 }
 

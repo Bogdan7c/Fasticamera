@@ -7,6 +7,7 @@ use ash::vk;
 use camera_contract::frame_passport::FrameSequence;
 use camera_contract::geometry::PixelSize;
 use camera_motion::{NoMotionReason, StreamEpoch, StreamKey};
+use denoise_model::preset::DenoisePreset;
 use denoise_model::{
     AlignmentReference, FrameAlignment, FusedSpatialMode, HistorySampler, MemoryResetCause, NoiseThresholds,
 };
@@ -137,6 +138,7 @@ impl StillDenoiseGpu {
             mode: _,
             alignment: _,
             layers,
+            strength,
             kind,
             reset,
             step_sequence,
@@ -154,7 +156,8 @@ impl StillDenoiseGpu {
             return refuse_denoise_lease(lease, None, io.serial, "импортёр снимков остановлен".to_owned());
         };
 
-        if let Err(error) = self.ensure_resources(valid_area.size, layers.spatial) {
+        let preset = self.runtime.preset_for(strength).clone();
+        if let Err(error) = self.ensure_resources(valid_area.size, layers.spatial, &preset) {
             return refuse_denoise_lease(lease, Some(importer), io.serial, error);
         }
         let Some(resources) = self.resources.as_mut() else {
@@ -195,6 +198,7 @@ impl StillDenoiseGpu {
         resources.motion_bridge.set_external_gyro_ring(self.gyro_ring.clone());
         resources.motion_bridge.sync_mode(vf_mode, vf_align);
         resources.denoiser.set_active_layers(layers);
+        resources.denoiser.apply_preset_params(&preset);
 
         if reset == DenoiseResetPolicy::ResetForNewShot {
             resources.denoiser.reset(MemoryResetCause::ModeChanged);
@@ -210,7 +214,7 @@ impl StillDenoiseGpu {
         };
         let noise = resolve_noise_thresholds_with_table(self.runtime.noise_table.as_ref(), passport);
         let exposure = resolve_frame_exposure(passport);
-        let tolerance_px = self.runtime.preset.temporal_params.alignment_tolerance.pixels();
+        let tolerance_px = preset.temporal_params.alignment_tolerance.pixels();
 
         let motion = if layers.uses_temporal() && matches!(noise, NoiseThresholds::Ready(_)) {
             resources
@@ -582,7 +586,12 @@ impl StillDenoiseGpu {
         }
     }
 
-    fn ensure_resources(&mut self, valid_size: PixelSize, spatial_mode: FusedSpatialMode) -> Result<(), String> {
+    fn ensure_resources(
+        &mut self,
+        valid_size: PixelSize,
+        spatial_mode: FusedSpatialMode,
+        preset: &DenoisePreset,
+    ) -> Result<(), String> {
         if self.resources.as_ref().is_some_and(|res| res.valid_size == valid_size) {
             return Ok(());
         }
@@ -590,7 +599,7 @@ impl StillDenoiseGpu {
             width: valid_size.width,
             height: valid_size.height,
         };
-        let pipeline_profile = if self.runtime.preset.temporal_params.sampler == HistorySampler::CatmullRom {
+        let pipeline_profile = if preset.temporal_params.sampler == HistorySampler::CatmullRom {
             FusedPipelineProfile::ViewfinderRaw
         } else {
             FusedPipelineProfile::All
@@ -598,13 +607,13 @@ impl StillDenoiseGpu {
         let cfg = FusedDenoiserConfig {
             extent,
             frame_slots: DENOISE_FRAME_SLOTS,
-            hot_enabled: self.runtime.preset.hot_pixels_enabled,
-            hot_params: self.runtime.preset.hot_pixels,
+            hot_enabled: preset.hot_pixels_enabled,
+            hot_params: preset.hot_pixels,
             static_defect_map: None,
-            temporal_knobs: self.runtime.preset.temporal_knobs,
-            temporal_params: self.runtime.preset.temporal_params,
+            temporal_knobs: preset.temporal_knobs,
+            temporal_params: preset.temporal_params,
             spatial_mode,
-            spatial_params: self.runtime.preset.spatial_params,
+            spatial_params: preset.spatial_params,
             raw_support: Some(FusedRawConfig {
                 awb_statistics: AwbStatisticsSettings::default(),
                 lens_shading_map: self.lens_shading_limits,

@@ -2,10 +2,10 @@
 //! в строку для страницы, поэтому главная страница и подстраницы называют вариант одинаково.
 
 use settings_contract::{
-    AppSettings, AutoDenoisePresetSetting, BuiltinLook, DenoiseModeSetting, DenoisePolicySetting, DngModeSetting,
-    EvRange, EvStep, FlickerProtection, LensShadingSetting, LowLightIsoThreshold, LowLightMaxShutter,
-    LowLightPrioritySetting, MediaFolder, MeteringOwner, PhotoFormat, SeriesLength, ShadingStrength, StartupPreset,
-    ThumbSide, WhiteFollowSpeed, WhiteOnReturn,
+    AppSettings, AutoDenoisePresetSetting, BuiltinLook, DenoiseModeSetting, DenoisePolicySetting,
+    DenoiseStrengthSetting, DngModeSetting, EvRange, EvStep, FlickerProtection, LensShadingSetting,
+    LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting, MediaFolder, MeteringOwner, PhotoFormat,
+    SeriesLength, ShadingStrength, StartupPreset, ThumbSide, WhiteFollowSpeed, WhiteOnReturn,
 };
 
 use super::text::{SettingsPageText, ValueTexts};
@@ -143,6 +143,14 @@ pub(super) fn denoise_mode_name(values: &ValueTexts, mode: DenoiseModeSetting) -
         DenoiseModeSetting::Bilateral3x3 => &values.denoise_bilateral_3x3,
         DenoiseModeSetting::ChromaOnly5x5 => &values.denoise_chroma_5x5,
         DenoiseModeSetting::Bilateral5x5 => &values.denoise_bilateral_5x5,
+    }
+}
+
+pub(super) fn denoise_strength_name(values: &ValueTexts, strength: DenoiseStrengthSetting) -> &str {
+    match strength {
+        DenoiseStrengthSetting::Light => &values.denoise_strength_light,
+        DenoiseStrengthSetting::Standard => &values.denoise_strength_standard,
+        DenoiseStrengthSetting::Strong => &values.denoise_strength_strong,
     }
 }
 

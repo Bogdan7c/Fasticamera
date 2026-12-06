@@ -51,6 +51,16 @@ pub enum DngOutputMode {
     Cleaned,
 }
 
+/// Сила базового шумодава для снимка (`DN124`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StillDenoiseStrength {
+    Light,
+    #[default]
+    Standard,
+    Strong,
+}
+
 /// Режим политики шумодава на снимке (`DN113`, `DN118`, `DN120`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -83,6 +93,8 @@ impl StillDenoiseLayerToggle {
 pub struct StillDenoisePlan {
     /// Активный режим шумодава (повторяет настройку фото).
     pub mode: StillDenoiseMode,
+    /// Выбранная сила шумодава (`Light / Standard / Strong`, решение `DN124`).
+    pub strength: StillDenoiseStrength,
     /// Политика совмещения кадров разбега.
     pub alignment: StillDenoiseAlignment,
     /// Автоматическая или ручная политика шумодава (`DN118` / `DN120`).

@@ -240,8 +240,9 @@ impl CameraPipelines {
         mode: ViewfinderDenoiseMode,
         alignment: ViewfinderDenoiseAlignment,
         policy: ViewfinderDenoisePolicy,
+        strength: crate::config::DenoiseStrength,
     ) {
-        self.mosaic_path.sync_denoise_mode(mode, alignment, policy);
+        self.mosaic_path.sync_denoise_mode(mode, alignment, policy, strength);
     }
 
     /// Обновляет сводку глубоких теней для авто-политики из готовой статистики кадра.

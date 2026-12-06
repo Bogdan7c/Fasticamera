@@ -295,6 +295,15 @@ impl FusedDenoiser {
         self.spatial_params = params;
     }
 
+    /// Обновляет коэффициенты всех стадий по выбранному пресету (`Light / Standard / Strong`)
+    /// на лету без перекомпиляции шейдеров и без сброса накопленной памяти `Anchored CR5`.
+    pub fn apply_preset_params(&mut self, preset: &denoise_model::preset::DenoisePreset) {
+        self.hot_params = preset.hot_pixels;
+        self.temporal_knobs = preset.temporal_knobs;
+        self.temporal_params = preset.temporal_params;
+        self.spatial_params = preset.spatial_params;
+    }
+
     pub fn reset(&mut self, cause: MemoryResetCause) {
         self.last_rollback = None;
         self.pending_soft_rebase = false;

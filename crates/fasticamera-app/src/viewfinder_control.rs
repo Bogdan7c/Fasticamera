@@ -219,6 +219,8 @@ struct TouchedRenderSettings {
     denoise_mode: bool,
     /// Сценарий менял политику шумодава видоискателя (10c): конец сценария вернёт конфиг.
     denoise_policy: bool,
+    /// Сценарий менял силу шумодава видоискателя (11): конец сценария вернёт конфиг.
+    denoise_strength: bool,
     /// Сценарий менял политику совмещения шумодава (10a): конец сценария вернёт конфиг.
     denoise_alignment: bool,
 }
@@ -237,6 +239,7 @@ impl TouchedRenderSettings {
             || self.video_probe
             || self.denoise_mode
             || self.denoise_policy
+            || self.denoise_strength
             || self.denoise_alignment
     }
 }
@@ -326,6 +329,15 @@ impl GpuServices {
         self.control
             .adjust(RenderAdjustment::Viewfinder(ViewfinderCommand::SetDenoisePolicy(
                 policy,
+            )))
+    }
+
+    /// Сценарий замера (11): переключить силу шумодава видоискателя; конец сценария вернёт конфиг.
+    pub fn set_denoise_strength_for_scenario(&self, strength: render_loop::config::DenoiseStrength) -> ControlDelivery {
+        self.scenario_claim.note(|touched| touched.denoise_strength = true);
+        self.control
+            .adjust(RenderAdjustment::Viewfinder(ViewfinderCommand::SetDenoiseStrength(
+                strength,
             )))
     }
 
@@ -543,6 +555,14 @@ impl GpuServices {
                 "denoise_policy",
                 RenderAdjustment::Viewfinder(ViewfinderCommand::SetDenoisePolicy(
                     self.render_config.viewfinder.denoise.policy,
+                )),
+            );
+        }
+        if touched.denoise_strength {
+            send(
+                "denoise_strength",
+                RenderAdjustment::Viewfinder(ViewfinderCommand::SetDenoiseStrength(
+                    self.render_config.viewfinder.denoise.strength,
                 )),
             );
         }

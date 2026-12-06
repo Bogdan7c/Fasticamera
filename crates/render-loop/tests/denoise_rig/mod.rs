@@ -33,7 +33,7 @@ use camera_contract::three_a::DirectiveSlot;
 use camera_motion::{
     CameraMotionEntry, DeviceMotionProfile, MOTION_PROFILE_SCHEMA, OpticalStabilization, ProfileFacing,
 };
-use denoise_model::preset::DenoisePreset;
+use denoise_model::DenoisePresetBank;
 use gpu_vulkan::hardware_buffer_cache::ImportCacheCounters;
 use gpu_vulkan::sync::GpuWaitFence;
 use noise_model::{CameraNoiseCurve, ChannelNoise, DeviceIdentity, DeviceNoiseTable, IsoPoint, TableProvenance};
@@ -258,9 +258,15 @@ pub fn test_motion_profile() -> DeviceMotionProfile {
     }
 }
 
+const REPO_LIGHT_PRESET: &str = include_str!("../../../../device-profiles/denoise/11-strength-light.json");
+const REPO_STANDARD_PRESET: &str = include_str!("../../../../device-profiles/denoise/06-bilateral-default.json");
+const REPO_STRONG_PRESET: &str = include_str!("../../../../device-profiles/denoise/11-strength-strong.json");
+
 pub fn test_denoise_runtime(motion_source: Option<Arc<dyn MotionSource>>) -> ViewfinderDenoiseRuntime {
+    let presets = DenoisePresetBank::from_json(REPO_LIGHT_PRESET, REPO_STANDARD_PRESET, REPO_STRONG_PRESET)
+        .expect("тестовый банк пресетов Light/Standard/Strong валиден");
     ViewfinderDenoiseRuntime {
-        preset: Arc::new(DenoisePreset::default()),
+        presets: Arc::new(presets),
         noise_table: Some(Arc::new(test_noise_table())),
         motion_profile: Some(Arc::new(test_motion_profile())),
         motion_source,

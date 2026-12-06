@@ -19,7 +19,7 @@ use isp_vulkan::viewfinder::{
 
 use super::viewfinder_denoise::ViewfinderDenoisePass;
 use super::{FrameTarget, NewIspFrame};
-use crate::config::{ViewfinderDenoiseAlignment, ViewfinderDenoiseMode, ViewfinderDenoisePolicy};
+use crate::config::{DenoiseStrength, ViewfinderDenoiseAlignment, ViewfinderDenoiseMode, ViewfinderDenoisePolicy};
 use crate::viewfinder::ViewfinderMosaicPath;
 use crate::vulkan_backend::camera::denoise_runtime::ViewfinderDenoiseRuntime;
 use crate::vulkan_backend::camera::viewfinder_stats::DenoiseStats;
@@ -92,8 +92,9 @@ impl MosaicPathState {
         mode: ViewfinderDenoiseMode,
         alignment: ViewfinderDenoiseAlignment,
         policy: ViewfinderDenoisePolicy,
+        strength: DenoiseStrength,
     ) {
-        self.denoise.sync_mode(mode, alignment, policy);
+        self.denoise.sync_mode(mode, alignment, policy, strength);
     }
 
     pub(super) fn note_denoise_awb_statistics(

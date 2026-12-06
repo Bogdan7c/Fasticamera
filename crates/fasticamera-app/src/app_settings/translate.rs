@@ -11,18 +11,19 @@ use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority, Mains
 use camera_core::three_a_own::FlickerPolicy;
 use camera_core::white::{WhiteFollowSpeed as EngineFollowSpeed, WhiteResumeRule};
 use render_loop::config::{
-    DenoisePolicyConfig, LensShadingMode, ViewfinderDenoiseAlignment, ViewfinderDenoiseConfig,
+    DenoisePolicyConfig, DenoiseStrength, LensShadingMode, ViewfinderDenoiseAlignment, ViewfinderDenoiseConfig,
     ViewfinderDenoiseLayerToggle, ViewfinderDenoiseManualLayers, ViewfinderDenoiseMode, ViewfinderDenoisePolicy,
     ViewfinderLensShadingConfig, lens_shading_control_of,
 };
 use settings_contract::{
     AppSettings, AutoDenoisePresetSetting, DenoiseLayerToggle, DenoiseModeSetting, DenoisePolicySetting,
-    DenoiseSettings, DngModeSetting, FlickerProtection, FrontMirror, ImageAlignmentSetting, LensShadingSetting,
-    LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting, MeteringOwner, WhiteFollowSpeed, WhiteOnReturn,
+    DenoiseSettings, DenoiseStrengthSetting, DngModeSetting, FlickerProtection, FrontMirror, ImageAlignmentSetting,
+    LensShadingSetting, LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting, MeteringOwner,
+    WhiteFollowSpeed, WhiteOnReturn,
 };
 use still_contract::denoise::{
     DngOutputMode, StillDenoiseAlignment, StillDenoiseLayerToggle, StillDenoiseMode, StillDenoisePlan,
-    StillDenoisePolicy,
+    StillDenoisePolicy, StillDenoiseStrength,
 };
 use still_contract::lens_shading::{PlannedLensShading, PlannedShadingStrength};
 use still_contract::media_path::MediaRelativePath;
@@ -214,10 +215,20 @@ pub const fn still_layer_toggle_of(toggle: DenoiseLayerToggle) -> StillDenoiseLa
     }
 }
 
+/// Сила шумодава человека → словарь плана снимка (`DN124`).
+pub const fn still_denoise_strength_of(strength: DenoiseStrengthSetting) -> StillDenoiseStrength {
+    match strength {
+        DenoiseStrengthSetting::Light => StillDenoiseStrength::Light,
+        DenoiseStrengthSetting::Standard => StillDenoiseStrength::Standard,
+        DenoiseStrengthSetting::Strong => StillDenoiseStrength::Strong,
+    }
+}
+
 /// Живые настройки шумодава → план снимка на момент нажатия (`runup_frames` решает конфиг рендера).
 pub fn still_denoise_plan_of(settings: DenoiseSettings) -> StillDenoisePlan {
     StillDenoisePlan {
         mode: still_denoise_mode_of(settings.photo_mode),
+        strength: still_denoise_strength_of(settings.strength),
         alignment: still_denoise_alignment_of(settings.image_alignment),
         policy: still_denoise_policy_of(settings.policy),
         hot_pixels: still_layer_toggle_of(settings.hot_pixels),
@@ -277,12 +288,22 @@ pub const fn denoise_policy_of(settings: DenoiseSettings) -> ViewfinderDenoisePo
     }
 }
 
+/// Сила шумодава человека → словарь рендера (`DN124`).
+pub const fn denoise_strength_of(strength: DenoiseStrengthSetting) -> DenoiseStrength {
+    match strength {
+        DenoiseStrengthSetting::Light => DenoiseStrength::Light,
+        DenoiseStrengthSetting::Standard => DenoiseStrength::Standard,
+        DenoiseStrengthSetting::Strong => DenoiseStrength::Strong,
+    }
+}
+
 /// Полная секция `viewfinder.denoise` из настроек пользователя.
 pub fn denoise_config_of(settings: DenoiseSettings) -> ViewfinderDenoiseConfig {
     ViewfinderDenoiseConfig {
         mode: denoise_mode_of(settings.preview_mode),
         alignment: denoise_alignment_of(settings.image_alignment),
         policy: denoise_policy_of(settings),
+        strength: denoise_strength_of(settings.strength),
         policy_thresholds: DenoisePolicyConfig::default(),
     }
 }

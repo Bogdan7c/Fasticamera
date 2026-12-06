@@ -107,3 +107,43 @@ fn dng_mode_and_photo_denoise_changes_reach_the_still_plan_live() {
     assert_eq!(planned_off.dng_mode, DngOutputMode::Untouched);
     assert_eq!(planned_off.denoise.mode, StillDenoiseMode::Off);
 }
+
+#[test]
+fn denoise_strength_reaches_renderer_and_still_plan_without_resetting_other_denoise_settings() {
+    use render_loop::config::DenoiseStrength;
+    use settings_contract::DenoiseStrengthSetting;
+    use still_contract::denoise::StillDenoiseStrength;
+
+    let mut stand = Stand::start(memory_store());
+    stand.open_settings_page();
+    assert_eq!(
+        stand.still_plan.current().denoise.strength,
+        StillDenoiseStrength::Standard
+    );
+
+    stand.change(SettingChange::DenoiseStrength(DenoiseStrengthSetting::Light));
+    assert_eq!(stand.still_plan.current().denoise.strength, StillDenoiseStrength::Light);
+
+    stand.change(SettingChange::DenoiseStrength(DenoiseStrengthSetting::Strong));
+    assert_eq!(
+        stand.still_plan.current().denoise.strength,
+        StillDenoiseStrength::Strong
+    );
+
+    let adjustments = stand.render.adjustments.lock().expect("замок");
+    let strengths: Vec<DenoiseStrength> = adjustments
+        .iter()
+        .filter_map(|adj| match adj {
+            RenderAdjustment::Viewfinder(ViewfinderCommand::SetDenoiseStrength(s)) => Some(*s),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        strengths,
+        vec![
+            DenoiseStrength::Standard,
+            DenoiseStrength::Light,
+            DenoiseStrength::Strong,
+        ]
+    );
+}

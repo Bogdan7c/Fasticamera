@@ -61,6 +61,7 @@ fn item_title(text: &SettingsPageText, item: SettingItem) -> &str {
         SettingItem::DenoiseAutoPreset => &items.denoise_auto_preset,
         SettingItem::DenoisePreviewMode => &items.denoise_preview_mode,
         SettingItem::DenoisePhotoMode => &items.denoise_photo_mode,
+        SettingItem::DenoiseStrength => &items.denoise_strength,
         SettingItem::DenoiseHotPixels => &items.denoise_hot_pixels,
         SettingItem::DenoiseTemporal => &items.denoise_temporal,
         SettingItem::DenoiseImageAlignment => &items.denoise_image_alignment,

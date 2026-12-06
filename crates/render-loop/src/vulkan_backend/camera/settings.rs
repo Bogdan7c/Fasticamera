@@ -13,8 +13,8 @@ use scope_contract::{ScopeIntent, ScopeRequest};
 
 use super::ui_state::UiSourcePresence;
 use crate::config::{
-    ViewfinderConfig, ViewfinderConfigError, ViewfinderDenoiseAlignment, ViewfinderDenoiseManualLayers,
-    ViewfinderDenoiseMode, ViewfinderDenoisePolicy, ViewfinderPlacement,
+    DenoiseStrength, ViewfinderConfig, ViewfinderConfigError, ViewfinderDenoiseAlignment,
+    ViewfinderDenoiseManualLayers, ViewfinderDenoiseMode, ViewfinderDenoisePolicy, ViewfinderPlacement,
 };
 use crate::viewfinder::{
     EffectivePlacement, FramingCrop, FramingDestination, GpuWorkSuppression, HeadroomBench, SuppressibleGpuWork,
@@ -66,6 +66,8 @@ pub struct ViewfinderSettings {
     pub denoise_alignment: ViewfinderDenoiseAlignment,
     /// Политика включения слоёв (`Auto [Balanced/Quality/Eco]` или `Manual`, решения `DN119`–`DN121`).
     pub denoise_policy: ViewfinderDenoisePolicy,
+    /// Общая сила шумодава (`Light / Standard / Strong`, решение `DN124`).
+    pub denoise_strength: DenoiseStrength,
 }
 
 /// Причина отказа `Scopes(Show)` без источника UI.
@@ -102,6 +104,7 @@ impl ViewfinderSettings {
             denoise_mode: config.denoise.mode,
             denoise_alignment: config.denoise.alignment,
             denoise_policy: config.denoise.policy,
+            denoise_strength: config.denoise.strength,
         })
     }
 
@@ -229,6 +232,7 @@ impl ViewfinderSettings {
             ViewfinderCommand::SetDenoiseMode(mode) => self.denoise_mode = mode,
             ViewfinderCommand::SetDenoiseAlignment(alignment) => self.denoise_alignment = alignment,
             ViewfinderCommand::SetDenoisePolicy(policy) => self.denoise_policy = policy,
+            ViewfinderCommand::SetDenoiseStrength(strength) => self.denoise_strength = strength,
         }
         if *self == before {
             ViewfinderCommandOutcome::AlreadyInEffect

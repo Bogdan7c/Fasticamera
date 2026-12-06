@@ -589,6 +589,7 @@ impl AttachedDisplay {
                 settings.effective_denoise_mode(),
                 settings.denoise_alignment,
                 settings.effective_denoise_policy(),
+                settings.denoise_strength,
             );
             session.apply_settings(settings);
         }

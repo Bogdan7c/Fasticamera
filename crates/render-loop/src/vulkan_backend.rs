@@ -280,6 +280,7 @@ impl VulkanDisplayBackend {
                 denoise_mode: config.viewfinder.denoise.mode,
                 denoise_alignment: config.viewfinder.denoise.alignment,
                 denoise_policy: config.viewfinder.denoise.policy,
+                denoise_strength: config.viewfinder.denoise.strength,
             }
         });
         let viewfinder_stats = Some(ViewfinderStats::new(config.viewfinder.gpu_time_window_frames));

@@ -20,10 +20,10 @@ use camera_contract::{
     ids::CameraId,
 };
 use camera_motion::{DeviceMotionProfile, NoMotionReason, StreamEpoch, StreamKey};
-use denoise_model::preset::DenoisePreset;
 use denoise_model::{
-    ActiveDenoiseLayers, AlignmentReference, FrameAlignment, FrameExposure, FusedSpatialMode, MemoryResetCause,
-    NoiseThresholds, RestartReason, ViewfinderPolicyDecision, ViewfinderPolicyState, VramRetention,
+    ActiveDenoiseLayers, AlignmentReference, DenoisePresetBank, DenoiseStrength, FrameAlignment, FrameExposure,
+    FusedSpatialMode, MemoryResetCause, NoiseThresholds, RestartReason, ViewfinderPolicyDecision,
+    ViewfinderPolicyState, VramRetention,
 };
 use denoise_vulkan::{
     FusedCreateError, FusedDenoiser, FusedDenoiserConfig, FusedOutcome, FusedPipelineProfile, FusedRawConfig,
@@ -99,7 +99,8 @@ pub(super) struct ViewfinderDenoisePass {
     context: GpuContext,
     raw_config: FusedRawConfig,
     frame_slots: usize,
-    preset: Arc<DenoisePreset>,
+    presets: Arc<DenoisePresetBank>,
+    strength: DenoiseStrength,
     noise_table: Option<Arc<DeviceNoiseTable>>,
     motion_bridge: MotionBridge,
     policy: ViewfinderDenoisePolicyController,
@@ -139,7 +140,8 @@ impl ViewfinderDenoisePass {
             context: context.clone(),
             raw_config,
             frame_slots: front_config.frame_slots,
-            preset: runtime.preset,
+            presets: runtime.presets,
+            strength: DenoiseStrength::default(),
             noise_table: runtime.noise_table,
             motion_bridge,
             policy,
@@ -159,12 +161,12 @@ impl ViewfinderDenoisePass {
     #[allow(dead_code)]
     pub(super) fn update_runtime(
         &mut self,
-        preset: Arc<DenoisePreset>,
+        presets: Arc<DenoisePresetBank>,
         noise_table: Option<Arc<DeviceNoiseTable>>,
         motion_profile: Option<Arc<DeviceMotionProfile>>,
         motion_source: Option<Arc<dyn MotionSource>>,
     ) {
-        self.preset = preset;
+        self.presets = presets;
         self.noise_table = noise_table;
         let mut motion_bridge = MotionBridge::new(&self.context, self.frame_slots, motion_profile, motion_source);
         motion_bridge.enable_sliding_keyframe();
@@ -226,7 +228,9 @@ impl ViewfinderDenoisePass {
         mode: ViewfinderDenoiseMode,
         alignment: ViewfinderDenoiseAlignment,
         policy: ViewfinderDenoisePolicy,
+        strength: DenoiseStrength,
     ) {
+        self.strength = strength;
         let decision = self.policy.evaluate(policy, mode, alignment, None, Instant::now());
         self.apply_policy_decision(&decision);
     }
@@ -259,6 +263,7 @@ impl ViewfinderDenoisePass {
 
         if let Some(live) = self.live.as_mut() {
             live.denoiser.set_active_layers(decision.layers);
+            live.denoiser.apply_preset_params(self.presets.preset(self.strength));
         }
         if decision.reset_on_resume && self.pending_reset.is_none() {
             self.pending_reset = Some(MemoryResetCause::Reenabled);
@@ -311,7 +316,12 @@ impl ViewfinderDenoisePass {
             camera: passport.stream.camera.clone(),
             epoch: StreamEpoch(stream_gen.0),
         };
-        let tolerance_px = self.preset.temporal_params.alignment_tolerance.pixels();
+        let tolerance_px = self
+            .presets
+            .preset(self.strength)
+            .temporal_params
+            .alignment_tolerance
+            .pixels();
 
         // Без модели шума или при выключенном временном слое пирамиды совмещения на GPU не тратим.
         let eff_alignment = if decision.layers.uses_alignment() {
@@ -374,6 +384,7 @@ impl ViewfinderDenoisePass {
         };
 
         live.denoiser.set_active_layers(prepared.layers);
+        live.denoiser.apply_preset_params(self.presets.preset(self.strength));
 
         // Важно: `ModeChanged` при изменении сетки `preview_key` внутри `ScreenSize` `FusedDenoiser::record_raw_inner`
         // распознаёт сам по `last_preview_key`; явные же сбросы камеры/потока/возврата подаём явно ДО `prepare_frame`.
@@ -601,16 +612,17 @@ impl ViewfinderDenoisePass {
             return Ok(());
         }
         self.retire_live();
+        let preset = self.presets.preset(self.strength);
         let cfg = FusedDenoiserConfig {
             extent: needed_extent,
             frame_slots: self.frame_slots,
-            hot_enabled: self.preset.hot_pixels_enabled,
-            hot_params: self.preset.hot_pixels,
+            hot_enabled: preset.hot_pixels_enabled,
+            hot_params: preset.hot_pixels,
             static_defect_map: None,
-            temporal_knobs: self.preset.temporal_knobs,
-            temporal_params: self.preset.temporal_params,
+            temporal_knobs: preset.temporal_knobs,
+            temporal_params: preset.temporal_params,
             spatial_mode,
-            spatial_params: self.preset.spatial_params,
+            spatial_params: preset.spatial_params,
             raw_support: Some(self.raw_config),
             pipeline_profile: FusedPipelineProfile::ViewfinderRaw,
         };

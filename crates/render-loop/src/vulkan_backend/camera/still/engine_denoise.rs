@@ -4,14 +4,14 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use denoise_model::{ActiveDenoiseLayers, FusedSpatialMode, LayerState, NoiseThresholds};
+use denoise_model::{ActiveDenoiseLayers, DenoiseStrength, FusedSpatialMode, LayerState, NoiseThresholds};
 use denoise_vulkan::cleaned_dng_level_scale;
 use isp_model::demosaic::DemosaicMethod;
 use isp_model::image::DisplayGamut;
 use raw_frame_stream::RawFrameLease;
 use still_contract::denoise::{
     DngOutputMode, DngSampleState, StillDenoiseAlignment, StillDenoiseLayerToggle, StillDenoiseMode, StillDenoisePlan,
-    StillDenoisePolicy, StillRunupOutcome, StillRunupSkipReason,
+    StillDenoisePolicy, StillDenoiseStrength, StillRunupOutcome, StillRunupSkipReason,
 };
 use still_contract::develop::DevelopEvent;
 use still_contract::frame_choice::{FrameChoice, NoFrameReason};
@@ -382,6 +382,7 @@ impl<G: StillGpu> StillEngine<G> {
                 mode: plan.denoise.mode,
                 alignment: plan.denoise.alignment,
                 layers: state.layers,
+                strength: denoise_strength_of(plan.denoise.strength),
                 kind: DenoiseStepKind::Runup,
                 reset,
                 step_sequence,
@@ -418,6 +419,7 @@ impl<G: StillGpu> StillEngine<G> {
             mode: plan.denoise.mode,
             alignment: plan.denoise.alignment,
             layers: state.layers,
+            strength: denoise_strength_of(plan.denoise.strength),
             kind: DenoiseStepKind::Final {
                 raw_capture,
                 cleaned_dng_level_scale,
@@ -493,6 +495,14 @@ fn layer_from_toggle(toggle: StillDenoiseLayerToggle) -> LayerState {
         LayerState::Enabled
     } else {
         LayerState::Disabled
+    }
+}
+
+const fn denoise_strength_of(strength: StillDenoiseStrength) -> DenoiseStrength {
+    match strength {
+        StillDenoiseStrength::Light => DenoiseStrength::Light,
+        StillDenoiseStrength::Standard => DenoiseStrength::Standard,
+        StillDenoiseStrength::Strong => DenoiseStrength::Strong,
     }
 }
 

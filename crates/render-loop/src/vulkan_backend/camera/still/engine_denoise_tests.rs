@@ -169,6 +169,7 @@ fn full_runup_runs_four_predecessors_in_chronological_order_and_returns_all_leas
         }
     );
     assert_eq!(gpu.leases_leaked, 0);
+    assert_eq!(gpu.denoise_strengths, vec![denoise_model::DenoiseStrength::Standard; 5]);
 
     let diag = rig.engine.diagnostics();
     assert_eq!(diag.denoise.runup_full, 1);

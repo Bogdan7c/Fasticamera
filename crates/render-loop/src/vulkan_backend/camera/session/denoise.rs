@@ -15,7 +15,12 @@ impl CameraSession {
     ) {
         let denoise_mode = self.settings.effective_denoise_mode();
         let denoise_policy = self.settings.effective_denoise_policy();
-        pipelines.sync_denoise_mode(denoise_mode, self.settings.denoise_alignment, denoise_policy);
+        pipelines.sync_denoise_mode(
+            denoise_mode,
+            self.settings.denoise_alignment,
+            denoise_policy,
+            self.settings.denoise_strength,
+        );
         if let (
             Content::IspNew {
                 geometry, preview_plan, ..

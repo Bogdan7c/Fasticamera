@@ -1,0 +1,42 @@
+{
+  "format": "fasticamera-lab-settings",
+  "version": 1,
+  "stages": [
+    {
+      "stage": "hot_pixels",
+      "enabled": true,
+      "knobs": {
+        "hot_sigma": 6.0,
+        "cold_sigma": 7.0,
+        "point_protect_sigma": 3.5
+      }
+    },
+    {
+      "stage": "temporal_noise_check",
+      "enabled": true,
+      "knobs": {
+        "memory_form": "anchored",
+        "strength": 1.0,
+        "strictness": 2.1,
+        "shadow_strictness": 1.25,
+        "shadow_level": 0.025,
+        "accumulation_limit": 24.0,
+        "sampler": "catmull_rom",
+        "alignment": "gyro_and_image",
+        "alignment_tolerance": 0.6
+      }
+    },
+    {
+      "stage": "spatial_bilateral",
+      "enabled": true,
+      "knobs": {
+        "luma_strength": 1.35,
+        "chroma_strength": 3.5,
+        "shadow_boost": 1.85,
+        "shadow_level": 0.035,
+        "detail_preserve": 0.95,
+        "fresh_boost": 1.85
+      }
+    }
+  ]
+}

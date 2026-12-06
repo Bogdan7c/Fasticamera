@@ -213,6 +213,7 @@ impl DenoiseStats {
             effective_mode,
             configured_alignment: settings.denoise_alignment,
             policy: self.last_policy_override.unwrap_or(settings.denoise_policy),
+            strength: settings.denoise_strength,
             policy_state: self.policy_state,
             vram_retained_in_bypass: self.vram_retained_in_bypass,
             frames_bypassed_auto_daylight: self.frames_bypassed_auto_daylight,

@@ -27,7 +27,7 @@ pub use aids::{Aid, FeedbackSettings, FramingAids, Haptics};
 pub use change::{ApplyMoment, RejectionReason, SettingChange, SettingItem, SettingRejected};
 pub use denoise::{
     AutoDenoisePresetSetting, DenoiseLayerToggle, DenoiseModeSetting, DenoisePolicySetting, DenoiseSettings,
-    ImageAlignmentSetting,
+    DenoiseStrengthSetting, ImageAlignmentSetting,
 };
 pub use exposure::{
     EvRange, EvStep, ExposureSettings, FlickerProtection, LowLightIsoThreshold, LowLightMaxShutter,

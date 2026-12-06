@@ -2,7 +2,7 @@
 
 use settings_contract::{
     AppSettings, ApplyMoment, AutoDenoisePresetSetting, DenoiseLayerToggle, DenoiseModeSetting, DenoisePolicySetting,
-    ImageAlignmentSetting, SettingChange, SettingItem,
+    DenoiseStrengthSetting, ImageAlignmentSetting, SettingChange, SettingItem,
 };
 use ui_kit::list::{RowAccessory, SwitchState};
 
@@ -175,4 +175,59 @@ fn denoise_subsection_supports_auto_presets_and_manual_four_layer_toggles() {
         ToggleTarget::DenoiseSpatial.change_for(SwitchState::On),
         SettingChange::DenoiseSpatial(DenoiseLayerToggle::On)
     );
+}
+
+#[test]
+fn denoise_strength_row_visibility_and_choice_subpage() {
+    assert!(SettingsPage::Choice(SettingItem::DenoiseStrength).exists());
+    assert_eq!(SettingItem::DenoiseStrength.apply_moment(), ApplyMoment::Immediately);
+
+    // По умолчанию (Auto): строка Strength видна со значением Standard.
+    let mut settings = AppSettings::default();
+    let page_default = simple(SettingsPage::Denoise, &settings);
+    assert_eq!(row(&page_default, "Strength").value.as_deref(), Some("Standard"));
+    assert_eq!(
+        row(&page_default, "Strength").intent,
+        RowIntent::Open(SettingsPage::Choice(SettingItem::DenoiseStrength))
+    );
+
+    // Подстраница выбора силы.
+    settings.denoise.strength = DenoiseStrengthSetting::Strong;
+    let choice_page = simple(SettingsPage::Choice(SettingItem::DenoiseStrength), &settings);
+    assert_eq!(
+        rows(&choice_page).iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
+        ["Light", "Standard", "Strong"]
+    );
+    assert_eq!(checked_labels(&choice_page), ["Strong"]);
+    assert_eq!(
+        row(&choice_page, "Light").intent,
+        RowIntent::Choose(SettingChange::DenoiseStrength(DenoiseStrengthSetting::Light))
+    );
+    assert!(
+        choice_page.groups[0]
+            .footnote
+            .as_deref()
+            .is_some_and(|text| text.contains("preview, video, and photos"))
+    );
+
+    // Если оба режима Off — строка Strength скрывается.
+    settings.denoise.preview_mode = DenoiseModeSetting::Off;
+    settings.denoise.photo_mode = DenoiseModeSetting::Off;
+    let page_both_off = simple(SettingsPage::Denoise, &settings);
+    assert!(rows(&page_both_off).iter().all(|r| r.label != "Strength"));
+
+    // В Manual при включённом режиме и хотя бы одном вычислительном слое Strength видна;
+    // при всех выключенных вычислительных слоях (даже при Image alignment = On) — скрыта.
+    settings.denoise.policy = DenoisePolicySetting::Manual;
+    settings.denoise.preview_mode = DenoiseModeSetting::ChromaOnly3x3;
+    settings.denoise.hot_pixels = DenoiseLayerToggle::Off;
+    settings.denoise.temporal = DenoiseLayerToggle::On;
+    settings.denoise.spatial = DenoiseLayerToggle::Off;
+    let page_manual_active = simple(SettingsPage::Denoise, &settings);
+    assert_eq!(row(&page_manual_active, "Strength").value.as_deref(), Some("Strong"));
+
+    settings.denoise.temporal = DenoiseLayerToggle::Off;
+    settings.denoise.image_alignment = ImageAlignmentSetting::On;
+    let page_manual_all_off = simple(SettingsPage::Denoise, &settings);
+    assert!(rows(&page_manual_all_off).iter().all(|r| r.label != "Strength"));
 }

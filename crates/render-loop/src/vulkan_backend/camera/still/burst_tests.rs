@@ -242,6 +242,7 @@ fn flash_shot_is_exempt_and_manual_temporal_off_skips_predecessors() {
             temporal: StillDenoiseLayerToggle::Off,
             spatial: StillDenoiseLayerToggle::On,
             runup_frames: None,
+            ..Default::default()
         },
         ..plan(11, 55)
     };

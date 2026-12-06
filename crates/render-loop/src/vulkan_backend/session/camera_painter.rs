@@ -44,6 +44,7 @@ pub(super) fn create_camera_painter(
         camera.settings.effective_denoise_mode(),
         camera.settings.denoise_alignment,
         camera.settings.effective_denoise_policy(),
+        camera.settings.denoise_strength,
     );
     // Подписи прибора идут на доску в связке белой (решения 326, 327): та же дорога до сессии показа, что у упоров.
     pipelines.attach_scope_labels_board(camera.white_balance.links.scope_labels.clone());

@@ -39,6 +39,24 @@ impl DenoiseModeSetting {
     }
 }
 
+/// Сила базового шумодава (`DN124`): общая настройка для превью, видео и снимка.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DenoiseStrengthSetting {
+    /// Бережнее к мелкому зерну и фактуре.
+    Light,
+    /// Пресет по умолчанию (`06-bilateral-default.json`).
+    #[default]
+    Standard,
+    /// Более глубокая очистка для тёмных сцен и теней.
+    Strong,
+}
+
+impl DenoiseStrengthSetting {
+    /// Все варианты в порядке показа в Настройках.
+    pub const ALL: [Self; 3] = [Self::Light, Self::Standard, Self::Strong];
+}
+
 /// Политика включения слоёв шумодава (`DN113`, `DN121`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -105,6 +123,8 @@ pub struct DenoiseSettings {
     pub preview_mode: DenoiseModeSetting,
     /// Активный режим шумодава для снимка (берётся в план с ближайшего кадра).
     pub photo_mode: DenoiseModeSetting,
+    /// Общая сила шумодава (`Light / Standard / Strong`, решение `DN124`).
+    pub strength: DenoiseStrengthSetting,
     /// Уточнять ли сдвиг кадров по картинке (имеет смысл, когда включён хотя бы один режим и временной слой).
     pub image_alignment: ImageAlignmentSetting,
     /// Ручной тумблер коррекции горячих/холодных пикселей (используется при `policy = Manual`).
@@ -122,6 +142,7 @@ impl Default for DenoiseSettings {
             auto_preset: AutoDenoisePresetSetting::Balanced,
             preview_mode: DenoiseModeSetting::ChromaOnly3x3,
             photo_mode: DenoiseModeSetting::Bilateral3x3,
+            strength: DenoiseStrengthSetting::Standard,
             image_alignment: ImageAlignmentSetting::On,
             hot_pixels: DenoiseLayerToggle::On,
             temporal: DenoiseLayerToggle::On,
@@ -140,6 +161,17 @@ impl DenoiseSettings {
     pub const fn any_manual_layer_enabled(self) -> bool {
         self.hot_pixels.is_on() || self.temporal.is_on() || (self.spatial.is_on() && self.any_mode_enabled())
     }
+
+    /// Актуальна ли настройка `Strength` в меню (видна в `Auto` и `Manual`, пока шумодав активен).
+    pub const fn is_strength_relevant(self) -> bool {
+        if !self.any_mode_enabled() {
+            return false;
+        }
+        match self.policy {
+            DenoisePolicySetting::Auto => true,
+            DenoisePolicySetting::Manual => self.hot_pixels.is_on() || self.temporal.is_on() || self.spatial.is_on(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -154,6 +186,8 @@ mod tests {
         assert_eq!(settings.auto_preset, AutoDenoisePresetSetting::Balanced);
         assert_eq!(settings.preview_mode, DenoiseModeSetting::ChromaOnly3x3);
         assert_eq!(settings.photo_mode, DenoiseModeSetting::Bilateral3x3);
+        assert_eq!(settings.strength, DenoiseStrengthSetting::Standard);
+        assert!(settings.is_strength_relevant());
         assert_eq!(settings.image_alignment, ImageAlignmentSetting::On);
         assert_eq!(settings.hot_pixels, DenoiseLayerToggle::On);
         assert_eq!(settings.temporal, DenoiseLayerToggle::On);
@@ -173,6 +207,7 @@ mod tests {
         assert_eq!(legacy_single.denoise.auto_preset, AutoDenoisePresetSetting::Balanced);
         assert_eq!(legacy_single.denoise.preview_mode, DenoiseModeSetting::ChromaOnly5x5);
         assert_eq!(legacy_single.denoise.photo_mode, DenoiseModeSetting::Bilateral3x3);
+        assert_eq!(legacy_single.denoise.strength, DenoiseStrengthSetting::Standard);
         assert_eq!(legacy_single.denoise.image_alignment, ImageAlignmentSetting::Off);
         assert_eq!(legacy_single.denoise.hot_pixels, DenoiseLayerToggle::On);
 
@@ -180,6 +215,7 @@ mod tests {
         assert_eq!(SettingItem::DenoiseAutoPreset.apply_moment(), ApplyMoment::Immediately);
         assert_eq!(SettingItem::DenoisePreviewMode.apply_moment(), ApplyMoment::Immediately);
         assert_eq!(SettingItem::DenoisePhotoMode.apply_moment(), ApplyMoment::NextShot);
+        assert_eq!(SettingItem::DenoiseStrength.apply_moment(), ApplyMoment::Immediately);
         assert_eq!(
             SettingItem::DenoiseImageAlignment.apply_moment(),
             ApplyMoment::Immediately
@@ -203,5 +239,23 @@ mod tests {
             SettingChange::DenoisePhotoMode(DenoiseModeSetting::Bilateral5x5).item(),
             SettingItem::DenoisePhotoMode
         );
+        assert_eq!(
+            SettingChange::DenoiseStrength(DenoiseStrengthSetting::Strong).item(),
+            SettingItem::DenoiseStrength
+        );
+
+        let mut relevance = DenoiseSettings::default();
+        assert!(relevance.is_strength_relevant());
+        relevance.preview_mode = DenoiseModeSetting::Off;
+        assert!(relevance.is_strength_relevant());
+        relevance.photo_mode = DenoiseModeSetting::Off;
+        assert!(!relevance.is_strength_relevant());
+        relevance.preview_mode = DenoiseModeSetting::ChromaOnly3x3;
+        relevance.policy = DenoisePolicySetting::Manual;
+        assert!(relevance.is_strength_relevant());
+        relevance.hot_pixels = DenoiseLayerToggle::Off;
+        relevance.temporal = DenoiseLayerToggle::Off;
+        relevance.spatial = DenoiseLayerToggle::Off;
+        assert!(!relevance.is_strength_relevant());
     }
 }

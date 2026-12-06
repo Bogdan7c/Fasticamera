@@ -7,16 +7,16 @@
 use std::sync::Arc;
 
 use camera_motion::DeviceMotionProfile;
-use denoise_model::DenoisePolicyConfig;
 use denoise_model::preset::DenoisePreset;
+use denoise_model::{DenoisePolicyConfig, DenoisePresetBank, DenoiseStrength};
 use noise_model::DeviceNoiseTable;
 use shell_contract::motion::MotionSource;
 
 /// Внешние зависимости живого шумодава видоискателя на потоке рендера.
 #[derive(Clone)]
 pub struct ViewfinderDenoiseRuntime {
-    /// Прямой пресет ручек (`06-bilateral-default.json`).
-    pub preset: Arc<DenoisePreset>,
+    /// Тройка валидированных пресетов (`Light / Standard / Strong`, `DN124`).
+    pub presets: Arc<DenoisePresetBank>,
     /// Пороги авто-политики шумодава (`viewfinder.denoise.policy_thresholds`).
     pub policy_config: DenoisePolicyConfig,
     /// Таблица шума устройства (`noise-profile.json`), если устройство известно.
@@ -27,10 +27,17 @@ pub struct ViewfinderDenoiseRuntime {
     pub motion_source: Option<Arc<dyn MotionSource>>,
 }
 
+impl ViewfinderDenoiseRuntime {
+    /// Возвращает пресет для выбранного уровня силы шумодава.
+    pub fn preset_for(&self, strength: DenoiseStrength) -> &DenoisePreset {
+        self.presets.preset(strength)
+    }
+}
+
 impl Default for ViewfinderDenoiseRuntime {
     fn default() -> Self {
         Self {
-            preset: Arc::new(DenoisePreset::default()),
+            presets: Arc::new(DenoisePresetBank::default()),
             policy_config: DenoisePolicyConfig::default(),
             noise_table: None,
             motion_profile: None,

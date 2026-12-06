@@ -3,7 +3,8 @@
 use crate::advanced::{LensShadingSetting, MediaFolder, MeteringOwner};
 use crate::aids::{Aid, Haptics};
 use crate::denoise::{
-    AutoDenoisePresetSetting, DenoiseLayerToggle, DenoiseModeSetting, DenoisePolicySetting, ImageAlignmentSetting,
+    AutoDenoisePresetSetting, DenoiseLayerToggle, DenoiseModeSetting, DenoisePolicySetting, DenoiseStrengthSetting,
+    ImageAlignmentSetting,
 };
 use crate::exposure::{
     EvRange, EvStep, FlickerProtection, LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting,
@@ -90,6 +91,8 @@ pub enum SettingItem {
     DenoisePreviewMode,
     /// Режим шумодава снимка.
     DenoisePhotoMode,
+    /// Общая сила шумодава (Light / Standard / Strong).
+    DenoiseStrength,
     /// Уточнение совмещения кадров по картинке.
     DenoiseImageAlignment,
     /// Ручной тумблер коррекции горячих пикселей.
@@ -133,6 +136,7 @@ impl SettingItem {
             | Self::DenoisePolicy
             | Self::DenoiseAutoPreset
             | Self::DenoisePreviewMode
+            | Self::DenoiseStrength
             | Self::DenoiseImageAlignment
             | Self::DenoiseHotPixels
             | Self::DenoiseTemporal
@@ -204,6 +208,8 @@ pub enum SettingChange {
     DenoisePreviewMode(DenoiseModeSetting),
     /// Режим шумодава снимка.
     DenoisePhotoMode(DenoiseModeSetting),
+    /// Общая сила шумодава (Light / Standard / Strong).
+    DenoiseStrength(DenoiseStrengthSetting),
     /// Уточнение совмещения кадров по картинке.
     DenoiseImageAlignment(ImageAlignmentSetting),
     /// Ручной тумблер коррекции горячих пикселей.
@@ -248,6 +254,7 @@ impl SettingChange {
             Self::DenoiseAutoPreset(_) => SettingItem::DenoiseAutoPreset,
             Self::DenoisePreviewMode(_) => SettingItem::DenoisePreviewMode,
             Self::DenoisePhotoMode(_) => SettingItem::DenoisePhotoMode,
+            Self::DenoiseStrength(_) => SettingItem::DenoiseStrength,
             Self::DenoiseImageAlignment(_) => SettingItem::DenoiseImageAlignment,
             Self::DenoiseHotPixels(_) => SettingItem::DenoiseHotPixels,
             Self::DenoiseTemporal(_) => SettingItem::DenoiseTemporal,

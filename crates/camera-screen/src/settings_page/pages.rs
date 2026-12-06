@@ -329,22 +329,31 @@ pub(super) fn denoise_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
         ));
     }
 
+    let mut mode_rows = vec![
+        choice_row(
+            SettingItem::DenoisePreviewMode,
+            &items.denoise_preview_mode,
+            labels::denoise_mode_name(values, denoise.preview_mode).to_owned(),
+        ),
+        choice_row(
+            SettingItem::DenoisePhotoMode,
+            &items.denoise_photo_mode,
+            labels::denoise_mode_name(values, denoise.photo_mode).to_owned(),
+        ),
+    ];
+    if denoise.is_strength_relevant() {
+        mode_rows.push(choice_row(
+            SettingItem::DenoiseStrength,
+            &items.denoise_strength,
+            labels::denoise_strength_name(values, denoise.strength).to_owned(),
+        ));
+    }
+
     let mut groups = vec![
         group(&text.groups.denoise, policy_rows, None),
         GroupContent {
             caption: None,
-            rows: vec![
-                choice_row(
-                    SettingItem::DenoisePreviewMode,
-                    &items.denoise_preview_mode,
-                    labels::denoise_mode_name(values, denoise.preview_mode).to_owned(),
-                ),
-                choice_row(
-                    SettingItem::DenoisePhotoMode,
-                    &items.denoise_photo_mode,
-                    labels::denoise_mode_name(values, denoise.photo_mode).to_owned(),
-                ),
-            ],
+            rows: mode_rows,
             footnote: None,
         },
     ];

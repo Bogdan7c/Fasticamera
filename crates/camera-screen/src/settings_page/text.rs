@@ -86,6 +86,7 @@ pub struct ItemLabels {
     pub denoise_auto_preset: String,
     pub denoise_preview_mode: String,
     pub denoise_photo_mode: String,
+    pub denoise_strength: String,
     pub denoise_hot_pixels: String,
     pub denoise_temporal: String,
     pub denoise_image_alignment: String,
@@ -151,6 +152,9 @@ pub struct ValueTexts {
     pub denoise_bilateral_3x3: String,
     pub denoise_chroma_5x5: String,
     pub denoise_bilateral_5x5: String,
+    pub denoise_strength_light: String,
+    pub denoise_strength_standard: String,
+    pub denoise_strength_strong: String,
     /// Единица секунд в сводке слотов («3 · 5 · 10 s»).
     pub seconds_unit: String,
     /// Разделитель в сводке слотов.
@@ -190,6 +194,7 @@ pub struct FootnoteTexts {
     pub denoise_auto_preset: String,
     pub denoise_preview_mode: String,
     pub denoise_photo_mode: String,
+    pub denoise_strength: String,
 }
 
 /// Пара «заголовок + пояснение» предупреждения.
@@ -298,6 +303,7 @@ impl Default for ItemLabels {
             denoise_auto_preset: owned("Auto preset"),
             denoise_preview_mode: owned("Preview & video"),
             denoise_photo_mode: owned("Photo"),
+            denoise_strength: owned("Strength"),
             denoise_hot_pixels: owned("Hot pixels"),
             denoise_temporal: owned("Temporal CR5"),
             denoise_image_alignment: owned("Image alignment"),
@@ -364,6 +370,9 @@ impl Default for ValueTexts {
             denoise_bilateral_3x3: owned("Bilateral 3×3"),
             denoise_chroma_5x5: owned("Chroma 5×5"),
             denoise_bilateral_5x5: owned("Bilateral 5×5"),
+            denoise_strength_light: owned("Light"),
+            denoise_strength_standard: owned("Standard"),
+            denoise_strength_strong: owned("Strong"),
             seconds_unit: owned("s"),
             slots_separator: owned(" · "),
         }
@@ -416,6 +425,9 @@ impl Default for FootnoteTexts {
             ),
             denoise_photo_mode: owned(
                 "Denoise for still capture. Bilateral cleans both luma and chroma; Chroma only leaves raw luma grain untouched.",
+            ),
+            denoise_strength: owned(
+                "Applies to preview, video, and photos. Light keeps more fine grain and texture; Strong cleans deeper in low light.",
             ),
         }
     }

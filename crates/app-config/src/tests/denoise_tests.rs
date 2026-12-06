@@ -1,8 +1,8 @@
 //! Тесты обратной совместимости и сохранения настроек шумодава (`10a`, `10c`).
 
 use settings_contract::{
-    AutoDenoisePresetSetting, DenoiseLayerToggle, DenoiseModeSetting, DenoisePolicySetting, ImageAlignmentSetting,
-    PhotoFormat, SettingChange,
+    AutoDenoisePresetSetting, DenoiseLayerToggle, DenoiseModeSetting, DenoisePolicySetting, DenoiseStrengthSetting,
+    ImageAlignmentSetting, PhotoFormat, SettingChange,
 };
 
 use super::*;
@@ -28,6 +28,7 @@ fn denoise_settings_roundtrip_and_legacy_v1_without_denoise_defaults_cleanly() {
     assert_eq!(snap.settings.denoise.auto_preset, AutoDenoisePresetSetting::Balanced);
     assert_eq!(snap.settings.denoise.preview_mode, DenoiseModeSetting::ChromaOnly3x3);
     assert_eq!(snap.settings.denoise.photo_mode, DenoiseModeSetting::Bilateral3x3);
+    assert_eq!(snap.settings.denoise.strength, DenoiseStrengthSetting::Standard);
     assert_eq!(snap.settings.denoise.image_alignment, ImageAlignmentSetting::On);
     assert_eq!(snap.settings.denoise.hot_pixels, DenoiseLayerToggle::On);
     assert_eq!(snap.settings.denoise.temporal, DenoiseLayerToggle::On);
@@ -76,6 +77,11 @@ fn denoise_settings_roundtrip_and_legacy_v1_without_denoise_defaults_cleanly() {
             .store
             .apply(SettingChange::DenoiseSpatial(DenoiseLayerToggle::Off)),
     );
+    let _ = applied(
+        opened
+            .store
+            .apply(SettingChange::DenoiseStrength(DenoiseStrengthSetting::Strong)),
+    );
     assert_eq!(opened.store.flush(), FlushOutcome::Completed);
 
     let reopened = open(dir.path());
@@ -84,8 +90,68 @@ fn denoise_settings_roundtrip_and_legacy_v1_without_denoise_defaults_cleanly() {
     assert_eq!(snap4.settings.denoise.auto_preset, AutoDenoisePresetSetting::Eco);
     assert_eq!(snap4.settings.denoise.preview_mode, DenoiseModeSetting::ChromaOnly5x5);
     assert_eq!(snap4.settings.denoise.photo_mode, DenoiseModeSetting::Bilateral5x5);
+    assert_eq!(snap4.settings.denoise.strength, DenoiseStrengthSetting::Strong);
     assert_eq!(snap4.settings.denoise.image_alignment, ImageAlignmentSetting::Off);
     assert_eq!(snap4.settings.denoise.hot_pixels, DenoiseLayerToggle::Off);
     assert_eq!(snap4.settings.denoise.temporal, DenoiseLayerToggle::Off);
     assert_eq!(snap4.settings.denoise.spatial, DenoiseLayerToggle::Off);
+}
+
+#[test]
+fn denoise_strength_legacy_migration_and_corrupt_quarantine() {
+    // Старый файл v1 с секцией denoise без поля `strength` должен мигрировать в `Standard`, не теряя остальных полей.
+    let dir = TempDir::new("denoise-strength-legacy");
+    let legacy_without_strength = json!({
+        "schema_version": 1,
+        "settings": {
+            "denoise": {
+                "policy": "manual",
+                "preview_mode": "bilateral_3x3",
+                "photo_mode": "bilateral_5x5",
+                "image_alignment": "off"
+            }
+        }
+    });
+    fs::write(
+        dir.path().join(FILE_NAME),
+        serde_json::to_vec_pretty(&legacy_without_strength).unwrap(),
+    )
+    .unwrap();
+    let opened = open(dir.path());
+    assert_eq!(opened.outcome, LoadOutcome::Loaded { migrated_from: None });
+    let snap = opened.store.snapshot();
+    assert_eq!(snap.settings.denoise.policy, DenoisePolicySetting::Manual);
+    assert_eq!(snap.settings.denoise.preview_mode, DenoiseModeSetting::Bilateral3x3);
+    assert_eq!(snap.settings.denoise.photo_mode, DenoiseModeSetting::Bilateral5x5);
+    assert_eq!(snap.settings.denoise.image_alignment, ImageAlignmentSetting::Off);
+    assert_eq!(snap.settings.denoise.strength, DenoiseStrengthSetting::Standard);
+
+    // Light переживает перезапуск.
+    let _ = applied(
+        opened
+            .store
+            .apply(SettingChange::DenoiseStrength(DenoiseStrengthSetting::Light)),
+    );
+    assert_eq!(opened.store.flush(), FlushOutcome::Completed);
+    let reopened = open(dir.path());
+    assert_eq!(
+        reopened.store.snapshot().settings.denoise.strength,
+        DenoiseStrengthSetting::Light
+    );
+
+    // Невалидное значение strength отправляет файл в карантин и откатывает настройки к умолчаниям.
+    let bad_dir = TempDir::new("denoise-strength-corrupt");
+    let corrupt_json = br#"{"schema_version":1,"settings":{"denoise":{"strength":"ultra_mega"}}}"#;
+    fs::write(bad_dir.path().join(FILE_NAME), corrupt_json).unwrap();
+    let bad_opened = open(bad_dir.path());
+    assert!(
+        matches!(bad_opened.outcome, LoadOutcome::CorruptSetAside { .. }),
+        "битый strength должен уходить в карантин: {:?}",
+        bad_opened.outcome
+    );
+    assert_eq!(
+        bad_opened.store.snapshot().settings.denoise.strength,
+        DenoiseStrengthSetting::Standard
+    );
+    assert_eq!(files_with(bad_dir.path(), crate::QUARANTINE_FILE_MARKER).len(), 1);
 }

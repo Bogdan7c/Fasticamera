@@ -32,7 +32,7 @@ use super::counters::SettingsCounters;
 use super::delivery::{AcknowledgedLevel, Delivery};
 use super::engine_port::EngineSettingsPort;
 use super::translate::{
-    denoise_alignment_of, denoise_mode_of, denoise_policy_of, flicker_setting_of, follow_speed_of,
+    denoise_alignment_of, denoise_mode_of, denoise_policy_of, denoise_strength_of, flicker_setting_of, follow_speed_of,
     lens_shading_control_for, low_light_priority_of, photo_auto_max_shutter_of, resume_rule_of, still_plan_settings_of,
 };
 use crate::still_plan_settings::StillPlanSettingsSource;
@@ -41,7 +41,7 @@ use camera_contract::control::ExposureTime;
 use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority};
 use camera_core::white::{WhiteFollowSpeed as EngineFollowSpeed, WhiteResumeRule};
 use render_loop::config::ViewfinderDenoisePolicy;
-use settings_contract::{DenoiseModeSetting, ImageAlignmentSetting, LensShadingSetting};
+use settings_contract::{DenoiseModeSetting, DenoiseStrengthSetting, ImageAlignmentSetting, LensShadingSetting};
 
 const LOG_TARGET: &str = "fasticamera::settings";
 
@@ -82,6 +82,7 @@ impl SettingsWiring {
             lens_shading: AcknowledgedLevel::new("коррекция виньетирования"),
             denoise_mode: AcknowledgedLevel::new("режим шумодава видоискателя"),
             denoise_policy: AcknowledgedLevel::new("политика шумодава видоискателя"),
+            denoise_strength: AcknowledgedLevel::new("сила шумодава видоискателя"),
             denoise_alignment: AcknowledgedLevel::new("совмещение шумодава по картинке"),
             pause: AcknowledgedLevel::new("пауза потока камеры"),
             counters: SettingsCounters::default(),
@@ -115,6 +116,7 @@ pub struct SettingsRuntime {
     lens_shading: AcknowledgedLevel<LensShadingSetting>,
     denoise_mode: AcknowledgedLevel<DenoiseModeSetting>,
     denoise_policy: AcknowledgedLevel<ViewfinderDenoisePolicy>,
+    denoise_strength: AcknowledgedLevel<DenoiseStrengthSetting>,
     denoise_alignment: AcknowledgedLevel<ImageAlignmentSetting>,
     pause: AcknowledgedLevel<StreamingPause>,
     counters: SettingsCounters,
@@ -132,6 +134,7 @@ impl SettingsRuntime {
             lens_shading: self.lens_shading.counters(),
             denoise_mode: self.denoise_mode.counters(),
             denoise_policy: self.denoise_policy.counters(),
+            denoise_strength: self.denoise_strength.counters(),
             denoise_alignment: self.denoise_alignment.counters(),
             pause: self.pause.counters(),
             ..self.counters
@@ -214,6 +217,9 @@ impl SettingsRuntime {
             .drive(denoise_policy_of(settings.denoise), |policy| {
                 deliver_denoise_policy(render, policy)
             });
+        self.denoise_strength.drive(settings.denoise.strength, |strength| {
+            deliver_denoise_strength(render, strength)
+        });
         self.denoise_alignment
             .drive(settings.denoise.image_alignment, |alignment| {
                 deliver_denoise_alignment(render, alignment)
@@ -299,6 +305,15 @@ fn deliver_denoise_mode(render: &dyn RenderControl, mode: DenoiseModeSetting) ->
 /// Политика и слои шумодава видоискателю: команда рендеру (DN119–DN121).
 fn deliver_denoise_policy(render: &dyn RenderControl, policy: ViewfinderDenoisePolicy) -> Delivery {
     let command = ViewfinderCommand::SetDenoisePolicy(policy);
+    match render.adjust(RenderAdjustment::Viewfinder(command)) {
+        ControlDelivery::Delivered => Delivery::Accepted,
+        ControlDelivery::RenderGone | ControlDelivery::RenderUnavailable { .. } => Delivery::Unavailable,
+    }
+}
+
+/// Сила базового шумодава видоискателю: команда рендеру (DN124).
+fn deliver_denoise_strength(render: &dyn RenderControl, strength: DenoiseStrengthSetting) -> Delivery {
+    let command = ViewfinderCommand::SetDenoiseStrength(denoise_strength_of(strength));
     match render.adjust(RenderAdjustment::Viewfinder(command)) {
         ControlDelivery::Delivered => Delivery::Accepted,
         ControlDelivery::RenderGone | ControlDelivery::RenderUnavailable { .. } => Delivery::Unavailable,

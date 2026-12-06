@@ -223,6 +223,7 @@ fn denoise_settings_map_total_to_render_loop_and_still_vocabularies() {
     let default_cfg = denoise_config_of(DenoiseSettings::default());
     assert_eq!(default_cfg.mode, ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3);
     assert_eq!(default_cfg.alignment, ViewfinderDenoiseAlignment::GyroAndImage);
+    assert_eq!(default_cfg.strength, render_loop::config::DenoiseStrength::Standard);
     assert_eq!(
         default_cfg.policy,
         render_loop::config::ViewfinderDenoisePolicy::Auto {
@@ -232,6 +233,7 @@ fn denoise_settings_map_total_to_render_loop_and_still_vocabularies() {
 
     let manual = DenoiseSettings {
         policy: settings_contract::DenoisePolicySetting::Manual,
+        strength: settings_contract::DenoiseStrengthSetting::Strong,
         hot_pixels: settings_contract::DenoiseLayerToggle::Off,
         temporal: settings_contract::DenoiseLayerToggle::On,
         image_alignment: ImageAlignmentSetting::Off,
@@ -239,6 +241,7 @@ fn denoise_settings_map_total_to_render_loop_and_still_vocabularies() {
         ..DenoiseSettings::default()
     };
     let manual_cfg = denoise_config_of(manual);
+    assert_eq!(manual_cfg.strength, render_loop::config::DenoiseStrength::Strong);
     assert_eq!(
         manual_cfg.policy,
         render_loop::config::ViewfinderDenoisePolicy::Manual {
@@ -252,6 +255,10 @@ fn denoise_settings_map_total_to_render_loop_and_still_vocabularies() {
     );
     let still_manual = still_denoise_plan_of(manual);
     assert_eq!(still_manual.policy, still_contract::denoise::StillDenoisePolicy::Manual);
+    assert_eq!(
+        still_manual.strength,
+        still_contract::denoise::StillDenoiseStrength::Strong
+    );
     assert_eq!(
         still_manual.hot_pixels,
         still_contract::denoise::StillDenoiseLayerToggle::Off
