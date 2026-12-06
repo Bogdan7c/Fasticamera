@@ -31,10 +31,11 @@ use shell_contract::surface::NativeSurface;
 use shell_contract::video_probe::VideoProbeDropReason;
 
 use super::pipelines::CameraPipelines;
+use super::pipelines::video_chain::{VideoChainSpec, VideoChainTelemetry};
 use super::viewfinder_stats::ViewfinderStats;
 use crate::viewfinder::{
-    AwbFrameIdentity, VideoProbeColorMode, VideoProbeCommandOutcome, VideoProbeDropEvent, VideoProbeSinkDiagnostics,
-    VideoProbeSubmittedStamp, VideoProbeTargetExtent,
+    AwbFrameIdentity, VideoDenoiseProfile, VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommandOutcome,
+    VideoProbeDropEvent, VideoProbeSinkDiagnostics, VideoProbeSubmittedStamp, VideoProbeTargetExtent,
 };
 
 const LOG_TARGET: &str = "fasticamera::render::video_probe";
@@ -199,6 +200,11 @@ pub(super) struct VideoProbeStats {
     next_drop_seq: u64,
     submitted_stamps: VecDeque<VideoProbeSubmittedStamp>,
     drop_events: VecDeque<VideoProbeDropEvent>,
+    chain_mode: Option<VideoProbeChainMode>,
+    video_denoise_profile: Option<VideoDenoiseProfile>,
+    video_output_extent: Option<VideoProbeTargetExtent>,
+    unified_frames_rendered: u64,
+    video_isp_gpu_us_last: Option<u64>,
 }
 
 impl VideoProbeStats {
@@ -207,6 +213,7 @@ impl VideoProbeStats {
         color_mode: VideoProbeColorMode,
         target_extent: VideoProbeTargetExtent,
         display_timing_supported: bool,
+        chain_spec: Option<VideoChainSpec>,
     ) {
         self.active = true;
         self.failed = false;
@@ -214,6 +221,26 @@ impl VideoProbeStats {
         self.target_extent = Some(target_extent);
         self.display_timing_supported = display_timing_supported;
         self.last_error = None;
+        match chain_spec {
+            Some(spec) => {
+                self.chain_mode = Some(VideoProbeChainMode::UnifiedVideoIsp);
+                self.video_denoise_profile = Some(spec.denoise_profile());
+                self.video_output_extent = Some(VideoProbeTargetExtent {
+                    width: spec.target_extent.width,
+                    height: spec.target_extent.height,
+                });
+            }
+            None => {
+                self.chain_mode = Some(VideoProbeChainMode::LegacyViewfinderUpscale);
+                self.video_denoise_profile = None;
+                self.video_output_extent = None;
+            }
+        }
+    }
+
+    pub(super) fn note_chain_telemetry(&mut self, telemetry: VideoChainTelemetry) {
+        self.unified_frames_rendered = telemetry.unified_frames_rendered;
+        self.video_isp_gpu_us_last = telemetry.video_isp_gpu_us_last;
     }
 
     pub(super) fn note_detached(&mut self) {
@@ -280,6 +307,11 @@ impl VideoProbeStats {
             last_error: self.last_error.clone(),
             submitted_stamps: self.submitted_stamps.iter().copied().collect(),
             drop_events: self.drop_events.iter().copied().collect(),
+            chain_mode: self.chain_mode,
+            video_denoise_profile: self.video_denoise_profile,
+            video_output_extent: self.video_output_extent,
+            unified_frames_rendered: self.unified_frames_rendered,
+            video_isp_gpu_us_last: self.video_isp_gpu_us_last,
         }
     }
 }
@@ -300,6 +332,7 @@ pub(in crate::vulkan_backend::camera) struct PendingEncoderFrame {
 /// Управляет подключённым приёмником видеопробы в `CameraSession`.
 pub(in crate::vulkan_backend::camera) struct VideoProbeController {
     sink: Option<Box<dyn VideoProbeSinkBackend>>,
+    active_chain_spec: Option<VideoChainSpec>,
     failed: bool,
     saw_first_camera_frame: bool,
     next_present_id: u32,
@@ -309,6 +342,7 @@ impl Default for VideoProbeController {
     fn default() -> Self {
         Self {
             sink: None,
+            active_chain_spec: None,
             failed: false,
             saw_first_camera_frame: false,
             next_present_id: 1,
@@ -317,6 +351,16 @@ impl Default for VideoProbeController {
 }
 
 impl VideoProbeController {
+    /// Подключён ли уже приёмник видеопробы.
+    pub(super) fn is_attached(&self) -> bool {
+        self.sink.is_some()
+    }
+
+    /// Спецификация активной единой видеоцепочки `16b`, если она включена для текущего приёмника.
+    pub(super) fn active_chain_spec(&self) -> Option<VideoChainSpec> {
+        self.active_chain_spec
+    }
+
     /// Готов ли приёмник принимать новые кадры видоискателя.
     pub(super) fn is_ready(&self) -> bool {
         self.sink.is_some() && !self.failed
@@ -326,6 +370,7 @@ impl VideoProbeController {
     pub(super) fn attach_sink(
         &mut self,
         sink: Box<dyn VideoProbeSinkBackend>,
+        chain_spec: Option<VideoChainSpec>,
         stats: &mut ViewfinderStats,
     ) -> VideoProbeCommandOutcome {
         if self.sink.is_some() {
@@ -336,9 +381,13 @@ impl VideoProbeController {
         self.failed = false;
         self.saw_first_camera_frame = false;
         self.next_present_id = 1;
-        stats
-            .video_probe_mut()
-            .note_attached(sink.color_mode(), sink.target_extent(), sink.display_timing_supported());
+        self.active_chain_spec = chain_spec;
+        stats.video_probe_mut().note_attached(
+            sink.color_mode(),
+            sink.target_extent(),
+            sink.display_timing_supported(),
+            chain_spec,
+        );
         self.sink = Some(sink);
         VideoProbeCommandOutcome::Applied
     }
@@ -351,6 +400,7 @@ impl VideoProbeController {
         let gpu_wait = display.wait_for_submitted_frames();
         self.failed = false;
         self.saw_first_camera_frame = false;
+        self.active_chain_spec = None;
         stats.video_probe_mut().note_detached();
         match gpu_wait {
             Ok(()) => {

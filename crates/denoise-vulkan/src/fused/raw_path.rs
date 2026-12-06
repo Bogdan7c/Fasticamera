@@ -364,21 +364,26 @@ impl FusedDenoiser {
         let spatial_groups = self.pipelines.spatial_groups(cells);
         let sampler = self.temporal_params.sampler;
 
+        let front_geom = CheckedFrontGeometry {
+            crop: preview.effective_crop,
+            ..checked_geom
+        };
         let front_bytes = match preview.front_packing {
             Some(packing) => {
-                pack_front_uniforms_raw_with_preview(raw_frame.params, &checked_geom, &raw_cfg.awb_statistics, packing)
+                pack_front_uniforms_raw_with_preview(raw_frame.params, &front_geom, &raw_cfg.awb_statistics, packing)
             }
-            None => pack_front_uniforms_raw(raw_frame.params, &checked_geom, &raw_cfg.awb_statistics),
+            None => pack_front_uniforms_raw(raw_frame.params, &front_geom, &raw_cfg.awb_statistics),
         };
         let awb_layout = awb_layout_for_raw(
             preview.sampling,
+            preview.front_packing,
             raw_frame.awb_mode,
             cells,
             (
-                (checked_geom.crop.left - checked_geom.valid_area.left) / 2,
-                (checked_geom.crop.top - checked_geom.valid_area.top) / 2,
+                (front_geom.crop.left - front_geom.valid_area.left) / 2,
+                (front_geom.crop.top - front_geom.valid_area.top) / 2,
             ),
-            (checked_geom.crop.size.width / 2, checked_geom.crop.size.height / 2),
+            (front_geom.crop.size.width / 2, front_geom.crop.size.height / 2),
             raw_cfg,
         );
 

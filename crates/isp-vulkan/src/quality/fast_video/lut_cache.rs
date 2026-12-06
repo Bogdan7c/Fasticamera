@@ -15,6 +15,7 @@ use gpu_vulkan::error::GpuError;
 use gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage;
 use gpu_vulkan::lut3d_image::Lut3dImage;
 use gpu_vulkan::storage_image::StorageImagePreviousUse;
+use isp_model::color_lut_probe::shaper_max_for_white_level;
 use isp_model::lens_shading::{CropInValidArea, LensShadingSampling};
 use isp_model::params::IspParams;
 use isp_model::tone::base::ResolvedToneBase;
@@ -29,11 +30,10 @@ use crate::quality::tuning::{HeadroomTuning, LutWhiteScheme};
 use crate::shaders::blobs;
 use crate::tone_base::pack_tone_base_uniforms;
 
-pub(super) const FIXED_TONE_MODEL_ID: u32 = 3;
+pub(crate) const FIXED_TONE_MODEL_ID: u32 = 3;
 
-/// Логарифмический шейпер 3D-LUT (`offset = 2^-10`, `max = 8.0`): согласован с `isp_model::color_lut_probe::LogShaper::default_10bit`.
+/// Логарифмический шейпер 3D-LUT (`offset = 2^-10`, верх — из `shaper_max_for_white_level`).
 const LUT_SHAPER_OFFSET: f32 = 1.0 / 1024.0;
-const LUT_SHAPER_MAX: f32 = 8.0;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ShaperConstants {
@@ -43,14 +43,19 @@ pub(crate) struct ShaperConstants {
 }
 
 impl ShaperConstants {
-    pub(crate) fn default_10bit() -> Self {
+    pub(crate) fn for_white_level(max_white_level: f32) -> Self {
         let log_min = LUT_SHAPER_OFFSET.log2();
-        let log_max = (LUT_SHAPER_MAX + LUT_SHAPER_OFFSET).log2();
+        let max_value = shaper_max_for_white_level(max_white_level);
+        let log_max = (max_value + LUT_SHAPER_OFFSET).log2();
         Self {
             offset: LUT_SHAPER_OFFSET,
             log_min,
             inv_log_span: 1.0 / (log_max - log_min),
         }
+    }
+
+    pub(crate) fn default_10bit() -> Self {
+        Self::for_white_level(1.0)
     }
 }
 
@@ -63,7 +68,11 @@ pub(crate) struct WhiteLevelRange {
 
 impl WhiteLevelRange {
     /// Считает центральный белый (`SingleCenter`) или пару `(min, max)` по сетке кадра (`DualCenterCorner`).
+    /// Для `Legacy` белый уровень фиксирован (`1.0`).
     pub(crate) fn from_params(params: &IspParams, extent: vk::Extent2D, scheme: LutWhiteScheme) -> Self {
+        if matches!(params.tone_base, ResolvedToneBase::Legacy) {
+            return Self { low: 1.0, high: 1.0 };
+        }
         let valid_size = PixelSize::new(extent.width, extent.height);
         let field = WhiteLevelField::new(
             &params.lens_shading,
@@ -104,7 +113,12 @@ impl WhiteLevelRange {
 }
 
 /// Хеш всех параметров кадра, от которых зависит запечённая 3D-LUT.
-pub(crate) fn color_lut_fingerprint(params: &IspParams, frame_bytes: &[u8], white_range: WhiteLevelRange) -> u64 {
+pub(crate) fn color_lut_fingerprint(
+    params: &IspParams,
+    frame_bytes: &[u8],
+    white_range: WhiteLevelRange,
+    shaper: ShaperConstants,
+) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     // Пропускаем source_area / black_levels / sensor white_and_gains (первые 48 байт): цвет зависит от матриц, охвата, тона и политики белого.
     let color_tail_frame = frame_bytes.get(48..).unwrap_or(frame_bytes);
@@ -121,6 +135,7 @@ pub(crate) fn color_lut_fingerprint(params: &IspParams, frame_bytes: &[u8], whit
     }
     white_range.low.to_bits().hash(&mut hasher);
     white_range.high.to_bits().hash(&mut hasher);
+    shaper.inv_log_span.to_bits().hash(&mut hasher);
     hasher.finish()
 }
 
@@ -206,6 +221,11 @@ impl ColorLutCache {
         self.lut_low.size_bytes() + self.lut_high.as_ref().map_or(0, Lut3dImage::size_bytes)
     }
 
+    pub(crate) fn invalidate(&mut self) {
+        self.last_fingerprint = None;
+        self.has_baked = false;
+    }
+
     pub(crate) fn white_scheme(&self) -> LutWhiteScheme {
         self.white_scheme
     }
@@ -243,13 +263,9 @@ impl ColorLutCache {
         frame_bytes: &[u8],
         uniforms: OutputUniforms,
     ) -> Result<Option<PendingLutBake>, QualityError> {
-        if matches!(params.tone_base, ResolvedToneBase::Legacy) {
-            return Err(QualityError::InvalidInput {
-                what: "3D-LUT цветового хвоста не поддерживает основу Legacy (нужна AgX, ACES или filmic)".to_owned(),
-            });
-        }
         let white_range = WhiteLevelRange::from_params(params, extent, self.white_scheme);
-        let fingerprint = color_lut_fingerprint(params, frame_bytes, white_range);
+        let shaper = ShaperConstants::for_white_level(white_range.high);
+        let fingerprint = color_lut_fingerprint(params, frame_bytes, white_range, shaper);
         if self.has_baked && self.last_fingerprint == Some(fingerprint) {
             return Ok(None);
         }
@@ -263,12 +279,7 @@ impl ColorLutCache {
             extent: extent_3d,
             cfa,
             pass_mode: 0,
-            pass_parameters: [
-                self.shaper.offset,
-                self.shaper.log_min,
-                self.shaper.inv_log_span,
-                white_range.low,
-            ],
+            pass_parameters: [shaper.offset, shaper.log_min, shaper.inv_log_span, white_range.low],
         };
         self.bake_low.bind(
             frame_slot,
@@ -304,12 +315,7 @@ impl ColorLutCache {
         let push_high = match (&mut self.bake_high, &self.lut_high) {
             (Some(pass_high), Some(lut_high)) => {
                 let push = PassPushConstants {
-                    pass_parameters: [
-                        self.shaper.offset,
-                        self.shaper.log_min,
-                        self.shaper.inv_log_span,
-                        white_range.high,
-                    ],
+                    pass_parameters: [shaper.offset, shaper.log_min, shaper.inv_log_span, white_range.high],
                     ..push_low
                 };
                 pass_high.bind(
@@ -350,6 +356,7 @@ impl ColorLutCache {
         Ok(Some(PendingLutBake {
             fingerprint,
             white_range,
+            shaper,
             push_low,
             push_high,
         }))
@@ -384,6 +391,7 @@ impl ColorLutCache {
 
         self.last_fingerprint = Some(pending.fingerprint);
         self.last_white_range = pending.white_range;
+        self.shaper = pending.shaper;
         self.has_baked = true;
         Ok(())
     }
@@ -392,6 +400,7 @@ impl ColorLutCache {
 pub(crate) struct PendingLutBake {
     fingerprint: u64,
     white_range: WhiteLevelRange,
+    shaper: ShaperConstants,
     push_low: PassPushConstants,
     push_high: Option<PassPushConstants>,
 }

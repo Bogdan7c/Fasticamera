@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use render_loop::viewfinder::{VideoProbeCommandLog, VideoProbeSinkDiagnostics};
+use render_loop::viewfinder::{
+    VideoDenoiseProfile, VideoProbeChainMode, VideoProbeCommandLog, VideoProbeSinkDiagnostics,
+};
 use serde::Serialize;
 use shell_contract::thermal::ThermalStatus;
 use shell_contract::video_probe::{VideoProbeOutcome, VideoProbeTrackStats};
@@ -129,6 +131,14 @@ pub struct VideoProbeAbReport {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct VideoProbeObservation {
     pub mode: VideoProbeRunMode,
+    pub chain_mode: VideoProbeChainMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_denoise_profile: Option<VideoDenoiseProfile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_output_extent: Option<[u32; 2]>,
+    pub unified_frames_rendered: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_isp_gpu_us_last: Option<u64>,
     pub codec: String,
     pub format: String,
     pub width: u32,
@@ -184,6 +194,11 @@ impl VideoProbeObservation {
     pub fn from_config(config: &VideoProbeConfig) -> Self {
         Self {
             mode: config.mode,
+            chain_mode: config.chain_mode,
+            video_denoise_profile: None,
+            video_output_extent: None,
+            unified_frames_rendered: 0,
+            video_isp_gpu_us_last: None,
             codec: config.resolved_codec_name(),
             format: match config.format {
                 crate::video_probe_config::VideoProbeFormatSetting::Hlg10 => "hlg10".to_owned(),
@@ -220,6 +235,17 @@ impl VideoProbeObservation {
             clap_marks: Vec::new(),
             ab_power: None,
         }
+    }
+
+    /// Переносит диагностику видеоприёмника рендера в наблюдения пробы.
+    pub(super) fn apply_sink_diagnostics(&mut self, vp: &VideoProbeSinkDiagnostics, baseline_composed: u64) {
+        self.frames_submitted_to_surface = vp.frames_composed.saturating_sub(baseline_composed);
+        self.display_timing_supported = vp.display_timing_supported;
+        self.chain_mode = vp.chain_mode.unwrap_or(self.chain_mode);
+        self.video_denoise_profile = vp.video_denoise_profile;
+        self.video_output_extent = vp.video_output_extent.map(|e| [e.width, e.height]);
+        self.unified_frames_rendered = vp.unified_frames_rendered;
+        self.video_isp_gpu_us_last = vp.video_isp_gpu_us_last;
     }
 
     /// Переносит статистику дорожек из `MediaCodec` + `MediaMuxer` и сопоставляет PTS с метками сенсора.
@@ -271,5 +297,33 @@ mod tests {
         let diff = VideoProbePtsDiffSummary::compute(&submitted, &raw_pts).expect("diff");
         assert_eq!(diff.samples, 3);
         assert_eq!(diff.max_abs_diff_us, 3);
+    }
+
+    #[test]
+    fn sink_diagnostics_propagate_chain_mode_and_unified_telemetry() {
+        let cfg = VideoProbeConfig::default();
+        let mut obs = VideoProbeObservation::from_config(&cfg);
+        assert_eq!(obs.chain_mode, VideoProbeChainMode::UnifiedVideoIsp);
+        assert_eq!(obs.unified_frames_rendered, 0);
+
+        let vp = VideoProbeSinkDiagnostics {
+            frames_composed: 120,
+            display_timing_supported: true,
+            chain_mode: Some(VideoProbeChainMode::UnifiedVideoIsp),
+            video_denoise_profile: Some(VideoDenoiseProfile::Video4k60),
+            video_output_extent: Some(render_loop::viewfinder::VideoProbeTargetExtent {
+                width: 3840,
+                height: 2160,
+            }),
+            unified_frames_rendered: 118,
+            video_isp_gpu_us_last: Some(2_450),
+            ..VideoProbeSinkDiagnostics::default()
+        };
+        obs.apply_sink_diagnostics(&vp, 2);
+        assert_eq!(obs.frames_submitted_to_surface, 118);
+        assert_eq!(obs.video_denoise_profile, Some(VideoDenoiseProfile::Video4k60));
+        assert_eq!(obs.video_output_extent, Some([3840, 2160]));
+        assert_eq!(obs.unified_frames_rendered, 118);
+        assert_eq!(obs.video_isp_gpu_us_last, Some(2_450));
     }
 }

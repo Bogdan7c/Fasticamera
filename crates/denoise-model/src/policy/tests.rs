@@ -289,3 +289,64 @@ fn presets_differ_and_invalid_hysteresis_is_rejected() {
     cfg.balanced.exit_min_iso = 250;
     assert!(cfg.validate().is_err());
 }
+
+#[test]
+fn video_contexts_skip_daylight_and_burst_bypass_and_preserve_reset_on_switch() {
+    let mut tracker = ViewfinderPolicyTracker::new(DenoisePolicyConfig::default()).expect("valid");
+    let auto = DenoisePolicyMode::Auto(AutoPolicyPreset::Eco);
+    let chroma = FusedSpatialMode::ChromaOnlyHalfRes3x3;
+
+    // В видоискателе уходим в DaylightBypass при ISO 100.
+    tracker.evaluate(auto, chroma, LayerState::Enabled, facts(Some(100), Some(0.05), 0));
+    let bypassed = tracker.evaluate(auto, chroma, LayerState::Enabled, facts(Some(100), Some(0.05), 1_500));
+    assert_eq!(bypassed.state, ViewfinderPolicyState::DaylightBypass);
+
+    // Переключение на Video4k60 мгновенно выходит из bypass с reset_on_resume, отключает Spatial,
+    // оставляет HotPixels + Temporal + InlineAlign и игнорирует яркий день / burst.
+    tracker.notify_burst(1_600 * MS);
+    let v4k60 = tracker.evaluate_for_context(
+        DenoiseContext::Video4k60,
+        auto,
+        chroma,
+        LayerState::Enabled,
+        facts(Some(100), Some(0.0), 1_700),
+    );
+    assert_eq!(v4k60.state, ViewfinderPolicyState::Active);
+    assert!(v4k60.reset_on_resume);
+    assert_eq!(v4k60.vram, VramRetention::KeepAllocated);
+    assert_eq!(v4k60.layers.hot_pixels, LayerState::Enabled);
+    assert_eq!(v4k60.layers.temporal, LayerState::Enabled);
+    assert!(v4k60.layers.uses_alignment());
+    assert_eq!(v4k60.layers.spatial, FusedSpatialMode::Off);
+
+    // На Video4k30 и Video1080p пространственный Chroma3x3 активен даже днём при ISO 100.
+    for ctx in [DenoiseContext::Video4k30, DenoiseContext::Video1080p] {
+        let d = tracker.evaluate_for_context(
+            ctx,
+            auto,
+            chroma,
+            LayerState::Enabled,
+            facts(Some(100), Some(0.0), 4_000),
+        );
+        assert_eq!(d.state, ViewfinderPolicyState::Active);
+        assert_eq!(d.layers.spatial, FusedSpatialMode::ChromaOnlyHalfRes3x3);
+        assert!(d.layers.uses_alignment());
+    }
+
+    // При configured_spatial == Off и в видео всё выключено и VRAM освобождается.
+    let off = tracker.evaluate_for_context(
+        DenoiseContext::Video4k60,
+        auto,
+        FusedSpatialMode::Off,
+        LayerState::Enabled,
+        facts(Some(800), Some(0.5), 5_000),
+    );
+    assert_eq!(off.state, ViewfinderPolicyState::ManualOff);
+    assert_eq!(off.layers, ActiveDenoiseLayers::ALL_OFF);
+    assert_eq!(off.vram, VramRetention::Release);
+
+    // Возврат к Viewfinder при ярком дне начинает чистый отсчёт dwell (сброшенный при смене контекста).
+    let back = tracker.evaluate(auto, chroma, LayerState::Enabled, facts(Some(100), Some(0.0), 5_100));
+    assert_eq!(back.state, ViewfinderPolicyState::Active);
+    assert!(back.reset_on_resume);
+}

@@ -62,6 +62,7 @@ mod scope_pass;
 #[cfg(test)]
 mod screen_tests;
 mod ui_pass;
+pub(in crate::vulkan_backend::camera) mod video_chain;
 pub(in crate::vulkan_backend::camera) mod viewfinder_denoise;
 pub(in crate::vulkan_backend::camera) mod viewfinder_denoise_policy;
 
@@ -193,6 +194,8 @@ pub struct CameraPipelines {
     scopes: ScopePass,
     /// Удержанный кадр и зеркало живого изображения (сессия 13).
     view: held::ViewState,
+    /// Единая видеоцепочка 16b (ленивая: None и 0 байт VRAM пока не запущена видеопроба/запись).
+    video_chain: video_chain::VideoChainController,
     context: GpuContext,
 }
 
@@ -230,8 +233,32 @@ impl CameraPipelines {
             ui: UiPass::new(context, target, ui_config),
             scopes: ScopePass::new(context, frames_in_flight, scopes_config),
             view: held::ViewState::default(),
+            video_chain: video_chain::VideoChainController::default(),
             context: context.clone(),
         })
+    }
+
+    /// Активирует единую видеоцепочку `16b` (`VideoCrop` + `DenoiseContext::Video*` + `VideoFastIsp`).
+    pub(in crate::vulkan_backend::camera) fn activate_video_chain(
+        &mut self,
+        frame_slots: usize,
+        spec: video_chain::VideoChainSpec,
+    ) -> Result<(), ViewfinderError> {
+        self.video_chain.activate(&self.context, frame_slots, spec)?;
+        self.mosaic_path.set_denoise_context(spec.denoise_context());
+        Ok(())
+    }
+
+    /// Деактивирует единую видеоцепочку `16b`, освобождает её GPU-память и возвращает контекст видоискателя.
+    pub(in crate::vulkan_backend::camera) fn deactivate_video_chain(&mut self) {
+        self.video_chain.deactivate();
+        self.mosaic_path
+            .set_denoise_context(denoise_model::DenoiseContext::Viewfinder);
+    }
+
+    /// Текущая телеметрия единой видеоцепочки `16b`.
+    pub(in crate::vulkan_backend::camera) fn video_chain_telemetry(&self) -> video_chain::VideoChainTelemetry {
+        self.video_chain.telemetry()
     }
 
     /// Синхронизирует живые ресурсы шумодава, политики и гироскопа с действующими настройками.
@@ -326,8 +353,14 @@ impl CameraPipelines {
         // Слот собран: приборы освобождают его у своих наборов и уничтожают выведенные, которые больше никто не читает.
         self.scopes.collect_slot(slot);
         let isp_result = self.isp.collect(slot);
+        let mut isp = self.mosaic_path.collect_slot(slot, isp_result, denoise_stats);
+        if let Err(error) = self.video_chain.collect_slot(slot)
+            && isp.is_ok()
+        {
+            isp = Err(error);
+        }
         SlotCollection {
-            isp: self.mosaic_path.collect_slot(slot, isp_result, denoise_stats),
+            isp,
             frame: self.frame_timestamps.try_collect(slot),
             // Набор дескрипторов компоновщика этого слота снова можно переписывать (новое изображение
             // видоискателя после смены размера): fence слота пройден.
@@ -341,6 +374,7 @@ impl CameraPipelines {
     /// Сам слот освобождается обычным `collect_slot`, когда кольцо выдаст его снова.
     pub fn note_frame_not_submitted(&mut self, slot: usize) -> Result<(), ui_render_vulkan::UiRenderError> {
         self.mosaic_path.note_frame_not_submitted(slot);
+        self.video_chain.note_frame_not_submitted(slot);
         self.scopes.frame_not_submitted(slot);
         self.ui.frame_not_submitted(slot)
     }
@@ -372,7 +406,11 @@ impl CameraPipelines {
         input
             .source
             .record_acquire_for(&self.context, command_buffer, ConsumerStage::Compute);
-        let isp = self.mosaic_path.record_frame(&mut self.isp, frame, input);
+        let isp = if self.video_chain.is_active() {
+            self.mosaic_path.record_video_frame(&mut self.video_chain, frame, input)
+        } else {
+            self.mosaic_path.record_frame(&mut self.isp, frame, input)
+        };
         if let Some(reader) = extra_reader {
             reader.record_while_acquired(command_buffer, slot, input.source);
         }
@@ -500,12 +538,16 @@ impl CameraPipelines {
     /// Раскладка считается здесь ОДИН раз на кадр; возвращённый прямоугольник идёт и в компоновщик, и (через
     /// [`ScreenContent::Viewfinder`]) в фон стекла UI.
     fn compose(&mut self, frame: &FrameTarget, placement: EffectivePlacement) -> Result<LogicalRect, GpuError> {
-        let (source, window) = match (self.isp.image(), self.live_window()) {
-            (Some(image), Some(window)) => (image.sampled_view(), window),
-            _ => {
-                return Err(GpuError::InvalidState {
-                    what: "изображения видоискателя ещё нет".to_owned(),
-                });
+        let (source, window) = if let Some(video_source) = self.video_chain.live_display_source() {
+            video_source
+        } else {
+            match (self.isp.image(), self.live_window()) {
+                (Some(image), Some(window)) => (image.sampled_view(), window),
+                _ => {
+                    return Err(GpuError::InvalidState {
+                        what: "изображения видоискателя ещё нет".to_owned(),
+                    });
+                }
             }
         };
         self.compose_windowed(frame, source, window, placement)
@@ -531,7 +573,7 @@ impl CameraPipelines {
         window: SourceWindow,
         placement: EffectivePlacement,
     ) -> Result<LogicalRect, GpuError> {
-        let content = window.content();
+        let content = window.upright_content();
         let destination = viewfinder_layout(
             frame,
             PlaneSize {

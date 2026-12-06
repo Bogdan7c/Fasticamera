@@ -14,7 +14,7 @@ layout(push_constant) uniform CompositeParameters {
     uint target_width;    // физическая ширина цели, пиксели
     uint target_height;   // физическая высота цели, пиксели
     uint display_turns;   // 0..3 четверти по часовой (SurfaceTransform)
-    uint reserved;        // выравнивание vec4 ниже до 16 байт
+    uint source_flags;    // биты 0..1: четверти поворота источника по часовой, бит 2: зеркало в прямом виде
     vec4 destination;     // x, y, ширина, высота прямоугольника в логических пикселях
     vec4 background;      // цвет вне прямоугольника
     vec4 window;          // окно источника (SourceWindow::mapping): origin.xy, step.xy — текселей
@@ -43,9 +43,21 @@ void main() {
         out_color = parameters.background;
         return;
     }
-    // Окно источника: содержимое в левом верхнем углу картинки, зеркало и увеличение (SourceWindow). Выборка
-    // зажимается на полтекселя внутрь содержимого, чтобы билинейный фильтр не подмешал чужие текселя.
-    vec2 texel = parameters.window.xy + relative * parameters.window.zw;
+    // Окно источника: поворот + зеркало источника (source_flags), затем содержимое в левом верхнем углу.
+    // Выборка зажимается на полтекселя внутрь содержимого, чтобы билинейный фильтр не подмешал чужие текселя.
+    vec2 src_rel = relative;
+    if ((parameters.source_flags & 4u) != 0u) {
+        src_rel.x = 1.0 - src_rel.x;
+    }
+    uint src_turns = parameters.source_flags & 3u;
+    if (src_turns == 1u) {
+        src_rel = vec2(src_rel.y, 1.0 - src_rel.x);
+    } else if (src_turns == 2u) {
+        src_rel = vec2(1.0 - src_rel.x, 1.0 - src_rel.y);
+    } else if (src_turns == 3u) {
+        src_rel = vec2(1.0 - src_rel.y, src_rel.x);
+    }
+    vec2 texel = parameters.window.xy + src_rel * parameters.window.zw;
     texel = clamp(texel, vec2(0.5), max(parameters.content.xy - 0.5, vec2(0.5)));
     out_color = textureLod(source_image, texel / vec2(textureSize(source_image, 0)), 0.0);
 }

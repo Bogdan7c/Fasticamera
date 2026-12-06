@@ -81,6 +81,9 @@ fn recorded_requests_audio_permission_matches_pts_and_detaches_before_finish() {
     assert!(matches!(report.outcome, ScenarioOutcome::Passed { .. }), "{report:?}");
     let json = serde_json::to_value(report).expect("json");
     assert_eq!(json["report"]["outcome"]["outcome"], "recorded");
+    assert_eq!(json["report"]["chain_mode"], "unified_video_isp");
+    assert_eq!(json["report"]["unified_frames_rendered"], 6);
+    assert_eq!(json["report"]["video_output_extent"], serde_json::json!([3840, 2160]));
     assert_eq!(json["report"]["frames_submitted_to_surface"], 6);
     assert_eq!(json["report"]["video_frames_encoded"], 6);
     assert_eq!(json["report"]["audio_samples_encoded"], 4);

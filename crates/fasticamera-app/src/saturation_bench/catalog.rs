@@ -46,6 +46,8 @@ mod temporal_probe;
 mod ui_ablation;
 mod v4_tuning;
 mod video_4k60_combo;
+mod video_chain_16b;
+mod video_lut_parity;
 
 /// Какой прибор считает работа `scopes_*`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -252,11 +254,15 @@ pub enum WorkloadGroup {
     DenoiseProfile,
     /// Постадийный бюджет видеорежимов `1080p` и `4K` с `InlineAlignmentSession` (`denoise` 10b).
     DenoiseVideoModes,
+    /// Единая видеоцепочка `16b`: `VideoCrop → FusedDenoiser/FrontPass → VideoFastIsp` (`4K60`, `4K30`, `1080p`).
+    VideoChain16b,
+    /// Паритет `LogShaper 65³ DualCenterCorner` внутри `VideoFastIsp` по всем 4 основам тона на сцене `Probe`.
+    VideoLutParity,
 }
 
 impl WorkloadGroup {
     /// Все группы.
-    pub const ALL: [WorkloadGroup; 36] = [
+    pub const ALL: [WorkloadGroup; 38] = [
         Self::Baseline,
         Self::UiAblation,
         Self::IspAblation,
@@ -293,6 +299,8 @@ impl WorkloadGroup {
         Self::DenoiseScreen,
         Self::DenoiseProfile,
         Self::DenoiseVideoModes,
+        Self::VideoChain16b,
+        Self::VideoLutParity,
     ];
 
     /// Имя группы в конфиге и флаге.
@@ -334,6 +342,8 @@ impl WorkloadGroup {
             Self::DenoiseScreen => "denoise_screen",
             Self::DenoiseProfile => "denoise_profile",
             Self::DenoiseVideoModes => "denoise_video_modes",
+            Self::VideoChain16b => "video_chain_16b",
+            Self::VideoLutParity => "video_lut_parity",
         }
     }
 
@@ -362,7 +372,9 @@ impl WorkloadGroup {
             | Self::DenoiseFusedVideoFast
             | Self::DenoiseScreen
             | Self::DenoiseProfile
-            | Self::DenoiseVideoModes => true,
+            | Self::DenoiseVideoModes
+            | Self::VideoChain16b
+            | Self::VideoLutParity => true,
             Self::Baseline
             | Self::UiAblation
             | Self::IspAblation
@@ -444,6 +456,51 @@ pub enum WorkloadKind {
     ScreenPreviewViewfinder { mode: FusedViewfinderBenchMode },
     /// Постадийное профилирование живого шумодава + встроенного GPU-совмещения (сессия `10a`).
     DenoiseProfile { variant: DenoiseProfileVariant },
+    /// Единая видеоцепочка `16b`: `VideoCrop` + `FusedDenoiser`/`FrontPass` + `VideoFastIsp`.
+    VideoChain16b {
+        grid: VideoChainBenchGrid,
+        stab_margin_cells: (u32, u32),
+        denoise: VideoChainBenchDenoise,
+        tone_base: VideoChainBenchToneBase,
+        color_mode: VideoChainBenchColorMode,
+    },
+}
+
+/// Целевая сетка выхода видео-конвейера `16b`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoChainBenchGrid {
+    Uhd4k,
+    Fhd1080p,
+}
+
+/// Конфигурация шумодава для работы `video_chain_16b`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(tag = "denoise_state", rename_all = "snake_case")]
+pub enum VideoChainBenchDenoise {
+    Off,
+    Active {
+        spatial: FusedSpatialBenchMode,
+        align: BenchInlineAlignment,
+    },
+}
+
+/// Основа тона для работы `video_lut_parity` / `video_chain_16b`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoChainBenchToneBase {
+    Agx,
+    Aces,
+    Filmic,
+    Legacy,
+}
+
+/// Режим цветового хвоста внутри `VideoFastIsp`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoChainBenchColorMode {
+    DualLut65,
+    Exact,
 }
 
 /// Сэмплер временной истории для каталога `denoise_fused` (без зависимости от GPU).
@@ -577,7 +634,7 @@ const fn without(stage: AblatedStage) -> WorkloadKind {
 /// Все работы стенда в порядке прогона по умолчанию.
 /// Таблицы групп в порядке каталога. Строки каждой группы лежат в своём модуле (`catalog/<группа>.rs`): каталог
 /// растёт с каждым опытом, а один файл на все группы перерос предел размера модуля.
-const GROUP_TABLES: [&[CatalogEntry]; 35] = [
+const GROUP_TABLES: [&[CatalogEntry]; 37] = [
     baseline::ENTRIES,
     ui_ablation::ENTRIES,
     isp_ablation::ENTRIES,
@@ -613,6 +670,8 @@ const GROUP_TABLES: [&[CatalogEntry]; 35] = [
     denoise_screen::ENTRIES,
     denoise_profile::ENTRIES,
     denoise_video_modes::ENTRIES,
+    video_chain_16b::ENTRIES,
+    video_lut_parity::ENTRIES,
 ];
 
 /// Все работы каталога в порядке каталога (группа за группой).

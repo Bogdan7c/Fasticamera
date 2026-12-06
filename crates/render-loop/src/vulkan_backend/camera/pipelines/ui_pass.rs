@@ -308,8 +308,9 @@ impl CameraPipelines {
         // Без изображения камеры (чёрный кадр) стеклу фоном служит чёрный.
         let backdrop_source = match screen {
             // Живое изображение: подложка читает содержимое кадра (не всю картинку ёмкости) и зеркалится так же,
-            // как скомпонованное на экран, — стекло преломляет то, что видит пользователь.
-            ScreenContent::Viewfinder { .. } => self
+            // как скомпонованное на экран, — стекло преломляет то, что видит пользователь. При активной
+            // видеоцепочке 16b выход ViewfinderIsp не обновляется — стекло безопасно берёт чёрный фон.
+            ScreenContent::Viewfinder { .. } if !self.video_chain.is_active() => self
                 .isp
                 .backdrop_source(gpu_vulkan::backdrop::SubmissionSerial(serial.0))
                 .and_then(|source| {
@@ -321,6 +322,7 @@ impl CameraPipelines {
                         })
                         .ok()
                 }),
+            ScreenContent::Viewfinder { .. } => None,
             // Удержанный кадр: подложка из него, с тем же окном (зеркало и увеличение), что и на экране.
             ScreenContent::Held { .. } => self.held_backdrop_source(),
             ScreenContent::Black { .. } => None,

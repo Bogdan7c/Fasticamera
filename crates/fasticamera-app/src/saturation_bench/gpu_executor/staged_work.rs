@@ -17,7 +17,7 @@ use camera_contract::geometry::PixelSize;
 use isp_model::params::IspParams;
 use isp_vulkan::saturation::{
     BenchFrames, DigestRecipe, HostedStage, PlaneViewfinderSaturation, PlaneViewfinderSaturationConfig,
-    ProductSplitViewfinderSaturation, SequenceConfig, SequenceScene,
+    ProductSplitViewfinderSaturation, SceneContent, SequenceConfig, SequenceScene,
 };
 
 use super::*;

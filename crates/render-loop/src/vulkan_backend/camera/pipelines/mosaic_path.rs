@@ -87,6 +87,10 @@ impl MosaicPathState {
         self.denoise.note_lifecycle_reset(cause);
     }
 
+    pub(super) fn set_denoise_context(&mut self, context: denoise_model::DenoiseContext) {
+        self.denoise.set_context(context);
+    }
+
     pub(super) fn sync_denoise_mode(
         &mut self,
         mode: ViewfinderDenoiseMode,
@@ -170,85 +174,8 @@ impl MosaicPathState {
                 )
                 .map(|_recorded| ())
             }
-            ViewfinderMosaicPath::CleanedMosaic if self.denoise.is_active_for_record() => {
-                let (mosaic, isp_geometry) = {
-                    let mosaic = self.denoise.record_frame(frame.command_buffer, slot, input)?;
-                    let isp_geometry = match &input.preview_plan {
-                        Some(plan) => plan.isp_geometry,
-                        None => input.geometry,
-                    };
-                    (mosaic, isp_geometry)
-                };
-                if let Some(used) = self.front_recorded_in_slot.get_mut(slot) {
-                    *used = FrontRecorder::Denoise;
-                }
-                isp.record_from_cleaned_mosaic(
-                    frame.command_buffer,
-                    &ViewfinderCleanedFrame {
-                        mosaic,
-                        expected_stream: input.stream,
-                        params: input.params,
-                        geometry: isp_geometry,
-                        display_color_space: frame.display_color_space,
-                        stages: input.stages.without(IspStage::AwbStatistics),
-                        frame: BackdropFrameNumber(input.frame_number),
-                        frame_slot: slot,
-                        reader: ConsumerStage::Fragment,
-                    },
-                )
-                .map(|_recorded| ())
-            }
             ViewfinderMosaicPath::CleanedMosaic => {
-                let front_pass = match self.front_pass.as_mut() {
-                    Some(existing) => existing,
-                    None => {
-                        let created = ViewfinderFrontPass::new(&self.context, &self.front_config)?;
-                        self.front_pass.insert(created)
-                    }
-                };
-                let awb_mode = if input.stages.contains(IspStage::AwbStatistics) {
-                    FrontPassAwbMode::Compute
-                } else {
-                    FrontPassAwbMode::Skip
-                };
-                let (mosaic, isp_geometry) = match &input.preview_plan {
-                    Some(plan) => (
-                        front_pass.record_preview_grid(
-                            frame.command_buffer,
-                            &ViewfinderFrontFrame {
-                                source: input.source,
-                                params: input.params,
-                                geometry: input.geometry,
-                                awb_mode,
-                                frame_slot: slot,
-                                stream: input.stream,
-                                sequence: input.frame_number,
-                            },
-                            plan,
-                        )?,
-                        plan.isp_geometry,
-                    ),
-                    None => (
-                        front_pass.record_with_mosaic_stage(
-                            frame.command_buffer,
-                            &ViewfinderFrontFrame {
-                                source: input.source,
-                                params: input.params,
-                                geometry: input.geometry,
-                                awb_mode,
-                                frame_slot: slot,
-                                stream: input.stream,
-                                sequence: input.frame_number,
-                            },
-                            MosaicStageSlot::Empty,
-                        )?,
-                        input.geometry,
-                    ),
-                };
-                if let Some(used) = self.front_recorded_in_slot.get_mut(slot) {
-                    *used = FrontRecorder::FrontPass;
-                }
-                self.denoise.note_bypass_recorded_in_slot(slot);
+                let (mosaic, isp_geometry) = self.record_cleaned_front(frame, input)?;
                 isp.record_from_cleaned_mosaic(
                     frame.command_buffer,
                     &ViewfinderCleanedFrame {
@@ -266,6 +193,89 @@ impl MosaicPathState {
                 .map(|_recorded| ())
             }
         }
+    }
+
+    /// Записывает один кадр единой видеоцепочки `16b` (`FusedDenoiser` или `ViewfinderFrontPass` →
+    /// [`VideoChainController`]), минуя [`ViewfinderIsp`].
+    pub(super) fn record_video_frame(
+        &mut self,
+        video_chain: &mut super::video_chain::VideoChainController,
+        frame: &FrameTarget,
+        input: &NewIspFrame<'_>,
+    ) -> Result<(), ViewfinderError> {
+        let (mosaic, isp_geometry) = self.record_cleaned_front(frame, input)?;
+        video_chain.record_from_cleaned(frame, input, mosaic, isp_geometry)
+    }
+
+    fn record_cleaned_front<'a>(
+        &'a mut self,
+        frame: &FrameTarget,
+        input: &NewIspFrame<'_>,
+    ) -> Result<(isp_vulkan::normalized_plane::CleanedMosaic<'a>, ViewfinderGeometry), ViewfinderError> {
+        let slot = frame.ring_slot;
+        if self.denoise.is_active_for_record() {
+            let mosaic = self.denoise.record_frame(frame.command_buffer, slot, input)?;
+            let isp_geometry = match &input.preview_plan {
+                Some(plan) => plan.isp_geometry,
+                None => input.geometry,
+            };
+            if let Some(used) = self.front_recorded_in_slot.get_mut(slot) {
+                *used = FrontRecorder::Denoise;
+            }
+            return Ok((mosaic, isp_geometry));
+        }
+
+        if self.front_pass.is_none() {
+            let created = ViewfinderFrontPass::new(&self.context, &self.front_config)?;
+            self.front_pass = Some(created);
+        }
+        let front_pass = self.front_pass.as_mut().ok_or_else(|| ViewfinderError::InvalidConfig {
+            what: "front_pass не создан".to_owned(),
+        })?;
+        let awb_mode = if input.stages.contains(IspStage::AwbStatistics) {
+            FrontPassAwbMode::Compute
+        } else {
+            FrontPassAwbMode::Skip
+        };
+        let (mosaic, isp_geometry) = match &input.preview_plan {
+            Some(plan) => (
+                front_pass.record_preview_grid(
+                    frame.command_buffer,
+                    &ViewfinderFrontFrame {
+                        source: input.source,
+                        params: input.params,
+                        geometry: input.geometry,
+                        awb_mode,
+                        frame_slot: slot,
+                        stream: input.stream,
+                        sequence: input.frame_number,
+                    },
+                    plan,
+                )?,
+                plan.isp_geometry,
+            ),
+            None => (
+                front_pass.record_with_mosaic_stage(
+                    frame.command_buffer,
+                    &ViewfinderFrontFrame {
+                        source: input.source,
+                        params: input.params,
+                        geometry: input.geometry,
+                        awb_mode,
+                        frame_slot: slot,
+                        stream: input.stream,
+                        sequence: input.frame_number,
+                    },
+                    MosaicStageSlot::Empty,
+                )?,
+                input.geometry,
+            ),
+        };
+        if let Some(used) = self.front_recorded_in_slot.get_mut(slot) {
+            *used = FrontRecorder::FrontPass;
+        }
+        self.denoise.note_bypass_recorded_in_slot(slot);
+        Ok((mosaic, isp_geometry))
     }
 
     /// Собирает итоги переднего прохода / шумодава слота и объединяет с `ViewfinderIsp::collect`.

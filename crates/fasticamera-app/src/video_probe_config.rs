@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use render_loop::viewfinder::{VideoProbeColorMode, VideoProbeTargetExtent};
+use render_loop::viewfinder::{VideoProbeChainMode, VideoProbeColorMode, VideoProbeTargetExtent};
 use serde::{Deserialize, Serialize};
 use shell_contract::video_probe::{VideoProbeAudioMode, VideoProbeCodecProfile, VideoProbeSpec};
 
@@ -59,6 +59,10 @@ impl VideoProbeFormatSetting {
 #[serde(deny_unknown_fields, default)]
 pub struct VideoProbeConfig {
     pub mode: VideoProbeRunMode,
+    /// Режим GPU-цепочки видео (`UnifiedVideoIsp` — единый проход 16b, `LegacyViewfinderUpscale` — откат).
+    pub chain_mode: VideoProbeChainMode,
+    /// Запас ячеек 2×2 вокруг выходного кадра под стабилизацию `[x, y]`.
+    pub stab_margin_cells: [u32; 2],
     pub width: u32,
     pub height: u32,
     pub fps: u32,
@@ -85,6 +89,8 @@ impl Default for VideoProbeConfig {
     fn default() -> Self {
         Self {
             mode: VideoProbeRunMode::Single,
+            chain_mode: VideoProbeChainMode::UnifiedVideoIsp,
+            stab_margin_cells: [0, 0],
             width: 3840,
             height: 2160,
             fps: 60,
@@ -120,7 +126,12 @@ pub enum VideoProbeConfigError {
     InvalidOrientation(u16),
     #[error("video_probe.file_name={0:?}: должно быть простым именем файла без '/'")]
     InvalidFileName(String),
+    #[error("video_probe.stab_margin_cells.{axis}={value}: максимум {max} ячеек")]
+    StabMarginTooLarge { axis: &'static str, value: u32, max: u32 },
 }
+
+/// Верхний предел запаса ячеек 2×2 на ось (ограничение конфига до геометрии сенсора).
+pub const MAX_STAB_MARGIN_CELLS: u32 = 256;
 
 impl VideoProbeConfig {
     /// Проверяет корректность полей плана.
@@ -163,6 +174,15 @@ impl VideoProbeConfig {
             && (name.trim().is_empty() || name.contains('/') || name.contains('\\'))
         {
             return Err(VideoProbeConfigError::InvalidFileName(name.clone()));
+        }
+        for (axis, value) in [("x", self.stab_margin_cells[0]), ("y", self.stab_margin_cells[1])] {
+            if value > MAX_STAB_MARGIN_CELLS {
+                return Err(VideoProbeConfigError::StabMarginTooLarge {
+                    axis,
+                    value,
+                    max: MAX_STAB_MARGIN_CELLS,
+                });
+            }
         }
         Ok(())
     }
@@ -230,11 +250,18 @@ mod tests {
 
     #[test]
     fn defaults_and_overrides_parse_and_validate() {
-        let cfg: VideoProbeConfig =
-            serde_json::from_str(r#"{"mode":"ab_power","format":"sdr8","width":1920,"height":1080,"audio":false}"#)
-                .expect("json");
+        let def = VideoProbeConfig::default();
+        assert_eq!(def.chain_mode, VideoProbeChainMode::UnifiedVideoIsp);
+        assert_eq!(def.stab_margin_cells, [0, 0]);
+
+        let cfg: VideoProbeConfig = serde_json::from_str(
+            r#"{"mode":"ab_power","chain_mode":"legacy_viewfinder_upscale","stab_margin_cells":[32,18],"format":"sdr8","width":1920,"height":1080,"audio":false}"#,
+        )
+        .expect("json");
         cfg.validate().expect("valid");
         assert_eq!(cfg.mode, VideoProbeRunMode::AbPower);
+        assert_eq!(cfg.chain_mode, VideoProbeChainMode::LegacyViewfinderUpscale);
+        assert_eq!(cfg.stab_margin_cells, [32, 18]);
         assert_eq!(cfg.resolved_codec_name(), DEFAULT_SDR8_CODEC);
         assert!(!cfg.audio);
     }
@@ -250,6 +277,14 @@ mod tests {
         assert!(matches!(
             zero.validate(),
             Err(VideoProbeConfigError::Zero { field: "width" })
+        ));
+        let bad_margin = VideoProbeConfig {
+            stab_margin_cells: [MAX_STAB_MARGIN_CELLS + 1, 0],
+            ..VideoProbeConfig::default()
+        };
+        assert!(matches!(
+            bad_margin.validate(),
+            Err(VideoProbeConfigError::StabMarginTooLarge { axis: "x", .. })
         ));
     }
 }

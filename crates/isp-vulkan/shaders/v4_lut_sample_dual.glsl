@@ -30,6 +30,9 @@ vec3 encoded_color_dual_lut(vec3 camera_rgb, uvec2 valid_pixel) {
     float grid_size = float(textureSize(color_lut_low, 0).x);
     vec3 uvw = log_shaper_lut_uvw(entering, offset, log_min, inv_log_span, grid_size);
     vec3 low_out = texture(color_lut_low, uvw).rgb;
+    if (geometry.pass_parameters.w <= 0.0) {
+        return low_out;
+    }
     vec3 high_out = texture(color_lut_high, uvw).rgb;
 
     float white_level = max(lut_pixel_white_level(valid_pixel), 1.0);

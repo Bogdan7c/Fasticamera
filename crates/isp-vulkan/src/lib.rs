@@ -34,5 +34,5 @@ pub mod scopes;
 pub mod shaders;
 pub(crate) mod std140;
 pub(crate) mod tone_base;
-
+pub mod video;
 pub mod viewfinder;

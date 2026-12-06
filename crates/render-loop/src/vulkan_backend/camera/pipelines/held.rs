@@ -73,10 +73,14 @@ pub(in crate::vulkan_backend::camera) fn mirror_of(mirror: PreviewMirror) -> Hor
 }
 
 impl CameraPipelines {
-    /// Живое изображение ISP и его окно содержимого в `SHADER_READ_ONLY_OPTIMAL` для чтения видеокодером.
+    /// Живое изображение ISP (или единой видеоцепочки 16b) и его окно содержимого в `SHADER_READ_ONLY_OPTIMAL`
+    /// для чтения видеокодером.
     pub(in crate::vulkan_backend::camera) fn live_video_source(
         &self,
     ) -> Option<(gpu_vulkan::storage_image::SampledImageView, SourceWindow)> {
+        if let Some(video_source) = self.video_chain.live_encoder_source() {
+            return Some(video_source);
+        }
         Some((self.isp.image()?.sampled_view(), self.live_window()?))
     }
 
@@ -182,6 +186,13 @@ impl CameraPipelines {
             .as_ref()
             .map(|held| read_content(&held.image))
             .transpose()
+    }
+
+    /// Читает активную выходную картинку единого видео-ISP (`VideoOutputImage`), если она уже записана.
+    pub fn read_video_output_picture(
+        &self,
+    ) -> Result<Option<crate::vulkan_backend::ViewfinderReadback>, gpu_vulkan::error::GpuError> {
+        self.video_chain.read_live_picture()
     }
 }
 

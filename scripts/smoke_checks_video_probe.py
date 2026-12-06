@@ -39,6 +39,10 @@ def check_video_probe(result: dict) -> list[str]:
         encoded_a = report.get("audio_samples_encoded")
         if not _is_number(encoded_a) or encoded_a <= 0:
             problems.append(f"audio=true, но audio_samples_encoded={encoded_a!r}")
+    if report.get("chain_mode") == "unified_video_isp":
+        unified = report.get("unified_frames_rendered")
+        if not _is_number(unified) or unified <= 0:
+            problems.append(f"chain_mode=unified_video_isp, но unified_frames_rendered={unified!r}")
     return problems
 
 
@@ -59,11 +63,15 @@ def video_probe_notes(result: dict) -> list[str]:
         return notes
     outcome = (report.get("outcome") or {}).get("outcome")
     diff = report.get("sensor_to_video_pts_diff") or {}
+    chain = report.get("chain_mode")
+    profile = report.get("video_denoise_profile")
+    unified = report.get("unified_frames_rendered")
+    chain_suffix = f", chain={chain}, profile={profile}, unified={unified}" if chain is not None else ""
     notes.append(
         f"video-probe ({mode}, {report.get('format')}, {report.get('width')}x{report.get('height')}@{report.get('fps')}): "
         f"outcome={outcome}, submitted={report.get('frames_submitted_to_surface')}, "
         f"encoded_v={report.get('video_frames_encoded')}, encoded_a={report.get('audio_samples_encoded')}, "
-        f"drops={report.get('dropped_frames_total')}, pts_max_diff_us={diff.get('max_abs_diff_us')}"
+        f"drops={report.get('dropped_frames_total')}, pts_max_diff_us={diff.get('max_abs_diff_us')}{chain_suffix}"
     )
     if report.get("output_path"):
         notes.append(f"MP4 на телефоне (pull): {report['output_path']}")

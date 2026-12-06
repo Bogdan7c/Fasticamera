@@ -378,6 +378,7 @@ fn scene_probe_group_runs_on_the_probe_and_no_other_group_changed_its_scene() {
         WorkloadGroup::SceneProbe,
         WorkloadGroup::TemporalProbe,
         WorkloadGroup::ColorLutVideo,
+        WorkloadGroup::VideoLutParity,
     ];
     for entry in entries().filter(|entry| !probe_groups.contains(&entry.group)) {
         assert_eq!(entry.scene, BenchScene::KindDefault, "{}", entry.name);

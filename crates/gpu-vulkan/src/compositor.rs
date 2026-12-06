@@ -243,7 +243,8 @@ fn push_constants(
         return Err(invalid(format!("нечисловой цвет фона {:?}", request.background)));
     }
     let display_turns = request.transform.quarter_turns()?;
-    let words = [target.extent.width, target.extent.height, display_turns, 0];
+    let (mapping, source_flags) = window.compositor_mapping();
+    let words = [target.extent.width, target.extent.height, display_turns, source_flags];
     let floats = [
         destination.x as f32,
         destination.y as f32,
@@ -257,7 +258,7 @@ fn push_constants(
     let mut bytes: Vec<u8> = words.iter().flat_map(|word| word.to_ne_bytes()).collect();
     bytes.extend(floats.iter().flat_map(|value| value.to_ne_bytes()));
     // Окно источника: origin.xy, step.xy, content.xy (+ выравнивание до vec4).
-    let [origin_x, origin_y, step_x, step_y, content_x, content_y] = window.mapping().to_floats();
+    let [origin_x, origin_y, step_x, step_y, content_x, content_y] = mapping.to_floats();
     bytes.extend(
         [origin_x, origin_y, step_x, step_y, content_x, content_y, 0.0, 0.0]
             .iter()
@@ -356,12 +357,26 @@ mod tests {
             ])
         };
         let float = |index: usize| f32::from_bits(word(index));
-        assert_eq!((word(0), word(1), word(2)), (24, 16, 3));
+        assert_eq!((word(0), word(1), word(2), word(3)), (24, 16, 3, 0));
         assert_eq!((float(4), float(5), float(6), float(7)), (2.0, 3.0, 10.0, 12.0));
         assert_eq!((float(8), float(11)), (0.0, 1.0), "чёрный непрозрачный фон");
         // Окно: источник 8×8 целиком — origin 0, step = размер, content = размер.
         assert_eq!((float(12), float(13), float(14), float(15)), (0.0, 0.0, 8.0, 8.0));
         assert_eq!((float(16), float(17)), (8.0, 8.0));
+
+        let rotated = window()
+            .with_rotation(crate::source_window::SourceRotation::Rotate90Cw)
+            .with_mirror(crate::source_window::HorizontalMirror::On);
+        let rot_bytes = push_constants(target(), &request(destination, SurfaceTransform::Identity), &rotated).unwrap();
+        let rot_word = |index: usize| {
+            u32::from_ne_bytes([
+                rot_bytes[index * 4],
+                rot_bytes[index * 4 + 1],
+                rot_bytes[index * 4 + 2],
+                rot_bytes[index * 4 + 3],
+            ])
+        };
+        assert_eq!(rot_word(3), 1 | 4);
     }
 
     #[test]

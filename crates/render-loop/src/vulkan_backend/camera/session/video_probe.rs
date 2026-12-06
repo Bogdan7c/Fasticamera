@@ -3,9 +3,10 @@
 use ash::vk;
 use gpu_vulkan::swapchain::DisplayTarget;
 
+use super::super::pipelines::video_chain::VideoChainSpec;
 use super::super::video_probe::{PendingEncoderFrame, VideoProbeSinkBackend};
 use super::{CameraPipelines, CameraSession, Content};
-use crate::viewfinder::VideoProbeCommandOutcome;
+use crate::viewfinder::{VideoProbeChainMode, VideoProbeCommandOutcome};
 
 impl CameraSession {
     /// Число слотов кольца кадров, под которое настроена сессия (для дескрипторов кодера).
@@ -13,20 +14,57 @@ impl CameraSession {
         self.frame_slots
     }
 
-    /// Подключает готовый приёмник видеопробы к сессии камеры.
+    /// Подключает готовый приёмник видеопробы к сессии камеры (и при `UnifiedVideoIsp` поднимает `VideoFastIsp`).
     pub(in crate::vulkan_backend) fn attach_video_probe_sink(
         &mut self,
+        pipelines: &mut CameraPipelines,
         sink: Box<dyn VideoProbeSinkBackend>,
+        chain_mode: VideoProbeChainMode,
+        fps: u32,
+        stab_margin_cells: (u32, u32),
     ) -> VideoProbeCommandOutcome {
-        self.video_probe.attach_sink(sink, &mut self.viewfinder)
+        if self.video_probe.is_attached() {
+            let _ = sink.detach();
+            return VideoProbeCommandOutcome::AlreadyAttached;
+        }
+        let chain_spec = match chain_mode {
+            VideoProbeChainMode::UnifiedVideoIsp => {
+                let extent = sink.target_extent();
+                let spec = VideoChainSpec {
+                    target_extent: vk::Extent2D {
+                        width: extent.width,
+                        height: extent.height,
+                    },
+                    fps: if fps == 0 { 30 } else { fps },
+                    stab_margin_cells: vk::Extent2D {
+                        width: stab_margin_cells.0,
+                        height: stab_margin_cells.1,
+                    },
+                };
+                if let Err(error) = pipelines.activate_video_chain(self.frame_slots, spec) {
+                    let _ = sink.detach();
+                    return VideoProbeCommandOutcome::Rejected {
+                        reason: format!("не удалось запустить видео-ISP 16b: {error}"),
+                    };
+                }
+                Some(spec)
+            }
+            VideoProbeChainMode::LegacyViewfinderUpscale => None,
+        };
+        self.video_probe.attach_sink(sink, chain_spec, &mut self.viewfinder)
     }
 
-    /// Отсоединяет приёмник видеопробы после ожидания текущих сабмитов показа.
+    /// Отсоединяет приёмник видеопробы после ожидания текущих сабмитов показа и освобождает VRAM видео-ISP.
     pub(in crate::vulkan_backend) fn detach_video_probe(
         &mut self,
         display: &DisplayTarget,
+        pipelines: &mut CameraPipelines,
     ) -> VideoProbeCommandOutcome {
-        self.video_probe.detach(display, &mut self.viewfinder)
+        let outcome = self.video_probe.detach(display, &mut self.viewfinder);
+        if outcome == VideoProbeCommandOutcome::Applied {
+            pipelines.deactivate_video_chain();
+        }
+        outcome
     }
 
     /// Если проба активна и в текущем кадре отработал ISP, записывает композицию на поверхность кодера.

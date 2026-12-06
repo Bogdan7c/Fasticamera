@@ -251,7 +251,9 @@ impl ViewfinderFrontPass {
         if let Some(slot) = self.slots.get_mut(frame_slot) {
             slot.awb_pending = false;
         }
-        self.invalidate_plane();
+        if let Some(active) = self.active_output.as_mut() {
+            active.reset_after_not_submitted();
+        }
     }
 
     /// Записывает передний проход (и опциональную стадию шумодава) без промежуточных ожиданий GPU.
@@ -314,6 +316,7 @@ impl ViewfinderFrontPass {
             lens_shading_size,
             preview_packing,
             awb_extent,
+            effective_geometry,
         ) = match preview_grid {
             None => {
                 let cells = (valid_extent.width / 2, valid_extent.height / 2);
@@ -326,13 +329,14 @@ impl ViewfinderFrontPass {
                     valid_area_rect.size,
                     None,
                     checked_geometry.crop.size,
+                    checked_geometry,
                 )
             }
             Some(plan) => {
-                if plan.source_crop != checked_geometry.crop {
+                if !plan.fits_within_crop(checked_geometry.crop) {
                     return Err(ViewfinderError::InvalidGeometry {
                         what: format!(
-                            "кадрирование плана превью {:?} не совпадает с геометрией кадра {:?}",
+                            "кадрирование плана превью {:?} не укладывается в геометрию кадра {:?}",
                             plan.source_crop, checked_geometry.crop
                         ),
                     });
@@ -351,6 +355,8 @@ impl ViewfinderFrontPass {
                 } else {
                     PixelSize::new(active_extent.width, active_extent.height)
                 };
+                let mut effective = checked_geometry;
+                effective.crop = plan.source_crop;
                 (
                     plan.sampling,
                     (plan.output_cells.width, plan.output_cells.height),
@@ -360,6 +366,7 @@ impl ViewfinderFrontPass {
                     plan.isp_geometry.valid_area.size,
                     Some(packing),
                     awb_extent,
+                    effective,
                 )
             }
         };
@@ -383,7 +390,7 @@ impl ViewfinderFrontPass {
         }
         self.lens_shading_maps[slot].check(&input.params.lens_shading, lens_shading_size)?;
 
-        let awb_layout = self.awb_layout_for(input.awb_mode, &checked_geometry, preview_grid, preview_packing);
+        let awb_layout = self.awb_layout_for(input.awb_mode, &effective_geometry, preview_grid, preview_packing);
         let groups = WorkgroupCount::covering(dispatch_cells.0, dispatch_cells.1, self.local_size);
         self.pipelines
             .select(input.source, input.awb_mode, awb_layout, sampling)?
@@ -448,7 +455,7 @@ impl ViewfinderFrontPass {
         }
         let uniform_bytes = pack_front_uniforms(
             input.params,
-            &checked_geometry,
+            &effective_geometry,
             addressing.row_stride_bytes,
             &self.config.awb_statistics,
             preview_packing,

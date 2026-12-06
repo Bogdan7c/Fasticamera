@@ -39,10 +39,16 @@ vec3 lut_apply_frame_matrix(vec4 rows[3], vec3 pixel) {
         lut_matrix_row(rows[2], pixel));
 }
 
-// Переводит линейный RGB камеры во вход рабочего пространства `W` (матрица камеры → XYZ D50 → W → входное
-// сжатие/обрезка модели). Сдвиги строк входа взяты из `tone_base_{agx,aces,filmic}.glsl`.
+// Переводит линейный RGB камеры во вход рабочего пространства `W` (или сжатый scene-linear для `Legacy`).
+// Сдвиги строк входа взяты из `tone_base_{agx,aces,filmic}.glsl`.
 vec3 lut_entering_from_camera(vec3 camera_rgb, uint tone_model) {
     vec3 xyz_d50 = lut_apply_frame_matrix(frame.camera_to_xyz, camera_rgb);
+    if (tone_model == TONE_MODEL_LEGACY) {
+        vec3 scene_linear = lut_apply_frame_matrix(frame.xyz_to_scene, xyz_d50);
+        float power = frame.gamut_threshold_power.w;
+        return color_tail_compress_gamut(
+            scene_linear, frame.gamut_threshold_power.xyz, frame.gamut_scale.xyz, power, 1.0 / power);
+    }
     vec3 working = tone_base_apply_matrix(TONE_BASE_FIRST_MODEL_ROW, xyz_d50);
     if (color_tail_has_nan(working)) {
         return vec3(0.0);

@@ -99,6 +99,40 @@ class VideoProbeAnalyzeTests(unittest.TestCase):
         }
         self.assertGreater(len(smoke_checks_video_probe.check_video_probe(bad)), 0)
 
+        unified_bad = {
+            "status": "passed",
+            "report": {
+                "mode": "single",
+                "chain_mode": "unified_video_isp",
+                "unified_frames_rendered": 0,
+                "outcome": {"outcome": "recorded"},
+                "frames_submitted_to_surface": 120,
+                "video_frames_encoded": 120,
+                "audio": False,
+            },
+        }
+        self.assertGreater(len(smoke_checks_video_probe.check_video_probe(unified_bad)), 0)
+        unified_ok = {
+            "status": "passed",
+            "report": {
+                "mode": "single",
+                "chain_mode": "unified_video_isp",
+                "video_denoise_profile": "video4k60",
+                "unified_frames_rendered": 118,
+                "outcome": {"outcome": "recorded"},
+                "frames_submitted_to_surface": 120,
+                "video_frames_encoded": 120,
+                "audio": False,
+                "format": "hlg10",
+                "width": 3840,
+                "height": 2160,
+                "fps": 60,
+            },
+        }
+        self.assertEqual(smoke_checks_video_probe.check_video_probe(unified_ok), [])
+        notes = smoke_checks_video_probe.video_probe_notes(unified_ok)
+        self.assertTrue(any("chain=unified_video_isp" in n and "unified=118" in n for n in notes), notes)
+
 
 if __name__ == "__main__":
     unittest.main()

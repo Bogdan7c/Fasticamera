@@ -31,6 +31,27 @@ pub struct VideoProbeTargetExtent {
     pub height: u32,
 }
 
+/// Режим конвейера видеопробы / видеозаписи.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoProbeChainMode {
+    /// Единый видео-конвейер 16b (`VideoCrop` → `FusedDenoiser`/`FrontPass` → `VideoFastIsp`):
+    /// один 4K/1080p проход питает кодер и превью без второго прохода ISP.
+    #[default]
+    UnifiedVideoIsp,
+    /// Прежний совместимый путь (06a): `ViewfinderIsp` на экране + билинейное растяжение в кодере.
+    LegacyViewfinderUpscale,
+}
+
+/// Профиль шумоподавления, выбранный для активного видеопотока (`DN117`, `16b`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoDenoiseProfile {
+    Video1080p,
+    Video4k30,
+    Video4k60,
+}
+
 /// Запрос на подключение входной `Surface` аппаратного видеокодера.
 #[derive(Debug)]
 pub struct VideoProbeAttachRequest {
@@ -40,6 +61,12 @@ pub struct VideoProbeAttachRequest {
     pub extent: VideoProbeTargetExtent,
     /// Цветовой режим кодера (10-бит HLG или 8-бит SDR).
     pub color_mode: VideoProbeColorMode,
+    /// Целевая частота кадров видео (например 30 или 60; `0` трактуется как 30 к/с).
+    pub fps: u32,
+    /// Режим видеоцепочки (единый `UnifiedVideoIsp` 16b или прежний 06a для отладки).
+    pub chain_mode: VideoProbeChainMode,
+    /// Запас ячеек `2×2` вокруг кадра кодера для стабилизации внутри `4096×2304` (обычно `(0, 0)` или `(32, 18)`).
+    pub stab_margin_cells: (u32, u32),
 }
 
 /// Команда потоку рендера для управления приёмником видеопробы 06a.
@@ -164,4 +191,14 @@ pub struct VideoProbeSinkDiagnostics {
     pub submitted_stamps: Vec<VideoProbeSubmittedStamp>,
     /// Скользящее окно последних пропусков (ёмкость 512, с монотонным `seq`).
     pub drop_events: Vec<VideoProbeDropEvent>,
+    /// Режим видеоцепочки активного (или последнего) подключения.
+    pub chain_mode: Option<VideoProbeChainMode>,
+    /// Профиль шумодава видео активного (или последнего) подключения (`1080p`/`4k30`/`4k60`).
+    pub video_denoise_profile: Option<VideoDenoiseProfile>,
+    /// Размер выхода единого видео-ISP (`VideoOutputImage`), пиксели.
+    pub video_output_extent: Option<VideoProbeTargetExtent>,
+    /// Сколько кадров успешно дошли до сборки итогов в `VideoFastIsp`.
+    pub unified_frames_rendered: u64,
+    /// Последнее измеренное GPU-время `VideoFastIsp` (в микросекундах).
+    pub video_isp_gpu_us_last: Option<u64>,
 }

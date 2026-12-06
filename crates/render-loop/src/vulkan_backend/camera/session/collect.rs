@@ -19,6 +19,9 @@ impl CameraSession {
     /// Итоги слота после его fence: время GPU и статистика AWB (публикуется с кадром, который её дал).
     pub(super) fn collect_slot(&mut self, pipelines: &mut CameraPipelines, slot: usize, ui: &mut UiOverlayState) {
         let collected = pipelines.collect_slot(slot, self.viewfinder.denoise_mut());
+        self.viewfinder
+            .video_probe_mut()
+            .note_chain_telemetry(pipelines.video_chain_telemetry());
         self.bench.collect_slot(slot, self.viewfinder.headroom_mut());
         self.video_probe.collect_slot(slot);
         let slot_frame = self.slot_frames.get_mut(slot).and_then(Option::take);

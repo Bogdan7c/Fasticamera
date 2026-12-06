@@ -222,6 +222,11 @@ impl ViewfinderDenoisePass {
         }
     }
 
+    /// Переключает контекст политики шумодава (видоискатель / видео) без пересоздания GPU-ресурсов.
+    pub(super) fn set_context(&mut self, context: denoise_model::DenoiseContext) {
+        self.policy.set_context(context);
+    }
+
     /// Синхронизирует политику, живые ресурсы GPU и гироскоп с настройками.
     pub(super) fn sync_mode(
         &mut self,

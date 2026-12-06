@@ -8,6 +8,17 @@ use crate::image::LinearCameraRgb;
 use crate::params::IspParams;
 use crate::tone::base::ResolvedToneBase;
 
+/// Вычисляет верхнюю границу логарифмического шейпера по максимальному белому кадра `max_white_level`.
+/// Множитель `2.5` с минимумом `16.0` покрывает перекосы матриц `camera → XYZ → W` и пересветы углов
+/// при реальном виньетировании (в `denoise 07` потолок `8.0` резал углы на `BenchScene::Probe`).
+pub fn shaper_max_for_white_level(max_white_level: f32) -> f32 {
+    if max_white_level.is_finite() && max_white_level > 0.0 {
+        (max_white_level * 2.5).max(16.0)
+    } else {
+        16.0
+    }
+}
+
 fn apply_working_input(tone_base: &ResolvedToneBase, working_scene: [f32; 3]) -> Option<[f32; 3]> {
     match tone_base {
         ResolvedToneBase::Legacy => None,
@@ -85,6 +96,20 @@ impl LogShaper {
         }
     }
 
+    /// Шейпер под максимальный локальный белый кадра (`offset = 2^-10`, `max = max(2.5 * white, 16.0)`).
+    pub fn for_white_level(max_white_level: f32) -> Self {
+        let offset: f32 = 1.0 / 1024.0;
+        let max_value = shaper_max_for_white_level(max_white_level);
+        let log_min = offset.log2();
+        let inv_log_span = 1.0 / ((max_value + offset).log2() - log_min);
+        Self {
+            offset,
+            max_value,
+            log_min,
+            inv_log_span,
+        }
+    }
+
     /// Кодирует линейное значение `x ≥ 0` в координату `[0, 1]`.
     #[inline]
     pub fn encode(self, x: f32) -> f32 {
@@ -109,8 +134,8 @@ pub struct BakedColorLut {
 }
 
 impl BakedColorLut {
-    /// Запекает точный цветовой хвост `params` (основа в `W` + вид + выходное сжатие + OETF)
-    /// для фиксированного белого точки `white_level`.
+    /// Запекает точный цветовой хвост `params` (основа + вид + выходное сжатие + OETF)
+    /// для фиксированного белого точки `white_level` (для `Legacy` белый всегда 1.0).
     pub fn bake(
         params: &IspParams,
         size: usize,
@@ -120,10 +145,6 @@ impl BakedColorLut {
         if !(2..=65).contains(&size) {
             return Err(ColorLutProbeError::InvalidGridSize { size });
         }
-        let base = params
-            .tone_base
-            .working_stage()
-            .ok_or(ColorLutProbeError::UnsupportedLegacyBase)?;
         let transfer = params.output_profile.transfer();
 
         let mut nodes = Vec::with_capacity(size * size * size);
@@ -134,15 +155,24 @@ impl BakedColorLut {
                 let g_in = shaper.decode(gy as f32 / max_idx);
                 for rx in 0..size {
                     let r_in = shaper.decode(rx as f32 / max_idx);
-                    let shaped = map_working_entering(&params.tone_base, [r_in, g_in, b_in], white_level)
-                        .ok_or(ColorLutProbeError::UnsupportedLegacyBase)?;
-                    let looked = if params.look.has_no_display_stages() {
-                        shaped
+                    let encoded = if let Some(base) = params.tone_base.working_stage() {
+                        let shaped = map_working_entering(&params.tone_base, [r_in, g_in, b_in], white_level)
+                            .ok_or(ColorLutProbeError::UnsupportedLegacyBase)?;
+                        let looked = if params.look.has_no_display_stages() {
+                            shaped
+                        } else {
+                            params.look.apply_to_pixel(shaped)
+                        };
+                        base.to_output(looked).map(|c| transfer.encode(c))
                     } else {
-                        params.look.apply_to_pixel(shaped)
+                        let toned = params.tone.map_pixel([r_in, g_in, b_in]);
+                        let looked = if params.look.has_no_display_stages() {
+                            toned
+                        } else {
+                            params.look.apply_to_pixel(toned)
+                        };
+                        looked.map(|c| transfer.encode(c.clamp(0.0, 1.0)))
                     };
-                    let linear = base.to_output(looked);
-                    let encoded = linear.map(|c| transfer.encode(c));
                     nodes.push(encoded);
                 }
             }
@@ -223,13 +253,21 @@ impl ColorLutEvaluator {
                 lut_high: None,
             }),
             ColorLutScheme::DualWhiteLevel { low, high } => {
-                if !(low.is_finite() && high.is_finite() && low >= 1.0 && high > low) {
+                if !(low.is_finite() && high.is_finite() && low >= 1.0 && high >= low) {
                     return Err(ColorLutProbeError::InvalidDualWhiteRange);
                 }
+                let (lut_low, lut_high) = if params.tone_base.working_stage().is_some() && high > low + 1e-4 {
+                    (
+                        BakedColorLut::bake(params, size, shaper, low)?,
+                        Some(BakedColorLut::bake(params, size, shaper, high)?),
+                    )
+                } else {
+                    (BakedColorLut::bake(params, size, shaper, low)?, None)
+                };
                 Ok(Self {
                     scheme,
-                    lut_low: BakedColorLut::bake(params, size, shaper, low)?,
-                    lut_high: Some(BakedColorLut::bake(params, size, shaper, high)?),
+                    lut_low,
+                    lut_high,
                 })
             }
         }
@@ -237,19 +275,21 @@ impl ColorLutEvaluator {
 
     /// Оценка сигнала экрана `[0, 1]³` через 3D-LUT для `camera_rgb` и локального белого `white_level`.
     pub fn evaluate_camera_rgb(&self, params: &IspParams, camera_rgb: [f32; 3], white_level: f32) -> [f32; 3] {
-        let Some(base) = params.tone_base.working_stage() else {
-            return [0.0; 3];
-        };
         let xyz_d50 = params.color.camera_to_xyz_d50().apply(camera_rgb);
+        let Some(base) = params.tone_base.working_stage() else {
+            let scene_linear = params.color.xyz_d50_to_scene().apply(xyz_d50);
+            let entering = params.gamut_compression.compress_pixel(scene_linear);
+            return self.lut_low.sample_trilinear(entering);
+        };
         let working_scene = base.xyz_d50_to_working(xyz_d50);
         let entering = apply_working_input(&params.tone_base, working_scene).unwrap_or([0.0; 3]);
 
-        let low_out = self.lut_low.sample_trilinear(entering);
         match (self.scheme, &self.lut_high) {
-            (ColorLutScheme::SingleWhiteLevel { .. }, _) | (_, None) => low_out,
+            (ColorLutScheme::SingleWhiteLevel { .. }, _) | (_, None) => self.lut_low.sample_trilinear(entering),
             (ColorLutScheme::DualWhiteLevel { low, high }, Some(lut_high)) => {
-                let high_out = lut_high.sample_trilinear(entering);
                 let l_clamped = white_level.clamp(low, high);
+                let low_out = self.lut_low.sample_trilinear(entering);
+                let high_out = lut_high.sample_trilinear(entering);
                 let alpha = (l_clamped.log2() - low.log2()) / (high.log2() - low.log2());
                 [
                     low_out[0] + (high_out[0] - low_out[0]) * alpha,
@@ -542,5 +582,68 @@ mod tests {
             rep_dual_65.mean_code_diff < rep_dual_33.mean_code_diff,
             "Dual 65^3 обязан быть точнее Dual 33^3"
         );
+    }
+
+    #[test]
+    fn white_aligned_dual_65_supports_all_four_tone_bases_on_probe_highlights() {
+        use crate::tone::aces::AcesSettings;
+        use crate::tone::agx_settings::AgxSettings;
+        use crate::tone::base::ToneBase;
+        use crate::tone::filmic::FilmicSettings;
+
+        let passport = main_camera_passport();
+        let sensor = SensorDescription::from_stream_passport(&passport, &main_camera_calibration()).unwrap();
+        let frame = FrameInputs {
+            levels: sensor.static_levels(),
+        };
+        let (probe, whites_varied) = varied_white_probe();
+        let shaper = LogShaper::for_white_level(6.0);
+
+        for (name, tone_base) in [
+            ("AgX", ToneBase::Agx(AgxSettings::default())),
+            ("ACES", ToneBase::Aces(AcesSettings::default())),
+            ("filmic", ToneBase::Filmic(FilmicSettings::default())),
+            ("Legacy", ToneBase::Legacy),
+        ] {
+            let mut controls =
+                ProcessingControls::with_defaults(lamp_neutral(), DemosaicMethod::Quality, DisplayGamut::Srgb);
+            controls.tone_base = tone_base;
+            let params = IspParams::resolve(&sensor, &frame, &controls).unwrap();
+            let eval = ColorLutEvaluator::build(
+                &params,
+                65,
+                shaper,
+                ColorLutScheme::DualWhiteLevel { low: 1.0, high: 6.0 },
+            )
+            .unwrap();
+            let rep = measure_lut_accuracy(&params, &eval, &probe, &whites_varied);
+            // Найдём худший пиксель для диагностики корневой причины.
+            let mut worst = (0_u32, [0.0_f32; 3], 0.0_f32, [0.0_f32; 3], [0.0_f32; 3]);
+            for (&rgb, &w) in probe.pixels().iter().zip(whites_varied.iter()) {
+                let ex = exact_encoded_pixel(&params, rgb, w);
+                let ap = eval.evaluate_camera_rgb(&params, rgb, w);
+                let d = (0..3)
+                    .map(|c| {
+                        ((ex[c].clamp(0.0, 1.0) * 1023.0).round() as i32
+                            - (ap[c].clamp(0.0, 1.0) * 1023.0).round() as i32)
+                            .unsigned_abs()
+                    })
+                    .max()
+                    .unwrap_or(0);
+                if d > worst.0 {
+                    worst = (d, rgb, w, ex, ap);
+                }
+            }
+            assert!(
+                rep.max_code_diff <= 38,
+                "{name}: слишком большой пик ошибки LUT = {} кодов",
+                rep.max_code_diff
+            );
+            assert!(
+                rep.mean_code_diff <= 3.5,
+                "{name}: слишком большая средняя ошибка LUT = {}",
+                rep.mean_code_diff
+            );
+        }
     }
 }

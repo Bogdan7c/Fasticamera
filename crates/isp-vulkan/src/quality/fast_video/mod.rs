@@ -12,8 +12,7 @@ use gpu_vulkan::device_buffer::DeviceBuffer;
 use gpu_vulkan::error::GpuError;
 use gpu_vulkan::frame_sink::FrameSinkTarget;
 use gpu_vulkan::storage_image::StorageImageFormat;
-use lut_cache::FIXED_TONE_MODEL_ID;
-pub(crate) use lut_cache::{ColorLutCache, PendingLutBake};
+pub(crate) use lut_cache::{ColorLutCache, FIXED_TONE_MODEL_ID, PendingLutBake};
 
 use super::error::QualityError;
 use super::frame_params::CfaCode;

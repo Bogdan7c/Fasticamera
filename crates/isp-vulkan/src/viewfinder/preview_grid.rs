@@ -12,6 +12,9 @@ use camera_contract::viewfinder_crop::{ViewfinderCrop, ZoomFactor};
 use super::error::ViewfinderError;
 use super::geometry::{OutputAllocation, ViewfinderGeometry};
 
+#[path = "preview_grid_video.rs"]
+mod video_crop;
+
 /// Политика выбора разрешения превью видоискателя.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PreviewResolutionPolicy {
@@ -23,6 +26,13 @@ pub enum PreviewResolutionPolicy {
     ScreenSize {
         /// Логический размер цели показа в пикселях (уже с учётом поворота дисплея).
         display_logical: vk::Extent2D,
+    },
+    /// Видео-кадрирование под целевой размер кадра кодера с запасом ячеек под стабилизацию (`16b`).
+    VideoCrop {
+        /// Целевой размер кадра видеокодера в пикселях (чётный, не меньше 4×4).
+        target_extent: vk::Extent2D,
+        /// Запас ячеек 2×2 с каждой стороны для стабилизации.
+        stab_margin_cells: vk::Extent2D,
     },
 }
 
@@ -62,6 +72,27 @@ pub struct PreviewGridPlan {
 }
 
 impl PreviewGridPlan {
+    /// Проверяет, совместим ли план сетки превью с кадрированием `crop` кадра.
+    ///
+    /// Для уменьшения (`AreaBox`) план обязан охватывать весь `crop` целиком; для видео-вырезки `1:1`
+    /// (`PreviewResolutionPolicy::VideoCrop`) допускается строго вложенное центральное окно внутри `crop`
+    /// (напр. `3840×2160` + запас стабилизации внутри `4096×2304`).
+    pub fn fits_within_crop(&self, crop: PixelRect) -> bool {
+        match self.sampling {
+            PreviewSamplingMode::AreaBox { .. } => self.source_crop == crop,
+            PreviewSamplingMode::Native1x1 => {
+                let src_right = self.source_crop.left.saturating_add(self.source_crop.size.width);
+                let src_bottom = self.source_crop.top.saturating_add(self.source_crop.size.height);
+                let crop_right = crop.left.saturating_add(crop.size.width);
+                let crop_bottom = crop.top.saturating_add(crop.size.height);
+                self.source_crop.left >= crop.left
+                    && self.source_crop.top >= crop.top
+                    && src_right <= crop_right
+                    && src_bottom <= crop_bottom
+            }
+        }
+    }
+
     /// Рассчитывает план сетки превью для кадрирования `crop` и политики `policy`.
     pub fn resolve(
         valid_area: PixelRect,
@@ -100,6 +131,16 @@ impl PreviewGridPlan {
                 capacity_crop,
                 sensor_orientation,
                 display_logical,
+            ),
+            PreviewResolutionPolicy::VideoCrop {
+                target_extent,
+                stab_margin_cells,
+            } => video_crop::resolve_video_crop(
+                valid_area,
+                source_crop,
+                sensor_orientation,
+                target_extent,
+                stab_margin_cells,
             ),
         }
     }

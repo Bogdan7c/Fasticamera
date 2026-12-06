@@ -344,7 +344,8 @@ fn compositor_window_reads_the_content_rect_mirrors_magnifies_and_clamps_the_edg
     // Ожидаемый цвет пикселя (x, y) цели `size` по эталону окна: R = (texel.x − 0.5)/15, G = (texel.y − 0.5)/15.
     let expected = |window: &SourceWindow, size: (u32, u32), x: u32, y: u32| {
         let relative = [(x as f32 + 0.5) / size.0 as f32, (y as f32 + 0.5) / size.1 as f32];
-        let texel = window.mapping().texel_at(relative);
+        let (mapping, flags) = window.compositor_mapping();
+        let texel = mapping.texel_at_with_flags(relative, flags);
         [(texel[0] - 0.5) / 15.0, (texel[1] - 0.5) / 15.0]
     };
     let mut check = |what: &str, window: SourceWindow, size: (u32, u32)| {
@@ -392,5 +393,20 @@ fn compositor_window_reads_the_content_rect_mirrors_magnifies_and_clamps_the_edg
         "правый край содержимого не подмешивает текселя за ним: {:?}",
         stretched.pixel(15, 0)
     );
+    // 5. Повороты SourceRotation + зеркало на GPU совпадают с CPU-эталоном (включая 0 ошибок VVL).
+    for rotation in [
+        gpu_vulkan::source_window::SourceRotation::Identity,
+        gpu_vulkan::source_window::SourceRotation::Rotate90Cw,
+        gpu_vulkan::source_window::SourceRotation::Rotate180,
+        gpu_vulkan::source_window::SourceRotation::Rotate270Cw,
+    ] {
+        for mirror in [HorizontalMirror::Off, HorizontalMirror::On] {
+            let win = SourceWindow::of_content(content)
+                .with_rotation(rotation)
+                .with_mirror(mirror);
+            let out = win.upright_content();
+            check("поворот_и_зеркало", win, (out.width, out.height));
+        }
+    }
     assert_no_validation_errors(&context);
 }

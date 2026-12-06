@@ -34,12 +34,42 @@ pub enum HorizontalMirror {
     On,
 }
 
+/// Поворот содержимого источника по часовой стрелке, чтобы поставить его прямо для показа
+/// (например, альбомный выход [`VideoOutputImage`] для вертикального дисплея).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SourceRotation {
+    #[default]
+    Identity,
+    Rotate90Cw,
+    Rotate180,
+    Rotate270Cw,
+}
+
+impl SourceRotation {
+    /// Число четвертей оборота по часовой стрелке (`0..=3`).
+    pub const fn quarter_turns(self) -> u32 {
+        match self {
+            Self::Identity => 0,
+            Self::Rotate90Cw => 1,
+            Self::Rotate180 => 2,
+            Self::Rotate270Cw => 3,
+        }
+    }
+
+    /// Меняет ли поворот ширину и высоту местами (`90°` или `270°`).
+    pub const fn swaps_axes(self) -> bool {
+        matches!(self, Self::Rotate90Cw | Self::Rotate270Cw)
+    }
+}
+
 /// Окно чтения картинки-источника (см. модуль).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SourceWindow {
     /// Размер содержимого (левый верхний прямоугольник картинки), текселей.
     content: vk::Extent2D,
     mirror: HorizontalMirror,
+    /// Поворот по часовой стрелке при чтении содержимого.
+    rotation: SourceRotation,
     /// Увеличение вокруг центра содержимого, ≥ 1.
     magnification: f32,
 }
@@ -66,6 +96,7 @@ impl SourceWindow {
         Self {
             content,
             mirror: HorizontalMirror::Off,
+            rotation: SourceRotation::Identity,
             magnification: 1.0,
         }
     }
@@ -73,6 +104,12 @@ impl SourceWindow {
     /// То же окно с зеркалом.
     pub fn with_mirror(mut self, mirror: HorizontalMirror) -> Self {
         self.mirror = mirror;
+        self
+    }
+
+    /// То же окно с поворотом содержимого по часовой стрелке (до зеркала на экране).
+    pub fn with_rotation(mut self, rotation: SourceRotation) -> Self {
+        self.rotation = rotation;
         self
     }
 
@@ -87,9 +124,26 @@ impl SourceWindow {
         Ok(self)
     }
 
-    /// Размер содержимого.
+    /// Размер содержимого в координатах буфера-источника (без учёта `rotation`).
     pub fn content(&self) -> vk::Extent2D {
         self.content
+    }
+
+    /// Размер содержимого после поворота (`rotation`), для расчёта прямоугольника на экране.
+    pub fn upright_content(&self) -> vk::Extent2D {
+        if self.rotation.swaps_axes() {
+            vk::Extent2D {
+                width: self.content.height,
+                height: self.content.width,
+            }
+        } else {
+            self.content
+        }
+    }
+
+    /// Поворот источника.
+    pub fn rotation(&self) -> SourceRotation {
+        self.rotation
     }
 
     /// Зеркало.
@@ -117,7 +171,8 @@ impl SourceWindow {
         Ok(())
     }
 
-    /// Окно в числах для шейдера.
+    /// Окно в числах для шейдера (без учёта `SourceRotation`; для компоновщика с поворотом используйте
+    /// [`Self::compositor_mapping`]).
     pub fn mapping(&self) -> TexelMapping {
         let content = [self.content.width as f32, self.content.height as f32];
         // Видимая часть содержимого при увеличении `m` — центральная 1/m его размера.
@@ -134,15 +189,47 @@ impl SourceWindow {
             content,
         }
     }
+
+    /// Пара `(mapping, source_flags)` для [`crate::compositor::ImageCompositor`].
+    ///
+    /// При `Identity` возвращает `source_flags = 0` и точную раскладку [`Self::mapping`];
+    /// при повороте биты `0..2` задают четверти по часовой стрелке (`1..3`), бит `2` — горизонтальное
+    /// зеркало уже в прямом (повёрнутом) пространстве.
+    pub fn compositor_mapping(&self) -> (TexelMapping, u32) {
+        if self.rotation == SourceRotation::Identity {
+            return (self.mapping(), 0);
+        }
+        let unmirrored = Self {
+            mirror: HorizontalMirror::Off,
+            ..*self
+        };
+        let mirror_bit = if self.mirror == HorizontalMirror::On { 4 } else { 0 };
+        (unmirrored.mapping(), self.rotation.quarter_turns() | mirror_bit)
+    }
 }
 
 impl TexelMapping {
     /// CPU-эталон шейдера: текселя источника (непрерывные координаты, центр первого текселя — 0.5)
     /// для точки назначения `relative`.
     pub fn texel_at(&self, relative: [f32; 2]) -> [f32; 2] {
+        self.texel_at_with_flags(relative, 0)
+    }
+
+    /// CPU-эталон компоновщика с учётом `source_flags` поворота и зеркала из [`SourceWindow::compositor_mapping`].
+    pub fn texel_at_with_flags(&self, relative: [f32; 2], source_flags: u32) -> [f32; 2] {
+        let mut r = relative;
+        if (source_flags & 4) != 0 {
+            r[0] = 1.0 - r[0];
+        }
+        let rotated = match source_flags & 3 {
+            1 => [r[1], 1.0 - r[0]],
+            2 => [1.0 - r[0], 1.0 - r[1]],
+            3 => [1.0 - r[1], r[0]],
+            _ => r,
+        };
         let raw = [
-            self.origin[0] + relative[0] * self.step[0],
-            self.origin[1] + relative[1] * self.step[1],
+            self.origin[0] + rotated[0] * self.step[0],
+            self.origin[1] + rotated[1] * self.step[1],
         ];
         [0, 1].map(|axis| raw[axis].clamp(0.5, (self.content[axis] - 0.5).max(0.5)))
     }
@@ -228,5 +315,23 @@ mod tests {
                 .validate_within(extent(8, 4))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn source_rotation_and_mirror_map_upright_corners_correctly() {
+        let win = SourceWindow::of_content(extent(16, 8)).with_rotation(SourceRotation::Rotate90Cw);
+        assert_eq!(win.content(), extent(16, 8));
+        assert_eq!(win.upright_content(), extent(8, 16));
+        let (mapping, flags) = win.compositor_mapping();
+        assert_eq!(flags, 1);
+        // 90 CW: верхний левый угол прямого изображения читает нижний левый угол сенсора (0, 8 -> 0.5, 7.5).
+        assert_eq!(mapping.texel_at_with_flags([0.0, 0.0], flags), [0.5, 7.5]);
+        assert_eq!(mapping.texel_at_with_flags([1.0, 0.0], flags), [0.5, 0.5]);
+
+        let mirrored = win.with_mirror(HorizontalMirror::On);
+        let (m_map, m_flags) = mirrored.compositor_mapping();
+        assert_eq!(m_flags, 1 | 4);
+        assert_eq!(m_map.texel_at_with_flags([0.0, 0.0], m_flags), [0.5, 0.5]);
+        assert_eq!(m_map.texel_at_with_flags([1.0, 0.0], m_flags), [0.5, 7.5]);
     }
 }

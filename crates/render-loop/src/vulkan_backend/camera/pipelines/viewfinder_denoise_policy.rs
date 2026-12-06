@@ -8,8 +8,9 @@ use std::time::Instant;
 
 use camera_contract::frame_passport::{FrameCaptureMeta, RawFramePassport};
 use denoise_model::{
-    ActiveDenoiseLayers, DenoisePolicyConfig, FusedSpatialMode, LayerState, PolicyFrameFacts, ShadowHistogramSummary,
-    ShadowObservation, ViewfinderPolicyDecision, ViewfinderPolicyState, ViewfinderPolicyTracker, VramRetention,
+    ActiveDenoiseLayers, DenoiseContext, DenoisePolicyConfig, FusedSpatialMode, LayerState, PolicyFrameFacts,
+    ShadowHistogramSummary, ShadowObservation, ViewfinderPolicyDecision, ViewfinderPolicyState,
+    ViewfinderPolicyTracker, VramRetention,
 };
 use isp_model::exposure::LuminanceWeights;
 use isp_model::statistics::{AwbStatistics, QUANT_SCALE};
@@ -74,6 +75,7 @@ pub(in crate::vulkan_backend::camera) struct PolicyTelemetrySnapshot {
 pub(in crate::vulkan_backend::camera) struct ViewfinderDenoisePolicyController {
     tracker: ViewfinderPolicyTracker,
     clock_origin: Instant,
+    context: DenoiseContext,
     last_policy: ViewfinderDenoisePolicy,
     last_shadows: ShadowObservation,
     last_iso: Option<u32>,
@@ -86,6 +88,7 @@ impl ViewfinderDenoisePolicyController {
         Self {
             tracker,
             clock_origin: Instant::now(),
+            context: DenoiseContext::Viewfinder,
             last_policy: initial_policy,
             last_shadows: ShadowObservation::Unavailable,
             last_iso: None,
@@ -125,6 +128,11 @@ impl ViewfinderDenoisePolicyController {
         self.last_iso = None;
     }
 
+    /// Переключает рабочий контекст политики (`Viewfinder` или `Video1080p`/`Video4k30`/`Video4k60`).
+    pub(in crate::vulkan_backend::camera) fn set_context(&mut self, context: DenoiseContext) {
+        self.context = context;
+    }
+
     /// Переоценивает политику для нового кадра видоискателя (или сразу при смене настроек).
     pub(in crate::vulkan_backend::camera) fn evaluate(
         &mut self,
@@ -143,7 +151,8 @@ impl ViewfinderDenoisePolicyController {
         // Если путь мозаики `Fused`, отладочная мозаика или подавление A/B выключили шумодав —
         // всегда выходим немедленно и освобождаем VRAM.
         if effective_mode == ViewfinderDenoiseMode::Off && matches!(policy, ViewfinderDenoisePolicy::Auto { .. }) {
-            let decision = self.tracker.evaluate(
+            let decision = self.tracker.evaluate_for_context(
+                self.context,
                 policy.to_model(),
                 FusedSpatialMode::Off,
                 alignment_layer(configured_alignment),
@@ -158,7 +167,8 @@ impl ViewfinderDenoisePolicyController {
         }
 
         let spatial = spatial_mode_of(effective_mode);
-        let decision = self.tracker.evaluate(
+        let decision = self.tracker.evaluate_for_context(
+            self.context,
             policy.to_model(),
             spatial,
             alignment_layer(configured_alignment),

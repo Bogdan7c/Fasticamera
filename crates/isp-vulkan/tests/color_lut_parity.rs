@@ -14,7 +14,7 @@ mod saturation_support;
 use ash::vk;
 use camera_contract::geometry::PixelSize;
 use gpu_vulkan::context::GpuContext;
-use gpu_vulkan::frame_sink::{FrameSink, FrameSinkPublish, OffscreenFrameSink, OffscreenFrameSinkDesc};
+use gpu_vulkan::frame_sink::{FrameSink, OffscreenFrameSink, OffscreenFrameSinkDesc};
 use gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage;
 use gpu_vulkan::kit_test_support::{read_storage_image_rgba, run_one_shot_blocking};
 use gpu_vulkan::raw_mosaic_preview::ValidArea;
@@ -475,74 +475,78 @@ fn disallowed_fast_video_combinations_are_rejected_honestly() {
         );
     }
 
-    // Проверка runtime-отказа при Legacy + LogShaperLut (основа Legacy не поддержана в 3D-LUT).
+    // Проверка поддержки всех 4 основ тона (включая Legacy) и точности на сцене-пробнике `Probe` с реальным виньетированием.
     let Some(context) = gpu_context_or_skip() else { return };
-    let mut legacy_params = quality_params(DisplayGamut::Srgb);
-    legacy_params.tone_base = isp_model::tone::base::ResolvedToneBase::Legacy;
-    let extent = vk::Extent2D {
-        width: WIDTH,
-        height: HEIGHT,
-    };
-    let lut_cfg = VideoHeadroomConfig {
-        frame_slots: 1,
-        output_format: QualityOutputFormat::PreferTenBitUnorm,
-        tuning: HeadroomTuning {
+    let baseline = context.live_objects();
+    let probe_frame = synthesize_raw10(PixelSize::new(WIDTH, HEIGHT), SceneContent::Probe, 0).unwrap();
+    let probe_raw = SyntheticRaw10::new(
+        &context,
+        probe_frame.width,
+        probe_frame.height,
+        probe_frame.row_stride_bytes,
+        &probe_frame.bytes,
+    )
+    .unwrap();
+    let shading_map = asymmetric_map(12, 9);
+
+    for (name, tone_base, max_limit, mean_limit) in [
+        ("AgX", isp_model::tone::base::ToneBase::default(), 60.0_f32, 2.0_f32),
+        (
+            "ACES",
+            isp_model::tone::base::ToneBase::Aces(Default::default()),
+            20.0_f32,
+            2.0_f32,
+        ),
+        (
+            "filmic",
+            isp_model::tone::base::ToneBase::Filmic(Default::default()),
+            38.0_f32,
+            2.0_f32,
+        ),
+        ("Legacy", isp_model::tone::base::ToneBase::Legacy, 20.0_f32, 2.0_f32),
+    ] {
+        let mut p = quality_params(DisplayGamut::Srgb);
+        p.tone_base = tone_base
+            .resolve(isp_model::exposure::ExposureGain::UNITY, DisplayGamut::Srgb)
+            .unwrap();
+        p.lens_shading = LensShadingStep::Apply(shading_map.clone());
+        let exact_tuning = HeadroomTuning {
+            demosaic: DemosaicVariant::HamiltonAdams,
+            coupling: DemosaicOutputCoupling::FusedDirect,
+            ..HeadroomTuning::PRODUCT
+        };
+        let lut_tuning = HeadroomTuning {
             demosaic: DemosaicVariant::HamiltonAdams,
             color_tail: OutputColorTail::LogShaperLut {
-                size: LutGridSize::Grid33,
-                white_scheme: LutWhiteScheme::SingleCenter,
+                size: LutGridSize::Grid65,
+                white_scheme: LutWhiteScheme::DualCenterCorner,
             },
             coupling: DemosaicOutputCoupling::FusedDirect,
             ..HeadroomTuning::PRODUCT
-        },
-        ..VideoHeadroomConfig::default()
-    };
-    let mut workload = VideoHeadroomWorkload::new(&context, extent, &lut_cfg).unwrap();
-    let mut sink = OffscreenFrameSink::new(
-        &context,
-        &OffscreenFrameSinkDesc {
-            extent,
-            format_policy: StorageFormatPolicy::PreferTenBitUnorm,
-            frame_slots: 1,
-            reader: ConsumerStage::Fragment,
-        },
-    )
-    .unwrap();
-    let frame = synthesize_raw10(PixelSize::new(WIDTH, HEIGHT), SceneContent::default(), 0).unwrap();
-    let raw = SyntheticRaw10::new(
-        &context,
-        frame.width,
-        frame.height,
-        frame.row_stride_bytes,
-        &frame.bytes,
-    )
-    .unwrap();
-    let source = raw.source();
-    let input = VideoFrameInput {
-        source: &source,
-        params: &legacy_params,
-        valid_area: ValidArea {
-            left: 0,
-            top: 0,
-            width: WIDTH,
-            height: HEIGHT,
-        },
-        stream: StreamGeneration(1),
-        sequence: 0,
-        presentation_time_ns: 0,
-    };
-    let mut outcome = None;
-    run_one_shot_blocking(&context, |cb| {
-        source.record_acquire_for(&context, cb, ConsumerStage::Compute);
-        outcome = Some(workload.record(cb, 0, &input, &mut sink));
-        source.record_release_for(&context, cb, ConsumerStage::Compute);
-        Ok(())
-    })
-    .unwrap();
-    assert!(matches!(outcome, Some(Err(QualityError::InvalidInput { .. }))));
-    assert!(matches!(
-        sink.after_submit(0).unwrap(),
-        FrameSinkPublish::NothingToPublish
-    ));
+        };
+        let (exact_px, _, _) = render_with_params(&context, exact_tuning, &p, &probe_raw);
+        let (lut_px, _, _) = render_with_params(&context, lut_tuning, &p, &probe_raw);
+        let (max_codes, mean_codes) = max_and_mean_code_diff(&lut_px, &exact_px);
+        let ge2 = exact_px
+            .iter()
+            .zip(lut_px.iter())
+            .filter(|(a, b)| (0..3).any(|c| ((a[c] - b[c]).abs() * 1023.0) >= 2.0))
+            .count();
+        println!(
+            "GPU Probe {name} 65^3 Dual vs Exact: max={max_codes:.2}, mean={mean_codes:.3}, ge2={ge2}/{}",
+            exact_px.len(),
+        );
+        assert!(
+            max_codes <= max_limit,
+            "{name}: пик ошибки LUT на Probe = {max_codes:.2} > {max_limit}"
+        );
+        assert!(
+            mean_codes <= mean_limit,
+            "{name}: средняя ошибка LUT на Probe = {mean_codes:.3} > {mean_limit}"
+        );
+    }
+
+    drop(probe_raw);
     assert_no_validation_errors(&context);
+    assert_eq!(context.live_objects(), baseline);
 }

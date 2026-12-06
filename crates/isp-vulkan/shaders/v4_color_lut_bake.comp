@@ -30,6 +30,9 @@ vec3 bake_entering_to_encoded(vec3 entering, float white_level) {
         vec3 shaped = aces_apply_base(entering, white_level);
         vec3 looked = look_apply_display(shaped);
         display_linear = aces_clamp_output(aces_compress_output_gamut(aces_working_to_output(looked)));
+    } else {
+        vec3 toned = apply_tone(entering);
+        display_linear = look_apply_display(toned);
     }
     return color_tail_encode_output(display_linear);
 }

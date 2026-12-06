@@ -177,7 +177,8 @@ pub const PAIRS: &[ComparePair] = &[
         reference: "dm_v4_ref",
         gate: PairGate::BitExact,
     },
-    // Группа `color_lut_video` (`denoise` 07): отклонение 3D-LUT от точного хвоста на пробнике (сообщается).
+    // Группа `color_lut_video` (`denoise` 07): отклонение 3D-LUT от точного хвоста на пробнике.
+    // Для 65³ DualCenterCorner (основная схема, `16b`) стоят строгие ворота ≤ 60 кодов; 33³ и SingleCorner — отчёт.
     ComparePair {
         variant: "cl_lut33_1_ha",
         reference: "cl_exact_ha",
@@ -196,7 +197,7 @@ pub const PAIRS: &[ComparePair] = &[
     ComparePair {
         variant: "cl_lut65_2_ha",
         reference: "cl_exact_ha",
-        gate: PairGate::ReportOnly,
+        gate: PairGate::AtMostCodes { codes: 60 },
     },
     ComparePair {
         variant: "cl_lut33_2_ha_fused",
@@ -206,12 +207,41 @@ pub const PAIRS: &[ComparePair] = &[
     ComparePair {
         variant: "cl_lut65_2_ha_fused",
         reference: "cl_exact_ha",
-        gate: PairGate::ReportOnly,
+        gate: PairGate::AtMostCodes { codes: 60 },
     },
     ComparePair {
         variant: "cl_lut65_2_hrc_fused",
         reference: "cl_exact_hrc",
         gate: PairGate::ReportOnly,
+    },
+    // Группа `video_chain_16b` (`16b`): повтор эталона `vc16b_4k_isp_only` в конце группы — бит в бит.
+    ComparePair {
+        variant: "vc16b_4k_isp_only_again",
+        reference: "vc16b_4k_isp_only",
+        gate: PairGate::BitExact,
+    },
+    // Группа `video_lut_parity` (`16b`): паритет 65³ DualCenterCorner внутри VideoFastIsp на 4K пробнике
+    // против точного хвоста по всем 4 основам тона (факты RADV на продуктовом DisplayP3+виде: AgX=57, ACES=18,
+    // filmic=39, Legacy=42 кодов; ворота выбраны с запасом ~5-6 кодов под Adreno FMA).
+    ComparePair {
+        variant: "vlp_agx_dual65",
+        reference: "vlp_agx_exact",
+        gate: PairGate::AtMostCodes { codes: 60 },
+    },
+    ComparePair {
+        variant: "vlp_aces_dual65",
+        reference: "vlp_aces_exact",
+        gate: PairGate::AtMostCodes { codes: 25 },
+    },
+    ComparePair {
+        variant: "vlp_filmic_dual65",
+        reference: "vlp_filmic_exact",
+        gate: PairGate::AtMostCodes { codes: 42 },
+    },
+    ComparePair {
+        variant: "vlp_legacy_dual65",
+        reference: "vlp_legacy_exact",
+        gate: PairGate::AtMostCodes { codes: 48 },
     },
     // Группа `denoise_fused` (`denoise` 08b): разделённый `CellImageDn` (RGBA16F) против слитого продукта (tolerance <= 2 кода на fp16)
     // и повтор эталона в конце обеих групп — бит в бит.
@@ -274,8 +304,9 @@ pub fn picture_source(kind: WorkloadKind) -> PictureSource {
         | WorkloadKind::PlaneViewfinder { .. }
         | WorkloadKind::ProductSplitViewfinder
         | WorkloadKind::FusedRawViewfinder { .. }
-        | WorkloadKind::ScreenPreviewViewfinder { .. }
+        | WorkloadKind::ScreenPreviewViewfinder { mode: _ }
         | WorkloadKind::DenoiseProfile { .. }
+        | WorkloadKind::VideoChain16b { .. }
         | WorkloadKind::PlaneCutUnshaded { .. } => PictureSource::ViewfinderImage,
         WorkloadKind::HeadroomV4Tuned(_) => PictureSource::HeadroomV4Image,
         WorkloadKind::Scopes { .. }

@@ -33,6 +33,7 @@ pub(super) struct ResolvedPreviewPlan {
     pub front_packing: Option<FrontPreviewPacking>,
     pub awb_extent: PixelSize,
     pub preview_key: Option<(PixelRect, vk::Extent2D)>,
+    pub effective_crop: PixelRect,
     pub averaging_factor: Option<SampleAveragingFactor>,
     pub static_map_active: bool,
 }
@@ -64,14 +65,15 @@ pub(super) fn resolve_preview_plan(
             front_packing: None,
             awb_extent: checked_geom.crop.size,
             preview_key: None,
+            effective_crop: checked_geom.crop,
             averaging_factor: None,
             static_map_active,
         });
     };
-    if grid.source_crop != checked_geom.crop {
+    if !grid.fits_within_crop(checked_geom.crop) {
         return Err(QualityError::InvalidInput {
             what: format!(
-                "кадрирование сетки превью {:?} не совпадает с геометрией кадра {:?}",
+                "кадрирование сетки превью {:?} не укладывается в геометрию кадра {:?}",
                 grid.source_crop, checked_geom.crop
             ),
         });
@@ -120,6 +122,7 @@ pub(super) fn resolve_preview_plan(
         front_packing: Some(packing),
         awb_extent,
         preview_key: Some((grid.source_crop, grid.output_cells)),
+        effective_crop: grid.source_crop,
         averaging_factor,
         static_map_active: grid_static_map,
     })
@@ -137,6 +140,7 @@ pub enum FusedSpatialStage {
 
 pub(super) fn awb_layout_for_raw(
     sampling: PreviewSamplingMode,
+    front_packing: Option<FrontPreviewPacking>,
     awb_mode: FrontPassAwbMode,
     valid_cells: (u32, u32),
     crop_offset_cells: (u32, u32),
@@ -146,21 +150,35 @@ pub(super) fn awb_layout_for_raw(
     if awb_mode == FrontPassAwbMode::Skip {
         return AwbGroupLayout::General;
     }
-    let shape = match sampling {
-        PreviewSamplingMode::AreaBox { .. } => FrontPassAwbShape {
+    let packed_cropped = matches!(
+        front_packing,
+        Some(packing) if !(packing.offset_cells == (0, 0) && sampling == PreviewSamplingMode::Native1x1)
+    );
+    let shape = if packed_cropped {
+        FrontPassAwbShape {
             valid_cells,
             crop_offset_cells: (0, 0),
             crop_cells: valid_cells,
             group: (pipelines::PASS1_RAW_WG_X, pipelines::PASS1_RAW_WG_Y),
             grid: raw_cfg.awb_statistics.grid,
-        },
-        PreviewSamplingMode::Native1x1 => FrontPassAwbShape {
-            valid_cells,
-            crop_offset_cells,
-            crop_cells,
-            group: (pipelines::PASS1_RAW_WG_X, pipelines::PASS1_RAW_WG_Y),
-            grid: raw_cfg.awb_statistics.grid,
-        },
+        }
+    } else {
+        match sampling {
+            PreviewSamplingMode::AreaBox { .. } => FrontPassAwbShape {
+                valid_cells,
+                crop_offset_cells: (0, 0),
+                crop_cells: valid_cells,
+                group: (pipelines::PASS1_RAW_WG_X, pipelines::PASS1_RAW_WG_Y),
+                grid: raw_cfg.awb_statistics.grid,
+            },
+            PreviewSamplingMode::Native1x1 => FrontPassAwbShape {
+                valid_cells,
+                crop_offset_cells,
+                crop_cells,
+                group: (pipelines::PASS1_RAW_WG_X, pipelines::PASS1_RAW_WG_Y),
+                grid: raw_cfg.awb_statistics.grid,
+            },
+        }
     };
     shape.group_layout()
 }

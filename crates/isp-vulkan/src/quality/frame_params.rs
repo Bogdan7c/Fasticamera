@@ -113,6 +113,50 @@ pub(crate) fn check_supported(params: &IspParams) -> Result<(), QualityError> {
     Ok(())
 }
 
+/// Проверяет, что параметры подходят видео-конвейеру `16b` (принимает и `Preview`, и `Quality`).
+pub(crate) fn check_video_supported(params: &IspParams) -> Result<(), QualityError> {
+    if params.version != CURRENT_ISP_PARAMS_VERSION {
+        return Err(QualityError::UnsupportedParams {
+            what: format!(
+                "версия параметров {:?}, шейдеры написаны под {CURRENT_ISP_PARAMS_VERSION:?}",
+                params.version
+            ),
+        });
+    }
+    params.output_profile.check_supported()?;
+    Ok(())
+}
+
+/// Собирает байты блока для видео-конвейера `16b` (`output_origin.xy` в `valid_area` и размер `cleaned_cells`
+/// в ячейках `2×2` в `output_origin.zw`).
+pub(crate) fn frame_parameter_bytes_for_video(
+    params: &IspParams,
+    output_origin: OutputWindowOrigin,
+    cleaned_cells: ash::vk::Extent2D,
+) -> Vec<u8> {
+    let mut bytes = frame_parameter_bytes(
+        params,
+        SourceAddressing {
+            left: 0,
+            top: 0,
+            row_stride_bytes: 0,
+        },
+        output_origin,
+    );
+    write_words(
+        &mut bytes,
+        offset::OUTPUT_ORIGIN,
+        [
+            output_origin.left,
+            output_origin.top,
+            cleaned_cells.width,
+            cleaned_cells.height,
+        ]
+        .map(u32::to_ne_bytes),
+    );
+    bytes
+}
+
 /// Собирает байты блока. Параметры должны пройти [`check_supported`].
 pub(crate) fn frame_parameter_bytes(
     params: &IspParams,

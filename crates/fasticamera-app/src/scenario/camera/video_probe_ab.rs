@@ -241,7 +241,13 @@ impl VideoProbeAbRunner {
                         let delivery = context.gpu.attach_video_probe_for_scenario(VideoProbeAttachRequest {
                             surface,
                             extent: self.probe_cfg.target_extent(),
+                            fps: self.probe_cfg.fps,
                             color_mode: self.probe_cfg.format.render_color_mode(),
+                            chain_mode: self.probe_cfg.chain_mode,
+                            stab_margin_cells: (
+                                self.probe_cfg.stab_margin_cells[0],
+                                self.probe_cfg.stab_margin_cells[1],
+                            ),
                         });
                         if !delivery.is_delivered() {
                             session.abort();

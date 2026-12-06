@@ -53,9 +53,9 @@ pub use scope_diagnostics::{ScopeCounters, ScopeDiagnostics, ScopeEvents, ScopeR
 pub use statistics::StatisticsDiagnostics;
 pub use unchanged_frames::{DrawReason, UnchangedFrameCounters};
 pub use video_probe::{
-    VideoProbeAttachRequest, VideoProbeColorMode, VideoProbeCommand, VideoProbeCommandKind, VideoProbeCommandLog,
-    VideoProbeCommandOutcome, VideoProbeCommandRecord, VideoProbeDropEvent, VideoProbeSinkDiagnostics,
-    VideoProbeSubmittedStamp, VideoProbeTargetExtent,
+    VideoDenoiseProfile, VideoProbeAttachRequest, VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand,
+    VideoProbeCommandKind, VideoProbeCommandLog, VideoProbeCommandOutcome, VideoProbeCommandRecord,
+    VideoProbeDropEvent, VideoProbeSinkDiagnostics, VideoProbeSubmittedStamp, VideoProbeTargetExtent,
 };
 pub use white_balance::{ColdStartState, WhiteBalanceDiagnostics, WhiteDelta, WhiteReading};
 pub use white_links::{WhiteLinks, WhiteSourceBuildError, WhiteSourceRegistry};

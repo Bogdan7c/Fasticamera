@@ -109,7 +109,7 @@ impl super::AttachedDisplay {
                 }
             };
         };
-        let super::Painter::Camera { session, .. } = &mut chain.painter else {
+        let super::Painter::Camera { pipelines, session } = &mut chain.painter else {
             return crate::viewfinder::VideoProbeCommandOutcome::Unsupported;
         };
         match command {
@@ -124,11 +124,17 @@ impl super::AttachedDisplay {
                     request.color_mode,
                     frame_slots,
                 ) {
-                    Ok(sink) => session.attach_video_probe_sink(sink),
+                    Ok(sink) => session.attach_video_probe_sink(
+                        pipelines,
+                        sink,
+                        request.chain_mode,
+                        request.fps,
+                        request.stab_margin_cells,
+                    ),
                     Err(outcome) => outcome,
                 }
             }
-            crate::viewfinder::VideoProbeCommand::Detach => session.detach_video_probe(&chain.target),
+            crate::viewfinder::VideoProbeCommand::Detach => session.detach_video_probe(&chain.target, pipelines),
         }
     }
 
@@ -138,16 +144,78 @@ impl super::AttachedDisplay {
         &mut self,
         sink: Box<dyn crate::vulkan_backend::camera::VideoProbeSinkBackend>,
     ) -> crate::viewfinder::VideoProbeCommandOutcome {
+        self.install_video_probe_sink_with_chain_for_test(
+            sink,
+            crate::viewfinder::VideoProbeChainMode::LegacyViewfinderUpscale,
+            30,
+            (0, 0),
+        )
+    }
+
+    /// Подключает тестовый приёмник видеопробы с явным выбором режима цепочки 16b / 06a.
+    #[cfg(feature = "test-support")]
+    pub(in crate::vulkan_backend) fn install_video_probe_sink_with_chain_for_test(
+        &mut self,
+        sink: Box<dyn crate::vulkan_backend::camera::VideoProbeSinkBackend>,
+        chain_mode: crate::viewfinder::VideoProbeChainMode,
+        fps: u32,
+        stab_margin_cells: (u32, u32),
+    ) -> crate::viewfinder::VideoProbeCommandOutcome {
         let Some(chain) = self.chain.as_mut() else {
             let _ = sink.detach();
             return crate::viewfinder::VideoProbeCommandOutcome::Rejected {
                 reason: "цепочка показа не присоединена".to_owned(),
             };
         };
-        let super::Painter::Camera { session, .. } = &mut chain.painter else {
+        let super::Painter::Camera { pipelines, session } = &mut chain.painter else {
             let _ = sink.detach();
             return crate::viewfinder::VideoProbeCommandOutcome::Unsupported;
         };
-        session.attach_video_probe_sink(sink)
+        session.attach_video_probe_sink(pipelines, sink, chain_mode, fps, stab_margin_cells)
+    }
+
+    /// Читает выход единого видео-ISP `16b` (`VideoOutputImage`) для тестовой проверки паритета.
+    #[cfg(feature = "test-support")]
+    pub(in crate::vulkan_backend) fn read_video_output_image(
+        &self,
+    ) -> Result<Option<crate::vulkan_backend::ViewfinderReadback>, gpu_vulkan::error::GpuError> {
+        match self.chain.as_ref().map(|chain| &chain.painter) {
+            Some(super::Painter::Camera { pipelines, .. }) => pipelines.read_video_output_picture(),
+            _ => Ok(None),
+        }
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl crate::vulkan_backend::VulkanDisplayBackend {
+    /// Подключает подставной приёмник видеопробы с заданным режимом цепочки (`16b` / `06a`) на ПК-стенде.
+    pub fn install_video_probe_sink_with_chain_for_test(
+        &mut self,
+        sink: Box<dyn crate::vulkan_backend::camera::VideoProbeSinkBackend>,
+        chain_mode: crate::viewfinder::VideoProbeChainMode,
+        fps: u32,
+        stab_margin_cells: (u32, u32),
+    ) -> crate::viewfinder::VideoProbeCommandOutcome {
+        if self.camera_feed.is_none() {
+            let _ = sink.detach();
+            return crate::viewfinder::VideoProbeCommandOutcome::Unsupported;
+        }
+        let Some(display) = self.attached.as_mut() else {
+            let _ = sink.detach();
+            return crate::viewfinder::VideoProbeCommandOutcome::Rejected {
+                reason: "surface показа не присоединена".to_owned(),
+            };
+        };
+        display.install_video_probe_sink_with_chain_for_test(sink, chain_mode, fps, stab_margin_cells)
+    }
+
+    /// Читает выходную картинку единого видео-ISP (`VideoOutputImage`) на присоединённой surface.
+    pub fn read_video_output_image(
+        &self,
+    ) -> Result<Option<crate::vulkan_backend::ViewfinderReadback>, gpu_vulkan::error::GpuError> {
+        match self.attached.as_ref() {
+            Some(display) => display.read_video_output_image(),
+            None => Ok(None),
+        }
     }
 }

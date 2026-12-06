@@ -191,7 +191,27 @@ impl CameraSession {
                 return self.prepare_isp_without_new_frame(now, StreamEvent::Unpresentable);
             }
         };
-        let preview_plan = if self.settings.mosaic_path == ViewfinderMosaicPath::CleanedMosaic
+        let preview_plan = if let Some(spec) = self.video_probe.active_chain_spec() {
+            match PreviewGridPlan::resolve(
+                stream.valid_area,
+                &framed.crop,
+                stream.sensor_orientation,
+                spec.preview_policy(),
+            ) {
+                Ok(plan) => Some(plan),
+                Err(error) => {
+                    tracing::warn!(target: LOG_TARGET, %error, "сетка видео не подходит ISP: кадр возвращён нетронутым");
+                    self.viewfinder.counters_mut().frames_rejected_geometry += 1;
+                    self.video_probe.note_render_not_live(
+                        Some(lease.passport().sensor_timestamp.as_nanos()),
+                        None,
+                        &mut self.viewfinder,
+                    );
+                    lease.release_unused();
+                    return self.prepare_isp_without_new_frame(now, StreamEvent::Unpresentable);
+                }
+            }
+        } else if self.settings.mosaic_path == ViewfinderMosaicPath::CleanedMosaic
             && self.settings.preview_scale == ViewfinderPreviewScale::ScreenSize
         {
             match PreviewGridPlan::resolve(

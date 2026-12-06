@@ -473,7 +473,10 @@ impl ProbeRun {
         let delivery = context.gpu.attach_video_probe_for_scenario(VideoProbeAttachRequest {
             surface,
             extent: self.config.target_extent(),
+            fps: self.config.fps,
             color_mode: self.config.format.render_color_mode(),
+            chain_mode: self.config.chain_mode,
+            stab_margin_cells: (self.config.stab_margin_cells[0], self.config.stab_margin_cells[1]),
         });
         if !delivery.is_delivered() {
             session.abort();
@@ -518,9 +521,7 @@ impl ProbeRun {
         finish_res: Result<shell_contract::video_probe::VideoProbeTrackStats, VideoProbeFailure>,
     ) {
         if let Some(vf) = self.last.as_ref().and_then(|p| p.viewfinder.as_ref()) {
-            let composed = vf.video_probe.frames_composed.saturating_sub(self.baseline_composed);
-            self.obs.frames_submitted_to_surface = composed;
-            self.obs.display_timing_supported = vf.video_probe.display_timing_supported;
+            self.obs.apply_sink_diagnostics(&vf.video_probe, self.baseline_composed);
             self.obs.gpu_times = VideoProbeGpuSummary {
                 isp: vf.gpu_time.isp_dispatch.as_ref().map(GpuTimeMs::of),
                 compose: vf.gpu_time.compose.as_ref().map(GpuTimeMs::of),

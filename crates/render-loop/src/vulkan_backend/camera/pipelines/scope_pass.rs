@@ -618,6 +618,10 @@ impl CameraPipelines {
             self.scopes.note_frame_not_shown();
             return;
         }
+        if self.video_chain.is_active() {
+            self.scopes.note_frame_without_input();
+            return;
+        }
         let Some(image) = self.isp.image() else {
             self.scopes.note_frame_without_input();
             return;

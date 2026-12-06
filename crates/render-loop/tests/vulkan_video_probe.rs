@@ -34,7 +34,8 @@ use gpu_vulkan::video_encoder_target::{
 use render_loop::backend::DisplayBackend;
 use render_loop::config::{DisplayColorConfig, RenderLoopConfig, ViewfinderConfig, WhiteBalanceConfig};
 use render_loop::viewfinder::{
-    VideoProbeAttachRequest, VideoProbeColorMode, VideoProbeCommand, VideoProbeCommandOutcome, VideoProbeTargetExtent,
+    VideoProbeAttachRequest, VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand, VideoProbeCommandOutcome,
+    VideoProbeTargetExtent,
 };
 use render_loop::vulkan_backend::VideoProbeSinkBackend;
 use shell_contract::surface::SurfaceSize;
@@ -207,6 +208,9 @@ fn video_probe_delivers_exact_sensor_timestamps_and_detaches_cleanly() {
             surface: fake_surface(&journal, 2),
             extent: ENCODER_EXTENT,
             color_mode: VideoProbeColorMode::Sdr8,
+            fps: 30,
+            chain_mode: VideoProbeChainMode::LegacyViewfinderUpscale,
+            stab_margin_cells: (0, 0),
         }));
     assert_eq!(attach, VideoProbeCommandOutcome::Applied);
 
@@ -217,6 +221,9 @@ fn video_probe_delivers_exact_sensor_timestamps_and_detaches_cleanly() {
             surface: fake_surface(&journal, 3),
             extent: ENCODER_EXTENT,
             color_mode: VideoProbeColorMode::Sdr8,
+            fps: 30,
+            chain_mode: VideoProbeChainMode::LegacyViewfinderUpscale,
+            stab_margin_cells: (0, 0),
         }));
     assert_eq!(second, VideoProbeCommandOutcome::AlreadyAttached);
 

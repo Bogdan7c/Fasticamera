@@ -287,6 +287,7 @@ pub fn resolve_context_layers(
 pub struct ViewfinderPolicyTracker {
     config: DenoisePolicyConfig,
     state: ViewfinderPolicyState,
+    last_context: DenoiseContext,
     enter_candidate_since_ns: Option<u64>,
     exit_candidate_since_ns: Option<u64>,
     bypass_since_ns: Option<u64>,
@@ -310,6 +311,7 @@ impl ViewfinderPolicyTracker {
         Self {
             config,
             state: ViewfinderPolicyState::Active,
+            last_context: DenoiseContext::Viewfinder,
             enter_candidate_since_ns: None,
             exit_candidate_since_ns: None,
             bypass_since_ns: None,
@@ -340,7 +342,7 @@ impl ViewfinderPolicyTracker {
         self.state = ViewfinderPolicyState::Active;
     }
 
-    /// Принимает решение по политике видоискателя для очередного кадра.
+    /// Принимает решение по политике видоискателя для очередного кадра в контексте [`DenoiseContext::Viewfinder`].
     pub fn evaluate(
         &mut self,
         policy: DenoisePolicyMode,
@@ -348,6 +350,34 @@ impl ViewfinderPolicyTracker {
         configured_alignment: LayerState,
         facts: PolicyFrameFacts,
     ) -> ViewfinderPolicyDecision {
+        self.evaluate_for_context(
+            DenoiseContext::Viewfinder,
+            policy,
+            configured_spatial,
+            configured_alignment,
+            facts,
+        )
+    }
+
+    /// Принимает решение по политике с учётом рабочего контекста (`Viewfinder` или `Video1080p`/`Video4k30`/`Video4k60`).
+    ///
+    /// В видео-контекстах (`DN117`, `16b`) дневной и burst-bypass отключены (чтобы шумоподавление видео не дёргалось
+    /// при съёмке днём), `Video4k60` работает в облегчённом режиме `HotPixels + Temporal + InlineAlign + Spatial::Off`,
+    /// а смена контекста между видоискателем и видео сбрасывает таймеры гистерезиса.
+    pub fn evaluate_for_context(
+        &mut self,
+        context: DenoiseContext,
+        policy: DenoisePolicyMode,
+        configured_spatial: FusedSpatialMode,
+        configured_alignment: LayerState,
+        facts: PolicyFrameFacts,
+    ) -> ViewfinderPolicyDecision {
+        if self.last_context != context {
+            self.enter_candidate_since_ns = None;
+            self.exit_candidate_since_ns = None;
+            self.burst_bypass_until_ns = None;
+            self.last_context = context;
+        }
         // В ручном режиме или при явном Preview = Off гистерезис и burst-пауза не действуют.
         match policy {
             DenoisePolicyMode::Manual(_) => {
@@ -355,7 +385,7 @@ impl ViewfinderPolicyTracker {
                 self.exit_candidate_since_ns = None;
                 self.burst_bypass_until_ns = None;
                 let layers = resolve_context_layers(
-                    DenoiseContext::Viewfinder,
+                    context,
                     policy,
                     configured_spatial,
                     configured_spatial,
@@ -368,6 +398,19 @@ impl ViewfinderPolicyTracker {
                 self.exit_candidate_since_ns = None;
                 self.burst_bypass_until_ns = None;
                 self.finish_explicit_or_active(ActiveDenoiseLayers::ALL_OFF)
+            }
+            DenoisePolicyMode::Auto(_) if context != DenoiseContext::Viewfinder => {
+                self.enter_candidate_since_ns = None;
+                self.exit_candidate_since_ns = None;
+                self.burst_bypass_until_ns = None;
+                let layers = resolve_context_layers(
+                    context,
+                    policy,
+                    configured_spatial,
+                    configured_spatial,
+                    configured_alignment,
+                );
+                self.finish_explicit_or_active(layers)
             }
             DenoisePolicyMode::Auto(preset) => {
                 self.evaluate_auto(preset, configured_spatial, configured_alignment, facts)

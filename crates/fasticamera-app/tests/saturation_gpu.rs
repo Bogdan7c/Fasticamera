@@ -186,7 +186,8 @@ fn expected_labels(entry: &CatalogEntry) -> Vec<&'static str> {
         | WorkloadKind::PlaneCutUnshaded { .. }
         | WorkloadKind::HeadroomV4WithStage { .. }
         | WorkloadKind::MotionAlign { .. }
-        | WorkloadKind::DenoiseProfile { .. } => unreachable!("не baseline"),
+        | WorkloadKind::DenoiseProfile { .. }
+        | WorkloadKind::VideoChain16b { .. } => unreachable!("не baseline"),
         // Снимок: образцовая полоса по проходам и отрезки «до/после образца» и отделки (`photo::timing`).
         WorkloadKind::Still | WorkloadKind::StillTuned { .. } => isp_vulkan::photo::PhotoGpuPoint::span_labels(),
     }

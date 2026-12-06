@@ -41,11 +41,11 @@ use render_loop::thread::{
 };
 use render_loop::ui_overlay::UiOverlayCommand;
 use render_loop::viewfinder::{
-    EffectivePlacement, GpuWorkSuppression, HeadroomBenchDiagnostics, StatisticsDiagnostics, VideoProbeCommand,
-    VideoProbeCommandKind, VideoProbeCommandLog, VideoProbeCommandOutcome, VideoProbeCommandRecord,
-    VideoProbeDropEvent, VideoProbeSinkDiagnostics, VideoProbeSubmittedStamp, ViewfinderColorSpace,
-    ViewfinderCommandLog, ViewfinderCounters, ViewfinderDiagnostics, ViewfinderExtent, ViewfinderGpuTimes,
-    ViewfinderPainter, ViewfinderStorage, WhiteBalanceDiagnostics,
+    EffectivePlacement, GpuWorkSuppression, HeadroomBenchDiagnostics, StatisticsDiagnostics, VideoDenoiseProfile,
+    VideoProbeChainMode, VideoProbeCommand, VideoProbeCommandKind, VideoProbeCommandLog, VideoProbeCommandOutcome,
+    VideoProbeCommandRecord, VideoProbeDropEvent, VideoProbeSinkDiagnostics, VideoProbeSubmittedStamp,
+    ViewfinderColorSpace, ViewfinderCommandLog, ViewfinderCounters, ViewfinderDiagnostics, ViewfinderExtent,
+    ViewfinderGpuTimes, ViewfinderPainter, ViewfinderStorage, WhiteBalanceDiagnostics,
 };
 use shell_contract::commands::{CommandOutcome, FrameRate, FrameRateOutcome, ScreenWake, ShellCommands};
 use shell_contract::diagnostics::{ShellCounters, ShellDiagnostics};
@@ -245,6 +245,10 @@ impl FakeRender {
                 let seq = start_seq + i;
                 let ts = 10_000_000_000 + i64::try_from(seq).unwrap_or(0) * 16_666_667;
                 vf.video_probe.frames_composed += 1;
+                if vf.video_probe.chain_mode == Some(VideoProbeChainMode::UnifiedVideoIsp) {
+                    vf.video_probe.unified_frames_rendered += 1;
+                    vf.video_probe.video_isp_gpu_us_last = Some(1_250);
+                }
                 vf.video_probe.submitted_stamps.push(VideoProbeSubmittedStamp {
                     seq,
                     present_id: u32::try_from(seq).unwrap_or(1),
@@ -285,11 +289,15 @@ impl RenderControl for FakeRender {
     fn video_probe(&self, command: VideoProbeCommand) -> ControlDelivery {
         let mut status = self.status.lock().expect("lock");
         let kind = match &command {
-            VideoProbeCommand::Attach(_) => {
+            VideoProbeCommand::Attach(req) => {
                 self.events_log.lock().expect("log").push("render_attach".to_owned());
                 if let Some(vf) = status.backend.viewfinder.as_mut() {
                     vf.video_probe.active = true;
                     vf.video_probe.display_timing_supported = true;
+                    vf.video_probe.chain_mode = Some(req.chain_mode);
+                    vf.video_probe.video_output_extent = Some(req.extent);
+                    vf.video_probe.video_denoise_profile = (req.chain_mode == VideoProbeChainMode::UnifiedVideoIsp)
+                        .then_some(VideoDenoiseProfile::Video4k60);
                 }
                 status.video_probe_commands.applied += 1;
                 VideoProbeCommandKind::Attach

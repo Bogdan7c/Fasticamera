@@ -1,0 +1,310 @@
+//! Контроллер единой видеоцепочки `16b` ([`VideoChainController`]):
+//!
+//! Когда активна видеозапись/видеопроба в режиме [`VideoProbeChainMode::UnifiedVideoIsp`]:
+//! * кадрирование переднего прохода / шумодава выбирается политикой [`PreviewResolutionPolicy::VideoCrop`]
+//!   (`3840×2160` + запас стабилизации для `4K`, либо `AreaBox` до `1920×1080` для `1080p`);
+//! * шумодав переводится в видео-контекст (`Video1080p`, `Video4k30` или `Video4k60` без тяжёлого
+//!   пространственного фильтра, с `HotPixels + Temporal CR5 + InlineAlign` и без дневного/burst-bypass);
+//! * один вызов [`VideoFastIsp::record_from_cleaned_mosaic`] поверх `CleanedCellImage` (`RGBA16F`) строит
+//!   единственное полноразмерное [`VideoOutputImage`], которое без второго прохода ISP читает и видеокодер
+//!   (`Identity`), и уменьшенный компоновщик экрана ([`SourceRotation`]).
+
+use ash::vk;
+use camera_contract::geometry::SensorOrientation;
+use denoise_model::DenoiseContext;
+use gpu_vulkan::context::GpuContext;
+use gpu_vulkan::source_window::{HorizontalMirror, SourceRotation, SourceWindow};
+use gpu_vulkan::storage_image::SampledImageView;
+use isp_vulkan::normalized_plane::{CleanedCellImage, CleanedMosaic, CleanedMosaicStorage};
+use isp_vulkan::quality::QualityError;
+use isp_vulkan::video::{VideoFastIsp, VideoFastIspConfig, VideoRecordWindow, VideoTimingCollect};
+use isp_vulkan::viewfinder::{PreviewResolutionPolicy, ViewfinderError, ViewfinderGeometry};
+
+use super::{FrameTarget, NewIspFrame};
+use crate::viewfinder::VideoDenoiseProfile;
+
+/// Порог короткой стороны (пиксели) для распознавания `4K`-цели (3840×2160).
+const UHD_SHORT_SIDE_PX: u32 = 2160;
+/// Порог длинной стороны (пиксели) для распознавания `4K`-цели.
+const UHD_LONG_SIDE_PX: u32 = 3840;
+/// Порог частоты кадров для выбора облегчённого режима `Video4k60` (`Temporal-only + InlineAlign`).
+const HIGH_FPS_THRESHOLD: u32 = 50;
+
+/// Спецификация активной видеоцепочки по запросу кодера.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VideoChainSpec {
+    /// Целевой размер выходного изображения для видеокодера (обычно `3840×2160` или `1920×1080`).
+    pub target_extent: vk::Extent2D,
+    /// Целевая частота кадров видео (например, 30 или 60).
+    pub fps: u32,
+    /// Запас ячеек `2×2` вокруг кадра кодера под стабилизацию в переднем проходе.
+    pub stab_margin_cells: vk::Extent2D,
+}
+
+impl VideoChainSpec {
+    /// Раскладывает `(target_extent, fps)` в контекст политики шумодава `denoise-model`.
+    pub fn denoise_context(self) -> DenoiseContext {
+        let long_side = self.target_extent.width.max(self.target_extent.height);
+        let short_side = self.target_extent.width.min(self.target_extent.height);
+        if long_side >= UHD_LONG_SIDE_PX && short_side >= UHD_SHORT_SIDE_PX {
+            if self.fps >= HIGH_FPS_THRESHOLD {
+                DenoiseContext::Video4k60
+            } else {
+                DenoiseContext::Video4k30
+            }
+        } else {
+            DenoiseContext::Video1080p
+        }
+    }
+
+    /// Публичный профиль шумодава видео для телеметрии [`crate::viewfinder::VideoProbeSinkDiagnostics`].
+    pub fn denoise_profile(self) -> VideoDenoiseProfile {
+        match self.denoise_context() {
+            DenoiseContext::Video4k60 => VideoDenoiseProfile::Video4k60,
+            DenoiseContext::Video4k30 => VideoDenoiseProfile::Video4k30,
+            DenoiseContext::Video1080p
+            | DenoiseContext::Viewfinder
+            | DenoiseContext::StillSingle
+            | DenoiseContext::StillBurst => VideoDenoiseProfile::Video1080p,
+        }
+    }
+
+    /// Политика разрешения ячейковой сетки переднего прохода / шумодава.
+    pub fn preview_policy(self) -> PreviewResolutionPolicy {
+        PreviewResolutionPolicy::VideoCrop {
+            target_extent: self.target_extent,
+            stab_margin_cells: self.stab_margin_cells,
+        }
+    }
+}
+
+/// Телеметрия единой видеоцепочки для [`super::super::video_probe::VideoProbeStats`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::vulkan_backend::camera) struct VideoChainTelemetry {
+    pub unified_frames_rendered: u64,
+    pub video_isp_gpu_us_last: Option<u64>,
+}
+
+struct ActiveVideoChain {
+    spec: VideoChainSpec,
+    isp: VideoFastIsp,
+    last_orientation: SensorOrientation,
+    last_mirror: HorizontalMirror,
+    has_live_frame: bool,
+    has_submitted_frame: bool,
+    rendered_frames: u64,
+    last_gpu_us: Option<u64>,
+}
+
+/// Ленивый владелец GPU-объектов [`VideoFastIsp`]: пока видеопоток не запущен (`Attach`),
+/// `active` равен `None` и не занимает ни одного байта VRAM.
+#[derive(Default)]
+pub(in crate::vulkan_backend::camera) struct VideoChainController {
+    active: Option<ActiveVideoChain>,
+    cumulative_rendered: u64,
+    last_gpu_us: Option<u64>,
+}
+
+impl VideoChainController {
+    /// Запущена ли единая видеоцепочка `16b`.
+    pub(in crate::vulkan_backend::camera) fn is_active(&self) -> bool {
+        self.active.is_some()
+    }
+
+    /// Выделяет [`VideoFastIsp`] и заранее компилирует все 4 основы тона под `spec`.
+    pub(in crate::vulkan_backend::camera) fn activate(
+        &mut self,
+        context: &GpuContext,
+        frame_slots: usize,
+        spec: VideoChainSpec,
+    ) -> Result<(), ViewfinderError> {
+        let config = VideoFastIspConfig::product(frame_slots, spec.target_extent);
+        let isp = VideoFastIsp::new(context, &config).map_err(map_quality_error)?;
+        self.last_gpu_us = None;
+        self.active = Some(ActiveVideoChain {
+            spec,
+            isp,
+            last_orientation: SensorOrientation::Degrees0,
+            last_mirror: HorizontalMirror::Off,
+            has_live_frame: false,
+            has_submitted_frame: false,
+            rendered_frames: 0,
+            last_gpu_us: None,
+        });
+        Ok(())
+    }
+
+    /// Освобождает [`VideoFastIsp`] (3D-LUT, [`VideoOutputImage`], буферы) — вызывать только после
+    /// ожидания завершения активных сабмитов показа.
+    pub(in crate::vulkan_backend::camera) fn deactivate(&mut self) {
+        self.active = None;
+    }
+
+    /// Записывает проход [`VideoFastIsp`] поверх уже готовой очищенной ячейковой мозаики `RGBA16F`.
+    pub(in crate::vulkan_backend::camera) fn record_from_cleaned(
+        &mut self,
+        frame: &FrameTarget,
+        input: &NewIspFrame<'_>,
+        cleaned: CleanedMosaic<'_>,
+        isp_geometry: ViewfinderGeometry,
+    ) -> Result<(), ViewfinderError> {
+        let Some(active) = self.active.as_mut() else {
+            return Err(ViewfinderError::InvalidConfig {
+                what: "попытка записать кадр видеоцепочки при неактивном VideoChainController".to_owned(),
+            });
+        };
+
+        let storage = cleaned.resolve_storage_for_stream(input.stream)?;
+        let CleanedMosaicStorage::CellImageDn(cell_img) = storage else {
+            return Err(ViewfinderError::InvalidGeometry {
+                what: "видеоцепочка 16b ожидает CleanedMosaicStorage::CellImageDn".to_owned(),
+            });
+        };
+
+        let window = resolve_video_record_window(active.spec.target_extent, cell_img, isp_geometry)?;
+        active
+            .isp
+            .record_from_cleaned_mosaic(
+                frame.command_buffer,
+                frame.ring_slot,
+                cell_img,
+                input.params,
+                frame.display_color_space,
+                window,
+            )
+            .map_err(map_quality_error)?;
+
+        active.last_orientation = input.geometry.sensor_orientation;
+        active.last_mirror = input.mirror;
+        active.has_live_frame = true;
+        Ok(())
+    }
+
+    /// Собирает тайминги GPU слота и обновляет счётчик успешно отработавших кадров видео-ISP.
+    pub(in crate::vulkan_backend::camera) fn collect_slot(&mut self, slot: usize) -> Result<(), ViewfinderError> {
+        let Some(active) = self.active.as_mut() else {
+            return Ok(());
+        };
+        match active.isp.collect_slot(slot).map_err(map_quality_error)? {
+            VideoTimingCollect::Ready(times) => {
+                let gpu_us = (times.total_ms.max(0.0) * 1000.0).round() as u64;
+                active.has_submitted_frame = true;
+                active.rendered_frames += 1;
+                active.last_gpu_us = Some(gpu_us);
+                self.cumulative_rendered += 1;
+                self.last_gpu_us = Some(gpu_us);
+            }
+            VideoTimingCollect::NotRecorded | VideoTimingCollect::NotReady => {}
+        }
+        Ok(())
+    }
+
+    /// Откатывает ожидание кэша LUT и раскладки, если командный буфер не ушёл в очередь.
+    pub(in crate::vulkan_backend::camera) fn note_frame_not_submitted(&mut self, slot: usize) {
+        if let Some(active) = self.active.as_mut() {
+            active.isp.note_frame_not_submitted(slot);
+            active.has_live_frame = active.has_submitted_frame;
+        }
+    }
+
+    /// Изображение [`VideoOutputImage`] для видеокодера: без поворота и без зеркала экрана (`Identity`).
+    pub(in crate::vulkan_backend::camera) fn live_encoder_source(&self) -> Option<(SampledImageView, SourceWindow)> {
+        let active = self.active.as_ref()?;
+        if !active.has_live_frame {
+            return None;
+        }
+        let img = active.isp.output_image();
+        Some((img.sampled_view(), img.content_window()))
+    }
+
+    /// То же [`VideoOutputImage`] для превью экрана: поворот сенсора в прямое положение + зеркало камеры.
+    pub(in crate::vulkan_backend::camera) fn live_display_source(&self) -> Option<(SampledImageView, SourceWindow)> {
+        let active = self.active.as_ref()?;
+        if !active.has_live_frame {
+            return None;
+        }
+        let img = active.isp.output_image();
+        let rotation = rotation_of(active.last_orientation);
+        let window = img
+            .content_window()
+            .with_rotation(rotation)
+            .with_mirror(active.last_mirror);
+        Some((img.sampled_view(), window))
+    }
+
+    /// Текущая телеметрия единой видеоцепочки.
+    pub(in crate::vulkan_backend::camera) fn telemetry(&self) -> VideoChainTelemetry {
+        VideoChainTelemetry {
+            unified_frames_rendered: self.cumulative_rendered,
+            video_isp_gpu_us_last: self.active.as_ref().map_or(self.last_gpu_us, |a| a.last_gpu_us),
+        }
+    }
+
+    /// Читает пиксели [`VideoOutputImage`] для тестового паритета (`test-support`).
+    #[cfg(feature = "test-support")]
+    pub(super) fn read_live_picture(
+        &self,
+    ) -> Result<Option<crate::vulkan_backend::ViewfinderReadback>, gpu_vulkan::error::GpuError> {
+        let Some(active) = self.active.as_ref() else {
+            return Ok(None);
+        };
+        if !active.has_live_frame {
+            return Ok(None);
+        }
+        let img = active.isp.output_image();
+        let extent = img.extent();
+        let pixels = gpu_vulkan::kit_test_support::read_storage_image_rgba(img.storage_image(), img.current_use())?;
+        Ok(Some(crate::vulkan_backend::ViewfinderReadback {
+            width: extent.width,
+            height: extent.height,
+            pixels,
+        }))
+    }
+}
+
+fn resolve_video_record_window(
+    target_extent: vk::Extent2D,
+    cell_img: CleanedCellImage<'_>,
+    isp_geometry: ViewfinderGeometry,
+) -> Result<VideoRecordWindow, ViewfinderError> {
+    let clean_cells = CleanedCellImage::cell_extent(cell_img.mosaic_extent());
+    let target_cells_w = target_extent.width / 2;
+    let target_cells_h = target_extent.height / 2;
+    let crop_cx = ((clean_cells.width.saturating_sub(target_cells_w)) / 2) as i32;
+    let crop_cy = ((clean_cells.height.saturating_sub(target_cells_h)) / 2) as i32;
+    let origin = cell_img.origin_in_valid_area();
+    let window = VideoRecordWindow {
+        valid_area_size: isp_geometry.valid_area.size,
+        output_origin_in_valid: vk::Offset2D {
+            x: origin.x + crop_cx * 2,
+            y: origin.y + crop_cy * 2,
+        },
+        cell_crop_offset: vk::Offset2D { x: crop_cx, y: crop_cy },
+    };
+    Ok(window)
+}
+
+fn rotation_of(orientation: SensorOrientation) -> SourceRotation {
+    match orientation {
+        SensorOrientation::Degrees0 => SourceRotation::Identity,
+        SensorOrientation::Degrees90 => SourceRotation::Rotate90Cw,
+        SensorOrientation::Degrees180 => SourceRotation::Rotate180,
+        SensorOrientation::Degrees270 => SourceRotation::Rotate270Cw,
+    }
+}
+
+fn map_quality_error(error: QualityError) -> ViewfinderError {
+    match error {
+        QualityError::Gpu(gpu) => ViewfinderError::Gpu(gpu),
+        QualityError::UnsupportedParams { what } | QualityError::InvalidConfig { what } => {
+            ViewfinderError::InvalidConfig { what }
+        }
+        QualityError::InvalidInput { what } => ViewfinderError::InvalidGeometry { what },
+        QualityError::LookLut(lut) => ViewfinderError::LookLut(lut),
+        QualityError::LensShadingMap(map) => ViewfinderError::LensShadingMap(map),
+        QualityError::UnsupportedOutputProfile(profile) => ViewfinderError::UnsupportedOutputProfile(profile),
+        QualityError::NormalizedPlaneNotWritten => ViewfinderError::InvalidGeometry {
+            what: "очищенная мозаика ещё не записана".to_owned(),
+        },
+    }
+}

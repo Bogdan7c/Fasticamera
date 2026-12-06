@@ -119,6 +119,109 @@ fn resolve_profile_grid(
     Ok((full_geometry, plan))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "общая запись кадра профиля/видеоцепочки с опциональным inline-совмещением"
+)]
+pub(super) fn record_with_optional_align<'a>(
+    grid: DenoiseProfileGrid,
+    denoiser: &'a mut FusedDenoiser,
+    align_session: Option<&mut InlineAlignmentSession>,
+    anchor_shift_preview: &mut PlaneShift,
+    slot_used_solver: &mut [bool],
+    alignment_tolerance_px: f64,
+    command_buffer: vk::CommandBuffer,
+    raw_frame: &FusedRawFrame<'_>,
+    plan: &PreviewGridPlan,
+    cur_shift_preview: PlaneShift,
+) -> Result<isp_vulkan::normalized_plane::CleanedMosaic<'a>, String> {
+    let slot = raw_frame.frame_slot;
+    let use_sliding = !matches!(grid, DenoiseProfileGrid::Screen1440x1080);
+    if let Some(session) = align_session {
+        let mut hook = |stage: &InlineAlignmentStage| {
+            let mosaic_extent = PixelSize::new(stage.active_cells.width * 2, stage.active_cells.height * 2);
+            if stage.is_restart {
+                *anchor_shift_preview = cur_shift_preview;
+                slot_used_solver[slot] = false;
+                let res = if use_sliding {
+                    session.record_anchor_with_exposure(
+                        stage.command_buffer,
+                        stage.frame_slot,
+                        mosaic_extent,
+                        stage.packed_cell_dn,
+                        1.0,
+                    )
+                } else {
+                    session.record_anchor(
+                        stage.command_buffer,
+                        stage.frame_slot,
+                        mosaic_extent,
+                        stage.packed_cell_dn,
+                    )
+                };
+                res.map_err(|e| isp_vulkan::quality::QualityError::InvalidConfig { what: e.to_string() })?;
+                return Ok(InlineAlignPatch::Unchanged);
+            }
+            let true_shift = PlaneShift {
+                dx: cur_shift_preview.dx - anchor_shift_preview.dx,
+                dy: cur_shift_preview.dy - anchor_shift_preview.dy,
+            };
+            let seed_preview = TargetToReference::translation(
+                f64::from(true_shift.dx) + SEED_PERTURBATION_PX.0,
+                f64::from(true_shift.dy) + SEED_PERTURBATION_PX.1,
+            );
+            let promote_kf = use_sliding && raw_frame.sequence > 0 && raw_frame.sequence.is_multiple_of(45);
+            let anchor_mode = if use_sliding {
+                InlineAnchorMode::GpuSlidingKeyframe {
+                    promote_kf_candidate: promote_kf,
+                    rebase_corner_drift_px: 64.0,
+                    cur_exposure_product: 1.0,
+                }
+            } else {
+                InlineAnchorMode::LegacyCpuOrigin
+            };
+            let patched = session
+                .record_align_and_patch(
+                    stage.command_buffer,
+                    stage.frame_slot,
+                    &InlineAlignRequest {
+                        mosaic_extent,
+                        seed_preview,
+                        eval_point_preview: (
+                            f64::from(stage.active_cells.width),
+                            f64::from(stage.active_cells.height),
+                        ),
+                        alignment_tolerance_px,
+                        gyro_fallback_allowed: false,
+                        anchor_origin_cells: stage.anchor_origin_cells,
+                        packed_cell_dn: stage.packed_cell_dn,
+                        fused_frame_storage: stage.fused_frame_storage,
+                        patch_fused_enabled: true,
+                        anchor_mode,
+                    },
+                )
+                .map_err(|e| isp_vulkan::quality::QualityError::InvalidConfig { what: e.to_string() })?;
+            if promote_kf {
+                *anchor_shift_preview = cur_shift_preview;
+            }
+            slot_used_solver[slot] = patched;
+            Ok(if patched {
+                InlineAlignPatch::PatchedFusedFrame
+            } else {
+                InlineAlignPatch::Unchanged
+            })
+        };
+        denoiser
+            .record_preview_raw_with_alignment(command_buffer, raw_frame, plan, Some(&mut hook))
+            .map_err(|e| e.to_string())
+    } else {
+        slot_used_solver[slot] = false;
+        denoiser
+            .record_preview_raw(command_buffer, raw_frame, plan)
+            .map_err(|e| e.to_string())
+    }
+}
+
 impl DenoiseProfileWork {
     #[expect(clippy::too_many_arguments, reason = "сборка профильной/видео работы по сетке")]
     fn new(
@@ -215,109 +318,6 @@ impl DenoiseProfileWork {
         self.slot_used_solver.fill(false);
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "общая запись кадра профиля с опциональным inline-совмещением"
-    )]
-    fn record_with_optional_align<'a>(
-        grid: DenoiseProfileGrid,
-        denoiser: &'a mut FusedDenoiser,
-        align_session: &mut Option<InlineAlignmentSession>,
-        anchor_shift_preview: &mut PlaneShift,
-        slot_used_solver: &mut [bool],
-        alignment_tolerance_px: f64,
-        command_buffer: vk::CommandBuffer,
-        raw_frame: &FusedRawFrame<'_>,
-        plan: &PreviewGridPlan,
-        cur_shift_preview: PlaneShift,
-    ) -> Result<isp_vulkan::normalized_plane::CleanedMosaic<'a>, String> {
-        let slot = raw_frame.frame_slot;
-        let use_sliding = !matches!(grid, DenoiseProfileGrid::Screen1440x1080);
-        if let Some(session) = align_session.as_mut() {
-            let mut hook = |stage: &InlineAlignmentStage| {
-                let mosaic_extent = PixelSize::new(stage.active_cells.width * 2, stage.active_cells.height * 2);
-                if stage.is_restart {
-                    *anchor_shift_preview = cur_shift_preview;
-                    slot_used_solver[slot] = false;
-                    let res = if use_sliding {
-                        session.record_anchor_with_exposure(
-                            stage.command_buffer,
-                            stage.frame_slot,
-                            mosaic_extent,
-                            stage.packed_cell_dn,
-                            1.0,
-                        )
-                    } else {
-                        session.record_anchor(
-                            stage.command_buffer,
-                            stage.frame_slot,
-                            mosaic_extent,
-                            stage.packed_cell_dn,
-                        )
-                    };
-                    res.map_err(|e| isp_vulkan::quality::QualityError::InvalidConfig { what: e.to_string() })?;
-                    return Ok(InlineAlignPatch::Unchanged);
-                }
-                let true_shift = PlaneShift {
-                    dx: cur_shift_preview.dx - anchor_shift_preview.dx,
-                    dy: cur_shift_preview.dy - anchor_shift_preview.dy,
-                };
-                let seed_preview = TargetToReference::translation(
-                    f64::from(true_shift.dx) + SEED_PERTURBATION_PX.0,
-                    f64::from(true_shift.dy) + SEED_PERTURBATION_PX.1,
-                );
-                let promote_kf = use_sliding && raw_frame.sequence > 0 && raw_frame.sequence.is_multiple_of(45);
-                let anchor_mode = if use_sliding {
-                    InlineAnchorMode::GpuSlidingKeyframe {
-                        promote_kf_candidate: promote_kf,
-                        rebase_corner_drift_px: 64.0,
-                        cur_exposure_product: 1.0,
-                    }
-                } else {
-                    InlineAnchorMode::LegacyCpuOrigin
-                };
-                let patched = session
-                    .record_align_and_patch(
-                        stage.command_buffer,
-                        stage.frame_slot,
-                        &InlineAlignRequest {
-                            mosaic_extent,
-                            seed_preview,
-                            eval_point_preview: (
-                                f64::from(stage.active_cells.width),
-                                f64::from(stage.active_cells.height),
-                            ),
-                            alignment_tolerance_px,
-                            gyro_fallback_allowed: false,
-                            anchor_origin_cells: stage.anchor_origin_cells,
-                            packed_cell_dn: stage.packed_cell_dn,
-                            fused_frame_storage: stage.fused_frame_storage,
-                            patch_fused_enabled: true,
-                            anchor_mode,
-                        },
-                    )
-                    .map_err(|e| isp_vulkan::quality::QualityError::InvalidConfig { what: e.to_string() })?;
-                if promote_kf {
-                    *anchor_shift_preview = cur_shift_preview;
-                }
-                slot_used_solver[slot] = patched;
-                Ok(if patched {
-                    InlineAlignPatch::PatchedFusedFrame
-                } else {
-                    InlineAlignPatch::Unchanged
-                })
-            };
-            denoiser
-                .record_preview_raw_with_alignment(command_buffer, raw_frame, plan, Some(&mut hook))
-                .map_err(|e| e.to_string())
-        } else {
-            slot_used_solver[slot] = false;
-            denoiser
-                .record_preview_raw(command_buffer, raw_frame, plan)
-                .map_err(|e| e.to_string())
-        }
-    }
-
     fn run_blocking_frame(
         &mut self,
         frame_index: u64,
@@ -332,10 +332,10 @@ impl DenoiseProfileWork {
         let mut inner_err: Option<String> = None;
         run_one_shot_blocking(&self.context, |cmd| {
             source.record_acquire_for(&self.context, cmd, ConsumerStage::Compute);
-            let res = Self::record_with_optional_align(
+            let res = record_with_optional_align(
                 self.grid,
                 &mut self.denoiser,
-                &mut self.align_session,
+                self.align_session.as_mut(),
                 &mut self.anchor_shift_preview,
                 &mut self.slot_used_solver,
                 self.alignment_tolerance_px,
@@ -434,10 +434,10 @@ impl SaturationWorkload for DenoiseProfileWork {
         let source = self.sources[(frame_index % self.sources.len() as u64) as usize];
         let cmd = recording.command_buffer();
         source.record_acquire_for(&self.context, cmd, ConsumerStage::Compute);
-        let res = Self::record_with_optional_align(
+        let res = record_with_optional_align(
             self.grid,
             &mut self.denoiser,
-            &mut self.align_session,
+            self.align_session.as_mut(),
             &mut self.anchor_shift_preview,
             &mut self.slot_used_solver,
             self.alignment_tolerance_px,

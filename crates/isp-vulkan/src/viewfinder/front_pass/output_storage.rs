@@ -203,6 +203,13 @@ impl AllocatedFrontOutput {
         self.last_written = None;
     }
 
+    pub fn reset_after_not_submitted(&mut self) {
+        self.last_written = None;
+        if let OutputBacking::CellImageDn { previous_use, .. } = &mut self.backing {
+            *previous_use = StorageImagePreviousUse::NotUsedYet;
+        }
+    }
+
     pub fn mark_written(
         &mut self,
         active_extent: vk::Extent2D,

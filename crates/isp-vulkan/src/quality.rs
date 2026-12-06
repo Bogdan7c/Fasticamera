@@ -21,7 +21,7 @@
 pub(crate) mod config;
 pub(crate) mod demosaic;
 mod error;
-mod fast_video;
+pub(crate) mod fast_video;
 pub(crate) mod frame_params;
 mod front_pass;
 pub(crate) mod input;

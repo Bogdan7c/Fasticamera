@@ -32,10 +32,11 @@
   - Зонд 00 для сверки с Java: `cd tools/device-probe && python3 pc/probe.py run control stream camera=0 size=4096x3072 format=0x25 ae_fps=30 frames=150` (flavor `control` = `dev.fasticamera.probe`).
 - Устройство выбирается по модели `CPH2447`; несколько — задать `ANDROID_SERIAL`.
 
-## Проба записи видео (denoise 06a)
-- Запуск на телефоне (`--variant release` для реальной скорости/тока, `--variant debug` для Vulkan validation): `scripts/device-smoke.sh --variant release --no-build --timeout 180 --video-probe-plan '<JSON>' video-probe`. Поля плана: `mode` (`single|endurance|ab_power`), `format` (`hlg10|sdr8`), `width`, `height`, `fps`, `bitrate_bps`, `duration_ms`, `snapshot_interval_ms`, `audio`, `clap_prompts`, `ab_pairs`, `ab_window_ms`, `keep_file`.
+## Проба записи видео (denoise 06a) и единая видеоцепочка 16b
+- Запуск на телефоне (`--variant release` для реальной скорости/тока, `--variant debug` для Vulkan validation): `scripts/device-smoke.sh --variant release --no-build --timeout 180 --video-probe-plan '<JSON>' video-probe`. Поля плана: `mode` (`single|endurance|ab_power`), `chain_mode` (`unified_video_isp|legacy_viewfinder_upscale`), `stab_margin_cells` (`[x, y]`, `0..=256`), `format` (`hlg10|sdr8`), `width`, `height`, `fps`, `bitrate_bps`, `duration_ms`, `snapshot_interval_ms`, `audio`, `clap_prompts`, `ab_pairs`, `ab_window_ms`, `keep_file`.
+- Стенд насыщения видео-цепочки `16b` на телефоне: `--saturation-workloads video_chain_16b`, `video_lut_parity`, `color_lut_video` (по одной группе за прогон с `--stop-app-after gpu-saturation-bench`).
 - Разбор выгруженного MP4 на ПК (`ffprobe` + `ffmpeg` + A/V окна хлопков): `python3 scripts/video_probe_analyze.py <MP4> --expect-format hlg10|sdr8 --expect-audio --min-fps 54 [--clap-window A_S,B_S]`.
-- Сквозные и GPU-тесты пробы на ПК: `cargo test -p render-loop --all-features --test vulkan_video_probe`, `cargo test -p fasticamera-app --test video_probe_end_to_end`, `python3 -m unittest scripts/tests/test_video_probe_analyze.py scripts/tests/test_smoke_device_script.py`.
+- Сквозные и RADV GPU-тесты видеоцепочки `16b` на ПК: `cargo test -p isp-vulkan --all-features --test color_lut_parity --test video_fast_isp_parity --locked`, `cargo test -p render-loop --all-features --test vulkan_video_chain_16b --test vulkan_video_probe --locked`, `cargo test -p fasticamera-app --all-features --test saturation_video_chain_16b --test video_probe_end_to_end --locked`, `python3 -m unittest scripts/tests/test_video_probe_analyze.py scripts/tests/test_smoke_device_script.py`.
 
 ## Запись серий RAW (denoise 01)
 - Сборка REC: `scripts/device-deploy.sh --variant rec` (пакет `dev.fasticamera.rec`; после первой установки `adb shell pm grant dev.fasticamera.rec android.permission.CAMERA`). Скрипты НИКОГДА не делают `uninstall` REC: удаление стирает неперенесённые серии в `Android/data/dev.fasticamera.rec/files/raw-series/`.
