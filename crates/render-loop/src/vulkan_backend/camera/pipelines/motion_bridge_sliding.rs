@@ -189,6 +189,14 @@ pub(super) fn resolve_cached_estimator<'a>(
     cache.as_ref().map(|c| &c.estimator)
 }
 
+impl super::MotionBridge {
+    /// Приостанавливает совмещение на время bypass (дневного или `StillBurst`), сохраняя живые буферы
+    /// `InlineAlignmentSession` и подписку гироскопа, чтобы возврат на границе не вызывал переаллокаций.
+    pub(in crate::vulkan_backend::camera) fn pause_preserving_vram(&mut self) {
+        self.invalidate_anchor();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use camera_contract::geometry::PixelSize;

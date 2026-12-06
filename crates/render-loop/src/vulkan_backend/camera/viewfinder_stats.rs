@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use denoise_model::{MemoryResetCause, RestartReason};
+use denoise_model::{MemoryResetCause, RestartReason, ViewfinderPolicyState};
 use gpu_vulkan::gpu_timing::{TimestampCollect, TimestampSpans};
 use gpu_vulkan::storage_image::StorageImageFormat;
 use gpu_vulkan::swapchain::DisplayColorSpace;
@@ -15,8 +15,10 @@ use isp_vulkan::viewfinder::{VariantCacheStats, ViewfinderImage};
 
 use super::headroom_stats::{HeadroomBenchStats, HeadroomLiveState};
 use super::isp_params::{HintsSource, ParamsDecision, ParamsOutcome, ParamsUnavailable};
+use super::pipelines::viewfinder_denoise_policy::PolicyTelemetrySnapshot;
 use super::settings::ViewfinderSettings;
 use super::video_probe::VideoProbeStats;
+use crate::config::{ViewfinderDenoiseMode, ViewfinderDenoisePolicy};
 use crate::thread::RollingDurations;
 use crate::ui_overlay::UiOverlayDiagnostics;
 use crate::viewfinder::{
@@ -80,12 +82,19 @@ pub struct DenoiseStats {
     frames_folded: u64,
     frames_restarted: u64,
     frames_bypassed_no_noise: u64,
+    frames_bypassed_auto_daylight: u64,
+    frames_bypassed_burst: u64,
     frames_motion_unavailable: u64,
     keyframe_promotions: u64,
     translation_fallbacks: u64,
     soft_rebases: u64,
     gpu_fallback_resets: u64,
     last_reset_cause: Option<MemoryResetCause>,
+    policy_state: ViewfinderPolicyState,
+    vram_retained_in_bypass: bool,
+    last_iso: Option<u32>,
+    last_shadow_fraction: Option<f32>,
+    last_policy_override: Option<ViewfinderDenoisePolicy>,
     denoise_gpu_bytes: u64,
     alignment_gpu_bytes: u64,
     gpu_time: RollingDurations,
@@ -103,17 +112,40 @@ impl DenoiseStats {
             frames_folded: 0,
             frames_restarted: 0,
             frames_bypassed_no_noise: 0,
+            frames_bypassed_auto_daylight: 0,
+            frames_bypassed_burst: 0,
             frames_motion_unavailable: 0,
             keyframe_promotions: 0,
             translation_fallbacks: 0,
             soft_rebases: 0,
             gpu_fallback_resets: 0,
             last_reset_cause: None,
+            policy_state: ViewfinderPolicyState::Active,
+            vram_retained_in_bypass: false,
+            last_iso: None,
+            last_shadow_fraction: None,
+            last_policy_override: None,
             denoise_gpu_bytes: 0,
             alignment_gpu_bytes: 0,
             gpu_time: RollingDurations::new(window_frames),
             alignment_time: RollingDurations::new(window_frames),
         }
+    }
+
+    pub fn note_daylight_bypass_frame(&mut self) {
+        self.frames_bypassed_auto_daylight += 1;
+    }
+
+    pub fn note_burst_bypass_frame(&mut self) {
+        self.frames_bypassed_burst += 1;
+    }
+
+    pub(super) fn note_policy_telemetry(&mut self, telemetry: PolicyTelemetrySnapshot) {
+        self.last_policy_override = Some(telemetry.policy);
+        self.policy_state = telemetry.state;
+        self.vram_retained_in_bypass = telemetry.vram_retained_in_bypass;
+        self.last_iso = telemetry.last_iso;
+        self.last_shadow_fraction = telemetry.last_shadow_fraction;
     }
 
     pub fn note_folded(&mut self) {
@@ -170,10 +202,23 @@ impl DenoiseStats {
     }
 
     fn snapshot(&mut self, settings: &ViewfinderSettings) -> ViewfinderDenoiseDiagnostics {
+        let effective_mode = match self.policy_state {
+            ViewfinderPolicyState::Active => settings.effective_denoise_mode(),
+            ViewfinderPolicyState::DaylightBypass
+            | ViewfinderPolicyState::BurstBypass
+            | ViewfinderPolicyState::ManualOff => ViewfinderDenoiseMode::Off,
+        };
         ViewfinderDenoiseDiagnostics {
             configured_mode: settings.denoise_mode,
-            effective_mode: settings.effective_denoise_mode(),
+            effective_mode,
             configured_alignment: settings.denoise_alignment,
+            policy: self.last_policy_override.unwrap_or(settings.denoise_policy),
+            policy_state: self.policy_state,
+            vram_retained_in_bypass: self.vram_retained_in_bypass,
+            frames_bypassed_auto_daylight: self.frames_bypassed_auto_daylight,
+            frames_bypassed_burst: self.frames_bypassed_burst,
+            last_iso: self.last_iso,
+            last_shadow_fraction: self.last_shadow_fraction,
             denoise_gpu_bytes: self.denoise_gpu_bytes,
             alignment_gpu_bytes: self.alignment_gpu_bytes,
             frames_folded: self.frames_folded,

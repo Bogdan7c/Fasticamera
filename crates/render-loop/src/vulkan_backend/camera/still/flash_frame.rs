@@ -91,7 +91,7 @@ impl<G: StillGpu> StillEngine<G> {
                     sensor_timestamp: lease.passport().sensor_timestamp,
                     shot,
                 };
-                let waiting = if entry.plan.denoise.mode == still_contract::denoise::StillDenoiseMode::Off {
+                let waiting = if !entry.plan.denoise.is_any_layer_active() {
                     self.launch_capture(entry, lease, choice, Stage::AwaitingFlashFrame { shot, deadline })?
                 } else {
                     // Вспышка: предшественники из кольца запрещены (иное освещение), чистится один кадр.

@@ -13,7 +13,8 @@ use scope_contract::{ScopeIntent, ScopeRequest};
 
 use super::ui_state::UiSourcePresence;
 use crate::config::{
-    ViewfinderConfig, ViewfinderConfigError, ViewfinderDenoiseAlignment, ViewfinderDenoiseMode, ViewfinderPlacement,
+    ViewfinderConfig, ViewfinderConfigError, ViewfinderDenoiseAlignment, ViewfinderDenoiseManualLayers,
+    ViewfinderDenoiseMode, ViewfinderDenoisePolicy, ViewfinderPlacement,
 };
 use crate::viewfinder::{
     EffectivePlacement, FramingCrop, FramingDestination, GpuWorkSuppression, HeadroomBench, SuppressibleGpuWork,
@@ -63,6 +64,8 @@ pub struct ViewfinderSettings {
     pub denoise_mode: ViewfinderDenoiseMode,
     /// Политика совмещения кадров шумодава (`GyroAndImage / GyroOnly`, решение DN104).
     pub denoise_alignment: ViewfinderDenoiseAlignment,
+    /// Политика включения слоёв (`Auto [Balanced/Quality/Eco]` или `Manual`, решения `DN119`–`DN121`).
+    pub denoise_policy: ViewfinderDenoisePolicy,
 }
 
 /// Причина отказа `Scopes(Show)` без источника UI.
@@ -98,6 +101,7 @@ impl ViewfinderSettings {
             gpu_work_suppression: GpuWorkSuppression::NONE,
             denoise_mode: config.denoise.mode,
             denoise_alignment: config.denoise.alignment,
+            denoise_policy: config.denoise.policy,
         })
     }
 
@@ -112,6 +116,22 @@ impl ViewfinderSettings {
             ViewfinderDenoiseMode::Off
         } else {
             self.denoise_mode
+        }
+    }
+
+    /// Фактическая политика шумодава с учётом рисовальщика, пути мозаики и подавления A/B.
+    pub const fn effective_denoise_policy(&self) -> ViewfinderDenoisePolicy {
+        if !matches!(self.painter, ViewfinderPainter::Isp)
+            || !matches!(self.mosaic_path, ViewfinderMosaicPath::CleanedMosaic)
+            || self
+                .gpu_work_suppression
+                .suppresses(SuppressibleGpuWork::ViewfinderDenoise)
+        {
+            ViewfinderDenoisePolicy::Manual {
+                layers: ViewfinderDenoiseManualLayers::ALL_OFF,
+            }
+        } else {
+            self.denoise_policy
         }
     }
 
@@ -208,6 +228,7 @@ impl ViewfinderSettings {
             ViewfinderCommand::SetPreviewScale(preview_scale) => self.preview_scale = preview_scale,
             ViewfinderCommand::SetDenoiseMode(mode) => self.denoise_mode = mode,
             ViewfinderCommand::SetDenoiseAlignment(alignment) => self.denoise_alignment = alignment,
+            ViewfinderCommand::SetDenoisePolicy(policy) => self.denoise_policy = policy,
         }
         if *self == before {
             ViewfinderCommandOutcome::AlreadyInEffect

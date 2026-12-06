@@ -136,6 +136,8 @@ pub enum StageBudgetRowSetting {
     DenoiseChroma3x3Align,
     /// Дельта пространственного фильтра (10a): A = `Bilateral5x5 + GyroAndImage`, B = `ChromaOnlyHalfRes + GyroAndImage`.
     DenoiseSpatialDelta,
+    /// Дневной авто-bypass видоискателя (10c, `DN119`): A = `Manual(ALL_ON) + Chroma 3×3`, B = `Auto(Balanced) + Chroma 3×3`.
+    DenoiseAutoDaylightBypass,
     /// Цена вида (14o): основа, слой вида, колёса, тон; что в окнах A и B — в [`LookRow`](crate::look_row::LookRow).
     Look(crate::look_row::LookRow),
 }
@@ -167,6 +169,7 @@ impl StageBudgetRowSetting {
             Self::DenoiseBilateral3x3Align,
             Self::DenoiseChroma3x3Align,
             Self::DenoiseSpatialDelta,
+            Self::DenoiseAutoDaylightBypass,
         ]);
         rows.extend(crate::look_row::LookRow::ALL.into_iter().map(Self::Look));
         rows
@@ -189,6 +192,7 @@ impl StageBudgetRowSetting {
             Self::DenoiseBilateral3x3Align => "denoise_bilateral_3x3_align",
             Self::DenoiseChroma3x3Align => "denoise_chroma_3x3_align",
             Self::DenoiseSpatialDelta => "denoise_spatial_delta",
+            Self::DenoiseAutoDaylightBypass => "denoise_auto_daylight_bypass",
             Self::Look(row) => row.name(),
         }
     }

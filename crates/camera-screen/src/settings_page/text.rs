@@ -42,6 +42,7 @@ pub struct GroupCaptions {
     pub preserve: String,
     pub feedback: String,
     pub denoise: String,
+    pub denoise_layers: String,
     pub recorder: String,
     pub advanced_image: String,
     pub advanced_metering: String,
@@ -81,9 +82,14 @@ pub struct ItemLabels {
     pub metering: String,
     pub media_folder: String,
     pub series_length: String,
+    pub denoise_policy: String,
+    pub denoise_auto_preset: String,
     pub denoise_preview_mode: String,
     pub denoise_photo_mode: String,
+    pub denoise_hot_pixels: String,
+    pub denoise_temporal: String,
     pub denoise_image_alignment: String,
+    pub denoise_spatial: String,
 }
 
 /// Названия вариантов.
@@ -135,6 +141,11 @@ pub struct ValueTexts {
     pub series_1: String,
     pub series_3: String,
     pub series_5: String,
+    pub denoise_policy_auto: String,
+    pub denoise_policy_manual: String,
+    pub denoise_preset_balanced: String,
+    pub denoise_preset_quality: String,
+    pub denoise_preset_eco: String,
     pub denoise_off: String,
     pub denoise_chroma_3x3: String,
     pub denoise_bilateral_3x3: String,
@@ -175,6 +186,8 @@ pub struct FootnoteTexts {
     pub metering: String,
     pub media_folder: String,
     pub series_length: String,
+    pub denoise_policy: String,
+    pub denoise_auto_preset: String,
     pub denoise_preview_mode: String,
     pub denoise_photo_mode: String,
 }
@@ -240,6 +253,7 @@ impl Default for GroupCaptions {
             preserve: owned("Preserve settings"),
             feedback: owned("Feedback"),
             denoise: owned("Denoise"),
+            denoise_layers: owned("Layers"),
             recorder: owned("Recorder"),
             advanced_image: owned("Image"),
             advanced_metering: owned("Metering"),
@@ -280,9 +294,14 @@ impl Default for ItemLabels {
             metering: owned("Metering"),
             media_folder: owned("Photo folder"),
             series_length: owned("Series length"),
+            denoise_policy: owned("Policy"),
+            denoise_auto_preset: owned("Auto preset"),
             denoise_preview_mode: owned("Preview & video"),
             denoise_photo_mode: owned("Photo"),
+            denoise_hot_pixels: owned("Hot pixels"),
+            denoise_temporal: owned("Temporal CR5"),
             denoise_image_alignment: owned("Image alignment"),
+            denoise_spatial: owned("Spatial"),
         }
     }
 }
@@ -335,6 +354,11 @@ impl Default for ValueTexts {
             series_1: owned("1 s"),
             series_3: owned("3 s"),
             series_5: owned("5 s"),
+            denoise_policy_auto: owned("Auto"),
+            denoise_policy_manual: owned("Manual"),
+            denoise_preset_balanced: owned("Balanced"),
+            denoise_preset_quality: owned("Quality"),
+            denoise_preset_eco: owned("Eco"),
             denoise_off: owned("Off"),
             denoise_chroma_3x3: owned("Chroma 3×3"),
             denoise_bilateral_3x3: owned("Bilateral 3×3"),
@@ -380,6 +404,12 @@ impl Default for FootnoteTexts {
             media_folder: owned("Where new photos are saved."),
             series_length: owned(
                 "A series is a burst of RAW frames written straight to storage. A long series on a hot phone may get gaps; every gap is recorded.",
+            ),
+            denoise_policy: owned(
+                "Auto pauses preview denoise in bright light while keeping single photos full. Manual controls every layer directly.",
+            ),
+            denoise_auto_preset: owned(
+                "Balanced fits everyday light. Quality delays bypass in shadows. Eco saves battery sooner in daylight.",
             ),
             denoise_preview_mode: owned(
                 "Denoise for live viewfinder and video. Chroma 3×3 cleans color noise cleanly at 60 fps; 5×5 modes increase power use.",

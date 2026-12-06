@@ -2,7 +2,9 @@
 
 use crate::advanced::{LensShadingSetting, MediaFolder, MeteringOwner};
 use crate::aids::{Aid, Haptics};
-use crate::denoise::{DenoiseModeSetting, ImageAlignmentSetting};
+use crate::denoise::{
+    AutoDenoisePresetSetting, DenoiseLayerToggle, DenoiseModeSetting, DenoisePolicySetting, ImageAlignmentSetting,
+};
 use crate::exposure::{
     EvRange, EvStep, FlickerProtection, LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting,
 };
@@ -80,12 +82,22 @@ pub enum SettingItem {
     MediaFolder,
     /// Длина серии записи RAW.
     SeriesLength,
+    /// Политика шумодава (Auto / Manual).
+    DenoisePolicy,
+    /// Пресет авто-политики шумодава (Balanced / Quality / Eco).
+    DenoiseAutoPreset,
     /// Режим шумодава превью и видео.
     DenoisePreviewMode,
     /// Режим шумодава снимка.
     DenoisePhotoMode,
     /// Уточнение совмещения кадров по картинке.
     DenoiseImageAlignment,
+    /// Ручной тумблер коррекции горячих пикселей.
+    DenoiseHotPixels,
+    /// Ручной тумблер временного слоя CR5.
+    DenoiseTemporal,
+    /// Ручной тумблер пространственного прохода.
+    DenoiseSpatial,
 }
 
 impl SettingItem {
@@ -118,8 +130,13 @@ impl SettingItem {
             | Self::Level
             | Self::Haptics
             | Self::LensShading
+            | Self::DenoisePolicy
+            | Self::DenoiseAutoPreset
             | Self::DenoisePreviewMode
-            | Self::DenoiseImageAlignment => ApplyMoment::Immediately,
+            | Self::DenoiseImageAlignment
+            | Self::DenoiseHotPixels
+            | Self::DenoiseTemporal
+            | Self::DenoiseSpatial => ApplyMoment::Immediately,
         }
     }
 }
@@ -179,12 +196,22 @@ pub enum SettingChange {
     MediaFolder(MediaFolder),
     /// Длина серии записи RAW.
     SeriesLength(SeriesLength),
+    /// Политика шумодава (Auto / Manual).
+    DenoisePolicy(DenoisePolicySetting),
+    /// Пресет авто-политики шумодава.
+    DenoiseAutoPreset(AutoDenoisePresetSetting),
     /// Режим шумодава превью и видео.
     DenoisePreviewMode(DenoiseModeSetting),
     /// Режим шумодава снимка.
     DenoisePhotoMode(DenoiseModeSetting),
     /// Уточнение совмещения кадров по картинке.
     DenoiseImageAlignment(ImageAlignmentSetting),
+    /// Ручной тумблер коррекции горячих пикселей.
+    DenoiseHotPixels(DenoiseLayerToggle),
+    /// Ручной тумблер временного слоя CR5.
+    DenoiseTemporal(DenoiseLayerToggle),
+    /// Ручной тумблер пространственного прохода.
+    DenoiseSpatial(DenoiseLayerToggle),
 }
 
 impl SettingChange {
@@ -217,9 +244,14 @@ impl SettingChange {
             Self::Metering(_) => SettingItem::Metering,
             Self::MediaFolder(_) => SettingItem::MediaFolder,
             Self::SeriesLength(_) => SettingItem::SeriesLength,
+            Self::DenoisePolicy(_) => SettingItem::DenoisePolicy,
+            Self::DenoiseAutoPreset(_) => SettingItem::DenoiseAutoPreset,
             Self::DenoisePreviewMode(_) => SettingItem::DenoisePreviewMode,
             Self::DenoisePhotoMode(_) => SettingItem::DenoisePhotoMode,
             Self::DenoiseImageAlignment(_) => SettingItem::DenoiseImageAlignment,
+            Self::DenoiseHotPixels(_) => SettingItem::DenoiseHotPixels,
+            Self::DenoiseTemporal(_) => SettingItem::DenoiseTemporal,
+            Self::DenoiseSpatial(_) => SettingItem::DenoiseSpatial,
         }
     }
 }

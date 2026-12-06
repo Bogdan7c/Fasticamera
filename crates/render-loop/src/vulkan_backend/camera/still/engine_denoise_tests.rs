@@ -92,6 +92,7 @@ fn denoise_plan(id: u64, press_ms: i64, mode: StillDenoiseMode, raw: RawOutput, 
             mode,
             alignment: StillDenoiseAlignment::GyroAndImage,
             runup_frames: None,
+            ..Default::default()
         },
         ..plan(id, press_ms)
     }

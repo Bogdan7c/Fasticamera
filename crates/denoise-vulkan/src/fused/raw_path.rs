@@ -256,6 +256,12 @@ impl FusedDenoiser {
         let prev_awb_pending = self.raw.as_ref().is_some_and(|r| r.awb_pending[slot]);
         let rollback = self.take_rollback(Some((slot, prev_awb_pending)));
 
+        // Если временной слой выключен политикой/пользователем, каждый кадр идёт как одиночный (Restart),
+        // а встроенное совмещение и Проход 2 полностью пропускаются без накопления памяти.
+        if !self.temporal_enabled {
+            self.ledger.request_reset(MemoryResetCause::ModeChanged);
+        }
+
         // Смена кадрирования/размера сетки превью при зуме или переходе AreaBox ↔ Native1x1 меняет сетку,
         // поэтому временная память обязана сброситься до выбора шага (со снэпшотом для отката!).
         if let Some(raw_state) = self.raw.as_mut()
@@ -280,6 +286,7 @@ impl FusedDenoiser {
             &ledger_facts.as_ledger_facts(),
             self.temporal_params.alignment_tolerance,
         );
+        let effective_inline_align = if self.temporal_enabled { inline_align } else { None };
 
         let result = self.execute_raw_frame(
             command_buffer,
@@ -291,7 +298,7 @@ impl FusedDenoiser {
             &effective_noise,
             &facts,
             &decision,
-            inline_align,
+            effective_inline_align,
             stage,
         );
 

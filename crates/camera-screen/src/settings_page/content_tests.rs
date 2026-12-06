@@ -31,15 +31,15 @@ fn page_of(
     )
 }
 
-fn simple(page: SettingsPage, settings: &AppSettings) -> PageContent {
+pub(super) fn simple(page: SettingsPage, settings: &AppSettings) -> PageContent {
     page_of(page, settings, &PersistenceState::Saved, &[], &[])
 }
 
-fn rows(content: &PageContent) -> Vec<&RowContent> {
+pub(super) fn rows(content: &PageContent) -> Vec<&RowContent> {
     content.groups.iter().flat_map(|group| group.rows.iter()).collect()
 }
 
-fn row<'a>(content: &'a PageContent, label: &str) -> &'a RowContent {
+pub(super) fn row<'a>(content: &'a PageContent, label: &str) -> &'a RowContent {
     rows(content)
         .into_iter()
         .find(|row| row.label == label)
@@ -51,7 +51,7 @@ fn row<'a>(content: &'a PageContent, label: &str) -> &'a RowContent {
         })
 }
 
-fn checked_labels(content: &PageContent) -> Vec<&str> {
+pub(super) fn checked_labels(content: &PageContent) -> Vec<&str> {
     rows(content)
         .into_iter()
         .filter(|row| row.accessory == RowAccessory::Check(CheckState::Checked))
@@ -636,92 +636,6 @@ fn low_light_subpages_offer_expected_choices_and_send_changes() {
     assert_eq!(
         row(&shutter_page, "1/5 s (5 fps)").intent,
         RowIntent::Choose(SettingChange::LowLightMaxShutter(LowLightMaxShutter::Fps5))
-    );
-}
-
-#[test]
-fn denoise_subsection_separates_preview_and_photo_modes_and_hides_alignment_only_when_both_off() {
-    use settings_contract::{ApplyMoment, DenoiseModeSetting, ImageAlignmentSetting};
-
-    assert!(SettingsPage::Denoise.exists());
-    assert!(SettingsPage::Choice(SettingItem::DenoisePreviewMode).exists());
-    assert!(SettingsPage::Choice(SettingItem::DenoisePhotoMode).exists());
-    assert!(!SettingsPage::Choice(SettingItem::DenoiseImageAlignment).exists());
-    assert_eq!(SettingItem::DenoisePreviewMode.apply_moment(), ApplyMoment::Immediately);
-    assert_eq!(SettingItem::DenoisePhotoMode.apply_moment(), ApplyMoment::NextShot);
-
-    // По умолчанию (DN114/DN104): Preview = Chroma 3×3, Photo = Bilateral 3×3, Image alignment = On.
-    let mut settings = AppSettings::default();
-    let page_default = simple(SettingsPage::Denoise, &settings);
-    assert_eq!(page_default.title, "Denoise");
-    assert_eq!(
-        row(&page_default, "Preview & video").value.as_deref(),
-        Some("Chroma 3×3")
-    );
-    assert_eq!(row(&page_default, "Photo").value.as_deref(), Some("Bilateral 3×3"));
-    assert_eq!(
-        row(&page_default, "Image alignment").accessory,
-        RowAccessory::Switch(SwitchState::On)
-    );
-    assert_eq!(
-        row(&page_default, "Image alignment").intent,
-        RowIntent::Toggle(ToggleTarget::DenoiseImageAlignment)
-    );
-
-    // Если выключен только один режим — строка Image alignment остаётся видимой.
-    settings.denoise.preview_mode = DenoiseModeSetting::Off;
-    settings.denoise.image_alignment = ImageAlignmentSetting::Off;
-    let page_photo_only = simple(SettingsPage::Denoise, &settings);
-    assert_eq!(row(&page_photo_only, "Preview & video").value.as_deref(), Some("Off"));
-    assert_eq!(row(&page_photo_only, "Photo").value.as_deref(), Some("Bilateral 3×3"));
-    assert_eq!(
-        row(&page_photo_only, "Image alignment").accessory,
-        RowAccessory::Switch(SwitchState::Off)
-    );
-
-    // Оба Off: строка Image alignment скрыта.
-    settings.denoise.photo_mode = DenoiseModeSetting::Off;
-    let page_all_off = simple(SettingsPage::Denoise, &settings);
-    assert!(
-        rows(&page_all_off).iter().all(|r| r.label != "Image alignment"),
-        "при обоих выключенных режимах строка Image alignment должна быть скрыта"
-    );
-
-    // Подстраница выбора превью/видео: все 5 вариантов.
-    let preview_choice = simple(SettingsPage::Choice(SettingItem::DenoisePreviewMode), &settings);
-    assert_eq!(
-        rows(&preview_choice)
-            .iter()
-            .map(|r| r.label.as_str())
-            .collect::<Vec<_>>(),
-        ["Off", "Chroma 3×3", "Bilateral 3×3", "Chroma 5×5", "Bilateral 5×5"]
-    );
-    assert_eq!(checked_labels(&preview_choice), ["Off"]);
-    assert_eq!(
-        row(&preview_choice, "Chroma 3×3").intent,
-        RowIntent::Choose(SettingChange::DenoisePreviewMode(DenoiseModeSetting::ChromaOnly3x3))
-    );
-    assert_eq!(
-        row(&preview_choice, "Bilateral 5×5").intent,
-        RowIntent::Choose(SettingChange::DenoisePreviewMode(DenoiseModeSetting::Bilateral5x5))
-    );
-
-    // Подстраница выбора снимка: все 5 вариантов + примечание «Applies from the next shot.».
-    let photo_choice = simple(SettingsPage::Choice(SettingItem::DenoisePhotoMode), &settings);
-    assert_eq!(
-        rows(&photo_choice).iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
-        ["Off", "Chroma 3×3", "Bilateral 3×3", "Chroma 5×5", "Bilateral 5×5"]
-    );
-    assert_eq!(
-        row(&photo_choice, "Bilateral 3×3").intent,
-        RowIntent::Choose(SettingChange::DenoisePhotoMode(DenoiseModeSetting::Bilateral3x3))
-    );
-    assert!(
-        photo_choice.groups[0]
-            .footnote
-            .as_deref()
-            .is_some_and(|text| text.contains("Applies from the next shot.")),
-        "фото-режим вступает в силу со следующего снимка"
     );
 }
 

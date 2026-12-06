@@ -13,7 +13,10 @@
 //! «не трогать»), поэтому их поведение не изменилось.
 
 use isp_vulkan::viewfinder::IspStageSet;
-use render_loop::config::{ViewfinderDenoiseAlignment, ViewfinderDenoiseMode};
+use render_loop::config::{
+    AutoPolicyPreset, ViewfinderDenoiseAlignment, ViewfinderDenoiseManualLayers, ViewfinderDenoiseMode,
+    ViewfinderDenoisePolicy,
+};
 use render_loop::viewfinder::{GpuWorkSuppression, SuppressibleGpuWork, ViewfinderPainter};
 
 use crate::measurement_look::MeasurementLook;
@@ -61,6 +64,8 @@ pub struct WorkState {
     pub denoise_mode: Option<ViewfinderDenoiseMode>,
     /// Политика совмещения шумодава видоискателя (10a). `None` — строка совмещение не трогает.
     pub denoise_alignment: Option<ViewfinderDenoiseAlignment>,
+    /// Явная политика шумодава (10c). `None` и `denoise_mode.is_some()` означает явное ручное включение `ALL_ON`.
+    pub denoise_policy: Option<ViewfinderDenoisePolicy>,
 }
 
 impl WorkState {
@@ -73,6 +78,7 @@ impl WorkState {
         look: None,
         denoise_mode: None,
         denoise_alignment: None,
+        denoise_policy: None,
     };
 
     fn with_look(look: MeasurementLook) -> Self {
@@ -276,6 +282,25 @@ impl RowStates {
                 },
                 cost: CostMetric::FrameTotal,
             },
+            StageBudgetRowSetting::DenoiseAutoDaylightBypass => Self {
+                on: WorkState {
+                    denoise_mode: Some(ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3),
+                    denoise_alignment: Some(ViewfinderDenoiseAlignment::GyroAndImage),
+                    denoise_policy: Some(ViewfinderDenoisePolicy::Manual {
+                        layers: ViewfinderDenoiseManualLayers::ALL_ON,
+                    }),
+                    ..WorkState::PRODUCT
+                },
+                off: WorkState {
+                    denoise_mode: Some(ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3),
+                    denoise_alignment: Some(ViewfinderDenoiseAlignment::GyroAndImage),
+                    denoise_policy: Some(ViewfinderDenoisePolicy::Auto {
+                        preset: AutoPolicyPreset::Balanced,
+                    }),
+                    ..WorkState::PRODUCT
+                },
+                cost: CostMetric::FrameTotal,
+            },
         }
     }
 
@@ -292,12 +317,14 @@ impl RowStates {
         self.on.look.is_some() || self.off.look.is_some()
     }
 
-    /// Трогает ли строка режим или совмещение шумодава видоискателя (10a).
+    /// Трогает ли строка режим, политику или совмещение шумодава видоискателя (10a, 10c).
     pub fn drives_denoise(&self) -> bool {
         self.on.denoise_mode.is_some()
             || self.on.denoise_alignment.is_some()
+            || self.on.denoise_policy.is_some()
             || self.off.denoise_mode.is_some()
             || self.off.denoise_alignment.is_some()
+            || self.off.denoise_policy.is_some()
     }
 
     /// Трогает ли строка рычаг подавления GPU (старые строки — нет, и команда `SuppressGpuWork` для них не уходит).

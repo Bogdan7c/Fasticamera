@@ -61,12 +61,14 @@ impl FlashDelta {
     }
 }
 
-/// Счётчики шумодава снимков (сессия 10 `denoise`, DN8/DN9): что рендер учёл за прогон.
+/// Счётчики шумодава снимков (сессия 10 `denoise`, DN8/DN9, DN120): что рендер учёл за прогон.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
 pub struct StillDenoiseDelta {
     pub runup_full: u64,
     pub runup_short: u64,
     pub runup_skipped_zero: u64,
+    pub runup_skipped_burst: u64,
+    pub runup_skipped_temporal_disabled: u64,
     pub runup_skipped_flash: u64,
     pub runup_skipped_empty_ring: u64,
     pub runup_skipped_no_noise_model: u64,
@@ -82,6 +84,11 @@ impl StillDenoiseDelta {
             runup_full: sub(after.runup_full, before.runup_full),
             runup_short: sub(after.runup_short, before.runup_short),
             runup_skipped_zero: sub(after.runup_skipped_zero, before.runup_skipped_zero),
+            runup_skipped_burst: sub(after.runup_skipped_burst, before.runup_skipped_burst),
+            runup_skipped_temporal_disabled: sub(
+                after.runup_skipped_temporal_disabled,
+                before.runup_skipped_temporal_disabled,
+            ),
             runup_skipped_flash: sub(after.runup_skipped_flash, before.runup_skipped_flash),
             runup_skipped_empty_ring: sub(after.runup_skipped_empty_ring, before.runup_skipped_empty_ring),
             runup_skipped_no_noise_model: sub(after.runup_skipped_no_noise_model, before.runup_skipped_no_noise_model),

@@ -585,8 +585,19 @@ impl AttachedDisplay {
     /// Новые настройки видоискателя для живой сессии показа.
     pub(super) fn apply_viewfinder_settings(&mut self, settings: ViewfinderSettings) {
         if let Some(Painter::Camera { session, pipelines }) = self.chain.as_mut().map(|chain| &mut chain.painter) {
-            pipelines.sync_denoise_mode(settings.effective_denoise_mode(), settings.denoise_alignment);
+            pipelines.sync_denoise_mode(
+                settings.effective_denoise_mode(),
+                settings.denoise_alignment,
+                settings.effective_denoise_policy(),
+            );
             session.apply_settings(settings);
+        }
+    }
+
+    /// Переводит видоискатель во временный bypass на время быстрой серии снимков (`StillBurst`).
+    pub(super) fn notify_still_burst_bypass(&mut self, now: std::time::Instant) {
+        if let Some(Painter::Camera { pipelines, .. }) = self.chain.as_mut().map(|chain| &mut chain.painter) {
+            pipelines.notify_still_burst_bypass(now);
         }
     }
 

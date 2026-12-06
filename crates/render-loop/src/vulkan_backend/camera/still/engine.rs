@@ -19,13 +19,14 @@
 //!    `NotSecured(RendererStopped)`, без ожидания GPU (`engine_surface`).
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use camera_contract::frame_passport::StreamPassport;
 use isp_model::look::model::LookModelSettings;
 use noise_model::DeviceNoiseTable;
 use raw_frame_stream::SnapshotRingFrames;
 use shell_contract::motion::MotionRing;
+use still_contract::denoise::StillDenoisePolicy;
 use still_contract::develop::{DevelopFailure, PrimaryTargetOffer};
 use still_contract::frame_choice::NoFrameReason;
 
@@ -90,6 +91,10 @@ pub struct StillEngine<G: StillGpu> {
     pub(super) denoise_noise_table: Option<Arc<DeviceNoiseTable>>,
     /// Общее кольцо живой подписки гироскопа видоискателя (обновляется из бэкенда перед `advance`).
     pub(super) gyro_ring: Option<Arc<MotionRing>>,
+    /// Момент последнего принятого несветящего `Begin` (для детектора быстрой серии `StillBurst`, `DN120`).
+    last_still_begin_at: Option<Instant>,
+    /// Отложенный сигнал бэкенду перевести видоискатель во временный `BurstBypass`.
+    pending_burst_viewfinder_bypass: bool,
     pub(super) counters: StillDiagnostics,
 }
 
@@ -151,8 +156,15 @@ impl<G: StillGpu> StillEngine<G> {
             surface: SurfaceLink::Detached,
             denoise_noise_table: None,
             gyro_ring: None,
+            last_still_begin_at: None,
+            pending_burst_viewfinder_bypass: false,
             counters: StillDiagnostics::default(),
         }
+    }
+
+    /// Забирает отложенное уведомление «началась быстрая серия фото — перевести видоискатель в `BurstBypass`».
+    pub fn take_burst_viewfinder_bypass(&mut self) -> bool {
+        std::mem::replace(&mut self.pending_burst_viewfinder_bypass, false)
     }
 
     // ---- команды ----
@@ -202,13 +214,15 @@ impl<G: StillGpu> StillEngine<G> {
 
     fn begin(&mut self, begin: StillBegin) {
         self.counters.begins += 1;
+        let now = self.clock.now();
         let StillBegin { plan, events } = begin;
         let estimate = match self.present_log.latest_shown() {
             Some(super::feed::ShownContent::Live(sensor_timestamp)) => EstimateBasis::Live(sensor_timestamp),
             Some(super::feed::ShownContent::NotLive) | None => EstimateBasis::NoLiveFrame,
         };
+        let flash_shot = Self::flash_shot_of(plan.selection);
         // Снимок со вспышкой ждёт кадр запроса, а не доказательства показа (`flash_frame`).
-        let stage = match Self::flash_shot_of(plan.selection) {
+        let stage = match flash_shot {
             Some(shot) => {
                 self.counters.flash.begins += 1;
                 Stage::AwaitingFlashFrame {
@@ -217,12 +231,11 @@ impl<G: StillGpu> StillEngine<G> {
                 }
             }
             None => {
-                let deadline =
-                    self.clock.now() + std::time::Duration::from_millis(u64::from(self.config.presentation_wait_ms));
+                let deadline = now + Duration::from_millis(u64::from(self.config.presentation_wait_ms));
                 Stage::Choosing { deadline, estimate }
             }
         };
-        let entry = StillEntry::new(plan, events, stage);
+        let mut entry = StillEntry::new(plan, events, stage);
         if self.ring.capacity() == 0 {
             self.counters.picks.no_frame_ring_disabled += 1;
             return self.finish(entry, StillOutcome::NotSecured(NoFrameReason::RingDisabled));
@@ -231,6 +244,23 @@ impl<G: StillGpu> StillEngine<G> {
         if self.queue.len() >= queue_capacity {
             self.counters.refusals.queue_full += 1;
             return self.finish(entry, StillOutcome::NotSecured(NoFrameReason::RendererBusy));
+        }
+        // Авто-детектор быстрой серии (`DN120`): повторное нажатие при живой очереди ИЛИ интервал `< burst_window_ms`
+        // для безвспышечного кадра без явного переопределения `runup_frames` сжимает разбег 2-го+ кадра.
+        if flash_shot.is_none()
+            && entry.plan.denoise.policy == StillDenoisePolicy::Auto
+            && entry.plan.denoise.is_any_layer_active()
+        {
+            let within_burst_window = self.last_still_begin_at.is_some_and(|prev| {
+                now.saturating_duration_since(prev)
+                    < Duration::from_millis(u64::from(self.config.denoise.burst_window_ms))
+            });
+            let is_burst = !self.queue.is_empty() || within_burst_window;
+            self.last_still_begin_at = Some(now);
+            if is_burst && entry.plan.denoise.runup_frames.is_none() {
+                entry.burst_compressed = true;
+                self.pending_burst_viewfinder_bypass = true;
+            }
         }
         self.queue.push(entry);
         self.counters.queue_high_water = self.counters.queue_high_water.max(self.queue.len());

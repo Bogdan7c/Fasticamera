@@ -27,7 +27,6 @@ use crate::config::lens_shading_control_of;
 use crate::vulkan_backend::camera::isp_params::{IspParamsCache, ParamsOutcome};
 use raw_frame_stream::{RawFrameLease, RingPickRequest};
 use std::time::Instant;
-use still_contract::denoise::StillDenoiseMode;
 
 /// Что с GPU снимков перед копированием.
 pub(super) enum GpuReadiness {
@@ -208,7 +207,7 @@ impl<G: StillGpu> StillEngine<G> {
             GpuReadiness::Busy => return Some(entry),
             GpuReadiness::Unavailable(reason) => return self.refuse_capture_gpu(entry, &reason),
         }
-        if entry.plan.denoise.mode == StillDenoiseMode::Off {
+        if !entry.plan.denoise.is_any_layer_active() {
             let pick = translate_pick(self.ring.pick(plan.request), plan.shown_at);
             let (lease, choice, detail) = match pick {
                 TranslatedPick::Frame { lease, choice, detail } => (lease, choice, detail),

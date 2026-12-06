@@ -5,8 +5,8 @@ use raw_frame_stream::RawFrameLease;
 use super::{CameraPipelines, CameraSession, Content};
 
 impl CameraSession {
-    /// Синхронизирует режим шумодава/гироскопа и (если шумодав включён и рисуется новый кадр)
-    /// готовит движение и пороговые факты шума до записи основного командного буфера.
+    /// Синхронизирует политику шумодава/гироскопа и (если рисуется новый кадр ISP)
+    /// готовит решение политики, движение и пороговые факты шума до записи основного командного буфера.
     pub(super) fn sync_and_prepare_denoise(
         &mut self,
         pipelines: &mut CameraPipelines,
@@ -14,14 +14,14 @@ impl CameraSession {
         new_lease: Option<&RawFrameLease>,
     ) {
         let denoise_mode = self.settings.effective_denoise_mode();
-        pipelines.sync_denoise_mode(denoise_mode, self.settings.denoise_alignment);
-        if denoise_mode.is_enabled()
-            && let (
-                Content::IspNew {
-                    geometry, preview_plan, ..
-                },
-                Some(lease),
-            ) = (content, new_lease)
+        let denoise_policy = self.settings.effective_denoise_policy();
+        pipelines.sync_denoise_mode(denoise_mode, self.settings.denoise_alignment, denoise_policy);
+        if let (
+            Content::IspNew {
+                geometry, preview_plan, ..
+            },
+            Some(lease),
+        ) = (content, new_lease)
         {
             pipelines.prepare_denoise_frame(
                 *geometry,
@@ -30,6 +30,7 @@ impl CameraSession {
                 lease.passport(),
                 denoise_mode,
                 self.settings.denoise_alignment,
+                denoise_policy,
             );
         }
     }

@@ -211,6 +211,10 @@ pub struct StillDenoiseCounters {
     pub runup_short: u64,
     /// Снимков без разбега (сконфигурировано 0 кадров разбега).
     pub runup_skipped_zero: u64,
+    /// Снимков быстрой серии (`StillBurst`, `DN120`): разбег сжат до 0 ради темпа.
+    pub runup_skipped_burst: u64,
+    /// Снимков с отключённым временным слоем (`Manual`, `DN113`): разбег не выполняется.
+    pub runup_skipped_temporal_disabled: u64,
     /// Снимков со вспышкой (разбег запрещён, чистится один кадр).
     pub runup_skipped_flash: u64,
     /// Снимков без разбега (в кольце не нашлось предшественников).

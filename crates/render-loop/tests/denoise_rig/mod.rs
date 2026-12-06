@@ -264,6 +264,7 @@ pub fn test_denoise_runtime(motion_source: Option<Arc<dyn MotionSource>>) -> Vie
         noise_table: Some(Arc::new(test_noise_table())),
         motion_profile: Some(Arc::new(test_motion_profile())),
         motion_source,
+        policy_config: Default::default(),
     }
 }
 
@@ -272,11 +273,28 @@ pub fn render_config(
     alignment: ViewfinderDenoiseAlignment,
     preview_scale: ViewfinderPreviewScale,
 ) -> RenderLoopConfig {
+    render_config_with_denoise(
+        ViewfinderDenoiseConfig {
+            mode,
+            alignment,
+            policy: render_loop::config::ViewfinderDenoisePolicy::Manual {
+                layers: render_loop::config::ViewfinderDenoiseManualLayers::ALL_ON,
+            },
+            ..ViewfinderDenoiseConfig::default()
+        },
+        preview_scale,
+    )
+}
+
+pub fn render_config_with_denoise(
+    denoise: ViewfinderDenoiseConfig,
+    preview_scale: ViewfinderPreviewScale,
+) -> RenderLoopConfig {
     RenderLoopConfig {
         display_color: DisplayColorConfig::SrgbOnly,
         viewfinder: ViewfinderConfig {
             preview_scale,
-            denoise: ViewfinderDenoiseConfig { mode, alignment },
+            denoise,
             ..ViewfinderConfig::default()
         },
         ..RenderLoopConfig::default()

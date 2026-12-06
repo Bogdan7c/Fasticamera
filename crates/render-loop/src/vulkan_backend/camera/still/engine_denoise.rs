@@ -4,12 +4,15 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use denoise_model::NoiseThresholds;
+use denoise_model::{ActiveDenoiseLayers, FusedSpatialMode, LayerState, NoiseThresholds};
 use denoise_vulkan::cleaned_dng_level_scale;
 use isp_model::demosaic::DemosaicMethod;
 use isp_model::image::DisplayGamut;
 use raw_frame_stream::RawFrameLease;
-use still_contract::denoise::{DngOutputMode, DngSampleState, StillRunupOutcome, StillRunupSkipReason};
+use still_contract::denoise::{
+    DngOutputMode, DngSampleState, StillDenoiseAlignment, StillDenoiseLayerToggle, StillDenoiseMode, StillDenoisePlan,
+    StillDenoisePolicy, StillRunupOutcome, StillRunupSkipReason,
+};
 use still_contract::develop::DevelopEvent;
 use still_contract::frame_choice::{FrameChoice, NoFrameReason};
 
@@ -32,12 +35,18 @@ use raw_frame_stream::RingPickWithPredecessors;
 impl<G: StillGpu> StillEngine<G> {
     /// Берёт выбранный кадр + предшественников из кольца и запускает разбег шумодава.
     pub(super) fn start_capture_with_denoise(&mut self, entry: StillEntry<G>, plan: PickPlan) -> Option<StillEntry<G>> {
-        let max_predecessors = entry
-            .plan
-            .denoise
-            .runup_frames
-            .unwrap_or_else(|| u8::try_from(self.config.denoise.runup_frames).unwrap_or(u8::MAX))
-            as usize;
+        let max_predecessors = if entry.burst_compressed {
+            self.config.denoise.burst_runup_frames as usize
+        } else if entry.plan.denoise.policy == StillDenoisePolicy::Manual && !entry.plan.denoise.temporal.is_on() {
+            0
+        } else {
+            entry
+                .plan
+                .denoise
+                .runup_frames
+                .unwrap_or_else(|| u8::try_from(self.config.denoise.runup_frames).unwrap_or(u8::MAX))
+                as usize
+        };
         let RingPickWithPredecessors { chosen, predecessors } =
             self.ring.pick_with_predecessors(plan.request, max_predecessors);
         let pick = translate_pick(chosen, plan.shown_at);
@@ -106,13 +115,19 @@ impl<G: StillGpu> StillEngine<G> {
         }
 
         let is_flash = matches!(choice, FrameChoice::FlashFrame { .. });
-        let requested_runup = entry
-            .plan
-            .denoise
-            .runup_frames
-            .unwrap_or_else(|| u8::try_from(self.config.denoise.runup_frames).unwrap_or(u8::MAX));
+        let manual_temporal_off =
+            entry.plan.denoise.policy == StillDenoisePolicy::Manual && !entry.plan.denoise.temporal.is_on();
+        let requested_runup = if entry.burst_compressed {
+            u8::try_from(self.config.denoise.burst_runup_frames).unwrap_or(u8::MAX)
+        } else {
+            entry
+                .plan
+                .denoise
+                .runup_frames
+                .unwrap_or_else(|| u8::try_from(self.config.denoise.runup_frames).unwrap_or(u8::MAX))
+        };
 
-        let compatible_predecessors = if is_flash || requested_runup == 0 {
+        let compatible_predecessors = if is_flash || manual_temporal_off || requested_runup == 0 {
             release_leases(predecessors);
             VecDeque::new()
         } else {
@@ -124,6 +139,16 @@ impl<G: StillGpu> StillEngine<G> {
                 reason: StillRunupSkipReason::FlashFrame,
             };
             self.counters.denoise.runup_skipped_flash += 1;
+        } else if manual_temporal_off {
+            facts.runup = StillRunupOutcome::Skipped {
+                reason: StillRunupSkipReason::TemporalLayerDisabled,
+            };
+            self.counters.denoise.runup_skipped_temporal_disabled += 1;
+        } else if entry.burst_compressed && requested_runup == 0 {
+            facts.runup = StillRunupOutcome::Skipped {
+                reason: StillRunupSkipReason::BurstMode,
+            };
+            self.counters.denoise.runup_skipped_burst += 1;
         } else if requested_runup == 0 {
             facts.runup = StillRunupOutcome::Skipped {
                 reason: StillRunupSkipReason::ConfiguredZero,
@@ -162,12 +187,14 @@ impl<G: StillGpu> StillEngine<G> {
             DngSampleState::Untouched
         };
 
+        let layers = resolve_still_layers(&entry.plan.denoise, entry.burst_compressed, is_flash);
         let now = self.clock.now();
         let mut run_state = DenoiseRunState {
             leases: UnsubmittedDenoiseLeases {
                 predecessors: compatible_predecessors,
                 chosen: Some(chosen),
             },
+            layers,
             facts,
             params,
             white: frame_params.white,
@@ -354,6 +381,7 @@ impl<G: StillGpu> StillEngine<G> {
                 params: isp_params,
                 mode: plan.denoise.mode,
                 alignment: plan.denoise.alignment,
+                layers: state.layers,
                 kind: DenoiseStepKind::Runup,
                 reset,
                 step_sequence,
@@ -389,6 +417,7 @@ impl<G: StillGpu> StillEngine<G> {
             params: isp_params,
             mode: plan.denoise.mode,
             alignment: plan.denoise.alignment,
+            layers: state.layers,
             kind: DenoiseStepKind::Final {
                 raw_capture,
                 cleaned_dng_level_scale,
@@ -456,5 +485,79 @@ impl<G: StillGpu> StillEngine<G> {
 fn release_leases(leases: Vec<RawFrameLease>) {
     for lease in leases {
         lease.release_unused();
+    }
+}
+
+fn layer_from_toggle(toggle: StillDenoiseLayerToggle) -> LayerState {
+    if toggle.is_on() {
+        LayerState::Enabled
+    } else {
+        LayerState::Disabled
+    }
+}
+
+fn spatial_mode_of(mode: StillDenoiseMode) -> FusedSpatialMode {
+    match mode {
+        StillDenoiseMode::Off => FusedSpatialMode::Off,
+        StillDenoiseMode::Bilateral5x5 => FusedSpatialMode::Bilateral5x5,
+        StillDenoiseMode::ChromaOnlyHalfRes => FusedSpatialMode::ChromaOnlyHalfRes,
+        StillDenoiseMode::Bilateral3x3 => FusedSpatialMode::Bilateral3x3,
+        StillDenoiseMode::ChromaOnlyHalfRes3x3 => FusedSpatialMode::ChromaOnlyHalfRes3x3,
+    }
+}
+
+/// Разрешает конкретный набор слоёв шумодава снимка из политики (`Auto`/`Manual`), сжатия серии и вспышки.
+pub(super) fn resolve_still_layers(
+    plan: &StillDenoisePlan,
+    burst_compressed: bool,
+    is_flash: bool,
+) -> ActiveDenoiseLayers {
+    if !plan.mode.is_enabled() {
+        return ActiveDenoiseLayers::ALL_OFF;
+    }
+    match plan.policy {
+        StillDenoisePolicy::Auto => {
+            let temporal = if burst_compressed || is_flash {
+                LayerState::Disabled
+            } else {
+                LayerState::Enabled
+            };
+            let alignment = if temporal == LayerState::Enabled && plan.alignment == StillDenoiseAlignment::GyroAndImage
+            {
+                LayerState::Enabled
+            } else {
+                LayerState::Disabled
+            };
+            ActiveDenoiseLayers {
+                hot_pixels: LayerState::Enabled,
+                temporal,
+                alignment,
+                spatial: spatial_mode_of(plan.mode),
+            }
+        }
+        StillDenoisePolicy::Manual => {
+            let temporal = if is_flash {
+                LayerState::Disabled
+            } else {
+                layer_from_toggle(plan.temporal)
+            };
+            let alignment = if temporal == LayerState::Enabled && plan.alignment == StillDenoiseAlignment::GyroAndImage
+            {
+                LayerState::Enabled
+            } else {
+                LayerState::Disabled
+            };
+            let spatial = if plan.spatial.is_on() {
+                spatial_mode_of(plan.mode)
+            } else {
+                FusedSpatialMode::Off
+            };
+            ActiveDenoiseLayers {
+                hot_pixels: layer_from_toggle(plan.hot_pixels),
+                temporal,
+                alignment,
+                spatial,
+            }
+        }
     }
 }

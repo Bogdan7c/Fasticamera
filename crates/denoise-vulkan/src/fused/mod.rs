@@ -17,8 +17,9 @@ use camera_contract::geometry::PixelSize;
 use denoise_model::hot_pixels::{DefectMapError, HotPixelParams, StaticDefectMap};
 use denoise_model::spatial::SpatialParams;
 use denoise_model::{
-    BayerLayout, FoldAlignment, FrameDecision, FusedSpatialMode, LedgerAccounting, MemoryLedger, MemoryResetCause,
-    NoiseCheckParams, NoiseThresholds, PlaneGeometry, PlaneOrigin, RestartReason, TemporalParams,
+    ActiveDenoiseLayers, BayerLayout, FoldAlignment, FrameDecision, FusedSpatialMode, LayerState, LedgerAccounting,
+    MemoryLedger, MemoryResetCause, NoiseCheckParams, NoiseThresholds, PlaneGeometry, PlaneOrigin, RestartReason,
+    TemporalParams,
 };
 use gpu_vulkan::byte_image::ByteStorageImage;
 use gpu_vulkan::compute::{BindingWrite, DescriptorResource};
@@ -141,6 +142,7 @@ pub struct FusedDenoiser {
     pub(super) extent: vk::Extent2D,
     pub(super) hot_enabled: bool,
     pub(super) hot_params: HotPixelParams,
+    pub(super) temporal_enabled: bool,
     pub(super) temporal_knobs: NoiseCheckParams,
     pub(super) temporal_params: TemporalParams,
     pub(super) spatial_mode: FusedSpatialMode,
@@ -203,6 +205,7 @@ impl FusedDenoiser {
             extent: config.extent,
             hot_enabled: config.hot_enabled,
             hot_params: config.hot_params,
+            temporal_enabled: true,
             temporal_knobs: config.temporal_knobs,
             temporal_params: config.temporal_params,
             spatial_mode: config.spatial_mode,
@@ -238,6 +241,42 @@ impl FusedDenoiser {
 
     pub fn set_hot_enabled(&mut self, enabled: bool) {
         self.hot_enabled = enabled;
+    }
+
+    /// Управляет слоем горячих/холодных пикселей без перекомпиляции шейдеров.
+    pub fn set_hot_layer(&mut self, state: LayerState) {
+        self.hot_enabled = state.is_enabled();
+    }
+
+    /// Включает или отключает временной слой (`Anchored CR5`) без перекомпиляции шейдеров.
+    ///
+    /// При отключении сбрасывает накопление; при обратном включении гарантирует чистый рестарт памяти.
+    pub fn set_temporal_enabled(&mut self, state: LayerState) {
+        let enabled = state.is_enabled();
+        if self.temporal_enabled == enabled {
+            return;
+        }
+        self.temporal_enabled = enabled;
+        self.pending_soft_rebase = false;
+        self.last_was_soft_rebase = false;
+        self.tracker.reset();
+        self.ledger.request_reset(if enabled {
+            MemoryResetCause::Reenabled
+        } else {
+            MemoryResetCause::ModeChanged
+        });
+    }
+
+    /// Активен ли временной слой (`Anchored CR5`).
+    pub const fn temporal_enabled(&self) -> bool {
+        self.temporal_enabled
+    }
+
+    /// Применяет итоговый набор активных слоёв шумодава за один вызов без позиционных флагов.
+    pub fn set_active_layers(&mut self, layers: ActiveDenoiseLayers) {
+        self.set_hot_layer(layers.hot_pixels);
+        self.set_temporal_enabled(layers.temporal);
+        self.set_spatial_mode(layers.spatial);
     }
 
     pub fn set_hot_params(&mut self, params: HotPixelParams) {

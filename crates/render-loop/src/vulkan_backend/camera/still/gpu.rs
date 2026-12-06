@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use camera_contract::frame_passport::StreamPassport;
 use camera_contract::geometry::PixelRect;
+use denoise_model::ActiveDenoiseLayers;
 use isp_model::params::IspParams;
 use isp_vulkan::photo::{RgbaReadback, ThumbnailOutcome};
 use raw_frame_stream::RawFrameLease;
@@ -105,8 +106,12 @@ pub enum DenoiseResetPolicy {
 pub struct DenoiseStepInput<'a> {
     pub lease: RawFrameLease,
     pub params: &'a IspParams,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub mode: StillDenoiseMode,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub alignment: StillDenoiseAlignment,
+    /// Разрешённые слои шумодава для этого шага (`HotPixels`, `Temporal CR5`, `Image alignment`, `Spatial`).
+    pub layers: ActiveDenoiseLayers,
     pub kind: DenoiseStepKind,
     pub reset: DenoiseResetPolicy,
     pub step_sequence: u64,

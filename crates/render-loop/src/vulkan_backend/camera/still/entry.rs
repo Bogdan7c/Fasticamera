@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use camera_contract::capture_result::SensorTimestamp;
 use camera_contract::flash::FlashShotId;
+use denoise_model::ActiveDenoiseLayers;
 use isp_model::color::chromaticity::Chromaticity;
 use isp_model::exposure::ExposureGain;
 use raw_frame_stream::{RawFrameLease, RingPickRequest};
@@ -88,6 +89,7 @@ impl Drop for UnsubmittedDenoiseLeases {
 /// Состояние многошагового шумодава снимка в очереди: ожидающие очереди GPU лизинги (не переданы GPU!).
 pub struct DenoiseRunState {
     pub leases: UnsubmittedDenoiseLeases,
+    pub layers: ActiveDenoiseLayers,
     pub facts: Box<StillFrameFacts>,
     pub params: Box<IspParamsCache>,
     pub white: Chromaticity,
@@ -181,6 +183,8 @@ pub enum StillOutcome {
 pub struct StillEntry<G: StillGpu> {
     pub plan: StillPlan,
     pub stage: Stage<G>,
+    /// Быстрая серия (`StillBurst`, `DN120`): разбег для этого снимка сжат до `burst_runup_frames`.
+    pub burst_compressed: bool,
     /// `Some` до доставки итога.
     events: Option<Arc<dyn StillEventSink>>,
     /// `Secured` уже отправлен (определяет запасной итог).
@@ -196,6 +200,7 @@ impl<G: StillGpu> StillEntry<G> {
         Self {
             plan,
             stage,
+            burst_compressed: false,
             events: Some(events),
             secured: false,
             flash_frame_found: false,

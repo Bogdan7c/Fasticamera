@@ -11,33 +11,43 @@
 //!   вида и переключении `Bilateral5x5 ↔ ChromaOnlyHalfRes` (`DN105`).
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use ash::vk;
-use camera_contract::frame_passport::{FrameCaptureMeta, FrameSequence, RawFramePassport};
-use camera_contract::geometry::PixelRect;
-use camera_contract::ids::CameraId;
+use camera_contract::{
+    frame_passport::{FrameCaptureMeta, FrameSequence, RawFramePassport},
+    geometry::PixelRect,
+    ids::CameraId,
+};
 use camera_motion::{DeviceMotionProfile, NoMotionReason, StreamEpoch, StreamKey};
 use denoise_model::preset::DenoisePreset;
 use denoise_model::{
-    AlignmentReference, FrameAlignment, FrameExposure, FusedSpatialMode, MemoryResetCause, NoiseThresholds,
-    RestartReason,
+    ActiveDenoiseLayers, AlignmentReference, FrameAlignment, FrameExposure, FusedSpatialMode, MemoryResetCause,
+    NoiseThresholds, RestartReason, ViewfinderPolicyDecision, ViewfinderPolicyState, VramRetention,
 };
 use denoise_vulkan::{
     FusedCreateError, FusedDenoiser, FusedDenoiserConfig, FusedOutcome, FusedPipelineProfile, FusedRawConfig,
     FusedRawFrame, TemporalFrameFacts,
 };
 use gpu_vulkan::context::GpuContext;
-use isp_vulkan::normalized_plane::CleanedMosaic;
-use isp_vulkan::quality::{QualityError, StreamGeneration};
-use isp_vulkan::viewfinder::{FrontPassSlotReport, PreviewGridPlan, ViewfinderError, ViewfinderFrontPassConfig};
+use isp_model::{exposure::LuminanceWeights, statistics::AwbStatistics};
+use isp_vulkan::{
+    normalized_plane::CleanedMosaic,
+    quality::{QualityError, StreamGeneration},
+    viewfinder::{
+        FrontPassAwbMode, FrontPassSlotReport, IspStage, PreviewGridPlan, ViewfinderError, ViewfinderFrontPassConfig,
+    },
+};
 use noise_model::{DeviceNoiseTable, FrameNoiseFacts, NoModelReason, NoiseModelSource, ProfilePlausibility};
 use shell_contract::motion::MotionSource;
 
-use super::NewIspFrame;
-use super::motion_bridge::{InlineAlignPlan, MotionBridge, PreparedMotion};
-use crate::config::{ViewfinderDenoiseAlignment, ViewfinderDenoiseMode};
-use crate::vulkan_backend::camera::denoise_runtime::ViewfinderDenoiseRuntime;
-use crate::vulkan_backend::camera::viewfinder_stats::DenoiseStats;
+use super::{
+    NewIspFrame,
+    motion_bridge::{InlineAlignPlan, MotionBridge, PreparedMotion},
+    viewfinder_denoise_policy::ViewfinderDenoisePolicyController,
+};
+use crate::config::{ViewfinderDenoiseAlignment, ViewfinderDenoiseMode, ViewfinderDenoisePolicy};
+use crate::vulkan_backend::camera::{denoise_runtime::ViewfinderDenoiseRuntime, viewfinder_stats::DenoiseStats};
 
 const LOG_TARGET: &str = "fasticamera::render::denoise";
 
@@ -61,7 +71,7 @@ impl DenoiserSet {
 /// Факты кадра, подготовленные ДО записи команд, для связи `prepare` → `record` → `submit`.
 pub(super) struct PreparedDenoiseFrame {
     pub sequence: u64,
-    pub mode: ViewfinderDenoiseMode,
+    pub layers: ActiveDenoiseLayers,
     pub needed_extent: vk::Extent2D,
     pub noise: NoiseThresholds,
     pub exposure: FrameExposure,
@@ -84,7 +94,7 @@ struct PendingSlotCommit {
     promoted_keyframe: bool,
 }
 
-/// Управляет жизненным циклом `FusedDenoiser` и `MotionBridge` внутри показа видоискателя.
+/// Управляет жизненным циклом `FusedDenoiser`, `MotionBridge` и адаптивной политики внутри показа видоискателя.
 pub(super) struct ViewfinderDenoisePass {
     context: GpuContext,
     raw_config: FusedRawConfig,
@@ -92,15 +102,16 @@ pub(super) struct ViewfinderDenoisePass {
     preset: Arc<DenoisePreset>,
     noise_table: Option<Arc<DeviceNoiseTable>>,
     motion_bridge: MotionBridge,
+    policy: ViewfinderDenoisePolicyController,
     live: Option<DenoiserSet>,
     retiring: Vec<DenoiserSet>,
-    last_mode: ViewfinderDenoiseMode,
     pending_reset: Option<MemoryResetCause>,
     last_camera: Option<CameraId>,
     last_stream_gen: Option<StreamGeneration>,
     last_preview_key: Option<(PixelRect, vk::Extent2D)>,
     prepared: Option<PreparedDenoiseFrame>,
     pending_slots: Vec<Option<PendingSlotCommit>>,
+    pending_bypass_slots: Vec<Option<ViewfinderPolicyState>>,
 }
 
 impl ViewfinderDenoisePass {
@@ -123,6 +134,7 @@ impl ViewfinderDenoisePass {
         );
         // Видоискатель и видео всегда используют автономный скользящий ключевой кадр и SoftRebase.
         motion_bridge.enable_sliding_keyframe();
+        let policy = ViewfinderDenoisePolicyController::new(runtime.policy_config, ViewfinderDenoisePolicy::default());
         Self {
             context: context.clone(),
             raw_config,
@@ -130,15 +142,16 @@ impl ViewfinderDenoisePass {
             preset: runtime.preset,
             noise_table: runtime.noise_table,
             motion_bridge,
+            policy,
             live: None,
             retiring: Vec::new(),
-            last_mode: ViewfinderDenoiseMode::Off,
             pending_reset: initial_reset,
             last_camera: None,
             last_stream_gen: None,
             last_preview_key: None,
             prepared: None,
             pending_slots: (0..front_config.frame_slots).map(|_| None).collect(),
+            pending_bypass_slots: vec![None; front_config.frame_slots],
         }
     }
 
@@ -186,34 +199,75 @@ impl ViewfinderDenoisePass {
         self.pending_reset.get_or_insert(MemoryResetCause::StreamRestarted);
         self.last_stream_gen = None;
         self.last_preview_key = None;
+        self.policy.reset_on_stream_change();
         self.motion_bridge.invalidate_anchor();
         if let Some(live) = self.live.as_mut() {
             live.denoiser.reset(MemoryResetCause::StreamRestarted);
         }
     }
-
-    /// Синхронизирует живые ресурсы GPU и гироскоп с настройками (`Off` немедленно выводит `FusedDenoiser`).
-    pub(super) fn sync_mode(&mut self, mode: ViewfinderDenoiseMode, alignment: ViewfinderDenoiseAlignment) {
-        if self.last_mode == ViewfinderDenoiseMode::Off && mode.is_enabled() && self.pending_reset.is_none() {
-            self.pending_reset = Some(MemoryResetCause::Reenabled);
-        }
-        self.last_mode = mode;
-
-        self.motion_bridge.sync_mode(mode, alignment);
-
-        if !mode.is_enabled() {
-            self.retire_live();
-            self.prepared = None;
-            return;
-        }
-
-        if let (Some(live), Some(spatial)) = (self.live.as_mut(), spatial_mode_of(mode)) {
-            // Переключение Bilateral5x5 ↔ ChromaOnlyHalfRes на ходу не сбрасывает временную память (DN105).
-            live.denoiser.set_spatial_mode(spatial);
+    pub(super) fn note_awb_statistics(&mut self, statistics: &AwbStatistics, luminance: LuminanceWeights) {
+        self.policy.note_awb_statistics(statistics, luminance);
+    }
+    pub(super) fn notify_burst(&mut self, now: Instant) {
+        self.policy.notify_burst(now);
+    }
+    pub(super) fn is_active_for_record(&self) -> bool {
+        self.prepared.is_some() && self.policy.last_decision().layers.is_any_active()
+    }
+    pub(super) fn note_bypass_recorded_in_slot(&mut self, slot: usize) {
+        if let Some(entry) = self.pending_bypass_slots.get_mut(slot) {
+            *entry = Some(self.policy.last_decision().state);
         }
     }
 
-    /// Готовит движение и факты шумодава ДО записи основного командного буфера (без GPU-ожиданий).
+    /// Синхронизирует политику, живые ресурсы GPU и гироскоп с настройками.
+    pub(super) fn sync_mode(
+        &mut self,
+        mode: ViewfinderDenoiseMode,
+        alignment: ViewfinderDenoiseAlignment,
+        policy: ViewfinderDenoisePolicy,
+    ) {
+        let decision = self.policy.evaluate(policy, mode, alignment, None, Instant::now());
+        self.apply_policy_decision(&decision);
+    }
+
+    fn apply_policy_decision(&mut self, decision: &ViewfinderPolicyDecision) {
+        if !decision.layers.is_any_active() {
+            self.prepared = None;
+            if decision.vram == VramRetention::Release {
+                self.retire_live();
+                self.motion_bridge
+                    .sync_mode(ViewfinderDenoiseMode::Off, ViewfinderDenoiseAlignment::GyroOnly);
+            } else {
+                self.motion_bridge.pause_preserving_vram();
+                self.pending_reset.get_or_insert(MemoryResetCause::Reenabled);
+            }
+            return;
+        }
+
+        let temporal_mode = if decision.layers.uses_temporal() {
+            ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3
+        } else {
+            ViewfinderDenoiseMode::Off
+        };
+        let eff_alignment = if decision.layers.uses_alignment() {
+            ViewfinderDenoiseAlignment::GyroAndImage
+        } else {
+            ViewfinderDenoiseAlignment::GyroOnly
+        };
+        self.motion_bridge.sync_mode(temporal_mode, eff_alignment);
+
+        if let Some(live) = self.live.as_mut() {
+            live.denoiser.set_active_layers(decision.layers);
+        }
+        if decision.reset_on_resume && self.pending_reset.is_none() {
+            self.pending_reset = Some(MemoryResetCause::Reenabled);
+            self.motion_bridge.invalidate_anchor();
+        }
+    }
+
+    /// Готовит политику, движение и факты шумодава ДО записи основного командного буфера (без GPU-ожиданий).
+    #[allow(clippy::too_many_arguments, reason = "связь политики и кадров до записи")]
     pub(super) fn prepare_frame(
         &mut self,
         valid_area: PixelRect,
@@ -222,8 +276,13 @@ impl ViewfinderDenoisePass {
         passport: &RawFramePassport,
         mode: ViewfinderDenoiseMode,
         alignment_policy: ViewfinderDenoiseAlignment,
+        policy: ViewfinderDenoisePolicy,
     ) {
-        if !mode.is_enabled() {
+        let decision = self
+            .policy
+            .evaluate(policy, mode, alignment_policy, Some(passport), Instant::now());
+        self.apply_policy_decision(&decision);
+        if !decision.layers.is_any_active() {
             self.prepared = None;
             return;
         }
@@ -254,10 +313,15 @@ impl ViewfinderDenoisePass {
         };
         let tolerance_px = self.preset.temporal_params.alignment_tolerance.pixels();
 
-        // Без модели шума `FusedDenoiser` всё равно пойдёт в байпас (`NoNoiseModel`): не тратим время GPU на пирамиды.
-        let motion = if matches!(noise, NoiseThresholds::Ready(_)) {
+        // Без модели шума или при выключенном временном слое пирамиды совмещения на GPU не тратим.
+        let eff_alignment = if decision.layers.uses_alignment() {
+            ViewfinderDenoiseAlignment::GyroAndImage
+        } else {
+            ViewfinderDenoiseAlignment::GyroOnly
+        };
+        let motion = if decision.layers.uses_temporal() && matches!(noise, NoiseThresholds::Ready(_)) {
             self.motion_bridge
-                .prepare_alignment(passport, stream_gen, preview_plan, alignment_policy, tolerance_px)
+                .prepare_alignment(passport, stream_gen, preview_plan, eff_alignment, tolerance_px)
         } else {
             self.motion_bridge.invalidate_anchor();
             PreparedMotion {
@@ -271,7 +335,7 @@ impl ViewfinderDenoisePass {
 
         self.prepared = Some(PreparedDenoiseFrame {
             sequence: passport.sequence.0,
-            mode,
+            layers: decision.layers,
             needed_extent,
             noise,
             exposure,
@@ -302,16 +366,14 @@ impl ViewfinderDenoisePass {
             });
         }
 
-        self.ensure_live_for_extent(prepared.needed_extent, prepared.mode)?;
+        self.ensure_live_for_extent(prepared.needed_extent, prepared.layers.spatial)?;
         let Some(live) = self.live.as_mut() else {
             return Err(ViewfinderError::InvalidConfig {
                 what: "внутренняя ошибка: живой FusedDenoiser отсутствует".to_owned(),
             });
         };
 
-        if let Some(spatial) = spatial_mode_of(prepared.mode) {
-            live.denoiser.set_spatial_mode(spatial);
-        }
+        live.denoiser.set_active_layers(prepared.layers);
 
         // Важно: `ModeChanged` при изменении сетки `preview_key` внутри `ScreenSize` `FusedDenoiser::record_raw_inner`
         // распознаёт сам по `last_preview_key`; явные же сбросы камеры/потока/возврата подаём явно ДО `prepare_frame`.
@@ -321,20 +383,19 @@ impl ViewfinderDenoisePass {
             live.denoiser.reset(cause);
         }
 
-        let facts = TemporalFrameFacts {
+        live.denoiser.prepare_frame(&TemporalFrameFacts {
             stream: prepared.stream_key,
             sequence: FrameSequence(input.frame_number),
             noise: prepared.noise,
             alignment: prepared.motion.alignment,
             alignment_reference: AlignmentReference::AnchorFrame,
             exposure: prepared.exposure,
-        };
-        live.denoiser.prepare_frame(&facts);
+        });
 
-        let awb_mode = if input.stages.contains(isp_vulkan::viewfinder::IspStage::AwbStatistics) {
-            isp_vulkan::viewfinder::FrontPassAwbMode::Compute
+        let awb_mode = if input.stages.contains(IspStage::AwbStatistics) {
+            FrontPassAwbMode::Compute
         } else {
-            isp_vulkan::viewfinder::FrontPassAwbMode::Skip
+            FrontPassAwbMode::Skip
         };
         let raw_frame = FusedRawFrame {
             source: input.source,
@@ -393,8 +454,16 @@ impl ViewfinderDenoisePass {
         }
     }
 
-    /// Фиксирует успешный сабмит кадра: обновляет статистику и базу шагового совмещения.
+    /// Фиксирует успешный сабмит кадра: обновляет статистику, политику и базу шагового совмещения.
     pub(super) fn finish_submitted(&mut self, slot: usize, stats: &mut DenoiseStats) {
+        if let Some(bypass_state) = self.pending_bypass_slots.get_mut(slot).and_then(Option::take) {
+            match bypass_state {
+                ViewfinderPolicyState::DaylightBypass => stats.note_daylight_bypass_frame(),
+                ViewfinderPolicyState::BurstBypass => stats.note_burst_bypass_frame(),
+                ViewfinderPolicyState::Active | ViewfinderPolicyState::ManualOff => {}
+            }
+        }
+        stats.note_policy_telemetry(self.policy.telemetry(self.live.is_some()));
         let Some(commit) = self.pending_slots.get_mut(slot).and_then(Option::take) else {
             stats.note_memory_bytes(self.denoise_memory_bytes(), self.alignment_memory_bytes());
             return;
@@ -425,6 +494,9 @@ impl ViewfinderDenoisePass {
 
     /// Командный буфер не ушёл на GPU: откатывает учёт шумодава и встроенного GPU-совмещения.
     pub(super) fn note_frame_not_submitted(&mut self, slot: usize) {
+        if let Some(entry) = self.pending_bypass_slots.get_mut(slot) {
+            *entry = None;
+        }
         if let Some(prepared) = self.prepared.take()
             && let Some(cause) = prepared.explicit_reset
         {
@@ -523,13 +595,12 @@ impl ViewfinderDenoisePass {
     fn ensure_live_for_extent(
         &mut self,
         needed_extent: vk::Extent2D,
-        mode: ViewfinderDenoiseMode,
+        spatial_mode: FusedSpatialMode,
     ) -> Result<(), ViewfinderError> {
         if self.live.as_ref().is_some_and(|set| set.extent == needed_extent) {
             return Ok(());
         }
         self.retire_live();
-        let spatial_mode = spatial_mode_of(mode).unwrap_or(FusedSpatialMode::Bilateral5x5);
         let cfg = FusedDenoiserConfig {
             extent: needed_extent,
             frame_slots: self.frame_slots,
@@ -565,16 +636,6 @@ impl ViewfinderDenoisePass {
         {
             self.retiring.push(old);
         }
-    }
-}
-
-fn spatial_mode_of(mode: ViewfinderDenoiseMode) -> Option<FusedSpatialMode> {
-    match mode {
-        ViewfinderDenoiseMode::Off => None,
-        ViewfinderDenoiseMode::Bilateral5x5 => Some(FusedSpatialMode::Bilateral5x5),
-        ViewfinderDenoiseMode::ChromaOnlyHalfRes => Some(FusedSpatialMode::ChromaOnlyHalfRes),
-        ViewfinderDenoiseMode::Bilateral3x3 => Some(FusedSpatialMode::Bilateral3x3),
-        ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3 => Some(FusedSpatialMode::ChromaOnlyHalfRes3x3),
     }
 }
 

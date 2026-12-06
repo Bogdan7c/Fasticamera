@@ -56,6 +56,8 @@ mod step_timing;
 pub mod vulkan_gpu;
 
 #[cfg(test)]
+mod burst_tests;
+#[cfg(test)]
 mod engine_denoise_tests;
 #[cfg(test)]
 mod engine_flash_lit_tests;

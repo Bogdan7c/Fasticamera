@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use isp_vulkan::viewfinder::IspStageSet;
 use render_loop::config::{
     AdpfMode, DepthReductionMode, LateLatchMode, PresentTimelinePolicy, ViewfinderDenoiseAlignment,
-    ViewfinderDenoiseMode,
+    ViewfinderDenoiseMode, ViewfinderDenoisePolicy,
 };
 use render_loop::mailbox::{InboxDelivery, RenderInbox};
 use render_loop::thread::{AdpfCommand, PresentTargetCommand};
@@ -217,6 +217,8 @@ struct TouchedRenderSettings {
     video_probe: bool,
     /// Сценарий менял режим шумодава видоискателя (10a): конец сценария вернёт конфиг.
     denoise_mode: bool,
+    /// Сценарий менял политику шумодава видоискателя (10c): конец сценария вернёт конфиг.
+    denoise_policy: bool,
     /// Сценарий менял политику совмещения шумодава (10a): конец сценария вернёт конфиг.
     denoise_alignment: bool,
 }
@@ -234,6 +236,7 @@ impl TouchedRenderSettings {
             || self.look
             || self.video_probe
             || self.denoise_mode
+            || self.denoise_policy
             || self.denoise_alignment
     }
 }
@@ -315,6 +318,15 @@ impl GpuServices {
         self.scenario_claim.note(|touched| touched.denoise_mode = true);
         self.control
             .adjust(RenderAdjustment::Viewfinder(ViewfinderCommand::SetDenoiseMode(mode)))
+    }
+
+    /// Сценарий замера (10c): переключить политику шумодава видоискателя; конец сценария вернёт конфиг.
+    pub fn set_denoise_policy_for_scenario(&self, policy: ViewfinderDenoisePolicy) -> ControlDelivery {
+        self.scenario_claim.note(|touched| touched.denoise_policy = true);
+        self.control
+            .adjust(RenderAdjustment::Viewfinder(ViewfinderCommand::SetDenoisePolicy(
+                policy,
+            )))
     }
 
     /// Сценарий замера (10a): переключить политику совмещения шумодава; конец сценария вернёт конфиг.
@@ -523,6 +535,14 @@ impl GpuServices {
                 "denoise_mode",
                 RenderAdjustment::Viewfinder(ViewfinderCommand::SetDenoiseMode(
                     self.render_config.viewfinder.denoise.mode,
+                )),
+            );
+        }
+        if touched.denoise_policy {
+            send(
+                "denoise_policy",
+                RenderAdjustment::Viewfinder(ViewfinderCommand::SetDenoisePolicy(
+                    self.render_config.viewfinder.denoise.policy,
                 )),
             );
         }

@@ -67,7 +67,8 @@ pub fn row_allowed_on(row: StageBudgetRowSetting, surface: StageBudgetSurface) -
         | StageBudgetRowSetting::DenoiseAlignmentOnly
         | StageBudgetRowSetting::DenoiseBilateral3x3Align
         | StageBudgetRowSetting::DenoiseChroma3x3Align
-        | StageBudgetRowSetting::DenoiseSpatialDelta => true,
+        | StageBudgetRowSetting::DenoiseSpatialDelta
+        | StageBudgetRowSetting::DenoiseAutoDaylightBypass => true,
         // Вид (14o) считается шейдером видоискателя и годится на всех трёх местах.
         StageBudgetRowSetting::Look(_) => true,
         // Приборы есть только в разделе калибровки.

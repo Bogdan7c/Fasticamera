@@ -80,6 +80,18 @@ pub fn apply_work_state(
             .gpu
             .set_denoise_mode_for_scenario(state.denoise_mode.unwrap_or(product_denoise.mode));
         record("режим шумодава", mode.is_delivered(), format!("{mode:?}"));
+        let manual_all_on = render_loop::config::ViewfinderDenoisePolicy::Manual {
+            layers: render_loop::config::ViewfinderDenoiseManualLayers::ALL_ON,
+        };
+        let target_policy = state.denoise_policy.unwrap_or_else(|| {
+            if state.denoise_mode.is_some() {
+                manual_all_on
+            } else {
+                product_denoise.policy
+            }
+        });
+        let policy = context.gpu.set_denoise_policy_for_scenario(target_policy);
+        record("политика шумодава", policy.is_delivered(), format!("{policy:?}"));
         let alignment = context
             .gpu
             .set_denoise_alignment_for_scenario(state.denoise_alignment.unwrap_or(product_denoise.alignment));
@@ -148,6 +160,10 @@ pub fn restore_product_levers(context: &ScenarioContext<'_>, history: LeverHisto
         let mode = context.gpu.set_denoise_mode_for_scenario(product_denoise.mode);
         if !mode.is_delivered() {
             undelivered.push(format!("возврат режима шумодава: {mode:?}"));
+        }
+        let policy = context.gpu.set_denoise_policy_for_scenario(product_denoise.policy);
+        if !policy.is_delivered() {
+            undelivered.push(format!("возврат политики шумодава: {policy:?}"));
         }
         let alignment = context
             .gpu

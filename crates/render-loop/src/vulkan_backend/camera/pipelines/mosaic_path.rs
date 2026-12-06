@@ -19,7 +19,7 @@ use isp_vulkan::viewfinder::{
 
 use super::viewfinder_denoise::ViewfinderDenoisePass;
 use super::{FrameTarget, NewIspFrame};
-use crate::config::{ViewfinderDenoiseAlignment, ViewfinderDenoiseMode};
+use crate::config::{ViewfinderDenoiseAlignment, ViewfinderDenoiseMode, ViewfinderDenoisePolicy};
 use crate::viewfinder::ViewfinderMosaicPath;
 use crate::vulkan_backend::camera::denoise_runtime::ViewfinderDenoiseRuntime;
 use crate::vulkan_backend::camera::viewfinder_stats::DenoiseStats;
@@ -87,8 +87,25 @@ impl MosaicPathState {
         self.denoise.note_lifecycle_reset(cause);
     }
 
-    pub(super) fn sync_denoise_mode(&mut self, mode: ViewfinderDenoiseMode, alignment: ViewfinderDenoiseAlignment) {
-        self.denoise.sync_mode(mode, alignment);
+    pub(super) fn sync_denoise_mode(
+        &mut self,
+        mode: ViewfinderDenoiseMode,
+        alignment: ViewfinderDenoiseAlignment,
+        policy: ViewfinderDenoisePolicy,
+    ) {
+        self.denoise.sync_mode(mode, alignment, policy);
+    }
+
+    pub(super) fn note_denoise_awb_statistics(
+        &mut self,
+        statistics: &isp_model::statistics::AwbStatistics,
+        luminance: isp_model::exposure::LuminanceWeights,
+    ) {
+        self.denoise.note_awb_statistics(statistics, luminance);
+    }
+
+    pub(super) fn notify_still_burst_bypass(&mut self, now: std::time::Instant) {
+        self.denoise.notify_burst(now);
     }
 
     pub(super) fn denoise_gyro_ring(&self) -> Option<std::sync::Arc<shell_contract::motion::MotionRing>> {
@@ -97,7 +114,7 @@ impl MosaicPathState {
 
     #[allow(
         clippy::too_many_arguments,
-        reason = "готовит движение и факты шумодава до записи кадра"
+        reason = "готовит политику, движение и факты шумодава до записи кадра"
     )]
     pub(super) fn prepare_denoise_frame(
         &mut self,
@@ -107,9 +124,17 @@ impl MosaicPathState {
         passport: &RawFramePassport,
         mode: ViewfinderDenoiseMode,
         alignment: ViewfinderDenoiseAlignment,
+        policy: ViewfinderDenoisePolicy,
     ) {
-        self.denoise
-            .prepare_frame(geometry.valid_area, preview_plan, stream_gen, passport, mode, alignment);
+        self.denoise.prepare_frame(
+            geometry.valid_area,
+            preview_plan,
+            stream_gen,
+            passport,
+            mode,
+            alignment,
+            policy,
+        );
     }
 
     pub(super) fn finish_denoise_submitted(&mut self, slot: usize, stats: &mut DenoiseStats) {
@@ -144,7 +169,7 @@ impl MosaicPathState {
                 )
                 .map(|_recorded| ())
             }
-            ViewfinderMosaicPath::CleanedMosaic if input.denoise_mode.is_enabled() => {
+            ViewfinderMosaicPath::CleanedMosaic if self.denoise.is_active_for_record() => {
                 let (mosaic, isp_geometry) = {
                     let mosaic = self.denoise.record_frame(frame.command_buffer, slot, input)?;
                     let isp_geometry = match &input.preview_plan {
@@ -222,6 +247,7 @@ impl MosaicPathState {
                 if let Some(used) = self.front_recorded_in_slot.get_mut(slot) {
                     *used = FrontRecorder::FrontPass;
                 }
+                self.denoise.note_bypass_recorded_in_slot(slot);
                 isp.record_from_cleaned_mosaic(
                     frame.command_buffer,
                     &ViewfinderCleanedFrame {

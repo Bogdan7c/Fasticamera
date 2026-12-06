@@ -39,6 +39,46 @@ impl DenoiseModeSetting {
     }
 }
 
+/// Политика включения слоёв шумодава (`DN113`, `DN121`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DenoisePolicySetting {
+    /// Авто-политика: дневной bypass превью, разгрузка быстрой серии, полное одиночное фото (`DN118`).
+    #[default]
+    Auto,
+    /// Ручное послойное управление без авто-переключений.
+    Manual,
+}
+
+/// Пресет порогов авто-политики видоискателя (`DN119`, `DN121`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoDenoisePresetSetting {
+    /// Сбалансированный профиль (`ISO ≤ 160`, тени `≤ 25 %`, удержание `1,5 с / 0,3 с`).
+    #[default]
+    Balanced,
+    /// Максимальное качество (`ISO ≤ 125`, тени `≤ 15 %`).
+    Quality,
+    /// Максимальная экономия батареи (`ISO ≤ 250`, тени `≤ 35 %`).
+    Eco,
+}
+
+/// Состояние отдельного слоя шумодава в ручном режиме (`DN113`, `DN121`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DenoiseLayerToggle {
+    #[default]
+    On,
+    Off,
+}
+
+impl DenoiseLayerToggle {
+    /// Включён ли слой.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+}
+
 /// Совмещение по картинке вдобавок к гироскопу (решение DN104).
 ///
 /// При `Off` (только гироскоп) пирамиды `motion-vulkan` не создаются вовсе (`0` мс GPU и `0` байт VRAM).
@@ -52,25 +92,40 @@ pub enum ImageAlignmentSetting {
     Off,
 }
 
-/// Группа настроек шумодава (`DN114`): раздельные режимы превью/видео и снимка + совмещение.
+/// Группа настроек шумодава (`DN114`, `DN119`, `DN121`): политика, режимы превью/фото и послойные тумблеры.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct DenoiseSettings {
+    /// Автоматическая политика или ручное управление слоями.
+    pub policy: DenoisePolicySetting,
+    /// Активный пресет порогов в режиме `Auto`.
+    pub auto_preset: AutoDenoisePresetSetting,
     /// Активный режим шумодава для живого превью и видео.
     #[serde(alias = "mode")]
     pub preview_mode: DenoiseModeSetting,
     /// Активный режим шумодава для снимка (берётся в план с ближайшего кадра).
     pub photo_mode: DenoiseModeSetting,
-    /// Уточнять ли сдвиг кадров по картинке (имеет смысл, когда включён хотя бы один режим).
+    /// Уточнять ли сдвиг кадров по картинке (имеет смысл, когда включён хотя бы один режим и временной слой).
     pub image_alignment: ImageAlignmentSetting,
+    /// Ручной тумблер коррекции горячих/холодных пикселей (используется при `policy = Manual`).
+    pub hot_pixels: DenoiseLayerToggle,
+    /// Ручной тумблер временного слоя `Anchored CR5` (используется при `policy = Manual`).
+    pub temporal: DenoiseLayerToggle,
+    /// Ручной тумблер пространственного прохода (используется при `policy = Manual`).
+    pub spatial: DenoiseLayerToggle,
 }
 
 impl Default for DenoiseSettings {
     fn default() -> Self {
         Self {
+            policy: DenoisePolicySetting::Auto,
+            auto_preset: AutoDenoisePresetSetting::Balanced,
             preview_mode: DenoiseModeSetting::ChromaOnly3x3,
             photo_mode: DenoiseModeSetting::Bilateral3x3,
             image_alignment: ImageAlignmentSetting::On,
+            hot_pixels: DenoiseLayerToggle::On,
+            temporal: DenoiseLayerToggle::On,
+            spatial: DenoiseLayerToggle::On,
         }
     }
 }
@@ -79,6 +134,11 @@ impl DenoiseSettings {
     /// Включён ли шумодав хотя бы в одном контуре (превью/видео или снимок).
     pub const fn any_mode_enabled(self) -> bool {
         self.preview_mode.is_enabled() || self.photo_mode.is_enabled()
+    }
+
+    /// Есть ли хотя бы один активный слой в ручном режиме (учитывает `any_mode_enabled` и 3 вычислительных слоя).
+    pub const fn any_manual_layer_enabled(self) -> bool {
+        self.hot_pixels.is_on() || self.temporal.is_on() || (self.spatial.is_on() && self.any_mode_enabled())
     }
 }
 
@@ -90,9 +150,14 @@ mod tests {
     #[test]
     fn defaults_match_dn114_and_dn104() {
         let settings = DenoiseSettings::default();
+        assert_eq!(settings.policy, DenoisePolicySetting::Auto);
+        assert_eq!(settings.auto_preset, AutoDenoisePresetSetting::Balanced);
         assert_eq!(settings.preview_mode, DenoiseModeSetting::ChromaOnly3x3);
         assert_eq!(settings.photo_mode, DenoiseModeSetting::Bilateral3x3);
         assert_eq!(settings.image_alignment, ImageAlignmentSetting::On);
+        assert_eq!(settings.hot_pixels, DenoiseLayerToggle::On);
+        assert_eq!(settings.temporal, DenoiseLayerToggle::On);
+        assert_eq!(settings.spatial, DenoiseLayerToggle::On);
         assert!(settings.any_mode_enabled());
     }
 
@@ -104,15 +169,31 @@ mod tests {
         let legacy_single: AppSettings =
             serde_json::from_str(r#"{"denoise":{"mode":"chroma_only","image_alignment":"off"}}"#)
                 .expect("старый формат с одним полем mode совместим");
+        assert_eq!(legacy_single.denoise.policy, DenoisePolicySetting::Auto);
+        assert_eq!(legacy_single.denoise.auto_preset, AutoDenoisePresetSetting::Balanced);
         assert_eq!(legacy_single.denoise.preview_mode, DenoiseModeSetting::ChromaOnly5x5);
         assert_eq!(legacy_single.denoise.photo_mode, DenoiseModeSetting::Bilateral3x3);
         assert_eq!(legacy_single.denoise.image_alignment, ImageAlignmentSetting::Off);
+        assert_eq!(legacy_single.denoise.hot_pixels, DenoiseLayerToggle::On);
 
+        assert_eq!(SettingItem::DenoisePolicy.apply_moment(), ApplyMoment::Immediately);
+        assert_eq!(SettingItem::DenoiseAutoPreset.apply_moment(), ApplyMoment::Immediately);
         assert_eq!(SettingItem::DenoisePreviewMode.apply_moment(), ApplyMoment::Immediately);
         assert_eq!(SettingItem::DenoisePhotoMode.apply_moment(), ApplyMoment::NextShot);
         assert_eq!(
             SettingItem::DenoiseImageAlignment.apply_moment(),
             ApplyMoment::Immediately
+        );
+        assert_eq!(SettingItem::DenoiseHotPixels.apply_moment(), ApplyMoment::Immediately);
+        assert_eq!(SettingItem::DenoiseTemporal.apply_moment(), ApplyMoment::Immediately);
+        assert_eq!(SettingItem::DenoiseSpatial.apply_moment(), ApplyMoment::Immediately);
+        assert_eq!(
+            SettingChange::DenoisePolicy(DenoisePolicySetting::Manual).item(),
+            SettingItem::DenoisePolicy
+        );
+        assert_eq!(
+            SettingChange::DenoiseAutoPreset(AutoDenoisePresetSetting::Eco).item(),
+            SettingItem::DenoiseAutoPreset
         );
         assert_eq!(
             SettingChange::DenoisePreviewMode(DenoiseModeSetting::ChromaOnly5x5).item(),

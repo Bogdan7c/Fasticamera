@@ -30,7 +30,9 @@ fn product_reading() -> Reading {
         suppression: GpuWorkSuppression::NONE,
         look: std::sync::Arc::new(look_contract::LookSettings::NEUTRAL),
         tone_base: look_contract::ToneBaseModel::Agx,
+        denoise_configured_mode: render_loop::config::ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3,
         denoise_effective_mode: render_loop::config::ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3,
+        denoise_policy: render_loop::config::ViewfinderDenoisePolicy::default(),
         denoise_alignment: render_loop::config::ViewfinderDenoiseAlignment::GyroAndImage,
         isp_dispatch: Some(gpu_time(2.0)),
         frame_total: Some(gpu_time(3.0)),
@@ -670,5 +672,61 @@ fn denoise_submode_window_accepts_exact_mode_and_alignment_and_rejects_mismatch(
     };
     run_window(&mut wrong_align, stale_align_reading, (0, 500, 0), (0, 800, 0), None);
     let closed = wrong_align.finish(quiet_thermal()).expect("окно закрыто");
+    assert_eq!(mismatches_of(&closed), vec![StateMismatch::DenoiseState]);
+}
+
+#[test]
+fn auto_daylight_bypass_window_accepts_auto_bypassed_effective_off_while_rejecting_manual_policy() {
+    use render_loop::config::{
+        AutoPolicyPreset, ViewfinderDenoiseAlignment, ViewfinderDenoiseManualLayers, ViewfinderDenoiseMode,
+        ViewfinderDenoisePolicy,
+    };
+
+    let mut auto_off_window = observer(
+        StageBudgetRowSetting::DenoiseAutoDaylightBypass,
+        StageSetting::Off,
+        StageBudgetSurface::PhotoScreen,
+    );
+    let auto_bypassed_reading = Reading {
+        denoise_configured_mode: ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3,
+        denoise_effective_mode: ViewfinderDenoiseMode::Off,
+        denoise_policy: ViewfinderDenoisePolicy::Auto {
+            preset: AutoPolicyPreset::Balanced,
+        },
+        denoise_alignment: ViewfinderDenoiseAlignment::GyroAndImage,
+        ..product_reading()
+    };
+    run_window(
+        &mut auto_off_window,
+        auto_bypassed_reading,
+        (0, 500, 0),
+        (0, 800, 0),
+        None,
+    );
+    let closed = auto_off_window.finish(quiet_thermal()).expect("окно закрыто");
+    assert_eq!(closed.condition.refusal, None);
+
+    let mut stale_manual_window = observer(
+        StageBudgetRowSetting::DenoiseAutoDaylightBypass,
+        StageSetting::Off,
+        StageBudgetSurface::PhotoScreen,
+    );
+    let stale_manual_reading = Reading {
+        denoise_configured_mode: ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3,
+        denoise_effective_mode: ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3,
+        denoise_policy: ViewfinderDenoisePolicy::Manual {
+            layers: ViewfinderDenoiseManualLayers::ALL_ON,
+        },
+        denoise_alignment: ViewfinderDenoiseAlignment::GyroAndImage,
+        ..product_reading()
+    };
+    run_window(
+        &mut stale_manual_window,
+        stale_manual_reading,
+        (0, 500, 0),
+        (0, 800, 0),
+        None,
+    );
+    let closed = stale_manual_window.finish(quiet_thermal()).expect("окно закрыто");
     assert_eq!(mismatches_of(&closed), vec![StateMismatch::DenoiseState]);
 }

@@ -223,4 +223,45 @@ fn denoise_settings_map_total_to_render_loop_and_still_vocabularies() {
     let default_cfg = denoise_config_of(DenoiseSettings::default());
     assert_eq!(default_cfg.mode, ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3);
     assert_eq!(default_cfg.alignment, ViewfinderDenoiseAlignment::GyroAndImage);
+    assert_eq!(
+        default_cfg.policy,
+        render_loop::config::ViewfinderDenoisePolicy::Auto {
+            preset: render_loop::config::AutoPolicyPreset::Balanced,
+        }
+    );
+
+    let manual = DenoiseSettings {
+        policy: settings_contract::DenoisePolicySetting::Manual,
+        hot_pixels: settings_contract::DenoiseLayerToggle::Off,
+        temporal: settings_contract::DenoiseLayerToggle::On,
+        image_alignment: ImageAlignmentSetting::Off,
+        spatial: settings_contract::DenoiseLayerToggle::Off,
+        ..DenoiseSettings::default()
+    };
+    let manual_cfg = denoise_config_of(manual);
+    assert_eq!(
+        manual_cfg.policy,
+        render_loop::config::ViewfinderDenoisePolicy::Manual {
+            layers: render_loop::config::ViewfinderDenoiseManualLayers {
+                hot_pixels: render_loop::config::ViewfinderDenoiseLayerToggle::Off,
+                temporal: render_loop::config::ViewfinderDenoiseLayerToggle::On,
+                alignment: render_loop::config::ViewfinderDenoiseLayerToggle::Off,
+                spatial: render_loop::config::ViewfinderDenoiseLayerToggle::Off,
+            }
+        }
+    );
+    let still_manual = still_denoise_plan_of(manual);
+    assert_eq!(still_manual.policy, still_contract::denoise::StillDenoisePolicy::Manual);
+    assert_eq!(
+        still_manual.hot_pixels,
+        still_contract::denoise::StillDenoiseLayerToggle::Off
+    );
+    assert_eq!(
+        still_manual.temporal,
+        still_contract::denoise::StillDenoiseLayerToggle::On
+    );
+    assert_eq!(
+        still_manual.spatial,
+        still_contract::denoise::StillDenoiseLayerToggle::Off
+    );
 }

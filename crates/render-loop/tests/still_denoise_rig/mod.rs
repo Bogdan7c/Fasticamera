@@ -44,7 +44,9 @@ use render_loop::vulkan_backend::VulkanDisplayBackend;
 use shell_contract::clock::MonotonicNanos;
 use shell_contract::motion::MotionSource;
 use shell_contract::orientation::DeviceOrientation;
-use still_contract::denoise::{DngOutputMode, StillDenoiseAlignment, StillDenoiseMode, StillDenoisePlan};
+use still_contract::denoise::{
+    DngOutputMode, StillDenoiseAlignment, StillDenoiseMode, StillDenoisePlan, StillDenoisePolicy,
+};
 use still_contract::develop::{DevelopEvent, PrimaryTarget, PrimaryTargetOffer};
 use still_contract::plan::{FrameSelection, PrimaryFormat, RawOutput, ShutterPress, StillId, StillOutputs, StillPlan};
 use still_contract::shot::{StillFrameFacts, StillRotation};
@@ -129,7 +131,9 @@ pub fn still_plan(
         denoise: StillDenoisePlan {
             mode: denoise_mode,
             alignment,
+            policy: StillDenoisePolicy::Manual,
             runup_frames,
+            ..Default::default()
         },
     }
 }
@@ -163,6 +167,7 @@ impl StillDenoiseRig {
                 denoise: ViewfinderDenoiseConfig {
                     mode: vf_mode,
                     alignment: ViewfinderDenoiseAlignment::GyroAndImage,
+                    ..ViewfinderDenoiseConfig::default()
                 },
                 ..ViewfinderConfig::default()
             },

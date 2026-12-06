@@ -3,10 +3,11 @@
 //! Галочка всегда следует **снимку**, а не нажатию: нажатие только просит владельца изменить значение.
 
 use settings_contract::{
-    ALLOWED_TIMER_SECONDS, AppSettings, ApplyMoment, DenoiseModeSetting, DngModeSetting, EncoderQuality, EvRange,
-    EvStep, FlickerProtection, LensShadingSetting, LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting,
-    MediaFolder, MeteringOwner, PhotoFormat, SeriesLength, SettingChange, SettingItem, ShadingStrength, StartupPreset,
-    ThumbSide, TimerSeconds, TimerSlotsDraft, UserPresetKey, WhiteFollowSpeed, WhiteOnReturn,
+    ALLOWED_TIMER_SECONDS, AppSettings, ApplyMoment, AutoDenoisePresetSetting, DenoiseModeSetting,
+    DenoisePolicySetting, DngModeSetting, EncoderQuality, EvRange, EvStep, FlickerProtection, LensShadingSetting,
+    LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting, MediaFolder, MeteringOwner, PhotoFormat,
+    SeriesLength, SettingChange, SettingItem, ShadingStrength, StartupPreset, ThumbSide, TimerSeconds, TimerSlotsDraft,
+    UserPresetKey, WhiteFollowSpeed, WhiteOnReturn,
 };
 
 use super::content::{GroupContent, RowContent, RowIntent};
@@ -289,6 +290,36 @@ pub(super) fn choice_groups(inputs: &PageInputs<'_>, item: SettingItem) -> Vec<G
                 .collect();
             single_group(rows, footnote_of(inputs, item, &footnotes.series_length))
         }
+        SettingItem::DenoisePolicy => {
+            let rows = [DenoisePolicySetting::Auto, DenoisePolicySetting::Manual]
+                .into_iter()
+                .map(|policy| {
+                    option_row(
+                        labels::denoise_policy_name(values, policy),
+                        settings.denoise.policy == policy,
+                        SettingChange::DenoisePolicy(policy),
+                    )
+                })
+                .collect();
+            single_group(rows, footnote_of(inputs, item, &footnotes.denoise_policy))
+        }
+        SettingItem::DenoiseAutoPreset => {
+            let rows = [
+                AutoDenoisePresetSetting::Balanced,
+                AutoDenoisePresetSetting::Quality,
+                AutoDenoisePresetSetting::Eco,
+            ]
+            .into_iter()
+            .map(|preset| {
+                option_row(
+                    labels::denoise_auto_preset_name(values, preset),
+                    settings.denoise.auto_preset == preset,
+                    SettingChange::DenoiseAutoPreset(preset),
+                )
+            })
+            .collect();
+            single_group(rows, footnote_of(inputs, item, &footnotes.denoise_auto_preset))
+        }
         SettingItem::DenoisePreviewMode => {
             let rows = DenoiseModeSetting::ALL
                 .into_iter()
@@ -325,7 +356,10 @@ pub(super) fn choice_groups(inputs: &PageInputs<'_>, item: SettingItem) -> Vec<G
         | SettingItem::Grid
         | SettingItem::Level
         | SettingItem::Haptics
-        | SettingItem::DenoiseImageAlignment => Vec::new(),
+        | SettingItem::DenoiseHotPixels
+        | SettingItem::DenoiseTemporal
+        | SettingItem::DenoiseImageAlignment
+        | SettingItem::DenoiseSpatial => Vec::new(),
     }
 }
 

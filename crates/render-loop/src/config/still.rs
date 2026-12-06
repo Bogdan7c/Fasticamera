@@ -22,13 +22,18 @@ pub const MAX_FLASH_LIT_SAMPLE_STRIDE_CELLS: u32 = 256;
 /// Наибольшая длина разбега шумодава снимка по кольцу, кадров.
 pub const MAX_STILL_DENOISE_RUNUP_FRAMES: u32 = 12;
 
-/// Настройки шумодава снимка (`still.denoise`, сессия 10 `denoise`, DN8).
+/// Настройки шумодава снимка (`still.denoise`, сессия 10 / 10c `denoise`, DN8, DN120).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct StillDenoiseConfig {
-    /// Сколько предшествующих кадров кольца прогнать до выбранного кадра (0 = без разбега).
-    /// Решение владельца: фиксированно 4 кадра разбега (N = 5 всего), без ручек в UI.
+    /// Сколько предшествующих кадров кольца прогнать до выбранного кадра для одиночного фото (`StillSingle`, DN107/DN118).
     pub runup_frames: u32,
+    /// Сколько предшествующих кадров прогнать при быстрой серии (`StillBurst`, DN120). По умолчанию `0`.
+    pub burst_runup_frames: u32,
+    /// Интервал между нажатиями затвора (мс), при котором следующий снимок считается частью быстрой серии `StillBurst`.
+    pub burst_window_ms: u32,
+    /// На сколько мс уводить видоискатель в bypass (`dp_split`) при активной быстрой серии `StillBurst`.
+    pub burst_viewfinder_bypass_ms: u32,
     /// Сколько ждать одного шага GPU шумодава (разбег или финальный кадр), мс.
     pub denoise_step_timeout_ms: u32,
 }
@@ -37,6 +42,9 @@ impl Default for StillDenoiseConfig {
     fn default() -> Self {
         Self {
             runup_frames: 4,
+            burst_runup_frames: 0,
+            burst_window_ms: 350,
+            burst_viewfinder_bypass_ms: 1_500,
             denoise_step_timeout_ms: 5_000,
         }
     }
@@ -51,6 +59,30 @@ impl StillDenoiseConfig {
                 value: self.runup_frames,
                 min: 0,
                 max: MAX_STILL_DENOISE_RUNUP_FRAMES,
+            });
+        }
+        if self.burst_runup_frames > MAX_STILL_DENOISE_RUNUP_FRAMES {
+            return Err(StillConfigError::OutOfRange {
+                field: "denoise.burst_runup_frames",
+                value: self.burst_runup_frames,
+                min: 0,
+                max: MAX_STILL_DENOISE_RUNUP_FRAMES,
+            });
+        }
+        if self.burst_window_ms > MAX_STILL_WAIT_MS {
+            return Err(StillConfigError::OutOfRange {
+                field: "denoise.burst_window_ms",
+                value: self.burst_window_ms,
+                min: 0,
+                max: MAX_STILL_WAIT_MS,
+            });
+        }
+        if self.burst_viewfinder_bypass_ms > MAX_STILL_WAIT_MS {
+            return Err(StillConfigError::OutOfRange {
+                field: "denoise.burst_viewfinder_bypass_ms",
+                value: self.burst_viewfinder_bypass_ms,
+                min: 0,
+                max: MAX_STILL_WAIT_MS,
             });
         }
         if self.denoise_step_timeout_ms == 0 || self.denoise_step_timeout_ms > MAX_STILL_WAIT_MS {

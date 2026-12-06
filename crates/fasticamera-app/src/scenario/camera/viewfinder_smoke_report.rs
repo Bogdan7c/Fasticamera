@@ -150,12 +150,19 @@ pub fn viewfinder_summary(config: &ViewfinderSmokeConfig, observation: &Viewfind
     summary
 }
 
-/// Компактный отчёт живого шумодава видоискателя (сессия 09) для `FASTICAMERA_DETAIL`.
+/// Компактный отчёт живого шумодава видоискателя (сессии 09, 10c) для `FASTICAMERA_DETAIL`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ViewfinderDenoiseReport {
     pub configured_mode: &'static str,
     pub effective_mode: &'static str,
     pub configured_alignment: &'static str,
+    pub policy: String,
+    pub policy_state: &'static str,
+    pub vram_retained_in_bypass: bool,
+    pub frames_bypassed_auto_daylight: u64,
+    pub frames_bypassed_burst: u64,
+    pub last_iso: Option<u32>,
+    pub last_shadow_fraction: Option<f32>,
     pub denoise_gpu_bytes: u64,
     pub alignment_gpu_bytes: u64,
     pub frames_folded: u64,
@@ -173,6 +180,9 @@ pub struct ViewfinderDenoiseReport {
 
 impl ViewfinderDenoiseReport {
     pub fn of(diag: &ViewfinderDenoiseDiagnostics) -> Self {
+        use denoise_model::ViewfinderPolicyState;
+        use render_loop::config::ViewfinderDenoisePolicy;
+
         let mode_name = |mode: ViewfinderDenoiseMode| match mode {
             ViewfinderDenoiseMode::Off => "off",
             ViewfinderDenoiseMode::Bilateral5x5 => "bilateral_5x5",
@@ -184,10 +194,27 @@ impl ViewfinderDenoiseReport {
             ViewfinderDenoiseAlignment::GyroAndImage => "gyro_and_image",
             ViewfinderDenoiseAlignment::GyroOnly => "gyro_only",
         };
+        let policy_name = match diag.policy {
+            ViewfinderDenoisePolicy::Auto { preset } => format!("auto:{preset:?}").to_lowercase(),
+            ViewfinderDenoisePolicy::Manual { .. } => "manual".to_owned(),
+        };
+        let state_name = match diag.policy_state {
+            ViewfinderPolicyState::Active => "active",
+            ViewfinderPolicyState::DaylightBypass => "daylight_bypass",
+            ViewfinderPolicyState::BurstBypass => "burst_bypass",
+            ViewfinderPolicyState::ManualOff => "manual_off",
+        };
         Self {
             configured_mode: mode_name(diag.configured_mode),
             effective_mode: mode_name(diag.effective_mode),
             configured_alignment: align_name(diag.configured_alignment),
+            policy: policy_name,
+            policy_state: state_name,
+            vram_retained_in_bypass: diag.vram_retained_in_bypass,
+            frames_bypassed_auto_daylight: diag.frames_bypassed_auto_daylight,
+            frames_bypassed_burst: diag.frames_bypassed_burst,
+            last_iso: diag.last_iso,
+            last_shadow_fraction: diag.last_shadow_fraction,
             denoise_gpu_bytes: diag.denoise_gpu_bytes,
             alignment_gpu_bytes: diag.alignment_gpu_bytes,
             frames_folded: diag.frames_folded,

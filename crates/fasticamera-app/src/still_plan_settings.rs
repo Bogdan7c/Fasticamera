@@ -49,6 +49,7 @@ impl Default for StillPlanSettings {
                 mode: StillDenoiseMode::Bilateral3x3,
                 alignment: StillDenoiseAlignment::GyroAndImage,
                 runup_frames: None,
+                ..StillDenoisePlan::default()
             },
         }
     }

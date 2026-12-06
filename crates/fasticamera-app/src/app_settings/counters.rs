@@ -39,6 +39,8 @@ pub struct SettingsCounters {
     pub lens_shading: DeliveryCounters,
     /// Доставка режима шумодава видоискателя рендеру.
     pub denoise_mode: DeliveryCounters,
+    /// Доставка политики и слоёв шумодава видоискателя рендеру.
+    pub denoise_policy: DeliveryCounters,
     /// Доставка политики совмещения кадров по картинке рендеру.
     pub denoise_alignment: DeliveryCounters,
     /// Доставка паузы потока камеры движку.

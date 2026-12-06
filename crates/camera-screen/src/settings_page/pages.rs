@@ -306,38 +306,91 @@ pub(super) fn main_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
     groups
 }
 
-/// Страница «Denoise»: раздельные режимы превью/видео и снимка + переключатель совмещения.
+/// Страница «Denoise» (`DN121`): Policy (`Auto`/`Manual`), пресет в `Auto`, раздельные режимы превью и фото,
+/// и либо условный `Image alignment` (`Auto`), либо 4 независимых тумблера слоёв (`Manual`).
 pub(super) fn denoise_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
+    use settings_contract::{DenoiseLayerToggle, DenoisePolicySetting};
+
     let text = &inputs.config.text;
     let denoise = inputs.settings.denoise;
     let values = &text.values;
     let items = &text.items;
-    let mut groups = vec![group(
-        &text.groups.denoise,
-        vec![
-            choice_row(
-                SettingItem::DenoisePreviewMode,
-                &items.denoise_preview_mode,
-                labels::denoise_mode_name(values, denoise.preview_mode).to_owned(),
-            ),
-            choice_row(
-                SettingItem::DenoisePhotoMode,
-                &items.denoise_photo_mode,
-                labels::denoise_mode_name(values, denoise.photo_mode).to_owned(),
-            ),
-        ],
-        None,
+
+    let mut policy_rows = vec![choice_row(
+        SettingItem::DenoisePolicy,
+        &items.denoise_policy,
+        labels::denoise_policy_name(values, denoise.policy).to_owned(),
     )];
-    if denoise.any_mode_enabled() {
-        groups.push(GroupContent {
+    if denoise.policy == DenoisePolicySetting::Auto {
+        policy_rows.push(choice_row(
+            SettingItem::DenoiseAutoPreset,
+            &items.denoise_auto_preset,
+            labels::denoise_auto_preset_name(values, denoise.auto_preset).to_owned(),
+        ));
+    }
+
+    let mut groups = vec![
+        group(&text.groups.denoise, policy_rows, None),
+        GroupContent {
             caption: None,
-            rows: vec![switch_row(
-                &items.denoise_image_alignment,
-                denoise.image_alignment == ImageAlignmentSetting::On,
-                ToggleTarget::DenoiseImageAlignment,
-            )],
+            rows: vec![
+                choice_row(
+                    SettingItem::DenoisePreviewMode,
+                    &items.denoise_preview_mode,
+                    labels::denoise_mode_name(values, denoise.preview_mode).to_owned(),
+                ),
+                choice_row(
+                    SettingItem::DenoisePhotoMode,
+                    &items.denoise_photo_mode,
+                    labels::denoise_mode_name(values, denoise.photo_mode).to_owned(),
+                ),
+            ],
             footnote: None,
-        });
+        },
+    ];
+
+    match denoise.policy {
+        DenoisePolicySetting::Auto => {
+            if denoise.any_mode_enabled() {
+                groups.push(GroupContent {
+                    caption: None,
+                    rows: vec![switch_row(
+                        &items.denoise_image_alignment,
+                        denoise.image_alignment == ImageAlignmentSetting::On,
+                        ToggleTarget::DenoiseImageAlignment,
+                    )],
+                    footnote: None,
+                });
+            }
+        }
+        DenoisePolicySetting::Manual => {
+            groups.push(group(
+                &text.groups.denoise_layers,
+                vec![
+                    switch_row(
+                        &items.denoise_hot_pixels,
+                        denoise.hot_pixels == DenoiseLayerToggle::On,
+                        ToggleTarget::DenoiseHotPixels,
+                    ),
+                    switch_row(
+                        &items.denoise_temporal,
+                        denoise.temporal == DenoiseLayerToggle::On,
+                        ToggleTarget::DenoiseTemporal,
+                    ),
+                    switch_row(
+                        &items.denoise_image_alignment,
+                        denoise.image_alignment == ImageAlignmentSetting::On,
+                        ToggleTarget::DenoiseImageAlignment,
+                    ),
+                    switch_row(
+                        &items.denoise_spatial,
+                        denoise.spatial == DenoiseLayerToggle::On,
+                        ToggleTarget::DenoiseSpatial,
+                    ),
+                ],
+                None,
+            ));
+        }
     }
     groups
 }

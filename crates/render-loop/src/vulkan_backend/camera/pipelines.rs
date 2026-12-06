@@ -45,7 +45,9 @@ use super::placement::{PlaneSize, logical_target_size, resolve_destination};
 use super::viewfinder_stats::{
     DenoiseStats, FRAME_POINT_COMPOSE_DONE, FRAME_POINT_ISP_DONE, FRAME_POINT_START, FRAME_POINTS,
 };
-use crate::config::{ScopesConfig, UiOverlayConfig, ViewfinderDenoiseAlignment, ViewfinderDenoiseMode};
+use crate::config::{
+    ScopesConfig, UiOverlayConfig, ViewfinderDenoiseAlignment, ViewfinderDenoiseMode, ViewfinderDenoisePolicy,
+};
 use crate::viewfinder::{EffectivePlacement, ViewfinderMosaicPath};
 use crate::vulkan_backend::camera::denoise_runtime::ViewfinderDenoiseRuntime;
 
@@ -61,6 +63,7 @@ mod scope_pass;
 mod screen_tests;
 mod ui_pass;
 pub(in crate::vulkan_backend::camera) mod viewfinder_denoise;
+pub(in crate::vulkan_backend::camera) mod viewfinder_denoise_policy;
 
 pub use frame_target::FrameTarget;
 pub use held::ShowFrameAs;
@@ -119,6 +122,7 @@ pub struct NewIspFrame<'a> {
     /// Каким путём мозаика идёт в ISP (`Fused` — слитый проход, `CleanedMosaic` — через передний проход).
     pub mosaic_path: ViewfinderMosaicPath,
     /// Эффективный режим шумодава видоискателя (учитывает подавление стадии замером бюджета).
+    #[allow(dead_code)]
     pub denoise_mode: ViewfinderDenoiseMode,
     /// Предварительно решённый план сетки превью (для `CleanedMosaic + ScreenSize`; `None` на `Fused` и `FullSensor`).
     pub preview_plan: Option<PreviewGridPlan>,
@@ -230,9 +234,28 @@ impl CameraPipelines {
         })
     }
 
-    /// Синхронизирует живые ресурсы шумодава и гироскопа с действующими настройками.
-    pub fn sync_denoise_mode(&mut self, mode: ViewfinderDenoiseMode, alignment: ViewfinderDenoiseAlignment) {
-        self.mosaic_path.sync_denoise_mode(mode, alignment);
+    /// Синхронизирует живые ресурсы шумодава, политики и гироскопа с действующими настройками.
+    pub fn sync_denoise_mode(
+        &mut self,
+        mode: ViewfinderDenoiseMode,
+        alignment: ViewfinderDenoiseAlignment,
+        policy: ViewfinderDenoisePolicy,
+    ) {
+        self.mosaic_path.sync_denoise_mode(mode, alignment, policy);
+    }
+
+    /// Обновляет сводку глубоких теней для авто-политики из готовой статистики кадра.
+    pub fn note_denoise_awb_statistics(
+        &mut self,
+        statistics: &isp_model::statistics::AwbStatistics,
+        luminance: isp_model::exposure::LuminanceWeights,
+    ) {
+        self.mosaic_path.note_denoise_awb_statistics(statistics, luminance);
+    }
+
+    /// Включает или продлевает временный bypass видоискателя при быстрой серии фото (`StillBurst`).
+    pub fn notify_still_burst_bypass(&mut self, now: std::time::Instant) {
+        self.mosaic_path.notify_still_burst_bypass(now);
     }
 
     /// Кольцо живой подписки гироскопа видоискателя (`None`, если шумодав выключен или датчик не запущен).
@@ -240,7 +263,11 @@ impl CameraPipelines {
         self.mosaic_path.denoise_gyro_ring()
     }
 
-    /// Готовит движение и факты шумодава до записи командного буфера кадра.
+    /// Готовит политику, движение и факты шумодава до записи командного буфера кадра.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "готовит политику, движение и факты шумодава до записи кадра"
+    )]
     pub fn prepare_denoise_frame(
         &mut self,
         geometry: ViewfinderGeometry,
@@ -249,9 +276,10 @@ impl CameraPipelines {
         passport: &camera_contract::frame_passport::RawFramePassport,
         mode: ViewfinderDenoiseMode,
         alignment: ViewfinderDenoiseAlignment,
+        policy: ViewfinderDenoisePolicy,
     ) {
         self.mosaic_path
-            .prepare_denoise_frame(geometry, preview_plan, stream_gen, passport, mode, alignment);
+            .prepare_denoise_frame(geometry, preview_plan, stream_gen, passport, mode, alignment, policy);
     }
 
     /// Фиксирует успешный сабмит кадра для шумодава и опорной пирамиды.

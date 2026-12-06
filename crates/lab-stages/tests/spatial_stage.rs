@@ -34,6 +34,7 @@ use isp_vulkan::saturation::{
     Raw10Frame, SensorNoiseLevels, SequenceConfig, SequenceExposure, SequenceNoise, SequenceScene, synthesize_sequence,
 };
 use lab_stages::stages::hot_pixels;
+use lab_stages::stages::spatial::common_knobs::LUMA_STRENGTH;
 use lab_stages::stages::spatial::{bilateral, chroma_half};
 use lab_stages::stages::temporal::common_knobs::ALIGNMENT;
 use lab_stages::stages::temporal::noise_check;
@@ -261,8 +262,10 @@ fn spatial_stages_work_both_alone_and_chained_after_anchored_temporal() {
         if spatial_id == bilateral::STAGE.id {
             assert!(rmse(&single_out, &clean_plane) < rmse_raw * 0.75);
         } else {
-            // Для `chroma_half` зелёные G1/G2 (`(x + y) % 2 == 1`) нетронуты, а цветоразностный
-            // шум (`R`/`B` против `G`) заметно падает.
+            // Для `chroma_half` по Smart Chroma (DN117) проверяем оба режима на `SingleFrame` (`n_eff = 1`):
+            // 1) при default `luma_strength = 1.0` падает и цветоразностный (`R`/`B`), и общий яркостный шум;
+            // 2) при `luma_strength = 0.0` зелёные G1/G2 (`(x + y) % 2 == 1`) нетронуты бит-в-бит,
+            //    а цветоразностный шум (`R`/`B`) заметно падает.
             let rb_rmse = |plane: &[f32]| {
                 let mut sum = 0.0_f64;
                 let mut n = 0usize;
@@ -279,15 +282,31 @@ fn spatial_stages_work_both_alone_and_chained_after_anchored_temporal() {
                 }
                 (sum / n as f64).sqrt()
             };
+            assert!(rb_rmse(&single_out) < rb_rmse(&raw_plane) * 0.85);
+            assert!(rmse(&single_out, &clean_plane) < rmse_raw * 0.85);
+
+            let mut chroma_only_set = set.clone();
+            chroma_only_set.set_knob(spatial_id, LUMA_STRENGTH.id, 0.0).unwrap();
+            chain.apply(&chroma_only_set);
+            let chroma_only_out = run_chain_frame(
+                &context,
+                &mut front,
+                &mut chain,
+                &isp,
+                &stream,
+                &frames[0],
+                2,
+                Some(ready_noise()),
+            );
             for y in 0..HEIGHT as usize {
                 for x in 0..WIDTH as usize {
                     if !(x + y).is_multiple_of(2) {
                         let idx = y * WIDTH as usize + x;
-                        assert_eq!(single_out[idx].to_bits(), raw_plane[idx].to_bits());
+                        assert_eq!(chroma_only_out[idx].to_bits(), raw_plane[idx].to_bits());
                     }
                 }
             }
-            assert!(rb_rmse(&single_out) < rb_rmse(&raw_plane) * 0.85);
+            assert!(rb_rmse(&chroma_only_out) < rb_rmse(&raw_plane) * 0.85);
         }
 
         // 2. Полная связка: hot_pixels -> temporal_noise_check (Anchored, штатив) -> spatial_*.

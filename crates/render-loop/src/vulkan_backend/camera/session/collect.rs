@@ -30,6 +30,9 @@ impl CameraSession {
                         Some(slot_frame) => {
                             // Сначала потребители (по ссылке), затем публикация: статистика уходит и ленте.
                             self.route_statistics(&slot_frame, &statistics);
+                            if slot_frame.light.feeds_viewfinder_smoothing() {
+                                pipelines.note_denoise_awb_statistics(&statistics, slot_frame.luminance);
+                            }
                             self.awb_feed.publish(slot_frame.identity, statistics);
                             self.viewfinder.counters_mut().statistics_published += 1;
                         }

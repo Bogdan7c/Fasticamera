@@ -279,6 +279,7 @@ impl VulkanDisplayBackend {
                 gpu_work_suppression: crate::viewfinder::GpuWorkSuppression::NONE,
                 denoise_mode: config.viewfinder.denoise.mode,
                 denoise_alignment: config.viewfinder.denoise.alignment,
+                denoise_policy: config.viewfinder.denoise.policy,
             }
         });
         let viewfinder_stats = Some(ViewfinderStats::new(config.viewfinder.gpu_time_window_frames));
@@ -688,7 +689,15 @@ impl DisplayBackend for VulkanDisplayBackend {
                     still.refuse_begin_without_surface(begin);
                     StillCommandOutcome::Accepted
                 }
-                command => still.apply_command(command),
+                command => {
+                    let outcome = still.apply_command(command);
+                    if still.take_burst_viewfinder_bypass()
+                        && let Some(display) = self.attached.as_mut()
+                    {
+                        display.notify_still_burst_bypass(std::time::Instant::now());
+                    }
+                    outcome
+                }
             },
             None => StillCommandOutcome::unsupported(command),
         }

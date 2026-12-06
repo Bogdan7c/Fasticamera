@@ -110,8 +110,8 @@ fn develop_failure_becomes_still_failure_with_text() {
 #[test]
 fn denoise_plan_defaults_match_locked_session10_contract() {
     use still_contract::denoise::{
-        DngOutputMode, DngSampleState, StillDenoiseAlignment, StillDenoiseMode, StillDenoisePlan, StillRunupOutcome,
-        StillRunupSkipReason,
+        DngOutputMode, DngSampleState, StillDenoiseAlignment, StillDenoiseLayerToggle, StillDenoiseMode,
+        StillDenoisePlan, StillDenoisePolicy, StillRunupOutcome, StillRunupSkipReason,
     };
 
     let plan = StillDenoisePlan::default();
@@ -119,11 +119,33 @@ fn denoise_plan_defaults_match_locked_session10_contract() {
     assert_eq!(plan.alignment, StillDenoiseAlignment::GyroAndImage);
     assert_eq!(plan.runup_frames, None);
     assert!(!plan.mode.is_enabled());
+    assert!(!plan.is_any_layer_active());
+
+    let manual_with_mode_off = StillDenoisePlan {
+        mode: StillDenoiseMode::Off,
+        policy: StillDenoisePolicy::Manual,
+        hot_pixels: StillDenoiseLayerToggle::On,
+        temporal: StillDenoiseLayerToggle::On,
+        spatial: StillDenoiseLayerToggle::On,
+        ..StillDenoisePlan::default()
+    };
+    assert!(!manual_with_mode_off.is_any_layer_active());
+
+    let manual_temporal_only = StillDenoisePlan {
+        mode: StillDenoiseMode::ChromaOnlyHalfRes3x3,
+        policy: StillDenoisePolicy::Manual,
+        hot_pixels: StillDenoiseLayerToggle::On,
+        temporal: StillDenoiseLayerToggle::On,
+        spatial: StillDenoiseLayerToggle::Off,
+        ..StillDenoisePlan::default()
+    };
+    assert!(manual_temporal_only.is_any_layer_active());
 
     let bilateral = StillDenoisePlan {
         mode: StillDenoiseMode::Bilateral5x5,
         alignment: StillDenoiseAlignment::GyroOnly,
         runup_frames: Some(4),
+        ..StillDenoisePlan::default()
     };
     assert!(bilateral.mode.is_enabled());
     assert_eq!(bilateral.runup_frames, Some(4));

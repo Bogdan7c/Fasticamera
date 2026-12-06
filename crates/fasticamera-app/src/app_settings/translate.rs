@@ -11,15 +11,19 @@ use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority, Mains
 use camera_core::three_a_own::FlickerPolicy;
 use camera_core::white::{WhiteFollowSpeed as EngineFollowSpeed, WhiteResumeRule};
 use render_loop::config::{
-    LensShadingMode, ViewfinderDenoiseAlignment, ViewfinderDenoiseConfig, ViewfinderDenoiseMode,
+    DenoisePolicyConfig, LensShadingMode, ViewfinderDenoiseAlignment, ViewfinderDenoiseConfig,
+    ViewfinderDenoiseLayerToggle, ViewfinderDenoiseManualLayers, ViewfinderDenoiseMode, ViewfinderDenoisePolicy,
     ViewfinderLensShadingConfig, lens_shading_control_of,
 };
 use settings_contract::{
-    AppSettings, DenoiseModeSetting, DenoiseSettings, DngModeSetting, FlickerProtection, FrontMirror,
-    ImageAlignmentSetting, LensShadingSetting, LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting,
-    MeteringOwner, WhiteFollowSpeed, WhiteOnReturn,
+    AppSettings, AutoDenoisePresetSetting, DenoiseLayerToggle, DenoiseModeSetting, DenoisePolicySetting,
+    DenoiseSettings, DngModeSetting, FlickerProtection, FrontMirror, ImageAlignmentSetting, LensShadingSetting,
+    LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting, MeteringOwner, WhiteFollowSpeed, WhiteOnReturn,
 };
-use still_contract::denoise::{DngOutputMode, StillDenoiseAlignment, StillDenoiseMode, StillDenoisePlan};
+use still_contract::denoise::{
+    DngOutputMode, StillDenoiseAlignment, StillDenoiseLayerToggle, StillDenoiseMode, StillDenoisePlan,
+    StillDenoisePolicy,
+};
 use still_contract::lens_shading::{PlannedLensShading, PlannedShadingStrength};
 use still_contract::media_path::MediaRelativePath;
 use still_contract::mirror::StillMirror;
@@ -194,11 +198,31 @@ pub fn still_denoise_alignment_of(alignment: ImageAlignmentSetting) -> StillDeno
     }
 }
 
+/// Переключатель политики снимка → словарь плана снимка.
+pub const fn still_denoise_policy_of(policy: DenoisePolicySetting) -> StillDenoisePolicy {
+    match policy {
+        DenoisePolicySetting::Auto => StillDenoisePolicy::Auto,
+        DenoisePolicySetting::Manual => StillDenoisePolicy::Manual,
+    }
+}
+
+/// Тумблер слоя шумодава → словарь плана снимка.
+pub const fn still_layer_toggle_of(toggle: DenoiseLayerToggle) -> StillDenoiseLayerToggle {
+    match toggle {
+        DenoiseLayerToggle::On => StillDenoiseLayerToggle::On,
+        DenoiseLayerToggle::Off => StillDenoiseLayerToggle::Off,
+    }
+}
+
 /// Живые настройки шумодава → план снимка на момент нажатия (`runup_frames` решает конфиг рендера).
 pub fn still_denoise_plan_of(settings: DenoiseSettings) -> StillDenoisePlan {
     StillDenoisePlan {
         mode: still_denoise_mode_of(settings.photo_mode),
         alignment: still_denoise_alignment_of(settings.image_alignment),
+        policy: still_denoise_policy_of(settings.policy),
+        hot_pixels: still_layer_toggle_of(settings.hot_pixels),
+        temporal: still_layer_toggle_of(settings.temporal),
+        spatial: still_layer_toggle_of(settings.spatial),
         runup_frames: None,
     }
 }
@@ -222,11 +246,44 @@ pub fn denoise_alignment_of(alignment: ImageAlignmentSetting) -> ViewfinderDenoi
     }
 }
 
+const fn vf_layer_toggle_of(toggle: DenoiseLayerToggle) -> ViewfinderDenoiseLayerToggle {
+    match toggle {
+        DenoiseLayerToggle::On => ViewfinderDenoiseLayerToggle::On,
+        DenoiseLayerToggle::Off => ViewfinderDenoiseLayerToggle::Off,
+    }
+}
+
+/// Политика и ручные слои шумодава человека → словарь рендера.
+pub const fn denoise_policy_of(settings: DenoiseSettings) -> ViewfinderDenoisePolicy {
+    match settings.policy {
+        DenoisePolicySetting::Auto => ViewfinderDenoisePolicy::Auto {
+            preset: match settings.auto_preset {
+                AutoDenoisePresetSetting::Balanced => render_loop::config::AutoPolicyPreset::Balanced,
+                AutoDenoisePresetSetting::Quality => render_loop::config::AutoPolicyPreset::Quality,
+                AutoDenoisePresetSetting::Eco => render_loop::config::AutoPolicyPreset::Eco,
+            },
+        },
+        DenoisePolicySetting::Manual => ViewfinderDenoisePolicy::Manual {
+            layers: ViewfinderDenoiseManualLayers {
+                hot_pixels: vf_layer_toggle_of(settings.hot_pixels),
+                temporal: vf_layer_toggle_of(settings.temporal),
+                alignment: match settings.image_alignment {
+                    ImageAlignmentSetting::On => ViewfinderDenoiseLayerToggle::On,
+                    ImageAlignmentSetting::Off => ViewfinderDenoiseLayerToggle::Off,
+                },
+                spatial: vf_layer_toggle_of(settings.spatial),
+            },
+        },
+    }
+}
+
 /// Полная секция `viewfinder.denoise` из настроек пользователя.
 pub fn denoise_config_of(settings: DenoiseSettings) -> ViewfinderDenoiseConfig {
     ViewfinderDenoiseConfig {
         mode: denoise_mode_of(settings.preview_mode),
         alignment: denoise_alignment_of(settings.image_alignment),
+        policy: denoise_policy_of(settings),
+        policy_thresholds: DenoisePolicyConfig::default(),
     }
 }
 

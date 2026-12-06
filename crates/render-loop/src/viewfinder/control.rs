@@ -112,6 +112,8 @@ pub enum ViewfinderCommand {
     SetDenoiseMode(ViewfinderDenoiseMode),
     /// Включение или отключение уточнения сдвигов по пирамиде картинки на ходу (`DN104`: `GyroAndImage / GyroOnly`).
     SetDenoiseAlignment(ViewfinderDenoiseAlignment),
+    /// Переключение политики и ручных слоёв шумодава на ходу (`DN113`, `DN119`, `DN121`).
+    SetDenoisePolicy(crate::config::ViewfinderDenoisePolicy),
 }
 
 /// Чем закончилась команда.

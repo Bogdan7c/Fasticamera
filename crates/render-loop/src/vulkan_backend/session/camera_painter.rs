@@ -22,12 +22,14 @@ pub(super) fn create_camera_painter(
     info: &gpu_vulkan::swapchain::DisplayTargetInfo,
     camera: CameraAttach<'_>,
 ) -> Result<Painter, AttachError> {
+    let mut denoise_runtime = camera.denoise_runtime;
+    denoise_runtime.policy_config = config.viewfinder.denoise.policy_thresholds;
     let mut pipelines = CameraPipelines::new(
         context,
         info,
         &config.viewfinder.isp,
         camera.settings.mosaic_path,
-        camera.denoise_runtime,
+        denoise_runtime,
         camera.initial_denoise_reset,
         &config.ui_overlay,
         &config.viewfinder.scopes,
@@ -38,6 +40,11 @@ pub(super) fn create_camera_painter(
             reason: error.to_string(),
         })
     })?;
+    pipelines.sync_denoise_mode(
+        camera.settings.effective_denoise_mode(),
+        camera.settings.denoise_alignment,
+        camera.settings.effective_denoise_policy(),
+    );
     // Подписи прибора идут на доску в связке белой (решения 326, 327): та же дорога до сессии показа, что у упоров.
     pipelines.attach_scope_labels_board(camera.white_balance.links.scope_labels.clone());
     let stats = camera

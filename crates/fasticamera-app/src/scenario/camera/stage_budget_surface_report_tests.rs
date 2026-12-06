@@ -309,6 +309,7 @@ fn the_longest_realistic_result_with_every_row_thermal_and_notes_still_fits_a_lo
                 | StageBudgetRowSetting::DenoiseBilateral3x3Align
                 | StageBudgetRowSetting::DenoiseChroma3x3Align
                 | StageBudgetRowSetting::DenoiseSpatialDelta
+                | StageBudgetRowSetting::DenoiseAutoDaylightBypass
         )
     };
     let is_look = |setting: StageBudgetRowSetting| matches!(setting, StageBudgetRowSetting::Look(_));

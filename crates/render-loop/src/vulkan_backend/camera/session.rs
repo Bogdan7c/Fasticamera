@@ -612,6 +612,10 @@ impl CameraSession {
 
     /// Счётчики видоискателя и «изображение актуально» по итогу принятого сабмита.
     fn note_submitted_viewfinder(&mut self, slot: usize, content: &Content, recorded: Recorded) {
+        let luminance = self.params.current().map_or(
+            isp_model::exposure::LuminanceWeights::new(0.2126, 0.7152, 0.0722),
+            |params| params.scene_luminance_weights(),
+        );
         let slot_frame = match (content, recorded) {
             (
                 Content::IspNew {
@@ -625,6 +629,7 @@ impl CameraSession {
             ) => Some(SlotFrame {
                 identity: *identity,
                 light: *light,
+                luminance,
                 statistics: *statistics,
                 exposure: *exposure,
             }),

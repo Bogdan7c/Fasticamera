@@ -1,5 +1,7 @@
-//! Конфигурация продуктового шумодава видоискателя (сессии `09`, `10a`, решения `DN102`–`DN105`, `DN114`).
+//! Конфигурация продуктового шумодава видоискателя (сессии `09`, `10a`, `10c`, решения `DN102`–`DN105`, `DN114`, `DN118`–`DN121`).
 
+pub use denoise_model::{AutoPolicyPreset, DenoisePolicyConfig, PolicyConfigError};
+use denoise_model::{DenoisePolicyMode, LayerState, ManualDenoiseLayers};
 use serde::{Deserialize, Serialize};
 
 /// Режим шумодава живого видоискателя (переключается на ходу без перезапуска потока).
@@ -37,14 +39,114 @@ pub enum ViewfinderDenoiseAlignment {
     GyroOnly,
 }
 
+/// Состояние отдельного слоя шумодава в конфигурации и командах видоискателя (`DN113`, `DN121`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewfinderDenoiseLayerToggle {
+    #[default]
+    On,
+    Off,
+}
+
+impl ViewfinderDenoiseLayerToggle {
+    /// Включён ли слой.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    /// Переводит в тип состояния слоя `denoise-model`.
+    pub const fn layer_state(self) -> LayerState {
+        match self {
+            Self::On => LayerState::Enabled,
+            Self::Off => LayerState::Disabled,
+        }
+    }
+}
+
+/// Набор ручных тумблеров 4 слоёв для режима `Manual` (`DN113`, `DN121`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ViewfinderDenoiseManualLayers {
+    pub hot_pixels: ViewfinderDenoiseLayerToggle,
+    pub temporal: ViewfinderDenoiseLayerToggle,
+    pub alignment: ViewfinderDenoiseLayerToggle,
+    pub spatial: ViewfinderDenoiseLayerToggle,
+}
+
+impl ViewfinderDenoiseManualLayers {
+    /// Все четыре слоя включены.
+    pub const ALL_ON: Self = Self {
+        hot_pixels: ViewfinderDenoiseLayerToggle::On,
+        temporal: ViewfinderDenoiseLayerToggle::On,
+        alignment: ViewfinderDenoiseLayerToggle::On,
+        spatial: ViewfinderDenoiseLayerToggle::On,
+    };
+
+    /// Все четыре слоя выключены.
+    pub const ALL_OFF: Self = Self {
+        hot_pixels: ViewfinderDenoiseLayerToggle::Off,
+        temporal: ViewfinderDenoiseLayerToggle::Off,
+        alignment: ViewfinderDenoiseLayerToggle::Off,
+        spatial: ViewfinderDenoiseLayerToggle::Off,
+    };
+}
+
+impl Default for ViewfinderDenoiseManualLayers {
+    fn default() -> Self {
+        Self::ALL_ON
+    }
+}
+
+/// Политика шумодава видоискателя (`Auto` с пресетом или `Manual` с ручными слоями).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ViewfinderDenoisePolicy {
+    Auto { preset: AutoPolicyPreset },
+    Manual { layers: ViewfinderDenoiseManualLayers },
+}
+
+impl Default for ViewfinderDenoisePolicy {
+    fn default() -> Self {
+        Self::Auto {
+            preset: AutoPolicyPreset::Balanced,
+        }
+    }
+}
+
+impl ViewfinderDenoisePolicy {
+    /// Переводит политику в модель `denoise-model`.
+    pub const fn to_model(self) -> DenoisePolicyMode {
+        match self {
+            Self::Auto { preset } => DenoisePolicyMode::Auto(preset),
+            Self::Manual { layers } => DenoisePolicyMode::Manual(ManualDenoiseLayers {
+                hot_pixels: layers.hot_pixels.layer_state(),
+                temporal: layers.temporal.layer_state(),
+                alignment: layers.alignment.layer_state(),
+                spatial: layers.spatial.layer_state(),
+            }),
+        }
+    }
+}
+
 /// Стартовая конфигурация шумодава видоискателя в секции `viewfinder.denoise`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ViewfinderDenoiseConfig {
     /// Режим шумодава при старте.
     pub mode: ViewfinderDenoiseMode,
     /// Режим выравнивания при старте.
     pub alignment: ViewfinderDenoiseAlignment,
+    /// Политика шумодава при старте (`Auto` / `Manual`).
+    pub policy: ViewfinderDenoisePolicy,
+    /// Пороги ISO, теней, удержания и освобождения VRAM для авто-политики.
+    pub policy_thresholds: DenoisePolicyConfig,
+}
+
+impl ViewfinderDenoiseConfig {
+    /// Проверяет пороги политики шумодава.
+    pub fn validate(&self) -> Result<(), PolicyConfigError> {
+        self.policy_thresholds.validate()
+    }
 }
 
 #[cfg(test)]
@@ -52,10 +154,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_match_dn114_and_dn104() {
+    fn defaults_match_dn114_dn104_and_dn119() {
         let cfg = ViewfinderDenoiseConfig::default();
         assert_eq!(cfg.mode, ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3);
         assert_eq!(cfg.alignment, ViewfinderDenoiseAlignment::GyroAndImage);
+        assert_eq!(
+            cfg.policy,
+            ViewfinderDenoisePolicy::Auto {
+                preset: AutoPolicyPreset::Balanced
+            }
+        );
+        assert!(cfg.validate().is_ok());
         assert!(cfg.mode.is_enabled());
         assert!(!ViewfinderDenoiseMode::Off.is_enabled());
     }

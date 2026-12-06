@@ -231,7 +231,23 @@ fn denoise_submode_rows_isolate_modes_and_alignment_without_polluting_other_rows
                 | StageBudgetRowSetting::DenoiseBilateral3x3Align
                 | StageBudgetRowSetting::DenoiseChroma3x3Align
                 | StageBudgetRowSetting::DenoiseSpatialDelta
+                | StageBudgetRowSetting::DenoiseAutoDaylightBypass
         );
         assert_eq!(RowStates::of(row).drives_denoise(), is_submode, "{}", row.name());
     }
+
+    let bypass = RowStates::of(StageBudgetRowSetting::DenoiseAutoDaylightBypass);
+    assert!(bypass.drives_denoise());
+    assert_eq!(
+        bypass.on.denoise_policy,
+        Some(render_loop::config::ViewfinderDenoisePolicy::Manual {
+            layers: render_loop::config::ViewfinderDenoiseManualLayers::ALL_ON,
+        })
+    );
+    assert_eq!(
+        bypass.off.denoise_policy,
+        Some(render_loop::config::ViewfinderDenoisePolicy::Auto {
+            preset: render_loop::config::AutoPolicyPreset::Balanced,
+        })
+    );
 }

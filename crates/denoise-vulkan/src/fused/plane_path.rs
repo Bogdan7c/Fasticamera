@@ -599,6 +599,9 @@ impl MosaicStage for FusedDenoiser {
         };
 
         let rollback = self.take_rollback(None);
+        if !self.temporal_enabled {
+            self.ledger.request_reset(MemoryResetCause::ModeChanged);
+        }
         let decision = self
             .ledger
             .decide(&facts.as_ledger_facts(), self.temporal_params.alignment_tolerance);

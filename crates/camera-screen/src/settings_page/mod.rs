@@ -17,6 +17,8 @@ mod text;
 #[cfg(test)]
 #[path = "content_tests.rs"]
 mod content_tests;
+#[cfg(test)]
+mod denoise_tests;
 
 pub use config::{HeifQualityRow, RecorderRows, SettingsPageConfig, SettingsPageConfigError};
 pub use content::{GroupContent, PageContent, RowContent, RowIntent, ToggleTarget};
@@ -55,9 +57,14 @@ fn item_title(text: &SettingsPageText, item: SettingItem) -> &str {
         SettingItem::Metering => &items.metering,
         SettingItem::MediaFolder => &items.media_folder,
         SettingItem::SeriesLength => &items.series_length,
+        SettingItem::DenoisePolicy => &items.denoise_policy,
+        SettingItem::DenoiseAutoPreset => &items.denoise_auto_preset,
         SettingItem::DenoisePreviewMode => &items.denoise_preview_mode,
         SettingItem::DenoisePhotoMode => &items.denoise_photo_mode,
+        SettingItem::DenoiseHotPixels => &items.denoise_hot_pixels,
+        SettingItem::DenoiseTemporal => &items.denoise_temporal,
         SettingItem::DenoiseImageAlignment => &items.denoise_image_alignment,
+        SettingItem::DenoiseSpatial => &items.denoise_spatial,
         // Сетка и уровень живут в шторке, своих страниц у них нет.
         SettingItem::Grid | SettingItem::Level => "",
     }

@@ -108,6 +108,7 @@ pub struct FakeGpuState {
         DenoiseStepKind,
         DenoiseResetPolicy,
     )>,
+    pub denoise_layers: Vec<denoise_model::ActiveDenoiseLayers>,
     pub cleaned_develops: u32,
     pub gyro_ring_updates: u32,
     /// Сколько «стоят» вызовы на часах движка: поддельный GPU сдвигает ручные часы внутри вызова.
@@ -288,6 +289,7 @@ impl StillGpu for FakeGpu {
             input.kind,
             input.reset,
         ));
+        state.denoise_layers.push(input.layers);
         state.pending_denoise_kind = Some(input.kind);
         state.denoise_polls_done = 0;
         state.flight.denoise = true;

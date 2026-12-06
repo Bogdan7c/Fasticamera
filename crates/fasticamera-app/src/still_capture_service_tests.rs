@@ -410,6 +410,7 @@ fn plan_carries_the_settings_read_at_press_and_a_later_change_does_not_touch_the
             mode: still_contract::denoise::StillDenoiseMode::ChromaOnlyHalfRes,
             alignment: still_contract::denoise::StillDenoiseAlignment::GyroOnly,
             runup_frames: None,
+            ..Default::default()
         },
     };
     rig.plan_settings.replace(custom.clone());

@@ -186,6 +186,7 @@ impl ViewfinderConfig {
         self.auto_exposure.validate()?;
         self.continuity.validate()?;
         self.scopes.validate()?;
+        self.denoise.validate()?;
         // Тон проверяется на краях подтяжки ЭТОГО конфига AE (поэтому после проверки AE).
         self.tone.validate(self.auto_exposure.controller.max_residual_ev)?;
         // Модель вида — после тона: края ручек тона проверяются на выбранной основе и тех же краях подтяжки AE.
@@ -252,6 +253,9 @@ pub enum ViewfinderConfigError {
     /// Настройки цветовых приборов отвергнуты.
     #[error(transparent)]
     Scopes(#[from] ScopesConfigError),
+    /// Настройки шумодава видоискателя отвергнуты.
+    #[error(transparent)]
+    Denoise(#[from] denoise_model::PolicyConfigError),
 }
 
 #[cfg(test)]

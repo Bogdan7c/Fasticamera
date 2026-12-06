@@ -30,7 +30,6 @@ use isp_vulkan::quality::{QualityError, StreamGeneration};
 use isp_vulkan::viewfinder::{FrontPassAwbMode, LargestMosaicConfig, OutputAllocation, ViewfinderGeometry};
 use raw_frame_stream::RawFrameLease;
 use shell_contract::motion::MotionRing;
-use still_contract::denoise::{StillDenoiseAlignment, StillDenoiseMode};
 use still_contract::shot::{PixelStorage, RawSamples16};
 
 use super::super::gpu::{
@@ -135,16 +134,17 @@ impl StillDenoiseGpu {
         let DenoiseStepInput {
             lease,
             params,
-            mode,
-            alignment,
+            mode: _,
+            alignment: _,
+            layers,
             kind,
             reset,
             step_sequence,
         } = input;
 
-        let Some(spatial_mode) = map_spatial_mode(mode) else {
+        if !layers.is_any_active() {
             return refuse_denoise_lease(lease, io.importer, io.serial, "шумодав снимка выключен".to_owned());
-        };
+        }
         if self.in_flight.is_some() {
             return refuse_denoise_lease(lease, io.importer, io.serial, "шаг шумодава снимка уже идёт".to_owned());
         }
@@ -154,7 +154,7 @@ impl StillDenoiseGpu {
             return refuse_denoise_lease(lease, None, io.serial, "импортёр снимков остановлен".to_owned());
         };
 
-        if let Err(error) = self.ensure_resources(valid_area.size, spatial_mode) {
+        if let Err(error) = self.ensure_resources(valid_area.size, layers.spatial) {
             return refuse_denoise_lease(lease, Some(importer), io.serial, error);
         }
         let Some(resources) = self.resources.as_mut() else {
@@ -182,11 +182,19 @@ impl StillDenoiseGpu {
         let mut front_params = params.clone();
         front_params.demosaic = DemosaicMethod::Preview;
 
-        let vf_mode = map_vf_mode(mode);
-        let vf_align = map_vf_align(alignment);
+        let vf_mode = if layers.uses_temporal() {
+            ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3
+        } else {
+            ViewfinderDenoiseMode::Off
+        };
+        let vf_align = if layers.uses_alignment() {
+            ViewfinderDenoiseAlignment::GyroAndImage
+        } else {
+            ViewfinderDenoiseAlignment::GyroOnly
+        };
         resources.motion_bridge.set_external_gyro_ring(self.gyro_ring.clone());
         resources.motion_bridge.sync_mode(vf_mode, vf_align);
-        resources.denoiser.set_spatial_mode(spatial_mode);
+        resources.denoiser.set_active_layers(layers);
 
         if reset == DenoiseResetPolicy::ResetForNewShot {
             resources.denoiser.reset(MemoryResetCause::ModeChanged);
@@ -204,7 +212,7 @@ impl StillDenoiseGpu {
         let exposure = resolve_frame_exposure(passport);
         let tolerance_px = self.runtime.preset.temporal_params.alignment_tolerance.pixels();
 
-        let motion = if matches!(noise, NoiseThresholds::Ready(_)) {
+        let motion = if layers.uses_temporal() && matches!(noise, NoiseThresholds::Ready(_)) {
             resources
                 .motion_bridge
                 .prepare_alignment(passport, stream_gen, None, vf_align, tolerance_px)
@@ -663,31 +671,4 @@ fn refuse_denoise_lease(
         importer.retire_completed(serial);
     }
     Err(error)
-}
-
-fn map_spatial_mode(mode: StillDenoiseMode) -> Option<FusedSpatialMode> {
-    match mode {
-        StillDenoiseMode::Off => None,
-        StillDenoiseMode::Bilateral5x5 => Some(FusedSpatialMode::Bilateral5x5),
-        StillDenoiseMode::ChromaOnlyHalfRes => Some(FusedSpatialMode::ChromaOnlyHalfRes),
-        StillDenoiseMode::Bilateral3x3 => Some(FusedSpatialMode::Bilateral3x3),
-        StillDenoiseMode::ChromaOnlyHalfRes3x3 => Some(FusedSpatialMode::ChromaOnlyHalfRes3x3),
-    }
-}
-
-fn map_vf_mode(mode: StillDenoiseMode) -> ViewfinderDenoiseMode {
-    match mode {
-        StillDenoiseMode::Off => ViewfinderDenoiseMode::Off,
-        StillDenoiseMode::Bilateral5x5 => ViewfinderDenoiseMode::Bilateral5x5,
-        StillDenoiseMode::ChromaOnlyHalfRes => ViewfinderDenoiseMode::ChromaOnlyHalfRes,
-        StillDenoiseMode::Bilateral3x3 => ViewfinderDenoiseMode::Bilateral3x3,
-        StillDenoiseMode::ChromaOnlyHalfRes3x3 => ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3,
-    }
-}
-
-fn map_vf_align(alignment: StillDenoiseAlignment) -> ViewfinderDenoiseAlignment {
-    match alignment {
-        StillDenoiseAlignment::GyroOnly => ViewfinderDenoiseAlignment::GyroOnly,
-        StillDenoiseAlignment::GyroAndImage => ViewfinderDenoiseAlignment::GyroAndImage,
-    }
 }

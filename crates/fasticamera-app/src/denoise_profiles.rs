@@ -75,6 +75,7 @@ pub fn parse_denoise_runtime(
             noise_table: Some(noise_table),
             motion_profile: Some(motion_profile),
             motion_source,
+            policy_config: Default::default(),
         })
     } else {
         tracing::info!(
@@ -90,6 +91,7 @@ pub fn parse_denoise_runtime(
             noise_table: None,
             motion_profile: None,
             motion_source,
+            policy_config: Default::default(),
         })
     }
 }

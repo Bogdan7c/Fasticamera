@@ -192,9 +192,22 @@ fn find_mismatches(
     if latest.suppression != state.suppression {
         mismatches.push(StateMismatch::GpuWorkSuppression);
     }
-    if state
-        .denoise_mode
-        .is_some_and(|expected| latest.denoise_effective_mode != expected)
+    let auto_policy = matches!(
+        state.denoise_policy,
+        Some(render_loop::config::ViewfinderDenoisePolicy::Auto { .. })
+    );
+    let mode_matches = state.denoise_mode.is_none_or(|expected| {
+        if auto_policy {
+            latest.denoise_configured_mode == expected
+        } else {
+            latest.denoise_effective_mode == expected
+        }
+    });
+    let policy_matches = state
+        .denoise_policy
+        .is_none_or(|expected| latest.denoise_policy == expected);
+    if !mode_matches
+        || !policy_matches
         || state.denoise_alignment.is_some_and(|expected_align| {
             state.denoise_mode.is_none_or(|mode| mode != ViewfinderDenoiseMode::Off)
                 && latest.denoise_alignment != expected_align
@@ -243,7 +256,9 @@ struct Reading {
     /// Значения ручек и основа, как их применил рендер (14o).
     look: Arc<LookSettings>,
     tone_base: ToneBaseModel,
+    denoise_configured_mode: ViewfinderDenoiseMode,
     denoise_effective_mode: ViewfinderDenoiseMode,
+    denoise_policy: render_loop::config::ViewfinderDenoisePolicy,
     denoise_alignment: ViewfinderDenoiseAlignment,
     isp_dispatch: Option<GpuTimeMs>,
     frame_total: Option<GpuTimeMs>,
@@ -259,7 +274,9 @@ impl Reading {
             suppression: viewfinder.gpu_work_suppression,
             look: Arc::clone(&viewfinder.look),
             tone_base: viewfinder.tone_base,
+            denoise_configured_mode: viewfinder.denoise.configured_mode,
             denoise_effective_mode: viewfinder.denoise.effective_mode,
+            denoise_policy: viewfinder.denoise.policy,
             denoise_alignment: viewfinder.denoise.configured_alignment,
             isp_dispatch: GpuTimeMs::of_optional(viewfinder.gpu_time.isp_dispatch.as_ref()),
             frame_total: GpuTimeMs::of_optional(viewfinder.gpu_time.frame_total.as_ref()),

@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use camera_motion::DeviceMotionProfile;
+use denoise_model::DenoisePolicyConfig;
 use denoise_model::preset::DenoisePreset;
 use noise_model::DeviceNoiseTable;
 use shell_contract::motion::MotionSource;
@@ -16,6 +17,8 @@ use shell_contract::motion::MotionSource;
 pub struct ViewfinderDenoiseRuntime {
     /// Прямой пресет ручек (`06-bilateral-default.json`).
     pub preset: Arc<DenoisePreset>,
+    /// Пороги авто-политики шумодава (`viewfinder.denoise.policy_thresholds`).
+    pub policy_config: DenoisePolicyConfig,
     /// Таблица шума устройства (`noise-profile.json`), если устройство известно.
     pub noise_table: Option<Arc<DeviceNoiseTable>>,
     /// Геометрия камер и поправка часов гироскопа (`camera-motion.json`), если устройство известно.
@@ -28,6 +31,7 @@ impl Default for ViewfinderDenoiseRuntime {
     fn default() -> Self {
         Self {
             preset: Arc::new(DenoisePreset::default()),
+            policy_config: DenoisePolicyConfig::default(),
             noise_table: None,
             motion_profile: None,
             motion_source: None,

@@ -525,7 +525,9 @@ fn suppression_restore_goes_before_the_painter_restore() {
 
 #[test]
 fn denoise_mode_and_alignment_are_delivered_and_restored_on_scenario_end() {
-    use render_loop::config::{ViewfinderDenoiseAlignment, ViewfinderDenoiseMode};
+    use render_loop::config::{
+        ViewfinderDenoiseAlignment, ViewfinderDenoiseManualLayers, ViewfinderDenoiseMode, ViewfinderDenoisePolicy,
+    };
 
     let control = RecordingRenderControl::new();
     let cfg = RenderLoopConfig::default();
@@ -534,6 +536,12 @@ fn denoise_mode_and_alignment_are_delivered_and_restored_on_scenario_end() {
     assert!(
         gpu.set_denoise_mode_for_scenario(ViewfinderDenoiseMode::ChromaOnlyHalfRes)
             .is_delivered()
+    );
+    assert!(
+        gpu.set_denoise_policy_for_scenario(ViewfinderDenoisePolicy::Manual {
+            layers: ViewfinderDenoiseManualLayers::ALL_ON,
+        })
+        .is_delivered()
     );
     assert!(
         gpu.set_denoise_alignment_for_scenario(ViewfinderDenoiseAlignment::GyroOnly)
@@ -546,6 +554,7 @@ fn denoise_mode_and_alignment_are_delivered_and_restored_on_scenario_end() {
         effects.adjustments,
         [
             ("denoise_mode", ControlDelivery::Delivered),
+            ("denoise_policy", ControlDelivery::Delivered),
             ("denoise_alignment", ControlDelivery::Delivered),
         ]
     );
@@ -553,6 +562,7 @@ fn denoise_mode_and_alignment_are_delivered_and_restored_on_scenario_end() {
         control.recorded()[before_end..],
         [
             RenderAdjustment::Viewfinder(ViewfinderCommand::SetDenoiseMode(cfg.viewfinder.denoise.mode)),
+            RenderAdjustment::Viewfinder(ViewfinderCommand::SetDenoisePolicy(cfg.viewfinder.denoise.policy)),
             RenderAdjustment::Viewfinder(ViewfinderCommand::SetDenoiseAlignment(cfg.viewfinder.denoise.alignment)),
         ]
     );

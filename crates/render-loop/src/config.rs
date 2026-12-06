@@ -29,7 +29,10 @@ pub use adpf::{AdpfConfig, AdpfConfigError, AdpfMode, MAX_ADPF_GPU_WAIT_FRAMES, 
 
 pub use auto_exposure::{AutoExposureConfig, AutoExposureConfigError};
 pub use continuity::{ContinuityConfig, ContinuityConfigError, RevealExposureCheck};
-pub use denoise::{ViewfinderDenoiseAlignment, ViewfinderDenoiseConfig, ViewfinderDenoiseMode};
+pub use denoise::{
+    AutoPolicyPreset, DenoisePolicyConfig, PolicyConfigError, ViewfinderDenoiseAlignment, ViewfinderDenoiseConfig,
+    ViewfinderDenoiseLayerToggle, ViewfinderDenoiseManualLayers, ViewfinderDenoiseMode, ViewfinderDenoisePolicy,
+};
 pub use lens_shading::{LensShadingMode, ViewfinderLensShadingConfig, lens_shading_control_of, planned_lens_shading};
 pub use look::LookConfigError;
 pub use look_lut::{LookLutLimitConflict, look_lut_limits};

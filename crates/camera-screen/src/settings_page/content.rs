@@ -16,15 +16,23 @@ pub enum ToggleTarget {
     PreserveRaw,
     PreserveExposure,
     Haptics,
+    DenoiseHotPixels,
+    DenoiseTemporal,
     DenoiseImageAlignment,
+    DenoiseSpatial,
 }
 
 impl ToggleTarget {
     /// Изменение настройки для нового положения переключателя.
     pub fn change_for(self, state: SwitchState) -> SettingChange {
-        use settings_contract::{FrontMirror, Haptics, ImageAlignmentSetting, Preserve};
+        use settings_contract::{DenoiseLayerToggle, FrontMirror, Haptics, ImageAlignmentSetting, Preserve};
         let on = state == SwitchState::On;
         let preserve = if on { Preserve::Keep } else { Preserve::Reset };
+        let layer = if on {
+            DenoiseLayerToggle::On
+        } else {
+            DenoiseLayerToggle::Off
+        };
         match self {
             ToggleTarget::MirrorFront => SettingChange::MirrorFront(if on {
                 FrontMirror::LikePreview
@@ -35,11 +43,14 @@ impl ToggleTarget {
             ToggleTarget::PreserveRaw => SettingChange::PreserveRaw(preserve),
             ToggleTarget::PreserveExposure => SettingChange::PreserveExposure(preserve),
             ToggleTarget::Haptics => SettingChange::Haptics(if on { Haptics::On } else { Haptics::Off }),
+            ToggleTarget::DenoiseHotPixels => SettingChange::DenoiseHotPixels(layer),
+            ToggleTarget::DenoiseTemporal => SettingChange::DenoiseTemporal(layer),
             ToggleTarget::DenoiseImageAlignment => SettingChange::DenoiseImageAlignment(if on {
                 ImageAlignmentSetting::On
             } else {
                 ImageAlignmentSetting::Off
             }),
+            ToggleTarget::DenoiseSpatial => SettingChange::DenoiseSpatial(layer),
         }
     }
 }

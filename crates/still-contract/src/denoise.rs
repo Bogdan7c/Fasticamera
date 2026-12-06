@@ -51,15 +51,63 @@ pub enum DngOutputMode {
     Cleaned,
 }
 
+/// Режим политики шумодава на снимке (`DN113`, `DN118`, `DN120`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StillDenoisePolicy {
+    /// Авто-политика: одиночные фото всегда полные (`DN118`), быстрая серия сжимает разбег (`DN120`).
+    #[default]
+    Auto,
+    /// Ручное управление слоями: разбег и проходы строго по тумблерам пользователя.
+    Manual,
+}
+
+/// Состояние отдельного слоя шумодава в плане снимка.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StillDenoiseLayerToggle {
+    #[default]
+    On,
+    Off,
+}
+
+impl StillDenoiseLayerToggle {
+    /// Включён ли слой.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+}
+
 /// Настройки шумодава, зафиксированные в плане снимка на момент нажатия.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
 pub struct StillDenoisePlan {
-    /// Активный режим шумодава (повторяет видоискатель).
+    /// Активный режим шумодава (повторяет настройку фото).
     pub mode: StillDenoiseMode,
     /// Политика совмещения кадров разбега.
     pub alignment: StillDenoiseAlignment,
+    /// Автоматическая или ручная политика шумодава (`DN118` / `DN120`).
+    pub policy: StillDenoisePolicy,
+    /// Состояние слоя горячих/холодных пикселей (при `policy = Manual`).
+    pub hot_pixels: StillDenoiseLayerToggle,
+    /// Состояние временного слоя CR5 (при `policy = Manual`).
+    pub temporal: StillDenoiseLayerToggle,
+    /// Состояние пространственного прохода (при `policy = Manual`).
+    pub spatial: StillDenoiseLayerToggle,
     /// Явное число кадров разбега перед выбранным (`None` — брать значение из конфига рендера, по умолчанию 4).
     pub runup_frames: Option<u8>,
+}
+
+impl StillDenoisePlan {
+    /// Активен ли хотя бы один слой шумодава с учётом главного режима `mode` и политики (`Auto` / `Manual`).
+    pub const fn is_any_layer_active(&self) -> bool {
+        if !self.mode.is_enabled() {
+            return false;
+        }
+        match self.policy {
+            StillDenoisePolicy::Auto => true,
+            StillDenoisePolicy::Manual => self.hot_pixels.is_on() || self.temporal.is_on() || self.spatial.is_on(),
+        }
+    }
 }
 
 /// Причина, по которой разбег по кольцу перед выбранным кадром не выполнялся.
@@ -72,6 +120,10 @@ pub enum StillRunupSkipReason {
     FlashFrame,
     /// Длина разбега явно задана нулевой (`0`).
     ConfiguredZero,
+    /// Быстрая серия снимков (`StillBurst`, `DN120`): разбег сжат до 0 ради темпа серии.
+    BurstMode,
+    /// Временной слой явно отключён в ручном режиме (`Manual`, `DN113`).
+    TemporalLayerDisabled,
     /// В кольце перед выбранным кадром не оказалось ни одного годного предшественника.
     RingHadNoPredecessors,
     /// У кадра отсутствует модель шума — шумодав уходит в чистый байпас без разбега.

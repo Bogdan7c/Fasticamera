@@ -25,7 +25,10 @@ mod white;
 pub use advanced::{AdvancedSettings, LensShadingSetting, MediaFolder, MeteringOwner, ShadingStrength};
 pub use aids::{Aid, FeedbackSettings, FramingAids, Haptics};
 pub use change::{ApplyMoment, RejectionReason, SettingChange, SettingItem, SettingRejected};
-pub use denoise::{DenoiseModeSetting, DenoiseSettings, ImageAlignmentSetting};
+pub use denoise::{
+    AutoDenoisePresetSetting, DenoiseLayerToggle, DenoiseModeSetting, DenoisePolicySetting, DenoiseSettings,
+    ImageAlignmentSetting,
+};
 pub use exposure::{
     EvRange, EvStep, ExposureSettings, FlickerProtection, LowLightIsoThreshold, LowLightMaxShutter,
     LowLightPrioritySetting,

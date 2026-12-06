@@ -1,5 +1,6 @@
 //! Привязка слота кольца к кадру и стадии ISP кадра с учётом расписания статистики кадра.
 
+use isp_model::exposure::LuminanceWeights;
 use isp_vulkan::viewfinder::{IspStage, IspStageSet};
 
 use super::super::exposure::ExposureSlotFrame;
@@ -12,6 +13,8 @@ pub(super) struct SlotFrame {
     pub(super) identity: AwbFrameIdentity,
     /// Чем освещён кадр: кадр со светодиодом статистику AE и AWB видоискателя не питает (14d).
     pub(super) light: camera_contract::flash::FrameLight,
+    /// Веса яркости ISP кадра — используются и AE, и оценкой глубоких теней авто-политики шумодава.
+    pub(super) luminance: LuminanceWeights,
     /// Кому из потребителей отдать статистику слота (решение общего расписания кадра).
     pub(super) statistics: StatisticsDecision,
     /// Поток и факты замера AE (`None` — AE выключен).
