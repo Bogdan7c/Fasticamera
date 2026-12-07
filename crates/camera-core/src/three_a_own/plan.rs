@@ -7,7 +7,7 @@
 use camera_contract::auto_exposure::{ExposureProduct, ProductReach};
 use camera_contract::control::{Control, ExposureBias, ExposureTime, Iso};
 use camera_contract::exposure_stamp::ExposureStamp;
-use camera_contract::three_a::LowLightPriority;
+use camera_contract::three_a::{LowLightPriority, VideoAutoLowLightFps};
 use std::time::Duration;
 
 use super::flicker::FlickerProtection;
@@ -35,6 +35,8 @@ pub(super) struct PlanBasis {
     pub(super) photo_auto_max_shutter: Duration,
     /// Потолок ручной выдержки фото-видоискателя.
     pub(super) photo_manual_max_shutter: Duration,
+    /// Политика автоснижения FPS видео в темноте (по умолчанию `Off`).
+    pub(super) video_auto_low_light_fps: VideoAutoLowLightFps,
     /// Полоса гистерезиса в EV.
     pub(super) low_light_hysteresis_ev: f32,
     /// Допуск «цель достигнута», EV.
@@ -59,7 +61,13 @@ pub(super) fn plan_exposure(
 
     let video_locked = is_video_locked(context);
     let auto_policy = if video_locked {
-        ShutterCapPolicy::StrictFrameDuration
+        if let Some(floor_frame_duration) = basis.video_auto_low_light_fps.floor_frame_duration()
+            && floor_frame_duration > context.stream_frame_duration.as_duration()
+        {
+            ShutterCapPolicy::VideoAutoLowLight { floor_frame_duration }
+        } else {
+            ShutterCapPolicy::StrictFrameDuration
+        }
     } else {
         ShutterCapPolicy::PhotoAuto {
             handheld_cap: basis.photo_auto_max_shutter,
@@ -183,4 +191,111 @@ fn target_not_reached(requested: ExposureProduct, divided: Split, basis: &PlanBa
         applied: (shortfall_ev / step).round() * step,
         reason: AdjustmentReason::TargetNotReached,
     })
+}
+
+#[cfg(test)]
+mod video_auto_low_light_tests {
+    use camera_contract::capabilities::FrameDuration;
+    use camera_contract::control::{CaptureIntent, Control, ManualControl};
+    use camera_contract::fixtures::main_wide_camera;
+    use camera_contract::three_a::ThreeAProfile;
+
+    use super::*;
+    use crate::three_a_control::ThreeAIntent;
+    use crate::three_a_own::FlickerPolicy;
+
+    fn video_basis(target_seconds_iso: f64, setting: VideoAutoLowLightFps, state: LowLightShutterState) -> PlanBasis {
+        PlanBasis {
+            target: ExposureProduct::from_seconds_iso(target_seconds_iso).unwrap(),
+            flicker: FlickerProtection::new(FlickerPolicy::default(), camera_contract::three_a::MainsFrequency::Hz50),
+            low_light_priority: LowLightPriority::FrameRateFirst { iso_threshold: 800 },
+            low_light_state: state,
+            photo_auto_max_shutter: Duration::from_millis(125),
+            photo_manual_max_shutter: Duration::from_secs(1),
+            video_auto_low_light_fps: setting,
+            low_light_hysteresis_ev: 0.5,
+            not_reached_tolerance_ev: 0.1,
+            shortfall_report_step_ev: 0.25,
+        }
+    }
+
+    #[test]
+    fn off_keeps_60fps_shutter_cap_while_allow_drop_to_30_extends_in_dark_and_recovers() {
+        let intent = ThreeAIntent {
+            profile: ThreeAProfile::Video,
+            controls: ManualControl {
+                iso: Control::Auto,
+                shutter: Control::Auto,
+                ..ManualControl::AUTOMATIC
+            },
+            ..ThreeAIntent::AUTOMATIC
+        };
+        let caps = main_wide_camera().capabilities;
+        let frame_60fps = FrameDuration::from_nanos(16_666_667);
+        let ctx = ThreeAContext {
+            intent: &intent,
+            capture_intent: CaptureIntent::VideoRecord,
+            capabilities: &caps,
+            stream_frame_duration: frame_60fps,
+        };
+
+        // Очень тёмная сцена (просим 30 с·ISO): при Off на 60fps выдержка жёстко ≤ 16.67 мс.
+        let off_decision = plan_exposure(
+            &video_basis(30.0, VideoAutoLowLightFps::Off, LowLightShutterState::FastFrameRate),
+            &ctx,
+        )
+        .unwrap();
+        let ExposurePlan::Sensor {
+            exposure_time: off_shutter,
+            iso: off_iso,
+        } = off_decision.plan
+        else {
+            panic!("ожидался ExposurePlan::Sensor");
+        };
+        assert!(off_shutter.duration() <= frame_60fps.as_duration());
+        assert!(off_iso.value() > 800);
+
+        // При AllowDropTo { floor_fps: 30 } та же тёмная сцена растягивает выдержку вплоть до 1/30 с.
+        let low_light_decision = plan_exposure(
+            &video_basis(
+                30.0,
+                VideoAutoLowLightFps::AllowDropTo { floor_fps: 30 },
+                LowLightShutterState::FastFrameRate,
+            ),
+            &ctx,
+        )
+        .unwrap();
+        let ExposurePlan::Sensor {
+            exposure_time: ll_shutter,
+            ..
+        } = low_light_decision.plan
+        else {
+            panic!("ожидался ExposurePlan::Sensor");
+        };
+        assert!(
+            ll_shutter.duration() > frame_60fps.as_duration()
+                && ll_shutter.duration() <= Duration::from_nanos(33_333_333),
+            "ожидалась выдержка в (16.67ms, 33.33ms], получено {:?}",
+            ll_shutter.duration()
+        );
+
+        // Когда сцена снова светлая (1.0 с·ISO <= fast_cap * 800), выдержка возвращается в предел 60fps.
+        let recovered = plan_exposure(
+            &video_basis(
+                1.0,
+                VideoAutoLowLightFps::AllowDropTo { floor_fps: 30 },
+                LowLightShutterState::ExtendedShutter,
+            ),
+            &ctx,
+        )
+        .unwrap();
+        let ExposurePlan::Sensor {
+            exposure_time: bright_shutter,
+            ..
+        } = recovered.plan
+        else {
+            panic!("ожидался ExposurePlan::Sensor");
+        };
+        assert!(bright_shutter.duration() <= frame_60fps.as_duration());
+    }
 }

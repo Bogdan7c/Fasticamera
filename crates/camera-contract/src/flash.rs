@@ -296,6 +296,51 @@ pub enum FlashStillFailure {
     CommandNotDelivered,
 }
 
+/// Режим фонарика видеозаписи (решение A3: `Auto` защёлкивается на старте ролика).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoTorchMode {
+    #[default]
+    Off,
+    On,
+    Auto,
+}
+
+/// Действующее состояние видео-фонарика.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoTorchState {
+    #[default]
+    Off,
+    /// Горит постоянно по ручному выбору `On`.
+    OnManual,
+    /// Включился и защёлкнут на старте записи в режиме `Auto`.
+    OnAutoLatched,
+}
+
+impl VideoTorchState {
+    /// Должен ли сейчас гореть светодиод в повторяющемся запросе.
+    pub const fn is_lit(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+}
+
+/// Активна ли сейчас видеозапись (для оценки и удержания `VideoTorchMode::Auto`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoRecordingActivity {
+    #[default]
+    Inactive,
+    Active,
+}
+
+/// Статус фонарика видео для UI и диагностики.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct VideoTorchStatus {
+    pub mode: VideoTorchMode,
+    pub state: VideoTorchState,
+}
+
 #[cfg(test)]
 #[path = "flash_tests.rs"]
 mod tests;

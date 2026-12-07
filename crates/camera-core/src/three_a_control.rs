@@ -14,7 +14,9 @@ use camera_contract::capabilities::{CameraCapabilities, FrameDuration};
 use camera_contract::capture_result::CaptureResultMeta;
 use camera_contract::control::{CaptureIntent, ManualControl};
 use camera_contract::exposure_stamp::ExposureStamp;
-use camera_contract::three_a::{AeAfLock, LowLightPriority, PointOfInterest, PointRequestId, ThreeAProfile};
+use camera_contract::three_a::{
+    AeAfLock, LowLightPriority, PointOfInterest, PointRequestId, ThreeAProfile, VideoAutoLowLightFps,
+};
 
 use crate::command::UnsupportedThreeA;
 use crate::request_controls::{AfTrigger, ExposurePlan, FocusPlan};
@@ -172,6 +174,11 @@ pub trait ExposureController: Send {
 
     /// Пауза слежения нашего AE (раздел CALIBRATE): замораживает текущие выдержку и ISO.
     fn set_exposure_pause(&mut self, _pause: ExposureTrackingPause) -> PlanRefresh {
+        PlanRefresh::Unchanged
+    }
+
+    /// Разрешено ли в видеорежиме снижать частоту кадров в темноте (`Auto Low Light FPS`, по умолчанию `Off`).
+    fn set_video_auto_low_light_fps(&mut self, _setting: VideoAutoLowLightFps) -> PlanRefresh {
         PlanRefresh::Unchanged
     }
 

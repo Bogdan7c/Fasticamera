@@ -80,8 +80,16 @@ pub enum PlatformCommand {
     PlayShutterSound,
     /// Показать диалог ввода текста (системная клавиатура).
     RequestTextInput,
-    /// Запросить разрешение записи звука (`RECORD_AUDIO`, только для пробы 06a).
+    /// Запросить разрешение записи звука (`RECORD_AUDIO`, только для пробы 06a / видео).
     RequestAudioPermission,
+    /// Сыграть системный звук начала видеозаписи (`MediaActionSound.START_VIDEO_RECORDING`).
+    PlayVideoStartSound,
+    /// Сыграть системный звук остановки видеозаписи (`MediaActionSound.STOP_VIDEO_RECORDING`).
+    PlayVideoStopSound,
+    /// Запустить `ForegroundService` для защиты записи и финализации.
+    StartVideoForegroundService,
+    /// Остановить `ForegroundService` после сохранения файла.
+    StopVideoForegroundService,
 }
 
 /// Отказ платформы выполнить ранее принятую команду.

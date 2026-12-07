@@ -18,6 +18,7 @@ use jni::{Env, JavaVM, jni_sig, jni_str};
 use shell_contract::commands::{CommandOutcome, PlatformCommand, PlatformCommandFailure, ScreenWake};
 use shell_contract::operator_prompt::OperatorPrompt;
 use shell_contract::text_input::TextRequest;
+use shell_contract::video_recorder::ForegroundMicUsage;
 
 use super::runtime::ShellRuntime;
 use crate::command_codes::prompt_kind_code;
@@ -42,6 +43,14 @@ pub enum PlatformCall {
     RequestText(TextRequest),
     /// Запрос разрешения микрофона (только проба 06a, `ShellPlatform.requestAudioPermission`).
     RequestAudioPermission,
+    /// Звук старта видеозаписи (`ShellPlatform.playVideoStartSound`).
+    PlayVideoStartSound,
+    /// Звук окончания видеозаписи (`ShellPlatform.playVideoStopSound`).
+    PlayVideoStopSound,
+    /// Запуск `VideoRecordingForegroundService`.
+    StartVideoForegroundService(ForegroundMicUsage),
+    /// Остановка `VideoRecordingForegroundService`.
+    StopVideoForegroundService,
 }
 
 impl PlatformCall {
@@ -56,6 +65,10 @@ impl PlatformCall {
             PlatformCall::PlayShutterSound => PlatformCommand::PlayShutterSound,
             PlatformCall::RequestText(_) => PlatformCommand::RequestTextInput,
             PlatformCall::RequestAudioPermission => PlatformCommand::RequestAudioPermission,
+            PlatformCall::PlayVideoStartSound => PlatformCommand::PlayVideoStartSound,
+            PlatformCall::PlayVideoStopSound => PlatformCommand::PlayVideoStopSound,
+            PlatformCall::StartVideoForegroundService(_) => PlatformCommand::StartVideoForegroundService,
+            PlatformCall::StopVideoForegroundService => PlatformCommand::StopVideoForegroundService,
         }
     }
 }
@@ -155,6 +168,24 @@ fn invoke(env: &mut Env<'_>, platform: &JObject<'_>, call: &PlatformCall) -> jni
         PlatformCall::RequestText(request) => request_text(env, platform, request)?,
         PlatformCall::RequestAudioPermission => {
             env.call_method(platform, jni_str!("requestAudioPermission"), jni_sig!("()V"), &[])?;
+        }
+        PlatformCall::PlayVideoStartSound => {
+            env.call_method(platform, jni_str!("playVideoStartSound"), jni_sig!("()V"), &[])?;
+        }
+        PlatformCall::PlayVideoStopSound => {
+            env.call_method(platform, jni_str!("playVideoStopSound"), jni_sig!("()V"), &[])?;
+        }
+        PlatformCall::StartVideoForegroundService(mic) => {
+            let include_mic = matches!(mic, ForegroundMicUsage::CameraAndMicrophone);
+            env.call_method(
+                platform,
+                jni_str!("startVideoForegroundService"),
+                jni_sig!("(Z)V"),
+                &[JValue::Bool(include_mic)],
+            )?;
+        }
+        PlatformCall::StopVideoForegroundService => {
+            env.call_method(platform, jni_str!("stopVideoForegroundService"), jni_sig!("()V"), &[])?;
         }
     }
     Ok(())

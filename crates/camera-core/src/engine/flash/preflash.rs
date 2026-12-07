@@ -333,9 +333,15 @@ impl CameraEngine {
         self.reconcile(now);
     }
 
-    /// Фонарик в повторяющемся запросе нужен только в предвспышке; единственное место, где он ставится.
+    /// Фонарик в повторяющемся запросе: либо разовая предвспышка, либо видео-фонарик (`Off`/`On`/`Auto` A3).
     pub(in crate::engine) fn apply_flash_to_plan(&self, planned: &mut crate::engine::three_a::PlannedRequest) {
         let Some((exposure_time, iso, flash)) = self.flash.repeating_override() else {
+            let flash_present = self
+                .planning_capabilities()
+                .is_some_and(|capabilities| capabilities.flash.is_present());
+            if flash_present {
+                planned.controls.flash = self.video_torch.control_for_repeating();
+            }
             return;
         };
         planned.controls.exposure = ExposurePlan::Sensor { exposure_time, iso };

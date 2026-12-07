@@ -52,4 +52,5 @@ pub mod thermal;
 pub mod thermal_policy;
 pub mod touch;
 pub mod video_probe;
+pub mod video_recorder;
 pub mod vsync;

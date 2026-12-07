@@ -100,3 +100,17 @@ pub(super) fn video_probe_recorder_object<'local>(
     )?
     .l()
 }
+
+/// `ShellPlatform.videoRecorder()`.
+pub(super) fn video_recorder_object<'local>(
+    env: &mut Env<'local>,
+    platform: &JObject<'_>,
+) -> jni::errors::Result<JObject<'local>> {
+    env.call_method(
+        platform,
+        jni_str!("videoRecorder"),
+        jni_sig!("()Ldev/fasticamera/VideoMediaCodecBridge;"),
+        &[],
+    )?
+    .l()
+}

@@ -16,7 +16,9 @@ use std::time::Duration;
 
 use camera_contract::capture_result::{FrameNumber, SensorTimestamp};
 use camera_contract::control::{ExposureTime, Iso};
-use camera_contract::flash::{FlashFramePlan, FlashResult, FlashShotId, FlashStillFailure, FlashUnit};
+use camera_contract::flash::{
+    FlashFramePlan, FlashResult, FlashShotId, FlashStillFailure, FlashUnit, VideoTorchStatus,
+};
 use serde::Serialize;
 
 /// Итог одного снимка со вспышкой.
@@ -155,4 +157,6 @@ pub struct FlashStatus {
     pub advice: FlashAdvice,
     pub phase: FlashPhase,
     pub counters: FlashCounters,
+    /// Режим и состояние фонарика видеозаписи (Off / On / Auto).
+    pub video_torch: VideoTorchStatus,
 }

@@ -33,9 +33,7 @@ use crate::mailbox::{InboxEvent, RenderInboxReceiver, StampedEvent};
 use crate::pacing::{PacingParams, PacingTracker};
 use crate::surface_state::{SurfaceAction, SurfacePhase, SurfaceStateMachine};
 use crate::ui_overlay::{UiOverlayCommand, UiOverlayOutcome};
-use crate::viewfinder::{
-    VideoProbeCommand, VideoProbeCommandKind, VideoProbeCommandOutcome, ViewfinderCommand, ViewfinderCommandOutcome,
-};
+use crate::viewfinder::{VideoProbeCommandOutcome, ViewfinderCommand, ViewfinderCommandOutcome};
 
 mod frame_accounting;
 mod still_steps;
@@ -284,10 +282,7 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
                 Vec::new()
             }
             InboxEvent::VideoProbe(command) => {
-                let kind = match &command {
-                    VideoProbeCommand::Attach(_) => VideoProbeCommandKind::Attach,
-                    VideoProbeCommand::Detach => VideoProbeCommandKind::Detach,
-                };
+                let kind = command.kind();
                 let outcome = self
                     .guarded(|backend| backend.apply_video_probe_command(command))
                     .unwrap_or(VideoProbeCommandOutcome::Unsupported);

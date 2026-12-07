@@ -98,19 +98,10 @@ impl super::AttachedDisplay {
         command: crate::viewfinder::VideoProbeCommand,
     ) -> crate::viewfinder::VideoProbeCommandOutcome {
         let Some(chain) = self.chain.as_mut() else {
-            return match command {
-                crate::viewfinder::VideoProbeCommand::Attach(_) => {
-                    crate::viewfinder::VideoProbeCommandOutcome::Rejected {
-                        reason: "цепочка показа уже освобождена".to_owned(),
-                    }
-                }
-                crate::viewfinder::VideoProbeCommand::Detach => {
-                    crate::viewfinder::VideoProbeCommandOutcome::NothingToDetach
-                }
-            };
+            return command.reject_without_display("цепочка показа уже освобождена");
         };
         let super::Painter::Camera { pipelines, session } = &mut chain.painter else {
-            return crate::viewfinder::VideoProbeCommandOutcome::Unsupported;
+            return command.unsupported();
         };
         match command {
             crate::viewfinder::VideoProbeCommand::Attach(request) => {
@@ -135,6 +126,13 @@ impl super::AttachedDisplay {
                 }
             }
             crate::viewfinder::VideoProbeCommand::Detach => session.detach_video_probe(&chain.target, pipelines),
+            crate::viewfinder::VideoProbeCommand::Pause => session.pause_video_probe(),
+            crate::viewfinder::VideoProbeCommand::Resume { paused_offset_ns } => {
+                session.resume_video_probe(paused_offset_ns)
+            }
+            crate::viewfinder::VideoProbeCommand::CaptureVideoStill(request) => {
+                session.capture_video_still(pipelines, request)
+            }
         }
     }
 

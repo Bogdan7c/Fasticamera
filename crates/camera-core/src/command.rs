@@ -5,11 +5,11 @@ use camera_contract::catalog::TargetUnavailable;
 use camera_contract::control::{
     CaptureIntent, ExposureBias, ExposureTime, ManualControl, ManualExposureAdjustment, WhiteBalanceSetting,
 };
-use camera_contract::flash::FlashShotId;
+use camera_contract::flash::{FlashShotId, VideoRecordingActivity, VideoTorchMode};
 use camera_contract::ids::{CameraTarget, LensRole};
 use camera_contract::stream::StreamMode;
 use camera_contract::three_a::{
-    ExposureBracket, FlickerProtectionSetting, LowLightPriority, SensorPoint, ThreeAProfile,
+    ExposureBracket, FlickerProtectionSetting, LowLightPriority, SensorPoint, ThreeAProfile, VideoAutoLowLightFps,
 };
 use camera_contract::white::{WhiteAdjustment, WhiteSourceId, WhiteTransition};
 
@@ -160,6 +160,18 @@ pub enum CameraCommand {
     SetExposurePause {
         pause: ExposureTrackingPause,
     },
+    /// Автоматическое снижение частоты кадров в темноте для видео (`Off` по умолчанию).
+    SetVideoAutoLowLightFps {
+        setting: VideoAutoLowLightFps,
+    },
+    /// Режим фонарика для видеозаписи (`Off` / `On` / `Auto` с защёлкой A3 на старте ролика).
+    SetVideoTorchMode {
+        mode: VideoTorchMode,
+    },
+    /// Идёт ли сейчас активная видеозапись (для оценки и удержания `VideoTorchMode::Auto`).
+    SetVideoRecordingActivity {
+        activity: VideoRecordingActivity,
+    },
     /// Камера не нужна: закрыть и забыть желаемое.
     Close,
     /// Приложение ушло с переднего плана: отпустить камеру, желаемое сохранить.
@@ -197,6 +209,9 @@ impl CameraCommand {
             CameraCommand::SetLowLightPriority { .. } => "set_low_light_priority",
             CameraCommand::SetPhotoAutoMaxShutter { .. } => "set_photo_auto_max_shutter",
             CameraCommand::SetExposurePause { .. } => "set_exposure_pause",
+            CameraCommand::SetVideoAutoLowLightFps { .. } => "set_video_auto_low_light_fps",
+            CameraCommand::SetVideoTorchMode { .. } => "set_video_torch_mode",
+            CameraCommand::SetVideoRecordingActivity { .. } => "set_video_recording_activity",
             CameraCommand::Close => "close",
             CameraCommand::EnterBackground => "enter_background",
             CameraCommand::EnterForeground => "enter_foreground",

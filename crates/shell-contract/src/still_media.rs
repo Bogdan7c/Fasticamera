@@ -130,7 +130,17 @@ pub trait JpegCompressor: Send + Sync {
     fn compress(&self, rgba: &[u8], width: u32, height: u32, quality: u8) -> Result<Vec<u8>, EncodeError>;
 }
 
-/// Звук затвора (`MediaActionSound`). Не ждёт: команда ставится в очередь платформы.
+/// Звук затвора и записи видео (`MediaActionSound`). Не ждёт: команда ставится в очередь платформы.
 pub trait ShutterSoundService: Send + Sync {
     fn play_shutter_sound(&self) -> CommandOutcome;
+
+    /// Звук старта видеозаписи (молчит при системном беззвучном режиме).
+    fn play_video_start_sound(&self) -> CommandOutcome {
+        CommandOutcome::NotAttached
+    }
+
+    /// Звук окончания видеозаписи (молчит при системном беззвучном режиме).
+    fn play_video_stop_sound(&self) -> CommandOutcome {
+        CommandOutcome::NotAttached
+    }
 }

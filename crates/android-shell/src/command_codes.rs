@@ -15,6 +15,10 @@ pub const CLEAR_OPERATOR_PROMPT: i32 = 6;
 pub const PLAY_SHUTTER_SOUND: i32 = 7;
 pub const REQUEST_TEXT_INPUT: i32 = 8;
 pub const REQUEST_AUDIO_PERMISSION: i32 = 9;
+pub const PLAY_VIDEO_START_SOUND: i32 = 10;
+pub const PLAY_VIDEO_STOP_SOUND: i32 = 11;
+pub const START_VIDEO_FGS: i32 = 12;
+pub const STOP_VIDEO_FGS: i32 = 13;
 
 /// Код вида подсказки для `ShellPlatform.showOperatorPrompt(…, kind)`; Kotlin по нему выбирает цвет.
 /// Контракт с Kotlin: те же числа — константы `ShellPlatform.PROMPT_KIND_*`.
@@ -39,6 +43,10 @@ pub fn platform_command_from_code(code: i32) -> Option<PlatformCommand> {
         PLAY_SHUTTER_SOUND => Some(PlatformCommand::PlayShutterSound),
         REQUEST_TEXT_INPUT => Some(PlatformCommand::RequestTextInput),
         REQUEST_AUDIO_PERMISSION => Some(PlatformCommand::RequestAudioPermission),
+        PLAY_VIDEO_START_SOUND => Some(PlatformCommand::PlayVideoStartSound),
+        PLAY_VIDEO_STOP_SOUND => Some(PlatformCommand::PlayVideoStopSound),
+        START_VIDEO_FGS => Some(PlatformCommand::StartVideoForegroundService),
+        STOP_VIDEO_FGS => Some(PlatformCommand::StopVideoForegroundService),
         _ => None,
     }
 }
@@ -59,6 +67,10 @@ mod tests {
             PLAY_SHUTTER_SOUND,
             REQUEST_TEXT_INPUT,
             REQUEST_AUDIO_PERMISSION,
+            PLAY_VIDEO_START_SOUND,
+            PLAY_VIDEO_STOP_SOUND,
+            START_VIDEO_FGS,
+            STOP_VIDEO_FGS,
         ]
         .into_iter()
         .map(platform_command_from_code)
@@ -75,6 +87,10 @@ mod tests {
                 Some(PlatformCommand::PlayShutterSound),
                 Some(PlatformCommand::RequestTextInput),
                 Some(PlatformCommand::RequestAudioPermission),
+                Some(PlatformCommand::PlayVideoStartSound),
+                Some(PlatformCommand::PlayVideoStopSound),
+                Some(PlatformCommand::StartVideoForegroundService),
+                Some(PlatformCommand::StopVideoForegroundService),
             ]
         );
     }
@@ -91,6 +107,10 @@ mod tests {
             PLAY_SHUTTER_SOUND,
             REQUEST_TEXT_INPUT,
             REQUEST_AUDIO_PERMISSION,
+            PLAY_VIDEO_START_SOUND,
+            PLAY_VIDEO_STOP_SOUND,
+            START_VIDEO_FGS,
+            STOP_VIDEO_FGS,
         ];
         let unique: std::collections::HashSet<_> = codes.iter().collect();
         assert_eq!(unique.len(), codes.len());

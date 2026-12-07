@@ -20,15 +20,19 @@ use ash::vk;
 
 pub(crate) use self::barriers::{ImageScope, record_image_barrier};
 pub use self::format::ColorTargetFormat;
+use self::readback::{record_copy_to_host_readback, record_copy_to_rgba8_storage};
 pub(crate) use self::transitions::transfer_read_scope;
 pub use self::transitions::{ColorTargetPreviousUse, ContentOnPrepare};
 pub(crate) use self::transitions::{render_scope, sampled_read_scope};
 use crate::context::{GpuContext, MemoryLocation};
 use crate::error::{GpuError, run_step};
 use crate::hardware_buffer_cache::queue_handoff::ConsumerStage;
+use crate::host_readback::HostReadbackBuffer;
 use crate::live_objects::{OwnedDeviceMemory, OwnedImage, OwnedImageView};
 use crate::raster::ColorAttachment;
+use crate::rgba8_image::Rgba8StorageImage;
 use crate::storage_image::SampledImageView;
+use crate::test_pattern::PatternTarget;
 
 /// Описание цели.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,6 +172,14 @@ impl ColorTarget {
         ColorAttachment::from_parts(self.view.handle(), self.extent, self.format.vk_format())
     }
 
+    /// Цель для проходов компоновщика (`ImageCompositor` / `TestPattern`).
+    pub fn pattern_target(&self) -> PatternTarget {
+        PatternTarget {
+            view: self.view.handle(),
+            extent: self.extent,
+        }
+    }
+
     /// Представление для чтения сэмплером (раскладка `SHADER_READ_ONLY_OPTIMAL`, см.
     /// [`Self::record_render_to_sampled_read`]).
     pub fn sampled_view(&self) -> SampledImageView {
@@ -217,6 +229,26 @@ impl ColorTarget {
             ColorTargetPreviousUse::Rendered.source_scope(),
             sampled_read_scope(reader),
         );
+    }
+
+    /// Записывает копирование цели в [`HostReadbackBuffer`] для неблокирующего чтения на CPU.
+    pub fn record_copy_to_host_readback(
+        &self,
+        command_buffer: vk::CommandBuffer,
+        current_use: ColorTargetPreviousUse,
+        destination: &HostReadbackBuffer,
+    ) -> Result<(), GpuError> {
+        record_copy_to_host_readback(self, command_buffer, current_use, destination)
+    }
+
+    /// Записывает копирование цели `Rgba8Unorm` в [`Rgba8StorageImage`] (например, для показа HEIF-кодеру).
+    pub fn record_copy_to_rgba8_storage(
+        &self,
+        command_buffer: vk::CommandBuffer,
+        current_use: ColorTargetPreviousUse,
+        destination: &Rgba8StorageImage,
+    ) -> Result<(), GpuError> {
+        record_copy_to_rgba8_storage(self, command_buffer, current_use, destination)
     }
 
     /// Сам `VkImage` (для readback внутри crate).

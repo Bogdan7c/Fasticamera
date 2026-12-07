@@ -8,6 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 use thiserror::Error;
 
 use crate::capabilities::Rational;
@@ -210,6 +211,72 @@ impl Default for LowLightPriority {
         Self::FrameRateFirst {
             iso_threshold: Self::DEFAULT_ISO_THRESHOLD,
         }
+    }
+}
+
+/// Автоматическое снижение частоты кадров видео в темноте (`Auto Low Light FPS`, по умолчанию `Off`).
+///
+/// При `Off` (по умолчанию) выдержка жёстко ограничена `1 / fps`. При `AllowDropTo` наш AE в
+/// темноте (с гистерезисом по освещённости) вправе удлинять выдержку и длительность кадра до `1 / floor_fps`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "mode")]
+pub enum VideoAutoLowLightFps {
+    #[default]
+    Off,
+    AllowDropTo {
+        floor_fps: u32,
+    },
+}
+
+impl VideoAutoLowLightFps {
+    /// Максимально допустимая длительность кадра при снижении FPS в темноте (`None`, если `Off` или `floor_fps == 0`).
+    pub const fn floor_frame_duration(self) -> Option<Duration> {
+        match self {
+            Self::Off => None,
+            Self::AllowDropTo { floor_fps } if floor_fps > 0 => {
+                Some(Duration::from_nanos(1_000_000_000 / (floor_fps as u64)))
+            }
+            Self::AllowDropTo { .. } => None,
+        }
+    }
+}
+
+/// Внешняя цель следящего фокуса (хук `VA3`: тап по объекту или будущий CV-трекинг).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct ExternalFocusTarget {
+    pub region: MeteringRegion,
+    pub request: PointRequestId,
+}
+
+/// Почтовый ящик внешней цели фокуса (`VA3`): последний писатель побеждает, `None` возвращает обычный CAF.
+#[derive(Debug, Clone, Default)]
+pub struct FocusTargetSlot {
+    slot: DirectiveSlot<Option<ExternalFocusTarget>>,
+}
+
+impl FocusTargetSlot {
+    pub fn new() -> Self {
+        Self {
+            slot: DirectiveSlot::new(),
+        }
+    }
+
+    /// Публикует новую цель следящего фокуса (`None` снимает внешнюю цель).
+    pub fn set(&self, target: Option<ExternalFocusTarget>) -> DirectiveGeneration {
+        self.slot.publish(target)
+    }
+
+    /// Возвращает актуальное поколение и цель, если она задана.
+    pub fn newer_than(
+        &self,
+        seen: Option<DirectiveGeneration>,
+    ) -> Option<(DirectiveGeneration, Option<ExternalFocusTarget>)> {
+        self.slot.newer_than(seen)
+    }
+
+    /// Последнее опубликованное значение (если публиковалось хотя бы раз).
+    pub fn latest(&self) -> Option<(DirectiveGeneration, Option<ExternalFocusTarget>)> {
+        self.slot.latest()
     }
 }
 

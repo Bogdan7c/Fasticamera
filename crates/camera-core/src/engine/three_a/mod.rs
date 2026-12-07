@@ -168,6 +168,14 @@ impl ThreeAEngine {
         self.exposure.set_exposure_pause(pause)
     }
 
+    /// Разрешено ли в видеорежиме снижать FPS в темноте (`Auto Low Light FPS`, по умолчанию `Off`).
+    pub(in crate::engine) fn set_video_auto_low_light_fps(
+        &mut self,
+        setting: camera_contract::three_a::VideoAutoLowLightFps,
+    ) -> crate::three_a_control::PlanRefresh {
+        self.exposure.set_video_auto_low_light_fps(setting)
+    }
+
     /// Намерение могло измениться командой без пересборки запроса — донести его до рендера.
     pub(super) fn publish_exposure_intent(&mut self, intent: &ThreeAIntent) {
         self.exposure_directive.publish_intent_keeping_applied(intent);

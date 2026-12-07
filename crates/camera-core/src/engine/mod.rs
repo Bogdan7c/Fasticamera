@@ -49,6 +49,7 @@ mod recovery;
 mod slow_pipeline;
 mod standby;
 mod three_a;
+mod video_torch;
 mod white;
 
 use std::sync::Arc;
@@ -60,7 +61,7 @@ use camera_contract::catalog::CameraCatalog;
 use camera_contract::control::CaptureIntent;
 use camera_contract::ids::CameraId;
 use camera_contract::stream::ConfiguredStream;
-use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority};
+use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority, VideoAutoLowLightFps};
 
 use crate::backend::{BackendEvent, BackendFailure, CameraBackend, DeviceGeneration, SessionGeneration};
 use crate::cadence::CadenceTracker;
@@ -83,6 +84,7 @@ use lens_intent::LensEngineState;
 use recovery::RecoveryTracker;
 use standby::StandbyEngine;
 use three_a::ThreeAEngine;
+use video_torch::VideoTorchController;
 use white::WhiteEngine;
 pub(crate) use white::initial_white_status;
 
@@ -257,6 +259,10 @@ pub struct CameraEngine {
     photo_auto_max_shutter: Duration,
     /// Пауза слежения нашего AE (старт — `Running`; раздел CALIBRATE ставит `Paused`).
     exposure_pause: ExposureTrackingPause,
+    /// Автоснижение FPS видео в темноте (по умолчанию `Off`).
+    video_auto_low_light_fps: VideoAutoLowLightFps,
+    /// Фонарик видеозаписи (`Off` / `On` / `Auto` с защёлкой на старте ролика).
+    video_torch: VideoTorchController,
     last_unavailable: Option<CameraUnavailableReason>,
     events: Vec<CameraEvent>,
     /// После паники внутри итерации бэкенд и внутренности в неизвестном состоянии:
@@ -328,6 +334,8 @@ impl CameraEngine {
             low_light_priority,
             photo_auto_max_shutter,
             exposure_pause: ExposureTrackingPause::Running,
+            video_auto_low_light_fps: VideoAutoLowLightFps::Off,
+            video_torch: VideoTorchController::default(),
             last_unavailable: None,
             events: Vec::new(),
             poisoned: false,

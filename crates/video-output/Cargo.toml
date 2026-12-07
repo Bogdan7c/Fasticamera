@@ -1,0 +1,21 @@
+[package]
+name = "video-output"
+description = "Координатор видеозаписи Fasticamera: машина состояний, Pause/Resume с монотонным PTS, контроль места, аварийная финализация и задел контейнера VA7"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+shell-contract.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+video-contract.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

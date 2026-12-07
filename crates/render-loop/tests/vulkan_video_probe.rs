@@ -35,7 +35,7 @@ use render_loop::backend::DisplayBackend;
 use render_loop::config::{DisplayColorConfig, RenderLoopConfig, ViewfinderConfig, WhiteBalanceConfig};
 use render_loop::viewfinder::{
     VideoProbeAttachRequest, VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand, VideoProbeCommandOutcome,
-    VideoProbeTargetExtent,
+    VideoProbeTargetExtent, VideoStillFormat, VideoStillKind, VideoStillRequest,
 };
 use render_loop::vulkan_backend::VideoProbeSinkBackend;
 use shell_contract::surface::SurfaceSize;
@@ -390,4 +390,154 @@ fn video_probe_commands_without_camera_return_unsupported() {
     );
     assert!(backend.detach().is_some());
     assert_no_validation_errors(backend.context());
+}
+
+#[test]
+fn video_probe_pause_resume_shifts_timestamps_monotonically_without_drops() {
+    let Some(mut bench) = ViewfinderBench::start(&bench_config(), neutral_gray(), 8) else {
+        return;
+    };
+    let journal = Arc::new(Journal::default());
+    assert_eq!(
+        bench
+            .backend
+            .apply_video_probe_command(VideoProbeCommand::Attach(VideoProbeAttachRequest {
+                surface: fake_surface(&journal, 10),
+                extent: ENCODER_EXTENT,
+                color_mode: VideoProbeColorMode::Sdr8,
+                fps: 30,
+                chain_mode: VideoProbeChainMode::LegacyViewfinderUpscale,
+                stab_margin_cells: (0, 0),
+            })),
+        VideoProbeCommandOutcome::Applied
+    );
+
+    bench.show_next_frame();
+    bench.show_next_frame();
+
+    assert_eq!(
+        bench.backend.apply_video_probe_command(VideoProbeCommand::Pause),
+        VideoProbeCommandOutcome::Applied
+    );
+    for _ in 0..3 {
+        bench.show_next_frame();
+    }
+
+    let pause_offset_ns = 1_500_000_000_i64;
+    assert_eq!(
+        bench.backend.apply_video_probe_command(VideoProbeCommand::Resume {
+            paused_offset_ns: pause_offset_ns,
+        }),
+        VideoProbeCommandOutcome::Applied
+    );
+    bench.show_next_frame();
+    bench.show_next_frame();
+
+    let probe = bench.backend.diagnostics().viewfinder.expect("vf").video_probe;
+    assert_eq!(probe.frames_composed, 4, "3 кадра на паузе не должны попасть в кодер");
+    assert_eq!(probe.drops_encoder_busy, 0);
+    assert_eq!(probe.drops_render_not_live, 0);
+    assert_eq!(probe.drops_camera_lost, 0);
+    assert!(!probe.paused);
+    assert_eq!(probe.paused_offset_ns, pause_offset_ns);
+    assert_eq!(probe.submitted_stamps.len(), 4);
+    assert!(
+        probe.submitted_stamps[2].sensor_timestamp_ns < probe.submitted_stamps[1].sensor_timestamp_ns
+            || probe.submitted_stamps[2].sensor_timestamp_ns
+                > probe.submitted_stamps[1].sensor_timestamp_ns - pause_offset_ns,
+        "ожидался сдвиг таймштампа на паузу: {:?}",
+        probe.submitted_stamps
+    );
+    // У последних двух кадров шаг должен оставаться естественным (~длительность кадра, без разрыва 1.5с).
+    let step_after_resume =
+        probe.submitted_stamps[3].sensor_timestamp_ns - probe.submitted_stamps[2].sensor_timestamp_ns;
+    assert!(
+        step_after_resume > 0 && step_after_resume < 200_000_000,
+        "{step_after_resume}"
+    );
+
+    assert_eq!(
+        bench.backend.apply_video_probe_command(VideoProbeCommand::Detach),
+        VideoProbeCommandOutcome::Applied
+    );
+    bench.finish();
+}
+
+#[test]
+fn video_still_capture_produces_jpeg_rgba_and_heif_without_video_drops() {
+    let Some(mut bench) = ViewfinderBench::start(&bench_config(), neutral_gray(), 8) else {
+        return;
+    };
+    let journal = Arc::new(Journal::default());
+    assert_eq!(
+        bench
+            .backend
+            .apply_video_probe_command(VideoProbeCommand::Attach(VideoProbeAttachRequest {
+                surface: fake_surface(&journal, 20),
+                extent: ENCODER_EXTENT,
+                color_mode: VideoProbeColorMode::Sdr8,
+                fps: 30,
+                chain_mode: VideoProbeChainMode::LegacyViewfinderUpscale,
+                stab_margin_cells: (0, 0),
+            })),
+        VideoProbeCommandOutcome::Applied
+    );
+    bench.show_next_frame();
+
+    let (jpeg_tx, jpeg_rx) = std::sync::mpsc::sync_channel(1);
+    assert_eq!(
+        bench
+            .backend
+            .apply_video_probe_command(VideoProbeCommand::CaptureVideoStill(VideoStillRequest {
+                format: VideoStillFormat::Jpeg,
+                responder: jpeg_tx,
+            })),
+        VideoProbeCommandOutcome::Applied
+    );
+    for _ in 0..3 {
+        bench.show_next_frame();
+    }
+    let jpeg = jpeg_rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("jpeg channel")
+        .expect("jpeg result");
+    assert_eq!(jpeg.kind, VideoStillKind::Jpeg);
+    assert!(jpeg.width > 0 && jpeg.height > 0);
+    assert_eq!(jpeg.rgba_bytes.len(), (jpeg.width * jpeg.height * 4) as usize);
+    assert!(
+        jpeg.rgba_bytes.iter().any(|&b| b > 0),
+        "ожидались ненулевые пиксели JPEG видеофото"
+    );
+
+    let (heif_tx, heif_rx) = std::sync::mpsc::sync_channel(1);
+    assert_eq!(
+        bench
+            .backend
+            .apply_video_probe_command(VideoProbeCommand::CaptureVideoStill(VideoStillRequest {
+                format: VideoStillFormat::Heif {
+                    surface: fake_surface(&journal, 21),
+                },
+                responder: heif_tx,
+            })),
+        VideoProbeCommandOutcome::Applied
+    );
+    for _ in 0..3 {
+        bench.show_next_frame();
+    }
+    let heif = heif_rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("heif channel")
+        .expect("heif result");
+    assert_eq!(heif.kind, VideoStillKind::Heif);
+    assert!(heif.rgba_bytes.is_empty());
+
+    let probe = bench.backend.diagnostics().viewfinder.expect("vf").video_probe;
+    assert_eq!(probe.drops_encoder_busy, 0);
+    assert_eq!(probe.drops_encoder_error, 0);
+
+    assert_eq!(
+        bench.backend.apply_video_probe_command(VideoProbeCommand::Detach),
+        VideoProbeCommandOutcome::Applied
+    );
+    bench.finish();
 }

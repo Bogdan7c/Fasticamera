@@ -1,0 +1,468 @@
+//! Машина состояний координатора видеозаписи [`VideoRecordingCoordinator`].
+//!
+//! Отвечает за жизненный цикл `Idle → Starting → Recording ↔ Paused → Finalizing → Saved |
+//! SavedWithReason | Failed`, гарантирует закрытие контейнера (`moov`) при сбоях/перегреве/
+//! вытеснении и держит [`LifecycleGuardPort`] активным ровно до конца финализации.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use shell_contract::surface::NativeSurface;
+use shell_contract::thermal::ThermalStatus;
+use thiserror::Error;
+use video_contract::{
+    HARD_STOP_FREE_SPACE_BYTES, LowSpaceWarningThreshold, RecordingState, ResolvedVideoProfile, SpaceStatus,
+    StorageDestination, VideoRecordingTelemetry, VideoStopReason,
+};
+
+use crate::ports::{
+    ActiveVideoEncoder, AudioGuardMode, ClockPort, EncoderHealth, EncoderPauseState, LifecycleGuardPort,
+    StoragePortError, VideoEncoderPort, VideoEncoderPortError, VideoSessionOpenRequest,
+};
+use crate::timeline::{PauseTimeline, TimelineError};
+
+/// Метаданные успешно сохранённой видеозаписи.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SavedRecording {
+    /// URI в MediaStore (если публикация прошла в галерею).
+    pub media_uri: Option<String>,
+    /// Прямой путь файла (если писалось в путь на ФС).
+    pub file_path: Option<String>,
+    /// Итоговая телеметрия записи.
+    pub telemetry: VideoRecordingTelemetry,
+}
+
+/// Явная фаза машины состояний координатора.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CoordinatorPhase {
+    /// Запись не активна.
+    Idle,
+    /// Идёт запуск кодера и сервиса живучести.
+    Starting,
+    /// Активная запись кадров.
+    Recording,
+    /// Запись на паузе (`Pause / Resume`): видоискатель жив, кодер не получает кадры.
+    Paused,
+    /// Идёт финализация контейнера (`moov`/закрытие файла).
+    Finalizing,
+    /// Запись штатно сохранена пользователем.
+    Saved(SavedRecording),
+    /// Запись прервана по внешней причине (`VD2`, `A2`, нехватка места), но файл сохранён.
+    SavedWithReason {
+        saved: SavedRecording,
+        reason: VideoStopReason,
+    },
+    /// Запись не удалась или контейнер не был финализирован.
+    Failed(VideoStopReason),
+}
+
+/// Указание потоку рендера при паузе/возобновлении.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenderPauseDirective {
+    /// Поставить приёмник кодера на паузу.
+    Pause,
+    /// Возобновить приёмник кодера со сдвигом `paused_offset_ns`.
+    Resume { paused_offset_ns: i64 },
+}
+
+/// Результат вызова `pause()` или `resume()`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PauseOutcome {
+    /// Указание для потока рендера.
+    pub render: RenderPauseDirective,
+    /// Суммарное накопленное смещение пауз в микросекундах (для аудио/таймера).
+    pub total_paused_offset_us: u64,
+}
+
+/// Что должен сделать владелец конвейера на очередном тике опроса.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CoordinatorAction {
+    /// Продолжать запись в обычном режиме.
+    Continue,
+    /// Нужно немедленно отцепить приёмник рендера и вызвать `finalize_after_render_detach`.
+    NeedFinalize(VideoStopReason),
+}
+
+/// Ошибка команды координатору.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum CoordinatorError {
+    /// Запись уже идёт или ещё не сброшена.
+    #[error("координатор не находится в состоянии Idle")]
+    NotIdle,
+    /// Действие недопустимо в текущей фазе.
+    #[error("недопустимое состояние координатора: {0}")]
+    InvalidPhase(&'static str),
+    /// Свободного места ≤ 1 ГиБ — старт запрещён (`A4`).
+    #[error("недостаточно свободного места для старта записи (≤ 1 ГиБ)")]
+    InsufficientStorageSpace,
+    /// Ошибка проверки временной шкалы.
+    #[error(transparent)]
+    Timeline(#[from] TimelineError),
+    /// Ошибка порта хранилища (например, отключённый USB OTG).
+    #[error(transparent)]
+    Storage(#[from] StoragePortError),
+    /// Ошибка запуска кодера.
+    #[error(transparent)]
+    Encoder(#[from] VideoEncoderPortError),
+}
+
+/// Координатор жизненного цикла видеозаписи.
+pub struct VideoRecordingCoordinator {
+    encoder_port: Arc<dyn VideoEncoderPort>,
+    clock: Arc<dyn ClockPort>,
+    lifecycle_guard: Arc<dyn LifecycleGuardPort>,
+    phase: CoordinatorPhase,
+    timeline: PauseTimeline,
+    telemetry: VideoRecordingTelemetry,
+    warning_threshold: LowSpaceWarningThreshold,
+    space_status: SpaceStatus,
+    active_destination: Option<StorageDestination>,
+    active_encoder: Option<Box<dyn ActiveVideoEncoder>>,
+    guard_active: bool,
+}
+
+impl VideoRecordingCoordinator {
+    /// Создаёт координатор в состоянии [`CoordinatorPhase::Idle`].
+    pub fn new(
+        encoder_port: Arc<dyn VideoEncoderPort>,
+        clock: Arc<dyn ClockPort>,
+        lifecycle_guard: Arc<dyn LifecycleGuardPort>,
+    ) -> Self {
+        Self {
+            encoder_port,
+            clock,
+            lifecycle_guard,
+            phase: CoordinatorPhase::Idle,
+            timeline: PauseTimeline::new(),
+            telemetry: VideoRecordingTelemetry::default(),
+            warning_threshold: LowSpaceWarningThreshold::default(),
+            space_status: SpaceStatus::Ok,
+            active_destination: None,
+            active_encoder: None,
+            guard_active: false,
+        }
+    }
+
+    /// Текущая фаза координатора.
+    pub fn phase(&self) -> &CoordinatorPhase {
+        &self.phase
+    }
+
+    /// Контрактное состояние записи (для UI и настроек).
+    pub fn recording_state(&self) -> RecordingState {
+        match &self.phase {
+            CoordinatorPhase::Idle | CoordinatorPhase::Saved(_) | CoordinatorPhase::SavedWithReason { .. } => {
+                RecordingState::Idle
+            }
+            CoordinatorPhase::Starting | CoordinatorPhase::Recording => RecordingState::Recording,
+            CoordinatorPhase::Paused => RecordingState::Paused,
+            CoordinatorPhase::Finalizing => RecordingState::Stopping,
+            CoordinatorPhase::Failed(reason) => RecordingState::Failed(reason.clone()),
+        }
+    }
+
+    /// Текущая телеметрия записи.
+    pub fn telemetry(&self) -> VideoRecordingTelemetry {
+        let mut snapshot = self.telemetry;
+        if matches!(self.phase, CoordinatorPhase::Recording | CoordinatorPhase::Paused) {
+            snapshot.recorded_duration_us = self.timeline.active_duration_us(self.clock.now_boottime());
+        }
+        snapshot
+    }
+
+    /// Последний статус свободного места.
+    pub const fn space_status(&self) -> SpaceStatus {
+        self.space_status
+    }
+
+    /// Ссылка на временную шкалу пауз.
+    pub const fn timeline(&self) -> &PauseTimeline {
+        &self.timeline
+    }
+
+    /// Сбрасывает завершённое состояние (`Saved*` / `Failed`) обратно в `Idle` перед новой записью.
+    pub fn reset_to_idle(&mut self) -> Result<(), CoordinatorError> {
+        match self.phase {
+            CoordinatorPhase::Idle
+            | CoordinatorPhase::Saved(_)
+            | CoordinatorPhase::SavedWithReason { .. }
+            | CoordinatorPhase::Failed(_) => {
+                self.phase = CoordinatorPhase::Idle;
+                self.telemetry = VideoRecordingTelemetry::default();
+                self.timeline = PauseTimeline::new();
+                self.active_destination = None;
+                self.space_status = SpaceStatus::Ok;
+                Ok(())
+            }
+            CoordinatorPhase::Starting
+            | CoordinatorPhase::Recording
+            | CoordinatorPhase::Paused
+            | CoordinatorPhase::Finalizing => Err(CoordinatorError::InvalidPhase("запись ещё активна")),
+        }
+    }
+
+    /// Запускает запись: проверяет место, включает охранник живучести и открывает кодер.
+    ///
+    /// Возвращает входную `NativeSurface` кодера для подключения к потоку рендера.
+    pub fn start(
+        &mut self,
+        profile: &ResolvedVideoProfile,
+        destination: StorageDestination,
+        warning_threshold: LowSpaceWarningThreshold,
+        orientation_hint_degrees: u16,
+        audio_config: video_contract::AudioRecordingConfig,
+    ) -> Result<NativeSurface, CoordinatorError> {
+        if !matches!(self.phase, CoordinatorPhase::Idle) {
+            return Err(CoordinatorError::NotIdle);
+        }
+
+        // Инвариант VD15 + A4: проверка доступности носителя и жёсткий порог 1 ГиБ ДО старта.
+        let free_bytes = match self.encoder_port.available_space_bytes(&destination) {
+            Ok(bytes) => bytes,
+            Err(StoragePortError::UsbDisconnected) => {
+                self.phase = CoordinatorPhase::Failed(VideoStopReason::UsbOtgDisconnected);
+                return Err(CoordinatorError::Storage(StoragePortError::UsbDisconnected));
+            }
+            Err(err) => {
+                self.phase = CoordinatorPhase::Failed(VideoStopReason::EncoderOrMuxerError {
+                    detail: err.to_string(),
+                });
+                return Err(CoordinatorError::Storage(err));
+            }
+        };
+        let space = warning_threshold.evaluate_free_space(free_bytes);
+        self.space_status = space;
+        if space == SpaceStatus::BelowHardStop || free_bytes <= HARD_STOP_FREE_SPACE_BYTES {
+            self.phase = CoordinatorPhase::Failed(VideoStopReason::StorageFullHardStop);
+            return Err(CoordinatorError::InsufficientStorageSpace);
+        }
+
+        self.phase = CoordinatorPhase::Starting;
+        let audio_guard = if profile.records_audio {
+            AudioGuardMode::WithMicrophone
+        } else {
+            AudioGuardMode::CameraOnly
+        };
+        self.lifecycle_guard.begin_recording_guard(audio_guard);
+        self.guard_active = true;
+
+        let request = VideoSessionOpenRequest {
+            resolution: profile.resolution,
+            output_fps: profile.output_fps,
+            codec: profile.codec,
+            color: profile.color,
+            bitrate_bps: profile.bitrate_kbps.as_bps(),
+            i_frame_interval_s: 1,
+            orientation_hint_degrees,
+            records_audio: profile.records_audio,
+            audio: audio_config,
+            destination: destination.clone(),
+            container: profile.container,
+        };
+
+        let mut encoder = match self.encoder_port.open(&request) {
+            Ok(enc) => enc,
+            Err(err) => {
+                self.release_guard_if_active();
+                let reason = match &err {
+                    VideoEncoderPortError::UsbDisconnected => VideoStopReason::UsbOtgDisconnected,
+                    _ => VideoStopReason::EncoderOrMuxerError {
+                        detail: err.to_string(),
+                    },
+                };
+                self.phase = CoordinatorPhase::Failed(reason);
+                return Err(CoordinatorError::Encoder(err));
+            }
+        };
+
+        let Some(surface) = encoder.take_input_surface() else {
+            encoder.abort();
+            self.release_guard_if_active();
+            let err = VideoEncoderPortError::StartFailed {
+                reason: "кодер не отдал входную поверхность".to_owned(),
+            };
+            self.phase = CoordinatorPhase::Failed(VideoStopReason::EncoderOrMuxerError {
+                detail: err.to_string(),
+            });
+            return Err(CoordinatorError::Encoder(err));
+        };
+
+        let now = self.clock.now_boottime();
+        self.timeline.start(now);
+        self.telemetry = VideoRecordingTelemetry {
+            container: profile.container,
+            ..VideoRecordingTelemetry::default()
+        };
+        self.warning_threshold = warning_threshold;
+        self.active_destination = Some(destination);
+        self.active_encoder = Some(encoder);
+        self.phase = CoordinatorPhase::Recording;
+        Ok(surface)
+    }
+
+    /// Ставит запись на паузу.
+    pub fn pause(&mut self) -> Result<PauseOutcome, CoordinatorError> {
+        if !matches!(self.phase, CoordinatorPhase::Recording) {
+            return Err(CoordinatorError::InvalidPhase(
+                "пауза возможна только во время Recording",
+            ));
+        }
+        let now = self.clock.now_boottime();
+        self.timeline.pause(now)?;
+        if let Some(encoder) = self.active_encoder.as_mut() {
+            encoder.set_paused(EncoderPauseState::Paused);
+        }
+        self.phase = CoordinatorPhase::Paused;
+        Ok(PauseOutcome {
+            render: RenderPauseDirective::Pause,
+            total_paused_offset_us: (self.timeline.total_paused_offset_ns().max(0) as u64) / 1_000,
+        })
+    }
+
+    /// Возобновляет запись после паузы с непрерывным PTS.
+    pub fn resume(&mut self) -> Result<PauseOutcome, CoordinatorError> {
+        if !matches!(self.phase, CoordinatorPhase::Paused) {
+            return Err(CoordinatorError::InvalidPhase(
+                "возобновление возможно только из состояния Paused",
+            ));
+        }
+        let now = self.clock.now_boottime();
+        let total_paused_offset_ns = self.timeline.resume(now)?;
+        if let Some(encoder) = self.active_encoder.as_mut() {
+            encoder.set_paused(EncoderPauseState::Recording { total_paused_offset_ns });
+        }
+        self.phase = CoordinatorPhase::Recording;
+        Ok(PauseOutcome {
+            render: RenderPauseDirective::Resume {
+                paused_offset_ns: total_paused_offset_ns,
+            },
+            total_paused_offset_us: (total_paused_offset_ns.max(0) as u64) / 1_000,
+        })
+    }
+
+    /// Обновляет счётчики кадров и потерь со стороны рендера.
+    pub fn note_render_stats(
+        &mut self,
+        encoded_video_frames: u64,
+        camera_lost_frames: u64,
+        encoder_busy_drops: u64,
+        cpu_video_frame_copies: u64,
+    ) {
+        self.telemetry.encoded_video_frames = encoded_video_frames;
+        self.telemetry.camera_lost_frames = camera_lost_frames;
+        self.telemetry.encoder_busy_drops = encoder_busy_drops;
+        self.telemetry.cpu_video_frame_copies = cpu_video_frame_copies;
+    }
+
+    /// Периодический опрос здоровья кодера, свободного места и теплового статуса (`VD2`).
+    pub fn poll_tick(&mut self, thermal: ThermalStatus) -> CoordinatorAction {
+        if !matches!(self.phase, CoordinatorPhase::Recording | CoordinatorPhase::Paused) {
+            return CoordinatorAction::Continue;
+        }
+        if thermal >= ThermalStatus::Critical {
+            return CoordinatorAction::NeedFinalize(VideoStopReason::ThermalCriticalFinalized);
+        }
+        if let Some(encoder) = self.active_encoder.as_ref() {
+            match encoder.poll_health() {
+                EncoderHealth::Running => {}
+                EncoderHealth::Failed { detail } => {
+                    return CoordinatorAction::NeedFinalize(VideoStopReason::EncoderOrMuxerError { detail });
+                }
+                EncoderHealth::UsbDisconnected => {
+                    return CoordinatorAction::NeedFinalize(VideoStopReason::UsbOtgDisconnected);
+                }
+            }
+        }
+        if let Some(destination) = self.active_destination.as_ref() {
+            match self.encoder_port.available_space_bytes(destination) {
+                Ok(free_bytes) => {
+                    let status = self.warning_threshold.evaluate_free_space(free_bytes);
+                    self.space_status = status;
+                    if status == SpaceStatus::BelowHardStop {
+                        return CoordinatorAction::NeedFinalize(VideoStopReason::StorageFullHardStop);
+                    }
+                }
+                Err(StoragePortError::UsbDisconnected) => {
+                    return CoordinatorAction::NeedFinalize(VideoStopReason::UsbOtgDisconnected);
+                }
+                Err(StoragePortError::Unavailable { .. }) => {}
+            }
+        }
+        CoordinatorAction::Continue
+    }
+
+    /// Финализирует контейнер строго ПОСЛЕ того, как поток рендера отцепил swapchain кодера (`Detach`).
+    ///
+    /// Гарантирует запись `moov` при `UserStopped`, `LifecycleInterrupted` (`A2`),
+    /// `ThermalCriticalFinalized` (`VD2`) и `StorageFullHardStop`. Охранник живучести (`ForegroundService`)
+    /// снимается строго ПОСЛЕ завершения `finish()`.
+    pub fn finalize_after_render_detach(
+        &mut self,
+        reason: VideoStopReason,
+        timeout: Duration,
+    ) -> Result<&CoordinatorPhase, CoordinatorError> {
+        let Some(encoder) = self.active_encoder.take() else {
+            self.release_guard_if_active();
+            return Err(CoordinatorError::InvalidPhase("нет активного кодера для финализации"));
+        };
+        self.phase = CoordinatorPhase::Finalizing;
+        let duration_us = self.timeline.active_duration_us(self.clock.now_boottime());
+        let finish_result = encoder.finish(timeout);
+        // Охранник живучести снимается строго ПОСЛЕ финализации файла!
+        self.release_guard_if_active();
+        self.active_destination = None;
+
+        match finish_result {
+            Ok(stats) => {
+                self.telemetry.recorded_duration_us = duration_us;
+                self.telemetry.encoded_video_frames =
+                    self.telemetry.encoded_video_frames.max(stats.encoded_video_frames);
+                self.telemetry.bytes_written = stats.file_size_bytes;
+                if !stats.container_finalized {
+                    self.phase = CoordinatorPhase::Failed(VideoStopReason::EncoderOrMuxerError {
+                        detail: "контейнер не финализировал moov".to_owned(),
+                    });
+                    return Ok(&self.phase);
+                }
+                let saved = SavedRecording {
+                    media_uri: stats.media_uri,
+                    file_path: stats.file_path,
+                    telemetry: self.telemetry,
+                };
+                self.phase = match reason {
+                    VideoStopReason::UserStopped => CoordinatorPhase::Saved(saved),
+                    other_reason => CoordinatorPhase::SavedWithReason {
+                        saved,
+                        reason: other_reason,
+                    },
+                };
+            }
+            Err(err) => {
+                let fail_reason = match err {
+                    VideoEncoderPortError::UsbDisconnected => VideoStopReason::UsbOtgDisconnected,
+                    other => VideoStopReason::EncoderOrMuxerError {
+                        detail: other.to_string(),
+                    },
+                };
+                self.phase = CoordinatorPhase::Failed(fail_reason);
+            }
+        }
+        Ok(&self.phase)
+    }
+
+    fn release_guard_if_active(&mut self) {
+        if self.guard_active {
+            self.lifecycle_guard.end_recording_guard();
+            self.guard_active = false;
+        }
+    }
+}
+
+impl Drop for VideoRecordingCoordinator {
+    fn drop(&mut self) {
+        if let Some(encoder) = self.active_encoder.take() {
+            encoder.abort();
+        }
+        self.release_guard_if_active();
+    }
+}

@@ -40,6 +40,7 @@ use crate::scenario::observing::{
 };
 use crate::scenario::{ScenarioConfig, ScenarioOutcome, ScenarioReport};
 use crate::text_input_broker::TextInputBroker;
+use crate::video_recording::VideoInterruptSignal;
 
 /// Шаг таймера наблюдающих сценариев. Это не порог поведения, а точность их часов:
 /// сценарии меряют секунды, 50 мс точности им достаточно.
@@ -141,6 +142,8 @@ pub struct EventRouter {
     result_echo: ResultEcho,
     /// Брокер запросов текста (решение 197): получает ответы диалога ввода. `None` — запросов текста нет.
     text_input: Option<TextInputBroker>,
+    /// Сигнал автосохранения активной видеозаписи при сворачивании (`A2`) или критическом тепле (`VD2`).
+    video_interrupt: Option<VideoInterruptSignal>,
 }
 
 impl EventRouter {
@@ -174,8 +177,21 @@ impl EventRouter {
             active: None,
             result_echo,
             text_input: None,
+            video_interrupt: None,
         };
         (router, ScenarioStarter { sender })
+    }
+
+    /// Подключает сигнал аварийного сохранения видеозаписи (`A2` / `VD2`).
+    #[must_use]
+    pub fn with_video_interrupt(mut self, signal: VideoInterruptSignal) -> Self {
+        self.set_video_interrupt(Some(signal));
+        self
+    }
+
+    /// Устанавливает или снимает сигнал аварийного сохранения видеозаписи на лету.
+    pub fn set_video_interrupt(&mut self, signal: Option<VideoInterruptSignal>) {
+        self.video_interrupt = signal;
     }
 
     /// Подключает брокер запросов текста: ответы диалога (`ShellEvent::TextInput`) и отказы показа идут ему.
@@ -300,8 +316,18 @@ impl EventRouter {
                 log_camera_dispatch(self.camera.app_paused(), "paused");
                 // Процесс в фоне могут убить: правка настроек, ждущая паузу записи, уходит на диск сейчас.
                 self.camera_screen.app_paused();
+                if let Some(signal) = &self.video_interrupt {
+                    signal.request_stop(video_contract::VideoStopReason::LifecycleInterrupted);
+                }
             }
-            ShellEvent::ThermalStatus(reading) => self.thermal_policy.observe(reading),
+            ShellEvent::ThermalStatus(reading) => {
+                if reading.status >= shell_contract::thermal::ThermalStatus::Critical
+                    && let Some(signal) = &self.video_interrupt
+                {
+                    signal.request_stop(video_contract::VideoStopReason::ThermalCriticalFinalized);
+                }
+                self.thermal_policy.observe(reading);
+            }
             ShellEvent::DeviceOrientation(orientation) => {
                 self.display.set_orientation(orientation);
                 self.camera_screen.route_orientation(orientation);

@@ -85,14 +85,35 @@ pub enum HapticOutcome {
     Unsupported,
     /// Activity сейчас нет (приложение закрыто или ещё не создано).
     NotAttached,
+    /// Активна видеозапись: сервис хаптики приглушает или подавляет отклик.
+    SuppressedByRecording,
     /// Очередь команд переполнена — паттерн отброшен и посчитан.
     Backpressure,
+}
+
+/// Режим приглушения вибромотора на время активной видеозаписи (`VD19`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HapticRecordingMode {
+    /// Обычное превью: полная сила отклика.
+    #[default]
+    Normal,
+    /// Идёт запись видео: лишние щелчки подавлены, критичные приглушены, чтобы не гудеть в микрофон.
+    RecordingActive,
 }
 
 /// Сервис хаптики. Потребители (экран камеры) тестируются с fake-реализацией.
 pub trait HapticsService: Send + Sync {
     /// Ставит паттерн на воспроизведение и сразу возвращается (не ждёт вибромотор).
     fn play(&self, pattern: HapticPattern) -> HapticOutcome;
+
+    /// Переключает режим приглушения на время активной записи видео.
+    fn set_recording_mode(&self, _mode: HapticRecordingMode) {}
+
+    /// Текущий режим хаптики.
+    fn recording_mode(&self) -> HapticRecordingMode {
+        HapticRecordingMode::Normal
+    }
 }
 
 #[cfg(test)]

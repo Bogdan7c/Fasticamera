@@ -52,6 +52,7 @@ mod still;
 mod submissions;
 mod ui_state;
 mod video_probe;
+mod video_still;
 mod viewfinder_stats;
 mod white_balance;
 

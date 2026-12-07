@@ -6,7 +6,7 @@ use gpu_vulkan::swapchain::DisplayTarget;
 use super::super::pipelines::video_chain::VideoChainSpec;
 use super::super::video_probe::{PendingEncoderFrame, VideoProbeSinkBackend};
 use super::{CameraPipelines, CameraSession, Content};
-use crate::viewfinder::{VideoProbeChainMode, VideoProbeCommandOutcome};
+use crate::viewfinder::{VideoProbeChainMode, VideoProbeCommandOutcome, VideoStillRequest};
 
 impl CameraSession {
     /// Число слотов кольца кадров, под которое настроена сессия (для дескрипторов кодера).
@@ -67,6 +67,25 @@ impl CameraSession {
         outcome
     }
 
+    /// Ставит отправку видеокадров в кодер на паузу без отсоединения swapchain.
+    pub(in crate::vulkan_backend) fn pause_video_probe(&mut self) -> VideoProbeCommandOutcome {
+        self.video_probe.pause(&mut self.viewfinder)
+    }
+
+    /// Снимает паузу видеозаписи, вычитая накопленный `paused_offset_ns` из меток кодера.
+    pub(in crate::vulkan_backend) fn resume_video_probe(&mut self, paused_offset_ns: i64) -> VideoProbeCommandOutcome {
+        self.video_probe.resume(paused_offset_ns, &mut self.viewfinder)
+    }
+
+    /// Запускает съёмку фото во время видеозаписи из живого `VideoFastIsp`.
+    pub(in crate::vulkan_backend) fn capture_video_still(
+        &mut self,
+        pipelines: &CameraPipelines,
+        request: VideoStillRequest,
+    ) -> VideoProbeCommandOutcome {
+        self.video_probe.capture_video_still(&self.context, pipelines, request)
+    }
+
     /// Если проба активна и в текущем кадре отработал ISP, записывает композицию на поверхность кодера.
     pub(super) fn try_record_video_probe(
         &mut self,
@@ -87,6 +106,7 @@ impl CameraSession {
             );
             return None;
         }
+        self.video_probe.note_live_identity(*identity);
         self.video_probe
             .try_record_frame(command_buffer, slot, pipelines, *identity, &mut self.viewfinder)
     }

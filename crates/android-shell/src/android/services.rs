@@ -12,7 +12,7 @@ use shell_contract::commands::{CommandOutcome, FrameRate, FrameRateOutcome, Scre
 use shell_contract::diagnostics::{ShellCounters, ShellDiagnostics};
 use shell_contract::event::ShellEvent;
 use shell_contract::gravity::{GravitySlot, GravitySource, GravitySubscription};
-use shell_contract::haptics::{HapticOutcome, HapticPattern, HapticsService};
+use shell_contract::haptics::{HapticOutcome, HapticPattern, HapticRecordingMode, HapticsService};
 use shell_contract::motion::{
     AngularVelocity, GyroRequest, GyroSample, GyroSubscription, MotionRing, MotionSource, OrientationSubscription,
     SensorSourceError,
@@ -33,7 +33,7 @@ use super::thermal_monitor::ThermalListenerState;
 use crate::detached_worker::ClaimRelease;
 use crate::gravity_source::GravitySettings;
 use crate::gravity_source::{GravityIntake, GravityIntakeOutcome, start_with_fallback};
-use crate::haptic_plan::{HapticCapabilities, plan_haptic};
+use crate::haptic_plan::{HapticCapabilities, plan_haptic_for_mode};
 use crate::orientation_classifier::{AccelerationSample, OrientationClassifier};
 use crate::surface_registry::frame_rate_outcome;
 
@@ -115,9 +115,26 @@ impl HapticsService for AndroidShellServices {
         let Some(platform) = self.runtime.attached_platform() else {
             return HapticOutcome::NotAttached;
         };
-        let Some(realization) = plan_haptic(pattern, platform.haptic_capabilities(), self.runtime.haptic_tuning())
-        else {
-            return HapticOutcome::Unsupported;
+        let mode = self.runtime.haptic_recording_mode();
+        if mode == HapticRecordingMode::RecordingActive
+            && matches!(
+                pattern,
+                HapticPattern::SelectionTick | HapticPattern::LightImpact | HapticPattern::SoftImpact
+            )
+        {
+            return HapticOutcome::SuppressedByRecording;
+        }
+        let Some(realization) = plan_haptic_for_mode(
+            pattern,
+            platform.haptic_capabilities(),
+            self.runtime.haptic_tuning(),
+            mode,
+        ) else {
+            return if mode == HapticRecordingMode::RecordingActive {
+                HapticOutcome::SuppressedByRecording
+            } else {
+                HapticOutcome::Unsupported
+            };
         };
         let kind = realization.kind();
         match self.runtime.calls().enqueue(PlatformCall::PlayHaptic(realization)) {
@@ -125,6 +142,14 @@ impl HapticsService for AndroidShellServices {
             CommandOutcome::Backpressure => HapticOutcome::Backpressure,
             CommandOutcome::NotAttached => HapticOutcome::NotAttached,
         }
+    }
+
+    fn set_recording_mode(&self, mode: HapticRecordingMode) {
+        self.runtime.set_haptic_recording_mode(mode);
+    }
+
+    fn recording_mode(&self) -> HapticRecordingMode {
+        self.runtime.haptic_recording_mode()
     }
 }
 
@@ -143,6 +168,14 @@ impl ShutterSoundService for AndroidShellServices {
     /// Отказ самой платформы приходит позже событием `PlatformCommandFailed(PlayShutterSound)`.
     fn play_shutter_sound(&self) -> CommandOutcome {
         self.enqueue_for_attached(PlatformCall::PlayShutterSound)
+    }
+
+    fn play_video_start_sound(&self) -> CommandOutcome {
+        self.enqueue_for_attached(PlatformCall::PlayVideoStartSound)
+    }
+
+    fn play_video_stop_sound(&self) -> CommandOutcome {
+        self.enqueue_for_attached(PlatformCall::PlayVideoStopSound)
     }
 }
 

@@ -14,11 +14,11 @@ use camera_contract::catalog::CameraCatalog;
 use camera_contract::control::{
     CaptureIntent, ExposureBias, ExposureTime, ManualControl, ManualExposureAdjustment, WhiteBalanceSetting,
 };
-use camera_contract::flash::FlashShotId;
+use camera_contract::flash::{FlashShotId, VideoRecordingActivity, VideoTorchMode};
 use camera_contract::ids::{CameraTarget, LensRole};
 use camera_contract::stream::StreamMode;
 use camera_contract::three_a::{
-    ExposureBracket, FlickerProtectionSetting, LowLightPriority, SensorPoint, ThreeAProfile,
+    ExposureBracket, FlickerProtectionSetting, LowLightPriority, SensorPoint, ThreeAProfile, VideoAutoLowLightFps,
 };
 use camera_contract::white::{WhiteAdjustment, WhiteSourceId, WhiteTransition};
 
@@ -291,6 +291,21 @@ impl CameraHandle {
     /// Поставить слежение нашего AE на паузу или возобновить (раздел CALIBRATE).
     pub fn set_exposure_pause(&self, pause: ExposureTrackingPause) -> Result<CommandId, CommandRejected> {
         self.send(CameraCommand::SetExposurePause { pause })
+    }
+
+    /// Управлять автоснижением FPS видео в темноте (по умолчанию `Off`).
+    pub fn set_video_auto_low_light_fps(&self, setting: VideoAutoLowLightFps) -> Result<CommandId, CommandRejected> {
+        self.send(CameraCommand::SetVideoAutoLowLightFps { setting })
+    }
+
+    /// Выбрать режим фонарика видеозаписи (`Off` / `On` / `Auto`).
+    pub fn set_video_torch_mode(&self, mode: VideoTorchMode) -> Result<CommandId, CommandRejected> {
+        self.send(CameraCommand::SetVideoTorchMode { mode })
+    }
+
+    /// Сообщить движку, активна ли сейчас видеозапись (для защёлки `VideoTorchMode::Auto` на старте).
+    pub fn set_video_recording_activity(&self, activity: VideoRecordingActivity) -> Result<CommandId, CommandRejected> {
+        self.send(CameraCommand::SetVideoRecordingActivity { activity })
     }
 
     /// Камера не нужна: закрыть и забыть желаемое.

@@ -29,7 +29,10 @@
 use camera_contract::capabilities::FocusCapability;
 use camera_contract::capture_result::{CaptureResultMeta, FrameNumber};
 use camera_contract::control::FocusDistance;
-use camera_contract::three_a::{AfModeSupport, AfState, PointOfInterest, PointRequestId, RequestOrigin};
+use camera_contract::three_a::{
+    AfModeSupport, AfState, DirectiveGeneration, ExternalFocusTarget, FocusTargetSlot, PointOfInterest, PointRequestId,
+    RequestOrigin,
+};
 
 use crate::command::UnsupportedThreeA;
 use crate::request_controls::{AfTrigger, FocusPlan};
@@ -65,6 +68,10 @@ pub struct VendorFocus {
     awaiting: Option<AwaitedSettle>,
     /// `three_a.focus_marker_grace_frames`.
     marker_grace_frames: u32,
+    /// Внешняя цель следящего фокуса (`VA3` хук: тап по объекту / будущий трекинг).
+    external_target_slot: Option<FocusTargetSlot>,
+    external_seen: Option<DirectiveGeneration>,
+    external_target: Option<ExternalFocusTarget>,
 }
 
 impl VendorFocus {
@@ -74,7 +81,16 @@ impl VendorFocus {
             submitted: None,
             awaiting: None,
             marker_grace_frames,
+            external_target_slot: None,
+            external_seen: None,
+            external_target: None,
         }
+    }
+
+    /// Подключает внешний почтовый ящик цели следящего фокуса (`VA3`).
+    pub fn with_external_target_slot(mut self, slot: FocusTargetSlot) -> Self {
+        self.external_target_slot = Some(slot);
+        self
     }
 
     /// Вышли из однократного режима (или он не нужен): забыть тап и его ожидание.
@@ -137,7 +153,9 @@ impl VendorFocus {
             self.progress = FocusProgress::Continuous { af_state: None };
         }
         FocusDecision {
-            plan: FocusPlan::Continuous { region: None },
+            plan: FocusPlan::Continuous {
+                region: self.external_target.map(|target| target.region),
+            },
             trigger: None,
             adjustments: Vec::new(),
         }
@@ -264,7 +282,16 @@ impl FocusController for VendorFocus {
     }
 
     fn refresh(&mut self) -> PlanRefresh {
-        // Вендорский AF ведёт регион только по намерению движка; внешнего источника нет.
+        let Some(slot) = &self.external_target_slot else {
+            return PlanRefresh::Unchanged;
+        };
+        if let Some((generation, target)) = slot.newer_than(self.external_seen) {
+            self.external_seen = Some(generation);
+            if self.external_target != target {
+                self.external_target = target;
+                return PlanRefresh::Changed;
+            }
+        }
         PlanRefresh::Unchanged
     }
 
@@ -285,5 +312,53 @@ impl FocusController for VendorFocus {
     fn reset_for_new_stream(&mut self) {
         self.forget_tap();
         self.progress = FocusProgress::Continuous { af_state: None };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use camera_contract::control::{CaptureIntent, ManualControl};
+    use camera_contract::fixtures::main_wide_camera;
+    use camera_contract::three_a::{MeteringRegion, SensorPoint, ThreeAProfile};
+
+    use super::*;
+    use crate::three_a_control::ThreeAIntent;
+
+    #[test]
+    fn va3_external_focus_target_updates_continuous_region_without_overriding_manual_tap() {
+        let slot = FocusTargetSlot::new();
+        let mut focus = VendorFocus::new(3).with_external_target_slot(slot.clone());
+        assert_eq!(focus.refresh(), PlanRefresh::Unchanged);
+
+        let region = MeteringRegion::new(SensorPoint::new(0.25, 0.75).unwrap(), 0.2).unwrap();
+        slot.set(Some(ExternalFocusTarget {
+            region,
+            request: PointRequestId(42),
+        }));
+        assert_eq!(focus.refresh(), PlanRefresh::Changed);
+        assert_eq!(focus.refresh(), PlanRefresh::Unchanged);
+
+        let capabilities = main_wide_camera().capabilities;
+        let intent = ThreeAIntent {
+            point: PointOfInterest::WholeFrame,
+            lock: camera_contract::three_a::AeAfLock::Unlocked,
+            profile: ThreeAProfile::Video,
+            controls: ManualControl::AUTOMATIC,
+        };
+        let context = ThreeAContext {
+            intent: &intent,
+            capture_intent: CaptureIntent::VideoRecord,
+            capabilities: &capabilities,
+            stream_frame_duration: camera_contract::capabilities::FrameDuration::from_nanos(33_333_333),
+        };
+
+        let planned = focus.plan(&context).unwrap();
+        assert_eq!(planned.plan, FocusPlan::Continuous { region: Some(region) });
+
+        // Снятие внешней цели возвращает обычный непрерывный фокус по всему кадру.
+        slot.set(None);
+        assert_eq!(focus.refresh(), PlanRefresh::Changed);
+        let cleared = focus.plan(&context).unwrap();
+        assert_eq!(cleared.plan, FocusPlan::Continuous { region: None });
     }
 }

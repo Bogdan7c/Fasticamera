@@ -12,7 +12,7 @@
 //! Таблица рецептов ([`HapticTuning`]) — параметр, а не литералы в логике: её можно подстроить
 //! по ощущениям владельца (smoke `platform` проигрывает все паттерны).
 
-use shell_contract::haptics::{HapticPattern, HapticRealizationKind};
+use shell_contract::haptics::{HapticPattern, HapticRealizationKind, HapticRecordingMode};
 
 /// Готовые эффекты `VibrationEffect.EFFECT_*` (значения сверены с `android.jar` SDK 36).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -256,6 +256,60 @@ impl HapticTuning {
     }
 }
 
+/// Выбирает способ воспроизведения паттерна с учётом режима видеозаписи (`VD19`).
+///
+/// Во время активной записи необязательные щелчки (`SelectionTick`, `LightImpact`, `SoftImpact`)
+/// подавляются полностью, а критичные уведомления приглушаются до ~25 %, чтобы вибромотор не
+/// давал гул в микрофон.
+pub fn plan_haptic_for_mode(
+    pattern: HapticPattern,
+    capabilities: &HapticCapabilities,
+    tuning: &HapticTuning,
+    mode: HapticRecordingMode,
+) -> Option<HapticRealization> {
+    if mode == HapticRecordingMode::RecordingActive
+        && matches!(
+            pattern,
+            HapticPattern::SelectionTick | HapticPattern::LightImpact | HapticPattern::SoftImpact
+        )
+    {
+        return None;
+    }
+    let realization = plan_haptic(pattern, capabilities, tuning)?;
+    if mode == HapticRecordingMode::Normal {
+        return Some(realization);
+    }
+    Some(match realization {
+        HapticRealization::Primitive { primitive, scale } => HapticRealization::Primitive {
+            primitive,
+            scale: (scale * 0.25).clamp(0.05, 0.30),
+        },
+        HapticRealization::PredefinedEffect(_) => {
+            // Готовые системные эффекты не имеют плавной громкости: заменяем тихой волной, если есть.
+            let steps = tuning.recipe(pattern).waveform;
+            if steps.is_empty() || !capabilities.has_amplitude_control {
+                return None;
+            }
+            HapticRealization::Waveform(attenuate_waveform(&steps))
+        }
+        HapticRealization::Waveform(steps) => HapticRealization::Waveform(attenuate_waveform(&steps)),
+    })
+}
+
+fn attenuate_waveform(steps: &[WaveformStep]) -> Vec<WaveformStep> {
+    steps
+        .iter()
+        .map(|s| WaveformStep {
+            duration_ms: s.duration_ms.min(12),
+            amplitude: if s.amplitude == 0 {
+                0
+            } else {
+                ((u16::from(s.amplitude) / 4).max(16)) as u8
+            },
+        })
+        .collect()
+}
+
 /// Выбирает способ воспроизведения паттерна по цепочке из документации модуля.
 pub fn plan_haptic(
     pattern: HapticPattern,
@@ -411,5 +465,43 @@ mod tests {
         assert_eq!(EffectSupport::from_android_code(1), EffectSupport::Yes);
         assert_eq!(EffectSupport::from_android_code(2), EffectSupport::No);
         assert_eq!(EffectSupport::from_android_code(0), EffectSupport::Unknown);
+    }
+
+    #[test]
+    fn recording_mode_suppresses_ticks_and_attenuates_impacts() {
+        let caps = oneplus_capabilities(EffectSupport::Unknown);
+        let tuning = HapticTuning::default();
+
+        assert_eq!(
+            plan_haptic_for_mode(
+                HapticPattern::SelectionTick,
+                &caps,
+                &tuning,
+                HapticRecordingMode::RecordingActive,
+            ),
+            None
+        );
+        assert_eq!(
+            plan_haptic_for_mode(
+                HapticPattern::LightImpact,
+                &caps,
+                &tuning,
+                HapticRecordingMode::RecordingActive,
+            ),
+            None
+        );
+        let quiet = plan_haptic_for_mode(
+            HapticPattern::HeavyImpact,
+            &caps,
+            &tuning,
+            HapticRecordingMode::RecordingActive,
+        )
+        .expect("heavy impact should still be attenuated, not dropped");
+        match quiet {
+            HapticRealization::Waveform(steps) => {
+                assert!(steps.iter().all(|s| s.amplitude <= 64 && s.duration_ms <= 12));
+            }
+            other => panic!("expected attenuated waveform, got {other:?}"),
+        }
     }
 }

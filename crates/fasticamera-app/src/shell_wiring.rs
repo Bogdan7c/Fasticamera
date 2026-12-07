@@ -20,7 +20,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
 use android_shell::android::{
-    AndroidPerformanceHints, AndroidShellServices, AndroidVideoProbeRecorderService, ShellInstallError,
+    AndroidHeifEncoderService, AndroidJpegCompressor, AndroidMediaStoreService, AndroidPerformanceHints,
+    AndroidShellServices, AndroidVideoProbeRecorderService, AndroidVideoRecorderService, ShellInstallError,
     ThermalListenerState,
 };
 use camera_contract::lens_shading::LensShadingCalibrations;
@@ -60,6 +61,7 @@ use crate::saturation_bench::services::SaturationServices;
 use crate::scenario::observing::{ObservingScenario, PlatformFacts, ShellServices, ThermalListenerReport};
 use crate::still_android_wiring::assemble_still;
 use crate::text_input_broker::TextInputBroker;
+use crate::video_recording::VideoStillPlatformServices;
 use crate::vulkan_diagnostics::VulkanGpuDiagnostics;
 use crate::white_sources::product_white_sources;
 use render_loop::pipeline_cache_store::SharedPipelineCacheStore;
@@ -414,6 +416,13 @@ fn shell_services(services: &Arc<AndroidShellServices>) -> ShellServices {
         facts: Arc::new(AndroidFacts(Arc::clone(services))),
         power: services.clone(),
         video_probe: Some(Arc::new(AndroidVideoProbeRecorderService::new(services))),
+        video_recorder: Some(Arc::new(AndroidVideoRecorderService::new(services))),
+        shutter_sound: Some(Arc::clone(services) as Arc<dyn shell_contract::still_media::ShutterSoundService>),
+        video_still: Some(VideoStillPlatformServices {
+            media_store: Arc::new(AndroidMediaStoreService::new(services)),
+            heif: Arc::new(AndroidHeifEncoderService::new(services)),
+            jpeg: Arc::new(AndroidJpegCompressor::new(services)),
+        }),
     }
 }
 

@@ -310,6 +310,49 @@ impl RenderControl for FakeRender {
                 status.video_probe_commands.applied += 1;
                 VideoProbeCommandKind::Detach
             }
+            VideoProbeCommand::Pause => {
+                self.events_log.lock().expect("log").push("render_pause".to_owned());
+                if let Some(vf) = status.backend.viewfinder.as_mut() {
+                    vf.video_probe.paused = true;
+                }
+                status.video_probe_commands.applied += 1;
+                VideoProbeCommandKind::Pause
+            }
+            VideoProbeCommand::Resume { paused_offset_ns } => {
+                self.events_log.lock().expect("log").push("render_resume".to_owned());
+                if let Some(vf) = status.backend.viewfinder.as_mut() {
+                    vf.video_probe.paused = false;
+                    vf.video_probe.paused_offset_ns = *paused_offset_ns;
+                }
+                status.video_probe_commands.applied += 1;
+                VideoProbeCommandKind::Resume
+            }
+            VideoProbeCommand::CaptureVideoStill(req) => {
+                self.events_log
+                    .lock()
+                    .expect("log")
+                    .push("render_video_still".to_owned());
+                let kind = match req.format {
+                    render_loop::viewfinder::VideoStillFormat::Heif { .. } => {
+                        render_loop::viewfinder::VideoStillKind::Heif
+                    }
+                    render_loop::viewfinder::VideoStillFormat::Jpeg => render_loop::viewfinder::VideoStillKind::Jpeg,
+                };
+                let _ = req.responder.send(Ok(render_loop::viewfinder::VideoStillCaptureResult {
+                    kind,
+                    width: 1920,
+                    height: 1080,
+                    rgba_bytes: if kind == render_loop::viewfinder::VideoStillKind::Jpeg {
+                        vec![128_u8; 1920 * 1080 * 4]
+                    } else {
+                        Vec::new()
+                    },
+                    sensor_timestamp_nanos: 1_000_000_000,
+                    sequence: 1,
+                }));
+                status.video_probe_commands.applied += 1;
+                VideoProbeCommandKind::CaptureVideoStill
+            }
         };
         status.video_probe_commands.last = Some(VideoProbeCommandRecord {
             kind,
@@ -455,6 +498,9 @@ pub(crate) fn build_router(
         facts: Arc::clone(&shell) as Arc<_>,
         power: power_source,
         video_probe: Some(recorder),
+        video_recorder: None,
+        shutter_sound: None,
+        video_still: None,
     };
     let (router, starter) = EventRouter::new(RouterParts {
         events,

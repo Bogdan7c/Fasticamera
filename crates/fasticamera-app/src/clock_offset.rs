@@ -52,6 +52,13 @@ pub trait ClockOffsetSource: Send + Sync {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemClocks;
 
+impl SystemClocks {
+    /// Текущее время `CLOCK_BOOTTIME` в наносекундах.
+    pub fn now_boottime() -> Result<BoottimeNanos, ClockReadError> {
+        read_clock_nanos(libc::CLOCK_BOOTTIME, "CLOCK_BOOTTIME").map(BoottimeNanos::from_nanos)
+    }
+}
+
 /// Одно чтение часов `clock_id` в наносекундах.
 #[expect(
     clippy::useless_conversion,

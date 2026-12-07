@@ -12,15 +12,21 @@ use crate::flash_status::{FlashAdvice, FlashAdviceUnavailable, FlashStatus};
 use crate::three_a_control::SceneForFlash;
 
 impl CameraEngine {
-    /// Вспышка для статуса: блок, фаза и счётчики.
+    /// Вспышка для статуса: блок, фаза, счётчики и состояние видео-фонарика.
     pub(in crate::engine) fn flash_status(&self) -> FlashStatus {
+        let unit = self
+            .planning_capabilities()
+            .map_or(FlashUnit::Absent, |capabilities| capabilities.flash);
+        let mut video_torch = self.video_torch.status();
+        if !unit.is_present() {
+            video_torch.state = camera_contract::flash::VideoTorchState::Off;
+        }
         FlashStatus {
-            unit: self
-                .planning_capabilities()
-                .map_or(FlashUnit::Absent, |capabilities| capabilities.flash),
+            unit,
             advice: self.flash_advice(),
             phase: self.flash.phase(),
             counters: self.flash.counters,
+            video_torch,
         }
     }
 

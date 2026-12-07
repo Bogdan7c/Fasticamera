@@ -233,6 +233,12 @@ fi
 if [[ "$scenario" == "video-probe" && "$timeout_given" == false ]]; then
     timeout_seconds=180
 fi
+if [[ "$scenario" == "video-record-matrix" && "$timeout_given" == false ]]; then
+    timeout_seconds=240
+fi
+if [[ "$scenario" =~ ^video-record-(pause-still|interrupt|sound-check)$ && "$timeout_given" == false ]]; then
+    timeout_seconds=120
+fi
 if [[ -n "$video_probe_plan" && "$scenario" != "video-probe" ]]; then
     log_error "--video-probe-plan имеет смысл только для video-probe"
     exit "$EXIT_USAGE"

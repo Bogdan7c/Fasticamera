@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use shell_contract::surface::NativeSurface;
 use shell_contract::video_probe::VideoProbeDropReason;
 
+use super::video_still::VideoStillRequest;
+
 /// Цветовой режим цепочки видеокодера.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -69,16 +71,22 @@ pub struct VideoProbeAttachRequest {
     pub stab_margin_cells: (u32, u32),
 }
 
-/// Команда потоку рендера для управления приёмником видеопробы 06a.
+/// Команда потоку рендера для управления приёмником видеопробы и видеозаписи.
 ///
-/// Не `Clone` (вариант `Attach` владеет `NativeSurface`) и не схлопывается в почтовом ящике:
-/// порядок `Attach` / `Detach` сохраняется строго.
+/// Не `Clone` (`Attach` владеет `NativeSurface`, `CaptureVideoStill` — одноразовым каналом ответа) и
+/// не схлопывается в почтовом ящике: порядок `Attach` / `Pause` / `Resume` / `Detach` сохраняется строго.
 #[derive(Debug)]
 pub enum VideoProbeCommand {
     /// Подключить swapchain кодера к уже активной камере и surface показа.
     Attach(VideoProbeAttachRequest),
     /// Отсоединить swapchain кодера (с предварительным ожиданием текущих сабмитов показа).
     Detach,
+    /// Поставить отправку кадров в кодер на паузу (видоискатель продолжает жить, пропуски не считаются).
+    Pause,
+    /// Снять паузу и вычитать накопленную длительность пауз `paused_offset_ns` из `desiredPresentTime`.
+    Resume { paused_offset_ns: i64 },
+    /// Снять фото из активного `VideoFastIsp` без остановки записи и без смены режима сенсора.
+    CaptureVideoStill(VideoStillRequest),
 }
 
 /// Вид выполненной команды видеопробы (хранится в журнале статуса потока).
@@ -86,6 +94,48 @@ pub enum VideoProbeCommand {
 pub enum VideoProbeCommandKind {
     Attach,
     Detach,
+    Pause,
+    Resume,
+    CaptureVideoStill,
+}
+
+impl VideoProbeCommand {
+    /// Возвращает вид команды до её перемещения в обработчик.
+    pub fn kind(&self) -> VideoProbeCommandKind {
+        match self {
+            Self::Attach(_) => VideoProbeCommandKind::Attach,
+            Self::Detach => VideoProbeCommandKind::Detach,
+            Self::Pause => VideoProbeCommandKind::Pause,
+            Self::Resume { .. } => VideoProbeCommandKind::Resume,
+            Self::CaptureVideoStill(_) => VideoProbeCommandKind::CaptureVideoStill,
+        }
+    }
+
+    /// Корректно отклоняет команду, когда бэкенд не поддерживает камеру (`Unsupported`).
+    pub fn unsupported(self) -> VideoProbeCommandOutcome {
+        if let Self::CaptureVideoStill(request) = self {
+            let _ = request
+                .responder
+                .send(Err("бэкенд рендера не поддерживает видеофото".to_owned()));
+        }
+        VideoProbeCommandOutcome::Unsupported
+    }
+
+    /// Корректно отклоняет команду, когда surface показа не присоединена.
+    pub fn reject_without_display(self, reason: &str) -> VideoProbeCommandOutcome {
+        match self {
+            Self::Detach => VideoProbeCommandOutcome::NothingToDetach,
+            Self::CaptureVideoStill(request) => {
+                let _ = request.responder.send(Err(reason.to_owned()));
+                VideoProbeCommandOutcome::Rejected {
+                    reason: reason.to_owned(),
+                }
+            }
+            Self::Attach(_) | Self::Pause | Self::Resume { .. } => VideoProbeCommandOutcome::Rejected {
+                reason: reason.to_owned(),
+            },
+        }
+    }
 }
 
 /// Итог обработки [`VideoProbeCommand`] бэкендом.
@@ -197,6 +247,10 @@ pub struct VideoProbeSinkDiagnostics {
     pub video_denoise_profile: Option<VideoDenoiseProfile>,
     /// Размер выхода единого видео-ISP (`VideoOutputImage`), пиксели.
     pub video_output_extent: Option<VideoProbeTargetExtent>,
+    /// Запись на паузе: кадры видоискателя продолжают идти, но кодеру не отдаются.
+    pub paused: bool,
+    /// Накопленный сдвиг пауз `CLOCK_BOOTTIME` (нс), вычитаемый из меток кодера.
+    pub paused_offset_ns: i64,
     /// Сколько кадров успешно дошли до сборки итогов в `VideoFastIsp`.
     pub unified_frames_rendered: u64,
     /// Последнее измеренное GPU-время `VideoFastIsp` (в микросекундах).

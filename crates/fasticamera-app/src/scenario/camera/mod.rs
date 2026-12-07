@@ -124,6 +124,7 @@ mod video_probe_ab;
 mod video_probe_report;
 mod video_probe_telemetry;
 mod video_probe_verdict;
+mod video_record_core;
 mod viewfinder_endurance;
 mod viewfinder_endurance_report;
 mod viewfinder_latency;
@@ -174,6 +175,7 @@ pub use stream::CameraStreamScenario;
 pub use three_a::ThreeAScenario;
 pub use video_headroom::VideoHeadroomScenario;
 pub use video_probe::VideoProbeScenario;
+pub use video_record_core::{VideoRecordCoreKind, VideoRecordCoreScenario};
 pub use viewfinder_endurance::ViewfinderEnduranceScenario;
 pub use viewfinder_latency::ViewfinderLatencyScenario;
 pub use viewfinder_smoke::ViewfinderSmokeScenario;
@@ -205,6 +207,14 @@ pub enum CameraScenario {
     VideoHeadroomBench,
     /// `video-probe`: измерительная проба записи видео 4K60 HLG10/SDR8 + звук (сессия 06a).
     VideoProbe,
+    /// `video-record-matrix`: матрица разрешений/FPS/кодеков + HLG10 на OnePlus 11 (сессия 02).
+    VideoRecordMatrix,
+    /// `video-record-pause-still`: Pause/Resume + фото во время записи (HEIF/JPEG, сессия 02).
+    VideoRecordPauseStill,
+    /// `video-record-interrupt`: принудительное прерывание с сохранением `moov` (сессия 02).
+    VideoRecordInterrupt,
+    /// `video-record-sound-check`: проверка звука старта/стопа и тихой хаптики (сессия 02).
+    VideoRecordSoundCheck,
     /// `glass`: стекло поверх живого видоискателя, GPU-время UI и пропуски кадров (сессия 11).
     Glass,
     /// `screen`: экран камеры iOS, касания по плану скрипта, доказательство «тап дошёл до HAL» (сессия 12).
@@ -245,6 +255,10 @@ impl CameraScenario {
             CameraScenario::ViewfinderEndurance,
             CameraScenario::VideoHeadroomBench,
             CameraScenario::VideoProbe,
+            CameraScenario::VideoRecordMatrix,
+            CameraScenario::VideoRecordPauseStill,
+            CameraScenario::VideoRecordInterrupt,
+            CameraScenario::VideoRecordSoundCheck,
             CameraScenario::ThreeA,
             CameraScenario::AeTrace,
             CameraScenario::Glass,
@@ -279,6 +293,10 @@ impl CameraScenario {
             CameraScenario::ViewfinderEndurance => "viewfinder-endurance",
             CameraScenario::VideoHeadroomBench => "video-headroom-bench",
             CameraScenario::VideoProbe => "video-probe",
+            CameraScenario::VideoRecordMatrix => "video-record-matrix",
+            CameraScenario::VideoRecordPauseStill => "video-record-pause-still",
+            CameraScenario::VideoRecordInterrupt => "video-record-interrupt",
+            CameraScenario::VideoRecordSoundCheck => "video-record-sound-check",
             CameraScenario::ThreeA => "3a",
             CameraScenario::AeTrace => "ae-trace",
             CameraScenario::Glass => "glass",
@@ -308,6 +326,16 @@ impl CameraScenario {
             CameraScenario::ViewfinderEndurance => Box::new(ViewfinderEnduranceScenario::new()),
             CameraScenario::VideoHeadroomBench => Box::new(VideoHeadroomScenario::new()),
             CameraScenario::VideoProbe => Box::new(VideoProbeScenario::new()),
+            CameraScenario::VideoRecordMatrix => Box::new(VideoRecordCoreScenario::new(VideoRecordCoreKind::Matrix)),
+            CameraScenario::VideoRecordPauseStill => {
+                Box::new(VideoRecordCoreScenario::new(VideoRecordCoreKind::PauseStill))
+            }
+            CameraScenario::VideoRecordInterrupt => {
+                Box::new(VideoRecordCoreScenario::new(VideoRecordCoreKind::Interrupt))
+            }
+            CameraScenario::VideoRecordSoundCheck => {
+                Box::new(VideoRecordCoreScenario::new(VideoRecordCoreKind::SoundCheck))
+            }
             CameraScenario::ThreeA => Box::new(ThreeAScenario::new()),
             CameraScenario::AeTrace => Box::new(AeTraceScenario::new()),
             CameraScenario::Glass => Box::new(GlassScenario::new()),

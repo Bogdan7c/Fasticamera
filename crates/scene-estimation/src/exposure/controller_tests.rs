@@ -569,5 +569,42 @@ fn display_gain_is_constant_while_holding() {
     assert_eq!(controller.display_gain(frame), first);
 }
 
+#[test]
+fn video_profile_converges_smoothly_without_overshoot_and_slower_than_photo() {
+    let mut photo = started_at(directive(), 0.01);
+    let mut video_ctrl = started_at(video(), 0.01);
+    let bright = above(0.01, 2.0);
+    photo.ingest(&whole_frame_measurement(1, bright));
+    video_ctrl.ingest(&whole_frame_measurement(1, bright));
+
+    let goal = bright.log2();
+    let start = 0.01_f64.log2();
+    // За 9 кадров (0.15 с) профиль Video движется заметно плавнее и медленнее Photo, без перерегулирования.
+    run_frames(&mut photo, 1, 10);
+    run_frames(&mut video_ctrl, 1, 10);
+    let photo_val = photo.target_log2().unwrap();
+    let video_mid = video_ctrl.target_log2().unwrap();
+    assert!(
+        video_mid > start && video_mid < photo_val,
+        "video={video_mid}, photo={photo_val}"
+    );
+    assert!(video_mid <= goal);
+
+    let mut prev = video_mid;
+    for frame in 10..240 {
+        video_ctrl.advance(ts(frame));
+        let cur = video_ctrl.target_log2().unwrap();
+        assert!(
+            cur >= prev - 1e-12 && cur <= goal + 1e-12,
+            "prev={prev}, cur={cur}, goal={goal}"
+        );
+        prev = cur;
+    }
+    assert!(
+        (prev - goal).abs() < 0.15,
+        "видео-AE должен плавно сойтись к цели: prev={prev}, goal={goal}"
+    );
+}
+
 #[path = "controller_observation_tests.rs"]
 mod observation;

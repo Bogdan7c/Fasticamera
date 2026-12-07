@@ -9,7 +9,7 @@
 //! * своя ссылка на текущее окно — в [`SurfaceRegistry`] (для частоты кадров);
 //! * Kotlin-объект платформы — глобальная ссылка JNI на время жизни Activity (подсчитывается).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use jni::JavaVM;
@@ -20,6 +20,7 @@ use shell_contract::event::ShellEvent;
 use shell_contract::event_queue::{
     SendOutcome, ShellEventReceiver, ShellEventSender, ShellQueueConfigError, shell_event_channel,
 };
+use shell_contract::haptics::HapticRecordingMode;
 
 use super::native_window::NativeWindowRef;
 use super::platform_calls::{PlatformCallSender, platform_call_channel, start_platform_call_thread};
@@ -85,6 +86,7 @@ pub fn install(config: &ShellConfig, package_name: PackageName) -> Result<ShellH
         orientation_running: AtomicBool::new(false),
         gravity_running: AtomicBool::new(false),
         power_sampling_running: AtomicBool::new(false),
+        haptic_recording_mode: AtomicU8::new(0),
     });
     // Сначала все потоки, потом публикация: провал на полпути не оставляет «установленную»
     // оболочку без потока команд, и initialize можно повторить. Уже запущенный тепловой
@@ -165,6 +167,7 @@ pub struct ShellRuntime {
     orientation_running: AtomicBool,
     gravity_running: AtomicBool,
     power_sampling_running: AtomicBool,
+    haptic_recording_mode: AtomicU8,
 }
 
 impl ShellRuntime {
@@ -187,6 +190,22 @@ impl ShellRuntime {
 
     pub fn haptic_tuning(&self) -> &HapticTuning {
         &self.haptic_tuning
+    }
+
+    pub fn haptic_recording_mode(&self) -> HapticRecordingMode {
+        if self.haptic_recording_mode.load(Ordering::Acquire) == 1 {
+            HapticRecordingMode::RecordingActive
+        } else {
+            HapticRecordingMode::Normal
+        }
+    }
+
+    pub fn set_haptic_recording_mode(&self, mode: HapticRecordingMode) {
+        let code = match mode {
+            HapticRecordingMode::Normal => 0,
+            HapticRecordingMode::RecordingActive => 1,
+        };
+        self.haptic_recording_mode.store(code, Ordering::Release);
     }
 
     pub fn thermal(&self) -> &ThermalMonitor {

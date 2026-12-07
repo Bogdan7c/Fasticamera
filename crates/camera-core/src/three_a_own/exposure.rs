@@ -38,6 +38,7 @@ use camera_contract::ids::CameraId;
 use camera_contract::scene_change::PointObsolete;
 use camera_contract::three_a::{
     DirectiveGeneration, FlickerProtectionSetting, LowLightPriority, MainsFrequency, RequestOrigin,
+    VideoAutoLowLightFps,
 };
 
 use super::config::OwnExposureConfig;
@@ -73,6 +74,8 @@ pub struct RawStatsExposure {
     low_light_state: LowLightShutterState,
     /// Пауза слежения (например, раздел CALIBRATE).
     pause: ExposureTrackingPause,
+    /// Автоснижение FPS в темноте для видео (по умолчанию `Off`).
+    video_auto_low_light_fps: VideoAutoLowLightFps,
     /// Цель последнего принятого предложения прошлого потока.
     memory: Option<ExposureProduct>,
     /// Стартовая цель из конфига; `None` только при заведомо негодном конфиге (недостижимо
@@ -89,6 +92,7 @@ impl RawStatsExposure {
             photo_auto_max_shutter: Duration::from_millis(u64::from(config.photo_auto_max_shutter_ms)),
             low_light_state: LowLightShutterState::FastFrameRate,
             pause: ExposureTrackingPause::Running,
+            video_auto_low_light_fps: VideoAutoLowLightFps::Off,
             config,
             proposals,
             seen: None,
@@ -130,6 +134,7 @@ impl RawStatsExposure {
             low_light_state: self.low_light_state,
             photo_auto_max_shutter: self.photo_auto_max_shutter,
             photo_manual_max_shutter: Duration::from_millis(u64::from(self.config.photo_manual_max_shutter_ms)),
+            video_auto_low_light_fps: self.video_auto_low_light_fps,
             low_light_hysteresis_ev: self.config.low_light_hysteresis_ev,
             not_reached_tolerance_ev: self.config.not_reached_tolerance_ev,
             shortfall_report_step_ev: self.config.shortfall_report_step_ev,
@@ -270,6 +275,14 @@ impl ExposureController for RawStatsExposure {
         }
         self.pause = pause;
         PlanRefresh::Unchanged
+    }
+
+    fn set_video_auto_low_light_fps(&mut self, setting: VideoAutoLowLightFps) -> PlanRefresh {
+        if self.video_auto_low_light_fps == setting {
+            return PlanRefresh::Unchanged;
+        }
+        self.video_auto_low_light_fps = setting;
+        PlanRefresh::Changed
     }
 
     fn photo_manual_max_shutter(&self) -> Duration {

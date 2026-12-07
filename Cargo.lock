@@ -308,6 +308,8 @@ dependencies = [
  "ui-draw",
  "ui-kit",
  "ui-render-vulkan",
+ "video-contract",
+ "video-output",
 ]
 
 [[package]]
@@ -1146,6 +1148,18 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "video-output"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "shell-contract",
+ "thiserror",
+ "tracing",
+ "video-contract",
 ]
 
 [[package]]

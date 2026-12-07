@@ -26,6 +26,8 @@ pub(crate) const DEFAULT_MANUAL_PREVIEW_SHUTTER_CAP: Duration = Duration::from_s
 pub(crate) enum ShutterCapPolicy {
     /// Жёсткий потолок длительностью кадра потока (видео, тёплая камера, предвспышка).
     StrictFrameDuration,
+    /// Видео с включённым `Auto Low Light FPS`: номинальная длительность кадра может растягиваться до `floor_frame_duration`.
+    VideoAutoLowLight { floor_frame_duration: Duration },
     /// Авто-фото: в темноте разрешено растяжение кадра до потолка выдержки с рук.
     PhotoAuto { handheld_cap: Duration },
     /// Ручное фото (или закреплённая выдержка полуавтомата): разрешена длинная выдержка
@@ -157,6 +159,11 @@ pub(crate) fn limit_manual_shutter(
     let upper_cap = match policy {
         ShutterCapPolicy::StrictFrameDuration => frame_limit(stream_frame_duration, range.shortest)
             .map(|limit| (limit, AdjustmentReason::LimitedByFrameDuration)),
+        ShutterCapPolicy::VideoAutoLowLight { floor_frame_duration } => {
+            let cap = frame_limit(stream_frame_duration, range.shortest)
+                .map_or(floor_frame_duration, |nominal| nominal.max(floor_frame_duration));
+            (cap >= range.shortest && !cap.is_zero()).then_some((cap, AdjustmentReason::LimitedByFrameDuration))
+        }
         ShutterCapPolicy::PhotoAuto { handheld_cap } => {
             let cap = frame_limit(stream_frame_duration, range.shortest)
                 .map_or(handheld_cap, |frame| frame.max(handheld_cap));
@@ -185,6 +192,11 @@ pub(crate) fn longest_usable_shutter(
 ) -> Duration {
     let cap = match policy {
         ShutterCapPolicy::StrictFrameDuration => frame_limit(stream_frame_duration, range.shortest),
+        ShutterCapPolicy::VideoAutoLowLight { floor_frame_duration } => {
+            let candidate = frame_limit(stream_frame_duration, range.shortest)
+                .map_or(floor_frame_duration, |nominal| nominal.max(floor_frame_duration));
+            (candidate >= range.shortest && !candidate.is_zero()).then_some(candidate)
+        }
         ShutterCapPolicy::PhotoAuto { handheld_cap } => {
             let candidate = frame_limit(stream_frame_duration, range.shortest)
                 .map_or(handheld_cap, |frame| frame.max(handheld_cap));

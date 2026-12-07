@@ -26,6 +26,7 @@ pub mod scope_diagnostics;
 pub mod statistics;
 pub mod unchanged_frames;
 pub mod video_probe;
+pub mod video_still;
 pub mod white_balance;
 pub mod white_links;
 pub mod work_suppression;
@@ -57,6 +58,7 @@ pub use video_probe::{
     VideoProbeCommandKind, VideoProbeCommandLog, VideoProbeCommandOutcome, VideoProbeCommandRecord,
     VideoProbeDropEvent, VideoProbeSinkDiagnostics, VideoProbeSubmittedStamp, VideoProbeTargetExtent,
 };
+pub use video_still::{VideoStillCaptureResult, VideoStillFormat, VideoStillKind, VideoStillRequest};
 pub use white_balance::{ColdStartState, WhiteBalanceDiagnostics, WhiteDelta, WhiteReading};
 pub use white_links::{WhiteLinks, WhiteSourceBuildError, WhiteSourceRegistry};
 pub use work_suppression::{GpuWorkSuppression, SuppressibleGpuWork};

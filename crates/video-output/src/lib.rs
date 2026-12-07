@@ -1,0 +1,21 @@
+//! `video-output` — координатор жизненного цикла видеозаписи и порты контейнера.
+//!
+//! Изолированный crate роли `output` (`scripts/crate-boundaries.toml`, правило
+//! `video-output-isolated`): зависит только от [`video_contract`] и [`shell_contract`],
+//! без Android/JNI, MediaCodec, камеры, GPU и UI. Вся логика пауз, сдвига PTS, контроля
+//! свободного места и гарантированной финализации при сбоях тестируется на ПК.
+
+pub mod coordinator;
+pub mod ports;
+pub mod timeline;
+
+pub use coordinator::{
+    CoordinatorAction, CoordinatorError, CoordinatorPhase, PauseOutcome, RenderPauseDirective, SavedRecording,
+    VideoRecordingCoordinator,
+};
+pub use ports::{
+    ActiveVideoEncoder, AudioGuardMode, ClockPort, ContainerTrackId, ContainerTrackKind, EncodedPacket,
+    EncoderFinishStats, EncoderHealth, EncoderPauseState, InMemoryContainerSink, LifecycleGuardPort, StoragePortError,
+    VideoContainerSink, VideoEncoderPort, VideoEncoderPortError, VideoSessionOpenRequest,
+};
+pub use timeline::{PauseTimeline, TimelineError, TimestampMapping};

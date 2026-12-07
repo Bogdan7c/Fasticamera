@@ -761,15 +761,10 @@ impl DisplayBackend for VulkanDisplayBackend {
 
     fn apply_video_probe_command(&mut self, command: VideoProbeCommand) -> VideoProbeCommandOutcome {
         if self.camera_feed.is_none() {
-            return VideoProbeCommandOutcome::Unsupported;
+            return command.unsupported();
         }
         let Some(display) = self.attached.as_mut() else {
-            return match command {
-                VideoProbeCommand::Attach(_) => VideoProbeCommandOutcome::Rejected {
-                    reason: "surface показа не присоединена".to_owned(),
-                },
-                VideoProbeCommand::Detach => VideoProbeCommandOutcome::NothingToDetach,
-            };
+            return command.reject_without_display("surface показа не присоединена");
         };
         display.apply_video_probe_command(self.mode, command)
     }

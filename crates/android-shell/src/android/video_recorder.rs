@@ -1,0 +1,307 @@
+//! Платформенный видеорекордер (сессия 02): JNI-обёртка над Kotlin `VideoMediaCodecBridge`
+//! и управление жизненным циклом `VideoRecordingForegroundService`.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use jni::objects::JValue;
+use jni::{jni_sig, jni_str};
+use shell_contract::commands::CommandOutcome;
+use shell_contract::surface::{NativeSurface, SurfaceGeneration};
+use shell_contract::video_recorder::{
+    ForegroundMicUsage, VideoOutputTarget, VideoPauseUpdate, VideoRecorderFailure, VideoRecorderRuntimeState,
+    VideoRecorderService, VideoRecorderSession, VideoRecorderSpec, VideoRecorderStats,
+};
+
+use super::native_window::NativeWindowRef;
+use super::platform_calls::PlatformCall;
+use super::runtime::{CountedGlobal, ShellRuntime};
+use super::services::AndroidShellServices;
+use super::still_jni::{call_jvm, call_platform, video_recorder_object};
+use crate::platform_call_error::PlatformCallError;
+use crate::video_recorder_wire::{
+    classify_recorder_failure, finish_timeout_millis, parse_recorder_stats, prepare_video_recorder_request,
+};
+
+const VIDEO_RECORDER_SURFACE_GENERATION: SurfaceGeneration = SurfaceGeneration::new(0);
+
+/// Продуктовый сервис видеозаписи на телефоне.
+pub struct AndroidVideoRecorderService {
+    runtime: Arc<ShellRuntime>,
+}
+
+impl AndroidVideoRecorderService {
+    pub fn new(services: &AndroidShellServices) -> Self {
+        Self {
+            runtime: Arc::clone(services.runtime()),
+        }
+    }
+}
+
+impl VideoRecorderService for AndroidVideoRecorderService {
+    fn has_audio_permission(&self) -> bool {
+        let outcome = call_platform(&self.runtime, |env, platform| {
+            let recorder = video_recorder_object(env, platform)?;
+            env.call_method(&recorder, jni_str!("hasAudioPermission"), jni_sig!("()Z"), &[])?
+                .z()
+        });
+        outcome.unwrap_or(false)
+    }
+
+    fn request_audio_permission(&self) -> CommandOutcome {
+        if self.runtime.attached_platform().is_none() {
+            return CommandOutcome::NotAttached;
+        }
+        self.runtime.calls().enqueue(PlatformCall::RequestAudioPermission)
+    }
+
+    fn available_space_bytes(&self, target: &VideoOutputTarget) -> Result<u64, VideoRecorderFailure> {
+        let (use_media_store, file_path) = match target {
+            VideoOutputTarget::MediaStore { .. } => (true, String::new()),
+            VideoOutputTarget::FilePath { path } => (false, path.clone()),
+        };
+        let bytes = call_platform(&self.runtime, |env, platform| {
+            let recorder = video_recorder_object(env, platform)?;
+            let jpath = env.new_string(&file_path)?;
+            env.call_method(
+                &recorder,
+                jni_str!("availableSpaceBytes"),
+                jni_sig!("(ZLjava/lang/String;)J"),
+                &[JValue::Bool(use_media_store), JValue::Object(&jpath)],
+            )?
+            .j()
+        })
+        .map_err(|error| map_platform_call_error(error, true))?;
+        Ok(u64::try_from(bytes).unwrap_or(0))
+    }
+
+    fn open(&self, spec: &VideoRecorderSpec) -> Result<Box<dyn VideoRecorderSession>, VideoRecorderFailure> {
+        let req = prepare_video_recorder_request(spec)?;
+        let accounting = Arc::clone(self.runtime.accounting());
+        let (session, window) = call_platform(&self.runtime, |env, platform| {
+            let recorder = video_recorder_object(env, platform)?;
+            let display_name = env.new_string(&req.display_name)?;
+            let relative_path = env.new_string(&req.relative_path)?;
+            let file_path = env.new_string(&req.file_path)?;
+            let codec_name = env.new_string(&req.codec_name)?;
+            let session = env
+                .call_method(
+                    &recorder,
+                    jni_str!("open"),
+                    jni_sig!("(ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;IIIIIILjava/lang/String;ZZZIIII)Ldev/fasticamera/ProductVideoSession;"),
+                    &[
+                        JValue::Bool(req.use_media_store),
+                        JValue::Object(&display_name),
+                        JValue::Object(&relative_path),
+                        JValue::Object(&file_path),
+                        JValue::Int(req.width),
+                        JValue::Int(req.height),
+                        JValue::Int(req.fps),
+                        JValue::Int(req.bitrate_bps),
+                        JValue::Int(req.i_frame_interval_s),
+                        JValue::Int(req.orientation_hint_degrees),
+                        JValue::Object(&codec_name),
+                        JValue::Bool(req.use_hevc),
+                        JValue::Bool(req.ten_bit_hlg),
+                        JValue::Bool(req.audio_enabled),
+                        JValue::Int(req.audio_sample_rate),
+                        JValue::Int(req.audio_channels),
+                        JValue::Int(req.audio_bitrate_bps),
+                        JValue::Int(req.initial_mute_ms),
+                    ],
+                )?
+                .l()?;
+            let prepared = (|| -> jni::errors::Result<_> {
+                let global = CountedGlobal::new(env.new_global_ref(&session)?, Arc::clone(&accounting));
+                let surface = env
+                    .call_method(
+                        &session,
+                        jni_str!("inputSurface"),
+                        jni_sig!("()Landroid/view/Surface;"),
+                        &[],
+                    )?
+                    .l()?;
+                Ok((global, NativeWindowRef::from_surface(env, &surface)))
+            })();
+            match prepared {
+                Ok(ok) => Ok(ok),
+                Err(error) => {
+                    let original = match env.exception_catch() {
+                        Err(caught) => caught,
+                        Ok(()) => error,
+                    };
+                    if let Err(abort_err) = env.call_method(&session, jni_str!("abort"), jni_sig!("()V"), &[]) {
+                        env.exception_clear();
+                        tracing::error!(target: "fasticamera::video_recorder", %abort_err, "сессия видео не закрылась после сбоя open");
+                    }
+                    Err(original)
+                }
+            }
+        })
+        .map_err(|error| map_platform_call_error(error, true))?;
+
+        let Some(window) = window else {
+            let _guard = AndroidVideoRecorderSession {
+                session: Some(session),
+                input_surface: None,
+                paused: false,
+            };
+            return Err(VideoRecorderFailure::EncoderStartFailed {
+                reason: "у входной поверхности видеокодера нет окна (ANativeWindow_fromSurface = null)".to_owned(),
+            });
+        };
+
+        Ok(Box::new(AndroidVideoRecorderSession {
+            session: Some(session),
+            input_surface: Some(NativeSurface::new(VIDEO_RECORDER_SURFACE_GENERATION, Box::new(window))),
+            paused: false,
+        }))
+    }
+
+    fn start_foreground_service(&self, mic_usage: ForegroundMicUsage) -> CommandOutcome {
+        if self.runtime.attached_platform().is_none() {
+            return CommandOutcome::NotAttached;
+        }
+        self.runtime
+            .calls()
+            .enqueue(PlatformCall::StartVideoForegroundService(mic_usage))
+    }
+
+    fn stop_foreground_service(&self) -> CommandOutcome {
+        if self.runtime.attached_platform().is_none() {
+            return CommandOutcome::NotAttached;
+        }
+        self.runtime.calls().enqueue(PlatformCall::StopVideoForegroundService)
+    }
+}
+
+struct AndroidVideoRecorderSession {
+    session: Option<CountedGlobal>,
+    input_surface: Option<NativeSurface>,
+    paused: bool,
+}
+
+impl VideoRecorderSession for AndroidVideoRecorderSession {
+    fn take_input_surface(&mut self) -> Option<NativeSurface> {
+        self.input_surface.take()
+    }
+
+    fn set_paused(&mut self, update: VideoPauseUpdate) -> Result<(), VideoRecorderFailure> {
+        let Some(session) = &self.session else {
+            return Err(VideoRecorderFailure::Platform {
+                reason: "сессия уже закрыта".to_owned(),
+            });
+        };
+        let (is_paused, offset_us) = match update {
+            VideoPauseUpdate::Paused => (true, 0),
+            VideoPauseUpdate::Resumed { total_paused_offset_us } => (false, total_paused_offset_us),
+        };
+        call_jvm(|env| {
+            env.call_method(
+                session.object(),
+                jni_str!("setPaused"),
+                jni_sig!("(ZJ)V"),
+                &[JValue::Bool(is_paused), JValue::Long(offset_us)],
+            )?;
+            Ok(())
+        })
+        .map_err(|error| map_platform_call_error(error, false))?;
+        self.paused = is_paused;
+        Ok(())
+    }
+
+    fn poll_state(&self) -> VideoRecorderRuntimeState {
+        let Some(session) = &self.session else {
+            return VideoRecorderRuntimeState::Failed(VideoRecorderFailure::Platform {
+                reason: "сессия уже закрыта".to_owned(),
+            });
+        };
+        let poll = call_jvm(|env| {
+            let failure_obj = env
+                .call_method(
+                    session.object(),
+                    jni_str!("pollFailure"),
+                    jni_sig!("()Ljava/lang/String;"),
+                    &[],
+                )?
+                .l()?;
+            if failure_obj.is_null() {
+                return Ok(None);
+            }
+            let jstr = env.cast_local::<jni::objects::JString>(failure_obj)?;
+            Ok(Some(jstr.try_to_string(env)?))
+        });
+        match poll {
+            Ok(None) => {
+                if self.paused {
+                    VideoRecorderRuntimeState::Paused
+                } else {
+                    VideoRecorderRuntimeState::Running
+                }
+            }
+            Ok(Some(message)) => VideoRecorderRuntimeState::Failed(classify_recorder_failure(&message, false)),
+            Err(error) => VideoRecorderRuntimeState::Failed(map_platform_call_error(error, false)),
+        }
+    }
+
+    fn finish(mut self: Box<Self>, timeout: Duration) -> Result<VideoRecorderStats, VideoRecorderFailure> {
+        let Some(session) = self.session.take() else {
+            return Err(VideoRecorderFailure::Platform {
+                reason: "сессия видеозаписи уже закрыта".to_owned(),
+            });
+        };
+        let timeout_ms = finish_timeout_millis(timeout);
+        let json = call_jvm(|env| {
+            let result = env
+                .call_method(
+                    session.object(),
+                    jni_str!("finish"),
+                    jni_sig!("(J)Ljava/lang/String;"),
+                    &[JValue::Long(timeout_ms)],
+                )?
+                .l()?;
+            if result.is_null() {
+                return Ok(String::new());
+            }
+            env.cast_local::<jni::objects::JString>(result)?.try_to_string(env)
+        })
+        .map_err(|error| map_platform_call_error(error, false))?;
+        parse_recorder_stats(&json)
+    }
+
+    fn abort(mut self: Box<Self>) {
+        self.abort_inner();
+    }
+}
+
+impl AndroidVideoRecorderSession {
+    fn abort_inner(&mut self) {
+        let Some(session) = self.session.take() else {
+            return;
+        };
+        if let Err(error) = call_jvm(|env| {
+            env.call_method(session.object(), jni_str!("abort"), jni_sig!("()V"), &[])?;
+            Ok(())
+        }) {
+            tracing::warn!(target: "fasticamera::video_recorder", ?error, "ошибка abort видеозаписи");
+        }
+    }
+}
+
+impl Drop for AndroidVideoRecorderSession {
+    fn drop(&mut self) {
+        if self.session.is_some() {
+            tracing::warn!(target: "fasticamera::video_recorder", "сессия видеозаписи выброшена без finish/abort — аварийно закрываем");
+            self.abort_inner();
+        }
+    }
+}
+
+fn map_platform_call_error(error: PlatformCallError, during_open: bool) -> VideoRecorderFailure {
+    match error {
+        PlatformCallError::NotAttached => VideoRecorderFailure::Platform {
+            reason: "платформа не подключена".to_owned(),
+        },
+        PlatformCallError::Failed(reason) => classify_recorder_failure(&reason, during_open),
+    }
+}

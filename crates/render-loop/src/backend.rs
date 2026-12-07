@@ -330,10 +330,9 @@ pub trait DisplayBackend: Send + 'static {
         UiOverlayOutcome::Unsupported
     }
 
-    /// Подключает или отсоединяет входную `Surface` видеокодера (измерительная проба 06a).
+    /// Подключает или отсоединяет входную `Surface` видеокодера (и управляет паузой/видеофото).
     fn apply_video_probe_command(&mut self, command: VideoProbeCommand) -> VideoProbeCommandOutcome {
-        let _ = command;
-        VideoProbeCommandOutcome::Unsupported
+        command.unsupported()
     }
 
     /// Принимает команду снимка (между кадрами). По умолчанию снимков нет — команда возвращается потоку,

@@ -22,15 +22,18 @@ use shell_contract::orientation::DeviceOrientation;
 use shell_contract::permission::{AudioPermission, CameraPermission};
 use shell_contract::power::PowerSource;
 use shell_contract::safe_area::SafeAreaInsets;
+use shell_contract::still_media::ShutterSoundService;
 use shell_contract::surface::{SurfaceGeneration, SurfaceSize};
 use shell_contract::thermal::ThermalSource;
 use shell_contract::thermal_policy::ThermalPolicy;
 use shell_contract::video_probe::VideoProbeRecorderService;
+use shell_contract::video_recorder::VideoRecorderService;
 use shell_contract::vsync::VsyncSource;
 
 use crate::camera_screen_service::{CameraScreenPolicy, CameraScreenService};
 use crate::camera_service::CameraServices;
 use crate::gpu_services::GpuServices;
+use crate::video_recording::VideoStillPlatformServices;
 
 use super::{ScenarioConfig, ScenarioOutcome, ScenarioReport};
 
@@ -74,6 +77,12 @@ pub struct ShellServices {
     pub power: Arc<dyn PowerSource>,
     /// Служба аппаратного кодера/аудио/муксера измерительной пробы видео 06a (`None` — в стендах без видеопробы).
     pub video_probe: Option<Arc<dyn VideoProbeRecorderService>>,
+    /// Продуктовая служба видеозаписи (`None` — в старых стендах без видеорекордера).
+    pub video_recorder: Option<Arc<dyn VideoRecorderService>>,
+    /// Звуки затвора и старта/стопа видеозаписи.
+    pub shutter_sound: Option<Arc<dyn ShutterSoundService>>,
+    /// Сервисы публикации фото во время видеозаписи (`VD19` / A1).
+    pub video_still: Option<VideoStillPlatformServices>,
 }
 
 /// Что маршрутизатор знает об экране: только ФАКТЫ. Сама surface принадлежит получателю событий

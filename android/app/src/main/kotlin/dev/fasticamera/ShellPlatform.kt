@@ -36,8 +36,9 @@ class ShellPlatform(private val activity: Activity, private val promptView: Oper
     private val mediaStore = StillMediaStore(activity.applicationContext).also { it.startOrphanSweepOnce() }
     private val heifEncoder = StillHeifEncoder(mediaStore)
     private val jpegCompressor = StillJpegCompressor()
-    private val shutterSound = StillShutterSound()
+    private val shutterSound = StillShutterSound(activity.applicationContext)
     private val videoProbeRecorder = VideoProbeRecorder(activity.applicationContext)
+    private val videoRecorder = VideoMediaCodecBridge(activity.applicationContext)
 
     /** Диалог ввода текста с системной клавиатурой (решение 197). */
     private val textInput = TextInputDialog(activity)
@@ -54,11 +55,24 @@ class ShellPlatform(private val activity: Activity, private val promptView: Oper
     /** Прибор пробы записи видео 06a (Rust: `video_probe_recorder`). */
     fun videoProbeRecorder(): VideoProbeRecorder = videoProbeRecorder
 
+    /** Продуктовый видеорекордер (Rust: `video_recorder`). */
+    fun videoRecorder(): VideoMediaCodecBridge = videoRecorder
+
     /**
      * Звук затвора. Вызывается с потока `fasticamera-platform`; исключение уходит в Rust как отказ
      * команды [COMMAND_PLAY_SHUTTER_SOUND] (`PlatformCommandFailed`).
      */
     fun playShutterSound() = shutterSound.play()
+
+    fun playVideoStartSound() = shutterSound.playVideoStart()
+
+    fun playVideoStopSound() = shutterSound.playVideoStop()
+
+    fun startVideoForegroundService(includeMicrophone: Boolean) =
+        VideoRecordingForegroundService.start(activity.applicationContext, includeMicrophone)
+
+    fun stopVideoForegroundService() =
+        VideoRecordingForegroundService.stop(activity.applicationContext)
 
     /**
      * Показывает диалог ввода текста; ответ уходит в Rust сам (`ShellBridge.nativeTextInputResult`), включая сбой
@@ -182,6 +196,10 @@ class ShellPlatform(private val activity: Activity, private val promptView: Oper
         const val COMMAND_PLAY_SHUTTER_SOUND = 7
         const val COMMAND_REQUEST_TEXT_INPUT = 8
         const val COMMAND_REQUEST_AUDIO_PERMISSION = 9
+        const val COMMAND_PLAY_VIDEO_START_SOUND = 10
+        const val COMMAND_PLAY_VIDEO_STOP_SOUND = 11
+        const val COMMAND_START_VIDEO_FGS = 12
+        const val COMMAND_STOP_VIDEO_FGS = 13
 
         /** Версия раскладки `readBatterySnapshot` — контракт с `BATTERY_SNAPSHOT_LAYOUT_VERSION` в Rust. */
         const val BATTERY_SNAPSHOT_LAYOUT_VERSION = 1L

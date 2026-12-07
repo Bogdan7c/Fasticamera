@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use camera_contract::auto_exposure::ExposureTrackingPause;
 use camera_contract::control::ExposureTime;
-use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority};
+use camera_contract::flash::{FlashUnit, VideoRecordingActivity, VideoTorchMode};
+use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority, VideoAutoLowLightFps};
 
 use super::CameraEngine;
 use crate::command::CommandOutcome;
@@ -113,5 +114,49 @@ impl CameraEngine {
     /// Эффект принятой паузы экспозиции: сообщить рендеру/AE (запрос не перестраиваем — цель остаётся).
     pub(super) fn apply_exposure_pause(&mut self, _now: Instant) {
         let _refresh: PlanRefresh = self.three_a.set_exposure_pause(self.exposure_pause);
+    }
+
+    /// Команда `SetVideoAutoLowLightFps`: разрешить или запретить снижение FPS видео в темноте.
+    pub(super) fn decide_set_video_auto_low_light_fps(&mut self, setting: VideoAutoLowLightFps) -> CommandOutcome {
+        if self.video_auto_low_light_fps == setting {
+            return CommandOutcome::AlreadyInState;
+        }
+        self.video_auto_low_light_fps = setting;
+        CommandOutcome::Accepted
+    }
+
+    /// Эффект `SetVideoAutoLowLightFps`: сообщить нашему AE и перестроить запрос.
+    pub(super) fn apply_video_auto_low_light_fps(&mut self, now: Instant) {
+        let _refresh: PlanRefresh = self.three_a.set_video_auto_low_light_fps(self.video_auto_low_light_fps);
+        self.reconcile(now);
+    }
+
+    /// Команда `SetVideoTorchMode`: выбрать режим фонарика видеозаписи (`Off` / `On` / `Auto`).
+    pub(super) fn decide_set_video_torch_mode(&mut self, mode: VideoTorchMode) -> CommandOutcome {
+        let prev = self.video_torch;
+        let flash_unit = self.planning_capabilities().map_or(FlashUnit::Absent, |c| c.flash);
+        let scene = self.three_a.scene_for_flash();
+        let threshold = self.config.three_a.flash.auto_fire_min_mid_gray_log2_seconds_iso;
+        self.video_torch.set_mode(mode, scene, flash_unit, threshold);
+        if self.video_torch == prev {
+            CommandOutcome::AlreadyInState
+        } else {
+            CommandOutcome::Accepted
+        }
+    }
+
+    /// Команда `SetVideoRecordingActivity`: отметить старт/остановку записи (для защёлки `Auto`).
+    pub(super) fn decide_set_video_recording_activity(&mut self, activity: VideoRecordingActivity) -> CommandOutcome {
+        let prev = self.video_torch;
+        let flash_unit = self.planning_capabilities().map_or(FlashUnit::Absent, |c| c.flash);
+        let scene = self.three_a.scene_for_flash();
+        let threshold = self.config.three_a.flash.auto_fire_min_mid_gray_log2_seconds_iso;
+        self.video_torch
+            .set_recording_activity(activity, scene, flash_unit, threshold);
+        if self.video_torch == prev {
+            CommandOutcome::AlreadyInState
+        } else {
+            CommandOutcome::Accepted
+        }
     }
 }

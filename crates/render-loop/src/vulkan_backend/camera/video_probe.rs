@@ -32,10 +32,12 @@ use shell_contract::video_probe::VideoProbeDropReason;
 
 use super::pipelines::CameraPipelines;
 use super::pipelines::video_chain::{VideoChainSpec, VideoChainTelemetry};
+use super::video_still::VideoStillCapturer;
 use super::viewfinder_stats::ViewfinderStats;
 use crate::viewfinder::{
     AwbFrameIdentity, VideoDenoiseProfile, VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommandOutcome,
     VideoProbeDropEvent, VideoProbeSinkDiagnostics, VideoProbeSubmittedStamp, VideoProbeTargetExtent,
+    VideoStillRequest,
 };
 
 const LOG_TARGET: &str = "fasticamera::render::video_probe";
@@ -205,6 +207,8 @@ pub(super) struct VideoProbeStats {
     video_output_extent: Option<VideoProbeTargetExtent>,
     unified_frames_rendered: u64,
     video_isp_gpu_us_last: Option<u64>,
+    paused: bool,
+    paused_offset_ns: i64,
 }
 
 impl VideoProbeStats {
@@ -221,6 +225,8 @@ impl VideoProbeStats {
         self.target_extent = Some(target_extent);
         self.display_timing_supported = display_timing_supported;
         self.last_error = None;
+        self.paused = false;
+        self.paused_offset_ns = 0;
         match chain_spec {
             Some(spec) => {
                 self.chain_mode = Some(VideoProbeChainMode::UnifiedVideoIsp);
@@ -245,6 +251,12 @@ impl VideoProbeStats {
 
     pub(super) fn note_detached(&mut self) {
         self.active = false;
+        self.paused = false;
+    }
+
+    pub(super) fn note_pause_state(&mut self, paused: bool, paused_offset_ns: i64) {
+        self.paused = paused;
+        self.paused_offset_ns = paused_offset_ns;
     }
 
     pub(super) fn note_submitted(&mut self, present_id: u32, sensor_timestamp_ns: i64) {
@@ -312,6 +324,8 @@ impl VideoProbeStats {
             video_output_extent: self.video_output_extent,
             unified_frames_rendered: self.unified_frames_rendered,
             video_isp_gpu_us_last: self.video_isp_gpu_us_last,
+            paused: self.paused,
+            paused_offset_ns: self.paused_offset_ns,
         }
     }
 }
@@ -330,24 +344,17 @@ pub(in crate::vulkan_backend::camera) struct PendingEncoderFrame {
 }
 
 /// Управляет подключённым приёмником видеопробы в `CameraSession`.
+#[derive(Default)]
 pub(in crate::vulkan_backend::camera) struct VideoProbeController {
     sink: Option<Box<dyn VideoProbeSinkBackend>>,
     active_chain_spec: Option<VideoChainSpec>,
     failed: bool,
+    paused: bool,
+    paused_offset_ns: i64,
     saw_first_camera_frame: bool,
     next_present_id: u32,
-}
-
-impl Default for VideoProbeController {
-    fn default() -> Self {
-        Self {
-            sink: None,
-            active_chain_spec: None,
-            failed: false,
-            saw_first_camera_frame: false,
-            next_present_id: 1,
-        }
-    }
+    last_identity: Option<AwbFrameIdentity>,
+    still_capturer: Option<VideoStillCapturer>,
 }
 
 impl VideoProbeController {
@@ -361,9 +368,81 @@ impl VideoProbeController {
         self.active_chain_spec
     }
 
-    /// Готов ли приёмник принимать новые кадры видоискателя.
+    /// Готов ли приёмник принимать новые кадры видоискателя (активен, не сломан и не на паузе).
     pub(super) fn is_ready(&self) -> bool {
-        self.sink.is_some() && !self.failed
+        self.sink.is_some() && !self.failed && !self.paused
+    }
+
+    /// Фиксирует идентификатор последнего живого кадра видео-ISP для метаданных видеофото (`VD19`).
+    pub(super) fn note_live_identity(&mut self, identity: AwbFrameIdentity) {
+        self.last_identity = Some(identity);
+    }
+
+    /// Ставит приёмник видеокодера на паузу без отсоединения swapchain и без счёта пропусков.
+    pub(super) fn pause(&mut self, stats: &mut ViewfinderStats) -> VideoProbeCommandOutcome {
+        if self.sink.is_none() || self.failed {
+            return VideoProbeCommandOutcome::Rejected {
+                reason: "нет активной видеозаписи для паузы".to_owned(),
+            };
+        }
+        if self.paused {
+            return VideoProbeCommandOutcome::Rejected {
+                reason: "видеозапись уже на паузе".to_owned(),
+            };
+        }
+        self.paused = true;
+        stats.video_probe_mut().note_pause_state(true, self.paused_offset_ns);
+        VideoProbeCommandOutcome::Applied
+    }
+
+    /// Возобновляет отправку кадров видеокодеру, вычитая накопленный `paused_offset_ns` из меток времени.
+    pub(super) fn resume(&mut self, paused_offset_ns: i64, stats: &mut ViewfinderStats) -> VideoProbeCommandOutcome {
+        if self.sink.is_none() || self.failed {
+            return VideoProbeCommandOutcome::Rejected {
+                reason: "нет активной видеозаписи для возобновления".to_owned(),
+            };
+        }
+        if !self.paused {
+            return VideoProbeCommandOutcome::Rejected {
+                reason: "видеозапись не находится на паузе".to_owned(),
+            };
+        }
+        if paused_offset_ns < self.paused_offset_ns {
+            return VideoProbeCommandOutcome::Rejected {
+                reason: format!(
+                    "накопленный сдвиг паузы {paused_offset_ns} нс меньше прежнего {}",
+                    self.paused_offset_ns
+                ),
+            };
+        }
+        self.paused = false;
+        self.paused_offset_ns = paused_offset_ns;
+        stats.video_probe_mut().note_pause_state(false, paused_offset_ns);
+        VideoProbeCommandOutcome::Applied
+    }
+
+    /// Запускает неблокирующий захват фото во время записи видео из активного `VideoFastIsp`.
+    pub(super) fn capture_video_still(
+        &mut self,
+        context: &GpuContext,
+        pipelines: &CameraPipelines,
+        request: VideoStillRequest,
+    ) -> VideoProbeCommandOutcome {
+        if self.still_capturer.is_none() {
+            match VideoStillCapturer::new(context) {
+                Ok(capturer) => self.still_capturer = Some(capturer),
+                Err(reason) => {
+                    let _ = request.responder.send(Err(reason.clone()));
+                    return VideoProbeCommandOutcome::Rejected { reason };
+                }
+            }
+        }
+        let Some(capturer) = self.still_capturer.as_mut() else {
+            return VideoProbeCommandOutcome::Rejected {
+                reason: "захватчик видеофото недоступен".to_owned(),
+            };
+        };
+        capturer.start_capture(pipelines, self.last_identity, request)
     }
 
     /// Подключает готовый `sink`; отклоняет повторное подключение без потери текущего.
@@ -379,6 +458,8 @@ impl VideoProbeController {
             return VideoProbeCommandOutcome::AlreadyAttached;
         }
         self.failed = false;
+        self.paused = false;
+        self.paused_offset_ns = 0;
         self.saw_first_camera_frame = false;
         self.next_present_id = 1;
         self.active_chain_spec = chain_spec;
@@ -399,6 +480,8 @@ impl VideoProbeController {
         };
         let gpu_wait = display.wait_for_submitted_frames();
         self.failed = false;
+        self.paused = false;
+        self.paused_offset_ns = 0;
         self.saw_first_camera_frame = false;
         self.active_chain_spec = None;
         stats.video_probe_mut().note_detached();
@@ -453,12 +536,16 @@ impl VideoProbeController {
         }
     }
 
-    /// Подтверждает прохождение fence слота `frame_slot` для внутреннего компоновщика кодера.
+    /// Подтверждает прохождение fence слота `frame_slot` для внутреннего компоновщика кодера
+    /// и опрашивает незавершённую работу видеофото.
     pub(super) fn collect_slot(&mut self, frame_slot: usize) {
         if let Some(sink) = self.sink.as_mut()
             && let Err(error) = sink.collect_slot(frame_slot)
         {
             tracing::warn!(target: LOG_TARGET, %error, frame_slot, "ошибка освобождения слота видеокодера");
+        }
+        if let Some(capturer) = self.still_capturer.as_mut() {
+            capturer.poll();
         }
     }
 
@@ -538,7 +625,10 @@ impl VideoProbeController {
         };
         let present_id = self.next_present_id;
         self.next_present_id = self.next_present_id.checked_add(1).unwrap_or(1);
-        let ts_ns = pending.identity.sensor_timestamp_nanos;
+        let ts_ns = pending
+            .identity
+            .sensor_timestamp_nanos
+            .saturating_sub(self.paused_offset_ns);
         match sink.queue_present(pending.acquired, present_id, ts_ns) {
             Ok(()) => {
                 stats.video_probe_mut().note_submitted(present_id, ts_ns);
@@ -558,6 +648,9 @@ impl VideoProbeController {
 
     /// Освобождает или намеренно оставляет приёмник в утечке при закрытии `CameraSession`.
     pub(super) fn shutdown(mut self, gpu_idle: bool, stats: &mut ViewfinderStats) {
+        if let Some(capturer) = self.still_capturer.take() {
+            capturer.shutdown(gpu_idle);
+        }
         let Some(sink) = self.sink.take() else {
             return;
         };
@@ -586,3 +679,7 @@ impl VideoProbeController {
         stats.video_probe_mut().note_failed(reason);
     }
 }
+
+#[cfg(test)]
+#[path = "video_probe_tests.rs"]
+mod tests;

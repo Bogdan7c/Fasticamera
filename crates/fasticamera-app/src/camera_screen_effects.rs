@@ -493,6 +493,7 @@ impl EffectExecutor {
                 counters.recent_queued.push(self.frame_time);
             }
             HapticOutcome::Unsupported => counters.unsupported += 1,
+            HapticOutcome::SuppressedByRecording => {}
             HapticOutcome::NotAttached => counters.not_attached += 1,
             HapticOutcome::Backpressure => counters.backpressure += 1,
         }
