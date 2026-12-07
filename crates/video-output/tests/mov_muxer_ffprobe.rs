@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use video_contract::{ContainerFormat, PcmBitDepth, SegmentPolicy, VideoCodec, VideoColorProfile};
 use video_output::{
-    ContainerSinkError, ContainerTrackKind, EncodedPacket, MovAudioTrackConfig, MovMuxerConfig, MovVideoTrackConfig,
-    QuickTimeMovMuxer, VideoContainerSink,
+    ContainerSinkError, ContainerTrackKind, EncodedPacket, MovAudioTrackConfig, MovMuxerConfig, MovMuxerError,
+    MovVideoTrackConfig, QuickTimeMovMuxer, VideoContainerSink, build_aac_lc_audio_specific_config,
 };
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -264,6 +264,7 @@ fn mov_muxer_produces_valid_mov_across_codecs_colors_lpcm_and_rotation() {
             let mut muxer = QuickTimeMovMuxer::create(
                 file,
                 MovMuxerConfig {
+                    container: ContainerFormat::Mov,
                     video: MovVideoTrackConfig {
                         codec: case.codec,
                         width: 128,
@@ -273,11 +274,7 @@ fn mov_muxer_produces_valid_mov_across_codecs_colors_lpcm_and_rotation() {
                         color: case.color,
                         hdr_peak_nits: 1000,
                     },
-                    audio: Some(MovAudioTrackConfig {
-                        sample_rate_hz: sample_rate,
-                        channel_count: case.channels,
-                        bit_depth: case.bits,
-                    }),
+                    audio: Some(MovAudioTrackConfig::lpcm(sample_rate, case.channels, case.bits)),
                     segment_policy: SegmentPolicy::SingleFile,
                 },
             )
@@ -399,6 +396,7 @@ fn mov_muxer_enforces_va7_monotonic_pts_and_finalize_invariants() {
     let mut muxer = QuickTimeMovMuxer::create(
         file,
         MovMuxerConfig {
+            container: ContainerFormat::Mov,
             video: MovVideoTrackConfig {
                 codec: VideoCodec::Hevc,
                 width: 128,
@@ -441,4 +439,326 @@ fn mov_muxer_enforces_va7_monotonic_pts_and_finalize_invariants() {
         VideoContainerSink::finalize(&mut muxer),
         Err(ContainerSinkError::AlreadyFinalized)
     ));
+}
+
+/// Генерирует реальные raw AAC-LC Access Units (без 7/9-байтного ADTS заголовка) через `ffmpeg`.
+fn generate_synthetic_aac_lc_packets(sample_rate: u32, channels: u8, total_frames: usize) -> Vec<Vec<u8>> {
+    let pcm_path = temp_file_path("aac_src", "pcm");
+    let adts_path = temp_file_path("aac_src", "aac");
+    let _cleanup = TempCleanup(vec![pcm_path.clone(), adts_path.clone()]);
+
+    let pcm = make_pcm_sine(sample_rate, channels, PcmBitDepth::Bits16, total_frames);
+    std::fs::write(&pcm_path, pcm).expect("write pcm");
+
+    let rate_str = sample_rate.to_string();
+    let ch_str = channels.to_string();
+    let out = Command::new("/usr/bin/ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "s16le",
+            "-ar",
+            &rate_str,
+            "-ac",
+            &ch_str,
+            "-i",
+            pcm_path.to_string_lossy().as_ref(),
+            "-c:a",
+            "aac",
+            "-b:a",
+            "160k",
+            "-f",
+            "adts",
+            adts_path.to_string_lossy().as_ref(),
+        ])
+        .output()
+        .expect("ffmpeg adts encode");
+    assert!(
+        out.status.success(),
+        "ffmpeg aac encode failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let adts = std::fs::read(&adts_path).expect("read adts");
+    let mut packets = Vec::new();
+    let mut offset = 0usize;
+    while offset + 7 <= adts.len() {
+        assert_eq!(adts[offset], 0xFF, "ADTS syncword byte 0");
+        assert_eq!(adts[offset + 1] & 0xF0, 0xF0, "ADTS syncword byte 1");
+        let hdr_len = if (adts[offset + 1] & 0x01) == 1 { 7 } else { 9 };
+        let frame_len = (usize::from(adts[offset + 3] & 0x03) << 11)
+            | (usize::from(adts[offset + 4]) << 3)
+            | (usize::from(adts[offset + 5] >> 5));
+        assert!(frame_len > hdr_len && offset + frame_len <= adts.len());
+        packets.push(adts[offset + hdr_len..offset + frame_len].to_vec());
+        offset += frame_len;
+    }
+    assert!(!packets.is_empty(), "AAC packets must not be empty");
+    packets
+}
+
+#[test]
+fn mov_and_mp4_muxer_produces_valid_aac_lc_with_esds_and_elst() {
+    let (h264_csd, h264_frames) = generate_synthetic_annex_b(VideoCodec::H264, false);
+    let (hevc10_csd, hevc10_frames) = generate_synthetic_annex_b(VideoCodec::Hevc, true);
+
+    struct AacCase<'a> {
+        name: &'static str,
+        ext: &'static str,
+        container: ContainerFormat,
+        codec: VideoCodec,
+        color: VideoColorProfile,
+        orientation: u16,
+        channels: u8,
+        bitrate_bps: u32,
+        priming_samples: u32,
+        csd: &'a [u8],
+        frames: &'a [Vec<u8>],
+        expected_format_substr: &'static str,
+        expected_transfer: Option<&'static str>,
+    }
+
+    let cases = [
+        AacCase {
+            name: "mp4_hevc_hlg_aac_stereo_priming",
+            ext: "mp4",
+            container: ContainerFormat::Mp4,
+            codec: VideoCodec::Hevc,
+            color: VideoColorProfile::Hdr10Hlg,
+            orientation: 90,
+            channels: 2,
+            bitrate_bps: 192_000,
+            priming_samples: 1024,
+            csd: &hevc10_csd,
+            frames: &hevc10_frames,
+            expected_format_substr: "mp4",
+            expected_transfer: Some("arib-std-b67"),
+        },
+        AacCase {
+            name: "mov_h264_sdr_aac_mono_no_priming",
+            ext: "mov",
+            container: ContainerFormat::Mov,
+            codec: VideoCodec::H264,
+            color: VideoColorProfile::Sdr8Rec709,
+            orientation: 0,
+            channels: 1,
+            bitrate_bps: 128_000,
+            priming_samples: 0,
+            csd: &h264_csd,
+            frames: &h264_frames,
+            expected_format_substr: "mov",
+            expected_transfer: Some("bt709"),
+        },
+    ];
+
+    for case in cases {
+        let out_path = temp_file_path(case.name, case.ext);
+        let _cleanup = TempCleanup(vec![out_path.clone()]);
+        let sample_rate = 48_000;
+        let aac_packets = generate_synthetic_aac_lc_packets(sample_rate, case.channels, 12_288);
+        let asc = build_aac_lc_audio_specific_config(sample_rate, case.channels).expect("asc");
+
+        {
+            let file = BufWriter::new(File::create(&out_path).expect("create container"));
+            let mut muxer = QuickTimeMovMuxer::create(
+                file,
+                MovMuxerConfig {
+                    container: case.container,
+                    video: MovVideoTrackConfig {
+                        codec: case.codec,
+                        width: 128,
+                        height: 96,
+                        fps: 30,
+                        orientation_hint_degrees: case.orientation,
+                        color: case.color,
+                        hdr_peak_nits: 1000,
+                    },
+                    audio: Some(MovAudioTrackConfig::aac_lc(
+                        sample_rate,
+                        case.channels,
+                        case.bitrate_bps,
+                        case.priming_samples,
+                    )),
+                    segment_policy: SegmentPolicy::SingleFile,
+                },
+            )
+            .expect("muxer create");
+            muxer.set_video_codec_config(case.csd);
+            muxer.set_audio_codec_config(&asc);
+
+            let v_track = muxer.add_track(ContainerTrackKind::Video).expect("v track");
+            for (idx, frame_bytes) in case.frames.iter().enumerate() {
+                muxer
+                    .write_sample(&EncodedPacket {
+                        track: v_track,
+                        pts_us: (idx as i64) * 33_333,
+                        is_keyframe: idx == 0 || idx == 3,
+                        payload: frame_bytes.clone(),
+                    })
+                    .expect("video write");
+            }
+            for (idx, pkt) in aac_packets.iter().enumerate() {
+                let pts_us = ((idx as i64) * 1024 * 1_000_000) / i64::from(sample_rate);
+                muxer.write_audio_aac_packet(pts_us, 1024, pkt).expect("aac write");
+            }
+            let total_size = VideoContainerSink::finalize(&mut muxer).expect("finalize");
+            assert!(total_size > 1000);
+        }
+
+        let probe = run_ffprobe_json(&out_path);
+        let format_name = probe["format"]["format_name"].as_str().expect("format_name");
+        assert!(
+            format_name.contains(case.expected_format_substr),
+            "{}: format_name={format_name}",
+            case.name
+        );
+
+        let streams = probe["streams"].as_array().expect("streams");
+        assert_eq!(streams.len(), 2, "{}: 2 streams expected", case.name);
+        let v_stream = streams.iter().find(|s| s["codec_type"] == "video").expect("video");
+        let a_stream = streams.iter().find(|s| s["codec_type"] == "audio").expect("audio");
+        assert_eq!(a_stream["codec_name"], "aac", "{}", case.name);
+        assert_eq!(a_stream["sample_rate"], "48000", "{}", case.name);
+        assert_eq!(a_stream["channels"], case.channels, "{}", case.name);
+        assert_eq!(
+            v_stream["color_transfer"].as_str(),
+            case.expected_transfer,
+            "{}: color_transfer",
+            case.name
+        );
+        if case.orientation == 90 {
+            let rot = v_stream["side_data_list"][0]["rotation"].as_i64().unwrap_or(0);
+            assert_eq!(rot, -90, "{}: rotation={rot}", case.name);
+        }
+        if case.priming_samples > 0 {
+            let trimmed_samples = (aac_packets.len() as f64) * 1024.0 - f64::from(case.priming_samples);
+            let expected_dur_s = trimmed_samples / f64::from(sample_rate);
+            let actual_dur_s: f64 = a_stream["duration"]
+                .as_str()
+                .expect("audio duration")
+                .parse()
+                .expect("parse dur");
+            assert!(
+                (actual_dur_s - expected_dur_s).abs() < 0.025,
+                "{}: actual_dur={actual_dur_s}s expected_dur={expected_dur_s}s",
+                case.name
+            );
+        }
+
+        // Проверяем реальное декодирование обоих потоков + уровень громкости синусоиды 440 Гц.
+        let vol = Command::new("/usr/bin/ffmpeg")
+            .args([
+                "-v",
+                "info",
+                "-i",
+                out_path.to_string_lossy().as_ref(),
+                "-af",
+                "volumedetect",
+                "-f",
+                "null",
+                "-",
+            ])
+            .output()
+            .expect("ffmpeg volumedetect");
+        assert!(
+            vol.status.success(),
+            "{}: ffmpeg decode failed: {}",
+            case.name,
+            String::from_utf8_lossy(&vol.stderr)
+        );
+        let stderr_text = String::from_utf8_lossy(&vol.stderr);
+        assert!(
+            stderr_text.contains("mean_volume:"),
+            "{}: missing mean_volume in {stderr_text}",
+            case.name
+        );
+    }
+}
+
+#[test]
+fn aac_muxer_rejects_missing_config_mp4_lpcm_and_wrong_write_method() {
+    let base_video = MovVideoTrackConfig {
+        codec: VideoCodec::H264,
+        width: 128,
+        height: 96,
+        fps: 30,
+        orientation_hint_degrees: 0,
+        color: VideoColorProfile::Sdr8Rec709,
+        hdr_peak_nits: 1000,
+    };
+
+    // 1. `.mp4` не допускает несжатый LPCM.
+    let mp4_lpcm_path = temp_file_path("reject_mp4_lpcm", "mp4");
+    let _cleanup1 = TempCleanup(vec![mp4_lpcm_path.clone()]);
+    let file1 = BufWriter::new(File::create(&mp4_lpcm_path).expect("create1"));
+    let err = QuickTimeMovMuxer::create(
+        file1,
+        MovMuxerConfig {
+            container: ContainerFormat::Mp4,
+            video: base_video,
+            audio: Some(MovAudioTrackConfig::lpcm(48_000, 2, PcmBitDepth::Bits16)),
+            segment_policy: SegmentPolicy::SingleFile,
+        },
+    )
+    .err()
+    .expect("mp4 + lpcm must fail");
+    assert!(matches!(err, MovMuxerError::Atoms(_)), "unexpected err: {err}");
+
+    // 2. Отсутствующий `AudioSpecificConfig` отклоняется в finish() (после записи AAC-пакета).
+    let (h264_csd, h264_frames) = generate_synthetic_annex_b(VideoCodec::H264, false);
+    let no_asc_path = temp_file_path("reject_no_asc", "mp4");
+    let _cleanup2 = TempCleanup(vec![no_asc_path.clone()]);
+    let file2 = BufWriter::new(File::create(&no_asc_path).expect("create2"));
+    let mut aac_muxer = QuickTimeMovMuxer::create(
+        file2,
+        MovMuxerConfig {
+            container: ContainerFormat::Mp4,
+            video: base_video,
+            audio: Some(MovAudioTrackConfig::aac_lc(48_000, 2, 192_000, 1024)),
+            segment_policy: SegmentPolicy::SingleFile,
+        },
+    )
+    .expect("create2");
+    aac_muxer.set_video_codec_config(&h264_csd);
+    let v_track = aac_muxer.add_track(ContainerTrackKind::Video).expect("v track");
+    let a_track = aac_muxer.add_track(ContainerTrackKind::Audio).expect("a track");
+    aac_muxer
+        .write_sample(&EncodedPacket {
+            track: v_track,
+            pts_us: 0,
+            is_keyframe: true,
+            payload: h264_frames[0].clone(),
+        })
+        .expect("v0");
+
+    // Вызов PCM-метода и generic `write_sample` на AAC-дорожке должны быть отклонены.
+    assert!(matches!(
+        aac_muxer.write_audio_pcm_chunk(0, &[0_u8; 8]),
+        Err(MovMuxerError::IncompatibleAudioMethod { .. })
+    ));
+    assert!(matches!(
+        aac_muxer.write_sample(&EncodedPacket {
+            track: a_track,
+            pts_us: 0,
+            is_keyframe: true,
+            payload: vec![1, 2, 3, 4],
+        }),
+        Err(ContainerSinkError::IoFailed { .. })
+    ));
+    assert!(matches!(
+        aac_muxer.write_audio_aac_packet(0, 0, &[1, 2]),
+        Err(MovMuxerError::InvalidAacPacket { .. })
+    ));
+    assert!(matches!(
+        aac_muxer.write_audio_aac_packet(0, 1024, &[]),
+        Err(MovMuxerError::InvalidAacPacket { .. })
+    ));
+
+    // Записываем корректный пакет, но забываем `set_audio_codec_config` -> `finish()` обязан упасть.
+    aac_muxer
+        .write_audio_aac_packet(0, 1024, &[0x21, 0x10, 0x05])
+        .expect("pkt");
+    assert!(matches!(aac_muxer.finish(), Err(MovMuxerError::Atoms(_))));
 }

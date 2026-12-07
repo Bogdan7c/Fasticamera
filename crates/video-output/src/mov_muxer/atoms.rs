@@ -1,15 +1,19 @@
-//! Сборка QuickTime / ISOBMFF атомов (`ftyp`, `moov`, `trak`, `stsd`, `colr`, `mdcv`, `clli`, `lpcm`).
+//! Сборка QuickTime / ISOBMFF атомов (`ftyp`, `moov`, `trak`, `stsd`, `colr`, `mdcv`, `clli`, `lpcm`, `mp4a`).
 
-use video_contract::{PcmBitDepth, VideoCodec, VideoColorProfile};
+use video_contract::{ContainerFormat, VideoCodec, VideoColorProfile};
 
+use super::audio_atoms::{AudioTrackPayload, AudioTrackSummary, audio_presentation_duration_us, push_audio_trak};
 use super::bitstream::{BitstreamError, build_avcc_from_config, build_hvcc_from_config};
 
-/// Ошибка формирования контейнера QuickTime `.mov`.
+/// Ошибка формирования контейнера QuickTime `.mov` / ISO `.mp4`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum MovAtomsError {
     /// Не передан конфиг видеокодека (`csd-0` / VPS+SPS+PPS) перед финализацией.
-    #[error("отсутствует конфигурация видеокодека (VPS/SPS/PPS) для заголовка .mov")]
+    #[error("отсутствует конфигурация видеокодека (VPS/SPS/PPS) для заголовка контейнера")]
     MissingVideoConfig,
+    /// Не передан `AudioSpecificConfig` (`csd-0`) для AAC-LC дорожки перед финализацией.
+    #[error("отсутствует AudioSpecificConfig для AAC-LC дорожки")]
+    MissingAudioConfig,
     /// Ошибка разбора Annex-B заголовков видеопотока.
     #[error("некорректная конфигурация видеокодека: {0}")]
     InvalidVideoConfig(#[from] BitstreamError),
@@ -33,16 +37,7 @@ pub(crate) struct VideoTrackSummary<'a> {
     pub chunk_offsets: &'a [u64],
 }
 
-pub(crate) struct AudioTrackSummary<'a> {
-    pub sample_rate_hz: u32,
-    pub channel_count: u8,
-    pub bit_depth: PcmBitDepth,
-    pub total_frames: u64,
-    pub chunk_offsets: &'a [u64],
-    pub chunk_frame_counts: &'a [u32],
-}
-
-fn push_box(dst: &mut Vec<u8>, tag: &[u8; 4], build_payload: impl FnOnce(&mut Vec<u8>)) {
+pub(super) fn push_box(dst: &mut Vec<u8>, tag: &[u8; 4], build_payload: impl FnOnce(&mut Vec<u8>)) {
     let start = dst.len();
     dst.extend_from_slice(&0_u32.to_be_bytes());
     dst.extend_from_slice(tag);
@@ -51,7 +46,13 @@ fn push_box(dst: &mut Vec<u8>, tag: &[u8; 4], build_payload: impl FnOnce(&mut Ve
     dst[start..start + 4].copy_from_slice(&len.to_be_bytes());
 }
 
-fn push_full_box(dst: &mut Vec<u8>, tag: &[u8; 4], version: u8, flags: u32, build_payload: impl FnOnce(&mut Vec<u8>)) {
+pub(super) fn push_full_box(
+    dst: &mut Vec<u8>,
+    tag: &[u8; 4],
+    version: u8,
+    flags: u32,
+    build_payload: impl FnOnce(&mut Vec<u8>),
+) {
     push_box(dst, tag, |buf| {
         buf.push(version);
         let flag_bytes = flags.to_be_bytes();
@@ -60,19 +61,36 @@ fn push_full_box(dst: &mut Vec<u8>, tag: &[u8; 4], version: u8, flags: u32, buil
     });
 }
 
-/// Заголовок `ftyp` для Apple QuickTime (`.mov`).
-pub(crate) fn build_ftyp_qt() -> Vec<u8> {
-    let mut out = Vec::with_capacity(24);
-    push_box(&mut out, b"ftyp", |buf| {
-        buf.extend_from_slice(b"qt  ");
-        buf.extend_from_slice(&0x2005_0300_u32.to_be_bytes());
-        buf.extend_from_slice(b"qt  ");
-    });
-    out
+/// Заголовок `ftyp` для выбранного контейнера (`.mov` QuickTime или `.mp4` ISOBMFF).
+pub(crate) fn build_ftyp(container: ContainerFormat) -> Result<Vec<u8>, MovAtomsError> {
+    let mut out = Vec::with_capacity(32);
+    match container {
+        ContainerFormat::Mov => {
+            push_box(&mut out, b"ftyp", |buf| {
+                buf.extend_from_slice(b"qt  ");
+                buf.extend_from_slice(&0x2005_0300_u32.to_be_bytes());
+                buf.extend_from_slice(b"qt  ");
+            });
+            Ok(out)
+        }
+        ContainerFormat::Mp4 => {
+            push_box(&mut out, b"ftyp", |buf| {
+                buf.extend_from_slice(b"isom");
+                buf.extend_from_slice(&0x0000_0200_u32.to_be_bytes());
+                buf.extend_from_slice(b"isom");
+                buf.extend_from_slice(b"iso2");
+                buf.extend_from_slice(b"mp41");
+            });
+            Ok(out)
+        }
+        ContainerFormat::FragmentedMp4 => Err(MovAtomsError::InvalidTrackParams(
+            "фрагментированный fMP4 (moof/mdat) пока не реализован в QuickTimeMovMuxer".to_owned(),
+        )),
+    }
 }
 
 /// Матрица поворота 3×3 для `tkhd` (в 16.16 / 2.30 fixed-point, совместима с Android MediaMuxer/FFmpeg).
-fn rotation_matrix(degrees: u16) -> [i32; 9] {
+pub(super) fn rotation_matrix(degrees: u16) -> [i32; 9] {
     const ONE: i32 = 0x0001_0000;
     const W: i32 = 0x4000_0000;
     match degrees % 360 {
@@ -90,9 +108,15 @@ fn push_matrix(dst: &mut Vec<u8>, m: [i32; 9]) {
 }
 
 pub(crate) fn build_moov_box(
+    container: ContainerFormat,
     video: &VideoTrackSummary<'_>,
     audio: Option<&AudioTrackSummary<'_>>,
 ) -> Result<Vec<u8>, MovAtomsError> {
+    if container == ContainerFormat::FragmentedMp4 {
+        return Err(MovAtomsError::InvalidTrackParams(
+            "фрагментированный fMP4 (moof/mdat) пока не реализован в QuickTimeMovMuxer".to_owned(),
+        ));
+    }
     if video.csd_annex_b.is_empty() {
         return Err(MovAtomsError::MissingVideoConfig);
     }
@@ -101,36 +125,41 @@ pub(crate) fn build_moov_box(
             "ширина и высота видео должны быть > 0".to_owned(),
         ));
     }
-    if let Some(a) = audio
-        && (a.sample_rate_hz == 0 || !matches!(a.channel_count, 1 | 2))
-    {
-        return Err(MovAtomsError::InvalidTrackParams(format!(
-            "некорректная аудиодорожка: rate={} ch={}",
-            a.sample_rate_hz, a.channel_count
-        )));
+    if let Some(a) = audio {
+        if a.sample_rate_hz == 0 || !matches!(a.channel_count, 1 | 2) {
+            return Err(MovAtomsError::InvalidTrackParams(format!(
+                "некорректная аудиодорожка: rate={} ch={}",
+                a.sample_rate_hz, a.channel_count
+            )));
+        }
+        if container == ContainerFormat::Mp4 && matches!(a.payload, AudioTrackPayload::Lpcm { .. }) {
+            return Err(MovAtomsError::InvalidTrackParams(
+                "контейнер .mp4 не поддерживает несжатый LPCM; выберите .mov или AAC-LC".to_owned(),
+            ));
+        }
     }
 
+    let is_isobmff = matches!(container, ContainerFormat::Mp4);
     let video_codec_box = match video.codec {
         VideoCodec::Hevc => build_hvcc_from_config(video.csd_annex_b)?,
         VideoCodec::H264 => build_avcc_from_config(video.csd_annex_b)?,
     };
 
     let movie_timescale: u32 = 1_000_000;
-    let audio_dur_us = audio.map_or(0, |a| {
-        u64::try_from((u128::from(a.total_frames) * 1_000_000) / u128::from(a.sample_rate_hz.max(1)))
-            .unwrap_or(u64::MAX)
-    });
+    let audio_dur_us = audio.map_or(0, audio_presentation_duration_us);
     let movie_duration_us = video.total_duration_us.max(audio_dur_us);
     let next_track_id: u32 = if audio.is_some() { 3 } else { 2 };
 
     let mut out = Vec::with_capacity(4096);
+    let mut audio_res = Ok(());
     push_box(&mut out, b"moov", |moov| {
         push_mvhd(moov, movie_timescale, movie_duration_us, next_track_id);
-        push_video_trak(moov, 1, movie_duration_us, video, &video_codec_box);
+        push_video_trak(moov, 1, movie_duration_us, is_isobmff, video, &video_codec_box);
         if let Some(audio_track) = audio {
-            push_audio_trak(moov, 2, audio_dur_us, audio_track);
+            audio_res = push_audio_trak(moov, 2, audio_dur_us, is_isobmff, audio_track);
         }
     });
+    audio_res?;
     Ok(out)
 }
 
@@ -157,7 +186,15 @@ fn push_mvhd(dst: &mut Vec<u8>, timescale: u32, duration: u64, next_track_id: u3
     });
 }
 
-fn push_tkhd(dst: &mut Vec<u8>, track_id: u32, duration: u64, width: u32, height: u32, volume: u16, matrix: [i32; 9]) {
+pub(super) fn push_tkhd(
+    dst: &mut Vec<u8>,
+    track_id: u32,
+    duration: u64,
+    width: u32,
+    height: u32,
+    volume: u16,
+    matrix: [i32; 9],
+) {
     let version = if duration > u64::from(u32::MAX) { 1 } else { 0 };
     // 0x00000F = track_enabled | track_in_movie | track_in_preview | track_in_poster
     push_full_box(dst, b"tkhd", version, 0x0000_000F, |buf| {
@@ -185,7 +222,7 @@ fn push_tkhd(dst: &mut Vec<u8>, track_id: u32, duration: u64, width: u32, height
     });
 }
 
-fn push_mdhd(dst: &mut Vec<u8>, timescale: u32, duration: u64) {
+pub(super) fn push_mdhd(dst: &mut Vec<u8>, timescale: u32, duration: u64) {
     let version = if duration > u64::from(u32::MAX) { 1 } else { 0 };
     push_full_box(dst, b"mdhd", version, 0, |buf| {
         if version == 1 {
@@ -204,9 +241,10 @@ fn push_mdhd(dst: &mut Vec<u8>, timescale: u32, duration: u64) {
     });
 }
 
-fn push_hdlr(dst: &mut Vec<u8>, component_subtype: &[u8; 4], name: &[u8]) {
+pub(super) fn push_hdlr(dst: &mut Vec<u8>, is_isobmff: bool, component_subtype: &[u8; 4], name: &[u8]) {
     push_full_box(dst, b"hdlr", 0, 0, |buf| {
-        buf.extend_from_slice(b"mhlr");
+        let component_type = if is_isobmff { b"\0\0\0\0" } else { b"mhlr" };
+        buf.extend_from_slice(component_type);
         buf.extend_from_slice(component_subtype);
         buf.extend_from_slice(&[0_u8; 12]); // manufacturer, flags, flags_mask
         buf.extend_from_slice(name);
@@ -214,7 +252,7 @@ fn push_hdlr(dst: &mut Vec<u8>, component_subtype: &[u8; 4], name: &[u8]) {
     });
 }
 
-fn push_dinf(dst: &mut Vec<u8>) {
+pub(super) fn push_dinf(dst: &mut Vec<u8>) {
     push_box(dst, b"dinf", |dinf| {
         push_full_box(dinf, b"dref", 0, 0, |dref| {
             dref.extend_from_slice(&1_u32.to_be_bytes());
@@ -223,7 +261,7 @@ fn push_dinf(dst: &mut Vec<u8>) {
     });
 }
 
-fn push_stco_or_co64(dst: &mut Vec<u8>, chunk_offsets: &[u64]) {
+pub(super) fn push_stco_or_co64(dst: &mut Vec<u8>, chunk_offsets: &[u64]) {
     let needs_64 = chunk_offsets.iter().any(|&off| off > u64::from(u32::MAX));
     if needs_64 {
         push_full_box(dst, b"co64", 0, 0, |buf| {
@@ -246,6 +284,7 @@ fn push_video_trak(
     dst: &mut Vec<u8>,
     track_id: u32,
     movie_duration_us: u64,
+    is_isobmff: bool,
     video: &VideoTrackSummary<'_>,
     codec_config_box: &[u8],
 ) {
@@ -261,7 +300,7 @@ fn push_video_trak(
         );
         push_box(trak, b"mdia", |mdia| {
             push_mdhd(mdia, 1_000_000, video.total_duration_us);
-            push_hdlr(mdia, b"vide", b"VideoHandler");
+            push_hdlr(mdia, is_isobmff, b"vide", b"VideoHandler");
             push_box(mdia, b"minf", |minf| {
                 push_full_box(minf, b"vmhd", 0, 1, |vmhd| {
                     vmhd.extend_from_slice(&[0_u8; 8]);
@@ -397,91 +436,4 @@ fn push_video_color_boxes(dst: &mut Vec<u8>, color: VideoColorProfile, hdr_peak_
             clli.extend_from_slice(&400_u16.to_be_bytes());
         });
     }
-}
-
-fn push_audio_trak(dst: &mut Vec<u8>, track_id: u32, movie_duration_us: u64, audio: &AudioTrackSummary<'_>) {
-    let bits = audio.bit_depth.bits();
-    let bytes_per_frame = u32::from(audio.channel_count) * u32::from(bits / 8);
-
-    push_box(dst, b"trak", |trak| {
-        push_tkhd(trak, track_id, movie_duration_us, 0, 0, 0x0100, rotation_matrix(0));
-        push_box(trak, b"mdia", |mdia| {
-            push_mdhd(mdia, audio.sample_rate_hz, audio.total_frames);
-            push_hdlr(mdia, b"soun", b"SoundHandler");
-            push_box(mdia, b"minf", |minf| {
-                push_full_box(minf, b"smhd", 0, 0, |smhd| {
-                    smhd.extend_from_slice(&[0_u8; 4]);
-                });
-                push_dinf(minf);
-                push_box(minf, b"stbl", |stbl| {
-                    // QuickTime Sound Sample Description Version 2 (`lpcm`), ровно 72 байта.
-                    push_full_box(stbl, b"stsd", 0, 0, |stsd| {
-                        stsd.extend_from_slice(&1_u32.to_be_bytes());
-                        push_box(stsd, b"lpcm", |entry| {
-                            entry.extend_from_slice(&[0_u8; 6]);
-                            entry.extend_from_slice(&1_u16.to_be_bytes()); // data_ref_index
-                            entry.extend_from_slice(&2_u16.to_be_bytes()); // version = 2
-                            entry.extend_from_slice(&0_u16.to_be_bytes()); // revision = 0
-                            entry.extend_from_slice(&0_u32.to_be_bytes()); // vendor = 0
-                            entry.extend_from_slice(&3_u16.to_be_bytes()); // always3
-                            entry.extend_from_slice(&16_u16.to_be_bytes()); // always16
-                            entry.extend_from_slice(&0xFFFE_u16.to_be_bytes()); // alwaysMinus2
-                            entry.extend_from_slice(&0_u16.to_be_bytes()); // always0
-                            entry.extend_from_slice(&0x0001_0000_u32.to_be_bytes()); // always65536
-                            entry.extend_from_slice(&72_u32.to_be_bytes()); // sizeOfStructOnly
-                            entry.extend_from_slice(&f64::from(audio.sample_rate_hz).to_be_bytes());
-                            entry.extend_from_slice(&u32::from(audio.channel_count).to_be_bytes());
-                            entry.extend_from_slice(&0x7F00_0000_u32.to_be_bytes()); // always7F000000
-                            entry.extend_from_slice(&u32::from(bits).to_be_bytes());
-                            // kAudioFormatFlagIsSignedInteger (0x4) | kAudioFormatFlagIsPacked (0x8), little-endian
-                            entry.extend_from_slice(&0x0000_000C_u32.to_be_bytes());
-                            entry.extend_from_slice(&bytes_per_frame.to_be_bytes()); // constBytesPerAudioPacket
-                            entry.extend_from_slice(&1_u32.to_be_bytes()); // constLPCMFramesPerAudioPacket
-                        });
-                    });
-
-                    // Каждый LPCM-фрейм длится ровно 1 тик при mdhd.timescale == sample_rate_hz.
-                    push_full_box(stbl, b"stts", 0, 0, |stts| {
-                        let count = u32::try_from(audio.total_frames).unwrap_or(u32::MAX);
-                        if count == 0 {
-                            stts.extend_from_slice(&0_u32.to_be_bytes());
-                        } else {
-                            stts.extend_from_slice(&1_u32.to_be_bytes());
-                            stts.extend_from_slice(&count.to_be_bytes());
-                            stts.extend_from_slice(&1_u32.to_be_bytes());
-                        }
-                    });
-
-                    // stsc (RLE по числу LPCM-кадров в каждом записанном чанке)
-                    let mut stsc_runs: Vec<(u32, u32)> = Vec::new();
-                    for (idx, &frames_in_chunk) in audio.chunk_frame_counts.iter().enumerate() {
-                        let chunk_no = (idx + 1) as u32;
-                        if let Some(last) = stsc_runs.last_mut()
-                            && last.1 == frames_in_chunk
-                        {
-                            let _ = last;
-                        } else {
-                            stsc_runs.push((chunk_no, frames_in_chunk));
-                        }
-                    }
-                    push_full_box(stbl, b"stsc", 0, 0, |stsc| {
-                        stsc.extend_from_slice(&(stsc_runs.len() as u32).to_be_bytes());
-                        for (first_chunk, samples_per_chunk) in stsc_runs {
-                            stsc.extend_from_slice(&first_chunk.to_be_bytes());
-                            stsc.extend_from_slice(&samples_per_chunk.to_be_bytes());
-                            stsc.extend_from_slice(&1_u32.to_be_bytes());
-                        }
-                    });
-
-                    // stsz: константный размер LPCM-фрейма = O(1) памяти при любой длительности записи.
-                    push_full_box(stbl, b"stsz", 0, 0, |stsz| {
-                        stsz.extend_from_slice(&bytes_per_frame.to_be_bytes());
-                        stsz.extend_from_slice(&(audio.total_frames as u32).to_be_bytes());
-                    });
-
-                    push_stco_or_co64(stbl, audio.chunk_offsets);
-                });
-            });
-        });
-    });
 }

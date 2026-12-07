@@ -12,7 +12,7 @@ use shell_contract::surface::NativeSurface;
 use shell_contract::video_recorder::{
     VideoOutputTarget, VideoPacketPoll, VideoRecorderRuntimeState, VideoRecorderSession,
 };
-use video_contract::{PcmBitDepth, SegmentPolicy, VideoCodec, VideoColorProfile};
+use video_contract::{ContainerFormat, PcmBitDepth, SegmentPolicy, VideoCodec, VideoColorProfile};
 use video_output::{
     ActiveVideoEncoder, EncoderFinishStats, EncoderHealth, EncoderPauseState, MovAudioTrackConfig, MovMuxerConfig,
     MovVideoTrackConfig, QuickTimeMovMuxer, VideoContainerSink, VideoEncoderPortError,
@@ -72,14 +72,13 @@ impl MovActiveEncoder {
         };
 
         let writer = BufWriter::with_capacity(256 * 1024, output_file);
-        let audio_cfg = audio.as_ref().map(|_| MovAudioTrackConfig {
-            sample_rate_hz: params.sample_rate_hz,
-            channel_count: params.channel_count,
-            bit_depth: params.bit_depth,
-        });
+        let audio_cfg = audio
+            .as_ref()
+            .map(|_| MovAudioTrackConfig::lpcm(params.sample_rate_hz, params.channel_count, params.bit_depth));
         let muxer = match QuickTimeMovMuxer::create(
             writer,
             MovMuxerConfig {
+                container: ContainerFormat::Mov,
                 video: MovVideoTrackConfig {
                     codec: params.codec,
                     width: params.width,

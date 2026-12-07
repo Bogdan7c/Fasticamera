@@ -11,8 +11,8 @@
 ## Наследство
 
 - `00`: подтверждена пропускная способность `SAF ParcelFileDescriptor` на USB OTG.
-- `04`: оба контейнерных пути (`MediaMuxer(fd)` для `.mp4` и свой чистый Rust-муксер в `video-output` для `.mov`, принимающий любой `Write + Seek` / fd).
-- `VD15`: по умолчанию `DCIM/Camera`; если выбран USB OTG, а накопитель отключён — **запись не стартует**.
+- `04`: оба контейнерных пути (`MediaMuxer(fd)` для `.mp4` и свой чистый Rust-муксер в `video-output`, уже поддерживающий и `.mov` `LPCM`/`AAC-LC`, и `.mp4` `AAC-LC` через `mp4a` + `esds` + `elst` поверх любого `Write + Seek` / fd).
+- `VD15`, `VD22`: по умолчанию `DCIM/Camera`; если выбран USB OTG, а накопитель отключён — **запись не стартует**; для `.mp4` доступна переключаемая маршрутизация между `MediaMuxer` и нашим Rust-муксером.
 
 ## Что уточнить у владельца до кода
 
@@ -25,7 +25,8 @@
   - `StorageTargetResolver`: `MediaStoreDcimCamera` | `SafDirectory { tree_uri, label, is_removable_usb }`.
   - Валидация доступности носителя **до старта камеры/кодера** (`PreflightCheck`: проверка существования `tree_uri`, прав записи, свободных байт). Если выбран `UsbOtgSaf` и накопитель недоступен/отключён → возвращается явный `StartRejected::ExternalStorageUnavailable` (запись не стартует, ничего не откатывается тайком во внутреннюю память).
   - `RecordingSpaceBudget`: расчёт `remaining_seconds = (free_bytes - reserve_bytes) / (video_bitrate_bps + audio_bitrate_bps) * 8`, обновление каждую секунду с учётом реально записанных байт (при достижении порога резерва — чистый автостоп с сохранением файла).
-  - Буферизованный `SeekableFdWriter` поверх `RawFd` (от `SAF ParcelFileDescriptor`) — как для нашего Rust `.mov` муксера, так и передача `fd` в `MediaMuxer(fd, OUTPUT_FORMAT_MPEG_4)` без единой временной копии во внутренней памяти.
+  - Буферизованный `SeekableFdWriter` поверх `RawFd` (от `SAF ParcelFileDescriptor`) — как для нашего Rust-муксера (`.mov` с `LPCM`/`AAC-LC` и `.mp4` с `AAC-LC`), так и передача `fd` в `MediaMuxer(fd, OUTPUT_FORMAT_MPEG_4)` без единой временной копии во внутренней памяти.
+  - **Выбор муксера `.mp4` (`VD22`):** политика выбора (`SystemMediaMuxer` vs `RustIsomMuxer`) переключает путь записи `.mp4`: при `RustIsomMuxer` `AAC-LC` пакеты и `AudioSpecificConfig` (`csd-0`) подаются из `MediaCodec` в `QuickTimeMovMuxer`, открытый поверх того же `SeekableFdWriter` (а `.mov` всегда идёт через `QuickTimeMovMuxer`).
   - **Устойчивость к обрыву (`I/O` ошибка / извлечение USB на ходу):**
     - Не падать и не зависать: при ошибке записи в `Write` немедленно останавливать подачу кадров, переводить запись в явный статус `Failed(StorageDisconnected { partial_file_hint })`, освобождать все буферы кодера/камеры и показывать понятное сообщение пользователю.
   - **Задел `VA7`:** в `VideoContainerSink` закреплён интерфейс периодического `flush_checkpoint()` / разбиения `mdat` на чанки, чтобы будущий `fMP4` / `4 ГБ FAT32 split` добавлялся без изменения контракта хранилища.
@@ -40,7 +41,8 @@
   - выбран `UsbOtgSaf`, порт хранилища отвечает `Unavailable` → старт записи отклонён (`ExternalStorageUnavailable`), кодер не запускается, файл не создаётся;
   - симуляция переполнения (достигнут `reserve_bytes`) → запись штатно завершается с `Saved(SpaceLimitReached)`, `.mov`/`.mp4` корректен и содержит `moov`;
   - симуляция внезапного `EIO`/`ENODEV` посреди записи → поток муксера чисто завершается за `< 200 мс` без deadlock, все лизинги/ресурсы освобождены, статус `Failed(StorageDisconnected)`;
-  - точность расчёта оставшегося времени для `AAC` + `HEVC` и `WAV LPCM 24-bit` + `HEVC`.
+  - точность расчёта оставшегося времени для `AAC` + `HEVC` и `WAV LPCM 24-bit` + `HEVC`;
+  - оба бэкенда `.mp4` по `VD22` (`SystemMediaMuxer` и `RustIsomMuxer`) корректно финализируют `.mp4` с `AAC-LC` и валидируются через `ffprobe`.
 - **Телефон (`CPH2447` + реальный USB OTG накопитель):**
   - запись в `DCIM/Camera`: файл виден в системной галерее с верными именем/датой/длительностью;
   - запись `4K60` (включая `WAV .mov`) напрямую на подключённый USB OTG: файл создаётся прямо на флешке (`0` временных файлов во внутренней памяти), играет корректно;
