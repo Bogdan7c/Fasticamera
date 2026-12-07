@@ -46,6 +46,7 @@ pub use stabilization::{
     HorizonBehavior, StabilizationMode, StabilizationSensitivity, StabilizationSensitivityError, StabilizationSettings,
 };
 pub use storage::{
-    ContainerFormat, HARD_STOP_FREE_SPACE_BYTES, LowSpaceWarningThreshold, MAX_URI_REF_LEN, MIN_SEGMENT_SIZE_BYTES,
-    SegmentMaxBytes, SegmentPolicy, SegmentSizeError, SpaceStatus, StorageDestination, UriRef, UriRefError,
+    ContainerFormat, HARD_STOP_FREE_SPACE_BYTES, HARD_STOP_RESERVE_SECONDS, LowSpaceWarningThreshold, MAX_URI_REF_LEN,
+    MIN_SEGMENT_SIZE_BYTES, Mp4MuxerBackend, RecordingSpaceEstimate, SegmentMaxBytes, SegmentPolicy, SegmentSizeError,
+    SpaceStatus, StorageAvailability, StorageDestination, UriRef, UriRefError, effective_hard_stop_reserve_bytes,
 };

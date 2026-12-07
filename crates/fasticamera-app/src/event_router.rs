@@ -356,9 +356,10 @@ impl EventRouter {
                     broker.platform_refused();
                 }
             }
-            // Разрешению и прочим отказам платформы потребителей в 02 нет: только лог.
-            ShellEvent::CameraPermission(_) | ShellEvent::AudioPermission(_) | ShellEvent::PlatformCommandFailed(_) => {
-            }
+            ShellEvent::CameraPermission(_)
+            | ShellEvent::AudioPermission(_)
+            | ShellEvent::SafDirectoryPicked(_)
+            | ShellEvent::PlatformCommandFailed(_) => {}
         }
         observed
     }

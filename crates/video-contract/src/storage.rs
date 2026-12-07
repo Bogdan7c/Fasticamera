@@ -6,8 +6,73 @@ use thiserror::Error;
 /// Максимальная длина SAF URI в байтах.
 pub const MAX_URI_REF_LEN: usize = 2048;
 
-/// Жёсткий порог автостопа записи (1 ГиБ = `1_073_741_824` байт, решение `A4`).
+/// Жёсткий порог автостопа записи по умолчанию (1 ГиБ = `1_073_741_824` байт, решение `A4`/`A1`).
 pub const HARD_STOP_FREE_SPACE_BYTES: u64 = 1_073_741_824;
+
+/// Минимальный запас по длительности записи перед автостопом (10 секунд, решение `A1` сессии `05`).
+pub const HARD_STOP_RESERVE_SECONDS: u64 = 10;
+
+/// Вычисляет эффективный резерв свободного места для автостопа (`max(1 ГиБ, 10 с текущего битрейта)`).
+pub const fn effective_hard_stop_reserve_bytes(total_bitrate_bps: u64) -> u64 {
+    let ten_seconds_bytes_u128 = (total_bitrate_bps as u128 * HARD_STOP_RESERVE_SECONDS as u128) / 8;
+    let ten_seconds_bytes = if ten_seconds_bytes_u128 > u64::MAX as u128 {
+        u64::MAX
+    } else {
+        ten_seconds_bytes_u128 as u64
+    };
+    if ten_seconds_bytes > HARD_STOP_FREE_SPACE_BYTES {
+        ten_seconds_bytes
+    } else {
+        HARD_STOP_FREE_SPACE_BYTES
+    }
+}
+
+/// Выбор реализации муксера для контейнера `.mp4` с `AAC-LC` (`VD22`, `A3` сессии `05`).
+///
+/// `.mov` (`WAV/LPCM` и `AAC-LC`) всегда использует наш чистый Rust-муксер (`QuickTimeMovMuxer`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mp4MuxerBackend {
+    /// Системный Android `MediaMuxer` — значение по умолчанию (`A3` сессии `05`).
+    #[default]
+    SystemMediaMuxer,
+    /// Наш чистый Rust ISOBMFF-муксер (`mp4a` + `esds` + `edts/elst`).
+    RustIsomMuxer,
+}
+
+/// Доступность целевого хранилища перед стартом записи (`VD15`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum StorageAvailability {
+    /// Носитель готов к записи.
+    Ready {
+        free_bytes: u64,
+        total_bytes: u64,
+        label: String,
+        is_removable_usb: bool,
+    },
+    /// Внешний накопитель USB OTG отключён или не найден (строгий запрет старта, без отката).
+    ExternalStorageUnavailable { reason: String },
+    /// Пользовательская SAF-папка недоступна или потеряны права записи.
+    CustomFolderUnavailable { reason: String },
+    /// Недостаточно свободного места относительно эффективного резерва (`A1`).
+    InsufficientSpace { free_bytes: u64, reserve_bytes: u64 },
+}
+
+/// Живая оценка оставшегося места и времени записи по текущему битрейту.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordingSpaceEstimate {
+    /// Текущий остаток свободного места на носителе, байт.
+    pub free_bytes: u64,
+    /// Эффективный порог автостопа (`max(1 ГиБ, 10 с битрейта)`), байт.
+    pub reserve_bytes: u64,
+    /// Суммарный целевой битрейт видео + аудио, бит/с.
+    pub total_bitrate_bps: u64,
+    /// Оставшееся время записи до порога автостопа, секунд.
+    pub remaining_seconds: u64,
+    /// Состояние квоты (`Ok` / `LowWarning` / `BelowHardStop`).
+    pub status: SpaceStatus,
+}
 
 /// Минимальный размер сегмента для задела `VA7` (16 МиБ).
 pub const MIN_SEGMENT_SIZE_BYTES: u64 = 16 * 1024 * 1024;
@@ -122,7 +187,8 @@ impl LowSpaceWarningThreshold {
 }
 
 /// Текущая оценка свободного места для записи.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SpaceStatus {
     /// Места достаточно.
     Ok,

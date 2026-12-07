@@ -38,7 +38,8 @@ class ShellPlatform(private val activity: Activity, private val promptView: Oper
     private val jpegCompressor = StillJpegCompressor()
     private val shutterSound = StillShutterSound(activity.applicationContext)
     private val videoProbeRecorder = VideoProbeRecorder(activity.applicationContext)
-    private val videoRecorder = VideoMediaCodecBridge(activity.applicationContext)
+    private val safStorage = SafStorageBridge(activity.applicationContext)
+    private val videoRecorder = VideoMediaCodecBridge(activity.applicationContext, safStorage)
     private val audioRouter = AudioRoutingController(activity.applicationContext)
     private val audioRecordBridge = AudioRecordBridge(activity.applicationContext)
 
@@ -59,6 +60,9 @@ class ShellPlatform(private val activity: Activity, private val promptView: Oper
 
     /** Продуктовый видеорекордер (Rust: `video_recorder`). */
     fun videoRecorder(): VideoMediaCodecBridge = videoRecorder
+
+    /** Платформенный мост SAF-папок и USB OTG (Rust: `saf_storage`). */
+    fun safStorage(): SafStorageBridge = safStorage
 
     /** Маршрутизатор микрофонов и защита музыки (`VD13`, `A1`, `A3`). */
     fun audioRouter(): AudioRoutingController = audioRouter
@@ -81,6 +85,14 @@ class ShellPlatform(private val activity: Activity, private val promptView: Oper
 
     fun stopVideoForegroundService() =
         VideoRecordingForegroundService.stop(activity.applicationContext)
+
+    fun requestSafDirectoryTree(id: Long, initialTreeUri: String?) =
+        onMainThread(COMMAND_REQUEST_SAF_TREE) {
+            safStorage.openDirectoryPicker(activity, id, initialTreeUri)
+        }
+
+    fun onSafDirectoryPickerResult(resultCode: Int, data: Intent?) =
+        safStorage.handleActivityResult(resultCode, data)
 
     /**
      * Показывает диалог ввода текста; ответ уходит в Rust сам (`ShellBridge.nativeTextInputResult`), включая сбой
@@ -208,6 +220,7 @@ class ShellPlatform(private val activity: Activity, private val promptView: Oper
         const val COMMAND_PLAY_VIDEO_STOP_SOUND = 11
         const val COMMAND_START_VIDEO_FGS = 12
         const val COMMAND_STOP_VIDEO_FGS = 13
+        const val COMMAND_REQUEST_SAF_TREE = 14
 
         /** Версия раскладки `readBatterySnapshot` — контракт с `BATTERY_SNAPSHOT_LAYOUT_VERSION` в Rust. */
         const val BATTERY_SNAPSHOT_LAYOUT_VERSION = 1L
@@ -216,6 +229,8 @@ class ShellPlatform(private val activity: Activity, private val promptView: Oper
         const val CAMERA_PERMISSION_REQUEST = 1001
         /** requestCode запроса разрешения микрофона для пробы 06a. */
         const val AUDIO_PERMISSION_REQUEST = 1002
+        /** requestCode системного SAF-пикера папки / USB OTG. */
+        const val SAF_TREE_PICKER_REQUEST = 1003
 
         /** `createWaveform(..., repeat = -1)`: волна играет один раз. */
         private const val NO_REPEAT = -1

@@ -8,6 +8,8 @@
 
 mod audio_mov;
 mod fakes;
+mod storage_fakes;
+mod storage_usb_otg;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -301,6 +303,7 @@ fn event_router_paused_signals_lifecycle_interrupt_for_autosave() {
             audio_capture: None,
             shutter_sound: Some(Arc::clone(&platform) as Arc<_>),
             video_still: None,
+            saf_storage: None,
         },
         thermal_policy: policy,
         scenario_config: ScenarioConfig::default(),

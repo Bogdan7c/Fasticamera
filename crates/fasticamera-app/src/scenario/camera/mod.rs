@@ -127,6 +127,8 @@ mod video_probe_report;
 mod video_probe_telemetry;
 mod video_probe_verdict;
 mod video_record_core;
+mod video_storage_otg;
+mod video_storage_otg_report;
 mod viewfinder_endurance;
 mod viewfinder_endurance_report;
 mod viewfinder_latency;
@@ -180,6 +182,7 @@ pub use video_color_profiles::VideoColorProfilesScenario;
 pub use video_headroom::VideoHeadroomScenario;
 pub use video_probe::VideoProbeScenario;
 pub use video_record_core::{VideoRecordCoreKind, VideoRecordCoreScenario};
+pub use video_storage_otg::VideoStorageOtgScenario;
 pub use viewfinder_endurance::ViewfinderEnduranceScenario;
 pub use viewfinder_latency::ViewfinderLatencyScenario;
 pub use viewfinder_smoke::ViewfinderSmokeScenario;
@@ -225,6 +228,8 @@ pub enum CameraScenario {
     VideoAudioProfiles,
     /// `video-audio-clap`: запись 2 клипов с хлопком для замера синхрона `|audio − video| <= 15 мс` (сессия 04).
     VideoAudioClap,
+    /// `video-storage-otg`: `DCIM/Camera` MediaStore, переключатель `.mp4` муксеров (`VD22`), префлайт/прямая запись USB OTG (сессия 05).
+    VideoStorageOtg,
     /// `glass`: стекло поверх живого видоискателя, GPU-время UI и пропуски кадров (сессия 11).
     Glass,
     /// `screen`: экран камеры iOS, касания по плану скрипта, доказательство «тап дошёл до HAL» (сессия 12).
@@ -272,6 +277,7 @@ impl CameraScenario {
             CameraScenario::VideoColorProfiles,
             CameraScenario::VideoAudioProfiles,
             CameraScenario::VideoAudioClap,
+            CameraScenario::VideoStorageOtg,
             CameraScenario::ThreeA,
             CameraScenario::AeTrace,
             CameraScenario::Glass,
@@ -313,6 +319,7 @@ impl CameraScenario {
             CameraScenario::VideoColorProfiles => "video-color-profiles",
             CameraScenario::VideoAudioProfiles => "video-audio-profiles",
             CameraScenario::VideoAudioClap => "video-audio-clap",
+            CameraScenario::VideoStorageOtg => "video-storage-otg",
             CameraScenario::ThreeA => "3a",
             CameraScenario::AeTrace => "ae-trace",
             CameraScenario::Glass => "glass",
@@ -357,6 +364,7 @@ impl CameraScenario {
                 Box::new(VideoAudioProfilesScenario::new(VideoAudioRunKind::Profiles))
             }
             CameraScenario::VideoAudioClap => Box::new(VideoAudioProfilesScenario::new(VideoAudioRunKind::Clap)),
+            CameraScenario::VideoStorageOtg => Box::new(VideoStorageOtgScenario::new()),
             CameraScenario::ThreeA => Box::new(ThreeAScenario::new()),
             CameraScenario::AeTrace => Box::new(AeTraceScenario::new()),
             CameraScenario::Glass => Box::new(GlassScenario::new()),

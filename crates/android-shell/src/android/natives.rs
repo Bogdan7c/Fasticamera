@@ -20,6 +20,7 @@ use super::runtime::{AttachedPlatform, CountedGlobal, ShellRuntime, installed_ru
 use crate::command_codes::platform_command_from_code;
 use crate::key_decode::{DecodedKey, KeyConsumption, RawKeyEvent, decode_key_event};
 use crate::permission_answer::{RationaleVisibility, classify_audio_permission_answer, classify_permission_answer};
+use crate::saf_storage_wire::decode_saf_pick_result;
 use crate::safe_area_decode::decode_safe_area;
 use crate::surface_registry::frame_rate_outcome;
 use crate::system_gesture_decode::decode_system_gesture_zones;
@@ -84,6 +85,17 @@ const SHELL_NATIVE_METHODS: &[NativeMethod] = &[
     },
     native_method! {
         static fn native_text_input_result(id: jlong, outcome_code: jint, text: JString),
+        error_policy = LogAndCountCallbackFailure,
+    },
+    native_method! {
+        static fn native_saf_directory_picked(
+            id: jlong,
+            outcome_code: jint,
+            tree_uri: JString,
+            label: JString,
+            is_removable_usb: bool,
+            error: JString
+        ),
         error_policy = LogAndCountCallbackFailure,
     },
     native_method! {
@@ -467,6 +479,43 @@ fn native_text_input_result<'local>(
             runtime.send_event(ShellEvent::TextInput(result));
         }
         Err(error) => record_callback_failure(runtime, "text_input_result", &error),
+    }
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "JNI-сигнатура ShellBridge.nativeSafDirectoryPicked передаёт все плоские поля без аллокации обёртки"
+)]
+fn native_saf_directory_picked<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
+    id: jlong,
+    outcome_code: jint,
+    tree_uri: JString<'local>,
+    label: JString<'local>,
+    is_removable_usb: bool,
+    error: JString<'local>,
+) -> jni::errors::Result<()> {
+    let Some(runtime) = runtime_or_warn("saf_directory_picked") else {
+        return Ok(());
+    };
+    let opt_str = |env: &mut Env<'local>, s: JString<'local>| -> jni::errors::Result<Option<String>> {
+        if s.is_null() {
+            Ok(None)
+        } else {
+            Ok(Some(s.try_to_string(env)?))
+        }
+    };
+    let tree_uri = opt_str(env, tree_uri)?;
+    let label = opt_str(env, label)?;
+    let error = opt_str(env, error)?;
+    match decode_saf_pick_result(id, outcome_code, tree_uri, label, is_removable_usb, error) {
+        Ok(result) => {
+            tracing::info!(target: "fasticamera::shell", id = result.id.0, "ответ системного пикера SAF");
+            runtime.send_event(ShellEvent::SafDirectoryPicked(result));
+        }
+        Err(err) => record_callback_failure(runtime, "saf_directory_picked", &err),
     }
     Ok(())
 }

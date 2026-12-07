@@ -17,6 +17,7 @@ mod performance_hint_ffi;
 mod platform_calls;
 mod power_sampler;
 mod runtime;
+mod saf_storage;
 mod sensor_thread;
 mod services;
 mod still_heif_encoder;

@@ -516,8 +516,160 @@ fn container_sink_va7_enforces_monotonic_pts_and_fragment_flushes() {
     });
     assert!(matches!(non_monotonic, Err(ContainerSinkError::NonMonotonicPts { .. })));
 
+    let ckpt = sink.flush_checkpoint().expect("checkpoint");
+    assert_eq!(ckpt.fragments_flushed, 2);
+    assert_eq!(ckpt.bytes_written, 6);
+    assert!(!ckpt.segment_limit_reached);
+
     let total_bytes = sink.finalize().expect("finalize");
     assert_eq!(total_bytes, 6);
     assert!(sink.is_finalized());
     assert_eq!(sink.packets_written(), 2);
+}
+
+#[test]
+fn usb_otg_unavailable_rejects_start_before_opening_encoder_or_guard() {
+    let (mut coord, port, _, guard) = setup_coordinator(20 * 1_073_741_824);
+    port.usb_disconnected.store(true, Ordering::SeqCst);
+    let uri = video_contract::UriRef::try_from(
+        "content://com.android.externalstorage.documents/tree/4E21-0000%3A".to_owned(),
+    )
+    .expect("uri");
+    let err = coord
+        .start(
+            &default_profile(),
+            StorageDestination::UsbOtgSaf(uri),
+            LowSpaceWarningThreshold::Gb5,
+            0,
+            AudioRecordingConfig::default(),
+        )
+        .expect_err("отсутствующий USB OTG обязан блокировать старт");
+    assert!(matches!(
+        err,
+        CoordinatorError::Storage(StoragePortError::UsbDisconnected)
+    ));
+    assert_eq!(
+        coord.phase(),
+        &CoordinatorPhase::Failed(VideoStopReason::UsbOtgDisconnected)
+    );
+    // Кодер и ForegroundService вообще не запускались.
+    assert_eq!(guard.begin_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(port.finish_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(port.abort_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn recording_space_budget_and_a1_reserve_calculation_for_aac_and_wav_24bit() {
+    use video_contract::{AacBitrateKbps, AudioChannelLayout, AudioDspSettings, AudioFormat, PcmBitDepth};
+    use video_output::{RecordingSpaceBudget, audio_bitrate_bps_for};
+
+    // 1) HEVC 60 Мбит/с + AAC 256 кбит/с, свободно 11 ГиБ: резерв 1 ГиБ, доступно 10 ГиБ.
+    let aac_cfg = AudioRecordingConfig {
+        format: AudioFormat::Aac {
+            bitrate_kbps: AacBitrateKbps::Kbps256,
+        },
+        ..AudioRecordingConfig::default()
+    };
+    let aac_bps = audio_bitrate_bps_for(true, &aac_cfg);
+    assert_eq!(aac_bps, 256_000);
+    let mut budget_aac =
+        RecordingSpaceBudget::new(11 * 1_073_741_824, 60_000_000, aac_bps, LowSpaceWarningThreshold::Gb5);
+    let est_aac = budget_aac.current_estimate();
+    assert_eq!(est_aac.reserve_bytes, 1_073_741_824);
+    assert_eq!(est_aac.total_bitrate_bps, 60_256_000);
+    // 10 ГиБ * 8 / 60_256_000 ≈ 1425 секунд.
+    let expected_aac_secs = (10_u128 * 1_073_741_824 * 8 / 60_256_000) as u64;
+    assert_eq!(est_aac.remaining_seconds, expected_aac_secs);
+    assert_eq!(est_aac.status, SpaceStatus::Ok);
+
+    // 2) HEVC 60 Мбит/с + WAV LPCM 24-bit stereo (48_000 * 2 * 24 = 2_304_000 бит/с).
+    let wav_cfg = AudioRecordingConfig {
+        dsp: AudioDspSettings {
+            channels: AudioChannelLayout::Stereo,
+            ..AudioDspSettings::default()
+        },
+        format: AudioFormat::WavLpcm {
+            bits: PcmBitDepth::Bits24,
+        },
+        ..AudioRecordingConfig::default()
+    };
+    let wav_bps = audio_bitrate_bps_for(true, &wav_cfg);
+    assert_eq!(wav_bps, 2_304_000);
+    let budget_wav = RecordingSpaceBudget::new(11 * 1_073_741_824, 60_000_000, wav_bps, LowSpaceWarningThreshold::Gb5);
+    let est_wav = budget_wav.current_estimate();
+    assert_eq!(est_wav.total_bitrate_bps, 62_304_000);
+    let expected_wav_secs = (10_u128 * 1_073_741_824 * 8 / 62_304_000) as u64;
+    assert_eq!(est_wav.remaining_seconds, expected_wav_secs);
+    assert!(est_wav.remaining_seconds < est_aac.remaining_seconds);
+
+    // 3) Сверхвысокий битрейт (1.2 Гбит/с): резерв A1 поднимается до 10 с = 1.5 ГБ (> 1 ГиБ).
+    let high_budget = RecordingSpaceBudget::new(2 * 1_000_000_000, 1_200_000_000, 0, LowSpaceWarningThreshold::Gb2);
+    assert_eq!(high_budget.reserve_bytes(), 1_500_000_000);
+    let est_high = high_budget.estimate_for_free(1_500_000_000);
+    assert_eq!(est_high.status, SpaceStatus::BelowHardStop);
+    assert_eq!(est_high.remaining_seconds, 0);
+
+    // Прирост записанных байт между опросами ОС честно уменьшает remaining_seconds.
+    let updated = budget_aac.update_from_written_delta(60_256_000 / 8 * 10);
+    assert!(updated.remaining_seconds < est_aac.remaining_seconds);
+}
+
+#[test]
+fn seekable_fd_writer_classifies_usb_disconnect_and_tracks_written_bytes() {
+    use std::io::{self, Cursor, Seek, SeekFrom, Write};
+    use video_output::{SeekableFdWriter, StorageIoFailureKind};
+
+    struct FailingUsbWriter {
+        bytes_until_eio: usize,
+        written: usize,
+    }
+
+    impl Write for FailingUsbWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.written >= self.bytes_until_eio {
+                return Err(io::Error::from_raw_os_error(19)); // ENODEV
+            }
+            let room = self.bytes_until_eio - self.written;
+            let take = buf.len().min(room);
+            self.written += take;
+            Ok(take)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            if self.written >= self.bytes_until_eio {
+                return Err(io::Error::from_raw_os_error(5)); // EIO
+            }
+            Ok(())
+        }
+    }
+
+    impl Seek for FailingUsbWriter {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            match pos {
+                SeekFrom::Start(p) => Ok(p),
+                _ => Ok(self.written as u64),
+            }
+        }
+    }
+
+    // Нормальная запись + seek назад не завышают high-water счётчик.
+    let mut ok_writer = SeekableFdWriter::with_capacity(64, Cursor::new(Vec::<u8>::new()));
+    ok_writer.write_all(&[1_u8; 100]).expect("write");
+    assert_eq!(ok_writer.bytes_written(), 100);
+    ok_writer.seek(SeekFrom::Start(8)).expect("seek back");
+    ok_writer.write_all(&[2_u8; 8]).expect("patch header");
+    assert_eq!(ok_writer.bytes_written(), 100);
+    assert_eq!(ok_writer.last_io_failure(), None);
+
+    // Обрыв USB (ENODEV / EIO) классифицируется без паники и зависаний.
+    let mut failing = SeekableFdWriter::with_capacity(
+        16,
+        FailingUsbWriter {
+            bytes_until_eio: 32,
+            written: 0,
+        },
+    );
+    let write_res = failing.write_all(&[9_u8; 128]).and_then(|()| failing.flush());
+    assert!(write_res.is_err());
+    assert_eq!(failing.last_io_failure(), Some(StorageIoFailureKind::Disconnected));
 }

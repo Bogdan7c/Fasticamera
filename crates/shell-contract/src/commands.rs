@@ -90,6 +90,8 @@ pub enum PlatformCommand {
     StartVideoForegroundService,
     /// Остановить `ForegroundService` после сохранения файла.
     StopVideoForegroundService,
+    /// Открыть системный выбор папки / USB OTG через SAF (`ACTION_OPEN_DOCUMENT_TREE`).
+    RequestSafDirectoryTree,
 }
 
 /// Отказ платформы выполнить ранее принятую команду.

@@ -513,6 +513,7 @@ pub(crate) fn build_router(
         audio_capture: None,
         shutter_sound: None,
         video_still: None,
+        saf_storage: None,
     };
     let (router, starter) = EventRouter::new(RouterParts {
         events,

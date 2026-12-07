@@ -348,7 +348,7 @@ impl VideoRecorderSession for FakeMp4ExternalSession {
             media_uri: Some("content://media/external/video/media/777".to_owned()),
             file_path: match &self.spec.target {
                 VideoOutputTarget::FilePath { path } => Some(path.clone()),
-                VideoOutputTarget::MediaStore { .. } => None,
+                VideoOutputTarget::MediaStore { .. } | VideoOutputTarget::SafTree { .. } => None,
             },
             encoded_video_frames: 30,
             encoded_audio_frames: (bytes / 4) as u64,
@@ -375,7 +375,8 @@ impl VideoRecorderService for FakeMovVideoRecorder {
             shell_contract::video_recorder::VideoAudioTrackSpec::ExternalMovLpcm { .. } => {
                 let path = match &spec.target {
                     VideoOutputTarget::FilePath { path } => PathBuf::from(path),
-                    VideoOutputTarget::MediaStore { display_name, .. } => std::env::temp_dir().join(display_name),
+                    VideoOutputTarget::MediaStore { display_name, .. }
+                    | VideoOutputTarget::SafTree { display_name, .. } => std::env::temp_dir().join(display_name),
                 };
                 let file = File::create(&path).unwrap();
                 Ok(Box::new(LockedFakeMovSession {

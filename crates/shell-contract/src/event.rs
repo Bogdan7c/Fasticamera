@@ -11,6 +11,7 @@ use crate::commands::PlatformCommandFailure;
 use crate::hardware_key::HardwareKeyEvent;
 use crate::orientation::DeviceOrientation;
 use crate::permission::{AudioPermission, CameraPermission};
+use crate::saf_storage::SafPickResult;
 use crate::safe_area::SafeAreaInsets;
 use crate::surface::{NativeSurface, SurfaceGeneration, SurfaceReleaseRequest, SurfaceSize};
 use crate::system_gesture::SystemGestureZones;
@@ -65,6 +66,8 @@ pub enum ShellEvent {
     /// Ответ на запрос текста (диалог ввода): введено, отмена или диалог недоступен. Редкое событие, «критичное»
     /// в очереди; потеря при полной очереди считается (запрос остаётся без ответа до нового запроса).
     TextInput(TextInputResult),
+    /// Ответ системного пикера SAF-папки / USB OTG (`ACTION_OPEN_DOCUMENT_TREE`).
+    SafDirectoryPicked(SafPickResult),
 }
 
 /// Вид события без данных — для логов, отчётов и машин состояний сценариев.
@@ -87,6 +90,7 @@ pub enum ShellEventKind {
     AudioPermission,
     PlatformCommandFailed,
     TextInput,
+    SafDirectoryPicked,
 }
 
 impl ShellEventKind {
@@ -109,6 +113,7 @@ impl ShellEventKind {
             ShellEventKind::AudioPermission => "audio_permission",
             ShellEventKind::PlatformCommandFailed => "platform_command_failed",
             ShellEventKind::TextInput => "text_input",
+            ShellEventKind::SafDirectoryPicked => "saf_directory_picked",
         }
     }
 }
@@ -132,6 +137,7 @@ impl ShellEvent {
             ShellEvent::AudioPermission(_) => ShellEventKind::AudioPermission,
             ShellEvent::PlatformCommandFailed(_) => ShellEventKind::PlatformCommandFailed,
             ShellEvent::TextInput(_) => ShellEventKind::TextInput,
+            ShellEvent::SafDirectoryPicked(_) => ShellEventKind::SafDirectoryPicked,
         }
     }
 }
@@ -159,6 +165,7 @@ mod tests {
             ShellEventKind::AudioPermission,
             ShellEventKind::PlatformCommandFailed,
             ShellEventKind::TextInput,
+            ShellEventKind::SafDirectoryPicked,
         ] {
             assert_eq!(
                 serde_json::to_value(kind).expect("json"),

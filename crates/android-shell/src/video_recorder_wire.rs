@@ -10,6 +10,11 @@ use shell_contract::video_recorder::{
     VideoRecorderSpec, VideoRecorderStats,
 };
 
+/// Коды целевого места сохранения (`SafStorageBridge.TARGET_MODE_*`).
+pub const TARGET_MODE_MEDIA_STORE: i32 = 0;
+pub const TARGET_MODE_FILE_PATH: i32 = 1;
+pub const TARGET_MODE_SAF_TREE: i32 = 2;
+
 /// Коды цветового профиля на JNI-шве `VideoMediaCodecBridge.open(...)`.
 pub const COLOR_MODE_SDR8: i32 = 0;
 pub const COLOR_MODE_HLG10: i32 = 1;
@@ -21,6 +26,7 @@ pub const AUDIO_MODE_DISABLED: i32 = 0;
 pub const AUDIO_MODE_INTERNAL_RECORD: i32 = 1;
 pub const AUDIO_MODE_EXTERNAL_AAC_PCM: i32 = 2;
 pub const AUDIO_MODE_EXTERNAL_MOV_LPCM: i32 = 3;
+pub const AUDIO_MODE_EXTERNAL_RUST_MP4_AAC: i32 = 4;
 
 /// Имя аппаратного кодека Qualcomm на `CPH2447` под профиль видео.
 pub fn hardware_codec_name(
@@ -43,13 +49,16 @@ pub fn hardware_codec_name(
     }
 }
 
-/// Проверенные параметры `VideoMediaCodecBridge.open(...)` для JNI.
+/// Проверенные параметры `VideoMediaCodecBridge.open(...)` / `openMov(...)` для JNI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoRecorderJniRequest {
-    pub use_media_store: bool,
+    pub target_mode: i32,
     pub display_name: String,
     pub relative_path: String,
     pub file_path: String,
+    pub saf_tree_uri: String,
+    pub saf_mime_type: String,
+    pub saf_is_removable_usb: bool,
     pub width: i32,
     pub height: i32,
     pub fps: i32,
@@ -61,6 +70,7 @@ pub struct VideoRecorderJniRequest {
     pub color_mode_code: i32,
     pub hdr_peak_nits: i32,
     pub audio_mode: i32,
+    pub enable_rust_aac: bool,
     pub audio_sample_rate: i32,
     pub audio_channels: i32,
     pub audio_bitrate_bps: i32,
@@ -72,27 +82,65 @@ pub fn prepare_video_recorder_request(
     spec: &VideoRecorderSpec,
 ) -> Result<VideoRecorderJniRequest, VideoRecorderFailure> {
     let codec_name = hardware_codec_name(spec.codec, spec.color)?.to_owned();
-    let (use_media_store, display_name, relative_path, file_path) = match &spec.target {
-        VideoOutputTarget::MediaStore {
-            display_name,
-            relative_path,
-        } => {
-            if display_name.trim().is_empty() || relative_path.trim().is_empty() {
-                return Err(VideoRecorderFailure::EncoderStartFailed {
-                    reason: "пустое имя файла или каталог MediaStore".to_owned(),
-                });
+    let (target_mode, display_name, relative_path, file_path, saf_tree_uri, saf_mime_type, saf_is_removable_usb) =
+        match &spec.target {
+            VideoOutputTarget::MediaStore {
+                display_name,
+                relative_path,
+            } => {
+                if display_name.trim().is_empty() || relative_path.trim().is_empty() {
+                    return Err(VideoRecorderFailure::EncoderStartFailed {
+                        reason: "пустое имя файла или каталог MediaStore".to_owned(),
+                    });
+                }
+                (
+                    TARGET_MODE_MEDIA_STORE,
+                    display_name.clone(),
+                    relative_path.clone(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    false,
+                )
             }
-            (true, display_name.clone(), relative_path.clone(), String::new())
-        }
-        VideoOutputTarget::FilePath { path } => {
-            if path.trim().is_empty() {
-                return Err(VideoRecorderFailure::EncoderStartFailed {
-                    reason: "пустой путь выходного MP4".to_owned(),
-                });
+            VideoOutputTarget::FilePath { path } => {
+                if path.trim().is_empty() {
+                    return Err(VideoRecorderFailure::EncoderStartFailed {
+                        reason: "пустой путь выходного файла".to_owned(),
+                    });
+                }
+                (
+                    TARGET_MODE_FILE_PATH,
+                    String::new(),
+                    String::new(),
+                    path.clone(),
+                    String::new(),
+                    String::new(),
+                    false,
+                )
             }
-            (false, String::new(), String::new(), path.clone())
-        }
-    };
+            VideoOutputTarget::SafTree {
+                tree_uri,
+                display_name,
+                mime_type,
+                is_removable_usb,
+            } => {
+                if tree_uri.trim().is_empty() || display_name.trim().is_empty() {
+                    return Err(VideoRecorderFailure::SafFolderUnavailable {
+                        reason: "пустой SAF URI или имя выходного файла".to_owned(),
+                    });
+                }
+                (
+                    TARGET_MODE_SAF_TREE,
+                    display_name.clone(),
+                    String::new(),
+                    String::new(),
+                    tree_uri.clone(),
+                    mime_type.clone(),
+                    *is_removable_usb,
+                )
+            }
+        };
 
     let positive = |val: u32, name: &str| -> Result<i32, VideoRecorderFailure> {
         i32::try_from(val)
@@ -114,50 +162,66 @@ pub fn prepare_video_recorder_request(
         });
     }
 
-    let (audio_mode, audio_sample_rate, audio_channels, audio_bitrate_bps, initial_mute_ms) = match spec.audio {
-        VideoAudioTrackSpec::Disabled => (AUDIO_MODE_DISABLED, 48_000, 2, 192_000, 0),
-        VideoAudioTrackSpec::Aac {
-            sample_rate_hz,
-            channel_count,
-            bitrate_bps,
-            initial_mute_ms,
-        } => (
-            AUDIO_MODE_INTERNAL_RECORD,
-            positive(sample_rate_hz, "audio sample_rate_hz")?,
-            positive(u32::from(channel_count), "audio channel_count")?,
-            positive(bitrate_bps, "audio bitrate_bps")?,
-            i32::try_from(initial_mute_ms).unwrap_or(i32::MAX),
-        ),
-        VideoAudioTrackSpec::AacExternalPcm {
-            sample_rate_hz,
-            channel_count,
-            bitrate_bps,
-        } => (
-            AUDIO_MODE_EXTERNAL_AAC_PCM,
-            positive(sample_rate_hz, "audio sample_rate_hz")?,
-            positive(u32::from(channel_count), "audio channel_count")?,
-            positive(bitrate_bps, "audio bitrate_bps")?,
-            0,
-        ),
-        VideoAudioTrackSpec::ExternalMovLpcm {
-            sample_rate_hz,
-            channel_count,
-            bits_per_sample,
-        } => {
-            if !matches!(bits_per_sample, 16 | 24) {
-                return Err(VideoRecorderFailure::AudioInitFailed {
-                    reason: format!("LPCM .mov поддерживает только 16 или 24 бит, получено {bits_per_sample}"),
-                });
-            }
-            (
-                AUDIO_MODE_EXTERNAL_MOV_LPCM,
+    let (audio_mode, enable_rust_aac, audio_sample_rate, audio_channels, audio_bitrate_bps, initial_mute_ms) =
+        match spec.audio {
+            VideoAudioTrackSpec::Disabled => (AUDIO_MODE_DISABLED, false, 48_000, 2, 192_000, 0),
+            VideoAudioTrackSpec::Aac {
+                sample_rate_hz,
+                channel_count,
+                bitrate_bps,
+                initial_mute_ms,
+            } => (
+                AUDIO_MODE_INTERNAL_RECORD,
+                false,
                 positive(sample_rate_hz, "audio sample_rate_hz")?,
                 positive(u32::from(channel_count), "audio channel_count")?,
+                positive(bitrate_bps, "audio bitrate_bps")?,
+                i32::try_from(initial_mute_ms).unwrap_or(i32::MAX),
+            ),
+            VideoAudioTrackSpec::AacExternalPcm {
+                sample_rate_hz,
+                channel_count,
+                bitrate_bps,
+            } => (
+                AUDIO_MODE_EXTERNAL_AAC_PCM,
+                false,
+                positive(sample_rate_hz, "audio sample_rate_hz")?,
+                positive(u32::from(channel_count), "audio channel_count")?,
+                positive(bitrate_bps, "audio bitrate_bps")?,
                 0,
+            ),
+            VideoAudioTrackSpec::ExternalMovLpcm {
+                sample_rate_hz,
+                channel_count,
+                bits_per_sample,
+            } => {
+                if !matches!(bits_per_sample, 16 | 24) {
+                    return Err(VideoRecorderFailure::AudioInitFailed {
+                        reason: format!("LPCM .mov поддерживает только 16 или 24 бит, получено {bits_per_sample}"),
+                    });
+                }
+                (
+                    AUDIO_MODE_EXTERNAL_MOV_LPCM,
+                    false,
+                    positive(sample_rate_hz, "audio sample_rate_hz")?,
+                    positive(u32::from(channel_count), "audio channel_count")?,
+                    0,
+                    0,
+                )
+            }
+            VideoAudioTrackSpec::ExternalRustMp4Aac {
+                sample_rate_hz,
+                channel_count,
+                bitrate_bps,
+            } => (
+                AUDIO_MODE_EXTERNAL_RUST_MP4_AAC,
+                true,
+                positive(sample_rate_hz, "audio sample_rate_hz")?,
+                positive(u32::from(channel_count), "audio channel_count")?,
+                positive(bitrate_bps, "audio bitrate_bps")?,
                 0,
-            )
-        }
-    };
+            ),
+        };
 
     let (color_mode_code, hdr_peak_nits) = match spec.color {
         VideoRecorderColor::Sdr8Bt709 => (COLOR_MODE_SDR8, 0),
@@ -174,10 +238,13 @@ pub fn prepare_video_recorder_request(
     };
 
     Ok(VideoRecorderJniRequest {
-        use_media_store,
+        target_mode,
         display_name,
         relative_path,
         file_path,
+        saf_tree_uri,
+        saf_mime_type,
+        saf_is_removable_usb,
         width,
         height,
         fps,
@@ -189,6 +256,7 @@ pub fn prepare_video_recorder_request(
         color_mode_code,
         hdr_peak_nits,
         audio_mode,
+        enable_rust_aac,
         audio_sample_rate,
         audio_channels,
         audio_bitrate_bps,
@@ -250,6 +318,14 @@ pub fn parse_recorder_stats(json: &str) -> Result<VideoRecorderStats, VideoRecor
 
 /// Классифицирует текстовый сбой из `ProductVideoSession.pollFailure()` или исключения `open`/`finish`.
 pub fn classify_recorder_failure(message: &str, during_open: bool) -> VideoRecorderFailure {
+    if message.contains("UsbDisconnectedException") || message.starts_with("USB_DISCONNECTED:") {
+        let reason = message.strip_prefix("USB_DISCONNECTED:").unwrap_or(message).to_owned();
+        return VideoRecorderFailure::UsbDisconnected { reason };
+    }
+    if message.contains("SafUnavailableException") || message.starts_with("SAF_UNAVAILABLE:") {
+        let reason = message.strip_prefix("SAF_UNAVAILABLE:").unwrap_or(message).to_owned();
+        return VideoRecorderFailure::SafFolderUnavailable { reason };
+    }
     if message.contains("AudioPermissionMissingException") || message.contains("RECORD_AUDIO") {
         return VideoRecorderFailure::AudioPermissionDenied;
     }
@@ -317,8 +393,9 @@ mod tests {
     #[test]
     fn validates_codec_color_and_target_combinations() {
         let hevc = prepare_video_recorder_request(&sample_spec()).expect("hevc sdr");
-        assert!(hevc.use_media_store);
+        assert_eq!(hevc.target_mode, TARGET_MODE_MEDIA_STORE);
         assert!(hevc.use_hevc);
+        assert!(!hevc.enable_rust_aac);
         assert_eq!(hevc.color_mode_code, COLOR_MODE_SDR8);
         assert_eq!(hevc.hdr_peak_nits, 0);
         assert_eq!(hevc.codec_name, "c2.qti.hevc.encoder");
@@ -397,5 +474,43 @@ mod tests {
             Some("content://media/external/video/media/99")
         );
         assert!(parsed.reached_eos);
+    }
+
+    #[test]
+    fn validates_saf_target_and_rust_aac_and_classifies_usb_disconnect() {
+        let mut spec = sample_spec();
+        spec.target = VideoOutputTarget::SafTree {
+            tree_uri: "content://com.android.externalstorage.documents/tree/4E21-0000%3A".to_owned(),
+            display_name: "VID_USB.mp4".to_owned(),
+            mime_type: "video/mp4".to_owned(),
+            is_removable_usb: true,
+        };
+        spec.audio = VideoAudioTrackSpec::ExternalRustMp4Aac {
+            sample_rate_hz: 48_000,
+            channel_count: 2,
+            bitrate_bps: 256_000,
+        };
+        let req = prepare_video_recorder_request(&spec).expect("saf + rust aac");
+        assert_eq!(req.target_mode, TARGET_MODE_SAF_TREE);
+        assert!(req.saf_is_removable_usb);
+        assert!(req.enable_rust_aac);
+        assert_eq!(req.audio_mode, AUDIO_MODE_EXTERNAL_RUST_MP4_AAC);
+        assert_eq!(req.audio_bitrate_bps, 256_000);
+
+        assert!(matches!(
+            classify_recorder_failure("USB_DISCONNECTED:ENODEV", false),
+            VideoRecorderFailure::UsbDisconnected { .. }
+        ));
+        assert!(matches!(
+            classify_recorder_failure(
+                "dev.fasticamera.SafStorageBridge$UsbDisconnectedException: нет тома",
+                true
+            ),
+            VideoRecorderFailure::UsbDisconnected { .. }
+        ));
+        assert!(matches!(
+            classify_recorder_failure("SafUnavailableException: нет прав", true),
+            VideoRecorderFailure::SafFolderUnavailable { .. }
+        ));
     }
 }

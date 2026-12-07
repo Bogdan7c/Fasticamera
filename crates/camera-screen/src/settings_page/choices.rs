@@ -394,6 +394,7 @@ pub(super) fn choice_groups(inputs: &PageInputs<'_>, item: SettingItem) -> Vec<G
         | SettingItem::VideoAudioWindHpf
         | SettingItem::VideoAudioChannels
         | SettingItem::VideoStorageDestination
+        | SettingItem::VideoMp4Muxer
         | SettingItem::VideoLowSpaceWarning
         | SettingItem::VideoDualCamEnabled
         | SettingItem::VideoDualCamLayout

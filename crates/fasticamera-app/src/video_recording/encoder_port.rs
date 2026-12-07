@@ -9,6 +9,7 @@ use shell_contract::audio_capture::AudioCaptureService;
 use shell_contract::clock::BoottimeNanos;
 use shell_contract::commands::{ScreenWake, ShellCommands};
 use shell_contract::haptics::{HapticRecordingMode, HapticsService};
+use shell_contract::saf_storage::{SafDirectoryProbe, SafStorageService, SafVolumeExpectation};
 use shell_contract::surface::NativeSurface;
 use shell_contract::video_recorder::{
     ForegroundMicUsage, VideoAudioTrackSpec, VideoCodecKind, VideoOutputTarget, VideoPauseUpdate, VideoRecorderColor,
@@ -16,15 +17,15 @@ use shell_contract::video_recorder::{
 };
 use video_contract::{
     AudioChannelLayout, AudioDspSettings, AudioFormat, AudioLevelSnapshot, AudioPipelineMode, AudioRouteStatus,
-    ContainerFormat, PcmBitDepth, StorageDestination, VideoCodec, VideoColorProfile,
+    ContainerFormat, Mp4MuxerBackend, PcmBitDepth, StorageDestination, VideoCodec, VideoColorProfile,
 };
 use video_output::{
     ActiveVideoEncoder, AudioGuardMode, ClockPort, EncoderHealth, EncoderPauseState, LifecycleGuardPort,
-    StoragePortError, VideoEncoderPort, VideoEncoderPortError, VideoSessionOpenRequest,
+    StoragePortError, StoragePreflightReport, VideoEncoderPort, VideoEncoderPortError, VideoSessionOpenRequest,
 };
 
 use super::audio_pipeline::{AudioLiveControl, AudioPipelineHandle, AudioPipelineSummary, AudioProcessedSink};
-use super::mov_session::{MovActiveEncoder, MovSessionParams};
+use super::mov_session::{MovActiveEncoder, MovSessionParams, RustMuxAudioKind};
 use crate::clock_offset::SystemClocks;
 
 const AUDIO_START_MUTE_MS: u32 = 250;
@@ -88,6 +89,7 @@ impl LifecycleGuardPort for ShellLifecycleGuard {
 /// Адаптер [`VideoRecorderService`] и [`AudioCaptureService`] к нейтральному порту [`VideoEncoderPort`].
 pub struct ShellVideoEncoderPort {
     service: Arc<dyn VideoRecorderService>,
+    saf_storage: Arc<Mutex<Option<Arc<dyn SafStorageService>>>>,
     audio_capture: Arc<Mutex<Option<Arc<dyn AudioCaptureService>>>>,
     override_target: Arc<Mutex<Option<VideoOutputTarget>>>,
     audio_clock_offset_ns: Arc<Mutex<(i64, i64)>>,
@@ -100,6 +102,7 @@ impl ShellVideoEncoderPort {
     pub fn new(service: Arc<dyn VideoRecorderService>) -> Self {
         Self {
             service,
+            saf_storage: Arc::new(Mutex::new(None)),
             audio_capture: Arc::new(Mutex::new(None)),
             override_target: Arc::new(Mutex::new(None)),
             audio_clock_offset_ns: Arc::new(Mutex::new((
@@ -110,6 +113,11 @@ impl ShellVideoEncoderPort {
             active_live_control: Arc::new(Mutex::new(None)),
             last_audio_summary: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Подключает сервис проверки SAF-папок и внешнего USB OTG.
+    pub fn set_saf_storage(&self, saf_storage: Option<Arc<dyn SafStorageService>>) {
+        *self.saf_storage.lock().unwrap_or_else(PoisonError::into_inner) = saf_storage;
     }
 
     /// Подключает платформенный сервис захвата звука (`AAudio UNPROCESSED` / `AudioRecord CAMCORDER`).
@@ -164,16 +172,27 @@ impl ShellVideoEncoderPort {
     }
 
     fn default_target_for(destination: &StorageDestination, container: ContainerFormat) -> VideoOutputTarget {
+        let mime_type = match container {
+            ContainerFormat::Mov => "video/quicktime",
+            ContainerFormat::Mp4 | ContainerFormat::FragmentedMp4 => "video/mp4",
+        };
         match destination {
             StorageDestination::DefaultMediaStore => VideoOutputTarget::MediaStore {
                 display_name: default_video_display_name(container),
                 relative_path: "DCIM/Camera".to_owned(),
             },
-            StorageDestination::CustomSafFolder(uri) | StorageDestination::UsbOtgSaf(uri) => {
-                VideoOutputTarget::FilePath {
-                    path: uri.as_str().to_owned(),
-                }
-            }
+            StorageDestination::CustomSafFolder(uri) => VideoOutputTarget::SafTree {
+                tree_uri: uri.as_str().to_owned(),
+                display_name: default_video_display_name(container),
+                mime_type: mime_type.to_owned(),
+                is_removable_usb: false,
+            },
+            StorageDestination::UsbOtgSaf(uri) => VideoOutputTarget::SafTree {
+                tree_uri: uri.as_str().to_owned(),
+                display_name: default_video_display_name(container),
+                mime_type: mime_type.to_owned(),
+                is_removable_usb: true,
+            },
         }
     }
 
@@ -202,12 +221,83 @@ impl VideoEncoderPort for ShellVideoEncoderPort {
     fn available_space_bytes(&self, destination: &StorageDestination) -> Result<u64, StoragePortError> {
         let target = self.target_for(destination, ContainerFormat::Mp4);
         self.service.available_space_bytes(&target).map_err(|err| match err {
-            VideoRecorderFailure::StorageFull { .. } => StoragePortError::Unavailable {
-                reason: err.to_string(),
-            },
+            VideoRecorderFailure::UsbDisconnected { .. } => StoragePortError::UsbDisconnected,
+            VideoRecorderFailure::SafFolderUnavailable { reason } => {
+                StoragePortError::CustomFolderUnavailable { reason }
+            }
             other => StoragePortError::Unavailable {
                 reason: other.to_string(),
             },
+        })
+    }
+
+    fn preflight_storage(&self, destination: &StorageDestination) -> Result<StoragePreflightReport, StoragePortError> {
+        let overridden = self
+            .override_target
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some();
+        if !overridden && let Some(saf) = self.saf_storage.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+            match destination {
+                StorageDestination::CustomSafFolder(uri) => {
+                    return match saf.inspect_directory_tree(uri.as_str(), SafVolumeExpectation::AnyDirectory) {
+                        SafDirectoryProbe::Ready {
+                            label,
+                            is_removable_usb,
+                            free_bytes,
+                            total_bytes,
+                        } => Ok(StoragePreflightReport {
+                            free_bytes,
+                            total_bytes,
+                            label,
+                            is_removable_usb,
+                        }),
+                        SafDirectoryProbe::VolumeDisconnected { reason } => {
+                            Err(StoragePortError::CustomFolderUnavailable { reason })
+                        }
+                        SafDirectoryProbe::PermissionMissing => Err(StoragePortError::CustomFolderUnavailable {
+                            reason: "нет разрешения SAF на выбранную папку".to_owned(),
+                        }),
+                        SafDirectoryProbe::NotDirectory { reason } | SafDirectoryProbe::Unavailable { reason } => {
+                            Err(StoragePortError::CustomFolderUnavailable { reason })
+                        }
+                    };
+                }
+                StorageDestination::UsbOtgSaf(uri) => {
+                    return match saf.inspect_directory_tree(uri.as_str(), SafVolumeExpectation::RemovableUsb) {
+                        SafDirectoryProbe::Ready {
+                            label,
+                            free_bytes,
+                            total_bytes,
+                            ..
+                        } => Ok(StoragePreflightReport {
+                            free_bytes,
+                            total_bytes,
+                            label,
+                            is_removable_usb: true,
+                        }),
+                        SafDirectoryProbe::VolumeDisconnected { .. } | SafDirectoryProbe::PermissionMissing => {
+                            Err(StoragePortError::UsbDisconnected)
+                        }
+                        SafDirectoryProbe::NotDirectory { reason } | SafDirectoryProbe::Unavailable { reason } => {
+                            Err(StoragePortError::CustomFolderUnavailable { reason })
+                        }
+                    };
+                }
+                StorageDestination::DefaultMediaStore => {}
+            }
+        }
+        let free_bytes = self.available_space_bytes(destination)?;
+        let (label, is_removable_usb) = match destination {
+            StorageDestination::DefaultMediaStore => ("DCIM/Camera".to_owned(), false),
+            StorageDestination::CustomSafFolder(_) => ("SAF Folder".to_owned(), false),
+            StorageDestination::UsbOtgSaf(_) => ("USB OTG".to_owned(), true),
+        };
+        Ok(StoragePreflightReport {
+            free_bytes,
+            total_bytes: 0,
+            label,
+            is_removable_usb,
         })
     }
 
@@ -247,9 +337,24 @@ impl VideoEncoderPort for ShellVideoEncoderPort {
         };
         let is_mov = matches!(request.container, ContainerFormat::Mov)
             || matches!(request.audio.format, AudioFormat::WavLpcm { .. });
+        let use_rust_mp4 = !is_mov && matches!(request.mp4_muxer, Mp4MuxerBackend::RustIsomMuxer);
+        let use_rust_muxer = is_mov || use_rust_mp4;
+
+        let aac_bitrate_bps = match request.audio.format {
+            AudioFormat::Aac { bitrate_kbps } => bitrate_kbps.as_bps(),
+            AudioFormat::WavLpcm { .. } => 256_000,
+        };
 
         let audio_spec = if !request.records_audio {
-            VideoAudioTrackSpec::Disabled
+            if use_rust_muxer {
+                VideoAudioTrackSpec::ExternalMovLpcm {
+                    sample_rate_hz: 48_000,
+                    channel_count,
+                    bits_per_sample: 24,
+                }
+            } else {
+                VideoAudioTrackSpec::Disabled
+            }
         } else if is_mov {
             let bits = match request.audio.format {
                 AudioFormat::WavLpcm { bits } => bits.bits(),
@@ -260,24 +365,24 @@ impl VideoEncoderPort for ShellVideoEncoderPort {
                 channel_count,
                 bits_per_sample: bits,
             }
+        } else if use_rust_mp4 {
+            VideoAudioTrackSpec::ExternalRustMp4Aac {
+                sample_rate_hz: 48_000,
+                channel_count,
+                bitrate_bps: aac_bitrate_bps,
+            }
+        } else if audio_capture.is_some() {
+            VideoAudioTrackSpec::AacExternalPcm {
+                sample_rate_hz: 48_000,
+                channel_count,
+                bitrate_bps: aac_bitrate_bps,
+            }
         } else {
-            let bitrate_bps = match request.audio.format {
-                AudioFormat::Aac { bitrate_kbps } => bitrate_kbps.as_bps(),
-                AudioFormat::WavLpcm { .. } => 256_000,
-            };
-            if audio_capture.is_some() {
-                VideoAudioTrackSpec::AacExternalPcm {
-                    sample_rate_hz: 48_000,
-                    channel_count,
-                    bitrate_bps,
-                }
-            } else {
-                VideoAudioTrackSpec::Aac {
-                    sample_rate_hz: 48_000,
-                    channel_count,
-                    bitrate_bps,
-                    initial_mute_ms: AUDIO_START_MUTE_MS,
-                }
+            VideoAudioTrackSpec::Aac {
+                sample_rate_hz: 48_000,
+                channel_count,
+                bitrate_bps: aac_bitrate_bps,
+                initial_mute_ms: AUDIO_START_MUTE_MS,
             }
         };
 
@@ -293,38 +398,60 @@ impl VideoEncoderPort for ShellVideoEncoderPort {
             color,
             audio: audio_spec,
         };
-        let session = self
-            .service
-            .open(&spec)
-            .map_err(|err| VideoEncoderPortError::StartFailed {
-                reason: err.to_string(),
-            })?;
+        let session = self.service.open(&spec).map_err(|err| match err {
+            VideoRecorderFailure::UsbDisconnected { .. } => VideoEncoderPortError::UsbDisconnected,
+            other => VideoEncoderPortError::StartFailed {
+                reason: other.to_string(),
+            },
+        })?;
 
-        if is_mov {
+        if use_rust_muxer {
             let bit_depth = match request.audio.format {
                 AudioFormat::WavLpcm { bits } => bits,
                 AudioFormat::Aac { .. } => PcmBitDepth::Bits24,
             };
+            let audio_kind = if !request.records_audio {
+                RustMuxAudioKind::None
+            } else if is_mov {
+                RustMuxAudioKind::MovLpcm { bit_depth }
+            } else {
+                RustMuxAudioKind::Mp4AacLc {
+                    bitrate_bps: aac_bitrate_bps,
+                    priming_samples: 1600,
+                }
+            };
+
             let audio_pair = if request.records_audio {
                 let Some(capture) = audio_capture else {
                     session.abort();
                     return Err(VideoEncoderPortError::StartFailed {
-                        reason: "для записи .mov LPCM требуется AudioCaptureService".to_owned(),
+                        reason: "для Rust-муксера требуется AudioCaptureService".to_owned(),
                     });
                 };
-                let (tx, rx) = mpsc::sync_channel(128);
-                let out_fmt = match bit_depth {
-                    PcmBitDepth::Bits16 => PcmSampleFormat::I16Le,
-                    PcmBitDepth::Bits24 => PcmSampleFormat::I24PackedLe,
-                };
                 let offset_ns = self.clock_offset_for(request.audio.pipeline);
+                let (out_fmt, sink, rx_opt) = if is_mov {
+                    let (tx, rx) = mpsc::sync_channel(128);
+                    let fmt = match bit_depth {
+                        PcmBitDepth::Bits16 => PcmSampleFormat::I16Le,
+                        PcmBitDepth::Bits24 => PcmSampleFormat::I24PackedLe,
+                    };
+                    (fmt, AudioProcessedSink::MovLpcmChannel(tx), Some(rx))
+                } else {
+                    let Some(pcm_queue) = session.audio_pcm_queue() else {
+                        session.abort();
+                        return Err(VideoEncoderPortError::StartFailed {
+                            reason: "видеосессия Rust .mp4 не предоставила AudioPcmQueue".to_owned(),
+                        });
+                    };
+                    (PcmSampleFormat::I16Le, AudioProcessedSink::AacPcmQueue(pcm_queue), None)
+                };
                 let handle = match AudioPipelineHandle::start(
                     capture,
                     request.audio,
                     out_fmt,
                     offset_ns,
                     AUDIO_START_MUTE_MS,
-                    AudioProcessedSink::MovLpcmChannel(tx),
+                    sink,
                 ) {
                     Ok(h) => h,
                     Err(reason) => {
@@ -334,14 +461,20 @@ impl VideoEncoderPort for ShellVideoEncoderPort {
                 };
                 *self.active_route_status.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle.route_status());
                 *self.active_live_control.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle.live_control());
-                Some((handle, rx))
+                Some((handle, rx_opt))
             } else {
                 None
             };
 
+            let container = if is_mov {
+                ContainerFormat::Mov
+            } else {
+                ContainerFormat::Mp4
+            };
             let mov = MovActiveEncoder::start(
                 session,
                 MovSessionParams {
+                    container,
                     target,
                     codec: request.codec,
                     width,
@@ -352,7 +485,7 @@ impl VideoEncoderPort for ShellVideoEncoderPort {
                     hdr_peak_nits: DEFAULT_HDR_PEAK_NITS,
                     sample_rate_hz: 48_000,
                     channel_count: channel_count as u8,
-                    bit_depth,
+                    audio_kind,
                 },
                 audio_pair,
                 Arc::clone(&self.last_audio_summary),
@@ -439,10 +572,17 @@ impl ActiveVideoEncoder for ShellActiveEncoder {
         }
         match self.session.poll_state() {
             VideoRecorderRuntimeState::Running | VideoRecorderRuntimeState::Paused => EncoderHealth::Running,
+            VideoRecorderRuntimeState::Failed(VideoRecorderFailure::UsbDisconnected { .. }) => {
+                EncoderHealth::UsbDisconnected
+            }
             VideoRecorderRuntimeState::Failed(err) => EncoderHealth::Failed {
                 detail: err.to_string(),
             },
         }
+    }
+
+    fn bytes_written(&self) -> u64 {
+        self.session.bytes_written()
     }
 
     fn finish(
@@ -453,12 +593,12 @@ impl ActiveVideoEncoder for ShellActiveEncoder {
             let summary = audio.stop_and_join();
             *self.shared_audio_summary.lock().unwrap_or_else(PoisonError::into_inner) = Some(summary);
         }
-        let stats = self
-            .session
-            .finish(timeout)
-            .map_err(|err| VideoEncoderPortError::FinalizeFailed {
-                reason: err.to_string(),
-            })?;
+        let stats = self.session.finish(timeout).map_err(|err| match err {
+            VideoRecorderFailure::UsbDisconnected { .. } => VideoEncoderPortError::UsbDisconnected,
+            other => VideoEncoderPortError::FinalizeFailed {
+                reason: other.to_string(),
+            },
+        })?;
         Ok(video_output::EncoderFinishStats {
             media_uri: stats.media_uri,
             file_path: stats.file_path,

@@ -434,6 +434,10 @@ fn mov_muxer_enforces_va7_monotonic_pts_and_finalize_invariants() {
     assert!(matches!(err, ContainerSinkError::NonMonotonicPts { .. }));
 
     assert_eq!(muxer.flush_fragment().expect("flush"), 1);
+    let ckpt = muxer.flush_checkpoint().expect("checkpoint");
+    assert_eq!(ckpt.fragments_flushed, 2);
+    assert!(ckpt.bytes_written > 0);
+    assert!(!ckpt.segment_limit_reached);
     muxer.abort();
     assert!(matches!(
         VideoContainerSink::finalize(&mut muxer),

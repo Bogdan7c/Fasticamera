@@ -43,6 +43,7 @@ pub mod orientation;
 pub mod performance_hint;
 pub mod permission;
 pub mod power;
+pub mod saf_storage;
 pub mod safe_area;
 pub mod still_media;
 pub mod surface;

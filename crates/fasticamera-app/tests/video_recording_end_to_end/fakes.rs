@@ -190,7 +190,7 @@ impl VideoRecorderSession for FakeRecorderSession {
             media_uri: Some("content://media/external/video/media/901".to_owned()),
             file_path: match &self.spec.target {
                 VideoOutputTarget::FilePath { path } => Some(path.clone()),
-                VideoOutputTarget::MediaStore { .. } => None,
+                VideoOutputTarget::MediaStore { .. } | VideoOutputTarget::SafTree { .. } => None,
             },
             encoded_video_frames: 120,
             encoded_audio_frames: 90,

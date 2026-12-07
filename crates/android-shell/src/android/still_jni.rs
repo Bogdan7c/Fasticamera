@@ -142,3 +142,17 @@ pub(super) fn audio_record_bridge_object<'local>(
     )?
     .l()
 }
+
+/// `ShellPlatform.safStorage()`.
+pub(super) fn saf_storage_object<'local>(
+    env: &mut Env<'local>,
+    platform: &JObject<'_>,
+) -> jni::errors::Result<JObject<'local>> {
+    env.call_method(
+        platform,
+        jni_str!("safStorage"),
+        jni_sig!("()Ldev/fasticamera/SafStorageBridge;"),
+        &[],
+    )?
+    .l()
+}

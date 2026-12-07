@@ -6,10 +6,8 @@ import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.net.Uri
-import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.os.Process
-import android.os.StatFs
 import android.provider.MediaStore
 import android.view.Surface
 import java.io.File
@@ -37,25 +35,54 @@ class MovVideoPacket(
 }
 
 /**
- * Видео-only кодер `MediaCodec` + черновик `.mov` в `MediaStore`/файле.
+ * Сжатый аудиопакет (`csd-0` или AAC-LC Access Unit) от `MediaCodec`, забираемый муксером Rust.
+ */
+class MovAudioPacket(
+    private val configFlag: Boolean,
+    private val eosFlag: Boolean,
+    private val ptsUsValue: Long,
+    private val sampleCountValue: Int,
+    private val payloadBytes: ByteArray,
+) {
+    fun isConfigPacket(): Boolean = configFlag
+    fun isEosPacket(): Boolean = eosFlag
+    fun ptsUs(): Long = ptsUsValue
+    fun sampleCount(): Int = sampleCountValue
+    fun payloadBytes(): ByteArray = payloadBytes
+}
+
+/**
+ * Видеокодер (+ опционально AAC-LC кодер для Rust `.mp4`) и прямая запись в `MediaStore`/файл/`SAF`.
  *
  * Экспортирует отсоединённый файловый дескриптор в Rust `QuickTimeMovMuxer`, который сам
- * пишет поток LPCM 16/24-bit и атомы QuickTime, а затем снимает `IS_PENDING = 0`.
+ * пишет LPCM или AAC-LC и атомы QuickTime/ISOBMFF, а затем финализирует черновик.
  */
 class MovVideoEncoderSession private constructor(
     private val context: Context,
+    private val safStorage: SafStorageBridge,
+    private val targetMode: Int,
     private val pendingUri: Uri?,
+    private val safDocUri: Uri?,
     private val outputFile: File?,
     private val videoCodec: MediaCodec,
     private val inputSurface: Surface,
+    private val audioCodec: MediaCodec?,
+    private val audioSampleRate: Int,
+    private val audioChannels: Int,
     initialFd: Int,
 ) {
     private val stopRequested = AtomicBoolean(false)
     private val aborted = AtomicBoolean(false)
+    private val audioEosSignaled = AtomicBoolean(false)
+    private val audioInputLock = Object()
     private var detachedFd: Int = initialFd
     private val runtimeFailure = AtomicReference<String?>(null)
     private val packetQueue = LinkedBlockingQueue<MovVideoPacket>(512)
+    private val audioPacketQueue = LinkedBlockingQueue<MovAudioPacket>(512)
     private val drainThread = Thread(::runDrain, "fasticamera-mov-vdrain").apply { start() }
+    private val audioDrainThread = if (audioCodec != null) {
+        Thread(::runAudioDrain, "fasticamera-mov-adrain").apply { start() }
+    } else null
 
     fun inputSurface(): Surface = inputSurface
 
@@ -70,8 +97,55 @@ class MovVideoEncoderSession private constructor(
     fun pollPacket(timeoutMs: Long): MovVideoPacket? =
         if (timeoutMs <= 0L) packetQueue.poll() else packetQueue.poll(timeoutMs, TimeUnit.MILLISECONDS)
 
+    fun pollAudioPacket(timeoutMs: Long): MovAudioPacket? {
+        if (audioCodec == null) return MovAudioPacket(false, true, 0L, 0, ByteArray(0))
+        return if (timeoutMs <= 0L) audioPacketQueue.poll() else audioPacketQueue.poll(timeoutMs, TimeUnit.MILLISECONDS)
+    }
+
+    fun queueAudioPcm(pcmBytes: ByteArray, length: Int, ptsUs: Long): Boolean {
+        val codec = audioCodec ?: return false
+        if (aborted.get() || stopRequested.get() || audioEosSignaled.get()) return false
+        if (length <= 0 || length > pcmBytes.size) return true
+        return try {
+            synchronized(audioInputLock) {
+                var offset = 0
+                while (offset < length && !aborted.get() && !stopRequested.get()) {
+                    val inIdx = codec.dequeueInputBuffer(50_000L)
+                    if (inIdx < 0) continue
+                    val inBuf = codec.getInputBuffer(inIdx) ?: break
+                    inBuf.clear()
+                    val step = minOf(inBuf.remaining(), length - offset)
+                    inBuf.put(pcmBytes, offset, step)
+                    val stepPtsUs = ptsUs + ((offset.toLong() / (2 * audioChannels.coerceAtLeast(1))) * 1_000_000L / audioSampleRate.coerceAtLeast(1))
+                    codec.queueInputBuffer(inIdx, 0, step, stepPtsUs, 0)
+                    offset += step
+                }
+            }
+            true
+        } catch (error: Throwable) {
+            if (!aborted.get()) recordFailure("ENCODER_FAILED_MID_STREAM", error)
+            false
+        }
+    }
+
+    fun signalAudioEos() {
+        val codec = audioCodec ?: return
+        if (!audioEosSignaled.compareAndSet(false, true)) return
+        try {
+            synchronized(audioInputLock) {
+                val eosIdx = codec.dequeueInputBuffer(50_000L)
+                if (eosIdx >= 0) {
+                    codec.queueInputBuffer(eosIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                }
+            }
+        } catch (_: Throwable) {}
+    }
+
     fun signalEndOfInputStream() {
         stopRequested.set(true)
+        if (audioCodec != null) {
+            signalAudioEos()
+        }
         try {
             videoCodec.signalEndOfInputStream()
         } catch (error: Throwable) {
@@ -81,8 +155,16 @@ class MovVideoEncoderSession private constructor(
 
     fun finishDraft(finalSizeBytes: Long): String? {
         stopRequested.set(true)
+        if (audioCodec != null) {
+            signalAudioEos()
+        }
         try {
             drainThread.join(3_000L)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        try {
+            audioDrainThread?.join(3_000L)
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         }
@@ -92,6 +174,14 @@ class MovVideoEncoderSession private constructor(
         if (failure != null) {
             cleanupDraft()
             throw IllegalStateException(failure)
+        }
+        if (targetMode == SafStorageBridge.TARGET_MODE_SAF_TREE) {
+            val sUri = safDocUri ?: return null
+            if (finalSizeBytes <= 0L) {
+                cleanupDraft()
+                return null
+            }
+            return sUri.toString()
         }
         val uri = pendingUri ?: return null
         if (finalSizeBytes <= 0L) {
@@ -107,8 +197,14 @@ class MovVideoEncoderSession private constructor(
         aborted.set(true)
         stopRequested.set(true)
         drainThread.interrupt()
+        audioDrainThread?.interrupt()
         try {
             drainThread.join(500L)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        try {
+            audioDrainThread?.join(500L)
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         }
@@ -176,6 +272,61 @@ class MovVideoEncoderSession private constructor(
         }
     }
 
+    private fun runAudioDrain() {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+        val codec = audioCodec ?: return
+        val info = MediaCodec.BufferInfo()
+        var emittedConfig = false
+        try {
+            while (!aborted.get()) {
+                val idx = codec.dequeueOutputBuffer(info, 10_000L)
+                if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val fmt = codec.outputFormat
+                    val csd0 = readCsdBuffer(fmt.getByteBuffer("csd-0"))
+                    if (csd0.isNotEmpty() && !emittedConfig) {
+                        emittedConfig = true
+                        audioPacketQueue.put(MovAudioPacket(true, false, 0L, 0, csd0))
+                    }
+                    continue
+                }
+                if (idx < 0) {
+                    if (stopRequested.get() && aborted.get()) break
+                    continue
+                }
+                val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                val isEos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                if (info.size > 0) {
+                    val buf = codec.getOutputBuffer(idx)
+                    if (buf != null) {
+                        buf.position(info.offset)
+                        buf.limit(info.offset + info.size)
+                        val copy = ByteArray(info.size)
+                        buf.get(copy)
+                        if (isConfig) {
+                            if (!emittedConfig) {
+                                emittedConfig = true
+                                audioPacketQueue.put(MovAudioPacket(true, false, 0L, 0, copy))
+                            }
+                        } else {
+                            audioPacketQueue.put(
+                                MovAudioPacket(false, false, info.presentationTimeUs, AAC_FRAME_SAMPLES, copy),
+                            )
+                        }
+                    }
+                }
+                codec.releaseOutputBuffer(idx, false)
+                if (isEos) {
+                    audioPacketQueue.put(MovAudioPacket(false, true, 0L, 0, ByteArray(0)))
+                    break
+                }
+            }
+        } catch (_: InterruptedException) {
+            // Нормальный выход при abort().
+        } catch (error: Throwable) {
+            if (!aborted.get()) recordFailure("ENCODER_FAILED_MID_STREAM", error)
+        }
+    }
+
     private fun readCsdBuffer(buf: ByteBuffer?): ByteArray {
         if (buf == null) return ByteArray(0)
         val dup = buf.duplicate()
@@ -185,6 +336,12 @@ class MovVideoEncoderSession private constructor(
     }
 
     private fun releaseCodec() {
+        try {
+            audioCodec?.stop()
+        } catch (_: Throwable) {}
+        try {
+            audioCodec?.release()
+        } catch (_: Throwable) {}
         try {
             videoCodec.stop()
         } catch (_: Throwable) {}
@@ -203,6 +360,7 @@ class MovVideoEncoderSession private constructor(
                 context.contentResolver.delete(uri, null, null)
             } catch (_: Throwable) {}
         }
+        safStorage.deleteSafDocumentQuietly(safDocUri)
         outputFile?.delete()
     }
 
@@ -212,13 +370,18 @@ class MovVideoEncoderSession private constructor(
 
     companion object {
         private const val MIN_FREE_SPACE_BYTES = 1_073_741_824L
+        private const val AAC_FRAME_SAMPLES = 1024
 
         fun open(
             context: Context,
-            useMediaStore: Boolean,
+            safStorage: SafStorageBridge,
+            targetMode: Int,
             displayName: String,
             relativePath: String,
             filePath: String,
+            safTreeUri: String,
+            safMimeType: String,
+            safRemovableUsb: Boolean,
             width: Int,
             height: Int,
             fps: Int,
@@ -228,18 +391,23 @@ class MovVideoEncoderSession private constructor(
             useHevc: Boolean,
             colorModeCode: Int,
             hdrPeakNits: Int,
+            enableAacAudio: Boolean,
+            audioSampleRate: Int,
+            audioChannels: Int,
+            audioBitrateBps: Int,
         ): MovVideoEncoderSession {
-            val outFileResolved = if (useMediaStore) null else {
-                val raw = File(filePath)
-                if (raw.isAbsolute) raw else File(context.getExternalFilesDir(null) ?: context.filesDir, filePath)
+            val resolveLocal: (String) -> File = { rawPath ->
+                val raw = File(rawPath)
+                if (raw.isAbsolute) raw else File(context.getExternalFilesDir(null) ?: context.filesDir, rawPath)
             }
-            val spaceDir = if (useMediaStore) {
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM)
-            } else {
-                outFileResolved?.parentFile ?: Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM)
-            }
-            if (!spaceDir.exists()) spaceDir.mkdirs()
-            val available = StatFs(spaceDir.absolutePath).availableBytes
+            val outFileResolved = if (targetMode == SafStorageBridge.TARGET_MODE_FILE_PATH) resolveLocal(filePath) else null
+            val available = safStorage.querySpaceForTarget(
+                targetMode,
+                filePath,
+                safTreeUri,
+                safRemovableUsb,
+                resolveLocal,
+            )
             if (available < MIN_FREE_SPACE_BYTES) {
                 throw VideoMediaCodecBridge.StorageFullException(
                     "мало свободного места: ${available / (1024 * 1024)} МиБ"
@@ -247,8 +415,10 @@ class MovVideoEncoderSession private constructor(
             }
 
             var vCodec: MediaCodec? = null
+            var aCodec: MediaCodec? = null
             var surface: Surface? = null
             var pendingUri: Uri? = null
+            var safDocUri: Uri? = null
             var outFile: File? = null
             var pfd: ParcelFileDescriptor? = null
 
@@ -270,30 +440,64 @@ class MovVideoEncoderSession private constructor(
                 surface = inSurface
                 codec.start()
 
-                val openedPfd = if (useMediaStore) {
-                    val values = ContentValues().apply {
-                        put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
-                        put(MediaStore.Video.Media.MIME_TYPE, "video/quicktime")
-                        put(MediaStore.Video.Media.RELATIVE_PATH, relativePath)
-                        put(MediaStore.Video.Media.DATE_TAKEN, System.currentTimeMillis())
-                        put(MediaStore.Video.Media.IS_PENDING, 1)
+                if (enableAacAudio) {
+                    val ac = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+                    aCodec = ac
+                    val aFormat = MediaFormat.createAudioFormat(
+                        MediaFormat.MIMETYPE_AUDIO_AAC,
+                        audioSampleRate,
+                        audioChannels,
+                    ).apply {
+                        setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                        setInteger(MediaFormat.KEY_BIT_RATE, audioBitrateBps)
+                        setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 65_536)
                     }
-                    val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                    val inserted = context.contentResolver.insert(collection, values)
-                        ?: throw IllegalStateException("MediaStore.insert(.mov) вернул null для $displayName")
-                    pendingUri = inserted
-                    context.contentResolver.openFileDescriptor(inserted, "rw")
-                        ?: throw IllegalStateException("openFileDescriptor(rw) вернул null для $inserted")
-                } else {
-                    val target = outFileResolved ?: throw IllegalStateException("пустой путь .mov")
-                    target.parentFile?.mkdirs()
-                    outFile = target
-                    ParcelFileDescriptor.open(
-                        target,
-                        ParcelFileDescriptor.MODE_CREATE or
-                            ParcelFileDescriptor.MODE_READ_WRITE or
-                            ParcelFileDescriptor.MODE_TRUNCATE,
-                    )
+                    ac.configure(aFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    ac.start()
+                }
+
+                val openedPfd = when (targetMode) {
+                    SafStorageBridge.TARGET_MODE_MEDIA_STORE -> {
+                        val containerMime = when {
+                            safMimeType.isNotBlank() -> safMimeType
+                            displayName.endsWith(".mp4", ignoreCase = true) -> "video/mp4"
+                            else -> "video/quicktime"
+                        }
+                        val values = ContentValues().apply {
+                            put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
+                            put(MediaStore.Video.Media.MIME_TYPE, containerMime)
+                            put(MediaStore.Video.Media.RELATIVE_PATH, relativePath)
+                            put(MediaStore.Video.Media.DATE_TAKEN, System.currentTimeMillis())
+                            put(MediaStore.Video.Media.IS_PENDING, 1)
+                        }
+                        val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                        val inserted = context.contentResolver.insert(collection, values)
+                            ?: throw IllegalStateException("MediaStore.insert вернул null для $displayName")
+                        pendingUri = inserted
+                        context.contentResolver.openFileDescriptor(inserted, "rw")
+                            ?: throw IllegalStateException("openFileDescriptor(rw) вернул null для $inserted")
+                    }
+                    SafStorageBridge.TARGET_MODE_SAF_TREE -> {
+                        val opened = safStorage.openSafDocumentForWrite(
+                            safTreeUri,
+                            displayName,
+                            safMimeType.ifBlank { "video/quicktime" },
+                            safRemovableUsb,
+                        )
+                        safDocUri = opened.docUri
+                        opened.pfd
+                    }
+                    else -> {
+                        val target = outFileResolved ?: throw IllegalStateException("пустой путь файла")
+                        target.parentFile?.mkdirs()
+                        outFile = target
+                        ParcelFileDescriptor.open(
+                            target,
+                            ParcelFileDescriptor.MODE_CREATE or
+                                ParcelFileDescriptor.MODE_READ_WRITE or
+                                ParcelFileDescriptor.MODE_TRUNCATE,
+                        )
+                    }
                 }
                 pfd = openedPfd
                 val rawFd = openedPfd.detachFd()
@@ -301,30 +505,29 @@ class MovVideoEncoderSession private constructor(
 
                 return MovVideoEncoderSession(
                     context = context,
+                    safStorage = safStorage,
+                    targetMode = targetMode,
                     pendingUri = pendingUri,
+                    safDocUri = safDocUri,
                     outputFile = outFile,
                     videoCodec = codec,
                     inputSurface = inSurface,
+                    audioCodec = aCodec,
+                    audioSampleRate = audioSampleRate,
+                    audioChannels = audioChannels,
                     initialFd = rawFd,
                 )
             } catch (error: Throwable) {
-                try {
-                    pfd?.close()
-                } catch (_: Throwable) {}
-                try {
-                    vCodec?.stop()
-                } catch (_: Throwable) {}
-                try {
-                    vCodec?.release()
-                } catch (_: Throwable) {}
-                try {
-                    surface?.release()
-                } catch (_: Throwable) {}
+                try { pfd?.close() } catch (_: Throwable) {}
+                try { aCodec?.stop() } catch (_: Throwable) {}
+                try { aCodec?.release() } catch (_: Throwable) {}
+                try { vCodec?.stop() } catch (_: Throwable) {}
+                try { vCodec?.release() } catch (_: Throwable) {}
+                try { surface?.release() } catch (_: Throwable) {}
                 if (pendingUri != null) {
-                    try {
-                        context.contentResolver.delete(pendingUri, null, null)
-                    } catch (_: Throwable) {}
+                    try { context.contentResolver.delete(pendingUri, null, null) } catch (_: Throwable) {}
                 }
+                safStorage.deleteSafDocumentQuietly(safDocUri)
                 outFile?.delete()
                 throw error
             }

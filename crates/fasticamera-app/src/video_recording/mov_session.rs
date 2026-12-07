@@ -1,8 +1,13 @@
-//! Активная сессия `.mov`: потоковый видеокодер + чистый Rust `QuickTimeMovMuxer` (`WAV/LPCM` 16/24-bit).
+//! Активная сессия чистого Rust ISOBMFF/QuickTime-муксера (`QuickTimeMovMuxer`):
+//! * `.mov` с несжатым `WAV/LPCM` (`16/24-bit`);
+//! * `.mp4` с `AAC-LC` (`mp4a` + `esds` + `edts/elst`, решение `VD22`).
+//!
+//! Оба пути пишут напрямую через буферизованный [`SeekableFdWriter`] поверх файлового
+//! дескриптора (в т.ч. `SAF ParcelFileDescriptor` USB OTG) без временных копий во внутренней памяти.
 
 use std::collections::VecDeque;
-use std::io::BufWriter;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::io::{Seek, Write};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -10,18 +15,34 @@ use std::time::{Duration, Instant};
 
 use shell_contract::surface::NativeSurface;
 use shell_contract::video_recorder::{
-    VideoOutputTarget, VideoPacketPoll, VideoRecorderRuntimeState, VideoRecorderSession,
+    AudioPacketPoll, VideoOutputTarget, VideoPacketPoll, VideoRecorderFailure, VideoRecorderRuntimeState,
+    VideoRecorderSession,
 };
 use video_contract::{ContainerFormat, PcmBitDepth, SegmentPolicy, VideoCodec, VideoColorProfile};
 use video_output::{
     ActiveVideoEncoder, EncoderFinishStats, EncoderHealth, EncoderPauseState, MovAudioTrackConfig, MovMuxerConfig,
-    MovVideoTrackConfig, QuickTimeMovMuxer, VideoContainerSink, VideoEncoderPortError,
+    MovMuxerError, MovVideoTrackConfig, QuickTimeMovMuxer, SeekableFdWriter, StorageIoFailureKind, VideoContainerSink,
+    VideoEncoderPortError, build_aac_lc_audio_specific_config, classify_io_error,
 };
 
 use super::audio_pipeline::{AudioPipelineHandle, AudioPipelineSummary, MovAudioChunk};
 
-/// Параметры открытия `.mov`-сессии с несжатым LPCM-звуком.
+const FDK_AAC_PRIMING_SAMPLES: u32 = 1600;
+
+/// Конфигурация аудиодорожки в [`MovActiveEncoder`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RustMuxAudioKind {
+    /// Без аудио.
+    None,
+    /// Несжатый LPCM в `.mov`.
+    MovLpcm { bit_depth: PcmBitDepth },
+    /// Сжатый AAC-LC (`mp4a` + `esds` + `edts/elst`) в `.mp4` (решение `VD22`).
+    Mp4AacLc { bitrate_bps: u32, priming_samples: u32 },
+}
+
+/// Параметры открытия сессии чистого Rust-муксера (`.mov` LPCM или `.mp4` AAC-LC).
 pub struct MovSessionParams {
+    pub container: ContainerFormat,
     pub target: VideoOutputTarget,
     pub codec: VideoCodec,
     pub width: u32,
@@ -32,7 +53,7 @@ pub struct MovSessionParams {
     pub hdr_peak_nits: u16,
     pub sample_rate_hz: u32,
     pub channel_count: u8,
-    pub bit_depth: PcmBitDepth,
+    pub audio_kind: RustMuxAudioKind,
 }
 
 #[derive(Debug)]
@@ -40,7 +61,8 @@ struct MovMuxOutcome {
     result: Result<EncoderFinishStats, VideoEncoderPortError>,
 }
 
-/// Адаптер [`ActiveVideoEncoder`], собирающий `.mov` через [`QuickTimeMovMuxer`] в потоке `fasticamera-video-mux`.
+/// Адаптер [`ActiveVideoEncoder`], собирающий `.mov` или `.mp4` через [`QuickTimeMovMuxer`]
+/// в отдельном рабочем потоке `fasticamera-video-mux`.
 pub struct MovActiveEncoder {
     input_surface: Option<NativeSurface>,
     audio: Option<AudioPipelineHandle>,
@@ -48,37 +70,71 @@ pub struct MovActiveEncoder {
     stop_requested: Arc<AtomicBool>,
     abort_requested: Arc<AtomicBool>,
     timeout_ms: Arc<Mutex<Duration>>,
-    health: Arc<Mutex<Option<String>>>,
+    health: Arc<Mutex<EncoderHealth>>,
+    bytes_written: Arc<AtomicU64>,
     worker: Option<JoinHandle<MovMuxOutcome>>,
 }
 
 impl MovActiveEncoder {
-    /// Забирает FD и `VideoPacketPoll` у платформенной `MovVideoEncoderSession` и запускает муксер.
+    /// Забирает FD и потоки пакетов у платформенной сессии и запускает поток Rust-муксера поверх `File`.
     pub fn start(
         mut session: Box<dyn VideoRecorderSession>,
         params: MovSessionParams,
-        audio: Option<(AudioPipelineHandle, Receiver<MovAudioChunk>)>,
+        audio: Option<(AudioPipelineHandle, Option<Receiver<MovAudioChunk>>)>,
         shared_audio_summary: Arc<Mutex<Option<AudioPipelineSummary>>>,
     ) -> Result<Self, VideoEncoderPortError> {
-        let input_surface = session.take_input_surface();
         let output_file = match session.take_mov_output_file() {
             Some(file) => file,
             None => {
                 session.abort();
                 return Err(VideoEncoderPortError::StartFailed {
-                    reason: "платформенная .mov-сессия не отдала выходной файловый дескриптор".to_owned(),
+                    reason: "платформенная сессия Rust-муксера не отдала выходной файловый дескриптор".to_owned(),
                 });
             }
         };
+        Self::start_with_writer(
+            session,
+            SeekableFdWriter::new(output_file),
+            params,
+            audio,
+            shared_audio_summary,
+        )
+    }
 
-        let writer = BufWriter::with_capacity(256 * 1024, output_file);
-        let audio_cfg = audio
-            .as_ref()
-            .map(|_| MovAudioTrackConfig::lpcm(params.sample_rate_hz, params.channel_count, params.bit_depth));
-        let muxer = match QuickTimeMovMuxer::create(
+    /// Обобщённый запуск поверх любого `Write + Seek + Send` (используется и в тестах обрыва USB `EIO`/`ENODEV`).
+    pub fn start_with_writer<W: Write + Seek + Send + 'static>(
+        mut session: Box<dyn VideoRecorderSession>,
+        writer: SeekableFdWriter<W>,
+        params: MovSessionParams,
+        audio: Option<(AudioPipelineHandle, Option<Receiver<MovAudioChunk>>)>,
+        shared_audio_summary: Arc<Mutex<Option<AudioPipelineSummary>>>,
+    ) -> Result<Self, VideoEncoderPortError> {
+        let input_surface = session.take_input_surface();
+        let bytes_written = writer.bytes_written_handle();
+        let writer_failure_code = writer.failure_code_handle();
+
+        let audio_cfg = match params.audio_kind {
+            RustMuxAudioKind::None => None,
+            RustMuxAudioKind::MovLpcm { bit_depth } => Some(MovAudioTrackConfig::lpcm(
+                params.sample_rate_hz,
+                params.channel_count,
+                bit_depth,
+            )),
+            RustMuxAudioKind::Mp4AacLc {
+                bitrate_bps,
+                priming_samples,
+            } => Some(MovAudioTrackConfig::aac_lc(
+                params.sample_rate_hz,
+                params.channel_count,
+                bitrate_bps,
+                priming_samples,
+            )),
+        };
+
+        let mut muxer = match QuickTimeMovMuxer::create(
             writer,
             MovMuxerConfig {
-                container: ContainerFormat::Mov,
+                container: params.container,
                 video: MovVideoTrackConfig {
                     codec: params.codec,
                     width: params.width,
@@ -95,14 +151,23 @@ impl MovActiveEncoder {
             Ok(muxer) => muxer,
             Err(err) => {
                 session.abort();
-                return Err(VideoEncoderPortError::StartFailed {
-                    reason: err.to_string(),
-                });
+                return Err(map_mux_start_error(&err));
             }
         };
 
+        // Запасной AudioSpecificConfig на случай если MediaCodec отдаст пакет до INFO_OUTPUT_FORMAT_CHANGED.
+        if let RustMuxAudioKind::Mp4AacLc { .. } = params.audio_kind
+            && let Ok(asc) = build_aac_lc_audio_specific_config(params.sample_rate_hz, params.channel_count)
+        {
+            muxer.set_audio_codec_config(&asc);
+        }
+
         let (audio_handle, audio_rx) = match audio {
-            Some((h, rx)) => (Some(h), rx),
+            Some((h, Some(rx))) => (Some(h), rx),
+            Some((h, None)) => {
+                let (_tx, rx) = mpsc::sync_channel(1);
+                (Some(h), rx)
+            }
             None => {
                 let (_tx, rx) = mpsc::sync_channel(1);
                 (None, rx)
@@ -112,23 +177,32 @@ impl MovActiveEncoder {
         let stop_requested = Arc::new(AtomicBool::new(false));
         let abort_requested = Arc::new(AtomicBool::new(false));
         let timeout_ms = Arc::new(Mutex::new(Duration::from_secs(10)));
-        let health = Arc::new(Mutex::new(None));
+        let health = Arc::new(Mutex::new(EncoderHealth::Running));
 
         let stop_w = Arc::clone(&stop_requested);
         let abort_w = Arc::clone(&abort_requested);
         let timeout_w = Arc::clone(&timeout_ms);
         let health_w = Arc::clone(&health);
-        let has_audio = audio_handle.is_some();
+        let has_audio_pipeline = audio_handle.is_some();
 
         let worker = thread::Builder::new()
             .name("fasticamera-video-mux".to_owned())
             .spawn(move || {
-                run_mov_mux_worker(
-                    session, muxer, audio_rx, has_audio, params, stop_w, abort_w, timeout_w, health_w,
+                run_mux_worker(
+                    session,
+                    muxer,
+                    audio_rx,
+                    has_audio_pipeline,
+                    params,
+                    stop_w,
+                    abort_w,
+                    timeout_w,
+                    health_w,
+                    writer_failure_code,
                 )
             })
             .map_err(|err| VideoEncoderPortError::StartFailed {
-                reason: format!("не удалось запустить поток муксера .mov: {err}"),
+                reason: format!("не удалось запустить поток Rust-муксера: {err}"),
             })?;
 
         Ok(Self {
@@ -139,6 +213,7 @@ impl MovActiveEncoder {
             abort_requested,
             timeout_ms,
             health,
+            bytes_written,
             worker: Some(worker),
         })
     }
@@ -164,10 +239,11 @@ impl ActiveVideoEncoder for MovActiveEncoder {
         if let Some(err) = self.audio.as_ref().and_then(AudioPipelineHandle::poll_error) {
             return EncoderHealth::Failed { detail: err };
         }
-        if let Some(err) = self.health.lock().unwrap_or_else(PoisonError::into_inner).clone() {
-            return EncoderHealth::Failed { detail: err };
-        }
-        EncoderHealth::Running
+        self.health.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn bytes_written(&self) -> u64 {
+        self.bytes_written.load(Ordering::Acquire)
     }
 
     fn finish(mut self: Box<Self>, timeout: Duration) -> Result<EncoderFinishStats, VideoEncoderPortError> {
@@ -180,13 +256,13 @@ impl ActiveVideoEncoder for MovActiveEncoder {
 
         let Some(worker) = self.worker.take() else {
             return Err(VideoEncoderPortError::FinalizeFailed {
-                reason: "поток муксера .mov уже завершился".to_owned(),
+                reason: "поток Rust-муксера уже завершился".to_owned(),
             });
         };
         match worker.join() {
             Ok(outcome) => outcome.result,
             Err(_) => Err(VideoEncoderPortError::FinalizeFailed {
-                reason: "паника в потоке муксера .mov".to_owned(),
+                reason: "паника в потоке Rust-муксера".to_owned(),
             }),
         }
     }
@@ -204,29 +280,72 @@ impl ActiveVideoEncoder for MovActiveEncoder {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_mov_mux_worker(
+enum MuxLoopFailure {
+    UsbDisconnected(String),
+    Other(String),
+}
+
+impl MuxLoopFailure {
+    fn from_mux_error(err: &MovMuxerError, failure_code: u8) -> Self {
+        if failure_code == 1 {
+            return Self::UsbDisconnected(err.to_string());
+        }
+        if let MovMuxerError::Io(io_err) = err
+            && classify_io_error(io_err) == StorageIoFailureKind::Disconnected
+        {
+            return Self::UsbDisconnected(io_err.to_string());
+        }
+        Self::Other(err.to_string())
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PendingAacPacket {
+    pts_us: i64,
+    sample_count: u32,
+    payload: Vec<u8>,
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "рабочий цикл муксера принимает все каналы и состояние одной пачкой"
+)]
+fn run_mux_worker<W: Write + Seek + Send>(
     mut session: Box<dyn VideoRecorderSession>,
-    mut muxer: QuickTimeMovMuxer<BufWriter<std::fs::File>>,
+    mut muxer: QuickTimeMovMuxer<SeekableFdWriter<W>>,
     audio_rx: Receiver<MovAudioChunk>,
-    has_audio: bool,
+    has_audio_pipeline: bool,
     params: MovSessionParams,
     stop_requested: Arc<AtomicBool>,
     abort_requested: Arc<AtomicBool>,
     timeout_ms: Arc<Mutex<Duration>>,
-    health: Arc<Mutex<Option<String>>>,
+    health: Arc<Mutex<EncoderHealth>>,
+    writer_failure_code: Arc<std::sync::atomic::AtomicU8>,
 ) -> MovMuxOutcome {
     let mut origin_boottime_us: Option<i64> = None;
     let mut last_video_rel_pts_us: Option<i64> = None;
     let mut last_audio_rel_pts_us: Option<i64> = None;
-    let mut pending_audio: VecDeque<MovAudioChunk> = VecDeque::with_capacity(64);
+    let mut pending_lpcm: VecDeque<MovAudioChunk> = VecDeque::with_capacity(64);
+    let mut pending_aac: VecDeque<PendingAacPacket> = VecDeque::with_capacity(64);
     let mut eos_sent = false;
     let mut eos_deadline: Option<Instant> = None;
     let mut video_eos_reached = false;
-    let mut audio_disconnected = !has_audio;
-    let mut mux_error: Option<String> = None;
+    let mut lpcm_disconnected = !has_audio_pipeline || !matches!(params.audio_kind, RustMuxAudioKind::MovLpcm { .. });
+    let mut aac_eos_reached = !has_audio_pipeline || !matches!(params.audio_kind, RustMuxAudioKind::Mp4AacLc { .. });
+    let mut mux_failure: Option<MuxLoopFailure> = None;
 
-    let bytes_per_audio_frame = usize::from(params.channel_count.max(1)) * usize::from(params.bit_depth.bits() / 8);
+    let bytes_per_lpcm_frame = match params.audio_kind {
+        RustMuxAudioKind::MovLpcm { bit_depth } => {
+            usize::from(params.channel_count.max(1)) * usize::from(bit_depth.bits() / 8)
+        }
+        _ => 0,
+    };
+    let aac_priming_us = match params.audio_kind {
+        RustMuxAudioKind::Mp4AacLc { priming_samples, .. } => {
+            (i64::from(priming_samples) * 1_000_000) / i64::from(params.sample_rate_hz.max(1))
+        }
+        _ => (i64::from(FDK_AAC_PRIMING_SAMPLES) * 1_000_000) / i64::from(params.sample_rate_hz.max(1)),
+    };
 
     while !abort_requested.load(Ordering::Acquire) {
         if stop_requested.load(Ordering::Acquire) && !eos_sent {
@@ -234,7 +353,7 @@ fn run_mov_mux_worker(
             let limit = *timeout_ms.lock().unwrap_or_else(PoisonError::into_inner);
             eos_deadline = Some(Instant::now() + limit);
             if let Err(err) = session.signal_video_end_of_stream() {
-                mux_error = Some(err.to_string());
+                mux_failure = Some(failure_from_recorder(&err));
                 break;
             }
         }
@@ -245,46 +364,98 @@ fn run_mov_mux_worker(
         }
 
         if let VideoRecorderRuntimeState::Failed(err) = session.poll_state() {
-            mux_error = Some(err.to_string());
+            mux_failure = Some(failure_from_recorder(&err));
             break;
         }
 
-        // Вычитываем все накопившиеся аудиочанки из канала перед опросом видеопакета.
-        if !audio_disconnected {
+        // 1a) Ветка .mov: вычитываем обработанные LPCM-чанки из канала audio-engine.
+        if !lpcm_disconnected {
             loop {
                 match audio_rx.try_recv() {
                     Ok(chunk) => {
                         if let Some(origin) = origin_boottime_us {
-                            if let Err(err) = write_aligned_audio(
+                            if let Err(err) = write_aligned_lpcm(
                                 &mut muxer,
                                 &chunk,
                                 origin,
                                 params.sample_rate_hz,
-                                bytes_per_audio_frame,
+                                bytes_per_lpcm_frame,
                                 &mut last_audio_rel_pts_us,
+                                writer_failure_code.load(Ordering::Acquire),
                             ) {
-                                mux_error = Some(err);
+                                mux_failure = Some(err);
                                 break;
                             }
                         } else {
-                            if pending_audio.len() > 256 {
-                                pending_audio.pop_front();
+                            if pending_lpcm.len() > 256 {
+                                pending_lpcm.pop_front();
                             }
-                            pending_audio.push_back(chunk);
+                            pending_lpcm.push_back(chunk);
                         }
                     }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
-                        audio_disconnected = true;
+                        lpcm_disconnected = true;
                         break;
                     }
                 }
             }
-            if mux_error.is_some() {
+            if mux_failure.is_some() {
                 break;
             }
         }
 
+        // 1b) Ветка .mp4 (VD22 RustIsomMuxer): опрашиваем сжатые AAC-LC пакеты и csd-0 у MediaCodec.
+        if !aac_eos_reached {
+            loop {
+                match session.poll_audio_packet(Duration::from_millis(0)) {
+                    Ok(AudioPacketPoll::Packet(pkt)) => {
+                        if pkt.is_config {
+                            muxer.set_audio_codec_config(&pkt.payload);
+                            continue;
+                        }
+                        let compensated_pts = pkt.pts_us - aac_priming_us;
+                        if let Some(origin) = origin_boottime_us {
+                            if let Err(err) = write_aligned_aac(
+                                &mut muxer,
+                                compensated_pts,
+                                pkt.sample_count,
+                                &pkt.payload,
+                                origin,
+                                &mut last_audio_rel_pts_us,
+                                writer_failure_code.load(Ordering::Acquire),
+                            ) {
+                                mux_failure = Some(err);
+                                break;
+                            }
+                        } else {
+                            if pending_aac.len() > 256 {
+                                pending_aac.pop_front();
+                            }
+                            pending_aac.push_back(PendingAacPacket {
+                                pts_us: compensated_pts,
+                                sample_count: pkt.sample_count,
+                                payload: pkt.payload,
+                            });
+                        }
+                    }
+                    Ok(AudioPacketPoll::Empty) => break,
+                    Ok(AudioPacketPoll::EndOfStream) => {
+                        aac_eos_reached = true;
+                        break;
+                    }
+                    Err(err) => {
+                        mux_failure = Some(failure_from_recorder(&err));
+                        break;
+                    }
+                }
+            }
+            if mux_failure.is_some() {
+                break;
+            }
+        }
+
+        // 2) Опрашиваем видеопакет от аппаратного видеокодера.
         if !video_eos_reached {
             match session.poll_video_packet(Duration::from_millis(4)) {
                 Ok(VideoPacketPoll::Packet(pkt)) => {
@@ -296,24 +467,40 @@ fn run_mov_mux_worker(
                         Some(o) => o,
                         None => {
                             origin_boottime_us = Some(pkt.pts_us);
-                            // Как только пришёл 1-й видеокадр — выравниваем и сбрасываем буфер аудио.
-                            while let Some(chunk) = pending_audio.pop_front() {
-                                if let Err(err) = write_aligned_audio(
+                            while let Some(chunk) = pending_lpcm.pop_front() {
+                                if let Err(err) = write_aligned_lpcm(
                                     &mut muxer,
                                     &chunk,
                                     pkt.pts_us,
                                     params.sample_rate_hz,
-                                    bytes_per_audio_frame,
+                                    bytes_per_lpcm_frame,
                                     &mut last_audio_rel_pts_us,
+                                    writer_failure_code.load(Ordering::Acquire),
                                 ) {
-                                    mux_error = Some(err);
+                                    mux_failure = Some(err);
+                                    break;
+                                }
+                            }
+                            while mux_failure.is_none()
+                                && let Some(apkt) = pending_aac.pop_front()
+                            {
+                                if let Err(err) = write_aligned_aac(
+                                    &mut muxer,
+                                    apkt.pts_us,
+                                    apkt.sample_count,
+                                    &apkt.payload,
+                                    pkt.pts_us,
+                                    &mut last_audio_rel_pts_us,
+                                    writer_failure_code.load(Ordering::Acquire),
+                                ) {
+                                    mux_failure = Some(err);
                                     break;
                                 }
                             }
                             pkt.pts_us
                         }
                     };
-                    if mux_error.is_some() {
+                    if mux_failure.is_some() {
                         break;
                     }
                     let mut rel_pts_us = (pkt.pts_us - origin).max(0);
@@ -323,7 +510,10 @@ fn run_mov_mux_worker(
                         rel_pts_us = prev + 1;
                     }
                     if let Err(err) = muxer.write_video_frame(rel_pts_us, pkt.is_keyframe, &pkt.payload) {
-                        mux_error = Some(err.to_string());
+                        mux_failure = Some(MuxLoopFailure::from_mux_error(
+                            &err,
+                            writer_failure_code.load(Ordering::Acquire),
+                        ));
                         break;
                     }
                     last_video_rel_pts_us = Some(rel_pts_us);
@@ -331,45 +521,69 @@ fn run_mov_mux_worker(
                 Ok(VideoPacketPoll::Empty) => {}
                 Ok(VideoPacketPoll::EndOfStream) => {
                     video_eos_reached = true;
-                    break;
+                    if aac_eos_reached && lpcm_disconnected {
+                        break;
+                    }
                 }
                 Err(err) => {
-                    mux_error = Some(err.to_string());
+                    mux_failure = Some(failure_from_recorder(&err));
                     break;
                 }
             }
-        } else if eos_sent && audio_disconnected {
+        } else if eos_sent && lpcm_disconnected && aac_eos_reached {
             break;
         }
     }
 
-    if abort_requested.load(Ordering::Acquire) || mux_error.is_some() {
-        if let Some(err) = &mux_error {
-            *health.lock().unwrap_or_else(PoisonError::into_inner) = Some(err.clone());
-        }
+    if abort_requested.load(Ordering::Acquire) || mux_failure.is_some() {
+        let port_err = match mux_failure {
+            Some(MuxLoopFailure::UsbDisconnected(reason)) => {
+                *health.lock().unwrap_or_else(PoisonError::into_inner) = EncoderHealth::UsbDisconnected;
+                let _ = reason;
+                VideoEncoderPortError::UsbDisconnected
+            }
+            Some(MuxLoopFailure::Other(reason)) => {
+                *health.lock().unwrap_or_else(PoisonError::into_inner) =
+                    EncoderHealth::Failed { detail: reason.clone() };
+                VideoEncoderPortError::FinalizeFailed { reason }
+            }
+            None => VideoEncoderPortError::FinalizeFailed {
+                reason: "запись Rust-муксера прервана".to_owned(),
+            },
+        };
         muxer.abort();
         drop(muxer);
         session.abort();
-        return MovMuxOutcome {
-            result: Err(VideoEncoderPortError::FinalizeFailed {
-                reason: mux_error.unwrap_or_else(|| "запись .mov прервана".to_owned()),
-            }),
-        };
+        return MovMuxOutcome { result: Err(port_err) };
     }
 
-    // После EOS видео подбираем хвост аудио, если поток аудио ещё закрывается.
     if let Some(origin) = origin_boottime_us
-        && !audio_disconnected
+        && !lpcm_disconnected
     {
         while let Ok(chunk) = audio_rx.try_recv() {
-            let _ = write_aligned_audio(
+            if let Err(err) = write_aligned_lpcm(
                 &mut muxer,
                 &chunk,
                 origin,
                 params.sample_rate_hz,
-                bytes_per_audio_frame,
+                bytes_per_lpcm_frame,
                 &mut last_audio_rel_pts_us,
-            );
+                writer_failure_code.load(Ordering::Acquire),
+            ) {
+                *health.lock().unwrap_or_else(PoisonError::into_inner) = match &err {
+                    MuxLoopFailure::UsbDisconnected(_) => EncoderHealth::UsbDisconnected,
+                    MuxLoopFailure::Other(msg) => EncoderHealth::Failed { detail: msg.clone() },
+                };
+                muxer.abort();
+                drop(muxer);
+                session.abort();
+                return MovMuxOutcome {
+                    result: Err(match err {
+                        MuxLoopFailure::UsbDisconnected(_) => VideoEncoderPortError::UsbDisconnected,
+                        MuxLoopFailure::Other(reason) => VideoEncoderPortError::FinalizeFailed { reason },
+                    }),
+                };
+            }
         }
     }
 
@@ -378,32 +592,35 @@ fn run_mov_mux_worker(
     let final_size = match muxer.finish() {
         Ok(size) => size,
         Err(err) => {
+            let loop_err = MuxLoopFailure::from_mux_error(&err, writer_failure_code.load(Ordering::Acquire));
             muxer.abort();
             drop(muxer);
             session.abort();
             return MovMuxOutcome {
-                result: Err(VideoEncoderPortError::FinalizeFailed {
-                    reason: err.to_string(),
+                result: Err(match loop_err {
+                    MuxLoopFailure::UsbDisconnected(_) => VideoEncoderPortError::UsbDisconnected,
+                    MuxLoopFailure::Other(reason) => VideoEncoderPortError::FinalizeFailed { reason },
                 }),
             };
         }
     };
-    // Важно: явно закрываем `BufWriter<File>` / FD ДО публикации черновика в MediaStore.
+    // Важно: явно закрываем `SeekableFdWriter` / FD ДО публикации черновика в MediaStore/SAF.
     drop(muxer);
 
     let media_uri = match session.publish_mov_draft(final_size) {
         Ok(uri) => uri,
         Err(err) => {
             return MovMuxOutcome {
-                result: Err(VideoEncoderPortError::FinalizeFailed {
-                    reason: err.to_string(),
+                result: Err(match failure_from_recorder(&err) {
+                    MuxLoopFailure::UsbDisconnected(_) => VideoEncoderPortError::UsbDisconnected,
+                    MuxLoopFailure::Other(reason) => VideoEncoderPortError::FinalizeFailed { reason },
                 }),
             };
         }
     };
     let file_path = match params.target {
         VideoOutputTarget::FilePath { path } => Some(path),
-        VideoOutputTarget::MediaStore { .. } => None,
+        VideoOutputTarget::MediaStore { .. } | VideoOutputTarget::SafTree { .. } => None,
     };
 
     MovMuxOutcome {
@@ -418,15 +635,62 @@ fn run_mov_mux_worker(
     }
 }
 
-/// Выравнивает аудиочанк на `origin_boottime_us` (обрезает сэмплы до первого кадра видео с точностью до 1 семпла).
-fn write_aligned_audio(
-    muxer: &mut QuickTimeMovMuxer<BufWriter<std::fs::File>>,
+fn failure_from_recorder(err: &VideoRecorderFailure) -> MuxLoopFailure {
+    match err {
+        VideoRecorderFailure::UsbDisconnected { reason } => MuxLoopFailure::UsbDisconnected(reason.clone()),
+        other => MuxLoopFailure::Other(other.to_string()),
+    }
+}
+
+fn map_mux_start_error(err: &MovMuxerError) -> VideoEncoderPortError {
+    if let MovMuxerError::Io(io_err) = err
+        && classify_io_error(io_err) == StorageIoFailureKind::Disconnected
+    {
+        return VideoEncoderPortError::UsbDisconnected;
+    }
+    VideoEncoderPortError::StartFailed {
+        reason: err.to_string(),
+    }
+}
+
+fn write_aligned_aac<W: Write + Seek + Send>(
+    muxer: &mut QuickTimeMovMuxer<SeekableFdWriter<W>>,
+    pts_us: i64,
+    sample_count: u32,
+    payload: &[u8],
+    origin_boottime_us: i64,
+    last_audio_rel_pts_us: &mut Option<i64>,
+    writer_failure_code: u8,
+) -> Result<(), MuxLoopFailure> {
+    if payload.is_empty() || sample_count == 0 {
+        return Ok(());
+    }
+    let mut rel_pts_us = pts_us - origin_boottime_us;
+    if rel_pts_us < 0 {
+        return Ok(());
+    }
+    if let Some(prev) = *last_audio_rel_pts_us
+        && rel_pts_us <= prev
+    {
+        rel_pts_us = prev + 1;
+    }
+    muxer
+        .write_audio_aac_packet(rel_pts_us, sample_count, payload)
+        .map_err(|err| MuxLoopFailure::from_mux_error(&err, writer_failure_code))?;
+    *last_audio_rel_pts_us = Some(rel_pts_us);
+    Ok(())
+}
+
+/// Выравнивает LPCM-чанк на `origin_boottime_us` (обрезает сэмплы до первого кадра видео с точностью до 1 семпла).
+fn write_aligned_lpcm<W: Write + Seek + Send>(
+    muxer: &mut QuickTimeMovMuxer<SeekableFdWriter<W>>,
     chunk: &MovAudioChunk,
     origin_boottime_us: i64,
     sample_rate_hz: u32,
     bytes_per_frame: usize,
     last_audio_rel_pts_us: &mut Option<i64>,
-) -> Result<(), String> {
+    writer_failure_code: u8,
+) -> Result<(), MuxLoopFailure> {
     if chunk.frames == 0 || chunk.pcm_bytes.is_empty() || bytes_per_frame == 0 {
         return Ok(());
     }
@@ -437,8 +701,7 @@ fn write_aligned_audio(
     }
 
     // Если самый первый аудиочанк начался позже первого видеокадра (`rel_start_us > 0`),
-    // добавляем в начало LPCM-дорожки тишину от `pts_us = 0` до `rel_start_us`: иначе
-    // у .mov-дорожки без edit-list старт PCM трактуется как `t = 0` и звук смещается влево.
+    // добавляем в начало LPCM-дорожки тишину от `pts_us = 0` до `rel_start_us`.
     if last_audio_rel_pts_us.is_none() && rel_start_us > 0 {
         let pad_frames = ((rel_start_us.min(2_000_000) * i64::from(sample_rate_hz)) / 1_000_000) as usize;
         if pad_frames > 0 {
@@ -451,7 +714,7 @@ fn write_aligned_audio(
                 let byte_len = step * bytes_per_frame;
                 muxer
                     .write_audio_pcm_chunk(next_pts_us, &zero_block[..byte_len])
-                    .map_err(|err| err.to_string())?;
+                    .map_err(|err| MuxLoopFailure::from_mux_error(&err, writer_failure_code))?;
                 *last_audio_rel_pts_us = Some(next_pts_us);
                 let adv_us = ((step as i64) * 1_000_000) / i64::from(sample_rate_hz.max(1));
                 next_pts_us = next_pts_us.saturating_add(adv_us.max(1));
@@ -480,7 +743,7 @@ fn write_aligned_audio(
     }
     muxer
         .write_audio_pcm_chunk(pts_us, slice)
-        .map_err(|err| err.to_string())?;
+        .map_err(|err| MuxLoopFailure::from_mux_error(&err, writer_failure_code))?;
     *last_audio_rel_pts_us = Some(pts_us);
     Ok(())
 }

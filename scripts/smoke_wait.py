@@ -224,6 +224,7 @@ CHECKS: dict[str, ScenarioCheck] = {
     "video-color-profiles": ignoring_observations(smoke_checks_video_record.check_video_color_profiles),
     "video-audio-profiles": ignoring_observations(smoke_checks_video_record.check_video_audio_profiles),
     "video-audio-clap": ignoring_observations(smoke_checks_video_record.check_video_audio_profiles),
+    "video-storage-otg": ignoring_observations(smoke_checks_video_record.check_video_storage_otg),
 }
 
 NOTES: dict[str, Callable[[dict], list[str]]] = {
@@ -243,6 +244,7 @@ NOTES: dict[str, Callable[[dict], list[str]]] = {
     "video-color-profiles": smoke_checks_video_record.video_color_profiles_notes,
     "video-audio-profiles": smoke_checks_video_record.video_audio_profiles_notes,
     "video-audio-clap": smoke_checks_video_record.video_audio_profiles_notes,
+    "video-storage-otg": smoke_checks_video_record.video_storage_otg_notes,
 }
 """Пояснения к вердикту прошедшего сценария (не провал): печатаются после вердикта, как заметки пост-проверок."""
 

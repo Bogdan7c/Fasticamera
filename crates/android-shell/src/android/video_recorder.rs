@@ -21,7 +21,8 @@ use super::services::AndroidShellServices;
 use super::still_jni::{call_jvm, call_platform, video_recorder_object};
 use crate::platform_call_error::PlatformCallError;
 use crate::video_recorder_wire::{
-    AUDIO_MODE_EXTERNAL_MOV_LPCM, classify_recorder_failure, finish_timeout_millis, parse_recorder_stats,
+    AUDIO_MODE_EXTERNAL_MOV_LPCM, AUDIO_MODE_EXTERNAL_RUST_MP4_AAC, TARGET_MODE_FILE_PATH, TARGET_MODE_MEDIA_STORE,
+    TARGET_MODE_SAF_TREE, classify_recorder_failure, finish_timeout_millis, parse_recorder_stats,
     prepare_video_recorder_request,
 };
 
@@ -58,18 +59,29 @@ impl VideoRecorderService for AndroidVideoRecorderService {
     }
 
     fn available_space_bytes(&self, target: &VideoOutputTarget) -> Result<u64, VideoRecorderFailure> {
-        let (use_media_store, file_path) = match target {
-            VideoOutputTarget::MediaStore { .. } => (true, String::new()),
-            VideoOutputTarget::FilePath { path } => (false, path.clone()),
+        let (target_mode, file_path, saf_tree_uri, saf_removable_usb) = match target {
+            VideoOutputTarget::MediaStore { .. } => (TARGET_MODE_MEDIA_STORE, String::new(), String::new(), false),
+            VideoOutputTarget::FilePath { path } => (TARGET_MODE_FILE_PATH, path.clone(), String::new(), false),
+            VideoOutputTarget::SafTree {
+                tree_uri,
+                is_removable_usb,
+                ..
+            } => (TARGET_MODE_SAF_TREE, String::new(), tree_uri.clone(), *is_removable_usb),
         };
         let bytes = call_platform(&self.runtime, |env, platform| {
             let recorder = video_recorder_object(env, platform)?;
             let jpath = env.new_string(&file_path)?;
+            let jsaf = env.new_string(&saf_tree_uri)?;
             env.call_method(
                 &recorder,
                 jni_str!("availableSpaceBytes"),
-                jni_sig!("(ZLjava/lang/String;)J"),
-                &[JValue::Bool(use_media_store), JValue::Object(&jpath)],
+                jni_sig!("(ILjava/lang/String;Ljava/lang/String;Z)J"),
+                &[
+                    JValue::Int(target_mode),
+                    JValue::Object(&jpath),
+                    JValue::Object(&jsaf),
+                    JValue::Bool(saf_removable_usb),
+                ],
             )?
             .j()
         })
@@ -79,7 +91,10 @@ impl VideoRecorderService for AndroidVideoRecorderService {
 
     fn open(&self, spec: &VideoRecorderSpec) -> Result<Box<dyn VideoRecorderSession>, VideoRecorderFailure> {
         let req = prepare_video_recorder_request(spec)?;
-        if req.audio_mode == AUDIO_MODE_EXTERNAL_MOV_LPCM {
+        if matches!(
+            req.audio_mode,
+            AUDIO_MODE_EXTERNAL_MOV_LPCM | AUDIO_MODE_EXTERNAL_RUST_MP4_AAC
+        ) {
             return AndroidMovRecorderSession::open(&self.runtime, &req, spec.target.clone());
         }
         let accounting = Arc::clone(self.runtime.accounting());
@@ -88,17 +103,22 @@ impl VideoRecorderService for AndroidVideoRecorderService {
             let display_name = env.new_string(&req.display_name)?;
             let relative_path = env.new_string(&req.relative_path)?;
             let file_path = env.new_string(&req.file_path)?;
+            let saf_tree = env.new_string(&req.saf_tree_uri)?;
+            let saf_mime = env.new_string(&req.saf_mime_type)?;
             let codec_name = env.new_string(&req.codec_name)?;
             let session = env
                 .call_method(
                     &recorder,
                     jni_str!("open"),
-                    jni_sig!("(ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;IIIIIILjava/lang/String;ZIIIIIII)Ldev/fasticamera/ProductVideoSession;"),
+                    jni_sig!("(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZIIIIIILjava/lang/String;ZIIIIIII)Ldev/fasticamera/ProductVideoSession;"),
                     &[
-                        JValue::Bool(req.use_media_store),
+                        JValue::Int(req.target_mode),
                         JValue::Object(&display_name),
                         JValue::Object(&relative_path),
                         JValue::Object(&file_path),
+                        JValue::Object(&saf_tree),
+                        JValue::Object(&saf_mime),
+                        JValue::Bool(req.saf_is_removable_usb),
                         JValue::Int(req.width),
                         JValue::Int(req.height),
                         JValue::Int(req.fps),
@@ -341,6 +361,19 @@ impl VideoRecorderSession for AndroidVideoRecorderSession {
         if let Some(session) = &self.session {
             signal_eos_on_session(session);
         }
+    }
+
+    fn bytes_written(&self) -> u64 {
+        let Some(session) = &self.session else {
+            return 0;
+        };
+        call_jvm(|env| {
+            env.call_method(session.object(), jni_str!("bytesWritten"), jni_sig!("()J"), &[])?
+                .j()
+        })
+        .ok()
+        .and_then(|v| u64::try_from(v).ok())
+        .unwrap_or(0)
     }
 
     fn abort(mut self: Box<Self>) {

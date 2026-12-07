@@ -9,9 +9,11 @@ use shell_contract::clock::BoottimeNanos;
 use shell_contract::surface::NativeSurface;
 use thiserror::Error;
 use video_contract::{
-    AudioRecordingConfig, ContainerFormat, SegmentPolicy, StorageDestination, VideoCodec, VideoColorProfile, VideoFps,
-    VideoResolution,
+    AudioRecordingConfig, ContainerFormat, Mp4MuxerBackend, SegmentPolicy, StorageDestination, VideoCodec,
+    VideoColorProfile, VideoFps, VideoResolution,
 };
+
+use crate::storage::StoragePreflightReport;
 
 /// Запрос на открытие аппаратной видеосессии.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +40,8 @@ pub struct VideoSessionOpenRequest {
     pub destination: StorageDestination,
     /// Формат контейнера (`Mp4` / `Mov` / будущий `FragmentedMp4`).
     pub container: ContainerFormat,
+    /// Бэкенд муксера для `.mp4` (`SystemMediaMuxer` vs `RustIsomMuxer`, решение `VD22`).
+    pub mp4_muxer: Mp4MuxerBackend,
 }
 
 /// Состояние паузы для открытого кодера.
@@ -91,12 +95,15 @@ pub enum VideoEncoderPortError {
     UsbDisconnected,
 }
 
-/// Ошибка проверки свободного места.
+/// Ошибка проверки свободного места и доступности хранилища.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum StoragePortError {
     /// USB OTG накопитель отключён.
     #[error("внешний USB OTG накопитель не подключён")]
     UsbDisconnected,
+    /// Пользовательская SAF-папка недоступна или отозваны права доступа.
+    #[error("папка сохранения недоступна: {reason}")]
+    CustomFolderUnavailable { reason: String },
     /// Иная ошибка чтения квоты места.
     #[error("не удалось определить свободное место: {reason}")]
     Unavailable { reason: String },
@@ -113,6 +120,11 @@ pub trait ActiveVideoEncoder: Send {
     /// Неблокирующая проверка состояния фоновых потоков кодера.
     fn poll_health(&self) -> EncoderHealth;
 
+    /// Текущий объём данных, записанных на носитель (байт), для оценки оставшегося времени.
+    fn bytes_written(&self) -> u64 {
+        0
+    }
+
     /// Штатная или аварийная финализация контейнера (`signalEndOfInputStream` + `moov`).
     fn finish(self: Box<Self>, timeout: Duration) -> Result<EncoderFinishStats, VideoEncoderPortError>;
 
@@ -124,6 +136,22 @@ pub trait ActiveVideoEncoder: Send {
 pub trait VideoEncoderPort: Send + Sync {
     /// Возвращает свободное место в байтах на целевом носителе.
     fn available_space_bytes(&self, destination: &StorageDestination) -> Result<u64, StoragePortError>;
+
+    /// Префлайт-проверка носителя до старта кодера и камеры (`VD15`).
+    fn preflight_storage(&self, destination: &StorageDestination) -> Result<StoragePreflightReport, StoragePortError> {
+        let free_bytes = self.available_space_bytes(destination)?;
+        let (label, is_removable_usb) = match destination {
+            StorageDestination::DefaultMediaStore => ("DCIM/Camera".to_owned(), false),
+            StorageDestination::CustomSafFolder(_) => ("SAF Folder".to_owned(), false),
+            StorageDestination::UsbOtgSaf(_) => ("USB OTG".to_owned(), true),
+        };
+        Ok(StoragePreflightReport {
+            free_bytes,
+            total_bytes: 0,
+            label,
+            is_removable_usb,
+        })
+    }
 
     /// Открывает кодер/муксер и возвращает активную сессию.
     fn open(&self, request: &VideoSessionOpenRequest) -> Result<Box<dyn ActiveVideoEncoder>, VideoEncoderPortError>;
@@ -207,6 +235,17 @@ pub enum ContainerSinkError {
     IoFailed { reason: String },
 }
 
+/// Итог контрольного сброса контейнера (`VA7`: основа будущего `fMP4` и автосегментации FAT32).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContainerCheckpoint {
+    /// Число выполненных контрольных точек (`moof/mdat` фрагментов или сбросов буфера).
+    pub fragments_flushed: u64,
+    /// Текущий накопленный объём файла/сегмента, байт.
+    pub bytes_written: u64,
+    /// Достигнут ли порог сегментации `SegmentPolicy::SplitBySizeBytes`.
+    pub segment_limit_reached: bool,
+}
+
 /// Трейт-абстракция медиаконтейнера (`VA7`: `.mp4`, `.mov`, будущий потоковый `fMP4` + сегментация).
 pub trait VideoContainerSink: Send {
     /// Формат контейнера.
@@ -223,6 +262,9 @@ pub trait VideoContainerSink: Send {
 
     /// Сбрасывает текущий фрагмент метаданных (`moof/mdat` для будущего `FragmentedMp4`).
     fn flush_fragment(&mut self) -> Result<u64, ContainerSinkError>;
+
+    /// Контрольный сброс с проверкой лимита сегментации (`VA7`).
+    fn flush_checkpoint(&mut self) -> Result<ContainerCheckpoint, ContainerSinkError>;
 
     /// Закрывает контейнер (`moov`) и возвращает общий объём записанных байт.
     fn finalize(&mut self) -> Result<u64, ContainerSinkError>;
@@ -324,6 +366,19 @@ impl VideoContainerSink for InMemoryContainerSink {
         }
         self.fragments_flushed += 1;
         Ok(self.fragments_flushed)
+    }
+
+    fn flush_checkpoint(&mut self) -> Result<ContainerCheckpoint, ContainerSinkError> {
+        let fragments_flushed = self.flush_fragment()?;
+        let segment_limit_reached = match self.segment_policy {
+            SegmentPolicy::SingleFile => false,
+            SegmentPolicy::SplitBySizeBytes { max_bytes } => self.bytes_written >= max_bytes.as_bytes(),
+        };
+        Ok(ContainerCheckpoint {
+            fragments_flushed,
+            bytes_written: self.bytes_written,
+            segment_limit_reached,
+        })
     }
 
     fn finalize(&mut self) -> Result<u64, ContainerSinkError> {

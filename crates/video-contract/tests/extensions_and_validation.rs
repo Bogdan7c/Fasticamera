@@ -61,6 +61,20 @@ fn storage_uri_and_free_space_thresholds_enforce_invariants() {
         SpaceStatus::LowWarning
     );
     assert_eq!(threshold.evaluate_free_space(threshold.as_bytes() + 1), SpaceStatus::Ok);
+
+    assert_eq!(Mp4MuxerBackend::default(), Mp4MuxerBackend::SystemMediaMuxer);
+    assert_eq!(
+        round_trip(Mp4MuxerBackend::RustIsomMuxer),
+        Mp4MuxerBackend::RustIsomMuxer
+    );
+
+    // Резерв по A1: 1 ГиБ до ~858.99 Мбит/с, а при сверхвысоком битрейте растёт до 10 с потока.
+    assert_eq!(
+        effective_hard_stop_reserve_bytes(60_000_000),
+        HARD_STOP_FREE_SPACE_BYTES
+    );
+    let huge_bitrate_bps = 1_600_000_000_u64; // 1.6 Гбит/с -> 10 с = 2 ГБ
+    assert_eq!(effective_hard_stop_reserve_bytes(huge_bitrate_bps), 2_000_000_000);
 }
 
 #[test]

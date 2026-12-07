@@ -17,6 +17,7 @@ use jni::objects::{JObject, JValue};
 use jni::{Env, JavaVM, jni_sig, jni_str};
 use shell_contract::commands::{CommandOutcome, PlatformCommand, PlatformCommandFailure, ScreenWake};
 use shell_contract::operator_prompt::OperatorPrompt;
+use shell_contract::saf_storage::SafPickRequest;
 use shell_contract::text_input::TextRequest;
 use shell_contract::video_recorder::ForegroundMicUsage;
 
@@ -51,6 +52,8 @@ pub enum PlatformCall {
     StartVideoForegroundService(ForegroundMicUsage),
     /// Остановка `VideoRecordingForegroundService`.
     StopVideoForegroundService,
+    /// Выбор папки / USB OTG через системный SAF пикер (`ShellPlatform.requestSafDirectoryTree`).
+    RequestSafDirectoryTree(SafPickRequest),
 }
 
 impl PlatformCall {
@@ -69,6 +72,7 @@ impl PlatformCall {
             PlatformCall::PlayVideoStopSound => PlatformCommand::PlayVideoStopSound,
             PlatformCall::StartVideoForegroundService(_) => PlatformCommand::StartVideoForegroundService,
             PlatformCall::StopVideoForegroundService => PlatformCommand::StopVideoForegroundService,
+            PlatformCall::RequestSafDirectoryTree(_) => PlatformCommand::RequestSafDirectoryTree,
         }
     }
 }
@@ -187,6 +191,7 @@ fn invoke(env: &mut Env<'_>, platform: &JObject<'_>, call: &PlatformCall) -> jni
         PlatformCall::StopVideoForegroundService => {
             env.call_method(platform, jni_str!("stopVideoForegroundService"), jni_sig!("()V"), &[])?;
         }
+        PlatformCall::RequestSafDirectoryTree(request) => request_saf_directory_tree(env, platform, request)?,
     }
     Ok(())
 }
@@ -261,6 +266,24 @@ fn play_haptic(env: &mut Env<'_>, platform: &JObject<'_>, realization: &HapticRe
             )?;
         }
     }
+    Ok(())
+}
+
+fn request_saf_directory_tree(
+    env: &mut Env<'_>,
+    platform: &JObject<'_>,
+    request: &SafPickRequest,
+) -> jni::errors::Result<()> {
+    let initial: JObject<'_> = match &request.initial_tree_uri {
+        Some(uri) => env.new_string(uri)?.into(),
+        None => JObject::null(),
+    };
+    env.call_method(
+        platform,
+        jni_str!("requestSafDirectoryTree"),
+        jni_sig!("(JLjava/lang/String;)V"),
+        &[JValue::Long(request.id.0 as i64), JValue::Object(&initial)],
+    )?;
     Ok(())
 }
 

@@ -12,7 +12,9 @@ use self::atoms::{MovAtomsError, VideoTrackSummary, build_ftyp, build_moov_box};
 pub use self::audio_atoms::build_aac_lc_audio_specific_config;
 use self::audio_atoms::{AudioTrackPayload, AudioTrackSummary};
 use self::bitstream::annex_b_to_length_prefixed;
-use crate::ports::{ContainerSinkError, ContainerTrackId, ContainerTrackKind, EncodedPacket, VideoContainerSink};
+use crate::ports::{
+    ContainerCheckpoint, ContainerSinkError, ContainerTrackId, ContainerTrackKind, EncodedPacket, VideoContainerSink,
+};
 
 /// Ошибка муксера [`QuickTimeMovMuxer`].
 #[derive(Debug, thiserror::Error)]
@@ -388,6 +390,11 @@ impl<W: Write + Seek + Send> QuickTimeMovMuxer<W> {
     pub const fn audio_frames_written(&self) -> u64 {
         self.audio_total_frames
     }
+
+    /// Текущий размер записанного контейнера (позиция курсора `mdat`), байт.
+    pub const fn bytes_written(&self) -> u64 {
+        self.cursor_offset
+    }
 }
 
 impl<W: Write + Seek + Send> VideoContainerSink for QuickTimeMovMuxer<W> {
@@ -455,6 +462,19 @@ impl<W: Write + Seek + Send> VideoContainerSink for QuickTimeMovMuxer<W> {
         Ok(self.fragments_flushed)
     }
 
+    fn flush_checkpoint(&mut self) -> Result<ContainerCheckpoint, ContainerSinkError> {
+        let fragments_flushed = self.flush_fragment()?;
+        let segment_limit_reached = match self.config.segment_policy {
+            SegmentPolicy::SingleFile => false,
+            SegmentPolicy::SplitBySizeBytes { max_bytes } => self.cursor_offset >= max_bytes.as_bytes(),
+        };
+        Ok(ContainerCheckpoint {
+            fragments_flushed,
+            bytes_written: self.cursor_offset,
+            segment_limit_reached,
+        })
+    }
+
     fn finalize(&mut self) -> Result<u64, ContainerSinkError> {
         self.finish().map_err(|err| match err {
             MovMuxerError::Sink(s) => s,
@@ -465,7 +485,7 @@ impl<W: Write + Seek + Send> VideoContainerSink for QuickTimeMovMuxer<W> {
     }
 
     fn abort(&mut self) {
+        // При обрыве USB OTG flush() может повиснуть или вызвать повторную EIO — только помечаем отмену.
         self.aborted = true;
-        let _ = self.writer.flush();
     }
 }

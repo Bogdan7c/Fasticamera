@@ -424,6 +424,7 @@ fn shell_services(services: &Arc<AndroidShellServices>) -> ShellServices {
             heif: Arc::new(AndroidHeifEncoderService::new(services)),
             jpeg: Arc::new(AndroidJpegCompressor::new(services)),
         }),
+        saf_storage: Some(services.clone()),
     }
 }
 

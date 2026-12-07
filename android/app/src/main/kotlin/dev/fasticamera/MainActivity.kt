@@ -2,6 +2,7 @@ package dev.fasticamera
 
 import android.Manifest
 import android.app.Activity
+import android.content.Intent
 import android.graphics.Insets
 import android.os.Bundle
 import android.util.Log
@@ -167,6 +168,14 @@ class MainActivity : Activity() {
         } else if (requestCode == ShellPlatform.AUDIO_PERMISSION_REQUEST) {
             val showRationale = shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
             ShellBridge.nativeAudioPermissionResult(grantResults, showRationale)
+        }
+    }
+
+    @Deprecated("Activity.onActivityResult используется для SAF ACTION_OPEN_DOCUMENT_TREE без AndroidX")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == ShellPlatform.SAF_TREE_PICKER_REQUEST && ::platform.isInitialized) {
+            platform.onSafDirectoryPickerResult(resultCode, data)
         }
     }
 

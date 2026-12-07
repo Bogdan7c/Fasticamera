@@ -87,6 +87,7 @@ pub(crate) fn apply_change(settings: &mut AppSettings, change: SettingChange) ->
         SettingChange::VideoAudioWindHpf(value) => assign(&mut settings.video.audio.dsp.wind_hpf, value),
         SettingChange::VideoAudioChannels(value) => assign(&mut settings.video.audio.dsp.channels, value),
         SettingChange::VideoStorageDestination(value) => assign(&mut settings.video.storage, value),
+        SettingChange::VideoMp4Muxer(value) => assign(&mut settings.video.mp4_muxer, value),
         SettingChange::VideoLowSpaceWarning(value) => assign(&mut settings.video.low_space_warning, value),
         SettingChange::VideoDualCamEnabled(value) => assign(&mut settings.video.dual_cam.enabled, value),
         SettingChange::VideoDualCamLayout(value) => assign(&mut settings.video.dual_cam.layout, value),

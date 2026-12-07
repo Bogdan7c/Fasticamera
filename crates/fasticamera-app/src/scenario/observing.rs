@@ -22,6 +22,7 @@ use shell_contract::operator_prompt::OperatorPromptService;
 use shell_contract::orientation::DeviceOrientation;
 use shell_contract::permission::{AudioPermission, CameraPermission};
 use shell_contract::power::PowerSource;
+use shell_contract::saf_storage::SafStorageService;
 use shell_contract::safe_area::SafeAreaInsets;
 use shell_contract::still_media::ShutterSoundService;
 use shell_contract::surface::{SurfaceGeneration, SurfaceSize};
@@ -86,6 +87,8 @@ pub struct ShellServices {
     pub shutter_sound: Option<Arc<dyn ShutterSoundService>>,
     /// Сервисы публикации фото во время видеозаписи (`VD19` / A1).
     pub video_still: Option<VideoStillPlatformServices>,
+    /// Сервис SAF-папок и внешнего USB OTG (`VD15`).
+    pub saf_storage: Option<Arc<dyn SafStorageService>>,
 }
 
 /// Что маршрутизатор знает об экране: только ФАКТЫ. Сама surface принадлежит получателю событий

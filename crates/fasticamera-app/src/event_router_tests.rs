@@ -370,6 +370,7 @@ fn build_harness_with_settings(
             audio_capture: None,
             shutter_sound: None,
             video_still: None,
+            saf_storage: None,
         },
         thermal_policy: Arc::clone(&policy),
         scenario_config: config,

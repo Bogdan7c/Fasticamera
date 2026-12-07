@@ -6,10 +6,11 @@ use serde_json::json;
 use settings_contract::{
     AacBitrateKbps, AudioChannelLayout, AudioFormat, AudioGainDb, AudioLimiterToggle, AudioPipelineMode,
     AudioSourceKind, AutoLowLightFpsSetting, BitratePreset, DualCamOutputLayout, DualCamToggle, LockCameraSetting,
-    LowSpaceWarningThreshold, ManualBitrateMbps, PcmBitDepth, PhotoFormat, PipGeometry, Preserve, RememberedVideoColor,
-    RememberedVideoFormat, RestoredVideoShooting, SettingChange, SlowMoBehavior, StabilizationMode,
-    StabilizationSensitivity, StorageDestination, TorchVideoMode, UriRef, VideoCodec, VideoColorProfile, VideoFps,
-    VideoRecordSoundSetting, VideoResolution, VideoShootingMemory, ViewAssistMode, WindFilterHpf,
+    LowSpaceWarningThreshold, ManualBitrateMbps, Mp4MuxerBackend, PcmBitDepth, PhotoFormat, PipGeometry, Preserve,
+    RememberedVideoColor, RememberedVideoFormat, RestoredVideoShooting, SettingChange, SlowMoBehavior,
+    StabilizationMode, StabilizationSensitivity, StorageDestination, TorchVideoMode, UriRef, VideoCodec,
+    VideoColorProfile, VideoFps, VideoRecordSoundSetting, VideoResolution, VideoShootingMemory, ViewAssistMode,
+    WindFilterHpf,
 };
 
 use super::{FILE_NAME, applied, files_with, open, read_json};
@@ -154,6 +155,11 @@ fn all_video_settings_persist_atomically_across_reopen() {
         applied(
             opened
                 .store
+                .apply(SettingChange::VideoMp4Muxer(Mp4MuxerBackend::RustIsomMuxer)),
+        );
+        applied(
+            opened
+                .store
                 .apply(SettingChange::VideoLowSpaceWarning(LowSpaceWarningThreshold::Gb10)),
         );
         applied(
@@ -217,6 +223,7 @@ fn all_video_settings_persist_atomically_across_reopen() {
     assert_eq!(video.audio.dsp.wind_hpf, WindFilterHpf::Hz120);
     assert_eq!(video.audio.dsp.channels, AudioChannelLayout::Mono);
     assert_eq!(video.storage, StorageDestination::UsbOtgSaf(otg_uri));
+    assert_eq!(video.mp4_muxer, Mp4MuxerBackend::RustIsomMuxer);
     assert_eq!(video.low_space_warning, LowSpaceWarningThreshold::Gb10);
     assert_eq!(video.dual_cam.enabled, DualCamToggle::On);
     assert_eq!(video.dual_cam.layout, DualCamOutputLayout::TwoSeparateFiles);

@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use video_contract::{
-    AudioRecordingConfig, BitratePreset, DualCamSettings, LowSpaceWarningThreshold, SlowMoBehavior,
+    AudioRecordingConfig, BitratePreset, DualCamSettings, LowSpaceWarningThreshold, Mp4MuxerBackend, SlowMoBehavior,
     StabilizationSettings, StorageDestination, TorchVideoMode, VideoCodec, VideoColorProfile, VideoFps,
     VideoResolution, ViewAssistMode,
 };
@@ -62,6 +62,8 @@ pub struct VideoSettings {
     pub audio: AudioRecordingConfig,
     /// Место сохранения (`MediaStore / Custom SAF / USB OTG SAF`).
     pub storage: StorageDestination,
+    /// Выбор реализации муксера для `.mp4` (`VD22`: системный `MediaMuxer` или наш Rust ISOBMFF).
+    pub mp4_muxer: Mp4MuxerBackend,
     /// Порог предупреждения о малом свободном месте (2 / 5 / 10 ГиБ, решение `A4`).
     pub low_space_warning: LowSpaceWarningThreshold,
     /// Настройки Dual-Cam (вкл/выкл, 1 файл PiP или 2 отдельных файла, геометрия PiP).
@@ -90,6 +92,7 @@ impl Default for VideoSettings {
             stabilization: StabilizationSettings::default(),
             audio: AudioRecordingConfig::default(),
             storage: StorageDestination::DefaultMediaStore,
+            mp4_muxer: Mp4MuxerBackend::SystemMediaMuxer,
             low_space_warning: LowSpaceWarningThreshold::Gb5,
             dual_cam: DualCamSettings::default(),
             slow_mo: SlowMoBehavior::Slow4xTo30Fps,

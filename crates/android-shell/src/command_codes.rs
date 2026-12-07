@@ -19,6 +19,7 @@ pub const PLAY_VIDEO_START_SOUND: i32 = 10;
 pub const PLAY_VIDEO_STOP_SOUND: i32 = 11;
 pub const START_VIDEO_FGS: i32 = 12;
 pub const STOP_VIDEO_FGS: i32 = 13;
+pub const REQUEST_SAF_DIRECTORY_TREE: i32 = 14;
 
 /// Код вида подсказки для `ShellPlatform.showOperatorPrompt(…, kind)`; Kotlin по нему выбирает цвет.
 /// Контракт с Kotlin: те же числа — константы `ShellPlatform.PROMPT_KIND_*`.
@@ -47,6 +48,7 @@ pub fn platform_command_from_code(code: i32) -> Option<PlatformCommand> {
         PLAY_VIDEO_STOP_SOUND => Some(PlatformCommand::PlayVideoStopSound),
         START_VIDEO_FGS => Some(PlatformCommand::StartVideoForegroundService),
         STOP_VIDEO_FGS => Some(PlatformCommand::StopVideoForegroundService),
+        REQUEST_SAF_DIRECTORY_TREE => Some(PlatformCommand::RequestSafDirectoryTree),
         _ => None,
     }
 }
@@ -71,6 +73,7 @@ mod tests {
             PLAY_VIDEO_STOP_SOUND,
             START_VIDEO_FGS,
             STOP_VIDEO_FGS,
+            REQUEST_SAF_DIRECTORY_TREE,
         ]
         .into_iter()
         .map(platform_command_from_code)
@@ -91,6 +94,7 @@ mod tests {
                 Some(PlatformCommand::PlayVideoStopSound),
                 Some(PlatformCommand::StartVideoForegroundService),
                 Some(PlatformCommand::StopVideoForegroundService),
+                Some(PlatformCommand::RequestSafDirectoryTree),
             ]
         );
     }
@@ -111,6 +115,7 @@ mod tests {
             PLAY_VIDEO_STOP_SOUND,
             START_VIDEO_FGS,
             STOP_VIDEO_FGS,
+            REQUEST_SAF_DIRECTORY_TREE,
         ];
         let unique: std::collections::HashSet<_> = codes.iter().collect();
         assert_eq!(unique.len(), codes.len());

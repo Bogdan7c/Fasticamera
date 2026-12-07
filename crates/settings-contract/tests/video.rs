@@ -36,6 +36,7 @@ fn video_defaults_and_preserve_defaults_match_plan_decisions() {
     assert_eq!(settings.video.audio.dsp.wind_hpf, WindFilterHpf::Off);
     assert_eq!(settings.video.audio.dsp.channels, AudioChannelLayout::Stereo);
     assert_eq!(settings.video.storage, StorageDestination::DefaultMediaStore);
+    assert_eq!(settings.video.mp4_muxer, Mp4MuxerBackend::SystemMediaMuxer);
     assert_eq!(settings.video.low_space_warning, LowSpaceWarningThreshold::Gb5);
     assert_eq!(settings.video.dual_cam.enabled, DualCamToggle::Off);
     assert_eq!(settings.video.dual_cam.layout, DualCamOutputLayout::SinglePipFile);
@@ -93,6 +94,7 @@ fn video_setting_items_have_expected_apply_moments_and_change_mapping() {
         VideoAudioSource,
         VideoAudioChannels,
         VideoStorageDestination,
+        VideoMp4Muxer,
         VideoDualCamEnabled,
         VideoDualCamLayout,
         VideoSlowMoBehavior,

@@ -165,6 +165,56 @@ def video_audio_profiles_notes(result: dict) -> list[str]:
     return notes
 
 
+def check_video_storage_otg(result: dict) -> list[str]:
+    """Проверяет сводку сценария ``video-storage-otg`` (сессия 05)."""
+    problems, report = _report_problem(result)
+    if problems:
+        return problems
+    violations = report.get("violations")
+    if isinstance(violations, list) and violations:
+        problems.append(f"нарушения сценария video-storage-otg: {violations!r}")
+    if report.get("cpu_video_frame_copies") != 0:
+        problems.append(
+            f"cpu_video_frame_copies={report.get('cpu_video_frame_copies')!r}, ожидалось 0"
+        )
+    if report.get("usb_otg_unavailable_rejected") is not True:
+        problems.append("префлайт при отсутствующем USB OTG не отклонил старт (VD15)")
+
+    expected_clips = 5 if report.get("usb_otg_tested") is True else 2
+    total = report.get("clips_total")
+    passed = report.get("clips_passed")
+    failed = report.get("clips_failed")
+    if total != expected_clips or passed != expected_clips or failed != 0:
+        problems.append(
+            f"клипы video-storage-otg: total={total!r}, passed={passed!r}, failed={failed!r} "
+            f"(ожидалось {expected_clips}/{expected_clips}/0)"
+        )
+    return problems
+
+
+def video_storage_otg_notes(result: dict) -> list[str]:
+    """Человекочитаемая сводка результата ``video-storage-otg``."""
+    report = result.get("report")
+    if not isinstance(report, dict):
+        return []
+    notes = [
+        f"video-storage-otg: rejected_missing_usb={report.get('usb_otg_unavailable_rejected')}, "
+        f"usb_tested={report.get('usb_otg_tested')} ({report.get('usb_otg_status')}), "
+        f"clips={report.get('clips_passed')}/{report.get('clips_total')}, "
+        f"cpu_copies={report.get('cpu_video_frame_copies')}"
+    ]
+    for clip in report.get("clips") or []:
+        if isinstance(clip, dict):
+            notes.append(
+                f"  {clip.get('label')}: dest={clip.get('destination')}, muxer={clip.get('muxer')}, "
+                f"uri={clip.get('media_uri')}, bytes={clip.get('file_size_bytes')}, "
+                f"v={clip.get('encoded_video_frames')}, a={clip.get('encoded_audio_frames')}, "
+                f"space_ok={clip.get('space_estimate_ok')} (free={clip.get('space_free_bytes')}, "
+                f"rem_s={clip.get('space_remaining_seconds')})"
+            )
+    return notes
+
+
 def video_record_core_notes(result: dict) -> list[str]:
     """Человекочитаемая сводка результата ``video-record-*``."""
     report = result.get("report")

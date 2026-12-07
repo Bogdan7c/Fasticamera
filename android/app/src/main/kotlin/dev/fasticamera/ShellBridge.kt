@@ -70,6 +70,16 @@ object ShellBridge {
      */
     @JvmStatic external fun nativeTextInputResult(id: Long, outcome: Int, text: String?)
 
+    /** Итог выбора SAF-папки / USB OTG из `ACTION_OPEN_DOCUMENT_TREE`. */
+    @JvmStatic external fun nativeSafDirectoryPicked(
+        id: Long,
+        outcome: Int,
+        treeUri: String?,
+        label: String?,
+        isRemovableUsb: Boolean,
+        error: String?,
+    )
+
     /** Команда, принятая от Rust, не выполнилась; [command] — один из `ShellPlatform.COMMAND_*`. */
     @JvmStatic external fun nativePlatformCommandFailed(command: Int, reason: String)
 }

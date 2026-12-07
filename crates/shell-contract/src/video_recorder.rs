@@ -50,6 +50,13 @@ pub enum VideoOutputTarget {
     },
     /// Прямой путь на файловой системе (для тестовых и отладочных прогонов).
     FilePath { path: String },
+    /// Прямая запись в папку Android SAF или на внешний USB OTG через `ParcelFileDescriptor` (`VD15`).
+    SafTree {
+        tree_uri: String,
+        display_name: String,
+        mime_type: String,
+        is_removable_usb: bool,
+    },
 }
 
 /// Настройки аудиоканала на границе [`VideoRecorderService`].
@@ -78,6 +85,12 @@ pub enum VideoAudioTrackSpec {
         channel_count: u16,
         bits_per_sample: u8,
     },
+    /// Видеокодек + AAC-LC кодек для `.mp4` в нашем чистом Rust-муксере (`VD22`).
+    ExternalRustMp4Aac {
+        sample_rate_hz: u32,
+        channel_count: u16,
+        bitrate_bps: u32,
+    },
 }
 
 /// Выходной сжатый видеопакет от `MediaCodec` (используется в `.mov`-сессии).
@@ -93,10 +106,31 @@ pub struct VideoEncodedPacket {
     pub payload: Vec<u8>,
 }
 
-/// Результат неблокирующего опроса пакета видео от кодера `.mov`.
+/// Результат неблокирующего опроса пакета видео от кодера `.mov`/`.mp4` (Rust-муксер).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VideoPacketPoll {
     Packet(VideoEncodedPacket),
+    Empty,
+    EndOfStream,
+}
+
+/// Выходной сжатый AAC-пакет (или `AudioSpecificConfig` `csd-0`) от `MediaCodec` для Rust-муксера `.mp4`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioEncodedPacket {
+    /// Конфигурация кодека (`csd-0` `AudioSpecificConfig`).
+    pub is_config: bool,
+    /// Метка времени представления в `CLOCK_BOOTTIME` (мкс).
+    pub pts_us: i64,
+    /// Число PCM-семплов на канал в этом пакете (обычно 1024 для AAC-LC).
+    pub sample_count: u32,
+    /// Сырые байты Access Unit (без ADTS-заголовка) или `csd-0`.
+    pub payload: Vec<u8>,
+}
+
+/// Результат неблокирующего опроса сжатого аудиопакета для Rust-муксера `.mp4`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AudioPacketPoll {
+    Packet(AudioEncodedPacket),
     Empty,
     EndOfStream,
 }
@@ -165,6 +199,10 @@ pub enum VideoRecorderFailure {
     AudioInitFailed { reason: String },
     #[error("ошибка муксера MP4: {reason}")]
     MuxerFailed { reason: String },
+    #[error("внешний USB OTG накопитель отключён: {reason}")]
+    UsbDisconnected { reason: String },
+    #[error("папка сохранения SAF недоступна: {reason}")]
+    SafFolderUnavailable { reason: String },
     #[error("ошибка платформы: {reason}")]
     Platform { reason: String },
 }
@@ -226,11 +264,21 @@ pub trait VideoRecorderSession: Send {
         None
     }
 
-    /// Забирает очередной закодированный видеопакет для `.mov`-муксера.
+    /// Забирает очередной закодированный видеопакет для `.mov`/`.mp4` Rust-муксера.
     fn poll_video_packet(&self, _timeout: Duration) -> Result<VideoPacketPoll, VideoRecorderFailure> {
         Err(VideoRecorderFailure::Platform {
-            reason: "экспорт сырых видеопакетов поддерживается только .mov-сессией".to_owned(),
+            reason: "экспорт сырых видеопакетов поддерживается только Rust-муксерной сессией".to_owned(),
         })
+    }
+
+    /// Забирает очередной сжатый AAC-пакет (`csd-0` или Access Unit) для Rust-муксера `.mp4`.
+    fn poll_audio_packet(&self, _timeout: Duration) -> Result<AudioPacketPoll, VideoRecorderFailure> {
+        Ok(AudioPacketPoll::EndOfStream)
+    }
+
+    /// Актуальный объём данных, записанных на носитель (для оценки оставшегося времени).
+    fn bytes_written(&self) -> u64 {
+        0
     }
 
     /// Останавливает видеокодер `.mov` после `signalEndOfInputStream` и возвращает финальный URI/статус.

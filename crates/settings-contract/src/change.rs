@@ -2,9 +2,9 @@
 
 use video_contract::{
     AudioChannelLayout, AudioFormat, AudioGainDb, AudioLimiterToggle, AudioPipelineMode, AudioSourceKind,
-    BitratePreset, DualCamOutputLayout, DualCamToggle, LowSpaceWarningThreshold, PipGeometry, SlowMoBehavior,
-    StabilizationMode, StabilizationSensitivity, StorageDestination, TorchVideoMode, VideoCodec, VideoColorProfile,
-    VideoFps, VideoResolution, ViewAssistMode, WindFilterHpf,
+    BitratePreset, DualCamOutputLayout, DualCamToggle, LowSpaceWarningThreshold, Mp4MuxerBackend, PipGeometry,
+    SlowMoBehavior, StabilizationMode, StabilizationSensitivity, StorageDestination, TorchVideoMode, VideoCodec,
+    VideoColorProfile, VideoFps, VideoResolution, ViewAssistMode, WindFilterHpf,
 };
 
 use crate::advanced::{LensShadingSetting, MediaFolder, MeteringOwner};
@@ -151,6 +151,8 @@ pub enum SettingItem {
     VideoAudioChannels,
     /// Папка/USB OTG для сохранения видео.
     VideoStorageDestination,
+    /// Выбор муксера для `.mp4` (`VD22`).
+    VideoMp4Muxer,
     /// Порог предупреждения о свободном месте.
     VideoLowSpaceWarning,
     /// Тумблер режима Dual-Cam.
@@ -193,6 +195,7 @@ impl SettingItem {
             | Self::VideoAudioSource
             | Self::VideoAudioChannels
             | Self::VideoStorageDestination
+            | Self::VideoMp4Muxer
             | Self::VideoDualCamEnabled
             | Self::VideoDualCamLayout
             | Self::VideoSlowMoBehavior => ApplyMoment::NextRecording,
@@ -355,6 +358,8 @@ pub enum SettingChange {
     VideoAudioChannels(AudioChannelLayout),
     /// Место сохранения видео (MediaStore / SAF / USB OTG).
     VideoStorageDestination(StorageDestination),
+    /// Выбор муксера `.mp4` (`VD22`).
+    VideoMp4Muxer(Mp4MuxerBackend),
     /// Порог предупреждения о свободном месте.
     VideoLowSpaceWarning(LowSpaceWarningThreshold),
     /// Включённость Dual-Cam.
@@ -434,6 +439,7 @@ impl SettingChange {
             Self::VideoAudioWindHpf(_) => SettingItem::VideoAudioWindHpf,
             Self::VideoAudioChannels(_) => SettingItem::VideoAudioChannels,
             Self::VideoStorageDestination(_) => SettingItem::VideoStorageDestination,
+            Self::VideoMp4Muxer(_) => SettingItem::VideoMp4Muxer,
             Self::VideoLowSpaceWarning(_) => SettingItem::VideoLowSpaceWarning,
             Self::VideoDualCamEnabled(_) => SettingItem::VideoDualCamEnabled,
             Self::VideoDualCamLayout(_) => SettingItem::VideoDualCamLayout,

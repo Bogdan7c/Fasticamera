@@ -13,13 +13,14 @@ use render_loop::viewfinder::{
 use shell_contract::audio_capture::AudioCaptureService;
 use shell_contract::commands::ShellCommands;
 use shell_contract::haptics::HapticsService;
+use shell_contract::saf_storage::SafStorageService;
 use shell_contract::still_media::ShutterSoundService;
 use shell_contract::thermal::ThermalStatus;
 use shell_contract::video_recorder::{VideoOutputTarget, VideoRecorderService};
 use video_contract::{
     AudioDspSettings, AudioLevelSnapshot, AudioRecordingConfig, AudioRouteStatus, LowSpaceWarningThreshold,
-    RecordingState, ResolvedVideoProfile, SpaceStatus, StorageDestination, VideoColorProfile, VideoRecordingTelemetry,
-    VideoStopReason, ViewAssistMode,
+    Mp4MuxerBackend, RecordingSpaceEstimate, RecordingState, ResolvedVideoProfile, SpaceStatus, StorageDestination,
+    VideoColorProfile, VideoRecordingTelemetry, VideoStopReason, ViewAssistMode,
 };
 use video_output::{
     CoordinatorAction, CoordinatorError, CoordinatorPhase, PauseOutcome, SavedRecording, VideoEncoderPort,
@@ -111,6 +112,12 @@ impl ProductVideoRecorder {
         self
     }
 
+    #[must_use]
+    pub fn with_saf_storage(self, service: Arc<dyn SafStorageService>) -> Self {
+        self.encoder_port.set_saf_storage(Some(service));
+        self
+    }
+
     pub fn set_audio_clock_offsets_ns(&self, own_dsp_offset_ns: i64, vendor_offset_ns: i64) {
         self.encoder_port
             .set_audio_clock_offsets_ns(own_dsp_offset_ns, vendor_offset_ns);
@@ -144,6 +151,10 @@ impl ProductVideoRecorder {
         self.coordinator.space_status()
     }
 
+    pub fn space_estimate(&self) -> Option<RecordingSpaceEstimate> {
+        self.coordinator.space_estimate()
+    }
+
     pub fn telemetry(&self) -> VideoRecordingTelemetry {
         self.coordinator.telemetry()
     }
@@ -165,28 +176,63 @@ impl ProductVideoRecorder {
         chain_mode: VideoProbeChainMode,
         target_override: Option<VideoOutputTarget>,
     ) -> Result<(), String> {
-        self.interrupt_signal.clear();
-        let _ = self.shutter_sound.play_video_start_sound();
-        if let Some(camera) = &self.camera {
-            let _ = camera.set_video_recording_activity(VideoRecordingActivity::Active);
-        }
-
-        self.encoder_port.set_next_target_override(target_override);
-        let surface = match self.coordinator.start(
+        self.start_with_mp4_muxer(
             profile,
             destination,
             warning_threshold,
             orientation_hint_degrees,
             audio_config,
-        ) {
-            Ok(surface) => surface,
+            chain_mode,
+            Mp4MuxerBackend::SystemMediaMuxer,
+            target_override,
+        )
+    }
+
+    /// Запускает запись с явным выбором муксера `.mp4` (`VD22`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_with_mp4_muxer(
+        &mut self,
+        profile: &ResolvedVideoProfile,
+        destination: StorageDestination,
+        warning_threshold: LowSpaceWarningThreshold,
+        orientation_hint_degrees: u16,
+        audio_config: AudioRecordingConfig,
+        chain_mode: VideoProbeChainMode,
+        mp4_muxer: Mp4MuxerBackend,
+        target_override: Option<VideoOutputTarget>,
+    ) -> Result<(), String> {
+        self.interrupt_signal.clear();
+        self.encoder_port.set_next_target_override(target_override);
+        // Сначала префлайт носителя и резерва места, и только при успехе звук старта -> охранник -> кодер,
+        // чтобы звук старта не попадал в открываемый микрофон и не проигрывался при отказе старта.
+        let budget = match self
+            .coordinator
+            .preflight_start(profile, &destination, warning_threshold, &audio_config)
+        {
+            Ok(budget) => budget,
             Err(err) => {
-                if let Some(camera) = &self.camera {
-                    let _ = camera.set_video_recording_activity(VideoRecordingActivity::Inactive);
-                }
+                self.encoder_port.set_next_target_override(None);
                 return Err(err.to_string());
             }
         };
+        let _ = self.shutter_sound.play_video_start_sound();
+        let surface = match self.coordinator.start_preflighted(
+            profile,
+            destination,
+            orientation_hint_degrees,
+            audio_config,
+            mp4_muxer,
+            budget,
+        ) {
+            Ok(surface) => surface,
+            Err(err) => {
+                self.encoder_port.set_next_target_override(None);
+                return Err(err.to_string());
+            }
+        };
+        if let Some(camera) = &self.camera {
+            let _ = camera.set_video_recording_activity(VideoRecordingActivity::Active);
+        }
 
         let (width, height) = profile.resolution.dimensions();
         let color_mode = match profile.color {

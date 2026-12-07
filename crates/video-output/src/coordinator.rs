@@ -11,15 +11,18 @@ use shell_contract::surface::NativeSurface;
 use shell_contract::thermal::ThermalStatus;
 use thiserror::Error;
 use video_contract::{
-    HARD_STOP_FREE_SPACE_BYTES, LowSpaceWarningThreshold, RecordingState, ResolvedVideoProfile, SpaceStatus,
-    StorageDestination, VideoRecordingTelemetry, VideoStopReason,
+    LowSpaceWarningThreshold, Mp4MuxerBackend, RecordingSpaceEstimate, RecordingState, ResolvedVideoProfile,
+    SpaceStatus, StorageDestination, VideoRecordingTelemetry, VideoStopReason,
 };
 
 use crate::ports::{
     ActiveVideoEncoder, AudioGuardMode, ClockPort, EncoderHealth, EncoderPauseState, LifecycleGuardPort,
     StoragePortError, VideoEncoderPort, VideoEncoderPortError, VideoSessionOpenRequest,
 };
+use crate::storage::{RecordingSpaceBudget, StartRejected, StorageTargetResolver, audio_bitrate_bps_for};
 use crate::timeline::{PauseTimeline, TimelineError};
+
+const SPACE_POLL_INTERVAL_NS: i64 = 1_000_000_000;
 
 /// Метаданные успешно сохранённой видеозаписи.
 #[derive(Debug, Clone, PartialEq)]
@@ -92,9 +95,12 @@ pub enum CoordinatorError {
     /// Действие недопустимо в текущей фазе.
     #[error("недопустимое состояние координатора: {0}")]
     InvalidPhase(&'static str),
-    /// Свободного места ≤ 1 ГиБ — старт запрещён (`A4`).
-    #[error("недостаточно свободного места для старта записи (≤ 1 ГиБ)")]
+    /// Свободного места ≤ порога резерва — старт запрещён (`A4` / `A1` сессии `05`).
+    #[error("недостаточно свободного места для старта записи (≤ порога резерва)")]
     InsufficientStorageSpace,
+    /// Цель сохранения отклонена при префлайт-проверке (`VD15`).
+    #[error(transparent)]
+    StartRejected(#[from] StartRejected),
     /// Ошибка проверки временной шкалы.
     #[error(transparent)]
     Timeline(#[from] TimelineError),
@@ -116,6 +122,8 @@ pub struct VideoRecordingCoordinator {
     telemetry: VideoRecordingTelemetry,
     warning_threshold: LowSpaceWarningThreshold,
     space_status: SpaceStatus,
+    space_budget: Option<RecordingSpaceBudget>,
+    last_space_poll_ns: Option<i64>,
     active_destination: Option<StorageDestination>,
     active_encoder: Option<Box<dyn ActiveVideoEncoder>>,
     guard_active: bool,
@@ -137,6 +145,8 @@ impl VideoRecordingCoordinator {
             telemetry: VideoRecordingTelemetry::default(),
             warning_threshold: LowSpaceWarningThreshold::default(),
             space_status: SpaceStatus::Ok,
+            space_budget: None,
+            last_space_poll_ns: None,
             active_destination: None,
             active_encoder: None,
             guard_active: false,
@@ -175,6 +185,11 @@ impl VideoRecordingCoordinator {
         self.space_status
     }
 
+    /// Живая оценка остатка места и оставшегося времени записи в секундах (`VD15`).
+    pub fn space_estimate(&self) -> Option<RecordingSpaceEstimate> {
+        self.space_budget.as_ref().map(RecordingSpaceBudget::current_estimate)
+    }
+
     /// Ссылка на временную шкалу пауз.
     pub const fn timeline(&self) -> &PauseTimeline {
         &self.timeline
@@ -192,6 +207,8 @@ impl VideoRecordingCoordinator {
                 self.timeline = PauseTimeline::new();
                 self.active_destination = None;
                 self.space_status = SpaceStatus::Ok;
+                self.space_budget = None;
+                self.last_space_poll_ns = None;
                 Ok(())
             }
             CoordinatorPhase::Starting
@@ -201,9 +218,9 @@ impl VideoRecordingCoordinator {
         }
     }
 
-    /// Запускает запись: проверяет место, включает охранник живучести и открывает кодер.
+    /// Запускает запись: проверяет место и доступность носителя, включает охранник живучести и открывает кодер.
     ///
-    /// Возвращает входную `NativeSurface` кодера для подключения к потоку рендера.
+    /// Использует системный `MediaMuxer` по умолчанию для `.mp4` (`A3` сессии `05`).
     pub fn start(
         &mut self,
         profile: &ResolvedVideoProfile,
@@ -212,16 +229,63 @@ impl VideoRecordingCoordinator {
         orientation_hint_degrees: u16,
         audio_config: video_contract::AudioRecordingConfig,
     ) -> Result<NativeSurface, CoordinatorError> {
+        self.start_with_mp4_muxer(
+            profile,
+            destination,
+            warning_threshold,
+            orientation_hint_degrees,
+            audio_config,
+            Mp4MuxerBackend::SystemMediaMuxer,
+        )
+    }
+
+    /// Запускает запись с явным выбором муксера для `.mp4` (`VD22`).
+    pub fn start_with_mp4_muxer(
+        &mut self,
+        profile: &ResolvedVideoProfile,
+        destination: StorageDestination,
+        warning_threshold: LowSpaceWarningThreshold,
+        orientation_hint_degrees: u16,
+        audio_config: video_contract::AudioRecordingConfig,
+        mp4_muxer: Mp4MuxerBackend,
+    ) -> Result<NativeSurface, CoordinatorError> {
+        let budget = self.preflight_start(profile, &destination, warning_threshold, &audio_config)?;
+        self.start_preflighted(
+            profile,
+            destination,
+            orientation_hint_degrees,
+            audio_config,
+            mp4_muxer,
+            budget,
+        )
+    }
+
+    /// Проверяет носитель, разрешение SAF/USB OTG и резерв места (`A1`/`VD15`) до звука старта и открытия кодера.
+    ///
+    /// При отказе переводит координатор в `Failed` с точной причиной; при успехе оставляет фазу `Idle`.
+    pub fn preflight_start(
+        &mut self,
+        profile: &ResolvedVideoProfile,
+        destination: &StorageDestination,
+        warning_threshold: LowSpaceWarningThreshold,
+        audio_config: &video_contract::AudioRecordingConfig,
+    ) -> Result<RecordingSpaceBudget, CoordinatorError> {
         if !matches!(self.phase, CoordinatorPhase::Idle) {
             return Err(CoordinatorError::NotIdle);
         }
 
-        // Инвариант VD15 + A4: проверка доступности носителя и жёсткий порог 1 ГиБ ДО старта.
-        let free_bytes = match self.encoder_port.available_space_bytes(&destination) {
-            Ok(bytes) => bytes,
+        // Инвариант VD15 + A1: префлайт доступности носителя и проверка резерва ДО звука старта и кодера/камеры.
+        let report = match self.encoder_port.preflight_storage(destination) {
+            Ok(report) => report,
             Err(StoragePortError::UsbDisconnected) => {
                 self.phase = CoordinatorPhase::Failed(VideoStopReason::UsbOtgDisconnected);
                 return Err(CoordinatorError::Storage(StoragePortError::UsbDisconnected));
+            }
+            Err(StoragePortError::CustomFolderUnavailable { reason }) => {
+                self.phase = CoordinatorPhase::Failed(VideoStopReason::EncoderOrMuxerError { detail: reason.clone() });
+                return Err(CoordinatorError::StartRejected(
+                    StartRejected::CustomFolderUnavailable { reason },
+                ));
             }
             Err(err) => {
                 self.phase = CoordinatorPhase::Failed(VideoStopReason::EncoderOrMuxerError {
@@ -230,11 +294,46 @@ impl VideoRecordingCoordinator {
                 return Err(CoordinatorError::Storage(err));
             }
         };
-        let space = warning_threshold.evaluate_free_space(free_bytes);
-        self.space_status = space;
-        if space == SpaceStatus::BelowHardStop || free_bytes <= HARD_STOP_FREE_SPACE_BYTES {
+        if let Err(rejected) = StorageTargetResolver::resolve(destination, Some(&report)) {
+            let reason = match &rejected {
+                StartRejected::ExternalStorageUnavailable { .. } => VideoStopReason::UsbOtgDisconnected,
+                other => VideoStopReason::EncoderOrMuxerError {
+                    detail: other.to_string(),
+                },
+            };
+            self.phase = CoordinatorPhase::Failed(reason);
+            return Err(CoordinatorError::StartRejected(rejected));
+        }
+
+        let audio_bitrate_bps = audio_bitrate_bps_for(profile.records_audio, audio_config);
+        let budget = RecordingSpaceBudget::new(
+            report.free_bytes,
+            u64::from(profile.bitrate_kbps.as_bps()),
+            audio_bitrate_bps,
+            warning_threshold,
+        );
+        let estimate = budget.current_estimate();
+        self.warning_threshold = warning_threshold;
+        self.space_status = estimate.status;
+        if estimate.status == SpaceStatus::BelowHardStop {
             self.phase = CoordinatorPhase::Failed(VideoStopReason::StorageFullHardStop);
             return Err(CoordinatorError::InsufficientStorageSpace);
+        }
+        Ok(budget)
+    }
+
+    /// Открывает охранник живучести и кодер после успешного [`Self::preflight_start`].
+    pub fn start_preflighted(
+        &mut self,
+        profile: &ResolvedVideoProfile,
+        destination: StorageDestination,
+        orientation_hint_degrees: u16,
+        audio_config: video_contract::AudioRecordingConfig,
+        mp4_muxer: Mp4MuxerBackend,
+        budget: RecordingSpaceBudget,
+    ) -> Result<NativeSurface, CoordinatorError> {
+        if !matches!(self.phase, CoordinatorPhase::Idle) {
+            return Err(CoordinatorError::NotIdle);
         }
 
         self.phase = CoordinatorPhase::Starting;
@@ -258,6 +357,7 @@ impl VideoRecordingCoordinator {
             audio: audio_config,
             destination: destination.clone(),
             container: profile.container,
+            mp4_muxer,
         };
 
         let mut encoder = match self.encoder_port.open(&request) {
@@ -293,7 +393,8 @@ impl VideoRecordingCoordinator {
             container: profile.container,
             ..VideoRecordingTelemetry::default()
         };
-        self.warning_threshold = warning_threshold;
+        self.space_budget = Some(budget);
+        self.last_space_poll_ns = Some(now.as_nanos());
         self.active_destination = Some(destination);
         self.active_encoder = Some(encoder);
         self.phase = CoordinatorPhase::Recording;
@@ -362,6 +463,7 @@ impl VideoRecordingCoordinator {
         if thermal >= ThermalStatus::Critical {
             return CoordinatorAction::NeedFinalize(VideoStopReason::ThermalCriticalFinalized);
         }
+        let mut bytes_written = self.telemetry.bytes_written;
         if let Some(encoder) = self.active_encoder.as_ref() {
             match encoder.poll_health() {
                 EncoderHealth::Running => {}
@@ -372,20 +474,40 @@ impl VideoRecordingCoordinator {
                     return CoordinatorAction::NeedFinalize(VideoStopReason::UsbOtgDisconnected);
                 }
             }
+            bytes_written = bytes_written.max(encoder.bytes_written());
+            self.telemetry.bytes_written = bytes_written;
         }
-        if let Some(destination) = self.active_destination.as_ref() {
+
+        let now_ns = self.clock.now_boottime().as_nanos();
+        let should_poll_os = self
+            .last_space_poll_ns
+            .is_none_or(|prev| now_ns.saturating_sub(prev) >= SPACE_POLL_INTERVAL_NS);
+
+        if should_poll_os && let Some(destination) = self.active_destination.as_ref() {
+            self.last_space_poll_ns = Some(now_ns);
             match self.encoder_port.available_space_bytes(destination) {
                 Ok(free_bytes) => {
-                    let status = self.warning_threshold.evaluate_free_space(free_bytes);
-                    self.space_status = status;
-                    if status == SpaceStatus::BelowHardStop {
-                        return CoordinatorAction::NeedFinalize(VideoStopReason::StorageFullHardStop);
+                    if let Some(budget) = self.space_budget.as_mut() {
+                        let estimate = budget.update_from_free_bytes(free_bytes, bytes_written);
+                        self.space_status = estimate.status;
+                        if estimate.status == SpaceStatus::BelowHardStop {
+                            return CoordinatorAction::NeedFinalize(VideoStopReason::StorageFullHardStop);
+                        }
                     }
                 }
                 Err(StoragePortError::UsbDisconnected) => {
                     return CoordinatorAction::NeedFinalize(VideoStopReason::UsbOtgDisconnected);
                 }
+                Err(StoragePortError::CustomFolderUnavailable { reason }) => {
+                    return CoordinatorAction::NeedFinalize(VideoStopReason::EncoderOrMuxerError { detail: reason });
+                }
                 Err(StoragePortError::Unavailable { .. }) => {}
+            }
+        } else if let Some(budget) = self.space_budget.as_mut() {
+            let estimate = budget.update_from_written_delta(bytes_written);
+            self.space_status = estimate.status;
+            if estimate.status == SpaceStatus::BelowHardStop {
+                return CoordinatorAction::NeedFinalize(VideoStopReason::StorageFullHardStop);
             }
         }
         CoordinatorAction::Continue
@@ -411,6 +533,8 @@ impl VideoRecordingCoordinator {
         // Охранник живучести снимается строго ПОСЛЕ финализации файла!
         self.release_guard_if_active();
         self.active_destination = None;
+        self.space_budget = None;
+        self.last_space_poll_ns = None;
 
         match finish_result {
             Ok(stats) => {

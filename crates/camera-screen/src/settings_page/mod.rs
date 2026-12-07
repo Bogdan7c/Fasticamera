@@ -89,6 +89,7 @@ fn item_title(text: &SettingsPageText, item: SettingItem) -> &str {
         | SettingItem::VideoAudioWindHpf
         | SettingItem::VideoAudioChannels
         | SettingItem::VideoStorageDestination
+        | SettingItem::VideoMp4Muxer
         | SettingItem::VideoLowSpaceWarning
         | SettingItem::VideoDualCamEnabled
         | SettingItem::VideoDualCamLayout
