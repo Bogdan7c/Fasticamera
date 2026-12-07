@@ -15,7 +15,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use camera_contract::flash::VideoRecordingActivity;
 use camera_core::CameraHandle;
 use render_loop::thread::RenderStatus;
-use render_loop::viewfinder::{VideoProbeAttachRequest, VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand};
+use render_loop::viewfinder::{
+    VideoProbeAttachRequest, VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand, VideoViewAssistMode,
+};
 use shell_contract::clock::BoottimeNanos;
 use shell_contract::commands::{ScreenWake, ShellCommands};
 use shell_contract::haptics::{HapticRecordingMode, HapticsService};
@@ -29,7 +31,7 @@ use shell_contract::video_recorder::{
 use video_contract::{
     AudioChannelLayout, AudioFormat, AudioRecordingConfig, LowSpaceWarningThreshold, RecordingState,
     ResolvedVideoProfile, SpaceStatus, StorageDestination, VideoCodec, VideoColorProfile, VideoRecordingTelemetry,
-    VideoStopReason,
+    VideoStopReason, ViewAssistMode,
 };
 use video_output::{
     ActiveVideoEncoder, AudioGuardMode, ClockPort, CoordinatorAction, CoordinatorError, CoordinatorPhase,
@@ -46,6 +48,7 @@ use crate::gpu_services::{RenderObservation, RenderStatusSource};
 use crate::viewfinder_control::{ControlDelivery, RenderControl};
 
 const AUDIO_START_MUTE_MS: u32 = 250;
+const DEFAULT_HDR_PEAK_NITS: u16 = 1000;
 const RENDER_DETACH_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Часы `CLOCK_BOOTTIME` поверх [`crate::clock_offset::SystemClocks`].
@@ -168,9 +171,11 @@ impl VideoEncoderPort for ShellVideoEncoderPort {
         };
         let color = match request.color {
             VideoColorProfile::Sdr8Rec709 => VideoRecorderColor::Sdr8Bt709,
-            VideoColorProfile::Hdr10Hlg | VideoColorProfile::Hdr10Pq | VideoColorProfile::LogAcescct => {
-                VideoRecorderColor::Hdr10Hlg
-            }
+            VideoColorProfile::Hdr10Hlg => VideoRecorderColor::Hdr10Hlg,
+            VideoColorProfile::Hdr10Pq => VideoRecorderColor::Hdr10Pq {
+                nominal_peak_nits: DEFAULT_HDR_PEAK_NITS,
+            },
+            VideoColorProfile::LogAcescct => VideoRecorderColor::LogAcescct,
         };
         let audio = if !request.records_audio {
             VideoAudioTrackSpec::Disabled
@@ -387,9 +392,11 @@ impl ProductVideoRecorder {
         let (width, height) = profile.resolution.dimensions();
         let color_mode = match profile.color {
             VideoColorProfile::Sdr8Rec709 => VideoProbeColorMode::Sdr8,
-            VideoColorProfile::Hdr10Hlg | VideoColorProfile::Hdr10Pq | VideoColorProfile::LogAcescct => {
-                VideoProbeColorMode::Hlg10
-            }
+            VideoColorProfile::Hdr10Hlg => VideoProbeColorMode::Hlg10,
+            VideoColorProfile::Hdr10Pq => VideoProbeColorMode::Pq10 {
+                nominal_peak_nits: DEFAULT_HDR_PEAK_NITS,
+            },
+            VideoColorProfile::LogAcescct => VideoProbeColorMode::LogAcescct10,
         };
         let delivery = self
             .render
@@ -440,6 +447,19 @@ impl ProductVideoRecorder {
             return Err(format!("команда Resume не доставлена рендерам: {delivery:?}"));
         }
         Ok(outcome)
+    }
+
+    /// Переключает экранный `View Assist` на лету без второго прохода ISP и без перезапуска кодера.
+    pub fn set_view_assist(&self, mode: ViewAssistMode) -> Result<(), String> {
+        let render_mode = match mode {
+            ViewAssistMode::FlatLog => VideoViewAssistMode::FlatLog,
+            ViewAssistMode::Rec709Preview => VideoViewAssistMode::Rec709Preview,
+        };
+        let delivery = self.render.video_probe(VideoProbeCommand::SetViewAssist(render_mode));
+        if !matches!(delivery, ControlDelivery::Delivered) {
+            return Err(format!("команда SetViewAssist не доставлена рендеру: {delivery:?}"));
+        }
+        Ok(())
     }
 
     /// Запускает неблокирующее фото во время записи видео (`VD19` / A1).

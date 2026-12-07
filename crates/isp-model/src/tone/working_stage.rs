@@ -25,6 +25,12 @@ pub trait WorkingToneBase {
     /// Основа для пикселя сцены в `W` со своим белым `white` → линейный свет экрана в `W`.
     fn map_scene_pixel(&self, scene: [f32; 3], white: f32) -> [f32; 3];
 
+    /// Основа для пикселя, уже прошедшего `apply_input`, со своим белым `white` → свет экрана в `W`.
+    fn map_entering_pixel(&self, entering: [f32; 3], white: f32) -> [f32; 3];
+
+    /// Вход в W: обрезка нулём или мягкое сжатие охвата (нужно для HDR highlight boost).
+    fn apply_input(&self, scene: [f32; 3]) -> [f32; 3];
+
     /// Последний шаг: `W → цвета выхода`, мягкое сжатие охвата выхода, обрезка 0…1.
     fn to_output(&self, display_working: [f32; 3]) -> [f32; 3];
 }
@@ -40,6 +46,14 @@ impl WorkingToneBase for AgxBase {
 
     fn map_scene_pixel(&self, scene: [f32; 3], white: f32) -> [f32; 3] {
         AgxBase::map_scene_pixel(self, scene, white)
+    }
+
+    fn map_entering_pixel(&self, entering: [f32; 3], white: f32) -> [f32; 3] {
+        AgxBase::map_entering_pixel(self, entering, white)
+    }
+
+    fn apply_input(&self, scene: [f32; 3]) -> [f32; 3] {
+        AgxBase::apply_input(self, scene)
     }
 
     fn to_output(&self, display_working: [f32; 3]) -> [f32; 3] {
@@ -60,6 +74,14 @@ impl WorkingToneBase for AcesBase {
         AcesBase::map_scene_pixel(self, scene, white)
     }
 
+    fn map_entering_pixel(&self, entering: [f32; 3], white: f32) -> [f32; 3] {
+        AcesBase::map_entering_pixel(self, entering, white)
+    }
+
+    fn apply_input(&self, scene: [f32; 3]) -> [f32; 3] {
+        AcesBase::apply_input(self, scene)
+    }
+
     fn to_output(&self, display_working: [f32; 3]) -> [f32; 3] {
         AcesBase::to_output(self, display_working)
     }
@@ -76,6 +98,14 @@ impl WorkingToneBase for FilmicBase {
 
     fn map_scene_pixel(&self, scene: [f32; 3], white: f32) -> [f32; 3] {
         FilmicBase::map_scene_pixel(self, scene, white)
+    }
+
+    fn map_entering_pixel(&self, entering: [f32; 3], white: f32) -> [f32; 3] {
+        FilmicBase::map_entering_pixel(self, entering, white)
+    }
+
+    fn apply_input(&self, scene: [f32; 3]) -> [f32; 3] {
+        FilmicBase::apply_input(self, scene)
     }
 
     fn to_output(&self, display_working: [f32; 3]) -> [f32; 3] {

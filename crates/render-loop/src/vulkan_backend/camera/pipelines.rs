@@ -196,6 +196,8 @@ pub struct CameraPipelines {
     view: held::ViewState,
     /// Единая видеоцепочка 16b (ленивая: None и 0 байт VRAM пока не запущена видеопроба/запись).
     video_chain: video_chain::VideoChainController,
+    /// Активный цветовой профиль видео и настройки экранного `View Assist` / `VA6`.
+    screen_view: super::video_color_view::ScreenViewState,
     context: GpuContext,
 }
 
@@ -234,6 +236,7 @@ impl CameraPipelines {
             scopes: ScopePass::new(context, frames_in_flight, scopes_config),
             view: held::ViewState::default(),
             video_chain: video_chain::VideoChainController::default(),
+            screen_view: super::video_color_view::ScreenViewState::default(),
             context: context.clone(),
         })
     }
@@ -243,17 +246,28 @@ impl CameraPipelines {
         &mut self,
         frame_slots: usize,
         spec: video_chain::VideoChainSpec,
+        color_mode: crate::viewfinder::VideoProbeColorMode,
     ) -> Result<(), ViewfinderError> {
         self.video_chain.activate(&self.context, frame_slots, spec)?;
         self.mosaic_path.set_denoise_context(spec.denoise_context());
+        self.screen_view.active_video_color = Some(color_mode);
         Ok(())
     }
 
     /// Деактивирует единую видеоцепочку `16b`, освобождает её GPU-память и возвращает контекст видоискателя.
     pub(in crate::vulkan_backend::camera) fn deactivate_video_chain(&mut self) {
         self.video_chain.deactivate();
+        self.screen_view.active_video_color = None;
         self.mosaic_path
             .set_denoise_context(denoise_model::DenoiseContext::Viewfinder);
+    }
+
+    /// Переключает режим экранного `View Assist` без пересоздания видеоцепочки.
+    pub(in crate::vulkan_backend::camera) fn set_video_view_assist(
+        &mut self,
+        mode: crate::viewfinder::VideoViewAssistMode,
+    ) {
+        self.screen_view.view_assist = mode;
     }
 
     /// Текущая телеметрия единой видеоцепочки `16b`.
@@ -582,7 +596,10 @@ impl CameraPipelines {
             },
             placement,
         )?;
-        self.compositor.record_windowed(
+        let view = self
+            .screen_view
+            .composite_view_options(self.video_chain.is_active(), frame.display_color_space);
+        self.compositor.record_windowed_with_view(
             frame.command_buffer,
             frame.pattern_target,
             &CompositeRequest {
@@ -593,6 +610,7 @@ impl CameraPipelines {
                 frame_slot: frame.ring_slot,
             },
             &window,
+            &view,
         )?;
         Ok(destination)
     }

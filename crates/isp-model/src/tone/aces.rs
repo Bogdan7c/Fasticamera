@@ -132,7 +132,7 @@ use sweeteners::{SweetenerParameters, apply_sweeteners};
 use tonescale::{REFERENCE_GREY, ToneScaleParameters};
 
 /// Белая точка ACES (около D60), `ACESlib.Utilities_Color.ctl`.
-const ACES_WHITE: Chromaticity = Chromaticity { x: 0.32168, y: 0.33767 };
+const ACES_WHITE: Chromaticity = Chromaticity::ACES_D60;
 
 /// ACES2065-1: основные цвета AP0 (SMPTE ST 2065-1).
 pub const AP0: Primaries = Primaries {
@@ -143,12 +143,7 @@ pub const AP0: Primaries = Primaries {
 };
 
 /// Пространство рендеринга ACES 1.0: основные цвета AP1.
-pub const AP1: Primaries = Primaries {
-    red: Chromaticity { x: 0.713, y: 0.293 },
-    green: Chromaticity { x: 0.165, y: 0.83 },
-    blue: Chromaticity { x: 0.128, y: 0.044 },
-    white: ACES_WHITE,
-};
+pub const AP1: Primaries = Primaries::ACES_AP1;
 
 /// Наибольшее конечное значение half-float: верхний зажим цвета в RRT (`HALF_MAX`).
 const HALF_MAX: f32 = 65504.0;

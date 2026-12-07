@@ -65,14 +65,23 @@ float pixel_white_level(uvec2 valid_pixel) {
 // (нужны только основе AgX: белый точки по карте).
 vec3 encoded_color(vec3 camera_rgb, uvec2 valid_pixel) {
     vec3 xyz_d50 = (STAGE_SKIP_MASK & SKIP_CAMERA_MATRIX) != 0u ? camera_rgb : apply_matrix(frame.camera_to_xyz, camera_rgb);
+    uint output_mode = frame.white_policy.y;
+    if (output_mode == OUTPUT_MODE_ACESCCT) {
+        // Инвариант VD7: в ACEScct LOG полностью обходим основу тона и Look;
+        // в frame.xyz_to_scene лежит точная матрица XYZ D50 → ACES AP1 (D60).
+        float exposure_scale = uintBitsToFloat(frame.white_policy.z);
+        vec3 ap1 = apply_matrix(frame.xyz_to_scene, xyz_d50) * exposure_scale;
+        return color_tail_acescct_encode_vec3(ap1);
+    }
     vec3 display_linear;
+    vec3 entering_working = vec3(0.0);
     // Модель основы — из общего блока (качественный путь и снимок не пересоздают шейдер по модели).
     if (output_tone_model() == TONE_MODEL_AGX) {
         vec3 working_scene = agx_apply_matrix(AGX_ROW_XYZ_D50_TO_WORKING, xyz_d50);
-        vec3 input_scene = agx_apply_input(working_scene);
+        entering_working = agx_apply_input(working_scene);
         vec3 shaped = (STAGE_SKIP_MASK & SKIP_TONE_BASE) != 0u
-            ? input_scene
-            : agx_apply_base(input_scene, pixel_white_level(valid_pixel));
+            ? entering_working
+            : agx_apply_base(entering_working, pixel_white_level(valid_pixel));
         // Вид: тон, цвет, таблица — в W после основы; значения вне 0…1 принимает выходное сжатие охвата.
         vec3 looked = (STAGE_SKIP_MASK & SKIP_LOOK) != 0u ? shaped : look_apply_display(shaped);
         vec3 output_linear = agx_working_to_output(looked);
@@ -80,18 +89,30 @@ vec3 encoded_color(vec3 camera_rgb, uvec2 valid_pixel) {
             (STAGE_SKIP_MASK & SKIP_OUTPUT_GAMUT) != 0u ? output_linear : agx_compress_output_gamut(output_linear));
     } else if (output_tone_model() == TONE_MODEL_FILMIC) {
         vec3 working_scene = filmic_apply_matrix(FILMIC_ROW_XYZ_D50_TO_WORKING, xyz_d50);
-        vec3 shaped = filmic_apply_base(filmic_apply_input(working_scene), pixel_white_level(valid_pixel));
+        entering_working = filmic_apply_input(working_scene);
+        vec3 shaped = filmic_apply_base(entering_working, pixel_white_level(valid_pixel));
         vec3 looked = look_apply_display(shaped);
         display_linear = filmic_clamp_output(filmic_compress_output_gamut(filmic_working_to_output(looked)));
     } else if (output_tone_model() == TONE_MODEL_ACES) {
         vec3 working_scene = aces_apply_matrix(ACES_ROW_XYZ_D50_TO_WORKING, xyz_d50);
-        vec3 shaped = aces_apply_base(aces_apply_input(working_scene), pixel_white_level(valid_pixel));
+        entering_working = aces_apply_input(working_scene);
+        vec3 shaped = aces_apply_base(entering_working, pixel_white_level(valid_pixel));
         vec3 looked = look_apply_display(shaped);
         display_linear = aces_clamp_output(aces_compress_output_gamut(aces_working_to_output(looked)));
     } else {
         vec3 scene_linear = apply_matrix(frame.xyz_to_scene, xyz_d50);
+        entering_working = compress_gamut(scene_linear);
         // Прежняя основа: W = цвета выхода; вид — над светом экрана после S-кривой (0…1 обрежет OETF).
-        display_linear = look_apply_display(apply_tone(compress_gamut(scene_linear)));
+        display_linear = clamp(look_apply_display(apply_tone(entering_working)), vec3(0.0), vec3(1.0));
     }
-    return (STAGE_SKIP_MASK & SKIP_OETF) != 0u ? display_linear : color_tail_encode_output(display_linear);
+    if ((STAGE_SKIP_MASK & SKIP_OETF) != 0u) {
+        return display_linear;
+    }
+    if (output_mode == OUTPUT_MODE_SDR) {
+        return color_tail_encode_output(display_linear);
+    }
+    float peak_ratio = uintBitsToFloat(frame.white_policy.z);
+    float scene_diffuse_white = uintBitsToFloat(frame.white_policy.w);
+    float boost = color_tail_hdr_boost(entering_working, scene_diffuse_white, peak_ratio);
+    return color_tail_encode_profile(display_linear * boost, output_mode, peak_ratio);
 }

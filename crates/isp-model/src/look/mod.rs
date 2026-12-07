@@ -120,6 +120,19 @@ pub struct LookParams {
 }
 
 impl LookParams {
+    /// Нейтральный вид (все стадии отключены; используется, в том числе, в `ACEScct LOG` по инварианту `VD7`).
+    pub fn neutral() -> Self {
+        Self {
+            version: CURRENT_LOOK_PARAMS_VERSION,
+            tone: None,
+            primaries: None,
+            white_shift: WhiteShift::NONE,
+            color: None,
+            lut: None,
+            report: LookReport::default(),
+        }
+    }
+
     /// Разрешает вид. `working` — рабочее пространство основы (`W`).
     pub fn resolve(controls: &LookControls, working: &Primaries) -> Result<Self, ResolveLookError> {
         let model = &*controls.model;

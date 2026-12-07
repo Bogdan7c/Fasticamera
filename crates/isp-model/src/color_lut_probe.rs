@@ -7,6 +7,7 @@
 use crate::image::LinearCameraRgb;
 use crate::params::IspParams;
 use crate::tone::base::ResolvedToneBase;
+use crate::transfer_hdr::{acescct_encode, hdr_highlight_boost};
 
 /// Вычисляет верхнюю границу логарифмического шейпера по максимальному белому кадра `max_white_level`.
 /// Минимум `4.0` покрывает перекосы матриц `camera → XYZ → W` на `filmic`/`AgX`/`ACES` при `L = 1.0`,
@@ -155,23 +156,27 @@ impl BakedColorLut {
                 let g_in = shaper.decode(gy as f32 / max_idx);
                 for rx in 0..size {
                     let r_in = shaper.decode(rx as f32 / max_idx);
+                    let entering = [r_in, g_in, b_in];
+                    let boost = params.hdr_mapping.map_or(1.0, |hdr| {
+                        hdr_highlight_boost(entering, hdr.scene_diffuse_white, hdr.peak_ratio)
+                    });
                     let encoded = if let Some(base) = params.tone_base.working_stage() {
-                        let shaped = map_working_entering(&params.tone_base, [r_in, g_in, b_in], white_level)
+                        let shaped = map_working_entering(&params.tone_base, entering, white_level)
                             .ok_or(ColorLutProbeError::UnsupportedLegacyBase)?;
                         let looked = if params.look.has_no_display_stages() {
                             shaped
                         } else {
                             params.look.apply_to_pixel(shaped)
                         };
-                        base.to_output(looked).map(|c| transfer.encode(c))
+                        base.to_output(looked).map(|c| transfer.encode(c * boost))
                     } else {
-                        let toned = params.tone.map_pixel([r_in, g_in, b_in]);
+                        let toned = params.tone.map_pixel(entering);
                         let looked = if params.look.has_no_display_stages() {
                             toned
                         } else {
                             params.look.apply_to_pixel(toned)
                         };
-                        looked.map(|c| transfer.encode(c.clamp(0.0, 1.0)))
+                        looked.map(|c| transfer.encode(c.clamp(0.0, 1.0) * boost))
                     };
                     nodes.push(encoded);
                 }
@@ -303,28 +308,41 @@ impl ColorLutEvaluator {
 
 /// Точный расчёт `display_encoded` для одного пикселя `camera_rgb` и `white_level` (эталон сравнения).
 pub fn exact_encoded_pixel(params: &IspParams, camera_rgb: [f32; 3], white_level: f32) -> [f32; 3] {
+    if let Some(log) = &params.log_acescct {
+        let xyz_d50 = params.color.camera_to_xyz_d50().apply(camera_rgb);
+        let working = log.xyz_d50_to_working.apply(xyz_d50);
+        let ap1 = log.working_to_ap1.apply(working).map(|c| c * log.exposure_scale);
+        return ap1.map(acescct_encode);
+    }
     let transfer = params.output_profile.transfer();
     if let Some(base) = params.tone_base.working_stage() {
         let xyz_d50 = params.color.camera_to_xyz_d50().apply(camera_rgb);
         let working_scene = base.xyz_d50_to_working(xyz_d50);
-        let shaped = base.map_scene_pixel(working_scene, white_level);
+        let entering = apply_working_input(&params.tone_base, working_scene).unwrap_or([0.0; 3]);
+        let boost = params.hdr_mapping.map_or(1.0, |hdr| {
+            hdr_highlight_boost(entering, hdr.scene_diffuse_white, hdr.peak_ratio)
+        });
+        let shaped = base.map_entering_pixel(entering, white_level);
         let looked = if params.look.has_no_display_stages() {
             shaped
         } else {
             params.look.apply_to_pixel(shaped)
         };
-        base.to_output(looked).map(|c| transfer.encode(c))
+        base.to_output(looked).map(|c| transfer.encode(c * boost))
     } else {
         let xyz_d50 = params.color.camera_to_xyz_d50().apply(camera_rgb);
         let scene_linear = params.color.xyz_d50_to_scene().apply(xyz_d50);
         let in_gamut = params.gamut_compression.compress_pixel(scene_linear);
+        let boost = params.hdr_mapping.map_or(1.0, |hdr| {
+            hdr_highlight_boost(in_gamut, hdr.scene_diffuse_white, hdr.peak_ratio)
+        });
         let toned = params.tone.map_pixel(in_gamut);
         let looked = if params.look.has_no_display_stages() {
             toned
         } else {
             params.look.apply_to_pixel(toned)
         };
-        looked.map(|c| transfer.encode(c.clamp(0.0, 1.0)))
+        looked.map(|c| transfer.encode(c.clamp(0.0, 1.0) * boost))
     }
 }
 

@@ -31,7 +31,7 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * Продуктовый мост видеозаписи `MediaCodec` + `MediaMuxer` (`android-shell::android::video_recorder`).
  *
- * Поддерживает `HEVC` (`c2.qti.hevc.encoder` SDR8 / `c2.qti.hevc.encoder.hdr` HLG10) и `H.264`
+ * Поддерживает `HEVC` (`c2.qti.hevc.encoder` SDR8 / `c2.qti.hevc.encoder.hdr` HLG10, PQ10, ACEScct10) и `H.264`
  * (`c2.qti.avc.encoder` SDR8) для `720p/1080p/4K × 24/30/50/60`, `Pause / Resume` с единым
  * сдвигом `CLOCK_BOOTTIME` и запись в черновик `MediaStore.Video.Media` (`IS_PENDING = 1`)
  * или по прямому пути файла.
@@ -75,7 +75,8 @@ class VideoMediaCodecBridge(private val context: Context) {
         orientationHintDegrees: Int,
         codecName: String,
         useHevc: Boolean,
-        tenBitHlg: Boolean,
+        colorModeCode: Int,
+        hdrPeakNits: Int,
         audioEnabled: Boolean,
         audioSampleRate: Int,
         audioChannels: Int,
@@ -102,7 +103,16 @@ class VideoMediaCodecBridge(private val context: Context) {
         try {
             val vCodec = MediaCodec.createByCodecName(codecName)
             videoCodec = vCodec
-            val vFormat = buildVideoFormat(width, height, fps, bitrateBps, iFrameIntervalS, useHevc, tenBitHlg)
+            val vFormat = buildVideoFormat(
+                width,
+                height,
+                fps,
+                bitrateBps,
+                iFrameIntervalS,
+                useHevc,
+                colorModeCode,
+                hdrPeakNits,
+            )
             vCodec.configure(vFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             val inputSurface = vCodec.createInputSurface()
             surface = inputSurface
@@ -202,7 +212,8 @@ class VideoMediaCodecBridge(private val context: Context) {
         bitrateBps: Int,
         iFrameIntervalS: Int,
         useHevc: Boolean,
-        tenBitHlg: Boolean,
+        colorModeCode: Int,
+        hdrPeakNits: Int,
     ): MediaFormat {
         val mime = if (useHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
         return MediaFormat.createVideoFormat(mime, width, height).apply {
@@ -212,23 +223,7 @@ class VideoMediaCodecBridge(private val context: Context) {
             setInteger(MediaFormat.KEY_OPERATING_RATE, fps)
             setInteger(MediaFormat.KEY_PRIORITY, 0)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, iFrameIntervalS)
-            if (useHevc && tenBitHlg) {
-                setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10)
-                setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT2020)
-                setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_HLG)
-                setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
-                setFeatureEnabled(MediaCodecInfo.CodecCapabilities.FEATURE_HdrEditing, true)
-            } else if (useHevc) {
-                setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain)
-                setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
-                setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
-                setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
-            } else {
-                setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh)
-                setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
-                setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
-                setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
-            }
+            VideoHdrMetadata.applyVideoColorFormat(this, useHevc, colorModeCode, hdrPeakNits)
         }
     }
 

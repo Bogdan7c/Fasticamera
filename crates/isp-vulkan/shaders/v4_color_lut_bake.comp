@@ -32,9 +32,16 @@ vec3 bake_entering_to_encoded(vec3 entering, float white_level) {
         display_linear = aces_clamp_output(aces_compress_output_gamut(aces_working_to_output(looked)));
     } else {
         vec3 toned = apply_tone(entering);
-        display_linear = look_apply_display(toned);
+        display_linear = clamp(look_apply_display(toned), vec3(0.0), vec3(1.0));
     }
-    return color_tail_encode_output(display_linear);
+    uint output_mode = frame.white_policy.y;
+    if (output_mode == OUTPUT_MODE_SDR) {
+        return color_tail_encode_output(display_linear);
+    }
+    float peak_ratio = uintBitsToFloat(frame.white_policy.z);
+    float scene_diffuse_white = uintBitsToFloat(frame.white_policy.w);
+    float boost = color_tail_hdr_boost(entering, scene_diffuse_white, peak_ratio);
+    return color_tail_encode_profile(display_linear * boost, output_mode, peak_ratio);
 }
 
 void main() {

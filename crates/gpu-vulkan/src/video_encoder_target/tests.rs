@@ -54,6 +54,47 @@ fn ten_bit_hlg_prefers_hlg_color_space_and_falls_back_to_srgb() {
 }
 
 #[test]
+fn ten_bit_pq_and_log_select_appropriate_formats_and_color_spaces() {
+    let formats = [
+        vk::SurfaceFormatKHR {
+            format: vk::Format::R8G8B8A8_UNORM,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        },
+        vk::SurfaceFormatKHR {
+            format: vk::Format::A2B10G10R10_UNORM_PACK32,
+            color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+        },
+        vk::SurfaceFormatKHR {
+            format: vk::Format::A2B10G10R10_UNORM_PACK32,
+            color_space: vk::ColorSpaceKHR::HDR10_ST2084_EXT,
+        },
+    ];
+    let extent = vk::Extent2D {
+        width: 3840,
+        height: 2160,
+    };
+    let pq =
+        plan_video_encoder_swapchain(&support_ok(), &formats, extent, VideoEncoderColorMode::TenBitPq).expect("pq");
+    assert_eq!(pq.surface_format.format, vk::Format::A2B10G10R10_UNORM_PACK32);
+    assert_eq!(pq.surface_format.color_space, vk::ColorSpaceKHR::HDR10_ST2084_EXT);
+
+    let log =
+        plan_video_encoder_swapchain(&support_ok(), &formats, extent, VideoEncoderColorMode::TenBitLog).expect("log");
+    assert_eq!(log.surface_format.format, vk::Format::A2B10G10R10_UNORM_PACK32);
+    assert_eq!(log.surface_format.color_space, vk::ColorSpaceKHR::SRGB_NONLINEAR);
+
+    let eight_bit_only = [formats[0]];
+    assert!(matches!(
+        plan_video_encoder_swapchain(&support_ok(), &eight_bit_only, extent, VideoEncoderColorMode::TenBitPq),
+        Err(VideoEncoderError::NoSuitableFormat { .. })
+    ));
+    assert!(matches!(
+        plan_video_encoder_swapchain(&support_ok(), &eight_bit_only, extent, VideoEncoderColorMode::TenBitLog),
+        Err(VideoEncoderError::NoSuitableFormat { .. })
+    ));
+}
+
+#[test]
 fn eight_bit_sdr_selects_rgba8_srgb() {
     let formats = [
         vk::SurfaceFormatKHR {

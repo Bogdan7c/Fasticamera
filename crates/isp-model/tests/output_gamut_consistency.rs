@@ -188,6 +188,9 @@ impl WorkingModel {
         match gamut {
             DisplayGamut::Srgb => self.for_srgb.as_ref(),
             DisplayGamut::DisplayP3 => self.for_p3.as_ref(),
+            DisplayGamut::Rec2020 | DisplayGamut::AcesAp1 => {
+                unreachable!("output_gamut_consistency тестирует SDR-экран Srgb/DisplayP3")
+            }
         }
     }
 }
@@ -229,6 +232,9 @@ impl ModelUnderTest for WorkingModel {
         let other = self.base_for(match gamut {
             DisplayGamut::Srgb => DisplayGamut::DisplayP3,
             DisplayGamut::DisplayP3 => DisplayGamut::Srgb,
+            DisplayGamut::Rec2020 | DisplayGamut::AcesAp1 => {
+                unreachable!("output_gamut_consistency тестирует SDR-экран Srgb/DisplayP3")
+            }
         });
         let other_display = other.map_scene_pixel(scene_working, 1.0);
         let fit_differs = (0..3).any(|channel| (other_display[channel] - display_working[channel]).abs() > 1e-6);
@@ -320,6 +326,12 @@ macro_rules! arc_wrapper {
             }
             fn map_scene_pixel(&self, scene: [f32; 3], white: f32) -> [f32; 3] {
                 self.0.map_scene_pixel(scene, white)
+            }
+            fn map_entering_pixel(&self, entering: [f32; 3], white: f32) -> [f32; 3] {
+                self.0.map_entering_pixel(entering, white)
+            }
+            fn apply_input(&self, scene: [f32; 3]) -> [f32; 3] {
+                self.0.apply_input(scene)
             }
             fn to_output(&self, display_working: [f32; 3]) -> [f32; 3] {
                 self.0.to_output(display_working)

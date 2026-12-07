@@ -26,6 +26,9 @@ impl Chromaticity {
     /// D65 по IEC 61966-2-1 (sRGB) и SMPTE EG 432-1 (Display P3): `x = 0,3127`, `y = 0,3290`.
     pub const D65: Self = Self { x: 0.3127, y: 0.3290 };
 
+    /// Белая точка ACES (около D60, `ACESlib.Utilities_Color.ctl` / S-2016-001): `x = 0,32168`, `y = 0,33767`.
+    pub const ACES_D60: Self = Self { x: 0.32168, y: 0.33767 };
+
     /// XYZ белого с яркостью `Y = 1`: `X = x/y`, `Z = (1 − x − y)/y`.
     ///
     /// Требует `y > 0`; для `y = 0` результат нефинитен (такой цветности не бывает у света).
@@ -83,6 +86,14 @@ impl Primaries {
         white: Chromaticity::D65,
     };
 
+    /// Пространство рендеринга и логирования ACES (AP1, SMPTE S-2016-001 / `ACESlib.Utilities_Color.ctl`).
+    pub const ACES_AP1: Self = Self {
+        red: Chromaticity { x: 0.713, y: 0.293 },
+        green: Chromaticity { x: 0.165, y: 0.830 },
+        blue: Chromaticity { x: 0.128, y: 0.044 },
+        white: Chromaticity::ACES_D60,
+    };
+
     /// Матрица линейный RGB → XYZ по SMPTE RP 177 (приложение B).
     ///
     /// Столбцы — XYZ основных цветов (Y = 1), масштабированные коэффициентами
@@ -109,6 +120,8 @@ impl DisplayGamut {
         match self {
             DisplayGamut::Srgb => Primaries::SRGB,
             DisplayGamut::DisplayP3 => Primaries::DISPLAY_P3,
+            DisplayGamut::Rec2020 => Primaries::REC_2020,
+            DisplayGamut::AcesAp1 => Primaries::ACES_AP1,
         }
     }
 }

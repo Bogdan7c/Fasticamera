@@ -8,8 +8,9 @@ use crate::color::stage::{camera_rgb_to_xyz_d50, xyz_d50_to_scene_linear};
 use crate::demosaic::demosaic;
 use crate::gamut::compress_to_display_gamut;
 use crate::image::{
-    CameraMosaic, DisplayEncodedImage, DisplayLinearImage, LinearCameraRgb, RawMosaic, SceneInGamutImage,
-    SceneLinearImage, ShadingCorrectedMosaic, WhiteBalancedMosaic, WorkingDisplayImage, WorkingSceneImage, XyzD50Image,
+    CameraMosaic, DisplayEncodedImage, DisplayGamut, DisplayLinearImage, LinearCameraRgb, RawMosaic, RgbImage,
+    SceneInGamutImage, SceneLinearImage, ShadingCorrectedMosaic, WhiteBalancedMosaic, WorkingDisplayImage,
+    WorkingSceneImage, XyzD50Image, space,
 };
 use crate::lens_shading::{CropInValidArea, LensShadingOutcome, LensShadingSampling, apply_lens_shading_with};
 use crate::levels::normalize_levels;
@@ -19,6 +20,7 @@ use crate::tone::apply_tone_curve;
 use crate::tone::base::{ResolvedToneBase, WhitePolicy};
 use crate::tone::working_stage::{apply_working_base, working_display_to_output, xyz_d50_to_working_scene};
 use crate::transfer::encode_display;
+use crate::transfer_hdr::{acescct_encode, hdr_highlight_boost};
 use crate::white_balance::apply_white_balance;
 use crate::white_level::{WhiteLevelField, WhiteLevelPlane, apply_white_balance_per_point};
 
@@ -148,9 +150,22 @@ pub fn run_reference(raw: &RawMosaic, params: &IspParams) -> Result<ReferenceRun
     let scene_in_gamut = compress_to_display_gamut(&scene_linear, &params.gamut_compression);
     let toned = apply_tone_curve(&scene_in_gamut, &params.tone);
     // Вид в `W` = цвета выхода; значения вне [0, 1] после цвета вида и таблицы обрезаются (у прежней основы нет
-    // выходного сжатия охвата, которое их принимало бы).
+    // выходного сжатия охвата, которое их принимало бы). Для HDR дополнительно растягиваются света > 203 нит.
     let looked = apply_look(&toned, &params.look);
-    let display_linear = looked.map_into(looked.space(), |pixel| pixel.map(|channel| channel.clamp(0.0, 1.0)));
+    let display_linear = if let Some(hdr) = params.hdr_mapping {
+        let pixels: Vec<[f32; 3]> = looked
+            .pixels()
+            .iter()
+            .zip(scene_in_gamut.pixels().iter())
+            .map(|(&pixel, &entering)| {
+                let boost = hdr_highlight_boost(entering, hdr.scene_diffuse_white, hdr.peak_ratio);
+                pixel.map(|channel| channel.clamp(0.0, 1.0) * boost)
+            })
+            .collect();
+        RgbImage::from_stage_output(looked.size(), pixels, looked.space())
+    } else {
+        looked.map_into(looked.space(), |pixel| pixel.map(|channel| channel.clamp(0.0, 1.0)))
+    };
     let display_encoded = encode_display(&display_linear, params.output_profile.transfer());
     Ok(ReferenceRun {
         normalized: front.normalized,
@@ -179,7 +194,22 @@ pub fn run_reference_working(raw: &RawMosaic, params: &IspParams) -> Result<Work
         apply_working_base(&working_scene, &white_levels, base).ok_or(PipelineError::WhitePlaneSizeMismatch)?;
     // Вид картинки: цвет вида и таблица в Rec. 2020 после основы; значения вне [0, 1] принимает выходное сжатие.
     let working_looked = apply_look(&working_display, &params.look);
-    let display_linear = working_display_to_output(&working_looked, base);
+    let display_linear = if let Some(hdr) = params.hdr_mapping {
+        let gamut = base.output_gamut();
+        let pixels: Vec<[f32; 3]> = working_looked
+            .pixels()
+            .iter()
+            .zip(working_scene.pixels().iter())
+            .map(|(&looked, &scene_pixel)| {
+                let entering = base.apply_input(scene_pixel);
+                let boost = hdr_highlight_boost(entering, hdr.scene_diffuse_white, hdr.peak_ratio);
+                base.to_output(looked).map(|c| c * boost)
+            })
+            .collect();
+        RgbImage::from_stage_output(working_looked.size(), pixels, space::DisplayLinear { gamut })
+    } else {
+        working_display_to_output(&working_looked, base)
+    };
     let display_encoded = encode_display(&display_linear, params.output_profile.transfer());
     Ok(WorkingReferenceRun {
         front_end,
@@ -192,8 +222,25 @@ pub fn run_reference_working(raw: &RawMosaic, params: &IspParams) -> Result<Work
     })
 }
 
-/// Итог эталона для любой основы: закодированное изображение выхода.
+/// Итог эталона для любого профиля и основы: закодированное изображение выхода.
 pub fn run_reference_encoded(raw: &RawMosaic, params: &IspParams) -> Result<DisplayEncodedImage, PipelineError> {
+    if let Some(log) = &params.log_acescct {
+        // Прямой путь ACEScct LOG (VD7): без основы тона и без Look, с сохранением запаса > 1.0 (VA1).
+        let front = run_front_end(raw, params)?;
+        return Ok(front.xyz_d50.map_into(
+            space::DisplayEncoded {
+                gamut: DisplayGamut::AcesAp1,
+            },
+            |xyz| {
+                let working = log.xyz_d50_to_working.apply(xyz);
+                let ap1 = log
+                    .working_to_ap1
+                    .apply(working)
+                    .map(|channel| channel * log.exposure_scale);
+                ap1.map(acescct_encode)
+            },
+        ));
+    }
     match params.tone_base.working_stage() {
         None => run_reference(raw, params).map(|run| run.display_encoded),
         Some(_) => run_reference_working(raw, params).map(|run| run.display_encoded),

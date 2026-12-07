@@ -6,7 +6,7 @@ use gpu_vulkan::swapchain::DisplayTarget;
 use super::super::pipelines::video_chain::VideoChainSpec;
 use super::super::video_probe::{PendingEncoderFrame, VideoProbeSinkBackend};
 use super::{CameraPipelines, CameraSession, Content};
-use crate::viewfinder::{VideoProbeChainMode, VideoProbeCommandOutcome, VideoStillRequest};
+use crate::viewfinder::{VideoProbeChainMode, VideoProbeCommandOutcome, VideoStillRequest, VideoViewAssistMode};
 
 impl CameraSession {
     /// Число слотов кольца кадров, под которое настроена сессия (для дескрипторов кодера).
@@ -41,7 +41,7 @@ impl CameraSession {
                         height: stab_margin_cells.1,
                     },
                 };
-                if let Err(error) = pipelines.activate_video_chain(self.frame_slots, spec) {
+                if let Err(error) = pipelines.activate_video_chain(self.frame_slots, spec, sink.color_mode()) {
                     let _ = sink.detach();
                     return VideoProbeCommandOutcome::Rejected {
                         reason: format!("не удалось запустить видео-ISP 16b: {error}"),
@@ -75,6 +75,17 @@ impl CameraSession {
     /// Снимает паузу видеозаписи, вычитая накопленный `paused_offset_ns` из меток кодера.
     pub(in crate::vulkan_backend) fn resume_video_probe(&mut self, paused_offset_ns: i64) -> VideoProbeCommandOutcome {
         self.video_probe.resume(paused_offset_ns, &mut self.viewfinder)
+    }
+
+    /// Переключает режим экранного `View Assist` (`FlatLog` ↔ `Rec709Preview`) на лету.
+    pub(in crate::vulkan_backend) fn set_video_view_assist(
+        &mut self,
+        pipelines: &mut CameraPipelines,
+        mode: VideoViewAssistMode,
+    ) -> VideoProbeCommandOutcome {
+        pipelines.set_video_view_assist(mode);
+        self.unchanged.note_scene_changed();
+        self.video_probe.set_view_assist(mode, &mut self.viewfinder)
     }
 
     /// Запускает съёмку фото во время видеозаписи из живого `VideoFastIsp`.

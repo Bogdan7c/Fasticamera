@@ -88,7 +88,7 @@ impl VideoRecorderService for AndroidVideoRecorderService {
                 .call_method(
                     &recorder,
                     jni_str!("open"),
-                    jni_sig!("(ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;IIIIIILjava/lang/String;ZZZIIII)Ldev/fasticamera/ProductVideoSession;"),
+                    jni_sig!("(ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;IIIIIILjava/lang/String;ZIIZIIII)Ldev/fasticamera/ProductVideoSession;"),
                     &[
                         JValue::Bool(req.use_media_store),
                         JValue::Object(&display_name),
@@ -102,7 +102,8 @@ impl VideoRecorderService for AndroidVideoRecorderService {
                         JValue::Int(req.orientation_hint_degrees),
                         JValue::Object(&codec_name),
                         JValue::Bool(req.use_hevc),
-                        JValue::Bool(req.ten_bit_hlg),
+                        JValue::Int(req.color_mode_code),
+                        JValue::Int(req.hdr_peak_nits),
                         JValue::Bool(req.audio_enabled),
                         JValue::Int(req.audio_sample_rate),
                         JValue::Int(req.audio_channels),

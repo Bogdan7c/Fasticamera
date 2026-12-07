@@ -140,9 +140,10 @@ impl CameraSession {
                 cover: ColdStartCover::of_presentation(plan.presentation),
             },
         );
-        let decision = self
-            .params
-            .prepare_with_exposure_gain(lease.passport(), plan.white, exposure_gain, gamut);
+        let output_profile = self.video_probe.active_output_profile(gamut);
+        let decision =
+            self.params
+                .prepare_with_output_profile(lease.passport(), plan.white, exposure_gain, gamut, output_profile);
         self.viewfinder.note_params(&decision);
         // Упоры считаются в кэше при смене входов; на доску уходят, только если изменились.
         self.look_stops.sync(&self.params);

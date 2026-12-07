@@ -33,6 +33,103 @@ fn resolve_for(neutral: CameraNeutral, gamut: DisplayGamut) -> IspParams {
 }
 
 #[test]
+fn acescct_log_ignores_look_and_tone_base_while_preserving_wb_shading_and_ae() {
+    use crate::cfa::BayerPattern;
+    use crate::image::RawMosaic;
+    use crate::look::LookControls;
+    use crate::look::lut::LookLut;
+    use crate::look::model::LookModelSettings;
+    use crate::pipeline::run_reference_encoded;
+    use crate::tone::aces::AcesSettings;
+    use crate::tone::agx_settings::AgxSettings;
+    use crate::tone::base::ToneBase;
+    use crate::tone::filmic::FilmicSettings;
+    use look_contract::{ColorWheel, ColorWheels, LookKnob, LookSettings, WheelPush};
+
+    let sensor = calibrated_sensor();
+    let frame = FrameInputs::from_capture_hints(&sensor, &CaptureColorHints::default()).unwrap();
+    let neutral = lamp_neutral();
+    let raw_samples: Vec<u16> = (0..(16 * 16)).map(|i| 100 + (i as u16 * 3)).collect();
+    let raw = RawMosaic::new(PixelSize::new(16, 16), BayerPattern::BGGR, raw_samples).unwrap();
+
+    let base_controls = ProcessingControls::with_defaults(neutral, DemosaicMethod::Quality, DisplayGamut::Srgb)
+        .with_output_profile(OutputProfile::log_acescct_ap1());
+    let base_params = IspParams::resolve(&sensor, &frame, &base_controls).unwrap();
+    let base_out = run_reference_encoded(&raw, &base_params).unwrap();
+
+    // Максимально выкрученный Look + разные основы тона обязаны давать побитово 0/0/0 diff.
+    let k = |v: f32| LookKnob::new(v).unwrap();
+    let extreme_look_settings = LookSettings {
+        contrast: k(1.0),
+        midtones: k(-1.0),
+        shadows: k(1.0),
+        highlights: k(-1.0),
+        saturation: k(1.0),
+        vibrance: k(-1.0),
+        warmth: k(1.0),
+        tint: k(-1.0),
+        wheels: ColorWheels {
+            lift: ColorWheel {
+                push: WheelPush::clamped_to_circle(0.9, -0.2).unwrap(),
+                ring: k(0.8),
+            },
+            ..ColorWheels::NEUTRAL
+        },
+        ..LookSettings::NEUTRAL
+    };
+    let identity_lut = LookLut::new(2, vec![[1.0, 0.0, 0.0]; 8], 16).unwrap();
+    let extreme_look =
+        LookControls::new(extreme_look_settings, Arc::new(LookModelSettings::default())).with_lut(identity_lut);
+
+    for tone_base in [
+        ToneBase::Agx(AgxSettings::default()),
+        ToneBase::Aces(AcesSettings::default()),
+        ToneBase::Filmic(FilmicSettings::default()),
+        ToneBase::Legacy,
+    ] {
+        let mut tweaked = base_controls.clone().with_look(extreme_look.clone());
+        tweaked.tone_base = tone_base;
+        let params = IspParams::resolve(&sensor, &frame, &tweaked).unwrap();
+        assert_eq!(
+            params, base_params,
+            "VD7: Look/ToneBase не должны менять IspParams в LOG"
+        );
+        let out = run_reference_encoded(&raw, &params).unwrap();
+        assert_eq!(
+            out.pixels(),
+            base_out.pixels(),
+            "VD7: выход ACEScct LOG обязан быть побитово идентичен для {tone_base:?}"
+        );
+    }
+
+    // При этом ББ и виньетирование обязаны менять выход, а веса AE остаются как в SDR.
+    let sdr_params = IspParams::resolve(
+        &sensor,
+        &frame,
+        &ProcessingControls::with_defaults(neutral, DemosaicMethod::Quality, DisplayGamut::Srgb),
+    )
+    .unwrap();
+    assert_eq!(
+        base_params.metering_weights, sdr_params.metering_weights,
+        "A3: веса AE неизменны"
+    );
+
+    let mut wb_changed = base_controls.clone();
+    wb_changed.white_balance = CameraNeutral::new([0.46, 1.0, 0.68]).unwrap();
+    let wb_out = run_reference_encoded(&raw, &IspParams::resolve(&sensor, &frame, &wb_changed).unwrap()).unwrap();
+    assert_ne!(wb_out.pixels(), base_out.pixels(), "смена ББ должна менять выход LOG");
+
+    let mut no_shading = base_controls;
+    no_shading.lens_shading = LensShadingControl::Disabled;
+    let ns_out = run_reference_encoded(&raw, &IspParams::resolve(&sensor, &frame, &no_shading).unwrap()).unwrap();
+    assert_ne!(
+        ns_out.pixels(),
+        base_out.pixels(),
+        "отключение виньетирования должно менять выход LOG"
+    );
+}
+
+#[test]
 fn balanced_gray_maps_to_d50_white_with_luminance_equal_to_input() {
     let params = resolve_for(lamp_neutral(), DisplayGamut::DisplayP3);
     let gray = 0.4_f32;

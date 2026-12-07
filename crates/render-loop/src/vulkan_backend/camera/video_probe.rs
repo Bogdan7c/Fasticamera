@@ -24,20 +24,23 @@ use gpu_vulkan::source_window::SourceWindow;
 use gpu_vulkan::storage_image::SampledImageView;
 use gpu_vulkan::swapchain::{DisplayTarget, PresentationSurface};
 use gpu_vulkan::video_encoder_target::{
-    AcquiredEncoderImage, VideoEncoderAcquire, VideoEncoderAttachError, VideoEncoderColorMode, VideoEncoderDetachError,
-    VideoEncoderError, VideoEncoderSurfaceTarget,
+    AcquiredEncoderImage, VideoEncoderAcquire, VideoEncoderAttachError, VideoEncoderDetachError, VideoEncoderError,
+    VideoEncoderSurfaceTarget,
 };
+use isp_model::image::DisplayGamut;
+use isp_model::output::OutputProfile;
 use shell_contract::surface::NativeSurface;
 use shell_contract::video_probe::VideoProbeDropReason;
 
 use super::pipelines::CameraPipelines;
 use super::pipelines::video_chain::{VideoChainSpec, VideoChainTelemetry};
+use super::video_color_view::{encoder_color_mode, output_profile_for_video_mode};
 use super::video_still::VideoStillCapturer;
 use super::viewfinder_stats::ViewfinderStats;
 use crate::viewfinder::{
     AwbFrameIdentity, VideoDenoiseProfile, VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommandOutcome,
     VideoProbeDropEvent, VideoProbeSinkDiagnostics, VideoProbeSubmittedStamp, VideoProbeTargetExtent,
-    VideoStillRequest,
+    VideoStillRequest, VideoViewAssistMode,
 };
 
 const LOG_TARGET: &str = "fasticamera::render::video_probe";
@@ -87,10 +90,7 @@ impl VulkanVideoEncoderSink {
         color_mode: VideoProbeColorMode,
         frame_slots: usize,
     ) -> Result<Box<dyn VideoProbeSinkBackend>, VideoProbeCommandOutcome> {
-        let gpu_mode = match color_mode {
-            VideoProbeColorMode::Hlg10 => VideoEncoderColorMode::TenBitHlg,
-            VideoProbeColorMode::Sdr8 => VideoEncoderColorMode::EightBitSdr,
-        };
+        let gpu_mode = encoder_color_mode(color_mode);
         let target_extent = vk::Extent2D {
             width: extent.width,
             height: extent.height,
@@ -209,6 +209,7 @@ pub(super) struct VideoProbeStats {
     video_isp_gpu_us_last: Option<u64>,
     paused: bool,
     paused_offset_ns: i64,
+    view_assist: VideoViewAssistMode,
 }
 
 impl VideoProbeStats {
@@ -257,6 +258,10 @@ impl VideoProbeStats {
     pub(super) fn note_pause_state(&mut self, paused: bool, paused_offset_ns: i64) {
         self.paused = paused;
         self.paused_offset_ns = paused_offset_ns;
+    }
+
+    pub(super) fn note_view_assist(&mut self, view_assist: VideoViewAssistMode) {
+        self.view_assist = view_assist;
     }
 
     pub(super) fn note_submitted(&mut self, present_id: u32, sensor_timestamp_ns: i64) {
@@ -326,6 +331,7 @@ impl VideoProbeStats {
             video_isp_gpu_us_last: self.video_isp_gpu_us_last,
             paused: self.paused,
             paused_offset_ns: self.paused_offset_ns,
+            view_assist: self.view_assist,
         }
     }
 }
@@ -366,6 +372,24 @@ impl VideoProbeController {
     /// Спецификация активной единой видеоцепочки `16b`, если она включена для текущего приёмника.
     pub(super) fn active_chain_spec(&self) -> Option<VideoChainSpec> {
         self.active_chain_spec
+    }
+
+    /// Профиль выхода `IspParams` / `VideoFastIsp` для активного видеопотока (`SDR` вне единой цепочки `16b`).
+    pub(super) fn active_output_profile(&self, display_gamut: DisplayGamut) -> OutputProfile {
+        let active_mode = self
+            .active_chain_spec
+            .and(self.sink.as_ref().map(|sink| sink.color_mode()));
+        output_profile_for_video_mode(active_mode, display_gamut)
+    }
+
+    /// Переключает экранный режим `View Assist` без сброса активной видеозаписи.
+    pub(super) fn set_view_assist(
+        &mut self,
+        mode: VideoViewAssistMode,
+        stats: &mut ViewfinderStats,
+    ) -> VideoProbeCommandOutcome {
+        stats.video_probe_mut().note_view_assist(mode);
+        VideoProbeCommandOutcome::Applied
     }
 
     /// Готов ли приёмник принимать новые кадры видоискателя (активен, не сломан и не на паузе).

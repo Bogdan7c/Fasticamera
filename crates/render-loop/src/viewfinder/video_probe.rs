@@ -17,11 +17,40 @@ use super::video_still::VideoStillRequest;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VideoProbeColorMode {
-    /// 10 бит HLG (`VK_FORMAT_A2B10G10R10_UNORM_PACK32` / HLG).
+    /// 10 бит HLG (`VK_FORMAT_A2B10G10R10_UNORM_PACK32` / HLG BT.2020).
     #[default]
     Hlg10,
-    /// 8 бит SDR (`R8G8B8A8_UNORM`).
+    /// 10 бит HDR10 PQ (`VK_FORMAT_A2B10G10R10_UNORM_PACK32` / SMPTE ST 2084 BT.2020).
+    Pq10 {
+        /// Номинальный пик HDR в нитах (обычно `1000`).
+        nominal_peak_nits: u16,
+    },
+    /// 10 бит LOG ACEScct (Academy S-2016-001, AP1 D60).
+    LogAcescct10,
+    /// 8 бит SDR (`R8G8B8A8_UNORM` / BT.709).
     Sdr8,
+}
+
+/// Режим экранного `View Assist` во время записи видео (`A1`, без второго прохода ISP).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoViewAssistMode {
+    /// Плоский лог без кривой (по умолчанию для `ACEScct` LOG).
+    #[default]
+    FlatLog,
+    /// Нейтральное кино-превью в `sRGB` / `Display P3` поверх одного `VideoOutputImage`.
+    Rec709Preview,
+}
+
+/// Задел настроек экранных ассистентов `VA6` поверх `ImageCompositor`.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct VideoAssistantOverlayConfig {
+    /// Порог «зебры» по яркости сигнала (`0.0..=1.0`, `None` — выключена).
+    pub zebra_threshold: Option<f32>,
+    /// Ложные цвета экспозиции (`VA6`).
+    pub false_color: bool,
+    /// Подсветка резкости (`VA6`).
+    pub focus_peaking: bool,
 }
 
 /// Целевой размер буфера видеокодера (обычно 3840×2160 или 1920×1080).
@@ -85,6 +114,8 @@ pub enum VideoProbeCommand {
     Pause,
     /// Снять паузу и вычитать накопленную длительность пауз `paused_offset_ns` из `desiredPresentTime`.
     Resume { paused_offset_ns: i64 },
+    /// Сменить экранный `View Assist` на лету без остановки записи и без второго прохода ISP.
+    SetViewAssist(VideoViewAssistMode),
     /// Снять фото из активного `VideoFastIsp` без остановки записи и без смены режима сенсора.
     CaptureVideoStill(VideoStillRequest),
 }
@@ -96,6 +127,7 @@ pub enum VideoProbeCommandKind {
     Detach,
     Pause,
     Resume,
+    SetViewAssist,
     CaptureVideoStill,
 }
 
@@ -107,6 +139,7 @@ impl VideoProbeCommand {
             Self::Detach => VideoProbeCommandKind::Detach,
             Self::Pause => VideoProbeCommandKind::Pause,
             Self::Resume { .. } => VideoProbeCommandKind::Resume,
+            Self::SetViewAssist(_) => VideoProbeCommandKind::SetViewAssist,
             Self::CaptureVideoStill(_) => VideoProbeCommandKind::CaptureVideoStill,
         }
     }
@@ -131,9 +164,11 @@ impl VideoProbeCommand {
                     reason: reason.to_owned(),
                 }
             }
-            Self::Attach(_) | Self::Pause | Self::Resume { .. } => VideoProbeCommandOutcome::Rejected {
-                reason: reason.to_owned(),
-            },
+            Self::Attach(_) | Self::Pause | Self::Resume { .. } | Self::SetViewAssist(_) => {
+                VideoProbeCommandOutcome::Rejected {
+                    reason: reason.to_owned(),
+                }
+            }
         }
     }
 }
@@ -255,4 +290,6 @@ pub struct VideoProbeSinkDiagnostics {
     pub unified_frames_rendered: u64,
     /// Последнее измеренное GPU-время `VideoFastIsp` (в микросекундах).
     pub video_isp_gpu_us_last: Option<u64>,
+    /// Текущий режим экранного `View Assist` (`FlatLog` или `Rec709Preview`).
+    pub view_assist: VideoViewAssistMode,
 }

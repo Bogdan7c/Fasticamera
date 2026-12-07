@@ -12,6 +12,10 @@ use crate::test_pattern::SurfaceTransform;
 pub enum VideoEncoderColorMode {
     /// 10 бит HLG (`A2B10G10R10`/`A2R10G10B10` + `HDR10_HLG_EXT`, запасной `SRGB_NONLINEAR`).
     TenBitHlg,
+    /// 10 бит HDR10 PQ (`A2B10G10R10`/`A2R10G10B10` + `HDR10_ST2084_EXT`, запасной `SRGB_NONLINEAR`).
+    TenBitPq,
+    /// 10 бит LOG ACEScct (`A2B10G10R10`/`A2R10G10B10` + `SRGB_NONLINEAR`, без HDR-флагов).
+    TenBitLog,
     /// 8 бит SDR (`R8G8B8A8_UNORM`/`B8G8R8A8_UNORM` + `SRGB_NONLINEAR`).
     EightBitSdr,
 }
@@ -117,17 +121,15 @@ fn select_surface_format(
     mode: VideoEncoderColorMode,
 ) -> Option<vk::SurfaceFormatKHR> {
     match mode {
-        VideoEncoderColorMode::TenBitHlg => {
-            let color_spaces = [vk::ColorSpaceKHR::HDR10_HLG_EXT, vk::ColorSpaceKHR::SRGB_NONLINEAR];
-            for cs in color_spaces {
-                for fmt in TEN_BIT_FORMATS {
-                    if let Some(found) = formats.iter().copied().find(|f| f.format == fmt && f.color_space == cs) {
-                        return Some(found);
-                    }
-                }
-            }
-            None
-        }
+        VideoEncoderColorMode::TenBitHlg => select_ten_bit(
+            formats,
+            &[vk::ColorSpaceKHR::HDR10_HLG_EXT, vk::ColorSpaceKHR::SRGB_NONLINEAR],
+        ),
+        VideoEncoderColorMode::TenBitPq => select_ten_bit(
+            formats,
+            &[vk::ColorSpaceKHR::HDR10_ST2084_EXT, vk::ColorSpaceKHR::SRGB_NONLINEAR],
+        ),
+        VideoEncoderColorMode::TenBitLog => select_ten_bit(formats, &[vk::ColorSpaceKHR::SRGB_NONLINEAR]),
         VideoEncoderColorMode::EightBitSdr => {
             for fmt in EIGHT_BIT_FORMATS {
                 if let Some(found) = formats
@@ -141,6 +143,20 @@ fn select_surface_format(
             None
         }
     }
+}
+
+fn select_ten_bit(
+    formats: &[vk::SurfaceFormatKHR],
+    color_spaces: &[vk::ColorSpaceKHR],
+) -> Option<vk::SurfaceFormatKHR> {
+    for &cs in color_spaces {
+        for fmt in TEN_BIT_FORMATS {
+            if let Some(found) = formats.iter().copied().find(|f| f.format == fmt && f.color_space == cs) {
+                return Some(found);
+            }
+        }
+    }
+    None
 }
 
 fn check_extent(support: &SurfaceSupport, extent: vk::Extent2D) -> Result<(), VideoEncoderError> {

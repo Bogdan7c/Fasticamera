@@ -51,6 +51,7 @@ mod statistics_schedule;
 mod still;
 mod submissions;
 mod ui_state;
+mod video_color_view;
 mod video_probe;
 mod video_still;
 mod viewfinder_stats;

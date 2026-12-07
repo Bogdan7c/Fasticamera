@@ -217,7 +217,9 @@ impl<S: Copy> Mosaic<S> {
     }
 }
 
-/// Гамма (основные цвета) экрана или файла на выходе. Белая точка у обеих — D65.
+/// Гамма (основные цвета) экрана или файла на выходе.
+///
+/// Для `Srgb`, `DisplayP3` и `Rec2020` белая точка — D65; для `AcesAp1` — ACES D60 (`ACES_D60`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DisplayGamut {
@@ -225,6 +227,10 @@ pub enum DisplayGamut {
     Srgb,
     /// Display P3 (основные цвета DCI-P3, белый D65) — экран телефона и HEIF у iPhone.
     DisplayP3,
+    /// ITU-R BT.2020 (D65) — целевое пространство 10-битного HDR-видео (`HLG` и `PQ`).
+    Rec2020,
+    /// Academy AP1 (D60) — целевое пространство 10-битного `ACEScct` LOG-видео.
+    AcesAp1,
 }
 
 /// Пространства цветных изображений. Значения, а не только маркеры: у пространств экрана

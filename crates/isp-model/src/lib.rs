@@ -113,5 +113,7 @@ pub mod test_patterns;
 mod test_support;
 pub mod tone;
 pub mod transfer;
+pub mod transfer_hdr;
+pub mod view_assist;
 pub mod white_balance;
 pub mod white_level;

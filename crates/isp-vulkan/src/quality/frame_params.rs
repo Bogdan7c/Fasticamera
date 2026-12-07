@@ -7,6 +7,7 @@
 
 use isp_model::cfa::BayerPattern;
 use isp_model::demosaic::DemosaicMethod;
+use isp_model::output::{OutputBitDepth, OutputRendering, OutputTransfer, UnsupportedOutputProfile};
 use isp_model::params::{CURRENT_ISP_PARAMS_VERSION, IspParams};
 use isp_model::tone::base::WhitePolicy;
 
@@ -89,7 +90,7 @@ fn white_policy_word(policy: WhitePolicy) -> u32 {
     }
 }
 
-/// Проверяет, что параметры подходят качественному конвейеру.
+/// Проверяет, что параметры подходят качественному SDR-конвейеру (снимок и стенд).
 pub(crate) fn check_supported(params: &IspParams) -> Result<(), QualityError> {
     if params.version != CURRENT_ISP_PARAMS_VERSION {
         return Err(QualityError::UnsupportedParams {
@@ -107,8 +108,13 @@ pub(crate) fn check_supported(params: &IspParams) -> Result<(), QualityError> {
             ),
         });
     }
-    // Профиль выхода, который GPU не считает (Log, HDR), — отказ ДО записи, а не молчаливый sRGB; проверку делят
-    // стенд и снимок.
+    // Качественный конвейер снимка считает только SDR 8-бит; HDR и LOG идут через VideoFastIsp.
+    if params.output_profile.rendering() != OutputRendering::DisplayReferredSdr {
+        return Err(UnsupportedOutputProfile::Rendering(params.output_profile.rendering()).into());
+    }
+    if params.output_profile.bit_depth() != OutputBitDepth::Eight {
+        return Err(UnsupportedOutputProfile::BitDepth(params.output_profile.bit_depth()).into());
+    }
     params.output_profile.check_supported()?;
     Ok(())
 }
@@ -157,7 +163,39 @@ pub(crate) fn frame_parameter_bytes_for_video(
     bytes
 }
 
-/// Собирает байты блока. Параметры должны пройти [`check_supported`].
+/// Код профиля выхода в слове `frame.white_policy.y` для шейдеров видео-ISP:
+/// `0` — SDR, `1` — HLG10, `2` — PQ10, `3` — ACEScct10.
+pub(crate) fn output_mode_words(params: &IspParams) -> [u32; 3] {
+    match params.output_profile.transfer() {
+        OutputTransfer::Srgb => [0, 0, 0],
+        OutputTransfer::HlgBt2100 => {
+            let hdr = params.hdr_mapping.unwrap_or(isp_model::params::HdrMappingParams {
+                scene_diffuse_white: 0.075 / 0.18,
+                peak_ratio: 1000.0 / 203.0,
+                nominal_peak_nits: 1000,
+            });
+            [1, hdr.peak_ratio.to_bits(), hdr.scene_diffuse_white.to_bits()]
+        }
+        OutputTransfer::PqSt2084 { .. } => {
+            let hdr = params.hdr_mapping.unwrap_or(isp_model::params::HdrMappingParams {
+                scene_diffuse_white: 0.075 / 0.18,
+                peak_ratio: 1000.0 / 203.0,
+                nominal_peak_nits: 1000,
+            });
+            [2, hdr.peak_ratio.to_bits(), hdr.scene_diffuse_white.to_bits()]
+        }
+        OutputTransfer::Acescct => {
+            let exposure_scale = params
+                .log_acescct
+                .map_or(0.18 / isp_model::params::ACESCCT_SCENE_MIDDLE_GRAY, |log| {
+                    log.exposure_scale
+                });
+            [3, exposure_scale.to_bits(), 0]
+        }
+    }
+}
+
+/// Собирает байты блока. Параметры должны пройти [`check_supported`] или [`check_video_supported`].
 pub(crate) fn frame_parameter_bytes(
     params: &IspParams,
     source: SourceAddressing,
@@ -170,7 +208,11 @@ pub(crate) fn frame_parameter_bytes(
         [source.left, source.top, source.row_stride_bytes, 0],
     );
 
-    put_u32(offset::WHITE_POLICY, [white_policy_word(params.white_policy), 0, 0, 0]);
+    let [out_mode, out_p1, out_p2] = output_mode_words(params);
+    put_u32(
+        offset::WHITE_POLICY,
+        [white_policy_word(params.white_policy), out_mode, out_p1, out_p2],
+    );
     put_u32(offset::OUTPUT_ORIGIN, [output_origin.left, output_origin.top, 0, 0]);
 
     let gains = params.white_balance.as_array();

@@ -378,6 +378,12 @@ impl RenderControl for FakeRender {
                     vf.video_probe.paused_offset_ns = paused_offset_ns;
                 }
             }
+            VideoProbeCommand::SetViewAssist(mode) => {
+                self.log.log(format!("render:view_assist:{mode:?}"));
+                if let Some(vf) = status.backend.viewfinder.as_mut() {
+                    vf.video_probe.view_assist = mode;
+                }
+            }
             VideoProbeCommand::CaptureVideoStill(req) => {
                 self.log.log("render:capture_still");
                 let kind_out = match req.format {

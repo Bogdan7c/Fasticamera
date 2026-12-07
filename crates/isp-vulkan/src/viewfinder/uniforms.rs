@@ -29,6 +29,7 @@ use gpu_vulkan::swapchain::DisplayColorSpace;
 use isp_model::cfa::{CfaCell, RgbChannel};
 use isp_model::demosaic::DemosaicMethod;
 use isp_model::image::DisplayGamut;
+use isp_model::output::{OutputBitDepth, OutputRendering, UnsupportedOutputProfile};
 use isp_model::params::{CURRENT_ISP_PARAMS_VERSION, IspParams};
 use isp_model::statistics::AwbStatisticsSettings;
 use isp_model::white_balance::SENSOR_CLIP_LEVEL;
@@ -73,7 +74,13 @@ pub(crate) fn check_params(params: &IspParams, display: DisplayColorSpace) -> Re
             display,
         });
     }
-    // Профиль выхода, который GPU не считает (Log, HDR), — отказ кадра ДО записи, а не молчаливый sRGB.
+    // Видоискатель считает только SDR 8-бит (HLG/PQ/ACEScct живут в VideoFastIsp).
+    if params.output_profile.rendering() != OutputRendering::DisplayReferredSdr {
+        return Err(UnsupportedOutputProfile::Rendering(params.output_profile.rendering()).into());
+    }
+    if params.output_profile.bit_depth() != OutputBitDepth::Eight {
+        return Err(UnsupportedOutputProfile::BitDepth(params.output_profile.bit_depth()).into());
+    }
     params.output_profile.check_supported()?;
     Ok(())
 }

@@ -59,10 +59,61 @@ def check_video_record_core(result: dict) -> list[str]:
             )
         if after_outcome == "suppressed_by_recording":
             problems.append("haptic_after_stop остался 'suppressed_by_recording' после остановки записи")
+    elif kind == "video-color-profiles":
+        total = report.get("clips_total")
+        passed = report.get("clips_passed")
+        failed = report.get("clips_failed")
+        if total != 4 or passed != 4 or failed != 0:
+            problems.append(
+                f"профили цвета: total={total!r}, passed={passed!r}, failed={failed!r} (ожидалось 4/4/0)"
+            )
+        if report.get("view_assist_verified") is not True:
+            problems.append(f"view_assist_verified={report.get('view_assist_verified')!r}, ожидалось True")
     else:
         problems.append(f"неизвестный kind={kind!r}")
 
     return problems
+
+
+def check_video_color_profiles(result: dict) -> list[str]:
+    """Проверяет сводку сценария ``video-color-profiles`` (сессия 03)."""
+    problems, report = _report_problem(result)
+    if problems:
+        return problems
+    violations = report.get("violations")
+    if isinstance(violations, list) and violations:
+        problems.append(f"нарушения сценария video-color-profiles: {violations!r}")
+    cpu_copies = report.get("cpu_video_frame_copies")
+    if cpu_copies != 0:
+        problems.append(f"cpu_video_frame_copies={cpu_copies!r}, ожидалось 0")
+    total = report.get("clips_total")
+    passed = report.get("clips_passed")
+    failed = report.get("clips_failed")
+    if total != 4 or passed != 4 or failed != 0:
+        problems.append(f"клипы профилей цвета: total={total!r}, passed={passed!r}, failed={failed!r} (ожидалось 4/4/0)")
+    if report.get("view_assist_verified") is not True:
+        problems.append(f"view_assist_verified={report.get('view_assist_verified')!r}, ожидалось True")
+    return problems
+
+
+def video_color_profiles_notes(result: dict) -> list[str]:
+    """Человекочитаемая сводка результата ``video-color-profiles``."""
+    report = result.get("report")
+    if not isinstance(report, dict):
+        return []
+    notes = [
+        f"video-color-profiles: clips={report.get('clips_passed')}/{report.get('clips_total')}, "
+        f"view_assist_verified={report.get('view_assist_verified')}, "
+        f"cpu_copies={report.get('cpu_video_frame_copies')}"
+    ]
+    for clip in report.get("clips") or []:
+        if isinstance(clip, dict):
+            notes.append(
+                f"  {clip.get('label')}: color={clip.get('color')}, assist={clip.get('view_assist')}, "
+                f"frames={clip.get('encoded_video_frames')}, bytes={clip.get('file_size_bytes')}, "
+                f"path={clip.get('file_path')}"
+            )
+    return notes
 
 
 def video_record_core_notes(result: dict) -> list[str]:

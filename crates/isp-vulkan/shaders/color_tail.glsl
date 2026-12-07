@@ -145,10 +145,124 @@ vec3 color_tail_encode_srgb(vec3 display_linear) {
 
 // Кодирование выхода по профилю (isp-model `output::OutputTransfer::encode`) — ЕДИНСТВЕННАЯ точка выбора кривой
 // выхода (решение 184). Сейчас профиль один — sRGB (одна кривая для sRGB и Display P3); Log и HDR из плана `video`
-// появятся здесь веткой по числу кривой из uniform (или константой специализации), а не правкой вызывающих.
+// подключаются через `color_tail_encode_profile`, не меняя SDR-ветку `color_tail_encode_output`.
 // Таблица вида (`look_stage.glsl`) кодирует sRGB-кривой НЕЗАВИСИМО от профиля: её домен — свойство вида, а не выхода.
 vec3 color_tail_encode_output(vec3 display_linear) {
     return color_tail_encode_srgb(display_linear);
+}
+
+// ===== HDR HLG (ITU-R BT.2100), PQ (SMPTE ST 2084) и Academy ACEScct (S-2016-001) ==============
+// Зеркало `crates/isp-model/src/transfer_hdr.rs`.
+
+const uint OUTPUT_MODE_SDR = 0u;
+const uint OUTPUT_MODE_HLG = 1u;
+const uint OUTPUT_MODE_PQ = 2u;
+const uint OUTPUT_MODE_ACESCCT = 3u;
+
+const float HDR_DIFFUSE_WHITE_NITS = 203.0;
+const float HLG_A = 0.17883277;
+const float HLG_B = 1.0 - 4.0 * HLG_A;
+const float HLG_C = 0.55991073;
+const float HLG_BRANCH_LIMIT = 1.0 / 12.0;
+const float HLG_INV_SYSTEM_GAMMA = 1.0 / 1.2;
+
+const float PQ_M1 = 2610.0 / 16384.0;
+const float PQ_M2 = (2523.0 / 4096.0) * 128.0;
+const float PQ_C1 = 3424.0 / 4096.0;
+const float PQ_C2 = (2413.0 / 4096.0) * 32.0;
+const float PQ_C3 = (2392.0 / 4096.0) * 32.0;
+const float PQ_PEAK_NITS = 10000.0;
+
+const float ACESCCT_CUT_LINEAR = 0.0078125;
+const float ACESCCT_SLOPE = 10.540238;
+const float ACESCCT_INTERCEPT = 0.07290553;
+const float ACESCCT_LOG_OFFSET = 9.72;
+const float ACESCCT_LOG_SCALE = 17.52;
+
+float color_tail_hlg_oetf(float scene_e) {
+    if (isnan(scene_e) || scene_e <= 0.0) {
+        return 0.0;
+    }
+    float e = min(scene_e, 1.0);
+    if (e <= HLG_BRANCH_LIMIT) {
+        return sqrt(3.0 * e);
+    }
+    return clamp(HLG_A * log(12.0 * e - HLG_B) + HLG_C, 0.0, 1.0);
+}
+
+float color_tail_hdr_hlg_encode(float linear_rel_diffuse_white) {
+    if (isnan(linear_rel_diffuse_white) || linear_rel_diffuse_white <= 0.0) {
+        return 0.0;
+    }
+    float display_norm = clamp(linear_rel_diffuse_white * (HDR_DIFFUSE_WHITE_NITS / 1000.0), 0.0, 1.0);
+    float scene_e = pow(display_norm, HLG_INV_SYSTEM_GAMMA);
+    return color_tail_hlg_oetf(scene_e);
+}
+
+float color_tail_pq_encode_nits(float nits) {
+    if (isnan(nits) || nits <= 0.0) {
+        return 0.0;
+    }
+    float y = clamp(nits / PQ_PEAK_NITS, 0.0, 1.0);
+    float ym = pow(y, PQ_M1);
+    return clamp(pow((PQ_C1 + PQ_C2 * ym) / (1.0 + PQ_C3 * ym), PQ_M2), 0.0, 1.0);
+}
+
+float color_tail_hdr_pq_encode(float linear_rel_diffuse_white, float peak_ratio) {
+    if (isnan(linear_rel_diffuse_white) || linear_rel_diffuse_white <= 0.0) {
+        return 0.0;
+    }
+    float clamped_rel = clamp(linear_rel_diffuse_white, 0.0, max(peak_ratio, 1.0));
+    return color_tail_pq_encode_nits(clamped_rel * HDR_DIFFUSE_WHITE_NITS);
+}
+
+float color_tail_acescct_encode(float linear_ap1) {
+    if (isnan(linear_ap1)) {
+        return 0.0;
+    }
+    float encoded = (linear_ap1 <= ACESCCT_CUT_LINEAR)
+        ? (ACESCCT_SLOPE * linear_ap1 + ACESCCT_INTERCEPT)
+        : ((log2(linear_ap1) + ACESCCT_LOG_OFFSET) / ACESCCT_LOG_SCALE);
+    return clamp(encoded, 0.0, 1.0);
+}
+
+vec3 color_tail_acescct_encode_vec3(vec3 linear_ap1) {
+    return vec3(
+        color_tail_acescct_encode(linear_ap1.r),
+        color_tail_acescct_encode(linear_ap1.g),
+        color_tail_acescct_encode(linear_ap1.b));
+}
+
+// Расширение светов HDR (BT.2408 + VA1 > 1.0): до диффузного белого = 1.0, выше — плавно до peak_ratio.
+float color_tail_hdr_boost(vec3 entering_working, float scene_diffuse_white, float peak_ratio) {
+    if (peak_ratio <= 1.0 || scene_diffuse_white <= 0.0) {
+        return 1.0;
+    }
+    float y_scene = max(
+        0.2627 * entering_working.r + 0.6780 * entering_working.g + 0.0593 * entering_working.b,
+        0.0);
+    if (isnan(y_scene) || y_scene <= scene_diffuse_white) {
+        return 1.0;
+    }
+    float excess = y_scene / scene_diffuse_white - 1.0;
+    float headroom = peak_ratio - 1.0;
+    return 1.0 + headroom * (excess / (excess + headroom));
+}
+
+vec3 color_tail_encode_profile(vec3 display_linear, uint output_mode, float peak_ratio) {
+    if (output_mode == OUTPUT_MODE_HLG) {
+        return vec3(
+            color_tail_hdr_hlg_encode(display_linear.r),
+            color_tail_hdr_hlg_encode(display_linear.g),
+            color_tail_hdr_hlg_encode(display_linear.b));
+    }
+    if (output_mode == OUTPUT_MODE_PQ) {
+        return vec3(
+            color_tail_hdr_pq_encode(display_linear.r, peak_ratio),
+            color_tail_hdr_pq_encode(display_linear.g, peak_ratio),
+            color_tail_hdr_pq_encode(display_linear.b, peak_ratio));
+    }
+    return color_tail_encode_output(display_linear);
 }
 
 #endif

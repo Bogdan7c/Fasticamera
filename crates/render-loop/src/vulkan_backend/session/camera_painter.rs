@@ -130,6 +130,7 @@ impl super::AttachedDisplay {
             crate::viewfinder::VideoProbeCommand::Resume { paused_offset_ns } => {
                 session.resume_video_probe(paused_offset_ns)
             }
+            crate::viewfinder::VideoProbeCommand::SetViewAssist(mode) => session.set_video_view_assist(pipelines, mode),
             crate::viewfinder::VideoProbeCommand::CaptureVideoStill(request) => {
                 session.capture_video_still(pipelines, request)
             }

@@ -117,6 +117,7 @@ mod three_a_steps_bracket;
 mod three_a_steps_exposure;
 mod three_a_steps_focus;
 mod three_a_verdict;
+mod video_color_profiles;
 mod video_headroom;
 mod video_headroom_report;
 mod video_probe;
@@ -173,6 +174,7 @@ pub use standby::StandbyScenario;
 pub use standby_config::{StandbyScenarioConfig, StandbyScenarioConfigError};
 pub use stream::CameraStreamScenario;
 pub use three_a::ThreeAScenario;
+pub use video_color_profiles::VideoColorProfilesScenario;
 pub use video_headroom::VideoHeadroomScenario;
 pub use video_probe::VideoProbeScenario;
 pub use video_record_core::{VideoRecordCoreKind, VideoRecordCoreScenario};
@@ -215,6 +217,8 @@ pub enum CameraScenario {
     VideoRecordInterrupt,
     /// `video-record-sound-check`: проверка звука старта/стопа и тихой хаптики (сессия 02).
     VideoRecordSoundCheck,
+    /// `video-color-profiles`: 4K60 HLG10, PQ10 и ACEScct10 (FlatLog + Rec709Preview View Assist, сессия 03).
+    VideoColorProfiles,
     /// `glass`: стекло поверх живого видоискателя, GPU-время UI и пропуски кадров (сессия 11).
     Glass,
     /// `screen`: экран камеры iOS, касания по плану скрипта, доказательство «тап дошёл до HAL» (сессия 12).
@@ -259,6 +263,7 @@ impl CameraScenario {
             CameraScenario::VideoRecordPauseStill,
             CameraScenario::VideoRecordInterrupt,
             CameraScenario::VideoRecordSoundCheck,
+            CameraScenario::VideoColorProfiles,
             CameraScenario::ThreeA,
             CameraScenario::AeTrace,
             CameraScenario::Glass,
@@ -297,6 +302,7 @@ impl CameraScenario {
             CameraScenario::VideoRecordPauseStill => "video-record-pause-still",
             CameraScenario::VideoRecordInterrupt => "video-record-interrupt",
             CameraScenario::VideoRecordSoundCheck => "video-record-sound-check",
+            CameraScenario::VideoColorProfiles => "video-color-profiles",
             CameraScenario::ThreeA => "3a",
             CameraScenario::AeTrace => "ae-trace",
             CameraScenario::Glass => "glass",
@@ -336,6 +342,7 @@ impl CameraScenario {
             CameraScenario::VideoRecordSoundCheck => {
                 Box::new(VideoRecordCoreScenario::new(VideoRecordCoreKind::SoundCheck))
             }
+            CameraScenario::VideoColorProfiles => Box::new(VideoColorProfilesScenario::new()),
             CameraScenario::ThreeA => Box::new(ThreeAScenario::new()),
             CameraScenario::AeTrace => Box::new(AeTraceScenario::new()),
             CameraScenario::Glass => Box::new(GlassScenario::new()),

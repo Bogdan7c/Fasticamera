@@ -327,6 +327,17 @@ impl RenderControl for FakeRender {
                 status.video_probe_commands.applied += 1;
                 VideoProbeCommandKind::Resume
             }
+            VideoProbeCommand::SetViewAssist(mode) => {
+                self.events_log
+                    .lock()
+                    .expect("log")
+                    .push("render_view_assist".to_owned());
+                if let Some(vf) = status.backend.viewfinder.as_mut() {
+                    vf.video_probe.view_assist = *mode;
+                }
+                status.video_probe_commands.applied += 1;
+                VideoProbeCommandKind::SetViewAssist
+            }
             VideoProbeCommand::CaptureVideoStill(req) => {
                 self.events_log
                     .lock()

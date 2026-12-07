@@ -77,6 +77,12 @@ macro_rules! arc_base {
             fn map_scene_pixel(&self, scene: [f32; 3], white: f32) -> [f32; 3] {
                 self.0.map_scene_pixel(scene, white)
             }
+            fn map_entering_pixel(&self, entering: [f32; 3], white: f32) -> [f32; 3] {
+                self.0.map_entering_pixel(entering, white)
+            }
+            fn apply_input(&self, scene: [f32; 3]) -> [f32; 3] {
+                self.0.apply_input(scene)
+            }
             fn to_output(&self, display_working: [f32; 3]) -> [f32; 3] {
                 self.0.to_output(display_working)
             }

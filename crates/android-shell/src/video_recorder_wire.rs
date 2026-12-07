@@ -10,17 +10,29 @@ use shell_contract::video_recorder::{
     VideoRecorderSpec, VideoRecorderStats,
 };
 
+/// Коды цветового профиля на JNI-шве `VideoMediaCodecBridge.open(...)`.
+pub const COLOR_MODE_SDR8: i32 = 0;
+pub const COLOR_MODE_HLG10: i32 = 1;
+pub const COLOR_MODE_PQ10: i32 = 2;
+pub const COLOR_MODE_ACESCCT10: i32 = 3;
+
 /// Имя аппаратного кодека Qualcomm на `CPH2447` под профиль видео.
 pub fn hardware_codec_name(
     codec: VideoCodecKind,
     color: VideoRecorderColor,
 ) -> Result<&'static str, VideoRecorderFailure> {
     match (codec, color) {
-        (VideoCodecKind::Hevc, VideoRecorderColor::Hdr10Hlg) => Ok("c2.qti.hevc.encoder.hdr"),
+        (
+            VideoCodecKind::Hevc,
+            VideoRecorderColor::Hdr10Hlg | VideoRecorderColor::Hdr10Pq { .. } | VideoRecorderColor::LogAcescct,
+        ) => Ok("c2.qti.hevc.encoder.hdr"),
         (VideoCodecKind::Hevc, VideoRecorderColor::Sdr8Bt709) => Ok("c2.qti.hevc.encoder"),
         (VideoCodecKind::H264, VideoRecorderColor::Sdr8Bt709) => Ok("c2.qti.avc.encoder"),
-        (VideoCodecKind::H264, VideoRecorderColor::Hdr10Hlg) => Err(VideoRecorderFailure::EncoderStartFailed {
-            reason: "H.264 не поддерживает 10-битный HDR".to_owned(),
+        (
+            VideoCodecKind::H264,
+            VideoRecorderColor::Hdr10Hlg | VideoRecorderColor::Hdr10Pq { .. } | VideoRecorderColor::LogAcescct,
+        ) => Err(VideoRecorderFailure::EncoderStartFailed {
+            reason: format!("H.264 не поддерживает 10-битный профиль {color:?}"),
         }),
     }
 }
@@ -40,7 +52,8 @@ pub struct VideoRecorderJniRequest {
     pub orientation_hint_degrees: i32,
     pub codec_name: String,
     pub use_hevc: bool,
-    pub ten_bit_hlg: bool,
+    pub color_mode_code: i32,
+    pub hdr_peak_nits: i32,
     pub audio_enabled: bool,
     pub audio_sample_rate: i32,
     pub audio_channels: i32,
@@ -111,6 +124,20 @@ pub fn prepare_video_recorder_request(
         ),
     };
 
+    let (color_mode_code, hdr_peak_nits) = match spec.color {
+        VideoRecorderColor::Sdr8Bt709 => (COLOR_MODE_SDR8, 0),
+        VideoRecorderColor::Hdr10Hlg => (COLOR_MODE_HLG10, 1000),
+        VideoRecorderColor::Hdr10Pq { nominal_peak_nits } => {
+            if !(100..=10_000).contains(&nominal_peak_nits) {
+                return Err(VideoRecorderFailure::EncoderStartFailed {
+                    reason: format!("nominal_peak_nits={nominal_peak_nits} вне 100..=10000"),
+                });
+            }
+            (COLOR_MODE_PQ10, i32::from(nominal_peak_nits))
+        }
+        VideoRecorderColor::LogAcescct => (COLOR_MODE_ACESCCT10, 0),
+    };
+
     Ok(VideoRecorderJniRequest {
         use_media_store,
         display_name,
@@ -124,7 +151,8 @@ pub fn prepare_video_recorder_request(
         orientation_hint_degrees: i32::from(spec.orientation_hint_degrees),
         codec_name,
         use_hevc: matches!(spec.codec, VideoCodecKind::Hevc),
-        ten_bit_hlg: matches!(spec.color, VideoRecorderColor::Hdr10Hlg),
+        color_mode_code,
+        hdr_peak_nits,
         audio_enabled,
         audio_sample_rate,
         audio_channels,
@@ -256,9 +284,26 @@ mod tests {
         let hevc = prepare_video_recorder_request(&sample_spec()).expect("hevc sdr");
         assert!(hevc.use_media_store);
         assert!(hevc.use_hevc);
-        assert!(!hevc.ten_bit_hlg);
+        assert_eq!(hevc.color_mode_code, COLOR_MODE_SDR8);
+        assert_eq!(hevc.hdr_peak_nits, 0);
         assert_eq!(hevc.codec_name, "c2.qti.hevc.encoder");
         assert_eq!(hevc.initial_mute_ms, 250);
+
+        let mut pq_spec = sample_spec();
+        pq_spec.color = VideoRecorderColor::Hdr10Pq {
+            nominal_peak_nits: 1000,
+        };
+        let pq = prepare_video_recorder_request(&pq_spec).expect("hevc pq10");
+        assert_eq!(pq.codec_name, "c2.qti.hevc.encoder.hdr");
+        assert_eq!(pq.color_mode_code, COLOR_MODE_PQ10);
+        assert_eq!(pq.hdr_peak_nits, 1000);
+
+        let mut log_spec = sample_spec();
+        log_spec.color = VideoRecorderColor::LogAcescct;
+        let log_req = prepare_video_recorder_request(&log_spec).expect("hevc acescct10");
+        assert_eq!(log_req.codec_name, "c2.qti.hevc.encoder.hdr");
+        assert_eq!(log_req.color_mode_code, COLOR_MODE_ACESCCT10);
+        assert_eq!(log_req.hdr_peak_nits, 0);
 
         let mut h264_sdr = sample_spec();
         h264_sdr.codec = VideoCodecKind::H264;
@@ -266,11 +311,26 @@ mod tests {
         assert!(!avc.use_hevc);
         assert_eq!(avc.codec_name, "c2.qti.avc.encoder");
 
-        let mut h264_hdr = sample_spec();
-        h264_hdr.codec = VideoCodecKind::H264;
-        h264_hdr.color = VideoRecorderColor::Hdr10Hlg;
+        for ten_bit in [
+            VideoRecorderColor::Hdr10Hlg,
+            VideoRecorderColor::Hdr10Pq {
+                nominal_peak_nits: 1000,
+            },
+            VideoRecorderColor::LogAcescct,
+        ] {
+            let mut h264_10 = sample_spec();
+            h264_10.codec = VideoCodecKind::H264;
+            h264_10.color = ten_bit;
+            assert!(matches!(
+                prepare_video_recorder_request(&h264_10),
+                Err(VideoRecorderFailure::EncoderStartFailed { .. })
+            ));
+        }
+
+        let mut bad_pq = sample_spec();
+        bad_pq.color = VideoRecorderColor::Hdr10Pq { nominal_peak_nits: 50 };
         assert!(matches!(
-            prepare_video_recorder_request(&h264_hdr),
+            prepare_video_recorder_request(&bad_pq),
             Err(VideoRecorderFailure::EncoderStartFailed { .. })
         ));
     }

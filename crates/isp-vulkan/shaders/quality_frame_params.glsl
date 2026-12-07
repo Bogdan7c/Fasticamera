@@ -19,7 +19,8 @@ layout(set = 0, binding = FRAME_PARAMS_BINDING, std140) uniform FrameParameters 
     // Тон: x — контраст c, y — s^c, z — 1/F(x_white), w — доля сохранения оттенка.
     vec4 tone;
     // x — политика белого после баланса: 0 — обрезка по 1,0 (прежняя основа), 1 — по своему белому точки L
-    // (основа AgX, решение 177); y, z, w — 0.
+    // (основа AgX, решение 177); y — режим выхода (0 SDR, 1 HLG10, 2 PQ10, 3 ACEScct10);
+    // z — floatBits (peak_ratio для HLG/PQ, exposure_scale для ACEScct); w — floatBits (scene_diffuse_white для HLG/PQ).
     uvec4 white_policy;
     // Окно вывода в полезной области кадра: x, y — позиция левого верхнего пикселя картинки на выходе (только
     // проявление снимка по полосам: позиция области снимка; целый кадр — 0, 0); z, w — 0.

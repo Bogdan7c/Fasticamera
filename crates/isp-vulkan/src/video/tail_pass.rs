@@ -5,6 +5,7 @@ use ash::vk;
 use gpu_vulkan::compute::{BindingKind, BindingWrite, DescriptorResource, LocalSize, SpecializationConstant};
 use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::error::GpuError;
+use isp_model::output::OutputRendering;
 use isp_model::params::IspParams;
 
 use super::config::VideoTailColorMode;
@@ -41,9 +42,18 @@ const EXACT_BINDINGS: [BindingKind; 7] = [
     BindingKind::ReadOnlyStorageBuffer,
 ];
 
+const ACESCCT_BINDINGS: [BindingKind; 3] = [
+    BindingKind::SampledImage,
+    BindingKind::UniformBuffer,
+    BindingKind::StorageImageWrite,
+];
+
 pub(super) enum VideoTailPass {
-    /// 4 заранее скомпилированных варианта (`[Legacy, AgX, ACES, filmic]`).
-    DualLutByToneBase(Box<[QualityPass; 4]>),
+    /// 4 заранее скомпилированных варианта (`[Legacy, AgX, ACES, filmic]`) + прямой проход `ACEScct LOG`.
+    DualLutByToneBase {
+        lut_passes: Box<[QualityPass; 4]>,
+        acescct_pass: Box<QualityPass>,
+    },
     Exact(Box<QualityPass>),
 }
 
@@ -71,12 +81,24 @@ impl VideoTailPass {
                         }],
                     )
                 };
-                Ok(Self::DualLutByToneBase(Box::new([
+                let lut_passes = Box::new([
                     make(ToneBaseKind::Legacy, "video_fused_ha_dual_lut_legacy")?,
                     make(ToneBaseKind::Agx, "video_fused_ha_dual_lut_agx")?,
                     make(ToneBaseKind::Aces, "video_fused_ha_dual_lut_aces")?,
                     make(ToneBaseKind::Filmic, "video_fused_ha_dual_lut_filmic")?,
-                ])))
+                ]);
+                let acescct_pass = Box::new(QualityPass::new(
+                    context,
+                    "video_fused_ha_acescct",
+                    blobs::VIDEO_FUSED_HA_ACESCCT_RGB10A2_COMP,
+                    &ACESCCT_BINDINGS,
+                    local,
+                    frame_slots,
+                )?);
+                Ok(Self::DualLutByToneBase {
+                    lut_passes,
+                    acescct_pass,
+                })
             }
             VideoTailColorMode::Exact => Ok(Self::Exact(Box::new(QualityPass::new(
                 context,
@@ -91,10 +113,14 @@ impl VideoTailPass {
 
     pub(super) fn release_slot_after_fence(&self, frame_slot: usize) -> Result<(), GpuError> {
         match self {
-            Self::DualLutByToneBase(passes) => {
-                for pass in passes.iter() {
+            Self::DualLutByToneBase {
+                lut_passes,
+                acescct_pass,
+            } => {
+                for pass in lut_passes.iter() {
                     pass.release_slot_after_fence(frame_slot)?;
                 }
+                acescct_pass.release_slot_after_fence(frame_slot)?;
                 Ok(())
             }
             Self::Exact(pass) => pass.release_slot_after_fence(frame_slot),
@@ -129,14 +155,43 @@ impl VideoTailPass {
         let cfa = CfaCode::from_pattern(params.pattern);
 
         match self {
-            Self::DualLutByToneBase(passes) => {
+            Self::DualLutByToneBase {
+                lut_passes,
+                acescct_pass,
+            } => {
+                if params.output_profile.rendering() == OutputRendering::SceneLog {
+                    acescct_pass.bind(
+                        frame_slot,
+                        &[
+                            BindingWrite {
+                                binding: 0,
+                                resource: cleaned_cell.read_only_binding(),
+                            },
+                            BindingWrite {
+                                binding: 1,
+                                resource: frame_binding,
+                            },
+                            BindingWrite {
+                                binding: 2,
+                                resource: output_binding,
+                            },
+                        ],
+                    )?;
+                    acescct_pass.check_with_dispatch_extent(frame_slot, out_cells)?;
+                    return Ok(PassPushConstants {
+                        extent: target_extent,
+                        cfa,
+                        pass_mode: packed_crop,
+                        pass_parameters: [0.0; 4],
+                    });
+                }
                 let cache = lut_cache.ok_or_else(|| GpuError::InvalidState {
                     what: "отсутствует ColorLutCache для VideoTailPass::DualLut65".to_owned(),
                 })?;
                 let high = cache.high_sampled_binding().ok_or_else(|| GpuError::InvalidState {
                     what: "отсутствует верхняя 3D-LUT для DualCenterCorner".to_owned(),
                 })?;
-                let pass = &mut passes[tone_base_slot(ToneBaseKind::of(params))];
+                let pass = &mut lut_passes[tone_base_slot(ToneBaseKind::of(params))];
                 pass.bind(
                     frame_slot,
                     &[
@@ -239,9 +294,16 @@ impl VideoTailPass {
             height: push.extent.height / 2,
         };
         match self {
-            Self::DualLutByToneBase(passes) => {
-                let pass = &passes[tone_base_slot(ToneBaseKind::of(params))];
-                pass.record_with_dispatch_extent(command_buffer, frame_slot, out_cells, push)
+            Self::DualLutByToneBase {
+                lut_passes,
+                acescct_pass,
+            } => {
+                if params.output_profile.rendering() == OutputRendering::SceneLog {
+                    acescct_pass.record_with_dispatch_extent(command_buffer, frame_slot, out_cells, push)
+                } else {
+                    let pass = &lut_passes[tone_base_slot(ToneBaseKind::of(params))];
+                    pass.record_with_dispatch_extent(command_buffer, frame_slot, out_cells, push)
+                }
             }
             Self::Exact(pass) => pass.record_with_dispatch_extent(command_buffer, frame_slot, out_cells, push),
         }

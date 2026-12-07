@@ -17,6 +17,7 @@ use gpu_vulkan::host_buffer::{HostBuffer, HostBufferUsage};
 use gpu_vulkan::storage_image::StorageImagePreviousUse;
 use gpu_vulkan::swapchain::DisplayColorSpace;
 use isp_model::lens_shading::CropInValidArea;
+use isp_model::output::OutputRendering;
 use isp_model::params::IspParams;
 
 pub use self::config::{
@@ -242,16 +243,20 @@ impl VideoFastIsp {
                     what: format!("video_fast_isp crop: {e}"),
                 }
             })?;
-        let pending_bake = match &mut self.lut_cache {
-            Some(cache) => cache.prepare_if_dirty_for_crop(
-                frame_slot,
-                params,
-                active_crop,
-                self.config.target_extent,
-                &frame_bytes,
-                uniforms,
-            )?,
-            None => None,
+        let pending_bake = if params.output_profile.rendering() == OutputRendering::SceneLog {
+            None
+        } else {
+            match &mut self.lut_cache {
+                Some(cache) => cache.prepare_if_dirty_for_crop(
+                    frame_slot,
+                    params,
+                    active_crop,
+                    self.config.target_extent,
+                    &frame_bytes,
+                    uniforms,
+                )?,
+                None => None,
+            }
         };
         let baked_lut = pending_bake.is_some();
         // На первом кадре и при смене стиля `cache.record_bake` обновит шейпер/диапазон белого ПОСЛЕ `prepare_and_check`,

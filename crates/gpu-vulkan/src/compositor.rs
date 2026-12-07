@@ -32,8 +32,103 @@ use crate::source_window::SourceWindow;
 use crate::storage_image::SampledImageView;
 use crate::test_pattern::{PatternTarget, SurfaceTransform};
 
-/// Размер push-констант: 4 × u32 + 4 × vec4 (см. `CompositeParameters` в шейдере).
-const PUSH_CONSTANT_BYTES: u32 = 80;
+/// Размер push-констант: 4 × u32 + 4 × vec4 + 1 × uvec4 (см. `CompositeParameters` в шейдере).
+const PUSH_CONSTANT_BYTES: u32 = 96;
+
+/// Преобразование цвета в шейдере композитора экрана (`View Assist`, сессия 03).
+///
+/// Преобразование работает только на стороне вывода на экран и не затрагивает `VideoOutputImage`
+/// или поверхность видеокодера (без второго прохода ISP).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u32)]
+pub enum CompositeDisplayTransform {
+    /// Без преобразования — выход отдаётся побитово как есть.
+    #[default]
+    Passthrough = 0,
+    /// `ACEScct (AP1)` → нейтральное кино-превью в `sRGB`.
+    AcescctToSdrSrgb = 1,
+    /// `ACEScct (AP1)` → нейтральное кино-превью в `Display P3`.
+    AcescctToSdrDisplayP3 = 2,
+    /// `HDR HLG10 (BT.2020)` → мягкое SDR-превью в `sRGB`.
+    HdrHlgToSdrSrgb = 3,
+    /// `HDR HLG10 (BT.2020)` → мягкое SDR-превью в `Display P3`.
+    HdrHlgToSdrDisplayP3 = 4,
+    /// `HDR10 PQ (BT.2020)` → мягкое SDR-превью в `sRGB`.
+    HdrPqToSdrSrgb = 5,
+    /// `HDR10 PQ (BT.2020)` → мягкое SDR-превью в `Display P3`.
+    HdrPqToSdrDisplayP3 = 6,
+}
+
+/// Состояние отдельного экранного ассистента в [`CompositeAssistantSlots`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AssistantOverlayState {
+    /// Ассистент выключен (нулевой эффект).
+    #[default]
+    Off,
+    /// Ассистент включён поверх предпросмотра.
+    On,
+}
+
+/// Задел слотов экранных ассистентов `VA6` внутри `ImageCompositor` (`zebra`, `false_color`, `focus_peaking`).
+///
+/// По умолчанию все слоты выключены; включаются независимо от записи в файл (кодер получает `Passthrough`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CompositeAssistantSlots {
+    /// Порог «зебры» по сигналу источника (`0.0..=1.0`, `None` — выключена).
+    pub zebra_threshold: Option<f32>,
+    /// Ложные цвета экспозиции (`VA6` слот 1).
+    pub false_color: AssistantOverlayState,
+    /// Подсветка резкости (`VA6` слот 2).
+    pub focus_peaking: AssistantOverlayState,
+}
+
+impl CompositeAssistantSlots {
+    /// Все экранные ассистенты выключены.
+    pub const NONE: Self = Self {
+        zebra_threshold: None,
+        false_color: AssistantOverlayState::Off,
+        focus_peaking: AssistantOverlayState::Off,
+    };
+
+    /// Битовая маска активных ассистентов и `floatBits` порога зебры.
+    fn encode_mask_and_zebra(self) -> Result<(u32, u32), GpuError> {
+        let mut mask = 0_u32;
+        let zebra_bits = match self.zebra_threshold {
+            Some(threshold) => {
+                if !threshold.is_finite() || !(0.0..=1.0).contains(&threshold) {
+                    return Err(GpuError::InvalidArgument {
+                        what: format!("порог зебры вне [0, 1]: {threshold}"),
+                    });
+                }
+                mask |= 1;
+                threshold.to_bits()
+            }
+            None => 0.0_f32.to_bits(),
+        };
+        if self.false_color == AssistantOverlayState::On {
+            mask |= 1 << 1;
+        }
+        if self.focus_peaking == AssistantOverlayState::On {
+            mask |= 1 << 2;
+        }
+        Ok((mask, zebra_bits))
+    }
+}
+
+/// Настройки отображения кадра в [`ImageCompositor`] для экранного прохода.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CompositeViewOptions {
+    pub display_transform: CompositeDisplayTransform,
+    pub assistants: CompositeAssistantSlots,
+}
+
+impl CompositeViewOptions {
+    /// Режим по умолчанию: картинка без изменений, все ассистенты выключены.
+    pub const PASSTHROUGH: Self = Self {
+        display_transform: CompositeDisplayTransform::Passthrough,
+        assistants: CompositeAssistantSlots::NONE,
+    };
+}
 
 /// Цвет фона вне прямоугольника назначения (letterbox), линейные значения UNORM 0..1.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -181,8 +276,27 @@ impl ImageCompositor {
         request: &CompositeRequest,
         window: &SourceWindow,
     ) -> Result<(), GpuError> {
+        self.record_windowed_with_view(
+            command_buffer,
+            target,
+            request,
+            window,
+            &CompositeViewOptions::PASSTHROUGH,
+        )
+    }
+
+    /// Компоновка окна `window` на экранную цель с применением `View Assist` и экранных
+    /// ассистентов (`VA6`) за один графический проход.
+    pub fn record_windowed_with_view(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        target: PatternTarget,
+        request: &CompositeRequest,
+        window: &SourceWindow,
+        view: &CompositeViewOptions,
+    ) -> Result<(), GpuError> {
         window.validate_within(request.source.extent)?;
-        let push_bytes = push_constants(target, request, window)?;
+        let push_bytes = push_constants(target, request, window, view)?;
         self.descriptors.write(
             request.frame_slot,
             &[BindingWrite {
@@ -227,7 +341,9 @@ fn push_constants(
     target: PatternTarget,
     request: &CompositeRequest,
     window: &SourceWindow,
+    view: &CompositeViewOptions,
 ) -> Result<Vec<u8>, GpuError> {
+    let (assistant_mask, zebra_bits) = view.assistants.encode_mask_and_zebra()?;
     let invalid = |what: String| GpuError::InvalidArgument { what };
     if target.extent.width == 0 || target.extent.height == 0 {
         return Err(invalid("нулевой размер цели компоновщика".to_owned()));
@@ -264,6 +380,8 @@ fn push_constants(
             .iter()
             .flat_map(|value| value.to_ne_bytes()),
     );
+    let view_params = [view.display_transform as u32, assistant_mask, zebra_bits, 0_u32];
+    bytes.extend(view_params.iter().flat_map(|word| word.to_ne_bytes()));
     Ok(bytes)
 }
 
@@ -346,7 +464,13 @@ mod tests {
             width: 10,
             height: 12,
         };
-        let bytes = push_constants(target(), &request(destination, SurfaceTransform::Rotate270), &window()).unwrap();
+        let bytes = push_constants(
+            target(),
+            &request(destination, SurfaceTransform::Rotate270),
+            &window(),
+            &CompositeViewOptions::PASSTHROUGH,
+        )
+        .unwrap();
         assert_eq!(bytes.len(), PUSH_CONSTANT_BYTES as usize);
         let word = |index: usize| {
             u32::from_ne_bytes([
@@ -364,10 +488,24 @@ mod tests {
         assert_eq!((float(12), float(13), float(14), float(15)), (0.0, 0.0, 8.0, 8.0));
         assert_eq!((float(16), float(17)), (8.0, 8.0));
 
+        assert_eq!((word(20), word(21), word(22), word(23)), (0, 0, 0, 0));
+
         let rotated = window()
             .with_rotation(crate::source_window::SourceRotation::Rotate90Cw)
             .with_mirror(crate::source_window::HorizontalMirror::On);
-        let rot_bytes = push_constants(target(), &request(destination, SurfaceTransform::Identity), &rotated).unwrap();
+        let rot_bytes = push_constants(
+            target(),
+            &request(destination, SurfaceTransform::Identity),
+            &rotated,
+            &CompositeViewOptions {
+                display_transform: CompositeDisplayTransform::AcescctToSdrSrgb,
+                assistants: CompositeAssistantSlots {
+                    zebra_threshold: Some(0.85),
+                    ..CompositeAssistantSlots::NONE
+                },
+            },
+        )
+        .unwrap();
         let rot_word = |index: usize| {
             u32::from_ne_bytes([
                 rot_bytes[index * 4],
@@ -377,6 +515,9 @@ mod tests {
             ])
         };
         assert_eq!(rot_word(3), 1 | 4);
+        assert_eq!(rot_word(20), CompositeDisplayTransform::AcescctToSdrSrgb as u32);
+        assert_eq!(rot_word(21), 1);
+        assert_eq!(f32::from_bits(rot_word(22)), 0.85);
     }
 
     #[test]
@@ -387,13 +528,42 @@ mod tests {
             width: 0,
             height: 4,
         };
-        assert!(push_constants(target(), &request(empty, SurfaceTransform::Identity), &window()).is_err());
+        assert!(
+            push_constants(
+                target(),
+                &request(empty, SurfaceTransform::Identity),
+                &window(),
+                &CompositeViewOptions::PASSTHROUGH,
+            )
+            .is_err()
+        );
         let full = LogicalRect::covering(vk::Extent2D { width: 24, height: 16 });
-        let mirrored =
-            push_constants(target(), &request(full, SurfaceTransform::HorizontalMirror), &window()).unwrap_err();
+        let mirrored = push_constants(
+            target(),
+            &request(full, SurfaceTransform::HorizontalMirror),
+            &window(),
+            &CompositeViewOptions::PASSTHROUGH,
+        )
+        .unwrap_err();
         assert!(matches!(mirrored, GpuError::Unsupported { .. }), "{mirrored:?}");
         let mut nan_background = request(full, SurfaceTransform::Identity);
         nan_background.background = BackgroundColor([f32::NAN, 0.0, 0.0, 1.0]);
-        assert!(push_constants(target(), &nan_background, &window()).is_err());
+        assert!(push_constants(target(), &nan_background, &window(), &CompositeViewOptions::PASSTHROUGH,).is_err());
+        let bad_zebra = CompositeViewOptions {
+            display_transform: CompositeDisplayTransform::Passthrough,
+            assistants: CompositeAssistantSlots {
+                zebra_threshold: Some(1.5),
+                ..CompositeAssistantSlots::NONE
+            },
+        };
+        assert!(
+            push_constants(
+                target(),
+                &request(full, SurfaceTransform::Identity),
+                &window(),
+                &bad_zebra
+            )
+            .is_err()
+        );
     }
 }

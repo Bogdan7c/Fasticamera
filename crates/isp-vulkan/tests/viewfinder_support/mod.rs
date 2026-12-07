@@ -172,6 +172,9 @@ impl ParamsSpec {
         match self.gamut {
             DisplayGamut::Srgb => DisplayColorSpace::Srgb,
             DisplayGamut::DisplayP3 => DisplayColorSpace::DisplayP3,
+            DisplayGamut::Rec2020 | DisplayGamut::AcesAp1 => {
+                panic!("ViewfinderIsp принимает только экранные гаммы Srgb/DisplayP3")
+            }
         }
     }
 

@@ -37,6 +37,10 @@
 
 use crate::image::DisplayGamut;
 use crate::transfer::{srgb_decode, srgb_encode};
+use crate::transfer_hdr::{
+    DEFAULT_HDR_PEAK_NITS, MAX_HDR_PEAK_NITS, MIN_HDR_PEAK_NITS, acescct_decode, acescct_encode, hdr_hlg_decode,
+    hdr_hlg_encode, hdr_pq_decode, hdr_pq_encode,
+};
 
 /// Какого «рендеринга» от картинки ждёт приёмник.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -54,20 +58,32 @@ pub enum OutputRendering {
 pub enum OutputTransfer {
     /// sRGB (IEC 61966-2-1); у Display P3 та же кривая (см. [`crate::transfer`]).
     Srgb,
+    /// ITU-R BT.2100 HLG (ARIB STD-B67, 1000 нит системная гамма 1.2, диффузный белый `1.0` = 203 нит).
+    HlgBt2100,
+    /// SMPTE ST 2084 PQ (диффузный белый `1.0` = 203 нит, потолок `nominal_peak_nits`).
+    PqSt2084 { nominal_peak_nits: u16 },
+    /// Academy ACEScct (S-2016-001) поверх линейного AP1.
+    Acescct,
 }
 
 impl OutputTransfer {
-    /// Свет 0…1 → сигнал 0…1 (вход обрезается в 0…1, NaN → 0). ЕДИНСТВЕННАЯ точка выбора кривой на CPU.
+    /// Свет → сигнал 0…1 (`NaN → 0`). ЕДИНСТВЕННАЯ точка выбора кривой на CPU.
     pub fn encode(self, linear: f32) -> f32 {
         match self {
             Self::Srgb => srgb_encode(linear),
+            Self::HlgBt2100 => hdr_hlg_encode(linear),
+            Self::PqSt2084 { nominal_peak_nits } => hdr_pq_encode(linear, nominal_peak_nits),
+            Self::Acescct => acescct_encode(linear),
         }
     }
 
-    /// Обратная кривая (EOTF): сигнал 0…1 → свет; нужна метрикам и сверке с чтением экрана.
+    /// Обратная кривая (EOTF / inverse OETF): сигнал 0…1 → линейный свет.
     pub fn decode(self, encoded: f32) -> f32 {
         match self {
             Self::Srgb => srgb_decode(encoded),
+            Self::HlgBt2100 => hdr_hlg_decode(encoded),
+            Self::PqSt2084 { .. } => hdr_pq_decode(encoded),
+            Self::Acescct => acescct_decode(encoded),
         }
     }
 }
@@ -81,15 +97,18 @@ pub enum OutputBitDepth {
     Ten,
 }
 
-/// Профиль выхода не поддержан: какая именно часть профиля ещё не умеет считаться (различимо для вызывающего).
+/// Профиль выхода не поддержан: какая именно часть профиля не согласована или не умеет считаться.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum UnsupportedOutputProfile {
-    /// Рендеринг (Log, HDR) ещё не реализован.
-    #[error("профиль выхода не поддерживается: рендеринг {0:?} ещё не реализован (план video)")]
+    /// Рендеринг (Log, HDR) ещё не реализован или несовместим с охватом/кривой профиля.
+    #[error("профиль выхода не поддерживается: рендеринг {0:?} несовместим или не реализован")]
     Rendering(OutputRendering),
-    /// Разрядность ещё не реализована.
-    #[error("профиль выхода не поддерживается: разрядность {0:?} ещё не реализована (план video)")]
+    /// Разрядность несовместима с рендерингом/кривой.
+    #[error("профиль выхода не поддерживается: разрядность {0:?} несовместима с профилем")]
     BitDepth(OutputBitDepth),
+    /// Некорректный номинальный пик HDR (`100..=10000` нит).
+    #[error("профиль выхода не поддерживается: пик HDR {0} нит вне 100..=10000")]
+    InvalidHdrPeakNits(u16),
 }
 
 /// Профиль выхода: рендеринг, основные цвета, кривая передачи и разрядность. Поля закрыты: профиль собирается
@@ -121,6 +140,45 @@ impl OutputProfile {
             primaries: gamut,
             transfer: OutputTransfer::Srgb,
             bit_depth: OutputBitDepth::Eight,
+        }
+    }
+
+    /// 10-бит HDR HLG (ITU-R BT.2100) в основных цветах Rec. 2020.
+    pub const fn hdr_hlg_bt2020() -> Self {
+        Self {
+            rendering: OutputRendering::Hdr,
+            primaries: DisplayGamut::Rec2020,
+            transfer: OutputTransfer::HlgBt2100,
+            bit_depth: OutputBitDepth::Ten,
+        }
+    }
+
+    /// 10-бит HDR10 PQ (SMPTE ST 2084) в основных цветах Rec. 2020 с пиком `nominal_peak_nits`.
+    pub const fn hdr_pq_bt2020(nominal_peak_nits: u16) -> Self {
+        Self {
+            rendering: OutputRendering::Hdr,
+            primaries: DisplayGamut::Rec2020,
+            transfer: OutputTransfer::PqSt2084 { nominal_peak_nits },
+            bit_depth: OutputBitDepth::Ten,
+        }
+    }
+
+    /// 10-бит LOG Academy ACEScct в основных цветах AP1 (`VD7`).
+    pub const fn log_acescct_ap1() -> Self {
+        Self {
+            rendering: OutputRendering::SceneLog,
+            primaries: DisplayGamut::AcesAp1,
+            transfer: OutputTransfer::Acescct,
+            bit_depth: OutputBitDepth::Ten,
+        }
+    }
+
+    /// Номинальный пик яркости HDR (нит) для HDR-профилей; `None` для SDR и LOG.
+    pub const fn hdr_peak_nits(&self) -> Option<u16> {
+        match self.transfer {
+            OutputTransfer::HlgBt2100 => Some(DEFAULT_HDR_PEAK_NITS),
+            OutputTransfer::PqSt2084 { nominal_peak_nits } => Some(nominal_peak_nits),
+            OutputTransfer::Srgb | OutputTransfer::Acescct => None,
         }
     }
 
@@ -156,20 +214,51 @@ impl OutputProfile {
         self.bit_depth
     }
 
-    /// Умеет ли расчёт этот профиль (CPU-эталон и GPU-пути). Ветки явные, без `_ =>`: новый вариант не пройдёт молча.
+    /// Умеет ли расчёт этот профиль (CPU-эталон и видео-GPU). Ветки явные, без `_ =>`:
+    /// несогласованные комбинации (например, `srgb().with_rendering(Hdr)` или 10 бит при sRGB) отвергаются.
     pub fn check_supported(&self) -> Result<(), UnsupportedOutputProfile> {
         match self.rendering {
-            OutputRendering::DisplayReferredSdr => {}
-            OutputRendering::SceneLog | OutputRendering::Hdr => {
-                return Err(UnsupportedOutputProfile::Rendering(self.rendering));
+            OutputRendering::DisplayReferredSdr => {
+                if !matches!(self.primaries, DisplayGamut::Srgb | DisplayGamut::DisplayP3) {
+                    return Err(UnsupportedOutputProfile::Rendering(self.rendering));
+                }
+                if self.bit_depth != OutputBitDepth::Eight {
+                    return Err(UnsupportedOutputProfile::BitDepth(self.bit_depth));
+                }
+                if self.transfer != OutputTransfer::Srgb {
+                    return Err(UnsupportedOutputProfile::Rendering(self.rendering));
+                }
+                Ok(())
             }
-        }
-        match self.bit_depth {
-            OutputBitDepth::Eight => {}
-            OutputBitDepth::Ten => return Err(UnsupportedOutputProfile::BitDepth(self.bit_depth)),
-        }
-        match self.transfer {
-            OutputTransfer::Srgb => Ok(()),
+            OutputRendering::Hdr => {
+                if self.primaries != DisplayGamut::Rec2020 {
+                    return Err(UnsupportedOutputProfile::Rendering(self.rendering));
+                }
+                match self.transfer {
+                    OutputTransfer::HlgBt2100 => {}
+                    OutputTransfer::PqSt2084 { nominal_peak_nits } => {
+                        if !(MIN_HDR_PEAK_NITS..=MAX_HDR_PEAK_NITS).contains(&nominal_peak_nits) {
+                            return Err(UnsupportedOutputProfile::InvalidHdrPeakNits(nominal_peak_nits));
+                        }
+                    }
+                    OutputTransfer::Srgb | OutputTransfer::Acescct => {
+                        return Err(UnsupportedOutputProfile::Rendering(self.rendering));
+                    }
+                }
+                if self.bit_depth != OutputBitDepth::Ten {
+                    return Err(UnsupportedOutputProfile::BitDepth(self.bit_depth));
+                }
+                Ok(())
+            }
+            OutputRendering::SceneLog => {
+                if self.primaries != DisplayGamut::AcesAp1 || self.transfer != OutputTransfer::Acescct {
+                    return Err(UnsupportedOutputProfile::Rendering(self.rendering));
+                }
+                if self.bit_depth != OutputBitDepth::Ten {
+                    return Err(UnsupportedOutputProfile::BitDepth(self.bit_depth));
+                }
+                Ok(())
+            }
         }
     }
 }

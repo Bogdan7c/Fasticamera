@@ -14,6 +14,7 @@ use crate::cfa::BayerPattern;
 use crate::color::chromaticity::xyz_d50_to_scene_linear;
 use crate::color::dng::{CameraNeutral, ColorProfileError, WhiteEstimate};
 use crate::color::matrix::{Matrix3, PixelMatrix, SingularMatrix};
+use crate::color::working_space::{working_to_ap1, xyz_d50_to_working};
 use crate::demosaic::DemosaicMethod;
 pub use crate::exposure::{ExposureGain, InvalidExposureGain, LuminanceWeights};
 use crate::gamut::{GamutCompression, GamutCompressionSettings, InvalidGamutCompression};
@@ -22,13 +23,14 @@ use crate::lens_shading::{LensShadingControl, LensShadingStep};
 use crate::levels::{InvalidLevels, NormalizationLevels};
 use crate::look::white::{RenderingNeutral, WhiteShift, WhiteShiftLimit, WhiteShiftSkipReason, shifted_neutral};
 use crate::look::{LookControls, LookParams, ResolveLookError};
-use crate::output::{OutputProfile, UnsupportedOutputProfile};
+use crate::output::{OutputProfile, OutputRendering, UnsupportedOutputProfile};
 use crate::sensor::SensorDescription;
 use crate::tone::aces::InvalidAces;
 use crate::tone::agx_settings::InvalidAgx;
 use crate::tone::base::{InvalidToneBase, ResolvedToneBase, ToneBase, WhitePolicy};
 use crate::tone::filmic::InvalidFilmic;
 use crate::tone::{InvalidToneCurve, ToneCurve, ToneCurveSettings};
+use crate::transfer_hdr::{DEFAULT_HDR_PEAK_NITS, HDR_DIFFUSE_WHITE_NITS};
 use crate::white_balance::WhiteBalanceGains;
 use camera_contract::frame_passport::CaptureColorHints;
 
@@ -42,6 +44,34 @@ pub struct IspParamsVersion(pub u32);
 /// пространстве Rec. 2020 со своим белым точки (14a, решения 101, 176, 177): состав параметров кадра расширен
 /// (`tone_base`, `white_policy`), умолчание — AgX.
 pub const CURRENT_ISP_PARAMS_VERSION: IspParamsVersion = IspParamsVersion(3);
+
+/// Опорный средний серый сцены для `ACEScct LOG` (18% серый сенсора = `0.075` → `0.18` AP1).
+pub const ACESCCT_SCENE_MIDDLE_GRAY: f32 = 0.075;
+
+/// Параметры прямого пути `ACEScct LOG` (`XYZ D50 → Linear Rec. 2020 → ACES AP1 * scale → ACEScct`).
+///
+/// Присутствует только при [`OutputRendering::SceneLog`]. Все настройки вида (`Look`) и основы тона
+/// принудительно отключены (инвариант `VD7`), а линейный запас `> 1.0` не обрезается (`VA1`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AcescctParams {
+    /// `XYZ D50 → Linear Rec. 2020 (D65)`.
+    pub xyz_d50_to_working: PixelMatrix,
+    /// `Linear Rec. 2020 (D65) → ACES AP1 (D60)`.
+    pub working_to_ap1: PixelMatrix,
+    /// Множитель экспозиции `0.18 * exposure_gain / ACESCCT_SCENE_MIDDLE_GRAY`.
+    pub exposure_scale: f32,
+}
+
+/// Параметры расширения светов HDR (`HLG` и `PQ`, решение `A2` + задел `VA1 > 1.0`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HdrMappingParams {
+    /// Уровень линейного света Rec. 2020, соответствующий диффузному белому (`203 нит`).
+    pub scene_diffuse_white: f32,
+    /// Отношение номинального пика к `203 нит` (например, `1000.0 / 203.0 ≈ 4.9261`).
+    pub peak_ratio: f32,
+    /// Номинальный пик HDR в нитах.
+    pub nominal_peak_nits: u16,
+}
 
 /// Факты конкретного кадра.
 #[derive(Debug, Clone, PartialEq)]
@@ -218,6 +248,10 @@ pub struct IspParams {
     pub look: LookParams,
     /// Веса яркости для AE: считаются по НЕсдвинутой нейтрали AWB (инвариант 1: AE меряет честную базу).
     pub metering_weights: LuminanceWeights,
+    /// Параметры прямого пути `ACEScct LOG` (заполнено только для [`OutputRendering::SceneLog`]).
+    pub log_acescct: Option<AcescctParams>,
+    /// Параметры расширения светов HDR (`HLG`/`PQ`, заполнено только для [`OutputRendering::Hdr`]).
+    pub hdr_mapping: Option<HdrMappingParams>,
 }
 
 impl IspParams {
@@ -229,16 +263,45 @@ impl IspParams {
         frame: &FrameInputs,
         controls: &ProcessingControls,
     ) -> Result<Self, ResolveError> {
-        // Профиль выхода — первым: не поддержанный (Log, HDR) отвергается до любых вычислений.
+        // Профиль выхода — первым: несогласованные или неподдержанные профили отвергаются до вычислений.
         controls.output_profile.check_supported()?;
         let output_gamut = controls.output_profile.gamut();
+        let scene_gains = WhiteBalanceGains::from_camera_neutral(controls.white_balance);
+        let scene_color = resolve_color(sensor, controls.white_balance, output_gamut, &scene_gains)?;
+        let metering_weights = luminance_weights(&scene_color, &scene_gains);
+
+        if controls.output_profile.rendering() == OutputRendering::SceneLog {
+            // Инвариант VD7: в режиме ACEScct LOG все крутилки Look и основа тона полностью игнорируются.
+            // Сохраняются только уровни, виньетирование, баланс белого и подтяжка AE, а пересвет не клиппируется в 1.0 (VA1).
+            let log_acescct = AcescctParams {
+                xyz_d50_to_working: xyz_d50_to_working()?.to_f32(),
+                working_to_ap1: working_to_ap1()?.to_f32(),
+                exposure_scale: 0.18 * controls.exposure_gain.multiplier() / ACESCCT_SCENE_MIDDLE_GRAY,
+            };
+            return Ok(Self {
+                version: CURRENT_ISP_PARAMS_VERSION,
+                pattern: sensor.pattern(),
+                levels: frame.levels,
+                lens_shading: LensShadingStep::decide(sensor.lens_shading_map(), controls.lens_shading),
+                white_balance: scene_gains,
+                demosaic: controls.demosaic,
+                output_profile: controls.output_profile,
+                color: scene_color,
+                gamut_compression: GamutCompression::resolve(&GamutCompressionSettings::default())?,
+                tone: ToneCurve::resolve(&ToneCurveSettings::default())?,
+                tone_base: ResolvedToneBase::Legacy,
+                white_policy: WhitePolicy::PerPoint,
+                look: LookParams::neutral(),
+                metering_weights,
+                log_acescct: Some(log_acescct),
+                hdr_mapping: None,
+            });
+        }
+
         let working = controls.tone_base.working_primaries(output_gamut);
         let mut look = LookParams::resolve(&controls.look, &working)?;
         let tone_base = controls.tone_base.resolve(controls.exposure_gain, output_gamut)?;
         // Цвет по честной нейтрали AWB: из него веса AE и белая точка сцены. Рисование (теплота, оттенок) — ниже.
-        let scene_gains = WhiteBalanceGains::from_camera_neutral(controls.white_balance);
-        let scene_color = resolve_color(sensor, controls.white_balance, output_gamut, &scene_gains)?;
-        let metering_weights = luminance_weights(&scene_color, &scene_gains);
         let (white_balance, color) = if look.white_shift.is_none() {
             (scene_gains, scene_color)
         } else {
@@ -260,6 +323,22 @@ impl IspParams {
                 }
             }
         };
+        let hdr_mapping = if controls.output_profile.rendering() == OutputRendering::Hdr {
+            let raw_middle_gray = match controls.tone_base {
+                ToneBase::Legacy => controls.tone.scene_middle_gray,
+                ToneBase::Agx(s) => s.scene_middle_gray,
+                ToneBase::Aces(s) => s.scene_middle_gray,
+                ToneBase::Filmic(s) => s.scene_middle_gray,
+            };
+            let nominal_peak_nits = controls.output_profile.hdr_peak_nits().unwrap_or(DEFAULT_HDR_PEAK_NITS);
+            Some(HdrMappingParams {
+                scene_diffuse_white: raw_middle_gray / (0.18 * controls.exposure_gain.multiplier()),
+                peak_ratio: f32::from(nominal_peak_nits) / HDR_DIFFUSE_WHITE_NITS,
+                nominal_peak_nits,
+            })
+        } else {
+            None
+        };
         Ok(Self {
             version: CURRENT_ISP_PARAMS_VERSION,
             pattern: sensor.pattern(),
@@ -275,6 +354,8 @@ impl IspParams {
             tone_base,
             look,
             metering_weights,
+            log_acescct: None,
+            hdr_mapping,
         })
     }
 

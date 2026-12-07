@@ -19,7 +19,7 @@
 //! белый `(L, L, L)` остаются собой. При одинаковых параметрах `M_out = M_in⁻¹` ровно.
 //! Положительный `θ` — против часовой стрелки на диаграмме xy.
 
-use super::chromaticity::{Chromaticity, Primaries, xyz_d50_to_linear_rgb};
+use super::chromaticity::{Chromaticity, Primaries, bradford_adaptation, xyz_d50_to_linear_rgb};
 use super::matrix::{Matrix3, SingularMatrix};
 use crate::image::DisplayGamut;
 
@@ -109,11 +109,32 @@ pub fn xyz_d50_to_working() -> Result<Matrix3, SingularMatrix> {
     xyz_d50_to_linear_rgb(&WORKING_PRIMARIES)
 }
 
-/// `W → линейные цвета выхода`: `XYZ_from_RGB(выход)⁻¹ · XYZ_from_RGB(W)`; белая D65 с обеих сторон.
+/// `W → линейные цвета выхода`: `XYZ_from_RGB(выход)⁻¹ · [Bradford(D65 → белая выхода)] · XYZ_from_RGB(W)`.
+/// При одинаковой белой D65 (`Srgb`, `DisplayP3`, `Rec2020`) адаптация опускается побитово.
 pub fn working_to_output(gamut: DisplayGamut) -> Result<Matrix3, SingularMatrix> {
-    Ok(gamut
-        .primaries()
-        .rgb_to_xyz()?
-        .inverse()?
-        .mul(&WORKING_PRIMARIES.rgb_to_xyz()?))
+    let dst = gamut.primaries();
+    let src_xyz = WORKING_PRIMARIES.rgb_to_xyz()?;
+    let adapted_xyz = if dst.white == WORKING_PRIMARIES.white {
+        src_xyz
+    } else {
+        bradford_adaptation(WORKING_PRIMARIES.white, dst.white)?.mul(&src_xyz)
+    };
+    Ok(dst.rgb_to_xyz()?.inverse()?.mul(&adapted_xyz))
+}
+
+/// Точная матрица `Linear Rec. 2020 (D65) → ACES AP1 (D60)` через XYZ и Брэдфорд, в `f64` без аппроксимаций.
+pub fn working_to_ap1() -> Result<Matrix3, SingularMatrix> {
+    working_to_output(DisplayGamut::AcesAp1)
+}
+
+/// Обратная матрица `ACES AP1 (D60) → линейный RGB` целевого охвата `gamut` (используется `View Assist`).
+pub fn ap1_to_gamut(gamut: DisplayGamut) -> Result<Matrix3, SingularMatrix> {
+    let dst = gamut.primaries();
+    let ap1_xyz = Primaries::ACES_AP1.rgb_to_xyz()?;
+    let adapted_xyz = if dst.white == Primaries::ACES_AP1.white {
+        ap1_xyz
+    } else {
+        bradford_adaptation(Primaries::ACES_AP1.white, dst.white)?.mul(&ap1_xyz)
+    };
+    Ok(dst.rgb_to_xyz()?.inverse()?.mul(&adapted_xyz))
 }

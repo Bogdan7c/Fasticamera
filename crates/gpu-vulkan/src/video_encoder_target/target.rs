@@ -6,7 +6,7 @@ use shell_contract::clock::MonotonicNanos;
 
 use super::plan::{VideoEncoderSwapchainPlan, compose_layout_for_encoder, plan_video_encoder_swapchain};
 use super::{VideoEncoderColorMode, VideoEncoderError, VideoEncoderTargetConfig};
-use crate::compositor::{BackgroundColor, CompositeRequest, ImageCompositor};
+use crate::compositor::{BackgroundColor, CompositeRequest, CompositeViewOptions, ImageCompositor};
 use crate::context::GpuContext;
 use crate::error::{GpuError, run_step};
 use crate::live_objects::{OwnedImageView, OwnedSemaphore, OwnedSurface, OwnedSwapchain};
@@ -213,7 +213,7 @@ impl VideoEncoderSurfaceTarget {
             vk::ImageLayout::UNDEFINED,
             vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
         );
-        res.compositor.record_windowed(
+        res.compositor.record_windowed_with_view(
             command_buffer,
             PatternTarget {
                 view: view.handle(),
@@ -227,6 +227,7 @@ impl VideoEncoderSurfaceTarget {
                 frame_slot: acquired.frame_slot,
             },
             &source_window,
+            &CompositeViewOptions::PASSTHROUGH,
         )?;
         record_image_barrier(
             self.context.device(),

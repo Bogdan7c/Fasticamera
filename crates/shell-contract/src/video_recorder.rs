@@ -20,7 +20,7 @@ pub enum VideoCodecKind {
     Hevc,
 }
 
-/// Цветовой режим видеокодера на уровне шва (сессия 03 расширит PQ10 / ACEScct).
+/// Цветовой режим видеокодера на уровне шва (сессия 03: `Sdr8Bt709`, `Hdr10Hlg`, `Hdr10Pq`, `LogAcescct`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VideoRecorderColor {
@@ -29,6 +29,13 @@ pub enum VideoRecorderColor {
     Sdr8Bt709,
     /// 10-бит HDR HLG Rec.2020.
     Hdr10Hlg,
+    /// 10-бит HDR10 PQ Rec.2020 (SMPTE ST 2084 + CTA-861.3).
+    Hdr10Pq {
+        /// Номинальный пик яркости в нитах (по умолчанию `1000`).
+        nominal_peak_nits: u16,
+    },
+    /// 10-бит LOG Academy ACEScct (AP1, `Main 10` без ложных HDR-тегов).
+    LogAcescct,
 }
 
 /// Куда писать итоговый видеофайл.

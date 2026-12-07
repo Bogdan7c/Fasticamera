@@ -57,6 +57,7 @@ use isp_model::image::DisplayGamut;
 use isp_model::lens_shading::LensShadingControl;
 use isp_model::look::LookControls;
 use isp_model::look::model::LookModelSettings;
+use isp_model::output::OutputProfile;
 use isp_model::params::{FrameInputs, IspParams, ProcessingControls};
 use isp_model::sensor::SensorDescription;
 use isp_model::tone::ToneCurveSettings;
@@ -148,6 +149,8 @@ struct ResolvedInputs {
     dynamic_black_level: Option<[f32; 4]>,
     dynamic_white_level: Option<u32>,
     gamut: DisplayGamut,
+    /// Профиль выхода ISP (`SDR` для экрана, либо `HLG`/`PQ`/`ACEScct` для активного `VideoFastIsp`).
+    output_profile: OutputProfile,
     /// Остаточная подтяжка нашего AE (часть `IspParams` кадра: снимок повторяет её, решение владельца 1 сессии 08a).
     /// Точное сравнение: единичная подтяжка не меняет ключ, а значит и старый путь бит-в-бит.
     exposure_gain: ExposureGain,
@@ -389,6 +392,19 @@ impl IspParamsCache {
         exposure_gain: ExposureGain,
         gamut: DisplayGamut,
     ) -> ParamsDecision {
+        self.prepare_with_output_profile(passport, white, exposure_gain, gamut, OutputProfile::sdr(gamut))
+    }
+
+    /// То же, что [`Self::prepare_with_exposure_gain`], но с явным профилем выхода ISP (например для `HLG10`,
+    /// `HDR10 PQ` или `ACEScct10` в едином видеоконвейере `VideoFastIsp`).
+    pub fn prepare_with_output_profile(
+        &mut self,
+        passport: &RawFramePassport,
+        white: Chromaticity,
+        exposure_gain: ExposureGain,
+        gamut: DisplayGamut,
+        output_profile: OutputProfile,
+    ) -> ParamsDecision {
         // Раздельные заимствования: состояние потока и кэш сенсора — независимые поля.
         let Self { recipe, sensor, bound } = self;
         let bound = bind_to_stream(bound, &passport.stream);
@@ -409,9 +425,15 @@ impl IspParamsCache {
                 }
             },
         };
-        let outcome = match bound.resolve_if_changed(sensor, recipe, &hints, white, exposure_gain, gamut) {
+        let request = FrameResolveRequest {
+            white,
+            exposure_gain,
+            gamut,
+            output_profile,
+        };
+        let outcome = match bound.resolve_if_changed(sensor, recipe, &hints, request) {
             Ok(outcome) => outcome,
-            Err(failure) => bound.fallback(failure, gamut),
+            Err(failure) => bound.fallback(failure, gamut, output_profile),
         };
         ParamsDecision { hints: source, outcome }
     }
@@ -446,6 +468,14 @@ fn bind_to_stream<'a>(
     bound.get_or_insert_with(|| StreamBoundState::new(stream))
 }
 
+#[derive(Clone, Copy)]
+struct FrameResolveRequest {
+    white: Chromaticity,
+    exposure_gain: ExposureGain,
+    gamut: DisplayGamut,
+    output_profile: OutputProfile,
+}
+
 impl StreamBoundState {
     /// Пересчёт, если покадровые входы изменились.
     fn resolve_if_changed(
@@ -453,15 +483,20 @@ impl StreamBoundState {
         sensor: &mut Option<CachedSensor>,
         recipe: &ProcessingRecipe,
         hints: &CaptureColorHints,
-        white: Chromaticity,
-        exposure_gain: ExposureGain,
-        gamut: DisplayGamut,
+        request: FrameResolveRequest,
     ) -> Result<ParamsOutcome, ParamsFailure> {
+        let FrameResolveRequest {
+            white,
+            exposure_gain,
+            gamut,
+            output_profile,
+        } = request;
         let inputs = ResolvedInputs {
             white: [white.x, white.y],
             dynamic_black_level: hints.dynamic_black_level,
             dynamic_white_level: hints.dynamic_white_level,
             gamut,
+            output_profile,
             exposure_gain,
             lens_shading: recipe.lens_shading,
             look: Arc::clone(&recipe.look),
@@ -484,7 +519,8 @@ impl StreamBoundState {
             exposure_gain,
             lens_shading: recipe.lens_shading,
             ..ProcessingControls::with_defaults(camera_neutral, recipe.demosaic, gamut)
-        };
+        }
+        .with_output_profile(output_profile);
         let controls = processing_look(controls, &recipe.look, &recipe.look_model);
         let params =
             IspParams::resolve(sensor, &frame, &controls).map_err(|error| ParamsFailure::Resolve(error.to_string()))?;
@@ -502,8 +538,11 @@ impl StreamBoundState {
 
     /// Пересчёт не удался: прежние параметры этого потока, если они посчитаны под тот же охват
     /// экрана (параметры под другой охват дали бы неверные цвета — это уже не «прежние»).
-    fn fallback(&self, failure: ParamsFailure, gamut: DisplayGamut) -> ParamsOutcome {
-        let reusable = self.current.as_ref().is_some_and(|(inputs, _)| inputs.gamut == gamut);
+    fn fallback(&self, failure: ParamsFailure, gamut: DisplayGamut, output_profile: OutputProfile) -> ParamsOutcome {
+        let reusable = self
+            .current
+            .as_ref()
+            .is_some_and(|(inputs, _)| inputs.gamut == gamut && inputs.output_profile == output_profile);
         if reusable {
             ParamsOutcome::ReusedAfterFailure(failure)
         } else {
