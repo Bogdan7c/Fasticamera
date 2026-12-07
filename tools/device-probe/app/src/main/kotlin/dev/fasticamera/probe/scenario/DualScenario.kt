@@ -4,6 +4,7 @@ import dev.fasticamera.probe.camera.dual.AlignmentPlan
 import dev.fasticamera.probe.camera.dual.BringUpOrder
 import dev.fasticamera.probe.camera.dual.ConcurrentStreamExperiment
 import dev.fasticamera.probe.camera.dual.CurrentSampler
+import dev.fasticamera.probe.camera.dual.DualCamVideoExperiment
 import dev.fasticamera.probe.camera.dual.ExposureStep
 import dev.fasticamera.probe.camera.dual.LegSpec
 import dev.fasticamera.probe.camera.dual.PreopenSwitchExperiment
@@ -29,6 +30,10 @@ class DualScenario : ProbeScenario {
 
     override fun run(context: ScenarioContext) {
         val mode = context.args.string("mode") ?: "concurrent"
+        if (mode == "product_dual_cam" || mode == "product_dual_cam_switch") {
+            runDualCamVideo(context, mode)
+            return
+        }
         if (mode.startsWith("product")) {
             runProduct(context, mode)
             return
@@ -111,6 +116,33 @@ class DualScenario : ProbeScenario {
         }
         report.put("mode", mode)
         report.put("thermal_after", ThermalSnapshot.capture(context.appContext))
+        context.log.result("dual", report)
+    }
+
+    /** Режимы Dual-Cam видеоразведки (`product_dual_cam`, `product_dual_cam_switch`). */
+    private fun runDualCamVideo(context: ScenarioContext, mode: String) {
+        val exp = DualCamVideoExperiment(
+            context.newSessionRunner(),
+            context.imageHandler,
+            context.appContext,
+            context.args.long("step_timeout_ms", DEFAULT_STEP_TIMEOUT_MS),
+        ) { stage, details -> context.log.event(stage, details) }
+        val frontSize = context.args.string("front_size") ?: "2304x1728"
+        val report = when (mode) {
+            "product_dual_cam" -> exp.streamRearAndFront(
+                rearCamera = context.args.string("rear") ?: "2",
+                mainMode = context.args.string("main_mode") ?: "43",
+                frontSize = frontSize,
+                seconds = context.args.int("seconds", PRODUCT_SECONDS),
+            )
+            "product_dual_cam_switch" -> exp.switchRearWhileFrontStreams(
+                frontSize = frontSize,
+                repetitions = context.args.int("reps", DEFAULT_REPETITIONS),
+                holdSeconds = context.args.int("hold_s", 5),
+            )
+            else -> throw IllegalArgumentException("неизвестный mode '$mode'")
+        }
+        report.put("mode", mode)
         context.log.result("dual", report)
     }
 

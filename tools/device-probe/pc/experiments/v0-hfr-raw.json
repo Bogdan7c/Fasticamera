@@ -1,0 +1,172 @@
+[
+  {
+    "label": "m_120_camx_4k30_buf",
+    "why": "cam2 4096x3072 RAW10: CamX disableFPSLimits + overrideSensorFrameDuration=8.33ms (120 fps)",
+    "params": {
+      "camera": "2", "size": "4096x3072", "format": "0x25", "frames": 300, "timeout_ms": 12000,
+      "companion_yuv": "640x480", "companion_targeted": 0,
+      "exposure_ns": 4000000, "frame_duration_ns": 8333333, "iso": 800,
+      "req_keys": "org.quic.camera.manualExposure.disableFPSLimits:byte=1;org.quic.camera.manualExposure.overrideSensorFrameDuration:long=8333333"
+    }
+  },
+  {
+    "label": "m_120_camx_mode9",
+    "why": "cam2 4096x3072 RAW10: sensor_mode_index=9 (4096x2304@120) + CamX 8.33ms",
+    "params": {
+      "camera": "2", "size": "4096x3072", "format": "0x25", "frames": 300, "timeout_ms": 12000,
+      "companion_yuv": "640x480", "companion_targeted": 0,
+      "exposure_ns": 4000000, "frame_duration_ns": 8333333, "iso": 800,
+      "sess_keys": "org.codeaurora.qcamera3.sensor_meta_data.sensor_mode_index:int=9",
+      "req_keys": "org.quic.camera.manualExposure.disableFPSLimits:byte=1;org.quic.camera.manualExposure.overrideSensorFrameDuration:long=8333333"
+    }
+  },
+  {
+    "label": "m_120_ae120",
+    "why": "cam2 4096x3072 RAW10: AE [120,120]",
+    "params": {
+      "camera": "2", "size": "4096x3072", "format": "0x25", "frames": 300, "timeout_ms": 12000,
+      "ae_fps": "120", "companion_yuv": "640x480", "companion_targeted": 0
+    }
+  },
+  {
+    "label": "m_120_ae30_120_mode9",
+    "why": "cam2 4096x3072 RAW10: AE [30,120] + sensor_mode_index=9 + dynamicFPSConfig=120",
+    "params": {
+      "camera": "2", "size": "4096x3072", "format": "0x25", "frames": 300, "timeout_ms": 12000,
+      "ae_fps": "30-120", "companion_yuv": "640x480", "companion_targeted": 0,
+      "sess_keys": "org.codeaurora.qcamera3.sensor_meta_data.sensor_mode_index:int=9;org.codeaurora.qcamera3.sessionParameters.dynamicFPSConfig:float=120"
+    }
+  },
+  {
+    "label": "m_120_streambased",
+    "why": "cam2 4096x3072 RAW10: VideoFPS=120 + PreviewFPS=120 + 0x8021 + mode9",
+    "params": {
+      "camera": "2", "size": "4096x3072", "format": "0x25", "frames": 300, "timeout_ms": 12000,
+      "ae_fps": "120", "session_type": "0x8021", "companion_yuv": "640x480", "companion_targeted": 0,
+      "sess_keys": "org.quic.camera2.streamBasedFPS.info.VideoFPS:int=120;org.quic.camera2.streamBasedFPS.info.PreviewFPS:int=120;org.codeaurora.qcamera3.sensor_meta_data.sensor_mode_index:int=9"
+    }
+  },
+  {
+    "label": "m_120_chs_raw10",
+    "why": "cam2 4096x3072 RAW10: CONSTRAINED_HIGH_SPEED (session_type=1) + AE [120,120]",
+    "params": {
+      "camera": "2", "size": "4096x3072", "format": "0x25", "frames": 300, "timeout_ms": 12000,
+      "ae_fps": "120", "session_type": "1"
+    }
+  },
+  {
+    "label": "m_120_raw16_camx",
+    "why": "cam2 4096x3072 RAW16 (0x20): CamX 8.33ms + mode9",
+    "params": {
+      "camera": "2", "size": "4096x3072", "format": "0x20", "frames": 300, "timeout_ms": 12000,
+      "companion_yuv": "640x480", "companion_targeted": 0,
+      "exposure_ns": 4000000, "frame_duration_ns": 8333333, "iso": 800,
+      "sess_keys": "org.codeaurora.qcamera3.sensor_meta_data.sensor_mode_index:int=9",
+      "req_keys": "org.quic.camera.manualExposure.disableFPSLimits:byte=1;org.quic.camera.manualExposure.overrideSensorFrameDuration:long=8333333"
+    }
+  },
+  {
+    "label": "m_240_camx_mode7",
+    "why": "cam2 4096x3072 RAW10: sensor_mode_index=7 (2048x1152@240) + CamX 4.16ms",
+    "params": {
+      "camera": "2", "size": "4096x3072", "format": "0x25", "frames": 300, "timeout_ms": 12000,
+      "companion_yuv": "640x480", "companion_targeted": 0,
+      "exposure_ns": 2000000, "frame_duration_ns": 4166667, "iso": 800,
+      "sess_keys": "org.codeaurora.qcamera3.sensor_meta_data.sensor_mode_index:int=7",
+      "req_keys": "org.quic.camera.manualExposure.disableFPSLimits:byte=1;org.quic.camera.manualExposure.overrideSensorFrameDuration:long=4166667"
+    }
+  },
+  {
+    "label": "m_240_2048x1152",
+    "why": "cam2 нестандартный размер 2048x1152 RAW10 + AE 240 + mode7",
+    "params": {
+      "camera": "2", "size": "2048x1152", "format": "0x25", "frames": 300, "timeout_ms": 12000,
+      "ae_fps": "240",
+      "sess_keys": "org.codeaurora.qcamera3.sensor_meta_data.sensor_mode_index:int=7"
+    }
+  },
+  {
+    "label": "m_480_1296x736",
+    "why": "cam2 нестандартный размер 1296x736 RAW10 + mode8 (480fps)",
+    "params": {
+      "camera": "2", "size": "1296x736", "format": "0x25", "frames": 300, "timeout_ms": 12000,
+      "ae_fps": "240",
+      "sess_keys": "org.codeaurora.qcamera3.sensor_meta_data.sensor_mode_index:int=8"
+    }
+  },
+  {
+    "label": "m_240_camx_4k_only",
+    "why": "cam2 4096x3072 RAW10: CamX disableFPSLimits + 4.16ms без sensor_mode_index",
+    "params": {
+      "camera": "2", "size": "4096x3072", "format": "0x25", "frames": 300, "timeout_ms": 12000,
+      "companion_yuv": "640x480", "companion_targeted": 0,
+      "exposure_ns": 2000000, "frame_duration_ns": 4166667, "iso": 800,
+      "req_keys": "org.quic.camera.manualExposure.disableFPSLimits:byte=1;org.quic.camera.manualExposure.overrideSensorFrameDuration:long=4166667"
+    }
+  },
+  {
+    "label": "w_120_ae120",
+    "why": "cam3 (IMX581) 4000x3000 RAW10: AE [120,120]",
+    "params": {
+      "camera": "3", "size": "4000x3000", "format": "0x25", "frames": 300, "timeout_ms": 12000,
+      "ae_fps": "120", "companion_yuv": "640x480", "companion_targeted": 0
+    }
+  },
+  {
+    "label": "w_120_camx",
+    "why": "cam3 (IMX581) 4000x3000 RAW10: CamX 8.33ms",
+    "params": {
+      "camera": "3", "size": "4000x3000", "format": "0x25", "frames": 300, "timeout_ms": 12000,
+      "companion_yuv": "640x480", "companion_targeted": 0,
+      "exposure_ns": 4000000, "frame_duration_ns": 8333333, "iso": 800,
+      "req_keys": "org.quic.camera.manualExposure.disableFPSLimits:byte=1;org.quic.camera.manualExposure.overrideSensorFrameDuration:long=8333333"
+    }
+  },
+  {
+    "label": "m_50fps_camx_43",
+    "why": "VD3 проверка 50 fps: cam2 4:3 RAW10, overrideSensorFrameDuration=20ms + frame_duration_ns=20ms",
+    "params": {
+      "camera": "2", "size": "4096x3072", "format": "0x25", "frames": 150, "timeout_ms": 10000,
+      "companion_yuv": "640x480", "companion_targeted": 0,
+      "exposure_ns": 8000000, "frame_duration_ns": 20000000, "iso": 400,
+      "req_keys": "org.quic.camera.manualExposure.disableFPSLimits:byte=1;org.quic.camera.manualExposure.overrideSensorFrameDuration:long=20000000"
+    }
+  },
+  {
+    "label": "m_50fps_ae60_169",
+    "why": "VD3 проверка 50 fps: cam2 16:9 RAW10, AE [60,60] + ручной frame_duration_ns=20ms",
+    "params": {
+      "camera": "2", "size": "4096x3072", "format": "0x25", "frames": 150, "timeout_ms": 10000,
+      "ae_fps": "60", "companion_yuv": "640x480", "companion_targeted": 0,
+      "exposure_ns": 8000000, "frame_duration_ns": 20000000, "iso": 400
+    }
+  },
+  {
+    "label": "m_24fps_camx_43",
+    "why": "VD3 проверка 24 fps: cam2 4:3 RAW10, overrideSensorFrameDuration=41.667ms",
+    "params": {
+      "camera": "2", "size": "4096x3072", "format": "0x25", "frames": 100, "timeout_ms": 10000,
+      "companion_yuv": "640x480", "companion_targeted": 0,
+      "exposure_ns": 16000000, "frame_duration_ns": 41666667, "iso": 400,
+      "req_keys": "org.quic.camera.manualExposure.disableFPSLimits:byte=1;org.quic.camera.manualExposure.overrideSensorFrameDuration:long=41666667"
+    }
+  },
+  {
+    "label": "w_50fps_ae60",
+    "why": "VD3 проверка 50 fps: cam3 ширик RAW10, AE [60,60] + frame_duration_ns=20ms",
+    "params": {
+      "camera": "3", "size": "4000x3000", "format": "0x25", "frames": 150, "timeout_ms": 10000,
+      "ae_fps": "60", "companion_yuv": "640x480", "companion_targeted": 0,
+      "exposure_ns": 8000000, "frame_duration_ns": 20000000, "iso": 400
+    }
+  },
+  {
+    "label": "f_24fps",
+    "why": "VD3 проверка 24 fps: cam1 фронт RAW10, frame_duration_ns=41.667ms",
+    "params": {
+      "camera": "1", "size": "2304x1296", "format": "0x25", "frames": 100, "timeout_ms": 10000,
+      "companion_yuv": "640x480", "companion_targeted": 0,
+      "exposure_ns": 16000000, "frame_duration_ns": 41666667, "iso": 400
+    }
+  }
+]

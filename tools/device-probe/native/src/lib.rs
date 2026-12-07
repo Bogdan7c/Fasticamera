@@ -10,6 +10,7 @@
 //! * платформенный код (`target_os = "android"`): `camera_ndk`, `image_reader`, `vulkan`,
 //!   `jni_exports`, `logging`.
 
+pub mod aaudio_probe;
 pub mod camera_metadata;
 pub mod checksum;
 pub mod codec_surface;

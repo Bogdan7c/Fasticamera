@@ -32,6 +32,7 @@ class FrameCollector(
     private val imageTimestamps = ArrayList<Long>(frameTarget)
     private val frameDurations = ArrayList<Long>(frameTarget)
     private val exposureTimes = ArrayList<Long>(frameTarget)
+    private val oisModesObserved = LinkedHashSet<Int>()
     private val failureReasons = HashMap<String, Int>()
     private val lostBuffers = AtomicInteger(0)
     private val imageAcquireErrors = AtomicInteger(0)
@@ -52,6 +53,7 @@ class FrameCollector(
             sensorTimestamp?.let(resultTimestamps::add)
             result.get(CaptureResult.SENSOR_FRAME_DURATION)?.let(frameDurations::add)
             result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let(exposureTimes::add)
+            result.get(CaptureResult.LENS_OPTICAL_STABILIZATION_MODE)?.let(oisModesObserved::add)
             result.get(CaptureResult.SENSOR_RAW_BINNING_FACTOR_USED)?.let { binningFactorUsed = it }
             for (key in resultKeys) {
                 val observed = when (val outcome = key.read(result)) {
@@ -120,6 +122,7 @@ class FrameCollector(
             .put("frame_duration_ns", distinctSummary(frameDurations))
             .put("exposure_time_ns", distinctSummary(exposureTimes))
             .put("raw_binning_factor_used", binningFactorUsed ?: JSONObject.NULL)
+            .put("ois_modes_observed", JSONArray(oisModesObserved.toList()))
             .put("capture_failures", JSONObject(failureReasons as Map<*, *>))
             .put("buffers_lost", lostBuffers.get())
             .put("image_acquire_errors", imageAcquireErrors.get())

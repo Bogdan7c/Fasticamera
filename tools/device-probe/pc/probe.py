@@ -48,7 +48,15 @@ DEFAULT_OUTPUT_DIR = Path(os.environ.get("FASTICAMERA_PROBE_OUT", Path.home() / 
 DEFAULT_JAVA_HOME = os.environ.get("JAVA_HOME", "/usr/lib/jvm/java-21-openjdk")
 DEFAULT_RUN_TIMEOUT_S = 120
 # Сценарии, которым двух минут мало: shading (прогрев + подбор экспозиции + 6 фаз, на каждый кадр CPU-распаковка 12,6 Мпикс).
-SCENARIO_TIMEOUT_S = {"shading": 600, "series_write": 300}
+SCENARIO_TIMEOUT_S = {
+    "shading": 600,
+    "series_write": 300,
+    "ois_motion": 300,
+    "audio_probe": 180,
+    "saf_storage": 300,
+    "dual": 300,
+    "codecsurface": 180,
+}
 POLL_INTERVAL_S = 1.0
 
 
@@ -228,14 +236,19 @@ def pull_captures(flavor: str, destination: Path) -> None:
 
 def pull_align(flavor: str, run_id: str, destination: Path) -> None:
     """Забирает files/align/<run> (кадры замера совмещения) tar-потоком через run-as; файлы на телефоне остаются."""
+    pull_dir(flavor, f"align/{run_id}", destination)
+
+
+def pull_dir(flavor: str, subpath: str, destination: Path) -> None:
+    """Забирает произвольный каталог files/<subpath> tar-потоком через run-as; файлы на телефоне остаются."""
     package = FLAVOR_PACKAGES[flavor]
     destination.mkdir(parents=True, exist_ok=True)
     serial = os.environ.get("ANDROID_SERIAL")
     adb_prefix = ["adb"] + (["-s", serial] if serial else [])
-    archive = subprocess.run(adb_prefix + ["exec-out", "run-as", package, "tar", "-C", f"files/align/{run_id}", "-c", "."],
+    archive = subprocess.run(adb_prefix + ["exec-out", "run-as", package, "tar", "-C", f"files/{subpath}", "-c", "."],
                              capture_output=True)
     if archive.returncode != 0 or not archive.stdout:
-        raise ProbeError(f"не удалось упаковать align/{run_id}: {archive.stderr.decode(errors='replace').strip()}")
+        raise ProbeError(f"не удалось упаковать files/{subpath}: {archive.stderr.decode(errors='replace').strip()}")
     unpacked = subprocess.run(["tar", "-x", "-C", str(destination)], input=archive.stdout, capture_output=True)
     if unpacked.returncode != 0:
         raise ProbeError(f"tar -x: {unpacked.stderr.decode(errors='replace').strip()}")
@@ -382,6 +395,8 @@ def print_run_summary(result: RunResult) -> None:
             print("  " + json.dumps(summarize_stream(record), ensure_ascii=False))
         elif name == "dual":
             print("\n".join("  " + line for line in summarize_dual(record)))
+        elif kind == "result":
+            print(f"  RESULT {name}: {json.dumps(record.get('data'), ensure_ascii=False)}")
 
 
 def table(directory: Path) -> None:
@@ -442,6 +457,10 @@ def main() -> int:
     align_parser.add_argument("flavor", choices=FLAVOR_PACKAGES)
     align_parser.add_argument("run_id")
     align_parser.add_argument("destination", type=Path)
+    pull_dir_parser = sub.add_parser("pull-dir")
+    pull_dir_parser.add_argument("flavor", choices=FLAVOR_PACKAGES)
+    pull_dir_parser.add_argument("subpath")
+    pull_dir_parser.add_argument("destination", type=Path)
     table_parser = sub.add_parser("table")
     table_parser.add_argument("directory", type=Path)
     args = parser.parse_args()
@@ -462,6 +481,8 @@ def main() -> int:
             pull_captures(args.flavor, args.destination)
         elif args.command == "pull-align":
             pull_align(args.flavor, args.run_id, args.destination)
+        elif args.command == "pull-dir":
+            pull_dir(args.flavor, args.subpath, args.destination)
         elif args.command == "run":
             params = parse_params(args.params)
             timeout_s = args.timeout or SCENARIO_TIMEOUT_S.get(args.scenario, DEFAULT_RUN_TIMEOUT_S)

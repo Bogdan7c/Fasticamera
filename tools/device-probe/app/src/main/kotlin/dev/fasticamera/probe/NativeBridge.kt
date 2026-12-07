@@ -44,4 +44,34 @@ object NativeBridge {
         frameIntervalNs: Long,
         preferTenBit: Boolean,
     ): String
+
+    /**
+     * Расширенная версия [codecSurfaceRenderTest]:
+     * [patternMode]: 0=solid, 1=stress (шум+полосы для потолка битрейта), 2=ramp10 (10-бит градиент).
+     * [colorSpacePref]: 0=auto, 1=srgb, 2=pq, 3=hlg, 4=unspecified.
+     */
+    @JvmStatic external fun codecSurfaceRenderTestEx(
+        surface: Surface,
+        width: Int,
+        height: Int,
+        frames: Int,
+        frameIntervalNs: Long,
+        preferTenBit: Boolean,
+        patternMode: Int,
+        colorSpacePref: Int,
+    ): String
+
+    /**
+     * Нативный зонд AAudio input (`CLOCK_BOOTTIME` метки, 16/24/float PCM, `UNPROCESSED`/`CAMCORDER`).
+     */
+    @JvmStatic external fun aaudioProbe(
+        sampleRate: Int,
+        channels: Int,
+        format: Int,
+        inputPreset: Int,
+        perfMode: Int,
+        deviceId: Int,
+        durationMs: Int,
+        dumpPcmPath: String,
+    ): String
 }

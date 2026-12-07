@@ -1,7 +1,9 @@
 package dev.fasticamera.probe.scenario
 
 import android.content.Context
+import android.content.Intent
 import android.hardware.camera2.CameraManager
+import android.net.Uri
 import android.os.Handler
 import dev.fasticamera.probe.camera.CameraSessionRunner
 import dev.fasticamera.probe.report.ProbeLog
@@ -18,6 +20,7 @@ class ScenarioContext(
     val log: ProbeLog,
     val cameraHandler: Handler,
     val imageHandler: Handler,
+    val pickDocumentTree: ((Intent) -> Uri?)? = null,
 ) {
     val cameraManager: CameraManager = appContext.getSystemService(CameraManager::class.java)
 

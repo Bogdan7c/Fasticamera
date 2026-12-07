@@ -20,6 +20,7 @@ fn main() {
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
         println!("cargo:rustc-link-lib=camera2ndk");
+        println!("cargo:rustc-link-lib=aaudio");
     }
 
     let glslc = locate_glslc().unwrap_or_else(|message| fail(&message));

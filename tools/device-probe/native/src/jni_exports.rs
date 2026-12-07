@@ -7,6 +7,7 @@ use jni::errors::LogErrorAndDefault;
 use jni::objects::{JClass, JObject, JString};
 use jni::sys::{jboolean, jint, jlong};
 
+use crate::aaudio_probe::{AAudioProbeParams, RawAAudioArgs, run_aaudio_probe_json};
 use crate::camera_ndk::build_catalog_json;
 use crate::codec_surface::policy::RenderParams;
 use crate::codec_surface::run_codec_surface_test_json;
@@ -142,6 +143,79 @@ pub extern "system" fn Java_dev_fasticamera_probe_NativeBridge_codecSurfaceRende
         let json = guarded_json("codecSurfaceRenderTest", move || {
             run_codec_surface_test_json(window, params)
         });
+        env.new_string(json)
+    })
+    .resolve::<LogErrorAndDefault>()
+}
+
+/// Расширенная версия `codecSurfaceRenderTest` с выбором паттерна (`0=solid, 1=stress, 2=ramp10`)
+/// и предпочтения цветового пространства (`0=auto, 1=srgb, 2=pq, 3=hlg, 4=unspecified`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_fasticamera_probe_NativeBridge_codecSurfaceRenderTestEx<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    surface: JObject<'local>,
+    width: jint,
+    height: jint,
+    frames: jint,
+    frame_interval_ns: jlong,
+    prefer_ten_bit: jboolean,
+    pattern_mode: jint,
+    color_space_pref: jint,
+) -> JString<'local> {
+    ensure_initialized();
+    env.with_env(|env| -> jni::errors::Result<_> {
+        // SAFETY: env — валидный JNIEnv* текущего вызова, surface — живая локальная ссылка на Surface.
+        let window = unsafe { NativeWindow::from_surface(env.get_raw().cast(), surface.as_raw().cast()) };
+        let params = RenderParams::from_jni_ex(
+            width,
+            height,
+            frames,
+            frame_interval_ns,
+            prefer_ten_bit,
+            pattern_mode,
+            color_space_pref,
+        );
+        let json = guarded_json("codecSurfaceRenderTestEx", move || {
+            run_codec_surface_test_json(window, params)
+        });
+        env.new_string(json)
+    })
+    .resolve::<LogErrorAndDefault>()
+}
+
+/// Зонд AAudio input: проверяет формат, пресет, CLOCK_BOOTTIME timestamp и опционально пишет PCM в файл.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_fasticamera_probe_NativeBridge_aaudioProbe<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    sample_rate: jint,
+    channels: jint,
+    format: jint,
+    input_preset: jint,
+    perf_mode: jint,
+    device_id: jint,
+    duration_ms: jint,
+    dump_pcm_path: JString<'local>,
+) -> JString<'local> {
+    ensure_initialized();
+    env.with_env(|env| -> jni::errors::Result<_> {
+        let path: String = if dump_pcm_path.is_null() {
+            String::new()
+        } else {
+            dump_pcm_path.try_to_string(env)?
+        };
+        let params = AAudioProbeParams::from_raw(RawAAudioArgs {
+            sample_rate,
+            channels,
+            format,
+            input_preset,
+            performance_mode: perf_mode,
+            device_id,
+            duration_ms,
+            dump_pcm_path: path,
+        });
+        let json = guarded_json("aaudioProbe", move || run_aaudio_probe_json(params));
         env.new_string(json)
     })
     .resolve::<LogErrorAndDefault>()

@@ -63,8 +63,9 @@ class StreamExperiment(
             val companionSurface = config.companionYuvSize?.let { size ->
                 createDrainingReader(size.width, size.height, ImageFormat.YUV_420_888).also(readers::add).surface
             }
-            val targets = listOfNotNull(rawSurface, companionSurface)
-            val outputs = targets.map { surface ->
+            val sessionOutputs = listOfNotNull(rawSurface, companionSurface)
+            val requestTargets = if (config.companionTargeted) sessionOutputs else listOf(rawSurface)
+            val outputs = sessionOutputs.map { surface ->
                 OutputConfiguration(surface).apply { config.physicalCameraId?.let(::setPhysicalCameraId) }
             }
             val requestErrors = JSONArray()
@@ -77,7 +78,7 @@ class StreamExperiment(
                 return report.put("stage_reached", "session")
             }
             session = sessionOutcome.session
-            val request = buildStreamRequest(device, config, targets, requestErrors)
+            val request = buildStreamRequest(device, config, requestTargets, requestErrors)
             startRepeating(session, request, collector)
             report.put("stage_reached", "streaming")
             progress("streaming", JSONObject())
@@ -120,10 +121,15 @@ class StreamExperiment(
     }
 
     private fun buildSessionParameters(device: CameraDevice, config: StreamExperimentConfig, errors: JSONArray): CaptureRequest? {
-        if (config.sessionKeys.isEmpty() && config.aeTargetFps == null) return null
+        if (config.sessionKeys.isEmpty() && config.aeTargetFpsRange == null && config.oisMode == null) return null
         val builder = device.createCaptureRequest(config.template.cameraTemplate)
         // aeTargetFpsRange — тоже сессионный ключ (виден в availableSessionKeys), HAL выбирает по нему режим сенсора.
-        config.aeTargetFps?.let { fps -> builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(fps, fps)) }
+        config.aeTargetFpsRange?.let { (low, high) ->
+            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(low, high))
+        }
+        config.oisMode?.let { mode ->
+            builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, mode)
+        }
         applyVendorKeys(builder, config.sessionKeys, "session", errors)
         return builder.build()
     }
@@ -136,7 +142,12 @@ class StreamExperiment(
     ): CaptureRequest {
         val builder = device.createCaptureRequest(config.template.cameraTemplate)
         targets.forEach(builder::addTarget)
-        config.aeTargetFps?.let { fps -> builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(fps, fps)) }
+        config.aeTargetFpsRange?.let { (low, high) ->
+            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(low, high))
+        }
+        config.oisMode?.let { mode ->
+            builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, mode)
+        }
         config.manualExposure?.let { manual ->
             builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
             builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, manual.exposureTimeNs)

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use ash::vk;
 
 use super::instance::PresentDevice;
-use super::policy::{RenderParams, desired_present_time_ns, frame_clear_color, median_u64};
+use super::policy::{RenderParams, desired_present_time_ns, frame_clear_color, median_u64, percentile_u64};
 use super::report::RenderReport;
 use super::swapchain::{FRAMES_IN_FLIGHT, FrameSlot, Rig};
 use crate::vulkan::vk_step;
@@ -34,14 +34,15 @@ struct Stats {
     presented: u32,
     suboptimal: u32,
     out_of_date: u32,
+    acquire_over_interval_count: u32,
 }
 
 fn micros(since: Instant) -> u64 {
     u64::try_from(since.elapsed().as_micros()).unwrap_or(u64::MAX)
 }
 
-/// Записывает: UNDEFINED → TRANSFER_DST, clear, → PRESENT_SRC.
-fn record_clear(rig: &Rig, slot: &FrameSlot, image: vk::Image, color: [f32; 4]) -> Result<(), String> {
+/// Записывает: UNDEFINED → TRANSFER_DST, (clear или copy из staging), → PRESENT_SRC.
+fn record_frame(rig: &Rig, slot: &FrameSlot, image: vk::Image, frame_index: u32) -> Result<(), String> {
     let range = vk::ImageSubresourceRange::default()
         .aspect_mask(vk::ImageAspectFlags::COLOR)
         .level_count(1)
@@ -59,7 +60,9 @@ fn record_clear(rig: &Rig, slot: &FrameSlot, image: vk::Image, color: [f32; 4]) 
         .new_layout(vk::ImageLayout::PRESENT_SRC_KHR)
         .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
         .dst_access_mask(vk::AccessFlags::empty());
-    let clear_value = vk::ClearColorValue { float32: color };
+    let clear_value = vk::ClearColorValue {
+        float32: frame_clear_color(frame_index),
+    };
     let begin = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
     let cmd = slot.command_buffer;
     // SAFETY: cmd принадлежит pool с RESET_COMMAND_BUFFER и не исполняется (fence слота сигнален).
@@ -74,13 +77,44 @@ fn record_clear(rig: &Rig, slot: &FrameSlot, image: vk::Image, color: [f32; 4]) 
             &[],
             &[to_clear],
         );
-        rig.device.cmd_clear_color_image(
-            cmd,
-            image,
-            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-            &clear_value,
-            &[range],
-        );
+        if let Some(staging) = rig.staging.as_ref() {
+            let row_shift = if staging.extra_rows > 0 {
+                u64::from(frame_index % staging.extra_rows)
+            } else {
+                0
+            };
+            let region = vk::BufferImageCopy::default()
+                .buffer_offset(row_shift * staging.row_stride_bytes)
+                .buffer_row_length(rig.extent.width)
+                .buffer_image_height(rig.extent.height)
+                .image_subresource(vk::ImageSubresourceLayers {
+                    aspect_mask: vk::ImageAspectFlags::COLOR,
+                    mip_level: 0,
+                    base_array_layer: 0,
+                    layer_count: 1,
+                })
+                .image_offset(vk::Offset3D { x: 0, y: 0, z: 0 })
+                .image_extent(vk::Extent3D {
+                    width: rig.extent.width,
+                    height: rig.extent.height,
+                    depth: 1,
+                });
+            rig.device.cmd_copy_buffer_to_image(
+                cmd,
+                staging.buffer,
+                image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &[region],
+            );
+        } else {
+            rig.device.cmd_clear_color_image(
+                cmd,
+                image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &clear_value,
+                &[range],
+            );
+        }
         rig.device.cmd_pipeline_barrier(
             cmd,
             vk::PipelineStageFlags::TRANSFER,
@@ -170,7 +204,11 @@ fn render_frame(
         rig.swapchain_loader
             .acquire_next_image(rig.swapchain, WAIT_TIMEOUT_NS, slot.image_available, vk::Fence::null())
     };
-    stats.acquire_us.push(micros(acquire_started));
+    let acquire_elapsed_us = micros(acquire_started);
+    stats.acquire_us.push(acquire_elapsed_us);
+    if params.frame_interval_ns > 0 && acquire_elapsed_us.saturating_mul(1_000) > params.frame_interval_ns {
+        stats.acquire_over_interval_count += 1;
+    }
     let (image_index, acquire_suboptimal) = match acquired {
         Ok(result) => result,
         Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
@@ -183,7 +221,7 @@ fn render_frame(
 
     // SAFETY: fence не используется GPU (дождались выше).
     vk_step(unsafe { rig.device.reset_fences(&[slot.in_flight]) }, "vkResetFences")?;
-    record_clear(rig, slot, rig.images[image_index as usize], frame_clear_color(index))?;
+    record_frame(rig, slot, rig.images[image_index as usize], index)?;
     submit(rig, present, slot, image_index)?;
 
     let desired = base_time_ns.map(|base| (index, desired_present_time_ns(base, index, params.frame_interval_ns)));
@@ -226,16 +264,26 @@ pub fn run_render_loop(rig: &Rig, present: &PresentDevice, params: &RenderParams
             std::thread::sleep(pause);
         }
     }
+    let wall_ms = u64::try_from(wall_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let actual_fps = if wall_ms > 0 {
+        f64::from(stats.presented) * 1000.0 / (wall_ms as f64)
+    } else {
+        0.0
+    };
     RenderReport {
         frames_requested: params.frames,
         frames_presented: stats.presented,
         suboptimal: stats.suboptimal,
         out_of_date: stats.out_of_date,
         acquire_us_median: median_u64(&stats.acquire_us),
+        acquire_us_p95: percentile_u64(&stats.acquire_us, 95),
         present_us_median: median_u64(&stats.present_us),
+        present_us_p95: percentile_u64(&stats.present_us, 95),
         acquire_us_max: stats.acquire_us.iter().copied().max().unwrap_or(0),
         present_us_max: stats.present_us.iter().copied().max().unwrap_or(0),
-        wall_ms: u64::try_from(wall_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        acquire_over_interval_count: stats.acquire_over_interval_count,
+        actual_fps,
+        wall_ms,
         present_times_used: use_times,
         error,
     }

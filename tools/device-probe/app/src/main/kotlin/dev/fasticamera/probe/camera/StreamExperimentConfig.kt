@@ -45,12 +45,15 @@ data class StreamExperimentConfig(
     val maxImages: Int,
     val readerUsage: Long?,
     val companionYuvSize: Size?,
+    /** Включать ли YUV-компаньон в targets запроса (1 — да, 0 — только в сессии, наш продуктовый режим 3A). */
+    val companionTargeted: Boolean,
     val frameTarget: Int,
     val timeoutMs: Long,
     val openTimeoutMs: Long,
     val template: RequestTemplate,
     val sessionType: Int,
-    val aeTargetFps: Int?,
+    val aeTargetFpsRange: Pair<Int, Int>?,
+    val oisMode: Int?,
     val manualExposure: ManualExposure?,
     val requestKeys: List<VendorKeyValue>,
     val sessionKeys: List<VendorKeyValue>,
@@ -71,11 +74,13 @@ data class StreamExperimentConfig(
         .put("max_images", maxImages)
         .put("reader_usage", readerUsage?.let { "0x" + it.toString(16) } ?: JSONObject.NULL)
         .put("companion_yuv", companionYuvSize?.toString() ?: JSONObject.NULL)
+        .put("companion_targeted", companionTargeted)
         .put("frame_target", frameTarget)
         .put("timeout_ms", timeoutMs)
         .put("template", template.wireName)
         .put("session_type", "0x" + sessionType.toString(16))
-        .put("ae_target_fps", aeTargetFps ?: JSONObject.NULL)
+        .put("ae_target_fps", aeTargetFpsRange?.let { (low, high) -> if (low == high) low else "$low-$high" } ?: JSONObject.NULL)
+        .put("ois_mode", oisMode ?: JSONObject.NULL)
         .put(
             "manual_exposure",
             manualExposure?.let {
@@ -136,12 +141,14 @@ data class StreamExperimentConfig(
                 maxImages = args.int("max_images", DEFAULT_MAX_IMAGES),
                 readerUsage = args.string("usage")?.let(ScenarioArgs::parseLongAnyRadix),
                 companionYuvSize = args.string("companion_yuv")?.let(::parseSize),
+                companionTargeted = args.int("companion_targeted", 1) != 0,
                 frameTarget = args.int("frames", DEFAULT_FRAME_TARGET),
                 timeoutMs = args.long("timeout_ms", DEFAULT_TIMEOUT_MS),
                 openTimeoutMs = args.long("open_timeout_ms", DEFAULT_OPEN_TIMEOUT_MS),
                 template = RequestTemplate.fromWire(args.string("template") ?: RequestTemplate.PREVIEW.wireName),
                 sessionType = args.intAnyRadix("session_type", SessionConfiguration.SESSION_REGULAR),
-                aeTargetFps = args.intOrNull("ae_fps"),
+                aeTargetFpsRange = args.string("ae_fps")?.let(::parseFpsRange),
+                oisMode = args.intOrNull("ois_mode"),
                 manualExposure = manual,
                 requestKeys = VendorKeyValue.parseList(args.string("req_keys")),
                 sessionKeys = VendorKeyValue.parseList(args.string("sess_keys")),
@@ -150,6 +157,24 @@ data class StreamExperimentConfig(
                 contentBandCount = args.int("content_bands", DEFAULT_CONTENT_BANDS),
                 contentBlockSize = args.int("content_block", DEFAULT_CONTENT_BLOCK),
             )
+        }
+
+        /** `60` → (60, 60); `30-120` → (30, 120). */
+        fun parseFpsRange(raw: String): Pair<Int, Int> {
+            val parts = raw.trim().split('-')
+            return when (parts.size) {
+                1 -> {
+                    val fps = parts[0].toIntOrNull() ?: throw IllegalArgumentException("неверный ae_fps '$raw'")
+                    fps to fps
+                }
+                2 -> {
+                    val low = parts[0].toIntOrNull() ?: throw IllegalArgumentException("неверный ae_fps '$raw'")
+                    val high = parts[1].toIntOrNull() ?: throw IllegalArgumentException("неверный ae_fps '$raw'")
+                    require(low in 1..high) { "неверный диапазон ae_fps '$raw'" }
+                    low to high
+                }
+                else -> throw IllegalArgumentException("ae_fps ожидается как '60' или '30-120', получено '$raw'")
+            }
         }
 
         /** `4096x2304` → Size. */
