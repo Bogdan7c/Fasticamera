@@ -44,7 +44,7 @@ fn v1_file_written_before_the_recorder_group_reads_with_three_seconds() {
     )
     .expect("запись");
     let opened = open(dir.path());
-    assert_eq!(opened.outcome, LoadOutcome::Loaded { migrated_from: None });
+    assert_eq!(opened.outcome, LoadOutcome::Loaded { migrated_from: Some(1) });
     let settings = opened.store.snapshot().settings.clone();
     assert_eq!(settings.recorder.series_length, SeriesLength::ThreeSeconds);
     assert_eq!(

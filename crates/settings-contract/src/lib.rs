@@ -1,11 +1,11 @@
-//! Нейтральный словарь настроек Fasticamera (решения 346–353).
+//! Нейтральный словарь настроек Fasticamera (решения 346–353, план `video` сессия 01).
 //!
 //! Здесь только типы и проверка значений: что можно выбрать, какие значения допустимы и
 //! какое умолчание у каждого пункта. Хранение файла и запись — в `app-config`, экраны — в
 //! `camera-screen`. Принцип тот же, что у `look-contract`: непроверенное значение не
-//! существует (качество, секунды таймера, поправка EV — newtype с `try_from`), поэтому
-//! экран и файл на диске проходят одну и ту же проверку.
-//! Crate — лист графа: не зависит ни от одного crate-а проекта.
+//! существует (качество, секунды таймера, поправка EV, битрейт, чувствительность — newtype с `try_from`),
+//! поэтому экран и файл на диске проходят одну и ту же проверку.
+//! Crate видит только словарь `video-contract` (решение `A5`).
 
 mod advanced;
 mod aids;
@@ -20,6 +20,7 @@ mod recorder;
 mod settings;
 mod snapshot;
 mod timer;
+mod video;
 mod white;
 
 pub use advanced::{AdvancedSettings, LensShadingSetting, MediaFolder, MeteringOwner, ShadingStrength};
@@ -35,7 +36,10 @@ pub use exposure::{
 };
 pub use look::{BuiltinLook, LookSettings, StartupPreset, UserPresetKey};
 pub use photo::{DngModeSetting, FrontMirror, PhotoFormat, PhotoSettings};
-pub use preserve::{Preserve, PreserveSettings, RememberedAspect, RememberedRaw, RestoredShooting, ShootingMemory};
+pub use preserve::{
+    Preserve, PreserveSettings, RememberedAspect, RememberedRaw, RememberedVideoColor, RememberedVideoFormat,
+    RestoredShooting, RestoredVideoShooting, ShootingMemory, VideoShootingMemory,
+};
 pub use quality::{
     DEFAULT_ENCODER_QUALITY, EncoderQuality, EncoderQualityError, ExposureBiasError, ExposureBiasEv,
     MAX_ENCODER_QUALITY, MAX_EXPOSURE_BIAS_EV, MIN_ENCODER_QUALITY,
@@ -44,4 +48,15 @@ pub use recorder::{RecorderSettings, SeriesLength};
 pub use settings::AppSettings;
 pub use snapshot::{PersistenceState, SaveRefusal, SettingsGeneration, SettingsSnapshot, SettingsWarning};
 pub use timer::{ALLOWED_TIMER_SECONDS, TimerSeconds, TimerSecondsError, TimerSlots, TimerSlotsDraft, TimerSlotsError};
+pub use video::{AutoLowLightFpsSetting, LockCameraSetting, VideoRecordSoundSetting, VideoSettings};
+pub use video_contract::{
+    AacBitrateKbps, AudioChannelLayout, AudioDspSettings, AudioFormat, AudioGainDb, AudioGainError, AudioLimiterToggle,
+    AudioPipelineMode, AudioRecordingConfig, AudioSourceKind, BitratePreset, DualCamOutputLayout, DualCamSettings,
+    DualCamToggle, DualCamWindowSource, HARD_STOP_FREE_SPACE_BYTES, HorizonBehavior, LowSpaceWarningThreshold,
+    ManualBitrateError, ManualBitrateMbps, NormalizedCoord, NormalizedCoordError, PcmBitDepth, PipGeometry, PipScale,
+    PipScaleError, SlowMoBehavior, SpaceStatus, StabilizationMode, StabilizationSensitivity,
+    StabilizationSensitivityError, StabilizationSettings, StorageDestination, TorchVideoMode, UriRef, UriRefError,
+    VideoBitrateError, VideoBitrateKbps, VideoCodec, VideoColorProfile, VideoFps, VideoResolution, ViewAssistMode,
+    WindFilterHpf,
+};
 pub use white::{ThumbSide, WhiteFollowSpeed, WhiteOnReturn, WhiteSettings};

@@ -1,0 +1,18 @@
+[package]
+name = "video-contract"
+description = "Нейтральный словарь видеорежима Fasticamera: форматы, битрейт, стабилизация, аудио, хранилище, Dual-Cam, заделы VA1–VA7 и детерминированный резолвер совместимости"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

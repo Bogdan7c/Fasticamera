@@ -1,5 +1,12 @@
 //! Намерения изменения настроек: экран шлёт [`SettingChange`], владелец решает, что с ним делать.
 
+use video_contract::{
+    AudioChannelLayout, AudioFormat, AudioGainDb, AudioLimiterToggle, AudioPipelineMode, AudioSourceKind,
+    BitratePreset, DualCamOutputLayout, DualCamToggle, LowSpaceWarningThreshold, PipGeometry, SlowMoBehavior,
+    StabilizationMode, StabilizationSensitivity, StorageDestination, TorchVideoMode, VideoCodec, VideoColorProfile,
+    VideoFps, VideoResolution, ViewAssistMode, WindFilterHpf,
+};
+
 use crate::advanced::{LensShadingSetting, MediaFolder, MeteringOwner};
 use crate::aids::{Aid, Haptics};
 use crate::denoise::{
@@ -15,6 +22,7 @@ use crate::preserve::Preserve;
 use crate::quality::EncoderQuality;
 use crate::recorder::SeriesLength;
 use crate::timer::TimerSlotsDraft;
+use crate::video::{AutoLowLightFpsSetting, LockCameraSetting, VideoRecordSoundSetting};
 use crate::white::{ThumbSide, WhiteFollowSpeed, WhiteOnReturn};
 
 /// Когда изменение настройки начинает работать.
@@ -24,6 +32,8 @@ pub enum ApplyMoment {
     Immediately,
     /// Со следующего снимка (идущий снимок не меняется).
     NextShot,
+    /// Со следующей видеозаписи (идущая запись не меняет параметры потока/контейнера).
+    NextRecording,
     /// При следующем запуске приложения.
     NextLaunch,
 }
@@ -67,6 +77,14 @@ pub enum SettingItem {
     PreserveRaw,
     /// Сохранять EV.
     PreserveExposure,
+    /// Сохранять разрешение и FPS видео.
+    PreserveVideoFormat,
+    /// Сохранять цвет/LOG видео.
+    PreserveVideoColor,
+    /// Сохранять режим стабилизации видео.
+    PreserveVideoStabilization,
+    /// Сохранять профиль звука видео.
+    PreserveVideoAudio,
     /// Сетка.
     Grid,
     /// Уровень.
@@ -101,10 +119,60 @@ pub enum SettingItem {
     DenoiseTemporal,
     /// Ручной тумблер пространственного прохода.
     DenoiseSpatial,
+    /// Разрешение видео.
+    VideoResolution,
+    /// Частота кадров видео.
+    VideoFps,
+    /// Кодек видео.
+    VideoCodec,
+    /// Цветовой профиль видео.
+    VideoColorProfile,
+    /// View Assist для LOG-режима.
+    VideoViewAssist,
+    /// Пресет битрейта видео.
+    VideoBitratePreset,
+    /// Режим стабилизации видео.
+    VideoStabilizationMode,
+    /// Чувствительность стабилизации видео.
+    VideoStabilizationSensitivity,
+    /// Система захвата звука видео (Вендорская / Своя).
+    VideoAudioPipeline,
+    /// Формат звука видео (AAC / WAV LPCM).
+    VideoAudioFormat,
+    /// Источник звука видео.
+    VideoAudioSource,
+    /// Усиление DSP звука видео, дБ.
+    VideoAudioGainDb,
+    /// Лимитер перегруза в DSP звука видео.
+    VideoAudioLimiter,
+    /// Фильтр ветра (HPF) в DSP звука видео.
+    VideoAudioWindHpf,
+    /// Канальность звука (моно / стерео).
+    VideoAudioChannels,
+    /// Папка/USB OTG для сохранения видео.
+    VideoStorageDestination,
+    /// Порог предупреждения о свободном месте.
+    VideoLowSpaceWarning,
+    /// Тумблер режима Dual-Cam.
+    VideoDualCamEnabled,
+    /// Вариант сохранения Dual-Cam (1 файл PiP / 2 файла).
+    VideoDualCamLayout,
+    /// Геометрия окошка PiP в Dual-Cam.
+    VideoDualCamPip,
+    /// Поведение Slow-Mo 120 fps.
+    VideoSlowMoBehavior,
+    /// Блокировка смены объективов во время записи.
+    VideoLockCamera,
+    /// Авто-снижение FPS в темноте.
+    VideoAutoLowLightFps,
+    /// Режим фонарика в видео.
+    VideoTorch,
+    /// Звук старта/стопа видеозаписи.
+    VideoRecordSound,
 }
 
 impl SettingItem {
-    /// Когда изменение пункта вступает в силу (экран показывает подсказку «со следующего снимка»).
+    /// Когда изменение пункта вступает в силу (экран показывает подсказку).
     pub const fn apply_moment(self) -> ApplyMoment {
         match self {
             Self::PhotoFormat
@@ -115,6 +183,19 @@ impl SettingItem {
             | Self::MediaFolder
             | Self::SeriesLength
             | Self::DenoisePhotoMode => ApplyMoment::NextShot,
+            Self::VideoResolution
+            | Self::VideoFps
+            | Self::VideoCodec
+            | Self::VideoColorProfile
+            | Self::VideoBitratePreset
+            | Self::VideoAudioPipeline
+            | Self::VideoAudioFormat
+            | Self::VideoAudioSource
+            | Self::VideoAudioChannels
+            | Self::VideoStorageDestination
+            | Self::VideoDualCamEnabled
+            | Self::VideoDualCamLayout
+            | Self::VideoSlowMoBehavior => ApplyMoment::NextRecording,
             Self::Metering | Self::StartupPreset => ApplyMoment::NextLaunch,
             Self::Flicker
             | Self::EvStep
@@ -129,6 +210,10 @@ impl SettingItem {
             | Self::PreserveAspect
             | Self::PreserveRaw
             | Self::PreserveExposure
+            | Self::PreserveVideoFormat
+            | Self::PreserveVideoColor
+            | Self::PreserveVideoStabilization
+            | Self::PreserveVideoAudio
             | Self::Grid
             | Self::Level
             | Self::Haptics
@@ -140,13 +225,25 @@ impl SettingItem {
             | Self::DenoiseImageAlignment
             | Self::DenoiseHotPixels
             | Self::DenoiseTemporal
-            | Self::DenoiseSpatial => ApplyMoment::Immediately,
+            | Self::DenoiseSpatial
+            | Self::VideoViewAssist
+            | Self::VideoStabilizationMode
+            | Self::VideoStabilizationSensitivity
+            | Self::VideoAudioGainDb
+            | Self::VideoAudioLimiter
+            | Self::VideoAudioWindHpf
+            | Self::VideoLowSpaceWarning
+            | Self::VideoDualCamPip
+            | Self::VideoLockCamera
+            | Self::VideoAutoLowLightFps
+            | Self::VideoTorch
+            | Self::VideoRecordSound => ApplyMoment::Immediately,
         }
     }
 }
 
 /// Одно изменение настройки: пункт вместе с новым значением.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SettingChange {
     /// Формат фото.
     PhotoFormat(PhotoFormat),
@@ -184,6 +281,14 @@ pub enum SettingChange {
     PreserveRaw(Preserve),
     /// Сохранять EV.
     PreserveExposure(Preserve),
+    /// Сохранять разрешение и FPS видео.
+    PreserveVideoFormat(Preserve),
+    /// Сохранять цвет/LOG видео.
+    PreserveVideoColor(Preserve),
+    /// Сохранять режим стабилизации видео.
+    PreserveVideoStabilization(Preserve),
+    /// Сохранять профиль звука видео.
+    PreserveVideoAudio(Preserve),
     /// Сетка.
     Grid(Aid),
     /// Уровень.
@@ -218,6 +323,56 @@ pub enum SettingChange {
     DenoiseTemporal(DenoiseLayerToggle),
     /// Ручной тумблер пространственного прохода.
     DenoiseSpatial(DenoiseLayerToggle),
+    /// Разрешение видео.
+    VideoResolution(VideoResolution),
+    /// Частота кадров видео.
+    VideoFps(VideoFps),
+    /// Кодек видео.
+    VideoCodec(VideoCodec),
+    /// Цветовой профиль видео.
+    VideoColorProfile(VideoColorProfile),
+    /// Режим предпросмотра LOG.
+    VideoViewAssist(ViewAssistMode),
+    /// Пресет битрейта видео.
+    VideoBitratePreset(BitratePreset),
+    /// Режим стабилизации видео.
+    VideoStabilizationMode(StabilizationMode),
+    /// Чувствительность стабилизации видео.
+    VideoStabilizationSensitivity(StabilizationSensitivity),
+    /// Аудиосистема видеозаписи.
+    VideoAudioPipeline(AudioPipelineMode),
+    /// Формат звуковой дорожки видео.
+    VideoAudioFormat(AudioFormat),
+    /// Источник звука видео.
+    VideoAudioSource(AudioSourceKind),
+    /// Усиление DSP звука видео, дБ.
+    VideoAudioGainDb(AudioGainDb),
+    /// Лимитер перегруза в DSP.
+    VideoAudioLimiter(AudioLimiterToggle),
+    /// Фильтр ветра (HPF) в DSP.
+    VideoAudioWindHpf(WindFilterHpf),
+    /// Моно или стерео для звука.
+    VideoAudioChannels(AudioChannelLayout),
+    /// Место сохранения видео (MediaStore / SAF / USB OTG).
+    VideoStorageDestination(StorageDestination),
+    /// Порог предупреждения о свободном месте.
+    VideoLowSpaceWarning(LowSpaceWarningThreshold),
+    /// Включённость Dual-Cam.
+    VideoDualCamEnabled(DualCamToggle),
+    /// Режим сохранения Dual-Cam.
+    VideoDualCamLayout(DualCamOutputLayout),
+    /// Геометрия окошка PiP в Dual-Cam.
+    VideoDualCamPip(PipGeometry),
+    /// Поведение Slow-Mo.
+    VideoSlowMoBehavior(SlowMoBehavior),
+    /// Блокировка смены камер во время записи.
+    VideoLockCamera(LockCameraSetting),
+    /// Авто-снижение FPS в темноте.
+    VideoAutoLowLightFps(AutoLowLightFpsSetting),
+    /// Фонарик в видео.
+    VideoTorch(TorchVideoMode),
+    /// Звуки старта/стопа видеозаписи.
+    VideoRecordSound(VideoRecordSoundSetting),
 }
 
 impl SettingChange {
@@ -242,6 +397,10 @@ impl SettingChange {
             Self::PreserveAspect(_) => SettingItem::PreserveAspect,
             Self::PreserveRaw(_) => SettingItem::PreserveRaw,
             Self::PreserveExposure(_) => SettingItem::PreserveExposure,
+            Self::PreserveVideoFormat(_) => SettingItem::PreserveVideoFormat,
+            Self::PreserveVideoColor(_) => SettingItem::PreserveVideoColor,
+            Self::PreserveVideoStabilization(_) => SettingItem::PreserveVideoStabilization,
+            Self::PreserveVideoAudio(_) => SettingItem::PreserveVideoAudio,
             Self::Grid(_) => SettingItem::Grid,
             Self::Level(_) => SettingItem::Level,
             Self::Haptics(_) => SettingItem::Haptics,
@@ -259,6 +418,31 @@ impl SettingChange {
             Self::DenoiseHotPixels(_) => SettingItem::DenoiseHotPixels,
             Self::DenoiseTemporal(_) => SettingItem::DenoiseTemporal,
             Self::DenoiseSpatial(_) => SettingItem::DenoiseSpatial,
+            Self::VideoResolution(_) => SettingItem::VideoResolution,
+            Self::VideoFps(_) => SettingItem::VideoFps,
+            Self::VideoCodec(_) => SettingItem::VideoCodec,
+            Self::VideoColorProfile(_) => SettingItem::VideoColorProfile,
+            Self::VideoViewAssist(_) => SettingItem::VideoViewAssist,
+            Self::VideoBitratePreset(_) => SettingItem::VideoBitratePreset,
+            Self::VideoStabilizationMode(_) => SettingItem::VideoStabilizationMode,
+            Self::VideoStabilizationSensitivity(_) => SettingItem::VideoStabilizationSensitivity,
+            Self::VideoAudioPipeline(_) => SettingItem::VideoAudioPipeline,
+            Self::VideoAudioFormat(_) => SettingItem::VideoAudioFormat,
+            Self::VideoAudioSource(_) => SettingItem::VideoAudioSource,
+            Self::VideoAudioGainDb(_) => SettingItem::VideoAudioGainDb,
+            Self::VideoAudioLimiter(_) => SettingItem::VideoAudioLimiter,
+            Self::VideoAudioWindHpf(_) => SettingItem::VideoAudioWindHpf,
+            Self::VideoAudioChannels(_) => SettingItem::VideoAudioChannels,
+            Self::VideoStorageDestination(_) => SettingItem::VideoStorageDestination,
+            Self::VideoLowSpaceWarning(_) => SettingItem::VideoLowSpaceWarning,
+            Self::VideoDualCamEnabled(_) => SettingItem::VideoDualCamEnabled,
+            Self::VideoDualCamLayout(_) => SettingItem::VideoDualCamLayout,
+            Self::VideoDualCamPip(_) => SettingItem::VideoDualCamPip,
+            Self::VideoSlowMoBehavior(_) => SettingItem::VideoSlowMoBehavior,
+            Self::VideoLockCamera(_) => SettingItem::VideoLockCamera,
+            Self::VideoAutoLowLightFps(_) => SettingItem::VideoAutoLowLightFps,
+            Self::VideoTorch(_) => SettingItem::VideoTorch,
+            Self::VideoRecordSound(_) => SettingItem::VideoRecordSound,
         }
     }
 }

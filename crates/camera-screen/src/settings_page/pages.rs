@@ -29,7 +29,7 @@ pub(super) fn apply_moment_footnote(text: &SettingsPageText, items: &[SettingIte
     }
     match moment {
         ApplyMoment::Immediately => None,
-        ApplyMoment::NextShot => Some(text.footnotes.next_shot.clone()),
+        ApplyMoment::NextShot | ApplyMoment::NextRecording => Some(text.footnotes.next_shot.clone()),
         ApplyMoment::NextLaunch => Some(text.footnotes.next_launch.clone()),
     }
 }

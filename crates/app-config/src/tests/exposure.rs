@@ -93,7 +93,7 @@ fn v1_file_without_low_light_exposure_fields_reads_with_defaults() {
     )
     .expect("запись");
     let opened = open(dir.path());
-    assert_eq!(opened.outcome, LoadOutcome::Loaded { migrated_from: None });
+    assert_eq!(opened.outcome, LoadOutcome::Loaded { migrated_from: Some(1) });
     let exposure = opened.store.snapshot().settings.exposure;
     assert_eq!(exposure.low_light_priority, LowLightPrioritySetting::FrameRateFirst);
     assert_eq!(exposure.low_light_iso_threshold, LowLightIsoThreshold::Iso800);

@@ -29,7 +29,7 @@ fn footnote_of(inputs: &PageInputs<'_>, item: SettingItem, explanation: &str) ->
     let footnotes = &inputs.config.text.footnotes;
     match item.apply_moment() {
         ApplyMoment::Immediately => explanation.to_owned(),
-        ApplyMoment::NextShot => format!("{explanation} {}", footnotes.next_shot),
+        ApplyMoment::NextShot | ApplyMoment::NextRecording => format!("{explanation} {}", footnotes.next_shot),
         ApplyMoment::NextLaunch => format!("{explanation} {}", footnotes.next_launch),
     }
 }
@@ -372,7 +372,37 @@ pub(super) fn choice_groups(inputs: &PageInputs<'_>, item: SettingItem) -> Vec<G
         | SettingItem::DenoiseHotPixels
         | SettingItem::DenoiseTemporal
         | SettingItem::DenoiseImageAlignment
-        | SettingItem::DenoiseSpatial => Vec::new(),
+        | SettingItem::DenoiseSpatial
+        // Страницы видео-настроек и видео-тумблеров Preserve добавятся в сессии video 11.
+        | SettingItem::PreserveVideoFormat
+        | SettingItem::PreserveVideoColor
+        | SettingItem::PreserveVideoStabilization
+        | SettingItem::PreserveVideoAudio
+        | SettingItem::VideoResolution
+        | SettingItem::VideoFps
+        | SettingItem::VideoCodec
+        | SettingItem::VideoColorProfile
+        | SettingItem::VideoViewAssist
+        | SettingItem::VideoBitratePreset
+        | SettingItem::VideoStabilizationMode
+        | SettingItem::VideoStabilizationSensitivity
+        | SettingItem::VideoAudioPipeline
+        | SettingItem::VideoAudioFormat
+        | SettingItem::VideoAudioSource
+        | SettingItem::VideoAudioGainDb
+        | SettingItem::VideoAudioLimiter
+        | SettingItem::VideoAudioWindHpf
+        | SettingItem::VideoAudioChannels
+        | SettingItem::VideoStorageDestination
+        | SettingItem::VideoLowSpaceWarning
+        | SettingItem::VideoDualCamEnabled
+        | SettingItem::VideoDualCamLayout
+        | SettingItem::VideoDualCamPip
+        | SettingItem::VideoSlowMoBehavior
+        | SettingItem::VideoLockCamera
+        | SettingItem::VideoAutoLowLightFps
+        | SettingItem::VideoTorch
+        | SettingItem::VideoRecordSound => Vec::new(),
     }
 }
 

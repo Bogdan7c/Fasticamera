@@ -23,6 +23,9 @@ roles = ["platform_neutral", "android_platform", "gpu", "output", "composition_r
 "raw-series" = "platform_neutral"
 "raw-series-recorder" = "platform_neutral"
 "still-contract" = "platform_neutral"
+"video-contract" = "platform_neutral"
+"video-stabilization" = "platform_neutral"
+"audio-engine" = "platform_neutral"
 "look-contract" = "platform_neutral"
 "look-presets" = "platform_neutral"
 "settings-contract" = "platform_neutral"
@@ -52,6 +55,7 @@ roles = ["platform_neutral", "android_platform", "gpu", "output", "composition_r
 "denoise-vulkan" = "gpu"
 "ui-render-vulkan" = "gpu"
 "photo-output" = "output"
+"video-output" = "output"
 "fasticamera-app" = "composition_root"
 
 # Поля правила:
@@ -84,7 +88,7 @@ forbid = [
   "ndk", "ndk-sys", "ndk-context", "jni", "jni-sys", "android_log-sys", "android_logger",
   "android-activity", "ash", "ash-window", "wgpu", "vulkano", "gpu-allocator",
   "camera-ndk-sys", "camera-android", "android-shell", "gpu-vulkan", "isp-vulkan",
-  "ui-render-vulkan", "photo-output", "fasticamera-app",
+  "ui-render-vulkan", "photo-output", "video-output", "fasticamera-app",
 ]
 reason = "платформенно-нейтральные ядра собираются и тестируются без телефона, README инвариант 5"
 
@@ -154,10 +158,10 @@ reason = "scope-model — эталон приборов на CPU: видит т�
 [[rules]]
 id = "scope-model-not-for-screen-or-ui"
 applies_to_crates = [
-  "camera-contract", "shell-contract", "still-contract", "look-contract", "look-presets", "scope-contract",
-  "camera-core", "camera-android", "camera-ndk-sys", "raw-frame-stream", "isp-model", "scene-estimation",
-  "gpu-vulkan", "ui-core", "ui-kit", "ui-draw", "ui-render-vulkan", "camera-screen", "photo-output",
-  "android-shell",
+  "camera-contract", "shell-contract", "still-contract", "video-contract", "look-contract", "look-presets",
+  "scope-contract", "camera-core", "camera-android", "camera-ndk-sys", "raw-frame-stream", "isp-model",
+  "scene-estimation", "gpu-vulkan", "ui-core", "ui-kit", "ui-draw", "ui-render-vulkan", "camera-screen",
+  "photo-output", "video-output", "video-stabilization", "audio-engine", "android-shell",
 ]
 forbid = ["scope-model"]
 reason = "математику приборов видят только GPU-исполнитель (isp-vulkan), рендер и сборка; экран и UI шлют намерения и рисуют готовую картинку, решение 188"
@@ -176,20 +180,35 @@ reason = "look-presets — хранилище пресетов: видит то�
 [[rules]]
 id = "look-presets-only-for-app"
 applies_to_crates = [
-  "camera-contract", "shell-contract", "still-contract", "look-contract", "camera-core", "camera-android",
-  "camera-ndk-sys", "raw-frame-stream", "isp-model", "isp-vulkan", "scene-estimation", "render-loop",
-  "gpu-vulkan", "ui-core", "ui-kit", "ui-draw", "ui-render-vulkan", "camera-screen", "photo-output",
-  "android-shell", "scope-contract", "scope-model",
+  "camera-contract", "shell-contract", "still-contract", "video-contract", "look-contract", "camera-core",
+  "camera-android", "camera-ndk-sys", "raw-frame-stream", "isp-model", "isp-vulkan", "scene-estimation",
+  "render-loop", "gpu-vulkan", "ui-core", "ui-kit", "ui-draw", "ui-render-vulkan", "camera-screen",
+  "photo-output", "video-output", "video-stabilization", "audio-engine", "android-shell", "scope-contract",
+  "scope-model",
 ]
 forbid = ["look-presets"]
 reason = "хранилище пресетов (файл, поток записи) видит только сборка приложения fasticamera-app, решение 178"
 
 [[rules]]
-id = "settings-contract-is-leaf"
-applies_to_crates = ["settings-contract"]
+id = "video-contract-is-leaf"
+applies_to_crates = ["video-contract"]
 forbid = []
 forbid_other_crates = true
-reason = "settings-contract — словарь настроек без логики и без зависимостей от других crate-ов проекта (лист, как look-contract), решения 346–353"
+reason = "video-contract — нейтральный словарь видеорежима и правил совместимости без зависимостей от других crate-ов проекта (лист, как look-contract и still-contract), план video сессия 01"
+
+[[rules]]
+id = "settings-contract-vocabulary-only"
+applies_to_crates = ["settings-contract"]
+forbid = [
+  "camera-contract", "shell-contract", "camera-core", "isp-model", "scene-estimation", "ui-core", "ui-kit",
+  "ui-draw", "camera-screen", "raw-frame-stream", "raw-series", "raw-series-recorder", "still-contract",
+  "look-contract", "look-presets", "app-config", "scope-contract", "scope-model", "noise-model",
+  "denoise-metrics", "noise-calibration", "camera-motion", "motion-calibration", "motion-vulkan",
+  "denoise-model", "camera-ndk-sys", "camera-android", "android-shell", "gpu-vulkan", "render-loop",
+  "isp-vulkan", "lab-stages", "denoise-vulkan", "ui-render-vulkan", "photo-output", "video-stabilization",
+  "audio-engine", "video-output", "fasticamera-app",
+]
+reason = "settings-contract — словарь настроек без логики: видит только словарь video-contract (решение A5 сессии video 01, без дублирования видео-перечислений)"
 
 [[rules]]
 id = "app-config-vocabulary-only"
@@ -198,17 +217,19 @@ forbid = [
   "camera-contract", "shell-contract", "still-contract", "look-contract", "look-presets", "camera-core",
   "camera-android", "camera-ndk-sys", "raw-frame-stream", "isp-model", "isp-vulkan", "scene-estimation",
   "render-loop", "gpu-vulkan", "ui-core", "ui-kit", "ui-draw", "ui-render-vulkan", "camera-screen",
-  "photo-output", "android-shell", "scope-contract", "scope-model",
+  "photo-output", "android-shell", "scope-contract", "scope-model", "video-stabilization", "audio-engine",
+  "video-output",
 ]
-reason = "app-config — единственный владелец settings.json: видит только словарь settings-contract, решения 346–353"
+reason = "app-config — единственный владелец settings.json: видит только словарь settings-contract (и транзитивно video-contract), решения 346–353 и план video 01"
 
 [[rules]]
 id = "app-config-only-for-app"
 applies_to_crates = [
-  "camera-contract", "shell-contract", "still-contract", "look-contract", "look-presets", "camera-core", "camera-android",
-  "camera-ndk-sys", "raw-frame-stream", "isp-model", "isp-vulkan", "scene-estimation", "render-loop",
-  "gpu-vulkan", "ui-core", "ui-kit", "ui-draw", "ui-render-vulkan", "camera-screen", "photo-output",
-  "android-shell", "scope-contract", "scope-model", "settings-contract",
+  "camera-contract", "shell-contract", "still-contract", "video-contract", "look-contract", "look-presets",
+  "camera-core", "camera-android", "camera-ndk-sys", "raw-frame-stream", "isp-model", "isp-vulkan",
+  "scene-estimation", "render-loop", "gpu-vulkan", "ui-core", "ui-kit", "ui-draw", "ui-render-vulkan",
+  "camera-screen", "photo-output", "video-output", "video-stabilization", "audio-engine", "android-shell",
+  "scope-contract", "scope-model", "settings-contract",
 ]
 forbid = ["app-config"]
 reason = "хранилище настроек (файл, поток записи) видит только сборка приложения fasticamera-app; остальные получают значения параметрами и снимок через контракт, решения 346–353"
@@ -399,3 +420,43 @@ forbid = [
   "scope-model", "noise-model", "denoise-metrics", "noise-calibration", "motion-calibration", "fasticamera-app",
 ]
 reason = "motion-vulkan — порт совмещения по картинке на GPU (сессия denoise 05b): видит только Vulkan-ядро (gpu-vulkan) и модуль движения (camera-motion, с его словарями); ни шумодава, ни ISP, ни камеры, ни UI"
+
+[[rules]]
+id = "video-stabilization-neutral"
+applies_to_crates = ["video-stabilization"]
+forbid = [
+  "camera-core", "camera-android", "camera-ndk-sys", "raw-frame-stream", "raw-series", "raw-series-recorder",
+  "isp-model", "isp-vulkan", "scene-estimation", "render-loop", "gpu-vulkan", "lab-stages", "denoise-model",
+  "denoise-vulkan", "motion-vulkan", "ui-core", "ui-kit", "ui-draw", "ui-render-vulkan", "camera-screen",
+  "photo-output", "android-shell", "still-contract", "look-contract", "look-presets", "settings-contract",
+  "app-config", "scope-contract", "scope-model", "noise-model", "denoise-metrics", "noise-calibration",
+  "motion-calibration", "audio-engine", "video-output", "fasticamera-app",
+]
+reason = "video-stabilization — нейтральная математика 6-DOF + rolling shutter и горизонт: видит только camera-contract, shell-contract, camera-motion и video-contract (без GPU, Android и UI), план video сессия 01"
+
+[[rules]]
+id = "audio-engine-neutral"
+applies_to_crates = ["audio-engine"]
+forbid = [
+  "camera-contract", "camera-core", "camera-android", "camera-ndk-sys", "raw-frame-stream", "raw-series",
+  "raw-series-recorder", "isp-model", "isp-vulkan", "scene-estimation", "render-loop", "gpu-vulkan",
+  "lab-stages", "denoise-model", "denoise-vulkan", "camera-motion", "motion-calibration", "motion-vulkan",
+  "ui-core", "ui-kit", "ui-draw", "ui-render-vulkan", "camera-screen", "photo-output", "android-shell",
+  "still-contract", "look-contract", "look-presets", "settings-contract", "app-config", "scope-contract",
+  "scope-model", "noise-model", "denoise-metrics", "noise-calibration", "video-stabilization", "video-output",
+  "fasticamera-app",
+]
+reason = "audio-engine — чистый Rust DSP-тракт «Своей системы» и телеметрия VA5: видит только shell-contract и video-contract (без AAudio/JNI, камеры и GPU), план video сессия 01"
+
+[[rules]]
+id = "video-output-isolated"
+applies_to_crates = ["video-output"]
+forbid = [
+  "camera-contract", "camera-core", "camera-android", "camera-ndk-sys", "raw-frame-stream", "raw-series",
+  "raw-series-recorder", "isp-model", "isp-vulkan", "scene-estimation", "render-loop", "gpu-vulkan",
+  "lab-stages", "denoise-model", "denoise-vulkan", "camera-motion", "motion-calibration", "motion-vulkan",
+  "ui-core", "ui-kit", "ui-draw", "ui-render-vulkan", "camera-screen", "photo-output", "android-shell",
+  "still-contract", "look-contract", "look-presets", "settings-contract", "app-config", "scope-contract",
+  "scope-model", "noise-model", "denoise-metrics", "noise-calibration", "video-stabilization", "fasticamera-app",
+]
+reason = "video-output — чистый Rust муксер (.mov/.mp4 + задел fMP4 VA7) и координатор записи: видит только video-contract, shell-contract и audio-engine (без Android/MediaCodec, камеры, GPU и UI), план video сессия 01"

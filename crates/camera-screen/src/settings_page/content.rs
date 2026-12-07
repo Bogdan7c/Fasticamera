@@ -56,7 +56,7 @@ impl ToggleTarget {
 }
 
 /// Что делает строка по нажатию.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RowIntent {
     /// Ничего (строка-уведомление).
     Inert,

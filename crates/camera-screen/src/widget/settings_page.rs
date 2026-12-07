@@ -479,10 +479,10 @@ impl BuiltPage {
         else {
             return;
         };
-        match (row.intent, event) {
-            (RowIntent::Open(page), RowEvent::Activated) => out.actions.push(ScreenAction::SettingsPagePushed(page)),
+        match (&row.intent, event) {
+            (RowIntent::Open(page), RowEvent::Activated) => out.actions.push(ScreenAction::SettingsPagePushed(*page)),
             (RowIntent::Choose(change), RowEvent::Activated) => {
-                out.actions.push(ScreenAction::SettingChangeRequested(change));
+                out.actions.push(ScreenAction::SettingChangeRequested(change.clone()));
             }
             (RowIntent::Toggle(target), RowEvent::SwitchToggled { to }) => {
                 out.actions

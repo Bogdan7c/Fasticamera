@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use settings_contract::{
-    PersistenceState, RestoredShooting, SaveRefusal, SettingChange, SettingRejected, SettingsSnapshot, SettingsWarning,
-    ShootingMemory,
+    PersistenceState, RestoredShooting, RestoredVideoShooting, SaveRefusal, SettingChange, SettingRejected,
+    SettingsSnapshot, SettingsWarning, ShootingMemory, VideoShootingMemory,
 };
 
 use crate::apply::{ApplyEffect, apply_change};
@@ -206,7 +206,11 @@ impl SettingsStore {
             None
         };
 
-        let shooting = ShootingStore::from_file(load.content.shooting, &load.content.settings.preserve);
+        let shooting = ShootingStore::from_file(
+            load.content.shooting,
+            load.content.video_shooting,
+            &load.content.settings.preserve,
+        );
         let state = State {
             snapshot: Arc::new(SettingsSnapshot {
                 generation: settings_contract::SettingsGeneration::INITIAL,
@@ -271,9 +275,25 @@ impl SettingsStore {
         outcome
     }
 
-    /// Что вернуть камере при запуске: только помнимые поля, у остальных `None` (умолчание).
+    /// Что вернуть фотокамере при запуске: только помнимые поля, у остальных `None` (умолчание).
     pub fn restored_shooting(&self) -> RestoredShooting {
         self.lock_state().shooting.restored()
+    }
+
+    /// Запоминает состояние видеоэкрана по включённым видео-тумблерам «Сохранять …». Поколение не растёт.
+    pub fn remember_video_shooting(&self, memory: VideoShootingMemory) -> RememberOutcome {
+        let mut state = self.lock_state();
+        let preserve = state.snapshot.settings.preserve;
+        let outcome = state.shooting.remember_video(memory, &preserve);
+        if outcome == RememberOutcome::Stored {
+            self.queue_save(&mut state);
+        }
+        outcome
+    }
+
+    /// Что вернуть видеорежиму при запуске: только помнимые поля, у остальных `None` (из `VideoSettings`).
+    pub fn restored_video_shooting(&self) -> RestoredVideoShooting {
+        self.lock_state().shooting.restored_video()
     }
 
     /// Забирает исходы записей на диск (для диагностики). Неудачная запись попадает в предупреждения снимка
@@ -336,6 +356,7 @@ impl SettingsStore {
         let content = SettingsContent {
             settings: state.snapshot.settings.clone(),
             shooting: state.shooting.stored(),
+            video_shooting: state.shooting.video_stored(),
             imported: state.imported,
         };
         if writer.request_save(content) == SaveRequest::Unavailable {

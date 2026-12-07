@@ -68,6 +68,36 @@ fn item_title(text: &SettingsPageText, item: SettingItem) -> &str {
         SettingItem::DenoiseSpatial => &items.denoise_spatial,
         // Сетка и уровень живут в шторке, своих страниц у них нет.
         SettingItem::Grid | SettingItem::Level => "",
+        // Страницы видео-настроек и видео-тумблеров Preserve добавятся в сессии video 11.
+        SettingItem::PreserveVideoFormat
+        | SettingItem::PreserveVideoColor
+        | SettingItem::PreserveVideoStabilization
+        | SettingItem::PreserveVideoAudio
+        | SettingItem::VideoResolution
+        | SettingItem::VideoFps
+        | SettingItem::VideoCodec
+        | SettingItem::VideoColorProfile
+        | SettingItem::VideoViewAssist
+        | SettingItem::VideoBitratePreset
+        | SettingItem::VideoStabilizationMode
+        | SettingItem::VideoStabilizationSensitivity
+        | SettingItem::VideoAudioPipeline
+        | SettingItem::VideoAudioFormat
+        | SettingItem::VideoAudioSource
+        | SettingItem::VideoAudioGainDb
+        | SettingItem::VideoAudioLimiter
+        | SettingItem::VideoAudioWindHpf
+        | SettingItem::VideoAudioChannels
+        | SettingItem::VideoStorageDestination
+        | SettingItem::VideoLowSpaceWarning
+        | SettingItem::VideoDualCamEnabled
+        | SettingItem::VideoDualCamLayout
+        | SettingItem::VideoDualCamPip
+        | SettingItem::VideoSlowMoBehavior
+        | SettingItem::VideoLockCamera
+        | SettingItem::VideoAutoLowLightFps
+        | SettingItem::VideoTorch
+        | SettingItem::VideoRecordSound => "",
     }
 }
 

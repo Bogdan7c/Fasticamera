@@ -11,6 +11,7 @@ use crate::photo::PhotoSettings;
 use crate::preserve::PreserveSettings;
 use crate::recorder::RecorderSettings;
 use crate::timer::TimerSlots;
+use crate::video::VideoSettings;
 use crate::white::WhiteSettings;
 
 /// Настройки пользователя: то, что он выбрал сам. Состояние камеры (последняя белая, режим
@@ -40,4 +41,6 @@ pub struct AppSettings {
     pub recorder: RecorderSettings,
     /// Шумодав видоискателя (DN102–DN104).
     pub denoise: DenoiseSettings,
+    /// Видеорежим (план `video`, сессия 01).
+    pub video: VideoSettings,
 }

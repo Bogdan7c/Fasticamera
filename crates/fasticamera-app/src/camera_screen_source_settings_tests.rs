@@ -575,7 +575,7 @@ fn haptics_off_mutes_the_feedback_and_counts_it() {
         long: slot(3),
     });
     // Отказ владельца возвращается экрану и звучит хаптикой «ошибка» (пока отклик включён).
-    stand.change(not_increasing);
+    stand.change(not_increasing.clone());
     assert_eq!(
         stand.counters().changes_rejected,
         1,
@@ -588,7 +588,7 @@ fn haptics_off_mutes_the_feedback_and_counts_it() {
     );
 
     stand.change(SettingChange::Haptics(Haptics::Off));
-    stand.change(not_increasing);
+    stand.change(not_increasing.clone());
     assert_eq!(
         stand.haptics.0.lock().expect("замок").len(),
         1,

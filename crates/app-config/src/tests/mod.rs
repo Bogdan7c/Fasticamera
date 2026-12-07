@@ -89,7 +89,7 @@ fn fresh_open_gives_defaults_and_persists_import_marker() {
     assert!(snapshot.warnings.is_empty());
     assert_eq!(opened.store.flush(), FlushOutcome::Completed);
     let file = read_json(dir.path());
-    assert_eq!(file["schema_version"], json!(1));
+    assert_eq!(file["schema_version"], json!(crate::CURRENT_SCHEMA_VERSION));
     assert_eq!(
         file["imported"]["legacy_white"],
         json!(true),
@@ -281,18 +281,23 @@ fn newer_schema_file_is_never_touched_and_session_keeps_working_in_memory() {
         let opened = open(dir.path());
         assert_eq!(
             opened.outcome,
-            LoadOutcome::NewerSchemaKeptUntouched { found: 7, supported: 1 }
+            LoadOutcome::NewerSchemaKeptUntouched {
+                found: 7,
+                supported: crate::CURRENT_SCHEMA_VERSION
+            }
         );
         let snapshot = opened.store.snapshot();
         assert_eq!(
             snapshot.persistence,
-            PersistenceState::SavesRefused(SaveRefusal::NewerSchema { found: 7, supported: 1 })
+            PersistenceState::SavesRefused(SaveRefusal::NewerSchema {
+                found: 7,
+                supported: crate::CURRENT_SCHEMA_VERSION
+            })
         );
-        assert!(
-            snapshot
-                .warnings
-                .contains(&SettingsWarning::NewerSchemaKeptUntouched { found: 7, supported: 1 })
-        );
+        assert!(snapshot.warnings.contains(&SettingsWarning::NewerSchemaKeptUntouched {
+            found: 7,
+            supported: crate::CURRENT_SCHEMA_VERSION
+        }));
         let after = applied(opened.store.apply(SettingChange::Grid(Aid::On)));
         assert_eq!(after.settings.aids.grid, Aid::On, "в памяти сессии изменение работает");
         assert_eq!(opened.store.flush(), FlushOutcome::NoWriter);
@@ -305,7 +310,10 @@ fn newer_schema_file_is_never_touched_and_session_keeps_working_in_memory() {
     let again = open(dir.path());
     assert_eq!(
         again.outcome,
-        LoadOutcome::NewerSchemaKeptUntouched { found: 7, supported: 1 }
+        LoadOutcome::NewerSchemaKeptUntouched {
+            found: 7,
+            supported: crate::CURRENT_SCHEMA_VERSION
+        }
     );
     assert_eq!(fs::read(dir.path().join(FILE_NAME)).expect("чтение"), bytes);
     assert!(files_with(dir.path(), ".corrupt-").is_empty(), "в карантин не уходит");
@@ -356,7 +364,7 @@ fn stray_temp_file_does_not_hide_valid_settings_and_is_replaced_by_next_save() {
     let dir = TempDir::new("stray-tmp");
     fs::write(
         dir.path().join(FILE_NAME),
-        br#"{"schema_version":1,"settings":{"aids":{"level":"on"}},"imported":{"legacy_white":true}}"#,
+        br#"{"schema_version":2,"settings":{"aids":{"level":"on"}},"imported":{"legacy_white":true}}"#,
     )
     .expect("запись");
     // Остаток прерванной записи: мусор рядом с настоящим файлом.
@@ -716,3 +724,4 @@ fn invalid_config_is_rejected_with_field_name() {
 }
 
 mod denoise_tests;
+mod video;

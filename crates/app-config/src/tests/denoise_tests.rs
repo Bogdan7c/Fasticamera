@@ -21,7 +21,7 @@ fn denoise_settings_roundtrip_and_legacy_v1_without_denoise_defaults_cleanly() {
     fs::write(dir.path().join(FILE_NAME), serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
 
     let opened = open(dir.path());
-    assert_eq!(opened.outcome, LoadOutcome::Loaded { migrated_from: None });
+    assert_eq!(opened.outcome, LoadOutcome::Loaded { migrated_from: Some(1) });
     let snap = opened.store.snapshot();
     assert_eq!(snap.settings.photo.format, PhotoFormat::Jpeg);
     assert_eq!(snap.settings.denoise.policy, DenoisePolicySetting::Auto);
@@ -118,7 +118,7 @@ fn denoise_strength_legacy_migration_and_corrupt_quarantine() {
     )
     .unwrap();
     let opened = open(dir.path());
-    assert_eq!(opened.outcome, LoadOutcome::Loaded { migrated_from: None });
+    assert_eq!(opened.outcome, LoadOutcome::Loaded { migrated_from: Some(1) });
     let snap = opened.store.snapshot();
     assert_eq!(snap.settings.denoise.policy, DenoisePolicySetting::Manual);
     assert_eq!(snap.settings.denoise.preview_mode, DenoiseModeSetting::Bilateral3x3);

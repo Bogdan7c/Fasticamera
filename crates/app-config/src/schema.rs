@@ -2,6 +2,8 @@
 //!
 //! История схемы:
 //! - **v1** (сессия 16) — первая версия: `settings`, `shooting`, `imported`.
+//! - **v2** (план `video`, сессия 01) — добавлены `settings.video`, видео-тумблеры в
+//!   `settings.preserve` (`video_format = keep` по ум.) и `video_shooting`.
 //!
 //! Файл старше текущей версии без шага в таблице считается непереносимым и уходит в карантин;
 //! перед первой записью после миграции делается копия старого файла `.pre-v<N>`.
@@ -9,7 +11,7 @@
 use serde_json::Value;
 
 /// Текущая версия схемы `settings.json`.
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 /// Имя поля с версией в корне JSON.
 pub(crate) const SCHEMA_VERSION_FIELD: &str = "schema_version";
@@ -45,11 +47,29 @@ pub struct Migration {
     pub step: fn(Value) -> Result<Value, MigrationError>,
 }
 
-/// Продуктовая таблица: на схеме 1 пуста (шаги появятся вместе с v2).
-pub const PRODUCT_MIGRATIONS: &[Migration] = &[];
+/// Шаг v1 → v2: проверяет структуру корня и `settings`, сохраняет все фото-настройки;
+/// недостающие секции `settings.video`, `preserve.video_*` и `video_shooting` подставит `serde(default)`.
+fn migrate_v1_to_v2(document: Value) -> Result<Value, MigrationError> {
+    let root = document.as_object().ok_or(MigrationError::RootNotObject)?;
+    if let Some(settings) = root.get("settings")
+        && !settings.is_object()
+    {
+        return Err(MigrationError::StepFailed {
+            from_version: 1,
+            reason: "поле settings должно быть объектом JSON".to_owned(),
+        });
+    }
+    Ok(document)
+}
+
+/// Продуктовая таблица миграций `settings.json`.
+pub const PRODUCT_MIGRATIONS: &[Migration] = &[Migration {
+    from_version: 1,
+    step: migrate_v1_to_v2,
+}];
 
 /// Какую схему считать текущей и чем мигрировать. В продукте — [`SchemaPlan::PRODUCT`];
-/// тесты подставляют «будущую» схему, чтобы проверить цепочку до появления настоящей v2.
+/// тесты подставляют «будущую» схему, чтобы проверить цепочку до появления следующей версии.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SchemaPlan {
     /// Версия, в которой мы пишем и которую понимаем.

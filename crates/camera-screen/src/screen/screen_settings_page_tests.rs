@@ -63,7 +63,7 @@ fn settings_effects(effects: &[Effect]) -> Vec<SettingChange> {
     effects
         .iter()
         .filter_map(|effect| match effect {
-            Effect::Settings(change) => Some(*change),
+            Effect::Settings(change) => Some(change.clone()),
             _ => None,
         })
         .collect()
