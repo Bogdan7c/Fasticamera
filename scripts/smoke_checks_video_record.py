@@ -116,6 +116,55 @@ def video_color_profiles_notes(result: dict) -> list[str]:
     return notes
 
 
+def check_video_audio_profiles(result: dict) -> list[str]:
+    """Проверяет сводку сценариев ``video-audio-profiles`` и ``video-audio-clap`` (сессия 04)."""
+    problems, report = _report_problem(result)
+    if problems:
+        return problems
+    kind = report.get("kind")
+    violations = report.get("violations")
+    if isinstance(violations, list) and violations:
+        problems.append(f"нарушения сценария {kind}: {violations!r}")
+    cpu_copies = report.get("cpu_video_frame_copies")
+    if cpu_copies != 0:
+        problems.append(f"cpu_video_frame_copies={cpu_copies!r}, ожидалось 0")
+    if report.get("bluetooth_sco_activated_unexpectedly") is True:
+        problems.append("включился Bluetooth SCO при встроенном/USB-микрофоне (нарушение VD13)")
+    expected_clips = 2 if kind == "video-audio-clap" else 4
+    total = report.get("clips_total")
+    passed = report.get("clips_passed")
+    failed = report.get("clips_failed")
+    if total != expected_clips or passed != expected_clips or failed != 0:
+        problems.append(
+            f"аудио-профили ({kind}): total={total!r}, passed={passed!r}, failed={failed!r} "
+            f"(ожидалось {expected_clips}/{expected_clips}/0)"
+        )
+    return problems
+
+
+def video_audio_profiles_notes(result: dict) -> list[str]:
+    """Человекочитаемая сводка результата ``video-audio-profiles|clap``."""
+    report = result.get("report")
+    if not isinstance(report, dict):
+        return []
+    notes = [
+        f"{report.get('kind')}: clips={report.get('clips_passed')}/{report.get('clips_total')}, "
+        f"cpu_copies={report.get('cpu_video_frame_copies')}, "
+        f"unexpected_sco={report.get('bluetooth_sco_activated_unexpectedly')}"
+    ]
+    for clip in report.get("clips") or []:
+        if isinstance(clip, dict):
+            notes.append(
+                f"  {clip.get('label')}: backend={clip.get('actual_backend')}, container={clip.get('container')}, "
+                f"src={clip.get('requested_source')}->{clip.get('actual_source')} "
+                f"(fallback={clip.get('fell_back_to_built_in')}, hfp_warn={clip.get('bluetooth_hfp_warning')}), "
+                f"a2dp={clip.get('a2dp_before')}/{clip.get('a2dp_during')}/{clip.get('a2dp_after')}, "
+                f"sco={clip.get('bluetooth_sco_on')}, ts_ok={clip.get('timestamps_available')}, "
+                f"bytes={clip.get('file_size_bytes')}, path={clip.get('file_path')}"
+            )
+    return notes
+
+
 def video_record_core_notes(result: dict) -> list[str]:
     """Человекочитаемая сводка результата ``video-record-*``."""
     report = result.get("report")

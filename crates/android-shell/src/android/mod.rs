@@ -4,10 +4,13 @@
 //! `motion_event`, `sensor_thread`, `still_unsafe` (direct buffer и дескриптор снимка), `choreographer_thread`, `thermal_ffi`, `performance_hint_ffi`. Остальные модули безопасны
 //! (`power_sampler` — поток опроса батареи через JNI, без `unsafe`).
 
+mod aaudio_capture;
+mod audio_capture;
 mod callback_policy;
 mod choreographer_thread;
 mod haptic_query;
 mod motion_event;
+mod mov_recorder;
 mod native_window;
 mod natives;
 mod performance_hint_ffi;
@@ -26,6 +29,7 @@ mod thermal_monitor;
 mod video_probe_recorder;
 mod video_recorder;
 
+pub use audio_capture::AndroidAudioCaptureService;
 pub use natives::register_natives;
 pub use performance_hint_ffi::AndroidPerformanceHints;
 pub use runtime::{ShellHandles, ShellInstallError, install};

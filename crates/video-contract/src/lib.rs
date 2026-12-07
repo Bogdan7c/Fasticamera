@@ -16,8 +16,8 @@ mod storage;
 
 pub use audio::{
     AacBitrateKbps, AudioChannelLayout, AudioDspSettings, AudioFormat, AudioGainDb, AudioGainError, AudioLimiterToggle,
-    AudioPipelineMode, AudioRecordingConfig, AudioSourceKind, MAX_AUDIO_GAIN_DB, MIN_AUDIO_GAIN_DB, PcmBitDepth,
-    WindFilterHpf,
+    AudioPipelineMode, AudioRecordingConfig, AudioRouteStatus, AudioSourceKind, MAX_AUDIO_GAIN_DB, MIN_AUDIO_GAIN_DB,
+    PcmBitDepth, WindFilterHpf,
 };
 pub use bitrate::{
     BitratePreset, MAX_MANUAL_BITRATE_MBPS, MIN_MANUAL_BITRATE_MBPS, MIN_VIDEO_BITRATE_KBPS, ManualBitrateError,

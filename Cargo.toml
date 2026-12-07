@@ -39,6 +39,7 @@ camera-screen = { path = "crates/camera-screen" }
 ui-render-vulkan = { path = "crates/ui-render-vulkan" }
 still-contract = { path = "crates/still-contract" }
 video-contract = { path = "crates/video-contract" }
+audio-engine = { path = "crates/audio-engine" }
 video-output = { path = "crates/video-output" }
 look-contract = { path = "crates/look-contract" }
 look-presets = { path = "crates/look-presets" }

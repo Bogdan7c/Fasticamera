@@ -9,10 +9,11 @@ use jni::{jni_sig, jni_str};
 use shell_contract::commands::CommandOutcome;
 use shell_contract::surface::{NativeSurface, SurfaceGeneration};
 use shell_contract::video_recorder::{
-    ForegroundMicUsage, VideoOutputTarget, VideoPauseUpdate, VideoRecorderFailure, VideoRecorderRuntimeState,
-    VideoRecorderService, VideoRecorderSession, VideoRecorderSpec, VideoRecorderStats,
+    AudioPcmQueue, ForegroundMicUsage, VideoOutputTarget, VideoPauseUpdate, VideoRecorderFailure,
+    VideoRecorderRuntimeState, VideoRecorderService, VideoRecorderSession, VideoRecorderSpec, VideoRecorderStats,
 };
 
+use super::mov_recorder::AndroidMovRecorderSession;
 use super::native_window::NativeWindowRef;
 use super::platform_calls::PlatformCall;
 use super::runtime::{CountedGlobal, ShellRuntime};
@@ -20,7 +21,8 @@ use super::services::AndroidShellServices;
 use super::still_jni::{call_jvm, call_platform, video_recorder_object};
 use crate::platform_call_error::PlatformCallError;
 use crate::video_recorder_wire::{
-    classify_recorder_failure, finish_timeout_millis, parse_recorder_stats, prepare_video_recorder_request,
+    AUDIO_MODE_EXTERNAL_MOV_LPCM, classify_recorder_failure, finish_timeout_millis, parse_recorder_stats,
+    prepare_video_recorder_request,
 };
 
 const VIDEO_RECORDER_SURFACE_GENERATION: SurfaceGeneration = SurfaceGeneration::new(0);
@@ -77,6 +79,9 @@ impl VideoRecorderService for AndroidVideoRecorderService {
 
     fn open(&self, spec: &VideoRecorderSpec) -> Result<Box<dyn VideoRecorderSession>, VideoRecorderFailure> {
         let req = prepare_video_recorder_request(spec)?;
+        if req.audio_mode == AUDIO_MODE_EXTERNAL_MOV_LPCM {
+            return AndroidMovRecorderSession::open(&self.runtime, &req, spec.target.clone());
+        }
         let accounting = Arc::clone(self.runtime.accounting());
         let (session, window) = call_platform(&self.runtime, |env, platform| {
             let recorder = video_recorder_object(env, platform)?;
@@ -88,7 +93,7 @@ impl VideoRecorderService for AndroidVideoRecorderService {
                 .call_method(
                     &recorder,
                     jni_str!("open"),
-                    jni_sig!("(ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;IIIIIILjava/lang/String;ZIIZIIII)Ldev/fasticamera/ProductVideoSession;"),
+                    jni_sig!("(ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;IIIIIILjava/lang/String;ZIIIIIII)Ldev/fasticamera/ProductVideoSession;"),
                     &[
                         JValue::Bool(req.use_media_store),
                         JValue::Object(&display_name),
@@ -104,7 +109,7 @@ impl VideoRecorderService for AndroidVideoRecorderService {
                         JValue::Bool(req.use_hevc),
                         JValue::Int(req.color_mode_code),
                         JValue::Int(req.hdr_peak_nits),
-                        JValue::Bool(req.audio_enabled),
+                        JValue::Int(req.audio_mode),
                         JValue::Int(req.audio_sample_rate),
                         JValue::Int(req.audio_channels),
                         JValue::Int(req.audio_bitrate_bps),
@@ -143,7 +148,7 @@ impl VideoRecorderService for AndroidVideoRecorderService {
 
         let Some(window) = window else {
             let _guard = AndroidVideoRecorderSession {
-                session: Some(session),
+                session: Some(Arc::new(session)),
                 input_surface: None,
                 paused: false,
             };
@@ -153,7 +158,7 @@ impl VideoRecorderService for AndroidVideoRecorderService {
         };
 
         Ok(Box::new(AndroidVideoRecorderSession {
-            session: Some(session),
+            session: Some(Arc::new(session)),
             input_surface: Some(NativeSurface::new(VIDEO_RECORDER_SURFACE_GENERATION, Box::new(window))),
             paused: false,
         }))
@@ -177,9 +182,54 @@ impl VideoRecorderService for AndroidVideoRecorderService {
 }
 
 struct AndroidVideoRecorderSession {
-    session: Option<CountedGlobal>,
+    session: Option<Arc<CountedGlobal>>,
     input_surface: Option<NativeSurface>,
     paused: bool,
+}
+
+struct AndroidAudioPcmQueue {
+    session: Arc<CountedGlobal>,
+}
+
+impl AudioPcmQueue for AndroidAudioPcmQueue {
+    fn queue_pcm(&self, pcm_i16_le: &[u8], pts_us: i64) -> Result<(), VideoRecorderFailure> {
+        queue_pcm_on_session(&self.session, pcm_i16_le, pts_us)
+    }
+
+    fn signal_eos(&self) {
+        signal_eos_on_session(&self.session);
+    }
+}
+
+fn queue_pcm_on_session(session: &CountedGlobal, pcm_i16_le: &[u8], pts_us: i64) -> Result<(), VideoRecorderFailure> {
+    if pcm_i16_le.is_empty() {
+        return Ok(());
+    }
+    let len = i32::try_from(pcm_i16_le.len()).unwrap_or(i32::MAX);
+    let ok = call_jvm(|env| {
+        let jbytes = env.byte_array_from_slice(pcm_i16_le)?;
+        env.call_method(
+            session.object(),
+            jni_str!("queueAudioPcm"),
+            jni_sig!("([BIJ)Z"),
+            &[JValue::Object(&jbytes), JValue::Int(len), JValue::Long(pts_us)],
+        )?
+        .z()
+    })
+    .map_err(|err| map_platform_call_error(err, false))?;
+    if !ok {
+        return Err(VideoRecorderFailure::AudioInitFailed {
+            reason: "кодер AAC не принял очередной аудиочанк".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn signal_eos_on_session(session: &CountedGlobal) {
+    let _ = call_jvm(|env| {
+        env.call_method(session.object(), jni_str!("signalAudioEos"), jni_sig!("()V"), &[])?;
+        Ok(())
+    });
 }
 
 impl VideoRecorderSession for AndroidVideoRecorderSession {
@@ -268,6 +318,29 @@ impl VideoRecorderSession for AndroidVideoRecorderSession {
         })
         .map_err(|error| map_platform_call_error(error, false))?;
         parse_recorder_stats(&json)
+    }
+
+    fn queue_audio_pcm(&self, pcm_i16_le: &[u8], pts_us: i64) -> Result<(), VideoRecorderFailure> {
+        let Some(session) = &self.session else {
+            return Err(VideoRecorderFailure::Platform {
+                reason: "сессия видеозаписи уже закрыта".to_owned(),
+            });
+        };
+        queue_pcm_on_session(session, pcm_i16_le, pts_us)
+    }
+
+    fn audio_pcm_queue(&self) -> Option<Arc<dyn AudioPcmQueue>> {
+        self.session.as_ref().map(|session| {
+            Arc::new(AndroidAudioPcmQueue {
+                session: Arc::clone(session),
+            }) as Arc<dyn AudioPcmQueue>
+        })
+    }
+
+    fn signal_audio_eos(&self) {
+        if let Some(session) = &self.session {
+            signal_eos_on_session(session);
+        }
     }
 
     fn abort(mut self: Box<Self>) {

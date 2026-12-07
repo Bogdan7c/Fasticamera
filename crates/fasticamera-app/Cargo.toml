@@ -52,6 +52,7 @@ shell-contract.workspace = true
 # Словарь снимка: план, события проявления, фазы.
 still-contract.workspace = true
 video-contract.workspace = true
+audio-engine.workspace = true
 video-output.workspace = true
 look-contract.workspace = true
 look-presets.workspace = true

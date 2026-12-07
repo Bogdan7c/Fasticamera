@@ -18,6 +18,7 @@
 //! и счётчик `surface_release_timeouts`, а не зависание главного потока.
 
 pub mod accounting;
+pub mod audio_capture_wire;
 pub mod battery_snapshot;
 pub mod command_codes;
 pub mod config;

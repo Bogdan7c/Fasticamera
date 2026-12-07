@@ -186,14 +186,14 @@ impl From<AudioGainDb> for i8 {
     }
 }
 
-/// Частота среза ФВЧ от шума ветра в «Своей системе».
+/// Частота среза ФВЧ от шума ветра в «Своей системе» (`A2`: по умолчанию выключен).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WindFilterHpf {
-    /// Отключён.
-    Off,
-    /// Срез 80 Гц — умолчание.
+    /// Отключён (чтобы не резать низкие частоты без запроса) — умолчание.
     #[default]
+    Off,
+    /// Срез 80 Гц.
     Hz80,
     /// Агрессивный срез 120 Гц для сильного ветра.
     Hz120,
@@ -243,6 +243,25 @@ pub struct AudioDspSettings {
     pub wind_hpf: WindFilterHpf,
     /// Моно или стерео.
     pub channels: AudioChannelLayout,
+}
+
+/// Итоговый статус маршрутизации микрофона на старте записи (`A1`, `A3`, `VD12`–`VD13`).
+///
+/// Явно сообщает экрану и диагностике, сработал ли откат отсутствующего внешнего микрофона
+/// на встроенные (`A1`) и активировался ли голосовой профиль Bluetooth HFP (`A3`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct AudioRouteStatus {
+    /// Какой источник выбрал пользователь.
+    pub requested_source: AudioSourceKind,
+    /// Какой источник реально открыт системой захвата.
+    pub actual_source: AudioSourceKind,
+    /// Выбранный внешний микрофон (`UsbC` или `Bluetooth`) отсутствовал — выполнен откат на `BuiltIn` (`A1`).
+    pub fell_back_to_built_in: bool,
+    /// Активен Bluetooth-микрофон (`A3`): ОС переключила гарнитуру в HFP/SCO, музыка A2DP остановлена.
+    pub bluetooth_hfp_warning: bool,
+    /// Имя выбранного аудиустройства от ОС (если доступно).
+    pub device_name: Option<String>,
 }
 
 /// Полная конфигурация записи звука в видеорежиме.

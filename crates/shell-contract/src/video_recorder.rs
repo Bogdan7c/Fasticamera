@@ -5,6 +5,7 @@
 //! `MediaMuxer`, управления `Pause/Resume`, проверки места, `ForegroundService` и звуков
 //! старта/стопа. Реализация для телефона — `android-shell`, для тестов на ПК — fake.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -51,13 +52,13 @@ pub enum VideoOutputTarget {
     FilePath { path: String },
 }
 
-/// Настройки временной аудиодорожки в сессии 02 (полный двойной движок придёт в 04).
+/// Настройки аудиоканала на границе [`VideoRecorderService`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum VideoAudioTrackSpec {
     /// Без звука (например, Slow-Mo 4×/5×).
     Disabled,
-    /// AAC-LC поверх `AudioRecord` (`TIMEBASE_BOOTTIME`).
+    /// AAC-LC поверх встроенного `AudioRecord` (устаревший режим сессии 02 для регрессионных сценариев).
     Aac {
         sample_rate_hz: u32,
         channel_count: u16,
@@ -65,6 +66,48 @@ pub enum VideoAudioTrackSpec {
         /// Сколько миллисекунд старта глушить PCM нулями, чтобы звук начала записи не попал в дорожку.
         initial_mute_ms: u32,
     },
+    /// AAC-LC в `.mp4` с подачей готовых обработанных `PCM 16-bit LE` чанков из Rust `audio-engine`.
+    AacExternalPcm {
+        sample_rate_hz: u32,
+        channel_count: u16,
+        bitrate_bps: u32,
+    },
+    /// Чистый видеокодек для `.mov`: пакеты видео уходят в Rust [`QuickTimeMovMuxer`] вместе с LPCM 16/24-bit.
+    ExternalMovLpcm {
+        sample_rate_hz: u32,
+        channel_count: u16,
+        bits_per_sample: u8,
+    },
+}
+
+/// Выходной сжатый видеопакет от `MediaCodec` (используется в `.mov`-сессии).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoEncodedPacket {
+    /// Конфигурация кодека (`csd-0` / `csd-1` Annex-B) для заголовка `.mov`.
+    pub is_config: bool,
+    /// Ключевой кадр (`IDR` / `BUFFER_FLAG_KEY_FRAME`).
+    pub is_keyframe: bool,
+    /// Метка времени представления в `CLOCK_BOOTTIME` (мкс).
+    pub pts_us: i64,
+    /// Сырые байты кадра или конфигурации.
+    pub payload: Vec<u8>,
+}
+
+/// Результат неблокирующего опроса пакета видео от кодера `.mov`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VideoPacketPoll {
+    Packet(VideoEncodedPacket),
+    Empty,
+    EndOfStream,
+}
+
+/// Потокобезопасный канал подачи обработанного `PCM 16-bit LE` от `audio-engine` в `AAC` (`.mp4`).
+pub trait AudioPcmQueue: Send + Sync {
+    /// Передаёт очередной чанк `PCM 16-bit LE` с меткой времени в `CLOCK_BOOTTIME` (мкс).
+    fn queue_pcm(&self, pcm_i16_le: &[u8], pts_us: i64) -> Result<(), VideoRecorderFailure>;
+
+    /// Сигнализирует `AAC`-кодеру об окончании входного аудиопотока.
+    fn signal_eos(&self);
 }
 
 /// Полная спецификация открытия сессии видеокодера.
@@ -162,6 +205,43 @@ pub trait VideoRecorderSession: Send {
 
     /// Финализирует видео, закрывает `MediaMuxer` и публикует черновик в MediaStore.
     fn finish(self: Box<Self>, timeout: Duration) -> Result<VideoRecorderStats, VideoRecorderFailure>;
+
+    /// Передаёт обработанный `PCM 16-bit LE` чанк в AAC-кодер (для `VideoAudioTrackSpec::AacExternalPcm`).
+    fn queue_audio_pcm(&self, _pcm_i16_le: &[u8], _pts_us: i64) -> Result<(), VideoRecorderFailure> {
+        Err(VideoRecorderFailure::Platform {
+            reason: "внешний PCM не поддерживается этой видеосессией".to_owned(),
+        })
+    }
+
+    /// Возвращает потокобезопасный приёмник обработанных `PCM 16-bit LE` чанков (для `.mp4` с `AacExternalPcm`).
+    fn audio_pcm_queue(&self) -> Option<Arc<dyn AudioPcmQueue>> {
+        None
+    }
+
+    /// Сообщает AAC-кодеру об окончании входного аудиопотока.
+    fn signal_audio_eos(&self) {}
+
+    /// Забирает открытый выходной `.mov`-файл (MediaStore PFD или локальный файл) для записи муксером Rust.
+    fn take_mov_output_file(&mut self) -> Option<std::fs::File> {
+        None
+    }
+
+    /// Забирает очередной закодированный видеопакет для `.mov`-муксера.
+    fn poll_video_packet(&self, _timeout: Duration) -> Result<VideoPacketPoll, VideoRecorderFailure> {
+        Err(VideoRecorderFailure::Platform {
+            reason: "экспорт сырых видеопакетов поддерживается только .mov-сессией".to_owned(),
+        })
+    }
+
+    /// Останавливает видеокодер `.mov` после `signalEndOfInputStream` и возвращает финальный URI/статус.
+    fn signal_video_end_of_stream(&self) -> Result<(), VideoRecorderFailure> {
+        Ok(())
+    }
+
+    /// Публикует черновик `.mov` в `MediaStore` (снимает `IS_PENDING = 1`) и возвращает `media_uri`.
+    fn publish_mov_draft(&mut self, _final_size_bytes: u64) -> Result<Option<String>, VideoRecorderFailure> {
+        Ok(None)
+    }
 
     /// Аварийно прерывает запись и удаляет черновик.
     fn abort(self: Box<Self>);

@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use serde::Serialize;
+use shell_contract::audio_capture::AudioCaptureService;
 use shell_contract::commands::{PlatformCommand, ShellCommands};
 use shell_contract::diagnostics::ShellDiagnostics;
 use shell_contract::event::{ShellEvent, ShellEventKind};
@@ -79,6 +80,8 @@ pub struct ShellServices {
     pub video_probe: Option<Arc<dyn VideoProbeRecorderService>>,
     /// Продуктовая служба видеозаписи (`None` — в старых стендах без видеорекордера).
     pub video_recorder: Option<Arc<dyn VideoRecorderService>>,
+    /// Служба захвата звука с микрофонов (`None` — в стендах без аудиозахвата).
+    pub audio_capture: Option<Arc<dyn AudioCaptureService>>,
     /// Звуки затвора и старта/стопа видеозаписи.
     pub shutter_sound: Option<Arc<dyn ShutterSoundService>>,
     /// Сервисы публикации фото во время видеозаписи (`VD19` / A1).

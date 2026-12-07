@@ -58,6 +58,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "audio-engine"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "shell-contract",
+ "thiserror",
+ "video-contract",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -271,6 +281,7 @@ dependencies = [
  "android_log-sys",
  "app-config",
  "ash",
+ "audio-engine",
  "camera-android",
  "camera-contract",
  "camera-core",
@@ -1154,6 +1165,7 @@ dependencies = [
 name = "video-output"
 version = "0.1.0"
 dependencies = [
+ "audio-engine",
  "serde",
  "serde_json",
  "shell-contract",

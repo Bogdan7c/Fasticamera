@@ -16,6 +16,12 @@ pub const COLOR_MODE_HLG10: i32 = 1;
 pub const COLOR_MODE_PQ10: i32 = 2;
 pub const COLOR_MODE_ACESCCT10: i32 = 3;
 
+/// Коды режима аудио на JNI-шве `VideoMediaCodecBridge.open(...)`.
+pub const AUDIO_MODE_DISABLED: i32 = 0;
+pub const AUDIO_MODE_INTERNAL_RECORD: i32 = 1;
+pub const AUDIO_MODE_EXTERNAL_AAC_PCM: i32 = 2;
+pub const AUDIO_MODE_EXTERNAL_MOV_LPCM: i32 = 3;
+
 /// Имя аппаратного кодека Qualcomm на `CPH2447` под профиль видео.
 pub fn hardware_codec_name(
     codec: VideoCodecKind,
@@ -54,7 +60,7 @@ pub struct VideoRecorderJniRequest {
     pub use_hevc: bool,
     pub color_mode_code: i32,
     pub hdr_peak_nits: i32,
-    pub audio_enabled: bool,
+    pub audio_mode: i32,
     pub audio_sample_rate: i32,
     pub audio_channels: i32,
     pub audio_bitrate_bps: i32,
@@ -108,20 +114,49 @@ pub fn prepare_video_recorder_request(
         });
     }
 
-    let (audio_enabled, audio_sample_rate, audio_channels, audio_bitrate_bps, initial_mute_ms) = match spec.audio {
-        VideoAudioTrackSpec::Disabled => (false, 48_000, 2, 192_000, 0),
+    let (audio_mode, audio_sample_rate, audio_channels, audio_bitrate_bps, initial_mute_ms) = match spec.audio {
+        VideoAudioTrackSpec::Disabled => (AUDIO_MODE_DISABLED, 48_000, 2, 192_000, 0),
         VideoAudioTrackSpec::Aac {
             sample_rate_hz,
             channel_count,
             bitrate_bps,
             initial_mute_ms,
         } => (
-            true,
+            AUDIO_MODE_INTERNAL_RECORD,
             positive(sample_rate_hz, "audio sample_rate_hz")?,
             positive(u32::from(channel_count), "audio channel_count")?,
             positive(bitrate_bps, "audio bitrate_bps")?,
             i32::try_from(initial_mute_ms).unwrap_or(i32::MAX),
         ),
+        VideoAudioTrackSpec::AacExternalPcm {
+            sample_rate_hz,
+            channel_count,
+            bitrate_bps,
+        } => (
+            AUDIO_MODE_EXTERNAL_AAC_PCM,
+            positive(sample_rate_hz, "audio sample_rate_hz")?,
+            positive(u32::from(channel_count), "audio channel_count")?,
+            positive(bitrate_bps, "audio bitrate_bps")?,
+            0,
+        ),
+        VideoAudioTrackSpec::ExternalMovLpcm {
+            sample_rate_hz,
+            channel_count,
+            bits_per_sample,
+        } => {
+            if !matches!(bits_per_sample, 16 | 24) {
+                return Err(VideoRecorderFailure::AudioInitFailed {
+                    reason: format!("LPCM .mov поддерживает только 16 или 24 бит, получено {bits_per_sample}"),
+                });
+            }
+            (
+                AUDIO_MODE_EXTERNAL_MOV_LPCM,
+                positive(sample_rate_hz, "audio sample_rate_hz")?,
+                positive(u32::from(channel_count), "audio channel_count")?,
+                0,
+                0,
+            )
+        }
     };
 
     let (color_mode_code, hdr_peak_nits) = match spec.color {
@@ -153,7 +188,7 @@ pub fn prepare_video_recorder_request(
         use_hevc: matches!(spec.codec, VideoCodecKind::Hevc),
         color_mode_code,
         hdr_peak_nits,
-        audio_enabled,
+        audio_mode,
         audio_sample_rate,
         audio_channels,
         audio_bitrate_bps,

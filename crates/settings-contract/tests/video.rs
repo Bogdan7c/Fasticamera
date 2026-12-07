@@ -33,7 +33,7 @@ fn video_defaults_and_preserve_defaults_match_plan_decisions() {
     assert_eq!(settings.video.audio.source, AudioSourceKind::Auto);
     assert_eq!(settings.video.audio.dsp.gain_db.value(), 0);
     assert_eq!(settings.video.audio.dsp.limiter, AudioLimiterToggle::On);
-    assert_eq!(settings.video.audio.dsp.wind_hpf, WindFilterHpf::Hz80);
+    assert_eq!(settings.video.audio.dsp.wind_hpf, WindFilterHpf::Off);
     assert_eq!(settings.video.audio.dsp.channels, AudioChannelLayout::Stereo);
     assert_eq!(settings.video.storage, StorageDestination::DefaultMediaStore);
     assert_eq!(settings.video.low_space_warning, LowSpaceWarningThreshold::Gb5);

@@ -1,0 +1,490 @@
+//! Адаптеры портов `video-output` (`ShellLifecycleGuard`, `ShellVideoEncoderPort`, `SystemBoottimeClock`).
+
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use audio_engine::PcmSampleFormat;
+use shell_contract::audio_capture::AudioCaptureService;
+use shell_contract::clock::BoottimeNanos;
+use shell_contract::commands::{ScreenWake, ShellCommands};
+use shell_contract::haptics::{HapticRecordingMode, HapticsService};
+use shell_contract::surface::NativeSurface;
+use shell_contract::video_recorder::{
+    ForegroundMicUsage, VideoAudioTrackSpec, VideoCodecKind, VideoOutputTarget, VideoPauseUpdate, VideoRecorderColor,
+    VideoRecorderFailure, VideoRecorderRuntimeState, VideoRecorderService, VideoRecorderSession, VideoRecorderSpec,
+};
+use video_contract::{
+    AudioChannelLayout, AudioDspSettings, AudioFormat, AudioLevelSnapshot, AudioPipelineMode, AudioRouteStatus,
+    ContainerFormat, PcmBitDepth, StorageDestination, VideoCodec, VideoColorProfile,
+};
+use video_output::{
+    ActiveVideoEncoder, AudioGuardMode, ClockPort, EncoderHealth, EncoderPauseState, LifecycleGuardPort,
+    StoragePortError, VideoEncoderPort, VideoEncoderPortError, VideoSessionOpenRequest,
+};
+
+use super::audio_pipeline::{AudioLiveControl, AudioPipelineHandle, AudioPipelineSummary, AudioProcessedSink};
+use super::mov_session::{MovActiveEncoder, MovSessionParams};
+use crate::clock_offset::SystemClocks;
+
+const AUDIO_START_MUTE_MS: u32 = 250;
+pub(super) const DEFAULT_HDR_PEAK_NITS: u16 = 1000;
+/// Калибровка сдвига `OwnDsp` (`AAudio UNPROCESSED + PERFORMANCE_MODE_NONE`), нс.
+const DEFAULT_OWN_DSP_CLOCK_OFFSET_NS: i64 = 0;
+/// Калибровка сдвига `Vendor` (`AudioRecord CAMCORDER`) по замерам 4 хлопков на OnePlus 11 (`CPH2447`):
+/// общий лаг `+115.5 мс` складывался из `+33.3 мс` заполнения AAC-кодера (компенсируется в муксере)
+/// и `+82.2 мс` конвейера шумодава/АРУ Qualcomm в `AudioRecord(CAMCORDER)`.
+const DEFAULT_VENDOR_CLOCK_OFFSET_NS: i64 = -82_000_000;
+
+/// Часы `CLOCK_BOOTTIME` поверх [`crate::clock_offset::SystemClocks`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemBoottimeClock;
+
+impl ClockPort for SystemBoottimeClock {
+    fn now_boottime(&self) -> BoottimeNanos {
+        SystemClocks::now_boottime().unwrap_or(BoottimeNanos::from_nanos(0))
+    }
+}
+
+/// Адаптер платформенного `ForegroundService` + удержания экрана + тихой хаптики для `video-output`.
+pub struct ShellLifecycleGuard {
+    recorder: Arc<dyn VideoRecorderService>,
+    commands: Arc<dyn ShellCommands>,
+    haptics: Arc<dyn HapticsService>,
+}
+
+impl ShellLifecycleGuard {
+    pub fn new(
+        recorder: Arc<dyn VideoRecorderService>,
+        commands: Arc<dyn ShellCommands>,
+        haptics: Arc<dyn HapticsService>,
+    ) -> Self {
+        Self {
+            recorder,
+            commands,
+            haptics,
+        }
+    }
+}
+
+impl LifecycleGuardPort for ShellLifecycleGuard {
+    fn begin_recording_guard(&self, audio: AudioGuardMode) {
+        let mic = match audio {
+            AudioGuardMode::WithMicrophone => ForegroundMicUsage::CameraAndMicrophone,
+            AudioGuardMode::CameraOnly => ForegroundMicUsage::CameraOnly,
+        };
+        let _ = self.recorder.start_foreground_service(mic);
+        let _ = self.commands.keep_screen_on(ScreenWake::KeepOn);
+        self.haptics.set_recording_mode(HapticRecordingMode::RecordingActive);
+    }
+
+    fn end_recording_guard(&self) {
+        self.haptics.set_recording_mode(HapticRecordingMode::Normal);
+        let _ = self.commands.keep_screen_on(ScreenWake::AllowSleep);
+        let _ = self.recorder.stop_foreground_service();
+    }
+}
+
+/// Адаптер [`VideoRecorderService`] и [`AudioCaptureService`] к нейтральному порту [`VideoEncoderPort`].
+pub struct ShellVideoEncoderPort {
+    service: Arc<dyn VideoRecorderService>,
+    audio_capture: Arc<Mutex<Option<Arc<dyn AudioCaptureService>>>>,
+    override_target: Arc<Mutex<Option<VideoOutputTarget>>>,
+    audio_clock_offset_ns: Arc<Mutex<(i64, i64)>>,
+    active_route_status: Arc<Mutex<Option<AudioRouteStatus>>>,
+    active_live_control: Arc<Mutex<Option<AudioLiveControl>>>,
+    last_audio_summary: Arc<Mutex<Option<AudioPipelineSummary>>>,
+}
+
+impl ShellVideoEncoderPort {
+    pub fn new(service: Arc<dyn VideoRecorderService>) -> Self {
+        Self {
+            service,
+            audio_capture: Arc::new(Mutex::new(None)),
+            override_target: Arc::new(Mutex::new(None)),
+            audio_clock_offset_ns: Arc::new(Mutex::new((
+                DEFAULT_OWN_DSP_CLOCK_OFFSET_NS,
+                DEFAULT_VENDOR_CLOCK_OFFSET_NS,
+            ))),
+            active_route_status: Arc::new(Mutex::new(None)),
+            active_live_control: Arc::new(Mutex::new(None)),
+            last_audio_summary: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Подключает платформенный сервис захвата звука (`AAudio UNPROCESSED` / `AudioRecord CAMCORDER`).
+    pub fn set_audio_capture(&self, audio_capture: Option<Arc<dyn AudioCaptureService>>) {
+        *self.audio_capture.lock().unwrap_or_else(PoisonError::into_inner) = audio_capture;
+    }
+
+    /// Настраивает калибровочный сдвиг часов для `(OwnDsp, Vendor)` в нс.
+    pub fn set_audio_clock_offsets_ns(&self, own_dsp_offset_ns: i64, vendor_offset_ns: i64) {
+        *self
+            .audio_clock_offset_ns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = (own_dsp_offset_ns, vendor_offset_ns);
+    }
+
+    /// Переопределяет цель файла для следующей записи (например, прямой `.mp4`/`.mov` в сценарии).
+    pub fn set_next_target_override(&self, target: Option<VideoOutputTarget>) {
+        *self.override_target.lock().unwrap_or_else(PoisonError::into_inner) = target;
+    }
+
+    pub fn audio_route_status(&self) -> Option<AudioRouteStatus> {
+        self.active_route_status
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn audio_level_snapshot(&self) -> AudioLevelSnapshot {
+        self.active_live_control
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map_or(AudioLevelSnapshot::SILENCE, AudioLiveControl::level_snapshot)
+    }
+
+    pub fn update_dsp_live(&self, dsp: AudioDspSettings) {
+        if let Some(ctrl) = self
+            .active_live_control
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            ctrl.update_dsp_live(dsp.gain_db, dsp.wind_hpf, dsp.limiter);
+        }
+    }
+
+    pub fn last_audio_summary(&self) -> Option<AudioPipelineSummary> {
+        self.last_audio_summary
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn default_target_for(destination: &StorageDestination, container: ContainerFormat) -> VideoOutputTarget {
+        match destination {
+            StorageDestination::DefaultMediaStore => VideoOutputTarget::MediaStore {
+                display_name: default_video_display_name(container),
+                relative_path: "DCIM/Camera".to_owned(),
+            },
+            StorageDestination::CustomSafFolder(uri) | StorageDestination::UsbOtgSaf(uri) => {
+                VideoOutputTarget::FilePath {
+                    path: uri.as_str().to_owned(),
+                }
+            }
+        }
+    }
+
+    fn target_for(&self, destination: &StorageDestination, container: ContainerFormat) -> VideoOutputTarget {
+        let overridden = self
+            .override_target
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        overridden.unwrap_or_else(|| Self::default_target_for(destination, container))
+    }
+
+    fn clock_offset_for(&self, pipeline: AudioPipelineMode) -> i64 {
+        let (own_ns, vendor_ns) = *self
+            .audio_clock_offset_ns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match pipeline {
+            AudioPipelineMode::OwnDsp => own_ns,
+            AudioPipelineMode::Vendor => vendor_ns,
+        }
+    }
+}
+
+impl VideoEncoderPort for ShellVideoEncoderPort {
+    fn available_space_bytes(&self, destination: &StorageDestination) -> Result<u64, StoragePortError> {
+        let target = self.target_for(destination, ContainerFormat::Mp4);
+        self.service.available_space_bytes(&target).map_err(|err| match err {
+            VideoRecorderFailure::StorageFull { .. } => StoragePortError::Unavailable {
+                reason: err.to_string(),
+            },
+            other => StoragePortError::Unavailable {
+                reason: other.to_string(),
+            },
+        })
+    }
+
+    fn open(&self, request: &VideoSessionOpenRequest) -> Result<Box<dyn ActiveVideoEncoder>, VideoEncoderPortError> {
+        let overridden = self
+            .override_target
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let target = overridden.unwrap_or_else(|| Self::default_target_for(&request.destination, request.container));
+        let (width, height) = request.resolution.dimensions();
+        let codec = match request.codec {
+            VideoCodec::H264 => VideoCodecKind::H264,
+            VideoCodec::Hevc => VideoCodecKind::Hevc,
+        };
+        let color = match request.color {
+            VideoColorProfile::Sdr8Rec709 => VideoRecorderColor::Sdr8Bt709,
+            VideoColorProfile::Hdr10Hlg => VideoRecorderColor::Hdr10Hlg,
+            VideoColorProfile::Hdr10Pq => VideoRecorderColor::Hdr10Pq {
+                nominal_peak_nits: DEFAULT_HDR_PEAK_NITS,
+            },
+            VideoColorProfile::LogAcescct => VideoRecorderColor::LogAcescct,
+        };
+
+        let audio_capture = self
+            .audio_capture
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        *self.active_route_status.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self.active_live_control.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self.last_audio_summary.lock().unwrap_or_else(PoisonError::into_inner) = None;
+
+        let channel_count = match request.audio.dsp.channels {
+            AudioChannelLayout::Mono => 1_u16,
+            AudioChannelLayout::Stereo => 2_u16,
+        };
+        let is_mov = matches!(request.container, ContainerFormat::Mov)
+            || matches!(request.audio.format, AudioFormat::WavLpcm { .. });
+
+        let audio_spec = if !request.records_audio {
+            VideoAudioTrackSpec::Disabled
+        } else if is_mov {
+            let bits = match request.audio.format {
+                AudioFormat::WavLpcm { bits } => bits.bits(),
+                AudioFormat::Aac { .. } => 24,
+            };
+            VideoAudioTrackSpec::ExternalMovLpcm {
+                sample_rate_hz: 48_000,
+                channel_count,
+                bits_per_sample: bits,
+            }
+        } else {
+            let bitrate_bps = match request.audio.format {
+                AudioFormat::Aac { bitrate_kbps } => bitrate_kbps.as_bps(),
+                AudioFormat::WavLpcm { .. } => 256_000,
+            };
+            if audio_capture.is_some() {
+                VideoAudioTrackSpec::AacExternalPcm {
+                    sample_rate_hz: 48_000,
+                    channel_count,
+                    bitrate_bps,
+                }
+            } else {
+                VideoAudioTrackSpec::Aac {
+                    sample_rate_hz: 48_000,
+                    channel_count,
+                    bitrate_bps,
+                    initial_mute_ms: AUDIO_START_MUTE_MS,
+                }
+            }
+        };
+
+        let spec = VideoRecorderSpec {
+            target: target.clone(),
+            width,
+            height,
+            fps: request.output_fps.as_u32(),
+            bitrate_bps: request.bitrate_bps,
+            i_frame_interval_s: request.i_frame_interval_s,
+            orientation_hint_degrees: request.orientation_hint_degrees,
+            codec,
+            color,
+            audio: audio_spec,
+        };
+        let session = self
+            .service
+            .open(&spec)
+            .map_err(|err| VideoEncoderPortError::StartFailed {
+                reason: err.to_string(),
+            })?;
+
+        if is_mov {
+            let bit_depth = match request.audio.format {
+                AudioFormat::WavLpcm { bits } => bits,
+                AudioFormat::Aac { .. } => PcmBitDepth::Bits24,
+            };
+            let audio_pair = if request.records_audio {
+                let Some(capture) = audio_capture else {
+                    session.abort();
+                    return Err(VideoEncoderPortError::StartFailed {
+                        reason: "для записи .mov LPCM требуется AudioCaptureService".to_owned(),
+                    });
+                };
+                let (tx, rx) = mpsc::sync_channel(128);
+                let out_fmt = match bit_depth {
+                    PcmBitDepth::Bits16 => PcmSampleFormat::I16Le,
+                    PcmBitDepth::Bits24 => PcmSampleFormat::I24PackedLe,
+                };
+                let offset_ns = self.clock_offset_for(request.audio.pipeline);
+                let handle = match AudioPipelineHandle::start(
+                    capture,
+                    request.audio,
+                    out_fmt,
+                    offset_ns,
+                    AUDIO_START_MUTE_MS,
+                    AudioProcessedSink::MovLpcmChannel(tx),
+                ) {
+                    Ok(h) => h,
+                    Err(reason) => {
+                        session.abort();
+                        return Err(VideoEncoderPortError::StartFailed { reason });
+                    }
+                };
+                *self.active_route_status.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle.route_status());
+                *self.active_live_control.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle.live_control());
+                Some((handle, rx))
+            } else {
+                None
+            };
+
+            let mov = MovActiveEncoder::start(
+                session,
+                MovSessionParams {
+                    target,
+                    codec: request.codec,
+                    width,
+                    height,
+                    fps: request.output_fps.as_u32(),
+                    orientation_hint_degrees: request.orientation_hint_degrees,
+                    color: request.color,
+                    hdr_peak_nits: DEFAULT_HDR_PEAK_NITS,
+                    sample_rate_hz: 48_000,
+                    channel_count: channel_count as u8,
+                    bit_depth,
+                },
+                audio_pair,
+                Arc::clone(&self.last_audio_summary),
+            )?;
+            return Ok(Box::new(mov));
+        }
+
+        let audio_handle = if request.records_audio && matches!(audio_spec, VideoAudioTrackSpec::AacExternalPcm { .. })
+        {
+            let Some(capture) = audio_capture else {
+                session.abort();
+                return Err(VideoEncoderPortError::StartFailed {
+                    reason: "AudioCaptureService исчез во время старта AAC-записи".to_owned(),
+                });
+            };
+            let Some(pcm_queue) = session.audio_pcm_queue() else {
+                session.abort();
+                return Err(VideoEncoderPortError::StartFailed {
+                    reason: "видеосессия не поддерживает внешний AAC PCM-поток".to_owned(),
+                });
+            };
+            let offset_ns = self.clock_offset_for(request.audio.pipeline);
+            let handle = match AudioPipelineHandle::start(
+                capture,
+                request.audio,
+                PcmSampleFormat::I16Le,
+                offset_ns,
+                AUDIO_START_MUTE_MS,
+                AudioProcessedSink::AacPcmQueue(pcm_queue),
+            ) {
+                Ok(h) => h,
+                Err(reason) => {
+                    session.abort();
+                    return Err(VideoEncoderPortError::StartFailed { reason });
+                }
+            };
+            *self.active_route_status.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle.route_status());
+            *self.active_live_control.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle.live_control());
+            Some(handle)
+        } else {
+            None
+        };
+
+        Ok(Box::new(ShellActiveEncoder {
+            session,
+            audio: audio_handle,
+            shared_audio_summary: Arc::clone(&self.last_audio_summary),
+        }))
+    }
+}
+
+struct ShellActiveEncoder {
+    session: Box<dyn VideoRecorderSession>,
+    audio: Option<AudioPipelineHandle>,
+    shared_audio_summary: Arc<Mutex<Option<AudioPipelineSummary>>>,
+}
+
+impl ActiveVideoEncoder for ShellActiveEncoder {
+    fn take_input_surface(&mut self) -> Option<NativeSurface> {
+        self.session.take_input_surface()
+    }
+
+    fn set_paused(&mut self, state: EncoderPauseState) {
+        if let Some(audio) = &self.audio {
+            match state {
+                EncoderPauseState::Paused => audio.set_paused(true, 0),
+                EncoderPauseState::Recording { total_paused_offset_ns } => {
+                    audio.set_paused(false, total_paused_offset_ns);
+                }
+            }
+        }
+        let update = match state {
+            EncoderPauseState::Paused => VideoPauseUpdate::Paused,
+            EncoderPauseState::Recording { total_paused_offset_ns } => VideoPauseUpdate::Resumed {
+                total_paused_offset_us: total_paused_offset_ns / 1_000,
+            },
+        };
+        let _ = self.session.set_paused(update);
+    }
+
+    fn poll_health(&self) -> EncoderHealth {
+        if let Some(err) = self.audio.as_ref().and_then(AudioPipelineHandle::poll_error) {
+            return EncoderHealth::Failed { detail: err };
+        }
+        match self.session.poll_state() {
+            VideoRecorderRuntimeState::Running | VideoRecorderRuntimeState::Paused => EncoderHealth::Running,
+            VideoRecorderRuntimeState::Failed(err) => EncoderHealth::Failed {
+                detail: err.to_string(),
+            },
+        }
+    }
+
+    fn finish(
+        mut self: Box<Self>,
+        timeout: Duration,
+    ) -> Result<video_output::EncoderFinishStats, VideoEncoderPortError> {
+        if let Some(audio) = self.audio.take() {
+            let summary = audio.stop_and_join();
+            *self.shared_audio_summary.lock().unwrap_or_else(PoisonError::into_inner) = Some(summary);
+        }
+        let stats = self
+            .session
+            .finish(timeout)
+            .map_err(|err| VideoEncoderPortError::FinalizeFailed {
+                reason: err.to_string(),
+            })?;
+        Ok(video_output::EncoderFinishStats {
+            media_uri: stats.media_uri,
+            file_path: stats.file_path,
+            file_size_bytes: stats.file_size_bytes,
+            encoded_video_frames: stats.encoded_video_frames,
+            encoded_audio_frames: stats.encoded_audio_frames,
+            container_finalized: stats.reached_eos && stats.file_size_bytes > 0,
+        })
+    }
+
+    fn abort(mut self: Box<Self>) {
+        if let Some(audio) = self.audio.take() {
+            let summary = audio.stop_and_join();
+            *self.shared_audio_summary.lock().unwrap_or_else(PoisonError::into_inner) = Some(summary);
+        }
+        self.session.abort();
+    }
+}
+
+fn default_video_display_name(container: ContainerFormat) -> String {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let ext = match container {
+        ContainerFormat::Mov => "mov",
+        ContainerFormat::Mp4 | ContainerFormat::FragmentedMp4 => "mp4",
+    };
+    format!("VID_{millis}.{ext}")
+}

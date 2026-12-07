@@ -62,6 +62,37 @@ class VideoMediaCodecBridge(private val context: Context) {
         return StatFs(dir.absolutePath).availableBytes
     }
 
+    fun openMov(
+        useMediaStore: Boolean,
+        displayName: String,
+        relativePath: String,
+        filePath: String,
+        width: Int,
+        height: Int,
+        fps: Int,
+        bitrateBps: Int,
+        iFrameIntervalS: Int,
+        codecName: String,
+        useHevc: Boolean,
+        colorModeCode: Int,
+        hdrPeakNits: Int,
+    ): MovVideoEncoderSession = MovVideoEncoderSession.open(
+        context = context,
+        useMediaStore = useMediaStore,
+        displayName = displayName,
+        relativePath = relativePath,
+        filePath = filePath,
+        width = width,
+        height = height,
+        fps = fps,
+        bitrateBps = bitrateBps,
+        iFrameIntervalS = iFrameIntervalS,
+        codecName = codecName,
+        useHevc = useHevc,
+        colorModeCode = colorModeCode,
+        hdrPeakNits = hdrPeakNits,
+    )
+
     fun open(
         useMediaStore: Boolean,
         displayName: String,
@@ -77,7 +108,7 @@ class VideoMediaCodecBridge(private val context: Context) {
         useHevc: Boolean,
         colorModeCode: Int,
         hdrPeakNits: Int,
-        audioEnabled: Boolean,
+        audioMode: Int,
         audioSampleRate: Int,
         audioChannels: Int,
         audioBitrateBps: Int,
@@ -87,7 +118,9 @@ class VideoMediaCodecBridge(private val context: Context) {
         if (availableBytes < MIN_FREE_SPACE_BYTES) {
             throw StorageFullException("мало свободного места: ${availableBytes / (1024 * 1024)} МиБ")
         }
-        if (audioEnabled && !hasAudioPermission()) {
+        val audioEnabled = audioMode != AUDIO_MODE_DISABLED
+        val useInternalAudioRecord = audioMode == AUDIO_MODE_INTERNAL_RECORD
+        if (useInternalAudioRecord && !hasAudioPermission()) {
             throw AudioPermissionMissingException("нет разрешения RECORD_AUDIO")
         }
 
@@ -119,25 +152,34 @@ class VideoMediaCodecBridge(private val context: Context) {
             vCodec.start()
 
             if (audioEnabled) {
-                val channelMask = if (audioChannels <= 1) AudioFormat.CHANNEL_IN_MONO else AudioFormat.CHANNEL_IN_STEREO
-                val minBuf = AudioRecord.getMinBufferSize(audioSampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT)
-                if (minBuf <= 0) {
-                    throw AudioInitException("AudioRecord.getMinBufferSize вернул $minBuf")
-                }
-                val recordBufSize = maxOf(minBuf * 4, MIN_AUDIO_BUFFER_BYTES)
-                @SuppressLint("MissingPermission")
-                val rec = AudioRecord(
-                    MediaRecorder.AudioSource.CAMCORDER,
-                    audioSampleRate,
-                    channelMask,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    recordBufSize,
+                val recordBufSize = maxOf(
+                    AudioRecord.getMinBufferSize(
+                        audioSampleRate,
+                        if (audioChannels <= 1) AudioFormat.CHANNEL_IN_MONO else AudioFormat.CHANNEL_IN_STEREO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                    ).coerceAtLeast(1) * 4,
+                    MIN_AUDIO_BUFFER_BYTES,
                 )
-                if (rec.state != AudioRecord.STATE_INITIALIZED) {
-                    rec.release()
-                    throw AudioInitException("AudioRecord не инициализирован (state=${rec.state})")
+                if (useInternalAudioRecord) {
+                    val channelMask = if (audioChannels <= 1) AudioFormat.CHANNEL_IN_MONO else AudioFormat.CHANNEL_IN_STEREO
+                    val minBuf = AudioRecord.getMinBufferSize(audioSampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT)
+                    if (minBuf <= 0) {
+                        throw AudioInitException("AudioRecord.getMinBufferSize вернул $minBuf")
+                    }
+                    @SuppressLint("MissingPermission")
+                    val rec = AudioRecord(
+                        MediaRecorder.AudioSource.CAMCORDER,
+                        audioSampleRate,
+                        channelMask,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        recordBufSize,
+                    )
+                    if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                        rec.release()
+                        throw AudioInitException("AudioRecord не инициализирован (state=${rec.state})")
+                    }
+                    audioRecord = rec
                 }
-                audioRecord = rec
 
                 val aCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
                 audioCodec = aCodec
@@ -148,7 +190,7 @@ class VideoMediaCodecBridge(private val context: Context) {
                 }
                 aCodec.configure(aFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 aCodec.start()
-                rec.startRecording()
+                audioRecord?.startRecording()
             }
 
             val m = if (useMediaStore) {
@@ -235,6 +277,9 @@ class VideoMediaCodecBridge(private val context: Context) {
         // 1 ГиБ — жёсткий порог автостопа (решение A4), плюс проверка на входе.
         private const val MIN_FREE_SPACE_BYTES = 1_073_741_824L
         private const val MIN_AUDIO_BUFFER_BYTES = 32_768
+        const val AUDIO_MODE_DISABLED = 0
+        const val AUDIO_MODE_INTERNAL_RECORD = 1
+        const val AUDIO_MODE_EXTERNAL_PCM = 2
     }
 }
 
@@ -262,10 +307,12 @@ class ProductVideoSession internal constructor(
     private val initialMuteMs: Int,
     private val muxer: MediaMuxer,
 ) {
-    private val audioEnabled = audioRecord != null && audioCodec != null
+    private val audioEnabled = audioCodec != null
     private val stopRequested = AtomicBoolean(false)
     private val aborted = AtomicBoolean(false)
     private val paused = AtomicBoolean(false)
+    private val audioEosSignaled = AtomicBoolean(false)
+    private val audioInputLock = Object()
     private val totalPausedOffsetUs = AtomicLong(0L)
     private val runtimeFailure = AtomicReference<String?>(null)
 
@@ -292,7 +339,7 @@ class ProductVideoSession internal constructor(
     private var audioTimestampsUnavailable = 0L
 
     private val videoThread = Thread(::runVideoDrain, "fasticamera-video-drain").apply { start() }
-    private val audioInThread = if (audioEnabled) {
+    private val audioInThread = if (audioRecord != null && audioCodec != null) {
         Thread(::runAudioCapture, "fasticamera-video-audio-in").apply { start() }
     } else null
     private val audioOutThread = if (audioEnabled) {
@@ -300,6 +347,47 @@ class ProductVideoSession internal constructor(
     } else null
 
     fun inputSurface(): Surface = inputSurface
+
+    /** Подаёт обработанный Rust `audio-engine` чанк PCM16 LE в кодер AAC-LC (`.mp4`). */
+    fun queueAudioPcm(pcmBytes: ByteArray, length: Int, ptsUs: Long): Boolean {
+        val codec = audioCodec ?: return false
+        if (aborted.get() || stopRequested.get() || audioEosSignaled.get()) return false
+        if (length <= 0 || length > pcmBytes.size) return true
+        return try {
+            synchronized(audioInputLock) {
+                var offset = 0
+                while (offset < length && !aborted.get() && !stopRequested.get()) {
+                    val inIdx = codec.dequeueInputBuffer(50_000L)
+                    if (inIdx < 0) continue
+                    val inBuf = codec.getInputBuffer(inIdx) ?: break
+                    inBuf.clear()
+                    val step = minOf(inBuf.remaining(), length - offset)
+                    inBuf.put(pcmBytes, offset, step)
+                    val stepPtsUs = ptsUs + ((offset.toLong() / (2 * audioChannels)) * 1_000_000L / audioSampleRate)
+                    codec.queueInputBuffer(inIdx, 0, step, stepPtsUs, 0)
+                    offset += step
+                }
+            }
+            true
+        } catch (error: Throwable) {
+            if (!aborted.get()) recordFailure(classifyError(error), error)
+            false
+        }
+    }
+
+    /** Закрывает вход AAC-кодера (для внешнего аудиопотока из Rust). */
+    fun signalAudioEos() {
+        val codec = audioCodec ?: return
+        if (!audioEosSignaled.compareAndSet(false, true)) return
+        try {
+            synchronized(audioInputLock) {
+                val eosIdx = codec.dequeueInputBuffer(50_000L)
+                if (eosIdx >= 0) {
+                    codec.queueInputBuffer(eosIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                }
+            }
+        } catch (_: Throwable) {}
+    }
 
     fun setPaused(isPaused: Boolean, pausedOffsetUs: Long) {
         totalPausedOffsetUs.set(pausedOffsetUs)
@@ -310,6 +398,9 @@ class ProductVideoSession internal constructor(
 
     fun finish(timeoutMillis: Long): String {
         stopRequested.set(true)
+        if (audioEnabled && audioInThread == null) {
+            signalAudioEos()
+        }
         try {
             videoCodec.signalEndOfInputStream()
         } catch (error: Throwable) {
@@ -485,6 +576,10 @@ class ProductVideoSession internal constructor(
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         val codec = audioCodec ?: return
         val info = MediaCodec.BufferInfo()
+        val compensatedInfo = MediaCodec.BufferInfo()
+        // FDK-AAC (`c2.android.aac.encoder`) добавляет ~1600 семплов (33.33 мс @ 48 кГц) стартового
+        // заполнения в выходной поток без сдвига входных PTS: компенсируем его до муксинга.
+        val aacPrimingUs = (AAC_ENCODER_PRIMING_SAMPLES * 1_000_000L) / audioSampleRate.coerceAtLeast(1)
         try {
             while (!aborted.get()) {
                 val idx = codec.dequeueOutputBuffer(info, DEQUEUE_TIMEOUT_US)
@@ -501,7 +596,8 @@ class ProductVideoSession internal constructor(
                 if (!isConfig && info.size > 0) {
                     val buf = codec.getOutputBuffer(idx)
                     if (buf != null) {
-                        handleEncodedSample(isVideo = false, buf = buf, info = info)
+                        compensatedInfo.set(info.offset, info.size, info.presentationTimeUs - aacPrimingUs, info.flags)
+                        handleEncodedSample(isVideo = false, buf = buf, info = compensatedInfo)
                     }
                 }
                 codec.releaseOutputBuffer(idx, false)
@@ -664,5 +760,6 @@ class ProductVideoSession internal constructor(
 
     private companion object {
         private const val DEQUEUE_TIMEOUT_US = 10_000L
+        private const val AAC_ENCODER_PRIMING_SAMPLES = 1600L
     }
 }

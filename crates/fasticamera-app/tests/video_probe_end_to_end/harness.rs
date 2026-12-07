@@ -510,6 +510,7 @@ pub(crate) fn build_router(
         power: power_source,
         video_probe: Some(recorder),
         video_recorder: None,
+        audio_capture: None,
         shutter_sound: None,
         video_still: None,
     };

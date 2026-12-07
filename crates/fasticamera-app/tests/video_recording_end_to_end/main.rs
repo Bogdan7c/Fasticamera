@@ -6,6 +6,7 @@
     reason = "в интеграционных тестах паника допустима"
 )]
 
+mod audio_mov;
 mod fakes;
 
 use std::sync::Arc;
@@ -297,6 +298,7 @@ fn event_router_paused_signals_lifecycle_interrupt_for_autosave() {
             power: Arc::clone(&dummy) as Arc<_>,
             video_probe: None,
             video_recorder: Some(bridge),
+            audio_capture: None,
             shutter_sound: Some(Arc::clone(&platform) as Arc<_>),
             video_still: None,
         },

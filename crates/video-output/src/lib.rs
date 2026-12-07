@@ -6,6 +6,7 @@
 //! свободного места и гарантированной финализации при сбоях тестируется на ПК.
 
 pub mod coordinator;
+pub mod mov_muxer;
 pub mod ports;
 pub mod timeline;
 
@@ -13,9 +14,10 @@ pub use coordinator::{
     CoordinatorAction, CoordinatorError, CoordinatorPhase, PauseOutcome, RenderPauseDirective, SavedRecording,
     VideoRecordingCoordinator,
 };
+pub use mov_muxer::{MovAudioTrackConfig, MovMuxerConfig, MovMuxerError, MovVideoTrackConfig, QuickTimeMovMuxer};
 pub use ports::{
-    ActiveVideoEncoder, AudioGuardMode, ClockPort, ContainerTrackId, ContainerTrackKind, EncodedPacket,
-    EncoderFinishStats, EncoderHealth, EncoderPauseState, InMemoryContainerSink, LifecycleGuardPort, StoragePortError,
-    VideoContainerSink, VideoEncoderPort, VideoEncoderPortError, VideoSessionOpenRequest,
+    ActiveVideoEncoder, AudioGuardMode, ClockPort, ContainerSinkError, ContainerTrackId, ContainerTrackKind,
+    EncodedPacket, EncoderFinishStats, EncoderHealth, EncoderPauseState, InMemoryContainerSink, LifecycleGuardPort,
+    StoragePortError, VideoContainerSink, VideoEncoderPort, VideoEncoderPortError, VideoSessionOpenRequest,
 };
 pub use timeline::{PauseTimeline, TimelineError, TimestampMapping};

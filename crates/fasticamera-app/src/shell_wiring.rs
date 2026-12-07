@@ -20,9 +20,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
 use android_shell::android::{
-    AndroidHeifEncoderService, AndroidJpegCompressor, AndroidMediaStoreService, AndroidPerformanceHints,
-    AndroidShellServices, AndroidVideoProbeRecorderService, AndroidVideoRecorderService, ShellInstallError,
-    ThermalListenerState,
+    AndroidAudioCaptureService, AndroidHeifEncoderService, AndroidJpegCompressor, AndroidMediaStoreService,
+    AndroidPerformanceHints, AndroidShellServices, AndroidVideoProbeRecorderService, AndroidVideoRecorderService,
+    ShellInstallError, ThermalListenerState,
 };
 use camera_contract::lens_shading::LensShadingCalibrations;
 use gpu_vulkan::validation::ValidationMode;
@@ -417,6 +417,7 @@ fn shell_services(services: &Arc<AndroidShellServices>) -> ShellServices {
         power: services.clone(),
         video_probe: Some(Arc::new(AndroidVideoProbeRecorderService::new(services))),
         video_recorder: Some(Arc::new(AndroidVideoRecorderService::new(services))),
+        audio_capture: Some(Arc::new(AndroidAudioCaptureService::new(services))),
         shutter_sound: Some(Arc::clone(services) as Arc<dyn shell_contract::still_media::ShutterSoundService>),
         video_still: Some(VideoStillPlatformServices {
             media_store: Arc::new(AndroidMediaStoreService::new(services)),

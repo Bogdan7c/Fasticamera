@@ -1,16 +1,8 @@
-//! Адаптеры портов `video-output` и продуктовый оркестратор записи видео [`ProductVideoRecorder`].
-//!
-//! Связывает воедино:
-//! * нейтральный координатор [`VideoRecordingCoordinator`] (state machine, паузы, лимит места A4);
-//! * платформенный мост [`VideoRecorderService`] (`MediaCodec` + `MediaMuxer` + `ForegroundService`);
-//! * поток рендера (`VideoProbeCommand::Attach/Pause/Resume/Detach/CaptureVideoStill`);
-//! * движок камеры (`VideoRecordingActivity::Active/Inactive` для `Torch Auto` A3);
-//! * звук старта/стопа (`ShutterSoundService`, заглушается при беззвучном режиме и не лезет в аудиодорожку);
-//! * тихую хаптику (`HapticsService::set_recording_mode`) и запрет сна экрана (`ScreenWake::KeepOn`).
+//! Продуктовый оркестратор видеозаписи приложения (`ProductVideoRecorder`).
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use camera_contract::flash::VideoRecordingActivity;
 use camera_core::CameraHandle;
@@ -18,252 +10,32 @@ use render_loop::thread::RenderStatus;
 use render_loop::viewfinder::{
     VideoProbeAttachRequest, VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand, VideoViewAssistMode,
 };
-use shell_contract::clock::BoottimeNanos;
-use shell_contract::commands::{ScreenWake, ShellCommands};
-use shell_contract::haptics::{HapticRecordingMode, HapticsService};
+use shell_contract::audio_capture::AudioCaptureService;
+use shell_contract::commands::ShellCommands;
+use shell_contract::haptics::HapticsService;
 use shell_contract::still_media::ShutterSoundService;
-use shell_contract::surface::NativeSurface;
 use shell_contract::thermal::ThermalStatus;
-use shell_contract::video_recorder::{
-    ForegroundMicUsage, VideoAudioTrackSpec, VideoCodecKind, VideoOutputTarget, VideoPauseUpdate, VideoRecorderColor,
-    VideoRecorderFailure, VideoRecorderRuntimeState, VideoRecorderService, VideoRecorderSession, VideoRecorderSpec,
-};
+use shell_contract::video_recorder::{VideoOutputTarget, VideoRecorderService};
 use video_contract::{
-    AudioChannelLayout, AudioFormat, AudioRecordingConfig, LowSpaceWarningThreshold, RecordingState,
-    ResolvedVideoProfile, SpaceStatus, StorageDestination, VideoCodec, VideoColorProfile, VideoRecordingTelemetry,
+    AudioDspSettings, AudioLevelSnapshot, AudioRecordingConfig, AudioRouteStatus, LowSpaceWarningThreshold,
+    RecordingState, ResolvedVideoProfile, SpaceStatus, StorageDestination, VideoColorProfile, VideoRecordingTelemetry,
     VideoStopReason, ViewAssistMode,
 };
 use video_output::{
-    ActiveVideoEncoder, AudioGuardMode, ClockPort, CoordinatorAction, CoordinatorError, CoordinatorPhase,
-    EncoderHealth, EncoderPauseState, LifecycleGuardPort, PauseOutcome, SavedRecording, StoragePortError,
-    VideoEncoderPort, VideoEncoderPortError, VideoRecordingCoordinator, VideoSessionOpenRequest,
+    CoordinatorAction, CoordinatorError, CoordinatorPhase, PauseOutcome, SavedRecording, VideoEncoderPort,
+    VideoRecordingCoordinator,
 };
 
+use super::audio_pipeline::AudioPipelineSummary;
+use super::encoder_port::{DEFAULT_HDR_PEAK_NITS, ShellLifecycleGuard, ShellVideoEncoderPort};
 use super::lifecycle::VideoInterruptSignal;
 use super::still_worker::{
     VideoStillCaptureOutcome, VideoStillFormatChoice, VideoStillPlatformServices, start_video_still,
 };
-use crate::clock_offset::SystemClocks;
 use crate::gpu_services::{RenderObservation, RenderStatusSource};
 use crate::viewfinder_control::{ControlDelivery, RenderControl};
 
-const AUDIO_START_MUTE_MS: u32 = 250;
-const DEFAULT_HDR_PEAK_NITS: u16 = 1000;
 const RENDER_DETACH_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// Часы `CLOCK_BOOTTIME` поверх [`crate::clock_offset::SystemClocks`].
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SystemBoottimeClock;
-
-impl ClockPort for SystemBoottimeClock {
-    fn now_boottime(&self) -> BoottimeNanos {
-        SystemClocks::now_boottime().unwrap_or(BoottimeNanos::from_nanos(0))
-    }
-}
-
-/// Адаптер платформенного `ForegroundService` + удержания экрана + тихой хаптики для `video-output`.
-pub struct ShellLifecycleGuard {
-    recorder: Arc<dyn VideoRecorderService>,
-    commands: Arc<dyn ShellCommands>,
-    haptics: Arc<dyn HapticsService>,
-}
-
-impl ShellLifecycleGuard {
-    pub fn new(
-        recorder: Arc<dyn VideoRecorderService>,
-        commands: Arc<dyn ShellCommands>,
-        haptics: Arc<dyn HapticsService>,
-    ) -> Self {
-        Self {
-            recorder,
-            commands,
-            haptics,
-        }
-    }
-}
-
-impl LifecycleGuardPort for ShellLifecycleGuard {
-    fn begin_recording_guard(&self, audio: AudioGuardMode) {
-        let mic = match audio {
-            AudioGuardMode::WithMicrophone => ForegroundMicUsage::CameraAndMicrophone,
-            AudioGuardMode::CameraOnly => ForegroundMicUsage::CameraOnly,
-        };
-        let _ = self.recorder.start_foreground_service(mic);
-        let _ = self.commands.keep_screen_on(ScreenWake::KeepOn);
-        self.haptics.set_recording_mode(HapticRecordingMode::RecordingActive);
-    }
-
-    fn end_recording_guard(&self) {
-        self.haptics.set_recording_mode(HapticRecordingMode::Normal);
-        let _ = self.commands.keep_screen_on(ScreenWake::AllowSleep);
-        let _ = self.recorder.stop_foreground_service();
-    }
-}
-
-/// Адаптер [`VideoRecorderService`] к нейтральному порту [`VideoEncoderPort`] из `video-output`.
-pub struct ShellVideoEncoderPort {
-    service: Arc<dyn VideoRecorderService>,
-    override_target: Arc<Mutex<Option<VideoOutputTarget>>>,
-}
-
-impl ShellVideoEncoderPort {
-    pub fn new(service: Arc<dyn VideoRecorderService>) -> Self {
-        Self {
-            service,
-            override_target: Arc::new(Mutex::new(None)),
-        }
-    }
-
-    /// Переопределяет цель файла для следующей записи (например, прямой `.mp4` в сценарии матрицы).
-    pub fn set_next_target_override(&self, target: Option<VideoOutputTarget>) {
-        *self.override_target.lock().unwrap_or_else(PoisonError::into_inner) = target;
-    }
-
-    fn default_target_for(destination: &StorageDestination) -> VideoOutputTarget {
-        match destination {
-            StorageDestination::DefaultMediaStore => VideoOutputTarget::MediaStore {
-                display_name: default_video_display_name(),
-                relative_path: "DCIM/Camera".to_owned(),
-            },
-            StorageDestination::CustomSafFolder(uri) | StorageDestination::UsbOtgSaf(uri) => {
-                VideoOutputTarget::FilePath {
-                    path: uri.as_str().to_owned(),
-                }
-            }
-        }
-    }
-
-    fn target_for(&self, destination: &StorageDestination) -> VideoOutputTarget {
-        let overridden = self
-            .override_target
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        overridden.unwrap_or_else(|| Self::default_target_for(destination))
-    }
-}
-
-impl VideoEncoderPort for ShellVideoEncoderPort {
-    fn available_space_bytes(&self, destination: &StorageDestination) -> Result<u64, StoragePortError> {
-        let target = self.target_for(destination);
-        self.service.available_space_bytes(&target).map_err(|err| match err {
-            VideoRecorderFailure::StorageFull { .. } => StoragePortError::Unavailable {
-                reason: err.to_string(),
-            },
-            other => StoragePortError::Unavailable {
-                reason: other.to_string(),
-            },
-        })
-    }
-
-    fn open(&self, request: &VideoSessionOpenRequest) -> Result<Box<dyn ActiveVideoEncoder>, VideoEncoderPortError> {
-        // Замок `override_target` отпускается на `;` до вызова `default_target_for`.
-        let overridden = self
-            .override_target
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        let target = overridden.unwrap_or_else(|| Self::default_target_for(&request.destination));
-        let (width, height) = request.resolution.dimensions();
-        let codec = match request.codec {
-            VideoCodec::H264 => VideoCodecKind::H264,
-            VideoCodec::Hevc => VideoCodecKind::Hevc,
-        };
-        let color = match request.color {
-            VideoColorProfile::Sdr8Rec709 => VideoRecorderColor::Sdr8Bt709,
-            VideoColorProfile::Hdr10Hlg => VideoRecorderColor::Hdr10Hlg,
-            VideoColorProfile::Hdr10Pq => VideoRecorderColor::Hdr10Pq {
-                nominal_peak_nits: DEFAULT_HDR_PEAK_NITS,
-            },
-            VideoColorProfile::LogAcescct => VideoRecorderColor::LogAcescct,
-        };
-        let audio = if !request.records_audio {
-            VideoAudioTrackSpec::Disabled
-        } else {
-            let bitrate_bps = match request.audio.format {
-                AudioFormat::Aac { bitrate_kbps } => bitrate_kbps.as_bps(),
-                AudioFormat::WavLpcm { .. } => 256_000,
-            };
-            let channel_count = match request.audio.dsp.channels {
-                AudioChannelLayout::Mono => 1,
-                AudioChannelLayout::Stereo => 2,
-            };
-            VideoAudioTrackSpec::Aac {
-                sample_rate_hz: 48_000,
-                channel_count,
-                bitrate_bps,
-                initial_mute_ms: AUDIO_START_MUTE_MS,
-            }
-        };
-        let spec = VideoRecorderSpec {
-            target,
-            width,
-            height,
-            fps: request.output_fps.as_u32(),
-            bitrate_bps: request.bitrate_bps,
-            i_frame_interval_s: request.i_frame_interval_s,
-            orientation_hint_degrees: request.orientation_hint_degrees,
-            codec,
-            color,
-            audio,
-        };
-        let session = self
-            .service
-            .open(&spec)
-            .map_err(|err| VideoEncoderPortError::StartFailed {
-                reason: err.to_string(),
-            })?;
-        Ok(Box::new(ShellActiveEncoder(session)))
-    }
-}
-
-struct ShellActiveEncoder(Box<dyn VideoRecorderSession>);
-
-impl ActiveVideoEncoder for ShellActiveEncoder {
-    fn take_input_surface(&mut self) -> Option<NativeSurface> {
-        self.0.take_input_surface()
-    }
-
-    fn set_paused(&mut self, state: EncoderPauseState) {
-        let update = match state {
-            EncoderPauseState::Paused => VideoPauseUpdate::Paused,
-            EncoderPauseState::Recording { total_paused_offset_ns } => VideoPauseUpdate::Resumed {
-                total_paused_offset_us: total_paused_offset_ns / 1_000,
-            },
-        };
-        let _ = self.0.set_paused(update);
-    }
-
-    fn poll_health(&self) -> EncoderHealth {
-        match self.0.poll_state() {
-            VideoRecorderRuntimeState::Running | VideoRecorderRuntimeState::Paused => EncoderHealth::Running,
-            VideoRecorderRuntimeState::Failed(err) => EncoderHealth::Failed {
-                detail: err.to_string(),
-            },
-        }
-    }
-
-    fn finish(self: Box<Self>, timeout: Duration) -> Result<video_output::EncoderFinishStats, VideoEncoderPortError> {
-        let stats = self
-            .0
-            .finish(timeout)
-            .map_err(|err| VideoEncoderPortError::FinalizeFailed {
-                reason: err.to_string(),
-            })?;
-        Ok(video_output::EncoderFinishStats {
-            media_uri: stats.media_uri,
-            file_path: stats.file_path,
-            file_size_bytes: stats.file_size_bytes,
-            encoded_video_frames: stats.encoded_video_frames,
-            encoded_audio_frames: stats.encoded_audio_frames,
-            container_finalized: stats.reached_eos && stats.file_size_bytes > 0,
-        })
-    }
-
-    fn abort(self: Box<Self>) {
-        self.0.abort();
-    }
-}
 
 /// Итог остановки записи через [`ProductVideoRecorder`].
 #[derive(Debug, Clone, PartialEq)]
@@ -296,7 +68,7 @@ impl ProductVideoRecorder {
         haptics: Arc<dyn HapticsService>,
         shutter_sound: Arc<dyn ShutterSoundService>,
         render: Arc<dyn RenderControl>,
-        clock: Arc<dyn ClockPort>,
+        clock: Arc<dyn video_output::ClockPort>,
     ) -> Self {
         let encoder_port = Arc::new(ShellVideoEncoderPort::new(Arc::clone(&recorder_service)));
         let guard = Arc::new(ShellLifecycleGuard::new(recorder_service, commands, haptics));
@@ -331,6 +103,33 @@ impl ProductVideoRecorder {
     pub fn with_interrupt_signal(mut self, signal: VideoInterruptSignal) -> Self {
         self.interrupt_signal = signal;
         self
+    }
+
+    #[must_use]
+    pub fn with_audio_capture(self, service: Arc<dyn AudioCaptureService>) -> Self {
+        self.encoder_port.set_audio_capture(Some(service));
+        self
+    }
+
+    pub fn set_audio_clock_offsets_ns(&self, own_dsp_offset_ns: i64, vendor_offset_ns: i64) {
+        self.encoder_port
+            .set_audio_clock_offsets_ns(own_dsp_offset_ns, vendor_offset_ns);
+    }
+
+    pub fn audio_route_status(&self) -> Option<AudioRouteStatus> {
+        self.encoder_port.audio_route_status()
+    }
+
+    pub fn audio_level_snapshot(&self) -> AudioLevelSnapshot {
+        self.encoder_port.audio_level_snapshot()
+    }
+
+    pub fn update_dsp_live(&self, dsp: AudioDspSettings) {
+        self.encoder_port.update_dsp_live(dsp);
+    }
+
+    pub fn last_audio_summary(&self) -> Option<AudioPipelineSummary> {
+        self.encoder_port.last_audio_summary()
     }
 
     pub fn interrupt_signal(&self) -> VideoInterruptSignal {
@@ -501,7 +300,7 @@ impl ProductVideoRecorder {
         self.coordinator.poll_tick(thermal)
     }
 
-    /// Штатно или аварийно отцепляет рендер, финализирует `.mp4` (`moov`), снимает guard и играет звук стопа.
+    /// Штатно или аварийно отцепляет рендер, финализирует файл (`moov`), снимает guard и играет звук стопа.
     pub fn stop_and_finalize(
         &mut self,
         reason: VideoStopReason,
@@ -563,11 +362,4 @@ fn wait_for_render_detach(source: &dyn RenderStatusSource, cmd_before: u64, time
         }
         thread::sleep(Duration::from_millis(5));
     }
-}
-
-fn default_video_display_name() -> String {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
-    format!("VID_{millis}.mp4")
 }

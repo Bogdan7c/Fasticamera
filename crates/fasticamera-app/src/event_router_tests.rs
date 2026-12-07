@@ -367,6 +367,7 @@ fn build_harness_with_settings(
             power: shell.clone(),
             video_probe: None,
             video_recorder: None,
+            audio_capture: None,
             shutter_sound: None,
             video_still: None,
         },

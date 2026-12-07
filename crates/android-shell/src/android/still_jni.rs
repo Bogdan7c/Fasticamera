@@ -114,3 +114,31 @@ pub(super) fn video_recorder_object<'local>(
     )?
     .l()
 }
+
+/// `ShellPlatform.audioRouter()`.
+pub(super) fn audio_router_object<'local>(
+    env: &mut Env<'local>,
+    platform: &JObject<'_>,
+) -> jni::errors::Result<JObject<'local>> {
+    env.call_method(
+        platform,
+        jni_str!("audioRouter"),
+        jni_sig!("()Ldev/fasticamera/AudioRoutingController;"),
+        &[],
+    )?
+    .l()
+}
+
+/// `ShellPlatform.audioRecordBridge()`.
+pub(super) fn audio_record_bridge_object<'local>(
+    env: &mut Env<'local>,
+    platform: &JObject<'_>,
+) -> jni::errors::Result<JObject<'local>> {
+    env.call_method(
+        platform,
+        jni_str!("audioRecordBridge"),
+        jni_sig!("()Ldev/fasticamera/AudioRecordBridge;"),
+        &[],
+    )?
+    .l()
+}

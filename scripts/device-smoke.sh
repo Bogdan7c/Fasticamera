@@ -239,6 +239,9 @@ fi
 if [[ "$scenario" == "video-color-profiles" && "$timeout_given" == false ]]; then
     timeout_seconds=150
 fi
+if [[ "$scenario" =~ ^video-audio-(profiles|clap)$ && "$timeout_given" == false ]]; then
+    timeout_seconds=150
+fi
 if [[ "$scenario" =~ ^video-record-(pause-still|interrupt|sound-check)$ && "$timeout_given" == false ]]; then
     timeout_seconds=120
 fi

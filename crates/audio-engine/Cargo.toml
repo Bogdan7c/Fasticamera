@@ -1,0 +1,17 @@
+[package]
+name = "audio-engine"
+description = "Платформенно-нейтральный DSP-тракт звука Fasticamera: Gain, мягкий лимитер, ФВЧ от ветра, маршрутизация каналов и телеметрия VA5"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+shell-contract.workspace = true
+thiserror.workspace = true
+video-contract.workspace = true
+
+[lints]
+workspace = true

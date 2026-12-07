@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+audio-engine.workspace = true
 serde.workspace = true
 shell-contract.workspace = true
 thiserror.workspace = true

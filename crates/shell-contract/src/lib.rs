@@ -26,6 +26,7 @@
 //! * [`power`] — показания батареи (ток, заряд, температура) для замера цены стадий ISP;
 //! * [`still_media`] — сервисы снимка: хранилище фото, кодер HEIF с поверхностью, JPEG, звук затвора.
 
+pub mod audio_capture;
 pub mod clock;
 pub mod commands;
 pub mod diagnostics;

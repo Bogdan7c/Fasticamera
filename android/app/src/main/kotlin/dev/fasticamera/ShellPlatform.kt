@@ -39,6 +39,8 @@ class ShellPlatform(private val activity: Activity, private val promptView: Oper
     private val shutterSound = StillShutterSound(activity.applicationContext)
     private val videoProbeRecorder = VideoProbeRecorder(activity.applicationContext)
     private val videoRecorder = VideoMediaCodecBridge(activity.applicationContext)
+    private val audioRouter = AudioRoutingController(activity.applicationContext)
+    private val audioRecordBridge = AudioRecordBridge(activity.applicationContext)
 
     /** Диалог ввода текста с системной клавиатурой (решение 197). */
     private val textInput = TextInputDialog(activity)
@@ -57,6 +59,12 @@ class ShellPlatform(private val activity: Activity, private val promptView: Oper
 
     /** Продуктовый видеорекордер (Rust: `video_recorder`). */
     fun videoRecorder(): VideoMediaCodecBridge = videoRecorder
+
+    /** Маршрутизатор микрофонов и защита музыки (`VD13`, `A1`, `A3`). */
+    fun audioRouter(): AudioRoutingController = audioRouter
+
+    /** Запасной захват звука `AudioRecord` (`Vendor` CAMCORDER + фоллбэк `OwnDsp`). */
+    fun audioRecordBridge(): AudioRecordBridge = audioRecordBridge
 
     /**
      * Звук затвора. Вызывается с потока `fasticamera-platform`; исключение уходит в Rust как отказ
