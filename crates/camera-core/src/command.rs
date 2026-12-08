@@ -13,6 +13,7 @@ use camera_contract::three_a::{
     ExposureBracket, FlickerProtectionSetting, LowLightPriority, SensorPoint, ThreeAProfile, VideoAutoLowLightFps,
 };
 use camera_contract::white::{WhiteAdjustment, WhiteSourceId, WhiteTransition};
+use camera_contract::zoom::VideoLensLockPolicy;
 
 use serde::Serialize;
 
@@ -177,6 +178,10 @@ pub enum CameraCommand {
     SetOpticalStabilization {
         control: OpticalStabilizationControl,
     },
+    /// Блокировка переключения задних объективов во время активной видеозаписи (`Lock Camera`, `VD16`).
+    SetVideoLensLock {
+        policy: VideoLensLockPolicy,
+    },
     /// Камера не нужна: закрыть и забыть желаемое.
     Close,
     /// Приложение ушло с переднего плана: отпустить камеру, желаемое сохранить.
@@ -218,6 +223,7 @@ impl CameraCommand {
             CameraCommand::SetVideoTorchMode { .. } => "set_video_torch_mode",
             CameraCommand::SetVideoRecordingActivity { .. } => "set_video_recording_activity",
             CameraCommand::SetOpticalStabilization { .. } => "set_optical_stabilization",
+            CameraCommand::SetVideoLensLock { .. } => "set_video_lens_lock",
             CameraCommand::Close => "close",
             CameraCommand::EnterBackground => "enter_background",
             CameraCommand::EnterForeground => "enter_foreground",
@@ -241,6 +247,8 @@ pub enum InvalidStateReason {
     BracketInProgress,
     /// Предыдущий снимок со вспышкой ещё не завершён.
     FlashInProgress,
+    /// Задний объектив заблокирован политикой `Lock Camera` на время активной видеозаписи (`VD16`).
+    RearLensLockedDuringRecording,
 }
 
 /// Почему команду нельзя исполнить на этом телефоне.

@@ -17,7 +17,7 @@
 
 use std::sync::Arc;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::auto_exposure::{LateBoundRefreshSignal, SignalDelivery};
 use crate::geometry::PixelSize;
@@ -194,6 +194,18 @@ pub enum StandbyDemand {
     /// Тёплые камеры не нужны (пауза до их закрытия — параметр движка).
     #[default]
     NotNeeded,
+}
+
+/// Политика блокировки переключения задних объективов во время видеозаписи (`VD16`, `Lock Camera`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoLensLockPolicy {
+    /// Переключение задних объективов `0.6× ↔ 1×` во время записи разрешено — умолчание.
+    #[default]
+    Unlocked,
+    /// Запретить авто/ручную смену заднего объектива во время активной записи
+    /// (зум остаётся цифровым в пределах активной камеры; переворот `задняя ↔ фронт` доступен).
+    LockRearLens,
 }
 
 /// Намерение экрана: какое направление и какой коэффициент показать. Движок сам решает, какой

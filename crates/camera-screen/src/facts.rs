@@ -96,6 +96,8 @@ pub struct LensFacts {
     pub switch: LensSwitch,
     /// Последняя неудача смены объектива; `None` — неудач не было.
     pub last_failure: Option<LensSwitchFailure>,
+    /// Активна ли блокировка переключения задних объективов во время видеозаписи (`A3`).
+    pub rear_lens_locked: bool,
 }
 
 impl LensFacts {
@@ -105,6 +107,7 @@ impl LensFacts {
         active: None,
         switch: LensSwitch::Steady,
         last_failure: None,
+        rear_lens_locked: false,
     };
 }
 

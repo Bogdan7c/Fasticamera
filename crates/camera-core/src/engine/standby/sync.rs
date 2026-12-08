@@ -45,6 +45,11 @@ impl CameraEngine {
         if self.reconcile_is_blocked() {
             return;
         }
+        if self.is_rear_lens_locked_now() {
+            // При активном Lock Camera не держим тёплую вторую камеру, чтобы не тратить энергию.
+            self.close_standby_resources();
+            return;
+        }
         if self.standby.release_is_due(now) {
             self.close_standby_resources();
             self.standby.end_demand();

@@ -317,6 +317,14 @@ impl CameraHandle {
         self.send(CameraCommand::SetOpticalStabilization { control })
     }
 
+    /// Установить политику блокировки смены заднего объектива во время видеозаписи (`Lock Camera`).
+    pub fn set_video_lens_lock(
+        &self,
+        policy: camera_contract::zoom::VideoLensLockPolicy,
+    ) -> Result<CommandId, CommandRejected> {
+        self.send(CameraCommand::SetVideoLensLock { policy })
+    }
+
     /// Камера не нужна: закрыть и забыть желаемое.
     pub fn close(&self) -> Result<CommandId, CommandRejected> {
         self.send(CameraCommand::Close)

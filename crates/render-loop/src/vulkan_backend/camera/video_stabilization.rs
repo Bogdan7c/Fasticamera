@@ -306,6 +306,8 @@ impl<L: ReleasableLease> StabilizerCore<L> {
             output_extent,
             timing,
             image_alignment,
+            user_zoom_crop: Some(meta.screen_crop_rect),
+            lens_facing: Some(meta.lens_facing),
         };
 
         self.queue.push(frame_id, lease);

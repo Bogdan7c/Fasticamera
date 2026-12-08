@@ -37,6 +37,7 @@ fn lens_facts_for(camera: &str, role: LensRole, facing: LensFacing, switch: Lens
         }),
         switch,
         last_failure: None,
+        rear_lens_locked: false,
     }
 }
 

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use camera_contract::availability::CameraUnavailableReason;
 use camera_contract::ids::{CameraId, LensFacing, LensRole};
-use camera_contract::zoom::{LensIntent, ZoomCatalog};
+use camera_contract::zoom::{LensIntent, VideoLensLockPolicy, ZoomCatalog};
 use serde::Serialize;
 
 use crate::backend::ConfigureFailure;
@@ -79,6 +79,8 @@ pub struct LensCounters {
     /// Намерения экрана, которые движок не смог выполнить (нет камеры направления, формат не
     /// предлагается): ничего не сломано, но экран должен это видеть.
     pub intents_ignored: u64,
+    /// Отклонённые попытки смены заднего объектива при активном `Lock Camera` на записи (`VD16`).
+    pub lens_locked_rejections: u64,
     /// От намерения/команды до первого кадра новой камеры, последняя завершённая смена.
     pub last_switch_elapsed: Option<Duration>,
 }
@@ -99,6 +101,10 @@ pub struct LensStatus {
     pub counters: LensCounters,
     /// Тёплые камеры (13b).
     pub standby: StandbyStatus,
+    /// Установленная политика `Lock Camera` для видеозаписи.
+    pub video_lens_lock: VideoLensLockPolicy,
+    /// Действует ли прямо сейчас блокировка смены заднего объектива (`recording == Active && LockRearLens`).
+    pub rear_lens_locked: bool,
 }
 
 impl LensStatus {
@@ -112,6 +118,8 @@ impl LensStatus {
             blocked: None,
             counters: LensCounters::default(),
             standby: StandbyStatus::default(),
+            video_lens_lock: VideoLensLockPolicy::Unlocked,
+            rear_lens_locked: false,
         }
     }
 }

@@ -8,6 +8,8 @@
 
 mod audio_mov;
 mod fakes;
+mod lens_zoom_flip;
+mod lock_camera;
 mod storage_fakes;
 mod storage_usb_otg;
 

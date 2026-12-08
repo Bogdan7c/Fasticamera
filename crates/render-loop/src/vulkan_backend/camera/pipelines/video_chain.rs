@@ -83,15 +83,16 @@ impl VideoChainSpec {
     }
 
     /// Политика разрешения ячейковой сетки переднего прохода / шумодава.
+    ///
+    /// Всегда использует `VideoWarp` поверх `FULL_SENSOR` с минимальным запасом `(64, 72)`, чтобы
+    /// цифровой зум и переключение на меньший сенсор (фронтальная `2304×1728 → 4K`) не вызывали
+    /// перевыделение `FusedDenoiser` и скачок угла обзора при `1.0× → 1.05×`.
     pub fn preview_policy(self) -> PreviewResolutionPolicy {
-        match self.warp_mode {
-            VideoChainWarpMode::Disabled => PreviewResolutionPolicy::VideoCrop {
-                target_extent: self.target_extent,
-                stab_margin_cells: self.stab_margin_cells,
-            },
-            VideoChainWarpMode::Enabled => PreviewResolutionPolicy::VideoWarp {
-                target_extent: self.target_extent,
-                stab_margin_cells: self.stab_margin_cells,
+        PreviewResolutionPolicy::VideoWarp {
+            target_extent: self.target_extent,
+            stab_margin_cells: vk::Extent2D {
+                width: self.stab_margin_cells.width.max(64),
+                height: self.stab_margin_cells.height.max(72),
             },
         }
     }
@@ -107,6 +108,7 @@ pub(in crate::vulkan_backend::camera) struct VideoChainTelemetry {
 struct ActiveVideoChain {
     spec: VideoChainSpec,
     isp: VideoFastIsp,
+    initial_orientation: Option<SensorOrientation>,
     last_orientation: SensorOrientation,
     last_mirror: HorizontalMirror,
     has_live_frame: bool,
@@ -156,6 +158,7 @@ impl VideoChainController {
         self.active = Some(ActiveVideoChain {
             spec,
             isp,
+            initial_orientation: None,
             last_orientation: SensorOrientation::Degrees0,
             last_mirror: HorizontalMirror::Off,
             has_live_frame: false,
@@ -211,6 +214,9 @@ impl VideoChainController {
             )
             .map_err(map_quality_error)?;
 
+        if active.initial_orientation.is_none() {
+            active.initial_orientation = Some(input.geometry.sensor_orientation);
+        }
         active.last_orientation = input.geometry.sensor_orientation;
         active.last_mirror = input.mirror;
         active.has_live_frame = true;
@@ -244,14 +250,23 @@ impl VideoChainController {
         }
     }
 
-    /// Изображение [`VideoOutputImage`] для видеокодера: без поворота и без зеркала экрана (`Identity`).
+    /// Изображение [`VideoOutputImage`] для видеокодера с относительным поворотом к стартовой камере.
+    ///
+    /// Заголовок MP4 (`tkhd`) фиксирует ориентацию первой камеры на старте записи; при перевороте
+    /// `back (90°) ↔ front (270°)` без закрытия файла кадры новой камеры поворачиваются на разницу
+    /// углов (`180°`), оставаясь прямо ориентированными без зеркалирования.
     pub(in crate::vulkan_backend::camera) fn live_encoder_source(&self) -> Option<(SampledImageView, SourceWindow)> {
         let active = self.active.as_ref()?;
         if !active.has_live_frame {
             return None;
         }
         let img = active.isp.output_image();
-        Some((img.sampled_view(), img.content_window()))
+        let initial = active.initial_orientation.unwrap_or(active.last_orientation);
+        let relative_turns = (quarter_turns(active.last_orientation) + 4 - quarter_turns(initial)) % 4;
+        let window = img
+            .content_window()
+            .with_rotation(rotation_from_quarter_turns(relative_turns));
+        Some((img.sampled_view(), window))
     }
 
     /// То же [`VideoOutputImage`] для превью экрана: поворот сенсора в прямое положение + зеркало камеры.
@@ -321,13 +336,26 @@ fn resolve_video_record_window(
     Ok(window)
 }
 
-fn rotation_of(orientation: SensorOrientation) -> SourceRotation {
+fn quarter_turns(orientation: SensorOrientation) -> u8 {
     match orientation {
-        SensorOrientation::Degrees0 => SourceRotation::Identity,
-        SensorOrientation::Degrees90 => SourceRotation::Rotate90Cw,
-        SensorOrientation::Degrees180 => SourceRotation::Rotate180,
-        SensorOrientation::Degrees270 => SourceRotation::Rotate270Cw,
+        SensorOrientation::Degrees0 => 0,
+        SensorOrientation::Degrees90 => 1,
+        SensorOrientation::Degrees180 => 2,
+        SensorOrientation::Degrees270 => 3,
     }
+}
+
+fn rotation_from_quarter_turns(turns: u8) -> SourceRotation {
+    match turns % 4 {
+        0 => SourceRotation::Identity,
+        1 => SourceRotation::Rotate90Cw,
+        2 => SourceRotation::Rotate180,
+        _ => SourceRotation::Rotate270Cw,
+    }
+}
+
+fn rotation_of(orientation: SensorOrientation) -> SourceRotation {
+    rotation_from_quarter_turns(quarter_turns(orientation))
 }
 
 fn map_quality_error(error: QualityError) -> ViewfinderError {

@@ -54,6 +54,7 @@ mod still;
 mod submissions;
 mod ui_state;
 mod video_color_view;
+mod video_pacing;
 mod video_probe;
 mod video_probe_stab;
 pub(in crate::vulkan_backend::camera) mod video_stabilization;

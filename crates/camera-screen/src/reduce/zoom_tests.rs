@@ -589,3 +589,57 @@ fn lens_switch_facts_are_visible_to_the_state() {
     screen.step(ScreenAction::CameraFactsChanged(zoom_facts(LensRole::UltraWide)));
     assert!(!screen.state.is_lens_switching());
 }
+
+#[test]
+fn rear_lens_lock_blocks_other_rear_stops_clamps_gestures_suppresses_standby_and_allows_flip() {
+    use camera_contract::zoom::StandbyDemand;
+
+    let mut screen = Screen::zoomed(LensRole::Wide);
+    // Включаем блокировку заднего объектива во время записи на Wide (1×..max).
+    let mut locked_facts = zoom_facts(LensRole::Wide);
+    locked_facts.lens.rear_lens_locked = true;
+    screen.step(ScreenAction::CameraFactsChanged(locked_facts));
+
+    // Ожидаем: каталог на Wide содержит [0: UW 0.59, 1: Wide 1.0, 2: Digital 2.0].
+    // 1. Тап на ширик (0.6×) отвергается как RearLensLocked и не меняет коэффициент.
+    let uw_tap = screen.step(ScreenAction::ZoomStopTapped { stop: 0, at: at_ms(10) });
+    assert_eq!(uw_tap.outcome, ActionOutcome::Rejected(Rejection::RearLensLocked));
+    assert!(near(ratio_of(&screen), 1.0));
+
+    // 2. Цифровой зум (2× упор / колесо / щипок) внутри основной камеры работает штатно.
+    let digital_tap = screen.step(ScreenAction::ZoomStopTapped { stop: 2, at: at_ms(20) });
+    assert_eq!(digital_tap.outcome, ActionOutcome::Applied);
+
+    open_wheel(&mut screen, 30);
+    // Крутим колесо вниз до 0.59 — зажимается в native_ratio активного Wide (1.0), не уходит на UW.
+    let wheel = screen.step(ScreenAction::ZoomWheelDragged {
+        requested: ratio(0.59),
+        at: at_ms(40),
+    });
+    assert_eq!(wheel.outcome, ActionOutcome::Applied);
+    assert!(
+        near(ratio_of(&screen), 1.0),
+        "должно зажаться в 1.0, а не {}",
+        ratio_of(&screen)
+    );
+    // При блокировке задних линз спрос на тёплого соседа всегда NotNeeded.
+    assert_eq!(screen.state.zoom().published_standby_demand(), StandbyDemand::NotNeeded);
+
+    // 3. Щипок вниз на 0.5× тоже зажимается в 1.0.
+    screen.step(ScreenAction::ZoomPinchBegan { at: at_ms(50) });
+    let pinch_down = screen.step(ScreenAction::ZoomPinchChanged {
+        scale: 0.5,
+        at: at_ms(60),
+    });
+    assert_eq!(
+        pinch_down.outcome,
+        ActionOutcome::NoChange(NoChangeReason::ValueUnchanged)
+    );
+    assert!(near(ratio_of(&screen), 1.0));
+    screen.step(ScreenAction::ZoomPinchEnded { at: at_ms(70) });
+
+    // 4. Переворот на фронтальную камеру (back ↔ front) по-прежнему разрешён (`A3`).
+    let flip = screen.step(ScreenAction::FlipCameraRequested { at: at_ms(80) });
+    assert_eq!(flip.outcome, ActionOutcome::Applied);
+    assert_eq!(screen.state.zoom().facing(), LensFacing::Front);
+}

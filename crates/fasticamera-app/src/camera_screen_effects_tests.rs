@@ -706,6 +706,7 @@ fn tap_focus_inversion_maps_rotated_stabilized_point_to_true_sensor_pixel() {
             applied_roll_deg: 90.0,
             applied_auto_zoom: 1.0,
             boundary_clamped: false,
+            user_zoom_center_uv: [0.5, 0.5],
         },
         &rs_lut,
     );

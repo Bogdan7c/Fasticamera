@@ -242,6 +242,7 @@ pub(crate) fn zoom_facts(role: LensRole) -> CameraFacts {
             }),
             switch: LensSwitch::Steady,
             last_failure: None,
+            rear_lens_locked: false,
         },
         ..live_facts()
     }

@@ -7,7 +7,8 @@
 //! * построитель 2D-сетки `WarpGrid` с построчным rolling shutter и `VA4` (`warp_grid`).
 
 use camera_contract::geometry::{PixelRect, PixelSize};
-use camera_motion::{CameraGeometry, FrameTiming, GyroUnavailable, StreamKey, TargetToReference};
+use camera_contract::ids::LensFacing;
+use camera_motion::{CameraGeometry, FrameTiming, GyroUnavailable, OpticalStabilization, StreamKey, TargetToReference};
 use shell_contract::clock::BoottimeNanos;
 use shell_contract::gravity::GravitySample;
 use shell_contract::motion::{GyroSample, MotionRing};
@@ -27,6 +28,7 @@ use crate::ois::OisHybridModel;
 use crate::rotation::UnitQuat;
 use crate::trajectory::{LookAheadPlanner, PlannedFramePose};
 use crate::warp_grid::{FrameRollingShutterLut, WarpBuildParams, WarpGrid, build_warp_grid};
+use crate::zoom_crop::resolve_user_zoom;
 
 /// Входное описание одного видеокадра для стабилизатора.
 #[derive(Debug, Clone)]
@@ -46,6 +48,10 @@ pub struct FrameStabilizationInput {
     /// Опциональное визуальное совмещение кадра от `camera-motion` / `motion-vulkan`
     /// (улучшает гибридную оценку при `OIS = ON`).
     pub image_alignment: Option<TargetToReference>,
+    /// Прямоугольник пользовательского цифрового зума в координатах буфера (`None` — без доп. зума).
+    pub user_zoom_crop: Option<PixelRect>,
+    /// Направление камеры (`Back` / `Front`): переворот сбрасывает траекторию и отключает горизонт на фронте.
+    pub lens_facing: Option<LensFacing>,
 }
 
 /// Минимальный полезный угол выравнивания горизонта (`5°`), ниже которого режим `Leveling`
@@ -61,6 +67,7 @@ struct BufferedFramePayload {
     auto_zoom_cap: Option<f64>,
     horizon_behavior: HorizonBehavior,
     ois_mode: OisCompensationMode,
+    user_zoom_center_uv: [f64; 2],
     framing: DynamicFramingCenter,
     gyro_step_available: Result<(), GyroUnavailable>,
     rs_lut: FrameRollingShutterLut,
@@ -124,6 +131,7 @@ pub struct VideoStabilizer {
     active_source_rect: Option<PixelRect>,
     last_frame_center_ns: Option<f64>,
     last_stream: Option<StreamKey>,
+    last_facing: Option<LensFacing>,
 }
 
 impl VideoStabilizer {
@@ -140,6 +148,7 @@ impl VideoStabilizer {
             active_source_rect: None,
             last_frame_center_ns: None,
             last_stream: None,
+            last_facing: None,
         }
     }
 
@@ -205,6 +214,7 @@ impl VideoStabilizer {
         self.auto_zoom.reset();
         self.last_frame_center_ns = None;
         self.last_stream = None;
+        self.last_facing = None;
     }
 
     /// Передаёт в стабилизатор свежие показания из потокового кольца [`MotionRing`].
@@ -219,15 +229,25 @@ impl VideoStabilizer {
 
     /// Подаёт очередной кадр и (если окно `look-ahead` заполнено) возвращает готовый стабилизированный кадр.
     pub fn push_frame(&mut self, input: FrameStabilizationInput, gravity: Option<GravitySample>) -> StabilizerOutput {
-        // Если включился режим `Off` и в буфере нет старого хвоста — мгновенный `Passthrough` без задержки.
+        // Если включился режим `Off` и в буфере нет старого хвоста — мгновенный `Passthrough` без задержки
+        // (с учётом цифрового зума или масштабирования фронталки `2304×1728 → 4K`).
         if self.config.settings().mode == StabilizationMode::Off && self.planner.pending_len() == 0 {
             self.update_timing_without_stab(&input, gravity);
-            let grid = WarpGrid::identity(
-                self.config.grid(),
-                input.valid_area,
-                input.output_extent,
-                self.config.distortion(),
-            );
+            let grid = match input.user_zoom_crop {
+                Some(crop_rect) => WarpGrid::from_crop_rect(
+                    self.config.grid(),
+                    input.valid_area,
+                    crop_rect,
+                    input.output_extent,
+                    self.config.distortion(),
+                ),
+                None => WarpGrid::identity(
+                    self.config.grid(),
+                    input.valid_area,
+                    input.output_extent,
+                    self.config.distortion(),
+                ),
+            };
             return StabilizerOutput::Passthrough(StabilizedFrame {
                 frame_id: input.frame_id,
                 stream: input.stream,
@@ -236,12 +256,26 @@ impl VideoStabilizer {
             });
         }
 
+        // При перевороте `задняя ↔ фронт` сбрасываем траекторию и авто-зум, т.к. направление обзора
+        // и геометрия камеры изменились; при переходе `cam2 ↔ cam3` одного направления — сохраняем.
+        if let Some(facing) = input.lens_facing {
+            if self.last_facing.is_some_and(|prev| prev != facing) {
+                self.ois.reset();
+                self.auto_zoom.reset();
+                self.planner.reset();
+                self.last_frame_center_ns = None;
+            }
+            self.last_facing = Some(facing);
+        }
+
         // При смене потока/линзы сбрасываем оценку смещения линзы OIS, но НЕ сбрасываем
         // мировую ориентацию корпуса `planner`, чтобы переход `wide ↔ ultrawide` был бесшовным!
         if self.last_stream.as_ref() != Some(&input.stream) {
             self.ois.reset();
             self.last_stream = Some(input.stream.clone());
         }
+
+        let frame_ois_mode = effective_ois_mode(self.config.ois_mode(), &input.geometry);
 
         let clock = input.geometry.clock_offset();
         let row_start = input.timing.row_mid_exposure_nanos(0.0, clock);
@@ -262,7 +296,7 @@ impl VideoStabilizer {
                 let raw_dev_step = self.integrator.device_rotation_between(prev_center_ns, center_ns);
                 let raw_cam_step = device_quat_to_camera(raw_dev_step, input.geometry.gyro_axes());
                 let effective_cam_step = self.ois.effective_camera_step(
-                    self.config.ois_mode(),
+                    frame_ois_mode,
                     center_ns.round() as i64,
                     raw_cam_step,
                     &input.geometry,
@@ -279,7 +313,7 @@ impl VideoStabilizer {
                     &self.integrator,
                     &input.geometry,
                     &input.timing,
-                    self.config.ois_mode(),
+                    frame_ois_mode,
                 );
                 (effective_dev_step, lut, up)
             }
@@ -298,17 +332,25 @@ impl VideoStabilizer {
 
         self.last_frame_center_ns = Some(center_ns);
 
-        let raw_horizon_behavior = self.effective_horizon_behavior();
+        let raw_horizon_behavior = if input.lens_facing == Some(LensFacing::Front) {
+            HorizonBehavior::Disabled
+        } else {
+            self.effective_horizon_behavior()
+        };
         let bounds_rect = self.effective_bounds_rect(input.valid_area);
-        let (horizon_behavior, base_crop_scale, auto_zoom_cap) =
+        let (horizon_behavior, base_crop_only, raw_auto_zoom_cap) =
             self.resolve_horizon_crop_for_frame(raw_horizon_behavior, bounds_rect.size, input.output_extent);
+        let user_zoom = resolve_user_zoom(input.valid_area, input.user_zoom_crop, input.output_extent);
+        let base_crop_scale = base_crop_only * user_zoom.scale;
+        let auto_zoom_cap = raw_auto_zoom_cap.map(|cap| cap * user_zoom.scale);
         let payload = BufferedFramePayload {
             input,
             bounds_rect,
             base_crop_scale,
             auto_zoom_cap,
             horizon_behavior,
-            ois_mode: self.config.ois_mode(),
+            ois_mode: frame_ois_mode,
+            user_zoom_center_uv: user_zoom.center_uv,
             framing: self.framing,
             gyro_step_available: coverage,
             rs_lut,
@@ -417,6 +459,9 @@ impl VideoStabilizer {
         self.horizon.update(center_ns.round() as i64, delta_dev, gravity);
         self.last_frame_center_ns = Some(center_ns);
         self.last_stream = Some(input.stream.clone());
+        if let Some(facing) = input.lens_facing {
+            self.last_facing = Some(facing);
+        }
     }
 
     fn finalize_planned_frame(&mut self, planned: PlannedFramePose<BufferedFramePayload>) -> StabilizerOutput {
@@ -529,6 +574,7 @@ impl VideoStabilizer {
                         applied_roll_deg,
                         applied_auto_zoom: auto_zoom as f32,
                         boundary_clamped: false,
+                        user_zoom_center_uv: payload.user_zoom_center_uv,
                     },
                     rs_lut,
                 );
@@ -550,6 +596,7 @@ impl VideoStabilizer {
                 applied_roll_deg,
                 applied_auto_zoom: bounded.applied_auto_zoom as f32,
                 boundary_clamped: bounded.boundary_clamped || roll_decision.clamped,
+                user_zoom_center_uv: payload.user_zoom_center_uv,
             },
             rs_lut,
         );
@@ -613,4 +660,13 @@ fn strip_camera_roll_z(q: UnitQuat) -> UnitQuat {
     }
     let axis = [-f[1], f[0], 0.0];
     UnitQuat::from_axis_angle(axis, dot.acos())
+}
+
+/// Выбирает режим компенсации OIS строго по паспорту текущей камеры:
+/// на ширике (`cam3`) и фронте (`cam1`), где OIS отсутствует, всегда используется `PureGyro`.
+fn effective_ois_mode(configured: OisCompensationMode, geometry: &CameraGeometry) -> OisCompensationMode {
+    match geometry.stabilization() {
+        OpticalStabilization::Absent => OisCompensationMode::PureGyro,
+        OpticalStabilization::ActiveUnreported => configured,
+    }
 }

@@ -79,6 +79,8 @@ fn horizon_lock_360_in_1080p_and_720p_holds_level_within_half_degree_and_zero_bl
                     output_extent: out_size,
                     timing,
                     image_alignment: None,
+                    user_zoom_crop: None,
+                    lens_facing: None,
                 },
                 Some(grav),
             ) {
@@ -180,6 +182,8 @@ fn horizon_leveling_4k_is_flat_at_25_deg_and_clamps_smoothly_at_90_deg() {
                 output_extent: out_4k,
                 timing,
                 image_alignment: None,
+                user_zoom_crop: None,
+                lens_facing: None,
             },
             Some(grav),
         ) {
@@ -275,6 +279,8 @@ fn horizon_leveling_no_upscale_4k_levels_10_deg_on_4_3_and_disables_on_16_9_and_
                 output_extent: out_4k,
                 timing,
                 image_alignment: None,
+                user_zoom_crop: None,
+                lens_facing: None,
             },
             Some(grav),
         ) {
@@ -353,6 +359,8 @@ fn horizon_leveling_no_upscale_4k_levels_10_deg_on_4_3_and_disables_on_16_9_and_
                     output_extent: out_4k,
                     timing,
                     image_alignment: None,
+                    user_zoom_crop: None,
+                    lens_facing: None,
                 },
                 Some(grav),
             ) {
@@ -416,6 +424,8 @@ fn va4_dynamic_framing_center_shifts_crop_in_1080p_without_losing_horizon_or_bou
                 output_extent: out_1080,
                 timing,
                 image_alignment: None,
+                user_zoom_crop: None,
+                lens_facing: None,
             },
             Some(grav),
         ) {
@@ -439,6 +449,8 @@ fn va4_dynamic_framing_center_shifts_crop_in_1080p_without_losing_horizon_or_bou
                 output_extent: out_1080,
                 timing,
                 image_alignment: None,
+                user_zoom_crop: None,
+                lens_facing: None,
             },
             None,
         ) {
@@ -518,6 +530,8 @@ fn hybrid_ois_avoids_antiphase_double_compensation_when_lens_absorbs_jitter() {
                     output_extent: out_4k,
                     timing: frame_timing((i as i64) * FRAME_DT_NS + 30_000_000, 16, 3072),
                     image_alignment: Some(TargetToReference::IDENTITY),
+                    user_zoom_crop: None,
+                    lens_facing: None,
                 },
                 None,
             ) {
@@ -581,6 +595,8 @@ fn lens_switch_between_main_and_ultrawide_keeps_trajectory_continuous_with_zero_
                 output_extent: out_4k,
                 timing: frame_timing((i as i64) * FRAME_DT_NS + 30_000_000, 16, valid.size.height),
                 image_alignment: None,
+                user_zoom_crop: None,
+                lens_facing: None,
             },
             None,
         ) {
@@ -629,6 +645,8 @@ fn off_mode_is_passthrough_and_gyro_gap_reports_degraded_honestly() {
                 output_extent: out_4k,
                 timing: frame_timing(30_000_000, 16, 3072),
                 image_alignment: None,
+                user_zoom_crop: None,
+                lens_facing: None,
             },
             None,
         ),
@@ -650,6 +668,8 @@ fn off_mode_is_passthrough_and_gyro_gap_reports_degraded_honestly() {
             output_extent: out_4k,
             timing: frame_timing(30_000_000, 16, 3072),
             image_alignment: None,
+            user_zoom_crop: None,
+            lens_facing: None,
         },
         None,
     );

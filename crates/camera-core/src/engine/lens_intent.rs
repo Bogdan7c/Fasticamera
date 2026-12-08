@@ -167,6 +167,16 @@ impl CameraEngine {
                 self.lens.deferred_intent = Some(intent);
                 IntentApplication::NotApplied
             }
+            // Задний объектив заблокирован `Lock Camera`: отказ уже учтён в `lens_locked_rejections`.
+            CommandOutcome::InvalidState(InvalidStateReason::RearLensLockedDuringRecording) => {
+                tracing::debug!(
+                    target: LOG_TARGET,
+                    ?intent,
+                    ?role,
+                    "смена заднего объектива отклонена политикой Lock Camera"
+                );
+                IntentApplication::NotApplied
+            }
             rejected => {
                 tracing::warn!(target: LOG_TARGET, ?intent, ?rejected, "намерение объектива не выполнено");
                 self.lens.tracker.note_intent_ignored();
@@ -242,6 +252,11 @@ impl CameraEngine {
     /// Текущая смена объектива исполнена повышением тёплой камеры, а не переоткрытием.
     pub(super) fn note_lens_promoted_standby(&mut self) {
         self.lens.tracker.note_promoted_standby();
+    }
+
+    /// Фиксирует явный отказ смены заднего объектива при активном `Lock Camera`.
+    pub(super) fn note_lens_locked_rejection(&mut self) {
+        self.lens.tracker.note_lens_locked_rejection();
     }
 
     /// Пришёл кадр повторяющегося запроса текущей сессии.
@@ -342,6 +357,8 @@ impl CameraEngine {
             blocked: self.lens.tracker.blocked().cloned(),
             counters: self.lens.tracker.counters(),
             standby: self.standby.status(),
+            video_lens_lock: self.video_lens_lock,
+            rear_lens_locked: self.is_rear_lens_locked_now(),
         }
     }
 }

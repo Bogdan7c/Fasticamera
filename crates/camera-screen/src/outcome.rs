@@ -103,11 +103,13 @@ pub enum Rejection {
     SettingsPageClosed,
     /// Такой страницы настроек нет (подстраница пункта-переключателя).
     UnknownSettingsPage,
+    /// Переключение задних объективов заблокировано настройкой `Lock Camera` во время видеозаписи.
+    RearLensLocked,
 }
 
 impl Rejection {
     /// Число причин (размер таблицы счётчиков). Сверяется с [`Rejection::ALL`] на этапе компиляции.
-    const COUNT: usize = 29;
+    const COUNT: usize = 30;
 
     /// Номер ячейки счётчика. `match` без `_`: новый вариант `Rejection` не скомпилируется, пока ему
     /// не дали номер, — забытая ячейка невозможна. Согласованность номеров с `ALL` проверяет тест.
@@ -142,6 +144,7 @@ impl Rejection {
             Rejection::SettingsPageOpen => 26,
             Rejection::SettingsPageClosed => 27,
             Rejection::UnknownSettingsPage => 28,
+            Rejection::RearLensLocked => 29,
         }
     }
 
@@ -176,6 +179,7 @@ impl Rejection {
         Rejection::SettingsPageOpen,
         Rejection::SettingsPageClosed,
         Rejection::UnknownSettingsPage,
+        Rejection::RearLensLocked,
     ];
 }
 

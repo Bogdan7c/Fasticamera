@@ -56,6 +56,8 @@ fn five_hz_shake_with_16ms_rolling_shutter_straightens_vertical_line_under_half_
                 output_extent: out_size,
                 timing,
                 image_alignment: None,
+                user_zoom_crop: None,
+                lens_facing: None,
             },
             None,
         );
@@ -177,6 +179,8 @@ fn pan_90_degrees_stop_with_look_ahead_has_no_overshoot_and_respects_curve_modes
                     output_extent: out_size,
                     timing: frame_timing((i as i64) * FRAME_DT_NS + 30_000_000, 16, 3072),
                     image_alignment: None,
+                    user_zoom_crop: None,
+                    lens_facing: None,
                 },
                 None,
             );

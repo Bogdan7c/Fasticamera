@@ -6,7 +6,8 @@
 
 use std::time::Instant;
 
-use camera_contract::geometry::PixelRect;
+use camera_contract::geometry::{PixelRect, PixelSize};
+use camera_contract::viewfinder_crop::ViewfinderCrop;
 use gpu_vulkan::raw_mosaic_preview::MosaicSource;
 use gpu_vulkan::swapchain::DisplayColorSpace;
 use gpu_vulkan::sync::{WaitSemaphore, import_wait_fence};
@@ -24,6 +25,7 @@ use super::super::frame_role::{ViewfinderFrameRole, frame_light, viewfinder_fram
 use super::super::isp_params::ParamsOutcome;
 use super::super::passport::preview_params;
 use super::super::statistics_schedule::{ColdStartCover, StatisticsNeeds};
+use super::super::video_stabilization::convert_warp_grid;
 use super::transition::TransitionFrame;
 use super::{CameraSession, Content, LOG_TARGET, NewFrameError, Prepared};
 use crate::viewfinder::{
@@ -68,14 +70,23 @@ impl CameraSession {
                 }
             }
             (ViewfinderPoll::NewFrame(lease), ViewfinderPainter::Isp) => {
+                let passport = lease.passport();
+                let facing = self.settings.crop.facing_of(&passport.stream.camera).unwrap_or(
+                    if passport.stream.camera.as_str() == "1" {
+                        camera_contract::ids::LensFacing::Front
+                    } else {
+                        camera_contract::ids::LensFacing::Back
+                    },
+                );
+                self.video_probe.note_camera_facing(facing);
+                let framed = self.settings.crop.framed_for(&passport.stream.camera);
+                let valid_area = passport.stream.valid_area;
+                let screen_crop_rect = framed.crop.resolve(valid_area).unwrap_or(valid_area);
                 if self.video_probe.is_stabilizer_active()
                     && let Some(spec) = self.video_probe.active_chain_spec()
                 {
-                    let framed = self.settings.crop.framed_for(&lease.passport().stream.camera);
-                    let valid_area = lease.passport().stream.valid_area;
-                    let screen_crop_rect = framed.crop.resolve(valid_area).unwrap_or(valid_area);
                     let meta = StabilizerFrameMeta::from_passport(
-                        lease.passport(),
+                        passport,
                         self.stream_generation,
                         screen_crop_rect,
                         spec.target_extent,
@@ -91,7 +102,11 @@ impl CameraSession {
                         }
                     }
                 } else {
-                    self.video_probe.set_current_frame_warp(None);
+                    let zoom_warp = self
+                        .video_probe
+                        .active_chain_spec()
+                        .and_then(|spec| build_digital_zoom_warp(valid_area, screen_crop_rect, spec.target_extent));
+                    self.video_probe.set_current_frame_warp(zoom_warp);
                     self.prepare_isp_new(lease, serial, color_space, display_logical, now)
                 }
             }
@@ -102,6 +117,7 @@ impl CameraSession {
             (ViewfinderPoll::NoNewFrame, ViewfinderPainter::DebugMosaic) => self.prepare_mosaic_redraw(serial),
             (ViewfinderPoll::StreamInactive, _) => {
                 self.video_probe.abort_stabilizer_queue(&mut self.viewfinder);
+                self.video_probe.on_stream_inactive(now.as_nanos());
                 // Следующий кадр — уже другой поток: подсказки и параметры ISP прежнего потока ему
                 // чужие (решение 42), история шумодава стенда V4 его не смешает.
                 self.active_stream_passport = None;
@@ -205,7 +221,11 @@ impl CameraSession {
         // Кадрирование — для камеры ЭТОГО кадра (по паспорту его потока), а не «текущей»: кадр старой камеры,
         // ещё идущий через ISP во время переключения, не получает кадрирование новой (нет скачка на кадр).
         let framed = self.settings.crop.framed_for(&stream.camera);
-        let geometry = match ViewfinderGeometry::from_crop(stream.valid_area, &framed.crop, stream.sensor_orientation) {
+        let screen_geometry = match ViewfinderGeometry::from_crop(
+            stream.valid_area,
+            &framed.crop,
+            stream.sensor_orientation,
+        ) {
             Ok(geometry) => geometry,
             Err(error) => {
                 tracing::warn!(target: LOG_TARGET, %error, "геометрия кадра не подходит ISP: кадр возвращён нетронутым");
@@ -219,20 +239,18 @@ impl CameraSession {
                 return self.prepare_isp_without_new_frame(now, StreamEvent::Unpresentable);
             }
         };
-        let preview_plan = if let Some(spec) = self.video_probe.active_chain_spec() {
-            let full_sensor = camera_contract::viewfinder_crop::ViewfinderCrop::FULL_SENSOR;
-            let grid_crop = if self.video_probe.is_stabilizer_active() {
-                &full_sensor
-            } else {
-                &framed.crop
-            };
+        let (isp_geometry, preview_plan) = if let Some(spec) = self.video_probe.active_chain_spec() {
+            let full_sensor = ViewfinderCrop::FULL_SENSOR;
+            let full_geometry =
+                ViewfinderGeometry::from_crop(stream.valid_area, &full_sensor, stream.sensor_orientation)
+                    .unwrap_or(screen_geometry);
             match PreviewGridPlan::resolve(
                 stream.valid_area,
-                grid_crop,
+                &full_sensor,
                 stream.sensor_orientation,
                 spec.preview_policy(),
             ) {
-                Ok(plan) => Some(plan),
+                Ok(plan) => (full_geometry, Some(plan)),
                 Err(error) => {
                     tracing::warn!(target: LOG_TARGET, %error, "сетка видео не подходит ISP: кадр возвращён нетронутым");
                     self.viewfinder.counters_mut().frames_rejected_geometry += 1;
@@ -254,7 +272,7 @@ impl CameraSession {
                 stream.sensor_orientation,
                 PreviewResolutionPolicy::ScreenSize { display_logical },
             ) {
-                Ok(plan) => Some(plan),
+                Ok(plan) => (screen_geometry, Some(plan)),
                 Err(error) => {
                     tracing::warn!(target: LOG_TARGET, %error, "сетка превью не подходит ISP: кадр возвращён нетронутым");
                     self.viewfinder.counters_mut().frames_rejected_geometry += 1;
@@ -268,25 +286,25 @@ impl CameraSession {
                 }
             }
         } else {
-            None
+            (screen_geometry, None)
         };
         match self.import_with_fence(&lease, serial) {
             Ok((source, wait)) => {
                 self.stats.camera_frames_imported += 1;
                 let identity = frame_identity(&lease);
                 let light = frame_light(lease.passport());
-                let exposure = self.exposure_slot_frame(exposure_plan, &lease, geometry.crop);
+                let exposure = self.exposure_slot_frame(exposure_plan, &lease, screen_geometry.crop);
                 // Стенд V4 (если включён) читает тот же кадр в том же сабмите: параметры Menon из тех
                 // же входов, нагрузка — по полезной области.
                 let headroom =
                     self.bench
                         .prepare_frame(lease.passport(), plan.white, gamut, self.viewfinder.headroom_mut());
-                let transition = self.plan_new_frame_transition(&lease, plan, &framed, &geometry, now);
+                let transition = self.plan_new_frame_transition(&lease, plan, &framed, &screen_geometry, now);
                 Prepared {
                     transition: Some(transition),
                     content: Content::IspNew {
                         source,
-                        geometry,
+                        geometry: isp_geometry,
                         preview_plan,
                         identity,
                         light,
@@ -483,5 +501,39 @@ fn frame_identity(lease: &RawFrameLease) -> AwbFrameIdentity {
         sequence: passport.sequence.0,
         sensor_timestamp_nanos: passport.sensor_timestamp.as_nanos(),
         frame_number: passport.capture.details().map(|details| details.result.frame_number.0),
+    }
+}
+
+/// При выключенной стабилизации строит 2D-сетку варпа для цифрового зума или приведения меньшего
+/// сенсора (напр. фронтального `2304×1728` в `4K`), оставляя `None` только при точном `1:1` центре.
+fn build_digital_zoom_warp(
+    valid_area: PixelRect,
+    screen_crop_rect: PixelRect,
+    target_extent: ash::vk::Extent2D,
+) -> Option<isp_vulkan::video::VideoWarpGrid> {
+    let exact_origin_x = valid_area.left + valid_area.size.width.saturating_sub(target_extent.width) / 2;
+    let exact_origin_y = valid_area.top + valid_area.size.height.saturating_sub(target_extent.height) / 2;
+    let exact_1x1_centered = valid_area.size.width >= target_extent.width
+        && valid_area.size.height >= target_extent.height
+        && screen_crop_rect.size.width == target_extent.width
+        && screen_crop_rect.size.height == target_extent.height
+        && screen_crop_rect.left == exact_origin_x
+        && screen_crop_rect.top == exact_origin_y;
+    if exact_1x1_centered {
+        return None;
+    }
+    let grid = video_stabilization::WarpGrid::from_crop_rect(
+        video_stabilization::GridDimensions::default(),
+        valid_area,
+        screen_crop_rect,
+        PixelSize::new(target_extent.width, target_extent.height),
+        video_stabilization::RadialDistortion::None,
+    );
+    match convert_warp_grid(&grid) {
+        Ok(converted) => Some(converted),
+        Err(error) => {
+            tracing::warn!(target: LOG_TARGET, %error, "сетка цифрового зума отклонена, оставляем 1:1");
+            None
+        }
     }
 }

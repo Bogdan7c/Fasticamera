@@ -185,6 +185,24 @@ impl VideoEncoderSurfaceTarget {
         source: SampledImageView,
         source_window: SourceWindow,
     ) -> Result<(), GpuError> {
+        self.record_compose_with_view(
+            command_buffer,
+            acquired,
+            source,
+            source_window,
+            &CompositeViewOptions::PASSTHROUGH,
+        )
+    }
+
+    /// Записывает перенос `source` в картинку кодера с заданными опциями композитора (например, мягким размытием `A2`).
+    pub fn record_compose_with_view(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        acquired: AcquiredEncoderImage,
+        source: SampledImageView,
+        source_window: SourceWindow,
+        view_options: &CompositeViewOptions,
+    ) -> Result<(), GpuError> {
         let Some(res) = self.resources.as_mut() else {
             return Err(GpuError::InvalidState {
                 what: "VideoEncoderSurfaceTarget уже разобран".to_owned(),
@@ -227,7 +245,7 @@ impl VideoEncoderSurfaceTarget {
                 frame_slot: acquired.frame_slot,
             },
             &source_window,
-            &CompositeViewOptions::PASSTHROUGH,
+            view_options,
         )?;
         record_image_barrier(
             self.context.device(),

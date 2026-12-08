@@ -455,6 +455,11 @@ impl VideoRecordingCoordinator {
         self.telemetry.cpu_video_frame_copies = cpu_video_frame_copies;
     }
 
+    /// Фиксирует число синтетических кадров дотягивания фронтальной `30 fps` до `50/60 fps` (`A1`).
+    pub fn note_front_upsampled_frames(&mut self, front_upsampled_frames: u64) {
+        self.telemetry.front_upsampled_frames = front_upsampled_frames;
+    }
+
     /// Периодический опрос здоровья кодера, свободного места и теплового статуса (`VD2`).
     pub fn poll_tick(&mut self, thermal: ThermalStatus) -> CoordinatorAction {
         if !matches!(self.phase, CoordinatorPhase::Recording | CoordinatorPhase::Paused) {

@@ -120,6 +120,8 @@ impl CompositeAssistantSlots {
 pub struct CompositeViewOptions {
     pub display_transform: CompositeDisplayTransform,
     pub assistants: CompositeAssistantSlots,
+    /// Радиус мягкого размытия в текселях источника (`0.0` — выключено, используется при удержании A2).
+    pub blur_radius_px: f32,
 }
 
 impl CompositeViewOptions {
@@ -127,6 +129,7 @@ impl CompositeViewOptions {
     pub const PASSTHROUGH: Self = Self {
         display_transform: CompositeDisplayTransform::Passthrough,
         assistants: CompositeAssistantSlots::NONE,
+        blur_radius_px: 0.0,
     };
 }
 
@@ -344,6 +347,16 @@ fn push_constants(
     view: &CompositeViewOptions,
 ) -> Result<Vec<u8>, GpuError> {
     let (assistant_mask, zebra_bits) = view.assistants.encode_mask_and_zebra()?;
+    if !view.blur_radius_px.is_finite() || view.blur_radius_px < 0.0 {
+        return Err(GpuError::InvalidArgument {
+            what: format!("недопустимый радиус размытия композитора: {}", view.blur_radius_px),
+        });
+    }
+    let blur_bits = if view.blur_radius_px == 0.0 {
+        0_u32
+    } else {
+        view.blur_radius_px.to_bits()
+    };
     let invalid = |what: String| GpuError::InvalidArgument { what };
     if target.extent.width == 0 || target.extent.height == 0 {
         return Err(invalid("нулевой размер цели компоновщика".to_owned()));
@@ -380,7 +393,7 @@ fn push_constants(
             .iter()
             .flat_map(|value| value.to_ne_bytes()),
     );
-    let view_params = [view.display_transform as u32, assistant_mask, zebra_bits, 0_u32];
+    let view_params = [view.display_transform as u32, assistant_mask, zebra_bits, blur_bits];
     bytes.extend(view_params.iter().flat_map(|word| word.to_ne_bytes()));
     Ok(bytes)
 }
@@ -503,6 +516,7 @@ mod tests {
                     zebra_threshold: Some(0.85),
                     ..CompositeAssistantSlots::NONE
                 },
+                blur_radius_px: 12.0,
             },
         )
         .unwrap();
@@ -518,6 +532,7 @@ mod tests {
         assert_eq!(rot_word(20), CompositeDisplayTransform::AcescctToSdrSrgb as u32);
         assert_eq!(rot_word(21), 1);
         assert_eq!(f32::from_bits(rot_word(22)), 0.85);
+        assert_eq!(f32::from_bits(rot_word(23)), 12.0);
     }
 
     #[test]
@@ -555,6 +570,7 @@ mod tests {
                 zebra_threshold: Some(1.5),
                 ..CompositeAssistantSlots::NONE
             },
+            blur_radius_px: 0.0,
         };
         assert!(
             push_constants(
@@ -565,5 +581,20 @@ mod tests {
             )
             .is_err()
         );
+        for bad_radius in [-1.0_f32, f32::NAN, f32::INFINITY] {
+            let bad_blur = CompositeViewOptions {
+                blur_radius_px: bad_radius,
+                ..CompositeViewOptions::PASSTHROUGH
+            };
+            assert!(
+                push_constants(
+                    target(),
+                    &request(full, SurfaceTransform::Identity),
+                    &window(),
+                    &bad_blur
+                )
+                .is_err()
+            );
+        }
     }
 }

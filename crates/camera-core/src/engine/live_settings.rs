@@ -11,6 +11,7 @@ use camera_contract::auto_exposure::ExposureTrackingPause;
 use camera_contract::control::{ExposureTime, OpticalStabilizationControl};
 use camera_contract::flash::{FlashUnit, VideoRecordingActivity, VideoTorchMode};
 use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority, VideoAutoLowLightFps};
+use camera_contract::zoom::VideoLensLockPolicy;
 
 use super::CameraEngine;
 use crate::command::CommandOutcome;
@@ -145,19 +146,29 @@ impl CameraEngine {
         }
     }
 
-    /// Команда `SetVideoRecordingActivity`: отметить старт/остановку записи (для защёлки `Auto`).
+    /// Команда `SetVideoRecordingActivity`: отметить старт/остановку записи (для защёлки `Auto` и `Lock Camera`).
     pub(super) fn decide_set_video_recording_activity(&mut self, activity: VideoRecordingActivity) -> CommandOutcome {
-        let prev = self.video_torch;
+        let prev_torch = self.video_torch;
+        let prev_activity = self.video_recording_activity;
+        self.video_recording_activity = activity;
         let flash_unit = self.planning_capabilities().map_or(FlashUnit::Absent, |c| c.flash);
         let scene = self.three_a.scene_for_flash();
         let threshold = self.config.three_a.flash.auto_fire_min_mid_gray_log2_seconds_iso;
         self.video_torch
             .set_recording_activity(activity, scene, flash_unit, threshold);
-        if self.video_torch == prev {
+        if self.video_torch == prev_torch && self.video_recording_activity == prev_activity {
             CommandOutcome::AlreadyInState
         } else {
             CommandOutcome::Accepted
         }
+    }
+
+    /// Эффект `SetVideoRecordingActivity`: при активном `LockRearLens` сразу гасим тёплые, иначе сверяем `reconcile`.
+    pub(super) fn apply_video_recording_activity(&mut self, now: Instant) {
+        if self.is_rear_lens_locked_now() {
+            self.close_standby_resources();
+        }
+        self.reconcile(now);
     }
 
     /// Команда `SetOpticalStabilization`: выбрать режим OIS объектива (`VendorDefault` / `Off` / `On`).
@@ -167,5 +178,22 @@ impl CameraEngine {
         }
         self.optical_stabilization = control;
         CommandOutcome::Accepted
+    }
+
+    /// Команда `SetVideoLensLock`: разрешить или запретить смену задних объективов во время видеозаписи.
+    pub(super) fn decide_set_video_lens_lock(&mut self, policy: VideoLensLockPolicy) -> CommandOutcome {
+        if self.video_lens_lock == policy {
+            return CommandOutcome::AlreadyInState;
+        }
+        self.video_lens_lock = policy;
+        CommandOutcome::Accepted
+    }
+
+    /// Эффект `SetVideoLensLock`: при блокировке сразу закрываем тёплые, при снятии — сверяем с текущим спросом.
+    pub(super) fn apply_video_lens_lock(&mut self, now: Instant) {
+        if self.is_rear_lens_locked_now() {
+            self.close_standby_resources();
+        }
+        self.reconcile(now);
     }
 }

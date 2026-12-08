@@ -8,12 +8,14 @@ use camera_contract::control::OpticalStabilizationControl;
 use camera_contract::flash::VideoRecordingActivity;
 use camera_contract::stream::StreamMode;
 use camera_contract::three_a::ThreeAProfile;
+use camera_contract::zoom::VideoLensLockPolicy;
 use camera_core::{CameraHandle, CameraState};
 use render_loop::thread::RenderStatus;
 use render_loop::viewfinder::{
     VideoProbeAttachRequest, VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand,
     VideoStabilizationAttachConfig, VideoViewAssistMode,
 };
+use settings_contract::LockCameraSetting;
 use shell_contract::audio_capture::AudioCaptureService;
 use shell_contract::commands::ShellCommands;
 use shell_contract::haptics::HapticsService;
@@ -73,6 +75,7 @@ pub struct ProductVideoRecorder {
     camera: Option<CameraHandle>,
     look_ahead_control: Option<Arc<dyn VideoLookAheadControl>>,
     ois_mode: OisCompensationMode,
+    lock_camera: LockCameraSetting,
     active_stab_restore: Option<ActiveStabilizationRestore>,
     previous_three_a_profile: Option<ThreeAProfile>,
     shutter_sound: Arc<dyn ShutterSoundService>,
@@ -103,6 +106,7 @@ impl ProductVideoRecorder {
             look_ahead_control: None,
             // Решение A3: по умолчанию на основной задней камере включён гибридный OIS + гироскоп.
             ois_mode: OisCompensationMode::HybridWithOis,
+            lock_camera: LockCameraSetting::Off,
             active_stab_restore: None,
             previous_three_a_profile: None,
             shutter_sound,
@@ -136,6 +140,18 @@ impl ProductVideoRecorder {
     /// Меняет режим учёта OIS перед следующим запуском записи.
     pub fn set_ois_mode(&mut self, ois_mode: OisCompensationMode) {
         self.ois_mode = ois_mode;
+    }
+
+    /// Включает или выключает блокировку переключения задних камер во время записи (`A3`).
+    #[must_use]
+    pub fn with_lock_camera(mut self, lock_camera: LockCameraSetting) -> Self {
+        self.lock_camera = lock_camera;
+        self
+    }
+
+    /// Обновляет политику блокировки заднего объектива перед следующим запуском записи.
+    pub fn set_lock_camera(&mut self, lock_camera: LockCameraSetting) {
+        self.lock_camera = lock_camera;
     }
 
     #[must_use]
@@ -276,6 +292,11 @@ impl ProductVideoRecorder {
         };
         if let Some(camera) = &self.camera {
             let _ = camera.set_video_recording_activity(VideoRecordingActivity::Active);
+            let policy = match self.lock_camera {
+                LockCameraSetting::Off => VideoLensLockPolicy::Unlocked,
+                LockCameraSetting::On => VideoLensLockPolicy::LockRearLens,
+            };
+            let _ = camera.set_video_lens_lock(policy);
             let prev_profile = camera.status().three_a.profile;
             // Видео-профиль 3A ограничивает выдержку длительностью кадра (`1/60 с` @ 60 fps),
             // не давая автоэкспозиции ронять частоту до 20 к/с и мазать кадры.
@@ -316,6 +337,7 @@ impl ProductVideoRecorder {
                 Duration::from_secs(2),
             );
             if let Some(camera) = &self.camera {
+                let _ = camera.set_video_lens_lock(VideoLensLockPolicy::Unlocked);
                 let _ = camera.set_video_recording_activity(VideoRecordingActivity::Inactive);
             }
             return Err(format!("не удалось подключить кодер к потоку рендера: {delivery:?}"));
@@ -394,6 +416,8 @@ impl ProductVideoRecorder {
                 vf.video_probe.drops_encoder_busy,
                 0,
             );
+            self.coordinator
+                .note_front_upsampled_frames(vf.video_probe.front_upsampled_frames);
         }
         if let Some(interrupt_reason) = self.interrupt_signal.take() {
             return CoordinatorAction::NeedFinalize(interrupt_reason);
@@ -421,6 +445,7 @@ impl ProductVideoRecorder {
         self.restore_stabilization();
         self.restore_three_a_profile();
         if let Some(camera) = &self.camera {
+            let _ = camera.set_video_lens_lock(VideoLensLockPolicy::Unlocked);
             let _ = camera.set_video_recording_activity(VideoRecordingActivity::Inactive);
         }
 

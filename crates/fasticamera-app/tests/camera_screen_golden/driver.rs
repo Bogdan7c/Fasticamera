@@ -103,6 +103,7 @@ pub fn live_lens_facts() -> LensFacts {
         }),
         switch: LensSwitch::Steady,
         last_failure: None,
+        rear_lens_locked: false,
     }
 }
 

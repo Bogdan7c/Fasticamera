@@ -59,9 +59,11 @@ use camera_contract::auto_exposure::ExposureTrackingPause;
 use camera_contract::availability::CameraUnavailableReason;
 use camera_contract::catalog::CameraCatalog;
 use camera_contract::control::{CaptureIntent, OpticalStabilizationControl};
+use camera_contract::flash::VideoRecordingActivity;
 use camera_contract::ids::CameraId;
 use camera_contract::stream::ConfiguredStream;
 use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority, VideoAutoLowLightFps};
+use camera_contract::zoom::VideoLensLockPolicy;
 
 use crate::backend::{BackendEvent, BackendFailure, CameraBackend, DeviceGeneration, SessionGeneration};
 use crate::cadence::CadenceTracker;
@@ -265,6 +267,10 @@ pub struct CameraEngine {
     video_torch: VideoTorchController,
     /// Режим оптической стабилизации объектива (сессия `video 07`).
     optical_stabilization: OpticalStabilizationControl,
+    /// Активна ли сейчас видеозапись (влияет на защёлку фонарика и политику `Lock Camera`).
+    video_recording_activity: VideoRecordingActivity,
+    /// Политика блокировки смены заднего объектива во время активной записи (`Lock Camera`).
+    video_lens_lock: VideoLensLockPolicy,
     last_unavailable: Option<CameraUnavailableReason>,
     events: Vec<CameraEvent>,
     /// После паники внутри итерации бэкенд и внутренности в неизвестном состоянии:
@@ -339,6 +345,8 @@ impl CameraEngine {
             video_auto_low_light_fps: VideoAutoLowLightFps::Off,
             video_torch: VideoTorchController::default(),
             optical_stabilization: OpticalStabilizationControl::default(),
+            video_recording_activity: VideoRecordingActivity::Inactive,
+            video_lens_lock: VideoLensLockPolicy::Unlocked,
             last_unavailable: None,
             events: Vec::new(),
             poisoned: false,
@@ -559,6 +567,12 @@ impl CameraEngine {
     }
 
     // ---- Общие помощники для подмодулей ----
+
+    /// Действует ли прямо сейчас блокировка переключения задних объективов (`Lock Camera`).
+    pub(super) fn is_rear_lens_locked_now(&self) -> bool {
+        self.video_recording_activity == VideoRecordingActivity::Active
+            && self.video_lens_lock == VideoLensLockPolicy::LockRearLens
+    }
 
     pub(crate) fn is_fatal(&self) -> bool {
         matches!(

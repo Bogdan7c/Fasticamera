@@ -97,6 +97,7 @@ fn product_inputs() -> ProductInputs {
         }),
         switch: LensSwitch::Steady,
         last_failure: None,
+        rear_lens_locked: false,
     };
     inputs
 }

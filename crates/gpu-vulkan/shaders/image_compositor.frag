@@ -19,7 +19,7 @@ layout(push_constant) uniform CompositeParameters {
     vec4 background;      // цвет вне прямоугольника
     vec4 window;          // окно источника (SourceWindow::mapping): origin.xy, step.xy — текселей
     vec4 content;         // x, y: размер содержимого источника, текселей (картинка может быть больше)
-    uvec4 view_params;    // x: код View Assist (0..6), y: маска ассистентов VA6, z: floatBits порога зебры, w: резерв
+    uvec4 view_params;    // x: код View Assist (0..6), y: маска ассистентов VA6, z: floatBits порога зебры, w: floatBits радиуса размытия (A2)
 } parameters;
 
 layout(location = 0) out vec4 out_color;
@@ -285,8 +285,43 @@ void main() {
         src_rel = vec2(1.0 - src_rel.y, src_rel.x);
     }
     vec2 texel = parameters.window.xy + src_rel * parameters.window.zw;
-    texel = clamp(texel, vec2(0.5), max(parameters.content.xy - 0.5, vec2(0.5)));
-    vec4 sampled = textureLod(source_image, texel / vec2(textureSize(source_image, 0)), 0.0);
+    vec2 min_texel = vec2(0.5);
+    vec2 max_texel = max(parameters.content.xy - 0.5, vec2(0.5));
+    texel = clamp(texel, min_texel, max_texel);
+    vec2 inv_src_size = 1.0 / vec2(textureSize(source_image, 0));
+    vec4 sampled;
+    if (parameters.view_params.w == 0u) {
+        sampled = textureLod(source_image, texel * inv_src_size, 0.0);
+    } else {
+        float r = uintBitsToFloat(parameters.view_params.w);
+        // 13-выборочный гауссов диск для мягкого размытия удержанного кадра перехода (A2).
+        vec4 acc = textureLod(source_image, texel * inv_src_size, 0.0) * 0.16;
+        vec2 inner[4] = vec2[4](
+            vec2( 0.5,  0.0),
+            vec2(-0.5,  0.0),
+            vec2( 0.0,  0.5),
+            vec2( 0.0, -0.5)
+        );
+        for (int i = 0; i < 4; ++i) {
+            vec2 t = clamp(texel + inner[i] * r, min_texel, max_texel);
+            acc += textureLod(source_image, t * inv_src_size, 0.0) * 0.11;
+        }
+        vec2 outer[8] = vec2[8](
+            vec2( 1.0,  0.0),
+            vec2(-1.0,  0.0),
+            vec2( 0.0,  1.0),
+            vec2( 0.0, -1.0),
+            vec2( 0.70710678,  0.70710678),
+            vec2(-0.70710678,  0.70710678),
+            vec2( 0.70710678, -0.70710678),
+            vec2(-0.70710678, -0.70710678)
+        );
+        for (int i = 0; i < 8; ++i) {
+            vec2 t = clamp(texel + outer[i] * r, min_texel, max_texel);
+            acc += textureLod(source_image, t * inv_src_size, 0.0) * 0.05;
+        }
+        sampled = acc;
+    }
     if (parameters.view_params.x == TRANSFORM_PASSTHROUGH && parameters.view_params.y == 0u) {
         out_color = sampled;
         return;

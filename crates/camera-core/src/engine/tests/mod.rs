@@ -34,6 +34,7 @@ mod three_a_own;
 mod three_a_own_flicker;
 mod three_a_support;
 mod transitions;
+mod video_lens_lock;
 mod white_adjust;
 mod white_answers;
 mod white_follow;

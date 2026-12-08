@@ -221,6 +221,7 @@ fn compositor_view_assist_transforms_match_cpu_formulas_and_va6_zebra_toggles_cl
             let view = CompositeViewOptions {
                 display_transform: transform,
                 assistants: CompositeAssistantSlots::NONE,
+                blur_radius_px: 0.0,
             };
             target
                 .render(|cb, pattern_target| {
@@ -268,6 +269,7 @@ fn compositor_view_assist_transforms_match_cpu_formulas_and_va6_zebra_toggles_cl
                 false_color: AssistantOverlayState::Off,
                 focus_peaking: AssistantOverlayState::Off,
             },
+            blur_radius_px: 0.0,
         };
         let mut target_zebra = OffscreenTarget::new(&context, w, h).unwrap();
         target_zebra
@@ -293,6 +295,86 @@ fn compositor_view_assist_transforms_match_cpu_formulas_and_va6_zebra_toggles_cl
         }
         assert_eq!(changed_dark, 0, "зебра не должна трогать пиксели ниже порога");
         assert!(changed_bright > 0, "зебра обязана подсвечивать пиксели выше порога");
+    }
+    assert_eq!(context.live_objects(), baseline);
+    assert_no_validation_errors(&context);
+}
+
+#[test]
+fn compositor_soft_blur_smooths_high_frequency_pattern_without_black_borders() {
+    let Some(context) = gpu_context_or_skip() else { return };
+    let baseline = context.live_objects();
+    {
+        let (w, h) = (32_u32, 24_u32);
+        let source = storage_image(&context, w, h, StorageFormatPolicy::PreferTenBitUnorm);
+        let mut rig = PatternRig::new(&context, source.format(), 0);
+        rig.bind(0, &source);
+        run_one_shot_blocking(&context, |cb| {
+            rig.record(
+                cb,
+                0,
+                &source,
+                StorageImagePreviousUse::NotUsedYet,
+                ConsumerStage::Fragment,
+            )
+        })
+        .unwrap();
+
+        let mut compositor = ImageCompositor::new(&context, OffscreenTarget::FORMAT, 2).unwrap();
+        let extent = vk::Extent2D { width: w, height: h };
+        let window = SourceWindow::full(extent);
+        let request = CompositeRequest {
+            source: source.sampled_view(),
+            transform: SurfaceTransform::Identity,
+            destination: LogicalRect::covering(extent),
+            background: BackgroundColor::BLACK,
+            frame_slot: 0,
+        };
+
+        let mut target_sharp = OffscreenTarget::new(&context, w, h).unwrap();
+        target_sharp
+            .render(|cb, pt| {
+                compositor.record_windowed_with_view(cb, pt, &request, &window, &CompositeViewOptions::PASSTHROUGH)
+            })
+            .unwrap();
+        let sharp = target_sharp.readback().unwrap();
+
+        let blur_view = CompositeViewOptions {
+            blur_radius_px: 12.0,
+            ..CompositeViewOptions::PASSTHROUGH
+        };
+        let mut target_blur = OffscreenTarget::new(&context, w, h).unwrap();
+        target_blur
+            .render(|cb, pt| compositor.record_windowed_with_view(cb, pt, &request, &window, &blur_view))
+            .unwrap();
+        let blurred = target_blur.readback().unwrap();
+
+        let hf_energy = |img: &gpu_vulkan::offscreen::Rgba8Image| -> u64 {
+            let mut sum = 0_u64;
+            for y in 0..h {
+                for x in 1..w {
+                    let a = img.pixel(x - 1, y).unwrap();
+                    let b = img.pixel(x, y).unwrap();
+                    for c in 0..3 {
+                        let diff = i64::from(a[c]) - i64::from(b[c]);
+                        sum += (diff * diff) as u64;
+                    }
+                }
+            }
+            sum
+        };
+        let sharp_energy = hf_energy(&sharp);
+        let blur_energy = hf_energy(&blurred);
+        assert!(
+            blur_energy * 2 < sharp_energy,
+            "размытие обязано заметно гасить ВЧ-контраст: sharp={sharp_energy} vs blur={blur_energy}"
+        );
+        // По углам не должно быть провала в чёрный из-за выхода за пределы текстуры.
+        let corner = blurred.pixel(0, 0).unwrap();
+        assert!(
+            corner[0] > 0 || corner[1] > 0 || corner[2] > 0,
+            "чёрный угол: {corner:?}"
+        );
     }
     assert_eq!(context.live_objects(), baseline);
     assert_no_validation_errors(&context);

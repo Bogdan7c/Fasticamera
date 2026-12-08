@@ -452,7 +452,7 @@ impl CameraSession {
         // 2а. UI тика и решение «рисовать ли»: источник UI спрашивается на КАЖДОМ тике (его контракт), в том числе на
         // пропускаемом; пропуск возможен, только если ничего не изменилось с последнего принятого показа.
         let ui_tick = self.prepare_ui_tick(pipelines, &frame, ui, &prepared);
-        if self.judge_tick(&prepared, &ui_tick) == FrameVerdict::Skip {
+        if self.judge_tick(&prepared, &ui_tick, now) == FrameVerdict::Skip {
             // Нового кадра камеры нет, удержания нет: возвращать и фиксировать нечего (`classify_tick`).
             return Ok(FrameDisposition::SkippedUnchanged(frame));
         }
@@ -517,7 +517,7 @@ impl CameraSession {
             )
         });
         let pending_video_probe =
-            self.try_record_video_probe(frame.command_buffer(), slot, pipelines, &content, processed);
+            self.try_record_video_probe(frame.command_buffer(), slot, pipelines, now, &content, processed);
         let wants_release_fence = self.ledger.needs_release_fence(change) && self.recovery.can_export();
         let mut sync = PresentSync::none();
         if let Some(wait) = &camera_wait {

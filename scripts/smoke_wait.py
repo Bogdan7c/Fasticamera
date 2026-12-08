@@ -44,6 +44,7 @@ import smoke_checks_standby
 import smoke_checks_video_probe
 import smoke_checks_video_record
 import smoke_checks_video_stab
+import smoke_checks_video_lens
 import smoke_checks_zoom
 import smoke_checks_viewfinder
 import smoke_logcat
@@ -228,6 +229,7 @@ CHECKS: dict[str, ScenarioCheck] = {
     "video-storage-otg": ignoring_observations(smoke_checks_video_record.check_video_storage_otg),
     "video-stab-probe": ignoring_observations(smoke_checks_video_stab.check_video_stab),
     "video-stab-handheld": ignoring_observations(smoke_checks_video_stab.check_video_stab),
+    "video-lens-flip": ignoring_observations(smoke_checks_video_lens.check_video_lens_flip),
 }
 
 NOTES: dict[str, Callable[[dict], list[str]]] = {
@@ -250,6 +252,7 @@ NOTES: dict[str, Callable[[dict], list[str]]] = {
     "video-storage-otg": smoke_checks_video_record.video_storage_otg_notes,
     "video-stab-probe": smoke_checks_video_stab.video_stab_notes,
     "video-stab-handheld": smoke_checks_video_stab.video_stab_notes,
+    "video-lens-flip": smoke_checks_video_lens.video_lens_flip_notes,
 }
 """Пояснения к вердикту прошедшего сценария (не провал): печатаются после вердикта, как заметки пост-проверок."""
 

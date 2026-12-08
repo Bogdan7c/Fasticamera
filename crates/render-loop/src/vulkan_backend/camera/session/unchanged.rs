@@ -190,8 +190,17 @@ impl CameraSession {
 
     /// Решение по тику (см. модуль) и его учёт в счётчиках видоискателя. Серия пропусков и эталон ведутся внутри
     /// [`UnchangedFrameGate`].
-    pub(super) fn judge_tick(&mut self, prepared: &Prepared, ui_tick: &UiTick) -> FrameVerdict {
-        let kind = classify_tick(prepared, self.settings.painter, self.settings.gpu_work_suppression);
+    pub(super) fn judge_tick(
+        &mut self,
+        prepared: &Prepared,
+        ui_tick: &UiTick,
+        now: shell_contract::clock::MonotonicNanos,
+    ) -> FrameVerdict {
+        let kind = if self.video_probe.wants_render_tick(now.as_nanos()) {
+            TickKind::Other
+        } else {
+            classify_tick(prepared, self.settings.painter, self.settings.gpu_work_suppression)
+        };
         let verdict = self.unchanged.judge(kind, ui_tick);
         match verdict {
             FrameVerdict::Draw(reason) => self.viewfinder.counters_mut().unchanged_frames.note_drawn(reason),

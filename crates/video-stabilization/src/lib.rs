@@ -27,6 +27,7 @@ pub mod rotation;
 pub mod stabilizer;
 pub mod trajectory;
 pub mod warp_grid;
+mod zoom_crop;
 
 pub use bounds::{
     AutoZoomState, BoundedWarpParams, SafeUvBounds, full_360_lock_base_crop, max_inscribed_roll_angle_rad,

@@ -176,6 +176,8 @@ fn replay_open_series(
                 output_extent: out_size,
                 timing,
                 image_alignment: None,
+                user_zoom_crop: None,
+                lens_facing: None,
             },
             None,
         );

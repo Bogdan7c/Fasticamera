@@ -8,7 +8,7 @@
 //! намерение обратно было бы эхом (петлёй), поэтому уходит только кадрирование.
 
 use camera_contract::ids::LensFacing;
-use camera_contract::zoom::{LensIntent, ZoomGesture, ZoomRange, ZoomRatio};
+use camera_contract::zoom::{LensIntent, StandbyDemand, ZoomGesture, ZoomRange, ZoomRatio, ZoomStopKind};
 use shell_contract::clock::MonotonicNanos;
 
 use super::Ctx;
@@ -24,6 +24,39 @@ const NANOS_PER_MS: f64 = 1_000_000.0;
 /// Пределы группы текущего направления; `None` — зума нет (нет каталога или направления).
 fn current_range(ctx: &Ctx<'_>) -> Option<ZoomRange> {
     ctx.state.zoom_group().map(|group| group.range)
+}
+
+/// Рабочий диапазон зума с учётом блокировки переключения задних камер при видеозаписи (`A3`):
+/// при `rear_lens_locked` и активной задней камере разрешён только цифровой зум внутри текущего
+/// заднего объектива `[native_ratio, max_ratio]`.
+fn effective_range(ctx: &Ctx<'_>) -> Option<ZoomRange> {
+    if ctx.state.facts.lens.rear_lens_locked
+        && ctx.state.zoom.facing() == LensFacing::Back
+        && let Some(active) = ctx.state.facts.lens.active.as_ref()
+        && active.facing == LensFacing::Back
+        && let Some((_, point)) = ctx
+            .state
+            .facts
+            .lens
+            .catalog
+            .as_ref()
+            .and_then(|catalog| catalog.lens_for_camera(&active.camera))
+    {
+        return Some(ZoomRange {
+            min: point.native_ratio,
+            max: point.max_ratio(),
+        });
+    }
+    current_range(ctx)
+}
+
+/// Действующий спрос на прогрев соседа: при `rear_lens_locked` прогревать некого (`A3`).
+fn effective_standby_demand(ctx: &Ctx<'_>) -> StandbyDemand {
+    if ctx.state.facts.lens.rear_lens_locked {
+        StandbyDemand::NotNeeded
+    } else {
+        ctx.state.zoom.derived_standby_demand()
+    }
 }
 
 /// Намерение + кадрирование: значение изменили мы (пользователь, переворот).
@@ -46,7 +79,7 @@ fn publish_change(ctx: &mut Ctx<'_>, gesture: ZoomGesture) {
 /// поэтому последнее всегда содержит актуальный спрос: ни старое `KeepNeighbourWarm` не перезапишет новое
 /// `NotNeeded`, ни наоборот. Тап по упору без колеса и щипка несёт `NotNeeded` (решение 117).
 fn publish_lens_intent(ctx: &mut Ctx<'_>, ratio: ZoomRatio, gesture: ZoomGesture) {
-    let demand = ctx.state.zoom.derived_standby_demand();
+    let demand = effective_standby_demand(ctx);
     ctx.state.zoom.record_published_standby(demand);
     ctx.emit(Effect::Lens(
         LensIntent::without_standby(ctx.state.zoom.facing(), ratio, gesture).with_standby(demand),
@@ -62,7 +95,7 @@ pub(super) fn sync_standby_demand(ctx: &mut Ctx<'_>) {
     let threshold_nanos = (ctx.config.zoom.standby.press_threshold_ms * NANOS_PER_MS).round() as i64;
     let now = ctx.state.last_time;
     ctx.state.zoom.promote_strip_press(now, threshold_nanos);
-    let demand = ctx.state.zoom.derived_standby_demand();
+    let demand = effective_standby_demand(ctx);
     if demand != ctx.state.zoom.published_standby_demand() {
         publish_lens_intent(ctx, ctx.state.zoom.ratio(), ZoomGesture::Continuous);
     }
@@ -107,9 +140,37 @@ pub(super) fn on_stop_tapped(ctx: &mut Ctx<'_>, stop: usize, at: MonotonicNanos)
     let Some(group) = ctx.state.zoom_group() else {
         return ActionOutcome::Rejected(Rejection::ZoomUnavailable);
     };
-    let Some(target) = group.stops.get(stop).map(|stop| stop.ratio) else {
+    let Some(stop_entry) = group.stops.get(stop).copied() else {
         return ActionOutcome::Rejected(Rejection::ZoomStopMissing);
     };
+    if ctx.state.facts.lens.rear_lens_locked
+        && ctx.state.zoom.facing() == LensFacing::Back
+        && let Some(active) = ctx.state.facts.lens.active.as_ref()
+        && active.facing == LensFacing::Back
+    {
+        let active_range = ctx
+            .state
+            .facts
+            .lens
+            .catalog
+            .as_ref()
+            .and_then(|catalog| catalog.lens_for_camera(&active.camera))
+            .map(|(_, point)| ZoomRange {
+                min: point.native_ratio,
+                max: point.max_ratio(),
+            });
+        let crosses_to_other_rear_lens = match stop_entry.kind {
+            ZoomStopKind::Lens(role) => role != active.role,
+            ZoomStopKind::DigitalCrop => active_range.is_some_and(|range| {
+                stop_entry.ratio.value() < range.min.value() * (1.0 - 1.0e-4)
+                    || stop_entry.ratio.value() > range.max.value() * (1.0 + 1.0e-4)
+            }),
+        };
+        if crosses_to_other_rear_lens {
+            return ActionOutcome::Rejected(Rejection::RearLensLocked);
+        }
+    }
+    let target = stop_entry.ratio;
     if target == ctx.state.zoom.ratio() && !ctx.state.zoom.is_gliding() {
         ctx.state.zoom.mark_user_chosen();
         return ActionOutcome::NoChange(NoChangeReason::ValueUnchanged);
@@ -142,7 +203,7 @@ pub(super) fn on_wheel_released(ctx: &mut Ctx<'_>, at: MonotonicNanos) -> Action
 }
 
 pub(super) fn on_wheel_dragged(ctx: &mut Ctx<'_>, requested: ZoomRatio, at: MonotonicNanos) -> ActionOutcome {
-    let Some(range) = current_range(ctx) else {
+    let Some(range) = effective_range(ctx) else {
         return ActionOutcome::Rejected(Rejection::ZoomUnavailable);
     };
     if !ctx.state.zoom.is_wheel_open() {
@@ -170,7 +231,7 @@ pub(super) fn on_pinch_changed(ctx: &mut Ctx<'_>, scale: f64, at: MonotonicNanos
     if !scale.is_finite() || scale <= 0.0 {
         return ActionOutcome::Rejected(Rejection::InvalidZoomInput);
     }
-    let Some(range) = current_range(ctx) else {
+    let Some(range) = effective_range(ctx) else {
         return ActionOutcome::Rejected(Rejection::ZoomUnavailable);
     };
     let Some(start) = ctx.state.zoom.pinch_start_ratio() else {
@@ -290,10 +351,10 @@ pub(super) fn on_facts(ctx: &mut Ctx<'_>, previous: &CameraFacts) {
         ctx.state.zoom.set_ratio(snapped);
     }
 
-    // 3. Пределы каталога сменились: значение остаётся в пределах (синхронизация, без эха).
-    if previous.lens.catalog != lens.catalog
+    // 3. Пределы каталога или блокировка объектива сменились: значение остаётся в пределах (синхронизация, без эха).
+    if (previous.lens.catalog != lens.catalog || previous.lens.rear_lens_locked != lens.rear_lens_locked)
         && ctx.state.zoom.is_adopted()
-        && let Some(range) = current_range(ctx)
+        && let Some(range) = effective_range(ctx)
     {
         let clamped = range.clamp(ctx.state.zoom.ratio());
         ctx.state.zoom.set_ratio(clamped);

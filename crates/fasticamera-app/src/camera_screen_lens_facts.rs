@@ -57,6 +57,7 @@ impl LensFactsBuilder {
             }),
             switch: switch_of(status),
             last_failure: self.last_failure.clone(),
+            rear_lens_locked: status.rear_lens_locked,
         }
     }
 

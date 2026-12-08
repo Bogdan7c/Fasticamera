@@ -106,6 +106,7 @@ impl ScreenViewState {
         CompositeViewOptions {
             display_transform,
             assistants,
+            blur_radius_px: 0.0,
         }
     }
 }

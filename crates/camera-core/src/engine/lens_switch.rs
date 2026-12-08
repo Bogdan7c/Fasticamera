@@ -105,6 +105,11 @@ impl LensSwitchTracker {
         self.counters.intents_ignored += 1;
     }
 
+    /// Фиксирует явный отказ смены заднего объектива из-за активного `Lock Camera` на записи.
+    pub(super) fn note_lens_locked_rejection(&mut self) {
+        self.counters.lens_locked_rejections += 1;
+    }
+
     /// Цель камеры поменялась на роль `new_role`. Возвращает событие отмены промежуточной цели,
     /// если смена уже шла.
     pub(super) fn on_target_changed(

@@ -89,6 +89,7 @@ pub(super) fn build_bench_warp_grid(
             applied_roll_deg: roll_deg as f32,
             applied_auto_zoom: 1.0,
             boundary_clamped: false,
+            user_zoom_center_uv: [0.5, 0.5],
         },
         &rs_lut,
     );

@@ -379,4 +379,8 @@ pub struct VideoProbeSinkDiagnostics {
     pub cpu_video_frame_copies: u64,
     /// Сколько кадров стабилизатор честно выдал в деградированном безопасном виде (напр. дыра гиро).
     pub stabilizer_degraded_frames: u64,
+    /// Сколько синтетических кадров вставлено при дотягивании фронтальной `30 fps` до `50/60 fps`.
+    pub front_upsampled_frames: u64,
+    /// Сколько размытых удержанных кадров записано за холодное переоткрытие `back ↔ front`.
+    pub held_transition_frames: u64,
 }

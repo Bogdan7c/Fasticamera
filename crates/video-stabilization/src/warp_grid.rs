@@ -57,6 +57,8 @@ pub struct WarpBuildParams<'a> {
     pub applied_auto_zoom: f32,
     /// Был ли угол зажат границей сенсора.
     pub boundary_clamped: bool,
+    /// Центр пользовательского цифрового зума в нормированных координатах `valid_area` (`[0.5, 0.5]` без смещения).
+    pub user_zoom_center_uv: [f64; 2],
 }
 
 /// Готовая 2D-сетка выборки для GPU (`VideoFastIsp`, сессия `07`) и CPU-эталона.
@@ -106,6 +108,39 @@ impl WarpGrid {
             valid_area,
             output_extent,
             effective_crop_scale: 1.0,
+            applied_roll_deg: 0.0,
+            applied_auto_zoom: 1.0,
+            boundary_clamped: false,
+        }
+    }
+
+    /// Чистая сетка кадрирования под произвольный прямоугольник `crop_rect` внутри `valid_area`
+    /// (для цифрового зума при выключенном стабе и масштабирования фронталки `2304×1728 → 4K`).
+    pub fn from_crop_rect(
+        grid: GridDimensions,
+        valid_area: PixelRect,
+        crop_rect: PixelRect,
+        output_extent: PixelSize,
+        _distortion: RadialDistortion,
+    ) -> Self {
+        crate::zoom_crop::build_crop_rect_grid(grid, valid_area, crop_rect, output_extent)
+    }
+
+    pub(crate) fn from_raw_parts(
+        cols: usize,
+        rows: usize,
+        sensor_uv: Vec<[f32; 2]>,
+        valid_area: PixelRect,
+        output_extent: PixelSize,
+        effective_crop_scale: f32,
+    ) -> Self {
+        Self {
+            cols,
+            rows,
+            sensor_uv,
+            valid_area,
+            output_extent,
+            effective_crop_scale,
             applied_roll_deg: 0.0,
             applied_auto_zoom: 1.0,
             boundary_clamped: false,
@@ -330,15 +365,19 @@ pub fn build_warp_grid(params: &WarpBuildParams<'_>, rs_lut: &FrameRollingShutte
         (va_w, va_w / out_aspect)
     };
 
-    // Смещение оптического центра виртуального кадра под VA4 (Center Stage).
-    // Если VA4 выключен — центр совпадает с оптической осью (или центром valid_area при несмещённом кадре).
-    let (virt_center_px_x, virt_center_px_y) = if params.framing.active == FramingTrackToggle::On {
+    // Смещение оптического центра виртуального кадра под VA4 (Center Stage) или пользовательский зум.
+    // Если VA4 выключен и центр зума совпадает с [0.5, 0.5] — q_aim строго UnitQuat::IDENTITY (побитовый паритет).
+    let (virt_center_px_x, virt_center_px_y, aim_active) = if params.framing.active == FramingTrackToggle::On {
         let cx = f64::from(params.framing.center_x.value()) * va_w + va_left;
         let cy = f64::from(params.framing.center_y.value()) * va_h + va_top;
-        (cx, cy)
+        (cx, cy, true)
+    } else if (params.user_zoom_center_uv[0] - 0.5).abs() > 1e-6 || (params.user_zoom_center_uv[1] - 0.5).abs() > 1e-6 {
+        let cx = params.user_zoom_center_uv[0].clamp(0.0, 1.0) * va_w + va_left;
+        let cy = params.user_zoom_center_uv[1].clamp(0.0, 1.0) * va_h + va_top;
+        (cx, cy, true)
     } else {
         // Центрируем окно на середине `valid_area`, чтобы вписанный 16:9 был симметричен в 4:3.
-        (va_left + 0.5 * va_w, va_top + 0.5 * va_h)
+        (va_left + 0.5 * va_w, va_top + 0.5 * va_h, false)
     };
 
     // Сдвиг между выбранным центром окна и оптической осью камеры задаёт направление главного луча.
@@ -346,9 +385,9 @@ pub fn build_warp_grid(params: &WarpBuildParams<'_>, rs_lut: &FrameRollingShutte
     let center_offset_y = (virt_center_px_y - pp.y) / f;
     let (center_ray_x, center_ray_y) = params.distortion.undistort_normalized(center_offset_x, center_offset_y);
 
-    // Поворот направления взгляда для задела VA4 (`DynamicFramingCenter`):
-    // смещает центр окна к выбранному объекту в координатах сенсора, НЕ вращаясь по кругу при 360° крене.
-    let q_aim = if params.framing.active == FramingTrackToggle::On {
+    // Поворот направления взгляда для задела VA4 (`DynamicFramingCenter`) или смещённого центра зума:
+    // смещает центр окна к цели в координатах сенсора, НЕ вращаясь по кругу при 360° крене.
+    let q_aim = if aim_active {
         let len = (center_ray_x * center_ray_x + center_ray_y * center_ray_y + 1.0).sqrt();
         let target = [center_ray_x / len, center_ray_y / len, 1.0 / len];
         let dot = target[2].clamp(-1.0, 1.0);
@@ -506,6 +545,7 @@ mod tests {
                 applied_roll_deg: 0.0,
                 applied_auto_zoom: 1.0,
                 boundary_clamped: false,
+                user_zoom_center_uv: [0.5, 0.5],
             },
             &lut,
         );

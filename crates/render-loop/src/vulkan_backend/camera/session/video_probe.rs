@@ -254,7 +254,7 @@ impl CameraSession {
             )
         });
         let pending_video_probe =
-            self.try_record_video_probe(frame.command_buffer(), slot, pipelines, &content, processed);
+            self.try_record_video_probe(frame.command_buffer(), slot, pipelines, now, &content, processed);
         let wants_release_fence = self.ledger.needs_release_fence(change) && self.recovery.can_export();
         let mut sync = PresentSync::none();
         if let Some(wait) = &camera_wait {
@@ -346,29 +346,60 @@ impl CameraSession {
         self.video_probe.capture_video_still(&self.context, pipelines, request)
     }
 
-    /// Если проба активна и в текущем кадре отработал ISP, записывает композицию на поверхность кодера.
+    /// Если проба активна, пишет в кодер живой кадр `VideoFastIsp` либо синтетический
+    /// (размытый удержанный при переоткрытии `A2` / повтор фронтальной `30→50/60 fps` `A1`).
     pub(super) fn try_record_video_probe(
         &mut self,
         command_buffer: vk::CommandBuffer,
         slot: usize,
         pipelines: &CameraPipelines,
+        now: MonotonicNanos,
         content: &Content,
         processed: bool,
     ) -> Option<PendingEncoderFrame> {
-        let Content::IspNew { identity, .. } = content else {
-            return None;
-        };
-        if !processed {
-            self.video_probe.note_render_not_live(
-                Some(identity.sensor_timestamp_nanos),
-                Some(identity.sequence),
+        let now_mono_ns = now.as_nanos();
+        match content {
+            Content::IspNew { identity, .. } => {
+                if !processed {
+                    self.video_probe.note_render_not_live(
+                        Some(identity.sensor_timestamp_nanos),
+                        Some(identity.sequence),
+                        &mut self.viewfinder,
+                    );
+                    return None;
+                }
+                self.video_probe.note_live_identity(*identity);
+                let facing = self
+                    .active_stream_passport
+                    .as_ref()
+                    .map_or(camera_contract::ids::LensFacing::Back, |p| {
+                        self.settings.crop.facing_of(&p.camera).unwrap_or_else(|| {
+                            if p.camera.as_str() == "1" {
+                                camera_contract::ids::LensFacing::Front
+                            } else {
+                                camera_contract::ids::LensFacing::Back
+                            }
+                        })
+                    });
+                self.video_probe.try_record_frame(
+                    command_buffer,
+                    slot,
+                    pipelines,
+                    *identity,
+                    facing,
+                    now_mono_ns,
+                    &mut self.viewfinder,
+                )
+            }
+            Content::Recompose | Content::Black => self.video_probe.try_record_repeat_frame(
+                command_buffer,
+                slot,
+                pipelines,
+                now_mono_ns,
                 &mut self.viewfinder,
-            );
-            return None;
+            ),
+            Content::Mosaic { .. } => None,
         }
-        self.video_probe.note_live_identity(*identity);
-        self.video_probe
-            .try_record_frame(command_buffer, slot, pipelines, *identity, &mut self.viewfinder)
     }
 
     /// Учитывает срыв сабмита до очереди для ожидающей записи кодера.

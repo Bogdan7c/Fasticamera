@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use camera_contract::capabilities::CameraDescriptor;
 use camera_contract::control::CaptureIntent;
-use camera_contract::ids::{CameraId, CameraTarget, LensRole};
+use camera_contract::ids::{CameraId, CameraTarget, LensFacing, LensRole};
 use camera_contract::stream::StreamMode;
 use camera_contract::three_a::AeAfLock;
 
@@ -41,6 +41,14 @@ impl CameraEngine {
             .resolve(target)
             .ok()
             .map(|descriptor| descriptor.id.clone())
+    }
+
+    /// Направление желаемой камеры по каталогу.
+    pub(super) fn desired_camera_facing(&self) -> Option<LensFacing> {
+        let camera = self.desired_camera_id()?;
+        self.catalog
+            .camera(&camera)
+            .map(|descriptor| descriptor.capabilities.facing)
     }
 
     /// Фатальная ошибка, из которой `EnterForeground` даёт свежую попытку.
@@ -100,6 +108,7 @@ impl CameraEngine {
                 self.decide_set_video_recording_activity(*activity)
             }
             CameraCommand::SetOpticalStabilization { control } => self.decide_set_optical_stabilization(*control),
+            CameraCommand::SetVideoLensLock { policy } => self.decide_set_video_lens_lock(*policy),
             CameraCommand::Close => self.decide_close(),
             CameraCommand::EnterBackground => self.decide_enter_background(),
             CameraCommand::EnterForeground => self.decide_enter_foreground(),
@@ -126,6 +135,7 @@ impl CameraEngine {
             | CameraCommand::SetVideoTorchMode { .. }
             | CameraCommand::SetVideoRecordingActivity { .. }
             | CameraCommand::SetOpticalStabilization { .. }
+            | CameraCommand::SetVideoLensLock { .. }
             | CameraCommand::SetWhiteResumeRule { .. }
             | CameraCommand::SetWhiteFollowSpeed { .. }
             | CameraCommand::SetWhiteFollowPause { .. } => true,
@@ -208,6 +218,15 @@ impl CameraEngine {
         };
         if self.desired_camera_id().as_ref() == Some(&descriptor.id) {
             return CommandOutcome::AlreadyInState;
+        }
+        // Политика Lock Camera (решение A3): во время активной записи блокируем только
+        // смену задних объективов (0.6× ↔ 1×); переворот на фронт и возврат на заднюю доступны.
+        if self.is_rear_lens_locked_now()
+            && role != LensRole::Front
+            && self.desired_camera_facing() == Some(LensFacing::Back)
+        {
+            self.note_lens_locked_rejection();
+            return CommandOutcome::InvalidState(InvalidStateReason::RearLensLockedDuringRecording);
         }
         // Режим и поток переносятся на новую камеру; если формат там не предлагается,
         // желаемое остаётся прежним.
@@ -293,9 +312,11 @@ impl CameraEngine {
             CameraCommand::SetPhotoAutoMaxShutter { .. } => self.apply_photo_auto_max_shutter(now),
             CameraCommand::SetExposurePause { .. } => self.apply_exposure_pause(now),
             CameraCommand::SetVideoAutoLowLightFps { .. } => self.apply_video_auto_low_light_fps(now),
-            CameraCommand::SetVideoTorchMode { .. }
-            | CameraCommand::SetVideoRecordingActivity { .. }
-            | CameraCommand::SetOpticalStabilization { .. } => self.reconcile(now),
+            CameraCommand::SetVideoTorchMode { .. } | CameraCommand::SetOpticalStabilization { .. } => {
+                self.reconcile(now)
+            }
+            CameraCommand::SetVideoRecordingActivity { .. } => self.apply_video_recording_activity(now),
+            CameraCommand::SetVideoLensLock { .. } => self.apply_video_lens_lock(now),
             CameraCommand::Close => self.apply_close(),
             CameraCommand::EnterBackground => self.apply_enter_background(),
             CameraCommand::EnterForeground => self.apply_enter_foreground(now),
