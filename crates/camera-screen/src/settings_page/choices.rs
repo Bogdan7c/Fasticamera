@@ -386,6 +386,7 @@ pub(super) fn choice_groups(inputs: &PageInputs<'_>, item: SettingItem) -> Vec<G
         | SettingItem::VideoBitratePreset
         | SettingItem::VideoStabilizationMode
         | SettingItem::VideoStabilizationSensitivity
+        | SettingItem::VideoStabilizationPanResponse
         | SettingItem::VideoAudioPipeline
         | SettingItem::VideoAudioFormat
         | SettingItem::VideoAudioSource

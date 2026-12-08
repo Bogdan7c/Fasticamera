@@ -2,9 +2,9 @@
 
 use video_contract::{
     AudioChannelLayout, AudioFormat, AudioGainDb, AudioLimiterToggle, AudioPipelineMode, AudioSourceKind,
-    BitratePreset, DualCamOutputLayout, DualCamToggle, LowSpaceWarningThreshold, Mp4MuxerBackend, PipGeometry,
-    SlowMoBehavior, StabilizationMode, StabilizationSensitivity, StorageDestination, TorchVideoMode, VideoCodec,
-    VideoColorProfile, VideoFps, VideoResolution, ViewAssistMode, WindFilterHpf,
+    BitratePreset, DualCamOutputLayout, DualCamToggle, LowSpaceWarningThreshold, Mp4MuxerBackend, PanResponseCurve,
+    PipGeometry, SlowMoBehavior, StabilizationMode, StabilizationSensitivity, StorageDestination, TorchVideoMode,
+    VideoCodec, VideoColorProfile, VideoFps, VideoResolution, ViewAssistMode, WindFilterHpf,
 };
 
 use crate::advanced::{LensShadingSetting, MediaFolder, MeteringOwner};
@@ -135,6 +135,8 @@ pub enum SettingItem {
     VideoStabilizationMode,
     /// Чувствительность стабилизации видео.
     VideoStabilizationSensitivity,
+    /// Реакция стабилизации на быструю панораму (`A1`).
+    VideoStabilizationPanResponse,
     /// Система захвата звука видео (Вендорская / Своя).
     VideoAudioPipeline,
     /// Формат звука видео (AAC / WAV LPCM).
@@ -232,6 +234,7 @@ impl SettingItem {
             | Self::VideoViewAssist
             | Self::VideoStabilizationMode
             | Self::VideoStabilizationSensitivity
+            | Self::VideoStabilizationPanResponse
             | Self::VideoAudioGainDb
             | Self::VideoAudioLimiter
             | Self::VideoAudioWindHpf
@@ -342,6 +345,8 @@ pub enum SettingChange {
     VideoStabilizationMode(StabilizationMode),
     /// Чувствительность стабилизации видео.
     VideoStabilizationSensitivity(StabilizationSensitivity),
+    /// Реакция стабилизации на быструю панораму.
+    VideoStabilizationPanResponse(PanResponseCurve),
     /// Аудиосистема видеозаписи.
     VideoAudioPipeline(AudioPipelineMode),
     /// Формат звуковой дорожки видео.
@@ -431,6 +436,7 @@ impl SettingChange {
             Self::VideoBitratePreset(_) => SettingItem::VideoBitratePreset,
             Self::VideoStabilizationMode(_) => SettingItem::VideoStabilizationMode,
             Self::VideoStabilizationSensitivity(_) => SettingItem::VideoStabilizationSensitivity,
+            Self::VideoStabilizationPanResponse(_) => SettingItem::VideoStabilizationPanResponse,
             Self::VideoAudioPipeline(_) => SettingItem::VideoAudioPipeline,
             Self::VideoAudioFormat(_) => SettingItem::VideoAudioFormat,
             Self::VideoAudioSource(_) => SettingItem::VideoAudioSource,

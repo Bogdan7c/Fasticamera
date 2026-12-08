@@ -83,6 +83,22 @@ impl From<StabilizationSensitivity> for u8 {
     }
 }
 
+/// Кривая реакции стабилизатора на быструю панораму (решение `A1` сессии `06`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PanResponseCurve {
+    /// Мягкое отпускание при намеренно быстром развороте (> ~30°/с) без «резинового» отката — умолчание.
+    #[default]
+    AdaptiveRelease,
+    /// Максимально жёсткое удержание («штатив») даже при быстром повороте.
+    LockedHold,
+}
+
+impl PanResponseCurve {
+    /// Все варианты кривой реакции в порядке показа в настройках.
+    pub const ALL: [Self; 2] = [Self::AdaptiveRelease, Self::LockedHold];
+}
+
 /// Полный набор настроек стабилизации видео.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -91,4 +107,6 @@ pub struct StabilizationSettings {
     pub mode: StabilizationMode,
     /// Чувствительность / сила сглаживания (`0..=100`).
     pub sensitivity: StabilizationSensitivity,
+    /// Реакция стабилизатора на быструю панораму (`AdaptiveRelease / LockedHold`).
+    pub pan_response: PanResponseCurve,
 }

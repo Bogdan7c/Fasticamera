@@ -79,6 +79,9 @@ pub(crate) fn apply_change(settings: &mut AppSettings, change: SettingChange) ->
         SettingChange::VideoStabilizationSensitivity(value) => {
             assign(&mut settings.video.stabilization.sensitivity, value)
         }
+        SettingChange::VideoStabilizationPanResponse(value) => {
+            assign(&mut settings.video.stabilization.pan_response, value)
+        }
         SettingChange::VideoAudioPipeline(value) => assign(&mut settings.video.audio.pipeline, value),
         SettingChange::VideoAudioFormat(value) => assign(&mut settings.video.audio.format, value),
         SettingChange::VideoAudioSource(value) => assign(&mut settings.video.audio.source, value),

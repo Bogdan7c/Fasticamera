@@ -28,6 +28,15 @@ fn validated_bitrate_sensitivity_and_audio_gain_bounds() {
     assert!(StabilizationSensitivity::try_from(101).is_err());
     assert!(serde_json::from_str::<StabilizationSensitivity>("101").is_err());
 
+    // A1 (сессия 06): кривая реакции на быструю панораму и совместимость со старым JSON без поля.
+    assert_eq!(PanResponseCurve::default(), PanResponseCurve::AdaptiveRelease);
+    assert_eq!(round_trip(PanResponseCurve::LockedHold), PanResponseCurve::LockedHold);
+    let legacy_json = r#"{"mode":"action","sensitivity":75}"#;
+    let restored_legacy: StabilizationSettings = serde_json::from_str(legacy_json).expect("старый JSON");
+    assert_eq!(restored_legacy.mode, StabilizationMode::Action);
+    assert_eq!(restored_legacy.sensitivity.value(), 75);
+    assert_eq!(restored_legacy.pan_response, PanResponseCurve::AdaptiveRelease);
+
     assert_eq!(AudioGainDb::try_from(-24).expect("-24").value(), -24);
     assert_eq!(AudioGainDb::try_from(24).expect("+24").value(), 24);
     assert!(AudioGainDb::try_from(-25).is_err());

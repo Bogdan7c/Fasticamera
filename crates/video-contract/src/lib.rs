@@ -43,7 +43,8 @@ pub use resolve::{
     container_for_audio, resolve_video_profile,
 };
 pub use stabilization::{
-    HorizonBehavior, StabilizationMode, StabilizationSensitivity, StabilizationSensitivityError, StabilizationSettings,
+    HorizonBehavior, PanResponseCurve, StabilizationMode, StabilizationSensitivity, StabilizationSensitivityError,
+    StabilizationSettings,
 };
 pub use storage::{
     ContainerFormat, HARD_STOP_FREE_SPACE_BYTES, HARD_STOP_RESERVE_SECONDS, LowSpaceWarningThreshold, MAX_URI_REF_LEN,

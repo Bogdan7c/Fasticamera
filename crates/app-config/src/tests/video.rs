@@ -6,11 +6,11 @@ use serde_json::json;
 use settings_contract::{
     AacBitrateKbps, AudioChannelLayout, AudioFormat, AudioGainDb, AudioLimiterToggle, AudioPipelineMode,
     AudioSourceKind, AutoLowLightFpsSetting, BitratePreset, DualCamOutputLayout, DualCamToggle, LockCameraSetting,
-    LowSpaceWarningThreshold, ManualBitrateMbps, Mp4MuxerBackend, PcmBitDepth, PhotoFormat, PipGeometry, Preserve,
-    RememberedVideoColor, RememberedVideoFormat, RestoredVideoShooting, SettingChange, SlowMoBehavior,
-    StabilizationMode, StabilizationSensitivity, StorageDestination, TorchVideoMode, UriRef, VideoCodec,
-    VideoColorProfile, VideoFps, VideoRecordSoundSetting, VideoResolution, VideoShootingMemory, ViewAssistMode,
-    WindFilterHpf,
+    LowSpaceWarningThreshold, ManualBitrateMbps, Mp4MuxerBackend, PanResponseCurve, PcmBitDepth, PhotoFormat,
+    PipGeometry, Preserve, RememberedVideoColor, RememberedVideoFormat, RestoredVideoShooting, SettingChange,
+    SlowMoBehavior, StabilizationMode, StabilizationSensitivity, StorageDestination, TorchVideoMode, UriRef,
+    VideoCodec, VideoColorProfile, VideoFps, VideoRecordSoundSetting, VideoResolution, VideoShootingMemory,
+    ViewAssistMode, WindFilterHpf,
 };
 
 use super::{FILE_NAME, applied, files_with, open, read_json};
@@ -109,6 +109,9 @@ fn all_video_settings_persist_atomically_across_reopen() {
         );
         applied(opened.store.apply(SettingChange::VideoStabilizationSensitivity(
             StabilizationSensitivity::try_from(80).expect("80"),
+        )));
+        applied(opened.store.apply(SettingChange::VideoStabilizationPanResponse(
+            PanResponseCurve::LockedHold,
         )));
         applied(
             opened
@@ -210,6 +213,7 @@ fn all_video_settings_persist_atomically_across_reopen() {
     );
     assert_eq!(video.stabilization.mode, StabilizationMode::Horizon);
     assert_eq!(video.stabilization.sensitivity.value(), 80);
+    assert_eq!(video.stabilization.pan_response, PanResponseCurve::LockedHold);
     assert_eq!(video.audio.pipeline, AudioPipelineMode::Vendor);
     assert_eq!(
         video.audio.format,

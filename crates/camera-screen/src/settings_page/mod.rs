@@ -81,6 +81,7 @@ fn item_title(text: &SettingsPageText, item: SettingItem) -> &str {
         | SettingItem::VideoBitratePreset
         | SettingItem::VideoStabilizationMode
         | SettingItem::VideoStabilizationSensitivity
+        | SettingItem::VideoStabilizationPanResponse
         | SettingItem::VideoAudioPipeline
         | SettingItem::VideoAudioFormat
         | SettingItem::VideoAudioSource

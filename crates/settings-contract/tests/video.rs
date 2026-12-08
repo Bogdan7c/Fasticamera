@@ -23,6 +23,10 @@ fn video_defaults_and_preserve_defaults_match_plan_decisions() {
     assert_eq!(settings.video.bitrate_preset, BitratePreset::Standard);
     assert_eq!(settings.video.stabilization.mode, StabilizationMode::Standard);
     assert_eq!(settings.video.stabilization.sensitivity.value(), 50);
+    assert_eq!(
+        settings.video.stabilization.pan_response,
+        PanResponseCurve::AdaptiveRelease
+    );
     assert_eq!(settings.video.audio.pipeline, AudioPipelineMode::OwnDsp);
     assert_eq!(
         settings.video.audio.format,
@@ -110,6 +114,7 @@ fn video_setting_items_have_expected_apply_moments_and_change_mapping() {
         VideoViewAssist,
         VideoStabilizationMode,
         VideoStabilizationSensitivity,
+        VideoStabilizationPanResponse,
         VideoAudioGainDb,
         VideoAudioLimiter,
         VideoAudioWindHpf,
@@ -134,5 +139,9 @@ fn video_setting_items_have_expected_apply_moments_and_change_mapping() {
     assert_eq!(
         SettingChange::VideoSlowMoBehavior(settings_contract::SlowMoBehavior::Slow5xTo24Fps).item(),
         SettingItem::VideoSlowMoBehavior
+    );
+    assert_eq!(
+        SettingChange::VideoStabilizationPanResponse(PanResponseCurve::LockedHold).item(),
+        SettingItem::VideoStabilizationPanResponse
     );
 }

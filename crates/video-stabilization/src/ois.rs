@@ -1,0 +1,221 @@
+//! Адаптация под оптическую стабилизацию объектива (OIS, решение `VD9`).
+//!
+//! На OnePlus 11 (`CPH2447`) по итогам разведки `00.md`:
+//! * `LENS_OPTICAL_STABILIZATION_MODE = OFF` на основной камере реально паркует линзу (`PureGyro`).
+//! * Но если `OIS = ON` (например, в темноте от смаза выдержки), линза гасит ~93 % мелкой
+//!   дрожи по осям `pitch/yaw`, но не отдаёт свой угол в метаданных (`OIS_SAMPLES = 0`) и не
+//!   влияет на крен (`z`). Наивная подача полного сигнала гироскопа в EIS вызвала бы
+//!   противофазное двоение картинки.
+//!
+//! [`OisHybridModel`] решает это двумя путями:
+//! 1. При наличии визуального совмещения [`TargetToReference`] из `camera-motion` — берёт
+//!    фактическое смещение картинки для `pitch/yaw` (оставляя `z`-крен от гироскопа).
+//! 2. Без визуальной подсказки — выделяет гибридным фильтром только крупное/низкочастотное
+//!    движение, превышающее ход линзы OIS (~0.65°), подавляя мелкую ВЧ-дрожь, которую линза
+//!    уже компенсировала физически.
+
+use camera_motion::{CameraGeometry, TargetToReference};
+
+use crate::config::OisCompensationMode;
+use crate::rotation::{UnitQuat, Vec3, mat3_mul, vec_norm};
+
+/// Эффективный ход линзы OIS по pitch/yaw до насыщения (радианы, ~0.65° для IMX890).
+const OIS_MAX_STROKE_RAD: f64 = 0.0115;
+
+/// Постоянная времени возврата линзы OIS к центру при плавном ведении, секунды.
+const OIS_SPRING_TAU_S: f64 = 0.35;
+
+/// Коэффициент остаточного пропускания ВЧ-дрожи (7 % — по замерам 93 % гашения на CPH2447).
+const OIS_HIGH_FREQ_PASSTHROUGH: f64 = 0.07;
+
+/// Модель разделения движения корпуса (гироскоп) и движения картинки (с учётом OIS).
+#[derive(Debug, Clone)]
+pub struct OisHybridModel {
+    /// Оценка текущего смещения линзы OIS в осях камеры по `(x, y)` (pitch, yaw), радианы.
+    estimated_lens_offset_rad: [f64; 2],
+    last_time_ns: Option<i64>,
+}
+
+impl Default for OisHybridModel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OisHybridModel {
+    /// Создаёт модель с отцентрированной линзой.
+    pub fn new() -> Self {
+        Self {
+            estimated_lens_offset_rad: [0.0, 0.0],
+            last_time_ns: None,
+        }
+    }
+
+    /// Сбрасывает оценку смещения линзы (при смене камеры или рестарте потока).
+    pub fn reset(&mut self) {
+        self.estimated_lens_offset_rad = [0.0, 0.0];
+        self.last_time_ns = None;
+    }
+
+    /// Оценивает фактический поворот **изображения на сенсоре** между предыдущим и текущим кадром
+    /// в осях камеры, учитывая режим [`OisCompensationMode`] и опциональное совмещение по картинке.
+    pub fn effective_camera_step(
+        &mut self,
+        mode: OisCompensationMode,
+        frame_time_ns: i64,
+        gyro_delta_cam: UnitQuat,
+        geometry: &CameraGeometry,
+        image_alignment: Option<&TargetToReference>,
+    ) -> UnitQuat {
+        let dt_s = self
+            .last_time_ns
+            .map(|prev| ((frame_time_ns - prev) as f64 / 1e9).clamp(0.0, 0.25))
+            .unwrap_or(1.0 / 60.0);
+        self.last_time_ns = Some(frame_time_ns);
+
+        match mode {
+            OisCompensationMode::PureGyro => {
+                self.estimated_lens_offset_rad = [0.0, 0.0];
+                gyro_delta_cam
+            }
+            OisCompensationMode::HybridWithOis => {
+                let gyro_vec = gyro_delta_cam.to_rotation_vector();
+
+                // Если от `camera-motion` / GPU-совмещения есть подтверждённый перенос картинки —
+                // берём фактический pitch/yaw с сенсора, а крен вокруг оси Z оставляем по гироскопу.
+                if let Some(h) = image_alignment
+                    && let Some(vis_rot) = extract_rotation_from_homography(geometry, h)
+                {
+                    let residual_x = gyro_vec[0] - vis_rot[0];
+                    let residual_y = gyro_vec[1] - vis_rot[1];
+                    self.estimated_lens_offset_rad[0] =
+                        (self.estimated_lens_offset_rad[0] + residual_x).clamp(-OIS_MAX_STROKE_RAD, OIS_MAX_STROKE_RAD);
+                    self.estimated_lens_offset_rad[1] =
+                        (self.estimated_lens_offset_rad[1] + residual_y).clamp(-OIS_MAX_STROKE_RAD, OIS_MAX_STROKE_RAD);
+                    return UnitQuat::from_rotation_vector([vis_rot[0], vis_rot[1], gyro_vec[2]]);
+                }
+
+                // Без визуальной подсказки: пружинная модель поглощения мелкой ВЧ-дрожи линзой.
+                // Мелкие колебания в пределах хода `OIS_MAX_STROKE_RAD` гасятся на ~93 %,
+                // а крупные повороты/панорамы насыщают ход линзы и проходят в картинку.
+                let decay = (-dt_s / OIS_SPRING_TAU_S).exp();
+                let mut effective_xy = [0.0_f64; 2];
+                for axis in 0..2 {
+                    let decayed = self.estimated_lens_offset_rad[axis] * decay;
+                    let spring_back = self.estimated_lens_offset_rad[axis] - decayed;
+                    let absorbed_budget = (1.0 - OIS_HIGH_FREQ_PASSTHROUGH) * gyro_vec[axis];
+                    let next_offset = (decayed + absorbed_budget).clamp(-OIS_MAX_STROKE_RAD, OIS_MAX_STROKE_RAD);
+                    let actually_absorbed = next_offset - self.estimated_lens_offset_rad[axis] + spring_back;
+                    self.estimated_lens_offset_rad[axis] = next_offset;
+                    effective_xy[axis] = gyro_vec[axis] - actually_absorbed;
+                }
+
+                UnitQuat::from_rotation_vector([effective_xy[0], effective_xy[1], gyro_vec[2]])
+            }
+        }
+    }
+
+    /// Текущая оценка смещения линзы OIS по `(pitch, yaw)` в радианах (для диагностики и тестов).
+    pub const fn estimated_lens_offset_rad(&self) -> [f64; 2] {
+        self.estimated_lens_offset_rad
+    }
+}
+
+/// Извлекает приближённый вектор поворота `[rx, ry, rz]` из гомографии `K · ΔR · K⁻¹`.
+fn extract_rotation_from_homography(geometry: &CameraGeometry, h: &TargetToReference) -> Option<Vec3> {
+    if !h.matrix.iter().flatten().all(|v| v.is_finite()) {
+        return None;
+    }
+    let f = geometry.focal_px();
+    let pp = geometry.principal_point();
+    let k = [[f, 0.0, pp.x], [0.0, f, pp.y], [0.0, 0.0, 1.0]];
+    let k_inv = [[1.0 / f, 0.0, -pp.x / f], [0.0, 1.0 / f, -pp.y / f], [0.0, 0.0, 1.0]];
+    let r_approx = mat3_mul(&mat3_mul(&k_inv, &h.matrix), &k);
+
+    // Нормируем масштаб по первому столбцу и ортогонализуем по Граму–Шмидту на SO(3).
+    let col0_norm = vec_norm([r_approx[0][0], r_approx[1][0], r_approx[2][0]]);
+    if col0_norm <= 1e-6 {
+        return None;
+    }
+    let scaled: [[f64; 3]; 3] = std::array::from_fn(|row| std::array::from_fn(|col| r_approx[row][col] / col0_norm));
+    let c0 = [scaled[0][0], scaled[1][0], scaled[2][0]];
+    let c1 = [scaled[0][1], scaled[1][1], scaled[2][1]];
+    let n0 = vec_norm(c0);
+    if n0 <= 1e-6 {
+        return None;
+    }
+    let u0 = [c0[0] / n0, c0[1] / n0, c0[2] / n0];
+    let proj = u0[0] * c1[0] + u0[1] * c1[1] + u0[2] * c1[2];
+    let ortho1 = [c1[0] - proj * u0[0], c1[1] - proj * u0[1], c1[2] - proj * u0[2]];
+    let n1 = vec_norm(ortho1);
+    if n1 <= 1e-6 {
+        return None;
+    }
+    let u1 = [ortho1[0] / n1, ortho1[1] / n1, ortho1[2] / n1];
+    let u2 = [
+        u0[1] * u1[2] - u0[2] * u1[1],
+        u0[2] * u1[0] - u0[0] * u1[2],
+        u0[0] * u1[1] - u0[1] * u1[0],
+    ];
+    let r = [[u0[0], u1[0], u2[0]], [u0[1], u1[1], u2[1]], [u0[2], u1[2], u2[2]]];
+    Some(UnitQuat::from_matrix(&r).to_rotation_vector())
+}
+
+#[cfg(test)]
+mod tests {
+    use camera_contract::geometry::SensorOrientation;
+    use camera_contract::ids::LensFacing;
+    use camera_motion::{BufferPoint, CameraGeometrySpec, ClockOffset, GyroAxes, OpticalStabilization};
+
+    use super::*;
+
+    fn test_geometry() -> CameraGeometry {
+        CameraGeometry::new(CameraGeometrySpec {
+            focal_px: 2865.85,
+            principal_point: BufferPoint::new(2040.3, 1515.4),
+            gyro_axes: GyroAxes::derived(SensorOrientation::Degrees90, LensFacing::Back),
+            stabilization: OpticalStabilization::ActiveUnreported,
+            clock_offset: ClockOffset::from_nanos(3_000_000),
+        })
+        .expect("geom")
+    }
+
+    #[test]
+    fn hybrid_model_suppresses_small_high_freq_jitter_but_passes_pan_and_roll() {
+        let geom = test_geometry();
+        let mut model = OisHybridModel::new();
+
+        // Мелкая дрожь ±0.25° по pitch, которую гасит OIS.
+        let tiny_jitter = UnitQuat::from_rotation_vector([0.004, -0.003, 0.01]);
+        let step_hybrid =
+            model.effective_camera_step(OisCompensationMode::HybridWithOis, 16_666_667, tiny_jitter, &geom, None);
+        let v = step_hybrid.to_rotation_vector();
+        assert!(v[0].abs() < 0.001, "ВЧ-дрожь pitch должна гаситься, получили {}", v[0]);
+        assert!(v[1].abs() < 0.001, "ВЧ-дрожь yaw должна гаситься, получили {}", v[1]);
+        assert!((v[2] - 0.01).abs() < 1e-6, "крен z проходит на 100 %");
+
+        // Крупная панорама 5° (> хода линзы) должна пройти дальше.
+        let big_pan = UnitQuat::from_rotation_vector([0.0, 0.09, 0.0]);
+        let step_pan =
+            model.effective_camera_step(OisCompensationMode::HybridWithOis, 33_333_333, big_pan, &geom, None);
+        assert!(step_pan.to_rotation_vector()[1] > 0.07);
+    }
+
+    #[test]
+    fn hybrid_uses_visual_alignment_for_pitch_yaw_and_gyro_for_roll() {
+        let geom = test_geometry();
+        let mut model = OisHybridModel::new();
+        let gyro_step = UnitQuat::from_rotation_vector([0.01, -0.02, 0.05]);
+        // OIS полностью убрал дрожь по картинке (визуальный сдвиг = 0).
+        let step = model.effective_camera_step(
+            OisCompensationMode::HybridWithOis,
+            16_666_667,
+            gyro_step,
+            &geom,
+            Some(&TargetToReference::IDENTITY),
+        );
+        let rot = step.to_rotation_vector();
+        assert!(rot[0].abs() < 1e-6 && rot[1].abs() < 1e-6);
+        assert!((rot[2] - 0.05).abs() < 1e-6);
+    }
+}
