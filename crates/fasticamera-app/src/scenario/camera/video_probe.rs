@@ -477,6 +477,7 @@ impl ProbeRun {
             color_mode: self.config.format.render_color_mode(),
             chain_mode: self.config.chain_mode,
             stab_margin_cells: (self.config.stab_margin_cells[0], self.config.stab_margin_cells[1]),
+            stabilization: None,
         });
         if !delivery.is_delivered() {
             session.abort();

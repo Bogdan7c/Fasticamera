@@ -33,6 +33,7 @@ use crate::vulkan_backend::camera::SubmissionSerial;
 use crate::vulkan_backend::camera::lease::FrameChange;
 use crate::vulkan_backend::camera::pipelines::IspPresentation;
 use crate::vulkan_backend::camera::still::FrameStillParams;
+use crate::vulkan_backend::camera::video_stabilization::{StabilizeIngest, StabilizerFrameMeta};
 
 impl CameraSession {
     /// Решает, что рисовать в этом кадре.
@@ -67,7 +68,32 @@ impl CameraSession {
                 }
             }
             (ViewfinderPoll::NewFrame(lease), ViewfinderPainter::Isp) => {
-                self.prepare_isp_new(lease, serial, color_space, display_logical, now)
+                if self.video_probe.is_stabilizer_active()
+                    && let Some(spec) = self.video_probe.active_chain_spec()
+                {
+                    let framed = self.settings.crop.framed_for(&lease.passport().stream.camera);
+                    let valid_area = lease.passport().stream.valid_area;
+                    let screen_crop_rect = framed.crop.resolve(valid_area).unwrap_or(valid_area);
+                    let meta = StabilizerFrameMeta::from_passport(
+                        lease.passport(),
+                        self.stream_generation,
+                        screen_crop_rect,
+                        spec.target_extent,
+                    );
+                    match self
+                        .video_probe
+                        .ingest_for_stabilization(lease, &meta, &mut self.viewfinder)
+                    {
+                        StabilizeIngest::Buffering => self.prepare_isp_without_new_frame(now, StreamEvent::Quiet),
+                        StabilizeIngest::Ready { lease, warp_grid } => {
+                            self.video_probe.set_current_frame_warp(warp_grid);
+                            self.prepare_isp_new(lease, serial, color_space, display_logical, now)
+                        }
+                    }
+                } else {
+                    self.video_probe.set_current_frame_warp(None);
+                    self.prepare_isp_new(lease, serial, color_space, display_logical, now)
+                }
             }
             (ViewfinderPoll::NewFrame(lease), ViewfinderPainter::DebugMosaic) => self.prepare_mosaic_new(lease, serial),
             (ViewfinderPoll::NoNewFrame, ViewfinderPainter::Isp) => {
@@ -75,6 +101,7 @@ impl CameraSession {
             }
             (ViewfinderPoll::NoNewFrame, ViewfinderPainter::DebugMosaic) => self.prepare_mosaic_redraw(serial),
             (ViewfinderPoll::StreamInactive, _) => {
+                self.video_probe.abort_stabilizer_queue(&mut self.viewfinder);
                 // Следующий кадр — уже другой поток: подсказки и параметры ISP прежнего потока ему
                 // чужие (решение 42), история шумодава стенда V4 его не смешает.
                 self.active_stream_passport = None;
@@ -111,7 +138,7 @@ impl CameraSession {
     // ---- ISP видоискателя ----
 
     /// Новый кадр через ISP: параметры → геометрия → импорт и acquire-fence. Сабмит поглотит кадр.
-    fn prepare_isp_new(
+    pub(super) fn prepare_isp_new(
         &mut self,
         lease: RawFrameLease,
         serial: SubmissionSerial,
@@ -193,9 +220,15 @@ impl CameraSession {
             }
         };
         let preview_plan = if let Some(spec) = self.video_probe.active_chain_spec() {
+            let full_sensor = camera_contract::viewfinder_crop::ViewfinderCrop::FULL_SENSOR;
+            let grid_crop = if self.video_probe.is_stabilizer_active() {
+                &full_sensor
+            } else {
+                &framed.crop
+            };
             match PreviewGridPlan::resolve(
                 stream.valid_area,
-                &framed.crop,
+                grid_crop,
                 stream.sensor_orientation,
                 spec.preview_policy(),
             ) {

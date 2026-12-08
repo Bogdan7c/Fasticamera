@@ -34,6 +34,15 @@ pub enum PreviewResolutionPolicy {
         /// Запас ячеек 2×2 с каждой стороны для стабилизации.
         stab_margin_cells: vk::Extent2D,
     },
+    /// Полное поле сенсора (`4:3`) для видеостабилизации с сеточным варпом (`WarpGrid`, сессия `07`):
+    /// в `4K` даёт `Native1x1` с полным запасом `stab_margin_cells` (вкл. `4096×3072`), в `1080p`/`720p` —
+    /// изотропный `AreaBox` с равными шагами по X и Y, чтобы `360° Horizon Lock` не искажал пропорции.
+    VideoWarp {
+        /// Целевой размер кадра видеокодера в пикселях (чётный, не меньше 4×4).
+        target_extent: vk::Extent2D,
+        /// Запас ячеек 2×2 с каждой стороны вокруг кадра кодера.
+        stab_margin_cells: vk::Extent2D,
+    },
 }
 
 /// Способ получения ячейки превью из сырого кадра сенсора.
@@ -136,6 +145,16 @@ impl PreviewGridPlan {
                 target_extent,
                 stab_margin_cells,
             } => video_crop::resolve_video_crop(
+                valid_area,
+                source_crop,
+                sensor_orientation,
+                target_extent,
+                stab_margin_cells,
+            ),
+            PreviewResolutionPolicy::VideoWarp {
+                target_extent,
+                stab_margin_cells,
+            } => video_crop::resolve_video_warp(
                 valid_area,
                 source_crop,
                 sensor_orientation,

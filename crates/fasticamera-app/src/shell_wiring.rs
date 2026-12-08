@@ -173,6 +173,7 @@ pub fn ensure_installed(
         crate::look_recipe_log::RecipeOrigin::Startup,
         &look.handle.active_recipe(),
     );
+    let active_warp_slot = denoise_runtime.active_warp_slot.clone();
     let (render, render_auto_exposure) = start_render(
         config.render(),
         validation.clone(),
@@ -196,7 +197,8 @@ pub fn ensure_installed(
         config.render().clone(),
         render.control,
     )
-    .with_saturation(SaturationServices::new(diagnostics, lens_shading_for_saturation));
+    .with_saturation(SaturationServices::new(diagnostics, lens_shading_for_saturation))
+    .with_active_warp(active_warp_slot);
     let flash_relay = Arc::clone(&links.flash_relay);
     let camera = start_android_camera(config.camera(), lens_shading, &raw_stream, links);
     // Снимок: настоящая служба, если есть рендер, камера и паспорт телефона; иначе явный запасной фейк.

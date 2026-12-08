@@ -248,6 +248,7 @@ impl VideoProbeAbRunner {
                                 self.probe_cfg.stab_margin_cells[0],
                                 self.probe_cfg.stab_margin_cells[1],
                             ),
+                            stabilization: None,
                         });
                         if !delivery.is_delivered() {
                             session.abort();

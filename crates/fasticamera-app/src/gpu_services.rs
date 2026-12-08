@@ -14,6 +14,7 @@ use std::sync::Arc;
 use gpu_vulkan::validation::ValidationMode;
 use render_loop::config::RenderLoopConfig;
 use render_loop::thread::RenderStatus;
+use render_loop::viewfinder::ActiveWarpGridSlot;
 use serde::Serialize;
 
 use crate::saturation_bench::services::SaturationServices;
@@ -228,6 +229,8 @@ pub struct GpuServices {
     /// GPU-контекст стенда насыщения и карта теней устройства (16a, P4b). По умолчанию — «недоступно»;
     /// настоящее подставляет сборка приложения через [`GpuServices::with_saturation`].
     pub saturation: SaturationServices,
+    /// Общий ящик активной 2D-сетки стабилизации (для обратной проекции тап-фокуса экрана).
+    pub active_warp_slot: ActiveWarpGridSlot,
 }
 
 impl GpuServices {
@@ -245,6 +248,7 @@ impl GpuServices {
             control,
             scenario_claim: Arc::default(),
             saturation: SaturationServices::unavailable("стенд насыщения не подключён к GPU-сервисам"),
+            active_warp_slot: ActiveWarpGridSlot::default(),
         }
     }
 
@@ -252,6 +256,13 @@ impl GpuServices {
     #[must_use]
     pub fn with_saturation(mut self, saturation: SaturationServices) -> Self {
         self.saturation = saturation;
+        self
+    }
+
+    /// Подключает общий ящик активной сетки стабилизации потока рендера.
+    #[must_use]
+    pub fn with_active_warp(mut self, active_warp_slot: ActiveWarpGridSlot) -> Self {
+        self.active_warp_slot = active_warp_slot;
         self
     }
 }

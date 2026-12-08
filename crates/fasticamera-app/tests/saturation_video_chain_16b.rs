@@ -306,3 +306,76 @@ fn video_lut_parity_passes_with_oneplus11_lens_shading() {
         "утечки объектов Vulkan в shaded video_lut_parity"
     );
 }
+
+#[test]
+fn video_stab_07_runs_cleanly_with_warp_and_bit_exact_baseline() {
+    let Some(context) = gpu_context_or_skip() else {
+        return;
+    };
+    let baseline = context.live_objects();
+
+    let entries = group_entries(WorkloadGroup::VideoStab07);
+    assert_eq!(entries.len(), 6);
+    assert!(worst_case_summary_bytes(&entries) <= summary_budget_bytes());
+
+    let summary = run_entries_with(&context, &entries, 120, Box::new(DenoiseStageFactory));
+    assert_eq!(summary.rows.len(), entries.len());
+
+    let mut image_digests = std::collections::HashMap::new();
+    for row in &summary.rows {
+        assert_eq!(
+            row.verdict_word(),
+            "ok",
+            "video_stab_07 строка {} провалилась: verdict={}, violation={:?}, outcome={:?}",
+            row.name,
+            row.verdict_word(),
+            row.violation(),
+            row.outcome,
+        );
+        assert!(matches!(row.outcome, RowOutcome::Measured { .. }), "{}", row.name);
+        assert_eq!(row.extras.pipelines_created_during_run, Some(0), "{}", row.name);
+        let mem = row.extras.gpu_memory.as_ref().expect("gpu_memory");
+        assert!(
+            mem.parts().iter().any(|p| p.label == "video_fast_isp" && p.bytes > 0),
+            "{}: ожидается память video_fast_isp",
+            row.name
+        );
+        if let Some(DigestOutcome::Computed { parts, .. }) = row.digest.as_ref()
+            && let Some(img) = parts.iter().find(|p| p.label == "image")
+        {
+            image_digests.insert(row.name, img.digest.clone());
+        }
+        if let RowOutcome::Measured { ref measurement } = row.outcome {
+            eprintln!(
+                "[video_stab_07] {}: frame_cost_ms={:?}, passes={:?}, pair_gate={:?}",
+                row.name,
+                measurement.frame_cost_ms,
+                measurement
+                    .passes
+                    .iter()
+                    .map(|p| (p.label, p.p95_ms))
+                    .collect::<Vec<_>>(),
+                row.extras.pair_gate,
+            );
+        }
+    }
+
+    // Неварповый эталон и варп с поворотом должны дать разные изображения, а повторный эталон — точное совпадение.
+    assert_ne!(
+        image_digests.get("vs07_4k_isp_only"),
+        image_digests.get("vs07_4k_isp_warp"),
+        "GPU WarpGrid должен менять выходной кадр относительно vs07_4k_isp_only"
+    );
+    assert_eq!(
+        image_digests.get("vs07_4k_isp_only"),
+        image_digests.get("vs07_4k_isp_only_again"),
+        "повторный прогон vs07_4k_isp_only обязан быть BitExact"
+    );
+
+    context.wait_idle().unwrap();
+    assert_eq!(
+        context.live_objects().differences_from(&baseline),
+        Vec::new(),
+        "утечки объектов Vulkan в video_stab_07"
+    );
+}

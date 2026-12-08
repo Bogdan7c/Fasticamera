@@ -68,6 +68,7 @@ pub(super) fn build_standby_request(
             // Тёплая камера никогда не светит: светодиод общий, а её кадры не на экране (14d).
             flash: FlashControl::Off,
             exposure_stamp,
+            optical_stabilization: primary_controls.optical_stabilization,
         },
         source_product,
     )
@@ -150,6 +151,7 @@ mod tests {
             focus: FocusPlan::Continuous { region: None },
             flash: FlashControl::Off,
             exposure_stamp: ExposureStamp::Explicit,
+            optical_stabilization: camera_contract::control::OpticalStabilizationControl::VendorDefault,
         }
     }
 

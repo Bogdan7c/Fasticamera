@@ -26,7 +26,7 @@ const OIS_MAX_STROKE_RAD: f64 = 0.0115;
 const OIS_SPRING_TAU_S: f64 = 0.35;
 
 /// Коэффициент остаточного пропускания ВЧ-дрожи (7 % — по замерам 93 % гашения на CPH2447).
-const OIS_HIGH_FREQ_PASSTHROUGH: f64 = 0.07;
+pub(crate) const OIS_HIGH_FREQ_PASSTHROUGH: f64 = 0.07;
 
 /// Модель разделения движения корпуса (гироскоп) и движения картинки (с учётом OIS).
 #[derive(Debug, Clone)]
@@ -96,16 +96,19 @@ impl OisHybridModel {
                 }
 
                 // Без визуальной подсказки: пружинная модель поглощения мелкой ВЧ-дрожи линзой.
-                // Мелкие колебания в пределах хода `OIS_MAX_STROKE_RAD` гасятся на ~93 %,
-                // а крупные повороты/панорамы насыщают ход линзы и проходят в картинку.
+                // Сохраняем физику смещения картинки: `Δθ_image = Δθ_body - (L_next - L_prev)`,
+                // где `L_prev` затухает к центру по пружине (`L_prev * exp(-dt/τ)`) плюс новая порция
+                // гашения ВЧ-движения, зажатая ходом линзы `±OIS_MAX_STROKE_RAD`.
+                // Когда корпус останавливается, возврат линзы к центру даёт положительную поправку
+                // без накопления постоянного дрейфа.
                 let decay = (-dt_s / OIS_SPRING_TAU_S).exp();
                 let mut effective_xy = [0.0_f64; 2];
                 for axis in 0..2 {
-                    let decayed = self.estimated_lens_offset_rad[axis] * decay;
-                    let spring_back = self.estimated_lens_offset_rad[axis] - decayed;
+                    let prev_offset = self.estimated_lens_offset_rad[axis];
+                    let decayed = prev_offset * decay;
                     let absorbed_budget = (1.0 - OIS_HIGH_FREQ_PASSTHROUGH) * gyro_vec[axis];
                     let next_offset = (decayed + absorbed_budget).clamp(-OIS_MAX_STROKE_RAD, OIS_MAX_STROKE_RAD);
-                    let actually_absorbed = next_offset - self.estimated_lens_offset_rad[axis] + spring_back;
+                    let actually_absorbed = next_offset - prev_offset;
                     self.estimated_lens_offset_rad[axis] = next_offset;
                     effective_xy[axis] = gyro_vec[axis] - actually_absorbed;
                 }
@@ -217,5 +220,50 @@ mod tests {
         let rot = step.to_rotation_vector();
         assert!(rot[0].abs() < 1e-6 && rot[1].abs() < 1e-6);
         assert!((rot[2] - 0.05).abs() < 1e-6);
+    }
+
+    #[test]
+    fn spring_back_recentering_preserves_zero_net_drift_after_turn_and_stop() {
+        let geom = test_geometry();
+        let mut model = OisHybridModel::new();
+        let dt_ns = 16_666_667_i64;
+        let total_turn_rad = 5.0_f64.to_radians();
+        let step_turn = UnitQuat::from_axis_angle([0.0, 1.0, 0.0], total_turn_rad / 10.0);
+
+        let mut net_image_yaw = 0.0_f64;
+        let mut frame_idx = 1_i64;
+        for _ in 0..10 {
+            let eff = model.effective_camera_step(
+                OisCompensationMode::HybridWithOis,
+                frame_idx * dt_ns,
+                step_turn,
+                &geom,
+                None,
+            );
+            net_image_yaw += eff.to_rotation_vector()[1];
+            frame_idx += 1;
+        }
+        // После остановки корпуса линза за ~2 с возвращается к центру: весь поворот обязан дойти до картинки.
+        for _ in 0..150 {
+            let eff = model.effective_camera_step(
+                OisCompensationMode::HybridWithOis,
+                frame_idx * dt_ns,
+                UnitQuat::IDENTITY,
+                &geom,
+                None,
+            );
+            net_image_yaw += eff.to_rotation_vector()[1];
+            frame_idx += 1;
+        }
+        assert!(
+            (net_image_yaw - total_turn_rad).abs() < 0.05_f64.to_radians(),
+            "суммарный поворот картинки {}° не должен терять ход линзы OIS (ожидалось 5.00°)",
+            net_image_yaw.to_degrees()
+        );
+        assert!(
+            model.estimated_lens_offset_rad()[1].abs() < 0.05_f64.to_radians(),
+            "линза должна вернуться в центр после остановки: {}°",
+            model.estimated_lens_offset_rad()[1].to_degrees()
+        );
     }
 }

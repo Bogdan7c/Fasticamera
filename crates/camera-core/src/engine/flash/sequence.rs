@@ -138,6 +138,7 @@ impl CameraEngine {
             flash: FlashControl::Single,
             // Экспозицию кадра со вспышкой посчитала последовательность вспышки, а не цель нашего AE.
             exposure_stamp: ExposureStamp::Explicit,
+            optical_stabilization: applied.controls.optical_stabilization,
         };
         match self.backend.submit_flash_still(applied.intent, &controls, shot) {
             Ok(()) => {

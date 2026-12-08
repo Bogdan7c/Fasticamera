@@ -26,7 +26,7 @@ use camera_contract::frame_passport::{FrameCaptureDetails, FrameSequence, Stream
 use serde::Serialize;
 use shell_contract::sync_fence::GpuWaitFence;
 
-use crate::config::RawFrameStreamConfig;
+use crate::config::{RawFrameStreamConfig, RawFrameStreamConfigError};
 use crate::counters::StreamAccounting;
 use crate::counters::{CameraLossBeforeFrame, CameraLossCounters, RawStreamCounters};
 use crate::lease::RawFrameLease;
@@ -186,6 +186,23 @@ impl RawFrameStream {
     /// Действующая политика видоискателя.
     pub fn viewfinder_pacing(&self) -> ViewfinderPacing {
         self.hub.with_state(|state, _| state.viewfinder.pacing())
+    }
+
+    /// Задаёт число кадров look-ahead для видеостабилизации (`0..=8`).
+    ///
+    /// Вступает в силу со следующего `begin_stream` / перезапуска потока, чтобы `maxImages`
+    /// ридера вмещал буферизованные `RawFrameLease` без копий и без голодания камеры.
+    pub fn set_video_look_ahead_frames(&self, frames: u32) -> Result<(), RawFrameStreamConfigError> {
+        RawFrameStreamConfig::check_video_look_ahead_frames(frames)?;
+        self.hub.with_state(|state, _| {
+            state.config.video_look_ahead_frames = frames;
+        });
+        Ok(())
+    }
+
+    /// Текущий запас кадров look-ahead для видеостабилизации.
+    pub fn video_look_ahead_frames(&self) -> u32 {
+        self.hub.with_state(|state, _| state.config.video_look_ahead_frames)
     }
 }
 

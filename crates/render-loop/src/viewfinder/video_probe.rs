@@ -7,9 +7,14 @@
 //! По умолчанию проба ВЫКЛЮЧЕНА: пока не пришла команда [`VideoProbeCommand::Attach`], поток рендера
 //! не выделяет ресурсов кодера и не добавляет никакой работы к кадрам видоискателя.
 
+use std::sync::{Arc, Mutex};
+
+use camera_contract::geometry::{PixelRect, PixelSize};
 use serde::{Deserialize, Serialize};
 use shell_contract::surface::NativeSurface;
 use shell_contract::video_probe::VideoProbeDropReason;
+use video_contract::{HorizonBehavior, StabilizationMode};
+use video_stabilization::{HorizonLevelingCropPolicy, OisCompensationMode, VideoOrientationHint, WarpGrid};
 
 use super::video_still::VideoStillRequest;
 
@@ -83,6 +88,76 @@ pub enum VideoDenoiseProfile {
     Video4k60,
 }
 
+/// Снимок активной 2D-сетки варпа для точной обратной проекции тап-фокуса (`screen -> sensor`).
+#[derive(Debug, Clone)]
+pub struct ActiveWarpSnapshot {
+    /// Сетка варпа стабилизированного кадра (`video-stabilization`).
+    pub grid: Arc<WarpGrid>,
+    /// Исходный прямоугольник 16:9 в буфере камеры (которым `camera-screen` переводит тап экрана).
+    pub crop_rect: PixelRect,
+    /// Размер активной области сенсора (`StreamPassport::sensor_area`) для нормировки `SensorPoint`.
+    pub active_array_size: PixelSize,
+}
+
+/// Потокобезопасный ящик последней активной сетки стабилизации (`ActiveWarpSnapshot`).
+///
+/// Пишет поток рендера при каждом готовом кадре стабилизатора (или очищает при остановке);
+/// читает UI/порт команд камеры только в момент тапа (`FocusAndExposeAt` / `LockFocusAndExposureAt`).
+#[derive(Debug, Clone, Default)]
+pub struct ActiveWarpGridSlot {
+    inner: Arc<Mutex<Option<ActiveWarpSnapshot>>>,
+}
+
+impl ActiveWarpGridSlot {
+    /// Читает снимок активной сетки (`None`, если стабилизатор выключен или ещё накапливает look-ahead).
+    pub fn snapshot(&self) -> Option<ActiveWarpSnapshot> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Обновляет снимок активной сетки.
+    pub fn set(&self, snapshot: ActiveWarpSnapshot) {
+        *self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(snapshot);
+    }
+
+    /// Сбрасывает активную сетку (остановка/отключение стабилизатора).
+    pub fn clear(&self) {
+        *self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+}
+
+/// Конфигурация живой GPU-стабилизации при подключении видеопотока (`VideoProbeCommand::Attach`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VideoStabilizationAttachConfig {
+    /// Пользовательский режим стабилизации (`Off / Standard / Action / Horizon`).
+    pub mode: StabilizationMode,
+    /// Глубина скользящего окна `look-ahead` (0 для `Off`, по умолчанию 3 для активного режима).
+    pub look_ahead_frames: usize,
+    /// Целевое поведение горизонта (`Disabled / Leveling / Full360Lock`).
+    pub horizon_behavior: HorizonBehavior,
+    /// Учёт оптостаба объектива (`PureGyro` или `HybridWithOis`).
+    pub ois_mode: OisCompensationMode,
+    /// Политика кропа для 4K Horizon Leveling (`NoUpscale` или `FixedScale`).
+    pub horizon_crop_policy: HorizonLevelingCropPolicy,
+    /// Целевая ориентация ролика для верного удержания горизонта в портрете/ландшафте.
+    pub orientation_hint: VideoOrientationHint,
+}
+
+impl Default for VideoStabilizationAttachConfig {
+    fn default() -> Self {
+        Self {
+            mode: StabilizationMode::Off,
+            look_ahead_frames: 0,
+            horizon_behavior: HorizonBehavior::Disabled,
+            ois_mode: OisCompensationMode::PureGyro,
+            horizon_crop_policy: HorizonLevelingCropPolicy::NoUpscale,
+            orientation_hint: VideoOrientationHint::Landscape0,
+        }
+    }
+}
+
 /// Запрос на подключение входной `Surface` аппаратного видеокодера.
 #[derive(Debug)]
 pub struct VideoProbeAttachRequest {
@@ -98,6 +173,8 @@ pub struct VideoProbeAttachRequest {
     pub chain_mode: VideoProbeChainMode,
     /// Запас ячеек `2×2` вокруг кадра кодера для стабилизации внутри `4096×2304` (обычно `(0, 0)` или `(32, 18)`).
     pub stab_margin_cells: (u32, u32),
+    /// Опциональная живая видеостабилизация в `VideoFastIsp` (сессия `video 07`).
+    pub stabilization: Option<VideoStabilizationAttachConfig>,
 }
 
 /// Команда потоку рендера для управления приёмником видеопробы и видеозаписи.
@@ -292,4 +369,14 @@ pub struct VideoProbeSinkDiagnostics {
     pub video_isp_gpu_us_last: Option<u64>,
     /// Текущий режим экранного `View Assist` (`FlatLog` или `Rec709Preview`).
     pub view_assist: VideoViewAssistMode,
+    /// Активна ли живая видеостабилизация (`look-ahead` + `WarpGrid`).
+    pub stabilization_active: bool,
+    /// Сколько кадров сейчас удерживается в `LookAheadQueue`.
+    pub stabilizer_buffered_frames: u32,
+    /// Сколько хвостовых кадров было доиграно через `flush()` при остановке.
+    pub stabilizer_flushed_frames: u64,
+    /// Сколько CPU-копий видеокадра было сделано при стабилизации (строго `0`).
+    pub cpu_video_frame_copies: u64,
+    /// Сколько кадров стабилизатор честно выдал в деградированном безопасном виде (напр. дыра гиро).
+    pub stabilizer_degraded_frames: u64,
 }

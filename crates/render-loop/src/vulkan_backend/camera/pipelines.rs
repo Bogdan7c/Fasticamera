@@ -136,6 +136,8 @@ pub struct NewIspFrame<'a> {
     /// Зеркало изображения этого кадра при показе (фронтальная камера). Запоминается вместе с картинкой:
     /// перекомпоновка без нового кадра зеркалит её так же.
     pub mirror: HorizontalMirror,
+    /// Стабилизационная 2D-сетка варпа для `VideoFastIsp` (при активной стабилизации видео).
+    pub warp_grid: Option<&'a isp_vulkan::video::VideoWarpGrid>,
 }
 
 /// Чем кончилась запись кадра видоискателя.
@@ -275,6 +277,16 @@ impl CameraPipelines {
         self.video_chain.telemetry()
     }
 
+    /// Источник гироскопа/гравитации и профиль движения устройства для живой стабилизации видео.
+    pub(in crate::vulkan_backend::camera) fn motion_source_and_profile(
+        &self,
+    ) -> (
+        Option<std::sync::Arc<dyn shell_contract::motion::MotionSource>>,
+        Option<std::sync::Arc<camera_motion::DeviceMotionProfile>>,
+    ) {
+        (self.mosaic_path.motion_source(), self.mosaic_path.motion_profile())
+    }
+
     /// Синхронизирует живые ресурсы шумодава, политики и гироскопа с действующими настройками.
     pub fn sync_denoise_mode(
         &mut self,
@@ -303,6 +315,14 @@ impl CameraPipelines {
     /// Кольцо живой подписки гироскопа видоискателя (`None`, если шумодав выключен или датчик не запущен).
     pub fn denoise_gyro_ring(&self) -> Option<std::sync::Arc<shell_contract::motion::MotionRing>> {
         self.mosaic_path.denoise_gyro_ring()
+    }
+
+    /// Передаёт внешнее общее кольцо гироскопа шумодаву видоискателя.
+    pub(in crate::vulkan_backend::camera) fn set_external_gyro_ring(
+        &mut self,
+        ring: Option<std::sync::Arc<shell_contract::motion::MotionRing>>,
+    ) {
+        self.mosaic_path.set_external_gyro_ring(ring);
     }
 
     /// Готовит политику, движение и факты шумодава до записи командного буфера кадра.

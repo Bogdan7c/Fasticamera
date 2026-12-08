@@ -19,8 +19,9 @@ use camera_motion::{BufferPoint, CameraGeometry, FrameTiming};
 use video_contract::{DynamicFramingCenter, FramingTrackToggle};
 
 use crate::bounds::SafeUvBounds;
-use crate::config::{GridDimensions, RadialDistortion};
+use crate::config::{GridDimensions, OisCompensationMode, RadialDistortion};
 use crate::gyro_integrator::GyroStreamIntegrator;
+use crate::ois::OIS_HIGH_FREQ_PASSTHROUGH;
 use crate::rotation::{UnitQuat, Vec3};
 
 /// Число итераций фиксированной точки для точного расчёта строки `y_s` под rolling shutter.
@@ -234,6 +235,19 @@ pub struct FrameRollingShutterLut {
 impl FrameRollingShutterLut {
     /// Строит таблицу по показаниям гироскопа на интервале `[строка 0 .. строка rows-1]`.
     pub fn build(integrator: &GyroStreamIntegrator, geometry: &CameraGeometry, timing: &FrameTiming) -> Self {
+        Self::build_for_ois(integrator, geometry, timing, OisCompensationMode::PureGyro)
+    }
+
+    /// Строит таблицу rolling shutter с учётом активного оптостаба [`OisCompensationMode`]:
+    /// в режиме `HybridWithOis` ВЧ-дрожь по `pitch/yaw` во время чтения кадра (~14 мс) гасит линза OIS,
+    /// поэтому по X/Y остаётся лишь остаточное пропускание [`OIS_HIGH_FREQ_PASSTHROUGH`], а крен `Z`
+    /// сохраняется целиком.
+    pub fn build_for_ois(
+        integrator: &GyroStreamIntegrator,
+        geometry: &CameraGeometry,
+        timing: &FrameTiming,
+        ois_mode: OisCompensationMode,
+    ) -> Self {
         let clock = geometry.clock_offset();
         let center_time = timing.center_mid_exposure_nanos(clock);
         let rows_total = f64::from(timing.rows().max(1));
@@ -243,7 +257,18 @@ impl FrameRollingShutterLut {
             let v_frac = (i as f64) / ((RS_TABLE_SAMPLES - 1) as f64);
             let row = v_frac * rows_total;
             let row_time = timing.row_mid_exposure_nanos(row, clock);
-            let q = integrator.camera_rotation_between(axes, center_time, row_time);
+            let q_raw = integrator.camera_rotation_between(axes, center_time, row_time);
+            let q = match ois_mode {
+                OisCompensationMode::PureGyro => q_raw,
+                OisCompensationMode::HybridWithOis => {
+                    let v = q_raw.to_rotation_vector();
+                    UnitQuat::from_rotation_vector([
+                        v[0] * OIS_HIGH_FREQ_PASSTHROUGH,
+                        v[1] * OIS_HIGH_FREQ_PASSTHROUGH,
+                        v[2],
+                    ])
+                }
+            };
             samples.push(q);
         }
         Self { samples }
@@ -487,5 +512,50 @@ mod tests {
         let center_px = grid.map_output_uv_to_buffer_px(0.5, 0.5);
         assert!((center_px.x - 2048.0).abs() < 0.5);
         assert!((center_px.y - 1536.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn hybrid_ois_rs_lut_attenuates_pitch_yaw_and_preserves_roll() {
+        use shell_contract::clock::BoottimeNanos;
+        use shell_contract::motion::{AngularVelocity, GyroSample};
+
+        let geom = CameraGeometry::new(CameraGeometrySpec {
+            focal_px: 2865.85,
+            principal_point: BufferPoint::new(2048.0, 1536.0),
+            gyro_axes: GyroAxes::derived(SensorOrientation::Degrees0, LensFacing::Back),
+            stabilization: OpticalStabilization::ActiveUnreported,
+            clock_offset: ClockOffset::ZERO,
+        })
+        .expect("geom");
+        let timing = FrameTiming::new(FrameTimingParts {
+            exposure_start: SensorTimestamp::from_nanos(10_000_000),
+            exposure: Duration::from_millis(8),
+            readout_skew: Duration::from_millis(14),
+            rows: 3072,
+        })
+        .expect("timing");
+
+        let mut integrator = GyroStreamIntegrator::default();
+        let samples: Vec<GyroSample> = (0..20)
+            .map(|i| GyroSample {
+                time: BoottimeNanos::from_nanos(i * 2_500_000),
+                velocity: AngularVelocity {
+                    x_rad_per_s: 1.0,
+                    y_rad_per_s: 1.0,
+                    z_rad_per_s: -1.0,
+                },
+            })
+            .collect();
+        integrator.ingest_samples(&samples);
+
+        let pure = FrameRollingShutterLut::build_for_ois(&integrator, &geom, &timing, OisCompensationMode::PureGyro);
+        let hybrid =
+            FrameRollingShutterLut::build_for_ois(&integrator, &geom, &timing, OisCompensationMode::HybridWithOis);
+        let v_pure = pure.rotation_at_sensor_v(1.0).to_rotation_vector();
+        let v_hyb = hybrid.rotation_at_sensor_v(1.0).to_rotation_vector();
+
+        assert!(v_hyb[0].abs() < v_pure[0].abs() * 0.15);
+        assert!(v_hyb[1].abs() < v_pure[1].abs() * 0.15);
+        assert!((v_hyb[2] - v_pure[2]).abs() < 1e-6);
     }
 }

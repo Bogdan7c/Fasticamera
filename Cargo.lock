@@ -321,6 +321,7 @@ dependencies = [
  "ui-render-vulkan",
  "video-contract",
  "video-output",
+ "video-stabilization",
 ]
 
 [[package]]
@@ -353,6 +354,7 @@ dependencies = [
  "shell-contract",
  "thiserror",
  "tracing",
+ "video-contract",
 ]
 
 [[package]]
@@ -795,6 +797,8 @@ dependencies = [
  "ui-core",
  "ui-draw",
  "ui-render-vulkan",
+ "video-contract",
+ "video-stabilization",
 ]
 
 [[package]]

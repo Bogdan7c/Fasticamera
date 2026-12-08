@@ -178,6 +178,19 @@ impl ViewfinderDenoisePass {
         self.motion_bridge.gyro_ring()
     }
 
+    /// Передаёт внешнее общее кольцо гироскопа, чтобы не дублировать `ClaimedSensor::Gyro`.
+    pub(super) fn set_external_gyro_ring(&mut self, ring: Option<Arc<shell_contract::motion::MotionRing>>) {
+        self.motion_bridge.set_external_gyro_ring(ring);
+    }
+
+    pub(super) fn motion_source(&self) -> Option<Arc<dyn MotionSource>> {
+        self.motion_bridge.motion_source()
+    }
+
+    pub(super) fn motion_profile(&self) -> Option<Arc<DeviceMotionProfile>> {
+        self.motion_bridge.motion_profile()
+    }
+
     /// Суммарная память GPU, занятая живым и уходящими шумодавами, байт.
     pub(super) fn denoise_memory_bytes(&self) -> u64 {
         let live_bytes = self.live.as_ref().map_or(0, DenoiserSet::total_bytes);

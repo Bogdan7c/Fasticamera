@@ -167,6 +167,7 @@ mod stamp_tests {
             focus: FocusPlan::Continuous { region: None },
             flash: FlashControl::Off,
             exposure_stamp: stamp,
+            optical_stabilization: camera_contract::control::OpticalStabilizationControl::VendorDefault,
         }
     }
 

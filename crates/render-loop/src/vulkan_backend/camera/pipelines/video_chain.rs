@@ -17,11 +17,12 @@ use gpu_vulkan::source_window::{HorizontalMirror, SourceRotation, SourceWindow};
 use gpu_vulkan::storage_image::SampledImageView;
 use isp_vulkan::normalized_plane::{CleanedCellImage, CleanedMosaic, CleanedMosaicStorage};
 use isp_vulkan::quality::QualityError;
-use isp_vulkan::video::{VideoFastIsp, VideoFastIspConfig, VideoRecordWindow, VideoTimingCollect};
+use isp_vulkan::video::{VideoFastIsp, VideoFastIspConfig, VideoRecordWindow, VideoTimingCollect, VideoWarpInput};
 use isp_vulkan::viewfinder::{PreviewResolutionPolicy, ViewfinderError, ViewfinderGeometry};
 
 use super::{FrameTarget, NewIspFrame};
 use crate::viewfinder::VideoDenoiseProfile;
+use crate::vulkan_backend::camera::external_stage::{ExternalStageDiagnostics, ExternalStageExecutor};
 
 /// Порог короткой стороны (пиксели) для распознавания `4K`-цели (3840×2160).
 const UHD_SHORT_SIDE_PX: u32 = 2160;
@@ -29,6 +30,16 @@ const UHD_SHORT_SIDE_PX: u32 = 2160;
 const UHD_LONG_SIDE_PX: u32 = 3840;
 /// Порог частоты кадров для выбора облегчённого режима `Video4k60` (`Temporal-only + InlineAlign`).
 const HIGH_FPS_THRESHOLD: u32 = 50;
+
+/// Режим геометрической выборки в едином видео-ISP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VideoChainWarpMode {
+    /// Штатный быстрый путь без стабилизационного варпа (`PreviewResolutionPolicy::VideoCrop`).
+    #[default]
+    Disabled,
+    /// Стабилизационный варп `WarpGrid` (`PreviewResolutionPolicy::VideoWarp` поверх полного `4:3`).
+    Enabled,
+}
 
 /// Спецификация активной видеоцепочки по запросу кодера.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +50,8 @@ pub struct VideoChainSpec {
     pub fps: u32,
     /// Запас ячеек `2×2` вокруг кадра кодера под стабилизацию в переднем проходе.
     pub stab_margin_cells: vk::Extent2D,
+    /// Активирована ли 2D-сетка стабилизации в `VideoFastIsp`.
+    pub warp_mode: VideoChainWarpMode,
 }
 
 impl VideoChainSpec {
@@ -71,9 +84,15 @@ impl VideoChainSpec {
 
     /// Политика разрешения ячейковой сетки переднего прохода / шумодава.
     pub fn preview_policy(self) -> PreviewResolutionPolicy {
-        PreviewResolutionPolicy::VideoCrop {
-            target_extent: self.target_extent,
-            stab_margin_cells: self.stab_margin_cells,
+        match self.warp_mode {
+            VideoChainWarpMode::Disabled => PreviewResolutionPolicy::VideoCrop {
+                target_extent: self.target_extent,
+                stab_margin_cells: self.stab_margin_cells,
+            },
+            VideoChainWarpMode::Enabled => PreviewResolutionPolicy::VideoWarp {
+                target_extent: self.target_extent,
+                stab_margin_cells: self.stab_margin_cells,
+            },
         }
     }
 }
@@ -101,6 +120,7 @@ struct ActiveVideoChain {
 #[derive(Default)]
 pub(in crate::vulkan_backend::camera) struct VideoChainController {
     active: Option<ActiveVideoChain>,
+    external_stages: ExternalStageExecutor,
     cumulative_rendered: u64,
     last_gpu_us: Option<u64>,
 }
@@ -109,6 +129,18 @@ impl VideoChainController {
     /// Запущена ли единая видеоцепочка `16b`.
     pub(in crate::vulkan_backend::camera) fn is_active(&self) -> bool {
         self.active.is_some()
+    }
+
+    /// Доступ к слотам внешних стадий видеоконвейера (`VA2`).
+    #[allow(dead_code)]
+    pub(in crate::vulkan_backend::camera) fn external_stages_mut(&mut self) -> &mut ExternalStageExecutor {
+        &mut self.external_stages
+    }
+
+    /// Текущая диагностика внешних стадий видеоконвейера (`VA2`).
+    #[allow(dead_code)]
+    pub(in crate::vulkan_backend::camera) fn external_stage_diagnostics(&self) -> &ExternalStageDiagnostics {
+        self.external_stages.diagnostics()
     }
 
     /// Выделяет [`VideoFastIsp`] и заранее компилирует все 4 основы тона под `spec`.
@@ -162,15 +194,20 @@ impl VideoChainController {
         };
 
         let window = resolve_video_record_window(active.spec.target_extent, cell_img, isp_geometry)?;
+        let warp = match input.warp_grid {
+            Some(grid) => VideoWarpInput::Grid(grid),
+            None => VideoWarpInput::None,
+        };
         active
             .isp
-            .record_from_cleaned_mosaic(
+            .record_from_cleaned_mosaic_with_warp(
                 frame.command_buffer,
                 frame.ring_slot,
                 cell_img,
                 input.params,
                 frame.display_color_space,
                 window,
+                warp,
             )
             .map_err(map_quality_error)?;
 

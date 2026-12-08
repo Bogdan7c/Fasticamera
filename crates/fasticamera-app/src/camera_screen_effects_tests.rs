@@ -645,3 +645,93 @@ fn lens_effect_does_not_touch_other_counters() {
     assert_eq!(counters.framing, FramingCounters::default());
     assert_eq!(counters.haptics, HapticCounters::default());
 }
+
+#[test]
+fn tap_focus_inversion_maps_rotated_stabilized_point_to_true_sensor_pixel() {
+    use camera_contract::geometry::{PixelRect, PixelSize};
+    use camera_motion::{
+        BufferPoint, CameraGeometry, CameraGeometrySpec, ClockOffset, FrameTiming, FrameTimingParts, GyroAxes,
+        OpticalStabilization,
+    };
+    use render_loop::viewfinder::ActiveWarpSnapshot;
+    use std::time::Duration;
+    use video_stabilization::{
+        FrameRollingShutterLut, GridDimensions, RadialDistortion, UnitQuat, WarpBuildParams, build_warp_grid,
+    };
+
+    let valid_area = PixelRect {
+        left: 0,
+        top: 0,
+        size: PixelSize::new(4096, 3072),
+    };
+    let active_array_size = PixelSize::new(4096, 3072);
+    let crop_rect = PixelRect {
+        left: 0,
+        top: 384,
+        size: PixelSize::new(4096, 2304),
+    };
+    let geom = CameraGeometry::new(CameraGeometrySpec {
+        focal_px: 3400.0,
+        principal_point: BufferPoint::new(2048.0, 1536.0),
+        gyro_axes: GyroAxes::derived(
+            camera_contract::geometry::SensorOrientation::Degrees90,
+            LensFacing::Back,
+        ),
+        stabilization: OpticalStabilization::Absent,
+        clock_offset: ClockOffset::ZERO,
+    })
+    .unwrap();
+    let timing = FrameTiming::new(FrameTimingParts {
+        exposure_start: camera_contract::capture_result::SensorTimestamp::from_nanos(1_000_000),
+        exposure: Duration::from_millis(4),
+        readout_skew: Duration::ZERO,
+        rows: 3072,
+    })
+    .unwrap();
+
+    // Поворачиваем виртуальную камеру на 90° вокруг оптической оси (как в 360° Horizon Lock).
+    let corr_90 = UnitQuat::from_axis_angle([0.0, 0.0, 1.0], std::f64::consts::FRAC_PI_2);
+    let rs_lut = FrameRollingShutterLut::identity(3072);
+    let grid = build_warp_grid(
+        &WarpBuildParams {
+            grid: GridDimensions { cols: 17, rows: 17 },
+            valid_area,
+            output_extent: PixelSize::new(1920, 1080),
+            geometry: &geom,
+            distortion: RadialDistortion::None,
+            timing: &timing,
+            camera_correction: corr_90,
+            total_crop_scale: 2.3,
+            framing: Default::default(),
+            applied_roll_deg: 90.0,
+            applied_auto_zoom: 1.0,
+            boundary_clamped: false,
+        },
+        &rs_lut,
+    );
+    let expected = grid.map_output_uv_to_buffer_px(0.25, 0.75);
+    let snap = ActiveWarpSnapshot {
+        grid: Arc::new(grid),
+        crop_rect,
+        active_array_size,
+    };
+
+    // Тап на выходе (0.25, 0.75) поступает от `camera-screen` как нормализованная точка в `crop_rect`.
+    let tap_x = ((crop_rect.left as f64) + 0.25 * (crop_rect.size.width as f64)) / (active_array_size.width as f64);
+    let tap_y = ((crop_rect.top as f64) + 0.75 * (crop_rect.size.height as f64)) / (active_array_size.height as f64);
+    let tap = SensorPoint::new(tap_x as f32, tap_y as f32).unwrap();
+    let inverted = crate::camera_screen_effects::invert_sensor_point_through_warp(tap, &snap);
+
+    let got_x = f64::from(inverted.x()) * (active_array_size.width as f64);
+    let got_y = f64::from(inverted.y()) * (active_array_size.height as f64);
+    assert!(
+        (got_x - expected.x).abs() < 1.0,
+        "x: got={got_x}, expected={}",
+        expected.x
+    );
+    assert!(
+        (got_y - expected.y).abs() < 1.0,
+        "y: got={got_y}, expected={}",
+        expected.y
+    );
+}

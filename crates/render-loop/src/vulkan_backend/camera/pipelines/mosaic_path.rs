@@ -117,6 +117,18 @@ impl MosaicPathState {
         self.denoise.gyro_ring()
     }
 
+    pub(super) fn set_external_gyro_ring(&mut self, ring: Option<std::sync::Arc<shell_contract::motion::MotionRing>>) {
+        self.denoise.set_external_gyro_ring(ring);
+    }
+
+    pub(super) fn motion_source(&self) -> Option<std::sync::Arc<dyn shell_contract::motion::MotionSource>> {
+        self.denoise.motion_source()
+    }
+
+    pub(super) fn motion_profile(&self) -> Option<std::sync::Arc<camera_motion::DeviceMotionProfile>> {
+        self.denoise.motion_profile()
+    }
+
     #[allow(
         clippy::too_many_arguments,
         reason = "готовит политику, движение и факты шумодава до записи кадра"
@@ -461,6 +473,7 @@ mod tests {
                         frame_number: 1,
                         show: ShowFrameAs::Live,
                         mirror: HorizontalMirror::Off,
+                        warp_grid: None,
                     },
                     None,
                     None,
@@ -517,6 +530,7 @@ mod tests {
                         frame_number: 2,
                         show: ShowFrameAs::Live,
                         mirror: HorizontalMirror::Off,
+                        warp_grid: None,
                     },
                     None,
                     None,

@@ -211,6 +211,7 @@ fn video_probe_delivers_exact_sensor_timestamps_and_detaches_cleanly() {
             fps: 30,
             chain_mode: VideoProbeChainMode::LegacyViewfinderUpscale,
             stab_margin_cells: (0, 0),
+            stabilization: None,
         }));
     assert_eq!(attach, VideoProbeCommandOutcome::Applied);
 
@@ -224,6 +225,7 @@ fn video_probe_delivers_exact_sensor_timestamps_and_detaches_cleanly() {
             fps: 30,
             chain_mode: VideoProbeChainMode::LegacyViewfinderUpscale,
             stab_margin_cells: (0, 0),
+            stabilization: None,
         }));
     assert_eq!(second, VideoProbeCommandOutcome::AlreadyAttached);
 
@@ -408,6 +410,7 @@ fn video_probe_pause_resume_shifts_timestamps_monotonically_without_drops() {
                 fps: 30,
                 chain_mode: VideoProbeChainMode::LegacyViewfinderUpscale,
                 stab_margin_cells: (0, 0),
+                stabilization: None,
             })),
         VideoProbeCommandOutcome::Applied
     );
@@ -479,6 +482,7 @@ fn video_still_capture_produces_jpeg_rgba_and_heif_without_video_drops() {
                 fps: 30,
                 chain_mode: VideoProbeChainMode::LegacyViewfinderUpscale,
                 stab_margin_cells: (0, 0),
+                stabilization: None,
             })),
         VideoProbeCommandOutcome::Applied
     );

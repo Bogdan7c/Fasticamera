@@ -99,6 +99,7 @@ impl CameraEngine {
             CameraCommand::SetVideoRecordingActivity { activity } => {
                 self.decide_set_video_recording_activity(*activity)
             }
+            CameraCommand::SetOpticalStabilization { control } => self.decide_set_optical_stabilization(*control),
             CameraCommand::Close => self.decide_close(),
             CameraCommand::EnterBackground => self.decide_enter_background(),
             CameraCommand::EnterForeground => self.decide_enter_foreground(),
@@ -124,6 +125,7 @@ impl CameraEngine {
             | CameraCommand::SetVideoAutoLowLightFps { .. }
             | CameraCommand::SetVideoTorchMode { .. }
             | CameraCommand::SetVideoRecordingActivity { .. }
+            | CameraCommand::SetOpticalStabilization { .. }
             | CameraCommand::SetWhiteResumeRule { .. }
             | CameraCommand::SetWhiteFollowSpeed { .. }
             | CameraCommand::SetWhiteFollowPause { .. } => true,
@@ -291,9 +293,9 @@ impl CameraEngine {
             CameraCommand::SetPhotoAutoMaxShutter { .. } => self.apply_photo_auto_max_shutter(now),
             CameraCommand::SetExposurePause { .. } => self.apply_exposure_pause(now),
             CameraCommand::SetVideoAutoLowLightFps { .. } => self.apply_video_auto_low_light_fps(now),
-            CameraCommand::SetVideoTorchMode { .. } | CameraCommand::SetVideoRecordingActivity { .. } => {
-                self.reconcile(now)
-            }
+            CameraCommand::SetVideoTorchMode { .. }
+            | CameraCommand::SetVideoRecordingActivity { .. }
+            | CameraCommand::SetOpticalStabilization { .. } => self.reconcile(now),
             CameraCommand::Close => self.apply_close(),
             CameraCommand::EnterBackground => self.apply_enter_background(),
             CameraCommand::EnterForeground => self.apply_enter_foreground(now),

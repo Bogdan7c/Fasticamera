@@ -85,6 +85,7 @@ pub fn parse_denoise_runtime(
             motion_profile: Some(motion_profile),
             motion_source,
             policy_config: Default::default(),
+            active_warp_slot: Default::default(),
         })
     } else {
         tracing::info!(
@@ -101,6 +102,7 @@ pub fn parse_denoise_runtime(
             motion_profile: None,
             motion_source,
             policy_config: Default::default(),
+            active_warp_slot: Default::default(),
         })
     }
 }

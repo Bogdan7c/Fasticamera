@@ -10,7 +10,7 @@
 //! он не влияет никогда (решения 8, 62), а белую ведёт владелец белого, картинку красит поток рендера (решение 64).
 
 use camera_contract::capabilities::{CameraCapabilities, FocusCapability};
-use camera_contract::control::CaptureIntent;
+use camera_contract::control::{CaptureIntent, OpticalStabilizationControl};
 use camera_contract::flash::FlashControl;
 use camera_contract::stream::TargetFrameRate;
 use camera_contract::three_a::{
@@ -98,8 +98,9 @@ pub fn controls_entries(
     out.push_byte(tags::AWB_MODE, tags::AWB_MODE_AUTO);
     exposure_entries(context, &controls.exposure, &mut out);
     focus_entries(context, &controls.focus, &mut out);
-    // Вспышка — до триггера: триггер остаётся единственной добавкой в хвосте запроса.
+    // Вспышка и OIS — до триггера: триггер остаётся единственной добавкой в хвосте запроса.
     flash_entries(context, controls.flash, &mut out);
+    optical_stabilization_entries(context, controls.optical_stabilization, &mut out);
     trigger_entries(context, trigger, &mut out);
     out
 }
@@ -337,6 +338,29 @@ fn flash_entries(context: &ControlsContext<'_>, flash: FlashControl, out: &mut C
         FlashControl::Single => tags::FLASH_MODE_SINGLE,
     };
     out.push_byte(tags::FLASH_MODE, code);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Оптическая стабилизация объектива (сессия video 07)
+// ---------------------------------------------------------------------------------------------
+
+fn optical_stabilization_entries(
+    context: &ControlsContext<'_>,
+    control: OpticalStabilizationControl,
+    out: &mut ControlsEntries,
+) {
+    let mode = match control {
+        OpticalStabilizationControl::VendorDefault => return,
+        OpticalStabilizationControl::Off => tags::LENS_OPTICAL_STABILIZATION_MODE_OFF,
+        OpticalStabilizationControl::On => tags::LENS_OPTICAL_STABILIZATION_MODE_ON,
+    };
+    if context.camera.focus == FocusCapability::Fixed {
+        // Фиксированный объектив (например, фронтальная камера) OIS не имеет: тег не пишем.
+        return;
+    }
+    // Не фильтруем по статическому `availableOpticalStabilization`: OnePlus 11 HAL
+    // статически заявляет `[0]`, хотя оба режима (0 и 1) реально работают на `cam2` (`00.md`).
+    out.push_byte(tags::LENS_OPTICAL_STABILIZATION_MODE, mode);
 }
 
 fn saturating_i32(value: u32) -> i32 {

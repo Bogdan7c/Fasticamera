@@ -24,6 +24,7 @@ pub(super) fn create_camera_painter(
 ) -> Result<Painter, AttachError> {
     let mut denoise_runtime = camera.denoise_runtime;
     denoise_runtime.policy_config = config.viewfinder.denoise.policy_thresholds;
+    let active_warp_slot = denoise_runtime.active_warp_slot.clone();
     let mut pipelines = CameraPipelines::new(
         context,
         info,
@@ -53,7 +54,7 @@ pub(super) fn create_camera_painter(
         .take()
         .unwrap_or_else(|| ViewfinderStats::new(camera.gpu_time_window_frames));
     let headroom_mode = camera.settings.headroom;
-    let session = CameraSession::new(
+    let mut session = CameraSession::new(
         context,
         CameraSessionParts {
             frames: Arc::clone(&camera.feed.frames),
@@ -84,6 +85,7 @@ pub(super) fn create_camera_painter(
             reason: error.to_string(),
         })
     })?;
+    session.attach_active_warp_slot(active_warp_slot);
     Ok(Painter::Camera {
         pipelines: Box::new(pipelines),
         session: Box::new(session),
@@ -121,11 +123,12 @@ impl super::AttachedDisplay {
                         request.chain_mode,
                         request.fps,
                         request.stab_margin_cells,
+                        request.stabilization,
                     ),
                     Err(outcome) => outcome,
                 }
             }
-            crate::viewfinder::VideoProbeCommand::Detach => session.detach_video_probe(&chain.target, pipelines),
+            crate::viewfinder::VideoProbeCommand::Detach => session.detach_video_probe(&mut chain.target, pipelines),
             crate::viewfinder::VideoProbeCommand::Pause => session.pause_video_probe(),
             crate::viewfinder::VideoProbeCommand::Resume { paused_offset_ns } => {
                 session.resume_video_probe(paused_offset_ns)
@@ -170,7 +173,7 @@ impl super::AttachedDisplay {
             let _ = sink.detach();
             return crate::viewfinder::VideoProbeCommandOutcome::Unsupported;
         };
-        session.attach_video_probe_sink(pipelines, sink, chain_mode, fps, stab_margin_cells)
+        session.attach_video_probe_sink(pipelines, sink, chain_mode, fps, stab_margin_cells, None)
     }
 
     /// Читает выход единого видео-ISP `16b` (`VideoOutputImage`) для тестовой проверки паритета.

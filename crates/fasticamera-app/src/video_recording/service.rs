@@ -4,11 +4,15 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use camera_contract::control::OpticalStabilizationControl;
 use camera_contract::flash::VideoRecordingActivity;
-use camera_core::CameraHandle;
+use camera_contract::stream::StreamMode;
+use camera_contract::three_a::ThreeAProfile;
+use camera_core::{CameraHandle, CameraState};
 use render_loop::thread::RenderStatus;
 use render_loop::viewfinder::{
-    VideoProbeAttachRequest, VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand, VideoViewAssistMode,
+    VideoProbeAttachRequest, VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand,
+    VideoStabilizationAttachConfig, VideoViewAssistMode,
 };
 use shell_contract::audio_capture::AudioCaptureService;
 use shell_contract::commands::ShellCommands;
@@ -26,17 +30,29 @@ use video_output::{
     CoordinatorAction, CoordinatorError, CoordinatorPhase, PauseOutcome, SavedRecording, VideoEncoderPort,
     VideoRecordingCoordinator,
 };
+use video_stabilization::{OisCompensationMode, VideoOrientationHint};
 
 use super::audio_pipeline::AudioPipelineSummary;
 use super::encoder_port::{DEFAULT_HDR_PEAK_NITS, ShellLifecycleGuard, ShellVideoEncoderPort};
 use super::lifecycle::VideoInterruptSignal;
+use super::stabilization::VideoStabilizationPlan;
 use super::still_worker::{
     VideoStillCaptureOutcome, VideoStillFormatChoice, VideoStillPlatformServices, start_video_still,
 };
 use crate::gpu_services::{RenderObservation, RenderStatusSource};
 use crate::viewfinder_control::{ControlDelivery, RenderControl};
+use crate::viewfinder_pacing_control::VideoLookAheadControl;
 
 const RENDER_DETACH_TIMEOUT: Duration = Duration::from_secs(3);
+const READOUT_SWITCH_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Что нужно вернуть в исходное состояние после `Detach` или при откате неудавшегося `Attach`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ActiveStabilizationRestore {
+    restore_look_ahead: bool,
+    restore_ois: bool,
+    previous_stream_mode: Option<StreamMode>,
+}
 
 /// Итог остановки записи через [`ProductVideoRecorder`].
 #[derive(Debug, Clone, PartialEq)]
@@ -55,6 +71,10 @@ pub struct ProductVideoRecorder {
     coordinator: VideoRecordingCoordinator,
     render: Arc<dyn RenderControl>,
     camera: Option<CameraHandle>,
+    look_ahead_control: Option<Arc<dyn VideoLookAheadControl>>,
+    ois_mode: OisCompensationMode,
+    active_stab_restore: Option<ActiveStabilizationRestore>,
+    previous_three_a_profile: Option<ThreeAProfile>,
     shutter_sound: Arc<dyn ShutterSoundService>,
     still_services: Option<VideoStillPlatformServices>,
     interrupt_signal: VideoInterruptSignal,
@@ -80,6 +100,11 @@ impl ProductVideoRecorder {
             coordinator,
             render,
             camera: None,
+            look_ahead_control: None,
+            // Решение A3: по умолчанию на основной задней камере включён гибридный OIS + гироскоп.
+            ois_mode: OisCompensationMode::HybridWithOis,
+            active_stab_restore: None,
+            previous_three_a_profile: None,
             shutter_sound,
             still_services: None,
             interrupt_signal: VideoInterruptSignal::new(),
@@ -92,6 +117,25 @@ impl ProductVideoRecorder {
     pub fn with_camera(mut self, camera: CameraHandle) -> Self {
         self.camera = Some(camera);
         self
+    }
+
+    /// Подключает управление запасом кадров `look-ahead` пула `RawFrameStream`.
+    #[must_use]
+    pub fn with_look_ahead_control(mut self, control: Arc<dyn VideoLookAheadControl>) -> Self {
+        self.look_ahead_control = Some(control);
+        self
+    }
+
+    /// Задаёт режим учёта OIS при активной стабилизации (`HybridWithOis` или `PureGyro`).
+    #[must_use]
+    pub fn with_ois_mode(mut self, ois_mode: OisCompensationMode) -> Self {
+        self.ois_mode = ois_mode;
+        self
+    }
+
+    /// Меняет режим учёта OIS перед следующим запуском записи.
+    pub fn set_ois_mode(&mut self, ois_mode: OisCompensationMode) {
+        self.ois_mode = ois_mode;
     }
 
     #[must_use]
@@ -232,7 +276,15 @@ impl ProductVideoRecorder {
         };
         if let Some(camera) = &self.camera {
             let _ = camera.set_video_recording_activity(VideoRecordingActivity::Active);
+            let prev_profile = camera.status().three_a.profile;
+            // Видео-профиль 3A ограничивает выдержку длительностью кадра (`1/60 с` @ 60 fps),
+            // не давая автоэкспозиции ронять частоту до 20 к/с и мазать кадры.
+            if prev_profile != ThreeAProfile::Video && camera.set_three_a_profile(ThreeAProfile::Video).is_ok() {
+                self.previous_three_a_profile = Some(prev_profile);
+            }
         }
+        let orientation_hint = VideoOrientationHint::from_degrees_cw(orientation_hint_degrees);
+        let (stabilization, stab_margin_cells) = self.prepare_stabilization(profile, orientation_hint);
 
         let (width, height) = profile.resolution.dimensions();
         let color_mode = match profile.color {
@@ -251,9 +303,12 @@ impl ProductVideoRecorder {
                 color_mode,
                 fps: profile.capture_fps.as_u32(),
                 chain_mode,
-                stab_margin_cells: (0, 0),
+                stab_margin_cells,
+                stabilization,
             }));
         if !matches!(delivery, ControlDelivery::Delivered) {
+            self.restore_stabilization();
+            self.restore_three_a_profile();
             let _ = self.coordinator.finalize_after_render_detach(
                 VideoStopReason::CameraStreamError {
                     detail: format!("поток рендера не принял поверхность кодера: {delivery:?}"),
@@ -361,6 +416,10 @@ impl ProductVideoRecorder {
             wait_for_render_detach(render_status_source, cmds_before, RENDER_DETACH_TIMEOUT);
         }
         self.active_extent = None;
+        // Сброс look-ahead, OIS, 3A-профиля и прежнего readout выполняется СТРОГО ПОСЛЕ Detach, когда
+        // очередь look-ahead уже дослала хвост кадров и вернула все RawFrameLease в пул.
+        self.restore_stabilization();
+        self.restore_three_a_profile();
         if let Some(camera) = &self.camera {
             let _ = camera.set_video_recording_activity(VideoRecordingActivity::Inactive);
         }
@@ -387,6 +446,89 @@ impl ProductVideoRecorder {
             }),
         };
         Ok(outcome)
+    }
+
+    fn prepare_stabilization(
+        &mut self,
+        profile: &ResolvedVideoProfile,
+        orientation_hint: VideoOrientationHint,
+    ) -> (Option<VideoStabilizationAttachConfig>, (u32, u32)) {
+        let plan = VideoStabilizationPlan::from_profile(profile, self.ois_mode, orientation_hint);
+        let Some(attach) = plan.attach else {
+            return (None, plan.stab_margin_cells);
+        };
+
+        let mut restore_look_ahead = false;
+        if plan.look_ahead_frames > 0
+            && let Some(control) = &self.look_ahead_control
+            && control.set_video_look_ahead_frames(plan.look_ahead_frames).is_ok()
+        {
+            restore_look_ahead = true;
+        }
+
+        let mut restore_ois = false;
+        let mut previous_stream_mode = None;
+        if let Some(camera) = &self.camera {
+            // При активной стабилизации запрашиваем считывание 4:3 (4096×3072@60) ради максимального
+            // вертикального запаса под поворот/компенсацию наклона без апскейла.
+            if let Some(target_readout) = plan.preferred_readout
+                && let CameraState::Streaming { stream } = camera.status().state
+                && stream.stream.readout != target_readout
+            {
+                let prev_mode = StreamMode {
+                    raw_format: stream.stream.raw_format,
+                    readout: stream.stream.readout,
+                    frame_rate: stream.stream.frame_rate,
+                };
+                let target_mode = StreamMode {
+                    readout: target_readout,
+                    ..prev_mode
+                };
+                if camera.configure(target_mode).is_ok() {
+                    previous_stream_mode = Some(prev_mode);
+                    let _ = camera.wait_until_status(READOUT_SWITCH_TIMEOUT, |s| {
+                        matches!(&s.state, CameraState::Streaming { stream } if stream.stream.readout == target_readout)
+                    });
+                }
+            }
+            if camera.set_optical_stabilization(plan.optical_stabilization).is_ok() {
+                restore_ois = true;
+            }
+        }
+
+        self.active_stab_restore = Some(ActiveStabilizationRestore {
+            restore_look_ahead,
+            restore_ois,
+            previous_stream_mode,
+        });
+        (Some(attach), plan.stab_margin_cells)
+    }
+
+    fn restore_stabilization(&mut self) {
+        let Some(restore) = self.active_stab_restore.take() else {
+            return;
+        };
+        if restore.restore_look_ahead
+            && let Some(control) = &self.look_ahead_control
+        {
+            let _ = control.set_video_look_ahead_frames(0);
+        }
+        if let Some(camera) = &self.camera {
+            if restore.restore_ois {
+                let _ = camera.set_optical_stabilization(OpticalStabilizationControl::VendorDefault);
+            }
+            if let Some(prev_mode) = restore.previous_stream_mode {
+                let _ = camera.configure(prev_mode);
+            }
+        }
+    }
+
+    fn restore_three_a_profile(&mut self) {
+        if let Some(prev_profile) = self.previous_three_a_profile.take()
+            && let Some(camera) = &self.camera
+        {
+            let _ = camera.set_three_a_profile(prev_profile);
+        }
     }
 }
 

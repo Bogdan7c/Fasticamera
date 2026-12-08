@@ -3,7 +3,8 @@
 use camera_contract::auto_exposure::ExposureTrackingPause;
 use camera_contract::catalog::TargetUnavailable;
 use camera_contract::control::{
-    CaptureIntent, ExposureBias, ExposureTime, ManualControl, ManualExposureAdjustment, WhiteBalanceSetting,
+    CaptureIntent, ExposureBias, ExposureTime, ManualControl, ManualExposureAdjustment, OpticalStabilizationControl,
+    WhiteBalanceSetting,
 };
 use camera_contract::flash::{FlashShotId, VideoRecordingActivity, VideoTorchMode};
 use camera_contract::ids::{CameraTarget, LensRole};
@@ -172,6 +173,10 @@ pub enum CameraCommand {
     SetVideoRecordingActivity {
         activity: VideoRecordingActivity,
     },
+    /// Явное управление OIS объектива (`VendorDefault` / `Off` / `On`, сессия `video 07`).
+    SetOpticalStabilization {
+        control: OpticalStabilizationControl,
+    },
     /// Камера не нужна: закрыть и забыть желаемое.
     Close,
     /// Приложение ушло с переднего плана: отпустить камеру, желаемое сохранить.
@@ -212,6 +217,7 @@ impl CameraCommand {
             CameraCommand::SetVideoAutoLowLightFps { .. } => "set_video_auto_low_light_fps",
             CameraCommand::SetVideoTorchMode { .. } => "set_video_torch_mode",
             CameraCommand::SetVideoRecordingActivity { .. } => "set_video_recording_activity",
+            CameraCommand::SetOpticalStabilization { .. } => "set_optical_stabilization",
             CameraCommand::Close => "close",
             CameraCommand::EnterBackground => "enter_background",
             CameraCommand::EnterForeground => "enter_foreground",

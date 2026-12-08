@@ -10,6 +10,7 @@ use camera_motion::GyroAxes;
 use shell_contract::gravity::GravitySample;
 use video_contract::HorizonBehavior;
 
+use crate::config::VideoOrientationHint;
 use crate::rotation::{UnitQuat, Vec3, vec_dot, vec_norm, vec_normalize, vec_scale};
 
 /// Номинальное ускорение свободного падения, м/с².
@@ -151,15 +152,18 @@ pub struct HorizonRollDecision {
 
 /// Вычисляет угол крена кадра и требуемую поправку вокруг оси `z` камеры.
 ///
-/// В осях буфера камеры (`x` вправо, `y` вниз, `z` вперёд) «прямой» вертикали соответствует
-/// `u_cam = (0, -1, 0)`. Если камера повёрнута на крен `roll` по часовой стрелке вокруг `+z`,
-/// то «вверх» в плоскости кадра равен `(-sin(roll), -cos(roll))`, откуда `roll = atan2(-u_x, -u_y)`.
-/// Чтобы вернуть горизонт в горизонталь, требуется поворот `R_corr` вокруг `+z` на `-roll`
+/// В альбомной ориентации (`Landscape0`) в осях буфера камеры (`x` вправо, `y` вниз, `z` вперёд)
+/// прямой вертикали соответствует `target_up = (0, -1)`. В портрете (`Portrait90`, когда MP4
+/// получает метатег `rotation = 90°` по часовой) «верх для зрителя» лежит вдоль `-X` буфера:
+/// `target_up = (-1, 0)`. Если кадр завален по часовой на `roll`, то вектор мира
+/// `up_cam = R_z(-roll) · target_up`, откуда `roll = atan2(t_y·u_x - t_x·u_y, t_x·u_x + t_y·u_y)`.
+/// Чтобы вернуть горизонт к `target_up`, требуется поворот `R_corr = R_z(-roll)`
 /// (с учётом затухания в зените и предела `max_leveling_roll_rad` для `4K Leveling`).
 pub fn compute_horizon_roll_decision(
     behavior: HorizonBehavior,
     world_up_in_device: Option<Vec3>,
     axes: &GyroAxes,
+    orientation: VideoOrientationHint,
     max_leveling_roll_rad: f64,
 ) -> HorizonRollDecision {
     let (Some(up_dev), false) = (world_up_in_device, matches!(behavior, HorizonBehavior::Disabled)) else {
@@ -182,7 +186,10 @@ pub fn compute_horizon_roll_decision(
 
     // Вес затухания при съёмке строго вертикально вверх/вниз (сингулярность азимута).
     let zenith_weight = smoothstep(ZENITH_LOW_SIN, ZENITH_HIGH_SIN, horiz_norm);
-    let measured_roll_rad = (-up_cam[0]).atan2(-up_cam[1]);
+    let [tx, ty] = orientation.target_up_in_buffer();
+    let cos_roll = tx * up_cam[0] + ty * up_cam[1];
+    let sin_roll = ty * up_cam[0] - tx * up_cam[1];
+    let measured_roll_rad = sin_roll.atan2(cos_roll);
 
     match behavior {
         HorizonBehavior::Disabled => HorizonRollDecision {
@@ -290,14 +297,26 @@ mod tests {
         let mut tracker = HorizonTracker::new();
         let initial_g = gravity(0, 9.81, 0.0, 0.0);
         let up0 = tracker.update(0, UnitQuat::IDENTITY, Some(initial_g)).expect("init");
-        let decision0 = compute_horizon_roll_decision(HorizonBehavior::Full360Lock, Some(up0), &axes, 0.6);
+        let decision0 = compute_horizon_roll_decision(
+            HorizonBehavior::Full360Lock,
+            Some(up0),
+            &axes,
+            VideoOrientationHint::Landscape0,
+            0.6,
+        );
         assert!(decision0.measured_roll_rad.abs() < 1e-6, "ландшафт = 0°: {decision0:?}");
 
         // Поворачиваем корпус вокруг оси камеры +z (= -z устройства) на 135°.
         let angle = 135.0_f64.to_radians();
         let delta_dev = UnitQuat::from_axis_angle([0.0, 0.0, -1.0], angle);
         let up1 = tracker.update(16_666_667, delta_dev, None).expect("gyro track");
-        let decision1 = compute_horizon_roll_decision(HorizonBehavior::Full360Lock, Some(up1), &axes, 0.6);
+        let decision1 = compute_horizon_roll_decision(
+            HorizonBehavior::Full360Lock,
+            Some(up1),
+            &axes,
+            VideoOrientationHint::Landscape0,
+            0.6,
+        );
         assert!(
             (decision1.measured_roll_rad + decision1.correction_roll_rad).abs() < 1e-6,
             "крен должен полностью компенсироваться: {decision1:?}"
@@ -324,13 +343,25 @@ mod tests {
 
         let tilt_25 = 25.0_f64.to_radians();
         let up_25 = [tilt_25.cos(), tilt_25.sin(), 0.0];
-        let d25 = compute_horizon_roll_decision(HorizonBehavior::Leveling, Some(up_25), &axes, max_roll);
+        let d25 = compute_horizon_roll_decision(
+            HorizonBehavior::Leveling,
+            Some(up_25),
+            &axes,
+            VideoOrientationHint::Landscape0,
+            max_roll,
+        );
         let residual_25 = (d25.measured_roll_rad + d25.correction_roll_rad).abs().to_degrees();
         assert!(residual_25 < 0.05, "на 25° ошибка {residual_25}° > 0.05°");
 
         let tilt_90 = 90.0_f64.to_radians();
         let up_90 = [tilt_90.cos(), tilt_90.sin(), 0.0];
-        let d90 = compute_horizon_roll_decision(HorizonBehavior::Leveling, Some(up_90), &axes, max_roll);
+        let d90 = compute_horizon_roll_decision(
+            HorizonBehavior::Leveling,
+            Some(up_90),
+            &axes,
+            VideoOrientationHint::Landscape0,
+            max_roll,
+        );
         assert!(d90.clamped);
         assert!(d90.correction_roll_rad.abs() <= max_roll + 1e-6);
     }
@@ -348,5 +379,96 @@ mod tests {
             )
             .expect("up");
         assert!((up[0] - 1.0).abs() < 1e-6 && up[1].abs() < 1e-6);
+    }
+
+    #[test]
+    fn portrait_and_reverse_orientations_align_upright_to_zero_and_level_tilts() {
+        let axes = GyroAxes::derived(SensorOrientation::Degrees90, LensFacing::Back);
+        let max_roll = 7.45_f64.to_radians();
+
+        // Прямой портрет (90°): в Android +y устройства смотрит строго вверх.
+        let up_portrait = [0.0, 1.0, 0.0];
+        for behavior in [HorizonBehavior::Leveling, HorizonBehavior::Full360Lock] {
+            let d = compute_horizon_roll_decision(
+                behavior,
+                Some(up_portrait),
+                &axes,
+                VideoOrientationHint::Portrait90,
+                max_roll,
+            );
+            assert!(d.measured_roll_rad.abs() < 1e-6, "портрет прямо = 0°: {d:?}");
+            assert!(d.correction_roll_rad.abs() < 1e-6, "портрет поправка = 0°: {d:?}");
+            assert!(!d.clamped);
+        }
+
+        // Перевёрнутый ландшафт (180°): -x устройства вверх; перевёрнутый портрет (270°): -y устройства вверх.
+        let d_rev_land = compute_horizon_roll_decision(
+            HorizonBehavior::Full360Lock,
+            Some([-1.0, 0.0, 0.0]),
+            &axes,
+            VideoOrientationHint::ReverseLandscape180,
+            max_roll,
+        );
+        assert!(d_rev_land.correction_roll_rad.abs() < 1e-6, "180° прямо = 0°");
+
+        let d_rev_port = compute_horizon_roll_decision(
+            HorizonBehavior::Full360Lock,
+            Some([0.0, -1.0, 0.0]),
+            &axes,
+            VideoOrientationHint::ReversePortrait270,
+            max_roll,
+        );
+        assert!(d_rev_port.correction_roll_rad.abs() < 1e-6, "270° прямо = 0°");
+
+        // Наклон портрета на +5° по часовой (вдоль +7.45° предела): компенсируется точно и без зажима.
+        let tilt_5 = 5.0_f64.to_radians();
+        let up_tilt_5 = [-tilt_5.sin(), tilt_5.cos(), 0.0];
+        let d5 = compute_horizon_roll_decision(
+            HorizonBehavior::Leveling,
+            Some(up_tilt_5),
+            &axes,
+            VideoOrientationHint::Portrait90,
+            max_roll,
+        );
+        assert!((d5.measured_roll_rad.to_degrees() - 5.0).abs() < 1e-3);
+        assert!((d5.correction_roll_rad.to_degrees() + 5.0).abs() < 1e-3);
+        // Проверяем вектор выборки R_corr · target_up == up_cam!
+        let up_cam_5 = axes.to_camera(up_tilt_5);
+        let q_corr_5 = roll_correction_to_camera_quat(d5.correction_roll_rad);
+        let [tx, ty] = VideoOrientationHint::Portrait90.target_up_in_buffer();
+        let sampled_5 = q_corr_5.rotate_vec([tx, ty, 0.0]);
+        assert!(
+            (sampled_5[0] - up_cam_5[0]).abs() < 1e-6 && (sampled_5[1] - up_cam_5[1]).abs() < 1e-6,
+            "выборка {sampled_5:?} обязана совпасть с вертикалью сенсора {up_cam_5:?}"
+        );
+
+        // Перекрут 20° в 4K Leveling мягко зажимается до <= max_roll.
+        let tilt_20 = 20.0_f64.to_radians();
+        let d20 = compute_horizon_roll_decision(
+            HorizonBehavior::Leveling,
+            Some([-tilt_20.sin(), tilt_20.cos(), 0.0]),
+            &axes,
+            VideoOrientationHint::Portrait90,
+            max_roll,
+        );
+        assert!(d20.clamped);
+        assert!(d20.correction_roll_rad.abs() <= max_roll + 1e-6);
+
+        // Полный 135° поворот в портретном 1080p Full360Lock возвращает верх идеально на (-1, 0).
+        let tilt_135 = 135.0_f64.to_radians();
+        let up_135 = [-tilt_135.sin(), tilt_135.cos(), 0.0];
+        let d135 = compute_horizon_roll_decision(
+            HorizonBehavior::Full360Lock,
+            Some(up_135),
+            &axes,
+            VideoOrientationHint::Portrait90,
+            max_roll,
+        );
+        let up_cam_135 = axes.to_camera(up_135);
+        let sampled_135 = roll_correction_to_camera_quat(d135.correction_roll_rad).rotate_vec([tx, ty, 0.0]);
+        assert!(
+            (sampled_135[0] - up_cam_135[0]).abs() < 1e-6 && (sampled_135[1] - up_cam_135[1]).abs() < 1e-6,
+            "135° 360° Lock должен отобразить (-1, 0) в {up_cam_135:?}, получили {sampled_135:?}"
+        );
     }
 }

@@ -3,6 +3,7 @@
 //! без второго прохода на GPU.
 
 mod front;
+mod warp;
 
 use ash::vk;
 use camera_contract::geometry::PixelRect;
@@ -24,7 +25,9 @@ use isp_vulkan::saturation::{
     DEFAULT_DIGEST_FRAMES, GpuMemoryReport, PASS_LOG_CAPACITY_FRAMES, RawFrameHolder, ViewfinderCounters,
     ViewfinderSaturationConfig,
 };
-use isp_vulkan::video::{VideoFastIsp, VideoFastIspConfig, VideoRecordWindow, VideoTailColorMode};
+use isp_vulkan::video::{
+    VideoFastIsp, VideoFastIspConfig, VideoRecordWindow, VideoTailColorMode, VideoWarpGrid, VideoWarpInput,
+};
 use isp_vulkan::viewfinder::{
     FrontPassAwbMode, IspStage, PreviewGridPlan, PreviewResolutionPolicy, ViewfinderGeometry,
 };
@@ -35,7 +38,7 @@ use super::fused_work::{DIGEST_STREAM, FailureSlot, WARMUP_SLOT, WINDOW_STREAM, 
 use super::{BenchWork, BuildError, GpuWorkloadExecutor, PipelineKind, SceneOverride, viewfinder_variant};
 use crate::saturation_bench::catalog::{
     DenoiseProfileGrid, VideoChainBenchColorMode, VideoChainBenchDenoise, VideoChainBenchGrid, VideoChainBenchToneBase,
-    ViewfinderVariant,
+    VideoChainBenchWarp, ViewfinderVariant,
 };
 use crate::saturation_bench::extras::WorkloadExtras;
 
@@ -45,6 +48,7 @@ const AWB_STATISTICS_PART_LABEL: &str = "awb_statistics";
 struct VideoChainWork {
     front: VideoChainFront,
     video_isp: VideoFastIsp,
+    warp_grid: Option<VideoWarpGrid>,
     params: IspParams,
     full_geometry: ViewfinderGeometry,
     plan: PreviewGridPlan,
@@ -98,10 +102,16 @@ fn resolve_video_crop_plan(
     config: &mut ViewfinderSaturationConfig,
     target_extent: vk::Extent2D,
     stab_margin_cells: (u32, u32),
+    warp: VideoChainBenchWarp,
 ) -> Result<(ViewfinderGeometry, PreviewGridPlan), String> {
-    config.crop = ViewfinderCrop {
-        aspect: CropAspect::LongToShort { long: 16, short: 9 },
-        ..config.crop
+    let uses_warp = !matches!(warp, VideoChainBenchWarp::Off);
+    config.crop = if uses_warp {
+        ViewfinderCrop::FULL_SENSOR
+    } else {
+        ViewfinderCrop {
+            aspect: CropAspect::LongToShort { long: 16, short: 9 },
+            ..config.crop
+        }
     };
     let valid_area = PixelRect {
         left: 0,
@@ -110,19 +120,23 @@ fn resolve_video_crop_plan(
     };
     let full_geometry = ViewfinderGeometry::from_crop(valid_area, &config.crop, config.sensor_orientation)
         .map_err(|e| e.to_string())?;
-    let plan = PreviewGridPlan::resolve(
-        valid_area,
-        &config.crop,
-        config.sensor_orientation,
+    let margin = vk::Extent2D {
+        width: stab_margin_cells.0,
+        height: stab_margin_cells.1,
+    };
+    let policy = if uses_warp {
+        PreviewResolutionPolicy::VideoWarp {
+            target_extent,
+            stab_margin_cells: margin,
+        }
+    } else {
         PreviewResolutionPolicy::VideoCrop {
             target_extent,
-            stab_margin_cells: vk::Extent2D {
-                width: stab_margin_cells.0,
-                height: stab_margin_cells.1,
-            },
-        },
-    )
-    .map_err(|e| e.to_string())?;
+            stab_margin_cells: margin,
+        }
+    };
+    let plan = PreviewGridPlan::resolve(valid_area, &config.crop, config.sensor_orientation, policy)
+        .map_err(|e| e.to_string())?;
     Ok((full_geometry, plan))
 }
 
@@ -154,7 +168,7 @@ fn build_video_record_window(
 impl VideoChainWork {
     #[expect(
         clippy::too_many_arguments,
-        reason = "сборка единой видеоцепочки 16b по конфигу каталога"
+        reason = "сборка единой видеоцепочки 16b/07 по конфигу каталога"
     )]
     fn new(
         context: &GpuContext,
@@ -164,12 +178,19 @@ impl VideoChainWork {
         stab_margin_cells: (u32, u32),
         denoise: VideoChainBenchDenoise,
         color_mode: VideoChainBenchColorMode,
+        warp: VideoChainBenchWarp,
         scene: SceneOverride,
     ) -> Result<Self, String> {
         config.validate().map_err(|e| e.to_string())?;
         let (target_extent, profile_grid) = target_extent_for(grid);
-        let (full_geometry, plan) = resolve_video_crop_plan(&mut config, target_extent, stab_margin_cells)?;
+        let effective_margin = if matches!(warp, VideoChainBenchWarp::Off) {
+            stab_margin_cells
+        } else {
+            (64, 144)
+        };
+        let (full_geometry, plan) = resolve_video_crop_plan(&mut config, target_extent, effective_margin, warp)?;
         let built = VideoChainFront::build(context, &config, &plan, profile_grid, denoise, scene)?;
+        let warp_grid = warp::build_bench_warp_grid(config.frame_size, target_extent, config.sensor_orientation, warp)?;
         let slots = config.isp.frame_slots;
         let video_isp = VideoFastIsp::new(
             context,
@@ -187,6 +208,7 @@ impl VideoChainWork {
         let mut work = Self {
             front: built.front,
             video_isp,
+            warp_grid,
             params,
             full_geometry,
             plan,
@@ -216,6 +238,7 @@ impl VideoChainWork {
         let mut inner_err: Option<String> = None;
         let front = &mut self.front;
         let video_isp = &mut self.video_isp;
+        let warp_grid = &self.warp_grid;
         let params = &self.params;
         let full_geometry = self.full_geometry;
         let plan = &self.plan;
@@ -239,8 +262,17 @@ impl VideoChainWork {
                     let target_extent = video_isp.target_extent();
                     let (cell_img, window) =
                         build_video_record_window(target_extent, cleaned, stream, plan.isp_geometry)?;
+                    let warp_input = warp_grid.as_ref().map_or(VideoWarpInput::None, VideoWarpInput::Grid);
                     video_isp
-                        .record_from_cleaned_mosaic(cmd, WARMUP_SLOT, cell_img, params, display_color_space, window)
+                        .record_from_cleaned_mosaic_with_warp(
+                            cmd,
+                            WARMUP_SLOT,
+                            cell_img,
+                            params,
+                            display_color_space,
+                            window,
+                            warp_input,
+                        )
                         .map_err(|e| e.to_string())
                 });
             source.record_release_for(&self.context, cmd, ConsumerStage::Compute);
@@ -309,8 +341,20 @@ impl SaturationWorkload for VideoChainWork {
             .and_then(|cleaned| {
                 let (cell_img, window) =
                     build_video_record_window(target_extent, cleaned, WINDOW_STREAM, self.plan.isp_geometry)?;
+                let warp_input = self
+                    .warp_grid
+                    .as_ref()
+                    .map_or(VideoWarpInput::None, VideoWarpInput::Grid);
                 self.video_isp
-                    .record_from_cleaned_mosaic(cmd, slot, cell_img, &self.params, self.config.display, window)
+                    .record_from_cleaned_mosaic_with_warp(
+                        cmd,
+                        slot,
+                        cell_img,
+                        &self.params,
+                        self.config.display,
+                        window,
+                        warp_input,
+                    )
                     .map_err(|e| e.to_string())
             });
         source.record_release_for(&self.context, cmd, ConsumerStage::Compute);
@@ -448,6 +492,49 @@ impl GpuWorkloadExecutor {
         color_mode: VideoChainBenchColorMode,
         scene: SceneOverride,
     ) -> Result<Box<dyn BenchWork>, BuildError> {
+        self.build_video_chain_inner(
+            grid,
+            stab_margin_cells,
+            denoise,
+            tone_base,
+            color_mode,
+            VideoChainBenchWarp::Off,
+            scene,
+        )
+    }
+
+    /// Собирает работу `video_stab_07` (`07`): видеоцепочка с GPU-варпом стабилизации `WarpGrid`.
+    pub(super) fn build_video_stab_07(
+        &self,
+        grid: VideoChainBenchGrid,
+        denoise: VideoChainBenchDenoise,
+        tone_base: VideoChainBenchToneBase,
+        color_mode: VideoChainBenchColorMode,
+        warp: VideoChainBenchWarp,
+        scene: SceneOverride,
+    ) -> Result<Box<dyn BenchWork>, BuildError> {
+        let stab_margin_cells = if matches!(warp, VideoChainBenchWarp::Off) {
+            (0, 0)
+        } else {
+            crate::video_recording::ACTIVE_STABILIZATION_MARGIN_CELLS
+        };
+        self.build_video_chain_inner(grid, stab_margin_cells, denoise, tone_base, color_mode, warp, scene)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "единый конструктор работ видеоцепочки 16b и video_stab_07"
+    )]
+    fn build_video_chain_inner(
+        &self,
+        grid: VideoChainBenchGrid,
+        stab_margin_cells: (u32, u32),
+        denoise: VideoChainBenchDenoise,
+        tone_base: VideoChainBenchToneBase,
+        color_mode: VideoChainBenchColorMode,
+        warp: VideoChainBenchWarp,
+        scene: SceneOverride,
+    ) -> Result<Box<dyn BenchWork>, BuildError> {
         let params = self
             .inputs
             .params_with_tone_model(PipelineKind::Viewfinder, tone_model_for(tone_base))?;
@@ -461,6 +548,7 @@ impl GpuWorkloadExecutor {
             stab_margin_cells,
             denoise,
             color_mode,
+            warp,
             scene,
         )
         .map_err(build_err)?;

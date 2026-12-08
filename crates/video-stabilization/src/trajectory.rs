@@ -1,18 +1,21 @@
-//! Скользящий планировщик траектории с `look-ahead` окном (`4–6` кадров ≈ 70–100 мс).
+//! Скользящий планировщик траектории с асимметричным временным фильтром и ограниченным по
+//! времени окном `look-ahead` (по умолчанию `3` кадра / `≤ 55 мс`).
 //!
 //! Ключевые свойства:
 //! * Вся траектория ведётся в **угловом пространстве `SO(3)` (в радианах, в осях устройства)**,
 //!   поэтому при переключении объектива (`wide ↔ ultrawide` или смене фокусного/кропа)
 //!   не возникает скачков в пикселях.
-//! * Нулевофазовое сглаживание по симметричному окну с **неотрицательными весами** через
-//!   риманово среднее [`UnitQuat::geodesic_mean`]:
-//!   1. Панорама начинается плавно за несколько кадров до движения (без запаздывания);
+//! * Опора на глубокое прошлое (~300–450 мс) + короткое будущее `look-ahead` (≤ 55 мс) с
+//!   **неотрицательными весами** через риманово среднее [`UnitQuat::geodesic_mean`]:
+//!   1. Эффективно гасит шаг ходьбы ~2 Гц (60–80 %) и мелкую дрожь 5 Гц (85–95 %) без раздувания
+//!      живой задержки на экране (при просадке FPS до 20–30 к/с буфер автоматически ужимается до
+//!      1–2 кадров);
 //!   2. Резкая остановка после разворота на 90° **математически не даёт перехлёста (overshoot)**,
 //!      так как сглаженная поза всегда лежит в выпуклой оболочке окна.
 //! * Кривая реакции на панораму [`PanResponseCurve`] (`A1`):
-//!   - [`PanResponseCurve::AdaptiveRelease`] (по умолчанию) при угловой скорости выше
-//!     порога (~28°/с) плавно сужает окно сглаживания, позволяя камере естественно следовать
-//!     за быстрой проводкой без «резины» и лишнего расхода кропа;
+//!   - [`PanResponseCurve::AdaptiveRelease`] оценивает **устойчивую чистую скорость поворота**
+//!     по окну ~220 мс (чтобы рывок шага не отключал стаб) и выше ~32°/с плавно сужает окно
+//!     сглаживания, позволяя камере естественно идти за быстрой проводкой;
 //!   - [`PanResponseCurve::LockedHold`] сохраняет полную жёсткость окна даже на резких поворотах.
 
 use std::collections::VecDeque;
@@ -21,25 +24,33 @@ use video_contract::{PanResponseCurve, StabilizationMode, StabilizationSettings}
 
 use crate::rotation::{UnitQuat, vec_norm};
 
-/// Максимальное число прошлых поз, сохраняемое для симметричного окна.
-const MAX_PAST_HISTORY: usize = 32;
+/// Максимальное число прошлых поз, сохраняемое для временного окна (~800 мс при 60 к/с).
+const MAX_PAST_HISTORY: usize = 48;
 
-/// Порог угловой скорости (~28°/с), выше которого включается мягкое отпускание в `AdaptiveRelease`.
-const PAN_RELEASE_START_RAD_S: f64 = 0.48;
-/// Скорость полного следования в `AdaptiveRelease` (~115°/с).
-const PAN_RELEASE_FULL_RAD_S: f64 = 2.00;
+/// Временной шаг на один кадр `look-ahead`, нс (~18.5 мс > 16.67 мс, чтобы на честных 60 к/с
+/// удерживать ровно `look_ahead_frames`, а на 20–30 к/с автоматически ограничивать лаг ~55–67 мс).
+const NOMINAL_LOOK_AHEAD_STEP_NS: i64 = 18_500_000;
+
+/// Горизонт оценки устойчивой скорости панорамирования (~140 мс в прошлое + будущее `pending`), нс.
+const SUSTAINED_PAN_LOOKBACK_NS: i64 = 140_000_000;
+
+/// Порог устойчивой угловой скорости (~30°/с), выше которого включается отпускание в `AdaptiveRelease`.
+const PAN_RELEASE_START_RAD_S: f64 = 0.52;
+/// Скорость полного следования в `AdaptiveRelease` (~83°/с).
+const PAN_RELEASE_FULL_RAD_S: f64 = 1.45;
 
 /// Лёгкая запись прошлой позы без пользовательской нагрузки.
 #[derive(Debug, Clone, Copy)]
 struct PastPoseSample {
+    center_time_ns: i64,
     raw_device_pose: UnitQuat,
-    angular_speed_rad_s: f64,
 }
 
 /// Запись одного кадра в очереди `look-ahead`.
 #[derive(Debug, Clone)]
 struct PendingTrajectoryNode<T> {
     payload: T,
+    center_time_ns: i64,
     raw_device_pose: UnitQuat,
     angular_speed_rad_s: f64,
 }
@@ -126,11 +137,21 @@ impl<T> LookAheadPlanner<T> {
 
         self.pending.push_back(PendingTrajectoryNode {
             payload,
+            center_time_ns,
             raw_device_pose: self.current_pose,
             angular_speed_rad_s,
         });
 
-        if self.pending.len() <= look_ahead_frames {
+        let time_cap_reached = if look_ahead_frames == 0 {
+            false
+        } else if let (Some(first), Some(last)) = (self.pending.front(), self.pending.back()) {
+            self.pending.len() >= 2
+                && last.center_time_ns.saturating_sub(first.center_time_ns)
+                    >= (look_ahead_frames as i64).saturating_mul(NOMINAL_LOOK_AHEAD_STEP_NS)
+        } else {
+            false
+        };
+        if self.pending.len() <= look_ahead_frames && !time_cap_reached {
             return None;
         }
         self.pop_smoothed_front(settings)
@@ -146,44 +167,57 @@ impl<T> LookAheadPlanner<T> {
     }
 
     fn pop_smoothed_front(&mut self, settings: StabilizationSettings) -> Option<PlannedFramePose<T>> {
-        let future_count = self.pending.len().checked_sub(1)?;
-        let past_count = self.past.len();
+        let _front_check = self.pending.front()?;
 
         let smoothed = match settings.mode {
             StabilizationMode::Off => self.pending.front()?.raw_device_pose,
             StabilizationMode::Standard | StabilizationMode::Action | StabilizationMode::Horizon => {
-                // Симметричное окно радиуса `half_span` по доступным прошлым и будущим кадрам:
-                // в начале и конце клипа (`flush`) окно сужается симметрично, сохраняя нулевую фазу.
-                let base_radius = compute_filter_radius(settings);
-                let target_speed = local_pan_speed(&self.past, &self.pending);
-                let effective_radius = adapt_radius_for_pan(base_radius, target_speed, settings);
+                // Асимметричное временное окно: глубокое прошлое (300–650 мс) + доступное будущее `look-ahead`
+                // с положительными весами Гаусса и нормировкой на реальный шаг времени (независимость от FPS).
+                let (base_past_s, base_future_s) = compute_filter_sigmas_s(settings);
+                let pan_speed = sustained_pan_speed(&self.past, &self.pending);
+                let (sigma_past_s, sigma_future_s) =
+                    adapt_sigmas_for_pan(base_past_s, base_future_s, pan_speed, settings);
 
-                let desired_half = effective_radius.ceil() as usize;
-                let half_span = if future_count > 0 && past_count > 0 {
-                    past_count.min(future_count).min(desired_half).max(1)
-                } else {
-                    0
-                };
+                let target_node = self.pending.front()?;
+                let target_time_ns = target_node.center_time_ns;
+                let max_past_ns = ((sigma_past_s * 2.6).max(0.08) * 1e9).round() as i64;
+                let max_future_ns = ((sigma_future_s * 3.0).max(0.04) * 1e9).round() as i64;
 
-                if half_span == 0 {
-                    self.pending.front()?.raw_device_pose
-                } else {
-                    let sigma = (effective_radius * 0.90).max(0.85);
-                    let mut weighted: Vec<(UnitQuat, f64)> = Vec::with_capacity(2 * half_span + 1);
-
-                    // Прошлые кадры: от `-half_span` до `-1`.
-                    let past_start = past_count - half_span;
-                    for (offset_idx, node) in self.past.iter().skip(past_start).enumerate() {
-                        let dist = (half_span - offset_idx) as f64;
-                        weighted.push((node.raw_device_pose, gaussian_weight(dist, sigma)));
+                let mut window: Vec<(i64, UnitQuat)> = Vec::with_capacity(MAX_PAST_HISTORY + self.pending.len());
+                for node in &self.past {
+                    let dt = target_time_ns.saturating_sub(node.center_time_ns);
+                    if dt > 0 && dt <= max_past_ns {
+                        window.push((node.center_time_ns, node.raw_device_pose));
                     }
-
-                    // Центральный кадр (`0`) и будущие кадры (`+1..=+half_span`).
-                    for (idx, node) in self.pending.iter().take(half_span + 1).enumerate() {
-                        let dist = idx as f64;
-                        weighted.push((node.raw_device_pose, gaussian_weight(dist, sigma)));
+                }
+                for node in &self.pending {
+                    let dt = node.center_time_ns.saturating_sub(target_time_ns);
+                    if dt >= 0 && dt <= max_future_ns {
+                        window.push((node.center_time_ns, node.raw_device_pose));
                     }
+                }
 
+                if window.len() <= 1 {
+                    target_node.raw_device_pose
+                } else {
+                    let mut weighted: Vec<(UnitQuat, f64)> = Vec::with_capacity(window.len());
+                    for i in 0..window.len() {
+                        let (t_i, q_i) = window[i];
+                        let span_dt_s = match (i.checked_sub(1).and_then(|j| window.get(j)), window.get(i + 1)) {
+                            (Some((t_prev, _)), Some((t_next, _))) => {
+                                (t_next.saturating_sub(*t_prev) as f64) * 0.5 / 1e9
+                            }
+                            (Some((t_prev, _)), None) => (t_i.saturating_sub(*t_prev) as f64) / 1e9,
+                            (None, Some((t_next, _))) => (t_next.saturating_sub(t_i) as f64) / 1e9,
+                            (None, None) => 1.0 / 60.0,
+                        }
+                        .clamp(0.004, 0.10);
+                        let rel_s = (t_i - target_time_ns) as f64 / 1e9;
+                        let sigma = if rel_s < 0.0 { sigma_past_s } else { sigma_future_s };
+                        let weight = gaussian_weight(rel_s, sigma) * span_dt_s;
+                        weighted.push((q_i, weight));
+                    }
                     UnitQuat::geodesic_mean(weighted.iter().copied())
                 }
             }
@@ -194,8 +228,8 @@ impl<T> LookAheadPlanner<T> {
         // d_world = R_raw · (R_raw⁻¹ · R_smooth) · d_virt = R_smooth · d_virt.
         let delta = target.raw_device_pose.inverse().then(smoothed);
         self.push_past_sample(PastPoseSample {
+            center_time_ns: target.center_time_ns,
             raw_device_pose: target.raw_device_pose,
-            angular_speed_rad_s: target.angular_speed_rad_s,
         });
 
         Some(PlannedFramePose {
@@ -215,45 +249,70 @@ impl<T> LookAheadPlanner<T> {
     }
 }
 
-/// Базовый радиус окна сглаживания (в кадрах) по режиму и ползунку чувствительности `0..=100`.
-fn compute_filter_radius(settings: StabilizationSettings) -> f64 {
+/// Базовые постоянные времени асимметричного окна `(sigma_past_s, sigma_future_s)` по режиму и чувствительности.
+fn compute_filter_sigmas_s(settings: StabilizationSettings) -> (f64, f64) {
     let sens = f64::from(settings.sensitivity.value()) / 100.0;
     match settings.mode {
-        StabilizationMode::Off => 0.0,
-        StabilizationMode::Standard => 1.5 + 3.0 * sens,
-        StabilizationMode::Action | StabilizationMode::Horizon => 2.5 + 3.5 * sens,
+        StabilizationMode::Off => (0.0, 0.0),
+        StabilizationMode::Standard => (0.055 + 0.065 * sens, 0.055),
+        StabilizationMode::Action | StabilizationMode::Horizon => (0.093 + 0.100 * sens, 0.080),
     }
 }
 
-/// Оценивает среднюю локальную угловую скорость вокруг целевого кадра (по прошлому и будущему).
-fn local_pan_speed<T>(past: &VecDeque<PastPoseSample>, pending: &VecDeque<PendingTrajectoryNode<T>>) -> f64 {
-    let mut sum = 0.0;
-    let mut count = 0usize;
-    for p in past.iter().rev().take(2) {
-        sum += p.angular_speed_rad_s;
-        count += 1;
+/// Оценивает устойчивую чистую скорость панорамирования по горизонту ~140 мс + будущее (колебания шага
+/// компенсируются, а быстрый старт проводки в будущем буфере подхватывается без удара о край сенсора).
+fn sustained_pan_speed<T>(past: &VecDeque<PastPoseSample>, pending: &VecDeque<PendingTrajectoryNode<T>>) -> f64 {
+    let Some(target) = pending.front() else {
+        return 0.0;
+    };
+    let Some(newest) = pending.back() else {
+        return target.angular_speed_rad_s;
+    };
+    let min_time_ns = target.center_time_ns.saturating_sub(SUSTAINED_PAN_LOOKBACK_NS);
+    let oldest_past = past
+        .iter()
+        .find(|sample| sample.center_time_ns >= min_time_ns)
+        .or_else(|| past.back());
+    let (oldest_time_ns, oldest_pose) = match oldest_past {
+        Some(sample) => (sample.center_time_ns, sample.raw_device_pose),
+        None => (target.center_time_ns, target.raw_device_pose),
+    };
+    let span_all_s = (newest.center_time_ns.saturating_sub(oldest_time_ns) as f64) / 1e9;
+    if span_all_s < 0.04 {
+        return target.angular_speed_rad_s;
     }
-    for f in pending.iter().take(3) {
-        sum += f.angular_speed_rad_s;
-        count += 1;
-    }
-    if count == 0 { 0.0 } else { sum / (count as f64) }
+    let full_speed = oldest_pose.angular_distance(newest.raw_device_pose) / span_all_s;
+    let span_fut_s = (newest.center_time_ns.saturating_sub(target.center_time_ns) as f64) / 1e9;
+    let fut_speed = if span_fut_s >= 0.03 {
+        target.raw_device_pose.angular_distance(newest.raw_device_pose) / span_fut_s
+    } else {
+        0.0
+    };
+    full_speed.max(0.88 * fut_speed)
 }
 
-/// Применяет политику [`PanResponseCurve`] (`A1`) к ширине сглаживающего ядра.
-fn adapt_radius_for_pan(base_radius: f64, speed_rad_s: f64, settings: StabilizationSettings) -> f64 {
+/// Применяет политику [`PanResponseCurve`] (`A1`) к асимметричному временному окну.
+fn adapt_sigmas_for_pan(
+    base_past_s: f64,
+    base_future_s: f64,
+    pan_speed_rad_s: f64,
+    settings: StabilizationSettings,
+) -> (f64, f64) {
     match settings.pan_response {
-        PanResponseCurve::LockedHold => base_radius,
+        PanResponseCurve::LockedHold => (base_past_s, base_future_s),
         PanResponseCurve::AdaptiveRelease => {
-            if speed_rad_s <= PAN_RELEASE_START_RAD_S {
-                return base_radius;
+            if pan_speed_rad_s <= PAN_RELEASE_START_RAD_S {
+                return (base_past_s, base_future_s);
             }
-            let t = ((speed_rad_s - PAN_RELEASE_START_RAD_S) / (PAN_RELEASE_FULL_RAD_S - PAN_RELEASE_START_RAD_S))
+            let t = ((pan_speed_rad_s - PAN_RELEASE_START_RAD_S) / (PAN_RELEASE_FULL_RAD_S - PAN_RELEASE_START_RAD_S))
                 .clamp(0.0, 1.0);
             let smooth = t * t * (3.0 - 2.0 * t);
-            // При быстрой панораме уменьшаем окно вплоть до ~1.1 кадра, чтобы идти за рукой без отката.
-            let min_radius = 1.1;
-            base_radius + (min_radius - base_radius) * smooth
+            let min_past_s = 0.085_f64.min(base_past_s);
+            let min_future_s = 0.072_f64.min(base_future_s);
+            (
+                base_past_s + (min_past_s - base_past_s) * smooth,
+                base_future_s + (min_future_s - base_future_s) * smooth,
+            )
         }
     }
 }
@@ -377,5 +436,89 @@ mod tests {
                 "R_raw · ΔR_stab обязан равняться R_smooth"
             );
         }
+    }
+
+    #[test]
+    fn low_fps_25hz_keeps_temporal_window_bounded_without_rubbery_lag() {
+        // При резкой остановке после поворота временное окно на 25 fps (dt=40 мс) согласовано с 60 fps,
+        // а временной потолок look-ahead на 20 fps не копит длинную живую задержку на экране.
+        let cfg = settings(StabilizationMode::Action, 90, PanResponseCurve::LockedHold);
+        let run_corner = |dt_ns: i64, frames_before_stop: usize, step_rad: f64| -> f64 {
+            let mut planner = LookAheadPlanner::<usize>::new();
+            let mut out = Vec::new();
+            for idx in 0..(frames_before_stop * 2) {
+                let step = if idx < frames_before_stop { step_rad } else { 0.0 };
+                let delta = UnitQuat::from_axis_angle([0.0, 1.0, 0.0], step);
+                if let Some(p) = planner.push_and_pop_ready(idx, idx as i64 * dt_ns, delta, 3, cfg) {
+                    out.push(p);
+                }
+            }
+            out.extend(planner.flush(cfg));
+            out[frames_before_stop - 1]
+                .device_stabilization_delta
+                .angular_distance(UnitQuat::IDENTITY)
+                .to_degrees()
+        };
+
+        // 40°/с на протяжении 400 мс, затем стоп: временная нормировка близка для 25 fps и 60 fps.
+        let lag_at_25fps = run_corner(40_000_000, 10, 1.6_f64.to_radians());
+        let lag_at_60fps = run_corner(16_666_667, 24, (40.0 / 60.0_f64).to_radians());
+        assert!(
+            (lag_at_25fps - lag_at_60fps).abs() < 1.2,
+            "временной фильтр при 25 fps ({lag_at_25fps:.3}°) должен согласовываться с 60 fps ({lag_at_60fps:.3}°)"
+        );
+
+        // При 20 fps (dt = 50 мс) look_ahead=3 по временному потолку (3 * 18.5 = 55.5 мс) держит <= 2 кадров.
+        let mut low_fps_planner = LookAheadPlanner::<usize>::new();
+        for idx in 0..8_i64 {
+            let _ = low_fps_planner.push_and_pop_ready(idx as usize, idx * 50_000_000, UnitQuat::IDENTITY, 3, cfg);
+            assert!(
+                low_fps_planner.pending_len() <= 2,
+                "при 20 fps буфер look-ahead не должен копиться сверх 2 кадров: {}",
+                low_fps_planner.pending_len()
+            );
+        }
+    }
+
+    #[test]
+    fn walking_2hz_shake_is_strongly_damped_with_low_latency_look_ahead_3() {
+        let mut planner = LookAheadPlanner::<usize>::new();
+        let cfg = settings(StabilizationMode::Action, 85, PanResponseCurve::AdaptiveRelease);
+        let dt_ns = 16_666_667_i64;
+        let freq_hz = 2.0_f64;
+        let amp_rad = 2.5_f64.to_radians();
+
+        let mut prev_angle = 0.0_f64;
+        let mut out = Vec::new();
+        for idx in 0..90_i64 {
+            let t_s = (idx as f64) * (dt_ns as f64) / 1e9;
+            let angle = amp_rad * (2.0 * std::f64::consts::PI * freq_hz * t_s).sin();
+            let delta = UnitQuat::from_axis_angle([1.0, 0.0, 0.0], angle - prev_angle);
+            prev_angle = angle;
+            if let Some(ready) = planner.push_and_pop_ready(idx as usize, idx * dt_ns, delta, 3, cfg) {
+                out.push(ready);
+            }
+        }
+        out.extend(planner.flush(cfg));
+
+        let steady = &out[30..75];
+        let mut min_raw = f64::INFINITY;
+        let mut max_raw = f64::NEG_INFINITY;
+        let mut min_smooth = f64::INFINITY;
+        let mut max_smooth = f64::NEG_INFINITY;
+        for p in steady {
+            let r = p.raw_device_pose.to_rotation_vector()[0].to_degrees();
+            let s = p.smoothed_device_pose.to_rotation_vector()[0].to_degrees();
+            min_raw = min_raw.min(r);
+            max_raw = max_raw.max(r);
+            min_smooth = min_smooth.min(s);
+            max_smooth = max_smooth.max(s);
+        }
+        let ptp_raw = max_raw - min_raw;
+        let ptp_smooth = max_smooth - min_smooth;
+        assert!(
+            ptp_smooth <= ptp_raw * 0.40,
+            "шаг 2 Гц при look_ahead=3 обязан гаситься >= 60 %: raw={ptp_raw:.2}°, smooth={ptp_smooth:.2}°"
+        );
     }
 }

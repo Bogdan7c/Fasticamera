@@ -93,12 +93,20 @@ pub struct VideoRecordWindow {
     pub cell_crop_offset: vk::Offset2D,
 }
 
+/// Режим проверки окна видеозаписи: без варпа или с произвольной 2D-сеткой варпа.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WarpWindowMode {
+    Unwarped,
+    Warped,
+}
+
 impl VideoRecordWindow {
     /// Проверяет согласованность координат с `target_extent` и входной `CleanedCellImage`.
     pub(crate) fn validate(
         &self,
         target_extent: vk::Extent2D,
         cell_image: CleanedCellImage<'_>,
+        warp_mode: WarpWindowMode,
     ) -> Result<(), QualityError> {
         if self.output_origin_in_valid.x < 0
             || self.output_origin_in_valid.y < 0
@@ -121,33 +129,43 @@ impl VideoRecordWindow {
             });
         }
         let clean_cells = CleanedCellImage::cell_extent(cell_image.mosaic_extent());
-        let out_cells = vk::Extent2D {
-            width: target_extent.width / 2,
-            height: target_extent.height / 2,
-        };
-        let crop_x = u32::try_from(self.cell_crop_offset.x).unwrap_or(u32::MAX);
-        let crop_y = u32::try_from(self.cell_crop_offset.y).unwrap_or(u32::MAX);
-        if crop_x.saturating_add(out_cells.width) > clean_cells.width
-            || crop_y.saturating_add(out_cells.height) > clean_cells.height
-        {
+        if clean_cells.width == 0 || clean_cells.height == 0 {
             return Err(QualityError::InvalidInput {
-                what: format!(
-                    "выходная сетка {}×{} со смещением ({crop_x}, {crop_y}) выходит за CleanedCellImage {}×{}",
-                    out_cells.width, out_cells.height, clean_cells.width, clean_cells.height
-                ),
+                what: "пустая CleanedCellImage".to_owned(),
             });
         }
-        let ox = u32::try_from(self.output_origin_in_valid.x).unwrap_or(u32::MAX);
-        let oy = u32::try_from(self.output_origin_in_valid.y).unwrap_or(u32::MAX);
-        if ox.saturating_add(target_extent.width) > self.valid_area_size.width
-            || oy.saturating_add(target_extent.height) > self.valid_area_size.height
-        {
-            return Err(QualityError::InvalidInput {
-                what: format!(
-                    "окно {}×{} + ({ox}, {oy}) выходит за valid_area {}×{}",
-                    target_extent.width, target_extent.height, self.valid_area_size.width, self.valid_area_size.height
-                ),
-            });
+        if warp_mode == WarpWindowMode::Unwarped {
+            let out_cells = vk::Extent2D {
+                width: target_extent.width / 2,
+                height: target_extent.height / 2,
+            };
+            let crop_x = u32::try_from(self.cell_crop_offset.x).unwrap_or(u32::MAX);
+            let crop_y = u32::try_from(self.cell_crop_offset.y).unwrap_or(u32::MAX);
+            if crop_x.saturating_add(out_cells.width) > clean_cells.width
+                || crop_y.saturating_add(out_cells.height) > clean_cells.height
+            {
+                return Err(QualityError::InvalidInput {
+                    what: format!(
+                        "выходная сетка {}×{} со смещением ({crop_x}, {crop_y}) выходит за CleanedCellImage {}×{}",
+                        out_cells.width, out_cells.height, clean_cells.width, clean_cells.height
+                    ),
+                });
+            }
+            let ox = u32::try_from(self.output_origin_in_valid.x).unwrap_or(u32::MAX);
+            let oy = u32::try_from(self.output_origin_in_valid.y).unwrap_or(u32::MAX);
+            if ox.saturating_add(target_extent.width) > self.valid_area_size.width
+                || oy.saturating_add(target_extent.height) > self.valid_area_size.height
+            {
+                return Err(QualityError::InvalidInput {
+                    what: format!(
+                        "окно {}×{} + ({ox}, {oy}) выходит за valid_area {}×{}",
+                        target_extent.width,
+                        target_extent.height,
+                        self.valid_area_size.width,
+                        self.valid_area_size.height
+                    ),
+                });
+            }
         }
         Ok(())
     }

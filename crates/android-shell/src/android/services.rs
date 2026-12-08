@@ -11,7 +11,7 @@ use shell_contract::clock::BoottimeNanos;
 use shell_contract::commands::{CommandOutcome, FrameRate, FrameRateOutcome, ScreenWake, ShellCommands};
 use shell_contract::diagnostics::{ShellCounters, ShellDiagnostics};
 use shell_contract::event::ShellEvent;
-use shell_contract::gravity::{GravitySlot, GravitySource, GravitySubscription};
+use shell_contract::gravity::{GravitySlot, GravitySubscription};
 use shell_contract::haptics::{HapticOutcome, HapticPattern, HapticRecordingMode, HapticsService};
 use shell_contract::motion::{
     AngularVelocity, GyroRequest, GyroSample, GyroSubscription, MotionRing, MotionSource, OrientationSubscription,
@@ -294,11 +294,9 @@ impl MotionSource for AndroidShellServices {
     fn start_gravity(&self) -> Result<GravitySubscription, SensorSourceError> {
         let package_name = self.package_name();
         let settings = self.runtime.config().gravity;
-        let slot = Arc::new(GravitySlot::new());
-        let mut chosen_source = GravitySource::Unspecified;
-        let lease = self.start_claimed_sensor(ClaimedSensor::Gravity, GRAVITY_SENSOR, || {
+        let sub = self.runtime.gravity_hub().acquire(|slot| {
             // Сначала готовый датчик гравитации платформы; нет его — акселерометр с фильтром.
-            let (thread, source) = start_with_fallback(
+            start_with_fallback(
                 || {
                     start_gravity_thread(
                         GravityThreadPlan {
@@ -325,17 +323,15 @@ impl MotionSource for AndroidShellServices {
                         &slot,
                     )
                 },
-            )?;
-            chosen_source = source;
-            Ok(thread)
+            )
         })?;
         tracing::info!(
             target: "fasticamera::shell",
-            source = ?chosen_source,
+            source = ?sub.source(),
             rate_hz = settings.rate.hertz(),
             "гравитация запущена"
         );
-        Ok(GravitySubscription::new(slot, Box::new(lease)).with_source(chosen_source))
+        Ok(sub)
     }
 }
 

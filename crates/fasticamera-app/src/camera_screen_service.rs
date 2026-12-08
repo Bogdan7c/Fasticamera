@@ -662,7 +662,9 @@ impl CameraScreenService {
         let board = Arc::new(ScreenBoard::default());
         let (camera_port, facts): (Box<dyn CameraIntentPort>, Box<dyn CameraFactsSource>) = match env.camera.running() {
             Ok(running) => (
-                Box::new(HandleCameraPort::new(running.handle().clone())),
+                Box::new(
+                    HandleCameraPort::new(running.handle().clone()).with_active_warp(env.gpu.active_warp_slot.clone()),
+                ),
                 Box::new(EngineFactsSource::with_white_readings(
                     running.handle().clone(),
                     env.camera.white_readings().clone(),

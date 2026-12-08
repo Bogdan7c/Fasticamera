@@ -12,6 +12,7 @@ build = "build.rs"
 [dependencies]
 ash.workspace = true
 shell-contract.workspace = true
+video-contract.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 

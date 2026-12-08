@@ -25,6 +25,8 @@ pub struct ViewfinderDenoiseRuntime {
     pub motion_profile: Option<Arc<DeviceMotionProfile>>,
     /// Платформенный источник гироскопа (`None` в headless/тестах без датчика).
     pub motion_source: Option<Arc<dyn MotionSource>>,
+    /// Общий потокобезопасный ящик активной 2D-сетки стабилизации для обратной проекции тап-фокуса.
+    pub active_warp_slot: crate::viewfinder::ActiveWarpGridSlot,
 }
 
 impl ViewfinderDenoiseRuntime {
@@ -42,6 +44,7 @@ impl Default for ViewfinderDenoiseRuntime {
             noise_table: None,
             motion_profile: None,
             motion_source: None,
+            active_warp_slot: crate::viewfinder::ActiveWarpGridSlot::default(),
         }
     }
 }

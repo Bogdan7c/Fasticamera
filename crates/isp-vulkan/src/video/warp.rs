@@ -1,0 +1,148 @@
+//! Буфер и дескриптор 2D-сетки стабилизации [`VideoWarpGrid`] для слитого видео-ISP `VideoFastIsp` (сессия `07`).
+//!
+//! Узлы приходят в нормированных координатах `valid_area` `[0..1]²` (как из `video_stabilization::WarpGrid`),
+//! а перед загрузкой в GPU переводятся в непрерывные пиксели активной ячейковой мозаики `CleanedCellImage`.
+
+use ash::vk;
+use camera_contract::geometry::PixelSize;
+use gpu_vulkan::compute::DescriptorResource;
+use gpu_vulkan::context::GpuContext;
+use gpu_vulkan::host_buffer::{HostBuffer, HostBufferUsage};
+
+use crate::normalized_plane::CleanedCellImage;
+use crate::quality::QualityError;
+
+/// Верхний предел числа узлов сетки варпа по одной оси (совпадает с `video_stabilization::MAX_GRID_NODES`).
+pub const MAX_WARP_GRID_NODES: u32 = 65;
+
+const HEADER_BYTES: usize = 32; // uvec4 grid_info + vec4 origin_valid
+const MAX_NODE_COUNT: usize = (MAX_WARP_GRID_NODES as usize) * (MAX_WARP_GRID_NODES as usize);
+const MAX_WARP_BUFFER_BYTES: u64 = (HEADER_BYTES + MAX_NODE_COUNT * 8) as u64;
+
+/// Выбор режима геометрического варпа на входе [`super::VideoFastIsp`].
+#[derive(Debug, Clone, Copy)]
+pub enum VideoWarpInput<'a> {
+    /// Без варпа: штатный быстрый проход `Hamilton–Adams 5×5` по целым ячейкам.
+    None,
+    /// Активная 2D-сетка стабилизации (`WarpGrid`): 4-фазный TMU-ресемпл внутри `VideoFastIsp`.
+    Grid(&'a VideoWarpGrid),
+}
+
+/// Проверенная 2D-сетка варпа в нормированных координатах `[0..1]²` внутри `valid_area`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VideoWarpGrid {
+    cols: u32,
+    rows: u32,
+    nodes_valid_uv: Vec<[f32; 2]>,
+}
+
+impl VideoWarpGrid {
+    /// Проверяет размеры (`2..=65`) и конечность координат узлов сетки.
+    pub fn new(cols: u32, rows: u32, nodes_valid_uv: Vec<[f32; 2]>) -> Result<Self, QualityError> {
+        if !(2..=MAX_WARP_GRID_NODES).contains(&cols) || !(2..=MAX_WARP_GRID_NODES).contains(&rows) {
+            return Err(QualityError::InvalidInput {
+                what: format!("video_warp_grid: размер сетки {cols}×{rows} вне диапазона 2..={MAX_WARP_GRID_NODES}"),
+            });
+        }
+        let expected = (cols as usize) * (rows as usize);
+        if nodes_valid_uv.len() != expected {
+            return Err(QualityError::InvalidInput {
+                what: format!(
+                    "video_warp_grid: ожидалось {expected} узлов для {cols}×{rows}, получено {}",
+                    nodes_valid_uv.len()
+                ),
+            });
+        }
+        if !nodes_valid_uv
+            .iter()
+            .all(|&[u, v]| u.is_finite() && v.is_finite() && (-0.25..=1.25).contains(&u) && (-0.25..=1.25).contains(&v))
+        {
+            return Err(QualityError::InvalidInput {
+                what: "video_warp_grid: неконечные или вырожденные координаты узлов".to_owned(),
+            });
+        }
+        Ok(Self {
+            cols,
+            rows,
+            nodes_valid_uv,
+        })
+    }
+
+    /// Число узлов сетки по горизонтали.
+    pub const fn cols(&self) -> u32 {
+        self.cols
+    }
+
+    /// Число узлов сетки по вертикали.
+    pub const fn rows(&self) -> u32 {
+        self.rows
+    }
+
+    /// Узлы сетки в нормированных координатах `valid_area` `[0..1]²`.
+    pub fn nodes_valid_uv(&self) -> &[[f32; 2]] {
+        &self.nodes_valid_uv
+    }
+}
+
+/// GPU-буфер сетки варпа для одного слота кадра (`ReadOnlyStorageBuffer`).
+pub(crate) struct WarpGridBuffer {
+    buffer: HostBuffer,
+}
+
+impl WarpGridBuffer {
+    pub(crate) fn new(context: &GpuContext) -> Result<Self, QualityError> {
+        let buffer = HostBuffer::new(context, MAX_WARP_BUFFER_BYTES, HostBufferUsage::ReadOnlyStorage)?;
+        Ok(Self { buffer })
+    }
+
+    pub(crate) fn binding(&self) -> DescriptorResource {
+        self.buffer.binding()
+    }
+
+    /// Переводит узлы сетки в координаты мозаики `CleanedCellImage` и записывает в GPU-буфер.
+    pub(crate) fn prepare(
+        &mut self,
+        grid: &VideoWarpGrid,
+        valid_area_size: PixelSize,
+        cell_origin_in_valid: vk::Offset2D,
+        active_cells: vk::Extent2D,
+    ) -> Result<(), QualityError> {
+        if active_cells.width == 0 || active_cells.height == 0 {
+            return Err(QualityError::InvalidInput {
+                what: "video_warp_grid: пустая активная CleanedCellImage".to_owned(),
+            });
+        }
+        let valid_w = valid_area_size.width as f32;
+        let valid_h = valid_area_size.height as f32;
+        let orig_x = cell_origin_in_valid.x as f32;
+        let orig_y = cell_origin_in_valid.y as f32;
+
+        let mut bytes = Vec::with_capacity(HEADER_BYTES + grid.nodes_valid_uv.len() * 8);
+        for word in [grid.cols, grid.rows, active_cells.width, active_cells.height] {
+            bytes.extend_from_slice(&word.to_ne_bytes());
+        }
+        for val in [orig_x, orig_y, valid_w, valid_h] {
+            bytes.extend_from_slice(&val.to_ne_bytes());
+        }
+        for &[u_valid, v_valid] in &grid.nodes_valid_uv {
+            // Сдвиг -0.5 переводит границу области [0..valid_w] в индексы центров отсчётов [0..valid_w-1].
+            let mx = u_valid * valid_w - orig_x - 0.5;
+            let my = v_valid * valid_h - orig_y - 0.5;
+            bytes.extend_from_slice(&mx.to_ne_bytes());
+            bytes.extend_from_slice(&my.to_ne_bytes());
+        }
+        self.buffer.write_bytes(0, &bytes)?;
+        Ok(())
+    }
+
+    /// Проверяет достаточность размера `CleanedCellImage` для варп-выборки (минимум 1 ячейка 2×2).
+    pub(crate) fn check_cell_image(cell_img: CleanedCellImage<'_>) -> Result<vk::Extent2D, QualityError> {
+        let cells = CleanedCellImage::cell_extent(cell_img.mosaic_extent());
+        if cells.width == 0 || cells.height == 0 {
+            return Err(QualityError::InvalidInput {
+                what: "video_warp_grid: пустая мозаика CleanedCellImage".to_owned(),
+            });
+        }
+        Ok(cells)
+    }
+}

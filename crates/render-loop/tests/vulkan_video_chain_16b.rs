@@ -33,9 +33,9 @@ use render_loop::config::{
     ViewfinderToneConfig, WhiteBalanceConfig,
 };
 use render_loop::viewfinder::{
-    VideoDenoiseProfile, VideoProbeAttachRequest, VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand,
-    VideoProbeCommandOutcome, VideoProbeTargetExtent, ViewfinderCommand, ViewfinderCommandOutcome,
-    ViewfinderMosaicPath, ViewfinderPreviewScale,
+    ActiveWarpGridSlot, VideoDenoiseProfile, VideoProbeAttachRequest, VideoProbeChainMode, VideoProbeColorMode,
+    VideoProbeCommand, VideoProbeCommandOutcome, VideoProbeTargetExtent, VideoStabilizationAttachConfig,
+    ViewfinderCommand, ViewfinderCommandOutcome, ViewfinderMosaicPath, ViewfinderPreviewScale,
 };
 use render_loop::vulkan_backend::{CameraFrameImporter, CameraImportError, SubmissionSerial, VulkanDisplayBackend};
 use shell_contract::surface::SurfaceSize;
@@ -337,6 +337,7 @@ fn unified_video_chain_single_pass_feeds_encoder_and_matches_upright_viewfinder_
         fps: 60,
         chain_mode: VideoProbeChainMode::UnifiedVideoIsp,
         stab_margin_cells: (4, 2),
+        stabilization: None,
     }));
     assert_eq!(attach, VideoProbeCommandOutcome::Applied);
 
@@ -467,6 +468,7 @@ fn unified_video_chain_supports_profiles_live_strength_legacy_tone_and_off_fallb
             fps,
             chain_mode: VideoProbeChainMode::UnifiedVideoIsp,
             stab_margin_cells: (0, 0),
+            stabilization: None,
         }));
         assert_eq!(out, VideoProbeCommandOutcome::Applied);
         let vp = backend.diagnostics().viewfinder.expect("diag").video_probe;
@@ -486,6 +488,7 @@ fn unified_video_chain_supports_profiles_live_strength_legacy_tone_and_off_fallb
             fps: 30,
             chain_mode: VideoProbeChainMode::UnifiedVideoIsp,
             stab_margin_cells: (0, 0),
+            stabilization: None,
         })),
         VideoProbeCommandOutcome::Applied
     );
@@ -516,5 +519,100 @@ fn unified_video_chain_supports_profiles_live_strength_legacy_tone_and_off_fallb
     );
     stream.producer().end_stream(epoch);
     assert!(backend.detach().is_some());
+    assert_no_validation_errors(backend.context());
+}
+
+#[test]
+fn stabilized_video_chain_buffers_look_ahead_warps_and_flushes_on_detach() {
+    use video_contract::{HorizonBehavior, StabilizationMode};
+    use video_stabilization::{HorizonLevelingCropPolicy, OisCompensationMode};
+
+    let cfg = render_config(ViewfinderMosaicPath::CleanedMosaic, ViewfinderToneConfig::default());
+    let stream = RawFrameStream::new(RawFrameStreamConfig {
+        viewfinder_pacing: raw_frame_stream::ViewfinderPacing::LatestWins,
+        snapshot_ring_max_frames: 0,
+        video_look_ahead_frames: 5,
+        ..RawFrameStreamConfig::default()
+    });
+    let active_warp_slot = ActiveWarpGridSlot::default();
+    let white = held_white(MANUAL_KELVIN);
+    let Some(mut backend) = headless_camera_backend_with_white_or_skip(
+        &cfg,
+        stream.viewfinder(),
+        Box::new(|context| Ok(Box::new(QuadrantImporter::new(context.clone())))),
+        white,
+    ) else {
+        return;
+    };
+    let denoise_rt = render_loop::vulkan_backend::ViewfinderDenoiseRuntime {
+        active_warp_slot: active_warp_slot.clone(),
+        ..Default::default()
+    };
+    backend = backend.with_denoise_runtime(denoise_rt);
+
+    let journal = Arc::new(Journal::default());
+    backend
+        .attach(fake_surface(&journal, 30), DISPLAY_SIZE)
+        .expect("surface");
+    let passport = Arc::new(quadrant_passport(SensorOrientation::Degrees90));
+    let epoch = stream.producer().begin_stream(passport).epoch;
+    let ret = Arc::new(Returned::default());
+
+    assert_eq!(
+        backend.apply_video_probe_command(VideoProbeCommand::Attach(VideoProbeAttachRequest {
+            surface: fake_surface(&journal, 31),
+            extent: VIDEO_EXTENT,
+            color_mode: VideoProbeColorMode::Sdr8,
+            fps: 60,
+            chain_mode: VideoProbeChainMode::UnifiedVideoIsp,
+            stab_margin_cells: (4, 2),
+            stabilization: Some(VideoStabilizationAttachConfig {
+                mode: StabilizationMode::Action,
+                look_ahead_frames: 5,
+                horizon_behavior: HorizonBehavior::Disabled,
+                ois_mode: OisCompensationMode::PureGyro,
+                horizon_crop_policy: HorizonLevelingCropPolicy::NoUpscale,
+                ..Default::default()
+            }),
+        })),
+        VideoProbeCommandOutcome::Applied
+    );
+
+    let mut fi = 0_u64;
+    let mut seq = 1_i64;
+    // Первые 5 кадров накапливаются в LookAheadQueue (кодеру 0, утечек 0).
+    for _ in 0..5 {
+        offer(&stream, epoch, GRAY_TS + 16_666_667 * seq, seq, &ret);
+        seq += 1;
+        assert_presented_or_skipped(backend.render_and_present(timing(fi)));
+        fi += 1;
+    }
+    let mid_vp = backend.diagnostics().viewfinder.expect("diag").video_probe;
+    assert!(mid_vp.stabilization_active);
+    assert_eq!(mid_vp.stabilizer_buffered_frames, 5);
+    assert_eq!(mid_vp.frames_composed, 0);
+    assert_eq!(mid_vp.cpu_video_frame_copies, 0);
+
+    // Кадры 6..8 проталкивают 3 стабилизированных кадра в VideoFastIsp + кодер и заполняют ActiveWarpGridSlot.
+    drive_frames(&mut backend, &stream, epoch, &ret, &mut fi, &mut seq, 3);
+    let pre_detach_vp = backend.diagnostics().viewfinder.expect("diag").video_probe;
+    assert_eq!(pre_detach_vp.frames_composed, 3);
+    assert_eq!(pre_detach_vp.stabilizer_buffered_frames, 5);
+    assert!(active_warp_slot.snapshot().is_some());
+
+    // Detach обязан доиграть все 5 хвостовых кадров и вернуть все 8 лизингов с 0 утечек.
+    assert_eq!(
+        backend.apply_video_probe_command(VideoProbeCommand::Detach),
+        VideoProbeCommandOutcome::Applied
+    );
+    let after_vp = backend.diagnostics().viewfinder.expect("diag").video_probe;
+    assert_eq!(after_vp.stabilizer_flushed_frames, 5);
+    assert_eq!(after_vp.frames_composed, 8);
+    assert_eq!(after_vp.cpu_video_frame_copies, 0);
+    assert!(active_warp_slot.snapshot().is_none());
+
+    stream.producer().end_stream(epoch);
+    assert!(backend.detach().is_some());
+    assert_eq!(ret.0.lock().expect("lock").len(), 8, "все 8 лизингов возвращены камере");
     assert_no_validation_errors(backend.context());
 }

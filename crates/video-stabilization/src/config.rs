@@ -131,6 +131,65 @@ impl Default for AutoZoomPolicy {
     }
 }
 
+/// Политика кропа для режима удержания горизонта в `4K` (`Leveling`, решение `A2` сессии `07`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HorizonLevelingCropPolicy {
+    /// Строго честные `1:1` пиксели сенсора без апскейла (`crop ≤ inscribed_w / out_w`):
+    /// на `4:3 4096×3072 → 3840×2160` даёт до ~`±14°` выравнивания; при нехватке запаса отключается.
+    #[default]
+    NoUpscale,
+    /// Фиксированный коэффициент из `ModeCropConfig::horizon_4k_leveling` (допускает апскейл).
+    FixedScale,
+}
+
+/// Целевая ориентация ролика относительно буфера сенсора (`orientation_hint_degrees`).
+///
+/// Кодер всегда получает landscape-буфер (`W × H`), а поворот для зрителя задаёт метатег MP4
+/// (`MediaMuxer.setOrientationHint`). Для верного выравнивания горизонта трекер обязан знать,
+/// какая сторона буфера является «верхом» в готовом видео.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoOrientationHint {
+    /// Альбомная съёмка (`orientation_hint = 0°`, верх зрителя = `-Y` буфера).
+    #[default]
+    Landscape0,
+    /// Портретная съёмка (`orientation_hint = 90°`, верх зрителя = `-X` буфера).
+    Portrait90,
+    /// Перевёрнутая альбомная (`orientation_hint = 180°`, верх зрителя = `+Y` буфера).
+    ReverseLandscape180,
+    /// Перевёрнутая портретная (`orientation_hint = 270°`, верх зрителя = `+X` буфера).
+    ReversePortrait270,
+}
+
+impl VideoOrientationHint {
+    /// Приводит угол контейнера MP4 (`0..360°` по часовой стрелке) к ближайшей четверти оборота.
+    #[must_use]
+    pub const fn from_degrees_cw(degrees: u16) -> Self {
+        let normalized = degrees % 360;
+        if normalized >= 45 && normalized < 135 {
+            Self::Portrait90
+        } else if normalized >= 135 && normalized < 225 {
+            Self::ReverseLandscape180
+        } else if normalized >= 225 && normalized < 315 {
+            Self::ReversePortrait270
+        } else {
+            Self::Landscape0
+        }
+    }
+
+    /// Единичный вектор «вверх для зрителя» в осях сырого буфера камеры (`+x` вправо, `+y` вниз).
+    #[must_use]
+    pub const fn target_up_in_buffer(self) -> [f64; 2] {
+        match self {
+            Self::Landscape0 => [0.0, -1.0],
+            Self::Portrait90 => [-1.0, 0.0],
+            Self::ReverseLandscape180 => [0.0, 1.0],
+            Self::ReversePortrait270 => [1.0, 0.0],
+        }
+    }
+}
+
 /// Базовые коэффициенты кропа для режимов стабилизации (`≥ 1.0`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -240,6 +299,8 @@ pub struct StabilizerConfig {
     ois_mode: OisCompensationMode,
     auto_zoom: AutoZoomPolicy,
     crops: ModeCropConfig,
+    horizon_leveling_crop_policy: HorizonLevelingCropPolicy,
+    orientation_hint: VideoOrientationHint,
     distortion: RadialDistortion,
     safety_margin_px: f64,
 }
@@ -264,6 +325,10 @@ pub struct StabilizerConfigSpec {
     pub auto_zoom: AutoZoomPolicy,
     /// Базовые кропы по режимам.
     pub crops: ModeCropConfig,
+    /// Политика кропа для 4K Horizon Leveling (`NoUpscale` по умолчанию по решению A2).
+    pub horizon_leveling_crop_policy: HorizonLevelingCropPolicy,
+    /// Ориентация итогового видео для верного удержания горизонта в портрете/ландшафте.
+    pub orientation_hint: VideoOrientationHint,
     /// Радиальная дисторсия объектива.
     pub distortion: RadialDistortion,
     /// Минимальный отступ от границы полезной области в пикселях буфера (по ум. `2.0` под HA 5×5).
@@ -281,6 +346,8 @@ impl Default for StabilizerConfigSpec {
             ois_mode: OisCompensationMode::PureGyro,
             auto_zoom: AutoZoomPolicy::default(),
             crops: ModeCropConfig::default(),
+            horizon_leveling_crop_policy: HorizonLevelingCropPolicy::default(),
+            orientation_hint: VideoOrientationHint::default(),
             distortion: RadialDistortion::None,
             safety_margin_px: 2.0,
         }
@@ -312,6 +379,8 @@ impl Default for StabilizerConfig {
             ois_mode: OisCompensationMode::PureGyro,
             auto_zoom: AutoZoomPolicy::default(),
             crops: ModeCropConfig::default(),
+            horizon_leveling_crop_policy: HorizonLevelingCropPolicy::default(),
+            orientation_hint: VideoOrientationHint::default(),
             distortion: RadialDistortion::None,
             safety_margin_px: 2.0,
         }
@@ -378,6 +447,8 @@ impl StabilizerConfig {
             ois_mode: spec.ois_mode,
             auto_zoom: spec.auto_zoom,
             crops: spec.crops,
+            horizon_leveling_crop_policy: spec.horizon_leveling_crop_policy,
+            orientation_hint: spec.orientation_hint,
             distortion: spec.distortion,
             safety_margin_px: spec.safety_margin_px,
         })
@@ -394,6 +465,8 @@ impl StabilizerConfig {
             ois_mode: self.ois_mode,
             auto_zoom: self.auto_zoom,
             crops: self.crops,
+            horizon_leveling_crop_policy: self.horizon_leveling_crop_policy,
+            orientation_hint: self.orientation_hint,
             distortion: self.distortion,
             safety_margin_px: self.safety_margin_px,
         }
@@ -448,6 +521,16 @@ impl StabilizerConfig {
         self.auto_zoom
     }
 
+    /// Политика кропа для `4K Horizon Leveling`.
+    pub const fn horizon_leveling_crop_policy(&self) -> HorizonLevelingCropPolicy {
+        self.horizon_leveling_crop_policy
+    }
+
+    /// Целевая ориентация ролика для расчёта вертикали горизонта.
+    pub const fn orientation_hint(&self) -> VideoOrientationHint {
+        self.orientation_hint
+    }
+
     /// Модель радиальной дисторсии.
     pub const fn distortion(&self) -> RadialDistortion {
         self.distortion
@@ -478,6 +561,12 @@ impl StabilizerConfig {
     /// Возвращает обновлённую копию с новым режимом компенсации OIS.
     pub const fn with_ois_mode(mut self, ois_mode: OisCompensationMode) -> Self {
         self.ois_mode = ois_mode;
+        self
+    }
+
+    /// Возвращает обновлённую копию с новой ориентацией ролика.
+    pub const fn with_orientation_hint(mut self, orientation_hint: VideoOrientationHint) -> Self {
+        self.orientation_hint = orientation_hint;
         self
     }
 }

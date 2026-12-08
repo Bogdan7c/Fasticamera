@@ -10,7 +10,9 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use raw_frame_stream::{RawFrameStream, ViewfinderPacing, ViewfinderPacingSwitch};
+use raw_frame_stream::{
+    RawFrameStream, RawFrameStreamConfig, RawFrameStreamConfigError, ViewfinderPacing, ViewfinderPacingSwitch,
+};
 
 /// Что умеет менять политику подачи (на телефоне — `RawFrameStream`, в тестах — запись).
 pub trait ViewfinderPacingControl: Send + Sync {
@@ -27,6 +29,49 @@ impl ViewfinderPacingControl for RawFrameStream {
 
     fn switch_to(&self, pacing: ViewfinderPacing) -> ViewfinderPacingSwitch {
         self.set_viewfinder_pacing(pacing)
+    }
+}
+
+/// Нейтральный переключатель запаса кадров `look-ahead` пула для видеостабилизации.
+///
+/// Оркестратор видеозаписи меняет через него только бюджет пула (`0` или `5` кадров)
+/// перед конфигурацией потока и сбрасывает обратно в `0` после `Detach`, не получая
+/// доступа к выдаче/возврату самих кадров.
+pub trait VideoLookAheadControl: Send + Sync {
+    /// Сколько дополнительных кадров удержать в пуле для `look-ahead` (`0..=8`).
+    fn set_video_look_ahead_frames(&self, frames: u32) -> Result<(), RawFrameStreamConfigError>;
+}
+
+impl VideoLookAheadControl for RawFrameStream {
+    fn set_video_look_ahead_frames(&self, frames: u32) -> Result<(), RawFrameStreamConfigError> {
+        RawFrameStream::set_video_look_ahead_frames(self, frames)
+    }
+}
+
+/// Локальный переключатель запаса `look-ahead` для сборок без камеры и unit-тестов.
+#[derive(Debug, Default)]
+pub struct LocalLookAhead {
+    frames: Mutex<u32>,
+}
+
+impl LocalLookAhead {
+    pub fn new(initial_frames: u32) -> Self {
+        Self {
+            frames: Mutex::new(initial_frames),
+        }
+    }
+
+    /// Текущее число забронированных кадров `look-ahead`.
+    pub fn frames(&self) -> u32 {
+        *self.frames.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl VideoLookAheadControl for LocalLookAhead {
+    fn set_video_look_ahead_frames(&self, frames: u32) -> Result<(), RawFrameStreamConfigError> {
+        RawFrameStreamConfig::check_video_look_ahead_frames(frames)?;
+        *self.frames.lock().unwrap_or_else(PoisonError::into_inner) = frames;
+        Ok(())
     }
 }
 

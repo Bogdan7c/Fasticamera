@@ -271,6 +271,7 @@ pub fn test_denoise_runtime(motion_source: Option<Arc<dyn MotionSource>>) -> Vie
         motion_profile: Some(Arc::new(test_motion_profile())),
         motion_source,
         policy_config: Default::default(),
+        active_warp_slot: Default::default(),
     }
 }
 

@@ -27,6 +27,8 @@ pub struct PoolPlan {
     pub lossless: u32,
     /// Запас (`pool_slack`).
     pub slack: u32,
+    /// Запас кадров в пуле для look-ahead очереди видеостабилизации (`video_look_ahead_frames`).
+    pub video_look_ahead: u32,
 }
 
 impl PoolPlan {
@@ -47,5 +49,6 @@ impl PoolPlan {
             + self.effective_snapshot_capture_holds()
             + self.lossless
             + self.slack
+            + self.video_look_ahead
     }
 }

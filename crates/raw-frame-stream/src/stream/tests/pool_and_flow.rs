@@ -86,6 +86,19 @@ fn ring_and_lossless_queue_grow_the_pool_to_nineteen_buffers() {
 }
 
 #[test]
+fn video_look_ahead_frames_expands_pool_plan_and_rejects_out_of_range() {
+    let mut rig = Rig::new(latest_wins_config());
+    assert_eq!(rig.start.pool.video_look_ahead, 0);
+    assert!(rig.stream.set_video_look_ahead_frames(9).is_err());
+
+    rig.stream.set_video_look_ahead_frames(5).unwrap();
+    assert_eq!(rig.stream.video_look_ahead_frames(), 5);
+    rig.restart();
+    assert_eq!(rig.start.pool.video_look_ahead, 5);
+    assert_eq!(rig.start.pool.reader_max_images(), 4 + 2 + 1 + 5);
+}
+
+#[test]
 fn a_frame_travels_from_the_camera_to_the_renderer_with_its_own_metadata_and_goes_back_after_the_gpu() {
     let rig = Rig::new(latest_wins_config());
     let viewfinder = rig.stream.viewfinder();

@@ -15,8 +15,12 @@ use video_contract::{DynamicFramingCenter, HorizonBehavior, StabilizationMode, S
 
 use crate::bounds::{
     AutoZoomState, SafeUvBounds, contain_in_sensor_bounds, full_360_lock_base_crop, max_inscribed_roll_angle_rad,
+    max_no_upscale_crop_scale,
 };
-use crate::config::{OisCompensationMode, RadialDistortion, StabilizationConfigError, StabilizerConfig};
+use crate::config::{
+    AutoZoomPolicy, HorizonLevelingCropPolicy, OisCompensationMode, RadialDistortion, StabilizationConfigError,
+    StabilizerConfig,
+};
 use crate::gyro_integrator::{GyroStreamIntegrator, device_quat_to_camera};
 use crate::horizon::{HorizonTracker, compute_horizon_roll_decision, roll_correction_to_camera_quat};
 use crate::ois::OisHybridModel;
@@ -44,11 +48,17 @@ pub struct FrameStabilizationInput {
     pub image_alignment: Option<TargetToReference>,
 }
 
+/// Минимальный полезный угол выравнивания горизонта (`5°`), ниже которого режим `Leveling`
+/// при политике `NoUpscale` не включается (например, на полном сенсоре `16:9` для `4K`).
+const MIN_USEFUL_LEVELING_ROLL_DEG: f64 = 5.0;
+
 /// Упакованный отложенный кадр внутри очереди `look-ahead`.
 #[derive(Debug, Clone)]
 struct BufferedFramePayload {
     input: FrameStabilizationInput,
+    bounds_rect: PixelRect,
     base_crop_scale: f64,
+    auto_zoom_cap: Option<f64>,
     horizon_behavior: HorizonBehavior,
     ois_mode: OisCompensationMode,
     framing: DynamicFramingCenter,
@@ -111,6 +121,7 @@ pub struct VideoStabilizer {
     planner: LookAheadPlanner<BufferedFramePayload>,
     auto_zoom: AutoZoomState,
     framing: DynamicFramingCenter,
+    active_source_rect: Option<PixelRect>,
     last_frame_center_ns: Option<f64>,
     last_stream: Option<StreamKey>,
 }
@@ -126,6 +137,7 @@ impl VideoStabilizer {
             planner: LookAheadPlanner::new(),
             auto_zoom: AutoZoomState::new(),
             framing: DynamicFramingCenter::default(),
+            active_source_rect: None,
             last_frame_center_ns: None,
             last_stream: None,
         }
@@ -171,6 +183,12 @@ impl VideoStabilizer {
     /// Обновляет задел `VA4` — внешний виртуальный центр кропа (`Center Stage`).
     pub fn update_framing_center(&mut self, framing: DynamicFramingCenter) {
         self.framing = framing;
+    }
+
+    /// Ограничивает допустимую область выборки `WarpGrid` фактическим очищенным прямоугольником
+    /// `CleanedCellImage` (например, `4096×2736` в `4K` вместо полного `4096×3072`).
+    pub fn set_active_source_rect(&mut self, rect: Option<PixelRect>) {
+        self.active_source_rect = rect;
     }
 
     /// Сколько кадров сейчас находится в очереди ожидания `look-ahead`.
@@ -257,7 +275,12 @@ impl VideoStabilizer {
                 // потому что OIS крен не гасит и вектор гравитации привязан к корпусу!
                 let up = self.horizon.update(center_ns.round() as i64, raw_dev_step, gravity);
 
-                let lut = FrameRollingShutterLut::build(&self.integrator, &input.geometry, &input.timing);
+                let lut = FrameRollingShutterLut::build_for_ois(
+                    &self.integrator,
+                    &input.geometry,
+                    &input.timing,
+                    self.config.ois_mode(),
+                );
                 (effective_dev_step, lut, up)
             }
             Err(_) => {
@@ -275,19 +298,15 @@ impl VideoStabilizer {
 
         self.last_frame_center_ns = Some(center_ns);
 
-        let horizon_behavior = self.effective_horizon_behavior();
-        let base_crop_scale = match horizon_behavior {
-            HorizonBehavior::Full360Lock => full_360_lock_base_crop(
-                input.valid_area.size,
-                input.output_extent,
-                self.config.base_crop_scale(),
-                self.config.safety_margin_px(),
-            ),
-            HorizonBehavior::Disabled | HorizonBehavior::Leveling => self.config.base_crop_scale(),
-        };
+        let raw_horizon_behavior = self.effective_horizon_behavior();
+        let bounds_rect = self.effective_bounds_rect(input.valid_area);
+        let (horizon_behavior, base_crop_scale, auto_zoom_cap) =
+            self.resolve_horizon_crop_for_frame(raw_horizon_behavior, bounds_rect.size, input.output_extent);
         let payload = BufferedFramePayload {
             input,
+            bounds_rect,
             base_crop_scale,
+            auto_zoom_cap,
             horizon_behavior,
             ois_mode: self.config.ois_mode(),
             framing: self.framing,
@@ -321,6 +340,52 @@ impl VideoStabilizer {
             .into_iter()
             .map(|planned| self.finalize_planned_frame(planned))
             .collect()
+    }
+
+    fn resolve_horizon_crop_for_frame(
+        &self,
+        raw_horizon: HorizonBehavior,
+        valid_size: PixelSize,
+        output_extent: PixelSize,
+    ) -> (HorizonBehavior, f64, Option<f64>) {
+        match raw_horizon {
+            HorizonBehavior::Full360Lock => (
+                HorizonBehavior::Full360Lock,
+                full_360_lock_base_crop(
+                    valid_size,
+                    output_extent,
+                    self.config.base_crop_scale(),
+                    self.config.safety_margin_px(),
+                ),
+                None,
+            ),
+            HorizonBehavior::Disabled => (HorizonBehavior::Disabled, self.config.base_crop_scale(), None),
+            HorizonBehavior::Leveling => match self.config.horizon_leveling_crop_policy() {
+                HorizonLevelingCropPolicy::FixedScale => {
+                    (HorizonBehavior::Leveling, self.config.base_crop_scale(), None)
+                }
+                HorizonLevelingCropPolicy::NoUpscale => {
+                    let max_no_upscale = max_no_upscale_crop_scale(valid_size, output_extent);
+                    if max_no_upscale <= 1.0 + 1e-4 {
+                        // Сенсор не даёт 1:1 запаса (полный сенсор 16:9 или меньше выхода): Horizon отключается.
+                        return (HorizonBehavior::Disabled, 1.0, Some(1.0));
+                    }
+                    let capped_base = self.config.base_crop_scale().min(max_no_upscale).max(1.0);
+                    let max_roll_deg = max_inscribed_roll_angle_rad(
+                        valid_size,
+                        output_extent,
+                        capped_base,
+                        self.config.safety_margin_px(),
+                    )
+                    .to_degrees();
+                    if max_roll_deg < MIN_USEFUL_LEVELING_ROLL_DEG {
+                        // Напр., 4096×2304 (16:9) для 4K (3840×2160): крен ~2°, режим горизонта отключается.
+                        return (HorizonBehavior::Disabled, capped_base, Some(max_no_upscale));
+                    }
+                    (HorizonBehavior::Leveling, capped_base, Some(max_no_upscale))
+                }
+            },
+        }
     }
 
     fn effective_horizon_behavior(&self) -> HorizonBehavior {
@@ -391,7 +456,7 @@ impl VideoStabilizer {
 
         // 2. Поправка горизонта вокруг оптической оси `z` камеры.
         let max_leveling_roll = max_inscribed_roll_angle_rad(
-            input.valid_area.size,
+            payload.bounds_rect.size,
             input.output_extent,
             payload.base_crop_scale,
             self.config.safety_margin_px(),
@@ -400,6 +465,7 @@ impl VideoStabilizer {
             payload.horizon_behavior,
             payload.world_up_in_device,
             input.geometry.gyro_axes(),
+            self.config.orientation_hint(),
             max_leveling_roll,
         );
         let q_roll_cam = roll_correction_to_camera_quat(roll_decision.correction_roll_rad);
@@ -409,18 +475,44 @@ impl VideoStabilizer {
         let desired_correction = q_stab_cam.then(q_roll_cam);
 
         // 3. Строгий ограничитель границ (`ContainInSensorBounds` + страховочный авто-зум A2).
-        let safe_bounds = SafeUvBounds::from_valid_area(input.valid_area, self.config.safety_margin_px());
+        let safe_bounds = SafeUvBounds::from_valid_and_active_rect(
+            input.valid_area,
+            payload.bounds_rect,
+            self.config.safety_margin_px(),
+        );
         let grid_dims = self.config.grid();
         let distortion = self.config.distortion();
         let base_crop = payload.base_crop_scale;
         let rs_lut = &payload.rs_lut;
         let applied_roll_deg = roll_decision.correction_roll_rad.to_degrees() as f32;
 
+        let effective_auto_zoom = match (self.config.auto_zoom(), payload.auto_zoom_cap) {
+            (AutoZoomPolicy::Disabled, _) => AutoZoomPolicy::Disabled,
+            (
+                AutoZoomPolicy::Enabled {
+                    max_zoom,
+                    release_tau_s,
+                },
+                Some(cap_total),
+            ) => {
+                let allowed_zoom = (cap_total / base_crop.max(1.0)).min(max_zoom);
+                if allowed_zoom <= 1.0 + 1e-4 {
+                    AutoZoomPolicy::Disabled
+                } else {
+                    AutoZoomPolicy::Enabled {
+                        max_zoom: allowed_zoom,
+                        release_tau_s,
+                    }
+                }
+            }
+            (policy, None) => policy,
+        };
+
         let bounded = contain_in_sensor_bounds(
             desired_correction,
             payload.framing,
             center_ns,
-            self.config.auto_zoom(),
+            effective_auto_zoom,
             &mut self.auto_zoom,
             |candidate_corr, candidate_framing, auto_zoom| {
                 let grid = build_warp_grid(
@@ -444,7 +536,7 @@ impl VideoStabilizer {
             },
         );
 
-        let final_grid = build_warp_grid(
+        let candidate_grid = build_warp_grid(
             &WarpBuildParams {
                 grid: grid_dims,
                 valid_area: input.valid_area,
@@ -461,6 +553,13 @@ impl VideoStabilizer {
             },
             rs_lut,
         );
+        // Если даже при нулевой поправке rolling shutter выводит край за [0..1]² из-за отсутствия запаса
+        // сенсора (например, фронталка 2304×1728 под 4K с запретом авто-зума), отдаём тождественную сетку.
+        let final_grid = if candidate_grid.all_vertices_within_unit_bounds() {
+            candidate_grid
+        } else {
+            WarpGrid::identity(grid_dims, input.valid_area, input.output_extent, distortion)
+        };
 
         StabilizerOutput::Ready(StabilizedFrame {
             frame_id: input.frame_id,
@@ -468,6 +567,28 @@ impl VideoStabilizer {
             warp_grid: final_grid,
             local_angular_speed_rad_s: planned.local_speed_rad_s,
         })
+    }
+
+    fn effective_bounds_rect(&self, valid_area: PixelRect) -> PixelRect {
+        let Some(active) = self.active_source_rect else {
+            return valid_area;
+        };
+        let v_right = valid_area.left.saturating_add(valid_area.size.width);
+        let v_bottom = valid_area.top.saturating_add(valid_area.size.height);
+        let a_right = active.left.saturating_add(active.size.width);
+        let a_bottom = active.top.saturating_add(active.size.height);
+        let left = active.left.max(valid_area.left);
+        let top = active.top.max(valid_area.top);
+        let right = a_right.min(v_right);
+        let bottom = a_bottom.min(v_bottom);
+        if right <= left || bottom <= top {
+            return valid_area;
+        }
+        PixelRect {
+            left,
+            top,
+            size: PixelSize::new(right - left, bottom - top),
+        }
     }
 }
 

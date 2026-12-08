@@ -31,15 +31,50 @@ pub struct SafeUvBounds {
 impl SafeUvBounds {
     /// Строит безопасный прямоугольник с отступом `margin_px` от краёв полезной области.
     pub fn from_valid_area(valid_area: PixelRect, margin_px: f64) -> Self {
+        Self::from_valid_and_active_rect(valid_area, valid_area, margin_px)
+    }
+
+    /// Строит безопасную рамку внутри пересечения `valid_area` и фактически очищенной мозаики
+    /// `active_rect` (например, `4096×2736` внутри `4096×3072` при 4K с полями `stab_margin_cells`).
+    pub fn from_valid_and_active_rect(valid_area: PixelRect, active_rect: PixelRect, margin_px: f64) -> Self {
         let w = f64::from(valid_area.size.width.max(1));
         let h = f64::from(valid_area.size.height.max(1));
-        let u_pad = (margin_px / w).clamp(0.0, 0.25);
-        let v_pad = (margin_px / h).clamp(0.0, 0.25);
+        let v_right = valid_area.left.saturating_add(valid_area.size.width);
+        let v_bottom = valid_area.top.saturating_add(valid_area.size.height);
+        let a_right = active_rect.left.saturating_add(active_rect.size.width);
+        let a_bottom = active_rect.top.saturating_add(active_rect.size.height);
+
+        let left = active_rect.left.max(valid_area.left);
+        let top = active_rect.top.max(valid_area.top);
+        let right = a_right.min(v_right);
+        let bottom = a_bottom.min(v_bottom);
+
+        let (u0, u1) = if right > left {
+            (
+                f64::from(left - valid_area.left) / w,
+                f64::from(right - valid_area.left) / w,
+            )
+        } else {
+            (0.0, 1.0)
+        };
+        let (v0, v1) = if bottom > top {
+            (
+                f64::from(top - valid_area.top) / h,
+                f64::from(bottom - valid_area.top) / h,
+            )
+        } else {
+            (0.0, 1.0)
+        };
+
+        let half_u = 0.5 * (u1 - u0);
+        let half_v = 0.5 * (v1 - v0);
+        let u_pad = (margin_px / w).clamp(0.0, half_u * 0.45);
+        let v_pad = (margin_px / h).clamp(0.0, half_v * 0.45);
         Self {
-            u_min: u_pad,
-            u_max: 1.0 - u_pad,
-            v_min: v_pad,
-            v_max: 1.0 - v_pad,
+            u_min: u0 + u_pad,
+            u_max: u1 - u_pad,
+            v_min: v0 + v_pad,
+            v_max: v1 - v_pad,
         }
     }
 
@@ -47,6 +82,20 @@ impl SafeUvBounds {
     pub fn contains(&self, u: f64, v: f64) -> bool {
         u.is_finite() && v.is_finite() && u >= self.u_min && u <= self.u_max && v >= self.v_min && v <= self.v_max
     }
+}
+
+/// Вычисляет максимальный коэффициент кропа без апскейла выходного окна `output_size`
+/// внутри области сенсора `valid_size`.
+///
+/// Если `valid_size` меньше `output_size` хотя бы по одной стороне, возвращает значение `< 1.0`.
+pub fn max_no_upscale_crop_scale(valid_size: PixelSize, output_size: PixelSize) -> f64 {
+    let sw = f64::from(valid_size.width);
+    let sh = f64::from(valid_size.height);
+    let ow = f64::from(output_size.width.max(1));
+    let oh = f64::from(output_size.height.max(1));
+    let aspect = ow / oh;
+    let inscribed_w = sw.min(sh * aspect);
+    inscribed_w / ow
 }
 
 /// Вычисляет максимальный угол крена `max_roll_rad ∈ [0, π/4]`, при котором прямоугольник
@@ -388,5 +437,24 @@ mod tests {
             "зум должен отпустить: {}",
             state.current_zoom()
         );
+    }
+
+    #[test]
+    fn active_rect_bounds_restricts_vertical_uv_to_cleaned_strip() {
+        let valid = PixelRect {
+            left: 0,
+            top: 0,
+            size: PixelSize::new(4096, 3072),
+        };
+        let active_strip = PixelRect {
+            left: 0,
+            top: 168,
+            size: PixelSize::new(4096, 2736),
+        };
+        let bounds = SafeUvBounds::from_valid_and_active_rect(valid, active_strip, 2.0);
+        assert!((bounds.u_min - 2.0 / 4096.0).abs() < 1e-6);
+        assert!((bounds.u_max - 4094.0 / 4096.0).abs() < 1e-6);
+        assert!((bounds.v_min - 170.0 / 3072.0).abs() < 1e-6);
+        assert!((bounds.v_max - 2902.0 / 3072.0).abs() < 1e-6);
     }
 }

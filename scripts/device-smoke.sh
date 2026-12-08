@@ -245,6 +245,12 @@ fi
 if [[ "$scenario" == "video-storage-otg" && "$timeout_given" == false ]]; then
     timeout_seconds=150
 fi
+if [[ "$scenario" == "video-stab-probe" && "$timeout_given" == false ]]; then
+    timeout_seconds=180
+fi
+if [[ "$scenario" == "video-stab-handheld" && "$timeout_given" == false ]]; then
+    timeout_seconds=240
+fi
 if [[ "$scenario" =~ ^video-record-(pause-still|interrupt|sound-check)$ && "$timeout_given" == false ]]; then
     timeout_seconds=120
 fi

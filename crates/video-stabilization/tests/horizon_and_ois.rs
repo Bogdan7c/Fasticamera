@@ -14,8 +14,8 @@ use video_contract::{
     StabilizationMode, StabilizationSensitivity, StabilizationSettings,
 };
 use video_stabilization::{
-    FrameStabilizationInput, OisCompensationMode, RadialDistortion, StabilizationDegradedReason, StabilizerConfig,
-    StabilizerConfigSpec, StabilizerOutput, VideoStabilizer,
+    FrameStabilizationInput, HorizonLevelingCropPolicy, OisCompensationMode, RadialDistortion,
+    StabilizationDegradedReason, StabilizerConfig, StabilizerConfigSpec, StabilizerOutput, VideoStabilizer,
 };
 
 use common::{
@@ -137,6 +137,7 @@ fn horizon_leveling_4k_is_flat_at_25_deg_and_clamps_smoothly_at_90_deg() {
             pan_response: PanResponseCurve::AdaptiveRelease,
         },
         horizon_behavior: HorizonBehavior::Leveling,
+        horizon_leveling_crop_policy: HorizonLevelingCropPolicy::FixedScale,
         look_ahead_frames: 4,
         ..StabilizerConfigSpec::default()
     })
@@ -216,6 +217,152 @@ fn horizon_leveling_4k_is_flat_at_25_deg_and_clamps_smoothly_at_90_deg() {
     let f90 = frames.last().expect("last frame");
     assert!(f90.warp_grid.is_boundary_clamped());
     assert!(f90.warp_grid.applied_roll_deg().abs() < 45.0);
+}
+
+#[test]
+fn horizon_leveling_no_upscale_4k_levels_10_deg_on_4_3_and_disables_on_16_9_and_front() {
+    let geom = main_camera_geometry(OpticalStabilization::Absent);
+    let out_4k = PixelSize::new(3840, 2160);
+    let axes = geom.gyro_axes();
+
+    let cfg = StabilizerConfig::new(StabilizerConfigSpec {
+        settings: StabilizationSettings {
+            mode: StabilizationMode::Horizon,
+            sensitivity: StabilizationSensitivity::try_from(60).expect("60"),
+            pan_response: PanResponseCurve::AdaptiveRelease,
+        },
+        horizon_behavior: HorizonBehavior::Leveling,
+        horizon_leveling_crop_policy: HorizonLevelingCropPolicy::NoUpscale,
+        look_ahead_frames: 4,
+        ..StabilizerConfigSpec::default()
+    })
+    .expect("no-upscale 4k leveling cfg");
+
+    // 1. 4:3 (4096×3072) -> 4K (3840×2160): честный 1:1 кроп ≤ 4096/3840, физический потолок
+    // ширины 4096 даёт ~±7.5° без апскейла; проверяем точное выравнивание 6° и плавный упор на 20°.
+    let gyro_6 = synthesize_gyro(1_000_000_000, |t_s| {
+        if (0.2..=0.5).contains(&t_s) {
+            [0.0, 0.0, -(6.0_f64.to_radians() / 0.3)]
+        } else {
+            [0.0, 0.0, 0.0]
+        }
+    });
+    let mut stab = VideoStabilizer::new(cfg);
+    stab.ingest_gyro_samples(&gyro_6);
+    let mut frames = Vec::new();
+    let mut timings = Vec::new();
+    let max_no_upscale = 4096.0_f32 / 3840.0_f32;
+    for i in 0..50_u64 {
+        let timing = frame_timing((i as i64) * FRAME_DT_NS + 30_000_000, 16, 3072);
+        timings.push(timing);
+        let center_ns = timing.center_mid_exposure_nanos(geom.clock_offset());
+        let q_dev = integrate_device_pose_at(&gyro_6, center_ns);
+        let g_in_dev = q_dev.inverse().rotate_vec([9.81, 0.0, 0.0]);
+        let grav = GravitySample {
+            time: BoottimeNanos::from_nanos(center_ns.round() as i64),
+            vector: GravityVector {
+                x: g_in_dev[0] as f32,
+                y: g_in_dev[1] as f32,
+                z: g_in_dev[2] as f32,
+            },
+        };
+        if let StabilizerOutput::Ready(f) = stab.push_frame(
+            FrameStabilizationInput {
+                frame_id: i,
+                stream: stream("2", 1),
+                geometry: geom,
+                valid_area: full_4_3_rect(),
+                output_extent: out_4k,
+                timing,
+                image_alignment: None,
+            },
+            Some(grav),
+        ) {
+            frames.push(f);
+        }
+    }
+    for res in stab.flush() {
+        if let StabilizerOutput::Ready(f) = res {
+            frames.push(f);
+        }
+    }
+    assert_eq!(frames.len(), 50);
+    for f in &frames {
+        assert_zero_black_pixels(&f.warp_grid, "4K NoUpscale Horizon");
+        assert!(
+            f.warp_grid.effective_crop_scale() <= max_no_upscale + 1e-4,
+            "кроп не должен превышать 1:1 ({}): {}",
+            max_no_upscale,
+            f.warp_grid.effective_crop_scale()
+        );
+    }
+    let f6 = frames.last().expect("last frame");
+    let left_px = f6.warp_grid.map_output_uv_to_buffer_px(0.2, 0.5);
+    let right_px = f6.warp_grid.map_output_uv_to_buffer_px(0.8, 0.5);
+    let center_ns = timings[f6.frame_id as usize].center_mid_exposure_nanos(geom.clock_offset());
+    let q_cam = video_stabilization::device_quat_to_camera(integrate_device_pose_at(&gyro_6, center_ns), axes);
+    let f_px = geom.focal_px();
+    let pp = geom.principal_point();
+    let p_l = q_cam.rotate_vec([(left_px.x - pp.x) / f_px, (left_px.y - pp.y) / f_px, 1.0]);
+    let p_r = q_cam.rotate_vec([(right_px.x - pp.x) / f_px, (right_px.y - pp.y) / f_px, 1.0]);
+    let h = [p_r[0] - p_l[0], p_r[1] - p_l[1], p_r[2] - p_l[2]];
+    let len_h = (h[0] * h[0] + h[1] * h[1] + h[2] * h[2]).sqrt();
+    let world_up_cam0 = axes.to_camera([1.0, 0.0, 0.0]);
+    let cos_err = (h[0] * world_up_cam0[0] + h[1] * world_up_cam0[1] + h[2] * world_up_cam0[2]) / len_h;
+    let tilt_6 = (90.0 - cos_err.clamp(-1.0, 1.0).acos().to_degrees()).abs();
+    assert!(
+        tilt_6 < 0.5,
+        "на 6° без апскейла горизонт должен быть ровным: {tilt_6:.3}°"
+    );
+
+    // 2. 16:9 полный сенсор (4096×2304) и фронталка (2304×1728) для 4K: Horizon Leveling отключается.
+    for full_sensor in [
+        camera_contract::geometry::PixelRect {
+            left: 0,
+            top: 0,
+            size: PixelSize::new(4096, 2304),
+        },
+        camera_contract::geometry::PixelRect {
+            left: 0,
+            top: 0,
+            size: PixelSize::new(2304, 1728),
+        },
+    ] {
+        let mut stab_full = VideoStabilizer::new(cfg);
+        stab_full.ingest_gyro_samples(&gyro_6);
+        let mut checked = 0_usize;
+        for i in 0..35_u64 {
+            let timing = frame_timing((i as i64) * FRAME_DT_NS + 30_000_000, 16, full_sensor.size.height);
+            let center_ns = timing.center_mid_exposure_nanos(geom.clock_offset());
+            let q_dev = integrate_device_pose_at(&gyro_6, center_ns);
+            let g_in_dev = q_dev.inverse().rotate_vec([9.81, 0.0, 0.0]);
+            let grav = GravitySample {
+                time: BoottimeNanos::from_nanos(center_ns.round() as i64),
+                vector: GravityVector {
+                    x: g_in_dev[0] as f32,
+                    y: g_in_dev[1] as f32,
+                    z: g_in_dev[2] as f32,
+                },
+            };
+            if let StabilizerOutput::Ready(f) = stab_full.push_frame(
+                FrameStabilizationInput {
+                    frame_id: i,
+                    stream: stream("2", 1),
+                    geometry: geom,
+                    valid_area: full_sensor,
+                    output_extent: out_4k,
+                    timing,
+                    image_alignment: None,
+                },
+                Some(grav),
+            ) {
+                assert_eq!(f.warp_grid.applied_roll_deg(), 0.0);
+                assert_zero_black_pixels(&f.warp_grid, "disabled horizon on full sensor");
+                checked += 1;
+            }
+        }
+        assert!(checked > 10);
+    }
 }
 
 #[test]

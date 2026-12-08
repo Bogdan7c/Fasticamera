@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use camera_contract::auto_exposure::ProductReach;
 use camera_contract::capabilities::CameraCapabilities;
-use camera_contract::control::{CaptureIntent, ManualControl};
+use camera_contract::control::{CaptureIntent, ManualControl, OpticalStabilizationControl};
 use camera_contract::flash::FlashControl;
 
 use super::super::{CameraEngine, Halt, LOG_TARGET};
@@ -52,6 +52,7 @@ pub(super) fn combine_plans(exposure: ExposureDecision, focus: FocusDecision) ->
             // Фонарик добавляет движок вспышки в `plan_three_a` (`apply_flash_to_plan`), не здесь.
             flash: FlashControl::Off,
             exposure_stamp: exposure.stamp,
+            optical_stabilization: OpticalStabilizationControl::VendorDefault,
         },
         trigger: focus.trigger,
         adjustments,
@@ -184,9 +185,10 @@ impl CameraEngine {
                     },
                 )
             });
-        // Единый путь планирования: фонарик предвспышки попадает и в повторяющийся запрос, и в
+        // Единый путь планирования: фонарик предвспышки и режим OIS попадают и в повторяющийся запрос, и в
         // триггеры фокуса, которые берут его контролы.
         self.apply_flash_to_plan(&mut planned);
+        planned.controls.optical_stabilization = self.optical_stabilization;
         planned
     }
 

@@ -13,6 +13,19 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+/// Режим оптической стабилизации объектива (OIS, `LENS_OPTICAL_STABILIZATION_MODE`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpticalStabilizationControl {
+    /// Не писать ключ в запрос, оставляя поведение по умолчанию HAL.
+    #[default]
+    VendorDefault,
+    /// Принудительно выключить OIS (`ACAMERA_LENS_OPTICAL_STABILIZATION_MODE_OFF`, для `PureGyro`).
+    Off,
+    /// Принудительно включить OIS (`ACAMERA_LENS_OPTICAL_STABILIZATION_MODE_ON`, для `HybridWithOis`).
+    On,
+}
+
 /// Для чего поток: определяет шаблон запроса Camera2 (`ACameraDevice_request_template`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]

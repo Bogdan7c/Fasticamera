@@ -127,6 +127,7 @@ mod video_probe_report;
 mod video_probe_telemetry;
 mod video_probe_verdict;
 mod video_record_core;
+mod video_stab;
 mod video_storage_otg;
 mod video_storage_otg_report;
 mod viewfinder_endurance;
@@ -182,6 +183,7 @@ pub use video_color_profiles::VideoColorProfilesScenario;
 pub use video_headroom::VideoHeadroomScenario;
 pub use video_probe::VideoProbeScenario;
 pub use video_record_core::{VideoRecordCoreKind, VideoRecordCoreScenario};
+pub use video_stab::{VideoStabRunKind, VideoStabScenario};
 pub use video_storage_otg::VideoStorageOtgScenario;
 pub use viewfinder_endurance::ViewfinderEnduranceScenario;
 pub use viewfinder_latency::ViewfinderLatencyScenario;
@@ -230,6 +232,10 @@ pub enum CameraScenario {
     VideoAudioClap,
     /// `video-storage-otg`: `DCIM/Camera` MediaStore, переключатель `.mp4` муксеров (`VD22`), префлайт/прямая запись USB OTG (сессия 05).
     VideoStorageOtg,
+    /// `video-stab-probe`: живая GPU-стабилизация, `4:3@60`, `look-ahead = 5` + `flush()`, `OIS=ON/OFF`, `Horizon` (сессия 07).
+    VideoStabProbe,
+    /// `video-stab-handheld`: удлинённая живая съёмка с рук с подсказками оператору (сессия 07).
+    VideoStabHandheld,
     /// `glass`: стекло поверх живого видоискателя, GPU-время UI и пропуски кадров (сессия 11).
     Glass,
     /// `screen`: экран камеры iOS, касания по плану скрипта, доказательство «тап дошёл до HAL» (сессия 12).
@@ -278,6 +284,8 @@ impl CameraScenario {
             CameraScenario::VideoAudioProfiles,
             CameraScenario::VideoAudioClap,
             CameraScenario::VideoStorageOtg,
+            CameraScenario::VideoStabProbe,
+            CameraScenario::VideoStabHandheld,
             CameraScenario::ThreeA,
             CameraScenario::AeTrace,
             CameraScenario::Glass,
@@ -320,6 +328,8 @@ impl CameraScenario {
             CameraScenario::VideoAudioProfiles => "video-audio-profiles",
             CameraScenario::VideoAudioClap => "video-audio-clap",
             CameraScenario::VideoStorageOtg => "video-storage-otg",
+            CameraScenario::VideoStabProbe => "video-stab-probe",
+            CameraScenario::VideoStabHandheld => "video-stab-handheld",
             CameraScenario::ThreeA => "3a",
             CameraScenario::AeTrace => "ae-trace",
             CameraScenario::Glass => "glass",
@@ -365,6 +375,8 @@ impl CameraScenario {
             }
             CameraScenario::VideoAudioClap => Box::new(VideoAudioProfilesScenario::new(VideoAudioRunKind::Clap)),
             CameraScenario::VideoStorageOtg => Box::new(VideoStorageOtgScenario::new()),
+            CameraScenario::VideoStabProbe => Box::new(VideoStabScenario::new(VideoStabRunKind::Probe)),
+            CameraScenario::VideoStabHandheld => Box::new(VideoStabScenario::new(VideoStabRunKind::Handheld)),
             CameraScenario::ThreeA => Box::new(ThreeAScenario::new()),
             CameraScenario::AeTrace => Box::new(AeTraceScenario::new()),
             CameraScenario::Glass => Box::new(GlassScenario::new()),

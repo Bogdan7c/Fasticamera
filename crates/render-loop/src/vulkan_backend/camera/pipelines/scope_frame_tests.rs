@@ -222,6 +222,7 @@ fn record_viewfinder_frame(
             frame_number: serial,
             show: ShowFrameAs::Live,
             mirror: HorizontalMirror::Off,
+            warp_grid: None,
         },
         None,
         None,

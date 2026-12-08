@@ -48,6 +48,7 @@ mod v4_tuning;
 mod video_4k60_combo;
 mod video_chain_16b;
 mod video_lut_parity;
+mod video_stab_07;
 
 /// Какой прибор считает работа `scopes_*`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -258,11 +259,13 @@ pub enum WorkloadGroup {
     VideoChain16b,
     /// Паритет `LogShaper 65³ DualCenterCorner` внутри `VideoFastIsp` по всем 4 основам тона на сцене `Probe`.
     VideoLutParity,
+    /// Цена и детерминизм GPU-варпа стабилизации `WarpGrid` внутри `VideoFastIsp` (сессия `07`).
+    VideoStab07,
 }
 
 impl WorkloadGroup {
     /// Все группы.
-    pub const ALL: [WorkloadGroup; 38] = [
+    pub const ALL: [WorkloadGroup; 39] = [
         Self::Baseline,
         Self::UiAblation,
         Self::IspAblation,
@@ -301,6 +304,7 @@ impl WorkloadGroup {
         Self::DenoiseVideoModes,
         Self::VideoChain16b,
         Self::VideoLutParity,
+        Self::VideoStab07,
     ];
 
     /// Имя группы в конфиге и флаге.
@@ -344,6 +348,7 @@ impl WorkloadGroup {
             Self::DenoiseVideoModes => "denoise_video_modes",
             Self::VideoChain16b => "video_chain_16b",
             Self::VideoLutParity => "video_lut_parity",
+            Self::VideoStab07 => "video_stab_07",
         }
     }
 
@@ -374,7 +379,8 @@ impl WorkloadGroup {
             | Self::DenoiseProfile
             | Self::DenoiseVideoModes
             | Self::VideoChain16b
-            | Self::VideoLutParity => true,
+            | Self::VideoLutParity
+            | Self::VideoStab07 => true,
             Self::Baseline
             | Self::UiAblation
             | Self::IspAblation
@@ -464,6 +470,28 @@ pub enum WorkloadKind {
         tone_base: VideoChainBenchToneBase,
         color_mode: VideoChainBenchColorMode,
     },
+    /// Единая видеоцепочка с GPU-варпом стабилизации `WarpGrid` (`video_stab_07`).
+    VideoStab07 {
+        grid: VideoChainBenchGrid,
+        denoise: VideoChainBenchDenoise,
+        tone_base: VideoChainBenchToneBase,
+        color_mode: VideoChainBenchColorMode,
+        warp: VideoChainBenchWarp,
+    },
+}
+
+/// Профиль сетки `WarpGrid` для группы `video_stab_07`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoChainBenchWarp {
+    /// Варп отключён (базовая выборка центра).
+    Off,
+    /// Режим `Action` (`4K60`, небольшой сдвиг + rolling shutter).
+    Action,
+    /// `4K Horizon Leveling` с `FixedScale 1.32×` (±31°, решение `2B`).
+    Horizon4kLeveling,
+    /// `1080p60 360° Horizon Lock` (сильный крен 35° на полном поле `4:3`).
+    Horizon1080p360Lock,
 }
 
 /// Целевая сетка выхода видео-конвейера `16b`.
@@ -634,7 +662,7 @@ const fn without(stage: AblatedStage) -> WorkloadKind {
 /// Все работы стенда в порядке прогона по умолчанию.
 /// Таблицы групп в порядке каталога. Строки каждой группы лежат в своём модуле (`catalog/<группа>.rs`): каталог
 /// растёт с каждым опытом, а один файл на все группы перерос предел размера модуля.
-const GROUP_TABLES: [&[CatalogEntry]; 37] = [
+const GROUP_TABLES: [&[CatalogEntry]; 38] = [
     baseline::ENTRIES,
     ui_ablation::ENTRIES,
     isp_ablation::ENTRIES,
@@ -672,6 +700,7 @@ const GROUP_TABLES: [&[CatalogEntry]; 37] = [
     denoise_video_modes::ENTRIES,
     video_chain_16b::ENTRIES,
     video_lut_parity::ENTRIES,
+    video_stab_07::ENTRIES,
 ];
 
 /// Все работы каталога в порядке каталога (группа за группой).

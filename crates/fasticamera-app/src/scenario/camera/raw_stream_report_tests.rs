@@ -79,6 +79,7 @@ fn healthy(kind: RawStreamRunKind) -> RawStreamObservation {
             snapshot_capture_holds: 0,
             lossless: 0,
             slack: 1,
+            video_look_ahead: 0,
         },
         pool_max_images: 6,
         validation: Some(ValidationReportPart {

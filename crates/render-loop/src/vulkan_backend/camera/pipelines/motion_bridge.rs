@@ -150,6 +150,14 @@ impl MotionBridge {
         self.sliding_keyframe = true;
     }
 
+    pub(in crate::vulkan_backend::camera) fn motion_source(&self) -> Option<Arc<dyn MotionSource>> {
+        self.motion_source.as_ref().map(Arc::clone)
+    }
+
+    pub(in crate::vulkan_backend::camera) fn motion_profile(&self) -> Option<Arc<DeviceMotionProfile>> {
+        self.motion_profile.as_ref().map(Arc::clone)
+    }
+
     /// Возвращает активное кольцо гироскопа (собственной подписки видоискателя или внешнее).
     pub(in crate::vulkan_backend::camera) fn gyro_ring(&self) -> Option<Arc<MotionRing>> {
         self.gyro_sub
@@ -179,6 +187,7 @@ impl MotionBridge {
         }
 
         if self.gyro_sub.is_none()
+            && self.external_gyro_ring.is_none()
             && !self.gyro_failed
             && let Some(source) = self.motion_source.as_ref()
             && let Some(rate) = std::num::NonZeroU32::new(GYRO_RATE_HZ).map(SensorRate::new)

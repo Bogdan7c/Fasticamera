@@ -24,7 +24,7 @@ use render_loop::thread::{
 };
 use render_loop::viewfinder::{
     VideoProbeCommand, VideoProbeCommandLog, VideoProbeCommandOutcome, VideoProbeCommandRecord,
-    VideoStillCaptureResult, VideoStillFormat, VideoStillKind, ViewfinderCommandLog,
+    VideoStabilizationAttachConfig, VideoStillCaptureResult, VideoStillFormat, VideoStillKind, ViewfinderCommandLog,
 };
 use shell_contract::clock::BoottimeNanos;
 use shell_contract::commands::{CommandOutcome, FrameRate, FrameRateOutcome, ScreenWake, ShellCommands};
@@ -277,6 +277,8 @@ impl VideoRecorderService for RecordingPlatformBridge {
 pub struct FakeRender {
     pub log: Arc<FakeShellPlatform>,
     pub status: Mutex<RenderStatus>,
+    pub last_attach_stabilization: Mutex<Option<Option<VideoStabilizationAttachConfig>>>,
+    pub reject_attach: AtomicBool,
 }
 
 impl FakeRender {
@@ -337,6 +339,8 @@ impl FakeRender {
         Self {
             log,
             status: Mutex::new(status),
+            last_attach_stabilization: Mutex::new(None),
+            reject_attach: AtomicBool::new(false),
         }
     }
 }
@@ -353,7 +357,12 @@ impl RenderControl for FakeRender {
         let kind = command.kind();
         status.video_probe_commands.applied += 1;
         match command {
-            VideoProbeCommand::Attach(_) => {
+            VideoProbeCommand::Attach(req) => {
+                *self.last_attach_stabilization.lock().unwrap() = Some(req.stabilization);
+                if self.reject_attach.load(Ordering::SeqCst) {
+                    status.video_probe_commands.rejected += 1;
+                    return ControlDelivery::RenderGone;
+                }
                 self.log.log("render:attach");
                 if let Some(vf) = status.backend.viewfinder.as_mut() {
                     vf.video_probe.active = true;

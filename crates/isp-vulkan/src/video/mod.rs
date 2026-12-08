@@ -7,6 +7,7 @@
 pub mod config;
 pub mod output_image;
 mod tail_pass;
+pub mod warp;
 
 use ash::vk;
 use gpu_vulkan::backdrop::BackdropFrameNumber;
@@ -20,11 +21,14 @@ use isp_model::lens_shading::CropInValidArea;
 use isp_model::output::OutputRendering;
 use isp_model::params::IspParams;
 
+use self::config::WarpWindowMode;
 pub use self::config::{
     VideoFastIspConfig, VideoPassTimes, VideoRecordReport, VideoRecordWindow, VideoTailColorMode, VideoTimingCollect,
 };
 pub use self::output_image::VideoOutputImage;
 use self::tail_pass::VideoTailPass;
+use self::warp::WarpGridBuffer;
+pub use self::warp::{MAX_WARP_GRID_NODES, VideoWarpGrid, VideoWarpInput};
 use crate::frame_style::{FrameStyleBuffers, check_style_fits};
 use crate::lens_shading_map::LensShadingMapBuffer;
 use crate::normalized_plane::CleanedCellImage;
@@ -50,6 +54,7 @@ pub struct VideoFastIsp {
     frame_buffers: Vec<HostBuffer>,
     style_buffers: Vec<FrameStyleBuffers>,
     lens_shading_maps: Vec<LensShadingMapBuffer>,
+    warp_buffers: Vec<WarpGridBuffer>,
     timestamps: GpuTimestamps,
     recorded_slots: Vec<bool>,
     lut_baked_slots: Vec<bool>,
@@ -90,6 +95,7 @@ impl VideoFastIsp {
         let mut frame_buffers = Vec::with_capacity(slots);
         let mut style_buffers = Vec::with_capacity(slots);
         let mut lens_shading_maps = Vec::with_capacity(slots);
+        let mut warp_buffers = Vec::with_capacity(slots);
         for _ in 0..slots {
             frame_buffers.push(HostBuffer::new(
                 context,
@@ -98,6 +104,7 @@ impl VideoFastIsp {
             )?);
             style_buffers.push(FrameStyleBuffers::new(context, config.look_lut_limits)?);
             lens_shading_maps.push(LensShadingMapBuffer::new(context, config.lens_shading_limits)?);
+            warp_buffers.push(WarpGridBuffer::new(context)?);
         }
         let timestamps = GpuTimestamps::new(context, slots, &TIMESTAMP_LABELS)?;
         Ok(Self {
@@ -108,6 +115,7 @@ impl VideoFastIsp {
             frame_buffers,
             style_buffers,
             lens_shading_maps,
+            warp_buffers,
             timestamps,
             recorded_slots: vec![false; slots],
             lut_baked_slots: vec![false; slots],
@@ -194,7 +202,8 @@ impl VideoFastIsp {
         }
     }
 
-    /// Записывает проход видео-ISP из `cleaned_cell` (должна быть в `SHADER_READ_ONLY_OPTIMAL`) в [`Self::output_image`].
+    /// Записывает проход видео-ISP из `cleaned_cell` (должна быть в `SHADER_READ_ONLY_OPTIMAL`) в [`Self::output_image`]
+    /// без геометрического варпа.
     pub fn record_from_cleaned_mosaic(
         &mut self,
         command_buffer: vk::CommandBuffer,
@@ -203,6 +212,33 @@ impl VideoFastIsp {
         params: &IspParams,
         display_color_space: DisplayColorSpace,
         window: VideoRecordWindow,
+    ) -> Result<VideoRecordReport, QualityError> {
+        self.record_from_cleaned_mosaic_with_warp(
+            command_buffer,
+            frame_slot,
+            cleaned_cell,
+            params,
+            display_color_space,
+            window,
+            VideoWarpInput::None,
+        )
+    }
+
+    /// Записывает проход видео-ISP из `cleaned_cell` в [`Self::output_image`] с опциональным
+    /// стабилизационным варпом [`VideoWarpInput`] в том же compute-проходе.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "полная запись видео-ISP кадра с опциональным варпом"
+    )]
+    pub fn record_from_cleaned_mosaic_with_warp(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        frame_slot: usize,
+        cleaned_cell: CleanedCellImage<'_>,
+        params: &IspParams,
+        display_color_space: DisplayColorSpace,
+        window: VideoRecordWindow,
+        warp: VideoWarpInput<'_>,
     ) -> Result<VideoRecordReport, QualityError> {
         if frame_slot >= self.config.frame_slots {
             return Err(QualityError::InvalidConfig {
@@ -217,7 +253,11 @@ impl VideoFastIsp {
         cleaned_cell.check_layout().map_err(|e| QualityError::InvalidInput {
             what: format!("cleaned_cell: {e}"),
         })?;
-        window.validate(self.config.target_extent, cleaned_cell)?;
+        let warp_mode = match warp {
+            VideoWarpInput::None => WarpWindowMode::Unwarped,
+            VideoWarpInput::Grid(_) => WarpWindowMode::Warped,
+        };
+        window.validate(self.config.target_extent, cleaned_cell, warp_mode)?;
 
         let cleaned_cells = CleanedCellImage::cell_extent(cleaned_cell.mosaic_extent());
         let output_origin = OutputWindowOrigin {
@@ -229,6 +269,20 @@ impl VideoFastIsp {
         self.style_buffers[frame_slot].prepare(params)?;
         self.lens_shading_maps[frame_slot].prepare(&params.lens_shading, window.valid_area_size)?;
 
+        let warp_binding = match warp {
+            VideoWarpInput::None => None,
+            VideoWarpInput::Grid(grid) => {
+                let active_cells = WarpGridBuffer::check_cell_image(cleaned_cell)?;
+                self.warp_buffers[frame_slot].prepare(
+                    grid,
+                    window.valid_area_size,
+                    cleaned_cell.origin_in_valid_area(),
+                    active_cells,
+                )?;
+                Some(self.warp_buffers[frame_slot].binding())
+            }
+        };
+
         let frame_binding = self.frame_buffers[frame_slot].binding();
         let style = self.style_buffers[frame_slot].bindings();
         let lens_shading_binding = self.lens_shading_maps[frame_slot].binding();
@@ -237,12 +291,25 @@ impl VideoFastIsp {
             style,
             lens_shading_map: lens_shading_binding,
         };
-        let active_crop =
-            CropInValidArea::at(output_origin.left, output_origin.top, window.valid_area_size).map_err(|e| {
-                QualityError::InvalidInput {
-                    what: format!("video_fast_isp crop: {e}"),
-                }
-            })?;
+        let (active_crop, lut_extent) = if warp_mode == WarpWindowMode::Warped {
+            // При активной стабилизации окно поворачивается по всему полю сенсора: строим LUT
+            // по всей полезной области, чтобы поворот не вызывал перепекание 3D-LUT каждый кадр.
+            (
+                CropInValidArea::whole(window.valid_area_size),
+                vk::Extent2D {
+                    width: window.valid_area_size.width,
+                    height: window.valid_area_size.height,
+                },
+            )
+        } else {
+            let crop =
+                CropInValidArea::at(output_origin.left, output_origin.top, window.valid_area_size).map_err(|e| {
+                    QualityError::InvalidInput {
+                        what: format!("video_fast_isp crop: {e}"),
+                    }
+                })?;
+            (crop, self.config.target_extent)
+        };
         let pending_bake = if params.output_profile.rendering() == OutputRendering::SceneLog {
             None
         } else {
@@ -251,7 +318,7 @@ impl VideoFastIsp {
                     frame_slot,
                     params,
                     active_crop,
-                    self.config.target_extent,
+                    lut_extent,
                     &frame_bytes,
                     uniforms,
                 )?,
@@ -282,6 +349,7 @@ impl VideoFastIsp {
             effective_lut_params,
             self.config.target_extent,
             window.cell_crop_offset,
+            warp_binding,
         )?;
 
         self.timestamps.record_reset(command_buffer, frame_slot)?;
@@ -301,7 +369,8 @@ impl VideoFastIsp {
         self.output_image
             .storage_image()
             .record_prepare_for_compute_write(command_buffer, self.output_image.current_use());
-        self.tail_pass.record(command_buffer, frame_slot, params, &push)?;
+        self.tail_pass
+            .record(command_buffer, frame_slot, params, &push, warp_mode)?;
         self.output_image
             .storage_image()
             .record_compute_write_to_sampled_read(command_buffer, ConsumerStage::Fragment);

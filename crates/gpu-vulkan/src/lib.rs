@@ -31,6 +31,7 @@ pub mod device;
 pub mod device_buffer;
 pub mod encoder_input;
 pub mod error;
+pub mod external_stage;
 pub mod frame_ring;
 pub mod frame_sink;
 pub mod gpu_timing;

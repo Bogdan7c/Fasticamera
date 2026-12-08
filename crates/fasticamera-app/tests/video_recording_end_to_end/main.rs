@@ -339,3 +339,233 @@ fn event_router_paused_signals_lifecycle_interrupt_for_autosave() {
 
     assert_eq!(interrupt.take(), Some(VideoStopReason::LifecycleInterrupted));
 }
+
+#[test]
+fn stabilization_wiring_sets_look_ahead_3_passes_attach_config_and_restores_on_stop_or_reject() {
+    use fasticamera::viewfinder_pacing_control::LocalLookAhead;
+    use video_contract::{HorizonBehavior, StabilizationMode};
+    use video_stabilization::{HorizonLevelingCropPolicy, OisCompensationMode};
+
+    let platform = Arc::new(FakeShellPlatform::new(10 * 1024 * 1024 * 1024));
+    let bridge = Arc::new(RecordingPlatformBridge(Arc::clone(&platform)));
+    let render = Arc::new(FakeRender::new(Arc::clone(&platform)));
+    let clock = Arc::new(FakeClock::new(2_000_000_000));
+    let look_ahead = Arc::new(LocalLookAhead::new(0));
+
+    let mut recorder = ProductVideoRecorder::new(
+        Arc::clone(&bridge) as Arc<_>,
+        Arc::clone(&platform) as Arc<dyn ShellCommands>,
+        Arc::clone(&platform) as Arc<dyn HapticsService>,
+        Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
+        Arc::clone(&render) as Arc<dyn RenderControl>,
+        Arc::clone(&clock) as Arc<dyn ClockPort>,
+    )
+    .with_look_ahead_control(Arc::clone(&look_ahead) as Arc<_>)
+    .with_ois_mode(OisCompensationMode::HybridWithOis);
+
+    let horizon_4k = resolve_video_profile(
+        &VideoProfileRequest {
+            resolution: VideoResolution::Uhd4K,
+            fps: VideoFps::Fps60,
+            codec: VideoCodec::Hevc,
+            color: VideoColorProfile::Sdr8Rec709,
+            stabilization: StabilizationMode::Horizon,
+            ..VideoProfileRequest::default()
+        },
+        &VideoDeviceLimits::oneplus_cph2447(),
+    );
+
+    recorder
+        .start(
+            &horizon_4k,
+            StorageDestination::DefaultMediaStore,
+            LowSpaceWarningThreshold::Gb5,
+            0,
+            AudioRecordingConfig::default(),
+            render_loop::viewfinder::VideoProbeChainMode::UnifiedVideoIsp,
+            None,
+        )
+        .expect("start stabilized 4K60 recording");
+
+    assert_eq!(look_ahead.frames(), 3);
+    let attached = render
+        .last_attach_stabilization
+        .lock()
+        .unwrap()
+        .expect("Attach must be recorded")
+        .expect("Horizon mode must send attach stabilization config");
+    assert_eq!(attached.mode, StabilizationMode::Horizon);
+    assert_eq!(attached.look_ahead_frames, 3);
+    assert_eq!(attached.horizon_behavior, HorizonBehavior::Leveling);
+    assert_eq!(attached.ois_mode, OisCompensationMode::HybridWithOis);
+    assert_eq!(attached.horizon_crop_policy, HorizonLevelingCropPolicy::FixedScale);
+
+    let outcome = recorder
+        .stop_and_finalize(
+            VideoStopReason::UserStopped,
+            render.as_ref(),
+            Duration::from_millis(200),
+        )
+        .expect("finalize recording");
+    assert!(matches!(outcome, VideoStopOutcome::Saved(_)));
+    assert_eq!(look_ahead.frames(), 0);
+
+    // При отказе Attach от рендера look-ahead должен немедленно откатиться в 0.
+    recorder.reset_to_idle().expect("reset recorder to idle");
+    render.reject_attach.store(true, std::sync::atomic::Ordering::SeqCst);
+    let err = recorder
+        .start(
+            &horizon_4k,
+            StorageDestination::DefaultMediaStore,
+            LowSpaceWarningThreshold::Gb5,
+            0,
+            AudioRecordingConfig::default(),
+            render_loop::viewfinder::VideoProbeChainMode::UnifiedVideoIsp,
+            None,
+        )
+        .expect_err("rejected Attach must fail start");
+    assert!(err.contains("RenderGone"));
+    assert_eq!(look_ahead.frames(), 0);
+}
+
+#[test]
+fn recording_switches_three_a_profile_to_video_and_restores_on_stop_or_reject() {
+    use camera_android::BackendDiagnostics;
+    use camera_contract::fixtures::oneplus11_visible_cameras;
+    use camera_contract::three_a::ThreeAProfile;
+    use camera_core::fake::FakeBackendControl;
+    use fasticamera::camera_config::CameraConfig;
+    use fasticamera::camera_wiring::{CameraBackendParts, start_camera};
+    use fasticamera::raw_stream_services::RawStreamServices;
+    use video_contract::StabilizationMode;
+
+    let control = FakeBackendControl::new();
+    control.set_cameras(oneplus11_visible_cameras());
+    let camera_services = start_camera(
+        &CameraConfig::default(),
+        CameraBackendParts {
+            factory: control.factory(),
+            diagnostics: Arc::new(BackendDiagnostics::new(4)),
+            raw_stream: RawStreamServices::detached(),
+        },
+    );
+    let camera = camera_services.running().expect("engine started").handle().clone();
+    assert_eq!(camera.status().three_a.profile, ThreeAProfile::Photo);
+
+    let platform = Arc::new(FakeShellPlatform::new(10 * 1024 * 1024 * 1024));
+    let bridge = Arc::new(RecordingPlatformBridge(Arc::clone(&platform)));
+    let render = Arc::new(FakeRender::new(Arc::clone(&platform)));
+    let clock = Arc::new(FakeClock::new(3_000_000_000));
+
+    let mut recorder = ProductVideoRecorder::new(
+        Arc::clone(&bridge) as Arc<_>,
+        Arc::clone(&platform) as Arc<dyn ShellCommands>,
+        Arc::clone(&platform) as Arc<dyn HapticsService>,
+        Arc::clone(&platform) as Arc<dyn ShutterSoundService>,
+        Arc::clone(&render) as Arc<dyn RenderControl>,
+        Arc::clone(&clock) as Arc<dyn ClockPort>,
+    )
+    .with_camera(camera.clone());
+
+    let profile = resolve_video_profile(
+        &VideoProfileRequest {
+            resolution: VideoResolution::P1080,
+            fps: VideoFps::Fps60,
+            codec: VideoCodec::Hevc,
+            color: VideoColorProfile::Sdr8Rec709,
+            stabilization: StabilizationMode::Off,
+            ..VideoProfileRequest::default()
+        },
+        &VideoDeviceLimits::oneplus_cph2447(),
+    );
+    let wait = Duration::from_secs(2);
+
+    // 1) Старт из Photo переключает 3A-профиль в Video.
+    recorder
+        .start(
+            &profile,
+            StorageDestination::DefaultMediaStore,
+            LowSpaceWarningThreshold::Gb5,
+            0,
+            AudioRecordingConfig::default(),
+            render_loop::viewfinder::VideoProbeChainMode::UnifiedVideoIsp,
+            None,
+        )
+        .expect("start recording");
+    assert!(
+        camera
+            .wait_until_status(wait, |s| s.three_a.profile == ThreeAProfile::Video)
+            .is_some(),
+        "recording start must switch 3A profile to Video"
+    );
+
+    // 2) Обычная остановка возвращает Photo.
+    let outcome = recorder
+        .stop_and_finalize(
+            VideoStopReason::UserStopped,
+            render.as_ref(),
+            Duration::from_millis(200),
+        )
+        .expect("finalize");
+    assert!(matches!(outcome, VideoStopOutcome::Saved(_)));
+    assert!(
+        camera
+            .wait_until_status(wait, |s| s.three_a.profile == ThreeAProfile::Photo)
+            .is_some(),
+        "recording stop must restore previous Photo profile"
+    );
+
+    // 3) Отказ Attach возвращает Photo, несмотря на ошибку старта.
+    recorder.reset_to_idle().expect("reset recorder");
+    render.reject_attach.store(true, std::sync::atomic::Ordering::SeqCst);
+    let err = recorder
+        .start(
+            &profile,
+            StorageDestination::DefaultMediaStore,
+            LowSpaceWarningThreshold::Gb5,
+            0,
+            AudioRecordingConfig::default(),
+            render_loop::viewfinder::VideoProbeChainMode::UnifiedVideoIsp,
+            None,
+        )
+        .expect_err("rejected Attach must fail");
+    assert!(err.contains("RenderGone"));
+    assert!(
+        camera
+            .wait_until_status(wait, |s| s.three_a.profile == ThreeAProfile::Photo)
+            .is_some(),
+        "rejected Attach must restore previous Photo profile"
+    );
+
+    // 4) Если камера уже была в Video до старта, стоп не должен сбрасывать её в Photo.
+    render.reject_attach.store(false, std::sync::atomic::Ordering::SeqCst);
+    recorder.reset_to_idle().expect("reset recorder");
+    camera
+        .set_three_a_profile(ThreeAProfile::Video)
+        .expect("preset Video profile");
+    assert!(
+        camera
+            .wait_until_status(wait, |s| s.three_a.profile == ThreeAProfile::Video)
+            .is_some()
+    );
+    recorder
+        .start(
+            &profile,
+            StorageDestination::DefaultMediaStore,
+            LowSpaceWarningThreshold::Gb5,
+            0,
+            AudioRecordingConfig::default(),
+            render_loop::viewfinder::VideoProbeChainMode::UnifiedVideoIsp,
+            None,
+        )
+        .expect("start recording with pre-existing Video profile");
+    let outcome = recorder
+        .stop_and_finalize(
+            VideoStopReason::UserStopped,
+            render.as_ref(),
+            Duration::from_millis(200),
+        )
+        .expect("finalize");
+    assert!(matches!(outcome, VideoStopOutcome::Saved(_)));
+    assert_eq!(camera.status().three_a.profile, ThreeAProfile::Video);
+}

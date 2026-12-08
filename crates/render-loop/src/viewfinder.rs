@@ -54,10 +54,10 @@ pub use scope_diagnostics::{ScopeCounters, ScopeDiagnostics, ScopeEvents, ScopeR
 pub use statistics::StatisticsDiagnostics;
 pub use unchanged_frames::{DrawReason, UnchangedFrameCounters};
 pub use video_probe::{
-    VideoAssistantOverlayConfig, VideoDenoiseProfile, VideoProbeAttachRequest, VideoProbeChainMode,
-    VideoProbeColorMode, VideoProbeCommand, VideoProbeCommandKind, VideoProbeCommandLog, VideoProbeCommandOutcome,
-    VideoProbeCommandRecord, VideoProbeDropEvent, VideoProbeSinkDiagnostics, VideoProbeSubmittedStamp,
-    VideoProbeTargetExtent, VideoViewAssistMode,
+    ActiveWarpGridSlot, ActiveWarpSnapshot, VideoAssistantOverlayConfig, VideoDenoiseProfile, VideoProbeAttachRequest,
+    VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand, VideoProbeCommandKind, VideoProbeCommandLog,
+    VideoProbeCommandOutcome, VideoProbeCommandRecord, VideoProbeDropEvent, VideoProbeSinkDiagnostics,
+    VideoProbeSubmittedStamp, VideoProbeTargetExtent, VideoStabilizationAttachConfig, VideoViewAssistMode,
 };
 pub use video_still::{VideoStillCaptureResult, VideoStillFormat, VideoStillKind, VideoStillRequest};
 pub use white_balance::{ColdStartState, WhiteBalanceDiagnostics, WhiteDelta, WhiteReading};

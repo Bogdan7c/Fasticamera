@@ -58,7 +58,7 @@ use std::time::{Duration, Instant};
 use camera_contract::auto_exposure::ExposureTrackingPause;
 use camera_contract::availability::CameraUnavailableReason;
 use camera_contract::catalog::CameraCatalog;
-use camera_contract::control::CaptureIntent;
+use camera_contract::control::{CaptureIntent, OpticalStabilizationControl};
 use camera_contract::ids::CameraId;
 use camera_contract::stream::ConfiguredStream;
 use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority, VideoAutoLowLightFps};
@@ -263,6 +263,8 @@ pub struct CameraEngine {
     video_auto_low_light_fps: VideoAutoLowLightFps,
     /// Фонарик видеозаписи (`Off` / `On` / `Auto` с защёлкой на старте ролика).
     video_torch: VideoTorchController,
+    /// Режим оптической стабилизации объектива (сессия `video 07`).
+    optical_stabilization: OpticalStabilizationControl,
     last_unavailable: Option<CameraUnavailableReason>,
     events: Vec<CameraEvent>,
     /// После паники внутри итерации бэкенд и внутренности в неизвестном состоянии:
@@ -336,6 +338,7 @@ impl CameraEngine {
             exposure_pause: ExposureTrackingPause::Running,
             video_auto_low_light_fps: VideoAutoLowLightFps::Off,
             video_torch: VideoTorchController::default(),
+            optical_stabilization: OpticalStabilizationControl::default(),
             last_unavailable: None,
             events: Vec::new(),
             poisoned: false,

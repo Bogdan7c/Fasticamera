@@ -378,3 +378,40 @@ fn close_forgets_the_whole_three_a_intent() {
     assert_eq!(status.controls, ManualControl::AUTOMATIC);
     assert_eq!(status.lock, camera_contract::three_a::AeAfLock::Unlocked);
 }
+
+#[test]
+fn optical_stabilization_command_rebuilds_repeating_request() {
+    use camera_contract::control::OpticalStabilizationControl;
+
+    let mut rig = streaming_rig();
+    assert_eq!(
+        current_plan(&rig).optical_stabilization,
+        OpticalStabilizationControl::VendorDefault
+    );
+    assert_eq!(
+        rig.send(CameraCommand::SetOpticalStabilization {
+            control: OpticalStabilizationControl::On,
+        }),
+        CommandOutcome::Accepted
+    );
+    assert_eq!(
+        current_plan(&rig).optical_stabilization,
+        OpticalStabilizationControl::On
+    );
+    assert_eq!(
+        rig.send(CameraCommand::SetOpticalStabilization {
+            control: OpticalStabilizationControl::On,
+        }),
+        CommandOutcome::AlreadyInState
+    );
+    assert_eq!(
+        rig.send(CameraCommand::SetOpticalStabilization {
+            control: OpticalStabilizationControl::Off,
+        }),
+        CommandOutcome::Accepted
+    );
+    assert_eq!(
+        current_plan(&rig).optical_stabilization,
+        OpticalStabilizationControl::Off
+    );
+}

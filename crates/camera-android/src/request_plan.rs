@@ -129,6 +129,7 @@ pub fn plan_bracket(inputs: &RequestInputs<'_>, bracket: &ExposureBracket) -> Ve
                 flash: inputs.controls.flash,
                 // Экспозиция кадра серии задана явно самой серией, а не целью AE с компенсацией.
                 exposure_stamp: ExposureStamp::Explicit,
+                optical_stabilization: inputs.controls.optical_stabilization,
             };
             plan_request(&RequestInputs {
                 controls: &controls,

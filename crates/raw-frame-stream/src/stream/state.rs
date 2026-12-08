@@ -169,6 +169,7 @@ impl HubState {
             },
             lossless: u32::try_from(lossless_total).unwrap_or(u32::MAX),
             slack: self.config.pool_slack,
+            video_look_ahead: self.config.video_look_ahead_frames,
         }
     }
 

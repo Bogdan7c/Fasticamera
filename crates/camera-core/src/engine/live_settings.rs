@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 
 use camera_contract::auto_exposure::ExposureTrackingPause;
-use camera_contract::control::ExposureTime;
+use camera_contract::control::{ExposureTime, OpticalStabilizationControl};
 use camera_contract::flash::{FlashUnit, VideoRecordingActivity, VideoTorchMode};
 use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority, VideoAutoLowLightFps};
 
@@ -158,5 +158,14 @@ impl CameraEngine {
         } else {
             CommandOutcome::Accepted
         }
+    }
+
+    /// Команда `SetOpticalStabilization`: выбрать режим OIS объектива (`VendorDefault` / `Off` / `On`).
+    pub(super) fn decide_set_optical_stabilization(&mut self, control: OpticalStabilizationControl) -> CommandOutcome {
+        if self.optical_stabilization == control {
+            return CommandOutcome::AlreadyInState;
+        }
+        self.optical_stabilization = control;
+        CommandOutcome::Accepted
     }
 }

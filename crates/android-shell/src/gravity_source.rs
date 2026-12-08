@@ -10,11 +10,12 @@
 //! зависит от NDK: перевод показания в [`GravitySample`], фильтр и правило отката.
 
 use std::num::NonZeroU32;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use shell_contract::clock::BoottimeNanos;
-use shell_contract::gravity::{GravitySample, GravitySource, GravityVector};
+use shell_contract::gravity::{GravitySample, GravitySlot, GravitySource, GravitySubscription, GravityVector};
 use shell_contract::motion::{SensorRate, SensorSourceError};
 
 /// Настройки гравитации. Приходят в составе `ShellConfig` (поле `gravity`).
@@ -195,6 +196,86 @@ pub fn start_with_fallback<Started>(
     }
 }
 
+/// Разделяемый узел подписки на гравитацию: держит один общий поток датчика и один [`GravitySlot`]
+/// для нескольких одновременных потребителей (блик стекла + видеостабилизация горизонта),
+/// останавливая поток при уничтожении последней подписки.
+pub struct SharedGravityHub<T: Send + 'static> {
+    active: Arc<Mutex<Option<ActiveSharedGravity<T>>>>,
+}
+
+struct ActiveSharedGravity<T> {
+    slot: Arc<GravitySlot>,
+    source: GravitySource,
+    worker: T,
+    subscribers: usize,
+}
+
+struct SharedGravityLease<T: Send + 'static> {
+    active: Arc<Mutex<Option<ActiveSharedGravity<T>>>>,
+}
+
+impl<T: Send + 'static> Drop for SharedGravityLease<T> {
+    fn drop(&mut self) {
+        let worker_to_stop = {
+            let mut guard = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(entry) = guard.as_mut() else {
+                return;
+            };
+            entry.subscribers = entry.subscribers.saturating_sub(1);
+            if entry.subscribers == 0 {
+                guard.take().map(|finished| finished.worker)
+            } else {
+                None
+            }
+        };
+        // Поток датчика останавливаем/join-им строго вне мьютекса узла.
+        drop(worker_to_stop);
+    }
+}
+
+impl<T: Send + 'static> Default for SharedGravityHub<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T: Send + 'static> SharedGravityHub<T> {
+    /// Создаёт пустой узел без активного потока датчика.
+    pub fn new() -> Self {
+        Self {
+            active: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Подключает очередного потребителя к общему [`GravitySlot`], поднимая поток при первой подписке.
+    pub fn acquire(
+        &self,
+        start_worker: impl FnOnce(Arc<GravitySlot>) -> Result<(T, GravitySource), SensorSourceError>,
+    ) -> Result<GravitySubscription, SensorSourceError> {
+        let (slot, source) = {
+            let mut guard = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(entry) = guard.as_mut() {
+                entry.subscribers = entry.subscribers.saturating_add(1);
+                (Arc::clone(&entry.slot), entry.source)
+            } else {
+                let slot = Arc::new(GravitySlot::new());
+                let (worker, source) = start_worker(Arc::clone(&slot))?;
+                *guard = Some(ActiveSharedGravity {
+                    slot: Arc::clone(&slot),
+                    source,
+                    worker,
+                    subscribers: 1,
+                });
+                (slot, source)
+            }
+        };
+        let lease = SharedGravityLease {
+            active: Arc::clone(&self.active),
+        };
+        Ok(GravitySubscription::new(slot, Box::new(lease)).with_source(source))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,5 +417,91 @@ mod tests {
         };
         assert_eq!(zero.validate(), Err(GravityConfigError::ZeroRate));
         assert!(serde_json::from_str::<GravityConfig>(r#"{"rate": 10}"#).is_err());
+    }
+
+    #[test]
+    fn shared_gravity_hub_shares_single_worker_stops_on_last_drop_and_recovers_after_failure() {
+        use shell_contract::gravity::GravityReading;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        struct WorkerGuard {
+            stopped: Arc<AtomicBool>,
+        }
+
+        impl Drop for WorkerGuard {
+            fn drop(&mut self) {
+                self.stopped.store(true, Ordering::Release);
+            }
+        }
+
+        let hub = SharedGravityHub::new();
+        let starts = Arc::new(AtomicUsize::new(0));
+
+        // Ошибка при первом старте оставляет узел пустым.
+        let err = hub
+            .acquire(|_| Err(SensorSourceError::SensorAbsent { sensor: "gravity" }))
+            .err()
+            .expect("ошибка запуска должна проброситься");
+        assert!(matches!(err, SensorSourceError::SensorAbsent { .. }));
+
+        let stopped1 = Arc::new(AtomicBool::new(false));
+        let published_slot: Arc<Mutex<Option<Arc<GravitySlot>>>> = Arc::new(Mutex::new(None));
+
+        let sub1 = hub
+            .acquire(|slot| {
+                starts.fetch_add(1, Ordering::AcqRel);
+                *published_slot.lock().unwrap() = Some(Arc::clone(&slot));
+                Ok((
+                    WorkerGuard {
+                        stopped: Arc::clone(&stopped1),
+                    },
+                    GravitySource::DedicatedSensor,
+                ))
+            })
+            .expect("первая подписка");
+        let sub2 = hub
+            .acquire(|_| panic!("вторая подписка не должна запускать второй поток"))
+            .expect("вторая подписка");
+
+        assert_eq!(starts.load(Ordering::Acquire), 1);
+        assert_eq!(sub1.source(), GravitySource::DedicatedSensor);
+        assert_eq!(sub2.source(), GravitySource::DedicatedSensor);
+
+        // Данные, записанные в общий слот, видны обоим подписчикам.
+        let sample = GravitySample {
+            time: at(100),
+            vector: GravityVector {
+                x: 0.0,
+                y: 9.81,
+                z: 0.0,
+            },
+        };
+        published_slot.lock().unwrap().as_ref().unwrap().publish(sample);
+        assert!(matches!(sub1.slot().read(), GravityReading::Latest { sample: s, .. } if s == sample));
+        assert!(matches!(sub2.slot().read(), GravityReading::Latest { sample: s, .. } if s == sample));
+
+        // Снятие первой подписки НЕ останавливает датчик; снятие второй останавливает.
+        drop(sub1);
+        assert!(!stopped1.load(Ordering::Acquire));
+        drop(sub2);
+        assert!(stopped1.load(Ordering::Acquire));
+
+        // Повторный вход после полного освобождения поднимает свежий поток.
+        let stopped2 = Arc::new(AtomicBool::new(false));
+        let sub3 = hub
+            .acquire(|_| {
+                starts.fetch_add(1, Ordering::AcqRel);
+                Ok((
+                    WorkerGuard {
+                        stopped: Arc::clone(&stopped2),
+                    },
+                    GravitySource::FilteredAccelerometer,
+                ))
+            })
+            .expect("повторная подписка");
+        assert_eq!(starts.load(Ordering::Acquire), 2);
+        assert_eq!(sub3.source(), GravitySource::FilteredAccelerometer);
+        drop(sub3);
+        assert!(stopped2.load(Ordering::Acquire));
     }
 }

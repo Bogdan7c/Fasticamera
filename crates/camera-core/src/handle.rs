@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 use camera_contract::auto_exposure::ExposureTrackingPause;
 use camera_contract::catalog::CameraCatalog;
 use camera_contract::control::{
-    CaptureIntent, ExposureBias, ExposureTime, ManualControl, ManualExposureAdjustment, WhiteBalanceSetting,
+    CaptureIntent, ExposureBias, ExposureTime, ManualControl, ManualExposureAdjustment, OpticalStabilizationControl,
+    WhiteBalanceSetting,
 };
 use camera_contract::flash::{FlashShotId, VideoRecordingActivity, VideoTorchMode};
 use camera_contract::ids::{CameraTarget, LensRole};
@@ -306,6 +307,14 @@ impl CameraHandle {
     /// Сообщить движку, активна ли сейчас видеозапись (для защёлки `VideoTorchMode::Auto` на старте).
     pub fn set_video_recording_activity(&self, activity: VideoRecordingActivity) -> Result<CommandId, CommandRejected> {
         self.send(CameraCommand::SetVideoRecordingActivity { activity })
+    }
+
+    /// Установить режим оптической стабилизации объектива (`VendorDefault` / `Off` / `On`).
+    pub fn set_optical_stabilization(
+        &self,
+        control: OpticalStabilizationControl,
+    ) -> Result<CommandId, CommandRejected> {
+        self.send(CameraCommand::SetOpticalStabilization { control })
     }
 
     /// Камера не нужна: закрыть и забыть желаемое.

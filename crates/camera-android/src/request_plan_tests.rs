@@ -81,6 +81,7 @@ pub(super) fn controls(exposure: ExposurePlan, focus: FocusPlan) -> RequestContr
         focus,
         flash: FlashControl::Off,
         exposure_stamp: ExposureStamp::Explicit,
+        optical_stabilization: camera_contract::control::OpticalStabilizationControl::VendorDefault,
     }
 }
 
@@ -645,4 +646,42 @@ fn platform_status_is_kept_only_for_platform_rejections() {
         .platform_status(),
         0
     );
+}
+
+#[test]
+fn optical_stabilization_emits_byte_on_autofocus_lens_and_omits_default_or_fixed() {
+    use camera_contract::control::OpticalStabilizationControl;
+
+    let main = main_camera();
+    let front = front_camera().capabilities;
+
+    // VendorDefault -> тег не ставится даже на основной камере.
+    let default_controls = controls(auto_exposure(), continuous());
+    let plan_default = plan_of(ae_range_60(), &default_controls, &main).plan;
+    assert!(!public_entries(&plan_default).contains_key("ACAMERA_LENS_OPTICAL_STABILIZATION_MODE"));
+
+    // Off -> byte 0; On -> byte 1 на основной камере (вопреки статическому списку HAL).
+    let off_controls = RequestControls {
+        optical_stabilization: OpticalStabilizationControl::Off,
+        ..default_controls
+    };
+    let plan_off = plan_of(ae_range_60(), &off_controls, &main).plan;
+    assert_eq!(
+        public_entries(&plan_off).get("ACAMERA_LENS_OPTICAL_STABILIZATION_MODE"),
+        Some(&&EntryValue::Bytes(vec![tags::LENS_OPTICAL_STABILIZATION_MODE_OFF]))
+    );
+
+    let on_controls = RequestControls {
+        optical_stabilization: OpticalStabilizationControl::On,
+        ..default_controls
+    };
+    let plan_on = plan_of(ae_range_60(), &on_controls, &main).plan;
+    assert_eq!(
+        public_entries(&plan_on).get("ACAMERA_LENS_OPTICAL_STABILIZATION_MODE"),
+        Some(&&EntryValue::Bytes(vec![tags::LENS_OPTICAL_STABILIZATION_MODE_ON]))
+    );
+
+    // Фиксированная фронтальная камера -> тег не пишется даже при On.
+    let plan_front = plan_of(ae_range_60(), &on_controls, &front).plan;
+    assert!(!public_entries(&plan_front).contains_key("ACAMERA_LENS_OPTICAL_STABILIZATION_MODE"));
 }

@@ -44,6 +44,8 @@ pub struct RawFrameStreamConfig {
     /// Сколько тёплых (standby) эпох может жить одновременно, кроме показываемой (сессия 13b).
     /// 0 — тёплые запрещены. Каждая держит целый reader с полным планом пула, поэтому предел мал.
     pub max_standby_streams: u32,
+    /// Запас кадров в пуле под `look-ahead` кольцевую очередь видеостабилизации (`0..=8`, сессия `video 07`).
+    pub video_look_ahead_frames: u32,
 }
 
 impl Default for RawFrameStreamConfig {
@@ -61,6 +63,7 @@ impl Default for RawFrameStreamConfig {
             viewfinder_pacing: ViewfinderPacing::default(),
             viewfinder_jitter_buffer: JitterBufferConfig::default(),
             max_standby_streams: 1,
+            video_look_ahead_frames: 0,
         }
     }
 }
@@ -105,6 +108,8 @@ mod bounds {
     pub(super) const JITTER_RESERVE: RangeInclusive<u64> = 0..=4;
     /// Каждая ячейка — буфер камеры (RAW10 12 Мп ≈ 15 МиБ); больше 8 — перерасход памяти.
     pub(super) const JITTER_MAX_QUEUED: RangeInclusive<u64> = 1..=8;
+    /// Буфер look-ahead видеостабилизации (`0..=8` кадров, сессия `video 07`).
+    pub(super) const VIDEO_LOOK_AHEAD_FRAMES: RangeInclusive<u64> = 0..=8;
 }
 
 impl RawFrameStreamConfig {
@@ -147,7 +152,17 @@ impl RawFrameStreamConfig {
             self.max_standby_streams,
             &bounds::MAX_STANDBY_STREAMS,
         )?;
+        check_range(
+            "video_look_ahead_frames",
+            self.video_look_ahead_frames,
+            &bounds::VIDEO_LOOK_AHEAD_FRAMES,
+        )?;
         self.validate_jitter_buffer()
+    }
+
+    /// Проверяет число кадров look-ahead для видеостабилизации (`0..=8`).
+    pub fn check_video_look_ahead_frames(frames: u32) -> Result<(), RawFrameStreamConfigError> {
+        check_range("video_look_ahead_frames", frames, &bounds::VIDEO_LOOK_AHEAD_FRAMES)
     }
 
     /// Сколько ячеек видоискателя входит в план пула: очередь буфера (или одна ячейка
@@ -209,7 +224,7 @@ mod tests {
     #[test]
     fn every_bounded_field_rejects_values_outside_its_range_and_names_itself() {
         type Mutate = fn(&mut RawFrameStreamConfig);
-        let cases: [(&str, Mutate, u64, u64); 12] = [
+        let cases: [(&str, Mutate, u64, u64); 13] = [
             ("pairing_timeout_ms", |c| c.pairing_timeout_ms = 0, 1, 1000),
             ("pairing_timeout_ms", |c| c.pairing_timeout_ms = 1001, 1, 1000),
             ("max_pending_frames", |c| c.max_pending_frames = 0, 1, 8),
@@ -222,6 +237,7 @@ mod tests {
             ("pool_slack", |c| c.pool_slack = 5, 0, 4),
             ("max_buffered_results", |c| c.max_buffered_results = 65, 1, 64),
             ("max_standby_streams", |c| c.max_standby_streams = 5, 0, 4),
+            ("video_look_ahead_frames", |c| c.video_look_ahead_frames = 9, 0, 8),
         ];
         for (field, mutate, min, max) in cases {
             let mut config = RawFrameStreamConfig::default();
@@ -257,6 +273,7 @@ mod tests {
                 max_queued: 1,
             },
             max_standby_streams: 0,
+            video_look_ahead_frames: 8,
         };
         assert_eq!(config.validate(), Ok(()));
     }

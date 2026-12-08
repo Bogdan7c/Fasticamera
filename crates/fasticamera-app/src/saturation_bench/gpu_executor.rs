@@ -298,6 +298,13 @@ impl GpuWorkloadExecutor {
                 tone_base,
                 color_mode,
             } => self.build_video_chain_16b(grid, stab_margin_cells, denoise, tone_base, color_mode, scene),
+            WorkloadKind::VideoStab07 {
+                grid,
+                denoise,
+                tone_base,
+                color_mode,
+                warp,
+            } => self.build_video_stab_07(grid, denoise, tone_base, color_mode, warp, scene),
         }
     }
 

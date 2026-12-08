@@ -30,10 +30,12 @@ pub mod warp_grid;
 
 pub use bounds::{
     AutoZoomState, BoundedWarpParams, SafeUvBounds, full_360_lock_base_crop, max_inscribed_roll_angle_rad,
+    max_no_upscale_crop_scale,
 };
 pub use config::{
-    AutoZoomPolicy, GridDimensions, MAX_GRID_NODES, MIN_GRID_NODES, ModeCropConfig, OisCompensationMode,
-    RadialDistortion, StabilizationConfigError, StabilizerConfig, StabilizerConfigSpec,
+    AutoZoomPolicy, GridDimensions, HorizonLevelingCropPolicy, MAX_GRID_NODES, MIN_GRID_NODES, ModeCropConfig,
+    OisCompensationMode, RadialDistortion, StabilizationConfigError, StabilizerConfig, StabilizerConfigSpec,
+    VideoOrientationHint,
 };
 pub use gyro_integrator::{GyroStreamIntegrator, camera_quat_to_device, device_quat_to_camera};
 pub use horizon::{HorizonRollDecision, HorizonTracker, compute_horizon_roll_decision, roll_correction_to_camera_quat};

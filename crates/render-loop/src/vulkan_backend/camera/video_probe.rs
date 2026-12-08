@@ -29,18 +29,20 @@ use gpu_vulkan::video_encoder_target::{
 };
 use isp_model::image::DisplayGamut;
 use isp_model::output::OutputProfile;
+use isp_vulkan::video::VideoWarpGrid;
 use shell_contract::surface::NativeSurface;
 use shell_contract::video_probe::VideoProbeDropReason;
 
 use super::pipelines::CameraPipelines;
 use super::pipelines::video_chain::{VideoChainSpec, VideoChainTelemetry};
 use super::video_color_view::{encoder_color_mode, output_profile_for_video_mode};
+use super::video_stabilization::{StabilizerDiagnosticsSnapshot, VideoStabilizerRuntime};
 use super::video_still::VideoStillCapturer;
 use super::viewfinder_stats::ViewfinderStats;
 use crate::viewfinder::{
-    AwbFrameIdentity, VideoDenoiseProfile, VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommandOutcome,
-    VideoProbeDropEvent, VideoProbeSinkDiagnostics, VideoProbeSubmittedStamp, VideoProbeTargetExtent,
-    VideoStillRequest, VideoViewAssistMode,
+    ActiveWarpGridSlot, AwbFrameIdentity, VideoDenoiseProfile, VideoProbeChainMode, VideoProbeColorMode,
+    VideoProbeCommandOutcome, VideoProbeDropEvent, VideoProbeSinkDiagnostics, VideoProbeSubmittedStamp,
+    VideoProbeTargetExtent, VideoStillRequest, VideoViewAssistMode,
 };
 
 const LOG_TARGET: &str = "fasticamera::render::video_probe";
@@ -210,6 +212,7 @@ pub(super) struct VideoProbeStats {
     paused: bool,
     paused_offset_ns: i64,
     view_assist: VideoViewAssistMode,
+    stabilizer: StabilizerDiagnosticsSnapshot,
 }
 
 impl VideoProbeStats {
@@ -253,6 +256,8 @@ impl VideoProbeStats {
     pub(super) fn note_detached(&mut self) {
         self.active = false;
         self.paused = false;
+        self.stabilizer.active = false;
+        self.stabilizer.buffered_frames = 0;
     }
 
     pub(super) fn note_pause_state(&mut self, paused: bool, paused_offset_ns: i64) {
@@ -262,6 +267,10 @@ impl VideoProbeStats {
 
     pub(super) fn note_view_assist(&mut self, view_assist: VideoViewAssistMode) {
         self.view_assist = view_assist;
+    }
+
+    pub(super) fn note_stabilizer(&mut self, snapshot: StabilizerDiagnosticsSnapshot) {
+        self.stabilizer = snapshot;
     }
 
     pub(super) fn note_submitted(&mut self, present_id: u32, sensor_timestamp_ns: i64) {
@@ -332,6 +341,11 @@ impl VideoProbeStats {
             paused: self.paused,
             paused_offset_ns: self.paused_offset_ns,
             view_assist: self.view_assist,
+            stabilization_active: self.stabilizer.active,
+            stabilizer_buffered_frames: self.stabilizer.buffered_frames,
+            stabilizer_flushed_frames: self.stabilizer.flushed_frames,
+            cpu_video_frame_copies: 0,
+            stabilizer_degraded_frames: self.stabilizer.degraded_frames,
         }
     }
 }
@@ -354,6 +368,9 @@ pub(in crate::vulkan_backend::camera) struct PendingEncoderFrame {
 pub(in crate::vulkan_backend::camera) struct VideoProbeController {
     sink: Option<Box<dyn VideoProbeSinkBackend>>,
     active_chain_spec: Option<VideoChainSpec>,
+    pub(super) stabilizer: Option<VideoStabilizerRuntime>,
+    pub(super) current_frame_warp: Option<VideoWarpGrid>,
+    pub(super) active_warp_slot: ActiveWarpGridSlot,
     failed: bool,
     paused: bool,
     paused_offset_ns: i64,
@@ -675,6 +692,8 @@ impl VideoProbeController {
         if let Some(capturer) = self.still_capturer.take() {
             capturer.shutdown(gpu_idle);
         }
+        self.abort_stabilizer_queue(stats);
+        self.stabilizer = None;
         let Some(sink) = self.sink.take() else {
             return;
         };

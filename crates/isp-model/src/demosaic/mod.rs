@@ -7,6 +7,7 @@ pub mod candidates;
 mod menon2007;
 mod planes;
 mod superpixel;
+pub mod warp_resample;
 
 use crate::image::{LinearCameraRgb, WhiteBalancedMosaic};
 

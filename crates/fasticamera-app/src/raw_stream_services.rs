@@ -12,11 +12,14 @@ use std::sync::Arc;
 
 use camera_android::{CpuAccessProbe, CpuProbeMode};
 use raw_frame_stream::{
-    PoolPlan, RawFrameStream, RawFrameStreamConfig, RawStreamCounters, ViewfinderPacing, ViewfinderPacingSwitch,
+    PoolPlan, RawFrameStream, RawFrameStreamConfig, RawFrameStreamConfigError, RawStreamCounters, ViewfinderPacing,
+    ViewfinderPacingSwitch,
 };
 
 use crate::clock_offset::{ClockOffset, ClockOffsetSource, ClockReadError, SystemClocks};
-use crate::viewfinder_pacing_control::{LocalPacing, PacingClaim, ViewfinderPacingControl};
+use crate::viewfinder_pacing_control::{
+    LocalLookAhead, LocalPacing, PacingClaim, VideoLookAheadControl, ViewfinderPacingControl,
+};
 
 /// Откуда берутся счётчики потока кадров (на телефоне — `RawFrameStream`, в тестах — fake).
 pub trait RawStreamCounterSource: Send + Sync {
@@ -51,6 +54,8 @@ pub struct RawStreamServices {
     pacing: Arc<dyn ViewfinderPacingControl>,
     /// Политика, действовавшая до вмешательства сценария (общая на клоны сервиса).
     pacing_claim: Arc<PacingClaim>,
+    /// Переключатель запаса `look-ahead` пула для видеостабилизации.
+    look_ahead: Arc<dyn VideoLookAheadControl>,
 }
 
 impl RawStreamServices {
@@ -62,6 +67,7 @@ impl RawStreamServices {
     ) -> Self {
         // Пока не подключён живой поток, политика — локальная, стартует со значения из конфига.
         let pacing = Arc::new(LocalPacing::new(stream_config.viewfinder_pacing));
+        let look_ahead = Arc::new(LocalLookAhead::new(stream_config.video_look_ahead_frames));
         Self {
             counters,
             cpu_probe,
@@ -69,6 +75,7 @@ impl RawStreamServices {
             stream_config,
             pacing,
             pacing_claim: Arc::default(),
+            look_ahead,
         }
     }
 
@@ -76,6 +83,22 @@ impl RawStreamServices {
     pub fn with_pacing_control(mut self, pacing: Arc<dyn ViewfinderPacingControl>) -> Self {
         self.pacing = pacing;
         self
+    }
+
+    /// Подключает переключатель запаса кадров `look-ahead` (composition root: живой `RawFrameStream`).
+    pub fn with_look_ahead_control(mut self, look_ahead: Arc<dyn VideoLookAheadControl>) -> Self {
+        self.look_ahead = look_ahead;
+        self
+    }
+
+    /// Возвращает ручку управления запасом `look-ahead` для `ProductVideoRecorder`.
+    pub fn look_ahead_control(&self) -> Arc<dyn VideoLookAheadControl> {
+        Arc::clone(&self.look_ahead)
+    }
+
+    /// Обновляет запас кадров `look-ahead` в пуле потока (для активной стабилизации `5`, при `Off` — `0`).
+    pub fn set_video_look_ahead_frames(&self, frames: u32) -> Result<(), RawFrameStreamConfigError> {
+        self.look_ahead.set_video_look_ahead_frames(frames)
     }
 
     /// Действующая политика подачи кадров видоискателя.
@@ -139,6 +162,7 @@ impl RawStreamServices {
             snapshot_capture_holds: config.snapshot_capture_holds,
             lossless: 0,
             slack: config.pool_slack,
+            video_look_ahead: config.video_look_ahead_frames,
         }
     }
 

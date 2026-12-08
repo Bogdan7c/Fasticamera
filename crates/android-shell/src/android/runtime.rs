@@ -24,10 +24,12 @@ use shell_contract::haptics::HapticRecordingMode;
 
 use super::native_window::NativeWindowRef;
 use super::platform_calls::{PlatformCallSender, platform_call_channel, start_platform_call_thread};
+use super::sensor_thread::SensorThread;
 use super::services::AndroidShellServices;
 use super::thermal_monitor::{ThermalMonitor, start_thermal_monitor};
 use crate::accounting::ShellAccounting;
 use crate::config::{ShellConfig, ShellConfigError, ValidatedShellConfig};
+use crate::gravity_source::SharedGravityHub;
 use crate::haptic_plan::{HapticCapabilities, HapticTuning};
 use crate::package_name::PackageName;
 use crate::surface_registry::SurfaceRegistry;
@@ -84,7 +86,7 @@ pub fn install(config: &ShellConfig, package_name: PackageName) -> Result<ShellH
         thermal,
         gyro_running: AtomicBool::new(false),
         orientation_running: AtomicBool::new(false),
-        gravity_running: AtomicBool::new(false),
+        gravity_hub: SharedGravityHub::new(),
         power_sampling_running: AtomicBool::new(false),
         haptic_recording_mode: AtomicU8::new(0),
     });
@@ -165,7 +167,7 @@ pub struct ShellRuntime {
     thermal: ThermalMonitor,
     gyro_running: AtomicBool,
     orientation_running: AtomicBool,
-    gravity_running: AtomicBool,
+    gravity_hub: SharedGravityHub<SensorThread>,
     power_sampling_running: AtomicBool,
     haptic_recording_mode: AtomicU8,
 }
@@ -281,6 +283,10 @@ impl ShellRuntime {
         self.accounting.snapshot(self.events.stats())
     }
 
+    pub fn gravity_hub(&self) -> &SharedGravityHub<SensorThread> {
+        &self.gravity_hub
+    }
+
     /// Флаг «датчик занят» (гироскоп, ориентация, опрос батареи): `true`, если удалось занять.
     pub fn try_claim_sensor(&self, sensor: ClaimedSensor) -> bool {
         self.sensor_flag(sensor)
@@ -296,7 +302,6 @@ impl ShellRuntime {
         match sensor {
             ClaimedSensor::Gyro => &self.gyro_running,
             ClaimedSensor::Orientation => &self.orientation_running,
-            ClaimedSensor::Gravity => &self.gravity_running,
             ClaimedSensor::BatteryPower => &self.power_sampling_running,
         }
     }
@@ -312,8 +317,6 @@ impl ShellRuntime {
 pub enum ClaimedSensor {
     Gyro,
     Orientation,
-    /// Вектор гравитации для блика (датчик гравитации или акселерометр с фильтром).
-    Gravity,
     /// Опрос батареи (`BatteryManager`) — «датчик тока»: второй опрос удвоил бы binder-вызовы.
     BatteryPower,
 }

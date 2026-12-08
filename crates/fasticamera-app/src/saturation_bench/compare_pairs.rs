@@ -220,6 +220,12 @@ pub const PAIRS: &[ComparePair] = &[
         reference: "vc16b_4k_isp_only",
         gate: PairGate::BitExact,
     },
+    // Группа `video_stab_07` (`07`): повтор эталона `vs07_4k_isp_only` в конце группы — бит в бит.
+    ComparePair {
+        variant: "vs07_4k_isp_only_again",
+        reference: "vs07_4k_isp_only",
+        gate: PairGate::BitExact,
+    },
     // Группа `video_lut_parity` (`16b`): паритет 65³ DualCenterCorner внутри VideoFastIsp на 4K пробнике
     // против точного хвоста по всем 4 основам тона. На ПК RADV без карты теней (L = 1.0): AgX ~57, ACES ~18,
     // filmic = 44, Legacy ~42 кодов; на OnePlus 11 (CPH2447, камера 2 с реальным виньетированием до 4,40× в 4K):
@@ -309,6 +315,7 @@ pub fn picture_source(kind: WorkloadKind) -> PictureSource {
         | WorkloadKind::ScreenPreviewViewfinder { mode: _ }
         | WorkloadKind::DenoiseProfile { .. }
         | WorkloadKind::VideoChain16b { .. }
+        | WorkloadKind::VideoStab07 { .. }
         | WorkloadKind::PlaneCutUnshaded { .. } => PictureSource::ViewfinderImage,
         WorkloadKind::HeadroomV4Tuned(_) => PictureSource::HeadroomV4Image,
         WorkloadKind::Scopes { .. }

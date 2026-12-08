@@ -7,7 +7,7 @@
 //! их в **каждый** запрос (повторяющийся, разовый, серию) — иначе разовый запрос может сменить
 //! режим сенсора, а вендорские ключи CamX «липкие» (зонд 08).
 
-use camera_contract::control::{ExposureTime, FocusDistance, Iso};
+use camera_contract::control::{ExposureTime, FocusDistance, Iso, OpticalStabilizationControl};
 use camera_contract::exposure_stamp::ExposureStamp;
 use camera_contract::flash::FlashControl;
 use camera_contract::three_a::{AeAfLock, MeteringRegion};
@@ -58,6 +58,8 @@ pub struct RequestControls {
     /// возвращает её в результате каждого кадра этого запроса, не толкуя, — так замер рендера знает
     /// компенсацию именно своего кадра, хотя кадры отстают от запроса на 7–8 кадров.
     pub exposure_stamp: ExposureStamp,
+    /// Явное управление OIS объектива (`VendorDefault` / `Off` / `On`, сессия `video 07`).
+    pub optical_stabilization: OpticalStabilizationControl,
 }
 
 /// Разовое действие автофокуса (`ACAMERA_CONTROL_AF_TRIGGER`): ставится ровно в один запрос.
