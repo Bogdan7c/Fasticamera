@@ -109,6 +109,7 @@ impl CameraEngine {
             }
             CameraCommand::SetOpticalStabilization { control } => self.decide_set_optical_stabilization(*control),
             CameraCommand::SetVideoLensLock { policy } => self.decide_set_video_lens_lock(*policy),
+            CameraCommand::SetDualCam { request } => self.decide_set_dual_cam(*request),
             CameraCommand::Close => self.decide_close(),
             CameraCommand::EnterBackground => self.decide_enter_background(),
             CameraCommand::EnterForeground => self.decide_enter_foreground(),
@@ -136,6 +137,7 @@ impl CameraEngine {
             | CameraCommand::SetVideoRecordingActivity { .. }
             | CameraCommand::SetOpticalStabilization { .. }
             | CameraCommand::SetVideoLensLock { .. }
+            | CameraCommand::SetDualCam { .. }
             | CameraCommand::SetWhiteResumeRule { .. }
             | CameraCommand::SetWhiteFollowSpeed { .. }
             | CameraCommand::SetWhiteFollowPause { .. } => true,
@@ -317,6 +319,7 @@ impl CameraEngine {
             }
             CameraCommand::SetVideoRecordingActivity { .. } => self.apply_video_recording_activity(now),
             CameraCommand::SetVideoLensLock { .. } => self.apply_video_lens_lock(now),
+            CameraCommand::SetDualCam { .. } => self.apply_set_dual_cam(now),
             CameraCommand::Close => self.apply_close(),
             CameraCommand::EnterBackground => self.apply_enter_background(),
             CameraCommand::EnterForeground => self.apply_enter_foreground(now),
@@ -324,7 +327,7 @@ impl CameraEngine {
     }
 
     fn apply_close(&mut self) {
-        self.release_platform();
+        self.release_all_platform();
         self.standby.end_demand();
         self.reconfiguring = false;
         self.recovery.clear();
@@ -340,7 +343,7 @@ impl CameraEngine {
         self.presence = AppPresence::Background;
         // Заявку снимаем до закрытия потока: иначе конец потока переиздал бы её, а мы её тут же отменили.
         self.white_entered_background();
-        self.release_platform();
+        self.release_all_platform();
         self.standby.end_demand();
         self.reconfiguring = false;
         self.recovery.stop_waiting();

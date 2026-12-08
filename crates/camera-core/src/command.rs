@@ -6,6 +6,7 @@ use camera_contract::control::{
     CaptureIntent, ExposureBias, ExposureTime, ManualControl, ManualExposureAdjustment, OpticalStabilizationControl,
     WhiteBalanceSetting,
 };
+use camera_contract::dual_cam::DualCamCommandRequest;
 use camera_contract::flash::{FlashShotId, VideoRecordingActivity, VideoTorchMode};
 use camera_contract::ids::{CameraTarget, LensRole};
 use camera_contract::stream::StreamMode;
@@ -182,6 +183,10 @@ pub enum CameraCommand {
     SetVideoLensLock {
         policy: VideoLensLockPolicy,
     },
+    /// Включить или выключить одновременную вторичную камеру для `Dual-Cam` (`VD17`).
+    SetDualCam {
+        request: DualCamCommandRequest,
+    },
     /// Камера не нужна: закрыть и забыть желаемое.
     Close,
     /// Приложение ушло с переднего плана: отпустить камеру, желаемое сохранить.
@@ -224,6 +229,7 @@ impl CameraCommand {
             CameraCommand::SetVideoRecordingActivity { .. } => "set_video_recording_activity",
             CameraCommand::SetOpticalStabilization { .. } => "set_optical_stabilization",
             CameraCommand::SetVideoLensLock { .. } => "set_video_lens_lock",
+            CameraCommand::SetDualCam { .. } => "set_dual_cam",
             CameraCommand::Close => "close",
             CameraCommand::EnterBackground => "enter_background",
             CameraCommand::EnterForeground => "enter_foreground",

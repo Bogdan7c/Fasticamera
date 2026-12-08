@@ -28,6 +28,7 @@ use camera_contract::stream::{ConfiguredStream, ReadoutAspect, ResolvedStream, T
 use camera_contract::three_a::{BurstId, ExposureBracket, FlickerProtectionSetting, PointRequestId, RequestOrigin};
 use serde::Serialize;
 
+use crate::backend_secondary::SecondarySupport;
 use crate::backend_standby::StandbySupport;
 use crate::request_controls::{AfTrigger, RequestControls};
 
@@ -163,6 +164,8 @@ pub enum BackendEvent {
     /// Тёплая камера отдала первый результат кадра: она готова к повышению (13b). Редкое событие
     /// (один раз на сессию), не событие потока кадров. Результатов кадров тёплой бэкенд не шлёт.
     StandbyStreaming { session: SessionGeneration },
+    /// Вторичная камера (`Dual-Cam`) отдала первый результат кадра (редкое событие раз на сессию).
+    SecondaryStreaming { session: SessionGeneration },
     /// Камера стала свободной или занятой для приложения.
     CameraAvailability {
         camera: CameraId,
@@ -312,5 +315,10 @@ pub trait CameraBackend {
     /// (`DeadBackend`, Android до своей очереди) остаются как были.
     fn standby(&mut self) -> StandbySupport<'_> {
         StandbySupport::Unsupported
+    }
+
+    /// Одновременная вторичная камера для `Dual-Cam` (`VD17`). По умолчанию не поддерживается.
+    fn secondary(&mut self) -> SecondarySupport<'_> {
+        SecondarySupport::Unsupported
     }
 }

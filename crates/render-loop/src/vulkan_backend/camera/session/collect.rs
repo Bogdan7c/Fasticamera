@@ -18,6 +18,7 @@ const MAX_PENDING_GPU_TIMINGS: usize = 64;
 impl CameraSession {
     /// Итоги слота после его fence: время GPU и статистика AWB (публикуется с кадром, который её дал).
     pub(super) fn collect_slot(&mut self, pipelines: &mut CameraPipelines, slot: usize, ui: &mut UiOverlayState) {
+        self.dual_cam.collect_slot(slot);
         let collected = pipelines.collect_slot(slot, self.viewfinder.denoise_mut());
         self.viewfinder
             .video_probe_mut()

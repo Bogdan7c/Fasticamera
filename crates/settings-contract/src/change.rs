@@ -2,7 +2,7 @@
 
 use video_contract::{
     AudioChannelLayout, AudioFormat, AudioGainDb, AudioLimiterToggle, AudioPipelineMode, AudioSourceKind,
-    BitratePreset, DualCamOutputLayout, DualCamToggle, LowSpaceWarningThreshold, Mp4MuxerBackend, PanResponseCurve,
+    BitratePreset, DualCamToggle, LowSpaceWarningThreshold, Mp4MuxerBackend, PanResponseCurve, PipAspectRatio,
     PipGeometry, SlowMoBehavior, StabilizationMode, StabilizationSensitivity, StorageDestination, TorchVideoMode,
     VideoCodec, VideoColorProfile, VideoFps, VideoResolution, ViewAssistMode, WindFilterHpf,
 };
@@ -159,8 +159,8 @@ pub enum SettingItem {
     VideoLowSpaceWarning,
     /// Тумблер режима Dual-Cam.
     VideoDualCamEnabled,
-    /// Вариант сохранения Dual-Cam (1 файл PiP / 2 файла).
-    VideoDualCamLayout,
+    /// Пропорции окошка PiP в Dual-Cam (`3:4` по ум. или `9:16`).
+    VideoDualCamPipAspect,
     /// Геометрия окошка PiP в Dual-Cam.
     VideoDualCamPip,
     /// Поведение Slow-Mo 120 fps.
@@ -199,7 +199,6 @@ impl SettingItem {
             | Self::VideoStorageDestination
             | Self::VideoMp4Muxer
             | Self::VideoDualCamEnabled
-            | Self::VideoDualCamLayout
             | Self::VideoSlowMoBehavior => ApplyMoment::NextRecording,
             Self::Metering | Self::StartupPreset => ApplyMoment::NextLaunch,
             Self::Flicker
@@ -239,6 +238,7 @@ impl SettingItem {
             | Self::VideoAudioLimiter
             | Self::VideoAudioWindHpf
             | Self::VideoLowSpaceWarning
+            | Self::VideoDualCamPipAspect
             | Self::VideoDualCamPip
             | Self::VideoLockCamera
             | Self::VideoAutoLowLightFps
@@ -369,8 +369,8 @@ pub enum SettingChange {
     VideoLowSpaceWarning(LowSpaceWarningThreshold),
     /// Включённость Dual-Cam.
     VideoDualCamEnabled(DualCamToggle),
-    /// Режим сохранения Dual-Cam.
-    VideoDualCamLayout(DualCamOutputLayout),
+    /// Пропорции окошка PiP в Dual-Cam.
+    VideoDualCamPipAspect(PipAspectRatio),
     /// Геометрия окошка PiP в Dual-Cam.
     VideoDualCamPip(PipGeometry),
     /// Поведение Slow-Mo.
@@ -448,7 +448,7 @@ impl SettingChange {
             Self::VideoMp4Muxer(_) => SettingItem::VideoMp4Muxer,
             Self::VideoLowSpaceWarning(_) => SettingItem::VideoLowSpaceWarning,
             Self::VideoDualCamEnabled(_) => SettingItem::VideoDualCamEnabled,
-            Self::VideoDualCamLayout(_) => SettingItem::VideoDualCamLayout,
+            Self::VideoDualCamPipAspect(_) => SettingItem::VideoDualCamPipAspect,
             Self::VideoDualCamPip(_) => SettingItem::VideoDualCamPip,
             Self::VideoSlowMoBehavior(_) => SettingItem::VideoSlowMoBehavior,
             Self::VideoLockCamera(_) => SettingItem::VideoLockCamera,

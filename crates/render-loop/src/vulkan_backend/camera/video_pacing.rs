@@ -9,9 +9,10 @@
 use ash::vk;
 use camera_contract::ids::LensFacing;
 use gpu_vulkan::compositor::CompositeViewOptions;
+use gpu_vulkan::pip_compositor::{PipCardStyle, PipLayerSource};
 use gpu_vulkan::source_window::SourceWindow;
 use gpu_vulkan::storage_image::SampledImageView;
-use gpu_vulkan::video_encoder_target::VideoEncoderAcquire;
+use gpu_vulkan::video_encoder_target::{AcquiredEncoderImage, VideoEncoderAcquire};
 use shell_contract::video_probe::VideoProbeDropReason;
 
 use super::pipelines::CameraPipelines;
@@ -248,6 +249,11 @@ impl VideoProbeController {
         self.is_ready() && self.pacer.wants_render_tick(now_mono_ns)
     }
 
+    /// Переживает ли сейчас тактировщик активную паузу `StreamInactive` основной камеры.
+    pub(super) fn is_stream_inactive(&self) -> bool {
+        self.is_ready() && self.pacer.stream_inactive
+    }
+
     /// При тике без свежего кадра (пауза `back ↔ front` или `front 30→50/60`) пишет в кодер
     /// удержанный (`blur_radius_px`) или повторный кадр напрямую из [`CameraPipelines::live_video_source`],
     /// не прогоняя его через `FusedDenoiser`.
@@ -257,6 +263,10 @@ impl VideoProbeController {
         frame_slot: usize,
         pipelines: &CameraPipelines,
         now_mono_ns: i64,
+        dual_cam: Option<(
+            &super::dual_cam::DualCamCoordinator,
+            camera_contract::geometry::SensorOrientation,
+        )>,
         stats: &mut ViewfinderStats,
     ) -> Option<PendingEncoderFrame> {
         if !self.is_ready() {
@@ -269,6 +279,31 @@ impl VideoProbeController {
             }
             RepeatFrameDecision::EmitFrontUpsample { pts_ns } => (pts_ns, 0.0, PacedFrameKind::FrontUpsample),
         };
+        if let Some((coordinator, primary_initial)) = dual_cam
+            && let Some(sink) = self.sink.as_ref()
+            && let Some((base, pip, pip_card)) = coordinator.resolve_encoder_pip(
+                pipelines,
+                ash::vk::Extent2D {
+                    width: sink.target_extent().width,
+                    height: sink.target_extent().height,
+                },
+                primary_initial,
+                blur_radius_px,
+            )
+        {
+            return self.acquire_and_compose_pip_encoder(
+                command_buffer,
+                frame_slot,
+                base,
+                pip,
+                pip_card,
+                pts_ns,
+                now_mono_ns,
+                None,
+                kind,
+                stats,
+            );
+        }
         let (source, window) = pipelines.live_video_source()?;
         let view = CompositeViewOptions {
             blur_radius_px,
@@ -285,6 +320,37 @@ impl VideoProbeController {
             None,
             kind,
             stats,
+        )
+    }
+
+    /// Общий шаг acquire + двухслойной композиции PiP на swapchain видеокодера.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "единый путь acquire+compose PiP+учёт отказа без дублирования логики"
+    )]
+    pub(super) fn acquire_and_compose_pip_encoder(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        frame_slot: usize,
+        base: PipLayerSource,
+        pip: PipLayerSource,
+        pip_card: PipCardStyle,
+        effective_timestamp_ns: i64,
+        now_mono_ns: i64,
+        sequence: Option<u64>,
+        kind: PacedFrameKind,
+        stats: &mut ViewfinderStats,
+    ) -> Option<PendingEncoderFrame> {
+        self.acquire_and_record_encoder_with(
+            frame_slot,
+            effective_timestamp_ns,
+            now_mono_ns,
+            sequence,
+            kind,
+            stats,
+            "композиции PiP кодера",
+            true,
+            |sink, acquired| sink.record_compose_pip(command_buffer, acquired, base, pip, pip_card),
         )
     }
 
@@ -306,6 +372,38 @@ impl VideoProbeController {
         kind: PacedFrameKind,
         stats: &mut ViewfinderStats,
     ) -> Option<PendingEncoderFrame> {
+        self.acquire_and_record_encoder_with(
+            frame_slot,
+            effective_timestamp_ns,
+            now_mono_ns,
+            sequence,
+            kind,
+            stats,
+            "композиции кодера",
+            false,
+            |sink, acquired| sink.record_compose_with_view(command_buffer, acquired, source, window, view),
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "общий каркас acquire + record + isolate error для single-layer и PiP путей"
+    )]
+    fn acquire_and_record_encoder_with(
+        &mut self,
+        frame_slot: usize,
+        effective_timestamp_ns: i64,
+        now_mono_ns: i64,
+        sequence: Option<u64>,
+        kind: PacedFrameKind,
+        stats: &mut ViewfinderStats,
+        error_context: &str,
+        used_pip: bool,
+        record: impl FnOnce(
+            &mut dyn super::video_probe::VideoProbeSinkBackend,
+            AcquiredEncoderImage,
+        ) -> Result<(), gpu_vulkan::error::GpuError>,
+    ) -> Option<PendingEncoderFrame> {
         let sink = self.sink.as_mut()?;
         match sink.acquire_nonblocking(frame_slot) {
             Ok(VideoEncoderAcquire::Busy) => {
@@ -317,12 +415,12 @@ impl VideoProbeController {
                 None
             }
             Ok(VideoEncoderAcquire::Ready(acquired)) => {
-                if let Err(error) = sink.record_compose_with_view(command_buffer, acquired, source, window, view) {
-                    tracing::error!(target: LOG_TARGET, %error, "ошибка записи композиции видеокодера");
+                if let Err(error) = record(sink.as_mut(), acquired) {
+                    tracing::error!(target: LOG_TARGET, %error, "ошибка записи {error_context}");
                     // Семафор acquire не пойдёт в `vkQueueSubmit2`, если мы его не добавим — помечаем.
                     sink.mark_acquire_tainted();
                     self.fail_stream(
-                        format!("ошибка композиции кодера: {error}"),
+                        format!("ошибка {error_context}: {error}"),
                         Some(effective_timestamp_ns),
                         sequence,
                         stats,
@@ -335,6 +433,7 @@ impl VideoProbeController {
                         now_mono_ns,
                         sequence,
                         kind,
+                        used_pip,
                     })
                 }
             }

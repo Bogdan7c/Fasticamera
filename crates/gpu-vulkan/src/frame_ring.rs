@@ -298,6 +298,13 @@ impl FrameRing {
                     .stage_mask(sync.camera_acquire_wait_stage()),
             );
         }
+        if let Some(secondary_acquire) = sync.secondary_camera_acquire_semaphore() {
+            waits.push(
+                vk::SemaphoreSubmitInfo::default()
+                    .semaphore(secondary_acquire)
+                    .stage_mask(sync.camera_acquire_wait_stage()),
+            );
+        }
         if let Some((extra_sem, extra_stage)) = sync.extra_wait() {
             waits.push(
                 vk::SemaphoreSubmitInfo::default()

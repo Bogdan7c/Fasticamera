@@ -6,6 +6,8 @@
 //! здесь хранится только пара «id показа — метка сенсора» (по `present_id` её сопоставляют с
 //! [`crate::backend::PastPresentation`]).
 
+use crate::viewfinder::DualCamRenderDiagnostics;
+
 /// Какой кадр камеры показан последним.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PresentedCameraFrame {
@@ -64,6 +66,8 @@ pub struct CameraStreamDiagnostics {
     pub last_presented_frame: Option<PresentedCameraFrame>,
     /// Короткая история показов (старые — первыми), для расчёта задержки «сенсор -> дисплей».
     pub present_history: Vec<PresentedSample>,
+    /// Диагностика второго потока и двухслойной композиции `Dual-Cam` PiP (сессия 09).
+    pub dual_cam: DualCamRenderDiagnostics,
 }
 
 impl CameraStreamDiagnostics {
@@ -103,6 +107,7 @@ impl CameraStreamDiagnostics {
         self.leases_released_by_completion += finished.leases_released_by_completion;
         self.leases_released_after_idle += finished.leases_released_after_idle;
         self.leases_leaked_on_teardown += finished.leases_leaked_on_teardown;
+        self.dual_cam.absorb(&finished.dual_cam);
         if finished.last_presented_frame.is_some() {
             self.last_presented_frame = finished.last_presented_frame;
         }

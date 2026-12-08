@@ -107,7 +107,7 @@ pub(super) fn build_session(
         })?;
     let reader = RawReader::create(ReaderSpec {
         epoch_kind: match role {
-            CaptureRole::Primary => ReaderEpochKind::Shown,
+            CaptureRole::Primary | CaptureRole::Secondary => ReaderEpochKind::Shown,
             CaptureRole::Standby(_) => ReaderEpochKind::Standby,
         },
         size: stream.buffer_size,

@@ -22,22 +22,19 @@ use camera_contract::ids::LensFacing;
 use gpu_vulkan::compositor::CompositeViewOptions;
 use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::error::GpuError;
+use gpu_vulkan::pip_compositor::{PipCardStyle, PipLayerSource};
 use gpu_vulkan::source_window::SourceWindow;
 use gpu_vulkan::storage_image::SampledImageView;
-use gpu_vulkan::swapchain::{DisplayTarget, PresentationSurface};
-use gpu_vulkan::video_encoder_target::{
-    AcquiredEncoderImage, VideoEncoderAcquire, VideoEncoderAttachError, VideoEncoderDetachError, VideoEncoderError,
-    VideoEncoderSurfaceTarget,
-};
+use gpu_vulkan::swapchain::DisplayTarget;
+use gpu_vulkan::video_encoder_target::{AcquiredEncoderImage, VideoEncoderAcquire, VideoEncoderError};
 use isp_model::image::DisplayGamut;
 use isp_model::output::OutputProfile;
 use isp_vulkan::video::VideoWarpGrid;
-use shell_contract::surface::NativeSurface;
 use shell_contract::video_probe::VideoProbeDropReason;
 
 use super::pipelines::CameraPipelines;
 use super::pipelines::video_chain::{VideoChainSpec, VideoChainTelemetry};
-use super::video_color_view::{encoder_color_mode, output_profile_for_video_mode};
+use super::video_color_view::output_profile_for_video_mode;
 use super::video_pacing::{PacedFrameKind, VideoEncoderPacer};
 use super::video_stabilization::{StabilizerDiagnosticsSnapshot, VideoStabilizerRuntime};
 use super::video_still::VideoStillCapturer;
@@ -77,6 +74,20 @@ pub trait VideoProbeSinkBackend: Send {
         let _ = view;
         self.record_compose(command_buffer, acquired, source, source_window)
     }
+    /// Двухслойная композиция `Dual-Cam` PiP в один выходной файл (`Identity`, `PASSTHROUGH`).
+    fn record_compose_pip(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        acquired: AcquiredEncoderImage,
+        base: PipLayerSource,
+        pip: PipLayerSource,
+        pip_card: PipCardStyle,
+    ) -> Result<(), GpuError> {
+        let _ = (command_buffer, acquired, base, pip, pip_card);
+        Err(GpuError::InvalidState {
+            what: "приёмник видеокодера не поддерживает двухслойную композицию PiP".to_owned(),
+        })
+    }
     fn collect_slot(&mut self, frame_slot: usize) -> Result<(), GpuError>;
     fn queue_present(
         &mut self,
@@ -86,131 +97,6 @@ pub trait VideoProbeSinkBackend: Send {
     ) -> Result<(), VideoEncoderError>;
     fn mark_acquire_tainted(&mut self);
     fn detach(self: Box<Self>) -> Result<(), String>;
-}
-
-/// Боевой приёмник поверх [`VideoEncoderSurfaceTarget`].
-pub(in crate::vulkan_backend) struct VulkanVideoEncoderSink {
-    target: VideoEncoderSurfaceTarget,
-    color_mode: VideoProbeColorMode,
-    target_extent: VideoProbeTargetExtent,
-    /// На ПК-стенде (`Headless`) `NativeSurface` удерживается здесь и освобождается только после `detach`.
-    _held_surface: Option<NativeSurface>,
-}
-
-impl VulkanVideoEncoderSink {
-    /// Подключает swapchain видеокодера к `surface`. При ошибке поверхность корректно отпускается.
-    pub(in crate::vulkan_backend) fn attach(
-        context: &GpuContext,
-        presentation: PresentationSurface,
-        held_surface: Option<NativeSurface>,
-        extent: VideoProbeTargetExtent,
-        color_mode: VideoProbeColorMode,
-        frame_slots: usize,
-    ) -> Result<Box<dyn VideoProbeSinkBackend>, VideoProbeCommandOutcome> {
-        let gpu_mode = encoder_color_mode(color_mode);
-        let target_extent = vk::Extent2D {
-            width: extent.width,
-            height: extent.height,
-        };
-        match VideoEncoderSurfaceTarget::attach(context, presentation, target_extent, gpu_mode, frame_slots) {
-            Ok(target) => {
-                let info = target.info();
-                Ok(Box::new(Self {
-                    target,
-                    color_mode,
-                    target_extent: VideoProbeTargetExtent {
-                        width: info.extent.width,
-                        height: info.extent.height,
-                    },
-                    _held_surface: held_surface,
-                }))
-            }
-            Err(VideoEncoderAttachError { error, surface }) => {
-                let _ = surface;
-                drop(held_surface);
-                tracing::warn!(target: LOG_TARGET, %error, "поверхность видеокодера отклонена");
-                Err(VideoProbeCommandOutcome::Rejected {
-                    reason: error.to_string(),
-                })
-            }
-        }
-    }
-}
-
-impl VideoProbeSinkBackend for VulkanVideoEncoderSink {
-    fn color_mode(&self) -> VideoProbeColorMode {
-        self.color_mode
-    }
-
-    fn target_extent(&self) -> VideoProbeTargetExtent {
-        self.target_extent
-    }
-
-    fn display_timing_supported(&self) -> bool {
-        self.target.info().display_timing_supported
-    }
-
-    fn acquire_nonblocking(&mut self, frame_slot: usize) -> Result<VideoEncoderAcquire, VideoEncoderError> {
-        self.target.acquire_nonblocking(frame_slot)
-    }
-
-    fn record_compose(
-        &mut self,
-        command_buffer: vk::CommandBuffer,
-        acquired: AcquiredEncoderImage,
-        source: SampledImageView,
-        source_window: SourceWindow,
-    ) -> Result<(), GpuError> {
-        self.target
-            .record_compose(command_buffer, acquired, source, source_window)
-    }
-
-    fn record_compose_with_view(
-        &mut self,
-        command_buffer: vk::CommandBuffer,
-        acquired: AcquiredEncoderImage,
-        source: SampledImageView,
-        source_window: SourceWindow,
-        view: &CompositeViewOptions,
-    ) -> Result<(), GpuError> {
-        self.target
-            .record_compose_with_view(command_buffer, acquired, source, source_window, view)
-    }
-
-    fn collect_slot(&mut self, frame_slot: usize) -> Result<(), GpuError> {
-        self.target.collect_slot(frame_slot)
-    }
-
-    fn queue_present(
-        &mut self,
-        acquired: AcquiredEncoderImage,
-        present_id: u32,
-        sensor_timestamp_ns: i64,
-    ) -> Result<(), VideoEncoderError> {
-        self.target.queue_present(acquired, present_id, sensor_timestamp_ns)
-    }
-
-    fn mark_acquire_tainted(&mut self) {
-        self.target.mark_acquire_tainted();
-    }
-
-    fn detach(self: Box<Self>) -> Result<(), String> {
-        let Self {
-            target, _held_surface, ..
-        } = *self;
-        let result = target.detach();
-        drop(_held_surface);
-        match result {
-            Ok(surface) => {
-                let _ = surface;
-                Ok(())
-            }
-            Err(VideoEncoderDetachError { error, surface }) => {
-                let _ = surface;
-                Err(error.to_string())
-            }
-        }
-    }
 }
 
 /// Накопительная диагностика видеопробы (живёт внутри `ViewfinderStats`, поэтому переживает `Detach`).
@@ -400,6 +286,7 @@ pub(in crate::vulkan_backend::camera) struct PendingEncoderFrame {
     pub(in crate::vulkan_backend::camera) now_mono_ns: i64,
     pub(in crate::vulkan_backend::camera) sequence: Option<u64>,
     pub(in crate::vulkan_backend::camera) kind: PacedFrameKind,
+    pub(in crate::vulkan_backend::camera) used_pip: bool,
 }
 
 /// Управляет подключённым приёмником видеопробы в `CameraSession`.
@@ -452,6 +339,15 @@ impl VideoProbeController {
     /// Готов ли приёмник принимать новые кадры видоискателя (активен, не сломан и не на паузе).
     pub(super) fn is_ready(&self) -> bool {
         self.sink.is_some() && !self.failed && !self.paused
+    }
+
+    /// Размер swapchain активного приёмника видеокодера.
+    pub(super) fn sink_target_extent(&self) -> Option<vk::Extent2D> {
+        let ext = self.sink.as_ref()?.target_extent();
+        Some(vk::Extent2D {
+            width: ext.width,
+            height: ext.height,
+        })
     }
 
     /// Фиксирует идентификатор последнего живого кадра видео-ISP для метаданных видеофото (`VD19`).
@@ -649,6 +545,7 @@ impl VideoProbeController {
         identity: AwbFrameIdentity,
         facing: LensFacing,
         now_mono_ns: i64,
+        pip_layers: Option<(PipLayerSource, PipLayerSource, PipCardStyle)>,
         stats: &mut ViewfinderStats,
     ) -> Option<PendingEncoderFrame> {
         if !self.is_ready() {
@@ -661,18 +558,33 @@ impl VideoProbeController {
         let effective_pts_ns = self
             .pacer
             .prepare_live_pts(facing, identity.sensor_timestamp_nanos, now_mono_ns);
-        self.acquire_and_compose_encoder(
-            command_buffer,
-            frame_slot,
-            source,
-            window,
-            &CompositeViewOptions::PASSTHROUGH,
-            effective_pts_ns,
-            now_mono_ns,
-            Some(identity.sequence),
-            PacedFrameKind::Live,
-            stats,
-        )
+        if let Some((base, pip, pip_card)) = pip_layers {
+            self.acquire_and_compose_pip_encoder(
+                command_buffer,
+                frame_slot,
+                base,
+                pip,
+                pip_card,
+                effective_pts_ns,
+                now_mono_ns,
+                Some(identity.sequence),
+                PacedFrameKind::Live,
+                stats,
+            )
+        } else {
+            self.acquire_and_compose_encoder(
+                command_buffer,
+                frame_slot,
+                source,
+                window,
+                &CompositeViewOptions::PASSTHROUGH,
+                effective_pts_ns,
+                now_mono_ns,
+                Some(identity.sequence),
+                PacedFrameKind::Live,
+                stats,
+            )
+        }
     }
 
     /// Сабмит кадра показа сорвался до очереди: семафор acquire кодера не потреблён GPU.
@@ -689,9 +601,11 @@ impl VideoProbeController {
     }
 
     /// Сабмит кадра показа принят очередью: ставим кадр кодера на показ с `SENSOR_TIMESTAMP`.
-    pub(super) fn on_submit_succeeded(&mut self, pending: PendingEncoderFrame, stats: &mut ViewfinderStats) {
+    /// Возвращает `true`, если кадр кодера был собран двухслойным `Dual-Cam` композитором PiP.
+    pub(super) fn on_submit_succeeded(&mut self, pending: PendingEncoderFrame, stats: &mut ViewfinderStats) -> bool {
+        let used_pip = pending.used_pip;
         let Some(sink) = self.sink.as_mut() else {
-            return;
+            return false;
         };
         let present_id = self.next_present_id;
         self.next_present_id = self.next_present_id.checked_add(1).unwrap_or(1);
@@ -704,6 +618,7 @@ impl VideoProbeController {
                 let vp_stats = stats.video_probe_mut();
                 vp_stats.note_submitted(present_id, ts_ns);
                 vp_stats.note_pacing_counters(counters.front_upsampled_frames, counters.held_transition_frames);
+                used_pip
             }
             Err(error) => {
                 tracing::error!(target: LOG_TARGET, %error, present_id, "ошибка показа кадра видеокодера");
@@ -714,6 +629,7 @@ impl VideoProbeController {
                     pending.sequence,
                     stats,
                 );
+                false
             }
         }
     }

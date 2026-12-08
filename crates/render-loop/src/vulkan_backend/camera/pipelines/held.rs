@@ -84,6 +84,29 @@ impl CameraPipelines {
         Some((self.isp.image()?.sampled_view(), self.live_window()?))
     }
 
+    /// Слой основной камеры для двухслойной композиции `Dual-Cam` на экран (`VideoFastIsp`, `ViewfinderIsp`
+    /// либо удержанный последний кадр при холодном переключении линз).
+    pub(in crate::vulkan_backend::camera) fn primary_display_source(
+        &self,
+        prefer_held: bool,
+    ) -> Option<(gpu_vulkan::storage_image::SampledImageView, SourceWindow)> {
+        if prefer_held && let Some(held) = self.view.held.as_ref() {
+            let window = held.image.content_window().with_mirror(mirror_of(held.meta.mirror));
+            return Some((held.image.sampled_view(), window));
+        }
+        if let Some(video_source) = self.video_chain.live_display_source() {
+            return Some(video_source);
+        }
+        Some((self.isp.image()?.sampled_view(), self.live_window()?))
+    }
+
+    /// Стартовая ориентация активной видеоцепочки (для согласованной с `tkhd` проекции PiP в файл).
+    pub(in crate::vulkan_backend::camera) fn video_chain_initial_orientation(
+        &self,
+    ) -> Option<camera_contract::geometry::SensorOrientation> {
+        self.video_chain.initial_orientation()
+    }
+
     /// Начинает удержание: текущая выходная картинка ISP переходит в удержанный кадр. Вызывать ДО записи
     /// кадра, который иначе перезаписал бы её (кадр нового потока). Прежний удержанный кадр (быть не должно)
     /// возвращается ISP на уничтожение.

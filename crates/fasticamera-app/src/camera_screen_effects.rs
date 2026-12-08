@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 use camera_contract::auto_exposure::{ExposureTrackingPause, SignalDelivery};
 use camera_contract::control::ExposureBias;
+use camera_contract::dual_cam::DualCamCommandRequest;
 use camera_contract::three_a::SensorPoint;
 use camera_contract::white::WhiteTransition;
 use camera_contract::zoom::{LensIntent, LensIntentChannel, StandbyDemand, ZoomGesture};
@@ -31,13 +32,13 @@ use camera_core::white::WhiteFollowPause;
 use camera_core::{CameraHandle, CommandId, CommandRejected};
 use camera_screen::shutter::{CaptureFailureReason, CaptureOutcome, ShotRequest};
 use camera_screen::{
-    CameraActivityWish, Effect, ExposureTrackingHold, FramingIntent, ScreenAction, ScreenCameraIntent,
-    WhiteTrackingHold,
+    CameraActivityWish, DualCamRenderIntent, Effect, ExposureTrackingHold, FramingIntent, ScreenAction,
+    ScreenCameraIntent, WhiteTrackingHold,
 };
 use look_contract::LookIntent;
 use render_loop::viewfinder::{
-    ActiveWarpGridSlot, ActiveWarpSnapshot, FramingCrop, FramingDestination, NormalizedScreenRect, ViewfinderCommand,
-    ViewfinderFraming,
+    ActiveWarpGridSlot, ActiveWarpSnapshot, DualCamRenderConfig, FramingCrop, FramingDestination, NormalizedScreenRect,
+    ViewfinderCommand, ViewfinderFraming,
 };
 use shell_contract::clock::MonotonicNanos;
 use shell_contract::commands::{CommandOutcome, ShellCommands};
@@ -76,6 +77,11 @@ pub enum CameraIntentOutcome {
 /// Куда экран шлёт намерения камере. Узкий контракт: исполнитель не знает про `CameraHandle`.
 pub trait CameraIntentPort: Send {
     fn deliver(&self, intent: ScreenCameraIntent) -> CameraIntentOutcome;
+
+    /// Включение/выключение вторичной фронтальной камеры `Dual-Cam` (сессия 09).
+    fn set_dual_cam(&self, _request: DualCamCommandRequest) -> CameraIntentOutcome {
+        CameraIntentOutcome::NoEngine
+    }
 }
 
 /// Порт на ручку настоящего движка: имена намерений совпадают с методами `CameraHandle`.
@@ -129,6 +135,16 @@ pub fn invert_sensor_point_through_warp(point: SensorPoint, snapshot: &ActiveWar
     .unwrap_or(point)
 }
 
+impl HandleCameraPort {
+    fn map_send_result(sent: Result<CommandId, CommandRejected>) -> CameraIntentOutcome {
+        match sent {
+            Ok(command) => CameraIntentOutcome::Sent(command),
+            Err(CommandRejected::QueueFull) => CameraIntentOutcome::QueueFull,
+            Err(CommandRejected::EngineStopped) => CameraIntentOutcome::EngineStopped,
+        }
+    }
+}
+
 impl CameraIntentPort for HandleCameraPort {
     fn deliver(&self, intent: ScreenCameraIntent) -> CameraIntentOutcome {
         let sent = match intent {
@@ -157,11 +173,11 @@ impl CameraIntentPort for HandleCameraPort {
             }),
             ScreenCameraIntent::AdjustExposure(adjustment) => self.handle.adjust_exposure(adjustment),
         };
-        match sent {
-            Ok(command) => CameraIntentOutcome::Sent(command),
-            Err(CommandRejected::QueueFull) => CameraIntentOutcome::QueueFull,
-            Err(CommandRejected::EngineStopped) => CameraIntentOutcome::EngineStopped,
-        }
+        Self::map_send_result(sent)
+    }
+
+    fn set_dual_cam(&self, request: DualCamCommandRequest) -> CameraIntentOutcome {
+        Self::map_send_result(self.handle.set_dual_cam(request))
     }
 }
 
@@ -415,6 +431,8 @@ impl EffectExecutor {
                         settings.remember_shooting(memory);
                     }
                 }
+                Effect::SetDualCamCamera(enabled) => self.deliver_dual_cam_camera(enabled),
+                Effect::UpdateDualCamRender(intent) => self.deliver_dual_cam_render(intent),
                 Effect::RequestText { purpose, initial_text } => {
                     feedback.push(self.request_text(purpose, initial_text));
                 }
@@ -584,6 +602,42 @@ impl EffectExecutor {
         };
         self.publish_lens_intent(release.with_standby(StandbyDemand::NotNeeded));
         true
+    }
+
+    fn deliver_dual_cam_camera(&mut self, enabled: bool) {
+        let request = if enabled {
+            crate::video_recording::dual_cam::default_dual_cam_active_request()
+        } else {
+            DualCamCommandRequest::Off
+        };
+        let counters = &mut self.counters.camera;
+        match self.targets.camera.set_dual_cam(request) {
+            CameraIntentOutcome::Sent(_) => counters.sent += 1,
+            CameraIntentOutcome::QueueFull => {
+                counters.queue_full += 1;
+                tracing::warn!(target: LOG_TARGET, ?request, "очередь движка полна: SetDualCam потерян");
+            }
+            CameraIntentOutcome::EngineStopped => counters.engine_stopped += 1,
+            CameraIntentOutcome::NoEngine => counters.no_engine += 1,
+        }
+    }
+
+    fn deliver_dual_cam_render(&mut self, intent: DualCamRenderIntent) {
+        let config = DualCamRenderConfig {
+            enabled: intent.enabled,
+            pip: intent.pip,
+            mirror_front_in_output: intent.mirror_front_in_output,
+        };
+        let counters = &mut self.counters.dual_cam;
+        match self
+            .targets
+            .render
+            .adjust(RenderAdjustment::Viewfinder(ViewfinderCommand::SetDualCam(config)))
+        {
+            ControlDelivery::Delivered => counters.delivered += 1,
+            ControlDelivery::RenderGone => counters.render_gone += 1,
+            ControlDelivery::RenderUnavailable { .. } => counters.render_unavailable += 1,
+        }
     }
 
     fn place_viewfinder(&mut self, intent: FramingIntent) {

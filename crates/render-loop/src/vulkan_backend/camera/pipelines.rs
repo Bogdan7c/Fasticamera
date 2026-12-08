@@ -55,6 +55,7 @@ mod frame_target;
 mod held;
 mod mosaic_path;
 pub(in crate::vulkan_backend::camera) mod motion_bridge;
+mod pip_pass;
 #[cfg(test)]
 mod scope_frame_tests;
 mod scope_labels_publisher;
@@ -69,6 +70,7 @@ pub(in crate::vulkan_backend::camera) mod viewfinder_denoise_policy;
 pub use frame_target::FrameTarget;
 pub use held::ShowFrameAs;
 pub(in crate::vulkan_backend::camera) use held::mirror_of;
+pub(in crate::vulkan_backend::camera) use pip_pass::StagedDisplayPip;
 use scope_pass::ScopePass;
 #[cfg(test)]
 pub use ui_pass::ReadyUi;
@@ -189,6 +191,11 @@ pub struct CameraPipelines {
     isp: ViewfinderIsp,
     mosaic_path: mosaic_path::MosaicPathState,
     compositor: ImageCompositor,
+    pip_compositor: Option<gpu_vulkan::pip_compositor::PipCompositor>,
+    target_format: vk::Format,
+    frames_in_flight: usize,
+    staged_pip: Option<StagedDisplayPip>,
+    pip_composed_in_last_frame: bool,
     frame_timestamps: GpuTimestamps,
     /// Рендер UI поверх видоискателя: создаётся лениво при первом кадре с установленным источником.
     ui: UiPass,
@@ -233,6 +240,11 @@ impl CameraPipelines {
                 initial_denoise_reset,
             )?,
             compositor: ImageCompositor::new(context, target_format, frames_in_flight)?,
+            pip_compositor: None,
+            target_format,
+            frames_in_flight,
+            staged_pip: None,
+            pip_composed_in_last_frame: false,
             frame_timestamps: GpuTimestamps::new(context, frames_in_flight, &FRAME_POINTS)?,
             ui: UiPass::new(context, target, ui_config),
             scopes: ScopePass::new(context, frames_in_flight, scopes_config),
@@ -365,6 +377,9 @@ impl CameraPipelines {
     pub fn rebuild_for_format(&mut self, target: &DisplayTargetInfo) -> Result<(), GpuError> {
         self.preview = RawMosaicPreview::new(&self.context, target.format, target.frames_in_flight)?;
         self.compositor = ImageCompositor::new(&self.context, target.format, target.frames_in_flight)?;
+        self.pip_compositor = None;
+        self.target_format = target.format;
+        self.frames_in_flight = target.frames_in_flight;
         self.ui.reset_for_format(target);
         self.scopes.reset_for_format();
         Ok(())
@@ -393,12 +408,22 @@ impl CameraPipelines {
         {
             isp = Err(error);
         }
+        let compositor = match (
+            self.compositor.release_slot_after_fence(slot),
+            self.pip_compositor
+                .as_ref()
+                .map(|pip| pip.release_slot_after_fence(slot))
+                .transpose(),
+        ) {
+            (Ok(()), Ok(_)) => Ok(()),
+            (Err(err), _) | (_, Err(err)) => Err(err),
+        };
         SlotCollection {
             isp,
             frame: self.frame_timestamps.try_collect(slot),
             // Набор дескрипторов компоновщика этого слота снова можно переписывать (новое изображение
             // видоискателя после смены размера): fence слота пройден.
-            compositor: self.compositor.release_slot_after_fence(slot),
+            compositor,
             ui: self.ui.release_slot_after_fence(slot),
         }
     }
@@ -471,6 +496,7 @@ impl CameraPipelines {
             }
             (Ok(()), ShowFrameAs::Black) | (Err(_), ShowFrameAs::Live | ShowFrameAs::Black) => self.black(frame, None),
         };
+        let _ = self.staged_pip.take();
         timing_failures += self.point(frame, FRAME_POINT_COMPOSE_DONE, TimestampStage::AllCommandsDone);
         IspFrameRecording {
             isp,
@@ -499,6 +525,7 @@ impl CameraPipelines {
             ShowFrameAs::Held { magnification } => self.compose_held_or_black(frame, placement, magnification),
             ShowFrameAs::Black => self.black(frame, None),
         };
+        let _ = self.staged_pip.take();
         timing_failures += self.point(frame, FRAME_POINT_COMPOSE_DONE, TimestampStage::AllCommandsDone);
         IspFrameRecording {
             isp: Ok(()),
@@ -619,6 +646,27 @@ impl CameraPipelines {
         let view = self
             .screen_view
             .composite_view_options(self.video_chain.is_active(), frame.display_color_space);
+        if let Some(staged) = self.staged_pip.take() {
+            if self.pip_compositor.is_none() {
+                self.pip_compositor = Some(gpu_vulkan::pip_compositor::PipCompositor::new(
+                    &self.context,
+                    self.target_format,
+                    self.frames_in_flight,
+                )?);
+            }
+            pip_pass::record_display_pip(
+                &mut self.pip_compositor,
+                frame,
+                destination,
+                source,
+                window,
+                staged,
+                &view,
+            )?;
+            self.pip_composed_in_last_frame = true;
+            return Ok(destination);
+        }
+        self.pip_composed_in_last_frame = false;
         self.compositor.record_windowed_with_view(
             frame.command_buffer,
             frame.pattern_target,
@@ -633,6 +681,17 @@ impl CameraPipelines {
             &view,
         )?;
         Ok(destination)
+    }
+
+    /// Ставит или сбрасывает оверлей PiP перед композицией экрана следующего кадра.
+    pub(in crate::vulkan_backend::camera) fn stage_display_pip(&mut self, staged: Option<StagedDisplayPip>) {
+        self.staged_pip = staged;
+        self.pip_composed_in_last_frame = false;
+    }
+
+    /// Был ли последний записанный кадр экрана скомпонован через `PipCompositor`.
+    pub(in crate::vulkan_backend::camera) fn take_pip_composed_flag(&mut self) -> bool {
+        std::mem::replace(&mut self.pip_composed_in_last_frame, false)
     }
 
     /// Чёрный кадр (очистка цели). Отказ возможен только при нулевом размере цели — тогда цель

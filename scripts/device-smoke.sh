@@ -254,6 +254,9 @@ fi
 if [[ "$scenario" == "video-lens-flip" && "$timeout_given" == false ]]; then
     timeout_seconds=180
 fi
+if [[ "$scenario" == "video-dual-cam" && "$timeout_given" == false ]]; then
+    timeout_seconds=180
+fi
 if [[ "$scenario" =~ ^video-record-(pause-still|interrupt|sound-check)$ && "$timeout_given" == false ]]; then
     timeout_seconds=120
 fi

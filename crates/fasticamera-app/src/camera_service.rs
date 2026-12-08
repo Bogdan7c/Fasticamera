@@ -206,6 +206,8 @@ pub struct CameraServices {
     counters: Arc<DispatchCounterCells>,
     scenarios: Arc<CameraScenarioConfig>,
     raw_stream: RawStreamServices,
+    /// Наблюдательные сервисы вторичного потока RAW (фронтальная камера в `Dual-Cam`, сессия 09).
+    secondary_raw_stream: RawStreamServices,
     viewfinder_autostart: Arc<ViewfinderAutostart>,
     exposure_controller: ExposureControllerChoice,
     /// Ящик намерений объектива (сессия 13): его публикует экран камеры и автозапуск, читает движок.
@@ -231,6 +233,7 @@ impl CameraServices {
             counters: Arc::default(),
             scenarios: Arc::new(scenarios),
             raw_stream: RawStreamServices::detached(),
+            secondary_raw_stream: RawStreamServices::detached(),
             viewfinder_autostart: Arc::new(ViewfinderAutostart::disabled()),
             exposure_controller: ExposureControllerChoice::default(),
             lens_intents: LensIntentChannel::new(),
@@ -329,6 +332,17 @@ impl CameraServices {
     /// Наблюдательные сервисы потока RAW-кадров.
     pub fn raw_stream(&self) -> &RawStreamServices {
         &self.raw_stream
+    }
+
+    /// Подключает наблюдательные сервисы вторичного потока RAW-кадров (`Dual-Cam`, сессия 09).
+    pub fn with_secondary_raw_stream(mut self, raw_stream: RawStreamServices) -> Self {
+        self.secondary_raw_stream = raw_stream;
+        self
+    }
+
+    /// Наблюдательные сервисы вторичного потока RAW-кадров (`Dual-Cam`).
+    pub fn secondary_raw_stream(&self) -> &RawStreamServices {
+        &self.secondary_raw_stream
     }
 
     /// Сервис без движка: камера недоступна по причине `reason`.

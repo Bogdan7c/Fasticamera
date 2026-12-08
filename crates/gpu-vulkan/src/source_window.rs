@@ -72,6 +72,8 @@ pub struct SourceWindow {
     rotation: SourceRotation,
     /// Увеличение вокруг центра содержимого, ≥ 1.
     magnification: f32,
+    /// Доли видимой области `[x, y]` в `(0..=1]` в координатах буфера-источника (aspect-fill подрезка).
+    aspect_scale: [f32; 2],
 }
 
 /// Окно, переведённое в числа для шейдера: `texel = origin + relative · step`, затем зажим по `content`.
@@ -98,6 +100,7 @@ impl SourceWindow {
             mirror: HorizontalMirror::Off,
             rotation: SourceRotation::Identity,
             magnification: 1.0,
+            aspect_scale: [1.0, 1.0],
         }
     }
 
@@ -122,6 +125,38 @@ impl SourceWindow {
         }
         self.magnification = magnification;
         Ok(self)
+    }
+
+    /// Центральная подрезка под целевые пропорции `target_width × target_height` в пространстве
+    /// уже повёрнутого кадра (`upright_content`), чтобы картинка заполняла карточку без растягивания.
+    pub fn crop_to_aspect_fill(mut self, target_width: u32, target_height: u32) -> Self {
+        if target_width == 0 || target_height == 0 || self.content.width == 0 || self.content.height == 0 {
+            return self;
+        }
+        let upright = self.upright_content();
+        let src_aspect = upright.width as f32 / upright.height as f32;
+        let dst_aspect = target_width as f32 / target_height as f32;
+        if !src_aspect.is_finite() || !dst_aspect.is_finite() || src_aspect <= 0.0 || dst_aspect <= 0.0 {
+            return self;
+        }
+        // Коэффициенты уменьшения в повёрнутом пространстве `(uw, uh)`.
+        let (scale_u, scale_v) = if src_aspect > dst_aspect {
+            (dst_aspect / src_aspect, 1.0)
+        } else if src_aspect < dst_aspect {
+            (1.0, src_aspect / dst_aspect)
+        } else {
+            (1.0, 1.0)
+        };
+        let (buf_x, buf_y) = if self.rotation.swaps_axes() {
+            (scale_v, scale_u)
+        } else {
+            (scale_u, scale_v)
+        };
+        self.aspect_scale = [
+            (self.aspect_scale[0] * buf_x).clamp(0.01, 1.0),
+            (self.aspect_scale[1] * buf_y).clamp(0.01, 1.0),
+        ];
+        self
     }
 
     /// Размер содержимого в координатах буфера-источника (без учёта `rotation`).
@@ -175,8 +210,11 @@ impl SourceWindow {
     /// [`Self::compositor_mapping`]).
     pub fn mapping(&self) -> TexelMapping {
         let content = [self.content.width as f32, self.content.height as f32];
-        // Видимая часть содержимого при увеличении `m` — центральная 1/m его размера.
-        let visible = content.map(|side| side / self.magnification);
+        // Видимая часть содержимого при увеличении `m` — центральная 1/m его размера (плюс подрезка aspect-fill).
+        let visible = [
+            (content[0] / self.magnification) * self.aspect_scale[0],
+            (content[1] / self.magnification) * self.aspect_scale[1],
+        ];
         let first = [(content[0] - visible[0]) / 2.0, (content[1] - visible[1]) / 2.0];
         let (origin_x, step_x) = match self.mirror {
             HorizontalMirror::Off => (first[0], visible[0]),
@@ -333,5 +371,39 @@ mod tests {
         assert_eq!(m_flags, 1 | 4);
         assert_eq!(m_map.texel_at_with_flags([0.0, 0.0], m_flags), [0.5, 0.5]);
         assert_eq!(m_map.texel_at_with_flags([1.0, 0.0], m_flags), [0.5, 7.5]);
+    }
+
+    #[test]
+    fn crop_to_aspect_fill_crops_center_without_stretching_across_rotations() {
+        // 4:3 буфер `160×120` при повороте `Rotate270Cw` даёт прямой `120×160` (`3:4`).
+        // В карточку `9:16` (`90×160`) должна подрезаться ширина прямого пространства (= ось Y буфера) до 90/120 = 0.75.
+        let win_9_16 = SourceWindow::of_content(extent(160, 120))
+            .with_rotation(SourceRotation::Rotate270Cw)
+            .crop_to_aspect_fill(90, 160);
+        let (m, flags) = win_9_16.compositor_mapping();
+        assert!(
+            (m.step[0] - 160.0).abs() < 1e-4,
+            "полная высота прямого пространства (ось X буфера)"
+        );
+        assert!(
+            (m.step[1] - 90.0).abs() < 1e-4,
+            "подрезанная ширина (ось Y буфера 120 -> 90): {}",
+            m.step[1]
+        );
+        assert!(
+            (m.origin[1] - 15.0).abs() < 1e-4,
+            "центрированный отступ по Y: {}",
+            m.origin[1]
+        );
+        assert_eq!(flags, 3);
+
+        // 16:9 буфер `160×90` с поворотом `Identity` в карточку `3:4`? В альбомной ориентации `4:3` (`120×90`) -> режет X.
+        let win_4_3 = SourceWindow::of_content(extent(160, 90))
+            .with_rotation(SourceRotation::Identity)
+            .crop_to_aspect_fill(120, 90);
+        let m2 = win_4_3.mapping();
+        assert!((m2.step[0] - 120.0).abs() < 1e-4, "step.x={}", m2.step[0]);
+        assert!((m2.origin[0] - 20.0).abs() < 1e-4, "origin.x={}", m2.origin[0]);
+        assert!((m2.step[1] - 90.0).abs() < 1e-4, "step.y={}", m2.step[1]);
     }
 }

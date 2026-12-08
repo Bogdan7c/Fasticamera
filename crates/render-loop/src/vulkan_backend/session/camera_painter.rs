@@ -58,7 +58,9 @@ pub(super) fn create_camera_painter(
         context,
         CameraSessionParts {
             frames: Arc::clone(&camera.feed.frames),
+            secondary_frames: camera.feed.secondary_frames.as_ref().map(Arc::clone),
             make_importer: &camera.feed.make_importer,
+            isp_config: config.viewfinder.isp,
             history_capacity: config.camera_present_history_capacity,
             settings: camera.settings,
             viewfinder: stats,

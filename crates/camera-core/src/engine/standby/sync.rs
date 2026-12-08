@@ -45,8 +45,8 @@ impl CameraEngine {
         if self.reconcile_is_blocked() {
             return;
         }
-        if self.is_rear_lens_locked_now() {
-            // При активном Lock Camera не держим тёплую вторую камеру, чтобы не тратить энергию.
+        if self.is_rear_lens_locked_now() || self.dual_cam.is_requested() {
+            // При активном Lock Camera или Dual-Cam (66 + 33 + 33 > 100) не держим тёплую камеру.
             self.close_standby_resources();
             return;
         }

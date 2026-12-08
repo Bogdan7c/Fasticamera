@@ -58,6 +58,14 @@ const fn is_blocked_by_page(action: &ScreenAction) -> bool {
             | ScreenAction::ZoomPinchChanged { .. }
             | ScreenAction::ZoomPinchEnded { .. }
             | ScreenAction::FlipCameraRequested { .. }
+            | ScreenAction::DualCamToggled(_)
+            | ScreenAction::PipDragBegan { .. }
+            | ScreenAction::PipDragged { .. }
+            | ScreenAction::PipDragEnded { .. }
+            | ScreenAction::PipPinchBegan { .. }
+            | ScreenAction::PipPinchChanged { .. }
+            | ScreenAction::PipPinchEnded { .. }
+            | ScreenAction::PipDoubleTapped { .. }
             | ScreenAction::WhiteButtonTapped
             | ScreenAction::WhiteButtonLongPressed
             | ScreenAction::WhiteAutoTapped
@@ -91,7 +99,7 @@ pub(super) fn open_page_from_menu(ctx: &mut Ctx<'_>) {
 
 pub(super) fn on_facts_changed(ctx: &mut Ctx<'_>, snapshot: Arc<SettingsSnapshot>) -> ActionOutcome {
     let previous_config = ctx.state.exposure_config();
-    ctx.state.settings_view.accept_snapshot(snapshot);
+    ctx.state.settings_view.accept_snapshot(Arc::clone(&snapshot));
     let current_config = ctx.state.exposure_config();
     // Шаг или размах EV сменились: шкала и камера должны остаться согласованными (решение 346).
     if current_config != previous_config {
@@ -100,6 +108,7 @@ pub(super) fn on_facts_changed(ctx: &mut Ctx<'_>, snapshot: Arc<SettingsSnapshot
             exposure::send_or_defer_bias(ctx);
         }
     }
+    super::pip::on_settings_snapshot(ctx, &snapshot);
     ActionOutcome::Applied
 }
 

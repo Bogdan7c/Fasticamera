@@ -126,6 +126,26 @@ pub enum ScreenAction {
     ZoomPinchEnded { at: MonotonicNanos },
     /// Кнопка переворота: фронтальная ↔ задняя камера.
     FlipCameraRequested { at: MonotonicNanos },
+    /// Включить или выключить одновременную запись `Dual-Cam`.
+    DualCamToggled(bool),
+    /// Началось перетаскивание карточки `Dual-Cam` PiP.
+    PipDragBegan { point: Point, at: MonotonicNanos },
+    /// Сдвиг карточки `Dual-Cam` PiP за пальцем (в pt поверхности).
+    PipDragged {
+        delta_x_pt: f32,
+        delta_y_pt: f32,
+        at: MonotonicNanos,
+    },
+    /// Палец отпустил карточку PiP: при близости к безопасному краю запускается плавная доводка.
+    PipDragEnded { at: MonotonicNanos },
+    /// Начался щипок двумя пальцами на карточке PiP.
+    PipPinchBegan { at: MonotonicNanos },
+    /// Изменился масштаб щипка на карточке PiP (`18%..45%` ширины кадра).
+    PipPinchChanged { scale: f64, at: MonotonicNanos },
+    /// Щипок по карточке PiP завершён.
+    PipPinchEnded { at: MonotonicNanos },
+    /// Двойной тап по карточке PiP: мгновенный обмен мест фронтальной и задней камер.
+    PipDoubleTapped { point: Point, at: MonotonicNanos },
     /// Намерение по виду картинки и пресетам (решение 178): «вид = эти значения», «выбрать пресет»,
     /// «сохранить как…». Экран ничего не считает и не пишет на диск — он пересылает намерение исполнителю
     /// эффектов ([`crate::Effect::Look`]), который владеет библиотекой пресетов. Состояние экрана не меняется:

@@ -6,14 +6,17 @@ use std::sync::Mutex;
 
 use camera_contract::auto_exposure::RefreshSignal;
 use camera_contract::control::ExposureBias;
+use camera_contract::dual_cam::DualCamCommandRequest;
+use camera_contract::geometry::PixelSize;
 use camera_contract::ids::LensFacing;
 use camera_contract::three_a::SensorPoint;
 use camera_contract::zoom::{LensIntent, ZoomCatalog, ZoomFraming, ZoomRatio};
+use camera_screen::DualCamRenderIntent;
 use camera_screen::settings::{AspectRatio, FlashMode, RawCapture};
 use camera_screen::shutter::{PrimaryFormat, ShotRequestId};
 use camera_screen::{LayoutConfig, ScreenLayout};
 use render_loop::ui_overlay::UiOverlayCommand;
-use render_loop::viewfinder::FramingCrop;
+use render_loop::viewfinder::{FramingCrop, ViewfinderCommand};
 use shell_contract::clock::MonotonicNanos;
 use shell_contract::commands::{FrameRate, FrameRateOutcome, ScreenWake};
 use shell_contract::haptics::HapticRealizationKind;
@@ -25,6 +28,8 @@ use crate::gpu_test_support::RecordingRenderControl;
 
 #[path = "camera_screen_effects_calibration_tests.rs"]
 mod calibration;
+#[path = "camera_screen_effects_dual_cam_tests.rs"]
+mod dual_cam;
 #[path = "camera_screen_effects_haptic_ring_tests.rs"]
 mod haptic_ring;
 #[path = "camera_screen_effects_look_tests.rs"]
@@ -40,11 +45,17 @@ mod standby;
 struct FakeCameraPort {
     outcome: Arc<Mutex<CameraIntentOutcome>>,
     received: Arc<Mutex<Vec<ScreenCameraIntent>>>,
+    dual_cam: Arc<Mutex<Vec<DualCamCommandRequest>>>,
 }
 
 impl CameraIntentPort for FakeCameraPort {
     fn deliver(&self, intent: ScreenCameraIntent) -> CameraIntentOutcome {
         self.received.lock().expect("замок").push(intent);
+        *self.outcome.lock().expect("замок")
+    }
+
+    fn set_dual_cam(&self, request: DualCamCommandRequest) -> CameraIntentOutcome {
+        self.dual_cam.lock().expect("замок").push(request);
         *self.outcome.lock().expect("замок")
     }
 }
@@ -129,6 +140,7 @@ impl RenderControl for FixedDeliveryControl {
 /// Всё, что тест наблюдает снаружи исполнителя.
 struct Rig {
     intents: Arc<Mutex<Vec<ScreenCameraIntent>>>,
+    dual_cam_requests: Arc<Mutex<Vec<DualCamCommandRequest>>>,
     /// Итог, которым порт отвечает СЕЙЧАС (тест меняет его по ходу: очередь освободилась).
     camera_outcome: Arc<Mutex<CameraIntentOutcome>>,
     haptics: Arc<FakeHaptics>,
@@ -172,6 +184,7 @@ fn build_executor_with_capture(
     capture_override: Option<Arc<dyn CaptureService>>,
 ) -> (EffectExecutor, Rig) {
     let intents = Arc::new(Mutex::new(Vec::new()));
+    let dual_cam_requests = Arc::new(Mutex::new(Vec::new()));
     let haptics = Arc::new(FakeHaptics {
         outcome: behavior.haptics,
         played: Mutex::default(),
@@ -196,6 +209,7 @@ fn build_executor_with_capture(
         camera: Box::new(FakeCameraPort {
             outcome: Arc::clone(&camera_outcome),
             received: Arc::clone(&intents),
+            dual_cam: Arc::clone(&dual_cam_requests),
         }),
         haptics: haptics.clone(),
         commands: commands.clone(),
@@ -209,6 +223,7 @@ fn build_executor_with_capture(
         executor,
         Rig {
             intents,
+            dual_cam_requests,
             camera_outcome,
             haptics,
             commands,

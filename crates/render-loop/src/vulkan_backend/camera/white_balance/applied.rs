@@ -112,6 +112,11 @@ pub struct AppliedWhite {
 }
 
 impl AppliedWhite {
+    /// Последняя применённая цветность белой точки (либо `WHITE_WITHOUT_DIRECTIVE`, если указаний ещё не было).
+    pub fn current_white(&self) -> Chromaticity {
+        self.current.map_or(WHITE_WITHOUT_DIRECTIVE, |(_, chroma)| chroma)
+    }
+
     /// Принимает указание. Та же белая, что цель, ничего не меняет.
     pub fn accept(&mut self, directive: &WhiteDirective) {
         if self.target.is_some_and(|target| target.setting == directive.white) {

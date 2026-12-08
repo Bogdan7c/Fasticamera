@@ -32,6 +32,7 @@ use crate::backend::{
     BackendEvent, BackendEventSink, BackendFactory, BackendFailure, CameraBackend, ConfigureFailure, DeviceErrorKind,
     DeviceGeneration, OpenFailure, RequestFailure, SessionGeneration,
 };
+use crate::backend_secondary::SecondarySupport;
 use crate::backend_standby::{StandbySlotId, StandbySupport};
 use crate::request_controls::{AfTrigger, RequestControls};
 
@@ -94,6 +95,19 @@ pub enum BackendCall {
     SwapStandbyWithPrimary {
         slot: StandbySlotId,
     },
+    OpenSecondaryDevice {
+        camera: CameraId,
+        generation: DeviceGeneration,
+    },
+    ConfigureSecondarySession {
+        stream: ResolvedStream,
+        generation: SessionGeneration,
+    },
+    SetSecondaryRepeatingRequest {
+        intent: CaptureIntent,
+        controls: RequestControls,
+    },
+    CloseSecondary,
 }
 
 /// Метод бэкенда — для программирования паники.
@@ -115,6 +129,10 @@ pub enum BackendMethod {
     SetStandbyRepeatingRequest,
     CloseStandby,
     SwapStandby,
+    OpenSecondaryDevice,
+    ConfigureSecondarySession,
+    SetSecondaryRepeatingRequest,
+    CloseSecondary,
 }
 
 /// Итог попытки послать событие через fake.
@@ -160,11 +178,13 @@ struct FakeState {
     /// Последняя защита от мерцания, которую движок передал бэкенду (`None` — не передавал).
     flicker_protection: Option<FlickerProtectionSetting>,
     standby: standby::FakeStandbyState,
+    secondary: secondary::FakeSecondaryState,
     next_frame_number: i64,
     next_timestamp_nanos: i64,
 }
 
 mod flash;
+mod secondary;
 mod standby;
 mod three_a;
 
@@ -199,6 +219,7 @@ impl FakeBackendControl {
                 sink: None,
                 flicker_protection: None,
                 standby: standby::FakeStandbyState::new(),
+                secondary: secondary::FakeSecondaryState::new(),
                 next_frame_number: 0,
                 next_timestamp_nanos: 1_000_000_000,
             }),
@@ -603,5 +624,9 @@ impl CameraBackend for FakeCameraBackend {
 
     fn standby(&mut self) -> StandbySupport<'_> {
         standby::standby_support(self)
+    }
+
+    fn secondary(&mut self) -> SecondarySupport<'_> {
+        self.secondary_support()
     }
 }

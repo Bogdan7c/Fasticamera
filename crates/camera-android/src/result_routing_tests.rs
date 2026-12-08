@@ -93,3 +93,22 @@ fn role_round_trips_for_every_slot_number() {
         assert_eq!(routing.role(), CaptureRole::Standby(slot(index)));
     }
 }
+
+#[test]
+fn secondary_role_announces_streaming_once_and_does_not_route_failures_to_primary() {
+    let routing = ResultRouting::new(CaptureRole::Secondary);
+    assert_eq!(routing.role(), CaptureRole::Secondary);
+    assert_eq!(routing.route_failed(), FailedRoute::Secondary);
+    assert_eq!(
+        routing.route_completed(),
+        CompletedRoute::Secondary {
+            announce_streaming: true
+        }
+    );
+    assert_eq!(
+        routing.route_completed(),
+        CompletedRoute::Secondary {
+            announce_streaming: false
+        }
+    );
+}

@@ -226,6 +226,16 @@ impl GpuReleaseFence {
     pub fn as_sync_fd(&self) -> Option<BorrowedFd<'_>> {
         self.state.as_sync_fd()
     }
+
+    /// Независимая копия fence (`dup` дескриптора): нужна, когда один GPU-сабмит должен вернуть
+    /// буферы сразу нескольким камерам (например, primary и secondary в `Dual-Cam`).
+    #[cfg(unix)]
+    pub fn try_clone(&self) -> std::io::Result<Self> {
+        match self.state.as_sync_fd() {
+            None => Ok(Self::already_signaled()),
+            Some(fd) => fd.try_clone_to_owned().map(Self::from_sync_fd),
+        }
+    }
 }
 
 #[cfg(all(test, unix))]

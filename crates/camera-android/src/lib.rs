@@ -60,7 +60,9 @@ mod fake_metadata;
 mod android;
 
 #[cfg(target_os = "android")]
-pub use android::{AndroidBackendParts, CpuFrameMapping, CpuFrameRead, backend_factory};
+pub use android::{
+    AndroidBackendParts, CpuFrameMapping, CpuFrameRead, backend_factory, backend_factory_with_secondary,
+};
 pub use config::{AndroidCameraConfig, ConfigError};
 pub use cpu_access_probe::{CpuAccessProbe, CpuProbeMode};
 pub use cpu_frame_layout::{CpuFrameLayout, CpuFrameReadError};

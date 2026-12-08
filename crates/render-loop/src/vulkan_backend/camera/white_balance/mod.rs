@@ -25,6 +25,8 @@ mod diagnostics;
 mod hal_white;
 mod sources;
 
+pub(in crate::vulkan_backend::camera) use hal_white::HalWhiteTracker;
+
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -38,7 +40,6 @@ use isp_model::color::white_point::CctDuv;
 
 use self::applied::AppliedWhite;
 use self::cold_start::{ColdStart, ColdStartVerdict};
-use self::hal_white::HalWhiteTracker;
 use self::sources::SourceExecutor;
 use super::pipelines::IspPresentation;
 use crate::config::WhiteBalanceConfig;
@@ -166,6 +167,11 @@ impl WhiteBalanceRunner {
                 IspPresentation::HideUntilColorKnown
             },
         }
+    }
+
+    /// Текущая применённая цветность белой точки (используется как запасная при холодном старте второй камеры).
+    pub(in crate::vulkan_backend::camera) fn current_white(&self) -> isp_model::color::chromaticity::Chromaticity {
+        self.applied.current_white()
     }
 
     // ---- внутреннее ----

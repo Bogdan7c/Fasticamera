@@ -720,6 +720,9 @@ mod screen_photo_surface_tests;
 #[cfg(test)]
 mod screen_photo_touch_reach_tests;
 #[cfg(test)]
+#[path = "screen_pip_tests.rs"]
+mod screen_pip_tests;
+#[cfg(test)]
 #[path = "screen_problem_banner_tests.rs"]
 mod screen_problem_banner_tests;
 #[cfg(test)]

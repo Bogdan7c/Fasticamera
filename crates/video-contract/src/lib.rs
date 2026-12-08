@@ -9,6 +9,7 @@ mod bitrate;
 mod dual_cam;
 mod extensions;
 mod format;
+mod pip_layout;
 mod recording;
 pub mod resolve;
 mod stabilization;
@@ -24,8 +25,8 @@ pub use bitrate::{
     ManualBitrateMbps, VideoBitrateError, VideoBitrateKbps, VideoDeviceLimits,
 };
 pub use dual_cam::{
-    DualCamOutputLayout, DualCamSettings, DualCamToggle, DualCamWindowSource, MAX_PIP_SCALE, MIN_PIP_SCALE,
-    NormalizedCoord, NormalizedCoordError, PipGeometry, PipScale, PipScaleError,
+    DualCamSettings, DualCamToggle, DualCamWindowSource, MAX_PIP_SCALE, MIN_PIP_SCALE, NormalizedCoord,
+    NormalizedCoordError, PipAspectRatio, PipGeometry, PipScale, PipScaleError,
 };
 pub use extensions::{
     AssistantOverlayToggle, AudioClipping, AudioLevelError, AudioLevelSnapshot, DynamicFramingCenter,
@@ -36,6 +37,9 @@ pub use extensions::{
 };
 pub use format::{
     SlowMoBehavior, TorchVideoMode, VideoCodec, VideoColorProfile, VideoFps, VideoResolution, ViewAssistMode,
+};
+pub use pip_layout::{
+    PipRectNormalized, PipSafeMargins, PipSpringState, clamp_pip_geometry, compute_pip_rect, settle_pip_on_release,
 };
 pub use recording::{RecordingState, VideoRecordingTelemetry, VideoStopReason};
 pub use resolve::{

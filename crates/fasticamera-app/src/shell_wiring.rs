@@ -141,8 +141,9 @@ pub fn ensure_installed(
     let handles = android_shell::android::install(config.shell(), package_name)?;
     let services = handles.services;
     let validation = config.validation_mode();
-    // Поток кадров один на процесс: его концы получают и рендер (видоискатель), и камера (производитель).
+    // Два потока RAW-кадров на процесс: основной для задних/одиночных камер и вторичный для фронталки в Dual-Cam (09).
     let raw_stream = create_raw_stream(&config.camera().raw_stream);
+    let secondary_raw_stream = create_raw_stream(&config.camera().raw_stream);
     // Сборка REC: очередь рекордера входит в план пула камеры, поэтому подключается ДО старта камеры.
     #[cfg(feature = "raw-series")]
     let rec_attachment = crate::series_recording::wiring::attach(config, &raw_stream.stream);
@@ -179,6 +180,7 @@ pub fn ensure_installed(
         validation.clone(),
         &services,
         &raw_stream.stream,
+        &secondary_raw_stream.stream,
         render_links,
         denoise_runtime,
         // Стартовый рецепт — основа и ручки активного пресета из файла (решение 195): основа тоже действует с
@@ -200,7 +202,7 @@ pub fn ensure_installed(
     .with_saturation(SaturationServices::new(diagnostics, lens_shading_for_saturation))
     .with_active_warp(active_warp_slot);
     let flash_relay = Arc::clone(&links.flash_relay);
-    let camera = start_android_camera(config.camera(), lens_shading, &raw_stream, links);
+    let camera = start_android_camera(config.camera(), lens_shading, &raw_stream, &secondary_raw_stream, links);
     // Снимок: настоящая служба, если есть рендер, камера и паспорт телефона; иначе явный запасной фейк.
     let still = assemble_still(config, &services, render.still, &camera, flash_relay);
     // План снимка стартует со значениями настроек (качество, каталог, зеркало, виньетирование) — до первого кадра.
@@ -301,6 +303,7 @@ fn start_render(
     validation: ValidationMode,
     services: &Arc<AndroidShellServices>,
     raw_stream: &RawFrameStream,
+    secondary_raw_stream: &RawFrameStream,
     links: RenderLinks,
     denoise_runtime: render_loop::vulkan_backend::ViewfinderDenoiseRuntime,
     initial_look: LookRecipe,
@@ -311,6 +314,7 @@ fn start_render(
         validation,
         services,
         raw_stream,
+        secondary_raw_stream,
         links,
         denoise_runtime,
         initial_look,
@@ -333,6 +337,7 @@ fn try_start_render(
     validation: ValidationMode,
     services: &Arc<AndroidShellServices>,
     raw_stream: &RawFrameStream,
+    secondary_raw_stream: &RawFrameStream,
     links: RenderLinks,
     denoise_runtime: render_loop::vulkan_backend::ViewfinderDenoiseRuntime,
     initial_look: LookRecipe,
@@ -345,6 +350,7 @@ fn try_start_render(
     // Режим показа камеры всегда: видоискатель отдаёт кадры, пока камера не стримит — рисуется чёрное.
     let backend = VulkanDisplayBackend::new_android_camera_preview(backend_config, raw_stream.viewfinder(), white)
         .map_err(|error| format!("GPU не поднялся: {error}"))?
+        .with_secondary_camera_frames(secondary_raw_stream.viewfinder())
         .with_denoise_runtime(denoise_runtime)
         // Стартовый вид — активный пресет из файла: ручки и основа действуют с первого кадра (решения 99, 195).
         .with_initial_look(Arc::new(initial_look.settings))
@@ -383,9 +389,16 @@ fn start_android_camera(
     config: &CameraConfig,
     lens_shading: LensShadingCalibrations,
     raw_stream: &RawStreamCreation,
+    secondary_raw_stream: &RawStreamCreation,
     links: CameraLinks,
 ) -> CameraServices {
-    let parts = camera_android::backend_factory(config.android.clone(), lens_shading, raw_stream.stream.producer());
+    let parts = camera_android::backend_factory_with_secondary(
+        config.android.clone(),
+        lens_shading,
+        raw_stream.stream.producer(),
+        Some(secondary_raw_stream.stream.producer()),
+    );
+    let secondary_probe = parts.cpu_access_probe.clone();
     start_camera_with_links(
         config,
         CameraBackendParts {
@@ -395,6 +408,7 @@ fn start_android_camera(
         },
         links,
     )
+    .with_secondary_raw_stream(observe_stream(secondary_raw_stream, secondary_probe))
 }
 
 /// Передаёт наблюдающий сценарий маршрутизатору.

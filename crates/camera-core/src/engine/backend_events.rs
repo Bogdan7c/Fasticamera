@@ -46,6 +46,8 @@ impl CameraEngine {
                     self.retry_now_if_camera_already_freed(now);
                 } else if let Some(slot) = self.standby_slot_of_device(device) {
                     self.on_standby_lost(slot, StandbyFailureReason::DeviceDisconnected);
+                } else if self.is_secondary_device(device) {
+                    self.on_secondary_device_disconnected();
                 } else {
                     self.discard_stale_event(&event);
                 }
@@ -56,6 +58,8 @@ impl CameraEngine {
                     self.retry_now_if_camera_already_freed(now);
                 } else if let Some(slot) = self.standby_slot_of_device(device) {
                     self.on_standby_lost(slot, StandbyFailureReason::DeviceError { error });
+                } else if self.is_secondary_device(device) {
+                    self.on_secondary_device_error(error);
                 } else {
                     self.discard_stale_event(&event);
                 }
@@ -65,6 +69,8 @@ impl CameraEngine {
                     self.handle_unexpected_session_close(now);
                 } else if let Some(slot) = self.standby_slot_of_session(session) {
                     self.on_standby_lost(slot, StandbyFailureReason::SessionClosedByPlatform);
+                } else if self.is_secondary_session(session) {
+                    self.on_secondary_session_closed();
                 } else {
                     self.discard_stale_event(&event);
                 }
@@ -116,6 +122,11 @@ impl CameraEngine {
                     // а запоздавший результат бывшей тёплой: считаем там же, где результаты после обмена.
                     self.note_result_after_swap();
                 } else {
+                    self.discard_stale_event(&event);
+                }
+            }
+            BackendEvent::SecondaryStreaming { session } => {
+                if !self.on_secondary_streaming(session) {
                     self.discard_stale_event(&event);
                 }
             }

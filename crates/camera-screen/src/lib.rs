@@ -42,6 +42,7 @@ pub mod mode_behaviour;
 pub mod modes;
 pub mod orientation;
 pub mod outcome;
+pub mod pip;
 mod reduce;
 mod saving;
 pub mod screen;
@@ -75,7 +76,7 @@ pub use calibration::{
     SectionCard, TextFlow, WheelPadPlacement, ZoneShape,
 };
 pub use config::{ScreenConfig, ScreenConfigError, ToolsConfig};
-pub use effect::{Effect, ScreenCameraIntent};
+pub use effect::{DualCamRenderIntent, Effect, ScreenCameraIntent};
 pub use facts::{
     ActiveLens, CameraFacts, CameraPresence, FlashAvailability, FocusPhase, LensFacts, LensSwitch, LensSwitchFailure,
     UnavailableReason,
@@ -89,6 +90,7 @@ pub use mode_behaviour::{
     ViewfinderPlacement, VolumeKeyRole, WhiteControls, WhiteTrackingHold,
 };
 pub use outcome::{ActionOutcome, NoChangeReason, Rejection, RejectionCounters};
+pub use pip::DualCamPipState;
 pub use reduce::{ScreenTransition, reduce};
 pub use screen::{
     CalibrationTouchTargets, CameraScreen, GestureCounters, ManualExposureCardTargets, ManualExposureTouchTargets,

@@ -109,6 +109,11 @@ impl<Lease: CameraLease> LeaseLedger<Lease> {
         self.displayed.is_none() && self.retiring.is_empty()
     }
 
+    /// Есть ли лизинги, ожидающие release-fence (уходящие с экрана или поглощённые).
+    pub fn has_retiring_leases(&self) -> bool {
+        !self.retiring.is_empty()
+    }
+
     /// Сабмит серии `serial` ПРИНЯТ очередью: фиксируем смену показанного кадра. `new_frame` — кадр, который
     /// он читал (`Some` только при [`FrameChange::Replace`]).
     pub fn commit_submitted(&mut self, change: FrameChange, new_frame: Option<Lease>, serial: SubmissionSerial) {

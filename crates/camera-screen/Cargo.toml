@@ -27,6 +27,7 @@ look-contract.workspace = true
 scope-contract.workspace = true
 # Словарь настроек (решения 346–357): экран получает снимок настроек и шлёт `SettingChange`, сам их не хранит.
 settings-contract.workspace = true
+video-contract.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 

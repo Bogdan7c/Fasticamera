@@ -29,6 +29,12 @@ const fn is_camera_control(action: &ScreenAction) -> bool {
             | ScreenAction::ZoomWheelDragged { .. }
             | ScreenAction::ZoomPinchBegan { .. }
             | ScreenAction::ZoomPinchChanged { .. }
+            | ScreenAction::DualCamToggled(_)
+            | ScreenAction::PipDragBegan { .. }
+            | ScreenAction::PipDragged { .. }
+            | ScreenAction::PipPinchBegan { .. }
+            | ScreenAction::PipPinchChanged { .. }
+            | ScreenAction::PipDoubleTapped { .. }
     )
 }
 

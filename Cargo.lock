@@ -192,6 +192,7 @@ dependencies = [
  "ui-core",
  "ui-draw",
  "ui-kit",
+ "video-contract",
 ]
 
 [[package]]

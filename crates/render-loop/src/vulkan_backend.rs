@@ -18,6 +18,7 @@
 mod camera;
 mod census;
 mod config;
+mod dual_cam;
 mod mapping;
 mod present_history;
 mod present_time;
@@ -281,6 +282,7 @@ impl VulkanDisplayBackend {
                 denoise_alignment: config.viewfinder.denoise.alignment,
                 denoise_policy: config.viewfinder.denoise.policy,
                 denoise_strength: config.viewfinder.denoise.strength,
+                dual_cam: crate::viewfinder::DualCamRenderConfig::default(),
             }
         });
         let viewfinder_stats = Some(ViewfinderStats::new(config.viewfinder.gpu_time_window_frames));

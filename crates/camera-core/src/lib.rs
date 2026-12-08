@@ -20,6 +20,7 @@
 //! guardrail `neutral-no-platform`).
 
 pub mod backend;
+pub mod backend_secondary;
 pub mod backend_standby;
 pub mod cadence;
 pub mod command;

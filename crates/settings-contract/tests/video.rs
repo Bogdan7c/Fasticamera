@@ -43,7 +43,7 @@ fn video_defaults_and_preserve_defaults_match_plan_decisions() {
     assert_eq!(settings.video.mp4_muxer, Mp4MuxerBackend::SystemMediaMuxer);
     assert_eq!(settings.video.low_space_warning, LowSpaceWarningThreshold::Gb5);
     assert_eq!(settings.video.dual_cam.enabled, DualCamToggle::Off);
-    assert_eq!(settings.video.dual_cam.layout, DualCamOutputLayout::SinglePipFile);
+    assert_eq!(settings.video.dual_cam.pip.aspect, PipAspectRatio::Card3x4);
     assert_eq!(settings.video.slow_mo, SlowMoBehavior::Slow4xTo30Fps);
     assert_eq!(settings.video.lock_camera, LockCameraSetting::Off);
     assert_eq!(settings.video.auto_low_light_fps, AutoLowLightFpsSetting::Off);
@@ -100,7 +100,6 @@ fn video_setting_items_have_expected_apply_moments_and_change_mapping() {
         VideoStorageDestination,
         VideoMp4Muxer,
         VideoDualCamEnabled,
-        VideoDualCamLayout,
         VideoSlowMoBehavior,
     ] {
         assert_eq!(item.apply_moment(), ApplyMoment::NextRecording, "{item:?}");
@@ -119,6 +118,7 @@ fn video_setting_items_have_expected_apply_moments_and_change_mapping() {
         VideoAudioLimiter,
         VideoAudioWindHpf,
         VideoLowSpaceWarning,
+        VideoDualCamPipAspect,
         VideoDualCamPip,
         VideoLockCamera,
         VideoAutoLowLightFps,

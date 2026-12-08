@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// Минимальный относительный размер PiP-окошка (доля ширины кадра).
-pub const MIN_PIP_SCALE: f32 = 0.15;
+pub const MIN_PIP_SCALE: f32 = 0.18;
 /// Максимальный относительный размер PiP-окошка (доля ширины кадра).
-pub const MAX_PIP_SCALE: f32 = 0.55;
+pub const MAX_PIP_SCALE: f32 = 0.45;
 
 /// Включён ли режим Dual-Cam.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -26,20 +26,44 @@ impl DualCamToggle {
     }
 }
 
-/// Режим сохранения в Dual-Cam (`VD17`).
+/// Форма (соотношение сторон) плавающего окошка PiP в Dual-Cam.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum DualCamOutputLayout {
-    /// Один итоговый файл с окошком PiP — умолчание (`VD17`).
+pub enum PipAspectRatio {
+    /// Карточка 3:4 в портрете (4:3 в альбоме), как на iOS — умолчание.
     #[default]
-    SinglePipFile,
-    /// Два отдельных синхронных файла (задняя + фронталка).
-    TwoSeparateFiles,
+    Card3x4,
+    /// Пропорции активного видеокадра (9:16 в портрете, 16:9 в альбоме).
+    MatchFrame,
 }
 
-impl DualCamOutputLayout {
-    /// Все варианты сохранения Dual-Cam.
-    pub const ALL: [Self; 2] = [Self::SinglePipFile, Self::TwoSeparateFiles];
+impl PipAspectRatio {
+    /// Все доступные варианты пропорций PiP.
+    pub const ALL: [Self; 2] = [Self::Card3x4, Self::MatchFrame];
+
+    /// Отношение `width / height` окошка для кадра заданного размера.
+    pub fn width_over_height(self, frame_width: f32, frame_height: f32) -> f32 {
+        let safe_w = if frame_width.is_finite() && frame_width > 0.0 {
+            frame_width
+        } else {
+            1.0
+        };
+        let safe_h = if frame_height.is_finite() && frame_height > 0.0 {
+            frame_height
+        } else {
+            1.0
+        };
+        match self {
+            Self::Card3x4 => {
+                if safe_w >= safe_h {
+                    4.0 / 3.0
+                } else {
+                    3.0 / 4.0
+                }
+            }
+            Self::MatchFrame => safe_w / safe_h,
+        }
+    }
 }
 
 /// Какая камера находится в плавающем окошке PiP (`VD17`, свап двойным тапом).
@@ -108,7 +132,7 @@ pub struct PipScaleError {
     pub value: f32,
 }
 
-/// Относительная ширина PiP-окошка (`0.15..=0.55`).
+/// Относительная ширина PiP-окошка (`0.18..=0.45`).
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(try_from = "f32", into = "f32")]
 pub struct PipScale(f32);
@@ -126,7 +150,7 @@ impl PipScale {
         }
     }
 
-    /// Возвращает масштаб `0.15..=0.55`.
+    /// Возвращает масштаб `0.18..=0.45`.
     pub const fn value(self) -> f32 {
         self.0
     }
@@ -152,7 +176,7 @@ impl From<PipScale> for f32 {
     }
 }
 
-/// Положение, размер и активная камера окошка PiP.
+/// Положение, размер, пропорции и активная камера окошка PiP.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct PipGeometry {
@@ -160,8 +184,10 @@ pub struct PipGeometry {
     pub center_x: NormalizedCoord,
     /// Нормированный центр окошка по Y (`0.0` — верхний край, `1.0` — нижний).
     pub center_y: NormalizedCoord,
-    /// Относительная ширина окошка (`0.15..=0.55`).
+    /// Относительная ширина окошка (`0.18..=0.45`).
     pub width_fraction: PipScale,
+    /// Пропорции окошка (`Card3x4` по умолчанию как на iOS или `MatchFrame`).
+    pub aspect: PipAspectRatio,
     /// Какая камера рисуется внутри окошка.
     pub window_source: DualCamWindowSource,
 }
@@ -173,19 +199,18 @@ impl Default for PipGeometry {
             center_x: NormalizedCoord(0.80),
             center_y: NormalizedCoord(0.22),
             width_fraction: PipScale::DEFAULT,
+            aspect: PipAspectRatio::Card3x4,
             window_source: DualCamWindowSource::FrontInPip,
         }
     }
 }
 
-/// Полный набор настроек Dual-Cam.
+/// Полный набор настроек Dual-Cam (всегда сохраняет 1 синхронный файл с PiP, как на iPhone).
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct DualCamSettings {
     /// Включён ли режим Dual-Cam.
     pub enabled: DualCamToggle,
-    /// Сохранять 1 файл с PiP или 2 отдельных синхронных файла.
-    pub layout: DualCamOutputLayout,
     /// Геометрия и источник плавающего окошка.
     pub pip: PipGeometry,
 }

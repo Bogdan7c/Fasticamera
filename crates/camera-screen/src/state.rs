@@ -27,6 +27,7 @@ use crate::mode_behaviour::{ModeBehaviour, ShutterPresence, ViewfinderPlacement}
 use crate::modes::{CaptureMode, ModeDescriptor, ModeRegistry};
 use crate::orientation::icon_rotation_clockwise_degrees;
 use crate::outcome::RejectionCounters;
+use crate::pip::{DualCamPipState, point_in_rect};
 use crate::saving::SavingShots;
 use crate::settings::{CaptureSettings, FlashMode, TimerSetting};
 use crate::settings_view::{CameraActivityWish, SettingsView};
@@ -138,6 +139,8 @@ pub struct ScreenState {
     pub(crate) white: WhiteScreenState,
     /// Настройки приложения глазами экрана: последний снимок и маршрут страницы (решения 346–357).
     pub(crate) settings_view: SettingsView,
+    /// Плавающее окошко `Dual-Cam` PiP: геометрия, физика доводки и состояние активных жестов (сессия 09).
+    pub(crate) pip: DualCamPipState,
 }
 
 impl ScreenState {
@@ -178,6 +181,7 @@ impl ScreenState {
             calibration: CalibrationState::new(&config.calibration),
             white: WhiteScreenState::default(),
             settings_view: SettingsView::new(config),
+            pip: DualCamPipState::new(),
         })
     }
 
@@ -614,5 +618,30 @@ impl ScreenState {
         let request = ShotRequestId(self.next_request);
         self.next_request = self.next_request.saturating_add(1);
         request
+    }
+
+    /// Состояние плавающей карточки `Dual-Cam` PiP.
+    pub fn pip(&self) -> &DualCamPipState {
+        &self.pip
+    }
+
+    /// Видимый прямоугольник активного видео/фотокадра на поверхности (pt); `None`, пока нет раскладки.
+    pub fn frame_rect_in_surface(&self) -> Option<ui_core::geometry::Rect> {
+        self.layout.map(|layout| self.viewfinder_framing(&layout).1)
+    }
+
+    /// Прямоугольник карточки `Dual-Cam` PiP на поверхности (pt); `None`, если выключен или нет раскладки.
+    pub fn pip_rect_in_surface(&self) -> Option<ui_core::geometry::Rect> {
+        let frame = self.frame_rect_in_surface()?;
+        self.pip.rect_in_frame(frame)
+    }
+
+    /// Попадает ли точка поверхности `point` (pt) в карточку `Dual-Cam` PiP.
+    pub fn is_pip_hit(&self, point: ui_core::geometry::Point) -> bool {
+        if self.mode_behaviour().has_calibration_surface() {
+            return false;
+        }
+        self.pip_rect_in_surface()
+            .is_some_and(|rect| point_in_rect(rect, point))
     }
 }

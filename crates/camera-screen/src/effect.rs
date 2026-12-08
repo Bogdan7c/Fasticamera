@@ -14,6 +14,17 @@ use crate::layout::FramingIntent;
 use crate::mode_behaviour::{ExposureTrackingHold, WhiteTrackingHold};
 use crate::shutter::ShotRequest;
 
+/// Команда композиции `Dual-Cam` PiP для потока рендера (платформенно-нейтральная).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct DualCamRenderIntent {
+    /// Включена ли одновременная композиция обеих камер.
+    pub enabled: bool,
+    /// Текущая геометрия, соотношение сторон и активный источник окна PiP.
+    pub pip: video_contract::PipGeometry,
+    /// Зеркалить ли фронтальную камеру по горизонтали в выходном файле (`FrontMirror::LikePreview`).
+    pub mirror_front_in_output: bool,
+}
+
 /// Намерение камере. Имена совпадают с методами `CameraHandle` (`camera-core/src/handle.rs`),
 /// чтобы проводка в приложении была прямой.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -86,6 +97,10 @@ pub enum Effect {
     /// Живое состояние съёмки (aspect, RAW, EV) изменил пользователь: приложение сохранит только те поля, у которых
     /// включено «Сохранять …» (решение 348).
     RememberShooting(settings_contract::ShootingMemory),
+    /// Переключить вторичную камеру `Dual-Cam` на движке (`true` — открыть фронталку, `false` — закрыть).
+    SetDualCamCamera(bool),
+    /// Обновить геометрию, свап, форму и зеркалирование `Dual-Cam` PiP в рендере.
+    UpdateDualCamRender(DualCamRenderIntent),
     RequestText {
         /// Для чего текст (платформа выбирает заголовок диалога).
         purpose: TextPurpose,

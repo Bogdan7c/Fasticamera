@@ -119,6 +119,8 @@ mod three_a_steps_focus;
 mod three_a_verdict;
 mod video_audio_profiles;
 mod video_color_profiles;
+mod video_dual_cam;
+mod video_dual_cam_plan;
 mod video_headroom;
 mod video_headroom_report;
 mod video_lens_flip;
@@ -182,6 +184,7 @@ pub use stream::CameraStreamScenario;
 pub use three_a::ThreeAScenario;
 pub use video_audio_profiles::{VideoAudioProfilesScenario, VideoAudioRunKind};
 pub use video_color_profiles::VideoColorProfilesScenario;
+pub use video_dual_cam::VideoDualCamScenario;
 pub use video_headroom::VideoHeadroomScenario;
 pub use video_lens_flip::VideoLensFlipScenario;
 pub use video_probe::VideoProbeScenario;
@@ -241,6 +244,8 @@ pub enum CameraScenario {
     VideoStabHandheld,
     /// `video-lens-flip`: переключение линз `0.6x ↔ 1x`, плавный zoom, `Lock Camera` и `back ↔ front` flip в одном файле (сессия 08).
     VideoLensFlip,
+    /// `video-dual-cam`: одновременный поток задней + фронтальной `2304×1728@30`, живой PiP (перемещение/масштаб/свап/форма/зеркало) и холодный `0.6× ↔ 1×` в 1 файл (сессия 09).
+    VideoDualCam,
     /// `glass`: стекло поверх живого видоискателя, GPU-время UI и пропуски кадров (сессия 11).
     Glass,
     /// `screen`: экран камеры iOS, касания по плану скрипта, доказательство «тап дошёл до HAL» (сессия 12).
@@ -292,6 +297,7 @@ impl CameraScenario {
             CameraScenario::VideoStabProbe,
             CameraScenario::VideoStabHandheld,
             CameraScenario::VideoLensFlip,
+            CameraScenario::VideoDualCam,
             CameraScenario::ThreeA,
             CameraScenario::AeTrace,
             CameraScenario::Glass,
@@ -337,6 +343,7 @@ impl CameraScenario {
             CameraScenario::VideoStabProbe => "video-stab-probe",
             CameraScenario::VideoStabHandheld => "video-stab-handheld",
             CameraScenario::VideoLensFlip => "video-lens-flip",
+            CameraScenario::VideoDualCam => "video-dual-cam",
             CameraScenario::ThreeA => "3a",
             CameraScenario::AeTrace => "ae-trace",
             CameraScenario::Glass => "glass",
@@ -385,6 +392,7 @@ impl CameraScenario {
             CameraScenario::VideoStabProbe => Box::new(VideoStabScenario::new(VideoStabRunKind::Probe)),
             CameraScenario::VideoStabHandheld => Box::new(VideoStabScenario::new(VideoStabRunKind::Handheld)),
             CameraScenario::VideoLensFlip => Box::new(VideoLensFlipScenario::new()),
+            CameraScenario::VideoDualCam => Box::new(VideoDualCamScenario::new()),
             CameraScenario::ThreeA => Box::new(ThreeAScenario::new()),
             CameraScenario::AeTrace => Box::new(AeTraceScenario::new()),
             CameraScenario::Glass => Box::new(GlassScenario::new()),

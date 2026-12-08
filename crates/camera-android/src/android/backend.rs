@@ -22,6 +22,7 @@ use camera_core::backend::{
     BackendEventSink, BackendFailure, CameraBackend, ConfigureFailure, DeviceGeneration, OpenFailure, RequestFailure,
     SessionGeneration,
 };
+use camera_core::backend_secondary::SecondarySupport;
 use camera_core::backend_standby::StandbySupport;
 
 use camera_core::request_controls::{AfTrigger, RequestControls};
@@ -50,12 +51,13 @@ use super::outputs::ParkedOutputs;
 use super::raw_reader::RetiredNdkReaders;
 use super::session::{ActiveSession, OneShotRequest};
 
+mod secondary_api;
 mod session_build;
 mod standby_api;
 
 use session_build::{RequestEnv, SessionEnv, apply_repeating_request, build_session};
 
-use super::standby_slot::StandbySlots;
+use super::standby_slot::{StandbyLine, StandbySlots};
 use crate::result_routing::CaptureRole;
 
 const LOG_TARGET: &str = "fasticamera::camera::backend";
@@ -80,6 +82,8 @@ pub struct AndroidCameraBackend {
     events: BackendEventSink,
     /// Вход потока кадров: сюда уходят кадры и результаты запросов (лизинг, сессия 05).
     producer: RawFrameProducer,
+    /// Отдельный поток кадров для вторичной камеры в `Dual-Cam` (`VD17`).
+    secondary_producer: Option<RawFrameProducer>,
     /// Рубильник отладочной пробы CPU-доступа (читается при создании reader-а и на каждый кадр).
     cpu_probe: CpuAccessProbe,
     /// Reader-ы закрытых сессий, ждущие возврата кадров перед удалением.
@@ -98,18 +102,23 @@ pub struct AndroidCameraBackend {
     /// Тёплые камеры (13b): ячейки со своими устройствами и сессиями. Объявлены после основной
     /// линии: при запасном разрушении основная освобождается первой.
     standby: StandbySlots,
+    /// Вторичная активная камера в режиме `Dual-Cam` (`VD17`).
+    secondary: StandbyLine,
     availability: Option<AvailabilityRegistration>,
     manager: CameraManager,
 }
 
 impl AndroidCameraBackend {
     /// Создаёт бэкенд на потоке камеры: менеджер Camera2 и колбэки доступности.
+    /// Создаёт бэкенд на потоке камеры: менеджер Camera2, колбэки доступности и опциональный
+    /// поток кадров вторичной камеры (`Dual-Cam`).
     pub fn new(
         config: AndroidCameraConfig,
         lens_shading: LensShadingCalibrations,
         events: BackendEventSink,
         diagnostics: Arc<BackendDiagnostics>,
         producer: RawFrameProducer,
+        secondary_producer: Option<RawFrameProducer>,
         cpu_probe: CpuAccessProbe,
     ) -> Result<Self, BackendFailure> {
         config.validate().map_err(|error| BackendFailure {
@@ -139,6 +148,7 @@ impl AndroidCameraBackend {
             diagnostics,
             events,
             producer,
+            secondary_producer,
             cpu_probe,
             catalog: HashMap::new(),
             session: None,
@@ -146,6 +156,7 @@ impl AndroidCameraBackend {
             device: None,
             retained_state_contexts: Vec::new(),
             standby: StandbySlots::new(standby_capacity),
+            secondary: StandbyLine::default(),
             availability,
             manager,
         })
@@ -533,6 +544,10 @@ impl CameraBackend for AndroidCameraBackend {
         self.standby_support()
     }
 
+    fn secondary(&mut self) -> SecondarySupport<'_> {
+        self.secondary_support()
+    }
+
     fn close_device(&mut self) {
         // Порядок: стоп повтора и закрытие сессии → закрытие устройства → отсрочка reader-а (он
         // удалится, когда вернутся все его кадры; поток камеры при этом ничего не ждёт).
@@ -546,8 +561,9 @@ impl CameraBackend for AndroidCameraBackend {
 impl Drop for AndroidCameraBackend {
     fn drop(&mut self) {
         self.close_device();
-        // Тёплые закрываются раньше reader-ов: их кадры тоже должны успеть вернуться.
+        // Тёплые и вторичная закрываются раньше reader-ов: их кадры тоже должны успеть вернуться.
         self.close_all_standby();
+        self.close_secondary_line();
         // Единственное место, где поток камеры ждёт возврата кадров от других потоков, и ожидание
         // ограничено: reader нельзя удалять, пока GPU может читать его кадры; не вернулись — утекает.
         let report = self.retired_readers.shutdown(

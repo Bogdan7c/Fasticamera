@@ -51,10 +51,10 @@ pub use timer::{ALLOWED_TIMER_SECONDS, TimerSeconds, TimerSecondsError, TimerSlo
 pub use video::{AutoLowLightFpsSetting, LockCameraSetting, VideoRecordSoundSetting, VideoSettings};
 pub use video_contract::{
     AacBitrateKbps, AudioChannelLayout, AudioDspSettings, AudioFormat, AudioGainDb, AudioGainError, AudioLimiterToggle,
-    AudioPipelineMode, AudioRecordingConfig, AudioSourceKind, BitratePreset, DualCamOutputLayout, DualCamSettings,
-    DualCamToggle, DualCamWindowSource, HARD_STOP_FREE_SPACE_BYTES, HorizonBehavior, LowSpaceWarningThreshold,
-    ManualBitrateError, ManualBitrateMbps, Mp4MuxerBackend, NormalizedCoord, NormalizedCoordError, PanResponseCurve,
-    PcmBitDepth, PipGeometry, PipScale, PipScaleError, SlowMoBehavior, SpaceStatus, StabilizationMode,
+    AudioPipelineMode, AudioRecordingConfig, AudioSourceKind, BitratePreset, DualCamSettings, DualCamToggle,
+    DualCamWindowSource, HARD_STOP_FREE_SPACE_BYTES, HorizonBehavior, LowSpaceWarningThreshold, ManualBitrateError,
+    ManualBitrateMbps, Mp4MuxerBackend, NormalizedCoord, NormalizedCoordError, PanResponseCurve, PcmBitDepth,
+    PipAspectRatio, PipGeometry, PipScale, PipScaleError, SlowMoBehavior, SpaceStatus, StabilizationMode,
     StabilizationSensitivity, StabilizationSensitivityError, StabilizationSettings, StorageDestination, TorchVideoMode,
     UriRef, UriRefError, VideoBitrateError, VideoBitrateKbps, VideoCodec, VideoColorProfile, VideoFps, VideoResolution,
     ViewAssistMode, WindFilterHpf,

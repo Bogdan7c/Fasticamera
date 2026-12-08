@@ -24,6 +24,7 @@ mod manual_exposure;
 mod menu;
 mod mode_change;
 mod mode_guard;
+mod pip;
 mod presets;
 mod scope_labels;
 mod scopes;
@@ -68,6 +69,9 @@ mod menu_tests;
 #[cfg(test)]
 #[path = "mode_guard_tests.rs"]
 mod mode_guard_tests;
+#[cfg(test)]
+#[path = "pip_tests.rs"]
+mod pip_tests;
 #[cfg(test)]
 #[path = "presets_tests.rs"]
 mod presets_tests;
@@ -253,7 +257,14 @@ fn moment_of(action: &ScreenAction) -> Option<MonotonicNanos> {
         | ScreenAction::ZoomPinchBegan { at }
         | ScreenAction::ZoomPinchChanged { at, .. }
         | ScreenAction::ZoomPinchEnded { at }
-        | ScreenAction::FlipCameraRequested { at } => Some(*at),
+        | ScreenAction::FlipCameraRequested { at }
+        | ScreenAction::PipDragBegan { at, .. }
+        | ScreenAction::PipDragged { at, .. }
+        | ScreenAction::PipDragEnded { at }
+        | ScreenAction::PipPinchBegan { at }
+        | ScreenAction::PipPinchChanged { at, .. }
+        | ScreenAction::PipPinchEnded { at }
+        | ScreenAction::PipDoubleTapped { at, .. } => Some(*at),
         ScreenAction::Tick(now) => Some(*now),
         _ => None,
     }
@@ -322,6 +333,18 @@ fn dispatch_action(ctx: &mut Ctx<'_>, action: ScreenAction) -> ActionOutcome {
         ScreenAction::ZoomPinchChanged { scale, at } => zoom::on_pinch_changed(ctx, scale, at),
         ScreenAction::ZoomPinchEnded { at } => zoom::on_pinch_ended(ctx, at),
         ScreenAction::FlipCameraRequested { at } => zoom::on_flip(ctx, at),
+        ScreenAction::DualCamToggled(enabled) => pip::on_toggle(ctx, enabled),
+        ScreenAction::PipDragBegan { point, at } => pip::on_drag_began(ctx, point, at),
+        ScreenAction::PipDragged {
+            delta_x_pt,
+            delta_y_pt,
+            at,
+        } => pip::on_dragged(ctx, delta_x_pt, delta_y_pt, at),
+        ScreenAction::PipDragEnded { at } => pip::on_drag_ended(ctx, at),
+        ScreenAction::PipPinchBegan { at } => pip::on_pinch_began(ctx, at),
+        ScreenAction::PipPinchChanged { scale, at } => pip::on_pinch_changed(ctx, scale, at),
+        ScreenAction::PipPinchEnded { at } => pip::on_pinch_ended(ctx, at),
+        ScreenAction::PipDoubleTapped { point, at } => pip::on_double_tap(ctx, point, at),
         ScreenAction::Look(intent) => look::on_look(ctx, intent),
         ScreenAction::Scopes(intent) => scopes::on_scopes(ctx, intent),
         ScreenAction::LookFactsChanged(facts) => look::on_facts_changed(ctx, *facts),

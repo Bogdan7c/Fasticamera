@@ -115,7 +115,8 @@ fn effective(adjustments: &[RenderAdjustment]) -> Effective {
                 | ViewfinderCommand::SetDenoiseMode(_)
                 | ViewfinderCommand::SetDenoiseAlignment(_)
                 | ViewfinderCommand::SetDenoisePolicy(_)
-                | ViewfinderCommand::SetDenoiseStrength(_),
+                | ViewfinderCommand::SetDenoiseStrength(_)
+                | ViewfinderCommand::SetDualCam(_),
             ) => {}
             RenderAdjustment::Viewfinder(ViewfinderCommand::SuppressGpuWork(mask)) => current.suppression = *mask,
             RenderAdjustment::PresentTarget(setting) => {

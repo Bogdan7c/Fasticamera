@@ -44,6 +44,7 @@ pub mod live_objects;
 pub mod lut3d_image;
 pub mod offscreen;
 pub mod one_shot_queue;
+pub mod pip_compositor;
 pub mod pipeline_cache;
 pub mod raster;
 pub mod raw_mosaic_preview;

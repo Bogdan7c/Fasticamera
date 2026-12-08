@@ -6,6 +6,7 @@
 //! * [`service`] — адаптеры портов `video-output` и фасад [`ProductVideoRecorder`].
 
 pub mod audio_pipeline;
+pub mod dual_cam;
 pub mod encoder_port;
 pub mod lifecycle;
 pub mod mov_session;

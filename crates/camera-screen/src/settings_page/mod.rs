@@ -93,7 +93,7 @@ fn item_title(text: &SettingsPageText, item: SettingItem) -> &str {
         | SettingItem::VideoMp4Muxer
         | SettingItem::VideoLowSpaceWarning
         | SettingItem::VideoDualCamEnabled
-        | SettingItem::VideoDualCamLayout
+        | SettingItem::VideoDualCamPipAspect
         | SettingItem::VideoDualCamPip
         | SettingItem::VideoSlowMoBehavior
         | SettingItem::VideoLockCamera

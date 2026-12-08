@@ -6,6 +6,7 @@ use camera_contract::availability::CameraUnavailableReason;
 use camera_contract::capabilities::FrameDuration;
 use camera_contract::capture_result::{ResultKey, SensorTimestamp};
 use camera_contract::catalog::CameraCatalog;
+use camera_contract::dual_cam::DualCamEngineStatus;
 use camera_contract::stream::ConfiguredStream;
 use serde::Serialize;
 
@@ -122,4 +123,6 @@ pub struct CameraStatus {
     pub lens: LensStatus,
     /// Стоит ли поток на тёплой паузе (решение 350): устройство открыто, повторяющегося запроса нет.
     pub streaming_pause: StreamingPause,
+    /// Состояние одновременной фронтальной камеры в режиме `Dual-Cam` (`VD17`).
+    pub dual_cam: DualCamEngineStatus,
 }

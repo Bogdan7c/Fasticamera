@@ -36,6 +36,7 @@ use crate::sync::{ExportableSemaphore, PendingReleaseSignal, WaitSemaphore};
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PresentSync<'resources> {
     camera_acquire: Option<&'resources WaitSemaphore>,
+    secondary_camera_acquire: Option<&'resources WaitSemaphore>,
     release_export: Option<&'resources ExportableSemaphore>,
     extra_wait: Option<(ash::vk::Semaphore, ash::vk::PipelineStageFlags2)>,
     extra_signal: Option<(ash::vk::Semaphore, ash::vk::PipelineStageFlags2)>,
@@ -57,6 +58,13 @@ impl<'resources> PresentSync<'resources> {
         self
     }
 
+    /// Сабмит дождётся импортированного acquire-fence второй камеры (`Dual-Cam`) на стадии `ALL_COMMANDS`.
+    #[must_use]
+    pub fn wait_for_secondary_camera_acquire(mut self, wait: &'resources WaitSemaphore) -> Self {
+        self.secondary_camera_acquire = Some(wait);
+        self
+    }
+
     /// Сабмит просигналит `semaphore` (стадия `ALL_COMMANDS`); после успешного сабмита fence берётся из
     /// [`SyncedPresent::release_signal`].
     #[must_use]
@@ -67,6 +75,10 @@ impl<'resources> PresentSync<'resources> {
 
     pub(crate) fn camera_acquire_semaphore(&self) -> Option<ash::vk::Semaphore> {
         self.camera_acquire.and_then(WaitSemaphore::semaphore)
+    }
+
+    pub(crate) fn secondary_camera_acquire_semaphore(&self) -> Option<ash::vk::Semaphore> {
+        self.secondary_camera_acquire.and_then(WaitSemaphore::semaphore)
     }
 
     /// Стадия ожидания acquire-fence камеры в сабмите: всегда `ALL_COMMANDS` (см. доку модуля).
@@ -159,6 +171,7 @@ mod tests {
         );
         // `NoWait` не добавляет семафор; экспорт не затронут.
         assert_eq!(waiting.camera_acquire_semaphore(), None);
+        assert_eq!(waiting.secondary_camera_acquire_semaphore(), None);
         assert!(waiting.release_export().is_none());
         assert!(waiting.extra_wait().is_none());
         assert!(waiting.extra_signal().is_none());

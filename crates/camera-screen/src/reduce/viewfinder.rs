@@ -35,6 +35,10 @@ pub(super) fn on_tap(ctx: &mut Ctx<'_>, point: Point, at: MonotonicNanos) -> Act
         ctx.state.panel = PanelState::Closed;
         return ActionOutcome::Applied;
     }
+    // Тап внутри карточки Dual-Cam PiP принадлежит PiP, а не фокусировке фона.
+    if ctx.state.is_pip_hit(point) {
+        return ActionOutcome::NoChange(NoChangeReason::TapInsidePip);
+    }
     let sensor = match locate_target(ctx, point) {
         TapTarget::Sensor(sensor) => sensor,
         TapTarget::Done(outcome) => return outcome,
@@ -53,6 +57,9 @@ pub(super) fn on_tap(ctx: &mut Ctx<'_>, point: Point, at: MonotonicNanos) -> Act
 pub(super) fn on_long_press(ctx: &mut Ctx<'_>, point: Point, at: MonotonicNanos) -> ActionOutcome {
     if ctx.state.is_any_panel_open() {
         return ActionOutcome::NoChange(NoChangeReason::PanelOpen);
+    }
+    if ctx.state.is_pip_hit(point) {
+        return ActionOutcome::NoChange(NoChangeReason::TapInsidePip);
     }
     let sensor = match locate_target(ctx, point) {
         TapTarget::Sensor(sensor) => sensor,

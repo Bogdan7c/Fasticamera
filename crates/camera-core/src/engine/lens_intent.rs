@@ -312,7 +312,7 @@ impl CameraEngine {
             ?reason,
             "смена объектива не удалась: возврат на прежний"
         );
-        self.release_platform();
+        self.release_primary_platform();
         let event = self.lens.tracker.on_switch_failed(revert, reason);
         self.events.push(event);
         self.desired.target = Some(CameraTarget::Role(revert.from));

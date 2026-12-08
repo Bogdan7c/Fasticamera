@@ -49,7 +49,7 @@ impl CameraSession {
                 );
             }
         }
-        let diagnostics = self.diagnostics();
+        let mut diagnostics = self.diagnostics();
         let Self {
             importer,
             export,
@@ -57,9 +57,11 @@ impl CameraSession {
             mut viewfinder,
             bench,
             video_probe,
+            dual_cam,
             ..
         } = self;
         video_probe.shutdown(gpu_wait.is_ok(), &mut viewfinder);
+        diagnostics.dual_cam = dual_cam.shutdown(gpu_wait.is_ok());
         if gpu_wait.is_err() {
             // Импортёр, семафор экспорта, семафоры ожидания и объекты стенда V4 может ещё использовать
             // GPU: не уничтожаем.

@@ -284,6 +284,12 @@ impl VideoChainController {
         Some((img.sampled_view(), window))
     }
 
+    /// Ориентация сенсора, с которой открылся первый кадр активного видеофайла (`tkhd` MP4/MOV).
+    pub(in crate::vulkan_backend::camera) fn initial_orientation(&self) -> Option<SensorOrientation> {
+        let active = self.active.as_ref()?;
+        Some(active.initial_orientation.unwrap_or(active.last_orientation))
+    }
+
     /// Текущая телеметрия единой видеоцепочки.
     pub(in crate::vulkan_backend::camera) fn telemetry(&self) -> VideoChainTelemetry {
         VideoChainTelemetry {

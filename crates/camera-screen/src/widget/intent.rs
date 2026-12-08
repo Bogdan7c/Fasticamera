@@ -178,6 +178,14 @@ pub enum ScreenGesture {
     SectionManualExposureCapsuleLongPress,
     /// Вертикальная прокрутка страницы настроек.
     SettingsListPan,
+    /// Двойной тап по карточке `Dual-Cam` PiP: обмен камер местами.
+    PipDoubleTap,
+    /// Поглотитель одиночного и долгого тапа на карточке `Dual-Cam` PiP.
+    PipTapGuard,
+    /// Перетаскивание карточки `Dual-Cam` PiP пальцем во всех направлениях.
+    PipDrag,
+    /// Щипок двумя пальцами на карточке `Dual-Cam` PiP (`18%..45%`).
+    PipPinch,
 }
 
 impl ScreenGesture {

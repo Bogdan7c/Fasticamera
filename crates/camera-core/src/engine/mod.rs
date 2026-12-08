@@ -39,6 +39,7 @@ mod availability_memory;
 mod backend_events;
 mod camera_frame_rate;
 mod commands;
+mod dual_cam;
 mod flash;
 mod frame_rate_fallback;
 mod lens_intent;
@@ -81,6 +82,7 @@ use crate::zoom::{ZoomDiagnostic, build_zoom_catalog_reporting};
 use availability_memory::AvailabilityMemory;
 use camera_frame_rate::CameraFrameRateLimits;
 pub(crate) use commands::Desired;
+use dual_cam::DualCamEngine;
 use flash::FlashEngine;
 use lens_intent::LensEngineState;
 use recovery::RecoveryTracker;
@@ -250,6 +252,8 @@ pub struct CameraEngine {
     lens: LensEngineState,
     /// «Тёплые» соседние камеры (13b).
     standby: StandbyEngine,
+    /// Одновременная фронтальная камера режима `Dual-Cam` (`VD17`).
+    dual_cam: DualCamEngine,
     /// Тёплая пауза потока (решение 350). Вне `Desired`: `Close` её не сбрасывает, паузой владеет экран.
     streaming_pause: StreamingPause,
     /// Защита от мерцания, действующая сейчас (старт — из конфига через `ThreeAWiring`). Вне `Desired`
@@ -337,6 +341,7 @@ impl CameraEngine {
             counters: CameraCounters::default(),
             lens: LensEngineState::new(),
             standby: StandbyEngine::new(),
+            dual_cam: DualCamEngine::new(),
             streaming_pause: StreamingPause::default(),
             flicker,
             low_light_priority,
@@ -494,6 +499,7 @@ impl CameraEngine {
             three_a: self.three_a_status(),
             lens: self.lens_status(),
             streaming_pause: self.streaming_pause,
+            dual_cam: self.dual_cam.status(),
         }
     }
 
@@ -523,6 +529,9 @@ impl CameraEngine {
         }
         if catch_unwind(AssertUnwindSafe(|| self.close_standby_resources())).is_err() {
             tracing::error!(target: LOG_TARGET, "паника и при закрытии тёплых камер после паники движка");
+        }
+        if catch_unwind(AssertUnwindSafe(|| self.close_secondary_resources())).is_err() {
+            tracing::error!(target: LOG_TARGET, "паника и при закрытии вторичной камеры после паники движка");
         }
         self.device = None;
         self.session = None;
@@ -555,7 +564,7 @@ impl CameraEngine {
     /// Остановка потока: отпустить устройство. Состояние `Fatal` остаётся как есть.
     pub fn shutdown(&mut self) {
         if !self.poisoned {
-            self.release_platform();
+            self.release_all_platform();
             self.standby.end_demand();
         }
         self.recovery.stop_waiting();
@@ -593,8 +602,9 @@ impl CameraEngine {
         self.events.push(CameraEvent::StateChanged { state: new_state });
     }
 
-    /// Закрыть устройство на бэкенде, если оно у нас записано открытым.
-    fn release_platform(&mut self) {
+    /// Закрыть основное устройство и тёплые ячейки, НЕ трогая вторичную камеру (`Dual-Cam`).
+    /// Используется при переключении задних объективов (`0.6× ↔ 1×`) и восстановимых сбоях основной.
+    pub(super) fn release_primary_platform(&mut self) {
         // Тёплые закрываются раньше основной: основная закрыта — тёплым рядом делать нечего.
         self.close_standby_resources();
         if self.device.is_some() || self.session.is_some() {
@@ -605,9 +615,15 @@ impl CameraEngine {
         self.end_three_a_stream();
     }
 
+    /// Закрыть все камеры (тёплые + вторичную `Dual-Cam` + основную) при уходе в фон / `Close` / `Fatal`.
+    pub(super) fn release_all_platform(&mut self) {
+        self.close_secondary_resources();
+        self.release_primary_platform();
+    }
+
     /// Окончательная ошибка: устройство отпущено, ожиданий нет.
     fn enter_fatal(&mut self, cause: FatalCause) {
-        self.release_platform();
+        self.release_all_platform();
         self.standby.end_demand();
         self.reset_lens_switch();
         self.reconfiguring = false;

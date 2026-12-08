@@ -107,7 +107,8 @@ pub(crate) fn count_gesture(counters: &mut GestureCounters, event: &GestureEvent
             ScreenGesture::ViewfinderTap
             | ScreenGesture::CapsuleTap
             | ScreenGesture::CalibrationBaseTap
-            | ScreenGesture::CalibrationMenuScrimTap,
+            | ScreenGesture::CalibrationMenuScrimTap
+            | ScreenGesture::PipDoubleTap,
             GestureState::Ended,
         ) => counters.taps += 1,
         (
@@ -140,10 +141,11 @@ pub(crate) fn count_gesture(counters: &mut GestureCounters, event: &GestureEvent
             | ScreenGesture::SectionWhiteRulerPan
             | ScreenGesture::SectionManualShutterRulerPan
             | ScreenGesture::SectionManualIsoRulerPan
-            | ScreenGesture::SettingsListPan,
+            | ScreenGesture::SettingsListPan
+            | ScreenGesture::PipDrag,
             GestureState::Began,
         ) => counters.pans += 1,
-        (ScreenGesture::ViewfinderPinch, GestureState::Began) => counters.pinches += 1,
+        (ScreenGesture::ViewfinderPinch | ScreenGesture::PipPinch, GestureState::Began) => counters.pinches += 1,
         (ScreenGesture::Press(_), GestureState::Ended) => counters.button_presses += 1,
         _ => {}
     }

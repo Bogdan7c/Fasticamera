@@ -406,19 +406,28 @@ pub(super) unsafe extern "C" fn capture_on_completed(
             },
             Instant::now(),
         );
-        if let CompletedRoute::Standby {
-            slot,
-            announce_streaming,
-        } = route
-        {
-            context.diagnostics.standby().record_result_offered(slot);
-            // Первый результат тёплой = «готова». Событие — после предложения потоку: к обмену
-            // результат уже лежит в буфере хаба.
-            if announce_streaming {
-                context.sink.deliver(BackendEvent::StandbyStreaming {
-                    session: context.generation,
-                });
+        match route {
+            CompletedRoute::Standby {
+                slot,
+                announce_streaming,
+            } => {
+                context.diagnostics.standby().record_result_offered(slot);
+                // Первый результат тёплой = «готова». Событие — после предложения потоку: к обмену
+                // результат уже лежит в буфере хаба.
+                if announce_streaming {
+                    context.sink.deliver(BackendEvent::StandbyStreaming {
+                        session: context.generation,
+                    });
+                }
             }
+            CompletedRoute::Secondary { announce_streaming } => {
+                if announce_streaming {
+                    context.sink.deliver(BackendEvent::SecondaryStreaming {
+                        session: context.generation,
+                    });
+                }
+            }
+            CompletedRoute::Engine => {}
         }
     });
 }
@@ -460,10 +469,14 @@ pub(super) unsafe extern "C" fn capture_on_failed(
         // записи сброшенных запросов. (В `CaptureFailed` происхождения нет — граница движка его не несёт.)
         // SAFETY: `request` — указатель из колбэка NDK, живой на время колбэка.
         context.origins.settle(unsafe { request_origin_key(request) });
-        // Провал кадра тёплой движку не доставляется: только счётчик ячейки (13b).
-        if let FailedRoute::Standby { slot } = context.routing.route_failed() {
-            context.diagnostics.standby().record_capture_failure(slot);
-            return;
+        // Провал кадра тёплой или вторичной основному движку не доставляется.
+        match context.routing.route_failed() {
+            FailedRoute::Standby { slot } => {
+                context.diagnostics.standby().record_capture_failure(slot);
+                return;
+            }
+            FailedRoute::Secondary => return,
+            FailedRoute::Engine => {}
         }
         // SAFETY: `failure` валиден на время колбэка (указатель из NDK).
         let Some(failure) = (unsafe { failure.as_ref() }) else {

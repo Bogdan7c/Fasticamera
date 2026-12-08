@@ -31,6 +31,7 @@
 
 mod continuity;
 mod denoise_runtime;
+pub(in crate::vulkan_backend::camera) mod dual_cam;
 mod export_recovery;
 mod exposure;
 pub(in crate::vulkan_backend::camera) mod external_stage;
@@ -54,6 +55,7 @@ mod still;
 mod submissions;
 mod ui_state;
 mod video_color_view;
+mod video_encoder_sink;
 mod video_pacing;
 mod video_probe;
 mod video_probe_stab;
@@ -88,9 +90,9 @@ pub(super) use self::still::{
     GpuMaker, StillDiagnostics, StillEngine, StillFeed, SystemStillClock, VulkanStillGpu, VulkanStillSettings,
 };
 pub(super) use self::ui_state::{UiOverlayFrame, UiOverlayState};
+pub(super) use self::video_encoder_sink::VulkanVideoEncoderSink;
 #[cfg(feature = "test-support")]
 pub use self::video_probe::VideoProbeSinkBackend;
-pub(super) use self::video_probe::VulkanVideoEncoderSink;
 pub(super) use self::viewfinder_stats::ViewfinderStats;
 pub(super) use self::white_balance::WhiteBalanceParts;
 
@@ -162,8 +164,10 @@ impl SharedImporterFactory {
 
 /// Откуда бэкенд берёт кадры камеры вместо тестового паттерна.
 pub struct CameraFeed {
-    /// Видоискатель потока кадров (общий для всех присоединений surface).
+    /// Видоискатель потока кадров основной камеры (общий для всех присоединений surface).
     pub(super) frames: Arc<ViewfinderFrames>,
+    /// Видоискатель второго потока кадров для `Dual-Cam` PiP (`None` вне `Dual-Cam`).
+    pub(super) secondary_frames: Option<Arc<ViewfinderFrames>>,
     /// Создаёт импортёр под каждую surface (и для снимков).
     pub(super) make_importer: SharedImporterFactory,
 }
@@ -173,7 +177,14 @@ impl CameraFeed {
     pub fn new(frames: ViewfinderFrames, make_importer: CameraImporterFactory) -> Self {
         Self {
             frames: Arc::new(frames),
+            secondary_frames: None,
             make_importer: SharedImporterFactory::new(make_importer),
         }
+    }
+
+    /// Подключает поток кадров второй камеры (`Dual-Cam` PiP, сессия 09).
+    pub fn with_secondary_frames(mut self, frames: ViewfinderFrames) -> Self {
+        self.secondary_frames = Some(Arc::new(frames));
+        self
     }
 }

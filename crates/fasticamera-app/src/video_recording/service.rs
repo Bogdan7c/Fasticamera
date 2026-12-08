@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use camera_contract::control::OpticalStabilizationControl;
 use camera_contract::flash::VideoRecordingActivity;
-use camera_contract::stream::StreamMode;
+use camera_contract::stream::{StreamMode, TargetFrameRate};
 use camera_contract::three_a::ThreeAProfile;
 use camera_contract::zoom::VideoLensLockPolicy;
 use camera_core::{CameraHandle, CameraState};
@@ -71,8 +71,8 @@ pub enum VideoStopOutcome {
 pub struct ProductVideoRecorder {
     encoder_port: Arc<ShellVideoEncoderPort>,
     coordinator: VideoRecordingCoordinator,
-    render: Arc<dyn RenderControl>,
-    camera: Option<CameraHandle>,
+    pub(super) render: Arc<dyn RenderControl>,
+    pub(super) camera: Option<CameraHandle>,
     look_ahead_control: Option<Arc<dyn VideoLookAheadControl>>,
     ois_mode: OisCompensationMode,
     lock_camera: LockCameraSetting,
@@ -479,12 +479,10 @@ impl ProductVideoRecorder {
         orientation_hint: VideoOrientationHint,
     ) -> (Option<VideoStabilizationAttachConfig>, (u32, u32)) {
         let plan = VideoStabilizationPlan::from_profile(profile, self.ois_mode, orientation_hint);
-        let Some(attach) = plan.attach else {
-            return (None, plan.stab_margin_cells);
-        };
 
         let mut restore_look_ahead = false;
-        if plan.look_ahead_frames > 0
+        if plan.attach.is_some()
+            && plan.look_ahead_frames > 0
             && let Some(control) = &self.look_ahead_control
             && control.set_video_look_ahead_frames(plan.look_ahead_frames).is_ok()
         {
@@ -494,39 +492,49 @@ impl ProductVideoRecorder {
         let mut restore_ois = false;
         let mut previous_stream_mode = None;
         if let Some(camera) = &self.camera {
-            // При активной стабилизации запрашиваем считывание 4:3 (4096×3072@60) ради максимального
-            // вертикального запаса под поворот/компенсацию наклона без апскейла.
-            if let Some(target_readout) = plan.preferred_readout
-                && let CameraState::Streaming { stream } = camera.status().state
-                && stream.stream.readout != target_readout
-            {
-                let prev_mode = StreamMode {
-                    raw_format: stream.stream.raw_format,
-                    readout: stream.stream.readout,
-                    frame_rate: stream.stream.frame_rate,
-                };
-                let target_mode = StreamMode {
-                    readout: target_readout,
-                    ..prev_mode
-                };
-                if camera.configure(target_mode).is_ok() {
-                    previous_stream_mode = Some(prev_mode);
-                    let _ = camera.wait_until_status(READOUT_SWITCH_TIMEOUT, |s| {
-                        matches!(&s.state, CameraState::Streaming { stream } if stream.stream.readout == target_readout)
-                    });
+            // Согласуем кадрирование считывания (4:3 для активной стабилизации) и частоту сенсора
+            // (`profile.capture_fps`, например 30 fps для `Dual-Cam 4K30` и возврат 60 fps для `1080p60`).
+            if let CameraState::Streaming { stream } = camera.status().state {
+                let desired_readout = plan.preferred_readout.unwrap_or(stream.stream.readout);
+                let desired_fps = TargetFrameRate::new(profile.capture_fps.as_u32())
+                    .ok()
+                    .unwrap_or(stream.stream.frame_rate);
+                if stream.stream.readout != desired_readout || stream.stream.frame_rate != desired_fps {
+                    let prev_mode = StreamMode {
+                        raw_format: stream.stream.raw_format,
+                        readout: stream.stream.readout,
+                        frame_rate: stream.stream.frame_rate,
+                    };
+                    let target_mode = StreamMode {
+                        readout: desired_readout,
+                        frame_rate: desired_fps,
+                        ..prev_mode
+                    };
+                    if camera.configure(target_mode).is_ok() {
+                        previous_stream_mode = Some(prev_mode);
+                        let _ = camera.wait_until_status(READOUT_SWITCH_TIMEOUT, |s| {
+                            matches!(
+                                &s.state,
+                                CameraState::Streaming { stream }
+                                    if stream.stream.readout == desired_readout && stream.stream.frame_rate == desired_fps
+                            )
+                        });
+                    }
                 }
             }
-            if camera.set_optical_stabilization(plan.optical_stabilization).is_ok() {
+            if plan.attach.is_some() && camera.set_optical_stabilization(plan.optical_stabilization).is_ok() {
                 restore_ois = true;
             }
         }
 
-        self.active_stab_restore = Some(ActiveStabilizationRestore {
-            restore_look_ahead,
-            restore_ois,
-            previous_stream_mode,
-        });
-        (Some(attach), plan.stab_margin_cells)
+        if plan.attach.is_some() || restore_look_ahead || restore_ois || previous_stream_mode.is_some() {
+            self.active_stab_restore = Some(ActiveStabilizationRestore {
+                restore_look_ahead,
+                restore_ois,
+                previous_stream_mode,
+            });
+        }
+        (plan.attach, plan.stab_margin_cells)
     }
 
     fn restore_stabilization(&mut self) {
@@ -542,8 +550,17 @@ impl ProductVideoRecorder {
             if restore.restore_ois {
                 let _ = camera.set_optical_stabilization(OpticalStabilizationControl::VendorDefault);
             }
-            if let Some(prev_mode) = restore.previous_stream_mode {
-                let _ = camera.configure(prev_mode);
+            if let Some(prev_mode) = restore.previous_stream_mode
+                && camera.configure(prev_mode).is_ok()
+            {
+                let _ = camera.wait_until_status(READOUT_SWITCH_TIMEOUT, |s| {
+                    matches!(
+                        &s.state,
+                        CameraState::Streaming { stream }
+                            if stream.stream.readout == prev_mode.readout
+                                && stream.stream.frame_rate == prev_mode.frame_rate
+                    )
+                });
             }
         }
     }

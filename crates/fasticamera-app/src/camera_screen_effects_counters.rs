@@ -127,6 +127,14 @@ pub struct FramingCounters {
     pub invalid_rect: u64,
 }
 
+/// Счётчики команд рендеру для композитора `Dual-Cam` PiP (сессия 09).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DualCamRenderCounters {
+    pub delivered: u64,
+    pub render_gone: u64,
+    pub render_unavailable: u64,
+}
+
 /// Счётчики запросов снимка.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CaptureCounters {
@@ -153,6 +161,8 @@ pub struct EffectCounters {
     pub haptics: HapticCounters,
     pub gallery: ShellCommandCounters,
     pub framing: FramingCounters,
+    /// Команды рендеру для `Dual-Cam` PiP (`ViewfinderCommand::SetDualCam`).
+    pub dual_cam: DualCamRenderCounters,
     pub capture: CaptureCounters,
     pub shutter_sound: ShutterSoundCounters,
     pub lens: LensCounters,

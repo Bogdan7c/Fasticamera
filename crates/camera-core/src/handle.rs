@@ -74,6 +74,7 @@ impl EngineOutput {
                     three_a,
                     lens: LensStatus::initial(),
                     streaming_pause: StreamingPause::Running,
+                    dual_cam: Default::default(),
                 },
                 events: VecDeque::new(),
                 dropped_events: 0,
@@ -323,6 +324,14 @@ impl CameraHandle {
         policy: camera_contract::zoom::VideoLensLockPolicy,
     ) -> Result<CommandId, CommandRejected> {
         self.send(CameraCommand::SetVideoLensLock { policy })
+    }
+
+    /// Включить или выключить одновременную вторичную камеру для `Dual-Cam` (`VD17`).
+    pub fn set_dual_cam(
+        &self,
+        request: camera_contract::dual_cam::DualCamCommandRequest,
+    ) -> Result<CommandId, CommandRejected> {
+        self.send(CameraCommand::SetDualCam { request })
     }
 
     /// Камера не нужна: закрыть и забыть желаемое.

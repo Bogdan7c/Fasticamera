@@ -25,8 +25,11 @@
 mod acquired;
 mod collect;
 mod denoise;
+mod dual_cam;
+mod errors;
 mod prepare;
 mod record;
+mod release;
 mod shutdown;
 mod slot;
 mod still_feed;
@@ -37,35 +40,34 @@ mod video_probe;
 use camera_contract::flash::FrameLight;
 use camera_contract::frame_passport::StreamPassport;
 use gpu_vulkan::context::GpuContext;
-use gpu_vulkan::error::GpuError;
 use gpu_vulkan::raw_mosaic_preview::{MosaicPreviewParams, MosaicSource};
-use gpu_vulkan::swapchain::{
-    DisplayTarget, PresentOutcome as GpuPresentOutcome, PresentRequest, PresentSync, SubmitProgress, SwapchainError,
-    SyncedPresent,
-};
-use gpu_vulkan::sync::{ExportableSemaphore, GpuReleaseFence, WaitSemaphore};
+use gpu_vulkan::swapchain::{DisplayTarget, PresentRequest, PresentSync, SubmitProgress};
+use gpu_vulkan::sync::{ExportableSemaphore, WaitSemaphore};
 use isp_model::look::model::LookModelSettings;
 use isp_vulkan::quality::StreamGeneration;
-use isp_vulkan::viewfinder::{PreviewGridPlan, ViewfinderGeometry};
+use isp_vulkan::viewfinder::{PreviewGridPlan, ViewfinderGeometry, ViewfinderIspConfig};
 use raw_frame_stream::{RawFrameLease, ViewfinderFrames};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
 pub use self::acquired::{AcquiredFrame, FrameDisposition};
+use self::errors::NewFrameError;
+pub use self::errors::{CameraDrawError, CameraSessionError, CameraSessionFailure};
 use self::record::FrameDecision;
 use self::slot::SlotFrame;
 use self::transition::TransitionFrame;
 use self::unchanged::{FrameVerdict, UnchangedFrameGate};
 use super::continuity::{Composed, ContinuityMachine};
-use super::export_recovery::{ExportRecovery, RecoveryStep};
+use super::dual_cam::DualCamCoordinator;
+use super::export_recovery::ExportRecovery;
 use super::exposure::ExposureSlotFrame;
-use super::exposure::{AutoExposureParts, AutoExposureSetupError, ExposureRunner};
+use super::exposure::{AutoExposureParts, ExposureRunner};
 use super::headroom_bench::{BenchSubmit, HeadroomBenchParts, HeadroomBenchRunner, HeadroomFrame};
 use super::isp_params::IspParamsCache;
 use super::lease::{FrameChange, LeaseLedger};
 use super::look_stops_publisher::LookStopsPublisher;
 use super::ownership::OwnershipPlan;
-use super::pipelines::{CameraPipelines, IspPresentation};
+use super::pipelines::CameraPipelines;
 use super::settings::ViewfinderSettings;
 use super::statistics_schedule::{StatisticsDecision, StatisticsSchedule};
 use super::still::StillFeedRecorder;
@@ -74,22 +76,13 @@ use super::ui_state::UiOverlayFrame;
 use super::video_probe::VideoProbeController;
 use super::viewfinder_stats::ViewfinderStats;
 use super::white_balance::{FramePlan, WhiteBalanceParts, WhiteBalanceRunner};
-use super::{CameraFrameImporter, CameraImportError, SharedImporterFactory, SubmissionSerial};
+use super::{CameraFrameImporter, SharedImporterFactory, SubmissionSerial};
 use crate::backend::FrameGpuTiming;
-use crate::camera_diagnostics::{CameraStreamDiagnostics, PresentedCameraFrame};
+use crate::camera_diagnostics::CameraStreamDiagnostics;
 use crate::config::{ContinuityConfig, UnchangedFrameConfig, ViewfinderToneConfig};
 use crate::viewfinder::{AwbFrameIdentity, AwbStatisticsFeed, ViewfinderDiagnostics};
 
 const LOG_TARGET: &str = "fasticamera::render::camera";
-
-/// Почему кадр камеры не нарисован.
-#[derive(Debug)]
-pub enum CameraDrawError {
-    /// Не удалось записать отладочную мозаику или чёрный кадр (проверка до записи команд).
-    Record(GpuError),
-    /// Ошибка показа/сабмита цели.
-    Swapchain(SwapchainError),
-}
 
 /// Что рисуем в этом кадре.
 #[expect(
@@ -155,8 +148,12 @@ enum Recorded {
 pub struct CameraSessionParts<'a> {
     /// Видоискатель потока кадров.
     pub frames: Arc<ViewfinderFrames>,
+    /// Видоискатель потока второй камеры (`Dual-Cam` PiP).
+    pub secondary_frames: Option<Arc<ViewfinderFrames>>,
     /// Фабрика импортёра.
     pub make_importer: &'a SharedImporterFactory,
+    /// Настройки ISP видоискателя (используются лениво для второй камеры в `Dual-Cam`).
+    pub isp_config: ViewfinderIspConfig,
     /// Ёмкость истории показов.
     pub history_capacity: usize,
     /// Действующие настройки видоискателя.
@@ -233,6 +230,7 @@ pub struct CameraSession {
     /// Решение «рисовать ли тик» и эталон сравнения — последний кадр, принятый очередью показа (решение 214).
     unchanged: UnchangedFrameGate,
     video_probe: VideoProbeController,
+    dual_cam: DualCamCoordinator,
     frame_slots: usize,
     context: GpuContext,
 }
@@ -243,7 +241,9 @@ impl CameraSession {
     pub fn new(context: &GpuContext, parts: CameraSessionParts<'_>) -> Result<Self, Box<CameraSessionFailure>> {
         let CameraSessionParts {
             frames,
+            secondary_frames,
             make_importer,
+            isp_config,
             history_capacity,
             settings,
             viewfinder,
@@ -305,6 +305,27 @@ impl CameraSession {
             }
         };
         // Вид действует с первого кадра: стартовые значения лежат в настройках, которые собрал бэкенд.
+        let dual_cam = match DualCamCoordinator::new(
+            context,
+            secondary_frames,
+            make_importer,
+            isp_config,
+            headroom.frame_slots,
+            tone,
+            Arc::clone(&look_model),
+            Arc::clone(&settings.look),
+            settings.tone_base,
+            settings.lens_shading,
+            settings.dual_cam,
+        ) {
+            Ok(dc) => dc,
+            Err(error) => {
+                return Err(Box::new(CameraSessionFailure {
+                    error: CameraSessionError::Importer(*error),
+                    viewfinder,
+                }));
+            }
+        };
         let params = IspParamsCache::default()
             .with_tone(tone)
             // Как вид и основа: стартовое значение лежит в настройках (их меняет команда `SetLensShading`), поэтому
@@ -344,6 +365,7 @@ impl CameraSession {
             stream_generation: StreamGeneration(0),
             unchanged: UnchangedFrameGate::new(unchanged_frame),
             video_probe: VideoProbeController::default(),
+            dual_cam,
             frame_slots: headroom.frame_slots,
             context: context.clone(),
         })
@@ -356,6 +378,7 @@ impl CameraSession {
             export_semaphore_recreate_failures: self.recovery.recreate_failures(),
             import_cache_hits: cache.hits,
             import_cache_misses: cache.misses,
+            dual_cam: self.dual_cam.diagnostics(),
             ..self.stats.clone()
         }
     }
@@ -402,6 +425,7 @@ impl CameraSession {
             self.params.set_lens_shading(settings.lens_shading);
         }
         self.settings = settings;
+        self.sync_dual_cam_settings();
     }
 
     /// Рисует и показывает один кадр или пропускает тик. Выданная картинка будет показана в любом случае (при ошибке
@@ -449,13 +473,16 @@ impl CameraSession {
             height: logical_size.height,
         };
         let prepared = self.prepare_content(serial, frame.display_color_space(), display_logical, now);
+        let prepared_secondary = self.prepare_dual_cam_tick(serial, frame.display_color_space());
         // 2а. UI тика и решение «рисовать ли»: источник UI спрашивается на КАЖДОМ тике (его контракт), в том числе на
         // пропускаемом; пропуск возможен, только если ничего не изменилось с последнего принятого показа.
         let ui_tick = self.prepare_ui_tick(pipelines, &frame, ui, &prepared);
-        if self.judge_tick(&prepared, &ui_tick, now) == FrameVerdict::Skip {
+        if self.judge_tick(&prepared, prepared_secondary.has_new_frame(), &ui_tick, now) == FrameVerdict::Skip {
+            self.dual_cam.release_unused_before_submit(prepared_secondary);
             // Нового кадра камеры нет, удержания нет: возвращать и фиксировать нечего (`classify_tick`).
             return Ok(FrameDisposition::SkippedUnchanged(frame));
         }
+        self.record_dual_cam_before_display(pipelines, &frame, &prepared, &prepared_secondary, now);
         let Prepared {
             content,
             change,
@@ -497,6 +524,8 @@ impl CameraSession {
                 if let Some(lease) = new_lease {
                     lease.release_unused();
                 }
+                self.dual_cam.release_unused_before_submit(prepared_secondary);
+                pipelines.stage_display_pip(None);
                 let abandoned = display.present_with_sync(frame, PresentRequest::default(), &PresentSync::none());
                 if abandoned.submit == SubmitProgress::Submitted {
                     // Время такого сабмита — не время кадра видоискателя: к кадру не привязываем.
@@ -518,10 +547,15 @@ impl CameraSession {
         });
         let pending_video_probe =
             self.try_record_video_probe(frame.command_buffer(), slot, pipelines, now, &content, processed);
-        let wants_release_fence = self.ledger.needs_release_fence(change) && self.recovery.can_export();
+        let wants_release_fence = (self.ledger.needs_release_fence(change)
+            || self.dual_cam.needs_release_fence(&prepared_secondary))
+            && self.recovery.can_export();
         let mut sync = PresentSync::none();
         if let Some(wait) = &camera_wait {
             sync = sync.wait_for_camera_acquire(wait);
+        }
+        if let Some(sec_wait) = prepared_secondary.wait_semaphore() {
+            sync = sync.wait_for_secondary_camera_acquire(sec_wait);
         }
         if wants_release_fence {
             sync = sync.export_release_after_submit(&self.export);
@@ -538,7 +572,7 @@ impl CameraSession {
                 );
         }
         let synced = display.present_with_sync(frame, request, &sync);
-        let SyncedPresent {
+        let gpu_vulkan::swapchain::SyncedPresent {
             submit,
             release_signal,
             outcome,
@@ -566,10 +600,14 @@ impl CameraSession {
                 self.note_slot_frame(slot, None);
                 self.isp_image_shown = false;
                 self.finish_video_probe_not_submitted(pending_video_probe);
+                self.dual_cam.on_submit_not_submitted(slot, prepared_secondary);
                 FrameDisposition::of_present(outcome)
             }
             SubmitProgress::Submitted => {
                 self.finish_video_probe_submitted(pending_video_probe);
+                if pipelines.take_pip_composed_flag() {
+                    self.dual_cam.note_display_pip_composed();
+                }
                 self.tracker.note_submitted(slot, serial);
                 self.note_slot_frame_index(slot, Some(frame_index));
                 if let Some(wait) = camera_wait {
@@ -591,6 +629,7 @@ impl CameraSession {
                     _ => self.displayed_source,
                 };
                 self.ledger.commit_submitted(change, new_lease, serial);
+                self.dual_cam.on_submit_succeeded(prepared_secondary, serial);
                 if let Some(export_result) = exported {
                     self.finish_release_export(export_result, serial);
                 }
@@ -599,194 +638,4 @@ impl CameraSession {
             }
         }
     }
-
-    /// Завершены сабмиты до `completed`: импорты, семафоры ожидания и лизинги, ждущие завершения своей
-    /// серии, освобождаются (без ожиданий GPU); залипший семафор экспорта заменяется, если пора.
-    fn retire_completed_work(&mut self, completed: SubmissionSerial) {
-        self.importer.retire_completed(completed);
-        self.waits_in_flight.retain(|(serial, _)| *serial > completed);
-        self.stats.leases_released_by_completion += self.ledger.release_retiring_completed(completed) as u64;
-        self.bench.retire_completed(completed, self.viewfinder.headroom_mut());
-        self.maintain_export_semaphore(completed);
-    }
-
-    /// Счётчики видоискателя и «изображение актуально» по итогу принятого сабмита.
-    fn note_submitted_viewfinder(&mut self, slot: usize, content: &Content, recorded: Recorded) {
-        let luminance = self.params.current().map_or(
-            isp_model::exposure::LuminanceWeights::new(0.2126, 0.7152, 0.0722),
-            |params| params.scene_luminance_weights(),
-        );
-        let slot_frame = match (content, recorded) {
-            (
-                Content::IspNew {
-                    identity,
-                    light,
-                    statistics,
-                    exposure,
-                    ..
-                },
-                Recorded::IspNew { processed: true, .. },
-            ) => Some(SlotFrame {
-                identity: *identity,
-                light: *light,
-                luminance,
-                statistics: *statistics,
-                exposure: *exposure,
-            }),
-            _ => None,
-        };
-        self.note_slot_frame(slot, slot_frame);
-        let counters = self.viewfinder.counters_mut();
-        match recorded {
-            Recorded::IspNew { processed, shown } => {
-                if processed {
-                    counters.frames_processed += 1;
-                    if !shown
-                        && matches!(content, Content::IspNew { plan, .. } if plan.presentation == IspPresentation::HideUntilColorKnown)
-                    {
-                        counters.frames_hidden_cold_start += 1;
-                    }
-                }
-                self.isp_image_shown = processed && shown;
-            }
-            Recorded::Recompose { shown } => {
-                if shown {
-                    counters.recomposed += 1;
-                }
-                self.isp_image_shown = shown;
-            }
-            Recorded::Mosaic | Recorded::Black => self.isp_image_shown = false,
-        }
-    }
-
-    /// Счётчики и «последний показанный» по итогу принятого сабмита.
-    fn note_submitted_content(
-        &mut self,
-        content: &Content,
-        recorded: Recorded,
-        change: FrameChange,
-        new_lease: Option<&RawFrameLease>,
-        outcome: &Result<GpuPresentOutcome, SwapchainError>,
-    ) {
-        let present_id = match outcome {
-            Ok(GpuPresentOutcome::Presented { present_id } | GpuPresentOutcome::Suboptimal { present_id }) => {
-                Some(*present_id)
-            }
-            Ok(GpuPresentOutcome::NeedsRecreate) | Err(_) => None,
-        };
-        let Some(present_id) = present_id else { return };
-        let new_frame_shown = match recorded {
-            Recorded::Mosaic => change == FrameChange::Replace,
-            Recorded::IspNew { processed, shown } => processed && shown,
-            Recorded::Recompose { .. } | Recorded::Black => false,
-        };
-        let redrawn = match recorded {
-            Recorded::Mosaic => change == FrameChange::Keep && matches!(content, Content::Mosaic { .. }),
-            Recorded::Recompose { shown } => shown,
-            Recorded::IspNew { .. } | Recorded::Black => false,
-        };
-        match new_lease {
-            Some(lease) if new_frame_shown => {
-                let passport = lease.passport();
-                self.stats.note_new_frame_presented(
-                    PresentedCameraFrame {
-                        sequence: passport.sequence.0,
-                        sensor_timestamp_nanos: passport.sensor_timestamp.as_nanos(),
-                        frame_number: passport.capture.details().map(|details| details.result.frame_number.0),
-                        present_id,
-                    },
-                    self.history_capacity,
-                );
-            }
-            _ if redrawn => self.stats.camera_frame_redraws += 1,
-            _ => {}
-        }
-    }
-
-    /// Итог экспорта fence: отдаём уходящие кадры или переходим в режим «ждать завершения серии».
-    fn finish_release_export(&mut self, exported: Result<GpuReleaseFence, GpuError>, serial: SubmissionSerial) {
-        match exported {
-            Ok(fence) => {
-                self.stats.release_fences_exported += 1;
-                let waiting = self.ledger.release_retiring_after_fence(fence);
-                if waiting > 0 {
-                    tracing::warn!(target: LOG_TARGET, waiting, "часть лизингов ждёт следующего fence");
-                }
-            }
-            Err(error) => {
-                self.stats.release_export_failures += 1;
-                self.recovery.note_export_failed(serial);
-                tracing::warn!(
-                    target: LOG_TARGET,
-                    %error,
-                    "экспорт release-fence не удался: лизинги вернём по завершению серий сабмитов, без fence раньше не отпускаем"
-                );
-            }
-        }
-    }
-
-    /// Заменяет залипший семафор экспорта (без ожиданий GPU: замена разрешена, когда завершён сабмит,
-    /// сигналивший старый семафор; неудачи повторяются с паузой в кадрах, см. `export_recovery`).
-    fn maintain_export_semaphore(&mut self, completed: SubmissionSerial) {
-        if self.recovery.on_frame(completed) != RecoveryStep::TryRecreate {
-            return;
-        }
-        match ExportableSemaphore::new(&self.context) {
-            Ok(fresh) => {
-                // Старый семафор уничтожается здесь: GPU закончил его сигнал (completed >= signaled_by).
-                self.export = fresh;
-                self.recovery.note_recreate_result(true);
-            }
-            Err(error) => {
-                self.recovery.note_recreate_result(false);
-                tracing::warn!(target: LOG_TARGET, %error, "новый семафор экспорта не создан: повтор позже");
-            }
-        }
-    }
-
-    /// Поток неактивен, показанного кадра нет и GPU точно закончил всё отправленное — импорты не нужны.
-    fn release_imports_when_gpu_is_done(&mut self) {
-        if self.ledger.is_empty() && self.tracker.everything_completed() && self.importer.imports_alive() > 0 {
-            self.importer.release_all_imports_gpu_idle();
-        }
-    }
-}
-
-/// Ошибка подготовки нового кадра (причина уже в тексте).
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-struct NewFrameError(String);
-
-impl From<CameraImportError> for NewFrameError {
-    fn from(error: CameraImportError) -> Self {
-        Self(error.to_string())
-    }
-}
-
-/// Отказ создания сессии: причина и статистика видоискателя, которую надо вернуть владельцу.
-pub struct CameraSessionFailure {
-    /// Почему сессия не создана.
-    pub error: CameraSessionError,
-    /// Статистика видоискателя (владелец — бэкенд).
-    pub viewfinder: ViewfinderStats,
-}
-
-/// Не удалось создать сессию показа камеры.
-#[derive(Debug, thiserror::Error)]
-pub enum CameraSessionError {
-    /// Фабрика импортёра отказала.
-    #[error("импортёр кадров камеры: {0}")]
-    Importer(CameraImportError),
-    /// Экспортируемый семафор не создан.
-    #[error("экспортируемый семафор release-fence: {0}")]
-    ExportSemaphore(GpuError),
-    /// Настройки AWB отвергнуты.
-    #[error(transparent)]
-    WhiteBalance(#[from] super::white_balance::WhiteBalanceSetupError),
-    /// Настройки AE отвергнуты.
-    #[error(transparent)]
-    AutoExposure(#[from] AutoExposureSetupError),
-    /// Период статистики кадра нулевой (конфиг должен был отвергнуть это при старте).
-    #[error("viewfinder.auto_exposure.statistics_every_n_frames должен быть не меньше 1")]
-    StatisticsPeriod,
 }

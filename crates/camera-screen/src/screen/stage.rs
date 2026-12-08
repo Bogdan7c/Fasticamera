@@ -42,6 +42,7 @@ use crate::widget::manual_exposure_button::ManualExposureButtonWidget;
 use crate::widget::menu_button::MenuButtonWidget;
 use crate::widget::menu_glide::{GlideDirection, GlideEndpoint, GlideFrame, MenuButtonGlide};
 use crate::widget::mode_carousel::ModeCarouselWidget;
+use crate::widget::pip_overlay::PipTouchWidget;
 use crate::widget::problem_banner::ProblemBannerWidget;
 use crate::widget::settings_page::SettingsPageWidget;
 use crate::widget::shutter_button::ShutterWidget;
@@ -95,6 +96,7 @@ pub(crate) struct Stage {
     flip: FlipButtonWidget,
     zoom_strip: ZoomStripWidget,
     zoom_wheel: ZoomWheelWidget,
+    pip_overlay: PipTouchWidget,
     /// Полноэкранная страница настроек (решения 354–357): строится, пока маршрут страницы открыт.
     settings_page: SettingsPageWidget,
     /// Скрыт ли `photo_root` страницей настроек (отличает «спрятать» от «вернуть»).
@@ -137,6 +139,7 @@ impl Stage {
         let top_bar = TopBarWidget::build(&mut kit, ctx, photo_root)?;
         // Колесо зума лежит под нижним рядом: затвор, миниатюра и капсула остаются нажимаемыми поверх него.
         let zoom_wheel = ZoomWheelWidget::build(&mut kit, ctx, photo_root)?;
+        let pip_overlay = PipTouchWidget::build(&mut kit, ctx, photo_root)?;
         let shutter = ShutterWidget::build(&mut kit, ctx, photo_root)?;
         let thumbnail = ThumbnailWidget::build(&mut kit, ctx, photo_root)?;
         let flip = FlipButtonWidget::build(&mut kit, ctx, photo_root)?;
@@ -178,6 +181,7 @@ impl Stage {
             flip,
             zoom_strip,
             zoom_wheel,
+            pip_overlay,
             settings_page: SettingsPageWidget::new(root),
             page_hides_photo: false,
             texts: TextRuns::new(ctx.config.widgets.text_run_cache_capacity),
@@ -344,7 +348,8 @@ impl Stage {
             || self.top_bar.handle_gesture(event, out)?
             || self.drawer.handle_gesture(event, out)?
             || self.card.handle_gesture(&self.kit, event, out)?
-            || self.focus.handle_gesture(event, ctx, out)?)
+            || self.focus.handle_gesture(event, ctx, out)?
+            || self.pip_overlay.handle_gesture(event, out)?)
     }
 
     /// Щипок → действия зума: начало запоминает коэффициент, каждое изменение несёт масштаб жеста.
@@ -392,6 +397,7 @@ impl Stage {
         self.flip.sync(&mut self.kit, ctx)?;
         self.zoom_strip.sync(&mut self.kit, ctx)?;
         self.zoom_wheel.sync(&mut self.kit, ctx)?;
+        self.pip_overlay.sync(&mut self.kit, ctx)?;
         self.menu_button.sync(&mut self.kit, ctx)?;
         self.carousel.sync(&mut self.kit, ctx)?;
         self.top_bar.sync(&mut self.kit, ctx)?;

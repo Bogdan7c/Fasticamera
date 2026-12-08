@@ -6,7 +6,7 @@ use shell_contract::orientation::DeviceOrientation;
 use shell_contract::safe_area::SafeAreaInsets;
 use shell_contract::surface::SurfaceSize;
 
-use super::{Ctx, shutter, zoom};
+use super::{Ctx, pip, shutter, zoom};
 use crate::effect::Effect;
 use crate::layout::ScreenLayout;
 use crate::level::level_reading;
@@ -40,6 +40,7 @@ pub(super) fn on_tick(ctx: &mut Ctx<'_>, now: MonotonicNanos) -> ActionOutcome {
     // Итог проверки (`LockWaitCheck`) не нужен: снятое ожидание видно по изменению состояния.
     ctx.state.focus.expire_lock_wait(now);
     zoom::on_tick(ctx, now);
+    pip::on_tick(ctx, now);
     // Первый кадр с новой картинкой миниатюры защёлкивает начало растворения.
     ctx.state.thumbnail_tracker.on_tick(now);
     ActionOutcome::Applied

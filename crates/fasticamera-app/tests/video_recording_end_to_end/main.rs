@@ -7,6 +7,7 @@
 )]
 
 mod audio_mov;
+mod dual_cam;
 mod fakes;
 mod lens_zoom_flip;
 mod lock_camera;

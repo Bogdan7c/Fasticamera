@@ -6,10 +6,11 @@ use shell_contract::clock::MonotonicNanos;
 
 use super::plan::{VideoEncoderSwapchainPlan, compose_layout_for_encoder, plan_video_encoder_swapchain};
 use super::{VideoEncoderColorMode, VideoEncoderError, VideoEncoderTargetConfig};
-use crate::compositor::{BackgroundColor, CompositeRequest, CompositeViewOptions, ImageCompositor};
+use crate::compositor::{BackgroundColor, CompositeRequest, CompositeViewOptions, ImageCompositor, LogicalRect};
 use crate::context::GpuContext;
 use crate::error::{GpuError, run_step};
 use crate::live_objects::{OwnedImageView, OwnedSemaphore, OwnedSurface, OwnedSwapchain};
+use crate::pip_compositor::{PipCardStyle, PipCompositeRequest, PipCompositor, PipLayerSource};
 use crate::source_window::SourceWindow;
 use crate::storage_image::SampledImageView;
 use crate::swapchain::display_timing;
@@ -65,6 +66,7 @@ pub struct VideoEncoderDetachError {
 struct Resources {
     present_tracking: PresentTracking,
     compositor: ImageCompositor,
+    pip_compositor: Option<PipCompositor>,
     views: Vec<OwnedImageView>,
     swapchain: OwnedSwapchain,
     acquire_semaphores: Vec<OwnedSemaphore>,
@@ -261,10 +263,88 @@ impl VideoEncoderSurfaceTarget {
         Ok(())
     }
 
+    /// Записывает композицию `Dual-Cam` (основной слой + скруглённое окошко PiP) прямо в swapchain кодера.
+    pub fn record_compose_pip(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        acquired: AcquiredEncoderImage,
+        base: PipLayerSource,
+        pip: PipLayerSource,
+        pip_card: PipCardStyle,
+    ) -> Result<(), GpuError> {
+        let Some(res) = self.resources.as_mut() else {
+            return Err(GpuError::InvalidState {
+                what: "VideoEncoderSurfaceTarget уже разобран".to_owned(),
+            });
+        };
+        let idx = acquired.image_index as usize;
+        let Some(&image) = res.images.get(idx) else {
+            return Err(GpuError::InvalidState {
+                what: format!("индекс картинки видеокодера {idx} вне границ"),
+            });
+        };
+        let Some(view) = res.views.get(idx) else {
+            return Err(GpuError::InvalidState {
+                what: format!("индекс view видеокодера {idx} вне границ"),
+            });
+        };
+        if res.pip_compositor.is_none() {
+            let slots = res.compositor.frame_slots();
+            res.pip_compositor = Some(PipCompositor::new(&self.context, self.info.format, slots)?);
+        }
+        let pip_compositor = res.pip_compositor.as_mut().ok_or_else(|| GpuError::InvalidState {
+            what: "PipCompositor не создан".to_owned(),
+        })?;
+        let destination = LogicalRect::covering(self.info.extent);
+        record_image_barrier(
+            self.context.device(),
+            command_buffer,
+            image,
+            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+            vk::AccessFlags2::NONE,
+            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+            vk::ImageLayout::UNDEFINED,
+            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+        );
+        pip_compositor.record(
+            command_buffer,
+            PatternTarget {
+                view: view.handle(),
+                extent: self.info.extent,
+            },
+            &PipCompositeRequest {
+                transform: crate::test_pattern::SurfaceTransform::Identity,
+                destination,
+                background: BackgroundColor::BLACK,
+                frame_slot: acquired.frame_slot,
+                base,
+                pip,
+                pip_card,
+                view: CompositeViewOptions::PASSTHROUGH,
+            },
+        )?;
+        record_image_barrier(
+            self.context.device(),
+            command_buffer,
+            image,
+            vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
+            vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+            vk::PipelineStageFlags2::NONE,
+            vk::AccessFlags2::NONE,
+            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+            vk::ImageLayout::PRESENT_SRC_KHR,
+        );
+        Ok(())
+    }
+
     /// Подтверждает прохождение fence слота для дескрипторов внутреннего компоновщика.
     pub fn collect_slot(&mut self, frame_slot: usize) -> Result<(), GpuError> {
         if let Some(res) = self.resources.as_mut() {
             res.compositor.release_slot_after_fence(frame_slot)?;
+            if let Some(pip) = res.pip_compositor.as_ref() {
+                pip.release_slot_after_fence(frame_slot)?;
+            }
         }
         Ok(())
     }
@@ -453,6 +533,7 @@ fn build_resources(
     let resources = Resources {
         present_tracking: PresentTracking::for_context(context, config.present_fence_capacity),
         compositor,
+        pip_compositor: None,
         views,
         swapchain,
         acquire_semaphores,

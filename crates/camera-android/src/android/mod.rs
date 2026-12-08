@@ -65,6 +65,16 @@ pub fn backend_factory(
     lens_shading: LensShadingCalibrations,
     producer: RawFrameProducer,
 ) -> AndroidBackendParts {
+    backend_factory_with_secondary(config, lens_shading, producer, None)
+}
+
+/// Строит фабрику бэкенда с дополнительным потоком кадров для вторичной камеры (`Dual-Cam`).
+pub fn backend_factory_with_secondary(
+    config: AndroidCameraConfig,
+    lens_shading: LensShadingCalibrations,
+    producer: RawFrameProducer,
+    secondary_producer: Option<RawFrameProducer>,
+) -> AndroidBackendParts {
     let diagnostics = Arc::new(BackendDiagnostics::new(config.failure_history_capacity));
     let backend_diagnostics = Arc::clone(&diagnostics);
     let cpu_access_probe = CpuAccessProbe::disarmed();
@@ -76,6 +86,7 @@ pub fn backend_factory(
             events,
             backend_diagnostics,
             producer,
+            secondary_producer,
             backend_probe,
         )?;
         Ok(Box::new(backend) as Box<dyn camera_core::backend::CameraBackend>)

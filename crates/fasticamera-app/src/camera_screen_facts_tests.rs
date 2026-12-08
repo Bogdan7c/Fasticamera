@@ -41,6 +41,7 @@ fn status_in(state: CameraState) -> CameraStatus {
         counters: CameraCounters::default(),
         three_a: ThreeAStatus::initial(),
         lens: LensStatus::initial(),
+        dual_cam: Default::default(),
         streaming_pause: camera_core::StreamingPause::Running,
     }
 }

@@ -381,6 +381,15 @@ impl CameraSession {
                             }
                         })
                     });
+                let pip_layers = self
+                    .video_probe
+                    .is_ready()
+                    .then(|| {
+                        let extent = self.video_probe.sink_target_extent()?;
+                        let primary_init = self.primary_encoder_initial_orientation(pipelines);
+                        self.dual_cam.resolve_encoder_pip(pipelines, extent, primary_init, 0.0)
+                    })
+                    .flatten();
                 self.video_probe.try_record_frame(
                     command_buffer,
                     slot,
@@ -388,16 +397,22 @@ impl CameraSession {
                     *identity,
                     facing,
                     now_mono_ns,
+                    pip_layers,
                     &mut self.viewfinder,
                 )
             }
-            Content::Recompose | Content::Black => self.video_probe.try_record_repeat_frame(
-                command_buffer,
-                slot,
-                pipelines,
-                now_mono_ns,
-                &mut self.viewfinder,
-            ),
+            Content::Recompose | Content::Black => {
+                let primary_init = self.primary_encoder_initial_orientation(pipelines);
+                let dual_cam = self.dual_cam.is_enabled().then_some((&self.dual_cam, primary_init));
+                self.video_probe.try_record_repeat_frame(
+                    command_buffer,
+                    slot,
+                    pipelines,
+                    now_mono_ns,
+                    dual_cam,
+                    &mut self.viewfinder,
+                )
+            }
             Content::Mosaic { .. } => None,
         }
     }
@@ -411,8 +426,10 @@ impl CameraSession {
 
     /// Отправляет записанный кадр кодера в `vkQueuePresentKHR` с `SENSOR_TIMESTAMP` после успешного сабмита.
     pub(super) fn finish_video_probe_submitted(&mut self, pending: Option<PendingEncoderFrame>) {
-        if let Some(pending) = pending {
-            self.video_probe.on_submit_succeeded(pending, &mut self.viewfinder);
+        if let Some(pending) = pending
+            && self.video_probe.on_submit_succeeded(pending, &mut self.viewfinder)
+        {
+            self.dual_cam.note_encoder_pip_composed();
         }
     }
 }

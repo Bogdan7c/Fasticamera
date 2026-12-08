@@ -40,6 +40,7 @@ pub(crate) mod manual_exposure_ruler;
 pub(crate) mod menu_button;
 pub(crate) mod menu_glide;
 pub(crate) mod mode_carousel;
+pub(crate) mod pip_overlay;
 pub(crate) mod problem_banner;
 pub(crate) mod settings_page;
 pub(crate) mod sheet_view;

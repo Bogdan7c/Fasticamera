@@ -85,6 +85,8 @@ impl CameraEngine {
         // Тёплые — после основной: они никогда не задерживают и не ломают её (сбои тёплой
         // остаются в её ячейке).
         self.sync_standby(now);
+        // Вторичная камера Dual-Cam (после закрытия тёплых, если включён Dual-Cam).
+        self.sync_dual_cam(now);
         // Новая камера отказала посреди смены объектива: цель уже возвращена, довести до неё.
         self.run_pending_lens_revert(now);
     }
@@ -105,7 +107,7 @@ impl CameraEngine {
 
     /// Ничего не желаем: устройство закрыть, состояние — «закрыто».
     fn release_unwanted_camera(&mut self) {
-        self.release_platform();
+        self.release_all_platform();
         self.reconfiguring = false;
         self.transition(CameraState::Closed {
             reason: ClosedReason::NotRequested,
@@ -128,7 +130,7 @@ impl CameraEngine {
             return;
         }
         let was_streaming = self.session.as_ref().is_some_and(|session| session.repeating.is_some());
-        self.release_platform();
+        self.release_primary_platform();
         self.begin_reconfiguring_if(was_streaming, plan);
     }
 

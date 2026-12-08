@@ -193,10 +193,11 @@ impl CameraSession {
     pub(super) fn judge_tick(
         &mut self,
         prepared: &Prepared,
+        secondary_has_new_frame: bool,
         ui_tick: &UiTick,
         now: shell_contract::clock::MonotonicNanos,
     ) -> FrameVerdict {
-        let kind = if self.video_probe.wants_render_tick(now.as_nanos()) {
+        let kind = if secondary_has_new_frame || self.video_probe.wants_render_tick(now.as_nanos()) {
             TickKind::Other
         } else {
             classify_tick(prepared, self.settings.painter, self.settings.gpu_work_suppression)

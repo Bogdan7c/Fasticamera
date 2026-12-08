@@ -20,6 +20,7 @@ pub mod continuity;
 pub mod control;
 pub mod denoise_diagnostics;
 pub mod diagnostics;
+pub mod dual_cam;
 pub mod framing;
 pub mod headroom;
 pub mod scope_diagnostics;
@@ -46,6 +47,7 @@ pub use diagnostics::{
     ViewfinderColorSpace, ViewfinderCounters, ViewfinderDiagnostics, ViewfinderExtent, ViewfinderGpuTimes,
     ViewfinderStorage,
 };
+pub use dual_cam::{DualCamRenderConfig, DualCamRenderDiagnostics};
 pub use framing::{
     EffectivePlacement, FramingCrop, FramingDestination, NormalizedScreenRect, ScreenRectError, ViewfinderFraming,
 };

@@ -91,7 +91,7 @@ impl CompositeAssistantSlots {
     };
 
     /// Битовая маска активных ассистентов и `floatBits` порога зебры.
-    fn encode_mask_and_zebra(self) -> Result<(u32, u32), GpuError> {
+    pub(crate) fn encode_mask_and_zebra(self) -> Result<(u32, u32), GpuError> {
         let mut mask = 0_u32;
         let zebra_bits = match self.zebra_threshold {
             Some(threshold) => {

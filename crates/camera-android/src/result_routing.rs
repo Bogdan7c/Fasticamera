@@ -25,6 +25,9 @@ pub enum CaptureRole {
     Primary,
     /// Тёплая камера в ячейке: результаты идут только в поток кадров.
     Standby(StandbySlotId),
+    /// Вторичная активная камера в режиме `Dual-Cam` (`VD17`): результаты идут в свой поток кадров,
+    /// а первый результат сообщает движку [`BackendEvent::SecondaryStreaming`].
+    Secondary,
 }
 
 /// Что делать с результатом успешного кадра.
@@ -38,6 +41,8 @@ pub enum CompletedRoute {
         slot: StandbySlotId,
         announce_streaming: bool,
     },
+    /// В поток кадров вторичной камеры; `announce_streaming` — сообщить `SecondaryStreaming` один раз.
+    Secondary { announce_streaming: bool },
 }
 
 /// Что делать с провалом кадра.
@@ -47,6 +52,8 @@ pub enum FailedRoute {
     Engine,
     /// Не доставлять, посчитать в счётчиках ячейки.
     Standby { slot: StandbySlotId },
+    /// Не доставлять в основной поток движка.
+    Secondary,
 }
 
 /// Роль сессии и признак «её готовность уже известна движку».
@@ -58,16 +65,22 @@ pub struct ResultRouting {
     first_result_seen: AtomicBool,
 }
 
+const SECONDARY_ENCODED_ROLE: u32 = u32::MAX;
+
 fn encode(role: CaptureRole) -> u32 {
     match role {
         CaptureRole::Primary => 0,
-        CaptureRole::Standby(slot) => u32::try_from(slot.index()).map_or(u32::MAX, |index| index.saturating_add(1)),
+        CaptureRole::Standby(slot) => {
+            u32::try_from(slot.index()).map_or(SECONDARY_ENCODED_ROLE - 1, |index| index.saturating_add(1))
+        }
+        CaptureRole::Secondary => SECONDARY_ENCODED_ROLE,
     }
 }
 
 fn decode(encoded: u32) -> CaptureRole {
     match encoded {
         0 => CaptureRole::Primary,
+        SECONDARY_ENCODED_ROLE => CaptureRole::Secondary,
         // Номер ячейки — `u8`: значение, не влезающее в него, не создаётся `encode`.
         encoded => CaptureRole::Standby(StandbySlotId::new(u8::try_from(encoded - 1).unwrap_or(u8::MAX))),
     }
@@ -109,6 +122,9 @@ impl ResultRouting {
                 slot,
                 announce_streaming: was_first,
             },
+            CaptureRole::Secondary => CompletedRoute::Secondary {
+                announce_streaming: was_first,
+            },
         }
     }
 
@@ -118,6 +134,7 @@ impl ResultRouting {
         match self.role() {
             CaptureRole::Primary => FailedRoute::Engine,
             CaptureRole::Standby(slot) => FailedRoute::Standby { slot },
+            CaptureRole::Secondary => FailedRoute::Secondary,
         }
     }
 }

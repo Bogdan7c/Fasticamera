@@ -93,7 +93,7 @@ pub(crate) fn apply_change(settings: &mut AppSettings, change: SettingChange) ->
         SettingChange::VideoMp4Muxer(value) => assign(&mut settings.video.mp4_muxer, value),
         SettingChange::VideoLowSpaceWarning(value) => assign(&mut settings.video.low_space_warning, value),
         SettingChange::VideoDualCamEnabled(value) => assign(&mut settings.video.dual_cam.enabled, value),
-        SettingChange::VideoDualCamLayout(value) => assign(&mut settings.video.dual_cam.layout, value),
+        SettingChange::VideoDualCamPipAspect(value) => assign(&mut settings.video.dual_cam.pip.aspect, value),
         SettingChange::VideoDualCamPip(value) => assign(&mut settings.video.dual_cam.pip, value),
         SettingChange::VideoSlowMoBehavior(value) => assign(&mut settings.video.slow_mo, value),
         SettingChange::VideoLockCamera(value) => assign(&mut settings.video.lock_camera, value),

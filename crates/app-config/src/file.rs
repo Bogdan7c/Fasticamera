@@ -138,10 +138,12 @@ impl SettingsFile {
             return ReadResult::Newer { found };
         }
         let migrated_from = (found < self.schema.current_version).then_some(found);
-        let document = match self.schema.migrate(document, found) {
+        let mut document = match self.schema.migrate(document, found) {
             Ok(document) => document,
             Err(error) => return ReadResult::Corrupt(CorruptionReason::MigrationFailed(error)),
         };
+        // Убираем устаревшее поле `settings.video.dual_cam.layout` из ранней v2-схемы (отменено в сессии video 09).
+        strip_legacy_dual_cam_layout(&mut document);
         match serde_json::from_value::<SettingsDocument>(document) {
             Ok(parsed) => ReadResult::Loaded {
                 content: parsed.into_content(),
@@ -281,5 +283,20 @@ impl SettingsFile {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default()
+    }
+}
+
+/// Убирает отменённое поле `settings.video.dual_cam.layout` из старых файлов схемы v2,
+/// чтобы сохранённый ранее `settings.json` продолжал читаться без карантина.
+fn strip_legacy_dual_cam_layout(document: &mut Value) {
+    if let Some(dual_cam) = document
+        .get_mut("settings")
+        .and_then(Value::as_object_mut)
+        .and_then(|s| s.get_mut("video"))
+        .and_then(Value::as_object_mut)
+        .and_then(|v| v.get_mut("dual_cam"))
+        .and_then(Value::as_object_mut)
+    {
+        dual_cam.remove("layout");
     }
 }

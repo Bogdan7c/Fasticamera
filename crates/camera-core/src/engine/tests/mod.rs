@@ -2,6 +2,7 @@
 //! который гоняет события fake в движок и ведёт журнал событий движка.
 
 mod commands;
+mod dual_cam;
 mod fatal_settings;
 mod flash_decisions;
 mod flash_led_white;
@@ -299,6 +300,10 @@ pub(super) fn call_names(calls: &[BackendCall]) -> Vec<&'static str> {
             BackendCall::SetStandbyRepeatingRequest { .. } => "set_standby_repeating_request",
             BackendCall::CloseStandby { .. } => "close_standby",
             BackendCall::SwapStandbyWithPrimary { .. } => "swap_standby_with_primary",
+            BackendCall::OpenSecondaryDevice { .. } => "open_secondary_device",
+            BackendCall::ConfigureSecondarySession { .. } => "configure_secondary_session",
+            BackendCall::SetSecondaryRepeatingRequest { .. } => "set_secondary_repeating_request",
+            BackendCall::CloseSecondary => "close_secondary",
         })
         .collect()
 }

@@ -5,12 +5,12 @@ use std::fs;
 use serde_json::json;
 use settings_contract::{
     AacBitrateKbps, AudioChannelLayout, AudioFormat, AudioGainDb, AudioLimiterToggle, AudioPipelineMode,
-    AudioSourceKind, AutoLowLightFpsSetting, BitratePreset, DualCamOutputLayout, DualCamToggle, LockCameraSetting,
-    LowSpaceWarningThreshold, ManualBitrateMbps, Mp4MuxerBackend, PanResponseCurve, PcmBitDepth, PhotoFormat,
-    PipGeometry, Preserve, RememberedVideoColor, RememberedVideoFormat, RestoredVideoShooting, SettingChange,
-    SlowMoBehavior, StabilizationMode, StabilizationSensitivity, StorageDestination, TorchVideoMode, UriRef,
-    VideoCodec, VideoColorProfile, VideoFps, VideoRecordSoundSetting, VideoResolution, VideoShootingMemory,
-    ViewAssistMode, WindFilterHpf,
+    AudioSourceKind, AutoLowLightFpsSetting, BitratePreset, DualCamToggle, LockCameraSetting, LowSpaceWarningThreshold,
+    ManualBitrateMbps, Mp4MuxerBackend, PanResponseCurve, PcmBitDepth, PhotoFormat, PipAspectRatio, PipGeometry,
+    Preserve, RememberedVideoColor, RememberedVideoFormat, RestoredVideoShooting, SettingChange, SlowMoBehavior,
+    StabilizationMode, StabilizationSensitivity, StorageDestination, TorchVideoMode, UriRef, VideoCodec,
+    VideoColorProfile, VideoFps, VideoRecordSoundSetting, VideoResolution, VideoShootingMemory, ViewAssistMode,
+    WindFilterHpf,
 };
 
 use super::{FILE_NAME, applied, files_with, open, read_json};
@@ -73,6 +73,7 @@ fn all_video_settings_persist_atomically_across_reopen() {
         center_x: settings_contract::NormalizedCoord::try_new(0.25).expect("x"),
         center_y: settings_contract::NormalizedCoord::try_new(0.75).expect("y"),
         width_fraction: settings_contract::PipScale::try_new(0.40).expect("scale"),
+        aspect: PipAspectRatio::Card3x4,
         window_source: settings_contract::DualCamWindowSource::RearInPip,
     };
 
@@ -170,12 +171,12 @@ fn all_video_settings_persist_atomically_across_reopen() {
                 .store
                 .apply(SettingChange::VideoDualCamEnabled(DualCamToggle::On)),
         );
+        applied(opened.store.apply(SettingChange::VideoDualCamPip(custom_pip)));
         applied(
             opened
                 .store
-                .apply(SettingChange::VideoDualCamLayout(DualCamOutputLayout::TwoSeparateFiles)),
+                .apply(SettingChange::VideoDualCamPipAspect(PipAspectRatio::MatchFrame)),
         );
-        applied(opened.store.apply(SettingChange::VideoDualCamPip(custom_pip)));
         applied(
             opened
                 .store
@@ -230,8 +231,14 @@ fn all_video_settings_persist_atomically_across_reopen() {
     assert_eq!(video.mp4_muxer, Mp4MuxerBackend::RustIsomMuxer);
     assert_eq!(video.low_space_warning, LowSpaceWarningThreshold::Gb10);
     assert_eq!(video.dual_cam.enabled, DualCamToggle::On);
-    assert_eq!(video.dual_cam.layout, DualCamOutputLayout::TwoSeparateFiles);
-    assert_eq!(video.dual_cam.pip, custom_pip);
+    assert_eq!(video.dual_cam.pip.aspect, PipAspectRatio::MatchFrame);
+    assert_eq!(
+        video.dual_cam.pip,
+        PipGeometry {
+            aspect: PipAspectRatio::MatchFrame,
+            ..custom_pip
+        }
+    );
     assert_eq!(video.slow_mo, SlowMoBehavior::Slow5xTo24Fps);
     assert_eq!(video.lock_camera, LockCameraSetting::On);
     assert_eq!(video.auto_low_light_fps, AutoLowLightFpsSetting::On);
@@ -335,4 +342,38 @@ fn corrupt_video_fields_quarantine_settings_file() {
             "{label}"
         );
     }
+}
+
+#[test]
+fn legacy_v2_dual_cam_layout_field_loads_cleanly_without_quarantine() {
+    let dir = TempDir::new("video-legacy-dual-cam-layout");
+    let legacy_bytes = br#"{
+        "schema_version": 2,
+        "settings": {
+            "video": {
+                "dual_cam": {
+                    "enabled": "on",
+                    "layout": "two_separate_files",
+                    "pip": {
+                        "center_x": 0.25,
+                        "center_y": 0.70,
+                        "width_fraction": 0.35,
+                        "window_source": "rear_in_pip"
+                    }
+                }
+            }
+        }
+    }"#;
+    fs::write(dir.path().join(FILE_NAME), legacy_bytes).expect("запись");
+
+    let opened = open(dir.path());
+    assert_eq!(opened.outcome, LoadOutcome::Loaded { migrated_from: None });
+    let dual = opened.store.snapshot().settings.video.dual_cam;
+    assert_eq!(dual.enabled, DualCamToggle::On);
+    assert_eq!(dual.pip.aspect, PipAspectRatio::Card3x4);
+    assert!((dual.pip.center_x.value() - 0.25).abs() < 1e-5);
+    assert_eq!(
+        dual.pip.window_source,
+        settings_contract::DualCamWindowSource::RearInPip
+    );
 }

@@ -1,8 +1,8 @@
 //! Детерминированный резолвер политик совместимости видеорежима.
 //!
 //! Единый источник правил: что происходит при выборе `H.264 × HDR/LOG`, переключении
-//! на фронталку на `50/60 fps`, `Dual-Cam` на `60 fps`, `Horizon` на `4K` против `1080p`,
-//! пресете `Соцсети` и потолках устройства.
+//! на фронталку на `50/60 fps`, ограничении `Dual-Cam` до `4K30` и `1080p60` (как iPhone),
+//! `Horizon` на `4K` против `1080p`, пресете `Соцсети` и потолках устройства.
 
 use serde::{Deserialize, Serialize};
 
@@ -130,7 +130,7 @@ pub struct ResolvedVideoProfile {
     pub output_fps: VideoFps,
     /// Частота и размер фронтальной камеры в режиме `Dual-Cam` (`None` в одиночной съёмке).
     pub dual_cam: DualCamToggle,
-    /// Частота кадров фронталки в `Dual-Cam` (`30 fps` при задней `60 fps`, решение `VD3`).
+    /// Частота кадров фронталки в `Dual-Cam` (`30 fps`, решение владельца: `Dual-Cam` до `4K30` и `1080p60`).
     pub front_pip_fps: Option<VideoFps>,
     /// Подтверждённый размер фронтальной камеры в `Dual-Cam` (`2304×1728` на `CPH2447`).
     pub front_pip_dimensions: Option<(u32, u32)>,
@@ -272,11 +272,11 @@ fn resolve_fps_and_slowmo(
                 );
             }
             adjustments.push(ProfileAdjustment::SlowMoUnavailableOnCamera);
-            let fallback_fps = clamp_camera_fps(request.camera, request.fps, limits, adjustments);
+            let fallback_fps = clamp_camera_fps(request.camera, request.resolution, request.fps, limits, adjustments);
             (fallback_fps, fallback_fps, true)
         }
         VideoCaptureKind::Standard => {
-            let effective_fps = clamp_camera_fps(request.camera, request.fps, limits, adjustments);
+            let effective_fps = clamp_camera_fps(request.camera, request.resolution, request.fps, limits, adjustments);
             (effective_fps, effective_fps, true)
         }
     }
@@ -284,6 +284,7 @@ fn resolve_fps_and_slowmo(
 
 fn clamp_camera_fps(
     camera: VideoCameraRole,
+    resolution: VideoResolution,
     requested: VideoFps,
     limits: &VideoDeviceLimits,
     adjustments: &mut Vec<ProfileAdjustment>,
@@ -300,14 +301,19 @@ fn clamp_camera_fps(
                 requested
             }
         }
-        // В Dual-Cam итоговый файл идёт с частотой задней камеры (вплоть до 60 fps), а фронталка обновляется на 30 fps.
+        // В Dual-Cam по решению владельца (09.12.2026) сохраняем полный шумодав `FusedDenoiser`,
+        // поэтому режим ограничен до `4K30` и `1080p60`/`720p60` (как на iPhone); фронталка обновляется на `30 fps`.
         VideoCameraRole::DualCamRearPlusFront => {
-            if requested == VideoFps::Fps120 {
+            let max_fps = match resolution {
+                VideoResolution::Uhd4K => VideoFps::Fps30,
+                VideoResolution::P1080 | VideoResolution::P720 => VideoFps::Fps60,
+            };
+            if requested > max_fps {
                 adjustments.push(ProfileAdjustment::FpsLimitedByCamera {
                     requested,
-                    effective: VideoFps::Fps60,
+                    effective: max_fps,
                 });
-                VideoFps::Fps60
+                max_fps
             } else {
                 requested
             }

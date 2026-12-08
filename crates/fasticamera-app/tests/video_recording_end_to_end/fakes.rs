@@ -23,8 +23,9 @@ use render_loop::thread::{
     RenderStatus, ScreenWakeStatus,
 };
 use render_loop::viewfinder::{
-    VideoProbeCommand, VideoProbeCommandLog, VideoProbeCommandOutcome, VideoProbeCommandRecord,
-    VideoStabilizationAttachConfig, VideoStillCaptureResult, VideoStillFormat, VideoStillKind, ViewfinderCommandLog,
+    DualCamRenderConfig, VideoProbeCommand, VideoProbeCommandLog, VideoProbeCommandOutcome, VideoProbeCommandRecord,
+    VideoStabilizationAttachConfig, VideoStillCaptureResult, VideoStillFormat, VideoStillKind, ViewfinderCommand,
+    ViewfinderCommandLog,
 };
 use shell_contract::clock::BoottimeNanos;
 use shell_contract::commands::{CommandOutcome, FrameRate, FrameRateOutcome, ScreenWake, ShellCommands};
@@ -279,6 +280,7 @@ pub struct FakeRender {
     pub status: Mutex<RenderStatus>,
     pub last_attach_stabilization: Mutex<Option<Option<VideoStabilizationAttachConfig>>>,
     pub reject_attach: AtomicBool,
+    pub dual_cam_configs: Mutex<Vec<DualCamRenderConfig>>,
 }
 
 impl FakeRender {
@@ -341,12 +343,16 @@ impl FakeRender {
             status: Mutex::new(status),
             last_attach_stabilization: Mutex::new(None),
             reject_attach: AtomicBool::new(false),
+            dual_cam_configs: Mutex::new(Vec::new()),
         }
     }
 }
 
 impl RenderControl for FakeRender {
-    fn adjust(&self, _adjustment: RenderAdjustment) -> ControlDelivery {
+    fn adjust(&self, adjustment: RenderAdjustment) -> ControlDelivery {
+        if let RenderAdjustment::Viewfinder(ViewfinderCommand::SetDualCam(cfg)) = adjustment {
+            self.dual_cam_configs.lock().unwrap().push(cfg);
+        }
         ControlDelivery::Delivered
     }
     fn ui_overlay(&self, _command: render_loop::ui_overlay::UiOverlayCommand) -> ControlDelivery {

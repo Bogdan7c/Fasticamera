@@ -138,3 +138,21 @@ fn signaled_wait_fence_clones_as_signaled() {
         .expect("без системного вызова");
     assert!(copy.is_already_signaled());
 }
+
+#[test]
+fn release_fence_clone_owns_a_separate_descriptor() {
+    let (fd, mut observer) = fd_with_observer();
+    let original = GpuReleaseFence::from_sync_fd(fd);
+    let copy = original.try_clone().expect("dup release-дескриптора");
+    assert!(!copy.is_already_signaled());
+    drop(original);
+    assert_peer_open(&mut observer);
+    drop(copy);
+    assert_peer_closed(&mut observer);
+    assert!(
+        GpuReleaseFence::already_signaled()
+            .try_clone()
+            .expect("сигнальный клон")
+            .is_already_signaled()
+    );
+}

@@ -17,6 +17,7 @@ use look_contract::{LookSettings, ToneBaseModel};
 use scope_contract::ScopeIntent;
 use serde::{Deserialize, Serialize};
 
+use super::dual_cam::DualCamRenderConfig;
 use super::framing::ViewfinderFraming;
 use super::headroom::HeadroomBench;
 use super::work_suppression::GpuWorkSuppression;
@@ -116,6 +117,8 @@ pub enum ViewfinderCommand {
     SetDenoisePolicy(crate::config::ViewfinderDenoisePolicy),
     /// Переключение общей силы шумодава на ходу без сброса памяти и перекомпиляции шейдеров (`DN124`).
     SetDenoiseStrength(DenoiseStrength),
+    /// Включение/выключение `Dual-Cam` PiP, обновление геометрии карточки и зеркалирования фронталки в файл.
+    SetDualCam(DualCamRenderConfig),
 }
 
 /// Чем закончилась команда.

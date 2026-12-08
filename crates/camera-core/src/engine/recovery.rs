@@ -131,7 +131,7 @@ impl CameraEngine {
             return halt;
         }
         tracing::warn!(target: LOG_TARGET, reason = reason.name(), "камера недоступна");
-        self.release_platform();
+        self.release_primary_platform();
         self.reconfiguring = false;
         self.last_unavailable = Some(reason);
         self.events.push(CameraEvent::Unavailable { reason });

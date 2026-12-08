@@ -95,11 +95,17 @@ fn pip_geometry_and_coordinates_reject_nan_and_out_of_range() {
     let neg_zero = NormalizedCoord::try_new(-0.0).expect("-0.0 допустим");
     assert!(!neg_zero.value().is_sign_negative(), "-0.0 нормализуется в +0.0");
 
-    assert!(PipScale::try_new(0.10).is_err());
-    assert!(PipScale::try_new(0.60).is_err());
+    assert!(PipScale::try_new(0.17).is_err());
+    assert!(PipScale::try_new(0.46).is_err());
     assert!(PipScale::try_new(f32::NAN).is_err());
     let pip = PipGeometry::default();
+    assert_eq!(pip.aspect, PipAspectRatio::Card3x4);
     assert_eq!(round_trip(pip), pip);
+    let match_frame_pip = PipGeometry {
+        aspect: PipAspectRatio::MatchFrame,
+        ..pip
+    };
+    assert_eq!(round_trip(match_frame_pip), match_frame_pip);
 }
 
 #[test]
