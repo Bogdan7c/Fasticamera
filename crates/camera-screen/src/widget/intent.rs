@@ -99,6 +99,21 @@ pub enum ButtonId {
     SettingsBack,
     /// Подложка страницы настроек: гасит касания, не дающие ничего другого (тап по пустому месту).
     SettingsPage,
+    /// Верхняя плашка формата видео (`4K · 60 · LOG`): открывает поповер.
+    VideoFormatPill,
+    /// Опция в строке выпадающего поповера формата видео (`row`, `col`).
+    VideoPopoverOption {
+        row: u8,
+        col: u8,
+    },
+    /// Значок статуса справа в верхней панели видео (`Torch / Dual-Cam / EV`).
+    VideoStatusBadge(u8),
+    /// Боковая кнопка `Pause / Resume` слева от затвора во время записи.
+    VideoPauseResume,
+    /// Боковая кнопка `Photo` справа от затвора во время записи (`VD9`).
+    VideoStillShutter,
+    /// Быстрый чип выдержки (`1/24`..`1/500`) в карточке `Выдержка + ISO` режима `VIDEO`.
+    ManualShutterPreset(u8),
 }
 
 /// Намерение жеста.
@@ -186,6 +201,8 @@ pub enum ScreenGesture {
     PipDrag,
     /// Щипок двумя пальцами на карточке `Dual-Cam` PiP (`18%..45%`).
     PipPinch,
+    /// Удержание затвора в режиме `PHOTO` и сдвиг вправо к замку (`QuickTake`).
+    ShutterQuickTake,
 }
 
 impl ScreenGesture {

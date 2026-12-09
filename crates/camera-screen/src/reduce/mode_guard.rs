@@ -35,6 +35,12 @@ const fn is_camera_control(action: &ScreenAction) -> bool {
             | ScreenAction::PipPinchBegan { .. }
             | ScreenAction::PipPinchChanged { .. }
             | ScreenAction::PipDoubleTapped { .. }
+            | ScreenAction::VideoFormatPillTapped
+            | ScreenAction::VideoResolutionSelected(_)
+            | ScreenAction::VideoFpsSelected(_)
+            | ScreenAction::VideoColorProfileSelected(_)
+            | ScreenAction::VideoViewAssistToggled
+            | ScreenAction::ManualShutterPresetSelected(_)
     )
 }
 

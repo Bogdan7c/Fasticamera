@@ -19,9 +19,11 @@ use super::intent::ScreenGesture;
 use super::kit::SceneKit;
 use super::layers::{DrawLayers, Layer, VisualIndex};
 use super::manual_exposure_card_site::{ManualExposureCardButton, ManualExposureCardSite};
+use super::manual_exposure_geometry::ManualExposureCardVariant;
 use super::manual_exposure_ruler::ManualExposureRulers;
 use super::side_button::{SideButton, SideButtonLook};
 use super::text_runs::TextRuns;
+use super::video::shutter_presets::ShutterPresetsRow;
 use super::{Ctx, Outputs};
 use crate::action::ScreenAction;
 use crate::manual_exposure_display::{
@@ -52,7 +54,9 @@ pub(crate) struct ManualExposureCardWidget {
     close: SideButton,
     shutter_auto: AutoIconButton,
     iso_auto: AutoIconButton,
+    presets: ShutterPresetsRow,
     rulers: ManualExposureRulers,
+    variant: ManualExposureCardVariant,
 }
 
 impl ManualExposureCardWidget {
@@ -63,7 +67,8 @@ impl ManualExposureCardWidget {
         site: ManualExposureCardSite,
     ) -> Result<Self, WidgetError> {
         let geometry = site.geometry();
-        let rect = geometry.manual_exposure_card();
+        let variant = site.variant_for(ctx.state);
+        let rect = geometry.manual_exposure_card_for(variant);
         let node = kit.add_node(parent, "manual_exposure_card", rect, geometry.screen())?;
         let (close_direction, close_gesture) = site.close_pan();
         kit.add_recognizer(
@@ -80,7 +85,7 @@ impl ManualExposureCardWidget {
             (node, rect),
             (
                 site.button_id(ManualExposureCardButton::Close),
-                geometry.manual_exposure_close_button(),
+                geometry.manual_exposure_close_button_for(variant),
             ),
             site.icon_turn(),
         )?;
@@ -89,7 +94,10 @@ impl ManualExposureCardWidget {
             ctx,
             (node, rect),
             &site,
-            ("manual_shutter_auto", geometry.manual_exposure_shutter_auto_touch()),
+            (
+                "manual_shutter_auto",
+                geometry.manual_exposure_shutter_auto_touch_for(variant),
+            ),
             ManualExposureCardButton::ShutterAuto,
         )?;
         let iso_auto = Self::build_auto_button(
@@ -97,9 +105,10 @@ impl ManualExposureCardWidget {
             ctx,
             (node, rect),
             &site,
-            ("manual_iso_auto", geometry.manual_exposure_iso_auto_touch()),
+            ("manual_iso_auto", geometry.manual_exposure_iso_auto_touch_for(variant)),
             ManualExposureCardButton::IsoAuto,
         )?;
+        let presets = ShutterPresetsRow::build(kit, ctx, (node, rect))?;
         let rulers = ManualExposureRulers::build(kit, ctx, (node, rect), &site)?;
         kit.set_interactive(node, false)?;
         Ok(Self {
@@ -108,7 +117,9 @@ impl ManualExposureCardWidget {
             close,
             shutter_auto,
             iso_auto,
+            presets,
             rulers,
+            variant,
         })
     }
 
@@ -133,6 +144,9 @@ impl ManualExposureCardWidget {
         event: &GestureEvent<ScreenGesture>,
         out: &mut Outputs,
     ) -> Result<bool, WidgetError> {
+        if self.presets.handle_gesture(event, out)? {
+            return Ok(true);
+        }
         if let ScreenGesture::Press(id) = event.intent {
             match self.site.button_of(id) {
                 Some(ManualExposureCardButton::Close) => {
@@ -163,6 +177,26 @@ impl ManualExposureCardWidget {
     }
 
     pub(crate) fn sync(&mut self, kit: &mut SceneKit, ctx: &Ctx<'_>, open: bool) -> Result<(), WidgetError> {
+        let next_variant = self.site.variant_for(ctx.state);
+        if next_variant != self.variant {
+            self.variant = next_variant;
+            let geometry = self.site.geometry();
+            let card_rect = geometry.manual_exposure_card_for(next_variant);
+            kit.move_node(self.node, card_rect, geometry.screen())?;
+            let close_rect = geometry.manual_exposure_close_button_for(next_variant);
+            kit.move_node(self.close.button.node(), close_rect, card_rect)?;
+            self.close.button.set_frame(close_rect)?;
+            let shutter_auto_rect = geometry.manual_exposure_shutter_auto_touch_for(next_variant);
+            kit.move_node(self.shutter_auto.button.node(), shutter_auto_rect, card_rect)?;
+            self.shutter_auto.button.set_frame(shutter_auto_rect)?;
+            let iso_auto_rect = geometry.manual_exposure_iso_auto_touch_for(next_variant);
+            kit.move_node(self.iso_auto.button.node(), iso_auto_rect, card_rect)?;
+            self.iso_auto.button.set_frame(iso_auto_rect)?;
+            self.rulers.relayout(kit, card_rect, next_variant)?;
+        }
+        let card_rect = self.site.geometry().manual_exposure_card_for(self.variant);
+        let presets_visible = self.variant == ManualExposureCardVariant::VideoWithPresets;
+        self.presets.sync(kit, ctx, (card_rect, open, presets_visible))?;
         self.rulers.sync(ctx);
         kit.set_interactive(self.node, open)?;
         kit.set_interactive(self.close.button.node(), open)?;
@@ -206,7 +240,7 @@ impl ManualExposureCardWidget {
         )?;
         let slide = Affine2::translate(0.0, slide_px);
         let card_host = self.site.offset_placed(card_placement.transform, slide);
-        let card_rect = self.site.geometry().manual_exposure_card();
+        let card_rect = self.site.geometry().manual_exposure_card_for(self.variant);
         let facts = ctx.state.camera_facts().manual_exposure;
         let colors = &ctx.tokens.colors;
 
@@ -222,7 +256,10 @@ impl ManualExposureCardWidget {
             AxisHeaderParams {
                 card_host,
                 card_rect,
-                row_center: self.site.geometry().manual_exposure_shutter_header_center(),
+                row_center: self
+                    .site
+                    .geometry()
+                    .manual_exposure_shutter_header_center_for(self.variant),
                 title: SHUTTER_LABEL,
                 value: &shutter_value,
                 value_color: shutter_color,
@@ -232,7 +269,7 @@ impl ManualExposureCardWidget {
             texts,
         )?;
         let mode = facts.mode();
-        let mode_center = self.site.geometry().manual_exposure_mode_badge_center();
+        let mode_center = self.site.geometry().manual_exposure_mode_badge_center_for(self.variant);
         let mode_offset = Affine2::translate(
             ctx.px.px(mode_center.x - card_rect.center().x),
             ctx.px.px(mode_center.y - card_rect.center().y),
@@ -247,6 +284,18 @@ impl ManualExposureCardWidget {
             Layer::Content,
             centered_text(mode_run, mode_offset.then(card_host), mode_color, opacity),
         );
+
+        self.presets.draw(
+            ctx,
+            visuals,
+            layers,
+            texts,
+            (
+                opacity,
+                slide_px,
+                self.variant == ManualExposureCardVariant::VideoWithPresets,
+            ),
+        )?;
 
         // Кнопка `Auto` выдержки (волшебная палочка как в карточке белого) слева от линейки.
         self.draw_auto_icon(
@@ -270,7 +319,7 @@ impl ManualExposureCardWidget {
             AxisHeaderParams {
                 card_host,
                 card_rect,
-                row_center: self.site.geometry().manual_exposure_iso_header_center(),
+                row_center: self.site.geometry().manual_exposure_iso_header_center_for(self.variant),
                 title: ISO_LABEL,
                 value: &iso_value,
                 value_color: iso_color,

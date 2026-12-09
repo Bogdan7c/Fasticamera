@@ -12,6 +12,9 @@ use crate::tools::{ToolId, ToolOption};
 
 /// Выбор режима. Повторный выбор текущего открывает меню Controls (`behavior.md` 2.4).
 pub(super) fn on_mode_selected(ctx: &mut Ctx<'_>, mode: CaptureMode) -> ActionOutcome {
+    if ctx.state.shutter.is_video_active() {
+        return ActionOutcome::Rejected(Rejection::RecordingInProgress);
+    }
     if ctx.state.registry.descriptor(mode).is_none() {
         return ActionOutcome::Rejected(Rejection::UnknownMode);
     }
@@ -84,6 +87,9 @@ pub(super) fn on_option_selected(ctx: &mut Ctx<'_>, option: ToolOption) -> Actio
     if let ToolOption::Style(preset) = option {
         return super::presets::on_preset_selected(ctx, preset);
     }
+    if let ToolOption::DualCam(toggle) = option {
+        return super::pip::on_toggle(ctx, toggle.is_enabled());
+    }
     if !apply_option(ctx, option) {
         return ActionOutcome::Rejected(Rejection::UnsupportedOption);
     }
@@ -130,6 +136,8 @@ pub(super) fn on_strip_tool_tapped(ctx: &mut Ctx<'_>, tool: ToolId) -> ActionOut
         ToolId::Exposure => {
             open_card_from_strip(ctx, PanelState::ExposurePanel);
         }
+        ToolId::Torch => super::video::cycle_torch(ctx),
+        ToolId::DualCam => return super::pip::on_toggle(ctx, !ctx.state.pip.enabled),
         // ToolSet::new не пускает в ряд значков другие инструменты (белое тоже — у него своя кнопка у затвора,
         // `white::on_button_tapped`); ветка недостижима, но отказ явный.
         ToolId::White
@@ -140,6 +148,8 @@ pub(super) fn on_strip_tool_tapped(ctx: &mut Ctx<'_>, tool: ToolId) -> ActionOut
         | ToolId::Live
         | ToolId::Styles
         | ToolId::Night
+        | ToolId::Stabilization
+        | ToolId::ViewAssist
         | ToolId::Settings => {
             return ActionOutcome::Rejected(Rejection::ToolNotInStrip);
         }
@@ -173,8 +183,26 @@ fn apply_option(ctx: &mut Ctx<'_>, option: ToolOption) -> bool {
         // Сетка и уровень — настройки приложения: просим владельца, на экране значение сменится по новому снимку.
         ToolOption::Grid(aid) => ctx.emit(Effect::Settings(settings_contract::SettingChange::Grid(aid))),
         ToolOption::Level(aid) => ctx.emit(Effect::Settings(settings_contract::SettingChange::Level(aid))),
-        // Обрабатывается в `on_option_selected` до этого вызова; сюда не доходит, отказ явный на всякий случай.
-        ToolOption::Style(_) => return false,
+        ToolOption::Torch(mode) => {
+            if !ctx.state.is_tool_available(ToolId::Torch) {
+                return false;
+            }
+            ctx.emit(Effect::Settings(settings_contract::SettingChange::VideoTorch(mode)));
+            ctx.emit(Effect::Video(crate::effect::VideoScreenIntent::SetTorch(mode)));
+        }
+        ToolOption::Stabilization(mode) => {
+            ctx.emit(Effect::Settings(
+                settings_contract::SettingChange::VideoStabilizationMode(mode),
+            ));
+        }
+        ToolOption::ViewAssist(mode) => {
+            if !ctx.state.is_tool_available(ToolId::ViewAssist) {
+                return false;
+            }
+            super::video::emit_view_assist(ctx, mode);
+        }
+        // Обрабатываются в `on_option_selected` до этого вызова.
+        ToolOption::Style(_) | ToolOption::DualCam(_) => return false,
     }
     true
 }

@@ -52,6 +52,7 @@ use crate::widget::tool_card::ToolCardWidget;
 use crate::widget::top_bar::TopBarWidget;
 use crate::widget::transition_veil::TransitionVeil;
 use crate::widget::unavailable_notice::UnavailableNoticeWidget;
+use crate::widget::video::VideoWidgets;
 use crate::widget::white_button::WhiteButtonWidget;
 use crate::widget::zoom_strip::ZoomStripWidget;
 use crate::widget::zoom_wheel::ZoomWheelWidget;
@@ -87,6 +88,7 @@ pub(crate) struct Stage {
     manual_exposure_button: ManualExposureButtonWidget,
     carousel: ModeCarouselWidget,
     top_bar: TopBarWidget,
+    video: VideoWidgets,
     drawer: ControlsDrawerWidget,
     card: ToolCardWidget,
     focus: FocusIndicatorWidget,
@@ -148,6 +150,7 @@ impl Stage {
         let menu_button = MenuButtonWidget::build(&mut kit, ctx, photo_root)?;
         let white_button = WhiteButtonWidget::build(&mut kit, ctx, photo_root)?;
         let manual_exposure_button = ManualExposureButtonWidget::build(&mut kit, ctx, photo_root)?;
+        let video = VideoWidgets::build(&mut kit, ctx, photo_root)?;
         let drawer = ControlsDrawerWidget::build(&mut kit, ctx, photo_root)?;
         // Карточка — над шторкой и в хит-тесте (шторка под ней ждёт «‹» и касаний не ловит).
         let card = ToolCardWidget::build(&mut kit, ctx, photo_root)?;
@@ -173,6 +176,7 @@ impl Stage {
             manual_exposure_button,
             carousel,
             top_bar,
+            video,
             drawer,
             card,
             focus,
@@ -346,6 +350,7 @@ impl Stage {
             || self.menu_button.handle_gesture(&self.kit, event, out)?
             || self.carousel.handle_gesture(&self.kit, event, out)?
             || self.top_bar.handle_gesture(event, out)?
+            || self.video.handle_gesture(event, out)?
             || self.drawer.handle_gesture(event, out)?
             || self.card.handle_gesture(&self.kit, event, out)?
             || self.focus.handle_gesture(event, ctx, out)?
@@ -401,6 +406,7 @@ impl Stage {
         self.menu_button.sync(&mut self.kit, ctx)?;
         self.carousel.sync(&mut self.kit, ctx)?;
         self.top_bar.sync(&mut self.kit, ctx)?;
+        self.video.sync(&mut self.kit, ctx)?;
         self.drawer.sync(&mut self.kit, ctx)?;
         self.card.sync(&mut self.kit, ctx)?;
         self.focus.sync(&mut self.kit, ctx)?;
@@ -526,6 +532,7 @@ impl Stage {
     pub(crate) fn advance(&mut self, ctx: &Ctx<'_>, out: &mut Outputs) -> Result<(), WidgetError> {
         self.kit.scene_mut().apply_animations();
         self.carousel.advance(out);
+        self.video.advance(ctx);
         self.drawer.advance(ctx);
         self.card.advance(ctx, out);
         self.zoom_wheel.advance(ctx, out);
@@ -589,6 +596,7 @@ impl Stage {
             .draw(ctx, &visuals, &mut layers, &mut self.texts)?;
         self.carousel.draw(ctx, &visuals, &mut layers, PHOTO_SURFACE_MATERIAL)?;
         self.top_bar.draw(ctx, &visuals, &mut layers, &mut self.texts)?;
+        self.video.draw_chrome(ctx, &visuals, &mut layers, &mut self.texts)?;
         CountdownWidget::draw(ctx, &mut layers, &mut self.texts)?;
         UnavailableNoticeWidget::draw(ctx, &mut layers, &mut self.texts)?;
         // Общий принцип: любая панель (шторка меню, нижняя карточка) лежит над нижней зоной, и миниатюра,
@@ -609,6 +617,10 @@ impl Stage {
         let mut card_layers = DrawLayers::default();
         self.card.draw(ctx, &visuals, &mut card_layers, &mut self.texts)?;
         layers.stack_on_top(card_layers);
+        let mut popover_layers = DrawLayers::default();
+        self.video
+            .draw_popover(ctx, &visuals, &mut popover_layers, &mut self.texts)?;
+        layers.stack_on_top(popover_layers);
         Ok(layers.into_items())
     }
 

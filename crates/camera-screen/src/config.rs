@@ -19,17 +19,18 @@ use crate::white_config::{WhiteConfigError, WhiteScreenConfig};
 use crate::widgets_config::{WidgetConfigError, WidgetLayoutConfig};
 use crate::zoom_config::{ZoomConfig, ZoomConfigError};
 
-/// Наборы инструментов режима Photo как данные (М3).
+/// Наборы инструментов режимов Photo и Video как данные (М3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, default)]
 pub struct ToolsConfig {
-    /// Значки над кадром («Essentials»). `[doc]`/`[estimate]` `behavior.md` 2.2: вспышка, RAW,
-    /// таймер (виден, только когда включён), EV.
+    /// Значки над кадром режима `PHOTO` («Essentials»).
     pub essentials: Vec<ToolId>,
-    /// Состав и порядок меню Controls v1: Flash, Aspect, Timer / Exposure, RAW, Grid / Level.
-    /// `[measured: C t=30.0]` порядок iOS 27 без нереализованных Live/Depth/Night; `[estimate]` Grid и Level
-    /// стоят в шторке (решение 346), девятый пункт `Settings` с шестерёнкой ведёт на полную страницу (решение 354).
+    /// Состав и порядок меню Controls режима `PHOTO`.
     pub controls_menu: Vec<ToolId>,
+    /// Верхние значки статуса режима `VIDEO` (правая сторона над кадром).
+    pub video_essentials: Vec<ToolId>,
+    /// Состав и порядок меню Controls режима `VIDEO`.
+    pub video_controls_menu: Vec<ToolId>,
 }
 
 impl Default for ToolsConfig {
@@ -49,14 +50,30 @@ impl Default for ToolsConfig {
                 // Вход на полную страницу настроек (решение 354): девятый круглый пункт, последним.
                 ToolId::Settings,
             ],
+            video_essentials: vec![ToolId::Torch, ToolId::DualCam, ToolId::Exposure],
+            video_controls_menu: vec![
+                ToolId::Torch,
+                ToolId::Exposure,
+                ToolId::Stabilization,
+                ToolId::DualCam,
+                ToolId::ViewAssist,
+                ToolId::Grid,
+                ToolId::Level,
+                ToolId::Settings,
+            ],
         }
     }
 }
 
 impl ToolsConfig {
-    /// Проверенный набор инструментов.
+    /// Проверенный набор инструментов режима `PHOTO`.
     pub fn tool_set(&self) -> Result<ToolSet, ToolSetError> {
         ToolSet::new(self.essentials.clone(), self.controls_menu.clone())
+    }
+
+    /// Проверенный набор инструментов режима `VIDEO`.
+    pub fn video_tool_set(&self) -> Result<ToolSet, ToolSetError> {
+        ToolSet::new(self.video_essentials.clone(), self.video_controls_menu.clone())
     }
 }
 
@@ -123,6 +140,7 @@ impl ScreenConfig {
         self.focus.validate()?;
         self.level.validate()?;
         self.tools.tool_set()?;
+        self.tools.video_tool_set()?;
         self.widgets.validate()?;
         self.zoom.validate()?;
         self.calibration.validate()?;

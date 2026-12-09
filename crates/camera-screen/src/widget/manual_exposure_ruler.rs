@@ -260,6 +260,24 @@ impl ManualExposureRulers {
         self.iso.set_active(kit, active)
     }
 
+    pub(crate) fn relayout(
+        &self,
+        kit: &mut SceneKit,
+        card_rect: Rect,
+        variant: super::manual_exposure_geometry::ManualExposureCardVariant,
+    ) -> Result<(), WidgetError> {
+        kit.move_node(
+            self.shutter.node,
+            self.site.geometry().manual_exposure_shutter_ruler_for(variant),
+            card_rect,
+        )?;
+        kit.move_node(
+            self.iso.node,
+            self.site.geometry().manual_exposure_iso_ruler_for(variant),
+            card_rect,
+        )
+    }
+
     pub(crate) fn handle_gesture(&mut self, event: &GestureEvent<ScreenGesture>) -> Result<bool, WidgetError> {
         Ok(self.shutter.handle_gesture(&self.site, event)? || self.iso.handle_gesture(&self.site, event)?)
     }

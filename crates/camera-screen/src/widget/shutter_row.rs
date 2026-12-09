@@ -54,7 +54,8 @@ impl ShutterRowPose {
         }
         let raised = visibility == ShutterVisibility::RaisedAboveCard;
         let offset_pt = if raised {
-            -ctx.geometry.raised_shutter_offset_pt(open_card_tool(ctx.state))
+            -ctx.geometry
+                .raised_shutter_offset_for_state(ctx.state, open_card_tool(ctx.state))
         } else {
             0.0
         };

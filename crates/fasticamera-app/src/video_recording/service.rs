@@ -371,6 +371,22 @@ impl ProductVideoRecorder {
         Ok(outcome)
     }
 
+    /// Сообщает, подключена ли к оркестратору активная камера (без раскрытия `CameraHandle` наружу).
+    pub fn has_camera(&self) -> bool {
+        self.camera.is_some()
+    }
+
+    /// Переключает режим фонарика видео на подключённой камере (`A1` / `VD19`).
+    pub fn set_video_torch(&self, mode: camera_contract::flash::VideoTorchMode) -> Result<(), String> {
+        let Some(camera) = &self.camera else {
+            return Err("камера не подключена к ProductVideoRecorder".to_owned());
+        };
+        camera
+            .set_video_torch_mode(mode)
+            .map(|_| ())
+            .map_err(|err| format!("не удалось переключить фонарик видео: {err:?}"))
+    }
+
     /// Переключает экранный `View Assist` на лету без второго прохода ISP и без перезапуска кодера.
     pub fn set_view_assist(&self, mode: ViewAssistMode) -> Result<(), String> {
         let render_mode = match mode {

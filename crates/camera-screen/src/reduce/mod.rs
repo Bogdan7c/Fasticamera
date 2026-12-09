@@ -26,11 +26,13 @@ mod mode_change;
 mod mode_guard;
 mod pip;
 mod presets;
+mod quicktake;
 mod scope_labels;
 mod scopes;
 mod sensors;
 mod settings;
 mod shutter;
+mod video;
 mod viewfinder;
 mod wheels;
 mod white;
@@ -99,6 +101,9 @@ mod standby_tests;
 #[cfg(test)]
 #[path = "thumbnail_tests.rs"]
 mod thumbnail_tests;
+#[cfg(test)]
+#[path = "video_tests.rs"]
+mod video_tests;
 #[cfg(test)]
 #[path = "viewfinder_tests.rs"]
 mod viewfinder_tests;
@@ -264,7 +269,12 @@ fn moment_of(action: &ScreenAction) -> Option<MonotonicNanos> {
         | ScreenAction::PipPinchBegan { at }
         | ScreenAction::PipPinchChanged { at, .. }
         | ScreenAction::PipPinchEnded { at }
-        | ScreenAction::PipDoubleTapped { at, .. } => Some(*at),
+        | ScreenAction::PipDoubleTapped { at, .. }
+        | ScreenAction::VideoPauseResumeTapped { at }
+        | ScreenAction::VideoStillShutterTapped { at }
+        | ScreenAction::QuickTakeBegan { at }
+        | ScreenAction::QuickTakeDragged { at, .. }
+        | ScreenAction::QuickTakeEnded { at } => Some(*at),
         ScreenAction::Tick(now) => Some(*now),
         _ => None,
     }
@@ -404,5 +414,19 @@ fn dispatch_action(ctx: &mut Ctx<'_>, action: ScreenAction) -> ActionOutcome {
         ScreenAction::SettingsPagePushed(page) => settings::on_page_pushed(ctx, page),
         ScreenAction::SettingChangeRequested(change) => settings::on_change_requested(ctx, change),
         ScreenAction::SettingsBackRequested => settings::on_back(ctx),
+        ScreenAction::VideoFactsChanged(facts) => video::on_facts_changed(ctx, facts),
+        ScreenAction::VideoFormatPillTapped => video::on_format_pill_tapped(ctx),
+        ScreenAction::VideoResolutionSelected(resolution) => video::on_resolution_selected(ctx, resolution),
+        ScreenAction::VideoFpsSelected(fps) => video::on_fps_selected(ctx, fps),
+        ScreenAction::VideoColorProfileSelected(profile) => video::on_color_selected(ctx, profile),
+        ScreenAction::VideoViewAssistToggled => video::on_view_assist_toggled(ctx),
+        ScreenAction::VideoPauseResumeTapped { at } => video::on_pause_resume_tapped(ctx, at),
+        ScreenAction::VideoStillShutterTapped { at } => video::on_still_shutter_tapped(ctx, at),
+        ScreenAction::ManualShutterPresetSelected(preset) => manual_exposure::on_preset_selected(ctx, preset),
+        ScreenAction::QuickTakeBegan { at } => quicktake::on_began(ctx, at),
+        ScreenAction::QuickTakeDragged { delta_x_pt, at } => quicktake::on_dragged(ctx, delta_x_pt, at),
+        ScreenAction::QuickTakeEnded { at } => quicktake::on_ended(ctx, at),
+        ScreenAction::QuickTakeCancelled => quicktake::on_cancelled(ctx),
+        ScreenAction::VideoAssistantOverlaysChanged(flags) => video::on_assistant_overlays_changed(ctx, flags),
     }
 }

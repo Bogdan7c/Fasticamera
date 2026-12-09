@@ -41,6 +41,12 @@
     { "id": "gear", "file": "icons/phosphor/gear.svg", "kind": "fill" },
     { "id": "chevron_right", "file": "icons/phosphor/caret-right.svg", "kind": "fill" },
     { "id": "chevron_left", "file": "icons/phosphor/caret-left.svg", "kind": "fill" },
-    { "id": "check", "file": "icons/phosphor/check.svg", "kind": "fill" }
+    { "id": "check", "file": "icons/phosphor/check.svg", "kind": "fill" },
+    { "id": "pause", "file": "icons/own/pause.svg", "kind": "fill" },
+    { "id": "play", "file": "icons/own/play.svg", "kind": "fill" },
+    { "id": "lock", "file": "icons/own/lock.svg", "kind": "stroke", "stroke_width": 2.0 },
+    { "id": "dual_cam", "file": "icons/own/dual-cam.svg", "kind": "stroke", "stroke_width": 2.0 },
+    { "id": "stabilization", "file": "icons/own/stabilization.svg", "kind": "stroke", "stroke_width": 2.0 },
+    { "id": "view_assist", "file": "icons/own/view-assist.svg", "kind": "stroke", "stroke_width": 2.0 }
   ]
 }

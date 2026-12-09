@@ -66,6 +66,11 @@ impl<I: Clone> UiScene<I> {
         Ok(self.gestures.add_recognizer(node, spec, intent)?)
     }
 
+    /// Удаляет ранее зарегистрированный распознаватель жеста.
+    pub fn remove_recognizer(&mut self, id: RecognizerId) -> Result<(), GestureError> {
+        self.gestures.remove_recognizer(id)
+    }
+
     /// Элементы сцены, у которых есть распознаватели (см. [`GestureArena::nodes_with_recognizers`]).
     ///
     /// [`GestureArena::nodes_with_recognizers`]: crate::gesture::arena::GestureArena::nodes_with_recognizers

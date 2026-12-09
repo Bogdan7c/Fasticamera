@@ -55,11 +55,22 @@ pub enum WhiteControls {
     ManualOnly,
 }
 
+/// Что делает затвор в режиме.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShutterRole {
+    /// Фотосъёмка (и удержание для QuickTake в режиме `PHOTO`).
+    Photo,
+    /// Видеосъёмка (тап запускает и останавливает запись).
+    Video,
+}
+
 /// Что делает аппаратная клавиша громкости в режиме.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VolumeKeyRole {
     /// Снимает (решение 94: и при открытом меню Controls).
     Shoots,
+    /// Запускает и останавливает видеозапись (и при открытом меню Controls).
+    RecordsVideo,
     /// Игнорируется: в разделе калибровки клавиша громкости не снимает (исключение из решения 94).
     Ignored,
 }
@@ -78,6 +89,8 @@ pub enum LayoutPolicy {
 pub enum ViewfinderPlacement {
     /// Кадр выбранного соотношения сторон на привычном месте (PHOTO).
     FramedByAspect,
+    /// Фиксированное кадрирование 16:9 на эталонной высоте (VIDEO).
+    FixedSixteenByNine,
     /// Один видоискатель на весь экран, режим «cover» (решение 203): стекло ручек и прибора лежит поверх.
     FullScreenCover,
 }
@@ -96,6 +109,8 @@ pub enum CalibrationSurface {
 pub struct ModeBehaviour {
     /// Есть ли затвор.
     pub shutter: ShutterPresence,
+    /// Роль затвора: фото или видео.
+    pub shutter_role: ShutterRole,
     /// Роль клавиши громкости.
     pub volume_key: VolumeKeyRole,
     /// Как раскладка следует за поворотом.
@@ -115,9 +130,10 @@ pub struct ModeBehaviour {
 }
 
 impl ModeBehaviour {
-    /// PHOTO: затвор есть, громкость снимает, раскладка портретная, кадр по соотношению сторон.
+    /// PHOTO: затвор есть (фото + QuickTake), громкость снимает, раскладка портретная, кадр по соотношению сторон.
     pub const PHOTO: ModeBehaviour = ModeBehaviour {
         shutter: ShutterPresence::Present,
+        shutter_role: ShutterRole::Photo,
         volume_key: VolumeKeyRole::Shoots,
         layout: LayoutPolicy::PortraitFixed,
         viewfinder: ViewfinderPlacement::FramedByAspect,
@@ -128,9 +144,24 @@ impl ModeBehaviour {
         white_controls: WhiteControls::Full,
     };
 
+    /// VIDEO: затвор пишет видео, громкость переключает запись, видоискатель 16:9, ручное белое и выдержка активны.
+    pub const VIDEO: ModeBehaviour = ModeBehaviour {
+        shutter: ShutterPresence::Present,
+        shutter_role: ShutterRole::Video,
+        volume_key: VolumeKeyRole::RecordsVideo,
+        layout: LayoutPolicy::PortraitFixed,
+        viewfinder: ViewfinderPlacement::FixedSixteenByNine,
+        calibration: CalibrationSurface::Absent,
+        camera_controls: CameraControls::Present,
+        white_tracking: WhiteTrackingHold::Running,
+        exposure_tracking: ExposureTrackingHold::Running,
+        white_controls: WhiteControls::Full,
+    };
+
     /// CALIBRATE (решения 185, 203): затвора нет, громкость не снимает, обе ориентации, видоискатель на весь экран.
     pub const CALIBRATE: ModeBehaviour = ModeBehaviour {
         shutter: ShutterPresence::Absent,
+        shutter_role: ShutterRole::Photo,
         volume_key: VolumeKeyRole::Ignored,
         layout: LayoutPolicy::FollowsOrientation,
         viewfinder: ViewfinderPlacement::FullScreenCover,

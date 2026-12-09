@@ -50,6 +50,7 @@ pub(crate) const SHEET_MOTION: MotionToken = MotionToken::CardMorph;
 /// Включён ли инструмент (жёлтый круг): отличается от значения по умолчанию.
 fn tool_is_active(ctx: &Ctx<'_>, tool: ToolId) -> bool {
     let settings = ctx.state.settings();
+    let video = ctx.state.settings_view().video();
     match tool {
         ToolId::Flash => settings.flash.is_highlighted(),
         ToolId::Raw => settings.raw == RawCapture::On,
@@ -58,6 +59,13 @@ fn tool_is_active(ctx: &Ctx<'_>, tool: ToolId) -> bool {
         ToolId::Aspect => settings.aspect != AspectRatio::FourByThree,
         ToolId::Grid => ctx.state.settings_view().grid_is_on(),
         ToolId::Level => ctx.state.settings_view().level_is_on(),
+        ToolId::Torch => video.torch != video_contract::TorchVideoMode::Off,
+        ToolId::DualCam => video.dual_cam.enabled.is_enabled(),
+        ToolId::Stabilization => video.stabilization.mode != video_contract::StabilizationMode::Off,
+        ToolId::ViewAssist => {
+            video.color == video_contract::VideoColorProfile::LogAcescct
+                && video.view_assist == video_contract::ViewAssistMode::Rec709Preview
+        }
         // Белого в шторке Controls нет (значок только верхнего ряда); ветка нужна полноте match. «Настройки» — вход на
         // страницу, не включаемый режим: круг не жёлтый.
         ToolId::White | ToolId::ManualExposure | ToolId::Live | ToolId::Styles | ToolId::Night | ToolId::Settings => {
@@ -280,6 +288,12 @@ fn tool_icon(ctx: &Ctx<'_>, tool: ToolId) -> Option<IconId> {
         ToolId::Aspect => Some(IconId::AspectRatio),
         ToolId::Grid => Some(IconId::Grid),
         ToolId::Level => Some(IconId::Level),
+        ToolId::Torch => Some(super::tool_card_content::torch_icon(
+            ctx.state.settings_view().video().torch,
+        )),
+        ToolId::DualCam => Some(IconId::DualCam),
+        ToolId::Stabilization => Some(IconId::Stabilization),
+        ToolId::ViewAssist => Some(IconId::ViewAssist),
         ToolId::Settings => Some(IconId::Gear),
         // RAW у iOS остаётся подписью внутри круга, не значком. Для STYLES подходящего значка в наборе нет
         // (палитра, фильтр): подпись в круге, а не новый рисунок.

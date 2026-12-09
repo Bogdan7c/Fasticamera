@@ -49,7 +49,7 @@ fn viewfinder_intents(effects: &[Effect]) -> Vec<&FramingIntent> {
 }
 
 #[test]
-fn the_carousel_has_photo_and_calibrate_with_their_behaviour_as_data() {
+fn the_carousel_has_video_photo_and_calibrate_with_their_behaviour_as_data() {
     let screen = Screen::ready();
     let carousel = screen.state.mode_carousel();
 
@@ -60,17 +60,21 @@ fn the_carousel_has_photo_and_calibrate_with_their_behaviour_as_data() {
     assert_eq!(
         described,
         [
+            ("VIDEO", CaptureMode::Video, ModeBehaviour::VIDEO),
             ("PHOTO", CaptureMode::Photo, ModeBehaviour::PHOTO),
             ("CALIBRATE", CaptureMode::Calibrate, ModeBehaviour::CALIBRATE),
         ]
     );
+    assert_eq!(ModeBehaviour::VIDEO.shutter, ShutterPresence::Present);
+    assert_eq!(ModeBehaviour::VIDEO.volume_key, VolumeKeyRole::RecordsVideo);
+    assert_eq!(ModeBehaviour::VIDEO.layout, LayoutPolicy::PortraitFixed);
     assert_eq!(ModeBehaviour::PHOTO.shutter, ShutterPresence::Present);
     assert_eq!(ModeBehaviour::PHOTO.volume_key, VolumeKeyRole::Shoots);
     assert_eq!(ModeBehaviour::PHOTO.layout, LayoutPolicy::PortraitFixed);
     assert_eq!(ModeBehaviour::CALIBRATE.shutter, ShutterPresence::Absent);
     assert_eq!(ModeBehaviour::CALIBRATE.volume_key, VolumeKeyRole::Ignored);
     assert_eq!(ModeBehaviour::CALIBRATE.layout, LayoutPolicy::FollowsOrientation);
-    assert!(carousel[1].tools.menu().is_empty() && carousel[1].tools.strip().is_empty());
+    assert!(carousel[2].tools.menu().is_empty() && carousel[2].tools.strip().is_empty());
 }
 
 #[test]
@@ -82,7 +86,7 @@ fn the_config_flag_removes_calibrate_from_the_registry() {
     let labels: Vec<&str> = screen.state.mode_carousel().iter().map(|mode| mode.label).collect();
     let transition = screen.step(ScreenAction::ModeSelected(CaptureMode::Calibrate));
 
-    assert_eq!(labels, ["PHOTO"]);
+    assert_eq!(labels, ["VIDEO", "PHOTO"]);
     assert_eq!(transition.outcome, ActionOutcome::Rejected(Rejection::UnknownMode));
     assert_eq!(screen.state.mode(), CaptureMode::Photo);
 }

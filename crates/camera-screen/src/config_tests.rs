@@ -169,6 +169,7 @@ fn invalid_tool_sets_are_rejected_with_the_reason() {
         tools: ToolsConfig {
             essentials,
             controls_menu,
+            ..ToolsConfig::default()
         },
         ..ScreenConfig::default()
     };
@@ -257,6 +258,7 @@ fn white_is_neither_a_strip_icon_nor_a_menu_item_and_the_default_strip_is_unchan
         tools: ToolsConfig {
             essentials,
             controls_menu,
+            ..ToolsConfig::default()
         },
         ..ScreenConfig::default()
     };

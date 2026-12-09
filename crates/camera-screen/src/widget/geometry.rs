@@ -212,6 +212,12 @@ impl ScreenGeometry {
         self.layout.bottom_anchor_shift_pt()
     }
 
+    /// Верхняя безопасная зона (pt) для текущей поверхности (`14k`).
+    pub(crate) fn safe_top_pt(&self, safe_area: shell_contract::safe_area::SafeAreaInsets) -> f64 {
+        f64::from(safe_area.thickness_px(shell_contract::edge_insets::ScreenEdge::Top))
+            / self.layout.point_scale().pixels_per_point()
+    }
+
     pub(crate) fn zoom_config(&self) -> &ZoomConfig {
         &self.zoom
     }

@@ -9,6 +9,7 @@ use thiserror::Error;
 use look_contract::PresetId;
 
 use settings_contract::Aid;
+use video_contract::{DualCamToggle, StabilizationMode, TorchVideoMode, ViewAssistMode};
 
 use crate::settings::{AspectRatio, FlashMode, RawCapture, TimerSetting};
 
@@ -36,6 +37,14 @@ pub enum ToolId {
     Styles,
     /// Место под ночной режим (photo+). Не реализовано.
     Night,
+    /// Фонарик видеорежима (Off / On / Auto).
+    Torch,
+    /// Двухкамерный режим `Dual-Cam` (видео 09).
+    DualCam,
+    /// Стабилизация видео (Off / Standard / Action / Horizon).
+    Stabilization,
+    /// View Assist для плоского Log-профиля (Flat / Rec.709).
+    ViewAssist,
     /// Вход на полную страницу настроек (решение 354): круглый пункт шторки с шестерёнкой.
     Settings,
 }
@@ -52,10 +61,13 @@ impl ToolId {
         !matches!(self, ToolId::Live | ToolId::Night)
     }
 
-    /// Может ли инструмент стоять значком над кадром (`behavior.md` 2.2: вспышка, RAW, таймер, EV).
-    /// Остальные (соотношение, сетка, уровень) живут только в меню Controls.
+    /// Может ли инструмент стоять значком над кадром (`behavior.md` 2.2: вспышка, RAW, таймер, EV, фонарик, Dual-Cam).
+    /// Остальные живут только в меню Controls (и при желании в верхнем поповере).
     pub const fn can_be_strip_icon(self) -> bool {
-        matches!(self, ToolId::Flash | ToolId::Raw | ToolId::Timer | ToolId::Exposure)
+        matches!(
+            self,
+            ToolId::Flash | ToolId::Raw | ToolId::Timer | ToolId::Exposure | ToolId::Torch | ToolId::DualCam
+        )
     }
 }
 
@@ -75,6 +87,14 @@ pub enum ToolOption {
     /// Пресет в карточке Styles. Список вариантов динамический (берётся из `LookFacts::presets`), поэтому вариант
     /// несёт идентификатор пресета, а не значение настройки съёмки.
     Style(PresetId),
+    /// Фонарик видеорежима.
+    Torch(TorchVideoMode),
+    /// Переключатель `Dual-Cam`.
+    DualCam(DualCamToggle),
+    /// Стабилизация видео.
+    Stabilization(StabilizationMode),
+    /// Превью LUT для Log-видео (`ViewAssistMode`).
+    ViewAssist(ViewAssistMode),
 }
 
 impl ToolOption {
@@ -88,6 +108,10 @@ impl ToolOption {
             ToolOption::Grid(_) => ToolId::Grid,
             ToolOption::Level(_) => ToolId::Level,
             ToolOption::Style(_) => ToolId::Styles,
+            ToolOption::Torch(_) => ToolId::Torch,
+            ToolOption::DualCam(_) => ToolId::DualCam,
+            ToolOption::Stabilization(_) => ToolId::Stabilization,
+            ToolOption::ViewAssist(_) => ToolId::ViewAssist,
         }
     }
 }

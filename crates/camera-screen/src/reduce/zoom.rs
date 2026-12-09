@@ -265,6 +265,7 @@ pub(super) fn on_flip(ctx: &mut Ctx<'_>, at: MonotonicNanos) -> ActionOutcome {
     let Some(target_group) = ctx.state.flip_target_group() else {
         return ActionOutcome::Rejected(Rejection::ZoomUnavailable);
     };
+    let prev_fps = ctx.state.effective_video_fps();
     // Возврат на заднюю — последний задний коэффициент, фронталка — «1×» (решение 115); оба зажаты в пределы.
     let wanted = match target_facing {
         LensFacing::Back => ctx.state.zoom.last_back_ratio(),
@@ -273,6 +274,10 @@ pub(super) fn on_flip(ctx: &mut Ctx<'_>, at: MonotonicNanos) -> ActionOutcome {
     let ratio = target_group.range.clamp(wanted);
     ctx.state.zoom.flip_to(target_facing, ratio, at);
     publish_change(ctx, ZoomGesture::Discrete);
+    let next_fps = ctx.state.effective_video_fps();
+    if next_fps != prev_fps {
+        super::video::sync_manual_shutter_to_fps(ctx, next_fps);
+    }
     ActionOutcome::Applied
 }
 

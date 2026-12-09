@@ -21,6 +21,29 @@ pub enum ShutterLook {
     Busy,
     /// Недоступен: затвор притушен и **не срабатывает** (нажатие игнорируется).
     Disabled,
+    /// Режим `VIDEO` в покое: красный круг в кольце.
+    VideoReady,
+    /// Идёт запись видео: красный скруглённый квадрат «Стоп».
+    Recording,
+    /// Запись видео на паузе: красный скруглённый квадрат (чуть приглушён).
+    Paused,
+    /// Удержание QuickTake в `PHOTO`: красный диск в светлом кольце.
+    QuickTakeHolding,
+}
+
+impl ShutterLook {
+    /// Показывает ли затвор форму квадрата «Стоп» (запись или пауза).
+    pub const fn is_recording_square(self) -> bool {
+        matches!(self, Self::Recording | Self::Paused)
+    }
+
+    /// Показывает ли затвор красный цвет записи (в покое видео, записи, паузе или QuickTake).
+    pub const fn is_video_red(self) -> bool {
+        matches!(
+            self,
+            Self::VideoReady | Self::Recording | Self::Paused | Self::QuickTakeHolding
+        )
+    }
 }
 
 /// Срез состояния затвора для рисования и проверок.
@@ -29,8 +52,10 @@ pub struct ShutterSnapshot {
     pub look: ShutterLook,
     /// Сила нажатия 0..1 (анимированная): палец на кнопке или вид `Pressed`.
     pub press_amount: f32,
-    /// Масштаб белого диска: 1 в покое, `pressed_disc_scale` при полном нажатии.
+    /// Масштаб белого/красного центра: 1 в покое, `pressed_disc_scale` при полном нажатии.
     pub disc_scale: f64,
+    /// Доля морфа «круг → скруглённый квадрат записи» (`0.0` = круг, `1.0` = квадрат 36 pt).
+    pub record_morph: f32,
 }
 
 /// Затвор.
@@ -42,11 +67,15 @@ pub struct ShutterButton {
     springs: SpringSource,
     /// 0 — отпущен, 1 — нажат.
     press: SpringProgress,
+    /// 0 — круг, 1 — квадрат «Стоп» видеозаписи.
+    record_morph: SpringProgress,
 }
 
 impl ShutterButton {
     /// Пружина нажатия и отпускания: `.smooth` без перелёта.
     const PRESS_SPRING: MotionToken = MotionToken::Smooth;
+    /// Пружина морфа «круг ↔ квадрат записи»: без перелёта (`motion.md` 4.1).
+    const RECORD_MORPH_SPRING: MotionToken = MotionToken::CardMorph;
 
     /// Создать затвор с рамкой `frame` (pt) и начальным видом.
     pub fn new(
@@ -62,12 +91,18 @@ impl ShutterButton {
             springs.spring(Self::PRESS_SPRING)?,
             now,
         )?;
+        let record_morph = SpringProgress::at_rest(
+            if look.is_recording_square() { 1.0 } else { 0.0 },
+            springs.spring(Self::RECORD_MORPH_SPRING)?,
+            now,
+        )?;
         Ok(Self {
             tracker,
             look,
             pressed_disc_scale: environment.tokens.shutter.pressed_disc_scale,
             springs,
             press,
+            record_morph,
         })
     }
 
@@ -86,7 +121,8 @@ impl ShutterButton {
         if look == ShutterLook::Disabled {
             self.tracker.handle_press(GestureState::Cancelled, GestureData::None)?;
         }
-        self.sync_press_target(now)
+        self.sync_press_target(now)?;
+        self.sync_record_morph_target(now)
     }
 
     /// Событие распознавателя `Press` затвора. `time` — время события.
@@ -119,6 +155,16 @@ impl ShutterButton {
         Ok(())
     }
 
+    /// Цель морфа «круг ↔ квадрат записи».
+    fn sync_record_morph_target(&mut self, now: MonotonicNanos) -> Result<(), ShutterError> {
+        let target = if self.look.is_recording_square() { 1.0 } else { 0.0 };
+        if (self.record_morph.target() - target).abs() > f64::EPSILON {
+            let spring = self.springs.spring(Self::RECORD_MORPH_SPRING)?;
+            self.record_morph.retarget(spring, target, now)?;
+        }
+        Ok(())
+    }
+
     /// Reduce Motion включили или выключили на лету.
     pub fn set_motion(&mut self, motion: MotionPreference) {
         self.springs.set_motion(motion);
@@ -127,10 +173,12 @@ impl ShutterButton {
     /// Всё для рисования за один вызов.
     pub fn snapshot(&self, now: MonotonicNanos) -> ShutterSnapshot {
         let amount = self.press.value(now).clamp(0.0, 1.0);
+        let morph = self.record_morph.value(now).clamp(0.0, 1.0);
         ShutterSnapshot {
             look: self.look,
             press_amount: amount as f32,
             disc_scale: 1.0 + (self.pressed_disc_scale - 1.0) * amount,
+            record_morph: morph as f32,
         }
     }
 }

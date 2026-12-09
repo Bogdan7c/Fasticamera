@@ -109,6 +109,10 @@ impl SceneKit {
         Ok(self.scene.add_recognizer(node, spec, intent)?)
     }
 
+    pub(crate) fn remove_recognizer(&mut self, id: RecognizerId) -> Result<(), WidgetError> {
+        self.scene.remove_recognizer(id).map_err(element("распознаватель"))
+    }
+
     /// Показать узел (виден и ловит касания) или спрятать (не рисуется и не ловит касаний вместе с детьми).
     pub(crate) fn set_shown(&mut self, node: NodeId, shown: bool) -> Result<(), WidgetError> {
         let (visibility, policy) = if shown {

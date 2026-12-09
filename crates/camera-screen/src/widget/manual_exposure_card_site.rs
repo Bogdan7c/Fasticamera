@@ -66,6 +66,22 @@ impl ManualExposureCardSite {
         }
     }
 
+    /// Показывать ли в этой карточке ряд из 4 быстрых пресетов выдержки под FPS (`A3`).
+    pub(crate) fn variant_for(
+        &self,
+        state: &ScreenState,
+    ) -> super::manual_exposure_geometry::ManualExposureCardVariant {
+        match &self.home {
+            Home::Photo
+                if state.mode_behaviour().shutter_role == crate::mode_behaviour::ShutterRole::Video
+                    || state.shutter().is_video_active() =>
+            {
+                super::manual_exposure_geometry::ManualExposureCardVariant::VideoWithPresets
+            }
+            Home::Photo | Home::Section(_) => super::manual_exposure_geometry::ManualExposureCardVariant::Photo,
+        }
+    }
+
     pub(crate) fn button_id(&self, button: ManualExposureCardButton) -> ButtonId {
         match &self.home {
             Home::Section(_) => ButtonId::SectionManualExposure(button),

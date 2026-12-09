@@ -56,6 +56,7 @@ pub(crate) mod tool_card_styles;
 pub(crate) mod top_bar;
 pub(crate) mod transition_veil;
 pub(crate) mod unavailable_notice;
+pub(crate) mod video;
 pub(crate) mod white_attention;
 pub(crate) mod white_button;
 pub(crate) mod white_card;

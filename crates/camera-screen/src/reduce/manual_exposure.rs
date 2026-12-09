@@ -7,9 +7,11 @@ use shell_contract::haptics::HapticPattern;
 use super::Ctx;
 use super::menu::open_card_from_strip;
 use crate::effect::{Effect, ScreenCameraIntent};
+use crate::mode_behaviour::ShutterRole;
 use crate::outcome::{ActionOutcome, Rejection};
 use crate::state::PanelState;
 use crate::tools::ToolId;
+use crate::video::ShutterPreset;
 
 /// Открыта ли карточка «Выдержка + ISO» в текущем режиме (`PHOTO` или `CALIBRATE`).
 fn card_is_open(ctx: &Ctx<'_>) -> bool {
@@ -48,6 +50,7 @@ pub(super) fn on_button_long_pressed(ctx: &mut Ctx<'_>) -> ActionOutcome {
     {
         return ActionOutcome::Rejected(Rejection::PanelBlocksAction);
     }
+    ctx.state.video.shutter_preset_180_locked = false;
     ctx.emit(Effect::Camera(ScreenCameraIntent::AdjustExposure(
         ManualExposureAdjustment::ResetToAuto,
     )));
@@ -65,12 +68,35 @@ pub(super) fn on_shutter_dragged(ctx: &mut Ctx<'_>, requested: ExposureTime) -> 
     let Some(ranges) = ctx.state.facts.manual_exposure.supported_ranges() else {
         return ActionOutcome::Rejected(Rejection::ExposureUnsupported);
     };
+    ctx.state.video.shutter_preset_180_locked = false;
     let clamped = ranges.clamp_shutter(requested);
     ctx.emit(Effect::Camera(ScreenCameraIntent::AdjustExposure(
         ManualExposureAdjustment::Shutter {
             value: Control::Manual(clamped),
         },
     )));
+    ActionOutcome::Applied
+}
+
+/// Выбор быстрого чипа выдержки под текущий FPS в режиме `VIDEO` (`VD14`, решение `A3`).
+pub(super) fn on_preset_selected(ctx: &mut Ctx<'_>, preset: ShutterPreset) -> ActionOutcome {
+    if let Err(rejected) = require_open_card(ctx) {
+        return rejected;
+    }
+    if ctx.state.mode_behaviour().shutter_role != ShutterRole::Video && !ctx.state.shutter.is_video_active() {
+        return ActionOutcome::Rejected(Rejection::NotAvailableInMode);
+    }
+    let Some(ranges) = ctx.state.facts.manual_exposure.supported_ranges() else {
+        return ActionOutcome::Rejected(Rejection::ExposureUnsupported);
+    };
+    ctx.state.video.shutter_preset_180_locked = preset.is_180_degree;
+    let clamped = ranges.clamp_shutter(preset.exposure);
+    ctx.emit(Effect::Camera(ScreenCameraIntent::AdjustExposure(
+        ManualExposureAdjustment::Shutter {
+            value: Control::Manual(clamped),
+        },
+    )));
+    ctx.emit(Effect::Haptic(HapticPattern::SelectionTick));
     ActionOutcome::Applied
 }
 
@@ -97,6 +123,7 @@ pub(super) fn on_shutter_auto_tapped(ctx: &mut Ctx<'_>) -> ActionOutcome {
     if let Err(rejected) = require_open_card(ctx) {
         return rejected;
     }
+    ctx.state.video.shutter_preset_180_locked = false;
     ctx.emit(Effect::Camera(ScreenCameraIntent::AdjustExposure(
         ManualExposureAdjustment::Shutter { value: Control::Auto },
     )));

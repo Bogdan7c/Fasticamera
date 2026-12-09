@@ -31,6 +31,10 @@ pub struct ColorTokens {
     pub selected_label: DisplayColor,
     /// Выбранная подпись и значение зума. `[measured: R00 t=88.5–100]` #FFCE00 (золотистый, не лимонный).
     pub zoom_selected: DisplayColor,
+    /// Красный диск / квадрат записи видеозатвора и таймера. `[measured: R00 t=2.0]` #FE2F33.
+    pub record_red: DisplayColor,
+    /// Предупреждающий красный (отсутствие USB OTG / критически мало места). `[estimate]` #FF3B30.
+    pub warning_red: DisplayColor,
 }
 
 impl Default for ColorTokens {
@@ -44,6 +48,8 @@ impl Default for ColorTokens {
             scrim: DisplayColor::BLACK.with_alpha(0.4),
             selected_label: DisplayColor::rgb(1.0, 0.8, 0.0),
             zoom_selected: DisplayColor::rgb(1.0, 206.0 / 255.0, 0.0),
+            record_red: DisplayColor::rgb(254.0 / 255.0, 47.0 / 255.0, 51.0 / 255.0),
+            warning_red: DisplayColor::rgb(1.0, 59.0 / 255.0, 48.0 / 255.0),
         }
     }
 }
@@ -60,6 +66,8 @@ impl ColorTokens {
             ("scrim", self.scrim),
             ("selected_label", self.selected_label),
             ("zoom_selected", self.zoom_selected),
+            ("record_red", self.record_red),
+            ("warning_red", self.warning_red),
         ];
         for (name, color) in colors {
             if !color.is_valid() {

@@ -81,7 +81,13 @@ impl TopBarWidget {
     }
 
     pub(crate) fn sync(&mut self, kit: &mut SceneKit, ctx: &Ctx<'_>) -> Result<(), WidgetError> {
-        let tools = ctx.state.visible_strip_tools();
+        let hide_photo_strip = ctx.state.mode_behaviour().shutter_role == crate::mode_behaviour::ShutterRole::Video
+            || ctx.state.shutter().is_video_active();
+        let tools = if hide_photo_strip {
+            Vec::new()
+        } else {
+            ctx.state.visible_strip_tools()
+        };
         if tools.len() > self.slots.len() {
             return Err(WidgetError::Inconsistent(format!(
                 "значков над кадром {}, слотов {}",
@@ -191,7 +197,7 @@ impl TopBarWidget {
                         centered_text(unit, line_at(strip.ev_unit_offset_pt), color, opacity),
                     );
                 }
-                // В ряд над кадром другие инструменты не пускает `ToolSet::new`.
+                // В ряд над кадром в PHOTO эти инструменты не попадают.
                 ToolId::White
                 | ToolId::ManualExposure
                 | ToolId::Aspect
@@ -200,6 +206,10 @@ impl TopBarWidget {
                 | ToolId::Live
                 | ToolId::Styles
                 | ToolId::Night
+                | ToolId::Torch
+                | ToolId::DualCam
+                | ToolId::Stabilization
+                | ToolId::ViewAssist
                 | ToolId::Settings => {
                     return Err(WidgetError::Inconsistent(format!(
                         "{tool:?} не может быть значком над кадром"

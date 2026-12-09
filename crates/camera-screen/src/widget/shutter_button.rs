@@ -9,9 +9,10 @@
 //! `Activated`.
 
 use ui_core::geometry::Rect;
-use ui_core::gesture::{GestureEvent, PressSpec, RecognizerSpec, TapSpec};
+use ui_core::gesture::{GestureEvent, LongPressSpec, PressSpec, RecognizerId, RecognizerSpec, TapSpec};
 use ui_core::id::NodeId;
 use ui_kit::button::PressOutcome;
+use ui_kit::pan::PanUpdate;
 use ui_kit::shutter::{ShutterButton, ShutterLook};
 use ui_kit::view::shutter_items;
 
@@ -22,7 +23,9 @@ use super::layers::{DrawLayers, Layer, VisualIndex};
 use super::shutter_row::ShutterRowPose;
 use super::{Ctx, Outputs};
 use crate::action::ScreenAction;
+use crate::mode_behaviour::ShutterRole;
 use crate::shutter::ShutterState;
+use crate::video::QuickTakePhase;
 
 /// Ниже этой прозрачности затвор в список не попадает (полностью ушёл под шторку).
 const INVISIBLE_BELOW: f32 = 0.004;
@@ -30,6 +33,8 @@ const INVISIBLE_BELOW: f32 = 0.004;
 pub(crate) struct ShutterWidget {
     node: NodeId,
     button: ShutterButton,
+    /// Распознаватель QuickTake (живёт в режиме `PHOTO`, в `VIDEO` снимается).
+    quicktake_recognizer: Option<RecognizerId>,
     /// Видимость и подъём: общие с кнопкой белого (`shutter_row.rs`).
     pose: ShutterRowPose,
     /// Рамка раскладки (без сдвига): от неё считается рамка трекера нажатия.
@@ -50,14 +55,33 @@ impl ShutterWidget {
             RecognizerSpec::Press(PressSpec::default()),
             ScreenGesture::Press(ButtonId::Shutter),
         )?;
+        let quicktake_recognizer = if ctx.state.mode_behaviour().shutter_role == ShutterRole::Photo {
+            Some(Self::attach_quicktake(kit, ctx, node)?)
+        } else {
+            None
+        };
         let environment = ctx.environment(frame.size.height);
         let button = ShutterButton::new(frame, ShutterLook::Ready, &environment, ctx.now).map_err(element("затвор"))?;
         Ok(Self {
             node,
             button,
+            quicktake_recognizer,
             pose: ShutterRowPose::default(),
             base_frame: frame,
         })
+    }
+
+    fn attach_quicktake(kit: &mut SceneKit, ctx: &Ctx<'_>, node: NodeId) -> Result<RecognizerId, WidgetError> {
+        let video = &ctx.geometry.config().video;
+        kit.add_recognizer(
+            node,
+            RecognizerSpec::LongPress(LongPressSpec {
+                min_duration_ms: video.quicktake_hold_duration_ms,
+                allowable_movement_pt: video.quicktake_allowable_movement_pt,
+                ..LongPressSpec::default()
+            }),
+            ScreenGesture::ShutterQuickTake,
+        )
     }
 
     pub(crate) fn handle_gesture(
@@ -65,30 +89,88 @@ impl ShutterWidget {
         event: &GestureEvent<ScreenGesture>,
         out: &mut Outputs,
     ) -> Result<bool, WidgetError> {
-        if event.intent != ScreenGesture::Press(ButtonId::Shutter) {
-            return Ok(false);
+        match event.intent {
+            ScreenGesture::Press(ButtonId::Shutter) => {
+                let outcome = self
+                    .button
+                    .handle_press(event.state, event.data, event.time)
+                    .map_err(element("затвор"))?;
+                if outcome == PressOutcome::Activated {
+                    out.actions.push(ScreenAction::ShutterTapped { at: event.time });
+                }
+                Ok(true)
+            }
+            ScreenGesture::ShutterQuickTake => {
+                let Some(update) = PanUpdate::from_long_press(event.state, event.data).map_err(element("QuickTake"))?
+                else {
+                    return Ok(true);
+                };
+                match update {
+                    PanUpdate::Began { translation } => {
+                        out.actions.push(ScreenAction::QuickTakeBegan { at: event.time });
+                        let dx = translation.from_recognition.dx;
+                        if dx > 0.0 {
+                            out.actions.push(ScreenAction::QuickTakeDragged {
+                                delta_x_pt: dx,
+                                at: event.time,
+                            });
+                        }
+                    }
+                    PanUpdate::Changed { translation } => {
+                        out.actions.push(ScreenAction::QuickTakeDragged {
+                            delta_x_pt: translation.from_recognition.dx,
+                            at: event.time,
+                        });
+                    }
+                    PanUpdate::Ended { .. } => {
+                        out.actions.push(ScreenAction::QuickTakeEnded { at: event.time });
+                    }
+                    PanUpdate::Cancelled => {
+                        out.actions.push(ScreenAction::QuickTakeCancelled);
+                    }
+                }
+                Ok(true)
+            }
+            _ => Ok(false),
         }
-        let outcome = self
-            .button
-            .handle_press(event.state, event.data, event.time)
-            .map_err(element("затвор"))?;
-        if outcome == PressOutcome::Activated {
-            out.actions.push(ScreenAction::ShutterTapped { at: event.time });
-        }
-        Ok(true)
     }
 
     fn look_for(ctx: &Ctx<'_>) -> ShutterLook {
         if ctx.state.is_camera_unavailable() {
             return ShutterLook::Disabled;
         }
+        if matches!(ctx.state.video().quicktake(), QuickTakePhase::HoldingTouch { .. }) {
+            return ShutterLook::QuickTakeHolding;
+        }
         match ctx.state.shutter() {
-            ShutterState::Idle | ShutterState::Countdown { .. } => ShutterLook::Ready,
-            _ => ShutterLook::Busy,
+            ShutterState::Idle | ShutterState::Countdown { .. } => {
+                if ctx.state.mode_behaviour().shutter_role == ShutterRole::Video {
+                    ShutterLook::VideoReady
+                } else {
+                    ShutterLook::Ready
+                }
+            }
+            ShutterState::Paused { .. } => ShutterLook::Paused,
+            ShutterState::Recording { .. } | ShutterState::RecordingLocked { .. } => ShutterLook::Recording,
+            ShutterState::Capturing { .. } | ShutterState::CapturingLong { .. } | ShutterState::Burst { .. } => {
+                ShutterLook::Busy
+            }
         }
     }
 
     pub(crate) fn sync(&mut self, kit: &mut SceneKit, ctx: &Ctx<'_>) -> Result<(), WidgetError> {
+        let want_quicktake =
+            ctx.state.mode_behaviour().shutter_role == ShutterRole::Photo || ctx.state.video().quicktake().is_active();
+        match (want_quicktake, self.quicktake_recognizer) {
+            (true, None) => {
+                self.quicktake_recognizer = Some(Self::attach_quicktake(kit, ctx, self.node)?);
+            }
+            (false, Some(id)) => {
+                kit.remove_recognizer(id)?;
+                self.quicktake_recognizer = None;
+            }
+            _ => {}
+        }
         self.button
             .set_look(Self::look_for(ctx), ctx.now)
             .map_err(element("затвор"))?;

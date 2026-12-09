@@ -60,6 +60,8 @@ fn apply_not_live(ctx: &mut Ctx<'_>) {
     shutter::cancel_countdown(ctx.state);
     // Идущий снимок без камеры не завершится: итог уже не придёт, затвор нельзя оставлять занятым.
     shutter::abandon_capture_if_waiting(ctx);
+    // Видеозапись тоже не может продолжаться без живой камеры: останавливаем с явной причиной.
+    super::video::abort_on_camera_lost(ctx);
 }
 
 fn apply_live_facts(ctx: &mut Ctx<'_>, facts: &CameraFacts) {

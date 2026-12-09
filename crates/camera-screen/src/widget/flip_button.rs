@@ -10,9 +10,9 @@ use ui_draw::color::DisplayColor;
 use ui_draw::draw_list::{DrawItem, ShapeItem};
 use ui_draw::icons::IconId;
 use ui_draw::shape::ShapeGeometry;
+use ui_kit::tokens::MotionToken;
 use ui_kit::view::{centered_icon, opacity_of_placement};
 
-use super::bottom_row::BottomRowFade;
 use super::button::{ButtonEvent, PressButton};
 use super::error::WidgetError;
 use super::intent::{ButtonId, ScreenGesture};
@@ -21,9 +21,11 @@ use super::layers::{DrawLayers, Layer, VisualIndex};
 use super::{Ctx, Outputs};
 use crate::action::ScreenAction;
 
+const FLIP_FADE_MOTION: MotionToken = MotionToken::CardAppear;
+
 pub(crate) struct FlipButtonWidget {
     button: PressButton,
-    fade: BottomRowFade,
+    hidden: Option<bool>,
 }
 
 impl FlipButtonWidget {
@@ -32,14 +34,23 @@ impl FlipButtonWidget {
         let node = kit.add_node(parent, "flip_button", frame, ctx.geometry.screen())?;
         Ok(Self {
             button: PressButton::attach(kit, ButtonId::FlipCamera, node, frame, ctx)?,
-            fade: BottomRowFade::default(),
+            hidden: None,
         })
     }
 
     pub(crate) fn sync(&mut self, kit: &mut SceneKit, ctx: &Ctx<'_>) -> Result<(), WidgetError> {
-        let row_shown = self.fade.sync(kit, ctx, self.button.node())?;
-        // Без камеры другого направления кнопки нет совсем: ни пикселей, ни зоны касания.
-        kit.set_interactive(self.button.node(), row_shown && ctx.state.can_flip_camera())
+        let hidden = ctx.state.is_flip_button_hidden();
+        if self.hidden != Some(hidden) {
+            self.hidden = Some(hidden);
+            kit.fade_to(
+                self.button.node(),
+                if hidden { 0.0 } else { 1.0 },
+                ctx.spring(FLIP_FADE_MOTION)?,
+                ctx.now,
+            )?;
+        }
+        // Во время активной записи кнопка переворота остаётся на месте и принимает касания (VD16/A4).
+        kit.set_interactive(self.button.node(), !hidden)
     }
 
     pub(crate) fn handle_gesture(

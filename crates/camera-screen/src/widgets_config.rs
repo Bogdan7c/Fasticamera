@@ -9,6 +9,7 @@ use thiserror::Error;
 use ui_draw::color::DisplayColor;
 
 use crate::manual_exposure_layout::ManualExposureCardLayout;
+use crate::video::layout::{VideoUiLayout, VideoUiLayoutError};
 use crate::white_button_layout::WhiteButtonLayout;
 use crate::white_layout::WhiteCardLayout;
 
@@ -39,6 +40,9 @@ pub enum WidgetConfigError {
     /// Раскладка карточки выдержки и ISO (сессия 08e).
     #[error("карточка выдержки и ISO: {0}")]
     ManualExposureCard(#[from] crate::manual_exposure_layout::ManualExposureLayoutError),
+    /// Раскладка видеорежима и QuickTake (сессия 10).
+    #[error("видеорежим: {0}")]
+    VideoLayout(#[from] VideoUiLayoutError),
 }
 
 /// Ряд значков над кадром.
@@ -412,6 +416,8 @@ pub struct WidgetLayoutConfig {
     pub white_button: WhiteButtonLayout,
     /// Карточка ручной выдержки и ISO (`manual_exposure_layout.rs`, 08e).
     pub manual_exposure_card: ManualExposureCardLayout,
+    /// Элементы режима `VIDEO` и `QuickTake` (`video/layout.rs`, сессия 10).
+    pub video: VideoUiLayout,
     pub focus: FocusLayout,
     pub overlay: OverlayLayout,
     /// Ёмкость очереди эффектов до опустошения приложением. `[estimate]` 64: за кадр экран выдаёт единицы
@@ -436,6 +442,7 @@ impl Default for WidgetLayoutConfig {
             white_card: WhiteCardLayout::default(),
             white_button: WhiteButtonLayout::default(),
             manual_exposure_card: ManualExposureCardLayout::default(),
+            video: VideoUiLayout::default(),
             focus: FocusLayout::default(),
             overlay: OverlayLayout::default(),
             effect_queue_capacity: 64,
@@ -607,6 +614,7 @@ impl WidgetLayoutConfig {
         self.white_card.validate(card)?;
         self.white_button.validate()?;
         self.manual_exposure_card.validate(card)?;
+        self.video.validate(bottom, card)?;
         positive("stage_rebuild_backoff_ms", self.stage_rebuild_backoff_ms)?;
         if !strip.raw_strike_angle_rad.is_finite() {
             return Err(WidgetConfigError::NotFinite {

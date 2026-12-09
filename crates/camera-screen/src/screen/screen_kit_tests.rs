@@ -274,13 +274,18 @@ fn selected_mode_label_uses_the_selected_label_color() {
     let mut rig = Rig::new();
     let colors = UiKitTokens::default().colors;
     let capsule_y_px = 2269.0;
-    let label = rig
+    let labels: Vec<_> = rig
         .frame()
         .leaf_items()
-        .find_map(|item| match item {
+        .filter_map(|item| match item {
             DrawItem::Text(text) if near(text.transform.ty, capsule_y_px, 20.0) => Some(text.clone()),
             _ => None,
         })
-        .expect("подпись PHOTO в капсуле");
-    assert_eq!(label.color, colors.selected_label, "выбранная подпись карусели жёлтая");
+        .collect();
+    assert_eq!(labels.len(), 3, "в капсуле три режима: VIDEO, PHOTO, CALIBRATE");
+    assert_eq!(labels[0].color, colors.text_muted, "VIDEO не выбран");
+    assert_eq!(
+        labels[1].color, colors.selected_label,
+        "выбранная подпись PHOTO в капсуле жёлтая"
+    );
 }

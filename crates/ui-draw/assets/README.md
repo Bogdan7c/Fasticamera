@@ -52,11 +52,17 @@ Display. Оба начертания используют один `opsz` — р
 | `icons/phosphor/caret-right.svg` | там же (`chevron_right` — «›» в строке списка, сессия 16) | `e6dec01e074807965b7f3146b976a9b5e82c31d9c2c88aeb52e77cc2ab16c1d7` |
 | `icons/phosphor/caret-left.svg` | там же (`chevron_left` — «назад» в шапке страницы, сессия 16) | `623bf248fe21a8170344e168aaac2e174119cea5d7c5d0fb0dc84f581009475f` |
 | `icons/phosphor/check.svg` | там же (`check` — галочка выбранного варианта, сессия 16) | `cbb89a8c42f283d4f846eb935e05d88c1be04462f16480e068c0f82b9ce40b12` |
+| `icons/own/pause.svg` | **Своя** (лицензия проекта), нарисована в видео-сессии 10 (`pause` — кнопка паузы записи) | `e3cc9a717686c7ab0f17bd4ecd192e4ed810517b2de4ee8eb4fdd40e4fefd866` |
+| `icons/own/play.svg` | **Своя** (лицензия проекта), нарисована в видео-сессии 10 (`play` — продолжить запись после паузы) | `57dfbfe55a86efd81b785fd794519edd043ddc17fa2179954490156f11128fca` |
+| `icons/own/lock.svg` | **Своя** (лицензия проекта), нарисована в видео-сессии 10 (`lock` — замок фиксации QuickTake) | `f740b40d0f6b1adafb737a69cb9f2b317b81c7df94e6b620245773d1da64cc5a` |
+| `icons/own/dual-cam.svg` | **Своя** (лицензия проекта), нарисована в видео-сессии 10 (`dual_cam` — кнопка и статус Dual-Cam PiP) | `bf1c96fff915e9e4a75bf751943e8c8f9ac579842644d3e30a809dfb9efd7d71` |
+| `icons/own/stabilization.svg` | **Своя** (лицензия проекта), нарисована в видео-сессии 10 (`stabilization` — стабилизация видео) | `b13e15c178e7ec98e5c3870a0e43db6bc1798f16a4d4582574168d7fcc5d00f8` |
+| `icons/own/view-assist.svg` | **Своя** (лицензия проекта), нарисована в видео-сессии 10 (`view_assist` — View Assist для LOG) | `b784fd613e0a1fce5430eea38c988f089e343f9588494c061f5b39bf6b919f4c` |
 | `icons/lucide/LICENSE` | ISC, Copyright 2026 Lucide Icons and Contributors | `b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57` |
 
 Phosphor — иконки-заливки (`kind: fill`, ненулевая обмотка), Lucide — иконка-контур (`kind: stroke`,
 ширина штриха 2 единицы viewBox 24 — доказывает путь «расстояние до средней линии минус полуширина»).
-Набор из 25 иконок (21 + `gear`, `chevron_right`, `chevron_left`, `check` сессии 16). Панель белого (план `user/white-balance`, сессия 02) добавила шесть: `device_mobile`, `sun`, `cloud`, `tree`, `lightbulb`, `house` — SVG Phosphor `regular` того же закреплённого коммита. `sun` — второй идентификатор на тот же файл `sun.svg`, что и `exposure`: «Солнце» кнопок света и значок Exposure могут разойтись без правки друг друга; цена — одна лишняя ячейка атласа. Первые 14: 6 стартовых плюс 6 для экрана камеры v1 (сессия 12: `timer`, `aspect_ratio`, `close`, `reset`, `controls_menu` взяты как есть из закреплённых коммитов; `level` — своя, см. таблицу; 13-я — своя `zoom_marker_triangle`, сессия 13; 14-я — `flash_auto` (`lightning-a`), сессия 14d). `RAW` — подписью, шестерёнка настроек — сессия 16.
+Набор из 31 иконки (25 + 6 собственных видео-иконок `pause`, `play`, `lock`, `dual_cam`, `stabilization`, `view_assist` в сессии 10 плана `video`). Панель белого (план `user/white-balance`, сессия 02) добавила шесть: `device_mobile`, `sun`, `cloud`, `tree`, `lightbulb`, `house` — SVG Phosphor `regular` того же закреплённого коммита. `sun` — второй идентификатор на тот же файл `sun.svg`, что и `exposure`: «Солнце» кнопок света и значок Exposure могут разойтись без правки друг друга; цена — одна лишняя ячейка атласа. Первые 14: 6 стартовых плюс 6 для экрана камеры v1 (сессия 12: `timer`, `aspect_ratio`, `close`, `reset`, `controls_menu` взяты как есть из закреплённых коммитов; `level` — своя, см. таблицу; 13-я — своя `zoom_marker_triangle`, сессия 13; 14-я — `flash_auto` (`lightning-a`), сессия 14d). `RAW` — подписью, шестерёнка настроек — сессия 16.
 
 ## Манифест `bake.json`
 

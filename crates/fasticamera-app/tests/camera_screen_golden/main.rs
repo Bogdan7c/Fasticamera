@@ -30,6 +30,7 @@ mod render_rig;
 mod settings_page_goldens;
 mod states;
 mod thumbnail_goldens;
+mod video_goldens;
 mod white_goldens;
 mod zoom_goldens;
 mod zoom_states;

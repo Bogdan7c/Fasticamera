@@ -6,6 +6,7 @@ use shell_contract::clock::MonotonicNanos;
 use crate::app_settings::SettingsCounters;
 use crate::camera_exposure_hold::ExposureHoldCounters;
 use crate::camera_manual_exposure_effects::ManualExposureIntentCounters;
+use crate::camera_screen_video::VideoIntentCounters;
 use crate::camera_white_effects::WhiteIntentCounters;
 use crate::camera_white_hold::WhiteHoldCounters;
 use crate::look_effects::LookCounters;
@@ -182,4 +183,6 @@ pub struct EffectCounters {
     pub exposure_hold: ExposureHoldCounters,
     /// Настройки пользователя (16): изменения, память съёмки, доставка значений получателям (`app_settings`).
     pub settings: SettingsCounters,
+    /// Видеорежим и `QuickTake` (сессия 10).
+    pub video: VideoIntentCounters,
 }

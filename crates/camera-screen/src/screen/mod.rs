@@ -750,6 +750,9 @@ mod screen_text_cache_tests;
 #[path = "screen_thumbnail_tests.rs"]
 mod screen_thumbnail_tests;
 #[cfg(test)]
+#[path = "screen_video_tests.rs"]
+mod screen_video_tests;
+#[cfg(test)]
 #[path = "screen_white_auto_tests.rs"]
 mod screen_white_auto_tests;
 #[cfg(test)]

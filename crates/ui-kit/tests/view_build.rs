@@ -513,6 +513,55 @@ fn disabled_and_busy_shutter_dim_by_tokens() {
     assert_close(disc, tokens.shutter.busy_disc_opacity as f32, "диск занятого");
 }
 
+#[test]
+fn video_shutter_draws_red_disc_in_idle_and_rounded_square_when_recording() {
+    let tokens = tokens();
+    let node = placement(Point::new(220.0, 801.9), 80.1, 80.1);
+    let frame = Rect::centered_at(Point::new(220.0, 801.9), Size::new(80.1, 80.1));
+    let mut shutter = ShutterButton::new(
+        frame,
+        ShutterLook::VideoReady,
+        &env(&tokens, MotionPreference::Full),
+        ms(0),
+    )
+    .unwrap();
+    let idle_items = shutter_items(
+        &node,
+        &shutter.snapshot(ms(0)),
+        &tokens.glass.button.press,
+        scale(),
+        &tokens.shutter,
+        &tokens.colors,
+    )
+    .unwrap();
+    let [_, DrawItem::Shape(idle_disc)] = idle_items.as_slice() else {
+        panic!()
+    };
+    assert!(matches!(idle_disc.geometry, ShapeGeometry::Circle { .. }));
+    assert_eq!(idle_disc.fill, tokens.colors.record_red);
+
+    shutter.set_look(ShutterLook::Recording, ms(0)).unwrap();
+    let rec_items = shutter_items(
+        &node,
+        &shutter.snapshot(ms(1500)),
+        &tokens.glass.button.press,
+        scale(),
+        &tokens.shutter,
+        &tokens.colors,
+    )
+    .unwrap();
+    let [_, DrawItem::Shape(rec_square)] = rec_items.as_slice() else {
+        panic!()
+    };
+    let ShapeGeometry::RoundedRect { size, corner } = rec_square.geometry else {
+        panic!("ожидался скруглённый квадрат записи: {:?}", rec_square.geometry)
+    };
+    assert_close(size.width, 36.0 * SCALE, "сторона квадрата записи");
+    assert_close(size.height, 36.0 * SCALE, "высота квадрата записи");
+    assert_close(corner.radius_px, 8.0 * SCALE, "радиус квадрата записи");
+    assert_eq!(rec_square.fill, tokens.colors.record_red);
+}
+
 // ---------- K7: панель ----------
 
 #[test]

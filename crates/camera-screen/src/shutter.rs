@@ -50,6 +50,11 @@ pub enum ShutterState {
     Recording { since: MonotonicNanos },
     /// Задел: запись на замке (без пальца).
     RecordingLocked { since: MonotonicNanos },
+    /// Запись видео на паузе (`since` — момент постановки на паузу, накоплено микросекунд до неё).
+    Paused {
+        since: MonotonicNanos,
+        elapsed_before_pause_us: u64,
+    },
 }
 
 impl ShutterState {
@@ -65,6 +70,15 @@ impl ShutterState {
                 | ShutterState::Burst { .. }
                 | ShutterState::Recording { .. }
                 | ShutterState::RecordingLocked { .. }
+                | ShutterState::Paused { .. }
+        )
+    }
+
+    /// Идёт ли сейчас видеозапись (активна, на паузе или на замке QuickTake).
+    pub fn is_video_active(self) -> bool {
+        matches!(
+            self,
+            ShutterState::Recording { .. } | ShutterState::Paused { .. } | ShutterState::RecordingLocked { .. }
         )
     }
 

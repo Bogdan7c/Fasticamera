@@ -146,6 +146,16 @@ impl SettingsRuntime {
         self.pause.acknowledged()
     }
 
+    /// Действующие пользовательские настройки видеорежима (из текущего снимка `SettingsStore`).
+    pub fn video_settings(&self) -> settings_contract::VideoSettings {
+        self.store.snapshot().settings.video.clone()
+    }
+
+    /// Формат фото по настройкам пользователя (`HEIF` / `JPEG`).
+    pub fn photo_format(&self) -> settings_contract::PhotoFormat {
+        self.store.snapshot().settings.photo.format
+    }
+
     /// Каждый кадр UI: доносит текущие значения до получателей и возвращает действия экрану.
     ///
     /// Порядок действий экрану: сначала факты (снимок настроек), затем один раз запомненная съёмка — экран

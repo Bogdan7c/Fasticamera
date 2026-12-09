@@ -352,7 +352,7 @@ impl ToolCardWidget {
         event: ExtraHeightEvent,
     ) -> Result<(), WidgetError> {
         if let Some(tool) = open_card_tool(ctx.state) {
-            let desired_pt = ctx.geometry.card_extra_height_pt(Some(tool));
+            let desired_pt = ctx.geometry.card_extra_height_for_state(ctx.state, Some(tool));
             let changed = desired_pt.to_bits() != self.extra_target_pt.to_bits();
             self.extra_target_pt = desired_pt;
             if event == ExtraHeightEvent::JustOpened || (changed && ctx.motion == MotionPreference::Reduced) {
@@ -398,6 +398,10 @@ impl ToolCardWidget {
         } else {
             String::new()
         };
+        let is_video_snapshot_tool = matches!(
+            tool,
+            ToolId::Torch | ToolId::DualCam | ToolId::Stabilization | ToolId::ViewAssist
+        );
         let (value, value_source) = match self.shown.take() {
             Some(previous)
                 if tool == ToolId::Styles && previous.tool == tool && previous.value_source == value_source =>
@@ -405,7 +409,9 @@ impl ToolCardWidget {
                 (previous.value, value_source)
             }
             _ if tool == ToolId::Styles => (displayable_text(ctx, &value_source), value_source),
-            Some(previous) if previous.value_key == value_key => (previous.value, value_source),
+            Some(previous) if !is_video_snapshot_tool && previous.value_key == value_key => {
+                (previous.value, value_source)
+            }
             _ => (card_value(ctx.state, ctx.config, tool), value_source),
         };
         self.shown = Some(ShownCard {

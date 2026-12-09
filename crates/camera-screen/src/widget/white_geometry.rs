@@ -104,14 +104,43 @@ impl ScreenGeometry {
         }
     }
 
-    /// На сколько pt поднят ряд затвора над своим обычным местом, пока открыта карточка `tool`:
-    /// обычные 100 pt, у белой карточки ещё `raised_shutter_extra_pt`, у выдержки/ISO — своя надбавка.
+    /// То же с учётом видеорежима: для карточки выдержки добавляется строка пресетов `+44 pt`.
+    pub(crate) fn card_extra_height_for_state(&self, state: &crate::state::ScreenState, tool: Option<ToolId>) -> f64 {
+        let base = self.card_extra_height_pt(tool);
+        if tool == Some(ToolId::ManualExposure)
+            && (state.mode_behaviour().shutter_role == crate::mode_behaviour::ShutterRole::Video
+                || state.shutter().is_video_active())
+        {
+            base + self.config().video.manual_presets_extra_height_pt
+        } else {
+            base
+        }
+    }
+
+    /// На сколько pt поднят ряд затвора над своим обычным местом, пока открыта карточка `tool`.
     pub(crate) fn raised_shutter_offset_pt(&self, tool: Option<ToolId>) -> f64 {
         let base = self.config().card.raised_shutter_offset_pt;
         match tool {
             Some(ToolId::White) => base + self.config().white_card.raised_shutter_extra_pt,
             Some(ToolId::ManualExposure) => base + self.config().manual_exposure_card.raised_shutter_extra_pt,
             _ => base,
+        }
+    }
+
+    /// То же с учётом видеорежима (подъём над рядом 4 чипов выдержки).
+    pub(crate) fn raised_shutter_offset_for_state(
+        &self,
+        state: &crate::state::ScreenState,
+        tool: Option<ToolId>,
+    ) -> f64 {
+        let base = self.raised_shutter_offset_pt(tool);
+        if tool == Some(ToolId::ManualExposure)
+            && (state.mode_behaviour().shutter_role == crate::mode_behaviour::ShutterRole::Video
+                || state.shutter().is_video_active())
+        {
+            base + self.config().video.manual_presets_extra_height_pt
+        } else {
+            base
         }
     }
 }

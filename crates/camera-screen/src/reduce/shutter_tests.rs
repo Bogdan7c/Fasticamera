@@ -173,7 +173,6 @@ fn future_shutter_states_refuse_new_shots_too() {
             shots_taken: 3,
         },
         ShutterState::Recording { since: at_ms(0) },
-        ShutterState::RecordingLocked { since: at_ms(0) },
     ] {
         let mut screen = Screen::ready();
         screen.state.shutter = busy;
@@ -185,6 +184,13 @@ fn future_shutter_states_refuse_new_shots_too() {
         );
         assert_eq!(screen.state.shutter(), busy);
     }
+
+    // Зафиксированный QuickTake в PHOTO (`RecordingLocked`) останавливается повторным тапом по затвору.
+    let mut screen = Screen::ready();
+    screen.state.shutter = ShutterState::RecordingLocked { since: at_ms(0) };
+    let stop = screen.step(ScreenAction::ShutterTapped { at: at_ms(500) });
+    assert_eq!(stop.outcome, ActionOutcome::Applied);
+    assert_eq!(screen.state.shutter(), ShutterState::Idle);
 }
 
 #[test]
@@ -297,18 +303,38 @@ fn on_screen_shutter_is_refused_while_the_menu_is_open_but_volume_key_shoots() {
 }
 
 #[test]
-fn volume_key_release_and_autorepeat_do_nothing() {
+fn volume_key_release_when_idle_does_nothing_and_repeat_drives_quicktake_in_photo() {
     let mut screen = Screen::ready();
-    for phase in [KeyPhase::Released, KeyPhase::Repeated] {
-        let before = screen.state.clone();
-        let transition = screen.step(ScreenAction::VolumeKey { phase, at: at_ms(0) });
-        assert_eq!(
-            transition.outcome,
-            ActionOutcome::NoChange(NoChangeReason::KeyHoldNotSupported)
-        );
-        assert!(transition.effects.is_empty());
-        assert_eq!(screen.state.shutter(), before.shutter());
-    }
+    let before = screen.state.clone();
+    let release_idle = screen.step(ScreenAction::VolumeKey {
+        phase: KeyPhase::Released,
+        at: at_ms(0),
+    });
+    assert_eq!(
+        release_idle.outcome,
+        ActionOutcome::NoChange(NoChangeReason::KeyHoldNotSupported)
+    );
+    assert!(release_idle.effects.is_empty());
+    assert_eq!(screen.state.shutter(), before.shutter());
+
+    let repeat = screen.step(ScreenAction::VolumeKey {
+        phase: KeyPhase::Repeated,
+        at: at_ms(10),
+    });
+    assert_eq!(repeat.outcome, ActionOutcome::Applied);
+    assert!(matches!(screen.state.shutter(), ShutterState::Recording { .. }));
+    assert_eq!(
+        screen.state.video().quicktake(),
+        crate::QuickTakePhase::HoldingVolumeKey { started_at: at_ms(10) }
+    );
+
+    let release_hold = screen.step(ScreenAction::VolumeKey {
+        phase: KeyPhase::Released,
+        at: at_ms(500),
+    });
+    assert_eq!(release_hold.outcome, ActionOutcome::Applied);
+    assert_eq!(screen.state.shutter(), ShutterState::Idle);
+    assert_eq!(screen.state.video().quicktake(), crate::QuickTakePhase::Inactive);
 }
 
 #[test]

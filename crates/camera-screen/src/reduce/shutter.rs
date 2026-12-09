@@ -8,11 +8,12 @@ use super::Ctx;
 use crate::action::KeyPhase;
 use crate::effect::Effect;
 use crate::facts::CameraPresence;
-use crate::mode_behaviour::VolumeKeyRole;
+use crate::mode_behaviour::{ShutterRole, VolumeKeyRole};
 use crate::outcome::{ActionOutcome, NoChangeReason, Rejection};
 use crate::shutter::{CaptureOutcome, ShotRequest, ShotRequestId, ShutterState};
 use crate::state::{ScreenState, ShutterVisibility};
 use crate::time::{deadline_after, deadline_after_seconds, has_reached};
+use video_contract::VideoStopReason;
 
 /// Кто нажал затвор. Отличается одним: кнопку на экране закрывает шторка меню, клавишу — нет (решение 94).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,21 +27,23 @@ pub(super) fn on_shutter_button(ctx: &mut Ctx<'_>, at: MonotonicNanos) -> Action
     press(ctx, ShutterSource::OnScreenButton, at)
 }
 
-/// Клавиша громкости: снимает и при открытом меню; отпускание и автоповтор — без действия
-/// (место под удержание: QuickTake, серия).
+/// Клавиша громкости: снимает в PHOTO, запускает QuickTake при удержании в PHOTO,
+/// переключает видеозапись в VIDEO и игнорируется в CALIBRATE (решения 94, 185, A4).
 pub(super) fn on_volume_key(ctx: &mut Ctx<'_>, phase: KeyPhase, at: MonotonicNanos) -> ActionOutcome {
-    match phase {
-        // Роль клавиши — данные режима (решение 185: в разделе калибровки громкость не снимает).
-        KeyPhase::Pressed if ctx.state.mode_behaviour().volume_key == VolumeKeyRole::Ignored => {
-            ActionOutcome::NoChange(NoChangeReason::VolumeKeyIgnoredInMode)
+    match (ctx.state.mode_behaviour().volume_key, phase) {
+        (VolumeKeyRole::Ignored, KeyPhase::Pressed) => ActionOutcome::NoChange(NoChangeReason::VolumeKeyIgnoredInMode),
+        (VolumeKeyRole::Ignored, KeyPhase::Released | KeyPhase::Repeated) => {
+            ActionOutcome::NoChange(NoChangeReason::KeyHoldNotSupported)
         }
-        KeyPhase::Pressed => press(ctx, ShutterSource::VolumeKey, at),
-        KeyPhase::Released | KeyPhase::Repeated => ActionOutcome::NoChange(NoChangeReason::KeyHoldNotSupported),
+        (VolumeKeyRole::RecordsVideo, _) => super::video::on_volume_key(ctx, phase, at),
+        (VolumeKeyRole::Shoots, KeyPhase::Pressed) => press(ctx, ShutterSource::VolumeKey, at),
+        (VolumeKeyRole::Shoots, KeyPhase::Repeated) => super::quicktake::on_volume_key_repeated(ctx, at),
+        (VolumeKeyRole::Shoots, KeyPhase::Released) => super::quicktake::on_volume_key_released(ctx),
     }
 }
 
 /// Кнопка затвора отвергается только под шторкой меню; при открытой карточке (`RaisedAboveCard`)
-/// затвор поднят, виден и снимает (решение 103).
+/// затвор поднят, виден и работает (решение 103).
 fn press(ctx: &mut Ctx<'_>, source: ShutterSource, at: MonotonicNanos) -> ActionOutcome {
     if !ctx.state.mode_behaviour().has_shutter() {
         return ActionOutcome::Rejected(Rejection::ShutterAbsentInMode);
@@ -49,6 +52,9 @@ fn press(ctx: &mut Ctx<'_>, source: ShutterSource, at: MonotonicNanos) -> Action
     {
         return ActionOutcome::Rejected(Rejection::ShutterHiddenByMenu);
     }
+    if ctx.state.mode_behaviour().shutter_role == ShutterRole::Video {
+        return super::video::on_shutter_button(ctx, at);
+    }
     match ctx.state.shutter {
         // Нажатие во время отсчёта отменяет его.
         ShutterState::Countdown { .. } => {
@@ -56,12 +62,15 @@ fn press(ctx: &mut Ctx<'_>, source: ShutterSource, at: MonotonicNanos) -> Action
             ActionOutcome::Applied
         }
         ShutterState::Idle => start_from_idle(ctx, at),
-        // Идёт съёмка или запись: второй запрос не рождаем, отказ считается.
+        // Зафиксированный QuickTake в PHOTO (или поставленный на паузу) останавливается тапом.
+        ShutterState::RecordingLocked { .. } | ShutterState::Paused { .. } => {
+            super::video::stop_recording(ctx, VideoStopReason::UserStopped)
+        }
+        // Идёт съёмка или запись по удержанию: второй запрос не рождаем, отказ считается.
         ShutterState::Capturing { .. }
         | ShutterState::CapturingLong { .. }
         | ShutterState::Burst { .. }
-        | ShutterState::Recording { .. }
-        | ShutterState::RecordingLocked { .. } => ActionOutcome::Rejected(Rejection::ShutterBusy),
+        | ShutterState::Recording { .. } => ActionOutcome::Rejected(Rejection::ShutterBusy),
     }
 }
 
@@ -161,7 +170,8 @@ fn is_awaited(shutter: &ShutterState, request: ShotRequestId) -> bool {
         ShutterState::Idle
         | ShutterState::Countdown { .. }
         | ShutterState::Recording { .. }
-        | ShutterState::RecordingLocked { .. } => false,
+        | ShutterState::RecordingLocked { .. }
+        | ShutterState::Paused { .. } => false,
     }
 }
 

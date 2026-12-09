@@ -76,6 +76,18 @@ const fn is_blocked_by_page(action: &ScreenAction) -> bool {
             | ScreenAction::ManualIsoDragged(_)
             | ScreenAction::ManualShutterAutoTapped
             | ScreenAction::ManualIsoAutoTapped
+            | ScreenAction::VideoFormatPillTapped
+            | ScreenAction::VideoResolutionSelected(_)
+            | ScreenAction::VideoFpsSelected(_)
+            | ScreenAction::VideoColorProfileSelected(_)
+            | ScreenAction::VideoViewAssistToggled
+            | ScreenAction::VideoPauseResumeTapped { .. }
+            | ScreenAction::VideoStillShutterTapped { .. }
+            | ScreenAction::ManualShutterPresetSelected(_)
+            | ScreenAction::QuickTakeBegan { .. }
+            | ScreenAction::QuickTakeDragged { .. }
+            | ScreenAction::QuickTakeEnded { .. }
+            | ScreenAction::QuickTakeCancelled
     )
 }
 
@@ -99,6 +111,7 @@ pub(super) fn open_page_from_menu(ctx: &mut Ctx<'_>) {
 
 pub(super) fn on_facts_changed(ctx: &mut Ctx<'_>, snapshot: Arc<SettingsSnapshot>) -> ActionOutcome {
     let previous_config = ctx.state.exposure_config();
+    let previous_fps = ctx.state.effective_video_fps();
     ctx.state.settings_view.accept_snapshot(Arc::clone(&snapshot));
     let current_config = ctx.state.exposure_config();
     // Шаг или размах EV сменились: шкала и камера должны остаться согласованными (решение 346).
@@ -109,6 +122,15 @@ pub(super) fn on_facts_changed(ctx: &mut Ctx<'_>, snapshot: Arc<SettingsSnapshot
         }
     }
     super::pip::on_settings_snapshot(ctx, &snapshot);
+    if let crate::state::PanelState::Submenu(tool) = ctx.state.panel
+        && !ctx.state.is_tool_available(tool)
+    {
+        ctx.state.panel = crate::state::PanelState::Closed;
+    }
+    let current_fps = ctx.state.effective_video_fps();
+    if current_fps != previous_fps {
+        super::video::sync_manual_shutter_to_fps(ctx, current_fps);
+    }
     ActionOutcome::Applied
 }
 

@@ -31,11 +31,11 @@ use crate::white_config::WhiteLightIndex;
 /// Фаза аппаратной клавиши.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyPhase {
-    /// Нажатие — единственная фаза с действием в v1.
+    /// Первое нажатие клавиши (снимок в `PHOTO`, старт/стоп в `VIDEO`).
     Pressed,
-    /// Отпускание. В v1 без действия (место под удержание: QuickTake, серия).
+    /// Отпускание клавиши (завершает QuickTake по удержанию в `PHOTO`).
     Released,
-    /// Автоповтор при удержании. В v1 без действия.
+    /// Автоповтор при удержании (запускает QuickTake в `PHOTO`).
     Repeated,
 }
 
@@ -295,4 +295,34 @@ pub enum ScreenAction {
     SettingChangeRequested(settings_contract::SettingChange),
     /// «‹» в шапке страницы: на уровень выше, с главной — к камере.
     SettingsBackRequested,
+
+    // ----- Режим VIDEO, QuickTake и пресеты выдержки (сессия 10). -----
+    /// Новый снимок состояния видеорекордера и остатка памяти.
+    VideoFactsChanged(crate::video::VideoFacts),
+    /// Тап по верхней плашке формата видео (`4K · 60 · LOG`): открыть или закрыть поповер.
+    VideoFormatPillTapped,
+    /// Выбор разрешения в верхнем поповере формата.
+    VideoResolutionSelected(video_contract::VideoResolution),
+    /// Выбор частоты кадров в верхнем поповере формата.
+    VideoFpsSelected(video_contract::VideoFps),
+    /// Выбор цветового профиля в верхнем поповере формата.
+    VideoColorProfileSelected(video_contract::VideoColorProfile),
+    /// Переключение `View Assist` (`FlatLog ↔ Rec709Preview`) в поповере или меню Controls.
+    VideoViewAssistToggled,
+    /// Тап по боковой кнопке `Pause / Resume` во время записи.
+    VideoPauseResumeTapped { at: MonotonicNanos },
+    /// Тап по боковой кнопке `Photo` во время активной видеозаписи (`VD9`).
+    VideoStillShutterTapped { at: MonotonicNanos },
+    /// Выбор быстрого чипа выдержки в карточке `Выдержка + ISO` режима `VIDEO` (`A3`).
+    ManualShutterPresetSelected(crate::video::ShutterPreset),
+    /// Старт удержания затвора в `PHOTO` для QuickTake.
+    QuickTakeBegan { at: MonotonicNanos },
+    /// Горизонтальный сдвиг пальца в сторону замка во время удержания QuickTake.
+    QuickTakeDragged { delta_x_pt: f64, at: MonotonicNanos },
+    /// Палец отпущен после удержания QuickTake.
+    QuickTakeEnded { at: MonotonicNanos },
+    /// Жест QuickTake отменён системой.
+    QuickTakeCancelled,
+    /// Обновление флагов видео-помощников (`VA6`: MF / Zebra / Peaking).
+    VideoAssistantOverlaysChanged(video_contract::VideoAssistantFlags),
 }

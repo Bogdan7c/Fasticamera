@@ -4,12 +4,11 @@
 use crate::mode_behaviour::{CalibrationAvailability, ModeBehaviour};
 use crate::tools::ToolSet;
 
-/// Режим съёмки. Варианты кроме `Photo` — именованные места под будущие режимы: в реестр v1 они
-/// не входят, и экран отвергает их выбор явным итогом.
+/// Режим съёмки. Не входящие в реестр варианты отвергаются явным итогом.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CaptureMode {
     Photo,
-    /// Видео (план `video`). Не реализовано.
+    /// Видеосъёмка (план `video`).
     Video,
     /// Портрет (бэклог). Не реализовано.
     Portrait,
@@ -36,15 +35,23 @@ pub struct ModeRegistry {
 }
 
 impl ModeRegistry {
-    /// Реестр реализованных режимов: Photo с набором инструментов из конфига и, если включено флагом конфига,
-    /// Calibrate справа от него. У Calibrate нет значков и меню Controls: его меню «шесть точек» — меню калибровки.
-    pub fn implemented(photo_tools: ToolSet, calibration: CalibrationAvailability) -> Self {
-        let mut descriptors = vec![ModeDescriptor {
-            mode: CaptureMode::Photo,
-            label: "PHOTO",
-            tools: photo_tools,
-            behaviour: ModeBehaviour::PHOTO,
-        }];
+    /// Реестр реализованных режимов: слева направо `[VIDEO, PHOTO]` (как в iOS 27) и `CALIBRATE` справа при
+    /// включении флагом конфига. Стартовым режимом остаётся [`CaptureMode::Photo`].
+    pub fn implemented(video_tools: ToolSet, photo_tools: ToolSet, calibration: CalibrationAvailability) -> Self {
+        let mut descriptors = vec![
+            ModeDescriptor {
+                mode: CaptureMode::Video,
+                label: "VIDEO",
+                tools: video_tools,
+                behaviour: ModeBehaviour::VIDEO,
+            },
+            ModeDescriptor {
+                mode: CaptureMode::Photo,
+                label: "PHOTO",
+                tools: photo_tools,
+                behaviour: ModeBehaviour::PHOTO,
+            },
+        ];
         if calibration == CalibrationAvailability::Enabled {
             descriptors.push(ModeDescriptor {
                 mode: CaptureMode::Calibrate,
@@ -66,10 +73,14 @@ impl ModeRegistry {
         self.descriptors.iter().find(|descriptor| descriptor.mode == mode)
     }
 
-    /// Режим по умолчанию при запуске (первый в реестре).
+    /// Режим по умолчанию при запуске (`PHOTO`).
     pub fn default_mode(&self) -> CaptureMode {
-        self.descriptors
-            .first()
-            .map_or(CaptureMode::Photo, |descriptor| descriptor.mode)
+        if self.descriptor(CaptureMode::Photo).is_some() {
+            CaptureMode::Photo
+        } else {
+            self.descriptors
+                .first()
+                .map_or(CaptureMode::Photo, |descriptor| descriptor.mode)
+        }
     }
 }

@@ -54,6 +54,7 @@ mod state;
 pub mod thumbnail;
 mod time;
 pub mod tools;
+pub mod video;
 pub mod viewfinder_map;
 pub mod white;
 pub mod white_button_layout;
@@ -76,7 +77,7 @@ pub use calibration::{
     SectionCard, TextFlow, WheelPadPlacement, ZoneShape,
 };
 pub use config::{ScreenConfig, ScreenConfigError, ToolsConfig};
-pub use effect::{DualCamRenderIntent, Effect, ScreenCameraIntent};
+pub use effect::{DualCamRenderIntent, Effect, ScreenCameraIntent, VideoRecordingKind, VideoScreenIntent};
 pub use facts::{
     ActiveLens, CameraFacts, CameraPresence, FlashAvailability, FocusPhase, LensFacts, LensSwitch, LensSwitchFailure,
     UnavailableReason,
@@ -87,7 +88,7 @@ pub use manual_exposure_facts::{ManualExposureFacts, ManualExposureMode, ManualE
 pub use manual_exposure_layout::{ManualExposureCardLayout, ManualExposureLayoutError};
 pub use mode_behaviour::{
     CalibrationAvailability, CalibrationSurface, ExposureTrackingHold, LayoutPolicy, ModeBehaviour, ShutterPresence,
-    ViewfinderPlacement, VolumeKeyRole, WhiteControls, WhiteTrackingHold,
+    ShutterRole, ViewfinderPlacement, VolumeKeyRole, WhiteControls, WhiteTrackingHold,
 };
 pub use outcome::{ActionOutcome, NoChangeReason, Rejection, RejectionCounters};
 pub use pip::DualCamPipState;
@@ -99,6 +100,10 @@ pub use screen::{
 pub use settings_page::{HeifQualityRow, PageContent, RecorderRows, SettingsPageConfig, SettingsPageText};
 pub use settings_view::{BackOutcome, CameraActivityWish, SettingsPage, SettingsRoute, SettingsView};
 pub use state::{PanelState, ScreenState, ShutterVisibility, ViewfinderUnavailable};
+pub use video::{
+    QuickTakePhase, ShutterPreset, StorageBadge, VideoFacts, VideoScreenState, VideoTopSummary, VideoUiLayout,
+    VideoUiLayoutError,
+};
 pub use white::{WhiteAxis, WhiteScreenState};
 pub use white_button_layout::{WhiteButtonLayout, WhiteButtonLayoutError};
 pub use white_config::{

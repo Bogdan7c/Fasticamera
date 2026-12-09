@@ -186,3 +186,39 @@ fn wrong_gesture_data_is_an_error_and_degenerate_frame_is_rejected() {
     );
     assert!(result.is_err());
 }
+
+#[test]
+fn video_looks_morph_between_disc_and_recording_square() {
+    let tokens = UiKitTokens::default();
+    let mut button = shutter(ShutterLook::VideoReady, &tokens);
+    let ready = button.snapshot(ms(0));
+    assert_eq!(ready.look, ShutterLook::VideoReady);
+    assert_eq!(ready.record_morph, 0.0);
+
+    button.set_look(ShutterLook::Recording, ms(10)).unwrap();
+    let mid = button.snapshot(ms(80));
+    assert!(
+        mid.record_morph > 0.05 && mid.record_morph < 0.99,
+        "ожидался промежуточный морф: {}",
+        mid.record_morph
+    );
+    let settled = button.snapshot(ms(1500));
+    assert_eq!(settled.record_morph, 1.0);
+
+    button.set_look(ShutterLook::Paused, ms(1600)).unwrap();
+    assert_eq!(button.snapshot(ms(2000)).record_morph, 1.0);
+
+    button.set_look(ShutterLook::VideoReady, ms(2100)).unwrap();
+    assert_eq!(button.snapshot(ms(3600)).record_morph, 0.0);
+}
+
+#[test]
+fn shutter_tokens_reject_invalid_recording_square_dimensions() {
+    let mut bad_side = UiKitTokens::default();
+    bad_side.shutter.recording_square_side_pt = bad_side.shutter.disc_diameter_pt;
+    assert!(bad_side.shutter.validate().is_err());
+
+    let mut bad_radius = UiKitTokens::default();
+    bad_radius.shutter.recording_square_corner_radius_pt = bad_radius.shutter.recording_square_side_pt;
+    assert!(bad_radius.shutter.validate().is_err());
+}

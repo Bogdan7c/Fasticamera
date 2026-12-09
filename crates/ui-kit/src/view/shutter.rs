@@ -2,9 +2,10 @@
 
 use ui_draw::color::Opacity;
 use ui_draw::draw_list::{DrawItem, ShapeItem, StrokeStyle};
+use ui_draw::geometry::PxSize;
 use ui_draw::glass::PressStyle;
 use ui_draw::scene_bridge::NodePlacementPx;
-use ui_draw::shape::ShapeGeometry;
+use ui_draw::shape::{CornerSpec, ShapeGeometry};
 use ui_draw::transform::Affine2;
 
 use super::error::ViewError;
@@ -33,7 +34,13 @@ pub fn shutter_items(
 ) -> Result<Vec<DrawItem>, ViewError> {
     let look_opacity = match snapshot.look {
         ShutterLook::Disabled => tokens.disabled_opacity as f32,
-        ShutterLook::Ready | ShutterLook::Pressed | ShutterLook::Busy => 1.0,
+        ShutterLook::Ready
+        | ShutterLook::Pressed
+        | ShutterLook::Busy
+        | ShutterLook::VideoReady
+        | ShutterLook::Recording
+        | ShutterLook::Paused
+        | ShutterLook::QuickTakeHolding => 1.0,
     };
     let combined = placement.opacity * look_opacity;
     let ring_opacity = Opacity::new(combined).map_err(|_| ViewError::InvalidOpacity {
@@ -42,6 +49,7 @@ pub fn shutter_items(
     })?;
     let disc_opacity_value = match snapshot.look {
         ShutterLook::Busy => combined * tokens.busy_disc_opacity as f32,
+        ShutterLook::Paused => combined * 0.78,
         _ => combined,
     };
     let disc_opacity = Opacity::new(disc_opacity_value).map_err(|_| ViewError::InvalidOpacity {
@@ -68,14 +76,34 @@ pub fn shutter_items(
         shadow: None,
         opacity: ring_opacity,
     });
+    let disc_color = if snapshot.look.is_video_red() {
+        colors.record_red
+    } else {
+        colors.text_primary
+    };
+    let morph = snapshot.record_morph.clamp(0.0, 1.0);
+    let center_geometry = if morph <= 0.001 {
+        ShapeGeometry::Circle {
+            diameter: outer_px * disc_ratio,
+        }
+    } else {
+        let disc_px = outer_px * disc_ratio;
+        let square_px = scale.px(tokens.recording_square_side_pt);
+        let side_px = disc_px + (square_px - disc_px) * morph;
+        let radius_start = disc_px * 0.5;
+        let radius_end = scale.px(tokens.recording_square_corner_radius_pt);
+        let corner_px = radius_start + (radius_end - radius_start) * morph;
+        ShapeGeometry::RoundedRect {
+            size: PxSize::new(side_px, side_px),
+            corner: CornerSpec::continuous(corner_px),
+        }
+    };
     Ok(vec![
         ring_fill,
         DrawItem::Shape(ShapeItem {
-            geometry: ShapeGeometry::Circle {
-                diameter: outer_px * disc_ratio,
-            },
+            geometry: center_geometry,
             transform: Affine2::uniform_scale(snapshot.disc_scale as f32).then(placement.transform),
-            fill: colors.text_primary,
+            fill: disc_color,
             stroke: None,
             shadow: None,
             opacity: disc_opacity,

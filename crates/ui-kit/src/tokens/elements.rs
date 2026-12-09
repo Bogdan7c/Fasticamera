@@ -239,6 +239,10 @@ pub struct ShutterTokens {
     pub busy_disc_opacity: f64,
     /// Прозрачность всего затвора в состоянии «недоступен». `[estimate]` — подгонка, не Apple.
     pub disabled_opacity: f64,
+    /// Сторона красного квадрата «Стоп» во время активной записи или паузы (`motion.md` 4.1). `[measured]` 36,0.
+    pub recording_square_side_pt: f64,
+    /// Радиус скругления углов квадрата «Стоп». `[estimate]` 8,0.
+    pub recording_square_corner_radius_pt: f64,
 }
 
 impl Default for ShutterTokens {
@@ -252,6 +256,8 @@ impl Default for ShutterTokens {
             pressed_disc_scale: 0.9,
             busy_disc_opacity: 0.6,
             disabled_opacity: 0.4,
+            recording_square_side_pt: 36.0,
+            recording_square_corner_radius_pt: 8.0,
         }
     }
 }
@@ -277,6 +283,24 @@ impl ShutterTokens {
         positive("shutter.ring_rim_width_pt", self.ring_rim_width_pt)?;
         positive("shutter.pressed_disc_scale", self.pressed_disc_scale)?;
         unit("shutter.busy_disc_opacity", self.busy_disc_opacity)?;
-        unit("shutter.disabled_opacity", self.disabled_opacity)
+        unit("shutter.disabled_opacity", self.disabled_opacity)?;
+        positive("shutter.recording_square_side_pt", self.recording_square_side_pt)?;
+        if self.recording_square_side_pt >= self.disc_diameter_pt {
+            return Err(TokenError::OutOfRange {
+                name: "shutter.recording_square_side_pt",
+                value: self.recording_square_side_pt,
+            });
+        }
+        positive(
+            "shutter.recording_square_corner_radius_pt",
+            self.recording_square_corner_radius_pt,
+        )?;
+        if self.recording_square_corner_radius_pt > self.recording_square_side_pt * 0.5 {
+            return Err(TokenError::OutOfRange {
+                name: "shutter.recording_square_corner_radius_pt",
+                value: self.recording_square_corner_radius_pt,
+            });
+        }
+        Ok(())
     }
 }

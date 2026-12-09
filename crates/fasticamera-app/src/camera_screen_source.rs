@@ -64,6 +64,8 @@ pub enum PanelKind {
     Submenu,
     /// Панель Exposure.
     ExposurePanel,
+    /// Поповер формата видео.
+    VideoFormatPopover,
 }
 
 /// Виден ли затвор (решение 94).
@@ -86,6 +88,7 @@ pub enum ShutterActivity {
     Burst,
     Recording,
     RecordingLocked,
+    Paused,
 }
 
 /// Текущий режим съёмки.
@@ -166,6 +169,7 @@ impl ScreenStateSnapshot {
                 PanelState::ControlsMenu => PanelKind::ControlsMenu,
                 PanelState::Submenu(_) => PanelKind::Submenu,
                 PanelState::ExposurePanel => PanelKind::ExposurePanel,
+                PanelState::VideoFormatPopover => PanelKind::VideoFormatPopover,
             },
             lock_plaque: Presence::from_visible(state.focus().is_lock_plaque_visible()),
             focus_indicator: match state.focus().indicator() {
@@ -195,6 +199,7 @@ impl ScreenStateSnapshot {
                 ShutterState::Burst { .. } => ShutterActivity::Burst,
                 ShutterState::Recording { .. } => ShutterActivity::Recording,
                 ShutterState::RecordingLocked { .. } => ShutterActivity::RecordingLocked,
+                ShutterState::Paused { .. } => ShutterActivity::Paused,
             },
         }
     }
@@ -463,6 +468,23 @@ impl CameraScreenSource {
         true
     }
 
+    /// Шаг 2е: живые факты видеорекордера (длительность, пауза, отказ старта, видео-фото).
+    fn sync_video_facts(&mut self) -> bool {
+        let facing = self.screen.state().zoom().facing();
+        let orientation_deg = self
+            .screen
+            .state()
+            .icon_rotation_clockwise_degrees()
+            .round()
+            .rem_euclid(360.0) as u16;
+        self.executor.set_video_context(facing, orientation_deg);
+        let Some(facts) = self.executor.poll_video_facts() else {
+            return false;
+        };
+        self.screen.handle_action(ScreenAction::VideoFactsChanged(facts));
+        true
+    }
+
     /// Шаг 2д: настройки пользователя. Доносит их до получателей (движок, рендер, план снимка), ведёт паузу камеры
     /// по желанию экрана и отдаёт экрану факты настроек и (один раз за экран) запомненную съёмку. `true` — экрану
     /// отправлено хотя бы одно действие.
@@ -497,6 +519,14 @@ impl CameraScreenSource {
             .drive_white_tracking_hold(self.screen.state().white_tracking_hold());
         self.executor
             .drive_exposure_tracking_hold(self.screen.state().exposure_tracking_hold());
+        let facing = self.screen.state().zoom().facing();
+        let orientation_deg = self
+            .screen
+            .state()
+            .icon_rotation_clockwise_degrees()
+            .round()
+            .rem_euclid(360.0) as u16;
+        self.executor.set_video_context(facing, orientation_deg);
         let effects = self.screen.drain_effects();
         if effects.is_empty() {
             return false;
@@ -593,6 +623,7 @@ impl UiFrameSource for CameraScreenSource {
         activity.facts_changed |= self.sync_look_facts();
         activity.facts_changed |= self.sync_look_white_stops();
         activity.facts_changed |= self.sync_scope_labels();
+        activity.facts_changed |= self.sync_video_facts();
         self.feed_gravity();
         let frame = self.screen.produce_frame(request);
         activity.picture_shown = self.log_picture_if_just_shown();

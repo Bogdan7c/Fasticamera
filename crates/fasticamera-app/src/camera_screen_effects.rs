@@ -33,7 +33,7 @@ use camera_core::{CameraHandle, CommandId, CommandRejected};
 use camera_screen::shutter::{CaptureFailureReason, CaptureOutcome, ShotRequest};
 use camera_screen::{
     CameraActivityWish, DualCamRenderIntent, Effect, ExposureTrackingHold, FramingIntent, ScreenAction,
-    ScreenCameraIntent, WhiteTrackingHold,
+    ScreenCameraIntent, VideoFacts, WhiteTrackingHold,
 };
 use look_contract::LookIntent;
 use render_loop::viewfinder::{
@@ -50,6 +50,7 @@ use crate::app_settings::SettingsRuntime;
 use crate::camera_exposure_hold::ExposureHoldLink;
 use crate::camera_manual_exposure_effects::{ManualExposureEffects, PendingManualExposure};
 use crate::camera_screen_capture::{CaptureService, SubmitOutcome, SubmitRejection};
+use crate::camera_screen_video::{AbsentVideoPort, VideoPortContext, VideoScreenPort, record_video_counter};
 use crate::camera_white_effects::{ManualWhiteEdit, PendingWhite, WhiteEffects};
 use crate::camera_white_hold::WhiteHoldLink;
 use crate::look_effects::LookEffects;
@@ -233,6 +234,9 @@ pub struct EffectExecutor {
     exposure_hold: ExposureHoldLink,
     /// Исполнитель настроек пользователя; `None` — в сборке нет хранилища настроек (тесты, стенды).
     settings: Option<Box<SettingsRuntime>>,
+    /// Порт видеозаписи (`AbsentVideoPort`, если видеорекордер не подключён).
+    video: Box<dyn VideoScreenPort>,
+    video_context: VideoPortContext,
 }
 
 /// Конец жизни исполнителя = конец жизни экрана: источник кадров снимают сценарий, рендер или переустановка, и
@@ -266,7 +270,36 @@ impl EffectExecutor {
             white_hold: WhiteHoldLink::default(),
             exposure_hold: ExposureHoldLink::default(),
             settings: None,
+            video: Box::new(AbsentVideoPort),
+            video_context: VideoPortContext::default(),
         }
+    }
+
+    /// Подключает видеопорт (`ProductVideoPort` или тестовый фейк).
+    #[must_use]
+    pub fn with_video(mut self, video: Box<dyn VideoScreenPort>) -> Self {
+        self.video = video;
+        self
+    }
+
+    /// Обновляет текущие направление камеры и ориентацию экрана для видеопорта.
+    pub fn set_video_context(&mut self, facing: camera_contract::ids::LensFacing, orientation_degrees: u16) {
+        self.video_context.facing = facing;
+        self.video_context.orientation_degrees = orientation_degrees;
+    }
+
+    /// Опрашивает видеопорт и возвращает свежие факты, если состояние рекордера изменилось.
+    pub fn poll_video_facts(&mut self) -> Option<VideoFacts> {
+        if let Some(settings) = &self.settings {
+            self.video_context.settings = settings.video_settings();
+            self.video_context.photo_format = settings.photo_format();
+        }
+        self.video.poll_facts(&self.video_context)
+    }
+
+    /// Доступ к подключённому видеопорту (для тестов и диагностики).
+    pub fn video_port(&self) -> &dyn VideoScreenPort {
+        self.video.as_ref()
     }
 
     /// Подключает исполнитель настроек: эффекты `Settings` / `RememberShooting` исполняются им, вибро-отклик
@@ -433,6 +466,17 @@ impl EffectExecutor {
                 }
                 Effect::SetDualCamCamera(enabled) => self.deliver_dual_cam_camera(enabled),
                 Effect::UpdateDualCamRender(intent) => self.deliver_dual_cam_render(intent),
+                Effect::Video(intent) => {
+                    if let Some(settings) = &self.settings {
+                        self.video_context.settings = settings.video_settings();
+                        self.video_context.photo_format = settings.photo_format();
+                    }
+                    let reply = self.video.execute(intent, &self.video_context);
+                    record_video_counter(&mut self.counters, reply.outcome);
+                    if let Some(facts) = reply.facts {
+                        feedback.push(ScreenAction::VideoFactsChanged(facts));
+                    }
+                }
                 Effect::RequestText { purpose, initial_text } => {
                     feedback.push(self.request_text(purpose, initial_text));
                 }

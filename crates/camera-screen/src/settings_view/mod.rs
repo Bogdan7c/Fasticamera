@@ -124,6 +124,15 @@ impl SettingsView {
         }
     }
 
+    /// Действующие настройки видеорежима (до первого снимка — `VideoSettings::default()`).
+    pub fn video(&self) -> settings_contract::VideoSettings {
+        self.snapshot
+            .as_ref()
+            .map_or_else(settings_contract::VideoSettings::default, |snapshot| {
+                snapshot.settings.video.clone()
+            })
+    }
+
     /// Чего экран хочет от камеры: пока страница открыта — паузы (решение 350).
     pub fn camera_activity_wish(&self) -> CameraActivityWish {
         if self.route.is_open() {

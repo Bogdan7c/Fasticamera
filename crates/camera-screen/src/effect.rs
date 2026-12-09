@@ -25,6 +25,36 @@ pub struct DualCamRenderIntent {
     pub mirror_front_in_output: bool,
 }
 
+/// Тип запускаемой видеозаписи.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoRecordingKind {
+    /// Обычная запись из режима `VIDEO`.
+    Standard,
+    /// Быстрая видеозапись удержанием из режима `PHOTO`.
+    QuickTake,
+}
+
+/// Намерения экрана видеоподсистеме (исполняются адаптером приложения).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VideoScreenIntent {
+    /// Начать запись видео (обычную или QuickTake).
+    StartRecording(VideoRecordingKind),
+    /// Поставить активную запись на паузу.
+    PauseRecording,
+    /// Возобновить запись после паузы.
+    ResumeRecording,
+    /// Остановить запись с явной причиной.
+    StopRecording(video_contract::VideoStopReason),
+    /// Сделать фото во время активной видеозаписи (`VD9`).
+    CaptureVideoStill,
+    /// Переключить превью `View Assist` для `ACEScct LOG`.
+    SetViewAssist(video_contract::ViewAssistMode),
+    /// Включить или выключить фонарик видео.
+    SetTorch(video_contract::TorchVideoMode),
+    /// Обновить слоты видео-помощников (`VA6`: MF / Zebra / Peaking).
+    SetAssistantOverlays(video_contract::VideoAssistantFlags),
+}
+
 /// Намерение камере. Имена совпадают с методами `CameraHandle` (`camera-core/src/handle.rs`),
 /// чтобы проводка в приложении была прямой.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -101,6 +131,8 @@ pub enum Effect {
     SetDualCamCamera(bool),
     /// Обновить геометрию, свап, форму и зеркалирование `Dual-Cam` PiP в рендере.
     UpdateDualCamRender(DualCamRenderIntent),
+    /// Намерение видеорежима и QuickTake (рекордер, фонарик, View Assist, VA6).
+    Video(VideoScreenIntent),
     RequestText {
         /// Для чего текст (платформа выбирает заголовок диалога).
         purpose: TextPurpose,

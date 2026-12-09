@@ -10,6 +10,7 @@ use ui_draw::icons::IconId;
 use super::exposure_link::format_ev;
 use crate::config::ScreenConfig;
 use settings_contract::Aid;
+use video_contract::{DualCamToggle, StabilizationMode, TorchVideoMode, ViewAssistMode};
 
 use crate::settings::{AspectRatio, FlashMode, RawCapture, TimerSetting};
 use crate::state::{PanelState, ScreenState};
@@ -34,7 +35,7 @@ pub(crate) fn open_card_tool(state: &ScreenState) -> Option<ToolId> {
     match state.panel() {
         PanelState::Submenu(tool) => Some(tool),
         PanelState::ExposurePanel => Some(ToolId::Exposure),
-        PanelState::Closed | PanelState::ControlsMenu => None,
+        PanelState::Closed | PanelState::ControlsMenu | PanelState::VideoFormatPopover => None,
     }
 }
 
@@ -54,6 +55,10 @@ pub(crate) fn tool_title(tool: ToolId) -> &'static str {
         ToolId::Live => "LIVE",
         ToolId::Styles => "STYLES",
         ToolId::Night => "NIGHT",
+        ToolId::Torch => "TORCH",
+        ToolId::DualCam => "DUAL",
+        ToolId::Stabilization => "STAB",
+        ToolId::ViewAssist => "ASSIST",
         ToolId::Settings => "SETTINGS",
     }
 }
@@ -87,6 +92,39 @@ pub(crate) const fn flash_icon(mode: FlashMode) -> IconId {
     }
 }
 
+/// Значок режима фонарика видео (по той же визуальной схеме, что и вспышка).
+pub(crate) const fn torch_icon(mode: TorchVideoMode) -> IconId {
+    match mode {
+        TorchVideoMode::Off => IconId::FlashOff,
+        TorchVideoMode::On => IconId::FlashOn,
+        TorchVideoMode::Auto => IconId::FlashAuto,
+    }
+}
+
+fn torch_label(mode: TorchVideoMode) -> &'static str {
+    match mode {
+        TorchVideoMode::Auto => "Auto",
+        TorchVideoMode::On => "On",
+        TorchVideoMode::Off => "Off",
+    }
+}
+
+fn stabilization_label(mode: StabilizationMode) -> &'static str {
+    match mode {
+        StabilizationMode::Off => "Off",
+        StabilizationMode::Standard => "Std",
+        StabilizationMode::Action => "Action",
+        StabilizationMode::Horizon => "Horizon",
+    }
+}
+
+fn view_assist_label(mode: ViewAssistMode) -> &'static str {
+    match mode {
+        ViewAssistMode::FlatLog => "Flat",
+        ViewAssistMode::Rec709Preview => "709",
+    }
+}
+
 /// Подпись режима вспышки для крупного значения карточки.
 fn flash_label(mode: FlashMode) -> &'static str {
     match mode {
@@ -115,6 +153,10 @@ pub(crate) fn card_value(state: &ScreenState, config: &ScreenConfig, tool: ToolI
         ToolId::ManualExposure => crate::manual_exposure_display::format_shutter_or_missing(
             state.camera_facts().manual_exposure.displayed_shutter(),
         ),
+        ToolId::Torch => torch_label(state.settings_view().video().torch).to_owned(),
+        ToolId::DualCam => on_off(state.settings_view().video().dual_cam.enabled.is_enabled()).to_owned(),
+        ToolId::Stabilization => stabilization_label(state.settings_view().video().stabilization.mode).to_owned(),
+        ToolId::ViewAssist => view_assist_label(state.settings_view().video().view_assist).to_owned(),
         ToolId::Live | ToolId::Styles | ToolId::Night | ToolId::Settings => String::new(),
     }
 }
@@ -137,7 +179,16 @@ fn icon(option: ToolOption, icon: IconId) -> OptionEntry {
 /// а сам ряд строит [`option_entries`] только при смене инструмента.
 pub(crate) fn has_option_row(tool: ToolId) -> bool {
     match tool {
-        ToolId::Timer | ToolId::Flash | ToolId::Aspect | ToolId::Raw | ToolId::Grid | ToolId::Level => true,
+        ToolId::Timer
+        | ToolId::Flash
+        | ToolId::Aspect
+        | ToolId::Raw
+        | ToolId::Grid
+        | ToolId::Level
+        | ToolId::Torch
+        | ToolId::DualCam
+        | ToolId::Stabilization
+        | ToolId::ViewAssist => true,
         ToolId::White
         | ToolId::ManualExposure
         | ToolId::Exposure
@@ -179,6 +230,31 @@ pub(crate) fn option_entries(timer: &crate::shutter::TimerConfig, tool: ToolId) 
         ToolId::Raw => off_on(ToolOption::Raw(RawCapture::Off), ToolOption::Raw(RawCapture::On)),
         ToolId::Grid => off_on(ToolOption::Grid(Aid::Off), ToolOption::Grid(Aid::On)),
         ToolId::Level => off_on(ToolOption::Level(Aid::Off), ToolOption::Level(Aid::On)),
+        ToolId::Torch => vec![
+            icon(
+                ToolOption::Torch(TorchVideoMode::Auto),
+                torch_icon(TorchVideoMode::Auto),
+            ),
+            icon(ToolOption::Torch(TorchVideoMode::On), torch_icon(TorchVideoMode::On)),
+            icon(ToolOption::Torch(TorchVideoMode::Off), torch_icon(TorchVideoMode::Off)),
+        ],
+        ToolId::DualCam => off_on(
+            ToolOption::DualCam(DualCamToggle::Off),
+            ToolOption::DualCam(DualCamToggle::On),
+        ),
+        ToolId::Stabilization => [
+            StabilizationMode::Off,
+            StabilizationMode::Standard,
+            StabilizationMode::Action,
+            StabilizationMode::Horizon,
+        ]
+        .into_iter()
+        .map(|mode| label(ToolOption::Stabilization(mode), stabilization_label(mode)))
+        .collect(),
+        ToolId::ViewAssist => vec![
+            label(ToolOption::ViewAssist(ViewAssistMode::FlatLog), "Flat"),
+            label(ToolOption::ViewAssist(ViewAssistMode::Rec709Preview), "Rec709"),
+        ],
         ToolId::White
         | ToolId::ManualExposure
         | ToolId::Exposure
@@ -192,6 +268,7 @@ pub(crate) fn option_entries(timer: &crate::shutter::TimerConfig, tool: ToolId) 
 /// Выбранный сейчас вариант инструмента (владелец выбора — состояние экрана).
 pub(crate) fn current_option(state: &ScreenState, tool: ToolId) -> Option<ToolOption> {
     let settings = state.settings();
+    let video = state.settings_view().video();
     match tool {
         ToolId::Flash => Some(ToolOption::Flash(settings.flash)),
         ToolId::Raw => Some(ToolOption::Raw(settings.raw)),
@@ -199,6 +276,10 @@ pub(crate) fn current_option(state: &ScreenState, tool: ToolId) -> Option<ToolOp
         ToolId::Aspect => Some(ToolOption::Aspect(settings.aspect)),
         ToolId::Grid => Some(ToolOption::Grid(state.settings_view().framing_aids().grid)),
         ToolId::Level => Some(ToolOption::Level(state.settings_view().framing_aids().level)),
+        ToolId::Torch => Some(ToolOption::Torch(video.torch)),
+        ToolId::DualCam => Some(ToolOption::DualCam(video.dual_cam.enabled)),
+        ToolId::Stabilization => Some(ToolOption::Stabilization(video.stabilization.mode)),
+        ToolId::ViewAssist => Some(ToolOption::ViewAssist(video.view_assist)),
         ToolId::White
         | ToolId::ManualExposure
         | ToolId::Exposure

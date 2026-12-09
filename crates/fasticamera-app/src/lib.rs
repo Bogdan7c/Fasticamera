@@ -37,6 +37,7 @@ pub mod camera_screen_lens_facts;
 mod camera_screen_manual_exposure_facts;
 pub mod camera_screen_service;
 pub mod camera_screen_source;
+pub mod camera_screen_video;
 mod camera_screen_white_facts;
 pub mod camera_screen_white_view;
 pub mod camera_service;

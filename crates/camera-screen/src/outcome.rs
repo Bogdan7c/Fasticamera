@@ -43,6 +43,8 @@ pub enum NoChangeReason {
     TapInsidePip,
     /// Жест PiP пришёл, когда режим `Dual-Cam` выключен.
     PipNotActive,
+    /// Попытка изменить видеосостояние, которое уже активно (например, пауза на паузе).
+    AlreadyInVideoState,
 }
 
 /// Причина отказа.
@@ -109,11 +111,19 @@ pub enum Rejection {
     UnknownSettingsPage,
     /// Переключение задних объективов заблокировано настройкой `Lock Camera` во время видеозаписи.
     RearLensLocked,
+    /// Память для видеозаписи недоступна (OTG отключён или нет места до твёрдого порога).
+    StorageUnavailable,
+    /// Действие недопустимо во время активной видеозаписи (например, смена режима).
+    RecordingInProgress,
+    /// Действие требует активной видеозаписи (пауза, фото во время видео, стоп).
+    NotRecording,
+    /// Координатор видеозаписи ещё финализирует прошлую запись или ждёт результата порта.
+    VideoStillBusy,
 }
 
 impl Rejection {
     /// Число причин (размер таблицы счётчиков). Сверяется с [`Rejection::ALL`] на этапе компиляции.
-    const COUNT: usize = 30;
+    const COUNT: usize = 34;
 
     /// Номер ячейки счётчика. `match` без `_`: новый вариант `Rejection` не скомпилируется, пока ему
     /// не дали номер, — забытая ячейка невозможна. Согласованность номеров с `ALL` проверяет тест.
@@ -149,6 +159,10 @@ impl Rejection {
             Rejection::SettingsPageClosed => 27,
             Rejection::UnknownSettingsPage => 28,
             Rejection::RearLensLocked => 29,
+            Rejection::StorageUnavailable => 30,
+            Rejection::RecordingInProgress => 31,
+            Rejection::NotRecording => 32,
+            Rejection::VideoStillBusy => 33,
         }
     }
 
@@ -184,6 +198,10 @@ impl Rejection {
         Rejection::SettingsPageClosed,
         Rejection::UnknownSettingsPage,
         Rejection::RearLensLocked,
+        Rejection::StorageUnavailable,
+        Rejection::RecordingInProgress,
+        Rejection::NotRecording,
+        Rejection::VideoStillBusy,
     ];
 }
 
@@ -197,9 +215,17 @@ const _: () = {
 };
 
 /// Счётчики отказов по причинам: отказ не должен пропадать бесследно.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RejectionCounters {
     counts: [u32; Rejection::COUNT],
+}
+
+impl Default for RejectionCounters {
+    fn default() -> Self {
+        Self {
+            counts: [0; Rejection::COUNT],
+        }
+    }
 }
 
 impl RejectionCounters {

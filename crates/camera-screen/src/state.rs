@@ -34,6 +34,7 @@ use crate::settings_view::{CameraActivityWish, SettingsView};
 use crate::shutter::{ShotRequestId, ShutterState, ThumbnailState};
 use crate::thumbnail::{PictureTiming, ThumbnailBlend, ThumbnailCounters, ThumbnailTracker};
 use crate::tools::ToolId;
+use crate::video::{VideoScreenState, VideoTopSummary, summarize_video_bar};
 use crate::viewfinder_map::{MappingError, MirrorMode, StreamGeometry, ViewfinderMapping};
 use crate::white::WhiteScreenState;
 use crate::zoom::ZoomState;
@@ -51,6 +52,8 @@ pub enum PanelState {
     Submenu(ToolId),
     /// Панель Exposure (линейка EV).
     ExposurePanel,
+    /// Верхний поповер формата видео (`4K / HD / 720p · FPS · SDR / HDR / LOG · View Assist`).
+    VideoFormatPopover,
 }
 
 /// Откуда открыта карточка инструмента (подменю или панель Exposure, решение 103).
@@ -141,13 +144,19 @@ pub struct ScreenState {
     pub(crate) settings_view: SettingsView,
     /// Плавающее окошко `Dual-Cam` PiP: геометрия, физика доводки и состояние активных жестов (сессия 09).
     pub(crate) pip: DualCamPipState,
+    /// Состояние видеорежима, QuickTake и телеметрии рекордера (сессия 10).
+    pub(crate) video: VideoScreenState,
 }
 
 impl ScreenState {
     /// Начальное состояние. Проверяет конфиг: невалидный конфиг не даёт создать экран.
     pub fn new(config: &ScreenConfig) -> Result<Self, ScreenConfigError> {
         config.validate()?;
-        let registry = ModeRegistry::implemented(config.tools.tool_set()?, config.calibration.availability());
+        let registry = ModeRegistry::implemented(
+            config.tools.video_tool_set()?,
+            config.tools.tool_set()?,
+            config.calibration.availability(),
+        );
         Ok(Self {
             mode: registry.default_mode(),
             registry,
@@ -182,6 +191,7 @@ impl ScreenState {
             white: WhiteScreenState::default(),
             settings_view: SettingsView::new(config),
             pip: DualCamPipState::new(),
+            video: VideoScreenState::new(),
         })
     }
 
@@ -438,7 +448,7 @@ impl ScreenState {
     /// Есть ли у камеры то, чем инструмент пользуется (инвариант 6: нет возможности — нет значка и пункта).
     pub(crate) fn is_tool_available(&self, tool: ToolId) -> bool {
         match tool {
-            ToolId::Flash => self.facts.flash == FlashAvailability::Available,
+            ToolId::Flash | ToolId::Torch => self.facts.flash == FlashAvailability::Available,
             ToolId::White
             | ToolId::ManualExposure
             | ToolId::Raw
@@ -449,7 +459,11 @@ impl ScreenState {
             | ToolId::Level
             | ToolId::Live
             | ToolId::Night
+            | ToolId::DualCam
+            | ToolId::Stabilization
             | ToolId::Settings => true,
+            // View Assist осмыслен только при включённом профиле ACEScct LOG.
+            ToolId::ViewAssist => self.settings_view.video().color == video_contract::VideoColorProfile::LogAcescct,
             // Styles — быстрый выбор пресета (решение 201): без фактов о виде выбирать не из чего.
             ToolId::Styles => self.look.facts().is_some(),
         }
@@ -469,7 +483,7 @@ impl ScreenState {
         match self.panel {
             PanelState::ControlsMenu => ShutterVisibility::HiddenUnderDrawer,
             PanelState::Submenu(_) | PanelState::ExposurePanel => ShutterVisibility::RaisedAboveCard,
-            PanelState::Closed => ShutterVisibility::Visible,
+            PanelState::Closed | PanelState::VideoFormatPopover => ShutterVisibility::Visible,
         }
     }
 
@@ -520,7 +534,37 @@ impl ScreenState {
     /// открыта карточка (решение 103) или шторка Controls. До 14p под шторкой ряд закрывало её стекло; тёмная
     /// полупрозрачная поверхность (решение 297) показывала бы его насквозь, поэтому ряд уходит и под шторкой.
     pub fn is_bottom_row_hidden(&self) -> bool {
-        self.is_tool_card_open() || self.panel == PanelState::ControlsMenu
+        self.is_tool_card_open() || self.panel == PanelState::ControlsMenu || self.shutter.is_video_active()
+    }
+
+    /// Скрыта ли кнопка переворота камер (во время видеозаписи она остаётся видимой и рабочей по `VD16`/`A4`).
+    pub fn is_flip_button_hidden(&self) -> bool {
+        !self.can_flip_camera() || self.is_tool_card_open() || self.panel == PanelState::ControlsMenu
+    }
+
+    /// Состояние видеорежима и QuickTake.
+    pub fn video(&self) -> &VideoScreenState {
+        &self.video
+    }
+
+    fn effective_video_settings(&self) -> settings_contract::VideoSettings {
+        let mut video = self.settings_view.video();
+        video.dual_cam.enabled = if self.pip.enabled() {
+            settings_contract::DualCamToggle::On
+        } else {
+            settings_contract::DualCamToggle::Off
+        };
+        video
+    }
+
+    /// Сводка верхней панели видео с учётом фронтальной камеры, `Dual-Cam` и остатка места.
+    pub fn effective_video_summary(&self) -> VideoTopSummary {
+        summarize_video_bar(&self.effective_video_settings(), self.zoom.facing(), &self.video.facts)
+    }
+
+    /// Действующая частота кадров видео (для пресетов выдержки и верхнего бара).
+    pub fn effective_video_fps(&self) -> video_contract::VideoFps {
+        crate::video::facts::resolve_effective_fps(&self.effective_video_settings(), self.zoom.facing()).0
     }
 
     /// Идёт ли переключение объектива по фактам движка (сессия 13). Картинку перехода рисует `BackdropContinuity`
@@ -542,8 +586,14 @@ impl ScreenState {
     /// Входы формулы кадрирования на сейчас: соотношение, направление, зум, шкала камер. Те же значения, что
     /// экран отдаёт рендеру (`framing_intent`), поэтому снимок кадрируется как видоискатель.
     pub(crate) fn zoom_framing(&self) -> ZoomFraming {
+        let aspect = match self.mode_behaviour().viewfinder {
+            ViewfinderPlacement::FixedSixteenByNine => crate::settings::AspectRatio::SixteenByNine.crop_aspect(),
+            ViewfinderPlacement::FramedByAspect | ViewfinderPlacement::FullScreenCover => {
+                self.settings.aspect.crop_aspect()
+            }
+        };
         ZoomFraming {
-            aspect: self.settings.aspect.crop_aspect(),
+            aspect,
             facing: self.zoom.facing(),
             ratio: self.zoom.ratio(),
             catalog: self.zoom_catalog(),
@@ -551,7 +601,7 @@ impl ScreenState {
     }
 
     /// Команда рендеру для текущего места видоискателя и зума; `None`, пока нет раскладки. Место задаёт режим
-    /// (`ModeBehaviour::viewfinder`): кадр по соотношению сторон или весь экран.
+    /// (`ModeBehaviour::viewfinder`): кадр по соотношению сторон, 16:9 или весь экран.
     pub fn framing_intent(&self) -> Option<FramingIntent> {
         self.layout.map(|layout| self.viewfinder_framing(&layout).0)
     }
@@ -568,6 +618,15 @@ impl ScreenState {
                     self.zoom_catalog(),
                 ),
                 layout.frame_rect(self.settings.aspect),
+            ),
+            ViewfinderPlacement::FixedSixteenByNine => (
+                layout.framing_intent(
+                    crate::settings::AspectRatio::SixteenByNine,
+                    self.zoom.facing(),
+                    self.zoom.ratio(),
+                    self.zoom_catalog(),
+                ),
+                layout.frame_rect(crate::settings::AspectRatio::SixteenByNine),
             ),
             ViewfinderPlacement::FullScreenCover => (
                 layout.cover_framing_intent(self.zoom.facing(), self.zoom.ratio(), self.zoom_catalog()),

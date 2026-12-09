@@ -49,9 +49,16 @@ pub(super) fn on_toggle(ctx: &mut Ctx<'_>, enabled: bool) -> ActionOutcome {
     ctx.state.pip.spring.snap_to(ctx.state.pip.current);
 
     let toggle = if enabled { DualCamToggle::On } else { DualCamToggle::Off };
+    let prev_fps = ctx.state.effective_video_fps();
+    let mut hypothetical = ctx.state.settings_view.video();
+    hypothetical.dual_cam.enabled = toggle;
+    let (next_fps, _) = crate::video::facts::resolve_effective_fps(&hypothetical, ctx.state.zoom.facing());
     ctx.emit(Effect::SetDualCamCamera(enabled));
     emit_render_if_changed(ctx, prev_render);
     ctx.emit(Effect::Settings(SettingChange::VideoDualCamEnabled(toggle)));
+    if next_fps != prev_fps {
+        super::video::sync_manual_shutter_to_fps(ctx, next_fps);
+    }
     ActionOutcome::Applied
 }
 

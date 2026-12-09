@@ -44,7 +44,7 @@ impl IconTexels {
 
 #[test]
 fn every_icon_has_a_non_empty_region_with_both_inside_and_outside_texels() {
-    assert_eq!(IconId::ALL.len(), 25);
+    assert_eq!(IconId::ALL.len(), 31);
     for id in IconId::ALL {
         let glyph = icon(id);
         assert!(
@@ -301,6 +301,39 @@ fn white_panel_icons_have_real_coverage_and_sun_matches_exposure() {
         wand_differs_from_phone > 100,
         "палочка и телефон — разные формы: {wand_differs_from_phone}"
     );
+}
+
+#[test]
+fn video_session_10_icons_have_expected_shapes() {
+    let manifest = support::load_manifest();
+    let spread = manifest.atlas.spread_texels as f64;
+    let scale = f64::from(manifest.atlas.icon_texels) / 24.0;
+    let cell = |unit: f64| (spread + unit * scale).floor() as usize;
+
+    let pause = IconTexels::of(IconId::Pause);
+    assert!(pause.at(cell(8.0), cell(12.0)) < 128, "левая полоса pause");
+    assert!(pause.at(cell(16.0), cell(12.0)) < 128, "правая полоса pause");
+    assert!(pause.at(cell(12.0), cell(12.0)) > 128, "зазор между полосами pause");
+
+    let play = IconTexels::of(IconId::Play);
+    assert!(play.at(cell(11.0), cell(12.0)) < 128, "тело треугольника play");
+    assert!(play.at(cell(4.0), cell(12.0)) > 128, "слева от play пусто");
+
+    let lock = IconTexels::of(IconId::Lock);
+    assert!(lock.at(cell(12.0), cell(16.0)) > 128, "внутри корпуса замка пусто");
+    assert!(lock.at(cell(12.0), cell(11.0)) < 128, "верхняя грань корпуса замка");
+
+    let dual_cam = IconTexels::of(IconId::DualCam);
+    assert!(dual_cam.at(cell(15.5), cell(13.5)) > 128, "внутри PiP пусто");
+    assert!(dual_cam.at(cell(12.0), cell(13.5)) < 128, "левая стенка PiP");
+
+    let stab = IconTexels::of(IconId::Stabilization);
+    assert!(stab.at(cell(3.0), cell(12.0)) < 128, "левая скоба стабилизации");
+    assert!(stab.at(cell(21.0), cell(12.0)) < 128, "правая скоба стабилизации");
+
+    let view_assist = IconTexels::of(IconId::ViewAssist);
+    assert!(view_assist.at(cell(12.0), cell(14.5)) < 128, "зрачок глаза view_assist");
+    assert!(view_assist.at(cell(12.0), cell(12.0)) > 128, "центр зрачка пуст");
 }
 
 /// Атлас после добавления иконок остаётся в пределах, которые Vulkan гарантирует любому устройству
