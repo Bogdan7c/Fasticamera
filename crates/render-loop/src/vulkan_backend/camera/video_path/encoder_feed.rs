@@ -330,6 +330,15 @@ impl EncoderFeed {
         }
     }
 
+    /// Должен ли кадр с меткой сенсора `sensor_ts` попасть в файл: метка не раньше границы старта, не позже границы
+    /// стопа (если он принят) и вне окна паузы. По этому правилу вытесненный из очереди кадр относят к записи
+    /// (потеря файла) или к тому, что было до и после неё (потерей не считается).
+    pub(in crate::vulkan_backend::camera) fn recording_includes(&self, sensor_ts: i64) -> bool {
+        sensor_ts >= self.requested_starts_at
+            && self.stop.is_none_or(|stop| sensor_ts <= stop.ends_at)
+            && self.offset_for(sensor_ts).is_some()
+    }
+
     /// Принят ли стоп (кодер ещё дописывает хвост или уже закончил).
     pub(in crate::vulkan_backend::camera) fn is_stopping(&self) -> bool {
         self.stop.is_some()

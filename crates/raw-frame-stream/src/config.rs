@@ -49,6 +49,26 @@ pub struct RawFrameStreamConfig {
     /// Кадры, которые взведённый видеопуть держит до сигнала GPU сверх ячеек видоискателя (`0..=8`). По умолчанию 0:
     /// видоискатель без записи не платит памятью. Запись задаёт значение при взводе (`set_video_pool_demand`).
     pub video_in_flight_frames: u32,
+    /// Глубина очереди кадров видеопути (`EveryFrame`), в кадрах: сколько кадров камеры могут ждать, пока поток рендера
+    /// занят. Значение покрывает измеренные задержки круга потока (p95 около 30 мс, редкие 55–75 мс на показ картинки
+    /// экрана) с запасом: 6 кадров при 60 к/с — 100 мс. Не путать с `viewfinder_jitter_buffer.max_queued`: это глубина
+    /// фото-буфера, она не меняется. Действует, только когда запись заказала глубокую очередь
+    /// ([`VideoQueueDemand::VideoDepth`], `set_video_pool_demand`) — тогда пул растёт на разницу.
+    pub video_queue_depth_frames: u32,
+    /// Заказана ли глубокая очередь (состояние взвода, а не параметр конфига JSON).
+    #[serde(skip)]
+    pub video_queue_demand: VideoQueueDemand,
+}
+
+/// Какую очередь видоискателя заказывает взведённый видеопуть.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoQueueDemand {
+    /// Глубина фото-буфера (`viewfinder_jitter_buffer.max_queued`): видеопуть не взведён.
+    #[default]
+    PhotoDepth,
+    /// Глубина видеопути (`video_queue_depth_frames`): пул растёт на разницу с фото-буфером.
+    VideoDepth,
 }
 
 impl Default for RawFrameStreamConfig {
@@ -68,6 +88,8 @@ impl Default for RawFrameStreamConfig {
             max_standby_streams: 1,
             video_look_ahead_frames: 0,
             video_in_flight_frames: 0,
+            video_queue_depth_frames: 6,
+            video_queue_demand: VideoQueueDemand::PhotoDepth,
         }
     }
 }
@@ -121,6 +143,8 @@ mod bounds {
     pub(super) const VIDEO_LOOK_AHEAD_FRAMES: RangeInclusive<u64> = 0..=super::MAX_VIDEO_LOOK_AHEAD_FRAMES as u64;
     /// Кадры в полёте у взведённого видеопути: слоты шагов (3) + запас; больше 8 — перерасход памяти.
     pub(super) const VIDEO_IN_FLIGHT_FRAMES: RangeInclusive<u64> = 0..=8;
+    /// Очередь видеопути: каждая ячейка — буфер камеры; больше двенадцати (200 мс при 60 к/с) — перерасход памяти.
+    pub(super) const VIDEO_QUEUE_DEPTH_FRAMES: RangeInclusive<u64> = 1..=12;
 }
 
 impl RawFrameStreamConfig {
@@ -173,6 +197,11 @@ impl RawFrameStreamConfig {
             self.video_in_flight_frames,
             &bounds::VIDEO_IN_FLIGHT_FRAMES,
         )?;
+        check_range(
+            "video_queue_depth_frames",
+            self.video_queue_depth_frames,
+            &bounds::VIDEO_QUEUE_DEPTH_FRAMES,
+        )?;
         self.validate_jitter_buffer()
     }
 
@@ -184,6 +213,16 @@ impl RawFrameStreamConfig {
     /// Проверяет число кадров look-ahead для видеостабилизации (`0..=8`).
     pub fn check_video_look_ahead_frames(frames: u32) -> Result<(), RawFrameStreamConfigError> {
         check_range("video_look_ahead_frames", frames, &bounds::VIDEO_LOOK_AHEAD_FRAMES)
+    }
+
+    /// Сколько ячеек очереди `EveryFrame` вмещает поток при действующем заказе: глубина видеопути, если запись её
+    /// заказала, иначе глубина фото-буфера. Никогда не меньше глубины фото-буфера.
+    pub fn every_frame_queue_cells(&self) -> u32 {
+        let photo_depth = self.viewfinder_jitter_buffer.max_queued.max(1);
+        match self.video_queue_demand {
+            VideoQueueDemand::PhotoDepth => photo_depth,
+            VideoQueueDemand::VideoDepth => self.video_queue_depth_frames.max(photo_depth),
+        }
     }
 
     /// Сколько ячеек видоискателя входит в план пула: очередь буфера (или одна ячейка
@@ -245,7 +284,7 @@ mod tests {
     #[test]
     fn every_bounded_field_rejects_values_outside_its_range_and_names_itself() {
         type Mutate = fn(&mut RawFrameStreamConfig);
-        let cases: [(&str, Mutate, u64, u64); 14] = [
+        let cases: [(&str, Mutate, u64, u64); 16] = [
             ("pairing_timeout_ms", |c| c.pairing_timeout_ms = 0, 1, 1000),
             ("pairing_timeout_ms", |c| c.pairing_timeout_ms = 1001, 1, 1000),
             ("max_pending_frames", |c| c.max_pending_frames = 0, 1, 8),
@@ -260,6 +299,8 @@ mod tests {
             ("max_standby_streams", |c| c.max_standby_streams = 5, 0, 4),
             ("video_look_ahead_frames", |c| c.video_look_ahead_frames = 13, 0, 12),
             ("video_in_flight_frames", |c| c.video_in_flight_frames = 9, 0, 8),
+            ("video_queue_depth_frames", |c| c.video_queue_depth_frames = 0, 1, 12),
+            ("video_queue_depth_frames", |c| c.video_queue_depth_frames = 13, 1, 12),
         ];
         for (field, mutate, min, max) in cases {
             let mut config = RawFrameStreamConfig::default();
@@ -297,6 +338,8 @@ mod tests {
             max_standby_streams: 0,
             video_look_ahead_frames: 8,
             video_in_flight_frames: 8,
+            video_queue_depth_frames: 12,
+            video_queue_demand: VideoQueueDemand::VideoDepth,
         };
         assert_eq!(config.validate(), Ok(()));
     }

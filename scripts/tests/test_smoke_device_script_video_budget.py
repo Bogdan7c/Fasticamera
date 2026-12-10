@@ -117,7 +117,7 @@ class VideoBudgetScriptTests(unittest.TestCase):
     # ---- A/B видеопути ----
 
     def test_video_path_ab_and_late_latch_reach_the_phone(self) -> None:
-        ab = '{"encoder_image_wait":"no_wait","step_budget":"unlimited"}'
+        ab = '{"encoder_image_count":{"at_least":{"count":5}}}'
 
         self.run_script(
             "--video-path-ab", ab, "--late-latch", "before_camera_poll", "video-budget"
@@ -137,7 +137,7 @@ class VideoBudgetScriptTests(unittest.TestCase):
     def test_ab_flags_are_checked_up_front(self) -> None:
         cases = {
             "кавычка в video-path-ab": ("--video-path-ab", '{"a":"it\'s"}', "video-budget"),
-            "video-path-ab для не видео": ("--video-path-ab", '{"step_budget":"unlimited"}', "lifecycle"),
+            "video-path-ab для не видео": ("--video-path-ab", '{"encoder_image_count":{"at_least":{"count":5}}}', "lifecycle"),
             "late-latch не из набора": ("--late-latch", "always", "video-budget"),
             "late-latch для hello": ("--late-latch", "disabled", "hello"),
         }

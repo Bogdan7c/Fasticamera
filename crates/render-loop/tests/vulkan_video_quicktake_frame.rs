@@ -16,6 +16,7 @@
 
 mod support;
 mod video_path_rig;
+use video_path_rig::RenderWithVideoSteps as _;
 mod viewfinder_rig;
 mod vulkan_support;
 
@@ -88,12 +89,12 @@ fn windows_of_encoder(
             i64::try_from(index).expect("index") + 1,
             &bench.returned,
         );
-        bench.backend.render_and_present(timing(index as u64));
+        bench.backend.render_with_video_steps(timing(index as u64));
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     // Дописываем шаги: тики показа без новых кадров.
     for tail in 0..4 {
-        bench.backend.render_and_present(timing((FRAMES + tail) as u64));
+        bench.backend.render_with_video_steps(timing((FRAMES + tail) as u64));
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     let output = bench

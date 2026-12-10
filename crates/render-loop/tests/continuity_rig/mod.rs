@@ -345,6 +345,8 @@ pub struct Rig {
     pub next_sensor_ts: i64,
     pub next_sequence: i64,
     pub with_exposure: bool,
+    /// Шаги видео перед кадром показа идут по времени показа стенда, а не по реальным часам (см. `with_simulated_video_clock`).
+    pub simulated_video_clock: bool,
     /// Ящик указаний нашему AE (пишет «движок» теста): без AE пустой и ни на что не влияет.
     pub exposure_directives: DirectiveSlot<camera_contract::auto_exposure::ExposureDirective>,
     /// Несимметричная сцена импортёра (`SceneImporter::asymmetric`).
@@ -393,7 +395,7 @@ impl Rig {
     /// Шаги видео идут по времени показа стенда, а не по реальным часам: сроки удержания (миллисекунды времени
     /// показа) и шаги видео должны жить на одной шкале времени.
     pub fn with_simulated_video_clock(mut self) -> Self {
-        self.backend = self.backend.with_simulated_video_step_clock();
+        self.simulated_video_clock = true;
         self
     }
 
@@ -479,6 +481,7 @@ impl Rig {
         })));
         Some(Self {
             backend,
+            simulated_video_clock: false,
             stream,
             scene,
             returned: Arc::default(),
@@ -599,7 +602,15 @@ impl Rig {
 
     /// Один кадр показа; возвращает метку/кадрирование последнего принятого кадра и фон под UI.
     pub fn tick(&mut self) -> Tick {
-        assert_presented_or_skipped(self.backend.render_and_present(timing(self.next_tick)));
+        // Поток рендера в бою сам гонит шаги видео перед кадром показа: стенд делает один такой проход.
+        let frame_timing = timing(self.next_tick);
+        let steps_now = if self.simulated_video_clock {
+            frame_timing.target.expected_present
+        } else {
+            render_loop::thread::MonotonicTimer::now(&render_loop::thread::SystemMonotonicTimer).expect("часы читаются")
+        };
+        self.backend.run_video_steps(steps_now);
+        assert_presented_or_skipped(self.backend.render_and_present(frame_timing));
         self.next_tick += 1;
         let viewfinder = self.backend.diagnostics().viewfinder.expect("диагностика видоискателя");
         let record = viewfinder

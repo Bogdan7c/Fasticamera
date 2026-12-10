@@ -266,6 +266,39 @@ fn unfinished_frame_blocks_next_acquire_and_recreate_until_abandoned() {
 }
 
 #[test]
+fn a_zero_acquire_budget_hands_out_a_free_frame_at_once_and_still_refuses_a_second_unfinished_one() {
+    let Some(context) = presentation_context_or_skip() else {
+        return;
+    };
+    let mut target = attach(&context, config_with_size(START_SIZE));
+
+    // Свободный слот и свежая картинка: нулевой бюджет не «всегда таймаут», а «не ждать вовсе».
+    let frame = match target
+        .acquire_frame_within(Duration::ZERO)
+        .expect("acquire_frame_within")
+    {
+        AcquireOutcome::Ready(frame) => frame,
+        other => panic!("свободный слот при нулевом бюджете обязан выдать кадр, получили {other:?}"),
+    };
+    assert_eq!(frame.frame_index(), 0);
+
+    // Выданный и не завершённый кадр блокирует следующий независимо от бюджета: это ошибка состояния, а не таймаут.
+    let second = target.acquire_frame_within(Duration::ZERO).unwrap_err();
+    assert!(
+        matches!(second, SwapchainError::Gpu(GpuError::InvalidState { .. })),
+        "{second:?}"
+    );
+
+    let outcome = target.abandon_frame(frame).unwrap();
+    assert!(
+        matches!(outcome, PresentOutcome::Presented { present_id: 0 }),
+        "{outcome:?}"
+    );
+    target.detach().map_err(|error| error.error).unwrap();
+    assert_no_validation_errors(&context);
+}
+
+#[test]
 fn desired_present_time_is_accepted_without_display_timing_extension() {
     let Some(context) = presentation_context_or_skip() else {
         return;

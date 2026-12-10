@@ -14,6 +14,7 @@
 
 mod support;
 mod video_path_rig;
+use video_path_rig::RenderWithVideoSteps as _;
 mod viewfinder_rig;
 mod vulkan_support;
 
@@ -234,7 +235,7 @@ fn drive_frames(
             .map_or(0, |v| v.counters.frames_processed);
         let mut reached = false;
         for _ in 0..16 {
-            assert_presented_or_skipped(backend.render_and_present(timing(*frame_idx)));
+            assert_presented_or_skipped(backend.render_with_video_steps(timing(*frame_idx)));
             *frame_idx += 1;
             let now = backend
                 .diagnostics()
@@ -249,7 +250,7 @@ fn drive_frames(
     }
     // Несколько пустых перекомпоновок дожидаются сборки всех слотов кольца (`unified_frames_rendered`).
     for _ in 0..3 {
-        assert_presented_or_skipped(backend.render_and_present(timing(*frame_idx)));
+        assert_presented_or_skipped(backend.render_with_video_steps(timing(*frame_idx)));
         *frame_idx += 1;
     }
 }
@@ -582,7 +583,7 @@ fn stabilized_video_chain_buffers_look_ahead_warps_and_writes_natural_tail_on_st
     for _ in 0..5 {
         offer(&stream, epoch, GRAY_TS + 16_666_667 * seq, seq, &ret);
         seq += 1;
-        assert_presented_or_skipped(backend.render_and_present(timing(fi)));
+        assert_presented_or_skipped(backend.render_with_video_steps(timing(fi)));
         fi += 1;
     }
     let mid_vp = backend.diagnostics().viewfinder.expect("diag").video_probe;

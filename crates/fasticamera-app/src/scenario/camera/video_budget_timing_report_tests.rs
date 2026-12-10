@@ -67,8 +67,16 @@ fn the_report_carries_the_numbers_of_the_window_and_leaves_out_everything_that_i
     assert!(json.get("display_frame_gpu").is_none(), "{json}");
     assert!(json.get("encoder").is_none(), "{json}");
     assert!(json["distributions"].get("queued_frames_at_wake").is_none(), "{json}");
-    // Переключатели пишутся всегда: по ним видно, ЧТО измеряли.
-    assert_eq!(json["switches"]["encoder_image_wait"], "wait_one_wake");
+    // Переключатели пишутся всегда: по ним видно, ЧТО измеряли. Снятые переключатели (ожидание картинки кодера,
+    // бюджет шага, момент показа кодеру) в отчёте больше не появляются.
+    assert!(json["switches"].get("encoder_image_wait").is_none(), "{json}");
+    assert!(json["switches"].get("step_budget").is_none(), "{json}");
+    assert!(json["switches"].get("encoder_present").is_none(), "{json}");
+    assert!(
+        !json["switches"]["encoder_image_count"].is_null(),
+        "оставшиеся переключатели пишутся: {json}"
+    );
+    assert!(!json["switches"]["encoder_write"].is_null(), "{json}");
 }
 
 #[test]

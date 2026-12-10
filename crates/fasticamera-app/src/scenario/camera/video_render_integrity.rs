@@ -46,10 +46,19 @@ pub struct RenderRecordingIntegrity {
     /// сверяются потери ниже и длина файла.
     #[serde(skip_serializing_if = "is_zero_count")]
     pub frames_composed: u64,
-    /// Кадры, которые камера не донесла до потока рендера (дыра в метках сенсора перед кадром записи).
+    /// Кадры, которые камера не донесла до потока рендера (дыра в метках сенсора перед кадром записи). ТОЛЬКО потери
+    /// камеры: вытеснение кадра из очереди видоискателя сюда не входит (`queue_overflow_frames`).
     #[serde(skip_serializing_if = "is_zero_count")]
     pub camera_lost_frames: u64,
-    /// Кадры, пропущенные потому, что кодер не дал картинку без ожидания (очередь входной поверхности занята).
+    /// Кадры записи, вытесненные из очереди видоискателя, потому что поток рендера не успевал её разбирать (кодер при
+    /// этом был готов). Камера кадр доставила целым: потеря после неё.
+    #[serde(skip_serializing_if = "is_zero_count")]
+    pub queue_overflow_frames: u64,
+    /// Кадры, вытесненные из очереди ВНЕ записи (до старта, после стопа, окно паузы): потерей файла не считаются.
+    #[serde(skip_serializing_if = "is_zero_count")]
+    pub queue_overflow_outside_recording_frames: u64,
+    /// Кадры записи, потерянные потому, что у кодера не было картинки дольше глубины очереди видоискателя: очередь
+    /// переполнилась, пока шаг ждал картинку. GPU на такой кадр не тратился.
     #[serde(skip_serializing_if = "is_zero_count")]
     pub encoder_busy_frames: u64,
     /// Дубли фронтальной камеры, пропущенные по той же причине (кодер занят).
@@ -58,14 +67,14 @@ pub struct RenderRecordingIntegrity {
     /// Кадры, потерянные из-за ошибки кодера (запись при этом обрывается).
     #[serde(skip_serializing_if = "is_zero_count")]
     pub encoder_error_frames: u64,
-    /// Кадры камеры, не ставшие выходом цепочки (параметры, импорт, ISP, переполнение очереди видоискателя).
+    /// Кадры камеры, не ставшие выходом цепочки (параметры, импорт, ISP). Вытеснение из очереди — отдельно.
     #[serde(skip_serializing_if = "is_zero_count")]
     pub render_not_live_frames: u64,
     /// Хвосты стопа, закрытые по сроку, а не по кадру границы.
     #[serde(skip_serializing_if = "is_zero_count")]
     pub stop_tail_timeouts: u64,
-    /// Шаги, отложенные на пробуждение из-за занятого кодера: кадр ждал в очереди камеры и НЕ потерян (потеря после
-    /// предела ожидания входит в `encoder_busy_frames`).
+    /// Шаги, отложенные из-за занятого кодера: кадр ждал в очереди и НЕ потерян (потеря при переполнении очереди
+    /// входит в `encoder_busy_frames`). Одно ожидание считается на каждое пробуждение, а не на кадр.
     #[serde(skip_serializing_if = "is_zero_count")]
     pub steps_waited_for_encoder_image: u64,
     /// Выходы цепочки, не попавшие в кодер: у рендера не было картинки-источника.
@@ -131,6 +140,8 @@ impl RenderRecordingIntegrity {
             recording_start: diagnostics.recording_start.map(RecordingStartView::from),
             frames_composed: diagnostics.frames_composed,
             camera_lost_frames: diagnostics.drops_camera_lost,
+            queue_overflow_frames: diagnostics.drops_queue_overflow,
+            queue_overflow_outside_recording_frames: diagnostics.queue_overflow_outside_recording,
             encoder_busy_frames: diagnostics.drops_encoder_busy,
             encoder_busy_duplicate_frames: diagnostics.encoder_busy_duplicate,
             encoder_error_frames: diagnostics.drops_encoder_error,
@@ -174,6 +185,8 @@ mod tests {
             }),
             frames_composed: 41,
             drops_camera_lost: 43,
+            drops_queue_overflow: 73,
+            queue_overflow_outside_recording: 79,
             drops_encoder_busy: 47,
             encoder_busy_duplicate: 53,
             drops_encoder_error: 59,
@@ -246,6 +259,15 @@ mod tests {
                 integrity.steps_waited_for_encoder_image,
             ),
             (41, 43, 47, 53, 59, 61, 67, 71)
+        );
+        // Переполнение очереди — отдельные счётчики, а не часть потерь камеры: каждое значение дошло до своего поля.
+        assert_eq!(
+            (
+                integrity.queue_overflow_frames,
+                integrity.queue_overflow_outside_recording_frames,
+                integrity.camera_lost_frames,
+            ),
+            (73, 79, 43)
         );
         let loss = integrity.last_encoder_loss.expect("последняя потеря кодера");
         assert_eq!(

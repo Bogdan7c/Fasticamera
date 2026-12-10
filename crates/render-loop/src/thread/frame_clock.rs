@@ -38,6 +38,9 @@ pub struct FrameTick {
 pub enum FrameWait {
     /// Пришёл тик.
     Tick(FrameTick),
+    /// Тика нет, но поток разбудили (`WakeTarget` часов): пришёл кадр камеры или закончилась работа GPU. Только
+    /// часы с поддержкой пробуждения (см. [`FrameClock::wake_target`]) возвращают такой исход.
+    Woken,
     /// За отведённое время тика нет: поток проверяет почтовый ящик и ждёт снова.
     TimedOut,
     /// Источник тиков остановлен навсегда: показывать кадры больше нечем.
@@ -48,4 +51,16 @@ pub enum FrameWait {
 pub trait FrameClock: Send + 'static {
     /// Ждёт следующий тик не дольше `timeout`.
     fn wait_next_frame(&mut self, timeout: Duration) -> FrameWait;
+
+    /// Как [`Self::wait_next_frame`], но ожидание прерывается пробуждением ([`Self::wake_target`]): исход
+    /// [`FrameWait::Woken`]. Часы без поддержки пробуждения (по умолчанию) просто ждут тик.
+    fn wait_next_frame_or_wake(&mut self, timeout: Duration) -> FrameWait {
+        self.wait_next_frame(timeout)
+    }
+
+    /// Цель, которая прерывает [`Self::wait_next_frame_or_wake`] из других потоков. `None` — часы пробуждения не
+    /// поддерживают: кадры камеры тогда замечаются на тиках (так ведут себя тестовые часы-«спящие»).
+    fn wake_target(&self) -> Option<std::sync::Arc<dyn super::render_wake::WakeTarget>> {
+        None
+    }
 }

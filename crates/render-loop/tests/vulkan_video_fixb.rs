@@ -13,6 +13,7 @@
 
 mod support;
 mod video_path_rig;
+use video_path_rig::RenderWithVideoSteps as _;
 mod viewfinder_rig;
 mod vulkan_support;
 
@@ -95,7 +96,7 @@ fn stop_tail_deadline_uses_the_real_clock_and_not_the_future_expected_present_of
             index as i64 + 1,
             &bench.returned,
         );
-        bench.backend.render_and_present(timing(frame_index));
+        bench.backend.render_with_video_steps(timing(frame_index));
         frame_index += 1;
         std::thread::sleep(WAKE_SPACING);
     }
@@ -113,7 +114,7 @@ fn stop_tail_deadline_uses_the_real_clock_and_not_the_future_expected_present_of
     let far_future = MonotonicNanos::from_nanos(real_now().as_nanos() + 10_000_000_000);
     bench
         .backend
-        .render_and_present(timing_expecting(frame_index, far_future));
+        .render_with_video_steps(timing_expecting(frame_index, far_future));
     let probe = bench.backend.diagnostics().viewfinder.expect("vf").video_probe;
     assert_eq!(
         probe.stop_tail_timeouts, 0,
@@ -125,7 +126,7 @@ fn stop_tail_deadline_uses_the_real_clock_and_not_the_future_expected_present_of
     std::thread::sleep(Duration::from_millis(260));
     bench
         .backend
-        .render_and_present(timing_expecting(frame_index + 1, far_future));
+        .render_with_video_steps(timing_expecting(frame_index + 1, far_future));
     let probe = bench.backend.diagnostics().viewfinder.expect("vf").video_probe;
     assert_eq!(probe.stop_tail_timeouts, 1, "{probe:?}");
     assert!(log.lock().expect("log").detached);
@@ -149,7 +150,7 @@ fn outputs_before_attach_are_counted_and_recording_start_reports_the_first_writt
             index as i64 + 1,
             &bench.returned,
         );
-        bench.backend.render_and_present(timing(frame_index));
+        bench.backend.render_with_video_steps(timing(frame_index));
         frame_index += 1;
         std::thread::sleep(WAKE_SPACING);
     }
@@ -183,12 +184,12 @@ fn outputs_before_attach_are_counted_and_recording_start_reports_the_first_writt
             index as i64 + 1,
             &bench.returned,
         );
-        bench.backend.render_and_present(timing(frame_index));
+        bench.backend.render_with_video_steps(timing(frame_index));
         frame_index += 1;
         std::thread::sleep(WAKE_SPACING);
     }
     for _ in 0..3 {
-        bench.backend.render_and_present(timing(frame_index));
+        bench.backend.render_with_video_steps(timing(frame_index));
         frame_index += 1;
         std::thread::sleep(WAKE_SPACING);
     }

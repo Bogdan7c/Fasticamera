@@ -107,6 +107,7 @@ fn start() -> Rig {
         config: RenderLoopConfig {
             video_steps: VideoStepsConfig {
                 step_interval_without_display_ms: 2,
+                ..VideoStepsConfig::default()
             },
             ..RenderLoopConfig::default()
         },

@@ -359,3 +359,52 @@ fn source_errors_are_distinguishable_and_explain_themselves() {
         .contains("сбой")
     );
 }
+
+#[test]
+fn a_kick_wakes_a_sleeping_waiter_without_a_tick_and_coalesces() {
+    let slot = Arc::new(VsyncSlot::new());
+    let kicker_slot = Arc::clone(&slot);
+    let kicker = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(20));
+        // Три просьбы подряд схлопываются в одно пробуждение.
+        kicker_slot.kick();
+        kicker_slot.kick();
+        kicker_slot.kick();
+    });
+    let started = Instant::now();
+    assert_eq!(
+        slot.wait_next_or_kick(VsyncSlot::NOTHING_SEEN, GENEROUS_DEADLINE),
+        VsyncOrKick::Kicked
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "проснулись по пробуждению, а не по таймауту"
+    );
+    kicker.join().expect("поток пробуждения не упал");
+    assert_eq!(
+        slot.wait_next_or_kick(VsyncSlot::NOTHING_SEEN, SHORT_WAIT),
+        VsyncOrKick::TimedOut,
+        "схлопнутые просьбы не оставили второго пробуждения"
+    );
+}
+
+#[test]
+fn a_ready_tick_beats_a_kick_and_consumes_it_and_stop_beats_both() {
+    let slot = VsyncSlot::new();
+    slot.publish(tick(1));
+    slot.kick();
+    assert!(matches!(
+        slot.wait_next_or_kick(VsyncSlot::NOTHING_SEEN, SHORT_WAIT),
+        VsyncOrKick::Tick { skipped: 0, .. }
+    ));
+    assert_eq!(
+        slot.wait_next_or_kick(1, SHORT_WAIT),
+        VsyncOrKick::TimedOut,
+        "пробуждение растворилось в тике: потребитель разберёт накопившееся вместе с ним"
+    );
+    slot.kick();
+    slot.stop();
+    assert_eq!(slot.wait_next_or_kick(1, SHORT_WAIT), VsyncOrKick::Stopped);
+    slot.kick();
+    assert!(slot.is_stopped(), "kick после остановки ничего не воскрешает");
+}

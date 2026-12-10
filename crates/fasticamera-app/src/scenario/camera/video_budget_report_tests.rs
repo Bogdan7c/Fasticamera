@@ -44,17 +44,25 @@ fn losses_are_the_growth_during_this_recording_and_exclude_everything_counted_be
     // До записи за жизнь процесса накопилось 9 потерь камеры и 4 «занят кодер»; за запись добавилось 6 и 2.
     measurement.integrity_after.camera_lost_frames = 9 + 6;
     measurement.integrity_after.encoder_busy_frames = 4 + 2;
-    measurement.timing_at_stop.video_step_cpu.queue_overflow_frames = 5;
+    measurement.integrity_after.queue_overflow_frames = 5;
+    measurement.integrity_after.queue_overflow_outside_recording_frames = 11;
 
     let json = report_of(measurement);
 
     assert_eq!(json["losses"]["camera_lost_frames"], 6);
     assert_eq!(json["losses"]["encoder_busy_frames"], 2);
-    assert_eq!(json["losses"]["frames_lost"], 8, "6 + 2, без накопленных 9 + 4");
+    assert_eq!(
+        json["losses"]["frames_lost"], 13,
+        "6 камеры + 2 «кодер занят» + 5 вытеснено из очереди: каждая причина считает свои кадры, без накопленных 9 + 4"
+    );
     assert_eq!(json["losses"]["frames_composed"], 3_600);
     assert_eq!(
         json["losses"]["queue_overflow_frames"], 5,
-        "переполнение очереди видно отдельно, в сумму потерь не входит второй раз"
+        "вытеснение в записи — отдельная причина потери"
+    );
+    assert_eq!(
+        json["losses"]["queue_overflow_outside_recording_frames"], 11,
+        "вытеснение вне записи видно, но в потери файла не входит"
     );
 }
 

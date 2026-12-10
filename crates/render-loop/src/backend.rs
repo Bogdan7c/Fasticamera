@@ -360,6 +360,21 @@ pub trait DisplayBackend: Send + 'static {
         crate::viewfinder::VideoWorkload::Idle
     }
 
+    /// Часы рендера не прочитались там, где от них зависят шаги видео: сбой в диагностику (счётчик `video_clock_failures`).
+    fn note_video_clock_failure(&mut self) {}
+
+    /// Есть ли у видеопути работа GPU, завершение которой нужно заметить быстро (см. [`crate::viewfinder::VideoGpuWatch`]).
+    /// Только читает состояние. По умолчанию — ждать нечего.
+    fn video_gpu_watch(&self) -> crate::viewfinder::VideoGpuWatch {
+        crate::viewfinder::VideoGpuWatch::NothingInFlight
+    }
+
+    /// Получает пульт пробуждения потока рендера: бэкенд подписывает его на приход кадров камеры у владельца очереди
+    /// кадров. Зовётся один раз до первой итерации. По умолчанию (нет камеры, fake-бэкенды) — ничего.
+    fn attach_render_wake(&mut self, wake: crate::thread::RenderWake) {
+        let _ = wake;
+    }
+
     fn apply_still_command(&mut self, command: StillCommand) -> StillCommandOutcome {
         StillCommandOutcome::unsupported(command)
     }

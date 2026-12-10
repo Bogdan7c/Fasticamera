@@ -22,10 +22,11 @@ use shell_contract::performance_hint::PerformanceHintService;
 use shell_contract::surface::{NativeSurface, SurfaceGeneration, SurfaceReleaseRequest, SurfaceSize};
 
 use super::adpf::{AdpfReporter, PresentedFrameWork};
-use super::frame_clock::{FrameClock, FrameTick, FrameWait};
+use super::frame_clock::{FrameClock, FrameTick};
 use super::monotonic_clock::{MonotonicTimer, SystemMonotonicTimer};
 use super::present_target::TickPlan;
 use super::present_target_stats::PresentTargetTracker;
+use super::render_wake::RenderWake;
 use super::status::{BackendHealth, FaultInfo, FaultKind, RenderState, RenderStatus};
 use crate::backend::{BackendDiagnostics, BackendError, DisplayBackend, DisplayInfo, FrameTiming, PresentOutcome};
 use crate::config::RenderLoopConfig;
@@ -36,6 +37,7 @@ use crate::surface_state::{SurfaceAction, SurfacePhase, SurfaceStateMachine};
 use crate::ui_overlay::{UiOverlayCommand, UiOverlayOutcome};
 use crate::viewfinder::{HorizonFactsBoard, VideoProbeCommandOutcome, ViewfinderCommand, ViewfinderCommandOutcome};
 
+mod display_wait;
 mod frame_accounting;
 mod publication;
 mod still_steps;
@@ -91,6 +93,11 @@ pub(super) struct RenderWorker<B: DisplayBackend, C: FrameClock> {
     loop_timing: LoopTiming,
     /// Часть измерителя на стороне бэкенда из последней диагностики (между опросами — прежняя).
     backend_path_timing: BackendPathTiming,
+    /// Пульт пробуждения потока: приход кадров камеры у владельца очереди и ящик будят поток без тика экрана.
+    render_wake: RenderWake,
+    /// Когда статус нужно опубликовать, даже если событий и кадров экрана не было (пробуждения видеопути идут чаще
+    /// кадров экрана, а копия статуса под замком — не бесплатна).
+    next_idle_publish_at: Instant,
 }
 
 /// Что делать после одной итерации цикла.
@@ -114,6 +121,10 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
         // Задуманные линии ждут записей о показе столько же, сколько статус хранит сами записи.
         let present_target = PresentTargetTracker::new(&config.present_target, config.recent_presentations_capacity);
         let adpf = AdpfReporter::new(config.adpf.clone(), performance_hints);
+        // Пульт будит и ящик (поток без показа спит на нём), и часы кадров, если они поддерживают пробуждение.
+        let mut wake_targets = vec![receiver.wake_target()];
+        wake_targets.extend(clock.wake_target());
+        let render_wake = RenderWake::new(wake_targets);
         Self {
             config,
             backend,
@@ -134,6 +145,8 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
             destroy_queued_in_batch: false,
             loop_timing: LoopTiming::default(),
             backend_path_timing: BackendPathTiming::default(),
+            render_wake,
+            next_idle_publish_at: Instant::now(),
         }
     }
 
@@ -145,6 +158,8 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
     /// (причина `WorkerPanic`), снимает блокировку гашения экрана и дальше поток продолжает
     /// только подтверждать квитанции освобождения, пока его не остановят.
     pub(super) fn run(mut self, commands: &dyn ShellCommands) {
+        let wake = self.render_wake.clone();
+        self.guarded(|backend| backend.attach_render_wake(wake));
         self.request_preferred_frame_rate(commands);
         self.publish();
         loop {
@@ -173,6 +188,7 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
         };
         // Сон на ящике в итерацию не входит: измеряется работа потока, а не простой.
         let iteration_started = Instant::now();
+        let had_events = !batch.events.is_empty();
         // Для каждого события знаем, лежит ли после него в пакете уничтожение surface.
         let destroy_after: Vec<bool> = destroy_follows_flags(&batch.events);
         for (stamped, destroy_follows) in batch.events.into_iter().zip(destroy_after) {
@@ -180,31 +196,41 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
             self.handle_event(stamped);
         }
         self.destroy_queued_in_batch = false;
+        self.loop_timing
+            .record_since(LoopStage::EventHandling, iteration_started);
         if batch.stop_requested {
             return LoopStep::Stop;
         }
-        if self.machine.should_present() {
-            // Кадры камеры взведённого видеопути — до ожидания vsync и независимо от исхода тика.
-            let steps_started = Instant::now();
-            self.run_video_steps();
-            self.loop_timing
-                .record_since(LoopStage::VideoStepsBeforeVsync, steps_started);
-            self.present_next_frame();
+        // Пульт будит поток по приходу кадров только при взведённом видеопути (решение принимают события выше).
+        let workload = self.armed_video_workload();
+        self.render_wake.note_video_workload(workload);
+        let frame_rendered = if self.machine.should_present() {
+            // Видео обрабатывается на каждом пробуждении внутри ожидания тика; кадр экрана идёт по тику.
+            self.present_next_frame(workload) == display_wait::DisplayWait::FrameRendered
         } else {
             // Показа нет (пауза Activity при живой surface), но взведённая запись обязана продолжать получать кадры.
-            let steps_started = Instant::now();
-            self.run_video_steps_without_presentation();
-            self.loop_timing
-                .record_since(LoopStage::VideoStepsWithoutDisplay, steps_started);
+            self.drive_video_steps(workload, LoopStage::VideoStepsWithoutDisplay);
             self.advance_stills_without_presentation();
+            false
+        };
+        // Публикация — по делу: события, кадр экрана или срок. Пробуждения видеопути (кадр камеры, опрос GPU)
+        // идут чаще и статус не меняют.
+        if had_events || frame_rendered || Instant::now() >= self.next_idle_publish_at {
+            self.publish_now();
         }
+        self.sync_screen_wake(commands);
+        let iteration_total = iteration_started.elapsed();
+        self.loop_timing.record(LoopStage::Iteration, iteration_total);
+        self.loop_timing.note_iteration(iteration_total);
+        LoopStep::Continue
+    }
+
+    /// Публикует статус сейчас (с замером) и отодвигает срок следующей публикации «по сроку».
+    fn publish_now(&mut self) {
         let publish_started = Instant::now();
         self.publish();
         self.loop_timing.record_since(LoopStage::Publish, publish_started);
-        self.sync_screen_wake(commands);
-        self.loop_timing.record_since(LoopStage::Iteration, iteration_started);
-        self.loop_timing.note_iteration();
-        LoopStep::Continue
+        self.next_idle_publish_at = Instant::now() + self.config.diagnostics_poll_interval();
     }
 
     /// Паника в цикле: поток неисправен, но статус честный, экран отпущен, квитанции живы.
@@ -508,22 +534,6 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
     }
 
     // ---- кадры ----
-
-    fn present_next_frame(&mut self) {
-        let waiting_since = Instant::now();
-        let wait = self.clock.wait_next_frame(self.config.vsync_wait_timeout());
-        self.loop_timing.record_since(LoopStage::VsyncWait, waiting_since);
-        match wait {
-            FrameWait::Tick(tick) => {
-                let frame_started = Instant::now();
-                self.render_frame(tick);
-                self.loop_timing.record_since(LoopStage::RenderFrame, frame_started);
-            }
-            // Тика нет — цикл вернётся к ящику, ничего страшного.
-            FrameWait::TimedOut => self.loop_timing.note_vsync_wait_timeout(),
-            FrameWait::Stopped => self.enter_fault(FaultKind::ClockStopped, "источник vsync остановлен".to_owned()),
-        }
-    }
 
     fn render_frame(&mut self, tick: FrameTick) {
         // acquire ждёт GPU до `acquire_timeout`; при лежащем в ящике уничтожении это ожидание

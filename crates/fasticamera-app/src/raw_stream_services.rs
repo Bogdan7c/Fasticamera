@@ -70,6 +70,7 @@ impl RawStreamServices {
         let video_pool_demand = Arc::new(LocalVideoPoolDemand::new(VideoPoolDemand {
             look_ahead_frames: stream_config.video_look_ahead_frames,
             in_flight_frames: stream_config.video_in_flight_frames,
+            queue: stream_config.video_queue_demand,
         }));
         Self {
             counters,
@@ -172,6 +173,9 @@ impl RawStreamServices {
             slack: config.pool_slack,
             video_look_ahead: config.video_look_ahead_frames,
             video_in_flight: config.video_in_flight_frames,
+            video_queue: config
+                .every_frame_queue_cells()
+                .saturating_sub(config.viewfinder_jitter_buffer.max_queued.max(1)),
         }
     }
 

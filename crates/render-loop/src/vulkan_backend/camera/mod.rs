@@ -182,6 +182,16 @@ pub struct CameraFeed {
 }
 
 impl CameraFeed {
+    /// Хаб кадров (основной и второй для `Dual-Cam`) будит поток рендера по приходу кадра. Слушатель один на хаб и
+    /// живёт, пока жив хаб; в PHOTO-режиме пробуждение гасит сам `RenderWake` (путь не взведён).
+    pub(super) fn wake_render_thread_on_arrival(&self, wake: crate::thread::RenderWake) {
+        let listener: Arc<dyn raw_frame_stream::FrameArrivalListener> = Arc::new(wake);
+        self.frames.set_arrival_listener(Some(Arc::clone(&listener)));
+        if let Some(secondary) = self.secondary_frames.as_ref() {
+            secondary.set_arrival_listener(Some(listener));
+        }
+    }
+
     /// Кадры берутся из `frames`, импорт — реализацией, которую создаёт `make_importer`.
     pub fn new(frames: ViewfinderFrames, make_importer: CameraImporterFactory) -> Self {
         Self {

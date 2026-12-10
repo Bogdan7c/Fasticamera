@@ -23,7 +23,7 @@
 //! спецификации, а не дублируется здесь.
 
 use camera_contract::stream::TargetFrameRate;
-use raw_frame_stream::{RawFrameStreamConfig, VideoPoolDemand};
+use raw_frame_stream::{RawFrameStreamConfig, VideoPoolDemand, VideoQueueDemand};
 use render_loop::viewfinder::{
     DualCamArm, StabilizationMarginCells, StabilizationRequest, VideoArmSpec, VideoProbeChainMode, VideoProbeColorMode,
     VideoProbeTargetExtent,
@@ -153,6 +153,8 @@ pub fn photo_stream_baseline_demand(
         look_ahead_frames,
         // Шаги в полёте от частоты не зависят (константа взведённого пути): эталонная частота нужна лишь для вызова.
         in_flight_frames: reference_spec(VideoFps::Fps30).pool_demand().in_flight_frames,
+        // QuickTake пишет на потоке фото: глубокая очередь видеопути нужна ему с первого кадра потока (пул потом не растёт).
+        queue: VideoQueueDemand::VideoDepth,
     }
 }
 
@@ -169,6 +171,7 @@ pub fn provision_photo_stream_baseline(
     let configured = VideoPoolDemand {
         look_ahead_frames: config.video_look_ahead_frames,
         in_flight_frames: config.video_in_flight_frames,
+        queue: config.video_queue_demand,
     };
     if configured != VideoPoolDemand::default() && configured != baseline {
         tracing::warn!(
@@ -180,6 +183,7 @@ pub fn provision_photo_stream_baseline(
     }
     config.video_look_ahead_frames = baseline.look_ahead_frames;
     config.video_in_flight_frames = baseline.in_flight_frames;
+    config.video_queue_demand = baseline.queue;
     config
 }
 
@@ -188,6 +192,7 @@ fn componentwise_max(first: VideoPoolDemand, second: VideoPoolDemand) -> VideoPo
     VideoPoolDemand {
         look_ahead_frames: first.look_ahead_frames.max(second.look_ahead_frames),
         in_flight_frames: first.in_flight_frames.max(second.in_flight_frames),
+        queue: first.queue.max(second.queue),
     }
 }
 
@@ -198,6 +203,7 @@ pub fn stabilization_pool_reserve_demand(fps: VideoFps, budgets: StabilizationLa
     VideoPoolDemand {
         look_ahead_frames: stabilization_pool_reserve_frames(fps, budgets),
         in_flight_frames: reference_spec(fps).pool_demand().in_flight_frames,
+        queue: VideoQueueDemand::VideoDepth,
     }
 }
 
@@ -308,7 +314,8 @@ mod tests {
             default_at_60,
             VideoPoolDemand {
                 look_ahead_frames: 8,
-                in_flight_frames: in_flight
+                in_flight_frames: in_flight,
+                queue: VideoQueueDemand::VideoDepth,
             }
         );
         let default_at_30 = photo_stream_baseline_demand(
@@ -319,7 +326,8 @@ mod tests {
             default_at_30,
             VideoPoolDemand {
                 look_ahead_frames: 4,
-                in_flight_frames: in_flight
+                in_flight_frames: in_flight,
+                queue: VideoQueueDemand::VideoDepth,
             }
         );
         // 200 мс: 12 кадров при 60 к/с.
@@ -329,7 +337,8 @@ mod tests {
             heavy_at_60,
             VideoPoolDemand {
                 look_ahead_frames: 12,
-                in_flight_frames: in_flight
+                in_flight_frames: in_flight,
+                queue: VideoQueueDemand::VideoDepth,
             }
         );
         // Частота потока не совпадает ни с одной частотой файла: запас look-ahead не нужен, шаги в полёте остаются.
@@ -339,7 +348,8 @@ mod tests {
             no_rate,
             VideoPoolDemand {
                 look_ahead_frames: 0,
-                in_flight_frames: in_flight
+                in_flight_frames: in_flight,
+                queue: VideoQueueDemand::VideoDepth,
             }
         );
     }
@@ -369,11 +379,17 @@ mod tests {
             (baseline.look_ahead_frames, baseline.in_flight_frames),
             "поток создаётся с базой, а не с нулевым видеозапасом"
         );
+        assert_eq!(
+            provisioned.video_queue_demand,
+            raw_frame_stream::VideoQueueDemand::VideoDepth,
+            "QuickTake пишет на фото-потоке: база заказывает глубокую очередь видеопути"
+        );
         // Остальные поля конфигурации не тронуты.
         assert_eq!(
             RawFrameStreamConfig {
                 video_look_ahead_frames: 0,
                 video_in_flight_frames: 0,
+                video_queue_demand: raw_frame_stream::VideoQueueDemand::PhotoDepth,
                 ..provisioned
             },
             RawFrameStreamConfig {

@@ -17,6 +17,7 @@
 
 mod support;
 mod video_path_rig;
+use video_path_rig::RenderWithVideoSteps as _;
 mod viewfinder_rig;
 mod vulkan_support;
 
@@ -26,8 +27,7 @@ use std::time::Duration;
 use render_loop::backend::{DisplayBackend, FrameLatchPlan, FrameTiming, PresentOutcome};
 use render_loop::config::LateLatchMode;
 use render_loop::config::{
-    DisplayColorConfig, EncoderImageCount, EncoderImageWait, EncoderPresentTiming, RenderLoopConfig, StepBudgetPolicy,
-    VideoPathAbConfig, ViewfinderConfig, WhiteBalanceConfig,
+    DisplayColorConfig, EncoderImageCount, RenderLoopConfig, VideoPathAbConfig, ViewfinderConfig, WhiteBalanceConfig,
 };
 use render_loop::path_timing::VideoPathTiming;
 use render_loop::thread::{MonotonicTimer, SystemMonotonicTimer};
@@ -86,7 +86,7 @@ fn feed_frames(
             i64::try_from(index).expect("index") + 1,
             &bench.returned,
         );
-        outcomes.push(bench.backend.render_and_present(timing(*frame_index)));
+        outcomes.push(bench.backend.render_with_video_steps(timing(*frame_index)));
         *frame_index += 1;
         std::thread::sleep(WAKE_SPACING);
     }
@@ -96,7 +96,7 @@ fn feed_frames(
 /// Тики без новых кадров: дописываются шаги в полёте, собираются их метки GPU.
 fn settle(bench: &mut ViewfinderBench, frame_index: &mut u64) {
     for _ in 0..6 {
-        let _ = bench.backend.render_and_present(timing(*frame_index));
+        let _ = bench.backend.render_with_video_steps(timing(*frame_index));
         *frame_index += 1;
         std::thread::sleep(WAKE_SPACING);
     }
@@ -158,22 +158,18 @@ fn video_steps_fill_cpu_encoder_and_gpu_stage_summaries_and_the_stages_add_up_to
         wakes_in_distribution >= frames,
         "пробуждений не меньше кадров: {wakes_in_distribution}"
     );
-    // Шаги считаются по месту вызова: стенд будит бэкенд только тиком показа, поэтому «поток» пуст, а «в кадре» несёт
-    // все шаги; при пределе в оборот кольца корзины «4 и больше» пусты.
-    assert_eq!(measured.distributions.steps_per_wake_thread_loop, [0; 5]);
-    let in_frame = measured.distributions.steps_per_wake_in_display_frame;
-    assert_eq!(
-        in_frame[4], 0,
-        "больше оборота кольца за пробуждение не было: {in_frame:?}"
-    );
-    let steps_by_bins: u64 = in_frame
+    // Шаги считаются по пробуждениям: стенд будит бэкенд (`run_video_steps`) перед каждым кадром показа; предел шагов
+    // за пробуждение (`video_steps.max_steps_per_wake`, по умолчанию 8) не превышен.
+    let per_wake = measured.distributions.steps_per_wake_thread_loop;
+    assert_eq!(per_wake[4], 0, "больше трёх шагов за пробуждение не было: {per_wake:?}");
+    let steps_by_bins: u64 = per_wake
         .iter()
         .enumerate()
         .map(|(steps, wakes)| steps as u64 * wakes)
         .sum();
     assert_eq!(
         steps_by_bins, frames,
-        "шаги по корзинам сходятся с числом кадров: {in_frame:?}"
+        "шаги по корзинам сходятся с числом кадров: {per_wake:?}"
     );
 
     // Кадр экрана: каждый тик дошёл до кадра, у каждого измерены ожидание слота и acquire отдельно.
@@ -286,7 +282,7 @@ fn encoder_acquire_outcomes_are_counted_apart_for_taken_and_no_free_image() {
     else {
         return;
     };
-    // Кадр 1: резерв (2-й acquire), повтор после ожидания (3-й) и acquire копии (4-й) заняты: кадр потерян.
+    // Кадр 1: acquire 2, 3 и 4 заняты (три пробуждения подряд кодер не отдаёт картинку): кадр ждёт в очереди.
     let (sink, _log) = RecordingSink::new(&bench.backend.context().clone(), ENCODER_EXTENT, vec![2, 3, 4]);
     arm_and_attach_sink(
         &mut bench.backend,
@@ -304,9 +300,8 @@ fn encoder_acquire_outcomes_are_counted_apart_for_taken_and_no_free_image() {
         "три ответа «свободной нет»"
     );
     assert_eq!(
-        measured.encoder.acquire_taken.samples,
-        (FRAMES - 1) as u64,
-        "остальные семь кадров взяли картинку"
+        measured.encoder.acquire_taken.samples, FRAMES as u64,
+        "кадр дождался картинки в очереди и не потерян: все восемь кадров взяли картинку"
     );
     stop_and_disarm(
         &mut bench.backend,
@@ -315,13 +310,16 @@ fn encoder_acquire_outcomes_are_counted_apart_for_taken_and_no_free_image() {
     bench.finish();
 }
 
-/// Одно занятое окно кодера на двух подряд acquire (резерв и копия кадра 1).
-fn two_busy_acquires(ab: VideoPathAbConfig) -> (u64, u64, VideoPathTiming) {
+/// Одно короткое занятое окно кодера: первые acquire 2 и 3 отвечают «свободной нет» (кадр 1: резерв и копия).
+#[test]
+fn a_short_busy_window_of_the_encoder_delays_the_frame_but_loses_nothing() {
     const FRAMES: usize = 8;
-    let Some(mut bench) = ViewfinderBench::start(&bench_config_with(ab), neutral_gray(), FRAMES) else {
-        return (u64::MAX, u64::MAX, VideoPathTiming::default());
+    let Some(mut bench) =
+        ViewfinderBench::start(&bench_config_with(VideoPathAbConfig::default()), neutral_gray(), FRAMES)
+    else {
+        return;
     };
-    let (sink, _log) = RecordingSink::new(&bench.backend.context().clone(), ENCODER_EXTENT, vec![2, 3]);
+    let (sink, log) = RecordingSink::new(&bench.backend.context().clone(), ENCODER_EXTENT, vec![2, 3]);
     arm_and_attach_sink(
         &mut bench.backend,
         unified_spec(),
@@ -332,89 +330,17 @@ fn two_busy_acquires(ab: VideoPathAbConfig) -> (u64, u64, VideoPathTiming) {
     feed_frames(&mut bench, 0..FRAMES, &mut frame_index);
     settle(&mut bench, &mut frame_index);
     let probe = bench.backend.diagnostics().viewfinder.expect("vf").video_probe;
-    let measured = timing_of(&mut bench);
+    let presented = log.lock().expect("log").presented.len();
     stop_and_disarm(
         &mut bench.backend,
         RecordBoundary::from_nanos(frame_timestamp(FRAMES - 1)),
     );
     bench.finish();
-    (probe.drops_encoder_busy, probe.steps_waited_for_encoder_image, measured)
-}
-
-#[test]
-fn the_encoder_image_wait_switch_decides_whether_a_short_busy_window_loses_the_frame() {
-    // Продукт: шаг ждёт одно пробуждение, второй acquire после ожидания проходит — кадр жив.
-    let (lost_default, waited_default, default_timing) = two_busy_acquires(VideoPathAbConfig::default());
-    if lost_default == u64::MAX {
-        return;
-    }
-    assert_eq!((lost_default, waited_default), (0, 1), "ожидание спасает кадр");
-    assert_eq!(
-        default_timing.switches.encoder_image_wait,
-        EncoderImageWait::WaitOneWake
-    );
-
-    // Без ожидания те же два занятых acquire подряд теряют кадр (резерв и копия), а шаг не ждёт.
-    let no_wait = VideoPathAbConfig {
-        encoder_image_wait: EncoderImageWait::NoWait,
-        ..VideoPathAbConfig::default()
-    };
-    let (lost_no_wait, waited_no_wait, no_wait_timing) = two_busy_acquires(no_wait);
-    assert_eq!(
-        (lost_no_wait, waited_no_wait),
-        (1, 0),
-        "без ожидания кадр потерян и шаг не ждал"
-    );
-    assert_eq!(
-        no_wait_timing.switches.encoder_image_wait,
-        EncoderImageWait::NoWait,
-        "применённое значение видно в статусе"
-    );
-}
-
-#[test]
-fn every_present_timing_and_step_budget_switch_still_delivers_every_frame_and_is_visible_in_the_status() {
-    const FRAMES: usize = 12;
-    for (present, budget) in [
-        (
-            EncoderPresentTiming::ImmediatelyAfterSubmit,
-            StepBudgetPolicy::OneRingTurnPerWake,
-        ),
-        (EncoderPresentTiming::AfterStepDone, StepBudgetPolicy::Unlimited),
-    ] {
-        let ab = VideoPathAbConfig {
-            encoder_present: present,
-            step_budget: budget,
-            ..VideoPathAbConfig::default()
-        };
-        let Some(mut bench) = ViewfinderBench::start(&bench_config_with(ab), neutral_gray(), FRAMES) else {
-            return;
-        };
-        let (sink, log) = RecordingSink::new(&bench.backend.context().clone(), ENCODER_EXTENT, Vec::new());
-        arm_and_attach_sink(
-            &mut bench.backend,
-            unified_spec(),
-            Box::new(sink),
-            RecordBoundary::from_nanos(frame_timestamp(0)),
-        );
-        let mut frame_index = 0_u64;
-        feed_frames(&mut bench, 0..FRAMES, &mut frame_index);
-        settle(&mut bench, &mut frame_index);
-        let measured = timing_of(&mut bench);
-        assert_eq!(
-            log.lock().expect("log").presented.len(),
-            FRAMES,
-            "{present:?}/{budget:?}: кодер получил всё"
-        );
-        assert_eq!(measured.encoder.queue_present.samples, FRAMES as u64);
-        assert_eq!(measured.switches.encoder_present, present);
-        assert_eq!(measured.switches.step_budget, budget);
-        stop_and_disarm(
-            &mut bench.backend,
-            RecordBoundary::from_nanos(frame_timestamp(FRAMES - 1)),
-        );
-        bench.finish();
-    }
+    // Правило одно: нет картинки кодера - кадр ждёт в очереди, шаг не начинается, кадр не теряется и не обрабатывается
+    // впустую. Предела «одного пробуждения» нет: сколько бы кодер ни занимал картинки, кадры доходят.
+    assert_eq!(probe.drops_encoder_busy, 0, "ожидание кадр не теряет");
+    assert!(probe.steps_waited_for_encoder_image > 0, "шаг ждал картинку кодера");
+    assert_eq!(presented, FRAMES, "все кадры дошли до кодера");
 }
 
 #[test]
@@ -494,7 +420,7 @@ fn suppressed_screen_presentation_feeds_the_encoder_but_draws_and_presents_no_sc
             )),
         render_loop::viewfinder::ViewfinderCommandOutcome::Applied
     ));
-    let after = bench.backend.render_and_present(timing(frame_index));
+    let after = bench.backend.render_with_video_steps(timing(frame_index));
     assert_eq!(after, PresentOutcome::Presented);
 
     stop_and_disarm(
@@ -589,9 +515,10 @@ fn armed_video_with_latch(mode: LateLatchMode) -> Option<(VideoPathTiming, usize
             i64::try_from(index).expect("index") + 1,
             &bench.returned,
         );
-        let outcome = bench
-            .backend
-            .render_and_present(timing_with_latch(index as u64, mode, Duration::from_millis(8)));
+        let outcome =
+            bench
+                .backend
+                .render_with_video_steps(timing_with_latch(index as u64, mode, Duration::from_millis(8)));
         assert_eq!(outcome, PresentOutcome::Presented);
         std::thread::sleep(WAKE_SPACING);
     }
@@ -607,31 +534,59 @@ fn armed_video_with_latch(mode: LateLatchMode) -> Option<(VideoPathTiming, usize
     Some((measured, delivered))
 }
 
+/// Включённый поздний захват при взведённом видео не ждёт: очередь кадров камеры вычерпывают шаги видео по приходу
+/// кадра, на тике опрашивать нечего, а сон до момента захвата (до ~9 мс на кадр) только держал бы кодер.
 #[test]
-fn disabled_late_latch_means_no_latch_wait_in_armed_video_while_the_enabled_one_waits() {
+fn late_latch_never_sleeps_in_armed_video_whether_enabled_or_not() {
     let Some((enabled, enabled_delivered)) = armed_video_with_latch(LateLatchMode::BeforeCameraPoll) else {
         return;
     };
     let Some((disabled, disabled_delivered)) = armed_video_with_latch(LateLatchMode::Disabled) else {
         return;
     };
-    // Включённый захват ждёт ~8 мс до `latch_at` на каждом кадре с предложенным кадром камеры, и это видно в сводке
-    // (холостые тики установки не в счёт: у них план без ожидания).
-    assert_eq!(enabled.display_frame_cpu.latch_wait.samples, 6);
-    assert!(
-        enabled.display_frame_cpu.latch_wait.p50 >= Duration::from_millis(3),
-        "включённый захват ждёт: {:?}",
+    assert_eq!(
+        enabled.display_frame_cpu.latch_wait.samples, 0,
+        "включённый захват при взведённом видео не ждёт: {:?}",
         enabled.display_frame_cpu.latch_wait
     );
-    // Выключенный не ждёт вовсе, и это не мешает кормить кодер.
-    assert_eq!(
-        disabled.display_frame_cpu.latch_wait.samples, 0,
-        "{:?}",
-        disabled.display_frame_cpu.latch_wait
-    );
+    assert_eq!(disabled.display_frame_cpu.latch_wait.samples, 0);
     assert_eq!(
         (enabled_delivered, disabled_delivered),
         (6, 6),
         "кодер получает кадры в обоих режимах"
+    );
+}
+
+/// В фото-режиме (путь не взведён) камеру по-прежнему опрашивает тик показа, и поздний захват ждёт как раньше.
+#[test]
+fn late_latch_still_waits_in_photo_mode_without_a_video_path() {
+    const FRAMES: usize = 6;
+    let Some(mut bench) =
+        ViewfinderBench::start(&bench_config_with(VideoPathAbConfig::default()), neutral_gray(), FRAMES)
+    else {
+        return;
+    };
+    for index in 0..FRAMES {
+        offer(
+            &bench.stream,
+            bench.epoch,
+            frame_timestamp(index),
+            i64::try_from(index).expect("index") + 1,
+            &bench.returned,
+        );
+        let outcome = bench.backend.render_with_video_steps(timing_with_latch(
+            index as u64,
+            LateLatchMode::BeforeCameraPoll,
+            Duration::from_millis(8),
+        ));
+        assert_eq!(outcome, PresentOutcome::Presented);
+    }
+    let measured = timing_of(&mut bench);
+    bench.finish();
+    assert_eq!(measured.display_frame_cpu.latch_wait.samples, FRAMES as u64);
+    assert!(
+        measured.display_frame_cpu.latch_wait.p50 >= Duration::from_millis(3),
+        "в фото-режиме захват ждёт момента: {:?}",
+        measured.display_frame_cpu.latch_wait
     );
 }

@@ -142,7 +142,6 @@ pub struct VulkanDisplayBackend {
     /// Жизненный сброс памяти шумодава, пришедший пока surface не была прикреплена.
     pending_denoise_reset: Option<denoise_model::MemoryResetCause>,
     /// Откуда шаги видео внутри тика берут «сейчас» (бой — реальные монотонные часы).
-    video_step_clock: session::VideoStepClock,
     /// Измеритель видеопути (сессия 11a): общий с сессией показа, шагами видео и кодером; живёт дольше surface.
     path_timing: Arc<PathTimingRecorder>,
 }
@@ -250,9 +249,6 @@ impl VulkanDisplayBackend {
         });
         // Измеритель видеопути и переключатели A/B: применённые значения уходят в статус вместе с замерами.
         let path_timing = Arc::new(PathTimingRecorder::new(VideoPathSwitchesStatus {
-            encoder_image_wait: config.video_path_ab.encoder_image_wait,
-            encoder_present: config.video_path_ab.encoder_present,
-            step_budget: config.video_path_ab.step_budget,
             encoder_image_count: config.video_path_ab.encoder_image_count,
             encoder_write: config.video_path_ab.encoder_write,
             preview_scale: config.video_path_ab.preview_scale,
@@ -285,18 +281,8 @@ impl VulkanDisplayBackend {
             denoise_runtime: ViewfinderDenoiseRuntime::default(),
             shared_still_denoise_runtime: Arc::new(std::sync::Mutex::new(ViewfinderDenoiseRuntime::default())),
             pending_denoise_reset: None,
-            video_step_clock: session::VideoStepClock::default(),
             path_timing,
         })
-    }
-
-    /// Тестовый режим: шаги видео внутри тика берут «сейчас» из `expected_present` кадра стенда (синтетическое
-    /// время переворотов и стопов без сна). Бой всегда идёт по реальным монотонным часам.
-    #[cfg(feature = "test-support")]
-    #[must_use]
-    pub fn with_simulated_video_step_clock(mut self) -> Self {
-        self.video_step_clock = session::VideoStepClock::SimulatedByFrameTiming;
-        self
     }
 
     /// Передаёт бэкенду профили и источник движения для продуктового шумодава видоискателя и снимков (сессии 09–10).
@@ -561,7 +547,7 @@ impl DisplayBackend for VulkanDisplayBackend {
 
     fn render_and_present(&mut self, timing: FrameTiming) -> PresentOutcome {
         let outcome = match self.attached.as_mut() {
-            Some(display) => display.render_and_present(timing, &mut self.ui_overlay, self.video_step_clock),
+            Some(display) => display.render_and_present(timing, &mut self.ui_overlay),
             None => PresentOutcome::Failed(BackendError {
                 operation: "render_and_present".to_owned(),
                 reason: "surface не присоединена".to_owned(),
@@ -777,7 +763,7 @@ impl DisplayBackend for VulkanDisplayBackend {
 
     fn run_video_steps(&mut self, now: shell_contract::clock::MonotonicNanos) {
         if let Some(display) = self.attached.as_mut() {
-            display.run_video_steps(now, crate::path_timing::VideoWakeSite::ThreadLoop);
+            display.run_video_steps(now);
         }
     }
 
@@ -785,5 +771,22 @@ impl DisplayBackend for VulkanDisplayBackend {
         self.attached
             .as_ref()
             .map_or(crate::viewfinder::VideoWorkload::Idle, AttachedDisplay::video_workload)
+    }
+
+    fn video_gpu_watch(&self) -> crate::viewfinder::VideoGpuWatch {
+        let nothing = crate::viewfinder::VideoGpuWatch::NothingInFlight;
+        self.attached.as_ref().map_or(nothing, AttachedDisplay::video_gpu_watch)
+    }
+
+    fn note_video_clock_failure(&mut self) {
+        if let Some(display) = self.attached.as_mut() {
+            display.note_video_steps_clock_failure();
+        }
+    }
+
+    fn attach_render_wake(&mut self, wake: crate::thread::RenderWake) {
+        if let Some(feed) = self.camera_feed.as_ref() {
+            feed.wake_render_thread_on_arrival(wake);
+        }
     }
 }

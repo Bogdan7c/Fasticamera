@@ -14,6 +14,7 @@
 
 mod support;
 mod video_path_rig;
+use video_path_rig::RenderWithVideoSteps as _;
 mod viewfinder_rig;
 mod vulkan_support;
 
@@ -71,7 +72,7 @@ fn show_frame(bench: &mut ViewfinderBench, index: usize) {
     );
     let _ = bench
         .backend
-        .render_and_present(timing(u64::try_from(index).expect("index")));
+        .render_with_video_steps(timing(u64::try_from(index).expect("index")));
 }
 
 fn attach_command(journal: &Arc<Journal>, expected_spec: &VideoArmSpec) -> VideoProbeCommand {

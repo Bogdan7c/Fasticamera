@@ -19,6 +19,7 @@ mod dual_cam_rig;
 mod lens_flip_rig;
 mod support;
 mod video_path_rig;
+use video_path_rig::RenderWithVideoSteps as _;
 mod viewfinder_rig;
 mod vulkan_support;
 
@@ -125,7 +126,7 @@ impl DualRig {
         self.sequence += 1;
         assert_presented_or_skipped(
             self.backend
-                .render_and_present(timing_at(self.frame_index, self.now_ns)),
+                .render_with_video_steps(timing_at(self.frame_index, self.now_ns)),
         );
         // Показ картинок шага кодеру идёт после завершения шага: тик теста ждёт его, как раньше ждал сабмит.
         viewfinder_rig::flush_encoder_presents(&mut self.backend, self.now_ns);
@@ -307,7 +308,7 @@ impl DualRig {
         self.sequence += 1;
         assert_presented_or_skipped(
             self.backend
-                .render_and_present(timing_at(self.frame_index, self.now_ns)),
+                .render_with_video_steps(timing_at(self.frame_index, self.now_ns)),
         );
         // Показ картинок шага кодеру идёт после завершения шага: тик теста ждёт его, как раньше ждал сабмит.
         viewfinder_rig::flush_encoder_presents(&mut self.backend, self.now_ns);
@@ -423,7 +424,7 @@ impl DualRig {
         self.sequence += 1;
         assert_presented_or_skipped(
             self.backend
-                .render_and_present(timing_at(self.frame_index, self.now_ns)),
+                .render_with_video_steps(timing_at(self.frame_index, self.now_ns)),
         );
         // Показ картинок шага кодеру идёт после завершения шага: тик теста ждёт его, как раньше ждал сабмит.
         viewfinder_rig::flush_encoder_presents(&mut self.backend, self.now_ns);

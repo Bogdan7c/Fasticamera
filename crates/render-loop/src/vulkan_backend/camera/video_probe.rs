@@ -110,6 +110,8 @@ pub(super) struct VideoProbeStats {
     frames_composed: u64,
     drops_camera_lost: u64,
     drops_encoder_busy: u64,
+    drops_queue_overflow: u64,
+    queue_overflow_outside_recording: u64,
     drops_encoder_error: u64,
     drops_render_not_live: u64,
     last_error: Option<String>,
@@ -347,6 +349,12 @@ impl VideoProbeStats {
         );
     }
 
+    /// Кадр вытеснен из очереди видоискателя вне записи (до старта, после стопа, окно паузы): потерей файла не
+    /// считается, но и не пропадает из учёта.
+    pub(in crate::vulkan_backend::camera) fn note_queue_overflow_outside_recording(&mut self) {
+        self.queue_overflow_outside_recording += 1;
+    }
+
     pub(super) fn note_drop(
         &mut self,
         reason: VideoProbeDropReason,
@@ -357,9 +365,8 @@ impl VideoProbeStats {
             VideoProbeDropReason::CameraLost => self.drops_camera_lost += 1,
             VideoProbeDropReason::EncoderBusy => self.drops_encoder_busy += 1,
             VideoProbeDropReason::EncoderError => self.drops_encoder_error += 1,
-            VideoProbeDropReason::RenderNotLive | VideoProbeDropReason::ViewfinderOverflow => {
-                self.drops_render_not_live += 1;
-            }
+            VideoProbeDropReason::ViewfinderOverflow => self.drops_queue_overflow += 1,
+            VideoProbeDropReason::RenderNotLive => self.drops_render_not_live += 1,
             // Немонотонные кадры считаются по причинам в счётчиках кормления; здесь только событие.
             VideoProbeDropReason::NonMonotonic => {}
         }
@@ -393,6 +400,8 @@ impl VideoProbeStats {
             frames_composed: self.frames_composed,
             drops_camera_lost: self.drops_camera_lost,
             drops_encoder_busy: self.drops_encoder_busy,
+            drops_queue_overflow: self.drops_queue_overflow,
+            queue_overflow_outside_recording: self.queue_overflow_outside_recording,
             drops_encoder_error: self.drops_encoder_error,
             drops_render_not_live: self.drops_render_not_live,
             last_error: self.last_error.clone(),

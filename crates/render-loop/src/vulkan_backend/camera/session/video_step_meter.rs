@@ -5,9 +5,8 @@
 //!
 //! # Что считается «шагом за пробуждение»
 //! Принятые сабмиты шагов (`steps.submit` вернул `Ok`), а не итерации цикла: итерация может вернуть кадр камере
-//! нетронутым (негодный кадр, сорванный сабмит), и тогда GPU работы не получил. Считается отдельно для двух мест
-//! вызова (`VideoWakeSite`): нулевая корзина «в кадре экрана» (кадры уже вычерпал первый вызов) иначе затёрла бы
-//! картину вызова потока.
+//! нетронутым (негодный кадр, сорванный сабмит), и тогда GPU работы не получил. Корзина «0 шагов» — пробуждение, где
+//! шаг не понадобился (пустая очередь, нет слота или картинки кодера).
 
 use std::time::Instant;
 
@@ -17,28 +16,20 @@ use shell_contract::clock::MonotonicNanos;
 use super::super::pipelines::CameraPipelines;
 use super::super::video_path::step_ring::StepSlot;
 use super::CameraSession;
-use crate::path_timing::VideoWakeSite;
 
 impl CameraSession {
     /// Шаги видео на пробуждении потока: как [`Self::run_armed_video_steps`], плюс итог пробуждения в измеритель
     /// (глубина очереди на входе и число принятых шагов). Без взвода — ничего.
-    pub(in crate::vulkan_backend) fn run_video_steps(
-        &mut self,
-        pipelines: &mut CameraPipelines,
-        now: MonotonicNanos,
-        site: VideoWakeSite,
-    ) {
+    pub(in crate::vulkan_backend) fn run_video_steps(&mut self, pipelines: &mut CameraPipelines, now: MonotonicNanos) {
         if !self.video_path.is_armed() {
             return;
         }
         let steps_before = self.video_path.steps_submitted_total();
         let queued_at_wake = self.run_armed_video_steps(pipelines, now);
         let submitted = self.video_path.steps_submitted_total().saturating_sub(steps_before);
-        self.viewfinder.path_timing().note_video_wake(
-            site,
-            queued_at_wake,
-            usize::try_from(submitted).unwrap_or(usize::MAX),
-        );
+        self.viewfinder
+            .path_timing()
+            .note_video_wake(queued_at_wake, usize::try_from(submitted).unwrap_or(usize::MAX));
     }
 
     /// Шаг для кадра, вышедшего из look-ahead, с замером: сколько кадр прождал в очереди до начала шага и сколько

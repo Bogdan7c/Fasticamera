@@ -2,7 +2,7 @@
 //! переключатели A/B `render.video_path_ab` и `render.present_target.late_latch`. Проверяем весь путь «JSON из
 //! Kotlin → `RuntimeConfig::from_json` → проверенные значения»: опечатка или недопустимое значение отвергает запуск.
 
-use render_loop::config::{EncoderImageCount, EncoderImageWait, EncoderPresentTiming, LateLatchMode, StepBudgetPolicy};
+use render_loop::config::{EncoderImageCount, LateLatchMode};
 
 use super::{ConfigError, RuntimeConfig};
 use crate::video_budget_config::{
@@ -100,15 +100,11 @@ fn a_typo_or_an_impossible_plan_rejects_the_whole_config_naming_the_field() {
 #[test]
 fn a_full_video_path_ab_object_from_the_script_header_is_read_by_name() {
     let config = RuntimeConfig::from_json(&with_render(
-        r#"{"video_path_ab":{"encoder_image_wait":"no_wait","encoder_present":"immediately_after_submit",
-            "step_budget":"unlimited","encoder_image_count":{"surface_minimum_plus":{"extra":1}},
+        r#"{"video_path_ab":{"encoder_image_count":{"surface_minimum_plus":{"extra":1}},
             "initial_gpu_work_suppression":["ui_overlay_drawing"]}}"#,
     ))
     .expect("конфиг");
     let switches = &config.render().video_path_ab;
-    assert_eq!(switches.encoder_image_wait, EncoderImageWait::NoWait);
-    assert_eq!(switches.encoder_present, EncoderPresentTiming::ImmediatelyAfterSubmit);
-    assert_eq!(switches.step_budget, StepBudgetPolicy::Unlimited);
     assert_eq!(
         switches.encoder_image_count,
         EncoderImageCount::SurfaceMinimumPlus { extra: 1 }
@@ -151,11 +147,11 @@ fn a_misspelled_ab_key_or_late_latch_value_rejects_the_whole_config() {
     for (label, render) in [
         (
             "опечатка в video_path_ab",
-            r#"{"video_path_ab":{"step_budgt":"unlimited"}}"#,
+            r#"{"video_path_ab":{"encoder_image_cnt":"x"}}"#,
         ),
         (
-            "неизвестное значение video_path_ab",
-            r#"{"video_path_ab":{"step_budget":"huge"}}"#,
+            "удалённый переключатель video_path_ab",
+            r#"{"video_path_ab":{"step_budget":"unlimited"}}"#,
         ),
         (
             "неизвестное значение late_latch",

@@ -192,7 +192,7 @@ impl Rig {
     pub fn present_new_frame(&mut self, sensor_ts: i64, origin: RequestOrigin) -> Shown {
         self.offer(sensor_ts, origin);
         let presented_before = self.presented();
-        assert_presented_or_skipped(self.backend.render_and_present(timing(self.next_frame)));
+        assert_presented_or_skipped(step_then_present(&mut self.backend, timing(self.next_frame)));
         self.next_frame += 1;
         let presented_after = self.presented();
         let gray = (presented_after > presented_before).then(|| self.gray_pixel());
@@ -205,7 +205,7 @@ impl Rig {
 
     /// Кадр показа без нового кадра камеры (перекомпоновка).
     pub fn tick(&mut self) {
-        assert_presented_or_skipped(self.backend.render_and_present(timing(self.next_frame)));
+        assert_presented_or_skipped(step_then_present(&mut self.backend, timing(self.next_frame)));
         self.next_frame += 1;
     }
 
@@ -342,4 +342,16 @@ impl Rig {
         }
         images
     }
+}
+
+/// Один проход потока рендера: шаги видео (если путь взведён) по реальным часам, затем кадр показа. В бою шаги
+/// запускает поток по приходу кадра камеры, а не кадр показа, поэтому стенд без потока делает проход сам.
+fn step_then_present(
+    backend: &mut render_loop::vulkan_backend::VulkanDisplayBackend,
+    frame_timing: render_loop::backend::FrameTiming,
+) -> render_loop::backend::PresentOutcome {
+    let now = render_loop::thread::MonotonicTimer::now(&render_loop::thread::SystemMonotonicTimer)
+        .expect("монотонные часы читаются");
+    backend.run_video_steps(now);
+    backend.render_and_present(frame_timing)
 }

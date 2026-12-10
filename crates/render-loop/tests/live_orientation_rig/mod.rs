@@ -28,7 +28,7 @@ use crate::lens_flip_rig::{
     BACK_SIZE, BullseyeImporter, DISPLAY_SIZE, ENCODER_EXTENT, offer_with_noise, passport_for, render_config, timing_at,
 };
 use crate::support::{Journal, fake_surface};
-use crate::video_path_rig::{START_AT_ANY_FRAME, arm_spec, disarm_and_settle};
+use crate::video_path_rig::{RenderWithVideoSteps as _, START_AT_ANY_FRAME, arm_spec, disarm_and_settle};
 use crate::viewfinder_rig::{GRAY_TS, MANUAL_KELVIN, Returned};
 use crate::vulkan_support::{
     assert_no_validation_errors, assert_presented_or_skipped, headless_camera_backend_with_white_or_skip, held_white,
@@ -124,7 +124,7 @@ impl Bench {
             self.sequence += 1;
             assert_presented_or_skipped(
                 self.backend
-                    .render_and_present(timing_at(self.frame_index, self.now_ns)),
+                    .render_with_video_steps(timing_at(self.frame_index, self.now_ns)),
             );
             self.frame_index += 1;
         }

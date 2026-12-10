@@ -41,6 +41,7 @@ use shell_contract::hardware_buffer::BorrowedHardwareBuffer;
 const STABILIZED_4K60: VideoPoolDemand = VideoPoolDemand {
     look_ahead_frames: 8,
     in_flight_frames: 4,
+    queue: raw_frame_stream::VideoQueueDemand::PhotoDepth,
 };
 /// Период кадров 60 к/с.
 const FRAME_PERIOD: Duration = Duration::from_micros(16_667);

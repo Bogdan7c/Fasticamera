@@ -276,10 +276,9 @@ impl CameraSession {
         let mut feed = EncoderFeed::new(file_fps, request_starts_at);
         feed.note_attached_after_outputs(newest_output_ts, gap_frames);
         let start_report = feed.start_report();
-        let switches = self.video_path.switches();
         let path_timing = std::sync::Arc::clone(self.viewfinder.path_timing());
         if let Some(armed) = self.video_path.armed_mut() {
-            armed.encoder = Some(EncoderSession::new(sink, feed).with_path_ab(switches, path_timing));
+            armed.encoder = Some(EncoderSession::new(sink, feed).with_timing(path_timing));
             // Заморозка атомарна с подключением: ни одного кадра файла с «верхом», отличным от `file_orientation`.
             armed.freeze_orientation_for_recording(file_orientation, &mut self.viewfinder);
         }

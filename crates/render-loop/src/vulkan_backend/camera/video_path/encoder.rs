@@ -21,8 +21,6 @@ use super::deferred_present::{DeferredPresent, DeferredPresents};
 use super::encoder_feed::{CopyOutcome, EncoderCopy, EncoderFeed, FeedFrame};
 use super::image_reservation::{ImageReservation, ImageReservations};
 use super::step_ring::StepSlot;
-use super::switches::VideoPathSwitches;
-use crate::config::EncoderPresentTiming;
 use crate::path_timing::{EncoderAcquireOutcome, PathTimingRecorder};
 use crate::vulkan_backend::camera::video_probe::VideoProbeSinkBackend;
 use crate::vulkan_backend::camera::viewfinder_stats::ViewfinderStats;
@@ -82,12 +80,13 @@ pub(in crate::vulkan_backend::camera) struct EncoderSession {
     failed: bool,
     next_present_id: u32,
     saw_first_camera_frame: bool,
+    /// Шаг последний раз остановился без картинки кодера и с тех пор не двигался: кадры копятся в очереди, а не
+    /// теряются в обработке. Вытеснение кадра из очереди в этом состоянии — потеря «кодер занят».
+    waiting_for_image: bool,
     /// Картинки принятых сабмитов, чей `vkQueuePresentKHR` ждёт завершения шага на GPU (см. [`DeferredPresents`]).
     deferred_presents: DeferredPresents,
     /// Картинки, полученные до шага (см. [`ImageReservations`]); копия кадра забирает свою.
     reserved_images: ImageReservations,
-    /// Когда показывать картинки кодера (A/B `video_path_ab.encoder_present`).
-    present_timing: EncoderPresentTiming,
     /// Измеритель видеопути: попытки acquire, `queue_present`, «от прихода кадра до кодера».
     timing: Arc<PathTimingRecorder>,
 }
@@ -101,34 +100,18 @@ impl EncoderSession {
             failed: false,
             next_present_id: 1,
             saw_first_camera_frame: false,
+            waiting_for_image: false,
             deferred_presents: DeferredPresents::default(),
             reserved_images: ImageReservations::default(),
-            present_timing: EncoderPresentTiming::default(),
             timing: Arc::default(),
         }
     }
 
-    /// Подключает переключатели A/B (ожидание картинки, момент показа) и общий измеритель видеопути. Без вызова —
-    /// продуктовое поведение и собственный (никому не видимый) измеритель.
+    /// Подключает общий измеритель видеопути. Без вызова — собственный (никому не видимый) измеритель.
     #[must_use]
-    pub(in crate::vulkan_backend::camera) fn with_path_ab(
-        mut self,
-        switches: VideoPathSwitches,
-        timing: Arc<PathTimingRecorder>,
-    ) -> Self {
-        self.reserved_images = ImageReservations::with_max_wait_wakes(switches.image_wait.max_wait_wakes());
-        self.present_timing = switches.encoder_present;
+    pub(in crate::vulkan_backend::camera) fn with_timing(mut self, timing: Arc<PathTimingRecorder>) -> Self {
         self.timing = timing;
         self
-    }
-
-    /// Какое ожидание картинки кодера действует (для проверки, что переключатель дошёл до владельца).
-    #[cfg(test)]
-    pub(in crate::vulkan_backend::camera) fn image_wait_policy(&self) -> crate::config::EncoderImageWait {
-        match self.reserved_images.max_wait_wakes() {
-            0 => crate::config::EncoderImageWait::NoWait,
-            _ => crate::config::EncoderImageWait::WaitOneWake,
-        }
     }
 
     /// Неблокирующий acquire с замером: успех и «свободной нет» пишутся в РАЗНЫЕ сводки (ошибка — ни в одну).
@@ -175,6 +158,34 @@ impl EncoderSession {
         self.feed.note_stream_inactive(now_mono_ns);
     }
 
+    /// Кадр вытеснен из очереди видоискателя переполнением и до обработки не дошёл. Куда его отнести, решает метка
+    /// сенсора относительно записи (`recording_includes`) и состояние кодера:
+    /// * вне записи (до старта, после стопа, окно паузы) — не потеря файла, считается отдельно;
+    /// * в записи, пока шаг стоял без картинки кодера, — потеря «кодер занят» (`EncoderBusy`): очередь переполнилась,
+    ///   потому что кодер не принимал кадры дольше её глубины;
+    /// * в записи иначе — потеря «очередь переполнена» (`ViewfinderOverflow`): отстал поток рендера.
+    ///
+    /// Потери камеры, которые нёс вытесненный кадр (`camera_lost_before`), — отдельный счёт `CameraLost`.
+    pub(in crate::vulkan_backend::camera) fn note_frame_evicted_from_queue(
+        &mut self,
+        evicted: raw_frame_stream::OverflowedFrame,
+        stats: &mut ViewfinderStats,
+    ) {
+        self.note_camera_lost(evicted.camera_lost_before, stats);
+        if self.failed || self.feed.is_finished() || !self.feed.recording_includes(evicted.sensor_timestamp_ns) {
+            stats.video_probe_mut().note_queue_overflow_outside_recording();
+            return;
+        }
+        let reason = if self.waiting_for_image {
+            VideoProbeDropReason::EncoderBusy
+        } else {
+            VideoProbeDropReason::ViewfinderOverflow
+        };
+        stats
+            .video_probe_mut()
+            .note_drop(reason, Some(evicted.sensor_timestamp_ns), None);
+    }
+
     /// Потери камеры перед кадром (кроме самого первого после подключения) — в события пропусков.
     pub(in crate::vulkan_backend::camera) fn note_camera_lost(&mut self, lost: u64, stats: &mut ViewfinderStats) {
         if self.failed || self.feed.is_finished() {
@@ -207,22 +218,26 @@ impl EncoderSession {
     /// кадра.
     pub(in crate::vulkan_backend::camera) fn reserve_image(&mut self, lane: usize) -> ImageReservation {
         if self.failed || self.feed.is_finished() || self.feed.is_paused() {
-            self.reserved_images.note_not_waiting();
+            self.waiting_for_image = false;
             return ImageReservation::NotNeeded;
         }
         if self.reserved_images.holds(lane) {
-            self.reserved_images.note_not_waiting();
+            self.waiting_for_image = false;
             return ImageReservation::Reserved;
         }
         match self.acquire_measured(lane) {
             Ok(VideoEncoderAcquire::Ready(image)) => {
                 self.reserved_images.hold(lane, image);
+                self.waiting_for_image = false;
                 ImageReservation::Reserved
             }
-            Ok(VideoEncoderAcquire::Busy) => self.reserved_images.note_busy(),
+            Ok(VideoEncoderAcquire::Busy) => {
+                self.waiting_for_image = true;
+                ImageReservation::WaitForImage
+            }
             Err(error) => {
+                self.waiting_for_image = false;
                 tracing::warn!(target: LOG_TARGET, %error, lane, "acquire кодера до шага не удался: ошибку учтёт запись копии");
-                self.reserved_images.note_not_waiting();
                 ImageReservation::NotNeeded
             }
         }
@@ -349,12 +364,6 @@ impl EncoderSession {
                 arrived_at: frame.arrived_at,
             });
         }
-        // A/B: без отложенного показа картинки уходят в кодер сразу после сабмита (так было до `DeferredPresents`).
-        if self.present_timing == EncoderPresentTiming::ImmediatelyAfterSubmit {
-            while let Some(queued) = self.deferred_presents.pop_any() {
-                self.present_now(queued, stats);
-            }
-        }
         stats.video_probe_mut().note_feed_counters(self.feed.counters());
         stats.video_probe_mut().note_recording_start(self.feed.start_report());
         report
@@ -373,7 +382,6 @@ impl EncoderSession {
     }
 
     /// Сколько показов ждёт завершения своих шагов.
-    #[cfg(test)]
     pub(in crate::vulkan_backend::camera) fn pending_present_count(&self) -> usize {
         self.deferred_presents.len()
     }

@@ -34,8 +34,9 @@ use crate::pool::{PoolPlan, VideoPoolDemand};
 use crate::producer_frame::ProducerFrame;
 use crate::ring_pick::{FlashRingPick, RingPick, RingPickRequest};
 use crate::viewfinder_pacing::{ViewfinderPacing, ViewfinderPacingSwitch};
+pub use hub::FrameArrivalListener;
 use viewfinder_cell::CellTake;
-pub use viewfinder_cell::ViewfinderQueueState;
+pub use viewfinder_cell::{OverflowedFrame, ViewfinderQueueState};
 
 pub use lossless::{
     LosslessFrames, LosslessPoll, LosslessQueuePlan, ReceiveStopped, StreamInterruption, StreamInterruptionCause,
@@ -210,6 +211,7 @@ impl RawFrameStream {
         self.hub.with_state(|state, _| {
             state.config.video_look_ahead_frames = demand.look_ahead_frames;
             state.config.video_in_flight_frames = demand.in_flight_frames;
+            state.config.video_queue_demand = demand.queue;
         });
         Ok(())
     }
@@ -219,6 +221,7 @@ impl RawFrameStream {
         self.hub.with_state(|state, _| VideoPoolDemand {
             look_ahead_frames: state.config.video_look_ahead_frames,
             in_flight_frames: state.config.video_in_flight_frames,
+            queue: state.config.video_queue_demand,
         })
     }
 
@@ -343,6 +346,12 @@ impl ViewfinderFrames {
                 CellTake::Nothing => ViewfinderPoll::StreamInactive,
             }
         })
+    }
+
+    /// Подписывает слушателя на приход кадров в очередь этого видоискателя (`None` — отписать). Слушатель вызывается
+    /// из потока камеры сразу после приёма кадра, вне замков хаба; он обязан быть коротким и не блокироваться.
+    pub fn set_arrival_listener(&self, listener: Option<Arc<dyn FrameArrivalListener>>) {
+        self.hub.set_arrival_listener(listener);
     }
 
     /// Лежит ли в очереди видоискателя хотя бы один кадр (без выдачи: кадр остаётся в очереди). Видеопуть спрашивает

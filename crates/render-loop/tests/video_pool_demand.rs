@@ -36,6 +36,7 @@ fn armed_spec_demands_look_ahead_plus_the_step_slots_and_a_margin() {
         VideoPoolDemand {
             look_ahead_frames: 8,
             in_flight_frames: u32::try_from(VIDEO_STEP_SLOTS).expect("слоты") + 1,
+            queue: raw_frame_stream::VideoQueueDemand::VideoDepth,
         }
     );
 }
@@ -78,4 +79,16 @@ fn twelve_look_ahead_frames_at_60fps_are_demanded_from_the_spec_and_fit_the_stre
         4,
         "мелкий взвод не платит за потолок"
     );
+}
+
+#[test]
+fn every_armed_spec_demands_the_deep_video_queue_so_a_busy_encoder_does_not_lose_frames() {
+    // Очередь видеопути глубже фото-очереди: кадр переживает ожидание картинки кодера (см. `image_reservation`).
+    let stabilized = spec_with(StabilizationRequest::Active(VideoStabilizationAttachConfig {
+        look_ahead_frames: 8,
+        ..VideoStabilizationAttachConfig::default()
+    }));
+    for spec in [spec_with(StabilizationRequest::Off), stabilized] {
+        assert_eq!(spec.pool_demand().queue, raw_frame_stream::VideoQueueDemand::VideoDepth);
+    }
 }

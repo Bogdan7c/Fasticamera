@@ -50,8 +50,32 @@ ENFORCE_FPS_RATIO = 0.99
 MAX_REASON_CHARS = 300
 """Сколько символов причины провала кладём в строку-таблицу (строка должна оставаться читаемой)."""
 
-LOSS_FIELDS_IGNORED = frozenset({"frames_lost", "faults", "queue_overflow_frames", "recording_start", "last_encoder_loss"})
-"""Поля раздела ``losses``, которые НЕ являются счётчиком одной причины."""
+LOSS_CAUSE_FIELDS = (
+    "camera_lost_frames",
+    "queue_overflow_frames",
+    "encoder_busy_frames",
+    "encoder_busy_duplicate_frames",
+    "encoder_error_frames",
+    "render_not_live_frames",
+    "source_unavailable_frames",
+    "hidden_frames_unfilled",
+    "front_duplicate_collided",
+    "front_duplicate_unwritten",
+    "step_submit_failures",
+)
+"""Раздельные причины потери кадра записи: ровно то, из чего рендер складывает ``frames_lost``. Каждая считает свои
+кадры, ни одна не входит в другую (``camera_lost_frames`` — только камера, ``queue_overflow_frames`` — очередь потока
+рендера, ``encoder_busy_frames`` — кодер не принимал дольше глубины очереди)."""
+
+LOSS_SERVICE_FIELDS = (
+    "frames_composed",
+    "before_start_frames",
+    "queue_overflow_outside_recording_frames",
+    "steps_waited_for_encoder_image",
+    "hidden_frame_fillers",
+    "lookahead_frames_discarded",
+)
+"""Служебные счётчики записи: это факты, а не потери (вне записи, до старта, ожидание кодера, заполнители)."""
 
 
 def _acceptance_of(report: dict) -> str:
@@ -285,7 +309,11 @@ def build_row(result: dict) -> dict:
     applied = report.get("applied") if isinstance(report.get("applied"), dict) else {}
     heat = report.get("heat") if isinstance(report.get("heat"), dict) else {}
     analysis = result.get("file_analysis") if isinstance(result.get("file_analysis"), dict) else None
-    by_cause = {key: value for key, value in losses.items() if key not in LOSS_FIELDS_IGNORED and isinstance(value, int)}
+    by_cause = {key: losses[key] for key in LOSS_CAUSE_FIELDS if isinstance(losses.get(key), int)}
+    service = {key: losses[key] for key in LOSS_SERVICE_FIELDS if isinstance(losses.get(key), int)}
+    frames_lost = losses.get("frames_lost")
+    # Инвариант: ``frames_lost`` равен сумме раздельных причин (поле, которого рендер не прислал, значит «0»).
+    loss_sum_matches = isinstance(frames_lost, int) and frames_lost == sum(by_cause.values())
     if analysis is None:
         file_part: dict = {"error": "файл не анализировался"}
     elif analysis.get("cadence") is not None:
@@ -312,8 +340,9 @@ def build_row(result: dict) -> dict:
             {
                 "frames_lost": losses.get("frames_lost"),
                 "faults": losses.get("faults"),
-                "queue_overflow_frames": losses.get("queue_overflow_frames"),
                 "by_cause": by_cause or None,
+                "service": service or None,
+                "loss_sum_matches": loss_sum_matches if frames_lost is not None else None,
             }
         ),
         "cpu_gpu_ms": _compact(

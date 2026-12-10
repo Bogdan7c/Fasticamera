@@ -3,6 +3,7 @@
 
 use serde::Serialize;
 
+use crate::config::VideoQueueDemand;
 use crate::stream::StreamEpoch;
 
 /// Из чего складывается пул. Каждое слагаемое — буферы, которые одновременно могут быть
@@ -35,6 +36,9 @@ pub struct PoolPlan {
     /// (`video_in_flight_frames`): шаги в полёте. Без них при `EveryFrame` пул заканчивается раньше, чем
     /// освобождается первый шаг, и камера голодает (`dropped_pool_exhausted`).
     pub video_in_flight: u32,
+    /// Ячейки очереди видеопути сверх ячеек фото-буфера, входящих в `viewfinder` (`video_queue_depth_frames` минус
+    /// `max_queued`, только при заказанной глубокой очереди): кадры камеры ждут, пока поток рендера занят.
+    pub video_queue: u32,
 }
 
 /// Сколько кадров пула нужно взведённому видеопути сверх обычного видоискателя. Задаётся ПРИ ВЗВОДЕ из
@@ -46,6 +50,8 @@ pub struct VideoPoolDemand {
     pub look_ahead_frames: u32,
     /// Шаги в полёте: кадры, чьи буферы держит GPU до сигнала (слоты шагов + запас).
     pub in_flight_frames: u32,
+    /// Какую очередь видоискателя заказывает запись (глубина видеопути растит пул на `video_queue`).
+    pub queue: VideoQueueDemand,
 }
 
 impl PoolPlan {
@@ -68,6 +74,7 @@ impl PoolPlan {
             + self.slack
             + self.video_look_ahead
             + self.video_in_flight
+            + self.video_queue
     }
 }
 

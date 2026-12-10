@@ -96,7 +96,27 @@ struct SlotState {
     /// Номер последнего принятого тика; новые обязаны быть строго больше.
     last_published_sequence: u64,
     stopped: bool,
+    /// Кто-то попросил разбудить потребителя без тика (`kick`): приход кадра камеры, конец работы GPU. Просьбы
+    /// схлопываются в одну: потребителю важно «проснись и посмотри», а не сколько раз просили.
+    kicked: bool,
     counters: VsyncSlotCounters,
+}
+
+/// Чем кончилось ожидание, которое можно разбудить без тика ([`VsyncSlot::wait_next_or_kick`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "тик с линиями кадра возвращается по значению раз на vsync; Box выделял бы память на каждом vsync"
+)]
+pub enum VsyncOrKick {
+    /// Свежий тик (как [`VsyncWait::Tick`]).
+    Tick { tick: VsyncTick, skipped: u64 },
+    /// Потребителя разбудили вызовом [`VsyncSlot::kick`]; тика нет.
+    Kicked,
+    /// За отведённое время не было ни тика, ни пробуждения.
+    TimedOut,
+    /// Источник остановлен.
+    Stopped,
 }
 
 /// Ящик «самый свежий тик» с блокирующим ожиданием. Один производитель, один потребитель.
@@ -173,6 +193,55 @@ impl VsyncSlot {
         }
     }
 
+    /// Будит потребителя без тика. Вызывается с любого потока (колбэк камеры, ожидатель GPU): только выставляет флаг
+    /// под коротким замком и будит. Повторные вызовы до пробуждения схлопываются в один. После [`Self::stop`] — пустая
+    /// операция.
+    pub fn kick(&self) {
+        let mut state = self.lock_state();
+        if state.stopped {
+            return;
+        }
+        state.kicked = true;
+        drop(state);
+        self.tick_or_stop.notify_all();
+    }
+
+    /// Как [`Self::wait_next`], но ещё и просыпается от [`Self::kick`]. Остановка приоритетнее всего, свежий тик —
+    /// приоритетнее пробуждения (и сбрасывает его: потребитель всё равно сделает «всё, что накопилось», вместе с тиком).
+    pub fn wait_next_or_kick(&self, after_sequence: u64, timeout: Duration) -> VsyncOrKick {
+        let deadline = Instant::now().checked_add(timeout);
+        let mut state = self.lock_state();
+        loop {
+            if state.stopped {
+                return VsyncOrKick::Stopped;
+            }
+            if let Some(tick) = state.latest
+                && tick.sequence > after_sequence
+            {
+                state.latest_delivered = true;
+                state.counters.delivered += 1;
+                state.kicked = false;
+                let skipped = tick.sequence - after_sequence - 1;
+                return VsyncOrKick::Tick { tick, skipped };
+            }
+            if std::mem::take(&mut state.kicked) {
+                return VsyncOrKick::Kicked;
+            }
+            let remaining = match deadline {
+                Some(deadline) => deadline.saturating_duration_since(Instant::now()),
+                None => Duration::from_secs(3600),
+            };
+            if remaining.is_zero() {
+                return VsyncOrKick::TimedOut;
+            }
+            let (guard, _) = self
+                .tick_or_stop
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(PoisonError::into_inner);
+            state = guard;
+        }
+    }
+
     /// Останавливает ящик: все ожидающие просыпаются с [`VsyncWait::Stopped`]. Повторный вызов безвреден.
     pub fn stop(&self) {
         self.lock_state().stopped = true;
@@ -215,6 +284,11 @@ impl VsyncSubscription {
     /// См. [`VsyncSlot::wait_next`].
     pub fn wait_next(&self, after_sequence: u64, timeout: Duration) -> VsyncWait {
         self.slot.wait_next(after_sequence, timeout)
+    }
+
+    /// См. [`VsyncSlot::wait_next_or_kick`].
+    pub fn wait_next_or_kick(&self, after_sequence: u64, timeout: Duration) -> VsyncOrKick {
+        self.slot.wait_next_or_kick(after_sequence, timeout)
     }
 
     pub fn counters(&self) -> VsyncSlotCounters {

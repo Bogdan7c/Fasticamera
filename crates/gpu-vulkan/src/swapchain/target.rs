@@ -157,6 +157,13 @@ impl DisplayTarget {
         self.state_mut()?.acquire_frame()
     }
 
+    /// То же, но с собственным пределом ожидания вместо `acquire_timeout`: поток видео короткий бюджет (вплоть до
+    /// нуля) отдаёт экрану, чтобы медленный показ не задерживал обработку кадров камеры. Занятый слот кольца или
+    /// картинка swapchain за `budget` — `TimedOut` (кадр экрана пропущен, ошибки нет).
+    pub fn acquire_frame_within(&mut self, budget: std::time::Duration) -> Result<AcquireOutcome, SwapchainError> {
+        self.state_mut()?.acquire_frame_within(budget)
+    }
+
     /// Из чего состояло CPU последнего `present` (сабмит кадра и `vkQueuePresentKHR`). `None` — после последнего
     /// `acquire_frame` сабмит не пробовался (кадр пропущен или оборван до `present`) либо цели нет. Только чтение.
     pub fn last_present_cpu(&self) -> Option<PresentCpuSplit> {

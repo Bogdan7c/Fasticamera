@@ -12,9 +12,7 @@
 
 pub use super::histogram::DurationStats;
 use super::route::EncoderRouteCounters;
-use crate::config::{
-    EncoderImageCount, EncoderImageWait, EncoderPresentTiming, EncoderWritePolicy, PreviewScalePolicy, StepBudgetPolicy,
-};
+use crate::config::{EncoderImageCount, EncoderWritePolicy, PreviewScalePolicy};
 use crate::viewfinder::GpuWorkSuppression;
 
 /// Текущее окно замера.
@@ -34,8 +32,8 @@ pub struct LoopCpuTiming {
     pub iteration: DurationStats,
     /// Ожидание vsync (`FrameClock::wait_next_frame`) — единственный штатный сон при показе.
     pub vsync_wait: DurationStats,
-    /// Шаги видео на пробуждении ДО ожидания vsync.
-    pub video_steps_before_vsync: DurationStats,
+    /// Шаги видео, запущенные пробуждениями потока (по приходу кадра, опросу GPU и тику): всё время в шагах.
+    pub video_steps: DurationStats,
     /// `render_frame` целиком (план линии, кадр бэкенда, учёт, опрос диагностики).
     pub render_frame: DurationStats,
     /// `advance_stills` после показа кадра.
@@ -48,6 +46,61 @@ pub struct LoopCpuTiming {
     pub video_steps_without_display: DurationStats,
     /// Сколько раз ожидание vsync кончилось таймаутом (тика не было).
     pub vsync_wait_timeouts: u64,
+    /// Почему поток просыпался на часах кадров: тик экрана, приход кадра камеры, срок опроса GPU или служебной
+    /// проверки. Видно, что видео будится событиями, а не только тактом.
+    pub wake_reasons: WakeReasonCounts,
+    /// Самый длинный круг окна и его стадии (одна запись, без истории).
+    pub longest_iteration: LongestIterationTiming,
+}
+
+/// Почему поток проснулся на часах кадров.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeReason {
+    /// Пришёл тик экрана.
+    DisplayTick,
+    /// Разбудил приход кадра камеры (или другое событие пульта `RenderWake`).
+    FrameArrival,
+    /// Истёк срок опроса: проверка завершения GPU или служебная проверка взведённого пути.
+    Timer,
+}
+
+/// Счётчики причин пробуждения за окно.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WakeReasonCounts {
+    pub display_ticks: u64,
+    pub frame_arrivals: u64,
+    pub timers: u64,
+}
+
+impl WakeReasonCounts {
+    pub(crate) fn note(&mut self, reason: WakeReason) {
+        match reason {
+            WakeReason::DisplayTick => self.display_ticks += 1,
+            WakeReason::FrameArrival => self.frame_arrivals += 1,
+            WakeReason::Timer => self.timers += 1,
+        }
+    }
+}
+
+/// Самый длинный круг потока окна: сколько он длился и из каких стадий (чтобы причину долгого круга показал замер).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LongestIterationTiming {
+    /// Длительность круга без сна на ящике без показа.
+    pub total: std::time::Duration,
+    /// Забор ящика и обработка событий.
+    pub event_handling: std::time::Duration,
+    /// Шаги видео в этом круге.
+    pub video_steps: std::time::Duration,
+    /// Сон на часах кадров в этом круге.
+    pub vsync_wait: std::time::Duration,
+    /// Кадр экрана.
+    pub render_frame: std::time::Duration,
+    /// `advance_stills`.
+    pub advance_stills: std::time::Duration,
+    /// Публикация статуса.
+    pub publish: std::time::Duration,
+    /// Номер круга в окне.
+    pub iteration_number: u64,
 }
 
 /// CPU кадра экрана (уровень бэкенда, `AttachedDisplay::render_and_present`).
@@ -57,8 +110,9 @@ pub struct DisplayFrameCpuTiming {
     pub frames_started: u64,
     /// Сколько тиков пропущено подавлением `SuppressibleGpuWork::ScreenPresentation` (ни acquire, ни записи, ни показа).
     pub frames_display_suppressed: u64,
-    /// `run_video_steps` внутри кадра (второй вызов за итерацию).
-    pub video_steps_in_frame: DurationStats,
+    /// Сколько тиков экран пропустил, потому что не оказался готов за короткий бюджет ожидания (слот кольца или
+    /// картинка swapchain заняты), пока видеопуть взведён. Кадр экрана потерян, файл — нет: поток видео не ждёт экран.
+    pub ticks_skipped_screen_busy: u64,
     /// Ожидание fence слота кольца кадров (`vkWaitForFences`): GPU ещё занят прошлым кадром этого слота.
     pub slot_fence_wait: DurationStats,
     /// `vkAcquireNextImageKHR` (отдельно от fence слота).
@@ -216,10 +270,8 @@ pub struct DisplayFrameGpuTiming {
 /// Распределения: целочисленные и «возраст».
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct VideoPathDistributions {
-    /// Сколько шагов принято за пробуждение потока (до ожидания vsync): корзины `0, 1, 2, 3, 4 и больше`.
+    /// Сколько шагов принято за пробуждение потока (любой повод: кадр камеры, срок опроса GPU, тик экрана): корзины `0, 1, 2, 3, 4 и больше`.
     pub steps_per_wake_thread_loop: [u64; 5],
-    /// То же для пробуждения внутри кадра экрана.
-    pub steps_per_wake_in_display_frame: [u64; 5],
     /// Сколько кадров лежало в очереди видоискателя на входе в пробуждение (оба вида): `0, 1, 2, 3 и больше`.
     pub queued_frames_at_wake: [u64; 4],
     /// Возраст кадра камеры в очереди на старте его шага: `Instant` шага минус `RawFrameLease::arrived_at`
@@ -231,12 +283,6 @@ pub struct VideoPathDistributions {
 /// Применённые значения переключателей A/B (из конфига бэкенда: доказательство, что состояние действует).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct VideoPathSwitchesStatus {
-    /// Ожидание картинки кодера до шага.
-    pub encoder_image_wait: EncoderImageWait,
-    /// Момент показа картинки кодера.
-    pub encoder_present: EncoderPresentTiming,
-    /// Предел шагов за пробуждение.
-    pub step_budget: StepBudgetPolicy,
     /// Запрос числа картинок кодера.
     pub encoder_image_count: EncoderImageCount,
     /// Как кадр попадает в картинку кодера: прямая запись ISP или перенос (`video_path_ab.encoder_write`).

@@ -44,7 +44,7 @@ def budget_report(**overrides) -> dict:
             "video_step_cpu": {"step": {"samples": 3600, "p50_ms": 2.0, "p95_ms": 3.0}, "steps_submitted": 3600},
             "video_step_gpu": {"step_total": {"samples": 3600, "p50_ms": 4.5, "p95_ms": 6.5}},
             "display_frame_gpu": {"frame_total": {"samples": 3000, "p50_ms": 1.5, "p95_ms": 2.0}},
-            "switches": {"encoder_image_wait": "wait_one_wake"},
+            "switches": {"encoder_image_count": "surface_minimum"},
         },
         "derived": {"recorded_s": 60.0, "loops_per_s": 50.0, "video_steps_per_s": 60.0, "sensor_fps": 59.99},
         "budget": {"target_fps": 60, "budget_ms": 11.67, "gpu_per_frame_p95_upper_bound_ms": 8.5, "over_budget": False},
@@ -426,16 +426,29 @@ class RowTests(unittest.TestCase):
         stamps = even_stamps(60, 3)
         del stamps[50]
         result = self.analysed(budget_result(), stamps)
-        result["report"]["losses"] = {"frames_lost": 4, "camera_lost_frames": 3, "encoder_busy_frames": 1, "queue_overflow_frames": 2}
+        result["report"]["losses"] = {
+            "frames_lost": 6,
+            "camera_lost_frames": 3,
+            "encoder_busy_frames": 1,
+            "queue_overflow_frames": 2,
+            "frames_composed": 3_600,
+            "queue_overflow_outside_recording_frames": 9,
+        }
 
         row = budget.build_row(result)
 
         self.assertEqual(row["plan"]["resolution"], "4k")
         self.assertEqual(row["file"]["missing_frames"], 1)
         self.assertEqual(row["file"]["frames"], 180)
-        self.assertEqual(row["losses"]["frames_lost"], 4)
-        self.assertEqual(row["losses"]["by_cause"], {"camera_lost_frames": 3, "encoder_busy_frames": 1})
-        self.assertEqual(row["losses"]["queue_overflow_frames"], 2)
+        self.assertEqual(row["losses"]["frames_lost"], 6)
+        self.assertEqual(
+            row["losses"]["by_cause"], {"camera_lost_frames": 3, "queue_overflow_frames": 2, "encoder_busy_frames": 1}
+        )
+        # Служебные счётчики не смешиваются с причинами потерь (вне записи кадр файла не теряет).
+        self.assertEqual(
+            row["losses"]["service"], {"frames_composed": 3_600, "queue_overflow_outside_recording_frames": 9}
+        )
+        self.assertTrue(row["losses"]["loss_sum_matches"], "6 = 3 + 2 + 1")
         self.assertEqual(row["cpu_gpu_ms"]["video_step_gpu_p95"], 6.5)
         self.assertEqual(row["cpu_gpu_ms"]["video_step_cpu_p50"], 2.0)
         self.assertEqual(row["cpu_gpu_ms"]["loop_iteration_p95"], 6.0)
@@ -443,8 +456,27 @@ class RowTests(unittest.TestCase):
         self.assertEqual(row["rates"]["loops_per_s"], 50.0)
         self.assertEqual(row["rates"]["video_steps_per_s"], 60.0)
         self.assertEqual(row["heat"]["end"]["status"], "Light")
-        self.assertEqual(row["applied"]["switches"], {"encoder_image_wait": "wait_one_wake"})
+        self.assertEqual(row["applied"]["switches"], {"encoder_image_count": "surface_minimum"})
         self.assertEqual(row["status"], "passed")
+
+    def test_a_loss_total_that_is_not_the_sum_of_its_separate_causes_is_flagged_in_the_row(self) -> None:
+        result = self.analysed(budget_result(), even_stamps(60, 3))
+        # Рендер насчитал 5 потерь, а раздельных причин на 4: один кадр посчитан не там (или причина не названа).
+        result["report"]["losses"] = {"frames_lost": 5, "camera_lost_frames": 3, "queue_overflow_frames": 1}
+
+        row = budget.build_row(result)
+
+        self.assertFalse(row["losses"]["loss_sum_matches"])
+        self.assertEqual(row["losses"]["by_cause"], {"camera_lost_frames": 3, "queue_overflow_frames": 1})
+
+    def test_faults_and_unrelated_numbers_are_not_loss_causes(self) -> None:
+        result = self.analysed(budget_result(), even_stamps(60, 3))
+        result["report"]["losses"] = {"frames_lost": 0, "faults": 2, "stop_tail_timeouts": 2, "encoders_lost": 0}
+
+        row = budget.build_row(result)
+
+        self.assertNotIn("by_cause", row["losses"])
+        self.assertTrue(row["losses"]["loss_sum_matches"])
 
     def test_the_formatted_line_is_one_line_with_the_prefix_and_parsable_json(self) -> None:
         result = self.analysed(budget_result(), even_stamps(60, 2))

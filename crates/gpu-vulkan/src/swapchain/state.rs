@@ -230,8 +230,15 @@ impl TargetState {
         display_timing::drain_past_presentations(&self.context, self.resources.swapchain_handle())
     }
 
-    /// Выдаёт следующий кадр: ждёт слот, получает картинку, начинает запись и переводит картинку в раскладку рисования.
+    /// Выдаёт следующий кадр с бюджетом ожидания из конфигурации цели (`acquire_timeout`).
     pub(super) fn acquire_frame(&mut self) -> Result<AcquireOutcome, SwapchainError> {
+        self.acquire_frame_within(self.config.acquire_timeout)
+    }
+
+    /// Выдаёт следующий кадр: ждёт слот, получает картинку, начинает запись и переводит картинку в раскладку рисования.
+    /// `budget` — общий предел ожидания (слот + acquire); нулевой бюджет не ждёт вовсе: занятый слот или картинка
+    /// сразу дают `TimedOut`.
+    pub(super) fn acquire_frame_within(&mut self, budget: Duration) -> Result<AcquireOutcome, SwapchainError> {
         if let Some(frame_index) = self.outstanding_frame {
             return Err(GpuError::InvalidState {
                 what: format!("кадр {frame_index} выдан и не завершён (present/abandon_frame)"),
@@ -243,7 +250,7 @@ impl TargetState {
         }
 
         // Единый бюджет ожидания: слот (fence) + acquire не должны вместе превысить acquire_timeout.
-        let timeout = self.config.acquire_timeout;
+        let timeout = budget;
         let started = Instant::now();
         // Разбивка ожидания для измерителя видеопути: «fence слота» и «vkAcquireNextImageKHR» — разные причины.
         self.last_acquire_wait = AcquireWaitSplit::default();

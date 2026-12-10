@@ -31,8 +31,8 @@
 # --keep-captures оставляет файл на телефоне. Пример: scripts/device-smoke.sh --variant release --video-budget-plan '{"duration_ms":60000}' video-budget
 # (в двойных кавычках оболочки: "{\"stabilization\":\"off\"}"; план с «Standard + пауза + фото + зум» — см. сессию 11a).
 # A/B видеопути: --video-path-ab JSON (без одинарных кавычек) уходит extra'ом video_path_ab в render.video_path_ab; поля:
-# {"encoder_image_wait":"no_wait"|"wait_one_wake","encoder_present":"after_step_done"|"immediately_after_submit",
-# "step_budget":"one_ring_turn_per_wake"|"unlimited","encoder_image_count":{"at_least":{"count":5}}|{"surface_minimum_plus":{"extra":1}},
+# {"encoder_write":"direct"|"copy_with_storage_usage"|"copy","preview_scale":"fit_screen"|"always_full"|"always_half",
+# "encoder_image_count":{"at_least":{"count":5}}|{"surface_minimum_plus":{"extra":1}},
 # "initial_gpu_work_suppression":["ui_overlay_drawing",...]} (screen_presentation через параметр запуска отвергается: его подавляет только план video-budget, и только внутри записи).
 # --late-latch disabled|before_camera_poll — поздний захват кадра камеры (render.present_target.late_latch), только сценарии с экраном/камерой.
 # Видоискатель 07: viewfinder (120; ISP за минуту: к/с, GPU, AWB, задержка, скриншоты; --neutral-card —

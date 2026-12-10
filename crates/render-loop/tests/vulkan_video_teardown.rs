@@ -12,6 +12,7 @@
 
 mod support;
 mod video_path_rig;
+use video_path_rig::RenderWithVideoSteps as _;
 mod viewfinder_rig;
 mod vulkan_support;
 
@@ -83,7 +84,7 @@ fn record_three_frames_and_stop_with_an_unreachable_boundary(
             index as i64 + 1,
             &bench.returned,
         );
-        bench.backend.render_and_present(timing(index as u64));
+        bench.backend.render_with_video_steps(timing(index as u64));
         std::thread::sleep(WAKE_SPACING);
     }
     assert_eq!(

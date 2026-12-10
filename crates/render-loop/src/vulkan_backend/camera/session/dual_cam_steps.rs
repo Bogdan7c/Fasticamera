@@ -29,11 +29,8 @@ impl CameraSession {
         if !self.dual_cam.paired_fronts_active() {
             return;
         }
-        // Как у задней камеры: не больше одного оборота кольца за пробуждение, остальное ждёт в очереди.
-        let step_budget = self
-            .video_path
-            .armed()
-            .map_or(0, |armed| armed.steps.max_steps_per_wake());
+        // Как у задней камеры: граница шагов за пробуждение из конфига, остальное ждёт в очереди.
+        let step_budget = self.video_path.switches().max_steps_per_wake;
         run_within_budget(step_budget, || {
             let slot = match self.video_path.armed().map(|armed| armed.steps.try_next_free()) {
                 Some(Ok(Some(slot))) => slot,

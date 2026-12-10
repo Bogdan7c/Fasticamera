@@ -16,6 +16,7 @@ mod present_depth;
 mod present_target;
 mod present_target_control;
 mod present_target_stats;
+mod render_wake;
 mod rolling_durations;
 mod status;
 mod vsync_clock;
@@ -38,6 +39,7 @@ pub use present_target_control::{
     PresentTargetSelection,
 };
 pub use present_target_stats::{PresentTargetDiagnostics, VSYNC_SHIFT_BUCKETS, VsyncShiftHistogram};
+pub use render_wake::{RenderWake, WakeTarget};
 pub use rolling_durations::DurationSummary;
 pub(crate) use rolling_durations::RollingDurations;
 pub use status::{BackendHealth, FaultInfo, FaultKind, RenderState, RenderStatus, ScreenWakeStatus};

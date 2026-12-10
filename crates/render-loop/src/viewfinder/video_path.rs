@@ -173,6 +173,17 @@ pub enum VideoWorkload {
     Armed,
 }
 
+/// Есть ли у взведённого видеопути работа GPU, завершение которой поток обязан заметить быстро. Ответ бэкенда
+/// ([`crate::backend::DisplayBackend::video_gpu_watch`]): по нему поток решает, просыпаться ли коротким опросом
+/// (`video_steps.gpu_poll_interval_us`), а не только по приходу кадра и такту.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoGpuWatch {
+    /// Ждать от GPU нечего: хватит прихода кадров и такта экрана (плюс редкая служебная проверка взведённого пути).
+    NothingInFlight,
+    /// Шаг на GPU, отложенный показ кодеру или закрытие кодера: завершение надо заметить в пределах опроса.
+    WorkInFlight,
+}
+
 /// Сколько шагов видео одновременно держат буферы камеры до сигнала GPU: столько слотов у кольца шагов. Один
 /// источник числа: кольцо шагов (`step_ring`) и потребность пула камеры считаются от него, а не от двух копий.
 pub const VIDEO_STEP_SLOTS: usize = 3;
@@ -189,6 +200,8 @@ impl VideoArmSpec {
         raw_frame_stream::VideoPoolDemand {
             look_ahead_frames: u32::try_from(self.stabilization.look_ahead_frames()).unwrap_or(u32::MAX),
             in_flight_frames: in_flight_steps + VIDEO_POOL_MARGIN_FRAMES,
+            // Очередь кадров ждёт, пока поток рендера занят: глубина из конфига потока кадров (`video_queue_depth_frames`).
+            queue: raw_frame_stream::VideoQueueDemand::VideoDepth,
         }
     }
 

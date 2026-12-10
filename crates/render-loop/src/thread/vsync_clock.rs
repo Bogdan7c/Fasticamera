@@ -7,9 +7,12 @@
 
 use std::time::Duration;
 
-use shell_contract::vsync::{VsyncSlot, VsyncSubscription, VsyncWait};
+use std::sync::Arc;
+
+use shell_contract::vsync::{VsyncOrKick, VsyncSlot, VsyncSubscription, VsyncWait};
 
 use super::frame_clock::{FrameClock, FrameTick, FrameWait};
+use super::render_wake::WakeTarget;
 
 /// Часы кадров поверх настоящей подписки на vsync. Владеет подпиской: пока часы живы,
 /// источник публикует тики, при уничтожении подписка останавливает производителя.
@@ -29,7 +32,41 @@ impl VsyncFrameClock {
     }
 }
 
+/// Будит ожидание тика через ящик vsync (`VsyncSlot::kick`).
+struct SlotKick(Arc<VsyncSlot>);
+
+impl WakeTarget for SlotKick {
+    fn wake(&self) {
+        self.0.kick();
+    }
+}
+
 impl FrameClock for VsyncFrameClock {
+    fn wait_next_frame_or_wake(&mut self, timeout: Duration) -> FrameWait {
+        match self
+            .subscription
+            .wait_next_or_kick(self.last_delivered_sequence, timeout)
+        {
+            VsyncOrKick::Tick { tick, skipped } => {
+                self.last_delivered_sequence = tick.sequence;
+                FrameWait::Tick(FrameTick {
+                    sequence: tick.sequence,
+                    expected_present: tick.expected_present,
+                    deadline: tick.deadline,
+                    skipped_ticks: skipped,
+                    timelines: tick.timelines,
+                })
+            }
+            VsyncOrKick::Kicked => FrameWait::Woken,
+            VsyncOrKick::TimedOut => FrameWait::TimedOut,
+            VsyncOrKick::Stopped => FrameWait::Stopped,
+        }
+    }
+
+    fn wake_target(&self) -> Option<Arc<dyn WakeTarget>> {
+        Some(Arc::new(SlotKick(Arc::clone(self.subscription.slot()))))
+    }
+
     fn wait_next_frame(&mut self, timeout: Duration) -> FrameWait {
         match self.subscription.wait_next(self.last_delivered_sequence, timeout) {
             VsyncWait::Tick { tick, skipped } => {

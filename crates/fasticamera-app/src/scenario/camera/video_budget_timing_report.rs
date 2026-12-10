@@ -8,11 +8,10 @@ use std::time::Duration;
 
 use std::collections::BTreeMap;
 
-use render_loop::config::{
-    EncoderImageCount, EncoderImageWait, EncoderPresentTiming, EncoderWritePolicy, PreviewScalePolicy, StepBudgetPolicy,
-};
+use render_loop::config::{EncoderImageCount, EncoderWritePolicy, PreviewScalePolicy};
 use render_loop::path_timing::{
-    DurationStats, EncoderRouteCounters, EncoderSurfaceFacts, ThroughChainReason, VideoPathTiming,
+    DurationStats, EncoderRouteCounters, EncoderSurfaceFacts, LongestIterationTiming, ThroughChainReason,
+    VideoPathTiming,
 };
 use render_loop::viewfinder::{GpuWorkSuppression, SuppressibleGpuWork};
 use serde::Serialize;
@@ -89,8 +88,9 @@ pub struct LoopCpuReport {
     pub iteration: Option<StatsMs>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vsync_wait: Option<StatsMs>,
+    /// Шаги видео, запущенные пробуждениями потока (кадр камеры, опрос GPU, тик экрана).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub video_steps_before_vsync: Option<StatsMs>,
+    pub video_steps: Option<StatsMs>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub render_frame: Option<StatsMs>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -103,6 +103,50 @@ pub struct LoopCpuReport {
     pub video_steps_without_display: Option<StatsMs>,
     #[serde(skip_serializing_if = "is_zero")]
     pub vsync_wait_timeouts: u64,
+    /// Почему поток просыпался: по тику экрана, по приходу кадра камеры или по сроку (опрос GPU, служебная проверка).
+    #[serde(skip_serializing_if = "is_blank")]
+    pub wake_reasons: WakeReasonsReport,
+    /// Самый длинный круг окна: из каких стадий он состоял (видно, что именно задержало поток).
+    #[serde(skip_serializing_if = "is_blank")]
+    pub longest_iteration: LongestIterationReport,
+}
+
+/// Причины пробуждения потока за окно.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct WakeReasonsReport {
+    pub display_ticks: u64,
+    pub frame_arrivals: u64,
+    pub timers: u64,
+}
+
+/// Самый длинный круг потока окна, мс (стадии могут не складываться в итог: часть времени вне замеренных стадий).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct LongestIterationReport {
+    pub total_ms: f64,
+    pub event_handling_ms: f64,
+    pub video_steps_ms: f64,
+    pub vsync_wait_ms: f64,
+    pub render_frame_ms: f64,
+    pub advance_stills_ms: f64,
+    pub publish_ms: f64,
+    /// Номер круга в окне.
+    pub iteration_number: u64,
+}
+
+impl LongestIterationReport {
+    fn of(longest: &LongestIterationTiming) -> Self {
+        let ms = |duration: Duration| round2(duration.as_secs_f64() * 1_000.0);
+        Self {
+            total_ms: ms(longest.total),
+            event_handling_ms: ms(longest.event_handling),
+            video_steps_ms: ms(longest.video_steps),
+            vsync_wait_ms: ms(longest.vsync_wait),
+            render_frame_ms: ms(longest.render_frame),
+            advance_stills_ms: ms(longest.advance_stills),
+            publish_ms: ms(longest.publish),
+            iteration_number: longest.iteration_number,
+        }
+    }
 }
 
 /// Кадр экрана по CPU.
@@ -113,8 +157,10 @@ pub struct DisplayFrameCpuReport {
     /// Тики показа, которые пропущены целиком подавлением `screen_presentation`.
     #[serde(skip_serializing_if = "is_zero")]
     pub frames_display_suppressed: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub video_steps_in_frame: Option<StatsMs>,
+    /// Тики, пропущенные потому, что экран не освободился за короткий бюджет ожидания взведённого видеопути: кадр
+    /// экрана потерян, файл — нет.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub ticks_skipped_screen_busy: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slot_fence_wait: Option<StatsMs>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -140,7 +186,8 @@ pub struct VideoStepCpuReport {
     pub step: Option<StatsMs>,
     #[serde(skip_serializing_if = "is_zero")]
     pub steps_submitted: u64,
-    /// Кадры, вытесненные из очереди видоискателя переполнением (рендер уже включает их в `camera_lost_frames`).
+    /// Кадры, вытесненные из очереди видоискателя за окно, ВСЕ (и вне записи). Потери записи считаются раздельно в
+    /// `losses` (`queue_overflow_frames` в записи, `camera_lost_frames` — только камера).
     #[serde(skip_serializing_if = "is_zero")]
     pub queue_overflow_frames: u64,
 }
@@ -228,9 +275,6 @@ pub struct DistributionsReport {
     /// Шагов за пробуждение на уровне круга потока: корзины `0, 1, 2, 3, 4+`.
     #[serde(skip_serializing_if = "all_zero")]
     pub steps_per_wake_thread_loop: [u64; 5],
-    /// То же внутри кадра экрана.
-    #[serde(skip_serializing_if = "all_zero")]
-    pub steps_per_wake_in_display_frame: [u64; 5],
     /// Сколько кадров ждало в очереди видоискателя на пробуждении: корзины `0, 1, 2, 3+`.
     #[serde(skip_serializing_if = "all_zero")]
     pub queued_frames_at_wake: [u64; 4],
@@ -268,9 +312,6 @@ impl EncoderRoutesReport {
 /// Применённые переключатели A/B рендера.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SwitchesReport {
-    pub encoder_image_wait: EncoderImageWait,
-    pub encoder_present: EncoderPresentTiming,
-    pub step_budget: StepBudgetPolicy,
     pub encoder_image_count: EncoderImageCount,
     /// Прямая запись ISP в картинку кодера или перенос.
     pub encoder_write: EncoderWritePolicy,
@@ -323,18 +364,24 @@ impl TimingReport {
             loop_cpu: LoopCpuReport {
                 iteration: StatsMs::of(&loop_cpu.iteration),
                 vsync_wait: StatsMs::of(&loop_cpu.vsync_wait),
-                video_steps_before_vsync: StatsMs::of(&loop_cpu.video_steps_before_vsync),
+                video_steps: StatsMs::of(&loop_cpu.video_steps),
                 render_frame: StatsMs::of(&loop_cpu.render_frame),
                 advance_stills: StatsMs::of(&loop_cpu.advance_stills),
                 publish: StatsMs::of(&loop_cpu.publish),
                 idle_wait_without_display: StatsMs::of(&loop_cpu.idle_wait_without_display),
                 video_steps_without_display: StatsMs::of(&loop_cpu.video_steps_without_display),
                 vsync_wait_timeouts: loop_cpu.vsync_wait_timeouts,
+                wake_reasons: WakeReasonsReport {
+                    display_ticks: loop_cpu.wake_reasons.display_ticks,
+                    frame_arrivals: loop_cpu.wake_reasons.frame_arrivals,
+                    timers: loop_cpu.wake_reasons.timers,
+                },
+                longest_iteration: LongestIterationReport::of(&loop_cpu.longest_iteration),
             },
             display_frame_cpu: DisplayFrameCpuReport {
                 frames_started: display_cpu.frames_started,
                 frames_display_suppressed: display_cpu.frames_display_suppressed,
-                video_steps_in_frame: StatsMs::of(&display_cpu.video_steps_in_frame),
+                ticks_skipped_screen_busy: display_cpu.ticks_skipped_screen_busy,
                 slot_fence_wait: StatsMs::of(&display_cpu.slot_fence_wait),
                 acquire_image: StatsMs::of(&display_cpu.acquire_image),
                 latch_wait: StatsMs::of(&display_cpu.latch_wait),
@@ -371,15 +418,11 @@ impl TimingReport {
             },
             distributions: DistributionsReport {
                 steps_per_wake_thread_loop: distributions.steps_per_wake_thread_loop,
-                steps_per_wake_in_display_frame: distributions.steps_per_wake_in_display_frame,
                 queued_frames_at_wake: distributions.queued_frames_at_wake,
                 frame_wait_at_step_start: StatsMs::of(&distributions.frame_wait_at_step_start),
             },
             encoder_routes: EncoderRoutesReport::of(&timing.encoder_routes),
             switches: SwitchesReport {
-                encoder_image_wait: timing.switches.encoder_image_wait,
-                encoder_present: timing.switches.encoder_present,
-                step_budget: timing.switches.step_budget,
                 encoder_image_count: timing.switches.encoder_image_count,
                 encoder_write: timing.switches.encoder_write,
                 preview_scale: timing.switches.preview_scale,

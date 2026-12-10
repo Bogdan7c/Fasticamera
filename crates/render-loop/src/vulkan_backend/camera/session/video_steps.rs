@@ -70,16 +70,34 @@ impl CameraSession {
         }
     }
 
-    /// Прогоняет шаги видео для всех кадров, ждущих в очереди видоискателя (взведённый путь). Вызывается на каждом
-    /// пробуждении потока рендера, до решения тика показа (обёртка с измерением — `run_video_steps` в
-    /// `video_step_meter`). Возвращает, сколько кадров лежало в очереди на входе (для распределения измерителя).
+    /// Есть ли работа GPU, завершение которой надо заметить быстро: шаг в полёте или показ картинки кодера, ждущий
+    /// конца шага. Пока есть, поток просыпается по короткому сроку опроса и отдаёт кадр кодеру сразу, а не на тике.
+    pub(in crate::vulkan_backend) fn video_gpu_watch(&self) -> crate::viewfinder::VideoGpuWatch {
+        let Some(armed) = self.video_path.armed() else {
+            return crate::viewfinder::VideoGpuWatch::NothingInFlight;
+        };
+        let presents_pending = armed
+            .encoder
+            .as_ref()
+            .is_some_and(|encoder| encoder.pending_present_count() > 0);
+        if presents_pending || !armed.steps.is_idle() {
+            crate::viewfinder::VideoGpuWatch::WorkInFlight
+        } else {
+            crate::viewfinder::VideoGpuWatch::NothingInFlight
+        }
+    }
+
+    /// Прогоняет шаги видео для кадров, ждущих в очереди видоискателя (взведённый путь). Вызывается потоком рендера
+    /// на каждом пробуждении: по приходу кадра камеры, по сроку опроса GPU, по тику экрана (обёртка с измерением —
+    /// `run_video_steps` в `video_step_meter`). Возвращает, сколько кадров лежало в очереди на входе (для
+    /// распределения измерителя).
     pub(super) fn run_armed_video_steps(&mut self, pipelines: &mut CameraPipelines, now: MonotonicNanos) -> usize {
         // Видеофото двигается на каждом пробуждении: ему не нужен ни новый кадр камеры, ни освободившийся слот шага.
         self.poll_video_still_measured(pipelines);
         self.collect_finished_steps(pipelines);
         // Завершённые шаги отдают кодеру свои картинки: показ шага, который GPU уже закончил, не ждёт.
         self.present_finished_encoder_steps();
-        let queued_at_wake = self.note_queue_overflow_as_camera_loss();
+        let queued_at_wake = self.account_queue_state();
         // Кодер закрывается или путь снимается: новые шаги не отправляются, пока кольцо не освободится (поток при этом
         // не спит — каждое пробуждение лишь спрашивает GPU). Кадры ждут в очереди видоискателя.
         if self.video_path.armed().is_some_and(ArmedPath::blocks_new_steps) {
@@ -102,15 +120,12 @@ impl CameraSession {
         queued_at_wake
     }
 
-    /// Шаги задней камеры для кадров её очереди: не больше одного оборота кольца за пробуждение
-    /// ([`StepRing::max_steps_per_wake`](super::super::video_path::step_ring::StepRing::max_steps_per_wake)). Остальные кадры ждут в очереди (она с потерями только при переполнении,
-    /// и потеря считается), а поток возвращается к командам, паузе и тику показа.
+    /// Шаги задней камеры: пока в очереди есть кадр, свободен слот GPU и есть картинка кодера — шаг. Верхняя граница
+    /// (`video_steps.max_steps_per_wake`) нужна лишь на случай отставания: экран и команды не должны голодать. Кадры
+    /// сверх границы, без слота или без картинки кодера ждут в очереди (она с потерями только при переполнении, и
+    /// потеря считается раздельно).
     fn run_rear_steps(&mut self, pipelines: &mut CameraPipelines, now: MonotonicNanos) {
-        // Предел шагов за пробуждение: оборот кольца (продукт) или без предела (A/B `video_path_ab.step_budget`).
-        let switches = self.video_path.switches();
-        let step_budget = self.video_path.armed().map_or(0, |armed| {
-            switches.step_budget_for_wake(armed.steps.max_steps_per_wake())
-        });
+        let step_budget = self.video_path.switches().max_steps_per_wake;
         run_within_budget(step_budget, || {
             self.present_finished_encoder_steps();
             let slot = match self.video_path.armed().map(|armed| armed.steps.try_next_free()) {
@@ -122,7 +137,7 @@ impl CameraSession {
                     return StepLoop::Done;
                 }
             };
-            // Кодеру нечего принять: кадр остаётся в очереди, ISP не тратится впустую (см. `image_reservation`).
+            // Кодеру нечего принять: кадр остаётся в очереди и ждёт, ISP не тратится впустую (см. `image_reservation`).
             if self.step_waits_for_encoder_image(slot) {
                 return StepLoop::Done;
             }
@@ -623,18 +638,23 @@ impl CameraSession {
         }
     }
 
-    /// Переполнение очереди `EveryFrame` (рендер стоял дольше, чем вмещает очередь) — потери камеры записи
-    /// (семантика прежняя: столько же кадров, сколько давал `take_overflow_count`). Заодно измеритель получает
-    /// число вытесненных кадров отдельной цифрой, а вызывающий — глубину очереди на входе в пробуждение.
-    fn note_queue_overflow_as_camera_loss(&mut self) -> usize {
+    /// Читает состояние очереди `EveryFrame` на входе в пробуждение: глубину (для измерителя) и кадры, вытесненные
+    /// переполнением. Вытесненный кадр потерян не камерой, а очередью: каждый кадр идёт в учёт кодера по метке сенсора
+    /// и причине (см. `EncoderSession::note_frame_evicted_from_queue`), потери камеры перед ним — отдельным счётом.
+    /// Без кодера (взвод без записи) вытеснение считается вне записи.
+    fn account_queue_state(&mut self) -> usize {
         let queue = self.frames.take_queue_state();
         self.viewfinder
             .path_timing()
-            .note_queue_overflow_frames(queue.overflowed_frames);
-        if queue.overflow_as_camera_loss > 0
-            && let Some(encoder) = self.video_path.encoder_mut()
-        {
-            encoder.note_camera_lost(queue.overflow_as_camera_loss, &mut self.viewfinder);
+            .note_queue_overflow_frames(u64::try_from(queue.overflowed.len()).unwrap_or(u64::MAX));
+        for evicted in queue.overflowed {
+            match self.video_path.encoder_mut() {
+                Some(encoder) => encoder.note_frame_evicted_from_queue(evicted, &mut self.viewfinder),
+                None => self
+                    .viewfinder
+                    .video_probe_mut()
+                    .note_queue_overflow_outside_recording(),
+            }
         }
         queue.queued_frames
     }

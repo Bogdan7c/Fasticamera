@@ -89,8 +89,8 @@ impl CameraSession {
 
     /// Ждёт ли шаг картинку кодера: `true` — свободной картинки нет, кадр остаётся в очереди видоискателя и шаг
     /// повторится на следующем пробуждении, а ISP не тратится на кадр, который кодер не примет. Вопрос задаётся,
-    /// только когда в очереди есть кадр: пустая очередь ничего не ждёт. После предела ожидания шаг идёт как есть
-    /// (кадр будет честно потерян как `Busy`, экран получит свой кадр).
+    /// только когда в очереди есть кадр: пустая очередь ничего не ждёт. Предела ожидания нет: очередь достаточно
+    /// глубока, а если она всё же переполнилась, потерю «кодер занят» считает `note_frame_evicted_from_queue`.
     pub(super) fn step_waits_for_encoder_image(&mut self, slot: StepSlot) -> bool {
         if !self.frames.has_queued_frame() {
             return false;
@@ -99,7 +99,7 @@ impl CameraSession {
             return false;
         };
         match encoder.reserve_image(slot.encoder_lane(0)) {
-            ImageReservation::NotNeeded | ImageReservation::Reserved | ImageReservation::GraceExpired => false,
+            ImageReservation::NotNeeded | ImageReservation::Reserved => false,
             ImageReservation::WaitForImage => {
                 self.viewfinder.video_probe_mut().note_step_waited_for_encoder_image();
                 true

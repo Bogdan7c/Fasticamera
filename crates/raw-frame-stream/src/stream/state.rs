@@ -121,6 +121,9 @@ impl HubState {
         self.ring_capacity = self.ring_capacity_for(&passport);
         self.passport = Some(passport);
         let pool = self.pool_plan_for(self.ring_capacity);
+        // Очередь видеопути не глубже пула, с которым начат поток: глубина фиксируется вместе с ним.
+        self.viewfinder
+            .set_every_frame_capacity(usize::try_from(self.config.every_frame_queue_cells()).unwrap_or(usize::MAX));
         self.reader_pool = Some(ReaderPool::of_plan(self.epoch, &pool));
         StreamStart {
             epoch: self.epoch,
@@ -176,6 +179,10 @@ impl HubState {
             slack: self.config.pool_slack,
             video_look_ahead: self.config.video_look_ahead_frames,
             video_in_flight: self.config.video_in_flight_frames,
+            video_queue: self
+                .config
+                .every_frame_queue_cells()
+                .saturating_sub(self.config.viewfinder_jitter_buffer.max_queued.max(1)),
         }
     }
 

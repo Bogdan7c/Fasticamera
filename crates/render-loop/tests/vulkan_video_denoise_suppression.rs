@@ -15,6 +15,7 @@ mod denoise_rig;
 mod lens_flip_rig;
 mod support;
 mod video_path_rig;
+use video_path_rig::RenderWithVideoSteps as _;
 mod viewfinder_rig;
 mod vulkan_support;
 
@@ -96,11 +97,11 @@ fn run_video_4k60(suppress_denoise: bool) -> Option<(ViewfinderDenoiseMode, u64,
             i64::try_from(index).expect("index") + 1,
             &returned,
         );
-        assert_presented_or_skipped(backend.render_and_present(timing_at(index as u64, now_ns)));
+        assert_presented_or_skipped(backend.render_with_video_steps(timing_at(index as u64, now_ns)));
         std::thread::sleep(std::time::Duration::from_millis(3));
     }
     for index in FRAMES..FRAMES + 6 {
-        assert_presented_or_skipped(backend.render_and_present(timing_at(index as u64, now_ns)));
+        assert_presented_or_skipped(backend.render_with_video_steps(timing_at(index as u64, now_ns)));
         std::thread::sleep(std::time::Duration::from_millis(3));
     }
     let viewfinder = backend.diagnostics().viewfinder.expect("vf");

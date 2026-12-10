@@ -12,8 +12,7 @@ use gpu_vulkan::storage_image::SampledImageView;
 use gpu_vulkan::video_encoder_target::{AcquiredEncoderImage, VideoEncoderAcquire, VideoEncoderError};
 use video_contract::VideoFps;
 
-use super::super::image_reservation::{ImageReservation, MAX_ENCODER_IMAGE_WAIT_WAKES};
-use super::super::switches::VideoPathSwitches;
+use super::super::image_reservation::ImageReservation;
 use super::*;
 use crate::viewfinder::{RecordBoundary, VideoProbeTargetExtent};
 
@@ -373,10 +372,11 @@ fn asking_again_for_the_same_lane_reuses_the_reservation_instead_of_acquiring_tw
 }
 
 #[test]
-fn a_busy_encoder_makes_the_step_wait_with_no_drop_until_the_grace_runs_out() {
+fn a_busy_encoder_makes_the_step_wait_without_limit_and_never_hands_the_frame_on() {
     let (mut session, log) = session_with(vec![], true);
-    let mut stats = stats();
-    for wake in 0..MAX_ENCODER_IMAGE_WAIT_WAKES {
+    let stats = stats();
+    // Никакого «срока ожидания»: сколько бы пробуждений ни прошло, шаг не начинается и кадр не тратится.
+    for wake in 0..50 {
         assert_eq!(
             session.reserve_image(0),
             ImageReservation::WaitForImage,
@@ -386,17 +386,101 @@ fn a_busy_encoder_makes_the_step_wait_with_no_drop_until_the_grace_runs_out() {
     let snapshot = stats.video_probe().snapshot();
     assert_eq!(snapshot.drops_encoder_busy, 0, "ожидание кадр не теряет");
     assert_eq!(session.feed().counters().encoder_busy, 0);
-
-    // Срок вышел: шаг идёт как есть, и потеря честно посчитана как Busy.
-    assert_eq!(session.reserve_image(0), ImageReservation::GraceExpired);
-    assert!(record_primary(&mut session, 0, 0, &mut stats).is_none());
-    assert_eq!(stats.video_probe().snapshot().drops_encoder_busy, 1);
-    assert_eq!(session.feed().counters().encoder_busy, 1);
     assert_eq!(
         log.lock().unwrap().composed_into,
         Vec::<u32>::new(),
-        "в Busy ничего не скомпоновано"
+        "без картинки кодера ничего не скомпоновано"
     );
+}
+
+/// Вытесненный кадр с меткой `ts_ns`, перед которым камера потеряла `camera_lost_before` кадров.
+fn evicted(ts_ns: i64, camera_lost_before: u64) -> raw_frame_stream::OverflowedFrame {
+    raw_frame_stream::OverflowedFrame {
+        sensor_timestamp_ns: ts_ns,
+        camera_lost_before,
+    }
+}
+
+#[test]
+fn a_frame_evicted_while_the_encoder_has_no_image_is_lost_as_encoder_busy_not_as_camera_loss() {
+    let (mut session, _) = session_with(vec![], true);
+    let mut stats = stats();
+    session.note_camera_frame_arrived();
+    assert_eq!(session.reserve_image(0), ImageReservation::WaitForImage);
+
+    session.note_frame_evicted_from_queue(evicted(BASE + PERIOD, 0), &mut stats);
+
+    let snapshot = stats.video_probe().snapshot();
+    assert_eq!(
+        snapshot.drops_encoder_busy, 1,
+        "кодер не принимал дольше глубины очереди"
+    );
+    assert_eq!(snapshot.drops_camera_lost, 0, "камера кадр доставила: это не её потеря");
+    assert_eq!(snapshot.drops_queue_overflow, 0);
+    assert_eq!(snapshot.queue_overflow_outside_recording, 0);
+    assert_eq!(
+        snapshot.drop_events.last().and_then(|event| event.sensor_timestamp_ns),
+        Some(BASE + PERIOD),
+        "потеря привязана к метке кадра"
+    );
+}
+
+#[test]
+fn a_frame_evicted_while_the_encoder_is_free_is_a_render_queue_overflow() {
+    let (mut session, _) = session_with(vec![], false);
+    let mut stats = stats();
+    session.note_camera_frame_arrived();
+    assert_eq!(session.reserve_image(0), ImageReservation::Reserved);
+
+    session.note_frame_evicted_from_queue(evicted(BASE + 2 * PERIOD, 0), &mut stats);
+
+    let snapshot = stats.video_probe().snapshot();
+    assert_eq!(
+        snapshot.drops_queue_overflow, 1,
+        "кодер был готов: отстал сам поток рендера"
+    );
+    assert_eq!(snapshot.drops_encoder_busy, 0);
+    assert_eq!(snapshot.drops_camera_lost, 0);
+}
+
+#[test]
+fn a_frame_evicted_before_the_recording_start_is_not_a_file_loss_but_is_still_counted() {
+    let (mut session, _) = session_with(vec![], true);
+    let mut stats = stats();
+    session.note_camera_frame_arrived();
+    assert_eq!(session.reserve_image(0), ImageReservation::WaitForImage);
+
+    session.note_frame_evicted_from_queue(evicted(BASE - PERIOD, 0), &mut stats);
+
+    let snapshot = stats.video_probe().snapshot();
+    assert_eq!(
+        snapshot.queue_overflow_outside_recording, 1,
+        "до границы старта кадр в файл не шёл бы"
+    );
+    assert_eq!(
+        snapshot.drops_encoder_busy + snapshot.drops_queue_overflow + snapshot.drops_camera_lost,
+        0
+    );
+    assert!(
+        snapshot.drop_events.is_empty(),
+        "потери файла нет: события пропуска нет"
+    );
+}
+
+#[test]
+fn camera_gaps_carried_by_an_evicted_frame_are_counted_as_camera_loss_next_to_its_own_overflow() {
+    let (mut session, _) = session_with(vec![], false);
+    let mut stats = stats();
+    session.note_camera_frame_arrived();
+
+    session.note_frame_evicted_from_queue(evicted(BASE + 3 * PERIOD, 2), &mut stats);
+
+    let snapshot = stats.video_probe().snapshot();
+    assert_eq!(
+        snapshot.drops_camera_lost, 2,
+        "две дыры в метках сенсора перед кадром — потеря камеры"
+    );
+    assert_eq!(snapshot.drops_queue_overflow, 1, "и сам кадр — потеря очереди");
 }
 
 #[test]
@@ -430,89 +514,38 @@ fn an_unused_reservation_is_not_presented_and_taints_the_sink_on_close() {
     assert_eq!(log.detached, 1);
 }
 
-// ---- переключатели A/B и измеритель (сессия video 11a) ----
+// ---- измеритель (сессия video 11a) ----
 
-use crate::config::{EncoderImageWait, EncoderPresentTiming, StepBudgetPolicy};
 use crate::path_timing::PathTimingRecorder;
 
-fn switches(image_wait: EncoderImageWait, encoder_present: EncoderPresentTiming) -> VideoPathSwitches {
-    VideoPathSwitches {
-        image_wait,
-        encoder_present,
-        step_budget: StepBudgetPolicy::default(),
-        encoder_image_count: crate::config::EncoderImageCount::default(),
-        encoder_write: crate::config::EncoderWritePolicy::default(),
-        preview_scale: crate::config::PreviewScalePolicy::default(),
-    }
-}
-
-/// Сессия кодера с переключателями и общим измерителем.
-fn metered_session(
-    always_busy: bool,
-    switches: VideoPathSwitches,
-) -> (EncoderSession, Arc<Mutex<SinkLog>>, Arc<PathTimingRecorder>) {
+/// Сессия кодера с общим измерителем.
+fn metered_session(always_busy: bool) -> (EncoderSession, Arc<Mutex<SinkLog>>, Arc<PathTimingRecorder>) {
     let (session, log) = session_with(vec![], always_busy);
     let recorder = Arc::new(PathTimingRecorder::default());
-    (session.with_path_ab(switches, Arc::clone(&recorder)), log, recorder)
+    (session.with_timing(Arc::clone(&recorder)), log, recorder)
 }
 
 #[test]
-fn present_immediately_after_submit_shows_the_picture_at_once_while_the_default_defers_it() {
-    // Продукт: картинка ждёт завершения шага (проверено выше). Включено «сразу»: показ внутри самого сабмита.
-    let (mut deferred, deferred_log, _) = metered_session(
-        false,
-        switches(EncoderImageWait::WaitOneWake, EncoderPresentTiming::AfterStepDone),
-    );
-    let (mut immediate, immediate_log, _) = metered_session(
-        false,
-        switches(
-            EncoderImageWait::WaitOneWake,
-            EncoderPresentTiming::ImmediatelyAfterSubmit,
-        ),
-    );
+fn the_picture_waits_for_its_step_before_it_is_shown_to_the_encoder() {
+    let (mut session, log, _) = metered_session(false);
     let mut stats = stats();
-    for session in [&mut deferred, &mut immediate] {
-        plan(session, 0);
-        session.present_submitted(step(0), vec![primary(0)], 0, &mut stats);
-    }
-    assert!(presented_ids(&deferred_log).is_empty(), "по умолчанию показ ждёт шаг");
-    assert_eq!(deferred.pending_present_count(), 1);
+    plan(&mut session, 0);
+    session.present_submitted(step(0), vec![primary(0)], 0, &mut stats);
+    assert!(presented_ids(&log).is_empty(), "показ ждёт завершения шага");
+    assert_eq!(session.pending_present_count(), 1);
+    session.present_finished_steps(|_| true, &mut stats);
     assert_eq!(
-        immediate_log.lock().unwrap().presented,
+        log.lock().unwrap().presented,
         vec![(1, BASE)],
-        "A/B «сразу»: картинка показана с её меткой без ожидания шага"
+        "после шага картинка показана с её меткой"
     );
-    assert_eq!(immediate.pending_present_count(), 0, "очередь отложенных пуста");
-    // Порядок сохраняется и в режиме «сразу»: два шага подряд — показы по порядку.
-    plan(&mut immediate, 1);
-    immediate.present_submitted(step(1), vec![primary(1)], 0, &mut stats);
-    assert_eq!(presented_ids(&immediate_log), vec![1, 2]);
-}
-
-#[test]
-fn the_image_wait_switch_reaches_the_reservations_and_bounds_the_wait() {
-    let (mut default_wait, _, _) = metered_session(
-        true,
-        switches(EncoderImageWait::WaitOneWake, EncoderPresentTiming::AfterStepDone),
-    );
-    let (mut no_wait, _, _) = metered_session(
-        true,
-        switches(EncoderImageWait::NoWait, EncoderPresentTiming::AfterStepDone),
-    );
-    assert_eq!(default_wait.image_wait_policy(), EncoderImageWait::WaitOneWake);
-    assert_eq!(no_wait.image_wait_policy(), EncoderImageWait::NoWait);
-    // Занятый кодер: по умолчанию кадр ждёт пробуждение, без ожидания шаг идёт сразу (кадр будет потерян как Busy).
-    assert_eq!(default_wait.reserve_image(0), ImageReservation::WaitForImage);
-    assert_eq!(no_wait.reserve_image(0), ImageReservation::GraceExpired);
+    assert_eq!(session.pending_present_count(), 0);
 }
 
 #[test]
 fn acquire_attempts_are_measured_apart_by_outcome_and_failed_ones_are_not_counted() {
     // Занятый кодер: две попытки — обе «свободной нет», ни одной «взяли».
-    let (mut busy, _, busy_timing) = metered_session(
-        true,
-        switches(EncoderImageWait::WaitOneWake, EncoderPresentTiming::AfterStepDone),
-    );
+    let (mut busy, _, busy_timing) = metered_session(true);
     busy.reserve_image(0);
     busy.reserve_image(0);
     let measured = busy_timing.snapshot().encoder;
@@ -520,10 +553,7 @@ fn acquire_attempts_are_measured_apart_by_outcome_and_failed_ones_are_not_counte
     assert_eq!(measured.acquire_taken.samples, 0);
 
     // Свободный кодер: «взяли» растёт, «свободной нет» молчит; повторный вопрос о резерве acquire не делает.
-    let (mut free, _, free_timing) = metered_session(
-        false,
-        switches(EncoderImageWait::WaitOneWake, EncoderPresentTiming::AfterStepDone),
-    );
+    let (mut free, _, free_timing) = metered_session(false);
     free.reserve_image(0);
     free.reserve_image(0);
     let measured = free_timing.snapshot().encoder;
@@ -536,10 +566,7 @@ fn acquire_attempts_are_measured_apart_by_outcome_and_failed_ones_are_not_counte
 
 #[test]
 fn queue_present_and_arrival_times_are_measured_for_frames_that_carry_an_arrival_instant() {
-    let (mut session, _, timing) = metered_session(
-        false,
-        switches(EncoderImageWait::WaitOneWake, EncoderPresentTiming::AfterStepDone),
-    );
+    let (mut session, _, timing) = metered_session(false);
     let mut stats = stats();
     plan(&mut session, 0);
     plan(&mut session, 1);

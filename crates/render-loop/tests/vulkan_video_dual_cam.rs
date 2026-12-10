@@ -18,6 +18,7 @@ mod dual_cam_rig;
 mod lens_flip_rig;
 mod support;
 mod video_path_rig;
+use video_path_rig::RenderWithVideoSteps as _;
 mod viewfinder_rig;
 mod vulkan_support;
 
@@ -190,7 +191,7 @@ fn dual_cam_pip_renders_preview_and_encoder_gestures_swaps_mirrors_and_cold_lens
             );
         }
         seq += 1;
-        assert_presented_or_skipped(backend.render_and_present(timing_at(fi, now_ns)));
+        assert_presented_or_skipped(backend.render_with_video_steps(timing_at(fi, now_ns)));
         fi += 1;
     }
     let diag_preview = backend.diagnostics().camera.expect("cam");
@@ -230,7 +231,7 @@ fn dual_cam_pip_renders_preview_and_encoder_gestures_swaps_mirrors_and_cold_lens
             );
         }
         seq += 1;
-        assert_presented_or_skipped(backend.render_and_present(timing_at(fi, now_ns)));
+        assert_presented_or_skipped(backend.render_with_video_steps(timing_at(fi, now_ns)));
         fi += 1;
     }
     viewfinder_rig::flush_encoder_presents(&mut backend, now_ns);
@@ -266,7 +267,7 @@ fn dual_cam_pip_renders_preview_and_encoder_gestures_swaps_mirrors_and_cold_lens
         now_ns += 16_666_667;
         offer_dual(&primary_stream, primary_epoch, now_ns - 10_000_000, seq, &pri_ret);
         seq += 1;
-        assert_presented_or_skipped(backend.render_and_present(timing_at(fi, now_ns)));
+        assert_presented_or_skipped(backend.render_with_video_steps(timing_at(fi, now_ns)));
         fi += 1;
     }
     viewfinder_rig::flush_encoder_presents(&mut backend, now_ns);
@@ -301,7 +302,7 @@ fn dual_cam_pip_renders_preview_and_encoder_gestures_swaps_mirrors_and_cold_lens
         now_ns += 16_666_667;
         offer_dual(&primary_stream, primary_epoch, now_ns - 10_000_000, seq, &pri_ret);
         seq += 1;
-        assert_presented_or_skipped(backend.render_and_present(timing_at(fi, now_ns)));
+        assert_presented_or_skipped(backend.render_with_video_steps(timing_at(fi, now_ns)));
         fi += 1;
     }
     viewfinder_rig::flush_encoder_presents(&mut backend, now_ns);
@@ -338,7 +339,7 @@ fn dual_cam_pip_renders_preview_and_encoder_gestures_swaps_mirrors_and_cold_lens
     now_ns += 16_666_667;
     offer_dual(&primary_stream, primary_epoch, now_ns - 10_000_000, seq, &pri_ret);
     seq += 1;
-    assert_presented_or_skipped(backend.render_and_present(timing_at(fi, now_ns)));
+    assert_presented_or_skipped(backend.render_with_video_steps(timing_at(fi, now_ns)));
     fi += 1;
     viewfinder_rig::flush_encoder_presents(&mut backend, now_ns);
     let rec_unmirrored = log.lock().expect("log").last_pip.clone().expect("unmirrored");
@@ -360,7 +361,7 @@ fn dual_cam_pip_renders_preview_and_encoder_gestures_swaps_mirrors_and_cold_lens
     now_ns += 16_666_667;
     offer_dual(&primary_stream, primary_epoch, now_ns - 10_000_000, seq, &pri_ret);
     seq += 1;
-    assert_presented_or_skipped(backend.render_and_present(timing_at(fi, now_ns)));
+    assert_presented_or_skipped(backend.render_with_video_steps(timing_at(fi, now_ns)));
     fi += 1;
     viewfinder_rig::flush_encoder_presents(&mut backend, now_ns);
     let rec_mirrored = log.lock().expect("log").last_pip.clone().expect("mirrored");
@@ -397,7 +398,7 @@ fn dual_cam_pip_renders_preview_and_encoder_gestures_swaps_mirrors_and_cold_lens
             );
         }
         seq += 1;
-        assert_presented_or_skipped(backend.render_and_present(timing_at(fi, now_ns)));
+        assert_presented_or_skipped(backend.render_with_video_steps(timing_at(fi, now_ns)));
         fi += 1;
     }
     let has_selective_blur = {
@@ -417,7 +418,7 @@ fn dual_cam_pip_renders_preview_and_encoder_gestures_swaps_mirrors_and_cold_lens
         now_ns += 16_666_667;
         offer_dual(&primary_stream, primary_epoch, now_ns - 10_000_000, seq, &pri_ret);
         seq += 1;
-        assert_presented_or_skipped(backend.render_and_present(timing_at(fi, now_ns)));
+        assert_presented_or_skipped(backend.render_with_video_steps(timing_at(fi, now_ns)));
         fi += 1;
     }
     viewfinder_rig::flush_encoder_presents(&mut backend, now_ns);
@@ -437,7 +438,7 @@ fn dual_cam_pip_renders_preview_and_encoder_gestures_swaps_mirrors_and_cold_lens
         now_ns += 16_666_667;
         offer_dual(&primary_stream, primary_epoch, now_ns - 10_000_000, seq, &pri_ret);
         seq += 1;
-        assert_presented_or_skipped(backend.render_and_present(timing_at(fi, now_ns)));
+        assert_presented_or_skipped(backend.render_with_video_steps(timing_at(fi, now_ns)));
         fi += 1;
     }
     primary_stream.producer().end_stream(primary_epoch);

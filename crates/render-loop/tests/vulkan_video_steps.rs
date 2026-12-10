@@ -18,6 +18,7 @@
 
 mod support;
 mod video_path_rig;
+use video_path_rig::RenderWithVideoSteps as _;
 mod viewfinder_rig;
 mod vulkan_support;
 
@@ -91,7 +92,7 @@ const WAKE_PATTERN: [Wake; 6] = [
 fn wake(bench: &mut ViewfinderBench, how: Wake, frame_index: &mut u64) -> u64 {
     let presented = match how {
         Wake::Present => {
-            let outcome = bench.backend.render_and_present(timing(*frame_index));
+            let outcome = bench.backend.render_with_video_steps(timing(*frame_index));
             *frame_index += 1;
             u64::from(matches!(outcome, PresentOutcome::Presented))
         }
@@ -191,13 +192,15 @@ fn every_camera_frame_reaches_encoder_on_chain(chain_mode: VideoProbeChainMode) 
 /// Оговорка: GPU стенда занимает слоты дольше прихода кадров, поэтому сам цикл здесь кончился бы и без предела;
 /// срез именно предела проверяет `step_budget::tests`, а этот тест держит сквозной контракт на живом бэкенде.
 #[test]
-fn one_wake_runs_at_most_one_ring_turn_of_steps_while_frames_keep_arriving() {
+fn one_wake_runs_at_most_the_configured_number_of_steps_while_frames_keep_arriving() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     const FRAMES: usize = 400;
-    // Шагов видео в кольце: одно пробуждение отправляет не больше оборота кольца.
-    const STEP_RING_TURN: u64 = render_loop::viewfinder::VIDEO_STEP_SLOTS as u64;
-    let Some(mut bench) = ViewfinderBench::start(&bench_config(), neutral_gray(), FRAMES) else {
+    // Граница шагов за пробуждение из конфига (`video_steps.max_steps_per_wake`): меньше обычной, чтобы её было видно.
+    const STEP_RING_TURN: u64 = 3;
+    let mut config = bench_config();
+    config.video_steps.max_steps_per_wake = u32::try_from(STEP_RING_TURN).expect("граница");
+    let Some(mut bench) = ViewfinderBench::start(&config, neutral_gray(), FRAMES) else {
         return;
     };
     let (sink, _log) = RecordingSink::new(&bench.backend.context().clone(), ENCODER_EXTENT, Vec::new());
@@ -240,7 +243,7 @@ fn one_wake_runs_at_most_one_ring_turn_of_steps_while_frames_keep_arriving() {
     });
     assert!(
         (1..=STEP_RING_TURN).contains(&processed_in_one_wake),
-        "за одно пробуждение шагов не больше оборота кольца ({STEP_RING_TURN}), было {processed_in_one_wake}"
+        "за одно пробуждение шагов не больше границы из конфига ({STEP_RING_TURN}), было {processed_in_one_wake}"
     );
 
     stop_and_disarm(
@@ -440,14 +443,15 @@ fn short_encoder_busy_delays_frames_without_losing_them_while_display_keeps_upda
     bench.finish();
 }
 
-/// Кодер не освобождает картинку дольше предела ожидания: кадр всё же потерян, и потеря посчитана (с меткой кадра).
+/// Кодер не отдаёт картинку три пробуждения подряд: кадр ждёт в очереди (предела ожидания нет), ISP на него не
+/// тратится, а когда картинка освободилась, он уходит в файл в своём порядке: ничего не потеряно.
 #[test]
-fn encoder_busy_past_the_grace_loses_only_that_frame_and_counts_it() {
+fn a_busy_window_of_several_wakes_delays_the_frame_and_loses_nothing() {
     const FRAMES: usize = 8;
     let Some(mut bench) = ViewfinderBench::start(&bench_config(), neutral_gray(), FRAMES) else {
         return;
     };
-    // Кадр 1: резерв (2-й acquire), повтор после ожидания (3-й) и acquire копии (4-й) - все заняты.
+    // Кадр 1: acquire 2, 3 и 4 заняты (три пробуждения без картинки).
     let (sink, log) = RecordingSink::new(&bench.backend.context().clone(), ENCODER_EXTENT, vec![2, 3, 4]);
     arm_and_attach_sink(
         &mut bench.backend,
@@ -468,18 +472,22 @@ fn encoder_busy_past_the_grace_loses_only_that_frame_and_counts_it() {
     }
     settle(&mut bench, &mut frame_index);
 
-    let expected: Vec<i64> = [0, 2, 3, 4, 5, 6, 7].into_iter().map(frame_timestamp).collect();
-    assert_eq!(presented_pts(&log), expected);
+    let expected: Vec<i64> = (0..FRAMES).map(frame_timestamp).collect();
+    assert_eq!(presented_pts(&log), expected, "все кадры в файле, в порядке меток");
     let vf = bench.backend.diagnostics().viewfinder.expect("vf");
-    assert_eq!(vf.video_probe.drops_encoder_busy, 1);
-    assert_eq!(vf.video_probe.steps_waited_for_encoder_image, 1);
+    assert_eq!(vf.video_probe.drops_encoder_busy, 0);
+    assert!(
+        vf.video_probe.steps_waited_for_encoder_image >= 1,
+        "шаг ждал картинку кодера"
+    );
     assert_eq!(
-        vf.video_probe.drops_camera_lost, 0,
-        "ожидание не переполнило очередь камеры"
+        (vf.video_probe.drops_camera_lost, vf.video_probe.drops_queue_overflow),
+        (0, 0),
+        "ожидание не переполнило очередь"
     );
     assert_eq!(
         vf.counters.frames_processed, FRAMES as u64,
-        "экран обработал каждый кадр, в том числе потерянный"
+        "ISP обработал каждый кадр ровно один раз: впустую на ждущий кадр он не тратился"
     );
 
     stop_and_disarm(

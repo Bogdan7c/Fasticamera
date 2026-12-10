@@ -67,7 +67,8 @@ pub use video_horizon::{AppliedDisplayRoll, HorizonLeveling, VideoHorizonFacts};
 pub use video_path::{
     DualCamArm, EncoderAttachRequest, EncoderFormat, EncoderLoss, EncoderLossCause, NonMonotonicCause,
     NonMonotonicDrops, PausedOffset, RecordBoundary, RecordingStartReport, StabilizationMarginCells,
-    StabilizationRequest, VIDEO_STEP_SLOTS, VideoArmSpec, VideoPathPhase, VideoSpecMismatch, VideoWorkload,
+    StabilizationRequest, VIDEO_STEP_SLOTS, VideoArmSpec, VideoGpuWatch, VideoPathPhase, VideoSpecMismatch,
+    VideoWorkload,
 };
 pub use video_probe::{
     ActiveWarpGridSlot, ActiveWarpSnapshot, VideoAssistantOverlayConfig, VideoDenoiseProfile, VideoProbeChainMode,

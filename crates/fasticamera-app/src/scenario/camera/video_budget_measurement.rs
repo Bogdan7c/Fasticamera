@@ -35,7 +35,7 @@ pub struct ActionRecord {
 /// Что здесь потеря кадра ([`Self::frames_lost`]): кадр, который должен был попасть в файл и не попал — камера не
 /// донесла, кодер был занят, ошибка кодера, кадр не стал выходом цепочки, не было картинки-источника, спрятанный
 /// кадр без заполнителя, не записанный дубль фронталки, шаг не принят очередью. Остальное — факты записи, а не
-/// потери: `frames_composed` (сколько записано), `before_start_frames` (так и задумано), `steps_waited_for_encoder_image`
+/// потери: `frames_composed` (сколько записано), `before_start_frames` (так и задумано), `queue_overflow_outside_recording_frames` (вне записи), `steps_waited_for_encoder_image`
 /// (кадр ждал и НЕ потерян), `hidden_frame_fillers` (заполнитель записан), `lookahead_frames_discarded` (штатно при
 /// перевороте). Сбои без числа кадров — [`Self::faults`]; потеря кодера (`encoders_lost`) — всегда жёсткая ошибка.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -44,6 +44,12 @@ pub struct RecordingLosses {
     pub frames_composed: u64,
     #[serde(skip_serializing_if = "is_zero")]
     pub camera_lost_frames: u64,
+    /// Кадры записи, вытесненные из очереди видоискателя (поток рендера не успевал; кодер был готов).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub queue_overflow_frames: u64,
+    /// Кадры, вытесненные из очереди вне записи: служебный счёт, потерей файла не считается.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub queue_overflow_outside_recording_frames: u64,
     #[serde(skip_serializing_if = "is_zero")]
     pub encoder_busy_frames: u64,
     #[serde(skip_serializing_if = "is_zero")]
@@ -90,6 +96,10 @@ impl RecordingLosses {
         Self {
             frames_composed: after.frames_composed.saturating_sub(before.frames_composed),
             camera_lost_frames: after.camera_lost_frames.saturating_sub(before.camera_lost_frames),
+            queue_overflow_frames: after.queue_overflow_frames.saturating_sub(before.queue_overflow_frames),
+            queue_overflow_outside_recording_frames: after
+                .queue_overflow_outside_recording_frames
+                .saturating_sub(before.queue_overflow_outside_recording_frames),
             encoder_busy_frames: after.encoder_busy_frames.saturating_sub(before.encoder_busy_frames),
             encoder_busy_duplicate_frames: after
                 .encoder_busy_duplicate_frames
@@ -126,10 +136,14 @@ impl RecordingLosses {
         }
     }
 
-    /// Сколько кадров потеряно за запись (сумма причин, см. описание типа). `queue_overflow_frames` окна сюда НЕ
-    /// входит: рендер уже учитывает переполнение внутри `camera_lost_frames`.
+    /// Сколько кадров потеряно за запись: сумма РАЗДЕЛЬНЫХ причин, каждая считает свои кадры и ни одна не входит в
+    /// другую (потеря камеры, вытеснение из очереди, «кодер занят» и прочее). Инвариант: эта сумма равна числу
+    /// кадров сенсора записи минус число кадров файла (проверяет `vulkan_video_loss_accounting` в render-loop).
+    /// Вытеснение вне записи (`queue_overflow_outside_recording_frames`) сюда не входит: до старта и после стопа кадров
+    /// в файле быть не должно.
     pub fn frames_lost(&self) -> u64 {
         self.camera_lost_frames
+            + self.queue_overflow_frames
             + self.encoder_busy_frames
             + self.encoder_busy_duplicate_frames
             + self.encoder_error_frames

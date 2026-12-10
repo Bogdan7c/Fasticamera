@@ -17,50 +17,6 @@ use crate::viewfinder::{GpuWorkSuppression, SuppressibleGpuWork};
 /// 8–16; больше — заведомая опечатка (каждая картинка 4K — десятки МБ).
 pub const MAX_ENCODER_IMAGE_REQUEST: u32 = 32;
 
-/// Ждать ли освобождения картинки кодера перед шагом (механизм «P6-1», `image_reservation`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EncoderImageWait {
-    /// Не ждать: шаг идёт сразу, и кадр, которому не досталось картинки, честно теряется как `EncoderBusy`.
-    NoWait,
-    /// Ждать одно пробуждение (~17 мс): кадр остаётся в очереди видоискателя. Продуктовое поведение.
-    #[default]
-    WaitOneWake,
-}
-
-impl EncoderImageWait {
-    /// Сколько пробуждений подряд шаг может ждать картинку кодера. Обязано оставаться меньше `max_queued` очереди
-    /// видоискателя (иначе ждущий кадр вытесняется следующим): это проверяет тест модуля.
-    pub const fn max_wait_wakes(self) -> u32 {
-        match self {
-            Self::NoWait => 0,
-            Self::WaitOneWake => 1,
-        }
-    }
-}
-
-/// Когда показывать картинку кодера (`vkQueuePresentKHR`) после сабмита шага (механизм «P6-2», `deferred_present`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EncoderPresentTiming {
-    /// После завершения шага на GPU, на ближайшем пробуждении: окно кодера не ждёт внутри показа. Продукт.
-    #[default]
-    AfterStepDone,
-    /// Сразу после сабмита (как до отложенного показа): `vkQueuePresentKHR` может ждать fence прошлой картинки.
-    ImmediatelyAfterSubmit,
-}
-
-/// Предел шагов видео за одно пробуждение потока (механизм «P6-3», `step_budget`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StepBudgetPolicy {
-    /// Не больше одного оборота кольца шагов за пробуждение: поток возвращается к командам и тику. Продукт.
-    #[default]
-    OneRingTurnPerWake,
-    /// Без предела: шаги идут, пока есть кадр в очереди и свободный слот кольца.
-    Unlimited,
-}
-
 /// Сколько картинок просить у поверхности кодера: настраиваемая форма `VideoEncoderImageCountRequest` (gpu-vulkan).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -127,12 +83,6 @@ pub enum PreviewScalePolicy {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct VideoPathAbConfig {
-    /// Ожидание картинки кодера до шага.
-    pub encoder_image_wait: EncoderImageWait,
-    /// Момент показа картинки кодера.
-    pub encoder_present: EncoderPresentTiming,
-    /// Предел шагов за пробуждение.
-    pub step_budget: StepBudgetPolicy,
     /// Сколько картинок просить у поверхности кодера (действует при следующем подключении кодера).
     pub encoder_image_count: EncoderImageCount,
     /// Как кадр попадает в картинку кодера: прямая запись ISP или перенос (действует при следующем подключении
@@ -179,14 +129,10 @@ pub enum VideoPathAbConfigError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use raw_frame_stream::JitterBufferConfig;
 
     #[test]
     fn defaults_are_the_current_product_behaviour() {
         let config = VideoPathAbConfig::default();
-        assert_eq!(config.encoder_image_wait, EncoderImageWait::WaitOneWake);
-        assert_eq!(config.encoder_present, EncoderPresentTiming::AfterStepDone);
-        assert_eq!(config.step_budget, StepBudgetPolicy::OneRingTurnPerWake);
         assert_eq!(config.encoder_image_count, EncoderImageCount::AtLeast { count: 5 });
         assert_eq!(config.encoder_write, EncoderWritePolicy::Direct);
         assert_eq!(config.preview_scale, PreviewScalePolicy::FitScreen);
@@ -223,35 +169,16 @@ mod tests {
     }
 
     #[test]
-    fn every_image_wait_stays_below_the_viewfinder_queue_capacity() {
-        // Ждущий кадр не должен вытесняться следующим: ожидание обязано быть короче очереди видоискателя.
-        let queue = JitterBufferConfig::default().max_queued;
-        for wait in [EncoderImageWait::NoWait, EncoderImageWait::WaitOneWake] {
-            assert!(
-                wait.max_wait_wakes() < queue,
-                "{wait:?}: {} >= {queue}",
-                wait.max_wait_wakes()
-            );
-        }
-    }
-
-    #[test]
     fn section_is_read_by_name_keeps_defaults_and_rejects_unknown_keys() {
         let empty: VideoPathAbConfig = serde_json::from_str("{}").expect("пустая секция");
         assert_eq!(empty, VideoPathAbConfig::default());
         let parsed: VideoPathAbConfig = serde_json::from_str(
             r#"{
-                "encoder_image_wait": "no_wait",
-                "encoder_present": "immediately_after_submit",
-                "step_budget": "unlimited",
                 "encoder_image_count": {"surface_minimum_plus": {"extra": 3}},
                 "initial_gpu_work_suppression": ["screen_presentation", "color_scopes"]
             }"#,
         )
         .expect("полная секция");
-        assert_eq!(parsed.encoder_image_wait, EncoderImageWait::NoWait);
-        assert_eq!(parsed.encoder_present, EncoderPresentTiming::ImmediatelyAfterSubmit);
-        assert_eq!(parsed.step_budget, StepBudgetPolicy::Unlimited);
         assert_eq!(
             parsed.encoder_image_count,
             EncoderImageCount::SurfaceMinimumPlus { extra: 3 }
@@ -261,7 +188,14 @@ mod tests {
         assert!(mask.suppresses(SuppressibleGpuWork::ColorScopes));
         assert!(!mask.suppresses(SuppressibleGpuWork::UiOverlayDrawing));
         assert!(serde_json::from_str::<VideoPathAbConfig>(r#"{"encoder_wait": "no_wait"}"#).is_err());
-        assert!(serde_json::from_str::<VideoPathAbConfig>(r#"{"step_budget": "huge"}"#).is_err());
+        // Удалённые переключатели больше не принимаются: старый JSON не должен молча «работать» без эффекта.
+        for removed in [
+            r#"{"encoder_image_wait":"no_wait"}"#,
+            r#"{"encoder_present":"immediately_after_submit"}"#,
+            r#"{"step_budget":"unlimited"}"#,
+        ] {
+            assert!(serde_json::from_str::<VideoPathAbConfig>(removed).is_err(), "{removed}");
+        }
     }
 
     #[test]

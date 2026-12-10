@@ -20,6 +20,7 @@
 
 mod support;
 mod video_path_rig;
+use video_path_rig::RenderWithVideoSteps as _;
 mod viewfinder_rig;
 mod vulkan_support;
 
@@ -324,14 +325,14 @@ fn run_with(setup: RunSetup) -> Option<RunOutcome> {
             i64::try_from(index).expect("index") + 1,
             &bench.returned,
         );
-        let outcome: PresentOutcome = bench.backend.render_and_present(timing(frame_index));
+        let outcome: PresentOutcome = bench.backend.render_with_video_steps(timing(frame_index));
         let _ = outcome;
         frame_index += 1;
         std::thread::sleep(WAKE_SPACING);
     }
     let mut photo = None;
     for _ in 0..8 {
-        let _ = bench.backend.render_and_present(timing(frame_index));
+        let _ = bench.backend.render_with_video_steps(timing(frame_index));
         frame_index += 1;
         std::thread::sleep(WAKE_SPACING);
     }
@@ -339,7 +340,7 @@ fn run_with(setup: RunSetup) -> Option<RunOutcome> {
         // Ответ на фото дозревает на пробуждениях без новых кадров: шаги не идут, фото обязано дожить до срока.
         let started = std::time::Instant::now();
         while photo.is_none() && started.elapsed() < Duration::from_millis(2_500) {
-            let _ = bench.backend.render_and_present(timing(frame_index));
+            let _ = bench.backend.render_with_video_steps(timing(frame_index));
             frame_index += 1;
             photo = receiver.try_recv().ok();
             std::thread::sleep(WAKE_SPACING);
@@ -592,12 +593,12 @@ fn a_second_recording_writes_directly_into_its_own_fresh_encoder_images_after_th
                 i64::try_from(index).expect("index") + 1,
                 &bench.returned,
             );
-            let _ = bench.backend.render_and_present(timing(frame_index));
+            let _ = bench.backend.render_with_video_steps(timing(frame_index));
             frame_index += 1;
             std::thread::sleep(WAKE_SPACING);
         }
         for _ in 0..8 {
-            let _ = bench.backend.render_and_present(timing(frame_index));
+            let _ = bench.backend.render_with_video_steps(timing(frame_index));
             frame_index += 1;
             std::thread::sleep(WAKE_SPACING);
         }

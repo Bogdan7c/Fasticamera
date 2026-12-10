@@ -9,10 +9,11 @@ use crate::backend::{FrameLatchPlan, LatchWaitResult};
 use crate::config::LateLatchMode;
 use crate::thread::{MonotonicTimer, SleepUntilOutcome, SystemMonotonicTimer};
 
-/// Ждёт момента позднего захвата перед опросом камеры, если это включено в плане и рисуется камера
-/// (`draws_camera`; тестовому паттерну свежесть кадра камеры не нужна). Только ожидание CPU, не GPU.
-pub(super) fn wait_for_latch(plan: &FrameLatchPlan, draws_camera: bool) -> LatchWaitResult {
-    if plan.mode != LateLatchMode::BeforeCameraPoll || !draws_camera {
+/// Ждёт момента позднего захвата перед опросом камеры, если это включено в плане и камера опрашивается на этом
+/// тике (`camera_polled_on_tick`; тестовому паттерну и взведённому видеопути свежесть кадра на тике не нужна).
+/// Только ожидание CPU, не GPU.
+pub(super) fn wait_for_latch(plan: &FrameLatchPlan, camera_polled_on_tick: bool) -> LatchWaitResult {
+    if plan.mode != LateLatchMode::BeforeCameraPoll || !camera_polled_on_tick {
         return LatchWaitResult::NotRequested;
     }
     match plan.wait_until_latch() {

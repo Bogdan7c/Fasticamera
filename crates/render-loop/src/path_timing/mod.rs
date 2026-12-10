@@ -22,12 +22,11 @@ pub use histogram::{
 };
 pub use loop_timing::TimingCommand;
 pub(crate) use loop_timing::{LoopStage, LoopTiming};
-pub use recorder::{
-    DisplayFrameStage, DisplayGpuStage, EncoderAcquireOutcome, PathTimingRecorder, StepGpuSample, VideoWakeSite,
-};
+pub use recorder::{DisplayFrameStage, DisplayGpuStage, EncoderAcquireOutcome, PathTimingRecorder, StepGpuSample};
 pub use route::{EncoderRouteCounters, StepRoute, ThroughChainReason};
 pub use status::{
     AppliedPreviewScale, BackendPathTiming, DisplayFrameCpuTiming, DisplayFrameGpuTiming, EncoderDirectWriteBlocker,
-    EncoderDirectWriteFacts, EncoderSurfaceFacts, EncoderTiming, LoopCpuTiming, MeasurementWindowStatus,
-    VideoPathDistributions, VideoPathSwitchesStatus, VideoPathTiming, VideoStepCpuTiming, VideoStepGpuTiming,
+    EncoderDirectWriteFacts, EncoderSurfaceFacts, EncoderTiming, LongestIterationTiming, LoopCpuTiming,
+    MeasurementWindowStatus, VideoPathDistributions, VideoPathSwitchesStatus, VideoPathTiming, VideoStepCpuTiming,
+    VideoStepGpuTiming, WakeReason, WakeReasonCounts,
 };

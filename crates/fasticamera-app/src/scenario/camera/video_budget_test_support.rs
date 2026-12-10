@@ -114,16 +114,31 @@ pub fn full_timing() -> VideoPathTiming {
     let heavy = stats(3_600, 12_340);
     timing.loop_cpu.iteration = heavy;
     timing.loop_cpu.vsync_wait = heavy;
-    timing.loop_cpu.video_steps_before_vsync = heavy;
+    timing.loop_cpu.video_steps = heavy;
     timing.loop_cpu.render_frame = heavy;
     timing.loop_cpu.advance_stills = heavy;
     timing.loop_cpu.publish = heavy;
     timing.loop_cpu.idle_wait_without_display = heavy;
     timing.loop_cpu.video_steps_without_display = heavy;
     timing.loop_cpu.vsync_wait_timeouts = 123_456;
+    timing.loop_cpu.wake_reasons = render_loop::path_timing::WakeReasonCounts {
+        display_ticks: 999_999,
+        frame_arrivals: 999_999,
+        timers: 999_999,
+    };
+    timing.loop_cpu.longest_iteration = render_loop::path_timing::LongestIterationTiming {
+        total: std::time::Duration::from_millis(75),
+        event_handling: std::time::Duration::from_millis(75),
+        video_steps: std::time::Duration::from_millis(75),
+        vsync_wait: std::time::Duration::from_millis(75),
+        render_frame: std::time::Duration::from_millis(75),
+        advance_stills: std::time::Duration::from_millis(75),
+        publish: std::time::Duration::from_millis(75),
+        iteration_number: 999_999,
+    };
     timing.display_frame_cpu.frames_started = 3_600;
     timing.display_frame_cpu.frames_display_suppressed = 3_600;
-    timing.display_frame_cpu.video_steps_in_frame = heavy;
+    timing.display_frame_cpu.ticks_skipped_screen_busy = 3_600;
     timing.display_frame_cpu.slot_fence_wait = heavy;
     timing.display_frame_cpu.acquire_image = heavy;
     timing.display_frame_cpu.latch_wait = heavy;
@@ -164,7 +179,6 @@ pub fn full_timing() -> VideoPathTiming {
     timing.display_frame_gpu.compose = heavy;
     timing.display_frame_gpu.ui = heavy;
     timing.distributions.steps_per_wake_thread_loop = [999_999; 5];
-    timing.distributions.steps_per_wake_in_display_frame = [999_999; 5];
     timing.distributions.queued_frames_at_wake = [999_999; 4];
     timing.distributions.frame_wait_at_step_start = heavy;
     timing.switches.initial_gpu_work_suppression = GpuWorkSuppression::NONE

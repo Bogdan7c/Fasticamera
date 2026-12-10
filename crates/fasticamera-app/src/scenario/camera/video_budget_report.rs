@@ -79,9 +79,6 @@ pub struct LossesReport {
     /// Сбои без числа кадров (хвост стопа, часы, утёкшие кольца).
     #[serde(skip_serializing_if = "is_zero")]
     pub faults: u64,
-    /// Кадры, вытесненные из очереди видоискателя за окно (уже входят в `camera_lost_frames`, повторно не считаются).
-    #[serde(skip_serializing_if = "is_zero")]
-    pub queue_overflow_frames: u64,
     /// Итог старта этой записи по версии рендера.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recording_start: Option<RecordingStartView>,
@@ -290,7 +287,6 @@ pub fn build_report(input: ReportInput) -> VideoBudgetReport {
         LossesReport {
             frames_lost: counters.frames_lost(),
             faults: counters.faults(),
-            queue_overflow_frames: m.timing_at_stop.video_step_cpu.queue_overflow_frames,
             recording_start: m.integrity_after.recording_start,
             last_encoder_loss: m.integrity_after.last_encoder_loss.clone(),
             counters,

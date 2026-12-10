@@ -39,6 +39,7 @@ mod viewfinder_pacing;
 
 pub use config::{
     DEFAULT_SNAPSHOT_RING_BUDGET_BYTES, MAX_VIDEO_LOOK_AHEAD_FRAMES, RawFrameStreamConfig, RawFrameStreamConfigError,
+    VideoQueueDemand,
 };
 pub use counters::{CameraLossBeforeFrame, CameraLossCounters, RawStreamCounters};
 pub use lease::RawFrameLease;
@@ -48,9 +49,9 @@ pub use ring_pick::{
     FlashRingPick, RingPick, RingPickRequest, RingPickWithPredecessors, RingSubstitutionReason, RingUnavailableReason,
 };
 pub use stream::{
-    DefectReason, LosslessFrames, LosslessPoll, LosslessQueuePlan, OfferOutcome, OfferedFrame, RawFrameProducer,
-    RawFrameStream, ReceiveStopped, ResultOutcome, SnapshotRingFrames, StandbyBegin, StandbyPromotion, StreamDefect,
-    StreamEpoch, StreamInterruption, StreamInterruptionCause, StreamStart, ViewfinderFrames, ViewfinderPoll,
-    ViewfinderQueueState,
+    DefectReason, FrameArrivalListener, LosslessFrames, LosslessPoll, LosslessQueuePlan, OfferOutcome, OfferedFrame,
+    OverflowedFrame, RawFrameProducer, RawFrameStream, ReceiveStopped, ResultOutcome, SnapshotRingFrames, StandbyBegin,
+    StandbyPromotion, StreamDefect, StreamEpoch, StreamInterruption, StreamInterruptionCause, StreamStart,
+    ViewfinderFrames, ViewfinderPoll, ViewfinderQueueState,
 };
 pub use viewfinder_pacing::{JitterBufferConfig, ViewfinderPacing, ViewfinderPacingSwitch};

@@ -48,23 +48,39 @@ pub(super) struct ViewfinderCell {
     primed: bool,
     /// Номер последнего выданного кадра: старше него не выдаётся ничего (показ не идёт назад).
     last_handed: Option<FrameSequence>,
-    /// Переполнения политики `EveryFrame`, ещё не прочитанные рендером (он считает их потерями видео).
-    every_frame_overflow_unread: u64,
-    /// Сколько кадров `EveryFrame` вытеснено переполнением с прошлого чтения: ровно кадры, без прибавки потерь камеры
-    /// (в отличие от `every_frame_overflow_unread`). Нужно измерителю видеопути отдельной цифрой.
-    every_frame_overflowed_frames_unread: u64,
+    /// Сколько кадров вмещает очередь `EveryFrame`. Не равно `jitter.max_queued` (это глубина фото-буфера):
+    /// видеопуть просит очередь глубже, чтобы покрыть задержки потока рендера, но не глубже, чем пул, с которым
+    /// начат поток ([`Self::set_every_frame_capacity`]).
+    every_frame_capacity: usize,
+    /// Кадры `EveryFrame`, вытесненные переполнением и ещё не прочитанные рендером. Каждая запись несёт метку сенсора
+    /// и потери камеры перед кадром: рендер сам решает, во время записи кадр потерян или нет, и записывает потерю
+    /// камеры (`camera_not_delivered`) отдельно от переполнения очереди (`queue_overflow`).
+    overflowed_unread: VecDeque<OverflowedFrame>,
+    /// В очередь принят новый кадр, о котором слушатель прихода ещё не уведомлён (см. [`Self::take_arrival_notice`]).
+    arrival_unannounced: bool,
+}
+
+/// Наибольшее число непрочитанных записей о вытесненных кадрах. Рендер читает их на каждом пробуждении, так что
+/// предел достижим только при остановившемся потоке рендера; тогда старейшие записи уступают место новым.
+const MAX_UNREAD_OVERFLOW_RECORDS: usize = 1024;
+
+/// Кадр, вытесненный из очереди `EveryFrame` переполнением: до файла он не дошёл.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OverflowedFrame {
+    /// Метка сенсора кадра: по ней рендер относит потерю к записи (внутри границ или нет).
+    pub sensor_timestamp_ns: i64,
+    /// Сколько кадров камера не донесла перед этим кадром (потеря камеры, а не очереди). Запись «перед этим кадром
+    /// камера потеряла N» выброшена вместе с кадром, поэтому её несёт запись о вытеснении.
+    pub camera_lost_before: u64,
 }
 
 /// Состояние очереди видоискателя на входе в пробуждение рендера (см. [`ViewfinderCell::take_queue_state`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewfinderQueueState {
     /// Сколько кадров лежит в очереди сейчас.
     pub queued_frames: usize,
-    /// Переполнения `EveryFrame` с прошлого чтения вместе с потерями камеры перед выброшенными кадрами:
-    /// столько кадров рендер записывает в потери камеры видеозаписи (то же число, что даёт `take_overflow_count`).
-    pub overflow_as_camera_loss: u64,
-    /// Сколько кадров вытеснено переполнением с прошлого чтения (только кадры, без потерь камеры).
-    pub overflowed_frames: u64,
+    /// Кадры, вытесненные переполнением с прошлого чтения, от старейшего к новейшему.
+    pub overflowed: Vec<OverflowedFrame>,
 }
 
 impl ViewfinderCell {
@@ -75,9 +91,23 @@ impl ViewfinderCell {
             queue: VecDeque::new(),
             primed: false,
             last_handed: None,
-            every_frame_overflow_unread: 0,
-            every_frame_overflowed_frames_unread: 0,
+            every_frame_capacity: usize::try_from(jitter.max_queued).unwrap_or(usize::MAX).max(1),
+            overflowed_unread: VecDeque::new(),
+            arrival_unannounced: false,
         }
+    }
+
+    /// Задаёт глубину очереди `EveryFrame` (не меньше одного кадра). Зовётся при начале потока: глубина обязана
+    /// помещаться в пул, с которым начат поток. Уже лежащие в очереди кадры не вытесняются задним числом: лишние уйдут
+    /// при ближайшем приходе.
+    pub(super) fn set_every_frame_capacity(&mut self, capacity: usize) {
+        self.every_frame_capacity = capacity.max(1);
+    }
+
+    /// Забирает признак «пришёл новый кадр», чтобы хаб сообщил слушателю уже без замка. `true` — со времени прошлого
+    /// вызова в очередь принят хотя бы один кадр.
+    pub(super) fn take_arrival_notice(&mut self) -> bool {
+        std::mem::take(&mut self.arrival_unannounced)
     }
 
     /// Забирает число переполнений `EveryFrame` с прошлого чтения и тут же сообщает глубину очереди: рендер на каждом
@@ -85,14 +115,17 @@ impl ViewfinderCell {
     pub(super) fn take_queue_state(&mut self) -> ViewfinderQueueState {
         ViewfinderQueueState {
             queued_frames: self.queue.len(),
-            overflow_as_camera_loss: std::mem::take(&mut self.every_frame_overflow_unread),
-            overflowed_frames: std::mem::take(&mut self.every_frame_overflowed_frames_unread),
+            overflowed: self.overflowed_unread.drain(..).collect(),
         }
     }
 
-    /// Забирает число переполнений `EveryFrame` с прошлого чтения.
+    /// Забирает число переполнений `EveryFrame` с прошлого чтения: сами вытесненные кадры плюс потери камеры перед
+    /// ними (для потребителя, которому важна лишь общая цифра, например фронтальная камера `Dual-Cam`).
     pub(super) fn take_overflow_count(&mut self) -> u64 {
-        std::mem::take(&mut self.every_frame_overflow_unread)
+        self.overflowed_unread
+            .drain(..)
+            .map(|frame| 1 + frame.camera_lost_before)
+            .sum()
     }
 
     /// Сколько кадров лежит в ячейке сейчас.
@@ -121,6 +154,7 @@ impl ViewfinderCell {
             return;
         }
         self.insert_in_order(incoming);
+        self.arrival_unannounced = true;
         match self.pacing {
             ViewfinderPacing::LatestWins => self.keep_only_newest(accounting, deferred),
             ViewfinderPacing::JitterBuffer | ViewfinderPacing::EveryFrame => self.trim_overflow(accounting, deferred),
@@ -234,16 +268,27 @@ impl ViewfinderCell {
 
     /// Буфер: сверх `max_queued` отпускается старейший (очередь не копит задержку).
     fn trim_overflow(&mut self, accounting: &StreamAccounting, deferred: &mut Deferred) {
-        let capacity = usize::try_from(self.jitter.max_queued).unwrap_or(usize::MAX).max(1);
+        // Фото-буфер держит `max_queued` кадров, видеопуть — свою, более глубокую очередь.
+        let capacity = match self.pacing {
+            ViewfinderPacing::EveryFrame => self.every_frame_capacity,
+            ViewfinderPacing::LatestWins | ViewfinderPacing::JitterBuffer => {
+                usize::try_from(self.jitter.max_queued).unwrap_or(usize::MAX).max(1)
+            }
+        };
         while self.queue.len() > capacity {
             let Some(oldest) = self.queue.pop_front() else { break };
             StreamAccounting::bump(&accounting.dropped_jitter_overflow);
             if self.pacing == ViewfinderPacing::EveryFrame {
                 // Выброшенный кадр не дошёл до файла сам, и вместе с ним пропала запись «перед этим кадром камера
-                // потеряла N»: рендер читает потери только у кадров, которые обработал. Без прибавки эти N кадров
-                // не попали бы ни в чей счёт — дыра в файле осталась бы необъяснённой.
-                self.every_frame_overflow_unread += 1 + oldest.camera_loss_before().lost_frames();
-                self.every_frame_overflowed_frames_unread += 1;
+                // потеряла N»: рендер читает потери только у кадров, которые обработал. Запись о вытеснении несёт
+                // оба числа, чтобы дыра в файле не осталась необъяснённой и не слилась в один счётчик.
+                if self.overflowed_unread.len() >= MAX_UNREAD_OVERFLOW_RECORDS {
+                    self.overflowed_unread.pop_front();
+                }
+                self.overflowed_unread.push_back(OverflowedFrame {
+                    sensor_timestamp_ns: oldest.passport().sensor_timestamp.as_nanos(),
+                    camera_lost_before: oldest.camera_loss_before().lost_frames(),
+                });
             }
             // Только отладка (14c): момент каждого выброса сверяется по логу с работой снимка и т. п.
             tracing::debug!(

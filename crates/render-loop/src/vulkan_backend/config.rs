@@ -11,7 +11,7 @@ use super::present_time::PresentTimePolicy;
 use crate::config::look_lut;
 use crate::config::{
     DisplayColorConfig, RenderLoopConfig, StillDevelopConfig, UiOverlayConfig, UnchangedFrameConfig, VideoPathAbConfig,
-    ViewfinderConfig,
+    VideoStepsConfig, ViewfinderConfig,
 };
 use crate::pipeline_cache_store::{PipelineCacheConfig, SharedPipelineCacheStore};
 
@@ -58,6 +58,8 @@ pub struct VulkanBackendConfig {
     pub pipeline_cache: PipelineCacheConfig,
     /// Переключатели A/B видеопути (из `RenderLoopConfig::video_path_ab`): умолчания равны продуктовому поведению.
     pub video_path_ab: VideoPathAbConfig,
+    /// Шаги видео (из `RenderLoopConfig::video_steps`): бэкенд читает из секции предел шагов за пробуждение.
+    pub video_steps: VideoStepsConfig,
 }
 
 impl VulkanBackendConfig {
@@ -109,6 +111,7 @@ impl VulkanBackendConfig {
             still,
             pipeline_cache: PipelineCacheConfig::default(),
             video_path_ab: config.video_path_ab.clone(),
+            video_steps: config.video_steps,
         })
     }
 

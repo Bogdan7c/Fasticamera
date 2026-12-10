@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use gpu_vulkan::swapchain::DisplayTarget;
 
-use super::{AttachedDisplay, Painter, VideoStepClock};
+use super::{AttachedDisplay, Painter};
 use crate::backend::{FrameTiming, LatchWaitResult, PresentOutcome};
 use crate::path_timing::{DisplayFrameStage, PathTimingRecorder};
 
@@ -21,11 +21,10 @@ impl AttachedDisplay {
         &mut self,
         timing: FrameTiming,
         ui: &mut UiOverlayState,
-        video_clock: VideoStepClock,
     ) -> PresentOutcome {
         let started = Instant::now();
         self.path_timing.note_display_frame_started();
-        let outcome = self.render_and_present_stages(timing, ui, video_clock);
+        let outcome = self.render_and_present_stages(timing, ui);
         self.path_timing
             .record_display_stage_since(DisplayFrameStage::FrameTotal, started);
         outcome

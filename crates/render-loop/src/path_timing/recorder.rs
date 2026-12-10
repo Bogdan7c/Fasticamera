@@ -23,20 +23,9 @@ use super::status::{
     EncoderTiming, VideoPathDistributions, VideoPathSwitchesStatus, VideoStepCpuTiming, VideoStepGpuTiming,
 };
 
-/// Откуда вызвано пробуждение шагов видео: распределения «шагов за пробуждение» ведутся по месту вызова, иначе
-/// нулевая корзина второго вызова (в кадре экрана, когда кадры уже вычерпаны) забила бы картину.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VideoWakeSite {
-    /// Пробуждение потока рендера (до ожидания vsync, а без показа — по таймеру ящика).
-    ThreadLoop,
-    /// Внутри кадра экрана (`render_and_present`).
-    DisplayFrame,
-}
-
 /// Стадия CPU кадра экрана.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DisplayFrameStage {
-    VideoStepsInFrame,
     SlotFenceWait,
     AcquireImage,
     LatchWait,
@@ -78,7 +67,7 @@ pub struct StepGpuSample {
 struct DisplayFrameCells {
     frames_started: AtomicU64,
     frames_display_suppressed: AtomicU64,
-    video_steps_in_frame: DurationHistogram,
+    ticks_skipped_screen_busy: AtomicU64,
     slot_fence_wait: DurationHistogram,
     acquire_image: DurationHistogram,
     latch_wait: DurationHistogram,
@@ -98,7 +87,6 @@ struct VideoStepCells {
     steps_submitted: AtomicU64,
     queue_overflow_frames: AtomicU64,
     steps_per_wake_thread_loop: CountDistribution<5>,
-    steps_per_wake_in_display_frame: CountDistribution<5>,
     queued_frames_at_wake: CountDistribution<4>,
     frame_wait_at_step_start: DurationHistogram,
     gpu_denoise_align: DurationHistogram,
@@ -173,11 +161,15 @@ impl PathTimingRecorder {
         self.display.frames_display_suppressed.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Тик пропущен: экран не успел освободиться за короткий бюджет ожидания взведённого видеопути.
+    pub fn note_display_tick_skipped_screen_busy(&self) {
+        self.display.ticks_skipped_screen_busy.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// Длительность стадии CPU кадра экрана.
     pub fn record_display_stage(&self, stage: DisplayFrameStage, duration: Duration) {
         let cells = &self.display;
         let histogram = match stage {
-            DisplayFrameStage::VideoStepsInFrame => &cells.video_steps_in_frame,
             DisplayFrameStage::SlotFenceWait => &cells.slot_fence_wait,
             DisplayFrameStage::AcquireImage => &cells.acquire_image,
             DisplayFrameStage::LatchWait => &cells.latch_wait,
@@ -221,13 +213,9 @@ impl PathTimingRecorder {
     }
 
     /// Итог пробуждения шагов: глубина очереди на входе и число принятых шагов.
-    pub fn note_video_wake(&self, site: VideoWakeSite, queued_frames_at_entry: usize, steps_submitted: usize) {
+    pub fn note_video_wake(&self, queued_frames_at_entry: usize, steps_submitted: usize) {
         self.steps.queued_frames_at_wake.record(queued_frames_at_entry);
-        let distribution = match site {
-            VideoWakeSite::ThreadLoop => &self.steps.steps_per_wake_thread_loop,
-            VideoWakeSite::DisplayFrame => &self.steps.steps_per_wake_in_display_frame,
-        };
-        distribution.record(steps_submitted);
+        self.steps.steps_per_wake_thread_loop.record(steps_submitted);
         self.steps
             .steps_submitted
             .fetch_add(steps_submitted as u64, Ordering::Relaxed);
@@ -315,8 +303,8 @@ impl PathTimingRecorder {
         let display = &self.display;
         display.frames_started.store(0, Ordering::Relaxed);
         display.frames_display_suppressed.store(0, Ordering::Relaxed);
+        display.ticks_skipped_screen_busy.store(0, Ordering::Relaxed);
         for histogram in [
-            &display.video_steps_in_frame,
             &display.slot_fence_wait,
             &display.acquire_image,
             &display.latch_wait,
@@ -335,7 +323,6 @@ impl PathTimingRecorder {
         steps.steps_submitted.store(0, Ordering::Relaxed);
         steps.queue_overflow_frames.store(0, Ordering::Relaxed);
         steps.steps_per_wake_thread_loop.clear();
-        steps.steps_per_wake_in_display_frame.clear();
         steps.queued_frames_at_wake.clear();
         for histogram in [
             &steps.step,
@@ -373,7 +360,7 @@ impl PathTimingRecorder {
             display_frame_cpu: DisplayFrameCpuTiming {
                 frames_started: display.frames_started.load(Ordering::Relaxed),
                 frames_display_suppressed: display.frames_display_suppressed.load(Ordering::Relaxed),
-                video_steps_in_frame: display.video_steps_in_frame.summary(),
+                ticks_skipped_screen_busy: display.ticks_skipped_screen_busy.load(Ordering::Relaxed),
                 slot_fence_wait: display.slot_fence_wait.summary(),
                 acquire_image: display.acquire_image.summary(),
                 latch_wait: display.latch_wait.summary(),
@@ -410,7 +397,6 @@ impl PathTimingRecorder {
             },
             distributions: VideoPathDistributions {
                 steps_per_wake_thread_loop: steps.steps_per_wake_thread_loop.snapshot(),
-                steps_per_wake_in_display_frame: steps.steps_per_wake_in_display_frame.snapshot(),
                 queued_frames_at_wake: steps.queued_frames_at_wake.snapshot(),
                 frame_wait_at_step_start: steps.frame_wait_at_step_start.summary(),
             },
@@ -468,17 +454,16 @@ mod tests {
     }
 
     #[test]
-    fn wake_distributions_are_kept_per_call_site() {
+    fn wake_distribution_buckets_steps_per_wake() {
         let recorder = PathTimingRecorder::default();
-        recorder.note_video_wake(VideoWakeSite::ThreadLoop, 2, 2);
-        recorder.note_video_wake(VideoWakeSite::ThreadLoop, 0, 0);
-        recorder.note_video_wake(VideoWakeSite::DisplayFrame, 7, 9);
+        recorder.note_video_wake(2, 2);
+        recorder.note_video_wake(0, 0);
+        recorder.note_video_wake(7, 9);
         let snapshot = recorder.snapshot();
-        assert_eq!(snapshot.distributions.steps_per_wake_thread_loop, [1, 0, 1, 0, 0]);
         assert_eq!(
-            snapshot.distributions.steps_per_wake_in_display_frame,
-            [0, 0, 0, 0, 1],
-            "9 шагов — корзина «4+»"
+            snapshot.distributions.steps_per_wake_thread_loop,
+            [1, 0, 1, 0, 1],
+            "0 и 2 шага — свои корзины, 9 шагов — корзина «4+»"
         );
         assert_eq!(
             snapshot.distributions.queued_frames_at_wake,
@@ -532,7 +517,7 @@ mod tests {
         recorder.note_queue_overflow_frames(4);
         recorder.note_display_frame_started();
         recorder.note_display_frame_suppressed();
-        recorder.note_video_wake(VideoWakeSite::DisplayFrame, 1, 1);
+        recorder.note_video_wake(1, 1);
         recorder.start_window();
         recorder.record_step_cpu(ms(2));
         let snapshot = recorder.snapshot();
@@ -542,8 +527,12 @@ mod tests {
         assert_eq!(snapshot.video_step_cpu.steps_submitted, 0);
         assert_eq!(snapshot.display_frame_cpu.frames_started, 0);
         assert_eq!(snapshot.display_frame_cpu.frames_display_suppressed, 0);
+        assert_eq!(snapshot.display_frame_cpu.ticks_skipped_screen_busy, 0);
         assert_eq!(snapshot.distributions.frame_wait_at_step_start.samples, 0);
-        assert_eq!(snapshot.distributions.steps_per_wake_in_display_frame, [0; 5]);
+        assert_eq!(
+            snapshot.distributions.steps_per_wake_thread_loop, [0; 5],
+            "окно обнуляет и распределение шагов"
+        );
         assert_eq!(
             snapshot.encoder.surface,
             Some(facts),

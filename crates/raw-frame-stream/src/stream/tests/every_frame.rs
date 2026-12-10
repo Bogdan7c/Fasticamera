@@ -1,8 +1,13 @@
 //! Политика `EveryFrame` (видеопуть D1): рендер получает каждый кадр без заполнения запаса и без потерь,
 //! пока успевает вычерпывать очередь; переполнение считается и отдаётся рендеру как потери видео.
 
+use std::sync::Arc;
+
 use super::jitter_buffer::{arrive, tick};
 use super::support::{Rig, jitter_buffer_config};
+use crate::config::VideoQueueDemand;
+use crate::pool::VideoPoolDemand;
+use crate::stream::{FrameArrivalListener, OverflowedFrame};
 use crate::viewfinder_pacing::{ViewfinderPacing, ViewfinderPacingSwitch};
 
 fn every_frame_rig() -> Rig {
@@ -54,14 +59,14 @@ fn every_frame_overflow_is_counted_once_for_the_renderer() {
 }
 
 #[test]
-fn queue_state_reports_depth_and_overflowed_frames_in_one_read_and_resets_the_counters() {
+fn queue_state_reports_depth_and_each_overflowed_frame_in_one_read_and_resets() {
     let rig = every_frame_rig();
     let viewfinder = rig.stream.viewfinder();
     arrive(&rig, 1_000);
     arrive(&rig, 2_000);
     let before_overflow = viewfinder.take_queue_state();
     assert_eq!(
-        (before_overflow.queued_frames, before_overflow.overflowed_frames),
+        (before_overflow.queued_frames, before_overflow.overflowed.len()),
         (2, 0),
         "два кадра в очереди, переполнения нет"
     );
@@ -71,22 +76,89 @@ fn queue_state_reports_depth_and_overflowed_frames_in_one_read_and_resets_the_co
         after_overflow.queued_frames, 2,
         "ёмкость очереди — 2: старейший вытеснен"
     );
-    assert_eq!(after_overflow.overflowed_frames, 1);
     assert_eq!(
-        after_overflow.overflow_as_camera_loss, 1,
-        "тот же учёт, что у take_overflow_count"
+        after_overflow.overflowed,
+        vec![OverflowedFrame {
+            sensor_timestamp_ns: 1_000,
+            camera_lost_before: 0
+        }],
+        "вытеснен кадр с меткой 1000, потерь камеры перед ним нет"
     );
     let drained = viewfinder.take_queue_state();
-    assert_eq!(
-        (drained.overflowed_frames, drained.overflow_as_camera_loss),
-        (0, 0),
-        "читается один раз"
-    );
+    assert!(drained.overflowed.is_empty(), "читается один раз");
     assert_eq!(
         viewfinder.take_overflow_count(),
         0,
-        "счётчик потерь камеры уже забран комбинированным чтением"
+        "записи о вытеснении уже забраны комбинированным чтением"
     );
+}
+
+#[test]
+fn a_deeper_video_queue_absorbs_a_longer_stall_and_still_overflows_beyond_its_depth() {
+    let rig = every_frame_rig();
+    let viewfinder = rig.stream.viewfinder();
+    // Глубина видеопути задаётся при начале потока по заказанной глубокой очереди (6 кадров).
+    let mut deep_rig = {
+        let mut config = jitter_buffer_config();
+        config.video_queue_depth_frames = 6;
+        Rig::new(config)
+    };
+    deep_rig
+        .stream
+        .set_video_pool_demand(VideoPoolDemand {
+            queue: VideoQueueDemand::VideoDepth,
+            ..VideoPoolDemand::default()
+        })
+        .expect("в пределах");
+    deep_rig.restart();
+    assert_eq!(
+        deep_rig.start.pool.video_queue, 4,
+        "6 кадров очереди минус 2 кадра фото-буфера: пул растёт на 4 буфера"
+    );
+    deep_rig.stream.viewfinder().set_pacing(ViewfinderPacing::EveryFrame);
+    // Поток рендера «стоит»: шесть приходов подряд помещаются без потерь, седьмой вытесняет старейший.
+    for index in 0..6 {
+        arrive(&deep_rig, 1_000 + index);
+    }
+    assert!(deep_rig.stream.viewfinder().take_queue_state().overflowed.is_empty());
+    arrive(&deep_rig, 1_006);
+    let state = deep_rig.stream.viewfinder().take_queue_state();
+    assert_eq!(
+        (state.queued_frames, state.overflowed.len()),
+        (6, 1),
+        "очередь видеопути вмещает 6 кадров"
+    );
+    // Фото-очередь (`rig`) осталась прежней глубины: два кадра.
+    arrive(&rig, 1_000);
+    arrive(&rig, 2_000);
+    arrive(&rig, 3_000);
+    assert_eq!(viewfinder.take_queue_state().overflowed.len(), 1);
+}
+
+/// Слушатель прихода получает уведомление на каждый принятый кадр, молчит на выдаче кадра рендеру и после отписки.
+#[test]
+fn the_arrival_listener_hears_arrivals_only_and_stops_after_unsubscribe() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Counting(Arc<AtomicUsize>);
+    impl FrameArrivalListener for Counting {
+        fn frame_arrived(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let rig = every_frame_rig();
+    let heard = Arc::new(AtomicUsize::new(0));
+    rig.stream
+        .viewfinder()
+        .set_arrival_listener(Some(Arc::new(Counting(Arc::clone(&heard)))));
+    arrive(&rig, 1_000);
+    arrive(&rig, 2_000);
+    assert_eq!(heard.load(Ordering::SeqCst), 2, "два принятых кадра - два уведомления");
+    // Опрос очереди рендером кадра не приносит: слушатель молчит.
+    assert_eq!(tick(&rig), Some(1_000));
+    assert_eq!(heard.load(Ordering::SeqCst), 2, "выдача кадра рендеру - не приход");
+    rig.stream.viewfinder().set_arrival_listener(None);
+    arrive(&rig, 3_000);
+    assert_eq!(heard.load(Ordering::SeqCst), 2, "после отписки уведомлений нет");
 }
 
 #[test]

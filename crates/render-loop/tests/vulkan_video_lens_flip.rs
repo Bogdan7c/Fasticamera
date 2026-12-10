@@ -21,6 +21,7 @@ mod denoise_rig;
 mod lens_flip_rig;
 mod support;
 mod video_path_rig;
+use video_path_rig::RenderWithVideoSteps as _;
 mod viewfinder_rig;
 mod vulkan_support;
 
@@ -137,7 +138,9 @@ fn video_digital_zoom_scales_center_without_black_frames_or_denoiser_reallocatio
                 motion.push_zero_gyro_up_to(*now_ns);
                 offer_with_noise(&stream, epoch, *now_ns, *seq, &ret);
                 *seq += 1;
-                assert_presented_or_skipped(backend.render_and_present(timing_at(*fi, *now_ns)));
+                assert_presented_or_skipped(
+                    backend.render_with_video_steps_at_presentation_time(timing_at(*fi, *now_ns)),
+                );
                 *fi += 1;
             }
         };
@@ -214,8 +217,8 @@ fn video_back_to_front_flip_holds_blurred_transition_rotates_180_and_doubles_fro
     ) else {
         return;
     };
-    // Окно заполнителя переворота длится секунды синтетического времени: шаги видео идут по `expected_present` стенда.
-    backend = backend.with_simulated_video_step_clock();
+    // Окно заполнителя переворота длится секунды синтетического времени: шаги видео идут по `expected_present`
+    // стенда (`render_with_video_steps_at_presentation_time`).
     let journal = Arc::new(Journal::default());
     backend
         .attach(fake_surface(&journal, 20), DISPLAY_SIZE)
@@ -257,7 +260,7 @@ fn video_back_to_front_flip_holds_blurred_transition_rotates_180_and_doubles_fro
         now_ns += 16_666_667;
         offer_with_noise(&stream, epoch, now_ns - 20_000_000, seq, &ret);
         seq += 1;
-        assert_presented_or_skipped(backend.render_and_present(timing_at(fi, now_ns)));
+        assert_presented_or_skipped(backend.render_with_video_steps_at_presentation_time(timing_at(fi, now_ns)));
         viewfinder_rig::flush_encoder_presents(&mut backend, now_ns);
         fi += 1;
     }
@@ -283,7 +286,7 @@ fn video_back_to_front_flip_holds_blurred_transition_rotates_180_and_doubles_fro
     stream.producer().end_stream(epoch);
     for _ in 0..15 {
         now_ns += 16_666_667;
-        assert_presented_or_skipped(backend.render_and_present(timing_at(fi, now_ns)));
+        assert_presented_or_skipped(backend.render_with_video_steps_at_presentation_time(timing_at(fi, now_ns)));
         viewfinder_rig::flush_encoder_presents(&mut backend, now_ns);
         fi += 1;
     }
@@ -323,7 +326,7 @@ fn video_back_to_front_flip_holds_blurred_transition_rotates_180_and_doubles_fro
         now_ns += 16_666_667;
         offer_with_noise(&stream, epoch, now_ns - 25_000_000, seq, &ret);
         seq += 1;
-        assert_presented_or_skipped(backend.render_and_present(timing_at(fi, now_ns)));
+        assert_presented_or_skipped(backend.render_with_video_steps_at_presentation_time(timing_at(fi, now_ns)));
         viewfinder_rig::flush_encoder_presents(&mut backend, now_ns);
         fi += 1;
 
@@ -332,7 +335,7 @@ fn video_back_to_front_flip_holds_blurred_transition_rotates_180_and_doubles_fro
 
         // Второй тик через 16.67 мс без нового кадра фронта (`30 fps`): дубль уже записан шагом кадра, ISP не идёт.
         now_ns += 16_666_667;
-        assert_presented_or_skipped(backend.render_and_present(timing_at(fi, now_ns)));
+        assert_presented_or_skipped(backend.render_with_video_steps_at_presentation_time(timing_at(fi, now_ns)));
         viewfinder_rig::flush_encoder_presents(&mut backend, now_ns);
         fi += 1;
 
@@ -373,7 +376,7 @@ fn video_back_to_front_flip_holds_blurred_transition_rotates_180_and_doubles_fro
     // 4. Обратный переворот на заднюю камеру (`Degrees90`).
     stream.producer().end_stream(epoch);
     now_ns += 16_666_667;
-    assert_presented_or_skipped(backend.render_and_present(timing_at(fi, now_ns)));
+    assert_presented_or_skipped(backend.render_with_video_steps_at_presentation_time(timing_at(fi, now_ns)));
     viewfinder_rig::flush_encoder_presents(&mut backend, now_ns);
     fi += 1;
 
@@ -396,7 +399,7 @@ fn video_back_to_front_flip_holds_blurred_transition_rotates_180_and_doubles_fro
         now_ns += 16_666_667;
         offer_with_noise(&stream, epoch, now_ns - 20_000_000, seq, &ret);
         seq += 1;
-        assert_presented_or_skipped(backend.render_and_present(timing_at(fi, now_ns)));
+        assert_presented_or_skipped(backend.render_with_video_steps_at_presentation_time(timing_at(fi, now_ns)));
         viewfinder_rig::flush_encoder_presents(&mut backend, now_ns);
         fi += 1;
     }

@@ -14,7 +14,7 @@
 
 use std::cell::Cell;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::error::GpuError;
@@ -41,7 +41,7 @@ use crate::backend::{
     LatchWaitResult, PastPresentation, PresentOutcome,
 };
 use crate::camera_diagnostics::CameraStreamDiagnostics;
-use crate::path_timing::{DisplayFrameStage, PathTimingRecorder, VideoWakeSite};
+use crate::path_timing::PathTimingRecorder;
 use crate::viewfinder::{AwbStatisticsFeed, ViewfinderDiagnostics};
 
 mod camera_painter;
@@ -50,12 +50,10 @@ mod metered_frame;
 #[cfg(feature = "test-support")]
 mod scope_readback;
 mod timing;
-mod video_clock;
 
 use camera_painter::create_camera_painter;
 use frame_hold::FrameHold;
 use timing::{elapsed_between, read_monotonic_clock};
-pub use video_clock::VideoStepClock;
 
 const LOG_TARGET: &str = "fasticamera::render::vulkan";
 
@@ -209,6 +207,8 @@ pub(super) struct AttachedDisplay {
     frame_hold: FrameHold,
     /// Измеритель видеопути бэкенда (кадр экрана: стадии CPU, подавленные тики).
     path_timing: Arc<PathTimingRecorder>,
+    /// Сколько можно ждать экран на тике, пока видеопуть взведён (`video_steps.display_acquire_budget_ms`).
+    armed_acquire_budget: Duration,
 }
 
 impl AttachedDisplay {
@@ -262,6 +262,7 @@ impl AttachedDisplay {
             last_frame_cpu_timing: None,
             frame_hold: FrameHold::default(),
             path_timing,
+            armed_acquire_budget: config.video_steps.display_acquire_budget(),
         })
     }
 
@@ -281,32 +282,22 @@ impl AttachedDisplay {
     /// кадра камеры до возврата из сабмита. Замер — только чтение монотонных часов, без ожиданий.
     /// `ui` — состояние UI-прохода бэкенда: без установленного источника кадр не меняется.
     /// Снаружи зовётся обёртка `metered_frame::render_and_present` (общее время кадра для измерителя видеопути).
-    fn render_and_present_stages(
-        &mut self,
-        timing: FrameTiming,
-        ui: &mut UiOverlayState,
-        video_clock: VideoStepClock,
-    ) -> PresentOutcome {
+    fn render_and_present_stages(&mut self, timing: FrameTiming, ui: &mut UiOverlayState) -> PresentOutcome {
         self.last_frame_cpu_timing = None;
         // Прошлый показ был SUBOPTIMAL: сначала пересоздание (его сделает поток через resize).
         if self.recreate_pending {
             return PresentOutcome::NeedsRecreate;
         }
-        // Кадры камеры взведённого видеопути обрабатываются своими сабмитами до кадра показа: экран компонует
-        // новейший выход цепочки уже этого тика.
-        // Шаги видео — по реальным монотонным часам, а не по будущему `expected_present` (см. `video_clock`).
-        let steps_started = Instant::now();
-        match video_clock.now(&timing) {
-            Some(now) => self.run_video_steps(now, VideoWakeSite::DisplayFrame),
-            None => self.note_video_steps_clock_failure(),
-        }
-        self.path_timing
-            .record_display_stage_since(DisplayFrameStage::VideoStepsInFrame, steps_started);
+        // Шаги видео здесь НЕ идут: поток рендера запускает их сам, по приходу кадра камеры и по готовности GPU
+        // (`RenderWorker::drive_video_steps`), и экран тик за тиком компонует уже готовый выход цепочки. Медленный
+        // показ (acquire, `queue_present`) поэтому не откладывает обработку кадров и подачу их кодеру.
         // Замер A/B: экран не рисуем и не показываем (шаги видео выше уже прошли, кодер питается как обычно).
         if self.screen_presentation_suppressed() {
             self.path_timing.note_display_frame_suppressed();
             return PresentOutcome::DisplaySuppressed;
         }
+        // Решение о бюджете ожидания берётся до заимствования цепочки.
+        let armed_video = self.video_workload() == crate::viewfinder::VideoWorkload::Armed;
         let Some(chain) = self.chain.as_mut() else {
             return PresentOutcome::Failed(chain_missing("render_and_present"));
         };
@@ -316,6 +307,9 @@ impl AttachedDisplay {
         let reused_held = held.is_some();
         let acquired = match held {
             Some(frame) => Ok(AcquireOutcome::Ready(frame)),
+            // Взведённый видеопуть ждёт экран лишь короткий бюджет: стоять в acquire, пока кадры камеры ждут обработки,
+            // нельзя. Не дождались — кадр экрана пропущен (считается), кодеру это не стоит ни кадра.
+            None if armed_video => chain.target.acquire_frame_within(self.armed_acquire_budget),
             None => chain.target.acquire_frame(),
         };
         let acquire_finished = read_monotonic_clock();
@@ -335,7 +329,12 @@ impl AttachedDisplay {
         let frame = match acquired {
             Ok(AcquireOutcome::Ready(frame)) if reused_held => AcquiredFrame::HeldFromSkippedTick(frame),
             Ok(AcquireOutcome::Ready(frame)) => AcquiredFrame::Fresh(frame),
-            Ok(AcquireOutcome::TimedOut) => return PresentOutcome::TimedOut,
+            Ok(AcquireOutcome::TimedOut) => {
+                if armed_video {
+                    self.path_timing.note_display_tick_skipped_screen_busy();
+                }
+                return PresentOutcome::TimedOut;
+            }
             Ok(AcquireOutcome::NeedsRecreate) => return PresentOutcome::NeedsRecreate,
             Err(error) => return failure_outcome("acquire_frame", &error),
         };
@@ -376,13 +375,18 @@ impl AttachedDisplay {
         outcome
     }
 
-    /// Ждёт момента позднего захвата, если он включён и рисуется камера (см. `timing::wait_for_latch`).
+    /// Ждёт момента позднего захвата, если он включён и камера опрашивается именно на этом тике (см.
+    /// `timing::wait_for_latch`). При взведённом видеопути очередь кадров камеры вычерпывают шаги видео по приходу
+    /// кадра, а экран компонует готовый выход цепочки: опрашивать на тике нечего, и ждать момента захвата значило бы
+    /// спать (до ~9 мс на кадр) зря, пока кодер ждёт. Поэтому там поздний захват не применяется; в фото-режиме он
+    /// работает как раньше.
     fn wait_for_camera_latch(&self, plan: &FrameLatchPlan) -> LatchWaitResult {
         let draws_camera = matches!(
             self.chain.as_ref().map(|chain| &chain.painter),
             Some(Painter::Camera { .. })
         );
-        timing::wait_for_latch(plan, draws_camera)
+        let camera_polled_on_tick = draws_camera && self.video_workload() == crate::viewfinder::VideoWorkload::Idle;
+        timing::wait_for_latch(plan, camera_polled_on_tick)
     }
 
     /// Замер CPU последнего кадра (выдаётся один раз).

@@ -11,6 +11,7 @@
 
 mod support;
 mod video_path_rig;
+use video_path_rig::RenderWithVideoSteps as _;
 mod viewfinder_rig;
 mod vulkan_support;
 
@@ -80,7 +81,7 @@ fn painter_rebuilt_during_recording_reports_encoder_lost_distinct_from_a_normal_
             index as i64 + 1,
             &bench.returned,
         );
-        bench.backend.render_and_present(timing(index as u64));
+        bench.backend.render_with_video_steps(timing(index as u64));
         std::thread::sleep(WAKE_SPACING);
     }
     let written_before = log.lock().expect("log").presented.len();
@@ -147,7 +148,7 @@ fn normal_stop_is_not_an_encoder_loss() {
             index as i64 + 1,
             &bench.returned,
         );
-        bench.backend.render_and_present(timing(index as u64));
+        bench.backend.render_with_video_steps(timing(index as u64));
         std::thread::sleep(WAKE_SPACING);
     }
     video_path_rig::stop_and_disarm(&mut bench.backend, RecordBoundary::from_nanos(frame_timestamp(2)));

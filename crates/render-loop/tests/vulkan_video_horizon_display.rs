@@ -18,6 +18,7 @@ mod denoise_rig;
 mod lens_flip_rig;
 mod support;
 mod video_path_rig;
+use video_path_rig::RenderWithVideoSteps as _;
 mod viewfinder_rig;
 mod vulkan_support;
 
@@ -160,7 +161,7 @@ fn run_scene(clockwise_deg: f32, behavior: HorizonBehavior, crop_policy: Horizon
         now_ns += FRAME_STEP_NS;
         phone.publish_at(now_ns);
         offer_with_noise(&stream, epoch, now_ns, frame as i64 + 1, &returned);
-        assert_presented_or_skipped(backend.render_and_present(timing_at(frame as u64, now_ns)));
+        assert_presented_or_skipped(backend.render_with_video_steps(timing_at(frame as u64, now_ns)));
     }
     let probe = backend
         .diagnostics()

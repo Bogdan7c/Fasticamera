@@ -96,6 +96,8 @@ struct MailboxState {
     stop_requested: bool,
     /// Жива ли принимающая сторона. Сбрасывается в `Drop` приёмника.
     receiver_alive: bool,
+    /// Потока просили проснуться без события (приход кадра камеры): ожидание без показа возвращается пустым пакетом.
+    kicked: bool,
 }
 
 struct Shared {
@@ -263,6 +265,16 @@ fn enqueue_coalescing(events: &mut Vec<StampedEvent>, event: InboxEvent) {
     }
 }
 
+/// Будит ожидание потока на ящике без события.
+struct MailboxWake(Arc<Shared>);
+
+impl crate::thread::WakeTarget for MailboxWake {
+    fn wake(&self) {
+        self.0.lock().kicked = true;
+        self.0.wake.notify_all();
+    }
+}
+
 /// Сторона потока рендера. Единственная; при `Drop` ящик закрывается, а всё недоставленное
 /// уничтожается (квитанции — с `DroppedWithoutConfirmation`).
 pub struct RenderInboxReceiver {
@@ -294,7 +306,7 @@ impl RenderInboxReceiver {
         let deadline = timeout.map(|limit| Instant::now() + limit);
         let mut state = self.shared.lock();
         // Цикл защищает от ложных пробуждений Condvar.
-        while state.events.is_empty() && !state.stop_requested {
+        while state.events.is_empty() && !state.stop_requested && !state.kicked {
             state = match deadline {
                 None => self.shared.wake.wait(state).unwrap_or_else(PoisonError::into_inner),
                 Some(deadline) => {
@@ -310,7 +322,21 @@ impl RenderInboxReceiver {
                 }
             };
         }
+        // Пробуждение без события потреблено: следующее ожидание снова спит.
+        state.kicked = false;
         Self::take_locked(&mut state)
+    }
+
+    /// Лежит ли в ящике хоть что-то для потока (событие или остановка), не забирая. Поток спрашивает это между
+    /// пробуждениями по кадрам камеры: команды и остановка не должны ждать конца тика.
+    pub fn has_pending(&self) -> bool {
+        let state = self.shared.lock();
+        !state.events.is_empty() || state.stop_requested
+    }
+
+    /// Цель пробуждения ожидания на ящике (для пульта `RenderWake`).
+    pub fn wake_target(&self) -> std::sync::Arc<dyn crate::thread::WakeTarget> {
+        std::sync::Arc::new(MailboxWake(Arc::clone(&self.shared)))
     }
 
     fn take_locked(state: &mut MailboxState) -> InboxBatch {

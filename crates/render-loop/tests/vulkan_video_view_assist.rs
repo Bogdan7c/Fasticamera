@@ -13,6 +13,7 @@
 
 mod support;
 mod video_path_rig;
+use video_path_rig::RenderWithVideoSteps as _;
 mod viewfinder_rig;
 mod vulkan_support;
 
@@ -305,7 +306,7 @@ fn drive_frames(
             .map_or(0, |v| v.counters.frames_processed);
         let mut reached = false;
         for _ in 0..16 {
-            assert_presented_or_skipped(backend.render_and_present(timing(*frame_idx)));
+            assert_presented_or_skipped(backend.render_with_video_steps(timing(*frame_idx)));
             *frame_idx += 1;
             let now = backend
                 .diagnostics()
@@ -319,7 +320,7 @@ fn drive_frames(
         assert!(reached, "кадр не прошёл конвейер");
     }
     for _ in 0..3 {
-        assert_presented_or_skipped(backend.render_and_present(timing(*frame_idx)));
+        assert_presented_or_skipped(backend.render_with_video_steps(timing(*frame_idx)));
         *frame_idx += 1;
     }
 }

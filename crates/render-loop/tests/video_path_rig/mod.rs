@@ -19,6 +19,7 @@ use gpu_vulkan::video_encoder_target::{
 };
 
 use render_loop::backend::DisplayBackend;
+use render_loop::thread::MonotonicTimer as _;
 use render_loop::viewfinder::{
     DualCamArm, EncoderAttachRequest, RecordBoundary, StabilizationMarginCells, StabilizationRequest, VideoArmSpec,
     VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand, VideoProbeCommandOutcome, VideoProbeTargetExtent,
@@ -293,3 +294,34 @@ impl VideoProbeSinkBackend for RecordingSink {
         Ok(())
     }
 }
+
+/// Кадр экрана стенда ВМЕСТЕ с шагами видео перед ним.
+///
+/// В бою шаги видео запускает не кадр экрана, а поток рендера: по приходу кадра камеры и по готовности GPU
+/// (`RenderWorker`), поэтому `DisplayBackend::render_and_present` их больше не выполняет. Стенды без потока
+/// эмулируют один проход потока: сначала `run_video_steps`, потом кадр экрана - так же, как поток делает на тике.
+pub trait RenderWithVideoSteps: DisplayBackend {
+    /// Шаги по реальным монотонным часам (как в бою), затем кадр экрана.
+    fn render_with_video_steps(
+        &mut self,
+        timing: render_loop::backend::FrameTiming,
+    ) -> render_loop::backend::PresentOutcome {
+        let now = render_loop::thread::SystemMonotonicTimer
+            .now()
+            .expect("монотонные часы читаются");
+        self.run_video_steps(now);
+        self.render_and_present(timing)
+    }
+
+    /// Шаги по времени показа кадра стенда (синтетические часы): сроки заполнителя переворота и хвоста стопа, измеряемые
+    /// секундами, проходят без сна - шаги и показ живут на одной шкале времени.
+    fn render_with_video_steps_at_presentation_time(
+        &mut self,
+        timing: render_loop::backend::FrameTiming,
+    ) -> render_loop::backend::PresentOutcome {
+        self.run_video_steps(timing.target.expected_present);
+        self.render_and_present(timing)
+    }
+}
+
+impl<B: DisplayBackend> RenderWithVideoSteps for B {}

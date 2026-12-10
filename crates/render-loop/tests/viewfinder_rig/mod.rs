@@ -48,7 +48,7 @@ use look_contract::LookSettings;
 use raw_frame_stream::{
     OfferedFrame, ProducerFrame, RawFrameLease, RawFrameStream, RawFrameStreamConfig, ReleaseFences, StreamEpoch,
 };
-use render_loop::backend::{DisplayBackend, FrameTiming, PresentTarget};
+use render_loop::backend::{DisplayBackend, FrameTiming, PresentOutcome, PresentTarget};
 use render_loop::config::{RenderLoopConfig, ViewfinderToneConfig};
 use render_loop::viewfinder::AutoExposureLinks;
 use render_loop::vulkan_backend::{
@@ -360,10 +360,22 @@ pub fn offer(stream: &RawFrameStream, epoch: StreamEpoch, sensor_ts: i64, sequen
     );
 }
 
+/// Один проход потока рендера: шаги видео (если путь взведён) по реальным часам, затем кадр показа.
+///
+/// В бою шаги видео запускает поток по приходу кадра камеры, а не кадр показа (`RenderWorker::drive_video_steps`),
+/// поэтому `render_and_present` их не выполняет; стенды без потока эмулируют проход этим помощником. Без взвода
+/// `run_video_steps` ничего не делает, и поведение стенда не меняется.
+pub fn step_then_present(backend: &mut VulkanDisplayBackend, frame_timing: FrameTiming) -> PresentOutcome {
+    let now = render_loop::thread::MonotonicTimer::now(&render_loop::thread::SystemMonotonicTimer)
+        .expect("монотонные часы читаются");
+    backend.run_video_steps(now);
+    backend.render_and_present(frame_timing)
+}
+
 /// Рисует кадры, пока ISP не обработает `processed_target` кадров; возвращает следующий номер кадра.
 pub fn present_until_processed(backend: &mut VulkanDisplayBackend, mut frame_index: u64, processed_target: u64) -> u64 {
     for _ in 0..MAX_FRAMES_TO_SETTLE {
-        assert_presented_or_skipped(backend.render_and_present(timing(frame_index)));
+        assert_presented_or_skipped(step_then_present(backend, timing(frame_index)));
         frame_index += 1;
         let processed = backend
             .diagnostics()
@@ -371,7 +383,7 @@ pub fn present_until_processed(backend: &mut VulkanDisplayBackend, mut frame_ind
             .map_or(0, |viewfinder| viewfinder.counters.frames_processed);
         if processed >= processed_target {
             // Ещё кадр: перекомпоновка (изображение не меняется, экран собирается из него).
-            assert_presented_or_skipped(backend.render_and_present(timing(frame_index)));
+            assert_presented_or_skipped(step_then_present(backend, timing(frame_index)));
             return frame_index + 1;
         }
     }
@@ -458,6 +470,23 @@ impl ViewfinderBench {
         Self::start_wired(render_config, &vec![scene; frames], AutoExposureWiring::Off, passport)
     }
 
+    /// То же, что `start`, но с заданным конфигом потока кадров: тесты глубины очереди видеопути сравнивают глубокую
+    /// очередь (`VideoQueueDemand::VideoDepth`) с фото-очередью.
+    pub fn start_with_stream_config(
+        render_config: &RenderLoopConfig,
+        scene: CellValues,
+        frames: usize,
+        stream_config: RawFrameStreamConfig,
+    ) -> Option<Self> {
+        Self::start_wired_with_stream(
+            render_config,
+            &vec![scene; frames],
+            AutoExposureWiring::Off,
+            stream_passport(),
+            stream_config,
+        )
+    }
+
     /// То же, что `start`, но с нашим AE на потоке рендера: единственный потребитель статистики кадра (без него
     /// статистика не считается). Кадры стенда несут выдержку и ISO, поэтому AE их измеряет.
     pub fn start_with_auto_exposure(
@@ -483,11 +512,25 @@ impl ViewfinderBench {
         passport: StreamPassport,
     ) -> Option<Self> {
         // `LatestWins`: одиночный кадр показывается сразу; кольцо снимков выключено (тесты про видоискатель).
-        let stream = RawFrameStream::new(RawFrameStreamConfig {
+        // Очередь видеопути глубокая, как у приложения на взведённой записи (`VideoPoolDemand::queue`): стенд не
+        // проходит через `set_video_pool_demand`, поэтому заказ ставится в конфиге потока.
+        let stream_config = RawFrameStreamConfig {
             viewfinder_pacing: raw_frame_stream::ViewfinderPacing::LatestWins,
             snapshot_ring_max_frames: 0,
+            video_queue_demand: raw_frame_stream::VideoQueueDemand::VideoDepth,
             ..RawFrameStreamConfig::default()
-        });
+        };
+        Self::start_wired_with_stream(render_config, scenes, auto_exposure, passport, stream_config)
+    }
+
+    fn start_wired_with_stream(
+        render_config: &RenderLoopConfig,
+        scenes: &[CellValues],
+        auto_exposure: AutoExposureWiring,
+        passport: StreamPassport,
+        stream_config: RawFrameStreamConfig,
+    ) -> Option<Self> {
+        let stream = RawFrameStream::new(stream_config);
         let cells: HashMap<i64, CellValues> = scenes
             .iter()
             .enumerate()
@@ -559,7 +602,7 @@ impl ViewfinderBench {
     /// Рисует ровно один кадр показа без нового кадра камеры (перекомпоновка): тесты, которым важно состояние
     /// между соседними кадрами (выведенные объекты ждут освобождения слотов).
     pub fn present_one_recompose_frame(&mut self) {
-        assert_presented_or_skipped(self.backend.render_and_present(timing(self.frame_index)));
+        assert_presented_or_skipped(step_then_present(&mut self.backend, timing(self.frame_index)));
         self.frame_index += 1;
     }
 

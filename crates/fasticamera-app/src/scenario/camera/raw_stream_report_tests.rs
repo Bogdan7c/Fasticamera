@@ -81,6 +81,7 @@ fn healthy(kind: RawStreamRunKind) -> RawStreamObservation {
             slack: 1,
             video_look_ahead: 0,
             video_in_flight: 0,
+            video_queue: 0,
         },
         pool_max_images: 6,
         validation: Some(ValidationReportPart {

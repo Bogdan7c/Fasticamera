@@ -98,7 +98,7 @@ pub(super) fn create_camera_painter(
             unchanged_frame: config.unchanged_frame,
             slot_plan,
             display_facts: (info.display_color_space, info.logical_extent),
-            video_path_switches: VideoPathSwitches::from_config(&config.video_path_ab),
+            video_path_switches: VideoPathSwitches::from_config(&config.video_path_ab, &config.video_steps),
         },
     )
     .map_err(|failure| {
@@ -196,17 +196,21 @@ impl super::AttachedDisplay {
         }
     }
 
+    /// Есть ли у видеопути работа GPU, завершение которой надо заметить быстро.
+    pub(in crate::vulkan_backend) fn video_gpu_watch(&self) -> crate::viewfinder::VideoGpuWatch {
+        match self.chain.as_ref().map(|chain| &chain.painter) {
+            Some(super::Painter::Camera { session, .. }) => session.video_gpu_watch(),
+            _ => crate::viewfinder::VideoGpuWatch::NothingInFlight,
+        }
+    }
+
     /// Шаги видео взведённого пути (каждый кадр камеры — свой сабмит), независимо от тика показа. Тот же вызов
     /// продвигает снятие взвода (`Disarm`) на один небольшой шаг: ничего не ждёт.
-    pub(in crate::vulkan_backend) fn run_video_steps(
-        &mut self,
-        now: shell_contract::clock::MonotonicNanos,
-        site: crate::path_timing::VideoWakeSite,
-    ) {
+    pub(in crate::vulkan_backend) fn run_video_steps(&mut self, now: shell_contract::clock::MonotonicNanos) {
         if let Some(chain) = self.chain.as_mut()
             && let super::Painter::Camera { pipelines, session } = &mut chain.painter
         {
-            session.run_video_steps(pipelines, now, site);
+            session.run_video_steps(pipelines, now);
             session.progress_video_teardown(&chain.target, pipelines);
         }
     }

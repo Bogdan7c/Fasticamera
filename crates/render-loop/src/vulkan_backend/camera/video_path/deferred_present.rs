@@ -75,7 +75,6 @@ impl DeferredPresents {
     }
 
     /// Сколько показов ждёт своих шагов.
-    #[cfg(test)]
     pub(in crate::vulkan_backend::camera) fn len(&self) -> usize {
         self.queue.len()
     }

@@ -42,7 +42,6 @@ use render_loop::viewfinder::{
 };
 use render_loop::vulkan_backend::{VIDEO_ENCODER_LANES, VideoProbeSinkBackend};
 use shell_contract::surface::SurfaceSize;
-use shell_contract::video_probe::VideoProbeDropReason;
 use support::{Journal, fake_surface};
 use video_contract::VideoFps;
 use video_path_rig::{START_AT_ANY_FRAME, arm, arm_and_attach_sink, arm_spec, attach_encoder_command, stop_and_disarm};
@@ -314,14 +313,15 @@ fn video_probe_short_encoder_busy_delays_frames_without_losing_any() {
     bench.finish();
 }
 
-/// Занятость дольше предела ожидания всё же стоит кадра, и потеря считается как `Busy` с меткой кадра.
+/// Занятость кодера на несколько пробуждений подряд (меньше глубины очереди) тоже кадров не стоит: «предела ожидания»
+/// нет, кадр ждёт в очереди видоискателя, пока кодер не освободит картинку.
 #[test]
-fn video_probe_counts_busy_drops_when_the_encoder_stays_busy_past_the_grace() {
+fn video_probe_a_longer_busy_window_still_loses_no_frame_while_the_queue_holds() {
     let Some(mut bench) = ViewfinderBench::start(&bench_config(), neutral_gray(), 6) else {
         return;
     };
     let log = Arc::new(Mutex::new(RecordedProbeEvents::default()));
-    // Второй кадр: ответы на резерв перед шагом, на пробуждение после ожидания и на acquire копии - все `Busy`.
+    // Три `Busy` подряд: второй кадр ждёт три пробуждения.
     let steps = vec![
         AcquireStep::Ready,
         AcquireStep::Busy,
@@ -347,19 +347,20 @@ fn video_probe_counts_busy_drops_when_the_encoder_stays_busy_past_the_grace() {
     let diag = bench.backend.diagnostics();
     let vf = diag.viewfinder.expect("viewfinder diag");
     assert_eq!(vf.counters.frames_processed, 6, "экран обработал все 6 кадров");
-    assert_eq!(vf.video_probe.frames_composed, 5);
-    assert_eq!(vf.video_probe.drops_encoder_busy, 1);
+    assert_eq!(vf.video_probe.frames_composed, 6, "ни один кадр не потерян");
+    assert_eq!(vf.video_probe.drops_encoder_busy, 0);
     assert_eq!(
-        vf.video_probe.drops_camera_lost, 0,
-        "ожидание не переполнило очередь камеры"
+        (vf.video_probe.drops_camera_lost, vf.video_probe.drops_queue_overflow),
+        (0, 0),
+        "очередь глубже ожидания: ничто не вытеснено"
     );
-    assert_eq!(vf.video_probe.steps_waited_for_encoder_image, 1);
-    assert_eq!(vf.video_probe.drop_events.len(), 1);
     assert!(
-        vf.video_probe
-            .drop_events
-            .iter()
-            .all(|e| e.reason == VideoProbeDropReason::EncoderBusy && e.sensor_timestamp_ns.is_some())
+        vf.video_probe.steps_waited_for_encoder_image >= 1,
+        "шаг ждал картинку кодера"
+    );
+    assert!(
+        vf.video_probe.drop_events.is_empty(),
+        "потерь нет: событий пропуска нет"
     );
     stop_and_disarm(&mut bench.backend, stop_after_frame(5));
     assert!(log.lock().expect("log").detached);

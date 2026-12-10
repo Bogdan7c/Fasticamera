@@ -9,6 +9,7 @@ use crate::pool::VideoPoolDemand;
 const STABILIZED_60: VideoPoolDemand = VideoPoolDemand {
     look_ahead_frames: 8,
     in_flight_frames: 4,
+    queue: crate::config::VideoQueueDemand::PhotoDepth,
 };
 
 #[test]
@@ -53,11 +54,13 @@ fn out_of_range_demand_is_rejected_and_changes_neither_value() {
         .set_video_pool_demand(VideoPoolDemand {
             look_ahead_frames: 2,
             in_flight_frames: 3,
+            queue: crate::config::VideoQueueDemand::PhotoDepth,
         })
         .expect("в пределах");
     let too_deep = VideoPoolDemand {
         look_ahead_frames: 1,
         in_flight_frames: 9,
+        queue: crate::config::VideoQueueDemand::PhotoDepth,
     };
     let error = rig
         .stream
@@ -69,6 +72,7 @@ fn out_of_range_demand_is_rejected_and_changes_neither_value() {
         VideoPoolDemand {
             look_ahead_frames: 2,
             in_flight_frames: 3,
+            queue: crate::config::VideoQueueDemand::PhotoDepth,
         },
         "отказ не оставляет половину значений"
     );
@@ -100,6 +104,7 @@ fn twelve_look_ahead_frames_at_60fps_are_accepted_and_size_the_pool_exactly_whil
     let deepest = VideoPoolDemand {
         look_ahead_frames: crate::config::MAX_VIDEO_LOOK_AHEAD_FRAMES,
         in_flight_frames: 4,
+        queue: crate::config::VideoQueueDemand::PhotoDepth,
     };
     assert_eq!(deepest.look_ahead_frames, 12, "потолок — 200 мс при 60 к/с");
     rig.stream.set_video_pool_demand(deepest).expect("12 кадров допустимы");
@@ -113,6 +118,7 @@ fn twelve_look_ahead_frames_at_60fps_are_accepted_and_size_the_pool_exactly_whil
     let too_deep = VideoPoolDemand {
         look_ahead_frames: 13,
         in_flight_frames: 4,
+        queue: crate::config::VideoQueueDemand::PhotoDepth,
     };
     let error = rig
         .stream
@@ -132,6 +138,7 @@ fn twelve_look_ahead_frames_at_60fps_are_accepted_and_size_the_pool_exactly_whil
         .set_video_pool_demand(VideoPoolDemand {
             look_ahead_frames: 4,
             in_flight_frames: 4,
+            queue: crate::config::VideoQueueDemand::PhotoDepth,
         })
         .expect("в пределах");
     shallow.restart();

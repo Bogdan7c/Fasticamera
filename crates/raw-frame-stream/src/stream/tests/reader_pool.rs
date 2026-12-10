@@ -14,6 +14,7 @@ use crate::stream::{StandbyBegin, StreamStart, ViewfinderPoll};
 const STABILIZED_60: VideoPoolDemand = VideoPoolDemand {
     look_ahead_frames: 8,
     in_flight_frames: 4,
+    queue: crate::config::VideoQueueDemand::PhotoDepth,
 };
 
 /// Публикует один кадр показываемой эпохи и берёт его из видоискателя.

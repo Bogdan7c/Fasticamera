@@ -126,6 +126,7 @@ fn start_with_outcome(workload: VideoWorkload, outcome: PresentOutcome) -> Rig {
             diagnostics_poll_interval_ms: 10,
             video_steps: VideoStepsConfig {
                 step_interval_without_display_ms: 4,
+                ..VideoStepsConfig::default()
             },
             ..RenderLoopConfig::default()
         },
