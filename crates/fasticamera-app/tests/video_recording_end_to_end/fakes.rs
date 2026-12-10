@@ -443,6 +443,8 @@ pub struct FakeRender {
     pub last_attach_stabilization: Mutex<Option<Option<VideoStabilizationAttachConfig>>>,
     /// Отказ ДОСТАВКИ взвода (`RenderGone`): поток рендера пропал.
     pub reject_attach: AtomicBool,
+    /// Подключение кодера принято, но итога нет (цель ещё строится на служебном потоке рендера): журнал не пишется.
+    pub unanswered_attach: AtomicBool,
     /// Отказ ИСПОЛНЕНИЯ взвода: команда доставлена, рендер записал `Rejected` в журнал (как настоящий).
     pub reject_arm_outcome: AtomicBool,
     pub dual_cam_configs: Mutex<Vec<DualCamRenderConfig>>,
@@ -532,6 +534,7 @@ impl FakeRender {
             status: Mutex::new(status),
             last_attach_stabilization: Mutex::new(None),
             reject_attach: AtomicBool::new(false),
+            unanswered_attach: AtomicBool::new(false),
             reject_arm_outcome: AtomicBool::new(false),
             dual_cam_configs: Mutex::new(Vec::new()),
             video_commands: Mutex::new(Vec::new()),
@@ -668,6 +671,9 @@ impl RenderControl for FakeRender {
                     .unwrap()
                     .push(request.file_orientation);
                 self.encoder_attached.store(true, Ordering::SeqCst);
+                if self.unanswered_attach.load(Ordering::SeqCst) {
+                    return ControlDelivery::Delivered;
+                }
                 if let Some(vf) = status.backend.viewfinder.as_mut() {
                     vf.video_probe.active = true;
                 }
@@ -752,6 +758,13 @@ impl RenderControl for FakeRender {
             .unwrap_or(VideoProbeCommandOutcome::Applied);
         status.video_probe_commands.note(kind, outcome);
         ControlDelivery::Delivered
+    }
+}
+
+impl FakeRender {
+    /// Рендер сейчас держит подключённый кодер (после `AttachEncoder` и до `DetachEncoder`).
+    pub fn encoder_is_attached(&self) -> bool {
+        self.encoder_attached.load(Ordering::SeqCst)
     }
 }
 

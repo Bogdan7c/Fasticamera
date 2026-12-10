@@ -35,13 +35,14 @@ use crate::pacing::{PacingParams, PacingTracker};
 use crate::path_timing::{BackendPathTiming, LoopStage, LoopTiming};
 use crate::surface_state::{SurfaceAction, SurfacePhase, SurfaceStateMachine};
 use crate::ui_overlay::{UiOverlayCommand, UiOverlayOutcome};
-use crate::viewfinder::{HorizonFactsBoard, VideoProbeCommandOutcome, ViewfinderCommand, ViewfinderCommandOutcome};
+use crate::viewfinder::{HorizonFactsBoard, ViewfinderCommand, ViewfinderCommandOutcome};
 
 mod display_wait;
 mod frame_accounting;
 mod publication;
 mod still_steps;
 mod timing;
+mod video_probe_commands;
 mod video_steps;
 
 const LOG_TARGET: &str = "fasticamera::render";
@@ -346,16 +347,7 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
                 Vec::new()
             }
             InboxEvent::VideoProbe(command) => {
-                let kind = command.kind();
-                let outcome = self
-                    .guarded(|backend| backend.apply_video_probe_command(command))
-                    .unwrap_or(VideoProbeCommandOutcome::Unsupported);
-                self.status.video_probe_commands.note(kind, outcome);
-                // Обновляем диагностику бэкенда сразу при ответе на Attach/Detach, чтобы сценарий
-                // увидел последние метки и счётчик `frames_composed` до закрытия кодера (`finish()`).
-                if let Some(diagnostics) = self.guarded(|backend| backend.diagnostics()) {
-                    self.adopt_backend_health(&diagnostics);
-                }
+                self.handle_video_probe_command(command);
                 Vec::new()
             }
         };

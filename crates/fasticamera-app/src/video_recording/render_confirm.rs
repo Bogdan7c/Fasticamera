@@ -19,6 +19,10 @@ const STATUS_POLL_STEP: Duration = Duration::from_millis(2);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommandLogMark {
     handled: u64,
+    /// Сколько подключений кодера рендер уже довёл до итога. Подключение строит цель на служебном потоке и отвечает
+    /// не сразу, а за это время рендер успевает ответить на другие команды: итог подключения ждётся по собственному
+    /// счётчику, а не по общему (иначе чужой ответ принимался бы за ответ на `AttachEncoder`).
+    attach_completions: u64,
 }
 
 /// Итог ожидания одной команды.
@@ -79,6 +83,7 @@ pub fn mark_command_log(source: &dyn RenderStatusSource) -> Option<CommandLogMar
     match source.observe() {
         RenderObservation::Live { status, .. } => Some(CommandLogMark {
             handled: handled_commands(&status.video_probe_commands),
+            attach_completions: status.video_probe_commands.attach_completions,
         }),
         RenderObservation::Unavailable { .. } => None,
     }
@@ -99,7 +104,15 @@ pub fn await_command(
         match source.observe() {
             RenderObservation::Live { status, .. } => {
                 let log = &status.video_probe_commands;
-                if handled_commands(log) > mark.handled {
+                // Подключение кодера отвечает позже самой команды и других команд: его итог читается из собственной
+                // записи журнала, поэтому «неопределённого» ответа у него нет.
+                if kind == VideoProbeCommandKind::AttachEncoder {
+                    if log.attach_completions > mark.attach_completions
+                        && let Some(outcome) = &log.last_attach_encoder
+                    {
+                        return RenderCommandConfirmation::Handled(outcome.clone());
+                    }
+                } else if handled_commands(log) > mark.handled {
                     return match &log.last {
                         Some(record) if record.kind == kind => {
                             RenderCommandConfirmation::Handled(record.outcome.clone())
@@ -169,6 +182,7 @@ pub fn mark_encoder_close(source: &dyn RenderStatusSource) -> Option<EncoderClos
         RenderObservation::Live { status, .. } => Some(EncoderCloseMark {
             log: CommandLogMark {
                 handled: handled_commands(&status.video_probe_commands),
+                attach_completions: status.video_probe_commands.attach_completions,
             },
             commands_found_lost: status.video_probe_commands.encoder_lost,
             sessions_closed: status
@@ -285,6 +299,85 @@ mod tests {
     }
 
     use super::*;
+
+    /// Источник статуса стенда: отдаёт один и тот же журнал команд.
+    struct FixedLogSource(render_loop::viewfinder::VideoProbeCommandLog);
+
+    impl RenderStatusSource for FixedLogSource {
+        fn observe(&self) -> RenderObservation {
+            let mut status = crate::gpu_test_support::presenting_status();
+            status.video_probe_commands = self.0.clone();
+            RenderObservation::Live {
+                status: Box::new(status),
+                validation: crate::gpu_services::ValidationState::Enabled,
+            }
+        }
+    }
+
+    /// Ответ на другую команду, пришедший за время подключения кодера, не принимается за ответ на `AttachEncoder`:
+    /// ожидание ждёт итог подключения и возвращает именно его (раньше это давало `Unattributed` и откат записи).
+    #[test]
+    fn an_attach_wait_ignores_other_commands_answered_while_the_target_builds() {
+        let mut log = render_loop::viewfinder::VideoProbeCommandLog::default();
+        let mark = CommandLogMark {
+            handled: handled_commands(&log),
+            attach_completions: log.attach_completions,
+        };
+        // За время подключения рендер ответил на другую команду.
+        log.note(VideoProbeCommandKind::SetViewAssist, VideoProbeCommandOutcome::Applied);
+        let source = FixedLogSource(log.clone());
+        assert_eq!(
+            await_command(
+                &source,
+                Some(mark),
+                VideoProbeCommandKind::AttachEncoder,
+                Duration::from_millis(30)
+            ),
+            RenderCommandConfirmation::TimedOut,
+            "чужой ответ подключение не подтверждает"
+        );
+
+        // Теперь подключение дошло до итога, а потом рендер ответил на ещё одну команду, затёршую `last`.
+        log.note(VideoProbeCommandKind::AttachEncoder, VideoProbeCommandOutcome::Applied);
+        log.note(VideoProbeCommandKind::SetViewAssist, VideoProbeCommandOutcome::Applied);
+        let source = FixedLogSource(log);
+        assert_eq!(
+            await_command(
+                &source,
+                Some(mark),
+                VideoProbeCommandKind::AttachEncoder,
+                Duration::from_millis(30)
+            ),
+            RenderCommandConfirmation::Handled(VideoProbeCommandOutcome::Applied)
+        );
+    }
+
+    /// Отказ цели и отмена подключения приходят как итог подключения (с причиной), а не как таймаут.
+    #[test]
+    fn an_attach_wait_returns_a_target_rejection_and_a_cancellation_as_the_outcome() {
+        for outcome in [
+            VideoProbeCommandOutcome::Rejected {
+                reason: "swapchain не создан".to_owned(),
+            },
+            VideoProbeCommandOutcome::AttachCancelled,
+        ] {
+            let mut log = render_loop::viewfinder::VideoProbeCommandLog::default();
+            let mark = CommandLogMark {
+                handled: 0,
+                attach_completions: 0,
+            };
+            log.note(VideoProbeCommandKind::AttachEncoder, outcome.clone());
+            assert_eq!(
+                await_command(
+                    &FixedLogSource(log),
+                    Some(mark),
+                    VideoProbeCommandKind::AttachEncoder,
+                    Duration::from_millis(30)
+                ),
+                RenderCommandConfirmation::Handled(outcome)
+            );
+        }
+    }
 
     #[test]
     fn unattributed_attach_is_a_success_only_when_the_path_is_really_recording() {

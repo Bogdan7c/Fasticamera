@@ -183,6 +183,27 @@ pub fn full_timing() -> VideoPathTiming {
         supported_usage_bits: 0x1FF,
         direct_write: render_loop::path_timing::EncoderDirectWriteFacts::Available,
     });
+    // Подключение кодера: все стадии заполнены (худший случай по размеру строки результата).
+    let attach_stage = Duration::from_millis(123_456);
+    timing.encoder.attach = Some(render_loop::path_timing::EncoderAttachTiming {
+        attach_number: 99,
+        command_on_render_thread: attach_stage,
+        job_start_delay: attach_stage,
+        build: render_loop::path_timing::EncoderTargetBuildStages {
+            surface_create: attach_stage,
+            surface_query: attach_stage,
+            swapchain_create: attach_stage,
+            images_and_views: attach_stage,
+            compositor: attach_stage,
+            sync_objects: attach_stage,
+            pip_compositor: attach_stage,
+            total: attach_stage,
+        },
+        job_total: attach_stage,
+        ready_to_install: attach_stage,
+        install_on_render_thread: attach_stage,
+        command_to_installed: attach_stage,
+    });
     // Маршруты: прямые шаги и все причины пути через цепочку (худший случай по размеру строки результата).
     timing.encoder_routes.direct = 999_999;
     timing.encoder_routes.through_chain = [999_999; render_loop::path_timing::ThroughChainReason::COUNT];

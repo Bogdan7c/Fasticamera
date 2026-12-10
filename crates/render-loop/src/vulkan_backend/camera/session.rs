@@ -27,6 +27,7 @@ mod collect;
 mod denoise;
 mod dual_cam;
 mod dual_cam_steps;
+mod encoder_attach;
 mod errors;
 mod frame_plans;
 mod prepare;

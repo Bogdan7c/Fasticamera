@@ -273,6 +273,38 @@ fn a_render_that_lost_the_encoder_mid_recording_ends_the_recording_with_the_reas
 }
 
 #[test]
+fn an_attach_the_render_never_confirms_is_cancelled_in_the_render_before_the_codec_is_rolled_back() {
+    // Цель кодера строится на служебном потоке рендера дольше срока ожидания (горячий телефон). Откат закрывает кодер,
+    // поэтому приложение обязано отменить подключение: иначе рендер достроит цель на закрытой Surface и застрянет в
+    // `Recording`, а следующий старт получит `AlreadyAttached`.
+    let mut rig = rig_observing_render(PLENTY_OF_SPACE_BYTES);
+    rig.render
+        .unanswered_attach
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let failure = try_start(&mut rig).expect_err("рендер не подтвердил подключение");
+
+    assert!(
+        matches!(&failure, VideoStartFailure::PreviewChainRejected { detail } if detail.contains("за срок")),
+        "{failure:?}"
+    );
+    let commands = rig.render.video_commands.lock().unwrap().clone();
+    let attach_at = commands
+        .iter()
+        .position(|kind| *kind == VideoProbeCommandKind::AttachEncoder)
+        .expect("подключение отправлено");
+    assert_eq!(
+        commands.get(attach_at + 1),
+        Some(&VideoProbeCommandKind::DetachEncoder),
+        "сразу после срока отправлена отмена подключения: {commands:?}"
+    );
+    assert!(
+        !rig.render.encoder_is_attached(),
+        "рендер не держит кодер после отката записи"
+    );
+}
+
+#[test]
 fn render_command_log_counts_every_applied_command_exactly_once() {
     // Регрессия фейка рендера: раньше команда считалась применённой дважды и журнал врал.
     let mut rig = rig(PLENTY_OF_SPACE_BYTES);

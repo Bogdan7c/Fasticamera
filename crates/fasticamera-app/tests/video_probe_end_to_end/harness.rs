@@ -398,6 +398,12 @@ impl RenderControl for FakeRender {
             kind,
             outcome: VideoProbeCommandOutcome::Applied,
         });
+        if kind == VideoProbeCommandKind::AttachEncoder {
+            // Настоящий рендер отвечает на подключение кодера собственной записью журнала (цель строится на служебном
+            // потоке): приложение ждёт именно её.
+            status.video_probe_commands.attach_completions += 1;
+            status.video_probe_commands.last_attach_encoder = Some(VideoProbeCommandOutcome::Applied);
+        }
         ControlDelivery::Delivered
     }
 }

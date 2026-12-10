@@ -17,6 +17,7 @@ use raw_frame_stream::{RawFrameLease, ViewfinderPacing};
 use video_stabilization::VideoOrientationHint;
 
 use super::encoder::EncoderSession;
+use super::encoder_attach::EncoderAttachSlot;
 use super::encoder_feed::FeedFrame;
 use super::pending_still::{PendingStill, PendingStillStep, StillIntake, intake};
 use super::shown_frame_keeper::ShownFrameKeeper;
@@ -36,8 +37,9 @@ use crate::vulkan_backend::camera::video_stabilization::{
 use crate::vulkan_backend::camera::video_still::{StillAbortCause, VideoStillCapturer};
 use crate::vulkan_backend::camera::viewfinder_stats::ViewfinderStats;
 
-/// Сколько последних меток выходов цепочки помнит контроллер (хватает на любую задержку подключения кодера).
-const RECENT_OUTPUTS_CAPACITY: usize = 64;
+/// Сколько последних меток выходов цепочки помнит контроллер: 256 кадров = ~4,2 с при 60 к/с, с запасом на самое
+/// долгое построение цели кодера на служебном потоке (0,1-0,9 с на телефоне); иначе `gap_frames` был бы занижен.
+const RECENT_OUTPUTS_CAPACITY: usize = 256;
 
 /// Взведённый видеопуть: спецификация, цепочка, стабилизатор, шаги и (в записи) кодер.
 pub(in crate::vulkan_backend::camera) struct ArmedPath {
@@ -146,6 +148,8 @@ pub(in crate::vulkan_backend::camera) struct VideoPathController {
     previous_output_visible: bool,
     /// Переключатели A/B (конфиг потока): задаются при создании сессии показа, дальше только читаются.
     switches: VideoPathSwitches,
+    /// Подключение кодера в полёте и очередь его итогов (цель строится на служебном потоке).
+    encoder_attach: EncoderAttachSlot,
     /// Сколько шагов видео принято очередью GPU за жизнь сессии (монотонный счётчик; измеритель берёт разность
     /// на пробуждение, поэтому счётчик окном замера не сбрасывается).
     steps_submitted_total: u64,
@@ -213,11 +217,22 @@ impl VideoPathController {
         self.armed = Some(armed);
     }
 
-    /// Забирает взведённый путь (снятие взвода).
+    /// Забирает взведённый путь (снятие взвода). Подключение кодера в полёте принадлежит этому пути и отменяется с ним.
     pub(in crate::vulkan_backend::camera) fn take_armed(&mut self) -> Option<ArmedPath> {
         self.current_frame = CurrentFrameStabilization::default();
         self.stream_inactive = false;
+        self.encoder_attach.cancel();
         self.armed.take()
+    }
+
+    /// Подключение кодера в полёте (читать/менять через намерения слота).
+    pub(in crate::vulkan_backend::camera) fn encoder_attach_mut(&mut self) -> &mut EncoderAttachSlot {
+        &mut self.encoder_attach
+    }
+
+    /// Идёт ли подключение кодера на служебном потоке.
+    pub(in crate::vulkan_backend::camera) fn is_encoder_attach_in_flight(&self) -> bool {
+        self.encoder_attach.is_in_flight()
     }
 
     /// Выходная картинка цепочки сейчас — кадр, который показал экран (из неё можно писать дубль и заполнитель).

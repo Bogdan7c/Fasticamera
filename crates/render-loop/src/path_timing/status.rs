@@ -172,6 +172,8 @@ pub struct EncoderTiming {
     pub arrival_to_present: DurationStats,
     /// Факты поверхности кодера (один раз при подключении; `None` — кодер не подключался с запуска).
     pub surface: Option<EncoderSurfaceFacts>,
+    /// Подключение кодера по частям (последнее с запуска потока; `None` — кодер не подключался). Не сбрасывается окном.
+    pub attach: Option<super::EncoderAttachTiming>,
 }
 
 /// Что поверхность кодера сообщила о себе при подключении.
@@ -403,6 +405,7 @@ impl BackendPathTiming {
         Self {
             encoder: EncoderTiming {
                 surface: self.encoder.surface,
+                attach: self.encoder.attach,
                 ..EncoderTiming::default()
             },
             switches: self.switches,

@@ -202,3 +202,45 @@ fn the_screen_present_switch_the_gpu_wake_mode_and_the_new_counters_reach_the_re
     assert_eq!(default_json["switches"]["display_present"], "after_gpu_done");
     assert_eq!(default_json["switches"]["gpu_wake"], "not_attached");
 }
+
+#[test]
+fn the_encoder_attach_timing_reaches_the_report_with_stages_and_the_start_shift() {
+    use render_loop::path_timing::{EncoderAttachTiming, EncoderTargetBuildStages};
+    let without = serde_json::to_value(TimingReport::of(&VideoPathTiming::default())).expect("json");
+    assert!(
+        without["encoder"].get("attach").is_none(),
+        "без подключения раздела нет: {without}"
+    );
+
+    let mut timing = VideoPathTiming::default();
+    timing.encoder.attach = Some(EncoderAttachTiming {
+        attach_number: 2,
+        command_on_render_thread: Duration::from_micros(300),
+        job_start_delay: Duration::from_micros(150),
+        build: EncoderTargetBuildStages {
+            swapchain_create: Duration::from_millis(412),
+            images_and_views: Duration::from_millis(9),
+            total: Duration::from_millis(430),
+            ..EncoderTargetBuildStages::default()
+        },
+        job_total: Duration::from_millis(431),
+        ready_to_install: Duration::from_millis(4),
+        install_on_render_thread: Duration::from_micros(800),
+        command_to_installed: Duration::from_millis(436),
+    });
+    let json = serde_json::to_value(TimingReport::of(&timing)).expect("json");
+    let attach = &json["encoder"]["attach"];
+    assert_eq!(attach["attach_number"], 2);
+    assert_eq!(
+        attach["build"]["swapchain_create_ms"], 412.0,
+        "виновник остановки назван по стадии"
+    );
+    assert_eq!(attach["build"]["total_ms"], 430.0);
+    assert_eq!(attach["command_to_installed_ms"], 436.0, "сдвиг старта записи виден");
+    assert_eq!(attach["command_on_render_thread_ms"], 0.3);
+    assert_eq!(attach["install_on_render_thread_ms"], 0.8);
+    assert!(
+        attach["build"].get("surface_create_ms").is_none(),
+        "нулевые стадии не пишутся: {attach}"
+    );
+}

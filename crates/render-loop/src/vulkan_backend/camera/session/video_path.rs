@@ -196,6 +196,8 @@ impl CameraSession {
                     .note_feed_counters(encoder.feed().counters());
             }
         }
+        // Подключение кодера принадлежит взведённому пути: снимается путь — подключение отменяется.
+        self.cancel_encoder_attach();
         self.begin_video_teardown();
         VideoProbeCommandOutcome::Applied
     }
@@ -311,7 +313,7 @@ impl CameraSession {
                 reason: "видеопуть не взведён: сначала Arm".to_owned(),
             });
         };
-        if armed.encoder.is_some() {
+        if armed.encoder.is_some() || self.video_path.is_encoder_attach_in_flight() {
             return Err(VideoProbeCommandOutcome::AlreadyAttached);
         }
         if armed.teardown.is_some() {
@@ -335,6 +337,11 @@ impl CameraSession {
         ends_at: RecordBoundary,
         now: Option<MonotonicNanos>,
     ) -> VideoProbeCommandOutcome {
+        // Стоп до готовности цели: кодера в видеопути ещё нет, подключение отменяется (итог подключения —
+        // `AttachCancelled`), а стопу нечего отключать.
+        if self.cancel_encoder_attach() {
+            return VideoProbeCommandOutcome::NothingToDetach;
+        }
         let Some(encoder) = self.video_path.encoder_mut() else {
             // Кодера нет: либо его и не было, либо его потеряли (пересоздание рисовальщика во время записи) —
             // приложение должно различать, это разные события для файла.

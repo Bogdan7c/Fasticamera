@@ -5,6 +5,7 @@
 
 use ash::vk;
 
+use super::attach_timing::{StageClock, VideoEncoderAttachTimings};
 use super::direct_write::DirectWriteInputs;
 use super::plan::{VideoEncoderSwapchainPlan, plan_video_encoder_swapchain_for_direct_write};
 use super::target::{VideoEncoderInfo, VideoEncoderSurfaceFacts};
@@ -40,7 +41,9 @@ pub(super) fn build_resources(
     frame_slots: usize,
     config: &VideoEncoderTargetConfig,
 ) -> Result<(Resources, VideoEncoderInfo), VideoEncoderError> {
+    let mut clock = StageClock::start();
     let surface = presentation.create_vulkan_surface(context)?;
+    let surface_create = clock.lap();
     let query = query_surface(context, &surface)?;
     let support = SurfaceSupport::from_vk(&query.capabilities);
     // Форматы поверхности, которые умеют `STORAGE_IMAGE`: от них зависит, просить ли `STORAGE` у swapchain.
@@ -67,6 +70,7 @@ pub(super) fn build_resources(
         config.image_count_request,
         &direct_write_inputs,
     )?;
+    let surface_query = clock.lap();
     let loader = context.swapchain_loader()?;
     let create_info = vk::SwapchainCreateInfoKHR::default()
         .surface(surface.handle())
@@ -87,6 +91,7 @@ pub(super) fn build_resources(
         "vkCreateSwapchainKHR(video_probe)",
     )?;
     let swapchain = OwnedSwapchain::from_raw(context, raw_swapchain)?;
+    let swapchain_create = clock.lap();
     // SAFETY: swapchain только что создан.
     let images = swapchain_step(
         unsafe { loader.get_swapchain_images(swapchain.handle()) },
@@ -96,7 +101,9 @@ pub(super) fn build_resources(
     for &image in &images {
         views.push(create_view(context, image, plan.surface_format.format)?);
     }
+    let images_and_views = clock.lap();
     let compositor = ImageCompositor::new(context, plan.surface_format.format, frame_slots)?;
+    let compositor_time = clock.lap();
     let mut acquire_semaphores = Vec::with_capacity(frame_slots);
     for _ in 0..frame_slots {
         acquire_semaphores.push(create_semaphore(context, "vkCreateSemaphore(video acquire)")?);
@@ -105,7 +112,9 @@ pub(super) fn build_resources(
     for _ in 0..images.len() {
         render_finished.push(create_semaphore(context, "vkCreateSemaphore(video render_finished)")?);
     }
-    let info = VideoEncoderInfo {
+    let present_tracking = PresentTracking::for_context(context, config.present_fence_capacity);
+    let sync_objects = clock.lap();
+    let mut info = VideoEncoderInfo {
         format: plan.surface_format.format,
         color_space: plan.surface_format.color_space,
         extent: plan.extent,
@@ -119,6 +128,7 @@ pub(super) fn build_resources(
             image_count_request: config.image_count_request,
             direct_write: plan.direct_write,
         },
+        attach_timings: VideoEncoderAttachTimings::default(),
     };
     tracing::info!(
         target: "fasticamera::gpu::video_encoder",
@@ -136,13 +146,25 @@ pub(super) fn build_resources(
     // Карточка `Dual-Cam` рисуется поверх кадра прямой записи: её пайплайны собираются сразу, при прямой записи, чтобы
     // на пути кадра (включение `Dual-Cam` посреди записи) ничего не компилировалось. Без прямой записи компоновщик
     // PiP создаётся лениво на первом двухслойном кадре, как раньше.
+    clock.lap();
     let pip_compositor = if plan.direct_write.is_available() {
         Some(PipCompositor::new(context, plan.surface_format.format, frame_slots)?)
     } else {
         None
     };
+    let pip_compositor_time = clock.lap();
+    info.attach_timings = VideoEncoderAttachTimings {
+        surface_create,
+        surface_query,
+        swapchain_create,
+        images_and_views,
+        compositor: compositor_time,
+        sync_objects,
+        pip_compositor: pip_compositor_time,
+        total: clock.total(),
+    };
     let resources = Resources {
-        present_tracking: PresentTracking::for_context(context, config.present_fence_capacity),
+        present_tracking,
         compositor,
         pip_compositor,
         views,

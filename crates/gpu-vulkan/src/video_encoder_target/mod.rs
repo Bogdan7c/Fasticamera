@@ -7,6 +7,7 @@
 //! * переносит кадр видоискателя через [`crate::compositor::ImageCompositor`] в том же командном буфере;
 //! * передаёт `SENSOR_TIMESTAMP` (`CLOCK_BOOTTIME`) в `vkQueuePresentKHR` через `VK_GOOGLE_display_timing`.
 
+mod attach_timing;
 mod direct_write;
 mod plan;
 mod resources;
@@ -22,6 +23,7 @@ use ash::vk;
 use crate::error::GpuError;
 use crate::swapchain::SwapchainError;
 
+pub use self::attach_timing::VideoEncoderAttachTimings;
 pub use self::direct_write::{
     DirectWriteBlocker, DirectWriteInputs, DirectWriteRequest, DirectWriteSupport, EncoderDirectImage,
     judge_direct_write,

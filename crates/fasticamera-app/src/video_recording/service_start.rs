@@ -34,7 +34,9 @@ use crate::gpu_services::RenderObservation;
 use crate::viewfinder_control::ControlDelivery;
 
 const LOG_TARGET: &str = "fasticamera::video_recording";
-/// Сколько ждать итога `AttachEncoder` от рендера (один кадр рендера — доли секунды).
+/// Сколько ждать итога `AttachEncoder` от рендера. Цель кодера (swapchain 4K) строится на служебном потоке рендера:
+/// на телефоне это 0,1-0,9 с. Итог приходит собственной записью журнала (`attach_completions`), чужие ответы за это
+/// время его не подменяют. Опоздавшее подключение после срока откатывается приложением (кодер закрыт).
 const ATTACH_CONFIRM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 /// Сколько ждать финализации кодера, открытого зря (рендер не принял поверхность).
 const ROLLBACK_FINALIZE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
@@ -346,9 +348,12 @@ impl ProductVideoRecorder {
             RenderCommandConfirmation::Handled(other) => Err(VideoStartFailure::PreviewChainRejected {
                 detail: format!("{other:?}"),
             }),
-            RenderCommandConfirmation::TimedOut => Err(VideoStartFailure::PreviewChainRejected {
-                detail: "рендер не подключил кодер за срок".to_owned(),
-            }),
+            RenderCommandConfirmation::TimedOut => {
+                self.cancel_late_attach();
+                Err(VideoStartFailure::PreviewChainRejected {
+                    detail: "рендер не подключил кодер за срок".to_owned(),
+                })
+            }
             RenderCommandConfirmation::Unattributed => {
                 // Итог команды в журнале вытеснила другая: судим по наблюдаемой фазе пути, а не принимаем на веру.
                 let phase = source_phase(source);
@@ -367,6 +372,18 @@ impl ProductVideoRecorder {
                 tracing::warn!(target: LOG_TARGET, "кодер доставлен рендеру, статуса рендера нет");
                 Ok(())
             }
+        }
+    }
+
+    /// Рендер не ответил на подключение за срок, а его цель кодера может ещё строиться на служебном потоке (горячий
+    /// телефон, медленный драйвер). Откат закрывает кодер, поэтому подключение нужно отменить: иначе рендер достроит
+    /// цель, привяжет её к закрытой `Surface` и останется в `Recording`, а следующий старт получит `AlreadyAttached`.
+    /// `DetachEncoder` отменяет подключение в полёте (или штатно закрывает уже установленное). Граница — «сейчас».
+    fn cancel_late_attach(&self) {
+        let ends_at = RecordBoundary::at(self.clock.now_boottime());
+        let delivery = self.render.video_probe(VideoProbeCommand::DetachEncoder { ends_at });
+        if !matches!(delivery, ControlDelivery::Delivered) {
+            tracing::error!(target: LOG_TARGET, ?delivery, "опоздавшее подключение кодера не отменено: рендер не принял команду");
         }
     }
 

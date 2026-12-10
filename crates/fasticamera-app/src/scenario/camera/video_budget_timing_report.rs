@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 
 use render_loop::config::{DisplayPresentTiming, EncoderImageCount, EncoderWritePolicy, PreviewScalePolicy};
 use render_loop::path_timing::{
-    DurationStats, EncoderRouteCounters, EncoderSurfaceFacts, LongestIterationTiming, ThroughChainReason,
-    VideoPathTiming,
+    DurationStats, EncoderAttachTiming, EncoderRouteCounters, EncoderSurfaceFacts, LongestIterationTiming,
+    ThroughChainReason, VideoPathTiming,
 };
 use render_loop::viewfinder::{GpuWorkSuppression, SuppressibleGpuWork};
 use serde::Serialize;
@@ -234,6 +234,70 @@ impl From<&EncoderSurfaceFacts> for SurfaceFactsReport {
     }
 }
 
+/// Стадии построения цели кодера на служебном потоке, миллисекунды (нулевые не пишутся).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AttachBuildReport {
+    #[serde(skip_serializing_if = "is_zero_ms")]
+    pub surface_create_ms: f64,
+    #[serde(skip_serializing_if = "is_zero_ms")]
+    pub surface_query_ms: f64,
+    /// `vkCreateSwapchainKHR`: главный подозреваемый в остановке старта записи на телефоне.
+    #[serde(skip_serializing_if = "is_zero_ms")]
+    pub swapchain_create_ms: f64,
+    #[serde(skip_serializing_if = "is_zero_ms")]
+    pub images_and_views_ms: f64,
+    #[serde(skip_serializing_if = "is_zero_ms")]
+    pub compositor_ms: f64,
+    #[serde(skip_serializing_if = "is_zero_ms")]
+    pub sync_objects_ms: f64,
+    #[serde(skip_serializing_if = "is_zero_ms")]
+    pub pip_compositor_ms: f64,
+    pub total_ms: f64,
+}
+
+/// Подключение кодера в начале записи: что осталось на потоке рендера (`*_on_render_thread_ms` должны быть долями
+/// миллисекунды), что ушло на служебный поток и сколько запись ждала кодер (`command_to_installed_ms` = сдвиг старта).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AttachReport {
+    /// Номер подключения с запуска потока рендера (1 — первое).
+    pub attach_number: u64,
+    pub command_on_render_thread_ms: f64,
+    pub install_on_render_thread_ms: f64,
+    pub job_start_delay_ms: f64,
+    pub job_total_ms: f64,
+    pub ready_to_install_ms: f64,
+    pub command_to_installed_ms: f64,
+    pub build: AttachBuildReport,
+}
+
+fn is_zero_ms(value: &f64) -> bool {
+    *value == 0.0
+}
+
+impl From<&EncoderAttachTiming> for AttachReport {
+    fn from(attach: &EncoderAttachTiming) -> Self {
+        Self {
+            attach_number: attach.attach_number,
+            command_on_render_thread_ms: duration_ms(attach.command_on_render_thread),
+            install_on_render_thread_ms: duration_ms(attach.install_on_render_thread),
+            job_start_delay_ms: duration_ms(attach.job_start_delay),
+            job_total_ms: duration_ms(attach.job_total),
+            ready_to_install_ms: duration_ms(attach.ready_to_install),
+            command_to_installed_ms: duration_ms(attach.command_to_installed),
+            build: AttachBuildReport {
+                surface_create_ms: duration_ms(attach.build.surface_create),
+                surface_query_ms: duration_ms(attach.build.surface_query),
+                swapchain_create_ms: duration_ms(attach.build.swapchain_create),
+                images_and_views_ms: duration_ms(attach.build.images_and_views),
+                compositor_ms: duration_ms(attach.build.compositor),
+                sync_objects_ms: duration_ms(attach.build.sync_objects),
+                pip_compositor_ms: duration_ms(attach.build.pip_compositor),
+                total_ms: duration_ms(attach.build.total),
+            },
+        }
+    }
+}
+
 /// Кодер: приём картинок, показ.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct EncoderReport {
@@ -251,6 +315,9 @@ pub struct EncoderReport {
     pub arrival_to_present: Option<StatsMs>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub surface: Option<SurfaceFactsReport>,
+    /// Подключение кодера к видеопути (одно на запись; сохраняется между окнами замера).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attach: Option<AttachReport>,
 }
 
 /// GPU стадий шага видео.
@@ -422,6 +489,7 @@ impl TimingReport {
                 arrival_to_submit: StatsMs::of(&encoder.arrival_to_submit),
                 arrival_to_present: StatsMs::of(&encoder.arrival_to_present),
                 surface: encoder.surface.as_ref().map(SurfaceFactsReport::from),
+                attach: encoder.attach.as_ref().map(AttachReport::from),
             },
             video_step_gpu: VideoStepGpuReport {
                 denoise_align: StatsMs::of(&step_gpu.denoise_align),

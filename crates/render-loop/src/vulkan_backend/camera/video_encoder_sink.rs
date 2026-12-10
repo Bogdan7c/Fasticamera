@@ -191,6 +191,10 @@ impl VideoProbeSinkBackend for VulkanVideoEncoderSink {
         self.target.direct_write_image(acquired)
     }
 
+    fn build_stages(&self) -> Option<crate::path_timing::EncoderTargetBuildStages> {
+        Some(self.target.info().attach_timings.into())
+    }
+
     fn surface_facts(&self) -> Option<EncoderSurfaceFacts> {
         let info = self.target.info();
         let usage = info.surface.supported_usage;

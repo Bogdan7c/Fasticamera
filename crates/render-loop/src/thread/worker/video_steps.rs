@@ -34,6 +34,8 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
         };
         self.guarded(|backend| backend.run_video_steps(now));
         self.loop_timing.record_since(stage, started);
+        // Шаги на пробуждении установили готовый приёмник кодера (или отказ его построения): итог в журнал.
+        self.collect_finished_video_probe_commands();
     }
 
     /// Не дольше какого срока спать до следующей проверки видеопути. `None` — видеопуть не взведён: будить его

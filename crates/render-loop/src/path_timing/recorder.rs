@@ -16,6 +16,7 @@ use std::sync::PoisonError;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use super::EncoderAttachTiming;
 use super::histogram::{CountDistribution, DurationHistogram};
 use super::route::{EncoderRouteCounters, StepRoute, ThroughChainReason};
 use super::status::{
@@ -126,6 +127,9 @@ pub struct PathTimingRecorder {
     /// Факты поверхности кодера: пишутся раз при подключении, живут до следующего подключения (не сбрасываются
     /// окном: это свойство устройства, а не замер).
     surface_facts: Mutex<Option<EncoderSurfaceFacts>>,
+    /// Замер последнего подключения кодера: пишется раз на запись, окном не сбрасывается (иначе замер, снятый до
+    /// начала окна, пропал бы к опросу).
+    attach_timing: Mutex<Option<EncoderAttachTiming>>,
     /// Маршруты кадра файла принятых сабмитов за окно (прямые шаги и шаги через картинку цепочки по причинам).
     routes: RouteCells,
     /// Размер превью, выбранный при взводе (0 — не выбран, 1 — полное, 2 — половинное); не сбрасывается окном.
@@ -150,6 +154,7 @@ impl PathTimingRecorder {
             steps: VideoStepCells::default(),
             encoder: EncoderCells::default(),
             surface_facts: Mutex::new(None),
+            attach_timing: Mutex::new(None),
             routes: RouteCells::default(),
             applied_preview: std::sync::atomic::AtomicU8::new(0),
             gpu_wake: std::sync::atomic::AtomicU8::new(0),
@@ -291,6 +296,13 @@ impl PathTimingRecorder {
         *self.surface_facts.lock().unwrap_or_else(PoisonError::into_inner) = Some(facts);
     }
 
+    /// Запоминает замер подключения кодера (раз на запись). Номер подключения ставит регистратор: прошлый + 1.
+    pub fn record_encoder_attach(&self, mut timing: EncoderAttachTiming) {
+        let mut slot = self.attach_timing.lock().unwrap_or_else(PoisonError::into_inner);
+        timing.attach_number = slot.map_or(0, |previous| previous.attach_number) + 1;
+        *slot = Some(timing);
+    }
+
     /// Шаг принят в очередь GPU: считаем его маршрут (прямая запись или причина прежнего пути).
     pub fn note_encoder_route(&self, route: StepRoute) {
         match route {
@@ -419,6 +431,7 @@ impl PathTimingRecorder {
                 arrival_to_submit: encoder.arrival_to_submit.summary(),
                 arrival_to_present: encoder.arrival_to_present.summary(),
                 surface: *self.surface_facts.lock().unwrap_or_else(PoisonError::into_inner),
+                attach: *self.attach_timing.lock().unwrap_or_else(PoisonError::into_inner),
             },
             video_step_gpu: VideoStepGpuTiming {
                 denoise_align: steps.gpu_denoise_align.summary(),
@@ -561,6 +574,26 @@ mod tests {
         assert_eq!(facts_with(18 + reserve).simultaneously_held_images(), 1 + reserve);
         assert!(facts_with(18).lacks_product_image_reserve(), "18 из 18: запаса нет");
         assert!(!facts_with(18 + reserve).lacks_product_image_reserve());
+    }
+
+    #[test]
+    fn attach_timing_is_numbered_per_attach_and_survives_a_new_window() {
+        let recorder = PathTimingRecorder::default();
+        assert_eq!(recorder.snapshot().encoder.attach, None, "кодер ещё не подключался");
+        recorder.record_encoder_attach(EncoderAttachTiming {
+            command_to_installed: ms(420),
+            ..EncoderAttachTiming::default()
+        });
+        recorder.record_encoder_attach(EncoderAttachTiming {
+            command_to_installed: ms(310),
+            install_on_render_thread: Duration::from_micros(300),
+            ..EncoderAttachTiming::default()
+        });
+        recorder.start_window();
+        let attach = recorder.snapshot().encoder.attach.expect("замер пережил окно");
+        assert_eq!(attach.attach_number, 2, "номер растёт на каждое подключение");
+        assert_eq!(attach.command_to_installed, ms(310), "хранится последнее подключение");
+        assert_eq!(attach.install_on_render_thread, Duration::from_micros(300));
     }
 
     #[test]

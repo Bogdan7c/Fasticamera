@@ -23,6 +23,8 @@ mod dual_cam;
 mod mapping;
 mod present_history;
 mod present_time;
+#[cfg(feature = "test-support")]
+mod readback;
 mod session;
 
 #[cfg(target_os = "android")]
@@ -34,6 +36,8 @@ pub use camera::{
 #[cfg(feature = "test-support")]
 pub use camera::{VIDEO_ENCODER_LANES, VideoProbeSinkBackend};
 pub use config::VulkanBackendConfig;
+#[cfg(feature = "test-support")]
+pub use readback::ViewfinderReadback;
 
 use std::sync::Arc;
 
@@ -64,18 +68,6 @@ use census::census_by_kind;
 use session::{AttachedDisplay, CameraAttach};
 
 const LOG_TARGET: &str = "fasticamera::render::vulkan";
-
-/// Изображение видоискателя, прочитанное обратно (тестовый шов, фича `test-support`).
-#[cfg(feature = "test-support")]
-#[derive(Debug, Clone, PartialEq)]
-pub struct ViewfinderReadback {
-    /// Ширина, пиксели.
-    pub width: u32,
-    /// Высота, пиксели.
-    pub height: u32,
-    /// Пиксели `[r, g, b, a]` построчно сверху вниз (значения, закодированные кривой экрана).
-    pub pixels: Vec<[f32; 4]>,
-}
 
 /// Как окно из `attach` превращается в поверхность показа.
 #[derive(Debug, Clone, Copy)]
@@ -783,6 +775,12 @@ impl DisplayBackend for VulkanDisplayBackend {
         if let Some(display) = self.attached.as_mut() {
             display.note_video_steps_clock_failure();
         }
+    }
+
+    fn drain_finished_video_probe_commands(&mut self) -> Vec<crate::viewfinder::VideoProbeCommandRecord> {
+        self.attached
+            .as_mut()
+            .map_or_else(Vec::new, AttachedDisplay::drain_finished_video_commands)
     }
 
     fn attach_render_wake(&mut self, wake: crate::thread::RenderWake) {

@@ -6,6 +6,7 @@
 //!   монотонность, `Busy`).
 //! * [`image_reservation`] — картинки кодера, полученные до шага: шаг не тратится на кадр, который кодер не примет.
 //! * [`front_duplicate`] — отложенный дубль кадра фронтальной камеры (слот решается по метке следующего кадра).
+//! * [`encoder_attach`] — подключение приёмника кодера на служебном потоке: поток рендера не стоит на swapchain 4K.
 //! * [`encoder`] — подключённый кодер: acquire, компоновка копий, `queue_present`.
 //! * [`deferred_present`] — очередь показов кодера, ждущих завершения своих шагов на GPU (показ не блокирует поток).
 //! * [`step_budget`] — предел шагов за одно пробуждение потока (цикл шагов не держит поток дольше оборота кольца).
@@ -17,6 +18,7 @@
 
 pub(in crate::vulkan_backend::camera) mod deferred_present;
 pub(in crate::vulkan_backend::camera) mod encoder;
+pub(in crate::vulkan_backend) mod encoder_attach;
 pub(in crate::vulkan_backend::camera) mod encoder_feed;
 pub(in crate::vulkan_backend::camera) mod front_duplicate;
 pub(in crate::vulkan_backend::camera) mod image_reservation;

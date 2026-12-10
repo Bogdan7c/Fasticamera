@@ -33,6 +33,8 @@ pub struct VideoEncoderInfo {
     pub display_timing_supported: bool,
     /// Что поверхность кодера сообщила о себе до выбора числа картинок (для журнала и статуса измерителя).
     pub surface: VideoEncoderSurfaceFacts,
+    /// Сколько заняли стадии подключения цели (одно значение на подключение).
+    pub attach_timings: super::VideoEncoderAttachTimings,
 }
 
 /// Факты о поверхности кодера, снятые при подключении: границы числа картинок и поддержанные usage-флаги

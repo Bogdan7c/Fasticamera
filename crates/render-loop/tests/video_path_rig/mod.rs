@@ -99,7 +99,10 @@ pub fn arm_and_attach_sink_holding(
     held
 }
 
-/// Подключение кодера настоящей командой `AttachEncoder` (headless swapchain на ПК).
+/// Подключение кодера настоящей командой `AttachEncoder` (headless swapchain на ПК). Цель строится на служебном
+/// потоке, поэтому команда отвечает `AttachInFlight`; стенд доводит подключение до итога так же, как это делают
+/// пробуждения потока рендера, и возвращает итог (`Applied`, отказ цели или отмена). Отказы самой команды
+/// (`SpecMismatch`, `AlreadyAttached`, нет взвода) приходят сразу.
 pub fn attach_encoder_command(
     backend: &mut VulkanDisplayBackend,
     journal: &Arc<Journal>,
@@ -107,12 +110,35 @@ pub fn attach_encoder_command(
     spec: &VideoArmSpec,
     starts_at: RecordBoundary,
 ) -> VideoProbeCommandOutcome {
-    backend.apply_video_probe_command(VideoProbeCommand::AttachEncoder(EncoderAttachRequest {
+    let answer = backend.apply_video_probe_command(VideoProbeCommand::AttachEncoder(EncoderAttachRequest {
         surface: fake_surface(journal, surface_id),
         expected: spec.encoder_format(),
         starts_at,
         file_orientation: spec.orientation_hint().unwrap_or_default(),
-    }))
+    }));
+    settle_attach(backend, answer)
+}
+
+/// Доводит принятое подключение кодера до итога: пробуждения потока (`run_video_steps`) опрашивают служебный поток и
+/// устанавливают готовый приёмник. Ответ, который уже итог, возвращается как есть. Не дольше 10 с.
+pub fn settle_attach(backend: &mut VulkanDisplayBackend, answer: VideoProbeCommandOutcome) -> VideoProbeCommandOutcome {
+    if answer != VideoProbeCommandOutcome::AttachInFlight {
+        return answer;
+    }
+    for _ in 0..10_000 {
+        let now = render_loop::thread::MonotonicTimer::now(&render_loop::thread::SystemMonotonicTimer)
+            .expect("монотонные часы читаются");
+        backend.run_video_steps(now);
+        if let Some(record) = backend
+            .drain_finished_video_probe_commands()
+            .into_iter()
+            .find(|record| record.kind == render_loop::viewfinder::VideoProbeCommandKind::AttachEncoder)
+        {
+            return record.outcome;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("подключение кодера не завершилось за 10 с");
 }
 
 /// Стоп с границей `ends_at` и снятие взвода (как старый `Detach` приложения). Снятие идёт по частям на пробуждениях
@@ -305,6 +331,10 @@ impl VideoProbeSinkBackend for RecordingSink {
             log.presented.push((present_id, sensor_timestamp_ns));
         }
         result
+    }
+
+    fn build_stages(&self) -> Option<render_loop::path_timing::EncoderTargetBuildStages> {
+        self.real.as_ref().map(|target| target.info().attach_timings.into())
     }
 
     fn mark_acquire_tainted(&mut self) {

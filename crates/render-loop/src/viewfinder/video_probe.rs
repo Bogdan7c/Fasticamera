@@ -302,6 +302,12 @@ pub enum VideoProbeCommandOutcome {
     Unsupported,
     /// Подключение невозможно на текущем состоянии (напр. нет surface показа) или отклонено swapchain.
     Rejected { reason: String },
+    /// `AttachEncoder` принят: цель кодера строится на служебном потоке, а поток рендера всё это время показывает
+    /// видоискатель. Это НЕ итог: настоящий итог (`Applied`, `Rejected` с причиной сбоя цели или [`Self::AttachCancelled`])
+    /// придёт отдельной записью, см. [`VideoProbeCommandLog::attach_completions`]. В журнал команд не пишется.
+    AttachInFlight,
+    /// Подключение кодера отменено до готовности цели (стоп, снятие взвода): кодера нет, готовая цель отпущена.
+    AttachCancelled,
     /// Кодер ждал другой формат, чем взведён: перенастройки нет, кодер не подключён.
     SpecMismatch(VideoSpecMismatch),
 }
@@ -330,24 +336,42 @@ pub struct VideoProbeCommandLog {
     /// задание», а не «фото готово»: итог придёт позже в канал запроса. Нужен диагностике: «команда не дошла» и
     /// «принята, но не завершилась» на телефоне выглядят одинаково молча.
     pub last_capture_still: Option<VideoProbeCommandOutcome>,
+    /// Сколько подключений кодера дошло до итога (`Applied`, отказ или отмена). Подключение занимает сотни
+    /// миллисекунд, и за это время рендер успевает ответить на другие команды, затирающие `last`: поэтому итог
+    /// подключения живёт в собственном поле, и ждущий его не путает чужой ответ с ответом на `AttachEncoder`.
+    pub attach_completions: u64,
+    /// Итог ПОСЛЕДНЕГО завершившегося подключения кодера (`None` — ещё ни одного).
+    pub last_attach_encoder: Option<VideoProbeCommandOutcome>,
 }
 
 impl VideoProbeCommandLog {
-    /// Учитывает итог выполненной команды видеопробы.
+    /// Учитывает итог выполненной команды видеопробы. [`VideoProbeCommandOutcome::AttachInFlight`] — не итог, а
+    /// «принято, идёт»: он в журнал не попадает (иначе ожидающий подтверждения принял бы его за исполнение команды).
     pub fn note(&mut self, kind: VideoProbeCommandKind, outcome: VideoProbeCommandOutcome) {
+        if outcome == VideoProbeCommandOutcome::AttachInFlight {
+            return;
+        }
         match &outcome {
             VideoProbeCommandOutcome::Applied => self.applied += 1,
             VideoProbeCommandOutcome::DeferredWhileRecording => self.deferred_while_recording += 1,
             VideoProbeCommandOutcome::AlreadyAttached => self.already_attached += 1,
             VideoProbeCommandOutcome::NothingToDetach => self.nothing_to_detach += 1,
-            VideoProbeCommandOutcome::Rejected { .. } | VideoProbeCommandOutcome::SpecMismatch(_) => {
+            VideoProbeCommandOutcome::Rejected { .. }
+            | VideoProbeCommandOutcome::SpecMismatch(_)
+            | VideoProbeCommandOutcome::AttachCancelled => {
                 self.rejected += 1;
             }
             VideoProbeCommandOutcome::Unsupported => self.unsupported += 1,
             VideoProbeCommandOutcome::EncoderLost(_) => self.encoder_lost += 1,
+            // Отсечён в начале функции.
+            VideoProbeCommandOutcome::AttachInFlight => {}
         }
         if kind == VideoProbeCommandKind::CaptureVideoStill {
             self.last_capture_still = Some(outcome.clone());
+        }
+        if kind == VideoProbeCommandKind::AttachEncoder {
+            self.attach_completions += 1;
+            self.last_attach_encoder = Some(outcome.clone());
         }
         self.last = Some(VideoProbeCommandRecord { kind, outcome });
     }
@@ -554,5 +578,45 @@ mod command_log_tests {
             VideoProbeCommandOutcome::Applied,
         );
         assert_eq!(log.last_capture_still, Some(VideoProbeCommandOutcome::Applied));
+    }
+
+    /// Итог подключения кодера живёт в собственном поле: чужие команды за время подключения его не затирают, а
+    /// «принято, идёт» в журнал вообще не пишется.
+    #[test]
+    fn an_attach_outcome_is_kept_apart_from_other_commands_and_in_flight_is_not_logged() {
+        let mut log = VideoProbeCommandLog::default();
+        log.note(
+            VideoProbeCommandKind::AttachEncoder,
+            VideoProbeCommandOutcome::AttachInFlight,
+        );
+        assert_eq!(log.attach_completions, 0, "«идёт» не итог");
+        assert_eq!(log.last, None, "«идёт» не запись журнала");
+
+        // За время подключения рендер ответил на другую команду: `last` занят ею.
+        log.note(VideoProbeCommandKind::SetViewAssist, VideoProbeCommandOutcome::Applied);
+        log.note(VideoProbeCommandKind::AttachEncoder, VideoProbeCommandOutcome::Applied);
+        log.note(VideoProbeCommandKind::SetViewAssist, VideoProbeCommandOutcome::Applied);
+
+        assert_eq!(log.attach_completions, 1);
+        assert_eq!(log.last_attach_encoder, Some(VideoProbeCommandOutcome::Applied));
+        assert_eq!(
+            log.last.as_ref().map(|record| record.kind),
+            Some(VideoProbeCommandKind::SetViewAssist),
+            "`last` по-прежнему показывает последнюю команду"
+        );
+        assert_eq!(log.applied, 3);
+    }
+
+    /// Отмена подключения считается обработанной командой (ждущий итога не висит до срока), но отличима от успеха.
+    #[test]
+    fn a_cancelled_attach_counts_as_handled_and_is_distinct_from_success() {
+        let mut log = VideoProbeCommandLog::default();
+        log.note(
+            VideoProbeCommandKind::AttachEncoder,
+            VideoProbeCommandOutcome::AttachCancelled,
+        );
+        assert_eq!(log.rejected, 1);
+        assert_eq!(log.attach_completions, 1);
+        assert_eq!(log.last_attach_encoder, Some(VideoProbeCommandOutcome::AttachCancelled));
     }
 }

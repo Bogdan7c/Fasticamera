@@ -28,7 +28,9 @@ use crate::lens_flip_rig::{
     BACK_SIZE, BullseyeImporter, DISPLAY_SIZE, ENCODER_EXTENT, offer_with_noise, passport_for, render_config, timing_at,
 };
 use crate::support::{Journal, fake_surface};
-use crate::video_path_rig::{RenderWithVideoSteps as _, START_AT_ANY_FRAME, arm_spec, disarm_and_settle};
+use crate::video_path_rig::{
+    RenderWithVideoSteps as _, START_AT_ANY_FRAME, arm_spec, disarm_and_settle, settle_attach,
+};
 use crate::viewfinder_rig::{GRAY_TS, MANUAL_KELVIN, Returned};
 use crate::vulkan_support::{
     assert_no_validation_errors, assert_presented_or_skipped, headless_camera_backend_with_white_or_skip, held_white,
@@ -149,12 +151,14 @@ impl Bench {
         file_orientation: VideoOrientationHint,
     ) -> VideoProbeCommandOutcome {
         let surface = fake_surface(&self.journal, 11);
-        self.command(VideoProbeCommand::AttachEncoder(EncoderAttachRequest {
+        let answer = self.command(VideoProbeCommand::AttachEncoder(EncoderAttachRequest {
             surface,
             expected: spec.encoder_format(),
             starts_at: START_AT_ANY_FRAME,
             file_orientation,
-        }))
+        }));
+        // Цель строится на служебном потоке: стенд доводит подключение до итога пробуждениями потока.
+        settle_attach(&mut self.backend, answer)
     }
 
     /// Штатный стоп: граница на последнем снятом кадре, хвост look-ahead дописывают следующие кадры камеры.

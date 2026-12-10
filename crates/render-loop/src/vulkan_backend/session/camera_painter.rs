@@ -13,6 +13,7 @@ use crate::vulkan_backend::camera::{
 use crate::vulkan_backend::config::VulkanBackendConfig;
 
 use super::CameraAttach;
+use crate::vulkan_backend::camera::video_path::encoder_attach::{AttachRequestFacts, EncoderSinkBuild};
 use crate::vulkan_backend::camera::video_path::memory::{RememberedCommand, VideoPathMemory};
 use crate::vulkan_backend::camera::video_path::step_ring::SlotPlan;
 use crate::vulkan_backend::camera::video_path::switches::VideoPathSwitches;
@@ -112,6 +113,7 @@ pub(super) fn create_camera_painter(
     session.attach_active_warp_slot(active_warp_slot);
     // Пульт потока (если он уже выдан): шаги видео и кадры экрана будят поток событием «GPU закончил».
     if let Some(wake) = camera.feed.render_wake.clone() {
+        session.set_encoder_attach_wake(wake.clone());
         session.attach_render_wake(wake);
     }
     // Взвод и `View Assist` переживают пересоздание рисовальщика: новая сессия получает их заново.
@@ -152,25 +154,36 @@ impl super::AttachedDisplay {
             VideoProbeCommand::Arm(spec) => session.arm_video_path(&chain.target, pipelines, spec),
             VideoProbeCommand::Disarm => session.disarm_video_path(now),
             VideoProbeCommand::AttachEncoder(request) => {
+                let command_received_at = std::time::Instant::now();
                 let spec = match session.check_encoder_request(&request) {
                     Ok(spec) => spec,
                     Err(outcome) => return outcome,
                 };
                 let (presentation, held_surface) = mode.wrap_window(request.surface);
-                match crate::vulkan_backend::camera::VulkanVideoEncoderSink::attach(
-                    &self.context,
-                    presentation,
-                    held_surface,
-                    spec.target_extent,
-                    spec.color_mode,
-                    session.video_encoder_lanes(),
-                    session.encoder_surface_policy(),
-                ) {
-                    Ok(sink) => {
-                        session.attach_video_encoder(pipelines, sink, request.starts_at, request.file_orientation)
-                    }
-                    Err(outcome) => outcome,
-                }
+                // Цель строится на служебном потоке (swapchain 4K — сотни миллисекунд): поток рендера в это время
+                // показывает видоискатель. Готовый приёмник устанавливает `poll_encoder_attach` на пробуждении.
+                let context = self.context.clone();
+                let lanes = session.video_encoder_lanes();
+                let surface_policy = session.encoder_surface_policy();
+                let build: EncoderSinkBuild = Box::new(move || {
+                    crate::vulkan_backend::camera::VulkanVideoEncoderSink::attach(
+                        &context,
+                        presentation,
+                        held_surface,
+                        spec.target_extent,
+                        spec.color_mode,
+                        lanes,
+                        surface_policy,
+                    )
+                });
+                session.begin_encoder_attach(
+                    build,
+                    AttachRequestFacts {
+                        starts_at: request.starts_at,
+                        file_orientation: request.file_orientation,
+                    },
+                    command_received_at,
+                )
             }
             VideoProbeCommand::DetachEncoder { ends_at } => session.detach_video_encoder(ends_at, now),
             VideoProbeCommand::Pause { at } => session.pause_video_encoder(at),
@@ -223,6 +236,7 @@ impl super::AttachedDisplay {
         if let Some(chain) = self.chain.as_mut()
             && let super::Painter::Camera { session, .. } = &mut chain.painter
         {
+            session.set_encoder_attach_wake(wake.clone());
             session.attach_render_wake(wake);
         }
     }
@@ -236,8 +250,21 @@ impl super::AttachedDisplay {
         if let Some(chain) = self.chain.as_mut()
             && let super::Painter::Camera { pipelines, session } = &mut chain.painter
         {
+            // Готовый приёмник кодера (построен на служебном потоке) устанавливается до шагов: первый же кадр после
+            // установки идёт уже в файл.
+            session.poll_encoder_attach(pipelines);
             session.run_video_steps(pipelines, now);
             session.progress_video_teardown(&chain.target, pipelines);
+        }
+    }
+
+    /// Итоги команд видеопути, завершившихся после ответа (подключение кодера на служебном потоке).
+    pub(in crate::vulkan_backend) fn drain_finished_video_commands(
+        &mut self,
+    ) -> Vec<crate::viewfinder::VideoProbeCommandRecord> {
+        match self.chain.as_mut().map(|chain| &mut chain.painter) {
+            Some(super::Painter::Camera { session, .. }) => session.drain_finished_video_commands(),
+            _ => Vec::new(),
         }
     }
 
@@ -266,6 +293,39 @@ impl super::AttachedDisplay {
             };
         }
         session.attach_video_encoder(pipelines, sink, starts_at, file_orientation)
+    }
+
+    /// Запускает подключение кодера на служебном потоке с подставным построением приёмника (вместо настоящей
+    /// `Surface`): тот же путь, что у `AttachEncoder` (проверка запроса, служебный поток, опрос и установка на
+    /// пробуждении), без создания swapchain. Ответ — `AttachInFlight` или отказ запроса.
+    #[cfg(feature = "test-support")]
+    pub(in crate::vulkan_backend) fn begin_encoder_attach_for_test(
+        &mut self,
+        build: EncoderSinkBuild,
+        starts_at: crate::viewfinder::RecordBoundary,
+        file_orientation: video_stabilization::VideoOrientationHint,
+    ) -> crate::viewfinder::VideoProbeCommandOutcome {
+        let Some(chain) = self.chain.as_mut() else {
+            return crate::viewfinder::VideoProbeCommandOutcome::Rejected {
+                reason: "цепочка показа не присоединена".to_owned(),
+            };
+        };
+        let super::Painter::Camera { session, .. } = &mut chain.painter else {
+            return crate::viewfinder::VideoProbeCommandOutcome::Unsupported;
+        };
+        if session.armed_video_spec().is_none() {
+            return crate::viewfinder::VideoProbeCommandOutcome::Rejected {
+                reason: "видеопуть не взведён: сначала Arm".to_owned(),
+            };
+        }
+        session.begin_encoder_attach(
+            build,
+            AttachRequestFacts {
+                starts_at,
+                file_orientation,
+            },
+            std::time::Instant::now(),
+        )
     }
 
     /// Читает выход единого видео-ISP `16b` (`VideoOutputImage`) для тестовой проверки паритета.
@@ -302,6 +362,27 @@ impl crate::vulkan_backend::VulkanDisplayBackend {
             };
         };
         display.attach_video_encoder_sink_for_test(sink, starts_at, file_orientation)
+    }
+
+    /// Запускает подключение кодера на служебном потоке с подставным построением приёмника (см. боевой путь
+    /// `AttachEncoder`): `build` выполняется на служебном потоке, готовый приёмник устанавливается на ближайшем
+    /// пробуждении потока (`run_video_steps`). Итог придёт в `drain_finished_video_probe_commands`.
+    pub fn begin_encoder_attach_for_test(
+        &mut self,
+        build: impl FnOnce() -> Result<
+            Box<dyn crate::vulkan_backend::camera::VideoProbeSinkBackend>,
+            crate::viewfinder::VideoProbeCommandOutcome,
+        > + Send
+        + 'static,
+        starts_at: crate::viewfinder::RecordBoundary,
+        file_orientation: video_stabilization::VideoOrientationHint,
+    ) -> crate::viewfinder::VideoProbeCommandOutcome {
+        let Some(display) = self.attached.as_mut() else {
+            return crate::viewfinder::VideoProbeCommandOutcome::Rejected {
+                reason: "surface показа не присоединена".to_owned(),
+            };
+        };
+        display.begin_encoder_attach_for_test(Box::new(build), starts_at, file_orientation)
     }
 
     /// Режим `View Assist`, которым компонуется экран текущей surface (`None` — нет рисовальщика камеры).

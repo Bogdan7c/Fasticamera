@@ -111,6 +111,11 @@ pub trait VideoProbeSinkBackend: Send {
     fn surface_facts(&self) -> Option<crate::path_timing::EncoderSurfaceFacts> {
         None
     }
+    /// Сколько заняли стадии построения цели (для замера подключения кодера). Тестовые приёмники без настоящей
+    /// поверхности отвечают `None`.
+    fn build_stages(&self) -> Option<crate::path_timing::EncoderTargetBuildStages> {
+        None
+    }
 }
 
 /// Накопительная диагностика видеопробы (живёт внутри `ViewfinderStats`, поэтому переживает `Detach`).
