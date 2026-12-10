@@ -78,7 +78,9 @@ impl SettingsPhone {
                     self.obs.screen.state.settings_open = !self.pages.is_empty();
                 }
                 ScreenAction::SettingChangeRequested(change) => {
-                    if let SettingChange::VideoDefault(VideoQuickChoice::Stabilization(mode)) = &change {
+                    if let SettingChange::VideoDefault(VideoQuickChoice::Stabilization(mode))
+                    | SettingChange::VideoQuick(VideoQuickChoice::Stabilization(mode)) = &change
+                    {
                         self.obs.ui.as_mut().expect("ui").live.stabilization.mode = *mode;
                     }
                     self.changes_sent.push(change);
@@ -114,9 +116,15 @@ fn each_stabilization_mode_is_chosen_by_its_own_row_and_by_no_other() {
         let poll = phone.run(&mut step);
 
         assert!(matches!(poll, Poll::Done(_)), "{mode:?}: {poll:?}");
+        // `Horizon` страница умолчаний не предлагает при формате по умолчанию (4K60): его выбирает карточка экрана VIDEO,
+        // то есть живое значение; остальные режимы — строки страницы `Settings → Video`.
+        let expected = match mode {
+            StabilizationMode::Horizon => SettingChange::VideoQuick(VideoQuickChoice::Stabilization(mode)),
+            _ => SettingChange::VideoDefault(VideoQuickChoice::Stabilization(mode)),
+        };
         assert_eq!(
             phone.changes_sent,
-            [SettingChange::VideoDefault(VideoQuickChoice::Stabilization(mode))],
+            [expected],
             "{mode:?}: должна уйти ровно одна смена, ровно этого режима"
         );
         assert_eq!(phone.obs.ui.as_ref().expect("ui").live.stabilization.mode, mode);

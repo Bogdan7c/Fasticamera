@@ -1,7 +1,9 @@
 //! Сценарий приёмки сессии 07 (`video-stab-probe` и `video-stab-handheld`):
 //! проверяет живую GPU-стабилизацию в `VideoFastIsp`, `look-ahead = 3` с `flush()` на `Detach`,
 //! режим считывания `4:3@60`, переключение `OIS = ON (HybridWithOis)` vs `OIS = OFF (PureGyro)`,
-//! `4K Horizon Leveling` (`FixedScale 1.32×`, ±31°) и `1080p60 360° Horizon Lock`.
+//! `4K30 Horizon Leveling` (`FixedScale 1.32×`, ±31°) и `1080p60 360° Horizon Lock`. `Horizon` в 4K доступен только
+//! до 30 к/с (решение владельца 10.12.2026), поэтому клип 4K Leveling идёт на 4K30: разовый взвод записи сам
+//! переводит камеру на частоту профиля (`arming_plan`: `frame_rate = capture_fps`).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -694,12 +696,13 @@ fn build_stab_jobs(kind: VideoStabRunKind) -> Vec<StabClipJob> {
     };
     let make = |label: &'static str,
                 res: VideoResolution,
+                fps: VideoFps,
                 stabilization: StabilizationMode,
                 ois_mode: OisCompensationMode,
                 handheld_prompt: (&'static str, &'static str)| {
         let req = VideoProfileRequest {
             resolution: res,
-            fps: VideoFps::Fps60,
+            fps,
             codec: VideoCodec::Hevc,
             color: VideoColorProfile::Sdr8Rec709,
             stabilization,
@@ -717,6 +720,7 @@ fn build_stab_jobs(kind: VideoStabRunKind) -> Vec<StabClipJob> {
         make(
             "off_4k60",
             VideoResolution::Uhd4K,
+            VideoFps::Fps60,
             StabilizationMode::Off,
             OisCompensationMode::HybridWithOis,
             ("ШАГ 1/5: СТАБ ВЫКЛ (4K60)", "Пройдитесь обычным шагом (~7 с)"),
@@ -724,6 +728,7 @@ fn build_stab_jobs(kind: VideoStabRunKind) -> Vec<StabClipJob> {
         make(
             "action_4k60_ois_on",
             VideoResolution::Uhd4K,
+            VideoFps::Fps60,
             StabilizationMode::Action,
             OisCompensationMode::HybridWithOis,
             ("ШАГ 2/5: ACTION + OIS ON", "Пройдитесь с тем же темпом (~7 с)"),
@@ -731,20 +736,24 @@ fn build_stab_jobs(kind: VideoStabRunKind) -> Vec<StabClipJob> {
         make(
             "action_4k60_ois_off",
             VideoResolution::Uhd4K,
+            VideoFps::Fps60,
             StabilizationMode::Action,
             OisCompensationMode::PureGyro,
             ("ШАГ 3/5: ACTION + OIS OFF", "Пройдитесь с тем же темпом (~7 с)"),
         ),
         make(
-            "horizon_4k60",
+            // `Horizon` в 4K выше 30 к/с недоступен (решение владельца 10.12.2026): 4K Leveling проверяем на 4K30.
+            "horizon_4k30",
             VideoResolution::Uhd4K,
+            VideoFps::Fps30,
             StabilizationMode::Horizon,
             OisCompensationMode::HybridWithOis,
-            ("ШАГ 4/5: 4K HORIZON LEVELING", "Наклоните телефон на ±25°"),
+            ("ШАГ 4/5: 4K30 HORIZON LEVELING", "Наклоните телефон на ±25°"),
         ),
         make(
             "horizon360_1080p60",
             VideoResolution::P1080,
+            VideoFps::Fps60,
             StabilizationMode::Horizon,
             OisCompensationMode::HybridWithOis,
             ("ШАГ 5/5: 1080p 360° LOCK", "Покрутите телефон на 45–90° вдоль оси"),

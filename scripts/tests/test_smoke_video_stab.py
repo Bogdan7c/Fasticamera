@@ -29,7 +29,7 @@ def _clean_report() -> dict:
                 "off_4k60:off:tail_timeout=0:deg=0:4000000",
                 "action_4k60_ois_on:action:tail_timeout=0:deg=0:4100000",
                 "action_4k60_ois_off:action:tail_timeout=0:deg=0:4100000",
-                "horizon_4k60:horizon:tail_timeout=0:deg=0:4200000",
+                "horizon_4k30:horizon:tail_timeout=0:deg=0:4200000",
                 "horizon360_1080p60:horizon:tail_timeout=0:deg=0:2200000",
             ],
             "violations": [],

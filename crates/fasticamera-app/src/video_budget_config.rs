@@ -12,7 +12,10 @@ use std::time::Duration;
 
 use render_loop::viewfinder::{GpuWorkSuppression, SuppressibleGpuWork};
 use serde::{Deserialize, Serialize};
-use video_contract::{StabilizationMode, VideoColorProfile, VideoFps, VideoResolution};
+use video_contract::{
+    StabilizationMode, StabilizationUnavailable, VideoColorProfile, VideoFps, VideoResolution,
+    stabilization_availability,
+};
 
 /// Короче записи нет смысла: у сводок p95/p99 должно набраться хотя бы ~100 кадров при 60 к/с.
 pub const MIN_DURATION_MS: u64 = 2_000;
@@ -240,6 +243,17 @@ pub enum VideoBudgetPlanError {
         "video_budget: flip_front вместе с dual_cam = true не поддержан: в Dual-Cam задняя и фронтальная уже работают вместе"
     )]
     FlipFrontWithDualCam,
+    /// Правило владельца 10.12.2026: `Horizon` в 4K доступен только до 30 к/с. Сценарий нажимает строки настоящих
+    /// страниц, а страница такую строку не предлагает, поэтому подменять режим молча нельзя: план отвергается.
+    #[error(
+        "video_budget.stabilization = \"horizon\" при resolution = {resolution:?} и fps = {fps:?}: {reason:?}. Horizon в 4K \
+         доступен только до 30 к/с. Выберите fps = 24 или 30, либо resolution = \"1080p\"/\"720p\", либо другую стабилизацию"
+    )]
+    StabilizationUnavailableForFormat {
+        resolution: VideoResolution,
+        fps: VideoFps,
+        reason: StabilizationUnavailable,
+    },
 }
 
 impl VideoBudgetPlan {
@@ -273,6 +287,18 @@ impl VideoBudgetPlan {
         }
         if self.dual_cam && self.actions.contains(&BudgetAction::FlipFront) {
             return Err(VideoBudgetPlanError::FlipFrontWithDualCam);
+        }
+        // Формат и режим стабилизации плана обязаны быть совместимы по общему правилу видео (`video-contract`).
+        let resolution = self.resolution.to_contract();
+        let fps = self.fps.to_contract();
+        if let Some(reason) =
+            stabilization_availability(self.stabilization.to_contract(), resolution, fps).unavailable_reason()
+        {
+            return Err(VideoBudgetPlanError::StabilizationUnavailableForFormat {
+                resolution,
+                fps,
+                reason,
+            });
         }
         Ok(())
     }

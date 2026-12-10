@@ -26,7 +26,7 @@
 # {"resolution":"720p"|"1080p"|"4k","fps":24|30|50|60,"color":"sdr"|"hlg"|"log","stabilization":"off"|"standard"|"action"|"horizon",
 # "duration_ms":60000,"actions":["pause_resume","still","zoom","flip_front"],"dual_cam":false,"camera_screen":"keep_running",
 # "gpu_work_suppression":["color_scopes","ui_overlay_drawing","viewfinder_denoise","screen_presentation"],"gpu_budget_fraction":0.7,
-# "acceptance":"measure_only"|"enforce"}. Без плана — 4K60 SDR standard, 60 с, measure_only. Отчёт: время по стадиям, потери за запись,
+# "acceptance":"measure_only"|"enforce"}. "horizon" в 4K только при fps 24 или 30 (решение 10.12.2026), иначе приложение отвергает план при старте. Без плана — 4K60 SDR standard, 60 с, measure_only. Отчёт: время по стадиям, потери за запись,
 # бюджет GPU; ПК считает частоту файла по меткам пакетов ffprobe и печатает ОДНУ строку VIDEO_BUDGET_ROW {json} (в конце вывода, и у
 # проваленного прогона тоже). enforce: частота файла не ниже 99 % плана, 0 пропавших кадров, 0 потерянных кадров, GPU в бюджете.
 # --keep-captures оставляет файл на телефоне. Пример: scripts/device-smoke.sh --variant release --video-budget-plan '{"duration_ms":60000}' video-budget

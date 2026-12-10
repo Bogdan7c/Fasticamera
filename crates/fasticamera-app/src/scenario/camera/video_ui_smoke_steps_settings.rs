@@ -72,6 +72,9 @@ enum Op {
     BackTo(SettingsPage),
     /// Выйти из настроек в камеру: страница закрыта, камера живая.
     CloseAll,
+    /// Выбрать стабилизацию в живых настройках так, как это делает карточка меню на экране VIDEO (то же
+    /// `SettingChange::VideoQuick`); подтверждение — живые настройки приняли режим.
+    RequestLiveStabilization(StabilizationMode),
 }
 
 /// Исполнитель сценария по страницам настроек.
@@ -199,6 +202,13 @@ impl SettingsDriver {
     /// Выбор стабилизации `mode` на странице `Settings → Video › Stabilization`. Те же строки страниц, что нажимает
     /// владелец: подсунуть значение мимо страницы нельзя.
     pub fn stabilization(mode: StabilizationMode) -> Self {
+        // `Horizon` в 4K доступен только до 30 к/с (решение владельца 10.12.2026), и доступность считается по формату
+        // той группы, которую меняют: страница `Settings → Video` правит УМОЛЧАНИЯ (у них формат по умолчанию, 4K60 —
+        // строки `Horizon` там нет), а запись идёт по ЖИВОМУ формату, который сценарий уже выставил поповером формата.
+        // Поэтому `Horizon` выбирается карточкой стабилизации экрана VIDEO, то есть живым значением.
+        if mode == StabilizationMode::Horizon {
+            return Self::new(vec![Op::RequestLiveStabilization(mode)]);
+        }
         // Выбор и подтверждение — функции без захвата (`fn`), поэтому по режиму они выбираются явно.
         let (choose, accepted): (ChangeMatcher, VideoMatcher) = match mode {
             StabilizationMode::Off => (
@@ -269,6 +279,7 @@ impl SettingsDriver {
             Op::OpenSettings => obs.screen.state.settings_open && page == Some(SettingsPage::Main),
             Op::Tap(_, Goal::Page(wanted)) => page == Some(wanted),
             Op::Tap(_, Goal::Live(accepted)) => accepted(&ui.live),
+            Op::RequestLiveStabilization(mode) => ui.live.stabilization.mode == mode,
             Op::BackTo(wanted) => page == Some(wanted),
             Op::CloseAll => {
                 !obs.screen.state.settings_open && obs.screen.presence == CameraPresence::Live && obs.shows_live
@@ -305,6 +316,12 @@ impl SettingsDriver {
                     .tap_action()
                     .ok_or_else(|| format!("строка страницы {page:?} не нажимается: {:?}", offer.intent))?;
                 cmds.actions.push(action);
+            }
+            Op::RequestLiveStabilization(mode) => {
+                cmds.actions
+                    .push(ScreenAction::SettingChangeRequested(SettingChange::VideoQuick(
+                        VideoQuickChoice::Stabilization(mode),
+                    )))
             }
             Op::BackTo(_) | Op::CloseAll => cmds.actions.push(ScreenAction::SettingsBackRequested),
         }

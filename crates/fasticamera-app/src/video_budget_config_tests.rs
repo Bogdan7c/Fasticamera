@@ -224,3 +224,57 @@ fn flip_front_cannot_be_combined_with_dual_cam() {
         Ok(())
     );
 }
+
+#[test]
+fn horizon_in_4k_above_30_fps_is_refused_naming_the_way_out_and_never_swapped_silently() {
+    for fps in [BudgetFps::Fps50, BudgetFps::Fps60] {
+        let result = plan_with(|plan| {
+            plan.resolution = BudgetResolution::Uhd4K;
+            plan.fps = fps;
+            plan.stabilization = BudgetStabilization::Horizon;
+        });
+        assert_eq!(
+            result,
+            Err(VideoBudgetPlanError::StabilizationUnavailableForFormat {
+                resolution: VideoResolution::Uhd4K,
+                fps: fps.to_contract(),
+                reason: StabilizationUnavailable::HorizonNeeds30FpsOrLessIn4K,
+            }),
+            "4K {fps:?} + horizon"
+        );
+    }
+    let message = plan_with(|plan| plan.stabilization = BudgetStabilization::Horizon)
+        .expect_err("4K60 по умолчанию + horizon")
+        .to_string();
+    assert!(
+        message.contains("video_budget.stabilization") && message.contains("1080p") && message.contains("30"),
+        "ошибка называет поле и выход: {message}"
+    );
+}
+
+#[test]
+fn horizon_stays_valid_where_the_rule_allows_it_and_other_modes_stay_valid_in_4k60() {
+    for (resolution, fps) in [
+        (BudgetResolution::Uhd4K, BudgetFps::Fps24),
+        (BudgetResolution::Uhd4K, BudgetFps::Fps30),
+        (BudgetResolution::P1080, BudgetFps::Fps60),
+        (BudgetResolution::P720, BudgetFps::Fps60),
+    ] {
+        assert_eq!(
+            plan_with(|plan| {
+                plan.resolution = resolution;
+                plan.fps = fps;
+                plan.stabilization = BudgetStabilization::Horizon;
+            }),
+            Ok(()),
+            "{resolution:?} {fps:?} + horizon"
+        );
+    }
+    for stabilization in [
+        BudgetStabilization::Off,
+        BudgetStabilization::Standard,
+        BudgetStabilization::Action,
+    ] {
+        assert_eq!(plan_with(|plan| plan.stabilization = stabilization), Ok(()));
+    }
+}
