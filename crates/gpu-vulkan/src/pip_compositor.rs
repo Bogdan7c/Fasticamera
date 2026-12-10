@@ -14,7 +14,7 @@ use crate::context::GpuContext;
 use crate::error::{GpuError, run_step};
 use crate::host_buffer::{HostBuffer, HostBufferUsage};
 use crate::live_objects::{OwnedPipeline, OwnedPipelineLayout};
-use crate::raw_mosaic_preview::create_pipeline;
+use crate::raw_mosaic_preview::{ColorBlend, create_pipeline, create_pipeline_with_blend};
 use crate::shaders::blobs;
 use crate::source_window::SourceWindow;
 use crate::storage_image::SampledImageView;
@@ -95,6 +95,8 @@ pub struct PipCompositeRequest {
 /// Порядок полей = порядок уничтожения: пайплайн → layout → наборы → uniform-буферы.
 pub struct PipCompositor {
     pipeline: OwnedPipeline,
+    /// Вариант «только карточка поверх готового кадра» (предумноженное смешивание, цель загружается).
+    card_over_pipeline: OwnedPipeline,
     pipeline_layout: OwnedPipelineLayout,
     descriptors: DescriptorRing,
     uniforms: Vec<HostBuffer>,
@@ -146,8 +148,19 @@ impl PipCompositor {
             &pipeline_layout,
             "vkCreateGraphicsPipelines(PiP-компоновщик)",
         )?;
+        // Карточка поверх кадра, который прямой записью уже лежит в цели: тот же layout и uniform, другой фрагментный
+        // шейдер и смешивание «поверх». Собирается здесь же, чтобы на пути кадра пайплайны не компилировались.
+        let card_over_pipeline = create_pipeline_with_blend(
+            context,
+            target_format,
+            blobs::IMAGE_COMPOSITOR_PIP_CARD_OVER_FRAG,
+            &pipeline_layout,
+            ColorBlend::PremultipliedOver,
+            "vkCreateGraphicsPipelines(PiP-карточка поверх кадра)",
+        )?;
         Ok(Self {
             pipeline,
+            card_over_pipeline,
             pipeline_layout,
             descriptors,
             uniforms,
@@ -165,12 +178,41 @@ impl PipCompositor {
         self.descriptors.release_after_fence(frame_slot)
     }
 
+    /// Записывает ТОЛЬКО карточку PiP (скругление, рамка, тень) поверх содержимого цели, которое там уже лежит
+    /// (основной кадр записан раньше, например прямой записью ISP). Цель в `COLOR_ATTACHMENT_OPTIMAL`, содержимое
+    /// сохраняется (`loadOp = LOAD`), рисуется только прямоугольник карточки с тенью. Результат равен
+    /// [`Self::record`] с тем же основным слоем в пределах округления смешивания (слой `base` запроса не читается, но
+    /// должен быть валиден: берите картинку окошка).
+    pub fn record_card_over(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        target: PatternTarget,
+        request: &PipCompositeRequest,
+    ) -> Result<(), GpuError> {
+        let area = card_over_area(target.extent, &request.pip_card);
+        if area.extent.width == 0 || area.extent.height == 0 {
+            // Карточка целиком вне цели: рисовать нечего (пустая область рендера недопустима).
+            return Ok(());
+        }
+        self.record_with(command_buffer, target, request, CardPass::OverExisting(area))
+    }
+
     /// Записывает проход композиции PiP в `command_buffer` для цели `target`.
     pub fn record(
         &mut self,
         command_buffer: vk::CommandBuffer,
         target: PatternTarget,
         request: &PipCompositeRequest,
+    ) -> Result<(), GpuError> {
+        self.record_with(command_buffer, target, request, CardPass::WholeFrame)
+    }
+
+    fn record_with(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        target: PatternTarget,
+        request: &PipCompositeRequest,
+        pass: CardPass,
     ) -> Result<(), GpuError> {
         request.base.window.validate_within(request.base.image.extent)?;
         request.pip.window.validate_within(request.pip.image.extent)?;
@@ -212,8 +254,12 @@ impl PipCompositor {
         // SAFETY: командный буфер открыт вне рендеринга, цель в COLOR_ATTACHMENT_OPTIMAL,
         // пайплайн/layout/набор принадлежат self.
         unsafe {
-            begin_rendering(device, command_buffer, target, request.background);
-            device.cmd_bind_pipeline(command_buffer, vk::PipelineBindPoint::GRAPHICS, self.pipeline.handle());
+            begin_rendering(device, command_buffer, target, request.background, pass);
+            let pipeline = match pass {
+                CardPass::WholeFrame => self.pipeline.handle(),
+                CardPass::OverExisting(_) => self.card_over_pipeline.handle(),
+            };
+            device.cmd_bind_pipeline(command_buffer, vk::PipelineBindPoint::GRAPHICS, pipeline);
             device.cmd_bind_descriptor_sets(
                 command_buffer,
                 vk::PipelineBindPoint::GRAPHICS,
@@ -226,6 +272,41 @@ impl PipCompositor {
             device.cmd_end_rendering(command_buffer);
         }
         Ok(())
+    }
+}
+
+/// Какой проход PiP записывается.
+#[derive(Debug, Clone, Copy)]
+enum CardPass {
+    /// Весь кадр: очистка цели, основной слой и карточка (однопроходный вариант).
+    WholeFrame,
+    /// Только карточка поверх готового содержимого цели; `area` — рисуемый прямоугольник (карточка и её тень).
+    OverExisting(vk::Rect2D),
+}
+
+/// Прямоугольник цели, который затрагивает карточка вместе с мягкой тенью (с запасом в пиксель на сглаживание кромки),
+/// обрезанный по цели. Остальные пиксели цели карточка не меняет.
+fn card_over_area(target: vk::Extent2D, style: &PipCardStyle) -> vk::Rect2D {
+    let shadow_reach = if style.shadow_alpha > 0.0 {
+        style.shadow_spread_px.max(1.0) + style.shadow_offset_px[0].abs().max(style.shadow_offset_px[1].abs())
+    } else {
+        0.0
+    };
+    // 1,5 пикселя шейдерной кромки + 1 запасной: граница прямоугольника не режет сглаженный край.
+    let margin = (shadow_reach + 2.5).ceil() as i64;
+    let left = (i64::from(style.rect.x) - margin).max(0);
+    let top = (i64::from(style.rect.y) - margin).max(0);
+    let right = (i64::from(style.rect.x) + i64::from(style.rect.width) + margin).min(i64::from(target.width));
+    let bottom = (i64::from(style.rect.y) + i64::from(style.rect.height) + margin).min(i64::from(target.height));
+    vk::Rect2D {
+        offset: vk::Offset2D {
+            x: i32::try_from(left).unwrap_or(0),
+            y: i32::try_from(top).unwrap_or(0),
+        },
+        extent: vk::Extent2D {
+            width: u32::try_from((right - left).max(0)).unwrap_or(0),
+            height: u32::try_from((bottom - top).max(0)).unwrap_or(0),
+        },
     }
 }
 
@@ -384,19 +465,26 @@ unsafe fn begin_rendering(
     command_buffer: vk::CommandBuffer,
     target: PatternTarget,
     background: BackgroundColor,
+    pass: CardPass,
 ) {
+    let (load_op, render_area) = match pass {
+        CardPass::WholeFrame => (
+            vk::AttachmentLoadOp::CLEAR,
+            vk::Rect2D {
+                offset: vk::Offset2D { x: 0, y: 0 },
+                extent: target.extent,
+            },
+        ),
+        CardPass::OverExisting(area) => (vk::AttachmentLoadOp::LOAD, area),
+    };
     let color_attachments = [vk::RenderingAttachmentInfo::default()
         .image_view(target.view)
         .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-        .load_op(vk::AttachmentLoadOp::CLEAR)
+        .load_op(load_op)
         .store_op(vk::AttachmentStoreOp::STORE)
         .clear_value(vk::ClearValue {
             color: vk::ClearColorValue { float32: background.0 },
         })];
-    let render_area = vk::Rect2D {
-        offset: vk::Offset2D { x: 0, y: 0 },
-        extent: target.extent,
-    };
     let rendering_info = vk::RenderingInfo::default()
         .render_area(render_area)
         .layer_count(1)
@@ -414,5 +502,73 @@ unsafe fn begin_rendering(
         device.cmd_begin_rendering(command_buffer, &rendering_info);
         device.cmd_set_viewport(command_buffer, 0, &[viewport]);
         device.cmd_set_scissor(command_buffer, 0, &[render_area]);
+    }
+}
+
+#[cfg(test)]
+mod card_area_tests {
+    use super::*;
+
+    fn card(x: u32, y: u32, shadow_alpha: f32) -> PipCardStyle {
+        PipCardStyle {
+            rect: LogicalRect {
+                x,
+                y,
+                width: 100,
+                height: 60,
+            },
+            corner_radius_px: 8.0,
+            border_width_px: 2.0,
+            border_color: [1.0; 4],
+            shadow_offset_px: [0.0, 6.0],
+            shadow_spread_px: 10.0,
+            shadow_alpha,
+        }
+    }
+
+    const TARGET: vk::Extent2D = vk::Extent2D {
+        width: 1000,
+        height: 500,
+    };
+
+    #[test]
+    fn the_area_covers_the_card_with_its_shadow_and_a_smoothing_margin() {
+        let area = card_over_area(TARGET, &card(300, 200, 0.5));
+        // Тень уходит на spread + смещение (10 + 6) и ещё запас кромки 2,5 пикселя, округление вверх.
+        assert_eq!(
+            area.offset,
+            vk::Offset2D {
+                x: 300 - 19,
+                y: 200 - 19
+            }
+        );
+        assert_eq!(
+            area.extent,
+            vk::Extent2D {
+                width: 100 + 38,
+                height: 60 + 38
+            }
+        );
+    }
+
+    #[test]
+    fn without_a_shadow_only_the_edge_margin_remains() {
+        let area = card_over_area(TARGET, &card(300, 200, 0.0));
+        assert_eq!(area.offset, vk::Offset2D { x: 297, y: 197 });
+        assert_eq!(area.extent, vk::Extent2D { width: 106, height: 66 });
+    }
+
+    #[test]
+    fn the_area_is_clamped_to_the_target_and_never_goes_negative() {
+        let area = card_over_area(TARGET, &card(0, 450, 0.5));
+        assert_eq!(area.offset, vk::Offset2D { x: 0, y: 450 - 19 });
+        assert_eq!(area.extent.width, 100 + 19, "слева упёрлись в край цели");
+        assert_eq!(area.extent.height, 500 - (450 - 19), "снизу обрезано по цели");
+        let outside = card_over_area(TARGET, &card(5000, 5000, 0.5));
+        assert_eq!(
+            outside.extent,
+            vk::Extent2D { width: 0, height: 0 },
+            "карточка вне цели: рисовать нечего"
+        );
     }
 }

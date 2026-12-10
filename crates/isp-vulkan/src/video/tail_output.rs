@@ -60,10 +60,12 @@ impl TailOutputKind {
         }
     }
 
-    /// Привязки пайплайна этого варианта: `base` (обычные) плюс, для прямого варианта, запись картинки кодера.
+    /// Привязки пайплайна этого варианта: `base` (обычные) плюс, для прямого варианта, две записи картинок кодера:
+    /// основная и дубль (дубль включается словом размещения кадра, см. `placement`).
     pub(super) fn bindings(self, base: &[BindingKind]) -> Vec<BindingKind> {
         let mut bindings = base.to_vec();
         if self != Self::PreviewOnly {
+            bindings.push(BindingKind::StorageImageWrite);
             bindings.push(BindingKind::StorageImageWrite);
         }
         bindings
@@ -75,7 +77,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_direct_variant_appends_exactly_one_storage_write_binding() {
+    fn the_direct_variant_appends_the_main_and_the_duplicate_storage_write_bindings() {
         let base = [
             BindingKind::SampledImage,
             BindingKind::UniformBuffer,
@@ -83,9 +85,9 @@ mod tests {
         ];
         assert_eq!(TailOutputKind::PreviewOnly.bindings(&base), base.to_vec());
         let direct = TailOutputKind::PreviewAndEncoderImage.bindings(&base);
-        assert_eq!(direct.len(), base.len() + 1);
+        assert_eq!(direct.len(), base.len() + 2);
         assert_eq!(&direct[..base.len()], &base);
-        assert_eq!(direct.last(), Some(&BindingKind::StorageImageWrite));
+        assert_eq!(&direct[base.len()..], &[BindingKind::StorageImageWrite; 2]);
     }
 
     #[test]

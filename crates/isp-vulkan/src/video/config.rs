@@ -3,8 +3,8 @@
 use ash::vk;
 use camera_contract::geometry::PixelSize;
 use gpu_vulkan::storage_image::StorageFormatPolicy;
-use gpu_vulkan::video_encoder_target::EncoderDirectImage;
 
+use super::placement::DirectEncoderWrite;
 use crate::lens_shading_map::LensShadingMapLimits;
 use crate::look::LookLutLimits;
 use crate::normalized_plane::CleanedCellImage;
@@ -30,8 +30,9 @@ pub enum VideoEncoderWriteSupport {
     /// `shaderStorageImageWriteWithoutFormat` на устройстве: вызывающий включает вариант только при ней.
     Direct,
     /// Как [`Self::Direct`], но превью для экрана вдвое меньше по каждой стороне (среднее ячейки 2×2), а собственная
-    /// полноразмерная картинка при прямой записи НЕ пишется: её читатели (фото во время записи, дубль кадра) заказывают
-    /// шаг с переносом заранее.
+    /// полноразмерная картинка при прямой записи обычно НЕ пишется. Читатели полного кадра (фото во время записи)
+    /// заказывают её у шага заранее ([`super::FullPictureRequest::Requested`]): для этого собирается ВТОРОЙ набор прямых
+    /// пайплайнов с полной картинкой, и шаг с фото остаётся прямой записью без прохода переноса.
     DirectWithHalfPreview,
 }
 
@@ -149,8 +150,9 @@ pub enum VideoEncoderOutput {
     /// Только выходная картинка цепочки ([`super::VideoOutputImage`]): кадр в кодер идёт отдельным проходом переноса.
     NotRequested,
     /// Тот же проход пишет готовый кадр ещё и прямо в картинку swapchain кодера (`EncoderDirectImage`): переноса нет.
-    /// Картинка должна быть того же размера, что выход цепочки; барьеры раскладки записывает сам проход.
-    DirectImage(EncoderDirectImage),
+    /// Размер картинки равен окну кадра файла внутри выхода цепочки ([`DirectEncoderWrite::placement`]); барьеры
+    /// раскладки записывает сам проход. Вторая картинка (`duplicate`) получает те же пиксели для дубля кадра.
+    DirectImage(DirectEncoderWrite),
 }
 
 /// Геометрия вырезки выходного кадра внутри `CleanedCellImage` и виртуальной `valid_area` для карты виньетирования.

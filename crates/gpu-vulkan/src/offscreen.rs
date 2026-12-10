@@ -149,7 +149,8 @@ impl OffscreenTarget {
                 (source_stage, source_access),
                 (
                     vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                    vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                    // Чтение нужно проходу с `loadOp = LOAD` (повторный `render` поверх прежнего содержимого).
+                    vk::AccessFlags2::COLOR_ATTACHMENT_WRITE | vk::AccessFlags2::COLOR_ATTACHMENT_READ,
                 ),
             );
             record(command_buffer, target)?;

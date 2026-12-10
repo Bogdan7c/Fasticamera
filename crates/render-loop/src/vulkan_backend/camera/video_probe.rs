@@ -66,6 +66,20 @@ pub trait VideoProbeSinkBackend: Send {
             what: "приёмник видеокодера не поддерживает двухслойную композицию PiP".to_owned(),
         })
     }
+    /// Рисует ТОЛЬКО карточку `Dual-Cam` PiP поверх кадра, который прямой записью ISP уже положил в картинку
+    /// `acquired` (без копии и без пересчёта основного кадра). Без прямой записи у приёмника — ошибка состояния.
+    fn record_pip_card_over(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        acquired: AcquiredEncoderImage,
+        pip: PipLayerSource,
+        pip_card: PipCardStyle,
+    ) -> Result<(), GpuError> {
+        let _ = (command_buffer, acquired, pip, pip_card);
+        Err(GpuError::InvalidState {
+            what: "приёмник видеокодера не умеет рисовать карточку PiP поверх прямой записи".to_owned(),
+        })
+    }
     /// Полоса `lane` свободна (сабмит, который её использовал, завершён).
     fn collect_slot(&mut self, lane: usize) -> Result<(), GpuError>;
     fn queue_present(

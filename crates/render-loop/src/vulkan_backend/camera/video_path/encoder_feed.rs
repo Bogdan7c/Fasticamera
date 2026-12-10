@@ -418,10 +418,16 @@ impl EncoderFeed {
         })
     }
 
-    /// Обещан ли дубль кадру, план записи которого только что выдан [`Self::plan`]: дубль возьмёт его полный
-    /// кадр на следующем шаге, поэтому этот шаг обязан записать полную картинку цепочки (см. `FullFrameNeed`).
+    /// Обещан ли дубль кадру, план записи которого только что выдан [`Self::plan`]: прямой шаг пишет его второй
+    /// картинкой кодера в том же проходе ISP (см. `claim_duplicate_write_target`).
     pub(in crate::vulkan_backend::camera) fn owes_front_duplicate_of_current_frame(&self) -> bool {
         self.duplicates.is_planned()
+    }
+
+    /// Забирает метку дубля текущего кадра, чтобы записать его в этом же шаге (вторая картинка кодера): обещание
+    /// снимается, и после основного кадра ждущего дубля не остаётся. `None` — дубль не обещан.
+    pub(in crate::vulkan_backend::camera) fn take_planned_duplicate(&mut self) -> Option<i64> {
+        self.duplicates.take_planned()
     }
 
     /// Итог постановки одной копии кадра. Только поставленные кадры двигают монотонность и якорь.
@@ -673,3 +679,7 @@ mod tests;
 #[cfg(test)]
 #[path = "encoder_feed_sample_gap_tests.rs"]
 mod sample_gap_tests;
+
+#[cfg(test)]
+#[path = "encoder_feed_duplicate_tests.rs"]
+mod duplicate_tests;

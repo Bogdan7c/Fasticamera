@@ -8,8 +8,8 @@
 //! * все три значения переключателя `encoder_write` работают (`direct`, `copy_with_storage_usage`, `copy`);
 //! * половинное превью (`preview_scale = always_half`): экран показывает картинку вдвое меньше, но с теми же цветами,
 //!   что полное превью; кадры файла по-прежнему идут прямой записью;
-//! * фото во время записи при половинном превью заказывает полный кадр: один шаг идёт с переносом, фото получает кадр
-//!   файла, ни один кадр файла не потерян, а следующие шаги снова идут прямой записью.
+//! * фото во время записи при половинном превью заказывает полную картинку у шага, который всё равно пишет прямо:
+//!   прохода переноса нет, пайплайны за запись не создаются, ни один кадр файла не потерян.
 
 #![cfg(not(target_os = "android"))]
 #![allow(
@@ -31,6 +31,7 @@ use ash::vk;
 use gpu_vulkan::compositor::CompositeViewOptions;
 use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::error::GpuError;
+use gpu_vulkan::live_objects::LiveObjectKind;
 use gpu_vulkan::source_window::SourceWindow;
 use gpu_vulkan::storage_image::SampledImageView;
 use gpu_vulkan::swapchain::PresentationSurface;
@@ -49,7 +50,7 @@ use render_loop::viewfinder::{
     VideoProbeCommandOutcome, VideoProbeTargetExtent, VideoStillAnswer, VideoStillFormat, VideoStillRequest,
 };
 use render_loop::vulkan_backend::{VIDEO_ENCODER_LANES, VideoProbeSinkBackend};
-use video_contract::VideoFps;
+use video_contract::{PhotoFrameShape, VideoFps, VideoSourceFrame, chain_extent_for_source_frame};
 use video_path_rig::{EncoderLog, arm_and_attach_sink, arm_spec, stop_and_disarm};
 use viewfinder_rig::{ViewfinderBench, frame_timestamp, neutral_gray, offer, timing};
 
@@ -257,13 +258,16 @@ fn bench_config(policy: EncoderWritePolicy, preview: PreviewScalePolicy) -> Rend
     }
 }
 
-fn unified_spec(color: ColourCase) -> VideoArmSpec {
-    arm_spec(
-        ENCODER_EXTENT,
-        color.probe_mode(),
-        VideoFps::Fps60,
-        VideoProbeChainMode::UnifiedVideoIsp,
-    )
+fn unified_spec(color: ColourCase, source_frame: VideoSourceFrame) -> VideoArmSpec {
+    VideoArmSpec {
+        source_frame,
+        ..arm_spec(
+            ENCODER_EXTENT,
+            color.probe_mode(),
+            VideoFps::Fps60,
+            VideoProbeChainMode::UnifiedVideoIsp,
+        )
+    }
 }
 
 /// Что прогоняется: переключатели, поведение приёмника и момент фото (в кадрах от начала; `None` — без фото).
@@ -274,6 +278,8 @@ struct RunSetup {
     behaviour: DirectWriteBehaviour,
     color: ColourCase,
     photo_after_frames: Option<usize>,
+    /// Какой кадр камеры выдаёт цепочка: кадр файла или кадр фото (QuickTake из `PHOTO`: файл — центральное окно).
+    source_frame: VideoSourceFrame,
 }
 
 impl RunSetup {
@@ -284,6 +290,7 @@ impl RunSetup {
             behaviour: DirectWriteBehaviour::Honest,
             color: ColourCase::Sdr8,
             photo_after_frames: None,
+            source_frame: VideoSourceFrame::MatchesFile,
         }
     }
 }
@@ -299,6 +306,8 @@ struct RunOutcome {
     display_picture: Option<render_loop::vulkan_backend::ViewfinderReadback>,
     /// Ответ на фото во время записи (`None` — фото не заказывали или ответа не было).
     photo: Option<VideoStillAnswer>,
+    /// Сколько пайплайнов создано между подключением кодера и концом записи (на пути кадра их быть не должно).
+    pipelines_created_during_recording: usize,
 }
 
 /// Прогоняет `FRAMES` кадров камеры через взведённый путь с подставным кодером и возвращает исход.
@@ -306,12 +315,15 @@ fn run_with(setup: RunSetup) -> Option<RunOutcome> {
     let mut bench = ViewfinderBench::start(&bench_config(setup.write, setup.preview), neutral_gray(), FRAMES)?;
     let (sink, composes, log) = DirectCapableSink::new(&bench.backend.context().clone(), setup.behaviour, setup.color)?;
     let direct_write_supported = sink.supports_direct_write();
+    let context = bench.backend.context().clone();
     arm_and_attach_sink(
         &mut bench.backend,
-        unified_spec(setup.color),
+        unified_spec(setup.color, setup.source_frame),
         Box::new(sink),
         RecordBoundary::from_nanos(frame_timestamp(0)),
     );
+    // Пайплайны видео-хвоста собраны при взводе; считаем только те, что появятся уже под кадрами записи.
+    let pipelines_before = context.live_objects().count(LiveObjectKind::Pipeline);
     let mut frame_index = 0_u64;
     let mut photo_receiver = None;
     for index in 0..FRAMES {
@@ -346,6 +358,10 @@ fn run_with(setup: RunSetup) -> Option<RunOutcome> {
             std::thread::sleep(WAKE_SPACING);
         }
     }
+    let pipelines_created_during_recording = context
+        .live_objects()
+        .count(LiveObjectKind::Pipeline)
+        .saturating_sub(pipelines_before);
     let display_picture = bench.backend.read_video_output_image().expect("чтение картинки показа");
     let diagnostics = bench.backend.diagnostics();
     let timing = VideoPathTiming::from_parts(Default::default(), Default::default(), diagnostics.video_path_timing);
@@ -363,6 +379,7 @@ fn run_with(setup: RunSetup) -> Option<RunOutcome> {
         direct_write_supported,
         display_picture,
         photo,
+        pipelines_created_during_recording,
     })
 }
 
@@ -519,7 +536,7 @@ fn the_half_preview_is_half_the_size_with_the_colours_of_the_full_one_and_the_fi
 }
 
 #[test]
-fn a_photo_during_recording_with_half_preview_orders_one_full_frame_and_gets_it_without_losing_file_frames() {
+fn a_photo_during_recording_with_half_preview_is_written_by_a_direct_step_that_also_writes_the_full_picture() {
     let Some(run) = run_with(RunSetup {
         preview: PreviewScalePolicy::AlwaysHalf,
         photo_after_frames: Some(FRAMES / 2),
@@ -532,14 +549,37 @@ fn a_photo_during_recording_with_half_preview_orders_one_full_frame_and_gets_it_
         return;
     }
     let routes = run.timing.encoder_routes;
+    // Тот же прогон без фото: общее число пайплайнов, появляющихся под кадрами, — отсчёт для сравнения.
+    let Some(without_photo) = run_with(RunSetup {
+        preview: PreviewScalePolicy::AlwaysHalf,
+        photo_after_frames: None,
+        ..RunSetup::new(EncoderWritePolicy::Direct)
+    }) else {
+        return;
+    };
     assert_eq!(
-        routes.through_chain_for(ThroughChainReason::FullFrameForPhoto),
-        1,
-        "ровно один шаг заказан под фото: {routes:?}"
+        routes.direct, FRAMES as u64,
+        "шаг с заказанным фото тоже прямой записью: {routes:?}"
     );
-    assert_eq!(routes.direct, FRAMES as u64 - 1, "остальные шаги прямые: {routes:?}");
-    assert_eq!(routes.through_chain_total(), 1, "{routes:?}");
+    assert_eq!(
+        routes.through_chain_total(),
+        0,
+        "ни одного шага через картинку цепочки: {routes:?}"
+    );
+    assert_eq!(
+        run.composes, 0,
+        "проход переноса не записывался ни разу, в том числе для фото"
+    );
     assert_eq!(run.presented.len(), FRAMES, "ни один кадр файла не потерян");
+    // Единственный добавочный пайплайн — графический перенос кадра фото в RGBA (путь байтов фото, он создаётся на
+    // первом фото). Набор хвоста с полной картинкой (десяток пайплайнов) собран при взводе, а не на шаге с фото.
+    let created_by_photo = run
+        .pipelines_created_during_recording
+        .saturating_sub(without_photo.pipelines_created_during_recording);
+    assert!(
+        created_by_photo <= 1,
+        "шаг с фото не компилирует пайплайны хвоста: появилось {created_by_photo}"
+    );
     let photo = run
         .photo
         .expect("ответ на фото пришёл")
@@ -553,6 +593,48 @@ fn a_photo_during_recording_with_half_preview_orders_one_full_frame_and_gets_it_
         photo.rgba_bytes.iter().any(|&byte| byte > 0),
         "фото не чёрное: в кадре серый сюжет"
     );
+}
+
+#[test]
+fn a_quicktake_window_cut_from_the_photo_frame_is_written_directly_and_the_screen_keeps_the_whole_photo_frame() {
+    let quicktake = VideoSourceFrame::PhotoFrame(PhotoFrameShape::FourByThree);
+    let (chain_width, chain_height) =
+        chain_extent_for_source_frame(ENCODER_EXTENT.width, ENCODER_EXTENT.height, quicktake).expect("размер цепочки");
+    for (preview, expected_scale, divisor) in [
+        (PreviewScalePolicy::AlwaysFull, AppliedPreviewScale::Full, 1),
+        (PreviewScalePolicy::AlwaysHalf, AppliedPreviewScale::Half, 2),
+    ] {
+        let Some(run) = run_with(RunSetup {
+            preview,
+            source_frame: quicktake,
+            ..RunSetup::new(EncoderWritePolicy::Direct)
+        }) else {
+            return;
+        };
+        if !run.direct_write_supported {
+            eprintln!("пропуск: headless swapchain кодера не даёт STORAGE на этом устройстве");
+            return;
+        }
+        let routes = run.timing.encoder_routes;
+        assert_eq!(
+            routes.direct, FRAMES as u64,
+            "вырезка 16:9 из кадра фото — прямая запись окна, а не перенос с подрезкой ({preview:?}): {routes:?}"
+        );
+        assert_eq!(routes.through_chain_total(), 0, "{routes:?}");
+        assert_eq!(run.composes, 0, "проход переноса не записывался");
+        assert_eq!(run.presented.len(), FRAMES, "ни один кадр файла не потерян");
+        assert_eq!(run.timing.applied_preview, expected_scale);
+        let ((width, height), colour) = picture_facts(&run);
+        assert_eq!(
+            (width, height),
+            (chain_width / divisor, chain_height / divisor),
+            "экран PHOTO читает кадр фото целиком (а не окно файла): {preview:?}"
+        );
+        assert!(
+            colour.iter().any(|value| *value > 0.01),
+            "картинка показа не чёрная: {colour:?}"
+        );
+    }
 }
 
 #[test]
@@ -581,7 +663,7 @@ fn a_second_recording_writes_directly_into_its_own_fresh_encoder_images_after_th
         }
         arm_and_attach_sink(
             &mut bench.backend,
-            unified_spec(setup.color),
+            unified_spec(setup.color, setup.source_frame),
             Box::new(sink),
             RecordBoundary::from_nanos(frame_timestamp(first)),
         );

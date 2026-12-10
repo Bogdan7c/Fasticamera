@@ -231,6 +231,16 @@ impl DualCamCoordinator {
             .map(|paired| paired.pairing.pair_for_rear(rear_ts_ns))
     }
 
+    /// Выход задней с меткой `rear_ts_ns` в файл не пойдёт, потому что метку заняли кадры фронталки (`Superseded`).
+    /// Без пар — всегда `false`. Не меняет состояние пар (в отличие от [`Self::pair_rear_output`]).
+    pub(in crate::vulkan_backend::camera) fn rear_output_is_superseded(&self, rear_ts_ns: i64) -> bool {
+        self.paired_fronts_active()
+            && self
+                .paired
+                .as_ref()
+                .is_some_and(|paired| paired.pairing.is_rear_superseded(rear_ts_ns))
+    }
+
     /// Поток задней ушёл / вернулся во взведённом пути.
     pub(in crate::vulkan_backend::camera) fn note_rear_stream(&mut self, activity: RearStreamActivity) {
         if let Some(paired) = self.paired.as_mut() {

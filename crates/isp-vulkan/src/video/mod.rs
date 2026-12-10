@@ -6,6 +6,7 @@
 
 pub mod config;
 pub mod output_image;
+mod placement;
 mod tail_output;
 mod tail_pass;
 mod tail_passes;
@@ -30,6 +31,7 @@ pub use self::config::{
     VideoPreviewScale, VideoRecordReport, VideoRecordWindow, VideoTailColorMode, VideoTimingCollect,
 };
 pub use self::output_image::VideoOutputImage;
+pub use self::placement::{DirectEncoderWrite, EncoderPlacement, FullPictureRequest, PlacementTurn};
 use self::tail_passes::{TailOutputChoice, VideoTailPasses};
 use self::warp::WarpGridBuffer;
 pub use self::warp::{MAX_WARP_GRID_NODES, VideoWarpGrid, VideoWarpInput};
@@ -386,9 +388,9 @@ impl VideoFastIsp {
                 ),
             });
         }
-        let (tail_output, encoder_image) = match encoder_output {
+        let (tail_output, encoder_write) = match encoder_output {
             VideoEncoderOutput::NotRequested => (TailOutputChoice::PreviewOnly, None),
-            VideoEncoderOutput::DirectImage(image) => {
+            VideoEncoderOutput::DirectImage(write) => {
                 if !self.tail_pass.has_direct_variant() {
                     return Err(QualityError::InvalidConfig {
                         what:
@@ -396,18 +398,31 @@ impl VideoFastIsp {
                                 .to_owned(),
                     });
                 }
-                if image.extent() != self.config.target_extent {
-                    return Err(QualityError::InvalidInput {
-                        what: format!(
-                            "video_fast_isp: картинка кодера {}×{} не совпадает с выходом {}×{}",
-                            image.extent().width,
-                            image.extent().height,
-                            self.config.target_extent.width,
-                            self.config.target_extent.height
-                        ),
+                // Полная собственная картинка при половинном превью — отдельный набор пайплайнов; при полном превью
+                // собственная картинка и так пишется основным набором.
+                let full_picture_variant =
+                    write.full_picture == FullPictureRequest::Requested && self.half_preview.is_some();
+                if full_picture_variant && !self.tail_pass.has_full_picture_variant() {
+                    return Err(QualityError::InvalidConfig {
+                        what:
+                            "video_fast_isp: полноразмерная картинка прямого шага запрошена, но её пайплайны не собраны"
+                                .to_owned(),
                     });
                 }
-                (TailOutputChoice::PreviewAndEncoderImage, Some(image))
+                let window = write.image.extent();
+                // Окно кодера — часть выхода цепочки (при тождественном размещении — весь выход).
+                write.placement.check_window_fits(window, self.config.target_extent)?;
+                if write.duplicate.is_some_and(|duplicate| duplicate.extent() != window) {
+                    return Err(QualityError::InvalidInput {
+                        what: "video_fast_isp: картинка дубля кодера другого размера, чем основная".to_owned(),
+                    });
+                }
+                let choice = if full_picture_variant {
+                    TailOutputChoice::FullPictureAndEncoderImage
+                } else {
+                    TailOutputChoice::PreviewAndEncoderImage
+                };
+                (choice, Some(write))
             }
         };
         check_video_supported(params)?;
@@ -426,7 +441,9 @@ impl VideoFastIsp {
             left: u32::try_from(window.output_origin_in_valid.x).unwrap_or(0),
             top: u32::try_from(window.output_origin_in_valid.y).unwrap_or(0),
         };
-        let frame_bytes = frame_parameter_bytes_for_video(params, output_origin, cleaned_cells);
+        // Размещение окна и признак дубля идут в шейдер словом блока параметров (у обычного варианта оно нулевое).
+        let placement_word = encoder_write.map_or(0, |write| write.placement_word().0);
+        let frame_bytes = frame_parameter_bytes_for_video(params, output_origin, cleaned_cells, placement_word);
         self.frame_buffers[frame_slot].write_bytes(0, &frame_bytes)?;
         self.style_buffers[frame_slot].prepare(params)?;
         self.lens_shading_maps[frame_slot].prepare(&params.lens_shading, window.valid_area_size)?;
@@ -500,7 +517,8 @@ impl VideoFastIsp {
             });
 
         // Прямой шаг с половинным превью пишет в превью, а собственная полноразмерная картинка остаётся нетронутой.
-        let writes_half_preview = encoder_image.is_some() && self.half_preview.is_some();
+        let writes_half_preview =
+            tail_output == TailOutputChoice::PreviewAndEncoderImage && self.half_preview.is_some();
         let output_binding = match (&self.half_preview, writes_half_preview) {
             (Some(preview), true) => preview.storage_image().storage_binding(),
             _ => self.output_image.storage_image().storage_binding(),
@@ -518,7 +536,8 @@ impl VideoFastIsp {
             self.config.target_extent,
             window.cell_crop_offset,
             warp_binding,
-            encoder_image.map(|image| image.storage_binding()),
+            tail_output,
+            encoder_write.map(|write| write.storage_bindings()),
         )?;
 
         self.timestamps.record_reset(command_buffer, frame_slot)?;
@@ -543,7 +562,7 @@ impl VideoFastIsp {
         shown_image
             .storage_image()
             .record_prepare_for_compute_write(command_buffer, shown_image.current_use());
-        if let Some(image) = encoder_image {
+        for image in encoder_write.iter().flat_map(|write| write.images()) {
             image.record_prepare_for_compute_write(&self.context, command_buffer);
         }
         self.tail_pass
@@ -551,7 +570,7 @@ impl VideoFastIsp {
         shown_image
             .storage_image()
             .record_compute_write_to_sampled_read(command_buffer, ConsumerStage::Fragment);
-        if let Some(image) = encoder_image {
+        for image in encoder_write.iter().flat_map(|write| write.images()) {
             image.record_finish_compute_write(&self.context, command_buffer);
         }
         self.timestamps.record_point(

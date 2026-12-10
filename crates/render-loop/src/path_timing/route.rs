@@ -27,34 +27,30 @@ pub enum ThroughChainReason {
     /// `shaderStorageImageWriteWithoutFormat` или приёмник не настоящая поверхность (подробности — в журнале и фактах
     /// поверхности).
     DirectWriteUnavailable,
-    /// Картинка кодера не получена заранее (все заняты и срок ожидания вышел).
+    /// У шага нет картинки кодера: заранее не получена, а свободной сейчас нет (все заняты кодером).
     NoReservedImage,
-    /// Включён `Dual-Cam`: выход задней может уйти в PiP, а пара решается после ISP.
-    DualCamPip,
-    /// Выход цепочки другого размера, чем кадр файла (QuickTake из `PHOTO`, портрет в альбомный файл): окно источника
-    /// не тождественное, нужен перенос с подрезкой или поворотом.
-    ChainSizeDiffersFromFile,
-    /// Камера повёрнута относительно начала файла (переворот спереди/сзади в одном файле): нужен поворот на 180°.
-    RelativeRotation,
-    /// Следующий шаг (дубль кадра фронтальной камеры в файле 50/60) прочтёт ПОЛНЫЙ кадр этого шага, а прямой шаг с
-    /// половинным превью его не пишет: кадр идёт с переносом.
-    FullFrameForFrontDuplicate,
-    /// Приложение заказало фото во время записи: ему нужен полный кадр, которого прямой шаг с половинным превью не пишет.
-    FullFrameForPhoto,
+    /// `Dual-Cam` со свапом слоёв: фоном файла стоит фронталка (кадр второй цепочки `SecondaryIspChain`), а не кадр,
+    /// который пишет основной ISP. Фон приходится растягивать на весь кадр файла (настоящий масштаб), прямой записью
+    /// основного ISP это не выразить.
+    FrontCameraIsBaseLayer,
+    /// Выход цепочки отличается от кадра файла настоящим МАСШТАБОМ (не центральной вырезкой и не поворотом на 180°):
+    /// другая ширина или вырезка не на целый пиксель. Прямой записью это не выразить без второго расчёта кадра.
+    ChainNeedsScale,
+    /// Камера повёрнута относительно начала файла на четверть оборота (90°/270°): прямая запись умеет только 180°
+    /// (тыл `90°` ↔ фронталка `270°`); четверть оборота у реальных пар камер не встречается.
+    RelativeQuarterTurn,
 }
 
 impl ThroughChainReason {
     /// Все причины в порядке отчёта (индексы счётчиков).
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 7] = [
         Self::NoFileFrame,
         Self::DisabledBySwitch,
         Self::DirectWriteUnavailable,
         Self::NoReservedImage,
-        Self::DualCamPip,
-        Self::ChainSizeDiffersFromFile,
-        Self::RelativeRotation,
-        Self::FullFrameForFrontDuplicate,
-        Self::FullFrameForPhoto,
+        Self::FrontCameraIsBaseLayer,
+        Self::ChainNeedsScale,
+        Self::RelativeQuarterTurn,
     ];
 
     /// Число причин (размер массива счётчиков).
@@ -67,11 +63,9 @@ impl ThroughChainReason {
             Self::DisabledBySwitch => 1,
             Self::DirectWriteUnavailable => 2,
             Self::NoReservedImage => 3,
-            Self::DualCamPip => 4,
-            Self::ChainSizeDiffersFromFile => 5,
-            Self::RelativeRotation => 6,
-            Self::FullFrameForFrontDuplicate => 7,
-            Self::FullFrameForPhoto => 8,
+            Self::FrontCameraIsBaseLayer => 4,
+            Self::ChainNeedsScale => 5,
+            Self::RelativeQuarterTurn => 6,
         }
     }
 
@@ -82,11 +76,9 @@ impl ThroughChainReason {
             Self::DisabledBySwitch => "disabled_by_switch",
             Self::DirectWriteUnavailable => "direct_write_unavailable",
             Self::NoReservedImage => "no_reserved_image",
-            Self::DualCamPip => "dual_cam_pip",
-            Self::ChainSizeDiffersFromFile => "chain_size_differs_from_file",
-            Self::RelativeRotation => "relative_rotation",
-            Self::FullFrameForFrontDuplicate => "full_frame_for_front_duplicate",
-            Self::FullFrameForPhoto => "full_frame_for_photo",
+            Self::FrontCameraIsBaseLayer => "front_camera_is_base_layer",
+            Self::ChainNeedsScale => "chain_needs_scale",
+            Self::RelativeQuarterTurn => "relative_quarter_turn",
         }
     }
 }
@@ -142,9 +134,12 @@ mod tests {
             ..EncoderRouteCounters::default()
         };
         counters.through_chain[ThroughChainReason::NoFileFrame.index()] = 4;
-        counters.through_chain[ThroughChainReason::DualCamPip.index()] = 3;
+        counters.through_chain[ThroughChainReason::FrontCameraIsBaseLayer.index()] = 3;
         assert_eq!(counters.through_chain_total(), 7);
         assert_eq!(counters.file_frame_steps(), 13);
-        assert_eq!(counters.through_chain_for(ThroughChainReason::DualCamPip), 3);
+        assert_eq!(
+            counters.through_chain_for(ThroughChainReason::FrontCameraIsBaseLayer),
+            3
+        );
     }
 }

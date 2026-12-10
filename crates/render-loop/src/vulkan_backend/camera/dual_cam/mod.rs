@@ -1,11 +1,11 @@
 //! Координатор второго потока камеры `Dual-Cam` PiP внутри [`super::session::CameraSession`].
 //!
-//! Владеет жизненным циклом вторичного [`LeaseLedger`], кэшем параметров `IspParamsCache`,
-//! импортёром `AHardwareBuffer`, ожиданиями acquire-fence и ленивой облегчённой цепочкой GPU
-//! [`SecondaryIspChain`] без шумодава. Любой кадр второй камеры обрабатывается zero-copy в том
-//! же командном буфере и освобождается по тем же правилам сабмита, что и основная камера.
+//! Владеет жизненным циклом вторичного [`LeaseLedger`], кэшем параметров `IspParamsCache`, импортёром `AHardwareBuffer`,
+//! ожиданиями acquire-fence и ленивой облегчённой цепочкой GPU [`SecondaryIspChain`] без шумодава. Любой кадр второй
+//! камеры обрабатывается zero-copy в том же командном буфере и освобождается по тем же правилам сабмита, что и основная.
 
 pub mod compose;
+pub(super) mod encoder_card;
 mod front_ring;
 mod import;
 mod paired;

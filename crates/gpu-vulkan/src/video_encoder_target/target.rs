@@ -4,6 +4,8 @@
 use ash::vk;
 use shell_contract::clock::MonotonicNanos;
 
+mod card_over;
+
 use super::direct_write::{DirectWriteSupport, EncoderDirectImage};
 use super::plan::compose_layout_for_encoder;
 use super::resources::{Resources, build_resources};

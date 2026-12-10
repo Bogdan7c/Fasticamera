@@ -9,10 +9,16 @@
 //!
 //! Порядок проверок задаёт, какая причина попадёт в счётчик, когда не выполнено сразу несколько условий: сначала то,
 //! что делает кадр файла невозможным (нет кадра), потом настройки, потом свойства цепочки и окна.
+//!
+//! Размещение кадра в картинке кодера (вырезка QuickTake из `PHOTO`, поворот на 180° после переворота камеры) и заказ
+//! полной картинки для фото НЕ причины отказа: они едут вместе с решением ([`DirectPlan`]) и выполняются тем же проходом
+//! ISP. С копией остаются только случаи без кадра файла, без возможности устройства, по переключателю замеров и
+//! настоящий масштаб.
 
 use crate::config::EncoderWritePolicy;
 use crate::path_timing::ThroughChainReason;
 use crate::vulkan_backend::camera::pipelines::video_chain::FileWindowFit;
+use isp_vulkan::video::{EncoderPlacement, FullPictureRequest};
 
 /// Пойдёт ли в файл кадр этого шага (результат правил кормления кодера, посчитанных до ISP).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,21 +29,25 @@ pub(in crate::vulkan_backend::camera) enum FileFramePlan {
     NotPlanned,
 }
 
-/// Включён ли `Dual-Cam`: пара решается ПОСЛЕ ISP, поэтому выход задней может уйти в PiP (там нужен кадр цепочки).
+/// Режим `Dual-Cam` в этом шаге: какая камера стоит фоном файла. Основной ISP пишет кадр задней камеры; карточка
+/// PiP с фронталкой рисуется поверх него уже в картинке кодера, поэтому при задней на фоне путь прямой. Свап слоёв
+/// (фронталка на фоне, задняя в окошке) требует растянуть кадр второй цепочки на весь кадр файла — это масштаб.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::vulkan_backend::camera) enum DualCamMode {
+    /// `Dual-Cam` выключен: в файле один кадр основной камеры.
     Disabled,
-    Enabled,
+    /// Включён, задняя на фоне, фронталка в окошке: карточка рисуется поверх прямой записи.
+    RearIsBaseLayer,
+    /// Включён, свап: фронталка на фоне, задняя в окошке.
+    FrontIsBaseLayer,
 }
 
 /// Нужен ли кому-то после этого шага ПОЛНЫЙ кадр цепочки. Прямой шаг с половинным превью полный кадр не пишет, поэтому
-/// читатель «прошлого полного кадра» должен заказать его заранее — решением о маршруте ЭТОГО шага.
+/// читатель «прошлого полного кадра» заказывает его у ЭТОГО шага: тот пишет полную картинку тем же прямым проходом.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::vulkan_backend::camera) enum FullFrameNeed {
     /// Полный кадр не нужен: превью полное (полная картинка пишется всегда) или читателей нет.
     NotNeeded,
-    /// Дубль кадра фронтальной камеры возьмёт его на следующем шаге.
-    FrontDuplicate,
     /// Заказано фото во время записи.
     Photo,
 }
@@ -52,11 +62,20 @@ pub(in crate::vulkan_backend::camera) struct RouteInputs {
     pub full_frame: FullFrameNeed,
 }
 
+/// Как прямой шаг пишет кадр: куда в картинке кодера лежит окно кадра цепочки и нужна ли полная собственная картинка.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::vulkan_backend::camera) struct DirectPlan {
+    /// Окно и поворот кадра цепочки в картинке кодера.
+    pub placement: EncoderPlacement,
+    /// Заказана ли полная картинка цепочки тем же проходом (фото во время записи при половинном превью).
+    pub full_picture: FullPictureRequest,
+}
+
 /// Итог предварительного решения.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::vulkan_backend::camera) enum RouteChoice {
     /// Условия выполнены: остаётся захватить картинку кодера (её отсутствие — отдельные причины).
-    TryDirect,
+    TryDirect(DirectPlan),
     /// Шаг идёт прежним путём по названной причине.
     ThroughChain(ThroughChainReason),
 }
@@ -69,26 +88,29 @@ pub(in crate::vulkan_backend::camera) fn choose_route(inputs: &RouteInputs) -> R
     if !inputs.policy.routes_directly() {
         return RouteChoice::ThroughChain(ThroughChainReason::DisabledBySwitch);
     }
-    match inputs.chain_window {
+    let placement = match inputs.chain_window {
         FileWindowFit::NoDirectPipelines => {
             return RouteChoice::ThroughChain(ThroughChainReason::DirectWriteUnavailable);
         }
-        FileWindowFit::SizeDiffers => {
-            return RouteChoice::ThroughChain(ThroughChainReason::ChainSizeDiffersFromFile);
+        FileWindowFit::NeedsScale => {
+            return RouteChoice::ThroughChain(ThroughChainReason::ChainNeedsScale);
         }
-        FileWindowFit::RelativeRotation => {
-            return RouteChoice::ThroughChain(ThroughChainReason::RelativeRotation);
+        FileWindowFit::RelativeQuarterTurn => {
+            return RouteChoice::ThroughChain(ThroughChainReason::RelativeQuarterTurn);
         }
-        FileWindowFit::Identity => {}
+        FileWindowFit::Placed(placement) => placement,
+    };
+    if inputs.dual_cam == DualCamMode::FrontIsBaseLayer {
+        return RouteChoice::ThroughChain(ThroughChainReason::FrontCameraIsBaseLayer);
     }
-    if inputs.dual_cam == DualCamMode::Enabled {
-        return RouteChoice::ThroughChain(ThroughChainReason::DualCamPip);
-    }
-    match inputs.full_frame {
-        FullFrameNeed::NotNeeded => RouteChoice::TryDirect,
-        FullFrameNeed::FrontDuplicate => RouteChoice::ThroughChain(ThroughChainReason::FullFrameForFrontDuplicate),
-        FullFrameNeed::Photo => RouteChoice::ThroughChain(ThroughChainReason::FullFrameForPhoto),
-    }
+    let full_picture = match inputs.full_frame {
+        FullFrameNeed::NotNeeded => FullPictureRequest::NotRequested,
+        FullFrameNeed::Photo => FullPictureRequest::Requested,
+    };
+    RouteChoice::TryDirect(DirectPlan {
+        placement,
+        full_picture,
+    })
 }
 
 #[cfg(test)]
@@ -100,7 +122,7 @@ mod tests {
         RouteInputs {
             file_frame: FileFramePlan::Planned,
             policy: EncoderWritePolicy::Direct,
-            chain_window: FileWindowFit::Identity,
+            chain_window: FileWindowFit::Placed(EncoderPlacement::WHOLE_FRAME),
             dual_cam: DualCamMode::Disabled,
             full_frame: FullFrameNeed::NotNeeded,
         }
@@ -108,7 +130,35 @@ mod tests {
 
     #[test]
     fn when_every_condition_holds_the_step_tries_direct_write() {
-        assert_eq!(choose_route(&direct_inputs()), RouteChoice::TryDirect);
+        assert_eq!(
+            choose_route(&direct_inputs()),
+            RouteChoice::TryDirect(DirectPlan {
+                placement: EncoderPlacement::WHOLE_FRAME,
+                full_picture: FullPictureRequest::NotRequested,
+            })
+        );
+    }
+
+    #[test]
+    fn a_cropped_and_turned_window_and_a_photo_order_stay_direct_and_travel_with_the_decision() {
+        use isp_vulkan::video::PlacementTurn;
+        let placement = EncoderPlacement {
+            window_origin: ash::vk::Offset2D { x: 0, y: 360 },
+            turn: PlacementTurn::HalfTurn,
+        };
+        let inputs = RouteInputs {
+            chain_window: FileWindowFit::Placed(placement),
+            full_frame: FullFrameNeed::Photo,
+            ..direct_inputs()
+        };
+        assert_eq!(
+            choose_route(&inputs),
+            RouteChoice::TryDirect(DirectPlan {
+                placement,
+                full_picture: FullPictureRequest::Requested,
+            }),
+            "вырезка QuickTake, переворот камеры и фото во время записи не уводят шаг на копию"
+        );
     }
 
     #[test]
@@ -144,38 +194,24 @@ mod tests {
             ),
             (
                 RouteInputs {
-                    chain_window: FileWindowFit::SizeDiffers,
+                    chain_window: FileWindowFit::NeedsScale,
                     ..direct_inputs()
                 },
-                ThroughChainReason::ChainSizeDiffersFromFile,
+                ThroughChainReason::ChainNeedsScale,
             ),
             (
                 RouteInputs {
-                    chain_window: FileWindowFit::RelativeRotation,
+                    chain_window: FileWindowFit::RelativeQuarterTurn,
                     ..direct_inputs()
                 },
-                ThroughChainReason::RelativeRotation,
+                ThroughChainReason::RelativeQuarterTurn,
             ),
             (
                 RouteInputs {
-                    dual_cam: DualCamMode::Enabled,
+                    dual_cam: DualCamMode::FrontIsBaseLayer,
                     ..direct_inputs()
                 },
-                ThroughChainReason::DualCamPip,
-            ),
-            (
-                RouteInputs {
-                    full_frame: FullFrameNeed::FrontDuplicate,
-                    ..direct_inputs()
-                },
-                ThroughChainReason::FullFrameForFrontDuplicate,
-            ),
-            (
-                RouteInputs {
-                    full_frame: FullFrameNeed::Photo,
-                    ..direct_inputs()
-                },
-                ThroughChainReason::FullFrameForPhoto,
+                ThroughChainReason::FrontCameraIsBaseLayer,
             ),
         ];
         for (inputs, reason) in table {
@@ -184,12 +220,29 @@ mod tests {
     }
 
     #[test]
+    fn dual_cam_with_the_rear_camera_as_the_base_layer_stays_direct_and_only_the_swap_needs_the_copy() {
+        let rear_is_base = RouteInputs {
+            dual_cam: DualCamMode::RearIsBaseLayer,
+            ..direct_inputs()
+        };
+        assert!(matches!(choose_route(&rear_is_base), RouteChoice::TryDirect(_)));
+        let front_is_base = RouteInputs {
+            dual_cam: DualCamMode::FrontIsBaseLayer,
+            ..direct_inputs()
+        };
+        assert_eq!(
+            choose_route(&front_is_base),
+            RouteChoice::ThroughChain(ThroughChainReason::FrontCameraIsBaseLayer)
+        );
+    }
+
+    #[test]
     fn a_missing_file_frame_wins_over_every_other_reason() {
         let inputs = RouteInputs {
             file_frame: FileFramePlan::NotPlanned,
             policy: EncoderWritePolicy::Copy,
-            chain_window: FileWindowFit::RelativeRotation,
-            dual_cam: DualCamMode::Enabled,
+            chain_window: FileWindowFit::RelativeQuarterTurn,
+            dual_cam: DualCamMode::FrontIsBaseLayer,
             full_frame: FullFrameNeed::Photo,
         };
         assert_eq!(

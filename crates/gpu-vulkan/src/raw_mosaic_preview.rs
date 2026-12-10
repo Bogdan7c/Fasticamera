@@ -506,6 +506,27 @@ pub(crate) fn create_pipeline(
     layout: &OwnedPipelineLayout,
     step: &'static str,
 ) -> Result<OwnedPipeline, GpuError> {
+    create_pipeline_with_blend(context, color_format, fragment_spirv, layout, ColorBlend::Opaque, step)
+}
+
+/// Как выходной цвет фрагмента смешивается с тем, что уже лежит в цели.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ColorBlend {
+    /// Цвет фрагмента заменяет содержимое цели (все обычные проходы: цель очищается или пишется целиком).
+    Opaque,
+    /// Предумноженное «поверх»: `цель = rgb + цель · (1 − a)`, альфа цели не пишется (карточка PiP поверх кадра).
+    PremultipliedOver,
+}
+
+/// Графический пайплайн полноэкранного прохода с выбранным смешиванием ([`create_pipeline`] — без смешивания).
+pub(crate) fn create_pipeline_with_blend(
+    context: &GpuContext,
+    color_format: vk::Format,
+    fragment_spirv: &[u8],
+    layout: &OwnedPipelineLayout,
+    blend: ColorBlend,
+    step: &'static str,
+) -> Result<OwnedPipeline, GpuError> {
     let device = context.device();
     let vertex_module = context.create_shader_module(blobs::FULLSCREEN_TRIANGLE_VERT)?;
     let fragment_module = context.create_shader_module(fragment_spirv)?;
@@ -532,9 +553,20 @@ pub(crate) fn create_pipeline(
         .line_width(1.0);
     let multisample =
         vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
-    let blend_attachments = [vk::PipelineColorBlendAttachmentState::default()
-        .color_write_mask(vk::ColorComponentFlags::RGBA)
-        .blend_enable(false)];
+    let blend_attachments = [match blend {
+        ColorBlend::Opaque => vk::PipelineColorBlendAttachmentState::default()
+            .color_write_mask(vk::ColorComponentFlags::RGBA)
+            .blend_enable(false),
+        ColorBlend::PremultipliedOver => vk::PipelineColorBlendAttachmentState::default()
+            .color_write_mask(vk::ColorComponentFlags::R | vk::ColorComponentFlags::G | vk::ColorComponentFlags::B)
+            .blend_enable(true)
+            .src_color_blend_factor(vk::BlendFactor::ONE)
+            .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
+            .color_blend_op(vk::BlendOp::ADD)
+            .src_alpha_blend_factor(vk::BlendFactor::ZERO)
+            .dst_alpha_blend_factor(vk::BlendFactor::ONE)
+            .alpha_blend_op(vk::BlendOp::ADD),
+    }];
     let color_blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_attachments);
     let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
     let dynamic_state = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);

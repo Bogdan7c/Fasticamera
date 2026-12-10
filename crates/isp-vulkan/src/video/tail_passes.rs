@@ -11,6 +11,7 @@ use gpu_vulkan::error::GpuError;
 use isp_model::params::IspParams;
 
 use super::config::{VideoEncoderWriteSupport, VideoTailColorMode, WarpWindowMode};
+use super::placement::EncoderBindings;
 use super::tail_output::TailOutputKind;
 use super::tail_pass::VideoTailPass;
 use crate::frame_style::FrameStyleBindings;
@@ -23,8 +24,12 @@ use crate::quality::pass::PassPushConstants;
 pub(super) enum TailOutputChoice {
     /// Только выходная картинка цепочки.
     PreviewOnly,
-    /// Выходная картинка цепочки и картинка кодера.
+    /// Выходная картинка цепочки и картинка кодера; размер превью — как выбрано при создании
+    /// ([`VideoEncoderWriteSupport`]).
     PreviewAndEncoderImage,
+    /// Собственная ПОЛНОРАЗМЕРНАЯ картинка цепочки и картинка кодера, хотя прямые шаги обычно пишут половинное превью
+    /// (фото во время записи). Пайплайны этого варианта собраны заранее, на кадре ничего не компилируется.
+    FullPictureAndEncoderImage,
 }
 
 /// Оба набора пайплайнов видео-хвоста.
@@ -32,6 +37,9 @@ pub(super) struct VideoTailPasses {
     preview_only: VideoTailPass,
     /// `None` — прямые пайплайны не собирались (устройство без записи без формата или прямая запись выключена).
     with_encoder_image: Option<VideoTailPass>,
+    /// Прямые пайплайны с полноразмерной собственной картинкой при половинном превью (`None` — при полном превью они и
+    /// так основные, а при выключенной прямой записи их нет).
+    with_encoder_image_and_full_picture: Option<VideoTailPass>,
 }
 
 impl VideoTailPasses {
@@ -51,9 +59,21 @@ impl VideoTailPasses {
             None => None,
             Some(kind) => Some(VideoTailPass::new(context, frame_slots, color_mode, kind)?),
         };
+        // Половинное превью оставляет полноразмерную картинку нетронутой, а фото во время записи читает именно её:
+        // второй набор прямых пайплайнов с полной картинкой собирается сразу, чтобы шаг с фото не компилировал шейдеры.
+        let with_encoder_image_and_full_picture = match encoder_write {
+            VideoEncoderWriteSupport::DirectWithHalfPreview => Some(VideoTailPass::new(
+                context,
+                frame_slots,
+                color_mode,
+                TailOutputKind::PreviewAndEncoderImage,
+            )?),
+            VideoEncoderWriteSupport::PreviewOnly | VideoEncoderWriteSupport::Direct => None,
+        };
         Ok(Self {
             preview_only,
             with_encoder_image,
+            with_encoder_image_and_full_picture,
         })
     }
 
@@ -62,10 +82,18 @@ impl VideoTailPasses {
         self.with_encoder_image.is_some()
     }
 
+    /// Собран ли отдельный набор «прямая запись + полноразмерная картинка» (нужен только при половинном превью).
+    pub(super) fn has_full_picture_variant(&self) -> bool {
+        self.with_encoder_image_and_full_picture.is_some()
+    }
+
     pub(super) fn release_slot_after_fence(&self, frame_slot: usize) -> Result<(), GpuError> {
         self.preview_only.release_slot_after_fence(frame_slot)?;
         if let Some(direct) = &self.with_encoder_image {
             direct.release_slot_after_fence(frame_slot)?;
+        }
+        if let Some(full) = &self.with_encoder_image_and_full_picture {
+            full.release_slot_after_fence(frame_slot)?;
         }
         Ok(())
     }
@@ -90,14 +118,10 @@ impl VideoTailPasses {
         target_extent: vk::Extent2D,
         crop_offset_cells: vk::Offset2D,
         warp_binding: Option<DescriptorResource>,
-        encoder_binding: Option<DescriptorResource>,
+        output: TailOutputChoice,
+        encoder_binding: Option<EncoderBindings>,
     ) -> Result<PassPushConstants, GpuError> {
-        let pass = match encoder_binding {
-            Some(_) => self.with_encoder_image.as_mut().ok_or_else(|| GpuError::InvalidState {
-                what: "запись в картинку кодера запрошена, но прямые пайплайны видео-хвоста не собраны".to_owned(),
-            })?,
-            None => &mut self.preview_only,
-        };
+        let pass = self.pass_mut(output)?;
         pass.prepare_and_check(
             frame_slot,
             params,
@@ -131,7 +155,31 @@ impl VideoTailPasses {
                     what: "прямые пайплайны видео-хвоста не собраны".to_owned(),
                 })?
             }
+            TailOutputChoice::FullPictureAndEncoderImage => self
+                .with_encoder_image_and_full_picture
+                .as_ref()
+                .ok_or_else(|| GpuError::InvalidState {
+                    what: "прямые пайплайны с полноразмерной картинкой не собраны".to_owned(),
+                })?,
         };
         pass.record(command_buffer, frame_slot, params, push, warp_mode)
+    }
+
+    /// Набор пайплайнов выбранного варианта (изменяемый: привязка ресурсов кадра).
+    fn pass_mut(&mut self, output: TailOutputChoice) -> Result<&mut VideoTailPass, GpuError> {
+        match output {
+            TailOutputChoice::PreviewOnly => Ok(&mut self.preview_only),
+            TailOutputChoice::PreviewAndEncoderImage => {
+                self.with_encoder_image.as_mut().ok_or_else(|| GpuError::InvalidState {
+                    what: "запись в картинку кодера запрошена, но прямые пайплайны видео-хвоста не собраны".to_owned(),
+                })
+            }
+            TailOutputChoice::FullPictureAndEncoderImage => self
+                .with_encoder_image_and_full_picture
+                .as_mut()
+                .ok_or_else(|| GpuError::InvalidState {
+                    what: "прямые пайплайны с полноразмерной картинкой не собраны".to_owned(),
+                }),
+        }
     }
 }

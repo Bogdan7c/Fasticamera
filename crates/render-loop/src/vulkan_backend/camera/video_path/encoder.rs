@@ -115,7 +115,7 @@ impl EncoderSession {
     }
 
     /// Неблокирующий acquire с замером: успех и «свободной нет» пишутся в РАЗНЫЕ сводки (ошибка — ни в одну).
-    fn acquire_measured(&mut self, lane: usize) -> Result<VideoEncoderAcquire, VideoEncoderError> {
+    pub(super) fn acquire_measured(&mut self, lane: usize) -> Result<VideoEncoderAcquire, VideoEncoderError> {
         let started = Instant::now();
         let acquisition = self.sink.acquire_nonblocking(lane);
         let outcome = match &acquisition {

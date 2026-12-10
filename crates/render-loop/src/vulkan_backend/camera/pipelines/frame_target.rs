@@ -8,7 +8,7 @@
 use ash::vk;
 use gpu_vulkan::swapchain::{DisplayColorSpace, DisplayFrame};
 use gpu_vulkan::test_pattern::{PatternTarget, SurfaceTransform};
-use gpu_vulkan::video_encoder_target::EncoderDirectImage;
+use isp_vulkan::video::DirectEncoderWrite;
 
 /// Цель одного кадра: куда и с каким поворотом дисплея записывать команды.
 #[derive(Debug, Clone, Copy)]
@@ -34,7 +34,7 @@ pub enum EncoderWrite {
     #[default]
     NotRequested,
     /// Хвост видео-ISP пишет готовый кадр ещё и в эту картинку кодера (владелец картинки — сессия кодера).
-    Direct(EncoderDirectImage),
+    Direct(DirectEncoderWrite),
 }
 
 /// Цель только прохода ISP (без картинки экрана): командный буфер, слот и пространство цвета дисплея.

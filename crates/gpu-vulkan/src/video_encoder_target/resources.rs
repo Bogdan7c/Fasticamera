@@ -133,10 +133,18 @@ pub(super) fn build_resources(
         direct_write_blocker = plan.direct_write.blocker().map_or("none", |blocker| blocker.label()),
         "поверхность видеокодера: границы числа картинок, поддержанные usage и решение о прямой записи ISP"
     );
+    // Карточка `Dual-Cam` рисуется поверх кадра прямой записи: её пайплайны собираются сразу, при прямой записи, чтобы
+    // на пути кадра (включение `Dual-Cam` посреди записи) ничего не компилировалось. Без прямой записи компоновщик
+    // PiP создаётся лениво на первом двухслойном кадре, как раньше.
+    let pip_compositor = if plan.direct_write.is_available() {
+        Some(PipCompositor::new(context, plan.surface_format.format, frame_slots)?)
+    } else {
+        None
+    };
     let resources = Resources {
         present_tracking: PresentTracking::for_context(context, config.present_fence_capacity),
         compositor,
-        pip_compositor: None,
+        pip_compositor,
         views,
         swapchain,
         acquire_semaphores,

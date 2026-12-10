@@ -155,6 +155,17 @@ impl VideoProbeSinkBackend for VulkanVideoEncoderSink {
             .record_compose_pip(command_buffer, acquired, base, pip, pip_card)
     }
 
+    fn record_pip_card_over(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        acquired: AcquiredEncoderImage,
+        pip: PipLayerSource,
+        pip_card: PipCardStyle,
+    ) -> Result<(), GpuError> {
+        self.target
+            .record_pip_card_over(command_buffer, acquired, pip, pip_card)
+    }
+
     fn collect_slot(&mut self, frame_slot: usize) -> Result<(), GpuError> {
         self.target.collect_slot(frame_slot)
     }

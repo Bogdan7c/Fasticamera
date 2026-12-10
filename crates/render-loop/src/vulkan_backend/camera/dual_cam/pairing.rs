@@ -374,9 +374,16 @@ impl FrontPairing {
         self.counters.lead_frames_unwritten += 1;
     }
 
+    /// Метка выхода задней уже занята кадрами фронталки, писавшимися на простое задней (`RearPairing::Superseded`).
+    /// Чистый вопрос без побочных эффектов: шаг задаёт его ДО записи ISP, чтобы не писать в картинку кодера кадр, который
+    /// в файл не пойдёт; ответ совпадает с последующим [`Self::pair_for_rear`] того же шага.
+    pub(in crate::vulkan_backend::camera) fn is_rear_superseded(&self, rear_ts_ns: i64) -> bool {
+        self.last_led_ts_ns.is_some_and(|led| rear_ts_ns <= led)
+    }
+
     /// Пара для выхода задней с меткой `rear_ts_ns`.
     pub(in crate::vulkan_backend::camera) fn pair_for_rear(&mut self, rear_ts_ns: i64) -> RearPairing {
-        if self.last_led_ts_ns.is_some_and(|led| rear_ts_ns <= led) {
+        if self.is_rear_superseded(rear_ts_ns) {
             self.counters.rear_superseded += 1;
             return RearPairing::Superseded;
         }

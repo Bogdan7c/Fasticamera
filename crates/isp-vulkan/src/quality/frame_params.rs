@@ -135,10 +135,14 @@ pub(crate) fn check_video_supported(params: &IspParams) -> Result<(), QualityErr
 
 /// Собирает байты блока для видео-конвейера `16b` (`output_origin.xy` в `valid_area` и размер `cleaned_cells`
 /// в ячейках `2×2` в `output_origin.zw`).
+///
+/// `placement_word` — слово размещения окна в картинке кодера (`source_area.w`, см. `video::placement`): оно же
+/// несёт признак дубля; у вариантов без записи в кодер — `0`.
 pub(crate) fn frame_parameter_bytes_for_video(
     params: &IspParams,
     output_origin: OutputWindowOrigin,
     cleaned_cells: ash::vk::Extent2D,
+    placement_word: u32,
 ) -> Vec<u8> {
     let mut bytes = frame_parameter_bytes(
         params,
@@ -159,6 +163,12 @@ pub(crate) fn frame_parameter_bytes_for_video(
             cleaned_cells.height,
         ]
         .map(u32::to_ne_bytes),
+    );
+    // Последнее слово `source_area` — свободный «запас» видео-хвоста: размещение окна кодера.
+    write_words(
+        &mut bytes,
+        offset::SOURCE_AREA,
+        [0, 0, 0, placement_word].map(u32::to_ne_bytes),
     );
     bytes
 }

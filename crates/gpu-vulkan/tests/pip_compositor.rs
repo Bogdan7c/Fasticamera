@@ -313,3 +313,150 @@ fn pip_compositor_refuses_a_layer_window_with_display_roll_instead_of_ignoring_i
     }
     assert_no_validation_errors(&context);
 }
+
+/// Карточка PiP, нарисованная ПОВЕРХ уже готового основного кадра (`record_card_over`, `loadOp = LOAD`, предумноженное
+/// смешивание), даёт тот же кадр, что однопроходная композиция `record`: это путь `Dual-Cam` при прямой записи ISP в
+/// картинку кодера (основной кадр уже лежит в цели, копировать и пересчитывать его нельзя).
+///
+/// Допуск: не более 2 кодов на канал из 255 (округление смешивания цели против арифметики шейдера); вне прямоугольника
+/// карточки с тенью цель остаётся побитно равной основному кадру.
+#[test]
+fn pip_card_drawn_over_an_existing_frame_equals_the_single_pass_composite() {
+    const TOLERANCE_CODES: i32 = 2;
+    let Some(context) = gpu_context_or_skip() else { return };
+    let baseline = context.live_objects();
+    {
+        let (w, h) = (64_u32, 64_u32);
+        let extent = vk::Extent2D { width: w, height: h };
+        let rear_img = storage_image(&context, w, h, StorageFormatPolicy::PreferTenBitUnorm);
+        let mut rear_rig = PatternRig::new(&context, rear_img.format(), MODE_QUADRANTS);
+        rear_rig.bind(0, &rear_img);
+        run_one_shot_blocking(&context, |cb| {
+            rear_rig.record(
+                cb,
+                0,
+                &rear_img,
+                StorageImagePreviousUse::NotUsedYet,
+                ConsumerStage::Fragment,
+            )
+        })
+        .unwrap();
+        let front_img = storage_image(&context, w, h, StorageFormatPolicy::PreferTenBitUnorm);
+        let mut front_rig = PatternRig::new(&context, front_img.format(), MODE_GRADIENT);
+        front_rig.bind(0, &front_img);
+        run_one_shot_blocking(&context, |cb| {
+            front_rig.record(
+                cb,
+                0,
+                &front_img,
+                StorageImagePreviousUse::NotUsedYet,
+                ConsumerStage::Fragment,
+            )
+        })
+        .unwrap();
+
+        let full_window = SourceWindow::full(extent);
+        let layer = |image: &gpu_vulkan::storage_image::StorageImage| PipLayerSource {
+            image: image.sampled_view(),
+            window: full_window,
+            blur_radius_px: 0.0,
+        };
+        let card = PipCardStyle {
+            rect: LogicalRect {
+                x: 36,
+                y: 8,
+                width: 24,
+                height: 28,
+            },
+            corner_radius_px: 6.0,
+            border_width_px: 2.0,
+            border_color: [1.0, 1.0, 1.0, 0.85],
+            shadow_offset_px: [0.0, 3.0],
+            shadow_spread_px: 5.0,
+            shadow_alpha: 0.55,
+        };
+        // Карточка за пределами цели и без тени: однопроходный вариант рисует чистый основной кадр.
+        let card_out_of_frame = PipCardStyle {
+            rect: LogicalRect {
+                x: 1000,
+                y: 1000,
+                width: 8,
+                height: 8,
+            },
+            shadow_alpha: 0.0,
+            border_width_px: 0.0,
+            ..card
+        };
+        let request = |pip_card: PipCardStyle, frame_slot: usize| PipCompositeRequest {
+            transform: SurfaceTransform::Identity,
+            destination: LogicalRect::covering(extent),
+            background: BackgroundColor::BLACK,
+            frame_slot,
+            base: layer(&rear_img),
+            pip: layer(&front_img),
+            pip_card,
+            view: CompositeViewOptions::PASSTHROUGH,
+        };
+        let mut compositor = PipCompositor::new(&context, OffscreenTarget::FORMAT, 3).unwrap();
+
+        // Эталон: однопроходная композиция.
+        let mut single_pass = OffscreenTarget::new(&context, w, h).unwrap();
+        single_pass
+            .render(|cb, pt| compositor.record(cb, pt, &request(card, 0)))
+            .unwrap();
+        let expected = single_pass.readback().unwrap();
+        compositor.release_slot_after_fence(0).unwrap();
+
+        // Основной кадр отдельно, затем карточка поверх него.
+        let mut base_only = OffscreenTarget::new(&context, w, h).unwrap();
+        base_only
+            .render(|cb, pt| compositor.record(cb, pt, &request(card_out_of_frame, 1)))
+            .unwrap();
+        let base_frame = base_only.readback().unwrap();
+        compositor.release_slot_after_fence(1).unwrap();
+        base_only
+            .render(|cb, pt| compositor.record_card_over(cb, pt, &request(card, 2)))
+            .unwrap();
+        let over = base_only.readback().unwrap();
+        compositor.release_slot_after_fence(2).unwrap();
+
+        let mut inside_changed_pixels = 0_u32;
+        let mut worst = 0_i32;
+        for y in 0..h {
+            for x in 0..w {
+                let (got, want, base) = (
+                    over.pixel(x, y).unwrap(),
+                    expected.pixel(x, y).unwrap(),
+                    base_frame.pixel(x, y).unwrap(),
+                );
+                let diff = (0..3)
+                    .map(|c| (i32::from(got[c]) - i32::from(want[c])).abs())
+                    .max()
+                    .unwrap();
+                worst = worst.max(diff);
+                assert!(
+                    diff <= TOLERANCE_CODES,
+                    "({x},{y}): карточка поверх {got:?} против однопроходного {want:?}"
+                );
+                if got != base {
+                    inside_changed_pixels += 1;
+                }
+            }
+        }
+        // Карточка с тенью реально изменила кадр (иначе равенство ничего не доказывает) и не вышла за свой прямоугольник.
+        assert!(
+            inside_changed_pixels > 24 * 28 / 2,
+            "карточка не нарисована: изменено {inside_changed_pixels}"
+        );
+        for (x, y) in [(2, 2), (2, 60), (60, 60), (10, 30), (30, 62)] {
+            assert_eq!(
+                over.pixel(x, y),
+                base_frame.pixel(x, y),
+                "({x},{y}) вне карточки и тени остаётся основным кадром"
+            );
+        }
+        eprintln!("карточка поверх кадра: наибольшее отличие от однопроходного {worst} кодов");
+    }
+    assert_no_validation_errors(&context);
+    assert_eq!(context.live_objects(), baseline);
+}

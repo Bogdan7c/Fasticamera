@@ -10,6 +10,7 @@ use isp_model::output::OutputRendering;
 use isp_model::params::IspParams;
 
 use super::config::{VideoTailColorMode, WarpWindowMode};
+use super::placement::EncoderBindings;
 use super::tail_output::TailOutputKind;
 use crate::frame_style::FrameStyleBindings;
 use crate::normalized_plane::CleanedCellImage;
@@ -279,7 +280,7 @@ impl VideoTailPass {
         target_extent: vk::Extent2D,
         crop_offset_cells: vk::Offset2D,
         warp_binding: Option<DescriptorResource>,
-        encoder_binding: Option<DescriptorResource>,
+        encoder_binding: Option<EncoderBindings>,
     ) -> Result<PassPushConstants, GpuError> {
         let dispatch_extent = vk::Extent2D {
             width: target_extent.width / 2,
@@ -589,13 +590,19 @@ impl VideoTailPass {
 }
 
 /// Записи привязок обычного варианта плюс (для прямого варианта) запись картинки кодера в привязку сразу за ними:
-/// номер привязки равен числу привязок обычного варианта (см. `VIDEO_DIRECT_ENCODER_OUTPUT_BINDING` в шейдерах).
-fn with_encoder_write(base: &[BindingWrite], encoder: Option<DescriptorResource>) -> Vec<BindingWrite> {
+/// номер привязки основной картинки равен числу привязок обычного варианта (`VIDEO_DIRECT_ENCODER_OUTPUT_BINDING` в
+/// шейдерах), следующая за ней — картинка дубля.
+fn with_encoder_write(base: &[BindingWrite], encoder: Option<EncoderBindings>) -> Vec<BindingWrite> {
     let mut writes = base.to_vec();
-    if let Some(resource) = encoder {
+    if let Some(bindings) = encoder {
+        let first = u32::try_from(base.len()).unwrap_or(u32::MAX);
         writes.push(BindingWrite {
-            binding: u32::try_from(base.len()).unwrap_or(u32::MAX),
-            resource,
+            binding: first,
+            resource: bindings.main,
+        });
+        writes.push(BindingWrite {
+            binding: first.saturating_add(1),
+            resource: bindings.duplicate,
         });
     }
     writes

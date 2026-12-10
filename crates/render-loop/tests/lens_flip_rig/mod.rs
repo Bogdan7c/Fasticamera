@@ -72,11 +72,26 @@ pub struct RecordedComposeFrame {
 
 #[derive(Debug, Default)]
 pub struct InspectLog {
+    /// Компоновки, показанные кодеру (в порядке показа; при прямой записи соответствие с показами теряется).
     pub composed: Vec<RecordedComposeFrame>,
+    /// Все компоновки в момент записи в командный буфер: сколько кадров прошло проходом переноса и какие.
+    pub composes_recorded: Vec<RecordedComposeFrame>,
     pub presented: Vec<(u32, i64)>,
 }
 
+/// Отдаёт ли подставной кодер картинки под прямую запись ISP (по умолчанию нет: кадры идут проходом переноса, и
+/// журнал `composed` видит каждый).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirectWriteUse {
+    /// Кадры в кодер идут проходом переноса.
+    CopyOnly,
+    /// Приёмник отдаёт картинки swapchain под прямую запись, если поверхность и формат это позволяют; в журнал
+    /// `composed` тогда попадают только компоновки заполнителей.
+    WhenSurfaceAllows,
+}
+
 pub struct InspectingHeadlessSink {
+    direct: DirectWriteUse,
     real: Option<VideoEncoderSurfaceTarget>,
     extent: VideoProbeTargetExtent,
     /// Записанные, но ещё не показанные компоновки (у шага видео их может быть две: кадр и дубль фронта).
@@ -103,11 +118,21 @@ impl InspectingHeadlessSink {
         )
         .expect("headless VideoEncoderSurfaceTarget::attach");
         Self {
+            direct: DirectWriteUse::CopyOnly,
             real: Some(target),
             extent,
             pending_blur: std::collections::VecDeque::new(),
             log,
         }
+    }
+}
+
+impl InspectingHeadlessSink {
+    /// Разрешает прямую запись ISP в картинки кодера.
+    #[must_use]
+    pub fn with_direct_write(mut self) -> Self {
+        self.direct = DirectWriteUse::WhenSurfaceAllows;
+        self
     }
 }
 
@@ -123,7 +148,31 @@ impl VideoProbeSinkBackend for InspectingHeadlessSink {
     }
 
     fn acquire_nonblocking(&mut self, frame_slot: usize) -> Result<VideoEncoderAcquire, VideoEncoderError> {
+        if self.direct == DirectWriteUse::WhenSurfaceAllows {
+            // Headless WSI Mesa отвечает `NOT_READY` на каждый 32-й acquire без причины: повторяем.
+            for _ in 0..20 {
+                match self.real.as_mut().expect("target").acquire_nonblocking(frame_slot)? {
+                    VideoEncoderAcquire::Busy => std::thread::sleep(std::time::Duration::from_millis(1)),
+                    ready => return Ok(ready),
+                }
+            }
+        }
         self.real.as_mut().expect("target").acquire_nonblocking(frame_slot)
+    }
+
+    fn supports_direct_write(&self) -> bool {
+        self.direct == DirectWriteUse::WhenSurfaceAllows
+            && self
+                .real
+                .as_ref()
+                .is_some_and(|target| target.info().surface.direct_write.is_available())
+    }
+
+    fn direct_write_image(
+        &mut self,
+        acquired: AcquiredEncoderImage,
+    ) -> Result<gpu_vulkan::video_encoder_target::EncoderDirectImage, GpuError> {
+        self.real.as_ref().expect("target").direct_write_image(acquired)
     }
 
     fn record_compose(
@@ -150,11 +199,13 @@ impl VideoProbeSinkBackend for InspectingHeadlessSink {
         source_window: SourceWindow,
         view: &CompositeViewOptions,
     ) -> Result<(), GpuError> {
-        self.pending_blur.push_back(RecordedComposeFrame {
+        let recorded = RecordedComposeFrame {
             rotation: source_window.rotation(),
             mirror: source_window.mirror(),
             blur_radius_px: view.blur_radius_px,
-        });
+        };
+        self.log.lock().expect("log").composes_recorded.push(recorded.clone());
+        self.pending_blur.push_back(recorded);
         self.real.as_mut().expect("target").record_compose_with_view(
             command_buffer,
             acquired,

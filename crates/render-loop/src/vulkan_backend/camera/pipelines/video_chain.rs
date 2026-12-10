@@ -24,8 +24,8 @@ use gpu_vulkan::storage_image::SampledImageView;
 use isp_vulkan::normalized_plane::{CleanedCellImage, CleanedMosaic, CleanedMosaicStorage};
 use isp_vulkan::quality::QualityError;
 use isp_vulkan::video::{
-    VideoEncoderOutput, VideoEncoderWriteSupport, VideoFastIsp, VideoFastIspConfig, VideoPreviewScale,
-    VideoRecordWindow, VideoTimingCollect, VideoWarpInput,
+    EncoderPlacement, PlacementTurn, VideoEncoderOutput, VideoEncoderWriteSupport, VideoFastIsp, VideoFastIspConfig,
+    VideoPreviewScale, VideoRecordWindow, VideoTimingCollect, VideoWarpInput,
 };
 use isp_vulkan::viewfinder::{PreviewGridPlan, ViewfinderError, ViewfinderGeometry};
 use video_stabilization::ProcessingFieldRequest;
@@ -59,19 +59,19 @@ pub enum VideoChainWarpMode {
     Enabled,
 }
 
-/// Годится ли выход цепочки для прямой записи кадра в картинку кодера (решает маршрут шага).
+/// Как кадр цепочки ложится в кадр файла при прямой записи в картинку кодера (решает маршрут шага).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::vulkan_backend::camera) enum FileWindowFit {
     /// Цепочки нет или у неё не собраны пайплайны прямой записи (устройство без `shaderStorageImageWriteWithoutFormat`
     /// или переключатель выключил прямую запись).
     NoDirectPipelines,
-    /// Окно источника тождественное: размер выхода цепочки равен кадру файла и поворота относительно начала файла нет.
-    /// Перенос был бы побитовой копией выхода, поэтому ISP может писать кадр прямо в картинку кодера.
-    Identity,
-    /// Размер выхода цепочки другой, чем у кадра файла (подрезка под пропорции: QuickTake из `PHOTO`).
-    SizeDiffers,
-    /// Камера повёрнута относительно начала файла (переворот спереди/сзади в одном файле).
-    RelativeRotation,
+    /// Кадр файла — окно выхода цепочки (всё, центральная вырезка QuickTake из `PHOTO`), возможно повёрнутое на 180°
+    /// (переворот камеры внутри файла). Пиксель файла равен пикселю цепочки: ISP пишет его прямо на своё место.
+    Placed(EncoderPlacement),
+    /// Между выходом цепочки и кадром файла настоящий масштаб (другая ширина или вырезка не на целый пиксель).
+    NeedsScale,
+    /// Камера повёрнута относительно начала файла на четверть оборота (90°/270°).
+    RelativeQuarterTurn,
 }
 
 /// Спецификация активной видеоцепочки по запросу кодера.
@@ -282,7 +282,7 @@ impl VideoChainController {
         };
         let encoder_output = match frame.encoder_write {
             EncoderWrite::NotRequested => VideoEncoderOutput::NotRequested,
-            EncoderWrite::Direct(image) => VideoEncoderOutput::DirectImage(image),
+            EncoderWrite::Direct(write) => VideoEncoderOutput::DirectImage(write),
         };
         let report = active
             .isp
@@ -476,15 +476,10 @@ impl VideoChainController {
         if !active.isp.supports_direct_encoder_write() {
             return FileWindowFit::NoDirectPipelines;
         }
-        if active.isp.output_image().extent() != file_extent {
-            return FileWindowFit::SizeDiffers;
-        }
+        let chain = active.isp.output_image().extent();
         // Первый кадр файла открывает ориентацию начала (как в `record_from_cleaned`): поворота относительно неё нет.
         let initial = active.initial_orientation.unwrap_or(frame_orientation);
-        if !(quarter_turns(frame_orientation) + 4 - quarter_turns(initial)).is_multiple_of(4) {
-            return FileWindowFit::RelativeRotation;
-        }
-        FileWindowFit::Identity
+        fit_chain_window_to_file(chain, file_extent, frame_orientation, initial)
     }
 
     /// То же [`VideoOutputImage`] для превью экрана: поворот сенсора в прямое положение + зеркало камеры.
@@ -575,6 +570,39 @@ fn resolve_video_record_window(
     Ok(window)
 }
 
+/// Чистое правило [`VideoChainController::file_window_fit`]: как выход цепочки `chain` (кадр с ориентацией сенсора
+/// `frame_orientation`) ложится в файл `file`, ориентация начала которого — `initial_orientation`.
+fn fit_chain_window_to_file(
+    chain: vk::Extent2D,
+    file: vk::Extent2D,
+    frame_orientation: SensorOrientation,
+    initial_orientation: SensorOrientation,
+) -> FileWindowFit {
+    let Some(window_origin) = centered_window_origin(chain, file) else {
+        return FileWindowFit::NeedsScale;
+    };
+    let turn = match (quarter_turns(frame_orientation) + 4 - quarter_turns(initial_orientation)) % 4 {
+        0 => PlacementTurn::None,
+        2 => PlacementTurn::HalfTurn,
+        _ => return FileWindowFit::RelativeQuarterTurn,
+    };
+    FileWindowFit::Placed(EncoderPlacement { window_origin, turn })
+}
+
+/// Начало окна файла `file` в выходе цепочки `chain`, когда окно ровно по центру и лежит на целых пикселях (разница
+/// размеров чётная по обеим осям, окно не больше цепочки). Иначе `None`: это уже масштаб или сдвиг на полпикселя.
+fn centered_window_origin(chain: vk::Extent2D, file: vk::Extent2D) -> Option<vk::Offset2D> {
+    let spare_width = chain.width.checked_sub(file.width)?;
+    let spare_height = chain.height.checked_sub(file.height)?;
+    if spare_width % 2 != 0 || spare_height % 2 != 0 {
+        return None;
+    }
+    Some(vk::Offset2D {
+        x: i32::try_from(spare_width / 2).ok()?,
+        y: i32::try_from(spare_height / 2).ok()?,
+    })
+}
+
 fn quarter_turns(orientation: SensorOrientation) -> u8 {
     match orientation {
         SensorOrientation::Degrees0 => 0,
@@ -612,3 +640,7 @@ fn map_quality_error(error: QualityError) -> ViewfinderError {
         },
     }
 }
+
+#[cfg(test)]
+#[path = "video_chain_window_fit_tests.rs"]
+mod window_fit_tests;

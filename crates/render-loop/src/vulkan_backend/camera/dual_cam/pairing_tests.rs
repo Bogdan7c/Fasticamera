@@ -520,3 +520,29 @@ fn rear_return_hands_back_queued_fronts_that_the_rear_outputs_will_cover() {
     assert_eq!(pairing.counters().rear_superseded, 0);
     assert_fronts_accounted(&pairing, 4);
 }
+
+#[test]
+fn the_superseded_question_matches_the_later_pairing_and_changes_nothing_itself() {
+    let mut pairing = pairing();
+    // До первого ведущего кадра метки заняты не были: ни одна задняя не вытеснена.
+    assert!(!pairing.is_rear_superseded(T0));
+    push_front(&mut pairing, T0);
+    pairing.note_rear_stream_inactive();
+    for index in 1..4 {
+        let slot = pairing.slot_for_next_front().expect("ячейка");
+        pairing.note_front_output(slot, T0 + index * PERIOD_30);
+        lead_to_file(&mut pairing, 2);
+    }
+    let before = pairing.counters();
+    // Метка, которую заняли ведущие кадры, вытеснена; метка позже последнего ведущего кадра — нет.
+    assert!(pairing.is_rear_superseded(T0 + 2 * PERIOD_30));
+    assert!(!pairing.is_rear_superseded(T0 + 4 * PERIOD_30));
+    assert_eq!(
+        pairing.counters(),
+        before,
+        "вопрос не считает вытеснение: счётчики те же"
+    );
+    // Ответ совпадает с тем, что решит пара того же кадра.
+    assert_eq!(pairing.pair_for_rear(T0 + 2 * PERIOD_30), RearPairing::Superseded);
+    assert_eq!(pairing.counters().rear_superseded, before.rear_superseded + 1);
+}

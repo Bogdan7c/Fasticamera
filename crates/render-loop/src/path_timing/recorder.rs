@@ -521,14 +521,14 @@ mod tests {
         for _ in 0..3 {
             recorder.note_encoder_route(StepRoute::Direct);
         }
-        recorder.note_encoder_route(StepRoute::ThroughChainImage(ThroughChainReason::DualCamPip));
-        recorder.note_encoder_route(StepRoute::ThroughChainImage(ThroughChainReason::DualCamPip));
+        recorder.note_encoder_route(StepRoute::ThroughChainImage(ThroughChainReason::FrontCameraIsBaseLayer));
+        recorder.note_encoder_route(StepRoute::ThroughChainImage(ThroughChainReason::FrontCameraIsBaseLayer));
         recorder.note_encoder_route(StepRoute::ThroughChainImage(ThroughChainReason::NoFileFrame));
         let routes = recorder.snapshot().encoder_routes;
         assert_eq!(routes.direct, 3);
-        assert_eq!(routes.through_chain_for(ThroughChainReason::DualCamPip), 2);
+        assert_eq!(routes.through_chain_for(ThroughChainReason::FrontCameraIsBaseLayer), 2);
         assert_eq!(routes.through_chain_for(ThroughChainReason::NoFileFrame), 1);
-        assert_eq!(routes.through_chain_for(ThroughChainReason::RelativeRotation), 0);
+        assert_eq!(routes.through_chain_for(ThroughChainReason::RelativeQuarterTurn), 0);
         assert_eq!(
             routes.file_frame_steps(),
             5,

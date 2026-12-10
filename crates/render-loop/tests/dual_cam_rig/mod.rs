@@ -3,6 +3,8 @@
 
 #![allow(dead_code, reason = "общий модуль тестов: каждый тест берёт своё подмножество")]
 
+pub mod pair_stand;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -39,8 +41,18 @@ pub struct RecordedEncoderPip {
     pub pip: PipLayerSource,
 }
 
+/// Карточка PiP, нарисованная поверх кадра прямой записи (основной кадр в этой картинке записал ISP, не приёмник).
+#[derive(Debug, Clone)]
+pub struct RecordedEncoderCard {
+    pub pip_blur_px: f32,
+    pub pip_card: PipCardStyle,
+    pub pip: PipLayerSource,
+}
+
 #[derive(Debug, Default)]
 pub struct DualCamSinkLog {
+    /// Кадры с карточкой поверх прямой записи: метка кадра файла и карточка, в порядке показа.
+    pub direct_cards: Vec<(i64, RecordedEncoderCard)>,
     /// Скомпонованные кадры PiP в порядке показа кодеру.
     pub frames: Vec<RecordedEncoderPip>,
     /// Последний скомпонованный кадр PiP.
@@ -55,6 +67,12 @@ pub struct DualCamHeadlessSink {
     /// Записанные, но ещё не показанные компоновки PiP (FIFO: у шага видео их может быть две).
     pending: std::collections::VecDeque<RecordedEncoderPip>,
     log: Arc<Mutex<DualCamSinkLog>>,
+    /// Умеет ли приёмник отдавать картинки под прямую запись ISP (по умолчанию нет: кадры идут проходом переноса).
+    direct: bool,
+    /// Карточка поверх прямой записи не рисуется: приёмник отвечает ошибкой (проверка сбоя кодера).
+    fail_card: bool,
+    /// Карточки, записанные поверх прямой записи, но ещё не показанные: по индексу картинки swapchain.
+    pending_cards: std::collections::HashMap<u32, RecordedEncoderCard>,
 }
 
 impl DualCamHeadlessSink {
@@ -80,7 +98,22 @@ impl DualCamHeadlessSink {
             extent,
             pending: std::collections::VecDeque::new(),
             log,
+            direct: false,
+            fail_card: false,
+            pending_cards: std::collections::HashMap::new(),
         }
+    }
+
+    /// Рисование карточки поверх прямой записи падает с ошибкой (сбой кодера должен быть замечен и учтён).
+    pub fn with_failing_card(mut self) -> Self {
+        self.fail_card = true;
+        self
+    }
+
+    /// Приёмник отдаёт картинки под прямую запись (если поверхность позволяет): путь `Dual-Cam` без копии кадра.
+    pub fn with_direct_write(mut self) -> Self {
+        self.direct = true;
+        self
     }
 }
 
@@ -141,6 +174,47 @@ impl VideoProbeSinkBackend for DualCamHeadlessSink {
             .record_compose_pip(command_buffer, acquired, base, pip, pip_card)
     }
 
+    fn supports_direct_write(&self) -> bool {
+        self.direct
+            && self
+                .real
+                .as_ref()
+                .is_some_and(|target| target.info().surface.direct_write.is_available())
+    }
+
+    fn direct_write_image(
+        &mut self,
+        acquired: AcquiredEncoderImage,
+    ) -> Result<gpu_vulkan::video_encoder_target::EncoderDirectImage, GpuError> {
+        self.real.as_mut().expect("target").direct_write_image(acquired)
+    }
+
+    fn record_pip_card_over(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        acquired: AcquiredEncoderImage,
+        pip: PipLayerSource,
+        pip_card: PipCardStyle,
+    ) -> Result<(), GpuError> {
+        if self.fail_card {
+            return Err(GpuError::InvalidState {
+                what: "тестовый приёмник не рисует карточку".to_owned(),
+            });
+        }
+        self.pending_cards.insert(
+            acquired.image_index,
+            RecordedEncoderCard {
+                pip_blur_px: pip.blur_radius_px,
+                pip_card,
+                pip,
+            },
+        );
+        self.real
+            .as_mut()
+            .expect("target")
+            .record_pip_card_over(command_buffer, acquired, pip, pip_card)
+    }
+
     fn collect_slot(&mut self, frame_slot: usize) -> Result<(), GpuError> {
         self.real.as_mut().expect("target").collect_slot(frame_slot)
     }
@@ -159,6 +233,9 @@ impl VideoProbeSinkBackend for DualCamHeadlessSink {
         if res.is_ok() {
             let mut log = self.log.lock().expect("log");
             log.presented_pts_ns.push(sensor_timestamp_ns);
+            if let Some(card) = self.pending_cards.remove(&acquired.image_index) {
+                log.direct_cards.push((sensor_timestamp_ns, card));
+            }
             if let Some(rec) = self.pending.pop_front() {
                 log.last_pip = Some(rec.clone());
                 log.frames.push(rec);
@@ -169,6 +246,7 @@ impl VideoProbeSinkBackend for DualCamHeadlessSink {
 
     fn mark_acquire_tainted(&mut self) {
         self.pending.clear();
+        self.pending_cards.clear();
         if let Some(real) = self.real.as_mut() {
             real.mark_acquire_tainted();
         }

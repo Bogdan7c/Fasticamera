@@ -9,22 +9,39 @@
 use camera_contract::geometry::SensorOrientation;
 use isp_vulkan::video::VideoPreviewScale;
 
+use super::super::dual_cam::encoder_card::EncoderBaseLayer;
+use super::super::dual_cam::encoder_front_for_rear;
 use super::super::pipelines::{CameraPipelines, EncoderWrite};
 use super::super::video_path::encoder::PendingEncoderFrame;
-use super::super::video_path::encoder::direct::{DirectWriteClaim, DirectWriteTarget};
+use super::super::video_path::encoder::direct::{
+    CardOverFailed, CardOverFrame, CardOverlay, DirectWriteClaim, DirectWriteTarget,
+};
 use super::super::video_path::encoder_feed::WritePlan;
 use super::super::video_path::route::{
-    DualCamMode, FileFramePlan, FullFrameNeed, RouteChoice, RouteInputs, choose_route,
+    DirectPlan, DualCamMode, FileFramePlan, FullFrameNeed, RouteChoice, RouteInputs, choose_route,
 };
 use super::super::video_path::step_ring::StepSlot;
 use super::CameraSession;
 use crate::path_timing::{StepRoute, ThroughChainReason};
+use isp_vulkan::video::DirectEncoderWrite;
+
+/// Картинки кодера, взятые под прямую запись шага, и как в них ложится кадр.
+#[derive(Debug)]
+pub(super) struct DirectStepWrite {
+    /// Основная картинка (метка живого кадра).
+    primary: DirectWriteClaim,
+    /// Картинка дубля кадра фронтальной камеры (файл 50/60): те же пиксели, метка `pts + период файла`. `None` —
+    /// дубль не обещан или второй картинки нет (тогда он считается как «кодер занят»).
+    duplicate: Option<DirectWriteClaim>,
+    /// Окно кадра цепочки в картинке кодера и заказ полной картинки.
+    plan: DirectPlan,
+}
 
 /// Что решено про запись кадра файла в этом шаге.
 #[derive(Debug)]
 pub(super) enum StepEncoderWrite {
     /// ISP пишет кадр прямо в картинку кодера (картинка взята из резервов на время шага).
-    Direct(DirectWriteClaim),
+    Direct(DirectStepWrite),
     /// Прежний путь: кадр в кодер попадёт проходом переноса (если вообще попадёт); причина — в счётчик маршрутов.
     ThroughChain(ThroughChainReason),
 }
@@ -33,7 +50,12 @@ impl StepEncoderWrite {
     /// Цель записи для прохода ISP.
     pub(super) fn isp_write(&self) -> EncoderWrite {
         match self {
-            Self::Direct(claim) => EncoderWrite::Direct(claim.image()),
+            Self::Direct(write) => EncoderWrite::Direct(DirectEncoderWrite {
+                image: write.primary.image(),
+                placement: write.plan.placement,
+                duplicate: write.duplicate.as_ref().map(DirectWriteClaim::image),
+                full_picture: write.plan.full_picture,
+            }),
             Self::ThroughChain(_) => EncoderWrite::NotRequested,
         }
     }
@@ -72,14 +94,20 @@ impl CameraSession {
         pipelines: &CameraPipelines,
         slot: StepSlot,
         frame_orientation: SensorOrientation,
+        rear_ts_ns: i64,
         live_plan: Option<&WritePlan>,
     ) -> StepEncoderWrite {
         let policy = self.video_path.switches().encoder_write;
-        let dual_cam = if self.dual_cam.is_enabled() {
-            DualCamMode::Enabled
-        } else {
-            DualCamMode::Disabled
+        let dual_cam = match self.dual_cam.encoder_base_layer() {
+            EncoderBaseLayer::NoSecondLayer => DualCamMode::Disabled,
+            EncoderBaseLayer::RearCamera => DualCamMode::RearIsBaseLayer,
+            EncoderBaseLayer::FrontCamera => DualCamMode::FrontIsBaseLayer,
         };
+        // Метку этого кадра задней заняли кадры фронталки: в файл он не пойдёт, и писать его в картинку кодера нельзя
+        // (картинку, в которую записал ISP, потом не вернуть). Пара решится после ISP, но ответ известен уже сейчас.
+        if self.dual_cam.rear_output_is_superseded(rear_ts_ns) {
+            return StepEncoderWrite::ThroughChain(ThroughChainReason::NoFileFrame);
+        }
         // Полный кадр цепочки нужен читателям «прошлого полного кадра» только при половинном превью: с полным превью
         // собственная картинка пишется на каждом шаге.
         let half_preview = pipelines.video_applied_preview_scale() == Some(VideoPreviewScale::Half);
@@ -89,8 +117,6 @@ impl CameraSession {
         };
         let full_frame = if photo_waits {
             FullFrameNeed::Photo
-        } else if half_preview && encoder.feed().owes_front_duplicate_of_current_frame() {
-            FullFrameNeed::FrontDuplicate
         } else {
             FullFrameNeed::NotNeeded
         };
@@ -108,8 +134,20 @@ impl CameraSession {
         };
         match choose_route(&inputs) {
             RouteChoice::ThroughChain(reason) => StepEncoderWrite::ThroughChain(reason),
-            RouteChoice::TryDirect => match encoder.claim_direct_write_target(slot.encoder_lane(0)) {
-                DirectWriteTarget::Claimed(claim) => StepEncoderWrite::Direct(claim),
+            RouteChoice::TryDirect(plan) => match encoder.claim_direct_write_target(slot.encoder_lane(0)) {
+                DirectWriteTarget::Claimed(primary) => {
+                    // Дубль кадра фронталки (файл 50/60) пишется тем же проходом во вторую картинку кодера.
+                    let duplicate = if encoder.feed().owes_front_duplicate_of_current_frame() {
+                        encoder.claim_duplicate_write_target(slot.encoder_lane(1))
+                    } else {
+                        None
+                    };
+                    StepEncoderWrite::Direct(DirectStepWrite {
+                        primary,
+                        duplicate,
+                        plan,
+                    })
+                }
                 DirectWriteTarget::Unavailable(reason) => StepEncoderWrite::ThroughChain(reason),
             },
         }
@@ -135,24 +173,59 @@ impl CameraSession {
             now,
         } = finish;
         let isp_recorded = isp == IspRecording::Recorded;
+        let primary_initial = self.primary_encoder_initial_orientation(pipelines);
         match write {
-            StepEncoderWrite::Direct(claim) => {
+            StepEncoderWrite::Direct(write) => {
                 let Some(encoder) = self.video_path.encoder_mut() else {
                     return no_file_frame();
                 };
                 let Some(plan) = live_plan.filter(|_| isp_recorded) else {
-                    encoder.return_unused_claim(claim);
+                    encoder.return_unused_claim(write.primary);
+                    if let Some(duplicate) = write.duplicate {
+                        encoder.return_unused_claim(duplicate);
+                    }
                     return no_file_frame();
                 };
-                let direct = encoder.pending_direct_frame(
-                    claim,
+                // `Dual-Cam`: карточка фронталки поверх кадра задней, уже записанного ISP в эту же картинку.
+                let overlay = match (self.dual_cam.encoder_base_layer(), encoder_front_for_rear(frame.front)) {
+                    (EncoderBaseLayer::RearCamera, Some(front)) => {
+                        match self
+                            .dual_cam
+                            .resolve_encoder_card(encoder.target_extent(), primary_initial, front)
+                        {
+                            Some((pip, card)) => match encoder.record_card_over_direct_write(
+                                command_buffer,
+                                &write.primary,
+                                pip,
+                                card,
+                                CardOverFrame {
+                                    pts_ns: plan.primary_pts_ns,
+                                    sequence: frame.identity.sequence,
+                                },
+                                &mut self.viewfinder,
+                            ) {
+                                Ok(()) => CardOverlay::Drawn,
+                                // Кодер помечен сбойным: кадр без карточки не покажется (показ отброшен). Копия всё
+                                // равно идёт в сабмит: ISP уже записал в картинку, и сабмит обязан дождаться её
+                                // семафора acquire.
+                                Err(CardOverFailed) => CardOverlay::NotDrawn,
+                            },
+                            None => CardOverlay::NotDrawn,
+                        }
+                    }
+                    _ => CardOverlay::NotDrawn,
+                };
+                let mut recorded = vec![encoder.pending_direct_frame(
+                    write.primary,
                     frame.feed,
                     plan.primary_pts_ns,
                     frame.identity.sequence,
                     frame.arrived_at,
-                );
+                    overlay,
+                )];
+                recorded.extend(encoder.pending_direct_duplicate(write.duplicate, &mut self.viewfinder));
                 StepEncoderOutcome {
-                    recorded: vec![direct],
+                    recorded,
                     route: StepRoute::Direct,
                 }
             }

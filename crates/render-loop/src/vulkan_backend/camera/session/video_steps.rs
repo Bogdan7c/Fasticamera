@@ -386,7 +386,13 @@ impl CameraSession {
         );
         let PreIspEncoder { mut pending, live_plan } = pre_isp;
         // Маршрут кадра файла решается ДО ISP: от него зависит, куда пишет хвост цепочки (в картинку кодера или в выход).
-        let encoder_write = self.choose_step_encoder_write(pipelines, slot, frame_orientation, live_plan.as_ref());
+        let encoder_write = self.choose_step_encoder_write(
+            pipelines,
+            slot,
+            frame_orientation,
+            identity.sensor_timestamp_nanos,
+            live_plan.as_ref(),
+        );
         let isp_result = self.record_step_isp(
             pipelines,
             StepIspTarget {
