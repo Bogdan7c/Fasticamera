@@ -75,7 +75,7 @@ impl CameraSession {
     /// `video_step_meter`). Возвращает, сколько кадров лежало в очереди на входе (для распределения измерителя).
     pub(super) fn run_armed_video_steps(&mut self, pipelines: &mut CameraPipelines, now: MonotonicNanos) -> usize {
         // Видеофото двигается на каждом пробуждении: ему не нужен ни новый кадр камеры, ни освободившийся слот шага.
-        self.poll_video_still_measured();
+        self.poll_video_still_measured(pipelines);
         self.collect_finished_steps(pipelines);
         // Завершённые шаги отдают кодеру свои картинки: показ шага, который GPU уже закончил, не ждёт.
         self.present_finished_encoder_steps();

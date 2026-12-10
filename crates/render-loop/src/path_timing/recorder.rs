@@ -19,8 +19,8 @@ use std::time::{Duration, Instant};
 use super::histogram::{CountDistribution, DurationHistogram};
 use super::route::{EncoderRouteCounters, StepRoute, ThroughChainReason};
 use super::status::{
-    BackendPathTiming, DisplayFrameCpuTiming, DisplayFrameGpuTiming, EncoderSurfaceFacts, EncoderTiming,
-    VideoPathDistributions, VideoPathSwitchesStatus, VideoStepCpuTiming, VideoStepGpuTiming,
+    AppliedPreviewScale, BackendPathTiming, DisplayFrameCpuTiming, DisplayFrameGpuTiming, EncoderSurfaceFacts,
+    EncoderTiming, VideoPathDistributions, VideoPathSwitchesStatus, VideoStepCpuTiming, VideoStepGpuTiming,
 };
 
 /// Откуда вызвано пробуждение шагов видео: распределения «шагов за пробуждение» ведутся по месту вызова, иначе
@@ -135,6 +135,8 @@ pub struct PathTimingRecorder {
     surface_facts: Mutex<Option<EncoderSurfaceFacts>>,
     /// Маршруты кадра файла принятых сабмитов за окно (прямые шаги и шаги через картинку цепочки по причинам).
     routes: RouteCells,
+    /// Размер превью, выбранный при взводе (0 — не выбран, 1 — полное, 2 — половинное); не сбрасывается окном.
+    applied_preview: std::sync::atomic::AtomicU8,
     /// Применённые значения переключателей A/B (из конфига, неизменны).
     switches: VideoPathSwitchesStatus,
 }
@@ -154,6 +156,7 @@ impl PathTimingRecorder {
             encoder: EncoderCells::default(),
             surface_facts: Mutex::new(None),
             routes: RouteCells::default(),
+            applied_preview: std::sync::atomic::AtomicU8::new(0),
             switches,
         }
     }
@@ -295,6 +298,16 @@ impl PathTimingRecorder {
         }
     }
 
+    /// Видеоцепочка выбрала размер превью прямых шагов при взводе (`NotChosen` — цепочка снята).
+    pub fn note_applied_preview(&self, scale: AppliedPreviewScale) {
+        let code = match scale {
+            AppliedPreviewScale::NotChosen => 0,
+            AppliedPreviewScale::Full => 1,
+            AppliedPreviewScale::Half => 2,
+        };
+        self.applied_preview.store(code, Ordering::Relaxed);
+    }
+
     // ---- окно и снимок ----
 
     /// Начало нового окна: все гистограммы и счётчики обнуляются. Факты поверхности кодера остаются.
@@ -404,6 +417,11 @@ impl PathTimingRecorder {
             encoder_routes: EncoderRouteCounters {
                 direct: self.routes.direct.load(Ordering::Relaxed),
                 through_chain: std::array::from_fn(|index| self.routes.through_chain[index].load(Ordering::Relaxed)),
+            },
+            applied_preview: match self.applied_preview.load(Ordering::Relaxed) {
+                1 => AppliedPreviewScale::Full,
+                2 => AppliedPreviewScale::Half,
+                _ => AppliedPreviewScale::NotChosen,
             },
             switches: self.switches,
         }

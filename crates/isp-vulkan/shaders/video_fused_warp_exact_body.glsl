@@ -45,8 +45,9 @@ void main() {
 
     int ox = int(cx * 2u);
     int oy = int(cy * 2u);
-    video_store_pixel(ivec2(ox,     oy), encoded_color(rgb00, vp00));
-    video_store_pixel(ivec2(ox + 1, oy), encoded_color(rgb10, vp10));
-    video_store_pixel(ivec2(ox,     oy + 1), encoded_color(rgb01, vp01));
-    video_store_pixel(ivec2(ox + 1, oy + 1), encoded_color(rgb11, vp11));
+    vec3 stored00 = encoded_color(rgb00, vp00);
+    vec3 stored10 = encoded_color(rgb10, vp10);
+    vec3 stored01 = encoded_color(rgb01, vp01);
+    vec3 stored11 = encoded_color(rgb11, vp11);
+    video_store_cell(ivec2(ox, oy), stored00, stored10, stored01, stored11);
 }

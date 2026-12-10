@@ -18,6 +18,7 @@ use video_stabilization::VideoOrientationHint;
 
 use super::encoder::EncoderSession;
 use super::encoder_feed::FeedFrame;
+use super::pending_still::{PendingStill, PendingStillStep, StillIntake, intake};
 use super::shown_frame_keeper::ShownFrameKeeper;
 use super::step_ring::{StepRing, StepRingRetirement};
 use super::switches::VideoPathSwitches;
@@ -126,6 +127,8 @@ pub(in crate::vulkan_backend::camera) struct VideoPathController {
     active_warp_slot: ActiveWarpGridSlot,
     current_frame: CurrentFrameStabilization,
     still_capturer: Option<VideoStillCapturer>,
+    /// Фото, ждущее полного кадра цепочки (заказ полного кадра следующему шагу; см. `pending_still`).
+    pending_still: Option<PendingStill>,
     last_identity: Option<AwbFrameIdentity>,
     /// Метки сенсора последних выходов цепочки (для учёта выходов, ушедших до подключения кодера).
     recent_outputs: std::collections::VecDeque<i64>,
@@ -422,7 +425,53 @@ impl VideoPathController {
             let _ = request.responder.send(Err(reason.clone()));
             return VideoProbeCommandOutcome::Rejected { reason };
         };
-        capturer.start_capture(pipelines, self.last_identity, request)
+        match intake(pipelines.video_applied_preview_scale(), pipelines.video_live_pictures()) {
+            StillIntake::StartNow => capturer.start_capture(pipelines, self.last_identity, request),
+            StillIntake::WaitForFullFrame { full_serial_at_request } => {
+                if self.pending_still.is_some() {
+                    let reason = "предыдущее фото во время записи ещё ждёт полного кадра цепочки".to_owned();
+                    let _ = request.responder.send(Err(reason.clone()));
+                    return VideoProbeCommandOutcome::Rejected { reason };
+                }
+                self.pending_still = Some(PendingStill::new(request, full_serial_at_request));
+                VideoProbeCommandOutcome::Applied
+            }
+        }
+    }
+
+    /// Ждёт ли фото полного кадра: пока да, следующий шаг видео идёт с переносом и пишет полную картинку.
+    pub(in crate::vulkan_backend::camera) fn photo_waits_for_full_frame(&self) -> bool {
+        self.pending_still.is_some()
+    }
+
+    /// Двигает ждущее фото: запускает съёмку, когда полный кадр записан после заказа, или отвечает отказом по сроку.
+    /// Зовётся на каждом пробуждении потока рендера, где есть цепочка (шаги видео, тик показа).
+    pub(in crate::vulkan_backend::camera) fn advance_pending_still(
+        &mut self,
+        pipelines: &CameraPipelines,
+        now: std::time::Instant,
+    ) {
+        let Some(pending) = self.pending_still.take() else {
+            return;
+        };
+        match pending.advance(
+            pipelines.video_live_pictures(),
+            now,
+            crate::viewfinder::VIDEO_STILL_REPLY_DEADLINE,
+        ) {
+            PendingStillStep::KeepWaiting(pending) => self.pending_still = Some(pending),
+            PendingStillStep::Refuse { request, reason } => {
+                let _ = request.responder.send(Err(reason));
+            }
+            PendingStillStep::Start(request) => {
+                let Some(capturer) = self.still_capturer.as_mut() else {
+                    let _ = request.responder.send(Err("захватчик видеофото недоступен".to_owned()));
+                    return;
+                };
+                // Исход старта (кадр или отказ) уходит в канал запроса: тут он уже не нужен.
+                let _outcome = capturer.start_capture(pipelines, self.last_identity, request);
+            }
+        }
     }
 
     /// Опрос незавершённой работы видеофото. Зовётся на каждом пробуждении потока рендера (шаги видео, тик показа,
@@ -442,6 +491,10 @@ impl VideoPathController {
 
     /// Закрывает захватчик видеофото: задание в полёте получает типизированный отказ `cause`, ресурсы отпускаются.
     pub(in crate::vulkan_backend::camera) fn shutdown_still(&mut self, gpu_idle: bool, cause: StillAbortCause) {
+        // Ждущее фото не переживает цепочку: оно получает отказ, а не молчание (`Drop` ответа тоже ответил бы).
+        if let Some(pending) = self.pending_still.take() {
+            let _ = pending.into_request().responder.send(Err(cause.reason().to_owned()));
+        }
         if let Some(capturer) = self.still_capturer.take() {
             capturer.shutdown(gpu_idle, cause);
         }

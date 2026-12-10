@@ -4,7 +4,8 @@
 //! тянется: шаги и кодер зависят от этого маленького типа с понятными именами, а не от формы JSON-секции.
 
 use crate::config::{
-    EncoderImageCount, EncoderImageWait, EncoderPresentTiming, EncoderWritePolicy, StepBudgetPolicy, VideoPathAbConfig,
+    EncoderImageCount, EncoderImageWait, EncoderPresentTiming, EncoderWritePolicy, PreviewScalePolicy,
+    StepBudgetPolicy, VideoPathAbConfig,
 };
 
 /// Действующие переключатели видеопути. `Default` — продуктовое поведение (то, что было до переключателей).
@@ -20,6 +21,8 @@ pub(in crate::vulkan_backend) struct VideoPathSwitches {
     pub encoder_image_count: EncoderImageCount,
     /// Прямая запись ISP в картинку кодера или перенос (читают взвод видеопути, подключение кодера и решение маршрута).
     pub encoder_write: EncoderWritePolicy,
+    /// Размер превью прямого шага (читает взвод видеопути).
+    pub preview_scale: PreviewScalePolicy,
 }
 
 impl VideoPathSwitches {
@@ -31,6 +34,7 @@ impl VideoPathSwitches {
             step_budget: config.step_budget,
             encoder_image_count: config.encoder_image_count,
             encoder_write: config.encoder_write,
+            preview_scale: config.preview_scale,
         }
     }
 

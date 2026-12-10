@@ -9,6 +9,7 @@
 
 mod direct_write;
 mod plan;
+mod resources;
 mod target;
 
 #[cfg(test)]

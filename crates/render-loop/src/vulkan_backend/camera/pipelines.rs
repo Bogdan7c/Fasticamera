@@ -278,9 +278,10 @@ impl CameraPipelines {
         spec: video_chain::VideoChainSpec,
         color_mode: crate::viewfinder::VideoProbeColorMode,
         encoder_write: crate::config::EncoderWritePolicy,
+        preview_scale: isp_vulkan::video::VideoPreviewScale,
     ) -> Result<(), ViewfinderError> {
         self.video_chain
-            .activate(&self.context, frame_slots, spec, encoder_write)?;
+            .activate(&self.context, frame_slots, spec, encoder_write, preview_scale)?;
         self.mosaic_path.set_denoise_context(spec.denoise_context());
         self.screen_view.active_video_color = Some(color_mode);
         Ok(())

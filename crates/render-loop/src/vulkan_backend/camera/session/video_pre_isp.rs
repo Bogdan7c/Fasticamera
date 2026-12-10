@@ -11,6 +11,7 @@
 //!
 //! Обычный (видимый) кадр пишется после ISP — [`CameraSession::record_step_encoder`].
 
+use super::super::pipelines::video_chain::pictures::FullPictureAge;
 use shell_contract::clock::MonotonicNanos;
 use shell_contract::video_probe::VideoProbeDropReason;
 
@@ -119,7 +120,7 @@ impl CameraSession {
         // Дубль ПРЕДЫДУЩЕГО кадра: слот строго раньше метки этого кадра. Картинка — прошлый выход цепочки.
         if let Some(duplicate_pts_ns) = plan.owed_duplicate_pts_ns {
             let source = previous_visible
-                .then(|| pipelines.live_file_frame_source(extent))
+                .then(|| pipelines.live_file_frame_source(extent, FullPictureAge::LatestOnly))
                 .flatten()
                 .map(|(source, window)| passthrough_source(source, window));
             match (source, self.video_path.encoder_mut()) {

@@ -31,6 +31,7 @@ use gpu_vulkan::test_pattern::SurfaceTransform;
 use shell_contract::surface::NativeSurface;
 
 use super::pipelines::CameraPipelines;
+use super::pipelines::video_chain::pictures::FullPictureAge;
 use crate::viewfinder::{
     AwbFrameIdentity, StillResponder, VIDEO_STILL_REPLY_DEADLINE, VideoProbeCommandOutcome, VideoStillCaptureResult,
     VideoStillFormat, VideoStillKind, VideoStillRequest,
@@ -164,7 +165,7 @@ pub(in crate::vulkan_backend::camera) enum StillAbortCause {
 }
 
 impl StillAbortCause {
-    fn reason(self) -> &'static str {
+    pub(in crate::vulkan_backend::camera) fn reason(self) -> &'static str {
         match self {
             Self::VideoPathTakenDown => "видеопуть снят во время съёмки видеофото",
             Self::SessionClosed => "сессия камеры остановлена во время съёмки видеофото",
@@ -217,7 +218,7 @@ impl VideoStillCapturer {
         if self.active.is_some() {
             return reject_with(responder, "предыдущее фото во время записи ещё выполняется");
         }
-        let Some((source, window)) = pipelines.live_video_source() else {
+        let Some((source, window)) = pipelines.live_video_source(FullPictureAge::AnyRecorded) else {
             return reject_with(responder, "живой видеокадр ISP ещё не готов");
         };
         let Some(identity) = last_identity else {

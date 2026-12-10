@@ -5,6 +5,7 @@
 //! Пару к выходу задней выбирает её собственный шаг ([`super::video_steps`]) по правилам
 //! `dual_cam::pairing`; тик показа фронталку не опрашивает.
 
+use super::super::pipelines::video_chain::pictures::FullPictureAge;
 use camera_contract::ids::LensFacing;
 use gpu_vulkan::sync::QueueSubmission;
 use isp_vulkan::viewfinder::gamut_for_display;
@@ -239,7 +240,7 @@ impl CameraSession {
             }
         };
         let extent = encoder.target_extent();
-        let primary_source = pipelines.live_video_source()?;
+        let primary_source = pipelines.live_video_source(FullPictureAge::LatestOnly)?;
         let (base, pip, card) = self.dual_cam.resolve_encoder_pip(
             primary_source,
             extent,

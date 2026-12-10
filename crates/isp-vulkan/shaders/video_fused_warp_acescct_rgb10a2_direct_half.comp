@@ -1,0 +1,7 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Прямой вариант с ПОЛОВИННЫМ превью: то же тело, но превью (привязка 2) — одно значение на ячейку 2×2, а каждый пиксель дополнительно пишется (без формата) в картинку swapchain кодера,
+// привязка 4 (следующая за привязками обычного варианта). Нужен `shaderStorageImageWriteWithoutFormat`.
+#define VIDEO_PREVIEW_HALF
+#define VIDEO_DIRECT_ENCODER_OUTPUT_BINDING 4
+#include "video_fused_warp_acescct_body.glsl"

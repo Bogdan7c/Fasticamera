@@ -4,7 +4,12 @@
 //!   переноса не записывался ни разу, а кодер получил все кадры с их метками;
 //! * политика `Copy` возвращает прежний путь: те же кадры идут переносом, причина названа `disabled_by_switch`;
 //! * отказ приёмника отдать картинку под запись не ломает запись: кадры идут переносом с причиной
-//!   `direct_write_unavailable`, ни один не потерян.
+//!   `direct_write_unavailable`, ни один не потерян;
+//! * все три значения переключателя `encoder_write` работают (`direct`, `copy_with_storage_usage`, `copy`);
+//! * половинное превью (`preview_scale = always_half`): экран показывает картинку вдвое меньше, но с теми же цветами,
+//!   что полное превью; кадры файла по-прежнему идут прямой записью;
+//! * фото во время записи при половинном превью заказывает полный кадр: один шаг идёт с переносом, фото получает кадр
+//!   файла, ни один кадр файла не потерян, а следующие шаги снова идут прямой записью.
 
 #![cfg(not(target_os = "android"))]
 #![allow(
@@ -34,11 +39,13 @@ use gpu_vulkan::video_encoder_target::{
 };
 use render_loop::backend::{DisplayBackend, PresentOutcome};
 use render_loop::config::{
-    DisplayColorConfig, EncoderWritePolicy, RenderLoopConfig, VideoPathAbConfig, ViewfinderConfig, WhiteBalanceConfig,
+    DisplayColorConfig, EncoderWritePolicy, PreviewScalePolicy, RenderLoopConfig, VideoPathAbConfig, ViewfinderConfig,
+    WhiteBalanceConfig,
 };
-use render_loop::path_timing::{ThroughChainReason, VideoPathTiming};
+use render_loop::path_timing::{AppliedPreviewScale, ThroughChainReason, VideoPathTiming};
 use render_loop::viewfinder::{
-    RecordBoundary, VideoArmSpec, VideoProbeChainMode, VideoProbeColorMode, VideoProbeTargetExtent,
+    RecordBoundary, StillResponder, VideoArmSpec, VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand,
+    VideoProbeCommandOutcome, VideoProbeTargetExtent, VideoStillAnswer, VideoStillFormat, VideoStillRequest,
 };
 use render_loop::vulkan_backend::{VIDEO_ENCODER_LANES, VideoProbeSinkBackend};
 use video_contract::VideoFps;
@@ -58,6 +65,35 @@ enum DirectWriteBehaviour {
     RefusesToHandOverTheImage,
 }
 
+/// Приёмник и общие с ним счётчик проходов переноса и журнал кодера.
+type SinkParts = (DirectCapableSink, Arc<Mutex<usize>>, Arc<Mutex<EncoderLog>>);
+
+/// Цветовой режим записи (определяет формат картинок кодера: 8 бит SDR или 10 бит HLG/LOG).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ColourCase {
+    Sdr8,
+    Hlg10,
+    LogAcescct10,
+}
+
+impl ColourCase {
+    fn encoder_mode(self) -> VideoEncoderColorMode {
+        match self {
+            Self::Sdr8 => VideoEncoderColorMode::EightBitSdr,
+            Self::Hlg10 => VideoEncoderColorMode::TenBitHlg,
+            Self::LogAcescct10 => VideoEncoderColorMode::TenBitLog,
+        }
+    }
+
+    fn probe_mode(self) -> VideoProbeColorMode {
+        match self {
+            Self::Sdr8 => VideoProbeColorMode::Sdr8,
+            Self::Hlg10 => VideoProbeColorMode::Hlg10,
+            Self::LogAcescct10 => VideoProbeColorMode::LogAcescct10,
+        }
+    }
+}
+
 /// Подставной кодер поверх настоящего headless `VideoEncoderSurfaceTarget` с запросом `STORAGE`.
 struct DirectCapableSink {
     target: Option<VideoEncoderSurfaceTarget>,
@@ -67,7 +103,9 @@ struct DirectCapableSink {
 }
 
 impl DirectCapableSink {
-    fn new(context: &GpuContext, behaviour: DirectWriteBehaviour) -> (Self, Arc<Mutex<usize>>, Arc<Mutex<EncoderLog>>) {
+    fn new(context: &GpuContext, behaviour: DirectWriteBehaviour, color: ColourCase) -> Option<SinkParts> {
+        // Headless swapchain RADV отдаёт только 8-битные форматы: 10-битный режим здесь собрать нельзя (`None`), а его
+        // равенство прежнему пути доказывает тест `isp-vulkan` на самой записи видео-ISP.
         let target = VideoEncoderSurfaceTarget::attach(
             context,
             PresentationSurface::Headless,
@@ -75,13 +113,13 @@ impl DirectCapableSink {
                 width: ENCODER_EXTENT.width,
                 height: ENCODER_EXTENT.height,
             },
-            VideoEncoderColorMode::EightBitSdr,
+            color.encoder_mode(),
             VIDEO_ENCODER_LANES,
         )
-        .expect("headless VideoEncoderSurfaceTarget::attach");
+        .ok()?;
         let composes = Arc::new(Mutex::new(0));
         let log = Arc::new(Mutex::new(EncoderLog::default()));
-        (
+        Some((
             Self {
                 target: Some(target),
                 behaviour,
@@ -90,7 +128,7 @@ impl DirectCapableSink {
             },
             composes,
             log,
-        )
+        ))
     }
 
     fn target(&mut self) -> &mut VideoEncoderSurfaceTarget {
@@ -198,7 +236,7 @@ impl VideoProbeSinkBackend for DirectCapableSink {
     }
 }
 
-fn bench_config(policy: EncoderWritePolicy) -> RenderLoopConfig {
+fn bench_config(policy: EncoderWritePolicy, preview: PreviewScalePolicy) -> RenderLoopConfig {
     RenderLoopConfig {
         display_color: DisplayColorConfig::SrgbOnly,
         preferred_frame_rate_hz: 60.0,
@@ -211,42 +249,74 @@ fn bench_config(policy: EncoderWritePolicy) -> RenderLoopConfig {
         },
         video_path_ab: VideoPathAbConfig {
             encoder_write: policy,
+            preview_scale: preview,
             ..VideoPathAbConfig::default()
         },
         ..RenderLoopConfig::default()
     }
 }
 
-fn unified_spec() -> VideoArmSpec {
+fn unified_spec(color: ColourCase) -> VideoArmSpec {
     arm_spec(
         ENCODER_EXTENT,
-        VideoProbeColorMode::Sdr8,
+        color.probe_mode(),
         VideoFps::Fps60,
         VideoProbeChainMode::UnifiedVideoIsp,
     )
 }
 
-/// Результат прогона: сводка маршрутов, число записанных проходов переноса и журнал кодера.
+/// Что прогоняется: переключатели, поведение приёмника и момент фото (в кадрах от начала; `None` — без фото).
+#[derive(Clone, Copy)]
+struct RunSetup {
+    write: EncoderWritePolicy,
+    preview: PreviewScalePolicy,
+    behaviour: DirectWriteBehaviour,
+    color: ColourCase,
+    photo_after_frames: Option<usize>,
+}
+
+impl RunSetup {
+    fn new(write: EncoderWritePolicy) -> Self {
+        Self {
+            write,
+            preview: PreviewScalePolicy::AlwaysFull,
+            behaviour: DirectWriteBehaviour::Honest,
+            color: ColourCase::Sdr8,
+            photo_after_frames: None,
+        }
+    }
+}
+
+/// Результат прогона: сводка маршрутов, число записанных проходов переноса, журнал кодера, картинка «для показа»
+/// и ответ на фото.
 struct RunOutcome {
     timing: VideoPathTiming,
     composes: usize,
     presented: Vec<(u32, i64)>,
     direct_write_supported: bool,
+    /// Картинка «для показа» после последнего кадра (размер и пиксели).
+    display_picture: Option<render_loop::vulkan_backend::ViewfinderReadback>,
+    /// Ответ на фото во время записи (`None` — фото не заказывали или ответа не было).
+    photo: Option<VideoStillAnswer>,
 }
 
 /// Прогоняет `FRAMES` кадров камеры через взведённый путь с подставным кодером и возвращает исход.
-fn run_with(policy: EncoderWritePolicy, behaviour: DirectWriteBehaviour) -> Option<RunOutcome> {
-    let mut bench = ViewfinderBench::start(&bench_config(policy), neutral_gray(), FRAMES)?;
-    let (sink, composes, log) = DirectCapableSink::new(&bench.backend.context().clone(), behaviour);
+fn run_with(setup: RunSetup) -> Option<RunOutcome> {
+    let mut bench = ViewfinderBench::start(&bench_config(setup.write, setup.preview), neutral_gray(), FRAMES)?;
+    let (sink, composes, log) = DirectCapableSink::new(&bench.backend.context().clone(), setup.behaviour, setup.color)?;
     let direct_write_supported = sink.supports_direct_write();
     arm_and_attach_sink(
         &mut bench.backend,
-        unified_spec(),
+        unified_spec(setup.color),
         Box::new(sink),
         RecordBoundary::from_nanos(frame_timestamp(0)),
     );
     let mut frame_index = 0_u64;
+    let mut photo_receiver = None;
     for index in 0..FRAMES {
+        if setup.photo_after_frames == Some(index) {
+            photo_receiver = Some(request_photo(&mut bench));
+        }
         offer(
             &bench.stream,
             bench.epoch,
@@ -259,11 +329,23 @@ fn run_with(policy: EncoderWritePolicy, behaviour: DirectWriteBehaviour) -> Opti
         frame_index += 1;
         std::thread::sleep(WAKE_SPACING);
     }
+    let mut photo = None;
     for _ in 0..8 {
         let _ = bench.backend.render_and_present(timing(frame_index));
         frame_index += 1;
         std::thread::sleep(WAKE_SPACING);
     }
+    if let Some(receiver) = &photo_receiver {
+        // Ответ на фото дозревает на пробуждениях без новых кадров: шаги не идут, фото обязано дожить до срока.
+        let started = std::time::Instant::now();
+        while photo.is_none() && started.elapsed() < Duration::from_millis(2_500) {
+            let _ = bench.backend.render_and_present(timing(frame_index));
+            frame_index += 1;
+            photo = receiver.try_recv().ok();
+            std::thread::sleep(WAKE_SPACING);
+        }
+    }
+    let display_picture = bench.backend.read_video_output_image().expect("чтение картинки показа");
     let diagnostics = bench.backend.diagnostics();
     let timing = VideoPathTiming::from_parts(Default::default(), Default::default(), diagnostics.video_path_timing);
     stop_and_disarm(
@@ -278,12 +360,25 @@ fn run_with(policy: EncoderWritePolicy, behaviour: DirectWriteBehaviour) -> Opti
         composes,
         presented,
         direct_write_supported,
+        display_picture,
+        photo,
     })
+}
+
+/// Заказывает фото во время записи (JPEG) и возвращает получателя ответа.
+fn request_photo(bench: &mut ViewfinderBench) -> std::sync::mpsc::Receiver<VideoStillAnswer> {
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    let request = VideoStillRequest::new(VideoStillFormat::Jpeg, StillResponder::new(sender));
+    let outcome = bench
+        .backend
+        .apply_video_probe_command(VideoProbeCommand::CaptureVideoStill(request));
+    assert_eq!(outcome, VideoProbeCommandOutcome::Applied, "запрос фото принят");
+    receiver
 }
 
 #[test]
 fn the_direct_policy_writes_every_file_frame_straight_into_the_encoder_image_without_a_copy_pass() {
-    let Some(run) = run_with(EncoderWritePolicy::Direct, DirectWriteBehaviour::Honest) else {
+    let Some(run) = run_with(RunSetup::new(EncoderWritePolicy::Direct)) else {
         return;
     };
     if !run.direct_write_supported {
@@ -315,7 +410,7 @@ fn the_direct_policy_writes_every_file_frame_straight_into_the_encoder_image_wit
 
 #[test]
 fn the_copy_policy_keeps_the_old_path_and_names_why_no_step_went_direct() {
-    let Some(run) = run_with(EncoderWritePolicy::Copy, DirectWriteBehaviour::Honest) else {
+    let Some(run) = run_with(RunSetup::new(EncoderWritePolicy::Copy)) else {
         return;
     };
     let routes = run.timing.encoder_routes;
@@ -332,10 +427,10 @@ fn the_copy_policy_keeps_the_old_path_and_names_why_no_step_went_direct() {
 
 #[test]
 fn a_sink_that_cannot_hand_over_the_image_falls_back_to_the_copy_without_losing_frames() {
-    let Some(run) = run_with(
-        EncoderWritePolicy::Direct,
-        DirectWriteBehaviour::RefusesToHandOverTheImage,
-    ) else {
+    let Some(run) = run_with(RunSetup {
+        behaviour: DirectWriteBehaviour::RefusesToHandOverTheImage,
+        ..RunSetup::new(EncoderWritePolicy::Direct)
+    }) else {
         return;
     };
     if !run.direct_write_supported {
@@ -351,4 +446,242 @@ fn a_sink_that_cannot_hand_over_the_image_falls_back_to_the_copy_without_losing_
     );
     assert_eq!(run.composes, FRAMES, "кадры дошли переносом");
     assert_eq!(run.presented.len(), FRAMES, "ни один кадр не потерян");
+}
+
+#[test]
+fn copy_with_storage_usage_keeps_the_copy_path_and_names_the_switch() {
+    let Some(run) = run_with(RunSetup::new(EncoderWritePolicy::CopyWithStorageUsage)) else {
+        return;
+    };
+    let routes = run.timing.encoder_routes;
+    assert_eq!(routes.direct, 0, "{routes:?}");
+    assert_eq!(
+        routes.through_chain_for(ThroughChainReason::DisabledBySwitch),
+        FRAMES as u64,
+        "{routes:?}"
+    );
+    assert_eq!(run.composes, FRAMES, "каждый кадр — проход переноса");
+    assert_eq!(run.presented.len(), FRAMES);
+    assert_eq!(
+        run.timing.switches.encoder_write,
+        EncoderWritePolicy::CopyWithStorageUsage
+    );
+}
+
+/// Пиксели картинки показа: размер и первый пиксель (сцена однородная серая).
+fn picture_facts(run: &RunOutcome) -> ((u32, u32), [f32; 3]) {
+    let picture = run.display_picture.as_ref().expect("картинка показа есть");
+    let first = picture.pixels.first().expect("пиксели");
+    ((picture.width, picture.height), [first[0], first[1], first[2]])
+}
+
+#[test]
+fn the_half_preview_is_half_the_size_with_the_colours_of_the_full_one_and_the_file_frames_still_go_direct() {
+    let Some(full) = run_with(RunSetup::new(EncoderWritePolicy::Direct)) else {
+        return;
+    };
+    let Some(half) = run_with(RunSetup {
+        preview: PreviewScalePolicy::AlwaysHalf,
+        ..RunSetup::new(EncoderWritePolicy::Direct)
+    }) else {
+        return;
+    };
+    if !half.direct_write_supported {
+        eprintln!("пропуск: headless swapchain кодера не даёт STORAGE на этом устройстве");
+        return;
+    }
+    assert_eq!(full.timing.applied_preview, AppliedPreviewScale::Full);
+    assert_eq!(half.timing.applied_preview, AppliedPreviewScale::Half);
+    assert_eq!(
+        half.timing.encoder_routes.direct, FRAMES as u64,
+        "{:?}",
+        half.timing.encoder_routes
+    );
+    assert_eq!(half.composes, 0);
+    let ((full_w, full_h), full_color) = picture_facts(&full);
+    let ((half_w, half_h), half_color) = picture_facts(&half);
+    assert_eq!(
+        (half_w, half_h),
+        (full_w / 2, full_h / 2),
+        "превью вдвое меньше по каждой стороне"
+    );
+    for channel in 0..3 {
+        assert!(
+            (half_color[channel] - full_color[channel]).abs() <= 2.0 / 1023.0,
+            "канал {channel}: цвет половинного превью {half_color:?} отличается от полного {full_color:?}"
+        );
+    }
+    assert!(
+        full_color.iter().any(|value| *value > 0.01),
+        "картинка показа не чёрная: {full_color:?}"
+    );
+}
+
+#[test]
+fn a_photo_during_recording_with_half_preview_orders_one_full_frame_and_gets_it_without_losing_file_frames() {
+    let Some(run) = run_with(RunSetup {
+        preview: PreviewScalePolicy::AlwaysHalf,
+        photo_after_frames: Some(FRAMES / 2),
+        ..RunSetup::new(EncoderWritePolicy::Direct)
+    }) else {
+        return;
+    };
+    if !run.direct_write_supported {
+        eprintln!("пропуск: headless swapchain кодера не даёт STORAGE на этом устройстве");
+        return;
+    }
+    let routes = run.timing.encoder_routes;
+    assert_eq!(
+        routes.through_chain_for(ThroughChainReason::FullFrameForPhoto),
+        1,
+        "ровно один шаг заказан под фото: {routes:?}"
+    );
+    assert_eq!(routes.direct, FRAMES as u64 - 1, "остальные шаги прямые: {routes:?}");
+    assert_eq!(routes.through_chain_total(), 1, "{routes:?}");
+    assert_eq!(run.presented.len(), FRAMES, "ни один кадр файла не потерян");
+    let photo = run
+        .photo
+        .expect("ответ на фото пришёл")
+        .unwrap_or_else(|reason| panic!("фото отказано: {reason}"));
+    assert_eq!(
+        (photo.width, photo.height),
+        (ENCODER_EXTENT.width, ENCODER_EXTENT.height),
+        "фото в размере файла"
+    );
+    assert!(
+        photo.rgba_bytes.iter().any(|&byte| byte > 0),
+        "фото не чёрное: в кадре серый сюжет"
+    );
+}
+
+#[test]
+fn a_second_recording_writes_directly_into_its_own_fresh_encoder_images_after_the_first_one_ended() {
+    // Жизненный цикл: картинки swapchain первой записи уничтожены вместе с кодером; цепочка и экран второй записи не
+    // держат на них ни ссылок, ни привязок (validation-слой на `finish` не должен найти обращений к мёртвым образам).
+    let setup = RunSetup {
+        preview: PreviewScalePolicy::AlwaysHalf,
+        ..RunSetup::new(EncoderWritePolicy::Direct)
+    };
+    let Some(mut bench) = ViewfinderBench::start(&bench_config(setup.write, setup.preview), neutral_gray(), FRAMES * 2)
+    else {
+        return;
+    };
+    let mut frame_index = 0_u64;
+    let mut direct_before = 0_u64;
+    for round in 0..2_usize {
+        let first = round * FRAMES;
+        let (sink, composes, log) =
+            DirectCapableSink::new(&bench.backend.context().clone(), setup.behaviour, setup.color)
+                .expect("8-битный headless swapchain собирается всегда");
+        if !sink.supports_direct_write() {
+            eprintln!("пропуск: headless swapchain кодера не даёт STORAGE на этом устройстве");
+            bench.finish();
+            return;
+        }
+        arm_and_attach_sink(
+            &mut bench.backend,
+            unified_spec(setup.color),
+            Box::new(sink),
+            RecordBoundary::from_nanos(frame_timestamp(first)),
+        );
+        for index in first..first + FRAMES {
+            offer(
+                &bench.stream,
+                bench.epoch,
+                frame_timestamp(index),
+                i64::try_from(index).expect("index") + 1,
+                &bench.returned,
+            );
+            let _ = bench.backend.render_and_present(timing(frame_index));
+            frame_index += 1;
+            std::thread::sleep(WAKE_SPACING);
+        }
+        for _ in 0..8 {
+            let _ = bench.backend.render_and_present(timing(frame_index));
+            frame_index += 1;
+            std::thread::sleep(WAKE_SPACING);
+        }
+        let diagnostics = bench.backend.diagnostics();
+        let routes = diagnostics.video_path_timing.encoder_routes;
+        assert_eq!(
+            routes.direct - direct_before,
+            FRAMES as u64,
+            "запись {round}: каждый кадр файла — прямая запись в свои картинки: {routes:?}"
+        );
+        direct_before = routes.direct;
+        stop_and_disarm(
+            &mut bench.backend,
+            RecordBoundary::from_nanos(frame_timestamp(first + FRAMES - 1)),
+        );
+        assert_eq!(
+            *composes.lock().expect("счётчик"),
+            0,
+            "запись {round}: переноса не было"
+        );
+        assert_eq!(
+            log.lock().expect("log").presented.len(),
+            FRAMES,
+            "запись {round}: все кадры в кодере"
+        );
+        assert!(log.lock().expect("log").detached, "запись {round}: кодер отсоединён");
+    }
+    bench.finish();
+}
+
+#[test]
+fn every_colour_mode_the_headless_surface_can_host_goes_direct_and_otherwise_writes_the_file_the_old_way() {
+    for color in [ColourCase::Sdr8, ColourCase::Hlg10, ColourCase::LogAcescct10] {
+        let Some(run) = run_with(RunSetup {
+            color,
+            ..RunSetup::new(EncoderWritePolicy::Direct)
+        }) else {
+            eprintln!("{color:?}: headless swapchain не даёт такого формата, режим пропущен");
+            continue;
+        };
+        let routes = run.timing.encoder_routes;
+        assert_eq!(
+            run.presented.len(),
+            FRAMES,
+            "{color:?}: ни один кадр файла не потерян: {routes:?}"
+        );
+        if run.direct_write_supported {
+            assert_eq!(
+                routes.direct, FRAMES as u64,
+                "{color:?}: каждый кадр прямой записью: {routes:?}"
+            );
+            assert_eq!(run.composes, 0, "{color:?}: проход переноса не записывался");
+        } else {
+            // Поверхность без STORAGE или формат без STORAGE_IMAGE: запись идёт прежним путём и причина названа.
+            assert_eq!(routes.direct, 0, "{color:?}: {routes:?}");
+            assert_eq!(
+                routes.through_chain_for(ThroughChainReason::DirectWriteUnavailable),
+                FRAMES as u64,
+                "{color:?}: {routes:?}"
+            );
+            assert_eq!(run.composes, FRAMES, "{color:?}: кадры дошли переносом");
+        }
+    }
+}
+
+#[test]
+fn the_copy_values_of_the_switch_ignore_the_preview_scale_and_keep_the_full_size_own_picture() {
+    // `copy` и `copy_with_storage_usage` — прежнее поведение целиком: ни прямых пайплайнов, ни половинного превью, экран
+    // читает собственную полноразмерную картинку, что бы ни просила политика превью.
+    for write in [EncoderWritePolicy::Copy, EncoderWritePolicy::CopyWithStorageUsage] {
+        let Some(run) = run_with(RunSetup {
+            preview: PreviewScalePolicy::AlwaysHalf,
+            ..RunSetup::new(write)
+        }) else {
+            return;
+        };
+        assert_eq!(run.timing.applied_preview, AppliedPreviewScale::NotChosen, "{write:?}");
+        let ((width, height), _) = picture_facts(&run);
+        assert_eq!(
+            (width, height),
+            (ENCODER_EXTENT.width, ENCODER_EXTENT.height),
+            "{write:?}: экран читает полноразмерную картинку цепочки"
+        );
+        assert_eq!(run.composes, FRAMES, "{write:?}: каждый кадр — проход переноса");
+        assert_eq!(run.timing.encoder_routes.direct, 0, "{write:?}");
+    }
 }

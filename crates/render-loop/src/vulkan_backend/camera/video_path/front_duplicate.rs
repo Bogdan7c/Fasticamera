@@ -37,6 +37,11 @@ impl FrontDuplicates {
         self.counters
     }
 
+    /// Запланирован ли дубль для кадра, который записывается сейчас: следующий шаг прочтёт ПОЛНЫЙ кадр этого шага.
+    pub(in crate::vulkan_backend::camera) fn is_planned(&self) -> bool {
+        self.planned_pts_ns.is_some()
+    }
+
     /// Есть ли дубль, который ждёт следующего живого кадра.
     #[cfg(test)]
     pub(in crate::vulkan_backend::camera) fn is_pending(&self) -> bool {

@@ -9,7 +9,7 @@ use std::time::Duration;
 use std::collections::BTreeMap;
 
 use render_loop::config::{
-    EncoderImageCount, EncoderImageWait, EncoderPresentTiming, EncoderWritePolicy, StepBudgetPolicy,
+    EncoderImageCount, EncoderImageWait, EncoderPresentTiming, EncoderWritePolicy, PreviewScalePolicy, StepBudgetPolicy,
 };
 use render_loop::path_timing::{
     DurationStats, EncoderRouteCounters, EncoderSurfaceFacts, ThroughChainReason, VideoPathTiming,
@@ -274,6 +274,10 @@ pub struct SwitchesReport {
     pub encoder_image_count: EncoderImageCount,
     /// Прямая запись ISP в картинку кодера или перенос.
     pub encoder_write: EncoderWritePolicy,
+    /// Политика размера превью прямого шага (из конфига).
+    pub preview_scale: PreviewScalePolicy,
+    /// Размер превью, который видеоцепочка реально выбрала при взводе (`not_chosen`, `full`, `half`).
+    pub applied_preview: &'static str,
     /// Маска подавления из конфига потока рендера (начальная), не из команды сценария.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub initial_gpu_work_suppression: Vec<SuppressibleGpuWork>,
@@ -378,6 +382,8 @@ impl TimingReport {
                 step_budget: timing.switches.step_budget,
                 encoder_image_count: timing.switches.encoder_image_count,
                 encoder_write: timing.switches.encoder_write,
+                preview_scale: timing.switches.preview_scale,
+                applied_preview: timing.applied_preview.label(),
                 initial_gpu_work_suppression: suppressed_work(timing.switches.initial_gpu_work_suppression),
             },
         }

@@ -27,7 +27,7 @@ pub use recorder::{
 };
 pub use route::{EncoderRouteCounters, StepRoute, ThroughChainReason};
 pub use status::{
-    BackendPathTiming, DisplayFrameCpuTiming, DisplayFrameGpuTiming, EncoderDirectWriteBlocker,
+    AppliedPreviewScale, BackendPathTiming, DisplayFrameCpuTiming, DisplayFrameGpuTiming, EncoderDirectWriteBlocker,
     EncoderDirectWriteFacts, EncoderSurfaceFacts, EncoderTiming, LoopCpuTiming, MeasurementWindowStatus,
     VideoPathDistributions, VideoPathSwitchesStatus, VideoPathTiming, VideoStepCpuTiming, VideoStepGpuTiming,
 };

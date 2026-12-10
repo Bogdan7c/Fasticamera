@@ -255,6 +255,7 @@ impl VulkanDisplayBackend {
             step_budget: config.video_path_ab.step_budget,
             encoder_image_count: config.video_path_ab.encoder_image_count,
             encoder_write: config.video_path_ab.encoder_write,
+            preview_scale: config.video_path_ab.preview_scale,
             initial_gpu_work_suppression: config.video_path_ab.initial_suppression_mask(),
         }));
         let mut viewfinder_settings = viewfinder_settings;

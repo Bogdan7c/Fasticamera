@@ -15,6 +15,8 @@ pub(super) enum TailOutputKind {
     PreviewOnly,
     /// Выходная картинка цепочки и картинка swapchain кодера (одним проходом, без переноса).
     PreviewAndEncoderImage,
+    /// То же, но превью — вдвое меньшая картинка (одно значение на ячейку 2×2).
+    HalfPreviewAndEncoderImage,
 }
 
 /// SPIR-V шести хвостов одного варианта выхода.
@@ -39,6 +41,14 @@ impl TailOutputKind {
                 ha_exact: blobs::VIDEO_FUSED_HA_EXACT_RGB10A2_COMP,
                 warp_exact: blobs::VIDEO_FUSED_WARP_EXACT_RGB10A2_COMP,
             },
+            Self::HalfPreviewAndEncoderImage => TailSpirv {
+                ha_dual_lut: blobs::VIDEO_FUSED_HA_DUAL_LUT_RGB10A2_DIRECT_HALF_COMP,
+                warp_dual_lut: blobs::VIDEO_FUSED_WARP_DUAL_LUT_RGB10A2_DIRECT_HALF_COMP,
+                ha_acescct: blobs::VIDEO_FUSED_HA_ACESCCT_RGB10A2_DIRECT_HALF_COMP,
+                warp_acescct: blobs::VIDEO_FUSED_WARP_ACESCCT_RGB10A2_DIRECT_HALF_COMP,
+                ha_exact: blobs::VIDEO_FUSED_HA_EXACT_RGB10A2_DIRECT_HALF_COMP,
+                warp_exact: blobs::VIDEO_FUSED_WARP_EXACT_RGB10A2_DIRECT_HALF_COMP,
+            },
             Self::PreviewAndEncoderImage => TailSpirv {
                 ha_dual_lut: blobs::VIDEO_FUSED_HA_DUAL_LUT_RGB10A2_DIRECT_COMP,
                 warp_dual_lut: blobs::VIDEO_FUSED_WARP_DUAL_LUT_RGB10A2_DIRECT_COMP,
@@ -53,7 +63,7 @@ impl TailOutputKind {
     /// Привязки пайплайна этого варианта: `base` (обычные) плюс, для прямого варианта, запись картинки кодера.
     pub(super) fn bindings(self, base: &[BindingKind]) -> Vec<BindingKind> {
         let mut bindings = base.to_vec();
-        if self == Self::PreviewAndEncoderImage {
+        if self != Self::PreviewOnly {
             bindings.push(BindingKind::StorageImageWrite);
         }
         bindings

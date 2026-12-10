@@ -442,6 +442,7 @@ fn switches(image_wait: EncoderImageWait, encoder_present: EncoderPresentTiming)
         step_budget: StepBudgetPolicy::default(),
         encoder_image_count: crate::config::EncoderImageCount::default(),
         encoder_write: crate::config::EncoderWritePolicy::default(),
+        preview_scale: crate::config::PreviewScalePolicy::default(),
     }
 }
 

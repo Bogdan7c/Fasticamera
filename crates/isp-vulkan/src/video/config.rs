@@ -29,6 +29,45 @@ pub enum VideoEncoderWriteSupport {
     /// Дополнительно собираются пайплайны с записью без формата в картинку кодера. Требует
     /// `shaderStorageImageWriteWithoutFormat` на устройстве: вызывающий включает вариант только при ней.
     Direct,
+    /// Как [`Self::Direct`], но превью для экрана вдвое меньше по каждой стороне (среднее ячейки 2×2), а собственная
+    /// полноразмерная картинка при прямой записи НЕ пишется: её читатели (фото во время записи, дубль кадра) заказывают
+    /// шаг с переносом заранее.
+    DirectWithHalfPreview,
+}
+
+impl VideoEncoderWriteSupport {
+    /// Собираются ли пайплайны прямой записи.
+    pub const fn builds_direct_pipelines(self) -> bool {
+        !matches!(self, Self::PreviewOnly)
+    }
+
+    /// Размер превью, которое пишет прямой шаг (`None` — прямых шагов нет).
+    pub const fn direct_preview(self) -> Option<VideoPreviewScale> {
+        match self {
+            Self::PreviewOnly => None,
+            Self::Direct => Some(VideoPreviewScale::Full),
+            Self::DirectWithHalfPreview => Some(VideoPreviewScale::Half),
+        }
+    }
+}
+
+/// Размер превью («картинки для показа»), которое пишет прямой шаг, относительно кадра файла.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VideoPreviewScale {
+    /// Размер кадра файла: превью совпадает с собственной картинкой цепочки (читают и экран, и фото/дубль).
+    #[default]
+    Full,
+    /// Вдвое меньше по каждой стороне: одно значение на ячейку 2×2.
+    Half,
+}
+
+/// Какую картинку цепочки записал кадр (по ней владелец цепочки знает, что показывать и какой кадр лежит полностью).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoPictureWritten {
+    /// Записана собственная полноразмерная картинка (обычный шаг или прямой с полным превью): она же — «для показа».
+    FullOutput,
+    /// Записано только вдвое меньшее превью; полноразмерная картинка осталась с прошлого кадра.
+    HalfPreviewOnly,
 }
 
 /// Настройки создания [`super::VideoFastIsp`].
@@ -208,6 +247,8 @@ impl VideoRecordWindow {
 pub struct VideoRecordReport {
     /// Перепекалась ли 3D-LUT в этом кадре.
     pub baked_lut: bool,
+    /// Какую картинку цепочки записал этот кадр.
+    pub written: VideoPictureWritten,
 }
 
 /// Времена GPU одного записанного кадра видео-ISP, мс.

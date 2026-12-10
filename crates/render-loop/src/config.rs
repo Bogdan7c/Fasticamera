@@ -48,7 +48,7 @@ pub use unchanged_frame::{
 };
 pub use video_path_ab::{
     EncoderImageCount, EncoderImageWait, EncoderPresentTiming, EncoderWritePolicy, MAX_ENCODER_IMAGE_REQUEST,
-    StepBudgetPolicy, VideoPathAbConfig, VideoPathAbConfigError,
+    PreviewScalePolicy, StepBudgetPolicy, VideoPathAbConfig, VideoPathAbConfigError,
 };
 pub use video_steps::{MAX_VIDEO_STEP_INTERVAL_WITHOUT_DISPLAY_MS, VideoStepsConfig, VideoStepsConfigError};
 pub use viewfinder::{

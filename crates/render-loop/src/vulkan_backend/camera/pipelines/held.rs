@@ -20,6 +20,7 @@
 use gpu_vulkan::source_window::{HorizontalMirror, SourceWindow};
 use isp_vulkan::viewfinder::ViewfinderImage;
 
+use super::video_chain::pictures::{FullPictureAge, LivePictures};
 use super::{CameraPipelines, FrameTarget, LOG_TARGET, ScreenContent};
 use crate::viewfinder::EffectivePlacement;
 use crate::vulkan_backend::camera::continuity::PictureMeta;
@@ -73,13 +74,17 @@ pub(in crate::vulkan_backend::camera) fn mirror_of(mirror: PreviewMirror) -> Hor
 }
 
 impl CameraPipelines {
-    /// Живое изображение ISP (или единой видеоцепочки 16b) и его окно содержимого в `SHADER_READ_ONLY_OPTIMAL`
-    /// для чтения видеокодером.
+    /// ПОЛНОРАЗМЕРНОЕ живое изображение ISP (или единой видеоцепочки 16b) и его окно содержимого в
+    /// `SHADER_READ_ONLY_OPTIMAL` для чтения видеокодером. Читатели прошлого полного кадра (дубль кадра, фото во время
+    /// записи, главный слой PiP) называют, насколько свежим он должен быть (`age`): после прямого шага с половинным
+    /// превью полноразмерная картинка может отставать, и тогда ответ `None` — читатель сам заказывал полный кадр
+    /// заранее (`FullFrameNeed`), а незаказанное чтение честно считается недоступным источником.
     pub(in crate::vulkan_backend::camera) fn live_video_source(
         &self,
+        age: FullPictureAge,
     ) -> Option<(gpu_vulkan::storage_image::SampledImageView, SourceWindow)> {
-        if let Some(video_source) = self.video_chain.live_encoder_source() {
-            return Some(video_source);
+        if self.video_chain.has_live_frame() {
+            return self.video_chain.live_full_frame_source(age);
         }
         Some((self.isp.image()?.sampled_view(), self.live_window()?))
     }
@@ -91,12 +96,36 @@ impl CameraPipelines {
     pub(in crate::vulkan_backend::camera) fn live_file_frame_source(
         &self,
         file_extent: ash::vk::Extent2D,
+        age: FullPictureAge,
     ) -> Option<(gpu_vulkan::storage_image::SampledImageView, SourceWindow)> {
-        let (source, window) = self.live_video_source()?;
+        let (source, window) = self.live_video_source(age)?;
         Some((
             source,
             window.crop_to_aspect_fill(file_extent.width, file_extent.height),
         ))
+    }
+
+    /// Картинка «для показа» (любого размера) с окном кодера: основа размытых заполнителей и хранителя показанного кадра.
+    /// Для неё полноразмерная картинка не нужна, поэтому заполнители не заказывают полный кадр.
+    pub(in crate::vulkan_backend::camera) fn live_shown_frame_source(
+        &self,
+    ) -> Option<(gpu_vulkan::storage_image::SampledImageView, SourceWindow)> {
+        if self.video_chain.has_live_frame() {
+            return self.video_chain.live_shown_frame_source();
+        }
+        Some((self.isp.image()?.sampled_view(), self.live_window()?))
+    }
+
+    /// Что лежит в картинках единой видеоцепочки (`None` — цепочки нет).
+    pub(in crate::vulkan_backend::camera) fn video_live_pictures(&self) -> Option<LivePictures> {
+        self.video_chain.live_pictures()
+    }
+
+    /// Размер превью прямых шагов активной цепочки (`None` — цепочки или прямых шагов нет).
+    pub(in crate::vulkan_backend::camera) fn video_applied_preview_scale(
+        &self,
+    ) -> Option<isp_vulkan::video::VideoPreviewScale> {
+        self.video_chain.applied_preview_scale()
     }
 
     /// Подходит ли выход цепочки для прямой записи кадра в файл размера `file_extent` (см. `FileWindowFit`).
@@ -108,13 +137,14 @@ impl CameraPipelines {
         self.video_chain.file_window_fit(file_extent, frame_orientation)
     }
 
-    /// Размер выхода единой видеоцепочки (`None` — цепочки нет, например отладочный путь 06a).
-    pub(in crate::vulkan_backend::camera) fn video_output_extent(&self) -> Option<ash::vk::Extent2D> {
-        self.video_chain.output_extent()
+    /// Размер картинки «для показа» единой видеоцепочки (`None` — цепочки нет, например отладочный путь 06a).
+    pub(in crate::vulkan_backend::camera) fn video_display_extent(&self) -> Option<ash::vk::Extent2D> {
+        self.video_chain.display_extent()
     }
 
-    /// Записывает копию текущего выхода единой видеоцепочки в `destination` (см. `VideoChain::record_output_copy_to`).
-    pub(in crate::vulkan_backend::camera) fn record_video_output_copy_to(
+    /// Записывает копию картинки «для показа» единой видеоцепочки в `destination`
+    /// (см. `VideoChainController::record_display_copy_to`).
+    pub(in crate::vulkan_backend::camera) fn record_video_display_copy_to(
         &mut self,
         command_buffer: ash::vk::CommandBuffer,
         destination: &gpu_vulkan::storage_image::StorageImage,
@@ -122,7 +152,7 @@ impl CameraPipelines {
         destination_reader: gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage,
     ) -> Result<(), gpu_vulkan::error::GpuError> {
         self.video_chain
-            .record_output_copy_to(command_buffer, destination, destination_previous, destination_reader)
+            .record_display_copy_to(command_buffer, destination, destination_previous, destination_reader)
     }
 
     /// Слой основной камеры для двухслойной композиции `Dual-Cam` на экран (`VideoFastIsp`, `ViewfinderIsp`
@@ -254,7 +284,8 @@ impl CameraPipelines {
             .transpose()
     }
 
-    /// Читает активную выходную картинку единого видео-ISP (`VideoOutputImage`), если она уже записана.
+    /// Читает картинку «для показа» единого видео-ISP (полную или, при прямых шагах с половинным превью, вдвое меньшую),
+    /// если она уже записана.
     pub fn read_video_output_picture(
         &self,
     ) -> Result<Option<crate::vulkan_backend::ViewfinderReadback>, gpu_vulkan::error::GpuError> {

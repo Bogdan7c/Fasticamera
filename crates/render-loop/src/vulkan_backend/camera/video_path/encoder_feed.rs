@@ -409,6 +409,12 @@ impl EncoderFeed {
         })
     }
 
+    /// Обещан ли дубль кадру, план записи которого только что выдан [`Self::plan`]: дубль возьмёт его полный
+    /// кадр на следующем шаге, поэтому этот шаг обязан записать полную картинку цепочки (см. `FullFrameNeed`).
+    pub(in crate::vulkan_backend::camera) fn owes_front_duplicate_of_current_frame(&self) -> bool {
+        self.duplicates.is_planned()
+    }
+
     /// Итог постановки одной копии кадра. Только поставленные кадры двигают монотонность и якорь.
     pub(in crate::vulkan_backend::camera) fn commit(
         &mut self,

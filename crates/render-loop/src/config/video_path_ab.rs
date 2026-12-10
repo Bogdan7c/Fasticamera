@@ -109,6 +109,20 @@ impl EncoderWritePolicy {
     }
 }
 
+/// Какого размера превью («картинка для показа») пишет прямой шаг (блок P2 сессии video 11a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewScalePolicy {
+    /// От размера окна показа: половинное превью, если оно всё ещё не меньше области видоискателя на экране в
+    /// пикселях (4K на экране 1080 в ширину), иначе полное (1080p, 720p). Продуктовое поведение.
+    #[default]
+    FitScreen,
+    /// Всегда полное превью (замер цены `Full` против `Half`).
+    AlwaysFull,
+    /// Всегда половинное превью (замер той же цены с другой стороны; на мелком файле экран будет мыльнее).
+    AlwaysHalf,
+}
+
 /// Все переключатели A/B видеопути.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -124,6 +138,8 @@ pub struct VideoPathAbConfig {
     /// Как кадр попадает в картинку кодера: прямая запись ISP или перенос (действует при следующем подключении
     /// кодера и взводе видеопути).
     pub encoder_write: EncoderWritePolicy,
+    /// Размер превью прямого шага (действует при взводе видеопути).
+    pub preview_scale: PreviewScalePolicy,
     /// Какие работы GPU подавлены СО СТАРТА (то же, что команда `SuppressGpuWork`, но задаётся параметром запуска).
     /// Пусто — продукт. Повторы безвредны.
     pub initial_gpu_work_suppression: Vec<SuppressibleGpuWork>,
@@ -173,6 +189,7 @@ mod tests {
         assert_eq!(config.step_budget, StepBudgetPolicy::OneRingTurnPerWake);
         assert_eq!(config.encoder_image_count, EncoderImageCount::AtLeast { count: 5 });
         assert_eq!(config.encoder_write, EncoderWritePolicy::Direct);
+        assert_eq!(config.preview_scale, PreviewScalePolicy::FitScreen);
         assert!(config.initial_suppression_mask().is_none());
         assert_eq!(config.validate(), Ok(()));
     }
@@ -190,6 +207,19 @@ mod tests {
         }
         let parsed: VideoPathAbConfig = serde_json::from_str(r#"{"encoder_write":"copy_with_storage_usage"}"#).unwrap();
         assert_eq!(parsed.encoder_write, EncoderWritePolicy::CopyWithStorageUsage);
+    }
+
+    #[test]
+    fn the_preview_scale_names_in_the_config_json_are_the_documented_ones() {
+        for (text, policy) in [
+            ("fit_screen", PreviewScalePolicy::FitScreen),
+            ("always_full", PreviewScalePolicy::AlwaysFull),
+            ("always_half", PreviewScalePolicy::AlwaysHalf),
+        ] {
+            let parsed: VideoPathAbConfig = serde_json::from_str(&format!(r#"{{"preview_scale":"{text}"}}"#)).unwrap();
+            assert_eq!(parsed.preview_scale, policy, "{text}");
+        }
+        assert!(serde_json::from_str::<VideoPathAbConfig>(r#"{"preview_scale":"huge"}"#).is_err());
     }
 
     #[test]

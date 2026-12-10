@@ -36,11 +36,16 @@ pub enum ThroughChainReason {
     ChainSizeDiffersFromFile,
     /// Камера повёрнута относительно начала файла (переворот спереди/сзади в одном файле): нужен поворот на 180°.
     RelativeRotation,
+    /// Следующий шаг (дубль кадра фронтальной камеры в файле 50/60) прочтёт ПОЛНЫЙ кадр этого шага, а прямой шаг с
+    /// половинным превью его не пишет: кадр идёт с переносом.
+    FullFrameForFrontDuplicate,
+    /// Приложение заказало фото во время записи: ему нужен полный кадр, которого прямой шаг с половинным превью не пишет.
+    FullFrameForPhoto,
 }
 
 impl ThroughChainReason {
     /// Все причины в порядке отчёта (индексы счётчиков).
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::NoFileFrame,
         Self::DisabledBySwitch,
         Self::DirectWriteUnavailable,
@@ -48,6 +53,8 @@ impl ThroughChainReason {
         Self::DualCamPip,
         Self::ChainSizeDiffersFromFile,
         Self::RelativeRotation,
+        Self::FullFrameForFrontDuplicate,
+        Self::FullFrameForPhoto,
     ];
 
     /// Число причин (размер массива счётчиков).
@@ -63,6 +70,8 @@ impl ThroughChainReason {
             Self::DualCamPip => 4,
             Self::ChainSizeDiffersFromFile => 5,
             Self::RelativeRotation => 6,
+            Self::FullFrameForFrontDuplicate => 7,
+            Self::FullFrameForPhoto => 8,
         }
     }
 
@@ -76,6 +85,8 @@ impl ThroughChainReason {
             Self::DualCamPip => "dual_cam_pip",
             Self::ChainSizeDiffersFromFile => "chain_size_differs_from_file",
             Self::RelativeRotation => "relative_rotation",
+            Self::FullFrameForFrontDuplicate => "full_frame_for_front_duplicate",
+            Self::FullFrameForPhoto => "full_frame_for_photo",
         }
     }
 }

@@ -169,6 +169,41 @@ fn front_in_30_file_is_never_doubled() {
     assert_eq!(write_all(&mut feed, front(BASE)).len(), 1);
 }
 
+/// Выдаёт план записи кадра и сообщает, обещан ли ему дубль (то, по чему шаг заказывает полный кадр цепочки).
+fn owes_duplicate_after_plan(feed: &mut EncoderFeed, frame: FeedFrame) -> bool {
+    assert!(
+        matches!(feed.plan(frame), FeedDecision::Write(_)),
+        "кадр должен быть записан"
+    );
+    feed.owes_front_duplicate_of_current_frame()
+}
+
+#[test]
+fn only_a_front_frame_in_a_50_60_file_owes_a_duplicate_so_only_its_step_needs_the_full_frame() {
+    let mut front_60 = EncoderFeed::new(VideoFps::Fps60, RecordBoundary::from_nanos(BASE));
+    assert!(
+        owes_duplicate_after_plan(&mut front_60, front(BASE)),
+        "фронталка 30 в файле 60: дубль"
+    );
+    let mut back_60 = EncoderFeed::new(VideoFps::Fps60, RecordBoundary::from_nanos(BASE));
+    assert!(
+        !owes_duplicate_after_plan(&mut back_60, back(BASE)),
+        "задняя камера не дублируется"
+    );
+    let mut front_30 = EncoderFeed::new(VideoFps::Fps30, RecordBoundary::from_nanos(BASE));
+    assert!(
+        !owes_duplicate_after_plan(&mut front_30, front(BASE)),
+        "файл 30: дубля нет"
+    );
+    // Фронталка на полной частоте файла: дубль не нужен, и шаг не платит переносом.
+    let mut full_rate = EncoderFeed::new(VideoFps::Fps60, RecordBoundary::from_nanos(BASE));
+    write_all(&mut full_rate, front(BASE));
+    assert!(
+        !owes_duplicate_after_plan(&mut full_rate, front(BASE + PERIOD_60)),
+        "интервал равен периоду файла: дубль не нужен"
+    );
+}
+
 #[test]
 fn pause_window_is_excluded_and_resumed_pts_continue_without_gap() {
     let mut feed = EncoderFeed::new(VideoFps::Fps60, RecordBoundary::from_nanos(BASE));

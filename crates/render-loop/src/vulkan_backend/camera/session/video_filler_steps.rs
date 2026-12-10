@@ -65,7 +65,7 @@ impl CameraSession {
             .video_path
             .armed()
             .and_then(|armed| armed.shown_frame.source())
-            .or_else(|| pipelines.live_video_source())?;
+            .or_else(|| pipelines.live_shown_frame_source())?;
         match self.dual_cam.resolve_encoder_pip(
             primary,
             extent,

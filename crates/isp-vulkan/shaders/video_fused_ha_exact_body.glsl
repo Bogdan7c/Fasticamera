@@ -38,8 +38,9 @@ void main() {
     uvec2 valid_cell = frame.output_origin.xy + uvec2(cx * 2u, cy * 2u);
     int ox = int(cx * 2u);
     int oy = int(cy * 2u);
-    video_store_pixel(ivec2(ox,     oy), encoded_color(rgb00, valid_cell));
-    video_store_pixel(ivec2(ox + 1, oy), encoded_color(rgb10, valid_cell + uvec2(1u, 0u)));
-    video_store_pixel(ivec2(ox,     oy + 1), encoded_color(rgb01, valid_cell + uvec2(0u, 1u)));
-    video_store_pixel(ivec2(ox + 1, oy + 1), encoded_color(rgb11, valid_cell + uvec2(1u, 1u)));
+    vec3 stored00 = encoded_color(rgb00, valid_cell);
+    vec3 stored10 = encoded_color(rgb10, valid_cell + uvec2(1u, 0u));
+    vec3 stored01 = encoded_color(rgb01, valid_cell + uvec2(0u, 1u));
+    vec3 stored11 = encoded_color(rgb11, valid_cell + uvec2(1u, 1u));
+    video_store_cell(ivec2(ox, oy), stored00, stored10, stored01, stored11);
 }

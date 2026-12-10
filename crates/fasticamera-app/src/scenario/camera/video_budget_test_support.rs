@@ -156,6 +156,8 @@ pub fn full_timing() -> VideoPathTiming {
     timing.encoder_routes.direct = 999_999;
     timing.encoder_routes.through_chain = [999_999; render_loop::path_timing::ThroughChainReason::COUNT];
     timing.switches.encoder_write = render_loop::config::EncoderWritePolicy::CopyWithStorageUsage;
+    timing.switches.preview_scale = render_loop::config::PreviewScalePolicy::AlwaysHalf;
+    timing.applied_preview = render_loop::path_timing::AppliedPreviewScale::Half;
     timing.video_step_gpu.denoise_align = heavy;
     timing.video_step_gpu.isp_warp = heavy;
     timing.video_step_gpu.encoder_compose = heavy;

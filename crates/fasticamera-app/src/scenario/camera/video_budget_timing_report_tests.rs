@@ -123,6 +123,8 @@ fn the_report_names_the_direct_route_and_each_nonzero_reason_and_hides_the_zero_
     timing.encoder_routes.through_chain[ThroughChainReason::NoFileFrame.index()] = 12;
     timing.encoder_routes.through_chain[ThroughChainReason::NoReservedImage.index()] = 4;
     timing.switches.encoder_write = EncoderWritePolicy::Direct;
+    timing.switches.preview_scale = render_loop::config::PreviewScalePolicy::FitScreen;
+    timing.applied_preview = render_loop::path_timing::AppliedPreviewScale::Half;
 
     let json = serde_json::to_value(TimingReport::of(&timing)).expect("json");
 
@@ -133,6 +135,11 @@ fn the_report_names_the_direct_route_and_each_nonzero_reason_and_hides_the_zero_
         "только ненулевые причины, под своими именами"
     );
     assert_eq!(json["switches"]["encoder_write"], "direct");
+    assert_eq!(json["switches"]["preview_scale"], "fit_screen", "политика из конфига");
+    assert_eq!(
+        json["switches"]["applied_preview"], "half",
+        "что выбрала цепочка на этом экране"
+    );
 }
 
 #[test]

@@ -63,7 +63,9 @@ impl CameraSession {
 
     /// Опрос видеофото с замером (только при взведённом пути: без него опрос — пустой вызов, и нули в сводке
     /// скрыли бы настоящую стоимость).
-    pub(super) fn poll_video_still_measured(&mut self) {
+    pub(super) fn poll_video_still_measured(&mut self, pipelines: &CameraPipelines) {
+        // Фото, заказавшее полный кадр, стартует здесь: шаги прошлого пробуждения уже приняты или откатаны.
+        self.video_path.advance_pending_still(pipelines, Instant::now());
         if !self.video_path.is_armed() {
             self.video_path.poll_still();
             return;

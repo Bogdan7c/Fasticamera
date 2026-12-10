@@ -87,8 +87,9 @@ void main() {
 
     int ox = int(cx * 2u);
     int oy = int(cy * 2u);
-    video_store_pixel(ivec2(ox,     oy), video_encode_lut_pixel(rgb00, tone_model, offset, log_min, inv_log_span, grid_size, alpha, use_dual));
-    video_store_pixel(ivec2(ox + 1, oy), video_encode_lut_pixel(rgb10, tone_model, offset, log_min, inv_log_span, grid_size, alpha, use_dual));
-    video_store_pixel(ivec2(ox,     oy + 1), video_encode_lut_pixel(rgb01, tone_model, offset, log_min, inv_log_span, grid_size, alpha, use_dual));
-    video_store_pixel(ivec2(ox + 1, oy + 1), video_encode_lut_pixel(rgb11, tone_model, offset, log_min, inv_log_span, grid_size, alpha, use_dual));
+    vec3 stored00 = video_encode_lut_pixel(rgb00, tone_model, offset, log_min, inv_log_span, grid_size, alpha, use_dual);
+    vec3 stored10 = video_encode_lut_pixel(rgb10, tone_model, offset, log_min, inv_log_span, grid_size, alpha, use_dual);
+    vec3 stored01 = video_encode_lut_pixel(rgb01, tone_model, offset, log_min, inv_log_span, grid_size, alpha, use_dual);
+    vec3 stored11 = video_encode_lut_pixel(rgb11, tone_model, offset, log_min, inv_log_span, grid_size, alpha, use_dual);
+    video_store_cell(ivec2(ox, oy), stored00, stored10, stored01, stored11);
 }

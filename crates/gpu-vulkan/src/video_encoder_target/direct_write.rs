@@ -146,6 +146,18 @@ enum AfterWrite {
 ///
 /// Копируемые «голые» хэндлы: картинку и представление держит swapchain цели, а сабмит шага обязан завершиться
 /// раньше разбора цели (так же, как для любой записи в картинку кодера). Читать картинку отсюда нельзя.
+///
+/// # Инвариант «экран не читает картинку, отданную кодеру»
+/// У типа нет ни одного метода, который отдаёт `SampledImageView` (читаемое представление) или `StorageImage`:
+/// единственное, что можно сделать с картинкой, — записать в неё compute-шейдером. Экран, PiP, View Assist и
+/// заполнители читают только картинки, которыми владеет цепочка (`VideoOutputImage`). Попытка прочитать картинку
+/// кодера не компилируется:
+///
+/// ```compile_fail
+/// fn read_it(image: gpu_vulkan::video_encoder_target::EncoderDirectImage) {
+///     let _view = image.sampled_view();
+/// }
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EncoderDirectImage {
     image: vk::Image,

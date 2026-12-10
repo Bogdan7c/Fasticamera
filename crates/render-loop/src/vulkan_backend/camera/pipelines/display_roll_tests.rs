@@ -73,6 +73,7 @@ impl RollStand {
                 },
                 VideoProbeColorMode::Sdr8,
                 crate::config::EncoderWritePolicy::Copy,
+                isp_vulkan::video::VideoPreviewScale::Full,
             )
             .expect("видеоцепочка активна");
         let raw = SyntheticRaw16::new(context, RAW_WIDTH, RAW_HEIGHT, &split_texels()).expect("синтетический RAW");
@@ -495,7 +496,7 @@ fn the_encoder_window_never_carries_the_display_roll() {
         .stand
         .pipelines
         .video_chain
-        .live_encoder_source()
+        .live_full_frame_source(super::video_chain::pictures::FullPictureAge::LatestOnly)
         .expect("источник кодера");
     let (_, plain_display_window) = stand
         .stand
@@ -510,7 +511,7 @@ fn the_encoder_window_never_carries_the_display_roll() {
         .stand
         .pipelines
         .video_chain
-        .live_encoder_source()
+        .live_full_frame_source(super::video_chain::pictures::FullPictureAge::LatestOnly)
         .expect("источник кодера");
     let (_, display_window) = stand
         .stand

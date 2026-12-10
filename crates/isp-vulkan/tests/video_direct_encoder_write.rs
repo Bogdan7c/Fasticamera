@@ -299,7 +299,11 @@ impl Frame<'_> {
 }
 
 fn chain_codes(video: &VideoFastIsp) -> Vec<[u32; 4]> {
-    let image = video.output_image();
+    codes_of(video.output_image())
+}
+
+/// 10-битные коды `[r, g, b, a]` картинки цепочки (полной или половинного превью).
+fn codes_of(image: &isp_vulkan::video::VideoOutputImage) -> Vec<[u32; 4]> {
     assert_eq!(
         image.format(),
         StorageImageFormat::A2B10G10R10Unorm,
@@ -489,5 +493,171 @@ fn direct_write_without_direct_pipelines_or_with_wrong_size_is_refused_and_leave
         "{:?}",
         refused.err()
     );
+    assert_no_validation_errors(&context);
+}
+
+/// Допуск среднего ячейки: один код, а ошибка считается в четвертях кода (сумма четырёх пикселей без деления).
+const QUARTER_CODES_PER_CODE: i64 = 4;
+
+#[test]
+fn half_preview_is_the_cell_average_of_the_full_frame_and_the_full_own_picture_is_not_written() {
+    let Some(context) = gpu_context_or_skip() else { return };
+    if !context.capabilities().storage_image_write_without_format {
+        eprintln!("пропуск: устройство без shaderStorageImageWriteWithoutFormat");
+        return;
+    }
+    let raw = synthetic_raw(&context);
+    let grid = warp_grid();
+    for (name, color_mode, params, with_warp) in scenarios() {
+        let Some(target) = EncoderTarget::ten_bit(&context, target_extent(with_warp)) else {
+            return;
+        };
+        let frame = Frame {
+            context: &context,
+            raw: &raw,
+            params: &params,
+            warp: with_warp.then_some(&grid),
+            color_mode,
+        };
+        // Эталон: прежний путь (полная картинка).
+        let legacy = frame
+            .record(VideoEncoderWriteSupport::PreviewOnly, VideoEncoderOutput::NotRequested)
+            .unwrap();
+        let full = chain_codes(&legacy);
+        let full_extent = legacy.output_image().extent();
+
+        let direct = frame
+            .record(
+                VideoEncoderWriteSupport::DirectWithHalfPreview,
+                VideoEncoderOutput::DirectImage(target.direct_image()),
+            )
+            .unwrap();
+        // 1. Картинка кодера — прежний кадр побитово (превью-развилка кадр файла не меняет).
+        assert_eq!(
+            target.read_codes(&context),
+            full,
+            "{name}/warp={with_warp}: картинка кодера"
+        );
+        // 2. Собственная полноразмерная картинка НЕ записана: она осталась «не использованной».
+        assert_eq!(
+            direct.output_image().current_use(),
+            StorageImagePreviousUse::NotUsedYet,
+            "{name}/warp={with_warp}: полный выход не должен писаться на прямом шаге"
+        );
+        // 3. Превью вдвое меньше и равно среднему ячейки 2×2 полного кадра (допуск одного кода: среднее округляется
+        //    один раз, а полный кадр уже округлён).
+        let preview = direct.half_preview_image().expect("половинное превью создано");
+        let (half_w, half_h) = (full_extent.width / 2, full_extent.height / 2);
+        assert_eq!(
+            preview.extent(),
+            vk::Extent2D {
+                width: half_w,
+                height: half_h
+            }
+        );
+        let half = codes_of(preview);
+        assert_eq!(half.len(), (half_w * half_h) as usize);
+        let mut max_error = 0_i64;
+        for cy in 0..half_h {
+            for cx in 0..half_w {
+                let at = |dx: u32, dy: u32| full[((cy * 2 + dy) * full_extent.width + cx * 2 + dx) as usize];
+                for channel in 0..3 {
+                    let sum: u32 = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)]
+                        .iter()
+                        .map(|pixel| pixel[channel])
+                        .sum();
+                    let average = f64::from(sum) / 4.0;
+                    let got = f64::from(half[(cy * half_w + cx) as usize][channel]);
+                    max_error = max_error.max(((got - average).abs() * 4.0).round() as i64);
+                }
+            }
+        }
+        assert!(
+            max_error <= QUARTER_CODES_PER_CODE,
+            "{name}/warp={with_warp}: превью отличается от среднего ячейки больше чем на 1 код (в четвертях кода: {max_error})"
+        );
+        assert!(
+            half.iter().any(|pixel| pixel[..3].iter().any(|&code| code > 0)),
+            "{name}/warp={with_warp}: превью не чёрное"
+        );
+    }
+    assert_no_validation_errors(&context);
+}
+
+#[test]
+fn half_preview_copy_stores_the_preview_pixels_for_the_shown_frame_keeper_and_refuses_without_a_preview() {
+    let Some(context) = gpu_context_or_skip() else { return };
+    if !context.capabilities().storage_image_write_without_format {
+        eprintln!("пропуск: устройство без shaderStorageImageWriteWithoutFormat");
+        return;
+    }
+    let raw = synthetic_raw(&context);
+    let (name, color_mode, params, _) = scenarios().into_iter().next().unwrap();
+    let Some(target) = EncoderTarget::ten_bit(&context, target_extent(false)) else {
+        return;
+    };
+    let frame = Frame {
+        context: &context,
+        raw: &raw,
+        params: &params,
+        warp: None,
+        color_mode,
+    };
+    let mut direct = frame
+        .record(
+            VideoEncoderWriteSupport::DirectWithHalfPreview,
+            VideoEncoderOutput::DirectImage(target.direct_image()),
+        )
+        .unwrap();
+    let preview_codes = codes_of(direct.half_preview_image().expect("половинное превью создано"));
+    let half = vk::Extent2D { width: 64, height: 36 };
+    let keeper_image = StorageImage::new(
+        &context,
+        &StorageImageDesc {
+            extent: half,
+            format_policy: StorageFormatPolicy::PreferTenBitUnorm,
+            usage: StorageImageUsage::ComputeWriteSampledReadTransferDst,
+        },
+    )
+    .unwrap();
+    run_one_shot_blocking(&context, |command_buffer| {
+        direct.record_half_preview_copy_to(
+            command_buffer,
+            &keeper_image,
+            StorageImagePreviousUse::NotUsedYet,
+            ConsumerStage::Fragment,
+        )
+    })
+    .unwrap();
+    let copied = decode_ten_bit(
+        &read_storage_image_bytes(
+            &keeper_image,
+            StorageImagePreviousUse::SampledRead(ConsumerStage::Fragment),
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        copied, preview_codes,
+        "{name}: копия хранителя равна половинному превью побитово"
+    );
+    assert!(
+        copied.iter().any(|pixel| pixel[..3].iter().any(|&code| code > 0)),
+        "{name}: копия не чёрная"
+    );
+
+    // Без половинного превью копировать нечего: явная ошибка, а не молчаливая пустая копия.
+    let legacy = frame
+        .record(VideoEncoderWriteSupport::PreviewOnly, VideoEncoderOutput::NotRequested)
+        .unwrap();
+    let mut legacy = legacy;
+    let refusal = run_one_shot_blocking(&context, |command_buffer| {
+        legacy.record_half_preview_copy_to(
+            command_buffer,
+            &keeper_image,
+            StorageImagePreviousUse::SampledRead(ConsumerStage::Fragment),
+            ConsumerStage::Fragment,
+        )
+    });
+    assert!(refusal.is_err(), "у цепочки без половинного превью копия отвергается");
     assert_no_validation_errors(&context);
 }

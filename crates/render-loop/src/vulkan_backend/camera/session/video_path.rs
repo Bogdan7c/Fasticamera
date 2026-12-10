@@ -15,6 +15,7 @@ use super::super::pipelines::CameraPipelines;
 use super::super::pipelines::video_chain::{VideoChainSpec, VideoChainWarpMode};
 use super::super::video_path::encoder::EncoderSession;
 use super::super::video_path::encoder_feed::EncoderFeed;
+use super::super::video_path::preview_scale::choose_preview_scale;
 use super::super::video_path::shown_frame_keeper::ShownFrameKeeper;
 use super::super::video_path::state::ArmedPath;
 use super::super::video_path::step_ring::{STEP_DRAIN_TIMEOUT, StepRing, StepRingRetirement};
@@ -106,6 +107,12 @@ impl CameraSession {
                 chain_spec,
                 spec.color_mode,
                 self.video_path.switches().encoder_write,
+                // Размер превью решается один раз на взводе: меняется только размер экрана, а шаги его не пересчитывают.
+                choose_preview_scale(
+                    self.video_path.switches().preview_scale,
+                    chain_spec.target_extent,
+                    self.step_display.1,
+                ),
             )
         {
             return VideoProbeCommandOutcome::Rejected {
@@ -155,6 +162,10 @@ impl CameraSession {
             },
             &mut self.viewfinder,
         );
+        // Размер превью виден в отчёте бюджета: по нему на телефоне понятно, какой вариант выбран на этом экране.
+        self.viewfinder
+            .path_timing()
+            .note_applied_preview(applied_preview_label(pipelines.video_applied_preview_scale()));
         // Пары `Dual-Cam` (P3): после установки пути, чтобы действующая конфигурация видела спецификацию.
         self.arm_dual_cam_pairs(&spec);
         self.unchanged.note_scene_changed();
@@ -453,6 +464,9 @@ impl CameraSession {
         let Some(mut armed) = self.video_path.take_armed() else {
             return;
         };
+        self.viewfinder
+            .path_timing()
+            .note_applied_preview(crate::path_timing::AppliedPreviewScale::NotChosen);
         // Видеофото читает выход цепочки, которую ниже уничтожат: задание в полёте дорабатывает GPU (или получает
         // типизированный отказ), и только потом цепочка уходит. Иначе GPU/validation видят удаление занятого образа.
         self.video_path
@@ -605,4 +619,17 @@ fn chain_spec_of(spec: &VideoArmSpec) -> Option<VideoChainSpec> {
             ZoomPlanning::WideOnly
         },
     })
+}
+
+/// Размер превью для отчёта бюджета (`NotChosen` — прямых шагов в цепочке нет).
+fn applied_preview_label(
+    scale: Option<isp_vulkan::video::VideoPreviewScale>,
+) -> crate::path_timing::AppliedPreviewScale {
+    use crate::path_timing::AppliedPreviewScale;
+    use isp_vulkan::video::VideoPreviewScale;
+    match scale {
+        None => AppliedPreviewScale::NotChosen,
+        Some(VideoPreviewScale::Full) => AppliedPreviewScale::Full,
+        Some(VideoPreviewScale::Half) => AppliedPreviewScale::Half,
+    }
 }

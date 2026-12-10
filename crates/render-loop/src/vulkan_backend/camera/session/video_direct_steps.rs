@@ -7,12 +7,15 @@
 //! в `video_path::route`, захват и возврат картинки — в `video_path::encoder_direct`.
 
 use camera_contract::geometry::SensorOrientation;
+use isp_vulkan::video::VideoPreviewScale;
 
 use super::super::pipelines::{CameraPipelines, EncoderWrite};
 use super::super::video_path::encoder::PendingEncoderFrame;
 use super::super::video_path::encoder::direct::{DirectWriteClaim, DirectWriteTarget};
 use super::super::video_path::encoder_feed::WritePlan;
-use super::super::video_path::route::{DualCamMode, FileFramePlan, RouteChoice, RouteInputs, choose_route};
+use super::super::video_path::route::{
+    DualCamMode, FileFramePlan, FullFrameNeed, RouteChoice, RouteInputs, choose_route,
+};
 use super::super::video_path::step_ring::StepSlot;
 use super::CameraSession;
 use crate::path_timing::{StepRoute, ThroughChainReason};
@@ -77,8 +80,19 @@ impl CameraSession {
         } else {
             DualCamMode::Disabled
         };
+        // Полный кадр цепочки нужен читателям «прошлого полного кадра» только при половинном превью: с полным превью
+        // собственная картинка пишется на каждом шаге.
+        let half_preview = pipelines.video_applied_preview_scale() == Some(VideoPreviewScale::Half);
+        let photo_waits = half_preview && self.video_path.photo_waits_for_full_frame();
         let Some(encoder) = self.video_path.encoder_mut() else {
             return StepEncoderWrite::ThroughChain(ThroughChainReason::NoFileFrame);
+        };
+        let full_frame = if photo_waits {
+            FullFrameNeed::Photo
+        } else if half_preview && encoder.feed().owes_front_duplicate_of_current_frame() {
+            FullFrameNeed::FrontDuplicate
+        } else {
+            FullFrameNeed::NotNeeded
         };
         let file_extent = encoder.target_extent();
         let inputs = RouteInputs {
@@ -90,6 +104,7 @@ impl CameraSession {
             policy,
             chain_window: pipelines.video_file_window_fit(file_extent, frame_orientation),
             dual_cam,
+            full_frame,
         };
         match choose_route(&inputs) {
             RouteChoice::ThroughChain(reason) => StepEncoderWrite::ThroughChain(reason),

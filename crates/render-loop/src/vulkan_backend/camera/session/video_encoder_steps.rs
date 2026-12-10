@@ -1,6 +1,7 @@
 //! Кормление кодера в шагах видео (D1 §3): копии кадра по правилам `EncoderFeed`, показ копий после сабмита и
 //! отключение кодера после стопа. Заполнитель переворота — в `video_filler_steps.rs`.
 
+use super::super::pipelines::video_chain::pictures::FullPictureAge;
 use std::time::Instant;
 
 use shell_contract::clock::MonotonicNanos;
@@ -41,12 +42,14 @@ impl CameraSession {
         let Some(front) = encoder_front_for_rear(frame.front) else {
             return Vec::new();
         };
-        let source = match pipelines.live_video_source().and_then(|primary| {
-            self.dual_cam
-                .resolve_encoder_pip(primary, extent, primary_initial, 0.0, front)
-        }) {
+        let source = match pipelines
+            .live_video_source(FullPictureAge::LatestOnly)
+            .and_then(|primary| {
+                self.dual_cam
+                    .resolve_encoder_pip(primary, extent, primary_initial, 0.0, front)
+            }) {
             Some((base, pip, card)) => EncoderSource::Pip { base, pip, card },
-            None => match pipelines.live_file_frame_source(extent) {
+            None => match pipelines.live_file_frame_source(extent, FullPictureAge::LatestOnly) {
                 Some((source, window)) => passthrough_source(source, window),
                 None => {
                     // Картинки для кодера нет: выход в файл не идёт, но не молча — счётчик `source_unavailable`.

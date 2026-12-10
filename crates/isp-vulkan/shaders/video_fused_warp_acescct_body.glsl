@@ -46,8 +46,9 @@ void main() {
     float exposure_scale = uintBitsToFloat(frame.white_policy.z);
     int ox = int(cx * 2u);
     int oy = int(cy * 2u);
-    video_store_pixel(ivec2(ox,     oy), encode_acescct_pixel(rgb00, exposure_scale));
-    video_store_pixel(ivec2(ox + 1, oy), encode_acescct_pixel(rgb10, exposure_scale));
-    video_store_pixel(ivec2(ox,     oy + 1), encode_acescct_pixel(rgb01, exposure_scale));
-    video_store_pixel(ivec2(ox + 1, oy + 1), encode_acescct_pixel(rgb11, exposure_scale));
+    vec3 stored00 = encode_acescct_pixel(rgb00, exposure_scale);
+    vec3 stored10 = encode_acescct_pixel(rgb10, exposure_scale);
+    vec3 stored01 = encode_acescct_pixel(rgb01, exposure_scale);
+    vec3 stored11 = encode_acescct_pixel(rgb11, exposure_scale);
+    video_store_cell(ivec2(ox, oy), stored00, stored10, stored01, stored11);
 }

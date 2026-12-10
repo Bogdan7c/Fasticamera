@@ -26,8 +26,8 @@ use isp_model::params::IspParams;
 
 use self::config::WarpWindowMode;
 pub use self::config::{
-    VideoEncoderOutput, VideoEncoderWriteSupport, VideoFastIspConfig, VideoPassTimes, VideoRecordReport,
-    VideoRecordWindow, VideoTailColorMode, VideoTimingCollect,
+    VideoEncoderOutput, VideoEncoderWriteSupport, VideoFastIspConfig, VideoPassTimes, VideoPictureWritten,
+    VideoPreviewScale, VideoRecordReport, VideoRecordWindow, VideoTailColorMode, VideoTimingCollect,
 };
 pub use self::output_image::VideoOutputImage;
 use self::tail_passes::{TailOutputChoice, VideoTailPasses};
@@ -57,6 +57,10 @@ pub struct VideoFastIsp {
     lut_cache: Option<ColorLutCache>,
     tail_pass: VideoTailPasses,
     output_image: VideoOutputImage,
+    /// Вдвое меньшее превью для экрана: есть только при [`VideoEncoderWriteSupport::DirectWithHalfPreview`].
+    half_preview: Option<VideoOutputImage>,
+    /// Какую картинку писал последний записанный шаг слота (откат не принятого сабмита сбрасывает только её).
+    slot_wrote_half_preview: Vec<bool>,
     frame_buffers: Vec<HostBuffer>,
     style_buffers: Vec<FrameStyleBuffers>,
     lens_shading_maps: Vec<LensShadingMapBuffer>,
@@ -98,6 +102,17 @@ impl VideoFastIsp {
         };
         let tail_pass = VideoTailPasses::new(context, slots, config.color_mode, config.encoder_write)?;
         let output_image = VideoOutputImage::new(context, config.target_extent, config.format_policy)?;
+        let half_preview = match config.encoder_write.direct_preview() {
+            Some(VideoPreviewScale::Half) => Some(VideoOutputImage::new(
+                context,
+                vk::Extent2D {
+                    width: config.target_extent.width / 2,
+                    height: config.target_extent.height / 2,
+                },
+                config.format_policy,
+            )?),
+            Some(VideoPreviewScale::Full) | None => None,
+        };
         let mut frame_buffers = Vec::with_capacity(slots);
         let mut style_buffers = Vec::with_capacity(slots);
         let mut lens_shading_maps = Vec::with_capacity(slots);
@@ -119,6 +134,8 @@ impl VideoFastIsp {
             lut_cache,
             tail_pass,
             output_image,
+            half_preview,
+            slot_wrote_half_preview: vec![false; slots],
             frame_buffers,
             style_buffers,
             lens_shading_maps,
@@ -143,6 +160,43 @@ impl VideoFastIsp {
     /// Текущее выходное изображение для кодера, превью и подложки стекла.
     pub fn output_image(&self) -> &VideoOutputImage {
         &self.output_image
+    }
+
+    /// Вдвое меньшее превью («картинка для показа» прямых шагов с половинным превью); `None` — такого превью нет.
+    pub fn half_preview_image(&self) -> Option<&VideoOutputImage> {
+        self.half_preview.as_ref()
+    }
+
+    /// Копирует вдвое меньшее превью в `destination` (как [`Self::record_output_copy_to`], но для превью): им
+    /// пользуется хранитель показанного кадра, когда последний кадр записан прямым шагом без полной картинки.
+    pub fn record_half_preview_copy_to(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        destination: &StorageImage,
+        destination_previous: StorageImagePreviousUse,
+        destination_reader: ConsumerStage,
+    ) -> Result<(), GpuError> {
+        let Some(preview) = self.half_preview.as_ref() else {
+            return Err(GpuError::InvalidArgument {
+                what: "у видео-ISP нет половинного превью: копировать нечего".to_owned(),
+            });
+        };
+        let source_previous = preview.current_use();
+        if source_previous == StorageImagePreviousUse::NotUsedYet {
+            return Err(GpuError::InvalidArgument {
+                what: "половинное превью видео-ISP ещё не записано: копировать нечего".to_owned(),
+            });
+        }
+        let storage = preview.storage_image();
+        storage.record_copy_to(
+            command_buffer,
+            source_previous,
+            destination,
+            destination_previous,
+            destination_reader,
+        )?;
+        storage.record_transfer_read_to_sampled_read(command_buffer, ConsumerStage::Fragment);
+        Ok(())
     }
 
     /// Копирует готовый выход в `destination` (например, в кольцо кадров второй камеры `Dual-Cam`, где выход должен
@@ -179,7 +233,9 @@ impl VideoFastIsp {
 
     /// Память GPU, удерживаемая выходной картинкой и 3D-LUT (без промежуточных плоскостей `f32`).
     pub fn gpu_memory_bytes(&self) -> u64 {
-        self.output_image.size_bytes() + self.lut_cache.as_ref().map_or(0, ColorLutCache::gpu_bytes)
+        self.output_image.size_bytes()
+            + self.half_preview.as_ref().map_or(0, VideoOutputImage::size_bytes)
+            + self.lut_cache.as_ref().map_or(0, ColorLutCache::gpu_bytes)
     }
 
     /// Оповещает о прохождении fence слота и забирает времена GPU (если слот записывался).
@@ -235,7 +291,12 @@ impl VideoFastIsp {
         if let Some(slot_recorded) = self.recorded_slots.get_mut(frame_slot) {
             *slot_recorded = false;
         }
-        self.output_image.reset_use();
+        // Сбрасывается раскладка только той картинки, которую писал этот шаг: вторая хранит прошлый кадр нетронутым.
+        let wrote_half = self.slot_wrote_half_preview.get(frame_slot).copied().unwrap_or(false);
+        match self.half_preview.as_mut() {
+            Some(preview) if wrote_half => preview.reset_use(),
+            _ => self.output_image.reset_use(),
+        }
         if let Some(baked) = self.lut_baked_slots.get_mut(frame_slot)
             && *baked
         {
@@ -298,7 +359,10 @@ impl VideoFastIsp {
 
     /// То же, что [`Self::record_from_cleaned_mosaic_with_warp`], но готовый кадр этого же прохода дополнительно
     /// пишется в картинку кодера ([`VideoEncoderOutput::DirectImage`]): без отдельного прохода переноса 4K-кадра.
-    /// Выходная картинка цепочки пишется в любом случае (её читают экран, фото, дубль кадра и заполнители).
+    /// Какая картинка цепочки пишется, зависит от варианта прямой записи: при [`VideoEncoderWriteSupport::Direct`]
+    /// пишется собственная полноразмерная картинка (её читают экран, фото, дубль кадра и заполнители), при
+    /// [`VideoEncoderWriteSupport::DirectWithHalfPreview`] — только вдвое меньшее превью (`VideoRecordReport::written`
+    /// сообщает, какая именно); без картинки кодера (`NotRequested`) всегда пишется собственная.
     #[expect(
         clippy::too_many_arguments,
         reason = "полная запись видео-ISP кадра с опциональным варпом и выходом в картинку кодера"
@@ -435,11 +499,17 @@ impl VideoFastIsp {
                     .map(|cache| (cache.shaper(), cache.white_range()))
             });
 
+        // Прямой шаг с половинным превью пишет в превью, а собственная полноразмерная картинка остаётся нетронутой.
+        let writes_half_preview = encoder_image.is_some() && self.half_preview.is_some();
+        let output_binding = match (&self.half_preview, writes_half_preview) {
+            (Some(preview), true) => preview.storage_image().storage_binding(),
+            _ => self.output_image.storage_image().storage_binding(),
+        };
         let push = self.tail_pass.prepare_and_check(
             frame_slot,
             params,
             cleaned_cell,
-            self.output_image.storage_image().storage_binding(),
+            output_binding,
             frame_binding,
             style,
             lens_shading_binding,
@@ -465,15 +535,20 @@ impl VideoFastIsp {
             TimestampStage::ComputeShaderDone,
         )?;
 
-        self.output_image
+        // Картинка «для показа», которую пишет этот кадр: половинное превью прямого шага или собственная картинка.
+        let shown_image = match (&mut self.half_preview, writes_half_preview) {
+            (Some(preview), true) => preview,
+            _ => &mut self.output_image,
+        };
+        shown_image
             .storage_image()
-            .record_prepare_for_compute_write(command_buffer, self.output_image.current_use());
+            .record_prepare_for_compute_write(command_buffer, shown_image.current_use());
         if let Some(image) = encoder_image {
             image.record_prepare_for_compute_write(&self.context, command_buffer);
         }
         self.tail_pass
             .record(command_buffer, frame_slot, params, &push, warp_mode, tail_output)?;
-        self.output_image
+        shown_image
             .storage_image()
             .record_compute_write_to_sampled_read(command_buffer, ConsumerStage::Fragment);
         if let Some(image) = encoder_image {
@@ -488,13 +563,25 @@ impl VideoFastIsp {
 
         let frame_number = BackdropFrameNumber(self.next_frame_number);
         self.next_frame_number = self.next_frame_number.saturating_add(1);
-        self.output_image.mark_written(
+        let shown_image = match (&mut self.half_preview, writes_half_preview) {
+            (Some(preview), true) => preview,
+            _ => &mut self.output_image,
+        };
+        shown_image.mark_written(
             frame_number,
             display_color_space,
             StorageImagePreviousUse::SampledRead(ConsumerStage::Fragment),
         );
         self.recorded_slots[frame_slot] = true;
         self.lut_baked_slots[frame_slot] = baked_lut;
-        Ok(VideoRecordReport { baked_lut })
+        if let Some(wrote) = self.slot_wrote_half_preview.get_mut(frame_slot) {
+            *wrote = writes_half_preview;
+        }
+        let written = if writes_half_preview {
+            VideoPictureWritten::HalfPreviewOnly
+        } else {
+            VideoPictureWritten::FullOutput
+        };
+        Ok(VideoRecordReport { baked_lut, written })
     }
 }

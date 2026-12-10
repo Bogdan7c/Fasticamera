@@ -1,0 +1,180 @@
+//! Создание ресурсов цели кодера: поверхность, swapchain, представления, семафоры, компоновщики.
+//!
+//! Вынесено из `target.rs` по смыслу: цель владеет жизнью ресурсов и их уничтожением, а здесь они только строятся.
+//! Порядок полей [`Resources`] задаёт порядок уничтожения.
+
+use ash::vk;
+
+use super::direct_write::DirectWriteInputs;
+use super::plan::{VideoEncoderSwapchainPlan, plan_video_encoder_swapchain_for_direct_write};
+use super::target::{VideoEncoderInfo, VideoEncoderSurfaceFacts};
+use super::{VideoEncoderColorMode, VideoEncoderError, VideoEncoderTargetConfig};
+use crate::compositor::ImageCompositor;
+use crate::context::GpuContext;
+use crate::error::{GpuError, run_step};
+use crate::live_objects::{OwnedImageView, OwnedSemaphore, OwnedSurface, OwnedSwapchain};
+use crate::pip_compositor::PipCompositor;
+use crate::swapchain::display_timing;
+use crate::swapchain::present_fences::PresentTracking;
+use crate::swapchain::surface::{PresentationSurface, query_surface};
+use crate::swapchain::{SurfaceSupport, swapchain_step};
+
+/// Порядок полей = порядок уничтожения: трекер показов / представления / компоновщик → swapchain → семафоры → surface.
+pub(super) struct Resources {
+    pub(super) present_tracking: PresentTracking,
+    pub(super) compositor: ImageCompositor,
+    pub(super) pip_compositor: Option<PipCompositor>,
+    pub(super) views: Vec<OwnedImageView>,
+    pub(super) swapchain: OwnedSwapchain,
+    pub(super) acquire_semaphores: Vec<OwnedSemaphore>,
+    pub(super) render_finished: Vec<OwnedSemaphore>,
+    pub(super) _surface: OwnedSurface,
+    pub(super) images: Vec<vk::Image>,
+}
+
+pub(super) fn build_resources(
+    context: &GpuContext,
+    presentation: &PresentationSurface,
+    extent: vk::Extent2D,
+    color_mode: VideoEncoderColorMode,
+    frame_slots: usize,
+    config: &VideoEncoderTargetConfig,
+) -> Result<(Resources, VideoEncoderInfo), VideoEncoderError> {
+    let surface = presentation.create_vulkan_surface(context)?;
+    let query = query_surface(context, &surface)?;
+    let support = SurfaceSupport::from_vk(&query.capabilities);
+    // Форматы поверхности, которые умеют `STORAGE_IMAGE`: от них зависит, просить ли `STORAGE` у swapchain.
+    let storage_image_formats: Vec<vk::Format> = query
+        .formats
+        .iter()
+        .map(|surface_format| surface_format.format)
+        .filter(|&format| {
+            context
+                .optimal_tiling_features(format)
+                .contains(vk::FormatFeatureFlags::STORAGE_IMAGE)
+        })
+        .collect();
+    let direct_write_inputs = DirectWriteInputs {
+        request: config.direct_write,
+        device_writes_without_format: context.capabilities().storage_image_write_without_format,
+        storage_image_formats: &storage_image_formats,
+    };
+    let plan: VideoEncoderSwapchainPlan = plan_video_encoder_swapchain_for_direct_write(
+        &support,
+        &query.formats,
+        extent,
+        color_mode,
+        config.image_count_request,
+        &direct_write_inputs,
+    )?;
+    let loader = context.swapchain_loader()?;
+    let create_info = vk::SwapchainCreateInfoKHR::default()
+        .surface(surface.handle())
+        .min_image_count(plan.image_count)
+        .image_format(plan.surface_format.format)
+        .image_color_space(plan.surface_format.color_space)
+        .image_extent(plan.extent)
+        .image_array_layers(1)
+        .image_usage(plan.usage)
+        .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
+        .pre_transform(plan.transform)
+        .composite_alpha(plan.composite_alpha)
+        .present_mode(vk::PresentModeKHR::FIFO)
+        .clipped(true);
+    // SAFETY: surface жива и принадлежит этому instance; create_info ссылается на локальные данные.
+    let raw_swapchain = swapchain_step(
+        unsafe { loader.create_swapchain(&create_info, None) },
+        "vkCreateSwapchainKHR(video_probe)",
+    )?;
+    let swapchain = OwnedSwapchain::from_raw(context, raw_swapchain)?;
+    // SAFETY: swapchain только что создан.
+    let images = swapchain_step(
+        unsafe { loader.get_swapchain_images(swapchain.handle()) },
+        "vkGetSwapchainImagesKHR(video_probe)",
+    )?;
+    let mut views = Vec::with_capacity(images.len());
+    for &image in &images {
+        views.push(create_view(context, image, plan.surface_format.format)?);
+    }
+    let compositor = ImageCompositor::new(context, plan.surface_format.format, frame_slots)?;
+    let mut acquire_semaphores = Vec::with_capacity(frame_slots);
+    for _ in 0..frame_slots {
+        acquire_semaphores.push(create_semaphore(context, "vkCreateSemaphore(video acquire)")?);
+    }
+    let mut render_finished = Vec::with_capacity(images.len());
+    for _ in 0..images.len() {
+        render_finished.push(create_semaphore(context, "vkCreateSemaphore(video render_finished)")?);
+    }
+    let info = VideoEncoderInfo {
+        format: plan.surface_format.format,
+        color_space: plan.surface_format.color_space,
+        extent: plan.extent,
+        usage: plan.usage,
+        image_count: images.len(),
+        display_timing_supported: display_timing::is_supported(context),
+        surface: VideoEncoderSurfaceFacts {
+            min_image_count: support.min_image_count,
+            max_image_count: support.max_image_count,
+            supported_usage: support.supported_usage,
+            image_count_request: config.image_count_request,
+            direct_write: plan.direct_write,
+        },
+    };
+    tracing::info!(
+        target: "fasticamera::gpu::video_encoder",
+        min_image_count = support.min_image_count,
+        max_image_count = support.max_image_count,
+        granted_image_count = images.len(),
+        request = ?config.image_count_request,
+        supported_usage = ?support.supported_usage,
+        requested_usage = ?plan.usage,
+        format = ?plan.surface_format.format,
+        direct_write = ?plan.direct_write,
+        direct_write_blocker = plan.direct_write.blocker().map_or("none", |blocker| blocker.label()),
+        "поверхность видеокодера: границы числа картинок, поддержанные usage и решение о прямой записи ISP"
+    );
+    let resources = Resources {
+        present_tracking: PresentTracking::for_context(context, config.present_fence_capacity),
+        compositor,
+        pip_compositor: None,
+        views,
+        swapchain,
+        acquire_semaphores,
+        render_finished,
+        _surface: surface,
+        images,
+    };
+    Ok((resources, info))
+}
+
+fn create_view(context: &GpuContext, image: vk::Image, format: vk::Format) -> Result<OwnedImageView, GpuError> {
+    let info = vk::ImageViewCreateInfo::default()
+        .image(image)
+        .view_type(vk::ImageViewType::TYPE_2D)
+        .format(format)
+        .subresource_range(
+            vk::ImageSubresourceRange::default()
+                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                .level_count(1)
+                .layer_count(1),
+        );
+    // SAFETY: image принадлежит живому swapchain.
+    let handle = run_step(
+        unsafe { context.device().create_image_view(&info, None) },
+        "vkCreateImageView(video_probe)",
+    )?;
+    Ok(OwnedImageView::from_raw(context, handle))
+}
+
+fn create_semaphore(context: &GpuContext, step: &'static str) -> Result<OwnedSemaphore, GpuError> {
+    // SAFETY: устройство валидно.
+    let handle = run_step(
+        unsafe {
+            context
+                .device()
+                .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
+        },
+        step,
+    )?;
+    Ok(OwnedSemaphore::from_raw(context, handle))
+}

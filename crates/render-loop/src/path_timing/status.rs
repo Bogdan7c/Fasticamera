@@ -12,7 +12,9 @@
 
 pub use super::histogram::DurationStats;
 use super::route::EncoderRouteCounters;
-use crate::config::{EncoderImageCount, EncoderImageWait, EncoderPresentTiming, EncoderWritePolicy, StepBudgetPolicy};
+use crate::config::{
+    EncoderImageCount, EncoderImageWait, EncoderPresentTiming, EncoderWritePolicy, PreviewScalePolicy, StepBudgetPolicy,
+};
 use crate::viewfinder::GpuWorkSuppression;
 
 /// Текущее окно замера.
@@ -239,8 +241,33 @@ pub struct VideoPathSwitchesStatus {
     pub encoder_image_count: EncoderImageCount,
     /// Как кадр попадает в картинку кодера: прямая запись ISP или перенос (`video_path_ab.encoder_write`).
     pub encoder_write: EncoderWritePolicy,
+    /// Размер превью прямого шага (политика из конфига; применённый размер — `VideoPathTiming::applied_preview`).
+    pub preview_scale: PreviewScalePolicy,
     /// Подавление работ GPU, заданное конфигом со старта (текущая маска — в `ViewfinderDiagnostics`).
     pub initial_gpu_work_suppression: GpuWorkSuppression,
+}
+
+/// Размер превью, который видеоцепочка реально выбрала при взводе (политика `fit_screen` решает от размера экрана).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AppliedPreviewScale {
+    /// Цепочка ещё не взводилась или прямых шагов нет (прямая запись выключена или недоступна).
+    #[default]
+    NotChosen,
+    /// Превью размером с кадр файла.
+    Full,
+    /// Превью вдвое меньше по каждой стороне.
+    Half,
+}
+
+impl AppliedPreviewScale {
+    /// Стабильное имя для отчёта.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NotChosen => "not_chosen",
+            Self::Full => "full",
+            Self::Half => "half",
+        }
+    }
 }
 
 /// Часть раздела, которую даёт бэкенд (поток рендера добавляет окно и круг потока).
@@ -253,6 +280,7 @@ pub struct BackendPathTiming {
     pub display_frame_gpu: DisplayFrameGpuTiming,
     pub distributions: VideoPathDistributions,
     pub encoder_routes: EncoderRouteCounters,
+    pub applied_preview: AppliedPreviewScale,
     pub switches: VideoPathSwitchesStatus,
 }
 
@@ -267,6 +295,7 @@ impl BackendPathTiming {
                 ..EncoderTiming::default()
             },
             switches: self.switches,
+            applied_preview: self.applied_preview,
             ..Self::default()
         }
     }
@@ -293,6 +322,8 @@ pub struct VideoPathTiming {
     pub distributions: VideoPathDistributions,
     /// Маршруты кадра файла по принятым сабмитам шагов за окно (прямая запись или через картинку цепочки).
     pub encoder_routes: EncoderRouteCounters,
+    /// Размер превью, выбранный при взводе видеопути.
+    pub applied_preview: AppliedPreviewScale,
     /// Применённые переключатели A/B.
     pub switches: VideoPathSwitchesStatus,
 }
@@ -310,6 +341,7 @@ impl VideoPathTiming {
             display_frame_gpu: backend.display_frame_gpu,
             distributions: backend.distributions,
             encoder_routes: backend.encoder_routes,
+            applied_preview: backend.applied_preview,
             switches: backend.switches,
         }
     }

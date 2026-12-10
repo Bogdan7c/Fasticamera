@@ -488,7 +488,7 @@ impl CameraSession {
         };
         let slot = frame.ring_slot();
         // Видеофото из записи двигается и на тике показа (шаги видео могут не получить кадров, а тик — идти).
-        self.poll_video_still_measured();
+        self.poll_video_still_measured(pipelines);
         // 1. Слот свободен: GPU закончил его прошлый сабмит и все до него. Придержанная картинка этот шаг уже прошла
         // (итоги слота выдаются один раз).
         if !slot_already_collected {

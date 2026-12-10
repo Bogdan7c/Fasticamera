@@ -30,6 +30,18 @@ pub(in crate::vulkan_backend::camera) enum DualCamMode {
     Enabled,
 }
 
+/// Нужен ли кому-то после этого шага ПОЛНЫЙ кадр цепочки. Прямой шаг с половинным превью полный кадр не пишет, поэтому
+/// читатель «прошлого полного кадра» должен заказать его заранее — решением о маршруте ЭТОГО шага.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::vulkan_backend::camera) enum FullFrameNeed {
+    /// Полный кадр не нужен: превью полное (полная картинка пишется всегда) или читателей нет.
+    NotNeeded,
+    /// Дубль кадра фронтальной камеры возьмёт его на следующем шаге.
+    FrontDuplicate,
+    /// Заказано фото во время записи.
+    Photo,
+}
+
 /// Факты, по которым выбирается маршрут шага до записи ISP.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::vulkan_backend::camera) struct RouteInputs {
@@ -37,6 +49,7 @@ pub(in crate::vulkan_backend::camera) struct RouteInputs {
     pub policy: EncoderWritePolicy,
     pub chain_window: FileWindowFit,
     pub dual_cam: DualCamMode,
+    pub full_frame: FullFrameNeed,
 }
 
 /// Итог предварительного решения.
@@ -71,7 +84,11 @@ pub(in crate::vulkan_backend::camera) fn choose_route(inputs: &RouteInputs) -> R
     if inputs.dual_cam == DualCamMode::Enabled {
         return RouteChoice::ThroughChain(ThroughChainReason::DualCamPip);
     }
-    RouteChoice::TryDirect
+    match inputs.full_frame {
+        FullFrameNeed::NotNeeded => RouteChoice::TryDirect,
+        FullFrameNeed::FrontDuplicate => RouteChoice::ThroughChain(ThroughChainReason::FullFrameForFrontDuplicate),
+        FullFrameNeed::Photo => RouteChoice::ThroughChain(ThroughChainReason::FullFrameForPhoto),
+    }
 }
 
 #[cfg(test)]
@@ -85,6 +102,7 @@ mod tests {
             policy: EncoderWritePolicy::Direct,
             chain_window: FileWindowFit::Identity,
             dual_cam: DualCamMode::Disabled,
+            full_frame: FullFrameNeed::NotNeeded,
         }
     }
 
@@ -145,6 +163,20 @@ mod tests {
                 },
                 ThroughChainReason::DualCamPip,
             ),
+            (
+                RouteInputs {
+                    full_frame: FullFrameNeed::FrontDuplicate,
+                    ..direct_inputs()
+                },
+                ThroughChainReason::FullFrameForFrontDuplicate,
+            ),
+            (
+                RouteInputs {
+                    full_frame: FullFrameNeed::Photo,
+                    ..direct_inputs()
+                },
+                ThroughChainReason::FullFrameForPhoto,
+            ),
         ];
         for (inputs, reason) in table {
             assert_eq!(choose_route(&inputs), RouteChoice::ThroughChain(reason), "{inputs:?}");
@@ -158,6 +190,7 @@ mod tests {
             policy: EncoderWritePolicy::Copy,
             chain_window: FileWindowFit::RelativeRotation,
             dual_cam: DualCamMode::Enabled,
+            full_frame: FullFrameNeed::Photo,
         };
         assert_eq!(
             choose_route(&inputs),

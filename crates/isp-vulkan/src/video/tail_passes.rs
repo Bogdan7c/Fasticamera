@@ -42,14 +42,14 @@ impl VideoTailPasses {
         encoder_write: VideoEncoderWriteSupport,
     ) -> Result<Self, GpuError> {
         let preview_only = VideoTailPass::new(context, frame_slots, color_mode, TailOutputKind::PreviewOnly)?;
-        let with_encoder_image = match encoder_write {
+        let direct_kind = match encoder_write {
             VideoEncoderWriteSupport::PreviewOnly => None,
-            VideoEncoderWriteSupport::Direct => Some(VideoTailPass::new(
-                context,
-                frame_slots,
-                color_mode,
-                TailOutputKind::PreviewAndEncoderImage,
-            )?),
+            VideoEncoderWriteSupport::Direct => Some(TailOutputKind::PreviewAndEncoderImage),
+            VideoEncoderWriteSupport::DirectWithHalfPreview => Some(TailOutputKind::HalfPreviewAndEncoderImage),
+        };
+        let with_encoder_image = match direct_kind {
+            None => None,
+            Some(kind) => Some(VideoTailPass::new(context, frame_slots, color_mode, kind)?),
         };
         Ok(Self {
             preview_only,

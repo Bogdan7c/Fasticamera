@@ -21,6 +21,8 @@ pub(in crate::vulkan_backend::camera) mod encoder_feed;
 pub(in crate::vulkan_backend::camera) mod front_duplicate;
 pub(in crate::vulkan_backend::camera) mod image_reservation;
 pub(in crate::vulkan_backend) mod memory;
+pub(in crate::vulkan_backend::camera) mod pending_still;
+pub(in crate::vulkan_backend::camera) mod preview_scale;
 pub(in crate::vulkan_backend::camera) mod route;
 pub(in crate::vulkan_backend::camera) mod sample_gap;
 pub(in crate::vulkan_backend::camera) mod shown_frame_keeper;

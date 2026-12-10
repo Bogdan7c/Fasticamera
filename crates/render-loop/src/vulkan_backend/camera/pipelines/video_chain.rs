@@ -8,7 +8,12 @@
 //!   пространственного фильтра, с `HotPixels + Temporal CR5 + InlineAlign` и без дневного/burst-bypass);
 //! * один вызов [`VideoFastIsp::record_from_cleaned_mosaic`] поверх `CleanedCellImage` (`RGBA16F`) строит
 //!   единственное полноразмерное [`VideoOutputImage`], которое без второго прохода ISP читает и видеокодер
-//!   (`Identity`), и уменьшенный компоновщик экрана ([`SourceRotation`]).
+//!   (`Identity`), и уменьшенный компоновщик экрана ([`SourceRotation`]);
+//! * при прямой записи в картинку кодера (блок P2 сессии video 11a) шаг может не писать полноразмерную картинку, а
+//!   записать вдвое меньшее превью ([`VideoPreviewScale::Half`]). Что показывать и свежа ли полноразмерная картинка,
+//!   знает `pictures::PictureLedger`; читатели просят «картинку для показа» ([`VideoChainController::live_display_source`],
+//!   [`VideoChainController::live_shown_frame_source`]) или «полный кадр» ([`VideoChainController::live_full_frame_source`])
+//!   и не знают, какая картинка лежит внутри.
 
 use ash::vk;
 use camera_contract::geometry::{PixelRect, SensorOrientation};
@@ -19,13 +24,14 @@ use gpu_vulkan::storage_image::SampledImageView;
 use isp_vulkan::normalized_plane::{CleanedCellImage, CleanedMosaic, CleanedMosaicStorage};
 use isp_vulkan::quality::QualityError;
 use isp_vulkan::video::{
-    VideoEncoderOutput, VideoEncoderWriteSupport, VideoFastIsp, VideoFastIspConfig, VideoRecordWindow,
-    VideoTimingCollect, VideoWarpInput,
+    VideoEncoderOutput, VideoEncoderWriteSupport, VideoFastIsp, VideoFastIspConfig, VideoPreviewScale,
+    VideoRecordWindow, VideoTimingCollect, VideoWarpInput,
 };
 use isp_vulkan::viewfinder::{PreviewGridPlan, ViewfinderError, ViewfinderGeometry};
 use video_stabilization::ProcessingFieldRequest;
 
 use self::horizon_ledger::{HorizonLedger, RecordedHorizon};
+use self::pictures::{DisplayPicture, FullPictureAge, LivePictures, PictureLedger};
 use super::display_roll::{RollDecision, roll_for};
 use super::{EncoderWrite, IspTarget, NewIspFrame};
 use crate::video_processing_area::VideoProcessingArea;
@@ -34,6 +40,7 @@ use crate::viewfinder::{VideoDenoiseProfile, VideoHorizonFacts};
 use crate::vulkan_backend::camera::external_stage::{ExternalStageDiagnostics, ExternalStageExecutor};
 
 mod horizon_ledger;
+pub(in crate::vulkan_backend::camera) mod pictures;
 
 /// Порог короткой стороны (пиксели) для распознавания `4K`-цели (3840×2160).
 const UHD_SHORT_SIDE_PX: u32 = 2160;
@@ -154,6 +161,10 @@ struct ActiveVideoChain {
     has_submitted_frame: bool,
     /// Горизонт и поворот показа записанных кадров (защёлкивается вместе с `last_mirror`, откатывается с `has_live_frame`).
     horizons: HorizonLedger,
+    /// Какая картинка «для показа» и свежа ли полноразмерная (откатывается вместе с `has_live_frame`).
+    pictures: PictureLedger,
+    /// Размер превью прямых шагов, выбранный при взводе.
+    preview_scale: VideoPreviewScale,
     rendered_frames: u64,
     last_gpu_us: Option<u64>,
 }
@@ -195,12 +206,16 @@ impl VideoChainController {
         frame_slots: usize,
         spec: VideoChainSpec,
         encoder_write: crate::config::EncoderWritePolicy,
+        preview_scale: VideoPreviewScale,
     ) -> Result<(), ViewfinderError> {
         // Пайплайны прямой записи собираем только при согласии переключателя и поддержке устройства: иначе цепочка
         // остаётся ровно прежней (ни лишних шейдеров, ни лишних дескрипторов).
         let direct_write =
             if encoder_write.builds_direct_pipelines() && context.capabilities().storage_image_write_without_format {
-                VideoEncoderWriteSupport::Direct
+                match preview_scale {
+                    VideoPreviewScale::Full => VideoEncoderWriteSupport::Direct,
+                    VideoPreviewScale::Half => VideoEncoderWriteSupport::DirectWithHalfPreview,
+                }
             } else {
                 VideoEncoderWriteSupport::PreviewOnly
             };
@@ -209,7 +224,8 @@ impl VideoChainController {
             target: "fasticamera::render::video_path",
             ?encoder_write,
             device_writes_without_format = context.capabilities().storage_image_write_without_format,
-            direct_pipelines = matches!(direct_write, VideoEncoderWriteSupport::Direct),
+            direct_pipelines = direct_write.builds_direct_pipelines(),
+            ?preview_scale,
             "видеоцепочка: пайплайны прямой записи в картинку кодера"
         );
         let config = VideoFastIspConfig::product(frame_slots, spec.target_extent).with_encoder_write(direct_write);
@@ -224,6 +240,8 @@ impl VideoChainController {
             has_live_frame: false,
             has_submitted_frame: false,
             horizons: HorizonLedger::default(),
+            pictures: PictureLedger::new(frame_slots),
+            preview_scale,
             rendered_frames: 0,
             last_gpu_us: None,
         });
@@ -266,7 +284,7 @@ impl VideoChainController {
             EncoderWrite::NotRequested => VideoEncoderOutput::NotRequested,
             EncoderWrite::Direct(image) => VideoEncoderOutput::DirectImage(image),
         };
-        active
+        let report = active
             .isp
             .record_from_cleaned_mosaic_to_outputs(
                 frame.command_buffer,
@@ -279,6 +297,8 @@ impl VideoChainController {
                 encoder_output,
             )
             .map_err(map_quality_error)?;
+        // Какую картинку записал шаг: от этого зависит, что показывать и свежа ли полноразмерная.
+        active.pictures.record(frame.ring_slot, report.written);
 
         if active.initial_orientation.is_none() {
             active.initial_orientation = Some(input.geometry.sensor_orientation);
@@ -315,6 +335,7 @@ impl VideoChainController {
                 let gpu_us = (times.total_ms.max(0.0) * 1000.0).round() as u64;
                 active.has_submitted_frame = true;
                 active.horizons.confirm_submitted(slot);
+                active.pictures.confirm_submitted(slot);
                 active.rendered_frames += 1;
                 active.last_gpu_us = Some(gpu_us);
                 self.cumulative_rendered += 1;
@@ -331,18 +352,30 @@ impl VideoChainController {
             active.isp.note_frame_not_submitted(slot);
             active.has_live_frame = active.has_submitted_frame;
             active.horizons.roll_back_unsubmitted(slot);
+            active.pictures.roll_back_unsubmitted(slot);
         }
     }
 
-    /// Размер выходной картинки активной цепочки (`None` — цепочки нет). Нужен тем, кто хранит копию выхода.
-    pub(in crate::vulkan_backend::camera) fn output_extent(&self) -> Option<vk::Extent2D> {
-        self.active.as_ref().map(|active| active.isp.output_image().extent())
+    /// Размер картинки «для показа» активной цепочки (`None` — цепочки нет): полный или половинный. Нужен тем, кто
+    /// хранит копию показанного кадра.
+    pub(in crate::vulkan_backend::camera) fn display_extent(&self) -> Option<vk::Extent2D> {
+        let active = self.active.as_ref()?;
+        Some(Self::display_image(active).extent())
     }
 
-    /// Записывает копию текущего выхода цепочки в `destination` (FixB2 #13: хранитель последнего показанного кадра).
-    /// Выход после копии возвращается в раскладку чтения, поэтому следующий проход ISP продолжает как обычно.
-    /// Цепочки нет или выход ещё не записан — ошибка (копировать нечего).
-    pub(in crate::vulkan_backend::camera) fn record_output_copy_to(
+    /// Картинка «для показа» активной цепочки: половинное превью последнего прямого шага или собственная картинка.
+    /// Единственное место, где решается, какую картинку читают экран, PiP, View Assist, заполнители и хранитель.
+    fn display_image(active: &ActiveVideoChain) -> &isp_vulkan::video::VideoOutputImage {
+        match (active.pictures.live().display, active.isp.half_preview_image()) {
+            (DisplayPicture::HalfPreview, Some(preview)) => preview,
+            _ => active.isp.output_image(),
+        }
+    }
+
+    /// Записывает копию картинки «для показа» в `destination` (FixB2 #13: хранитель последнего показанного кадра).
+    /// Картинка после копии возвращается в раскладку чтения, поэтому следующий проход ISP продолжает как обычно.
+    /// Цепочки нет или картинка ещё не записана — ошибка (копировать нечего).
+    pub(in crate::vulkan_backend::camera) fn record_display_copy_to(
         &mut self,
         command_buffer: vk::CommandBuffer,
         destination: &gpu_vulkan::storage_image::StorageImage,
@@ -354,34 +387,84 @@ impl VideoChainController {
                 what: "единой видеоцепочки нет: копировать нечего".to_owned(),
             });
         };
-        active
-            .isp
-            .record_output_copy_to(command_buffer, destination, destination_previous, destination_reader)
+        match active.pictures.live().display {
+            DisplayPicture::FullOutput => {
+                active
+                    .isp
+                    .record_output_copy_to(command_buffer, destination, destination_previous, destination_reader)
+            }
+            DisplayPicture::HalfPreview => active.isp.record_half_preview_copy_to(
+                command_buffer,
+                destination,
+                destination_previous,
+                destination_reader,
+            ),
+        }
     }
 
-    /// Изображение [`VideoOutputImage`] для видеокодера с относительным поворотом к стартовой камере.
+    /// Записан ли в цепочку хоть один принятый или ожидающий сабмита кадр (есть что показывать).
+    pub(in crate::vulkan_backend::camera) fn has_live_frame(&self) -> bool {
+        self.active.as_ref().is_some_and(|active| active.has_live_frame)
+    }
+
+    /// Что сейчас лежит в картинках цепочки (для читателей полноразмерного кадра и их заказов).
+    pub(in crate::vulkan_backend::camera) fn live_pictures(&self) -> Option<LivePictures> {
+        self.active.as_ref().map(|active| active.pictures.live())
+    }
+
+    /// Размер превью, выбранный при взводе (`None` — цепочки нет или прямых шагов в ней нет).
+    pub(in crate::vulkan_backend::camera) fn applied_preview_scale(&self) -> Option<VideoPreviewScale> {
+        let active = self.active.as_ref()?;
+        active
+            .isp
+            .supports_direct_encoder_write()
+            .then_some(active.preview_scale)
+    }
+
+    /// Окно кодера для картинки цепочки: относительный поворот к стартовой камере (без зеркала и без поворота показа).
+    fn encoder_window(active: &ActiveVideoChain, image: &isp_vulkan::video::VideoOutputImage) -> SourceWindow {
+        let initial = active.initial_orientation.unwrap_or(active.last_orientation);
+        let relative_turns = (quarter_turns(active.last_orientation) + 4 - quarter_turns(initial)) % 4;
+        image
+            .content_window()
+            .with_rotation(rotation_from_quarter_turns(relative_turns))
+    }
+
+    /// ПОЛНОРАЗМЕРНАЯ картинка цепочки для видеокодера с относительным поворотом к стартовой камере; `None` — кадров
+    /// нет или полноразмерная картинка не годится под требование `age` (последний кадр записан только в превью).
     ///
     /// Заголовок MP4 (`tkhd`) фиксирует ориентацию первой камеры на старте записи; при перевороте
     /// `back (90°) ↔ front (270°)` без закрытия файла кадры новой камеры поворачиваются на разницу
     /// углов (`180°`), оставаясь прямо ориентированными без зеркалирования.
-    pub(in crate::vulkan_backend::camera) fn live_encoder_source(&self) -> Option<(SampledImageView, SourceWindow)> {
+    pub(in crate::vulkan_backend::camera) fn live_full_frame_source(
+        &self,
+        age: FullPictureAge,
+    ) -> Option<(SampledImageView, SourceWindow)> {
+        let active = self.active.as_ref()?;
+        if !active.has_live_frame || !active.pictures.live().full_is_usable(age) {
+            return None;
+        }
+        let image = active.isp.output_image();
+        Some((image.sampled_view(), Self::encoder_window(active, image)))
+    }
+
+    /// Картинка «для показа» (любого размера) с окном кодера: основа заполнителей и хранителя показанного кадра.
+    /// Размытому заполнителю хватает половинного превью, а полный кадр ему не нужен.
+    pub(in crate::vulkan_backend::camera) fn live_shown_frame_source(
+        &self,
+    ) -> Option<(SampledImageView, SourceWindow)> {
         let active = self.active.as_ref()?;
         if !active.has_live_frame {
             return None;
         }
-        let img = active.isp.output_image();
-        let initial = active.initial_orientation.unwrap_or(active.last_orientation);
-        let relative_turns = (quarter_turns(active.last_orientation) + 4 - quarter_turns(initial)) % 4;
-        let window = img
-            .content_window()
-            .with_rotation(rotation_from_quarter_turns(relative_turns));
-        Some((img.sampled_view(), window))
+        let image = Self::display_image(active);
+        Some((image.sampled_view(), Self::encoder_window(active, image)))
     }
 
     /// Можно ли кадру, который сейчас будет записан (с ориентацией сенсора `frame_orientation`), лечь в файл размера
     /// `file_extent` прямой записью ISP. Ответ строится по тем же правилам, что окно кодера
-    /// ([`Self::live_encoder_source`]), но для БУДУЩЕГО кадра: ориентации прошлого кадра ещё не заменены новой, поэтому
-    /// `live_encoder_source` до записи ISP отвечал бы про предыдущий кадр.
+    /// ([`Self::live_full_frame_source`]), но для БУДУЩЕГО кадра: ориентации прошлого кадра ещё не заменены новой, поэтому
+    /// `live_full_frame_source` до записи ISP отвечал бы про предыдущий кадр.
     pub(in crate::vulkan_backend::camera) fn file_window_fit(
         &self,
         file_extent: vk::Extent2D,
@@ -410,13 +493,13 @@ impl VideoChainController {
         if !active.has_live_frame {
             return None;
         }
-        let img = active.isp.output_image();
+        let img = Self::display_image(active);
         let rotation = rotation_of(active.last_orientation);
         let window = img
             .content_window()
             .with_rotation(rotation)
             .with_mirror(active.last_mirror);
-        // Контр-вращение «окна в мир» — только в показе; окно кодера (`live_encoder_source`) его не содержит.
+        // Контр-вращение «окна в мир» — только в показе; окно кодера (`live_full_frame_source`) его не содержит.
         let window = match active.horizons.latest().roll {
             Some(roll) => window.with_display_roll(roll),
             None => window,
@@ -459,7 +542,7 @@ impl VideoChainController {
         if !active.has_live_frame {
             return Ok(None);
         }
-        let img = active.isp.output_image();
+        let img = Self::display_image(active);
         let extent = img.extent();
         let pixels = gpu_vulkan::kit_test_support::read_storage_image_rgba(img.storage_image(), img.current_use())?;
         Ok(Some(crate::vulkan_backend::ViewfinderReadback {

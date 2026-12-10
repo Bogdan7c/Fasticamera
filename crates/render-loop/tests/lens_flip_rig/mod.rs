@@ -39,8 +39,9 @@ use gpu_vulkan::video_encoder_target::{
 use raw_frame_stream::{OfferedFrame, RawFrameLease, RawFrameStream, StreamEpoch};
 use render_loop::backend::{FrameTiming, PresentTarget};
 use render_loop::config::{
-    AutoPolicyPreset, DisplayColorConfig, RenderLoopConfig, ViewfinderConfig, ViewfinderDenoiseAlignment,
-    ViewfinderDenoiseConfig, ViewfinderDenoiseMode, ViewfinderDenoisePolicy, ViewfinderToneConfig, WhiteBalanceConfig,
+    AutoPolicyPreset, DisplayColorConfig, PreviewScalePolicy, RenderLoopConfig, VideoPathAbConfig, ViewfinderConfig,
+    ViewfinderDenoiseAlignment, ViewfinderDenoiseConfig, ViewfinderDenoiseMode, ViewfinderDenoisePolicy,
+    ViewfinderToneConfig, WhiteBalanceConfig,
 };
 use render_loop::viewfinder::{VideoProbeTargetExtent, ViewfinderMosaicPath, ViewfinderPreviewScale};
 use render_loop::vulkan_backend::{CameraFrameImporter, CameraImportError, SubmissionSerial, VideoProbeSinkBackend};
@@ -365,6 +366,12 @@ pub fn render_config() -> RenderLoopConfig {
                 ..ViewfinderDenoiseConfig::default()
             },
             ..ViewfinderConfig::default()
+        },
+        // Стенд читает картинку цепочки в размере файла (зум, цвет угла): превью прямого шага тут всегда полное, иначе
+        // «картинка для показа» была бы вдвое меньше (экран стенда крошечный, и `fit_screen` выбрал бы половину).
+        video_path_ab: VideoPathAbConfig {
+            preview_scale: PreviewScalePolicy::AlwaysFull,
+            ..VideoPathAbConfig::default()
         },
         ..RenderLoopConfig::default()
     }
