@@ -7,10 +7,11 @@
 use camera_contract::auto_exposure::{ExposureProduct, ProductReach};
 use camera_contract::control::{Control, ExposureBias, ExposureTime, Iso};
 use camera_contract::exposure_stamp::ExposureStamp;
-use camera_contract::three_a::{LowLightPriority, VideoAutoLowLightFps};
+use camera_contract::three_a::{LowLightPriority, MotionShutterCap, VideoAutoLowLightFps};
 use std::time::Duration;
 
 use super::flicker::FlickerProtection;
+use super::motion_cap::{MotionCapContext, apply_motion_cap, iso_ceiling_of};
 use super::split::{Anchor, LowLightShutterState, Split, SplitLimits, next_low_light_state, split, split_with_policy};
 use crate::command::UnsupportedThreeA;
 use crate::request_controls::ExposurePlan;
@@ -37,6 +38,8 @@ pub(super) struct PlanBasis {
     pub(super) photo_manual_max_shutter: Duration,
     /// Политика автоснижения FPS видео в темноте (по умолчанию `Off`).
     pub(super) video_auto_low_light_fps: VideoAutoLowLightFps,
+    /// Потолок авто-выдержки видео ради резкости при движении (`Action` / `Horizon`).
+    pub(super) motion_shutter_cap: MotionShutterCap,
     /// Полоса гистерезиса в EV.
     pub(super) low_light_hysteresis_ev: f32,
     /// Допуск «цель достигнута», EV.
@@ -133,6 +136,23 @@ pub(super) fn plan_exposure(
         basis.low_light_priority,
         effective_state,
     );
+    // Потолок «резкости при движении»: только видео и только полностью свободный делёж (ручной ISO или
+    // выдержка — явный выбор человека). `reach` ниже считается по пределам БЕЗ потолка: потолок — выбор
+    // деления между выдержкой и ISO, а не предел достижимого света, и рендеру нельзя «сужать» его диапазон.
+    let divided = if video_locked && anchor == Anchor::Free {
+        apply_motion_cap(
+            divided,
+            requested.seconds_iso(),
+            MotionCapContext {
+                cap: basis.motion_shutter_cap,
+                iso_ceiling: iso_ceiling_of(basis.low_light_priority, limits),
+                flicker_period: basis.flicker.period(),
+                limits,
+            },
+        )
+    } else {
+        divided
+    };
     // Нулевые границы диапазонов — нелепые характеристики камеры, а не ошибка пользователя.
     let (Ok(iso), Ok(exposure_time)) = (Iso::new(divided.iso), ExposureTime::new(divided.shutter)) else {
         return Err(UnsupportedThreeA::ManualSensor);
@@ -213,6 +233,7 @@ mod video_auto_low_light_tests {
             photo_auto_max_shutter: Duration::from_millis(125),
             photo_manual_max_shutter: Duration::from_secs(1),
             video_auto_low_light_fps: setting,
+            motion_shutter_cap: MotionShutterCap::Off,
             low_light_hysteresis_ev: 0.5,
             not_reached_tolerance_ev: 0.1,
             shortfall_report_step_ev: 0.25,

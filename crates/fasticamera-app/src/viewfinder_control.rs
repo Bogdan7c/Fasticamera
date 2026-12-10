@@ -430,18 +430,33 @@ impl GpuServices {
         delivery
     }
 
-    /// Сценарий 06a: подключить входную `Surface` видеокодера к видоискателю.
+    /// Сценарий 06a: взвести видеопуть по `spec` и подключить к нему входную `Surface` видеокодера.
+    /// Пишется с первого кадра после подключения (сценарию граница по часам не нужна).
     pub fn attach_video_probe_for_scenario(
         &self,
-        request: render_loop::viewfinder::VideoProbeAttachRequest,
+        spec: render_loop::viewfinder::VideoArmSpec,
+        surface: shell_contract::surface::NativeSurface,
     ) -> ControlDelivery {
         self.scenario_claim.note(|touched| touched.video_probe = true);
-        self.control.video_probe(VideoProbeCommand::Attach(request))
+        let armed = self.control.video_probe(VideoProbeCommand::Arm(spec));
+        if !armed.is_delivered() {
+            return armed;
+        }
+        self.control.video_probe(VideoProbeCommand::AttachEncoder(
+            render_loop::viewfinder::EncoderAttachRequest {
+                surface,
+                expected: spec.encoder_format(),
+                starts_at: SCENARIO_RECORD_FROM_FIRST_FRAME,
+                // Сценарий пишет файл в той же ориентации «верха», с которой собрана стабилизация спецификации
+                // (альбомная — если стабилизации нет): контейнерный поворот сценарий не задаёт.
+                file_orientation: spec.orientation_hint().unwrap_or_default(),
+            },
+        ))
     }
 
-    /// Сценарий 06a: отсоединить приёмник видеокодера от потока рендера.
+    /// Сценарий 06a: отключить кодер сразу (без хвоста) и снять взвод видеопути.
     pub fn detach_video_probe_for_scenario(&self) -> ControlDelivery {
-        let delivery = self.control.video_probe(VideoProbeCommand::Detach);
+        let delivery = detach_and_disarm_video_path(self.control.as_ref());
         if delivery.is_delivered() {
             self.scenario_claim.note(|touched| touched.video_probe = false);
         }
@@ -491,7 +506,7 @@ impl GpuServices {
             effects.adjustments.push(("ui_overlay", delivery));
         }
         if touched.video_probe {
-            let delivery = self.control.video_probe(VideoProbeCommand::Detach);
+            let delivery = detach_and_disarm_video_path(self.control.as_ref());
             if !delivery.is_delivered() {
                 tracing::warn!(target: LOG_TARGET, setting = "video_probe", ?delivery, "отсоединение видеокодера не доставлено");
             }
@@ -604,3 +619,26 @@ mod tests;
 #[cfg(test)]
 #[path = "viewfinder_control_look_tests.rs"]
 mod look_tests;
+
+/// Сколько команд видеопути шлёт один переход сценария (`Arm` + `AttachEncoder` или `DetachEncoder` + `Disarm`):
+/// подтверждение перехода — когда журнал команд рендера вырос на это число (итог последней — итог перехода).
+pub const SCENARIO_VIDEO_COMMANDS_PER_TRANSITION: u64 = 2;
+
+/// Граница старта записи сценария: раньше любого кадра камеры — пишется первый же кадр после подключения.
+const SCENARIO_RECORD_FROM_FIRST_FRAME: render_loop::viewfinder::RecordBoundary =
+    render_loop::viewfinder::RecordBoundary::from_nanos(0);
+
+/// Граница стопа сценария не позже старта: кодер отключается сразу, хвост не дописывается.
+const SCENARIO_STOP_IMMEDIATELY: render_loop::viewfinder::RecordBoundary = SCENARIO_RECORD_FROM_FIRST_FRAME;
+
+/// Отключает кодер сценария и снимает взвод видеопути; итог — доставка последней из двух команд
+/// (недоставленное отключение кодера возвращается сразу).
+fn detach_and_disarm_video_path(control: &dyn RenderControl) -> ControlDelivery {
+    let detached = control.video_probe(VideoProbeCommand::DetachEncoder {
+        ends_at: SCENARIO_STOP_IMMEDIATELY,
+    });
+    if !detached.is_delivered() {
+        return detached;
+    }
+    control.video_probe(VideoProbeCommand::Disarm)
+}

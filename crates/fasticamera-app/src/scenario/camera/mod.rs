@@ -125,15 +125,26 @@ mod video_headroom;
 mod video_headroom_report;
 mod video_lens_flip;
 mod video_lens_flip_plan;
+mod video_pool_reserve;
 mod video_probe;
 mod video_probe_ab;
 mod video_probe_report;
 mod video_probe_telemetry;
 mod video_probe_verdict;
 mod video_record_core;
+mod video_render_integrity;
 mod video_stab;
 mod video_storage_otg;
 mod video_storage_otg_report;
+mod video_ui_smoke;
+mod video_ui_smoke_clips;
+mod video_ui_smoke_obs;
+mod video_ui_smoke_report;
+mod video_ui_smoke_stage_text;
+mod video_ui_smoke_steps;
+mod video_ui_smoke_steps_record;
+mod video_ui_smoke_steps_settings;
+pub(crate) mod video_ui_smoke_view;
 mod viewfinder_endurance;
 mod viewfinder_endurance_report;
 mod viewfinder_latency;
@@ -191,6 +202,7 @@ pub use video_probe::VideoProbeScenario;
 pub use video_record_core::{VideoRecordCoreKind, VideoRecordCoreScenario};
 pub use video_stab::{VideoStabRunKind, VideoStabScenario};
 pub use video_storage_otg::VideoStorageOtgScenario;
+pub use video_ui_smoke::VideoUiSmokeScenario;
 pub use viewfinder_endurance::ViewfinderEnduranceScenario;
 pub use viewfinder_latency::ViewfinderLatencyScenario;
 pub use viewfinder_smoke::ViewfinderSmokeScenario;
@@ -246,6 +258,8 @@ pub enum CameraScenario {
     VideoLensFlip,
     /// `video-dual-cam`: одновременный поток задней + фронтальной `2304×1728@30`, живой PiP (перемещение/масштаб/свап/форма/зеркало) и холодный `0.6× ↔ 1×` в 1 файл (сессия 09).
     VideoDualCam,
+    /// `video`: сквозной дымовой сценарий живого видео-интерфейса (`11-video-settings-ui.md`): поповер, пауза/фото, `Settings → Video ›`, `LOG+WAV`, фронталка, `Dual-Cam PiP`.
+    Video,
     /// `glass`: стекло поверх живого видоискателя, GPU-время UI и пропуски кадров (сессия 11).
     Glass,
     /// `screen`: экран камеры iOS, касания по плану скрипта, доказательство «тап дошёл до HAL» (сессия 12).
@@ -298,6 +312,7 @@ impl CameraScenario {
             CameraScenario::VideoStabHandheld,
             CameraScenario::VideoLensFlip,
             CameraScenario::VideoDualCam,
+            CameraScenario::Video,
             CameraScenario::ThreeA,
             CameraScenario::AeTrace,
             CameraScenario::Glass,
@@ -344,6 +359,7 @@ impl CameraScenario {
             CameraScenario::VideoStabHandheld => "video-stab-handheld",
             CameraScenario::VideoLensFlip => "video-lens-flip",
             CameraScenario::VideoDualCam => "video-dual-cam",
+            CameraScenario::Video => "video",
             CameraScenario::ThreeA => "3a",
             CameraScenario::AeTrace => "ae-trace",
             CameraScenario::Glass => "glass",
@@ -393,6 +409,7 @@ impl CameraScenario {
             CameraScenario::VideoStabHandheld => Box::new(VideoStabScenario::new(VideoStabRunKind::Handheld)),
             CameraScenario::VideoLensFlip => Box::new(VideoLensFlipScenario::new()),
             CameraScenario::VideoDualCam => Box::new(VideoDualCamScenario::new()),
+            CameraScenario::Video => Box::new(VideoUiSmokeScenario::new()),
             CameraScenario::ThreeA => Box::new(ThreeAScenario::new()),
             CameraScenario::AeTrace => Box::new(AeTraceScenario::new()),
             CameraScenario::Glass => Box::new(GlassScenario::new()),

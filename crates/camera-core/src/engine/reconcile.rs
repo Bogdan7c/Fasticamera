@@ -16,7 +16,9 @@ use camera_contract::capabilities::CameraDescriptor;
 use camera_contract::ids::CameraId;
 use camera_contract::stream::{ResolvedStream, StreamMode};
 
-use super::frame_rate_fallback::fallback_for;
+use super::frame_rate_fallback::{
+    ConfigureAttempt, FrameRateFallbackChoice, choose_fallback_after_rejected_even_half, choose_frame_rate_fallback,
+};
 use super::{CameraEngine, Halt, LOG_TARGET, LiveSession, OpenDevice, RepeatingRequest};
 use crate::backend::{ConfigureFailure, DeviceGeneration, OpenFailure, RequestFailure, SessionGeneration};
 use crate::event::CameraEvent;
@@ -199,7 +201,7 @@ impl CameraEngine {
                 effective: mode,
             });
         }
-        self.configure_session(stream, mode, now)
+        self.configure_session(stream, mode, ConfigureAttempt::Regular, now)
     }
 
     fn close_session_if_outdated(&mut self, plan: &Plan) {
@@ -218,7 +220,13 @@ impl CameraEngine {
         self.begin_reconfiguring_if(was_streaming, plan);
     }
 
-    fn configure_session(&mut self, stream: &ResolvedStream, mode: StreamMode, now: Instant) -> Result<(), Halt> {
+    fn configure_session(
+        &mut self,
+        stream: &ResolvedStream,
+        mode: StreamMode,
+        attempt: ConfigureAttempt,
+        now: Instant,
+    ) -> Result<(), Halt> {
         self.transition_unless_reconfiguring(CameraState::Configuring { stream: stream.clone() });
         self.counters.sessions_configured += 1;
         let generation = SessionGeneration(self.counters.sessions_configured);
@@ -242,23 +250,73 @@ impl CameraEngine {
             }
             Err(ConfigureFailure::Backend(failure)) => Err(self.fail_with_backend_failure(&failure, now)),
             Err(rejection @ (ConfigureFailure::Unsupported(_) | ConfigureFailure::RejectedByHal { .. })) => {
-                match fallback_for(mode, &rejection, self.config.stream.frame_rate_fallback) {
-                    Some(fallback) => self.retry_with_fallback(stream, mode, fallback, rejection, now),
+                let choice = match attempt {
+                    ConfigureAttempt::Regular => self.frame_rate_fallback_choice(stream, mode, &rejection),
+                    ConfigureAttempt::OnEvenHalfRate { requested } => choose_fallback_after_rejected_even_half(
+                        requested,
+                        mode,
+                        &rejection,
+                        self.config.stream.frame_rate_fallback,
+                    ),
+                };
+                match choice.fallback_mode() {
+                    Some(fallback) => {
+                        self.count_front_uneven_fallback(choice);
+                        // Следующая попытка на заявленной половине помнит исходный запрос, чтобы при её отказе
+                        // сделать ровно один откат на запасную частоту; любая другая — обычная.
+                        let next_attempt = match choice {
+                            FrameRateFallbackChoice::EvenHalfRate { .. } => {
+                                ConfigureAttempt::OnEvenHalfRate { requested: mode }
+                            }
+                            _ => ConfigureAttempt::Regular,
+                        };
+                        self.retry_with_fallback(stream, mode, fallback, next_attempt, rejection, now)
+                    }
                     None => Err(self.reject_stream_mode(mode, rejection)),
                 }
             }
         }
     }
 
+    /// Решение об откате частоты с учётом возможностей камеры потока (видео 11): фронт уходит на
+    /// заявленную ровную половину, остальные — на запасную частоту из конфига (решение 23).
+    fn frame_rate_fallback_choice(
+        &self,
+        stream: &ResolvedStream,
+        mode: StreamMode,
+        failure: &ConfigureFailure,
+    ) -> FrameRateFallbackChoice {
+        let capabilities = self
+            .catalog
+            .camera(&stream.camera)
+            .map(|descriptor| &descriptor.capabilities);
+        choose_frame_rate_fallback(mode, failure, self.config.stream.frame_rate_fallback, capabilities)
+    }
+
+    /// Фронт откатился на запасную частоту с неровными дублями в файле: такой откат не должен
+    /// быть тихим, он виден в счётчиках и в логе.
+    fn count_front_uneven_fallback(&mut self, choice: FrameRateFallbackChoice) {
+        if !choice.is_front_uneven_doubling() {
+            return;
+        }
+        self.counters.front_uneven_frame_rate_fallbacks += 1;
+        tracing::warn!(
+            target: LOG_TARGET,
+            total = self.counters.front_uneven_frame_rate_fallbacks,
+            "фронт не заявил ровную половину частоты записи: запасная частота, дубли неровные"
+        );
+    }
+
     /// Откат на запасную частоту (решение 23): желаемый режим заменяется на `fallback`,
     /// наружу уходит `StreamDegraded` и в лог — предупреждение, затем одна повторная настройка.
-    /// Цикла нет: `fallback_for` откатывает только строго вниз, а у запасного режима частота
-    /// уже не выше запасной. Если и запасной режим не прошёл — обычный отказ по нему.
+    /// Цикла нет: `choose_frame_rate_fallback` откатывает только строго вниз, а у запасного режима частота
+    /// уже не выше запасной; отвергнутая заявленная половина откатывается ровно один раз (`next_attempt`). Если и запасной режим не прошёл — обычный отказ по нему.
     fn retry_with_fallback(
         &mut self,
         stream: &ResolvedStream,
         requested: StreamMode,
         fallback: StreamMode,
+        next_attempt: ConfigureAttempt,
         failure: ConfigureFailure,
         now: Instant,
     ) -> Result<(), Halt> {
@@ -283,7 +341,7 @@ impl CameraEngine {
             frame_rate: fallback.frame_rate,
             ..stream.clone()
         };
-        self.configure_session(&degraded_stream, fallback, now)
+        self.configure_session(&degraded_stream, fallback, next_attempt, now)
     }
 
     /// Режим невозможен на этой камере: не недоступность, повторять не нужно. Желаемые режим

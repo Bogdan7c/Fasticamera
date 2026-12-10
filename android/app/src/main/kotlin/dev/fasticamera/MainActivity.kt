@@ -127,6 +127,14 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        // Android доставляет `onActivityResult` ДО `onResume`: если системный пикер папки всё ещё числится открытым
+        // после ухода Activity на паузу, ответа не будет никогда. Закрываем его (итог «недоступно» с настоящим
+        // номером запроса) ДО `nativeResumed`: тогда Rust к моменту «Activity на экране» уже видит запрос закрытым
+        // обычным путём, а не получает возобновление поверх зависшего «пикер открыт». Не в `onCreate`/`onDestroy`:
+        // при пересоздании Activity под пикером ответ всё равно придёт в новый экземпляр.
+        if (::platform.isInitialized) {
+            platform.abandonSafPickerIfStillWaiting()
+        }
         ShellBridge.nativeResumed()
     }
 
@@ -134,6 +142,9 @@ class MainActivity : Activity() {
         // Диалог ввода текста не переживает уход с переднего плана: Rust получает «отмена».
         if (::platform.isInitialized) {
             platform.cancelTextInput()
+            // Пока пикер папки открыт, Activity закономерно на паузе; признак нужен onResume, чтобы отличить
+            // «пикер закрыт без ответа» от «пикер ещё запускается».
+            platform.noteActivityPausedForSafPicker()
         }
         ShellBridge.nativePaused()
         super.onPause()

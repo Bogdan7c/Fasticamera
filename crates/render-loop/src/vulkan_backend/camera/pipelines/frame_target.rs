@@ -26,7 +26,30 @@ pub struct FrameTarget {
     pub ring_slot: usize,
 }
 
+/// Цель только прохода ISP (без картинки экрана): командный буфер, слот и пространство цвета дисплея.
+///
+/// Нужна шагу видео (D1): кадр камеры обрабатывается своим сабмитом без swapchain, а на экран выход цепочки
+/// компонует тик показа. Слот — номер слота ресурсов проходов (у шагов видео — слоты после слотов показа).
+#[derive(Debug, Clone, Copy)]
+pub struct IspTarget {
+    /// Командный буфер, в который идёт запись (уже в состоянии записи).
+    pub command_buffer: vk::CommandBuffer,
+    /// Пространство цвета дисплея (охват выхода ISP).
+    pub display_color_space: DisplayColorSpace,
+    /// Слот ресурсов проходов.
+    pub ring_slot: usize,
+}
+
 impl FrameTarget {
+    /// Половина цели, нужная проходу ISP.
+    pub fn isp_target(&self) -> IspTarget {
+        IspTarget {
+            command_buffer: self.command_buffer,
+            display_color_space: self.display_color_space,
+            ring_slot: self.ring_slot,
+        }
+    }
+
     /// Цель из кадра цепочки показа.
     pub fn of(frame: &DisplayFrame) -> Self {
         Self {

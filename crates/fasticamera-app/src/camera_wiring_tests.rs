@@ -85,6 +85,55 @@ fn invalid_config_gives_unavailable_service_with_the_reason_and_no_thread() {
     assert!(control.calls().is_empty(), "бэкенд не создавался и не вызывался");
 }
 
+/// Бюджеты задержки видеостабилизатора из параметров запуска (`camera.video_stabilization`) доходят до сервиса
+/// камеры, откуда их берут рекордеры видео экрана и сценариев; неверный бюджет не запускает камеру и назван в причине.
+#[test]
+fn launch_stabilization_budgets_reach_the_service_and_a_wrong_budget_names_the_field() {
+    use video_stabilization::StabilizationLatencyBudgets;
+
+    let untouched = FakeCameraRig::new();
+    assert_eq!(
+        untouched.services.stabilization_latency_budgets(),
+        StabilizationLatencyBudgets::DEFAULT
+    );
+
+    let mut config = CameraConfig::default();
+    config.video_stabilization.latency_budgets.standard_ms = Some(133.0);
+    config.video_stabilization.latency_budgets.action_and_horizon_ms = Some(200.0);
+    let expected_plan = config.video_pool_plan().expect("план пула");
+    let rig = FakeCameraRig::with_config(config);
+    // Тот же план, что создаёт основной поток кадров (`provision_photo_stream_baseline`), доходит до рекордеров.
+    assert_eq!(rig.services.video_pool_plan(), expected_plan);
+    assert_eq!(
+        expected_plan.photo_baseline().look_ahead_frames,
+        12,
+        "200 мс при 60 к/с"
+    );
+    let budgets = rig.services.stabilization_latency_budgets();
+    assert_eq!(budgets.standard(), std::time::Duration::from_millis(133));
+    assert_eq!(budgets.action_and_horizon(), std::time::Duration::from_millis(200));
+
+    let mut wrong = CameraConfig::default();
+    wrong.video_stabilization.latency_budgets.action_and_horizon_ms = Some(250.0);
+    let control = camera_core::fake::FakeBackendControl::new();
+    let services = start_camera(
+        &wrong,
+        CameraBackendParts {
+            factory: control.factory(),
+            diagnostics: Arc::new(camera_android::BackendDiagnostics::new(4)),
+            raw_stream: RawStreamServices::detached(),
+        },
+    );
+    let error = services.running().err().expect("камера недоступна");
+    assert!(
+        error
+            .reason
+            .contains("camera.video_stabilization.latency_budgets.action_and_horizon_ms"),
+        "{error}"
+    );
+    assert!(control.calls().is_empty(), "бэкенд не создавался");
+}
+
 /// Ящики белой, переданные корнем композиции, действительно соединены с движком: указание рендеру приходит в
 /// тот же ящик, который держит читатель (поток рендера), а ответ источника, положенный рендером в общий ящик
 /// ответов, доходит до владельца белого (толчок привязан) и закрывает заявку.

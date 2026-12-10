@@ -109,6 +109,20 @@ impl AspectRatio {
             AspectRatio::Square => CropAspect::SQUARE,
         }
     }
+
+    /// Какой кадр превью фото видеоцепочка должна выдать, если QuickTake стартует из этого соотношения: у `16:9`
+    /// кадр совпадает с кадром файла (окна нет), у `4:3` и `1:1` файл берёт из кадра центральное окно `16:9`.
+    pub const fn quicktake_source_frame(self) -> video_contract::VideoSourceFrame {
+        match self {
+            AspectRatio::FourByThree => {
+                video_contract::VideoSourceFrame::PhotoFrame(video_contract::PhotoFrameShape::FourByThree)
+            }
+            AspectRatio::SixteenByNine => video_contract::VideoSourceFrame::MatchesFile,
+            AspectRatio::Square => {
+                video_contract::VideoSourceFrame::PhotoFrame(video_contract::PhotoFrameShape::Square)
+            }
+        }
+    }
 }
 
 /// Настройки съёмки, которыми владеет экран (живое состояние съёмки).

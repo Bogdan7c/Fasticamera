@@ -22,23 +22,17 @@
 
 use std::sync::Arc;
 
-use camera_contract::auto_exposure::{ExposureTrackingPause, SignalDelivery};
+use camera_contract::auto_exposure::SignalDelivery;
 use camera_contract::control::ExposureBias;
-use camera_contract::dual_cam::DualCamCommandRequest;
-use camera_contract::three_a::SensorPoint;
-use camera_contract::white::WhiteTransition;
 use camera_contract::zoom::{LensIntent, LensIntentChannel, StandbyDemand, ZoomGesture};
-use camera_core::white::WhiteFollowPause;
-use camera_core::{CameraHandle, CommandId, CommandRejected};
 use camera_screen::shutter::{CaptureFailureReason, CaptureOutcome, ShotRequest};
 use camera_screen::{
     CameraActivityWish, DualCamRenderIntent, Effect, ExposureTrackingHold, FramingIntent, ScreenAction,
-    ScreenCameraIntent, VideoFacts, WhiteTrackingHold,
+    ScreenCameraIntent, VideoRecorderUpdate, WhiteTrackingHold,
 };
 use look_contract::LookIntent;
 use render_loop::viewfinder::{
-    ActiveWarpGridSlot, ActiveWarpSnapshot, DualCamRenderConfig, FramingCrop, FramingDestination, NormalizedScreenRect,
-    ViewfinderCommand, ViewfinderFraming,
+    DualCamRenderConfig, FramingCrop, FramingDestination, NormalizedScreenRect, ViewfinderCommand, ViewfinderFraming,
 };
 use shell_contract::clock::MonotonicNanos;
 use shell_contract::commands::{CommandOutcome, ShellCommands};
@@ -50,11 +44,13 @@ use crate::app_settings::SettingsRuntime;
 use crate::camera_exposure_hold::ExposureHoldLink;
 use crate::camera_manual_exposure_effects::{ManualExposureEffects, PendingManualExposure};
 use crate::camera_screen_capture::{CaptureService, SubmitOutcome, SubmitRejection};
-use crate::camera_screen_video::{AbsentVideoPort, VideoPortContext, VideoScreenPort, record_video_counter};
+use crate::camera_screen_saf_effects::SafEffects;
+use crate::camera_screen_video::{self, AbsentVideoPort, ScreenVideoMode, VideoPortContext, VideoScreenPort};
 use crate::camera_white_effects::{ManualWhiteEdit, PendingWhite, WhiteEffects};
 use crate::camera_white_hold::WhiteHoldLink;
 use crate::look_effects::LookEffects;
 use crate::look_service::LookHandle;
+use crate::saf_picker_broker::SafPickerBroker;
 use crate::scope_effects::ScopeEffects;
 use crate::text_effects::TextEffects;
 use crate::text_input_broker::TextInputBroker;
@@ -62,135 +58,9 @@ use crate::viewfinder_control::{ControlDelivery, RenderAdjustment, RenderControl
 
 const LOG_TARGET: &str = "fasticamera::camera_screen";
 
-/// Итог доставки намерения камере. Не `Result`: «движка нет» — не ошибка очереди.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CameraIntentOutcome {
-    /// Команда принята очередью движка.
-    Sent(CommandId),
-    /// Очередь движка полна.
-    QueueFull,
-    /// Поток движка остановлен.
-    EngineStopped,
-    /// Движка камеры в приложении нет (не поднялся).
-    NoEngine,
-}
-
-/// Куда экран шлёт намерения камере. Узкий контракт: исполнитель не знает про `CameraHandle`.
-pub trait CameraIntentPort: Send {
-    fn deliver(&self, intent: ScreenCameraIntent) -> CameraIntentOutcome;
-
-    /// Включение/выключение вторичной фронтальной камеры `Dual-Cam` (сессия 09).
-    fn set_dual_cam(&self, _request: DualCamCommandRequest) -> CameraIntentOutcome {
-        CameraIntentOutcome::NoEngine
-    }
-}
-
-/// Порт на ручку настоящего движка: имена намерений совпадают с методами `CameraHandle`.
-pub struct HandleCameraPort {
-    handle: CameraHandle,
-    active_warp: Option<ActiveWarpGridSlot>,
-}
-
-impl HandleCameraPort {
-    pub fn new(handle: CameraHandle) -> Self {
-        Self {
-            handle,
-            active_warp: None,
-        }
-    }
-
-    /// Подключает снимок активной 2D-сетки стабилизации для обратной проекции тап-фокуса.
-    #[must_use]
-    pub fn with_active_warp(mut self, active_warp: ActiveWarpGridSlot) -> Self {
-        self.active_warp = Some(active_warp);
-        self
-    }
-
-    fn resolve_tap_point(&self, point: SensorPoint) -> SensorPoint {
-        match self.active_warp.as_ref().and_then(ActiveWarpGridSlot::snapshot) {
-            Some(snapshot) => invert_sensor_point_through_warp(point, &snapshot),
-            None => point,
-        }
-    }
-}
-
-/// Переводит точку тап-фокуса с «выпрямленного» стабилизированного кадра обратно в реальные
-/// координаты активного сенсора через активную 2D-сетку варпа [`ActiveWarpSnapshot`] (сессия `07`).
-pub fn invert_sensor_point_through_warp(point: SensorPoint, snapshot: &ActiveWarpSnapshot) -> SensorPoint {
-    let active_w = f64::from(snapshot.active_array_size.width);
-    let active_h = f64::from(snapshot.active_array_size.height);
-    let crop_w = f64::from(snapshot.crop_rect.size.width);
-    let crop_h = f64::from(snapshot.crop_rect.size.height);
-    if active_w <= 0.0 || active_h <= 0.0 || crop_w <= 0.0 || crop_h <= 0.0 {
-        return point;
-    }
-    let bx = f64::from(point.x()) * active_w;
-    let by = f64::from(point.y()) * active_h;
-    let u_out = ((bx - f64::from(snapshot.crop_rect.left)) / crop_w).clamp(0.0, 1.0);
-    let v_out = ((by - f64::from(snapshot.crop_rect.top)) / crop_h).clamp(0.0, 1.0);
-    let sensor_px = snapshot.grid.map_output_uv_to_buffer_px(u_out, v_out);
-    SensorPoint::new(
-        (sensor_px.x / active_w).clamp(0.0, 1.0) as f32,
-        (sensor_px.y / active_h).clamp(0.0, 1.0) as f32,
-    )
-    .unwrap_or(point)
-}
-
-impl HandleCameraPort {
-    fn map_send_result(sent: Result<CommandId, CommandRejected>) -> CameraIntentOutcome {
-        match sent {
-            Ok(command) => CameraIntentOutcome::Sent(command),
-            Err(CommandRejected::QueueFull) => CameraIntentOutcome::QueueFull,
-            Err(CommandRejected::EngineStopped) => CameraIntentOutcome::EngineStopped,
-        }
-    }
-}
-
-impl CameraIntentPort for HandleCameraPort {
-    fn deliver(&self, intent: ScreenCameraIntent) -> CameraIntentOutcome {
-        let sent = match intent {
-            ScreenCameraIntent::FocusAndExposeAt(point) => {
-                self.handle.focus_and_expose_at(self.resolve_tap_point(point))
-            }
-            ScreenCameraIntent::LockFocusAndExposureAt(point) => {
-                self.handle.lock_focus_and_exposure_at(self.resolve_tap_point(point))
-            }
-            ScreenCameraIntent::ResetPointOfInterest => self.handle.reset_point_of_interest(),
-            ScreenCameraIntent::SetExposureBias(bias) => self.handle.set_exposure_bias(bias),
-            // Белое ручками панели всегда мгновенное: шкала должна идти за пальцем без плавного перехода (WB17).
-            ScreenCameraIntent::SetWhite(setting) => self.handle.set_white(setting, WhiteTransition::Immediate),
-            ScreenCameraIntent::AdjustWhite(adjustment) => {
-                self.handle.adjust_white(adjustment, WhiteTransition::Immediate)
-            }
-            ScreenCameraIntent::TakeWhite(source) => self.handle.take_white(source, WhiteTransition::Immediate),
-            ScreenCameraIntent::FollowWhite(source) => self.handle.follow_white(source),
-            ScreenCameraIntent::HoldWhiteTracking(hold) => self.handle.set_white_follow_pause(match hold {
-                WhiteTrackingHold::Running => WhiteFollowPause::Running,
-                WhiteTrackingHold::PausedForCalibration => WhiteFollowPause::Paused,
-            }),
-            ScreenCameraIntent::HoldExposureTracking(hold) => self.handle.set_exposure_pause(match hold {
-                ExposureTrackingHold::Running => ExposureTrackingPause::Running,
-                ExposureTrackingHold::PausedForCalibration => ExposureTrackingPause::Paused,
-            }),
-            ScreenCameraIntent::AdjustExposure(adjustment) => self.handle.adjust_exposure(adjustment),
-        };
-        Self::map_send_result(sent)
-    }
-
-    fn set_dual_cam(&self, request: DualCamCommandRequest) -> CameraIntentOutcome {
-        Self::map_send_result(self.handle.set_dual_cam(request))
-    }
-}
-
-/// Порт, когда движка нет: каждое намерение — честное `NoEngine`.
-pub struct AbsentCameraPort;
-
-impl CameraIntentPort for AbsentCameraPort {
-    fn deliver(&self, _intent: ScreenCameraIntent) -> CameraIntentOutcome {
-        CameraIntentOutcome::NoEngine
-    }
-}
-
+pub use crate::camera_screen_camera_port::{
+    AbsentCameraPort, CameraIntentOutcome, CameraIntentPort, HandleCameraPort, invert_sensor_point_through_warp,
+};
 pub use crate::camera_screen_effects_counters::*;
 
 /// Сервисы, которым адресованы эффекты (собираются композицией один раз на экран).
@@ -219,6 +89,7 @@ pub struct EffectExecutor {
     scopes: ScopeEffects,
     /// Просьбы «спроси имя»: брокер запросов текста и счётчики исходов.
     text: TextEffects,
+    saf: SafEffects,
     counters: EffectCounters,
     /// Время показа текущего кадра UI (часы потока рендера): им фейк-сервис снимка отсчитывает задержку ответа.
     frame_time: MonotonicNanos,
@@ -261,6 +132,7 @@ impl EffectExecutor {
             look: LookEffects::new(targets.look.clone()),
             scopes: ScopeEffects::default(),
             text: TextEffects::default(),
+            saf: SafEffects::default(),
             targets,
             counters: EffectCounters::default(),
             frame_time: MonotonicNanos::from_nanos(0),
@@ -288,13 +160,32 @@ impl EffectExecutor {
         self.video_context.orientation_degrees = orientation_degrees;
     }
 
-    /// Опрашивает видеопорт и возвращает свежие факты, если состояние рекордера изменилось.
-    pub fn poll_video_facts(&mut self) -> Option<VideoFacts> {
+    /// Зеркалирование фронтальной камеры в файле `Dual-Cam` (как его видит экран) — для взвода превью.
+    pub fn set_video_front_mirror(&mut self, pip: &camera_screen::pip::DualCamPipState) {
+        self.video_context.front_mirror = if pip.mirror_front_in_output() {
+            settings_contract::FrontMirror::LikePreview
+        } else {
+            settings_contract::FrontMirror::AsSensor
+        };
+    }
+
+    /// Кадр превью фото на экране: из него QuickTake берёт окно `16:9` (экран рисует то же окно маской).
+    pub fn set_video_photo_source_frame(&mut self, source_frame: video_contract::VideoSourceFrame) {
+        self.video_context.photo_source_frame = source_frame;
+    }
+
+    /// Режим экрана для политики опроса носителя (опрос только в `VIDEO`).
+    pub fn set_video_screen_mode(&mut self, mode: ScreenVideoMode) {
+        self.video_context.screen_mode = mode;
+    }
+
+    /// Отдаёт службе свежий контекст и забирает её обновления (события по порядку + снимок). `None` — нового нет.
+    pub fn poll_video_updates(&mut self) -> Option<VideoRecorderUpdate> {
         if let Some(settings) = &self.settings {
             self.video_context.settings = settings.video_settings();
             self.video_context.photo_format = settings.photo_format();
         }
-        self.video.poll_facts(&self.video_context)
+        camera_screen_video::poll_video_updates(self.video.as_mut(), &self.video_context, &mut self.counters)
     }
 
     /// Доступ к подключённому видеопорту (для тестов и диагностики).
@@ -324,6 +215,12 @@ impl EffectExecutor {
     #[must_use]
     pub fn with_text_input(mut self, broker: TextInputBroker) -> Self {
         self.text = TextEffects::new(Some(broker));
+        self
+    }
+
+    #[must_use]
+    pub fn with_saf_picker(mut self, broker: SafPickerBroker) -> Self {
+        self.saf = SafEffects::new(Some(broker));
         self
     }
 
@@ -437,6 +334,7 @@ impl EffectExecutor {
             look: self.look.counters(),
             scopes: self.scopes.counters(),
             text: self.text.counters(),
+            saf: self.saf.counters(),
             ..self.counters
         }
     }
@@ -444,6 +342,8 @@ impl EffectExecutor {
     /// Исполняет эффекты по порядку. Возвращает действия, которые нужно вернуть экрану (отвергнутый снимок).
     pub fn execute(&mut self, effects: Vec<Effect>) -> Vec<ScreenAction> {
         let mut feedback = Vec::new();
+        self.saf
+            .retry_pending_releases(|| self.settings.as_ref().map(|settings| settings.video_settings().storage));
         for effect in effects {
             match effect {
                 Effect::Camera(intent) => feedback.extend(self.deliver_camera_intent(intent)),
@@ -464,18 +364,24 @@ impl EffectExecutor {
                         settings.remember_shooting(memory);
                     }
                 }
-                Effect::SetDualCamCamera(enabled) => self.deliver_dual_cam_camera(enabled),
+                Effect::RequestSafDirectory {
+                    target,
+                    initial_tree_uri,
+                } => feedback.push(self.saf.request(target, initial_tree_uri)),
+                Effect::ReleaseSafGrant { tree_uri } => self.saf.release(tree_uri),
                 Effect::UpdateDualCamRender(intent) => self.deliver_dual_cam_render(intent),
                 Effect::Video(intent) => {
                     if let Some(settings) = &self.settings {
                         self.video_context.settings = settings.video_settings();
                         self.video_context.photo_format = settings.photo_format();
                     }
-                    let reply = self.video.execute(intent, &self.video_context);
-                    record_video_counter(&mut self.counters, reply.outcome);
-                    if let Some(facts) = reply.facts {
-                        feedback.push(ScreenAction::VideoFactsChanged(facts));
-                    }
+                    // Номер команды (или отказ постановки) — экрану тем же проходом; исход придёт событием.
+                    feedback.push(camera_screen_video::submit_video_intent(
+                        self.video.as_mut(),
+                        intent,
+                        &self.video_context,
+                        &mut self.counters,
+                    ));
                 }
                 Effect::RequestText { purpose, initial_text } => {
                     feedback.push(self.request_text(purpose, initial_text));
@@ -646,24 +552,6 @@ impl EffectExecutor {
         };
         self.publish_lens_intent(release.with_standby(StandbyDemand::NotNeeded));
         true
-    }
-
-    fn deliver_dual_cam_camera(&mut self, enabled: bool) {
-        let request = if enabled {
-            crate::video_recording::dual_cam::default_dual_cam_active_request()
-        } else {
-            DualCamCommandRequest::Off
-        };
-        let counters = &mut self.counters.camera;
-        match self.targets.camera.set_dual_cam(request) {
-            CameraIntentOutcome::Sent(_) => counters.sent += 1,
-            CameraIntentOutcome::QueueFull => {
-                counters.queue_full += 1;
-                tracing::warn!(target: LOG_TARGET, ?request, "очередь движка полна: SetDualCam потерян");
-            }
-            CameraIntentOutcome::EngineStopped => counters.engine_stopped += 1,
-            CameraIntentOutcome::NoEngine => counters.no_engine += 1,
-        }
     }
 
     fn deliver_dual_cam_render(&mut self, intent: DualCamRenderIntent) {

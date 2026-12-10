@@ -23,11 +23,18 @@ pub mod diagnostics;
 pub mod dual_cam;
 pub mod framing;
 pub mod headroom;
+pub mod horizon_board;
 pub mod scope_diagnostics;
+pub mod stabilizer_health;
 pub mod statistics;
 pub mod unchanged_frames;
+pub mod video_horizon;
+#[cfg(test)]
+mod video_orientation_tests;
+pub mod video_path;
 pub mod video_probe;
 pub mod video_still;
+pub mod video_teardown_budget;
 pub mod white_balance;
 pub mod white_links;
 pub mod work_suppression;
@@ -47,21 +54,32 @@ pub use diagnostics::{
     ViewfinderColorSpace, ViewfinderCounters, ViewfinderDiagnostics, ViewfinderExtent, ViewfinderGpuTimes,
     ViewfinderStorage,
 };
-pub use dual_cam::{DualCamRenderConfig, DualCamRenderDiagnostics};
+pub use dual_cam::{DualCamPairingDiagnostics, DualCamRenderConfig, DualCamRenderDiagnostics};
 pub use framing::{
     EffectivePlacement, FramingCrop, FramingDestination, NormalizedScreenRect, ScreenRectError, ViewfinderFraming,
 };
 pub use headroom::{HeadroomBench, HeadroomBenchDiagnostics, HeadroomPassTime};
+pub use horizon_board::{BoardSequence, HorizonBoardRead, HorizonFactsBoard, HorizonReport};
 pub use scope_diagnostics::{ScopeCounters, ScopeDiagnostics, ScopeEvents, ScopeResidency, ScopeResources};
 pub use statistics::StatisticsDiagnostics;
 pub use unchanged_frames::{DrawReason, UnchangedFrameCounters};
-pub use video_probe::{
-    ActiveWarpGridSlot, ActiveWarpSnapshot, VideoAssistantOverlayConfig, VideoDenoiseProfile, VideoProbeAttachRequest,
-    VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand, VideoProbeCommandKind, VideoProbeCommandLog,
-    VideoProbeCommandOutcome, VideoProbeCommandRecord, VideoProbeDropEvent, VideoProbeSinkDiagnostics,
-    VideoProbeSubmittedStamp, VideoProbeTargetExtent, VideoStabilizationAttachConfig, VideoViewAssistMode,
+pub use video_horizon::{AppliedDisplayRoll, HorizonLeveling, VideoHorizonFacts};
+pub use video_path::{
+    DualCamArm, EncoderAttachRequest, EncoderFormat, EncoderLoss, EncoderLossCause, NonMonotonicCause,
+    NonMonotonicDrops, PausedOffset, RecordBoundary, RecordingStartReport, StabilizationMarginCells,
+    StabilizationRequest, VIDEO_STEP_SLOTS, VideoArmSpec, VideoPathPhase, VideoSpecMismatch, VideoWorkload,
 };
-pub use video_still::{VideoStillCaptureResult, VideoStillFormat, VideoStillKind, VideoStillRequest};
+pub use video_probe::{
+    ActiveWarpGridSlot, ActiveWarpSnapshot, VideoAssistantOverlayConfig, VideoDenoiseProfile, VideoProbeChainMode,
+    VideoProbeColorMode, VideoProbeCommand, VideoProbeCommandKind, VideoProbeCommandLog, VideoProbeCommandOutcome,
+    VideoProbeCommandRecord, VideoProbeDropEvent, VideoProbeSinkDiagnostics, VideoProbeSubmittedStamp,
+    VideoProbeTargetExtent, VideoStabilizationAttachConfig, VideoViewAssistMode,
+};
+pub use video_still::{
+    ABANDONED_WITHOUT_ANSWER, StillDelivery, StillResponder, VIDEO_STILL_REPLY_DEADLINE, VideoStillAnswer,
+    VideoStillCaptureResult, VideoStillFormat, VideoStillKind, VideoStillRequest,
+};
+pub use video_teardown_budget::{VIDEO_STEP_DRAIN_TIMEOUT, VIDEO_STOP_TAIL_STALL, VIDEO_TEARDOWN_WORST_CASE};
 pub use white_balance::{ColdStartState, WhiteBalanceDiagnostics, WhiteDelta, WhiteReading};
 pub use white_links::{WhiteLinks, WhiteSourceBuildError, WhiteSourceRegistry};
 pub use work_suppression::{GpuWorkSuppression, SuppressibleGpuWork};

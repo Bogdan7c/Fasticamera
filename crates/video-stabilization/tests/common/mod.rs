@@ -12,9 +12,10 @@ use camera_motion::{
     OpticalStabilization, StreamEpoch, StreamKey,
 };
 use shell_contract::clock::BoottimeNanos;
+use shell_contract::gravity::{GravitySample, GravityVector};
 use shell_contract::motion::{AngularVelocity, GyroSample};
-use video_stabilization::WarpGrid;
 use video_stabilization::rotation::UnitQuat;
+use video_stabilization::{FrameStabilizationInput, StabilizedFrame, WarpGrid, device_quat_to_camera};
 
 pub const FRAME_DT_NS: i64 = 16_666_667; // 60 fps
 pub const GYRO_DT_NS: i64 = 2_500_000; // 400 Hz
@@ -136,4 +137,95 @@ pub fn assert_zero_black_pixels(grid: &WarpGrid, context: &str) {
         grid.all_vertices_within_unit_bounds(),
         "{context}: сетка вышла за пределы [0..1]²"
     );
+}
+
+/// Съёмка одной камерой с заданным движением корпуса: выдаёт входы кадров, показания гравитации и
+/// измеряет наклон горизонта в готовом кадре независимо от отчёта стабилизатора.
+pub struct HandheldShot<'a> {
+    /// Показания гироскопа всей съёмки.
+    pub gyro: &'a [GyroSample],
+    /// Геометрия камеры.
+    pub geometry: CameraGeometry,
+    /// Размер выходного кадра.
+    pub output_extent: PixelSize,
+    /// Направление «вверх» в осях устройства в момент начала съёмки (единичный вектор).
+    pub initial_up_in_device: [f64; 3],
+}
+
+impl HandheldShot<'_> {
+    /// Момент середины экспозиции центра кадра `frame_id` в часах гироскопа, нс.
+    pub fn center_ns(&self, frame_id: u64) -> f64 {
+        self.timing(frame_id)
+            .center_mid_exposure_nanos(self.geometry.clock_offset())
+    }
+
+    /// Тайминг кадра без перекоса затвора: тесты горизонта меряют крен, а не rolling shutter.
+    pub fn timing(&self, frame_id: u64) -> FrameTiming {
+        frame_timing((frame_id as i64) * FRAME_DT_NS + 30_000_000, 0, 3072)
+    }
+
+    /// Вход стабилизатора для кадра `frame_id`.
+    pub fn input(&self, frame_id: u64) -> FrameStabilizationInput {
+        FrameStabilizationInput {
+            frame_id,
+            stream: stream("2", 1),
+            geometry: self.geometry,
+            valid_area: full_4_3_rect(),
+            output_extent: self.output_extent,
+            timing: self.timing(frame_id),
+            image_alignment: None,
+            user_zoom_crop: None,
+            lens_facing: None,
+        }
+    }
+
+    /// Показание датчика гравитации в момент кадра `frame_id` (вертикаль повёрнута вместе с корпусом).
+    pub fn gravity(&self, frame_id: u64) -> GravitySample {
+        let center_ns = self.center_ns(frame_id);
+        let up = integrate_device_pose_at(self.gyro, center_ns)
+            .inverse()
+            .rotate_vec(self.initial_up_in_device);
+        GravitySample {
+            time: BoottimeNanos::from_nanos(center_ns.round() as i64),
+            vector: GravityVector {
+                x: (9.81 * up[0]) as f32,
+                y: (9.81 * up[1]) as f32,
+                z: (9.81 * up[2]) as f32,
+            },
+        }
+    }
+
+    /// Наклон горизонтали готового кадра относительно настоящего горизонта, градусы со знаком.
+    ///
+    /// Берутся две точки на средней линии кадра, переводятся лучами в мир через фактическую позу корпуса,
+    /// и меряется угол между соединяющим их отрезком и горизонтальной плоскостью мира.
+    pub fn file_horizon_tilt_deg(&self, frame: &StabilizedFrame) -> f64 {
+        let axes = self.geometry.gyro_axes();
+        let pose = device_quat_to_camera(
+            integrate_device_pose_at(self.gyro, self.center_ns(frame.frame_id)),
+            axes,
+        );
+        let focal = self.geometry.focal_px();
+        let principal = self.geometry.principal_point();
+        let world_ray = |u_out: f64| {
+            let px = frame.warp_grid.map_output_uv_to_buffer_px(u_out, 0.5);
+            pose.rotate_vec([(px.x - principal.x) / focal, (px.y - principal.y) / focal, 1.0])
+        };
+        let (left, right) = (world_ray(0.2), world_ray(0.8));
+        let along = [right[0] - left[0], right[1] - left[1], right[2] - left[2]];
+        let length = (along[0] * along[0] + along[1] * along[1] + along[2] * along[2]).sqrt();
+        let up = axes.to_camera(self.initial_up_in_device);
+        ((along[0] * up[0] + along[1] * up[1] + along[2] * up[2]) / length)
+            .clamp(-1.0, 1.0)
+            .asin()
+            .to_degrees()
+    }
+}
+
+/// Угол, на который горизонталь готового кадра повёрнута в сыром буфере, радианы: положительный — по
+/// часовой стрелке для смотрящего на буфер (от `+x` к `+y`).
+pub fn frame_rotation_in_buffer_rad(grid: &WarpGrid) -> f64 {
+    let left = grid.map_output_uv_to_buffer_px(0.2, 0.5);
+    let right = grid.map_output_uv_to_buffer_px(0.8, 0.5);
+    (right.y - left.y).atan2(right.x - left.x)
 }

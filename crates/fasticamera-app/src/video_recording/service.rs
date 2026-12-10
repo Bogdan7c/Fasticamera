@@ -1,59 +1,67 @@
 //! Продуктовый оркестратор видеозаписи приложения (`ProductVideoRecorder`).
+//!
+//! D1, пакет P2: взвод видеопути (камера, 3A, OIS, look-ahead, `Dual-Cam`, цепочка рендера) принадлежит
+//! [`VideoArming`] и делается ДО записи. Здесь — только запись поверх взведённого пути:
+//! * старт = проверка носителя, звук, кодер и `AttachEncoder` (ноль перенастроек камеры, см. `service_start.rs`);
+//! * стоп = `DetachEncoder` и ожидание закрытия кодера; взвод превью остаётся (снимается при выходе из `VIDEO`),
+//!   кроме разовой записи (QuickTake, сценарии), у которой взвод живёт до стопа;
+//! * пауза/продолжение — только окно меток рендера.
 
 use std::sync::Arc;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use camera_contract::control::OpticalStabilizationControl;
 use camera_contract::flash::VideoRecordingActivity;
-use camera_contract::stream::{StreamMode, TargetFrameRate};
-use camera_contract::three_a::ThreeAProfile;
 use camera_contract::zoom::VideoLensLockPolicy;
-use camera_core::{CameraHandle, CameraState};
+use camera_core::CameraHandle;
 use render_loop::thread::RenderStatus;
-use render_loop::viewfinder::{
-    VideoProbeAttachRequest, VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand,
-    VideoStabilizationAttachConfig, VideoViewAssistMode,
-};
-use settings_contract::LockCameraSetting;
+use render_loop::viewfinder::{PausedOffset, RecordBoundary, VideoProbeCommand, VideoViewAssistMode};
+use settings_contract::{LockCameraSetting, VideoRecordSoundSetting};
 use shell_contract::audio_capture::AudioCaptureService;
 use shell_contract::commands::ShellCommands;
 use shell_contract::haptics::HapticsService;
 use shell_contract::saf_storage::SafStorageService;
 use shell_contract::still_media::ShutterSoundService;
 use shell_contract::thermal::ThermalStatus;
-use shell_contract::video_recorder::{VideoOutputTarget, VideoRecorderService};
+use shell_contract::video_recorder::VideoRecorderService;
 use video_contract::{
     AudioDspSettings, AudioLevelSnapshot, AudioRecordingConfig, AudioRouteStatus, LowSpaceWarningThreshold,
-    Mp4MuxerBackend, RecordingSpaceEstimate, RecordingState, ResolvedVideoProfile, SpaceStatus, StorageDestination,
-    VideoColorProfile, VideoRecordingTelemetry, VideoStopReason, ViewAssistMode,
+    RecordingSpaceEstimate, RecordingState, ResolvedVideoProfile, SpaceStatus, StabilizationSettings,
+    StorageDestination, VideoRecordingTelemetry, VideoStopReason, ViewAssistMode,
 };
 use video_output::{
-    CoordinatorAction, CoordinatorError, CoordinatorPhase, PauseOutcome, SavedRecording, VideoEncoderPort,
-    VideoRecordingCoordinator,
+    CoordinatorAction, CoordinatorError, CoordinatorPhase, PauseOutcome, SavedRecording, StoragePreflightSnapshot,
+    VideoEncoderPort, VideoRecordingCoordinator,
 };
-use video_stabilization::{OisCompensationMode, VideoOrientationHint};
+use video_stabilization::OisCompensationMode;
 
+use super::arming::{ArmOutcome, ArmingTiming, DisarmOutcome, VideoArmFailure, VideoArming};
+use super::arming_plan::{ArmLifetime, VideoArmRequest};
 use super::audio_pipeline::AudioPipelineSummary;
-use super::encoder_port::{DEFAULT_HDR_PEAK_NITS, ShellLifecycleGuard, ShellVideoEncoderPort};
+use super::encoder_loss_watch::{EncoderLossWatch, reason_after_detach, stop_reason_for_loss};
+use super::encoder_port::{ShellLifecycleGuard, ShellVideoEncoderPort};
 use super::lifecycle::VideoInterruptSignal;
-use super::stabilization::VideoStabilizationPlan;
+use super::pool_demand::VideoPoolPlan;
+use super::render_confirm::{EncoderCloseWait, await_encoder_close, mark_encoder_close};
 use super::still_worker::{
     VideoStillCaptureOutcome, VideoStillFormatChoice, VideoStillPlatformServices, start_video_still,
 };
-use crate::gpu_services::{RenderObservation, RenderStatusSource};
+use crate::gpu_services::RenderStatusSource;
 use crate::viewfinder_control::{ControlDelivery, RenderControl};
-use crate::viewfinder_pacing_control::VideoLookAheadControl;
+use crate::viewfinder_pacing_control::VideoPoolDemandControl;
 
+const LOG_TARGET: &str = "fasticamera::video_recording";
+/// Сколько ждать, пока рендер допишет хвост до кадра границы стопа и закроет кодер.
 const RENDER_DETACH_TIMEOUT: Duration = Duration::from_secs(3);
-const READOUT_SWITCH_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Что нужно вернуть в исходное состояние после `Detach` или при откате неудавшегося `Attach`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ActiveStabilizationRestore {
-    restore_look_ahead: bool,
-    restore_ois: bool,
-    previous_stream_mode: Option<StreamMode>,
+/// Почему взвод или снятие превью не выполнены.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PreviewArmError {
+    /// Идёт запись: спецификация файла заперта до стопа (решение владельца).
+    #[error("идёт запись: взвод превью заперт до стопа")]
+    RecordingLocked,
+    /// Взвод не удался (всё откатено к базе).
+    #[error(transparent)]
+    Failed(#[from] VideoArmFailure),
 }
 
 /// Итог остановки записи через [`ProductVideoRecorder`].
@@ -69,20 +77,31 @@ pub enum VideoStopOutcome {
 
 /// Оркестратор продуктовой записи видео в `fasticamera-app`.
 pub struct ProductVideoRecorder {
-    encoder_port: Arc<ShellVideoEncoderPort>,
-    coordinator: VideoRecordingCoordinator,
+    pub(super) encoder_port: Arc<ShellVideoEncoderPort>,
+    pub(super) coordinator: VideoRecordingCoordinator,
     pub(super) render: Arc<dyn RenderControl>,
-    pub(super) camera: Option<CameraHandle>,
-    look_ahead_control: Option<Arc<dyn VideoLookAheadControl>>,
-    ois_mode: OisCompensationMode,
+    /// Взвод видеопути и всё, что он меняет на камере (единственный владелец).
+    pub(super) arming: VideoArming,
+    /// Источник статуса рендера: подтверждение `AttachEncoder` и ожидание закрытия кодера.
+    pub(super) render_status: Option<Arc<dyn RenderStatusSource>>,
+    /// Срок жизни взвода текущей записи: разовая запись снимает взвод вместе со стопом.
+    pub(super) recording_arm_lifetime: Option<ArmLifetime>,
+    /// Геометрия карточки `Dual-Cam`, заданная сценарием для следующего взвода записи.
+    pub(super) scenario_dual_cam: Option<super::dual_cam::ScenarioDualCamGeometry>,
     lock_camera: LockCameraSetting,
-    active_stab_restore: Option<ActiveStabilizationRestore>,
-    previous_three_a_profile: Option<ThreeAProfile>,
-    shutter_sound: Arc<dyn ShutterSoundService>,
+    pub(super) record_sound: VideoRecordSoundSetting,
+    pub(super) stabilization_settings: StabilizationSettings,
+    pub(super) shutter_sound: Arc<dyn ShutterSoundService>,
     still_services: Option<VideoStillPlatformServices>,
-    interrupt_signal: VideoInterruptSignal,
-    active_extent: Option<(u32, u32)>,
-    active_orientation_degrees: u32,
+    pub(super) interrupt_signal: VideoInterruptSignal,
+    pub(super) active_extent: Option<(u32, u32)>,
+    pub(super) active_orientation_degrees: u32,
+    /// Что рендер знает об ориентации «верха» (живая ориентация без перевзвода, см. `live_orientation.rs`).
+    pub(super) live_orientation: super::live_orientation::LiveOrientationTracker,
+    /// Надзор за потерей кодера рендером: включён с подключения кодера до стопа.
+    pub(super) loss_watch: EncoderLossWatch,
+    /// Часы `CLOCK_BOOTTIME` (те же, что у координатора): границы записи/паузы в метках сенсора.
+    pub(super) clock: Arc<dyn video_output::ClockPort>,
 }
 
 impl ProductVideoRecorder {
@@ -96,50 +115,144 @@ impl ProductVideoRecorder {
     ) -> Self {
         let encoder_port = Arc::new(ShellVideoEncoderPort::new(Arc::clone(&recorder_service)));
         let guard = Arc::new(ShellLifecycleGuard::new(recorder_service, commands, haptics));
-        let coordinator =
-            VideoRecordingCoordinator::new(Arc::clone(&encoder_port) as Arc<dyn VideoEncoderPort>, clock, guard);
+        let coordinator = VideoRecordingCoordinator::new(
+            Arc::clone(&encoder_port) as Arc<dyn VideoEncoderPort>,
+            Arc::clone(&clock),
+            guard,
+        );
         Self {
             encoder_port,
             coordinator,
+            arming: VideoArming::new(Arc::clone(&render)),
             render,
-            camera: None,
-            look_ahead_control: None,
-            // Решение A3: по умолчанию на основной задней камере включён гибридный OIS + гироскоп.
-            ois_mode: OisCompensationMode::HybridWithOis,
+            render_status: None,
+            recording_arm_lifetime: None,
+            scenario_dual_cam: None,
             lock_camera: LockCameraSetting::Off,
-            active_stab_restore: None,
-            previous_three_a_profile: None,
+            record_sound: VideoRecordSoundSetting::On,
+            stabilization_settings: StabilizationSettings::default(),
             shutter_sound,
             still_services: None,
             interrupt_signal: VideoInterruptSignal::new(),
             active_extent: None,
             active_orientation_degrees: 0,
+            live_orientation: Default::default(),
+            loss_watch: EncoderLossWatch::default(),
+            clock,
         }
     }
 
     #[must_use]
     pub fn with_camera(mut self, camera: CameraHandle) -> Self {
-        self.camera = Some(camera);
+        self.arming.set_camera(camera);
         self
     }
 
     /// Подключает управление запасом кадров `look-ahead` пула `RawFrameStream`.
     #[must_use]
-    pub fn with_look_ahead_control(mut self, control: Arc<dyn VideoLookAheadControl>) -> Self {
-        self.look_ahead_control = Some(control);
+    pub fn with_video_pool_demand_control(mut self, control: Arc<dyn VideoPoolDemandControl>) -> Self {
+        self.arming.set_pool_demand_control(control);
         self
     }
 
-    /// Задаёт режим учёта OIS при активной стабилизации (`HybridWithOis` или `PureGyro`).
+    /// Подключает статус рендера: без него итоги взвода и подключения кодера не подтверждаются (сценарии).
+    #[must_use]
+    pub fn with_render_status(mut self, source: Arc<dyn RenderStatusSource>) -> Self {
+        self.arming.set_render_status(Arc::clone(&source));
+        self.render_status = Some(source);
+        self
+    }
+
+    /// Сроки ожидания камеры и рендера при взводе (тесты подставляют короткие).
+    #[must_use]
+    pub fn with_arming_timing(mut self, timing: ArmingTiming) -> Self {
+        self.arming.set_timing(timing);
+        self
+    }
+
+    /// Задаёт режим учёта OIS задней камеры при активной стабилизации (`HybridWithOis` или `PureGyro`).
     #[must_use]
     pub fn with_ois_mode(mut self, ois_mode: OisCompensationMode) -> Self {
-        self.ois_mode = ois_mode;
+        self.arming.set_rear_ois_mode(ois_mode);
         self
     }
 
-    /// Меняет режим учёта OIS перед следующим запуском записи.
+    /// Задаёт план пула из конфигурации запуска: бюджеты задержки стабилизатора (`look-ahead`) и базу потока `PHOTO`.
+    /// Без вызова действуют умолчания (`Standard ≈ 67 мс`, `Action`/`Horizon ≈ 133 мс`, поток фото `4:3 @ 60`).
+    /// План обязан быть тем же, с которым создан поток кадров (`provision_photo_stream_baseline`).
+    #[must_use]
+    pub fn with_video_pool_plan(mut self, plan: VideoPoolPlan) -> Self {
+        self.arming.set_pool_plan(plan);
+        self
+    }
+
+    /// Меняет режим учёта OIS задней камеры перед следующим взводом.
     pub fn set_ois_mode(&mut self, ois_mode: OisCompensationMode) {
-        self.ois_mode = ois_mode;
+        self.arming.set_rear_ois_mode(ois_mode);
+    }
+
+    /// Взводит (или перевзводит) превью видео. Во время записи — отказ: спецификация заперта до стопа.
+    pub fn arm_preview(&mut self, request: &VideoArmRequest) -> Result<ArmOutcome, PreviewArmError> {
+        if self.is_recording_active() {
+            return Err(PreviewArmError::RecordingLocked);
+        }
+        Ok(self.arm_path(request)?)
+    }
+
+    /// Снимает взвод превью и возвращает камеру к состоянию до видео. Во время записи — отказ.
+    pub fn disarm_preview(&mut self) -> Result<DisarmOutcome, PreviewArmError> {
+        if self.is_recording_active() {
+            return Err(PreviewArmError::RecordingLocked);
+        }
+        Ok(self.disarm_path())
+    }
+
+    /// Взведено ли превью видео.
+    pub fn is_preview_armed(&self) -> bool {
+        self.arming.is_armed()
+    }
+
+    /// Взведённая спецификация (диагностика и тесты).
+    pub fn armed_spec(&self) -> Option<render_loop::viewfinder::VideoArmSpec> {
+        self.arming.armed_spec()
+    }
+
+    /// Вступила ли потребность пула кадров в силу для текущего потока камеры после последнего взвода: рост без
+    /// перезапуска потока (тот же режим, QuickTake) — явное состояние, а не молчание.
+    pub fn preview_pool_demand_effect(&self) -> super::arming_pool::PoolDemandEffect {
+        self.arming.pool_demand_effect()
+    }
+
+    /// Сколько взводов закончилось с ростом потребности пула без перезапуска потока (накопительно).
+    pub fn preview_pool_demand_shortfalls(&self) -> u64 {
+        self.arming.pool_demand_shortfalls()
+    }
+
+    pub(super) fn is_recording_active(&self) -> bool {
+        matches!(
+            self.coordinator.recording_state(),
+            RecordingState::Recording | RecordingState::Paused | RecordingState::Stopping
+        )
+    }
+
+    pub(super) fn lock_camera_policy(&self) -> VideoLensLockPolicy {
+        match self.lock_camera {
+            LockCameraSetting::Off => VideoLensLockPolicy::Unlocked,
+            LockCameraSetting::On => VideoLensLockPolicy::LockRearLens,
+        }
+    }
+
+    /// Частота текущего потока камеры (QuickTake пишет с ней); `None` — камера не идёт потоком.
+    pub fn current_stream_frame_rate(&self) -> Option<camera_contract::stream::TargetFrameRate> {
+        match self.camera()?.status().state {
+            camera_core::CameraState::Streaming { stream } => Some(stream.stream.frame_rate),
+            _ => None,
+        }
+    }
+
+    /// Камера, к которой подключён рекордер (её держит владелец взвода).
+    pub(super) fn camera(&self) -> Option<&CameraHandle> {
+        self.arming.camera()
     }
 
     /// Включает или выключает блокировку переключения задних камер во время записи (`A3`).
@@ -152,6 +265,28 @@ impl ProductVideoRecorder {
     /// Обновляет политику блокировки заднего объектива перед следующим запуском записи.
     pub fn set_lock_camera(&mut self, lock_camera: LockCameraSetting) {
         self.lock_camera = lock_camera;
+    }
+
+    /// Включает или отключает системные звуки старта/стопа видеозаписи.
+    pub fn set_record_sound(&mut self, record_sound: VideoRecordSoundSetting) {
+        self.record_sound = record_sound;
+    }
+
+    /// Обновляет настройки стабилизатора (`sensitivity`, `pan_response`) перед следующим запуском записи.
+    pub fn set_stabilization_settings(&mut self, settings: StabilizationSettings) {
+        self.stabilization_settings = settings;
+    }
+
+    /// Немутирующая фоновая проверка доступности носителя и остатка времени записи (`VD15`).
+    pub fn preflight_storage_availability(
+        &self,
+        profile: &ResolvedVideoProfile,
+        destination: &StorageDestination,
+        warning_threshold: LowSpaceWarningThreshold,
+        audio_config: &AudioRecordingConfig,
+    ) -> StoragePreflightSnapshot {
+        self.coordinator
+            .preflight_storage_readonly(profile, destination, warning_threshold, audio_config)
     }
 
     #[must_use]
@@ -224,148 +359,42 @@ impl ProductVideoRecorder {
         self.coordinator.reset_to_idle()
     }
 
-    /// Запускает запись: звук старта (с учётом silent-режима), `Torch Auto` (A3), место (A4), кодер и `Attach`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn start(
-        &mut self,
-        profile: &ResolvedVideoProfile,
-        destination: StorageDestination,
-        warning_threshold: LowSpaceWarningThreshold,
-        orientation_hint_degrees: u16,
-        audio_config: AudioRecordingConfig,
-        chain_mode: VideoProbeChainMode,
-        target_override: Option<VideoOutputTarget>,
-    ) -> Result<(), String> {
-        self.start_with_mp4_muxer(
-            profile,
-            destination,
-            warning_threshold,
-            orientation_hint_degrees,
-            audio_config,
-            chain_mode,
-            Mp4MuxerBackend::SystemMediaMuxer,
-            target_override,
-        )
-    }
-
-    /// Запускает запись с явным выбором муксера `.mp4` (`VD22`).
-    #[allow(clippy::too_many_arguments)]
-    pub fn start_with_mp4_muxer(
-        &mut self,
-        profile: &ResolvedVideoProfile,
-        destination: StorageDestination,
-        warning_threshold: LowSpaceWarningThreshold,
-        orientation_hint_degrees: u16,
-        audio_config: AudioRecordingConfig,
-        chain_mode: VideoProbeChainMode,
-        mp4_muxer: Mp4MuxerBackend,
-        target_override: Option<VideoOutputTarget>,
-    ) -> Result<(), String> {
-        self.interrupt_signal.clear();
-        self.encoder_port.set_next_target_override(target_override);
-        // Сначала префлайт носителя и резерва места, и только при успехе звук старта -> охранник -> кодер,
-        // чтобы звук старта не попадал в открываемый микрофон и не проигрывался при отказе старта.
-        let budget = match self
-            .coordinator
-            .preflight_start(profile, &destination, warning_threshold, &audio_config)
-        {
-            Ok(budget) => budget,
-            Err(err) => {
-                self.encoder_port.set_next_target_override(None);
-                return Err(err.to_string());
-            }
-        };
-        let _ = self.shutter_sound.play_video_start_sound();
-        let surface = match self.coordinator.start_preflighted(
-            profile,
-            destination,
-            orientation_hint_degrees,
-            audio_config,
-            mp4_muxer,
-            budget,
-        ) {
-            Ok(surface) => surface,
-            Err(err) => {
-                self.encoder_port.set_next_target_override(None);
-                return Err(err.to_string());
-            }
-        };
-        if let Some(camera) = &self.camera {
-            let _ = camera.set_video_recording_activity(VideoRecordingActivity::Active);
-            let policy = match self.lock_camera {
-                LockCameraSetting::Off => VideoLensLockPolicy::Unlocked,
-                LockCameraSetting::On => VideoLensLockPolicy::LockRearLens,
-            };
-            let _ = camera.set_video_lens_lock(policy);
-            let prev_profile = camera.status().three_a.profile;
-            // Видео-профиль 3A ограничивает выдержку длительностью кадра (`1/60 с` @ 60 fps),
-            // не давая автоэкспозиции ронять частоту до 20 к/с и мазать кадры.
-            if prev_profile != ThreeAProfile::Video && camera.set_three_a_profile(ThreeAProfile::Video).is_ok() {
-                self.previous_three_a_profile = Some(prev_profile);
-            }
-        }
-        let orientation_hint = VideoOrientationHint::from_degrees_cw(orientation_hint_degrees);
-        let (stabilization, stab_margin_cells) = self.prepare_stabilization(profile, orientation_hint);
-
-        let (width, height) = profile.resolution.dimensions();
-        let color_mode = match profile.color {
-            VideoColorProfile::Sdr8Rec709 => VideoProbeColorMode::Sdr8,
-            VideoColorProfile::Hdr10Hlg => VideoProbeColorMode::Hlg10,
-            VideoColorProfile::Hdr10Pq => VideoProbeColorMode::Pq10 {
-                nominal_peak_nits: DEFAULT_HDR_PEAK_NITS,
-            },
-            VideoColorProfile::LogAcescct => VideoProbeColorMode::LogAcescct10,
-        };
-        let delivery = self
-            .render
-            .video_probe(VideoProbeCommand::Attach(VideoProbeAttachRequest {
-                surface,
-                extent: render_loop::viewfinder::VideoProbeTargetExtent { width, height },
-                color_mode,
-                fps: profile.capture_fps.as_u32(),
-                chain_mode,
-                stab_margin_cells,
-                stabilization,
-            }));
-        if !matches!(delivery, ControlDelivery::Delivered) {
-            self.restore_stabilization();
-            self.restore_three_a_profile();
-            let _ = self.coordinator.finalize_after_render_detach(
-                VideoStopReason::CameraStreamError {
-                    detail: format!("поток рендера не принял поверхность кодера: {delivery:?}"),
-                },
-                Duration::from_secs(2),
-            );
-            if let Some(camera) = &self.camera {
-                let _ = camera.set_video_lens_lock(VideoLensLockPolicy::Unlocked);
-                let _ = camera.set_video_recording_activity(VideoRecordingActivity::Inactive);
-            }
-            return Err(format!("не удалось подключить кодер к потоку рендера: {delivery:?}"));
-        }
-        self.active_extent = Some((width, height));
-        self.active_orientation_degrees = u32::from(orientation_hint_degrees);
-        Ok(())
-    }
-
     /// Ставит запись на паузу и отключает отправку кадров в swapchain кодера.
+    ///
+    /// Атомарно для вызывающего: координатор и рендер либо оба на паузе, либо ни один. Если рендеру команда не
+    /// доставлена, пауза координатора откатывается (запись продолжается и в файле, и в состоянии), а ошибка
+    /// возвращается наружу.
     pub fn pause(&mut self) -> Result<PauseOutcome, String> {
         let outcome = self.coordinator.pause().map_err(|err| err.to_string())?;
-        let delivery = self.render.video_probe(VideoProbeCommand::Pause);
+        let at = RecordBoundary::at(self.clock.now_boottime());
+        let delivery = self.render.video_probe(VideoProbeCommand::Pause { at });
         if !matches!(delivery, ControlDelivery::Delivered) {
+            if let Err(error) = self.coordinator.resume() {
+                tracing::error!(target: LOG_TARGET, %error, "откат паузы координатора не удался: состояние записи расходится с рендером");
+            }
             return Err(format!("команда Pause не доставлена рендеру: {delivery:?}"));
         }
         Ok(outcome)
     }
 
-    /// Возобновляет запись со сдвигом таймштампов `CLOCK_BOOTTIME` на суммарную паузу.
+    /// Возобновляет запись со сдвигом таймштампов `CLOCK_BOOTTIME` на суммарную паузу. Атомарно так же, как
+    /// [`Self::pause`]: при недоставленной команде рендеру координатор возвращается на паузу.
     pub fn resume(&mut self) -> Result<PauseOutcome, String> {
         let outcome = self.coordinator.resume().map_err(|err| err.to_string())?;
         let paused_offset_ns = match outcome.render {
             video_output::RenderPauseDirective::Resume { paused_offset_ns } => paused_offset_ns,
             video_output::RenderPauseDirective::Pause => 0,
         };
-        let delivery = self.render.video_probe(VideoProbeCommand::Resume { paused_offset_ns });
+        let at = RecordBoundary::at(self.clock.now_boottime());
+        let delivery = self.render.video_probe(VideoProbeCommand::Resume {
+            at,
+            paused_offset: PausedOffset::from_nanos(paused_offset_ns),
+        });
         if !matches!(delivery, ControlDelivery::Delivered) {
+            // Рендер остался на паузе — координатор возвращается на неё же: запись честно на паузе везде.
+            if let Err(error) = self.coordinator.pause() {
+                tracing::error!(target: LOG_TARGET, %error, "откат возобновления координатора не удался: состояние записи расходится с рендером");
+            }
             return Err(format!("команда Resume не доставлена рендерам: {delivery:?}"));
         }
         Ok(outcome)
@@ -373,12 +402,12 @@ impl ProductVideoRecorder {
 
     /// Сообщает, подключена ли к оркестратору активная камера (без раскрытия `CameraHandle` наружу).
     pub fn has_camera(&self) -> bool {
-        self.camera.is_some()
+        self.camera().is_some()
     }
 
     /// Переключает режим фонарика видео на подключённой камере (`A1` / `VD19`).
     pub fn set_video_torch(&self, mode: camera_contract::flash::VideoTorchMode) -> Result<(), String> {
-        let Some(camera) = &self.camera else {
+        let Some(camera) = self.camera() else {
             return Err("камера не подключена к ProductVideoRecorder".to_owned());
         };
         camera
@@ -433,7 +462,11 @@ impl ProductVideoRecorder {
                 0,
             );
             self.coordinator
-                .note_front_upsampled_frames(vf.video_probe.front_upsampled_frames);
+                .note_front_doubled_frames(vf.video_probe.front_doubled_frames);
+            // Рендер потерял кодер не по стопу: файл оборван, запись обязана закончиться с причиной.
+            if let Some(reason) = self.loss_watch.loss_since_attach(&vf.video_probe) {
+                return CoordinatorAction::NeedFinalize(reason);
+            }
         }
         if let Some(interrupt_reason) = self.interrupt_signal.take() {
             return CoordinatorAction::NeedFinalize(interrupt_reason);
@@ -441,171 +474,106 @@ impl ProductVideoRecorder {
         self.coordinator.poll_tick(thermal)
     }
 
-    /// Штатно или аварийно отцепляет рендер, финализирует файл (`moov`), снимает guard и играет звук стопа.
+    /// Стоп записи: `DetachEncoder` с границей стопа, ожидание закрытия кодера, финализация файла и звук стопа.
+    ///
+    /// Взвод превью видео НЕ снимается (превью = следующая запись, без перенастройки камеры), кроме разовой
+    /// записи (QuickTake, сценарии): у неё взвод живёт до стопа и снимается здесь, возвращая превью фото.
     pub fn stop_and_finalize(
         &mut self,
         reason: VideoStopReason,
         render_status_source: &dyn RenderStatusSource,
         timeout: Duration,
     ) -> Result<VideoStopOutcome, String> {
-        let cmds_before = count_render_video_cmds(render_status_source);
-        if matches!(
-            self.render.video_probe(VideoProbeCommand::Detach),
-            ControlDelivery::Delivered
-        ) {
-            wait_for_render_detach(render_status_source, cmds_before, RENDER_DETACH_TIMEOUT);
-        }
+        self.loss_watch.end();
+        let lost_at_detach = self.detach_encoder_and_wait(render_status_source);
+        let reason = reason_after_detach(reason, lost_at_detach);
         self.active_extent = None;
-        // Сброс look-ahead, OIS, 3A-профиля и прежнего readout выполняется СТРОГО ПОСЛЕ Detach, когда
-        // очередь look-ahead уже дослала хвост кадров и вернула все RawFrameLease в пул.
-        self.restore_stabilization();
-        self.restore_three_a_profile();
-        if let Some(camera) = &self.camera {
-            let _ = camera.set_video_lens_lock(VideoLensLockPolicy::Unlocked);
-            let _ = camera.set_video_recording_activity(VideoRecordingActivity::Inactive);
+        if let Some(camera) = self.camera() {
+            log_camera_send(
+                "set_video_lens_lock",
+                camera.set_video_lens_lock(VideoLensLockPolicy::Unlocked),
+            );
+            log_camera_send(
+                "set_video_recording_activity",
+                camera.set_video_recording_activity(VideoRecordingActivity::Inactive),
+            );
         }
+        let one_shot_arm = self.recording_arm_lifetime.take() == Some(ArmLifetime::UntilRecordingStops);
 
-        let phase = self
+        // Файл важнее камеры: сначала финализация (кодер уже отключён, хвост дописан), и только потом возврат
+        // камеры к базе. Возврат ждёт подтверждения рендера (до 2 с), режима камеры и 3A (до 3 с каждый) — файл не
+        // должен висеть незакрытым всё это время.
+        let finalized = self
             .coordinator
             .finalize_after_render_detach(reason, timeout)
-            .map_err(|err| err.to_string())?
-            .clone();
-
+            .cloned()
+            .map_err(|err| err.to_string());
         // Звук остановки играется СТРОГО ПОСЛЕ закрытия аудио/видео муксера, чтобы никогда не попасть в файл.
-        let outcome = match phase {
+        let outcome = finalized.map(|phase| self.stop_outcome_for(phase));
+
+        if one_shot_arm {
+            // Разовая запись (QuickTake, сценарии): путь снимается и при сбое финализации тоже — иначе превью
+            // осталось бы взведённым под запись, которой уже нет.
+            self.disarm_path().log_if_incomplete("конец разовой записи");
+        }
+        outcome
+    }
+
+    /// Итог остановки по фазе координатора после финализации; звук стопа — только для сохранённого файла.
+    fn stop_outcome_for(&self, phase: CoordinatorPhase) -> VideoStopOutcome {
+        match phase {
             CoordinatorPhase::Saved(saved) => {
-                let _ = self.shutter_sound.play_video_stop_sound();
+                self.play_stop_sound_if_enabled();
                 VideoStopOutcome::Saved(saved)
             }
             CoordinatorPhase::SavedWithReason { saved, reason } => {
-                let _ = self.shutter_sound.play_video_stop_sound();
+                self.play_stop_sound_if_enabled();
                 VideoStopOutcome::SavedWithReason { saved, reason }
             }
             CoordinatorPhase::Failed(reason) => VideoStopOutcome::Failed(reason),
             other => VideoStopOutcome::Failed(VideoStopReason::EncoderOrMuxerError {
                 detail: format!("неожиданная фаза после финализации: {other:?}"),
             }),
-        };
-        Ok(outcome)
-    }
-
-    fn prepare_stabilization(
-        &mut self,
-        profile: &ResolvedVideoProfile,
-        orientation_hint: VideoOrientationHint,
-    ) -> (Option<VideoStabilizationAttachConfig>, (u32, u32)) {
-        let plan = VideoStabilizationPlan::from_profile(profile, self.ois_mode, orientation_hint);
-
-        let mut restore_look_ahead = false;
-        if plan.attach.is_some()
-            && plan.look_ahead_frames > 0
-            && let Some(control) = &self.look_ahead_control
-            && control.set_video_look_ahead_frames(plan.look_ahead_frames).is_ok()
-        {
-            restore_look_ahead = true;
-        }
-
-        let mut restore_ois = false;
-        let mut previous_stream_mode = None;
-        if let Some(camera) = &self.camera {
-            // Согласуем кадрирование считывания (4:3 для активной стабилизации) и частоту сенсора
-            // (`profile.capture_fps`, например 30 fps для `Dual-Cam 4K30` и возврат 60 fps для `1080p60`).
-            if let CameraState::Streaming { stream } = camera.status().state {
-                let desired_readout = plan.preferred_readout.unwrap_or(stream.stream.readout);
-                let desired_fps = TargetFrameRate::new(profile.capture_fps.as_u32())
-                    .ok()
-                    .unwrap_or(stream.stream.frame_rate);
-                if stream.stream.readout != desired_readout || stream.stream.frame_rate != desired_fps {
-                    let prev_mode = StreamMode {
-                        raw_format: stream.stream.raw_format,
-                        readout: stream.stream.readout,
-                        frame_rate: stream.stream.frame_rate,
-                    };
-                    let target_mode = StreamMode {
-                        readout: desired_readout,
-                        frame_rate: desired_fps,
-                        ..prev_mode
-                    };
-                    if camera.configure(target_mode).is_ok() {
-                        previous_stream_mode = Some(prev_mode);
-                        let _ = camera.wait_until_status(READOUT_SWITCH_TIMEOUT, |s| {
-                            matches!(
-                                &s.state,
-                                CameraState::Streaming { stream }
-                                    if stream.stream.readout == desired_readout && stream.stream.frame_rate == desired_fps
-                            )
-                        });
-                    }
-                }
-            }
-            if plan.attach.is_some() && camera.set_optical_stabilization(plan.optical_stabilization).is_ok() {
-                restore_ois = true;
-            }
-        }
-
-        if plan.attach.is_some() || restore_look_ahead || restore_ois || previous_stream_mode.is_some() {
-            self.active_stab_restore = Some(ActiveStabilizationRestore {
-                restore_look_ahead,
-                restore_ois,
-                previous_stream_mode,
-            });
-        }
-        (plan.attach, plan.stab_margin_cells)
-    }
-
-    fn restore_stabilization(&mut self) {
-        let Some(restore) = self.active_stab_restore.take() else {
-            return;
-        };
-        if restore.restore_look_ahead
-            && let Some(control) = &self.look_ahead_control
-        {
-            let _ = control.set_video_look_ahead_frames(0);
-        }
-        if let Some(camera) = &self.camera {
-            if restore.restore_ois {
-                let _ = camera.set_optical_stabilization(OpticalStabilizationControl::VendorDefault);
-            }
-            if let Some(prev_mode) = restore.previous_stream_mode
-                && camera.configure(prev_mode).is_ok()
-            {
-                let _ = camera.wait_until_status(READOUT_SWITCH_TIMEOUT, |s| {
-                    matches!(
-                        &s.state,
-                        CameraState::Streaming { stream }
-                            if stream.stream.readout == prev_mode.readout
-                                && stream.stream.frame_rate == prev_mode.frame_rate
-                    )
-                });
-            }
         }
     }
 
-    fn restore_three_a_profile(&mut self) {
-        if let Some(prev_profile) = self.previous_three_a_profile.take()
-            && let Some(camera) = &self.camera
-        {
-            let _ = camera.set_three_a_profile(prev_profile);
+    fn play_stop_sound_if_enabled(&self) {
+        if self.record_sound == VideoRecordSoundSetting::On {
+            let _ = self.shutter_sound.play_video_stop_sound();
         }
+    }
+
+    /// Отключает кодер границей «сейчас» и ждёт, пока рендер допишет хвост и закроет подключение. `Some(причина)` —
+    /// рендер потерял кодер ещё до стопа (файл оборван): запись обязана закончиться этой причиной.
+    fn detach_encoder_and_wait(&self, render_status_source: &dyn RenderStatusSource) -> Option<VideoStopReason> {
+        let mark = mark_encoder_close(render_status_source);
+        // Граница стопа — момент нажатия в `CLOCK_BOOTTIME`: рендер дописывает хвост до кадра границы.
+        let ends_at = RecordBoundary::at(self.clock.now_boottime());
+        let delivery = self.render.video_probe(VideoProbeCommand::DetachEncoder { ends_at });
+        if !matches!(delivery, ControlDelivery::Delivered) {
+            tracing::warn!(target: LOG_TARGET, ?delivery, "отключение кодера не доставлено рендеру");
+            return None;
+        }
+        match await_encoder_close(render_status_source, mark, RENDER_DETACH_TIMEOUT) {
+            EncoderCloseWait::Closed | EncoderCloseWait::DetachHandled => {}
+            EncoderCloseWait::StatusUnavailable => {
+                tracing::warn!(target: LOG_TARGET, "статуса рендера нет: закрытие кодера не подтверждено");
+            }
+            EncoderCloseWait::EncoderLost { loss } => {
+                tracing::error!(target: LOG_TARGET, ?loss, "на стопе кодера уже не было: рендер потерял его раньше, файл оборван");
+                return Some(stop_reason_for_loss(loss));
+            }
+            EncoderCloseWait::TimedOut => {
+                tracing::error!(target: LOG_TARGET, timeout = ?RENDER_DETACH_TIMEOUT, "рендер не закрыл кодер за срок: финализация всё равно");
+            }
+        }
+        None
     }
 }
 
-fn count_render_video_cmds(source: &dyn RenderStatusSource) -> u64 {
-    match source.observe() {
-        RenderObservation::Live { status, .. } => {
-            let log = &status.video_probe_commands;
-            log.applied + log.already_attached + log.nothing_to_detach + log.rejected + log.unsupported
-        }
-        RenderObservation::Unavailable { .. } => 0,
-    }
-}
-
-fn wait_for_render_detach(source: &dyn RenderStatusSource, cmd_before: u64, timeout: Duration) {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if count_render_video_cmds(source) > cmd_before {
-            return;
-        }
-        thread::sleep(Duration::from_millis(5));
+/// Отказ отправки команды камере не глотается молча: громко в журнал (запись продолжается).
+pub(super) fn log_camera_send<T>(command: &'static str, sent: Result<T, camera_core::command::CommandRejected>) {
+    if let Err(error) = sent {
+        tracing::warn!(target: LOG_TARGET, command, %error, "движок камеры не принял команду");
     }
 }

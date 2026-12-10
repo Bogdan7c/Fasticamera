@@ -61,7 +61,8 @@ use crate::saturation_bench::services::SaturationServices;
 use crate::scenario::observing::{ObservingScenario, PlatformFacts, ShellServices, ThermalListenerReport};
 use crate::still_android_wiring::assemble_still;
 use crate::text_input_broker::TextInputBroker;
-use crate::video_recording::VideoStillPlatformServices;
+use crate::video_recording::provision_photo_stream_baseline;
+use crate::video_recording::{VideoPoolPlan, VideoStillPlatformServices};
 use crate::vulkan_diagnostics::VulkanGpuDiagnostics;
 use crate::white_sources::product_white_sources;
 use render_loop::pipeline_cache_store::SharedPipelineCacheStore;
@@ -142,7 +143,20 @@ pub fn ensure_installed(
     let services = handles.services;
     let validation = config.validation_mode();
     // Два потока RAW-кадров на процесс: основной для задних/одиночных камер и вторичный для фронталки в Dual-Cam (09).
-    let raw_stream = create_raw_stream(&config.camera().raw_stream);
+    // Основной поток создаётся с базой пула потока `PHOTO`: шаги в полёте под QuickTake лежат в пуле с первого кадра
+    // (QuickTake пишет на уже идущем потоке фото и камеру не перенастраивает, решение Q4). Вторичный поток (фронталка
+    // `Dual-Cam`) QuickTake не обслуживает и остаётся с конфигом как есть.
+    // База берётся из того же плана пула, что получит взвод превью (`CameraConfig::video_pool_plan`), а не считается
+    // здесь отдельно. Неверная секция камеры плана не даёт: сервис камеры по ней всё равно объявит «камера недоступна»,
+    // а поток создаётся с планом по умолчанию — об этом громкая запись, не молчаливая подмена.
+    let video_pool_plan = config.camera().video_pool_plan().unwrap_or_else(|error| {
+        tracing::warn!(target: "fasticamera::video_arming", %error, "план пула видео не собран: поток фото создан с планом по умолчанию");
+        VideoPoolPlan::default()
+    });
+    let raw_stream = create_raw_stream(&provision_photo_stream_baseline(
+        config.camera().raw_stream.clone(),
+        video_pool_plan.photo_baseline(),
+    ));
     let secondary_raw_stream = create_raw_stream(&config.camera().raw_stream);
     // Сборка REC: очередь рекордера входит в план пула камеры, поэтому подключается ДО старта камеры.
     #[cfg(feature = "raw-series")]
@@ -261,7 +275,10 @@ pub fn ensure_installed(
     // Диалог ввода текста (решение 197): брокер ведёт запросы и ответы. Приёмник итогов подключит экран камеры
     // (`TextInputBroker::set_sink`), пока его нет — ответы считаются и логируются.
     let text_input = TextInputBroker::new(Arc::clone(&services) as Arc<dyn TextInputService>);
-    let router = router.with_text_input(text_input);
+    let saf_picker = crate::saf_picker_broker::SafPickerBroker::new(
+        Arc::clone(&services) as Arc<dyn shell_contract::saf_storage::SafStorageService>
+    );
+    let router = router.with_text_input(text_input).with_saf_picker(saf_picker);
     thread::Builder::new()
         .name("fasticamera-router".to_owned())
         .spawn(move || {

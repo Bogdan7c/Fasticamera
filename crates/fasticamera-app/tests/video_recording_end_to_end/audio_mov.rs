@@ -1,6 +1,5 @@
 //! Сквозные хост-тесты аудиоконвейера (`OwnDsp`/`Vendor`), `.mov` LPCM, фоллбэков `A1`/`A3` и `VA5`.
 
-use std::f64::consts::PI;
 use std::fs::File;
 use std::path::PathBuf;
 use std::process::Command;
@@ -12,10 +11,6 @@ use std::time::Duration;
 use fasticamera::video_recording::ProductVideoRecorder;
 use fasticamera::viewfinder_control::RenderControl;
 use render_loop::viewfinder::VideoProbeChainMode;
-use shell_contract::audio_capture::{
-    AudioActualBackend, AudioCaptureError, AudioCaptureService, AudioCaptureSpec, AudioCaptureStream, AudioInputSource,
-    AudioPlaybackCoexistenceState, AudioReadStatus, AudioRouteInfo, AudioSampleEncoding,
-};
 use shell_contract::commands::ShellCommands;
 use shell_contract::haptics::HapticsService;
 use shell_contract::still_media::ShutterSoundService;
@@ -33,6 +28,7 @@ use video_contract::{
 };
 use video_output::ClockPort;
 
+use super::audio_fakes::{FakeAudioCaptureService, FakeAudioPcmQueue};
 use super::fakes::{FakeClock, FakeRender, FakeShellPlatform, fake_native_surface};
 
 struct TempCleanup(Vec<PathBuf>);
@@ -40,167 +36,6 @@ impl Drop for TempCleanup {
     fn drop(&mut self) {
         for p in &self.0 {
             let _ = std::fs::remove_file(p);
-        }
-    }
-}
-
-struct FakeAudioPcmQueue {
-    chunks: Mutex<Vec<(i64, usize)>>,
-    eos_signaled: AtomicBool,
-}
-
-impl FakeAudioPcmQueue {
-    fn new() -> Self {
-        Self {
-            chunks: Mutex::new(Vec::new()),
-            eos_signaled: AtomicBool::new(false),
-        }
-    }
-}
-
-impl AudioPcmQueue for FakeAudioPcmQueue {
-    fn queue_pcm(&self, pcm_i16_le: &[u8], pts_us: i64) -> Result<(), VideoRecorderFailure> {
-        self.chunks.lock().unwrap().push((pts_us, pcm_i16_le.len()));
-        Ok(())
-    }
-
-    fn signal_eos(&self) {
-        self.eos_signaled.store(true, Ordering::SeqCst);
-    }
-}
-
-struct FakeAudioCaptureService {
-    usb_connected: bool,
-    bluetooth_connected: bool,
-    a2dp_music_active: bool,
-    origin_boottime_ns: i64,
-    open_calls: AtomicU64,
-}
-
-struct FakeAudioStream {
-    route: AudioRouteInfo,
-    encoding: AudioSampleEncoding,
-    sample_rate_hz: u32,
-    channel_count: u8,
-    frame_cursor: u64,
-    origin_boottime_ns: i64,
-}
-
-impl AudioCaptureStream for FakeAudioStream {
-    fn route_info(&self) -> &AudioRouteInfo {
-        &self.route
-    }
-    fn encoding(&self) -> AudioSampleEncoding {
-        self.encoding
-    }
-    fn sample_rate_hz(&self) -> u32 {
-        self.sample_rate_hz
-    }
-    fn channel_count(&self) -> u8 {
-        self.channel_count
-    }
-
-    fn read_chunk(&mut self, out_bytes: &mut Vec<u8>) -> Result<AudioReadStatus, AudioCaptureError> {
-        thread::sleep(Duration::from_millis(8));
-        let frames = 960_usize;
-        let bps = self.encoding.bytes_per_sample();
-        let total_bytes = frames * usize::from(self.channel_count) * bps;
-        out_bytes.clear();
-        out_bytes.reserve(total_bytes);
-        for f in 0..frames {
-            let idx = self.frame_cursor + f as u64;
-            let phase = 2.0 * PI * 1000.0 * (idx as f64) / f64::from(self.sample_rate_hz);
-            let s = 0.25 * phase.sin();
-            for _ in 0..self.channel_count {
-                match self.encoding {
-                    AudioSampleEncoding::Pcm24PackedLe => {
-                        let v = (s * 8_388_608.0).round() as i32;
-                        out_bytes.extend_from_slice(&v.to_le_bytes()[..3]);
-                    }
-                    AudioSampleEncoding::Pcm16Le => {
-                        let v = (s * 32_768.0).round() as i16;
-                        out_bytes.extend_from_slice(&v.to_le_bytes());
-                    }
-                    AudioSampleEncoding::PcmFloatLe => {
-                        out_bytes.extend_from_slice(&(s as f32).to_le_bytes());
-                    }
-                }
-            }
-        }
-        let chunk_boottime_ns =
-            self.origin_boottime_ns + ((self.frame_cursor as i64) * 1_000_000_000 / i64::from(self.sample_rate_hz));
-        self.frame_cursor += frames as u64;
-        Ok(AudioReadStatus {
-            frames_read: frames as u32,
-            bytes_read: total_bytes,
-            timestamp_boottime_ns: chunk_boottime_ns,
-            timestamp_available: true,
-        })
-    }
-
-    fn query_coexistence(&self) -> AudioPlaybackCoexistenceState {
-        self.route.coexistence
-    }
-}
-
-impl AudioCaptureService for FakeAudioCaptureService {
-    fn open_stream(&self, spec: &AudioCaptureSpec) -> Result<Box<dyn AudioCaptureStream>, AudioCaptureError> {
-        self.open_calls.fetch_add(1, Ordering::SeqCst);
-        let (actual_source, fell_back, bt_warn, dev_name) = match spec.source {
-            AudioInputSource::UsbC if !self.usb_connected => {
-                (AudioInputSource::BuiltIn, true, false, Some("Built-in Mic".to_owned()))
-            }
-            AudioInputSource::Bluetooth if !self.bluetooth_connected => {
-                (AudioInputSource::BuiltIn, true, false, Some("Built-in Mic".to_owned()))
-            }
-            AudioInputSource::Bluetooth => (AudioInputSource::Bluetooth, false, true, Some("BT Headset".to_owned())),
-            other => (other, false, false, Some("Mic".to_owned())),
-        };
-        let actual_backend = match spec.backend {
-            shell_contract::audio_capture::AudioCaptureBackendKind::OwnUnprocessed => {
-                AudioActualBackend::AAudioUnprocessed
-            }
-            shell_contract::audio_capture::AudioCaptureBackendKind::VendorCamcorder => {
-                AudioActualBackend::AudioRecordCamcorder
-            }
-        };
-        let encoding = if matches!(
-            spec.backend,
-            shell_contract::audio_capture::AudioCaptureBackendKind::OwnUnprocessed
-        ) && spec.prefer_24bit
-        {
-            AudioSampleEncoding::Pcm24PackedLe
-        } else {
-            AudioSampleEncoding::Pcm16Le
-        };
-        Ok(Box::new(FakeAudioStream {
-            route: AudioRouteInfo {
-                requested_source: spec.source,
-                actual_source,
-                actual_backend,
-                device_id: if fell_back { 20 } else { 15 },
-                device_name: dev_name,
-                fell_back_to_built_in: fell_back,
-                bluetooth_hfp_warning: bt_warn,
-                coexistence: AudioPlaybackCoexistenceState {
-                    a2dp_music_active: self.a2dp_music_active && !bt_warn,
-                    bluetooth_sco_on: bt_warn,
-                    audio_mode: 0,
-                },
-            },
-            encoding,
-            sample_rate_hz: spec.sample_rate_hz,
-            channel_count: spec.channel_count,
-            frame_cursor: 0,
-            origin_boottime_ns: self.origin_boottime_ns,
-        }))
-    }
-
-    fn query_coexistence(&self) -> AudioPlaybackCoexistenceState {
-        AudioPlaybackCoexistenceState {
-            a2dp_music_active: self.a2dp_music_active,
-            bluetooth_sco_on: false,
-            audio_mode: 0,
         }
     }
 }
@@ -487,13 +322,7 @@ fn owndsp_wav24_mov_pipeline_produces_valid_mov_with_va5_levels_and_ffprobe() {
         frames,
         last_aac_queue: Mutex::new(None),
     });
-    let audio_capture = Arc::new(FakeAudioCaptureService {
-        usb_connected: false,
-        bluetooth_connected: true,
-        a2dp_music_active: true,
-        origin_boottime_ns: 1_000_000_000,
-        open_calls: AtomicU64::new(0),
-    });
+    let audio_capture = Arc::new(FakeAudioCaptureService::new(1_000_000_000).with_bluetooth(true, true));
 
     let mut recorder = ProductVideoRecorder::new(
         rec_service,
@@ -589,13 +418,7 @@ fn missing_usbc_mic_falls_back_to_built_in_and_bt_emits_hfp_warning() {
         frames: Vec::new(),
         last_aac_queue: Mutex::new(None),
     });
-    let audio_capture = Arc::new(FakeAudioCaptureService {
-        usb_connected: false,
-        bluetooth_connected: true,
-        a2dp_music_active: true,
-        origin_boottime_ns: 1_000_000_000,
-        open_calls: AtomicU64::new(0),
-    });
+    let audio_capture = Arc::new(FakeAudioCaptureService::new(1_000_000_000).with_bluetooth(true, true));
 
     let mut recorder = ProductVideoRecorder::new(
         Arc::clone(&rec_service) as Arc<_>,
@@ -684,29 +507,28 @@ fn missing_usbc_mic_falls_back_to_built_in_and_bt_emits_hfp_warning() {
         .unwrap();
 }
 
-#[test]
-fn owndsp_mov_pads_leading_silence_when_audio_starts_after_video_origin() {
+/// Первый кадр видео в фейк-сессии: `PTS` = 1 000 000 мкс (1 000 000 000 нс по `CLOCK_BOOTTIME`).
+const FIRST_VIDEO_FRAME_BOOTTIME_NS: i64 = 1_000_000_000;
+
+/// Пишет `.mov` с `OwnDsp`/`WAV 24` и возвращает номер семпла (48 кГц) первого слышимого сигнала в файле.
+///
+/// `requested_start_ns` — время «нажатия» (часы приложения, из них берётся запрошенная граница старта рендеру),
+/// `audio_start_ns` — метка первого семпла звука. Начало звука в файле обязано отсчитываться от ПЕРВОГО ЗАПИСАННОГО
+/// КАДРА (его метку отдаёт кодер), а не от запрошенной границы и не от начала захвата звука.
+fn first_signal_sample_of_recorded_mov(tag: &str, requested_start_ns: i64, audio_start_ns: i64) -> usize {
     let (csd, frames) = generate_test_hevc();
-    let mov_path = std::env::temp_dir().join(format!("fasticamera_e2e_pad_mov_{}.mov", std::process::id()));
+    let mov_path = std::env::temp_dir().join(format!("fasticamera_e2e_{tag}_mov_{}.mov", std::process::id()));
     let _cleanup = TempCleanup(vec![mov_path.clone()]);
 
     let platform = Arc::new(FakeShellPlatform::new(20 * 1024 * 1024 * 1024));
     let render = Arc::new(FakeRender::new(Arc::clone(&platform)));
-    let clock = Arc::new(FakeClock::new(1_000_000_000));
+    let clock = Arc::new(FakeClock::new(requested_start_ns));
     let rec_service = Arc::new(FakeMovVideoRecorder {
         csd,
         frames,
         last_aac_queue: Mutex::new(None),
     });
-    // Первый кадр видео в тесте имеет PTS = 1_000_000 мкс (1_000_000_000 нс);
-    // аудио стартует на +25 мс позже (1_025_000_000 нс).
-    let audio_capture = Arc::new(FakeAudioCaptureService {
-        usb_connected: false,
-        bluetooth_connected: false,
-        a2dp_music_active: false,
-        origin_boottime_ns: 1_025_000_000,
-        open_calls: AtomicU64::new(0),
-    });
+    let audio_capture = Arc::new(FakeAudioCaptureService::new(audio_start_ns));
 
     let mut recorder = ProductVideoRecorder::new(
         rec_service,
@@ -771,14 +593,44 @@ fn owndsp_mov_pads_leading_silence_when_audio_starts_after_video_origin() {
         .chunks_exact(2)
         .map(|b| i16::from_le_bytes([b[0], b[1]]))
         .collect();
-    let first_signal = samples
+    samples
         .iter()
         .position(|&v| v.abs() >= 100)
-        .expect("ожидался ненулевой синус после 25 мс паддинга + 250 мс заглушения");
+        .expect("ожидался ненулевой синус после стартового заглушения 250 мс")
+}
+
+#[test]
+fn owndsp_mov_pads_leading_silence_when_audio_starts_after_video_origin() {
+    // Звук стартует на +25 мс позже первого кадра; граница старта совпадает с первым кадром.
+    let first_signal = first_signal_sample_of_recorded_mov(
+        "pad",
+        FIRST_VIDEO_FRAME_BOOTTIME_NS,
+        FIRST_VIDEO_FRAME_BOOTTIME_NS + 25_000_000,
+    );
     // 25 мс (1200 семплов) паддинга + 250 мс (12000 семплов) заглушения + 1 семпл перехода sin(0)->sin(w) = 13201.
     assert!(
         (13_199..=13_203).contains(&first_signal),
         "первый сигнал должен быть на 275.0 мс (~13201 семплов с точностью ±2), получено {first_signal} ({:.2} мс)",
+        (first_signal as f64) / 48.0
+    );
+}
+
+#[test]
+fn owndsp_mov_audio_origin_is_the_first_written_frame_not_the_requested_start_boundary() {
+    // Приложение просило начать запись за 100 мс до первого кадра, который рендер реально записал (кадры выходов
+    // цепочки до подключения кодера в файл не попали). Звук захвачен с +50 мс от запроса (за 50 мс до кадра).
+    // Начало звука обязано отсчитываться от первого записанного кадра: его первые 50 мс срезаются, а 250 мс
+    // стартового заглушения заканчиваются на 200 мс файла. Если бы звук отсчитывался от запрошенной границы,
+    // сигнал начался бы на 300 мс.
+    let first_signal = first_signal_sample_of_recorded_mov(
+        "late_origin",
+        FIRST_VIDEO_FRAME_BOOTTIME_NS - 100_000_000,
+        FIRST_VIDEO_FRAME_BOOTTIME_NS - 50_000_000,
+    );
+    // 200 мс = 9600 семплов; +1 семпл перехода sin(0)->sin(w).
+    assert!(
+        (9_598..=9_603).contains(&first_signal),
+        "сигнал должен начаться на 200 мс файла (~9601 семпл), получено {first_signal} ({:.2} мс)",
         (first_signal as f64) / 48.0
     );
 }

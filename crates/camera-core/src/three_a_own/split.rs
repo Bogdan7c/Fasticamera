@@ -283,7 +283,7 @@ fn shutter_for(
 }
 
 /// ISO, доплачивающий недостающее произведение при уже выбранной выдержке.
-fn iso_for(requested_seconds_iso: f64, shutter: Duration, limits: SplitLimits) -> u32 {
+pub(super) fn iso_for(requested_seconds_iso: f64, shutter: Duration, limits: SplitLimits) -> u32 {
     let exact = requested_seconds_iso / shutter.as_secs_f64().max(f64::MIN_POSITIVE);
     // `as` насыщает: слишком большое число станет `u32::MAX`, NaN — 0; `clamp` вернёт в границы.
     let rounded = exact.round() as u32;

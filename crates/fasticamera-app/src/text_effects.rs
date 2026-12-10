@@ -12,7 +12,7 @@
 //! `ScreenAction::TextInputFinished` в канал входа экрана (см. `camera_screen_service`). Исходы считаются по
 //! видам и не сливаются в один счётчик.
 
-use camera_screen::ScreenAction;
+use camera_screen::{ScreenAction, SliderTarget};
 use look_contract::PRESET_NAME_MAX_CHARS;
 use shell_contract::text_input::{TextInputResult, TextPurpose, TextRequestId};
 
@@ -20,6 +20,11 @@ use crate::camera_screen_input::{InputDelivery, ScreenInputInjector};
 use crate::text_input_broker::{TextInputBroker, TextRequestOutcome, TextResultSink};
 
 const LOG_TARGET: &str = "fasticamera::text_input";
+
+/// Запасной символ в числовом поле сверх самой длинной границы диапазона: «1000» для диапазона до «220» должно дойти
+/// до Rust целиком (и быть зажато до максимума с уведомлением), а не обрезаться молча до «100» — допустимого числа,
+/// которого пользователь не вводил. Одного символа хватает: ввод длиннее обрезается, но остаётся вне диапазона.
+const NUMERIC_OVERFLOW_SPARE_CHARS: u32 = 1;
 
 /// Что стало с просьбами экрана спросить текст.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -58,13 +63,18 @@ impl TextEffects {
         self.counters
     }
 
-    /// Предел длины ответа по назначению (в символах). Оба назначения сейчас — имя пресета: предел задаёт словарь
-    /// вида (`PresetName`), так что диалог не пропустит строку, которую библиотека всё равно отвергла бы.
+    /// Предел длины ответа по назначению (в символах).
+    ///
+    /// Числовые поля настроек берут предел у своего ползунка (`SliderTarget::max_chars`: самая длинная граница
+    /// диапазона со знаком) **плюс запасной символ** ([`NUMERIC_OVERFLOW_SPARE_CHARS`]): и диалог Kotlin, и
+    /// `TextRequest::normalize_entry` обрезают ввод по этому пределу, а число вне диапазона должно дойти до Rust целым —
+    /// решение о зажиме и уведомлении «Maximum …» принимает `SliderTarget::keyboard_entry`, единственный авторитет.
+    /// Имя пресета ограничивает словарь вида (`PresetName`): диалог не пропустит строку, которую библиотека всё равно
+    /// отвергла бы.
     fn max_chars_for(purpose: TextPurpose) -> u32 {
-        match purpose {
-            TextPurpose::NewPresetName | TextPurpose::RenamePreset => {
-                u32::try_from(PRESET_NAME_MAX_CHARS).unwrap_or(u32::MAX)
-            }
+        match SliderTarget::for_text_purpose(purpose) {
+            Some(slider) => slider.max_chars().saturating_add(NUMERIC_OVERFLOW_SPARE_CHARS),
+            None => u32::try_from(PRESET_NAME_MAX_CHARS).unwrap_or(u32::MAX),
         }
     }
 

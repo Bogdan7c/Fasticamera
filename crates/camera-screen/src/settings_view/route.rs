@@ -7,6 +7,14 @@ use settings_contract::SettingItem;
 pub enum SettingsPage {
     /// Главная страница с группами.
     Main,
+    /// Полный раздел `Settings → Video ›` (5 подгрупп).
+    Video,
+    /// Выбор стандарта HDR (`HLG 10-bit` vs `HDR10 PQ`).
+    VideoHdrStandard,
+    /// Выбор качества выбранного аудиоформата (`AAC Bitrate` или `WAV Bit Depth`).
+    VideoAudioQuality,
+    /// Выбор места сохранения видео (`DCIM/Camera`, папка SAF или USB OTG).
+    VideoStorageDestination,
     /// Отдельный раздел «Denoise»: режимы превью/видео, снимка и совмещение.
     Denoise,
     /// «Advanced»: качество JPEG, виньетирование, экспонометрия, папка.
@@ -16,8 +24,8 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    /// Пункты, у которых есть подстраница вариантов. Остальные — переключатели прямо в строке.
-    pub const CHOICE_ITEMS: [SettingItem; 24] = [
+    /// Пункты, у которых есть подстраница вариантов. Остальные — переключатели, ползунки или отдельные страницы.
+    pub const CHOICE_ITEMS: [SettingItem; 39] = [
         SettingItem::PhotoFormat,
         SettingItem::DngMode,
         SettingItem::HeifQuality,
@@ -42,12 +50,33 @@ impl SettingsPage {
         SettingItem::DenoisePreviewMode,
         SettingItem::DenoisePhotoMode,
         SettingItem::DenoiseStrength,
+        SettingItem::VideoResolution,
+        SettingItem::VideoFps,
+        SettingItem::VideoCodec,
+        SettingItem::VideoColorProfile,
+        SettingItem::VideoBitratePreset,
+        SettingItem::VideoStabilizationMode,
+        SettingItem::VideoStabilizationPanResponse,
+        SettingItem::VideoAudioPipeline,
+        SettingItem::VideoAudioFormat,
+        SettingItem::VideoMp4Muxer,
+        SettingItem::VideoAudioSource,
+        SettingItem::VideoAudioWindHpf,
+        SettingItem::VideoAudioChannels,
+        SettingItem::VideoDualCamPipAspect,
+        SettingItem::VideoLowSpaceWarning,
     ];
 
     /// Есть ли такая страница (подстраница пункта-переключателя не существует).
     pub fn exists(self) -> bool {
         match self {
-            SettingsPage::Main | SettingsPage::Denoise | SettingsPage::Advanced => true,
+            SettingsPage::Main
+            | SettingsPage::Video
+            | SettingsPage::VideoHdrStandard
+            | SettingsPage::VideoAudioQuality
+            | SettingsPage::VideoStorageDestination
+            | SettingsPage::Denoise
+            | SettingsPage::Advanced => true,
             SettingsPage::Choice(item) => Self::CHOICE_ITEMS.contains(&item),
         }
     }

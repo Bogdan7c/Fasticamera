@@ -236,3 +236,80 @@ fn pip_compositor_renders_rounded_card_moves_resizes_swaps_and_selectively_blurs
     assert_no_validation_errors(&context);
     assert_eq!(context.live_objects(), baseline);
 }
+
+/// Двухслойная композиция не поддерживает поворот показа и говорит об этом ошибкой, а не молча рисует картинку без
+/// контр-вращения, которое вызывающий считает применённым. Окно без поворота компонуется как обычно.
+#[test]
+fn pip_compositor_refuses_a_layer_window_with_display_roll_instead_of_ignoring_it() {
+    use gpu_vulkan::display_roll::DisplayRoll;
+    use gpu_vulkan::error::GpuError;
+    use gpu_vulkan::sampled_texture::{SampledTexture, TextureDesc, TextureFormat};
+
+    let Some(context) = gpu_context_or_skip() else { return };
+    {
+        let extent = vk::Extent2D { width: 16, height: 16 };
+        let texels: Vec<u8> = (0..16 * 16).flat_map(|index| [index as u8, 40, 200, 255]).collect();
+        let texture = SampledTexture::upload(
+            &context,
+            &TextureDesc {
+                extent,
+                format: TextureFormat::Rgba8Unorm,
+                label: "pip-roll-source",
+            },
+            &texels,
+        )
+        .unwrap();
+        let card = PipCardStyle {
+            rect: LogicalRect {
+                x: 8,
+                y: 8,
+                width: 8,
+                height: 8,
+            },
+            corner_radius_px: 1.0,
+            border_width_px: 0.0,
+            border_color: [1.0; 4],
+            shadow_offset_px: [0.0, 0.0],
+            shadow_spread_px: 0.0,
+            shadow_alpha: 0.0,
+        };
+        let layer = |window: SourceWindow| PipLayerSource {
+            image: texture.sampled_view(),
+            window,
+            blur_radius_px: 0.0,
+        };
+        let plain = SourceWindow::full(extent);
+        let rolled = plain.with_display_roll(DisplayRoll::new(0.2).unwrap());
+        let mut compositor = PipCompositor::new(&context, OffscreenTarget::FORMAT, 1).unwrap();
+        let mut attempt = |base: SourceWindow, pip: SourceWindow| {
+            compositor.release_slot_after_fence(0).unwrap();
+            let mut target = OffscreenTarget::new(&context, 16, 16).unwrap();
+            target.render(|cb, pt| {
+                compositor.record(
+                    cb,
+                    pt,
+                    &PipCompositeRequest {
+                        transform: SurfaceTransform::Identity,
+                        destination: LogicalRect::covering(extent),
+                        background: BackgroundColor::BLACK,
+                        frame_slot: 0,
+                        base: layer(base),
+                        pip: layer(pip),
+                        pip_card: card,
+                        view: CompositeViewOptions::PASSTHROUGH,
+                    },
+                )
+            })
+        };
+        assert!(attempt(plain, plain).is_ok(), "окна без поворота компонуются");
+        for (what, base, pip) in [("основной слой", rolled, plain), ("слой окошка", plain, rolled)]
+        {
+            let error = attempt(base, pip).expect_err(what);
+            assert!(
+                matches!(error, GpuError::InvalidArgument { .. }) && error.to_string().contains("поворот показа"),
+                "{what}: {error:?}"
+            );
+        }
+    }
+    assert_no_validation_errors(&context);
+}

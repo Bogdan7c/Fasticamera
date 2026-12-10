@@ -39,8 +39,9 @@ pub struct VulkanBackendConfig {
     /// Сколько записей «показ — метка сенсора» хранить для расчёта задержки «сенсор -> дисплей»
     /// (только показ кадров камеры). Должно покрывать интервал опроса диагностики.
     pub camera_present_history_capacity: usize,
-    /// Сколько импортов буферов камеры держать живыми (только Android). Не меньше пула буферов
-    /// `AImageReader`, иначе каждый кадр будет импортироваться заново.
+    /// Сколько импортов буферов камеры кэш держит ДО первого кадра (только Android). Это начальное значение: с первым
+    /// лизингом ёмкость выводится из размера пула `AImageReader` этого кадра и дальше следует за ним
+    /// (`camera_import_sizing`), поэтому настраивать её под режим не нужно и нельзя.
     pub camera_import_cache_capacity: NonZeroUsize,
     /// Какое цветовое пространство просить у цепочки показа (из `RenderLoopConfig::display_color`).
     pub display_color: DisplayColorPreference,
@@ -71,8 +72,8 @@ impl VulkanBackendConfig {
     /// История показов кадров камеры по умолчанию: ~2 секунды при 60 к/с, с запасом над опросом диагностики.
     pub const DEFAULT_CAMERA_PRESENT_HISTORY_CAPACITY: usize = 128;
 
-    /// Кэш импортов буферов камеры по умолчанию: с запасом над пулом `AImageReader` (рендер держит 2 кадра,
-    /// остальное — очередь и ожидание пары).
+    /// Начальная ёмкость кэша импортов буферов камеры (до первого кадра). Размер под реальный пул `AImageReader`
+    /// кэш берёт сам из лизинга; константа пул не описывает (на 4K60 пул 37 буферов).
     pub const DEFAULT_CAMERA_IMPORT_CACHE_CAPACITY: NonZeroUsize = match NonZeroUsize::new(12) {
         Some(capacity) => capacity,
         None => NonZeroUsize::MIN,

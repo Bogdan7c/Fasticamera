@@ -180,6 +180,7 @@ impl ObservingScenario for VideoAudioProfilesScenario {
             Arc::new(SystemBoottimeClock),
         )
         .with_camera(running.handle().clone())
+        .with_video_pool_plan(context.camera.video_pool_plan())
         .with_audio_capture(audio_capture);
 
         let jobs = build_audio_jobs(self.kind);

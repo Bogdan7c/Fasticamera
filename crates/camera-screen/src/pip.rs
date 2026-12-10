@@ -6,7 +6,7 @@
 
 use shell_contract::clock::MonotonicNanos;
 use ui_core::geometry::{Point, Rect};
-use video_contract::{PipGeometry, PipSafeMargins, PipSpringState, compute_pip_rect};
+use video_contract::{DualCamToggle, PipGeometry, PipSafeMargins, PipSpringState, compute_pip_rect};
 
 use crate::effect::DualCamRenderIntent;
 
@@ -57,6 +57,15 @@ impl DualCamPipState {
 
     pub const fn enabled(&self) -> bool {
         self.enabled
+    }
+
+    /// Положение тумблера `Dual-Cam` после нажатия кнопки-переключателя (верхняя панель, значок ряда).
+    pub const fn toggle_after_tap(&self) -> DualCamToggle {
+        if self.enabled {
+            DualCamToggle::Off
+        } else {
+            DualCamToggle::On
+        }
     }
 
     pub const fn geometry(&self) -> PipGeometry {

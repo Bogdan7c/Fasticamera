@@ -92,6 +92,8 @@ pub enum PlatformCommand {
     StopVideoForegroundService,
     /// Открыть системный выбор папки / USB OTG через SAF (`ACTION_OPEN_DOCUMENT_TREE`).
     RequestSafDirectoryTree,
+    /// Отпустить постоянное право SAF на каталог (`releasePersistableUriPermission`).
+    ReleaseSafGrant,
 }
 
 /// Отказ платформы выполнить ранее принятую команду.

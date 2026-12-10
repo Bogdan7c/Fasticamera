@@ -16,8 +16,8 @@ impl HubState {
     /// Исходный лизинг — временный держатель хаба: он отпускается последним, поэтому буфер
     /// не уйдёт камере, пока хаб раздаёт доли, и уйдёт сразу, если никто долю не взял.
     pub(super) fn publish(&mut self, pending: PendingFrame, capture: FrameCaptureMeta, deferred: &mut Deferred) {
-        let Some(stream) = self.passport.clone() else {
-            // Недостижимо (активный поток всегда с паспортом), но кадр не теряем.
+        let (Some(stream), Some(reader_pool)) = (self.passport.clone(), self.reader_pool) else {
+            // Недостижимо (активный поток всегда с паспортом и пулом), но кадр не теряем.
             deferred.return_untouched_later(pending.frame);
             return;
         };
@@ -33,6 +33,7 @@ impl HubState {
             frame,
             pending.acquire_fence,
             pending.camera_loss_before,
+            reader_pool,
             self.accounting.clone(),
         );
         StreamAccounting::bump(&self.accounting.frames_published);

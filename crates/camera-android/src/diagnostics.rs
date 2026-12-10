@@ -14,6 +14,7 @@ use serde::Serialize;
 
 use crate::characteristics::CharacteristicNote;
 use crate::companion_stream::CompanionStreamStatus;
+use crate::frame_rate_plan::AeRangeFit;
 use crate::reader_counters::{ReaderCounters, ReaderSnapshot};
 use crate::request_controls_plan::PlanNote;
 use crate::request_origin::OriginLookup;
@@ -72,6 +73,8 @@ pub struct BackendDiagnostics {
     results_of_replaced_repeating: AtomicU64,
     unreadable_three_a_keys: AtomicU64,
     companion_stray_images: AtomicU64,
+    ae_range_enclosing_fallbacks: AtomicU64,
+    ae_range_hal_defaults: AtomicU64,
     standby: StandbyDiagnostics,
     state: Mutex<SlowState>,
 }
@@ -115,6 +118,12 @@ pub struct DiagnosticsSnapshot {
     pub unreadable_three_a_keys: u64,
     /// Образы, пришедшие во вспомогательный поток 3A (должно быть 0: в него не шлют запросов).
     pub companion_stray_images: u64,
+    /// Сессии, где точного диапазона AE `[fps, fps]` камера не объявила и взят самый узкий ОБЪЕМЛЮЩИЙ (например
+    /// `[15, 30]` для 24 к/с): AE вправе плавать в нём, ровной частоты нет. Не ноль — повод проверить частоту
+    /// файла `Dual-Cam` и каталог `ae_fps_ranges` камеры (F1: откат не тихий).
+    pub ae_range_enclosing_fallbacks: u64,
+    /// Сессии, где ни точного, ни объемлющего диапазона AE нет и частоту выбирает HAL (`HalDefault`).
+    pub ae_range_hal_defaults: u64,
     /// Состояние вспомогательного потока 3A последней сессии. `disabled_by_config`/`unavailable`
     /// значит, что автоматика HAL (AF, AE-состояние, баланс) мертва.
     pub three_a_companion: CompanionStreamStatus,
@@ -148,6 +157,8 @@ impl BackendDiagnostics {
             results_of_replaced_repeating: AtomicU64::new(0),
             unreadable_three_a_keys: AtomicU64::new(0),
             companion_stray_images: AtomicU64::new(0),
+            ae_range_enclosing_fallbacks: AtomicU64::new(0),
+            ae_range_hal_defaults: AtomicU64::new(0),
             standby: StandbyDiagnostics::default(),
             state: Mutex::new(SlowState {
                 cameras: Vec::new(),
@@ -244,6 +255,19 @@ impl BackendDiagnostics {
         self.companion_stray_images.fetch_add(count, Ordering::Relaxed);
     }
 
+    /// Итог подбора диапазона AE под частоту сессии: всё, кроме точного диапазона, считается по виду.
+    pub fn record_ae_range_fit(&self, fit: AeRangeFit) {
+        match fit {
+            AeRangeFit::ExactRange | AeRangeFit::NotAeBased => {}
+            AeRangeFit::EnclosingFallback { .. } => {
+                self.ae_range_enclosing_fallbacks.fetch_add(1, Ordering::Relaxed);
+            }
+            AeRangeFit::NoRangeAdvertised => {
+                self.ae_range_hal_defaults.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
     /// Состояние вспомогательного потока последней сессии (заменяет прежнее).
     pub fn record_companion_status(&self, status: CompanionStreamStatus) {
         self.slow_state().companion = status;
@@ -322,6 +346,8 @@ impl BackendDiagnostics {
             results_of_replaced_repeating: self.results_of_replaced_repeating.load(Ordering::Relaxed),
             unreadable_three_a_keys: self.unreadable_three_a_keys.load(Ordering::Relaxed),
             companion_stray_images: self.companion_stray_images.load(Ordering::Relaxed),
+            ae_range_enclosing_fallbacks: self.ae_range_enclosing_fallbacks.load(Ordering::Relaxed),
+            ae_range_hal_defaults: self.ae_range_hal_defaults.load(Ordering::Relaxed),
             three_a_companion: state.companion,
             request_plan_notes: state.plan_notes.clone(),
             cameras: state.cameras.clone(),

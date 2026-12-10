@@ -4,15 +4,11 @@
 //! Обычные настройки из `Settings` сохраняются всегда. `PreserveSettings` управляет только
 //! быстрыми переключателями на экране съёмки: помнить их между запусками или сбрасывать
 //! на умолчание из `Settings`. Для фото: `aspect`, `raw`, `exposure` по умолчанию `Reset`.
-//! Для видео (`A2`): `video_format` по умолчанию **`Keep`**, остальные видео-переключатели
-//! (`video_color`, `video_stabilization`, `video_audio`) — `Reset`.
-
-use serde::{Deserialize, Serialize};
-use video_contract::{
-    AudioPipelineMode, StabilizationMode, VideoColorProfile, VideoFps, VideoResolution, ViewAssistMode,
-};
+//! Для видео (`A2`): `video_format` по умолчанию **`Keep`**, `video_color` и `video_stabilization` — `Reset`.
+//! Как видео-тумблеры работают с умолчаниями — модуль `video_quick`.
 
 use crate::quality::ExposureBiasEv;
+use serde::{Deserialize, Serialize};
 
 /// Помнить ли значение между запусками.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -41,8 +37,6 @@ pub struct PreserveSettings {
     pub video_color: Preserve,
     /// Сохранять режим стабилизации видео (`Reset` по умолчанию).
     pub video_stabilization: Preserve,
-    /// Сохранять профиль аудиосистемы видео (`Reset` по умолчанию).
-    pub video_audio: Preserve,
 }
 
 impl Default for PreserveSettings {
@@ -54,7 +48,6 @@ impl Default for PreserveSettings {
             video_format: Preserve::Keep,
             video_color: Preserve::Reset,
             video_stabilization: Preserve::Reset,
-            video_audio: Preserve::Reset,
         }
     }
 }
@@ -105,51 +98,4 @@ pub struct RestoredShooting {
     pub raw: Option<RememberedRaw>,
     /// Поправка экспозиции.
     pub exposure_bias: Option<ExposureBiasEv>,
-}
-
-/// Запомненный быстрый формат видео (`разрешение × FPS`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct RememberedVideoFormat {
-    /// Разрешение.
-    pub resolution: VideoResolution,
-    /// Частота кадров.
-    pub fps: VideoFps,
-}
-
-/// Запомненный быстрый цвет видео (`профиль × View Assist`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct RememberedVideoColor {
-    /// Цветовой профиль.
-    pub color: VideoColorProfile,
-    /// Режим предпросмотра для LOG.
-    pub view_assist: ViewAssistMode,
-}
-
-/// Текущее состояние видеоэкрана, которое МОЖЕТ запомниться по видео-тумблерам [`PreserveSettings`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct VideoShootingMemory {
-    /// Выбранный на верхней плашке формат.
-    pub format: RememberedVideoFormat,
-    /// Выбранный на плашке цвет / LOG View Assist.
-    pub color: RememberedVideoColor,
-    /// Режим стабилизации.
-    pub stabilization: StabilizationMode,
-    /// Профиль аудиосистемы.
-    pub audio_pipeline: AudioPipelineMode,
-}
-
-/// Что вернуть в видеоэкран при запуске: `None` — поле не сохранялось, берётся значение из `VideoSettings`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct RestoredVideoShooting {
-    /// Формат видео.
-    pub format: Option<RememberedVideoFormat>,
-    /// Цвет видео.
-    pub color: Option<RememberedVideoColor>,
-    /// Режим стабилизации.
-    pub stabilization: Option<StabilizationMode>,
-    /// Профиль аудиосистемы.
-    pub audio_pipeline: Option<AudioPipelineMode>,
 }

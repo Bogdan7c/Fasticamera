@@ -42,6 +42,47 @@ use crate::sensor_modes::{NativeModeSupport, SensorModeAvailability};
 use crate::stream_passport::valid_area;
 use crate::vendor::{FrameDurationOverrideSupport, VendorCapabilities};
 
+/// Насколько выбранный рычаг точно держит запрошенную частоту. Нужен затем, чтобы откат на более широкий диапазон
+/// AE не был тихим (инвариант «никаких молчаливых откатов»): каждый исход, кроме точного, считается в
+/// [`crate::diagnostics::BackendDiagnostics`] и пишется в журнал.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AeRangeFit {
+    /// Камера объявила точный `[fps, fps]` (или частоту держит вендорский рычаг / родной режим сенсора с точным
+    /// диапазоном): AE не плавает, кадры идут ровно с запрошенной частотой.
+    ExactRange,
+    /// Точного `[fps, fps]` камера не объявила: взят самый узкий объемлющий диапазон (например `[15, 30]` для
+    /// 24 к/с). AE вправе уводить частоту внутри него — `Dual-Cam` и ровное удвоение кадров это ломает.
+    EnclosingFallback {
+        /// Взятый вместо точного диапазон.
+        range: FpsRange,
+    },
+    /// Ни точного, ни объемлющего диапазона нет: частоту выбирает HAL ([`FrameRateMechanism::HalDefault`]).
+    NoRangeAdvertised,
+    /// Частоту задаёт вендорский рычаг длительности кадра, диапазон AE не ставится.
+    NotAeBased,
+}
+
+/// Результат планирования частоты: рычаг и то, насколько точно он держит запрошенную частоту.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameRatePlan {
+    /// Рычаг частоты для сессии и повторяющегося запроса.
+    pub mechanism: FrameRateMechanism,
+    /// Точность рычага (см. [`AeRangeFit`]).
+    pub ae_fit: AeRangeFit,
+}
+
+impl FrameRatePlan {
+    /// Рычаг — точный публичный диапазон AE `[fps, fps]`.
+    fn exact_ae_range(fps: u32) -> Self {
+        Self {
+            mechanism: FrameRateMechanism::PublicAeTargetRange {
+                range: FpsRange { min: fps, max: fps },
+            },
+            ae_fit: AeRangeFit::ExactRange,
+        }
+    }
+}
+
 /// Выбирает рычаг частоты или объясняет, почему режим недостижим.
 pub fn plan_frame_rate(
     stream: &ResolvedStream,
@@ -49,7 +90,7 @@ pub fn plan_frame_rate(
     vendor: &VendorCapabilities,
     sensor_modes: &SensorModeAvailability,
     config: &AndroidCameraConfig,
-) -> Result<FrameRateMechanism, UnsupportedStream> {
+) -> Result<FrameRatePlan, UnsupportedStream> {
     let requested = stream.frame_rate;
     let fps = requested.frames_per_second();
     let not_achievable = UnsupportedStream::FrameRateNotAchievable { requested };
@@ -63,10 +104,16 @@ pub fn plan_frame_rate(
         })?;
 
     if within_public_ceiling(option.min_frame_duration.as_nanos(), requested) {
-        return Ok(public_range_for(&capabilities.ae_fps_ranges, fps)
-            .map_or(FrameRateMechanism::HalDefault, |range| {
-                FrameRateMechanism::PublicAeTargetRange { range }
-            }));
+        return Ok(match public_range_for(&capabilities.ae_fps_ranges, fps) {
+            Some((range, ae_fit)) => FrameRatePlan {
+                mechanism: FrameRateMechanism::PublicAeTargetRange { range },
+                ae_fit,
+            },
+            None => FrameRatePlan {
+                mechanism: FrameRateMechanism::HalDefault,
+                ae_fit: AeRangeFit::NoRangeAdvertised,
+            },
+        });
     }
 
     match stream.readout {
@@ -79,8 +126,11 @@ pub fn plan_frame_rate(
             ae_range_on_native_mode(readout_area.size, requested, sensor_modes, config).ok_or(not_achievable)
         }
         ReadoutAspect::FourByThree => match vendor.frame_duration_override_support() {
-            FrameDurationOverrideSupport::Available => Ok(FrameRateMechanism::VendorSensorFrameDurationOverride {
-                frame_duration: requested.frame_duration(),
+            FrameDurationOverrideSupport::Available => Ok(FrameRatePlan {
+                mechanism: FrameRateMechanism::VendorSensorFrameDurationOverride {
+                    frame_duration: requested.frame_duration(),
+                },
+                ae_fit: AeRangeFit::NotAeBased,
             }),
             FrameDurationOverrideSupport::TagsMissing => Err(not_achievable),
             FrameDurationOverrideSupport::NotAllowedForCamera => {
@@ -110,14 +160,21 @@ fn within_public_ceiling(min_frame_duration_nanos: u64, requested: TargetFrameRa
     min_frame_duration_nanos <= target_nanos.saturating_add(FRAME_DURATION_TOLERANCE_NANOS)
 }
 
-/// Лучший объявленный диапазон AE для частоты: сначала точный `[fps, fps]`, затем самый узкий
-/// из объемлющих (при равной ширине — с большим нижним краем).
-fn public_range_for(ranges: &[FpsRange], fps: u32) -> Option<FpsRange> {
-    ranges
+/// Лучший объявленный диапазон AE для частоты: сначала точный `[fps, fps]`, затем самый узкий из объемлющих (при
+/// равной ширине — с большим нижним краем). Вместе с диапазоном возвращается, который из двух случаев сработал:
+/// «объемлющий вместо точного» — это откат, и вызывающий обязан его посчитать ([`AeRangeFit`]).
+fn public_range_for(ranges: &[FpsRange], fps: u32) -> Option<(FpsRange, AeRangeFit)> {
+    let range = ranges
         .iter()
         .copied()
         .filter(|range| range.min <= fps && fps <= range.max)
-        .min_by_key(|range| (range.max - range.min, std::cmp::Reverse(range.min)))
+        .min_by_key(|range| (range.max - range.min, std::cmp::Reverse(range.min)))?;
+    let fit = if range.min == fps && range.max == fps {
+        AeRangeFit::ExactRange
+    } else {
+        AeRangeFit::EnclosingFallback { range }
+    };
+    Some((range, fit))
 }
 
 /// Публичный диапазон `[fps, fps]` выше публичного потолка: только если частота не выше настроенного
@@ -127,15 +184,13 @@ fn ae_range_on_native_mode(
     requested: TargetFrameRate,
     sensor_modes: &SensorModeAvailability,
     config: &AndroidCameraConfig,
-) -> Option<FrameRateMechanism> {
+) -> Option<FrameRatePlan> {
     let fps = requested.frames_per_second();
     if fps > config.max_public_range_frame_rate {
         return None;
     }
     match sensor_modes.native_mode_support(readout_size, requested) {
-        NativeModeSupport::Offered => Some(FrameRateMechanism::PublicAeTargetRange {
-            range: FpsRange { min: fps, max: fps },
-        }),
+        NativeModeSupport::Offered => Some(FrameRatePlan::exact_ae_range(fps)),
         NativeModeSupport::NotOffered => None,
     }
 }

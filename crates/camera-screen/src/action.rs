@@ -18,6 +18,7 @@ use look_contract::{
 use scope_contract::{
     CieDiagram, HistogramMode, ScopeIntent, ScopeKind, ScopeLabelsState, VectorscopeAxes, VectorscopeZoom,
 };
+use shell_contract::saf_storage::{SafPickRequestId, SafPickResult};
 use shell_contract::text_input::{TextInputResult, TextRequestId};
 
 use crate::calibration::ControlViewKind;
@@ -41,10 +42,6 @@ pub enum KeyPhase {
 
 /// Действие над экраном. С сессии 13 не `Copy`: факты камеры несут общий каталог зума (`Arc`).
 #[derive(Debug, Clone, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "содержит `CameraFacts` ради плоской передачи без дополнительной аллокации на каждый кадр; упаковывать в `Box` нецелесообразно из-за массового pattern-matching"
-)]
 pub enum ScreenAction {
     /// Тап по видоискателю (фону): точка в pt. При открытой панели закрывает её.
     ViewfinderTapped { point: Point, at: MonotonicNanos },
@@ -126,8 +123,9 @@ pub enum ScreenAction {
     ZoomPinchEnded { at: MonotonicNanos },
     /// Кнопка переворота: фронтальная ↔ задняя камера.
     FlipCameraRequested { at: MonotonicNanos },
-    /// Включить или выключить одновременную запись `Dual-Cam`.
-    DualCamToggled(bool),
+    /// Включить или выключить одновременную запись `Dual-Cam` (кнопка верхней панели VIDEO; пункт меню
+    /// инструментов ведёт в тот же обработчик).
+    DualCamToggled(video_contract::DualCamToggle),
     /// Началось перетаскивание карточки `Dual-Cam` PiP.
     PipDragBegan { point: Point, at: MonotonicNanos },
     /// Сдвиг карточки `Dual-Cam` PiP за пальцем (в pt поверхности).
@@ -295,10 +293,33 @@ pub enum ScreenAction {
     SettingChangeRequested(settings_contract::SettingChange),
     /// «‹» в шапке страницы: на уровень выше, с главной — к камере.
     SettingsBackRequested,
+    /// Тап по интерактивному значению слайдера в настройках: открыть системную клавиатуру.
+    SettingsSliderKeyboardRequested(crate::settings_page::SliderTarget),
+    /// Строка в `Settings → Video` просит открыть системный Android SAF-пикер папки / USB OTG.
+    SafPickerRequested(crate::settings_page::SafPickerTarget),
+    /// Приложение поставило запрос SAF-пикера в очередь и выдало ему монотонный номер.
+    SafDirectoryRequestIssued {
+        id: SafPickRequestId,
+        target: crate::settings_page::SafPickerTarget,
+    },
+    /// Запрос SAF-пикера не удалось отправить на платформу (нет Activity / очередь полна).
+    SafDirectoryRequestNotSent,
+    /// Результат выбора каталога из Android SAF-пикера (`Selected / Cancelled / Unavailable`).
+    SafDirectoryPicked(SafPickResult),
 
     // ----- Режим VIDEO, QuickTake и пресеты выдержки (сессия 10). -----
-    /// Новый снимок состояния видеорекордера и остатка памяти.
+    /// Снимок фактов видео без номера и водяного знака: верится целиком. Только для стендов и golden-кадров без
+    /// службы видеозаписи; продукт шлёт [`ScreenAction::VideoRecorderUpdated`].
     VideoFactsChanged(crate::video::VideoFacts),
+    /// Порция обновлений службы видеозаписи за кадр: события по порядку (исходы команд, концы записи) и свежий
+    /// снимок с водяным знаком команд.
+    VideoRecorderUpdated(crate::video::VideoRecorderUpdate),
+    /// Исполнитель поставил видеокоманду в очередь (номер) или не смог (причина). Приходит в том же кадре, что
+    /// эффект `Effect::Video`, в порядке эффектов.
+    VideoCommandSubmitted {
+        kind: crate::video::VideoCommandKind,
+        submission: crate::video::VideoCommandSubmission,
+    },
     /// Тап по верхней плашке формата видео (`4K · 60 · LOG`): открыть или закрыть поповер.
     VideoFormatPillTapped,
     /// Выбор разрешения в верхнем поповере формата.
@@ -325,4 +346,11 @@ pub enum ScreenAction {
     QuickTakeCancelled,
     /// Обновление флагов видео-помощников (`VA6`: MF / Zebra / Peaking).
     VideoAssistantOverlaysChanged(video_contract::VideoAssistantFlags),
+    /// Факты стабилизатора для индикатора уровня в VIDEO Horizon (покадровые или при изменении). `None` — фактов
+    /// больше нет (рендер потерян, превью не взведено): дебаунс сбрасывается, линия пропадает. Вне
+    /// «VIDEO + Horizon» действие игнорируется. Момент `at` нужен для удержания дебаунса (часов в редьюсере нет).
+    VideoHorizonFactsChanged {
+        facts: Option<crate::level_horizon::VideoHorizonFacts>,
+        at: MonotonicNanos,
+    },
 }

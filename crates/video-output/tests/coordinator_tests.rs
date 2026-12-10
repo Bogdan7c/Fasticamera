@@ -159,6 +159,7 @@ impl ActiveVideoEncoder for FakeActiveEncoder {
             encoded_video_frames: 180,
             encoded_audio_frames: 140,
             container_finalized: true,
+            video_pts_forced_steps: 0,
         })
     }
 

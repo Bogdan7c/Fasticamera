@@ -82,6 +82,36 @@ impl ValidationReportPart {
     }
 }
 
+/// Итог строгой проверки validation для `debug`-прогона: нулевые ошибки И предупреждения.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StrictValidationVerdict {
+    /// validation выключена (`release`): нули ничего не доказывают, проверка НЕ применима и не «проходит молча».
+    NotApplicable,
+    /// validation включена, ошибок и предупреждений нет.
+    Clean,
+    /// validation включена и нашла проблемы: текст нарушения.
+    Violated(String),
+}
+
+impl ValidationReportPart {
+    /// Строгое правило `debug`-прогона: `VVL = 0/0` — ноль ошибок И ноль предупреждений.
+    ///
+    /// Отличие от [`Self::violation`]: предупреждения тоже нарушение, а выключенная validation возвращает явный
+    /// [`StrictValidationVerdict::NotApplicable`] — прогон `release` обязан сказать «не применимо», а не пройти молча.
+    pub fn strict_verdict(&self) -> StrictValidationVerdict {
+        if self.mode != ValidationState::Enabled {
+            return StrictValidationVerdict::NotApplicable;
+        }
+        if self.errors != 0 || self.warnings != 0 {
+            return StrictValidationVerdict::Violated(format!(
+                "validation: ошибок {}, предупреждений {} (ожидалось 0/0)",
+                self.errors, self.warnings
+            ));
+        }
+        StrictValidationVerdict::Clean
+    }
+}
+
 /// Параметры цепочки показа в отчёте.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DisplayReportPart {
@@ -121,6 +151,36 @@ mod tests {
         assert_eq!(median(&[ms(30), ms(10), ms(20)]), Some(ms(20)));
         assert_eq!(median(&[ms(40), ms(10), ms(20), ms(30)]), Some(ms(25)));
         assert_eq!(median(&[]), None);
+    }
+
+    #[test]
+    fn strict_verdict_counts_warnings_and_reports_release_as_not_applicable() {
+        let clean = ValidationReportPart {
+            mode: ValidationState::Enabled,
+            errors: 0,
+            warnings: 0,
+            known_deviations: Default::default(),
+        };
+        assert_eq!(clean.strict_verdict(), StrictValidationVerdict::Clean);
+        let warned = ValidationReportPart {
+            warnings: 3,
+            ..clean.clone()
+        };
+        assert!(matches!(
+            warned.strict_verdict(),
+            StrictValidationVerdict::Violated(text) if text.contains("предупреждений 3")
+        ));
+        let errored = ValidationReportPart {
+            errors: 1,
+            ..clean.clone()
+        };
+        assert!(matches!(errored.strict_verdict(), StrictValidationVerdict::Violated(_)));
+        let release = ValidationReportPart {
+            mode: ValidationState::Disabled,
+            warnings: 9,
+            ..clean
+        };
+        assert_eq!(release.strict_verdict(), StrictValidationVerdict::NotApplicable);
     }
 
     #[test]

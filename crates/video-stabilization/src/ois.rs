@@ -26,7 +26,74 @@ const OIS_MAX_STROKE_RAD: f64 = 0.0115;
 const OIS_SPRING_TAU_S: f64 = 0.35;
 
 /// Коэффициент остаточного пропускания ВЧ-дрожи (7 % — по замерам 93 % гашения на CPH2447).
-pub(crate) const OIS_HIGH_FREQ_PASSTHROUGH: f64 = 0.07;
+const OIS_HIGH_FREQ_PASSTHROUGH: f64 = 0.07;
+
+/// Снимок смоделированного положения линзы OIS в момент центра кадра.
+///
+/// Положение выражено углом поворота корпуса, который линза сейчас компенсирует, по осям камеры
+/// `(x, y)` (pitch, yaw), в радианах: `0` — линза в центре, `±`[`OIS_MAX_STROKE_RAD`] — на упоре.
+///
+/// Снимок нужен построчной модели rolling shutter: сколько движения корпуса дойдёт до картинки за время
+/// чтения кадра, зависит от того, есть ли у линзы ход в эту сторону. Линза в центре гасит мелкую дрожь
+/// (до картинки доходит ~7 %), линза на упоре в сторону движения не гасит ничего (доходит 100 %).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OisLensState {
+    offset_rad: [f64; 2],
+}
+
+impl OisLensState {
+    /// Линза в центре (начальное состояние и состояние после сброса модели).
+    pub const CENTERED: Self = Self { offset_rad: [0.0, 0.0] };
+
+    /// Состояние с заданным смещением линзы по `(pitch, yaw)`; значения зажимаются ходом линзы.
+    #[must_use]
+    pub fn from_offset_rad(offset_rad: [f64; 2]) -> Self {
+        Self {
+            offset_rad: offset_rad.map(|axis| axis.clamp(-OIS_MAX_STROKE_RAD, OIS_MAX_STROKE_RAD)),
+        }
+    }
+
+    /// Смещение линзы по `(pitch, yaw)`, радианы.
+    #[must_use]
+    pub const fn offset_rad(self) -> [f64; 2] {
+        self.offset_rad
+    }
+
+    /// Поворот **изображения на сенсоре** по `(pitch, yaw)` между центром кадра и моментом, отстоящим от
+    /// него на `elapsed_s` секунд (отрицательное — раньше центра), если корпус за это время повернулся на
+    /// `body_rotation_xy` радиан.
+    ///
+    /// `Δθ_изображения = Δθ_корпуса − (L(t) − L_центр)`: линза забирает на себя часть поворота корпуса,
+    /// до картинки доходит остаток. `L(t)` считает та же пружинная модель, что ведёт линзу между кадрами
+    /// ([`lens_offset_after`]), поэтому построчная поправка и покадровый шаг согласованы.
+    #[must_use]
+    pub fn image_rotation_xy(self, body_rotation_xy: [f64; 2], elapsed_s: f64) -> [f64; 2] {
+        std::array::from_fn(|axis| {
+            let offset_at_center = self.offset_rad[axis];
+            let offset_at_moment = lens_offset_after(offset_at_center, body_rotation_xy[axis], elapsed_s);
+            body_rotation_xy[axis] - (offset_at_moment - offset_at_center)
+        })
+    }
+}
+
+/// Пружинная модель линзы по одной оси: смещение линзы через `elapsed_s` секунд после момента, когда оно
+/// равнялось `offset_rad`, если корпус за это время повернулся на `body_rotation_rad`.
+///
+/// Вперёд по времени (`elapsed_s ≥ 0`): `L' = clamp(L · e^(−Δt/τ) + (1 − p) · Δθ, ±S)` — линза возвращается
+/// к центру с постоянной времени `τ` = [`OIS_SPRING_TAU_S`], забирает долю `1 − p` поворота корпуса
+/// (`p` = [`OIS_HIGH_FREQ_PASSTHROUGH`]) и упирается в ход `S` = [`OIS_MAX_STROKE_RAD`].
+///
+/// Назад по времени (`elapsed_s < 0`, строки кадра до его центра) — то же уравнение, решённое
+/// относительно более раннего смещения: `L' = clamp((L + (1 − p) · Δθ) · e^(|Δt|/τ), ±S)`.
+fn lens_offset_after(offset_rad: f64, body_rotation_rad: f64, elapsed_s: f64) -> f64 {
+    let absorbed = (1.0 - OIS_HIGH_FREQ_PASSTHROUGH) * body_rotation_rad;
+    let unclamped = if elapsed_s >= 0.0 {
+        offset_rad * (-elapsed_s / OIS_SPRING_TAU_S).exp() + absorbed
+    } else {
+        (offset_rad + absorbed) * (-elapsed_s / OIS_SPRING_TAU_S).exp()
+    };
+    unclamped.clamp(-OIS_MAX_STROKE_RAD, OIS_MAX_STROKE_RAD)
+}
 
 /// Модель разделения движения корпуса (гироскоп) и движения картинки (с учётом OIS).
 #[derive(Debug, Clone)]
@@ -101,16 +168,12 @@ impl OisHybridModel {
                 // гашения ВЧ-движения, зажатая ходом линзы `±OIS_MAX_STROKE_RAD`.
                 // Когда корпус останавливается, возврат линзы к центру даёт положительную поправку
                 // без накопления постоянного дрейфа.
-                let decay = (-dt_s / OIS_SPRING_TAU_S).exp();
                 let mut effective_xy = [0.0_f64; 2];
                 for axis in 0..2 {
                     let prev_offset = self.estimated_lens_offset_rad[axis];
-                    let decayed = prev_offset * decay;
-                    let absorbed_budget = (1.0 - OIS_HIGH_FREQ_PASSTHROUGH) * gyro_vec[axis];
-                    let next_offset = (decayed + absorbed_budget).clamp(-OIS_MAX_STROKE_RAD, OIS_MAX_STROKE_RAD);
-                    let actually_absorbed = next_offset - prev_offset;
+                    let next_offset = lens_offset_after(prev_offset, gyro_vec[axis], dt_s);
                     self.estimated_lens_offset_rad[axis] = next_offset;
-                    effective_xy[axis] = gyro_vec[axis] - actually_absorbed;
+                    effective_xy[axis] = gyro_vec[axis] - (next_offset - prev_offset);
                 }
 
                 UnitQuat::from_rotation_vector([effective_xy[0], effective_xy[1], gyro_vec[2]])
@@ -121,6 +184,14 @@ impl OisHybridModel {
     /// Текущая оценка смещения линзы OIS по `(pitch, yaw)` в радианах (для диагностики и тестов).
     pub const fn estimated_lens_offset_rad(&self) -> [f64; 2] {
         self.estimated_lens_offset_rad
+    }
+
+    /// Снимок положения линзы на момент последнего обработанного кадра — вход построчной модели
+    /// rolling shutter ([`crate::warp_grid::RollingShutterLensModel::Stabilized`]).
+    pub const fn lens_state(&self) -> OisLensState {
+        OisLensState {
+            offset_rad: self.estimated_lens_offset_rad,
+        }
     }
 }
 
@@ -264,6 +335,75 @@ mod tests {
             model.estimated_lens_offset_rad()[1].abs() < 0.05_f64.to_radians(),
             "линза должна вернуться в центр после остановки: {}°",
             model.estimated_lens_offset_rad()[1].to_degrees()
+        );
+    }
+
+    #[test]
+    fn spring_step_matches_reference_formula_for_free_and_saturated_lens() {
+        // Эталон — исходная покадровая формула модели: L' = clamp(L·e^(−dt/τ) + 0.93·Δθ, ±0.0115),
+        // Δθ_image = Δθ − (L' − L). Общая с rolling shutter функция не должна менять покадровый шаг.
+        let geom = test_geometry();
+        let mut model = OisHybridModel::new();
+        let dt_ns = 16_666_667_i64;
+        let decay = (-(dt_ns as f64) / 1e9 / 0.35_f64).exp();
+        let steps = [0.004, 0.006, 0.009, -0.002, 0.0, -0.02];
+        let mut lens = 0.0_f64;
+        // Первый вызов модели берёт шаг времени по умолчанию 1/60 с — тот же, что и между кадрами теста.
+        for (index, step) in steps.into_iter().enumerate() {
+            let next = (lens * decay + 0.93 * step).clamp(-0.0115, 0.0115);
+            let expected_image = step - (next - lens);
+            lens = next;
+            let effective = model.effective_camera_step(
+                OisCompensationMode::HybridWithOis,
+                (index as i64 + 1) * dt_ns,
+                UnitQuat::from_rotation_vector([step, 0.0, 0.0]),
+                &geom,
+                None,
+            );
+            let image = effective.to_rotation_vector()[0];
+            assert!(
+                (image - expected_image).abs() < 1e-7,
+                "шаг {index}: картинка {image}, эталон {expected_image}"
+            );
+            assert!((model.lens_state().offset_rad()[0] - lens).abs() < 1e-7);
+        }
+    }
+
+    #[test]
+    fn lens_state_passes_motion_fully_only_when_the_stroke_is_exhausted() {
+        let readout_half_s = 0.007;
+        let body = 0.007; // 1 рад/с за половину чтения кадра
+
+        // Линза в центре: до картинки доходит ~7 % поворота корпуса по обеим осям.
+        let centered = OisLensState::CENTERED.image_rotation_xy([body, -body], readout_half_s);
+        assert!(
+            (centered[0] / body - 0.07).abs() < 0.01,
+            "центр: {}",
+            centered[0] / body
+        );
+        assert!((centered[1] / -body - 0.07).abs() < 0.01);
+
+        // Линза на упоре +x: дальнейший поворот в ту же сторону линза не гасит — доходит почти всё,
+        // а поворот обратно (и по свободной оси y) гасится как обычно.
+        let stroke = OisLensState::from_offset_rad([1.0, 0.0]).offset_rad()[0];
+        assert!((stroke - 0.0115).abs() < 1e-12, "смещение зажато ходом линзы");
+        let saturated = OisLensState::from_offset_rad([stroke, 0.0]);
+        let pushed_further = saturated.image_rotation_xy([body, body], readout_half_s);
+        assert!(
+            pushed_further[0] / body > 0.95,
+            "упор: дошло {}",
+            pushed_further[0] / body
+        );
+        assert!(
+            (pushed_further[1] / body - 0.07).abs() < 0.01,
+            "свободная ось y гасится"
+        );
+        let pulled_back = saturated.image_rotation_xy([-body, 0.0], readout_half_s);
+        // Обратный ход: 7 % поворота корпуса плюс небольшой возврат линзы пружиной к центру.
+        assert!(
+            pulled_back[0].abs() < 0.15 * body,
+            "обратный ход гасится: {}",
+            pulled_back[0] / body
         );
     }
 }

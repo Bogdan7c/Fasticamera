@@ -411,7 +411,7 @@ pub fn assert_image_color(backend: &VulkanDisplayBackend, expected: [f32; 3], wh
 // ---- стенд «один сюжет, много кадров» ----
 
 /// Шаг меток сенсора между кадрами стенда (60 к/с).
-const FRAME_STEP_NANOS: i64 = 16_666_667;
+pub const FRAME_STEP_NANOS: i64 = 16_666_667;
 
 /// Подключён ли к стенду наш AE.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -534,6 +534,14 @@ impl ViewfinderBench {
     }
 
     /// Предлагает следующий кадр сюжета и ждёт, пока он дойдёт до изображения видоискателя.
+    /// Отдаёт кодеру картинки уже завершённых шагов (см. [`flush_encoder_presents`]).
+    pub fn flush_encoder_presents(&mut self) {
+        flush_encoder_presents(
+            &mut self.backend,
+            frame_timestamp(usize::try_from(self.shown_frames).unwrap_or(0)),
+        );
+    }
+
     pub fn show_next_frame(&mut self) {
         let index = usize::try_from(self.shown_frames).expect("номер кадра");
         let sequence = i64::try_from(self.shown_frames).expect("номер кадра") + 1;
@@ -567,6 +575,14 @@ impl ViewfinderBench {
 }
 
 /// Метка сенсора кадра номер `index` стенда.
-fn frame_timestamp(index: usize) -> i64 {
+pub fn frame_timestamp(index: usize) -> i64 {
     GRAY_TS + FRAME_STEP_NANOS * i64::try_from(index).expect("номер кадра")
+}
+
+/// Дожидается, пока GPU закончит всё отправленное, и отдаёт кодеру картинки завершённых шагов. Картинка шага
+/// уходит в кодер не сразу после сабмита, а на ближайшем пробуждении после его завершения (показ не блокирует
+/// поток рендера), поэтому проверка «что записано кодеру этим тиком» сначала вызывает этот помощник.
+pub fn flush_encoder_presents(backend: &mut render_loop::vulkan_backend::VulkanDisplayBackend, now_ns: i64) {
+    backend.context().wait_idle().expect("GPU простаивает");
+    backend.run_video_steps(shell_contract::clock::MonotonicNanos::from_nanos(now_ns));
 }

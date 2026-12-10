@@ -567,7 +567,7 @@ impl Stage {
         // Завеса перехода между камерами — первой над кадром: сетка и уровень лежат поверх размытия.
         veil.draw(ctx, &mut layers)?;
         GridOverlayWidget::draw(ctx, &mut layers)?;
-        LevelIndicatorWidget::draw(ctx, &mut layers)?;
+        LevelIndicatorWidget::draw(ctx, &mut layers, &mut self.texts)?;
         blink.draw(ctx, &mut layers)?;
         self.focus.draw(ctx, &mut layers)?;
         self.banner.draw(ctx, &mut layers, &mut self.texts)?;

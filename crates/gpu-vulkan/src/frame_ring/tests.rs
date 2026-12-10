@@ -139,3 +139,26 @@ fn empty_submit_signals_slot_fence_and_advances_ring() {
         context.validation_report()
     );
 }
+
+#[test]
+fn idle_poll_answers_without_waiting_for_a_busy_or_an_idle_ring() {
+    let Some(context) = gpu_context_or_skip() else { return };
+    let ring = FrameRing::new(&context, frames(2), 2).unwrap();
+    // Свежее кольцо: все fence сигнальные.
+    assert!(ring.is_idle().unwrap(), "кольцо без работы простаивает");
+    // Слот в полёте (fence сброшен и никогда не сигналится): опрос отвечает «нет» сразу, а не после таймаута.
+    // SAFETY: fence принадлежит устройству и не используется GPU.
+    unsafe {
+        context
+            .device()
+            .reset_fences(&[ring.slots[0].in_flight.handle()])
+            .unwrap()
+    };
+    let started = Instant::now();
+    assert!(!ring.is_idle().unwrap(), "слот в полёте: кольцо не простаивает");
+    assert!(
+        started.elapsed() < Duration::from_millis(20),
+        "опрос не ждёт: {:?}",
+        started.elapsed()
+    );
+}

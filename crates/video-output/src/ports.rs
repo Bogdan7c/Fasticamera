@@ -79,6 +79,8 @@ pub struct EncoderFinishStats {
     pub encoded_audio_frames: u64,
     /// Записан ли атом `moov` / корректно закрыт контейнер.
     pub container_finalized: bool,
+    /// Сколько меток видеосэмплов пришлось сдвинуть ради строгого роста (`0` — кодер выдал чистую шкалу).
+    pub video_pts_forced_steps: u64,
 }
 
 /// Ошибка порта видеокодера.

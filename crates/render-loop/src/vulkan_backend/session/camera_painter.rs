@@ -13,6 +13,19 @@ use crate::vulkan_backend::camera::{
 use crate::vulkan_backend::config::VulkanBackendConfig;
 
 use super::CameraAttach;
+use crate::vulkan_backend::camera::video_path::memory::{RememberedCommand, VideoPathMemory};
+use crate::vulkan_backend::camera::video_path::step_ring::SlotPlan;
+
+/// Заново применяет память видеопути к новой сессии показа (отказ взвода — в лог: экран живёт без видеопути).
+fn restore_video_path(session: &mut CameraSession, pipelines: &mut CameraPipelines, memory: VideoPathMemory) {
+    let _applied = session.set_video_view_assist(pipelines, memory.view_assist());
+    if let Some(spec) = memory.armed() {
+        let outcome = session.arm_fresh_video_path(pipelines, spec);
+        if outcome != crate::viewfinder::VideoProbeCommandOutcome::Applied {
+            tracing::warn!(target: "fasticamera::render::video_path", ?outcome, "взвод видеопути не восстановлен после пересоздания");
+        }
+    }
+}
 
 /// Рисовальщик камеры: объекты GPU под формат цели и сессия показа. При отказе статистика
 /// видоискателя возвращается владельцу (`camera.stats`), а цель уничтожит вызывающий.
@@ -25,9 +38,15 @@ pub(super) fn create_camera_painter(
     let mut denoise_runtime = camera.denoise_runtime;
     denoise_runtime.policy_config = config.viewfinder.denoise.policy_thresholds;
     let active_warp_slot = denoise_runtime.active_warp_slot.clone();
+    // Слоты ресурсов проходов: кольцо показа + шаги видео (D1), чтобы шаг не делил ресурсы со слотом показа.
+    let slot_plan = SlotPlan::for_display(info.frames_in_flight);
+    let pass_slots = gpu_vulkan::swapchain::DisplayTargetInfo {
+        frames_in_flight: slot_plan.total(),
+        ..*info
+    };
     let mut pipelines = CameraPipelines::new(
         context,
-        info,
+        &pass_slots,
         &config.viewfinder.isp,
         camera.settings.mosaic_path,
         denoise_runtime,
@@ -70,13 +89,15 @@ pub(super) fn create_camera_painter(
             statistics_every_n_frames: config.viewfinder.auto_exposure.statistics_every_n_frames,
             headroom: HeadroomBenchParts {
                 config: config.viewfinder.headroom_bench,
-                frame_slots: info.frames_in_flight,
+                frame_slots: slot_plan.total(),
                 mode: headroom_mode,
             },
             tone: config.viewfinder.tone,
             look_model: Arc::new(config.viewfinder.look_model.clone()),
             continuity: config.viewfinder.continuity,
             unchanged_frame: config.unchanged_frame,
+            slot_plan,
+            display_facts: (info.display_color_space, info.logical_extent),
         },
     )
     .map_err(|failure| {
@@ -88,6 +109,8 @@ pub(super) fn create_camera_painter(
         })
     })?;
     session.attach_active_warp_slot(active_warp_slot);
+    // Взвод и `View Assist` переживают пересоздание рисовальщика: новая сессия получает их заново.
+    restore_video_path(&mut session, &mut pipelines, camera.feed.video_memory);
     Ok(Painter::Camera {
         pipelines: Box::new(pipelines),
         session: Box::new(session),
@@ -95,75 +118,100 @@ pub(super) fn create_camera_painter(
 }
 
 impl super::AttachedDisplay {
-    /// Подключает или отсоединяет приёмник видеопробы 06a у текущей сессии камеры.
+    /// Применяет команду видеопути к текущей сессии камеры и обновляет память взвода (`View Assist`, спецификация),
+    /// которая переживает пересоздание рисовальщика.
     pub(in crate::vulkan_backend) fn apply_video_probe_command(
         &mut self,
         mode: crate::vulkan_backend::PresentationMode,
         command: crate::viewfinder::VideoProbeCommand,
+        memory: &mut VideoPathMemory,
     ) -> crate::viewfinder::VideoProbeCommandOutcome {
+        use crate::viewfinder::VideoProbeCommand;
+        let remembered = match &command {
+            VideoProbeCommand::Arm(spec) => RememberedCommand::Arm(*spec),
+            VideoProbeCommand::Disarm => RememberedCommand::Disarm,
+            VideoProbeCommand::SetViewAssist(view) => RememberedCommand::ViewAssist(*view),
+            VideoProbeCommand::SetLiveOrientation(orientation) => RememberedCommand::LiveOrientation(*orientation),
+            other => RememberedCommand::Other(other.kind()),
+        };
         let Some(chain) = self.chain.as_mut() else {
             return command.reject_without_display("цепочка показа уже освобождена");
         };
         let super::Painter::Camera { pipelines, session } = &mut chain.painter else {
             return command.unsupported();
         };
-        match command {
-            crate::viewfinder::VideoProbeCommand::Attach(request) => {
+        // Нечитаемые часы — это `None`, а не «нулевое время»: ноль превратил бы срок хвоста стопа в мгновенный
+        // таймаут. Команды, которым время нужно, обрабатывают отсутствие явно (см. `CameraSession`).
+        let now = super::read_monotonic_clock();
+        let outcome = match command {
+            VideoProbeCommand::Arm(spec) => session.arm_video_path(&chain.target, pipelines, spec),
+            VideoProbeCommand::Disarm => session.disarm_video_path(now),
+            VideoProbeCommand::AttachEncoder(request) => {
+                let spec = match session.check_encoder_request(&request) {
+                    Ok(spec) => spec,
+                    Err(outcome) => return outcome,
+                };
                 let (presentation, held_surface) = mode.wrap_window(request.surface);
-                let frame_slots = session.video_probe_frame_slots();
                 match crate::vulkan_backend::camera::VulkanVideoEncoderSink::attach(
                     &self.context,
                     presentation,
                     held_surface,
-                    request.extent,
-                    request.color_mode,
-                    frame_slots,
+                    spec.target_extent,
+                    spec.color_mode,
+                    session.video_encoder_lanes(),
                 ) {
-                    Ok(sink) => session.attach_video_probe_sink(
-                        pipelines,
-                        sink,
-                        request.chain_mode,
-                        request.fps,
-                        request.stab_margin_cells,
-                        request.stabilization,
-                    ),
+                    Ok(sink) => {
+                        session.attach_video_encoder(pipelines, sink, request.starts_at, request.file_orientation)
+                    }
                     Err(outcome) => outcome,
                 }
             }
-            crate::viewfinder::VideoProbeCommand::Detach => session.detach_video_probe(&mut chain.target, pipelines),
-            crate::viewfinder::VideoProbeCommand::Pause => session.pause_video_probe(),
-            crate::viewfinder::VideoProbeCommand::Resume { paused_offset_ns } => {
-                session.resume_video_probe(paused_offset_ns)
-            }
-            crate::viewfinder::VideoProbeCommand::SetViewAssist(mode) => session.set_video_view_assist(pipelines, mode),
-            crate::viewfinder::VideoProbeCommand::CaptureVideoStill(request) => {
-                session.capture_video_still(pipelines, request)
-            }
+            VideoProbeCommand::DetachEncoder { ends_at } => session.detach_video_encoder(ends_at, now),
+            VideoProbeCommand::Pause { at } => session.pause_video_encoder(at),
+            VideoProbeCommand::Resume { at, paused_offset } => session.resume_video_encoder(at, paused_offset),
+            VideoProbeCommand::SetViewAssist(view) => session.set_video_view_assist(pipelines, view),
+            VideoProbeCommand::SetLiveOrientation(orientation) => session.set_live_orientation(orientation),
+            VideoProbeCommand::CaptureVideoStill(request) => session.capture_video_still(pipelines, request),
+        };
+        memory.note(remembered, &outcome);
+        outcome
+    }
+
+    /// Реальные часы не прочитались на тике: шаги видео этого тика отложены (кадры ждут в очереди), сбой учтён.
+    pub(in crate::vulkan_backend) fn note_video_steps_clock_failure(&mut self) {
+        if let Some(chain) = self.chain.as_mut()
+            && let super::Painter::Camera { session, .. } = &mut chain.painter
+        {
+            session.note_video_clock_failure();
         }
     }
 
-    /// Подключает тестовый приёмник видеопробы поверх настоящего показа камеры.
-    #[cfg(feature = "test-support")]
-    pub(in crate::vulkan_backend) fn install_video_probe_sink_for_test(
-        &mut self,
-        sink: Box<dyn crate::vulkan_backend::camera::VideoProbeSinkBackend>,
-    ) -> crate::viewfinder::VideoProbeCommandOutcome {
-        self.install_video_probe_sink_with_chain_for_test(
-            sink,
-            crate::viewfinder::VideoProbeChainMode::LegacyViewfinderUpscale,
-            30,
-            (0, 0),
-        )
+    /// Нужны ли шаги видео без показа: путь взведён на живой сессии камеры.
+    pub(in crate::vulkan_backend) fn video_workload(&self) -> crate::viewfinder::VideoWorkload {
+        match self.chain.as_ref().map(|chain| &chain.painter) {
+            Some(super::Painter::Camera { session, .. }) => session.video_workload(),
+            _ => crate::viewfinder::VideoWorkload::Idle,
+        }
     }
 
-    /// Подключает тестовый приёмник видеопробы с явным выбором режима цепочки 16b / 06a.
+    /// Шаги видео взведённого пути (каждый кадр камеры — свой сабмит), независимо от тика показа. Тот же вызов
+    /// продвигает снятие взвода (`Disarm`) на один небольшой шаг: ничего не ждёт.
+    pub(in crate::vulkan_backend) fn run_video_steps(&mut self, now: shell_contract::clock::MonotonicNanos) {
+        if let Some(chain) = self.chain.as_mut()
+            && let super::Painter::Camera { pipelines, session } = &mut chain.painter
+        {
+            session.run_video_steps(pipelines, now);
+            session.progress_video_teardown(&chain.target, pipelines);
+        }
+    }
+
+    /// Подключает тестовый приёмник кодера к взведённому видеопути (ПК-стенд без `ANativeWindow`).
     #[cfg(feature = "test-support")]
-    pub(in crate::vulkan_backend) fn install_video_probe_sink_with_chain_for_test(
+    pub(in crate::vulkan_backend) fn attach_video_encoder_sink_for_test(
         &mut self,
         sink: Box<dyn crate::vulkan_backend::camera::VideoProbeSinkBackend>,
-        chain_mode: crate::viewfinder::VideoProbeChainMode,
-        fps: u32,
-        stab_margin_cells: (u32, u32),
+        starts_at: crate::viewfinder::RecordBoundary,
+        file_orientation: video_stabilization::VideoOrientationHint,
     ) -> crate::viewfinder::VideoProbeCommandOutcome {
         let Some(chain) = self.chain.as_mut() else {
             let _ = sink.detach();
@@ -175,7 +223,13 @@ impl super::AttachedDisplay {
             let _ = sink.detach();
             return crate::viewfinder::VideoProbeCommandOutcome::Unsupported;
         };
-        session.attach_video_probe_sink(pipelines, sink, chain_mode, fps, stab_margin_cells, None)
+        if session.armed_video_spec().is_none() {
+            let _ = sink.detach();
+            return crate::viewfinder::VideoProbeCommandOutcome::Rejected {
+                reason: "видеопуть не взведён: сначала Arm".to_owned(),
+            };
+        }
+        session.attach_video_encoder(pipelines, sink, starts_at, file_orientation)
     }
 
     /// Читает выход единого видео-ISP `16b` (`VideoOutputImage`) для тестовой проверки паритета.
@@ -192,13 +246,14 @@ impl super::AttachedDisplay {
 
 #[cfg(feature = "test-support")]
 impl crate::vulkan_backend::VulkanDisplayBackend {
-    /// Подключает подставной приёмник видеопробы с заданным режимом цепочки (`16b` / `06a`) на ПК-стенде.
-    pub fn install_video_probe_sink_with_chain_for_test(
+    /// Подключает подставной приёмник кодера к взведённому видеопути на ПК-стенде (вместо `AttachEncoder`,
+    /// которому нужна настоящая `Surface`). Граница старта — `starts_at`, ориентация файла — `file_orientation`
+    /// (ею замораживается «верх» стабилизатора).
+    pub fn attach_video_encoder_sink_for_test(
         &mut self,
         sink: Box<dyn crate::vulkan_backend::camera::VideoProbeSinkBackend>,
-        chain_mode: crate::viewfinder::VideoProbeChainMode,
-        fps: u32,
-        stab_margin_cells: (u32, u32),
+        starts_at: crate::viewfinder::RecordBoundary,
+        file_orientation: video_stabilization::VideoOrientationHint,
     ) -> crate::viewfinder::VideoProbeCommandOutcome {
         if self.camera_feed.is_none() {
             let _ = sink.detach();
@@ -210,7 +265,15 @@ impl crate::vulkan_backend::VulkanDisplayBackend {
                 reason: "surface показа не присоединена".to_owned(),
             };
         };
-        display.install_video_probe_sink_with_chain_for_test(sink, chain_mode, fps, stab_margin_cells)
+        display.attach_video_encoder_sink_for_test(sink, starts_at, file_orientation)
+    }
+
+    /// Режим `View Assist`, которым компонуется экран текущей surface (`None` — нет рисовальщика камеры).
+    pub fn screen_view_assist_for_test(&self) -> Option<crate::viewfinder::VideoViewAssistMode> {
+        match self.attached.as_ref()?.chain.as_ref().map(|chain| &chain.painter) {
+            Some(super::Painter::Camera { pipelines, .. }) => Some(pipelines.screen_view_assist()),
+            _ => None,
+        }
     }
 
     /// Читает выходную картинку единого видео-ISP (`VideoOutputImage`) на присоединённой surface.

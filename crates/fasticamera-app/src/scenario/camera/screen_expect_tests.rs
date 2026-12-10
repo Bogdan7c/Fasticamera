@@ -42,6 +42,11 @@ fn delta() -> ProbeDelta {
             },
             safe_area: shell_contract::safe_area::SafeAreaInsets::NONE,
             white: crate::camera_screen_white_view::WhiteView::starting(),
+            settings_open: false,
+            settings_in_video: false,
+            video_recorder_recording: false,
+            video_storage_unavailable: false,
+            video_problem_raised: false,
         },
         white: crate::scenario::camera::screen_white_check::WhiteDelta::quiet(),
     }

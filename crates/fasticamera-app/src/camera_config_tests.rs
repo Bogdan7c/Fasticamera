@@ -274,3 +274,50 @@ fn untrusted_optical_axis_cameras_arrive_from_the_phone_profile_and_default_to_e
         "{duplicate}"
     );
 }
+
+/// План пула видео собирается из ДВУХ мест конфига — бюджетов стабилизатора и частоты автозапуска видоискателя (то есть
+/// потока `PHOTO`): база пула потока фото следует за ними, а не за константой.
+#[test]
+fn the_video_pool_plan_follows_the_launch_budgets_and_the_photo_stream_frame_rate() {
+    use video_contract::VideoFps;
+
+    let defaults = CameraConfig::default().video_pool_plan().expect("умолчания дают план");
+    assert_eq!(defaults, crate::video_recording::VideoPoolPlan::default());
+    assert_eq!(
+        defaults.photo_baseline().look_ahead_frames,
+        8,
+        "Action/Horizon 133 мс при 60 к/с"
+    );
+
+    let config = config_with_camera(
+        r#"{"viewfinder_autostart":{"mode":{"frame_rate":30}},
+            "video_stabilization":{"latency_budgets":{"standard_ms":200.0,"action_and_horizon_ms":200.0}}}"#,
+    )
+    .expect("конфиг");
+    let plan = config.camera().video_pool_plan().expect("план");
+    assert_eq!(
+        plan.photo_baseline().look_ahead_frames,
+        crate::video_recording::stabilization_pool_reserve_frames(
+            VideoFps::Fps30,
+            config.camera().video_stabilization.latency_budgets().expect("бюджеты")
+        ),
+        "поток фото 4:3 @ 30 с бюджетами 200 мс: 6 кадров"
+    );
+    assert_eq!(plan.photo_baseline().look_ahead_frames, 6);
+
+    // Частота потока, не равная ни одной частоте файла: запас look-ahead в базу не закладывается.
+    let odd = config_with_camera(r#"{"viewfinder_autostart":{"mode":{"frame_rate":45}}}"#).expect("конфиг");
+    assert_eq!(
+        odd.camera()
+            .video_pool_plan()
+            .expect("план")
+            .photo_baseline()
+            .look_ahead_frames,
+        0
+    );
+
+    // Неверный бюджет — ошибка, а не молчаливый план по умолчанию.
+    let mut wrong = CameraConfig::default();
+    wrong.video_stabilization.latency_budgets.action_and_horizon_ms = Some(250.0);
+    assert!(wrong.video_pool_plan().is_err());
+}

@@ -78,6 +78,11 @@ fn a_fresh_screen_is_closed_neutral_and_in_photo_mode() {
             },
             safe_area: shell_contract::safe_area::SafeAreaInsets::NONE,
             white: crate::camera_screen_white_view::WhiteView::starting(),
+            settings_open: false,
+            settings_in_video: false,
+            video_recorder_recording: false,
+            video_storage_unavailable: false,
+            video_problem_raised: false,
         }
     );
 }

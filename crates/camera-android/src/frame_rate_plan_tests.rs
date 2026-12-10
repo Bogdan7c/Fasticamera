@@ -57,6 +57,16 @@ fn plan_with_modes(
     vendor: &VendorCapabilities,
     sensor_modes: &SensorModeAvailability,
 ) -> Result<FrameRateMechanism, UnsupportedStream> {
+    plan_with_fit(stream, capabilities, vendor, sensor_modes).map(|plan| plan.mechanism)
+}
+
+/// Полное планирование: рычаг и точность диапазона AE.
+fn plan_with_fit(
+    stream: &ResolvedStream,
+    capabilities: &CameraCapabilities,
+    vendor: &VendorCapabilities,
+    sensor_modes: &SensorModeAvailability,
+) -> Result<FrameRatePlan, UnsupportedStream> {
     plan_frame_rate(
         stream,
         capabilities,
@@ -195,10 +205,72 @@ fn narrowest_enclosing_range_wins_for_a_rate_between_declared_edges() {
         FpsRange { min: 24, max: 30 },
         FpsRange { min: 30, max: 30 },
     ];
-    assert_eq!(public_range_for(&ranges, 24), Some(FpsRange { min: 24, max: 30 }));
-    assert_eq!(public_range_for(&ranges, 30), Some(FpsRange { min: 30, max: 30 }));
-    assert_eq!(public_range_for(&ranges, 20), Some(FpsRange { min: 15, max: 30 }));
+    let enclosing = |range: FpsRange| Some((range, AeRangeFit::EnclosingFallback { range }));
+    assert_eq!(public_range_for(&ranges, 24), enclosing(FpsRange { min: 24, max: 30 }));
+    assert_eq!(
+        public_range_for(&ranges, 30),
+        Some((FpsRange { min: 30, max: 30 }, AeRangeFit::ExactRange))
+    );
+    assert_eq!(public_range_for(&ranges, 20), enclosing(FpsRange { min: 15, max: 30 }));
     assert_eq!(public_range_for(&ranges, 10), None);
+}
+
+#[test]
+fn front_24_without_an_exact_range_reports_the_enclosing_fallback_instead_of_hiding_it() {
+    // F1: у фронта объявлено только `[15, 30]` — для 24 к/с (Dual-Cam) точного `[24, 24]` нет.
+    let mut front = front_camera().capabilities;
+    front.ae_fps_ranges = vec![FpsRange { min: 15, max: 30 }, FpsRange { min: 30, max: 30 }];
+    let plan = plan_with_fit(
+        &front_stream(ReadoutAspect::FourByThree, 24),
+        &front,
+        &vendor_for("1", false),
+        &listed(&FRONT_TABLE),
+    )
+    .expect("24 к/с в пределах потолка");
+    assert_eq!(
+        plan.mechanism,
+        FrameRateMechanism::PublicAeTargetRange {
+            range: FpsRange { min: 15, max: 30 }
+        }
+    );
+    assert_eq!(
+        plan.ae_fit,
+        AeRangeFit::EnclosingFallback {
+            range: FpsRange { min: 15, max: 30 }
+        },
+        "откат на объемлющий диапазон назван явно, а не выдан за точный"
+    );
+}
+
+#[test]
+fn exact_declared_range_reports_exact_fit_and_no_range_reports_hal_default() {
+    let mut front = front_camera().capabilities;
+    front.ae_fps_ranges = vec![FpsRange { min: 24, max: 24 }, FpsRange { min: 15, max: 30 }];
+    let exact = plan_with_fit(
+        &front_stream(ReadoutAspect::FourByThree, 24),
+        &front,
+        &vendor_for("1", false),
+        &listed(&FRONT_TABLE),
+    )
+    .expect("24 к/с");
+    assert_eq!(exact.ae_fit, AeRangeFit::ExactRange);
+    assert_eq!(
+        exact.mechanism,
+        FrameRateMechanism::PublicAeTargetRange {
+            range: FpsRange { min: 24, max: 24 }
+        }
+    );
+
+    front.ae_fps_ranges.clear();
+    let none = plan_with_fit(
+        &front_stream(ReadoutAspect::FourByThree, 24),
+        &front,
+        &vendor_for("1", false),
+        &listed(&FRONT_TABLE),
+    )
+    .expect("24 к/с");
+    assert_eq!(none.mechanism, FrameRateMechanism::HalDefault);
+    assert_eq!(none.ae_fit, AeRangeFit::NoRangeAdvertised);
 }
 
 #[test]
@@ -226,8 +298,11 @@ fn rate_above_the_configured_limit_is_not_achievable_without_a_vendor_lever() {
             &listed(&MAIN_TABLE),
             &config
         ),
-        Ok(FrameRateMechanism::PublicAeTargetRange {
-            range: FpsRange { min: 120, max: 120 }
+        Ok(FrameRatePlan {
+            mechanism: FrameRateMechanism::PublicAeTargetRange {
+                range: FpsRange { min: 120, max: 120 }
+            },
+            ae_fit: AeRangeFit::ExactRange,
         })
     );
 }

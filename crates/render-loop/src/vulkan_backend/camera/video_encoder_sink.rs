@@ -23,7 +23,6 @@ const LOG_TARGET: &str = "fasticamera::render::video_probe";
 /// Боевой приёмник поверх [`VideoEncoderSurfaceTarget`].
 pub(in crate::vulkan_backend) struct VulkanVideoEncoderSink {
     target: VideoEncoderSurfaceTarget,
-    color_mode: VideoProbeColorMode,
     target_extent: VideoProbeTargetExtent,
     /// На ПК-стенде (`Headless`) `NativeSurface` удерживается здесь и освобождается только после `detach`.
     _held_surface: Option<NativeSurface>,
@@ -49,7 +48,6 @@ impl VulkanVideoEncoderSink {
                 let info = target.info();
                 Ok(Box::new(Self {
                     target,
-                    color_mode,
                     target_extent: VideoProbeTargetExtent {
                         width: info.extent.width,
                         height: info.extent.height,
@@ -70,10 +68,6 @@ impl VulkanVideoEncoderSink {
 }
 
 impl VideoProbeSinkBackend for VulkanVideoEncoderSink {
-    fn color_mode(&self) -> VideoProbeColorMode {
-        self.color_mode
-    }
-
     fn target_extent(&self) -> VideoProbeTargetExtent {
         self.target_extent
     }

@@ -133,6 +133,7 @@ impl ObservingScenario for VideoStorageOtgScenario {
             Arc::new(SystemBoottimeClock),
         )
         .with_camera(running.handle().clone())
+        .with_video_pool_plan(context.camera.video_pool_plan())
         .with_audio_capture(audio_capture)
         .with_saf_storage(Arc::clone(&saf_storage));
 

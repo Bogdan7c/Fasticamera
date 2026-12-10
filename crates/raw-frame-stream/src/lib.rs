@@ -37,10 +37,12 @@ mod ring_pick;
 mod stream;
 mod viewfinder_pacing;
 
-pub use config::{DEFAULT_SNAPSHOT_RING_BUDGET_BYTES, RawFrameStreamConfig, RawFrameStreamConfigError};
+pub use config::{
+    DEFAULT_SNAPSHOT_RING_BUDGET_BYTES, MAX_VIDEO_LOOK_AHEAD_FRAMES, RawFrameStreamConfig, RawFrameStreamConfigError,
+};
 pub use counters::{CameraLossBeforeFrame, CameraLossCounters, RawStreamCounters};
 pub use lease::RawFrameLease;
-pub use pool::PoolPlan;
+pub use pool::{PoolPlan, ReaderPool, VideoPoolDemand};
 pub use producer_frame::{ProducerFrame, ReleaseFences};
 pub use ring_pick::{
     FlashRingPick, RingPick, RingPickRequest, RingPickWithPredecessors, RingSubstitutionReason, RingUnavailableReason,

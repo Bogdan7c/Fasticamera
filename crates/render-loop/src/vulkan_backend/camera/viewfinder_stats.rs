@@ -264,6 +264,11 @@ impl ViewfinderStats {
         &mut self.denoise
     }
 
+    /// Статистика видеопробы только для чтения.
+    pub(super) fn video_probe(&self) -> &VideoProbeStats {
+        &self.video_probe
+    }
+
     /// Изменяемый доступ к статистике видеопробы 06a.
     pub(super) fn video_probe_mut(&mut self) -> &mut VideoProbeStats {
         &mut self.video_probe

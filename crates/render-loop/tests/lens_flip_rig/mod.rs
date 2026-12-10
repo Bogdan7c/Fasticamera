@@ -42,9 +42,7 @@ use render_loop::config::{
     AutoPolicyPreset, DisplayColorConfig, RenderLoopConfig, ViewfinderConfig, ViewfinderDenoiseAlignment,
     ViewfinderDenoiseConfig, ViewfinderDenoiseMode, ViewfinderDenoisePolicy, ViewfinderToneConfig, WhiteBalanceConfig,
 };
-use render_loop::viewfinder::{
-    VideoProbeColorMode, VideoProbeTargetExtent, ViewfinderMosaicPath, ViewfinderPreviewScale,
-};
+use render_loop::viewfinder::{VideoProbeTargetExtent, ViewfinderMosaicPath, ViewfinderPreviewScale};
 use render_loop::vulkan_backend::{CameraFrameImporter, CameraImportError, SubmissionSerial, VideoProbeSinkBackend};
 use shell_contract::clock::MonotonicNanos;
 use shell_contract::surface::SurfaceSize;
@@ -80,7 +78,8 @@ pub struct InspectLog {
 pub struct InspectingHeadlessSink {
     real: Option<VideoEncoderSurfaceTarget>,
     extent: VideoProbeTargetExtent,
-    pending_blur: Option<RecordedComposeFrame>,
+    /// Записанные, но ещё не показанные компоновки (у шага видео их может быть две: кадр и дубль фронта).
+    pending_blur: std::collections::VecDeque<RecordedComposeFrame>,
     log: Arc<Mutex<InspectLog>>,
 }
 
@@ -105,17 +104,13 @@ impl InspectingHeadlessSink {
         Self {
             real: Some(target),
             extent,
-            pending_blur: None,
+            pending_blur: std::collections::VecDeque::new(),
             log,
         }
     }
 }
 
 impl VideoProbeSinkBackend for InspectingHeadlessSink {
-    fn color_mode(&self) -> VideoProbeColorMode {
-        VideoProbeColorMode::Sdr8
-    }
-
     fn target_extent(&self) -> VideoProbeTargetExtent {
         self.extent
     }
@@ -154,7 +149,7 @@ impl VideoProbeSinkBackend for InspectingHeadlessSink {
         source_window: SourceWindow,
         view: &CompositeViewOptions,
     ) -> Result<(), GpuError> {
-        self.pending_blur = Some(RecordedComposeFrame {
+        self.pending_blur.push_back(RecordedComposeFrame {
             rotation: source_window.rotation(),
             mirror: source_window.mirror(),
             blur_radius_px: view.blur_radius_px,
@@ -185,7 +180,7 @@ impl VideoProbeSinkBackend for InspectingHeadlessSink {
             .queue_present(acquired, present_id, sensor_timestamp_ns);
         if res.is_ok() {
             let mut log = self.log.lock().expect("log");
-            if let Some(composed) = self.pending_blur.take() {
+            if let Some(composed) = self.pending_blur.pop_front() {
                 log.composed.push(composed);
             }
             log.presented.push((present_id, sensor_timestamp_ns));
@@ -194,7 +189,7 @@ impl VideoProbeSinkBackend for InspectingHeadlessSink {
     }
 
     fn mark_acquire_tainted(&mut self) {
-        self.pending_blur = None;
+        self.pending_blur.clear();
         if let Some(real) = self.real.as_mut() {
             real.mark_acquire_tainted();
         }

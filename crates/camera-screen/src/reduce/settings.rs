@@ -13,7 +13,8 @@ use std::sync::Arc;
 
 use camera_contract::control::ExposureBias;
 use settings_contract::{
-    Preserve, PreserveSettings, RestoredShooting, SettingChange, SettingRejected, SettingsSnapshot, ShootingMemory,
+    Preserve, PreserveSettings, RestoredShooting, SettingChange, SettingItem, SettingRejected, SettingsSnapshot,
+    ShootingMemory,
 };
 use shell_contract::haptics::HapticPattern;
 
@@ -23,6 +24,7 @@ use crate::effect::Effect;
 use crate::facts::CameraPresence;
 use crate::outcome::{ActionOutcome, NoChangeReason, Rejection};
 use crate::settings::{AspectRatio, RawCapture};
+use crate::settings_page::SliderTarget;
 use crate::settings_view::memory::{
     aspect_of_remembered, raw_of_remembered, remembered_aspect, remembered_bias, remembered_raw,
 };
@@ -106,13 +108,25 @@ pub(super) fn open_page_from_menu(ctx: &mut Ctx<'_>) {
     // Идущий отсчёт таймера и рамка фокуса не должны пережить паузу камеры.
     shutter::cancel_countdown(ctx.state);
     ctx.state.focus.hide();
-    ctx.state.settings_view.route_mut().open_main();
+    ctx.state.settings_view.open_main_page();
 }
 
 pub(super) fn on_facts_changed(ctx: &mut Ctx<'_>, snapshot: Arc<SettingsSnapshot>) -> ActionOutcome {
     let previous_config = ctx.state.exposure_config();
     let previous_fps = ctx.state.effective_video_fps();
+    let previous_video = ctx.state.settings_view.video();
+    let previous_storage = previous_video.storage.clone();
     ctx.state.settings_view.accept_snapshot(Arc::clone(&snapshot));
+    // Значение ползунка, о вводе которого говорит уведомление, сдвинулось другим путём: уведомление устарело.
+    if let Some(notice) = ctx.state.settings_view.numeric_notice()
+        && notice.is_outdated_by(&previous_video, &snapshot.settings.video)
+    {
+        ctx.state.settings_view.forget_numeric_notice_of(notice.target);
+    }
+    // Уведомление выбора папки/USB относилось к прежнему месту записи: новое место (любым путём) его гасит.
+    if snapshot.settings.video.storage != previous_storage {
+        ctx.state.settings_view.set_saf_notice(None);
+    }
     let current_config = ctx.state.exposure_config();
     // Шаг или размах EV сменились: шкала и камера должны остаться согласованными (решение 346).
     if current_config != previous_config {
@@ -134,7 +148,11 @@ pub(super) fn on_facts_changed(ctx: &mut Ctx<'_>, snapshot: Arc<SettingsSnapshot
     ActionOutcome::Applied
 }
 
-pub(super) fn on_setting_rejected(ctx: &mut Ctx<'_>, _rejected: SettingRejected) -> ActionOutcome {
+pub(super) fn on_setting_rejected(ctx: &mut Ctx<'_>, rejected: SettingRejected) -> ActionOutcome {
+    // Отказ по месту записи после удачного пикера: выбранный каталог так и не принят, его право не должно утечь.
+    if rejected.item == SettingItem::VideoStorageDestination {
+        super::settings_video::release_rejected_saf_proposal(ctx);
+    }
     // Значение на странице остаётся из снимка (оно не менялось); пользователь узнаёт об отказе хаптикой.
     ctx.state.settings_view.note_rejection();
     ctx.emit(Effect::Haptic(HapticPattern::Error));
@@ -148,7 +166,7 @@ pub(super) fn on_page_pushed(ctx: &mut Ctx<'_>, page: SettingsPage) -> ActionOut
     if !page.exists() || page == SettingsPage::Main {
         return ActionOutcome::Rejected(Rejection::UnknownSettingsPage);
     }
-    ctx.state.settings_view.route_mut().push(page);
+    ctx.state.settings_view.push_page(page);
     ActionOutcome::Applied
 }
 
@@ -156,12 +174,39 @@ pub(super) fn on_change_requested(ctx: &mut Ctx<'_>, change: SettingChange) -> A
     if !ctx.state.is_settings_page_open() {
         return ActionOutcome::Rejected(Rejection::SettingsPageClosed);
     }
+    // Тап по уже отмеченному умолчанию (`Settings → Video`): ничего не меняется и владельцу не уходит —
+    // иначе живое значение с экрана съёмки (например, 4K при умолчании 1080p) молча сбросилось бы.
+    if let SettingChange::VideoDefault(choice) = change
+        && ctx
+            .state
+            .settings_view
+            .snapshot()
+            .is_some_and(|snapshot| snapshot.settings.video_default_holds(choice))
+    {
+        return ActionOutcome::NoChange(NoChangeReason::ValueUnchanged);
+    }
+    forget_notices_outdated_by(ctx, &change);
     ctx.emit(Effect::Settings(change));
     ActionOutcome::Applied
 }
 
+/// Новый выбор пользователя делает устаревшими уведомления о прежнем: выбор места записи (в том числе повторный
+/// `DCIM`) гасит уведомление пикера, новое значение ползунка — уведомление его ввода с клавиатуры.
+fn forget_notices_outdated_by(ctx: &mut Ctx<'_>, change: &SettingChange) {
+    let view = &mut ctx.state.settings_view;
+    match change {
+        SettingChange::VideoStorageDestination(_) => view.set_saf_notice(None),
+        SettingChange::VideoBitratePreset(_) => view.forget_numeric_notice_of(SliderTarget::VideoManualBitrateMbps),
+        SettingChange::VideoStabilizationSensitivity(_) => {
+            view.forget_numeric_notice_of(SliderTarget::VideoStabilizationSensitivity)
+        }
+        SettingChange::VideoAudioGainDb(_) => view.forget_numeric_notice_of(SliderTarget::VideoAudioGainDb),
+        _ => {}
+    }
+}
+
 pub(super) fn on_back(ctx: &mut Ctx<'_>) -> ActionOutcome {
-    match ctx.state.settings_view.route_mut().back() {
+    match ctx.state.settings_view.go_back() {
         BackOutcome::NothingOpen => ActionOutcome::Rejected(Rejection::SettingsPageClosed),
         // Закрытие страницы возвращает на PHOTO с закрытой шторкой (iOS возвращает к камере, не в меню).
         BackOutcome::PoppedToParent | BackOutcome::ClosedPage => ActionOutcome::Applied,

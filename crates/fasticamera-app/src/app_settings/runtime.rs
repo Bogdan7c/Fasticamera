@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use camera_core::StreamingPause;
 use camera_screen::{CameraActivityWish, ScreenAction};
-use render_loop::viewfinder::ViewfinderCommand;
+use render_loop::viewfinder::{VideoProbeCommand, ViewfinderCommand};
 use settings_contract::{AppSettings, Haptics, SettingChange, SettingsSnapshot, ShootingMemory};
 
 use app_config::{ChangeOutcome, PersistenceOutcome, RememberOutcome, SettingsStore};
@@ -31,17 +31,20 @@ use app_config::{ChangeOutcome, PersistenceOutcome, RememberOutcome, SettingsSto
 use super::counters::SettingsCounters;
 use super::delivery::{AcknowledgedLevel, Delivery};
 use super::engine_port::EngineSettingsPort;
+use super::motion_cap::motion_shutter_cap_of;
 use super::translate::{
     denoise_alignment_of, denoise_mode_of, denoise_policy_of, denoise_strength_of, flicker_setting_of, follow_speed_of,
     lens_shading_control_for, low_light_priority_of, photo_auto_max_shutter_of, resume_rule_of, still_plan_settings_of,
+    video_auto_low_light_fps_of, video_view_assist_of,
 };
 use crate::still_plan_settings::StillPlanSettingsSource;
 use crate::viewfinder_control::{ControlDelivery, RenderAdjustment, RenderControl};
 use camera_contract::control::ExposureTime;
-use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority};
+use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority, MotionShutterCap, VideoAutoLowLightFps};
 use camera_core::white::{WhiteFollowSpeed as EngineFollowSpeed, WhiteResumeRule};
 use render_loop::config::ViewfinderDenoisePolicy;
 use settings_contract::{DenoiseModeSetting, DenoiseStrengthSetting, ImageAlignmentSetting, LensShadingSetting};
+use video_contract::ViewAssistMode;
 
 const LOG_TARGET: &str = "fasticamera::settings";
 
@@ -85,6 +88,9 @@ impl SettingsWiring {
             denoise_strength: AcknowledgedLevel::new("сила шумодава видоискателя"),
             denoise_alignment: AcknowledgedLevel::new("совмещение шумодава по картинке"),
             pause: AcknowledgedLevel::new("пауза потока камеры"),
+            video_auto_low_light_fps: AcknowledgedLevel::new("авто-FPS видео в темноте"),
+            video_motion_shutter_cap: AcknowledgedLevel::new("потолок выдержки видео ради резкости"),
+            video_view_assist: AcknowledgedLevel::new("LOG View Assist видоискателя"),
             counters: SettingsCounters::default(),
         }
     }
@@ -119,6 +125,9 @@ pub struct SettingsRuntime {
     denoise_strength: AcknowledgedLevel<DenoiseStrengthSetting>,
     denoise_alignment: AcknowledgedLevel<ImageAlignmentSetting>,
     pause: AcknowledgedLevel<StreamingPause>,
+    video_auto_low_light_fps: AcknowledgedLevel<VideoAutoLowLightFps>,
+    video_motion_shutter_cap: AcknowledgedLevel<MotionShutterCap>,
+    video_view_assist: AcknowledgedLevel<ViewAssistMode>,
     counters: SettingsCounters,
 }
 
@@ -137,6 +146,9 @@ impl SettingsRuntime {
             denoise_strength: self.denoise_strength.counters(),
             denoise_alignment: self.denoise_alignment.counters(),
             pause: self.pause.counters(),
+            video_auto_low_light_fps: self.video_auto_low_light_fps.counters(),
+            video_motion_shutter_cap: self.video_motion_shutter_cap.counters(),
+            video_view_assist: self.video_view_assist.counters(),
             ..self.counters
         }
     }
@@ -158,9 +170,11 @@ impl SettingsRuntime {
 
     /// Каждый кадр UI: доносит текущие значения до получателей и возвращает действия экрану.
     ///
-    /// Порядок действий экрану: сначала факты (снимок настроек), затем один раз запомненная съёмка — экран
-    /// применяет её уже с настройками «Сохранять …» в руках. Вызывается и в начале кадра, и после исполнения
-    /// эффектов: принятое изменение доходит до получателей без лишнего кадра.
+    /// Порядок действий экрану: сначала факты (снимок настроек), затем один раз запомненная фотосъёмка — экран
+    /// применяет её уже с настройками «Сохранять …» в руках. Видео-память экрану не шлётся: живые видео-значения
+    /// уже восстановлены владельцем при открытии хранилища и лежат в снимке (`AppSettings::video`).
+    /// Вызывается и в начале кадра, и после исполнения эффектов: принятое изменение доходит до получателей
+    /// без лишнего кадра.
     pub fn drive(&mut self, wish: CameraActivityWish) -> Vec<ScreenAction> {
         self.note_persistence_outcomes();
         let snapshot = self.store.snapshot();
@@ -234,6 +248,19 @@ impl SettingsRuntime {
             .drive(settings.denoise.image_alignment, |alignment| {
                 deliver_denoise_alignment(render, alignment)
             });
+        self.video_auto_low_light_fps.drive(
+            // Нижняя граница — от ДЕЙСТВУЮЩЕГО (живого) FPS: быстрый выбор на экране меняет и её.
+            video_auto_low_light_fps_of(settings.video.auto_low_light_fps, settings.video.fps),
+            |mode| engine.set_video_auto_low_light_fps(mode),
+        );
+        self.video_motion_shutter_cap.drive(
+            // Режим стабилизации — ДЕЙСТВУЮЩИЙ (живой быстрый выбор на экране), включён ли потолок — настройка.
+            motion_shutter_cap_of(settings.video.motion_shutter_cap, settings.video.stabilization.mode),
+            |cap| engine.set_video_motion_shutter_cap(cap),
+        );
+        self.video_view_assist.drive(settings.video.view_assist, |mode| {
+            deliver_video_view_assist(render, mode)
+        });
     }
 
     /// Исходы записей `settings.json`: неудачные считаем (предупреждение `SaveFailed` уже лежит в снимке).
@@ -334,6 +361,15 @@ fn deliver_denoise_strength(render: &dyn RenderControl, strength: DenoiseStrengt
 fn deliver_denoise_alignment(render: &dyn RenderControl, alignment: ImageAlignmentSetting) -> Delivery {
     let command = ViewfinderCommand::SetDenoiseAlignment(denoise_alignment_of(alignment));
     match render.adjust(RenderAdjustment::Viewfinder(command)) {
+        ControlDelivery::Delivered => Delivery::Accepted,
+        ControlDelivery::RenderGone | ControlDelivery::RenderUnavailable { .. } => Delivery::Unavailable,
+    }
+}
+
+/// Профиль предпросмотра LOG (`FlatLog / Rec709Preview`): команда рендеру.
+fn deliver_video_view_assist(render: &dyn RenderControl, mode: ViewAssistMode) -> Delivery {
+    let command = VideoProbeCommand::SetViewAssist(video_view_assist_of(mode));
+    match render.video_probe(command) {
         ControlDelivery::Delivered => Delivery::Accepted,
         ControlDelivery::RenderGone | ControlDelivery::RenderUnavailable { .. } => Delivery::Unavailable,
     }

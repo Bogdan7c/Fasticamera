@@ -22,6 +22,7 @@
 
 use ash::vk;
 
+use crate::display_roll::DisplayRoll;
 use crate::error::GpuError;
 
 /// Зеркалить ли картинку по горизонтали (на экране, после всех поворотов).
@@ -74,6 +75,9 @@ pub struct SourceWindow {
     magnification: f32,
     /// Доли видимой области `[x, y]` в `(0..=1]` в координатах буфера-источника (aspect-fill подрезка).
     aspect_scale: [f32; 2],
+    /// Поворот ПОКАЗА вокруг центра прямоугольника назначения («окно в мир», см. [`crate::display_roll`]).
+    /// Читает только компоновщик экрана; кодер, подложка стекла и приборы окно без поворота собирают сами.
+    display_roll: Option<DisplayRoll>,
 }
 
 /// Окно, переведённое в числа для шейдера: `texel = origin + relative · step`, затем зажим по `content`.
@@ -101,6 +105,7 @@ impl SourceWindow {
             rotation: SourceRotation::Identity,
             magnification: 1.0,
             aspect_scale: [1.0, 1.0],
+            display_roll: None,
         }
     }
 
@@ -125,6 +130,19 @@ impl SourceWindow {
         }
         self.magnification = magnification;
         Ok(self)
+    }
+
+    /// То же окно с поворотом показа на `roll`. Нулевой угол ([`DisplayRoll::is_identity`]) поворота не задаёт:
+    /// окно остаётся таким же, как без него (шейдер ветку поворота пропускает).
+    pub fn with_display_roll(mut self, roll: DisplayRoll) -> Self {
+        self.display_roll = if roll.is_identity() { None } else { Some(roll) };
+        self
+    }
+
+    /// То же окно без поворота показа (кодер, Dual-Cam, удержанный кадр).
+    pub fn without_display_roll(mut self) -> Self {
+        self.display_roll = None;
+        self
     }
 
     /// Центральная подрезка под целевые пропорции `target_width × target_height` в пространстве
@@ -189,6 +207,11 @@ impl SourceWindow {
     /// Увеличение вокруг центра (≥ 1).
     pub fn magnification(&self) -> f32 {
         self.magnification
+    }
+
+    /// Поворот показа (`None` — без поворота).
+    pub fn display_roll(&self) -> Option<DisplayRoll> {
+        self.display_roll
     }
 
     /// Окно годится для картинки размера `image`: содержимое непусто и не больше картинки.
@@ -371,6 +394,31 @@ mod tests {
         assert_eq!(m_flags, 1 | 4);
         assert_eq!(m_map.texel_at_with_flags([0.0, 0.0], m_flags), [0.5, 0.5]);
         assert_eq!(m_map.texel_at_with_flags([1.0, 0.0], m_flags), [0.5, 7.5]);
+    }
+
+    #[test]
+    fn display_roll_is_kept_apart_from_the_source_mapping_and_can_be_dropped() {
+        let plain = SourceWindow::of_content(extent(16, 8)).with_mirror(HorizontalMirror::On);
+        assert_eq!(plain.display_roll(), None);
+        let roll = DisplayRoll::new(0.3).unwrap();
+        let rolled = plain.with_display_roll(roll);
+        assert_eq!(rolled.display_roll(), Some(roll));
+        // Поворот показа не меняет ни числа окна, ни размер содержимого, ни флаги источника.
+        assert_eq!(rolled.compositor_mapping(), plain.compositor_mapping());
+        assert_eq!(rolled.upright_content(), plain.upright_content());
+        // Снятие возвращает окно, равное исходному (кодер собирается именно так).
+        assert_eq!(rolled.without_display_roll(), plain);
+        // Нулевой угол поворотом не считается: окно равно исходному, а не «с нулевым поворотом».
+        let zero = plain.with_display_roll(DisplayRoll::new(0.0).unwrap());
+        assert_eq!(zero.display_roll(), None);
+        assert_eq!(zero, plain);
+        // Поворот нового угла заменяет прежний, а подрезка aspect-fill его не трогает.
+        let replaced = rolled.with_display_roll(DisplayRoll::new(-0.2).unwrap());
+        assert_eq!(replaced.display_roll().map(DisplayRoll::clockwise_rad), Some(-0.2));
+        assert_eq!(
+            replaced.crop_to_aspect_fill(4, 4).display_roll(),
+            replaced.display_roll()
+        );
     }
 
     #[test]

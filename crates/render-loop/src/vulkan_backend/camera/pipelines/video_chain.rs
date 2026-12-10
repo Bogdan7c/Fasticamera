@@ -20,9 +20,13 @@ use isp_vulkan::quality::QualityError;
 use isp_vulkan::video::{VideoFastIsp, VideoFastIspConfig, VideoRecordWindow, VideoTimingCollect, VideoWarpInput};
 use isp_vulkan::viewfinder::{PreviewResolutionPolicy, ViewfinderError, ViewfinderGeometry};
 
-use super::{FrameTarget, NewIspFrame};
-use crate::viewfinder::VideoDenoiseProfile;
+use self::horizon_ledger::{HorizonLedger, RecordedHorizon};
+use super::display_roll::{RollDecision, roll_for};
+use super::{IspTarget, NewIspFrame};
+use crate::viewfinder::{VideoDenoiseProfile, VideoHorizonFacts};
 use crate::vulkan_backend::camera::external_stage::{ExternalStageDiagnostics, ExternalStageExecutor};
+
+mod horizon_ledger;
 
 /// Порог короткой стороны (пиксели) для распознавания `4K`-цели (3840×2160).
 const UHD_SHORT_SIDE_PX: u32 = 2160;
@@ -99,10 +103,14 @@ impl VideoChainSpec {
 }
 
 /// Телеметрия единой видеоцепочки для [`super::super::video_probe::VideoProbeStats`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(in crate::vulkan_backend::camera) struct VideoChainTelemetry {
     pub unified_frames_rendered: u64,
     pub video_isp_gpu_us_last: Option<u64>,
+    /// Факты о горизонте последнего записанного в цепочку кадра (`None` — цепочки или стабилизации нет).
+    pub horizon: Option<VideoHorizonFacts>,
+    /// Кадры, чей угол контр-вращения не принят и показан без поворота.
+    pub display_rolls_rejected: u64,
 }
 
 struct ActiveVideoChain {
@@ -113,6 +121,8 @@ struct ActiveVideoChain {
     last_mirror: HorizontalMirror,
     has_live_frame: bool,
     has_submitted_frame: bool,
+    /// Горизонт и поворот показа записанных кадров (защёлкивается вместе с `last_mirror`, откатывается с `has_live_frame`).
+    horizons: HorizonLedger,
     rendered_frames: u64,
     last_gpu_us: Option<u64>,
 }
@@ -125,6 +135,8 @@ pub(in crate::vulkan_backend::camera) struct VideoChainController {
     external_stages: ExternalStageExecutor,
     cumulative_rendered: u64,
     last_gpu_us: Option<u64>,
+    /// Кадры, чей угол контр-вращения не принят (за жизнь контроллера: переживает снятие цепочки, как и счётчики).
+    display_rolls_rejected: u64,
 }
 
 impl VideoChainController {
@@ -163,6 +175,7 @@ impl VideoChainController {
             last_mirror: HorizontalMirror::Off,
             has_live_frame: false,
             has_submitted_frame: false,
+            horizons: HorizonLedger::default(),
             rendered_frames: 0,
             last_gpu_us: None,
         });
@@ -178,7 +191,7 @@ impl VideoChainController {
     /// Записывает проход [`VideoFastIsp`] поверх уже готовой очищенной ячейковой мозаики `RGBA16F`.
     pub(in crate::vulkan_backend::camera) fn record_from_cleaned(
         &mut self,
-        frame: &FrameTarget,
+        frame: &IspTarget,
         input: &NewIspFrame<'_>,
         cleaned: CleanedMosaic<'_>,
         isp_geometry: ViewfinderGeometry,
@@ -220,6 +233,22 @@ impl VideoChainController {
         active.last_orientation = input.geometry.sensor_orientation;
         active.last_mirror = input.mirror;
         active.has_live_frame = true;
+        // Поворот показа решается один раз, при записи кадра, и относится именно к его выходу (см. `HorizonLedger`).
+        let roll = match roll_for(input.horizon, input.mirror) {
+            RollDecision::Straight => None,
+            RollDecision::Rolled(roll) => Some(roll),
+            RollDecision::Rejected => {
+                self.display_rolls_rejected += 1;
+                None
+            }
+        };
+        active.horizons.record(
+            frame.ring_slot,
+            RecordedHorizon {
+                facts: input.horizon,
+                roll,
+            },
+        );
         Ok(())
     }
 
@@ -232,6 +261,7 @@ impl VideoChainController {
             VideoTimingCollect::Ready(times) => {
                 let gpu_us = (times.total_ms.max(0.0) * 1000.0).round() as u64;
                 active.has_submitted_frame = true;
+                active.horizons.confirm_submitted(slot);
                 active.rendered_frames += 1;
                 active.last_gpu_us = Some(gpu_us);
                 self.cumulative_rendered += 1;
@@ -247,7 +277,33 @@ impl VideoChainController {
         if let Some(active) = self.active.as_mut() {
             active.isp.note_frame_not_submitted(slot);
             active.has_live_frame = active.has_submitted_frame;
+            active.horizons.roll_back_unsubmitted(slot);
         }
+    }
+
+    /// Размер выходной картинки активной цепочки (`None` — цепочки нет). Нужен тем, кто хранит копию выхода.
+    pub(in crate::vulkan_backend::camera) fn output_extent(&self) -> Option<vk::Extent2D> {
+        self.active.as_ref().map(|active| active.isp.output_image().extent())
+    }
+
+    /// Записывает копию текущего выхода цепочки в `destination` (FixB2 #13: хранитель последнего показанного кадра).
+    /// Выход после копии возвращается в раскладку чтения, поэтому следующий проход ISP продолжает как обычно.
+    /// Цепочки нет или выход ещё не записан — ошибка (копировать нечего).
+    pub(in crate::vulkan_backend::camera) fn record_output_copy_to(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        destination: &gpu_vulkan::storage_image::StorageImage,
+        destination_previous: gpu_vulkan::storage_image::StorageImagePreviousUse,
+        destination_reader: gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage,
+    ) -> Result<(), gpu_vulkan::error::GpuError> {
+        let Some(active) = self.active.as_mut() else {
+            return Err(gpu_vulkan::error::GpuError::InvalidArgument {
+                what: "единой видеоцепочки нет: копировать нечего".to_owned(),
+            });
+        };
+        active
+            .isp
+            .record_output_copy_to(command_buffer, destination, destination_previous, destination_reader)
     }
 
     /// Изображение [`VideoOutputImage`] для видеокодера с относительным поворотом к стартовой камере.
@@ -281,7 +337,20 @@ impl VideoChainController {
             .content_window()
             .with_rotation(rotation)
             .with_mirror(active.last_mirror);
+        // Контр-вращение «окна в мир» — только в показе; окно кодера (`live_encoder_source`) его не содержит.
+        let window = match active.horizons.latest().roll {
+            Some(roll) => window.with_display_roll(roll),
+            None => window,
+        };
         Some((img.sampled_view(), window))
+    }
+
+    /// Новый файл начинается (подключение кодера к взведённой цепочке): ориентация `tkhd` — у камеры, которая
+    /// сейчас в кадре, а не у той, что была при взводе (взвод живёт через перевороты в режиме VIDEO).
+    pub(in crate::vulkan_backend::camera) fn relatch_file_orientation(&mut self) {
+        if let Some(active) = self.active.as_mut() {
+            active.initial_orientation = active.has_live_frame.then_some(active.last_orientation);
+        }
     }
 
     /// Ориентация сенсора, с которой открылся первый кадр активного видеофайла (`tkhd` MP4/MOV).
@@ -295,6 +364,8 @@ impl VideoChainController {
         VideoChainTelemetry {
             unified_frames_rendered: self.cumulative_rendered,
             video_isp_gpu_us_last: self.active.as_ref().map_or(self.last_gpu_us, |a| a.last_gpu_us),
+            horizon: self.active.as_ref().and_then(|a| a.horizons.latest().facts),
+            display_rolls_rejected: self.display_rolls_rejected,
         }
     }
 

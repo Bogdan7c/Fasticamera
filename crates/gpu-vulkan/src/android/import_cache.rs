@@ -11,7 +11,7 @@ use super::import::{HardwareBufferImportError, ImportedHardwareBuffer};
 use crate::context::GpuContext;
 use crate::hardware_buffer_cache::{
     Acquired, ClearError, HardwareBufferId, HardwareBufferImportCache, ImportBackend, ImportCacheCounters,
-    ImportLayout, SubmissionSerial,
+    ImportCapacity, ImportGeneration, ImportLayout, SubmissionSerial,
 };
 
 /// Бэкенд кэша: настоящий импорт в Vulkan.
@@ -52,6 +52,18 @@ impl AndroidImportCache {
             cache: HardwareBufferImportCache::new(backend, capacity),
             context: context.clone(),
         }
+    }
+
+    /// Следует за пулом буферов владельца (см. [`HardwareBufferImportCache::follow`]): ёмкость выводится из размера
+    /// пула и меняется вместе с ним. Идемпотентен и безопасен без простоя GPU: вытесненные импорты уничтожаются
+    /// только после серии, в которой их использовали.
+    pub fn follow(&mut self, generation: ImportGeneration, capacity: ImportCapacity) {
+        self.cache.follow(generation, capacity);
+    }
+
+    /// Действующая ёмкость (живых импортов).
+    pub fn capacity(&self) -> NonZeroUsize {
+        self.cache.capacity()
     }
 
     /// Импорт буфера для отправки с серией `submission` (см. [`HardwareBufferImportCache::acquire`]).

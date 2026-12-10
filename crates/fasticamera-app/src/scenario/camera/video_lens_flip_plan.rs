@@ -11,12 +11,12 @@ use video_contract::{
     VideoProfileRequest, VideoResolution, resolve_video_profile,
 };
 
+use super::video_pool_reserve::reserve_scenario_pool;
 use super::viewfinder_session::{SessionTiming, ViewfinderSession};
 use crate::camera_scenario_config::ResolvedStep;
 use crate::camera_service::RunningCamera;
 use crate::gpu_services::ValidationState;
 use crate::scenario::observing::{ScenarioContext, stage_fields};
-use crate::video_recording::DEFAULT_STABILIZATION_LOOK_AHEAD_FRAMES;
 use crate::viewfinder_control::RenderAdjustment;
 use render_loop::viewfinder::{FramingCrop, FramingDestination, ViewfinderCommand, ViewfinderFraming};
 use video_output::SavedRecording;
@@ -46,7 +46,7 @@ pub(super) struct FlipClipEntry {
     pub(super) frames_composed: u64,
     pub(super) warm_promotions: u64,
     pub(super) held_transition_frames: u64,
-    pub(super) front_upsampled_frames: u64,
+    pub(super) front_doubled_frames: u64,
     pub(super) lens_locked_rejections: u64,
     pub(super) front_fps_actual: Option<u32>,
     pub(super) back_restored_fps: Option<u32>,
@@ -67,7 +67,7 @@ pub(super) struct VideoLensFlipReport {
     pub(super) clips_failed: usize,
     pub(super) warm_promotions: u64,
     pub(super) held_transition_frames: u64,
-    pub(super) front_upsampled_frames: u64,
+    pub(super) front_doubled_frames: u64,
     pub(super) lens_locked_rejections: u64,
     pub(super) front_fps_actual: Option<u32>,
     pub(super) back_restored_fps: Option<u32>,
@@ -177,10 +177,8 @@ pub(super) fn start_vf_4x3_60(
     base_step: &ResolvedStep,
     timing: SessionTiming,
 ) -> Result<ViewfinderSession, String> {
-    let _ = context
-        .camera
-        .raw_stream()
-        .set_video_look_ahead_frames(DEFAULT_STABILIZATION_LOOK_AHEAD_FRAMES as u32);
+    // Запас пула — под самый глубокий режим при бюджетах запуска на частоте этого потока (60 к/с), а не потолок.
+    reserve_scenario_pool(context, VideoFps::Fps60);
     let mut step = base_step.clone();
     let rate = TargetFrameRate::new(60).map_err(|err| err.to_string())?;
     step.mode = StreamMode {
@@ -405,7 +403,7 @@ pub(super) fn evaluate_saved_clip(
     report.cpu_video_frame_copies += saved.telemetry.cpu_video_frame_copies;
     report.warm_promotions += counters.promotions;
     report.held_transition_frames += counters.held_delta;
-    report.front_upsampled_frames += counters.upsample_delta;
+    report.front_doubled_frames += counters.upsample_delta;
     report.lens_locked_rejections += counters.lock_rej;
 
     let mut entry_err = None;
@@ -480,7 +478,7 @@ pub(super) fn evaluate_saved_clip(
         frames_composed: counters.frames_composed,
         warm_promotions: counters.promotions,
         held_transition_frames: counters.held_delta,
-        front_upsampled_frames: counters.upsample_delta,
+        front_doubled_frames: counters.upsample_delta,
         lens_locked_rejections: counters.lock_rej,
         front_fps_actual: metrics.front_fps_actual,
         back_restored_fps: metrics.back_restored_fps,

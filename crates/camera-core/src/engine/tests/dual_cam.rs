@@ -243,3 +243,46 @@ fn dual_cam_closes_cleanly_on_off_background_and_close() {
         CommandOutcome::Accepted
     );
 }
+
+#[test]
+fn secondary_front_stream_takes_exactly_the_requested_file_rate_without_a_hidden_ceiling() {
+    // F1: частота фронталки — частота файла из спецификации взвода (24 и 30), а не `clamp(1, 30)`.
+    for requested_fps in [24, 30] {
+        let mut lens = LensRig::streaming_on_wide();
+        assert_eq!(
+            lens.rig.send(CameraCommand::SetDualCam {
+                request: DualCamCommandRequest::Active {
+                    preferred_front_size: Some(PixelSize {
+                        width: 2304,
+                        height: 1728
+                    }),
+                    max_fps: requested_fps,
+                },
+            }),
+            CommandOutcome::Accepted
+        );
+        let stream = lens.rig.fake.secondary_stream().expect("вторичный поток открыт");
+        assert_eq!(
+            stream.frame_rate.frames_per_second(),
+            requested_fps,
+            "фронталка просит ровно частоту файла"
+        );
+    }
+}
+
+#[test]
+fn secondary_front_with_a_zero_rate_fails_loudly_instead_of_substituting_another_rate() {
+    let mut lens = LensRig::streaming_on_wide();
+    lens.rig.send(CameraCommand::SetDualCam {
+        request: DualCamCommandRequest::Active {
+            preferred_front_size: None,
+            max_fps: 0,
+        },
+    });
+    let status = lens.rig.engine.status();
+    assert_eq!(status.dual_cam.phase, DualCamPhase::Failed);
+    assert!(
+        lens.rig.fake.secondary_stream().is_none(),
+        "вторичная камера не открывалась"
+    );
+}

@@ -7,11 +7,13 @@
 
 use std::time::{Duration, Instant};
 
-use render_loop::viewfinder::VideoProbeAttachRequest;
+use crate::viewfinder_control::SCENARIO_VIDEO_COMMANDS_PER_TRANSITION;
 use shell_contract::power::{BatterySample, PowerSampling};
 use shell_contract::video_probe::{VideoProbeRecorderService, VideoProbeRuntimeState, VideoProbeSession};
 
-use super::video_probe_report::{VideoProbeAbReport, cleanup_probe_file, cmd_total, probe_drops_total};
+use super::video_probe_report::{
+    VideoProbeAbReport, cleanup_probe_file, cmd_total, probe_drops_total, scenario_video_fps,
+};
 use super::viewfinder_metrics::millis;
 use crate::camera_presentation::CameraPresentation;
 use crate::clock_offset::monotonic_now;
@@ -238,18 +240,29 @@ impl VideoProbeAbRunner {
                             return;
                         };
                         let cmd_before = cmd_total(&presentation.video_probe_commands);
-                        let delivery = context.gpu.attach_video_probe_for_scenario(VideoProbeAttachRequest {
-                            surface,
-                            extent: self.probe_cfg.target_extent(),
-                            fps: self.probe_cfg.fps,
+                        let Some(spec_fps) = scenario_video_fps(self.probe_cfg.fps) else {
+                            session.abort();
+                            self.run_error = Some(format!(
+                                "частота {} к/с не поддерживается видеопутём",
+                                self.probe_cfg.fps
+                            ));
+                            self.pending_finish = true;
+                            return;
+                        };
+                        let arm_spec = render_loop::viewfinder::VideoArmSpec {
+                            target_extent: self.probe_cfg.target_extent(),
+                            source_frame: video_contract::VideoSourceFrame::MatchesFile,
+                            fps: spec_fps,
                             color_mode: self.probe_cfg.format.render_color_mode(),
                             chain_mode: self.probe_cfg.chain_mode,
-                            stab_margin_cells: (
-                                self.probe_cfg.stab_margin_cells[0],
-                                self.probe_cfg.stab_margin_cells[1],
-                            ),
-                            stabilization: None,
-                        });
+                            stab_margin_cells: render_loop::viewfinder::StabilizationMarginCells {
+                                width: self.probe_cfg.stab_margin_cells[0],
+                                height: self.probe_cfg.stab_margin_cells[1],
+                            },
+                            stabilization: render_loop::viewfinder::StabilizationRequest::Off,
+                            dual_cam: render_loop::viewfinder::DualCamArm::Off,
+                        };
+                        let delivery = context.gpu.attach_video_probe_for_scenario(arm_spec, surface);
                         if !delivery.is_delivered() {
                             session.abort();
                             self.run_error = Some(format!("Attach не доставлен рендеру: {delivery:?}"));
@@ -259,7 +272,8 @@ impl VideoProbeAbRunner {
                         self.attachment = EncoderAttachment::Attaching {
                             session,
                             output_path: spec.output_path,
-                            cmd_before,
+                            // Переход — две команды (`Arm` + `AttachEncoder`): ждём вторую.
+                            cmd_before: cmd_before + SCENARIO_VIDEO_COMMANDS_PER_TRANSITION - 1,
                             started_at: context.now,
                         };
                     }
@@ -283,7 +297,9 @@ impl VideoProbeAbRunner {
             | EncoderAttachment::Attaching {
                 session, output_path, ..
             } => {
-                let cmd_before = cmd_total(&presentation.video_probe_commands);
+                // Переход — две команды (`DetachEncoder` + `Disarm`): ждём вторую.
+                let cmd_before =
+                    cmd_total(&presentation.video_probe_commands) + SCENARIO_VIDEO_COMMANDS_PER_TRANSITION - 1;
                 let _ = context.gpu.detach_video_probe_for_scenario();
                 self.attachment = EncoderAttachment::Detaching {
                     session,

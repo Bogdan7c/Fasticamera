@@ -8,15 +8,21 @@
 //!   `capture.primary_format`): приложение присылает снимок при старте, но экран обязан жить и без него (тесты,
 //!   сценарии, запуск без `app-config`). После снимка правда одна — снимок; конфиг экрана остаётся лишь запасом.
 //! * Маршрут страницы ([`SettingsRoute`]) — состояние экрана (куда пользователь дошёл), а не настройка.
+//! * Уведомления страницы (итог выбора папки/USB, итог ввода числа) — тоже состояние экрана, хранятся типом
+//!   (`SafNotice`, `NumericNotice`), текст строит страница. Уход со страницы (вперёд, назад, закрытие) их гасит;
+//!   уведомление пикера гасит и смена места записи.
 
 mod fallback;
 pub(crate) mod memory;
 mod route;
+pub(crate) mod storage_watch;
 mod wish;
 
 use std::sync::Arc;
 
 use settings_contract::{Aid, FramingAids, SettingsSnapshot};
+use shell_contract::saf_storage::SafPickRequestId;
+use shell_contract::text_input::TextRequestId;
 
 pub use fallback::FallbackValues;
 pub use route::{BackOutcome, SettingsPage, SettingsRoute};
@@ -24,27 +30,69 @@ pub use wish::CameraActivityWish;
 
 use crate::config::ScreenConfig;
 use crate::exposure::ExposureConfig;
+use crate::settings_page::{NumericNotice, SafNotice, SafPickerTarget, SliderTarget};
 use crate::shutter::PrimaryFormat;
 use crate::shutter::TimerConfig;
 use crate::white_config::WhiteButtonSide;
+
+/// Состояние асинхронного ввода числа с клавиатуры в настройках.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NumericInputFlow {
+    Idle,
+    /// Запрос отправлен, ждём `TextRequestIssued { id }`.
+    AwaitingId(SliderTarget),
+    /// Диалог открыт и ждёт `TextInputFinished(result)` с номером `id`.
+    Pending {
+        id: TextRequestId,
+        target: SliderTarget,
+    },
+}
+
+/// Состояние асинхронного выбора папки / USB OTG через системный Android SAF-пикер.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SafPickFlow {
+    Idle,
+    AwaitingId(SafPickerTarget),
+    Pending {
+        id: SafPickRequestId,
+        target: SafPickerTarget,
+    },
+}
 
 /// Что экран знает о настройках приложения.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SettingsView {
     snapshot: Option<Arc<SettingsSnapshot>>,
+    /// Сколько снимков принято за жизнь экрана: «пришёл ли новый снимок» не зависит от того, как владелец
+    /// нумерует поколения.
+    accepted_snapshots: u64,
     fallback: FallbackValues,
     route: SettingsRoute,
     /// Сколько раз владелец отверг изменение (диагностика; значение на экране при отказе не меняется).
     rejected_changes: u32,
+    /// Итог последнего выбора папки/USB OTG (тип, текст — в таблице текстов страницы).
+    saf_notice: Option<SafNotice>,
+    /// Итог последнего ввода числа с клавиатуры (прижато к границе / не число).
+    numeric_notice: Option<NumericNotice>,
+    numeric_input: NumericInputFlow,
+    saf_pick: SafPickFlow,
+    /// Какой SAF-каталог перестал быть местом записи (его постоянное право пора отпустить).
+    storage_watch: storage_watch::StorageWatch,
 }
 
 impl SettingsView {
     pub(crate) fn new(config: &ScreenConfig) -> Self {
         Self {
             snapshot: None,
+            accepted_snapshots: 0,
             fallback: FallbackValues::of(config),
             route: SettingsRoute::default(),
             rejected_changes: 0,
+            saf_notice: None,
+            numeric_notice: None,
+            numeric_input: NumericInputFlow::Idle,
+            saf_pick: SafPickFlow::Idle,
+            storage_watch: storage_watch::StorageWatch::default(),
         }
     }
 
@@ -54,7 +102,37 @@ impl SettingsView {
     }
 
     pub(crate) fn accept_snapshot(&mut self, snapshot: Arc<SettingsSnapshot>) {
+        self.storage_watch.observe(&snapshot.settings.video.storage);
         self.snapshot = Some(snapshot);
+        self.accepted_snapshots = self.accepted_snapshots.saturating_add(1);
+    }
+
+    /// Каталог SAF, переставший быть местом записи на последнем снимке: его право пора отпустить (отдаётся один раз).
+    pub(crate) fn take_unused_saf_tree(&mut self) -> Option<String> {
+        self.storage_watch.take_unused_tree()
+    }
+
+    /// Экран предложил владельцу настроек каталог из пикера местом записи и ждёт вердикта.
+    pub(crate) fn propose_saf_tree(&mut self, tree_uri: &str) {
+        self.storage_watch.propose_tree(tree_uri);
+    }
+
+    /// Владелец отверг смену места записи: каталог, предложенный из пикера, чьё право надо отпустить (один раз).
+    pub(crate) fn take_rejected_saf_proposal(&mut self) -> Option<String> {
+        self.storage_watch.take_rejected_proposal()
+    }
+
+    /// Указывает ли действующее место записи именно на этот каталог SAF (до снимка — нет).
+    pub(crate) fn storage_uses_tree(&self, tree_uri: &str) -> bool {
+        self.snapshot
+            .as_ref()
+            .and_then(|snapshot| storage_watch::saf_tree_of(&snapshot.settings.video.storage))
+            == Some(tree_uri)
+    }
+
+    /// Сколько снимков принято за жизнь экрана (растёт с каждым снимком, даже с тем же поколением).
+    pub fn accepted_snapshots(&self) -> u64 {
+        self.accepted_snapshots
     }
 
     pub(crate) fn note_rejection(&mut self) {
@@ -71,8 +149,71 @@ impl SettingsView {
         &self.route
     }
 
-    pub(crate) fn route_mut(&mut self) -> &mut SettingsRoute {
-        &mut self.route
+    /// Открывает главную страницу настроек. Уведомления прежнего посещения не переносятся.
+    pub(crate) fn open_main_page(&mut self) {
+        self.forget_page_notices();
+        self.route.open_main();
+    }
+
+    /// Переход «вперёд» на подстраницу. Уведомления относятся к странице, где их показали, — уходя, гасим.
+    pub(crate) fn push_page(&mut self, page: SettingsPage) {
+        self.forget_page_notices();
+        self.route.push(page);
+    }
+
+    /// «Назад» (или закрытие страницы с верхнего уровня): уведомления страницы, с которой ушли, гаснут.
+    pub(crate) fn go_back(&mut self) -> BackOutcome {
+        let outcome = self.route.back();
+        if outcome != BackOutcome::NothingOpen {
+            self.forget_page_notices();
+        }
+        outcome
+    }
+
+    /// Уведомление выбора места сохранения, если оно есть.
+    pub fn saf_notice(&self) -> Option<SafNotice> {
+        self.saf_notice
+    }
+
+    pub(crate) fn set_saf_notice(&mut self, notice: Option<SafNotice>) {
+        self.saf_notice = notice;
+    }
+
+    /// Уведомление ввода числа с клавиатуры, если оно есть.
+    pub fn numeric_notice(&self) -> Option<NumericNotice> {
+        self.numeric_notice
+    }
+
+    pub(crate) fn set_numeric_notice(&mut self, notice: Option<NumericNotice>) {
+        self.numeric_notice = notice;
+    }
+
+    /// Гасит уведомление ввода числа, если оно про ползунок `target` (новое значение этого ползунка его устаревает).
+    pub(crate) fn forget_numeric_notice_of(&mut self, target: SliderTarget) {
+        if self.numeric_notice.is_some_and(|notice| notice.target == target) {
+            self.numeric_notice = None;
+        }
+    }
+
+    fn forget_page_notices(&mut self) {
+        self.saf_notice = None;
+        self.numeric_notice = None;
+    }
+
+    pub(crate) fn numeric_input(&self) -> NumericInputFlow {
+        self.numeric_input
+    }
+
+    pub(crate) fn set_numeric_input(&mut self, flow: NumericInputFlow) {
+        self.numeric_input = flow;
+    }
+
+    pub(crate) fn saf_pick(&self) -> SafPickFlow {
+        self.saf_pick
+    }
+
+    pub(crate) fn set_saf_pick(&mut self, flow: SafPickFlow) {
+        self.saf_pick = flow;
     }
 
     /// Сетка и уровень из снимка (до снимка — выключены).
@@ -124,12 +265,32 @@ impl SettingsView {
         }
     }
 
-    /// Действующие настройки видеорежима (до первого снимка — `VideoSettings::default()`).
+    /// Режим стабилизации видео из действующих настроек (до первого снимка — как у `VideoSettings::default()`).
+    /// Дёшево, без клона всех настроек: нужен индикатору уровня каждый кадр.
+    pub fn video_stabilization_mode(&self) -> video_contract::StabilizationMode {
+        self.snapshot.as_ref().map_or_else(
+            || settings_contract::VideoSettings::default().stabilization.mode,
+            |snapshot| snapshot.settings.video.stabilization.mode,
+        )
+    }
+
+    /// Действующие настройки видеорежима, включая живой быстрый выбор экрана VIDEO
+    /// (до первого снимка — `VideoSettings::default()`).
     pub fn video(&self) -> settings_contract::VideoSettings {
         self.snapshot
             .as_ref()
             .map_or_else(settings_contract::VideoSettings::default, |snapshot| {
                 snapshot.settings.video.clone()
+            })
+    }
+
+    /// Умолчания быстрых видео-переключателей из `Settings → Video` — их показывает страница настроек
+    /// (до первого снимка — заводские). Живое значение — в [`Self::video`].
+    pub fn video_defaults(&self) -> settings_contract::VideoQuickDefaults {
+        self.snapshot
+            .as_ref()
+            .map_or_else(settings_contract::VideoQuickDefaults::default, |snapshot| {
+                snapshot.settings.video_defaults
             })
     }
 
@@ -140,5 +301,45 @@ impl SettingsView {
         } else {
             CameraActivityWish::Live
         }
+    }
+}
+
+#[cfg(test)]
+mod video_view_tests {
+    use std::sync::Arc;
+
+    use settings_contract::{
+        AppSettings, PersistenceState, SettingsGeneration, SettingsSnapshot, VideoQuickChoice, VideoQuickDefaults,
+    };
+    use video_contract::VideoResolution;
+
+    use super::SettingsView;
+    use crate::config::ScreenConfig;
+
+    #[test]
+    fn video_shows_the_live_value_and_video_defaults_shows_the_settings_default() {
+        let mut view = SettingsView::new(&ScreenConfig::default());
+        assert_eq!(
+            view.video_defaults(),
+            VideoQuickDefaults::default(),
+            "до снимка — заводские умолчания"
+        );
+
+        let mut settings = AppSettings::default();
+        settings.choose_video_default(VideoQuickChoice::Resolution(VideoResolution::P1080));
+        settings.choose_video_live(VideoQuickChoice::Resolution(VideoResolution::P720));
+        view.accept_snapshot(Arc::new(SettingsSnapshot {
+            generation: SettingsGeneration::INITIAL,
+            settings,
+            persistence: PersistenceState::InMemoryOnly,
+            warnings: Vec::new(),
+        }));
+
+        assert_eq!(view.video().resolution, VideoResolution::P720, "живой выбор экрана");
+        assert_eq!(
+            view.video_defaults().resolution,
+            VideoResolution::P1080,
+            "умолчание из Settings"
+        );
     }
 }

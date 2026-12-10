@@ -345,6 +345,8 @@ fn white_button_side_follows_the_snapshot() {
 #[test]
 fn a_new_ev_step_requantizes_the_bias_and_tells_the_camera() {
     let mut screen = Screen::ready();
+    // Первый снимок настроек: свежий экран заявляет взвод видео (в PHOTO — снятие, D1/P2); дальше — тема теста.
+    screen.step(settings_facts(|_| {}));
     screen.step(ScreenAction::ExposureDragged {
         requested: bias(2.0 / 3.0),
         at: at_ms(0),
@@ -372,6 +374,8 @@ fn a_new_ev_step_requantizes_the_bias_and_tells_the_camera() {
 #[test]
 fn an_unchanged_bias_is_not_resent_when_only_the_step_name_changes() {
     let mut screen = Screen::ready();
+    // Первый снимок настроек: свежий экран заявляет взвод видео (в PHOTO — снятие, D1/P2); дальше — тема теста.
+    screen.step(settings_facts(|_| {}));
     screen.step(ScreenAction::ExposureDragged {
         requested: bias(1.0),
         at: at_ms(0),

@@ -261,6 +261,14 @@ impl ScreenDriver {
         self.frame();
     }
 
+    /// Палец ложится в `point` (pt) и держится `hold_ms` без отрыва: так стартует QuickTake из `PHOTO`.
+    pub fn press_and_hold(&mut self, point: Point, hold_ms: i64) {
+        let start = self.now_ms;
+        self.touch(TouchPhase::Began, point, start);
+        self.now_ms = start + hold_ms;
+        self.frame();
+    }
+
     /// Точка сенсора, на которую камеру просили заблокироваться (из эффектов). `None` — намерения не было.
     pub fn lock_target_in(effects: &[Effect]) -> Option<SensorPoint> {
         effects.iter().find_map(|effect| match effect {

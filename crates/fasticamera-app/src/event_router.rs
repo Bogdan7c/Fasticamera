@@ -34,6 +34,7 @@ use crate::look_service::LookHandle;
 use crate::render_route::RenderRoute;
 use crate::result_echo::{EchoDue, ResultEcho};
 use crate::result_line::{emit_stage_line, format_result_line};
+use crate::saf_picker_broker::SafPickerBroker;
 use crate::scenario::observing::{
     DisplayState, ObservedEvent, ObservingScenario, RepeatOutcome, ScenarioContext, ScenarioOutput, ScenarioStep,
     ShellServices, StageLine,
@@ -41,6 +42,15 @@ use crate::scenario::observing::{
 use crate::scenario::{ScenarioConfig, ScenarioOutcome, ScenarioReport};
 use crate::text_input_broker::TextInputBroker;
 use crate::video_recording::VideoInterruptSignal;
+
+#[path = "event_router_pause.rs"]
+mod pause;
+
+use pause::{
+    CameraPausePort, DeferredRelease, PauseCause, PauseSequencer, PauseStep, RecordingStateSource, ResumeAfterPause,
+    ServiceRecordingPause,
+};
+pub use pause::{PauseSequenceConfig, PauseSequenceCounters};
 
 /// Шаг таймера наблюдающих сценариев. Это не порог поведения, а точность их часов:
 /// сценарии меряют секунды, 50 мс точности им достаточно.
@@ -142,14 +152,52 @@ pub struct EventRouter {
     result_echo: ResultEcho,
     /// Брокер запросов текста (решение 197): получает ответы диалога ввода. `None` — запросов текста нет.
     text_input: Option<TextInputBroker>,
+    saf_picker: Option<SafPickerBroker>,
     /// Сигнал автосохранения активной видеозаписи при сворачивании (`A2`) или критическом тепле (`VD2`).
     video_interrupt: Option<VideoInterruptSignal>,
+    /// Порядок паузы: сначала запись дописывается, потом камера уходит в фон (`event_router_pause.rs`).
+    pause: PauseSequencer,
+    /// Откуда порядок паузы узнаёт, дописан ли файл.
+    recording_state: RecordingStateProbe,
+}
+
+/// Источник состояния видеозаписи для порядка паузы.
+enum RecordingStateProbe {
+    /// Служба видеозаписи экрана камеры (продукт).
+    CameraScreenService,
+    /// Подставленный источник (тесты маршрутизатора с поддельным рекордером).
+    #[cfg(test)]
+    Injected(Arc<dyn RecordingStateSource + Send + Sync>),
+}
+
+impl RecordingStateProbe {
+    /// Источник состояния записи: служба экрана камеры или подставленный.
+    fn source<'a>(&'a self, camera_screen: &'a CameraScreenService) -> &'a dyn RecordingStateSource {
+        match self {
+            Self::CameraScreenService => camera_screen,
+            #[cfg(test)]
+            Self::Injected(source) => source.as_ref(),
+        }
+    }
 }
 
 impl EventRouter {
     pub fn new(parts: RouterParts) -> (Self, ScenarioStarter) {
         let (sender, arrivals) = channel();
         let result_echo = ResultEcho::new(parts.scenario_config.result_echo);
+        let camera_screen = {
+            let capture = parts.capture.into_backend(&parts.camera_screen);
+            let service = CameraScreenService::with_capture(parts.camera_screen, capture);
+            let service = match parts.look {
+                Some(look) => service.with_look(look),
+                None => service,
+            };
+            match parts.settings {
+                Some(settings) => service.with_settings(settings),
+                None => service,
+            }
+        };
+        let video_interrupt = camera_screen.video_interrupt();
         let router = Self {
             events: parts.events,
             services: parts.services,
@@ -160,24 +208,16 @@ impl EventRouter {
             route: parts.route,
             gpu: parts.gpu,
             camera: parts.camera,
-            camera_screen: {
-                let capture = parts.capture.into_backend(&parts.camera_screen);
-                let service = CameraScreenService::with_capture(parts.camera_screen, capture);
-                let service = match parts.look {
-                    Some(look) => service.with_look(look),
-                    None => service,
-                };
-                match parts.settings {
-                    Some(settings) => service.with_settings(settings),
-                    None => service,
-                }
-            },
+            camera_screen,
             display: DisplayState::default(),
             arrivals,
             active: None,
             result_echo,
             text_input: None,
-            video_interrupt: None,
+            saf_picker: None,
+            video_interrupt: Some(video_interrupt),
+            pause: PauseSequencer::new(PauseSequenceConfig::default()),
+            recording_state: RecordingStateProbe::CameraScreenService,
         };
         (router, ScenarioStarter { sender })
     }
@@ -194,6 +234,30 @@ impl EventRouter {
         self.video_interrupt = signal;
     }
 
+    /// Задаёт настройки порядка паузы (срок ожидания финализации записи перед выпуском камеры).
+    #[must_use]
+    pub fn with_pause_sequence_config(mut self, config: PauseSequenceConfig) -> Self {
+        self.pause = PauseSequencer::new(config);
+        self
+    }
+
+    /// То же, что [`Self::with_pause_sequence_config`], для уже собранного маршрутизатора (тесты).
+    #[cfg(test)]
+    pub(crate) fn set_pause_sequence_config(&mut self, config: PauseSequenceConfig) {
+        self.pause = PauseSequencer::new(config);
+    }
+
+    /// Подменяет источник состояния записи для порядка паузы (тесты без настоящей службы видеозаписи).
+    #[cfg(test)]
+    pub(crate) fn set_recording_state_source(&mut self, source: Arc<dyn RecordingStateSource + Send + Sync>) {
+        self.recording_state = RecordingStateProbe::Injected(source);
+    }
+
+    /// Счётчики порядка паузы: причины пауз и как отпускалась камера.
+    pub fn pause_sequence_counters(&self) -> PauseSequenceCounters {
+        self.pause.counters()
+    }
+
     /// Подключает брокер запросов текста: ответы диалога (`ShellEvent::TextInput`) и отказы показа идут ему.
     #[must_use]
     pub fn with_text_input(mut self, broker: TextInputBroker) -> Self {
@@ -206,6 +270,18 @@ impl EventRouter {
         // Экран просит имя через тот же брокер, ответы которого принимает маршрутизатор.
         self.camera_screen.set_text_input(broker.clone());
         self.text_input = Some(broker);
+    }
+
+    /// Подключает брокер SAF-пикера каталогов и USB OTG.
+    #[must_use]
+    pub fn with_saf_picker(mut self, broker: SafPickerBroker) -> Self {
+        self.set_saf_picker(broker);
+        self
+    }
+
+    pub(crate) fn set_saf_picker(&mut self, broker: SafPickerBroker) {
+        self.camera_screen.set_saf_picker(broker.clone());
+        self.saf_picker = Some(broker);
     }
 
     /// Работает, пока живы отправители событий (на телефоне — весь процесс).
@@ -230,7 +306,9 @@ impl EventRouter {
             Err(ReceiveError::SendersGone) => return RouterStep::Stopped,
         };
         self.drive_scenario(|scenario, context| scenario.on_tick(context));
+        self.release_camera_after_recording_if_due(Instant::now());
         self.maintain_camera_screen(Instant::now());
+        self.saf_picker.iter().for_each(|broker| _ = broker.redeliver_parked());
         self.repeat_result_if_due(Instant::now());
         step
     }
@@ -307,19 +385,15 @@ impl EventRouter {
                 self.display.set_resumed(true);
                 let delivery = self.route.resumed();
                 log_undelivered(delivery, "resumed");
-                log_camera_dispatch(self.camera.app_resumed(), "resumed");
-            }
-            ShellEvent::Paused => {
-                self.display.set_resumed(false);
-                let delivery = self.route.paused();
-                log_undelivered(delivery, "paused");
-                log_camera_dispatch(self.camera.app_paused(), "paused");
-                // Процесс в фоне могут убить: правка настроек, ждущая паузу записи, уходит на диск сейчас.
-                self.camera_screen.app_paused();
-                if let Some(signal) = &self.video_interrupt {
-                    signal.request_stop(video_contract::VideoStopReason::LifecycleInterrupted);
+                // Камера, ждавшая финализации записи, так и не отпускалась — отпускать её уже не нужно.
+                if self.pause.on_resumed() == ResumeAfterPause::DeferredReleaseCancelled {
+                    tracing::info!(target: "fasticamera::router", "возврат до финализации записи: камера не отпускалась");
                 }
+                log_camera_dispatch(self.camera.app_resumed(), "resumed");
+                // Служба видеозаписи снова на переднем плане: разрешает старт и перепроверяет носитель.
+                self.camera_screen.app_resumed();
             }
+            ShellEvent::Paused => self.on_paused(),
             ShellEvent::ThermalStatus(reading) => {
                 if reading.status >= shell_contract::thermal::ThermalStatus::Critical
                     && let Some(signal) = &self.video_interrupt
@@ -356,12 +430,68 @@ impl EventRouter {
                     broker.platform_refused();
                 }
             }
-            ShellEvent::CameraPermission(_)
-            | ShellEvent::AudioPermission(_)
-            | ShellEvent::SafDirectoryPicked(_)
-            | ShellEvent::PlatformCommandFailed(_) => {}
+            ShellEvent::SafDirectoryPicked(result) => match &self.saf_picker {
+                Some(broker) => {
+                    broker.deliver_platform_result(result);
+                }
+                None => {
+                    tracing::warn!(target: "fasticamera::router", id = result.id.0, "ответ SAF-пикера без брокера")
+                }
+            },
+            ShellEvent::PlatformCommandFailed(failure)
+                if failure.command == PlatformCommand::RequestSafDirectoryTree =>
+            {
+                if let Some(broker) = &self.saf_picker {
+                    broker.platform_refused();
+                }
+            }
+            ShellEvent::CameraPermission(_) | ShellEvent::AudioPermission(_) | ShellEvent::PlatformCommandFailed(_) => {
+            }
         }
         observed
+    }
+
+    /// Activity ушла с переднего плана. Порядок — инвариант: (1) настройки на диск; (2) запись просится остановиться
+    /// и дописать файл; (3) только потом камера уходит в фон (сразу или после финализации, `event_router_pause.rs`).
+    fn on_paused(&mut self) {
+        self.display.set_resumed(false);
+        let delivery = self.route.paused();
+        log_undelivered(delivery, "paused");
+        // Процесс в фоне могут убить: правка настроек, ждущая паузу записи, уходит на диск сейчас.
+        self.camera_screen.app_paused();
+        let cause = self.pause_cause();
+        let recording = ServiceRecordingPause {
+            signal: self.video_interrupt.as_ref(),
+            state: self.recording_state.source(&self.camera_screen),
+        };
+        match self.pause.on_paused(cause, Instant::now(), &recording, &self.camera) {
+            PauseStep::CameraReleased(dispatch) => log_camera_dispatch(dispatch, "paused"),
+            PauseStep::ReleaseDeferredUntilRecordingSettles => {}
+        }
+    }
+
+    /// Причина паузы: открытый запрос нашего SAF-пикера значит, что Activity закрыл он.
+    /// Брокер записывает открытый запрос под замком раньше, чем платформа успевает открыть пикер.
+    fn pause_cause(&self) -> PauseCause {
+        match self.saf_picker.as_ref().and_then(SafPickerBroker::in_flight_request) {
+            Some(request) => PauseCause::OwnSafPicker { request },
+            None => PauseCause::LeftForeground,
+        }
+    }
+
+    /// Отложенный выпуск камеры: запись дописана или срок вышел.
+    fn release_camera_after_recording_if_due(&mut self, now: Instant) {
+        let recording = ServiceRecordingPause {
+            signal: self.video_interrupt.as_ref(),
+            state: self.recording_state.source(&self.camera_screen),
+        };
+        match self.pause.on_tick(now, &recording, &self.camera) {
+            Some(DeferredRelease::RecordingSettled(dispatch)) => {
+                log_camera_dispatch(dispatch, "paused_after_recording")
+            }
+            Some(DeferredRelease::GraceExpired(dispatch)) => log_camera_dispatch(dispatch, "paused_after_grace"),
+            None => {}
+        }
     }
 
     fn accept_new_scenario(&mut self) {
@@ -484,6 +614,28 @@ impl EventRouter {
                 tracing::warn!(target: "fasticamera::router", scenario, "очередь команд полна: подсказка владельцу могла остаться на экране");
             }
         }
+    }
+}
+
+/// Служба видеозаписи экрана камеры сообщает состояние записи для порядка паузы: камера отпускается, когда файл
+/// дописан (`Idle`), а не сразу после просьбы остановиться.
+impl RecordingStateSource for CameraScreenService {
+    fn recording_state(&self) -> video_contract::RecordingState {
+        self.video_recording_state()
+    }
+
+    fn video_preview_hold(&self) -> crate::video_control::PreviewHold {
+        CameraScreenService::video_preview_hold(self)
+    }
+
+    fn own_stop_signal(&self) -> VideoInterruptSignal {
+        self.video_interrupt()
+    }
+}
+
+impl CameraPausePort for CameraServices {
+    fn release_for_pause(&self) -> CameraDispatch {
+        self.app_paused()
     }
 }
 

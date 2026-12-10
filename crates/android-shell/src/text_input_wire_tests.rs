@@ -12,8 +12,8 @@ fn request(id: u64, purpose: TextPurpose) -> TextRequest {
 #[test]
 fn purpose_codes_are_unique_and_match_kotlin_constants() {
     let codes: Vec<i32> = TextPurpose::ALL.into_iter().map(text_purpose_code).collect();
-    // TextInputDialog.PURPOSE_NEW_PRESET_NAME / PURPOSE_RENAME_PRESET = 1 / 2.
-    assert_eq!(codes, vec![1, 2]);
+    // TextInputDialog.PURPOSE_* = 1..=5.
+    assert_eq!(codes, vec![1, 2, 3, 4, 5]);
 }
 
 #[test]

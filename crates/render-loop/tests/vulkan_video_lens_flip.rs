@@ -5,7 +5,8 @@
 //! * переворот `back (90°, 160×120) → StreamInactive → front (270°, 96×72 @ 30 fps) → back (90°)`:
 //!   - в холодной паузе (`StreamInactive`) шлёт удержанный кадр с мягким нарастающим размытием (`A2`);
 //!   - на фронтальной камере задаёт относительный поворот `Rotate180` без зеркалирования в файл (`VD16`);
-//!   - при `30 fps` на фронте внутри записи `60 fps` дотягивает повторы без прогона через `FusedDenoiser` (`A1`);
+//!   - при `30 fps` на фронте внутри записи `60 fps` пишет каждый кадр дважды (шаг ровно в период файла) без
+//!     второго прогона через `FusedDenoiser` (D1, `front_doubled_frames`);
 //!   - возвращает `SourceRotation::Identity` при обратном перевороте на заднюю камеру;
 //!   - сохраняет строгую монотонность PTS, `VVL = 0/0` и `leaked_leases = 0`.
 
@@ -19,6 +20,7 @@
 mod denoise_rig;
 mod lens_flip_rig;
 mod support;
+mod video_path_rig;
 mod viewfinder_rig;
 mod vulkan_support;
 
@@ -36,13 +38,15 @@ use lens_flip_rig::{
 use raw_frame_stream::{RawFrameStream, RawFrameStreamConfig};
 use render_loop::backend::DisplayBackend;
 use render_loop::viewfinder::{
-    FramingCrop, FramingDestination, VideoProbeAttachRequest, VideoProbeChainMode, VideoProbeColorMode,
-    VideoProbeCommand, VideoProbeCommandOutcome, VideoStabilizationAttachConfig, ViewfinderCommand,
+    FramingCrop, FramingDestination, StabilizationMarginCells, StabilizationRequest, VideoArmSpec, VideoProbeChainMode,
+    VideoProbeColorMode, VideoProbeCommandOutcome, VideoStabilizationAttachConfig, ViewfinderCommand,
     ViewfinderCommandOutcome, ViewfinderFraming,
 };
-use render_loop::vulkan_backend::VulkanDisplayBackend;
+use render_loop::vulkan_backend::{VIDEO_ENCODER_LANES, VulkanDisplayBackend};
 use support::{Journal, fake_surface};
+use video_contract::VideoFps;
 use video_contract::{HorizonBehavior, StabilizationMode};
+use video_path_rig::{START_AT_ANY_FRAME, arm, arm_and_attach_sink, arm_spec, attach_encoder_command, stop_and_disarm};
 use video_stabilization::{HorizonLevelingCropPolicy, OisCompensationMode};
 use viewfinder_rig::{GRAY_TS, MANUAL_KELVIN, Returned};
 use vulkan_support::{
@@ -82,41 +86,31 @@ fn video_digital_zoom_scales_center_without_black_frames_or_denoiser_reallocatio
 
         let log = Arc::new(Mutex::new(InspectLog::default()));
         if with_stab {
+            let spec = VideoArmSpec {
+                stab_margin_cells: StabilizationMarginCells { width: 4, height: 2 },
+                stabilization: StabilizationRequest::Active(VideoStabilizationAttachConfig {
+                    mode: StabilizationMode::Standard,
+                    look_ahead_frames: 3,
+                    horizon_behavior: HorizonBehavior::Disabled,
+                    ois_mode: OisCompensationMode::PureGyro,
+                    horizon_crop_policy: HorizonLevelingCropPolicy::NoUpscale,
+                    ..Default::default()
+                }),
+                ..unified_60()
+            };
+            arm(&mut backend, spec);
             assert_eq!(
-                backend.apply_video_probe_command(VideoProbeCommand::Attach(VideoProbeAttachRequest {
-                    surface: fake_surface(&journal, 11),
-                    extent: ENCODER_EXTENT,
-                    color_mode: VideoProbeColorMode::Sdr8,
-                    fps: 60,
-                    chain_mode: VideoProbeChainMode::UnifiedVideoIsp,
-                    stab_margin_cells: (4, 2),
-                    stabilization: Some(VideoStabilizationAttachConfig {
-                        mode: StabilizationMode::Standard,
-                        look_ahead_frames: 3,
-                        horizon_behavior: HorizonBehavior::Disabled,
-                        ois_mode: OisCompensationMode::PureGyro,
-                        horizon_crop_policy: HorizonLevelingCropPolicy::NoUpscale,
-                        ..Default::default()
-                    }),
-                })),
+                attach_encoder_command(&mut backend, &journal, 11, &spec, START_AT_ANY_FRAME),
                 VideoProbeCommandOutcome::Applied
             );
         } else {
             let sink = Box::new(InspectingHeadlessSink::new(
                 backend.context(),
-                usize::try_from(cfg.frames_in_flight).expect("slots"),
+                VIDEO_ENCODER_LANES,
                 ENCODER_EXTENT,
                 Arc::clone(&log),
             ));
-            assert_eq!(
-                backend.install_video_probe_sink_with_chain_for_test(
-                    sink,
-                    VideoProbeChainMode::UnifiedVideoIsp,
-                    60,
-                    (0, 0),
-                ),
-                VideoProbeCommandOutcome::Applied
-            );
+            arm_and_attach_sink(&mut backend, unified_60(), sink, START_AT_ANY_FRAME);
         }
 
         let mut fi = 0_u64;
@@ -194,10 +188,7 @@ fn video_digital_zoom_scales_center_without_black_frames_or_denoiser_reallocatio
         assert!(vf.video_probe.frames_composed > 0);
         assert_eq!(vf.video_probe.drops_encoder_error, 0);
 
-        assert_eq!(
-            backend.apply_video_probe_command(VideoProbeCommand::Detach),
-            VideoProbeCommandOutcome::Applied
-        );
+        stop_and_disarm(&mut backend, START_AT_ANY_FRAME);
         stream.producer().end_stream(epoch);
         assert!(backend.detach().is_some());
         let counters = stream.counters();
@@ -207,7 +198,7 @@ fn video_digital_zoom_scales_center_without_black_frames_or_denoiser_reallocatio
 }
 
 #[test]
-fn video_back_to_front_flip_holds_blurred_transition_rotates_180_and_upsamples_front() {
+fn video_back_to_front_flip_holds_blurred_transition_rotates_180_and_doubles_front() {
     let cfg = render_config();
     let stream = RawFrameStream::new(RawFrameStreamConfig {
         viewfinder_pacing: raw_frame_stream::ViewfinderPacing::LatestWins,
@@ -223,6 +214,8 @@ fn video_back_to_front_flip_holds_blurred_transition_rotates_180_and_upsamples_f
     ) else {
         return;
     };
+    // Окно заполнителя переворота длится секунды синтетического времени: шаги видео идут по `expected_present` стенда.
+    backend = backend.with_simulated_video_step_clock();
     let journal = Arc::new(Journal::default());
     backend
         .attach(fake_surface(&journal, 20), DISPLAY_SIZE)
@@ -236,14 +229,11 @@ fn video_back_to_front_flip_holds_blurred_transition_rotates_180_and_upsamples_f
     let log = Arc::new(Mutex::new(InspectLog::default()));
     let sink = Box::new(InspectingHeadlessSink::new(
         backend.context(),
-        usize::try_from(cfg.frames_in_flight).expect("slots"),
+        VIDEO_ENCODER_LANES,
         ENCODER_EXTENT,
         Arc::clone(&log),
     ));
-    assert_eq!(
-        backend.install_video_probe_sink_with_chain_for_test(sink, VideoProbeChainMode::UnifiedVideoIsp, 60, (0, 0),),
-        VideoProbeCommandOutcome::Applied
-    );
+    arm_and_attach_sink(&mut backend, unified_60(), sink, START_AT_ANY_FRAME);
 
     assert_eq!(
         backend.apply_viewfinder_command(ViewfinderCommand::SetFraming(ViewfinderFraming {
@@ -268,8 +258,10 @@ fn video_back_to_front_flip_holds_blurred_transition_rotates_180_and_upsamples_f
         offer_with_noise(&stream, epoch, now_ns - 20_000_000, seq, &ret);
         seq += 1;
         assert_presented_or_skipped(backend.render_and_present(timing_at(fi, now_ns)));
+        viewfinder_rig::flush_encoder_presents(&mut backend, now_ns);
         fi += 1;
     }
+    viewfinder_rig::flush_encoder_presents(&mut backend, now_ns);
     let back_frames_len = log.lock().expect("log").composed.len();
     assert!(
         back_frames_len >= 4,
@@ -292,6 +284,7 @@ fn video_back_to_front_flip_holds_blurred_transition_rotates_180_and_upsamples_f
     for _ in 0..15 {
         now_ns += 16_666_667;
         assert_presented_or_skipped(backend.render_and_present(timing_at(fi, now_ns)));
+        viewfinder_rig::flush_encoder_presents(&mut backend, now_ns);
         fi += 1;
     }
     let diag_gap = backend.diagnostics().viewfinder.expect("vf").video_probe;
@@ -331,38 +324,43 @@ fn video_back_to_front_flip_holds_blurred_transition_rotates_180_and_upsamples_f
         offer_with_noise(&stream, epoch, now_ns - 25_000_000, seq, &ret);
         seq += 1;
         assert_presented_or_skipped(backend.render_and_present(timing_at(fi, now_ns)));
+        viewfinder_rig::flush_encoder_presents(&mut backend, now_ns);
         fi += 1;
 
-        // Запоминаем число прогонов ISP сразу после живого кадра.
-        let unified_before = backend
-            .diagnostics()
-            .viewfinder
-            .expect("vf")
-            .video_probe
-            .unified_frames_rendered;
+        // Запоминаем число записанных проходов ISP сразу после живого кадра (счёт — при сабмите шага).
+        let unified_before = backend.diagnostics().viewfinder.expect("vf").counters.frames_processed;
 
-        // Второй тик через 16.67 мс без нового кадра фронта (`30 fps`) -> дотягивается повтор в обход ISP/Denoiser!
+        // Второй тик через 16.67 мс без нового кадра фронта (`30 fps`): дубль уже записан шагом кадра, ISP не идёт.
         now_ns += 16_666_667;
         assert_presented_or_skipped(backend.render_and_present(timing_at(fi, now_ns)));
+        viewfinder_rig::flush_encoder_presents(&mut backend, now_ns);
         fi += 1;
 
-        let unified_after = backend
-            .diagnostics()
-            .viewfinder
-            .expect("vf")
-            .video_probe
-            .unified_frames_rendered;
+        let unified_after = backend.diagnostics().viewfinder.expect("vf").counters.frames_processed;
         assert_eq!(
             unified_after, unified_before,
-            "повтор фронтального кадра на тике {pair} обязан миновать FusedDenoiser и VideoFastIsp"
+            "тик без кадра фронта на паре {pair} не гоняет FusedDenoiser и VideoFastIsp"
         );
     }
     let diag_front = backend.diagnostics().viewfinder.expect("vf").video_probe;
-    assert!(
-        diag_front.front_upsampled_frames >= 3,
-        "ожидали дотягивание фронтальной 30 fps до 60 fps: {diag_front:?}"
+    // Дубль кадра фронтальной камеры пишется, когда известна метка СЛЕДУЮЩЕГО живого кадра (FixB2 #11: дубль не должен
+    // столкнуться со следующим кадром, если HAL выдал пачку). Поэтому из 4 кадров дублированы 3, дубль четвёртого ждёт
+    // следующего кадра; его слот при уходе фронтальной камеры закроет заполнитель, дыры в файле нет.
+    assert_eq!(
+        diag_front.front_doubled_frames, 3,
+        "каждый кадр фронтальной 30 fps, за которым пришёл следующий, записан дважды в ролик 60 fps: {diag_front:?}"
     );
-    let front_frames = log.lock().expect("log").composed[front_start_idx..].to_vec();
+    // До первого кадра фронта заполнитель ещё может дописать размытый слот паузы: живые кадры — без размытия.
+    let front_frames: Vec<_> = log.lock().expect("log").composed[front_start_idx..]
+        .iter()
+        .filter(|frame| frame.blur_radius_px == 0.0)
+        .cloned()
+        .collect();
+    assert_eq!(
+        front_frames.len(),
+        7,
+        "4 кадра фронта + 3 дубля (дубль четвёртого ждёт следующего кадра)"
+    );
     assert!(
         front_frames.iter().all(|f| f.rotation == SourceRotation::Rotate180
             && f.blur_radius_px == 0.0
@@ -370,10 +368,13 @@ fn video_back_to_front_flip_holds_blurred_transition_rotates_180_and_upsamples_f
         "фронтальная 270° при старте с 90° обязана идти в кодер с Rotate180 без зеркала: {front_frames:?}"
     );
 
+    let front_end_idx = log.lock().expect("log").composed.len();
+
     // 4. Обратный переворот на заднюю камеру (`Degrees90`).
     stream.producer().end_stream(epoch);
     now_ns += 16_666_667;
     assert_presented_or_skipped(backend.render_and_present(timing_at(fi, now_ns)));
+    viewfinder_rig::flush_encoder_presents(&mut backend, now_ns);
     fi += 1;
 
     assert_eq!(
@@ -396,9 +397,20 @@ fn video_back_to_front_flip_holds_blurred_transition_rotates_180_and_upsamples_f
         offer_with_noise(&stream, epoch, now_ns - 20_000_000, seq, &ret);
         seq += 1;
         assert_presented_or_skipped(backend.render_and_present(timing_at(fi, now_ns)));
+        viewfinder_rig::flush_encoder_presents(&mut backend, now_ns);
         fi += 1;
     }
-    let return_frames = log.lock().expect("log").composed[return_start_idx..].to_vec();
+    // Заполнитель теперь дописывает слоты до метки первого кадра задней без дыры: это размытые удержанные кадры
+    // (Rotate180 от фронтальной), живые кадры — без размытия.
+    let return_frames: Vec<_> = log.lock().expect("log").composed[return_start_idx..]
+        .iter()
+        .filter(|frame| frame.blur_radius_px == 0.0)
+        .cloned()
+        .collect();
+    assert!(
+        !return_frames.is_empty(),
+        "после возврата на заднюю в кодер пошли живые кадры"
+    );
     assert!(
         return_frames
             .iter()
@@ -418,13 +430,40 @@ fn video_back_to_front_flip_holds_blurred_transition_rotates_180_and_upsamples_f
         "таймштампы кодера обязаны быть строго монотонными через оба переворота: {presented:?}"
     );
 
-    assert_eq!(
-        backend.apply_video_probe_command(VideoProbeCommand::Detach),
-        VideoProbeCommandOutcome::Applied
-    );
+    // Метки дублей фронта: шаг ровно в период файла 60 fps (16 666 666 нс) после основного кадра.
+    let front_pts: Vec<i64> = {
+        let log = log.lock().expect("log");
+        log.composed[front_start_idx..front_end_idx]
+            .iter()
+            .zip(&log.presented[front_start_idx..front_end_idx])
+            .filter(|(frame, _)| frame.blur_radius_px == 0.0)
+            .map(|(_, &(_, pts))| pts)
+            .collect()
+    };
+    assert_eq!(front_pts.len(), 7);
+    for pair in front_pts[..6].chunks(2) {
+        assert_eq!(pair.len(), 2);
+        assert_eq!(
+            pair[1] - pair[0],
+            16_666_666,
+            "шаг дубля фронта ровно период файла: {front_pts:?}"
+        );
+    }
+
+    stop_and_disarm(&mut backend, START_AT_ANY_FRAME);
     stream.producer().end_stream(epoch);
     assert!(backend.detach().is_some());
     let counters = stream.counters();
     assert_eq!(counters.leaked_leases, 0, "{counters:?}");
     assert_no_validation_errors(backend.context());
+}
+
+/// Спецификация единой цепочки 60 к/с без стабилизации.
+fn unified_60() -> VideoArmSpec {
+    arm_spec(
+        ENCODER_EXTENT,
+        VideoProbeColorMode::Sdr8,
+        VideoFps::Fps60,
+        VideoProbeChainMode::UnifiedVideoIsp,
+    )
 }

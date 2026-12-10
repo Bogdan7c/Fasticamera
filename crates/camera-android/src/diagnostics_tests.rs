@@ -212,3 +212,27 @@ fn plan_notes_and_three_a_counters_accumulate_by_kind() {
     assert_eq!(snapshot.unreadable_three_a_keys, 2);
     assert_eq!(snapshot.companion_stray_images, 3);
 }
+
+#[test]
+fn ae_range_fallbacks_are_counted_by_kind_and_exact_ranges_are_not() {
+    let diagnostics = BackendDiagnostics::new(4);
+    diagnostics.record_ae_range_fit(AeRangeFit::ExactRange);
+    diagnostics.record_ae_range_fit(AeRangeFit::NotAeBased);
+    assert_eq!(
+        (
+            diagnostics.snapshot().ae_range_enclosing_fallbacks,
+            diagnostics.snapshot().ae_range_hal_defaults
+        ),
+        (0, 0),
+        "точный диапазон и вендорский рычаг — не откаты"
+    );
+    let enclosing = AeRangeFit::EnclosingFallback {
+        range: camera_contract::capabilities::FpsRange { min: 15, max: 30 },
+    };
+    diagnostics.record_ae_range_fit(enclosing);
+    diagnostics.record_ae_range_fit(enclosing);
+    diagnostics.record_ae_range_fit(AeRangeFit::NoRangeAdvertised);
+    let snapshot = diagnostics.snapshot();
+    assert_eq!(snapshot.ae_range_enclosing_fallbacks, 2);
+    assert_eq!(snapshot.ae_range_hal_defaults, 1);
+}

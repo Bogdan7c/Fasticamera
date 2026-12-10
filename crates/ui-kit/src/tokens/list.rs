@@ -78,6 +78,27 @@ pub struct ListTokens {
     pub switch_knob: DisplayColor,
     /// Подсветка нажатой строки. `[estimate]` белый, альфа 0,12.
     pub pressed_highlight: DisplayColor,
+    /// Высота строки со встроенным ползунком (`[estimate]` верхняя полоса подпись+значение + нижняя дорожка).
+    pub slider_row_height_pt: f64,
+    /// Толщина дорожки встроенного ползунка. `[estimate]` 4 pt.
+    pub slider_track_height_pt: f64,
+    /// Диаметр ручки встроенного ползунка. `[estimate]` 24 pt.
+    pub slider_knob_diameter_pt: f64,
+    /// Цвет фоновой части дорожки ползунка. `[estimate]` белый, альфа 0,22.
+    pub slider_track_bg: DisplayColor,
+    /// Цвет ручки ползунка. `[doc]` iOS: белый.
+    pub slider_knob: DisplayColor,
+    /// Подложка интерактивной плашки значения справа (нажатие открывает цифровую клавиатуру).
+    pub slider_value_pill_bg: DisplayColor,
+    /// Скругление плашки значения ползунка. `[estimate]` 6 pt.
+    pub slider_value_pill_corner_radius_pt: f64,
+    /// Горизонтальный внутренний отступ плашки значения ползунка. `[estimate]` 8 pt.
+    pub slider_value_pill_padding_x_pt: f64,
+    /// Высота плашки значения ползунка. `[estimate]` 26 pt.
+    pub slider_value_pill_height_pt: f64,
+    /// Высота полосы касания вокруг дорожки ползунка: только тап или начало перетаскивания внутри неё меняют
+    /// значение (тап по названию строки — нет). `[doc]` Apple HIG: минимальная цель касания 44 pt.
+    pub slider_track_hit_height_pt: f64,
 }
 
 impl Default for ListTokens {
@@ -110,6 +131,16 @@ impl Default for ListTokens {
             switch_track_off: DisplayColor::WHITE.with_alpha(0.2),
             switch_knob: DisplayColor::WHITE,
             pressed_highlight: DisplayColor::WHITE.with_alpha(0.12),
+            slider_row_height_pt: 76.0,
+            slider_track_height_pt: 4.0,
+            slider_knob_diameter_pt: 24.0,
+            slider_track_bg: DisplayColor::WHITE.with_alpha(0.22),
+            slider_knob: DisplayColor::WHITE,
+            slider_value_pill_bg: DisplayColor::WHITE.with_alpha(0.12),
+            slider_value_pill_corner_radius_pt: 6.0,
+            slider_value_pill_padding_x_pt: 8.0,
+            slider_value_pill_height_pt: 26.0,
+            slider_track_hit_height_pt: 44.0,
         }
     }
 }
@@ -132,6 +163,11 @@ impl ListTokens {
             ("list.check_size_pt", self.check_size_pt),
             ("list.switch_width_pt", self.switch_width_pt),
             ("list.switch_height_pt", self.switch_height_pt),
+            ("list.slider_row_height_pt", self.slider_row_height_pt),
+            ("list.slider_track_height_pt", self.slider_track_height_pt),
+            ("list.slider_knob_diameter_pt", self.slider_knob_diameter_pt),
+            ("list.slider_value_pill_height_pt", self.slider_value_pill_height_pt),
+            ("list.slider_track_hit_height_pt", self.slider_track_hit_height_pt),
         ];
         for (name, value) in positive {
             if !value.is_finite() || value <= 0.0 {
@@ -152,6 +188,14 @@ impl ListTokens {
             ("list.chevron_gap_pt", self.chevron_gap_pt),
             ("list.check_trailing_inset_pt", self.check_trailing_inset_pt),
             ("list.switch_knob_inset_pt", self.switch_knob_inset_pt),
+            (
+                "list.slider_value_pill_corner_radius_pt",
+                self.slider_value_pill_corner_radius_pt,
+            ),
+            (
+                "list.slider_value_pill_padding_x_pt",
+                self.slider_value_pill_padding_x_pt,
+            ),
         ];
         for (name, value) in non_negative {
             if !value.is_finite() || value < 0.0 {
@@ -182,6 +226,9 @@ impl ListTokens {
             ("list.switch_track_off", self.switch_track_off),
             ("list.switch_knob", self.switch_knob),
             ("list.pressed_highlight", self.pressed_highlight),
+            ("list.slider_track_bg", self.slider_track_bg),
+            ("list.slider_knob", self.slider_knob),
+            ("list.slider_value_pill_bg", self.slider_value_pill_bg),
         ];
         for (name, color) in colors {
             if !color.is_valid() {

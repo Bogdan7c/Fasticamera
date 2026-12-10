@@ -33,10 +33,13 @@ use crate::mailbox::{InboxEvent, RenderInboxReceiver, StampedEvent};
 use crate::pacing::{PacingParams, PacingTracker};
 use crate::surface_state::{SurfaceAction, SurfacePhase, SurfaceStateMachine};
 use crate::ui_overlay::{UiOverlayCommand, UiOverlayOutcome};
-use crate::viewfinder::{VideoProbeCommandOutcome, ViewfinderCommand, ViewfinderCommandOutcome};
+use crate::viewfinder::{
+    HorizonFactsBoard, HorizonReport, VideoProbeCommandOutcome, ViewfinderCommand, ViewfinderCommandOutcome,
+};
 
 mod frame_accounting;
 mod still_steps;
+mod video_steps;
 
 const LOG_TARGET: &str = "fasticamera::render";
 
@@ -70,6 +73,8 @@ pub(super) struct RenderWorker<B: DisplayBackend, C: FrameClock> {
     adpf: AdpfReporter,
     status: RenderStatus,
     shared_status: Arc<Mutex<RenderStatus>>,
+    /// Узкая доска фактов горизонта для экрана: публикуется вместе со статусом (см. `store_status`).
+    horizon_board: HorizonFactsBoard,
     next_frame_index: u64,
     next_diagnostics_at: Instant,
     /// Предыдущий кадр закончился ошибкой: повторы подряд не засоряют лог.
@@ -96,6 +101,7 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
         clock: C,
         receiver: RenderInboxReceiver,
         shared_status: Arc<Mutex<RenderStatus>>,
+        horizon_board: HorizonFactsBoard,
         performance_hints: Arc<dyn PerformanceHintService>,
     ) -> Self {
         let pacing = PacingTracker::new(PacingParams::from_config(&config));
@@ -115,6 +121,7 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
             adpf,
             status,
             shared_status,
+            horizon_board,
             next_frame_index: 0,
             next_diagnostics_at: Instant::now(),
             previous_frame_failed: false,
@@ -164,8 +171,12 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
             return LoopStep::Stop;
         }
         if self.machine.should_present() {
+            // Кадры камеры взведённого видеопути — до ожидания vsync и независимо от исхода тика.
+            self.run_video_steps();
             self.present_next_frame();
         } else {
+            // Показа нет (пауза Activity при живой surface), но взведённая запись обязана продолжать получать кадры.
+            self.run_video_steps_without_presentation();
             self.advance_stills_without_presentation();
         }
         self.publish();
@@ -738,6 +749,15 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
     }
 
     fn store_status(&self) {
+        // Доска берёт факты из ТОГО ЖЕ статуса, который сейчас сохраняется: экран видит их согласованно со статусом
+        // (путь снят, сессия показа ушла или бэкенд неисправен — «фактов нет» уходит на доску вместе со статусом).
+        let probe = self
+            .status
+            .backend
+            .viewfinder
+            .as_ref()
+            .map(|viewfinder| &viewfinder.video_probe);
+        self.horizon_board.publish(HorizonReport::from_probe(probe));
         let mut shared = self.shared_status.lock().unwrap_or_else(PoisonError::into_inner);
         *shared = self.status.clone();
     }

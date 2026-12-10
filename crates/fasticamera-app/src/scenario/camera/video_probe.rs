@@ -13,7 +13,9 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use render_loop::viewfinder::{VideoProbeAttachRequest, VideoProbeCommandOutcome};
+use render_loop::viewfinder::VideoProbeCommandOutcome;
+
+use crate::viewfinder_control::SCENARIO_VIDEO_COMMANDS_PER_TRANSITION;
 use shell_contract::commands::CommandOutcome;
 use shell_contract::permission::AudioPermission;
 use shell_contract::power::PowerSampling;
@@ -27,7 +29,9 @@ use super::detail::{EVENTS_IN_REPORT_LIMIT, emit_details};
 use super::progress::Deadline;
 use super::result_budget::finish_within_budget;
 use super::video_probe_ab::{AbTickResult, VideoProbeAbRunner};
-use super::video_probe_report::{VideoProbeGpuSummary, VideoProbeObservation, cleanup_probe_file, cmd_total};
+use super::video_probe_report::{
+    VideoProbeGpuSummary, VideoProbeObservation, cleanup_probe_file, cmd_total, scenario_video_fps,
+};
 use super::video_probe_telemetry::{ClapPromptTracker, drain_latest_battery_ma, record_minute_snapshot};
 use super::video_probe_verdict::evaluate_video_probe;
 use super::viewfinder_metrics::GpuTimeMs;
@@ -470,15 +474,28 @@ impl ProbeRun {
             .as_ref()
             .and_then(|p| p.viewfinder.as_ref())
             .map_or(0, |vf| vf.video_probe.frames_composed);
-        let delivery = context.gpu.attach_video_probe_for_scenario(VideoProbeAttachRequest {
-            surface,
-            extent: self.config.target_extent(),
-            fps: self.config.fps,
+        let Some(spec_fps) = scenario_video_fps(self.config.fps) else {
+            session.abort();
+            cleanup_probe_file(Some(&spec.output_path), false);
+            self.obs.outcome = Some(VideoProbeOutcome::EncoderStartFailed {
+                reason: format!("частота {} к/с не поддерживается видеопутём", self.config.fps),
+            });
+            return StepAction::Done;
+        };
+        let arm_spec = render_loop::viewfinder::VideoArmSpec {
+            target_extent: self.config.target_extent(),
+            source_frame: video_contract::VideoSourceFrame::MatchesFile,
+            fps: spec_fps,
             color_mode: self.config.format.render_color_mode(),
             chain_mode: self.config.chain_mode,
-            stab_margin_cells: (self.config.stab_margin_cells[0], self.config.stab_margin_cells[1]),
-            stabilization: None,
-        });
+            stab_margin_cells: render_loop::viewfinder::StabilizationMarginCells {
+                width: self.config.stab_margin_cells[0],
+                height: self.config.stab_margin_cells[1],
+            },
+            stabilization: render_loop::viewfinder::StabilizationRequest::Off,
+            dual_cam: render_loop::viewfinder::DualCamArm::Off,
+        };
+        let delivery = context.gpu.attach_video_probe_for_scenario(arm_spec, surface);
         if !delivery.is_delivered() {
             session.abort();
             cleanup_probe_file(Some(&spec.output_path), false);
@@ -490,7 +507,8 @@ impl ProbeRun {
         self.phase = Phase::Attaching {
             session,
             spec,
-            cmd_before,
+            // Переход — две команды (`Arm` + `AttachEncoder`): ждём вторую.
+            cmd_before: cmd_before + SCENARIO_VIDEO_COMMANDS_PER_TRANSITION - 1,
             started_at: context.now,
         };
         StepAction::Continue
@@ -508,7 +526,8 @@ impl ProbeRun {
         self.phase = Phase::Detaching {
             session,
             spec,
-            cmd_before,
+            // Переход — две команды (`DetachEncoder` + `Disarm`): ждём вторую.
+            cmd_before: cmd_before + SCENARIO_VIDEO_COMMANDS_PER_TRANSITION - 1,
             started_at: context.now,
             stop_reason,
         };

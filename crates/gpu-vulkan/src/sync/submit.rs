@@ -90,6 +90,22 @@ impl<'resources> QueueSubmission<'resources> {
         self
     }
 
+    /// Ждать бинарный семафор, которым владеет другой объект (например, «картинка кодера получена» у
+    /// `VideoEncoderSurfaceTarget`), на стадии `stage`. Время жизни семафора — забота его владельца.
+    #[must_use]
+    pub fn wait_binary_handle(mut self, semaphore: vk::Semaphore, stage: vk::PipelineStageFlags2) -> Self {
+        self.waits.push(semaphore_info(semaphore, 0, stage));
+        self
+    }
+
+    /// Просигналить бинарный семафор, которым владеет другой объект (например, «рендер готов» картинки кодера,
+    /// его ждёт `vkQueuePresentKHR` кодера), на стадии `stage`.
+    #[must_use]
+    pub fn signal_binary_handle(mut self, semaphore: vk::Semaphore, stage: vk::PipelineStageFlags2) -> Self {
+        self.signals.push(semaphore_info(semaphore, 0, stage));
+        self
+    }
+
     /// Просигналить timeline значением `value` (должно быть больше отправленных — проверка в `submit`).
     #[must_use]
     pub fn signal_timeline(

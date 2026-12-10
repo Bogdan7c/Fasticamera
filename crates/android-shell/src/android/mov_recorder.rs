@@ -87,7 +87,7 @@ impl AndroidMovRecorderSession {
             let relative_path = env.new_string(&req.relative_path)?;
             let file_path = env.new_string(&req.file_path)?;
             let saf_tree = env.new_string(&req.saf_tree_uri)?;
-            let saf_mime = env.new_string(&req.saf_mime_type)?;
+            let container_mime = env.new_string(&req.container_mime_type)?;
             let codec_name = env.new_string(&req.codec_name)?;
             let session = env
                 .call_method(
@@ -100,7 +100,7 @@ impl AndroidMovRecorderSession {
                         JValue::Object(&relative_path),
                         JValue::Object(&file_path),
                         JValue::Object(&saf_tree),
-                        JValue::Object(&saf_mime),
+                        JValue::Object(&container_mime),
                         JValue::Bool(req.saf_is_removable_usb),
                         JValue::Int(req.width),
                         JValue::Int(req.height),

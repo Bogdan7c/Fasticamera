@@ -277,6 +277,27 @@ impl UnitQuat {
         mean
     }
 
+    /// Раскладывает поворот на «наклон оси» и «кручение вокруг оси `z`»: `q = swing · twist`.
+    ///
+    /// * `twist` — поворот вокруг оси `z` на возвращаемый угол (радианы, `(−π, π]`), применяется первым;
+    /// * `swing` — кратчайший поворот, переводящий ось `z` в её итоговое направление (его вектор поворота
+    ///   лежит в плоскости `xy`).
+    ///
+    /// В осях камеры `z` — оптическая ось, поэтому `twist` — это крен кадра, а `swing` — сдвиг картинки
+    /// по `pitch/yaw`. Формула: `twist = normalize(w, 0, 0, z)`, угол `= 2·atan2(z, w)`,
+    /// `swing = q · twist⁻¹`. При наклоне оси ровно на `180°` (`w = z = 0`) кручение не определено и
+    /// принимается нулевым.
+    pub fn swing_twist_z(self) -> (Self, f64) {
+        let sign = if self.w < 0.0 { -1.0 } else { 1.0 };
+        let (w, z) = (sign * self.w, sign * self.z);
+        if w.hypot(z) <= 1e-12 {
+            return (self, 0.0);
+        }
+        let twist_rad = 2.0 * z.atan2(w);
+        let twist = Self::from_axis_angle([0.0, 0.0, 1.0], twist_rad);
+        (self.then(twist.inverse()), twist_rad)
+    }
+
     /// Компоненты `(w, x, y, z)` для отладки и тестов.
     pub const fn components(self) -> [f64; 4] {
         [self.w, self.x, self.y, self.z]
@@ -397,5 +418,23 @@ mod tests {
         let pi_mid = UnitQuat::geodesic_mean([(near_pi_pos, 1.0), (near_pi_neg, 1.0)]);
         let pi_axis = UnitQuat::from_axis_angle([0.0, 0.0, 1.0], std::f64::consts::PI);
         assert!(pi_mid.angular_distance(pi_axis) < 1e-10);
+    }
+
+    #[test]
+    fn swing_twist_separates_roll_about_z_from_pitch_yaw() {
+        let swing_in = UnitQuat::from_rotation_vector([0.21, -0.13, 0.0]);
+        for twist_in in [0.0, 0.4, -1.3, 3.0] {
+            let q = swing_in.then(UnitQuat::from_axis_angle([0.0, 0.0, 1.0], twist_in));
+            let (swing, twist) = q.swing_twist_z();
+            assert!((twist - twist_in).abs() < 1e-12, "кручение {twist} вместо {twist_in}");
+            let swing_vec = swing.to_rotation_vector();
+            assert!(
+                swing_vec[2].abs() < 1e-12,
+                "в наклоне не должно остаться кручения: {swing_vec:?}"
+            );
+            assert!((swing_vec[0] - 0.21).abs() < 1e-12 && (swing_vec[1] + 0.13).abs() < 1e-12);
+            let rebuilt = swing.then(UnitQuat::from_axis_angle([0.0, 0.0, 1.0], twist));
+            assert!(rebuilt.angular_distance(q) < 1e-7);
+        }
     }
 }

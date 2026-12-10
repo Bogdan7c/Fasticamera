@@ -76,7 +76,7 @@ class TextInputDialog(private val activity: Activity) {
         // Вытеснение: старый диалог уходит без ответа (Rust уже закрыл его запрос как вытесненный).
         dismissSilently()
         try {
-            val dialog = buildDialog(id, titleFor(purpose), initialText, maxChars)
+            val dialog = buildDialog(id, purpose, titleFor(purpose), initialText, maxChars)
             open = OpenDialog(id, dialog)
             dialog.show()
         } catch (error: RuntimeException) {
@@ -112,9 +112,9 @@ class TextInputDialog(private val activity: Activity) {
         ShellBridge.nativeTextInputResult(target.id, outcome, text)
     }
 
-    private fun buildDialog(id: Long, title: String, initialText: String, maxChars: Int): Dialog {
+    private fun buildDialog(id: Long, purpose: Int, title: String, initialText: String, maxChars: Int): Dialog {
         val dialog = Dialog(activity)
-        val field = buildField(initialText, maxChars)
+        val field = buildField(purpose, initialText, maxChars)
         val saveButton = buildButton("Save", bold = true)
         val cancelButton = buildButton("Cancel", bold = false)
 
@@ -203,14 +203,28 @@ class TextInputDialog(private val activity: Activity) {
         return dialog
     }
 
-    private fun buildField(initialText: String, maxChars: Int): EditText = EditText(activity).apply {
+    private fun buildField(purpose: Int, initialText: String, maxChars: Int): EditText = EditText(activity).apply {
         setTextColor(Color.WHITE)
         setHintTextColor(COLOR_HINT)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, FIELD_SP)
-        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        // Для числовых параметров видео сразу открываем цифровую клавиатуру (со знаком для Gain dB).
+        inputType = when (purpose) {
+            PURPOSE_VIDEO_MANUAL_BITRATE_MBPS, PURPOSE_VIDEO_STABILIZATION_SENSITIVITY -> {
+                InputType.TYPE_CLASS_NUMBER
+            }
+            PURPOSE_VIDEO_AUDIO_GAIN_DB -> {
+                InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
+            }
+            else -> {
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            }
+        }
         setSingleLine(true)
         imeOptions = EditorInfo.IME_ACTION_DONE
-        // Предел длины: пользователь просто не может напечатать лишнее (Rust всё равно обрезает ответ).
+        // Предел длины [maxChars] приходит от Rust и включает ОДИН запасной символ сверх допустимого (у числовых
+        // полей: самая длинная допустимая запись + 1). Так ввод вне диапазона доходит до Rust, который единственный
+        // решает про обрезку/ограничение и показывает владельцу уведомление, а не режется здесь молча. Больше
+        // запасного символа напечатать нельзя (фильтр) — это защита поля, а не место для решений о значении.
         filters = arrayOf(InputFilter.LengthFilter(maxChars.coerceAtLeast(1)))
         background = GradientDrawable().apply {
             setColor(COLOR_FIELD)
@@ -218,8 +232,15 @@ class TextInputDialog(private val activity: Activity) {
         }
         setPadding(dp(FIELD_PADDING_DP), dp(FIELD_PADDING_DP), dp(FIELD_PADDING_DP), dp(FIELD_PADDING_DP))
         setText(initialText.take(maxChars.coerceAtLeast(1)))
-        // Курсор в конце, всё выделено не нужно: iOS при переименовании ставит курсор в конец.
-        setSelection(text.length)
+        // При вводе числа удобнее выделить текущее значение целиком, а для имени пресета — поставить курсор в конец.
+        if (purpose == PURPOSE_VIDEO_MANUAL_BITRATE_MBPS ||
+            purpose == PURPOSE_VIDEO_STABILIZATION_SENSITIVITY ||
+            purpose == PURPOSE_VIDEO_AUDIO_GAIN_DB
+        ) {
+            setSelection(0, text.length)
+        } else {
+            setSelection(text.length)
+        }
         requestFocus()
     }
 
@@ -236,6 +257,9 @@ class TextInputDialog(private val activity: Activity) {
     private fun titleFor(purpose: Int): String = when (purpose) {
         PURPOSE_NEW_PRESET_NAME -> "New Preset"
         PURPOSE_RENAME_PRESET -> "Rename Preset"
+        PURPOSE_VIDEO_MANUAL_BITRATE_MBPS -> "Manual Bitrate (Mbps)"
+        PURPOSE_VIDEO_STABILIZATION_SENSITIVITY -> "Stabilization Sensitivity (0-100)"
+        PURPOSE_VIDEO_AUDIO_GAIN_DB -> "Audio Gain (-24 to +24 dB)"
         else -> throw IllegalArgumentException("неизвестное назначение диалога: $purpose")
     }
 
@@ -245,6 +269,9 @@ class TextInputDialog(private val activity: Activity) {
         /** Назначения — контракт с `text_input_wire::text_purpose_code`. */
         const val PURPOSE_NEW_PRESET_NAME = 1
         const val PURPOSE_RENAME_PRESET = 2
+        const val PURPOSE_VIDEO_MANUAL_BITRATE_MBPS = 3
+        const val PURPOSE_VIDEO_STABILIZATION_SENSITIVITY = 4
+        const val PURPOSE_VIDEO_AUDIO_GAIN_DB = 5
 
         /** Итоги — контракт с `text_input_wire::OUTCOME_*`. */
         const val OUTCOME_ENTERED = 1

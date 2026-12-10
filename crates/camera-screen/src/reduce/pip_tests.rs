@@ -12,13 +12,12 @@ use crate::state::ScreenState;
 use crate::test_support::{Screen, at_ms, settings_facts};
 
 #[test]
-fn toggle_emits_camera_and_render_effects_and_updates_enabled() {
+fn toggle_emits_render_and_settings_effects_and_never_a_direct_camera_enable() {
     let mut screen = Screen::ready();
 
-    let on = screen.step(ScreenAction::DualCamToggled(true));
+    let on = screen.step(ScreenAction::DualCamToggled(DualCamToggle::On));
     assert_eq!(on.outcome, ActionOutcome::Applied);
     assert!(screen.state.pip().enabled());
-    assert!(on.effects.contains(&Effect::SetDualCamCamera(true)));
     assert!(on.effects.iter().any(|e| matches!(
         e,
         Effect::UpdateDualCamRender(DualCamRenderIntent { enabled: true, .. })
@@ -28,16 +27,22 @@ fn toggle_emits_camera_and_render_effects_and_updates_enabled() {
             .contains(&Effect::Settings(SettingChange::VideoDualCamEnabled(DualCamToggle::On)))
     );
 
-    let off = screen.step(ScreenAction::DualCamToggled(false));
+    let off = screen.step(ScreenAction::DualCamToggled(DualCamToggle::Off));
     assert_eq!(off.outcome, ActionOutcome::Applied);
     assert!(!screen.state.pip().enabled());
-    assert!(off.effects.contains(&Effect::SetDualCamCamera(false)));
+    assert!(
+        off.effects
+            .contains(&Effect::Settings(SettingChange::VideoDualCamEnabled(
+                DualCamToggle::Off
+            ))),
+        "выключение уходит в настройки: взвод превью снимет вторую камеру"
+    );
 }
 
 #[test]
 fn tap_inside_pip_does_not_leak_to_viewfinder_focus_and_double_tap_swaps() {
     let mut screen = Screen::ready();
-    screen.step(ScreenAction::DualCamToggled(true));
+    screen.step(ScreenAction::DualCamToggled(DualCamToggle::On));
     let pip_rect = screen.state.pip_rect_in_surface().expect("PiP rect when enabled");
     let center = Point::new(
         pip_rect.origin.x + pip_rect.size.width * 0.5,
@@ -87,7 +92,7 @@ fn tap_inside_pip_does_not_leak_to_viewfinder_focus_and_double_tap_swaps() {
 #[test]
 fn drag_pinch_and_spring_tick_respect_bounds_and_safe_margin_pull() {
     let mut screen = Screen::ready();
-    screen.step(ScreenAction::DualCamToggled(true));
+    screen.step(ScreenAction::DualCamToggled(DualCamToggle::On));
     let pip_rect = screen.state.pip_rect_in_surface().expect("rect");
     let inside = Point::new(
         pip_rect.origin.x + pip_rect.size.width * 0.5,
@@ -166,7 +171,6 @@ fn settings_snapshot_updates_aspect_mirror_and_enabled_cleanly() {
     assert!(screen.state.pip().enabled());
     assert!(screen.state.pip().mirror_front_in_output());
     assert_eq!(screen.state.pip().geometry().aspect, PipAspectRatio::MatchFrame);
-    assert!(updated.effects.contains(&Effect::SetDualCamCamera(true)));
     assert!(updated.effects.iter().any(|e| matches!(
         e,
         Effect::UpdateDualCamRender(DualCamRenderIntent {
@@ -187,6 +191,6 @@ fn dual_cam_controls_rejected_in_calibrate_mode() {
         &config,
     )
     .state;
-    let rejected = reduce(&state, ScreenAction::DualCamToggled(true), &config);
+    let rejected = reduce(&state, ScreenAction::DualCamToggled(DualCamToggle::On), &config);
     assert_eq!(rejected.outcome, ActionOutcome::Rejected(Rejection::NotAvailableInMode));
 }

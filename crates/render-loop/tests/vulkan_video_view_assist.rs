@@ -12,6 +12,7 @@
 )]
 
 mod support;
+mod video_path_rig;
 mod viewfinder_rig;
 mod vulkan_support;
 
@@ -44,10 +45,12 @@ use render_loop::viewfinder::{
     VideoViewAssistMode, ViewfinderMosaicPath, ViewfinderPreviewScale,
 };
 use render_loop::vulkan_backend::{
-    CameraFrameImporter, CameraImportError, SubmissionSerial, VideoProbeSinkBackend, VulkanDisplayBackend,
+    CameraFrameImporter, CameraImportError, SubmissionSerial, VIDEO_ENCODER_LANES, VideoProbeSinkBackend,
+    VulkanDisplayBackend,
 };
 use shell_contract::surface::SurfaceSize;
 use support::{Journal, fake_surface};
+use video_path_rig::{START_AT_ANY_FRAME, arm, arm_and_attach_sink, arm_spec, stop_and_disarm};
 use viewfinder_rig::{
     BLACK_LEVEL, CellValues, GRAY_TS, MANUAL_KELVIN, Returned, bggr_sample, offer, stream_passport, timing,
 };
@@ -63,15 +66,14 @@ const DISPLAY_SIZE: SurfaceSize = SurfaceSize {
 };
 
 /// Подставной приёмник поверх реального headless swapchain: headless WSI на ПК отдаёт только 8-bit,
-/// поэтому для проверки `HLG10` / `PQ10` / `ACEScct10` в `VideoFastIsp` и `ImageCompositor`
-/// передаёт выбранный [`VideoProbeColorMode`] бэкенду поверх реального GPU swapchain.
+/// поэтому для проверки `HLG10` / `PQ10` / `ACEScct10` в `VideoFastIsp` и `ImageCompositor` цветовой режим берётся
+/// из спецификации взвода (`VideoArmSpec::color_mode`), а сам приёмник остаётся 8-битным.
 struct TestColorModeSink {
     target: VideoEncoderSurfaceTarget,
-    color_mode: VideoProbeColorMode,
 }
 
 impl TestColorModeSink {
-    fn new(context: &GpuContext, frame_slots: usize, color_mode: VideoProbeColorMode) -> Self {
+    fn new(context: &GpuContext, frame_slots: usize) -> Self {
         let target = VideoEncoderSurfaceTarget::attach(
             context,
             PresentationSurface::Headless,
@@ -83,15 +85,11 @@ impl TestColorModeSink {
             frame_slots,
         )
         .expect("headless VideoEncoderSurfaceTarget::attach");
-        Self { target, color_mode }
+        Self { target }
     }
 }
 
 impl VideoProbeSinkBackend for TestColorModeSink {
-    fn color_mode(&self) -> VideoProbeColorMode {
-        self.color_mode
-    }
-
     fn target_extent(&self) -> VideoProbeTargetExtent {
         VIDEO_EXTENT
     }
@@ -343,36 +341,24 @@ fn video_color_profiles_run_on_unified_chain_and_view_assist_keeps_output_image_
             nominal_peak_nits: 1000,
         },
     ] {
-        let sink = Box::new(TestColorModeSink::new(&ctx, 2, color_mode));
-        let attach = backend.install_video_probe_sink_with_chain_for_test(
-            sink,
-            VideoProbeChainMode::UnifiedVideoIsp,
-            60,
-            (0, 0),
-        );
-        assert_eq!(attach, VideoProbeCommandOutcome::Applied, "{color_mode:?}");
+        let sink = Box::new(TestColorModeSink::new(&ctx, VIDEO_ENCODER_LANES));
+        arm_and_attach_sink(&mut backend, unified_spec(color_mode), sink, START_AT_ANY_FRAME);
         drive_frames(&mut backend, &stream, epoch, &returned, &mut fi, &mut seq, 2);
         let diag = backend.diagnostics().viewfinder.expect("diag");
         assert!(diag.video_probe.active);
         assert_eq!(diag.video_probe.color_mode, Some(color_mode));
         assert_eq!(diag.video_probe.drops_encoder_error, 0);
-        assert_eq!(
-            backend.apply_video_probe_command(VideoProbeCommand::Detach),
-            VideoProbeCommandOutcome::Applied
-        );
+        stop_and_disarm(&mut backend, START_AT_ANY_FRAME);
     }
 
     // 2. ACEScct10 + View Assist (FlatLog -> Rec709Preview): VideoOutputImage совпадает 0/0/0,
     //    и переключение на лету меняет только экранный композитор без второго прогона ISP.
-    let log_sink = Box::new(TestColorModeSink::new(&ctx, 2, VideoProbeColorMode::LogAcescct10));
-    assert_eq!(
-        backend.install_video_probe_sink_with_chain_for_test(
-            log_sink,
-            VideoProbeChainMode::UnifiedVideoIsp,
-            60,
-            (0, 0)
-        ),
-        VideoProbeCommandOutcome::Applied
+    let log_sink = Box::new(TestColorModeSink::new(&ctx, VIDEO_ENCODER_LANES));
+    arm_and_attach_sink(
+        &mut backend,
+        unified_spec(VideoProbeColorMode::LogAcescct10),
+        log_sink,
+        START_AT_ANY_FRAME,
     );
     drive_frames(&mut backend, &stream, epoch, &returned, &mut fi, &mut seq, 2);
     let diag_flat = backend.diagnostics().viewfinder.expect("diag");
@@ -411,16 +397,76 @@ fn video_color_profiles_run_on_unified_chain_and_view_assist_keeps_output_image_
         );
     }
 
-    assert_eq!(
-        backend.apply_video_probe_command(VideoProbeCommand::Detach),
-        VideoProbeCommandOutcome::Applied
-    );
+    stop_and_disarm(&mut backend, START_AT_ANY_FRAME);
     assert_eq!(
         backend.apply_video_probe_command(VideoProbeCommand::SetViewAssist(VideoViewAssistMode::FlatLog)),
         VideoProbeCommandOutcome::Applied
     );
     let diag_reset = backend.diagnostics().viewfinder.expect("diag");
     assert_eq!(diag_reset.video_probe.view_assist, VideoViewAssistMode::FlatLog);
+    stream.producer().end_stream(epoch);
+    assert!(backend.detach().is_some());
+    assert_no_validation_errors(&ctx);
+}
+
+/// Спецификация единой цепочки 60 к/с без стабилизации для цвета `color_mode`.
+fn unified_spec(color_mode: VideoProbeColorMode) -> render_loop::viewfinder::VideoArmSpec {
+    arm_spec(
+        VideoProbeTargetExtent { width: 128, height: 72 },
+        color_mode,
+        video_contract::VideoFps::Fps60,
+        VideoProbeChainMode::UnifiedVideoIsp,
+    )
+}
+
+/// `View Assist` — свойство экрана: переживает перевзвод с другой спецификацией и пересоздание рисовальщика
+/// камеры (новая surface), а взвод восстанавливается на новой сессии без новой команды `Arm`.
+#[test]
+fn view_assist_and_arm_survive_re_arm_and_surface_recreation() {
+    let cfg = config_off_denoise();
+    let Some((mut backend, stream, epoch, returned, journal)) = start_backend(&cfg) else {
+        return;
+    };
+    let mut fi = 0_u64;
+    let mut seq = 1_i64;
+    let ctx = backend.context().clone();
+
+    arm(&mut backend, unified_spec(VideoProbeColorMode::LogAcescct10));
+    assert_eq!(
+        backend.apply_video_probe_command(VideoProbeCommand::SetViewAssist(VideoViewAssistMode::Rec709Preview)),
+        VideoProbeCommandOutcome::Applied
+    );
+    drive_frames(&mut backend, &stream, epoch, &returned, &mut fi, &mut seq, 2);
+
+    // Перевзвод с другим цветом пересоздаёт цепочку, но экранный ассистент не сбрасывается.
+    arm(&mut backend, unified_spec(VideoProbeColorMode::Hlg10));
+    drive_frames(&mut backend, &stream, epoch, &returned, &mut fi, &mut seq, 2);
+    assert_eq!(
+        backend.screen_view_assist_for_test(),
+        Some(VideoViewAssistMode::Rec709Preview)
+    );
+    let diag = backend.diagnostics().viewfinder.expect("diag");
+    assert_eq!(diag.video_probe.view_assist, VideoViewAssistMode::Rec709Preview);
+    assert_eq!(diag.video_probe.color_mode, Some(VideoProbeColorMode::Hlg10));
+
+    // Пересоздание рисовальщика (surface ушла и пришла): сессия новая, взвод и ассистент восстановлены.
+    assert!(backend.detach().is_some());
+    backend
+        .attach(fake_surface(&journal, 7), DISPLAY_SIZE)
+        .expect("surface again");
+    assert_eq!(
+        backend.screen_view_assist_for_test(),
+        Some(VideoViewAssistMode::Rec709Preview)
+    );
+    drive_frames(&mut backend, &stream, epoch, &returned, &mut fi, &mut seq, 2);
+    let restored = backend.diagnostics().viewfinder.expect("diag").video_probe;
+    assert_eq!(restored.phase, render_loop::viewfinder::VideoPathPhase::Armed);
+    assert!(
+        backend.read_video_output_image().expect("read").is_some(),
+        "взведённая цепочка снова даёт выход без новой команды Arm"
+    );
+
+    video_path_rig::disarm_and_settle(&mut backend);
     stream.producer().end_stream(epoch);
     assert!(backend.detach().is_some());
     assert_no_validation_errors(&ctx);

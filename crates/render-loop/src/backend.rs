@@ -337,6 +337,20 @@ pub trait DisplayBackend: Send + 'static {
 
     /// Принимает команду снимка (между кадрами). По умолчанию снимков нет — команда возвращается потоку,
     /// и он завершает снимок честным `NotSecured` (тестовый паттерн, fake-бэкенды).
+    /// Шаги видео взведённого видеопути (D1): каждый кадр камеры — свой сабмит. Поток зовёт на КАЖДОМ
+    /// пробуждении, до решения тика показа, поэтому пропуск тика не стоит кодеру кадра. `now` — часы рендера.
+    /// Без камеры и без взвода — ничего.
+    fn run_video_steps(&mut self, now: shell_contract::clock::MonotonicNanos) {
+        let _ = now;
+    }
+
+    /// Нужны ли шаги видео, пока показа нет (пауза Activity при живой surface). Поток рендера по ответу решает,
+    /// будить ли себя по таймеру и звать [`DisplayBackend::run_video_steps`] без тика показа: иначе очередь
+    /// `EveryFrame` переполнилась бы и файл потерял кадры. Метод только читает состояние. По умолчанию — `Idle`.
+    fn video_workload(&self) -> crate::viewfinder::VideoWorkload {
+        crate::viewfinder::VideoWorkload::Idle
+    }
+
     fn apply_still_command(&mut self, command: StillCommand) -> StillCommandOutcome {
         StillCommandOutcome::unsupported(command)
     }

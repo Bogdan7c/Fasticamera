@@ -371,6 +371,13 @@ pub struct OverlayLayout {
     pub level_thickness_pt: f64,
     /// Допуск «ровно» для жёлтого цвета уровня, градусы. `[estimate]` 0,5.
     pub level_aligned_tolerance_deg: f32,
+    /// Уровень в VIDEO Horizon, состояние «опоры нет»: длина каждого из двух коротких отрезков (разорванная линия)
+    /// как доля `level_length_pt`. `[estimate]` 0,25.
+    pub level_no_reference_segment_fraction: f64,
+    /// Подпись под разорванной линией, когда горизонт запрошен, а вертикали нет (английская, данные).
+    pub level_no_reference_text: String,
+    /// Отступ подписи «опоры нет» ниже линии, pt. `[estimate]` 22.
+    pub level_no_reference_text_offset_pt: f64,
     /// Затемнение кадра при снимке (`motion.md` 4.1, `[measured]`): глубина (1 − 19,2/128,7 ≈ 0,85),
     /// время нарастания (1 кадр, 16 мс), удержание (≈ 66 мс), скорость возврата λ ≈ 18 1/с.
     pub blink_peak_darkness: f64,
@@ -379,6 +386,13 @@ pub struct OverlayLayout {
     pub blink_release_rate_per_s: f64,
     /// Остаток затемнения, с которого вспышка считается законченной. `[estimate]` 0,005.
     pub blink_end_threshold: f64,
+    /// Рамка QuickTake (затемнение вне окна `16:9` внутри кадра фото): за сколько миллисекунд маска доходит до
+    /// полной глубины при старте записи и уходит при её конце. `[estimate]` 250: заметно плавно, но не мешает
+    /// кадрированию в первые мгновения записи.
+    pub quicktake_mask_ramp_ms: f64,
+    /// Глубина затемнения рамки QuickTake (непрозрачность чёрного вне окна `16:9`). `[estimate]` 0,55: край окна
+    /// читается, но вид «что там по бокам» не теряется.
+    pub quicktake_mask_peak_alpha: f32,
     /// Текст по центру кадра, когда камеры нет (`is_camera_unavailable()`).
     pub unavailable_text: String,
 }
@@ -392,11 +406,16 @@ impl Default for OverlayLayout {
             level_length_pt: 120.0,
             level_thickness_pt: 1.5,
             level_aligned_tolerance_deg: 0.5,
+            level_no_reference_segment_fraction: 0.25,
+            level_no_reference_text: "No horizon reference".to_owned(),
+            level_no_reference_text_offset_pt: 22.0,
             blink_peak_darkness: 0.85,
             blink_attack_ms: 16.0,
             blink_hold_ms: 66.0,
             blink_release_rate_per_s: 18.0,
             blink_end_threshold: 0.005,
+            quicktake_mask_ramp_ms: 250.0,
+            quicktake_mask_peak_alpha: 0.55,
             unavailable_text: "Camera unavailable".to_owned(),
         }
     }
@@ -568,10 +587,19 @@ impl WidgetLayoutConfig {
             ("overlay.grid_line_width_pt", overlay.grid_line_width_pt),
             ("overlay.level_length_pt", overlay.level_length_pt),
             ("overlay.level_thickness_pt", overlay.level_thickness_pt),
+            (
+                "overlay.level_no_reference_segment_fraction",
+                overlay.level_no_reference_segment_fraction,
+            ),
+            (
+                "overlay.level_no_reference_text_offset_pt",
+                overlay.level_no_reference_text_offset_pt,
+            ),
             ("overlay.blink_attack_ms", overlay.blink_attack_ms),
             ("overlay.blink_hold_ms", overlay.blink_hold_ms),
             ("overlay.blink_release_rate_per_s", overlay.blink_release_rate_per_s),
             ("overlay.blink_end_threshold", overlay.blink_end_threshold),
+            ("overlay.quicktake_mask_ramp_ms", overlay.quicktake_mask_ramp_ms),
             ("strip.value_below_icon_pt", strip.value_below_icon_pt),
             (
                 "strip.raw_strike_length_scale",
@@ -594,6 +622,10 @@ impl WidgetLayoutConfig {
         }
         fraction("overlay.blink_peak_darkness", overlay.blink_peak_darkness)?;
         fraction("overlay.grid_line_alpha", f64::from(overlay.grid_line_alpha))?;
+        fraction(
+            "overlay.quicktake_mask_peak_alpha",
+            f64::from(overlay.quicktake_mask_peak_alpha),
+        )?;
         fraction("sheet.item_fill_alpha", f64::from(sheet.item_fill_alpha))?;
         fraction("sheet.caption_alpha", f64::from(sheet.caption_alpha))?;
         fraction("sheet.handle_alpha", f64::from(sheet.handle_alpha))?;

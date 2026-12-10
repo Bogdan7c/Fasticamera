@@ -1,7 +1,7 @@
 //! Форма файла на диске и то, что передаётся потоку записи.
 
 use serde::{Deserialize, Serialize};
-use settings_contract::{AppSettings, RestoredShooting, RestoredVideoShooting};
+use settings_contract::{AppSettings, RestoredShooting};
 
 /// Отметки «что уже сделано один раз».
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -16,7 +16,6 @@ pub(crate) struct ImportMarkers {
 pub(crate) struct SettingsContent {
     pub settings: AppSettings,
     pub shooting: RestoredShooting,
-    pub video_shooting: RestoredVideoShooting,
     pub imported: ImportMarkers,
 }
 
@@ -30,8 +29,6 @@ pub(crate) struct SettingsDocument {
     #[serde(default)]
     pub shooting: RestoredShooting,
     #[serde(default)]
-    pub video_shooting: RestoredVideoShooting,
-    #[serde(default)]
     pub imported: ImportMarkers,
 }
 
@@ -41,7 +38,6 @@ impl SettingsDocument {
             schema_version,
             settings: content.settings.clone(),
             shooting: content.shooting,
-            video_shooting: content.video_shooting,
             imported: content.imported,
         }
     }
@@ -50,7 +46,6 @@ impl SettingsDocument {
         SettingsContent {
             settings: self.settings,
             shooting: self.shooting,
-            video_shooting: self.video_shooting,
             imported: self.imported,
         }
     }

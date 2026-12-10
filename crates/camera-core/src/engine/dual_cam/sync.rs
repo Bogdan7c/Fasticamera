@@ -125,7 +125,13 @@ impl CameraEngine {
             return;
         }
 
-        let Some(stream) = resolve_secondary_stream(&front_descriptor, preferred_front_size, max_fps) else {
+        // Частота фронталки — ровно та, что запрошена приложением из спецификации взвода (частота файла): зашитого
+        // потолка нет. Недопустимая частота — явный отказ, а не молчаливая подмена другой.
+        let Ok(frame_rate) = TargetFrameRate::new(max_fps) else {
+            self.fail_secondary(format!("недопустимая частота фронтальной камеры: {max_fps} к/с"));
+            return;
+        };
+        let Some(stream) = resolve_secondary_stream(&front_descriptor, preferred_front_size, frame_rate) else {
             self.fail_secondary("нет подходящего RAW-потока для фронтальной камеры");
             return;
         };
@@ -228,11 +234,12 @@ impl CameraEngine {
     }
 }
 
-/// Подбирает рабочий поток фронтальной камеры (`2304×1728 @ 30 fps` RAW10 на `CPH2447`).
+/// Подбирает рабочий поток фронтальной камеры (RAW10 `2304×1728` на `CPH2447`) на запрошенной частоте
+/// `frame_rate`; какой диапазон AE ей достанется — решает бэкенд (точный `[fps, fps]` или явный откат со счётчиком).
 fn resolve_secondary_stream(
     descriptor: &CameraDescriptor,
     preferred_front_size: Option<PixelSize>,
-    max_fps: u32,
+    frame_rate: TargetFrameRate,
 ) -> Option<ResolvedStream> {
     let raw_format = RawFormat::Raw10;
     let preferred_opt = preferred_front_size.and_then(|preferred| {
@@ -257,8 +264,6 @@ fn resolve_secondary_stream(
             .copied()
     })?;
 
-    let clamped_fps = max_fps.clamp(1, 30);
-    let frame_rate = TargetFrameRate::new(clamped_fps).ok()?;
     Some(ResolvedStream {
         camera: descriptor.id.clone(),
         raw_format,

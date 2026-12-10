@@ -26,12 +26,12 @@ mod session;
 
 #[cfg(target_os = "android")]
 pub use camera::AndroidCameraImporter;
-#[cfg(feature = "test-support")]
-pub use camera::VideoProbeSinkBackend;
 pub use camera::{
     CameraFeed, CameraFrameImporter, CameraImportError, CameraImporterFactory, SubmissionSerial,
     ViewfinderDenoiseRuntime,
 };
+#[cfg(feature = "test-support")]
+pub use camera::{VIDEO_ENCODER_LANES, VideoProbeSinkBackend};
 pub use config::VulkanBackendConfig;
 
 use std::sync::Arc;
@@ -139,6 +139,8 @@ pub struct VulkanDisplayBackend {
     shared_still_denoise_runtime: Arc<std::sync::Mutex<ViewfinderDenoiseRuntime>>,
     /// Жизненный сброс памяти шумодава, пришедший пока surface не была прикреплена.
     pending_denoise_reset: Option<denoise_model::MemoryResetCause>,
+    /// Откуда шаги видео внутри тика берут «сейчас» (бой — реальные монотонные часы).
+    video_step_clock: session::VideoStepClock,
 }
 
 impl VulkanDisplayBackend {
@@ -307,7 +309,17 @@ impl VulkanDisplayBackend {
             denoise_runtime: ViewfinderDenoiseRuntime::default(),
             shared_still_denoise_runtime: Arc::new(std::sync::Mutex::new(ViewfinderDenoiseRuntime::default())),
             pending_denoise_reset: None,
+            video_step_clock: session::VideoStepClock::default(),
         })
+    }
+
+    /// Тестовый режим: шаги видео внутри тика берут «сейчас» из `expected_present` кадра стенда (синтетическое
+    /// время переворотов и стопов без сна). Бой всегда идёт по реальным монотонным часам.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn with_simulated_video_step_clock(mut self) -> Self {
+        self.video_step_clock = session::VideoStepClock::SimulatedByFrameTiming;
+        self
     }
 
     /// Передаёт бэкенду профили и источник движения для продуктового шумодава видоискателя и снимков (сессии 09–10).
@@ -562,7 +574,7 @@ impl DisplayBackend for VulkanDisplayBackend {
 
     fn render_and_present(&mut self, timing: FrameTiming) -> PresentOutcome {
         let outcome = match self.attached.as_mut() {
-            Some(display) => display.render_and_present(timing, &mut self.ui_overlay),
+            Some(display) => display.render_and_present(timing, &mut self.ui_overlay, self.video_step_clock),
             None => PresentOutcome::Failed(BackendError {
                 operation: "render_and_present".to_owned(),
                 reason: "surface не присоединена".to_owned(),
@@ -762,33 +774,24 @@ impl DisplayBackend for VulkanDisplayBackend {
     }
 
     fn apply_video_probe_command(&mut self, command: VideoProbeCommand) -> VideoProbeCommandOutcome {
-        if self.camera_feed.is_none() {
+        let Some(feed) = self.camera_feed.as_mut() else {
             return command.unsupported();
-        }
+        };
         let Some(display) = self.attached.as_mut() else {
             return command.reject_without_display("surface показа не присоединена");
         };
-        display.apply_video_probe_command(self.mode, command)
+        display.apply_video_probe_command(self.mode, command, &mut feed.video_memory)
     }
-}
 
-impl VulkanDisplayBackend {
-    /// Подключает подставной приёмник видеопробы в тестах GPU на ПК без `ANativeWindow`.
-    #[cfg(feature = "test-support")]
-    pub fn install_video_probe_sink_for_test(
-        &mut self,
-        sink: Box<dyn VideoProbeSinkBackend>,
-    ) -> VideoProbeCommandOutcome {
-        if self.camera_feed.is_none() {
-            let _ = sink.detach();
-            return VideoProbeCommandOutcome::Unsupported;
+    fn run_video_steps(&mut self, now: shell_contract::clock::MonotonicNanos) {
+        if let Some(display) = self.attached.as_mut() {
+            display.run_video_steps(now);
         }
-        let Some(display) = self.attached.as_mut() else {
-            let _ = sink.detach();
-            return VideoProbeCommandOutcome::Rejected {
-                reason: "surface показа не присоединена".to_owned(),
-            };
-        };
-        display.install_video_probe_sink_for_test(sink)
+    }
+
+    fn video_workload(&self) -> crate::viewfinder::VideoWorkload {
+        self.attached
+            .as_ref()
+            .map_or(crate::viewfinder::VideoWorkload::Idle, AttachedDisplay::video_workload)
     }
 }

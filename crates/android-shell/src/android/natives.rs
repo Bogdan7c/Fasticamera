@@ -20,7 +20,7 @@ use super::runtime::{AttachedPlatform, CountedGlobal, ShellRuntime, installed_ru
 use crate::command_codes::platform_command_from_code;
 use crate::key_decode::{DecodedKey, KeyConsumption, RawKeyEvent, decode_key_event};
 use crate::permission_answer::{RationaleVisibility, classify_audio_permission_answer, classify_permission_answer};
-use crate::saf_storage_wire::decode_saf_pick_result;
+use crate::saf_storage_wire::decode_saf_pick_result_or_unavailable;
 use crate::safe_area_decode::decode_safe_area;
 use crate::surface_registry::frame_rate_outcome;
 use crate::system_gesture_decode::decode_system_gesture_zones;
@@ -509,13 +509,22 @@ fn native_saf_directory_picked<'local>(
     };
     let tree_uri = opt_str(env, tree_uri)?;
     let label = opt_str(env, label)?;
-    let error = opt_str(env, error)?;
-    match decode_saf_pick_result(id, outcome_code, tree_uri, label, is_removable_usb, error) {
-        Ok(result) => {
-            tracing::info!(target: "fasticamera::shell", id = result.id.0, "ответ системного пикера SAF");
-            runtime.send_event(ShellEvent::SafDirectoryPicked(result));
-        }
-        Err(err) => record_callback_failure(runtime, "saf_directory_picked", &err),
+    let platform_reason = opt_str(env, error)?;
+    // Испорченный ответ не теряет запрос: брокер получит `Unavailable` того же номера, иначе пикер «завис» бы.
+    let (result, wire_error) =
+        decode_saf_pick_result_or_unavailable(id, outcome_code, tree_uri, label, is_removable_usb);
+    if let Some(wire_error) = wire_error {
+        record_callback_failure(runtime, "saf_directory_picked", &wire_error);
     }
+    // Проза платформы (почему каталог не принят) остаётся здесь, на границе оболочки: в контракт идёт только тип
+    // причины, а экран говорит своими словами из таблицы текстов.
+    tracing::info!(
+        target: "fasticamera::shell",
+        id = result.id.0,
+        outcome = ?result.outcome,
+        platform_reason = platform_reason.as_deref().unwrap_or(""),
+        "ответ системного пикера SAF"
+    );
+    runtime.send_event(ShellEvent::SafDirectoryPicked(result));
     Ok(())
 }

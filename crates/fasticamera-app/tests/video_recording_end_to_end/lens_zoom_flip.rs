@@ -28,11 +28,7 @@ use fasticamera::camera_wiring::{CameraBackendParts, start_camera};
 use fasticamera::raw_stream_services::RawStreamServices;
 use fasticamera::video_recording::{ProductVideoRecorder, VideoStopOutcome};
 use fasticamera::viewfinder_control::RenderControl;
-use render_loop::viewfinder::{
-    ContinuityDiagnostics, EffectivePlacement, GpuWorkSuppression, HeadroomBenchDiagnostics, StatisticsDiagnostics,
-    VideoProbeChainMode, VideoProbeSinkDiagnostics, ViewfinderColorSpace, ViewfinderCounters, ViewfinderDiagnostics,
-    ViewfinderExtent, ViewfinderGpuTimes, ViewfinderPainter, ViewfinderStorage, WhiteBalanceDiagnostics,
-};
+use render_loop::viewfinder::{VideoProbeChainMode, VideoProbeSinkDiagnostics};
 use shell_contract::audio_capture::{
     AudioActualBackend, AudioCaptureError, AudioCaptureService, AudioCaptureSpec, AudioCaptureStream, AudioInputSource,
     AudioPlaybackCoexistenceState, AudioReadStatus, AudioRouteInfo, AudioSampleEncoding,
@@ -53,6 +49,7 @@ use video_contract::{
 };
 
 use super::fakes::{FakeClock, FakeRender, FakeShellPlatform, fake_native_surface};
+use super::render_status_fakes::render_status_with_probe;
 
 struct TempFileGuard(Vec<PathBuf>);
 impl Drop for TempFileGuard {
@@ -564,44 +561,15 @@ fn recording_in_file_back_to_front_flip_keeps_audio_video_sync_and_restores_60fp
 
     // Симулируем телеметрию дотягивания фронтальных 30->60 fps из рендера и даём аудио пойти непрерывно.
     thread::sleep(Duration::from_millis(300));
-    let mut render_snapshot = render.status.lock().unwrap().clone();
-    render_snapshot.backend.viewfinder = Some(ViewfinderDiagnostics {
-        painter: ViewfinderPainter::Isp,
-        mosaic_path: Default::default(),
-        preview_scale: Default::default(),
-        denoise: Default::default(),
-        placement: EffectivePlacement::Configured(render_loop::config::ViewfinderPlacement::default()),
-        stages: Default::default(),
-        look: Arc::new(look_contract::LookSettings::NEUTRAL),
-        tone_base: look_contract::ToneBaseModel::Agx,
-        scopes: Default::default(),
-        gpu_work_suppression: GpuWorkSuppression::NONE,
-        pipeline_variants: Default::default(),
-        display_color_space: Some(ViewfinderColorSpace::DisplayP3),
-        storage: Some(ViewfinderStorage::TenBitUnorm),
-        output_extent: Some(ViewfinderExtent {
-            width: 1920,
-            height: 1080,
-        }),
-        gpu_time: ViewfinderGpuTimes::default(),
-        counters: ViewfinderCounters::default(),
-        headroom: HeadroomBenchDiagnostics::default(),
-        white_balance: WhiteBalanceDiagnostics::idle(),
-        auto_exposure: None,
-        statistics: Some(StatisticsDiagnostics {
-            every_n_frames: 1,
-            requested: 0,
-            skipped_by_period: 0,
-        }),
-        ui_overlay: Default::default(),
-        continuity: ContinuityDiagnostics::default(),
-        video_probe: VideoProbeSinkDiagnostics {
+    let render_snapshot = render_status_with_probe(
+        &render,
+        VideoProbeSinkDiagnostics {
             frames_composed: 36,
-            front_upsampled_frames: 14,
+            front_doubled_frames: 14,
             held_transition_frames: 8,
             ..VideoProbeSinkDiagnostics::default()
         },
-    });
+    );
     let _ = recorder.poll_tick(ThermalStatus::None, Some(&render_snapshot));
 
     // 2. Возврат на заднюю камеру возвращает честные 60 fps в том же открытом файле.
@@ -633,7 +601,7 @@ fn recording_in_file_back_to_front_flip_keeps_audio_video_sync_and_restores_60fp
         VideoStopOutcome::Saved(s) => s,
         other => unreachable!("ожидали Saved, получено {other:?}"),
     };
-    assert_eq!(saved.telemetry.front_upsampled_frames, 14);
+    assert_eq!(saved.telemetry.front_doubled_frames, 14);
     assert_eq!(saved.telemetry.encoded_video_frames, 36);
 
     // Проверяем единый MOV через ffprobe: обе дорожки присутствуют, PTS видео строго монотонен.

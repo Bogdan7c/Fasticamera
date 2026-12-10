@@ -17,8 +17,10 @@ use isp_vulkan::viewfinder::{
     ViewfinderGeometry, ViewfinderIsp, ViewfinderIspConfig, ViewfinderSlotReport,
 };
 
+#[cfg(test)]
+use super::FrameTarget;
 use super::viewfinder_denoise::ViewfinderDenoisePass;
-use super::{FrameTarget, NewIspFrame};
+use super::{IspTarget, NewIspFrame};
 use crate::config::{DenoiseStrength, ViewfinderDenoiseAlignment, ViewfinderDenoiseMode, ViewfinderDenoisePolicy};
 use crate::viewfinder::ViewfinderMosaicPath;
 use crate::vulkan_backend::camera::denoise_runtime::ViewfinderDenoiseRuntime;
@@ -162,7 +164,7 @@ impl MosaicPathState {
     pub(super) fn record_frame(
         &mut self,
         isp: &mut ViewfinderIsp,
-        frame: &FrameTarget,
+        frame: &IspTarget,
         input: &NewIspFrame<'_>,
     ) -> Result<(), ViewfinderError> {
         let slot = frame.ring_slot;
@@ -212,7 +214,7 @@ impl MosaicPathState {
     pub(super) fn record_video_frame(
         &mut self,
         video_chain: &mut super::video_chain::VideoChainController,
-        frame: &FrameTarget,
+        frame: &IspTarget,
         input: &NewIspFrame<'_>,
     ) -> Result<(), ViewfinderError> {
         let (mosaic, isp_geometry) = self.record_cleaned_front(frame, input)?;
@@ -221,7 +223,7 @@ impl MosaicPathState {
 
     fn record_cleaned_front<'a>(
         &'a mut self,
-        frame: &FrameTarget,
+        frame: &IspTarget,
         input: &NewIspFrame<'_>,
     ) -> Result<(isp_vulkan::normalized_plane::CleanedMosaic<'a>, ViewfinderGeometry), ViewfinderError> {
         let slot = frame.ring_slot;
@@ -474,6 +476,7 @@ mod tests {
                         show: ShowFrameAs::Live,
                         mirror: HorizontalMirror::Off,
                         warp_grid: None,
+                        horizon: None,
                     },
                     None,
                     None,
@@ -531,6 +534,7 @@ mod tests {
                         show: ShowFrameAs::Live,
                         mirror: HorizontalMirror::Off,
                         warp_grid: None,
+                        horizon: None,
                     },
                     None,
                     None,

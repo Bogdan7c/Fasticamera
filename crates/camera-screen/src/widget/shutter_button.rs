@@ -151,6 +151,13 @@ impl ShutterWidget {
                 }
             }
             ShutterState::Paused { .. } => ShutterLook::Paused,
+            // Старт ждёт подтверждения рекордера: квадрат «Стоп» уже есть (морф начался), но приглушён, как на
+            // паузе — запись ещё не идёт. Настоящий красный появится с подтверждением (`Accepted`).
+            ShutterState::Recording { .. } | ShutterState::RecordingLocked { .. }
+                if ctx.state.video().is_start_pending() =>
+            {
+                ShutterLook::Paused
+            }
             ShutterState::Recording { .. } | ShutterState::RecordingLocked { .. } => ShutterLook::Recording,
             ShutterState::Capturing { .. } | ShutterState::CapturingLong { .. } | ShutterState::Burst { .. } => {
                 ShutterLook::Busy

@@ -1,7 +1,10 @@
 //! Верхняя панель режима `VIDEO` и активной записи (`A1`, `A2`, `VD3`, `VD15`, `14k`).
 //!
-//! * В покое (`Idle`): слева плашка формата (`4K · 60` + `HDR`/`LOG` + `VA`), рядом плашка остатка
-//!   места / USB (`42m`, `USB · 1h 20m`, красный `USB OFF`), справа значки статуса (`Torch`, `Dual-Cam`, `EV`).
+//! * В покое (`Idle`): слева плашка формата (`4K · 60` + `HDR`/`LOG` + `VA`), рядом кнопка-переключатель `Dual-Cam`
+//!   (жёлтый значок — включено), затем плашка остатка места / USB (`42m`, `USB · 1h 20m`, красный `USB OFF`),
+//!   справа значки статуса (`Torch`, `EV`).
+//! * Кнопка `Dual-Cam` шлёт `ScreenAction::DualCamToggled` — тот же обработчик, что у пункта меню инструментов.
+//!   Во время записи панель покоя скрыта, а кнопка не принимает касаний (переключать режим в записи нельзя).
 //! * Во время записи/паузы/замка QuickTake: по центру красная капсула таймера `00:00:00` и рядом
 //!   плашка остатка памяти (жёлтая при `LowWarning`, красная при `BelowHardStop`/`USB OFF`).
 //! * Все координаты прижимаются не выше `safe_top_pt + safe_top_margin_pt` (`14k`).
@@ -17,6 +20,7 @@ use ui_draw::shape::{CornerSpec, ShapeGeometry};
 use ui_draw::transform::Affine2;
 use ui_kit::tokens::TextRoleKind;
 use ui_kit::view::{GlassShape, centered_icon, centered_text};
+use video_contract::DualCamToggle;
 
 use super::super::button::{ButtonEvent, PressButton};
 use super::super::error::WidgetError;
@@ -33,10 +37,11 @@ use crate::mode_behaviour::ShutterRole;
 use crate::shutter::ShutterState;
 use crate::state::PanelState;
 use crate::tools::ToolId;
+use crate::video::RIGHT_STATUS_BADGE_SLOTS;
 use crate::video::display::format_recording_timer;
 use crate::video::facts::StorageBadge;
 
-const MAX_RIGHT_BADGES: usize = 3;
+const MAX_RIGHT_BADGES: usize = RIGHT_STATUS_BADGE_SLOTS;
 
 struct StatusBadgeSlot {
     button: PressButton,
@@ -47,6 +52,11 @@ struct StatusBadgeSlot {
 pub(crate) struct VideoTopBarWidget {
     format_pill: PressButton,
     format_pill_placed: Option<Rect>,
+    dual_cam: PressButton,
+    dual_cam_content: NodeId,
+    dual_cam_placed: Option<Rect>,
+    /// Что попросит нажатие кнопки `Dual-Cam` (обновляется на `sync` по состоянию экрана).
+    dual_cam_toggle_after_tap: DualCamToggle,
     badges: Vec<StatusBadgeSlot>,
     badges_placed: Vec<Option<Rect>>,
 }
@@ -60,6 +70,12 @@ impl VideoTopBarWidget {
         let pill_node = kit.add_node(parent, "video_format_pill", pill_rect, ctx.geometry.screen())?;
         let format_pill = PressButton::attach(kit, ButtonId::VideoFormatPill, pill_node, pill_rect, ctx)?;
         kit.set_shown(pill_node, false)?;
+
+        let dual_cam_rect = video_layout.dual_cam_button_touch_rect(shift, safe_top);
+        let dual_cam_node = kit.add_node(parent, "video_dual_cam_button", dual_cam_rect, ctx.geometry.screen())?;
+        let dual_cam = PressButton::attach(kit, ButtonId::VideoDualCam, dual_cam_node, dual_cam_rect, ctx)?;
+        let dual_cam_content = kit.add_rotating_content(dual_cam_node, "video_dual_cam_icon")?;
+        kit.set_shown(dual_cam_node, false)?;
 
         let screen_width = ctx.geometry.screen().size.width;
         let mut badges = Vec::with_capacity(MAX_RIGHT_BADGES);
@@ -81,6 +97,10 @@ impl VideoTopBarWidget {
         Ok(Self {
             format_pill,
             format_pill_placed: Some(pill_rect),
+            dual_cam,
+            dual_cam_content,
+            dual_cam_placed: Some(dual_cam_rect),
+            dual_cam_toggle_after_tap: ctx.state.pip().toggle_after_tap(),
             badges,
             badges_placed,
         })
@@ -95,6 +115,13 @@ impl VideoTopBarWidget {
             ScreenGesture::Press(ButtonId::VideoFormatPill) => {
                 if self.format_pill.handle(event.state, event.data, event.time)? == ButtonEvent::Activated {
                     out.actions.push(ScreenAction::VideoFormatPillTapped);
+                }
+                Ok(true)
+            }
+            ScreenGesture::Press(ButtonId::VideoDualCam) => {
+                if self.dual_cam.handle(event.state, event.data, event.time)? == ButtonEvent::Activated {
+                    out.actions
+                        .push(ScreenAction::DualCamToggled(self.dual_cam_toggle_after_tap));
                 }
                 Ok(true)
             }
@@ -132,6 +159,17 @@ impl VideoTopBarWidget {
         }
         kit.set_shown(self.format_pill.node(), show_idle_bar)?;
         kit.set_interactive(self.format_pill.node(), show_idle_bar)?;
+
+        // Кнопка `Dual-Cam` живёт только в панели покоя: в записи её нет и касаний она не принимает.
+        let dual_cam_rect = video_layout.dual_cam_button_touch_rect(shift, safe_top);
+        if self.dual_cam_placed != Some(dual_cam_rect) {
+            kit.move_node(self.dual_cam.node(), dual_cam_rect, ctx.geometry.screen())?;
+            self.dual_cam.set_frame(dual_cam_rect)?;
+            self.dual_cam_placed = Some(dual_cam_rect);
+        }
+        kit.set_shown(self.dual_cam.node(), show_idle_bar)?;
+        kit.set_interactive(self.dual_cam.node(), show_idle_bar)?;
+        self.dual_cam_toggle_after_tap = ctx.state.pip().toggle_after_tap();
 
         let active_badges = if show_idle_bar {
             right_status_tools(ctx)
@@ -182,12 +220,7 @@ impl VideoTopBarWidget {
 
         if is_recording {
             let timer_rect = video_layout.recording_timer_rect(ctx.geometry.screen().size.width, shift, safe_top);
-            let paused = matches!(ctx.state.shutter(), ShutterState::Paused { .. });
-            let fill = if paused {
-                DisplayColor::rgb(28.0 / 255.0, 28.0 / 255.0, 28.0 / 255.0)
-            } else {
-                ctx.tokens.colors.record_red
-            };
+            let (fill, timer_text_color) = timer_capsule_colors(ctx);
             let timer_host = Affine2::translate(ctx.px.px(timer_rect.center().x), ctx.px.px(timer_rect.center().y));
             let timer_size = PxSize::new(ctx.px.px(timer_rect.size.width), ctx.px.px(timer_rect.size.height));
             layers.push(
@@ -208,7 +241,7 @@ impl VideoTopBarWidget {
             let timer_run = texts.run(ctx, &timer_text, TextRoleKind::Caption)?;
             layers.push(
                 Layer::Content,
-                centered_text(timer_run, timer_host, ctx.tokens.colors.text_primary, Opacity::OPAQUE),
+                centered_text(timer_run, timer_host, timer_text_color, Opacity::OPAQUE),
             );
 
             if let Some(badge) = &summary.storage_badge {
@@ -250,12 +283,59 @@ impl VideoTopBarWidget {
             layers.push(Layer::Content, centered_text(run, host, text_color, Opacity::OPAQUE));
         }
 
+        self.draw_dual_cam_button(ctx, visuals, layers)?;
+
         if let Some(badge) = &summary.storage_badge {
             let badge_rect = video_layout.idle_storage_badge_rect(shift, safe_top);
             draw_storage_badge(ctx, layers, texts, badge_rect, badge)?;
         }
 
         self.draw_right_badges(ctx, visuals, layers, texts)?;
+        Ok(())
+    }
+
+    /// Кнопка `Dual-Cam`: стеклянный круг как у плашки формата и значок — жёлтый, когда режим включён.
+    fn draw_dual_cam_button(
+        &self,
+        ctx: &Ctx<'_>,
+        visuals: &VisualIndex,
+        layers: &mut DrawLayers,
+    ) -> Result<(), WidgetError> {
+        let (Some(placement), Some(content)) = (
+            visuals.placement(self.dual_cam.node()),
+            visuals.placement(self.dual_cam_content),
+        ) else {
+            return Ok(());
+        };
+        let video_layout = &ctx.geometry.config().video;
+        let shift = ctx.geometry.bottom_shift_pt();
+        let safe_top = ctx.geometry.safe_top_pt(ctx.state.safe_area());
+        let visual_rect = video_layout.dual_cam_button_visual_rect(shift, safe_top);
+        let visual_placement = ui_draw::scene_bridge::NodePlacementPx {
+            size: PxSize::new(ctx.px.px(visual_rect.size.width), ctx.px.px(visual_rect.size.height)),
+            ..placement
+        };
+        let (surface, _host) = single_member_material(
+            ctx,
+            PHOTO_SURFACE_MATERIAL,
+            GlassShape::Circle,
+            &visual_placement,
+            self.dual_cam.press_state(ctx.now),
+            "video_dual_cam_button",
+        )?;
+        layers.push(Layer::Glass, surface);
+        let colors = &ctx.tokens.colors;
+        let color = if ctx.state.pip().enabled() {
+            colors.focus_yellow
+        } else {
+            colors.text_primary
+        };
+        let host = rotation_only(&content, &placement, content.transform);
+        let icon_size = ctx.geometry.config().strip.icon_size_pt;
+        layers.push(
+            Layer::Content,
+            centered_icon(IconId::DualCam, icon_size, ctx.px, host, color, Opacity::OPAQUE),
+        );
         Ok(())
     }
 
@@ -290,19 +370,6 @@ impl VideoTopBarWidget {
                         centered_icon(torch_icon(video.torch), icon_size, ctx.px, host, color, Opacity::OPAQUE),
                     );
                 }
-                ToolId::DualCam => {
-                    layers.push(
-                        Layer::Content,
-                        centered_icon(
-                            IconId::DualCam,
-                            icon_size,
-                            ctx.px,
-                            host,
-                            colors.focus_yellow,
-                            Opacity::OPAQUE,
-                        ),
-                    );
-                }
                 ToolId::Exposure => {
                     let ev = ctx.state.exposure().bias(&ctx.state.exposure_config()).ev();
                     let label = format!("{} EV", format_ev(ev));
@@ -319,13 +386,39 @@ impl VideoTopBarWidget {
     }
 }
 
+/// Насколько проявлена красная капсула таймера, пока старт записи ждёт подтверждения рекордера: красный уже
+/// обещает запись, но приглушён — ролик ещё не пишется, и таймер стоит на нуле.
+const STARTING_TIMER_FILL_ALPHA: f32 = 0.45;
+
+/// Тёмная подложка панели (пауза записи, плашка остатка места).
+fn dark_surface() -> DisplayColor {
+    DisplayColor::rgb(28.0 / 255.0, 28.0 / 255.0, 28.0 / 255.0)
+}
+
+/// Заливка капсулы таймера и цвет цифр по состоянию записи.
+///
+/// * Пауза — тёмная капсула (как раньше).
+/// * Старт ждёт подтверждения рекордера (`VideoScreenState::is_start_pending`) — приглушённый красный и
+///   приглушённые цифры: экран уже «запускается», но честно не показывает идущую запись.
+/// * Запись идёт — насыщенный красный.
+fn timer_capsule_colors(ctx: &Ctx<'_>) -> (DisplayColor, DisplayColor) {
+    let colors = &ctx.tokens.colors;
+    if matches!(ctx.state.shutter(), ShutterState::Paused { .. }) {
+        (dark_surface(), colors.text_primary)
+    } else if ctx.state.video().is_start_pending() {
+        (
+            colors.record_red.with_alpha(STARTING_TIMER_FILL_ALPHA),
+            colors.text_muted,
+        )
+    } else {
+        (colors.record_red, colors.text_primary)
+    }
+}
+
 fn right_status_tools(ctx: &Ctx<'_>) -> Vec<ToolId> {
     let mut out = Vec::with_capacity(MAX_RIGHT_BADGES);
     if ctx.state.camera_facts().flash == FlashAvailability::Available {
         out.push(ToolId::Torch);
-    }
-    if ctx.state.pip().enabled() {
-        out.push(ToolId::DualCam);
     }
     if ctx.state.exposure().steps() != 0 {
         out.push(ToolId::Exposure);
@@ -341,7 +434,7 @@ fn draw_storage_badge(
     badge: &StorageBadge,
 ) -> Result<(), WidgetError> {
     let colors = &ctx.tokens.colors;
-    let surface_fill = DisplayColor::rgb(28.0 / 255.0, 28.0 / 255.0, 28.0 / 255.0).with_alpha(0.85);
+    let surface_fill = dark_surface().with_alpha(0.85);
     let (fill, text_color): (DisplayColor, DisplayColor) = match badge {
         StorageBadge::Normal(_) => (surface_fill, colors.text_primary),
         StorageBadge::Warning(_) => (surface_fill, colors.focus_yellow),

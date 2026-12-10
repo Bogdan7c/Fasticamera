@@ -61,6 +61,46 @@ fn a_shown_dialog_returns_its_number_and_the_platform_gets_the_name_limit() {
 }
 
 #[test]
+fn numeric_settings_dialogs_get_the_limit_of_their_slider_plus_one_spare_char() {
+    let shell = FakeTextShell::new(CommandOutcome::Queued);
+    let mut effects = effects_over(&shell);
+    // Самые длинные допустимые вводы: «220» Мбит/с, «100» чувствительности, «-24» дБ — по три символа; ещё один
+    // запасной, чтобы «1000» дошло до зажима, а не обрезалось до допустимого «100».
+    let cases = [
+        (
+            TextPurpose::VideoManualBitrateMbps,
+            SliderTarget::VideoManualBitrateMbps,
+            4,
+        ),
+        (
+            TextPurpose::VideoStabilizationSensitivity,
+            SliderTarget::VideoStabilizationSensitivity,
+            4,
+        ),
+        (TextPurpose::VideoAudioGainDb, SliderTarget::VideoAudioGainDb, 4),
+    ];
+    for (purpose, slider, dialog_limit) in cases {
+        effects.request(purpose, String::new());
+        let shown = shell.shown();
+        let request = shown.last().expect("диалог показан");
+        assert_eq!(request.purpose, purpose);
+        assert_eq!(
+            request.max_chars,
+            slider.max_chars() + NUMERIC_OVERFLOW_SPARE_CHARS,
+            "{purpose:?}: предел ползунка и один запасной символ"
+        );
+        assert_eq!(request.max_chars, dialog_limit, "{purpose:?}");
+        // Ответ платформы по этому пределу: число на символ длиннее диапазона доходит целиком.
+        let too_long = "9".repeat(usize::try_from(slider.max_chars()).expect("мало") + 1);
+        assert_eq!(
+            request.normalize_entry(&too_long).as_deref(),
+            Some(too_long.as_str()),
+            "{purpose:?}"
+        );
+    }
+}
+
+#[test]
 fn a_second_request_supersedes_the_first_and_is_counted_separately() {
     let shell = FakeTextShell::new(CommandOutcome::Queued);
     let mut effects = effects_over(&shell);

@@ -48,6 +48,8 @@ pub(super) struct ViewfinderCell {
     primed: bool,
     /// Номер последнего выданного кадра: старше него не выдаётся ничего (показ не идёт назад).
     last_handed: Option<FrameSequence>,
+    /// Переполнения политики `EveryFrame`, ещё не прочитанные рендером (он считает их потерями видео).
+    every_frame_overflow_unread: u64,
 }
 
 impl ViewfinderCell {
@@ -58,7 +60,13 @@ impl ViewfinderCell {
             queue: VecDeque::new(),
             primed: false,
             last_handed: None,
+            every_frame_overflow_unread: 0,
         }
+    }
+
+    /// Забирает число переполнений `EveryFrame` с прошлого чтения.
+    pub(super) fn take_overflow_count(&mut self) -> u64 {
+        std::mem::take(&mut self.every_frame_overflow_unread)
     }
 
     /// Сколько кадров лежит в ячейке сейчас.
@@ -89,7 +97,7 @@ impl ViewfinderCell {
         self.insert_in_order(incoming);
         match self.pacing {
             ViewfinderPacing::LatestWins => self.keep_only_newest(accounting, deferred),
-            ViewfinderPacing::JitterBuffer => self.trim_overflow(accounting, deferred),
+            ViewfinderPacing::JitterBuffer | ViewfinderPacing::EveryFrame => self.trim_overflow(accounting, deferred),
         }
         self.publish_gauge(accounting);
     }
@@ -100,6 +108,8 @@ impl ViewfinderCell {
         let taken = match self.pacing {
             ViewfinderPacing::LatestWins => self.queue.pop_back(),
             ViewfinderPacing::JitterBuffer => self.take_from_jitter_buffer(stream_active, accounting),
+            // Без заполнения запаса: рендер вычерпывает очередь целиком, по шагу видео на кадр.
+            ViewfinderPacing::EveryFrame => self.queue.pop_front(),
         };
         self.publish_gauge(accounting);
         match taken {
@@ -202,6 +212,12 @@ impl ViewfinderCell {
         while self.queue.len() > capacity {
             let Some(oldest) = self.queue.pop_front() else { break };
             StreamAccounting::bump(&accounting.dropped_jitter_overflow);
+            if self.pacing == ViewfinderPacing::EveryFrame {
+                // Выброшенный кадр не дошёл до файла сам, и вместе с ним пропала запись «перед этим кадром камера
+                // потеряла N»: рендер читает потери только у кадров, которые обработал. Без прибавки эти N кадров
+                // не попали бы ни в чей счёт — дыра в файле осталась бы необъяснённой.
+                self.every_frame_overflow_unread += 1 + oldest.camera_loss_before().lost_frames();
+            }
             // Только отладка (14c): момент каждого выброса сверяется по логу с работой снимка и т. п.
             tracing::debug!(
                 target: "fasticamera::raw_stream",

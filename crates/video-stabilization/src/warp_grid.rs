@@ -19,9 +19,9 @@ use camera_motion::{BufferPoint, CameraGeometry, FrameTiming};
 use video_contract::{DynamicFramingCenter, FramingTrackToggle};
 
 use crate::bounds::SafeUvBounds;
-use crate::config::{GridDimensions, OisCompensationMode, RadialDistortion};
+use crate::config::{GridDimensions, RadialDistortion};
 use crate::gyro_integrator::GyroStreamIntegrator;
-use crate::ois::OIS_HIGH_FREQ_PASSTHROUGH;
+use crate::ois::OisLensState;
 use crate::rotation::{UnitQuat, Vec3};
 
 /// Число итераций фиксированной точки для точного расчёта строки `y_s` под rolling shutter.
@@ -260,6 +260,18 @@ impl WarpGrid {
     }
 }
 
+/// Как объектив ведёт себя за время чтения одного кадра (`~14 мс`) — от этого зависит, какая доля
+/// поворота корпуса превращается в перекос rolling shutter на картинке.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RollingShutterLensModel {
+    /// Линза неподвижна относительно сенсора (оптостаба нет или он выключен): картинка повторяет корпус.
+    RigidLens,
+    /// Оптостаб активен: по `pitch/yaw` линза гасит часть поворота корпуса, пока у неё есть ход.
+    /// Доля берётся из смоделированного положения линзы в центре кадра, а не из константы: линза на
+    /// упоре в сторону движения не гасит ничего. Крен (`z`) линза не гасит никогда.
+    Stabilized(OisLensState),
+}
+
 /// Предвычисленная таблица поворотов rolling shutter вдоль высоты сенсора для одного кадра.
 #[derive(Debug, Clone)]
 pub struct FrameRollingShutterLut {
@@ -270,18 +282,20 @@ pub struct FrameRollingShutterLut {
 impl FrameRollingShutterLut {
     /// Строит таблицу по показаниям гироскопа на интервале `[строка 0 .. строка rows-1]`.
     pub fn build(integrator: &GyroStreamIntegrator, geometry: &CameraGeometry, timing: &FrameTiming) -> Self {
-        Self::build_for_ois(integrator, geometry, timing, OisCompensationMode::PureGyro)
+        Self::build_for_lens(integrator, geometry, timing, RollingShutterLensModel::RigidLens)
     }
 
-    /// Строит таблицу rolling shutter с учётом активного оптостаба [`OisCompensationMode`]:
-    /// в режиме `HybridWithOis` ВЧ-дрожь по `pitch/yaw` во время чтения кадра (~14 мс) гасит линза OIS,
-    /// поэтому по X/Y остаётся лишь остаточное пропускание [`OIS_HIGH_FREQ_PASSTHROUGH`], а крен `Z`
+    /// Строит таблицу rolling shutter с учётом поведения объектива [`RollingShutterLensModel`].
+    ///
+    /// Для строки, снятой на `Δt` позже (или раньше) центра кадра, гироскоп даёт поворот корпуса
+    /// `Δθ = (Δθx, Δθy, Δθz)` в осях камеры. При активном оптостабе до картинки по `x, y` доходит
+    /// [`OisLensState::image_rotation_xy`] — остаток после того, что забрала линза, — а крен `Δθz`
     /// сохраняется целиком.
-    pub fn build_for_ois(
+    pub fn build_for_lens(
         integrator: &GyroStreamIntegrator,
         geometry: &CameraGeometry,
         timing: &FrameTiming,
-        ois_mode: OisCompensationMode,
+        lens: RollingShutterLensModel,
     ) -> Self {
         let clock = geometry.clock_offset();
         let center_time = timing.center_mid_exposure_nanos(clock);
@@ -292,19 +306,17 @@ impl FrameRollingShutterLut {
             let v_frac = (i as f64) / ((RS_TABLE_SAMPLES - 1) as f64);
             let row = v_frac * rows_total;
             let row_time = timing.row_mid_exposure_nanos(row, clock);
-            let q_raw = integrator.camera_rotation_between(axes, center_time, row_time);
-            let q = match ois_mode {
-                OisCompensationMode::PureGyro => q_raw,
-                OisCompensationMode::HybridWithOis => {
-                    let v = q_raw.to_rotation_vector();
-                    UnitQuat::from_rotation_vector([
-                        v[0] * OIS_HIGH_FREQ_PASSTHROUGH,
-                        v[1] * OIS_HIGH_FREQ_PASSTHROUGH,
-                        v[2],
-                    ])
+            let body_rotation = integrator.camera_rotation_between(axes, center_time, row_time);
+            let image_rotation = match lens {
+                RollingShutterLensModel::RigidLens => body_rotation,
+                RollingShutterLensModel::Stabilized(lens_state) => {
+                    let body = body_rotation.to_rotation_vector();
+                    let elapsed_s = (row_time - center_time) / 1e9;
+                    let [image_x, image_y] = lens_state.image_rotation_xy([body[0], body[1]], elapsed_s);
+                    UnitQuat::from_rotation_vector([image_x, image_y, body[2]])
                 }
             };
-            samples.push(q);
+            samples.push(image_rotation);
         }
         Self { samples }
     }
@@ -555,7 +567,7 @@ mod tests {
     }
 
     #[test]
-    fn hybrid_ois_rs_lut_attenuates_pitch_yaw_and_preserves_roll() {
+    fn rolling_shutter_share_follows_modeled_lens_state_and_preserves_roll() {
         use shell_contract::clock::BoottimeNanos;
         use shell_contract::motion::{AngularVelocity, GyroSample};
 
@@ -575,6 +587,7 @@ mod tests {
         })
         .expect("timing");
 
+        // Корпус равномерно вращается на 1 рад/с по всем трём осям устройства.
         let mut integrator = GyroStreamIntegrator::default();
         let samples: Vec<GyroSample> = (0..20)
             .map(|i| GyroSample {
@@ -588,14 +601,48 @@ mod tests {
             .collect();
         integrator.ingest_samples(&samples);
 
-        let pure = FrameRollingShutterLut::build_for_ois(&integrator, &geom, &timing, OisCompensationMode::PureGyro);
-        let hybrid =
-            FrameRollingShutterLut::build_for_ois(&integrator, &geom, &timing, OisCompensationMode::HybridWithOis);
-        let v_pure = pure.rotation_at_sensor_v(1.0).to_rotation_vector();
-        let v_hyb = hybrid.rotation_at_sensor_v(1.0).to_rotation_vector();
+        let last_row = |lens| {
+            FrameRollingShutterLut::build_for_lens(&integrator, &geom, &timing, lens)
+                .rotation_at_sensor_v(1.0)
+                .to_rotation_vector()
+        };
+        let rigid = last_row(RollingShutterLensModel::RigidLens);
+        assert!(
+            rigid[0].abs() > 0.005 && rigid[1].abs() > 0.005,
+            "за 7 мс корпус повернулся: {rigid:?}"
+        );
 
-        assert!(v_hyb[0].abs() < v_pure[0].abs() * 0.15);
-        assert!(v_hyb[1].abs() < v_pure[1].abs() * 0.15);
-        assert!((v_hyb[2] - v_pure[2]).abs() < 1e-6);
+        // Линза в центре: по pitch/yaw до картинки доходит ~7 %, крен — целиком.
+        let centered = last_row(RollingShutterLensModel::Stabilized(OisLensState::CENTERED));
+        for axis in 0..2 {
+            let share = centered[axis] / rigid[axis];
+            assert!(
+                (share - 0.07).abs() < 0.02,
+                "ось {axis}: линза в центре пропускает {share:.3}"
+            );
+        }
+        assert!((centered[2] - rigid[2]).abs() < 1e-6);
+
+        // Линза на упоре в сторону движения по каждой оси: гасить нечем, доходит почти всё. Со старой
+        // константой 0.07 таблица утверждала бы, что 93 % по-прежнему погашено.
+        let stroke = 0.0115;
+        let against_stop = OisLensState::from_offset_rad([stroke * rigid[0].signum(), stroke * rigid[1].signum()]);
+        let saturated = last_row(RollingShutterLensModel::Stabilized(against_stop));
+        for axis in 0..2 {
+            let share = saturated[axis] / rigid[axis];
+            assert!(share > 0.95, "ось {axis}: линза на упоре пропускает {share:.3}");
+        }
+        assert!((saturated[2] - rigid[2]).abs() < 1e-6);
+
+        // Линза на упоре с противоположной стороны: ход в сторону движения есть, дрожь снова гасится.
+        let free_side = OisLensState::from_offset_rad([-stroke * rigid[0].signum(), -stroke * rigid[1].signum()]);
+        let relieved = last_row(RollingShutterLensModel::Stabilized(free_side));
+        for axis in 0..2 {
+            let share = relieved[axis] / rigid[axis];
+            assert!(
+                share < 0.2,
+                "ось {axis}: при свободном ходе линза гасит дрожь, доходит {share:.3}"
+            );
+        }
     }
 }

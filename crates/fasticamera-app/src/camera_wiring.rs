@@ -176,6 +176,18 @@ fn spawn_engine(config: &CameraConfig, backend: CameraBackendParts, links: Camer
     if let Err(error) = config.validate() {
         return CameraServices::unavailable(format!("неверные настройки камеры: {error}"), config.scenarios.clone());
     }
+    // План пула видео: бюджеты задержки видеостабилизатора (параметры запуска `stab_budget_*`) и база потока `PHOTO`.
+    // Секция уже проверена выше, но ошибка здесь не глотается — без верного плана камера не запускается, как и
+    // при любой неверной секции.
+    let video_pool_plan = match config.video_pool_plan() {
+        Ok(plan) => plan,
+        Err(error) => {
+            return CameraServices::unavailable(
+                format!("неверные настройки камеры: {error}"),
+                config.scenarios.clone(),
+            );
+        }
+    };
     let CameraBackendParts {
         factory,
         diagnostics,
@@ -226,6 +238,7 @@ fn spawn_engine(config: &CameraConfig, backend: CameraBackendParts, links: Camer
             CameraServices::new(CameraEngineAccess::Running(Arc::new(running)), config.scenarios.clone())
                 .with_raw_stream(raw_stream)
                 .with_exposure_controller(choice)
+                .with_video_pool_plan(video_pool_plan)
                 .with_lens_intents(lens_intents)
                 .with_white_memory(white_memory_diagnostics)
                 .with_white_readings(white_readings)

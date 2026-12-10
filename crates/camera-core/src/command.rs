@@ -11,7 +11,8 @@ use camera_contract::flash::{FlashShotId, VideoRecordingActivity, VideoTorchMode
 use camera_contract::ids::{CameraTarget, LensRole};
 use camera_contract::stream::StreamMode;
 use camera_contract::three_a::{
-    ExposureBracket, FlickerProtectionSetting, LowLightPriority, SensorPoint, ThreeAProfile, VideoAutoLowLightFps,
+    ExposureBracket, FlickerProtectionSetting, LowLightPriority, MotionShutterCap, SensorPoint, ThreeAProfile,
+    VideoAutoLowLightFps,
 };
 use camera_contract::white::{WhiteAdjustment, WhiteSourceId, WhiteTransition};
 use camera_contract::zoom::VideoLensLockPolicy;
@@ -167,6 +168,11 @@ pub enum CameraCommand {
     SetVideoAutoLowLightFps {
         setting: VideoAutoLowLightFps,
     },
+    /// Потолок авто-выдержки видео ради резкости при движении (режимы стабилизации `Action` / `Horizon`).
+    /// Уровневая команда, работает без потока и в фоне. Итог: `Accepted` или `AlreadyInState`.
+    SetVideoMotionShutterCap {
+        cap: MotionShutterCap,
+    },
     /// Режим фонарика для видеозаписи (`Off` / `On` / `Auto` с защёлкой A3 на старте ролика).
     SetVideoTorchMode {
         mode: VideoTorchMode,
@@ -225,6 +231,7 @@ impl CameraCommand {
             CameraCommand::SetPhotoAutoMaxShutter { .. } => "set_photo_auto_max_shutter",
             CameraCommand::SetExposurePause { .. } => "set_exposure_pause",
             CameraCommand::SetVideoAutoLowLightFps { .. } => "set_video_auto_low_light_fps",
+            CameraCommand::SetVideoMotionShutterCap { .. } => "set_video_motion_shutter_cap",
             CameraCommand::SetVideoTorchMode { .. } => "set_video_torch_mode",
             CameraCommand::SetVideoRecordingActivity { .. } => "set_video_recording_activity",
             CameraCommand::SetOpticalStabilization { .. } => "set_optical_stabilization",

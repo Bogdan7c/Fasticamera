@@ -21,7 +21,7 @@ use raw_frame_stream::RawFrameProducer;
 use crate::config::AndroidCameraConfig;
 use crate::cpu_access_probe::CpuAccessProbe;
 use crate::diagnostics::BackendDiagnostics;
-use crate::frame_rate_plan::plan_frame_rate;
+use crate::frame_rate_plan::{AeRangeFit, FrameRatePlan, plan_frame_rate};
 use crate::request_origin::OriginTableCapacity;
 use crate::request_plan::{RequestInputs, plan_request, plan_session_parameters};
 use crate::result_routing::CaptureRole;
@@ -83,7 +83,7 @@ pub(super) fn build_session(
             detail: format!("камеры {} нет в прочитанном каталоге", stream.camera),
         }));
     };
-    let mechanism = plan_frame_rate(
+    let FrameRatePlan { mechanism, ae_fit } = plan_frame_rate(
         stream,
         &record.descriptor.capabilities,
         &record.vendor,
@@ -94,6 +94,25 @@ pub(super) fn build_session(
         tracing::warn!(target: LOG_TARGET, %unsupported, "режим потока недостижим на этой камере");
         ConfigureFailure::Unsupported(unsupported)
     })?;
+    // Откат на объемлющий диапазон или на `HalDefault` не тихий: счётчик диагностики и предупреждение в журнале.
+    env.diagnostics.record_ae_range_fit(ae_fit);
+    match ae_fit {
+        AeRangeFit::ExactRange | AeRangeFit::NotAeBased => {}
+        AeRangeFit::EnclosingFallback { range } => tracing::warn!(
+            target: LOG_TARGET,
+            camera = %stream.camera,
+            fps = stream.frame_rate.frames_per_second(),
+            range_min = range.min,
+            range_max = range.max,
+            "точного диапазона AE нет: взят объемлющий, частота может плавать"
+        ),
+        AeRangeFit::NoRangeAdvertised => tracing::warn!(
+            target: LOG_TARGET,
+            camera = %stream.camera,
+            fps = stream.frame_rate.frames_per_second(),
+            "подходящего диапазона AE нет: частоту выбирает HAL"
+        ),
+    }
 
     // Паспорт постоянной части: без него поток кадров не стартует (RAW не поддержан / полоса 16:9
     // не помещается — это отказ режима, а не сбой платформы).

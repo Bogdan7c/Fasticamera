@@ -212,6 +212,7 @@ fn is_background(action: &ScreenAction) -> bool {
         action,
         ScreenAction::Tick(_)
             | ScreenAction::GravityChanged(_)
+            | ScreenAction::VideoHorizonFactsChanged { .. }
             | ScreenAction::CameraFactsChanged(_)
             | ScreenAction::LookFactsChanged(_)
             | ScreenAction::LookStartupProblem(_)

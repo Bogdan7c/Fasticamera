@@ -2,7 +2,7 @@
 //! `View Assist`, телеметрия рекордера, слоты `VA6` и пересчёт ручной выдержки при смене FPS.
 
 use camera_contract::control::{Control, ManualExposureAdjustment};
-use settings_contract::SettingChange;
+use settings_contract::{SettingChange, VideoQuickChoice};
 use shell_contract::clock::MonotonicNanos;
 use shell_contract::haptics::HapticPattern;
 use video_contract::{
@@ -18,50 +18,11 @@ use crate::mode_behaviour::ShutterRole;
 use crate::outcome::{ActionOutcome, NoChangeReason, Rejection};
 use crate::shutter::ShutterState;
 use crate::state::{PanelState, ShutterVisibility};
-use crate::video::{VideoFacts, adjust_manual_shutter_on_fps_change};
+use crate::video::{VideoAlert, VideoFacts, VideoStartReadiness, adjust_manual_shutter_on_fps_change};
 
-/// Снимок фактов видеоподсистемы и хранилища.
+/// Снимок фактов без номера (стенды, golden-кадры): см. [`super::video_sync::on_unsequenced_facts`].
 pub(super) fn on_facts_changed(ctx: &mut Ctx<'_>, facts: VideoFacts) -> ActionOutcome {
-    let prev_recording_state = ctx.state.video.facts.recording_state.clone();
-    ctx.state.video.facts = facts.clone();
-    match facts.recording_state {
-        RecordingState::Recording => {
-            if !ctx.state.shutter.is_video_active() {
-                ctx.state.shutter = ShutterState::Recording {
-                    since: ctx.state.last_time,
-                };
-                ctx.state.video.start_local_timer(ctx.state.last_time);
-            }
-        }
-        RecordingState::Paused => {
-            if matches!(
-                ctx.state.shutter,
-                ShutterState::Idle | ShutterState::Recording { .. } | ShutterState::RecordingLocked { .. }
-            ) {
-                let paused_at = ctx.state.last_time;
-                ctx.state.video.pause_local_timer(paused_at);
-                ctx.state.shutter = ShutterState::Paused {
-                    since: paused_at,
-                    elapsed_before_pause_us: ctx.state.video.local_accumulated_us,
-                };
-            }
-        }
-        RecordingState::Idle if prev_recording_state != RecordingState::Idle => {
-            ctx.state.shutter = ShutterState::Idle;
-            ctx.state.video.quicktake = crate::video::QuickTakePhase::Inactive;
-            ctx.state.video.reset_local_timer();
-        }
-        RecordingState::Failed(reason) => {
-            if ctx.state.shutter.is_video_active() || prev_recording_state != RecordingState::Failed(reason) {
-                ctx.state.shutter = ShutterState::Idle;
-                ctx.state.video.quicktake = crate::video::QuickTakePhase::Inactive;
-                ctx.state.video.reset_local_timer();
-                ctx.emit(Effect::Haptic(HapticPattern::Error));
-            }
-        }
-        RecordingState::Idle | RecordingState::Stopping => {}
-    }
-    ActionOutcome::Applied
+    super::video_sync::on_unsequenced_facts(ctx, facts)
 }
 
 /// Тап по кнопке затвора в режиме `VIDEO`: запуск или остановка записи.
@@ -99,9 +60,20 @@ pub(super) fn start_recording(ctx: &mut Ctx<'_>, kind: VideoRecordingKind, at: M
         ctx.state.video.facts.recording_state,
         RecordingState::Recording | RecordingState::Paused | RecordingState::Stopping
     ) {
+        // Прошлый ролик ещё дописывается (снимок службы не успел сказать «Idle»): ответ нужен, иначе тап молчит.
+        // Эффекты отказа отбрасываются, а плашка живёт в состоянии — поэтому как у отказа носителя ниже.
+        super::video_sync::raise_video_alert(ctx, VideoAlert::RecorderBusy);
+        ctx.keep_changes_despite_rejection();
         return ActionOutcome::Rejected(Rejection::VideoStillBusy);
     }
-    if !ctx.state.effective_video_summary().can_start_recording {
+    // Обычный старт в `VIDEO` уважает свежую проверку носителя (`VD15`): причина отказа — в баннере.
+    // `QuickTake` из `PHOTO` идёт без неё: в `PHOTO` носитель не опрашивается (решение W1), и окончательно
+    // решает проверка при старте в службе — её отказ придёт событием с той же причиной.
+    if kind == VideoRecordingKind::Standard
+        && let VideoStartReadiness::Blocked(alert) = ctx.state.effective_video_summary().start_readiness
+    {
+        super::video_sync::raise_video_alert(ctx, alert);
+        ctx.keep_changes_despite_rejection();
         return ActionOutcome::Rejected(Rejection::StorageUnavailable);
     }
     // Верхний поповер формата и меню Controls несовместимы с активной записью; ручная карточка может остаться открытой.
@@ -111,8 +83,10 @@ pub(super) fn start_recording(ctx: &mut Ctx<'_>, kind: VideoRecordingKind, at: M
     ) {
         ctx.state.panel = PanelState::Closed;
     }
+    // Затвор сразу «запускается»; таймер пойдёт только по `Accepted` от рекордера (см. `video_sync`).
     ctx.state.shutter = ShutterState::Recording { since: at };
-    ctx.state.video.start_local_timer(at);
+    ctx.state.video.reset_local_timer();
+    ctx.state.video.commands.start_requested();
     ctx.emit(Effect::Video(VideoScreenIntent::StartRecording(kind)));
     ctx.emit(Effect::Haptic(HapticPattern::SelectionTick));
     ActionOutcome::Applied
@@ -215,7 +189,9 @@ pub(super) fn on_resolution_selected(ctx: &mut Ctx<'_>, resolution: VideoResolut
     if ctx.state.settings_view.video().resolution == resolution {
         return ActionOutcome::NoChange(NoChangeReason::ValueUnchanged);
     }
-    ctx.emit(Effect::Settings(SettingChange::VideoResolution(resolution)));
+    ctx.emit(Effect::Settings(SettingChange::VideoQuick(
+        VideoQuickChoice::Resolution(resolution),
+    )));
     let mut hypothetical = ctx.state.settings_view.video();
     hypothetical.resolution = resolution;
     let (new_fps, _) = crate::video::facts::resolve_effective_fps(&hypothetical, ctx.state.zoom.facing());
@@ -231,7 +207,7 @@ pub(super) fn on_fps_selected(ctx: &mut Ctx<'_>, fps: VideoFps) -> ActionOutcome
     if ctx.state.settings_view.video().fps == fps {
         return ActionOutcome::NoChange(NoChangeReason::ValueUnchanged);
     }
-    ctx.emit(Effect::Settings(SettingChange::VideoFps(fps)));
+    ctx.emit(Effect::Settings(SettingChange::VideoQuick(VideoQuickChoice::Fps(fps))));
     let mut hypothetical = ctx.state.settings_view.video();
     hypothetical.fps = fps;
     let (new_fps, _) = crate::video::facts::resolve_effective_fps(&hypothetical, ctx.state.zoom.facing());
@@ -244,10 +220,15 @@ pub(super) fn on_color_selected(ctx: &mut Ctx<'_>, profile: VideoColorProfile) -
     if let Err(rejected) = require_format_popover_idle(ctx) {
         return rejected;
     }
-    if ctx.state.settings_view.video().color == profile {
+    // Поповер выбирает режим цвета (`SDR / HDR / LOG`), а стандарт HDR (`HLG / PQ`) — отдельная настройка
+    // `Settings`: сравниваем режимы, иначе HDR-тап при другом предпочтённом стандарте слал бы изменение вечно.
+    let mode = profile.mode();
+    if ctx.state.settings_view.video().color.mode() == mode {
         return ActionOutcome::NoChange(NoChangeReason::ValueUnchanged);
     }
-    ctx.emit(Effect::Settings(SettingChange::VideoColorProfile(profile)));
+    ctx.emit(Effect::Settings(SettingChange::VideoQuick(
+        VideoQuickChoice::ColorMode(mode),
+    )));
     ActionOutcome::Applied
 }
 
@@ -269,7 +250,9 @@ pub(super) fn on_view_assist_toggled(ctx: &mut Ctx<'_>) -> ActionOutcome {
 }
 
 pub(super) fn emit_view_assist(ctx: &mut Ctx<'_>, mode: ViewAssistMode) {
-    ctx.emit(Effect::Settings(SettingChange::VideoViewAssist(mode)));
+    ctx.emit(Effect::Settings(SettingChange::VideoQuick(
+        VideoQuickChoice::ViewAssist(mode),
+    )));
     ctx.emit(Effect::Video(VideoScreenIntent::SetViewAssist(mode)));
 }
 

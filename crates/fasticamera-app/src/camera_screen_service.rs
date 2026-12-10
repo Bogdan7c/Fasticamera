@@ -57,24 +57,32 @@ use crate::camera_screen_input::{
     InputDelivery, ReceiverState, ScreenInputInjector, ScreenInputSender, ScreenInputStats, screen_input_channel,
     volume_key_action,
 };
+use crate::camera_screen_saf_effects::SafResultToScreen;
 use crate::camera_screen_source::{CameraScreenSource, GravityLink, ScreenBoard, ScreenReport, ScreenSourceParts};
 use crate::camera_service::CameraServices;
 use crate::capture_backend::{CaptureBackend, CaptureDiagnostics};
 use crate::gpu_services::{GpuServices, RenderObservation};
+use crate::horizon_facts::HorizonFactsWatcher;
 use crate::look_facts::{LookFactsCatalog, LookFactsSource};
 use crate::look_service::LookHandle;
 use crate::look_white_stops::LookWhiteStopsWatcher;
+use crate::saf_picker_broker::SafPickerBroker;
 use crate::scenario::observing::ShellServices;
 use crate::scope_labels::ScopeLabelsWatcher;
 use crate::still_phase_log::{PhaseBatch, PhaseCursor};
 use crate::text_effects::TextResultToScreen;
 use crate::text_input_broker::TextInputBroker;
+use crate::video_recording::VideoInterruptSignal;
 use crate::viewfinder_control::ControlDelivery;
 
+#[path = "camera_screen_service_diagnostics.rs"]
+mod diagnostics;
 #[path = "camera_screen_service_edges.rs"]
 mod edges;
 #[path = "camera_screen_service_settings.rs"]
 mod settings;
+#[path = "camera_screen_service_video.rs"]
+mod video;
 
 pub use settings::ScenarioSettingOutcome;
 
@@ -270,8 +278,10 @@ pub struct CameraScreenService {
     /// Брокер запросов текста (решение 197): общий на процесс. Просьбы экрана идут через него, а приёмник его
     /// ответов — канал входа ТЕКУЩЕГО экрана (ставится при установке). `None` — диалога ввода в сборке нет.
     text_input: Option<TextInputBroker>,
-    /// Настройки пользователя (процессные части): по ним каждый экран получает своего исполнителя настроек.
+    saf_picker: Option<SafPickerBroker>,
     settings: Option<SettingsWiring>,
+    /// Служба видеозаписи (одна на приложение, переживает переустановку экрана), сигнал автосохранения, журнал.
+    video: video::ScreenVideoLink,
 }
 
 impl CameraScreenService {
@@ -302,7 +312,9 @@ impl CameraScreenService {
             system_gesture_zones: SystemGestureZones::NONE,
             look: None,
             text_input: None,
+            saf_picker: None,
             settings: None,
+            video: video::ScreenVideoLink::new(),
         }
     }
 
@@ -320,6 +332,32 @@ impl CameraScreenService {
         if let Some(settings) = &self.settings {
             settings.write_pending_now();
         }
+        self.video.app_paused();
+    }
+
+    /// Приложение снова на экране: служба видеозаписи перепроверяет носитель. Маршрутизатору событий нужно
+    /// звать это на `ShellEvent::Resumed` (запасной путь — первое действие экрана после возвращения).
+    pub fn app_resumed(&self) {
+        self.video.app_resumed();
+    }
+
+    /// Состояние видеозаписи службы: не `Idle` — файл ещё пишется или дописывается.
+    pub fn video_recording_state(&self) -> video_contract::RecordingState {
+        self.video.recording_state()
+    }
+
+    /// Держит ли служба видеозаписи камеру под взводом превью видео (порядок паузы ждёт снятия, D1/P2).
+    pub fn video_preview_hold(&self) -> crate::video_control::PreviewHold {
+        self.video.preview_hold()
+    }
+
+    pub fn video_interrupt(&self) -> VideoInterruptSignal {
+        self.video.interrupt()
+    }
+
+    /// URI записанных роликов и видео-фото с продуктового видеопорта (`(video_uris, still_uris)`).
+    pub fn recorded_video_media(&self) -> (Vec<String>, Vec<String>) {
+        self.video.journal().snapshot()
     }
 
     /// Тот же сервис с библиотекой пресетов вида: каждый экран, который он поставит, получит ту же ручку.
@@ -342,94 +380,14 @@ impl CameraScreenService {
         self.text_input = Some(broker);
     }
 
-    // ---- Диагностика (для сценариев и тестов) -------------------------------------------------------------
-
-    pub fn status(&self) -> &CameraScreenStatus {
-        &self.status
+    #[must_use]
+    pub fn with_saf_picker(mut self, broker: SafPickerBroker) -> Self {
+        self.saf_picker = Some(broker);
+        self
     }
 
-    /// Последний отчёт экрана с потока рендера; `None` — кадров ещё не было.
-    pub fn report(&self) -> Option<ScreenReport> {
-        self.board.as_ref().and_then(|board| board.latest())
-    }
-
-    /// Счётчики канала входа: живого экрана или (после снятия) последнего.
-    pub fn input_stats(&self) -> ScreenInputStats {
-        self.installed
-            .as_ref()
-            .map_or(self.last_input_stats, |installed| installed.sender.stats())
-    }
-
-    /// Вход, отброшенный потому, что экрана не было.
-    /// Писатель действий и касаний для сценариев (клон канала входа установленного экрана); `None` — экрана нет.
-    /// Не `&mut`: сценарий держит только чтение сервиса, а вход экрана — ограниченная очередь без ожиданий.
-    pub fn input_injector(&self) -> Option<ScreenInputInjector> {
-        self.installed.as_ref().map(|installed| installed.sender.injector())
-    }
-
-    pub fn dropped_input(&self) -> DroppedInputCounters {
-        self.dropped
-    }
-
-    /// Последние запросы снимка, принятые сервисом (журнал ограничен), по порядку.
-    pub fn capture_journal(&self) -> Vec<ShotRequest> {
-        self.capture.journal()
-    }
-
-    /// Сколько запросов снимка принято за процесс: не ограничено журналом и не зависит от режима.
-    pub fn capture_requests_accepted(&self) -> u64 {
-        self.capture.accepted_total()
-    }
-
-    /// Режим съёмки (настоящий / фейк / фейк-запасной с причиной) и счётчики того, что за ним стоит.
-    pub fn capture_diagnostics(&self) -> CaptureDiagnostics {
-        self.capture.diagnostics()
-    }
-
-    /// Итоги настоящих снимков после курсора: адреса файлов и время фаз (для сценария `capture`).
-    pub fn capture_phases_after(&self, cursor: PhaseCursor) -> PhaseBatch {
-        self.capture.phases_after(cursor)
-    }
-
-    /// Выборы кадра настоящих снимков (для проверки «снимок без задержки» в сценарии `capture`).
-    pub fn capture_frame_choices(&self) -> Vec<crate::still_choice_log::ChoiceEntry> {
-        self.capture.frame_choices()
-    }
-
-    /// Маршруты настоящих снимков: со вспышкой или без и почему (сценарий `capture`, 14d).
-    pub fn capture_flash_routes(&self) -> Vec<crate::still_capture_service::FlashRouteEntry> {
-        self.capture.flash_routes()
-    }
-
-    /// Итоги камеры по снимкам со вспышкой: выдержка, ISO, доля света (сценарий `capture`, 14d).
-    pub fn capture_flash_reports(&self) -> Vec<camera_core::flash_status::FlashStillReport> {
-        self.capture.flash_reports()
-    }
-
-    /// Курсор «сейчас» журнала итогов снимков.
-    pub fn capture_phase_cursor_now(&self) -> PhaseCursor {
-        self.capture.phase_cursor_now()
-    }
-
-    /// Конфиг экрана (только чтение): стенд насыщения строит списки рисования теми же настройками, что продукт.
-    pub fn config(&self) -> &CameraScreenConfig {
-        &self.config
-    }
-
-    /// Библиотека пресетов вида (только чтение ручки): стенд берёт активный рецепт продукта. `None` — в сборке
-    /// нет хранилища пресетов.
-    pub fn look_handle(&self) -> Option<&LookHandle> {
-        self.look.as_ref()
-    }
-
-    /// Сколько раз экран ставился (свежий `CameraScreen` на каждую установку).
-    pub fn installs(&self) -> u64 {
-        self.installs
-    }
-
-    /// Счётчики восстановления после снятия экрана рендером.
-    pub fn recovery(&self) -> RecoveryCounters {
-        self.recovery_counters
+    pub(crate) fn set_saf_picker(&mut self, broker: SafPickerBroker) {
+        self.saf_picker = Some(broker);
     }
 
     // ---- Жизненный цикл -------------------------------------------------------------------------------------
@@ -439,7 +397,10 @@ impl CameraScreenService {
         if !self.config.enabled || self.installed.is_some() {
             return;
         }
-        let (source, sender, board) = match self.build_source(env) {
+        let video_port = self
+            .video
+            .attach_screen(env, self.capture.shutter_sound(), self.settings.as_ref());
+        let (source, sender, board) = match self.build_source(env, video_port) {
             Ok(built) => built,
             Err(error) => {
                 tracing::error!(target: LOG_TARGET, %error, "экран камеры не собран");
@@ -454,6 +415,7 @@ impl CameraScreenService {
             ControlDelivery::Delivered => {
                 self.installs += 1;
                 self.attach_text_sink(&sender);
+                self.attach_saf_sink(&sender);
                 self.recovery.installed_at = Some(Instant::now());
                 self.board = Some(board);
                 self.installed = Some(InstalledScreen {
@@ -504,6 +466,8 @@ impl CameraScreenService {
         self.recovery = RecoveryPlan::default();
         self.remember_input_stats();
         self.installed = None;
+        // Сценарий приносит свой рекордер: запись службы сохраняется, чтобы два рекордера не делили кодер.
+        self.video.screen_suspended();
         self.capture.completion_slot().detach();
         let delivery = gpu.remove_product_ui_overlay();
         if !delivery.is_delivered() {
@@ -598,6 +562,12 @@ impl CameraScreenService {
         }
     }
 
+    fn attach_saf_sink(&self, sender: &ScreenInputSender) {
+        if let Some(broker) = &self.saf_picker {
+            broker.set_sink(Arc::new(SafResultToScreen::new(sender.injector())));
+        }
+    }
+
     fn remember_input_stats(&mut self) {
         if let Some(installed) = &self.installed {
             self.last_input_stats = installed.sender.stats();
@@ -635,7 +605,7 @@ impl CameraScreenService {
         }
     }
 
-    fn send_action(&mut self, action: ScreenAction) {
+    pub(crate) fn send_action(&mut self, action: ScreenAction) {
         match &self.installed {
             Some(installed) => {
                 if installed.sender.send_action(action) == InputDelivery::ReceiverGone {
@@ -651,6 +621,7 @@ impl CameraScreenService {
     fn build_source(
         &self,
         env: &ScreenEnvironment<'_>,
+        video_port: Option<Box<dyn crate::camera_screen_video::VideoScreenPort>>,
     ) -> Result<(CameraScreenSource, ScreenInputSender, Arc<ScreenBoard>), ScreenBuildError> {
         // Токены — из конфига (решение 301): поверхность PHOTO и раздела подбирается на телефоне без пересборки.
         let screen = CameraScreen::new(
@@ -693,9 +664,15 @@ impl CameraScreenService {
         if let Some(broker) = &self.text_input {
             executor = executor.with_text_input(broker.clone());
         }
+        if let Some(broker) = &self.saf_picker {
+            executor = executor.with_saf_picker(broker.clone());
+        }
         if let Some(settings) = &self.settings {
             executor = executor
                 .with_settings(settings.runtime_for_screen(settings_engine_port(env.camera), env.gpu.render_control()));
+        }
+        if let Some(video_port) = video_port {
+            executor = executor.with_video(video_port);
         }
         // Факты о виде есть, только когда есть библиотека: каталог полос и проба ручек — из конфига рендера.
         let look_facts = self.look.clone().map(|handle| {
@@ -716,7 +693,8 @@ impl CameraScreenService {
             executor,
             board: Arc::clone(&board),
             report_min_interval: Duration::from_millis(self.config.report_min_interval_ms),
-        });
+        })
+        .with_horizon_facts(HorizonFactsWatcher::new(env.gpu.render.horizon_facts_board()));
         Ok((source, sender, board))
     }
 }

@@ -94,6 +94,10 @@ const _: () = assert!(
 /// Рендер, состояние которого тест меняет по ходу сценария.
 pub struct FakeRenderStatus {
     observation: Mutex<RenderObservation>,
+    /// Доска фактов горизонта: тест публикует на неё то, что опубликовал бы поток рендера.
+    horizon_board: render_loop::viewfinder::HorizonFactsBoard,
+    /// Сколько раз у источника просили ПОЛНЫЙ снимок статуса (читатели узких досок его не просят).
+    observations: AtomicUsize,
 }
 
 impl FakeRenderStatus {
@@ -103,6 +107,8 @@ impl FakeRenderStatus {
                 status: Box::new(status),
                 validation,
             }),
+            horizon_board: Default::default(),
+            observations: AtomicUsize::new(0),
         })
     }
 
@@ -111,6 +117,8 @@ impl FakeRenderStatus {
             observation: Mutex::new(RenderObservation::Unavailable {
                 reason: reason.to_owned(),
             }),
+            horizon_board: Default::default(),
+            observations: AtomicUsize::new(0),
         })
     }
 
@@ -123,9 +131,21 @@ impl FakeRenderStatus {
     }
 }
 
+impl FakeRenderStatus {
+    /// Сколько раз у источника брали полный снимок статуса.
+    pub fn observe_count(&self) -> usize {
+        self.observations.load(Ordering::SeqCst)
+    }
+}
+
 impl RenderStatusSource for FakeRenderStatus {
     fn observe(&self) -> RenderObservation {
+        self.observations.fetch_add(1, Ordering::SeqCst);
         self.observation.lock().expect("замок").clone()
+    }
+
+    fn horizon_facts_board(&self) -> render_loop::viewfinder::HorizonFactsBoard {
+        self.horizon_board.clone()
     }
 }
 

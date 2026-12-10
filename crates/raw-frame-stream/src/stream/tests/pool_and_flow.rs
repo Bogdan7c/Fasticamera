@@ -1,7 +1,7 @@
 //! План пула и сквозной путь кадра до потребителя.
 
 use super::support::{Rig, latest_wins_config, queue_only, signal, unsignaled_fence};
-use crate::config::RawFrameStreamConfig;
+use crate::config::{MAX_VIDEO_LOOK_AHEAD_FRAMES, RawFrameStreamConfig};
 use crate::stream::{OfferOutcome, ViewfinderPoll};
 
 const RAW10_4096X3072_BYTES: u64 = 15_728_640;
@@ -89,7 +89,11 @@ fn ring_and_lossless_queue_grow_the_pool_to_nineteen_buffers() {
 fn video_look_ahead_frames_expands_pool_plan_and_rejects_out_of_range() {
     let mut rig = Rig::new(latest_wins_config());
     assert_eq!(rig.start.pool.video_look_ahead, 0);
-    assert!(rig.stream.set_video_look_ahead_frames(9).is_err());
+    assert!(
+        rig.stream
+            .set_video_look_ahead_frames(MAX_VIDEO_LOOK_AHEAD_FRAMES + 1)
+            .is_err()
+    );
 
     rig.stream.set_video_look_ahead_frames(5).unwrap();
     assert_eq!(rig.stream.video_look_ahead_frames(), 5);

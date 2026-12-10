@@ -14,313 +14,39 @@
 )]
 
 mod denoise_rig;
+mod dual_cam_rig;
 mod lens_flip_rig;
 mod support;
+mod video_path_rig;
 mod viewfinder_rig;
 mod vulkan_support;
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use ash::vk;
 use camera_contract::geometry::SensorOrientation;
 use gpu_vulkan::compositor::{BackgroundColor, CompositeViewOptions, LogicalRect};
 use gpu_vulkan::context::GpuContext;
-use gpu_vulkan::error::GpuError;
-use gpu_vulkan::hardware_buffer_cache::ImportCacheCounters;
 use gpu_vulkan::offscreen::{OffscreenTarget, Rgba8Image};
-use gpu_vulkan::pip_compositor::{PipCardStyle, PipCompositeRequest, PipCompositor, PipLayerSource};
-use gpu_vulkan::raw_mosaic_preview::MosaicSource;
-use gpu_vulkan::raw_mosaic_preview::synthetic::SyntheticRaw16;
-use gpu_vulkan::source_window::{HorizontalMirror, SourceWindow};
-use gpu_vulkan::storage_image::SampledImageView;
-use gpu_vulkan::swapchain::PresentationSurface;
+use gpu_vulkan::pip_compositor::{PipCompositeRequest, PipCompositor};
+use gpu_vulkan::source_window::HorizontalMirror;
 use gpu_vulkan::test_pattern::SurfaceTransform;
-use gpu_vulkan::video_encoder_target::{
-    AcquiredEncoderImage, VideoEncoderAcquire, VideoEncoderColorMode, VideoEncoderError, VideoEncoderSurfaceTarget,
-};
 use lens_flip_rig::{BACK_SIZE, DISPLAY_SIZE, ENCODER_EXTENT, FRONT_SIZE, passport_for, render_config, timing_at};
-use raw_frame_stream::{OfferedFrame, RawFrameLease, RawFrameStream, RawFrameStreamConfig, StreamEpoch};
+use raw_frame_stream::{RawFrameStream, RawFrameStreamConfig};
 use render_loop::backend::DisplayBackend;
 use render_loop::viewfinder::{
-    DualCamRenderConfig, VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand, VideoProbeCommandOutcome,
-    VideoProbeTargetExtent, ViewfinderCommand, ViewfinderCommandOutcome,
+    DualCamArm, DualCamRenderConfig, VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommandOutcome,
+    ViewfinderCommand, ViewfinderCommandOutcome,
 };
-use render_loop::vulkan_backend::{CameraFrameImporter, CameraImportError, SubmissionSerial, VideoProbeSinkBackend};
-use shell_contract::sync_fence::GpuWaitFence;
 use support::{Journal, fake_surface};
 use video_contract::{DualCamWindowSource, NormalizedCoord, PipAspectRatio, PipGeometry, PipScale};
-use viewfinder_rig::{
-    BLACK_LEVEL, CellValues, FakeFrame, GRAY_TS, MANUAL_KELVIN, Returned, bggr_sample, capture_hints,
-};
+use video_path_rig::{START_AT_ANY_FRAME, arm_spec, stop_and_disarm};
+use viewfinder_rig::{GRAY_TS, MANUAL_KELVIN, Returned};
 use vulkan_support::{
     assert_no_validation_errors, assert_presented_or_skipped, headless_camera_backend_with_white_or_skip, held_white,
 };
 
-#[derive(Debug, Clone)]
-struct RecordedEncoderPip {
-    base_blur_px: f32,
-    pip_blur_px: f32,
-    pip_card: PipCardStyle,
-    pip_window: SourceWindow,
-    base: PipLayerSource,
-    pip: PipLayerSource,
-}
-
-#[derive(Debug, Default)]
-struct DualCamSinkLog {
-    frames: Vec<RecordedEncoderPip>,
-    last_pip: Option<RecordedEncoderPip>,
-}
-
-struct DualCamHeadlessSink {
-    real: Option<VideoEncoderSurfaceTarget>,
-    extent: VideoProbeTargetExtent,
-    pending: Option<RecordedEncoderPip>,
-    log: Arc<Mutex<DualCamSinkLog>>,
-}
-
-impl DualCamHeadlessSink {
-    fn new(
-        context: &GpuContext,
-        frame_slots: usize,
-        extent: VideoProbeTargetExtent,
-        log: Arc<Mutex<DualCamSinkLog>>,
-    ) -> Self {
-        let real = VideoEncoderSurfaceTarget::attach(
-            context,
-            PresentationSurface::Headless,
-            vk::Extent2D {
-                width: extent.width,
-                height: extent.height,
-            },
-            VideoEncoderColorMode::EightBitSdr,
-            frame_slots,
-        )
-        .expect("headless encoder attach");
-        Self {
-            real: Some(real),
-            extent,
-            pending: None,
-            log,
-        }
-    }
-}
-
-impl VideoProbeSinkBackend for DualCamHeadlessSink {
-    fn color_mode(&self) -> VideoProbeColorMode {
-        VideoProbeColorMode::Sdr8
-    }
-
-    fn target_extent(&self) -> VideoProbeTargetExtent {
-        self.extent
-    }
-
-    fn display_timing_supported(&self) -> bool {
-        self.real.as_ref().is_some_and(|t| t.info().display_timing_supported)
-    }
-
-    fn acquire_nonblocking(&mut self, frame_slot: usize) -> Result<VideoEncoderAcquire, VideoEncoderError> {
-        self.real.as_mut().expect("target").acquire_nonblocking(frame_slot)
-    }
-
-    fn record_compose(
-        &mut self,
-        command_buffer: vk::CommandBuffer,
-        acquired: AcquiredEncoderImage,
-        source: SampledImageView,
-        source_window: SourceWindow,
-    ) -> Result<(), GpuError> {
-        self.real
-            .as_mut()
-            .expect("target")
-            .record_compose(command_buffer, acquired, source, source_window)
-    }
-
-    fn record_compose_pip(
-        &mut self,
-        command_buffer: vk::CommandBuffer,
-        acquired: AcquiredEncoderImage,
-        base: PipLayerSource,
-        pip: PipLayerSource,
-        pip_card: PipCardStyle,
-    ) -> Result<(), GpuError> {
-        self.pending = Some(RecordedEncoderPip {
-            base_blur_px: base.blur_radius_px,
-            pip_blur_px: pip.blur_radius_px,
-            pip_card,
-            pip_window: pip.window,
-            base,
-            pip,
-        });
-        self.real
-            .as_mut()
-            .expect("target")
-            .record_compose_pip(command_buffer, acquired, base, pip, pip_card)
-    }
-
-    fn collect_slot(&mut self, frame_slot: usize) -> Result<(), GpuError> {
-        self.real.as_mut().expect("target").collect_slot(frame_slot)
-    }
-
-    fn queue_present(
-        &mut self,
-        acquired: AcquiredEncoderImage,
-        present_id: u32,
-        sensor_timestamp_ns: i64,
-    ) -> Result<(), VideoEncoderError> {
-        let res = self
-            .real
-            .as_mut()
-            .expect("target")
-            .queue_present(acquired, present_id, sensor_timestamp_ns);
-        if res.is_ok()
-            && let Some(rec) = self.pending.take()
-        {
-            let mut log = self.log.lock().expect("log");
-            log.last_pip = Some(rec.clone());
-            log.frames.push(rec);
-        }
-        res
-    }
-
-    fn mark_acquire_tainted(&mut self) {
-        self.pending = None;
-        if let Some(real) = self.real.as_mut() {
-            real.mark_acquire_tainted();
-        }
-    }
-
-    fn detach(mut self: Box<Self>) -> Result<(), String> {
-        if let Some(real) = self.real.take() {
-            real.detach().map(|_| ()).map_err(|e| e.to_string())?;
-        }
-        Ok(())
-    }
-}
-
-/// Импортёр синтетических RAW с разными цветами для тыльной (`cam2`: зелёная) и
-/// фронтальной (`cam1`: левая половина прямого кадра ярко-красная, правая — ярко-синяя) камер.
-struct DualCamColorImporter {
-    context: GpuContext,
-    entries: HashMap<i64, (SyntheticRaw16, u64)>,
-    counters: ImportCacheCounters,
-}
-
-impl DualCamColorImporter {
-    fn new(context: GpuContext) -> Self {
-        Self {
-            context,
-            entries: HashMap::new(),
-            counters: ImportCacheCounters::default(),
-        }
-    }
-}
-
-impl CameraFrameImporter for DualCamColorImporter {
-    fn import_frame(
-        &mut self,
-        lease: &RawFrameLease,
-        submission: SubmissionSerial,
-    ) -> Result<MosaicSource, CameraImportError> {
-        let passport = lease.passport();
-        let key = passport.sensor_timestamp.as_nanos() ^ if passport.stream.camera.as_str() == "1" { 1 } else { 0 };
-        if let Some((source, last_use)) = self.entries.get_mut(&key) {
-            *last_use = submission.0;
-            self.counters.hits += 1;
-            return Ok(source.source());
-        }
-        self.counters.misses += 1;
-        let size = passport.stream.valid_area.size;
-        let is_front = passport.stream.camera.as_str() == "1";
-        let front_phase = (passport.sequence.0 % 2) == 1;
-        let texels: Vec<u16> = (0..size.height)
-            .flat_map(|y| {
-                (0..size.width).map(move |x| {
-                    let cell = if !is_front {
-                        // Задняя камера: насыщенный зелёный.
-                        CellValues {
-                            red: 120,
-                            green: 740,
-                            blue: 120,
-                        }
-                    } else {
-                        // Фронтальная камера (`Degrees270`): в прямом портрете горизонталь — ось `Y` буфера!
-                        // Половина `y < h/2` (в буфере) != `y >= h/2` => после 270° левая/правая стороны
-                        // заметно отличаются по R и B, чтобы проверять зеркалирование по реальным пикселям.
-                        let half_b = y >= size.height / 2;
-                        if half_b {
-                            CellValues {
-                                red: if front_phase { 120 } else { 820 },
-                                green: 180,
-                                blue: if front_phase { 820 } else { 120 },
-                            }
-                        } else {
-                            CellValues {
-                                red: if front_phase { 820 } else { 140 },
-                                green: if front_phase { 180 } else { 740 },
-                                blue: if front_phase { 120 } else { 140 },
-                            }
-                        }
-                    };
-                    bggr_sample(cell, x, y).max(BLACK_LEVEL)
-                })
-            })
-            .collect();
-        let source = SyntheticRaw16::new(&self.context, size.width, size.height, &texels)?;
-        let mosaic = source.source();
-        self.entries.insert(key, (source, submission.0));
-        Ok(mosaic)
-    }
-
-    fn retire_completed(&mut self, completed: SubmissionSerial) {
-        self.entries.retain(|_, (_, last_use)| *last_use > completed.0);
-    }
-
-    fn release_all_imports_gpu_idle(&mut self) {
-        self.entries.clear();
-    }
-
-    fn imports_alive(&self) -> usize {
-        self.entries.len()
-    }
-
-    fn cache_counters(&self) -> ImportCacheCounters {
-        self.counters
-    }
-}
-
-fn offer_dual(stream: &RawFrameStream, epoch: StreamEpoch, ts_ns: i64, seq: i64, ret: &Arc<Returned>) {
-    let prod = stream.producer();
-    let now = std::time::Instant::now();
-    prod.offer_frame(
-        epoch,
-        OfferedFrame {
-            sensor_timestamp: camera_contract::capture_result::SensorTimestamp::from_nanos(ts_ns),
-            acquire_fence: GpuWaitFence::already_signaled(),
-            frame: Box::new(FakeFrame::new(ts_ns, Arc::clone(ret))),
-        },
-        now,
-    );
-    prod.offer_capture_result(
-        epoch,
-        camera_contract::frame_passport::FrameCaptureDetails {
-            result: camera_contract::capture_result::CaptureResultMeta {
-                frame_number: camera_contract::capture_result::FrameNumber(seq),
-                sensor_timestamp: Some(camera_contract::capture_result::SensorTimestamp::from_nanos(ts_ns)),
-                exposure_time: Some(std::time::Duration::from_millis(10)),
-                sensitivity_iso: Some(400),
-                reported_frame_duration: None,
-                rolling_shutter_skew: Some(std::time::Duration::from_millis(5)),
-                three_a: camera_contract::three_a::ThreeAResultState::unreported(
-                    camera_contract::three_a::RequestOrigin::Repeating,
-                ),
-            },
-            color: capture_hints(),
-        },
-        now,
-    );
-}
+use dual_cam_rig::{DualCamColorImporter, DualCamHeadlessSink, DualCamSinkLog, RecordedEncoderPip, offer_dual};
 
 fn pip_cfg(
     enabled: bool,
@@ -434,19 +160,23 @@ fn dual_cam_pip_renders_preview_and_encoder_gestures_swaps_mirrors_and_cold_lens
     let mut seq = 1_i64;
     let mut now_ns = GRAY_TS;
 
-    // 1. Живое превью Dual-Cam (без старта записи).
-    assert_eq!(
-        backend.apply_viewfinder_command(ViewfinderCommand::SetDualCam(pip_cfg(
-            true,
-            0.22,
-            0.22,
-            0.30,
-            PipAspectRatio::Card3x4,
-            DualCamWindowSource::FrontInPip,
-            false,
-        ))),
-        ViewfinderCommandOutcome::Applied
+    // 1. Живое превью Dual-Cam (без старта записи): режим включает только спецификация взвода (F1).
+    let mut preview_spec = arm_spec(
+        ENCODER_EXTENT,
+        VideoProbeColorMode::Sdr8,
+        video_contract::VideoFps::Fps60,
+        VideoProbeChainMode::UnifiedVideoIsp,
     );
+    preview_spec.dual_cam = DualCamArm::RearPlusFront(pip_cfg(
+        true,
+        0.22,
+        0.22,
+        0.30,
+        PipAspectRatio::Card3x4,
+        DualCamWindowSource::FrontInPip,
+        false,
+    ));
+    video_path_rig::arm(&mut backend, preview_spec);
     for tick in 0..4 {
         now_ns += 16_666_667;
         offer_dual(&primary_stream, primary_epoch, now_ns - 10_000_000, seq, &pri_ret);
@@ -473,12 +203,17 @@ fn dual_cam_pip_renders_preview_and_encoder_gestures_swaps_mirrors_and_cold_lens
     let log = Arc::new(Mutex::new(DualCamSinkLog::default()));
     let sink = Box::new(DualCamHeadlessSink::new(
         backend.context(),
-        usize::try_from(cfg.frames_in_flight).expect("slots"),
+        render_loop::vulkan_backend::VIDEO_ENCODER_LANES,
         ENCODER_EXTENT,
         Arc::clone(&log),
     ));
+    // «Запись» — только подключение кодера к уже взведённому превью с Dual-Cam (спецификация та же).
     assert_eq!(
-        backend.install_video_probe_sink_with_chain_for_test(sink, VideoProbeChainMode::UnifiedVideoIsp, 60, (0, 0)),
+        backend.attach_video_encoder_sink_for_test(
+            sink,
+            START_AT_ANY_FRAME,
+            video_stabilization::VideoOrientationHint::Landscape0
+        ),
         VideoProbeCommandOutcome::Applied
     );
 
@@ -498,6 +233,7 @@ fn dual_cam_pip_renders_preview_and_encoder_gestures_swaps_mirrors_and_cold_lens
         assert_presented_or_skipped(backend.render_and_present(timing_at(fi, now_ns)));
         fi += 1;
     }
+    viewfinder_rig::flush_encoder_presents(&mut backend, now_ns);
     let rec_card1 = log.lock().expect("log").last_pip.clone().expect("pip frame 1");
     let fb_card1 = render_offscreen_encoder_frame(backend.context(), &mut compositor, &rec_card1);
     let pip_cx1 = rec_card1.pip_card.rect.x + rec_card1.pip_card.rect.width / 2;
@@ -533,6 +269,7 @@ fn dual_cam_pip_renders_preview_and_encoder_gestures_swaps_mirrors_and_cold_lens
         assert_presented_or_skipped(backend.render_and_present(timing_at(fi, now_ns)));
         fi += 1;
     }
+    viewfinder_rig::flush_encoder_presents(&mut backend, now_ns);
     let rec_moved = log.lock().expect("log").last_pip.clone().expect("moved pip");
     let fb_moved = render_offscreen_encoder_frame(backend.context(), &mut compositor, &rec_moved);
     let old_spot = avg_patch_rgb(&fb_moved, pip_cx1, pip_cy1);
@@ -567,6 +304,7 @@ fn dual_cam_pip_renders_preview_and_encoder_gestures_swaps_mirrors_and_cold_lens
         assert_presented_or_skipped(backend.render_and_present(timing_at(fi, now_ns)));
         fi += 1;
     }
+    viewfinder_rig::flush_encoder_presents(&mut backend, now_ns);
     let rec_swapped = log.lock().expect("log").last_pip.clone().expect("swapped pip");
     let fb_swapped = render_offscreen_encoder_frame(backend.context(), &mut compositor, &rec_swapped);
     let pip_swap_c = avg_patch_rgb(
@@ -602,6 +340,7 @@ fn dual_cam_pip_renders_preview_and_encoder_gestures_swaps_mirrors_and_cold_lens
     seq += 1;
     assert_presented_or_skipped(backend.render_and_present(timing_at(fi, now_ns)));
     fi += 1;
+    viewfinder_rig::flush_encoder_presents(&mut backend, now_ns);
     let rec_unmirrored = log.lock().expect("log").last_pip.clone().expect("unmirrored");
     let fb_unmirrored = render_offscreen_encoder_frame(backend.context(), &mut compositor, &rec_unmirrored);
     assert_eq!(rec_unmirrored.pip_window.mirror(), HorizontalMirror::Off);
@@ -623,6 +362,7 @@ fn dual_cam_pip_renders_preview_and_encoder_gestures_swaps_mirrors_and_cold_lens
     seq += 1;
     assert_presented_or_skipped(backend.render_and_present(timing_at(fi, now_ns)));
     fi += 1;
+    viewfinder_rig::flush_encoder_presents(&mut backend, now_ns);
     let rec_mirrored = log.lock().expect("log").last_pip.clone().expect("mirrored");
     let fb_mirrored = render_offscreen_encoder_frame(backend.context(), &mut compositor, &rec_mirrored);
     assert_eq!(rec_mirrored.pip_window.mirror(), HorizontalMirror::On);
@@ -680,6 +420,7 @@ fn dual_cam_pip_renders_preview_and_encoder_gestures_swaps_mirrors_and_cold_lens
         assert_presented_or_skipped(backend.render_and_present(timing_at(fi, now_ns)));
         fi += 1;
     }
+    viewfinder_rig::flush_encoder_presents(&mut backend, now_ns);
     assert_eq!(
         log.lock()
             .expect("log")
@@ -691,14 +432,7 @@ fn dual_cam_pip_renders_preview_and_encoder_gestures_swaps_mirrors_and_cold_lens
     );
 
     // 7. Отключение записи и Dual-Cam + проверка отсутствия утечек и ошибок VVL.
-    assert_eq!(
-        backend.apply_video_probe_command(VideoProbeCommand::Detach),
-        VideoProbeCommandOutcome::Applied
-    );
-    assert_eq!(
-        backend.apply_viewfinder_command(ViewfinderCommand::SetDualCam(DualCamRenderConfig::default())),
-        ViewfinderCommandOutcome::Applied
-    );
+    stop_and_disarm(&mut backend, START_AT_ANY_FRAME);
     for _ in 0..3 {
         now_ns += 16_666_667;
         offer_dual(&primary_stream, primary_epoch, now_ns - 10_000_000, seq, &pri_ret);

@@ -224,6 +224,12 @@ impl DisplayTarget {
         Ok(self.state()?.wait_for_submitted_frames()?)
     }
 
+    /// Закончили ли сабмиты цели: опрос БЕЗ ожидания (`false` — ещё в полёте, спросить на следующем пробуждении).
+    /// Поток рендера по этому ответу доводит снятие видеопути по частям, не блокируясь на `teardown_timeout`.
+    pub fn submitted_frames_idle(&self) -> Result<bool, SwapchainError> {
+        Ok(self.state()?.submitted_frames_idle()?)
+    }
+
     /// Отслеживаются ли показы fence'ами (`VK_EXT_swapchain_maintenance1`). Если нет, освобождение
     /// цели при необходимости ждёт `vkDeviceWaitIdle` без таймаута.
     pub fn tracks_presents_with_fences(&self) -> Result<bool, SwapchainError> {

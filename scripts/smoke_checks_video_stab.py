@@ -10,15 +10,15 @@ def _parse_summary_item(entry: str) -> dict | None:
     if len(parts) < 5:
         return None
     label, mode = parts[0], parts[1]
-    flushed = None
+    tail_timeouts = None
     degraded = None
     size_bytes = None
     for part in parts[2:]:
-        if part.startswith("flush="):
+        if part.startswith("tail_timeout="):
             try:
-                flushed = int(part.split("=", 1)[1])
+                tail_timeouts = int(part.split("=", 1)[1])
             except ValueError:
-                flushed = None
+                tail_timeouts = None
         elif part.startswith("deg="):
             try:
                 degraded = int(part.split("=", 1)[1])
@@ -32,7 +32,7 @@ def _parse_summary_item(entry: str) -> dict | None:
     return {
         "label": label,
         "mode": mode,
-        "stabilizer_flushed_frames": flushed,
+        "stop_tail_timeouts": tail_timeouts,
         "stabilizer_degraded_frames": degraded,
         "file_size_bytes": size_bytes,
     }
@@ -97,13 +97,14 @@ def check_video_stab(result: dict) -> list[str]:
     for clip in _collect_clips(report):
         label = clip.get("label")
         mode = clip.get("mode")
-        flushed = clip.get("stabilizer_flushed_frames")
+        tail_timeouts = clip.get("stop_tail_timeouts")
         degraded = clip.get("stabilizer_degraded_frames")
         size_bytes = clip.get("file_size_bytes")
         if not isinstance(size_bytes, int) or size_bytes <= 0:
             problems.append(f"клип {label}: file_size_bytes={size_bytes!r}, ожидалось > 0")
-        if mode != "off" and (not isinstance(flushed, int) or flushed <= 0):
-            problems.append(f"клип {label}: stabilizer_flushed_frames={flushed!r}, ожидалось > 0")
+        # D1: хвост look-ahead дописывают следующие кадры камеры до границы стопа (таймаутов нет).
+        if tail_timeouts != 0:
+            problems.append(f"клип {label}: stop_tail_timeouts={tail_timeouts!r}, ожидалось 0")
         if mode != "off" and isinstance(degraded, int) and degraded > 5:
             problems.append(f"клип {label}: stabilizer_degraded_frames={degraded!r}, ожидалось <= 5")
         if clip.get("error"):
@@ -117,12 +118,12 @@ def video_stab_notes(result: dict) -> list[str]:
     report = result.get("report")
     if not isinstance(report, dict):
         return []
-    flushed = [
-        f"{c.get('label')}:{c.get('stabilizer_flushed_frames')}(deg={c.get('stabilizer_degraded_frames')})"
+    tails = [
+        f"{c.get('label')}:{c.get('stop_tail_timeouts')}(deg={c.get('stabilizer_degraded_frames')})"
         for c in _collect_clips(report)
     ]
     return [
         f"{report.get('kind')}: clips={report.get('clips_passed')}/{report.get('clips_total')}, "
         f"readout={report.get('readout_aspect')}, leaked_leases={report.get('leaked_leases')}, "
-        f"cpu_copies={report.get('cpu_video_frame_copies')}, flush=[{', '.join(flushed)}]"
+        f"cpu_copies={report.get('cpu_video_frame_copies')}, tail_timeouts=[{', '.join(tails)}]"
     ]

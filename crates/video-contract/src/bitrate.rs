@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::format::{VideoCodec, VideoColorProfile, VideoFps, VideoResolution};
+use crate::range::{Clamped, clamp_to_range};
 
 /// Минимальный ручной битрейт, Мбит/с.
 pub const MIN_MANUAL_BITRATE_MBPS: u16 = 1;
@@ -28,6 +29,22 @@ pub struct ManualBitrateError {
 pub struct ManualBitrateMbps(u16);
 
 impl ManualBitrateMbps {
+    /// Нижняя граница ручного битрейта (`1` Мбит/с).
+    pub const MIN: Self = Self(MIN_MANUAL_BITRATE_MBPS);
+    /// Верхняя граница ручного битрейта (`220` Мбит/с, паспорт кодера; потолок режима может быть ниже —
+    /// его честно показывает [`crate::explain_video_profile`]).
+    pub const MAX: Self = Self(MAX_MANUAL_BITRATE_MBPS);
+
+    /// Число с клавиатуры → ближайшее допустимое значение и признак зажима (пункт C решения 09.12.2026).
+    pub const fn clamped_from(requested_mbps: i64) -> Clamped<Self> {
+        let (value, clamp) = clamp_to_range(requested_mbps, Self::MIN.0 as i64, Self::MAX.0 as i64);
+        // После зажима значение лежит в `1..=220` и без потерь помещается в `u16`.
+        Clamped {
+            value: Self(value as u16),
+            clamp,
+        }
+    }
+
     /// Возвращает значение в Мбит/с.
     pub const fn value(self) -> u16 {
         self.0
@@ -230,6 +247,111 @@ impl VideoDeviceLimits {
 impl Default for VideoDeviceLimits {
     fn default() -> Self {
         Self::oneplus_cph2447()
+    }
+}
+
+/// Почему выбранный пресет битрейта заменён другим.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PresetFallbackReason {
+    /// «Соцсети» действуют только на `1080p SDR8`; на остальных режимах работает `Standard` (`VD8`).
+    SocialOnlyFor1080pSdr,
+}
+
+/// Какой пресет реально работает вместо выбранного.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BitratePresetOutcome {
+    /// Работает выбранный пресет.
+    AsSelected,
+    /// Выбранный пресет на этом режиме не действует — работает `effective` (с причиной).
+    FellBack {
+        /// Пресет, который реально считает битрейт.
+        effective: BitratePreset,
+        /// Почему.
+        reason: PresetFallbackReason,
+    },
+}
+
+/// Совпал ли итоговый битрейт с желаемым или его срезал потолок устройства.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BitrateLimitOutcome {
+    /// Желаемый битрейт не выше потолка режима — применён как есть.
+    WithinDeviceLimit,
+    /// Желаемый битрейт выше безопасного потолка режима — применён потолок.
+    ClampedToDeviceLimit,
+}
+
+/// Расчёт битрейта для одного режима: что хотели, что разрешает железо, что применится.
+///
+/// Единственный расчёт и для резолвера записи, и для объяснения на экране — чтобы подпись в
+/// интерфейсе не могла разойтись с тем, что получит кодер.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct BitratePlan {
+    /// Что стало с выбранным пресетом.
+    pub preset_outcome: BitratePresetOutcome,
+    /// Пресет, который реально считает битрейт.
+    pub effective_preset: BitratePreset,
+    /// Битрейт, который просит пресет (или ручное значение).
+    pub desired_kbps: VideoBitrateKbps,
+    /// Безопасный потолок устройства для этого режима.
+    pub device_cap_kbps: VideoBitrateKbps,
+}
+
+impl BitratePlan {
+    /// Битрейт, который получит кодер (желаемый, но не выше потолка).
+    pub(crate) const fn applied_kbps(&self) -> VideoBitrateKbps {
+        if self.desired_kbps.0 > self.device_cap_kbps.0 {
+            self.device_cap_kbps
+        } else {
+            self.desired_kbps
+        }
+    }
+
+    /// Срезал ли потолок устройства желаемый битрейт.
+    pub(crate) const fn limit_outcome(&self) -> BitrateLimitOutcome {
+        if self.desired_kbps.0 > self.device_cap_kbps.0 {
+            BitrateLimitOutcome::ClampedToDeviceLimit
+        } else {
+            BitrateLimitOutcome::WithinDeviceLimit
+        }
+    }
+}
+
+/// Считает битрейт для режима (без побочных эффектов): политика пресета + потолок устройства.
+pub(crate) fn plan_bitrate(
+    requested_preset: BitratePreset,
+    resolution: VideoResolution,
+    output_fps: VideoFps,
+    codec: VideoCodec,
+    color: VideoColorProfile,
+    limits: &VideoDeviceLimits,
+) -> BitratePlan {
+    // Пресет «Соцсети» действует строго на 1080p SDR8; на всех остальных режимах — откат на Standard.
+    let social_applies = resolution == VideoResolution::P1080 && color == VideoColorProfile::Sdr8Rec709;
+    let (effective_preset, preset_outcome) = match requested_preset {
+        BitratePreset::Social if !social_applies => (
+            BitratePreset::Standard,
+            BitratePresetOutcome::FellBack {
+                effective: BitratePreset::Standard,
+                reason: PresetFallbackReason::SocialOnlyFor1080pSdr,
+            },
+        ),
+        other => (other, BitratePresetOutcome::AsSelected),
+    };
+
+    let device_cap_kbps = limits.safe_max_bitrate_kbps(resolution, output_fps, codec, color);
+    let desired_kbps = match effective_preset {
+        BitratePreset::Social => social_1080p_sdr_kbps(output_fps),
+        BitratePreset::YouTube => youtube_target_kbps(resolution, output_fps, color),
+        BitratePreset::Standard => standard_target_kbps(resolution, output_fps, color),
+        BitratePreset::High => high_target_kbps(resolution, output_fps, color),
+        BitratePreset::Maximum => device_cap_kbps,
+        BitratePreset::ManualMbps(manual) => manual.to_kbps(),
+    };
+    BitratePlan {
+        preset_outcome,
+        effective_preset,
+        desired_kbps,
+        device_cap_kbps,
     }
 }
 

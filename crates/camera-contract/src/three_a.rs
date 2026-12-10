@@ -241,6 +241,47 @@ impl VideoAutoLowLightFps {
     }
 }
 
+/// Потолок авто-выдержки видео ради резкости кадра при движении (решение владельца для режимов
+/// стабилизации `Action` и `Horizon`).
+///
+/// Стабилизатор выравнивает траекторию, но не лечит смаз внутри кадра: при длинной выдержке (1/60 с и более)
+/// движущаяся сцена смазана, а стабилизатор после этого «держит» смазанную картинку. Поэтому при достаточном
+/// свете наш AE не берёт выдержку длиннее потолка, а недостающий свет добирает ISO.
+///
+/// В темноте потолок отпускается **плавно**: когда для нужной яркости ISO пришлось бы поднять выше порога
+/// (порог ISO низкосветовой политики), выдержка растёт пропорционально недостатку света, а ISO остаётся на
+/// пороге — без скачка. Действует только в видео при авто-выдержке; ручная выдержка и закреплённый ISO
+/// потолком не ограничиваются.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
+#[serde(rename_all = "snake_case", tag = "mode")]
+pub enum MotionShutterCap {
+    /// Потолка нет (обычная стабилизация и «выключено»).
+    #[default]
+    Off,
+    /// Не длиннее этой выдержки, пока хватает света.
+    Max { shutter: ExposureTime },
+}
+
+impl MotionShutterCap {
+    /// Потолок режимов `Action` и `Horizon`: 1/120 с (8 333 333 нс — ровно полупериод сети 60 Гц).
+    pub const ACTION_AND_HORIZON: Self = Self::Max {
+        shutter: ExposureTime::from_nonzero_nanos(Self::ACTION_AND_HORIZON_NANOS),
+    };
+
+    const ACTION_AND_HORIZON_NANOS: std::num::NonZeroU64 = match std::num::NonZeroU64::new(1_000_000_000 / 120) {
+        Some(nanos) => nanos,
+        None => unreachable!(),
+    };
+
+    /// Длительность потолка; `None`, если потолка нет.
+    pub fn max_shutter(self) -> Option<Duration> {
+        match self {
+            Self::Off => None,
+            Self::Max { shutter } => Some(shutter.duration()),
+        }
+    }
+}
+
 /// Внешняя цель следящего фокуса (хук `VA3`: тап по объекту или будущий CV-трекинг).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct ExternalFocusTarget {

@@ -3,7 +3,7 @@
 use camera_contract::ids::LensFacing;
 use camera_contract::zoom::{StandbyDemand, ZoomGesture};
 use render_loop::thread::RenderStatus;
-use render_loop::viewfinder::DualCamRenderDiagnostics;
+use render_loop::viewfinder::{DualCamPairingDiagnostics, DualCamRenderDiagnostics};
 use serde::Serialize;
 use settings_contract::LockCameraSetting;
 use video_contract::{
@@ -24,7 +24,7 @@ pub(super) const OUTPUT_DIR: &str = "video_dual_cam";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DualCamClipKind {
     FourK30Card3x4WithColdUltrawide,
-    TenEightyP60MatchFrameMirrored,
+    TenEightyP24MatchFrameMirrored,
 }
 
 #[derive(Clone)]
@@ -35,6 +35,16 @@ pub(super) struct DualCamClipJob {
     pub(super) initial_mirror_front_in_output: bool,
     pub(super) profile: ResolvedVideoProfile,
     pub(super) output_path: String,
+}
+
+/// Сколько раз за сценарий открывается фронтальная камера: один раз и ещё раз при каждой смене частоты файла
+/// между соседними клипами (обе камеры работают на точном `[fps, fps]`, смена частоты — новая сессия фронталки).
+pub(super) fn expected_front_opens(jobs: &[DualCamClipJob]) -> u64 {
+    let rate_changes = jobs
+        .windows(2)
+        .filter(|pair| pair[0].profile.capture_fps != pair[1].profile.capture_fps)
+        .count();
+    1 + u64::try_from(rate_changes).unwrap_or(u64::MAX)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +66,8 @@ pub(super) struct DualCamClipEntry {
     pub(super) secondary_frames_rendered_delta: u64,
     pub(super) secondary_reused_ticks_delta: u64,
     pub(super) secondary_lut_bakes_delta: u64,
+    /// Синхронизация пар `задняя + фронталка` за клип.
+    pub(super) pairing_delta: DualCamPairingDiagnostics,
     pub(super) secondary_isp_gpu_us_last: Option<u64>,
     pub(super) primary_video_isp_gpu_us_last: Option<u64>,
     pub(super) frame_total_p50_ms: Option<f64>,
@@ -87,6 +99,8 @@ pub(super) struct VideoDualCamReport {
     pub(super) secondary_isp_gpu_us_last: Option<u64>,
     pub(super) pip_frames_composed_display: u64,
     pub(super) pip_frames_composed_encoder: u64,
+    /// Синхронизация пар за весь прогон.
+    pub(super) pairing: DualCamPairingDiagnostics,
     pub(super) held_transition_frames: u64,
     pub(super) standby_promotions: u64,
     pub(super) secondary_frames_during_rear_switch: u64,
@@ -113,6 +127,7 @@ pub(super) struct ClipMetricsTracker {
     pub(super) baseline_secondary_rendered: u64,
     pub(super) baseline_secondary_reused: u64,
     pub(super) baseline_secondary_lut_bakes: u64,
+    pub(super) baseline_pairing: DualCamPairingDiagnostics,
     pub(super) rear_switch_start_secondary_rendered: Option<u64>,
     pub(super) secondary_frames_during_rear_switch: u64,
     pub(super) saw_ultrawide_during_dual_cam: bool,
@@ -128,6 +143,7 @@ impl ClipMetricsTracker {
             baseline_secondary_rendered: 0,
             baseline_secondary_reused: 0,
             baseline_secondary_lut_bakes: 0,
+            baseline_pairing: DualCamPairingDiagnostics::default(),
             rear_switch_start_secondary_rendered: None,
             secondary_frames_during_rear_switch: 0,
             saw_ultrawide_during_dual_cam: false,
@@ -202,8 +218,8 @@ pub(super) fn build_jobs() -> Vec<DualCamClipJob> {
             output_path: format!("{OUTPUT_DIR}/dual_cam_4k30_card3x4.mp4"),
         },
         DualCamClipJob {
-            label: "dual_cam_1080p60_match_mirrored",
-            kind: DualCamClipKind::TenEightyP60MatchFrameMirrored,
+            label: "dual_cam_1080p24_match_mirrored",
+            kind: DualCamClipKind::TenEightyP24MatchFrameMirrored,
             initial_pip: pip(
                 PipAspectRatio::MatchFrame,
                 0.24,
@@ -216,7 +232,8 @@ pub(super) fn build_jobs() -> Vec<DualCamClipJob> {
                 &VideoProfileRequest {
                     camera: VideoCameraRole::DualCamRearPlusFront,
                     resolution: VideoResolution::P1080,
-                    fps: VideoFps::Fps60,
+                    // Dual-Cam — только 24/30 к/с (решение владельца 09.12.2026): второй клип проверяет 24.
+                    fps: VideoFps::Fps24,
                     codec: VideoCodec::Hevc,
                     color: VideoColorProfile::Sdr8Rec709,
                     stabilization: StabilizationMode::Off,
@@ -224,7 +241,7 @@ pub(super) fn build_jobs() -> Vec<DualCamClipJob> {
                 },
                 &limits,
             ),
-            output_path: format!("{OUTPUT_DIR}/dual_cam_1080p60_match_mirrored.mp4"),
+            output_path: format!("{OUTPUT_DIR}/dual_cam_1080p24_match_mirrored.mp4"),
         },
     ]
 }
@@ -238,7 +255,7 @@ pub(super) fn steps_for(kind: DualCamClipKind) -> &'static [SequenceStep] {
             SequenceStep::SwapFrontAndColdUltrawide,
             SequenceStep::ReturnWide1x,
         ],
-        DualCamClipKind::TenEightyP60MatchFrameMirrored => &[SequenceStep::HoldMatchFrameMirrored],
+        DualCamClipKind::TenEightyP24MatchFrameMirrored => &[SequenceStep::HoldMatchFrameMirrored],
     }
 }
 
@@ -348,6 +365,7 @@ pub(super) struct SavedClipCounters {
     pub(super) secondary_rendered_delta: u64,
     pub(super) secondary_reused_delta: u64,
     pub(super) secondary_lut_bakes_delta: u64,
+    pub(super) pairing_delta: DualCamPairingDiagnostics,
     pub(super) gpu_timing: GpuTimingSummary,
 }
 
@@ -363,6 +381,7 @@ pub(super) fn evaluate_saved_clip(
     report.standby_promotions += counters.promotions_delta;
     report.secondary_frames_during_rear_switch += metrics.secondary_frames_during_rear_switch;
     report.saw_ultrawide_during_dual_cam |= metrics.saw_ultrawide_during_dual_cam;
+    report.pairing.absorb(&counters.pairing_delta);
 
     let mut checks = vec![
         (
@@ -379,14 +398,39 @@ pub(super) fn evaluate_saved_clip(
         ),
     ];
 
-    if job.profile.capture_fps >= VideoFps::Fps50 {
-        checks.push((
-            counters.secondary_reused_delta == 0,
+    // Dual-Cam: обе камеры на 24/30 к/с, кадры в синхронных парах без повторов (пакет P3).
+    let pairing = counters.pairing_delta;
+    checks.extend([
+        (
+            job.profile.capture_fps > VideoFps::Fps30,
             format!(
-                "{}: не было переиспользования кадра 30→60 fps (secondary_reused_ticks == 0)",
+                "{}: Dual-Cam пишет {:?}, а не 24/30 к/с",
+                job.label, job.profile.capture_fps
+            ),
+        ),
+        (
+            pairing.pairs == 0,
+            format!(
+                "{}: ни один кадр задней не получил пару фронталки ({pairing:?})",
                 job.label
             ),
-        ));
+        ),
+    ]);
+    if job.kind == DualCamClipKind::TenEightyP24MatchFrameMirrored {
+        // Клип без холодной смены: задняя не простаивает, фронталка не замирает.
+        checks.extend([
+            (
+                pairing.front_master_frames > 0 || pairing.rear_superseded > 0,
+                format!(
+                    "{}: без смены объектива ведение уходило фронталке ({pairing:?})",
+                    job.label
+                ),
+            ),
+            (
+                pairing.front_stalled_frames > 0,
+                format!("{}: карточка фронталки замирала ({pairing:?})", job.label),
+            ),
+        ]);
     }
 
     if job.kind == DualCamClipKind::FourK30Card3x4WithColdUltrawide {
@@ -394,6 +438,13 @@ pub(super) fn evaluate_saved_clip(
             (
                 !metrics.saw_ultrawide_during_dual_cam,
                 format!("{}: холодное переключение 1× → 0.6× не дошло до UltraWide", job.label),
+            ),
+            (
+                counters.pairing_delta.front_master_frames == 0,
+                format!(
+                    "{}: на холодной смене 0.6× ↔ 1× фронталка не вела файл своими метками",
+                    job.label
+                ),
             ),
             (
                 metrics.secondary_frames_during_rear_switch == 0,
@@ -430,6 +481,7 @@ pub(super) fn evaluate_saved_clip(
         secondary_frames_rendered_delta: counters.secondary_rendered_delta,
         secondary_reused_ticks_delta: counters.secondary_reused_delta,
         secondary_lut_bakes_delta: counters.secondary_lut_bakes_delta,
+        pairing_delta: counters.pairing_delta,
         secondary_isp_gpu_us_last: counters.gpu_timing.secondary_isp_gpu_us_last,
         primary_video_isp_gpu_us_last: counters.gpu_timing.primary_video_isp_gpu_us_last,
         frame_total_p50_ms: counters.gpu_timing.frame_total_p50_ms,
@@ -461,6 +513,7 @@ pub(super) fn failed_clip_entry(
         secondary_frames_rendered_delta: counters.secondary_rendered_delta,
         secondary_reused_ticks_delta: counters.secondary_reused_delta,
         secondary_lut_bakes_delta: counters.secondary_lut_bakes_delta,
+        pairing_delta: counters.pairing_delta,
         secondary_isp_gpu_us_last: counters.gpu_timing.secondary_isp_gpu_us_last,
         primary_video_isp_gpu_us_last: counters.gpu_timing.primary_video_isp_gpu_us_last,
         frame_total_p50_ms: counters.gpu_timing.frame_total_p50_ms,
@@ -475,5 +528,23 @@ pub(super) fn failed_clip_entry(
         file_size_bytes: 0,
         file_path: job.output_path.clone(),
         error: Some(msg),
+    }
+}
+
+/// Прирост счётчиков пар между двумя снимками диагностики.
+pub(super) fn pairing_delta(
+    after: DualCamPairingDiagnostics,
+    before: DualCamPairingDiagnostics,
+) -> DualCamPairingDiagnostics {
+    DualCamPairingDiagnostics {
+        pairs: after.pairs.saturating_sub(before.pairs),
+        late_pairs: after.late_pairs.saturating_sub(before.late_pairs),
+        front_reused: after.front_reused.saturating_sub(before.front_reused),
+        front_stalled_frames: after.front_stalled_frames.saturating_sub(before.front_stalled_frames),
+        front_skipped: after.front_skipped.saturating_sub(before.front_skipped),
+        front_master_frames: after.front_master_frames.saturating_sub(before.front_master_frames),
+        rear_without_front: after.rear_without_front.saturating_sub(before.rear_without_front),
+        rear_superseded: after.rear_superseded.saturating_sub(before.rear_superseded),
+        lead_frames_unwritten: after.lead_frames_unwritten.saturating_sub(before.lead_frames_unwritten),
     }
 }

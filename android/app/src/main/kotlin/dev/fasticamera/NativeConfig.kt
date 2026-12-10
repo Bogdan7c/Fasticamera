@@ -97,6 +97,14 @@ import org.json.JSONObject
  * поля и значения плана проверяет Rust (неизвестное поле — отказ initialize). Невалидный JSON — громкое исключение
  * при запуске, а не молча пропущенный план.
  *
+ * `stabBudgetStandardMs` / `stabBudgetActionMs` — бюджеты задержки видеостабилизатора на один запуск (intent-параметры
+ * `stab_budget_standard_ms` и `stab_budget_action_ms`, секция `camera.video_stabilization.latency_budgets`, поля
+ * `standard_ms` и `action_and_horizon_ms`): на сколько миллисекунд кадр показывается и пишется позже ради сглаживания
+ * (режим `Standard` и режимы `Action`/`Horizon`). Нужны, чтобы владелец подобрал задержку сравнением A/B на телефоне
+ * без пересборки. Число уходит в JSON числом, а нечисловая строка — как есть строкой: Rust отвергает её при initialize
+ * громко, а не берёт молча умолчание. Пределы (≈ 17…200 мс) проверяет Rust, ошибка называет поле. Без параметра поля
+ * нет, и Rust берёт умолчание (≈ 67 и ≈ 133 мс).
+ *
  * `untrustedOpticalAxisCameras` — ID камер, чьей оптической оси из калибровки HAL верить нельзя (профиль
  * телефона из `fasticamera.zoom.untrustedOpticalAxisCameras`, поле `camera.engine.zoom.untrusted_optical_axis_cameras`).
  * Пустой список в JSON не попадает: Rust берёт пустое умолчание. ID проверяет Rust.
@@ -126,6 +134,8 @@ data class NativeConfig(
     val surfacePanelDensity: String? = null,
     val surfaceEdgeAlpha: String? = null,
     val surfaceEdgeWidthPt: String? = null,
+    val stabBudgetStandardMs: String? = null,
+    val stabBudgetActionMs: String? = null,
     val untrustedOpticalAxisCameras: List<String> = emptyList(),
     val rawSeriesDirectory: String? = null,
     val rawSeriesPlan: String? = null,
@@ -194,6 +204,13 @@ data class NativeConfig(
         exposureController?.let { name -> camera.put("exposure_controller", name) }
         // Имя режима — строкой как есть: проверяет Rust (неизвестное имя — отказ initialize).
         whiteMemory?.let { mode -> camera.put("white_memory", JSONObject().put("mode", mode.trim())) }
+        // Бюджеты задержки видеостабилизатора: число — числом, нечисловая строка — как есть (её отвергнет Rust).
+        val stabBudgets = JSONObject()
+        stabBudgetStandardMs?.let { value -> stabBudgets.put("standard_ms", numberOrRaw(value)) }
+        stabBudgetActionMs?.let { value -> stabBudgets.put("action_and_horizon_ms", numberOrRaw(value)) }
+        if (stabBudgets.length() > 0) {
+            camera.put("video_stabilization", JSONObject().put("latency_budgets", stabBudgets))
+        }
         if (untrustedOpticalAxisCameras.isNotEmpty()) {
             val zoom = JSONObject().put("untrusted_optical_axis_cameras", JSONArray(untrustedOpticalAxisCameras))
             camera.put("engine", JSONObject().put("zoom", zoom))
@@ -343,6 +360,12 @@ data class NativeConfig(
         /** Intent-параметр с толщиной ободка панелей PHOTO, pt (строка с числом, проверяет Rust). */
         const val EXTRA_SURFACE_EDGE_WIDTH_PT = "surface_edge_width_pt"
 
+        /** Intent-параметр с бюджетом задержки стабилизатора режима Standard, мс (строка с числом, проверяет Rust). */
+        const val EXTRA_STAB_BUDGET_STANDARD_MS = "stab_budget_standard_ms"
+
+        /** Intent-параметр с бюджетом задержки стабилизатора режимов Action и Horizon, мс (строка с числом, проверяет Rust). */
+        const val EXTRA_STAB_BUDGET_ACTION_MS = "stab_budget_action_ms"
+
         /**
          * «Меньше движения» из системы: Android выключил анимации, если масштаб анимаций равен нулю. Нет значения в
          * настройках — по умолчанию 1.0 (анимации есть), поэтому без явного нуля движение обычное.
@@ -399,6 +422,9 @@ data class NativeConfig(
             surfacePanelDensity = intent.getStringExtra(EXTRA_SURFACE_PANEL_DENSITY),
             surfaceEdgeAlpha = intent.getStringExtra(EXTRA_SURFACE_EDGE_ALPHA),
             surfaceEdgeWidthPt = intent.getStringExtra(EXTRA_SURFACE_EDGE_WIDTH_PT),
+            // Нет параметров — null, секция бюджетов в JSON не попадает, Rust берёт умолчание (≈ 67 и ≈ 133 мс).
+            stabBudgetStandardMs = intent.getStringExtra(EXTRA_STAB_BUDGET_STANDARD_MS),
+            stabBudgetActionMs = intent.getStringExtra(EXTRA_STAB_BUDGET_ACTION_MS),
             // Профиль телефона из gradle.properties: пустая строка — список пуст.
             untrustedOpticalAxisCameras = BuildConfig.UNTRUSTED_OPTICAL_AXIS_CAMERAS
                 .split(',')

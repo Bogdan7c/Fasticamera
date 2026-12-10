@@ -11,7 +11,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use render_loop::viewfinder::{VideoProbeCommand, VideoStillFormat, VideoStillKind, VideoStillRequest};
+use render_loop::viewfinder::{StillResponder, VideoProbeCommand, VideoStillFormat, VideoStillKind, VideoStillRequest};
 use shell_contract::still_media::{
     HeifEncodeSettings, HeifEncoderService, JpegCompressor, MediaStoreService, PendingMediaRequest,
 };
@@ -21,6 +21,34 @@ use crate::viewfinder_control::{ControlDelivery, RenderControl};
 const GPU_STILL_TIMEOUT: Duration = Duration::from_secs(5);
 const HEIF_ENCODE_TIMEOUT: Duration = Duration::from_secs(5);
 const VIDEO_STILL_JPEG_QUALITY: u8 = 92;
+
+/// Сколько ждать ответа рендера на запрос видеофото. Рендер сам отказывает по своему сроку (меньше этого) с названием
+/// этапа; срок приложения — страховка на случай, когда рендер не ответил вовсе.
+#[derive(Debug, Clone, Copy)]
+struct StillWaits {
+    gpu_answer: Duration,
+}
+
+impl StillWaits {
+    const PRODUCT: Self = Self {
+        gpu_answer: GPU_STILL_TIMEOUT,
+    };
+}
+
+/// Человеческое объяснение, почему ответа рендера нет. Тишина до срока и закрытый канал — РАЗНЫЕ причины: первая
+/// значит «рендер завис или не успел», вторая — «рендер ушёл, не ответив» (при живом рендере запрос всегда
+/// отвечает сам, см. `StillResponder`), и разбираться с ними надо по-разному.
+fn describe_missing_gpu_answer(error: mpsc::RecvTimeoutError, format_name: &str, waited: Duration) -> String {
+    match error {
+        mpsc::RecvTimeoutError::Timeout => format!(
+            "рендер не ответил на {format_name} видеофото за {} мс (ни кадра, ни отказа)",
+            waited.as_millis()
+        ),
+        mpsc::RecvTimeoutError::Disconnected => {
+            format!("рендер закрыл канал {format_name} видеофото, не ответив (поток рендера остановлен?)")
+        }
+    }
+}
 
 /// Набор платформенных сервисов сохранения фото во время записи видео.
 #[derive(Clone)]
@@ -54,6 +82,26 @@ pub fn start_video_still(
     video_width: u32,
     video_height: u32,
     rotation_degrees: u32,
+) -> Result<mpsc::Receiver<Result<VideoStillCaptureOutcome, String>>, String> {
+    start_video_still_with_waits(
+        services,
+        render,
+        choice,
+        video_width,
+        video_height,
+        rotation_degrees,
+        StillWaits::PRODUCT,
+    )
+}
+
+fn start_video_still_with_waits(
+    services: &VideoStillPlatformServices,
+    render: &Arc<dyn RenderControl>,
+    choice: VideoStillFormatChoice,
+    video_width: u32,
+    video_height: u32,
+    rotation_degrees: u32,
+    waits: StillWaits,
 ) -> Result<mpsc::Receiver<Result<VideoStillCaptureOutcome, String>>, String> {
     if video_width == 0 || video_height == 0 {
         return Err("нельзя снять видеофото с нулевым размером".to_owned());
@@ -94,10 +142,10 @@ pub fn start_video_still(
                 pending.discard();
                 return Err("HEIF-кодер видеофото не выдал входную Surface".to_owned());
             };
-            let delivery = render.video_probe(VideoProbeCommand::CaptureVideoStill(VideoStillRequest {
-                format: VideoStillFormat::Heif { surface },
-                responder: gpu_tx,
-            }));
+            let delivery = render.video_probe(VideoProbeCommand::CaptureVideoStill(VideoStillRequest::new(
+                VideoStillFormat::Heif { surface },
+                StillResponder::new(gpu_tx),
+            )));
             if !matches!(delivery, ControlDelivery::Delivered) {
                 encoder.abort();
                 pending.discard();
@@ -106,7 +154,7 @@ pub fn start_video_still(
             thread::Builder::new()
                 .name("fasticamera-vidstill-heif".to_owned())
                 .spawn(move || {
-                    let result = match gpu_rx.recv_timeout(GPU_STILL_TIMEOUT) {
+                    let result = match gpu_rx.recv_timeout(waits.gpu_answer) {
                         Ok(Ok(captured)) => match encoder.finish(HEIF_ENCODE_TIMEOUT) {
                             Ok(()) => pending
                                 .publish()
@@ -130,7 +178,7 @@ pub fn start_video_still(
                         Err(err) => {
                             encoder.abort();
                             pending.discard();
-                            Err(format!("таймаут GPU HEIF видеофото: {err}"))
+                            Err(describe_missing_gpu_answer(err, "HEIF", waits.gpu_answer))
                         }
                     };
                     let _ = done_tx.send(result);
@@ -138,10 +186,10 @@ pub fn start_video_still(
                 .map_err(|err| format!("поток публикации HEIF видеофото: {err}"))?;
         }
         VideoStillFormatChoice::Jpeg => {
-            let delivery = render.video_probe(VideoProbeCommand::CaptureVideoStill(VideoStillRequest {
-                format: VideoStillFormat::Jpeg,
-                responder: gpu_tx,
-            }));
+            let delivery = render.video_probe(VideoProbeCommand::CaptureVideoStill(VideoStillRequest::new(
+                VideoStillFormat::Jpeg,
+                StillResponder::new(gpu_tx),
+            )));
             if !matches!(delivery, ControlDelivery::Delivered) {
                 return Err(format!("команда JPEG видеофото не доставлена рендеру: {delivery:?}"));
             }
@@ -152,8 +200,8 @@ pub fn start_video_still(
                 .spawn(move || {
                     let result = (|| -> Result<VideoStillCaptureOutcome, String> {
                         let captured = gpu_rx
-                            .recv_timeout(GPU_STILL_TIMEOUT)
-                            .map_err(|err| format!("таймаут GPU JPEG видеофото: {err}"))??;
+                            .recv_timeout(waits.gpu_answer)
+                            .map_err(|err| describe_missing_gpu_answer(err, "JPEG", waits.gpu_answer))??;
                         let bytes = jpeg
                             .compress(
                                 &captured.rgba_bytes,
@@ -198,3 +246,7 @@ fn current_unix_millis() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
+
+#[cfg(test)]
+#[path = "still_worker_tests.rs"]
+mod tests;

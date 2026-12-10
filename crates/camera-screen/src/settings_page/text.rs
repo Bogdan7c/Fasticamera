@@ -5,6 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::video_text::VideoSettingsText;
+
 /// Все тексты страницы настроек.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -27,6 +29,8 @@ pub struct SettingsPageText {
     pub footnotes: FootnoteTexts,
     /// Предупреждения владельца настроек.
     pub notices: NoticeTexts,
+    /// Тексты раздела `Settings → Video ›`.
+    pub video: VideoSettingsText,
 }
 
 /// Подписи групп (рисуются ЗАГЛАВНЫМИ самим списком).
@@ -167,6 +171,8 @@ pub struct ValueTexts {
 pub struct FootnoteTexts {
     /// «Со следующего снимка».
     pub next_shot: String,
+    /// «Со следующей записи».
+    pub next_recording: String,
     /// «При следующем запуске».
     pub next_launch: String,
     /// Под группой «Сохранять настройки».
@@ -242,6 +248,7 @@ impl Default for SettingsPageText {
             values: ValueTexts::default(),
             footnotes: FootnoteTexts::default(),
             notices: NoticeTexts::default(),
+            video: VideoSettingsText::default(),
         }
     }
 }
@@ -383,6 +390,7 @@ impl Default for FootnoteTexts {
     fn default() -> Self {
         Self {
             next_shot: owned("Applies from the next shot."),
+            next_recording: owned("Applies from the next recording."),
             next_launch: owned("Applies on next launch."),
             preserve: owned("Keeps your last choice when the camera restarts. Flash and timer always start off."),
             photo_format: owned("HEIF is smaller at the same quality. JPEG opens everywhere."),

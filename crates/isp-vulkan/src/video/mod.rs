@@ -12,10 +12,11 @@ pub mod warp;
 use ash::vk;
 use gpu_vulkan::backdrop::BackdropFrameNumber;
 use gpu_vulkan::context::GpuContext;
+use gpu_vulkan::error::GpuError;
 use gpu_vulkan::gpu_timing::{GpuTimestamps, TimestampCollect, TimestampStage};
 use gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage;
 use gpu_vulkan::host_buffer::{HostBuffer, HostBufferUsage};
-use gpu_vulkan::storage_image::StorageImagePreviousUse;
+use gpu_vulkan::storage_image::{StorageImage, StorageImagePreviousUse};
 use gpu_vulkan::swapchain::DisplayColorSpace;
 use isp_model::lens_shading::CropInValidArea;
 use isp_model::output::OutputRendering;
@@ -131,6 +132,38 @@ impl VideoFastIsp {
     /// Текущее выходное изображение для кодера, превью и подложки стекла.
     pub fn output_image(&self) -> &VideoOutputImage {
         &self.output_image
+    }
+
+    /// Копирует готовый выход в `destination` (например, в кольцо кадров второй камеры `Dual-Cam`, где выход должен
+    /// дожить до своего кадра задней камеры после look-ahead) и сразу возвращает выход в раскладку чтения: для
+    /// кодера, превью и следующей записи картинка выглядит так, будто её только прочитал компоновщик.
+    ///
+    /// `destination` после копии — в раскладке чтения стадией `destination_reader`; слежение за его прошлым
+    /// использованием ведёт вызывающий. Выход ещё не записывался — `InvalidArgument` (копировать нечего).
+    pub fn record_output_copy_to(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        destination: &StorageImage,
+        destination_previous: StorageImagePreviousUse,
+        destination_reader: ConsumerStage,
+    ) -> Result<(), GpuError> {
+        let source_previous = self.output_image.current_use();
+        if source_previous == StorageImagePreviousUse::NotUsedYet {
+            return Err(GpuError::InvalidArgument {
+                what: "выход видео-ISP ещё не записан: копировать нечего".to_owned(),
+            });
+        }
+        let storage = self.output_image.storage_image();
+        storage.record_copy_to(
+            command_buffer,
+            source_previous,
+            destination,
+            destination_previous,
+            destination_reader,
+        )?;
+        // Выход возвращается к тому же читателю, что и после обычной записи (компоновщик — фрагмент).
+        storage.record_transfer_read_to_sampled_read(command_buffer, ConsumerStage::Fragment);
+        Ok(())
     }
 
     /// Память GPU, удерживаемая выходной картинкой и 3D-LUT (без промежуточных плоскостей `f32`).

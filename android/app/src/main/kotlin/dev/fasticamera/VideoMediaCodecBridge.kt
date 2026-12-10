@@ -201,7 +201,7 @@ class VideoMediaCodecBridge(
                 SafStorageBridge.TARGET_MODE_MEDIA_STORE -> {
                     val values = ContentValues().apply {
                         put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
-                        put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                        put(MediaStore.Video.Media.MIME_TYPE, safMimeType.ifBlank { "video/mp4" })
                         put(MediaStore.Video.Media.RELATIVE_PATH, relativePath)
                         put(MediaStore.Video.Media.DATE_TAKEN, System.currentTimeMillis())
                         put(MediaStore.Video.Media.IS_PENDING, 1)

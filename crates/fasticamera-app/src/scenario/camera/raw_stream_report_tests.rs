@@ -80,6 +80,7 @@ fn healthy(kind: RawStreamRunKind) -> RawStreamObservation {
             lossless: 0,
             slack: 1,
             video_look_ahead: 0,
+            video_in_flight: 0,
         },
         pool_max_images: 6,
         validation: Some(ValidationReportPart {
@@ -231,6 +232,18 @@ fn release_fence_export_failures_fail() {
             }
         }),
         "release_export_failures",
+    );
+}
+
+#[test]
+fn import_cache_thrash_fails_the_run_because_every_reimport_is_a_gpu_allocation_on_the_render_thread() {
+    assert_single_violation(
+        &verdict(|o| {
+            if let Some(render) = o.render.as_mut() {
+                render.import_cache_reimports = 1_013;
+            }
+        }),
+        "import_cache_reimports",
     );
 }
 

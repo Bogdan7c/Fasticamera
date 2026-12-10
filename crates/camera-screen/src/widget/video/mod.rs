@@ -2,6 +2,7 @@
 
 pub(crate) mod assistant_slot;
 pub(crate) mod format_popover;
+pub(crate) mod quicktake_frame;
 pub(crate) mod quicktake_track;
 pub(crate) mod recording_controls;
 pub(crate) mod shutter_presets;
@@ -18,6 +19,7 @@ use super::text_runs::TextRuns;
 use super::{Ctx, Outputs};
 use assistant_slot::AssistantOverlaySlot;
 use format_popover::VideoFormatPopoverWidget;
+use quicktake_frame::QuickTakeFrameWidget;
 use quicktake_track::QuickTakeTrackWidget;
 use recording_controls::VideoRecordingControlsWidget;
 use top_bar::VideoTopBarWidget;
@@ -28,6 +30,8 @@ pub(crate) struct VideoWidgets {
     format_popover: VideoFormatPopoverWidget,
     recording_controls: VideoRecordingControlsWidget,
     quicktake_track: QuickTakeTrackWidget,
+    /// Затемнение вне окна `16:9` при QuickTake из `PHOTO` (рисуется поверх кадра, под интерфейсом).
+    quicktake_frame: QuickTakeFrameWidget,
 }
 
 impl VideoWidgets {
@@ -37,6 +41,7 @@ impl VideoWidgets {
             format_popover: VideoFormatPopoverWidget::build(kit, ctx, parent)?,
             recording_controls: VideoRecordingControlsWidget::build(kit, ctx, parent)?,
             quicktake_track: QuickTakeTrackWidget::default(),
+            quicktake_frame: QuickTakeFrameWidget::default(),
         })
     }
 
@@ -60,6 +65,7 @@ impl VideoWidgets {
 
     pub(crate) fn advance(&mut self, ctx: &Ctx<'_>) {
         self.format_popover.advance(ctx);
+        self.quicktake_frame.advance(ctx);
     }
 
     /// Элементы поверх видоискателя (верхний бар, слот `VA6`, дорожка и боковые кнопки записи).
@@ -70,6 +76,7 @@ impl VideoWidgets {
         layers: &mut DrawLayers,
         texts: &mut TextRuns,
     ) -> Result<(), WidgetError> {
+        self.quicktake_frame.draw(ctx, layers)?;
         AssistantOverlaySlot::draw(ctx, layers, texts)?;
         self.top_bar.draw(ctx, visuals, layers, texts)?;
         self.quicktake_track.draw(ctx, layers)?;

@@ -18,6 +18,11 @@ pub struct PageInputs<'a> {
     pub persistence: &'a PersistenceState,
     pub warnings: &'a [SettingsWarning],
     pub presets: &'a [look_contract::PresetEntry],
+    pub video_facts: &'a crate::video::VideoFacts,
+    /// Итог последнего выбора папки/USB OTG, о котором надо сказать на подстранице места сохранения.
+    pub saf_notice: Option<super::SafNotice>,
+    /// Итог последнего ввода числа с клавиатуры, о котором надо сказать под строкой ползунка.
+    pub numeric_notice: Option<super::NumericNotice>,
     pub config: &'a SettingsPageConfig,
 }
 
@@ -29,7 +34,8 @@ pub(super) fn apply_moment_footnote(text: &SettingsPageText, items: &[SettingIte
     }
     match moment {
         ApplyMoment::Immediately => None,
-        ApplyMoment::NextShot | ApplyMoment::NextRecording => Some(text.footnotes.next_shot.clone()),
+        ApplyMoment::NextShot => Some(text.footnotes.next_shot.clone()),
+        ApplyMoment::NextRecording => Some(text.footnotes.next_recording.clone()),
         ApplyMoment::NextLaunch => Some(text.footnotes.next_launch.clone()),
     }
 }
@@ -174,6 +180,17 @@ pub(super) fn main_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
     let mut groups = notice_groups(inputs);
 
     groups.push(photo_group(inputs));
+    // Вход в раздел «Video»: отдельная группа без подписи сразу под «Photo» («Video ›»).
+    groups.push(GroupContent {
+        caption: None,
+        rows: vec![RowContent {
+            label: text.video.page_title.clone(),
+            value: None,
+            accessory: RowAccessory::Chevron,
+            intent: RowIntent::Open(SettingsPage::Video),
+        }],
+        footnote: None,
+    });
     let mut exposure_rows = vec![
         choice_row(
             SettingItem::Flicker,

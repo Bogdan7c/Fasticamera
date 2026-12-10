@@ -1,55 +1,31 @@
-//! Адаптер исполнения эффектов видеорежима и `QuickTake` между [`EffectExecutor`] и продуктовым
-//! рекордером [`ProductVideoRecorder`].
+//! Граница экрана с видеозаписью: порт [`VideoScreenPort`], контекст [`VideoPortContext`] и счётчики исходов.
+//!
+//! Контракт (см. `camera_screen::video::contract`): экран отдаёт намерение и сразу получает номер команды или
+//! отказ постановки в очередь ([`VideoCommandSubmission`]) — НЕ «исполнено». Исходы команд, концы записи и
+//! снимки состояния приходят позже порцией [`VideoRecorderUpdate`]. Исполняет команды долгоживущая служба
+//! [`crate::video_control::VideoControlService`] на своём потоке; поток рендера здесь ничего не ждёт.
 
-use std::sync::Arc;
-use std::sync::mpsc::Receiver;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use camera_contract::flash::VideoTorchMode;
+use camera_contract::geometry::SensorOrientation;
 use camera_contract::ids::LensFacing;
-use render_loop::viewfinder::VideoProbeChainMode;
-use settings_contract::{PhotoFormat, VideoSettings};
-use shell_contract::thermal::ThermalStatus;
-use video_contract::{
-    RecordingState, TorchVideoMode, VideoAssistantFlags, VideoCameraRole, VideoCaptureKind, VideoDeviceLimits,
-    VideoProfileRequest, VideoStopReason, resolve_video_profile,
+use camera_screen::{
+    RecordingEndCause, RecordingEndResult, ScreenAction, VideoCommandOutcome, VideoCommandSubmission,
+    VideoRecorderEvent, VideoRecorderUpdate, VideoScreenIntent, VideoSubmitRejection,
 };
-use video_output::CoordinatorAction;
+use settings_contract::{FrontMirror, PhotoFormat, VideoSettings};
+use shell_contract::orientation::DeviceOrientation;
 
 use crate::camera_screen_effects::EffectCounters;
-use crate::gpu_services::{RenderObservation, RenderStatusSource};
-use crate::video_recording::{ProductVideoRecorder, VideoStillCaptureOutcome, VideoStillFormatChoice};
-use camera_screen::{VideoFacts, VideoScreenIntent};
 
-const VIDEO_STOP_FINALIZE_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// Итог исполнения намерения видеоподсистемой.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VideoIntentOutcome {
-    /// Команда принята и применена.
-    Executed,
-    /// Видеопорт отсутствует в данной сборке/стенде.
-    Unavailable,
-    /// Порт вернул ошибку (например, старт отклонён из-за нехватки места/USB).
-    Failed,
-}
-
-/// Счётчики намерений видеорежима в [`EffectCounters`].
+/// В каком режиме сейчас экран — от этого зависит, нужен ли фоновый опрос носителя (только в `VIDEO`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct VideoIntentCounters {
-    pub executed: u64,
-    pub unavailable: u64,
-    pub failed: u64,
-}
-
-impl VideoIntentCounters {
-    pub(crate) fn record(&mut self, outcome: VideoIntentOutcome) {
-        match outcome {
-            VideoIntentOutcome::Executed => self.executed += 1,
-            VideoIntentOutcome::Unavailable => self.unavailable += 1,
-            VideoIntentOutcome::Failed => self.failed += 1,
-        }
-    }
+pub enum ScreenVideoMode {
+    /// Экран в режиме `VIDEO`: носитель опрашивается (по событиям и редко по таймеру для SAF/USB).
+    VideoMode,
+    /// Любой другой режим (`PHOTO` и т.п.) или экрана нет: носитель не опрашивается.
+    #[default]
+    OtherMode,
 }
 
 /// Срез контекста экрана для запуска и контроля видеозаписи.
@@ -59,6 +35,12 @@ pub struct VideoPortContext {
     pub photo_format: PhotoFormat,
     pub facing: LensFacing,
     pub orientation_degrees: u16,
+    /// Режим экрана (для политики опроса носителя).
+    pub screen_mode: ScreenVideoMode,
+    /// Зеркалить ли фронтальную камеру в файле `Dual-Cam` (как видит экран): уходит во взвод превью.
+    pub front_mirror: FrontMirror,
+    /// Кадр превью фото на экране (соотношение сторон `PHOTO`): QuickTake берёт из него окно `16:9`.
+    pub photo_source_frame: video_contract::VideoSourceFrame,
 }
 
 impl Default for VideoPortContext {
@@ -67,268 +49,161 @@ impl Default for VideoPortContext {
             settings: VideoSettings::default(),
             photo_format: PhotoFormat::Heif,
             facing: LensFacing::Back,
-            orientation_degrees: 0,
+            orientation_degrees: 90,
+            screen_mode: ScreenVideoMode::OtherMode,
+            front_mirror: FrontMirror::AsSensor,
+            photo_source_frame: video_contract::VideoSourceFrame::MatchesFile,
         }
     }
 }
 
-/// Ответ видеопорта на выполненный эффект экрана.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VideoPortReply {
-    pub outcome: VideoIntentOutcome,
-    /// Обновлённый снимок фактов (если состояние изменилось сразу на этом кадре).
-    pub facts: Option<VideoFacts>,
+/// Угол поворота контейнера MP4/MOV (`MediaMuxer.setOrientationHint`, `0 | 90 | 180 | 270`) для исходного
+/// landscape-буфера видеокодера по формуле Android Camera2 (`(sensor + знак * телефон) mod 360`).
+///
+/// Кодер пишет сырой кадр в естественной ориентации стартового сенсора без поворота пикселей, поэтому в
+/// портрете (`DeviceOrientation::Portrait`) контейнеру нужен `90°` для задней камеры (`SensorOrientation::Degrees90`)
+/// и `270°` для фронтальной (`SensorOrientation::Degrees270`), иначе вертикальное видео воспроизводится боком.
+pub fn video_orientation_hint_degrees(sensor: SensorOrientation, facing: LensFacing, device: DeviceOrientation) -> u16 {
+    let device_cw_turns = match device {
+        DeviceOrientation::Portrait => 0_i32,
+        DeviceOrientation::LandscapeRight => 1,
+        DeviceOrientation::PortraitUpsideDown => 2,
+        DeviceOrientation::LandscapeLeft => 3,
+    };
+    let signed_device_turns = match facing {
+        LensFacing::Front => -device_cw_turns,
+        LensFacing::Back | LensFacing::External => device_cw_turns,
+    };
+    let total_turns =
+        (i32::try_from(sensor.quarter_turns_clockwise()).unwrap_or(0) + signed_device_turns).rem_euclid(4);
+    u16::try_from(total_turns * 90).unwrap_or(0)
 }
 
-impl VideoPortReply {
-    pub fn executed(facts: Option<VideoFacts>) -> Self {
-        Self {
-            outcome: VideoIntentOutcome::Executed,
-            facts,
-        }
-    }
-
-    pub fn failed(facts: Option<VideoFacts>) -> Self {
-        Self {
-            outcome: VideoIntentOutcome::Failed,
-            facts,
-        }
-    }
-
-    pub const fn unavailable() -> Self {
-        Self {
-            outcome: VideoIntentOutcome::Unavailable,
-            facts: None,
-        }
-    }
-}
-
-/// Порт исполнения видеоэффектов для [`crate::camera_screen_effects::EffectExecutor`].
+/// Порт видеозаписи для [`crate::camera_screen_effects::EffectExecutor`] (живёт на потоке рендера, не блокирует).
 pub trait VideoScreenPort: Send {
-    fn execute(&mut self, intent: VideoScreenIntent, ctx: &VideoPortContext) -> VideoPortReply;
-    fn poll_facts(&mut self, _ctx: &VideoPortContext) -> Option<VideoFacts>;
+    /// Ставит команду в очередь службы. Возвращает номер или причину, по которой поставить нельзя.
+    fn submit(&mut self, intent: VideoScreenIntent, ctx: &VideoPortContext) -> VideoCommandSubmission;
+
+    /// Сообщает службе свежий контекст экрана (последнее значение побеждает, это не очередь).
+    fn update_context(&mut self, ctx: &VideoPortContext);
+
+    /// Забирает накопленные события (по порядку) и свежий снимок. Пусто — нового нет.
+    fn poll_updates(&mut self) -> VideoRecorderUpdate;
 }
 
 /// Заглушка видеопорта, когда рекордер не подключён (фото-сценарии, рендер-стенды).
 pub struct AbsentVideoPort;
 
 impl VideoScreenPort for AbsentVideoPort {
-    fn execute(&mut self, _intent: VideoScreenIntent, _ctx: &VideoPortContext) -> VideoPortReply {
-        VideoPortReply::unavailable()
+    fn submit(&mut self, _intent: VideoScreenIntent, _ctx: &VideoPortContext) -> VideoCommandSubmission {
+        VideoCommandSubmission::Rejected {
+            reason: VideoSubmitRejection::NoRecorder,
+        }
     }
 
-    fn poll_facts(&mut self, _ctx: &VideoPortContext) -> Option<VideoFacts> {
-        None
+    fn update_context(&mut self, _ctx: &VideoPortContext) {}
+
+    fn poll_updates(&mut self) -> VideoRecorderUpdate {
+        VideoRecorderUpdate::default()
     }
 }
 
-/// Боевой мост от [`VideoScreenPort`] к [`ProductVideoRecorder`].
-pub struct ProductVideoPort {
-    recorder: ProductVideoRecorder,
-    render_status: Arc<dyn RenderStatusSource>,
-    limits: VideoDeviceLimits,
-    assistant_overlays: VideoAssistantFlags,
-    active_torch: Option<TorchVideoMode>,
-    still_rx: Option<Receiver<Result<VideoStillCaptureOutcome, String>>>,
-    last_facts: Option<VideoFacts>,
+/// Счётчики видеокоманд в [`EffectCounters`]: считают настоящие исходы, а не постановку в очередь.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct VideoIntentCounters {
+    /// Команд поставлено в очередь службы (получили номер).
+    pub submitted: u64,
+    /// Команд, которые не удалось поставить (нет рекордера, служба закрыта/упала, экран заменён).
+    pub submit_rejected: u64,
+    /// Исходов «принято».
+    pub accepted: u64,
+    /// Исходов «отказ» (предусловие: носитель, фаза).
+    pub refused: u64,
+    /// Исходов «сбой» (кодер, рендер, платформа).
+    pub failed: u64,
+    /// Записей, остановленных автоматически (USB, место, перегрев, фон, сбой).
+    pub automatic_stops: u64,
+    /// Записей, файл которых не сохранён.
+    pub recordings_lost: u64,
+    /// Сколько раз служба управления видео упала.
+    pub control_lost: u64,
 }
 
-impl ProductVideoPort {
-    pub fn new(
-        recorder: ProductVideoRecorder,
-        render_status: Arc<dyn RenderStatusSource>,
-        limits: VideoDeviceLimits,
-    ) -> Self {
-        Self {
-            recorder,
-            render_status,
-            limits,
-            assistant_overlays: VideoAssistantFlags::default(),
-            active_torch: None,
-            still_rx: None,
-            last_facts: None,
+impl VideoIntentCounters {
+    fn note_submission(&mut self, submission: VideoCommandSubmission) {
+        match submission {
+            VideoCommandSubmission::Submitted { .. } => self.submitted += 1,
+            VideoCommandSubmission::Rejected { .. } => self.submit_rejected += 1,
         }
     }
 
-    /// Доступ к внутреннему рекордеру для E2E-инспекции и диагностики.
-    pub fn recorder(&self) -> &ProductVideoRecorder {
-        &self.recorder
-    }
-
-    fn snapshot_facts(&self) -> VideoFacts {
-        let telemetry = self.recorder.telemetry();
-        VideoFacts {
-            recording_state: self.recorder.recording_state(),
-            recorded_duration_us: telemetry.recorded_duration_us,
-            storage_availability: None,
-            space_estimate: self.recorder.space_estimate(),
-            video_still_in_flight: self.still_rx.is_some(),
-            assistant_overlays: self.assistant_overlays,
-            active_torch: self.active_torch,
-        }
-    }
-
-    fn sync_and_emit_if_changed(&mut self) -> Option<VideoFacts> {
-        let next = self.snapshot_facts();
-        if self.last_facts.as_ref() != Some(&next) {
-            self.last_facts = Some(next.clone());
-            Some(next)
-        } else {
-            None
-        }
-    }
-
-    fn resolve_profile(&self, ctx: &VideoPortContext) -> video_contract::ResolvedVideoProfile {
-        let camera = if ctx.settings.dual_cam.enabled.is_enabled() {
-            VideoCameraRole::DualCamRearPlusFront
-        } else {
-            match ctx.facing {
-                LensFacing::Front => VideoCameraRole::Front,
-                LensFacing::Back | LensFacing::External => VideoCameraRole::MainRear,
-            }
-        };
-        let request = VideoProfileRequest {
-            camera,
-            capture_kind: VideoCaptureKind::Standard,
-            resolution: ctx.settings.resolution,
-            fps: ctx.settings.fps,
-            codec: ctx.settings.codec,
-            color: ctx.settings.color,
-            view_assist: ctx.settings.view_assist,
-            bitrate_preset: ctx.settings.bitrate_preset,
-            stabilization: ctx.settings.stabilization.mode,
-            audio_format: ctx.settings.audio.format,
-            audio_pipeline: ctx.settings.audio.pipeline,
-        };
-        resolve_video_profile(&request, &self.limits)
-    }
-
-    fn drain_still_completion(&mut self) {
-        let Some(rx) = &self.still_rx else {
-            return;
-        };
-        if let Ok(outcome) = rx.try_recv() {
-            if let Err(err) = outcome {
-                tracing::warn!(target: "fasticamera::video_screen", %err, "фото во время видео не сохранено");
-            }
-            self.still_rx = None;
-        }
-    }
-}
-
-impl VideoScreenPort for ProductVideoPort {
-    fn execute(&mut self, intent: VideoScreenIntent, ctx: &VideoPortContext) -> VideoPortReply {
-        match intent {
-            VideoScreenIntent::StartRecording(_kind) => {
-                if !matches!(self.recorder.recording_state(), RecordingState::Idle) {
-                    let _ = self.recorder.reset_to_idle();
-                }
-                self.recorder.set_lock_camera(ctx.settings.lock_camera);
-                let profile = self.resolve_profile(ctx);
-                let result = self.recorder.start_with_mp4_muxer(
-                    &profile,
-                    ctx.settings.storage.clone(),
-                    ctx.settings.low_space_warning,
-                    ctx.orientation_degrees,
-                    ctx.settings.audio,
-                    VideoProbeChainMode::UnifiedVideoIsp,
-                    ctx.settings.mp4_muxer,
-                    None,
-                );
-                match result {
-                    Ok(()) => VideoPortReply::executed(self.sync_and_emit_if_changed()),
-                    Err(detail) => {
-                        let mut facts = self.snapshot_facts();
-                        if !matches!(facts.recording_state, RecordingState::Failed(_)) {
-                            facts.recording_state =
-                                RecordingState::Failed(VideoStopReason::EncoderOrMuxerError { detail });
-                        }
-                        self.last_facts = Some(facts.clone());
-                        VideoPortReply::failed(Some(facts))
-                    }
-                }
-            }
-            VideoScreenIntent::PauseRecording => match self.recorder.pause() {
-                Ok(_) => VideoPortReply::executed(self.sync_and_emit_if_changed()),
-                Err(_) => VideoPortReply::failed(self.sync_and_emit_if_changed()),
+    fn note_event(&mut self, event: &VideoRecorderEvent) {
+        match event {
+            VideoRecorderEvent::CommandFinished { outcome, .. } => match outcome {
+                VideoCommandOutcome::Accepted => self.accepted += 1,
+                VideoCommandOutcome::Refused(_) => self.refused += 1,
+                VideoCommandOutcome::Failed(_) => self.failed += 1,
             },
-            VideoScreenIntent::ResumeRecording => match self.recorder.resume() {
-                Ok(_) => VideoPortReply::executed(self.sync_and_emit_if_changed()),
-                Err(_) => VideoPortReply::failed(self.sync_and_emit_if_changed()),
-            },
-            VideoScreenIntent::StopRecording(reason) => {
-                let res =
-                    self.recorder
-                        .stop_and_finalize(reason, self.render_status.as_ref(), VIDEO_STOP_FINALIZE_TIMEOUT);
-                let _ = self.recorder.reset_to_idle();
-                match res {
-                    Ok(_) => VideoPortReply::executed(self.sync_and_emit_if_changed()),
-                    Err(_) => VideoPortReply::failed(self.sync_and_emit_if_changed()),
+            VideoRecorderEvent::RecordingEnded { cause, result } => {
+                if cause.is_automatic() && *cause != RecordingEndCause::AppShutdown {
+                    self.automatic_stops += 1;
+                }
+                if matches!(result, RecordingEndResult::Lost { .. }) {
+                    self.recordings_lost += 1;
                 }
             }
-            VideoScreenIntent::CaptureVideoStill => {
-                let choice = match ctx.photo_format {
-                    PhotoFormat::Heif => VideoStillFormatChoice::Heif,
-                    PhotoFormat::Jpeg => VideoStillFormatChoice::Jpeg,
-                };
-                match self.recorder.trigger_video_still(choice) {
-                    Ok(rx) => {
-                        self.still_rx = Some(rx);
-                        VideoPortReply::executed(self.sync_and_emit_if_changed())
-                    }
-                    Err(_) => VideoPortReply::failed(self.sync_and_emit_if_changed()),
-                }
-            }
-            VideoScreenIntent::SetViewAssist(mode) => match self.recorder.set_view_assist(mode) {
-                Ok(()) => VideoPortReply::executed(None),
-                Err(_) => VideoPortReply::failed(None),
-            },
-            VideoScreenIntent::SetTorch(mode) => {
-                self.active_torch = Some(mode);
-                if self.recorder.has_camera() {
-                    let mapped = match mode {
-                        TorchVideoMode::Off => VideoTorchMode::Off,
-                        TorchVideoMode::On => VideoTorchMode::On,
-                        TorchVideoMode::Auto => VideoTorchMode::Auto,
-                    };
-                    if self.recorder.set_video_torch(mapped).is_err() {
-                        return VideoPortReply::failed(self.sync_and_emit_if_changed());
-                    }
-                }
-                VideoPortReply::executed(self.sync_and_emit_if_changed())
-            }
-            VideoScreenIntent::SetAssistantOverlays(flags) => {
-                self.assistant_overlays = flags;
-                VideoPortReply::executed(self.sync_and_emit_if_changed())
-            }
+            VideoRecorderEvent::ControlLost => self.control_lost += 1,
         }
-    }
-
-    fn poll_facts(&mut self, _ctx: &VideoPortContext) -> Option<VideoFacts> {
-        self.drain_still_completion();
-        if matches!(
-            self.recorder.recording_state(),
-            RecordingState::Recording | RecordingState::Paused
-        ) {
-            let obs = self.render_status.observe();
-            let render_status = match &obs {
-                RenderObservation::Live { status, .. } => Some(status.as_ref()),
-                RenderObservation::Unavailable { .. } => None,
-            };
-            if let CoordinatorAction::NeedFinalize(reason) = self.recorder.poll_tick(ThermalStatus::None, render_status)
-            {
-                let _ =
-                    self.recorder
-                        .stop_and_finalize(reason, self.render_status.as_ref(), VIDEO_STOP_FINALIZE_TIMEOUT);
-                let _ = self.recorder.reset_to_idle();
-            }
-        }
-        self.sync_and_emit_if_changed()
     }
 }
 
-pub(crate) fn record_video_counter(counters: &mut EffectCounters, outcome: VideoIntentOutcome) {
-    counters.video.record(outcome);
+/// Ставит намерение экрана в очередь видеопорта и возвращает экрану номер/отказ обратным действием.
+pub(crate) fn submit_video_intent(
+    port: &mut dyn VideoScreenPort,
+    intent: VideoScreenIntent,
+    ctx: &VideoPortContext,
+    counters: &mut EffectCounters,
+) -> ScreenAction {
+    let kind = intent.kind();
+    let submission = port.submit(intent, ctx);
+    counters.video.note_submission(submission);
+    ScreenAction::VideoCommandSubmitted { kind, submission }
+}
+
+/// Забирает обновления видеопорта для экрана и считает исходы. `None` — нового нет.
+pub(crate) fn poll_video_updates(
+    port: &mut dyn VideoScreenPort,
+    ctx: &VideoPortContext,
+    counters: &mut EffectCounters,
+) -> Option<VideoRecorderUpdate> {
+    port.update_context(ctx);
+    let update = port.poll_updates();
+    for event in &update.events {
+        counters.video.note_event(event);
+    }
+    (!update.is_empty()).then_some(update)
+}
+
+/// Потокобезопасный журнал URI сохранённых роликов и видео-фото для диагностики и smoke-сценария `video`.
+#[derive(Debug, Clone, Default)]
+pub struct RecordedVideoJournal {
+    inner: Arc<Mutex<(Vec<String>, Vec<String>)>>,
+}
+
+impl RecordedVideoJournal {
+    pub fn record_video(&self, uri: Option<String>) {
+        if let Some(uri) = uri {
+            self.inner.lock().unwrap_or_else(PoisonError::into_inner).0.push(uri);
+        }
+    }
+
+    pub fn record_still(&self, uri: String) {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner).1.push(uri);
+    }
+
+    pub fn snapshot(&self) -> (Vec<String>, Vec<String>) {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
 }
 
 #[cfg(test)]

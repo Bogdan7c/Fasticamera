@@ -583,6 +583,11 @@ impl ScreenState {
         icon_rotation_clockwise_degrees(self.orientation)
     }
 
+    /// Физическая ориентация устройства (как держали телефон: `Portrait`, `LandscapeLeft`, ...).
+    pub fn device_orientation(&self) -> DeviceOrientation {
+        self.orientation
+    }
+
     /// Входы формулы кадрирования на сейчас: соотношение, направление, зум, шкала камер. Те же значения, что
     /// экран отдаёт рендеру (`framing_intent`), поэтому снимок кадрируется как видоискатель.
     pub(crate) fn zoom_framing(&self) -> ZoomFraming {
@@ -669,7 +674,9 @@ impl ScreenState {
             },
             ..*stream
         };
-        ViewfinderMapping::new(frame, &framed.crop, &stream).map_err(ViewfinderUnavailable::Mapping)
+        ViewfinderMapping::new(frame, &framed.crop, &stream)
+            .map(|mapping| mapping.with_display_roll(self.video.horizon_level.display_roll()))
+            .map_err(ViewfinderUnavailable::Mapping)
     }
 
     /// Выдать следующий номер запроса снимка.

@@ -11,11 +11,24 @@
 
 use ui_core::geometry::{Point, Rect, Vector};
 
-use super::accessory::{CheckState, RowAccessory, SwitchState};
+use super::accessory::{CheckState, RowAccessory, SliderState, SwitchState};
 use super::error::ListError;
 use crate::environment::PageEnvironment;
 use crate::text_fit::{FittedLine, LabelValueBudget};
 use crate::tokens::{ListTokens, TextRoleKind};
+
+/// Верхняя полоса строки-ползунка (название и плашка) — половина высоты строки, но не больше этого, pt.
+const SLIDER_TOP_BAND_MAX_PT: f64 = 40.0;
+/// Оптическая поправка: название чуть ниже, дорожка чуть выше геометрических центров своих полос, pt.
+const SLIDER_BAND_OPTICAL_SHIFT_PT: f64 = 2.0;
+/// Ширина плашки без значения, pt.
+const SLIDER_EMPTY_PILL_WIDTH_PT: f64 = 44.0;
+/// Минимальная ширина плашки со значением (короткое «5%» не превращается в щель), pt.
+const SLIDER_MIN_PILL_WIDTH_PT: f64 = 36.0;
+/// Минимальная ширина зоны касания плашки значения, pt.
+const SLIDER_MIN_VALUE_HIT_WIDTH_PT: f64 = 48.0;
+/// Минимальная высота зоны касания плашки значения, pt.
+const SLIDER_MIN_VALUE_HIT_HEIGHT_PT: f64 = 36.0;
 
 /// Описание одной строки.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,9 +78,27 @@ pub struct PlacedLine {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AccessoryLayout {
     None,
-    Chevron { frame: Rect },
-    Switch { track: Rect, state: SwitchState },
-    Check { frame: Rect, state: CheckState },
+    Chevron {
+        frame: Rect,
+    },
+    Switch {
+        track: Rect,
+        state: SwitchState,
+    },
+    Check {
+        frame: Rect,
+        state: CheckState,
+    },
+    Slider {
+        track: Rect,
+        /// Полоса касания дорожки: только тап или начало перетаскивания внутри неё меняют значение.
+        track_hit_rect: Rect,
+        /// Плашка с текущим значением (визуал и зона касания для вызова клавиатуры).
+        value_pill: Rect,
+        /// Уширенная до `44×36 pt` зона нажатия вокруг плашки значения.
+        value_hit_rect: Rect,
+        state: SliderState,
+    },
 }
 
 /// Раскладка одной строки.
@@ -139,22 +170,20 @@ impl GroupLayout {
             None => None,
         };
 
-        // Карточка и строки.
-        let card = Rect::from_xywh(
-            left,
-            cursor_y,
-            placement.width_pt,
-            list.row_height_pt * spec.rows.len() as f64,
-        );
+        // Карточка и строки: у строк со встроенным ползунком увеличенная высота `slider_row_height_pt`.
+        let row_height_for = |spec: &RowSpec<'_>| match spec.accessory {
+            RowAccessory::Slider(_) => list.slider_row_height_pt,
+            _ => list.row_height_pt,
+        };
+        let total_rows_height: f64 = spec.rows.iter().map(row_height_for).sum();
+        let card = Rect::from_xywh(left, cursor_y, placement.width_pt, total_rows_height);
         let mut rows = Vec::with_capacity(spec.rows.len());
         let mut separators = Vec::with_capacity(spec.rows.len() - 1);
+        let mut row_top = card.origin.y;
         for (index, row_spec) in spec.rows.iter().enumerate() {
-            let frame = Rect::from_xywh(
-                card.origin.x,
-                card.origin.y + list.row_height_pt * index as f64,
-                card.size.width,
-                list.row_height_pt,
-            );
+            let height = row_height_for(row_spec);
+            let frame = Rect::from_xywh(card.origin.x, row_top, card.size.width, height);
+            row_top += height;
             rows.push(Self::row_layout(row_spec, frame, list, environment)?);
             if index + 1 < spec.rows.len() {
                 // Разделитель лежит на нижней границе строки, внутри неё, с отступом слева.
@@ -225,6 +254,18 @@ impl GroupLayout {
                 AccessoryLayout::None => {}
                 AccessoryLayout::Chevron { frame } | AccessoryLayout::Check { frame, .. } => shift(frame),
                 AccessoryLayout::Switch { track, .. } => shift(track),
+                AccessoryLayout::Slider {
+                    track,
+                    track_hit_rect,
+                    value_pill,
+                    value_hit_rect,
+                    ..
+                } => {
+                    shift(track);
+                    shift(track_hit_rect);
+                    shift(value_pill);
+                    shift(value_hit_rect);
+                }
             }
         }
     }
@@ -235,6 +276,9 @@ impl GroupLayout {
         list: &ListTokens,
         environment: &PageEnvironment<'_>,
     ) -> Result<RowLayout, ListError> {
+        if let RowAccessory::Slider(state) = spec.accessory {
+            return Self::slider_row_layout(spec, frame, state, list, environment);
+        }
         let center_y = frame.center().y;
         let right_edge = frame.max_x();
         // Аксессуар: рамка и левый край (там, где он начинается).
@@ -269,6 +313,7 @@ impl GroupLayout {
                 );
                 (AccessoryLayout::Switch { track, state }, Some(track.origin.x))
             }
+            RowAccessory::Slider(_) => unreachable!("slider rows are handled by slider_row_layout"),
         };
         let label_left = frame.origin.x + list.row_content_inset_pt;
         // Правый край значения: у аксессуара — перед ним с зазором, без — по полю содержимого.
@@ -308,6 +353,105 @@ impl GroupLayout {
             accessory,
         })
     }
+
+    /// Раскладка строки со встроенным ползунком: верхняя полоса — название и интерактивная плашка значения,
+    /// нижняя полоса — горизонтальная дорожка ползунка.
+    ///
+    /// Единственный расчёт и для построения группы, и для обновления на месте
+    /// ([`RowLayout::relayout_slider`]): название и значение всегда подгоняются вместе, поэтому длинное значение
+    /// не может наехать на название, подогнанное под прежнее короткое.
+    fn slider_row_layout(
+        spec: &super::RowSpec<'_>,
+        frame: Rect,
+        state: SliderState,
+        list: &ListTokens,
+        environment: &PageEnvironment<'_>,
+    ) -> Result<RowLayout, ListError> {
+        let label_left = frame.origin.x + list.row_content_inset_pt;
+        let content_right = frame.max_x() - list.row_content_inset_pt;
+        let value = spec.value.filter(|text| !text.is_empty());
+        let pill_padding = if value.is_some() {
+            list.slider_value_pill_padding_x_pt
+        } else {
+            0.0
+        };
+        let value_right = content_right - pill_padding;
+        let available_width_pt = (value_right - label_left - pill_padding).max(1.0);
+        let pair = environment.fitter().fit_label_and_value(
+            spec.label,
+            value,
+            (TextRoleKind::ListBody, TextRoleKind::ListBody),
+            LabelValueBudget {
+                available_width_pt,
+                min_gap_pt: list.value_gap_pt,
+                value_max_share: list.value_max_share,
+            },
+        )?;
+        let top_band_height = (frame.size.height * 0.5).min(SLIDER_TOP_BAND_MAX_PT);
+        let top_center_y = frame.origin.y + top_band_height * 0.5 + SLIDER_BAND_OPTICAL_SHIFT_PT;
+
+        let placed_value = pair.value.map(|line| PlacedLine {
+            left_pt: value_right - line.width_pt,
+            line,
+            center_y_pt: top_center_y,
+        });
+        let pill_width = placed_value.as_ref().map_or(SLIDER_EMPTY_PILL_WIDTH_PT, |line| {
+            (line.line.width_pt + 2.0 * pill_padding).max(SLIDER_MIN_PILL_WIDTH_PT)
+        });
+        let value_pill = Rect::from_xywh(
+            content_right - pill_width,
+            top_center_y - list.slider_value_pill_height_pt * 0.5,
+            pill_width,
+            list.slider_value_pill_height_pt,
+        );
+        let hit_width = pill_width.max(SLIDER_MIN_VALUE_HIT_WIDTH_PT);
+        let hit_height = top_band_height.max(SLIDER_MIN_VALUE_HIT_HEIGHT_PT);
+        let value_hit_rect = Rect::from_xywh(
+            (content_right - hit_width).max(frame.origin.x),
+            frame.origin.y,
+            hit_width + list.row_content_inset_pt,
+            hit_height,
+        );
+
+        let knob_radius = list.slider_knob_diameter_pt * 0.5;
+        let track_left = label_left + knob_radius;
+        let track_width = (content_right - knob_radius - track_left).max(1.0);
+        let track_center_y = frame.origin.y + top_band_height + (frame.size.height - top_band_height) * 0.5
+            - SLIDER_BAND_OPTICAL_SHIFT_PT;
+        let track = Rect::from_xywh(
+            track_left,
+            track_center_y - list.slider_track_height_pt * 0.5,
+            track_width,
+            list.slider_track_height_pt,
+        );
+        // Полоса касания дорожки: по высоте — цель касания вокруг центра дорожки, но не выше нижней полосы строки
+        // (там название и плашка) и не ниже рамки строки; по ширине — дорожка плюс радиус ручки с каждой стороны,
+        // чтобы ручку в крайнем положении можно было взять пальцем.
+        let hit_top = (track_center_y - list.slider_track_hit_height_pt * 0.5).max(frame.origin.y + top_band_height);
+        let hit_bottom = (track_center_y + list.slider_track_hit_height_pt * 0.5).min(frame.max_y());
+        let track_hit_rect = Rect::from_xywh(
+            track_left - knob_radius,
+            hit_top,
+            track_width + 2.0 * knob_radius,
+            (hit_bottom - hit_top).max(list.slider_track_height_pt),
+        );
+        Ok(RowLayout {
+            frame,
+            label: PlacedLine {
+                line: pair.label,
+                left_pt: label_left,
+                center_y_pt: top_center_y,
+            },
+            value: placed_value,
+            accessory: AccessoryLayout::Slider {
+                track,
+                track_hit_rect,
+                value_pill,
+                value_hit_rect,
+                state,
+            },
+        })
+    }
 }
 
 impl RowLayout {
@@ -316,7 +460,26 @@ impl RowLayout {
         match (&mut self.accessory, accessory) {
             (AccessoryLayout::Switch { state, .. }, RowAccessory::Switch(next)) => *state = next,
             (AccessoryLayout::Check { state, .. }, RowAccessory::Check(next)) => *state = next,
+            (AccessoryLayout::Slider { state, .. }, RowAccessory::Slider(next)) => *state = next,
             _ => {}
         }
+    }
+
+    /// Пересчитывает строку-ползунок на месте по новому описанию (название, значение, доля): тот же расчёт, что при
+    /// построении группы, в той же рамке. Сцена не перестраивается, идущий жест не обрывается.
+    ///
+    /// Ошибка [`ListError::AccessoryKindChanged`] — строка или новое описание не ползунок (вид строки на месте не меняется).
+    pub(super) fn relayout_slider(
+        &mut self,
+        spec: &RowSpec<'_>,
+        list: &ListTokens,
+        environment: &PageEnvironment<'_>,
+    ) -> Result<(), ListError> {
+        let (AccessoryLayout::Slider { .. }, RowAccessory::Slider(next_state)) = (&self.accessory, spec.accessory)
+        else {
+            return Err(ListError::AccessoryKindChanged);
+        };
+        *self = GroupLayout::slider_row_layout(spec, self.frame, next_state, list, environment)?;
+        Ok(())
     }
 }

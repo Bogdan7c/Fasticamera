@@ -184,7 +184,8 @@ impl ObservingScenario for VideoRecordCoreScenario {
             context.gpu.render_control(),
             Arc::new(SystemBoottimeClock),
         )
-        .with_camera(running.handle().clone());
+        .with_camera(running.handle().clone())
+        .with_video_pool_plan(camera.video_pool_plan());
         if let Some(still_services) = context.services.video_still.clone() {
             recorder = recorder.with_still_services(still_services);
         }

@@ -11,8 +11,8 @@ use settings_contract::DualCamToggle;
 use shell_contract::haptics::HapticPattern;
 use video_contract::{
     AssistantOverlayToggle, RecordingSpaceEstimate, RecordingState, SpaceStatus, StorageAvailability,
-    VideoAssistantFlags, VideoColorProfile, VideoFps, VideoResolution, VideoStopReason, ViewAssistMode,
-    ZebraThresholdIre,
+    StorageDestination, VideoAssistantFlags, VideoColorProfile, VideoFps, VideoResolution, VideoStopReason,
+    ViewAssistMode, ZebraThresholdIre,
 };
 
 use crate::action::{KeyPhase, ScreenAction};
@@ -24,13 +24,21 @@ use crate::outcome::{ActionOutcome, NoChangeReason, Rejection};
 use crate::shutter::ShutterState;
 use crate::state::PanelState;
 use crate::test_support::{Screen, at_ms, live_facts, settings_facts, zoom_facts};
-use crate::video::{QuickTakePhase, VideoFacts, shutter_presets_for_fps};
+use crate::video::{CheckedStorage, QuickTakePhase, VideoFacts, shutter_presets_for_fps};
+
+/// Проверка штатного места записи (экран тестов пишет в `DCIM`).
+fn dcim_checked(availability: StorageAvailability) -> CheckedStorage {
+    CheckedStorage {
+        destination: StorageDestination::DefaultMediaStore,
+        availability,
+    }
+}
 
 fn ready_storage(is_removable_usb: bool, status: SpaceStatus) -> VideoFacts {
     VideoFacts {
         recording_state: RecordingState::Idle,
         recorded_duration_us: 0,
-        storage_availability: Some(StorageAvailability::Ready {
+        storage: Some(dcim_checked(StorageAvailability::Ready {
             free_bytes: 16 * 1024 * 1024 * 1024,
             total_bytes: 64 * 1024 * 1024 * 1024,
             label: if is_removable_usb {
@@ -39,7 +47,7 @@ fn ready_storage(is_removable_usb: bool, status: SpaceStatus) -> VideoFacts {
                 "Internal".into()
             },
             is_removable_usb,
-        }),
+        })),
         space_estimate: Some(RecordingSpaceEstimate {
             free_bytes: 16 * 1024 * 1024 * 1024,
             reserve_bytes: 1024 * 1024 * 1024,
@@ -182,9 +190,9 @@ fn storage_unavailable_usb_off_and_below_hard_stop_reject_recording_start() {
     enter_video(&mut screen);
 
     let mut usb_off = ready_storage(true, SpaceStatus::Ok);
-    usb_off.storage_availability = Some(StorageAvailability::ExternalStorageUnavailable {
+    usb_off.storage = Some(dcim_checked(StorageAvailability::ExternalStorageUnavailable {
         reason: "USB disconnected".into(),
-    });
+    }));
     screen.step(ScreenAction::VideoFactsChanged(usb_off));
     let usb_attempt = screen.step(ScreenAction::ShutterTapped { at: at_ms(1_000) });
     assert_eq!(
@@ -353,14 +361,14 @@ fn front_camera_and_dual_cam_clamp_60fps_to_30_and_restore_when_disabled() {
     assert_eq!(screen.state.effective_video_summary().fps_clamped_from, None);
 
     // 2) Dual-Cam (4K60 -> 4K30) тоже снижает до 30 и возвращает при выключении.
-    screen.step(ScreenAction::DualCamToggled(true));
+    screen.step(ScreenAction::DualCamToggled(DualCamToggle::On));
     assert_eq!(screen.state.effective_video_fps(), VideoFps::Fps30);
     assert_eq!(
         screen.state.effective_video_summary().fps_clamped_from,
         Some(VideoFps::Fps60)
     );
 
-    screen.step(ScreenAction::DualCamToggled(false));
+    screen.step(ScreenAction::DualCamToggled(DualCamToggle::Off));
     assert_eq!(screen.state.effective_video_fps(), VideoFps::Fps60);
     assert_eq!(screen.state.effective_video_summary().fps_clamped_from, None);
 }
@@ -515,9 +523,8 @@ fn va6_assistant_overlays_are_independent_of_view_assist_and_log() {
     }));
     assert_eq!(screen.state.video.assistant_overlays(), flags);
     assert!(screen.state.effective_video_summary().view_assist_active);
-    let dual_on = screen.step(ScreenAction::DualCamToggled(true));
+    let dual_on = screen.step(ScreenAction::DualCamToggled(DualCamToggle::On));
     assert_eq!(dual_on.outcome, ActionOutcome::Applied);
     assert_eq!(screen.state.video.assistant_overlays(), flags);
     assert!(screen.state.pip().enabled());
-    let _ = DualCamToggle::Off;
 }

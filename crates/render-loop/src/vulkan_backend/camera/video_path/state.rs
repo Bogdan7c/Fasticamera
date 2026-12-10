@@ -1,0 +1,475 @@
+//! Владелец состояния видеопути (D1 §2): снят с взвода / взведён / запись, и всё, что живёт с этими фазами.
+//!
+//! # Инварианты
+//! * Пока путь снят с взвода, нет ни одного объекта видеоцепочки, кодера и шагов: обычный видоискатель.
+//! * Взведённый путь владеет кадрами камеры: их забирает шаг видео (каждый кадр — свой сабмит), тик показа
+//!   кадры не опрашивает, а компонует новейший выход цепочки.
+//! * Спецификация заперта, пока подключён кодер: перевзвод в записи — отказ, а не перенастройка.
+//! * `View Assist` — свойство экрана, а не цепочки: живёт в контроллере в любой фазе и заново применяется при
+//!   каждом взводе (и бэкендом — после пересоздания рисовальщика камеры).
+
+use camera_contract::ids::LensFacing;
+use gpu_vulkan::context::GpuContext;
+use isp_model::image::DisplayGamut;
+use isp_model::output::OutputProfile;
+use isp_vulkan::video::VideoWarpGrid;
+use raw_frame_stream::{RawFrameLease, ViewfinderPacing};
+use video_stabilization::VideoOrientationHint;
+
+use super::encoder::EncoderSession;
+use super::encoder_feed::FeedFrame;
+use super::shown_frame_keeper::ShownFrameKeeper;
+use super::step_ring::{StepRing, StepRingRetirement};
+use super::teardown::{StepQuiesce, TeardownStage};
+use crate::viewfinder::{
+    ActiveWarpGridSlot, AwbFrameIdentity, VideoArmSpec, VideoHorizonFacts, VideoProbeCommandOutcome, VideoStillRequest,
+    VideoViewAssistMode,
+};
+use crate::vulkan_backend::camera::pipelines::CameraPipelines;
+use crate::vulkan_backend::camera::pipelines::video_chain::VideoChainSpec;
+use crate::vulkan_backend::camera::video_color_view::output_profile_for_video_mode;
+use crate::vulkan_backend::camera::video_stabilization::{
+    LiveOrientationOutcome, StabilizeIngest, StabilizerDiagnosticsSnapshot, StabilizerFrameMeta, VideoStabilizerRuntime,
+};
+use crate::vulkan_backend::camera::video_still::{StillAbortCause, VideoStillCapturer};
+use crate::vulkan_backend::camera::viewfinder_stats::ViewfinderStats;
+
+/// Сколько последних меток выходов цепочки помнит контроллер (хватает на любую задержку подключения кодера).
+const RECENT_OUTPUTS_CAPACITY: usize = 64;
+
+/// Взведённый видеопуть: спецификация, цепочка, стабилизатор, шаги и (в записи) кодер.
+pub(in crate::vulkan_backend::camera) struct ArmedPath {
+    /// Спецификация взвода.
+    pub spec: VideoArmSpec,
+    /// Спецификация единой видеоцепочки (`None` — отладочный путь 06a).
+    pub chain_spec: Option<VideoChainSpec>,
+    /// Живая стабилизация с look-ahead.
+    pub stabilizer: Option<VideoStabilizerRuntime>,
+    /// Кольцо шагов видео.
+    pub steps: StepRing,
+    /// Политика видоискателя до взвода (возвращается при снятии).
+    pub restore_pacing: ViewfinderPacing,
+    /// Подключённый кодер (`None` — превью без записи).
+    pub encoder: Option<EncoderSession>,
+    /// Кодер дописал стоп и ждёт простоя шагов, чтобы закрыться (без блокировки потока рендера, FixB2 #14).
+    pub encoder_close: Option<StepQuiesce>,
+    /// Идёт снятие взвода по команде `Disarm`: двигается на пробуждениях потока, ни на чём не спит.
+    pub teardown: Option<TeardownStage>,
+    /// Копия последнего показанного кадра: из неё идут заполнители скрытых экраном кадров (FixB2 #13).
+    pub shown_frame: ShownFrameKeeper,
+}
+
+impl ArmedPath {
+    /// Пока кодер закрывается или путь снимается, новые шаги видео не отправляются: кольцу шагов нужно освободиться.
+    pub fn blocks_new_steps(&self) -> bool {
+        self.encoder_close.is_some() || self.teardown.is_some_and(TeardownStage::blocks_new_steps)
+    }
+
+    /// ЕДИНСТВЕННЫЙ выход кодера из взведённого пути (штатный стоп, снятие взвода, закрытие сессии с потерей кодера).
+    /// Вместе с кодером уходит заморозка ориентации: она снимается, а поворот телефона, пришедший за время записи,
+    /// применяется (его последнее значение). Ориентация спецификации следует за стабилизатором, чтобы повторный
+    /// `Arm` с тем же «верхом» не пересобирал цепочку. Диагностика стабилизатора публикуется здесь же.
+    pub fn take_encoder(&mut self, stats: &mut ViewfinderStats) -> Option<EncoderSession> {
+        let encoder = self.encoder.take()?;
+        if let Some(stabilizer) = self.stabilizer.as_mut() {
+            stabilizer.release_orientation_after_recording();
+            self.spec = self.spec.with_orientation_hint(stabilizer.orientation());
+            stats.video_probe_mut().note_stabilizer(stabilizer.diagnostics());
+        }
+        Some(encoder)
+    }
+
+    /// Новая ориентация телефона во взведённом пути без пересборки. `None` — стабилизатора нет (ориентации нечего
+    /// менять). Применённая (не отложенная) ориентация записывается и в спецификацию.
+    pub fn set_live_orientation(
+        &mut self,
+        orientation: VideoOrientationHint,
+        stats: &mut ViewfinderStats,
+    ) -> Option<LiveOrientationOutcome> {
+        let stabilizer = self.stabilizer.as_mut()?;
+        let outcome = stabilizer.set_live_orientation(orientation);
+        if outcome != LiveOrientationOutcome::DeferredWhileRecording {
+            self.spec = self.spec.with_orientation_hint(orientation);
+        }
+        stats.video_probe_mut().note_stabilizer(stabilizer.diagnostics());
+        Some(outcome)
+    }
+
+    /// Подключение кодера: «верх» стабилизатора замораживается ориентацией файла (без стабилизатора — ничего).
+    pub fn freeze_orientation_for_recording(
+        &mut self,
+        file_orientation: VideoOrientationHint,
+        stats: &mut ViewfinderStats,
+    ) {
+        if let Some(stabilizer) = self.stabilizer.as_mut() {
+            stabilizer.freeze_orientation_for_recording(file_orientation);
+            self.spec = self.spec.with_orientation_hint(file_orientation);
+            stats.video_probe_mut().note_stabilizer(stabilizer.diagnostics());
+        }
+    }
+}
+
+/// Входы стабилизации ТЕКУЩЕГО кадра шага: сетка варпа и факты о горизонте живут вместе, потому что принадлежат одному
+/// кадру и сбрасываются одновременно (кадр без стабилизатора не имеет ни того, ни другого).
+#[derive(Default)]
+struct CurrentFrameStabilization {
+    warp_grid: Option<VideoWarpGrid>,
+    horizon: Option<VideoHorizonFacts>,
+}
+
+/// Контроллер видеопути внутри `CameraSession`.
+#[derive(Default)]
+pub(in crate::vulkan_backend::camera) struct VideoPathController {
+    armed: Option<ArmedPath>,
+    view_assist: VideoViewAssistMode,
+    active_warp_slot: ActiveWarpGridSlot,
+    current_frame: CurrentFrameStabilization,
+    still_capturer: Option<VideoStillCapturer>,
+    last_identity: Option<AwbFrameIdentity>,
+    /// Метки сенсора последних выходов цепочки (для учёта выходов, ушедших до подключения кодера).
+    recent_outputs: std::collections::VecDeque<i64>,
+    /// Поток камеры ушёл (переворот): до первого кадра нового потока.
+    stream_inactive: bool,
+    /// Выходная картинка цепочки (до записи следующего шага) — кадр, который показал экран. `false` после кадра,
+    /// который экран спрятал (чёрный, удержание): его картинку нельзя класть в файл ни как заполнитель, ни как дубль.
+    previous_output_visible: bool,
+}
+
+impl VideoPathController {
+    /// Взведён ли путь (кадры камеры принадлежат шагам видео).
+    pub(in crate::vulkan_backend::camera) fn is_armed(&self) -> bool {
+        self.armed.is_some()
+    }
+
+    /// Взведённый путь.
+    pub(in crate::vulkan_backend::camera) fn armed(&self) -> Option<&ArmedPath> {
+        self.armed.as_ref()
+    }
+
+    /// Взведённый путь для изменения.
+    pub(in crate::vulkan_backend::camera) fn armed_mut(&mut self) -> Option<&mut ArmedPath> {
+        self.armed.as_mut()
+    }
+
+    /// Ставит взведённый путь (прежний должен быть снят вызывающим).
+    pub(in crate::vulkan_backend::camera) fn install(&mut self, armed: ArmedPath, stats: &mut ViewfinderStats) {
+        self.current_frame = CurrentFrameStabilization::default();
+        self.stream_inactive = false;
+        self.previous_output_visible = false;
+        let snapshot = armed.stabilizer.as_ref().map_or_else(
+            StabilizerDiagnosticsSnapshot::default,
+            VideoStabilizerRuntime::diagnostics,
+        );
+        stats.video_probe_mut().note_stabilizer(snapshot);
+        self.armed = Some(armed);
+    }
+
+    /// Забирает взведённый путь (снятие взвода).
+    pub(in crate::vulkan_backend::camera) fn take_armed(&mut self) -> Option<ArmedPath> {
+        self.current_frame = CurrentFrameStabilization::default();
+        self.stream_inactive = false;
+        self.armed.take()
+    }
+
+    /// Выходная картинка цепочки сейчас — кадр, который показал экран (из неё можно писать дубль и заполнитель).
+    pub(in crate::vulkan_backend::camera) fn previous_output_visible(&self) -> bool {
+        self.previous_output_visible
+    }
+
+    /// Шаг записал выход цепочки: `visible` — экран показал этот кадр (а не спрятал).
+    pub(in crate::vulkan_backend::camera) fn note_output_visibility(&mut self, visible: bool) {
+        self.previous_output_visible = visible;
+    }
+
+    /// Идёт ли запись (кодер подключён).
+    pub(in crate::vulkan_backend::camera) fn is_recording(&self) -> bool {
+        self.armed.as_ref().is_some_and(|armed| armed.encoder.is_some())
+    }
+
+    /// Кодер для изменения.
+    pub(in crate::vulkan_backend::camera) fn encoder_mut(&mut self) -> Option<&mut EncoderSession> {
+        self.armed.as_mut().and_then(|armed| armed.encoder.as_mut())
+    }
+
+    /// Спецификация единой видеоцепочки взвода.
+    pub(in crate::vulkan_backend::camera) fn active_chain_spec(&self) -> Option<VideoChainSpec> {
+        self.armed.as_ref().and_then(|armed| armed.chain_spec)
+    }
+
+    /// Профиль выхода `IspParams` / `VideoFastIsp`: цвет — из спецификации взвода (а не из кодера), поэтому
+    /// превью до записи и файл совпадают; вне единой цепочки — экран.
+    pub(in crate::vulkan_backend::camera) fn active_output_profile(
+        &self,
+        display_gamut: DisplayGamut,
+    ) -> OutputProfile {
+        let active_mode = self
+            .armed
+            .as_ref()
+            .filter(|armed| armed.chain_spec.is_some())
+            .map(|armed| armed.spec.color_mode);
+        output_profile_for_video_mode(active_mode, display_gamut)
+    }
+
+    /// Режим `View Assist`, действующий в любой фазе.
+    pub(in crate::vulkan_backend::camera) fn view_assist(&self) -> VideoViewAssistMode {
+        self.view_assist
+    }
+
+    /// Запоминает режим `View Assist` (применение к экрану — у вызывающего).
+    pub(in crate::vulkan_backend::camera) fn set_view_assist(
+        &mut self,
+        mode: VideoViewAssistMode,
+        stats: &mut ViewfinderStats,
+    ) {
+        self.view_assist = mode;
+        stats.video_probe_mut().note_view_assist(mode);
+    }
+
+    /// Ящик активной сетки варпа (для тап-фокуса).
+    pub(in crate::vulkan_backend::camera) fn set_active_warp_slot(&mut self, slot: ActiveWarpGridSlot) {
+        self.active_warp_slot = slot;
+    }
+
+    /// Ящик активной сетки варпа.
+    pub(in crate::vulkan_backend::camera) fn active_warp_slot(&self) -> &ActiveWarpGridSlot {
+        &self.active_warp_slot
+    }
+
+    /// Включена ли стабилизация во взведённом пути.
+    pub(in crate::vulkan_backend::camera) fn is_stabilizer_active(&self) -> bool {
+        self.armed.as_ref().is_some_and(|armed| armed.stabilizer.is_some())
+    }
+
+    /// Кадр в look-ahead стабилизатора; без стабилизатора — сразу готов.
+    pub(in crate::vulkan_backend::camera) fn ingest_for_stabilization(
+        &mut self,
+        lease: RawFrameLease,
+        meta: &StabilizerFrameMeta,
+        stats: &mut ViewfinderStats,
+    ) -> StabilizeIngest<RawFrameLease> {
+        let Some(stabilizer) = self.armed.as_mut().and_then(|armed| armed.stabilizer.as_mut()) else {
+            return StabilizeIngest::Ready {
+                lease,
+                warp_grid: None,
+                horizon: None,
+            };
+        };
+        let ingested = stabilizer.ingest_frame(lease, meta, None);
+        stats.video_probe_mut().note_stabilizer(stabilizer.diagnostics());
+        ingested
+    }
+
+    /// Сбрасывает look-ahead (поток ушёл): удержанные лизинги возвращаются камере.
+    pub(in crate::vulkan_backend::camera) fn abort_stabilizer_queue(&mut self, stats: &mut ViewfinderStats) {
+        self.current_frame = CurrentFrameStabilization::default();
+        let recording = self.is_recording();
+        if let Some(stabilizer) = self.armed.as_mut().and_then(|armed| armed.stabilizer.as_mut()) {
+            let discarded = stabilizer.abort_and_release();
+            stats.video_probe_mut().note_stabilizer(stabilizer.diagnostics());
+            // Кадры look-ahead, сброшенные уходом потока, никогда не станут выходами: это потеря, а не «ещё в пути».
+            stats.video_probe_mut().note_lookahead_discarded(discarded, recording);
+        }
+    }
+
+    /// Синхронизирует кольцо гироскопа стабилизатора с кольцом шумодава.
+    pub(in crate::vulkan_backend::camera) fn sync_stabilizer_gyro_ring(
+        &mut self,
+        ring: Option<std::sync::Arc<shell_contract::motion::MotionRing>>,
+    ) {
+        if let Some(stabilizer) = self.armed.as_mut().and_then(|armed| armed.stabilizer.as_mut()) {
+            stabilizer.sync_gyro_ring(ring);
+        }
+    }
+
+    /// Кадр, который сейчас пишется, идёт БЕЗ стабилизатора: сетка варпа (например, цифровой зум) и ни одного факта о
+    /// горизонте. `None` — кадр без варпа (или сброс после записи шага).
+    pub(in crate::vulkan_backend::camera) fn set_current_frame_warp(&mut self, grid: Option<VideoWarpGrid>) {
+        self.current_frame = CurrentFrameStabilization {
+            warp_grid: grid,
+            horizon: None,
+        };
+    }
+
+    /// Кадр, который сейчас пишется, обработан стабилизатором: его сетка и факты о горизонте.
+    pub(in crate::vulkan_backend::camera) fn set_current_frame_stabilized(
+        &mut self,
+        grid: Option<VideoWarpGrid>,
+        horizon: Option<VideoHorizonFacts>,
+    ) {
+        self.current_frame = CurrentFrameStabilization {
+            warp_grid: grid,
+            horizon,
+        };
+    }
+
+    /// Сетка варпа кадра, который сейчас пишется.
+    pub(in crate::vulkan_backend::camera) fn current_frame_warp(&self) -> Option<&VideoWarpGrid> {
+        self.current_frame.warp_grid.as_ref()
+    }
+
+    /// Факты о горизонте кадра, который сейчас пишется (`None` — стабилизатор кадр не обработал).
+    pub(in crate::vulkan_backend::camera) fn current_frame_horizon(&self) -> Option<VideoHorizonFacts> {
+        self.current_frame.horizon
+    }
+
+    /// Поток камеры ушёл во время взвода (переворот): начинается окно заполнителя записи.
+    pub(in crate::vulkan_backend::camera) fn note_stream_inactive(&mut self, now_mono_ns: i64) {
+        self.stream_inactive = true;
+        if let Some(encoder) = self.encoder_mut() {
+            encoder.note_stream_inactive(now_mono_ns);
+        }
+    }
+
+    /// Пришёл кадр потока: окно ухода потока закрыто.
+    pub(in crate::vulkan_backend::camera) fn note_stream_active(&mut self) {
+        self.stream_inactive = false;
+    }
+
+    /// Открыто ли окно заполнителя переворота: поток ушёл, живой кадр новой камеры ещё не записан в файл. Окно
+    /// переживает приход первого кадра (за look-ahead стабилизатора кадр ещё не выход), иначе в метках файла
+    /// остаётся дыра.
+    pub(in crate::vulkan_backend::camera) fn is_filler_window_open(&self) -> bool {
+        self.armed
+            .as_ref()
+            .and_then(|armed| armed.encoder.as_ref())
+            .is_some_and(|encoder| encoder.feed().filler_open())
+    }
+
+    /// Пришёл первый кадр новой камеры: заполнитель дописывает слоты строго раньше его метки. `true` — граница
+    /// объявлена сейчас.
+    pub(in crate::vulkan_backend::camera) fn announce_first_live_frame(&mut self, frame: FeedFrame) -> bool {
+        self.encoder_mut()
+            .is_some_and(|encoder| encoder.feed_mut().announce_first_live_frame(frame))
+    }
+
+    /// Поток камеры сейчас отсутствует (для размытия PiP при перевороте).
+    pub(in crate::vulkan_backend::camera) fn is_stream_inactive(&self) -> bool {
+        self.stream_inactive
+    }
+
+    /// Идентичность последнего живого кадра видеоцепочки (метаданные видеофото).
+    pub(in crate::vulkan_backend::camera) fn note_live_identity(&mut self, identity: AwbFrameIdentity) {
+        self.last_identity = Some(identity);
+        if self.recent_outputs.len() >= RECENT_OUTPUTS_CAPACITY {
+            self.recent_outputs.pop_front();
+        }
+        self.recent_outputs.push_back(identity.sensor_timestamp_nanos);
+    }
+
+    /// Выходы цепочки, ушедшие до подключения кодера: самая новая метка сенсора и число выходов с меткой
+    /// `>= requested_start_ns` (они в файл попасть не могли: превью без записи).
+    pub(in crate::vulkan_backend::camera) fn outputs_before_attach(
+        &self,
+        requested_start_ns: i64,
+    ) -> (Option<i64>, u64) {
+        let newest = self.recent_outputs.back().copied();
+        let gap = self
+            .recent_outputs
+            .iter()
+            .filter(|&&sensor_ts| sensor_ts >= requested_start_ns)
+            .count();
+        (newest, u64::try_from(gap).unwrap_or(u64::MAX))
+    }
+
+    /// Неблокирующее видеофото из активной видеоцепочки. Каждый исход — ответ в канал запроса (кадр или отказ с
+    /// причиной): тихо запрос не пропадает ни на одной ветке.
+    pub(in crate::vulkan_backend::camera) fn capture_video_still(
+        &mut self,
+        context: &GpuContext,
+        pipelines: &CameraPipelines,
+        request: VideoStillRequest,
+    ) -> VideoProbeCommandOutcome {
+        if self.still_capturer.is_none() {
+            match VideoStillCapturer::new(context) {
+                Ok(capturer) => self.still_capturer = Some(capturer),
+                Err(reason) => {
+                    let _ = request.responder.send(Err(reason.clone()));
+                    return VideoProbeCommandOutcome::Rejected { reason };
+                }
+            }
+        }
+        let Some(capturer) = self.still_capturer.as_mut() else {
+            let reason = "захватчик видеофото недоступен".to_owned();
+            let _ = request.responder.send(Err(reason.clone()));
+            return VideoProbeCommandOutcome::Rejected { reason };
+        };
+        capturer.start_capture(pipelines, self.last_identity, request)
+    }
+
+    /// Опрос незавершённой работы видеофото. Зовётся на каждом пробуждении потока рендера (шаги видео, тик показа,
+    /// снятие взвода), независимо от того, пришёл ли новый кадр камеры или освободился ли слот кольца.
+    pub(in crate::vulkan_backend::camera) fn poll_still(&mut self) {
+        if let Some(capturer) = self.still_capturer.as_mut() {
+            capturer.poll();
+        }
+    }
+
+    /// Видеофото ещё в работе на GPU: цепочку-источник уничтожать рано.
+    pub(in crate::vulkan_backend::camera) fn still_in_flight(&self) -> bool {
+        self.still_capturer
+            .as_ref()
+            .is_some_and(VideoStillCapturer::has_job_in_flight)
+    }
+
+    /// Закрывает захватчик видеофото: задание в полёте получает типизированный отказ `cause`, ресурсы отпускаются.
+    pub(in crate::vulkan_backend::camera) fn shutdown_still(&mut self, gpu_idle: bool, cause: StillAbortCause) {
+        if let Some(capturer) = self.still_capturer.take() {
+            capturer.shutdown(gpu_idle, cause);
+        }
+    }
+
+    /// Ждёт завершения шагов видео (закрытие сессии). Без взвода — шагов нет.
+    pub(in crate::vulkan_backend::camera) fn wait_steps_idle(&self) -> bool {
+        self.armed
+            .as_ref()
+            .is_none_or(|armed| armed.steps.drain(super::step_ring::STEP_DRAIN_TIMEOUT))
+    }
+
+    /// Закрытие сессии: кодер, стабилизатор и видеофото отпускаются; политика видоискателя возвращается.
+    /// `gpu_idle` — GPU закончил все сабмиты (иначе объекты GPU намеренно оставляются в учтённой утечке).
+    pub(in crate::vulkan_backend::camera) fn shutdown(
+        mut self,
+        gpu_idle: bool,
+        frames: &raw_frame_stream::ViewfinderFrames,
+        stats: &mut ViewfinderStats,
+    ) {
+        self.shutdown_still(gpu_idle, StillAbortCause::SessionClosed);
+        let Some(mut armed) = self.armed.take() else {
+            return;
+        };
+        if let Some(encoder) = armed.take_encoder(stats) {
+            // Закрытие сессии с подключённым кодером — не стоп: рисовальщик пересоздан (или surface ушла), файл
+            // оборван. Потеря фиксируется отдельно от обычного отсоединения, чтобы приложение не приняло её за стоп.
+            let last_written_sensor_ts_ns = encoder.feed().last_written_sensor_ts_ns();
+            encoder.close(gpu_idle, stats);
+            stats
+                .video_probe_mut()
+                .note_encoder_lost(crate::viewfinder::EncoderLoss {
+                    cause: crate::viewfinder::EncoderLossCause::PainterRebuilt,
+                    last_written_sensor_ts_ns,
+                });
+            stats
+                .video_probe_mut()
+                .note_encoder_detached(crate::viewfinder::VideoPathPhase::Disarmed);
+        }
+        if let Some(mut stabilizer) = armed.stabilizer.take() {
+            let discarded = stabilizer.abort_and_release();
+            stats.video_probe_mut().note_lookahead_discarded(discarded, false);
+        }
+        let _switch = frames.set_pacing(armed.restore_pacing);
+        stats.video_probe_mut().note_disarmed();
+        // Кольцо шагов ещё может быть занято GPU: уничтожать его пул и fence можно только на простое.
+        if armed.steps.retire(gpu_idle) == StepRingRetirement::LeakedBecauseGpuBusy {
+            stats.video_probe_mut().note_step_ring_leaked();
+        }
+    }
+
+    /// Сторона камеры по умолчанию для кадров без каталога объективов (камера «1» — фронтальная).
+    pub(in crate::vulkan_backend::camera) fn fallback_facing(camera_id: &str) -> LensFacing {
+        if camera_id == "1" {
+            LensFacing::Front
+        } else {
+            LensFacing::Back
+        }
+    }
+}

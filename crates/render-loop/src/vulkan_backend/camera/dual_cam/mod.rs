@@ -6,6 +6,10 @@
 //! же командном буфере и освобождается по тем же правилам сабмита, что и основная камера.
 
 pub mod compose;
+mod front_ring;
+mod import;
+mod paired;
+pub(super) mod pairing;
 mod secondary_isp;
 
 use std::sync::Arc;
@@ -18,23 +22,24 @@ use gpu_vulkan::hardware_buffer_cache::SubmissionSerial;
 use gpu_vulkan::pip_compositor::{PipCardStyle, PipLayerSource};
 use gpu_vulkan::raw_mosaic_preview::MosaicSource;
 use gpu_vulkan::swapchain::DisplayColorSpace;
-use gpu_vulkan::sync::{GpuReleaseFence, WaitSemaphore, import_wait_fence};
+use gpu_vulkan::sync::{GpuReleaseFence, WaitSemaphore};
+use gpu_vulkan::{source_window::SourceWindow, storage_image::SampledImageView};
 use isp_model::color::chromaticity::Chromaticity;
 use isp_model::color::dng::DngColorProfile;
 use isp_model::color::white_point::{CctDuv, chromaticity_from_cct_duv};
-use isp_model::exposure::ExposureGain;
 use isp_model::lens_shading::LensShadingControl;
 use isp_model::look::model::LookModelSettings;
 use isp_model::output::OutputProfile;
 use isp_model::params::IspParams;
 use isp_vulkan::quality::StreamGeneration;
-use isp_vulkan::viewfinder::{ViewfinderIspConfig, gamut_for_display};
+use isp_vulkan::viewfinder::ViewfinderIspConfig;
 use look_contract::{LookSettings, ToneBaseModel};
 use raw_frame_stream::{RawFrameLease, ViewfinderFrames, ViewfinderPoll};
 
 use self::compose::{PreparedLayer, ResolvedPipPair, project_pip_for_encoder, resolve_pip_layers};
+pub(super) use self::paired::{EncoderFront, FrontStepPoll, RearStreamActivity, encoder_front_for_rear};
 use self::secondary_isp::SecondaryIspChain;
-use super::isp_params::{IspParamsCache, ParamsOutcome};
+use super::isp_params::IspParamsCache;
 use super::lease::{FrameChange, LeaseLedger};
 use super::white_balance::HalWhiteTracker;
 use super::{CameraFrameImporter, CameraPipelines, SharedImporterFactory};
@@ -130,6 +135,8 @@ pub(in crate::vulkan_backend::camera) struct DualCamCoordinator {
     diagnostics: DualCamRenderDiagnostics,
     primary_inactive_since_ns: Option<i64>,
     context: GpuContext,
+    /// Синхронные пары во взведённом видеопути (`None` — тик показа сам опрашивает фронталку).
+    paired: Option<paired::PairedFronts>,
 }
 
 impl DualCamCoordinator {
@@ -181,6 +188,7 @@ impl DualCamCoordinator {
             },
             primary_inactive_since_ns: None,
             context: context.clone(),
+            paired: None,
         })
     }
 
@@ -193,7 +201,10 @@ impl DualCamCoordinator {
     }
 
     pub(super) fn diagnostics(&self) -> DualCamRenderDiagnostics {
-        self.diagnostics.clone()
+        let mut diagnostics = self.diagnostics.clone();
+        diagnostics.pairing.absorb(&self.live_pairing_diagnostics());
+        diagnostics.front_ring_cells = self.isp_chain.as_ref().map_or(0, |chain| chain.retained_cells() as u64);
+        diagnostics
     }
 
     /// Синхронизирует `DualCamRenderConfig` и параметры обработки (Look/ToneBase/LensShading).
@@ -294,85 +305,14 @@ impl DualCamCoordinator {
             }
         };
 
-        self.bind_stream_if_changed(lease.passport());
-        let gamut = gamut_for_display(display_color_space);
-        let white = self.resolve_white(lease.passport(), fallback_white);
-        let decision = self.params.prepare_with_output_profile(
-            lease.passport(),
-            white,
-            ExposureGain::UNITY,
-            gamut,
-            output_profile,
-        );
-        let (ParamsOutcome::Resolved | ParamsOutcome::Unchanged | ParamsOutcome::ReusedAfterFailure(_)) =
-            decision.outcome
-        else {
-            self.diagnostics.secondary_frame_failures += 1;
-            lease.release_unused();
-            return PreparedSecondary::ReuseCached;
-        };
-        let Some(params) = self.params.current().cloned() else {
-            self.diagnostics.secondary_frame_failures += 1;
-            lease.release_unused();
-            return PreparedSecondary::ReuseCached;
-        };
-
-        let need_new_chain = self
-            .isp_chain
-            .as_ref()
-            .is_none_or(|chain| !chain.matches_passport(lease.passport(), self.frame_slots));
-        if need_new_chain {
-            if self.isp_chain.is_some() && (!gpu_idle || self.last_isp_chain_serial.is_some()) {
-                // Дожидаемся завершения всех submit, читавших старую GPU-цепочку, перед её заменой.
-                lease.release_unused();
-                return PreparedSecondary::ReuseCached;
-            }
-            match SecondaryIspChain::new(&self.context, &self.isp_config, self.frame_slots, lease.passport()) {
-                Ok(chain) => self.isp_chain = Some(chain),
-                Err(error) => {
-                    tracing::warn!(target: LOG_TARGET, %error, "не удалось создать SecondaryIspChain");
-                    self.diagnostics.secondary_frame_failures += 1;
-                    lease.release_unused();
-                    return PreparedSecondary::ReuseCached;
-                }
-            }
-        }
-
-        let source = match self.importer.import_frame(&lease, serial) {
-            Ok(source) => source,
-            Err(error) => {
-                tracing::warn!(target: LOG_TARGET, %error, "ошибка импорта кадра второй камеры");
-                self.diagnostics.secondary_frame_failures += 1;
-                lease.release_unused();
-                return PreparedSecondary::ReuseCached;
-            }
-        };
-        let wait = match lease
-            .acquire_fence()
-            .map_err(|error| error.to_string())
-            .and_then(|fence| import_wait_fence(&self.context, fence).map_err(|e| e.to_string()))
-        {
-            Ok(wait) => wait,
-            Err(error) => {
-                tracing::warn!(target: LOG_TARGET, %error, "ошибка acquire-fence второй камеры");
-                self.diagnostics.secondary_frame_failures += 1;
-                lease.release_unused();
-                return PreparedSecondary::ReuseCached;
-            }
-        };
-
-        self.diagnostics.secondary_frames_imported += 1;
-        let passport = lease.passport();
-        PreparedSecondary::NewFrame(Box::new(PendingSecondaryFrame {
-            orientation: passport.stream.sensor_orientation,
-            sequence: passport.sequence.0,
+        self.prepare_new_lease(
             lease,
-            wait,
-            source,
-            params,
-            stream: self.stream_generation,
+            serial,
             display_color_space,
-        }))
+            output_profile,
+            fallback_white,
+            gpu_idle,
+        )
     }
 
     /// Записывает проход `SecondaryIspChain` внутри командного буфера показа (`acquire → ISP → release`).
@@ -431,7 +371,13 @@ impl DualCamCoordinator {
         if !self.config.enabled {
             return None;
         }
-        self.isp_chain.as_ref()?.display_source()
+        let chain = self.isp_chain.as_ref()?;
+        // Во взведённом пути экран показывает кадр последней пары, а не самый свежий выход цепочки.
+        match self.shown_front_slot() {
+            Some(slot) => chain.retained_display_source(slot),
+            None if self.paired_fronts_active() => None,
+            None => chain.display_source(),
+        }
     }
 
     /// Готовит пару слоёв и карточку PiP для показа на экране (`None` если вторичный кадр ещё не готов).
@@ -467,22 +413,26 @@ impl DualCamCoordinator {
         Some((pair, pip_card))
     }
 
-    /// Готовит пару слоёв `(base, pip)` и карточку для записи одного файла видеокодера.
+    /// Готовит пару слоёв `(base, pip)` и карточку для записи одного файла видеокодера. Картинку основной камеры
+    /// (`primary_source`: живой выход цепочки или хранимый показанный кадр) выбирает вызывающий.
     pub(super) fn resolve_encoder_pip(
         &self,
-        pipelines: &CameraPipelines,
+        primary_source: (SampledImageView, SourceWindow),
         encoder_extent: vk::Extent2D,
         primary_initial_orientation: SensorOrientation,
         primary_blur_px: f32,
+        front: EncoderFront,
     ) -> Option<(PipLayerSource, PipLayerSource, PipCardStyle)> {
         if !self.config.enabled {
             return None;
         }
-        let (sec_img, sec_win) = self
-            .isp_chain
-            .as_ref()?
-            .encoder_source(primary_initial_orientation, self.config.mirror_front_in_output)?;
-        let (pri_img, pri_win) = pipelines.live_video_source()?;
+        let chain = self.isp_chain.as_ref()?;
+        let mirror = self.config.mirror_front_in_output;
+        let (sec_img, sec_win) = match front {
+            EncoderFront::Latest => chain.encoder_source(primary_initial_orientation, mirror)?,
+            EncoderFront::Retained(slot) => chain.retained_encoder_source(slot, primary_initial_orientation, mirror)?,
+        };
+        let (pri_img, pri_win) = primary_source;
         let pip_card = project_pip_for_encoder(encoder_extent, primary_initial_orientation, &self.config.pip);
         let base_rect = gpu_vulkan::compositor::LogicalRect {
             x: 0,
@@ -611,6 +561,7 @@ impl DualCamCoordinator {
     }
 
     pub(super) fn shutdown(mut self, gpu_idle: bool) -> DualCamRenderDiagnostics {
+        self.deactivate_paired_fronts();
         if gpu_idle {
             let released = self.ledger.release_all_after_gpu_idle();
             self.diagnostics.secondary_leases_released_after_idle += released as u64;

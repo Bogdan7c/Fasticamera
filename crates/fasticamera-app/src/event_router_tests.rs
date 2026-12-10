@@ -59,8 +59,12 @@ mod camera_screen_e2e;
 mod echo;
 #[path = "event_router_raw_stream_tests.rs"]
 mod raw_stream;
+#[path = "event_router_recording_pause_tests.rs"]
+mod recording_pause;
 #[path = "event_router_render_tests.rs"]
 mod render;
+#[path = "event_router_saf_pause_tests.rs"]
+mod saf_pause;
 #[path = "event_router_saturation_tests.rs"]
 mod saturation;
 #[path = "event_router_settings_tests.rs"]

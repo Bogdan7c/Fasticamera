@@ -360,6 +360,17 @@ impl FrameRing {
         }
     }
 
+    /// Закончил ли GPU работу ВСЕХ слотов — опрос БЕЗ ожидания (нулевой срок). `Ok(false)` — часть слотов ещё в
+    /// полёте; это не ошибка и не повод ждать. Для потоков, которым блокироваться нельзя (поток рендера при
+    /// снятии видеопути): спрашивать на каждом пробуждении, а не ждать.
+    pub(crate) fn is_idle(&self) -> Result<bool, GpuError> {
+        match self.wait_for_idle(Duration::ZERO) {
+            Ok(()) => Ok(true),
+            Err(GpuError::Timeout { .. }) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Пул команд (нужен только для учёта в тестах владения).
     #[cfg(test)]
     fn pool_handle(&self) -> vk::CommandPool {

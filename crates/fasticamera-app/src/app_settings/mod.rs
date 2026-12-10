@@ -10,6 +10,7 @@
 //!   - [`runtime`] — на потоке рендера: донести изменения до получателей, исполнить эффекты экрана, вести паузу камеры
 //!     (сквозные тесты — `camera_screen_source_settings_tests.rs`);
 //!   - [`delivery`], [`engine_port`] — «желаемое против принятого» и узкий порт к движку;
+//!   - [`motion_cap`] — потолок выдержки видео ради резкости (настройка + режим стабилизации → потолок движку);
 //!   - [`translate`] — перевод значений настроек в словари получателей;
 //!   - [`white_adapter`] — память белой, у которой правило возврата отобрано (владелец — настройки);
 //!   - [`startup_preset`] — настройка «Пресет при запуске».
@@ -17,6 +18,7 @@
 pub mod counters;
 pub mod delivery;
 pub mod engine_port;
+pub mod motion_cap;
 pub mod runtime;
 pub mod startup;
 pub mod startup_preset;
@@ -29,3 +31,6 @@ pub use startup::{AppSettingsStartup, open_app_settings};
 
 #[cfg(test)]
 mod startup_tests;
+
+#[cfg(test)]
+mod runtime_video_tests;

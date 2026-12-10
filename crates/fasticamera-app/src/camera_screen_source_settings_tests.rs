@@ -129,6 +129,12 @@ impl EngineSettingsPort for SharedEngine {
     fn set_streaming_pause(&self, pause: StreamingPause) -> Delivery {
         self.0.record(EngineCall::Pause(pause))
     }
+    fn set_video_auto_low_light_fps(&self, _mode: camera_contract::three_a::VideoAutoLowLightFps) -> Delivery {
+        Delivery::Accepted
+    }
+    fn set_video_motion_shutter_cap(&self, _cap: camera_contract::three_a::MotionShutterCap) -> Delivery {
+        Delivery::Accepted
+    }
 }
 
 /// Рендер-подставка: записывает регулировки, доставка управляется тестом.

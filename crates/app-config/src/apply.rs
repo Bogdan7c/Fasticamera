@@ -1,6 +1,6 @@
 //! Применение одного изменения к значениям настроек (чистая функция, без ввода-вывода).
 
-use settings_contract::{AppSettings, RejectionReason, SettingChange, SettingRejected, TimerSlots};
+use settings_contract::{AppSettings, RejectionReason, SettingChange, SettingRejected, TimerSlots, VideoQuickChoice};
 
 /// Изменилось ли что-то после применения.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,6 +17,20 @@ fn assign<T: PartialEq>(slot: &mut T, value: T) -> ApplyEffect {
         ApplyEffect::Unchanged
     } else {
         *slot = value;
+        ApplyEffect::Changed
+    }
+}
+
+/// Меняет настройки правилом владельца (`AppSettings::choose_*`) и говорит, изменилось ли что-то.
+///
+/// Правила видео трогают несколько полей сразу (умолчание + живое значение, стандарт HDR в двух местах,
+/// качество звука), поэтому сравниваем всю группу до и после.
+fn change_with(settings: &mut AppSettings, rule: impl FnOnce(&mut AppSettings)) -> ApplyEffect {
+    let before = settings.clone();
+    rule(settings);
+    if *settings == before {
+        ApplyEffect::Unchanged
+    } else {
         ApplyEffect::Changed
     }
 }
@@ -51,7 +65,6 @@ pub(crate) fn apply_change(settings: &mut AppSettings, change: SettingChange) ->
         SettingChange::PreserveVideoFormat(value) => assign(&mut settings.preserve.video_format, value),
         SettingChange::PreserveVideoColor(value) => assign(&mut settings.preserve.video_color, value),
         SettingChange::PreserveVideoStabilization(value) => assign(&mut settings.preserve.video_stabilization, value),
-        SettingChange::PreserveVideoAudio(value) => assign(&mut settings.preserve.video_audio, value),
         SettingChange::Grid(value) => assign(&mut settings.aids.grid, value),
         SettingChange::Level(value) => assign(&mut settings.aids.level, value),
         SettingChange::Haptics(value) => assign(&mut settings.feedback.haptics, value),
@@ -69,21 +82,34 @@ pub(crate) fn apply_change(settings: &mut AppSettings, change: SettingChange) ->
         SettingChange::DenoiseHotPixels(value) => assign(&mut settings.denoise.hot_pixels, value),
         SettingChange::DenoiseTemporal(value) => assign(&mut settings.denoise.temporal, value),
         SettingChange::DenoiseSpatial(value) => assign(&mut settings.denoise.spatial, value),
-        SettingChange::VideoResolution(value) => assign(&mut settings.video.resolution, value),
-        SettingChange::VideoFps(value) => assign(&mut settings.video.fps, value),
+        SettingChange::VideoQuick(choice) => change_with(settings, |all| all.choose_video_live(choice)),
+        SettingChange::VideoDefault(choice) => change_with(settings, |all| all.choose_video_default(choice)),
+        SettingChange::VideoHdrStandard(standard) => change_with(settings, |all| all.choose_hdr_standard(standard)),
+        SettingChange::VideoAudioFormatKind(kind) => {
+            change_with(settings, |all| all.video.choose_audio_format_kind(kind))
+        }
+        SettingChange::VideoAacBitrate(bitrate) => change_with(settings, |all| all.video.choose_aac_bitrate(bitrate)),
+        SettingChange::VideoWavBitDepth(bits) => change_with(settings, |all| all.video.choose_wav_depth(bits)),
         SettingChange::VideoCodec(value) => assign(&mut settings.video.codec, value),
-        SettingChange::VideoColorProfile(value) => assign(&mut settings.video.color, value),
-        SettingChange::VideoViewAssist(value) => assign(&mut settings.video.view_assist, value),
+        SettingChange::VideoColorProfile(profile) => {
+            change_with(settings, |all| all.choose_video_live_color_profile(profile))
+        }
+        SettingChange::VideoViewAssist(value) => change_with(settings, |all| {
+            all.choose_video_live(VideoQuickChoice::ViewAssist(value))
+        }),
         SettingChange::VideoBitratePreset(value) => assign(&mut settings.video.bitrate_preset, value),
-        SettingChange::VideoStabilizationMode(value) => assign(&mut settings.video.stabilization.mode, value),
+        SettingChange::VideoStabilizationMode(value) => change_with(settings, |all| {
+            all.choose_video_live(VideoQuickChoice::Stabilization(value))
+        }),
         SettingChange::VideoStabilizationSensitivity(value) => {
             assign(&mut settings.video.stabilization.sensitivity, value)
         }
+        SettingChange::VideoMotionShutterCap(value) => assign(&mut settings.video.motion_shutter_cap, value),
         SettingChange::VideoStabilizationPanResponse(value) => {
             assign(&mut settings.video.stabilization.pan_response, value)
         }
         SettingChange::VideoAudioPipeline(value) => assign(&mut settings.video.audio.pipeline, value),
-        SettingChange::VideoAudioFormat(value) => assign(&mut settings.video.audio.format, value),
+        SettingChange::VideoAudioFormat(format) => change_with(settings, |all| all.video.choose_audio_format(format)),
         SettingChange::VideoAudioSource(value) => assign(&mut settings.video.audio.source, value),
         SettingChange::VideoAudioGainDb(value) => assign(&mut settings.video.audio.dsp.gain_db, value),
         SettingChange::VideoAudioLimiter(value) => assign(&mut settings.video.audio.dsp.limiter, value),

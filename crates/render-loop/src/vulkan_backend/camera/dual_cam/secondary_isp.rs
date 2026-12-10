@@ -25,6 +25,11 @@ use isp_vulkan::viewfinder::{
 };
 
 use super::compose::{encoder_secondary_window, orientation_quarter_turns, rotation_from_quarter_turns};
+use super::front_ring::FrontOutputRing;
+use super::pairing::FrontSlot;
+
+/// Политика формата выхода второй камеры (и ячеек её кольца — копия требует того же формата).
+const SECONDARY_FORMAT_POLICY: StorageFormatPolicy = StorageFormatPolicy::PreferTenBitUnorm;
 
 /// Ограничение длинной и короткой стороны выхода второй камеры (1:1 запас для 4K PiP до 45% и экономия GPU при 4K60).
 const SECONDARY_MAX_LONG_SIDE: u32 = 1440;
@@ -49,6 +54,8 @@ pub(in crate::vulkan_backend::camera) struct SecondaryIspChain {
     has_submitted_frame: bool,
     recorded_in_slot: Vec<bool>,
     last_gpu_us: Option<u64>,
+    /// Кольцо обработанных кадров для синхронных пар `Dual-Cam` во взведённом видеопути (`None` вне его).
+    retained: Option<FrontOutputRing>,
 }
 
 impl SecondaryIspChain {
@@ -87,7 +94,7 @@ impl SecondaryIspChain {
                 frame_slots,
                 target_extent,
                 color_mode: VideoTailColorMode::DualLut65,
-                format_policy: StorageFormatPolicy::PreferTenBitUnorm,
+                format_policy: SECONDARY_FORMAT_POLICY,
                 lens_shading_limits: isp_config.lens_shading_map,
                 look_lut_limits: isp_config.look_lut,
             },
@@ -110,6 +117,7 @@ impl SecondaryIspChain {
             has_submitted_frame: false,
             recorded_in_slot: vec![false; frame_slots],
             last_gpu_us: None,
+            retained: None,
         })
     }
 
@@ -254,6 +262,89 @@ impl SecondaryIspChain {
             mirror_in_output,
         );
         Some((img.sampled_view(), window))
+    }
+}
+
+impl SecondaryIspChain {
+    /// Включает кольцо из `slots` ячеек (взведённый путь `Dual-Cam`). Уже есть кольцо не меньше — ничего не делает:
+    /// заменять кольцо, которое могут читать отправленные шаги, нельзя (новая цепочка создаётся только на простое).
+    pub(super) fn ensure_retained_ring(&mut self, context: &GpuContext, slots: usize) -> Result<(), ViewfinderError> {
+        if self.retained.as_ref().is_some_and(|ring| ring.len() >= slots) {
+            return Ok(());
+        }
+        if self.retained.is_some() && self.has_submitted_frame {
+            return Err(ViewfinderError::InvalidConfig {
+                what: format!("кольцо фронталки нельзя расширить до {slots} ячеек, пока его читает GPU"),
+            });
+        }
+        let ring = FrontOutputRing::new(context, &self.video_isp, SECONDARY_FORMAT_POLICY, slots).map_err(|error| {
+            ViewfinderError::InvalidConfig {
+                what: format!("не удалось выделить кольцо кадров фронталки: {error}"),
+            }
+        })?;
+        self.retained = Some(ring);
+        Ok(())
+    }
+
+    /// Копирует только что записанный выход в ячейку `slot` кольца (после [`Self::record_frame`] в том же буфере).
+    pub(super) fn retain_output(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        slot: FrontSlot,
+    ) -> Result<(), ViewfinderError> {
+        let Some(ring) = self.retained.as_mut() else {
+            return Err(ViewfinderError::InvalidConfig {
+                what: "кольцо кадров фронталки не включено".to_owned(),
+            });
+        };
+        ring.retain(command_buffer, &mut self.video_isp, slot, self.last_orientation)
+            .map_err(|error| ViewfinderError::InvalidConfig {
+                what: format!("кадр фронталки не скопирован в кольцо: {error}"),
+            })
+    }
+
+    /// Кадр ячейки `slot` для превью экрана (прямой поворот + зеркало селфи, как у [`Self::display_source`]).
+    pub(super) fn retained_display_source(&self, slot: FrontSlot) -> Option<(SampledImageView, SourceWindow)> {
+        let (view, content, orientation) = self.retained.as_ref()?.cell(slot)?;
+        let rotation = rotation_from_quarter_turns(orientation_quarter_turns(orientation));
+        Some((view, content.with_rotation(rotation).with_mirror(HorizontalMirror::On)))
+    }
+
+    /// Кадр ячейки `slot` для видеокодера (как у [`Self::encoder_source`]).
+    pub(super) fn retained_encoder_source(
+        &self,
+        slot: FrontSlot,
+        primary_initial: SensorOrientation,
+        mirror_in_output: bool,
+    ) -> Option<(SampledImageView, SourceWindow)> {
+        let (view, content, orientation) = self.retained.as_ref()?.cell(slot)?;
+        let window = encoder_secondary_window(content, orientation, primary_initial, mirror_in_output);
+        Some((view, window))
+    }
+
+    /// Сабмит шага с копией в `slot` не принят: ячейка кольца возвращается к прежнему состоянию.
+    pub(super) fn rollback_retained(&mut self, slot: FrontSlot) {
+        if let Some(ring) = self.retained.as_mut() {
+            ring.rollback(slot);
+        }
+    }
+
+    /// Сколько ячеек кольца выделено сейчас (0 — кольца нет).
+    pub(super) fn retained_cells(&self) -> usize {
+        self.retained.as_ref().map_or(0, FrontOutputRing::len)
+    }
+
+    /// Освобождает кольцо (только на простое GPU: его ячейки могли читать отправленные шаги). Следующий взвод
+    /// выделит кольцо под свою глубину look-ahead.
+    pub(super) fn drop_retained_gpu_idle(&mut self) {
+        self.retained = None;
+    }
+
+    /// Поток фронталки ушёл: ячейки кольца больше не его кадры.
+    pub(super) fn forget_retained(&mut self) {
+        if let Some(ring) = self.retained.as_mut() {
+            ring.forget_contents();
+        }
     }
 }
 

@@ -65,6 +65,33 @@ impl VideoFps {
     pub const fn is_high_frame_rate(self) -> bool {
         matches!(self, Self::Fps50 | Self::Fps60 | Self::Fps120)
     }
+
+    /// Нижняя граница частоты для `Auto Low Light FPS` (решение владельца 09.12.2026).
+    ///
+    /// В темноте частота снижается **вдвое** в своём семействе, чтобы движение оставалось ровным:
+    /// `60 → 30`, `50 → 25`, `120 → 60`; `30 → 24` (ниже 24 кино уже не кино); на `24` снижать некуда.
+    /// `25 fps` в записи не выбирается, поэтому граница выражена числом кадров, а не [`VideoFps`].
+    pub const fn low_light_floor(self) -> LowLightFpsFloor {
+        match self {
+            Self::Fps24 => LowLightFpsFloor::NoDrop,
+            Self::Fps30 => LowLightFpsFloor::DropTo { floor_fps: 24 },
+            Self::Fps50 => LowLightFpsFloor::DropTo { floor_fps: 25 },
+            Self::Fps60 => LowLightFpsFloor::DropTo { floor_fps: 30 },
+            Self::Fps120 => LowLightFpsFloor::DropTo { floor_fps: 60 },
+        }
+    }
+}
+
+/// Куда `Auto Low Light FPS` вправе опустить частоту кадров в темноте.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LowLightFpsFloor {
+    /// Снижать некуда (`24 fps`): частота остаётся выбранной.
+    NoDrop,
+    /// Можно опустить частоту до `floor_fps` кадров в секунду.
+    DropTo {
+        /// Нижняя граница, кадров в секунду.
+        floor_fps: u32,
+    },
 }
 
 /// Видеокодек (`VD5`).
@@ -121,6 +148,87 @@ impl VideoColorProfile {
     pub const fn bypasses_look_and_tone_base(self) -> bool {
         matches!(self, Self::LogAcescct)
     }
+
+    /// Цветовой режим, который видит пользователь (`SDR / HDR / LOG`), без стандарта HDR.
+    pub const fn mode(self) -> VideoColorMode {
+        match self {
+            Self::Sdr8Rec709 => VideoColorMode::Sdr,
+            Self::Hdr10Hlg | Self::Hdr10Pq => VideoColorMode::Hdr,
+            Self::LogAcescct => VideoColorMode::Log,
+        }
+    }
+
+    /// Профиль для выбранного режима: для `HDR` стандарт берётся из предпочтения пользователя.
+    ///
+    /// Режим и стандарт HDR — две независимые настройки: переход `HDR → SDR → HDR` не должен
+    /// терять выбранный стандарт (`PQ` оставался бы `HLG`, если хранить только профиль).
+    pub const fn for_mode(mode: VideoColorMode, hdr_standard: HdrStandard) -> Self {
+        match mode {
+            VideoColorMode::Sdr => Self::Sdr8Rec709,
+            VideoColorMode::Hdr => hdr_standard.profile(),
+            VideoColorMode::Log => Self::LogAcescct,
+        }
+    }
+
+    /// Стандарт HDR этого профиля; [`HdrStandardOfProfile::NotHdr`] для `SDR` и `LOG`.
+    pub const fn hdr_standard(self) -> HdrStandardOfProfile {
+        match self {
+            Self::Hdr10Hlg => HdrStandardOfProfile::Hdr(HdrStandard::Hlg),
+            Self::Hdr10Pq => HdrStandardOfProfile::Hdr(HdrStandard::Pq),
+            Self::Sdr8Rec709 | Self::LogAcescct => HdrStandardOfProfile::NotHdr,
+        }
+    }
+}
+
+/// Цветовой режим записи так, как его выбирает пользователь (быстрый выбор `SDR / HDR / LOG`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoColorMode {
+    /// 8-бит SDR Rec.709 — умолчание.
+    #[default]
+    Sdr,
+    /// 10-бит HDR; стандарт (`HLG` / `PQ`) — отдельное предпочтение [`HdrStandard`].
+    Hdr,
+    /// 10-бит ACEScct LOG.
+    Log,
+}
+
+impl VideoColorMode {
+    /// Все режимы в порядке показа.
+    pub const ALL: [Self; 3] = [Self::Sdr, Self::Hdr, Self::Log];
+}
+
+/// Предпочитаемый стандарт HDR (`Settings → Video → HDR Standard`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HdrStandard {
+    /// HLG (ARIB STD-B67) — умолчание, совместим с SDR-экранами.
+    #[default]
+    Hlg,
+    /// HDR10 PQ (SMPTE ST 2084).
+    Pq,
+}
+
+impl HdrStandard {
+    /// Все стандарты в порядке показа.
+    pub const ALL: [Self; 2] = [Self::Hlg, Self::Pq];
+
+    /// Цветовой профиль записи для этого стандарта.
+    pub const fn profile(self) -> VideoColorProfile {
+        match self {
+            Self::Hlg => VideoColorProfile::Hdr10Hlg,
+            Self::Pq => VideoColorProfile::Hdr10Pq,
+        }
+    }
+}
+
+/// Стандарт HDR конкретного профиля (у `SDR` и `LOG` его нет).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HdrStandardOfProfile {
+    /// Профиль не HDR.
+    NotHdr,
+    /// Профиль HDR этого стандарта.
+    Hdr(HdrStandard),
 }
 
 /// Режим предпросмотра на экране во время записи в LOG (`VD7`).

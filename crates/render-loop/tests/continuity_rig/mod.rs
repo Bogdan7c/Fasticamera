@@ -390,6 +390,13 @@ impl Rig {
     }
 
     /// Стенд со снимками (`Some`) или без них (`None`: кольцо выключено, как в стендах видоискателя).
+    /// Шаги видео идут по времени показа стенда, а не по реальным часам: сроки удержания (миллисекунды времени
+    /// показа) и шаги видео должны жить на одной шкале времени.
+    pub fn with_simulated_video_clock(mut self) -> Self {
+        self.backend = self.backend.with_simulated_video_step_clock();
+        self
+    }
+
     pub fn with_stills(
         continuity: ContinuityConfig,
         with_auto_exposure: bool,

@@ -46,11 +46,14 @@ fn video_facts(recording_state: RecordingState) -> VideoFacts {
     VideoFacts {
         recording_state,
         recorded_duration_us: 12_000_000,
-        storage_availability: Some(StorageAvailability::Ready {
-            free_bytes: 20 * 1024 * 1024 * 1024,
-            total_bytes: 64 * 1024 * 1024 * 1024,
-            label: "Internal".into(),
-            is_removable_usb: false,
+        storage: Some(crate::video::CheckedStorage {
+            destination: video_contract::StorageDestination::DefaultMediaStore,
+            availability: StorageAvailability::Ready {
+                free_bytes: 20 * 1024 * 1024 * 1024,
+                total_bytes: 64 * 1024 * 1024 * 1024,
+                label: "Internal".into(),
+                is_removable_usb: false,
+            },
         }),
         space_estimate: Some(RecordingSpaceEstimate {
             free_bytes: 20 * 1024 * 1024 * 1024,
@@ -251,7 +254,7 @@ fn format_popover_manual_presets_and_dual_cam_pip_are_tappable_without_conflicts
     // Dual-Cam PiP: включаем, проверяем, что окно PiP в TouchMap не спорит с низом и панелями.
     rig.tap(manual_btn);
     rig.run(450);
-    rig.act(ScreenAction::DualCamToggled(true));
+    rig.act(ScreenAction::DualCamToggled(video_contract::DualCamToggle::On));
     rig.run(300);
     assert!(rig.screen.state().pip().enabled());
     assert_eq!(

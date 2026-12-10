@@ -22,6 +22,7 @@ mod still;
 mod tone;
 mod ui_overlay;
 mod unchanged_frame;
+mod video_steps;
 mod viewfinder;
 mod white_balance;
 
@@ -44,6 +45,7 @@ pub use ui_overlay::{UiOverlayConfig, UiOverlayConfigError};
 pub use unchanged_frame::{
     MAX_CONSECUTIVE_SKIPS_LIMIT, UnchangedFrameConfig, UnchangedFrameConfigError, UnchangedFramePolicy,
 };
+pub use video_steps::{MAX_VIDEO_STEP_INTERVAL_WITHOUT_DISPLAY_MS, VideoStepsConfig, VideoStepsConfigError};
 pub use viewfinder::{
     CropAspectConfig, DisplayColorConfig, MAX_VIEWFINDER_GPU_TIME_WINDOW_FRAMES, ViewfinderConfig,
     ViewfinderConfigError, ViewfinderCropConfig, ViewfinderPlacement,
@@ -117,6 +119,9 @@ pub enum ConfigError {
     /// Ошибка в секции снимка.
     #[error(transparent)]
     Still(#[from] StillConfigError),
+    /// Ошибка в секции шагов видео без показа.
+    #[error(transparent)]
+    VideoSteps(#[from] VideoStepsConfigError),
     /// Предел таблицы вида задан не в модели вида и расходится с ней.
     #[error(transparent)]
     LookLutLimit(#[from] LookLutLimitConflict),
@@ -224,6 +229,9 @@ pub struct RenderLoopConfig {
     /// Снимок без задержки затвора (сессия 14): выбор кадра, очередь, проявление по полосам. JSON без ключа —
     /// умолчания секции.
     pub still: StillDevelopConfig,
+    /// Шаги взведённого видеопути, пока показа нет (пауза Activity при живой surface): срок пробуждения потока.
+    /// JSON без ключа — умолчания секции.
+    pub video_steps: VideoStepsConfig,
 }
 
 impl Default for RenderLoopConfig {
@@ -251,6 +259,7 @@ impl Default for RenderLoopConfig {
             ui_overlay: UiOverlayConfig::default(),
             unchanged_frame: UnchangedFrameConfig::default(),
             still: StillDevelopConfig::default(),
+            video_steps: VideoStepsConfig::default(),
         }
     }
 }
@@ -313,6 +322,7 @@ impl RenderLoopConfig {
         self.ui_overlay.validate()?;
         self.unchanged_frame.validate()?;
         self.still.validate()?;
+        self.video_steps.validate()?;
         // Предел таблицы вида один на видоискатель, стенд и снимок (модель вида), а не три независимых числа.
         look_lut::validate_single_source(&self.viewfinder, &self.still)?;
         Ok(())

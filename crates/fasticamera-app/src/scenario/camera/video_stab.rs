@@ -26,6 +26,7 @@ use video_stabilization::OisCompensationMode;
 use super::detail::emit_details;
 use super::progress::Deadline;
 use super::result_budget::finish_within_budget;
+use super::video_pool_reserve::{release_scenario_pool_demand, reserve_scenario_pool};
 use super::viewfinder_session::{SessionTick, SessionTiming, ViewfinderSession};
 use crate::camera_scenario_config::ResolvedStep;
 use crate::camera_service::RunningCamera;
@@ -33,7 +34,7 @@ use crate::gpu_services::{RenderObservation, ValidationState};
 use crate::scenario::observing::{
     ObservedEvent, ObservingScenario, ScenarioContext, ScenarioStep, failed, stage_fields,
 };
-use crate::video_recording::{DEFAULT_STABILIZATION_LOOK_AHEAD_FRAMES, ProductVideoRecorder, SystemBoottimeClock};
+use crate::video_recording::{ProductVideoRecorder, SystemBoottimeClock};
 
 const AUDIO_PERMISSION_TIMEOUT: Duration = Duration::from_secs(60);
 const CODEC_FINISH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -95,7 +96,7 @@ struct StabClipEntry {
     readout_aspect: &'static str,
     encoded_video_frames: u64,
     frames_composed: u64,
-    stabilizer_flushed_frames: u64,
+    stop_tail_timeouts: u64,
     stabilizer_degraded_frames: u64,
     cpu_video_frame_copies: u64,
     leaked_leases_delta: u64,
@@ -126,6 +127,8 @@ struct VideoStabReport {
 #[derive(Clone, Copy)]
 struct ClipBaseline {
     composed: u64,
+    /// Накопительный счётчик таймаутов хвоста стопа рендера на старте клипа.
+    stop_tail_timeouts: u64,
     leaked_leases: u64,
     readout_aspect: &'static str,
 }
@@ -175,7 +178,7 @@ impl ObservingScenario for VideoStabScenario {
             Err(err) => return ScenarioStep::Finished(failed(format!("headroom_step: {err}"))),
         };
         let vf_timing = SessionTiming::of(&vf_config);
-        let look_ahead_control = camera.raw_stream().look_ahead_control();
+        let pool_demand_control = camera.raw_stream().video_pool_demand_control();
         let recorder = ProductVideoRecorder::new(
             Arc::clone(&rec_service),
             Arc::clone(&context.services.commands),
@@ -185,7 +188,8 @@ impl ObservingScenario for VideoStabScenario {
             Arc::new(SystemBoottimeClock),
         )
         .with_camera(running.handle().clone())
-        .with_look_ahead_control(look_ahead_control);
+        .with_video_pool_plan(camera.video_pool_plan())
+        .with_video_pool_demand_control(pool_demand_control);
 
         let jobs = build_stab_jobs(self.kind);
         let (viewfinder, phase) = if !rec_service.has_audio_permission() {
@@ -220,6 +224,7 @@ impl ObservingScenario for VideoStabScenario {
             current_idx: 0,
             baseline: ClipBaseline {
                 composed: 0,
+                stop_tail_timeouts: 0,
                 leaked_leases: 0,
                 readout_aspect: "unknown",
             },
@@ -301,7 +306,7 @@ impl VideoStabScenario {
         }
 
         let mut report = run.report;
-        let _ = context.camera.raw_stream().set_video_look_ahead_frames(0);
+        release_scenario_pool_demand(context);
         let counters = context.camera.raw_stream().counters();
         report.leaked_leases = counters.leaked_leases;
         report.frames_leaked = counters.frames_leaked;
@@ -332,10 +337,10 @@ impl VideoStabScenario {
             .iter()
             .map(|entry| {
                 format!(
-                    "{}:{}:flush={}:deg={}:{}",
+                    "{}:{}:tail_timeout={}:deg={}:{}",
                     entry.label,
                     entry.mode,
-                    entry.stabilizer_flushed_frames,
+                    entry.stop_tail_timeouts,
                     entry.stabilizer_degraded_frames,
                     entry.file_size_bytes
                 )
@@ -445,12 +450,15 @@ impl VideoStabRun {
             .unwrap_or("unknown");
         self.report.readout_aspect = readout_aspect.to_owned();
 
-        let composed = render_obs
+        let (composed, stop_tail_timeouts) = render_obs
             .and_then(|s| s.backend.viewfinder.as_ref())
-            .map_or(0, |vf| vf.video_probe.frames_composed);
+            .map_or((0, 0), |vf| {
+                (vf.video_probe.frames_composed, vf.video_probe.stop_tail_timeouts)
+            });
         let leaked_leases = context.camera.raw_stream().counters().leaked_leases;
         self.baseline = ClipBaseline {
             composed,
+            stop_tail_timeouts,
             leaked_leases,
             readout_aspect,
         };
@@ -483,7 +491,7 @@ impl VideoStabRun {
                 readout_aspect,
                 encoded_video_frames: 0,
                 frames_composed: 0,
-                stabilizer_flushed_frames: 0,
+                stop_tail_timeouts: 0,
                 stabilizer_degraded_frames: 0,
                 cpu_video_frame_copies: 0,
                 leaked_leases_delta: 0,
@@ -516,13 +524,13 @@ impl VideoStabRun {
                     crate::video_recording::VideoStopOutcome::SavedWithReason { saved, .. } => (Some(saved), None),
                     crate::video_recording::VideoStopOutcome::Failed(why) => (None, Some(format!("{why:?}"))),
                 };
-                let (after_composed, after_flushed, after_degraded, stab_still_active) =
+                let (after_composed, after_tail_timeouts, after_degraded, stab_still_active) =
                     match context.gpu.render.observe() {
                         RenderObservation::Live { status, .. } => {
                             status.backend.viewfinder.as_ref().map_or((0, 0, 0, false), |vf| {
                                 (
                                     vf.video_probe.frames_composed,
-                                    vf.video_probe.stabilizer_flushed_frames,
+                                    vf.video_probe.stop_tail_timeouts,
                                     vf.video_probe.stabilizer_degraded_frames,
                                     vf.video_probe.stabilization_active,
                                 )
@@ -531,7 +539,8 @@ impl VideoStabRun {
                         RenderObservation::Unavailable { .. } => (0, 0, 0, false),
                     };
                 let frames_composed = after_composed.saturating_sub(self.baseline.composed);
-                let flushed = after_flushed;
+                // D1: хвост look-ahead дописывают следующие кадры камеры; таймаут хвоста = недописанный файл.
+                let tail_timeouts = after_tail_timeouts.saturating_sub(self.baseline.stop_tail_timeouts);
                 let degraded = after_degraded;
                 let leaked_delta = context
                     .camera
@@ -558,8 +567,11 @@ impl VideoStabRun {
                         self.report.violations.push(msg.clone());
                         entry_err = Some(msg);
                     }
-                    if job.profile.stabilization != StabilizationMode::Off && flushed == 0 {
-                        let msg = format!("{}: ожидался flush хвоста look-ahead при Detach (flushed=0)", job.label);
+                    if tail_timeouts > 0 {
+                        let msg = format!(
+                            "{}: хвост записи не дописан до границы стопа ({tail_timeouts})",
+                            job.label
+                        );
                         self.report.violations.push(msg.clone());
                         entry_err = Some(msg);
                     }
@@ -583,7 +595,7 @@ impl VideoStabRun {
                         readout_aspect: self.baseline.readout_aspect,
                         encoded_video_frames: saved.telemetry.encoded_video_frames,
                         frames_composed,
-                        stabilizer_flushed_frames: flushed,
+                        stop_tail_timeouts: tail_timeouts,
                         stabilizer_degraded_frames: degraded,
                         cpu_video_frame_copies: saved.telemetry.cpu_video_frame_copies,
                         leaked_leases_delta: leaked_delta,
@@ -603,7 +615,7 @@ impl VideoStabRun {
                         readout_aspect: self.baseline.readout_aspect,
                         encoded_video_frames: 0,
                         frames_composed,
-                        stabilizer_flushed_frames: flushed,
+                        stop_tail_timeouts: tail_timeouts,
                         stabilizer_degraded_frames: degraded,
                         cpu_video_frame_copies: 0,
                         leaked_leases_delta: leaked_delta,
@@ -662,10 +674,8 @@ fn start_vf_4x3_60(
     base_step: &ResolvedStep,
     timing: SessionTiming,
 ) -> Result<ViewfinderSession, String> {
-    let _ = context
-        .camera
-        .raw_stream()
-        .set_video_look_ahead_frames(DEFAULT_STABILIZATION_LOOK_AHEAD_FRAMES as u32);
+    // Запас пула — под самый глубокий режим при бюджетах запуска на частоте этого потока (60 к/с), а не потолок.
+    reserve_scenario_pool(context, video_contract::VideoFps::Fps60);
     let mut step = base_step.clone();
     let rate = TargetFrameRate::new(60).map_err(|err| err.to_string())?;
     step.mode = StreamMode {

@@ -277,6 +277,19 @@ impl StorageImage {
         );
     }
 
+    /// Картинку, из которой только что копировали ([`Self::record_copy_to`]), возвращает на чтение стадии `reader`
+    /// (раскладка `SHADER_READ_ONLY_OPTIMAL`): владелец, который публикует её читателям, не меняет своего слежения
+    /// за прошлым использованием из-за постороннего копирования.
+    pub fn record_transfer_read_to_sampled_read(&self, command_buffer: vk::CommandBuffer, reader: ConsumerStage) {
+        record_image_barrier(
+            self.context.device(),
+            command_buffer,
+            self.image.handle(),
+            StorageImagePreviousUse::TransferRead.source_scope(),
+            sampled_read(reader),
+        );
+    }
+
     /// То же для фрагментного шейдера (компоновщик видоискателя на экран).
     pub fn record_compute_write_to_fragment_read(&self, command_buffer: vk::CommandBuffer) {
         self.record_compute_write_to_sampled_read(command_buffer, ConsumerStage::Fragment);

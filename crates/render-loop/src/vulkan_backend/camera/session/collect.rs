@@ -17,14 +17,23 @@ const MAX_PENDING_GPU_TIMINGS: usize = 64;
 
 impl CameraSession {
     /// Итоги слота после его fence: время GPU и статистика AWB (публикуется с кадром, который её дал).
-    pub(super) fn collect_slot(&mut self, pipelines: &mut CameraPipelines, slot: usize, ui: &mut UiOverlayState) {
+    /// `ui` — состояние UI слота показа (`None` у слота шага видео: UI там не пишется).
+    pub(super) fn collect_slot(
+        &mut self,
+        pipelines: &mut CameraPipelines,
+        slot: usize,
+        ui: Option<&mut UiOverlayState>,
+    ) {
         self.dual_cam.collect_slot(slot);
         let collected = pipelines.collect_slot(slot, self.viewfinder.denoise_mut());
         self.viewfinder
             .video_probe_mut()
             .note_chain_telemetry(pipelines.video_chain_telemetry());
+        let display_roll = pipelines.display_roll_stats();
+        self.viewfinder
+            .video_probe_mut()
+            .note_display_roll(display_roll.last_applied(), display_roll.skipped_dual_cam());
         self.bench.collect_slot(slot, self.viewfinder.headroom_mut());
-        self.video_probe.collect_slot(slot);
         let slot_frame = self.slot_frames.get_mut(slot).and_then(Option::take);
         match collected.isp {
             Ok(report) => {
@@ -61,7 +70,9 @@ impl CameraSession {
         match collected.frame {
             Ok(frame_time) => {
                 self.viewfinder.note_frame_time(&frame_time);
-                ui.note_frame_time(&frame_time);
+                if let Some(ui) = ui {
+                    ui.note_frame_time(&frame_time);
+                }
                 if let (Some(frame_index), TimestampCollect::Ready(spans)) = (slot_frame_index, &frame_time) {
                     self.push_gpu_timing(FrameGpuTiming {
                         frame_index,

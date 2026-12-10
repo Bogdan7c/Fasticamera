@@ -8,7 +8,9 @@
 pub mod coordinator;
 pub mod mov_muxer;
 pub mod ports;
+pub mod sample_clock;
 pub mod storage;
+pub mod storage_preflight;
 pub mod timeline;
 
 pub use coordinator::{
@@ -25,8 +27,13 @@ pub use ports::{
     LifecycleGuardPort, StoragePortError, VideoContainerSink, VideoEncoderPort, VideoEncoderPortError,
     VideoSessionOpenRequest,
 };
+pub use sample_clock::VideoSampleClock;
 pub use storage::{
     RecordingSpaceBudget, ResolvedStorageTarget, SeekableFdWriter, StartRejected, StorageIoFailureKind,
     StoragePreflightReport, StorageTargetResolver, audio_bitrate_bps_for, classify_io_error,
+};
+pub use storage_preflight::{
+    StorageGrant, StoragePreflightSnapshot, StorageRefusal, StorageVerdict, evaluate_known_free_space,
+    evaluate_storage, space_budget_for,
 };
 pub use timeline::{PauseTimeline, TimelineError, TimestampMapping};

@@ -1,16 +1,15 @@
 //! Детерминированный резолвер политик совместимости видеорежима.
 //!
 //! Единый источник правил: что происходит при выборе `H.264 × HDR/LOG`, переключении
-//! на фронталку на `50/60 fps`, ограничении `Dual-Cam` до `4K30` и `1080p60` (как iPhone),
-//! `Horizon` на `4K` против `1080p`, пресете `Соцсети` и потолках устройства.
+//! на фронталку на `50/60 fps`, ограничении `Dual-Cam` до `24/30 fps` при любом разрешении
+//! (решение владельца 09.12.2026, правило FPS — в [`crate::clamp_camera_fps`]), `Horizon` на `4K`
+//! против `1080p`, пресете `Соцсети` и потолках устройства.
 
 use serde::{Deserialize, Serialize};
 
 use crate::audio::{AudioFormat, AudioPipelineMode};
-use crate::bitrate::{
-    BitratePreset, VideoBitrateKbps, VideoDeviceLimits, high_target_kbps, social_1080p_sdr_kbps, standard_target_kbps,
-    youtube_target_kbps,
-};
+use crate::bitrate::{BitrateLimitOutcome, BitratePreset, VideoBitrateKbps, VideoDeviceLimits, plan_bitrate};
+use crate::camera_fps::clamp_camera_fps;
 use crate::dual_cam::DualCamToggle;
 use crate::format::{SlowMoBehavior, VideoCodec, VideoColorProfile, VideoFps, VideoResolution, ViewAssistMode};
 use crate::stabilization::{HorizonBehavior, StabilizationMode};
@@ -130,7 +129,8 @@ pub struct ResolvedVideoProfile {
     pub output_fps: VideoFps,
     /// Частота и размер фронтальной камеры в режиме `Dual-Cam` (`None` в одиночной съёмке).
     pub dual_cam: DualCamToggle,
-    /// Частота кадров фронталки в `Dual-Cam` (`30 fps`, решение владельца: `Dual-Cam` до `4K30` и `1080p60`).
+    /// Частота кадров фронталки в `Dual-Cam`: равна `capture_fps` (`24` или `30`) — обе камеры пишут на одной
+    /// частоте, кадры идут парами (решение владельца 09.12.2026).
     pub front_pip_fps: Option<VideoFps>,
     /// Подтверждённый размер фронтальной камеры в `Dual-Cam` (`2304×1728` на `CPH2447`).
     pub front_pip_dimensions: Option<(u32, u32)>,
@@ -222,7 +222,7 @@ pub fn resolve_video_profile(request: &VideoProfileRequest, limits: &VideoDevice
     let (dual_cam, front_pip_fps, front_pip_dimensions) = match request.camera {
         VideoCameraRole::DualCamRearPlusFront => (
             DualCamToggle::On,
-            Some(limits.front_max_fps),
+            Some(capture_fps),
             Some((limits.front_dual_cam_width, limits.front_dual_cam_height)),
         ),
         VideoCameraRole::MainRear | VideoCameraRole::UltraWideRear | VideoCameraRole::Front => {
@@ -272,75 +272,26 @@ fn resolve_fps_and_slowmo(
                 );
             }
             adjustments.push(ProfileAdjustment::SlowMoUnavailableOnCamera);
-            let fallback_fps = clamp_camera_fps(request.camera, request.resolution, request.fps, limits, adjustments);
+            let fallback_fps = clamp_fps_with_adjustment(request.camera, request.fps, limits, adjustments);
             (fallback_fps, fallback_fps, true)
         }
         VideoCaptureKind::Standard => {
-            let effective_fps = clamp_camera_fps(request.camera, request.resolution, request.fps, limits, adjustments);
+            let effective_fps = clamp_fps_with_adjustment(request.camera, request.fps, limits, adjustments);
             (effective_fps, effective_fps, true)
         }
     }
 }
 
-fn clamp_camera_fps(
+/// Применяет общее правило потолка FPS камеры и записывает честную корректировку, если частота снижена.
+fn clamp_fps_with_adjustment(
     camera: VideoCameraRole,
-    resolution: VideoResolution,
     requested: VideoFps,
     limits: &VideoDeviceLimits,
     adjustments: &mut Vec<ProfileAdjustment>,
 ) -> VideoFps {
-    match camera {
-        VideoCameraRole::Front => {
-            if requested > limits.front_max_fps {
-                adjustments.push(ProfileAdjustment::FpsLimitedByCamera {
-                    requested,
-                    effective: limits.front_max_fps,
-                });
-                limits.front_max_fps
-            } else {
-                requested
-            }
-        }
-        // В Dual-Cam по решению владельца (09.12.2026) сохраняем полный шумодав `FusedDenoiser`,
-        // поэтому режим ограничен до `4K30` и `1080p60`/`720p60` (как на iPhone); фронталка обновляется на `30 fps`.
-        VideoCameraRole::DualCamRearPlusFront => {
-            let max_fps = match resolution {
-                VideoResolution::Uhd4K => VideoFps::Fps30,
-                VideoResolution::P1080 | VideoResolution::P720 => VideoFps::Fps60,
-            };
-            if requested > max_fps {
-                adjustments.push(ProfileAdjustment::FpsLimitedByCamera {
-                    requested,
-                    effective: max_fps,
-                });
-                max_fps
-            } else {
-                requested
-            }
-        }
-        VideoCameraRole::MainRear => {
-            if requested == VideoFps::Fps120 && !limits.main_supports_120fps_raw {
-                adjustments.push(ProfileAdjustment::FpsLimitedByCamera {
-                    requested,
-                    effective: VideoFps::Fps60,
-                });
-                VideoFps::Fps60
-            } else {
-                requested
-            }
-        }
-        VideoCameraRole::UltraWideRear => {
-            if requested == VideoFps::Fps120 && !limits.ultrawide_supports_120fps_raw {
-                adjustments.push(ProfileAdjustment::FpsLimitedByCamera {
-                    requested,
-                    effective: VideoFps::Fps60,
-                });
-                VideoFps::Fps60
-            } else {
-                requested
-            }
-        }
-    }
+    let clamp = clamp_camera_fps(camera, requested, limits);
+    adjustments.extend(clamp.adjustment());
+    clamp.effective()
 }
 
 const fn resolve_horizon_behavior(stabilization: StabilizationMode, resolution: VideoResolution) -> HorizonBehavior {
@@ -362,32 +313,14 @@ fn resolve_bitrate(
     limits: &VideoDeviceLimits,
     adjustments: &mut Vec<ProfileAdjustment>,
 ) -> (BitratePreset, VideoBitrateKbps) {
-    // Пресет «Соцсети» действует строго на 1080p SDR8; на всех остальных режимах — тихий откат на Standard.
-    let effective_preset = match requested_preset {
-        BitratePreset::Social if resolution == VideoResolution::P1080 && color == VideoColorProfile::Sdr8Rec709 => {
-            BitratePreset::Social
-        }
-        BitratePreset::Social => BitratePreset::Standard,
-        other => other,
-    };
-
-    let device_cap = limits.safe_max_bitrate_kbps(resolution, output_fps, codec, color);
-    let desired_kbps = match effective_preset {
-        BitratePreset::Social => social_1080p_sdr_kbps(output_fps),
-        BitratePreset::YouTube => youtube_target_kbps(resolution, output_fps, color),
-        BitratePreset::Standard => standard_target_kbps(resolution, output_fps, color),
-        BitratePreset::High => high_target_kbps(resolution, output_fps, color),
-        BitratePreset::Maximum => device_cap,
-        BitratePreset::ManualMbps(manual) => manual.to_kbps(),
-    };
-
-    if desired_kbps > device_cap {
+    // Откат «Соцсетей» на Standard намеренно не попадает в `adjustments` (`VD8`: без назойливых предупреждений);
+    // экран узнаёт о нём через `explain_video_profile`.
+    let plan = plan_bitrate(requested_preset, resolution, output_fps, codec, color, limits);
+    if plan.limit_outcome() == BitrateLimitOutcome::ClampedToDeviceLimit {
         adjustments.push(ProfileAdjustment::BitrateClampedToDeviceLimit {
-            requested_kbps: desired_kbps,
-            clamped_kbps: device_cap,
+            requested_kbps: plan.desired_kbps,
+            clamped_kbps: plan.device_cap_kbps,
         });
-        (effective_preset, device_cap)
-    } else {
-        (effective_preset, desired_kbps)
     }
+    (plan.effective_preset, plan.applied_kbps())
 }

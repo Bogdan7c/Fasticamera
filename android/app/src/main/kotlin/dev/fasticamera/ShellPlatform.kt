@@ -86,13 +86,45 @@ class ShellPlatform(private val activity: Activity, private val promptView: Oper
     fun stopVideoForegroundService() =
         VideoRecordingForegroundService.stop(activity.applicationContext)
 
-    fun requestSafDirectoryTree(id: Long, initialTreeUri: String?) =
-        onMainThread(COMMAND_REQUEST_SAF_TREE) {
-            safStorage.openDirectoryPicker(activity, id, initialTreeUri)
-        }
+    /**
+     * Rust: `PlatformCall::RequestSafDirectoryTree` (условия приёма — `SafPickAcceptance`). JNI-сигнатура
+     * `(JLjava/lang/String;Z)V`. Права прочих каталогов здесь больше не отпускаются: это решает Rust, по одному
+     * каталогу, через [releaseSafGrant].
+     */
+    fun requestSafDirectoryTree(
+        id: Long,
+        initialTreeUri: String?,
+        expectRemovableUsb: Boolean,
+    ) = onMainThread(COMMAND_REQUEST_SAF_TREE) {
+        safStorage.openDirectoryPicker(
+            activity,
+            id,
+            initialTreeUri,
+            expectRemovableUsb = expectRemovableUsb,
+        )
+    }
+
+    /**
+     * Rust: отпустить постоянное право РОВНО этого каталога (он перестал быть местом записи, отклонён или его никто
+     * не принял). JNI-сигнатура `(Ljava/lang/String;)V`. Работа идёт на рабочем потоке SAF (не пересекается с
+     * взятием права) и не блокирует вызывающего; сбой уходит в Rust как отказ команды [COMMAND_RELEASE_SAF_GRANT]
+     * (`PlatformCommandFailed`), а не глотается.
+     */
+    fun releaseSafGrant(treeUri: String) = safStorage.releasePersistedGrant(treeUri) { error ->
+        ShellBridge.nativePlatformCommandFailed(COMMAND_RELEASE_SAF_GRANT, error.toString())
+    }
 
     fun onSafDirectoryPickerResult(resultCode: Int, data: Intent?) =
         safStorage.handleActivityResult(resultCode, data)
+
+    /** `MainActivity.onPause`: Activity ушла (возможно, под системный пикер папки). Главный поток. */
+    fun noteActivityPausedForSafPicker() = safStorage.noteActivityPaused()
+
+    /**
+     * `MainActivity.onResume`: пикер папки, ответ которого так и не пришёл, закрывается итогом «недоступно» с его
+     * настоящим номером запроса (см. [SafStorageBridge.abandonPickerIfStillWaiting]). Главный поток.
+     */
+    fun abandonSafPickerIfStillWaiting() = safStorage.abandonPickerIfStillWaiting()
 
     /**
      * Показывает диалог ввода текста; ответ уходит в Rust сам (`ShellBridge.nativeTextInputResult`), включая сбой
@@ -221,6 +253,7 @@ class ShellPlatform(private val activity: Activity, private val promptView: Oper
         const val COMMAND_START_VIDEO_FGS = 12
         const val COMMAND_STOP_VIDEO_FGS = 13
         const val COMMAND_REQUEST_SAF_TREE = 14
+        const val COMMAND_RELEASE_SAF_GRANT = 15
 
         /** Версия раскладки `readBatterySnapshot` — контракт с `BATTERY_SNAPSHOT_LAYOUT_VERSION` в Rust. */
         const val BATTERY_SNAPSHOT_LAYOUT_VERSION = 1L

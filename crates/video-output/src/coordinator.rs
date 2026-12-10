@@ -19,7 +19,8 @@ use crate::ports::{
     ActiveVideoEncoder, AudioGuardMode, ClockPort, EncoderHealth, EncoderPauseState, LifecycleGuardPort,
     StoragePortError, VideoEncoderPort, VideoEncoderPortError, VideoSessionOpenRequest,
 };
-use crate::storage::{RecordingSpaceBudget, StartRejected, StorageTargetResolver, audio_bitrate_bps_for};
+use crate::storage::{RecordingSpaceBudget, StartRejected};
+use crate::storage_preflight::{StoragePreflightSnapshot, StorageRefusal, evaluate_storage};
 use crate::timeline::{PauseTimeline, TimelineError};
 
 const SPACE_POLL_INTERVAL_NS: i64 = 1_000_000_000;
@@ -260,6 +261,26 @@ impl VideoRecordingCoordinator {
         )
     }
 
+    /// Немутирующая фоновая проверка носителя и свободного места (только показ, без смены фазы).
+    ///
+    /// Решение то же, что у [`Self::preflight_start`] ([`evaluate_storage`]); фаза координатора не меняется.
+    pub fn preflight_storage_readonly(
+        &self,
+        profile: &ResolvedVideoProfile,
+        destination: &StorageDestination,
+        warning_threshold: LowSpaceWarningThreshold,
+        audio_config: &video_contract::AudioRecordingConfig,
+    ) -> StoragePreflightSnapshot {
+        let evaluation = evaluate_storage(
+            self.encoder_port.as_ref(),
+            profile,
+            destination,
+            warning_threshold,
+            audio_config,
+        );
+        StoragePreflightSnapshot::from_evaluation(destination, evaluation)
+    }
+
     /// Проверяет носитель, разрешение SAF/USB OTG и резерв места (`A1`/`VD15`) до звука старта и открытия кодера.
     ///
     /// При отказе переводит координатор в `Failed` с точной причиной; при успехе оставляет фазу `Idle`.
@@ -273,53 +294,30 @@ impl VideoRecordingCoordinator {
         if !matches!(self.phase, CoordinatorPhase::Idle) {
             return Err(CoordinatorError::NotIdle);
         }
-
-        // Инвариант VD15 + A1: префлайт доступности носителя и проверка резерва ДО звука старта и кодера/камеры.
-        let report = match self.encoder_port.preflight_storage(destination) {
-            Ok(report) => report,
-            Err(StoragePortError::UsbDisconnected) => {
-                self.phase = CoordinatorPhase::Failed(VideoStopReason::UsbOtgDisconnected);
-                return Err(CoordinatorError::Storage(StoragePortError::UsbDisconnected));
-            }
-            Err(StoragePortError::CustomFolderUnavailable { reason }) => {
-                self.phase = CoordinatorPhase::Failed(VideoStopReason::EncoderOrMuxerError { detail: reason.clone() });
-                return Err(CoordinatorError::StartRejected(
-                    StartRejected::CustomFolderUnavailable { reason },
-                ));
-            }
-            Err(err) => {
-                self.phase = CoordinatorPhase::Failed(VideoStopReason::EncoderOrMuxerError {
-                    detail: err.to_string(),
-                });
-                return Err(CoordinatorError::Storage(err));
-            }
-        };
-        if let Err(rejected) = StorageTargetResolver::resolve(destination, Some(&report)) {
-            let reason = match &rejected {
-                StartRejected::ExternalStorageUnavailable { .. } => VideoStopReason::UsbOtgDisconnected,
-                other => VideoStopReason::EncoderOrMuxerError {
-                    detail: other.to_string(),
-                },
-            };
-            self.phase = CoordinatorPhase::Failed(reason);
-            return Err(CoordinatorError::StartRejected(rejected));
-        }
-
-        let audio_bitrate_bps = audio_bitrate_bps_for(profile.records_audio, audio_config);
-        let budget = RecordingSpaceBudget::new(
-            report.free_bytes,
-            u64::from(profile.bitrate_kbps.as_bps()),
-            audio_bitrate_bps,
+        // Инвариант VD15 + A1: тот же вердикт, что у фоновой проверки, ДО звука старта и кодера/камеры.
+        let evaluation = evaluate_storage(
+            self.encoder_port.as_ref(),
+            profile,
+            destination,
             warning_threshold,
+            audio_config,
         );
-        let estimate = budget.current_estimate();
-        self.warning_threshold = warning_threshold;
-        self.space_status = estimate.status;
-        if estimate.status == SpaceStatus::BelowHardStop {
-            self.phase = CoordinatorPhase::Failed(VideoStopReason::StorageFullHardStop);
-            return Err(CoordinatorError::InsufficientStorageSpace);
+        match evaluation {
+            Ok(grant) => {
+                self.warning_threshold = warning_threshold;
+                self.space_status = grant.budget.current_estimate().status;
+                Ok(grant.budget)
+            }
+            Err(refusal) => {
+                let (reason, error) = commit_failure_for(refusal);
+                if matches!(error, CoordinatorError::InsufficientStorageSpace) {
+                    self.warning_threshold = warning_threshold;
+                    self.space_status = SpaceStatus::BelowHardStop;
+                }
+                self.phase = CoordinatorPhase::Failed(reason);
+                Err(error)
+            }
         }
-        Ok(budget)
     }
 
     /// Открывает охранник живучести и кодер после успешного [`Self::preflight_start`].
@@ -455,9 +453,9 @@ impl VideoRecordingCoordinator {
         self.telemetry.cpu_video_frame_copies = cpu_video_frame_copies;
     }
 
-    /// Фиксирует число синтетических кадров дотягивания фронтальной `30 fps` до `50/60 fps` (`A1`).
-    pub fn note_front_upsampled_frames(&mut self, front_upsampled_frames: u64) {
-        self.telemetry.front_upsampled_frames = front_upsampled_frames;
+    /// Фиксирует число дублей кадров фронтальной камеры в файле `50/60 fps` (D1: каждый кадр дважды).
+    pub fn note_front_doubled_frames(&mut self, front_doubled_frames: u64) {
+        self.telemetry.front_doubled_frames = front_doubled_frames;
     }
 
     /// Периодический опрос здоровья кодера, свободного места и теплового статуса (`VD2`).
@@ -593,5 +591,35 @@ impl Drop for VideoRecordingCoordinator {
             encoder.abort();
         }
         self.release_guard_if_active();
+    }
+}
+
+/// Как отказ проверки носителя фиксируется при настоящем старте: причина фазы `Failed` и ошибка команды.
+///
+/// Соответствие прежнее (сценарии и тесты опираются на него): USB → `UsbOtgDisconnected`, папка →
+/// `StartRejected::CustomFolderUnavailable`, порог автостопа → `InsufficientStorageSpace`.
+fn commit_failure_for(refusal: StorageRefusal) -> (VideoStopReason, CoordinatorError) {
+    match refusal {
+        StorageRefusal::UsbDriveUnavailable { .. } => (
+            VideoStopReason::UsbOtgDisconnected,
+            CoordinatorError::Storage(StoragePortError::UsbDisconnected),
+        ),
+        StorageRefusal::FolderUnavailable { reason } => (
+            VideoStopReason::EncoderOrMuxerError { detail: reason.clone() },
+            CoordinatorError::StartRejected(StartRejected::CustomFolderUnavailable { reason }),
+        ),
+        StorageRefusal::BelowHardStop { .. } => (
+            VideoStopReason::StorageFullHardStop,
+            CoordinatorError::InsufficientStorageSpace,
+        ),
+        StorageRefusal::CheckFailed { reason } => {
+            let error = StoragePortError::Unavailable { reason };
+            (
+                VideoStopReason::EncoderOrMuxerError {
+                    detail: error.to_string(),
+                },
+                CoordinatorError::Storage(error),
+            )
+        }
     }
 }

@@ -103,6 +103,7 @@ impl CameraEngine {
             }
             CameraCommand::SetExposurePause { pause } => self.decide_set_exposure_pause(*pause),
             CameraCommand::SetVideoAutoLowLightFps { setting } => self.decide_set_video_auto_low_light_fps(*setting),
+            CameraCommand::SetVideoMotionShutterCap { cap } => self.decide_set_video_motion_shutter_cap(*cap),
             CameraCommand::SetVideoTorchMode { mode } => self.decide_set_video_torch_mode(*mode),
             CameraCommand::SetVideoRecordingActivity { activity } => {
                 self.decide_set_video_recording_activity(*activity)
@@ -133,6 +134,7 @@ impl CameraEngine {
             | CameraCommand::SetPhotoAutoMaxShutter { .. }
             | CameraCommand::SetExposurePause { .. }
             | CameraCommand::SetVideoAutoLowLightFps { .. }
+            | CameraCommand::SetVideoMotionShutterCap { .. }
             | CameraCommand::SetVideoTorchMode { .. }
             | CameraCommand::SetVideoRecordingActivity { .. }
             | CameraCommand::SetOpticalStabilization { .. }
@@ -314,6 +316,7 @@ impl CameraEngine {
             CameraCommand::SetPhotoAutoMaxShutter { .. } => self.apply_photo_auto_max_shutter(now),
             CameraCommand::SetExposurePause { .. } => self.apply_exposure_pause(now),
             CameraCommand::SetVideoAutoLowLightFps { .. } => self.apply_video_auto_low_light_fps(now),
+            CameraCommand::SetVideoMotionShutterCap { .. } => self.apply_video_motion_shutter_cap(now),
             CameraCommand::SetVideoTorchMode { .. } | CameraCommand::SetOpticalStabilization { .. } => {
                 self.reconcile(now)
             }

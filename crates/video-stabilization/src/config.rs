@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use video_contract::{HorizonBehavior, StabilizationMode, StabilizationSettings};
 
+use crate::latency_budget::{LookAheadWindow, StabilizationLatencyBudgets};
+
 /// Минимальный и максимальный размеры узлов сетки варпа по одной оси.
 pub const MIN_GRID_NODES: usize = 2;
 /// Верхний предел узлов сетки варпа (`17×17` по умолчанию; `65×65` — с запасом под калибровку).
@@ -178,6 +180,17 @@ impl VideoOrientationHint {
         }
     }
 
+    /// Поворот ролика для зрителя по часовой стрелке, радианы (`0`, `π/2`, `π`, `3π/2`).
+    #[must_use]
+    pub const fn clockwise_rad(self) -> f64 {
+        match self {
+            Self::Landscape0 => 0.0,
+            Self::Portrait90 => std::f64::consts::FRAC_PI_2,
+            Self::ReverseLandscape180 => std::f64::consts::PI,
+            Self::ReversePortrait270 => 3.0 * std::f64::consts::FRAC_PI_2,
+        }
+    }
+
     /// Единичный вектор «вверх для зрителя» в осях сырого буфера камеры (`+x` вправо, `+y` вниз).
     #[must_use]
     pub const fn target_up_in_buffer(self) -> [f64; 2] {
@@ -294,6 +307,7 @@ pub struct StabilizerConfig {
     settings: StabilizationSettings,
     horizon_behavior: HorizonBehavior,
     look_ahead_frames: usize,
+    latency_budgets: StabilizationLatencyBudgets,
     max_gyro_gap: Duration,
     grid: GridDimensions,
     ois_mode: OisCompensationMode,
@@ -313,8 +327,13 @@ pub struct StabilizerConfigSpec {
     pub settings: StabilizationSettings,
     /// Политика удержания горизонта для текущего разрешения (`Disabled / Leveling / Full360Lock`).
     pub horizon_behavior: HorizonBehavior,
-    /// Глубина скользящего окна `look-ahead` при активном стабе (`4..=6` кадров по `VD9`, по ум. `5`).
+    /// Сколько кадров будущего разрешено держать в очереди `look-ahead` (жёсткий потолок от пула кадров).
+    /// Боевое значение даёт [`crate::look_ahead_frames`] по режиму, частоте кадров и тем же
+    /// `latency_budgets`; планировщик дополнительно отпускает кадр раньше, если бюджет по времени уже набран.
     pub look_ahead_frames: usize,
+    /// Бюджеты задержки `look-ahead` по режимам: задают и момент выдачи кадра, и ширину окна сглаживания.
+    /// Приходят из конфигурации запуска; обязаны совпадать с теми, по которым посчитан `look_ahead_frames`.
+    pub latency_budgets: StabilizationLatencyBudgets,
     /// Максимально допустимая дыра между показаниями 400 Гц гироскопа (по ум. `20 мс`).
     pub max_gyro_gap: Duration,
     /// Размеры сетки варпа (по ум. `17×17`).
@@ -341,6 +360,7 @@ impl Default for StabilizerConfigSpec {
             settings: StabilizationSettings::default(),
             horizon_behavior: HorizonBehavior::Disabled,
             look_ahead_frames: 5,
+            latency_budgets: StabilizationLatencyBudgets::DEFAULT,
             max_gyro_gap: Duration::from_millis(20),
             grid: GridDimensions::default(),
             ois_mode: OisCompensationMode::PureGyro,
@@ -374,6 +394,7 @@ impl Default for StabilizerConfig {
             settings: StabilizationSettings::default(),
             horizon_behavior: HorizonBehavior::Disabled,
             look_ahead_frames: 5,
+            latency_budgets: StabilizationLatencyBudgets::DEFAULT,
             max_gyro_gap: Duration::from_millis(20),
             grid: GridDimensions::default(),
             ois_mode: OisCompensationMode::PureGyro,
@@ -442,6 +463,7 @@ impl StabilizerConfig {
             settings: spec.settings,
             horizon_behavior: spec.horizon_behavior,
             look_ahead_frames: spec.look_ahead_frames,
+            latency_budgets: spec.latency_budgets,
             max_gyro_gap: spec.max_gyro_gap,
             grid: spec.grid,
             ois_mode: spec.ois_mode,
@@ -460,6 +482,7 @@ impl StabilizerConfig {
             settings: self.settings,
             horizon_behavior: self.horizon_behavior,
             look_ahead_frames: self.look_ahead_frames,
+            latency_budgets: self.latency_budgets,
             max_gyro_gap: self.max_gyro_gap,
             grid: self.grid,
             ois_mode: self.ois_mode,
@@ -489,6 +512,19 @@ impl StabilizerConfig {
             StabilizationMode::Standard | StabilizationMode::Action | StabilizationMode::Horizon => {
                 self.look_ahead_frames
             }
+        }
+    }
+
+    /// Бюджеты задержки `look-ahead` по режимам.
+    pub const fn latency_budgets(&self) -> StabilizationLatencyBudgets {
+        self.latency_budgets
+    }
+
+    /// Очередь `look-ahead` активного режима: потолок в кадрах и бюджет времени (при `Off` — без очереди).
+    pub const fn look_ahead_window(&self) -> LookAheadWindow {
+        LookAheadWindow {
+            max_frames: self.effective_look_ahead(),
+            time_budget: self.latency_budgets.for_mode(self.settings.mode),
         }
     }
 

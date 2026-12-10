@@ -12,6 +12,7 @@ use crate::preserve::PreserveSettings;
 use crate::recorder::RecorderSettings;
 use crate::timer::TimerSlots;
 use crate::video::VideoSettings;
+use crate::video_quick::VideoQuickDefaults;
 use crate::white::WhiteSettings;
 
 /// Настройки пользователя: то, что он выбрал сам. Состояние камеры (последняя белая, режим
@@ -41,6 +42,8 @@ pub struct AppSettings {
     pub recorder: RecorderSettings,
     /// Шумодав видоискателя (DN102–DN104).
     pub denoise: DenoiseSettings,
-    /// Видеорежим (план `video`, сессия 01).
+    /// Видеорежим (план `video`, сессия 01): действующие значения, включая живой быстрый выбор экрана.
     pub video: VideoSettings,
+    /// Умолчания быстрых видео-переключателей из `Settings → Video` (решение 09.12.2026, пункт A).
+    pub video_defaults: VideoQuickDefaults,
 }

@@ -70,8 +70,7 @@ impl CameraSession {
         // Считаются приборы только пока их есть кому показывать: рисовальщик ISP (мозаика приборов не знает) и
         // установленный источник UI — то же состояние, что решает рисование UI (`ui.state.is_active()` ниже).
         pipelines.set_scope_demand(self.settings.effective_scope_demand(ui.state.source_presence()));
-        self.video_probe
-            .sync_stabilizer_gyro_ring(pipelines.denoise_gyro_ring());
+        self.video_path.sync_stabilizer_gyro_ring(pipelines.denoise_gyro_ring());
         let show = transition.map_or(ShowFrameAs::Live, TransitionFrame::show);
         // Возврат прежнего кадра мозаики — в сабмите, который его заменяет или убирает с экрана.
         let release_displayed = match plan.release_displayed {
@@ -177,7 +176,8 @@ impl CameraSession {
                         mirror: transition
                             .and_then(|transition| transition.picture)
                             .map_or(Default::default(), |picture| mirror_of(picture.mirror)),
-                        warp_grid: self.video_probe.current_frame_warp(),
+                        warp_grid: self.video_path.current_frame_warp(),
+                        horizon: self.video_path.current_frame_horizon(),
                     },
                     bench_recorder
                         .as_mut()

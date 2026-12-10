@@ -364,7 +364,7 @@ fn stray_temp_file_does_not_hide_valid_settings_and_is_replaced_by_next_save() {
     let dir = TempDir::new("stray-tmp");
     fs::write(
         dir.path().join(FILE_NAME),
-        br#"{"schema_version":2,"settings":{"aids":{"level":"on"}},"imported":{"legacy_white":true}}"#,
+        br#"{"schema_version":3,"settings":{"aids":{"level":"on"}},"imported":{"legacy_white":true}}"#,
     )
     .expect("запись");
     // Остаток прерванной записи: мусор рядом с настоящим файлом.
@@ -725,3 +725,4 @@ fn invalid_config_is_rejected_with_field_name() {
 
 mod denoise_tests;
 mod video;
+mod video_quick;

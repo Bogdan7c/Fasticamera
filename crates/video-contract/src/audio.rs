@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::range::{Clamped, clamp_to_range};
+
 /// Минимальное усиление DSP в дБ.
 pub const MIN_AUDIO_GAIN_DB: i8 = -24;
 /// Максимальное усиление DSP в дБ.
@@ -107,6 +109,64 @@ impl Default for AudioFormat {
     }
 }
 
+impl AudioFormat {
+    /// Вид формата без параметра качества.
+    pub const fn kind(self) -> AudioFormatKind {
+        match self {
+            Self::Aac { .. } => AudioFormatKind::Aac,
+            Self::WavLpcm { .. } => AudioFormatKind::WavLpcm,
+        }
+    }
+}
+
+/// Вид звукового формата без качества: выбор строки `AAC / WAV` в настройках.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioFormatKind {
+    /// Сжатый AAC-LC.
+    Aac,
+    /// Несжатый WAV/LPCM.
+    WavLpcm,
+}
+
+impl AudioFormatKind {
+    /// Все виды в порядке показа.
+    pub const ALL: [Self; 2] = [Self::Aac, Self::WavLpcm];
+}
+
+/// Качество, выбранное для КАЖДОГО звукового формата отдельно.
+///
+/// Переключение `WAV → AAC → WAV` не должно сбрасывать разрядность WAV (и битрейт AAC при
+/// обратном переходе): у каждого формата своё запомненное качество, активный формат берёт своё.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct AudioQualityPreferences {
+    /// Битрейт, который получит AAC.
+    pub aac_bitrate: AacBitrateKbps,
+    /// Разрядность, которую получит WAV.
+    pub wav_depth: PcmBitDepth,
+}
+
+impl AudioQualityPreferences {
+    /// Полный формат для выбранного вида с его запомненным качеством.
+    pub const fn format_of(self, kind: AudioFormatKind) -> AudioFormat {
+        match kind {
+            AudioFormatKind::Aac => AudioFormat::Aac {
+                bitrate_kbps: self.aac_bitrate,
+            },
+            AudioFormatKind::WavLpcm => AudioFormat::WavLpcm { bits: self.wav_depth },
+        }
+    }
+
+    /// Запоминает качество из действующего формата (качество другого формата не трогает).
+    pub const fn remember(&mut self, format: AudioFormat) {
+        match format {
+            AudioFormat::Aac { bitrate_kbps } => self.aac_bitrate = bitrate_kbps,
+            AudioFormat::WavLpcm { bits } => self.wav_depth = bits,
+        }
+    }
+}
+
 /// Предпочитаемый источник звука для `setPreferredDevice` (`VD12`, решение разведки 00).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -162,6 +222,21 @@ pub struct AudioGainError {
 pub struct AudioGainDb(i8);
 
 impl AudioGainDb {
+    /// Нижняя граница (`-24` дБ).
+    pub const MIN: Self = Self(MIN_AUDIO_GAIN_DB);
+    /// Верхняя граница (`+24` дБ).
+    pub const MAX: Self = Self(MAX_AUDIO_GAIN_DB);
+
+    /// Число с клавиатуры → ближайшее допустимое значение и признак зажима.
+    pub const fn clamped_from(requested_db: i64) -> Clamped<Self> {
+        let (value, clamp) = clamp_to_range(requested_db, Self::MIN.0 as i64, Self::MAX.0 as i64);
+        // После зажима значение лежит в `-24..=24` и без потерь помещается в `i8`.
+        Clamped {
+            value: Self(value as i8),
+            clamp,
+        }
+    }
+
     /// Возвращает усиление в дБ.
     pub const fn value(self) -> i8 {
         self.0

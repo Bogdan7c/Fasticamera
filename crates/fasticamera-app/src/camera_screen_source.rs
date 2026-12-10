@@ -20,13 +20,15 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use camera_contract::geometry::SensorOrientation;
 use camera_contract::ids::LensFacing;
 use camera_screen::focus::FocusIndicator;
 use camera_screen::modes::CaptureMode;
 use camera_screen::shutter::{ShotRequestId, ShutterState, ThumbnailState};
 use camera_screen::thumbnail::PictureTiming;
 use camera_screen::{
-    CameraPresence, CameraScreen, PanelState, ScreenAction, ScreenDiagnostics, ScreenState, ShutterVisibility,
+    CameraPresence, CameraScreen, PanelState, ProblemKind, ScreenAction, ScreenDiagnostics, ScreenState, SettingsPage,
+    ShutterVisibility,
 };
 use serde::Serialize;
 use shell_contract::clock::MonotonicNanos;
@@ -39,6 +41,7 @@ use crate::camera_screen_facts::{CameraFactsSource, CameraFactsWatcher, FactsCha
 use crate::camera_screen_gravity::{GravityFeed, GravityPoll};
 use crate::camera_screen_input::{ScreenInput, ScreenInputReceiver, ScreenInputStats};
 use crate::camera_screen_white_view::WhiteView;
+use crate::horizon_facts::{HorizonFactsUpdate, HorizonFactsWatcher, HorizonIndicator};
 use crate::look_facts::{LookFactsChange, LookFactsSource};
 use crate::look_white_stops::LookWhiteStopsWatcher;
 use crate::scope_labels::ScopeLabelsWatcher;
@@ -135,6 +138,16 @@ pub struct ScreenStateSnapshot {
     pub safe_area: SafeAreaInsets,
     /// Белое глазами экрана (white-balance 02): число, происхождение и счёт отказов.
     pub white: WhiteView,
+    /// Видео-хранилище (USB OTG / SAF) недоступно по последним фактам рекордера.
+    pub video_storage_unavailable: bool,
+    /// Показана ли плашка проблемы видео (`ProblemKind::Video`: отказ старта, сбой, автостоп).
+    pub video_problem_raised: bool,
+    /// Открыта ли полноэкранная страница `Settings`.
+    pub settings_open: bool,
+    /// Открыт ли подраздел `Settings → Video ›`.
+    pub settings_in_video: bool,
+    /// Фактическое состояние бэкенд-рекордера: запись уже запущена на `ProductVideoRecorder`.
+    pub video_recorder_recording: bool,
 }
 
 /// Зум глазами отчёта: коэффициент (в тысячных, чтобы снимок оставался `Eq`), направление, открыто ли колесо.
@@ -191,6 +204,20 @@ impl ScreenStateSnapshot {
             zoom: ZoomView::observe(state),
             safe_area: state.safe_area(),
             white: WhiteView::observe(state),
+            video_storage_unavailable: state
+                .video()
+                .facts()
+                .is_storage_unavailable_for(&state.settings_view().video().storage),
+            video_problem_raised: state
+                .look()
+                .banner()
+                .is_some_and(|b| matches!(b.kind, ProblemKind::Video(_))),
+            settings_open: state.is_settings_page_open(),
+            settings_in_video: state.settings_view().route().current() == Some(SettingsPage::Video),
+            video_recorder_recording: matches!(
+                state.video().facts().recording_state,
+                video_contract::RecordingState::Recording
+            ),
             shutter_activity: match state.shutter() {
                 ShutterState::Idle => ShutterActivity::Idle,
                 ShutterState::Countdown { .. } => ShutterActivity::Countdown,
@@ -244,6 +271,10 @@ pub struct ScreenReport {
     pub gravity_samples_sent: u64,
     /// Почему гравитации нет (`None` — подача работает).
     pub gravity_unavailable: Option<String>,
+    /// Видео-интерфейс глазами сценария `video`: плашка формата, PiP, живые настройки, строки страницы `Settings`.
+    pub video_ui: crate::scenario::camera::video_ui_smoke_view::VideoUiView,
+    /// Индикатор уровня `VIDEO + Horizon` на экране: состояние после дебаунса и углы последних фактов; `None` — фактов нет.
+    pub horizon_level: Option<camera_screen::HorizonLevelReading>,
 }
 
 /// Доска отчёта: поток рендера пишет, остальные читают. Замок короткий, без вызовов наружу.
@@ -295,6 +326,8 @@ pub struct CameraScreenSource {
     look_facts: Option<LookFactsSource>,
     look_white_stops: LookWhiteStopsWatcher,
     scope_labels: ScopeLabelsWatcher,
+    /// Факты горизонта из статуса рендера для индикатора уровня `VIDEO + Horizon` (по умолчанию молчит).
+    horizon_facts: HorizonFactsWatcher,
     gravity: GravityLink,
     executor: EffectExecutor,
     board: Arc<ScreenBoard>,
@@ -345,6 +378,7 @@ impl CameraScreenSource {
             look_facts: parts.look_facts,
             look_white_stops: parts.look_white_stops,
             scope_labels: parts.scope_labels,
+            horizon_facts: HorizonFactsWatcher::silent(),
             gravity: parts.gravity,
             executor: parts.executor,
             board: parts.board,
@@ -359,6 +393,14 @@ impl CameraScreenSource {
             last_published_at: None,
             logged_picture_shot: None,
         }
+    }
+
+    /// Подключает наблюдателя за фактами горизонта (статус рендера → индикатор уровня). Без него экран фактов горизонта
+    /// не получает, и индикатор в `VIDEO + Horizon` не появляется.
+    #[must_use]
+    pub fn with_horizon_facts(mut self, watcher: HorizonFactsWatcher) -> Self {
+        self.horizon_facts = watcher;
+        self
     }
 
     /// Состояние экрана для чтения (диагностика и сквозные тесты: «что экран показывает о виде»). Менять экран
@@ -468,20 +510,76 @@ impl CameraScreenSource {
         true
     }
 
-    /// Шаг 2е: живые факты видеорекордера (длительность, пауза, отказ старта, видео-фото).
-    fn sync_video_facts(&mut self) -> bool {
-        let facing = self.screen.state().zoom().facing();
-        let orientation_deg = self
-            .screen
-            .state()
-            .icon_rotation_clockwise_degrees()
-            .round()
-            .rem_euclid(360.0) as u16;
+    /// Передаёт видеоисполнителю текущую сторону камеры и угол контейнера MP4/MOV с учётом `SENSOR_ORIENTATION`.
+    fn sync_video_context(&mut self) {
+        let state = self.screen.state();
+        let facing = state
+            .camera_facts()
+            .lens
+            .active
+            .as_ref()
+            .map_or_else(|| state.zoom().facing(), |active| active.facing);
+        let sensor = state.camera_facts().stream.as_ref().map_or_else(
+            || match facing {
+                LensFacing::Front => SensorOrientation::Degrees270,
+                LensFacing::Back | LensFacing::External => SensorOrientation::Degrees90,
+            },
+            |stream| stream.sensor_orientation,
+        );
+        let orientation_deg =
+            crate::camera_screen_video::video_orientation_hint_degrees(sensor, facing, state.device_orientation());
         self.executor.set_video_context(facing, orientation_deg);
-        let Some(facts) = self.executor.poll_video_facts() else {
+        self.executor.set_video_front_mirror(state.pip());
+        self.executor
+            .set_video_photo_source_frame(state.settings().aspect.quicktake_source_frame());
+        let mode = if state.mode_behaviour().shutter_role == camera_screen::ShutterRole::Video {
+            crate::camera_screen_video::ScreenVideoMode::VideoMode
+        } else {
+            crate::camera_screen_video::ScreenVideoMode::OtherMode
+        };
+        self.executor.set_video_screen_mode(mode);
+    }
+
+    /// Шаг 2ж: факты горизонта из статуса рендера (только изменения; время дебаунса ведёт сам экран). `now` — время
+    /// кадра: действие несёт его для удержания дебаунса.
+    fn sync_horizon_facts(&mut self, now: MonotonicNanos) -> bool {
+        let indicator = if self.screen.state().is_horizon_level_mode() {
+            HorizonIndicator::Wanted
+        } else {
+            HorizonIndicator::NotWanted
+        };
+        let facts = match self.horizon_facts.poll(indicator) {
+            HorizonFactsUpdate::Unchanged => return false,
+            HorizonFactsUpdate::Facts(facts) => Some(facts),
+            HorizonFactsUpdate::Lost => None,
+        };
+        self.screen
+            .handle_action(ScreenAction::VideoHorizonFactsChanged { facts, at: now });
+        true
+    }
+
+    /// Счётчики отправки фактов горизонта экрану (диагностика и тесты).
+    pub fn horizon_facts_counters(&self) -> crate::horizon_facts::HorizonFactsCounters {
+        self.horizon_facts.counters()
+    }
+
+    /// Текущая плашка видео на экране: номер (растёт с каждой новой плашкой) и причина. Для сквозных тестов и
+    /// диагностики: два одинаковых отказа подряд дают два разных номера.
+    pub fn video_banner(&self) -> Option<(u64, camera_screen::VideoAlert)> {
+        let banner = self.screen.state().look().banner()?;
+        match banner.kind {
+            camera_screen::ProblemKind::Video(alert) => Some((banner.number, alert)),
+            _ => None,
+        }
+    }
+
+    /// Шаг 2е: обновления службы видеозаписи (исходы команд, концы записи, снимок с водяным знаком).
+    fn sync_video_facts(&mut self) -> bool {
+        self.sync_video_context();
+        let Some(update) = self.executor.poll_video_updates() else {
             return false;
         };
-        self.screen.handle_action(ScreenAction::VideoFactsChanged(facts));
+        self.screen.handle_action(ScreenAction::VideoRecorderUpdated(update));
         true
     }
 
@@ -519,14 +617,7 @@ impl CameraScreenSource {
             .drive_white_tracking_hold(self.screen.state().white_tracking_hold());
         self.executor
             .drive_exposure_tracking_hold(self.screen.state().exposure_tracking_hold());
-        let facing = self.screen.state().zoom().facing();
-        let orientation_deg = self
-            .screen
-            .state()
-            .icon_rotation_clockwise_degrees()
-            .round()
-            .rem_euclid(360.0) as u16;
-        self.executor.set_video_context(facing, orientation_deg);
+        self.sync_video_context();
         let effects = self.screen.drain_effects();
         if effects.is_empty() {
             return false;
@@ -592,6 +683,8 @@ impl CameraScreenSource {
                 GravityLink::Active(_) => None,
                 GravityLink::Unavailable { reason } => Some(reason.clone()),
             },
+            video_ui: crate::scenario::camera::video_ui_smoke_view::VideoUiView::observe(self.screen.state()),
+            horizon_level: self.screen.state().video().horizon_level().reading(),
         });
     }
 }
@@ -624,6 +717,7 @@ impl UiFrameSource for CameraScreenSource {
         activity.facts_changed |= self.sync_look_white_stops();
         activity.facts_changed |= self.sync_scope_labels();
         activity.facts_changed |= self.sync_video_facts();
+        activity.facts_changed |= self.sync_horizon_facts(request.present_time);
         self.feed_gravity();
         let frame = self.screen.produce_frame(request);
         activity.picture_shown = self.log_picture_if_just_shown();

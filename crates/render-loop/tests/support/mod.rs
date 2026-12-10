@@ -84,6 +84,8 @@ pub struct Probe {
     pub frame_in_progress: AtomicBool,
     /// Что fake-бэкенд сообщает как срабатывания известных отходов validation.
     pub known_deviations: Mutex<std::collections::BTreeMap<String, u64>>,
+    /// Что fake-бэкенд сообщает как состояние видоискателя (`None` — сессии показа камеры нет).
+    pub viewfinder: Mutex<Option<render_loop::viewfinder::ViewfinderDiagnostics>>,
 }
 
 impl Probe {
@@ -103,6 +105,7 @@ impl Probe {
             hold_frames: AtomicBool::new(false),
             frame_in_progress: AtomicBool::new(false),
             known_deviations: Mutex::new(std::collections::BTreeMap::new()),
+            viewfinder: Mutex::new(None),
         })
     }
 
@@ -217,7 +220,7 @@ impl DisplayBackend for FakeBackend {
             display: None,
             known_deviations: self.probe.known_deviations.lock().expect("отходы").clone(),
             camera: None,
-            viewfinder: None,
+            viewfinder: self.probe.viewfinder.lock().expect("видоискатель").clone(),
             still: None,
         }
     }

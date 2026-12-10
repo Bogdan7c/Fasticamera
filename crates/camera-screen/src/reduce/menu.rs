@@ -88,7 +88,7 @@ pub(super) fn on_option_selected(ctx: &mut Ctx<'_>, option: ToolOption) -> Actio
         return super::presets::on_preset_selected(ctx, preset);
     }
     if let ToolOption::DualCam(toggle) = option {
-        return super::pip::on_toggle(ctx, toggle.is_enabled());
+        return super::pip::on_toggle(ctx, toggle);
     }
     if !apply_option(ctx, option) {
         return ActionOutcome::Rejected(Rejection::UnsupportedOption);
@@ -137,7 +137,7 @@ pub(super) fn on_strip_tool_tapped(ctx: &mut Ctx<'_>, tool: ToolId) -> ActionOut
             open_card_from_strip(ctx, PanelState::ExposurePanel);
         }
         ToolId::Torch => super::video::cycle_torch(ctx),
-        ToolId::DualCam => return super::pip::on_toggle(ctx, !ctx.state.pip.enabled),
+        ToolId::DualCam => return super::pip::on_toggle(ctx, ctx.state.pip.toggle_after_tap()),
         // ToolSet::new не пускает в ряд значков другие инструменты (белое тоже — у него своя кнопка у затвора,
         // `white::on_button_tapped`); ветка недостижима, но отказ явный.
         ToolId::White
@@ -190,10 +190,11 @@ fn apply_option(ctx: &mut Ctx<'_>, option: ToolOption) -> bool {
             ctx.emit(Effect::Settings(settings_contract::SettingChange::VideoTorch(mode)));
             ctx.emit(Effect::Video(crate::effect::VideoScreenIntent::SetTorch(mode)));
         }
+        // Меню экрана VIDEO меняет ЖИВОЕ значение; умолчание в `Settings → Video` не трогается (решение 09.12.2026, A).
         ToolOption::Stabilization(mode) => {
-            ctx.emit(Effect::Settings(
-                settings_contract::SettingChange::VideoStabilizationMode(mode),
-            ));
+            ctx.emit(Effect::Settings(settings_contract::SettingChange::VideoQuick(
+                settings_contract::VideoQuickChoice::Stabilization(mode),
+            )));
         }
         ToolOption::ViewAssist(mode) => {
             if !ctx.state.is_tool_available(ToolId::ViewAssist) {

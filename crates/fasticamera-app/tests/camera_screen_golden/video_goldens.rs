@@ -9,8 +9,9 @@ use camera_screen::modes::CaptureMode;
 use camera_screen::settings::AspectRatio;
 use camera_screen::video::shutter_presets_for_fps;
 use camera_screen::{
-    CameraFacts, ManualExposureFacts, ManualExposureRanges, ManualExposureSupport, PanelState, ScreenAction,
-    ScreenConfig, ShutterVisibility, VideoFacts,
+    CameraFacts, CheckedStorage, ManualExposureFacts, ManualExposureRanges, ManualExposureSupport, PanelState,
+    ScreenAction, ScreenConfig, ShutterVisibility, VideoCommandId, VideoCommandKind, VideoCommandOutcome,
+    VideoCommandSubmission, VideoFacts, VideoRecorderEvent, VideoRecorderUpdate,
 };
 use settings_contract::{AppSettings, PersistenceState, SettingsGeneration, SettingsSnapshot, VideoSettings};
 use shell_contract::orientation::DeviceOrientation;
@@ -19,7 +20,8 @@ use ui_draw::draw_list::DrawItem;
 use ui_draw::icons::IconId;
 use video_contract::{
     AssistantOverlayToggle, RecordingSpaceEstimate, RecordingState, SpaceStatus, StorageAvailability,
-    VideoAssistantFlags, VideoColorProfile, VideoFps, VideoResolution, ViewAssistMode, ZebraThresholdIre,
+    StorageDestination, VideoAssistantFlags, VideoColorProfile, VideoFps, VideoResolution, ViewAssistMode,
+    ZebraThresholdIre,
 };
 
 use crate::driver::{SETTLE_MS, ScreenDriver, WIDTH_PX, live_facts};
@@ -68,11 +70,15 @@ fn video_facts(recording_state: RecordingState, status: SpaceStatus, remaining_s
     VideoFacts {
         recording_state,
         recorded_duration_us: 12_000_000,
-        storage_availability: Some(StorageAvailability::Ready {
-            free_bytes: 20 * 1024 * 1024 * 1024,
-            total_bytes: 64 * 1024 * 1024 * 1024,
-            label: "Internal".into(),
-            is_removable_usb: false,
+        // Проверка штатного места записи: golden-экран пишет в `DCIM` (умолчание настроек).
+        storage: Some(CheckedStorage {
+            destination: StorageDestination::DefaultMediaStore,
+            availability: StorageAvailability::Ready {
+                free_bytes: 20 * 1024 * 1024 * 1024,
+                total_bytes: 64 * 1024 * 1024 * 1024,
+                label: "Internal".into(),
+                is_removable_usb: false,
+            },
         }),
         space_estimate: Some(RecordingSpaceEstimate {
             free_bytes: 20 * 1024 * 1024 * 1024,
@@ -123,6 +129,24 @@ fn video_idle_driver() -> ScreenDriver {
     driver.run(SETTLE_MS);
     driver.drain_effects();
     driver
+}
+
+/// Ответ рекордера на старт записи: номер команды и `Accepted` (как их доставляет служба видеозаписи).
+fn accept_start(driver: &mut ScreenDriver) {
+    let start_id = VideoCommandId::from_raw(1);
+    driver.act(ScreenAction::VideoCommandSubmitted {
+        kind: VideoCommandKind::StartRecording,
+        submission: VideoCommandSubmission::Submitted { id: start_id },
+    });
+    driver.act(ScreenAction::VideoRecorderUpdated(VideoRecorderUpdate {
+        events: vec![VideoRecorderEvent::CommandFinished {
+            id: start_id,
+            kind: VideoCommandKind::StartRecording,
+            outcome: VideoCommandOutcome::Accepted,
+        }],
+        snapshot: None,
+    }));
+    assert!(!driver.screen().state().video().is_start_pending(), "старт подтверждён");
 }
 
 fn top_pill_center_pt(driver: &ScreenDriver) -> Point {
@@ -185,6 +209,9 @@ fn video_paused() {
     with_rig(|rig| {
         let mut recording = video_idle_driver();
         recording.act(ScreenAction::ShutterTapped { at: recording.now() });
+        // У golden-стенда нет рекордера: подтверждаем старт за него, иначе экран честно «запускается»
+        // (таймер стоит, капсула приглушена) и пауза снималась бы с недоставленного старта.
+        accept_start(&mut recording);
         recording.run(SETTLE_MS);
         let rec_shot = render_video(rig, &recording);
 
@@ -200,6 +227,32 @@ fn video_paused() {
             "иконка паузы сменилась на Play"
         );
         check_golden("video_paused", &paused_shot);
+    });
+}
+
+#[test]
+fn video_starting() {
+    with_rig(|rig| {
+        let mut driver = video_idle_driver();
+        driver.act(ScreenAction::ShutterTapped { at: driver.now() });
+        driver.run(SETTLE_MS);
+        assert!(
+            driver.screen().state().video().is_start_pending(),
+            "рекордер ещё не подтвердил старт"
+        );
+        let starting = render_video(rig, &driver);
+
+        accept_start(&mut driver);
+        driver.run(SETTLE_MS);
+        let recording = render_video(rig, &driver);
+
+        // Пока старт не подтверждён, капсула таймера приглушена: насыщенно-красных пикселей в ней нет.
+        let timer_window: Window = (370, 180, 710, 320);
+        assert!(
+            starting.count_in(timer_window, record_red) < recording.count_in(timer_window, record_red) / 4,
+            "до подтверждения капсула таймера приглушена, после — насыщенно-красная"
+        );
+        check_golden("video_starting", &starting);
     });
 }
 
@@ -262,7 +315,7 @@ fn video_dual_cam_pip() {
     with_rig(|rig| {
         let idle = render_video(rig, &video_idle_driver());
         let mut driver = video_idle_driver();
-        driver.act(ScreenAction::DualCamToggled(true));
+        driver.act(ScreenAction::DualCamToggled(video_contract::DualCamToggle::On));
         driver.run(SETTLE_MS);
         assert!(driver.screen().state().pip().enabled());
         assert_eq!(driver.screen().state().effective_video_fps(), VideoFps::Fps30);
@@ -272,14 +325,19 @@ fn video_dual_cam_pip() {
         );
         assert!(
             driver.icon_center_px(IconId::DualCam).is_some(),
-            "в верхней панели горит значок активного Dual-Cam"
+            "кнопка Dual-Cam рядом с плашкой формата горит жёлтым"
         );
 
-        let top_bar_window: Window = (20, 170, WIDTH_PX - 20, 340);
+        // Кнопка `Dual-Cam` рядом с плашкой формата: в покое значок белый, при включённом режиме — жёлтый.
+        let dual_cam_button_window: Window = (370, 260, 490, 390);
         let snapshot = render_video(rig, &driver);
         assert!(
-            snapshot.mean_difference_in(&idle, top_bar_window) > 0.002,
-            "в верхней панели отображены 4K · 30 и активный значок Dual-Cam"
+            snapshot.count_in(dual_cam_button_window, focus_yellow) > 50,
+            "включённый Dual-Cam: значок кнопки жёлтый"
+        );
+        assert!(
+            idle.count_in(dual_cam_button_window, focus_yellow) < 10,
+            "выключенный Dual-Cam: значок кнопки не жёлтый"
         );
         check_golden("video_dual_cam_pip", &snapshot);
     });

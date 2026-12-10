@@ -142,7 +142,8 @@ impl ObservingScenario for VideoColorProfilesScenario {
             context.gpu.render_control(),
             Arc::new(SystemBoottimeClock),
         )
-        .with_camera(running.handle().clone());
+        .with_camera(running.handle().clone())
+        .with_video_pool_plan(camera.video_pool_plan());
 
         let jobs = build_color_jobs();
         let (viewfinder, phase) = if !rec_service.has_audio_permission() {

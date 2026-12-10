@@ -56,9 +56,8 @@ mod submissions;
 mod ui_state;
 mod video_color_view;
 mod video_encoder_sink;
-mod video_pacing;
+pub(in crate::vulkan_backend) mod video_path;
 mod video_probe;
-mod video_probe_stab;
 pub(in crate::vulkan_backend::camera) mod video_stabilization;
 mod video_still;
 mod viewfinder_stats;
@@ -93,6 +92,14 @@ pub(super) use self::ui_state::{UiOverlayFrame, UiOverlayState};
 pub(super) use self::video_encoder_sink::VulkanVideoEncoderSink;
 #[cfg(feature = "test-support")]
 pub use self::video_probe::VideoProbeSinkBackend;
+
+/// Сколько полос синхронизации нужно цели кодера видеопути (по две на каждый слот шага видео): столько слотов
+/// дескрипторов и семафоров acquire передаётся `VideoEncoderSurfaceTarget::attach` (и тестовым приёмникам).
+/// Боевой код берёт число полос у `SlotPlan` сессии; константа нужна только тестовым стендам (`test-support`), поэтому
+/// под Android без этой фичи её нет вовсе, а не «мёртвая».
+#[cfg(feature = "test-support")]
+pub const VIDEO_ENCODER_LANES: usize =
+    self::video_path::step_ring::VIDEO_STEP_SLOTS * self::video_path::step_ring::ENCODER_LANES_PER_STEP;
 pub(super) use self::viewfinder_stats::ViewfinderStats;
 pub(super) use self::white_balance::WhiteBalanceParts;
 
@@ -170,6 +177,8 @@ pub struct CameraFeed {
     pub(super) secondary_frames: Option<Arc<ViewfinderFrames>>,
     /// Создаёт импортёр под каждую surface (и для снимков).
     pub(super) make_importer: SharedImporterFactory,
+    /// Взвод видеопути и `View Assist`: переживают пересоздание рисовальщика камеры.
+    pub(super) video_memory: self::video_path::memory::VideoPathMemory,
 }
 
 impl CameraFeed {
@@ -179,6 +188,7 @@ impl CameraFeed {
             frames: Arc::new(frames),
             secondary_frames: None,
             make_importer: SharedImporterFactory::new(make_importer),
+            video_memory: self::video_path::memory::VideoPathMemory::default(),
         }
     }
 

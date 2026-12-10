@@ -1,10 +1,11 @@
 //! Намерения изменения настроек: экран шлёт [`SettingChange`], владелец решает, что с ним делать.
 
 use video_contract::{
-    AudioChannelLayout, AudioFormat, AudioGainDb, AudioLimiterToggle, AudioPipelineMode, AudioSourceKind,
-    BitratePreset, DualCamToggle, LowSpaceWarningThreshold, Mp4MuxerBackend, PanResponseCurve, PipAspectRatio,
-    PipGeometry, SlowMoBehavior, StabilizationMode, StabilizationSensitivity, StorageDestination, TorchVideoMode,
-    VideoCodec, VideoColorProfile, VideoFps, VideoResolution, ViewAssistMode, WindFilterHpf,
+    AacBitrateKbps, AudioChannelLayout, AudioFormat, AudioFormatKind, AudioGainDb, AudioLimiterToggle,
+    AudioPipelineMode, AudioSourceKind, BitratePreset, DualCamToggle, HdrStandard, LowSpaceWarningThreshold,
+    Mp4MuxerBackend, PanResponseCurve, PcmBitDepth, PipAspectRatio, PipGeometry, SlowMoBehavior, StabilizationMode,
+    StabilizationSensitivity, StorageDestination, TorchVideoMode, VideoCodec, VideoColorProfile, ViewAssistMode,
+    WindFilterHpf,
 };
 
 use crate::advanced::{LensShadingSetting, MediaFolder, MeteringOwner};
@@ -22,7 +23,8 @@ use crate::preserve::Preserve;
 use crate::quality::EncoderQuality;
 use crate::recorder::SeriesLength;
 use crate::timer::TimerSlotsDraft;
-use crate::video::{AutoLowLightFpsSetting, LockCameraSetting, VideoRecordSoundSetting};
+use crate::video::{AutoLowLightFpsSetting, LockCameraSetting, MotionShutterCapSetting, VideoRecordSoundSetting};
+use crate::video_quick::VideoQuickChoice;
 use crate::white::{ThumbSide, WhiteFollowSpeed, WhiteOnReturn};
 
 /// Когда изменение настройки начинает работать.
@@ -83,8 +85,6 @@ pub enum SettingItem {
     PreserveVideoColor,
     /// Сохранять режим стабилизации видео.
     PreserveVideoStabilization,
-    /// Сохранять профиль звука видео.
-    PreserveVideoAudio,
     /// Сетка.
     Grid,
     /// Уровень.
@@ -137,6 +137,8 @@ pub enum SettingItem {
     VideoStabilizationSensitivity,
     /// Реакция стабилизации на быструю панораму (`A1`).
     VideoStabilizationPanResponse,
+    /// Потолок выдержки видео ради резкости в `Action` / `Horizon`.
+    VideoMotionShutterCap,
     /// Система захвата звука видео (Вендорская / Своя).
     VideoAudioPipeline,
     /// Формат звука видео (AAC / WAV LPCM).
@@ -217,7 +219,6 @@ impl SettingItem {
             | Self::PreserveVideoFormat
             | Self::PreserveVideoColor
             | Self::PreserveVideoStabilization
-            | Self::PreserveVideoAudio
             | Self::Grid
             | Self::Level
             | Self::Haptics
@@ -234,6 +235,7 @@ impl SettingItem {
             | Self::VideoStabilizationMode
             | Self::VideoStabilizationSensitivity
             | Self::VideoStabilizationPanResponse
+            | Self::VideoMotionShutterCap
             | Self::VideoAudioGainDb
             | Self::VideoAudioLimiter
             | Self::VideoAudioWindHpf
@@ -293,8 +295,6 @@ pub enum SettingChange {
     PreserveVideoColor(Preserve),
     /// Сохранять режим стабилизации видео.
     PreserveVideoStabilization(Preserve),
-    /// Сохранять профиль звука видео.
-    PreserveVideoAudio(Preserve),
     /// Сетка.
     Grid(Aid),
     /// Уровень.
@@ -329,27 +329,41 @@ pub enum SettingChange {
     DenoiseTemporal(DenoiseLayerToggle),
     /// Ручной тумблер пространственного прохода.
     DenoiseSpatial(DenoiseLayerToggle),
-    /// Разрешение видео.
-    VideoResolution(VideoResolution),
-    /// Частота кадров видео.
-    VideoFps(VideoFps),
+    /// Живой быстрый выбор с экрана VIDEO (поповер формата, меню): умолчание в `Settings` не меняется.
+    VideoQuick(VideoQuickChoice),
+    /// Умолчание из `Settings → Video`; живое значение сразу следует за ним (решение 09.12.2026, пункт A).
+    VideoDefault(VideoQuickChoice),
+    /// Предпочтённый стандарт HDR (`HLG / PQ`): все HDR-профили переходят на него, режим цвета не меняется.
+    VideoHdrStandard(HdrStandard),
+    /// Вид звукового формата (`AAC / WAV`): формат получает своё запомненное качество.
+    VideoAudioFormatKind(AudioFormatKind),
+    /// Битрейт AAC (запоминается для AAC; если активен AAC — применяется сразу).
+    VideoAacBitrate(AacBitrateKbps),
+    /// Разрядность WAV (запоминается для WAV; если активен WAV — применяется сразу).
+    VideoWavBitDepth(PcmBitDepth),
     /// Кодек видео.
     VideoCodec(VideoCodec),
-    /// Цветовой профиль видео.
+    /// Живой цветовой профиль целиком (HDR-профиль заодно выбирает стандарт HDR).
+    ///
+    /// Экран так больше не говорит (поповер шлёт `VideoQuick(ColorMode)`): вариант оставлен для диагностического
+    /// сценария `scenario/camera/video_ui_smoke.rs`, которому нужен точный профиль (`HLG` против `HDR10 PQ`).
     VideoColorProfile(VideoColorProfile),
-    /// Режим предпросмотра LOG.
+    /// Живой View Assist; экран шлёт `VideoQuick(ViewAssist)`, вариант оставлен для сценария `video_ui_smoke.rs`.
     VideoViewAssist(ViewAssistMode),
     /// Пресет битрейта видео.
     VideoBitratePreset(BitratePreset),
-    /// Режим стабилизации видео.
+    /// Живой режим стабилизации; экран шлёт `VideoQuick(Stabilization)`, вариант оставлен для сценария
+    /// `video_ui_smoke.rs`.
     VideoStabilizationMode(StabilizationMode),
     /// Чувствительность стабилизации видео.
     VideoStabilizationSensitivity(StabilizationSensitivity),
     /// Реакция стабилизации на быструю панораму.
     VideoStabilizationPanResponse(PanResponseCurve),
+    /// Потолок выдержки видео ради резкости в `Action` / `Horizon`.
+    VideoMotionShutterCap(MotionShutterCapSetting),
     /// Аудиосистема видеозаписи.
     VideoAudioPipeline(AudioPipelineMode),
-    /// Формат звуковой дорожки видео.
+    /// Формат звуковой дорожки видео целиком (качество запоминается для своего вида формата).
     VideoAudioFormat(AudioFormat),
     /// Источник звука видео.
     VideoAudioSource(AudioSourceKind),
@@ -379,7 +393,7 @@ pub enum SettingChange {
     VideoLockCamera(LockCameraSetting),
     /// Авто-снижение FPS в темноте.
     VideoAutoLowLightFps(AutoLowLightFpsSetting),
-    /// Фонарик в видео.
+    /// Фонарик в видео (только живое состояние: при запуске всегда `Off`).
     VideoTorch(TorchVideoMode),
     /// Звуки старта/стопа видеозаписи.
     VideoRecordSound(VideoRecordSoundSetting),
@@ -410,7 +424,6 @@ impl SettingChange {
             Self::PreserveVideoFormat(_) => SettingItem::PreserveVideoFormat,
             Self::PreserveVideoColor(_) => SettingItem::PreserveVideoColor,
             Self::PreserveVideoStabilization(_) => SettingItem::PreserveVideoStabilization,
-            Self::PreserveVideoAudio(_) => SettingItem::PreserveVideoAudio,
             Self::Grid(_) => SettingItem::Grid,
             Self::Level(_) => SettingItem::Level,
             Self::Haptics(_) => SettingItem::Haptics,
@@ -428,8 +441,11 @@ impl SettingChange {
             Self::DenoiseHotPixels(_) => SettingItem::DenoiseHotPixels,
             Self::DenoiseTemporal(_) => SettingItem::DenoiseTemporal,
             Self::DenoiseSpatial(_) => SettingItem::DenoiseSpatial,
-            Self::VideoResolution(_) => SettingItem::VideoResolution,
-            Self::VideoFps(_) => SettingItem::VideoFps,
+            Self::VideoQuick(choice) | Self::VideoDefault(choice) => choice.item(),
+            Self::VideoHdrStandard(_) => SettingItem::VideoColorProfile,
+            Self::VideoAudioFormatKind(_) | Self::VideoAacBitrate(_) | Self::VideoWavBitDepth(_) => {
+                SettingItem::VideoAudioFormat
+            }
             Self::VideoCodec(_) => SettingItem::VideoCodec,
             Self::VideoColorProfile(_) => SettingItem::VideoColorProfile,
             Self::VideoViewAssist(_) => SettingItem::VideoViewAssist,
@@ -437,6 +453,7 @@ impl SettingChange {
             Self::VideoStabilizationMode(_) => SettingItem::VideoStabilizationMode,
             Self::VideoStabilizationSensitivity(_) => SettingItem::VideoStabilizationSensitivity,
             Self::VideoStabilizationPanResponse(_) => SettingItem::VideoStabilizationPanResponse,
+            Self::VideoMotionShutterCap(_) => SettingItem::VideoMotionShutterCap,
             Self::VideoAudioPipeline(_) => SettingItem::VideoAudioPipeline,
             Self::VideoAudioFormat(_) => SettingItem::VideoAudioFormat,
             Self::VideoAudioSource(_) => SettingItem::VideoAudioSource,

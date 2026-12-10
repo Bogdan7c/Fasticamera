@@ -1,4 +1,5 @@
-//! Тесты видео-настроек, миграции v1 → v2 и видео-памяти съёмки в `app-config`.
+//! Тесты видео-настроек и миграций v1 → v2 → v3 в `app-config`.
+//! «Умолчание + быстрый выбор» и `Preserve` для видео — в `video_quick.rs`.
 
 use std::fs;
 
@@ -6,19 +7,18 @@ use serde_json::json;
 use settings_contract::{
     AacBitrateKbps, AudioChannelLayout, AudioFormat, AudioGainDb, AudioLimiterToggle, AudioPipelineMode,
     AudioSourceKind, AutoLowLightFpsSetting, BitratePreset, DualCamToggle, LockCameraSetting, LowSpaceWarningThreshold,
-    ManualBitrateMbps, Mp4MuxerBackend, PanResponseCurve, PcmBitDepth, PhotoFormat, PipAspectRatio, PipGeometry,
-    Preserve, RememberedVideoColor, RememberedVideoFormat, RestoredVideoShooting, SettingChange, SlowMoBehavior,
-    StabilizationMode, StabilizationSensitivity, StorageDestination, TorchVideoMode, UriRef, VideoCodec,
-    VideoColorProfile, VideoFps, VideoRecordSoundSetting, VideoResolution, VideoShootingMemory, ViewAssistMode,
-    WindFilterHpf,
+    ManualBitrateMbps, MotionShutterCapSetting, Mp4MuxerBackend, PanResponseCurve, PcmBitDepth, PhotoFormat,
+    PipAspectRatio, PipGeometry, Preserve, SettingChange, SlowMoBehavior, StabilizationMode, StabilizationSensitivity,
+    StorageDestination, TorchVideoMode, UriRef, VideoCodec, VideoColorProfile, VideoFps, VideoQuickChoice,
+    VideoRecordSoundSetting, VideoResolution, ViewAssistMode, WindFilterHpf,
 };
 
 use super::{FILE_NAME, applied, files_with, open, read_json};
 use crate::test_support::TempDir;
-use crate::{FlushOutcome, LoadOutcome, RememberOutcome};
+use crate::{FlushOutcome, LoadOutcome};
 
 #[test]
-fn real_v1_settings_file_migrates_to_v2_keeping_photo_fields_and_populating_video_defaults() {
+fn real_v1_settings_file_migrates_to_current_keeping_photo_fields_and_populating_video_defaults() {
     let dir = TempDir::new("migrate-v1-to-v2");
     let v1_bytes = br#"{
         "schema_version": 1,
@@ -49,18 +49,21 @@ fn real_v1_settings_file_migrates_to_v2_keeping_photo_fields_and_populating_vide
         opened.store.restored_shooting().raw,
         Some(settings_contract::RememberedRaw::On)
     );
-    assert_eq!(opened.store.restored_video_shooting(), RestoredVideoShooting::default());
-
-    // Первое изменение создаёт `.pre-v1` и сохраняет v2.
-    applied(opened.store.apply(SettingChange::VideoFps(VideoFps::Fps24)));
+    // Первое изменение создаёт `.pre-v1` и сохраняет текущую схему.
+    applied(
+        opened
+            .store
+            .apply(SettingChange::VideoQuick(VideoQuickChoice::Fps(VideoFps::Fps24))),
+    );
     assert_eq!(opened.store.flush(), FlushOutcome::Completed);
     assert_eq!(
         files_with(dir.path(), ".pre-v"),
         vec!["settings.json.pre-v1".to_owned()]
     );
     let saved = read_json(dir.path());
-    assert_eq!(saved["schema_version"], json!(2));
+    assert_eq!(saved["schema_version"], json!(crate::CURRENT_SCHEMA_VERSION));
     assert_eq!(saved["settings"]["video"]["fps"], json!("fps24"));
+    assert!(saved.get("video_shooting").is_none(), "видео-память больше не пишется");
     assert_eq!(saved["settings"]["photo"]["format"], json!("jpeg"));
 }
 
@@ -79,12 +82,25 @@ fn all_video_settings_persist_atomically_across_reopen() {
 
     {
         let opened = open(dir.path());
+        // Живые быстрые значения переживают перезапуск только у групп с `Keep`: включаем все три.
+        applied(opened.store.apply(SettingChange::PreserveVideoColor(Preserve::Keep)));
         applied(
             opened
                 .store
-                .apply(SettingChange::VideoResolution(VideoResolution::P1080)),
+                .apply(SettingChange::PreserveVideoStabilization(Preserve::Keep)),
         );
-        applied(opened.store.apply(SettingChange::VideoFps(VideoFps::Fps50)));
+        applied(
+            opened
+                .store
+                .apply(SettingChange::VideoQuick(VideoQuickChoice::Resolution(
+                    VideoResolution::P1080,
+                ))),
+        );
+        applied(
+            opened
+                .store
+                .apply(SettingChange::VideoQuick(VideoQuickChoice::Fps(VideoFps::Fps50))),
+        );
         applied(opened.store.apply(SettingChange::VideoCodec(VideoCodec::H264)));
         applied(
             opened
@@ -192,6 +208,11 @@ fn all_video_settings_persist_atomically_across_reopen() {
                 .store
                 .apply(SettingChange::VideoAutoLowLightFps(AutoLowLightFpsSetting::On)),
         );
+        applied(
+            opened
+                .store
+                .apply(SettingChange::VideoMotionShutterCap(MotionShutterCapSetting::Off)),
+        );
         applied(opened.store.apply(SettingChange::VideoTorch(TorchVideoMode::Auto)));
         applied(
             opened
@@ -242,72 +263,13 @@ fn all_video_settings_persist_atomically_across_reopen() {
     assert_eq!(video.slow_mo, SlowMoBehavior::Slow5xTo24Fps);
     assert_eq!(video.lock_camera, LockCameraSetting::On);
     assert_eq!(video.auto_low_light_fps, AutoLowLightFpsSetting::On);
-    assert_eq!(video.torch, TorchVideoMode::Auto);
+    assert_eq!(video.motion_shutter_cap, MotionShutterCapSetting::Off);
+    // Фонарик — только живое состояние: при запуске всегда выключен (по аналогии с решением 348).
+    assert_eq!(video.torch, TorchVideoMode::Off);
     assert_eq!(video.record_sound, VideoRecordSoundSetting::Off);
-}
-
-#[test]
-fn video_preserve_settings_keep_format_by_default_and_forget_when_disabled() {
-    let dir = TempDir::new("video-preserve");
-    let memory = VideoShootingMemory {
-        format: RememberedVideoFormat {
-            resolution: VideoResolution::P1080,
-            fps: VideoFps::Fps30,
-        },
-        color: RememberedVideoColor {
-            color: VideoColorProfile::Hdr10Pq,
-            view_assist: ViewAssistMode::FlatLog,
-        },
-        stabilization: StabilizationMode::Action,
-        audio_pipeline: AudioPipelineMode::Vendor,
-    };
-
-    {
-        let opened = open(dir.path());
-        // По умолчанию включён только video_format (решение A2).
-        assert_eq!(opened.store.remember_video_shooting(memory), RememberOutcome::Stored);
-        assert_eq!(opened.store.remember_video_shooting(memory), RememberOutcome::Unchanged);
-        let restored = opened.store.restored_video_shooting();
-        assert_eq!(restored.format, Some(memory.format));
-        assert_eq!(restored.color, None);
-        assert_eq!(restored.stabilization, None);
-        assert_eq!(restored.audio_pipeline, None);
-
-        // Выключение PreserveVideoFormat сразу забывает формат.
-        applied(opened.store.apply(SettingChange::PreserveVideoFormat(Preserve::Reset)));
-        assert_eq!(opened.store.restored_video_shooting().format, None);
-        // Включение назад не воскрешает старое значение.
-        applied(opened.store.apply(SettingChange::PreserveVideoFormat(Preserve::Keep)));
-        assert_eq!(opened.store.restored_video_shooting().format, None);
-
-        // Включим все 4 и проверим сохранение на диск.
-        applied(opened.store.apply(SettingChange::PreserveVideoColor(Preserve::Keep)));
-        applied(
-            opened
-                .store
-                .apply(SettingChange::PreserveVideoStabilization(Preserve::Keep)),
-        );
-        applied(opened.store.apply(SettingChange::PreserveVideoAudio(Preserve::Keep)));
-        assert_eq!(opened.store.remember_video_shooting(memory), RememberOutcome::Stored);
-        // Фото-память не затронута.
-        assert_eq!(
-            opened
-                .store
-                .remember_shooting(settings_contract::ShootingMemory::default()),
-            RememberOutcome::NotPreserved
-        );
-    }
-
-    let reopened = open(dir.path());
-    let restored = reopened.store.restored_video_shooting();
-    assert_eq!(restored.format, Some(memory.format));
-    assert_eq!(restored.color, Some(memory.color));
-    assert_eq!(restored.stabilization, Some(StabilizationMode::Action));
-    assert_eq!(restored.audio_pipeline, Some(AudioPipelineMode::Vendor));
-    // AAC формат сериализуется корректно.
-    applied(reopened.store.apply(SettingChange::VideoAudioFormat(AudioFormat::Aac {
-        bitrate_kbps: AacBitrateKbps::Kbps320,
-    })));
+    // Качество WAV запомнено для WAV, AAC сохранил своё умолчание.
+    assert_eq!(video.audio_quality.wav_depth, PcmBitDepth::Bits24);
+    assert_eq!(video.audio_quality.aac_bitrate, AacBitrateKbps::Kbps256);
 }
 
 #[test]
@@ -367,7 +329,7 @@ fn legacy_v2_dual_cam_layout_field_loads_cleanly_without_quarantine() {
     fs::write(dir.path().join(FILE_NAME), legacy_bytes).expect("запись");
 
     let opened = open(dir.path());
-    assert_eq!(opened.outcome, LoadOutcome::Loaded { migrated_from: None });
+    assert_eq!(opened.outcome, LoadOutcome::Loaded { migrated_from: Some(2) });
     let dual = opened.store.snapshot().settings.video.dual_cam;
     assert_eq!(dual.enabled, DualCamToggle::On);
     assert_eq!(dual.pip.aspect, PipAspectRatio::Card3x4);
@@ -376,4 +338,28 @@ fn legacy_v2_dual_cam_layout_field_loads_cleanly_without_quarantine() {
         dual.pip.window_source,
         settings_contract::DualCamWindowSource::RearInPip
     );
+}
+
+#[test]
+fn v3_file_without_motion_shutter_cap_loads_with_default_and_roundtrips_a_change() {
+    let dir = TempDir::new("motion-cap-missing");
+    // Файл схемы v3, записанный до появления поля: без `motion_shutter_cap`.
+    let v3_bytes = br#"{"schema_version":3,"settings":{"video":{"codec":"h264"}}}"#;
+    fs::write(dir.path().join(FILE_NAME), v3_bytes).expect("запись v3");
+
+    let opened = open(dir.path());
+    // Поле добавлено без смены версии схемы: файл читается как есть, без миграции и карантина.
+    assert_eq!(opened.outcome, LoadOutcome::Loaded { migrated_from: None });
+    let video = &opened.store.snapshot().settings.video;
+    assert_eq!(video.motion_shutter_cap, MotionShutterCapSetting::OnForActionAndHorizon);
+    assert_eq!(video.codec, VideoCodec::H264, "остальные поля файла сохранились");
+
+    applied(
+        opened
+            .store
+            .apply(SettingChange::VideoMotionShutterCap(MotionShutterCapSetting::Off)),
+    );
+    assert_eq!(opened.store.flush(), FlushOutcome::Completed);
+    let document = read_json(dir.path());
+    assert_eq!(document["settings"]["video"]["motion_shutter_cap"], json!("off"));
 }

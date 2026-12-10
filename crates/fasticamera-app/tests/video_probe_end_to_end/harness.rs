@@ -288,56 +288,7 @@ impl RenderControl for FakeRender {
     }
     fn video_probe(&self, command: VideoProbeCommand) -> ControlDelivery {
         let mut status = self.status.lock().expect("lock");
-        let kind = match &command {
-            VideoProbeCommand::Attach(req) => {
-                self.events_log.lock().expect("log").push("render_attach".to_owned());
-                if let Some(vf) = status.backend.viewfinder.as_mut() {
-                    vf.video_probe.active = true;
-                    vf.video_probe.display_timing_supported = true;
-                    vf.video_probe.chain_mode = Some(req.chain_mode);
-                    vf.video_probe.video_output_extent = Some(req.extent);
-                    vf.video_probe.video_denoise_profile = (req.chain_mode == VideoProbeChainMode::UnifiedVideoIsp)
-                        .then_some(VideoDenoiseProfile::Video4k60);
-                }
-                status.video_probe_commands.applied += 1;
-                VideoProbeCommandKind::Attach
-            }
-            VideoProbeCommand::Detach => {
-                self.events_log.lock().expect("log").push("render_detach".to_owned());
-                if let Some(vf) = status.backend.viewfinder.as_mut() {
-                    vf.video_probe.active = false;
-                }
-                status.video_probe_commands.applied += 1;
-                VideoProbeCommandKind::Detach
-            }
-            VideoProbeCommand::Pause => {
-                self.events_log.lock().expect("log").push("render_pause".to_owned());
-                if let Some(vf) = status.backend.viewfinder.as_mut() {
-                    vf.video_probe.paused = true;
-                }
-                status.video_probe_commands.applied += 1;
-                VideoProbeCommandKind::Pause
-            }
-            VideoProbeCommand::Resume { paused_offset_ns } => {
-                self.events_log.lock().expect("log").push("render_resume".to_owned());
-                if let Some(vf) = status.backend.viewfinder.as_mut() {
-                    vf.video_probe.paused = false;
-                    vf.video_probe.paused_offset_ns = *paused_offset_ns;
-                }
-                status.video_probe_commands.applied += 1;
-                VideoProbeCommandKind::Resume
-            }
-            VideoProbeCommand::SetViewAssist(mode) => {
-                self.events_log
-                    .lock()
-                    .expect("log")
-                    .push("render_view_assist".to_owned());
-                if let Some(vf) = status.backend.viewfinder.as_mut() {
-                    vf.video_probe.view_assist = *mode;
-                }
-                status.video_probe_commands.applied += 1;
-                VideoProbeCommandKind::SetViewAssist
-            }
+        let command = match command {
             VideoProbeCommand::CaptureVideoStill(req) => {
                 self.events_log
                     .lock()
@@ -362,8 +313,86 @@ impl RenderControl for FakeRender {
                     sequence: 1,
                 }));
                 status.video_probe_commands.applied += 1;
-                VideoProbeCommandKind::CaptureVideoStill
+                status.video_probe_commands.last = Some(VideoProbeCommandRecord {
+                    kind: VideoProbeCommandKind::CaptureVideoStill,
+                    outcome: VideoProbeCommandOutcome::Applied,
+                });
+                return ControlDelivery::Delivered;
             }
+            other => other,
+        };
+        let kind = match &command {
+            VideoProbeCommand::Arm(spec) => {
+                self.events_log.lock().expect("log").push("render_arm".to_owned());
+                if let Some(vf) = status.backend.viewfinder.as_mut() {
+                    vf.video_probe.chain_mode = Some(spec.chain_mode);
+                    vf.video_probe.video_output_extent = Some(spec.target_extent);
+                    vf.video_probe.video_denoise_profile = (spec.chain_mode == VideoProbeChainMode::UnifiedVideoIsp)
+                        .then_some(VideoDenoiseProfile::Video4k60);
+                }
+                status.video_probe_commands.applied += 1;
+                VideoProbeCommandKind::Arm
+            }
+            VideoProbeCommand::AttachEncoder(_) => {
+                self.events_log.lock().expect("log").push("render_attach".to_owned());
+                if let Some(vf) = status.backend.viewfinder.as_mut() {
+                    vf.video_probe.active = true;
+                    vf.video_probe.display_timing_supported = true;
+                }
+                status.video_probe_commands.applied += 1;
+                VideoProbeCommandKind::AttachEncoder
+            }
+            VideoProbeCommand::DetachEncoder { .. } => {
+                self.events_log.lock().expect("log").push("render_detach".to_owned());
+                if let Some(vf) = status.backend.viewfinder.as_mut() {
+                    vf.video_probe.active = false;
+                }
+                status.video_probe_commands.applied += 1;
+                VideoProbeCommandKind::DetachEncoder
+            }
+            VideoProbeCommand::Disarm => {
+                self.events_log.lock().expect("log").push("render_disarm".to_owned());
+                status.video_probe_commands.applied += 1;
+                VideoProbeCommandKind::Disarm
+            }
+            VideoProbeCommand::Pause { .. } => {
+                self.events_log.lock().expect("log").push("render_pause".to_owned());
+                if let Some(vf) = status.backend.viewfinder.as_mut() {
+                    vf.video_probe.paused = true;
+                }
+                status.video_probe_commands.applied += 1;
+                VideoProbeCommandKind::Pause
+            }
+            VideoProbeCommand::Resume { paused_offset, .. } => {
+                self.events_log.lock().expect("log").push("render_resume".to_owned());
+                if let Some(vf) = status.backend.viewfinder.as_mut() {
+                    vf.video_probe.paused = false;
+                    vf.video_probe.paused_offset_ns = paused_offset.as_nanos();
+                }
+                status.video_probe_commands.applied += 1;
+                VideoProbeCommandKind::Resume
+            }
+            VideoProbeCommand::SetViewAssist(mode) => {
+                self.events_log
+                    .lock()
+                    .expect("log")
+                    .push("render_view_assist".to_owned());
+                if let Some(vf) = status.backend.viewfinder.as_mut() {
+                    vf.video_probe.view_assist = *mode;
+                }
+                status.video_probe_commands.applied += 1;
+                VideoProbeCommandKind::SetViewAssist
+            }
+            VideoProbeCommand::SetLiveOrientation(_) => {
+                self.events_log
+                    .lock()
+                    .expect("log")
+                    .push("render_live_orientation".to_owned());
+                status.video_probe_commands.applied += 1;
+                VideoProbeCommandKind::SetLiveOrientation
+            }
+            // `CaptureVideoStill` обработан выше: ответчик потребляется по значению.
+            VideoProbeCommand::CaptureVideoStill(_) => VideoProbeCommandKind::CaptureVideoStill,
         };
         status.video_probe_commands.last = Some(VideoProbeCommandRecord {
             kind,

@@ -46,6 +46,7 @@ pub use vsync_clock::VsyncFrameClock;
 use crate::backend::DisplayBackend;
 use crate::config::{ConfigError, RenderLoopConfig};
 use crate::mailbox::{RenderInbox, render_mailbox};
+use crate::viewfinder::HorizonFactsBoard;
 use worker::RenderWorker;
 
 const LOG_TARGET: &str = "fasticamera::render";
@@ -89,12 +90,14 @@ impl RenderLoop {
         let shared_status = Arc::new(Mutex::new(RenderStatus::initial(
             parts.config.expected_refresh_period(),
         )));
+        let horizon_board = HorizonFactsBoard::new();
         let worker = RenderWorker::new(
             parts.config,
             parts.backend,
             parts.clock,
             receiver,
             Arc::clone(&shared_status),
+            horizon_board.clone(),
             parts.performance_hints,
         );
         let commands = parts.commands;
@@ -105,6 +108,7 @@ impl RenderLoop {
         Ok(RenderLoopHandle {
             inbox,
             status: shared_status,
+            horizon_board,
             join: Some(join),
         })
     }
@@ -114,6 +118,7 @@ impl RenderLoop {
 pub struct RenderLoopHandle {
     inbox: RenderInbox,
     status: Arc<Mutex<RenderStatus>>,
+    horizon_board: HorizonFactsBoard,
     join: Option<JoinHandle<()>>,
 }
 
@@ -126,6 +131,11 @@ impl RenderLoopHandle {
     /// Снимок состояния; не блокирует поток рендера дольше короткого замка.
     pub fn status(&self) -> RenderStatus {
         self.status.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Доска фактов горизонта и поворота показа: читатель (экран) сверяет номер публикации без снимка статуса.
+    pub fn horizon_facts_board(&self) -> HorizonFactsBoard {
+        self.horizon_board.clone()
     }
 
     /// Останавливает поток, дожидается его и возвращает итоговый статус. Поток перед выходом

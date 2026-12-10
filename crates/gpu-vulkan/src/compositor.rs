@@ -386,12 +386,25 @@ fn push_constants(
     ];
     let mut bytes: Vec<u8> = words.iter().flat_map(|word| word.to_ne_bytes()).collect();
     bytes.extend(floats.iter().flat_map(|value| value.to_ne_bytes()));
-    // Окно источника: origin.xy, step.xy, content.xy (+ выравнивание до vec4).
+    // Окно источника: origin.xy, step.xy, content.xy и базис поворота показа в `content.zw`. Нули в `content.zw` —
+    // «без поворота» (шейдер пропускает ветку, результат побитово прежний); иначе там `(cos θ / zoom, sin θ / zoom)`.
     let [origin_x, origin_y, step_x, step_y, content_x, content_y] = mapping.to_floats();
+    let [roll_cos_over_zoom, roll_sin_over_zoom] = window.display_roll().map_or([0.0, 0.0], |roll| {
+        roll.inverse_basis(destination.width, destination.height)
+    });
     bytes.extend(
-        [origin_x, origin_y, step_x, step_y, content_x, content_y, 0.0, 0.0]
-            .iter()
-            .flat_map(|value| value.to_ne_bytes()),
+        [
+            origin_x,
+            origin_y,
+            step_x,
+            step_y,
+            content_x,
+            content_y,
+            roll_cos_over_zoom,
+            roll_sin_over_zoom,
+        ]
+        .iter()
+        .flat_map(|value| value.to_ne_bytes()),
     );
     let view_params = [view.display_transform as u32, assistant_mask, zebra_bits, blur_bits];
     bytes.extend(view_params.iter().flat_map(|word| word.to_ne_bytes()));
@@ -443,6 +456,7 @@ unsafe fn begin_rendering(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::display_roll::DisplayRoll;
 
     fn request(destination: LogicalRect, transform: SurfaceTransform) -> CompositeRequest {
         CompositeRequest {
@@ -533,6 +547,52 @@ mod tests {
         assert_eq!(rot_word(21), 1);
         assert_eq!(f32::from_bits(rot_word(22)), 0.85);
         assert_eq!(f32::from_bits(rot_word(23)), 12.0);
+    }
+
+    /// `content.zw` — единственное место, где поворот показа доходит до шейдера: нули — «без поворота», иначе базис.
+    #[test]
+    fn display_roll_travels_in_content_zw_and_zero_means_no_roll() {
+        let destination = LogicalRect {
+            x: 0,
+            y: 0,
+            width: 640,
+            height: 360,
+        };
+        let content_zw = |window: &SourceWindow| {
+            let bytes = push_constants(
+                target(),
+                &request(destination, SurfaceTransform::Identity),
+                window,
+                &CompositeViewOptions::PASSTHROUGH,
+            )
+            .unwrap();
+            let float = |index: usize| {
+                f32::from_ne_bytes([
+                    bytes[index * 4],
+                    bytes[index * 4 + 1],
+                    bytes[index * 4 + 2],
+                    bytes[index * 4 + 3],
+                ])
+            };
+            (float(18), float(19))
+        };
+        assert_eq!(content_zw(&window()), (0.0, 0.0), "без поворота: нули");
+        let identity = window().with_display_roll(DisplayRoll::new(0.0).unwrap());
+        assert_eq!(
+            content_zw(&identity),
+            (0.0, 0.0),
+            "нулевой угол — тоже нули, а не (1, 0)"
+        );
+
+        let angle = 20.0_f32.to_radians();
+        let rolled = window().with_display_roll(DisplayRoll::new(angle).unwrap());
+        let (cos_over_zoom, sin_over_zoom) = content_zw(&rolled);
+        let zoom = DisplayRoll::new(angle).unwrap().zoom_for(640, 360);
+        assert!((cos_over_zoom - angle.cos() / zoom).abs() < 1e-6, "{cos_over_zoom}");
+        assert!((sin_over_zoom - angle.sin() / zoom).abs() < 1e-6, "{sin_over_zoom}");
+        assert!(cos_over_zoom > 0.0 && sin_over_zoom > 0.0);
+        let counter = window().with_display_roll(DisplayRoll::new(-angle).unwrap());
+        assert!(content_zw(&counter).1 < 0.0, "против часовой — отрицательный синус");
     }
 
     #[test]

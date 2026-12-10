@@ -60,8 +60,10 @@ pub struct VideoRecordingTelemetry {
     pub camera_lost_frames: u64,
     /// Пропуски из-за занятости входной поверхности кодера (`encoder_busy`).
     pub encoder_busy_drops: u64,
-    /// Повторы кадра фронталки в режиме `Dual-Cam 60 fps` (`front_upsampled`).
-    pub front_upsampled_frames: u64,
+    /// Дубли кадров фронтальной камеры: каждый кадр 30 к/с записан дважды в файл 50/60 к/с (D1).
+    /// Старое имя поля (до D1) принимается при чтении сохранённой телеметрии.
+    #[serde(alias = "front_upsampled_frames")]
+    pub front_doubled_frames: u64,
     /// Счётчик CPU-копий видеокадра (инвариант 1: обязан быть `0`).
     pub cpu_video_frame_copies: u64,
     /// Итоговый формат контейнера записи.

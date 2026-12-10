@@ -33,6 +33,10 @@ pub enum VideoUiLayoutError {
     },
 }
 
+/// Сколько значков статуса помещается справа на верхней панели VIDEO в покое (`Torch`, `EV`). Состояние
+/// `Dual-Cam` показывает своя кнопка рядом с плашкой формата, поэтому отдельного значка у него нет.
+pub const RIGHT_STATUS_BADGE_SLOTS: usize = 2;
+
 /// Строки верхнего поповера настроек видео.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VideoPopoverRow {
@@ -58,7 +62,13 @@ pub struct VideoUiLayout {
     pub format_pill_height_pt: f64,
     /// Высота зоны касания плашки формата, pt. `[doc]` 44,0.
     pub format_pill_touch_height_pt: f64,
-    /// Зазор между плашкой формата и плашкой остатка места, pt. `[estimate]` 8,0.
+    /// Зазор между плашкой формата и кнопкой `Dual-Cam`, pt. `[estimate]` 4,0.
+    pub dual_cam_button_gap_pt: f64,
+    /// Сторона зоны касания кнопки `Dual-Cam` (рядом с плашкой формата), pt. `[doc]` 44,0.
+    pub dual_cam_button_touch_pt: f64,
+    /// Диаметр стеклянного круга кнопки `Dual-Cam` (по высоте плашки формата), pt. `[estimate]` 34,0.
+    pub dual_cam_button_diameter_pt: f64,
+    /// Зазор между кнопкой `Dual-Cam` и плашкой остатка места, pt. `[estimate]` 8,0.
     pub storage_badge_gap_pt: f64,
     /// Ширина плашки остатка места / USB, pt. `[estimate]` 90,0.
     pub storage_badge_width_pt: f64,
@@ -141,6 +151,9 @@ impl Default for VideoUiLayout {
             format_pill_width_pt: 136.0,
             format_pill_height_pt: 34.0,
             format_pill_touch_height_pt: 44.0,
+            dual_cam_button_gap_pt: 4.0,
+            dual_cam_button_touch_pt: 44.0,
+            dual_cam_button_diameter_pt: 34.0,
             storage_badge_gap_pt: 8.0,
             storage_badge_width_pt: 90.0,
             storage_badge_height_pt: 28.0,
@@ -189,6 +202,9 @@ impl VideoUiLayout {
             ("format_pill_width_pt", self.format_pill_width_pt),
             ("format_pill_height_pt", self.format_pill_height_pt),
             ("format_pill_touch_height_pt", self.format_pill_touch_height_pt),
+            ("dual_cam_button_gap_pt", self.dual_cam_button_gap_pt),
+            ("dual_cam_button_touch_pt", self.dual_cam_button_touch_pt),
+            ("dual_cam_button_diameter_pt", self.dual_cam_button_diameter_pt),
             ("storage_badge_gap_pt", self.storage_badge_gap_pt),
             ("storage_badge_width_pt", self.storage_badge_width_pt),
             ("storage_badge_height_pt", self.storage_badge_height_pt),
@@ -254,6 +270,7 @@ impl VideoUiLayout {
         for (element, size_pt) in [
             ("format_pill_touch_height_pt", self.format_pill_touch_height_pt),
             ("right_badge_touch_pt", self.right_badge_touch_pt),
+            ("dual_cam_button_touch_pt", self.dual_cam_button_touch_pt),
             ("format_popover_row_height_pt", self.format_popover_row_height_pt),
             ("side_button_diameter_pt", self.side_button_diameter_pt),
             ("manual_presets_touch_height_pt", self.manual_presets_touch_height_pt),
@@ -266,15 +283,27 @@ impl VideoUiLayout {
                 });
             }
         }
-        let storage_right = self.format_pill_left_pt
-            + self.format_pill_width_pt
-            + self.storage_badge_gap_pt
-            + self.storage_badge_width_pt;
-        let leftmost_right_badge = 440.0 - self.right_badge_right_pt - self.right_badge_pitch_pt * 2.0 - 22.0;
+        // Ряд слева направо: плашка формата → кнопка `Dual-Cam` → плашка остатка → значки статуса справа.
+        let dual_cam_left = self.dual_cam_button_left_pt();
+        let pill_right = self.format_pill_left_pt + self.format_pill_width_pt;
+        if pill_right > dual_cam_left {
+            return Err(VideoUiLayoutError::HorizontalOverlap {
+                left: "format_pill",
+                right: "dual_cam_button",
+                left_max_pt: pill_right,
+                right_min_pt: dual_cam_left,
+            });
+        }
+        let storage_right = self.storage_badge_left_pt() + self.storage_badge_width_pt;
+        // Самый левый занятый слот значков статуса на эталонной ширине 440 pt (слоты считаются справа).
+        let leftmost_right_badge = 440.0
+            - self.right_badge_right_pt
+            - self.right_badge_touch_pt
+            - self.right_badge_pitch_pt * (RIGHT_STATUS_BADGE_SLOTS - 1) as f64;
         if storage_right > leftmost_right_badge {
             return Err(VideoUiLayoutError::HorizontalOverlap {
                 left: "storage_badge",
-                right: "right_badge_slot_2",
+                right: "leftmost_right_badge",
                 left_max_pt: storage_right,
                 right_min_pt: leftmost_right_badge,
             });
@@ -339,11 +368,39 @@ impl VideoUiLayout {
         )
     }
 
-    /// Плашка остатка памяти / `USB` в покое (справа от плашки формата).
+    /// Зона касания кнопки `Dual-Cam` в покое (сразу справа от плашки формата, решение владельца).
+    pub fn dual_cam_button_touch_rect(&self, bottom_shift_pt: f64, safe_top_pt: f64) -> Rect {
+        let cy = self.top_bar_center_y(bottom_shift_pt, safe_top_pt);
+        Rect::from_xywh(
+            self.dual_cam_button_left_pt(),
+            cy - self.dual_cam_button_touch_pt * 0.5,
+            self.dual_cam_button_touch_pt,
+            self.dual_cam_button_touch_pt,
+        )
+    }
+
+    /// Видимый стеклянный круг кнопки `Dual-Cam` (по центру зоны касания).
+    pub fn dual_cam_button_visual_rect(&self, bottom_shift_pt: f64, safe_top_pt: f64) -> Rect {
+        let touch = self.dual_cam_button_touch_rect(bottom_shift_pt, safe_top_pt);
+        Rect::centered_at(
+            touch.center(),
+            Size::new(self.dual_cam_button_diameter_pt, self.dual_cam_button_diameter_pt),
+        )
+    }
+
+    fn dual_cam_button_left_pt(&self) -> f64 {
+        self.format_pill_left_pt + self.format_pill_width_pt + self.dual_cam_button_gap_pt
+    }
+
+    fn storage_badge_left_pt(&self) -> f64 {
+        self.dual_cam_button_left_pt() + self.dual_cam_button_touch_pt + self.storage_badge_gap_pt
+    }
+
+    /// Плашка остатка памяти / `USB` в покое (справа от кнопки `Dual-Cam`).
     pub fn idle_storage_badge_rect(&self, bottom_shift_pt: f64, safe_top_pt: f64) -> Rect {
         let cy = self.top_bar_center_y(bottom_shift_pt, safe_top_pt);
         Rect::from_xywh(
-            self.format_pill_left_pt + self.format_pill_width_pt + self.storage_badge_gap_pt,
+            self.storage_badge_left_pt(),
             cy - self.storage_badge_height_pt * 0.5,
             self.storage_badge_width_pt,
             self.storage_badge_height_pt,

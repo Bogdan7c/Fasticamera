@@ -57,7 +57,8 @@ pub struct VideoRecorderJniRequest {
     pub relative_path: String,
     pub file_path: String,
     pub saf_tree_uri: String,
-    pub saf_mime_type: String,
+    /// MIME итогового файла: для `MediaStore` и SAF задаётся типом контейнера (пусто — для `FilePath`).
+    pub container_mime_type: String,
     pub saf_is_removable_usb: bool,
     pub width: i32,
     pub height: i32,
@@ -82,11 +83,12 @@ pub fn prepare_video_recorder_request(
     spec: &VideoRecorderSpec,
 ) -> Result<VideoRecorderJniRequest, VideoRecorderFailure> {
     let codec_name = hardware_codec_name(spec.codec, spec.color)?.to_owned();
-    let (target_mode, display_name, relative_path, file_path, saf_tree_uri, saf_mime_type, saf_is_removable_usb) =
+    let (target_mode, display_name, relative_path, file_path, saf_tree_uri, container_mime_type, saf_is_removable_usb) =
         match &spec.target {
             VideoOutputTarget::MediaStore {
                 display_name,
                 relative_path,
+                mime_type,
             } => {
                 if display_name.trim().is_empty() || relative_path.trim().is_empty() {
                     return Err(VideoRecorderFailure::EncoderStartFailed {
@@ -99,7 +101,7 @@ pub fn prepare_video_recorder_request(
                     relative_path.clone(),
                     String::new(),
                     String::new(),
-                    String::new(),
+                    mime_type.clone(),
                     false,
                 )
             }
@@ -243,7 +245,7 @@ pub fn prepare_video_recorder_request(
         relative_path,
         file_path,
         saf_tree_uri,
-        saf_mime_type,
+        container_mime_type,
         saf_is_removable_usb,
         width,
         height,
@@ -372,6 +374,7 @@ mod tests {
             target: VideoOutputTarget::MediaStore {
                 display_name: "VID_20261207_120000.mp4".to_owned(),
                 relative_path: "DCIM/Camera".to_owned(),
+                mime_type: "video/mp4".to_owned(),
             },
             width: 3840,
             height: 2160,
@@ -496,6 +499,17 @@ mod tests {
         assert!(req.enable_rust_aac);
         assert_eq!(req.audio_mode, AUDIO_MODE_EXTERNAL_RUST_MP4_AAC);
         assert_eq!(req.audio_bitrate_bps, 256_000);
+
+        // MIME контейнера для MediaStore доходит до JNI-запроса (раньше терялся -> Kotlin гадал по расширению).
+        let mut mov_spec = sample_spec();
+        mov_spec.target = VideoOutputTarget::MediaStore {
+            display_name: "VID_1.mov".to_owned(),
+            relative_path: "DCIM/Camera".to_owned(),
+            mime_type: "video/quicktime".to_owned(),
+        };
+        let mov_req = prepare_video_recorder_request(&mov_spec).expect("media store mov");
+        assert_eq!(mov_req.target_mode, TARGET_MODE_MEDIA_STORE);
+        assert_eq!(mov_req.container_mime_type, "video/quicktime");
 
         assert!(matches!(
             classify_recorder_failure("USB_DISCONNECTED:ENODEV", false),

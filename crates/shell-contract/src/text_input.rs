@@ -38,17 +38,32 @@ pub enum TextPurpose {
     NewPresetName,
     /// Новое имя существующего пресета (заголовок «Rename Preset»).
     RenamePreset,
+    /// Ручной битрейт видео в Мбит/с (целое 1..=220).
+    VideoManualBitrateMbps,
+    /// Чувствительность стабилизации видео (целое 0..=100).
+    VideoStabilizationSensitivity,
+    /// Ручное усиление аудио DSP в дБ (целое со знаком -24..=+24).
+    VideoAudioGainDb,
 }
 
 impl TextPurpose {
     /// Все назначения — для таблиц и проверки уникальности кодов платформы.
-    pub const ALL: [TextPurpose; 2] = [TextPurpose::NewPresetName, TextPurpose::RenamePreset];
+    pub const ALL: [TextPurpose; 5] = [
+        TextPurpose::NewPresetName,
+        TextPurpose::RenamePreset,
+        TextPurpose::VideoManualBitrateMbps,
+        TextPurpose::VideoStabilizationSensitivity,
+        TextPurpose::VideoAudioGainDb,
+    ];
 
     /// Имя для логов (совпадает с serde).
     pub fn name(self) -> &'static str {
         match self {
             TextPurpose::NewPresetName => "new_preset_name",
             TextPurpose::RenamePreset => "rename_preset",
+            TextPurpose::VideoManualBitrateMbps => "video_manual_bitrate_mbps",
+            TextPurpose::VideoStabilizationSensitivity => "video_stabilization_sensitivity",
+            TextPurpose::VideoAudioGainDb => "video_audio_gain_db",
         }
     }
 }

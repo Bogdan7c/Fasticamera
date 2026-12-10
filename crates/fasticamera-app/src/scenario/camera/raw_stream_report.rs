@@ -254,6 +254,10 @@ fn check_presentation(
             "лизингов, брошенных при зависшем GPU (leases_leaked_on_teardown)",
             render.leases_leaked_on_teardown,
         ),
+        (
+            "повторных импортов буферов камеры, кэш меньше пула (import_cache_reimports)",
+            render.import_cache_reimports,
+        ),
     ] {
         if value != 0 {
             violations.push(format!("{name}: {value}, ожидалось 0"));

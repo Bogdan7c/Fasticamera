@@ -223,6 +223,7 @@ fn record_viewfinder_frame(
             show: ShowFrameAs::Live,
             mirror: HorizontalMirror::Off,
             warp_grid: None,
+            horizon: None,
         },
         None,
         None,

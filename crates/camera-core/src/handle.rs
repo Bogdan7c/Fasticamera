@@ -19,7 +19,8 @@ use camera_contract::flash::{FlashShotId, VideoRecordingActivity, VideoTorchMode
 use camera_contract::ids::{CameraTarget, LensRole};
 use camera_contract::stream::StreamMode;
 use camera_contract::three_a::{
-    ExposureBracket, FlickerProtectionSetting, LowLightPriority, SensorPoint, ThreeAProfile, VideoAutoLowLightFps,
+    ExposureBracket, FlickerProtectionSetting, LowLightPriority, MotionShutterCap, SensorPoint, ThreeAProfile,
+    VideoAutoLowLightFps,
 };
 use camera_contract::white::{WhiteAdjustment, WhiteSourceId, WhiteTransition};
 
@@ -298,6 +299,11 @@ impl CameraHandle {
     /// Управлять автоснижением FPS видео в темноте (по умолчанию `Off`).
     pub fn set_video_auto_low_light_fps(&self, setting: VideoAutoLowLightFps) -> Result<CommandId, CommandRejected> {
         self.send(CameraCommand::SetVideoAutoLowLightFps { setting })
+    }
+
+    /// Задать потолок авто-выдержки видео ради резкости при движении (по умолчанию потолка нет).
+    pub fn set_video_motion_shutter_cap(&self, cap: MotionShutterCap) -> Result<CommandId, CommandRejected> {
+        self.send(CameraCommand::SetVideoMotionShutterCap { cap })
     }
 
     /// Выбрать режим фонарика видеозаписи (`Off` / `On` / `Auto`).

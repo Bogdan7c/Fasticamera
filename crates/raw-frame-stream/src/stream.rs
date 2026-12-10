@@ -30,7 +30,7 @@ use crate::config::{RawFrameStreamConfig, RawFrameStreamConfigError};
 use crate::counters::StreamAccounting;
 use crate::counters::{CameraLossBeforeFrame, CameraLossCounters, RawStreamCounters};
 use crate::lease::RawFrameLease;
-use crate::pool::PoolPlan;
+use crate::pool::{PoolPlan, VideoPoolDemand};
 use crate::producer_frame::ProducerFrame;
 use crate::ring_pick::{FlashRingPick, RingPick, RingPickRequest};
 use crate::viewfinder_pacing::{ViewfinderPacing, ViewfinderPacingSwitch};
@@ -200,6 +200,27 @@ impl RawFrameStream {
         Ok(())
     }
 
+    /// Задаёт потребность пула взведённого видеопути целиком (look-ahead и шаги в полёте), атомарно: либо оба
+    /// значения проверены и приняты, либо не меняется ничего. Вступает в силу со следующего `begin_stream`.
+    /// Снятие взвода — `VideoPoolDemand::default()`.
+    pub fn set_video_pool_demand(&self, demand: VideoPoolDemand) -> Result<(), RawFrameStreamConfigError> {
+        RawFrameStreamConfig::check_video_look_ahead_frames(demand.look_ahead_frames)?;
+        RawFrameStreamConfig::check_video_in_flight_frames(demand.in_flight_frames)?;
+        self.hub.with_state(|state, _| {
+            state.config.video_look_ahead_frames = demand.look_ahead_frames;
+            state.config.video_in_flight_frames = demand.in_flight_frames;
+        });
+        Ok(())
+    }
+
+    /// Действующая потребность пула видеопути.
+    pub fn video_pool_demand(&self) -> VideoPoolDemand {
+        self.hub.with_state(|state, _| VideoPoolDemand {
+            look_ahead_frames: state.config.video_look_ahead_frames,
+            in_flight_frames: state.config.video_in_flight_frames,
+        })
+    }
+
     /// Текущий запас кадров look-ahead для видеостабилизации.
     pub fn video_look_ahead_frames(&self) -> u32 {
         self.hub.with_state(|state, _| state.config.video_look_ahead_frames)
@@ -321,6 +342,30 @@ impl ViewfinderFrames {
                 CellTake::Nothing => ViewfinderPoll::StreamInactive,
             }
         })
+    }
+
+    /// Лежит ли в очереди видоискателя хотя бы один кадр (без выдачи: кадр остаётся в очереди). Видеопуть спрашивает
+    /// это перед шагом, чтобы не ждать ресурс кодера, когда шага всё равно не будет.
+    pub fn has_queued_frame(&self) -> bool {
+        self.hub.with_state(|state, _| state.viewfinder.queued() > 0)
+    }
+
+    /// Переключает политику видоискателя со стороны рендера (взвод видеопути D1 включает
+    /// [`ViewfinderPacing::EveryFrame`], снятие взвода возвращает прежнюю). Лизинги не теряются.
+    pub fn set_pacing(&self, pacing: ViewfinderPacing) -> ViewfinderPacingSwitch {
+        self.hub
+            .with_state(|state, deferred| state.viewfinder.switch_to(pacing, &state.accounting, deferred))
+    }
+
+    /// Действующая политика видоискателя.
+    pub fn pacing(&self) -> ViewfinderPacing {
+        self.hub.with_state(|state, _| state.viewfinder.pacing())
+    }
+
+    /// Сколько кадров отпущено переполнением политики `EveryFrame` с прошлого вызова (рендер встал дольше, чем
+    /// вмещает очередь). Видеопуть считает их потерями камеры записи.
+    pub fn take_overflow_count(&self) -> u64 {
+        self.hub.with_state(|state, _| state.viewfinder.take_overflow_count())
     }
 }
 

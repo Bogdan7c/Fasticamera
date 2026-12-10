@@ -51,6 +51,9 @@ use crate::config::{
 use crate::viewfinder::{EffectivePlacement, ViewfinderMosaicPath};
 use crate::vulkan_backend::camera::denoise_runtime::ViewfinderDenoiseRuntime;
 
+mod display_roll;
+#[cfg(test)]
+mod display_roll_tests;
 mod frame_target;
 mod held;
 mod mosaic_path;
@@ -64,10 +67,11 @@ mod scope_pass;
 mod screen_tests;
 mod ui_pass;
 pub(in crate::vulkan_backend::camera) mod video_chain;
+mod video_step;
 pub(in crate::vulkan_backend::camera) mod viewfinder_denoise;
 pub(in crate::vulkan_backend::camera) mod viewfinder_denoise_policy;
 
-pub use frame_target::FrameTarget;
+pub use frame_target::{FrameTarget, IspTarget};
 pub use held::ShowFrameAs;
 pub(in crate::vulkan_backend::camera) use held::mirror_of;
 pub(in crate::vulkan_backend::camera) use pip_pass::StagedDisplayPip;
@@ -140,6 +144,9 @@ pub struct NewIspFrame<'a> {
     pub mirror: HorizontalMirror,
     /// Стабилизационная 2D-сетка варпа для `VideoFastIsp` (при активной стабилизации видео).
     pub warp_grid: Option<&'a isp_vulkan::video::VideoWarpGrid>,
+    /// Факты о горизонте этого кадра (`None` — стабилизатор кадр не обработал). Видеоцепочка защёлкивает их вместе с
+    /// кадром: по ним превью контр-вращает показ («окно в мир»).
+    pub horizon: Option<crate::viewfinder::VideoHorizonFacts>,
 }
 
 /// Чем кончилась запись кадра видоискателя.
@@ -196,6 +203,8 @@ pub struct CameraPipelines {
     frames_in_flight: usize,
     staged_pip: Option<StagedDisplayPip>,
     pip_composed_in_last_frame: bool,
+    /// Поворот показа: что реально ушло в компоновщик и какие показы шли без него.
+    display_roll: display_roll::DisplayRollStats,
     frame_timestamps: GpuTimestamps,
     /// Рендер UI поверх видоискателя: создаётся лениво при первом кадре с установленным источником.
     ui: UiPass,
@@ -245,6 +254,7 @@ impl CameraPipelines {
             frames_in_flight,
             staged_pip: None,
             pip_composed_in_last_frame: false,
+            display_roll: display_roll::DisplayRollStats::default(),
             frame_timestamps: GpuTimestamps::new(context, frames_in_flight, &FRAME_POINTS)?,
             ui: UiPass::new(context, target, ui_config),
             scopes: ScopePass::new(context, frames_in_flight, scopes_config),
@@ -287,6 +297,11 @@ impl CameraPipelines {
     /// Текущая телеметрия единой видеоцепочки `16b`.
     pub(in crate::vulkan_backend::camera) fn video_chain_telemetry(&self) -> video_chain::VideoChainTelemetry {
         self.video_chain.telemetry()
+    }
+
+    /// Последний поворот показа, реально отданный компоновщику, и пропуски по `Dual-Cam`.
+    pub(in crate::vulkan_backend::camera) fn display_roll_stats(&self) -> &display_roll::DisplayRollStats {
+        &self.display_roll
     }
 
     /// Источник гироскопа/гравитации и профиль движения устройства для живой стабилизации видео.
@@ -375,11 +390,11 @@ impl CameraPipelines {
     /// дождался сабмитов цели. ISP от формата цели не зависит и живёт дальше (его изображение тоже).
     /// Рендер UI не создаётся заново сразу: он поднимется на первом кадре, если источник установлен.
     pub fn rebuild_for_format(&mut self, target: &DisplayTargetInfo) -> Result<(), GpuError> {
-        self.preview = RawMosaicPreview::new(&self.context, target.format, target.frames_in_flight)?;
-        self.compositor = ImageCompositor::new(&self.context, target.format, target.frames_in_flight)?;
+        // Число слотов ресурсов проходов (показ + шаги видео) задано при создании и с форматом не меняется.
+        self.preview = RawMosaicPreview::new(&self.context, target.format, self.frames_in_flight)?;
+        self.compositor = ImageCompositor::new(&self.context, target.format, self.frames_in_flight)?;
         self.pip_compositor = None;
         self.target_format = target.format;
-        self.frames_in_flight = target.frames_in_flight;
         self.ui.reset_for_format(target);
         self.scopes.reset_for_format();
         Ok(())
@@ -455,32 +470,10 @@ impl CameraPipelines {
         release_displayed: Option<MosaicSource>,
         placement: EffectivePlacement,
     ) -> IspFrameRecording {
-        let command_buffer = frame.command_buffer;
-        let slot = frame.ring_slot;
         let mut timing_failures = self.start_frame_timing(frame);
-        if let Some(displayed) = release_displayed {
-            // Кадр отладочной мозаики читался фрагментным шейдером.
-            displayed.record_release_for(&self.context, command_buffer, ConsumerStage::Fragment);
-        }
-        input
-            .source
-            .record_acquire_for(&self.context, command_buffer, ConsumerStage::Compute);
-        let isp = if self.video_chain.is_active() {
-            self.mosaic_path.record_video_frame(&mut self.video_chain, frame, input)
-        } else {
-            self.mosaic_path.record_frame(&mut self.isp, frame, input)
-        };
-        if let Some(reader) = extra_reader {
-            reader.record_while_acquired(command_buffer, slot, input.source);
-        }
-        // RAW больше не нужен: возврат в этом же сабмите, до экспорта его release-fence.
-        input
-            .source
-            .record_release_for(&self.context, command_buffer, ConsumerStage::Compute);
+        let isp = self.record_isp_pass(&frame.isp_target(), input, extra_reader, release_displayed);
         timing_failures += self.point(frame, FRAME_POINT_ISP_DONE, TimestampStage::ComputeShaderDone);
         if isp.is_ok() {
-            // Картинка ISP теперь содержит кадр с этим зеркалом (перекомпоновка зеркалит её так же).
-            self.view.live_mirror = input.mirror;
             // Приборы читают изображение, которое сейчас ляжет на экран (решение 190: тот же командный буфер).
             // Их время входит в отрезок «компоновка» диагностики; своё время GPU у приборов есть в `scopes.gpu_time`.
             self.record_scopes_for_new_frame(frame, input);
@@ -654,6 +647,8 @@ impl CameraPipelines {
                     self.frames_in_flight,
                 )?);
             }
+            // Двухслойная композиция поворот показа не поддерживает: снимаем его и считаем пропуск (см. `display_roll`).
+            let window = self.display_roll.window_for_pip(window);
             pip_pass::record_display_pip(
                 &mut self.pip_compositor,
                 frame,
@@ -663,6 +658,7 @@ impl CameraPipelines {
                 staged,
                 &view,
             )?;
+            self.display_roll.note_composed_without_roll();
             self.pip_composed_in_last_frame = true;
             return Ok(destination);
         }
@@ -680,6 +676,7 @@ impl CameraPipelines {
             &window,
             &view,
         )?;
+        self.display_roll.note_composed(&window, destination);
         Ok(destination)
     }
 

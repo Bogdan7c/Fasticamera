@@ -37,7 +37,7 @@ use camera_contract::flash::PreflashSamples;
 use camera_contract::ids::CameraId;
 use camera_contract::scene_change::PointObsolete;
 use camera_contract::three_a::{
-    DirectiveGeneration, FlickerProtectionSetting, LowLightPriority, MainsFrequency, RequestOrigin,
+    DirectiveGeneration, FlickerProtectionSetting, LowLightPriority, MainsFrequency, MotionShutterCap, RequestOrigin,
     VideoAutoLowLightFps,
 };
 
@@ -76,6 +76,8 @@ pub struct RawStatsExposure {
     pause: ExposureTrackingPause,
     /// Автоснижение FPS в темноте для видео (по умолчанию `Off`).
     video_auto_low_light_fps: VideoAutoLowLightFps,
+    /// Потолок авто-выдержки видео ради резкости при движении (по умолчанию потолка нет).
+    motion_shutter_cap: MotionShutterCap,
     /// Цель последнего принятого предложения прошлого потока.
     memory: Option<ExposureProduct>,
     /// Стартовая цель из конфига; `None` только при заведомо негодном конфиге (недостижимо
@@ -93,6 +95,7 @@ impl RawStatsExposure {
             low_light_state: LowLightShutterState::FastFrameRate,
             pause: ExposureTrackingPause::Running,
             video_auto_low_light_fps: VideoAutoLowLightFps::Off,
+            motion_shutter_cap: MotionShutterCap::Off,
             config,
             proposals,
             seen: None,
@@ -135,6 +138,7 @@ impl RawStatsExposure {
             photo_auto_max_shutter: self.photo_auto_max_shutter,
             photo_manual_max_shutter: Duration::from_millis(u64::from(self.config.photo_manual_max_shutter_ms)),
             video_auto_low_light_fps: self.video_auto_low_light_fps,
+            motion_shutter_cap: self.motion_shutter_cap,
             low_light_hysteresis_ev: self.config.low_light_hysteresis_ev,
             not_reached_tolerance_ev: self.config.not_reached_tolerance_ev,
             shortfall_report_step_ev: self.config.shortfall_report_step_ev,
@@ -282,6 +286,14 @@ impl ExposureController for RawStatsExposure {
             return PlanRefresh::Unchanged;
         }
         self.video_auto_low_light_fps = setting;
+        PlanRefresh::Changed
+    }
+
+    fn set_video_motion_shutter_cap(&mut self, cap: MotionShutterCap) -> PlanRefresh {
+        if self.motion_shutter_cap == cap {
+            return PlanRefresh::Unchanged;
+        }
+        self.motion_shutter_cap = cap;
         PlanRefresh::Changed
     }
 

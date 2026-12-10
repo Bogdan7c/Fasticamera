@@ -49,6 +49,9 @@ pub struct CameraStreamDiagnostics {
     pub import_cache_hits: u64,
     /// Промахи кэша импортов (настоящие импорты).
     pub import_cache_misses: u64,
+    /// Повторные импорты буфера, уже импортированного в этой эпохе потока (перегрузка кэша: ёмкость меньше пула).
+    /// В установившемся режиме обязано быть 0; ненулевое значение — причина рывков и «дыхания» памяти GPU.
+    pub import_cache_reimports: u64,
     /// Сколько release-fence экспортировано и отдано камере.
     pub release_fences_exported: u64,
     /// Сколько экспортов release-fence не удалось.
@@ -101,6 +104,7 @@ impl CameraStreamDiagnostics {
         self.camera_frame_failures += finished.camera_frame_failures;
         self.import_cache_hits += finished.import_cache_hits;
         self.import_cache_misses += finished.import_cache_misses;
+        self.import_cache_reimports += finished.import_cache_reimports;
         self.release_fences_exported += finished.release_fences_exported;
         self.release_export_failures += finished.release_export_failures;
         self.export_semaphore_recreate_failures += finished.export_semaphore_recreate_failures;

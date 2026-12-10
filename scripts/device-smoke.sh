@@ -100,6 +100,8 @@
 # снимку — время «нажатие → кадр захвачен → сохранено», адреса файлов; сервис снимка обязан быть НАСТОЯЩИМ (запасной фейк — провал).
 # После результата скрипт ПК проверяет каждый файл (MediaStore: is_pending 0, DCIM/Camera/, MIME, размеры; heif-info, DNG, exiftool/rawpy,
 # системный ImageDecoder в debug-сборке) и УДАЛЯЕТ с телефона только файлы этого прогона; --keep-captures оставляет их владельцу.
+# Видео 11: video (240; полный сквозной прогон UX видео на живом экране: поповер 4K·60, запись MP4 с паузой/стоп-кадром/зумом,
+# `Settings → Video ›` + LOG + View Assist + 24-bit WAV MOV, фронтальная камера, Dual-Cam PiP, GPU UI <= 8.33 мс, ffprobe/ffmpeg и удаление своих клипов).
 # Телефон разблокирован, экран не трогать).
 # Шаги на телефоне — scripts/smoke_driver.py, ожидания — smoke_wait.py, smoke_checks*.py.
 # raw-stream*, viewfinder, glass и 3a снимают два скриншота на стадии viewfinder_live (3a — awb_ready, glass — glass_live) в каталог артефактов ВНЕ
@@ -257,6 +259,9 @@ fi
 if [[ "$scenario" == "video-dual-cam" && "$timeout_given" == false ]]; then
     timeout_seconds=180
 fi
+if [[ "$scenario" == "video" && "$timeout_given" == false ]]; then
+    timeout_seconds=240
+fi
 if [[ "$scenario" =~ ^video-record-(pause-still|interrupt|sound-check)$ && "$timeout_given" == false ]]; then
     timeout_seconds=120
 fi
@@ -395,8 +400,8 @@ if [[ "$neutral_card" == true && "$scenario" != "viewfinder" && "$scenario" != "
     log_error "--neutral-card имеет смысл только для viewfinder и 3a"
     exit "$EXIT_USAGE"
 fi
-if [[ "$keep_captures" == true && "$scenario" != "capture" ]]; then
-    log_error "--keep-captures имеет смысл только для capture"
+if [[ "$keep_captures" == true && "$scenario" != "capture" && "$scenario" != "video" ]]; then
+    log_error "--keep-captures имеет смысл только для capture и video"
     exit "$EXIT_USAGE"
 fi
 if [[ ! "$timeout_seconds" =~ ^[0-9]+$ ]]; then

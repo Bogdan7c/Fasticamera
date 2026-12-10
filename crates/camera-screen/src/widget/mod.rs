@@ -31,6 +31,7 @@ pub(crate) mod intent;
 pub(crate) mod kit;
 pub(crate) mod layers;
 pub(crate) mod level_indicator;
+pub(crate) mod level_indicator_horizon;
 pub(crate) mod lock_banner;
 pub(crate) mod manual_exposure_button;
 pub(crate) mod manual_exposure_card;

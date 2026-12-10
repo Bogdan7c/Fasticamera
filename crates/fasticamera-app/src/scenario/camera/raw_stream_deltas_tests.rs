@@ -149,10 +149,15 @@ fn render_delta_counts_only_what_happened_during_the_run() {
         camera_frames_presented: 3_700,
         release_export_failures: 2,
         import_cache_misses: 4,
+        import_cache_reimports: 3,
         ..CameraStreamDiagnostics::default()
     };
     let delta = RenderCameraDelta::between(&before, &after);
     assert_eq!(delta.camera_frames_presented, 3_200);
     assert_eq!(delta.release_export_failures, 0);
     assert_eq!(delta.import_cache_misses, 4);
+    assert_eq!(
+        delta.import_cache_reimports, 3,
+        "перегрузка кэша импортов видна смоуку отдельным числом"
+    );
 }

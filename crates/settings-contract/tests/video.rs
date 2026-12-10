@@ -27,6 +27,10 @@ fn video_defaults_and_preserve_defaults_match_plan_decisions() {
         settings.video.stabilization.pan_response,
         PanResponseCurve::AdaptiveRelease
     );
+    assert_eq!(
+        settings.video.motion_shutter_cap,
+        MotionShutterCapSetting::OnForActionAndHorizon
+    );
     assert_eq!(settings.video.audio.pipeline, AudioPipelineMode::OwnDsp);
     assert_eq!(
         settings.video.audio.format,
@@ -54,7 +58,6 @@ fn video_defaults_and_preserve_defaults_match_plan_decisions() {
     assert_eq!(settings.preserve.video_format, Preserve::Keep);
     assert_eq!(settings.preserve.video_color, Preserve::Reset);
     assert_eq!(settings.preserve.video_stabilization, Preserve::Reset);
-    assert_eq!(settings.preserve.video_audio, Preserve::Reset);
     // Фото-тумблеры остаются Reset.
     assert_eq!(settings.preserve.aspect, Preserve::Reset);
     assert_eq!(settings.preserve.raw, Preserve::Reset);
@@ -109,11 +112,11 @@ fn video_setting_items_have_expected_apply_moments_and_change_mapping() {
         PreserveVideoFormat,
         PreserveVideoColor,
         PreserveVideoStabilization,
-        PreserveVideoAudio,
         VideoViewAssist,
         VideoStabilizationMode,
         VideoStabilizationSensitivity,
         VideoStabilizationPanResponse,
+        VideoMotionShutterCap,
         VideoAudioGainDb,
         VideoAudioLimiter,
         VideoAudioWindHpf,
@@ -129,7 +132,10 @@ fn video_setting_items_have_expected_apply_moments_and_change_mapping() {
     }
 
     assert_eq!(
-        SettingChange::VideoResolution(settings_contract::VideoResolution::P1080).item(),
+        SettingChange::VideoQuick(settings_contract::VideoQuickChoice::Resolution(
+            settings_contract::VideoResolution::P1080
+        ))
+        .item(),
         SettingItem::VideoResolution
     );
     assert_eq!(
@@ -144,4 +150,21 @@ fn video_setting_items_have_expected_apply_moments_and_change_mapping() {
         SettingChange::VideoStabilizationPanResponse(PanResponseCurve::LockedHold).item(),
         SettingItem::VideoStabilizationPanResponse
     );
+    assert_eq!(
+        SettingChange::VideoMotionShutterCap(MotionShutterCapSetting::Off).item(),
+        SettingItem::VideoMotionShutterCap
+    );
+}
+
+#[test]
+fn motion_shutter_cap_setting_uses_stable_snake_case_names() {
+    assert_eq!(
+        serde_json::to_string(&MotionShutterCapSetting::OnForActionAndHorizon).expect("сериализация"),
+        "\"on_for_action_and_horizon\""
+    );
+    assert_eq!(round_trip(MotionShutterCapSetting::Off), MotionShutterCapSetting::Off);
+    // Старый файл без поля: `serde(default)` у `VideoSettings` подставляет умолчание, а не отказывает.
+    let video: VideoSettings = serde_json::from_str(r#"{"codec":"h264"}"#).expect("разбор");
+    assert_eq!(video.motion_shutter_cap, MotionShutterCapSetting::OnForActionAndHorizon);
+    assert_eq!(video.codec, VideoCodec::H264);
 }

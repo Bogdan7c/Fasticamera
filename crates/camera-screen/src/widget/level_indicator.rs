@@ -14,15 +14,21 @@ use ui_draw::transform::Affine2;
 
 use super::error::WidgetError;
 use super::layers::{DrawLayers, Layer};
+use super::level_indicator_horizon::HorizonLevelIndicator;
+use super::text_runs::TextRuns;
 use super::{Ctx, rect_item};
 use crate::level::LevelReading;
 
 pub(crate) struct LevelIndicatorWidget;
 
 impl LevelIndicatorWidget {
-    pub(crate) fn draw(ctx: &Ctx<'_>, layers: &mut DrawLayers) -> Result<(), WidgetError> {
+    pub(crate) fn draw(ctx: &Ctx<'_>, layers: &mut DrawLayers, texts: &mut TextRuns) -> Result<(), WidgetError> {
         if !ctx.state.settings_view().level_is_on() {
             return Ok(());
+        }
+        // «VIDEO + Horizon»: линия показывает кадр файла по фактам стабилизатора (отдельный виджет и дебаунс).
+        if ctx.state.is_horizon_level_mode() {
+            return HorizonLevelIndicator::draw(ctx, layers, texts);
         }
         let LevelReading::Tilted {
             roll_clockwise_degrees,

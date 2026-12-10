@@ -211,6 +211,25 @@ pub enum ContainerFormat {
     FragmentedMp4,
 }
 
+impl ContainerFormat {
+    /// Расширение файла (без точки) — единственный источник и для имени файла, и для [`Self::mime_type`].
+    pub const fn file_extension(self) -> &'static str {
+        match self {
+            Self::Mov => "mov",
+            Self::Mp4 | Self::FragmentedMp4 => "mp4",
+        }
+    }
+
+    /// MIME-тип записи в `MediaStore`/SAF: должен совпадать с расширением [`Self::file_extension`],
+    /// иначе Android переименует файл (допишет другое расширение) или сканер подставит чужой тип.
+    pub const fn mime_type(self) -> &'static str {
+        match self {
+            Self::Mov => "video/quicktime",
+            Self::Mp4 | Self::FragmentedMp4 => "video/mp4",
+        }
+    }
+}
+
 /// Ошибка создания [`SegmentMaxBytes`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("размер сегмента должен быть не меньше {MIN_SEGMENT_SIZE_BYTES} байт, получено {value}")]

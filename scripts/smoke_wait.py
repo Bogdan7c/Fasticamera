@@ -43,6 +43,7 @@ import smoke_checks_raw_series
 import smoke_checks_standby
 import smoke_checks_video_probe
 import smoke_checks_video_record
+import smoke_checks_video_ui
 import smoke_checks_video_stab
 import smoke_checks_video_dual_cam
 import smoke_checks_video_lens
@@ -232,6 +233,7 @@ CHECKS: dict[str, ScenarioCheck] = {
     "video-stab-handheld": ignoring_observations(smoke_checks_video_stab.check_video_stab),
     "video-lens-flip": ignoring_observations(smoke_checks_video_lens.check_video_lens_flip),
     "video-dual-cam": ignoring_observations(smoke_checks_video_dual_cam.check_video_dual_cam),
+    "video": ignoring_observations(smoke_checks_video_ui.check_video_ui),
 }
 
 NOTES: dict[str, Callable[[dict], list[str]]] = {
@@ -256,6 +258,7 @@ NOTES: dict[str, Callable[[dict], list[str]]] = {
     "video-stab-handheld": smoke_checks_video_stab.video_stab_notes,
     "video-lens-flip": smoke_checks_video_lens.video_lens_flip_notes,
     "video-dual-cam": smoke_checks_video_dual_cam.video_dual_cam_notes,
+    "video": smoke_checks_video_ui.video_ui_notes,
 }
 """Пояснения к вердикту прошедшего сценария (не провал): печатаются после вердикта, как заметки пост-проверок."""
 
@@ -580,17 +583,21 @@ def post_check_for(scenario: str, serial: str, artifacts_dir: Path | None = None
 
 
 def capture_post_check_for(scenario: str, serial: str, package: str) -> PostCheck | None:
-    """Проверка файлов снимков (``capture``): каждый адрес отчёта — в MediaStore, на диске ПК и в ``ImageDecoder``."""
-    if scenario != "capture":
-        return None
-    return smoke_checks_capture_files.capture_files_post_check(serial, package)
+    """Проверка файлов снимков/видео (``capture`` / ``video``) на диске и через MediaStore."""
+    if scenario == "capture":
+        return smoke_checks_capture_files.capture_files_post_check(serial, package)
+    if scenario == "video":
+        return smoke_checks_video_ui.video_ui_post_check(serial, package=package)
+    return None
 
 
 def cleanup_for(scenario: str, serial: str, keep_captures: bool, package: str) -> PostCheck | None:
-    """Уборка после сценария: ``capture`` удаляет с телефона свои файлы, если не просили оставить."""
-    if scenario != "capture":
-        return None
-    return smoke_checks_capture_files.capture_cleanup(serial, keep=keep_captures, package=package)
+    """Уборка после сценария: удаляет с телефона свои файлы, если не просили оставить."""
+    if scenario == "capture":
+        return smoke_checks_capture_files.capture_cleanup(serial, keep=keep_captures, package=package)
+    if scenario == "video":
+        return smoke_checks_video_ui.video_ui_cleanup(serial, keep=keep_captures, package=package)
+    return None
 
 
 def _finish_driver(driver: StageDriver, verdict: SmokeVerdict) -> SmokeVerdict:

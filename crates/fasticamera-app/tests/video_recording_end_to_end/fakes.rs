@@ -11,7 +11,7 @@
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use fasticamera::gpu_services::{RenderObservation, RenderStatusSource, ValidationState};
@@ -23,25 +23,23 @@ use render_loop::thread::{
     RenderStatus, ScreenWakeStatus,
 };
 use render_loop::viewfinder::{
-    DualCamRenderConfig, VideoProbeCommand, VideoProbeCommandLog, VideoProbeCommandOutcome, VideoProbeCommandRecord,
-    VideoStabilizationAttachConfig, VideoStillCaptureResult, VideoStillFormat, VideoStillKind, ViewfinderCommand,
-    ViewfinderCommandLog,
+    DualCamRenderConfig, StabilizationRequest, VideoArmSpec, VideoProbeCommand, VideoProbeCommandKind,
+    VideoProbeCommandLog, VideoProbeCommandOutcome, VideoStabilizationAttachConfig, VideoStillCaptureResult,
+    VideoStillFormat, VideoStillKind, ViewfinderCommand, ViewfinderCommandLog,
 };
 use shell_contract::clock::BoottimeNanos;
 use shell_contract::commands::{CommandOutcome, FrameRate, FrameRateOutcome, ScreenWake, ShellCommands};
 use shell_contract::haptics::{
     HapticOutcome, HapticPattern, HapticRealizationKind, HapticRecordingMode, HapticsService,
 };
-use shell_contract::still_media::{
-    EncodeError, HeifEncodeSettings, HeifEncoderService, HeifSurfaceEncoder, JpegCompressor, MediaStoreError,
-    MediaStoreService, PendingMedia, PendingMediaRequest, PublishedMedia, ShutterSoundService,
-};
+use shell_contract::still_media::ShutterSoundService;
 use shell_contract::surface::{NativeSurface, PlatformWindow, SurfaceGeneration};
 use shell_contract::video_recorder::{
     ForegroundMicUsage, VideoOutputTarget, VideoPauseUpdate, VideoRecorderFailure, VideoRecorderRuntimeState,
     VideoRecorderService, VideoRecorderSession, VideoRecorderSpec, VideoRecorderStats,
 };
 use video_output::ClockPort;
+use video_stabilization::VideoOrientationHint;
 
 pub struct DummyWindow;
 impl PlatformWindow for DummyWindow {
@@ -72,11 +70,82 @@ impl ClockPort for FakeClock {
     }
 }
 
+/// Как фейк отвечает на вопрос «сколько свободного места» (это же — проверка носителя и опрос во время записи).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpaceAnswer {
+    /// Отдаёт `free_bytes`.
+    Free,
+    /// USB OTG выдернули: `VideoRecorderFailure::UsbDisconnected`.
+    UsbDetached,
+    /// Платформа не смогла ответить (`StatFs` упал).
+    PlatformError,
+    /// Паника внутри платформы (проверка, что служба не глотает падение потока).
+    Panic,
+}
+
 pub struct FakeShellPlatform {
     events: Mutex<Vec<String>>,
     recording_mode: Mutex<HapticRecordingMode>,
     free_bytes: AtomicU64,
     audio_permission: AtomicBool,
+    space_answer: Mutex<SpaceAnswer>,
+    space_queries: AtomicU64,
+    /// Ворота: пока закрыты, опрос места ждёт (так тест держит поток службы «занятым»).
+    space_gate_closed: Mutex<bool>,
+    space_gate: Condvar,
+    /// Все спецификации, с которыми служба открывала кодер, по порядку (план записи глазами платформы).
+    opened_specs: Mutex<Vec<VideoRecorderSpec>>,
+    /// Отказ ближайшего `open` (кодер не открылся); сбрасывается после срабатывания.
+    next_open_failure: Mutex<Option<VideoRecorderFailure>>,
+    /// Отказ открытого кодера посреди записи: `poll_state` всех сессий отвечает `Failed` (держится, пока не снят).
+    mid_stream_failure: Mutex<Option<VideoRecorderFailure>>,
+    /// Приёмник обработанных PCM-чанков внешнего AAC (то, что наш звуковой тракт отдал бы кодеру).
+    pcm_sink: Arc<PcmSink>,
+}
+
+/// Что дошло до внешнего AAC-кодера: число чанков, пик и громкость последнего чанка (по `i16`-отсчётам).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PcmStats {
+    pub chunks: u64,
+    /// Наибольший по модулю отсчёт за всё время, доля полной шкалы `i16`.
+    pub peak: f64,
+    /// Среднеквадратичная громкость ПОСЛЕДНЕГО чанка, доля полной шкалы (установившийся режим фильтров).
+    pub last_chunk_rms: f64,
+}
+
+/// Приёмник PCM для внешнего AAC: копит [`PcmStats`], ничего не кодирует.
+#[derive(Default)]
+pub struct PcmSink {
+    stats: Mutex<PcmStats>,
+}
+
+#[allow(dead_code, reason = "PCM-замеры нужны только стенду настроек видео")]
+impl PcmSink {
+    pub fn stats(&self) -> PcmStats {
+        *self.stats.lock().unwrap()
+    }
+
+    pub fn reset(&self) {
+        *self.stats.lock().unwrap() = PcmStats::default();
+    }
+}
+
+impl shell_contract::video_recorder::AudioPcmQueue for PcmSink {
+    fn queue_pcm(&self, pcm_i16_le: &[u8], _pts_us: i64) -> Result<(), VideoRecorderFailure> {
+        let full_scale = f64::from(i16::MAX) + 1.0;
+        let samples: Vec<f64> = pcm_i16_le
+            .chunks_exact(2)
+            .map(|pair| f64::from(i16::from_le_bytes([pair[0], pair[1]])) / full_scale)
+            .collect();
+        let mut stats = self.stats.lock().unwrap();
+        stats.chunks += 1;
+        stats.peak = samples.iter().fold(stats.peak, |peak, sample| peak.max(sample.abs()));
+        stats.last_chunk_rms =
+            (samples.iter().map(|sample| sample * sample).sum::<f64>() / samples.len().max(1) as f64).sqrt();
+        Ok(())
+    }
+
+    fn signal_eos(&self) {}
 }
 
 impl FakeShellPlatform {
@@ -86,6 +155,97 @@ impl FakeShellPlatform {
             recording_mode: Mutex::new(HapticRecordingMode::Normal),
             free_bytes: AtomicU64::new(free_bytes),
             audio_permission: AtomicBool::new(true),
+            space_answer: Mutex::new(SpaceAnswer::Free),
+            space_queries: AtomicU64::new(0),
+            space_gate_closed: Mutex::new(false),
+            space_gate: Condvar::new(),
+            opened_specs: Mutex::new(Vec::new()),
+            next_open_failure: Mutex::new(None),
+            mid_stream_failure: Mutex::new(None),
+            pcm_sink: Arc::new(PcmSink::default()),
+        }
+    }
+
+    /// Что внешний AAC-кодер получил от нашего звукового тракта.
+    #[allow(dead_code, reason = "PCM-замеры нужны только стенду настроек видео")]
+    pub fn pcm_stats(&self) -> PcmStats {
+        self.pcm_sink.stats()
+    }
+
+    /// Начинает счёт PCM заново (следующий ролик меряется отдельно от прежних).
+    #[allow(dead_code, reason = "PCM-замеры нужны только стенду настроек видео")]
+    pub fn reset_pcm_stats(&self) {
+        self.pcm_sink.reset();
+    }
+
+    /// Все спецификации, с которыми открывался кодер (по порядку открытий).
+    pub fn opened_specs(&self) -> Vec<VideoRecorderSpec> {
+        self.opened_specs.lock().unwrap().clone()
+    }
+
+    /// Ближайшее открытие кодера завершится этим отказом (один раз).
+    #[allow(dead_code, reason = "нужен только тестам сбоев кодера")]
+    pub fn fail_next_open(&self, failure: VideoRecorderFailure) {
+        *self.next_open_failure.lock().unwrap() = Some(failure);
+    }
+
+    /// С этого момента открытые кодеры отвечают отказом посреди записи; `None` снимает отказ.
+    #[allow(dead_code, reason = "нужен только тестам сбоев кодера")]
+    pub fn set_mid_stream_failure(&self, failure: Option<VideoRecorderFailure>) {
+        *self.mid_stream_failure.lock().unwrap() = failure;
+    }
+
+    /// Журналирует спецификацию и применяет подготовленный отказ открытия (общий вход обоих `open`).
+    pub fn note_open(&self, spec: &VideoRecorderSpec) -> Result<(), VideoRecorderFailure> {
+        self.opened_specs.lock().unwrap().push(spec.clone());
+        if let Some(failure) = self.next_open_failure.lock().unwrap().take() {
+            self.log("encoder:open_failed");
+            return Err(failure);
+        }
+        self.log("encoder:open");
+        Ok(())
+    }
+
+    #[allow(dead_code, reason = "помощник фейка для стендов с переменным местом")]
+    pub fn set_free_bytes(&self, free_bytes: u64) {
+        self.free_bytes.store(free_bytes, Ordering::SeqCst);
+    }
+
+    pub fn set_space_answer(&self, answer: SpaceAnswer) {
+        *self.space_answer.lock().unwrap() = answer;
+    }
+
+    /// Сколько раз платформу спросили о свободном месте.
+    pub fn space_queries(&self) -> u64 {
+        self.space_queries.load(Ordering::SeqCst)
+    }
+
+    pub fn close_space_gate(&self) {
+        *self.space_gate_closed.lock().unwrap() = true;
+    }
+
+    pub fn open_space_gate(&self) {
+        *self.space_gate_closed.lock().unwrap() = false;
+        self.space_gate.notify_all();
+    }
+
+    #[allow(
+        clippy::panic,
+        reason = "паника фейка — намеренная проверка, что служба видеозаписи её не глотает"
+    )]
+    fn answer_space_query(&self) -> Result<u64, VideoRecorderFailure> {
+        self.space_queries.fetch_add(1, Ordering::SeqCst);
+        let closed = self.space_gate_closed.lock().unwrap();
+        drop(self.space_gate.wait_while(closed, |closed| *closed).unwrap());
+        match *self.space_answer.lock().unwrap() {
+            SpaceAnswer::Free => Ok(self.free_bytes.load(Ordering::SeqCst)),
+            SpaceAnswer::UsbDetached => Err(VideoRecorderFailure::UsbDisconnected {
+                reason: "fake USB detached".to_owned(),
+            }),
+            SpaceAnswer::PlatformError => Err(VideoRecorderFailure::Platform {
+                reason: "fake StatFs failed".to_owned(),
+            }),
+            SpaceAnswer::Panic => panic!("fake platform panic in available_space_bytes"),
         }
     }
 
@@ -178,11 +338,18 @@ impl VideoRecorderSession for FakeRecorderSession {
     }
 
     fn poll_state(&self) -> VideoRecorderRuntimeState {
+        if let Some(failure) = self.platform.mid_stream_failure.lock().unwrap().clone() {
+            return VideoRecorderRuntimeState::Failed(failure);
+        }
         if self.paused {
             VideoRecorderRuntimeState::Paused
         } else {
             VideoRecorderRuntimeState::Running
         }
+    }
+
+    fn audio_pcm_queue(&self) -> Option<Arc<dyn shell_contract::video_recorder::AudioPcmQueue>> {
+        Some(Arc::clone(&self.platform.pcm_sink) as Arc<dyn shell_contract::video_recorder::AudioPcmQueue>)
     }
 
     fn finish(self: Box<Self>, _timeout: Duration) -> Result<VideoRecorderStats, VideoRecorderFailure> {
@@ -216,18 +383,13 @@ impl VideoRecorderService for FakeShellPlatform {
     }
 
     fn available_space_bytes(&self, _target: &VideoOutputTarget) -> Result<u64, VideoRecorderFailure> {
-        Ok(self.free_bytes.load(Ordering::SeqCst))
+        self.answer_space_query()
     }
 
     fn open(&self, spec: &VideoRecorderSpec) -> Result<Box<dyn VideoRecorderSession>, VideoRecorderFailure> {
-        self.log("encoder:open");
+        self.note_open(spec)?;
         Ok(Box::new(FakeRecorderSession {
-            platform: Arc::new(FakeShellPlatform {
-                events: Mutex::new(Vec::new()),
-                recording_mode: Mutex::new(HapticRecordingMode::Normal),
-                free_bytes: AtomicU64::new(self.free_bytes.load(Ordering::SeqCst)),
-                audio_permission: AtomicBool::new(true),
-            }),
+            platform: Arc::new(FakeShellPlatform::new(self.free_bytes.load(Ordering::SeqCst))),
             spec: spec.clone(),
             surface_taken: false,
             paused: false,
@@ -259,7 +421,7 @@ impl VideoRecorderService for RecordingPlatformBridge {
         self.0.available_space_bytes(target)
     }
     fn open(&self, spec: &VideoRecorderSpec) -> Result<Box<dyn VideoRecorderSession>, VideoRecorderFailure> {
-        self.0.log("encoder:open");
+        self.0.note_open(spec)?;
         Ok(Box::new(FakeRecorderSession {
             platform: Arc::clone(&self.0),
             spec: spec.clone(),
@@ -279,8 +441,34 @@ pub struct FakeRender {
     pub log: Arc<FakeShellPlatform>,
     pub status: Mutex<RenderStatus>,
     pub last_attach_stabilization: Mutex<Option<Option<VideoStabilizationAttachConfig>>>,
+    /// Отказ ДОСТАВКИ взвода (`RenderGone`): поток рендера пропал.
     pub reject_attach: AtomicBool,
+    /// Отказ ИСПОЛНЕНИЯ взвода: команда доставлена, рендер записал `Rejected` в журнал (как настоящий).
+    pub reject_arm_outcome: AtomicBool,
     pub dual_cam_configs: Mutex<Vec<DualCamRenderConfig>>,
+    /// Все команды видеопути по порядку (для проверок «старт шлёт только AttachEncoder»).
+    pub video_commands: Mutex<Vec<VideoProbeCommandKind>>,
+    /// Спецификации всех взводов по порядку.
+    pub armed_specs: Mutex<Vec<VideoArmSpec>>,
+    /// Все живые ориентации (`SetLiveOrientation`) по порядку с исходом, который фейк записал в журнал рендера:
+    /// `Applied` в покое, `DeferredWhileRecording` при подключённом кодере, `Rejected` без пути или стабилизации.
+    pub live_orientations: Mutex<Vec<(VideoOrientationHint, VideoProbeCommandOutcome)>>,
+    /// `file_orientation` каждого `AttachEncoder` по порядку (то, чем рендер замораживает «верх» на запись).
+    pub attach_file_orientations: Mutex<Vec<VideoOrientationHint>>,
+    /// Подключён ли кодер (рендер откладывает живую ориентацию, пока он подключён).
+    encoder_attached: AtomicBool,
+    /// Спецификация сейчас взведённого пути (`None` — путь снят): от неё зависит ответ на живую ориентацию.
+    armed_now: Mutex<Option<VideoArmSpec>>,
+    /// Вид команды, которую рендер «не принимает» (`RenderGone` при доставке): поток рендера пропал на этой команде.
+    undeliverable_kind: Mutex<Option<VideoProbeCommandKind>>,
+    /// Ворота команды видеопути: пока закрыты, поток службы ждёт внутри этой команды (тест держит его «занятым»).
+    /// `Some(вид)` — ворота закрыты на команде такого вида.
+    gate_closed_on: Mutex<Option<VideoProbeCommandKind>>,
+    gate: Condvar,
+    /// Сколько команд дошло до закрытых ворот (в том числе ждёт у них).
+    gate_arrivals: AtomicU64,
+    /// Фаза видеопута и скриптованные ответы (асинхронный `Disarm`, потеря кодера): см. `render_path_phase`.
+    pub(crate) path_phase: render_path_phase::PathPhaseScript,
 }
 
 impl FakeRender {
@@ -343,7 +531,90 @@ impl FakeRender {
             status: Mutex::new(status),
             last_attach_stabilization: Mutex::new(None),
             reject_attach: AtomicBool::new(false),
+            reject_arm_outcome: AtomicBool::new(false),
             dual_cam_configs: Mutex::new(Vec::new()),
+            video_commands: Mutex::new(Vec::new()),
+            armed_specs: Mutex::new(Vec::new()),
+            live_orientations: Mutex::new(Vec::new()),
+            attach_file_orientations: Mutex::new(Vec::new()),
+            encoder_attached: AtomicBool::new(false),
+            armed_now: Mutex::new(None),
+            undeliverable_kind: Mutex::new(None),
+            gate_closed_on: Mutex::new(None),
+            gate: Condvar::new(),
+            gate_arrivals: AtomicU64::new(0),
+            path_phase: render_path_phase::PathPhaseScript::default(),
+        }
+    }
+
+    /// Команды этого вида перестают доставляться рендеру (`None` — снова доставляются).
+    pub fn make_undeliverable(&self, kind: Option<VideoProbeCommandKind>) {
+        *self.undeliverable_kind.lock().unwrap() = kind;
+    }
+}
+
+impl FakeRender {
+    /// Сколько команд вида `kind` дошло до рендера.
+    pub fn video_command_count(&self, kind: VideoProbeCommandKind) -> usize {
+        self.video_commands
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|seen| **seen == kind)
+            .count()
+    }
+
+    /// Команды видеопути после отметки `from` (индекс в журнале).
+    pub fn video_commands_since(&self, from: usize) -> Vec<VideoProbeCommandKind> {
+        self.video_commands.lock().unwrap()[from..].to_vec()
+    }
+
+    /// Текущая длина журнала команд видеопути.
+    pub fn video_command_mark(&self) -> usize {
+        self.video_commands.lock().unwrap().len()
+    }
+
+    /// Закрывает ворота на командах вида `kind`: служба застрянет внутри такой команды, пока ворота не откроют.
+    pub fn close_gate_on(&self, kind: VideoProbeCommandKind) {
+        *self.gate_closed_on.lock().unwrap() = Some(kind);
+    }
+
+    /// Открывает ворота: застрявшие команды идут дальше.
+    pub fn open_gate(&self) {
+        *self.gate_closed_on.lock().unwrap() = None;
+        self.gate.notify_all();
+    }
+
+    /// Закрывает ворота на команде `Pause`.
+    pub fn close_pause_gate(&self) {
+        self.close_gate_on(VideoProbeCommandKind::Pause);
+    }
+
+    /// Открывает ворота (то же, что [`Self::open_gate`]).
+    pub fn open_pause_gate(&self) {
+        self.open_gate();
+    }
+
+    /// Сколько команд дошло до закрытых ворот (в том числе ждёт у них).
+    pub fn gate_arrivals(&self) -> u64 {
+        self.gate_arrivals.load(Ordering::SeqCst)
+    }
+
+    /// Сколько раз команда дошла до закрытых ворот (для `Pause` — прежнее имя).
+    pub fn pause_arrivals(&self) -> u64 {
+        self.gate_arrivals()
+    }
+
+    /// Ждёт у закрытых ворот, если они закрыты на этом виде команд (без блокировки статуса рендера: его читают
+    /// другие потоки).
+    fn wait_at_gate(&self, kind: VideoProbeCommandKind) {
+        let mut closed_on = self.gate_closed_on.lock().unwrap();
+        if *closed_on != Some(kind) {
+            return;
+        }
+        self.gate_arrivals.fetch_add(1, Ordering::SeqCst);
+        while *closed_on == Some(kind) {
+            closed_on = self.gate.wait(closed_on).unwrap();
         }
     }
 }
@@ -359,34 +630,89 @@ impl RenderControl for FakeRender {
         ControlDelivery::Delivered
     }
     fn video_probe(&self, command: VideoProbeCommand) -> ControlDelivery {
+        if *self.undeliverable_kind.lock().unwrap() == Some(command.kind()) {
+            return ControlDelivery::RenderGone;
+        }
+        self.wait_at_gate(command.kind());
         let mut status = self.status.lock().unwrap();
         let kind = command.kind();
-        status.video_probe_commands.applied += 1;
+        self.video_commands.lock().unwrap().push(kind);
         match command {
-            VideoProbeCommand::Attach(req) => {
-                *self.last_attach_stabilization.lock().unwrap() = Some(req.stabilization);
+            VideoProbeCommand::Arm(spec) => {
+                let stabilization = match spec.stabilization {
+                    StabilizationRequest::Off => None,
+                    StabilizationRequest::Active(config) => Some(config),
+                };
+                *self.last_attach_stabilization.lock().unwrap() = Some(stabilization);
                 if self.reject_attach.load(Ordering::SeqCst) {
-                    status.video_probe_commands.rejected += 1;
                     return ControlDelivery::RenderGone;
                 }
+                if self.reject_arm_outcome.load(Ordering::SeqCst) {
+                    status.video_probe_commands.note(
+                        kind,
+                        VideoProbeCommandOutcome::Rejected {
+                            reason: "фейк: рендер отказал во взводе".to_owned(),
+                        },
+                    );
+                    return ControlDelivery::Delivered;
+                }
+                self.armed_specs.lock().unwrap().push(spec);
+                *self.armed_now.lock().unwrap() = Some(spec);
+                self.log.log("render:arm");
+            }
+            VideoProbeCommand::AttachEncoder(request) => {
                 self.log.log("render:attach");
+                self.attach_file_orientations
+                    .lock()
+                    .unwrap()
+                    .push(request.file_orientation);
+                self.encoder_attached.store(true, Ordering::SeqCst);
                 if let Some(vf) = status.backend.viewfinder.as_mut() {
                     vf.video_probe.active = true;
                 }
             }
-            VideoProbeCommand::Detach => {
+            VideoProbeCommand::DetachEncoder { .. } => {
                 self.log.log("render:detach");
+                self.encoder_attached.store(false, Ordering::SeqCst);
                 if let Some(vf) = status.backend.viewfinder.as_mut() {
                     vf.video_probe.active = false;
                 }
             }
-            VideoProbeCommand::Pause => {
+            VideoProbeCommand::SetLiveOrientation(orientation) => {
+                // Как настоящий рендер: без взведённого пути со стабилизацией — отказ, в записи — «отложено».
+                let outcome = match *self.armed_now.lock().unwrap() {
+                    Some(spec) if spec.orientation_hint().is_some() => {
+                        if self.encoder_attached.load(Ordering::SeqCst) {
+                            VideoProbeCommandOutcome::DeferredWhileRecording
+                        } else {
+                            VideoProbeCommandOutcome::Applied
+                        }
+                    }
+                    Some(_) | None => VideoProbeCommandOutcome::Rejected {
+                        reason: "фейк: пути со стабилизацией нет".to_owned(),
+                    },
+                };
+                self.log.log(format!("render:live_orientation:{orientation:?}"));
+                self.live_orientations
+                    .lock()
+                    .unwrap()
+                    .push((orientation, outcome.clone()));
+                status.video_probe_commands.note(kind, outcome);
+                return ControlDelivery::Delivered;
+            }
+            VideoProbeCommand::Disarm => {
+                self.log.log("render:disarm");
+                self.path_phase.note_disarm_issued();
+                *self.armed_now.lock().unwrap() = None;
+            }
+            VideoProbeCommand::Pause { .. } => {
                 self.log.log("render:pause");
                 if let Some(vf) = status.backend.viewfinder.as_mut() {
                     vf.video_probe.paused = true;
                 }
             }
-            VideoProbeCommand::Resume { paused_offset_ns } => {
+            VideoProbeCommand::Resume { paused_offset, .. } => {
+                let paused_offset_ns = paused_offset.as_nanos();
                 self.log.log(format!("render:resume:{paused_offset_ns}"));
                 if let Some(vf) = status.backend.viewfinder.as_mut() {
                     vf.video_probe.paused = false;
@@ -419,91 +745,38 @@ impl RenderControl for FakeRender {
                 }));
             }
         }
-        status.video_probe_commands.applied += 1;
-        status.video_probe_commands.last = Some(VideoProbeCommandRecord {
-            kind,
-            outcome: VideoProbeCommandOutcome::Applied,
-        });
+        let outcome = self
+            .path_phase
+            .scripted_outcome(kind)
+            .unwrap_or(VideoProbeCommandOutcome::Applied);
+        status.video_probe_commands.note(kind, outcome);
         ControlDelivery::Delivered
     }
 }
 
 impl RenderStatusSource for FakeRender {
     fn observe(&self) -> RenderObservation {
+        let mut status = self.status.lock().unwrap().clone();
+        self.path_phase
+            .publish_into(&mut status, &self.video_commands.lock().unwrap());
         RenderObservation::Live {
-            status: Box::new(self.status.lock().unwrap().clone()),
+            status: Box::new(status),
             validation: ValidationState::Disabled,
         }
     }
-}
 
-pub struct FakePendingMedia {
-    uri: String,
-    bytes: Mutex<Vec<u8>>,
-    pub published: Arc<Mutex<Vec<String>>>,
-}
-
-impl PendingMedia for FakePendingMedia {
-    fn uri(&self) -> &str {
-        &self.uri
-    }
-    fn write_all(&mut self, bytes: &[u8]) -> Result<(), MediaStoreError> {
-        self.bytes.lock().unwrap().extend_from_slice(bytes);
-        Ok(())
-    }
-    fn publish(self: Box<Self>) -> Result<PublishedMedia, MediaStoreError> {
-        self.published.lock().unwrap().push(self.uri.clone());
-        Ok(PublishedMedia { uri: self.uri })
-    }
-    fn discard(self: Box<Self>) {}
-}
-
-pub struct FakeStillPlatform {
-    pub published: Arc<Mutex<Vec<String>>>,
-}
-
-impl FakeStillPlatform {
-    pub fn new() -> Self {
-        Self {
-            published: Arc::new(Mutex::new(Vec::new())),
-        }
+    fn horizon_facts_board(&self) -> render_loop::viewfinder::HorizonFactsBoard {
+        self.path_phase.horizon_board()
     }
 }
 
-impl MediaStoreService for FakeStillPlatform {
-    fn create_pending(&self, request: &PendingMediaRequest) -> Result<Box<dyn PendingMedia>, MediaStoreError> {
-        Ok(Box::new(FakePendingMedia {
-            uri: format!("content://media/external/images/media/{}", request.display_name),
-            bytes: Mutex::new(Vec::new()),
-            published: Arc::clone(&self.published),
-        }))
-    }
-}
-
-pub struct FakeHeifSession;
-impl HeifSurfaceEncoder for FakeHeifSession {
-    fn take_input_surface(&mut self) -> Option<NativeSurface> {
-        Some(fake_native_surface(2))
-    }
-    fn finish(self: Box<Self>, _timeout: Duration) -> Result<(), EncodeError> {
-        Ok(())
-    }
-    fn abort(self: Box<Self>) {}
-}
-
-impl HeifEncoderService for FakeStillPlatform {
-    fn open(
-        &self,
-        _target: &dyn PendingMedia,
-        _settings: &HeifEncodeSettings,
-    ) -> Result<Box<dyn HeifSurfaceEncoder>, EncodeError> {
-        Ok(Box::new(FakeHeifSession))
-    }
-}
-
-impl JpegCompressor for FakeStillPlatform {
-    fn compress(&self, rgba: &[u8], width: u32, height: u32, _quality: u8) -> Result<Vec<u8>, EncodeError> {
-        assert_eq!(rgba.len(), (width * height * 4) as usize);
-        Ok(vec![0xFF, 0xD8, 0xFF, 0xD9])
-    }
-}
+// Фейки платформы фото (`MediaStore`, `HEIF`, `JPEG`) живут в своём модуле, а адреса прежние.
+// Файл общий для нескольких тестовых крейтов (`#[path]`), поэтому подмодуль подключён явным путём.
+#[path = "render_path_phase.rs"]
+mod render_path_phase;
+#[allow(unused_imports, reason = "общий файл: не каждый тестовый крейт скриптует фазу пути")]
+pub use render_path_phase::DisarmCompletion;
+#[path = "still_fakes.rs"]
+mod still_fakes;
+#[allow(unused_imports, reason = "стенд настроек видео фейк фото не использует")]
+pub use still_fakes::FakeStillPlatform;

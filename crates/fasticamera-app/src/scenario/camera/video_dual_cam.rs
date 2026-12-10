@@ -4,9 +4,11 @@
 //!    * одновременный поток `rear@30 + front@30 (2304×1728 RAW10)`, standby отключён;
 //!    * живое перемещение PiP (правый верх -> левый низ), масштаб (`30% -> 42%`), свап (`FrontInPip ↔ RearInPip`);
 //!    * холодное переключение `1× ↔ 0.6×` задней камеры с мягким размытием удерживаемого фона,
-//!      при этом фронталка продолжает безостановочно стримить (`dual_cam_open_count == 1`).
-//! 2. **Клип 2 (`1080p@60`, `MatchFrame` `9:16`, `FrontMirror::LikePreview`, `24%`):**
-//!    * запись в 1 синхронный файл на `60 fps` (`secondary_reused_ticks > 0`, `pip_frames_composed_encoder > 0`);
+//!      при этом фронталка продолжает безостановочно стримить (внутри клипа её не переоткрывают).
+//! 2. **Клип 2 (`1080p@24`, `MatchFrame` `9:16`, `FrontMirror::LikePreview`, `24%`):** фронталка переоткрывается на `24 fps`
+//!    (точный `[24, 24]`, один раз между клипами);
+//!    * запись в 1 синхронный файл на `24 fps` (Dual-Cam — только 24/30, решение владельца 09.12.2026): кадры
+//!      задней и фронталки в парах (`pairing.pairs > 0`), без ведения фронталкой и без замирания карточки;
 //!    * проверка полного освобождения обоих пулов RAW (`primary_leaked_leases == 0`, `secondary_leaked_leases == 0`,
 //!      `secondary_leases_leaked_on_teardown == 0`) и `VVL = 0/0` в `debug`.
 
@@ -34,10 +36,11 @@ use super::progress::Deadline;
 use super::result_budget::finish_within_budget;
 use super::video_dual_cam_plan::{
     ClipMetricsTracker, DualCamClipEntry, DualCamClipJob, GpuTimingSummary, SavedClipCounters, VideoDualCamReport,
-    apply_sequence_step, build_jobs, dual_cam_diag_of, evaluate_saved_clip, failed_clip_entry, gpu_timing_summary_of,
-    step_duration_ms, steps_for,
+    apply_sequence_step, build_jobs, dual_cam_diag_of, evaluate_saved_clip, expected_front_opens, failed_clip_entry,
+    gpu_timing_summary_of, pairing_delta, step_duration_ms, steps_for,
 };
 use super::video_lens_flip_plan::{publish_lens_and_framing, start_vf_4x3_60};
+use super::video_pool_reserve::release_scenario_pool_demand;
 use super::viewfinder_session::{SessionTick, SessionTiming, ViewfinderSession};
 use crate::camera_scenario_config::ResolvedStep;
 use crate::camera_service::RunningCamera;
@@ -124,7 +127,8 @@ impl ObservingScenario for VideoDualCamScenario {
             Arc::new(SystemBoottimeClock),
         )
         .with_camera(running.handle().clone())
-        .with_look_ahead_control(context.camera.raw_stream().look_ahead_control())
+        .with_video_pool_plan(context.camera.video_pool_plan())
+        .with_video_pool_demand_control(context.camera.raw_stream().video_pool_demand_control())
         .with_lock_camera(LockCameraSetting::Off);
         if let Some(still_services) = context.services.video_still.clone() {
             recorder = recorder.with_still_services(still_services);
@@ -244,7 +248,7 @@ impl VideoDualCamScenario {
             );
             run.report.dual_cam_open_count = running.handle().status().dual_cam.open_count;
         }
-        let _ = context.camera.raw_stream().set_video_look_ahead_frames(0);
+        release_scenario_pool_demand(context);
 
         let mut report = run.report;
         let primary_counters = context.camera.raw_stream().counters();
@@ -276,6 +280,7 @@ impl VideoDualCamScenario {
             report.secondary_isp_gpu_us_last = dual.secondary_isp_gpu_us_last;
             report.pip_frames_composed_display = dual.pip_frames_composed_display;
             report.pip_frames_composed_encoder = dual.pip_frames_composed_encoder;
+            report.pairing = dual.pairing;
             report.secondary_leases_leaked_on_teardown = dual.secondary_leases_leaked_on_teardown;
             report.cpu_video_frame_copies += dual.cpu_video_frame_copies;
 
@@ -296,9 +301,12 @@ impl VideoDualCamScenario {
             }
         }
 
-        if report.dual_cam_open_count != 1 {
+        // Фронталка открывается один раз и переоткрывается только при смене частоты файла между клипами
+        // (точный `[fps, fps]`); холодная смена задней камеры внутри клипа её не переоткрывает.
+        let expected_opens = expected_front_opens(&run.jobs);
+        if report.dual_cam_open_count != expected_opens {
             report.violations.push(format!(
-                "dual_cam_open_count={}, ожидалось 1 (холодная смена задней не должна переоткрывать фронт)",
+                "dual_cam_open_count={}, ожидалось {expected_opens} (холодная смена задней не должна переоткрывать фронт; только смена частоты файла между клипами)",
                 report.dual_cam_open_count
             ));
         }
@@ -359,10 +367,11 @@ impl VideoDualCamRun {
                 }
                 SessionTick::BecameLive(_) | SessionTick::Live(_) => {
                     let job = &self.jobs[self.current_idx];
-                    if let Err(err) = self
-                        .recorder
-                        .enable_dual_cam(job.initial_pip, job.initial_mirror_front_in_output)
-                    {
+                    if let Err(err) = self.recorder.enable_dual_cam_at(
+                        job.initial_pip,
+                        job.initial_mirror_front_in_output,
+                        job.profile.capture_fps,
+                    ) {
                         self.report.violations.push(err);
                         return true;
                     }
@@ -407,21 +416,21 @@ impl VideoDualCamRun {
             Phase::WaitingAudioPermission { .. } | Phase::PreparingViewfinder => false,
             Phase::WaitingDualCamStreaming { deadline } => {
                 let dual = running.handle().status().dual_cam;
-                let rendered = dual_cam_diag_of(render_obs.as_deref()).secondary_frames_rendered;
                 if dual.phase == DualCamPhase::Failed {
                     self.report
                         .violations
                         .push(format!("вторичная камера Dual-Cam упала: {:?}", dual.failure_reason));
                     return true;
                 }
-                if dual.phase == DualCamPhase::Streaming && rendered > 0 {
+                // Ждём только вторую КАМЕРУ: композицию в рендере включает взвод записи (`begin_current_job`), до него
+                // кадры фронталки рендер не берёт. Что они дошли до кадров файла, проверяют счётчики клипа.
+                if dual.phase == DualCamPhase::Streaming {
                     return self.begin_current_job(context, running, render_obs.as_deref());
                 }
                 if deadline.is_expired(context.now) {
-                    self.report.violations.push(format!(
-                        "таймаут запуска Dual-Cam (phase={:?}, secondary_frames_rendered={rendered})",
-                        dual.phase
-                    ));
+                    self.report
+                        .violations
+                        .push(format!("таймаут запуска Dual-Cam (phase={:?})", dual.phase));
                     return true;
                 }
                 false
@@ -515,10 +524,13 @@ impl VideoDualCamRun {
             self.report.violations.push(format!("reset_to_idle: {err}"));
             return true;
         }
-        if let Err(err) = self
-            .recorder
-            .update_dual_cam_pip(job.initial_pip, job.initial_mirror_front_in_output)
-        {
+        // Начальная геометрия карточки уходит в СПЕЦИФИКАЦИЮ взвода записи (`start` ниже): рендер включает
+        // композицию только по ней, живого `SetDualCam` до взвода нет.
+        if let Err(err) = self.recorder.enable_dual_cam_at(
+            job.initial_pip,
+            job.initial_mirror_front_in_output,
+            job.profile.capture_fps,
+        ) {
             self.report.violations.push(format!("{}: {err}", job.label));
             return true;
         }
@@ -544,6 +556,7 @@ impl VideoDualCamRun {
             baseline_secondary_rendered: dual_diag.secondary_frames_rendered,
             baseline_secondary_reused: dual_diag.secondary_reused_ticks,
             baseline_secondary_lut_bakes: dual_diag.secondary_lut_bakes,
+            baseline_pairing: dual_diag.pairing,
             rear_switch_start_secondary_rendered: None,
             secondary_frames_during_rear_switch: 0,
             saw_ultrawide_during_dual_cam: false,
@@ -571,6 +584,7 @@ impl VideoDualCamRun {
                 secondary_rendered_delta: 0,
                 secondary_reused_delta: 0,
                 secondary_lut_bakes_delta: 0,
+                pairing_delta: render_loop::viewfinder::DualCamPairingDiagnostics::default(),
                 gpu_timing: GpuTimingSummary::default(),
             };
             self.clips.push(failed_clip_entry(&job, &zero, &self.metrics, msg));
@@ -624,6 +638,7 @@ impl VideoDualCamRun {
                     secondary_lut_bakes_delta: dual_after
                         .secondary_lut_bakes
                         .saturating_sub(self.metrics.baseline_secondary_lut_bakes),
+                    pairing_delta: pairing_delta(dual_after.pairing, self.metrics.baseline_pairing),
                     gpu_timing: gpu_timing_summary_of(render_status.as_deref()),
                 };
                 match outcome {
@@ -657,14 +672,6 @@ impl VideoDualCamRun {
             return false;
         }
         self.current_idx += 1;
-        let next_job = &self.jobs[self.current_idx];
-        if let Err(err) = self
-            .recorder
-            .update_dual_cam_pip(next_job.initial_pip, next_job.initial_mirror_front_in_output)
-        {
-            self.report.violations.push(err);
-            return true;
-        }
         let render_obs = match context.gpu.render.observe() {
             RenderObservation::Live { status, .. } => Some(status),
             RenderObservation::Unavailable { .. } => None,

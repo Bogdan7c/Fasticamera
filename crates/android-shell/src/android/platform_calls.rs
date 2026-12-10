@@ -17,7 +17,7 @@ use jni::objects::{JObject, JValue};
 use jni::{Env, JavaVM, jni_sig, jni_str};
 use shell_contract::commands::{CommandOutcome, PlatformCommand, PlatformCommandFailure, ScreenWake};
 use shell_contract::operator_prompt::OperatorPrompt;
-use shell_contract::saf_storage::SafPickRequest;
+use shell_contract::saf_storage::{SafPickAcceptance, SafPickRequest, SafVolumeExpectation};
 use shell_contract::text_input::TextRequest;
 use shell_contract::video_recorder::ForegroundMicUsage;
 
@@ -53,7 +53,16 @@ pub enum PlatformCall {
     /// Остановка `VideoRecordingForegroundService`.
     StopVideoForegroundService,
     /// Выбор папки / USB OTG через системный SAF пикер (`ShellPlatform.requestSafDirectoryTree`).
-    RequestSafDirectoryTree(SafPickRequest),
+    RequestSafDirectoryTree {
+        request: SafPickRequest,
+        /// Условия приёма выбранного каталога: исполняет `SafStorageBridge.kt` до постоянного разрешения.
+        acceptance: SafPickAcceptance,
+    },
+    /// Отпустить постоянное право SAF на каталог (`ShellPlatform.releaseSafGrant`). Строка, а не разобранный URI:
+    /// право нужно отпустить и у адреса, который экран не смог разобрать.
+    ReleaseSafGrant {
+        tree_uri: String,
+    },
 }
 
 impl PlatformCall {
@@ -72,7 +81,8 @@ impl PlatformCall {
             PlatformCall::PlayVideoStopSound => PlatformCommand::PlayVideoStopSound,
             PlatformCall::StartVideoForegroundService(_) => PlatformCommand::StartVideoForegroundService,
             PlatformCall::StopVideoForegroundService => PlatformCommand::StopVideoForegroundService,
-            PlatformCall::RequestSafDirectoryTree(_) => PlatformCommand::RequestSafDirectoryTree,
+            PlatformCall::RequestSafDirectoryTree { .. } => PlatformCommand::RequestSafDirectoryTree,
+            PlatformCall::ReleaseSafGrant { .. } => PlatformCommand::ReleaseSafGrant,
         }
     }
 }
@@ -191,7 +201,10 @@ fn invoke(env: &mut Env<'_>, platform: &JObject<'_>, call: &PlatformCall) -> jni
         PlatformCall::StopVideoForegroundService => {
             env.call_method(platform, jni_str!("stopVideoForegroundService"), jni_sig!("()V"), &[])?;
         }
-        PlatformCall::RequestSafDirectoryTree(request) => request_saf_directory_tree(env, platform, request)?,
+        PlatformCall::RequestSafDirectoryTree { request, acceptance } => {
+            request_saf_directory_tree(env, platform, request, acceptance)?
+        }
+        PlatformCall::ReleaseSafGrant { tree_uri } => release_saf_grant(env, platform, tree_uri)?,
     }
     Ok(())
 }
@@ -269,22 +282,49 @@ fn play_haptic(env: &mut Env<'_>, platform: &JObject<'_>, realization: &HapticRe
     Ok(())
 }
 
+/// `ShellPlatform.requestSafDirectoryTree(id: Long, initialTreeUri: String?, expectRemovableUsb: Boolean)`.
+///
+/// Условия приёма сведены к одному флагу «нужен съёмный USB»: уборки постоянных прав на стороне Kotlin больше нет,
+/// лишние права отпускает Rust точечно командой [`PlatformCall::ReleaseSafGrant`].
 fn request_saf_directory_tree(
     env: &mut Env<'_>,
     platform: &JObject<'_>,
     request: &SafPickRequest,
+    acceptance: &SafPickAcceptance,
 ) -> jni::errors::Result<()> {
-    let initial: JObject<'_> = match &request.initial_tree_uri {
-        Some(uri) => env.new_string(uri)?.into(),
-        None => JObject::null(),
-    };
+    let initial = optional_jstring(env, request.initial_tree_uri.as_deref())?;
+    let expect_removable_usb = matches!(acceptance.volume, SafVolumeExpectation::RemovableUsb);
     env.call_method(
         platform,
         jni_str!("requestSafDirectoryTree"),
-        jni_sig!("(JLjava/lang/String;)V"),
-        &[JValue::Long(request.id.0 as i64), JValue::Object(&initial)],
+        jni_sig!("(JLjava/lang/String;Z)V"),
+        &[
+            JValue::Long(request.id.0 as i64),
+            JValue::Object(&initial),
+            JValue::Bool(expect_removable_usb),
+        ],
     )?;
     Ok(())
+}
+
+/// `ShellPlatform.releaseSafGrant(treeUri: String)`: отпускает постоянное право ровно этого каталога.
+fn release_saf_grant(env: &mut Env<'_>, platform: &JObject<'_>, tree_uri: &str) -> jni::errors::Result<()> {
+    let tree = env.new_string(tree_uri)?;
+    env.call_method(
+        platform,
+        jni_str!("releaseSafGrant"),
+        jni_sig!("(Ljava/lang/String;)V"),
+        &[JValue::Object(&tree)],
+    )?;
+    Ok(())
+}
+
+/// Необязательная строка для JNI: `None` → Java `null`.
+fn optional_jstring<'local>(env: &mut Env<'local>, text: Option<&str>) -> jni::errors::Result<JObject<'local>> {
+    match text {
+        Some(text) => Ok(env.new_string(text)?.into()),
+        None => Ok(JObject::null()),
+    }
 }
 
 /// Текст отказа: для исключения Java — его описание (исключение при этом снимается),

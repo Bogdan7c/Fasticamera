@@ -13,7 +13,7 @@ use camera_contract::zoom::{LensIntent, StandbyDemand, ZoomGesture, ZoomRatio};
 use camera_core::CameraState;
 use fasticamera::video_recording::{ProductVideoRecorder, VideoStopOutcome};
 use fasticamera::viewfinder_control::RenderControl;
-use render_loop::viewfinder::DualCamRenderConfig;
+use render_loop::viewfinder::{DualCamArm, DualCamRenderConfig};
 use settings_contract::LockCameraSetting;
 use shell_contract::commands::ShellCommands;
 use shell_contract::haptics::HapticsService;
@@ -30,7 +30,7 @@ use super::lens_zoom_flip::start_fake_camera_streaming;
 
 #[test]
 fn dual_cam_single_file_live_pip_updates_and_cold_ultrawide_switch_keep_front_streaming() {
-    let (camera_services, fake_control) = start_fake_camera_streaming(60);
+    let (camera_services, _fake_control) = start_fake_camera_streaming(60);
     let handle = camera_services.running().expect("engine").handle().clone();
 
     let platform = Arc::new(FakeShellPlatform::new(10 * 1024 * 1024 * 1024));
@@ -143,7 +143,6 @@ fn dual_cam_single_file_live_pip_updates_and_cold_ultrawide_switch_keep_front_st
         "тёплая третья камера обязана быть выключена во время Dual-Cam (бюджет 100 у.е.): {:?}",
         ultrawide_status.lens.standby.slots
     );
-    let _ = fake_control;
 
     clock.advance_ms(500);
     let stop = recorder
@@ -163,15 +162,27 @@ fn dual_cam_single_file_live_pip_updates_and_cold_ultrawide_switch_keep_front_st
         .expect("secondary camera must stop after disable");
     assert!(!inactive.dual_cam.requested);
 
+    // Включение и выключение композиции несёт спецификация взвода (`VideoArmSpec::dual_cam`), а не живая команда:
+    // взвод записи получил начальную геометрию карточки, а живой канал нёс только правки на ходу.
+    let armed_dual_cam = render
+        .armed_specs
+        .lock()
+        .unwrap()
+        .last()
+        .map(|spec| spec.dual_cam)
+        .expect("запись взвела видеопуть");
+    assert_eq!(
+        armed_dual_cam,
+        DualCamArm::RearPlusFront(DualCamRenderConfig {
+            enabled: true,
+            pip: initial_pip,
+            mirror_front_in_output: false,
+        })
+    );
     let configs = render.dual_cam_configs.lock().unwrap().clone();
     assert_eq!(
         configs,
         vec![
-            DualCamRenderConfig {
-                enabled: true,
-                pip: initial_pip,
-                mirror_front_in_output: false,
-            },
             DualCamRenderConfig {
                 enabled: true,
                 pip: moved_swapped,
@@ -181,11 +192,6 @@ fn dual_cam_single_file_live_pip_updates_and_cold_ultrawide_switch_keep_front_st
                 enabled: true,
                 pip: match_mirrored,
                 mirror_front_in_output: true,
-            },
-            DualCamRenderConfig {
-                enabled: false,
-                pip: PipGeometry::default(),
-                mirror_front_in_output: false,
             },
         ]
     );

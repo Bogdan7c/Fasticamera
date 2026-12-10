@@ -35,7 +35,6 @@ use crate::vulkan_backend::camera::SubmissionSerial;
 use crate::vulkan_backend::camera::lease::FrameChange;
 use crate::vulkan_backend::camera::pipelines::IspPresentation;
 use crate::vulkan_backend::camera::still::FrameStillParams;
-use crate::vulkan_backend::camera::video_stabilization::{StabilizeIngest, StabilizerFrameMeta};
 
 impl CameraSession {
     /// Решает, что рисовать в этом кадре.
@@ -49,6 +48,10 @@ impl CameraSession {
         now: MonotonicNanos,
     ) -> Prepared {
         let painter = self.settings.painter;
+        // Взведённый видеопуть владеет кадрами камеры: их забирают шаги видео, тик только компонует выход цепочки.
+        if self.video_path.is_armed() && painter == ViewfinderPainter::Isp {
+            return self.prepare_armed_display(now);
+        }
         // Единственный опрос потока за кадр показа: при буфере видоискателя каждый опрос расходует
         // кадр очереди, лишний «съел» бы кадр следующего vsync. Пропущенный ради схода тик (решение 54)
         // сюда не доходит вовсе — его кадр покажется следующим.
@@ -70,45 +73,9 @@ impl CameraSession {
                 }
             }
             (ViewfinderPoll::NewFrame(lease), ViewfinderPainter::Isp) => {
-                let passport = lease.passport();
-                let facing = self.settings.crop.facing_of(&passport.stream.camera).unwrap_or(
-                    if passport.stream.camera.as_str() == "1" {
-                        camera_contract::ids::LensFacing::Front
-                    } else {
-                        camera_contract::ids::LensFacing::Back
-                    },
-                );
-                self.video_probe.note_camera_facing(facing);
-                let framed = self.settings.crop.framed_for(&passport.stream.camera);
-                let valid_area = passport.stream.valid_area;
-                let screen_crop_rect = framed.crop.resolve(valid_area).unwrap_or(valid_area);
-                if self.video_probe.is_stabilizer_active()
-                    && let Some(spec) = self.video_probe.active_chain_spec()
-                {
-                    let meta = StabilizerFrameMeta::from_passport(
-                        passport,
-                        self.stream_generation,
-                        screen_crop_rect,
-                        spec.target_extent,
-                    );
-                    match self
-                        .video_probe
-                        .ingest_for_stabilization(lease, &meta, &mut self.viewfinder)
-                    {
-                        StabilizeIngest::Buffering => self.prepare_isp_without_new_frame(now, StreamEvent::Quiet),
-                        StabilizeIngest::Ready { lease, warp_grid } => {
-                            self.video_probe.set_current_frame_warp(warp_grid);
-                            self.prepare_isp_new(lease, serial, color_space, display_logical, now)
-                        }
-                    }
-                } else {
-                    let zoom_warp = self
-                        .video_probe
-                        .active_chain_spec()
-                        .and_then(|spec| build_digital_zoom_warp(valid_area, screen_crop_rect, spec.target_extent));
-                    self.video_probe.set_current_frame_warp(zoom_warp);
-                    self.prepare_isp_new(lease, serial, color_space, display_logical, now)
-                }
+                // Видеопуть снят с взвода (иначе кадры забирают шаги видео): обычный кадр видоискателя без варпа.
+                self.video_path.set_current_frame_warp(None);
+                self.prepare_isp_new(lease, serial, color_space, display_logical, now)
             }
             (ViewfinderPoll::NewFrame(lease), ViewfinderPainter::DebugMosaic) => self.prepare_mosaic_new(lease, serial),
             (ViewfinderPoll::NoNewFrame, ViewfinderPainter::Isp) => {
@@ -116,20 +83,7 @@ impl CameraSession {
             }
             (ViewfinderPoll::NoNewFrame, ViewfinderPainter::DebugMosaic) => self.prepare_mosaic_redraw(serial),
             (ViewfinderPoll::StreamInactive, _) => {
-                self.video_probe.abort_stabilizer_queue(&mut self.viewfinder);
-                self.video_probe.on_stream_inactive(now.as_nanos());
-                // Следующий кадр — уже другой поток: подсказки и параметры ISP прежнего потока ему
-                // чужие (решение 42), история шумодава стенда V4 его не смешает.
-                self.active_stream_passport = None;
-                self.stream_generation = StreamGeneration(self.stream_generation.0.wrapping_add(1));
-                self.params.forget_stream();
-                // Упоры забытого потока чужие: на доске снова «неизвестно».
-                self.look_stops.sync(&self.params);
-                self.white.forget_stream();
-                if let Some(exposure) = self.exposure.as_mut() {
-                    exposure.forget_stream();
-                }
-                self.bench.note_stream_inactive();
+                self.forget_inactive_stream();
                 // Продукт (ISP) удерживает последний показанный кадр вместо чёрного (решения 110, 113);
                 // отладочная мозаика — стенд замера, непрерывности у неё нет.
                 let (content, transition) = match painter {
@@ -153,6 +107,40 @@ impl CameraSession {
 
     // ---- ISP видоискателя ----
 
+    /// Поток камеры ушёл: подсказки, параметры и замеры прежнего потока забываются (следующий кадр — другой поток,
+    /// решение 42). Общая часть тика видоискателя и шага видео.
+    pub(super) fn forget_inactive_stream(&mut self) {
+        self.video_path.abort_stabilizer_queue(&mut self.viewfinder);
+        self.active_stream_passport = None;
+        self.stream_generation = StreamGeneration(self.stream_generation.0.wrapping_add(1));
+        self.params.forget_stream();
+        // Упоры забытого потока чужие: на доске снова «неизвестно».
+        self.look_stops.sync(&self.params);
+        self.white.forget_stream();
+        if let Some(exposure) = self.exposure.as_mut() {
+            exposure.forget_stream();
+        }
+        self.bench.note_stream_inactive();
+    }
+
+    /// Тик показа при взведённом видеопути: нового кадра в тике нет (он уже обработан шагом видео), экран —
+    /// новейший выход цепочки, удержанный кадр или чёрный по решению непрерывности. Уход потока, замеченный шагом,
+    /// доходит сюда событием `Inactive` (удержание начинается здесь, как у обычного видоискателя).
+    fn prepare_armed_display(&mut self, now: MonotonicNanos) -> Prepared {
+        let stream_inactive = self.take_pending_stream_inactive();
+        let event = if stream_inactive {
+            StreamEvent::Inactive
+        } else {
+            StreamEvent::Quiet
+        };
+        let mut prepared = self.prepare_isp_without_new_frame(now, event);
+        prepared.stream_inactive = stream_inactive;
+        if stream_inactive {
+            prepared.change = FrameChange::Clear;
+        }
+        prepared
+    }
+
     /// Новый кадр через ISP: параметры → геометрия → импорт и acquire-fence. Сабмит поглотит кадр.
     pub(super) fn prepare_isp_new(
         &mut self,
@@ -162,8 +150,6 @@ impl CameraSession {
         display_logical: ash::vk::Extent2D,
         now: MonotonicNanos,
     ) -> Prepared {
-        self.video_probe
-            .note_camera_frame_arrival(lease.camera_loss_before().lost_frames(), &mut self.viewfinder);
         let gamut = gamut_for_display(color_space);
         // Белая решается до параметров: какая белая идёт в ISP и показывать ли кадр (статистика — расписание AE).
         let plan = self.white.plan_frame(lease.passport());
@@ -183,7 +169,7 @@ impl CameraSession {
                 cover: ColdStartCover::of_presentation(plan.presentation),
             },
         );
-        let output_profile = self.video_probe.active_output_profile(gamut);
+        let output_profile = self.video_path.active_output_profile(gamut);
         let decision =
             self.params
                 .prepare_with_output_profile(lease.passport(), plan.white, exposure_gain, gamut, output_profile);
@@ -192,11 +178,7 @@ impl CameraSession {
         self.look_stops.sync(&self.params);
         if let ParamsOutcome::Unavailable(reason) = &decision.outcome {
             tracing::debug!(target: LOG_TARGET, ?reason, "параметров ISP нет: кадр не показывается");
-            self.video_probe.note_render_not_live(
-                Some(lease.passport().sensor_timestamp.as_nanos()),
-                None,
-                &mut self.viewfinder,
-            );
+            self.note_video_frame_not_live(lease.passport());
             lease.release_unused();
             return self.prepare_isp_without_new_frame(now, StreamEvent::Unpresentable);
         }
@@ -230,16 +212,12 @@ impl CameraSession {
             Err(error) => {
                 tracing::warn!(target: LOG_TARGET, %error, "геометрия кадра не подходит ISP: кадр возвращён нетронутым");
                 self.viewfinder.counters_mut().frames_rejected_geometry += 1;
-                self.video_probe.note_render_not_live(
-                    Some(lease.passport().sensor_timestamp.as_nanos()),
-                    None,
-                    &mut self.viewfinder,
-                );
+                self.note_video_frame_not_live(lease.passport());
                 lease.release_unused();
                 return self.prepare_isp_without_new_frame(now, StreamEvent::Unpresentable);
             }
         };
-        let (isp_geometry, preview_plan) = if let Some(spec) = self.video_probe.active_chain_spec() {
+        let (isp_geometry, preview_plan) = if let Some(spec) = self.video_path.active_chain_spec() {
             let full_sensor = ViewfinderCrop::FULL_SENSOR;
             let full_geometry =
                 ViewfinderGeometry::from_crop(stream.valid_area, &full_sensor, stream.sensor_orientation)
@@ -254,11 +232,7 @@ impl CameraSession {
                 Err(error) => {
                     tracing::warn!(target: LOG_TARGET, %error, "сетка видео не подходит ISP: кадр возвращён нетронутым");
                     self.viewfinder.counters_mut().frames_rejected_geometry += 1;
-                    self.video_probe.note_render_not_live(
-                        Some(lease.passport().sensor_timestamp.as_nanos()),
-                        None,
-                        &mut self.viewfinder,
-                    );
+                    self.note_video_frame_not_live(lease.passport());
                     lease.release_unused();
                     return self.prepare_isp_without_new_frame(now, StreamEvent::Unpresentable);
                 }
@@ -276,11 +250,7 @@ impl CameraSession {
                 Err(error) => {
                     tracing::warn!(target: LOG_TARGET, %error, "сетка превью не подходит ISP: кадр возвращён нетронутым");
                     self.viewfinder.counters_mut().frames_rejected_geometry += 1;
-                    self.video_probe.note_render_not_live(
-                        Some(lease.passport().sensor_timestamp.as_nanos()),
-                        None,
-                        &mut self.viewfinder,
-                    );
+                    self.note_video_frame_not_live(lease.passport());
                     lease.release_unused();
                     return self.prepare_isp_without_new_frame(now, StreamEvent::Unpresentable);
                 }
@@ -322,11 +292,7 @@ impl CameraSession {
             Err(error) => {
                 self.stats.camera_frame_failures += 1;
                 tracing::warn!(target: LOG_TARGET, %error, "кадр камеры не подготовлен: возвращён нетронутым");
-                self.video_probe.note_render_not_live(
-                    Some(lease.passport().sensor_timestamp.as_nanos()),
-                    None,
-                    &mut self.viewfinder,
-                );
+                self.note_video_frame_not_live(lease.passport());
                 lease.release_unused();
                 self.prepare_isp_without_new_frame(now, StreamEvent::Unpresentable)
             }
@@ -495,7 +461,7 @@ fn content_of(transition: &TransitionFrame) -> Content {
 }
 
 /// Чей кадр (для привязки статистики AWB).
-fn frame_identity(lease: &RawFrameLease) -> AwbFrameIdentity {
+pub(super) fn frame_identity(lease: &RawFrameLease) -> AwbFrameIdentity {
     let passport = lease.passport();
     AwbFrameIdentity {
         sequence: passport.sequence.0,
@@ -506,7 +472,7 @@ fn frame_identity(lease: &RawFrameLease) -> AwbFrameIdentity {
 
 /// При выключенной стабилизации строит 2D-сетку варпа для цифрового зума или приведения меньшего
 /// сенсора (напр. фронтального `2304×1728` в `4K`), оставляя `None` только при точном `1:1` центре.
-fn build_digital_zoom_warp(
+pub(super) fn build_digital_zoom_warp(
     valid_area: PixelRect,
     screen_crop_rect: PixelRect,
     target_extent: ash::vk::Extent2D,

@@ -31,8 +31,12 @@ mod scope_labels;
 mod scopes;
 mod sensors;
 mod settings;
+mod settings_video;
 mod shutter;
 mod video;
+mod video_horizon;
+mod video_sync;
+mod video_sync_arming;
 mod viewfinder;
 mod wheels;
 mod white;
@@ -102,8 +106,26 @@ mod standby_tests;
 #[path = "thumbnail_tests.rs"]
 mod thumbnail_tests;
 #[cfg(test)]
+#[path = "video_finishing_tests.rs"]
+mod video_finishing_tests;
+#[cfg(test)]
+#[path = "video_horizon_tests.rs"]
+mod video_horizon_tests;
+#[cfg(test)]
+#[path = "video_quick_ui_tests.rs"]
+mod video_quick_ui_tests;
+#[cfg(test)]
+#[path = "video_sync_arming_tests.rs"]
+mod video_sync_arming_tests;
+#[cfg(test)]
+#[path = "video_sync_tests.rs"]
+mod video_sync_tests;
+#[cfg(test)]
 #[path = "video_tests.rs"]
 mod video_tests;
+#[cfg(test)]
+#[path = "viewfinder_display_roll_tests.rs"]
+mod viewfinder_display_roll_tests;
 #[cfg(test)]
 #[path = "viewfinder_tests.rs"]
 mod viewfinder_tests;
@@ -274,7 +296,8 @@ fn moment_of(action: &ScreenAction) -> Option<MonotonicNanos> {
         | ScreenAction::VideoStillShutterTapped { at }
         | ScreenAction::QuickTakeBegan { at }
         | ScreenAction::QuickTakeDragged { at, .. }
-        | ScreenAction::QuickTakeEnded { at } => Some(*at),
+        | ScreenAction::QuickTakeEnded { at }
+        | ScreenAction::VideoHorizonFactsChanged { at, .. } => Some(*at),
         ScreenAction::Tick(now) => Some(*now),
         _ => None,
     }
@@ -287,6 +310,7 @@ fn dispatch(ctx: &mut Ctx<'_>, action: ScreenAction) -> ActionOutcome {
     // Память съёмки: слепок до и сравнение после — одно место на все причины изменения (кроме самого восстановления).
     let shooting_watch =
         (!matches!(action, ScreenAction::ShootingRestored(_))).then(|| settings::ShootingWatch::capture(ctx));
+    let recording_was_locked = video_sync_arming::capture_recording_lock(ctx);
     let outcome = dispatch_action(ctx, action);
     if !matches!(outcome, ActionOutcome::Rejected(_))
         && let Some(watch) = shooting_watch
@@ -297,6 +321,10 @@ fn dispatch(ctx: &mut Ctx<'_>, action: ScreenAction) -> ActionOutcome {
         zoom::sync_standby_demand(ctx);
         // Режим, поворот, размер surface и выбор прибора вместе решают, какой запрос прибора нужен рендеру.
         calibration::sync_after_action(ctx);
+        // Режим, настройки, сторона камеры и конец записи вместе решают, какой взвод превью видео нужен службе.
+        video_sync_arming::reconcile_preview_arming(ctx, recording_was_locked);
+        // Режим и настройка стабилизации решают, живёт ли дебаунс индикатора горизонта; время идёт и без фактов.
+        video_horizon::sync_after_action(ctx);
     }
     outcome
 }
@@ -343,7 +371,7 @@ fn dispatch_action(ctx: &mut Ctx<'_>, action: ScreenAction) -> ActionOutcome {
         ScreenAction::ZoomPinchChanged { scale, at } => zoom::on_pinch_changed(ctx, scale, at),
         ScreenAction::ZoomPinchEnded { at } => zoom::on_pinch_ended(ctx, at),
         ScreenAction::FlipCameraRequested { at } => zoom::on_flip(ctx, at),
-        ScreenAction::DualCamToggled(enabled) => pip::on_toggle(ctx, enabled),
+        ScreenAction::DualCamToggled(toggle) => pip::on_toggle(ctx, toggle),
         ScreenAction::PipDragBegan { point, at } => pip::on_drag_began(ctx, point, at),
         ScreenAction::PipDragged {
             delta_x_pt,
@@ -387,9 +415,27 @@ fn dispatch_action(ctx: &mut Ctx<'_>, action: ScreenAction) -> ActionOutcome {
         ScreenAction::CreatePresetTapped => presets::on_create_preset(ctx),
         ScreenAction::RenamePresetTapped(preset) => presets::on_rename_preset(ctx, preset),
         ScreenAction::DeletePresetTapped(preset) => presets::on_delete_preset(ctx, preset),
-        ScreenAction::TextRequestIssued { id } => presets::on_text_request_issued(ctx, id),
-        ScreenAction::TextRequestNotSent => presets::on_text_request_not_sent(ctx),
-        ScreenAction::TextInputFinished(result) => presets::on_text_input_finished(ctx, result),
+        ScreenAction::TextRequestIssued { id } => {
+            if settings_video::try_claim_text_request_id(ctx, id) {
+                ActionOutcome::Applied
+            } else {
+                presets::on_text_request_issued(ctx, id)
+            }
+        }
+        ScreenAction::TextRequestNotSent => {
+            if settings_video::try_clear_text_request_not_sent(ctx) {
+                ActionOutcome::Applied
+            } else {
+                presets::on_text_request_not_sent(ctx)
+            }
+        }
+        ScreenAction::TextInputFinished(result) => {
+            if let Some(outcome) = settings_video::try_finish_numeric_input(ctx, &result) {
+                outcome
+            } else {
+                presets::on_text_input_finished(ctx, result)
+            }
+        }
         ScreenAction::ProblemDismissed { number } => look::on_problem_dismissed(ctx, number),
         ScreenAction::ScopeDemandLost => calibration::on_scope_demand_lost(ctx),
         ScreenAction::WhiteButtonTapped => white::on_button_tapped(ctx),
@@ -408,13 +454,30 @@ fn dispatch_action(ctx: &mut Ctx<'_>, action: ScreenAction) -> ActionOutcome {
         ScreenAction::ManualIsoDragged(iso) => manual_exposure::on_iso_dragged(ctx, iso),
         ScreenAction::ManualShutterAutoTapped => manual_exposure::on_shutter_auto_tapped(ctx),
         ScreenAction::ManualIsoAutoTapped => manual_exposure::on_iso_auto_tapped(ctx),
-        ScreenAction::SettingsFactsChanged(snapshot) => settings::on_facts_changed(ctx, snapshot),
+        ScreenAction::SettingsFactsChanged(snapshot) => {
+            let outcome = settings::on_facts_changed(ctx, snapshot);
+            settings_video::release_unused_saf_tree(ctx);
+            outcome
+        }
         ScreenAction::SettingRejected(rejected) => settings::on_setting_rejected(ctx, rejected),
         ScreenAction::ShootingRestored(restored) => settings::on_shooting_restored(ctx, restored),
         ScreenAction::SettingsPagePushed(page) => settings::on_page_pushed(ctx, page),
         ScreenAction::SettingChangeRequested(change) => settings::on_change_requested(ctx, change),
         ScreenAction::SettingsBackRequested => settings::on_back(ctx),
+        ScreenAction::SettingsSliderKeyboardRequested(target) => {
+            settings_video::on_slider_keyboard_requested(ctx, target)
+        }
+        ScreenAction::SafPickerRequested(target) => settings_video::on_saf_picker_requested(ctx, target),
+        ScreenAction::SafDirectoryRequestIssued { id, target } => {
+            settings_video::on_saf_request_issued(ctx, id, target)
+        }
+        ScreenAction::SafDirectoryRequestNotSent => settings_video::on_saf_request_not_sent(ctx),
+        ScreenAction::SafDirectoryPicked(result) => settings_video::on_saf_picked(ctx, result),
         ScreenAction::VideoFactsChanged(facts) => video::on_facts_changed(ctx, facts),
+        ScreenAction::VideoRecorderUpdated(update) => video_sync::on_recorder_updated(ctx, update),
+        ScreenAction::VideoCommandSubmitted { kind, submission } => {
+            video_sync::on_command_submitted(ctx, kind, submission)
+        }
         ScreenAction::VideoFormatPillTapped => video::on_format_pill_tapped(ctx),
         ScreenAction::VideoResolutionSelected(resolution) => video::on_resolution_selected(ctx, resolution),
         ScreenAction::VideoFpsSelected(fps) => video::on_fps_selected(ctx, fps),
@@ -428,5 +491,6 @@ fn dispatch_action(ctx: &mut Ctx<'_>, action: ScreenAction) -> ActionOutcome {
         ScreenAction::QuickTakeEnded { at } => quicktake::on_ended(ctx, at),
         ScreenAction::QuickTakeCancelled => quicktake::on_cancelled(ctx),
         ScreenAction::VideoAssistantOverlaysChanged(flags) => video::on_assistant_overlays_changed(ctx, flags),
+        ScreenAction::VideoHorizonFactsChanged { facts, at } => video_horizon::on_facts_changed(ctx, facts, at),
     }
 }

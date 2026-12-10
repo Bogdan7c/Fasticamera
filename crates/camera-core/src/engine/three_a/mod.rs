@@ -176,6 +176,14 @@ impl ThreeAEngine {
         self.exposure.set_video_auto_low_light_fps(setting)
     }
 
+    /// Потолок авто-выдержки видео ради резкости при движении (`Action` / `Horizon`); вендорский AE его игнорирует.
+    pub(in crate::engine) fn set_video_motion_shutter_cap(
+        &mut self,
+        cap: camera_contract::three_a::MotionShutterCap,
+    ) -> crate::three_a_control::PlanRefresh {
+        self.exposure.set_video_motion_shutter_cap(cap)
+    }
+
     /// Намерение могло измениться командой без пересборки запроса — донести его до рендера.
     pub(super) fn publish_exposure_intent(&mut self, intent: &ThreeAIntent) {
         self.exposure_directive.publish_intent_keeping_applied(intent);

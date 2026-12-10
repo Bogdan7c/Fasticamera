@@ -1,0 +1,548 @@
+//! Шаги видео (D1 §3): при взведённом видеопути КАЖДЫЙ кадр камеры — свой сабмит без swapchain.
+//!
+//! Шаг: (look-ahead стабилизатора) → параметры, белая, AE, импорт и fence кадра → шумодав → VideoFastIsp + варп →
+//! (вторая камера) → (запись) копии кадра в кодер → сабмит со своим fence → `queue_present` кодера с меткой.
+//! Шаги не зависят от того, рисует ли тик показа: пропуск тика ради схода, пропуск «ничего не изменилось» и
+//! таймаут acquire экрана не стоят кодеру ни кадра. Экран компонует новейший выход цепочки на своём тике.
+//!
+//! Итоги шага (время GPU, статистика AE/AWB, возврат лизингов по завершению) собираются при следующей выдаче
+//! его слота — так же, как у слота показа.
+
+use std::time::Instant;
+
+use gpu_vulkan::sync::QueueSubmission;
+
+use raw_frame_stream::{RawFrameLease, ViewfinderPoll};
+use shell_contract::clock::MonotonicNanos;
+
+use super::super::continuity::{Composed, Screen};
+
+use super::super::dual_cam::RearStreamActivity;
+use super::super::dual_cam::pairing::RearPairing;
+use super::super::frame_role::{ViewfinderFrameRole, viewfinder_frame_role};
+use super::super::lease::FrameChange;
+use super::super::pipelines::{CameraPipelines, IspTarget, NewIspFrame, mirror_of};
+use super::super::video_path::encoder_feed::FeedFrame;
+use super::super::video_path::state::{ArmedPath, VideoPathController};
+use super::super::video_path::step_budget::{StepLoop, run_within_budget};
+use super::super::video_path::step_ring::StepSlot;
+use super::super::video_stabilization::{StabilizeIngest, StabilizerFrameMeta};
+use super::prepare::build_digital_zoom_warp;
+use super::slot::effective_stages;
+use super::video_pre_isp::{PreIspEncoder, PreIspFrame, StepVisibility};
+use super::{CameraSession, Content, LOG_TARGET, Prepared, Recorded};
+use crate::viewfinder::AwbFrameIdentity;
+
+/// Стадия ожидания картинки кодера: она нужна только с записи в цветовое вложение.
+pub(super) const ENCODER_IMAGE_WAIT_STAGE: ash::vk::PipelineStageFlags2 =
+    ash::vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT;
+/// Ожидание fence камеры и сигналы — на `ALL_COMMANDS` (приём у внешней очереди не имеет своей стадии).
+pub(super) const SYNC_STAGE: ash::vk::PipelineStageFlags2 = ash::vk::PipelineStageFlags2::ALL_COMMANDS;
+
+/// Что о кадре нужно записи копий в кодер.
+pub(super) struct StepFrame {
+    pub(super) identity: AwbFrameIdentity,
+    pub(super) feed: FeedFrame,
+    /// Решение пар `Dual-Cam` для этого выхода задней (`None` — пар нет).
+    pub(super) front: Option<RearPairing>,
+}
+
+impl CameraSession {
+    /// Нужны ли шаги видео без показа: видеопуть взведён.
+    pub(in crate::vulkan_backend) fn video_workload(&self) -> crate::viewfinder::VideoWorkload {
+        if self.video_path.is_armed() {
+            crate::viewfinder::VideoWorkload::Armed
+        } else {
+            crate::viewfinder::VideoWorkload::Idle
+        }
+    }
+
+    /// Прогоняет шаги видео для всех кадров, ждущих в очереди видоискателя (взведённый путь). Вызывается на каждом
+    /// пробуждении потока рендера, до решения тика показа. Без взвода — ничего.
+    pub(in crate::vulkan_backend) fn run_video_steps(&mut self, pipelines: &mut CameraPipelines, now: MonotonicNanos) {
+        if !self.video_path.is_armed() {
+            return;
+        }
+        // Видеофото двигается на каждом пробуждении: ему не нужен ни новый кадр камеры, ни освободившийся слот шага.
+        self.video_path.poll_still();
+        self.collect_finished_steps(pipelines);
+        // Завершённые шаги отдают кодеру свои картинки: показ шага, который GPU уже закончил, не ждёт.
+        self.present_finished_encoder_steps();
+        self.note_queue_overflow_as_camera_loss();
+        // Кодер закрывается или путь снимается: новые шаги не отправляются, пока кольцо не освободится (поток при этом
+        // не спит — каждое пробуждение лишь спрашивает GPU). Кадры ждут в очереди видоискателя.
+        if self.video_path.armed().is_some_and(ArmedPath::blocks_new_steps) {
+            self.finish_encoder_after_stop(now);
+            return;
+        }
+        self.run_transition_filler(pipelines, now);
+        // `Dual-Cam`: обычно кадры фронталки — до задней (выход задней ищет пару среди уже пришедших). Пока ведёт
+        // фронталка (простой задней) — после: вернувшаяся задняя должна успеть вернуть себе ведение, иначе кадр
+        // фронталки этого же периода ушёл бы в файл рядом с кадром задней (двойной кадр).
+        let front_led_at_wake = self.dual_cam.front_leads();
+        if !front_led_at_wake {
+            self.run_front_steps(pipelines, now);
+        }
+        self.run_rear_steps(pipelines, now);
+        if front_led_at_wake {
+            self.run_front_steps(pipelines, now);
+        }
+        self.finish_encoder_after_stop(now);
+    }
+
+    /// Шаги задней камеры для кадров её очереди: не больше одного оборота кольца за пробуждение
+    /// ([`StepRing::max_steps_per_wake`](super::super::video_path::step_ring::StepRing::max_steps_per_wake)). Остальные кадры ждут в очереди (она с потерями только при переполнении,
+    /// и потеря считается), а поток возвращается к командам, паузе и тику показа.
+    fn run_rear_steps(&mut self, pipelines: &mut CameraPipelines, now: MonotonicNanos) {
+        let step_budget = self
+            .video_path
+            .armed()
+            .map_or(0, |armed| armed.steps.max_steps_per_wake());
+        run_within_budget(step_budget, || {
+            self.present_finished_encoder_steps();
+            let slot = match self.video_path.armed().map(|armed| armed.steps.try_next_free()) {
+                Some(Ok(Some(slot))) => slot,
+                // Все слоты в полёте: кадры подождут в очереди видоискателя до следующего пробуждения.
+                Some(Ok(None)) | None => return StepLoop::Done,
+                Some(Err(error)) => {
+                    tracing::warn!(target: LOG_TARGET, %error, "состояние слота шага видео не прочитано");
+                    return StepLoop::Done;
+                }
+            };
+            // Кодеру нечего принять: кадр остаётся в очереди, ISP не тратится впустую (см. `image_reservation`).
+            if self.step_waits_for_encoder_image(slot) {
+                return StepLoop::Done;
+            }
+            match self.frames.poll_for_vsync(Instant::now()) {
+                ViewfinderPoll::NewFrame(lease) => {
+                    self.run_step_for_frame(pipelines, slot, lease, now);
+                    StepLoop::Next
+                }
+                ViewfinderPoll::NoNewFrame => StepLoop::Done,
+                ViewfinderPoll::StreamInactive => {
+                    self.on_video_stream_inactive(now);
+                    StepLoop::Done
+                }
+            }
+        });
+    }
+
+    /// Поток камеры ушёл во взведённом пути (переворот): прежний поток забывается, кодер начинает заполнитель,
+    /// ближайший тик показа узнаёт событие `Inactive` (удержание).
+    fn on_video_stream_inactive(&mut self, now: MonotonicNanos) {
+        if self.video_path.is_stream_inactive() {
+            return;
+        }
+        self.forget_inactive_stream();
+        self.video_path.note_stream_inactive(now.as_nanos());
+        // `Dual-Cam`: на время простоя задней ведёт фронталка.
+        self.dual_cam.note_rear_stream(RearStreamActivity::Inactive);
+        self.video_stream_went_inactive = true;
+    }
+
+    /// Один кадр камеры: look-ahead, затем шаг видео.
+    fn run_step_for_frame(
+        &mut self,
+        pipelines: &mut CameraPipelines,
+        slot: StepSlot,
+        lease: RawFrameLease,
+        now: MonotonicNanos,
+    ) {
+        let role = viewfinder_frame_role(lease.passport());
+        if !role.is_shown() {
+            // Кадр серии с брекетингом или разовый кадр со вспышкой: не видео (как у видоискателя).
+            lease.release_unused();
+            match role {
+                ViewfinderFrameRole::Bracket => self.viewfinder.counters_mut().bracket_frames_skipped += 1,
+                ViewfinderFrameRole::FlashStill => self.viewfinder.counters_mut().flash_frames_skipped += 1,
+                ViewfinderFrameRole::Shown => {}
+            }
+            return;
+        }
+        let lost_before = lease.camera_loss_before().lost_frames();
+        self.video_path.note_stream_active();
+        self.announce_first_live_frame_to_filler(pipelines, &lease, now);
+        self.dual_cam.note_rear_stream(RearStreamActivity::Active {
+            first_rear_ts_ns: lease.passport().sensor_timestamp.as_nanos(),
+        });
+        if let Some(encoder) = self.video_path.encoder_mut() {
+            encoder.note_camera_lost(lost_before, &mut self.viewfinder);
+            encoder.note_camera_frame_arrived();
+        }
+        let passport = lease.passport();
+        let framed = self.settings.crop.framed_for(&passport.stream.camera);
+        let valid_area = passport.stream.valid_area;
+        let screen_crop_rect = framed.crop.resolve(valid_area).unwrap_or(valid_area);
+        let Some(chain_spec) = self.video_path.active_chain_spec() else {
+            // Отладочный путь 06a: без варпа и стабилизации.
+            self.video_path.set_current_frame_warp(None);
+            self.record_and_submit_step(pipelines, slot, lease, now);
+            return;
+        };
+        if self.video_path.is_stabilizer_active() {
+            let meta = StabilizerFrameMeta::from_passport(
+                passport,
+                self.stream_generation,
+                screen_crop_rect,
+                chain_spec.target_extent,
+            );
+            match self
+                .video_path
+                .ingest_for_stabilization(lease, &meta, &mut self.viewfinder)
+            {
+                // Кадр в look-ahead: выход появится, когда наберётся окно (он не потерян).
+                StabilizeIngest::Buffering => {}
+                StabilizeIngest::Ready {
+                    lease,
+                    warp_grid,
+                    horizon,
+                } => {
+                    self.video_path.set_current_frame_stabilized(warp_grid, horizon);
+                    self.record_and_submit_step(pipelines, slot, lease, now);
+                }
+            }
+        } else {
+            let zoom_warp = build_digital_zoom_warp(valid_area, screen_crop_rect, chain_spec.target_extent);
+            self.video_path.set_current_frame_warp(zoom_warp);
+            self.record_and_submit_step(pipelines, slot, lease, now);
+        }
+    }
+
+    /// Первый кадр новой камеры после ухода потока: заполнитель переворота узнаёт его метку файла и дописывает все
+    /// слоты строго раньше неё ДО шага этого кадра (тот перезапишет удерживаемую картинку).
+    fn announce_first_live_frame_to_filler(
+        &mut self,
+        pipelines: &CameraPipelines,
+        lease: &RawFrameLease,
+        now: MonotonicNanos,
+    ) {
+        let facing = self
+            .settings
+            .crop
+            .facing_of(&lease.passport().stream.camera)
+            .unwrap_or_else(|| VideoPathController::fallback_facing(lease.passport().stream.camera.as_str()));
+        let frame = FeedFrame {
+            sensor_ts_ns: lease.passport().sensor_timestamp.as_nanos(),
+            facing,
+            stream: self.stream_generation.0,
+        };
+        if self.video_path.announce_first_live_frame(frame) {
+            self.run_transition_filler(pipelines, now);
+        }
+    }
+
+    /// Запись и сабмит шага для кадра, вышедшего из look-ahead.
+    fn record_and_submit_step(
+        &mut self,
+        pipelines: &mut CameraPipelines,
+        slot: StepSlot,
+        lease: RawFrameLease,
+        now: MonotonicNanos,
+    ) {
+        self.collect_step_slot_if_due(pipelines, slot);
+        let facing = self
+            .settings
+            .crop
+            .facing_of(&lease.passport().stream.camera)
+            .unwrap_or_else(|| VideoPathController::fallback_facing(lease.passport().stream.camera.as_str()));
+        let serial = self.tracker.next_serial();
+        let (color_space, display_logical) = self.step_display;
+        let prepared = self.prepare_isp_new(lease, serial, color_space, display_logical, now);
+        let Prepared {
+            content,
+            new_lease,
+            camera_wait,
+            transition,
+            ..
+        } = prepared;
+        let (Content::IspNew { identity, .. }, Some(lease), Some(camera_wait), Some(transition)) =
+            (&content, new_lease, camera_wait, transition)
+        else {
+            // Кадр не подготовлен (параметры, геометрия, импорт): лизинг уже возвращён, пропуск учтён в `prepare`.
+            self.video_path.set_current_frame_warp(None);
+            return;
+        };
+        let identity = *identity;
+        let command_buffer = match self.video_path.armed_mut().map(|armed| armed.steps.begin(slot)) {
+            Some(Ok(command_buffer)) => command_buffer,
+            Some(Err(error)) => {
+                tracing::warn!(target: LOG_TARGET, %error, "запись шага видео не начата: кадр возвращён нетронутым");
+                self.note_video_frame_not_live(lease.passport());
+                lease.release_unused();
+                return;
+            }
+            None => {
+                lease.release_unused();
+                return;
+            }
+        };
+        self.sync_and_prepare_denoise(pipelines, &content, Some(&lease));
+        if let Some(held) = transition.plan.begins_hold
+            && let Err(error) = pipelines.hold_live_image(held)
+        {
+            tracing::warn!(target: LOG_TARGET, %error, "удержание без картинки: кадры будут чёрными");
+            self.viewfinder.continuity_mut().counters_mut().holds_without_image += 1;
+        }
+        let gyro_ring = pipelines.denoise_gyro_ring();
+        self.video_path.sync_stabilizer_gyro_ring(gyro_ring);
+        // Копии, которым нужна картинка ДО перезаписи выхода цепочки этим шагом: дубль прошлого кадра фронтальной
+        // камеры и заполнитель вместо кадра, который экран прячет (в файле нет кадров, которых не видит экран).
+        let step_feed = FeedFrame {
+            sensor_ts_ns: identity.sensor_timestamp_nanos,
+            facing,
+            stream: self.stream_generation.0,
+        };
+        let visibility = match transition.plan.screen {
+            Screen::Live => StepVisibility::Shown,
+            Screen::Held | Screen::Black => StepVisibility::HiddenByScreen,
+        };
+        let pre_isp = self.record_encoder_before_isp(
+            pipelines,
+            command_buffer,
+            slot,
+            PreIspFrame {
+                feed: step_feed,
+                sequence: identity.sequence,
+                visibility,
+            },
+            now,
+        );
+        let isp_result = self.record_step_isp(pipelines, slot, command_buffer, &content, &transition, serial);
+        self.video_path.set_current_frame_warp(None);
+        let processed = isp_result.is_ok();
+        if let Err(error) = &isp_result {
+            let counters = self.viewfinder.counters_mut();
+            counters.isp_record_failures += 1;
+            counters.last_isp_failure = Some(error.to_string());
+            tracing::warn!(target: LOG_TARGET, %error, "шаг видео: ISP не записан, кадр возвращён камере");
+            self.note_video_frame_not_live(lease.passport());
+        }
+        let (secondary, front) =
+            self.record_step_secondary(serial, command_buffer, slot, identity.sensor_timestamp_nanos);
+        let step_frame = StepFrame {
+            identity,
+            feed: step_feed,
+            front,
+        };
+        let PreIspEncoder { mut pending, live_plan } = pre_isp;
+        if processed {
+            self.video_path.note_live_identity(identity);
+            if let Some(plan) = live_plan {
+                pending.extend(self.record_step_encoder(pipelines, command_buffer, slot, &step_frame, plan, now));
+            }
+        }
+        let composed = match (transition.plan.screen, processed) {
+            (Screen::Live, true) => Composed::Live,
+            (Screen::Held, _) => Composed::Held,
+            (Screen::Live, false) | (Screen::Black, _) => Composed::Black,
+        };
+        let report = self.commit_transition(pipelines, now, &transition, composed, processed);
+        if processed {
+            // Выходная картинка цепочки теперь — этот кадр; из неё в файл можно писать, только если его показал экран.
+            self.video_path.note_output_visibility(composed == Composed::Live);
+        }
+
+        let wants_export = (self.ledger.needs_release_fence(FrameChange::Consume)
+            || self.dual_cam.needs_release_fence(&secondary))
+            && self.recovery.can_export();
+        let mut submission = QueueSubmission::new().wait_for_imported_fence(&camera_wait, SYNC_STAGE);
+        if let Some(secondary_wait) = secondary.wait_semaphore() {
+            submission = submission.wait_for_imported_fence(secondary_wait, SYNC_STAGE);
+        }
+        for frame in &pending {
+            submission = submission
+                .wait_binary_handle(frame.acquired.acquire_semaphore, ENCODER_IMAGE_WAIT_STAGE)
+                .signal_binary_handle(frame.acquired.render_finished_semaphore, SYNC_STAGE);
+        }
+        if wants_export {
+            submission = submission.signal_for_export(&self.export, SYNC_STAGE);
+        }
+        let submitted = match self.video_path.armed_mut() {
+            Some(armed) => armed.steps.submit(slot, submission),
+            None => return,
+        };
+        match submitted {
+            Ok(mut work) => {
+                let exported = work
+                    .take_release_signal()
+                    .map(gpu_vulkan::sync::PendingReleaseSignal::export);
+                self.tracker.note_submitted(slot.resource_slot, serial);
+                self.note_slot_frame_index(slot.resource_slot, None);
+                self.waits_in_flight.push((serial, camera_wait));
+                self.note_submitted_viewfinder(
+                    slot.resource_slot,
+                    &content,
+                    Recorded::IspNew {
+                        processed,
+                        shown: processed,
+                    },
+                );
+                pipelines.finish_denoise_submitted(slot.resource_slot, self.viewfinder.denoise_mut());
+                self.note_transition_presented(now, &transition, report, false);
+                self.ledger.commit_submitted(FrameChange::Consume, Some(lease), serial);
+                self.dual_cam.on_submit_succeeded(secondary, serial);
+                if let Some(export_result) = exported {
+                    self.finish_release_export(export_result, serial);
+                }
+                if processed {
+                    self.isp_image_shown = true;
+                }
+                if let Some(armed) = self.video_path.armed_mut() {
+                    // Копия показанного кадра (если была в этом шаге) выполнится; новый показанный кадр устарит прежний.
+                    armed.shown_frame.commit();
+                    if processed && composed == Composed::Live {
+                        armed.shown_frame.forget_shown_frame();
+                    }
+                }
+                // Новый выход цепочки — экрану есть что показать (тик не пропускается как «без изменений»).
+                self.unchanged.note_scene_changed();
+                let _presented = self.present_step_encoder_frames(slot, pending, now);
+            }
+            Err(error) => {
+                tracing::warn!(target: LOG_TARGET, %error, "сабмит шага видео не принят: кадр возвращён нетронутым");
+                self.viewfinder.video_probe_mut().note_step_submit_failure();
+                lease.release_unused();
+                drop(camera_wait);
+                if let Err(error) = pipelines.note_frame_not_submitted(slot.resource_slot) {
+                    tracing::warn!(target: LOG_TARGET, %error, "рендер UI не принял отказ шага");
+                }
+                self.note_denoise_not_submitted(pipelines);
+                self.note_slot_frame(slot.resource_slot, None);
+                self.isp_image_shown = false;
+                if let Some(encoder) = self.video_path.encoder_mut() {
+                    encoder.on_step_not_submitted(pending, &mut self.viewfinder);
+                }
+                self.dual_cam.on_submit_not_submitted(slot.resource_slot, secondary);
+                if let Some(armed) = self.video_path.armed_mut() {
+                    armed.shown_frame.rollback();
+                }
+            }
+        }
+    }
+
+    /// Проход ISP/видеоцепочки шага в его слот ресурсов.
+    fn record_step_isp(
+        &mut self,
+        pipelines: &mut CameraPipelines,
+        slot: StepSlot,
+        command_buffer: ash::vk::CommandBuffer,
+        content: &Content,
+        transition: &super::transition::TransitionFrame,
+        serial: super::SubmissionSerial,
+    ) -> Result<(), isp_vulkan::viewfinder::ViewfinderError> {
+        let Content::IspNew {
+            source,
+            geometry,
+            preview_plan,
+            identity,
+            statistics,
+            ..
+        } = content
+        else {
+            return Ok(());
+        };
+        let Some(params) = self.params.current() else {
+            return Err(isp_vulkan::viewfinder::ViewfinderError::InvalidConfig {
+                what: "кадр шага видео без параметров ISP".to_owned(),
+            });
+        };
+        let (color_space, _) = self.step_display;
+        let result = pipelines.record_video_step(
+            &IspTarget {
+                command_buffer,
+                display_color_space: color_space,
+                ring_slot: slot.resource_slot,
+            },
+            &NewIspFrame {
+                submission: gpu_vulkan::backdrop::SubmissionSerial(serial.0),
+                source,
+                params,
+                geometry: *geometry,
+                stages: effective_stages(self.settings.stages, statistics.gpu),
+                mosaic_path: self.settings.mosaic_path,
+                denoise_mode: self.settings.effective_denoise_mode(),
+                preview_plan: *preview_plan,
+                stream: self.stream_generation,
+                frame_number: identity.sequence,
+                show: transition.show(),
+                mirror: transition
+                    .picture
+                    .map_or(Default::default(), |picture| mirror_of(picture.mirror)),
+                warp_grid: self.video_path.current_frame_warp(),
+                horizon: self.video_path.current_frame_horizon(),
+            },
+        );
+        self.viewfinder.note_pipeline_variants(pipelines.isp().variant_stats());
+        result
+    }
+
+    /// Итоги завершённых шагов (статистика AE/AWB, время GPU, возврат лизингов) без ожидания GPU.
+    fn collect_finished_steps(&mut self, pipelines: &mut CameraPipelines) {
+        let finished = self
+            .video_path
+            .armed()
+            .map(|armed| armed.steps.finished_awaiting_collect())
+            .unwrap_or_default();
+        for slot in finished {
+            self.collect_step_slot_if_due(pipelines, slot);
+        }
+    }
+
+    /// Собирает итоги слота шага, если он отправлял работу (слот свободен — fence сигнален).
+    pub(super) fn collect_step_slot_if_due(&mut self, pipelines: &mut CameraPipelines, slot: StepSlot) {
+        if !self.take_step_collect_due(slot) {
+            return;
+        }
+        let completed = self.tracker.note_slot_acquired(slot.resource_slot);
+        self.retire_completed_work(completed);
+        self.collect_slot(pipelines, slot.resource_slot, None);
+        self.note_slot_frame_index(slot.resource_slot, None);
+        self.collect_step_encoder_lanes(slot);
+    }
+
+    /// То же для шага заполнителя: проходы не писались, но слот мог раньше нести кадр — без конвейера собирать
+    /// нечего, кроме полос кодера и учёта завершения.
+    pub(super) fn collect_step_slot_if_due_without_pipelines(&mut self, slot: StepSlot) {
+        if !self.take_step_collect_due(slot) {
+            return;
+        }
+        let completed = self.tracker.note_slot_acquired(slot.resource_slot);
+        self.retire_completed_work(completed);
+        self.collect_step_encoder_lanes(slot);
+    }
+
+    /// После простоя GPU (снятие взвода): итоги всех слотов шагов.
+    pub(super) fn collect_all_steps_after_idle(&mut self, pipelines: &mut CameraPipelines, armed: &mut ArmedPath) {
+        for slot in armed.steps.finished_awaiting_collect() {
+            if armed.steps.take_collect_due(slot) {
+                self.collect_slot(pipelines, slot.resource_slot, None);
+                self.note_slot_frame_index(slot.resource_slot, None);
+            }
+        }
+    }
+
+    fn take_step_collect_due(&mut self, slot: StepSlot) -> bool {
+        self.video_path
+            .armed_mut()
+            .is_some_and(|armed| armed.steps.take_collect_due(slot))
+    }
+
+    fn collect_step_encoder_lanes(&mut self, slot: StepSlot) {
+        if let Some(encoder) = self.video_path.encoder_mut() {
+            for lane in slot.encoder_lanes() {
+                encoder.collect_lane(lane);
+            }
+        }
+    }
+
+    /// Переполнение очереди `EveryFrame` (рендер стоял дольше, чем вмещает очередь) — потери камеры записи.
+    fn note_queue_overflow_as_camera_loss(&mut self) {
+        let overflowed = self.frames.take_overflow_count();
+        if overflowed == 0 {
+            return;
+        }
+        if let Some(encoder) = self.video_path.encoder_mut() {
+            encoder.note_camera_lost(overflowed, &mut self.viewfinder);
+        }
+    }
+}

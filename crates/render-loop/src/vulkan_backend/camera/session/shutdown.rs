@@ -22,7 +22,18 @@ impl CameraSession {
     /// GPU не освободился вовремя ⇒ лизинги НАМЕРЕННО выбрасываются (учтённая утечка, решение 43), импортёр и
     /// семафоры тоже оставляются в утечке: GPU может их ещё использовать.
     pub fn shutdown(mut self, display: &DisplayTarget) -> CameraShutdown {
-        let gpu_wait = display.wait_for_submitted_frames();
+        // Шаги видео — свои сабмиты в ту же очередь: их ждём вместе с показом.
+        let steps_idle = self.video_path.wait_steps_idle();
+        let steps_wait = if steps_idle {
+            Ok(())
+        } else {
+            Err(gpu_vulkan::swapchain::SwapchainError::Gpu(
+                gpu_vulkan::error::GpuError::Timeout {
+                    step: "шаги видео при закрытии сессии",
+                },
+            ))
+        };
+        let gpu_wait = display.wait_for_submitted_frames().and(steps_wait);
         match &gpu_wait {
             Ok(()) => {
                 self.tracker.note_gpu_idle();
@@ -56,11 +67,12 @@ impl CameraSession {
             waits_in_flight,
             mut viewfinder,
             bench,
-            video_probe,
+            video_path,
+            frames,
             dual_cam,
             ..
         } = self;
-        video_probe.shutdown(gpu_wait.is_ok(), &mut viewfinder);
+        video_path.shutdown(gpu_wait.is_ok(), &frames, &mut viewfinder);
         diagnostics.dual_cam = dual_cam.shutdown(gpu_wait.is_ok());
         if gpu_wait.is_err() {
             // Импортёр, семафор экспорта, семафоры ожидания и объекты стенда V4 может ещё использовать

@@ -7,7 +7,7 @@
 //! отказ проверки невозможен; на «невозможное» стоит запасное значение с громкой записью в журнал, а не паника.
 
 use camera_contract::control::ExposureTime;
-use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority, MainsFrequency};
+use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority, MainsFrequency, VideoAutoLowLightFps};
 use camera_core::three_a_own::FlickerPolicy;
 use camera_core::white::{WhiteFollowSpeed as EngineFollowSpeed, WhiteResumeRule};
 use render_loop::config::{
@@ -15,11 +15,12 @@ use render_loop::config::{
     ViewfinderDenoiseLayerToggle, ViewfinderDenoiseManualLayers, ViewfinderDenoiseMode, ViewfinderDenoisePolicy,
     ViewfinderLensShadingConfig, lens_shading_control_of,
 };
+use render_loop::viewfinder::VideoViewAssistMode;
 use settings_contract::{
-    AppSettings, AutoDenoisePresetSetting, DenoiseLayerToggle, DenoiseModeSetting, DenoisePolicySetting,
-    DenoiseSettings, DenoiseStrengthSetting, DngModeSetting, FlickerProtection, FrontMirror, ImageAlignmentSetting,
-    LensShadingSetting, LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting, MeteringOwner,
-    WhiteFollowSpeed, WhiteOnReturn,
+    AppSettings, AutoDenoisePresetSetting, AutoLowLightFpsSetting, DenoiseLayerToggle, DenoiseModeSetting,
+    DenoisePolicySetting, DenoiseSettings, DenoiseStrengthSetting, DngModeSetting, FlickerProtection, FrontMirror,
+    ImageAlignmentSetting, LensShadingSetting, LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting,
+    MeteringOwner, WhiteFollowSpeed, WhiteOnReturn,
 };
 use still_contract::denoise::{
     DngOutputMode, StillDenoiseAlignment, StillDenoiseLayerToggle, StillDenoiseMode, StillDenoisePlan,
@@ -29,6 +30,7 @@ use still_contract::lens_shading::{PlannedLensShading, PlannedShadingStrength};
 use still_contract::media_path::MediaRelativePath;
 use still_contract::mirror::StillMirror;
 use still_contract::quality::{EncoderQuality as StillEncoderQuality, StillQuality};
+use video_contract::{LowLightFpsFloor, VideoFps, ViewAssistMode};
 
 use crate::auto_exposure_link::ExposureControllerKind;
 use crate::still_plan_settings::StillPlanSettings;
@@ -305,6 +307,29 @@ pub fn denoise_config_of(settings: DenoiseSettings) -> ViewfinderDenoiseConfig {
         policy: denoise_policy_of(settings),
         strength: denoise_strength_of(settings.strength),
         policy_thresholds: DenoisePolicyConfig::default(),
+    }
+}
+
+/// Авто-снижение FPS в темноте при видеосъёмке (`AutoLowLightFpsSetting` × действующий `FPS`).
+///
+/// Нижнюю границу решает словарь видео ([`VideoFps::low_light_floor`]: `60 → 30`, `50 → 25`, `30 → 24`,
+/// `24` — не снижать); здесь только перевод в команду движка.
+pub const fn video_auto_low_light_fps_of(setting: AutoLowLightFpsSetting, fps: VideoFps) -> VideoAutoLowLightFps {
+    match (setting, fps.low_light_floor()) {
+        (AutoLowLightFpsSetting::Off, _) | (AutoLowLightFpsSetting::On, LowLightFpsFloor::NoDrop) => {
+            VideoAutoLowLightFps::Off
+        }
+        (AutoLowLightFpsSetting::On, LowLightFpsFloor::DropTo { floor_fps }) => {
+            VideoAutoLowLightFps::AllowDropTo { floor_fps }
+        }
+    }
+}
+
+/// Профиль предпросмотра LOG (`ViewAssistMode` → словарь рендера).
+pub const fn video_view_assist_of(mode: ViewAssistMode) -> VideoViewAssistMode {
+    match mode {
+        ViewAssistMode::FlatLog => VideoViewAssistMode::FlatLog,
+        ViewAssistMode::Rec709Preview => VideoViewAssistMode::Rec709Preview,
     }
 }
 

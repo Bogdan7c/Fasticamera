@@ -22,7 +22,7 @@ use video_contract::{ContainerFormat, PcmBitDepth, SegmentPolicy, VideoCodec, Vi
 use video_output::{
     ActiveVideoEncoder, EncoderFinishStats, EncoderHealth, EncoderPauseState, MovAudioTrackConfig, MovMuxerConfig,
     MovMuxerError, MovVideoTrackConfig, QuickTimeMovMuxer, SeekableFdWriter, StorageIoFailureKind, VideoContainerSink,
-    VideoEncoderPortError, build_aac_lc_audio_specific_config, classify_io_error,
+    VideoEncoderPortError, VideoSampleClock, build_aac_lc_audio_specific_config, classify_io_error,
 };
 
 use super::audio_pipeline::{AudioPipelineHandle, AudioPipelineSummary, MovAudioChunk};
@@ -323,7 +323,8 @@ fn run_mux_worker<W: Write + Seek + Send>(
     writer_failure_code: Arc<std::sync::atomic::AtomicU8>,
 ) -> MovMuxOutcome {
     let mut origin_boottime_us: Option<i64> = None;
-    let mut last_video_rel_pts_us: Option<i64> = None;
+    // Метки видеосэмплов файла: строгий рост со счётчиком вынужденных сдвигов (раньше сдвиг был молчаливым).
+    let mut video_clock = VideoSampleClock::new();
     let mut last_audio_rel_pts_us: Option<i64> = None;
     let mut pending_lpcm: VecDeque<MovAudioChunk> = VecDeque::with_capacity(64);
     let mut pending_aac: VecDeque<PendingAacPacket> = VecDeque::with_capacity(64);
@@ -503,12 +504,12 @@ fn run_mux_worker<W: Write + Seek + Send>(
                     if mux_failure.is_some() {
                         break;
                     }
-                    let mut rel_pts_us = (pkt.pts_us - origin).max(0);
-                    if let Some(prev) = last_video_rel_pts_us
-                        && rel_pts_us <= prev
-                    {
-                        rel_pts_us = prev + 1;
-                    }
+                    let rel_pts_us = video_clock.file_pts_us(pkt.pts_us);
+                    debug_assert_eq!(
+                        video_clock.origin_us(),
+                        Some(origin),
+                        "ноль файла видео = ноль выравнивания звука"
+                    );
                     if let Err(err) = muxer.write_video_frame(rel_pts_us, pkt.is_keyframe, &pkt.payload) {
                         mux_failure = Some(MuxLoopFailure::from_mux_error(
                             &err,
@@ -516,7 +517,6 @@ fn run_mux_worker<W: Write + Seek + Send>(
                         ));
                         break;
                     }
-                    last_video_rel_pts_us = Some(rel_pts_us);
                 }
                 Ok(VideoPacketPoll::Empty) => {}
                 Ok(VideoPacketPoll::EndOfStream) => {
@@ -588,6 +588,14 @@ fn run_mux_worker<W: Write + Seek + Send>(
     }
 
     let video_frames = muxer.video_frames_written();
+    if video_clock.forced_steps() > 0 {
+        // Кодер выдал метки, не выросшие после усечения до мкс: это дефект кормления, а не норма — не молчим.
+        tracing::warn!(
+            forced_steps = video_clock.forced_steps(),
+            video_frames,
+            "метки видеосэмплов пришлось сдвигать ради строгого роста"
+        );
+    }
     let audio_frames = muxer.audio_frames_written();
     let final_size = match muxer.finish() {
         Ok(size) => size,
@@ -631,6 +639,7 @@ fn run_mux_worker<W: Write + Seek + Send>(
             encoded_video_frames: video_frames,
             encoded_audio_frames: audio_frames,
             container_finalized: video_eos_reached && final_size > 0,
+            video_pts_forced_steps: video_clock.forced_steps(),
         }),
     }
 }

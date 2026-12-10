@@ -29,11 +29,13 @@ use look_contract::LookWhiteStopsBoard;
 use raw_frame_stream::ViewfinderPacingSwitch;
 use scope_contract::ScopeLabelsBoard;
 use serde::Serialize;
+use video_stabilization::StabilizationLatencyBudgets;
 
 use crate::auto_exposure_link::{EngineBinding, ExposureControllerChoice};
 use crate::camera_lifecycle::{CameraLifecyclePolicy, CameraLifecycleState, PolicyRestore};
 use crate::camera_scenario_config::CameraScenarioConfig;
 use crate::raw_stream_services::RawStreamServices;
+use crate::video_recording::VideoPoolPlan;
 use crate::viewfinder_autostart::{UserLens, ViewfinderAutostart, ViewfinderAutostartOutcome};
 use crate::white_memory::{WhiteMemoryDiagnostics, WhiteMemoryStats};
 
@@ -210,6 +212,10 @@ pub struct CameraServices {
     secondary_raw_stream: RawStreamServices,
     viewfinder_autostart: Arc<ViewfinderAutostart>,
     exposure_controller: ExposureControllerChoice,
+    /// План пула кадров видео из конфигурации запуска: бюджеты задержки видеостабилизатора
+    /// (`camera.video_stabilization`) и база потока `PHOTO`. Тот же план создал основной поток кадров; его берут все,
+    /// кто собирает рекордер видео, — экран камеры и сценарии.
+    video_pool_plan: VideoPoolPlan,
     /// Ящик намерений объектива (сессия 13): его публикует экран камеры и автозапуск, читает движок.
     lens_intents: LensIntentChannel,
     /// Объектив пользователя на момент заявки сценария: по концу сценария видоискатель открывается им.
@@ -236,6 +242,7 @@ impl CameraServices {
             secondary_raw_stream: RawStreamServices::detached(),
             viewfinder_autostart: Arc::new(ViewfinderAutostart::disabled()),
             exposure_controller: ExposureControllerChoice::default(),
+            video_pool_plan: VideoPoolPlan::default(),
             lens_intents: LensIntentChannel::new(),
             user_lens_before_scenario: Arc::new(Mutex::new(UserLens::NoneBeforeScenario)),
             white_memory: WhiteMemoryDiagnostics::default(),
@@ -309,6 +316,22 @@ impl CameraServices {
     /// Какой исполнитель экспозиции реально у камеры: сценарии сверяют с ним то, что видят в движке.
     pub fn exposure_controller(&self) -> &ExposureControllerChoice {
         &self.exposure_controller
+    }
+
+    /// Запоминает план пула кадров видео, выбранный при запуске (по умолчанию `VideoPoolPlan::default()`).
+    pub fn with_video_pool_plan(mut self, plan: VideoPoolPlan) -> Self {
+        self.video_pool_plan = plan;
+        self
+    }
+
+    /// План пула кадров видео для рекордеров (экран камеры, сценарии): бюджеты и база потока `PHOTO`.
+    pub fn video_pool_plan(&self) -> VideoPoolPlan {
+        self.video_pool_plan
+    }
+
+    /// Бюджеты задержки видеостабилизатора из плана пула.
+    pub fn stabilization_latency_budgets(&self) -> StabilizationLatencyBudgets {
+        self.video_pool_plan.budgets()
     }
 
     /// Подключает политику автозапуска видоискателя (по умолчанию выключена).

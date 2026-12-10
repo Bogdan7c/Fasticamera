@@ -726,6 +726,9 @@ mod screen_pip_tests;
 #[path = "screen_problem_banner_tests.rs"]
 mod screen_problem_banner_tests;
 #[cfg(test)]
+#[path = "screen_quicktake_frame_tests.rs"]
+mod screen_quicktake_frame_tests;
+#[cfg(test)]
 #[path = "screen_section_surface_tests.rs"]
 mod screen_section_surface_tests;
 #[cfg(test)]
@@ -752,6 +755,9 @@ mod screen_thumbnail_tests;
 #[cfg(test)]
 #[path = "screen_video_tests.rs"]
 mod screen_video_tests;
+#[cfg(test)]
+#[path = "screen_video_top_bar_tests.rs"]
+mod screen_video_top_bar_tests;
 #[cfg(test)]
 #[path = "screen_white_auto_tests.rs"]
 mod screen_white_auto_tests;

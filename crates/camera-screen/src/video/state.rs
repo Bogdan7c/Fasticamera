@@ -3,7 +3,10 @@
 use shell_contract::clock::MonotonicNanos;
 use video_contract::{RecordingState, VideoAssistantFlags};
 
+use super::arming::PreviewArmingLedger;
 use super::facts::VideoFacts;
+use super::ledger::VideoCommandLedger;
+use crate::level_horizon::HorizonLevelTracker;
 
 /// Текущая фаза жеста `QuickTake` из режима `PHOTO` (`A4`).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -44,6 +47,12 @@ pub struct VideoScreenState {
     pub(crate) shutter_preset_180_locked: bool,
     /// Слоты видео-помощников `VA6` (`MF / Zebra / Peaking`), не блокируемые `View Assist` и `ACEScct`.
     pub(crate) assistant_overlays: VideoAssistantFlags,
+    /// Отправленные рекордеру команды затвора и ожидаемый старт (порог свежести снимков).
+    pub(crate) commands: VideoCommandLedger,
+    /// Какой взвод превью видео экран попросил у службы и ждёт ли исхода (D1, P2).
+    pub(crate) preview_arming: PreviewArmingLedger,
+    /// Дебаунс индикатора уровня в VIDEO Horizon и последние факты стабилизатора (владелец — `level_horizon`).
+    pub(crate) horizon_level: HorizonLevelTracker,
 }
 
 impl Default for VideoScreenState {
@@ -62,6 +71,9 @@ impl VideoScreenState {
             local_paused_at: None,
             shutter_preset_180_locked: false,
             assistant_overlays: VideoAssistantFlags::default(),
+            commands: VideoCommandLedger::default(),
+            preview_arming: PreviewArmingLedger::default(),
+            horizon_level: HorizonLevelTracker::new(),
         }
     }
 
@@ -82,20 +94,38 @@ impl VideoScreenState {
         self.assistant_overlays
     }
 
+    /// Учёт взвода превью видео (для диагностики и тестов).
+    pub const fn preview_arming(&self) -> PreviewArmingLedger {
+        self.preview_arming
+    }
+
+    /// Дебаунс индикатора уровня в VIDEO Horizon (для виджета, диагностики и тестов).
+    pub const fn horizon_level(&self) -> &HorizonLevelTracker {
+        &self.horizon_level
+    }
+
+    /// Ждёт ли экран подтверждения старта записи от рекордера: затвор уже «запускается», а таймер ещё стоит.
+    pub const fn is_start_pending(&self) -> bool {
+        self.commands.is_start_pending()
+    }
+
     pub(crate) fn start_local_timer(&mut self, at: MonotonicNanos) {
         self.local_started_at = Some(at);
         self.local_accumulated_us = 0;
         self.local_paused_at = None;
     }
 
+    /// Ставит локальные часы на паузу. Если часы ещё не запускались (пауза нажата раньше подтверждения старта),
+    /// пауза всё равно запоминается: по ней [`Self::displayed_duration_us`] знает, что время надо брать у рекордера.
     pub(crate) fn pause_local_timer(&mut self, at: MonotonicNanos) {
-        if let Some(started) = self.local_started_at
-            && self.local_paused_at.is_none()
-        {
+        if self.local_paused_at.is_some() {
+            return;
+        }
+        if let Some(started) = self.local_started_at {
             let delta_ns = at.as_nanos().saturating_sub(started.as_nanos()) as u64;
             self.local_accumulated_us = self.local_accumulated_us.saturating_add(delta_ns / 1_000);
-            self.local_paused_at = Some(at);
         }
+        self.local_paused_at = Some(at);
     }
 
     pub(crate) fn resume_local_timer(&mut self, at: MonotonicNanos) {
@@ -119,7 +149,15 @@ impl VideoScreenState {
                 let delta_ns = now.as_nanos().saturating_sub(started.as_nanos()) as u64;
                 self.local_accumulated_us.saturating_add(delta_ns / 1_000)
             }
-            (None, _) => 0,
+            // Запись на паузе, а локальные часы так и не запускались (пауза нажата раньше подтверждения старта):
+            // время берём у рекордера — он уже знает, сколько записано. Метка паузы есть только у живой записи
+            // (стоп сбрасывает часы), поэтому остаток прошлого ролика в снимке сюда не попадает.
+            (None, Some(_paused)) if matches!(self.facts.recording_state, RecordingState::Paused) => {
+                return self.facts.recorded_duration_us;
+            }
+            // Часы экрана не идут (покой или старт ещё не подтверждён): показываем ноль, даже если в последнем
+            // снимке осталась длительность прошлой записи.
+            (None, _) => return 0,
         };
         self.facts.recorded_duration_us.max(local_us)
     }

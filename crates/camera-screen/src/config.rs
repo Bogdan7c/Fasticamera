@@ -12,6 +12,7 @@ use crate::exposure::{ExposureConfig, ExposureConfigError};
 use crate::focus::{FocusConfig, FocusConfigError};
 use crate::layout::{LayoutConfig, LayoutError};
 use crate::level::{LevelConfig, LevelConfigError};
+use crate::level_horizon::{HorizonLevelConfig, HorizonLevelConfigError};
 use crate::settings_page::{SettingsPageConfig, SettingsPageConfigError};
 use crate::shutter::{CaptureConfig, CaptureConfigError, TimerConfig, TimerConfigError};
 use crate::tools::{ToolId, ToolSet, ToolSetError};
@@ -88,6 +89,8 @@ pub struct ScreenConfig {
     pub capture: CaptureConfig,
     pub focus: FocusConfig,
     pub level: LevelConfig,
+    /// Дебаунс индикатора уровня в VIDEO Horizon: пороги входа/выхода «упёрлись в предел» и удержания.
+    pub horizon_level: HorizonLevelConfig,
     pub tools: ToolsConfig,
     /// Раскладка и вид виджетов (аддитивно, пакет P5b).
     pub widgets: WidgetLayoutConfig,
@@ -116,6 +119,8 @@ pub enum ScreenConfigError {
     Focus(#[from] FocusConfigError),
     #[error("уровень: {0}")]
     Level(#[from] LevelConfigError),
+    #[error("уровень в Horizon: {0}")]
+    HorizonLevel(#[from] HorizonLevelConfigError),
     #[error("инструменты: {0}")]
     Tools(#[from] ToolSetError),
     #[error("виджеты: {0}")]
@@ -139,6 +144,7 @@ impl ScreenConfig {
         self.capture.validate()?;
         self.focus.validate()?;
         self.level.validate()?;
+        self.horizon_level.validate()?;
         self.tools.tool_set()?;
         self.tools.video_tool_set()?;
         self.widgets.validate()?;

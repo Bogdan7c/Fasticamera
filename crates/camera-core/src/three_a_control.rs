@@ -15,7 +15,7 @@ use camera_contract::capture_result::CaptureResultMeta;
 use camera_contract::control::{CaptureIntent, ManualControl};
 use camera_contract::exposure_stamp::ExposureStamp;
 use camera_contract::three_a::{
-    AeAfLock, LowLightPriority, PointOfInterest, PointRequestId, ThreeAProfile, VideoAutoLowLightFps,
+    AeAfLock, LowLightPriority, MotionShutterCap, PointOfInterest, PointRequestId, ThreeAProfile, VideoAutoLowLightFps,
 };
 
 use crate::command::UnsupportedThreeA;
@@ -179,6 +179,12 @@ pub trait ExposureController: Send {
 
     /// Разрешено ли в видеорежиме снижать частоту кадров в темноте (`Auto Low Light FPS`, по умолчанию `Off`).
     fn set_video_auto_low_light_fps(&mut self, _setting: VideoAutoLowLightFps) -> PlanRefresh {
+        PlanRefresh::Unchanged
+    }
+
+    /// Потолок авто-выдержки видео ради резкости при движении (`Action` / `Horizon`).
+    /// Вендорский AE выдержку сам не делит и потолок не поддерживает: по умолчанию — без изменений.
+    fn set_video_motion_shutter_cap(&mut self, _cap: MotionShutterCap) -> PlanRefresh {
         PlanRefresh::Unchanged
     }
 

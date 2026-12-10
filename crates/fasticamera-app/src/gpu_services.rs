@@ -14,7 +14,7 @@ use std::sync::Arc;
 use gpu_vulkan::validation::ValidationMode;
 use render_loop::config::RenderLoopConfig;
 use render_loop::thread::RenderStatus;
-use render_loop::viewfinder::ActiveWarpGridSlot;
+use render_loop::viewfinder::{ActiveWarpGridSlot, HorizonFactsBoard};
 use serde::Serialize;
 
 use crate::saturation_bench::services::SaturationServices;
@@ -54,6 +54,13 @@ pub enum RenderObservation {
 /// Источник наблюдений за потоком рендера (на телефоне — дескриптор потока, в тестах — fake).
 pub trait RenderStatusSource: Send + Sync {
     fn observe(&self) -> RenderObservation;
+
+    /// Узкая доска фактов горизонта и поворота показа: экран читает её вместо полного снимка статуса на каждом кадре
+    /// (клон статуса под замком — не для каждого кадра UI). Источник без живого рендера отдаёт пустую доску: фактов
+    /// на ней не будет никогда.
+    fn horizon_facts_board(&self) -> HorizonFactsBoard {
+        HorizonFactsBoard::new()
+    }
 }
 
 /// Источник для случая «рендер не поднялся»: всегда `Unavailable` с причиной.

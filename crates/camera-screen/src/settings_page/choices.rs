@@ -29,7 +29,8 @@ fn footnote_of(inputs: &PageInputs<'_>, item: SettingItem, explanation: &str) ->
     let footnotes = &inputs.config.text.footnotes;
     match item.apply_moment() {
         ApplyMoment::Immediately => explanation.to_owned(),
-        ApplyMoment::NextShot | ApplyMoment::NextRecording => format!("{explanation} {}", footnotes.next_shot),
+        ApplyMoment::NextShot => format!("{explanation} {}", footnotes.next_shot),
+        ApplyMoment::NextRecording => format!("{explanation} {}", footnotes.next_recording),
         ApplyMoment::NextLaunch => format!("{explanation} {}", footnotes.next_launch),
     }
 }
@@ -44,6 +45,9 @@ fn single_group(rows: Vec<RowContent>, footnote: String) -> Vec<GroupContent> {
 
 /// Страница вариантов пункта `item`.
 pub(super) fn choice_groups(inputs: &PageInputs<'_>, item: SettingItem) -> Vec<GroupContent> {
+    if let Some(video_groups) = super::video_choices::video_choice_groups(inputs, item) {
+        return video_groups;
+    }
     let text = &inputs.config.text;
     let values = &text.values;
     let settings = inputs.settings;
@@ -377,7 +381,6 @@ pub(super) fn choice_groups(inputs: &PageInputs<'_>, item: SettingItem) -> Vec<G
         | SettingItem::PreserveVideoFormat
         | SettingItem::PreserveVideoColor
         | SettingItem::PreserveVideoStabilization
-        | SettingItem::PreserveVideoAudio
         | SettingItem::VideoResolution
         | SettingItem::VideoFps
         | SettingItem::VideoCodec
@@ -402,6 +405,7 @@ pub(super) fn choice_groups(inputs: &PageInputs<'_>, item: SettingItem) -> Vec<G
         | SettingItem::VideoDualCamPip
         | SettingItem::VideoSlowMoBehavior
         | SettingItem::VideoLockCamera
+        | SettingItem::VideoMotionShutterCap
         | SettingItem::VideoAutoLowLightFps
         | SettingItem::VideoTorch
         | SettingItem::VideoRecordSound => Vec::new(),

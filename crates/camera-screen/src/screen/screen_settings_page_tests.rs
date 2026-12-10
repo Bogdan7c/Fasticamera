@@ -484,3 +484,158 @@ fn the_white_button_moves_to_the_left_when_the_snapshot_says_left() {
     assert!(right.x > rig.shutter_center().x, "по умолчанию справа от затвора");
     assert!(left.x < rig.shutter_center().x, "по снимку слева от затвора");
 }
+
+#[test]
+fn video_settings_slider_supports_horizontal_drag_value_pill_keyboard_and_in_place_sync() {
+    use shell_contract::text_input::TextPurpose;
+    use video_contract::{StabilizationMode, StabilizationSensitivity};
+
+    let mut rig = Rig::new();
+    rig.act(settings_facts(|s| {
+        s.video.stabilization.mode = StabilizationMode::Standard;
+        s.video.stabilization.sensitivity = StabilizationSensitivity::try_from(35).unwrap();
+    }));
+    open_settings_page(&mut rig);
+    tap_row(&mut rig, "Video");
+    assert_eq!(route_current(&rig), Some(SettingsPage::Video));
+
+    // На экране достаточно места, при необходимости аккуратно подкрутим, но проверяем видимость рамки в окне.
+    let sens_rect = rig
+        .screen
+        .settings_row_frame("Sensitivity")
+        .expect("строка Sensitivity должна быть построена");
+    assert!(
+        sens_rect.min_y() >= 100.0 && sens_rect.max_y() <= 780.0,
+        "строка Sensitivity должна лежать в видимом окне: {sens_rect:?}"
+    );
+    let offset_before = rig.screen.settings_scroll_offset(now(&rig)).expect("смещение страницы");
+
+    // 1. Тап по плашке значения в правом верхнем углу строки открывает цифровую клавиатуру.
+    let pill_point = Point::new(sens_rect.max_x() - 36.0, sens_rect.min_y() + 20.0);
+    let _ = rig.effects();
+    rig.tap(pill_point);
+    rig.run(100);
+    assert!(
+        rig.effects().iter().any(|effect| matches!(
+            effect,
+            Effect::RequestText {
+                purpose: TextPurpose::VideoStabilizationSensitivity,
+                ..
+            }
+        )),
+        "тап по плашке значения должен открыть цифровую клавиатуру"
+    );
+
+    // 2. Горизонтальный пан по дорожке: ручка идёт за пальцем, а настройка уходит ОДИН раз — по отпусканию.
+    //    Конец жеста правее дорожки — доля 1.0, то есть ровно 100%.
+    let track_y = sens_rect.max_y() - 18.0;
+    rig.drag(
+        Point::new(sens_rect.min_x() + 60.0, track_y),
+        Point::new(sens_rect.max_x() - 5.0, track_y),
+        120,
+    );
+    rig.run(100);
+    let slider_changes: Vec<_> = settings_effects(&rig.effects())
+        .into_iter()
+        .filter(|c| matches!(c, SettingChange::VideoStabilizationSensitivity(_)))
+        .collect();
+    assert_eq!(
+        slider_changes,
+        [SettingChange::VideoStabilizationSensitivity(
+            StabilizationSensitivity::try_from(100).unwrap()
+        )],
+        "одно изменение со значением под пальцем в момент отпускания"
+    );
+    assert!(
+        shows(&rig.last, "100%", TextRoleKind::ListBody),
+        "до подтверждения страница показывает отправленное значение, а не старые 35%"
+    );
+    assert!(!shows(&rig.last, "35%", TextRoleKind::ListBody));
+
+    // 3. Подтверждение снимком с отправленным значением снимает ожидание; следующий снимок обновляет плашку «90%»
+    //    на месте, не сбрасывая смещение прокрутки.
+    rig.act(settings_facts(|s| {
+        s.video.stabilization.sensitivity = StabilizationSensitivity::try_from(100).unwrap();
+    }));
+    rig.run(100);
+    rig.act(settings_facts(|s| {
+        s.video.stabilization.sensitivity = StabilizationSensitivity::try_from(90).unwrap();
+    }));
+    rig.run(100);
+    let offset_after = rig
+        .screen
+        .settings_scroll_offset(now(&rig))
+        .expect("смещение после обновления");
+    assert!(
+        (offset_before - offset_after).abs() < 1.0,
+        "обновление слайдера на месте не должно сбрасывать скролл"
+    );
+    assert!(shows(&rig.last, "90%", TextRoleKind::ListBody));
+}
+
+/// Страница `Settings → Video ›` со стабилизацией `Standard` и чувствительностью `percent`; рамка строки Sensitivity.
+fn open_video_page_with_sensitivity(rig: &mut Rig, percent: u8) -> ui_core::geometry::Rect {
+    use video_contract::{StabilizationMode, StabilizationSensitivity};
+
+    rig.act(settings_facts(|s| {
+        s.video_defaults.stabilization = StabilizationMode::Standard;
+        s.video.stabilization.mode = StabilizationMode::Standard;
+        s.video.stabilization.sensitivity = StabilizationSensitivity::try_from(percent).unwrap();
+    }));
+    open_settings_page(rig);
+    tap_row(rig, "Video");
+    rig.screen
+        .settings_row_frame("Sensitivity")
+        .expect("строка Sensitivity должна быть построена")
+}
+
+#[test]
+fn tapping_the_slider_label_leaves_the_value_unchanged() {
+    let mut rig = Rig::new();
+    let sens_rect = open_video_page_with_sensitivity(&mut rig, 35);
+    let _ = rig.effects();
+    // Название строки: левый верх, выше дорожки и левее плашки значения.
+    rig.tap(Point::new(sens_rect.min_x() + 40.0, sens_rect.min_y() + 18.0));
+    rig.run(100);
+    let effects = rig.effects();
+    assert!(
+        settings_effects(&effects).is_empty(),
+        "тап по названию ничего не меняет: {effects:?}"
+    );
+    assert!(!effects.iter().any(|e| matches!(e, Effect::RequestText { .. })));
+    assert!(shows(&rig.last, "35%", TextRoleKind::ListBody));
+}
+
+#[test]
+fn a_repeat_tap_on_the_track_after_a_keyboard_edit_is_sent_again() {
+    use video_contract::StabilizationSensitivity;
+
+    let mut rig = Rig::new();
+    let sens_rect = open_video_page_with_sensitivity(&mut rig, 35);
+    // За правым концом дорожки, но в полосе касания (она шире дорожки на радиус ручки): доля 1.0 → 100%.
+    let track_end = Point::new(sens_rect.max_x() - 20.0, sens_rect.max_y() - 18.0);
+    let hundred = SettingChange::VideoStabilizationSensitivity(StabilizationSensitivity::try_from(100).unwrap());
+
+    let _ = rig.effects();
+    rig.tap(track_end);
+    rig.run(100);
+    assert_eq!(settings_effects(&rig.effects()), std::slice::from_ref(&hundred));
+
+    // Снимок подтвердил 100, затем клавиатура поставила 20 (снимок 20) — тот же тап снова должен уйти.
+    for percent in [100, 20] {
+        rig.act(settings_facts(|s| {
+            s.video_defaults.stabilization = video_contract::StabilizationMode::Standard;
+            s.video.stabilization.mode = video_contract::StabilizationMode::Standard;
+            s.video.stabilization.sensitivity = StabilizationSensitivity::try_from(percent).unwrap();
+        }));
+        rig.run(100);
+    }
+    assert!(shows(&rig.last, "20%", TextRoleKind::ListBody));
+    let _ = rig.effects();
+    rig.tap(track_end);
+    rig.run(100);
+    assert_eq!(settings_effects(&rig.effects()), [hundred]);
+}
+
+#[path = "screen_settings_slider_tests.rs"]
+mod slider_gesture_tests;

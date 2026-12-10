@@ -10,12 +10,12 @@ use ui_core::time::{MonotonicNanos, MotionPreference};
 
 use super::accessory::RowAccessory;
 use super::error::ListError;
-use super::layout::{GroupLayout, GroupPlacement, GroupSpec};
-use super::row::{ListRow, RowOutcome, RowVisual};
+use super::layout::{AccessoryLayout, GroupLayout, GroupPlacement, GroupSpec, RowLayout, RowSpec};
+use super::row::{ListRow, RowEvent, RowOutcome, RowVisual};
 use crate::environment::PageEnvironment;
 
 /// Итог события нажатия в группе: что случилось и в какой строке.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GroupOutcome {
     /// Номер строки в группе, с нуля.
     pub row: usize,
@@ -80,6 +80,10 @@ impl ListGroup {
     }
 
     /// Событие `Press` строки `row`.
+    ///
+    /// Для строки-ползунка тап различается по месту: плашка значения — [`RowEvent::SliderValueTapped`] (клавиатура),
+    /// полоса дорожки — [`RowEvent::SliderChanged`] (значение под пальцем), остальная строка (название) — ничего:
+    /// случайный тап по названию не должен прыгать значением к краю.
     pub fn handle_press(
         &mut self,
         row: usize,
@@ -91,10 +95,96 @@ impl ListGroup {
             .rows
             .get_mut(row)
             .ok_or(ListError::RowOutOfRange { index: row, len })?;
-        Ok(GroupOutcome {
-            row,
-            outcome: target.handle_press(state, data)?,
+        let mut outcome = target.handle_press(state, data)?;
+        if matches!(outcome, RowOutcome::Event(RowEvent::Activated))
+            && let Some(row_layout) = self.layout.rows.get(row)
+            && let AccessoryLayout::Slider { .. } = row_layout.accessory
+        {
+            outcome = match data.position() {
+                Some(point) => Self::slider_tap_outcome(row_layout, point),
+                // Отпускание без точки не указывает, куда тапнули: значение не трогаем.
+                None => RowOutcome::Unchanged,
+            };
+        }
+        Ok(GroupOutcome { row, outcome })
+    }
+
+    /// Что значит тап в точке `point` строки-ползунка (см. [`Self::handle_press`]).
+    fn slider_tap_outcome(row_layout: &RowLayout, point: Point) -> RowOutcome {
+        let AccessoryLayout::Slider {
+            track,
+            track_hit_rect,
+            value_hit_rect,
+            ..
+        } = row_layout.accessory
+        else {
+            return RowOutcome::Unchanged;
+        };
+        if value_hit_rect.contains(point) {
+            RowOutcome::Event(RowEvent::SliderValueTapped)
+        } else if track_hit_rect.contains(point) {
+            RowOutcome::Event(RowEvent::SliderChanged {
+                fraction: Self::fraction_on_track(track, point.x),
+            })
+        } else {
+            RowOutcome::Unchanged
+        }
+    }
+
+    /// Строка-ползунок, дорожку которой можно взять в точке `point` (полоса касания дорожки, не вся строка):
+    /// горизонтальный жест, начатый на названии, значение не меняет.
+    pub fn slider_row_at(&self, point: Point) -> Option<usize> {
+        self.layout.rows.iter().position(|row_layout| {
+            matches!(row_layout.accessory, AccessoryLayout::Slider { track_hit_rect, .. } if track_hit_rect.contains(point))
         })
+    }
+
+    /// Пересчитывает горизонтальную координату `x_pt` (pt страницы) в долю `0.0..=1.0` на дорожке слайдера строки `row`.
+    pub fn slider_fraction_for_x(&self, row: usize, x_pt: f64) -> Result<f32, ListError> {
+        let len = self.rows.len();
+        let row_layout = self
+            .layout
+            .rows
+            .get(row)
+            .ok_or(ListError::RowOutOfRange { index: row, len })?;
+        let AccessoryLayout::Slider { track, .. } = row_layout.accessory else {
+            return Err(ListError::AccessoryKindChanged);
+        };
+        Ok(Self::fraction_on_track(track, x_pt))
+    }
+
+    /// Перерисовывает строку-ползунок на месте по новому описанию: название и значение подгоняются заново вместе,
+    /// ручка встаёт на долю из `spec.accessory`. Группа и рамки строк не перестраиваются, идущий жест не рвётся.
+    ///
+    /// Так экран показывает и подтверждённое снимком значение, и временное значение под пальцем при перетаскивании.
+    pub fn update_slider_row_in_place(
+        &mut self,
+        row: usize,
+        spec: &RowSpec<'_>,
+        environment: &PageEnvironment<'_>,
+    ) -> Result<(), ListError> {
+        let len = self.rows.len();
+        let RowAccessory::Slider(state) = spec.accessory else {
+            return Err(ListError::AccessoryKindChanged);
+        };
+        let row_layout = self
+            .layout
+            .rows
+            .get_mut(row)
+            .ok_or(ListError::RowOutOfRange { index: row, len })?;
+        // Сначала раскладка (может отказать на неподходящем символе) — механика строки меняется только после успеха.
+        row_layout.relayout_slider(spec, &environment.tokens().list, environment)?;
+        self.rows
+            .get_mut(row)
+            .ok_or(ListError::RowOutOfRange { index: row, len })?
+            .set_slider_state(state)
+    }
+
+    fn fraction_on_track(track: Rect, x_pt: f64) -> f32 {
+        if track.size.width <= 0.0 || !x_pt.is_finite() {
+            return 0.0;
+        }
+        ((x_pt - track.min_x()) / track.size.width).clamp(0.0, 1.0) as f32
     }
 
     /// Владелец значения подтвердил аксессуар строки `row`. Событий не порождает.

@@ -40,9 +40,9 @@ pub fn list_group_items(
 
     items.push(card_item(layout.card, tokens, scale)?);
 
-    // Подсветка нажатой строки: форма карточки, обрезанная рамкой строки.
+    // Подсветка нажатой строки: форма карточки, обрезанная рамкой строки (у слайдера плавное перетаскивание без мигания).
     for (row, visual) in layout.rows.iter().zip(visuals) {
-        if visual.highlight == ButtonState::Pressed {
+        if visual.highlight == ButtonState::Pressed && !matches!(row.accessory, AccessoryLayout::Slider { .. }) {
             items.push(DrawItem::Clipped(ClipGroup {
                 rect: paint.rect_px(row.frame),
                 items: vec![paint.rounded_rect(layout.card, list.group_corner_radius_pt, list.pressed_highlight)],
@@ -53,15 +53,34 @@ pub fn list_group_items(
         items.push(paint.rect(*separator, list.separator_color));
     }
 
+    // У слайдера подложка плашки значения рисуется ДО текста значения, а сам текст красится акцентом.
+    for row in &layout.rows {
+        if let AccessoryLayout::Slider { value_pill, .. } = row.accessory
+            && row.value.is_some()
+        {
+            items.push(paint.rounded_rect(
+                value_pill,
+                list.slider_value_pill_corner_radius_pt,
+                list.slider_value_pill_bg,
+            ));
+        }
+    }
+
     let primary = tokens.colors.text_primary;
     let muted = tokens.colors.text_muted;
+    let accent = tokens.colors.focus_yellow;
     let texts = layout
         .caption
         .iter()
         .map(|line| (line, muted))
         .chain(layout.footnote.iter().map(|line| (line, muted)))
         .chain(layout.rows.iter().flat_map(|row| {
-            std::iter::once((&row.label, primary)).chain(row.value.iter().map(|value| (value, muted)))
+            let value_color = if matches!(row.accessory, AccessoryLayout::Slider { .. }) {
+                accent
+            } else {
+                muted
+            };
+            std::iter::once((&row.label, primary)).chain(row.value.iter().map(move |value| (value, value_color)))
         }));
     for (line, color) in texts {
         items.extend(paint.text(line, color, Opacity::OPAQUE));
@@ -125,6 +144,25 @@ fn accessory_items(
                 diameter,
             );
             vec![paint.capsule(*track, track_color), paint.circle(knob, list.switch_knob)]
+        }
+        AccessoryLayout::Slider { track, state, .. } => {
+            let fraction = f64::from(state.fraction().clamp(0.0, 1.0));
+            let knob_diameter = list.slider_knob_diameter_pt;
+            let knob_center_x = track.min_x() + track.size.width * fraction;
+            let knob_center_y = track.center().y;
+            let active_width = (knob_center_x - track.min_x()).max(track.size.height);
+            let active_track = Rect::from_xywh(track.min_x(), track.min_y(), active_width, track.size.height);
+            let knob_rect = Rect::from_xywh(
+                knob_center_x - knob_diameter * 0.5,
+                knob_center_y - knob_diameter * 0.5,
+                knob_diameter,
+                knob_diameter,
+            );
+            vec![
+                paint.capsule(*track, list.slider_track_bg),
+                paint.capsule(active_track, tokens.colors.focus_yellow),
+                paint.circle(knob_rect, list.slider_knob),
+            ]
         }
     }
 }

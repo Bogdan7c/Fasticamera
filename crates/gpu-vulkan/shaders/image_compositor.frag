@@ -18,7 +18,8 @@ layout(push_constant) uniform CompositeParameters {
     vec4 destination;     // x, y, ширина, высота прямоугольника в логических пикселях
     vec4 background;      // цвет вне прямоугольника
     vec4 window;          // окно источника (SourceWindow::mapping): origin.xy, step.xy — текселей
-    vec4 content;         // x, y: размер содержимого источника, текселей (картинка может быть больше)
+    vec4 content;         // x, y: размер содержимого источника, текселей (картинка может быть больше);
+                          // z, w: базис поворота показа (cos θ / zoom, sin θ / zoom); 0, 0 — без поворота
     uvec4 view_params;    // x: код View Assist (0..6), y: маска ассистентов VA6, z: floatBits порога зебры, w: floatBits радиуса размытия (A2)
 } parameters;
 
@@ -273,6 +274,18 @@ void main() {
     // Окно источника: поворот + зеркало источника (source_flags), затем содержимое в левом верхнем углу.
     // Выборка зажимается на полтекселя внутрь содержимого, чтобы билинейный фильтр не подмешал чужие текселя.
     vec2 src_rel = relative;
+    // Поворот показа («окно в мир»): в ПИКСЕЛЯХ назначения вокруг центра прямоугольника, ДО зеркала и поворота источника
+    // (угол — экранный, по часовой). Образ берётся обратным поворотом на −θ с вписывающим увеличением (уже в базисе):
+    // src = (c·dx + s·dy, −s·dx + c·dy), (c, s) = (cos θ, sin θ) / zoom. Нули в content.zw — ветка пропускается, и
+    // результат побитово прежний.
+    if (parameters.content.z != 0.0 || parameters.content.w != 0.0) {
+        vec2 centered = (logical - parameters.destination.xy) - 0.5 * parameters.destination.zw;
+        vec2 rolled = vec2(
+            parameters.content.z * centered.x + parameters.content.w * centered.y,
+            -parameters.content.w * centered.x + parameters.content.z * centered.y
+        );
+        src_rel = rolled / parameters.destination.zw + 0.5;
+    }
     if ((parameters.source_flags & 4u) != 0u) {
         src_rel.x = 1.0 - src_rel.x;
     }

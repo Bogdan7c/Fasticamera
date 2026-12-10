@@ -77,6 +77,10 @@ impl SafStorageService for FakeSafStorageService {
     fn list_persisted_trees(&self) -> Vec<PersistedSafTree> {
         self.persisted.lock().unwrap().clone()
     }
+
+    fn release_persisted_grant(&self, _tree_uri: &str) -> CommandOutcome {
+        CommandOutcome::Queued
+    }
 }
 
 struct FakeSilentAudioStream {

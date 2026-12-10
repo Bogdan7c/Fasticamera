@@ -18,6 +18,9 @@ pub fn text_purpose_code(purpose: TextPurpose) -> i32 {
     match purpose {
         TextPurpose::NewPresetName => 1,
         TextPurpose::RenamePreset => 2,
+        TextPurpose::VideoManualBitrateMbps => 3,
+        TextPurpose::VideoStabilizationSensitivity => 4,
+        TextPurpose::VideoAudioGainDb => 5,
     }
 }
 

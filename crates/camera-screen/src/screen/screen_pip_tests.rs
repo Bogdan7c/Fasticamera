@@ -23,7 +23,7 @@ fn pip_center(rig: &Rig) -> Point {
 #[test]
 fn stage_touch_on_pip_absorbs_tap_and_handles_double_tap_drag_and_pinch() {
     let mut rig = Rig::new();
-    rig.act(ScreenAction::DualCamToggled(true));
+    rig.act(ScreenAction::DualCamToggled(video_contract::DualCamToggle::On));
     rig.frame();
     let _ = rig.effects();
 

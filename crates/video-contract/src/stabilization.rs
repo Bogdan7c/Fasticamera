@@ -3,6 +3,13 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::range::{Clamped, clamp_to_range};
+
+/// Минимальная чувствительность стабилизатора.
+pub const MIN_STABILIZATION_SENSITIVITY: u8 = 0;
+/// Максимальная чувствительность стабилизатора.
+pub const MAX_STABILIZATION_SENSITIVITY: u8 = 100;
+
 /// Режим видеостабилизации (`VD10`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -38,7 +45,9 @@ pub enum HorizonBehavior {
 
 /// Ошибка создания [`StabilizationSensitivity`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error("чувствительность стабилизации должна быть в диапазоне 0..=100, получено {value}")]
+#[error(
+    "чувствительность стабилизации должна быть в диапазоне {MIN_STABILIZATION_SENSITIVITY}..={MAX_STABILIZATION_SENSITIVITY}, получено {value}"
+)]
 pub struct StabilizationSensitivityError {
     /// Отклонённое значение.
     pub value: u8,
@@ -52,6 +61,20 @@ pub struct StabilizationSensitivity(u8);
 impl StabilizationSensitivity {
     /// Значение по умолчанию (`50`).
     pub const DEFAULT: Self = Self(50);
+    /// Нижняя граница (`0`).
+    pub const MIN: Self = Self(MIN_STABILIZATION_SENSITIVITY);
+    /// Верхняя граница (`100`).
+    pub const MAX: Self = Self(MAX_STABILIZATION_SENSITIVITY);
+
+    /// Число с клавиатуры → ближайшее допустимое значение и признак зажима.
+    pub const fn clamped_from(requested: i64) -> Clamped<Self> {
+        let (value, clamp) = clamp_to_range(requested, Self::MIN.0 as i64, Self::MAX.0 as i64);
+        // После зажима значение лежит в `0..=100` и без потерь помещается в `u8`.
+        Clamped {
+            value: Self(value as u8),
+            clamp,
+        }
+    }
 
     /// Возвращает число `0..=100`.
     pub const fn value(self) -> u8 {
@@ -69,7 +92,7 @@ impl TryFrom<u8> for StabilizationSensitivity {
     type Error = StabilizationSensitivityError;
 
     fn try_from(value: u8) -> Result<Self, Self::Error> {
-        if value <= 100 {
+        if (MIN_STABILIZATION_SENSITIVITY..=MAX_STABILIZATION_SENSITIVITY).contains(&value) {
             Ok(Self(value))
         } else {
             Err(StabilizationSensitivityError { value })

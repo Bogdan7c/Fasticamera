@@ -5,7 +5,7 @@
 //! зависит повтор (см. [`super::delivery`]).
 
 use camera_contract::control::ExposureTime;
-use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority};
+use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority, MotionShutterCap, VideoAutoLowLightFps};
 use camera_core::white::{WhiteFollowSpeed, WhiteResumeRule};
 use camera_core::{CameraHandle, CommandId, CommandRejected, StreamingPause};
 
@@ -25,6 +25,10 @@ pub trait EngineSettingsPort: Send {
     fn set_white_follow_speed(&self, speed: WhiteFollowSpeed) -> Delivery;
     /// Тёплая пауза потока камеры (страница настроек открыта).
     fn set_streaming_pause(&self, pause: StreamingPause) -> Delivery;
+    /// Снижение FPS в темноте при видеосъёмке.
+    fn set_video_auto_low_light_fps(&self, mode: VideoAutoLowLightFps) -> Delivery;
+    /// Потолок выдержки видео ради резкости при движении (`Action` / `Horizon`).
+    fn set_video_motion_shutter_cap(&self, cap: MotionShutterCap) -> Delivery;
 }
 
 /// Порт на ручку настоящего движка.
@@ -71,6 +75,14 @@ impl EngineSettingsPort for HandleEnginePort {
     fn set_streaming_pause(&self, pause: StreamingPause) -> Delivery {
         delivery_of(self.handle.set_streaming_pause(pause))
     }
+
+    fn set_video_auto_low_light_fps(&self, mode: VideoAutoLowLightFps) -> Delivery {
+        delivery_of(self.handle.set_video_auto_low_light_fps(mode))
+    }
+
+    fn set_video_motion_shutter_cap(&self, cap: MotionShutterCap) -> Delivery {
+        delivery_of(self.handle.set_video_motion_shutter_cap(cap))
+    }
 }
 
 /// Порт, когда движка в приложении нет (не поднялся): каждая команда — честное «получателя нет».
@@ -98,6 +110,14 @@ impl EngineSettingsPort for AbsentEnginePort {
     }
 
     fn set_streaming_pause(&self, _pause: StreamingPause) -> Delivery {
+        Delivery::Unavailable
+    }
+
+    fn set_video_auto_low_light_fps(&self, _mode: VideoAutoLowLightFps) -> Delivery {
+        Delivery::Unavailable
+    }
+
+    fn set_video_motion_shutter_cap(&self, _cap: MotionShutterCap) -> Delivery {
         Delivery::Unavailable
     }
 }

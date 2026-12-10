@@ -47,6 +47,9 @@ pub enum VideoOutputTarget {
     MediaStore {
         display_name: String,
         relative_path: String,
+        /// MIME записи (`video/quicktime` для `.mov`, `video/mp4` для `.mp4`): задаётся типом контейнера,
+        /// а не выводится из расширения на стороне Kotlin.
+        mime_type: String,
     },
     /// Прямой путь на файловой системе (для тестовых и отладочных прогонов).
     FilePath { path: String },

@@ -1,0 +1,407 @@
+//! Подключённый кодер взведённого видеопути: приёмник (swapchain кодера), правила кормления и запись копий
+//! кадра в командный буфер шага.
+//!
+//! Любой сбой кодера (`Busy`, ошибка записи, ошибка `queue_present`) НИКОГДА не ломает экран: `Busy` пропускает
+//! только этот кадр кодера (счётчик), ошибка переводит запись в состояние сбоя (кадры дальше не шлются), а шаг
+//! видео и тик показа живут штатно. Если сабмит шага сорвался до очереди, семафор acquire кодера помечается
+//! «испорченным»: при отключении цель ждёт простоя устройства, не вешая семафор в воздухе.
+
+use ash::vk;
+use gpu_vulkan::compositor::CompositeViewOptions;
+use gpu_vulkan::pip_compositor::{PipCardStyle, PipLayerSource};
+use gpu_vulkan::source_window::SourceWindow;
+use gpu_vulkan::storage_image::SampledImageView;
+use gpu_vulkan::video_encoder_target::{AcquiredEncoderImage, VideoEncoderAcquire};
+use shell_contract::video_probe::VideoProbeDropReason;
+
+use super::deferred_present::{DeferredPresent, DeferredPresents};
+use super::encoder_feed::{CopyOutcome, EncoderCopy, EncoderFeed, FeedFrame};
+use super::image_reservation::{ImageReservation, ImageReservations};
+use super::step_ring::StepSlot;
+use crate::vulkan_backend::camera::video_probe::VideoProbeSinkBackend;
+use crate::vulkan_backend::camera::viewfinder_stats::ViewfinderStats;
+
+const LOG_TARGET: &str = "fasticamera::render::video_path";
+
+/// Что компоновать в картинку кодера.
+#[derive(Clone, Copy)]
+pub(in crate::vulkan_backend::camera) enum EncoderSource {
+    /// Один слой: выход видеоцепочки (или видоискателя в 06a) с окном и видом (размытие заполнителя).
+    Single {
+        source: SampledImageView,
+        window: SourceWindow,
+        view: CompositeViewOptions,
+    },
+    /// Два слоя `Dual-Cam` PiP в один файл.
+    Pip {
+        base: PipLayerSource,
+        pip: PipLayerSource,
+        card: PipCardStyle,
+    },
+}
+
+/// Копия кадра, записанная в командный буфер шага и ждущая исхода сабмита.
+pub(in crate::vulkan_backend::camera) struct PendingEncoderFrame {
+    pub acquired: AcquiredEncoderImage,
+    pub pts_ns: i64,
+    pub copy: EncoderCopy,
+    pub frame: Option<FeedFrame>,
+    pub sequence: Option<u64>,
+    pub used_pip: bool,
+}
+
+/// Итог показа копий шага в кодер (после принятого сабмита).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(in crate::vulkan_backend::camera) struct PresentReport {
+    /// Копий, собранных двухслойной композицией PiP.
+    pub pip_presented: u64,
+    /// Метки сенсора живых кадров (основные копии), которые реально поставлены в кодер.
+    pub written_live_ts: Vec<i64>,
+}
+
+/// Подключённый кодер (между `AttachEncoder` и отключением после кадра границы).
+pub(in crate::vulkan_backend::camera) struct EncoderSession {
+    sink: Box<dyn VideoProbeSinkBackend>,
+    feed: EncoderFeed,
+    failed: bool,
+    next_present_id: u32,
+    saw_first_camera_frame: bool,
+    /// Картинки принятых сабмитов, чей `vkQueuePresentKHR` ждёт завершения шага на GPU (см. [`DeferredPresents`]).
+    deferred_presents: DeferredPresents,
+    /// Картинки, полученные до шага (см. [`ImageReservations`]); копия кадра забирает свою.
+    reserved_images: ImageReservations,
+}
+
+impl EncoderSession {
+    /// Новая запись поверх готового приёмника.
+    pub(in crate::vulkan_backend::camera) fn new(sink: Box<dyn VideoProbeSinkBackend>, feed: EncoderFeed) -> Self {
+        Self {
+            sink,
+            feed,
+            failed: false,
+            next_present_id: 1,
+            saw_first_camera_frame: false,
+            deferred_presents: DeferredPresents::default(),
+            reserved_images: ImageReservations::default(),
+        }
+    }
+
+    /// Правила кормления.
+    pub(in crate::vulkan_backend::camera) fn feed(&self) -> &EncoderFeed {
+        &self.feed
+    }
+
+    /// Правила кормления для изменения (пауза, стоп, план).
+    pub(in crate::vulkan_backend::camera) fn feed_mut(&mut self) -> &mut EncoderFeed {
+        &mut self.feed
+    }
+
+    /// Запись сломана (дальше кадры не шлются, экран жив).
+    pub(in crate::vulkan_backend::camera) fn is_failed(&self) -> bool {
+        self.failed
+    }
+
+    /// Размер картинки кодера.
+    pub(in crate::vulkan_backend::camera) fn target_extent(&self) -> vk::Extent2D {
+        let extent = self.sink.target_extent();
+        vk::Extent2D {
+            width: extent.width,
+            height: extent.height,
+        }
+    }
+
+    /// Поток камеры ушёл: окно заполнителя переворота.
+    pub(in crate::vulkan_backend::camera) fn note_stream_inactive(&mut self, now_mono_ns: i64) {
+        self.feed.note_stream_inactive(now_mono_ns);
+    }
+
+    /// Потери камеры перед кадром (кроме самого первого после подключения) — в события пропусков.
+    pub(in crate::vulkan_backend::camera) fn note_camera_lost(&mut self, lost: u64, stats: &mut ViewfinderStats) {
+        if self.failed || self.feed.is_finished() {
+            return;
+        }
+        if self.saw_first_camera_frame {
+            for _ in 0..lost {
+                stats
+                    .video_probe_mut()
+                    .note_drop(VideoProbeDropReason::CameraLost, None, None);
+            }
+        }
+    }
+
+    /// Пришёл кадр камеры (дальнейшие потери перед кадрами считаются).
+    pub(in crate::vulkan_backend::camera) fn note_camera_frame_arrived(&mut self) {
+        self.saw_first_camera_frame = true;
+    }
+
+    /// Освобождает полосу (сабмит, который её использовал, завершён).
+    pub(in crate::vulkan_backend::camera) fn collect_lane(&mut self, lane: usize) {
+        if let Err(error) = self.sink.collect_slot(lane) {
+            tracing::warn!(target: LOG_TARGET, %error, lane, "полоса кодера не освобождена");
+        }
+    }
+
+    /// Готовит картинку кодера для основной копии шага ДО записи шага (`lane` — полоса основной копии слота).
+    /// Нужна ли картинка вообще, решают правила кормления: запись в сбое, на паузе или законченная кадров не
+    /// принимает. Ошибка acquire здесь не фатальна: шаг идёт, и ту же ошибку честно получит `record_copy` с меткой
+    /// кадра.
+    pub(in crate::vulkan_backend::camera) fn reserve_image(&mut self, lane: usize) -> ImageReservation {
+        if self.failed || self.feed.is_finished() || self.feed.is_paused() {
+            self.reserved_images.note_not_waiting();
+            return ImageReservation::NotNeeded;
+        }
+        if self.reserved_images.holds(lane) {
+            self.reserved_images.note_not_waiting();
+            return ImageReservation::Reserved;
+        }
+        match self.sink.acquire_nonblocking(lane) {
+            Ok(VideoEncoderAcquire::Ready(image)) => {
+                self.reserved_images.hold(lane, image);
+                ImageReservation::Reserved
+            }
+            Ok(VideoEncoderAcquire::Busy) => self.reserved_images.note_busy(),
+            Err(error) => {
+                tracing::warn!(target: LOG_TARGET, %error, lane, "acquire кодера до шага не удался: ошибку учтёт запись копии");
+                self.reserved_images.note_not_waiting();
+                ImageReservation::NotNeeded
+            }
+        }
+    }
+
+    /// Сколько картинок получено заранее и не использовано.
+    #[cfg(test)]
+    pub(in crate::vulkan_backend::camera) fn reserved_image_count(&self) -> usize {
+        self.reserved_images.held_count()
+    }
+
+    /// Acquire картинки кодера без ожидания и запись компоновки в `command_buffer`. `Busy` — пропуск этой копии
+    /// (счётчик), ошибка — сбой записи. `None` — копии нет.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "одна копия кадра: куда (буфер, полоса), что (источник), с какой меткой и учёт"
+    )]
+    pub(in crate::vulkan_backend::camera) fn record_copy(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        lane: usize,
+        source: &EncoderSource,
+        copy: EncoderCopy,
+        frame: Option<FeedFrame>,
+        pts_ns: i64,
+        sequence: Option<u64>,
+        now_mono_ns: i64,
+        stats: &mut ViewfinderStats,
+    ) -> Option<PendingEncoderFrame> {
+        if self.failed {
+            return None;
+        }
+        // Картинка, взятая до шага, идёт первой: на её полосе семафор acquire уже сигналит, второй acquire нельзя.
+        let acquisition = match self.reserved_images.take(lane) {
+            Some(image) => Ok(VideoEncoderAcquire::Ready(image)),
+            None => self.sink.acquire_nonblocking(lane),
+        };
+        match acquisition {
+            Ok(VideoEncoderAcquire::Busy) => {
+                self.feed.commit(frame, copy, pts_ns, CopyOutcome::Busy, now_mono_ns);
+                if copy != EncoderCopy::FrontDuplicate {
+                    stats
+                        .video_probe_mut()
+                        .note_drop(VideoProbeDropReason::EncoderBusy, Some(pts_ns), sequence);
+                }
+                stats.video_probe_mut().note_feed_counters(self.feed.counters());
+                None
+            }
+            Ok(VideoEncoderAcquire::Ready(acquired)) => {
+                let recorded = match source {
+                    EncoderSource::Single { source, window, view } => {
+                        self.sink
+                            .record_compose_with_view(command_buffer, acquired, *source, *window, view)
+                    }
+                    EncoderSource::Pip { base, pip, card } => {
+                        self.sink
+                            .record_compose_pip(command_buffer, acquired, *base, *pip, *card)
+                    }
+                };
+                match recorded {
+                    Ok(()) => Some(PendingEncoderFrame {
+                        acquired,
+                        pts_ns,
+                        copy,
+                        frame,
+                        sequence,
+                        used_pip: matches!(source, EncoderSource::Pip { .. }),
+                    }),
+                    Err(error) => {
+                        // Семафор acquire не пойдёт в сабмит шага: помечаем, чтобы отключение дождалось простоя.
+                        self.sink.mark_acquire_tainted();
+                        self.fail(
+                            format!("ошибка компоновки кадра кодера: {error}"),
+                            pts_ns,
+                            sequence,
+                            stats,
+                        );
+                        None
+                    }
+                }
+            }
+            Err(error) => {
+                self.fail(format!("ошибка acquire кодера: {error}"), pts_ns, sequence, stats);
+                None
+            }
+        }
+    }
+
+    /// Сабмит шага `step` принят: копии поставлены в кодер. Учёт правил кормления и номер показа делаются СЕЙЧАС,
+    /// потому что планирование следующего кадра читает итог предыдущего; событие пробы «кадр поставлен»
+    /// (`frames_composed`, метка `present_id`) пишется в момент настоящего показа. Сам `vkQueuePresentKHR`
+    /// откладывается до завершения шага на GPU ([`Self::present_finished_steps`]): окно кодера ждёт fence
+    /// предыдущей картинки прямо внутри показа, и показ сразу после сабмита останавливает поток рендера (подробнее
+    /// в [`DeferredPresents`]). Итог — число копий PiP и метки живых кадров, поставленных в кодер (ошибка показа
+    /// позже переведёт запись в сбой, а не потеряет учёт молча).
+    pub(in crate::vulkan_backend::camera) fn present_submitted(
+        &mut self,
+        step: StepSlot,
+        pending: Vec<PendingEncoderFrame>,
+        now_mono_ns: i64,
+        stats: &mut ViewfinderStats,
+    ) -> PresentReport {
+        let mut report = PresentReport::default();
+        for frame in pending {
+            let present_id = self.next_present_id;
+            self.next_present_id = self.next_present_id.checked_add(1).unwrap_or(1);
+            self.feed
+                .commit(frame.frame, frame.copy, frame.pts_ns, CopyOutcome::Queued, now_mono_ns);
+            report.pip_presented += u64::from(frame.used_pip);
+            if let (EncoderCopy::Primary, Some(live)) = (frame.copy, frame.frame) {
+                report.written_live_ts.push(live.sensor_ts_ns);
+            }
+            self.deferred_presents.push(DeferredPresent {
+                step_index: step.index,
+                acquired: frame.acquired,
+                present_id,
+                pts_ns: frame.pts_ns,
+                sequence: frame.sequence,
+            });
+        }
+        stats.video_probe_mut().note_feed_counters(self.feed.counters());
+        stats.video_probe_mut().note_recording_start(self.feed.start_report());
+        report
+    }
+
+    /// Показывает картинки шагов, которые GPU уже закончил (`is_step_done(номер шага)` отвечает без ожидания).
+    /// Показ завершённого шага ничего не ждёт внутри окна кодера, поэтому вызов не останавливает поток рендера.
+    pub(in crate::vulkan_backend::camera) fn present_finished_steps(
+        &mut self,
+        mut is_step_done: impl FnMut(usize) -> bool,
+        stats: &mut ViewfinderStats,
+    ) {
+        while let Some(ready) = self.deferred_presents.pop_ready(&mut is_step_done) {
+            self.present_now(ready, stats);
+        }
+    }
+
+    /// Сколько показов ждёт завершения своих шагов.
+    #[cfg(test)]
+    pub(in crate::vulkan_backend::camera) fn pending_present_count(&self) -> usize {
+        self.deferred_presents.len()
+    }
+
+    /// Вызов `vkQueuePresentKHR` одной картинки. После сбоя записи картинка не показывается: её семафор остаётся
+    /// «висящим», поэтому приёмник помечается, и отключение дождётся простоя устройства.
+    fn present_now(&mut self, present: DeferredPresent, stats: &mut ViewfinderStats) {
+        if self.failed {
+            self.sink.mark_acquire_tainted();
+            return;
+        }
+        let shown = self
+            .sink
+            .queue_present(present.acquired, present.present_id, present.pts_ns);
+        if shown.is_ok() {
+            stats
+                .video_probe_mut()
+                .note_submitted(present.present_id, present.pts_ns);
+        }
+        if let Err(error) = shown {
+            tracing::error!(target: LOG_TARGET, %error, present_id = present.present_id, "ошибка показа кадра видеокодера");
+            self.sink.mark_acquire_tainted();
+            self.fail(
+                format!("vkQueuePresentKHR кодера: {error}"),
+                present.pts_ns,
+                present.sequence,
+                stats,
+            );
+        }
+    }
+
+    /// Сабмит шага не дошёл до очереди: семафоры acquire не потреблены GPU — запись в сбой.
+    pub(in crate::vulkan_backend::camera) fn on_step_not_submitted(
+        &mut self,
+        pending: Vec<PendingEncoderFrame>,
+        stats: &mut ViewfinderStats,
+    ) {
+        if let Some(first) = pending.first() {
+            self.sink.mark_acquire_tainted();
+            self.fail(
+                "сабмит шага видео не дошёл до очереди Vulkan".to_owned(),
+                first.pts_ns,
+                first.sequence,
+                stats,
+            );
+        }
+    }
+
+    /// Отпускает приёмник: `gpu_idle` — GPU закончил все сабмиты, читавшие его картинки; иначе приёмник
+    /// намеренно оставляется в учтённой утечке (уничтожать занятый swapchain нельзя).
+    pub(in crate::vulkan_backend::camera) fn close(mut self, gpu_idle: bool, stats: &mut ViewfinderStats) {
+        // Оставшиеся отложенные показы: GPU простаивает — кадры уходят в кодер (последние кадры записи), иначе их
+        // шаги могут ещё работать и показывать нельзя (приёмник и так остаётся в утечке).
+        while let Some(rest) = self.deferred_presents.pop_any() {
+            if gpu_idle {
+                self.present_now(rest, stats);
+            }
+        }
+        // Не использованные заранее картинки: их семафоры acquire сигналят, и потребить их некому.
+        if self.reserved_images.clear() > 0 {
+            self.sink.mark_acquire_tainted();
+        }
+        // Ждущий дубль фронтальной камеры, которому не будет следующего кадра, считается.
+        self.feed.finish();
+        stats.video_probe_mut().note_feed_counters(self.feed.counters());
+        if gpu_idle {
+            if let Err(error) = self.sink.detach() {
+                tracing::warn!(target: LOG_TARGET, %error, "ошибка отсоединения цели видеокодера");
+                stats.video_probe_mut().note_failed(error);
+            }
+        } else {
+            tracing::error!(target: LOG_TARGET, "GPU не освободился до отключения кодера: приёмник оставлен в утечке");
+            stats
+                .video_probe_mut()
+                .note_failed("GPU не освободился до отключения кодера".to_owned());
+            std::mem::forget(self.sink);
+        }
+    }
+
+    fn fail(&mut self, reason: String, pts_ns: i64, sequence: Option<u64>, stats: &mut ViewfinderStats) {
+        self.failed = true;
+        stats
+            .video_probe_mut()
+            .note_drop(VideoProbeDropReason::EncoderError, Some(pts_ns), sequence);
+        stats.video_probe_mut().note_failed(reason);
+    }
+}
+
+/// Записывает компоновку `Single` без отдельного вида (обычный кадр, не заполнитель).
+pub(in crate::vulkan_backend::camera) fn passthrough_source(
+    source: SampledImageView,
+    window: SourceWindow,
+) -> EncoderSource {
+    EncoderSource::Single {
+        source,
+        window,
+        view: CompositeViewOptions::PASSTHROUGH,
+    }
+}
+
+#[cfg(test)]
+#[path = "encoder_present_tests.rs"]
+mod present_tests;

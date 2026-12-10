@@ -172,14 +172,12 @@ impl ShellVideoEncoderPort {
     }
 
     fn default_target_for(destination: &StorageDestination, container: ContainerFormat) -> VideoOutputTarget {
-        let mime_type = match container {
-            ContainerFormat::Mov => "video/quicktime",
-            ContainerFormat::Mp4 | ContainerFormat::FragmentedMp4 => "video/mp4",
-        };
+        let mime_type = container.mime_type();
         match destination {
             StorageDestination::DefaultMediaStore => VideoOutputTarget::MediaStore {
                 display_name: default_video_display_name(container),
                 relative_path: "DCIM/Camera".to_owned(),
+                mime_type: mime_type.to_owned(),
             },
             StorageDestination::CustomSafFolder(uri) => VideoOutputTarget::SafTree {
                 tree_uri: uri.as_str().to_owned(),
@@ -606,6 +604,7 @@ impl ActiveVideoEncoder for ShellActiveEncoder {
             encoded_video_frames: stats.encoded_video_frames,
             encoded_audio_frames: stats.encoded_audio_frames,
             container_finalized: stats.reached_eos && stats.file_size_bytes > 0,
+            video_pts_forced_steps: 0,
         })
     }
 
@@ -622,9 +621,9 @@ fn default_video_display_name(container: ContainerFormat) -> String {
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
-    let ext = match container {
-        ContainerFormat::Mov => "mov",
-        ContainerFormat::Mp4 | ContainerFormat::FragmentedMp4 => "mp4",
-    };
-    format!("VID_{millis}.{ext}")
+    format!("VID_{millis}.{}", container.file_extension())
 }
+
+#[cfg(test)]
+#[path = "encoder_port_tests.rs"]
+mod tests;

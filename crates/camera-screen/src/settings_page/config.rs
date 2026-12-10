@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use settings_contract::{EncoderQuality, EncoderQualityError};
 use thiserror::Error;
+use video_contract::VideoDeviceLimits;
 
 use super::text::SettingsPageText;
 
@@ -34,6 +35,11 @@ pub struct SettingsPageConfig {
     pub heif_quality_row: HeifQualityRow,
     /// Показывать ли группу «Recorder» (длина серии RAW). По умолчанию скрыта: см. [`RecorderRows`].
     pub recorder_rows: RecorderRows,
+    /// Потолки видеокодеков и камер устройства: из них страница честно объясняет, что реально получит запись
+    /// (срез битрейта потолком, откат «Соцсетей», поведение `Horizon`). Умолчание — паспорт единственного
+    /// поддерживаемого телефона, тот же, что у драйвера записи приложения (`VideoDeviceLimits::oneplus_cph2447`);
+    /// приложение подставляет свой, когда устройств станет больше.
+    pub video_device_limits: VideoDeviceLimits,
 }
 
 /// Видимость группы «Recorder» на главной странице.
@@ -75,6 +81,7 @@ impl Default for SettingsPageConfig {
             jpeg_quality_choices: vec![70, 80, 85, 90, 95, 100],
             heif_quality_row: HeifQualityRow::Hidden,
             recorder_rows: RecorderRows::Hidden,
+            video_device_limits: VideoDeviceLimits::oneplus_cph2447(),
         }
     }
 }

@@ -63,7 +63,7 @@ use camera_contract::control::{CaptureIntent, OpticalStabilizationControl};
 use camera_contract::flash::VideoRecordingActivity;
 use camera_contract::ids::CameraId;
 use camera_contract::stream::ConfiguredStream;
-use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority, VideoAutoLowLightFps};
+use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority, MotionShutterCap, VideoAutoLowLightFps};
 use camera_contract::zoom::VideoLensLockPolicy;
 
 use crate::backend::{BackendEvent, BackendFailure, CameraBackend, DeviceGeneration, SessionGeneration};
@@ -267,6 +267,8 @@ pub struct CameraEngine {
     exposure_pause: ExposureTrackingPause,
     /// Автоснижение FPS видео в темноте (по умолчанию `Off`).
     video_auto_low_light_fps: VideoAutoLowLightFps,
+    /// Потолок авто-выдержки видео ради резкости при движении (по умолчанию потолка нет).
+    video_motion_shutter_cap: MotionShutterCap,
     /// Фонарик видеозаписи (`Off` / `On` / `Auto` с защёлкой на старте ролика).
     video_torch: VideoTorchController,
     /// Режим оптической стабилизации объектива (сессия `video 07`).
@@ -348,6 +350,7 @@ impl CameraEngine {
             photo_auto_max_shutter,
             exposure_pause: ExposureTrackingPause::Running,
             video_auto_low_light_fps: VideoAutoLowLightFps::Off,
+            video_motion_shutter_cap: MotionShutterCap::Off,
             video_torch: VideoTorchController::default(),
             optical_stabilization: OpticalStabilizationControl::default(),
             video_recording_activity: VideoRecordingActivity::Inactive,

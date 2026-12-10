@@ -6,6 +6,7 @@
 use settings_contract::SettingChange;
 use ui_kit::list::{RowAccessory, SwitchState};
 
+use super::slider::{SliderTarget, SliderValue};
 use crate::settings_view::SettingsPage;
 
 /// Переключатель в строке: какой пункт включает и выключает.
@@ -15,17 +16,31 @@ pub enum ToggleTarget {
     PreserveAspect,
     PreserveRaw,
     PreserveExposure,
+    PreserveVideoFormat,
+    PreserveVideoColor,
+    PreserveVideoStabilization,
     Haptics,
     DenoiseHotPixels,
     DenoiseTemporal,
     DenoiseImageAlignment,
     DenoiseSpatial,
+    VideoViewAssist,
+    VideoMotionShutterCap,
+    VideoAutoLowLightFps,
+    VideoLockCamera,
+    VideoRecordSound,
+    VideoAudioLimiter,
 }
 
 impl ToggleTarget {
     /// Изменение настройки для нового положения переключателя.
     pub fn change_for(self, state: SwitchState) -> SettingChange {
-        use settings_contract::{DenoiseLayerToggle, FrontMirror, Haptics, ImageAlignmentSetting, Preserve};
+        use settings_contract::{
+            AutoLowLightFpsSetting, DenoiseLayerToggle, FrontMirror, Haptics, ImageAlignmentSetting, LockCameraSetting,
+            MotionShutterCapSetting, Preserve, VideoQuickChoice, VideoRecordSoundSetting,
+        };
+        use video_contract::{AudioLimiterToggle, ViewAssistMode};
+
         let on = state == SwitchState::On;
         let preserve = if on { Preserve::Keep } else { Preserve::Reset };
         let layer = if on {
@@ -42,6 +57,9 @@ impl ToggleTarget {
             ToggleTarget::PreserveAspect => SettingChange::PreserveAspect(preserve),
             ToggleTarget::PreserveRaw => SettingChange::PreserveRaw(preserve),
             ToggleTarget::PreserveExposure => SettingChange::PreserveExposure(preserve),
+            ToggleTarget::PreserveVideoFormat => SettingChange::PreserveVideoFormat(preserve),
+            ToggleTarget::PreserveVideoColor => SettingChange::PreserveVideoColor(preserve),
+            ToggleTarget::PreserveVideoStabilization => SettingChange::PreserveVideoStabilization(preserve),
             ToggleTarget::Haptics => SettingChange::Haptics(if on { Haptics::On } else { Haptics::Off }),
             ToggleTarget::DenoiseHotPixels => SettingChange::DenoiseHotPixels(layer),
             ToggleTarget::DenoiseTemporal => SettingChange::DenoiseTemporal(layer),
@@ -51,14 +69,54 @@ impl ToggleTarget {
                 ImageAlignmentSetting::Off
             }),
             ToggleTarget::DenoiseSpatial => SettingChange::DenoiseSpatial(layer),
+            // Строка `Settings → Video` меняет умолчание (решение 09.12.2026, пункт A), живое значение следует за ним.
+            ToggleTarget::VideoViewAssist => SettingChange::VideoDefault(VideoQuickChoice::ViewAssist(if on {
+                ViewAssistMode::Rec709Preview
+            } else {
+                ViewAssistMode::FlatLog
+            })),
+            ToggleTarget::VideoMotionShutterCap => SettingChange::VideoMotionShutterCap(if on {
+                MotionShutterCapSetting::OnForActionAndHorizon
+            } else {
+                MotionShutterCapSetting::Off
+            }),
+            ToggleTarget::VideoAutoLowLightFps => SettingChange::VideoAutoLowLightFps(if on {
+                AutoLowLightFpsSetting::On
+            } else {
+                AutoLowLightFpsSetting::Off
+            }),
+            ToggleTarget::VideoLockCamera => SettingChange::VideoLockCamera(if on {
+                LockCameraSetting::On
+            } else {
+                LockCameraSetting::Off
+            }),
+            ToggleTarget::VideoRecordSound => SettingChange::VideoRecordSound(if on {
+                VideoRecordSoundSetting::On
+            } else {
+                VideoRecordSoundSetting::Off
+            }),
+            ToggleTarget::VideoAudioLimiter => SettingChange::VideoAudioLimiter(if on {
+                AudioLimiterToggle::On
+            } else {
+                AudioLimiterToggle::Off
+            }),
         }
     }
+}
+
+/// Какую папку пользователь выбирает через системный Android SAF-пикер.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SafPickerTarget {
+    /// Произвольная папка через SAF (`StorageDestination::CustomSafFolder`).
+    CustomFolder,
+    /// Съёмный USB OTG накопитель (`StorageDestination::UsbOtgSaf`).
+    UsbOtg,
 }
 
 /// Что делает строка по нажатию.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RowIntent {
-    /// Ничего (строка-уведомление).
+    /// Ничего (строка-уведомление или заблокированный пункт).
     Inert,
     /// Открыть подстраницу.
     Open(SettingsPage),
@@ -66,6 +124,16 @@ pub enum RowIntent {
     Choose(SettingChange),
     /// Переключатель: новое положение берётся у строки в момент нажатия.
     Toggle(ToggleTarget),
+    /// Встроенный ползунок (горизонтальное перетаскивание + тап по значению для ввода с клавиатуры).
+    ///
+    /// `confirmed` — значение из последнего снимка настроек: с ним виджет сверяет временное значение под пальцем
+    /// (отправлять ли изменение, отпустить ли показ «до подтверждения»).
+    Slider {
+        target: SliderTarget,
+        confirmed: SliderValue,
+    },
+    /// Открыть системный SAF-пикер каталога или USB OTG.
+    RequestSafPicker(SafPickerTarget),
 }
 
 /// Строка страницы.
@@ -97,8 +165,9 @@ pub struct PageContent {
 }
 
 impl PageContent {
-    /// Совпадает ли раскладка с `other` (тексты, число и вид строк), с точностью до положений переключателей и галочек.
-    /// Совпала — виджет только подтверждает аксессуары (переключатель анимируется), иначе строит группы заново.
+    /// Совпадает ли раскладка с `other` (тексты, число и вид строк), с точностью до положений переключателей,
+    /// галочек и живых значений встроенных слайдеров.
+    /// Совпала — виджет обновляет аксессуары и слайдеры на месте без перестройки группы (не рвёт жест).
     pub fn same_layout_as(&self, other: &Self) -> bool {
         self.page == other.page
             && self.title == other.title
@@ -109,8 +178,9 @@ impl PageContent {
                     && a.footnote == b.footnote
                     && a.rows.len() == b.rows.len()
                     && a.rows.iter().zip(&b.rows).all(|(x, y)| {
+                        let same_value = matches!(x.intent, RowIntent::Slider { .. }) || x.value == y.value;
                         x.label == y.label
-                            && x.value == y.value
+                            && same_value
                             && x.intent_kind() == y.intent_kind()
                             && std::mem::discriminant(&x.accessory) == std::mem::discriminant(&y.accessory)
                     })

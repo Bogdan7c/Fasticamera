@@ -18,7 +18,7 @@ mod layout;
 mod pill_switch;
 mod row;
 
-pub use accessory::{CheckState, RowAccessory, SwitchState};
+pub use accessory::{CheckState, RowAccessory, SliderState, SwitchState};
 pub use error::ListError;
 pub use group::{GroupOutcome, ListGroup};
 pub use layout::{AccessoryLayout, GroupLayout, GroupPlacement, GroupSpec, PlacedLine, RowLayout, RowSpec};

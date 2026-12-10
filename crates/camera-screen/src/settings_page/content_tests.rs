@@ -27,6 +27,9 @@ fn page_of(
             warnings,
             presets,
             config: &config,
+            video_facts: &crate::video::VideoFacts::default(),
+            saf_notice: None,
+            numeric_notice: None,
         },
     )
 }
@@ -72,6 +75,7 @@ fn the_main_page_has_the_groups_of_the_approved_layout_in_order() {
         captions,
         [
             Some("Photo"),
+            None,
             Some("Exposure"),
             Some("White balance"),
             Some("Look"),
@@ -84,6 +88,7 @@ fn the_main_page_has_the_groups_of_the_approved_layout_in_order() {
     );
     assert_eq!(content.title, "Settings");
     assert_eq!(content.back_label, "Camera");
+    assert_eq!(row(&content, "Video").intent, RowIntent::Open(SettingsPage::Video));
     assert_eq!(row(&content, "Denoise").intent, RowIntent::Open(SettingsPage::Denoise));
     assert_eq!(
         row(&content, "Advanced").intent,
@@ -112,10 +117,10 @@ fn rows_show_the_snapshot_values_and_footnotes_follow_the_apply_moment() {
     assert_eq!(row(&content, "Slots").value.as_deref(), Some("2 · 5 · 20 s"));
     let photo = &content.groups[0];
     assert_eq!(photo.footnote.as_deref(), Some("Applies from the next shot."));
-    let look = &content.groups[3];
+    let look = &content.groups[4];
     assert_eq!(look.footnote.as_deref(), Some("Applies on next launch."));
     assert!(
-        content.groups[1].footnote.is_none(),
+        content.groups[2].footnote.is_none(),
         "у «Exposure» всё действует сразу — пояснения нет"
     );
 }
@@ -399,6 +404,9 @@ fn main_page_with(config: &SettingsPageConfig, settings: &AppSettings) -> PageCo
             warnings: &[],
             presets: &[],
             config,
+            video_facts: &crate::video::VideoFacts::default(),
+            saf_notice: None,
+            numeric_notice: None,
         },
     )
 }
@@ -488,6 +496,7 @@ fn by_default_the_main_page_has_no_recorder_group_and_the_layout_is_unchanged() 
         captions,
         [
             Some("Photo"),
+            None,
             Some("Exposure"),
             Some("White balance"),
             Some("Look"),

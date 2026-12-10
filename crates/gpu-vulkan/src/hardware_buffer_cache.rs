@@ -13,20 +13,27 @@
 //! освобождается только когда `completed_serial >= last_use`. Освобождение делает сам владелец
 //! кэша вызовом [`HardwareBufferImportCache::retire_completed`], когда узнал, что GPU дошёл до серии.
 //!
+//! Ёмкость кэша выводится из размера пула буферов владельца и следует за ним ([`ImportCapacity`],
+//! [`HardwareBufferImportCache::follow`]); повторный импорт буфера в том же поколении считается перегрузкой
+//! ([`ImportCacheCounters::reimports`]) и один раз попадает в журнал.
+//!
 //! Модули:
+//! * [`capacity`] — ёмкость и поколение буферов;
 //! * [`layout`] — раскладки импорта и наши проверки размеров против `allocationSize`;
 //! * [`raw_reference`] — образец RAW-кадра и CPU-эталон контрольных сумм;
 //! * [`checksum_gpu`] — compute-запуск контрольных сумм над image/buffer (общий для ПК и телефона);
 //! * [`queue_handoff`] — барьеры передачи владения очередью FOREIGN ↔ наша (sync2).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 
+pub mod capacity;
 pub mod checksum_gpu;
 pub mod layout;
 pub mod queue_handoff;
 pub mod raw_reference;
 
+pub use self::capacity::{IMPORT_CAPACITY_MARGIN_BUFFERS, ImportCapacity, ImportGeneration};
 pub use self::layout::ImportLayout;
 
 /// Стабильный идентификатор `AHardwareBuffer` (`AHardwareBuffer_getId`), ключ кэша.
@@ -74,6 +81,9 @@ pub struct ImportCacheCounters {
     pub layout_reimports: u64,
     /// Импортов, реально уничтоженных (drop) кэшем.
     pub destroyed: u64,
+    /// Повторных импортов буфера, который в ЭТОМ поколении уже импортировался и был вытеснен (подмножество `misses`).
+    /// В установившемся режиме должно быть 0: иначе ёмкость меньше пула и каждый кадр платит за импорт.
+    pub reimports: u64,
 }
 
 /// Чем закончился запрос.
@@ -135,6 +145,11 @@ pub struct HardwareBufferImportCache<Backend: ImportBackend> {
     completed: SubmissionSerial,
     recency_clock: u64,
     counters: ImportCacheCounters,
+    /// Поколение набора буферов, за которым следует кэш (`None` — владелец пула кэшу ещё ничего не сообщал).
+    generation: Option<ImportGeneration>,
+    /// Буферы, уже импортированные в текущем поколении (даже если с тех пор вытеснены): нужны, чтобы отличить
+    /// законный первый импорт от повторного.
+    imported_in_generation: HashSet<HardwareBufferId>,
 }
 
 impl<Backend: ImportBackend> HardwareBufferImportCache<Backend> {
@@ -148,7 +163,25 @@ impl<Backend: ImportBackend> HardwareBufferImportCache<Backend> {
             completed: SubmissionSerial::default(),
             recency_clock: 0,
             counters: ImportCacheCounters::default(),
+            generation: None,
+            imported_in_generation: HashSet::new(),
         }
+    }
+
+    /// Следует за пулом буферов владельца: `generation` — текущий набор буферов, `capacity` — сколько мест ему нужно.
+    ///
+    /// Идемпотентен: те же значения — ничего не происходит, поэтому владелец может звать метод на каждом кадре.
+    /// * Смена поколения начинает учёт повторных импортов заново; сами импорты прежнего поколения остаются и
+    ///   вытесняются по давности (их ждёт обмен обратно, например лёгкий возврат к прежней камере).
+    /// * Ёмкость меняется сразу. Если она уменьшилась, лишние самые давние записи вытесняются обычным путём
+    ///   ([`Self::evict`]): уничтожение отложено до конца работы GPU, поэтому звать можно в любой момент без простоя GPU.
+    pub fn follow(&mut self, generation: ImportGeneration, capacity: ImportCapacity) {
+        if self.generation != Some(generation) {
+            self.generation = Some(generation);
+            self.imported_in_generation.clear();
+        }
+        self.capacity = capacity.slots();
+        self.trim_to_capacity();
     }
 
     /// Возвращает импорт буфера `id` для использования в отправке с серией `submission`.
@@ -189,6 +222,7 @@ impl<Backend: ImportBackend> HardwareBufferImportCache<Backend> {
                 }
             };
             self.counters.misses += 1;
+            self.note_import_in_generation(id, outcome);
             if outcome == AcquireOutcome::LayoutChanged {
                 self.counters.layout_reimports += 1;
                 if let Some(stale) = self.entries.remove(&id) {
@@ -254,6 +288,8 @@ impl<Backend: ImportBackend> HardwareBufferImportCache<Backend> {
         let destroyed = self.entries.len() + self.pending.len();
         self.entries.clear();
         self.pending.clear();
+        // Всё уничтожено намеренно: следующий импорт любого буфера — законный первый.
+        self.imported_in_generation.clear();
         self.counters.destroyed += destroyed as u64;
         Ok(destroyed)
     }
@@ -293,19 +329,59 @@ impl<Backend: ImportBackend> HardwareBufferImportCache<Backend> {
         &self.backend
     }
 
+    /// Учёт перегрузки: `Miss` по буферу, который в этом поколении уже импортировался, — повторный импорт.
+    /// Смена раскладки (`LayoutChanged`) считается отдельно (`layout_reimports`) и перегрузкой не является.
+    fn note_import_in_generation(&mut self, id: HardwareBufferId, outcome: AcquireOutcome) {
+        let first_import = self.imported_in_generation.insert(id);
+        if first_import || outcome != AcquireOutcome::Miss {
+            return;
+        }
+        self.counters.reimports += 1;
+        // Одно предупреждение за жизнь кэша: по строке видно причину, а повторы идут в счётчик, не в журнал.
+        if self.counters.reimports == 1 {
+            tracing::warn!(
+                target: "fasticamera::gpu",
+                buffer_id = id.0,
+                capacity = self.capacity.get(),
+                live_imports = self.entries.len(),
+                "кэш импортов AHB меньше пула буферов: буфер вытеснен и импортируется заново (перегрузка кэша)"
+            );
+        }
+    }
+
+    /// Вытесняет самые давние записи, пока живых больше ёмкости (после уменьшения ёмкости).
+    fn trim_to_capacity(&mut self) {
+        while self.entries.len() > self.capacity.get() {
+            if !self.evict_least_recently_used() {
+                return;
+            }
+        }
+    }
+
+    /// Вытесняет самую давнюю живую запись. `false` — кэш пуст.
+    fn evict_least_recently_used(&mut self) -> bool {
+        let Some(oldest_id) = self
+            .entries
+            .iter()
+            .min_by_key(|(_, entry)| entry.recency)
+            .map(|(id, _)| *id)
+        else {
+            return false;
+        };
+        match self.entries.remove(&oldest_id) {
+            Some(victim) => {
+                self.evict(victim);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Освобождает место под одну новую запись: пока живых ≥ ёмкости, вытесняет самую давнюю.
     fn make_room_for_one_more(&mut self) {
         while self.entries.len() >= self.capacity.get() {
-            let Some(oldest_id) = self
-                .entries
-                .iter()
-                .min_by_key(|(_, entry)| entry.recency)
-                .map(|(id, _)| *id)
-            else {
+            if !self.evict_least_recently_used() {
                 return;
-            };
-            if let Some(victim) = self.entries.remove(&oldest_id) {
-                self.evict(victim);
             }
         }
     }

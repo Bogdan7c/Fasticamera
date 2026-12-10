@@ -1,12 +1,11 @@
-//! Память съёмки (решение 348 + `VD19`, `A2`): помнит только то, что включено тумблерами «Сохранять …».
+//! Память фотосъёмки (решение 348): помнит только то, что включено фото-тумблерами «Сохранять …».
 //!
 //! Инвариант: в хранилище лежат только значения, чей тумблер сейчас `Keep`. Выключили тумблер —
 //! значение забывается сразу, поэтому «включил позже» не воскрешает старое.
-//! Фото-память (`RestoredShooting`) и видео-память (`RestoredVideoShooting`) независимы друг от друга.
+//! Видео здесь нет: живые значения быстрых видео-переключателей лежат прямо в `AppSettings::video`,
+//! а `Preserve` для них применяет `AppSettings::prepare_video_for_launch` (модуль `video_quick`).
 
-use settings_contract::{
-    Preserve, PreserveSettings, RestoredShooting, RestoredVideoShooting, ShootingMemory, VideoShootingMemory,
-};
+use settings_contract::{Preserve, PreserveSettings, RestoredShooting, ShootingMemory};
 
 /// Исход запроса «запомни состояние съёмки».
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,43 +18,28 @@ pub enum RememberOutcome {
     Unchanged,
 }
 
-/// Владелец запомненных значений фото- и видеосъёмки.
+/// Владелец запомненных значений фотосъёмки.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct ShootingStore {
     stored: RestoredShooting,
-    video_stored: RestoredVideoShooting,
 }
 
 impl ShootingStore {
     /// Из файла: значения без включённого тумблера отбрасываются (нарушали бы инвариант).
-    pub(crate) fn from_file(
-        stored: RestoredShooting,
-        video_stored: RestoredVideoShooting,
-        preserve: &PreserveSettings,
-    ) -> Self {
-        let mut store = Self { stored, video_stored };
+    pub(crate) fn from_file(stored: RestoredShooting, preserve: &PreserveSettings) -> Self {
+        let mut store = Self { stored };
         store.forget_unpreserved(preserve);
         store
     }
 
-    /// Что записать в файл (фото).
+    /// Что записать в файл.
     pub(crate) fn stored(&self) -> RestoredShooting {
         self.stored
-    }
-
-    /// Что записать в файл (видео).
-    pub(crate) fn video_stored(&self) -> RestoredVideoShooting {
-        self.video_stored
     }
 
     /// Что вернуть фотокамере при запуске (то же, что хранится; тумблеры уже учтены инвариантом).
     pub(crate) fn restored(&self) -> RestoredShooting {
         self.stored
-    }
-
-    /// Что вернуть видеорежиму при запуске (то же, что хранится; тумблеры уже учтены инвариантом).
-    pub(crate) fn restored_video(&self) -> RestoredVideoShooting {
-        self.video_stored
     }
 
     /// Запоминает поля фотосъёмки с `Keep` (проверяет только фото-тумблеры).
@@ -81,45 +65,9 @@ impl ShootingStore {
         }
     }
 
-    /// Запоминает поля видеосъёмки с `Keep` (проверяет только видео-тумблеры).
-    pub(crate) fn remember_video(
-        &mut self,
-        memory: VideoShootingMemory,
-        preserve: &PreserveSettings,
-    ) -> RememberOutcome {
-        let any_kept = [
-            preserve.video_format,
-            preserve.video_color,
-            preserve.video_stabilization,
-            preserve.video_audio,
-        ]
-        .contains(&Preserve::Keep);
-        if !any_kept {
-            return RememberOutcome::NotPreserved;
-        }
-        let before = self.video_stored;
-        if preserve.video_format == Preserve::Keep {
-            self.video_stored.format = Some(memory.format);
-        }
-        if preserve.video_color == Preserve::Keep {
-            self.video_stored.color = Some(memory.color);
-        }
-        if preserve.video_stabilization == Preserve::Keep {
-            self.video_stored.stabilization = Some(memory.stabilization);
-        }
-        if preserve.video_audio == Preserve::Keep {
-            self.video_stored.audio_pipeline = Some(memory.audio_pipeline);
-        }
-        if self.video_stored == before {
-            RememberOutcome::Unchanged
-        } else {
-            RememberOutcome::Stored
-        }
-    }
-
-    /// Забывает поля (фото и видео), чей тумблер выключен. `true` — что-то забыто (файл надо переписать).
+    /// Забывает поля, чей фото-тумблер выключен. `true` — что-то забыто (файл надо переписать).
     pub(crate) fn forget_unpreserved(&mut self, preserve: &PreserveSettings) -> bool {
-        let before_photo = self.stored;
+        let before = self.stored;
         if preserve.aspect == Preserve::Reset {
             self.stored.aspect = None;
         }
@@ -129,21 +77,6 @@ impl ShootingStore {
         if preserve.exposure == Preserve::Reset {
             self.stored.exposure_bias = None;
         }
-
-        let before_video = self.video_stored;
-        if preserve.video_format == Preserve::Reset {
-            self.video_stored.format = None;
-        }
-        if preserve.video_color == Preserve::Reset {
-            self.video_stored.color = None;
-        }
-        if preserve.video_stabilization == Preserve::Reset {
-            self.video_stored.stabilization = None;
-        }
-        if preserve.video_audio == Preserve::Reset {
-            self.video_stored.audio_pipeline = None;
-        }
-
-        self.stored != before_photo || self.video_stored != before_video
+        self.stored != before
     }
 }

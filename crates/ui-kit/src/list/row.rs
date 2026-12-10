@@ -11,23 +11,27 @@ use ui_core::geometry::Rect;
 use ui_core::gesture::{GestureData, GestureState};
 use ui_core::time::{MonotonicNanos, MotionPreference};
 
-use super::accessory::{RowAccessory, SwitchState};
+use super::accessory::{RowAccessory, SliderState, SwitchState};
 use super::error::ListError;
 use super::pill_switch::PillSwitch;
 use crate::button::{ButtonState, PressOutcome, PressTracker};
 use crate::environment::ElementEnvironment;
 
 /// Что строка просит у владельца значения.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RowEvent {
     /// Строку нажали и отпустили: открыть подстраницу или выбрать вариант.
     Activated,
     /// Нажали строку с переключателем: просьба перейти в `to` (тап в любом месте строки, как в iOS).
     SwitchToggled { to: SwitchState },
+    /// Тап по интерактивной плашке значения слайдера (открыть ввод с клавиатуры).
+    SliderValueTapped,
+    /// Тап или перетаскивание по дорожке ползунка (`fraction` в `0.0..=1.0`).
+    SliderChanged { fraction: f32 },
 }
 
 /// Итог очередного события нажатия строки.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RowOutcome {
     /// Ничего не изменилось (не перерисовывать).
     Unchanged,
@@ -66,7 +70,7 @@ impl ListRow {
     ) -> Result<Self, ListError> {
         let switch = match accessory {
             RowAccessory::Switch(state) => Some(PillSwitch::new(state, environment, now)?),
-            RowAccessory::None | RowAccessory::Chevron | RowAccessory::Check(_) => None,
+            RowAccessory::None | RowAccessory::Chevron | RowAccessory::Check(_) | RowAccessory::Slider(_) => None,
         };
         Ok(Self {
             tracker: PressTracker::new(frame, environment.tokens)?,
@@ -112,9 +116,25 @@ impl ListRow {
             PressOutcome::StateChanged(highlight) => RowOutcome::HighlightChanged(highlight),
             PressOutcome::Activated => RowOutcome::Event(match self.accessory {
                 RowAccessory::Switch(current) => RowEvent::SwitchToggled { to: current.toggled() },
-                RowAccessory::None | RowAccessory::Chevron | RowAccessory::Check(_) => RowEvent::Activated,
+                RowAccessory::None | RowAccessory::Chevron | RowAccessory::Check(_) | RowAccessory::Slider(_) => {
+                    RowEvent::Activated
+                }
             }),
         })
+    }
+
+    /// Проверяет, является ли строка ползунком.
+    pub fn is_slider(&self) -> bool {
+        matches!(self.accessory, RowAccessory::Slider(_))
+    }
+
+    /// Обновляет внутреннее состояние ползунка при подтверждении снимком настроек.
+    pub fn set_slider_state(&mut self, state: SliderState) -> Result<(), ListError> {
+        if !matches!(self.accessory, RowAccessory::Slider(_)) {
+            return Err(ListError::AccessoryKindChanged);
+        }
+        self.accessory = RowAccessory::Slider(state);
+        Ok(())
     }
 
     /// Состояние для рисования в момент `now`.

@@ -10,10 +10,11 @@
 //!     запечатывается без блокировки потока рендера;
 //!   - для `HEIF` результат копируется GPU-в-GPU в [`Rgba8StorageImage`] и через
 //!     [`EncoderInputTarget::present_once`] уходит в `NativeSurface` HEIF-кодера без копирования на CPU.
-//! * Опрос fence'ов (`poll`) выполняется на каждом слоте в `collect_slot` без ожидания GPU.
+//! * Опрос fence'ов (`poll`) выполняется на каждом пробуждении потока рендера (шаги видео, тик показа, снятие
+//!   взвода) без ожидания GPU и не зависит от прихода нового кадра камеры. У каждого запроса ровно один ответ:
+//!   кадр либо типизированный отказ (в том числе по сроку `JOB_DEADLINE` с названием этапа).
 
-use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ash::vk;
 use gpu_vulkan::color_target::{
@@ -31,8 +32,8 @@ use shell_contract::surface::NativeSurface;
 
 use super::pipelines::CameraPipelines;
 use crate::viewfinder::{
-    AwbFrameIdentity, VideoProbeCommandOutcome, VideoStillCaptureResult, VideoStillFormat, VideoStillKind,
-    VideoStillRequest,
+    AwbFrameIdentity, StillResponder, VIDEO_STILL_REPLY_DEADLINE, VideoProbeCommandOutcome, VideoStillCaptureResult,
+    VideoStillFormat, VideoStillKind, VideoStillRequest,
 };
 
 const LOG_TARGET: &str = "fasticamera::render::video_still";
@@ -40,8 +41,37 @@ const COMPOSITOR_SLOTS: usize = 1;
 const SUBMITTER_CAPACITY: usize = 2;
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 const MAX_RETIRED_HEIF_TARGETS: usize = 4;
+const JOB_DEADLINE: Duration = VIDEO_STILL_REPLY_DEADLINE;
 
-type StillResponder = mpsc::SyncSender<Result<VideoStillCaptureResult, String>>;
+/// Билет задания: когда приложение создало запрос и кому ответить. Ответ уходит РОВНО один раз (потом `responder`
+/// пуст).
+struct JobTicket {
+    /// Начало отсчёта срока: момент создания запроса приложением ([`VideoStillRequest::requested_at`]).
+    requested_at: Instant,
+    /// `None` — ответ уже отправлен (в том числе отказом по сроку); задание лишь дорабатывает GPU-хвост и освобождает ресурсы.
+    responder: Option<StillResponder>,
+}
+
+impl JobTicket {
+    fn new(responder: StillResponder, requested_at: Instant) -> Self {
+        Self {
+            requested_at,
+            responder: Some(responder),
+        }
+    }
+
+    /// Отвечает, если ещё не отвечали. Ушедший получатель — не ошибка рендера.
+    fn answer(&mut self, answer: Result<VideoStillCaptureResult, String>) {
+        if let Some(responder) = self.responder.take() {
+            let _ = responder.send(answer);
+        }
+    }
+
+    /// Просрочено ли задание (ответ ещё не отправлен, а срок прошёл).
+    fn is_overdue(&self, now: Instant, deadline: Duration) -> bool {
+        self.responder.is_some() && now.saturating_duration_since(self.requested_at) >= deadline
+    }
+}
 
 struct CachedTarget {
     extent: vk::Extent2D,
@@ -57,7 +87,7 @@ enum ActiveJob {
         buffer: HostReadbackBuffer,
         extent: vk::Extent2D,
         identity: AwbFrameIdentity,
-        responder: StillResponder,
+        ticket: JobTicket,
     },
     HeifComposing {
         work: SubmittedWork,
@@ -65,7 +95,7 @@ enum ActiveJob {
         surface: NativeSurface,
         extent: vk::Extent2D,
         identity: AwbFrameIdentity,
-        responder: StillResponder,
+        ticket: JobTicket,
     },
     HeifPresenting {
         target: Box<EncoderInputTarget>,
@@ -75,14 +105,71 @@ enum ActiveJob {
         _held_surface: Option<NativeSurface>,
         extent: vk::Extent2D,
         identity: AwbFrameIdentity,
-        responder: StillResponder,
+        ticket: JobTicket,
     },
+}
+
+impl ActiveJob {
+    fn ticket_mut(&mut self) -> &mut JobTicket {
+        match self {
+            Self::JpegReadback { ticket, .. }
+            | Self::HeifComposing { ticket, .. }
+            | Self::HeifPresenting { ticket, .. } => ticket,
+        }
+    }
+
+    /// На каком этапе стоит задание (для отказа по сроку и диагностики): по нему сразу видно, что не двинулось.
+    fn stage_label(&self) -> &'static str {
+        match self {
+            Self::JpegReadback { .. } => "чтение JPEG с GPU",
+            Self::HeifComposing { .. } => "композиция HEIF на GPU",
+            Self::HeifPresenting {
+                proof_of_present: None, ..
+            } => "копия HEIF в поверхность кодера",
+            Self::HeifPresenting {
+                proof_of_present: Some(_),
+                ..
+            } => "ожидание показа HEIF кодером",
+        }
+    }
+
+    /// Просроченное задание получает типизированный отказ с названием этапа. GPU-работа при этом НЕ бросается:
+    /// ресурсы, которые она читает, живут, пока `poll` не увидит её завершение (после — задание тихо доработает).
+    fn expire_if_overdue(&mut self, now: Instant, deadline: Duration) {
+        if !self.ticket_mut().is_overdue(now, deadline) {
+            return;
+        }
+        let reason = format!(
+            "видеофото не завершено за {} мс от запроса на стороне рендера: этап «{}»",
+            deadline.as_millis(),
+            self.stage_label()
+        );
+        self.ticket_mut().answer(Err(reason));
+    }
 }
 
 struct RetiredHeifTarget {
     target: EncoderInputTarget,
     proof: CompletedWork,
     _held_surface: Option<NativeSurface>,
+}
+
+/// Почему захватчик закрывают раньше срока (для текста отказа задания в полёте).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::vulkan_backend::camera) enum StillAbortCause {
+    /// Видеопуть снимается (стоп записи, перевзвод): цепочка, из которой читало фото, уходит.
+    VideoPathTakenDown,
+    /// Сессия камеры закрывается.
+    SessionClosed,
+}
+
+impl StillAbortCause {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::VideoPathTakenDown => "видеопуть снят во время съёмки видеофото",
+            Self::SessionClosed => "сессия камеры остановлена во время съёмки видеофото",
+        }
+    }
 }
 
 /// Асинхронный захватчик фото из активной видеоцепочки на потоке рендера.
@@ -108,32 +195,43 @@ impl VideoStillCapturer {
         })
     }
 
+    /// Есть ли задание в полёте (его ещё опрашивать; цепочку-источник уничтожать нельзя).
+    pub(super) fn has_job_in_flight(&self) -> bool {
+        self.active.is_some()
+    }
+
     /// Ставит в асинхронную очередь GPU захват текущего живого видеокадра.
+    ///
+    /// Каждый исход — типизированный ответ в канал запроса: принятый запрос отвечает позже (из `poll`), отказ — здесь.
     pub(super) fn start_capture(
         &mut self,
         pipelines: &CameraPipelines,
         last_identity: Option<AwbFrameIdentity>,
         request: VideoStillRequest,
     ) -> VideoProbeCommandOutcome {
-        let VideoStillRequest { format, responder } = request;
+        let requested_at = request.requested_at();
+        let VideoStillRequest { format, responder, .. } = request;
+        if let Some(reason) = queue_wait_refusal(requested_at, Instant::now(), JOB_DEADLINE) {
+            return reject_with(responder, &reason);
+        }
         if self.active.is_some() {
-            return reject_with(&responder, "предыдущее фото во время записи ещё выполняется");
+            return reject_with(responder, "предыдущее фото во время записи ещё выполняется");
         }
         let Some((source, window)) = pipelines.live_video_source() else {
-            return reject_with(&responder, "живой видеокадр ISP ещё не готов");
+            return reject_with(responder, "живой видеокадр ISP ещё не готов");
         };
         let Some(identity) = last_identity else {
-            return reject_with(&responder, "метаданные живого кадра видео-ISP ещё не поступили");
+            return reject_with(responder, "метаданные живого кадра видео-ISP ещё не поступили");
         };
         let extent = window.content();
         if let Err(reason) = self.ensure_target(extent) {
-            return reject_with(&responder, &reason);
+            return reject_with(responder, &reason);
         }
         let Some(cached) = self.cached.as_mut() else {
-            return reject_with(&responder, "внутренняя ошибка кэша цели видеофото");
+            return reject_with(responder, "внутренняя ошибка кэша цели видеофото");
         };
         if cached.compositor_slot_bound {
-            return reject_with(&responder, "слот компоновщика видеофото ещё занят GPU");
+            return reject_with(responder, "слот компоновщика видеофото ещё занят GPU");
         }
 
         match format {
@@ -141,7 +239,7 @@ impl VideoStillCapturer {
                 let byte_count = u64::from(extent.width) * u64::from(extent.height) * 4;
                 let mut buffer = match HostReadbackBuffer::new(&self.context, byte_count) {
                     Ok(buf) => buf,
-                    Err(error) => return reject_with(&responder, &format!("буфер readback видеофото: {error}")),
+                    Err(error) => return reject_with(responder, &format!("буфер readback видеофото: {error}")),
                 };
                 let target = cached.color_target.pattern_target();
                 let color_target = &cached.color_target;
@@ -175,17 +273,17 @@ impl VideoStillCapturer {
                             buffer,
                             extent,
                             identity,
-                            responder,
+                            ticket: JobTicket::new(responder, requested_at),
                         });
                         VideoProbeCommandOutcome::Applied
                     }
-                    Err(error) => handle_submit_error(error, &responder),
+                    Err(error) => handle_submit_error(error, responder),
                 }
             }
             VideoStillFormat::Heif { surface } => {
                 let image = match Rgba8StorageImage::new(&self.context, extent) {
                     Ok(img) => img,
-                    Err(error) => return reject_with(&responder, &format!("RGBA8-картинка HEIF видеофото: {error}")),
+                    Err(error) => return reject_with(responder, &format!("RGBA8-картинка HEIF видеофото: {error}")),
                 };
                 let target = cached.color_target.pattern_target();
                 let color_target = &cached.color_target;
@@ -219,29 +317,32 @@ impl VideoStillCapturer {
                             surface,
                             extent,
                             identity,
-                            responder,
+                            ticket: JobTicket::new(responder, requested_at),
                         });
                         VideoProbeCommandOutcome::Applied
                     }
-                    Err(error) => handle_submit_error(error, &responder),
+                    Err(error) => handle_submit_error(error, responder),
                 }
             }
         }
     }
 
-    /// Неблокирующий опрос текущего задания и отложенных swapchain HEIF.
+    /// Неблокирующий опрос текущего задания и отложенных swapchain HEIF. Зовётся на КАЖДОМ пробуждении потока
+    /// рендера (шаги видео и тик показа), а не только когда освободился слот кольца: иначе задание, которому не
+    /// пришёл ни один новый кадр, никто бы не двигал и приложение ждало бы до таймаута.
     pub(super) fn poll(&mut self) {
         self.poll_retired();
-        let Some(job) = self.active.take() else {
+        let Some(mut job) = self.active.take() else {
             return;
         };
+        job.expire_if_overdue(Instant::now(), JOB_DEADLINE);
         match job {
             ActiveJob::JpegReadback {
                 work,
                 buffer,
                 extent,
                 identity,
-                responder,
+                mut ticket,
             } => match self.submitter.poll(&work) {
                 WorkStatus::Pending => {
                     self.active = Some(ActiveJob::JpegReadback {
@@ -249,7 +350,7 @@ impl VideoStillCapturer {
                         buffer,
                         extent,
                         identity,
-                        responder,
+                        ticket,
                     });
                 }
                 WorkStatus::Completed(proof) => {
@@ -265,11 +366,11 @@ impl VideoStillCapturer {
                         }),
                         Err(err) => Err(format!("не удалось запечатать буфер JPEG видеофото: {:?}", err.reason)),
                     };
-                    let _ = responder.send(result);
+                    ticket.answer(result);
                 }
                 WorkStatus::Failed(err) => {
                     self.release_compositor_slot();
-                    let _ = responder.send(Err(format!("сбой GPU при чтении JPEG видеофото: {err:?}")));
+                    ticket.answer(Err(format!("сбой GPU при чтении JPEG видеофото: {err:?}")));
                 }
             },
             ActiveJob::HeifComposing {
@@ -278,7 +379,7 @@ impl VideoStillCapturer {
                 surface,
                 extent,
                 identity,
-                responder,
+                mut ticket,
             } => match self.submitter.poll(&work) {
                 WorkStatus::Pending => {
                     self.active = Some(ActiveJob::HeifComposing {
@@ -287,17 +388,22 @@ impl VideoStillCapturer {
                         surface,
                         extent,
                         identity,
-                        responder,
+                        ticket,
                     });
                 }
                 WorkStatus::Completed(_) => {
                     self.release_compositor_slot();
+                    if ticket.responder.is_none() {
+                        // Срок вышел и отказ уже отправлен: кодер приложением брошен, показывать в него нечего.
+                        drop((image, surface));
+                        return;
+                    }
                     let (presentation, held_surface) = presentation_for_encoder(surface);
                     let mut target = match EncoderInputTarget::attach(&self.context, presentation, extent) {
                         Ok(target) => target,
                         Err(EncoderAttachError { error, .. }) => {
                             drop(held_surface);
-                            let _ = responder.send(Err(format!("attach поверхности HEIF видеофото: {error}")));
+                            ticket.answer(Err(format!("attach поверхности HEIF видеофото: {error}")));
                             return;
                         }
                     };
@@ -311,23 +417,23 @@ impl VideoStillCapturer {
                                 _held_surface: held_surface,
                                 extent,
                                 identity,
-                                responder,
+                                ticket,
                             });
                         }
                         Err(PresentOnceError::NotSubmitted(error)) => {
                             let _ = target.try_detach_unpresented();
                             drop(held_surface);
-                            let _ = responder.send(Err(format!("показ HEIF видеофото не начат: {error}")));
+                            ticket.answer(Err(format!("показ HEIF видеофото не начат: {error}")));
                         }
                         Err(PresentOnceError::SubmittedButNotPresented(sent)) => {
                             let _ = sent.work;
-                            let _ = responder.send(Err(format!("показ HEIF видеофото сорвался: {}", sent.error)));
+                            ticket.answer(Err(format!("показ HEIF видеофото сорвался: {}", sent.error)));
                         }
                     }
                 }
                 WorkStatus::Failed(err) => {
                     self.release_compositor_slot();
-                    let _ = responder.send(Err(format!("сбой GPU при композиции HEIF видеофото: {err:?}")));
+                    ticket.answer(Err(format!("сбой GPU при композиции HEIF видеофото: {err:?}")));
                 }
             },
             ActiveJob::HeifPresenting {
@@ -338,7 +444,7 @@ impl VideoStillCapturer {
                 _held_surface: held_surface,
                 extent,
                 identity,
-                responder,
+                mut ticket,
             } => {
                 let proof = match proof_of_present {
                     Some(proof) => {
@@ -355,7 +461,7 @@ impl VideoStillCapturer {
                                 _held_surface: held_surface,
                                 extent,
                                 identity,
-                                responder,
+                                ticket,
                             });
                             return;
                         }
@@ -367,7 +473,7 @@ impl VideoStillCapturer {
                             drop(source_image);
                             drop(target);
                             drop(held_surface);
-                            let _ = responder.send(Err(format!("сбой копии HEIF видеофото: {err:?}")));
+                            ticket.answer(Err(format!("сбой копии HEIF видеофото: {err:?}")));
                             return;
                         }
                     },
@@ -375,7 +481,7 @@ impl VideoStillCapturer {
                 match (*target).try_detach(&proof) {
                     Ok(DetachProgress::Detached(_surface)) => {
                         drop(held_surface);
-                        let _ = responder.send(Ok(VideoStillCaptureResult {
+                        ticket.answer(Ok(VideoStillCaptureResult {
                             kind: VideoStillKind::Heif,
                             width: extent.width,
                             height: extent.height,
@@ -383,6 +489,15 @@ impl VideoStillCapturer {
                             sensor_timestamp_nanos: identity.sensor_timestamp_nanos,
                             sequence: identity.sequence,
                         }));
+                    }
+                    Ok(DetachProgress::PresentsPending(target)) if ticket.responder.is_none() => {
+                        // Срок вышел, ответ-отказ уже ушёл: показ кодером не ждём на слоте задания — цель доживает
+                        // в отложенных, новое фото не блокируется.
+                        self.retire_heif_target(RetiredHeifTarget {
+                            target: *target,
+                            proof,
+                            _held_surface: held_surface,
+                        });
                     }
                     Ok(DetachProgress::PresentsPending(target)) => {
                         self.active = Some(ActiveJob::HeifPresenting {
@@ -393,7 +508,7 @@ impl VideoStillCapturer {
                             _held_surface: held_surface,
                             extent,
                             identity,
-                            responder,
+                            ticket,
                         });
                     }
                     Ok(DetachProgress::DeviceWideWaitRequired(target)) => {
@@ -402,7 +517,7 @@ impl VideoStillCapturer {
                             proof,
                             _held_surface: held_surface,
                         });
-                        let _ = responder.send(Ok(VideoStillCaptureResult {
+                        ticket.answer(Ok(VideoStillCaptureResult {
                             kind: VideoStillKind::Heif,
                             width: extent.width,
                             height: extent.height,
@@ -413,27 +528,25 @@ impl VideoStillCapturer {
                     }
                     Err(err) => {
                         drop(held_surface);
-                        let _ = responder.send(Err(format!("разбор поверхности HEIF видеофото: {err}")));
+                        ticket.answer(Err(format!("разбор поверхности HEIF видеофото: {err}")));
                     }
                 }
             }
         }
     }
 
-    /// Освобождает незавершённую работу при остановке сессии показа.
-    pub(super) fn shutdown(mut self, gpu_idle: bool) {
+    /// Освобождает незавершённую работу при закрытии захватчика (снятие видеопути или остановка сессии): задание в
+    /// полёте получает типизированный отказ `cause`. `gpu_idle` — GPU закончил все сабмиты, иначе объекты GPU
+    /// намеренно оставляются в учтённой утечке.
+    pub(super) fn shutdown(mut self, gpu_idle: bool, cause: StillAbortCause) {
         let drained = self.submitter.drain(SHUTDOWN_DRAIN_TIMEOUT).is_ok();
-        if let Some(job) = self.active.take() {
-            let responder = match job {
-                ActiveJob::JpegReadback { responder, .. } | ActiveJob::HeifComposing { responder, .. } => responder,
-                ActiveJob::HeifPresenting { target, responder, .. } => {
-                    if !gpu_idle || !drained {
-                        std::mem::forget(target);
-                    }
-                    responder
-                }
-            };
-            let _ = responder.send(Err("сессия камеры остановлена во время съёмки видеофото".to_owned()));
+        if let Some(mut job) = self.active.take() {
+            job.ticket_mut().answer(Err(cause.reason().to_owned()));
+            if let ActiveJob::HeifPresenting { target, .. } = job
+                && (!gpu_idle || !drained)
+            {
+                std::mem::forget(target);
+            }
         }
         if !gpu_idle || !drained {
             tracing::warn!(target: LOG_TARGET, "GPU занят при остановке VideoStillCapturer: отложенные цели забыты");
@@ -512,7 +625,20 @@ impl VideoStillCapturer {
     }
 }
 
-fn reject_with(responder: &StillResponder, reason: &str) -> VideoProbeCommandOutcome {
+/// Отказ командам, которые пролежали в очереди потока рендера весь срок: GPU-работу на них не тратим, приложение
+/// получает причину («рендер не успевал брать команды»), а не молчание до собственного таймаута.
+fn queue_wait_refusal(requested_at: Instant, now: Instant, deadline: Duration) -> Option<String> {
+    let waited = now.saturating_duration_since(requested_at);
+    (waited >= deadline).then(|| {
+        format!(
+            "видеофото не взято в работу: команда ждала в очереди потока рендера {} мс при сроке {} мс (поток рендера занят)",
+            waited.as_millis(),
+            deadline.as_millis()
+        )
+    })
+}
+
+fn reject_with(responder: StillResponder, reason: &str) -> VideoProbeCommandOutcome {
     let _ = responder.send(Err(reason.to_owned()));
     VideoProbeCommandOutcome::Rejected {
         reason: reason.to_owned(),
@@ -521,7 +647,7 @@ fn reject_with(responder: &StillResponder, reason: &str) -> VideoProbeCommandOut
 
 fn handle_submit_error(
     error: SubmitError<gpu_vulkan::error::GpuError>,
-    responder: &StillResponder,
+    responder: StillResponder,
 ) -> VideoProbeCommandOutcome {
     reject_with(responder, &format!("ошибка постановки видеофото на GPU: {error}"))
 }
@@ -534,4 +660,72 @@ fn presentation_for_encoder(surface: NativeSurface) -> (PresentationSurface, Opt
 #[cfg(not(target_os = "android"))]
 fn presentation_for_encoder(surface: NativeSurface) -> (PresentationSurface, Option<NativeSurface>) {
     (PresentationSurface::Headless, Some(surface))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    fn ticket() -> (JobTicket, mpsc::Receiver<Result<VideoStillCaptureResult, String>>) {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        (JobTicket::new(StillResponder::new(sender), Instant::now()), receiver)
+    }
+
+    /// Срок считается от старта задания; пока ответ не отправлен — задание может просрочиться.
+    #[test]
+    fn a_job_is_overdue_only_after_its_deadline_and_only_while_unanswered() {
+        let (mut job, _receiver) = ticket();
+        let started = job.requested_at;
+        assert!(!job.is_overdue(started + JOB_DEADLINE - Duration::from_millis(1), JOB_DEADLINE));
+        assert!(job.is_overdue(started + JOB_DEADLINE, JOB_DEADLINE));
+        job.answer(Err("отказ".to_owned()));
+        assert!(
+            !job.is_overdue(started + JOB_DEADLINE * 10, JOB_DEADLINE),
+            "уже отвеченное задание повторно не просрочивается: отказ по сроку ушёл бы вторым ответом"
+        );
+    }
+
+    /// Ровно один ответ на запрос: второй `answer` не доходит до получателя.
+    #[test]
+    fn a_job_answers_exactly_once() {
+        let (mut job, receiver) = ticket();
+        job.answer(Err("первый".to_owned()));
+        job.answer(Err("второй".to_owned()));
+        assert_eq!(receiver.try_recv().expect("первый ответ"), Err("первый".to_owned()));
+        assert!(matches!(receiver.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
+    }
+
+    /// Команда, пролежавшая в очереди весь срок, отказывается при взятии с причиной «ждала в очереди».
+    #[test]
+    fn a_request_that_waited_out_its_deadline_in_the_queue_is_refused_with_the_queue_wait() {
+        let created = Instant::now();
+        assert_eq!(
+            queue_wait_refusal(created, created + JOB_DEADLINE - Duration::from_millis(1), JOB_DEADLINE),
+            None
+        );
+        let reason = queue_wait_refusal(
+            created,
+            created + JOB_DEADLINE + Duration::from_millis(250),
+            JOB_DEADLINE,
+        )
+        .expect("просроченная в очереди команда отклоняется");
+        assert!(reason.contains("3250 мс") && reason.contains("очереди"), "{reason}");
+    }
+
+    /// Срок задания считается от создания запроса приложением: задание с давним запросом просрочено сразу.
+    #[test]
+    fn the_job_deadline_counts_from_the_request_not_from_the_start_of_gpu_work() {
+        let (sender, _receiver) = mpsc::sync_channel(1);
+        let requested_at = Instant::now() - JOB_DEADLINE - Duration::from_millis(10);
+        let job = JobTicket::new(StillResponder::new(sender), requested_at);
+        assert!(job.is_overdue(Instant::now(), JOB_DEADLINE));
+    }
+
+    /// Рендер ждёт меньше приложения: иначе приложение скажет «таймаут» раньше, чем рендер назовёт этап.
+    #[test]
+    fn the_render_deadline_is_shorter_than_the_apps_five_second_wait() {
+        assert!(JOB_DEADLINE < Duration::from_secs(5));
+    }
 }

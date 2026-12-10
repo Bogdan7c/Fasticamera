@@ -281,6 +281,15 @@ fn pack_uniform_bytes(target: PatternTarget, request: &PipCompositeRequest) -> R
     }
     let (assistant_mask, zebra_bits) = request.view.assistants.encode_mask_and_zebra()?;
     let display_turns = request.transform.quarter_turns()?;
+    // Двухслойная композиция поворот показа не поддерживает: молча проигнорировать его значило бы показать
+    // картинку без контр-вращения, которое вызывающий считает применённым. Вызывающий снимает его явно.
+    for (label, layer) in [("основной слой", &request.base), ("слой окошка", &request.pip)] {
+        if layer.window.display_roll().is_some() {
+            return Err(invalid(format!(
+                "{label} PiP-компоновщика: поворот показа не поддерживается (снимите его через SourceWindow::without_display_roll)"
+            )));
+        }
+    }
     let (base_mapping, base_flags) = request.base.window.compositor_mapping();
     let (pip_mapping, pip_flags) = request.pip.window.compositor_mapping();
     let [bo_x, bo_y, bs_x, bs_y, bc_x, bc_y] = base_mapping.to_floats();

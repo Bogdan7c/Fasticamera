@@ -115,6 +115,8 @@ pub struct RenderCameraDelta {
     pub camera_frame_failures: u64,
     pub import_cache_hits: u64,
     pub import_cache_misses: u64,
+    /// Повторные импорты уже импортированных буферов эпохи (перегрузка кэша): смоук ждёт 0.
+    pub import_cache_reimports: u64,
     pub release_fences_exported: u64,
     pub release_export_failures: u64,
     pub leases_released_after_idle: u64,
@@ -131,6 +133,7 @@ impl RenderCameraDelta {
             camera_frame_failures: grew(before.camera_frame_failures, after.camera_frame_failures),
             import_cache_hits: grew(before.import_cache_hits, after.import_cache_hits),
             import_cache_misses: grew(before.import_cache_misses, after.import_cache_misses),
+            import_cache_reimports: grew(before.import_cache_reimports, after.import_cache_reimports),
             release_fences_exported: grew(before.release_fences_exported, after.release_fences_exported),
             release_export_failures: grew(before.release_export_failures, after.release_export_failures),
             leases_released_after_idle: grew(before.leases_released_after_idle, after.leases_released_after_idle),

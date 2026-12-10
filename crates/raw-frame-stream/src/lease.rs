@@ -16,6 +16,7 @@ use shell_contract::hardware_buffer::BorrowedHardwareBuffer;
 use shell_contract::sync_fence::{GpuReleaseFence, GpuWaitFence};
 
 use crate::counters::{CameraLossBeforeFrame, StreamAccounting};
+use crate::pool::ReaderPool;
 use crate::producer_frame::{ProducerFrame, ReleaseFences};
 
 /// Буфер кадра, общий для всех держателей.
@@ -27,6 +28,8 @@ pub(crate) struct SharedFrame {
     acquire_fence: GpuWaitFence,
     /// Потеряла ли камера кадры прямо перед этим (решено потоком при приёме, см. `camera_loss_watch`).
     camera_loss_before: CameraLossBeforeFrame,
+    /// Пул reader-а, из которого пришёл буфер (эпоха и `maxImages`): потребителю нужен размер пула, а не формула плана.
+    reader_pool: ReaderPool,
     state: Mutex<ShareState>,
     accounting: Arc<StreamAccounting>,
 }
@@ -55,6 +58,7 @@ impl SharedFrame {
         producer: Box<dyn ProducerFrame>,
         acquire_fence: GpuWaitFence,
         camera_loss_before: CameraLossBeforeFrame,
+        reader_pool: ReaderPool,
         accounting: Arc<StreamAccounting>,
     ) -> RawFrameLease {
         let buffer = producer.hardware_buffer().as_ptr();
@@ -64,6 +68,7 @@ impl SharedFrame {
             buffer,
             acquire_fence,
             camera_loss_before,
+            reader_pool,
             state: Mutex::new(ShareState {
                 holders: 1,
                 release: ReleaseFences::default(),
@@ -118,6 +123,14 @@ impl RawFrameLease {
     /// Сумма по своим кадрам, кроме первого, — потери камеры «между» кадрами потребителя.
     pub fn camera_loss_before(&self) -> CameraLossBeforeFrame {
         self.frame.camera_loss_before
+    }
+
+    /// Пул `AImageReader`, из которого пришёл буфер этого кадра: эпоха потока и `maxImages`.
+    ///
+    /// Потребитель, держащий что-то на каждый буфер камеры (кэш импортов Vulkan), берёт отсюда число РАЗНЫХ
+    /// буферов, которые камера гоняет по кругу, и сверяет с ним свою ёмкость.
+    pub fn reader_pool(&self) -> ReaderPool {
+        self.frame.reader_pool
     }
 
     /// Буфер для импорта в GPU. Действителен, пока жив этот лизинг; GPU, которому буфер нужен

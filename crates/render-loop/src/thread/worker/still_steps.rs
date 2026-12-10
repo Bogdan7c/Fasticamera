@@ -17,11 +17,16 @@ use crate::backend::DisplayBackend;
 use crate::still::StillWorkload;
 
 impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
-    /// Сколько ждать ящик без показа: до следующего шага снимков, если они есть, иначе без срока (`None`).
+    /// Сколько ждать ящик без показа: до ближайшего шага — снимков или видео, если они есть, иначе без срока (`None`).
     pub(super) fn wait_limit_without_presentation(&mut self) -> Option<Duration> {
-        match self.unfinished_stills() {
+        let still_limit = match self.unfinished_stills() {
             StillWorkload::Unfinished => Some(self.config.still.step_interval_without_display()),
             StillWorkload::Idle => None,
+        };
+        let video_limit = self.video_wait_limit_without_presentation();
+        match (still_limit, video_limit) {
+            (Some(still), Some(video)) => Some(still.min(video)),
+            (limit, None) | (None, limit) => limit,
         }
     }
 

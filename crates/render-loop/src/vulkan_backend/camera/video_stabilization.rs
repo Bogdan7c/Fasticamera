@@ -6,9 +6,8 @@
 //! * бесшовной очередью [`LookAheadQueue`] на `RawFrameLease` без единой копии кадра на CPU;
 //! * переводом выходных [`WarpGrid`] в GPU-буферы [`VideoWarpGrid`] и публикацией активного
 //!   снимка в [`ActiveWarpGridSlot`] для точной обратной проекции тап-фокуса;
-//! * полным доигрыванием хвоста при остановке (`flush_tail`) и нулевой утечкой лизингов при сбросе.
+//! * нулевой утечкой лизингов при сбросе (хвост записи D1 дописывают естественные кадры, `flush` не нужен).
 
-use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,20 +25,27 @@ use isp_vulkan::video::VideoWarpGrid;
 use raw_frame_stream::RawFrameLease;
 use shell_contract::clock::BoottimeNanos;
 use shell_contract::gravity::{GravityReading, GravitySample, GravitySubscription};
-use shell_contract::motion::{GyroRequest, GyroSubscription, MotionRing, MotionSource, SensorRate};
+use shell_contract::motion::{GyroSubscription, MotionRing, MotionSource};
 use video_contract::{HorizonBehavior, StabilizationMode, StabilizationSettings};
 use video_stabilization::{
     FrameStabilizationInput, OisCompensationMode, StabilizerConfig, StabilizerConfigSpec, StabilizerOutput,
-    VideoStabilizer, WarpGrid,
+    VideoOrientationHint, VideoStabilizer, WarpGrid,
 };
 
+use self::sensor_start::{MotionSourceStart, gyro_request, start_gravity, start_gyro, warn_if_start_state_changed};
+use self::timing_memory::StreamTimingMemory;
 use super::look_ahead::{LookAheadQueue, ReleasableLease};
-use crate::viewfinder::{ActiveWarpGridSlot, ActiveWarpSnapshot, VideoStabilizationAttachConfig};
+use crate::viewfinder::stabilizer_health::{SensorStartState, StabilizerHealthDiagnostics};
+use crate::viewfinder::{ActiveWarpGridSlot, ActiveWarpSnapshot, VideoHorizonFacts, VideoStabilizationAttachConfig};
 
-/// Частота гироскопа (запас поверх 402 Гц датчика с окном 5 с, как в `MotionBridge`).
-const GYRO_RATE_HZ: u32 = 400;
-const GYRO_RETAINED: Duration = Duration::from_secs(5);
-const DEFAULT_EXPOSURE_FALLBACK: Duration = Duration::from_millis(8);
+mod orientation_control;
+mod sensor_start;
+mod timing_memory;
+
+pub(in crate::vulkan_backend::camera) use self::orientation_control::LiveOrientationOutcome;
+
+/// Запас окон кадров сверх глубины look-ahead: кадры шагов в полёте и очередь (раньше жёсткие 16 при глубине до 8).
+const CROP_HISTORY_MARGIN_FRAMES: usize = crate::viewfinder::VIDEO_STEP_SLOTS + 5;
 const GYRO_LOOKBACK_MARGIN_NS: i64 = 120_000_000;
 const GYRO_LOOKAHEAD_MARGIN_NS: i64 = 40_000_000;
 
@@ -55,6 +61,10 @@ pub(in crate::vulkan_backend::camera) struct StabilizerFrameMeta {
     pub sensor_timestamp: camera_contract::capture_result::SensorTimestamp,
     pub exposure: Option<Duration>,
     pub readout_skew: Option<Duration>,
+    /// Номинальный перекос затвора потока, если приложение его знает (запасное значение для кадров без
+    /// метаданных, пока в потоке не было ни одного кадра с настоящим перекосом). Источника в паспорте потока
+    /// пока нет, поэтому [`Self::from_passport`] оставляет `None`.
+    pub nominal_readout: Option<Duration>,
     pub screen_crop_rect: PixelRect,
     pub target_extent: vk::Extent2D,
 }
@@ -85,6 +95,7 @@ impl StabilizerFrameMeta {
             sensor_timestamp: passport.sensor_timestamp,
             exposure,
             readout_skew,
+            nominal_readout: None,
             screen_crop_rect,
             target_extent,
         }
@@ -95,14 +106,13 @@ impl StabilizerFrameMeta {
 pub(in crate::vulkan_backend::camera) enum StabilizeIngest<L> {
     /// Кадр удержан внутри `LookAheadQueue` без копирования; экран/кодер ждут заполнения окна.
     Buffering,
-    /// Окно готово: к отображению/кодированию выдаётся парный лизинг + готовая GPU-сетка варпа.
-    Ready { lease: L, warp_grid: Option<VideoWarpGrid> },
-}
-
-/// Хвостовой кадр, вытолкнутый из стабилизатора при `flush()` (`Detach` / остановка).
-pub(in crate::vulkan_backend::camera) struct FlushedStabilizerFrame<L> {
-    pub lease: L,
-    pub warp_grid: Option<VideoWarpGrid>,
+    /// Окно готово: к отображению/кодированию выдаётся парный лизинг + готовая GPU-сетка варпа и факты о
+    /// горизонте кадра (`horizon` — `None`, когда стабилизатор кадр не обработал: нет геометрии или тайминга).
+    Ready {
+        lease: L,
+        warp_grid: Option<VideoWarpGrid>,
+        horizon: Option<VideoHorizonFacts>,
+    },
 }
 
 /// Сводка диагностики стабилизатора для [`crate::viewfinder::VideoProbeSinkDiagnostics`].
@@ -110,8 +120,17 @@ pub(in crate::vulkan_backend::camera) struct FlushedStabilizerFrame<L> {
 pub(in crate::vulkan_backend::camera) struct StabilizerDiagnosticsSnapshot {
     pub active: bool,
     pub buffered_frames: u32,
-    pub flushed_frames: u64,
     pub degraded_frames: u64,
+    /// Запуск датчиков и счётчики урезанных кадров.
+    pub health: StabilizerHealthDiagnostics,
+    /// «Верх» ролика: ориентация, к которой стабилизатор идёт или уже пришёл.
+    pub orientation: VideoOrientationHint,
+    /// Ориентация заморожена на время записи.
+    pub orientation_frozen: bool,
+    /// Начатые плавные переезды «верха».
+    pub live_orientation_transitions: u64,
+    /// Запросы поворота, пришедшие во время записи и отложенные.
+    pub live_orientation_deferred_while_recording: u64,
 }
 
 /// Ошибка инициализации живого стабилизатора.
@@ -135,9 +154,14 @@ pub(in crate::vulkan_backend::camera) struct StabilizerCore<L: ReleasableLease> 
     active_warp_slot: ActiveWarpGridSlot,
     last_gyro_ns: Option<i64>,
     next_frame_id: u64,
-    flushed_frames: u64,
     degraded_frames: u64,
+    health: StabilizerHealthDiagnostics,
+    timing_memory: StreamTimingMemory,
     frame_crops: std::collections::VecDeque<(u64, PixelRect, PixelSize)>,
+    /// Сколько окон кадров помнить: глубина look-ahead этого взвода + запас на кадры в полёте.
+    crop_history_capacity: usize,
+    /// Отложенный поворот телефона и счётчики живой ориентации (см. `orientation_control`).
+    orientation_book: orientation_control::OrientationBook,
 }
 
 /// Боевой контроллер стабилизатора видеопотока в [`super::video_probe::VideoProbeController`].
@@ -157,15 +181,20 @@ impl<L: ReleasableLease> StabilizerCore<L> {
         let look_ahead = if config.mode == StabilizationMode::Off {
             0
         } else {
-            config.look_ahead_frames.clamp(1, 6)
+            // Потолок глубины — общий для стабилизатора и пула кадров (`MAX_LOOK_AHEAD_FRAMES`).
+            config
+                .look_ahead_frames
+                .clamp(1, video_stabilization::MAX_LOOK_AHEAD_FRAMES)
         };
         let spec = StabilizerConfigSpec {
             settings: StabilizationSettings {
                 mode: config.mode,
-                ..StabilizationSettings::default()
+                sensitivity: config.sensitivity,
+                pan_response: config.pan_response,
             },
             horizon_behavior: config.horizon_behavior,
             look_ahead_frames: look_ahead,
+            latency_budgets: config.latency_budgets,
             ois_mode: config.ois_mode,
             horizon_leveling_crop_policy: config.horizon_crop_policy,
             orientation_hint: config.orientation_hint,
@@ -173,26 +202,21 @@ impl<L: ReleasableLease> StabilizerCore<L> {
         };
         let validated =
             StabilizerConfig::new(spec).map_err(|err| StabilizerInitError::InvalidConfig(err.to_string()))?;
+        log_effective_look_ahead(&validated);
 
         // Датчики открываются ТОЛЬКО при активной стабилизации (решение VD9: при Off = 0 Вт расхода).
         // Если MotionBridge уже держит `ClaimedSensor::Gyro`, берём его кольцо напрямую без дублирования.
+        // Отказ запуска не глотается: он записывается в `health` и журнал (стабилизация идёт без датчика).
+        let mut health = StabilizerHealthDiagnostics::default();
         let (gyro, shared_gyro_ring, gravity) = if config.mode != StabilizationMode::Off {
             let (gyro, shared_ring) = if let Some(ring) = existing_gyro_ring {
+                health.note_gyro_start(SensorStartState::SharedWithDenoise);
                 (None, Some(ring))
-            } else if let Some(source) = motion_source.as_ref() {
-                let rate_hz = NonZeroU32::new(GYRO_RATE_HZ).unwrap_or(NonZeroU32::MIN);
-                let gyro_req = GyroRequest {
-                    rate: SensorRate::new(rate_hz),
-                    retained: GYRO_RETAINED,
-                };
-                (source.start_gyro(gyro_req).ok(), None)
             } else {
-                (None, None)
+                (Self::start_own_gyro(motion_source.as_deref(), &mut health), None)
             };
-            let gravity = if config.horizon_behavior != HorizonBehavior::Disabled
-                && let Some(source) = motion_source.as_ref()
-            {
-                source.start_gravity().ok()
+            let gravity = if config.horizon_behavior != HorizonBehavior::Disabled {
+                Self::start_own_gravity(motion_source.as_deref(), &mut health)
             } else {
                 None
             };
@@ -202,9 +226,12 @@ impl<L: ReleasableLease> StabilizerCore<L> {
         };
 
         active_warp_slot.clear();
+        // Окна кадров помнятся на глубину look-ahead и кадры шагов в полёте, а не на фиксированные 16.
+        let crop_history_capacity = look_ahead.saturating_add(CROP_HISTORY_MARGIN_FRAMES);
         Ok(Self {
             stabilizer: VideoStabilizer::new(validated),
             queue: LookAheadQueue::new(look_ahead.saturating_add(2).max(2)),
+            crop_history_capacity,
             gyro,
             shared_gyro_ring,
             motion_source,
@@ -214,9 +241,11 @@ impl<L: ReleasableLease> StabilizerCore<L> {
             active_warp_slot,
             last_gyro_ns: None,
             next_frame_id: 1,
-            flushed_frames: 0,
             degraded_frames: 0,
-            frame_crops: std::collections::VecDeque::with_capacity(look_ahead.saturating_add(2)),
+            health,
+            timing_memory: StreamTimingMemory::default(),
+            frame_crops: std::collections::VecDeque::with_capacity(crop_history_capacity),
+            orientation_book: orientation_control::OrientationBook::default(),
         })
     }
 
@@ -234,17 +263,45 @@ impl<L: ReleasableLease> StabilizerCore<L> {
         }
         if let Some(ring) = live_denoise_ring {
             self.shared_gyro_ring = Some(ring);
+            self.health.note_gyro_start(SensorStartState::SharedWithDenoise);
             return;
         }
         self.shared_gyro_ring = None;
-        if let Some(source) = self.motion_source.as_ref() {
-            let rate_hz = NonZeroU32::new(GYRO_RATE_HZ).unwrap_or(NonZeroU32::MIN);
-            let gyro_req = GyroRequest {
-                rate: SensorRate::new(rate_hz),
-                retained: GYRO_RETAINED,
-            };
-            if let Ok(sub) = source.start_gyro(gyro_req) {
-                self.gyro = Some(sub);
+        self.gyro = Self::start_own_gyro(self.motion_source.as_deref(), &mut self.health);
+    }
+
+    /// Открывает собственную подписку гироскопа; исход (в том числе отказ) записывается в `health`.
+    fn start_own_gyro(
+        source: Option<&dyn MotionSource>,
+        health: &mut StabilizerHealthDiagnostics,
+    ) -> Option<GyroSubscription> {
+        let previous = health.gyro_start();
+        let outcome = start_gyro(source, gyro_request());
+        let state = outcome.state();
+        health.note_gyro_start(state);
+        match outcome {
+            MotionSourceStart::Started(subscription) => Some(subscription),
+            MotionSourceStart::Unavailable { detail, .. } => {
+                warn_if_start_state_changed("gyro", previous, state, &detail);
+                None
+            }
+        }
+    }
+
+    /// Открывает подписку гравитации; исход записывается в `health`.
+    fn start_own_gravity(
+        source: Option<&dyn MotionSource>,
+        health: &mut StabilizerHealthDiagnostics,
+    ) -> Option<GravitySubscription> {
+        let previous = health.gravity_start();
+        let outcome = start_gravity(source);
+        let state = outcome.state();
+        health.note_gravity_start(state);
+        match outcome {
+            MotionSourceStart::Started(subscription) => Some(subscription),
+            MotionSourceStart::Unavailable { detail, .. } => {
+                warn_if_start_state_changed("gravity", previous, state, &detail);
+                None
             }
         }
     }
@@ -274,20 +331,36 @@ impl<L: ReleasableLease> StabilizerCore<L> {
             self.stabilizer.config().ois_mode(),
         ) else {
             self.degraded_frames = self.degraded_frames.saturating_add(1);
-            return StabilizeIngest::Ready { lease, warp_grid: None };
+            return StabilizeIngest::Ready {
+                lease,
+                warp_grid: None,
+                horizon: None,
+            };
         };
+        // Недостающие выдержку/перекос берём из памяти ТОГО ЖЕ потока, а не подставляем 8 мс и ноль.
+        let resolved_timing = self.timing_memory.resolve(meta);
+        if resolved_timing.used_fallback {
+            self.health.note_frame_with_fallback_metadata();
+        }
         let Ok(timing) = FrameTiming::new(FrameTimingParts {
             exposure_start: meta.sensor_timestamp,
-            exposure: meta.exposure.unwrap_or(DEFAULT_EXPOSURE_FALLBACK),
-            readout_skew: meta.readout_skew.unwrap_or(Duration::ZERO),
+            exposure: resolved_timing.exposure,
+            readout_skew: resolved_timing.readout_skew,
             rows: meta.valid_area.size.height.max(1),
         }) else {
             self.degraded_frames = self.degraded_frames.saturating_add(1);
-            return StabilizeIngest::Ready { lease, warp_grid: None };
+            return StabilizeIngest::Ready {
+                lease,
+                warp_grid: None,
+                horizon: None,
+            };
         };
 
         self.pull_gyro_into_stabilizer(&timing, &geometry);
         let gravity_sample = read_latest_gravity(self.gravity.as_ref());
+        if self.needs_vertical_reference() && gravity_sample.is_none() {
+            self.health.note_frame_without_vertical_reference();
+        }
         let output_extent = PixelSize::new(meta.target_extent.width.max(2), meta.target_extent.height.max(2));
         // В 4K `Native1x1` шумодав обрабатывает полосу вокруг центра с полями `stab_margin_cells`
         // (например, 4096×2736 внутри 4096×3072): ограничиваем сетку варпа именно этой полосой,
@@ -317,22 +390,10 @@ impl<L: ReleasableLease> StabilizerCore<L> {
         self.map_output_to_ingest(out)
     }
 
-    /// Выталкивает весь оставшийся хвост очереди `look-ahead` (при остановке записи `Detach`)
-    /// и возвращает парные лизинги в строгом порядке FIFO, гарантируя 0 утечек.
-    pub(in crate::vulkan_backend::camera) fn flush_tail(&mut self) -> Vec<FlushedStabilizerFrame<L>> {
-        let outputs = self.stabilizer.flush();
-        let mut flushed = Vec::with_capacity(outputs.len());
-        for out in outputs {
-            if let StabilizeIngest::Ready { lease, warp_grid } = self.map_output_to_ingest(out) {
-                self.flushed_frames = self.flushed_frames.saturating_add(1);
-                flushed.push(FlushedStabilizerFrame { lease, warp_grid });
-            }
-        }
-        // Если какие-то лизинги не получили выхода (например, при нештатном рассинхроне), отпускаем явно.
-        let _ = self.queue.clear_and_release();
-        self.frame_crops.clear();
-        self.active_warp_slot.clear();
-        flushed
+    /// Режим стабилизации опирается на вертикаль (горизонт включён), поэтому кадру нужна гравитация.
+    fn needs_vertical_reference(&self) -> bool {
+        self.stabilizer.config().settings().mode != StabilizationMode::Off
+            && self.stabilizer.config().horizon_behavior() != HorizonBehavior::Disabled
     }
 
     /// Немедленно отпускает все удержанные лизинги при обрыве потока или аварийном завершении сессии.
@@ -348,8 +409,12 @@ impl<L: ReleasableLease> StabilizerCore<L> {
         StabilizerDiagnosticsSnapshot {
             active: self.stabilizer.config().settings().mode != StabilizationMode::Off,
             buffered_frames: u32::try_from(self.queue.len()).unwrap_or(u32::MAX),
-            flushed_frames: self.flushed_frames,
             degraded_frames: self.degraded_frames,
+            health: self.health,
+            orientation: self.stabilizer.orientation(),
+            orientation_frozen: self.stabilizer.is_orientation_frozen(),
+            live_orientation_transitions: self.orientation_book.transitions(),
+            live_orientation_deferred_while_recording: self.orientation_book.deferred_requests(),
         }
     }
 
@@ -384,7 +449,7 @@ impl<L: ReleasableLease> StabilizerCore<L> {
     }
 
     fn push_crop_meta(&mut self, frame_id: u64, crop: PixelRect, sensor_area: PixelSize) {
-        if self.frame_crops.len() >= 16 {
+        if self.frame_crops.len() >= self.crop_history_capacity {
             let _ = self.frame_crops.pop_front();
         }
         self.frame_crops.push_back((frame_id, crop, sensor_area));
@@ -410,6 +475,15 @@ impl<L: ReleasableLease> StabilizerCore<L> {
         let Some(lease) = self.queue.pop_by_id(sf.frame_id) else {
             return StabilizeIngest::Buffering;
         };
+        // Два разных признака одного кадра: сетка упёрлась в границу кадра (пока смещение границы не вернулось) и
+        // выравнивание горизонта упёрлось в предел угла. Один кадр может нести оба.
+        if sf.warp_grid.is_boundary_clamped() {
+            self.health.note_frame_at_bounds_limit();
+        }
+        if sf.horizon.is_leveling_at_limit() {
+            self.health.note_frame_at_horizon_limit();
+        }
+        let horizon = Some(VideoHorizonFacts::from_report(&sf.horizon));
         let warp_grid = convert_warp_grid(&sf.warp_grid).ok();
         if let Some((crop_rect, active_array_size)) = self.take_crop_meta(sf.frame_id) {
             self.active_warp_slot.set(ActiveWarpSnapshot {
@@ -418,8 +492,26 @@ impl<L: ReleasableLease> StabilizerCore<L> {
                 active_array_size,
             });
         }
-        StabilizeIngest::Ready { lease, warp_grid }
+        StabilizeIngest::Ready {
+            lease,
+            warp_grid,
+            horizon,
+        }
     }
+}
+
+/// Пишет в журнал действующую очередь `look-ahead` при старте стабилизатора: бюджет задержки режима и
+/// глубину в кадрах. Бюджеты приходят параметрами запуска, и по этой строке на телефоне отличают
+/// «разницы не видно» от «параметр не дошёл до фильтра».
+fn log_effective_look_ahead(config: &StabilizerConfig) {
+    let look_ahead = config.look_ahead_window();
+    tracing::info!(
+        target: "fasticamera::render::vulkan",
+        mode = ?config.settings().mode,
+        latency_budget_ms = look_ahead.time_budget.as_secs_f64() * 1e3,
+        look_ahead_frames = look_ahead.max_frames,
+        "видеостабилизация запущена: бюджет задержки look-ahead и глубина очереди"
+    );
 }
 
 fn read_latest_gravity(sub: Option<&GravitySubscription>) -> Option<GravitySample> {
@@ -508,289 +600,6 @@ pub(in crate::vulkan_backend::camera) fn convert_warp_grid(grid: &WarpGrid) -> R
 }
 
 #[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, reason = "тест")]
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    use camera_contract::capture_result::SensorTimestamp;
-    use camera_contract::geometry::SensorOrientation;
-    use shell_contract::motion::{AngularVelocity, GyroSample};
-    use video_stabilization::HorizonLevelingCropPolicy;
-
-    use super::*;
-
-    struct TrackedLease {
-        frame_seq: u64,
-        rendered: Arc<AtomicU64>,
-        released_unused: Arc<AtomicU64>,
-        finished: bool,
-    }
-
-    impl TrackedLease {
-        fn finish_render(mut self) {
-            self.finished = true;
-            self.rendered.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
-    impl ReleasableLease for TrackedLease {
-        fn release_unused(mut self) {
-            self.finished = true;
-            self.released_unused.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
-    impl Drop for TrackedLease {
-        fn drop(&mut self) {
-            if !self.finished {
-                self.released_unused.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-    }
-
-    fn meta_at(ts_ns: i64) -> StabilizerFrameMeta {
-        StabilizerFrameMeta {
-            camera: CameraId::new("2").expect("cam2"),
-            stream_generation: StreamGeneration(1),
-            valid_area: PixelRect {
-                left: 0,
-                top: 0,
-                size: PixelSize::new(4096, 3072),
-            },
-            sensor_area: ValidAreaOnSensor {
-                active_array: PixelSize::new(4096, 3072),
-                rect: PixelRect {
-                    left: 0,
-                    top: 0,
-                    size: PixelSize::new(4096, 3072),
-                },
-            },
-            sensor_orientation: SensorOrientation::Degrees90,
-            lens_facing: LensFacing::Back,
-            sensor_timestamp: SensorTimestamp::from_nanos(ts_ns),
-            exposure: Some(Duration::from_millis(8)),
-            readout_skew: Some(Duration::from_millis(12)),
-            screen_crop_rect: PixelRect {
-                left: 0,
-                top: 384,
-                size: PixelSize::new(4096, 2304),
-            },
-            target_extent: vk::Extent2D {
-                width: 3840,
-                height: 2160,
-            },
-        }
-    }
-
-    #[test]
-    fn buffers_five_frames_emits_in_fifo_flushes_tail_and_leaks_zero_leases() {
-        let rendered = Arc::new(AtomicU64::new(0));
-        let unused = Arc::new(AtomicU64::new(0));
-        let warp_slot = ActiveWarpGridSlot::default();
-        let cfg = VideoStabilizationAttachConfig {
-            mode: StabilizationMode::Action,
-            look_ahead_frames: 5,
-            horizon_behavior: HorizonBehavior::Disabled,
-            ois_mode: OisCompensationMode::HybridWithOis,
-            horizon_crop_policy: HorizonLevelingCropPolicy::NoUpscale,
-            ..Default::default()
-        };
-        let mut runtime =
-            StabilizerCore::<TrackedLease>::new(cfg, (64, 144), None, None, None, warp_slot.clone()).unwrap();
-
-        // Питаем гироскоп на 20 кадров вперёд (60 Гц = 16.667 мс).
-        let gyro: Vec<GyroSample> = (0..120)
-            .map(|i| GyroSample {
-                time: BoottimeNanos::from_nanos(i * 2_500_000),
-                velocity: AngularVelocity {
-                    x_rad_per_s: 0.05,
-                    y_rad_per_s: -0.02,
-                    z_rad_per_s: 0.01,
-                },
-            })
-            .collect();
-        runtime.ingest_gyro_samples_for_test(&gyro);
-
-        // Подаём 8 кадров: первые 5 накапливаются, кадры 6..8 выдают лизинги 0..2.
-        let mut emitted_seqs = Vec::new();
-        for seq in 0..8_u64 {
-            let lease = TrackedLease {
-                frame_seq: seq,
-                rendered: Arc::clone(&rendered),
-                released_unused: Arc::clone(&unused),
-                finished: false,
-            };
-            let ts_ns = ((seq as i64) + 1) * 16_666_667;
-            match runtime.ingest_frame(lease, &meta_at(ts_ns), None) {
-                StabilizeIngest::Buffering => assert!(seq < 5, "ожидалась выдача после look_ahead=5"),
-                StabilizeIngest::Ready { lease, warp_grid } => {
-                    assert!(warp_grid.is_some());
-                    emitted_seqs.push(lease.frame_seq);
-                    lease.finish_render();
-                }
-            }
-        }
-        assert_eq!(emitted_seqs, vec![0, 1, 2]);
-        assert!(
-            warp_slot.snapshot().is_some(),
-            "активный снимок варпа опубликован для тап-фокуса"
-        );
-        assert_eq!(runtime.diagnostics().buffered_frames, 5);
-
-        // Остановка записи (`flush_tail`) доигрывает оставшиеся 5 кадров в строгом FIFO.
-        let tail = runtime.flush_tail();
-        assert_eq!(tail.len(), 5);
-        for (expected_seq, item) in (3..8_u64).zip(tail) {
-            assert_eq!(item.lease.frame_seq, expected_seq);
-            assert!(item.warp_grid.is_some());
-            item.lease.finish_render();
-        }
-        assert_eq!(runtime.diagnostics().buffered_frames, 0);
-        assert_eq!(runtime.diagnostics().flushed_frames, 5);
-        assert!(
-            warp_slot.snapshot().is_none(),
-            "после flush активная сетка сбрасывается"
-        );
-        assert_eq!(rendered.load(Ordering::Relaxed), 8);
-        assert_eq!(unused.load(Ordering::Relaxed), 0);
-    }
-
-    #[test]
-    fn look_ahead_3_buffers_three_frames_and_flushes_three() {
-        let rendered = Arc::new(AtomicU64::new(0));
-        let unused = Arc::new(AtomicU64::new(0));
-        let warp_slot = ActiveWarpGridSlot::default();
-        let cfg = VideoStabilizationAttachConfig {
-            mode: StabilizationMode::Action,
-            look_ahead_frames: 3,
-            horizon_behavior: HorizonBehavior::Disabled,
-            ois_mode: OisCompensationMode::HybridWithOis,
-            horizon_crop_policy: HorizonLevelingCropPolicy::FixedScale,
-            ..Default::default()
-        };
-        let mut runtime = StabilizerCore::<TrackedLease>::new(cfg, (64, 456), None, None, None, warp_slot).unwrap();
-        let gyro: Vec<GyroSample> = (0..60)
-            .map(|i| GyroSample {
-                time: BoottimeNanos::from_nanos(i * 2_500_000),
-                velocity: AngularVelocity {
-                    x_rad_per_s: 0.03,
-                    y_rad_per_s: -0.02,
-                    z_rad_per_s: 0.01,
-                },
-            })
-            .collect();
-        runtime.ingest_gyro_samples_for_test(&gyro);
-
-        for seq in 0..5_u64 {
-            let lease = TrackedLease {
-                frame_seq: seq,
-                rendered: Arc::clone(&rendered),
-                released_unused: Arc::clone(&unused),
-                finished: false,
-            };
-            match runtime.ingest_frame(lease, &meta_at(((seq as i64) + 1) * 16_666_667), None) {
-                StabilizeIngest::Buffering => assert!(seq < 3),
-                StabilizeIngest::Ready { lease, warp_grid } => {
-                    assert!(warp_grid.is_some());
-                    lease.finish_render();
-                }
-            }
-        }
-        assert_eq!(runtime.diagnostics().buffered_frames, 3);
-        let tail = runtime.flush_tail();
-        assert_eq!(tail.len(), 3);
-        for item in tail {
-            assert!(item.warp_grid.is_some());
-            item.lease.finish_render();
-        }
-        assert_eq!(rendered.load(Ordering::Relaxed), 5);
-        assert_eq!(unused.load(Ordering::Relaxed), 0);
-    }
-
-    #[test]
-    fn abort_releases_all_buffered_leases_without_leaks() {
-        let rendered = Arc::new(AtomicU64::new(0));
-        let unused = Arc::new(AtomicU64::new(0));
-        let warp_slot = ActiveWarpGridSlot::default();
-        let cfg = VideoStabilizationAttachConfig {
-            mode: StabilizationMode::Horizon,
-            look_ahead_frames: 5,
-            horizon_behavior: HorizonBehavior::Leveling,
-            ois_mode: OisCompensationMode::PureGyro,
-            horizon_crop_policy: HorizonLevelingCropPolicy::NoUpscale,
-            ..Default::default()
-        };
-        let mut runtime =
-            StabilizerCore::<TrackedLease>::new(cfg, (64, 144), None, None, None, warp_slot.clone()).unwrap();
-        for seq in 0..4_u64 {
-            let lease = TrackedLease {
-                frame_seq: seq,
-                rendered: Arc::clone(&rendered),
-                released_unused: Arc::clone(&unused),
-                finished: false,
-            };
-            assert!(matches!(
-                runtime.ingest_frame(lease, &meta_at(((seq as i64) + 1) * 16_666_667), None),
-                StabilizeIngest::Buffering
-            ));
-        }
-        let released_count = runtime.abort_and_release();
-        assert_eq!(released_count, 4);
-        assert_eq!(unused.load(Ordering::Relaxed), 4);
-        assert_eq!(rendered.load(Ordering::Relaxed), 0);
-        assert!(warp_slot.snapshot().is_none());
-    }
-
-    #[test]
-    fn shares_existing_denoise_gyro_ring_without_starting_second_subscription() {
-        let rendered = Arc::new(AtomicU64::new(0));
-        let unused = Arc::new(AtomicU64::new(0));
-        let warp_slot = ActiveWarpGridSlot::default();
-        let shared_ring = Arc::new(MotionRing::new(std::num::NonZeroUsize::new(256).unwrap()));
-        for i in 0..120 {
-            shared_ring.push(GyroSample {
-                time: BoottimeNanos::from_nanos(i * 2_500_000),
-                velocity: AngularVelocity {
-                    x_rad_per_s: 0.02,
-                    y_rad_per_s: -0.01,
-                    z_rad_per_s: 0.03,
-                },
-            });
-        }
-        let cfg = VideoStabilizationAttachConfig {
-            mode: StabilizationMode::Action,
-            look_ahead_frames: 5,
-            horizon_behavior: HorizonBehavior::Disabled,
-            ois_mode: OisCompensationMode::HybridWithOis,
-            horizon_crop_policy: HorizonLevelingCropPolicy::NoUpscale,
-            ..Default::default()
-        };
-        let mut runtime =
-            StabilizerCore::<TrackedLease>::new(cfg, (64, 144), None, Some(Arc::clone(&shared_ring)), None, warp_slot)
-                .unwrap();
-        assert!(
-            runtime.own_gyro_ring().is_none(),
-            "при разделении внешнего кольца вторая подписка не создаётся"
-        );
-
-        for seq in 0..6_u64 {
-            let lease = TrackedLease {
-                frame_seq: seq,
-                rendered: Arc::clone(&rendered),
-                released_unused: Arc::clone(&unused),
-                finished: false,
-            };
-            let ts_ns = ((seq as i64) + 1) * 16_666_667;
-            if let StabilizeIngest::Ready { lease, warp_grid } = runtime.ingest_frame(lease, &meta_at(ts_ns), None) {
-                assert!(warp_grid.is_some());
-                lease.finish_render();
-            }
-        }
-        for item in runtime.flush_tail() {
-            item.lease.finish_render();
-        }
-        assert_eq!(runtime.diagnostics().degraded_frames, 0);
-        assert_eq!(runtime.diagnostics().flushed_frames, 5);
-        assert_eq!(rendered.load(Ordering::Relaxed), 6);
-    }
-}
+mod health_tests;
+#[cfg(test)]
+mod tests;

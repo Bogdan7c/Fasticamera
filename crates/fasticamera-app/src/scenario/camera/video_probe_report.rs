@@ -10,6 +10,7 @@ use shell_contract::thermal::ThermalStatus;
 use shell_contract::video_probe::{VideoProbeOutcome, VideoProbeTrackStats};
 
 use super::engine_watch::RunFailure;
+use super::video_render_integrity::RenderRecordingIntegrity;
 use super::viewfinder_metrics::{GpuTimeMs, round2};
 use crate::power_measurement::{AbRejection, ThermalSnapshot};
 use crate::video_probe_config::{VideoProbeConfig, VideoProbeRunMode};
@@ -187,6 +188,8 @@ pub struct VideoProbeObservation {
     pub clap_marks: Vec<ClapPromptMark>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ab_power: Option<VideoProbeAbReport>,
+    /// Счётчики целостности записи рендера и итог её старта (старт сдвинут? кадры без источника? утечки?).
+    pub render_integrity: RenderRecordingIntegrity,
 }
 
 impl VideoProbeObservation {
@@ -234,6 +237,7 @@ impl VideoProbeObservation {
             minutes: Vec::new(),
             clap_marks: Vec::new(),
             ab_power: None,
+            render_integrity: RenderRecordingIntegrity::default(),
         }
     }
 
@@ -246,6 +250,7 @@ impl VideoProbeObservation {
         self.video_output_extent = vp.video_output_extent.map(|e| [e.width, e.height]);
         self.unified_frames_rendered = vp.unified_frames_rendered;
         self.video_isp_gpu_us_last = vp.video_isp_gpu_us_last;
+        self.render_integrity = RenderRecordingIntegrity::of(vp);
     }
 
     /// Переносит статистику дорожек из `MediaCodec` + `MediaMuxer` и сопоставляет PTS с метками сенсора.
@@ -265,7 +270,7 @@ impl VideoProbeObservation {
 
 /// Число завершённых команд видеопробы в статусе рендера.
 pub(super) fn cmd_total(log: &VideoProbeCommandLog) -> u64 {
-    log.applied + log.already_attached + log.nothing_to_detach + log.rejected + log.unsupported
+    crate::video_recording::render_confirm::handled_commands(log)
 }
 
 /// Сумма всех зафиксированных пропусков в диагностике приёмника рендера.
@@ -284,6 +289,20 @@ pub(super) fn cleanup_probe_file(path: Option<&str>, keep_file: bool) {
     {
         tracing::warn!(target: "fasticamera::scenario::video_probe", %error, path, "не удалось удалить временный MP4 видеопробы");
     }
+}
+
+/// Частота файла сценария видеопробы как `VideoFps` (`None` — частота, которую видеопуть не пишет).
+pub(super) fn scenario_video_fps(fps: u32) -> Option<video_contract::VideoFps> {
+    use video_contract::VideoFps;
+    [
+        VideoFps::Fps24,
+        VideoFps::Fps30,
+        VideoFps::Fps50,
+        VideoFps::Fps60,
+        VideoFps::Fps120,
+    ]
+    .into_iter()
+    .find(|candidate| candidate.as_u32() == fps)
 }
 
 #[cfg(test)]
@@ -325,5 +344,28 @@ mod tests {
         assert_eq!(obs.video_output_extent, Some([3840, 2160]));
         assert_eq!(obs.unified_frames_rendered, 118);
         assert_eq!(obs.video_isp_gpu_us_last, Some(2_450));
+    }
+
+    #[test]
+    fn render_integrity_counters_and_recording_start_reach_the_probe_report() {
+        let mut obs = VideoProbeObservation::from_config(&VideoProbeConfig::default());
+        let vp = VideoProbeSinkDiagnostics {
+            recording_start: Some(render_loop::viewfinder::RecordingStartReport {
+                requested_ns: 500,
+                effective_ns: 900,
+                gap_frames: 2,
+                first_frame_sensor_ts_ns: Some(910),
+            }),
+            source_unavailable_frames: 4,
+            step_rings_leaked: 1,
+            ..VideoProbeSinkDiagnostics::default()
+        };
+        obs.apply_sink_diagnostics(&vp, 0);
+        let start = obs.render_integrity.recording_start.expect("итог старта");
+        assert_eq!((start.effective_ns, start.gap_frames), (900, 2));
+        assert_eq!(obs.render_integrity.source_unavailable_frames, 4);
+        assert_eq!(obs.render_integrity.step_rings_leaked, 1);
+        let json = serde_json::to_value(&obs).expect("json");
+        assert_eq!(json["render_integrity"]["source_unavailable_frames"], 4);
     }
 }

@@ -53,6 +53,60 @@ pub enum VideoScreenIntent {
     SetTorch(video_contract::TorchVideoMode),
     /// Обновить слоты видео-помощников (`VA6`: MF / Zebra / Peaking).
     SetAssistantOverlays(video_contract::VideoAssistantFlags),
+    /// (Пере)взвести превью видео под текущие настройки и сторону камеры (D1, P2): превью = будущий файл.
+    /// Спецификацию служба собирает сама из контекста экрана; причина задаёт срочность (см. `PreviewArmCause`).
+    ArmPreview(crate::video::PreviewArmCause),
+    /// Снять взвод превью видео (выход из `VIDEO`): камера возвращается к состоянию до режима.
+    DisarmPreview,
+}
+
+/// Кто породил видеокоманду: человек своим действием или автоматика экрана (сверка взвода, фоновая остановка).
+///
+/// Служба видеозаписи по нему решает, можно ли считать приложение видимым: только действие человека доказывает,
+/// что экран перед глазами; автоматическая команда может прийти и в момент ухода в фон.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoCommandOrigin {
+    /// Действие человека (затвор, пауза, фото в видео, `View Assist`).
+    UserAction,
+    /// Команду выдала автоматика экрана: взвод превью, фонарик/помощники по настройкам, аварийная остановка.
+    Automatic,
+}
+
+impl VideoScreenIntent {
+    /// Источник команды (см. [`VideoCommandOrigin`]).
+    pub const fn origin(&self) -> VideoCommandOrigin {
+        match self {
+            Self::StartRecording(_)
+            | Self::PauseRecording
+            | Self::ResumeRecording
+            | Self::CaptureVideoStill
+            | Self::SetViewAssist(_) => VideoCommandOrigin::UserAction,
+            // Стоп по нажатию — действие человека; стоп по потере камеры и прочим причинам выдаёт сам экран.
+            Self::StopRecording(video_contract::VideoStopReason::UserStopped) => VideoCommandOrigin::UserAction,
+            Self::StopRecording(_)
+            | Self::SetTorch(_)
+            | Self::SetAssistantOverlays(_)
+            | Self::ArmPreview(_)
+            | Self::DisarmPreview => VideoCommandOrigin::Automatic,
+        }
+    }
+
+    /// Вид команды без данных: по нему экран сопоставляет номер и исход с отправленным намерением.
+    pub const fn kind(&self) -> crate::video::VideoCommandKind {
+        use crate::video::VideoCommandKind;
+        match self {
+            Self::StartRecording(_) => VideoCommandKind::StartRecording,
+            Self::PauseRecording => VideoCommandKind::PauseRecording,
+            Self::ResumeRecording => VideoCommandKind::ResumeRecording,
+            Self::StopRecording(_) => VideoCommandKind::StopRecording,
+            Self::CaptureVideoStill => VideoCommandKind::CaptureVideoStill,
+            Self::SetViewAssist(_) => VideoCommandKind::SetViewAssist,
+            Self::SetTorch(_) => VideoCommandKind::SetTorch,
+            Self::SetAssistantOverlays(_) => VideoCommandKind::SetAssistantOverlays,
+            Self::ArmPreview(_) => VideoCommandKind::ArmPreview,
+            Self::DisarmPreview => VideoCommandKind::DisarmPreview,
+        }
+    }
 }
 
 /// Намерение камере. Имена совпадают с методами `CameraHandle` (`camera-core/src/handle.rs`),
@@ -127,9 +181,17 @@ pub enum Effect {
     /// Живое состояние съёмки (aspect, RAW, EV) изменил пользователь: приложение сохранит только те поля, у которых
     /// включено «Сохранять …» (решение 348).
     RememberShooting(settings_contract::ShootingMemory),
-    /// Переключить вторичную камеру `Dual-Cam` на движке (`true` — открыть фронталку, `false` — закрыть).
-    SetDualCamCamera(bool),
-    /// Обновить геометрию, свап, форму и зеркалирование `Dual-Cam` PiP в рендере.
+    /// Открыть системный SAF-пикер папки или съёмного USB OTG накопителя (`VD15`).
+    RequestSafDirectory {
+        target: crate::settings_page::SafPickerTarget,
+        initial_tree_uri: Option<String>,
+    },
+    /// Отпустить постоянное право SAF на каталог: он перестал быть местом записи или выбран и не принят.
+    /// Адрес — `String`, а не `UriRef`: право нужно отпустить и у адреса, который экран не смог разобрать.
+    /// Исполнитель ставит команду платформе и повторяет её, если очередь была занята; экран исхода не ждёт.
+    ReleaseSafGrant { tree_uri: String },
+    /// Обновить геометрию, свап, форму и зеркалирование `Dual-Cam` PiP в рендере (живой канал геометрии:
+    /// включение и выключение режима идёт только взводом превью — `ArmPreview` с `Dual-Cam` в спецификации).
     UpdateDualCamRender(DualCamRenderIntent),
     /// Намерение видеорежима и QuickTake (рекордер, фонарик, View Assist, VA6).
     Video(VideoScreenIntent),

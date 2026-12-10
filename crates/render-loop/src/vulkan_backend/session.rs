@@ -47,10 +47,12 @@ mod frame_hold;
 #[cfg(feature = "test-support")]
 mod scope_readback;
 mod timing;
+mod video_clock;
 
 use camera_painter::create_camera_painter;
 use frame_hold::FrameHold;
 use timing::{elapsed_between, read_monotonic_clock};
+pub use video_clock::VideoStepClock;
 
 const LOG_TARGET: &str = "fasticamera::render::vulkan";
 
@@ -269,11 +271,23 @@ impl AttachedDisplay {
     /// Попутно меряет CPU кадра ([`FrameCpuTiming`]): время в `acquire_frame` и путь от захвата
     /// кадра камеры до возврата из сабмита. Замер — только чтение монотонных часов, без ожиданий.
     /// `ui` — состояние UI-прохода бэкенда: без установленного источника кадр не меняется.
-    pub(super) fn render_and_present(&mut self, timing: FrameTiming, ui: &mut UiOverlayState) -> PresentOutcome {
+    pub(super) fn render_and_present(
+        &mut self,
+        timing: FrameTiming,
+        ui: &mut UiOverlayState,
+        video_clock: VideoStepClock,
+    ) -> PresentOutcome {
         self.last_frame_cpu_timing = None;
         // Прошлый показ был SUBOPTIMAL: сначала пересоздание (его сделает поток через resize).
         if self.recreate_pending {
             return PresentOutcome::NeedsRecreate;
+        }
+        // Кадры камеры взведённого видеопути обрабатываются своими сабмитами до кадра показа: экран компонует
+        // новейший выход цепочки уже этого тика.
+        // Шаги видео — по реальным монотонным часам, а не по будущему `expected_present` (см. `video_clock`).
+        match video_clock.now(&timing) {
+            Some(now) => self.run_video_steps(now),
+            None => self.note_video_steps_clock_failure(),
         }
         let Some(chain) = self.chain.as_mut() else {
             return PresentOutcome::Failed(chain_missing("render_and_present"));

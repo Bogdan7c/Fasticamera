@@ -12,6 +12,8 @@ use serde::Deserialize;
 
 use crate::auto_exposure_link::ExposureControllerKind;
 use crate::camera_scenario_config::{CameraScenarioConfig, CameraScenarioConfigError};
+use crate::video_recording::{PhotoStreamRate, VideoPoolPlan};
+use crate::video_stabilization_config::{VideoStabilizationConfig, VideoStabilizationConfigError};
 use crate::viewfinder_autostart::{ViewfinderAutostartConfig, ViewfinderAutostartConfigError};
 use crate::white_memory::{WhiteMemoryConfig, WhiteMemoryConfigError};
 
@@ -46,6 +48,10 @@ pub struct CameraConfig {
     /// Память белой: файл в папке приложения или её отсутствие (`{"mode": "file"|"none", ...}`). Приёмка на
     /// телефоне (`device-smoke.sh`) всегда выключает память, чтобы прогоны не трогали белую владельца.
     pub white_memory: WhiteMemoryConfig,
+    /// Видеостабилизация: бюджеты задержки `look-ahead` по режимам, заданные ПАРАМЕТРАМИ ЗАПУСКА
+    /// (`stab_budget_standard_ms`, `stab_budget_action_ms`; сравнение A/B на телефоне без пересборки). Без
+    /// параметров — умолчания стабилизатора (`≈ 67` и `≈ 133 мс`).
+    pub video_stabilization: VideoStabilizationConfig,
 }
 
 /// Какая часть секции `camera` неверна.
@@ -63,6 +69,8 @@ pub enum CameraConfigError {
     ViewfinderAutostart(#[from] ViewfinderAutostartConfigError),
     #[error("{0}")]
     WhiteMemory(#[from] WhiteMemoryConfigError),
+    #[error("{0}")]
+    VideoStabilization(#[from] VideoStabilizationConfigError),
     #[error(
         "camera.android.request_origin_capacity ({capacity}) должно быть не меньше \
          camera.engine.three_a.max_bracket_frames ({bracket_limit}) + {margin}: записи серии вытеснят друг друга"
@@ -83,7 +91,21 @@ impl CameraConfig {
         self.scenarios.validate()?;
         self.viewfinder_autostart.validate()?;
         self.white_memory.validate()?;
+        self.video_stabilization.validate()?;
         self.validate_request_origin_capacity()
+    }
+
+    /// План пула кадров видео: бюджеты стабилизатора и база потока `PHOTO` по частоте автозапуска видоискателя.
+    ///
+    /// Один источник для создания основного потока кадров (`provision_photo_stream_baseline`) и для взвода превью:
+    /// база, с которой начат поток, и база, которую считает взвод, не могут разойтись.
+    pub fn video_pool_plan(&self) -> Result<VideoPoolPlan, CameraConfigError> {
+        let budgets = self.video_stabilization.latency_budgets()?;
+        let autostart_mode = self.viewfinder_autostart.resolve()?.mode;
+        Ok(VideoPoolPlan::new(
+            budgets,
+            PhotoStreamRate::of_stream(autostart_mode.frame_rate),
+        ))
     }
 
     /// Исполнитель экспозиции, когда настройки пользователя не вмешиваются (тесты, стенды, запуск без хранилища):

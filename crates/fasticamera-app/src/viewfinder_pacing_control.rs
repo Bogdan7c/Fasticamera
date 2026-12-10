@@ -11,7 +11,8 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use raw_frame_stream::{
-    RawFrameStream, RawFrameStreamConfig, RawFrameStreamConfigError, ViewfinderPacing, ViewfinderPacingSwitch,
+    RawFrameStream, RawFrameStreamConfig, RawFrameStreamConfigError, VideoPoolDemand, ViewfinderPacing,
+    ViewfinderPacingSwitch,
 };
 
 /// Что умеет менять политику подачи (на телефоне — `RawFrameStream`, в тестах — запись).
@@ -32,45 +33,51 @@ impl ViewfinderPacingControl for RawFrameStream {
     }
 }
 
-/// Нейтральный переключатель запаса кадров `look-ahead` пула для видеостабилизации.
+/// Нейтральный переключатель потребности пула кадров взведённого видеопути (FixB2).
 ///
-/// Оркестратор видеозаписи меняет через него только бюджет пула (`0` или `5` кадров)
-/// перед конфигурацией потока и сбрасывает обратно в `0` после `Detach`, не получая
-/// доступа к выдаче/возврату самих кадров.
-pub trait VideoLookAheadControl: Send + Sync {
-    /// Сколько дополнительных кадров удержать в пуле для `look-ahead` (`0..=8`).
-    fn set_video_look_ahead_frames(&self, frames: u32) -> Result<(), RawFrameStreamConfigError>;
+/// ЕДИНСТВЕННЫЙ способ приложения менять размер видеозапаса пула `RawFrameStream`: взвод отдаёт потоку потребность
+/// целиком (запас под самый глубокий режим стабилизации + кадры шагов в полёте, см. `armed_pool_demand`), снятие
+/// взвода возвращает базу потока `PHOTO` (`VideoPoolPlan::photo_baseline`: шаги в полёте под QuickTake и look-ahead под `VIDEO` на потоке фото). Через трейт
+/// нельзя ни выдать, ни вернуть сами кадры.
+///
+/// Потребность вступает в силу со СЛЕДУЮЩЕГО начала потока камеры (`begin_stream`): пул фиксируется там. Поэтому
+/// владелец взвода обязан поставить её ДО перенастройки камеры, а не после.
+pub trait VideoPoolDemandControl: Send + Sync {
+    /// Задаёт потребность целиком и атомарно: либо принято и look-ahead, и шаги в полёте, либо не изменилось ничего.
+    fn set_video_pool_demand(&self, demand: VideoPoolDemand) -> Result<(), RawFrameStreamConfigError>;
 }
 
-impl VideoLookAheadControl for RawFrameStream {
-    fn set_video_look_ahead_frames(&self, frames: u32) -> Result<(), RawFrameStreamConfigError> {
-        RawFrameStream::set_video_look_ahead_frames(self, frames)
+impl VideoPoolDemandControl for RawFrameStream {
+    fn set_video_pool_demand(&self, demand: VideoPoolDemand) -> Result<(), RawFrameStreamConfigError> {
+        RawFrameStream::set_video_pool_demand(self, demand)
     }
 }
 
-/// Локальный переключатель запаса `look-ahead` для сборок без камеры и unit-тестов.
+/// Локальный переключатель потребности пула для сборок без камеры и unit-тестов. Повторяет проверку границ
+/// настоящего потока (иначе тест принял бы то, что поток отверг бы).
 #[derive(Debug, Default)]
-pub struct LocalLookAhead {
-    frames: Mutex<u32>,
+pub struct LocalVideoPoolDemand {
+    demand: Mutex<VideoPoolDemand>,
 }
 
-impl LocalLookAhead {
-    pub fn new(initial_frames: u32) -> Self {
+impl LocalVideoPoolDemand {
+    pub fn new(initial: VideoPoolDemand) -> Self {
         Self {
-            frames: Mutex::new(initial_frames),
+            demand: Mutex::new(initial),
         }
     }
 
-    /// Текущее число забронированных кадров `look-ahead`.
-    pub fn frames(&self) -> u32 {
-        *self.frames.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Действующая потребность.
+    pub fn demand(&self) -> VideoPoolDemand {
+        *self.demand.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-impl VideoLookAheadControl for LocalLookAhead {
-    fn set_video_look_ahead_frames(&self, frames: u32) -> Result<(), RawFrameStreamConfigError> {
-        RawFrameStreamConfig::check_video_look_ahead_frames(frames)?;
-        *self.frames.lock().unwrap_or_else(PoisonError::into_inner) = frames;
+impl VideoPoolDemandControl for LocalVideoPoolDemand {
+    fn set_video_pool_demand(&self, demand: VideoPoolDemand) -> Result<(), RawFrameStreamConfigError> {
+        RawFrameStreamConfig::check_video_look_ahead_frames(demand.look_ahead_frames)?;
+        RawFrameStreamConfig::check_video_in_flight_frames(demand.in_flight_frames)?;
+        *self.demand.lock().unwrap_or_else(PoisonError::into_inner) = demand;
         Ok(())
     }
 }

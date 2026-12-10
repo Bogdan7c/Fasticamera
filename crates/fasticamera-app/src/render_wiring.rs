@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use render_loop::backend::DisplayBackend;
 use render_loop::thread::{FrameClock, RenderLoop, RenderLoopHandle, RenderLoopParts, SpawnError};
+use render_loop::viewfinder::HorizonFactsBoard;
 
 use crate::gpu_services::{RenderObservation, RenderStatusSource, UnavailableRender, ValidationState};
 use crate::render_route::{HoldAndConfirmRoute, InboxRoute, RenderRoute};
@@ -75,6 +76,10 @@ impl RenderStatusSource for LiveRenderStatus {
             status: Box::new(self.handle.status()),
             validation: self.validation,
         }
+    }
+
+    fn horizon_facts_board(&self) -> HorizonFactsBoard {
+        self.handle.horizon_facts_board()
     }
 }
 

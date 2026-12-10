@@ -1,9 +1,12 @@
-//! Тесты доставки эффектов `Dual-Cam` (`SetDualCamCamera` и `UpdateDualCamRender`) в `EffectExecutor`.
+//! Тесты эффектов `Dual-Cam` в `EffectExecutor` (D1, пакет P2).
+//!
+//! Камеру и композицию `Dual-Cam` включает только взвод превью (`ArmPreview`); эффект `UpdateDualCamRender` — живой
+//! канал геометрии карточки (перенос, щипок, зеркало) и идёт рендеру командой `SetDualCam`, движку камеры не уходит.
 
 use super::*;
 
 #[test]
-fn dual_cam_effects_deliver_camera_request_and_render_config() {
+fn dual_cam_render_effect_goes_to_render_only_and_never_to_the_camera_engine() {
     let (mut executor, rig) = build_executor(Behavior::default());
     let pip = video_contract::PipGeometry {
         aspect: video_contract::PipAspectRatio::MatchFrame,
@@ -11,28 +14,15 @@ fn dual_cam_effects_deliver_camera_request_and_render_config() {
         ..video_contract::PipGeometry::default()
     };
 
-    executor.execute(vec![
-        Effect::SetDualCamCamera(true),
-        Effect::UpdateDualCamRender(DualCamRenderIntent {
-            enabled: true,
-            pip,
-            mirror_front_in_output: true,
-        }),
-        Effect::SetDualCamCamera(false),
-    ]);
+    executor.execute(vec![Effect::UpdateDualCamRender(DualCamRenderIntent {
+        enabled: true,
+        pip,
+        mirror_front_in_output: true,
+    })]);
 
-    let reqs = rig.dual_cam_requests.lock().expect("замок").clone();
-    assert_eq!(
-        reqs,
-        vec![
-            DualCamCommandRequest::Active {
-                preferred_front_size: Some(PixelSize::new(2304, 1728)),
-                max_fps: 30,
-            },
-            DualCamCommandRequest::Off,
-        ]
-    );
-    assert_eq!(executor.counters().camera.sent, 2);
+    // Движку камеры ничего не ушло: второго пути включения нет.
+    assert_eq!(executor.counters().camera.sent, 0);
+    assert!(rig.intents.lock().expect("замок").is_empty());
     assert_eq!(executor.counters().dual_cam.delivered, 1);
 
     let adjustments = rig.render.adjustments.lock().expect("замок");
@@ -41,19 +31,4 @@ fn dual_cam_effects_deliver_camera_request_and_render_config() {
         RenderAdjustment::Viewfinder(ViewfinderCommand::SetDualCam(cfg))
             if cfg.enabled && cfg.mirror_front_in_output && cfg.pip == pip
     )));
-}
-
-#[test]
-fn dual_cam_camera_queue_full_increments_counter_without_losing_render_updates() {
-    let (mut executor, _rig) = build_executor(Behavior {
-        camera: CameraIntentOutcome::QueueFull,
-        ..Behavior::default()
-    });
-    executor.execute(vec![
-        Effect::SetDualCamCamera(true),
-        Effect::UpdateDualCamRender(DualCamRenderIntent::default()),
-    ]);
-    assert_eq!(executor.counters().camera.queue_full, 1);
-    assert_eq!(executor.counters().camera.sent, 0);
-    assert_eq!(executor.counters().dual_cam.delivered, 1);
 }

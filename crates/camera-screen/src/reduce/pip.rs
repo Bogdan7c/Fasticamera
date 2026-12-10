@@ -35,8 +35,20 @@ fn emit_render_if_changed(ctx: &mut Ctx<'_>, prev: crate::effect::DualCamRenderI
     }
 }
 
-/// Включение или выключение режима `Dual-Cam`.
-pub(super) fn on_toggle(ctx: &mut Ctx<'_>, enabled: bool) -> ActionOutcome {
+/// Включение или выключение режима `Dual-Cam` — **единственный** путь для всех входов: кнопки `Dual-Cam` на верхней
+/// панели VIDEO (`ScreenAction::DualCamToggled`), пункта меню инструментов (`ToolOption::DualCam`) и значка ряда.
+///
+/// Вторую камеру и композицию включает ТОЛЬКО взвод превью: здесь меняется настройка (`Effect::Settings`), а сверка
+/// взвода (`reduce/video_sync_arming.rs`) отправит `ArmPreview` с новой спецификацией. Отдельного эффекта «включить
+/// вторую камеру» нет — второго пути включения не существует.
+///
+/// Во время записи (и пока старт ждёт подтверждения рекордера) переключать нельзя: режим меняет набор камер и
+/// формат потока записи, а идущий ролик параметры не меняет.
+pub(super) fn on_toggle(ctx: &mut Ctx<'_>, toggle: DualCamToggle) -> ActionOutcome {
+    if ctx.state.shutter.is_video_active() || ctx.state.video.is_start_pending() {
+        return ActionOutcome::Rejected(Rejection::RecordingInProgress);
+    }
+    let enabled = toggle.is_enabled();
     if ctx.state.pip.enabled == enabled {
         return ActionOutcome::NoChange(NoChangeReason::ValueUnchanged);
     }
@@ -48,12 +60,10 @@ pub(super) fn on_toggle(ctx: &mut Ctx<'_>, enabled: bool) -> ActionOutcome {
     ctx.state.pip.settling = false;
     ctx.state.pip.spring.snap_to(ctx.state.pip.current);
 
-    let toggle = if enabled { DualCamToggle::On } else { DualCamToggle::Off };
     let prev_fps = ctx.state.effective_video_fps();
     let mut hypothetical = ctx.state.settings_view.video();
     hypothetical.dual_cam.enabled = toggle;
     let (next_fps, _) = crate::video::facts::resolve_effective_fps(&hypothetical, ctx.state.zoom.facing());
-    ctx.emit(Effect::SetDualCamCamera(enabled));
     emit_render_if_changed(ctx, prev_render);
     ctx.emit(Effect::Settings(SettingChange::VideoDualCamEnabled(toggle)));
     if next_fps != prev_fps {
@@ -255,7 +265,6 @@ pub(super) fn on_tick(ctx: &mut Ctx<'_>, now: MonotonicNanos) {
 
 /// Синхронизирует состояние PiP с новым снимком настроек (`DualCamToggle`, `PipAspectRatio`, `FrontMirror`).
 pub(super) fn on_settings_snapshot(ctx: &mut Ctx<'_>, snapshot: &SettingsSnapshot) {
-    let prev_enabled = ctx.state.pip.enabled;
     let prev_render = ctx.state.pip.render_intent();
 
     let dual_cam = &snapshot.settings.video.dual_cam;
@@ -289,8 +298,5 @@ pub(super) fn on_settings_snapshot(ctx: &mut Ctx<'_>, snapshot: &SettingsSnapsho
         ctx.state.pip.settling = false;
     }
 
-    if prev_enabled != next_enabled {
-        ctx.emit(Effect::SetDualCamCamera(next_enabled));
-    }
     emit_render_if_changed(ctx, prev_render);
 }

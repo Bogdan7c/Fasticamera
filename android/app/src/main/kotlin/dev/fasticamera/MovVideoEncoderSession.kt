@@ -62,6 +62,8 @@ class MovVideoEncoderSession private constructor(
     private val safStorage: SafStorageBridge,
     private val targetMode: Int,
     private val pendingUri: Uri?,
+    /** MIME строки MediaStore, заданный типом контейнера (Rust): им перекрывается тип, выставленный сканером. */
+    private val mediaStoreMimeType: String?,
     private val safDocUri: Uri?,
     private val outputFile: File?,
     private val videoCodec: MediaCodec,
@@ -188,8 +190,7 @@ class MovVideoEncoderSession private constructor(
             cleanupDraft()
             return null
         }
-        val values = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
-        context.contentResolver.update(uri, values, null, null)
+        VideoMediaStoreMime.publishWithContainerMime(context.contentResolver, uri, mediaStoreMimeType)
         return uri.toString()
     }
 
@@ -418,6 +419,7 @@ class MovVideoEncoderSession private constructor(
             var aCodec: MediaCodec? = null
             var surface: Surface? = null
             var pendingUri: Uri? = null
+            var mediaStoreMimeType: String? = null
             var safDocUri: Uri? = null
             var outFile: File? = null
             var pfd: ParcelFileDescriptor? = null
@@ -458,11 +460,13 @@ class MovVideoEncoderSession private constructor(
 
                 val openedPfd = when (targetMode) {
                     SafStorageBridge.TARGET_MODE_MEDIA_STORE -> {
+                        // MIME приходит из Rust (тип контейнера); расширение — лишь запасной вариант для старых вызовов.
                         val containerMime = when {
                             safMimeType.isNotBlank() -> safMimeType
                             displayName.endsWith(".mp4", ignoreCase = true) -> "video/mp4"
                             else -> "video/quicktime"
                         }
+                        mediaStoreMimeType = containerMime
                         val values = ContentValues().apply {
                             put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
                             put(MediaStore.Video.Media.MIME_TYPE, containerMime)
@@ -508,6 +512,7 @@ class MovVideoEncoderSession private constructor(
                     safStorage = safStorage,
                     targetMode = targetMode,
                     pendingUri = pendingUri,
+                    mediaStoreMimeType = mediaStoreMimeType,
                     safDocUri = safDocUri,
                     outputFile = outFile,
                     videoCodec = codec,

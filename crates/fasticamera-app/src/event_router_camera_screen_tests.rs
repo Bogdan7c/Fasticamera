@@ -21,6 +21,8 @@ use ui_draw::draw_list::DrawList;
 use ui_draw::frame_source::{UiFrameError, UiFrameRequest, UiFrameSource};
 use ui_draw::geometry::PxSize;
 
+#[path = "event_router_camera_screen_horizon_tests.rs"]
+mod horizon;
 #[path = "event_router_camera_screen_still_tests.rs"]
 mod real_still;
 #[path = "event_router_camera_screen_thumbnail_tests.rs"]

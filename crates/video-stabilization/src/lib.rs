@@ -11,39 +11,61 @@
 //!   и гибридной компенсации с учётом оптостаба (`HybridWithOis`, с опорой на `TargetToReference`).
 //! * [`horizon`] — комплементарное слияние гироскопа и `TYPE_GRAVITY` для `4K Horizon Leveling`
 //!   и `1080p/720p 360° Horizon Lock`.
-//! * [`trajectory::LookAheadPlanner`] — скользящее нулевофазовое окно `look-ahead` (4–6 кадров)
-//!   в угловом пространстве `SO(3)` без фазового перехлёста и с настраиваемой реакцией на панораму
-//!   ([`video_contract::PanResponseCurve`]).
-//! * [`bounds`] + [`warp_grid::WarpGrid`] — генерация 2D-сетки с построчной компенсацией
-//!   rolling shutter, дисторсией ширика, заделом `VA4` (`DynamicFramingCenter`) и жёстким
-//!   инвариантом «0 чёрных пикселей» (страховочный авто-зум + упор).
+//! * [`trajectory::LookAheadPlanner`] — симметричное нулевофазовое окно сглаживания в угловом
+//!   пространстве `SO(3)`: без отставания на проводке и без «доползания» после остановки. Глубина
+//!   `look-ahead` задаётся бюджетом задержки по времени ([`latency_budget::StabilizationLatencyBudgets`]:
+//!   по умолчанию `Standard ≈ 67 мс`, `Action`/`Horizon ≈ 133 мс`, настраивается при запуске до `200 мс`),
+//!   форма окна — [`trajectory_filter`], реакция на панораму — [`video_contract::PanResponseCurve`].
+//! * [`orientation::LiveOrientation`] — живая ориентация ролика: поворот телефона до записи плавно
+//!   переводит «верх» без пересборки стабилизатора, нажатие «Запись» замораживает его для файла.
+//! * [`bounds_limiter::BoundsLimiter`] + [`bounds`] + [`warp_grid::WarpGrid`] — генерация 2D-сетки с
+//!   построчной компенсацией rolling shutter, дисторсией ширика, заделом `VA4` (`DynamicFramingCenter`)
+//!   и жёстким инвариантом «0 чёрных пикселей»: страховочный авто-зум, затем отступление поправки с
+//!   памятью между кадрами (сдвиг раньше крена).
+//! * [`horizon_report::FrameHorizonReport`] — покадровый отчёт для экрана: угол встречного поворота
+//!   превью («окно в мир»), признак «выравнивание на пределе», наличие опоры-вертикали.
 
 pub mod bounds;
+pub mod bounds_limiter;
 pub mod config;
 pub mod gyro_integrator;
 pub mod horizon;
+pub mod horizon_report;
+pub mod latency_budget;
 pub mod ois;
+pub mod orientation;
 pub mod rotation;
 pub mod stabilizer;
 pub mod trajectory;
+pub mod trajectory_filter;
 pub mod warp_grid;
 mod zoom_crop;
 
 pub use bounds::{
-    AutoZoomState, BoundedWarpParams, SafeUvBounds, full_360_lock_base_crop, max_inscribed_roll_angle_rad,
-    max_no_upscale_crop_scale,
+    AutoZoomState, SafeUvBounds, full_360_lock_base_crop, max_inscribed_roll_angle_rad, max_no_upscale_crop_scale,
 };
+pub use bounds_limiter::{BoundedWarpParams, BoundsLimiter, ContainRequest, CorrectionDemand};
 pub use config::{
     AutoZoomPolicy, GridDimensions, HorizonLevelingCropPolicy, MAX_GRID_NODES, MIN_GRID_NODES, ModeCropConfig,
     OisCompensationMode, RadialDistortion, StabilizationConfigError, StabilizerConfig, StabilizerConfigSpec,
     VideoOrientationHint,
 };
 pub use gyro_integrator::{GyroStreamIntegrator, camera_quat_to_device, device_quat_to_camera};
-pub use horizon::{HorizonRollDecision, HorizonTracker, compute_horizon_roll_decision, roll_correction_to_camera_quat};
-pub use ois::OisHybridModel;
+pub use horizon::{
+    HorizonReference, HorizonRollDecision, HorizonTracker, compute_horizon_roll_decision,
+    roll_correction_to_camera_quat,
+};
+pub use horizon_report::{FrameHorizonReport, LevelingStatus};
+pub use latency_budget::{
+    ACTION_LOOK_AHEAD_BUDGET, LatencyBudgetError, LatencyBudgetSlot, LookAheadWindow, MAX_LOOK_AHEAD_BUDGET,
+    MAX_LOOK_AHEAD_FRAMES, MIN_LOOK_AHEAD_BUDGET, STANDARD_LOOK_AHEAD_BUDGET, StabilizationLatencyBudgets,
+    StabilizationLatencyBudgetsSpec, look_ahead_frames,
+};
+pub use ois::{OisHybridModel, OisLensState};
+pub use orientation::{LiveOrientation, OrientationUpdate, UP_TRANSITION_DURATION, UpDirection};
 pub use rotation::{Mat3, UnitQuat, Vec3};
 pub use stabilizer::{
     FrameStabilizationInput, StabilizationDegradedReason, StabilizedFrame, StabilizerOutput, VideoStabilizer,
 };
 pub use trajectory::{LookAheadPlanner, PlannedFramePose};
-pub use warp_grid::{FrameRollingShutterLut, WarpBuildParams, WarpGrid, build_warp_grid};
+pub use warp_grid::{FrameRollingShutterLut, RollingShutterLensModel, WarpBuildParams, WarpGrid, build_warp_grid};

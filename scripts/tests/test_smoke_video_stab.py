@@ -26,11 +26,11 @@ def _clean_report() -> dict:
             "validation_errors": 0,
             "validation_warnings": 0,
             "clips_summary": [
-                "off_4k60:off:flush=0:deg=0:4000000",
-                "action_4k60_ois_on:action:flush=5:deg=0:4100000",
-                "action_4k60_ois_off:action:flush=5:deg=0:4100000",
-                "horizon_4k60:horizon:flush=5:deg=0:4200000",
-                "horizon360_1080p60:horizon:flush=5:deg=0:2200000",
+                "off_4k60:off:tail_timeout=0:deg=0:4000000",
+                "action_4k60_ois_on:action:tail_timeout=0:deg=0:4100000",
+                "action_4k60_ois_off:action:tail_timeout=0:deg=0:4100000",
+                "horizon_4k60:horizon:tail_timeout=0:deg=0:4200000",
+                "horizon360_1080p60:horizon:tail_timeout=0:deg=0:2200000",
             ],
             "violations": [],
         },
@@ -43,17 +43,17 @@ class VideoStabSmokeTests(unittest.TestCase):
         self.assertEqual(smoke_checks_video_stab.check_video_stab(result), [])
         notes = smoke_checks_video_stab.video_stab_notes(result)
         self.assertIn("clips=5/5", notes[0])
-        self.assertIn("action_4k60_ois_on:5(deg=0)", notes[0])
+        self.assertIn("action_4k60_ois_on:0(deg=0)", notes[0])
 
-    def test_rejects_leaked_leases_cpu_copies_degraded_and_missing_flush(self) -> None:
+    def test_rejects_leaked_leases_cpu_copies_degraded_and_stop_tail_timeout(self) -> None:
         result = _clean_report()
         result["report"]["leaked_leases"] = 2
         result["report"]["cpu_video_frame_copies"] = 1
-        result["report"]["clips_summary"][1] = "action_4k60_ois_on:action:flush=0:deg=40:4100000"
+        result["report"]["clips_summary"][1] = "action_4k60_ois_on:action:tail_timeout=1:deg=40:4100000"
         problems = smoke_checks_video_stab.check_video_stab(result)
         self.assertTrue(any("leaked_leases" in p for p in problems))
         self.assertTrue(any("cpu_video_frame_copies" in p for p in problems))
-        self.assertTrue(any("stabilizer_flushed_frames" in p for p in problems))
+        self.assertTrue(any("stop_tail_timeouts" in p for p in problems))
         self.assertTrue(any("stabilizer_degraded_frames" in p for p in problems))
 
 

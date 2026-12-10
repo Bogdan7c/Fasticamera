@@ -29,6 +29,7 @@ use super::text_runs::TextRuns;
 use super::{Ctx, Outputs};
 use crate::action::ScreenAction;
 use crate::look_view::ProblemKind;
+use crate::video::VideoAlert;
 
 /// Ключ подписи плашки (единственный текст этого виджета; сама строка хранится рядом).
 const PROBLEM_LABEL: LabelId = LabelId(0);
@@ -48,6 +49,29 @@ pub(crate) fn problem_text(kind: &ProblemKind) -> &'static str {
         ProblemKind::Look(LookProblemKind::PresetsReset) => "PRESETS RESET",
         ProblemKind::InvalidPresetName(_) => "INVALID NAME",
         ProblemKind::KeyboardUnavailable => "KEYBOARD UNAVAILABLE",
+        ProblemKind::Video(alert) => video_alert_text(*alert),
+    }
+}
+
+/// Текст баннера видео по причине: «нет USB», «нет места», «нет папки», «сбой кодера» — разные слова, чтобы
+/// пользователь знал, что чинить. Перечислены все причины.
+pub(crate) const fn video_alert_text(alert: VideoAlert) -> &'static str {
+    match alert {
+        VideoAlert::UsbStorageMissing => "USB DRIVE MISSING",
+        VideoAlert::FolderUnavailable => "FOLDER UNAVAILABLE",
+        VideoAlert::StorageFull => "STORAGE FULL",
+        VideoAlert::StorageChecking => "CHECKING STORAGE",
+        VideoAlert::StorageCheckFailed => "STORAGE CHECK FAILED",
+        VideoAlert::RecordingFailed => "RECORDING FAILED",
+        VideoAlert::RecorderUnavailable => "VIDEO UNAVAILABLE",
+        VideoAlert::RecorderBusy => "SAVING PREVIOUS CLIP",
+        VideoAlert::AppInBackground => "APP IN BACKGROUND",
+        VideoAlert::StoppedUsbDisconnected => "STOPPED: USB REMOVED",
+        VideoAlert::StoppedStorageFull => "STOPPED: STORAGE FULL",
+        VideoAlert::StoppedThermal => "STOPPED: TOO HOT",
+        VideoAlert::StoppedAppBackground => "STOPPED: APP IN BACKGROUND",
+        VideoAlert::StoppedByError => "STOPPED: RECORDING ERROR",
+        VideoAlert::RecordingLost => "CLIP NOT SAVED",
     }
 }
 

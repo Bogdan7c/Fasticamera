@@ -84,6 +84,38 @@ impl CameraPipelines {
         Some((self.isp.image()?.sampled_view(), self.live_window()?))
     }
 
+    /// Живое изображение для КАДРА ФАЙЛА размера `file_extent`: то же, что [`Self::live_video_source`], но окно
+    /// подрезано по центру под пропорции файла. Когда цепочка выдаёт кадр файла целиком, пропорции равны и подрезка
+    /// ничего не меняет; когда цепочка выдаёт кадр фото (QuickTake из `PHOTO`), кодер читает ровно окно `16:9`,
+    /// которое экран показывает рамкой (одна формула — `video_contract::file_window_in_photo_frame`).
+    pub(in crate::vulkan_backend::camera) fn live_file_frame_source(
+        &self,
+        file_extent: ash::vk::Extent2D,
+    ) -> Option<(gpu_vulkan::storage_image::SampledImageView, SourceWindow)> {
+        let (source, window) = self.live_video_source()?;
+        Some((
+            source,
+            window.crop_to_aspect_fill(file_extent.width, file_extent.height),
+        ))
+    }
+
+    /// Размер выхода единой видеоцепочки (`None` — цепочки нет, например отладочный путь 06a).
+    pub(in crate::vulkan_backend::camera) fn video_output_extent(&self) -> Option<ash::vk::Extent2D> {
+        self.video_chain.output_extent()
+    }
+
+    /// Записывает копию текущего выхода единой видеоцепочки в `destination` (см. `VideoChain::record_output_copy_to`).
+    pub(in crate::vulkan_backend::camera) fn record_video_output_copy_to(
+        &mut self,
+        command_buffer: ash::vk::CommandBuffer,
+        destination: &gpu_vulkan::storage_image::StorageImage,
+        destination_previous: gpu_vulkan::storage_image::StorageImagePreviousUse,
+        destination_reader: gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage,
+    ) -> Result<(), gpu_vulkan::error::GpuError> {
+        self.video_chain
+            .record_output_copy_to(command_buffer, destination, destination_previous, destination_reader)
+    }
+
     /// Слой основной камеры для двухслойной композиции `Dual-Cam` на экран (`VideoFastIsp`, `ViewfinderIsp`
     /// либо удержанный последний кадр при холодном переключении линз).
     pub(in crate::vulkan_backend::camera) fn primary_display_source(
@@ -94,8 +126,10 @@ impl CameraPipelines {
             let window = held.image.content_window().with_mirror(mirror_of(held.meta.mirror));
             return Some((held.image.sampled_view(), window));
         }
-        if let Some(video_source) = self.video_chain.live_display_source() {
-            return Some(video_source);
+        if let Some((view, window)) = self.video_chain.live_display_source() {
+            // Слой двухслойной композиции поворот показа не несёт (компоновщик PiP его отвергает): снимаем здесь, пропуск
+            // `Dual-Cam` считает `compose_windowed` (см. `display_roll`).
+            return Some((view, window.without_display_roll()));
         }
         Some((self.isp.image()?.sampled_view(), self.live_window()?))
     }

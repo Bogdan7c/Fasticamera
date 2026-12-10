@@ -88,69 +88,73 @@ fn front_camera_limits_50_and_60_fps_to_30_while_keeping_24_and_30() {
 }
 
 #[test]
-fn dual_cam_allows_4k30_and_1080p60_and_clamps_4k60_with_front_locked_to_30_fps_2304x1728() {
+fn dual_cam_records_only_24_or_30_fps_at_every_resolution_with_front_paired_at_capture_fps() {
+    // Решение владельца 09.12.2026: Dual-Cam пишет только 24/30 fps при любом разрешении, обе камеры на одной частоте.
     let limits = VideoDeviceLimits::oneplus_cph2447();
+    let resolutions = [VideoResolution::P720, VideoResolution::P1080, VideoResolution::Uhd4K];
 
-    // 1080p60 и 720p60 в Dual-Cam идут на 60 fps без ограничений.
-    for resolution in [VideoResolution::P1080, VideoResolution::P720] {
-        let resolved_60 = resolve_video_profile(
-            &VideoProfileRequest {
-                camera: VideoCameraRole::DualCamRearPlusFront,
-                resolution,
-                fps: VideoFps::Fps60,
-                ..default_request()
-            },
-            &limits,
-        );
-        assert_eq!(resolved_60.dual_cam, DualCamToggle::On);
-        assert_eq!(resolved_60.capture_fps, VideoFps::Fps60);
-        assert_eq!(resolved_60.output_fps, VideoFps::Fps60);
-        assert_eq!(resolved_60.front_pip_fps, Some(VideoFps::Fps30));
-        assert_eq!(resolved_60.front_pip_dimensions, Some((2304, 1728)));
-        assert!(resolved_60.adjustments.is_empty(), "{resolution:?}");
+    for resolution in resolutions {
+        // 50 / 60 / 120 честно ограничиваются до 30 с корректировкой для плашки.
+        for requested in [VideoFps::Fps50, VideoFps::Fps60, VideoFps::Fps120] {
+            let resolved = resolve_video_profile(
+                &VideoProfileRequest {
+                    camera: VideoCameraRole::DualCamRearPlusFront,
+                    resolution,
+                    fps: requested,
+                    ..default_request()
+                },
+                &limits,
+            );
+            assert_eq!(resolved.dual_cam, DualCamToggle::On);
+            assert_eq!(resolved.capture_fps, VideoFps::Fps30, "{resolution:?} {requested:?}");
+            assert_eq!(resolved.output_fps, VideoFps::Fps30, "{resolution:?} {requested:?}");
+            assert_eq!(resolved.front_pip_fps, Some(VideoFps::Fps30));
+            assert_eq!(resolved.front_pip_dimensions, Some((2304, 1728)));
+            assert_eq!(
+                resolved.adjustments,
+                vec![ProfileAdjustment::FpsLimitedByCamera {
+                    requested,
+                    effective: VideoFps::Fps30,
+                }],
+                "{resolution:?} {requested:?}"
+            );
+        }
+
+        // 24 и 30 проходят без отката, фронталка пишет на той же частоте.
+        for fps in [VideoFps::Fps24, VideoFps::Fps30] {
+            let resolved = resolve_video_profile(
+                &VideoProfileRequest {
+                    camera: VideoCameraRole::DualCamRearPlusFront,
+                    resolution,
+                    fps,
+                    ..default_request()
+                },
+                &limits,
+            );
+            assert_eq!(resolved.dual_cam, DualCamToggle::On);
+            assert_eq!(resolved.capture_fps, fps, "{resolution:?}");
+            assert_eq!(resolved.output_fps, fps, "{resolution:?}");
+            assert_eq!(resolved.front_pip_fps, Some(fps), "{resolution:?}");
+            assert_eq!(resolved.front_pip_dimensions, Some((2304, 1728)));
+            assert!(resolved.adjustments.is_empty(), "{resolution:?} {fps:?}");
+        }
     }
+}
 
-    // 4K24 и 4K30 в Dual-Cam проходят без отката.
-    for fps in [VideoFps::Fps24, VideoFps::Fps30] {
-        let resolved_4k = resolve_video_profile(
-            &VideoProfileRequest {
-                camera: VideoCameraRole::DualCamRearPlusFront,
-                resolution: VideoResolution::Uhd4K,
-                fps,
-                ..default_request()
-            },
-            &limits,
-        );
-        assert_eq!(resolved_4k.dual_cam, DualCamToggle::On);
-        assert_eq!(resolved_4k.capture_fps, fps);
-        assert_eq!(resolved_4k.output_fps, fps);
-        assert_eq!(resolved_4k.front_pip_fps, Some(VideoFps::Fps30));
-        assert!(resolved_4k.adjustments.is_empty(), "{fps:?}");
-    }
-
-    // 4K50 / 4K60 / 4K120 в Dual-Cam честно ограничиваются до 4K30 (как на iPhone), чтобы работал полный шумодав.
-    for requested in [VideoFps::Fps50, VideoFps::Fps60, VideoFps::Fps120] {
+#[test]
+fn single_camera_profiles_have_no_front_pip() {
+    let limits = VideoDeviceLimits::oneplus_cph2447();
+    for camera in [VideoCameraRole::MainRear, VideoCameraRole::Front] {
         let resolved = resolve_video_profile(
             &VideoProfileRequest {
-                camera: VideoCameraRole::DualCamRearPlusFront,
-                resolution: VideoResolution::Uhd4K,
-                fps: requested,
+                camera,
                 ..default_request()
             },
             &limits,
         );
-        assert_eq!(resolved.dual_cam, DualCamToggle::On);
-        assert_eq!(resolved.capture_fps, VideoFps::Fps30);
-        assert_eq!(resolved.output_fps, VideoFps::Fps30);
-        assert_eq!(resolved.front_pip_fps, Some(VideoFps::Fps30));
-        assert_eq!(
-            resolved.adjustments,
-            vec![ProfileAdjustment::FpsLimitedByCamera {
-                requested,
-                effective: VideoFps::Fps30,
-            }],
-            "{requested:?}"
-        );
+        assert_eq!(resolved.dual_cam, DualCamToggle::Off);
+        assert_eq!(resolved.front_pip_fps, None);
+        assert_eq!(resolved.front_pip_dimensions, None);
     }
 }
 

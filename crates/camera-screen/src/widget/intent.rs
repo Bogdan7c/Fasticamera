@@ -106,7 +106,9 @@ pub enum ButtonId {
         row: u8,
         col: u8,
     },
-    /// Значок статуса справа в верхней панели видео (`Torch / Dual-Cam / EV`).
+    /// Кнопка-переключатель `Dual-Cam` рядом с плашкой формата видео.
+    VideoDualCam,
+    /// Значок статуса справа в верхней панели видео (`Torch / EV`).
     VideoStatusBadge(u8),
     /// Боковая кнопка `Pause / Resume` слева от затвора во время записи.
     VideoPauseResume,
@@ -193,6 +195,8 @@ pub enum ScreenGesture {
     SectionManualExposureCapsuleLongPress,
     /// Вертикальная прокрутка страницы настроек.
     SettingsListPan,
+    /// Горизонтальное перетаскивание ползунка внутри строки настроек.
+    SettingsSliderPan,
     /// Двойной тап по карточке `Dual-Cam` PiP: обмен камер местами.
     PipDoubleTap,
     /// Поглотитель одиночного и долгого тапа на карточке `Dual-Cam` PiP.

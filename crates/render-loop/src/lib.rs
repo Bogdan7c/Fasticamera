@@ -9,6 +9,7 @@
 
 pub mod backend;
 pub mod camera_diagnostics;
+pub mod camera_import_sizing;
 pub mod config;
 pub mod mailbox;
 pub mod pacing;

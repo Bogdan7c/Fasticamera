@@ -60,7 +60,7 @@ pub fn observe_stream(creation: &RawStreamCreation, probe: CpuAccessProbe) -> Ra
         creation.effective_config.clone(),
     )
     .with_pacing_control(Arc::new(creation.stream.clone()))
-    .with_look_ahead_control(Arc::new(creation.stream.clone()))
+    .with_video_pool_demand_control(Arc::new(creation.stream.clone()))
 }
 
 #[cfg(test)]

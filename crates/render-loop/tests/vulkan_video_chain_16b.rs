@@ -13,6 +13,7 @@
 )]
 
 mod support;
+mod video_path_rig;
 mod viewfinder_rig;
 mod vulkan_support;
 
@@ -33,13 +34,16 @@ use render_loop::config::{
     ViewfinderToneConfig, WhiteBalanceConfig,
 };
 use render_loop::viewfinder::{
-    ActiveWarpGridSlot, VideoDenoiseProfile, VideoProbeAttachRequest, VideoProbeChainMode, VideoProbeColorMode,
-    VideoProbeCommand, VideoProbeCommandOutcome, VideoProbeTargetExtent, VideoStabilizationAttachConfig,
-    ViewfinderCommand, ViewfinderCommandOutcome, ViewfinderMosaicPath, ViewfinderPreviewScale,
+    ActiveWarpGridSlot, RecordBoundary, StabilizationMarginCells, StabilizationRequest, VideoDenoiseProfile,
+    VideoPathPhase, VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand, VideoProbeCommandOutcome,
+    VideoProbeTargetExtent, VideoStabilizationAttachConfig, ViewfinderCommand, ViewfinderCommandOutcome,
+    ViewfinderMosaicPath, ViewfinderPreviewScale,
 };
 use render_loop::vulkan_backend::{CameraFrameImporter, CameraImportError, SubmissionSerial, VulkanDisplayBackend};
 use shell_contract::surface::SurfaceSize;
 use support::{Journal, fake_surface};
+use video_contract::VideoFps;
+use video_path_rig::{START_AT_ANY_FRAME, arm, arm_spec, attach_encoder_command, stop_and_disarm};
 use viewfinder_rig::{
     BLACK_LEVEL, CellValues, GRAY_TS, MANUAL_KELVIN, Returned, bggr_sample, offer, stream_passport, timing,
 };
@@ -330,15 +334,17 @@ fn unified_video_chain_single_pass_feeds_encoder_and_matches_upright_viewfinder_
     else {
         return;
     };
-    let attach = backend.apply_video_probe_command(VideoProbeCommand::Attach(VideoProbeAttachRequest {
-        surface: fake_surface(&journal, 2),
-        extent: VIDEO_EXTENT,
-        color_mode: VideoProbeColorMode::Sdr8,
-        fps: 60,
-        chain_mode: VideoProbeChainMode::UnifiedVideoIsp,
-        stab_margin_cells: (4, 2),
-        stabilization: None,
-    }));
+    let spec = render_loop::viewfinder::VideoArmSpec {
+        stab_margin_cells: StabilizationMarginCells { width: 4, height: 2 },
+        ..arm_spec(
+            VIDEO_EXTENT,
+            VideoProbeColorMode::Sdr8,
+            VideoFps::Fps60,
+            VideoProbeChainMode::UnifiedVideoIsp,
+        )
+    };
+    arm(&mut backend, spec);
+    let attach = attach_encoder_command(&mut backend, &journal, 2, &spec, START_AT_ANY_FRAME);
     assert_eq!(attach, VideoProbeCommandOutcome::Applied);
 
     let mut fi = 0;
@@ -408,11 +414,8 @@ fn unified_video_chain_single_pass_feeds_encoder_and_matches_upright_viewfinder_
         assert_eq!(dom_a, dom_e, "угол {name}: display={actual:?}, viewfinder={expected:?}");
     }
 
-    // `Detach` освобождает `VideoOutputImage` и возвращает кадры на `ViewfinderIsp`.
-    assert_eq!(
-        backend.apply_video_probe_command(VideoProbeCommand::Detach),
-        VideoProbeCommandOutcome::Applied
-    );
+    // Стоп + снятие взвода освобождают `VideoOutputImage` и возвращают кадры на `ViewfinderIsp`.
+    stop_and_disarm(&mut backend, START_AT_ANY_FRAME);
     assert!(backend.read_video_output_image().expect("read").is_none());
     drive_frames(&mut backend, &stream, epoch, &ret, &mut fi, &mut seq, 2);
     assert!(backend.read_viewfinder_image().expect("vf").is_some());
@@ -441,7 +444,7 @@ fn unified_video_chain_supports_profiles_live_strength_legacy_tone_and_off_fallb
                 width: 3840,
                 height: 2160,
             },
-            60,
+            VideoFps::Fps60,
             VideoDenoiseProfile::Video4k60,
         ),
         (
@@ -449,7 +452,7 @@ fn unified_video_chain_supports_profiles_live_strength_legacy_tone_and_off_fallb
                 width: 3840,
                 height: 2160,
             },
-            30,
+            VideoFps::Fps30,
             VideoDenoiseProfile::Video4k30,
         ),
         (
@@ -457,39 +460,34 @@ fn unified_video_chain_supports_profiles_live_strength_legacy_tone_and_off_fallb
                 width: 1920,
                 height: 1080,
             },
-            60,
+            VideoFps::Fps60,
             VideoDenoiseProfile::Video1080p,
         ),
     ] {
-        let out = backend.apply_video_probe_command(VideoProbeCommand::Attach(VideoProbeAttachRequest {
-            surface: fake_surface(&journal, 10),
+        let spec = arm_spec(
             extent,
-            color_mode: VideoProbeColorMode::Sdr8,
+            VideoProbeColorMode::Sdr8,
             fps,
-            chain_mode: VideoProbeChainMode::UnifiedVideoIsp,
-            stab_margin_cells: (0, 0),
-            stabilization: None,
-        }));
+            VideoProbeChainMode::UnifiedVideoIsp,
+        );
+        arm(&mut backend, spec);
+        let out = attach_encoder_command(&mut backend, &journal, 10, &spec, START_AT_ANY_FRAME);
         assert_eq!(out, VideoProbeCommandOutcome::Applied);
         let vp = backend.diagnostics().viewfinder.expect("diag").video_probe;
         assert_eq!(vp.video_denoise_profile, Some(expected_profile));
-        assert_eq!(
-            backend.apply_video_probe_command(VideoProbeCommand::Detach),
-            VideoProbeCommandOutcome::Applied
-        );
+        stop_and_disarm(&mut backend, START_AT_ANY_FRAME);
     }
 
     // Боевой прогон `Legacy` тона + активный шумодав + смена DenoiseStrength + переключение на Off (FrontPass → VideoFastIsp).
+    let spec = arm_spec(
+        VIDEO_EXTENT,
+        VideoProbeColorMode::Sdr8,
+        VideoFps::Fps30,
+        VideoProbeChainMode::UnifiedVideoIsp,
+    );
+    arm(&mut backend, spec);
     assert_eq!(
-        backend.apply_video_probe_command(VideoProbeCommand::Attach(VideoProbeAttachRequest {
-            surface: fake_surface(&journal, 11),
-            extent: VIDEO_EXTENT,
-            color_mode: VideoProbeColorMode::Sdr8,
-            fps: 30,
-            chain_mode: VideoProbeChainMode::UnifiedVideoIsp,
-            stab_margin_cells: (0, 0),
-            stabilization: None,
-        })),
+        attach_encoder_command(&mut backend, &journal, 11, &spec, START_AT_ANY_FRAME),
         VideoProbeCommandOutcome::Applied
     );
 
@@ -513,17 +511,14 @@ fn unified_video_chain_supports_profiles_live_strength_legacy_tone_and_off_fallb
     assert!(backend.read_video_output_image().expect("read").is_some());
     assert!(backend.read_viewfinder_image().expect("read").is_none());
 
-    assert_eq!(
-        backend.apply_video_probe_command(VideoProbeCommand::Detach),
-        VideoProbeCommandOutcome::Applied
-    );
+    stop_and_disarm(&mut backend, START_AT_ANY_FRAME);
     stream.producer().end_stream(epoch);
     assert!(backend.detach().is_some());
     assert_no_validation_errors(backend.context());
 }
 
 #[test]
-fn stabilized_video_chain_buffers_look_ahead_warps_and_flushes_on_detach() {
+fn stabilized_video_chain_buffers_look_ahead_warps_and_writes_natural_tail_on_stop() {
     use video_contract::{HorizonBehavior, StabilizationMode};
     use video_stabilization::{HorizonLevelingCropPolicy, OisCompensationMode};
 
@@ -558,23 +553,26 @@ fn stabilized_video_chain_buffers_look_ahead_warps_and_flushes_on_detach() {
     let epoch = stream.producer().begin_stream(passport).epoch;
     let ret = Arc::new(Returned::default());
 
+    let spec = render_loop::viewfinder::VideoArmSpec {
+        stab_margin_cells: StabilizationMarginCells { width: 4, height: 2 },
+        stabilization: StabilizationRequest::Active(VideoStabilizationAttachConfig {
+            mode: StabilizationMode::Action,
+            look_ahead_frames: 5,
+            horizon_behavior: HorizonBehavior::Disabled,
+            ois_mode: OisCompensationMode::PureGyro,
+            horizon_crop_policy: HorizonLevelingCropPolicy::NoUpscale,
+            ..Default::default()
+        }),
+        ..arm_spec(
+            VIDEO_EXTENT,
+            VideoProbeColorMode::Sdr8,
+            VideoFps::Fps60,
+            VideoProbeChainMode::UnifiedVideoIsp,
+        )
+    };
+    arm(&mut backend, spec);
     assert_eq!(
-        backend.apply_video_probe_command(VideoProbeCommand::Attach(VideoProbeAttachRequest {
-            surface: fake_surface(&journal, 31),
-            extent: VIDEO_EXTENT,
-            color_mode: VideoProbeColorMode::Sdr8,
-            fps: 60,
-            chain_mode: VideoProbeChainMode::UnifiedVideoIsp,
-            stab_margin_cells: (4, 2),
-            stabilization: Some(VideoStabilizationAttachConfig {
-                mode: StabilizationMode::Action,
-                look_ahead_frames: 5,
-                horizon_behavior: HorizonBehavior::Disabled,
-                ois_mode: OisCompensationMode::PureGyro,
-                horizon_crop_policy: HorizonLevelingCropPolicy::NoUpscale,
-                ..Default::default()
-            }),
-        })),
+        attach_encoder_command(&mut backend, &journal, 31, &spec, START_AT_ANY_FRAME),
         VideoProbeCommandOutcome::Applied
     );
 
@@ -600,19 +598,99 @@ fn stabilized_video_chain_buffers_look_ahead_warps_and_flushes_on_detach() {
     assert_eq!(pre_detach_vp.stabilizer_buffered_frames, 5);
     assert!(active_warp_slot.snapshot().is_some());
 
-    // Detach обязан доиграть все 5 хвостовых кадров и вернуть все 8 лизингов с 0 утечек.
+    // Стоп с границей на последнем снятом кадре (8): хвост look-ahead дописывают СЛЕДУЮЩИЕ кадры камеры
+    // (без принудительного `flush`) — после 5 новых кадров записан кадр границы, кодер отключается сам.
+    let ends_at = RecordBoundary::from_nanos(GRAY_TS + 16_666_667 * 8);
     assert_eq!(
-        backend.apply_video_probe_command(VideoProbeCommand::Detach),
+        backend.apply_video_probe_command(VideoProbeCommand::DetachEncoder { ends_at }),
         VideoProbeCommandOutcome::Applied
     );
+    drive_frames(&mut backend, &stream, epoch, &ret, &mut fi, &mut seq, 5);
     let after_vp = backend.diagnostics().viewfinder.expect("diag").video_probe;
-    assert_eq!(after_vp.stabilizer_flushed_frames, 5);
-    assert_eq!(after_vp.frames_composed, 8);
+    assert_eq!(after_vp.frames_composed, 8, "хвост 4..8 записан до кадра границы");
+    let last = after_vp.submitted_stamps.last().expect("stamp");
+    assert_eq!(
+        last.sensor_timestamp_ns,
+        ends_at.as_nanos(),
+        "последний кадр файла — кадр границы"
+    );
+    assert!(!after_vp.active, "кодер отключился после кадра границы");
+    assert_eq!(after_vp.phase, VideoPathPhase::Armed, "превью видео живёт после стопа");
+    assert_eq!(after_vp.stop_tail_timeouts, 0);
     assert_eq!(after_vp.cpu_video_frame_copies, 0);
+
+    // Снятие взвода возвращает окно look-ahead (кадры 9..13) камере нетронутым.
+    video_path_rig::disarm_and_settle(&mut backend);
     assert!(active_warp_slot.snapshot().is_none());
 
     stream.producer().end_stream(epoch);
     assert!(backend.detach().is_some());
-    assert_eq!(ret.0.lock().expect("lock").len(), 8, "все 8 лизингов возвращены камере");
+    assert_eq!(
+        ret.0.lock().expect("lock").len(),
+        13,
+        "все 13 лизингов возвращены камере"
+    );
+    assert_no_validation_errors(backend.context());
+}
+
+/// Нажатие записи не даёт скачка: взведённая цепочка уже считает картинку файла, подключение кодера не
+/// меняет ни выход видео-ISP, ни его геометрию (асимметричный сюжет ловит сдвиг и поворот).
+#[test]
+fn record_press_keeps_unified_output_image_identical_on_asymmetric_scene() {
+    let cfg = render_config(ViewfinderMosaicPath::CleanedMosaic, ViewfinderToneConfig::default());
+    let Some((mut backend, stream, epoch, ret, journal)) = start_quadrant_backend(&cfg, SensorOrientation::Degrees90)
+    else {
+        return;
+    };
+    let spec = arm_spec(
+        VIDEO_EXTENT,
+        VideoProbeColorMode::Sdr8,
+        VideoFps::Fps60,
+        VideoProbeChainMode::UnifiedVideoIsp,
+    );
+    arm(&mut backend, spec);
+    let mut fi = 0;
+    let mut seq = 1;
+    drive_frames(&mut backend, &stream, epoch, &ret, &mut fi, &mut seq, 3);
+    let before = backend.read_video_output_image().expect("read").expect("armed output");
+    let corner = |img: &render_loop::vulkan_backend::ViewfinderReadback, x: u32, y: u32| {
+        mean_region(&img.pixels, img.width, x, y, 8, 8)
+    };
+    let before_tl = corner(&before, 4, 4);
+    let before_br = corner(&before, before.width - 12, before.height - 12);
+    assert!(
+        before_tl.iter().zip(&before_br).any(|(tl, br)| (tl - br).abs() > 0.1),
+        "сюжет асимметричный: {before_tl:?} vs {before_br:?}"
+    );
+
+    assert_eq!(
+        attach_encoder_command(&mut backend, &journal, 40, &spec, START_AT_ANY_FRAME),
+        VideoProbeCommandOutcome::Applied
+    );
+    drive_frames(&mut backend, &stream, epoch, &ret, &mut fi, &mut seq, 3);
+    let after = backend
+        .read_video_output_image()
+        .expect("read")
+        .expect("recording output");
+    assert_eq!((before.width, before.height), (after.width, after.height));
+    for (label, x, y) in [
+        ("TL", 4, 4),
+        ("TR", before.width - 12, 4),
+        ("BL", 4, before.height - 12),
+        ("BR", before.width - 12, before.height - 12),
+    ] {
+        let was = corner(&before, x, y);
+        let now = corner(&after, x, y);
+        assert!(
+            was.iter().zip(&now).all(|(a, b)| (a - b).abs() < 1e-3),
+            "{label}: картинка файла не сдвинулась при нажатии записи: {was:?} -> {now:?}"
+        );
+    }
+    let vp = backend.diagnostics().viewfinder.expect("diag").video_probe;
+    assert_eq!(vp.frames_composed, 3, "кодер получил кадры после нажатия");
+
+    stop_and_disarm(&mut backend, START_AT_ANY_FRAME);
+    stream.producer().end_stream(epoch);
+    assert!(backend.detach().is_some());
     assert_no_validation_errors(backend.context());
 }

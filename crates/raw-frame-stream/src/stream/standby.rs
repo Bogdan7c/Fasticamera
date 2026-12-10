@@ -27,6 +27,7 @@ use super::state::{BufferedResult, HubState};
 use super::viewfinder_cell::PrimingAfterFlush;
 use super::{StreamEpoch, StreamStart};
 use crate::counters::StreamAccounting;
+use crate::pool::ReaderPool;
 use crate::producer_frame::ProducerFrame;
 
 /// Итог [`RawFrameProducer::begin_standby_stream`](super::RawFrameProducer::begin_standby_stream).
@@ -60,6 +61,8 @@ struct StandbyEpoch {
     passport: Arc<StreamPassport>,
     /// Ёмкость кольца, посчитанная для этого паспорта при старте тёплой.
     ring_capacity: usize,
+    /// Пул reader-а тёплой эпохи (после обмена уходит в лизинги показываемой).
+    reader_pool: ReaderPool,
     /// Результаты, пришедшие раньше обмена (старейший спереди); метка сенсора есть всегда.
     recent_results: VecDeque<BufferedResult>,
 }
@@ -90,18 +93,17 @@ impl HubState {
         }
         let epoch = self.allocate_epoch();
         let ring_capacity = self.ring_capacity_for(&passport);
+        // План полный, как у показываемого потока: после обмена этот reader станет основным.
+        let pool = self.pool_plan_for(ring_capacity);
         self.standby.entries.push(StandbyEpoch {
             epoch,
             passport,
             ring_capacity,
+            reader_pool: ReaderPool::of_plan(epoch, &pool),
             recent_results: VecDeque::new(),
         });
         StreamAccounting::bump(&self.accounting.standby_streams_begun);
-        StandbyBegin::Started(StreamStart {
-            epoch,
-            // План полный, как у показываемого потока: после обмена этот reader станет основным.
-            pool: self.pool_plan_for(ring_capacity),
-        })
+        StandbyBegin::Started(StreamStart { epoch, pool })
     }
 
     /// Закрывает тёплую эпоху: её накопленные результаты так и не найдут кадров. Чужая — no-op.
@@ -182,6 +184,7 @@ impl HubState {
         self.active = true;
         self.ring_capacity = promoted.ring_capacity;
         self.passport = Some(promoted.passport);
+        self.reader_pool = Some(promoted.reader_pool);
         StreamAccounting::bump(&self.accounting.standby_promotions);
         StandbyPromotion::Promoted {
             shown: promoted.epoch,
@@ -208,10 +211,12 @@ impl HubState {
             u64::try_from(held_frames).unwrap_or(u64::MAX),
         );
         let passport = self.passport.clone()?;
+        let reader_pool = self.reader_pool?;
         self.standby.entries.push(StandbyEpoch {
             epoch: self.epoch,
             passport,
             ring_capacity: self.ring_capacity,
+            reader_pool,
             recent_results: VecDeque::new(),
         });
         Some(self.epoch)

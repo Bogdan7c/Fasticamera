@@ -21,7 +21,7 @@ use super::{StreamEpoch, StreamStart};
 use crate::config::RawFrameStreamConfig;
 use crate::counters::{CameraLossBeforeFrame, StreamAccounting};
 use crate::lease::RawFrameLease;
-use crate::pool::PoolPlan;
+use crate::pool::{PoolPlan, ReaderPool};
 use crate::producer_frame::ProducerFrame;
 
 /// Кадр, ждущий результат с той же меткой.
@@ -53,6 +53,8 @@ pub(super) struct HubState {
     /// Между `begin_stream` и `end_stream`. До первого начала и после конца — false.
     pub(super) active: bool,
     pub(super) passport: Option<Arc<StreamPassport>>,
+    /// Пул reader-а показываемой эпохи: уходит в каждый лизинг (`RawFrameLease::reader_pool`).
+    pub(super) reader_pool: Option<ReaderPool>,
     /// Счётчик последовательности на всю жизнь хаба (не обнуляется при смене эпохи):
     /// номера кадров разных эпох не пересекаются, по ним видно порядок и пропуски.
     pub(super) next_sequence: u64,
@@ -92,6 +94,7 @@ impl HubState {
             standby: StandbyEpochs::default(),
             active: false,
             passport: None,
+            reader_pool: None,
             next_sequence: 0,
             pending: VecDeque::new(),
             buffered_results: VecDeque::new(),
@@ -117,9 +120,11 @@ impl HubState {
         self.active = true;
         self.ring_capacity = self.ring_capacity_for(&passport);
         self.passport = Some(passport);
+        let pool = self.pool_plan_for(self.ring_capacity);
+        self.reader_pool = Some(ReaderPool::of_plan(self.epoch, &pool));
         StreamStart {
             epoch: self.epoch,
-            pool: self.pool_plan_for(self.ring_capacity),
+            pool,
         }
     }
 
@@ -170,6 +175,7 @@ impl HubState {
             lossless: u32::try_from(lossless_total).unwrap_or(u32::MAX),
             slack: self.config.pool_slack,
             video_look_ahead: self.config.video_look_ahead_frames,
+            video_in_flight: self.config.video_in_flight_frames,
         }
     }
 

@@ -1,12 +1,13 @@
 //! Сквозные GPU-тесты измерительной пробы видео 06a поверх настоящего `VulkanDisplayBackend`:
 //!
 //! * без подключения пробы видоискатель побитово совпадает с базой и счётчики пробы нулевые;
-//! * при подключении (`VideoProbeCommand::Attach`) на реальном headless swapchain передаётся каждый
-//!   живой кадр ISP с точной меткой `SENSOR_TIMESTAMP` по порядку;
+//! * при взводе (`Arm`) и подключении кодера (`AttachEncoder`) на реальном headless swapchain передаётся каждый
+//!   живой кадр ISP с точной меткой `SENSOR_TIMESTAMP` по порядку (кадр — свой шаг видео);
 //! * обратное давление кодера (`Busy`) учитывается в `drops_encoder_busy` с меткой кадра, не ломая экран;
 //! * отказ кодера посреди потока (`EncoderError`) переводит приёмник в `failed`, оставляет экран живым
 //!   и не приводит к утечке лизингов или ошибкам validation;
-//! * без камеры `Attach` даёт `Unsupported`, а `Detach` без подключения — `NothingToDetach`.
+//! * без камеры команды дают `Unsupported`, а `DetachEncoder` без подключения — `NothingToDetach`;
+//! * пауза — окно меток сенсора: кадры окна не пишутся, метки после возобновления идут без разрыва.
 
 #![cfg(not(target_os = "android"))]
 #![allow(
@@ -16,6 +17,7 @@
 )]
 
 mod support;
+mod video_path_rig;
 mod viewfinder_rig;
 mod vulkan_support;
 
@@ -34,14 +36,17 @@ use gpu_vulkan::video_encoder_target::{
 use render_loop::backend::DisplayBackend;
 use render_loop::config::{DisplayColorConfig, RenderLoopConfig, ViewfinderConfig, WhiteBalanceConfig};
 use render_loop::viewfinder::{
-    VideoProbeAttachRequest, VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand, VideoProbeCommandOutcome,
-    VideoProbeTargetExtent, VideoStillFormat, VideoStillKind, VideoStillRequest,
+    PausedOffset, RecordBoundary, StillResponder, VideoArmSpec, VideoProbeChainMode, VideoProbeColorMode,
+    VideoProbeCommand, VideoProbeCommandOutcome, VideoProbeTargetExtent, VideoStillFormat, VideoStillKind,
+    VideoStillRequest,
 };
-use render_loop::vulkan_backend::VideoProbeSinkBackend;
+use render_loop::vulkan_backend::{VIDEO_ENCODER_LANES, VideoProbeSinkBackend};
 use shell_contract::surface::SurfaceSize;
 use shell_contract::video_probe::VideoProbeDropReason;
 use support::{Journal, fake_surface};
-use viewfinder_rig::{ViewfinderBench, neutral_gray};
+use video_contract::VideoFps;
+use video_path_rig::{START_AT_ANY_FRAME, arm, arm_and_attach_sink, arm_spec, attach_encoder_command, stop_and_disarm};
+use viewfinder_rig::{FRAME_STEP_NANOS, ViewfinderBench, frame_timestamp, neutral_gray};
 use vulkan_support::{assert_no_validation_errors, headless_backend_or_skip};
 
 const ENCODER_EXTENT: VideoProbeTargetExtent = VideoProbeTargetExtent { width: 128, height: 72 };
@@ -99,10 +104,6 @@ impl ControlledHeadlessSink {
 }
 
 impl VideoProbeSinkBackend for ControlledHeadlessSink {
-    fn color_mode(&self) -> VideoProbeColorMode {
-        VideoProbeColorMode::Sdr8
-    }
-
     fn target_extent(&self) -> VideoProbeTargetExtent {
         ENCODER_EXTENT
     }
@@ -180,6 +181,21 @@ impl VideoProbeSinkBackend for ControlledHeadlessSink {
     }
 }
 
+/// Спецификация отладочного пути 06a (видоискатель + растяжение в кодер), 30 к/с.
+fn legacy_spec() -> VideoArmSpec {
+    arm_spec(
+        ENCODER_EXTENT,
+        VideoProbeColorMode::Sdr8,
+        VideoFps::Fps30,
+        VideoProbeChainMode::LegacyViewfinderUpscale,
+    )
+}
+
+/// Граница стопа: кадр `index` стенда уже записан — хвост в файле, кодер отключается сразу.
+fn stop_after_frame(index: usize) -> RecordBoundary {
+    RecordBoundary::from_nanos(frame_timestamp(index))
+}
+
 fn bench_config() -> RenderLoopConfig {
     let white = WhiteBalanceConfig {
         max_hidden_frames: 0,
@@ -202,36 +218,19 @@ fn video_probe_delivers_exact_sensor_timestamps_and_detaches_cleanly() {
         return;
     };
     let journal = Arc::new(Journal::default());
-    let attach = bench
-        .backend
-        .apply_video_probe_command(VideoProbeCommand::Attach(VideoProbeAttachRequest {
-            surface: fake_surface(&journal, 2),
-            extent: ENCODER_EXTENT,
-            color_mode: VideoProbeColorMode::Sdr8,
-            fps: 30,
-            chain_mode: VideoProbeChainMode::LegacyViewfinderUpscale,
-            stab_margin_cells: (0, 0),
-            stabilization: None,
-        }));
+    let spec = legacy_spec();
+    arm(&mut bench.backend, spec);
+    let attach = attach_encoder_command(&mut bench.backend, &journal, 2, &spec, START_AT_ANY_FRAME);
     assert_eq!(attach, VideoProbeCommandOutcome::Applied);
 
-    // Повторный Attach обязан отклониться как `AlreadyAttached`, не ломая активную запись.
-    let second = bench
-        .backend
-        .apply_video_probe_command(VideoProbeCommand::Attach(VideoProbeAttachRequest {
-            surface: fake_surface(&journal, 3),
-            extent: ENCODER_EXTENT,
-            color_mode: VideoProbeColorMode::Sdr8,
-            fps: 30,
-            chain_mode: VideoProbeChainMode::LegacyViewfinderUpscale,
-            stab_margin_cells: (0, 0),
-            stabilization: None,
-        }));
+    // Повторное подключение обязано отклониться как `AlreadyAttached`, не ломая активную запись.
+    let second = attach_encoder_command(&mut bench.backend, &journal, 3, &spec, START_AT_ANY_FRAME);
     assert_eq!(second, VideoProbeCommandOutcome::AlreadyAttached);
 
     for _ in 0..6 {
         bench.show_next_frame();
     }
+    bench.flush_encoder_presents();
 
     let diag = bench.backend.diagnostics();
     let probe = &diag.viewfinder.expect("viewfinder diag").video_probe;
@@ -250,19 +249,27 @@ fn video_probe_delivers_exact_sensor_timestamps_and_detaches_cleanly() {
         probe.submitted_stamps
     );
 
-    let detach = bench.backend.apply_video_probe_command(VideoProbeCommand::Detach);
-    assert_eq!(detach, VideoProbeCommandOutcome::Applied);
+    stop_and_disarm(&mut bench.backend, stop_after_frame(5));
     assert_eq!(
-        bench.backend.apply_video_probe_command(VideoProbeCommand::Detach),
+        bench
+            .backend
+            .apply_video_probe_command(VideoProbeCommand::DetachEncoder {
+                ends_at: stop_after_frame(5)
+            }),
         VideoProbeCommandOutcome::NothingToDetach
     );
+    let closed = bench.backend.diagnostics().viewfinder.expect("vf").video_probe;
+    assert!(!closed.active);
+    assert_eq!(closed.encoder_sessions_closed, 1);
     assert!(bench.backend.read_viewfinder_image().expect("read").is_some());
 
     bench.finish();
 }
 
+/// Короткая занятость кодера (картинка освобождается к следующему пробуждению) кадров не стоит: шаг ждёт в очереди,
+/// ISP на кадр, который кодер не примет, не тратится, и кадр уходит в файл с опозданием на пробуждение.
 #[test]
-fn video_probe_counts_busy_drops_while_keeping_screen_live() {
+fn video_probe_short_encoder_busy_delays_frames_without_losing_any() {
     let Some(mut bench) = ViewfinderBench::start(&bench_config(), neutral_gray(), 6) else {
         return;
     };
@@ -275,32 +282,86 @@ fn video_probe_counts_busy_drops_while_keeping_screen_live() {
         AcquireStep::Ready,
         AcquireStep::Ready,
     ];
-    let sink = ControlledHeadlessSink::new(&bench.backend.context().clone(), 3, steps, None, Arc::clone(&log));
-    assert_eq!(
-        bench.backend.install_video_probe_sink_for_test(Box::new(sink)),
-        VideoProbeCommandOutcome::Applied
+    let sink = ControlledHeadlessSink::new(
+        &bench.backend.context().clone(),
+        VIDEO_ENCODER_LANES,
+        steps,
+        None,
+        Arc::clone(&log),
     );
+    arm_and_attach_sink(&mut bench.backend, legacy_spec(), Box::new(sink), START_AT_ANY_FRAME);
 
     for _ in 0..6 {
         bench.show_next_frame();
     }
+    bench.flush_encoder_presents();
 
     let diag = bench.backend.diagnostics();
     let vf = diag.viewfinder.expect("viewfinder diag");
     assert_eq!(vf.counters.frames_processed, 6, "экран обработал все 6 кадров");
-    assert_eq!(vf.video_probe.frames_composed, 4);
-    assert_eq!(vf.video_probe.drops_encoder_busy, 2);
-    assert_eq!(vf.video_probe.drop_events.len(), 2);
+    assert_eq!(vf.video_probe.frames_composed, 6, "все кадры дошли до кодера");
+    assert_eq!(
+        vf.video_probe.drops_encoder_busy, 0,
+        "краткая занятость кадров не стоит"
+    );
+    assert!(vf.video_probe.drop_events.is_empty());
+    assert_eq!(
+        vf.video_probe.steps_waited_for_encoder_image, 2,
+        "два шага отложены на пробуждение: кадры ждали в очереди"
+    );
+    stop_and_disarm(&mut bench.backend, stop_after_frame(5));
+    assert!(log.lock().expect("log").detached);
+    bench.finish();
+}
+
+/// Занятость дольше предела ожидания всё же стоит кадра, и потеря считается как `Busy` с меткой кадра.
+#[test]
+fn video_probe_counts_busy_drops_when_the_encoder_stays_busy_past_the_grace() {
+    let Some(mut bench) = ViewfinderBench::start(&bench_config(), neutral_gray(), 6) else {
+        return;
+    };
+    let log = Arc::new(Mutex::new(RecordedProbeEvents::default()));
+    // Второй кадр: ответы на резерв перед шагом, на пробуждение после ожидания и на acquire копии - все `Busy`.
+    let steps = vec![
+        AcquireStep::Ready,
+        AcquireStep::Busy,
+        AcquireStep::Busy,
+        AcquireStep::Busy,
+        AcquireStep::Ready,
+        AcquireStep::Ready,
+    ];
+    let sink = ControlledHeadlessSink::new(
+        &bench.backend.context().clone(),
+        VIDEO_ENCODER_LANES,
+        steps,
+        None,
+        Arc::clone(&log),
+    );
+    arm_and_attach_sink(&mut bench.backend, legacy_spec(), Box::new(sink), START_AT_ANY_FRAME);
+
+    for _ in 0..6 {
+        bench.show_next_frame();
+    }
+    bench.flush_encoder_presents();
+
+    let diag = bench.backend.diagnostics();
+    let vf = diag.viewfinder.expect("viewfinder diag");
+    assert_eq!(vf.counters.frames_processed, 6, "экран обработал все 6 кадров");
+    assert_eq!(vf.video_probe.frames_composed, 5);
+    assert_eq!(vf.video_probe.drops_encoder_busy, 1);
+    assert_eq!(
+        vf.video_probe.drops_camera_lost, 0,
+        "ожидание не переполнило очередь камеры"
+    );
+    assert_eq!(vf.video_probe.steps_waited_for_encoder_image, 1);
+    assert_eq!(vf.video_probe.drop_events.len(), 1);
     assert!(
         vf.video_probe
             .drop_events
             .iter()
             .all(|e| e.reason == VideoProbeDropReason::EncoderBusy && e.sensor_timestamp_ns.is_some())
     );
-    assert_eq!(
-        bench.backend.apply_video_probe_command(VideoProbeCommand::Detach),
-        VideoProbeCommandOutcome::Applied
-    );
+    stop_and_disarm(&mut bench.backend, stop_after_frame(5));
     assert!(log.lock().expect("log").detached);
     bench.finish();
 }
@@ -313,19 +374,17 @@ fn video_probe_mid_stream_failure_isolates_encoder_and_keeps_viewfinder_live() {
     let log = Arc::new(Mutex::new(RecordedProbeEvents::default()));
     let sink = ControlledHeadlessSink::new(
         &bench.backend.context().clone(),
-        3,
+        VIDEO_ENCODER_LANES,
         Vec::new(),
         Some(3),
         Arc::clone(&log),
     );
-    assert_eq!(
-        bench.backend.install_video_probe_sink_for_test(Box::new(sink)),
-        VideoProbeCommandOutcome::Applied
-    );
+    arm_and_attach_sink(&mut bench.backend, legacy_spec(), Box::new(sink), START_AT_ANY_FRAME);
 
     for _ in 0..6 {
         bench.show_next_frame();
     }
+    bench.flush_encoder_presents();
 
     let diag = bench.backend.diagnostics();
     let vf = diag.viewfinder.expect("viewfinder diag");
@@ -337,10 +396,7 @@ fn video_probe_mid_stream_failure_isolates_encoder_and_keeps_viewfinder_live() {
     assert!(vf.video_probe.last_error.is_some());
     assert!(bench.backend.read_viewfinder_image().expect("read").is_some());
 
-    assert_eq!(
-        bench.backend.apply_video_probe_command(VideoProbeCommand::Detach),
-        VideoProbeCommandOutcome::Applied
-    );
+    stop_and_disarm(&mut bench.backend, stop_after_frame(5));
     assert!(log.lock().expect("log").detached);
     bench.finish();
 }
@@ -387,7 +443,13 @@ fn video_probe_commands_without_camera_return_unsupported() {
         )
         .expect("attach");
     assert_eq!(
-        backend.apply_video_probe_command(VideoProbeCommand::Detach),
+        backend.apply_video_probe_command(VideoProbeCommand::DetachEncoder {
+            ends_at: START_AT_ANY_FRAME
+        }),
+        VideoProbeCommandOutcome::Unsupported
+    );
+    assert_eq!(
+        backend.apply_video_probe_command(VideoProbeCommand::Arm(legacy_spec())),
         VideoProbeCommandOutcome::Unsupported
     );
     assert!(backend.detach().is_some());
@@ -395,74 +457,65 @@ fn video_probe_commands_without_camera_return_unsupported() {
 }
 
 #[test]
-fn video_probe_pause_resume_shifts_timestamps_monotonically_without_drops() {
+fn video_probe_pause_window_is_excluded_and_resumed_timestamps_continue_without_gap() {
     let Some(mut bench) = ViewfinderBench::start(&bench_config(), neutral_gray(), 8) else {
         return;
     };
     let journal = Arc::new(Journal::default());
+    let spec = legacy_spec();
+    arm(&mut bench.backend, spec);
     assert_eq!(
-        bench
-            .backend
-            .apply_video_probe_command(VideoProbeCommand::Attach(VideoProbeAttachRequest {
-                surface: fake_surface(&journal, 10),
-                extent: ENCODER_EXTENT,
-                color_mode: VideoProbeColorMode::Sdr8,
-                fps: 30,
-                chain_mode: VideoProbeChainMode::LegacyViewfinderUpscale,
-                stab_margin_cells: (0, 0),
-                stabilization: None,
-            })),
+        attach_encoder_command(&mut bench.backend, &journal, 10, &spec, START_AT_ANY_FRAME),
         VideoProbeCommandOutcome::Applied
     );
 
     bench.show_next_frame();
     bench.show_next_frame();
 
+    // Окно паузы — метки сенсора кадров 2..=4; возобновление с кадра 5 со сдвигом ровно на окно.
+    let pause_at = RecordBoundary::from_nanos(frame_timestamp(2));
+    let resume_at = RecordBoundary::from_nanos(frame_timestamp(5));
+    let paused_offset = PausedOffset::from_nanos(frame_timestamp(5) - frame_timestamp(2));
     assert_eq!(
-        bench.backend.apply_video_probe_command(VideoProbeCommand::Pause),
+        bench
+            .backend
+            .apply_video_probe_command(VideoProbeCommand::Pause { at: pause_at }),
         VideoProbeCommandOutcome::Applied
     );
     for _ in 0..3 {
         bench.show_next_frame();
     }
-
-    let pause_offset_ns = 1_500_000_000_i64;
     assert_eq!(
         bench.backend.apply_video_probe_command(VideoProbeCommand::Resume {
-            paused_offset_ns: pause_offset_ns,
+            at: resume_at,
+            paused_offset,
         }),
         VideoProbeCommandOutcome::Applied
     );
     bench.show_next_frame();
     bench.show_next_frame();
+    bench.flush_encoder_presents();
 
     let probe = bench.backend.diagnostics().viewfinder.expect("vf").video_probe;
-    assert_eq!(probe.frames_composed, 4, "3 кадра на паузе не должны попасть в кодер");
+    assert_eq!(probe.frames_composed, 4, "3 кадра окна паузы не должны попасть в кодер");
+    assert_eq!(probe.paused_window_frames, 3);
     assert_eq!(probe.drops_encoder_busy, 0);
     assert_eq!(probe.drops_render_not_live, 0);
     assert_eq!(probe.drops_camera_lost, 0);
     assert!(!probe.paused);
-    assert_eq!(probe.paused_offset_ns, pause_offset_ns);
-    assert_eq!(probe.submitted_stamps.len(), 4);
-    assert!(
-        probe.submitted_stamps[2].sensor_timestamp_ns < probe.submitted_stamps[1].sensor_timestamp_ns
-            || probe.submitted_stamps[2].sensor_timestamp_ns
-                > probe.submitted_stamps[1].sensor_timestamp_ns - pause_offset_ns,
-        "ожидался сдвиг таймштампа на паузу: {:?}",
-        probe.submitted_stamps
-    );
-    // У последних двух кадров шаг должен оставаться естественным (~длительность кадра, без разрыва 1.5с).
-    let step_after_resume =
-        probe.submitted_stamps[3].sensor_timestamp_ns - probe.submitted_stamps[2].sensor_timestamp_ns;
-    assert!(
-        step_after_resume > 0 && step_after_resume < 200_000_000,
-        "{step_after_resume}"
-    );
+    assert_eq!(probe.paused_offset_ns, paused_offset.as_nanos());
+    let pts: Vec<i64> = probe
+        .submitted_stamps
+        .iter()
+        .map(|stamp| stamp.sensor_timestamp_ns)
+        .collect();
+    // Файл без разрыва: метки 0,1 до паузы и 5,6 после неё со сдвигом — ровный шаг кадра.
+    let expected: Vec<i64> = (0..4)
+        .map(|index| frame_timestamp(0) + FRAME_STEP_NANOS * index)
+        .collect();
+    assert_eq!(pts, expected);
 
-    assert_eq!(
-        bench.backend.apply_video_probe_command(VideoProbeCommand::Detach),
-        VideoProbeCommandOutcome::Applied
-    );
+    stop_and_disarm(&mut bench.backend, stop_after_frame(6));
     bench.finish();
 }
 
@@ -472,18 +525,10 @@ fn video_still_capture_produces_jpeg_rgba_and_heif_without_video_drops() {
         return;
     };
     let journal = Arc::new(Journal::default());
+    let spec = legacy_spec();
+    arm(&mut bench.backend, spec);
     assert_eq!(
-        bench
-            .backend
-            .apply_video_probe_command(VideoProbeCommand::Attach(VideoProbeAttachRequest {
-                surface: fake_surface(&journal, 20),
-                extent: ENCODER_EXTENT,
-                color_mode: VideoProbeColorMode::Sdr8,
-                fps: 30,
-                chain_mode: VideoProbeChainMode::LegacyViewfinderUpscale,
-                stab_margin_cells: (0, 0),
-                stabilization: None,
-            })),
+        attach_encoder_command(&mut bench.backend, &journal, 20, &spec, START_AT_ANY_FRAME),
         VideoProbeCommandOutcome::Applied
     );
     bench.show_next_frame();
@@ -492,10 +537,10 @@ fn video_still_capture_produces_jpeg_rgba_and_heif_without_video_drops() {
     assert_eq!(
         bench
             .backend
-            .apply_video_probe_command(VideoProbeCommand::CaptureVideoStill(VideoStillRequest {
-                format: VideoStillFormat::Jpeg,
-                responder: jpeg_tx,
-            })),
+            .apply_video_probe_command(VideoProbeCommand::CaptureVideoStill(VideoStillRequest::new(
+                VideoStillFormat::Jpeg,
+                StillResponder::new(jpeg_tx),
+            ))),
         VideoProbeCommandOutcome::Applied
     );
     for _ in 0..3 {
@@ -517,12 +562,12 @@ fn video_still_capture_produces_jpeg_rgba_and_heif_without_video_drops() {
     assert_eq!(
         bench
             .backend
-            .apply_video_probe_command(VideoProbeCommand::CaptureVideoStill(VideoStillRequest {
-                format: VideoStillFormat::Heif {
+            .apply_video_probe_command(VideoProbeCommand::CaptureVideoStill(VideoStillRequest::new(
+                VideoStillFormat::Heif {
                     surface: fake_surface(&journal, 21),
                 },
-                responder: heif_tx,
-            })),
+                StillResponder::new(heif_tx),
+            ))),
         VideoProbeCommandOutcome::Applied
     );
     for _ in 0..3 {
@@ -539,9 +584,6 @@ fn video_still_capture_produces_jpeg_rgba_and_heif_without_video_drops() {
     assert_eq!(probe.drops_encoder_busy, 0);
     assert_eq!(probe.drops_encoder_error, 0);
 
-    assert_eq!(
-        bench.backend.apply_video_probe_command(VideoProbeCommand::Detach),
-        VideoProbeCommandOutcome::Applied
-    );
+    stop_and_disarm(&mut bench.backend, stop_after_frame(6));
     bench.finish();
 }

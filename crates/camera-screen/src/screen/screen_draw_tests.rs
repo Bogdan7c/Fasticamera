@@ -438,3 +438,6 @@ fn flash_is_not_drawn_or_tappable_while_the_camera_reports_no_flash() {
         "пункт Aspect на месте"
     );
 }
+
+#[path = "screen_level_horizon_tests.rs"]
+mod level_horizon_tests;

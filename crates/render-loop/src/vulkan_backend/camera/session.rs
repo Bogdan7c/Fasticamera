@@ -26,6 +26,7 @@ mod acquired;
 mod collect;
 mod denoise;
 mod dual_cam;
+mod dual_cam_steps;
 mod errors;
 mod prepare;
 mod record;
@@ -35,7 +36,12 @@ mod slot;
 mod still_feed;
 mod transition;
 mod unchanged;
-mod video_probe;
+mod video_encoder_steps;
+mod video_filler_steps;
+mod video_path;
+mod video_pre_isp;
+mod video_steps;
+mod video_teardown;
 
 use camera_contract::flash::FrameLight;
 use camera_contract::frame_passport::StreamPassport;
@@ -73,7 +79,8 @@ use super::statistics_schedule::{StatisticsDecision, StatisticsSchedule};
 use super::still::StillFeedRecorder;
 use super::submissions::SubmissionTracker;
 use super::ui_state::UiOverlayFrame;
-use super::video_probe::VideoProbeController;
+use super::video_path::state::VideoPathController;
+use super::video_path::step_ring::SlotPlan;
 use super::viewfinder_stats::ViewfinderStats;
 use super::white_balance::{FramePlan, WhiteBalanceParts, WhiteBalanceRunner};
 use super::{CameraFrameImporter, SharedImporterFactory, SubmissionSerial};
@@ -178,6 +185,11 @@ pub struct CameraSessionParts<'a> {
     pub continuity: ContinuityConfig,
     /// Пропуск тиков без изменений (`unchanged_frame`, уже проверено при старте).
     pub unchanged_frame: UnchangedFrameConfig,
+    /// Слоты ресурсов проходов: показ и шаги видео (`headroom.frame_slots` = их сумма).
+    pub slot_plan: SlotPlan,
+    /// Пространство цвета и логический размер цели показа при создании: шаги видео до первого тика показа
+    /// обрабатывают кадры под них (дальше их обновляет каждый тик).
+    pub display_facts: (gpu_vulkan::swapchain::DisplayColorSpace, ash::vk::Extent2D),
 }
 
 /// Показ кадров камеры для одной surface.
@@ -229,9 +241,15 @@ pub struct CameraSession {
     stream_generation: StreamGeneration,
     /// Решение «рисовать ли тик» и эталон сравнения — последний кадр, принятый очередью показа (решение 214).
     unchanged: UnchangedFrameGate,
-    video_probe: VideoProbeController,
+    /// Видеопуть D1: снят с взвода / взведён / запись (владелец — `video_path::state`).
+    video_path: VideoPathController,
+    /// Уход потока, замеченный шагом видео, ждёт ближайшего тика показа (там начинается удержание).
+    video_stream_went_inactive: bool,
+    /// Пространство цвета и логический размер экрана для шагов видео (последний тик показа).
+    step_display: (gpu_vulkan::swapchain::DisplayColorSpace, ash::vk::Extent2D),
     dual_cam: DualCamCoordinator,
-    frame_slots: usize,
+    /// Слоты ресурсов проходов: показ и шаги видео.
+    slot_plan: SlotPlan,
     context: GpuContext,
 }
 
@@ -256,6 +274,8 @@ impl CameraSession {
             look_model,
             continuity,
             unchanged_frame,
+            slot_plan,
+            display_facts,
         } = parts;
         let importer = match make_importer.make(context) {
             Ok(importer) => importer,
@@ -364,9 +384,11 @@ impl CameraSession {
             active_stream_passport: None,
             stream_generation: StreamGeneration(0),
             unchanged: UnchangedFrameGate::new(unchanged_frame),
-            video_probe: VideoProbeController::default(),
+            video_path: VideoPathController::default(),
+            video_stream_went_inactive: false,
+            step_display: display_facts,
             dual_cam,
-            frame_slots: headroom.frame_slots,
+            slot_plan,
             context: context.clone(),
         })
     }
@@ -378,6 +400,7 @@ impl CameraSession {
             export_semaphore_recreate_failures: self.recovery.recreate_failures(),
             import_cache_hits: cache.hits,
             import_cache_misses: cache.misses,
+            import_cache_reimports: cache.reimports,
             dual_cam: self.dual_cam.diagnostics(),
             ..self.stats.clone()
         }
@@ -446,12 +469,14 @@ impl CameraSession {
             AcquiredFrame::HeldFromSkippedTick(frame) => (frame, true),
         };
         let slot = frame.ring_slot();
+        // Видеофото из записи двигается и на тике показа (шаги видео могут не получить кадров, а тик — идти).
+        self.video_path.poll_still();
         // 1. Слот свободен: GPU закончил его прошлый сабмит и все до него. Придержанная картинка этот шаг уже прошла
         // (итоги слота выдаются один раз).
         if !slot_already_collected {
             let completed = self.tracker.note_slot_acquired(slot);
             self.retire_completed_work(completed);
-            self.collect_slot(pipelines, slot, ui.state);
+            self.collect_slot(pipelines, slot, Some(&mut *ui.state));
             // Метки слота собраны: следующий сабмит в слот (если будет) назначит ему новый кадр.
             self.note_slot_frame_index(slot, None);
         }
@@ -472,12 +497,14 @@ impl CameraSession {
             width: logical_size.width,
             height: logical_size.height,
         };
+        // Шаги видео обрабатывают кадры с теми же охватом и размером экрана, что тик показа.
+        self.step_display = (frame.display_color_space(), display_logical);
         let prepared = self.prepare_content(serial, frame.display_color_space(), display_logical, now);
         let prepared_secondary = self.prepare_dual_cam_tick(serial, frame.display_color_space());
         // 2а. UI тика и решение «рисовать ли»: источник UI спрашивается на КАЖДОМ тике (его контракт), в том числе на
         // пропускаемом; пропуск возможен, только если ничего не изменилось с последнего принятого показа.
         let ui_tick = self.prepare_ui_tick(pipelines, &frame, ui, &prepared);
-        if self.judge_tick(&prepared, prepared_secondary.has_new_frame(), &ui_tick, now) == FrameVerdict::Skip {
+        if self.judge_tick(&prepared, prepared_secondary.has_new_frame(), &ui_tick) == FrameVerdict::Skip {
             self.dual_cam.release_unused_before_submit(prepared_secondary);
             // Нового кадра камеры нет, удержания нет: возвращать и фиксировать нечего (`classify_tick`).
             return Ok(FrameDisposition::SkippedUnchanged(frame));
@@ -545,8 +572,6 @@ impl CameraSession {
                 self.commit_transition(pipelines, now, transition, composed, processed),
             )
         });
-        let pending_video_probe =
-            self.try_record_video_probe(frame.command_buffer(), slot, pipelines, now, &content, processed);
         let wants_release_fence = (self.ledger.needs_release_fence(change)
             || self.dual_cam.needs_release_fence(&prepared_secondary))
             && self.recovery.can_export();
@@ -559,17 +584,6 @@ impl CameraSession {
         }
         if wants_release_fence {
             sync = sync.export_release_after_submit(&self.export);
-        }
-        if let Some(pending) = &pending_video_probe {
-            sync = sync
-                .wait_extra_semaphore(
-                    pending.acquired.acquire_semaphore,
-                    ash::vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT,
-                )
-                .signal_extra_semaphore(
-                    pending.acquired.render_finished_semaphore,
-                    ash::vk::PipelineStageFlags2::ALL_COMMANDS,
-                );
         }
         let synced = display.present_with_sync(frame, request, &sync);
         let gpu_vulkan::swapchain::SyncedPresent {
@@ -599,12 +613,10 @@ impl CameraSession {
                     .finish_frame(slot, BenchSubmit::NotSubmitted, self.viewfinder.headroom_mut());
                 self.note_slot_frame(slot, None);
                 self.isp_image_shown = false;
-                self.finish_video_probe_not_submitted(pending_video_probe);
                 self.dual_cam.on_submit_not_submitted(slot, prepared_secondary);
                 FrameDisposition::of_present(outcome)
             }
             SubmitProgress::Submitted => {
-                self.finish_video_probe_submitted(pending_video_probe);
                 if pipelines.take_pip_composed_flag() {
                     self.dual_cam.note_display_pip_composed();
                 }

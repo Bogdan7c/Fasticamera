@@ -6,6 +6,9 @@
 //! * **Значения** не хранятся: переключатель и галочка берут положение из последней модели, то есть из снимка настроек.
 //!   Нажатие только *просит* (`SettingChangeRequested`); ползунок переключателя поедет, когда снимок подтвердит
 //!   (`ListGroup::set_row_accessory`).
+//! * **Исключение — встроенный числовой ползунок** (`settings_page_slider.rs`): пока палец на дорожке, виджет держит
+//!   временное значение (ручка идёт за пальцем без снимка), а по отпусканию просит изменение ОДИН раз и показывает
+//!   отправленное до подтверждения или отказа. Своей копии подтверждённого значения виджет не заводит.
 //! * **Прокрутка** — `ui_kit::scroll_list::ScrollList` (палец, бросок, «резинка»). Группы сдвигаются `ListGroup::translate`
 //!   на смещение списка, поэтому рисование и области нажатия строк всегда сходятся; узлы сцены строк не заводятся.
 //! * **Нажатие, ставшее прокруткой**, не активирует строку: `Press` отменяется ареной, когда начинается пан родителя
@@ -25,7 +28,7 @@ use ui_draw::draw_list::DrawItem;
 use ui_draw::geometry::{PxPoint, PxRect, PxSize};
 use ui_kit::button::PressOutcome;
 use ui_kit::environment::PageEnvironment;
-use ui_kit::list::{GroupPlacement, GroupSpec, ListGroup, RowEvent, RowOutcome, RowSpec};
+use ui_kit::list::{GroupPlacement, GroupSpec, ListGroup, RowAccessory, RowEvent, RowOutcome, RowSpec};
 use ui_kit::navigation::{HeaderPlacement, HeaderSpec, NavigationHeader};
 use ui_kit::pan::PanUpdate;
 use ui_kit::scroll_list::{ScrollAxis, ScrollList};
@@ -37,8 +40,13 @@ use super::kit::SceneKit;
 use super::layers::{DrawLayers, Layer};
 use super::{Ctx, Outputs, rect_item};
 use crate::action::ScreenAction;
-use crate::settings_page::{PageContent, RowIntent, current_page};
+use crate::settings_page::{PageContent, RowIntent, SliderTarget, SliderValue, current_page};
 use crate::settings_view::SettingsPage;
+
+#[path = "settings_page_slider.rs"]
+mod slider;
+
+use slider::{SettingsWatermark, SliderDrafts, SliderInput};
 
 /// Фон страницы: непрозрачный чёрный `[spec]` решение 355 («непрозрачная тёмная страница»): камера под ней на паузе,
 /// кадр видоискателя не должен просвечивать.
@@ -64,6 +72,10 @@ struct BuiltPage {
     /// На сколько pt группы сдвинуты относительно построения (равно смещению списка в момент последней сверки).
     applied_offset_pt: f64,
     pressed: Option<PressedRow>,
+    /// Строка со встроенным ползунком, которую сейчас тянут горизонтальным жестом.
+    active_slider: Option<PressedRow>,
+    /// Какие значения сейчас нарисованы в строках-ползунках (сверяются с желаемым в каждом `sync`).
+    shown_sliders: Vec<(SliderTarget, SliderValue)>,
     /// Глубина маршрута при построении: рост глубины — переход вперёд (новая страница начинается с верха).
     depth: usize,
 }
@@ -74,6 +86,10 @@ pub(crate) struct SettingsPageWidget {
     built: Option<BuiltPage>,
     /// Смещения прокрутки страниц, с которых ушли «вперёд»: «назад» возвращает на то же место, как в iOS.
     remembered_offsets: Vec<(SettingsPage, f64)>,
+    /// Временное значение ползунка под пальцем / до подтверждения (переживает перестройку страницы).
+    drafts: SliderDrafts,
+    /// Состояние настроек на последней сверке: с ним сравнивается, пришёл ли ответ на отправленное значение.
+    watermark: SettingsWatermark,
 }
 
 impl SettingsPageWidget {
@@ -82,6 +98,11 @@ impl SettingsPageWidget {
             scene_root,
             built: None,
             remembered_offsets: Vec::new(),
+            drafts: SliderDrafts::default(),
+            watermark: SettingsWatermark {
+                rejected_changes: 0,
+                accepted_snapshots: 0,
+            },
         }
     }
 
@@ -136,6 +157,7 @@ impl SettingsPageWidget {
         matches!(
             intent,
             ScreenGesture::SettingsListPan
+                | ScreenGesture::SettingsSliderPan
                 | ScreenGesture::Press(ButtonId::SettingsRows | ButtonId::SettingsBack)
                 | ScreenGesture::ButtonTapGuard(
                     ButtonId::SettingsRows | ButtonId::SettingsBack | ButtonId::SettingsPage
@@ -151,13 +173,27 @@ impl SettingsPageWidget {
             return Ok(false);
         };
         let depth = ctx.state.settings_view().route().depth();
+        let view = ctx.state.settings_view();
+        self.watermark = SettingsWatermark {
+            rejected_changes: view.rejected_changes(),
+            accepted_snapshots: view.accepted_snapshots(),
+        };
+        // Подтверждённое значение берётся из снимка, а не из строк текущей страницы: ползунок мог остаться
+        // на странице, с которой ушли, и его ожидание всё равно должно закончиться.
+        self.drafts.settle(
+            |target| {
+                view.snapshot()
+                    .map(|snapshot| target.current_value(&snapshot.settings.video))
+            },
+            self.watermark,
+        );
         let keep_layout = self
             .built
             .as_ref()
             .is_some_and(|built| built.content.same_layout_as(&content));
         if keep_layout {
             if let Some(built) = &mut self.built {
-                built.confirm_accessories(&content, ctx.now)?;
+                built.confirm_accessories(&content, ctx)?;
                 built.content = content;
             }
         } else {
@@ -165,6 +201,7 @@ impl SettingsPageWidget {
         }
         if let Some(built) = &mut self.built {
             built.follow_scroll(ctx.now)?;
+            built.show_slider_values(&self.drafts, ctx)?;
         }
         Ok(true)
     }
@@ -174,6 +211,7 @@ impl SettingsPageWidget {
             kit.remove_subtree(built.root)?;
         }
         self.remembered_offsets.clear();
+        self.drafts = SliderDrafts::default();
         Ok(())
     }
 
@@ -228,10 +266,15 @@ impl SettingsPageWidget {
             // Жест уже снятой страницы: его конец приходит как отмена, не считаем его чужим.
             return Ok(true);
         };
+        let mut sliders = SliderInput {
+            drafts: &mut self.drafts,
+            watermark: self.watermark,
+        };
         match event.intent {
             ScreenGesture::SettingsListPan => built.handle_pan(event)?,
+            ScreenGesture::SettingsSliderPan => built.handle_slider_pan(event, &mut sliders, out)?,
             ScreenGesture::Press(ButtonId::SettingsBack) => built.handle_back(event, out)?,
-            ScreenGesture::Press(ButtonId::SettingsRows) => built.handle_rows(event, out)?,
+            ScreenGesture::Press(ButtonId::SettingsRows) => built.handle_rows(event, &mut sliders, out)?,
             // Тап-«стражи» нужны только арбитражу.
             _ => {}
         }
@@ -328,6 +371,14 @@ impl BuiltPage {
             RecognizerSpec::Press(PressSpec::default()),
             ScreenGesture::Press(ButtonId::SettingsRows),
         )?;
+        kit.add_recognizer(
+            rows_node,
+            RecognizerSpec::Pan(PanSpec {
+                direction: PanDirection::Horizontal,
+                ..PanSpec::default()
+            }),
+            ScreenGesture::SettingsSliderPan,
+        )?;
 
         let list_tokens = &ctx.tokens.list;
         let mut groups = Vec::with_capacity(content.groups.len());
@@ -373,20 +424,26 @@ impl BuiltPage {
             scroll,
             applied_offset_pt: 0.0,
             pressed: None,
+            active_slider: None,
+            shown_sliders: Vec::new(),
             depth,
         })
     }
 
-    /// Переключатели и галочки следуют новому снимку: ползунок едет только здесь, когда владелец подтвердил значение.
-    fn confirm_accessories(&mut self, fresh: &PageContent, now: MonotonicNanos) -> Result<(), WidgetError> {
+    /// Переключатели и галочки следуют новому снимку: виджет только отражает подтверждённое состояние.
+    fn confirm_accessories(&mut self, fresh: &PageContent, ctx: &Ctx<'_>) -> Result<(), WidgetError> {
         for (group_index, (old_group, new_group)) in self.content.groups.iter().zip(&fresh.groups).enumerate() {
             let Some(group) = self.groups.get_mut(group_index) else {
                 continue;
             };
             for (row_index, (old_row, new_row)) in old_group.rows.iter().zip(&new_group.rows).enumerate() {
+                // Строки-ползунки сверяет `show_slider_values`: у них ещё есть значение под пальцем.
+                if matches!(new_row.accessory, RowAccessory::Slider(_)) {
+                    continue;
+                }
                 if old_row.accessory != new_row.accessory {
                     group
-                        .set_row_accessory(row_index, new_row.accessory, now)
+                        .set_row_accessory(row_index, new_row.accessory, ctx.now)
                         .map_err(element("строка настроек"))?;
                 }
             }
@@ -432,7 +489,12 @@ impl BuiltPage {
     }
 
     /// Строка под пальцем определяется на `Began` и ведёт весь жест: прокрутка группы из-под пальца строку не меняет.
-    fn handle_rows(&mut self, event: &GestureEvent<ScreenGesture>, out: &mut Outputs) -> Result<(), WidgetError> {
+    fn handle_rows(
+        &mut self,
+        event: &GestureEvent<ScreenGesture>,
+        sliders: &mut SliderInput<'_>,
+        out: &mut Outputs,
+    ) -> Result<(), WidgetError> {
         if event.state == GestureState::Began {
             self.pressed = self.row_at(event.data);
         }
@@ -452,7 +514,7 @@ impl BuiltPage {
             .handle_press(pressed.row, event.state, event.data)
             .map_err(element("нажатие строки настроек"))?;
         if let RowOutcome::Event(row_event) = outcome.outcome {
-            self.emit_row_event(pressed, row_event, out);
+            self.emit_row_event(pressed, row_event, sliders, out);
         }
         Ok(())
     }
@@ -470,7 +532,13 @@ impl BuiltPage {
     }
 
     /// Событие строки → действие: открыть подстраницу, просить изменить значение. Намерение берётся из последней модели.
-    fn emit_row_event(&self, pressed: PressedRow, event: RowEvent, out: &mut Outputs) {
+    fn emit_row_event(
+        &mut self,
+        pressed: PressedRow,
+        event: RowEvent,
+        sliders: &mut SliderInput<'_>,
+        out: &mut Outputs,
+    ) {
         let Some(row) = self
             .content
             .groups
@@ -480,7 +548,9 @@ impl BuiltPage {
             return;
         };
         match (&row.intent, event) {
-            (RowIntent::Open(page), RowEvent::Activated) => out.actions.push(ScreenAction::SettingsPagePushed(*page)),
+            (RowIntent::Open(page), RowEvent::Activated) => {
+                out.actions.push(ScreenAction::SettingsPagePushed(*page));
+            }
             (RowIntent::Choose(change), RowEvent::Activated) => {
                 out.actions.push(ScreenAction::SettingChangeRequested(change.clone()));
             }
@@ -488,10 +558,30 @@ impl BuiltPage {
                 out.actions
                     .push(ScreenAction::SettingChangeRequested(target.change_for(to)));
             }
-            // Строка-уведомление не нажимается; остальные сочетания невозможны (вид аксессуара задаёт и событие).
+            (RowIntent::Slider { target, .. }, RowEvent::SliderValueTapped) => {
+                out.actions.push(ScreenAction::SettingsSliderKeyboardRequested(*target));
+            }
+            // Тап по дорожке: значение под пальцем сразу видно и уходит один раз (если отличается от подтверждённого).
+            (RowIntent::Slider { target, confirmed }, RowEvent::SliderChanged { fraction }) => {
+                let tapped = target.value_at_fraction(fraction);
+                if let Some(change) = sliders.drafts.commit(tapped, *confirmed, sliders.watermark) {
+                    out.actions.push(ScreenAction::SettingChangeRequested(change));
+                }
+            }
+            (RowIntent::RequestSafPicker(target), RowEvent::Activated) => {
+                out.actions.push(ScreenAction::SafPickerRequested(*target));
+            }
+            // Строка-уведомление не нажимается; остальные сочетания несовместимы с видом аксессуара.
             (RowIntent::Inert, _)
-            | (RowIntent::Open(_) | RowIntent::Choose(_), RowEvent::SwitchToggled { .. })
-            | (RowIntent::Toggle(_), RowEvent::Activated) => {}
+            | (
+                RowIntent::Open(_) | RowIntent::Choose(_) | RowIntent::RequestSafPicker(_),
+                RowEvent::SwitchToggled { .. } | RowEvent::SliderValueTapped | RowEvent::SliderChanged { .. },
+            )
+            | (
+                RowIntent::Toggle(_),
+                RowEvent::Activated | RowEvent::SliderValueTapped | RowEvent::SliderChanged { .. },
+            )
+            | (RowIntent::Slider { .. }, RowEvent::Activated | RowEvent::SwitchToggled { .. }) => {}
         }
     }
 

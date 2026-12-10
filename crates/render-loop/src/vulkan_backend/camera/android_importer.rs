@@ -18,6 +18,7 @@ use gpu_vulkan::raw_mosaic_preview::MosaicSource;
 use raw_frame_stream::RawFrameLease;
 
 use super::{CameraFrameImporter, CameraImportError, SubmissionSerial};
+use crate::camera_import_sizing::ReaderPoolImportSizing;
 
 /// Импортёр буферов камеры поверх `AndroidImportCache`.
 pub struct AndroidCameraImporter {
@@ -30,7 +31,10 @@ pub struct AndroidCameraImporter {
 }
 
 impl AndroidCameraImporter {
-    /// Импортёр с кэшем на `capacity` живых импортов.
+    /// Импортёр с кэшем, который до первого кадра держит `capacity` живых импортов.
+    ///
+    /// Это только начальная ёмкость: с первым же лизингом кэш подгоняется под пул reader-а этого кадра
+    /// ([`ReaderPoolImportSizing`]) и дальше следует за ним (взвод видеопути, новая эпоха, обмен с тёплой камерой).
     pub fn new(context: &GpuContext, capacity: NonZeroUsize) -> Self {
         Self {
             context: context.clone(),
@@ -79,6 +83,10 @@ impl CameraFrameImporter for AndroidCameraImporter {
         let buffer = HardwareBufferRef::from_borrowed_buffer(lease.hardware_buffer())
             .map_err(|error| CameraImportError::Platform(error.to_string()))?;
         let layout = self.layout_for(lease, &buffer)?;
+        // Кэш должен вмещать весь пул reader-а, из которого пришёл кадр: иначе при циклическом обходе пула каждый
+        // кадр — промах (корень thrash на 4K60). Размер пула принадлежит потоку кадров и приходит в лизинге.
+        let sizing = ReaderPoolImportSizing::of(lease.reader_pool());
+        self.cache.follow(sizing.generation, sizing.capacity);
         let stream = &lease.passport().stream;
         let (width, height) = (stream.buffer_size.width, stream.buffer_size.height);
         let acquired = self

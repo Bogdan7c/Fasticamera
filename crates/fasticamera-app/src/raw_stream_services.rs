@@ -12,13 +12,13 @@ use std::sync::Arc;
 
 use camera_android::{CpuAccessProbe, CpuProbeMode};
 use raw_frame_stream::{
-    PoolPlan, RawFrameStream, RawFrameStreamConfig, RawFrameStreamConfigError, RawStreamCounters, ViewfinderPacing,
-    ViewfinderPacingSwitch,
+    PoolPlan, RawFrameStream, RawFrameStreamConfig, RawFrameStreamConfigError, RawStreamCounters, VideoPoolDemand,
+    ViewfinderPacing, ViewfinderPacingSwitch,
 };
 
 use crate::clock_offset::{ClockOffset, ClockOffsetSource, ClockReadError, SystemClocks};
 use crate::viewfinder_pacing_control::{
-    LocalLookAhead, LocalPacing, PacingClaim, VideoLookAheadControl, ViewfinderPacingControl,
+    LocalPacing, LocalVideoPoolDemand, PacingClaim, VideoPoolDemandControl, ViewfinderPacingControl,
 };
 
 /// Откуда берутся счётчики потока кадров (на телефоне — `RawFrameStream`, в тестах — fake).
@@ -54,8 +54,8 @@ pub struct RawStreamServices {
     pacing: Arc<dyn ViewfinderPacingControl>,
     /// Политика, действовавшая до вмешательства сценария (общая на клоны сервиса).
     pacing_claim: Arc<PacingClaim>,
-    /// Переключатель запаса `look-ahead` пула для видеостабилизации.
-    look_ahead: Arc<dyn VideoLookAheadControl>,
+    /// Переключатель потребности пула взведённого видеопути (look-ahead и шаги в полёте).
+    video_pool_demand: Arc<dyn VideoPoolDemandControl>,
 }
 
 impl RawStreamServices {
@@ -67,7 +67,10 @@ impl RawStreamServices {
     ) -> Self {
         // Пока не подключён живой поток, политика — локальная, стартует со значения из конфига.
         let pacing = Arc::new(LocalPacing::new(stream_config.viewfinder_pacing));
-        let look_ahead = Arc::new(LocalLookAhead::new(stream_config.video_look_ahead_frames));
+        let video_pool_demand = Arc::new(LocalVideoPoolDemand::new(VideoPoolDemand {
+            look_ahead_frames: stream_config.video_look_ahead_frames,
+            in_flight_frames: stream_config.video_in_flight_frames,
+        }));
         Self {
             counters,
             cpu_probe,
@@ -75,7 +78,7 @@ impl RawStreamServices {
             stream_config,
             pacing,
             pacing_claim: Arc::default(),
-            look_ahead,
+            video_pool_demand,
         }
     }
 
@@ -85,20 +88,21 @@ impl RawStreamServices {
         self
     }
 
-    /// Подключает переключатель запаса кадров `look-ahead` (composition root: живой `RawFrameStream`).
-    pub fn with_look_ahead_control(mut self, look_ahead: Arc<dyn VideoLookAheadControl>) -> Self {
-        self.look_ahead = look_ahead;
+    /// Подключает переключатель потребности пула видеопути (composition root: живой `RawFrameStream`).
+    pub fn with_video_pool_demand_control(mut self, control: Arc<dyn VideoPoolDemandControl>) -> Self {
+        self.video_pool_demand = control;
         self
     }
 
-    /// Возвращает ручку управления запасом `look-ahead` для `ProductVideoRecorder`.
-    pub fn look_ahead_control(&self) -> Arc<dyn VideoLookAheadControl> {
-        Arc::clone(&self.look_ahead)
+    /// Возвращает ручку потребности пула видеопути для `ProductVideoRecorder` (единственного владельца взвода).
+    pub fn video_pool_demand_control(&self) -> Arc<dyn VideoPoolDemandControl> {
+        Arc::clone(&self.video_pool_demand)
     }
 
-    /// Обновляет запас кадров `look-ahead` в пуле потока (для активной стабилизации `5`, при `Off` — `0`).
-    pub fn set_video_look_ahead_frames(&self, frames: u32) -> Result<(), RawFrameStreamConfigError> {
-        self.look_ahead.set_video_look_ahead_frames(frames)
+    /// Стенд: задаёт потребность пула видеопути до начала потока (сценарии пред-размеривают пул под запись).
+    /// Продуктовый путь делает это только через взвод.
+    pub fn set_video_pool_demand(&self, demand: VideoPoolDemand) -> Result<(), RawFrameStreamConfigError> {
+        self.video_pool_demand.set_video_pool_demand(demand)
     }
 
     /// Действующая политика подачи кадров видоискателя.
@@ -148,6 +152,10 @@ impl RawStreamServices {
     /// нет, иначе потолок числа кадров. Очереди «ни одного молча» сейчас не подключаются (0).
     /// Сверка «кадров на руках не больше плана» с верхней оценкой не даёт ложных провалов и всё
     /// равно ловит утечку: утёкший лизинг растёт без предела.
+    ///
+    /// Видеозапас (look-ahead, шаги в полёте) здесь берётся из СТАТИЧЕСКОГО конфига потока, а не из потребности,
+    /// которую взвод поставил живому потоку (`set_video_pool_demand`): оценка не учитывает пул, выросший на записи.
+    /// Сейчас её читают только тесты проводки; сверять живой пул записи с ней нельзя.
     pub fn pool_plan_upper_bound(&self) -> PoolPlan {
         let config = &self.stream_config;
         PoolPlan {
@@ -163,6 +171,7 @@ impl RawStreamServices {
             lossless: 0,
             slack: config.pool_slack,
             video_look_ahead: config.video_look_ahead_frames,
+            video_in_flight: config.video_in_flight_frames,
         }
     }
 

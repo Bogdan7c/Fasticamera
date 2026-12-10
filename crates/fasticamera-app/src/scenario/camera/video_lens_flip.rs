@@ -6,7 +6,7 @@
 //!    * плавный цифровой зум `1.0× → 2.0× → 4.0× → 1.0×` при постоянном выходе `3840×2160`;
 //!    * переворот `back → front` внутри того же открытого MP4-файла (честный откат фронтальной
 //!      камеры на `30 fps`, мягко размытый удержанный кадр в паузе `held_transition_frames > 0`,
-//!      дотягивание фронтальной `30 → 60 fps` `front_upsampled_frames > 0`, относительный поворот `180°`);
+//!      запись каждого кадра фронтальной `30 fps` дважды в `60 fps` (`front_doubled_frames > 0`), относительный поворот `180°`);
 //!    * обратный переворот `front → back` с восстановлением `60 fps` и финалом MP4.
 //!
 //! 2. **Клип 2 (`1080p@60`, `StabilizationMode::Off`, `LockCamera=On`):**
@@ -39,6 +39,7 @@ use super::video_lens_flip_plan::{
     ClipMetricsTracker, FlipClipEntry, FlipClipJob, SavedClipCounters, VideoLensFlipReport, apply_sequence_step,
     build_jobs, evaluate_saved_clip, lock_tag, publish_lens_and_framing, start_vf_4x3_60, step_duration_ms, steps_for,
 };
+use super::video_pool_reserve::release_scenario_pool_demand;
 use super::viewfinder_session::{SessionTick, SessionTiming, ViewfinderSession};
 use crate::camera_scenario_config::ResolvedStep;
 use crate::camera_service::RunningCamera;
@@ -120,7 +121,8 @@ impl ObservingScenario for VideoLensFlipScenario {
             context.gpu.render_control(),
             Arc::new(SystemBoottimeClock),
         )
-        .with_camera(running.handle().clone());
+        .with_camera(running.handle().clone())
+        .with_video_pool_plan(context.camera.video_pool_plan());
         if let Some(still_services) = context.services.video_still.clone() {
             recorder = recorder.with_still_services(still_services);
         }
@@ -239,7 +241,7 @@ impl VideoLensFlipScenario {
                 StandbyDemand::NotNeeded,
             );
         }
-        let _ = context.camera.raw_stream().set_video_look_ahead_frames(0);
+        release_scenario_pool_demand(context);
 
         let mut report = run.report;
         let counters = context.camera.raw_stream().counters();
@@ -276,7 +278,7 @@ impl VideoLensFlipScenario {
                     c.label,
                     c.warm_promotions,
                     c.held_transition_frames,
-                    c.front_upsampled_frames,
+                    c.front_doubled_frames,
                     c.lens_locked_rejections,
                     c.file_size_bytes
                 )
@@ -435,7 +437,7 @@ impl VideoLensFlipRun {
             baseline_leaked: context.camera.raw_stream().counters().leaked_leases,
             baseline_promotions: cam_status.lens.standby.counters.promotions,
             baseline_held_transition: vf_diag.map_or(0, |vf| vf.video_probe.held_transition_frames),
-            baseline_front_upsample: vf_diag.map_or(0, |vf| vf.video_probe.front_upsampled_frames),
+            baseline_front_upsample: vf_diag.map_or(0, |vf| vf.video_probe.front_doubled_frames),
             baseline_locked_rejections: cam_status.lens.counters.lens_locked_rejections,
             front_fps_actual: None,
             back_restored_fps: None,
@@ -480,7 +482,7 @@ impl VideoLensFlipRun {
                             (
                                 vf.video_probe.frames_composed,
                                 vf.video_probe.held_transition_frames,
-                                vf.video_probe.front_upsampled_frames,
+                                vf.video_probe.front_doubled_frames,
                             )
                         })
                     }
@@ -580,7 +582,7 @@ fn failed_clip_entry(
     frames_composed: u64,
     warm_promotions: u64,
     held_transition_frames: u64,
-    front_upsampled_frames: u64,
+    front_doubled_frames: u64,
     lens_locked_rejections: u64,
     leaked_leases_delta: u64,
     metrics: &ClipMetricsTracker,
@@ -593,7 +595,7 @@ fn failed_clip_entry(
         frames_composed,
         warm_promotions,
         held_transition_frames,
-        front_upsampled_frames,
+        front_doubled_frames,
         lens_locked_rejections,
         front_fps_actual: metrics.front_fps_actual,
         back_restored_fps: metrics.back_restored_fps,

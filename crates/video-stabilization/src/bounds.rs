@@ -1,19 +1,18 @@
-//! Геометрия границ сенсора и жёсткий инвариант «0 чёрных пикселей» (`ContainInSensorBounds`).
+//! Геометрия границ сенсора для инварианта «0 чёрных пикселей».
 //!
 //! Отвечает за:
 //! * расчёт максимального геометрического угла `4K Horizon Leveling` для вписанного `16:9`
 //!   внутри `4:3@60` (`4096×3072`) или `16:9`;
-//! * проверку всех узлов и периметра `WarpGrid` на попадание в безопасный прямоугольник
-//!   внутри `valid_area` сенсора (с учётом `safety_margin_px` под ядро 5×5 HA);
-//! * политику решения `A2`: фиксированный базовый кроп + редкий мягкий авто-зум до ~`1.08×`
-//!   у самой границы (с плавным возвратом к `1.0×`), и при дальнейшем выходе — поджим `VA4`
-//!   и мягкое ослабление угла коррекции `slerp` до строгого попадания всех вершин внутрь сенсора.
-
-use camera_contract::geometry::{PixelRect, PixelSize};
-use video_contract::{DynamicFramingCenter, FramingTrackToggle};
+//! * безопасный прямоугольник внутри `valid_area` сенсора (с учётом `safety_margin_px` под ядро 5×5 HA),
+//!   в который обязаны попасть все узлы и периметр `WarpGrid`;
+//! * состояние страховочного авто-зума `A2`: редкий мягкий подзум до ~`1.08×` у самой границы с плавным
+//!   возвратом к `1.0×`.
+//!
+//! Само отступление поправки кадра от желаемой (авто-зум → поджим `VA4` → сдвиг → крен) ведёт
+//! [`crate::bounds_limiter::BoundsLimiter`].
 
 use crate::config::AutoZoomPolicy;
-use crate::rotation::UnitQuat;
+use camera_contract::geometry::{PixelRect, PixelSize};
 
 /// Внутренняя безопасная рамка в нормализованных координатах `valid_area` `[0..1]`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -233,143 +232,6 @@ impl AutoZoomState {
     }
 }
 
-/// Итог подгонки параметров кадра в границы сенсора [`ContainInSensorBounds`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct BoundedWarpParams {
-    /// Окончательная поправка камеры `R_corr` после возможного зажима по границе.
-    pub camera_correction: UnitQuat,
-    /// Эффективный виртуальный центр `VA4` (может быть поджат к центру при нехватке запаса).
-    pub framing: DynamicFramingCenter,
-    /// Фактический множитель авто-зума (`1.0`, если не требовался).
-    pub applied_auto_zoom: f64,
-    /// Пришлось ли ограничить угол коррекции или центр ради 0 чёрных пикселей.
-    pub boundary_clamped: bool,
-}
-
-/// Универсальный ограничитель `ContainInSensorBounds`: проверяет произвольную функцию
-/// построения вершин сетки `try_eval(correction, framing, auto_zoom) -> bool` (true = все
-/// вершины и периметр строго внутри безопасной рамки) и гарантирует `0` чёрных пикселей.
-pub fn contain_in_sensor_bounds<F>(
-    desired_correction: UnitQuat,
-    desired_framing: DynamicFramingCenter,
-    frame_time_ns: i64,
-    policy: AutoZoomPolicy,
-    auto_zoom_state: &mut AutoZoomState,
-    mut fits_in_bounds: F,
-) -> BoundedWarpParams
-where
-    F: FnMut(UnitQuat, DynamicFramingCenter, f64) -> bool,
-{
-    let zoom_floor = auto_zoom_state.advance_floor(frame_time_ns, policy);
-
-    // 1. Быстрая проверка при текущем поле (в 99 % обычных кадров срабатывает с первого шага).
-    if fits_in_bounds(desired_correction, desired_framing, zoom_floor) {
-        auto_zoom_state.record_applied_zoom(zoom_floor, policy);
-        return BoundedWarpParams {
-            camera_correction: desired_correction,
-            framing: desired_framing,
-            applied_auto_zoom: zoom_floor,
-            boundary_clamped: false,
-        };
-    }
-
-    // 2. Если включён страховочный авто-зум (`A2`): ищем минимальный доп. зум в [zoom_floor..=max_zoom].
-    let mut best_zoom = zoom_floor;
-    if let AutoZoomPolicy::Enabled { max_zoom, .. } = policy {
-        if max_zoom > zoom_floor + 1e-5 && fits_in_bounds(desired_correction, desired_framing, max_zoom) {
-            let mut lo = zoom_floor;
-            let mut hi = max_zoom;
-            for _ in 0..14 {
-                let mid = 0.5 * (lo + hi);
-                if fits_in_bounds(desired_correction, desired_framing, mid) {
-                    hi = mid;
-                } else {
-                    lo = mid;
-                }
-            }
-            auto_zoom_state.record_applied_zoom(hi, policy);
-            return BoundedWarpParams {
-                camera_correction: desired_correction,
-                framing: desired_framing,
-                applied_auto_zoom: hi,
-                boundary_clamped: false,
-            };
-        }
-        best_zoom = max_zoom;
-    }
-
-    // 3. Если даже на пределе авто-зума угол вылезает — сперва мягко подтягиваем VA4-смещение
-    //    к центру (0.5, 0.5), сохраняя поворот, чтобы отдать максимум хода стабилизации.
-    let mut active_framing = desired_framing;
-    if desired_framing.active == FramingTrackToggle::On {
-        let centered = DynamicFramingCenter {
-            active: FramingTrackToggle::On,
-            center_x: video_contract::NormalizedCoord::CENTER,
-            center_y: video_contract::NormalizedCoord::CENTER,
-            zoom: desired_framing.zoom,
-        };
-        if fits_in_bounds(desired_correction, centered, best_zoom) {
-            let mut lo = 0.0_f64;
-            let mut hi = 1.0_f64;
-            for _ in 0..14 {
-                let mid = 0.5 * (lo + hi);
-                let probe = lerp_framing(desired_framing, centered, mid);
-                if fits_in_bounds(desired_correction, probe, best_zoom) {
-                    hi = mid;
-                } else {
-                    lo = mid;
-                }
-            }
-            active_framing = lerp_framing(desired_framing, centered, hi);
-            auto_zoom_state.record_applied_zoom(best_zoom, policy);
-            return BoundedWarpParams {
-                camera_correction: desired_correction,
-                framing: active_framing,
-                applied_auto_zoom: best_zoom,
-                boundary_clamped: true,
-            };
-        }
-        active_framing = centered;
-    }
-
-    // 4. Последний рубеж — бинарный поиск максимально допустимой доли коррекции α ∈ [0, 1]
-    //    (`slerp(IDENTITY, desired_correction, α)`), гарантирующий 0 чёрных пикселей.
-    let mut lo = 0.0_f64;
-    let mut hi = 1.0_f64;
-    for _ in 0..18 {
-        let mid = 0.5 * (lo + hi);
-        let candidate = UnitQuat::IDENTITY.slerp(desired_correction, mid);
-        if fits_in_bounds(candidate, active_framing, best_zoom) {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    let safe_corr = UnitQuat::IDENTITY.slerp(desired_correction, lo);
-    auto_zoom_state.record_applied_zoom(best_zoom, policy);
-    BoundedWarpParams {
-        camera_correction: safe_corr,
-        framing: active_framing,
-        applied_auto_zoom: best_zoom,
-        boundary_clamped: true,
-    }
-}
-
-fn lerp_framing(a: DynamicFramingCenter, b: DynamicFramingCenter, t: f64) -> DynamicFramingCenter {
-    let clamp_coord = |v: f64| {
-        video_contract::NormalizedCoord::try_new(v.clamp(0.0, 1.0) as f32)
-            .unwrap_or(video_contract::NormalizedCoord::CENTER)
-    };
-    let cx = f64::from(a.center_x.value()) + t * (f64::from(b.center_x.value()) - f64::from(a.center_x.value()));
-    let cy = f64::from(a.center_y.value()) + t * (f64::from(b.center_y.value()) - f64::from(a.center_y.value()));
-    DynamicFramingCenter {
-        active: a.active,
-        center_x: clamp_coord(cx),
-        center_y: clamp_coord(cy),
-        zoom: a.zoom,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,58 +246,6 @@ mod tests {
         assert!(
             (30.0..=55.0).contains(&max_deg),
             "ожидали допустимый крен ±30..55°, получили {max_deg:.2}°"
-        );
-    }
-
-    #[test]
-    fn auto_zoom_activates_near_limit_and_relaxes_smoothly() {
-        let policy = AutoZoomPolicy::Enabled {
-            max_zoom: 1.08,
-            release_tau_s: 0.5,
-        };
-        let mut state = AutoZoomState::new();
-        let desired = UnitQuat::from_axis_angle([0.0, 1.0, 0.0], 0.12);
-
-        // Модель границы: без зума вылезает, с зумом >= 1.05 влезает.
-        let res = contain_in_sensor_bounds(
-            desired,
-            DynamicFramingCenter::default(),
-            0,
-            policy,
-            &mut state,
-            |corr, _, zoom| {
-                let ang = corr.angular_distance(UnitQuat::IDENTITY);
-                ang <= 0.10 || zoom >= 1.05
-            },
-        );
-        assert!(!res.boundary_clamped);
-        assert!(res.applied_auto_zoom >= 1.05 && res.applied_auto_zoom <= 1.051);
-
-        // Через 1 с спокойной съёмки зум плавно опускается к 1.0.
-        let relaxed = contain_in_sensor_bounds(
-            UnitQuat::IDENTITY,
-            DynamicFramingCenter::default(),
-            1_000_000_000,
-            policy,
-            &mut state,
-            |_, _, _| true,
-        );
-        // advance_floor ограничивает шаг dt_s <= 0.25 c на вызов — прокрутим несколько кадров.
-        let _ = relaxed;
-        for step in 1..=60 {
-            contain_in_sensor_bounds(
-                UnitQuat::IDENTITY,
-                DynamicFramingCenter::default(),
-                1_000_000_000 + step * 16_666_667,
-                policy,
-                &mut state,
-                |_, _, _| true,
-            );
-        }
-        assert!(
-            state.current_zoom() < 1.015,
-            "зум должен отпустить: {}",
-            state.current_zoom()
         );
     }
 

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use camera_contract::auto_exposure::ExposureTrackingPause;
 use camera_contract::control::{ExposureTime, OpticalStabilizationControl};
 use camera_contract::flash::{FlashUnit, VideoRecordingActivity, VideoTorchMode};
-use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority, VideoAutoLowLightFps};
+use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority, MotionShutterCap, VideoAutoLowLightFps};
 use camera_contract::zoom::VideoLensLockPolicy;
 
 use super::CameraEngine;
@@ -129,6 +129,21 @@ impl CameraEngine {
     /// Эффект `SetVideoAutoLowLightFps`: сообщить нашему AE и перестроить запрос.
     pub(super) fn apply_video_auto_low_light_fps(&mut self, now: Instant) {
         let _refresh: PlanRefresh = self.three_a.set_video_auto_low_light_fps(self.video_auto_low_light_fps);
+        self.reconcile(now);
+    }
+
+    /// Команда `SetVideoMotionShutterCap`: задать потолок авто-выдержки видео ради резкости при движении.
+    pub(super) fn decide_set_video_motion_shutter_cap(&mut self, cap: MotionShutterCap) -> CommandOutcome {
+        if self.video_motion_shutter_cap == cap {
+            return CommandOutcome::AlreadyInState;
+        }
+        self.video_motion_shutter_cap = cap;
+        CommandOutcome::Accepted
+    }
+
+    /// Эффект `SetVideoMotionShutterCap`: сообщить нашему AE и перестроить запрос.
+    pub(super) fn apply_video_motion_shutter_cap(&mut self, now: Instant) {
+        let _refresh: PlanRefresh = self.three_a.set_video_motion_shutter_cap(self.video_motion_shutter_cap);
         self.reconcile(now);
     }
 

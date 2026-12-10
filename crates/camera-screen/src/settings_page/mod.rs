@@ -11,19 +11,38 @@ mod choices;
 mod config;
 mod content;
 mod labels;
+mod notice;
 mod pages;
+mod slider;
 mod text;
+mod video_choices;
+mod video_explain;
+mod video_labels;
+mod video_pages;
+mod video_text;
 
 #[cfg(test)]
 #[path = "content_tests.rs"]
 mod content_tests;
 #[cfg(test)]
 mod denoise_tests;
+#[cfg(test)]
+mod video_flow_tests;
+#[cfg(test)]
+mod video_honest_tests;
+#[cfg(test)]
+mod video_motion_cap_tests;
+#[cfg(test)]
+mod video_tests;
 
 pub use config::{HeifQualityRow, RecorderRows, SettingsPageConfig, SettingsPageConfigError};
-pub use content::{GroupContent, PageContent, RowContent, RowIntent, ToggleTarget};
+pub use content::{GroupContent, PageContent, RowContent, RowIntent, SafPickerTarget, ToggleTarget};
+pub use notice::{NumericNotice, NumericNoticeKind, SafNotice};
 pub use pages::PageInputs;
+pub(crate) use slider::clamp_edge;
+pub use slider::{ClampEdge, KeyboardEntry, SliderTarget, SliderValue};
 pub use text::{FootnoteTexts, GroupCaptions, ItemLabels, NoticeText, NoticeTexts, SettingsPageText, ValueTexts};
+pub use video_text::{VideoFootnoteTexts, VideoGroupCaptions, VideoItemLabels, VideoSettingsText, VideoValueTexts};
 
 use settings_contract::SettingItem;
 
@@ -68,38 +87,38 @@ fn item_title(text: &SettingsPageText, item: SettingItem) -> &str {
         SettingItem::DenoiseSpatial => &items.denoise_spatial,
         // Сетка и уровень живут в шторке, своих страниц у них нет.
         SettingItem::Grid | SettingItem::Level => "",
-        // Страницы видео-настроек и видео-тумблеров Preserve добавятся в сессии video 11.
-        SettingItem::PreserveVideoFormat
-        | SettingItem::PreserveVideoColor
-        | SettingItem::PreserveVideoStabilization
-        | SettingItem::PreserveVideoAudio
-        | SettingItem::VideoResolution
-        | SettingItem::VideoFps
-        | SettingItem::VideoCodec
-        | SettingItem::VideoColorProfile
-        | SettingItem::VideoViewAssist
-        | SettingItem::VideoBitratePreset
-        | SettingItem::VideoStabilizationMode
-        | SettingItem::VideoStabilizationSensitivity
-        | SettingItem::VideoStabilizationPanResponse
-        | SettingItem::VideoAudioPipeline
-        | SettingItem::VideoAudioFormat
-        | SettingItem::VideoAudioSource
-        | SettingItem::VideoAudioGainDb
-        | SettingItem::VideoAudioLimiter
-        | SettingItem::VideoAudioWindHpf
-        | SettingItem::VideoAudioChannels
-        | SettingItem::VideoStorageDestination
-        | SettingItem::VideoMp4Muxer
-        | SettingItem::VideoLowSpaceWarning
-        | SettingItem::VideoDualCamEnabled
-        | SettingItem::VideoDualCamPipAspect
+        SettingItem::VideoResolution => &text.video.items.resolution,
+        SettingItem::VideoFps => &text.video.items.fps,
+        SettingItem::VideoCodec => &text.video.items.codec,
+        SettingItem::VideoColorProfile => &text.video.items.color,
+        SettingItem::VideoViewAssist => &text.video.items.view_assist,
+        SettingItem::VideoBitratePreset => &text.video.items.bitrate_preset,
+        SettingItem::VideoStabilizationMode => &text.video.items.stabilization_mode,
+        SettingItem::VideoStabilizationSensitivity => &text.video.items.stabilization_sensitivity,
+        SettingItem::VideoStabilizationPanResponse => &text.video.items.stabilization_pan_response,
+        SettingItem::VideoAudioPipeline => &text.video.items.audio_pipeline,
+        SettingItem::VideoAudioFormat => &text.video.items.audio_format,
+        SettingItem::VideoAudioSource => &text.video.items.audio_source,
+        SettingItem::VideoAudioGainDb => &text.video.items.audio_gain_db,
+        SettingItem::VideoAudioLimiter => &text.video.items.audio_limiter,
+        SettingItem::VideoAudioWindHpf => &text.video.items.audio_wind_hpf,
+        SettingItem::VideoAudioChannels => &text.video.items.audio_channels,
+        SettingItem::VideoStorageDestination => &text.video.items.storage_destination,
+        SettingItem::VideoMp4Muxer => &text.video.items.mp4_muxer,
+        SettingItem::VideoLowSpaceWarning => &text.video.items.low_space_warning,
+        SettingItem::VideoDualCamPipAspect => &text.video.items.dual_cam_pip_shape,
+        SettingItem::VideoLockCamera => &text.video.items.lock_camera,
+        SettingItem::VideoMotionShutterCap => &text.video.items.motion_shutter_cap,
+        SettingItem::VideoAutoLowLightFps => &text.video.items.auto_low_light_fps,
+        SettingItem::VideoRecordSound => &text.video.items.record_sound,
+        SettingItem::PreserveVideoFormat => &text.video.items.preserve_format,
+        SettingItem::PreserveVideoColor => &text.video.items.preserve_color,
+        SettingItem::PreserveVideoStabilization => &text.video.items.preserve_stabilization,
+        // Переключатели и пункты без собственной подстраницы вариантов.
+        SettingItem::VideoDualCamEnabled
         | SettingItem::VideoDualCamPip
         | SettingItem::VideoSlowMoBehavior
-        | SettingItem::VideoLockCamera
-        | SettingItem::VideoAutoLowLightFps
-        | SettingItem::VideoTorch
-        | SettingItem::VideoRecordSound => "",
+        | SettingItem::VideoTorch => "",
     }
 }
 
@@ -107,6 +126,10 @@ fn item_title(text: &SettingsPageText, item: SettingItem) -> &str {
 fn page_title(text: &SettingsPageText, page: SettingsPage) -> &str {
     match page {
         SettingsPage::Main => &text.settings_title,
+        SettingsPage::Video => &text.video.page_title,
+        SettingsPage::VideoHdrStandard => &text.video.hdr_standard_title,
+        SettingsPage::VideoAudioQuality => &text.video.audio_quality_title,
+        SettingsPage::VideoStorageDestination => &text.video.items.storage_destination,
         SettingsPage::Denoise => &text.denoise_title,
         SettingsPage::Advanced => &text.advanced_title,
         SettingsPage::Choice(item) => item_title(text, item),
@@ -118,6 +141,10 @@ pub fn build_page(page: SettingsPage, parent: Option<SettingsPage>, inputs: &Pag
     let text = &inputs.config.text;
     let groups = match page {
         SettingsPage::Main => pages::main_groups(inputs),
+        SettingsPage::Video => video_pages::video_groups(inputs),
+        SettingsPage::VideoHdrStandard => video_choices::hdr_standard_groups(inputs),
+        SettingsPage::VideoAudioQuality => video_choices::audio_quality_groups(inputs),
+        SettingsPage::VideoStorageDestination => video_choices::storage_destination_groups(inputs),
         SettingsPage::Denoise => pages::denoise_groups(inputs),
         SettingsPage::Advanced => pages::advanced_groups(inputs),
         SettingsPage::Choice(item) => choices::choice_groups(inputs, item),
@@ -147,6 +174,9 @@ pub fn current_page(state: &crate::state::ScreenState, config: &SettingsPageConf
         persistence: snapshot.map_or(&saved, |snapshot| &snapshot.persistence),
         warnings: snapshot.map_or(&[], |snapshot| snapshot.warnings.as_slice()),
         presets: state.preset_entries(),
+        video_facts: state.video().facts(),
+        saf_notice: state.settings_view().saf_notice(),
+        numeric_notice: state.settings_view().numeric_notice(),
         config,
     };
     Some(build_page(page, route.parent(), &inputs))

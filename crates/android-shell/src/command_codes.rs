@@ -20,6 +20,8 @@ pub const PLAY_VIDEO_STOP_SOUND: i32 = 11;
 pub const START_VIDEO_FGS: i32 = 12;
 pub const STOP_VIDEO_FGS: i32 = 13;
 pub const REQUEST_SAF_DIRECTORY_TREE: i32 = 14;
+/// Отпустить постоянное право SAF на каталог (`ShellPlatform.COMMAND_RELEASE_SAF_GRANT`).
+pub const RELEASE_SAF_GRANT: i32 = 15;
 
 /// Код вида подсказки для `ShellPlatform.showOperatorPrompt(…, kind)`; Kotlin по нему выбирает цвет.
 /// Контракт с Kotlin: те же числа — константы `ShellPlatform.PROMPT_KIND_*`.
@@ -49,6 +51,7 @@ pub fn platform_command_from_code(code: i32) -> Option<PlatformCommand> {
         START_VIDEO_FGS => Some(PlatformCommand::StartVideoForegroundService),
         STOP_VIDEO_FGS => Some(PlatformCommand::StopVideoForegroundService),
         REQUEST_SAF_DIRECTORY_TREE => Some(PlatformCommand::RequestSafDirectoryTree),
+        RELEASE_SAF_GRANT => Some(PlatformCommand::ReleaseSafGrant),
         _ => None,
     }
 }
@@ -74,6 +77,7 @@ mod tests {
             START_VIDEO_FGS,
             STOP_VIDEO_FGS,
             REQUEST_SAF_DIRECTORY_TREE,
+            RELEASE_SAF_GRANT,
         ]
         .into_iter()
         .map(platform_command_from_code)
@@ -95,6 +99,7 @@ mod tests {
                 Some(PlatformCommand::StartVideoForegroundService),
                 Some(PlatformCommand::StopVideoForegroundService),
                 Some(PlatformCommand::RequestSafDirectoryTree),
+                Some(PlatformCommand::ReleaseSafGrant),
             ]
         );
     }
@@ -116,6 +121,7 @@ mod tests {
             START_VIDEO_FGS,
             STOP_VIDEO_FGS,
             REQUEST_SAF_DIRECTORY_TREE,
+            RELEASE_SAF_GRANT,
         ];
         let unique: std::collections::HashSet<_> = codes.iter().collect();
         assert_eq!(unique.len(), codes.len());
@@ -126,6 +132,13 @@ mod tests {
         let codes: Vec<i32> = OperatorPromptKind::ALL.into_iter().map(prompt_kind_code).collect();
         // ShellPlatform.PROMPT_KIND_PREPARE/ACT/DONE/INFO = 1/2/3/4.
         assert_eq!(codes, vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn saf_grant_release_code_matches_the_kotlin_constant() {
+        // ShellPlatform.COMMAND_RELEASE_SAF_GRANT = 15.
+        assert_eq!(RELEASE_SAF_GRANT, 15);
+        assert_eq!(platform_command_from_code(15), Some(PlatformCommand::ReleaseSafGrant));
     }
 
     #[test]

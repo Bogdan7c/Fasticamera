@@ -16,6 +16,7 @@
 //! * [`settings`], [`tools`], [`modes`] — настройки съёмки, инструменты как данные (М3), реестр режимов (М1).
 //! * [`shutter`] — машина состояний затвора (М2), запрос снимка; `saving` — набор снимков, ждущих сохранения.
 //! * [`focus`], [`exposure`], [`level`], [`orientation`] — фокус и блокировка, EV, уровень, поворот значков.
+//! * [`level_horizon`] — индикатор уровня «VIDEO + Horizon»: факты стабилизатора и дебаунс «упёрлись в предел».
 //! * [`layout`], [`viewfinder_map`] — раскладка и перевод экран ↔ сенсор.
 //! * [`zoom`], [`zoom_config`], [`zoom_labels`] — зум (сессия 13): владелец значения, числа, правило подписей.
 //! * [`settings_view`] — снимок настроек приложения, маршрут страницы, пожелание о паузе камеры (решения 346–357);
@@ -27,12 +28,14 @@
 pub mod action;
 pub mod calibration;
 pub mod config;
+pub mod display_roll;
 pub mod effect;
 pub mod exposure;
 pub mod facts;
 pub mod focus;
 pub mod layout;
 pub mod level;
+pub mod level_horizon;
 pub mod look_view;
 pub mod manual_exposure_display;
 pub mod manual_exposure_facts;
@@ -77,12 +80,19 @@ pub use calibration::{
     SectionCard, TextFlow, WheelPadPlacement, ZoneShape,
 };
 pub use config::{ScreenConfig, ScreenConfigError, ToolsConfig};
-pub use effect::{DualCamRenderIntent, Effect, ScreenCameraIntent, VideoRecordingKind, VideoScreenIntent};
+pub use display_roll::DisplayRoll;
+pub use effect::{
+    DualCamRenderIntent, Effect, ScreenCameraIntent, VideoCommandOrigin, VideoRecordingKind, VideoScreenIntent,
+};
 pub use facts::{
     ActiveLens, CameraFacts, CameraPresence, FlashAvailability, FocusPhase, LensFacts, LensSwitch, LensSwitchFailure,
     UnavailableReason,
 };
 pub use layout::{FramingIntent, LayoutConfig, LayoutError, NormalizedScreenRect, ScreenLayout};
+pub use level_horizon::{
+    HorizonLevelConfig, HorizonLevelConfigError, HorizonLevelReading, HorizonLevelStatus, HorizonLevelTracker,
+    HorizonLeveling, HorizonReferenceState, VideoHorizonFacts,
+};
 pub use look_view::{LookView, ProblemBanner, ProblemKind};
 pub use manual_exposure_facts::{ManualExposureFacts, ManualExposureMode, ManualExposureRanges, ManualExposureSupport};
 pub use manual_exposure_layout::{ManualExposureCardLayout, ManualExposureLayoutError};
@@ -97,11 +107,17 @@ pub use screen::{
     CalibrationTouchTargets, CameraScreen, GestureCounters, ManualExposureCardTargets, ManualExposureTouchTargets,
     ScreenBuildError, ScreenDiagnostics, ScreenTouch, WhiteCardTargets, WhiteTouchTargets,
 };
-pub use settings_page::{HeifQualityRow, PageContent, RecorderRows, SettingsPageConfig, SettingsPageText};
+pub use settings_page::{
+    ClampEdge, HeifQualityRow, KeyboardEntry, NumericNotice, NumericNoticeKind, PageContent, RecorderRows, SafNotice,
+    SafPickerTarget, SettingsPageConfig, SettingsPageText, SliderTarget, SliderValue,
+};
 pub use settings_view::{BackOutcome, CameraActivityWish, SettingsPage, SettingsRoute, SettingsView};
 pub use state::{PanelState, ScreenState, ShutterVisibility, ViewfinderUnavailable};
 pub use video::{
-    QuickTakePhase, ShutterPreset, StorageBadge, VideoFacts, VideoScreenState, VideoTopSummary, VideoUiLayout,
+    CheckedStorage, QuickTakePhase, RecordingEndCause, RecordingEndResult, ShutterPreset, StorageBadge, VideoAlert,
+    VideoCommandId, VideoCommandKind, VideoCommandOutcome, VideoCommandProblem, VideoCommandSubmission,
+    VideoCommandWatermark, VideoFacts, VideoFactsSnapshot, VideoRecorderEvent, VideoRecorderUpdate, VideoScreenState,
+    VideoSnapshotSequence, VideoStartReadiness, VideoSubmitRejection, VideoTopSummary, VideoUiLayout,
     VideoUiLayoutError,
 };
 pub use white::{WhiteAxis, WhiteScreenState};
@@ -122,6 +138,9 @@ mod config_tests;
 #[cfg(test)]
 #[path = "layout_tests.rs"]
 mod layout_tests;
+#[cfg(test)]
+#[path = "level_horizon_tests.rs"]
+mod level_horizon_tests;
 #[cfg(test)]
 #[path = "level_tests.rs"]
 mod level_tests;

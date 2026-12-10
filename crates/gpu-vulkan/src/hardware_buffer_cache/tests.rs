@@ -356,3 +356,192 @@ impl HardwareBufferImportCache<FakeBackend> {
         &mut self.backend
     }
 }
+
+// ---- ёмкость из размера пула, поколения и учёт перегрузки (кадры камеры гоняют по кругу весь пул) ----
+
+const GENERATION_ONE: ImportGeneration = ImportGeneration(1);
+const GENERATION_TWO: ImportGeneration = ImportGeneration(2);
+
+/// Идентификатор `index`-го буфера пула.
+fn pool_buffer(index: u64) -> HardwareBufferId {
+    HardwareBufferId(1_000 + index)
+}
+
+/// Камера гоняет по кругу `pool_buffers` буферов `rounds` кругов; рендер на каждом кадре сообщает кэшу пул
+/// (`follow`), как это делает импортёр по лизингу, и GPU успевает закончить кадр до следующего.
+fn cycle_pool(
+    cache: &mut HardwareBufferImportCache<FakeBackend>,
+    pool_buffers: u64,
+    rounds: u64,
+    capacity: ImportCapacity,
+    first_serial: u64,
+) -> u64 {
+    let mut submission = first_serial;
+    for _ in 0..rounds {
+        for index in 0..pool_buffers {
+            cache.follow(GENERATION_ONE, capacity);
+            outcome_of(cache, pool_buffer(index), IMAGE, submission);
+            cache.retire_completed(serial(submission));
+            submission += 1;
+        }
+    }
+    submission
+}
+
+#[test]
+fn capacity_covering_the_pool_keeps_every_buffer_so_a_steady_cycle_never_reimports() {
+    // Реальный план 4K60: 4 видоискатель + 2 пары + 12 кольцо + 6 снимки + 1 запас + 8 look-ahead + 4 шага = 37.
+    let (mut cache, log) = cache_with_capacity(12);
+    cycle_pool(&mut cache, 37, 30, ImportCapacity::covering(37), 1);
+
+    let counters = cache.counters();
+    assert_eq!(
+        counters.misses, 37,
+        "каждый буфер импортирован ровно один раз за все 30 кругов"
+    );
+    assert_eq!(counters.hits, 37 * 29);
+    assert_eq!((counters.reimports, counters.evictions), (0, 0));
+    assert_eq!(cache.len(), 37);
+    assert_eq!(
+        log.borrow().len(),
+        37,
+        "бэкенд создал 37 импортов и не уничтожил ни одного: в установившемся режиме ни vkAllocateMemory, ни Drop"
+    );
+}
+
+#[test]
+fn capacity_smaller_than_the_pool_thrashes_and_every_import_after_the_first_round_is_counted() {
+    // То, что было на телефоне: ёмкость 12, пул 37 — давнейший всегда тот, что придёт следующим.
+    let (mut cache, _log) = cache_with_capacity(12);
+    cycle_pool(&mut cache, 37, 5, ImportCapacity::covering(10), 1);
+
+    let counters = cache.counters();
+    assert_eq!(
+        counters.hits, 0,
+        "циклический доступ при LRU меньше цикла не даёт ни одного попадания"
+    );
+    assert_eq!(counters.misses, 37 * 5);
+    assert_eq!(
+        counters.reimports,
+        37 * 4,
+        "первый круг законен, остальные четыре — повторные импорты"
+    );
+    assert_eq!(cache.len(), 12, "ёмкость 10 + запас");
+}
+
+#[test]
+fn a_new_generation_may_import_all_buffers_again_without_being_called_thrash() {
+    let (mut cache, _log) = cache_with_capacity(4);
+    let capacity = ImportCapacity::covering(3);
+    cache.follow(GENERATION_ONE, capacity);
+    outcome_of(&mut cache, A, IMAGE, 1);
+    cache.retire_completed(serial(1));
+    // Новый reader: даже если id совпал бы, это новый набор буферов.
+    cache.follow(GENERATION_TWO, capacity);
+    outcome_of(&mut cache, B, IMAGE, 2);
+    cache.retire_completed(serial(2));
+    assert_eq!(cache.counters().reimports, 0);
+
+    // А в пределах одного поколения вытесненный и вернувшийся буфер — перегрузка.
+    cache.follow(GENERATION_TWO, ImportCapacity::covering(0));
+    for (submission, id) in [(3, C), (4, A), (5, B)] {
+        outcome_of(&mut cache, id, IMAGE, submission);
+        cache.retire_completed(serial(submission));
+    }
+    outcome_of(&mut cache, C, IMAGE, 6);
+    // C и A первыми идут как первые импорты поколения два (A — из поколения один, это другой набор); B и C, вытесненные
+    // и вернувшиеся внутри поколения два, — перегрузка: ровно два повторных импорта.
+    assert_eq!(cache.counters().reimports, 2, "{:?}", cache.counters());
+}
+
+#[test]
+fn following_the_same_pool_on_every_frame_changes_nothing() {
+    let (mut cache, _log) = cache_with_capacity(8);
+    let capacity = ImportCapacity::covering(5);
+    cache.follow(GENERATION_ONE, capacity);
+    outcome_of(&mut cache, A, IMAGE, 1);
+    let before = (cache.counters(), cache.len(), cache.capacity());
+    for _ in 0..100 {
+        cache.follow(GENERATION_ONE, capacity);
+    }
+    assert_eq!((cache.counters(), cache.len(), cache.capacity()), before);
+    assert_eq!(cache.capacity(), capacity.slots());
+}
+
+#[test]
+fn growing_the_pool_raises_capacity_without_evicting_anything() {
+    let (mut cache, _log) = cache_with_capacity(2);
+    outcome_of(&mut cache, A, IMAGE, 1);
+    outcome_of(&mut cache, B, IMAGE, 2);
+
+    cache.follow(GENERATION_ONE, ImportCapacity::covering(20));
+    outcome_of(&mut cache, C, IMAGE, 3);
+
+    assert_eq!(cache.counters().evictions, 0);
+    assert!(cache.contains(A) && cache.contains(B) && cache.contains(C));
+    assert_eq!(cache.capacity().get(), 20 + IMPORT_CAPACITY_MARGIN_BUFFERS);
+}
+
+#[test]
+fn shrinking_the_pool_evicts_the_oldest_imports_but_never_under_a_running_gpu() {
+    let (mut cache, log) = cache_with_capacity(10);
+    let fourth = HardwareBufferId(4);
+    for (submission, id) in [(1, A), (2, B), (3, C), (4, fourth)] {
+        outcome_of(&mut cache, id, IMAGE, submission);
+    }
+    cache.retire_completed(serial(1));
+
+    // Пул уменьшился до нуля буферов: остаётся только запас (2 места). Вытесняются две самые давние записи:
+    // A закончен GPU (серия 1 <= 1) и уничтожается сразу, B GPU ещё мог читать (серия 2 > 1) — уничтожение отложено.
+    cache.follow(GENERATION_ONE, ImportCapacity::covering(0));
+    assert_eq!(cache.capacity().get(), IMPORT_CAPACITY_MARGIN_BUFFERS);
+    assert_eq!(cache.len(), 2);
+    assert!(cache.contains(C) && cache.contains(fourth) && !cache.contains(A) && !cache.contains(B));
+    assert!(
+        log.borrow().contains(&Event::Destroyed(A, IMAGE)),
+        "A закончен GPU: освобождён сразу"
+    );
+    assert!(
+        !log.borrow().contains(&Event::Destroyed(B, IMAGE)),
+        "импорт, который GPU может читать, жив"
+    );
+    assert_eq!(cache.pending_destroy_count(), 1);
+
+    cache.retire_completed(serial(2));
+    assert!(log.borrow().contains(&Event::Destroyed(B, IMAGE)));
+    assert_eq!(cache.pending_destroy_count(), 0);
+}
+
+#[test]
+fn layout_change_and_clear_are_not_counted_as_thrash() {
+    let (mut cache, _log) = cache_with_capacity(4);
+    outcome_of(&mut cache, A, IMAGE, 1);
+    assert_eq!(outcome_of(&mut cache, A, OTHER_IMAGE, 2), AcquireOutcome::LayoutChanged);
+    assert_eq!(cache.counters().layout_reimports, 1);
+    assert_eq!(cache.counters().reimports, 0, "смена раскладки — отдельный счётчик");
+
+    cache.clear(serial(2)).expect("GPU закончил");
+    outcome_of(&mut cache, A, IMAGE, 3);
+    assert_eq!(
+        cache.counters().reimports,
+        0,
+        "после намеренной очистки импорт снова первый"
+    );
+}
+
+#[test]
+fn covering_capacity_adds_the_named_margin_and_is_never_zero() {
+    assert_eq!(
+        ImportCapacity::covering(37).slots().get(),
+        37 + IMPORT_CAPACITY_MARGIN_BUFFERS
+    );
+    assert_eq!(
+        ImportCapacity::covering(0).slots().get(),
+        IMPORT_CAPACITY_MARGIN_BUFFERS
+    );
+    assert_eq!(
+        ImportCapacity::covering(usize::MAX).slots().get(),
+        usize::MAX,
+        "без переполнения"
+    );
+}

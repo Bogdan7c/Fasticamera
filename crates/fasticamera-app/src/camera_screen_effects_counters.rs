@@ -6,6 +6,7 @@ use shell_contract::clock::MonotonicNanos;
 use crate::app_settings::SettingsCounters;
 use crate::camera_exposure_hold::ExposureHoldCounters;
 use crate::camera_manual_exposure_effects::ManualExposureIntentCounters;
+use crate::camera_screen_saf_effects::SafRequestCounters;
 use crate::camera_screen_video::VideoIntentCounters;
 use crate::camera_white_effects::WhiteIntentCounters;
 use crate::camera_white_hold::WhiteHoldCounters;
@@ -173,6 +174,8 @@ pub struct EffectCounters {
     pub scopes: ScopeCounters,
     /// Просьбы экрана спросить имя пресета (решение 197): исходы по видам.
     pub text: TextRequestCounters,
+    /// Просьбы экрана открыть системный SAF-пикер (папка / USB OTG): исходы по видам.
+    pub saf: SafRequestCounters,
     /// Ручное белое и команда «взять» (white-balance 02): принятое, отказы, досылки, недоставленные команды.
     pub white: WhiteIntentCounters,
     /// Ручная выдержка и ISO (сессия 08e): принятое, отказы и досылки по `QueueFull`.

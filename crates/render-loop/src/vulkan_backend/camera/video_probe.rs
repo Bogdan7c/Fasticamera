@@ -1,60 +1,38 @@
-//! Контроллер и GPU-приёмник измерительной пробы записи видео 06a внутри сессии камеры.
+//! Приёмник видеокодера (трейт для боевого swapchain и тестовых подделок) и накопительная диагностика видеопути.
 //!
-//! # Архитектура и инварианты
-//! * Когда приёмник НЕ подключён (`sink` равен `None`), проба не выделяет ни одного объекта GPU
-//!   и не добавляет команд, барьеров или семафоров к кадру видоискателя.
-//! * Новый кадр видоискателя после прохода ISP остаётся в `SHADER_READ_ONLY_OPTIMAL` для
-//!   `Fragment`: `VideoProbeController` читает то же `ViewfinderImage` во фрагментном компоновщике
-//!   цели кодера внутри ТОГО ЖЕ командного буфера показа (`frame.command_buffer()`).
-//! * Синхронизация: `acquire_semaphore` кодера ждётся на стадии `COLOR_ATTACHMENT_OUTPUT` в общем
-//!   сабмите показа; `render_finished_semaphore` кодера сигналится в конце того же сабмита
-//!   (`ALL_COMMANDS`) и передаётся в `vkQueuePresentKHR` кодера только при `SubmitProgress::Submitted`.
-//! * Если сабмит сорвался до очереди (`SubmitProgress::NotSubmitted`), вызывается `mark_acquire_tainted`,
-//!   и при `Detach` цель ждёт `vkDeviceWaitIdle`, не вешая семафор в воздухе.
-//! * Любой сбой кодера (`Busy`, ошибка записи, ошибка `queue_present`) НИКОГДА не ломает живой
-//!   экран видоискателя: кадр кодера учитывается в диагностике пропуском (решение V1), экран
-//!   продолжает показываться и возвращать лизинги камеры штатно.
+//! Управление видеопутём (взвод, кодер, пауза, шаги) — в [`super::video_path`]; здесь только то, что переживает
+//! снятие взвода: счётчики и события в [`crate::viewfinder::VideoProbeSinkDiagnostics`].
 
 use std::collections::VecDeque;
 
 use ash::vk;
-use camera_contract::ids::LensFacing;
 use gpu_vulkan::compositor::CompositeViewOptions;
-use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::error::GpuError;
 use gpu_vulkan::pip_compositor::{PipCardStyle, PipLayerSource};
 use gpu_vulkan::source_window::SourceWindow;
 use gpu_vulkan::storage_image::SampledImageView;
-use gpu_vulkan::swapchain::DisplayTarget;
 use gpu_vulkan::video_encoder_target::{AcquiredEncoderImage, VideoEncoderAcquire, VideoEncoderError};
-use isp_model::image::DisplayGamut;
-use isp_model::output::OutputProfile;
-use isp_vulkan::video::VideoWarpGrid;
 use shell_contract::video_probe::VideoProbeDropReason;
 
-use super::pipelines::CameraPipelines;
 use super::pipelines::video_chain::{VideoChainSpec, VideoChainTelemetry};
-use super::video_color_view::output_profile_for_video_mode;
-use super::video_pacing::{PacedFrameKind, VideoEncoderPacer};
-use super::video_stabilization::{StabilizerDiagnosticsSnapshot, VideoStabilizerRuntime};
-use super::video_still::VideoStillCapturer;
-use super::viewfinder_stats::ViewfinderStats;
+use super::video_path::encoder_feed::FeedCounters;
+use super::video_stabilization::StabilizerDiagnosticsSnapshot;
 use crate::viewfinder::{
-    ActiveWarpGridSlot, AwbFrameIdentity, VideoDenoiseProfile, VideoProbeChainMode, VideoProbeColorMode,
-    VideoProbeCommandOutcome, VideoProbeDropEvent, VideoProbeSinkDiagnostics, VideoProbeSubmittedStamp,
-    VideoProbeTargetExtent, VideoStillRequest, VideoViewAssistMode,
+    AppliedDisplayRoll, EncoderLoss, NonMonotonicDrops, RecordingStartReport, VideoDenoiseProfile, VideoHorizonFacts,
+    VideoPathPhase, VideoProbeChainMode, VideoProbeColorMode, VideoProbeDropEvent, VideoProbeSinkDiagnostics,
+    VideoProbeSubmittedStamp, VideoProbeTargetExtent, VideoViewAssistMode,
 };
 
-const LOG_TARGET: &str = "fasticamera::render::video_probe";
 /// Сколько последних событий отправки/пропуска хранится в снимке диагностики за один опрос.
 const MAX_EVENT_HISTORY: usize = 512;
 
 /// Абстракция приёмника кадров видеокодера (боевой Vulkan swapchain или тестовый fake для ПК-стенда).
 pub trait VideoProbeSinkBackend: Send {
-    fn color_mode(&self) -> VideoProbeColorMode;
     fn target_extent(&self) -> VideoProbeTargetExtent;
     fn display_timing_supported(&self) -> bool;
-    fn acquire_nonblocking(&mut self, frame_slot: usize) -> Result<VideoEncoderAcquire, VideoEncoderError>;
+    /// Неблокирующий acquire картинки кодера. `lane` — полоса синхронизации (у каждого шага видео их две:
+    /// основной кадр и дубль фронтальной камеры), по ней выбираются семафор acquire и набор дескрипторов.
+    fn acquire_nonblocking(&mut self, lane: usize) -> Result<VideoEncoderAcquire, VideoEncoderError>;
     fn record_compose(
         &mut self,
         command_buffer: vk::CommandBuffer,
@@ -88,7 +66,8 @@ pub trait VideoProbeSinkBackend: Send {
             what: "приёмник видеокодера не поддерживает двухслойную композицию PiP".to_owned(),
         })
     }
-    fn collect_slot(&mut self, frame_slot: usize) -> Result<(), GpuError>;
+    /// Полоса `lane` свободна (сабмит, который её использовал, завершён).
+    fn collect_slot(&mut self, lane: usize) -> Result<(), GpuError>;
     fn queue_present(
         &mut self,
         acquired: AcquiredEncoderImage,
@@ -126,26 +105,45 @@ pub(super) struct VideoProbeStats {
     paused_offset_ns: i64,
     view_assist: VideoViewAssistMode,
     stabilizer: StabilizerDiagnosticsSnapshot,
-    front_upsampled_frames: u64,
-    held_transition_frames: u64,
+    phase: VideoPathPhase,
+    /// Счётчики кормления прошлых подключений кодера (текущее добавляется в снимке).
+    closed_feeds: FeedCounters,
+    current_feed: FeedCounters,
+    encoder_sessions_closed: u64,
+    video_path_builds: u64,
+    /// Итог старта текущей (или последней) записи.
+    recording_start: Option<RecordingStartReport>,
+    /// Кадры look-ahead стабилизатора, сброшенные без выхода (уход потока, снятие взвода).
+    lookahead_frames_discarded: u64,
+    /// Сколько раз часы рендера не прочитались там, где от них зависят шаги видео или срок хвоста стопа.
+    video_clock_failures: u64,
+    /// Сабмиты шагов видео, не принятые очередью (кадр возвращён камере, слот кольца жив).
+    step_submit_failures: u64,
+    /// Шаги видео, отложенные на пробуждение из-за занятых картинок кодера (кадр остался в очереди камеры).
+    steps_waited_for_encoder_image: u64,
+    /// Кольца шагов видео, оставленные в утечке: GPU не освободился за срок ожидания при снятии.
+    step_rings_leaked: u64,
+    /// Сколько раз снятие взвода пришлось довести с блокирующим ожиданием (перевзвод при незаконченном снятии).
+    teardown_blocking_fallbacks: u64,
+    /// Сколько раз кодер потерян не по команде стопа (пересоздание рисовальщика во время записи).
+    encoders_lost: u64,
+    /// Последняя потеря кодера (до нового подключения).
+    last_encoder_loss: Option<EncoderLoss>,
+    /// Потеря, о которой приложение ещё не узнало ответом на свою команду (`DetachEncoder`, пауза, возобновление).
+    unacknowledged_encoder_loss: Option<EncoderLoss>,
+    /// Горизонт последнего записанного в цепочку кадра и поворот показа (из телеметрии цепочки и компоновщика).
+    horizon: Option<VideoHorizonFacts>,
+    display_roll: Option<AppliedDisplayRoll>,
+    display_roll_skipped_dual_cam: u64,
+    display_roll_rejected: u64,
 }
 
 impl VideoProbeStats {
-    pub(super) fn note_attached(
-        &mut self,
-        color_mode: VideoProbeColorMode,
-        target_extent: VideoProbeTargetExtent,
-        display_timing_supported: bool,
-        chain_spec: Option<VideoChainSpec>,
-    ) {
-        self.active = true;
-        self.failed = false;
+    /// Видеопуть взведён: режим цепочки и выход по спецификации (кодера ещё нет).
+    pub(super) fn note_armed(&mut self, color_mode: VideoProbeColorMode, chain_spec: Option<VideoChainSpec>) {
+        self.phase = VideoPathPhase::Armed;
+        self.video_path_builds += 1;
         self.color_mode = Some(color_mode);
-        self.target_extent = Some(target_extent);
-        self.display_timing_supported = display_timing_supported;
-        self.last_error = None;
-        self.paused = false;
-        self.paused_offset_ns = 0;
         match chain_spec {
             Some(spec) => {
                 self.chain_mode = Some(VideoProbeChainMode::UnifiedVideoIsp);
@@ -163,16 +161,121 @@ impl VideoProbeStats {
         }
     }
 
+    /// Взвод снят.
+    pub(super) fn note_disarmed(&mut self) {
+        self.phase = VideoPathPhase::Disarmed;
+        self.stabilizer.active = false;
+        self.stabilizer.buffered_frames = 0;
+    }
+
+    /// Кодер подключён к взведённой цепочке.
+    pub(super) fn note_encoder_attached(
+        &mut self,
+        target_extent: VideoProbeTargetExtent,
+        display_timing_supported: bool,
+    ) {
+        self.phase = VideoPathPhase::Recording;
+        self.active = true;
+        self.failed = false;
+        self.target_extent = Some(target_extent);
+        self.display_timing_supported = display_timing_supported;
+        self.last_error = None;
+        self.paused = false;
+        self.paused_offset_ns = 0;
+        self.current_feed = FeedCounters::default();
+        self.recording_start = None;
+        // Новая запись: прежняя потеря кодера больше не относится к текущему файлу.
+        self.last_encoder_loss = None;
+        self.unacknowledged_encoder_loss = None;
+    }
+
+    /// Снятие взвода довели с ожиданием: поток рендера на это время заблокирован (единственный такой путь).
+    pub(super) fn note_teardown_blocking_fallback(&mut self) {
+        self.teardown_blocking_fallbacks += 1;
+    }
+
+    /// Кодер потерян не по команде стопа: файл оборван. Потеря видна в диагностике и ответе на следующую команду
+    /// кодеру (см. [`Self::unacknowledged_encoder_loss`]), а не сливается с обычным отсоединением.
+    pub(super) fn note_encoder_lost(&mut self, loss: EncoderLoss) {
+        self.encoders_lost += 1;
+        self.last_encoder_loss = Some(loss);
+        self.unacknowledged_encoder_loss = Some(loss);
+    }
+
+    /// Потеря кодера, о которой приложение ещё не узнало (не сбрасывает её).
+    pub(super) fn unacknowledged_encoder_loss(&self) -> Option<EncoderLoss> {
+        self.unacknowledged_encoder_loss
+    }
+
+    /// Приложение узнало о потере ответом на `DetachEncoder`: дальнейшие `DetachEncoder` — обычное `NothingToDetach`.
+    pub(super) fn acknowledge_encoder_loss(&mut self) {
+        self.unacknowledged_encoder_loss = None;
+    }
+
+    /// Look-ahead сброшен: `discarded` кадров не станут выходами цепочки. В записи каждый — событие пропуска
+    /// `RenderNotLive` (как и любой кадр камеры, не дошедший до выхода), всегда — счётчик `lookahead_frames_discarded`.
+    pub(super) fn note_lookahead_discarded(&mut self, discarded: u64, recording: bool) {
+        self.lookahead_frames_discarded += discarded;
+        if recording {
+            for _ in 0..discarded {
+                self.note_drop(VideoProbeDropReason::RenderNotLive, None, None);
+            }
+        }
+    }
+
+    /// Сабмит шага видео не принят очередью (кадр возвращён камере, слот кольца остался рабочим).
+    pub(super) fn note_step_submit_failure(&mut self) {
+        self.step_submit_failures += 1;
+    }
+
+    /// Шаг видео отложен: у кодера нет свободной картинки, кадр остаётся в очереди камеры.
+    pub(super) fn note_step_waited_for_encoder_image(&mut self) {
+        self.steps_waited_for_encoder_image += 1;
+    }
+
+    /// Кольцо шагов оставлено в учтённой утечке (GPU не освободился: уничтожить fence и пул под ним нельзя).
+    pub(super) fn note_step_ring_leaked(&mut self) {
+        self.step_rings_leaked += 1;
+    }
+
+    /// Часы рендера не прочитались (шаги тика отложены либо срок хвоста стопа запущен лениво).
+    pub(super) fn note_clock_failure(&mut self) {
+        self.video_clock_failures += 1;
+    }
+
+    /// Итог старта записи (после подключения и после каждого записанного первого кадра).
+    pub(super) fn note_recording_start(&mut self, report: RecordingStartReport) {
+        self.recording_start = Some(report);
+    }
+
+    /// Стоп принят: дописывается хвост до кадра границы.
+    pub(super) fn note_stopping(&mut self) {
+        if self.active {
+            self.phase = VideoPathPhase::StoppingAtBoundary;
+        }
+    }
+
+    /// Кодер отключён (swapchain отпущен или оставлен в учтённой утечке).
+    pub(super) fn note_encoder_detached(&mut self, phase_after: VideoPathPhase) {
+        self.active = false;
+        self.paused = false;
+        self.phase = phase_after;
+        self.encoder_sessions_closed += 1;
+        accumulate(&mut self.closed_feeds, self.current_feed);
+        self.current_feed = FeedCounters::default();
+    }
+
     pub(super) fn note_chain_telemetry(&mut self, telemetry: VideoChainTelemetry) {
         self.unified_frames_rendered = telemetry.unified_frames_rendered;
         self.video_isp_gpu_us_last = telemetry.video_isp_gpu_us_last;
+        self.horizon = telemetry.horizon;
+        self.display_roll_rejected = telemetry.display_rolls_rejected;
     }
 
-    pub(super) fn note_detached(&mut self) {
-        self.active = false;
-        self.paused = false;
-        self.stabilizer.active = false;
-        self.stabilizer.buffered_frames = 0;
+    /// Поворот показа, реально отданный компоновщику последним, и счётчик показов `Dual-Cam` без поворота.
+    pub(super) fn note_display_roll(&mut self, applied: Option<AppliedDisplayRoll>, skipped_dual_cam: u64) {
+        self.display_roll = applied;
+        self.display_roll_skipped_dual_cam = skipped_dual_cam;
     }
 
     pub(super) fn note_pause_state(&mut self, paused: bool, paused_offset_ns: i64) {
@@ -188,9 +291,9 @@ impl VideoProbeStats {
         self.stabilizer = snapshot;
     }
 
-    pub(super) fn note_pacing_counters(&mut self, front_upsampled: u64, held_transition: u64) {
-        self.front_upsampled_frames = front_upsampled;
-        self.held_transition_frames = held_transition;
+    /// Счётчики кормления текущего подключения кодера (снимок целиком).
+    pub(super) fn note_feed_counters(&mut self, counters: FeedCounters) {
+        self.current_feed = counters;
     }
 
     pub(super) fn note_submitted(&mut self, present_id: u32, sensor_timestamp_ns: i64) {
@@ -219,6 +322,8 @@ impl VideoProbeStats {
             VideoProbeDropReason::RenderNotLive | VideoProbeDropReason::ViewfinderOverflow => {
                 self.drops_render_not_live += 1;
             }
+            // Немонотонные кадры считаются по причинам в счётчиках кормления; здесь только событие.
+            VideoProbeDropReason::NonMonotonic => {}
         }
         self.next_drop_seq += 1;
         push_bounded(
@@ -239,6 +344,8 @@ impl VideoProbeStats {
     }
 
     pub(super) fn snapshot(&self) -> VideoProbeSinkDiagnostics {
+        let mut feed = self.closed_feeds;
+        accumulate(&mut feed, self.current_feed);
         VideoProbeSinkDiagnostics {
             active: self.active,
             failed: self.failed,
@@ -263,13 +370,64 @@ impl VideoProbeStats {
             view_assist: self.view_assist,
             stabilization_active: self.stabilizer.active,
             stabilizer_buffered_frames: self.stabilizer.buffered_frames,
-            stabilizer_flushed_frames: self.stabilizer.flushed_frames,
             cpu_video_frame_copies: 0,
             stabilizer_degraded_frames: self.stabilizer.degraded_frames,
-            front_upsampled_frames: self.front_upsampled_frames,
-            held_transition_frames: self.held_transition_frames,
+            stabilizer_health: self.stabilizer.health,
+            front_doubled_frames: feed.front_doubled_frames,
+            held_transition_frames: feed.held_transition_frames,
+            phase: self.phase,
+            non_monotonic_dropped: feed.non_monotonic,
+            encoder_busy_duplicate: feed.encoder_busy_duplicate,
+            stop_tail_timeouts: feed.stop_tail_timeouts,
+            encoder_sessions_closed: self.encoder_sessions_closed,
+            video_path_builds: self.video_path_builds,
+            paused_window_frames: feed.paused_window_frames,
+            recording_start: self.recording_start,
+            source_unavailable_frames: feed.source_unavailable,
+            before_start_frames: feed.before_start_frames,
+            lookahead_frames_discarded: self.lookahead_frames_discarded,
+            video_clock_failures: self.video_clock_failures,
+            step_submit_failures: self.step_submit_failures,
+            steps_waited_for_encoder_image: self.steps_waited_for_encoder_image,
+            step_rings_leaked: self.step_rings_leaked,
+            front_duplicate_collided: feed.front_duplicate_collided,
+            front_duplicate_unwritten: feed.front_duplicate_unwritten,
+            hidden_frame_fillers: feed.hidden_frame_fillers,
+            hidden_frames_unfilled: feed.hidden_frames_unfilled,
+            teardown_blocking_fallbacks: self.teardown_blocking_fallbacks,
+            encoders_lost: self.encoders_lost,
+            last_encoder_loss: self.last_encoder_loss,
+            horizon: self.horizon,
+            display_roll: self.display_roll,
+            display_roll_skipped_dual_cam: self.display_roll_skipped_dual_cam,
+            display_roll_rejected: self.display_roll_rejected,
+            stabilizer_orientation: self.stabilizer.active.then_some(self.stabilizer.orientation),
+            orientation_frozen: self.stabilizer.active && self.stabilizer.orientation_frozen,
+            live_orientation_transitions: self.stabilizer.live_orientation_transitions,
+            live_orientation_deferred_while_recording: self.stabilizer.live_orientation_deferred_while_recording,
         }
     }
+}
+
+/// Складывает счётчики кормления (диагностика — за жизнь бэкенда, а не одного подключения).
+fn accumulate(total: &mut FeedCounters, more: FeedCounters) {
+    total.front_doubled_frames += more.front_doubled_frames;
+    total.held_transition_frames += more.held_transition_frames;
+    total.non_monotonic = NonMonotonicDrops {
+        lens_switch: total.non_monotonic.lens_switch + more.non_monotonic.lens_switch,
+        flip: total.non_monotonic.flip + more.non_monotonic.flip,
+        resume: total.non_monotonic.resume + more.non_monotonic.resume,
+    };
+    total.paused_window_frames += more.paused_window_frames;
+    total.encoder_busy += more.encoder_busy;
+    total.encoder_busy_duplicate += more.encoder_busy_duplicate;
+    total.stop_tail_timeouts += more.stop_tail_timeouts;
+    total.source_unavailable += more.source_unavailable;
+    total.before_start_frames += more.before_start_frames;
+    total.front_duplicate_collided += more.front_duplicate_collided;
+    total.front_duplicate_unwritten += more.front_duplicate_unwritten;
+    total.hidden_frame_fillers += more.hidden_frame_fillers;
+    total.hidden_frames_unfilled += more.hidden_frames_unfilled;
 }
 
 fn push_bounded<T>(queue: &mut VecDeque<T>, item: T) {
@@ -278,398 +436,3 @@ fn push_bounded<T>(queue: &mut VecDeque<T>, item: T) {
     }
     queue.push_back(item);
 }
-
-/// Запись кодера, ожидающая исхода сабмита текущего кадра показа.
-pub(in crate::vulkan_backend::camera) struct PendingEncoderFrame {
-    pub(in crate::vulkan_backend::camera) acquired: AcquiredEncoderImage,
-    pub(in crate::vulkan_backend::camera) effective_timestamp_ns: i64,
-    pub(in crate::vulkan_backend::camera) now_mono_ns: i64,
-    pub(in crate::vulkan_backend::camera) sequence: Option<u64>,
-    pub(in crate::vulkan_backend::camera) kind: PacedFrameKind,
-    pub(in crate::vulkan_backend::camera) used_pip: bool,
-}
-
-/// Управляет подключённым приёмником видеопробы в `CameraSession`.
-#[derive(Default)]
-pub(in crate::vulkan_backend::camera) struct VideoProbeController {
-    pub(super) sink: Option<Box<dyn VideoProbeSinkBackend>>,
-    active_chain_spec: Option<VideoChainSpec>,
-    pub(super) stabilizer: Option<VideoStabilizerRuntime>,
-    pub(super) current_frame_warp: Option<VideoWarpGrid>,
-    pub(super) active_warp_slot: ActiveWarpGridSlot,
-    pub(super) pacer: VideoEncoderPacer,
-    failed: bool,
-    paused: bool,
-    paused_offset_ns: i64,
-    saw_first_camera_frame: bool,
-    next_present_id: u32,
-    last_identity: Option<AwbFrameIdentity>,
-    still_capturer: Option<VideoStillCapturer>,
-}
-
-impl VideoProbeController {
-    /// Подключён ли уже приёмник видеопробы.
-    pub(super) fn is_attached(&self) -> bool {
-        self.sink.is_some()
-    }
-
-    /// Спецификация активной единой видеоцепочки `16b`, если она включена для текущего приёмника.
-    pub(super) fn active_chain_spec(&self) -> Option<VideoChainSpec> {
-        self.active_chain_spec
-    }
-
-    /// Профиль выхода `IspParams` / `VideoFastIsp` для активного видеопотока (`SDR` вне единой цепочки `16b`).
-    pub(super) fn active_output_profile(&self, display_gamut: DisplayGamut) -> OutputProfile {
-        let active_mode = self
-            .active_chain_spec
-            .and(self.sink.as_ref().map(|sink| sink.color_mode()));
-        output_profile_for_video_mode(active_mode, display_gamut)
-    }
-
-    /// Переключает экранный режим `View Assist` без сброса активной видеозаписи.
-    pub(super) fn set_view_assist(
-        &mut self,
-        mode: VideoViewAssistMode,
-        stats: &mut ViewfinderStats,
-    ) -> VideoProbeCommandOutcome {
-        stats.video_probe_mut().note_view_assist(mode);
-        VideoProbeCommandOutcome::Applied
-    }
-
-    /// Готов ли приёмник принимать новые кадры видоискателя (активен, не сломан и не на паузе).
-    pub(super) fn is_ready(&self) -> bool {
-        self.sink.is_some() && !self.failed && !self.paused
-    }
-
-    /// Размер swapchain активного приёмника видеокодера.
-    pub(super) fn sink_target_extent(&self) -> Option<vk::Extent2D> {
-        let ext = self.sink.as_ref()?.target_extent();
-        Some(vk::Extent2D {
-            width: ext.width,
-            height: ext.height,
-        })
-    }
-
-    /// Фиксирует идентификатор последнего живого кадра видео-ISP для метаданных видеофото (`VD19`).
-    pub(super) fn note_live_identity(&mut self, identity: AwbFrameIdentity) {
-        self.last_identity = Some(identity);
-    }
-
-    /// Ставит приёмник видеокодера на паузу без отсоединения swapchain и без счёта пропусков.
-    pub(super) fn pause(&mut self, stats: &mut ViewfinderStats) -> VideoProbeCommandOutcome {
-        if self.sink.is_none() || self.failed {
-            return VideoProbeCommandOutcome::Rejected {
-                reason: "нет активной видеозаписи для паузы".to_owned(),
-            };
-        }
-        if self.paused {
-            return VideoProbeCommandOutcome::Rejected {
-                reason: "видеозапись уже на паузе".to_owned(),
-            };
-        }
-        self.paused = true;
-        self.pacer.set_paused(true, self.paused_offset_ns);
-        stats.video_probe_mut().note_pause_state(true, self.paused_offset_ns);
-        VideoProbeCommandOutcome::Applied
-    }
-
-    /// Возобновляет отправку кадров видеокодеру, вычитая накопленный `paused_offset_ns` из меток времени.
-    pub(super) fn resume(&mut self, paused_offset_ns: i64, stats: &mut ViewfinderStats) -> VideoProbeCommandOutcome {
-        if self.sink.is_none() || self.failed {
-            return VideoProbeCommandOutcome::Rejected {
-                reason: "нет активной видеозаписи для возобновления".to_owned(),
-            };
-        }
-        if !self.paused {
-            return VideoProbeCommandOutcome::Rejected {
-                reason: "видеозапись не находится на паузе".to_owned(),
-            };
-        }
-        if paused_offset_ns < self.paused_offset_ns {
-            return VideoProbeCommandOutcome::Rejected {
-                reason: format!(
-                    "накопленный сдвиг паузы {paused_offset_ns} нс меньше прежнего {}",
-                    self.paused_offset_ns
-                ),
-            };
-        }
-        self.paused = false;
-        self.paused_offset_ns = paused_offset_ns;
-        self.pacer.set_paused(false, paused_offset_ns);
-        stats.video_probe_mut().note_pause_state(false, paused_offset_ns);
-        VideoProbeCommandOutcome::Applied
-    }
-
-    /// Запускает неблокирующий захват фото во время записи видео из активного `VideoFastIsp`.
-    pub(super) fn capture_video_still(
-        &mut self,
-        context: &GpuContext,
-        pipelines: &CameraPipelines,
-        request: VideoStillRequest,
-    ) -> VideoProbeCommandOutcome {
-        if self.still_capturer.is_none() {
-            match VideoStillCapturer::new(context) {
-                Ok(capturer) => self.still_capturer = Some(capturer),
-                Err(reason) => {
-                    let _ = request.responder.send(Err(reason.clone()));
-                    return VideoProbeCommandOutcome::Rejected { reason };
-                }
-            }
-        }
-        let Some(capturer) = self.still_capturer.as_mut() else {
-            return VideoProbeCommandOutcome::Rejected {
-                reason: "захватчик видеофото недоступен".to_owned(),
-            };
-        };
-        capturer.start_capture(pipelines, self.last_identity, request)
-    }
-
-    /// Подключает готовый `sink`; отклоняет повторное подключение без потери текущего.
-    pub(super) fn attach_sink(
-        &mut self,
-        sink: Box<dyn VideoProbeSinkBackend>,
-        chain_spec: Option<VideoChainSpec>,
-        stats: &mut ViewfinderStats,
-    ) -> VideoProbeCommandOutcome {
-        if self.sink.is_some() {
-            // При повторном подключении входящий приёмник нужно корректно разобрать.
-            let _ = sink.detach();
-            return VideoProbeCommandOutcome::AlreadyAttached;
-        }
-        self.failed = false;
-        self.paused = false;
-        self.paused_offset_ns = 0;
-        self.saw_first_camera_frame = false;
-        self.next_present_id = 1;
-        self.active_chain_spec = chain_spec;
-        self.pacer.reset(chain_spec.map_or(30, |spec| spec.fps));
-        stats.video_probe_mut().note_attached(
-            sink.color_mode(),
-            sink.target_extent(),
-            sink.display_timing_supported(),
-            chain_spec,
-        );
-        stats.video_probe_mut().note_pacing_counters(0, 0);
-        self.sink = Some(sink);
-        VideoProbeCommandOutcome::Applied
-    }
-
-    /// Отсоединяет приёмник, предварительно дождавшись окончания сабмитов цели показа.
-    pub(super) fn detach(&mut self, display: &DisplayTarget, stats: &mut ViewfinderStats) -> VideoProbeCommandOutcome {
-        let Some(sink) = self.sink.take() else {
-            return VideoProbeCommandOutcome::NothingToDetach;
-        };
-        let gpu_wait = display.wait_for_submitted_frames();
-        self.failed = false;
-        self.paused = false;
-        self.paused_offset_ns = 0;
-        self.saw_first_camera_frame = false;
-        self.active_chain_spec = None;
-        self.pacer.reset(30);
-        stats.video_probe_mut().note_detached();
-        match gpu_wait {
-            Ok(()) => {
-                if let Err(error) = sink.detach() {
-                    tracing::warn!(target: LOG_TARGET, %error, "ошибка отсоединения цели видеокодера");
-                    stats.video_probe_mut().note_failed(error);
-                }
-            }
-            Err(error) => {
-                // Сабмиты экрана ещё могли ссылаться на компоновщик или картинки кодера: намеренно
-                // не уничтожаем swapchain, как требует правило безопасности Vulkan.
-                tracing::error!(
-                    target: LOG_TARGET,
-                    %error,
-                    "GPU не освободился до detach видеокодера: приёмник оставлен в утечке"
-                );
-                stats.video_probe_mut().note_failed(error.to_string());
-                std::mem::forget(sink);
-            }
-        }
-        VideoProbeCommandOutcome::Applied
-    }
-
-    /// Учитывает потери камеры перед новым кадром (кроме самого первого после `Attach`).
-    pub(super) fn note_camera_frame_arrival(&mut self, lost_before: u64, stats: &mut ViewfinderStats) {
-        if !self.is_ready() {
-            return;
-        }
-        if self.saw_first_camera_frame && lost_before > 0 {
-            for _ in 0..lost_before {
-                stats
-                    .video_probe_mut()
-                    .note_drop(VideoProbeDropReason::CameraLost, None, None);
-            }
-        }
-        self.saw_first_camera_frame = true;
-    }
-
-    /// Учитывает новый кадр камеры, который не попал на вход кодера из-за неготовности видоискателя.
-    pub(super) fn note_render_not_live(
-        &mut self,
-        sensor_timestamp_ns: Option<i64>,
-        sequence: Option<u64>,
-        stats: &mut ViewfinderStats,
-    ) {
-        if self.is_ready() {
-            stats
-                .video_probe_mut()
-                .note_drop(VideoProbeDropReason::RenderNotLive, sensor_timestamp_ns, sequence);
-        }
-    }
-
-    /// Подтверждает прохождение fence слота `frame_slot` для внутреннего компоновщика кодера
-    /// и опрашивает незавершённую работу видеофото.
-    pub(super) fn collect_slot(&mut self, frame_slot: usize) {
-        if let Some(sink) = self.sink.as_mut()
-            && let Err(error) = sink.collect_slot(frame_slot)
-        {
-            tracing::warn!(target: LOG_TARGET, %error, frame_slot, "ошибка освобождения слота видеокодера");
-        }
-        if let Some(capturer) = self.still_capturer.as_mut() {
-            capturer.poll();
-        }
-    }
-
-    /// Пытается получить картинку swapchain кодера и записать в `command_buffer` композицию
-    /// свежего `VideoOutputImage`/`ViewfinderImage`. Любой отказ изолируется от экрана.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "единый вход записи живого кадра кодера с учётом pacing и активной стороны"
-    )]
-    pub(super) fn try_record_frame(
-        &mut self,
-        command_buffer: vk::CommandBuffer,
-        frame_slot: usize,
-        pipelines: &CameraPipelines,
-        identity: AwbFrameIdentity,
-        facing: LensFacing,
-        now_mono_ns: i64,
-        pip_layers: Option<(PipLayerSource, PipLayerSource, PipCardStyle)>,
-        stats: &mut ViewfinderStats,
-    ) -> Option<PendingEncoderFrame> {
-        if !self.is_ready() {
-            return None;
-        }
-        let Some((source, window)) = pipelines.live_video_source() else {
-            self.note_render_not_live(Some(identity.sensor_timestamp_nanos), Some(identity.sequence), stats);
-            return None;
-        };
-        let effective_pts_ns = self
-            .pacer
-            .prepare_live_pts(facing, identity.sensor_timestamp_nanos, now_mono_ns);
-        if let Some((base, pip, pip_card)) = pip_layers {
-            self.acquire_and_compose_pip_encoder(
-                command_buffer,
-                frame_slot,
-                base,
-                pip,
-                pip_card,
-                effective_pts_ns,
-                now_mono_ns,
-                Some(identity.sequence),
-                PacedFrameKind::Live,
-                stats,
-            )
-        } else {
-            self.acquire_and_compose_encoder(
-                command_buffer,
-                frame_slot,
-                source,
-                window,
-                &CompositeViewOptions::PASSTHROUGH,
-                effective_pts_ns,
-                now_mono_ns,
-                Some(identity.sequence),
-                PacedFrameKind::Live,
-                stats,
-            )
-        }
-    }
-
-    /// Сабмит кадра показа сорвался до очереди: семафор acquire кодера не потреблён GPU.
-    pub(super) fn on_submit_not_submitted(&mut self, pending: PendingEncoderFrame, stats: &mut ViewfinderStats) {
-        if let Some(sink) = self.sink.as_mut() {
-            sink.mark_acquire_tainted();
-        }
-        self.fail_stream(
-            "сабмит кадра показа не дошёл до очереди Vulkan".to_owned(),
-            Some(pending.effective_timestamp_ns),
-            pending.sequence,
-            stats,
-        );
-    }
-
-    /// Сабмит кадра показа принят очередью: ставим кадр кодера на показ с `SENSOR_TIMESTAMP`.
-    /// Возвращает `true`, если кадр кодера был собран двухслойным `Dual-Cam` композитором PiP.
-    pub(super) fn on_submit_succeeded(&mut self, pending: PendingEncoderFrame, stats: &mut ViewfinderStats) -> bool {
-        let used_pip = pending.used_pip;
-        let Some(sink) = self.sink.as_mut() else {
-            return false;
-        };
-        let present_id = self.next_present_id;
-        self.next_present_id = self.next_present_id.checked_add(1).unwrap_or(1);
-        let ts_ns = pending.effective_timestamp_ns;
-        match sink.queue_present(pending.acquired, present_id, ts_ns) {
-            Ok(()) => {
-                self.pacer
-                    .note_frame_submitted(ts_ns, pending.now_mono_ns, pending.kind);
-                let counters = self.pacer.counters();
-                let vp_stats = stats.video_probe_mut();
-                vp_stats.note_submitted(present_id, ts_ns);
-                vp_stats.note_pacing_counters(counters.front_upsampled_frames, counters.held_transition_frames);
-                used_pip
-            }
-            Err(error) => {
-                tracing::error!(target: LOG_TARGET, %error, present_id, "ошибка показа кадра видеокодера");
-                sink.mark_acquire_tainted();
-                self.fail_stream(
-                    format!("vkQueuePresentKHR кодера: {error}"),
-                    Some(ts_ns),
-                    pending.sequence,
-                    stats,
-                );
-                false
-            }
-        }
-    }
-
-    /// Освобождает или намеренно оставляет приёмник в утечке при закрытии `CameraSession`.
-    pub(super) fn shutdown(mut self, gpu_idle: bool, stats: &mut ViewfinderStats) {
-        if let Some(capturer) = self.still_capturer.take() {
-            capturer.shutdown(gpu_idle);
-        }
-        self.abort_stabilizer_queue(stats);
-        self.stabilizer = None;
-        let Some(sink) = self.sink.take() else {
-            return;
-        };
-        stats.video_probe_mut().note_detached();
-        if gpu_idle {
-            if let Err(error) = sink.detach() {
-                tracing::warn!(target: LOG_TARGET, %error, "ошибка detach видеокодера при shutdown");
-                stats.video_probe_mut().note_failed(error);
-            }
-        } else {
-            std::mem::forget(sink);
-        }
-    }
-
-    pub(super) fn fail_stream(
-        &mut self,
-        reason: String,
-        sensor_timestamp_ns: Option<i64>,
-        sequence: Option<u64>,
-        stats: &mut ViewfinderStats,
-    ) {
-        self.failed = true;
-        stats
-            .video_probe_mut()
-            .note_drop(VideoProbeDropReason::EncoderError, sensor_timestamp_ns, sequence);
-        stats.video_probe_mut().note_failed(reason);
-    }
-}
-
-#[cfg(test)]
-#[path = "video_probe_tests.rs"]
-mod tests;

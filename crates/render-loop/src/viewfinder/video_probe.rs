@@ -1,21 +1,26 @@
-//! Контракт приёмника видеокодера (измерительная проба 06a) между приложением, ящиком и потоком рендера.
+//! Контракт видеопути (D1) между приложением, ящиком и потоком рендера: команды, итоги, диагностика.
 //!
-//! Здесь нет Vulkan: только команды подключения/отключения `Surface` видеокодера, итоги команд,
-//! диагностика счёта отправленных кадров (`SENSOR_TIMESTAMP` + `present_id`) и явная классификация
-//! каждого пропуска ([`VideoProbeDropEvent`], решение V1).
+//! Здесь нет Vulkan: только команды взвода цепочки и подключения `Surface` видеокодера (типы взвода и границ —
+//! в [`super::video_path`]), итоги команд, диагностика счёта отправленных кадров (`SENSOR_TIMESTAMP` +
+//! `present_id`) и явная классификация каждого пропуска ([`VideoProbeDropEvent`], решение V1).
 //!
-//! По умолчанию проба ВЫКЛЮЧЕНА: пока не пришла команда [`VideoProbeCommand::Attach`], поток рендера
-//! не выделяет ресурсов кодера и не добавляет никакой работы к кадрам видоискателя.
+//! По умолчанию путь СНЯТ С ВЗВОДА: пока не пришла команда [`VideoProbeCommand::Arm`], поток рендера не
+//! выделяет ресурсов видеоцепочки и кодера и не добавляет никакой работы к кадрам видоискателя.
 
 use std::sync::{Arc, Mutex};
 
 use camera_contract::geometry::{PixelRect, PixelSize};
 use serde::{Deserialize, Serialize};
-use shell_contract::surface::NativeSurface;
 use shell_contract::video_probe::VideoProbeDropReason;
-use video_contract::{HorizonBehavior, StabilizationMode};
-use video_stabilization::{HorizonLevelingCropPolicy, OisCompensationMode, VideoOrientationHint, WarpGrid};
+use video_contract::{HorizonBehavior, PanResponseCurve, StabilizationMode, StabilizationSensitivity};
+use video_stabilization::{
+    HorizonLevelingCropPolicy, OisCompensationMode, StabilizationLatencyBudgets, VideoOrientationHint, WarpGrid,
+};
 
+use super::video_path::{
+    EncoderAttachRequest, NonMonotonicDrops, PausedOffset, RecordBoundary, VideoArmSpec, VideoPathPhase,
+    VideoSpecMismatch,
+};
 use super::video_still::VideoStillRequest;
 
 /// Цветовой режим цепочки видеокодера.
@@ -133,8 +138,12 @@ impl ActiveWarpGridSlot {
 pub struct VideoStabilizationAttachConfig {
     /// Пользовательский режим стабилизации (`Off / Standard / Action / Horizon`).
     pub mode: StabilizationMode,
-    /// Глубина скользящего окна `look-ahead` (0 для `Off`, по умолчанию 3 для активного режима).
+    /// Глубина скользящего окна `look-ahead` в кадрах (0 для `Off`): потолок очереди от пула кадров,
+    /// посчитанный по `latency_budgets`, режиму и частоте съёмки.
     pub look_ahead_frames: usize,
+    /// Бюджеты задержки `look-ahead` по режимам (из конфигурации запуска): задают момент выдачи кадра и
+    /// ширину окна сглаживания. Обязаны быть теми же, по которым посчитан `look_ahead_frames`.
+    pub latency_budgets: StabilizationLatencyBudgets,
     /// Целевое поведение горизонта (`Disabled / Leveling / Full360Lock`).
     pub horizon_behavior: HorizonBehavior,
     /// Учёт оптостаба объектива (`PureGyro` или `HybridWithOis`).
@@ -143,6 +152,10 @@ pub struct VideoStabilizationAttachConfig {
     pub horizon_crop_policy: HorizonLevelingCropPolicy,
     /// Целевая ориентация ролика для верного удержания горизонта в портрете/ландшафте.
     pub orientation_hint: VideoOrientationHint,
+    /// Чувствительность сглаживания (`0..=100`).
+    pub sensitivity: StabilizationSensitivity,
+    /// Реакция стабилизатора на быстрый панорамный поворот (`AdaptiveRelease` / `LockedHold`).
+    pub pan_response: PanResponseCurve,
 }
 
 impl Default for VideoStabilizationAttachConfig {
@@ -150,61 +163,61 @@ impl Default for VideoStabilizationAttachConfig {
         Self {
             mode: StabilizationMode::Off,
             look_ahead_frames: 0,
+            latency_budgets: StabilizationLatencyBudgets::DEFAULT,
             horizon_behavior: HorizonBehavior::Disabled,
             ois_mode: OisCompensationMode::PureGyro,
             horizon_crop_policy: HorizonLevelingCropPolicy::NoUpscale,
             orientation_hint: VideoOrientationHint::Landscape0,
+            sensitivity: StabilizationSensitivity::default(),
+            pan_response: PanResponseCurve::default(),
         }
     }
 }
 
-/// Запрос на подключение входной `Surface` аппаратного видеокодера.
-#[derive(Debug)]
-pub struct VideoProbeAttachRequest {
-    /// Окно входной `Surface` из `MediaCodec.createInputSurface()`.
-    pub surface: NativeSurface,
-    /// Размер swapchain кодера.
-    pub extent: VideoProbeTargetExtent,
-    /// Цветовой режим кодера (10-бит HLG или 8-бит SDR).
-    pub color_mode: VideoProbeColorMode,
-    /// Целевая частота кадров видео (например 30 или 60; `0` трактуется как 30 к/с).
-    pub fps: u32,
-    /// Режим видеоцепочки (единый `UnifiedVideoIsp` 16b или прежний 06a для отладки).
-    pub chain_mode: VideoProbeChainMode,
-    /// Запас ячеек `2×2` вокруг кадра кодера для стабилизации внутри `4096×2304` (обычно `(0, 0)` или `(32, 18)`).
-    pub stab_margin_cells: (u32, u32),
-    /// Опциональная живая видеостабилизация в `VideoFastIsp` (сессия `video 07`).
-    pub stabilization: Option<VideoStabilizationAttachConfig>,
-}
-
-/// Команда потоку рендера для управления приёмником видеопробы и видеозаписи.
+/// Команда потоку рендера для видеопути (D1): взвод цепочки, подключение кодера, пауза, ассистенты.
 ///
-/// Не `Clone` (`Attach` владеет `NativeSurface`, `CaptureVideoStill` — одноразовым каналом ответа) и
-/// не схлопывается в почтовом ящике: порядок `Attach` / `Pause` / `Resume` / `Detach` сохраняется строго.
+/// Не `Clone` (`AttachEncoder` владеет `NativeSurface`, `CaptureVideoStill` — одноразовым каналом ответа) и
+/// не схлопывается в почтовом ящике: порядок команд сохраняется строго.
 #[derive(Debug)]
 pub enum VideoProbeCommand {
-    /// Подключить swapchain кодера к уже активной камере и surface показа.
-    Attach(VideoProbeAttachRequest),
-    /// Отсоединить swapchain кодера (с предварительным ожиданием текущих сабмитов показа).
-    Detach,
-    /// Поставить отправку кадров в кодер на паузу (видоискатель продолжает жить, пропуски не считаются).
-    Pause,
-    /// Снять паузу и вычитать накопленную длительность пауз `paused_offset_ns` из `desiredPresentTime`.
-    Resume { paused_offset_ns: i64 },
-    /// Сменить экранный `View Assist` на лету без остановки записи и без второго прохода ISP.
+    /// Взвести видеопуть по спецификации (или перевзвести с новой). В записи — отказ.
+    Arm(VideoArmSpec),
+    /// Снять взвод: видеоцепочка уходит, экран возвращается к обычному видоискателю. Если стоп ещё дописывает
+    /// хвост, команда сначала дожидается кадра границы (не дольше предела хвоста).
+    Disarm,
+    /// Подключить кодер к взведённому видеопути (формат — из спецификации взвода).
+    AttachEncoder(EncoderAttachRequest),
+    /// Отключить кодер после кадра с меткой сенсора `>= ends_at` (естественный хвост look-ahead).
+    DetachEncoder { ends_at: RecordBoundary },
+    /// Пауза: кадры с меткой сенсора `>= at` в файл не идут.
+    Pause { at: RecordBoundary },
+    /// Возобновление: кадры с меткой `>= at` идут в файл с меткой `sensor_ts − paused_offset`.
+    Resume {
+        at: RecordBoundary,
+        paused_offset: PausedOffset,
+    },
+    /// Сменить экранный `View Assist` на лету (принимается в любой фазе и переживает перевзвод).
     SetViewAssist(VideoViewAssistMode),
+    /// Новая ориентация телефона БЕЗ пересборки цепочки: «верх» ролика плавно переезжает за 400 мс (траектория,
+    /// look-ahead и авто-зум сохраняются). Во время записи ориентация заморожена — исход
+    /// [`VideoProbeCommandOutcome::DeferredWhileRecording`]: рендер запоминает последнее значение и применяет его,
+    /// когда кодер закрыт. Нет взведённого пути или стабилизатора — отказ, а не молчаливый «ничего».
+    SetLiveOrientation(VideoOrientationHint),
     /// Снять фото из активного `VideoFastIsp` без остановки записи и без смены режима сенсора.
     CaptureVideoStill(VideoStillRequest),
 }
 
-/// Вид выполненной команды видеопробы (хранится в журнале статуса потока).
+/// Вид выполненной команды видеопути (хранится в журнале статуса потока).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VideoProbeCommandKind {
-    Attach,
-    Detach,
+    Arm,
+    Disarm,
+    AttachEncoder,
+    DetachEncoder,
     Pause,
     Resume,
     SetViewAssist,
+    SetLiveOrientation,
     CaptureVideoStill,
 }
 
@@ -212,11 +225,14 @@ impl VideoProbeCommand {
     /// Возвращает вид команды до её перемещения в обработчик.
     pub fn kind(&self) -> VideoProbeCommandKind {
         match self {
-            Self::Attach(_) => VideoProbeCommandKind::Attach,
-            Self::Detach => VideoProbeCommandKind::Detach,
-            Self::Pause => VideoProbeCommandKind::Pause,
+            Self::Arm(_) => VideoProbeCommandKind::Arm,
+            Self::Disarm => VideoProbeCommandKind::Disarm,
+            Self::AttachEncoder(_) => VideoProbeCommandKind::AttachEncoder,
+            Self::DetachEncoder { .. } => VideoProbeCommandKind::DetachEncoder,
+            Self::Pause { .. } => VideoProbeCommandKind::Pause,
             Self::Resume { .. } => VideoProbeCommandKind::Resume,
             Self::SetViewAssist(_) => VideoProbeCommandKind::SetViewAssist,
+            Self::SetLiveOrientation(_) => VideoProbeCommandKind::SetLiveOrientation,
             Self::CaptureVideoStill(_) => VideoProbeCommandKind::CaptureVideoStill,
         }
     }
@@ -234,18 +250,22 @@ impl VideoProbeCommand {
     /// Корректно отклоняет команду, когда surface показа не присоединена.
     pub fn reject_without_display(self, reason: &str) -> VideoProbeCommandOutcome {
         match self {
-            Self::Detach => VideoProbeCommandOutcome::NothingToDetach,
+            Self::DetachEncoder { .. } => VideoProbeCommandOutcome::NothingToDetach,
             Self::CaptureVideoStill(request) => {
                 let _ = request.responder.send(Err(reason.to_owned()));
                 VideoProbeCommandOutcome::Rejected {
                     reason: reason.to_owned(),
                 }
             }
-            Self::Attach(_) | Self::Pause | Self::Resume { .. } | Self::SetViewAssist(_) => {
-                VideoProbeCommandOutcome::Rejected {
-                    reason: reason.to_owned(),
-                }
-            }
+            Self::Arm(_)
+            | Self::Disarm
+            | Self::AttachEncoder(_)
+            | Self::Pause { .. }
+            | Self::Resume { .. }
+            | Self::SetViewAssist(_)
+            | Self::SetLiveOrientation(_) => VideoProbeCommandOutcome::Rejected {
+                reason: reason.to_owned(),
+            },
         }
     }
 }
@@ -253,8 +273,16 @@ impl VideoProbeCommand {
 /// Итог обработки [`VideoProbeCommand`] бэкендом.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VideoProbeCommandOutcome {
+    /// Кодера нет, потому что его потеряли не по команде стопа ([`super::EncoderLoss`]): запись оборвана, файл
+    /// закончился на последнем кадре до потери. Отличается от [`Self::NothingToDetach`] (кодера и не было): приложение
+    /// обязано завершить запись событием «запись закончилась» с этой причиной и сообщить владельцу.
+    EncoderLost(super::EncoderLoss),
     /// Команда выполнена: swapchain кодера подключён или отсоединен.
     Applied,
+    /// Команда принята, но сейчас не применена: идёт запись, ориентация заморожена. Рендер запомнил значение и
+    /// применит его после закрытия кодера. Не слито с [`Self::Applied`]: приложению важно знать, что «верх» в
+    /// файле остался прежним.
+    DeferredWhileRecording,
     /// Приёмник уже подключён; входящая `Surface` отпущена без замены текущего.
     AlreadyAttached,
     /// Просили `Detach`, но приёмник не был подключён.
@@ -263,6 +291,8 @@ pub enum VideoProbeCommandOutcome {
     Unsupported,
     /// Подключение невозможно на текущем состоянии (напр. нет surface показа) или отклонено swapchain.
     Rejected { reason: String },
+    /// Кодер ждал другой формат, чем взведён: перенастройки нет, кодер не подключён.
+    SpecMismatch(VideoSpecMismatch),
 }
 
 /// Запись об одной обработанной команде видеопробы.
@@ -276,11 +306,19 @@ pub struct VideoProbeCommandRecord {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VideoProbeCommandLog {
     pub applied: u64,
+    /// Команды, принятые и отложенные до конца записи ([`VideoProbeCommandOutcome::DeferredWhileRecording`]).
+    pub deferred_while_recording: u64,
     pub already_attached: u64,
     pub nothing_to_detach: u64,
     pub rejected: u64,
     pub unsupported: u64,
+    /// Команды, которые узнали, что кодер потерян не по стопу ([`VideoProbeCommandOutcome::EncoderLost`]).
+    pub encoder_lost: u64,
     pub last: Option<VideoProbeCommandRecord>,
+    /// Исход ПОСЛЕДНЕЙ команды видеофото (`last` её затирает любой другой командой). `Applied` значит «рендер принял
+    /// задание», а не «фото готово»: итог придёт позже в канал запроса. Нужен диагностике: «команда не дошла» и
+    /// «принята, но не завершилась» на телефоне выглядят одинаково молча.
+    pub last_capture_still: Option<VideoProbeCommandOutcome>,
 }
 
 impl VideoProbeCommandLog {
@@ -288,10 +326,17 @@ impl VideoProbeCommandLog {
     pub fn note(&mut self, kind: VideoProbeCommandKind, outcome: VideoProbeCommandOutcome) {
         match &outcome {
             VideoProbeCommandOutcome::Applied => self.applied += 1,
+            VideoProbeCommandOutcome::DeferredWhileRecording => self.deferred_while_recording += 1,
             VideoProbeCommandOutcome::AlreadyAttached => self.already_attached += 1,
             VideoProbeCommandOutcome::NothingToDetach => self.nothing_to_detach += 1,
-            VideoProbeCommandOutcome::Rejected { .. } => self.rejected += 1,
+            VideoProbeCommandOutcome::Rejected { .. } | VideoProbeCommandOutcome::SpecMismatch(_) => {
+                self.rejected += 1;
+            }
             VideoProbeCommandOutcome::Unsupported => self.unsupported += 1,
+            VideoProbeCommandOutcome::EncoderLost(_) => self.encoder_lost += 1,
+        }
+        if kind == VideoProbeCommandKind::CaptureVideoStill {
+            self.last_capture_still = Some(outcome.clone());
         }
         self.last = Some(VideoProbeCommandRecord { kind, outcome });
     }
@@ -325,7 +370,7 @@ pub struct VideoProbeDropEvent {
 /// Диагностика приёмника видеопробы в [`super::ViewfinderDiagnostics`].
 ///
 /// При выключенной пробе все счётчики равны 0, списки событий пусты.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct VideoProbeSinkDiagnostics {
     /// Приёмник подключён и принимает кадры.
     pub active: bool,
@@ -373,14 +418,117 @@ pub struct VideoProbeSinkDiagnostics {
     pub stabilization_active: bool,
     /// Сколько кадров сейчас удерживается в `LookAheadQueue`.
     pub stabilizer_buffered_frames: u32,
-    /// Сколько хвостовых кадров было доиграно через `flush()` при остановке.
-    pub stabilizer_flushed_frames: u64,
     /// Сколько CPU-копий видеокадра было сделано при стабилизации (строго `0`).
     pub cpu_video_frame_copies: u64,
     /// Сколько кадров стабилизатор честно выдал в деградированном безопасном виде (напр. дыра гиро).
     pub stabilizer_degraded_frames: u64,
-    /// Сколько синтетических кадров вставлено при дотягивании фронтальной `30 fps` до `50/60 fps`.
-    pub front_upsampled_frames: u64,
+    /// Здоровье стабилизатора: запуск датчиков и счётчики урезанных кадров (читается именованными методами).
+    pub stabilizer_health: super::stabilizer_health::StabilizerHealthDiagnostics,
+    /// Сколько кадров фронтальной камеры записано вторично (шаг ровно в период файла) при её половинной частоте.
+    pub front_doubled_frames: u64,
     /// Сколько размытых удержанных кадров записано за холодное переоткрытие `back ↔ front`.
     pub held_transition_frames: u64,
+    /// Фаза видеопути (снят с взвода / взведён / запись / дописывается хвост стопа).
+    pub phase: VideoPathPhase,
+    /// Кадры, не записанные из-за немонотонной метки, по причинам.
+    pub non_monotonic_dropped: NonMonotonicDrops,
+    /// Пропуски второй копии фронтального кадра из-за занятого кодера (`EncoderBusy` дубля).
+    pub encoder_busy_duplicate: u64,
+    /// Стопы, у которых хвост до кадра границы не пришёл за предел ожидания (кодер отключён по сроку).
+    pub stop_tail_timeouts: u64,
+    /// Сколько подключений кодера закрыто полностью (swapchain кодера отпущен).
+    pub encoder_sessions_closed: u64,
+    /// Сколько раз видеопуть собирался заново (взвод с новой спецификацией или после пересоздания сессии).
+    /// Повторный `Arm` с той же спецификацией цепочку не пересобирает и счётчик не меняет.
+    pub video_path_builds: u64,
+    /// Кадры, пропущенные окном паузы (не потеря: их и не должно быть в файле).
+    pub paused_window_frames: u64,
+    /// Итог старта текущей (или последней) записи: действующая граница, число выходов до подключения кодера и
+    /// метка первого записанного кадра. `None` — кодер ни разу не подключался.
+    pub recording_start: Option<super::RecordingStartReport>,
+    /// Выходы цепочки, не попавшие в кодер из-за отсутствия картинки-источника (учтены, не молчаливая потеря).
+    pub source_unavailable_frames: u64,
+    /// Выходы до границы старта (так и задумано: файл начинается с первого кадра `>=` границы).
+    pub before_start_frames: u64,
+    /// Кадры look-ahead стабилизатора, сброшенные без выхода (уход потока при перевороте, снятие взвода).
+    pub lookahead_frames_discarded: u64,
+    /// Сколько раз часы рендера не прочитались там, где от них зависят шаги видео или срок хвоста стопа.
+    pub video_clock_failures: u64,
+    /// Сабмиты шагов видео, не принятые очередью (кадр возвращён камере, слот кольца остался рабочим).
+    pub step_submit_failures: u64,
+    /// Сколько раз шаг видео отложен до следующего пробуждения, потому что кодер не имел свободной картинки:
+    /// кадр остался в очереди камеры и НЕ потерян (потеря после предела ожидания считается `drops_encoder_busy`).
+    pub steps_waited_for_encoder_image: u64,
+    /// Кольца шагов видео, оставленные в утечке: GPU не освободился за срок ожидания при снятии (не уничтожаются).
+    pub step_rings_leaked: u64,
+    /// Дубли кадров фронтальной камеры, не записанные: следующий живой кадр пришёл раньше слота дубля (слот отдан
+    /// живому кадру — живой кадр не теряется ради копии).
+    pub front_duplicate_collided: u64,
+    /// Дубли кадров фронтальной камеры, не записанные: следующего живого кадра в файле не было (стоп, переворот, пауза).
+    pub front_duplicate_unwritten: u64,
+    /// Кадры, которые экран прятал (чёрный, удержание после переворота) и вместо которых в файл записан размытый
+    /// заполнитель на их метке.
+    pub hidden_frame_fillers: u64,
+    /// Кадры, которые экран прятал и которым нечем быть заполненными (нет показанного выхода): в файл не пошли.
+    pub hidden_frames_unfilled: u64,
+    /// Сколько раз снятие взвода пришлось довести с блокирующим ожиданием потока рендера (перевзвод при незаконченном
+    /// снятии). Обычный `Disarm` по частям этот счётчик не трогает.
+    pub teardown_blocking_fallbacks: u64,
+    /// Сколько раз кодер потерян не по команде стопа (см. [`super::EncoderLossCause`]). Файл при этом обрывается:
+    /// приложение обязано завершить запись с причиной, а не считать её обычным стопом.
+    pub encoders_lost: u64,
+    /// Последняя потеря кодера (`None` — не было). Сбрасывается только новым подключением кодера.
+    pub last_encoder_loss: Option<super::EncoderLoss>,
+    /// Факты о горизонте последнего кадра, записанного в цепочку (`None` — стабилизации нет или кадров ещё нет).
+    pub horizon: Option<super::VideoHorizonFacts>,
+    /// Поворот, который реально ушёл в компоновщик экрана на последнем показе (`None` — без поворота: горизонта нет,
+    /// угол нулевой, показ удержанного кадра или Dual-Cam).
+    pub display_roll: Option<super::AppliedDisplayRoll>,
+    /// Показы без контр-вращения из-за `Dual-Cam`: двухслойная композиция поворот не поддерживает (открытый вопрос
+    /// владельцу), каждый такой показ считается здесь, а не молча теряется.
+    pub display_roll_skipped_dual_cam: u64,
+    /// Кадры, чей угол контр-вращения не принят (не число или за пределом поворота показа): показаны без поворота.
+    pub display_roll_rejected: u64,
+    /// Ориентация «верха» ролика у стабилизатора (цель переезда); `None` — стабилизатора нет.
+    pub stabilizer_orientation: Option<VideoOrientationHint>,
+    /// Ориентация стабилизатора заморожена на время записи (запросы поворота откладываются).
+    pub orientation_frozen: bool,
+    /// Сколько плавных переездов «верха» начато (повороты телефона и применённые после записи отложенные).
+    pub live_orientation_transitions: u64,
+    /// Сколько запросов поворота получено во время записи и отложено до её конца.
+    pub live_orientation_deferred_while_recording: u64,
+}
+
+#[cfg(test)]
+mod command_log_tests {
+    use super::*;
+
+    /// Исход видеофото переживает любые другие команды: `last` их затирает, а диагностике нужен именно исход фото.
+    #[test]
+    fn the_last_capture_still_outcome_survives_later_commands() {
+        let mut log = VideoProbeCommandLog::default();
+        assert_eq!(log.last_capture_still, None, "команды видеофото не было");
+        log.note(
+            VideoProbeCommandKind::CaptureVideoStill,
+            VideoProbeCommandOutcome::Rejected {
+                reason: "слот занят".to_owned(),
+            },
+        );
+        log.note(VideoProbeCommandKind::SetViewAssist, VideoProbeCommandOutcome::Applied);
+        assert_eq!(
+            log.last_capture_still,
+            Some(VideoProbeCommandOutcome::Rejected {
+                reason: "слот занят".to_owned()
+            })
+        );
+        assert_eq!(
+            log.last.as_ref().map(|record| record.kind),
+            Some(VideoProbeCommandKind::SetViewAssist)
+        );
+        log.note(
+            VideoProbeCommandKind::CaptureVideoStill,
+            VideoProbeCommandOutcome::Applied,
+        );
+        assert_eq!(log.last_capture_still, Some(VideoProbeCommandOutcome::Applied));
+    }
 }

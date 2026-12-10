@@ -47,6 +47,12 @@ pub struct SettingsCounters {
     pub denoise_alignment: DeliveryCounters,
     /// Доставка паузы потока камеры движку.
     pub pause: DeliveryCounters,
+    /// Доставка авто-снижения FPS в темноте движку.
+    pub video_auto_low_light_fps: DeliveryCounters,
+    /// Доставка потолка выдержки видео ради резкости при движении движку.
+    pub video_motion_shutter_cap: DeliveryCounters,
+    /// Доставка режима `LOG View Assist` рендеру.
+    pub video_view_assist: DeliveryCounters,
     /// Значения плана снимка заменены (после изменения снимка настроек).
     pub still_plan_replacements: u64,
 }

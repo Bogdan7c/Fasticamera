@@ -46,6 +46,9 @@ pub struct RawFrameStreamConfig {
     pub max_standby_streams: u32,
     /// Запас кадров в пуле под `look-ahead` кольцевую очередь видеостабилизации (`0..=8`, сессия `video 07`).
     pub video_look_ahead_frames: u32,
+    /// Кадры, которые взведённый видеопуть держит до сигнала GPU сверх ячеек видоискателя (`0..=8`). По умолчанию 0:
+    /// видоискатель без записи не платит памятью. Запись задаёт значение при взводе (`set_video_pool_demand`).
+    pub video_in_flight_frames: u32,
 }
 
 impl Default for RawFrameStreamConfig {
@@ -64,6 +67,7 @@ impl Default for RawFrameStreamConfig {
             viewfinder_jitter_buffer: JitterBufferConfig::default(),
             max_standby_streams: 1,
             video_look_ahead_frames: 0,
+            video_in_flight_frames: 0,
         }
     }
 }
@@ -84,6 +88,10 @@ pub enum RawFrameStreamConfigError {
     )]
     JitterQueueTooShallow { reserve: u32, max_queued: u32 },
 }
+
+/// Наибольшая глубина look-ahead видеостабилизации в кадрах, которую пул умеет удержать: бюджет 200 мс при 60 к/с.
+/// Это потолок допустимого значения, а не размер пула: пул растёт на глубину взведённой спецификации.
+pub const MAX_VIDEO_LOOK_AHEAD_FRAMES: u32 = 12;
 
 /// Границы параметров. Вынесены в константы, чтобы тесты и сообщения об ошибках не расходились.
 mod bounds {
@@ -108,8 +116,11 @@ mod bounds {
     pub(super) const JITTER_RESERVE: RangeInclusive<u64> = 0..=4;
     /// Каждая ячейка — буфер камеры (RAW10 12 Мп ≈ 15 МиБ); больше 8 — перерасход памяти.
     pub(super) const JITTER_MAX_QUEUED: RangeInclusive<u64> = 1..=8;
-    /// Буфер look-ahead видеостабилизации (`0..=8` кадров, сессия `video 07`).
-    pub(super) const VIDEO_LOOK_AHEAD_FRAMES: RangeInclusive<u64> = 0..=8;
+    /// Буфер look-ahead видеостабилизации (`0..=`[`super::MAX_VIDEO_LOOK_AHEAD_FRAMES`] кадров): 200 мс бюджета при
+    /// 60 кадрах/с. Пул растёт только на глубину ВЗВЕДЁННОЙ спецификации (`VideoPoolDemand`), а не на потолок.
+    pub(super) const VIDEO_LOOK_AHEAD_FRAMES: RangeInclusive<u64> = 0..=super::MAX_VIDEO_LOOK_AHEAD_FRAMES as u64;
+    /// Кадры в полёте у взведённого видеопути: слоты шагов (3) + запас; больше 8 — перерасход памяти.
+    pub(super) const VIDEO_IN_FLIGHT_FRAMES: RangeInclusive<u64> = 0..=8;
 }
 
 impl RawFrameStreamConfig {
@@ -157,7 +168,17 @@ impl RawFrameStreamConfig {
             self.video_look_ahead_frames,
             &bounds::VIDEO_LOOK_AHEAD_FRAMES,
         )?;
+        check_range(
+            "video_in_flight_frames",
+            self.video_in_flight_frames,
+            &bounds::VIDEO_IN_FLIGHT_FRAMES,
+        )?;
         self.validate_jitter_buffer()
+    }
+
+    /// Проверяет число кадров в полёте видеопути (`0..=8`).
+    pub fn check_video_in_flight_frames(frames: u32) -> Result<(), RawFrameStreamConfigError> {
+        check_range("video_in_flight_frames", frames, &bounds::VIDEO_IN_FLIGHT_FRAMES)
     }
 
     /// Проверяет число кадров look-ahead для видеостабилизации (`0..=8`).
@@ -224,7 +245,7 @@ mod tests {
     #[test]
     fn every_bounded_field_rejects_values_outside_its_range_and_names_itself() {
         type Mutate = fn(&mut RawFrameStreamConfig);
-        let cases: [(&str, Mutate, u64, u64); 13] = [
+        let cases: [(&str, Mutate, u64, u64); 14] = [
             ("pairing_timeout_ms", |c| c.pairing_timeout_ms = 0, 1, 1000),
             ("pairing_timeout_ms", |c| c.pairing_timeout_ms = 1001, 1, 1000),
             ("max_pending_frames", |c| c.max_pending_frames = 0, 1, 8),
@@ -237,7 +258,8 @@ mod tests {
             ("pool_slack", |c| c.pool_slack = 5, 0, 4),
             ("max_buffered_results", |c| c.max_buffered_results = 65, 1, 64),
             ("max_standby_streams", |c| c.max_standby_streams = 5, 0, 4),
-            ("video_look_ahead_frames", |c| c.video_look_ahead_frames = 9, 0, 8),
+            ("video_look_ahead_frames", |c| c.video_look_ahead_frames = 13, 0, 12),
+            ("video_in_flight_frames", |c| c.video_in_flight_frames = 9, 0, 8),
         ];
         for (field, mutate, min, max) in cases {
             let mut config = RawFrameStreamConfig::default();
@@ -274,6 +296,7 @@ mod tests {
             },
             max_standby_streams: 0,
             video_look_ahead_frames: 8,
+            video_in_flight_frames: 8,
         };
         assert_eq!(config.validate(), Ok(()));
     }

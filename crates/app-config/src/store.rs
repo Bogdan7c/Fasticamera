@@ -5,15 +5,18 @@
 //!   блокировка памяти, диск не трогается; запись уходит в поток `fasticamera-settings`;
 //! - владелец состояния — `State` под одним замком; замок записи (ящик) берётся только ВНУТРИ него,
 //!   поток записи замок состояния не берёт — взаимной блокировки нет;
-//! - номер поколения растёт только от принятых изменений значений; предупреждения его не меняют.
+//! - номер поколения растёт только от принятых изменений значений; предупреждения его не меняют;
+//! - видео «умолчание + быстрый выбор» (решение 09.12.2026): при открытии и перед каждой записью настройки
+//!   приводятся к состоянию запуска (`AppSettings::prepare_video_for_launch`) — группы с `Preserve = Reset`
+//!   берут умолчания, фонарик `Off`. В памяти сессии живые значения остаются как есть.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use settings_contract::{
-    PersistenceState, RestoredShooting, RestoredVideoShooting, SaveRefusal, SettingChange, SettingRejected,
-    SettingsSnapshot, SettingsWarning, ShootingMemory, VideoShootingMemory,
+    PersistenceState, RestoredShooting, SaveRefusal, SettingChange, SettingRejected, SettingsSnapshot, SettingsWarning,
+    ShootingMemory,
 };
 
 use crate::apply::{ApplyEffect, apply_change};
@@ -206,11 +209,9 @@ impl SettingsStore {
             None
         };
 
-        let shooting = ShootingStore::from_file(
-            load.content.shooting,
-            load.content.video_shooting,
-            &load.content.settings.preserve,
-        );
+        // Запуск: живые видео-значения групп с `Reset` → умолчания, фонарик выключен (модуль `video_quick`).
+        load.content.settings.prepare_video_for_launch();
+        let shooting = ShootingStore::from_file(load.content.shooting, &load.content.settings.preserve);
         let state = State {
             snapshot: Arc::new(SettingsSnapshot {
                 generation: settings_contract::SettingsGeneration::INITIAL,
@@ -280,22 +281,6 @@ impl SettingsStore {
         self.lock_state().shooting.restored()
     }
 
-    /// Запоминает состояние видеоэкрана по включённым видео-тумблерам «Сохранять …». Поколение не растёт.
-    pub fn remember_video_shooting(&self, memory: VideoShootingMemory) -> RememberOutcome {
-        let mut state = self.lock_state();
-        let preserve = state.snapshot.settings.preserve;
-        let outcome = state.shooting.remember_video(memory, &preserve);
-        if outcome == RememberOutcome::Stored {
-            self.queue_save(&mut state);
-        }
-        outcome
-    }
-
-    /// Что вернуть видеорежиму при запуске: только помнимые поля, у остальных `None` (из `VideoSettings`).
-    pub fn restored_video_shooting(&self) -> RestoredVideoShooting {
-        self.lock_state().shooting.restored_video()
-    }
-
     /// Забирает исходы записей на диск (для диагностики). Неудачная запись попадает в предупреждения снимка
     /// (`SaveFailed`), удачная следующая — снимает его.
     pub fn drain_persistence_outcomes(&self) -> Vec<PersistenceOutcome> {
@@ -353,10 +338,12 @@ impl SettingsStore {
         let Some(writer) = &self.inner.writer else {
             return;
         };
+        // В файл живые видео-значения попадают только у групп с `Keep`, фонарик — всегда `Off`.
+        let mut settings = state.snapshot.settings.clone();
+        settings.prepare_video_for_launch();
         let content = SettingsContent {
-            settings: state.snapshot.settings.clone(),
+            settings,
             shooting: state.shooting.stored(),
-            video_shooting: state.shooting.video_stored(),
             imported: state.imported,
         };
         if writer.request_save(content) == SaveRequest::Unavailable {

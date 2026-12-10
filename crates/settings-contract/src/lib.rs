@@ -21,6 +21,7 @@ mod settings;
 mod snapshot;
 mod timer;
 mod video;
+mod video_quick;
 mod white;
 
 pub use advanced::{AdvancedSettings, LensShadingSetting, MediaFolder, MeteringOwner, ShadingStrength};
@@ -36,10 +37,7 @@ pub use exposure::{
 };
 pub use look::{BuiltinLook, LookSettings, StartupPreset, UserPresetKey};
 pub use photo::{DngModeSetting, FrontMirror, PhotoFormat, PhotoSettings};
-pub use preserve::{
-    Preserve, PreserveSettings, RememberedAspect, RememberedRaw, RememberedVideoColor, RememberedVideoFormat,
-    RestoredShooting, RestoredVideoShooting, ShootingMemory, VideoShootingMemory,
-};
+pub use preserve::{Preserve, PreserveSettings, RememberedAspect, RememberedRaw, RestoredShooting, ShootingMemory};
 pub use quality::{
     DEFAULT_ENCODER_QUALITY, EncoderQuality, EncoderQualityError, ExposureBiasError, ExposureBiasEv,
     MAX_ENCODER_QUALITY, MAX_EXPOSURE_BIAS_EV, MIN_ENCODER_QUALITY,
@@ -48,15 +46,20 @@ pub use recorder::{RecorderSettings, SeriesLength};
 pub use settings::AppSettings;
 pub use snapshot::{PersistenceState, SaveRefusal, SettingsGeneration, SettingsSnapshot, SettingsWarning};
 pub use timer::{ALLOWED_TIMER_SECONDS, TimerSeconds, TimerSecondsError, TimerSlots, TimerSlotsDraft, TimerSlotsError};
-pub use video::{AutoLowLightFpsSetting, LockCameraSetting, VideoRecordSoundSetting, VideoSettings};
-pub use video_contract::{
-    AacBitrateKbps, AudioChannelLayout, AudioDspSettings, AudioFormat, AudioGainDb, AudioGainError, AudioLimiterToggle,
-    AudioPipelineMode, AudioRecordingConfig, AudioSourceKind, BitratePreset, DualCamSettings, DualCamToggle,
-    DualCamWindowSource, HARD_STOP_FREE_SPACE_BYTES, HorizonBehavior, LowSpaceWarningThreshold, ManualBitrateError,
-    ManualBitrateMbps, Mp4MuxerBackend, NormalizedCoord, NormalizedCoordError, PanResponseCurve, PcmBitDepth,
-    PipAspectRatio, PipGeometry, PipScale, PipScaleError, SlowMoBehavior, SpaceStatus, StabilizationMode,
-    StabilizationSensitivity, StabilizationSensitivityError, StabilizationSettings, StorageDestination, TorchVideoMode,
-    UriRef, UriRefError, VideoBitrateError, VideoBitrateKbps, VideoCodec, VideoColorProfile, VideoFps, VideoResolution,
-    ViewAssistMode, WindFilterHpf,
+pub use video::{
+    AutoLowLightFpsSetting, LockCameraSetting, MotionShutterCapSetting, VideoRecordSoundSetting, VideoSettings,
 };
+pub use video_contract::{
+    AacBitrateKbps, AudioChannelLayout, AudioDspSettings, AudioFormat, AudioFormatKind, AudioGainDb, AudioGainError,
+    AudioLimiterToggle, AudioPipelineMode, AudioQualityPreferences, AudioRecordingConfig, AudioSourceKind,
+    BitrateExplanation, BitrateLimitOutcome, BitratePreset, BitratePresetOutcome, Clamped, DualCamSettings,
+    DualCamToggle, DualCamWindowSource, HARD_STOP_FREE_SPACE_BYTES, HdrStandard, HdrStandardOfProfile, HorizonBehavior,
+    HorizonExplanation, LowLightFpsFloor, LowSpaceWarningThreshold, ManualBitrateError, ManualBitrateMbps,
+    Mp4MuxerBackend, NormalizedCoord, NormalizedCoordError, PanResponseCurve, PcmBitDepth, PipAspectRatio, PipGeometry,
+    PipScale, PipScaleError, PresetFallbackReason, RangeClamp, SlowMoBehavior, SpaceStatus, StabilizationMode,
+    StabilizationSensitivity, StabilizationSensitivityError, StabilizationSettings, StorageDestination, TorchVideoMode,
+    UriRef, UriRefError, VideoBitrateError, VideoBitrateKbps, VideoCodec, VideoColorMode, VideoColorProfile, VideoFps,
+    VideoProfileExplanation, VideoResolution, ViewAssistMode, WindFilterHpf,
+};
+pub use video_quick::{VideoQuickChoice, VideoQuickDefaults, VideoQuickGroup};
 pub use white::{ThumbSide, WhiteFollowSpeed, WhiteOnReturn, WhiteSettings};
