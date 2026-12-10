@@ -92,6 +92,7 @@ fn request_of(
         mode,
         horizon_behavior,
         leveling_crop_policy: HorizonLevelingCropPolicy::FixedScale,
+        framing: video_stabilization::FramingPolicy::FullFieldOfView,
     }
 }
 
@@ -167,9 +168,12 @@ fn changing_the_stabilization_mode_rebuilds_the_chain_and_the_processed_area_fol
             areas.insert(name, area);
         }
         if circle == 1 {
+            // Отложенное удаление старой цепочки уходит за несколько кадров: снимок берём после них.
+            bench.drive(8);
             objects_after_first_circle = Some(bench.backend.context().live_objects());
         }
     }
+    bench.drive(8);
     let height = |name: &str| areas[name].1;
     assert!(
         height("Off") < height("Standard")
@@ -241,6 +245,88 @@ fn changing_the_stabilization_mode_during_recording_is_rejected_and_works_after_
         processed_extent(&mut bench),
         area_before,
         "после стопа область сменилась на область Action"
+    );
+    bench.finish();
+}
+
+/// Кадрировка «точка в точку» (`4K` на `50/60 к/с`, решение владельца 10.12.2026) на настоящем бэкенде: спецификация
+/// с `SensorPixelExact` даёт цепочке поле «окно ровно в файл + кайма» (на тестовом сенсоре — окно 480×270 пикселей
+/// сенсора, поле 496×286), а полный угол обзора — широкое окно, ужатое до файла (поле 480×286). Смена кадрировки (как `4K30 ↔ 4K60`) — одна пересборка
+/// цепочки; тот же взвод повторно — ни одной; объекты GPU не копятся.
+#[test]
+fn pixel_exact_framing_narrows_the_processed_field_and_switching_it_rebuilds_the_chain_once() {
+    let Some(mut bench) = Bench::start_with_sensor(AREA_SENSOR) else {
+        return;
+    };
+    let full = unstabilized_spec();
+    let exact = VideoArmSpec {
+        framing: video_stabilization::FramingPolicy::SensorPixelExact,
+        ..full
+    };
+    let exact_request = video_stabilization::ProcessingFieldRequest {
+        framing: video_stabilization::FramingPolicy::SensorPixelExact,
+        ..request_of(StabilizationMode::Off, HorizonBehavior::Disabled)
+    };
+    assert_eq!(
+        expected_processed_extent(exact_request),
+        (ENCODER_EXTENT.width + 16, ENCODER_EXTENT.height + 16),
+        "независимая формула: окно 1:1 к файлу плюс кайма 8 px"
+    );
+
+    arm(&mut bench.backend, full);
+    bench.drive(3);
+    let wide_area = processed_extent(&mut bench);
+    assert_eq!(
+        wide_area,
+        expected_processed_extent(request_of(StabilizationMode::Off, HorizonBehavior::Disabled))
+    );
+    let mut builds = bench.probe().video_path_builds;
+    let mut objects_after_first_circle = None;
+    // Три круга прогревают кэши кадрировок (буферы выходят на плато), следующие два доказывают: дальше не копится.
+    for circle in 0..5 {
+        for (name, spec, expected) in [
+            ("exact", exact, expected_processed_extent(exact_request)),
+            ("full", full, wide_area),
+        ] {
+            assert_eq!(
+                bench.command(VideoProbeCommand::Arm(spec)),
+                VideoProbeCommandOutcome::Applied,
+                "{name}"
+            );
+            builds += 1;
+            bench.drive(3);
+            assert_eq!(
+                bench.probe().video_path_builds,
+                builds,
+                "{name}: одна пересборка на смену кадрировки"
+            );
+            assert_eq!(processed_extent(&mut bench), expected, "{name}: поле не за кадрировкой");
+        }
+        if circle == 2 {
+            // Отложенное удаление старой цепочки уходит за несколько кадров: снимок берём после них.
+            bench.drive(8);
+            objects_after_first_circle = Some(bench.backend.context().live_objects());
+        }
+    }
+    assert_ne!(
+        expected_processed_extent(exact_request),
+        wide_area,
+        "кадрировка меняет поле обработки (на этом сенсоре — по ширине: окно 1:1 против ужатого широкого окна)"
+    );
+    bench.drive(8);
+    assert_eq!(
+        Some(bench.backend.context().live_objects()),
+        objects_after_first_circle,
+        "после прогрева круги смен кадрировки не копят объекты GPU"
+    );
+    assert_eq!(
+        bench.command(VideoProbeCommand::Arm(full)),
+        VideoProbeCommandOutcome::Applied
+    );
+    assert_eq!(
+        bench.probe().video_path_builds,
+        builds,
+        "тот же взвод повторно ничего не пересобирает"
     );
     bench.finish();
 }

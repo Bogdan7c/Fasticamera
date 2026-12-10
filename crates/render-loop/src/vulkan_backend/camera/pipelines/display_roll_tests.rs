@@ -69,6 +69,7 @@ impl RollStand {
                     stab_margin_cells: vk::Extent2D { width: 0, height: 0 },
                     field_request: video_stabilization::ProcessingFieldRequest::UNSTABILIZED,
                     warp_mode: VideoChainWarpMode::Disabled,
+                    zoom_planning: crate::video_zoom_plan::ZoomPlanning::WideOnly,
                 },
                 VideoProbeColorMode::Sdr8,
                 crate::config::EncoderWritePolicy::Copy,

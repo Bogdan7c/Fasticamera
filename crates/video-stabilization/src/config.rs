@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use video_contract::{HorizonBehavior, StabilizationMode, StabilizationSettings};
 
+use crate::framing::FramingPolicy;
 use crate::latency_budget::{LookAheadWindow, StabilizationLatencyBudgets};
 
 /// Минимальный и максимальный размеры узлов сетки варпа по одной оси.
@@ -317,6 +318,7 @@ pub struct StabilizerConfig {
     orientation_hint: VideoOrientationHint,
     distortion: RadialDistortion,
     safety_margin_px: f64,
+    framing: FramingPolicy,
 }
 
 /// Открытая форма параметров для сборки и десериализации [`StabilizerConfig`].
@@ -352,6 +354,8 @@ pub struct StabilizerConfigSpec {
     pub distortion: RadialDistortion,
     /// Минимальный отступ от границы полезной области в пикселях буфера (по ум. `2.0` под HA 5×5).
     pub safety_margin_px: f64,
+    /// Кадрировка окна «1.0×»: полный угол обзора или «точка в точку» по пикселям сенсора (`4K` на `50/60 к/с`).
+    pub framing: FramingPolicy,
 }
 
 impl Default for StabilizerConfigSpec {
@@ -370,6 +374,7 @@ impl Default for StabilizerConfigSpec {
             orientation_hint: VideoOrientationHint::default(),
             distortion: RadialDistortion::None,
             safety_margin_px: 2.0,
+            framing: FramingPolicy::FullFieldOfView,
         }
     }
 }
@@ -404,6 +409,7 @@ impl Default for StabilizerConfig {
             orientation_hint: VideoOrientationHint::default(),
             distortion: RadialDistortion::None,
             safety_margin_px: 2.0,
+            framing: FramingPolicy::FullFieldOfView,
         }
     }
 }
@@ -473,6 +479,7 @@ impl StabilizerConfig {
             orientation_hint: spec.orientation_hint,
             distortion: spec.distortion,
             safety_margin_px: spec.safety_margin_px,
+            framing: spec.framing,
         })
     }
 
@@ -492,7 +499,13 @@ impl StabilizerConfig {
             orientation_hint: self.orientation_hint,
             distortion: self.distortion,
             safety_margin_px: self.safety_margin_px,
+            framing: self.framing,
         }
+    }
+
+    /// Кадрировка окна «1.0×».
+    pub const fn framing(&self) -> FramingPolicy {
+        self.framing
     }
 
     /// Активные пользовательские настройки стабилизации.

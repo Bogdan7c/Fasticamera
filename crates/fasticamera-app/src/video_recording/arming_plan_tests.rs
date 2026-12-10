@@ -10,7 +10,8 @@ use video_contract::{
     VideoResolution, VideoSourceFrame, resolve_video_profile,
 };
 use video_stabilization::{
-    OisCompensationMode, StabilizationLatencyBudgets, StabilizationLatencyBudgetsSpec, VideoOrientationHint,
+    FramingPolicy, OisCompensationMode, StabilizationLatencyBudgets, StabilizationLatencyBudgetsSpec,
+    VideoOrientationHint,
 };
 
 use super::*;
@@ -233,4 +234,107 @@ fn launch_latency_budgets_reach_the_pool_depth_and_the_render_stabilizer_togethe
     );
     assert_eq!(quick_take.spec.pool_demand().look_ahead_frames, 0);
     assert_eq!(quick_take.spec.stabilization, StabilizationRequest::Off);
+}
+
+/// Запрос с заданными разрешением и частотой (остальное — как в [`request`]).
+fn request_in_format(resolution: VideoResolution, fps: VideoFps, setup: CameraSetup) -> VideoArmRequest {
+    let profile = resolve_video_profile(
+        &VideoProfileRequest {
+            resolution,
+            fps,
+            stabilization: StabilizationMode::Off,
+            ..VideoProfileRequest::default()
+        },
+        &VideoDeviceLimits::oneplus_cph2447(),
+    );
+    VideoArmRequest {
+        profile,
+        ..request(StabilizationMode::Off, setup, LensFacing::Back)
+    }
+}
+
+/// Решение владельца 10.12.2026: «точка в точку» — только `4K` на `50/60 к/с`; `24/30`, `1080p`, `720p` и QuickTake
+/// остаются на полном угле обзора. Приложение лишь выбирает политику по формату, формулу окна ведёт стабилизация.
+#[test]
+fn pixel_exact_framing_is_chosen_only_for_four_k_at_fifty_or_sixty() {
+    let rows = [
+        (
+            VideoResolution::Uhd4K,
+            VideoFps::Fps60,
+            CameraSetup::VideoMode,
+            FramingPolicy::SensorPixelExact,
+        ),
+        (
+            VideoResolution::Uhd4K,
+            VideoFps::Fps50,
+            CameraSetup::VideoMode,
+            FramingPolicy::SensorPixelExact,
+        ),
+        (
+            VideoResolution::Uhd4K,
+            VideoFps::Fps30,
+            CameraSetup::VideoMode,
+            FramingPolicy::FullFieldOfView,
+        ),
+        (
+            VideoResolution::Uhd4K,
+            VideoFps::Fps24,
+            CameraSetup::VideoMode,
+            FramingPolicy::FullFieldOfView,
+        ),
+        (
+            VideoResolution::P1080,
+            VideoFps::Fps60,
+            CameraSetup::VideoMode,
+            FramingPolicy::FullFieldOfView,
+        ),
+        (
+            VideoResolution::P720,
+            VideoFps::Fps60,
+            CameraSetup::VideoMode,
+            FramingPolicy::FullFieldOfView,
+        ),
+        (
+            VideoResolution::Uhd4K,
+            VideoFps::Fps60,
+            CameraSetup::KeepCurrentStream,
+            FramingPolicy::FullFieldOfView,
+        ),
+    ];
+    for (resolution, fps, setup, expected) in rows {
+        let plan = plan_arm_with_default_budgets(
+            &request_in_format(resolution, fps, setup),
+            OisCompensationMode::HybridWithOis,
+        );
+        assert_eq!(plan.spec.framing, expected, "{resolution:?} {fps:?} {setup:?}");
+    }
+}
+
+/// Смена `4K30 ↔ 4K60` — разные спецификации взвода (другая кадрировка и частота): цепочка перестраивается, а не
+/// «подправляется» на месте; поле обработки спецификации следует кадрировке (`3856×2176` против `4096×2368`).
+#[test]
+fn switching_between_four_k_thirty_and_sixty_changes_the_spec_and_the_processed_field() {
+    let sixty = plan_arm_with_default_budgets(
+        &request_in_format(VideoResolution::Uhd4K, VideoFps::Fps60, CameraSetup::VideoMode),
+        OisCompensationMode::HybridWithOis,
+    );
+    let thirty = plan_arm_with_default_budgets(
+        &request_in_format(VideoResolution::Uhd4K, VideoFps::Fps30, CameraSetup::VideoMode),
+        OisCompensationMode::HybridWithOis,
+    );
+    assert_ne!(sixty.spec, thirty.spec);
+    let field = |plan: &ArmPlan| {
+        video_stabilization::ProcessingFieldRequest {
+            framing: plan.spec.framing,
+            ..video_stabilization::ProcessingFieldRequest::UNSTABILIZED
+        }
+        .resolve(
+            camera_contract::geometry::PixelSize::new(4096, 3072),
+            camera_contract::geometry::PixelSize::new(3840, 2160),
+        )
+        .expect("поле")
+        .size()
+    };
+    assert_eq!(field(&sixty), camera_contract::geometry::PixelSize::new(3856, 2176));
+    assert_eq!(field(&thirty), camera_contract::geometry::PixelSize::new(4096, 2368));
 }

@@ -29,6 +29,7 @@ use self::horizon_ledger::{HorizonLedger, RecordedHorizon};
 use super::display_roll::{RollDecision, roll_for};
 use super::{EncoderWrite, IspTarget, NewIspFrame};
 use crate::video_processing_area::VideoProcessingArea;
+use crate::video_zoom_plan::ZoomPlanning;
 use crate::viewfinder::{VideoDenoiseProfile, VideoHorizonFacts};
 use crate::vulkan_backend::camera::external_stage::{ExternalStageDiagnostics, ExternalStageExecutor};
 
@@ -80,6 +81,8 @@ pub struct VideoChainSpec {
     pub field_request: ProcessingFieldRequest,
     /// Активирована ли 2D-сетка стабилизации в `VideoFastIsp`.
     pub warp_mode: VideoChainWarpMode,
+    /// Включены ли планы по зуму (широкий в движении, чёткий на покое).
+    pub zoom_planning: ZoomPlanning,
 }
 
 impl VideoChainSpec {

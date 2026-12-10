@@ -73,7 +73,7 @@ pub use video_probe::{
     ActiveWarpGridSlot, ActiveWarpSnapshot, VideoAssistantOverlayConfig, VideoDenoiseProfile, VideoProbeChainMode,
     VideoProbeColorMode, VideoProbeCommand, VideoProbeCommandKind, VideoProbeCommandLog, VideoProbeCommandOutcome,
     VideoProbeCommandRecord, VideoProbeDropEvent, VideoProbeSinkDiagnostics, VideoProbeSubmittedStamp,
-    VideoProbeTargetExtent, VideoStabilizationAttachConfig, VideoViewAssistMode,
+    VideoProbeTargetExtent, VideoStabilizationAttachConfig, VideoViewAssistMode, VideoZoomPlanDiagnostics,
 };
 pub use video_still::{
     ABANDONED_WITHOUT_ANSWER, StillDelivery, StillResponder, VIDEO_STILL_REPLY_DEADLINE, VideoStillAnswer,

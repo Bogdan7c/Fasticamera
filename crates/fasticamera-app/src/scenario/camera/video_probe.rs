@@ -494,6 +494,7 @@ impl ProbeRun {
             },
             stabilization: render_loop::viewfinder::StabilizationRequest::Off,
             dual_cam: render_loop::viewfinder::DualCamArm::Off,
+            framing: video_stabilization::FramingPolicy::FullFieldOfView,
         };
         let delivery = context.gpu.attach_video_probe_for_scenario(arm_spec, surface);
         if !delivery.is_delivered() {

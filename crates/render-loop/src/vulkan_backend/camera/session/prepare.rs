@@ -28,6 +28,8 @@ use super::super::statistics_schedule::{ColdStartCover, StatisticsNeeds};
 use super::super::video_stabilization::convert_warp_grid;
 use super::transition::TransitionFrame;
 use super::{CameraSession, Content, LOG_TARGET, NewFrameError, Prepared};
+use crate::video_zoom_plan::{PlanKind, SelectedPlan};
+use crate::viewfinder::VideoZoomPlanDiagnostics;
 use crate::viewfinder::{
     AwbFrameIdentity, FrameCropReport, ViewfinderMosaicPath, ViewfinderPainter, ViewfinderPreviewScale,
 };
@@ -222,12 +224,33 @@ impl CameraSession {
             let full_geometry =
                 ViewfinderGeometry::from_crop(stream.valid_area, &full_sensor, stream.sensor_orientation)
                     .unwrap_or(screen_geometry);
-            match spec.plan_for(stream.valid_area, stream.sensor_orientation) {
-                Ok(plan) => {
-                    // Диагностика: какую область сенсора обрабатывает цепочка (видно после смены режима стабилизации).
-                    self.viewfinder
-                        .video_probe_mut()
-                        .note_processed_area(plan.output_cells.width * 2, plan.output_cells.height * 2);
+            // План кадра выбран при приёме (`FramePlanBook`: широкий или чёткий по зуму) и приехал с кадром через
+            // `look-ahead`; кадр, не проходивший приём (заполнитель, отладочный путь), берёт широкий план цепочки.
+            let selected = match self
+                .frame_plans
+                .take_for_emit(u64::try_from(lease.passport().sensor_timestamp.as_nanos()).unwrap_or(0))
+            {
+                Some(selected) => Ok(selected),
+                None => spec
+                    .plan_for(stream.valid_area, stream.sensor_orientation)
+                    .map(|plan| SelectedPlan {
+                        plan,
+                        kind: PlanKind::Wide,
+                    }),
+            };
+            match selected {
+                Ok(selected) => {
+                    let plan = selected.plan;
+                    // Диагностика: какую область сенсора обрабатывает цепочка и каким планом по зуму (широкий или
+                    // чёткий, шаг чтения, число переключений).
+                    let switches = self.frame_plans.switches();
+                    let video_probe = self.viewfinder.video_probe_mut();
+                    video_probe.note_processed_area(plan.output_cells.width * 2, plan.output_cells.height * 2);
+                    video_probe.note_zoom_plan(VideoZoomPlanDiagnostics {
+                        kind: selected.kind,
+                        downscale_step: selected.downscale_step(),
+                        switches,
+                    });
                     (full_geometry, Some(plan))
                 }
                 Err(error) => {
@@ -504,3 +527,7 @@ pub(super) fn build_digital_zoom_warp(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "prepare_tests.rs"]
+mod tests;

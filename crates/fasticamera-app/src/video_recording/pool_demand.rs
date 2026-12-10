@@ -216,6 +216,7 @@ fn reference_spec(fps: VideoFps) -> VideoArmSpec {
         stab_margin_cells: StabilizationMarginCells::default(),
         stabilization: StabilizationRequest::Off,
         dual_cam: DualCamArm::Off,
+        framing: video_stabilization::FramingPolicy::FullFieldOfView,
     }
 }
 

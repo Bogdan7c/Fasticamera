@@ -34,6 +34,10 @@ pub(super) fn build_bench_warp_grid(
     if matches!(warp, VideoChainBenchWarp::Off) {
         return Ok(None);
     }
+    // «Точка в точку»: окно ровно в файл по центру поля — продукт не строит варп вовсе (`build_digital_zoom_warp`).
+    if matches!(warp, VideoChainBenchWarp::ProductOffPixelExact) {
+        return Ok(None);
+    }
     if matches!(
         warp,
         VideoChainBenchWarp::ProductOff | VideoChainBenchWarp::LegacyProductOff
@@ -59,7 +63,10 @@ pub(super) fn build_bench_warp_grid(
     .map_err(|e| e.to_string())?;
 
     let (readout_skew, roll_deg, pitch_deg, crop_scale) = match warp {
-        VideoChainBenchWarp::Off | VideoChainBenchWarp::ProductOff | VideoChainBenchWarp::LegacyProductOff => {
+        VideoChainBenchWarp::Off
+        | VideoChainBenchWarp::ProductOff
+        | VideoChainBenchWarp::ProductOffPixelExact
+        | VideoChainBenchWarp::LegacyProductOff => {
             unreachable!("checked above")
         }
         VideoChainBenchWarp::Action => (Duration::from_millis(8), 2.5_f64, 1.2_f64, 1.12),

@@ -28,6 +28,7 @@ use camera_contract::geometry::{PixelRect, PixelSize};
 use video_contract::{HorizonBehavior, StabilizationMode, StabilizationSettings};
 
 use crate::config::{HorizonLevelingCropPolicy, StabilizationConfigError, StabilizerConfig, StabilizerConfigSpec};
+use crate::framing::FramingPolicy;
 use crate::stabilizer::frame_policy::{effective_horizon_behavior_of, resolve_horizon_crop};
 
 /// Защитная кайма вокруг окна, ячеек `2×2` с каждой стороны (`16` ячеек = `32` px).
@@ -51,6 +52,8 @@ pub struct ProcessingFieldRequest {
     pub horizon_behavior: HorizonBehavior,
     /// Политика кропа 4K Leveling.
     pub leveling_crop_policy: HorizonLevelingCropPolicy,
+    /// Кадрировка окна `1.0×`: полный угол обзора или «точка в точку» (`4K` на `50/60 к/с`).
+    pub framing: FramingPolicy,
 }
 
 impl ProcessingFieldRequest {
@@ -59,6 +62,7 @@ impl ProcessingFieldRequest {
         mode: StabilizationMode::Off,
         horizon_behavior: HorizonBehavior::Disabled,
         leveling_crop_policy: HorizonLevelingCropPolicy::FixedScale,
+        framing: FramingPolicy::FullFieldOfView,
     };
 
     /// Поле обработки для полезной области `valid_size` и кадра цепочки `output_extent`.
@@ -78,9 +82,37 @@ impl ProcessingFieldRequest {
             },
             horizon_behavior: self.horizon_behavior,
             horizon_leveling_crop_policy: self.leveling_crop_policy,
+            framing: self.framing,
             ..StabilizerConfigSpec::default()
         })?;
         Ok(config.processing_field(valid_size, output_extent))
+    }
+
+    /// Поле обработки для окна, приближенного цифровым зумом в `zoom` раз (`>= 1.0`): окно `zoom` раз уже, запас режима
+    /// (ход окна стабилизатора) остаётся прежним в пикселях сенсора. Поле НЕ шире поля при `1.0×` ([`Self::resolve`]).
+    ///
+    /// Нужно «чёткому» плану зума (сессия `11a`, пакет `P1b`): на покое зума обрабатывается только область вокруг
+    /// приближенного окна, и её можно читать почти 1:1 к файлу вместо растянутого широкого поля.
+    ///
+    /// # Errors
+    /// Те же, что у [`Self::resolve`].
+    pub fn resolve_zoomed(
+        self,
+        valid_size: PixelSize,
+        output_extent: PixelSize,
+        zoom: f64,
+    ) -> Result<ProcessingField, StabilizationConfigError> {
+        let config = StabilizerConfig::new(StabilizerConfigSpec {
+            settings: StabilizationSettings {
+                mode: self.mode,
+                ..StabilizationSettings::default()
+            },
+            horizon_behavior: self.horizon_behavior,
+            horizon_leveling_crop_policy: self.leveling_crop_policy,
+            framing: self.framing,
+            ..StabilizerConfigSpec::default()
+        })?;
+        Ok(config.processing_field_zoomed(valid_size, output_extent, zoom))
     }
 }
 
@@ -156,28 +188,50 @@ impl StabilizerConfig {
     /// цепочки `output_extent` (см. описание модуля).
     #[must_use]
     pub fn processing_field(&self, valid_size: PixelSize, output_extent: PixelSize) -> ProcessingField {
+        self.processing_field_zoomed(valid_size, output_extent, 1.0)
+    }
+
+    /// То же при окне, приближенном цифровым зумом в `zoom` раз (`< 1.0` считается как `1.0`): окно уже в `zoom` раз,
+    /// запас хода окна режима остаётся прежним в пикселях сенсора, каймы — прежние.
+    #[must_use]
+    pub fn processing_field_zoomed(
+        &self,
+        valid_size: PixelSize,
+        output_extent: PixelSize,
+        zoom: f64,
+    ) -> ProcessingField {
+        let zoom = if zoom.is_finite() { zoom.max(1.0) } else { 1.0 };
         let (inscribed_width, inscribed_height) = inscribed_window_px(valid_size, output_extent);
         let guard_px = f64::from(WINDOW_GUARD_CELLS) * 2.0;
+        let unstabilized_guard_px = f64::from(self.framing().unstabilized_guard_cells(valid_size, output_extent)) * 2.0;
         let mode = self.settings().mode;
         let (behavior, crop_scale, _) =
             resolve_horizon_crop(self, effective_horizon_behavior_of(self), valid_size, output_extent);
-        let window_width = inscribed_width / crop_scale.max(1.0);
+        // Окно режима при 1.0× (пиксели сенсора) и при зуме.
+        let unit_window_width = inscribed_width / crop_scale.max(1.0);
+        let window_width = unit_window_width / zoom;
+        let window_height = inscribed_height / crop_scale.max(1.0) / zoom;
 
         let (field_width, field_height) = if mode == StabilizationMode::Off {
-            (inscribed_width + 2.0 * guard_px, inscribed_height + 2.0 * guard_px)
+            // Без стабилизации поле — окно (его размер уже учитывает кадрировку и зум) плюс кайма.
+            (
+                window_width + 2.0 * unstabilized_guard_px,
+                window_height + 2.0 * unstabilized_guard_px,
+            )
         } else {
             match behavior {
                 // Крен на десятки градусов вместе со сдвигом: нужен весь сенсор.
                 HorizonBehavior::Leveling => (f64::from(valid_size.width), f64::from(valid_size.height)),
-                // Полный оборот окна: квадрат со стороной в короткую сторону сенсора.
+                // Полный оборот окна: окружность его диагонали вписана в квадрат; не больше квадрата при 1.0×.
                 HorizonBehavior::Full360Lock => {
-                    let side = f64::from(valid_size.width.min(valid_size.height));
+                    let wide_side = f64::from(valid_size.width.min(valid_size.height));
+                    let side = window_width.hypot(window_height) + 2.0 * guard_px;
+                    let side = if zoom > 1.0 { side.min(wide_side) } else { wide_side };
                     (side, side)
                 }
                 HorizonBehavior::Disabled => {
-                    // Запас по ширине, который даёт кроп: столько же окно ходит по каждой оси.
-                    let room_px = (inscribed_width - window_width) / 2.0;
-                    let window_height = inscribed_height / crop_scale.max(1.0);
+                    // Запас по ширине, который даёт кроп: столько же окно ходит по каждой оси (не зависит от зума).
+                    let room_px = (inscribed_width - unit_window_width) / 2.0;
                     (
                         window_width + 2.0 * (room_px + guard_px),
                         window_height + 2.0 * (room_px + guard_px),
@@ -196,7 +250,7 @@ impl StabilizerConfig {
 }
 
 /// Вписанное в `valid_size` окно соотношения `output_extent` (пиксели сенсора, без кропа режима).
-fn inscribed_window_px(valid_size: PixelSize, output_extent: PixelSize) -> (f64, f64) {
+pub(crate) fn inscribed_window_px(valid_size: PixelSize, output_extent: PixelSize) -> (f64, f64) {
     let valid_width = f64::from(valid_size.width.max(1));
     let valid_height = f64::from(valid_size.height.max(1));
     let aspect = f64::from(output_extent.width.max(2)) / f64::from(output_extent.height.max(2));

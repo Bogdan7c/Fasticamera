@@ -10,6 +10,7 @@
 
 use std::time::Instant;
 
+use camera_contract::geometry::PixelSize;
 use gpu_vulkan::sync::QueueSubmission;
 
 use raw_frame_stream::{RawFrameLease, ViewfinderPoll};
@@ -28,6 +29,7 @@ use super::super::video_path::state::{ArmedPath, VideoPathController};
 use super::super::video_path::step_budget::{StepLoop, run_within_budget};
 use super::super::video_path::step_ring::StepSlot;
 use super::super::video_stabilization::{StabilizeIngest, StabilizerFrameMeta};
+use super::frame_plans::zoom_view_of;
 use super::prepare::build_digital_zoom_warp;
 use super::slot::effective_stages;
 use super::video_direct_steps::{IspRecording, StepEncoderFinish};
@@ -190,12 +192,42 @@ impl CameraSession {
             self.record_and_submit_step(pipelines, slot, lease, now);
             return;
         };
-        if self.video_path.is_stabilizer_active() {
+        let stabilized = self.video_path.is_stabilizer_active();
+        // Окно файла: полный угол обзора — прямоугольник кадрирования приложения как есть; «точка в точку»
+        // (`4K` на `50/60 к/с`) — окно ровно в пиксели файла, масштаб варпа `1:1`. Формула окна — у владельца
+        // (`FramingPolicy`), здесь она лишь применена к прямоугольнику зума. Со стабилизацией окно ведёт стабилизатор.
+        let file_window = if stabilized {
+            screen_crop_rect
+        } else {
+            chain_spec.field_request.framing.window_in(
+                screen_crop_rect,
+                valid_area,
+                PixelSize::new(chain_spec.target_extent.width, chain_spec.target_extent.height),
+            )
+        };
+        // План по зуму выбирается ОДИН раз, при приёме кадра, и едет с кадром до выдачи (через `look-ahead`): граница
+        // окна стабилизатора и сетка шумодава берут один и тот же план.
+        let frame_plan = self.frame_plans.select_at_ingest(
+            chain_spec,
+            u64::try_from(passport.sensor_timestamp.as_nanos()).unwrap_or(0),
+            zoom_view_of(&framed.crop, valid_area, file_window),
+            valid_area,
+            passport.stream.sensor_orientation,
+        );
+        let plan_source_crop = match frame_plan {
+            Ok(selected) => Some(selected.plan.source_crop),
+            Err(error) => {
+                tracing::warn!(target: "render_loop::video_zoom_plan", %error, "план кадра не построен: окно ограничено всей областью");
+                None
+            }
+        };
+        if stabilized {
             let meta = StabilizerFrameMeta::from_passport(
                 passport,
                 self.stream_generation,
                 screen_crop_rect,
                 chain_spec.target_extent,
+                plan_source_crop,
             );
             match self
                 .video_path
@@ -213,7 +245,7 @@ impl CameraSession {
                 }
             }
         } else {
-            let zoom_warp = build_digital_zoom_warp(valid_area, screen_crop_rect, chain_spec.target_extent);
+            let zoom_warp = build_digital_zoom_warp(valid_area, file_window, chain_spec.target_extent);
             self.video_path.set_current_frame_warp(zoom_warp);
             self.record_and_submit_step(pipelines, slot, lease, now);
         }

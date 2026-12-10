@@ -18,6 +18,7 @@ fn request(mode: StabilizationMode, horizon: HorizonBehavior) -> ProcessingField
         mode,
         horizon_behavior: horizon,
         leveling_crop_policy: HorizonLevelingCropPolicy::FixedScale,
+        framing: FramingPolicy::FullFieldOfView,
     }
 }
 
@@ -182,4 +183,115 @@ fn field_is_centered_even_aligned_and_grows_only_up_to_the_valid_area() {
     );
     let untouched = field.grown_by_cells((0, 0), MAIN_SENSOR);
     assert_eq!(untouched, field);
+}
+
+/// Запрос с кадрировкой «точка в точку» (`4K` на `50/60 к/с`).
+fn exact_request(mode: StabilizationMode, horizon: HorizonBehavior) -> ProcessingFieldRequest {
+    ProcessingFieldRequest {
+        framing: FramingPolicy::SensorPixelExact,
+        ..request(mode, horizon)
+    }
+}
+
+/// Таблица `4K`: полный угол обзора (`24/30 к/с`) против «точки в точку» (`50/60 к/с`), основная камера `4096×3072`.
+/// Без стабилизации окно сжимается с `4096×2304` до ровно `3840×2160`, поле — окно плюс кайма `8` px с каждой стороны
+/// (было `16` px); `Standard` и `Action` не меняются вовсе — их кроп (`1.08×`, `1.18×`) уже уже, чем `1.067×`.
+#[test]
+fn four_k_table_exact_framing_narrows_only_the_unstabilized_field() {
+    let rows = [
+        (StabilizationMode::Off, (4096, 2368), 4096, (3856, 2176), 3840),
+        (StabilizationMode::Standard, (4096, 2502), 3793, (4096, 2502), 3793),
+        (StabilizationMode::Action, (4096, 2642), 3471, (4096, 2642), 3471),
+    ];
+    for (mode, full_field, full_window, exact_field, exact_window) in rows {
+        let full = field_of(request(mode, HorizonBehavior::Disabled), MAIN_SENSOR, FILE_4K);
+        let exact = field_of(exact_request(mode, HorizonBehavior::Disabled), MAIN_SENSOR, FILE_4K);
+        println!(
+            "{mode:?}: 24/30 поле {:?} окно {} | 50/60 поле {:?} окно {}",
+            full.size(),
+            full.window_width_px(),
+            exact.size(),
+            exact.window_width_px()
+        );
+        if mode == StabilizationMode::Off {
+            assert_eq!(
+                full.size(),
+                PixelSize::new(full_field.0, full_field.1),
+                "{mode:?} 24/30"
+            );
+            assert_eq!(full.window_width_px(), full_window, "{mode:?} 24/30");
+            assert_eq!(
+                exact.size(),
+                PixelSize::new(exact_field.0, exact_field.1),
+                "{mode:?} 50/60"
+            );
+            assert_eq!(exact.window_width_px(), exact_window, "{mode:?} 50/60");
+        } else {
+            assert_eq!(
+                full.size(),
+                PixelSize::new(full_field.0, full_field.1),
+                "{mode:?} 24/30"
+            );
+            assert_eq!(full.window_width_px(), full_window, "{mode:?} 24/30");
+            assert_eq!(
+                exact, full,
+                "{mode:?}: на 50/60 поле режима со стабилизацией не должно измениться"
+            );
+            assert_eq!(
+                exact.size(),
+                PixelSize::new(exact_field.0, exact_field.1),
+                "{mode:?} 50/60"
+            );
+            assert_eq!(exact.window_width_px(), exact_window, "{mode:?} 50/60");
+        }
+    }
+}
+
+/// Окно `1.0×` без стабилизации на `4K` «точка в точку» равно файлу в пикселях сенсора на каждом сенсоре, которому
+/// хватает пикселей (основная, ширик); фронталке не хватает — она остаётся как есть (поле = весь сенсор).
+#[test]
+fn exact_framing_window_is_the_file_size_where_the_sensor_has_enough_pixels() {
+    for sensor in [MAIN_SENSOR, ULTRA_WIDE_SENSOR] {
+        let exact = field_of(
+            exact_request(StabilizationMode::Off, HorizonBehavior::Disabled),
+            sensor,
+            FILE_4K,
+        );
+        assert_eq!(exact.window_width_px(), 3840, "сенсор {sensor:?}");
+        assert!(
+            (exact.sensor_px_per_file_px(FILE_4K) - 1.0).abs() < 1e-9,
+            "масштаб 1:1, сенсор {sensor:?}"
+        );
+        assert_eq!(exact.size(), PixelSize::new(3856, 2176), "сенсор {sensor:?}");
+    }
+    let front_full = field_of(
+        request(StabilizationMode::Off, HorizonBehavior::Disabled),
+        FRONT_SENSOR,
+        FILE_4K,
+    );
+    let front_exact = field_of(
+        exact_request(StabilizationMode::Off, HorizonBehavior::Disabled),
+        FRONT_SENSOR,
+        FILE_4K,
+    );
+    assert_eq!(
+        front_exact, front_full,
+        "фронталка: пикселей меньше файла, кадрировка не меняется"
+    );
+}
+
+/// Формула политики на файлах меньше `4K`: окно ровно в размер файла (масштаб `1:1`). Приложение выбирает «точку в
+/// точку» только для `4K` на `50/60 к/с`, так что на `1080p`/`720p` продукт живёт на полном угле обзора; тест
+/// закрепляет, что формула и там не даёт окну стать меньше файла.
+#[test]
+fn exact_framing_on_smaller_files_is_the_floor_of_a_downscale_and_keeps_the_field() {
+    for file in [FILE_1080P, FILE_720P] {
+        let exact = field_of(
+            exact_request(StabilizationMode::Off, HorizonBehavior::Disabled),
+            MAIN_SENSOR,
+            file,
+        );
+        // Окно 1:1 к файлу в пикселях сенсора: окно ровно в размер файла, поле — окно плюс кайма.
+        assert_eq!(exact.window_width_px(), file.width, "{file:?}");
+    }
 }

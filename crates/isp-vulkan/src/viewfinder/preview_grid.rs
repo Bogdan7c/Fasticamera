@@ -15,7 +15,7 @@ use super::geometry::{OutputAllocation, ViewfinderGeometry};
 #[path = "preview_grid_video.rs"]
 mod video_crop;
 #[path = "preview_grid_field.rs"]
-mod video_field;
+pub(crate) mod video_field;
 
 /// Политика выбора разрешения превью видоискателя.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -57,6 +57,19 @@ pub enum PreviewResolutionPolicy {
         field_size: PixelSize,
         /// Ширина окна файла (масштаб 1.0×) в пикселях сенсора: по ней считается уменьшение до шумодава.
         window_width_px: u32,
+    },
+    /// «Чёткий» план зума поверх [`Self::VideoField`] (сессия `11a`, пакет `P1b`): на покое зума обрабатывается поле
+    /// `field` вокруг приближенного окна (НЕ обязательно по центру области) с явным шагом чтения, а ёмкость картинок
+    /// остаётся ёмкостью широкого плана — буферы шумодава при смене плана не пересоздаются.
+    VideoFieldZoomed {
+        /// Размер кадра цепочки (чётный, не меньше 4×4).
+        target_extent: vk::Extent2D,
+        /// Прямоугольник поля в буфере: внутри полезной области, края по ячейке `2×2`.
+        field: PixelRect,
+        /// Пикселей сенсора на пиксель файла (`>= 1.0`): `1.0` — чтение 1:1, больше — `AreaBox` ровно с этим шагом.
+        step: video_field::ReadStep,
+        /// Ёмкость картинок в ячейках `2×2` (ёмкость широкого плана).
+        capacity_cells: vk::Extent2D,
     },
 }
 
@@ -182,6 +195,19 @@ impl PreviewGridPlan {
                 target_extent,
                 field_size,
                 window_width_px,
+            ),
+            PreviewResolutionPolicy::VideoFieldZoomed {
+                target_extent,
+                field,
+                step,
+                capacity_cells,
+            } => video_field::resolve_video_field_zoomed(
+                valid_area,
+                sensor_orientation,
+                target_extent,
+                field,
+                step,
+                capacity_cells,
             ),
         }
     }

@@ -36,7 +36,7 @@ use isp_vulkan::viewfinder::{
 use look_contract::ToneBaseModel;
 use render_loop::video_processing_area::VideoProcessingArea;
 use video_contract::{HorizonBehavior, StabilizationMode};
-use video_stabilization::{HorizonLevelingCropPolicy, ProcessingFieldRequest};
+use video_stabilization::{FramingPolicy, HorizonLevelingCropPolicy, ProcessingFieldRequest};
 
 use self::front::VideoChainFront;
 use super::fused_work::{DIGEST_STREAM, FailureSlot, WARMUP_SLOT, WINDOW_STREAM, build_err};
@@ -124,9 +124,14 @@ fn product_field_request(warp: VideoChainBenchWarp) -> Option<ProcessingFieldReq
         mode,
         horizon_behavior,
         leveling_crop_policy: HorizonLevelingCropPolicy::FixedScale,
+        framing: FramingPolicy::FullFieldOfView,
     };
     match warp {
         VideoChainBenchWarp::ProductOff => Some(ProcessingFieldRequest::UNSTABILIZED),
+        VideoChainBenchWarp::ProductOffPixelExact => Some(ProcessingFieldRequest {
+            framing: FramingPolicy::SensorPixelExact,
+            ..ProcessingFieldRequest::UNSTABILIZED
+        }),
         VideoChainBenchWarp::ProductStandard => Some(request(StabilizationMode::Standard, HorizonBehavior::Disabled)),
         VideoChainBenchWarp::ProductAction => Some(request(StabilizationMode::Action, HorizonBehavior::Disabled)),
         VideoChainBenchWarp::ProductHorizon4kLeveling => {

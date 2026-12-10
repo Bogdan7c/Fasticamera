@@ -17,8 +17,8 @@ use video_contract::{
     HorizonBehavior, PanResponseCurve, StabilizationMode, StabilizationSensitivity, StabilizationSettings,
 };
 use video_stabilization::{
-    HorizonLevelingCropPolicy, ProcessingFieldRequest, StabilizedFrame, StabilizerConfig, StabilizerConfigSpec,
-    StabilizerOutput, VideoStabilizer,
+    FramingPolicy, HorizonLevelingCropPolicy, ProcessingFieldRequest, StabilizedFrame, StabilizerConfig,
+    StabilizerConfigSpec, StabilizerOutput, VideoStabilizer,
 };
 
 use common::{HandheldShot, full_4_3_rect, main_camera_geometry, synthesize_gyro};
@@ -47,6 +47,7 @@ fn field_rect(mode: StabilizationMode, behavior: HorizonBehavior) -> PixelRect {
         mode,
         horizon_behavior: behavior,
         leveling_crop_policy: HorizonLevelingCropPolicy::FixedScale,
+        framing: FramingPolicy::FullFieldOfView,
     }
     .resolve(full_4_3_rect().size, FILE_4K)
     .expect("поле")

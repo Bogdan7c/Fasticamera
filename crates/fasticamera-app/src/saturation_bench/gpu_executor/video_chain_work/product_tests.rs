@@ -9,8 +9,10 @@ use super::*;
 use crate::saturation_bench::catalog::{WorkloadGroup, WorkloadKind, group_entries};
 
 /// Ожидаемые обработанные пиксели (ячейки × 2) на основной камере 4096×3072: `(строка, ширина, высота)`.
-const EXPECTED_PROCESSED_PX: [(&str, u32, u32); 8] = [
-    ("vp_4k60_off", 4096, 2368),
+const EXPECTED_PROCESSED_PX: [(&str, u32, u32); 10] = [
+    ("vp_4k30_off", 4096, 2368),
+    ("vp_4k60_off_before_exact", 4096, 2368),
+    ("vp_4k60_off", 3856, 2176),
     ("vp_4k60_standard", 4096, 2502),
     ("vp_4k60_action", 4096, 2642),
     ("vp_4k30_horizon", 4096, 3072),
@@ -67,9 +69,23 @@ fn product_warp_stays_inside_the_processed_field() {
         let mut config = ViewfinderSaturationConfig::default();
         let (_, plan) = resolve_video_crop_plan(&mut config, target_extent, (0, 0), warp).expect("план строки");
         let sensor = config.frame_size;
-        let nodes = warp::build_bench_warp_grid(sensor, target_extent, config.sensor_orientation, warp)
-            .expect("варп строки")
-            .expect("у продуктовой строки есть варп");
+        let Some(nodes) =
+            warp::build_bench_warp_grid(sensor, target_extent, config.sensor_orientation, warp).expect("варп строки")
+        else {
+            // «Точка в точку»: варпа нет, файл — центральная вырезка поля ровно в размер файла.
+            assert_eq!(
+                warp,
+                VideoChainBenchWarp::ProductOffPixelExact,
+                "{name}: варпа нет только у «точки в точку»"
+            );
+            assert!(
+                plan.output_cells.width * 2 >= target_extent.width
+                    && plan.output_cells.height * 2 >= target_extent.height,
+                "{name}: поле {:?} меньше файла",
+                plan.output_cells
+            );
+            continue;
+        };
         let field: PixelRect = plan.source_crop;
         let (sensor_w, sensor_h) = (f64::from(sensor.width), f64::from(sensor.height));
         for uv in nodes.nodes_valid_uv() {

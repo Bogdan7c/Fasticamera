@@ -22,6 +22,7 @@ use super::super::video_probe::VideoProbeSinkBackend;
 use super::super::video_stabilization::{LiveOrientationOutcome, VideoStabilizerRuntime, field_request_for};
 use super::super::video_still::StillAbortCause;
 use super::{CameraSession, LOG_TARGET};
+use crate::video_zoom_plan::ZoomPlanning;
 use crate::viewfinder::{
     ActiveWarpGridSlot, DualCamArm, EncoderAttachRequest, PausedOffset, RecordBoundary, StabilizationRequest,
     VideoArmSpec, VideoPathPhase, VideoProbeChainMode, VideoProbeCommandOutcome, VideoSpecMismatch, VideoStillRequest,
@@ -138,6 +139,8 @@ impl CameraSession {
         self.viewfinder
             .video_probe_mut()
             .note_armed(spec.color_mode, chain_spec);
+        // Новый взвод — новый покой зума: планы прежнего взвода не переезжают.
+        self.frame_plans.clear();
         self.video_path.install(
             ArmedPath {
                 spec,
@@ -487,6 +490,7 @@ impl CameraSession {
         // Выход цепочки больше не изображение видоискателя: до нового кадра — непрерывность без живой картинки.
         self.isp_image_shown = false;
         self.viewfinder.video_probe_mut().note_disarmed();
+        self.frame_plans.clear();
         self.unchanged.note_scene_changed();
     }
 
@@ -566,8 +570,13 @@ fn chain_extent_of(spec: &VideoArmSpec) -> Option<vk::Extent2D> {
 /// Что задаёт поле обработки: режим живой стабилизации взвода (без неё — окно 1.0× без запаса).
 fn field_request_of(spec: &VideoArmSpec) -> ProcessingFieldRequest {
     match spec.stabilization {
-        StabilizationRequest::Active(config) if config.mode != StabilizationMode::Off => field_request_for(&config),
-        StabilizationRequest::Active(_) | StabilizationRequest::Off => ProcessingFieldRequest::UNSTABILIZED,
+        StabilizationRequest::Active(config) if config.mode != StabilizationMode::Off => {
+            field_request_for(&config, spec.framing)
+        }
+        StabilizationRequest::Active(_) | StabilizationRequest::Off => ProcessingFieldRequest {
+            framing: spec.framing,
+            ..ProcessingFieldRequest::UNSTABILIZED
+        },
     }
 }
 
@@ -588,6 +597,12 @@ fn chain_spec_of(spec: &VideoArmSpec) -> Option<VideoChainSpec> {
             VideoChainWarpMode::Enabled
         } else {
             VideoChainWarpMode::Disabled
+        },
+        // Кадр фото (QuickTake из PHOTO) зумом файла не управляется: чёткие планы только для обычного VIDEO.
+        zoom_planning: if spec.source_frame == VideoSourceFrame::MatchesFile {
+            ZoomPlanning::SharpOnSettle
+        } else {
+            ZoomPlanning::WideOnly
         },
     })
 }

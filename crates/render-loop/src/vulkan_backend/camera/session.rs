@@ -28,6 +28,7 @@ mod denoise;
 mod dual_cam;
 mod dual_cam_steps;
 mod errors;
+mod frame_plans;
 mod prepare;
 mod record;
 mod release;
@@ -242,6 +243,8 @@ pub struct CameraSession {
     continuity_config: ContinuityConfig,
     /// Лента для снимков (сессия 14): что лежало на экране и с какими параметрами обработан каждый кадр.
     still_feed: StillFeedRecorder,
+    /// Планы по зуму принятых кадров видеоцепочки (чёткий/широкий; сессия `11a`, `P1b`).
+    frame_plans: frame_plans::FramePlanBook,
     /// Поколение текущего потока камеры (обновляется при смене паспорта потока или уходе потока) и его паспорт.
     active_stream_passport: Option<Arc<StreamPassport>>,
     stream_generation: StreamGeneration,
@@ -388,6 +391,7 @@ impl CameraSession {
             continuity: ContinuityMachine::new(continuity),
             continuity_config: continuity,
             still_feed: StillFeedRecorder::default(),
+            frame_plans: frame_plans::FramePlanBook::default(),
             active_stream_passport: None,
             stream_generation: StreamGeneration(0),
             unchanged: UnchangedFrameGate::new(unchanged_frame),

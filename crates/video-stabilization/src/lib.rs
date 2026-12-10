@@ -28,6 +28,7 @@
 pub mod bounds;
 pub mod bounds_limiter;
 pub mod config;
+pub mod framing;
 pub mod gyro_integrator;
 pub mod horizon;
 pub mod horizon_report;
@@ -51,6 +52,7 @@ pub use config::{
     OisCompensationMode, RadialDistortion, StabilizationConfigError, StabilizerConfig, StabilizerConfigSpec,
     VideoOrientationHint,
 };
+pub use framing::{EXACT_FRAMING_GUARD_CELLS, FramingPolicy};
 pub use gyro_integrator::{GyroStreamIntegrator, camera_quat_to_device, device_quat_to_camera};
 pub use horizon::{
     HorizonReference, HorizonRollDecision, HorizonTracker, compute_horizon_roll_decision,

@@ -4,7 +4,7 @@ use camera_contract::geometry::PixelRect;
 use camera_contract::viewfinder_crop::ViewfinderCrop;
 use isp_vulkan::viewfinder::{PreviewGridPlan, PreviewResolutionPolicy, PreviewSamplingMode};
 use video_contract::{HorizonBehavior, StabilizationMode};
-use video_stabilization::HorizonLevelingCropPolicy;
+use video_stabilization::{FramingPolicy, HorizonLevelingCropPolicy};
 
 use super::*;
 
@@ -16,6 +16,7 @@ fn area(mode: StabilizationMode, horizon: HorizonBehavior, file: (u32, u32)) -> 
             mode,
             horizon_behavior: horizon,
             leveling_crop_policy: HorizonLevelingCropPolicy::FixedScale,
+            framing: FramingPolicy::FullFieldOfView,
         },
         chain_extent: vk::Extent2D {
             width: file.0,
@@ -23,6 +24,13 @@ fn area(mode: StabilizationMode, horizon: HorizonBehavior, file: (u32, u32)) -> 
         },
         extra_margin_cells: (0, 0),
     }
+}
+
+/// Область с кадрировкой `framing` (`4K` на `50/60 к/с` — «точка в точку»).
+fn framed_area(mode: StabilizationMode, framing: FramingPolicy) -> VideoProcessingArea {
+    let mut area = area(mode, HorizonBehavior::Disabled, (3840, 2160));
+    area.request.framing = framing;
+    area
 }
 
 fn valid_of(size: PixelSize) -> PixelRect {
@@ -226,4 +234,62 @@ fn lens_switch_round_trip_gives_the_same_plans_and_the_plan_has_no_zoom_input() 
     assert_eq!(main, main_again, "возврат на основную даёт тот же план");
     assert_ne!(processed_px(&main), processed_px(&ultrawide), "у ширика своё поле");
     assert_eq!(processed_px(&ultrawide), (4000, 2444));
+}
+
+/// Таблица `4K` по частоте кадров (решение владельца 10.12.2026): на `50/60 к/с` без стабилизации область — окно ровно
+/// в пиксели файла плюс кайма `8` px (`3856×2176`, `1.01×` файла), на `24/30 к/с` — как раньше (`4096×2368`).
+/// `Standard` и `Action` на `50/60` не растут и не сужаются. План на `50/60` — `Native1x1`, без ресэмплинга.
+#[test]
+fn four_k_area_table_by_frame_rate() {
+    // (режим, обработанные px на 24/30, обработанные px на 50/60)
+    let rows = [
+        (StabilizationMode::Off, (4096, 2368), (3856, 2176)),
+        (StabilizationMode::Standard, (4096, 2502), (4096, 2502)),
+        (StabilizationMode::Action, (4096, 2642), (4096, 2642)),
+    ];
+    for (mode, expected_full, expected_exact) in rows {
+        let full = framed_area(mode, FramingPolicy::FullFieldOfView)
+            .plan(valid_of(MAIN), SensorOrientation::Degrees90)
+            .expect("план 24/30");
+        let exact = framed_area(mode, FramingPolicy::SensorPixelExact)
+            .plan(valid_of(MAIN), SensorOrientation::Degrees90)
+            .expect("план 50/60");
+        assert_eq!(processed_px(&full), expected_full, "{mode:?} 24/30");
+        assert_eq!(processed_px(&exact), expected_exact, "{mode:?} 50/60");
+        assert_eq!(
+            exact.sampling,
+            PreviewSamplingMode::Native1x1,
+            "{mode:?}: 4K читается 1:1"
+        );
+        let ratio = f64::from(expected_exact.0) * f64::from(expected_exact.1) / (3840.0 * 2160.0);
+        println!(
+            "таблица 4K: {mode:?} 24/30 {}x{} | 50/60 {}x{} ({ratio:.3}x файла)",
+            expected_full.0, expected_full.1, expected_exact.0, expected_exact.1
+        );
+    }
+}
+
+/// Поле «точки в точку» без стабилизации центрировано в полезной области и содержит окно `3840×2160` целиком с
+/// каймой не меньше `8` px с каждой стороны: окно файла из `FramingPolicy::window_in` лежит внутри поля плана.
+#[test]
+fn exact_framing_field_contains_the_unit_window_with_the_guard() {
+    let valid_area = valid_of(MAIN);
+    let plan = framed_area(StabilizationMode::Off, FramingPolicy::SensorPixelExact)
+        .plan(valid_area, SensorOrientation::Degrees90)
+        .expect("план");
+    let field = plan.source_crop;
+    let crop = PixelRect {
+        left: 0,
+        top: 362,
+        size: PixelSize::new(4096, 2304),
+    };
+    let window = FramingPolicy::SensorPixelExact.window_in(crop, valid_area, PixelSize::new(3840, 2160));
+    assert_eq!(window.size, PixelSize::new(3840, 2160));
+    let (left, top) = (window.left - field.left, window.top - field.top);
+    let right = (field.left + field.size.width) - (window.left + window.size.width);
+    let bottom = (field.top + field.size.height) - (window.top + window.size.height);
+    assert!(
+        left >= 8 && top >= 8 && right >= 8 && bottom >= 8,
+        "кайма вокруг окна: {left}/{top}/{right}/{bottom} px, поле {field:?}, окно {window:?}"
+    );
 }

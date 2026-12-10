@@ -21,6 +21,7 @@ fn spec_with(stabilization: StabilizationRequest) -> VideoArmSpec {
         stab_margin_cells: StabilizationMarginCells::NONE,
         stabilization,
         dual_cam: DualCamArm::Off,
+        framing: video_stabilization::FramingPolicy::FullFieldOfView,
     }
 }
 

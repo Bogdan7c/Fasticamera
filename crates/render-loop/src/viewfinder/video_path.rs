@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use shell_contract::clock::BoottimeNanos;
 use shell_contract::surface::NativeSurface;
 use video_contract::{VideoFps, VideoSourceFrame};
-use video_stabilization::VideoOrientationHint;
+use video_stabilization::{FramingPolicy, VideoOrientationHint};
 
 use super::dual_cam::DualCamRenderConfig;
 use super::video_probe::{
@@ -157,6 +157,10 @@ pub struct VideoArmSpec {
     pub stabilization: StabilizationRequest,
     /// Композиция второй камеры.
     pub dual_cam: DualCamArm,
+    /// Кадрировка окна `1.0×`: полный угол обзора или «точка в точку» по пикселям сенсора (`4K` на `50/60 к/с`).
+    /// Выбирает приложение по формату записи; формулу окна ведёт `video-stabilization`, а превью до записи и файл
+    /// строятся от одной и той же спецификации — кадр в видоискателе совпадает с кадром файла.
+    pub framing: FramingPolicy,
 }
 
 /// Нужны ли потоку рендера шаги видео, пока показа нет. Ответ бэкенда: поток по нему решает, спать ли на ящике без

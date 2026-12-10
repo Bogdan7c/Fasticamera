@@ -82,6 +82,8 @@ fn video_16b_catalogs_and_summaries_fit_logcat_budget() {
         vpa_names,
         vec![
             "vp_before_4k60_off",
+            "vp_4k30_off",
+            "vp_4k60_off_before_exact",
             "vp_4k60_off",
             "vp_before_4k60_action",
             "vp_4k60_standard",

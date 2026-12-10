@@ -57,6 +57,7 @@ pub use self::geometry::{OutputAllocation, ViewfinderGeometry};
 pub use self::image::ViewfinderImage;
 pub use self::isp::{RecordedViewfinderFrame, ViewfinderFrame, ViewfinderIsp, ViewfinderSlotReport};
 pub use self::plane_source::{ViewfinderCleanedFrame, ViewfinderPlaneFrame};
+pub use self::preview_grid::video_field::ReadStep;
 pub use self::preview_grid::{PreviewGridPlan, PreviewResolutionPolicy, PreviewSamplingMode};
 pub use self::stages::{IspStage, IspStageSet};
 pub use self::uniforms::{VIEWFINDER_UNIFORM_BYTES, gamut_for_display};

@@ -133,6 +133,17 @@ impl ActiveWarpGridSlot {
     }
 }
 
+/// Диагностика планов по зуму: какой план действует и сколько раз он менялся.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VideoZoomPlanDiagnostics {
+    /// Действующий план: широкий или чёткий.
+    pub kind: crate::video_zoom_plan::PlanKind,
+    /// Шаг чтения плана: пикселей сенсора на пиксель файла (`1.0` — 1:1).
+    pub downscale_step: f64,
+    /// Сколько раз план менялся с начала взвода (широкий ↔ чёткий).
+    pub switches: u64,
+}
+
 /// Конфигурация живой GPU-стабилизации при подключении видеопотока (`VideoProbeCommand::Attach`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoStabilizationAttachConfig {
@@ -441,6 +452,9 @@ pub struct VideoProbeSinkDiagnostics {
     /// Область обработки видео (пиксели сенсора, которые читают шумодав и ISP) по плану последнего кадра: зависит от
     /// режима стабилизации и размера файла (сессия `11a`). `None` — путь не взведён или кадр ещё не обработан.
     pub video_processed_extent: Option<VideoProbeTargetExtent>,
+    /// Какой план по зуму действует у последнего обработанного кадра: широкий или чёткий, шаг чтения и число
+    /// переключений (сессия `11a`, `P1b`). `None` — путь не взведён или кадр ещё не обработан.
+    pub video_zoom_plan: Option<VideoZoomPlanDiagnostics>,
     /// Сколько раз видеопуть собирался заново (взвод с новой спецификацией или после пересоздания сессии).
     /// Повторный `Arm` с той же спецификацией цепочку не пересобирает и счётчик не меняет.
     pub video_path_builds: u64,

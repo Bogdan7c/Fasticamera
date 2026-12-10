@@ -9,8 +9,8 @@ use render_loop::viewfinder::{
     DualCamArm, StabilizationMarginCells, StabilizationRequest, VideoArmSpec, VideoProbeChainMode, VideoProbeColorMode,
     VideoProbeTargetExtent,
 };
-use video_contract::{ResolvedVideoProfile, StabilizationSettings, VideoColorProfile, VideoFps};
-use video_stabilization::{OisCompensationMode, StabilizationLatencyBudgets, VideoOrientationHint};
+use video_contract::{ResolvedVideoProfile, StabilizationSettings, VideoColorProfile, VideoFps, VideoResolution};
+use video_stabilization::{FramingPolicy, OisCompensationMode, StabilizationLatencyBudgets, VideoOrientationHint};
 
 use super::encoder_port::DEFAULT_HDR_PEAK_NITS;
 use super::stabilization::VideoStabilizationPlan;
@@ -155,10 +155,25 @@ pub fn plan_arm(
             DualCamRequest::Off => DualCamArm::Off,
             DualCamRequest::RearPlusFront(config) => DualCamArm::RearPlusFront(config),
         },
+        framing: framing_policy_of(request),
     };
     ArmPlan {
         spec,
         camera: camera_targets(request, &stab_plan),
+    }
+}
+
+/// Кадрировка окна по формату записи (решение владельца 10.12.2026): `4K` на `50/60 к/с` — «точка в точку»
+/// (окно ровно `3840×2160` пикселей сенсора, без ресэмплинга; угол обзора уже на `6.25%`), остальное — полный угол
+/// обзора. QuickTake берёт кадр превью фото как есть, его кадрировку формат записи не меняет.
+///
+/// Формулу окна ведёт `video-stabilization` ([`FramingPolicy`]); здесь только выбор политики.
+fn framing_policy_of(request: &VideoArmRequest) -> FramingPolicy {
+    let pixel_exact_format =
+        request.profile.resolution == VideoResolution::Uhd4K && request.profile.capture_fps.is_high_frame_rate();
+    match request.setup {
+        CameraSetup::VideoMode if pixel_exact_format => FramingPolicy::SensorPixelExact,
+        CameraSetup::VideoMode | CameraSetup::KeepCurrentStream => FramingPolicy::FullFieldOfView,
     }
 }
 

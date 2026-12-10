@@ -20,7 +20,7 @@ use super::video_stabilization::StabilizerDiagnosticsSnapshot;
 use crate::viewfinder::{
     AppliedDisplayRoll, EncoderLoss, NonMonotonicDrops, RecordingStartReport, VideoDenoiseProfile, VideoHorizonFacts,
     VideoPathPhase, VideoProbeChainMode, VideoProbeColorMode, VideoProbeDropEvent, VideoProbeSinkDiagnostics,
-    VideoProbeSubmittedStamp, VideoProbeTargetExtent, VideoViewAssistMode,
+    VideoProbeSubmittedStamp, VideoProbeTargetExtent, VideoViewAssistMode, VideoZoomPlanDiagnostics,
 };
 
 /// Сколько последних событий отправки/пропуска хранится в снимке диагностики за один опрос.
@@ -121,6 +121,7 @@ pub(super) struct VideoProbeStats {
     video_denoise_profile: Option<VideoDenoiseProfile>,
     video_output_extent: Option<VideoProbeTargetExtent>,
     video_processed_extent: Option<VideoProbeTargetExtent>,
+    video_zoom_plan: Option<VideoZoomPlanDiagnostics>,
     unified_frames_rendered: u64,
     video_isp_gpu_us_last: Option<u64>,
     paused: bool,
@@ -167,6 +168,7 @@ impl VideoProbeStats {
         self.video_path_builds += 1;
         // Область обработки известна только по плану кадра (зависит от сенсора): до первого кадра её нет.
         self.video_processed_extent = None;
+        self.video_zoom_plan = None;
         self.color_mode = Some(color_mode);
         match chain_spec {
             Some(spec) => {
@@ -190,10 +192,16 @@ impl VideoProbeStats {
         self.video_processed_extent = Some(VideoProbeTargetExtent { width, height });
     }
 
+    /// План по зуму, с которым обработан последний кадр (диагностика `P1b`).
+    pub(super) fn note_zoom_plan(&mut self, plan: VideoZoomPlanDiagnostics) {
+        self.video_zoom_plan = Some(plan);
+    }
+
     /// Взвод снят.
     pub(super) fn note_disarmed(&mut self) {
         self.phase = VideoPathPhase::Disarmed;
         self.video_processed_extent = None;
+        self.video_zoom_plan = None;
         self.stabilizer.active = false;
         self.stabilizer.buffered_frames = 0;
     }
@@ -394,6 +402,7 @@ impl VideoProbeStats {
             video_denoise_profile: self.video_denoise_profile,
             video_output_extent: self.video_output_extent,
             video_processed_extent: self.video_processed_extent,
+            video_zoom_plan: self.video_zoom_plan,
             unified_frames_rendered: self.unified_frames_rendered,
             video_isp_gpu_us_last: self.video_isp_gpu_us_last,
             paused: self.paused,

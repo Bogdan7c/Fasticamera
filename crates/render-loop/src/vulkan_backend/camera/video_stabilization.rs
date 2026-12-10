@@ -28,8 +28,8 @@ use shell_contract::gravity::{GravityReading, GravitySample, GravitySubscription
 use shell_contract::motion::{GyroSubscription, MotionRing, MotionSource};
 use video_contract::{HorizonBehavior, StabilizationMode, StabilizationSettings};
 use video_stabilization::{
-    FrameStabilizationInput, OisCompensationMode, ProcessingFieldRequest, StabilizerConfig, StabilizerConfigSpec,
-    StabilizerOutput, VideoOrientationHint, VideoStabilizer, WarpGrid,
+    FrameStabilizationInput, FramingPolicy, OisCompensationMode, ProcessingFieldRequest, StabilizerConfig,
+    StabilizerConfigSpec, StabilizerOutput, VideoOrientationHint, VideoStabilizer, WarpGrid,
 };
 
 use self::sensor_start::{MotionSourceStart, gyro_request, start_gravity, start_gyro, warn_if_start_state_changed};
@@ -68,6 +68,9 @@ pub(in crate::vulkan_backend::camera) struct StabilizerFrameMeta {
     pub nominal_readout: Option<Duration>,
     pub screen_crop_rect: PixelRect,
     pub target_extent: vk::Extent2D,
+    /// Прочитанная область плана кадра (план по зуму выбран при приёме): граница окна стабилизатора. `None` — план
+    /// не построен, окно ограничено всей областью.
+    pub plan_source_crop: Option<PixelRect>,
 }
 
 impl StabilizerFrameMeta {
@@ -77,6 +80,7 @@ impl StabilizerFrameMeta {
         stream_generation: StreamGeneration,
         screen_crop_rect: PixelRect,
         target_extent: vk::Extent2D,
+        plan_source_crop: Option<PixelRect>,
     ) -> Self {
         let (exposure, readout_skew) = match &passport.capture {
             FrameCaptureMeta::Paired(details) => (details.result.exposure_time, details.result.rolling_shutter_skew),
@@ -99,6 +103,7 @@ impl StabilizerFrameMeta {
             nominal_readout: None,
             screen_crop_rect,
             target_extent,
+            plan_source_crop,
         }
     }
 }
@@ -151,8 +156,6 @@ pub(in crate::vulkan_backend::camera) struct StabilizerCore<L: ReleasableLease> 
     motion_source: Option<Arc<dyn MotionSource>>,
     gravity: Option<GravitySubscription>,
     motion_profile: Option<Arc<DeviceMotionProfile>>,
-    /// Спецификация цепочки: по ней считается поле, в которое стабилизатору разрешено сдвигать окно.
-    chain_spec: VideoChainSpec,
     active_warp_slot: ActiveWarpGridSlot,
     last_gyro_ns: Option<i64>,
     next_frame_id: u64,
@@ -172,6 +175,7 @@ pub(in crate::vulkan_backend::camera) struct StabilizerCore<L: ReleasableLease> 
 pub(in crate::vulkan_backend::camera) fn stabilizer_config_spec_of(
     config: &VideoStabilizationAttachConfig,
     look_ahead_frames: usize,
+    framing: FramingPolicy,
 ) -> StabilizerConfigSpec {
     StabilizerConfigSpec {
         settings: StabilizationSettings {
@@ -185,6 +189,7 @@ pub(in crate::vulkan_backend::camera) fn stabilizer_config_spec_of(
         ois_mode: config.ois_mode,
         horizon_leveling_crop_policy: config.horizon_crop_policy,
         orientation_hint: config.orientation_hint,
+        framing,
         ..StabilizerConfigSpec::default()
     }
 }
@@ -194,11 +199,13 @@ pub(in crate::vulkan_backend::camera) fn stabilizer_config_spec_of(
 /// OIS, ориентация) окна не меняют; это закреплено тестом `processing_field_matches_the_runtime_stabilizer_crops`.
 pub(in crate::vulkan_backend::camera) fn field_request_for(
     config: &VideoStabilizationAttachConfig,
+    framing: FramingPolicy,
 ) -> ProcessingFieldRequest {
     ProcessingFieldRequest {
         mode: config.mode,
         horizon_behavior: config.horizon_behavior,
         leveling_crop_policy: config.horizon_crop_policy,
+        framing,
     }
 }
 
@@ -224,7 +231,7 @@ impl<L: ReleasableLease> StabilizerCore<L> {
                 .look_ahead_frames
                 .clamp(1, video_stabilization::MAX_LOOK_AHEAD_FRAMES)
         };
-        let spec = stabilizer_config_spec_of(&config, look_ahead);
+        let spec = stabilizer_config_spec_of(&config, look_ahead, chain_spec.field_request.framing);
         let validated =
             StabilizerConfig::new(spec).map_err(|err| StabilizerInitError::InvalidConfig(err.to_string()))?;
         log_effective_look_ahead(&validated);
@@ -262,7 +269,6 @@ impl<L: ReleasableLease> StabilizerCore<L> {
             motion_source,
             gravity,
             motion_profile,
-            chain_spec,
             active_warp_slot,
             last_gyro_ns: None,
             next_frame_id: 1,
@@ -390,14 +396,9 @@ impl<L: ReleasableLease> StabilizerCore<L> {
         // Окну разрешено двигаться только по тому полю, которое цепочка РЕАЛЬНО обработала: границу берём из плана
         // сетки той же функцией, что рисует кадр (`VideoChainSpec::plan_for`), второй копии формул нет. Иначе
         // края окна читали бы необработанные данные (чёрные или «растянутые» края файла).
-        let active_rect = match self.chain_spec.plan_for(meta.valid_area, meta.sensor_orientation) {
-            Ok(plan) => Some(plan.source_crop),
-            Err(error) => {
-                tracing::warn!(target: "render_loop::video_stabilization", %error, "план поля не построен: окно ограничено всей областью");
-                None
-            }
-        };
-        self.stabilizer.set_active_source_rect(active_rect);
+        // План по зуму кадра выбран при приёме (`FramePlanBook`) и приходит в `meta`: широкий или чёткий, но тот же,
+        // с которым кадр потом обработает шумодав.
+        self.stabilizer.set_active_source_rect(meta.plan_source_crop);
 
         let input = FrameStabilizationInput {
             frame_id,

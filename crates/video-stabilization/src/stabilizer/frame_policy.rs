@@ -26,7 +26,23 @@ pub(crate) fn effective_horizon_behavior_of(config: &StabilizerConfig) -> Horizo
 /// ([`crate::processing_field`]) — вторых копий формул нет.
 ///
 /// `valid_size` — размер полезной области буфера камеры (окно считается от неё, а НЕ от поля обработки).
+///
+/// Кадрировка ([`crate::FramingPolicy`]) ставит нижнюю границу кропа: при «точке в точку» окно не шире файла в
+/// пикселях сенсора, поэтому кроп не меньше `вписанная ширина / ширина файла` (потолок кропа поднимается вместе с ним).
 pub(crate) fn resolve_horizon_crop(
+    config: &StabilizerConfig,
+    raw_horizon: HorizonBehavior,
+    valid_size: PixelSize,
+    output_extent: PixelSize,
+) -> (HorizonBehavior, f64, Option<f64>) {
+    let floor = config.framing().crop_floor(valid_size, output_extent);
+    let (behavior, crop_scale, crop_cap) =
+        resolve_horizon_crop_for_mode(config, raw_horizon, valid_size, output_extent);
+    (behavior, crop_scale.max(floor), crop_cap.map(|cap| cap.max(floor)))
+}
+
+/// Горизонт, кроп и потолок кропа по режиму, без нижней границы кадрировки.
+fn resolve_horizon_crop_for_mode(
     config: &StabilizerConfig,
     raw_horizon: HorizonBehavior,
     valid_size: PixelSize,

@@ -21,6 +21,30 @@ use super::{PreviewGridPlan, PreviewSamplingMode, effective_averaging_factor_1d,
 /// отношении не стоит — потеряется резкость без выигрыша в стоимости (как порог `4K` в `resolve_video_warp`).
 const NATIVE_MAX_SENSOR_PX_PER_FILE_PX: f64 = 1.25;
 
+/// Шаг чтения плана: сколько пикселей сенсора приходится на один пиксель файла (`>= 1.0`), в тысячных долях, чтобы
+/// политика сетки оставалась сравнимой и хешируемой (`Eq`). `ONE` — чтение 1:1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ReadStep(u32);
+
+impl ReadStep {
+    /// Чтение 1:1 без уменьшения.
+    pub const ONE: Self = Self(1000);
+
+    /// Шаг из числа пикселей сенсора на пиксель файла: не меньше `1.0`, округление до тысячных. `None` для не-числа.
+    #[must_use]
+    pub fn from_sensor_px_per_file_px(value: f64) -> Option<Self> {
+        value
+            .is_finite()
+            .then(|| Self((value.max(1.0) * 1000.0).round().min(f64::from(u32::MAX)) as u32))
+    }
+
+    /// Пикселей сенсора на пиксель файла.
+    #[must_use]
+    pub fn sensor_px_per_file_px(self) -> f64 {
+        f64::from(self.0) / 1000.0
+    }
+}
+
 /// План сетки ячеек `2×2` для поля обработки `field_size` (центр — центр `valid_area`), если окно файла имеет
 /// ширину `window_width_px` пикселей сенсора, а кадр цепочки — `target_extent`.
 pub(super) fn resolve_video_field(
@@ -44,7 +68,13 @@ pub(super) fn resolve_video_field(
 
     let sensor_px_per_file_px = f64::from(window_width_px) / f64::from(target_extent.width);
     if sensor_px_per_file_px <= NATIVE_MAX_SENSOR_PX_PER_FILE_PX {
-        return Ok(native_plan(valid_area, sensor_orientation, field_rect, field_cells));
+        return Ok(native_plan(
+            valid_area,
+            sensor_orientation,
+            field_rect,
+            field_cells,
+            None,
+        ));
     }
     Ok(area_box_plan(
         valid_area,
@@ -52,6 +82,57 @@ pub(super) fn resolve_video_field(
         field_rect,
         field_cells,
         sensor_px_per_file_px,
+        None,
+    ))
+}
+
+/// План «чёткого» зума: поле `field_rect` (прямоугольник буфера в полезной области, НЕ обязательно по центру) читается
+/// с явным шагом `sensor_px_per_file_px` (`1.0` — `Native1x1`; больше — `AreaBox` ровно с этим шагом, без порога
+/// «почти 1:1»), а ёмкость картинок — `capacity_cells` (ёмкость широкого плана): размеры картинок шумодава и
+/// переднего прохода при смене плана не меняются, пересоздания буферов нет (как у `ScreenSize` при зуме).
+pub(super) fn resolve_video_field_zoomed(
+    valid_area: PixelRect,
+    sensor_orientation: SensorOrientation,
+    target_extent: vk::Extent2D,
+    field_rect: PixelRect,
+    step: ReadStep,
+    capacity_cells: vk::Extent2D,
+) -> Result<PreviewGridPlan, ViewfinderError> {
+    validate_inputs(valid_area, target_extent, field_rect.size, 1)?;
+    let sensor_px_per_file_px = step.sensor_px_per_file_px();
+    let inside = field_rect.left >= valid_area.left
+        && field_rect.top >= valid_area.top
+        && field_rect.left + field_rect.size.width <= valid_area.left + valid_area.size.width
+        && field_rect.top + field_rect.size.height <= valid_area.top + valid_area.size.height
+        && (field_rect.left - valid_area.left).is_multiple_of(2)
+        && (field_rect.top - valid_area.top).is_multiple_of(2);
+    if !inside {
+        return Err(ViewfinderError::InvalidGeometry {
+            what: format!("поле чёткого зума {field_rect:?} не лежит в полезной области {valid_area:?} по ячейкам 2×2"),
+        });
+    }
+    let field_cells = (field_rect.size.width / 2, field_rect.size.height / 2);
+    if sensor_px_per_file_px <= 1.0 + 1e-9 {
+        if field_cells.0 > capacity_cells.width || field_cells.1 > capacity_cells.height {
+            return Err(ViewfinderError::InvalidGeometry {
+                what: format!("поле {field_cells:?} ячеек 1:1 не помещается в ёмкость {capacity_cells:?}"),
+            });
+        }
+        return Ok(native_plan(
+            valid_area,
+            sensor_orientation,
+            field_rect,
+            field_cells,
+            Some(capacity_cells),
+        ));
+    }
+    Ok(area_box_plan(
+        valid_area,
+        sensor_orientation,
+        field_rect,
+        field_cells,
+        sensor_px_per_file_px,
+        Some(capacity_cells),
     ))
 }
 
@@ -61,21 +142,26 @@ fn native_plan(
     sensor_orientation: SensorOrientation,
     field_rect: PixelRect,
     field_cells: (u32, u32),
+    capacity: Option<vk::Extent2D>,
 ) -> PreviewGridPlan {
     let output_cells = vk::Extent2D {
         width: field_cells.0,
         height: field_cells.1,
     };
+    let capacity_cells = capacity.unwrap_or(output_cells);
     PreviewGridPlan {
         sampling: PreviewSamplingMode::Native1x1,
         output_cells,
-        capacity_cells: output_cells,
+        capacity_cells,
         source_crop: field_rect,
         isp_geometry: ViewfinderGeometry {
             valid_area,
             crop: field_rect,
             sensor_orientation,
-            allocation: OutputAllocation::ReserveForCrop(field_rect.size),
+            allocation: OutputAllocation::ReserveForCrop(PixelSize::new(
+                capacity_cells.width * 2,
+                capacity_cells.height * 2,
+            )),
         },
         cell_image_origin_in_valid: vk::Offset2D {
             x: (field_rect.left - valid_area.left) as i32,
@@ -94,11 +180,17 @@ fn area_box_plan(
     field_rect: PixelRect,
     field_cells: (u32, u32),
     sensor_px_per_file_px: f64,
+    capacity: Option<vk::Extent2D>,
 ) -> PreviewGridPlan {
     let output_cells = vk::Extent2D {
         width: ((f64::from(field_cells.0) / sensor_px_per_file_px).round() as u32).clamp(1, field_cells.0),
         height: ((f64::from(field_cells.1) / sensor_px_per_file_px).round() as u32).clamp(1, field_cells.1),
     };
+    // Ёмкость не меньше выхода (если запрошенная меньше — растёт до выхода, пересоздание буферов честное).
+    let capacity_cells = capacity.map_or(output_cells, |capacity| vk::Extent2D {
+        width: capacity.width.max(output_cells.width),
+        height: capacity.height.max(output_cells.height),
+    });
     let scale_x = f64::from(field_cells.0) / f64::from(output_cells.width);
     let scale_y = f64::from(field_cells.1) / f64::from(output_cells.height);
 
@@ -136,7 +228,7 @@ fn area_box_plan(
             scale_y: scale_y as f32,
         },
         output_cells,
-        capacity_cells: output_cells,
+        capacity_cells,
         source_crop: covered_rect,
         isp_geometry: ViewfinderGeometry {
             valid_area: PixelRect {
@@ -146,7 +238,10 @@ fn area_box_plan(
             },
             crop: virt_crop,
             sensor_orientation,
-            allocation: OutputAllocation::ReserveForCrop(virt_crop.size),
+            allocation: OutputAllocation::ReserveForCrop(PixelSize::new(
+                capacity_cells.width * 2,
+                capacity_cells.height * 2,
+            )),
         },
         cell_image_origin_in_valid: vk::Offset2D {
             x: virt_crop_left as i32,

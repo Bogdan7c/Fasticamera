@@ -160,3 +160,138 @@ fn invalid_inputs_are_rejected_with_a_reason() {
         Err(ViewfinderError::InvalidGeometry { .. })
     ));
 }
+
+fn zoomed_plan(
+    valid_area: PixelRect,
+    target: (u32, u32),
+    field: PixelRect,
+    step: f64,
+    capacity: (u32, u32),
+) -> Result<PreviewGridPlan, ViewfinderError> {
+    PreviewGridPlan::resolve(
+        valid_area,
+        &ViewfinderCrop::FULL_SENSOR,
+        SensorOrientation::Degrees90,
+        PreviewResolutionPolicy::VideoFieldZoomed {
+            target_extent: vk::Extent2D {
+                width: target.0,
+                height: target.1,
+            },
+            field,
+            step: ReadStep::from_sensor_px_per_file_px(step).unwrap(),
+            capacity_cells: vk::Extent2D {
+                width: capacity.0,
+                height: capacity.1,
+            },
+        },
+    )
+}
+
+/// «Чёткий» план 1080p на зуме 2×: поле вокруг смещённого окна (не по центру), шаг 1.1, ёмкость широкого плана
+/// (960×555 ячеек) остаётся — буферы не пересоздаются, а выход не больше ёмкости.
+#[test]
+fn zoomed_plan_reads_an_off_center_field_at_the_requested_step_inside_the_wide_capacity() {
+    let valid_area = valid(4096, 3072);
+    let field = PixelRect {
+        left: 1030,
+        top: 880,
+        size: PixelSize::new(2112, 1216),
+    };
+    let plan = zoomed_plan(valid_area, (1920, 1080), field, 1.1, (960, 555)).unwrap();
+    let PreviewSamplingMode::AreaBox { scale_x, scale_y } = plan.sampling else {
+        panic!("шаг 1.1 читается AreaBox, получено {:?}", plan.sampling);
+    };
+    assert!(
+        (scale_x - 1.1).abs() < 0.01 && (scale_y - 1.1).abs() < 0.01,
+        "{scale_x} {scale_y}"
+    );
+    assert!(
+        plan.output_cells.width <= 960 && plan.output_cells.height <= 555,
+        "{:?}",
+        plan.output_cells
+    );
+    assert_eq!(
+        plan.capacity_cells,
+        vk::Extent2D {
+            width: 960,
+            height: 555
+        }
+    );
+    assert!(matches!(
+        plan.isp_geometry.allocation,
+        OutputAllocation::ReserveForCrop(size) if size == PixelSize::new(1920, 1110)
+    ));
+    // Прочитанная область — внутри полезной и покрывает поле (с точностью до округления виртуальной сетки).
+    assert!(plan.fits_within_crop(valid_area));
+    assert!(plan.source_crop.left.abs_diff(field.left) <= 4 && plan.source_crop.top.abs_diff(field.top) <= 4);
+    assert_eq!(plan.source_crop.size, field.size);
+}
+
+/// Шаг ровно 1.0 — чтение 1:1 (`Native1x1`), поле как есть, ёмкость та же.
+#[test]
+fn zoomed_plan_at_unit_step_is_native_with_the_wide_capacity() {
+    let valid_area = valid(4096, 3072);
+    let field = PixelRect {
+        left: 100,
+        top: 200,
+        size: PixelSize::new(2000, 1200),
+    };
+    let plan = zoomed_plan(valid_area, (1920, 1080), field, 1.0, (1024, 640)).unwrap();
+    assert_eq!(plan.sampling, PreviewSamplingMode::Native1x1);
+    assert_eq!(
+        plan.output_cells,
+        vk::Extent2D {
+            width: 1000,
+            height: 600
+        }
+    );
+    assert_eq!(
+        plan.capacity_cells,
+        vk::Extent2D {
+            width: 1024,
+            height: 640
+        }
+    );
+    assert_eq!(plan.source_crop, field);
+}
+
+/// Ошибки не молчат: поле вне полезной области, нечётный отступ, 1:1 не влезает в ёмкость.
+#[test]
+fn zoomed_plan_rejects_a_field_outside_the_area_an_odd_origin_and_an_overflowing_capacity() {
+    let valid_area = valid(4096, 3072);
+    let outside = PixelRect {
+        left: 3000,
+        top: 0,
+        size: PixelSize::new(2000, 1000),
+    };
+    assert!(zoomed_plan(valid_area, (1920, 1080), outside, 1.1, (960, 555)).is_err());
+    let odd = PixelRect {
+        left: 101,
+        top: 0,
+        size: PixelSize::new(2000, 1000),
+    };
+    assert!(zoomed_plan(valid_area, (1920, 1080), odd, 1.1, (960, 555)).is_err());
+    let big = PixelRect {
+        left: 0,
+        top: 0,
+        size: PixelSize::new(2400, 1400),
+    };
+    assert!(zoomed_plan(valid_area, (1920, 1080), big, 1.0, (960, 555)).is_err());
+}
+
+/// Шаг строится из пикселей сенсора на пиксель файла: не меньше 1.0, округление до тысячных, не-число — `None`.
+#[test]
+fn read_step_clamps_to_one_and_rejects_non_numbers() {
+    assert_eq!(ReadStep::from_sensor_px_per_file_px(0.5), Some(ReadStep::ONE));
+    assert_eq!(ReadStep::from_sensor_px_per_file_px(1.0674), Some(ReadStep(1067)));
+    assert!(
+        (ReadStep::from_sensor_px_per_file_px(2.1333)
+            .unwrap()
+            .sensor_px_per_file_px()
+            - 2.133)
+            .abs()
+            < 1e-9
+    );
+    assert_eq!(ReadStep::from_sensor_px_per_file_px(f64::NAN), None);
+    assert_eq!(ReadStep::from_sensor_px_per_file_px(f64::INFINITY), None);
+}

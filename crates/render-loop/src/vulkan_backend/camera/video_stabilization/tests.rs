@@ -7,7 +7,7 @@ use camera_contract::capture_result::SensorTimestamp;
 use camera_contract::geometry::SensorOrientation;
 use shell_contract::motion::{AngularVelocity, GyroSample};
 use video_contract::{PanResponseCurve, StabilizationSensitivity};
-use video_stabilization::{HorizonLevelingCropPolicy, StabilizerConfig};
+use video_stabilization::{FramingPolicy, HorizonLevelingCropPolicy, StabilizerConfig};
 
 use super::super::pipelines::video_chain::VideoChainWarpMode;
 use super::*;
@@ -73,6 +73,7 @@ pub(super) fn meta_at(ts_ns: i64) -> StabilizerFrameMeta {
             width: 3840,
             height: 2160,
         },
+        plan_source_crop: None,
     }
 }
 
@@ -85,8 +86,9 @@ pub(super) fn chain_spec_for(config: &VideoStabilizationAttachConfig) -> VideoCh
         },
         fps: 60,
         stab_margin_cells: vk::Extent2D { width: 0, height: 0 },
-        field_request: field_request_for(config),
+        field_request: field_request_for(config, FramingPolicy::FullFieldOfView),
         warp_mode: VideoChainWarpMode::Enabled,
+        zoom_planning: crate::video_zoom_plan::ZoomPlanning::WideOnly,
     }
 }
 
@@ -412,17 +414,20 @@ fn processing_field_matches_the_runtime_stabilizer_crops() {
                 look_ahead_frames: 4,
                 ..VideoStabilizationAttachConfig::default()
             };
-            let runtime = StabilizerConfig::new(stabilizer_config_spec_of(&config, 4)).expect("рабочий конфиг");
-            let request = field_request_for(&config);
-            for sensor in sensors {
-                for file in files {
-                    let from_request = request.resolve(sensor, file).expect("запрос поля");
-                    let from_runtime = runtime.processing_field(sensor, file);
-                    assert_eq!(
-                        from_request, from_runtime,
-                        "{mode:?}/{horizon_behavior:?}/{crop_policy:?} сенсор {sensor:?} файл {file:?}: \
-                         поле цепочки разошлось с рабочим стабилизатором"
-                    );
+            for framing in [FramingPolicy::FullFieldOfView, FramingPolicy::SensorPixelExact] {
+                let runtime =
+                    StabilizerConfig::new(stabilizer_config_spec_of(&config, 4, framing)).expect("рабочий конфиг");
+                let request = field_request_for(&config, framing);
+                for sensor in sensors {
+                    for file in files {
+                        let from_request = request.resolve(sensor, file).expect("запрос поля");
+                        let from_runtime = runtime.processing_field(sensor, file);
+                        assert_eq!(
+                            from_request, from_runtime,
+                            "{mode:?}/{horizon_behavior:?}/{crop_policy:?}/{framing:?} сенсор {sensor:?} файл {file:?}: \
+                             поле цепочки разошлось с рабочим стабилизатором"
+                        );
+                    }
                 }
             }
         }

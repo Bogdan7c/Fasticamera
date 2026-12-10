@@ -50,11 +50,25 @@ pub(super) const ENTRIES: &[CatalogEntry] = &[
         "До: 4K60 без стабилизации, окно 1.0× с запасом 64×72 ячеек (~1.21× файла)",
     ),
     product_row(
-        "vp_4k60_off",
+        "vp_4k30_off",
+        VideoChainBenchGrid::Uhd4k,
+        DENOISE_CHROMA,
+        VideoChainBenchWarp::ProductOff,
+        "4K24/30 без стабилизации: полный угол обзора, поле = окно 4096×2304 + кайма (4096×2368)",
+    ),
+    product_row(
+        "vp_4k60_off_before_exact",
         VideoChainBenchGrid::Uhd4k,
         DENOISE_4K60,
         VideoChainBenchWarp::ProductOff,
-        "4K60 без стабилизации: поле = окно 1.0× + кайма (4096×2368)",
+        "До P1b: 4K60 без стабилизации, окно 4096×2304 + кайма (4096×2368), ресэмплинг в файл варпом",
+    ),
+    product_row(
+        "vp_4k60_off",
+        VideoChainBenchGrid::Uhd4k,
+        DENOISE_4K60,
+        VideoChainBenchWarp::ProductOffPixelExact,
+        "4K50/60 без стабилизации «точка в точку»: окно 3840×2160 без варпа, поле 3856×2176",
     ),
     product_row(
         "vp_before_4k60_action",

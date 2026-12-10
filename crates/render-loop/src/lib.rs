@@ -21,5 +21,6 @@ pub mod surface_state;
 pub mod thread;
 pub mod ui_overlay;
 pub mod video_processing_area;
+pub mod video_zoom_plan;
 pub mod viewfinder;
 pub mod vulkan_backend;
