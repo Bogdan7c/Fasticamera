@@ -118,6 +118,17 @@ mod three_a_steps_exposure;
 mod three_a_steps_focus;
 mod three_a_verdict;
 mod video_audio_profiles;
+mod video_budget;
+mod video_budget_actions;
+mod video_budget_measurement;
+mod video_budget_obs;
+mod video_budget_record;
+mod video_budget_report;
+mod video_budget_steps;
+#[cfg(test)]
+mod video_budget_test_support;
+mod video_budget_timing_report;
+mod video_budget_verdict;
 mod video_color_profiles;
 mod video_dual_cam;
 mod video_dual_cam_plan;
@@ -140,10 +151,13 @@ mod video_ui_smoke;
 mod video_ui_smoke_clips;
 mod video_ui_smoke_obs;
 mod video_ui_smoke_report;
+mod video_ui_smoke_runner;
 mod video_ui_smoke_stage_text;
 mod video_ui_smoke_steps;
 mod video_ui_smoke_steps_record;
 mod video_ui_smoke_steps_settings;
+#[cfg(test)]
+mod video_ui_smoke_test_support;
 pub(crate) mod video_ui_smoke_view;
 mod viewfinder_endurance;
 mod viewfinder_endurance_report;
@@ -194,6 +208,7 @@ pub use standby_config::{StandbyScenarioConfig, StandbyScenarioConfigError};
 pub use stream::CameraStreamScenario;
 pub use three_a::ThreeAScenario;
 pub use video_audio_profiles::{VideoAudioProfilesScenario, VideoAudioRunKind};
+pub use video_budget::VideoBudgetScenario;
 pub use video_color_profiles::VideoColorProfilesScenario;
 pub use video_dual_cam::VideoDualCamScenario;
 pub use video_headroom::VideoHeadroomScenario;
@@ -260,6 +275,8 @@ pub enum CameraScenario {
     VideoDualCam,
     /// `video`: сквозной дымовой сценарий живого видео-интерфейса (`11-video-settings-ui.md`): поповер, пауза/фото, `Settings → Video ›`, `LOG+WAV`, фронталка, `Dual-Cam PiP`.
     Video,
+    /// `video-budget`: одна запись заданной длины через настоящий экран `VIDEO` с отчётом по стадиям и потерям кадров (сессия 11a).
+    VideoBudget,
     /// `glass`: стекло поверх живого видоискателя, GPU-время UI и пропуски кадров (сессия 11).
     Glass,
     /// `screen`: экран камеры iOS, касания по плану скрипта, доказательство «тап дошёл до HAL» (сессия 12).
@@ -313,6 +330,7 @@ impl CameraScenario {
             CameraScenario::VideoLensFlip,
             CameraScenario::VideoDualCam,
             CameraScenario::Video,
+            CameraScenario::VideoBudget,
             CameraScenario::ThreeA,
             CameraScenario::AeTrace,
             CameraScenario::Glass,
@@ -360,6 +378,7 @@ impl CameraScenario {
             CameraScenario::VideoLensFlip => "video-lens-flip",
             CameraScenario::VideoDualCam => "video-dual-cam",
             CameraScenario::Video => "video",
+            CameraScenario::VideoBudget => "video-budget",
             CameraScenario::ThreeA => "3a",
             CameraScenario::AeTrace => "ae-trace",
             CameraScenario::Glass => "glass",
@@ -410,6 +429,7 @@ impl CameraScenario {
             CameraScenario::VideoLensFlip => Box::new(VideoLensFlipScenario::new()),
             CameraScenario::VideoDualCam => Box::new(VideoDualCamScenario::new()),
             CameraScenario::Video => Box::new(VideoUiSmokeScenario::new()),
+            CameraScenario::VideoBudget => Box::new(VideoBudgetScenario::new()),
             CameraScenario::ThreeA => Box::new(ThreeAScenario::new()),
             CameraScenario::AeTrace => Box::new(AeTraceScenario::new()),
             CameraScenario::Glass => Box::new(GlassScenario::new()),

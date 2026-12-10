@@ -14,7 +14,7 @@ use still_contract::frame_choice::NoFrameReason;
 use crate::still::{StillCommand, StillCommandKind, StillCommandOutcome};
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use shell_contract::commands::{FrameRate, ScreenWake, ShellCommands};
@@ -31,14 +31,15 @@ use crate::backend::{BackendDiagnostics, BackendError, DisplayBackend, DisplayIn
 use crate::config::RenderLoopConfig;
 use crate::mailbox::{InboxEvent, RenderInboxReceiver, StampedEvent};
 use crate::pacing::{PacingParams, PacingTracker};
+use crate::path_timing::{BackendPathTiming, LoopStage, LoopTiming};
 use crate::surface_state::{SurfaceAction, SurfacePhase, SurfaceStateMachine};
 use crate::ui_overlay::{UiOverlayCommand, UiOverlayOutcome};
-use crate::viewfinder::{
-    HorizonFactsBoard, HorizonReport, VideoProbeCommandOutcome, ViewfinderCommand, ViewfinderCommandOutcome,
-};
+use crate::viewfinder::{HorizonFactsBoard, VideoProbeCommandOutcome, ViewfinderCommand, ViewfinderCommandOutcome};
 
 mod frame_accounting;
+mod publication;
 mod still_steps;
+mod timing;
 mod video_steps;
 
 const LOG_TARGET: &str = "fasticamera::render";
@@ -86,6 +87,10 @@ pub(super) struct RenderWorker<B: DisplayBackend, C: FrameClock> {
     /// ожидания GPU для уходящей surface (пересоздание цепочки) бессмысленны: они съедают бюджет
     /// квитанции оболочки, а `detach` всё равно уничтожит цепочку.
     destroy_queued_in_batch: bool,
+    /// Замеры круга потока и номер окна замера (измеритель видеопути, сессия video 11a).
+    loop_timing: LoopTiming,
+    /// Часть измерителя на стороне бэкенда из последней диагностики (между опросами — прежняя).
+    backend_path_timing: BackendPathTiming,
 }
 
 /// Что делать после одной итерации цикла.
@@ -127,6 +132,8 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
             previous_frame_failed: false,
             last_self_requested_recreate: None,
             destroy_queued_in_batch: false,
+            loop_timing: LoopTiming::default(),
+            backend_path_timing: BackendPathTiming::default(),
         }
     }
 
@@ -158,8 +165,14 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
             self.receiver.take_pending()
         } else {
             let limit = self.wait_limit_without_presentation();
-            self.receiver.wait_for_events(limit)
+            let waiting_since = Instant::now();
+            let batch = self.receiver.wait_for_events(limit);
+            self.loop_timing
+                .record_since(LoopStage::IdleWaitWithoutDisplay, waiting_since);
+            batch
         };
+        // Сон на ящике в итерацию не входит: измеряется работа потока, а не простой.
+        let iteration_started = Instant::now();
         // Для каждого события знаем, лежит ли после него в пакете уничтожение surface.
         let destroy_after: Vec<bool> = destroy_follows_flags(&batch.events);
         for (stamped, destroy_follows) in batch.events.into_iter().zip(destroy_after) {
@@ -172,15 +185,25 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
         }
         if self.machine.should_present() {
             // Кадры камеры взведённого видеопути — до ожидания vsync и независимо от исхода тика.
+            let steps_started = Instant::now();
             self.run_video_steps();
+            self.loop_timing
+                .record_since(LoopStage::VideoStepsBeforeVsync, steps_started);
             self.present_next_frame();
         } else {
             // Показа нет (пауза Activity при живой surface), но взведённая запись обязана продолжать получать кадры.
+            let steps_started = Instant::now();
             self.run_video_steps_without_presentation();
+            self.loop_timing
+                .record_since(LoopStage::VideoStepsWithoutDisplay, steps_started);
             self.advance_stills_without_presentation();
         }
+        let publish_started = Instant::now();
         self.publish();
+        self.loop_timing.record_since(LoopStage::Publish, publish_started);
         self.sync_screen_wake(commands);
+        self.loop_timing.record_since(LoopStage::Iteration, iteration_started);
+        self.loop_timing.note_iteration();
         LoopStep::Continue
     }
 
@@ -290,6 +313,10 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
             }
             InboxEvent::Still(command) => {
                 self.apply_still_command(*command);
+                Vec::new()
+            }
+            InboxEvent::Timing(command) => {
+                self.apply_timing_command(command);
                 Vec::new()
             }
             InboxEvent::VideoProbe(command) => {
@@ -483,11 +510,17 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
     // ---- кадры ----
 
     fn present_next_frame(&mut self) {
+        let waiting_since = Instant::now();
         let wait = self.clock.wait_next_frame(self.config.vsync_wait_timeout());
+        self.loop_timing.record_since(LoopStage::VsyncWait, waiting_since);
         match wait {
-            FrameWait::Tick(tick) => self.render_frame(tick),
+            FrameWait::Tick(tick) => {
+                let frame_started = Instant::now();
+                self.render_frame(tick);
+                self.loop_timing.record_since(LoopStage::RenderFrame, frame_started);
+            }
             // Тика нет — цикл вернётся к ящику, ничего страшного.
-            FrameWait::TimedOut => {}
+            FrameWait::TimedOut => self.loop_timing.note_vsync_wait_timeout(),
             FrameWait::Stopped => self.enter_fault(FaultKind::ClockStopped, "источник vsync остановлен".to_owned()),
         }
     }
@@ -518,7 +551,9 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
         };
         // Снимки продвигаются ПОСЛЕ показа кадра видоискателя: их полосы GPU встают в очередь за кадром,
         // а не перед ним (сессия 14: видоискатель не ждёт снимка).
+        let stills_started = Instant::now();
         self.guarded(DisplayBackend::advance_stills);
+        self.loop_timing.record_since(LoopStage::AdvanceStills, stills_started);
         let frame_finished = SystemMonotonicTimer.now().ok();
         let cpu_timing = self.account_frame_cpu_timing();
         let frame_failed = matches!(outcome, PresentOutcome::Failed(_));
@@ -535,6 +570,8 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
             }
             // Решение 214: картинка не изменилась, кадр не записан и не показан; учёт — в `frame_accounting`.
             PresentOutcome::SkippedUnchanged => self.account_unchanged_skip(),
+            // Замер A/B: экран не рисовался нарочно; для пейсинга это задуманный пропуск, но не «ничего не изменилось».
+            PresentOutcome::DisplaySuppressed => self.pacing.note_skipped_tick(),
             PresentOutcome::NeedsRecreate => self.recreate_swapchain(),
             PresentOutcome::SurfaceLost => self.handle_surface_lost(),
             PresentOutcome::TimedOut => self.status.acquire_timeouts += 1,
@@ -613,6 +650,7 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
     /// Переносит счётчики бэкенда (объекты GPU, validation, неудачные detach) в статус.
     fn adopt_backend_health(&mut self, diagnostics: &BackendDiagnostics) {
         self.status.backend = BackendHealth::from_diagnostics(diagnostics);
+        self.adopt_backend_path_timing(diagnostics.video_path_timing);
     }
 
     /// Громко сообщает о новых неудачных detach: окно уже возвращено и квитанция подтверждается
@@ -715,51 +753,6 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
         self.publish_final();
         // Остановка — выход из показа: экран снова можно гасить.
         self.sync_screen_wake(commands);
-    }
-
-    // ---- публикация статуса ----
-
-    fn publish(&mut self) {
-        self.refresh_derived_status(false);
-        self.store_status();
-    }
-
-    fn publish_final(&mut self) {
-        self.refresh_derived_status(true);
-        self.store_status();
-    }
-
-    fn refresh_derived_status(&mut self, stopped: bool) {
-        self.status.state = if stopped {
-            RenderState::Stopped
-        } else if self.status.fault.is_some() {
-            RenderState::Faulted
-        } else {
-            match self.machine.phase() {
-                SurfacePhase::NoSurface => RenderState::WaitingForSurface,
-                SurfacePhase::AwaitingSize { .. } => RenderState::AwaitingSize,
-                SurfacePhase::Attached { .. } if self.machine.is_paused() => RenderState::Paused,
-                SurfacePhase::Attached { .. } => RenderState::Presenting,
-                SurfacePhase::Unusable { .. } => RenderState::SurfaceUnusable,
-                SurfacePhase::Faulted => RenderState::Faulted,
-            }
-        };
-        self.status.generation = self.machine.current_generation();
-        self.status.stale_changes = self.machine.stale_changes();
-    }
-
-    fn store_status(&self) {
-        // Доска берёт факты из ТОГО ЖЕ статуса, который сейчас сохраняется: экран видит их согласованно со статусом
-        // (путь снят, сессия показа ушла или бэкенд неисправен — «фактов нет» уходит на доску вместе со статусом).
-        let probe = self
-            .status
-            .backend
-            .viewfinder
-            .as_ref()
-            .map(|viewfinder| &viewfinder.video_probe);
-        self.horizon_board.publish(HorizonReport::from_probe(probe));
-        let mut shared = self.shared_status.lock().unwrap_or_else(PoisonError::into_inner);
-        *shared = self.status.clone();
     }
 }
 

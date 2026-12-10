@@ -54,6 +54,42 @@ fn every_frame_overflow_is_counted_once_for_the_renderer() {
 }
 
 #[test]
+fn queue_state_reports_depth_and_overflowed_frames_in_one_read_and_resets_the_counters() {
+    let rig = every_frame_rig();
+    let viewfinder = rig.stream.viewfinder();
+    arrive(&rig, 1_000);
+    arrive(&rig, 2_000);
+    let before_overflow = viewfinder.take_queue_state();
+    assert_eq!(
+        (before_overflow.queued_frames, before_overflow.overflowed_frames),
+        (2, 0),
+        "два кадра в очереди, переполнения нет"
+    );
+    arrive(&rig, 3_000);
+    let after_overflow = viewfinder.take_queue_state();
+    assert_eq!(
+        after_overflow.queued_frames, 2,
+        "ёмкость очереди — 2: старейший вытеснен"
+    );
+    assert_eq!(after_overflow.overflowed_frames, 1);
+    assert_eq!(
+        after_overflow.overflow_as_camera_loss, 1,
+        "тот же учёт, что у take_overflow_count"
+    );
+    let drained = viewfinder.take_queue_state();
+    assert_eq!(
+        (drained.overflowed_frames, drained.overflow_as_camera_loss),
+        (0, 0),
+        "читается один раз"
+    );
+    assert_eq!(
+        viewfinder.take_overflow_count(),
+        0,
+        "счётчик потерь камеры уже забран комбинированным чтением"
+    );
+}
+
+#[test]
 fn switching_back_restores_the_jitter_buffer_without_losing_frames() {
     let rig = every_frame_rig();
     arrive(&rig, 1_000);

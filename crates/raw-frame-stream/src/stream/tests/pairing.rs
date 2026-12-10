@@ -39,6 +39,20 @@ fn frame_then_result_publishes_the_frame_with_its_own_metadata_and_records_the_w
 }
 
 #[test]
+fn lease_remembers_when_the_frame_arrived_not_when_its_pair_did() {
+    let rig = Rig::new(latest_wins_config());
+    let viewfinder = rig.stream.viewfinder();
+    assert_eq!(rig.offer_frame(5_000, 3), OfferOutcome::AwaitingResult);
+    assert_eq!(rig.offer_result(5_000, 9), ResultOutcome::PairedWithFrame);
+    let ViewfinderPoll::NewFrame(lease) = viewfinder.poll_for_vsync(rig.at(10)) else {
+        panic!("после пары кадр должен быть в ячейке");
+    };
+    // Возраст в очереди обязан включать ожидание пары: момент прихода — 3 мс, а не момент публикации (9 мс).
+    assert_eq!(lease.arrived_at(), rig.at(3));
+    lease.release_unused();
+}
+
+#[test]
 fn result_then_frame_publishes_immediately_with_zero_wait() {
     let rig = Rig::new(latest_wins_config());
     let viewfinder = rig.stream.viewfinder();

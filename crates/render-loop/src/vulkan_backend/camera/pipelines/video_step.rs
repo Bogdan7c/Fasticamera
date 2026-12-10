@@ -34,7 +34,7 @@ impl CameraPipelines {
             .record_acquire_for(&self.context, command_buffer, ConsumerStage::Compute);
         let isp = if self.video_chain.is_active() {
             self.mosaic_path
-                .record_video_frame(&mut self.video_chain, target, input)
+                .record_video_frame(&mut self.video_chain, target, input, &mut self.step_gpu_timer)
         } else {
             self.mosaic_path.record_frame(&mut self.isp, target, input)
         };

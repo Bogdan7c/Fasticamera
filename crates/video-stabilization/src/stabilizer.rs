@@ -11,7 +11,7 @@
 //! покадровые правила кропа и горизонта — в `frame_policy`.
 
 mod finalize;
-mod frame_policy;
+pub(crate) mod frame_policy;
 
 use camera_contract::geometry::{PixelRect, PixelSize};
 use camera_contract::ids::LensFacing;
@@ -435,7 +435,9 @@ impl VideoStabilizer {
         };
         let bounds_rect = self.effective_bounds_rect(input.valid_area);
         let (horizon_behavior, base_crop_only, raw_auto_zoom_cap) =
-            self.resolve_horizon_crop_for_frame(raw_horizon_behavior, bounds_rect.size, input.output_extent);
+            // Окно считается от ПОЛЕЗНОЙ области камеры, а не от поля обработки: сужение поля (`active_source_rect`)
+            // ограничивает лишь то, куда окно может сместиться, и не меняет размер самого окна.
+            self.resolve_horizon_crop_for_frame(raw_horizon_behavior, input.valid_area.size, input.output_extent);
         let user_zoom = resolve_user_zoom(input.valid_area, input.user_zoom_crop, input.output_extent);
         let base_crop_scale = base_crop_only * user_zoom.scale;
         let auto_zoom_cap = raw_auto_zoom_cap.map(|cap| cap * user_zoom.scale);

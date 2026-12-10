@@ -5,6 +5,7 @@
 //! пересоздание surface. Метки времени собираются со слота только после его fence (никаких
 //! ожиданий GPU); не готовые метки (`NotReady`) просто пропускаются.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use denoise_model::{MemoryResetCause, RestartReason, ViewfinderPolicyState};
@@ -19,6 +20,7 @@ use super::pipelines::viewfinder_denoise_policy::PolicyTelemetrySnapshot;
 use super::settings::ViewfinderSettings;
 use super::video_probe::VideoProbeStats;
 use crate::config::{ViewfinderDenoiseMode, ViewfinderDenoisePolicy};
+use crate::path_timing::{DisplayGpuStage, PathTimingRecorder};
 use crate::thread::RollingDurations;
 use crate::ui_overlay::UiOverlayDiagnostics;
 use crate::viewfinder::{
@@ -74,6 +76,9 @@ pub struct ViewfinderStats {
     video_probe: VideoProbeStats,
     /// Статистика и окна времени живого шумодава видоискателя (сессия 09).
     denoise: DenoiseStats,
+    /// Измеритель видеопути (сессия 11a): общий с бэкендом и сессией показа. Окна замера у него свои
+    /// (`PathTimingRecorder::start_window`), а накопительные окна выше команда окна не трогает.
+    path_timing: Arc<PathTimingRecorder>,
 }
 
 /// Накопленная статистика шумодава видоискателя за жизнь бэкенда.
@@ -256,7 +261,20 @@ impl ViewfinderStats {
             pipeline_variants: VariantCacheStats::default(),
             video_probe: VideoProbeStats::default(),
             denoise: DenoiseStats::new(window_frames),
+            path_timing: Arc::default(),
         }
+    }
+
+    /// Подключает общий измеритель видеопути вместо собственного (пустого).
+    #[must_use]
+    pub fn with_path_timing(mut self, path_timing: Arc<PathTimingRecorder>) -> Self {
+        self.path_timing = path_timing;
+        self
+    }
+
+    /// Измеритель видеопути: его клон раздаётся владельцам шагов видео, кодера и кадра экрана.
+    pub fn path_timing(&self) -> &Arc<PathTimingRecorder> {
+        &self.path_timing
     }
 
     /// Изменяемый доступ к статистике шумодава видоискателя.
@@ -361,12 +379,20 @@ impl ViewfinderStats {
         let TimestampCollect::Ready(spans) = collected else {
             return;
         };
-        self.frame_total.push(Duration::from_nanos(spans.total_ns));
+        let frame_total = Duration::from_nanos(spans.total_ns);
+        self.frame_total.push(frame_total);
+        // Вторая сводка за ОКНО замера (первая — скользящая, команда окна её не сбрасывает).
+        self.path_timing
+            .record_display_gpu(DisplayGpuStage::FrameTotal, frame_total);
         if let Some(isp) = span_ending_at(spans, POINT_ISP_DONE) {
             self.frame_isp_span.push(isp);
         }
         if let Some(compose) = span_ending_at(spans, POINT_COMPOSE_DONE) {
             self.compose.push(compose);
+            self.path_timing.record_display_gpu(DisplayGpuStage::Compose, compose);
+        }
+        if let Some(ui) = span_ending_at(spans, POINT_UI_DONE) {
+            self.path_timing.record_display_gpu(DisplayGpuStage::Ui, ui);
         }
     }
 

@@ -125,6 +125,24 @@ fn quicktake_keeps_the_photo_stream_untouched_turns_stabilization_off_and_switch
     assert_eq!(plan.spec.stab_margin_cells.width, 0);
 }
 
+/// Поле обработки выводит поток рендера из режима стабилизации, а план взвода никакого запаса поверх него не просит ни в
+/// одном режиме (раньше все режимы со стабилизацией несли фиксированный запас `64×456` ячеек — весь сенсор).
+#[test]
+fn no_stabilization_mode_asks_the_render_for_an_extra_processing_margin() {
+    for mode in [
+        StabilizationMode::Off,
+        StabilizationMode::Standard,
+        StabilizationMode::Action,
+        StabilizationMode::Horizon,
+    ] {
+        let plan = plan_arm_with_default_budgets(
+            &request(mode, CameraSetup::VideoMode, LensFacing::Back),
+            OisCompensationMode::PureGyro,
+        );
+        assert_eq!(plan.spec.stab_margin_cells, StabilizationMarginCells::NONE, "{mode:?}");
+    }
+}
+
 #[test]
 fn dual_cam_request_reaches_both_the_spec_and_the_camera_targets() {
     let config = DualCamRenderConfig {

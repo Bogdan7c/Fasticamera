@@ -138,6 +138,9 @@ pub struct GpuCapabilities {
     pub enabled_device_extensions: Vec<String>,
     /// Включена ли `shaderStorageImageExtendedFormats` (нужна для `r16ui`).
     pub storage_image_extended_formats: bool,
+    /// Включена ли `shaderStorageImageWriteWithoutFormat` (`imageStore` без формата в картинку, формат которой
+    /// шейдеру неизвестен: картинка swapchain кодера).
+    pub storage_image_write_without_format: bool,
     /// Метки времени GPU; `None` — очередь их не поддерживает.
     pub timestamps: Option<TimestampSupport>,
     /// Какие необязательные 16-битные возможности шейдеров включены.
@@ -322,8 +325,10 @@ impl GpuContext {
         let mut maintenance1_features =
             vk::PhysicalDeviceSwapchainMaintenance1FeaturesEXT::default().swapchain_maintenance1(true);
         // Расширенные форматы storage image включаем, только если устройство их поддерживает.
+        // Запись в storage-картинку без формата — тоже только если есть: без неё прямой записи в картинку кодера нет.
         let base_features = vk::PhysicalDeviceFeatures::default()
-            .shader_storage_image_extended_formats(candidate.features.storage_image_extended_formats);
+            .shader_storage_image_extended_formats(candidate.features.storage_image_extended_formats)
+            .shader_storage_image_write_without_format(candidate.features.storage_image_write_without_format);
         let mut features2 = vk::PhysicalDeviceFeatures2::default()
             .features(base_features)
             .push_next(&mut features_11)
@@ -374,6 +379,7 @@ impl GpuContext {
                 .map(|name| name.to_string_lossy().into_owned())
                 .collect(),
             storage_image_extended_formats: chosen.candidate.features.storage_image_extended_formats,
+            storage_image_write_without_format: chosen.candidate.features.storage_image_write_without_format,
             timestamps: (family.timestamp_valid_bits > 0).then_some(TimestampSupport {
                 valid_bits: family.timestamp_valid_bits,
                 period_ns: chosen.details.timestamp_period_ns,

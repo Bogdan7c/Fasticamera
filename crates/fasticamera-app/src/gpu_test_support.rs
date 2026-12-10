@@ -83,6 +83,7 @@ pub fn presenting_status() -> RenderStatus {
         adpf: render_loop::thread::AdpfDiagnostics::default(),
         adpf_commands: render_loop::thread::AdpfCommandLog::default(),
         video_probe_commands: render_loop::viewfinder::VideoProbeCommandLog::default(),
+        video_path_timing: Default::default(),
     }
 }
 

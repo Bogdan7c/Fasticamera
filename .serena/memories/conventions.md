@@ -38,6 +38,7 @@
 - Вендорские ключи — только через `VendorCapabilities` (поиск по имени + список разрешённых камер `vendor_frame_duration_override_cameras`); наружу — только `FrameRateMechanism`.
 - FFI-время жизни: контексты устройства/результатов освобождаются после `ACameraDevice_close` (looper остановлен); контексты состояния сессии и availability намеренно утекают со счётчиком; слушатель AImageReader — за «воротами» `CallbackGate` (иначе `AImageReader_delete` взаимоблокируется с колбэком, `NdkImageReader.cpp close()`).
 - Строка `FASTICAMERA_RESULT` ≤ 4000 байт: большие отчёты — сводка + строки стадий `detail_*`, `smoke_wait.py` печатает их как `FASTICAMERA_DETAIL {json}`.
+- Длинный итог (> одной записи logcat) идёт группой строк `FASTICAMERA_RESULT_PART {id,i,n,len,d}` (`result_parts.rs`, ПК собирает `scripts/smoke_result_parts.py`; id = CRC-32 JSON, предел JSON 32 КиБ, сверх — провал «не помещается даже частями»); короткий итог — прежняя одна строка. Эхо результата повторяет всю группу (`ResultLines`). Эталон протокола общий для Rust и python: `scripts/tests/fixtures/smoke/result_parts_reference.json`.
 
 ## Лизинг кадров (с сессии 05)
 - Буфер камеры возвращается только явно: `release_after_gpu_fence(fence)` или `release_unused()`; выброшенный лизинг — утечка со счётчиком `leaked_leases` (решение 43). Тесты требуют 0.

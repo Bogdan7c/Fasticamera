@@ -13,7 +13,8 @@
 //!   (не всего устройства).
 
 use std::cell::Cell;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::error::GpuError;
@@ -40,10 +41,12 @@ use crate::backend::{
     LatchWaitResult, PastPresentation, PresentOutcome,
 };
 use crate::camera_diagnostics::CameraStreamDiagnostics;
+use crate::path_timing::{DisplayFrameStage, PathTimingRecorder, VideoWakeSite};
 use crate::viewfinder::{AwbStatisticsFeed, ViewfinderDiagnostics};
 
 mod camera_painter;
 mod frame_hold;
+mod metered_frame;
 #[cfg(feature = "test-support")]
 mod scope_readback;
 mod timing;
@@ -82,6 +85,8 @@ pub(super) struct CameraAttach<'a> {
     pub(super) settings: ViewfinderSettings,
     /// Статистика видоискателя: забирается сессией и возвращается при освобождении (или при отказе).
     pub(super) stats: &'a mut Option<ViewfinderStats>,
+    /// Измеритель видеопути бэкенда (клон достаётся владельцам шагов видео, кодера и кадра экрана).
+    pub(super) path_timing: &'a std::sync::Arc<crate::path_timing::PathTimingRecorder>,
     /// Окно статистики времени GPU (если статистики ещё нет).
     pub(super) gpu_time_window_frames: usize,
     /// Лента статистики AWB.
@@ -202,6 +207,8 @@ pub(super) struct AttachedDisplay {
     /// Картинка swapchain, выданная на тике, который пропущен как «ничего не изменилось» (решение 214): ждёт
     /// следующего рисуемого тика вместо нового acquire.
     frame_hold: FrameHold,
+    /// Измеритель видеопути бэкенда (кадр экрана: стадии CPU, подавленные тики).
+    path_timing: Arc<PathTimingRecorder>,
 }
 
 impl AttachedDisplay {
@@ -214,6 +221,7 @@ impl AttachedDisplay {
         held_surface: Option<NativeSurface>,
         size: SurfaceSize,
         camera: Option<CameraAttach<'_>>,
+        path_timing: Arc<PathTimingRecorder>,
     ) -> Result<Self, AttachError> {
         let target = match DisplayTarget::attach(context, presentation, config.display_target_config(size)) {
             Ok(target) => target,
@@ -253,6 +261,7 @@ impl AttachedDisplay {
             measured_refresh_period: Cell::new(None),
             last_frame_cpu_timing: None,
             frame_hold: FrameHold::default(),
+            path_timing,
         })
     }
 
@@ -271,7 +280,8 @@ impl AttachedDisplay {
     /// Попутно меряет CPU кадра ([`FrameCpuTiming`]): время в `acquire_frame` и путь от захвата
     /// кадра камеры до возврата из сабмита. Замер — только чтение монотонных часов, без ожиданий.
     /// `ui` — состояние UI-прохода бэкенда: без установленного источника кадр не меняется.
-    pub(super) fn render_and_present(
+    /// Снаружи зовётся обёртка `metered_frame::render_and_present` (общее время кадра для измерителя видеопути).
+    fn render_and_present_stages(
         &mut self,
         timing: FrameTiming,
         ui: &mut UiOverlayState,
@@ -285,9 +295,17 @@ impl AttachedDisplay {
         // Кадры камеры взведённого видеопути обрабатываются своими сабмитами до кадра показа: экран компонует
         // новейший выход цепочки уже этого тика.
         // Шаги видео — по реальным монотонным часам, а не по будущему `expected_present` (см. `video_clock`).
+        let steps_started = Instant::now();
         match video_clock.now(&timing) {
-            Some(now) => self.run_video_steps(now),
+            Some(now) => self.run_video_steps(now, VideoWakeSite::DisplayFrame),
             None => self.note_video_steps_clock_failure(),
+        }
+        self.path_timing
+            .record_display_stage_since(DisplayFrameStage::VideoStepsInFrame, steps_started);
+        // Замер A/B: экран не рисуем и не показываем (шаги видео выше уже прошли, кодер питается как обычно).
+        if self.screen_presentation_suppressed() {
+            self.path_timing.note_display_frame_suppressed();
+            return PresentOutcome::DisplaySuppressed;
         }
         let Some(chain) = self.chain.as_mut() else {
             return PresentOutcome::Failed(chain_missing("render_and_present"));
@@ -301,6 +319,10 @@ impl AttachedDisplay {
             None => chain.target.acquire_frame(),
         };
         let acquire_finished = read_monotonic_clock();
+        if !reused_held {
+            // Придержанная картинка acquire не делала: в сводку идут только настоящие ожидания.
+            metered_frame::note_acquire_wait(&self.path_timing, &chain.target);
+        }
         let acquire_wait = elapsed_between(acquire_started, acquire_finished);
         // Кадр, не дошедший до показа, тоже даёт замер acquire (таймаут — самое интересное в нём).
         // Нечитаемые часы дают `None`: ноль вместо замера исказил бы статистику.
@@ -349,6 +371,8 @@ impl AttachedDisplay {
                 );
             }
         }
+        // После заполнения замера кадра: стадия «ожидание захвата» берётся из него же.
+        self.note_frame_submit_stages(latch_result, &outcome);
         outcome
     }
 

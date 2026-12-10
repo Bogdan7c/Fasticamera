@@ -22,6 +22,11 @@ use super::video_ui_smoke_steps::{Cmds, Poll, SmokeStep, armed_spec_verdict, nee
 use crate::camera_screen_source::{ModeKind, PanelKind};
 
 /// Минимальная пауза между повторными «назад» в [`SettingsDriver`] (страница успевает смениться).
+/// Выбор строки страницы настроек: функция без захвата (так её держит `RowWant::Choose`).
+type ChangeMatcher = fn(&SettingChange) -> bool;
+/// Подтверждение значения по живым настройкам видео: функция без захвата (так её держит `Goal::Live`).
+type VideoMatcher = fn(&VideoSettings) -> bool;
+
 const BACK_REPEAT_GAP: Duration = Duration::from_millis(350);
 
 /// Какую строку открытой страницы нажать.
@@ -191,6 +196,62 @@ impl SettingsDriver {
         ])
     }
 
+    /// Выбор стабилизации `mode` на странице `Settings → Video › Stabilization`. Те же строки страниц, что нажимает
+    /// владелец: подсунуть значение мимо страницы нельзя.
+    pub fn stabilization(mode: StabilizationMode) -> Self {
+        // Выбор и подтверждение — функции без захвата (`fn`), поэтому по режиму они выбираются явно.
+        let (choose, accepted): (ChangeMatcher, VideoMatcher) = match mode {
+            StabilizationMode::Off => (
+                |change| {
+                    matches!(
+                        change,
+                        SettingChange::VideoDefault(VideoQuickChoice::Stabilization(StabilizationMode::Off))
+                    )
+                },
+                |video| video.stabilization.mode == StabilizationMode::Off,
+            ),
+            StabilizationMode::Standard => (
+                |change| {
+                    matches!(
+                        change,
+                        SettingChange::VideoDefault(VideoQuickChoice::Stabilization(StabilizationMode::Standard))
+                    )
+                },
+                |video| video.stabilization.mode == StabilizationMode::Standard,
+            ),
+            StabilizationMode::Action => (
+                |change| {
+                    matches!(
+                        change,
+                        SettingChange::VideoDefault(VideoQuickChoice::Stabilization(StabilizationMode::Action))
+                    )
+                },
+                |video| video.stabilization.mode == StabilizationMode::Action,
+            ),
+            StabilizationMode::Horizon => (
+                |change| {
+                    matches!(
+                        change,
+                        SettingChange::VideoDefault(VideoQuickChoice::Stabilization(StabilizationMode::Horizon))
+                    )
+                },
+                |video| video.stabilization.mode == StabilizationMode::Horizon,
+            ),
+        };
+        Self::new(vec![
+            Op::OpenMenu,
+            Op::OpenSettings,
+            Op::Tap(RowWant::Open(SettingsPage::Video), Goal::Page(SettingsPage::Video)),
+            Op::Tap(
+                RowWant::Open(SettingsPage::Choice(SettingItem::VideoStabilizationMode)),
+                Goal::Page(SettingsPage::Choice(SettingItem::VideoStabilizationMode)),
+            ),
+            Op::Tap(RowWant::Choose(choose), Goal::Live(accepted)),
+            Op::BackTo(SettingsPage::Video),
+            Op::CloseAll,
+        ])
+    }
+
     /// Номер текущей операции (для причины таймаута).
     pub fn position(&self) -> String {
         format!("{}/{}", self.cursor, self.ops.len())
@@ -313,9 +374,39 @@ impl SmokeStep for EnterVideoMode {
     }
 }
 
-/// Шаг 2: поповер формата — выбрать `4K · 60 · SDR` и убедиться, что экран, настройки и взведённый путь согласны.
+/// Формат, который шаг поповера выбирает и проверяет: разрешение, частота, цвет.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FormatTarget {
+    pub resolution: VideoResolution,
+    pub fps: VideoFps,
+    pub color: VideoColorProfile,
+}
+
+impl FormatTarget {
+    /// Формат сценария `video`: `4K · 60 · SDR`.
+    pub const UHD_4K_60_SDR: Self = Self {
+        resolution: VideoResolution::Uhd4K,
+        fps: VideoFps::Fps60,
+        color: VideoColorProfile::Sdr8Rec709,
+    };
+
+    /// Живые настройки видео уже на этом формате.
+    fn matches_live(self, live: &VideoSettings) -> bool {
+        live.resolution == self.resolution && live.fps == self.fps && live.color == self.color
+    }
+}
+
+/// Сколько поповер может быть закрыт при несошедшихся настройках, прежде чем это станет провалом с причиной:
+/// выбор формата доходит до живых настроек за несколько тиков, а не за секунды.
+const FORMAT_SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Шаг 2: поповер формата — выбрать формат и убедиться, что экран, настройки и взведённый путь согласны.
 pub struct FormatPopover {
+    name: &'static str,
+    target: FormatTarget,
     stage: PopoverStage,
+    /// С какого момента поповер закрыт, а формат ещё не сошёлся.
+    closed_since: Option<Instant>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -326,16 +417,25 @@ enum PopoverStage {
 }
 
 impl FormatPopover {
+    /// Шаг сценария `video`: `4K · 60 · SDR`.
     pub fn new() -> Self {
+        Self::for_target("format_popover_4k60", FormatTarget::UHD_4K_60_SDR)
+    }
+
+    /// Шаг под произвольный формат; `name` — имя шага в отчёте.
+    pub fn for_target(name: &'static str, target: FormatTarget) -> Self {
         Self {
+            name,
+            target,
             stage: PopoverStage::Open,
+            closed_since: None,
         }
     }
 }
 
 impl SmokeStep for FormatPopover {
     fn name(&self) -> &'static str {
-        "format_popover_4k60"
+        self.name
     }
 
     fn stage(&self) -> String {
@@ -352,10 +452,10 @@ impl SmokeStep for FormatPopover {
             PopoverStage::WaitOpened => {
                 if obs.screen.state.panel == PanelKind::VideoFormatPopover {
                     cmds.actions
-                        .push(ScreenAction::VideoResolutionSelected(VideoResolution::Uhd4K));
-                    cmds.actions.push(ScreenAction::VideoFpsSelected(VideoFps::Fps60));
+                        .push(ScreenAction::VideoResolutionSelected(self.target.resolution));
+                    cmds.actions.push(ScreenAction::VideoFpsSelected(self.target.fps));
                     cmds.actions
-                        .push(ScreenAction::VideoColorProfileSelected(VideoColorProfile::Sdr8Rec709));
+                        .push(ScreenAction::VideoColorProfileSelected(self.target.color));
                     cmds.actions.push(ScreenAction::VideoFormatPillTapped);
                     self.stage = PopoverStage::WaitClosedAndArmed;
                 }
@@ -369,18 +469,36 @@ impl SmokeStep for FormatPopover {
                     (Ok(ui), Ok(probe)) => (ui, probe),
                     (Err(reason), _) | (_, Err(reason)) => return Poll::Fail(reason),
                 };
-                let live_is_4k60_sdr = ui.live.resolution == VideoResolution::Uhd4K
-                    && ui.live.fps == VideoFps::Fps60
-                    && ui.live.color == VideoColorProfile::Sdr8Rec709;
-                let pill_is_4k60 =
-                    ui.pill.effective_resolution == VideoResolution::Uhd4K && ui.pill.effective_fps == VideoFps::Fps60;
-                if !(live_is_4k60_sdr && pill_is_4k60) {
+                let live_is_target = self.target.matches_live(&ui.live);
+                let pill_is_target =
+                    ui.pill.effective_resolution == self.target.resolution && ui.pill.effective_fps == self.target.fps;
+                if !(live_is_target && pill_is_target) {
+                    // Выбор мог не пройти (формат недоступен камере): через FORMAT_SETTLE_TIMEOUT это провал
+                    // с видимой причиной, а не молчаливое ожидание общего таймаута стадии.
+                    let since = *self.closed_since.get_or_insert(obs.now);
+                    if obs.now.saturating_duration_since(since) > FORMAT_SETTLE_TIMEOUT {
+                        return Poll::Fail(format!(
+                            "формат {:?} не принят: живые настройки {:?}/{:?}/{:?}, плашка «{}» ({:?}/{:?})",
+                            self.target,
+                            ui.live.resolution,
+                            ui.live.fps,
+                            ui.live.color,
+                            ui.pill.format_label,
+                            ui.pill.effective_resolution,
+                            ui.pill.effective_fps
+                        ));
+                    }
                     return Poll::Wait;
                 }
                 match armed_spec_verdict(probe, ui, obs.stream_fps) {
                     Ok(()) => Poll::Done(format!(
-                        "плашка «{}», живые настройки 4K/60/SDR, путь взведён {:?}, камера {:?} к/с",
-                        ui.pill.format_label, probe.extent, obs.stream_fps
+                        "плашка «{}», живые настройки {:?}/{:?}/{:?}, путь взведён {:?}, камера {:?} к/с",
+                        ui.pill.format_label,
+                        self.target.resolution,
+                        self.target.fps,
+                        self.target.color,
+                        probe.extent,
+                        obs.stream_fps
                     )),
                     Err(_) => Poll::Wait,
                 }

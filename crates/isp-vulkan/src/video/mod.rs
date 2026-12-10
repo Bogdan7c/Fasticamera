@@ -6,7 +6,9 @@
 
 pub mod config;
 pub mod output_image;
+mod tail_output;
 mod tail_pass;
+mod tail_passes;
 pub mod warp;
 
 use ash::vk;
@@ -24,10 +26,11 @@ use isp_model::params::IspParams;
 
 use self::config::WarpWindowMode;
 pub use self::config::{
-    VideoFastIspConfig, VideoPassTimes, VideoRecordReport, VideoRecordWindow, VideoTailColorMode, VideoTimingCollect,
+    VideoEncoderOutput, VideoEncoderWriteSupport, VideoFastIspConfig, VideoPassTimes, VideoRecordReport,
+    VideoRecordWindow, VideoTailColorMode, VideoTimingCollect,
 };
 pub use self::output_image::VideoOutputImage;
-use self::tail_pass::VideoTailPass;
+use self::tail_passes::{TailOutputChoice, VideoTailPasses};
 use self::warp::WarpGridBuffer;
 pub use self::warp::{MAX_WARP_GRID_NODES, VideoWarpGrid, VideoWarpInput};
 use crate::frame_style::{FrameStyleBuffers, check_style_fits};
@@ -48,9 +51,11 @@ const TIMESTAMP_LABELS: [&str; 3] = ["video_start", "lut_bake", "video_tail"];
 
 /// Вычислительный видео-ISP (`16b`): запекание/кэш 3D-LUT и слитый проход по ячейкам `2×2`.
 pub struct VideoFastIsp {
+    /// Контекст нужен барьерам записи в картинку кодера (её раскладкой владеет не [`VideoOutputImage`]).
+    context: GpuContext,
     config: VideoFastIspConfig,
     lut_cache: Option<ColorLutCache>,
-    tail_pass: VideoTailPass,
+    tail_pass: VideoTailPasses,
     output_image: VideoOutputImage,
     frame_buffers: Vec<HostBuffer>,
     style_buffers: Vec<FrameStyleBuffers>,
@@ -91,7 +96,7 @@ impl VideoFastIsp {
             )?),
             VideoTailColorMode::Exact => None,
         };
-        let tail_pass = VideoTailPass::new(context, slots, config.color_mode)?;
+        let tail_pass = VideoTailPasses::new(context, slots, config.color_mode, config.encoder_write)?;
         let output_image = VideoOutputImage::new(context, config.target_extent, config.format_policy)?;
         let mut frame_buffers = Vec::with_capacity(slots);
         let mut style_buffers = Vec::with_capacity(slots);
@@ -109,6 +114,7 @@ impl VideoFastIsp {
         }
         let timestamps = GpuTimestamps::new(context, slots, &TIMESTAMP_LABELS)?;
         Ok(Self {
+            context: context.clone(),
             config: *config,
             lut_cache,
             tail_pass,
@@ -127,6 +133,11 @@ impl VideoFastIsp {
     /// Целевой размер выходной картинки.
     pub fn target_extent(&self) -> vk::Extent2D {
         self.config.target_extent
+    }
+
+    /// Собраны ли пайплайны прямой записи в картинку кодера ([`VideoEncoderOutput::DirectImage`]).
+    pub fn supports_direct_encoder_write(&self) -> bool {
+        self.tail_pass.has_direct_variant()
     }
 
     /// Текущее выходное изображение для кодера, превью и подложки стекла.
@@ -273,6 +284,36 @@ impl VideoFastIsp {
         window: VideoRecordWindow,
         warp: VideoWarpInput<'_>,
     ) -> Result<VideoRecordReport, QualityError> {
+        self.record_from_cleaned_mosaic_to_outputs(
+            command_buffer,
+            frame_slot,
+            cleaned_cell,
+            params,
+            display_color_space,
+            window,
+            warp,
+            VideoEncoderOutput::NotRequested,
+        )
+    }
+
+    /// То же, что [`Self::record_from_cleaned_mosaic_with_warp`], но готовый кадр этого же прохода дополнительно
+    /// пишется в картинку кодера ([`VideoEncoderOutput::DirectImage`]): без отдельного прохода переноса 4K-кадра.
+    /// Выходная картинка цепочки пишется в любом случае (её читают экран, фото, дубль кадра и заполнители).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "полная запись видео-ISP кадра с опциональным варпом и выходом в картинку кодера"
+    )]
+    pub fn record_from_cleaned_mosaic_to_outputs(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        frame_slot: usize,
+        cleaned_cell: CleanedCellImage<'_>,
+        params: &IspParams,
+        display_color_space: DisplayColorSpace,
+        window: VideoRecordWindow,
+        warp: VideoWarpInput<'_>,
+        encoder_output: VideoEncoderOutput,
+    ) -> Result<VideoRecordReport, QualityError> {
         if frame_slot >= self.config.frame_slots {
             return Err(QualityError::InvalidConfig {
                 what: format!(
@@ -281,6 +322,30 @@ impl VideoFastIsp {
                 ),
             });
         }
+        let (tail_output, encoder_image) = match encoder_output {
+            VideoEncoderOutput::NotRequested => (TailOutputChoice::PreviewOnly, None),
+            VideoEncoderOutput::DirectImage(image) => {
+                if !self.tail_pass.has_direct_variant() {
+                    return Err(QualityError::InvalidConfig {
+                        what:
+                            "video_fast_isp: запись в картинку кодера запрошена, но пайплайны прямой записи не собраны"
+                                .to_owned(),
+                    });
+                }
+                if image.extent() != self.config.target_extent {
+                    return Err(QualityError::InvalidInput {
+                        what: format!(
+                            "video_fast_isp: картинка кодера {}×{} не совпадает с выходом {}×{}",
+                            image.extent().width,
+                            image.extent().height,
+                            self.config.target_extent.width,
+                            self.config.target_extent.height
+                        ),
+                    });
+                }
+                (TailOutputChoice::PreviewAndEncoderImage, Some(image))
+            }
+        };
         check_video_supported(params)?;
         check_style_fits(params, self.config.look_lut_limits)?;
         cleaned_cell.check_layout().map_err(|e| QualityError::InvalidInput {
@@ -383,6 +448,7 @@ impl VideoFastIsp {
             self.config.target_extent,
             window.cell_crop_offset,
             warp_binding,
+            encoder_image.map(|image| image.storage_binding()),
         )?;
 
         self.timestamps.record_reset(command_buffer, frame_slot)?;
@@ -402,11 +468,17 @@ impl VideoFastIsp {
         self.output_image
             .storage_image()
             .record_prepare_for_compute_write(command_buffer, self.output_image.current_use());
+        if let Some(image) = encoder_image {
+            image.record_prepare_for_compute_write(&self.context, command_buffer);
+        }
         self.tail_pass
-            .record(command_buffer, frame_slot, params, &push, warp_mode)?;
+            .record(command_buffer, frame_slot, params, &push, warp_mode, tail_output)?;
         self.output_image
             .storage_image()
             .record_compute_write_to_sampled_read(command_buffer, ConsumerStage::Fragment);
+        if let Some(image) = encoder_image {
+            image.record_finish_compute_write(&self.context, command_buffer);
+        }
         self.timestamps.record_point(
             command_buffer,
             frame_slot,

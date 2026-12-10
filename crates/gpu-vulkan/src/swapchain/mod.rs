@@ -36,7 +36,9 @@ pub use self::config::{
 pub use self::display_timing::PastPresentation;
 #[cfg(any(test, feature = "fault-injection"))]
 pub use self::fault_injection::InjectedFault;
-pub use self::frame::{AcquireOutcome, DisplayFrame, PresentOutcome, PresentRequest};
+pub use self::frame::{
+    AcquireOutcome, AcquireWaitSplit, DisplayFrame, PresentCpuSplit, PresentOutcome, PresentRequest,
+};
 pub use self::policy::{PlanOutcome, SurfaceSupport, SwapchainPlan};
 pub use self::present_sync::{PresentSync, SubmitProgress, SyncedPresent};
 pub use self::surface::PresentationSurface;

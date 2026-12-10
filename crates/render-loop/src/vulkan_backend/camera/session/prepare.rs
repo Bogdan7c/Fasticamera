@@ -222,13 +222,14 @@ impl CameraSession {
             let full_geometry =
                 ViewfinderGeometry::from_crop(stream.valid_area, &full_sensor, stream.sensor_orientation)
                     .unwrap_or(screen_geometry);
-            match PreviewGridPlan::resolve(
-                stream.valid_area,
-                &full_sensor,
-                stream.sensor_orientation,
-                spec.preview_policy(),
-            ) {
-                Ok(plan) => (full_geometry, Some(plan)),
+            match spec.plan_for(stream.valid_area, stream.sensor_orientation) {
+                Ok(plan) => {
+                    // Диагностика: какую область сенсора обрабатывает цепочка (видно после смены режима стабилизации).
+                    self.viewfinder
+                        .video_probe_mut()
+                        .note_processed_area(plan.output_cells.width * 2, plan.output_cells.height * 2);
+                    (full_geometry, Some(plan))
+                }
                 Err(error) => {
                     tracing::warn!(target: LOG_TARGET, %error, "сетка видео не подходит ISP: кадр возвращён нетронутым");
                     self.viewfinder.counters_mut().frames_rejected_geometry += 1;

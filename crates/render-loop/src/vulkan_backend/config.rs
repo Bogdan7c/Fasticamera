@@ -10,7 +10,8 @@ use gpu_vulkan::validation::ValidationMode;
 use super::present_time::PresentTimePolicy;
 use crate::config::look_lut;
 use crate::config::{
-    DisplayColorConfig, RenderLoopConfig, StillDevelopConfig, UiOverlayConfig, UnchangedFrameConfig, ViewfinderConfig,
+    DisplayColorConfig, RenderLoopConfig, StillDevelopConfig, UiOverlayConfig, UnchangedFrameConfig, VideoPathAbConfig,
+    ViewfinderConfig,
 };
 use crate::pipeline_cache_store::{PipelineCacheConfig, SharedPipelineCacheStore};
 
@@ -55,6 +56,8 @@ pub struct VulkanBackendConfig {
     pub still: StillDevelopConfig,
     /// Кэш пайплайнов между запусками: хранилище, интервал сохранения, предел размера файла.
     pub pipeline_cache: PipelineCacheConfig,
+    /// Переключатели A/B видеопути (из `RenderLoopConfig::video_path_ab`): умолчания равны продуктовому поведению.
+    pub video_path_ab: VideoPathAbConfig,
 }
 
 impl VulkanBackendConfig {
@@ -105,6 +108,7 @@ impl VulkanBackendConfig {
             unchanged_frame: config.unchanged_frame,
             still,
             pipeline_cache: PipelineCacheConfig::default(),
+            video_path_ab: config.video_path_ab.clone(),
         })
     }
 

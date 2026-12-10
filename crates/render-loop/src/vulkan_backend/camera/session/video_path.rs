@@ -19,7 +19,7 @@ use super::super::video_path::shown_frame_keeper::ShownFrameKeeper;
 use super::super::video_path::state::ArmedPath;
 use super::super::video_path::step_ring::{STEP_DRAIN_TIMEOUT, StepRing, StepRingRetirement};
 use super::super::video_probe::VideoProbeSinkBackend;
-use super::super::video_stabilization::{LiveOrientationOutcome, VideoStabilizerRuntime};
+use super::super::video_stabilization::{LiveOrientationOutcome, VideoStabilizerRuntime, field_request_for};
 use super::super::video_still::StillAbortCause;
 use super::{CameraSession, LOG_TARGET};
 use crate::viewfinder::{
@@ -27,7 +27,7 @@ use crate::viewfinder::{
     VideoArmSpec, VideoPathPhase, VideoProbeChainMode, VideoProbeCommandOutcome, VideoSpecMismatch, VideoStillRequest,
     VideoViewAssistMode,
 };
-use video_stabilization::VideoOrientationHint;
+use video_stabilization::{ProcessingFieldRequest, VideoOrientationHint};
 
 impl CameraSession {
     /// Часы рендера не прочитались: то, что зависит от времени (шаги видео тика, срок хвоста стопа), отложено.
@@ -100,7 +100,12 @@ impl CameraSession {
             VideoProbeChainMode::LegacyViewfinderUpscale => None,
         };
         if let Some(chain_spec) = chain_spec
-            && let Err(error) = pipelines.activate_video_chain(self.slot_plan.total(), chain_spec, spec.color_mode)
+            && let Err(error) = pipelines.activate_video_chain(
+                self.slot_plan.total(),
+                chain_spec,
+                spec.color_mode,
+                self.video_path.switches().encoder_write,
+            )
         {
             return VideoProbeCommandOutcome::Rejected {
                 reason: format!("не удалось запустить видео-ISP 16b: {error}"),
@@ -209,6 +214,17 @@ impl CameraSession {
         }
     }
 
+    /// Настройки swapchain кодера из переключателей A/B: число картинок и запрос `STORAGE` для прямой записи.
+    pub(in crate::vulkan_backend) fn encoder_surface_policy(
+        &self,
+    ) -> crate::vulkan_backend::camera::video_encoder_sink::EncoderSurfacePolicy {
+        let switches = self.video_path.switches();
+        crate::vulkan_backend::camera::video_encoder_sink::EncoderSurfacePolicy {
+            image_count: switches.encoder_image_count,
+            encoder_write: switches.encoder_write,
+        }
+    }
+
     /// Подключает кодер к взведённому пути: формат — из спецификации; несовпадение — отказ без перенастройки.
     /// `file_orientation` уходит в контейнер файла: «верх» стабилизатора замораживается им на всё время записи.
     pub(in crate::vulkan_backend) fn attach_video_encoder(
@@ -235,6 +251,10 @@ impl CameraSession {
             };
         }
         let display_timing = sink.display_timing_supported();
+        // Факты поверхности кодера (границы числа картинок, usage): раз при подключении, в статус и в журнал.
+        if let Some(facts) = sink.surface_facts() {
+            self.viewfinder.path_timing().set_encoder_surface_facts(facts);
+        }
         let (file_fps, extent) = (armed.spec.fps, armed.spec.target_extent);
         // Граница старта пришла от приложения раньше подключения: выходы, ушедшие в превью за это время, в файл не
         // попадут — они учитываются, а действующая граница старта поднимается над ними.
@@ -242,8 +262,10 @@ impl CameraSession {
         let mut feed = EncoderFeed::new(file_fps, request_starts_at);
         feed.note_attached_after_outputs(newest_output_ts, gap_frames);
         let start_report = feed.start_report();
+        let switches = self.video_path.switches();
+        let path_timing = std::sync::Arc::clone(self.viewfinder.path_timing());
         if let Some(armed) = self.video_path.armed_mut() {
-            armed.encoder = Some(EncoderSession::new(sink, feed));
+            armed.encoder = Some(EncoderSession::new(sink, feed).with_path_ab(switches, path_timing));
             // Заморозка атомарна с подключением: ни одного кадра файла с «верхом», отличным от `file_orientation`.
             armed.freeze_orientation_for_recording(file_orientation, &mut self.viewfinder);
         }
@@ -491,13 +513,16 @@ impl CameraSession {
         let StabilizationRequest::Active(config) = spec.stabilization else {
             return Ok(None);
         };
-        if chain_spec.is_none() || config.mode == StabilizationMode::Off {
+        let Some(chain_spec) = chain_spec else {
+            return Ok(None);
+        };
+        if config.mode == StabilizationMode::Off {
             return Ok(None);
         }
         let (motion_source, motion_profile) = pipelines.motion_source_and_profile();
         VideoStabilizerRuntime::new(
             config,
-            (spec.stab_margin_cells.width, spec.stab_margin_cells.height),
+            chain_spec,
             motion_source,
             pipelines.denoise_gyro_ring(),
             motion_profile,
@@ -538,6 +563,14 @@ fn chain_extent_of(spec: &VideoArmSpec) -> Option<vk::Extent2D> {
         .map(|(width, height)| vk::Extent2D { width, height })
 }
 
+/// Что задаёт поле обработки: режим живой стабилизации взвода (без неё — окно 1.0× без запаса).
+fn field_request_of(spec: &VideoArmSpec) -> ProcessingFieldRequest {
+    match spec.stabilization {
+        StabilizationRequest::Active(config) if config.mode != StabilizationMode::Off => field_request_for(&config),
+        StabilizationRequest::Active(_) | StabilizationRequest::Off => ProcessingFieldRequest::UNSTABILIZED,
+    }
+}
+
 /// Спецификация единой видеоцепочки из спецификации взвода. Размер выхода выведен из `source_frame`; допустимость
 /// спецификации проверила [`validate_source_frame`], для `MatchesFile` размер — ровно размер файла.
 fn chain_spec_of(spec: &VideoArmSpec) -> Option<VideoChainSpec> {
@@ -550,6 +583,7 @@ fn chain_spec_of(spec: &VideoArmSpec) -> Option<VideoChainSpec> {
             width: spec.stab_margin_cells.width,
             height: spec.stab_margin_cells.height,
         },
+        field_request: field_request_of(spec),
         warp_mode: if stab_enabled {
             VideoChainWarpMode::Enabled
         } else {

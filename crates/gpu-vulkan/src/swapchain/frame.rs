@@ -12,6 +12,26 @@ use super::config::DisplayColorSpace;
 use crate::frame_ring::SlotIndex;
 use crate::test_pattern::{PatternTarget, SurfaceTransform};
 
+/// Из чего состояло ожидание одного `acquire_frame`: две разные причины, которые измеритель видеопути
+/// обязан различать (fence слота ждёт GPU прошлого кадра, acquire картинки ждёт композитор/дисплей).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AcquireWaitSplit {
+    /// Ожидание fence слота кольца кадров (`vkWaitForFences`): GPU ещё не закончил кадр, занимавший слот.
+    pub slot_fence_wait: std::time::Duration,
+    /// Время внутри `vkAcquireNextImageKHR` (ноль, если до него не дошло).
+    pub image_acquire: std::time::Duration,
+}
+
+/// Из чего состояло CPU-время последнего `present`: сабмит команд кадра и `vkQueuePresentKHR` (два разных места
+/// блокировки: очередь под замком контекста и драйвер показа).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PresentCpuSplit {
+    /// `vkQueueSubmit2` кадра (вместе с переводом картинки в раскладку показа).
+    pub submit: std::time::Duration,
+    /// `vkQueuePresentKHR` (ноль, если сабмит не принят).
+    pub queue_present: std::time::Duration,
+}
+
 /// Кадр, выданный на рисование. Поля приватны: целостность (слот, картинка, поколение swapchain)
 /// знает только цель, которая этот кадр выдала.
 #[derive(Debug)]

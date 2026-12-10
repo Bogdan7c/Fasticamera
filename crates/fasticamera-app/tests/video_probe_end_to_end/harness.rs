@@ -649,6 +649,7 @@ fn base_render_status() -> RenderStatus {
         adpf: AdpfDiagnostics::default(),
         adpf_commands: AdpfCommandLog::default(),
         video_probe_commands: VideoProbeCommandLog::default(),
+        video_path_timing: Default::default(),
     }
 }
 

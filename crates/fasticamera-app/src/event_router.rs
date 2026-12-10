@@ -29,11 +29,10 @@ use crate::camera_service::{AppVisibility, CameraDispatch, CameraServices};
 use crate::capture_backend::CaptureWiring;
 use crate::gpu_services::GpuServices;
 use crate::jni_boundary::run_guarded;
-use crate::logging::{LogPriority, emit_unfiltered};
 use crate::look_service::LookHandle;
 use crate::render_route::RenderRoute;
 use crate::result_echo::{EchoDue, ResultEcho};
-use crate::result_line::{emit_stage_line, format_result_line};
+use crate::result_line::{LogcatResultLineWriter, ResultLineWriter, ResultLines, emit_stage_line, format_result_lines};
 use crate::saf_picker_broker::SafPickerBroker;
 use crate::scenario::observing::{
     DisplayState, ObservedEvent, ObservingScenario, RepeatOutcome, ScenarioContext, ScenarioOutput, ScenarioStep,
@@ -57,10 +56,30 @@ pub use pause::{PauseSequenceConfig, PauseSequenceCounters};
 pub const SCENARIO_TICK: Duration = Duration::from_millis(50);
 
 /// Пишет стадии и итоги сценариев в logcat.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct LogcatScenarioOutput {
-    /// Последняя выданная строка итога — для повторов (решение 58): logcat может её потерять.
-    last_result_line: Option<String>,
+    /// Куда уходят строки итога: в бою logcat, в тестах — память.
+    result_writer: Box<dyn ResultLineWriter>,
+    /// Строки последнего выданного итога — для повторов (решение 58): logcat может их потерять.
+    /// Хранятся готовыми целиком (одна строка или вся группа частей): формат передачи этому
+    /// выводу неизвестен, повтор — ровно те же строки.
+    last_result_lines: Option<ResultLines>,
+}
+
+impl LogcatScenarioOutput {
+    /// Вывод с заданным приёмником строк итога (тесты подставляют запись в память).
+    pub fn with_result_writer(result_writer: Box<dyn ResultLineWriter>) -> Self {
+        Self {
+            result_writer,
+            last_result_lines: None,
+        }
+    }
+}
+
+impl Default for LogcatScenarioOutput {
+    fn default() -> Self {
+        Self::with_result_writer(Box::new(LogcatResultLineWriter))
+    }
 }
 
 impl ScenarioOutput for LogcatScenarioOutput {
@@ -69,15 +88,15 @@ impl ScenarioOutput for LogcatScenarioOutput {
     }
 
     fn result(&mut self, report: ScenarioReport) {
-        let (line, _json) = format_result_line(&report);
-        emit_unfiltered(LogPriority::Info, line.clone());
-        self.last_result_line = Some(line);
+        let result_lines = format_result_lines(&report);
+        result_lines.write_all_to(self.result_writer.as_mut());
+        self.last_result_lines = Some(result_lines);
     }
 
     fn repeat_last_result(&mut self) -> RepeatOutcome {
-        match &self.last_result_line {
-            Some(line) => {
-                emit_unfiltered(LogPriority::Info, line.clone());
+        match &self.last_result_lines {
+            Some(result_lines) => {
+                result_lines.write_all_to(self.result_writer.as_mut());
                 RepeatOutcome::Repeated
             }
             None => RepeatOutcome::NothingToRepeat,

@@ -34,6 +34,7 @@ pub mod horizon_report;
 pub mod latency_budget;
 pub mod ois;
 pub mod orientation;
+pub mod processing_field;
 pub mod rotation;
 pub mod stabilizer;
 pub mod trajectory;
@@ -63,6 +64,7 @@ pub use latency_budget::{
 };
 pub use ois::{OisHybridModel, OisLensState};
 pub use orientation::{LiveOrientation, OrientationUpdate, UP_TRANSITION_DURATION, UpDirection};
+pub use processing_field::{ProcessingField, ProcessingFieldRequest, WINDOW_GUARD_CELLS};
 pub use rotation::{Mat3, UnitQuat, Vec3};
 pub use stabilizer::{
     FrameStabilizationInput, StabilizationDegradedReason, StabilizedFrame, StabilizerOutput, VideoStabilizer,

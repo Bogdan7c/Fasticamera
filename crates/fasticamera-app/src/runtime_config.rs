@@ -384,6 +384,9 @@ mod photo_tests;
 mod raw_series_tests;
 
 #[cfg(test)]
+#[path = "runtime_config_launch_params_tests.rs"]
+mod launch_params_tests;
+#[cfg(test)]
 #[path = "runtime_config_look_tests.rs"]
 mod look_tests;
 #[cfg(test)]

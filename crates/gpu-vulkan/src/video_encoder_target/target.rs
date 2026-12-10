@@ -4,7 +4,10 @@
 use ash::vk;
 use shell_contract::clock::MonotonicNanos;
 
-use super::plan::{VideoEncoderSwapchainPlan, compose_layout_for_encoder, plan_video_encoder_swapchain};
+use super::direct_write::{DirectWriteInputs, DirectWriteSupport, EncoderDirectImage};
+use super::plan::{
+    VideoEncoderSwapchainPlan, compose_layout_for_encoder, plan_video_encoder_swapchain_for_direct_write,
+};
 use super::{VideoEncoderColorMode, VideoEncoderError, VideoEncoderTargetConfig};
 use crate::compositor::{BackgroundColor, CompositeRequest, CompositeViewOptions, ImageCompositor, LogicalRect};
 use crate::context::GpuContext;
@@ -28,6 +31,25 @@ pub struct VideoEncoderInfo {
     pub usage: vk::ImageUsageFlags,
     pub image_count: usize,
     pub display_timing_supported: bool,
+    /// Что поверхность кодера сообщила о себе до выбора числа картинок (для журнала и статуса измерителя).
+    pub surface: VideoEncoderSurfaceFacts,
+}
+
+/// Факты о поверхности кодера, снятые при подключении: границы числа картинок и поддержанные usage-флаги
+/// (есть ли помимо `COLOR_ATTACHMENT` ещё `STORAGE` и прочее — от этого зависят пути записи в картинку кодера).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VideoEncoderSurfaceFacts {
+    /// `minImageCount` поверхности.
+    pub min_image_count: u32,
+    /// `maxImageCount` поверхности; `0` — без верхней границы.
+    pub max_image_count: u32,
+    /// `supportedUsageFlags` поверхности.
+    pub supported_usage: vk::ImageUsageFlags,
+    /// Запрос числа картинок, с которым выбрано `image_count`.
+    pub image_count_request: super::VideoEncoderImageCountRequest,
+    /// Можно ли писать в картинки кодера из compute (и если нет — почему). `STORAGE` в swapchain запрошен ровно при
+    /// [`DirectWriteSupport::Available`].
+    pub direct_write: DirectWriteSupport,
 }
 
 /// Полученная на кадр картинка swapchain кодера.
@@ -177,6 +199,36 @@ impl VideoEncoderSurfaceTarget {
             acquire_semaphore: acquire_sem.handle(),
             render_finished_semaphore: render_finished.handle(),
         }))
+    }
+
+    /// Отдаёт картинку `acquired` под прямую запись compute ([`EncoderDirectImage`]). Только для цели, у которой
+    /// swapchain создан с `STORAGE`; иначе — `InvalidState` (вызывающий обязан спросить [`VideoEncoderInfo::surface`]).
+    pub fn direct_write_image(&self, acquired: AcquiredEncoderImage) -> Result<EncoderDirectImage, GpuError> {
+        let Some(res) = self.resources.as_ref() else {
+            return Err(GpuError::InvalidState {
+                what: "VideoEncoderSurfaceTarget уже разобран".to_owned(),
+            });
+        };
+        if !self.info.surface.direct_write.is_available() {
+            return Err(GpuError::InvalidState {
+                what: format!(
+                    "прямая запись в картинки кодера недоступна: {:?}",
+                    self.info.surface.direct_write
+                ),
+            });
+        }
+        let idx = acquired.image_index as usize;
+        let (Some(&image), Some(view)) = (res.images.get(idx), res.views.get(idx)) else {
+            return Err(GpuError::InvalidState {
+                what: format!("индекс картинки видеокодера {idx} вне границ"),
+            });
+        };
+        Ok(EncoderDirectImage::new(
+            image,
+            view.handle(),
+            self.info.extent,
+            self.info.format,
+        ))
     }
 
     /// Записывает перенос `source` (в `source_window`) в картинку кодера и переходы раскладки.
@@ -478,11 +530,30 @@ fn build_resources(
 ) -> Result<(Resources, VideoEncoderInfo), VideoEncoderError> {
     let surface = presentation.create_vulkan_surface(context)?;
     let query = query_surface(context, &surface)?;
-    let plan: VideoEncoderSwapchainPlan = plan_video_encoder_swapchain(
-        &SurfaceSupport::from_vk(&query.capabilities),
+    let support = SurfaceSupport::from_vk(&query.capabilities);
+    // Форматы поверхности, которые умеют `STORAGE_IMAGE`: от них зависит, просить ли `STORAGE` у swapchain.
+    let storage_image_formats: Vec<vk::Format> = query
+        .formats
+        .iter()
+        .map(|surface_format| surface_format.format)
+        .filter(|&format| {
+            context
+                .optimal_tiling_features(format)
+                .contains(vk::FormatFeatureFlags::STORAGE_IMAGE)
+        })
+        .collect();
+    let direct_write_inputs = DirectWriteInputs {
+        request: config.direct_write,
+        device_writes_without_format: context.capabilities().storage_image_write_without_format,
+        storage_image_formats: &storage_image_formats,
+    };
+    let plan: VideoEncoderSwapchainPlan = plan_video_encoder_swapchain_for_direct_write(
+        &support,
         &query.formats,
         extent,
         color_mode,
+        config.image_count_request,
+        &direct_write_inputs,
     )?;
     let loader = context.swapchain_loader()?;
     let create_info = vk::SwapchainCreateInfoKHR::default()
@@ -529,7 +600,27 @@ fn build_resources(
         usage: plan.usage,
         image_count: images.len(),
         display_timing_supported: display_timing::is_supported(context),
+        surface: VideoEncoderSurfaceFacts {
+            min_image_count: support.min_image_count,
+            max_image_count: support.max_image_count,
+            supported_usage: support.supported_usage,
+            image_count_request: config.image_count_request,
+            direct_write: plan.direct_write,
+        },
     };
+    tracing::info!(
+        target: "fasticamera::gpu::video_encoder",
+        min_image_count = support.min_image_count,
+        max_image_count = support.max_image_count,
+        granted_image_count = images.len(),
+        request = ?config.image_count_request,
+        supported_usage = ?support.supported_usage,
+        requested_usage = ?plan.usage,
+        format = ?plan.surface_format.format,
+        direct_write = ?plan.direct_write,
+        direct_write_blocker = plan.direct_write.blocker().map_or("none", |blocker| blocker.label()),
+        "поверхность видеокодера: границы числа картинок, поддержанные usage и решение о прямой записи ISP"
+    );
     let resources = Resources {
         present_tracking: PresentTracking::for_context(context, config.present_fence_capacity),
         compositor,
@@ -577,7 +668,7 @@ fn create_semaphore(context: &GpuContext, step: &'static str) -> Result<OwnedSem
 }
 
 #[expect(clippy::too_many_arguments, reason = "все поля vk::ImageMemoryBarrier2")]
-fn record_image_barrier(
+pub(super) fn record_image_barrier(
     device: &ash::Device,
     command_buffer: vk::CommandBuffer,
     image: vk::Image,

@@ -41,6 +41,7 @@ import smoke_checks_saturation
 import smoke_checks_screen
 import smoke_checks_raw_series
 import smoke_checks_standby
+import smoke_checks_video_budget
 import smoke_checks_video_probe
 import smoke_checks_video_record
 import smoke_checks_video_ui
@@ -51,6 +52,7 @@ import smoke_checks_zoom
 import smoke_checks_viewfinder
 import smoke_logcat
 import smoke_neutral_card
+import smoke_result_parts
 import smoke_screen
 from smoke_driver import STAGE_MARKER, AdbDeviceActions, DriverError, StageDriver
 from smoke_dumpsys import CheckOutcome, PostCheck, dumpsys_post_check
@@ -234,6 +236,7 @@ CHECKS: dict[str, ScenarioCheck] = {
     "video-lens-flip": ignoring_observations(smoke_checks_video_lens.check_video_lens_flip),
     "video-dual-cam": ignoring_observations(smoke_checks_video_dual_cam.check_video_dual_cam),
     "video": ignoring_observations(smoke_checks_video_ui.check_video_ui),
+    "video-budget": ignoring_observations(smoke_checks_video_budget.check_video_budget),
 }
 
 NOTES: dict[str, Callable[[dict], list[str]]] = {
@@ -259,6 +262,7 @@ NOTES: dict[str, Callable[[dict], list[str]]] = {
     "video-lens-flip": smoke_checks_video_lens.video_lens_flip_notes,
     "video-dual-cam": smoke_checks_video_dual_cam.video_dual_cam_notes,
     "video": smoke_checks_video_ui.video_ui_notes,
+    "video-budget": smoke_checks_video_budget.video_budget_notes,
 }
 """Пояснения к вердикту прошедшего сценария (не провал): печатаются после вердикта, как заметки пост-проверок."""
 
@@ -340,6 +344,7 @@ def _evaluate_stream(
         return SmokeVerdict(EXIT_USAGE, f"нет ожиданий для сценария {scenario!r}; известны: {sorted(CHECKS)}")
     observed = ObservedLog()
     crashes = CrashAttribution(package)
+    result_parts = smoke_result_parts.ResultPartsCollector()
     for line in lines:
         crash_header = crashes.feed(line)
         if crash_header is not None:
@@ -354,6 +359,12 @@ def _evaluate_stream(
                 return stage_failure
             continue
         payload = extract_result_payload(line)
+        if payload is None:
+            # Длинный результат приходит строками-частями; собранный JSON дальше идёт как однострочный.
+            try:
+                payload = result_parts.feed(line)
+            except smoke_result_parts.ResultPartsError as error:
+                return SmokeVerdict(EXIT_SCENARIO_FAILED, str(error))
         if payload is None:
             continue
         try:
@@ -377,7 +388,11 @@ def _evaluate_stream(
             return SmokeVerdict(EXIT_SCENARIO_FAILED, f"сценарий {scenario} не прошёл: {'; '.join(problems)}\n{payload}")
         notes.extend(NOTES.get(scenario, lambda _result: [])(result))
         return SmokeVerdict(EXIT_OK, f"сценарий {scenario} прошёл: {payload}")
-    return SmokeVerdict(EXIT_NO_RESULT, f"нет строки {RESULT_MARKER.strip()} сценария {scenario}")
+    missing_message = f"нет строки {RESULT_MARKER.strip()} сценария {scenario}"
+    incomplete_parts = result_parts.incomplete_report()
+    if incomplete_parts is not None:
+        missing_message = f"{missing_message}; {incomplete_parts}"
+    return SmokeVerdict(EXIT_NO_RESULT, missing_message)
 
 
 def _handle_stage_line(payload: str, scenario: str, stage_handler: StageHandler | None) -> SmokeVerdict | None:
@@ -588,6 +603,8 @@ def capture_post_check_for(scenario: str, serial: str, package: str) -> PostChec
         return smoke_checks_capture_files.capture_files_post_check(serial, package)
     if scenario == "video":
         return smoke_checks_video_ui.video_ui_post_check(serial, package=package)
+    if scenario == "video-budget":
+        return smoke_checks_video_budget.video_budget_post_check(serial, package=package)
     return None
 
 
@@ -597,6 +614,8 @@ def cleanup_for(scenario: str, serial: str, keep_captures: bool, package: str) -
         return smoke_checks_capture_files.capture_cleanup(serial, keep=keep_captures, package=package)
     if scenario == "video":
         return smoke_checks_video_ui.video_ui_cleanup(serial, keep=keep_captures, package=package)
+    if scenario == "video-budget":
+        return smoke_checks_video_budget.video_budget_cleanup(serial, keep=keep_captures, package=package)
     return None
 
 

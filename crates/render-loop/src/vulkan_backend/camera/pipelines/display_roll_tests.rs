@@ -67,9 +67,11 @@ impl RollStand {
                     target_extent: vk::Extent2D { width: 128, height: 72 },
                     fps: 60,
                     stab_margin_cells: vk::Extent2D { width: 0, height: 0 },
+                    field_request: video_stabilization::ProcessingFieldRequest::UNSTABILIZED,
                     warp_mode: VideoChainWarpMode::Disabled,
                 },
                 VideoProbeColorMode::Sdr8,
+                crate::config::EncoderWritePolicy::Copy,
             )
             .expect("видеоцепочка активна");
         let raw = SyntheticRaw16::new(context, RAW_WIDTH, RAW_HEIGHT, &split_texels()).expect("синтетический RAW");

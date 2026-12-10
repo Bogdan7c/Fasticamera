@@ -36,10 +36,12 @@ mod slot;
 mod still_feed;
 mod transition;
 mod unchanged;
+mod video_direct_steps;
 mod video_encoder_steps;
 mod video_filler_steps;
 mod video_path;
 mod video_pre_isp;
+mod video_step_meter;
 mod video_steps;
 mod video_teardown;
 
@@ -81,12 +83,14 @@ use super::submissions::SubmissionTracker;
 use super::ui_state::UiOverlayFrame;
 use super::video_path::state::VideoPathController;
 use super::video_path::step_ring::SlotPlan;
+use super::video_path::switches::VideoPathSwitches;
 use super::viewfinder_stats::ViewfinderStats;
 use super::white_balance::{FramePlan, WhiteBalanceParts, WhiteBalanceRunner};
 use super::{CameraFrameImporter, SharedImporterFactory, SubmissionSerial};
 use crate::backend::FrameGpuTiming;
 use crate::camera_diagnostics::CameraStreamDiagnostics;
 use crate::config::{ContinuityConfig, UnchangedFrameConfig, ViewfinderToneConfig};
+use crate::path_timing::DisplayFrameStage;
 use crate::viewfinder::{AwbFrameIdentity, AwbStatisticsFeed, ViewfinderDiagnostics};
 
 const LOG_TARGET: &str = "fasticamera::render::camera";
@@ -190,6 +194,8 @@ pub struct CameraSessionParts<'a> {
     /// Пространство цвета и логический размер цели показа при создании: шаги видео до первого тика показа
     /// обрабатывают кадры под них (дальше их обновляет каждый тик).
     pub display_facts: (gpu_vulkan::swapchain::DisplayColorSpace, ash::vk::Extent2D),
+    /// Переключатели A/B видеопути (`video_path_ab`): ожидание картинки кодера, момент её показа, предел шагов.
+    pub video_path_switches: VideoPathSwitches,
 }
 
 /// Показ кадров камеры для одной surface.
@@ -276,6 +282,7 @@ impl CameraSession {
             unchanged_frame,
             slot_plan,
             display_facts,
+            video_path_switches,
         } = parts;
         let importer = match make_importer.make(context) {
             Ok(importer) => importer,
@@ -384,7 +391,7 @@ impl CameraSession {
             active_stream_passport: None,
             stream_generation: StreamGeneration(0),
             unchanged: UnchangedFrameGate::new(unchanged_frame),
-            video_path: VideoPathController::default(),
+            video_path: VideoPathController::with_switches(video_path_switches),
             video_stream_went_inactive: false,
             step_display: display_facts,
             dual_cam,
@@ -451,6 +458,13 @@ impl CameraSession {
         self.sync_dual_cam_settings();
     }
 
+    /// Подавлен ли показ экрана замером A/B (`SuppressibleGpuWork::ScreenPresentation`): решает владелец настроек.
+    pub fn screen_presentation_suppressed(&self) -> bool {
+        self.settings
+            .gpu_work_suppression
+            .suppresses(crate::viewfinder::SuppressibleGpuWork::ScreenPresentation)
+    }
+
     /// Рисует и показывает один кадр или пропускает тик. Выданная картинка будет показана в любом случае (при ошибке
     /// записи — через сброс неотрисованного кадра), КРОМЕ тика, пропущенного как «ничего не изменилось»
     /// ([`FrameDisposition::SkippedUnchanged`]): там картинка возвращается владельцу нетронутой. `frame_index` — номер
@@ -470,7 +484,7 @@ impl CameraSession {
         };
         let slot = frame.ring_slot();
         // Видеофото из записи двигается и на тике показа (шаги видео могут не получить кадров, а тик — идти).
-        self.video_path.poll_still();
+        self.poll_video_still_measured();
         // 1. Слот свободен: GPU закончил его прошлый сабмит и все до него. Придержанная картинка этот шаг уже прошла
         // (итоги слота выдаются один раз).
         if !slot_already_collected {
@@ -503,7 +517,11 @@ impl CameraSession {
         let prepared_secondary = self.prepare_dual_cam_tick(serial, frame.display_color_space());
         // 2а. UI тика и решение «рисовать ли»: источник UI спрашивается на КАЖДОМ тике (его контракт), в том числе на
         // пропускаемом; пропуск возможен, только если ничего не изменилось с последнего принятого показа.
+        let ui_plan_started = std::time::Instant::now();
         let ui_tick = self.prepare_ui_tick(pipelines, &frame, ui, &prepared);
+        self.viewfinder
+            .path_timing()
+            .record_display_stage_since(DisplayFrameStage::UiPlan, ui_plan_started);
         if self.judge_tick(&prepared, prepared_secondary.has_new_frame(), &ui_tick) == FrameVerdict::Skip {
             self.dual_cam.release_unused_before_submit(prepared_secondary);
             // Нового кадра камеры нет, удержания нет: возвращать и фиксировать нечего (`classify_tick`).
@@ -526,7 +544,8 @@ impl CameraSession {
 
         // 3. Запись команд.
         let plan = OwnershipPlan::for_change(change, self.displayed_source.is_some());
-        let (recorded, composed, ui_complete) = match self.record_content(
+        let record_started = std::time::Instant::now();
+        let recording = self.record_content(
             pipelines,
             &frame,
             &FrameDecision {
@@ -537,7 +556,11 @@ impl CameraSession {
             },
             serial,
             ui,
-        ) {
+        );
+        self.viewfinder
+            .path_timing()
+            .record_display_stage_since(DisplayFrameStage::Record, record_started);
+        let (recorded, composed, ui_complete) = match recording {
             Ok(recorded) => (recorded.recorded, recorded.composed, recorded.ui_complete),
             Err(error) => {
                 // Что на экране после оборванной записи, неизвестно.

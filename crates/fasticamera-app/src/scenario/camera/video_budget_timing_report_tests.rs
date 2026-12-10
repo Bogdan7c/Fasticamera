@@ -1,0 +1,163 @@
+//! Тесты раздела `timing`: единицы, округление, пропуск пустого и полнота списка подавляемых работ.
+
+use serde_json::json;
+
+use super::*;
+
+fn stats(samples: u64, mean_us: u64, p50_us: u64, p95_us: u64, p99_us: u64, max_us: u64) -> DurationStats {
+    DurationStats {
+        samples,
+        mean: Duration::from_micros(mean_us),
+        p50: Duration::from_micros(p50_us),
+        p95: Duration::from_micros(p95_us),
+        p99: Duration::from_micros(p99_us),
+        max: Duration::from_micros(max_us),
+        overflow_samples: 0,
+    }
+}
+
+#[test]
+fn stage_stats_become_milliseconds_rounded_to_hundredths() {
+    let report = StatsMs::of(&stats(3_600, 4_123, 4_000, 6_789, 8_001, 12_344)).expect("есть выборки");
+
+    assert_eq!(
+        report,
+        StatsMs {
+            samples: 3_600,
+            mean_ms: 4.12,
+            p50_ms: 4.0,
+            p95_ms: 6.79,
+            p99_ms: 8.0,
+            max_ms: 12.34,
+            overflow_samples: 0,
+        }
+    );
+}
+
+#[test]
+fn a_stage_without_samples_is_not_reported_at_all() {
+    assert_eq!(StatsMs::of(&DurationStats::default()), None);
+}
+
+#[test]
+fn the_report_carries_the_numbers_of_the_window_and_leaves_out_everything_that_is_zero() {
+    let mut timing = VideoPathTiming::default();
+    timing.window.number = 7;
+    timing.window.iterations = 3_000;
+    timing.video_step_gpu.step_total = stats(3_000, 5_000, 4_900, 6_500, 7_000, 9_000);
+    timing.video_step_cpu.steps_submitted = 3_000;
+    timing.video_step_cpu.queue_overflow_frames = 2;
+    timing.distributions.steps_per_wake_thread_loop = [10, 2_900, 90, 0, 0];
+
+    let json = serde_json::to_value(TimingReport::of(&timing)).expect("json");
+
+    assert_eq!(json["window_number"], 7);
+    assert_eq!(json["window_iterations"], 3_000);
+    assert_eq!(json["video_step_gpu"]["step_total"]["p95_ms"], 6.5);
+    assert_eq!(json["video_step_gpu"]["step_total"]["samples"], 3_000);
+    assert_eq!(json["video_step_cpu"]["steps_submitted"], 3_000);
+    assert_eq!(json["video_step_cpu"]["queue_overflow_frames"], 2);
+    assert_eq!(
+        json["distributions"]["steps_per_wake_thread_loop"],
+        json!([10, 2_900, 90, 0, 0])
+    );
+    // Стадии без выборок и секции без данных не пишутся: ни цифр-нулей, ни пустых объектов.
+    assert!(json["video_step_gpu"].get("isp_warp").is_none(), "{json}");
+    assert!(json.get("loop_cpu").is_none(), "{json}");
+    assert!(json.get("display_frame_gpu").is_none(), "{json}");
+    assert!(json.get("encoder").is_none(), "{json}");
+    assert!(json["distributions"].get("queued_frames_at_wake").is_none(), "{json}");
+    // Переключатели пишутся всегда: по ним видно, ЧТО измеряли.
+    assert_eq!(json["switches"]["encoder_image_wait"], "wait_one_wake");
+}
+
+#[test]
+fn the_applied_mask_is_listed_by_the_names_of_the_config() {
+    let mask = GpuWorkSuppression::NONE
+        .suppressing(SuppressibleGpuWork::UiOverlayDrawing)
+        .suppressing(SuppressibleGpuWork::ScreenPresentation);
+
+    assert_eq!(
+        suppressed_work(mask),
+        [
+            SuppressibleGpuWork::UiOverlayDrawing,
+            SuppressibleGpuWork::ScreenPresentation
+        ]
+    );
+    assert!(suppressed_work(GpuWorkSuppression::NONE).is_empty());
+}
+
+#[test]
+fn the_list_of_suppressible_work_covers_every_work_so_none_is_silently_missing_from_reports() {
+    let everything = ALL_SUPPRESSIBLE_WORK
+        .into_iter()
+        .fold(GpuWorkSuppression::NONE, GpuWorkSuppression::suppressing);
+
+    // Если в render-loop появится пятая работа, `Hash`-набор в маске будет шире списка, а раскрытие маски ниже
+    // перестанет совпадать с именами из `serde`: проверяем, что имена уникальны и все четыре на месте.
+    let names: Vec<String> = suppressed_work(everything)
+        .into_iter()
+        .map(|work| {
+            serde_json::to_value(work)
+                .expect("json")
+                .as_str()
+                .expect("строка")
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "color_scopes",
+            "ui_overlay_drawing",
+            "viewfinder_denoise",
+            "screen_presentation"
+        ]
+    );
+}
+
+#[test]
+fn the_report_names_the_direct_route_and_each_nonzero_reason_and_hides_the_zero_ones() {
+    let mut timing = VideoPathTiming::default();
+    timing.encoder_routes.direct = 3_500;
+    timing.encoder_routes.through_chain[ThroughChainReason::NoFileFrame.index()] = 12;
+    timing.encoder_routes.through_chain[ThroughChainReason::NoReservedImage.index()] = 4;
+    timing.switches.encoder_write = EncoderWritePolicy::Direct;
+
+    let json = serde_json::to_value(TimingReport::of(&timing)).expect("json");
+
+    assert_eq!(json["encoder_routes"]["direct"], 3_500);
+    assert_eq!(
+        json["encoder_routes"]["through_chain"],
+        json!({"no_file_frame": 12, "no_reserved_image": 4}),
+        "только ненулевые причины, под своими именами"
+    );
+    assert_eq!(json["switches"]["encoder_write"], "direct");
+}
+
+#[test]
+fn a_window_without_any_step_has_no_routes_section_and_the_surface_facts_carry_the_direct_write_verdict() {
+    let json = serde_json::to_value(TimingReport::of(&VideoPathTiming::default())).expect("json");
+    assert!(json.get("encoder_routes").is_none(), "{json}");
+
+    let mut timing = VideoPathTiming::default();
+    timing.encoder.surface = Some(EncoderSurfaceFacts {
+        min_image_count: 3,
+        max_image_count: 8,
+        granted_image_count: 5,
+        image_count_request: EncoderImageCount::AtLeast { count: 5 },
+        supports_color_attachment: true,
+        supports_storage: false,
+        supports_transfer_dst: false,
+        supports_sampled: false,
+        supported_usage_bits: 0x10,
+        direct_write: render_loop::path_timing::EncoderDirectWriteFacts::Unavailable(
+            render_loop::path_timing::EncoderDirectWriteBlocker::SurfaceLacksStorageUsage,
+        ),
+    });
+    let json = serde_json::to_value(TimingReport::of(&timing)).expect("json");
+    assert_eq!(
+        json["encoder"]["surface"]["direct_write"], "blocked_surface_lacks_storage_usage",
+        "отчёт называет причину, по которой прямой записи нет"
+    );
+}

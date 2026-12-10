@@ -75,7 +75,35 @@ fn video_16b_catalogs_and_summaries_fit_logcat_budget() {
         ]
     );
 
-    for (label, entries) in [("video_chain_16b", vc), ("video_lut_parity", vlp)] {
+    let vpa = expand_name("video_product_areas").expect("группа video_product_areas существует");
+    let vpa_names: Vec<&str> = vpa.iter().map(|e| e.name).collect();
+    // Пары «до» (`vp_before_*`) и «после» (`vp_*`) на одном режиме идут подряд.
+    assert_eq!(
+        vpa_names,
+        vec![
+            "vp_before_4k60_off",
+            "vp_4k60_off",
+            "vp_before_4k60_action",
+            "vp_4k60_standard",
+            "vp_4k60_action",
+            "vp_before_4k30_horizon",
+            "vp_4k30_horizon",
+            "vp_before_1080p60_off",
+            "vp_1080p60_off",
+            "vp_before_1080p60_standard",
+            "vp_1080p60_standard",
+            "vp_before_1080p60_horizon",
+            "vp_1080p60_horizon",
+            "vp_before_720p60_horizon",
+            "vp_720p60_horizon",
+        ]
+    );
+
+    for (label, entries) in [
+        ("video_chain_16b", vc),
+        ("video_lut_parity", vlp),
+        ("video_product_areas", vpa),
+    ] {
         let worst = worst_case_summary_bytes(&entries);
         assert!(
             worst <= summary_budget_bytes(),
@@ -95,6 +123,7 @@ fn video_chain_16b_and_video_lut_parity_run_cleanly_on_gpu_with_gates_and_no_lea
     for (label, group) in [
         ("video_chain_16b", WorkloadGroup::VideoChain16b),
         ("video_lut_parity", WorkloadGroup::VideoLutParity),
+        ("video_product_areas", WorkloadGroup::VideoProductAreas),
     ] {
         let entries = group_entries(group);
         let summary = run_entries_with(&context, &entries, 120, Box::new(DenoiseStageFactory));

@@ -6,8 +6,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use camera_contract::capture_result::SensorTimestamp;
 use camera_contract::geometry::SensorOrientation;
 use shell_contract::motion::{AngularVelocity, GyroSample};
-use video_stabilization::HorizonLevelingCropPolicy;
+use video_contract::{PanResponseCurve, StabilizationSensitivity};
+use video_stabilization::{HorizonLevelingCropPolicy, StabilizerConfig};
 
+use super::super::pipelines::video_chain::VideoChainWarpMode;
 use super::*;
 
 pub(super) struct TrackedLease {
@@ -74,6 +76,20 @@ pub(super) fn meta_at(ts_ns: i64) -> StabilizerFrameMeta {
     }
 }
 
+/// Спецификация цепочки 4K60 под конфигурацию стабилизатора: ровно то, что собрал бы взвод.
+pub(super) fn chain_spec_for(config: &VideoStabilizationAttachConfig) -> VideoChainSpec {
+    VideoChainSpec {
+        target_extent: vk::Extent2D {
+            width: 3840,
+            height: 2160,
+        },
+        fps: 60,
+        stab_margin_cells: vk::Extent2D { width: 0, height: 0 },
+        field_request: field_request_for(config),
+        warp_mode: VideoChainWarpMode::Enabled,
+    }
+}
+
 #[test]
 fn buffers_five_frames_emits_in_fifo_and_releases_window_without_leaks() {
     let rendered = Arc::new(AtomicU64::new(0));
@@ -87,7 +103,8 @@ fn buffers_five_frames_emits_in_fifo_and_releases_window_without_leaks() {
         horizon_crop_policy: HorizonLevelingCropPolicy::NoUpscale,
         ..Default::default()
     };
-    let mut runtime = StabilizerCore::<TrackedLease>::new(cfg, (64, 144), None, None, None, warp_slot.clone()).unwrap();
+    let mut runtime =
+        StabilizerCore::<TrackedLease>::new(cfg, chain_spec_for(&cfg), None, None, None, warp_slot.clone()).unwrap();
 
     // Питаем гироскоп на 20 кадров вперёд (60 Гц = 16.667 мс).
     let gyro: Vec<GyroSample> = (0..120)
@@ -153,7 +170,8 @@ fn look_ahead_3_buffers_three_frames_and_releases_three_on_abort() {
         horizon_crop_policy: HorizonLevelingCropPolicy::FixedScale,
         ..Default::default()
     };
-    let mut runtime = StabilizerCore::<TrackedLease>::new(cfg, (64, 456), None, None, None, warp_slot).unwrap();
+    let mut runtime =
+        StabilizerCore::<TrackedLease>::new(cfg, chain_spec_for(&cfg), None, None, None, warp_slot).unwrap();
     let gyro: Vec<GyroSample> = (0..60)
         .map(|i| GyroSample {
             time: BoottimeNanos::from_nanos(i * 2_500_000),
@@ -200,7 +218,8 @@ fn abort_releases_all_buffered_leases_without_leaks() {
         horizon_crop_policy: HorizonLevelingCropPolicy::NoUpscale,
         ..Default::default()
     };
-    let mut runtime = StabilizerCore::<TrackedLease>::new(cfg, (64, 144), None, None, None, warp_slot.clone()).unwrap();
+    let mut runtime =
+        StabilizerCore::<TrackedLease>::new(cfg, chain_spec_for(&cfg), None, None, None, warp_slot.clone()).unwrap();
     for seq in 0..4_u64 {
         let lease = TrackedLease {
             frame_seq: seq,
@@ -244,9 +263,15 @@ fn shares_existing_denoise_gyro_ring_without_starting_second_subscription() {
         horizon_crop_policy: HorizonLevelingCropPolicy::NoUpscale,
         ..Default::default()
     };
-    let mut runtime =
-        StabilizerCore::<TrackedLease>::new(cfg, (64, 144), None, Some(Arc::clone(&shared_ring)), None, warp_slot)
-            .unwrap();
+    let mut runtime = StabilizerCore::<TrackedLease>::new(
+        cfg,
+        chain_spec_for(&cfg),
+        None,
+        Some(Arc::clone(&shared_ring)),
+        None,
+        warp_slot,
+    )
+    .unwrap();
     assert!(
         runtime.own_gyro_ring().is_none(),
         "при разделении внешнего кольца вторая подписка не создаётся"
@@ -286,8 +311,15 @@ fn frames_buffered_before_first_output(latency_budgets: video_stabilization::Sta
         ois_mode: OisCompensationMode::PureGyro,
         ..Default::default()
     };
-    let mut runtime =
-        StabilizerCore::<TrackedLease>::new(cfg, (64, 144), None, None, None, ActiveWarpGridSlot::default()).unwrap();
+    let mut runtime = StabilizerCore::<TrackedLease>::new(
+        cfg,
+        chain_spec_for(&cfg),
+        None,
+        None,
+        None,
+        ActiveWarpGridSlot::default(),
+    )
+    .unwrap();
     let gyro: Vec<GyroSample> = (0..200)
         .map(|i| GyroSample {
             time: BoottimeNanos::from_nanos(i * 2_500_000),
@@ -341,4 +373,58 @@ fn attach_latency_budgets_reach_the_filter_and_set_the_emit_delay() {
     })
     .expect("бюджет в пределах");
     assert_eq!(frames_buffered_before_first_output(widest), 12);
+}
+
+/// Поле обработки цепочки совпадает с тем, что считает РАБОЧИЙ конфиг стабилизатора (тот же, что собирает
+/// `StabilizerCore::new`): окно не зависит от чувствительности, отклика панорамы, OIS и ориентации, а в остальном
+/// запрос поля и рабочий стабилизатор дают один размер поля и одну ширину окна на трёх сенсорах и трёх файлах.
+#[test]
+fn processing_field_matches_the_runtime_stabilizer_crops() {
+    let sensors = [
+        PixelSize::new(4096, 3072),
+        PixelSize::new(4000, 3000),
+        PixelSize::new(2304, 1728),
+    ];
+    let files = [
+        PixelSize::new(3840, 2160),
+        PixelSize::new(1920, 1080),
+        PixelSize::new(1280, 720),
+    ];
+    let modes = [
+        (StabilizationMode::Standard, HorizonBehavior::Disabled),
+        (StabilizationMode::Action, HorizonBehavior::Disabled),
+        (StabilizationMode::Horizon, HorizonBehavior::Leveling),
+        (StabilizationMode::Horizon, HorizonBehavior::Full360Lock),
+    ];
+    for (mode, horizon_behavior) in modes {
+        for crop_policy in [
+            HorizonLevelingCropPolicy::FixedScale,
+            HorizonLevelingCropPolicy::NoUpscale,
+        ] {
+            // Настройки, которые окно трогать не должны: не по умолчанию, чтобы тест видел расхождение.
+            let config = VideoStabilizationAttachConfig {
+                mode,
+                horizon_behavior,
+                horizon_crop_policy: crop_policy,
+                sensitivity: StabilizationSensitivity::MAX,
+                pan_response: PanResponseCurve::LockedHold,
+                orientation_hint: VideoOrientationHint::Portrait90,
+                look_ahead_frames: 4,
+                ..VideoStabilizationAttachConfig::default()
+            };
+            let runtime = StabilizerConfig::new(stabilizer_config_spec_of(&config, 4)).expect("рабочий конфиг");
+            let request = field_request_for(&config);
+            for sensor in sensors {
+                for file in files {
+                    let from_request = request.resolve(sensor, file).expect("запрос поля");
+                    let from_runtime = runtime.processing_field(sensor, file);
+                    assert_eq!(
+                        from_request, from_runtime,
+                        "{mode:?}/{horizon_behavior:?}/{crop_policy:?} сенсор {sensor:?} файл {file:?}: \
+                         поле цепочки разошлось с рабочим стабилизатором"
+                    );
+                }
+            }
+        }
+    }
 }

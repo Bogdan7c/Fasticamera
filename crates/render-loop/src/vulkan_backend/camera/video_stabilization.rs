@@ -28,13 +28,14 @@ use shell_contract::gravity::{GravityReading, GravitySample, GravitySubscription
 use shell_contract::motion::{GyroSubscription, MotionRing, MotionSource};
 use video_contract::{HorizonBehavior, StabilizationMode, StabilizationSettings};
 use video_stabilization::{
-    FrameStabilizationInput, OisCompensationMode, StabilizerConfig, StabilizerConfigSpec, StabilizerOutput,
-    VideoOrientationHint, VideoStabilizer, WarpGrid,
+    FrameStabilizationInput, OisCompensationMode, ProcessingFieldRequest, StabilizerConfig, StabilizerConfigSpec,
+    StabilizerOutput, VideoOrientationHint, VideoStabilizer, WarpGrid,
 };
 
 use self::sensor_start::{MotionSourceStart, gyro_request, start_gravity, start_gyro, warn_if_start_state_changed};
 use self::timing_memory::StreamTimingMemory;
 use super::look_ahead::{LookAheadQueue, ReleasableLease};
+use super::pipelines::video_chain::VideoChainSpec;
 use crate::viewfinder::stabilizer_health::{SensorStartState, StabilizerHealthDiagnostics};
 use crate::viewfinder::{ActiveWarpGridSlot, ActiveWarpSnapshot, VideoHorizonFacts, VideoStabilizationAttachConfig};
 
@@ -150,7 +151,8 @@ pub(in crate::vulkan_backend::camera) struct StabilizerCore<L: ReleasableLease> 
     motion_source: Option<Arc<dyn MotionSource>>,
     gravity: Option<GravitySubscription>,
     motion_profile: Option<Arc<DeviceMotionProfile>>,
-    stab_margin_cells: (u32, u32),
+    /// Спецификация цепочки: по ней считается поле, в которое стабилизатору разрешено сдвигать окно.
+    chain_spec: VideoChainSpec,
     active_warp_slot: ActiveWarpGridSlot,
     last_gyro_ns: Option<i64>,
     next_frame_id: u64,
@@ -164,6 +166,42 @@ pub(in crate::vulkan_backend::camera) struct StabilizerCore<L: ReleasableLease> 
     orientation_book: orientation_control::OrientationBook,
 }
 
+/// Спецификация конфигурации стабилизатора из настроек присоединения. Единственное место сборки: из этой же
+/// спецификации проверяется и поле обработки цепочки (`ProcessingFieldRequest`), поэтому окно стабилизатора и поле,
+/// которое цепочка обрабатывает, не могут разойтись (тест `processing_field_matches_the_runtime_stabilizer_crops`).
+pub(in crate::vulkan_backend::camera) fn stabilizer_config_spec_of(
+    config: &VideoStabilizationAttachConfig,
+    look_ahead_frames: usize,
+) -> StabilizerConfigSpec {
+    StabilizerConfigSpec {
+        settings: StabilizationSettings {
+            mode: config.mode,
+            sensitivity: config.sensitivity,
+            pan_response: config.pan_response,
+        },
+        horizon_behavior: config.horizon_behavior,
+        look_ahead_frames,
+        latency_budgets: config.latency_budgets,
+        ois_mode: config.ois_mode,
+        horizon_leveling_crop_policy: config.horizon_crop_policy,
+        orientation_hint: config.orientation_hint,
+        ..StabilizerConfigSpec::default()
+    }
+}
+
+/// Запрос поля обработки цепочки для настроек присоединения стабилизатора: режим, поведение горизонта и политика
+/// кропа выравнивания — всё, от чего зависит размер окна. Остальные настройки (чувствительность, отклик панорамы,
+/// OIS, ориентация) окна не меняют; это закреплено тестом `processing_field_matches_the_runtime_stabilizer_crops`.
+pub(in crate::vulkan_backend::camera) fn field_request_for(
+    config: &VideoStabilizationAttachConfig,
+) -> ProcessingFieldRequest {
+    ProcessingFieldRequest {
+        mode: config.mode,
+        horizon_behavior: config.horizon_behavior,
+        leveling_crop_policy: config.horizon_crop_policy,
+    }
+}
+
 /// Боевой контроллер стабилизатора видеопотока в [`super::video_probe::VideoProbeController`].
 pub(in crate::vulkan_backend::camera) type VideoStabilizerRuntime = StabilizerCore<RawFrameLease>;
 
@@ -172,7 +210,7 @@ impl<L: ReleasableLease> StabilizerCore<L> {
     /// или разделяя живое кольцо `existing_gyro_ring`, уже открытое шумодавом.
     pub(in crate::vulkan_backend::camera) fn new(
         config: VideoStabilizationAttachConfig,
-        stab_margin_cells: (u32, u32),
+        chain_spec: VideoChainSpec,
         motion_source: Option<Arc<dyn MotionSource>>,
         existing_gyro_ring: Option<Arc<MotionRing>>,
         motion_profile: Option<Arc<DeviceMotionProfile>>,
@@ -186,20 +224,7 @@ impl<L: ReleasableLease> StabilizerCore<L> {
                 .look_ahead_frames
                 .clamp(1, video_stabilization::MAX_LOOK_AHEAD_FRAMES)
         };
-        let spec = StabilizerConfigSpec {
-            settings: StabilizationSettings {
-                mode: config.mode,
-                sensitivity: config.sensitivity,
-                pan_response: config.pan_response,
-            },
-            horizon_behavior: config.horizon_behavior,
-            look_ahead_frames: look_ahead,
-            latency_budgets: config.latency_budgets,
-            ois_mode: config.ois_mode,
-            horizon_leveling_crop_policy: config.horizon_crop_policy,
-            orientation_hint: config.orientation_hint,
-            ..StabilizerConfigSpec::default()
-        };
+        let spec = stabilizer_config_spec_of(&config, look_ahead);
         let validated =
             StabilizerConfig::new(spec).map_err(|err| StabilizerInitError::InvalidConfig(err.to_string()))?;
         log_effective_look_ahead(&validated);
@@ -237,7 +262,7 @@ impl<L: ReleasableLease> StabilizerCore<L> {
             motion_source,
             gravity,
             motion_profile,
-            stab_margin_cells,
+            chain_spec,
             active_warp_slot,
             last_gyro_ns: None,
             next_frame_id: 1,
@@ -362,10 +387,16 @@ impl<L: ReleasableLease> StabilizerCore<L> {
             self.health.note_frame_without_vertical_reference();
         }
         let output_extent = PixelSize::new(meta.target_extent.width.max(2), meta.target_extent.height.max(2));
-        // В 4K `Native1x1` шумодав обрабатывает полосу вокруг центра с полями `stab_margin_cells`
-        // (например, 4096×2736 внутри 4096×3072): ограничиваем сетку варпа именно этой полосой,
-        // чтобы края не уходили в жёсткий clamp на границе `CleanedCellImage`.
-        let active_rect = compute_active_source_rect(meta.valid_area, output_extent, self.stab_margin_cells);
+        // Окну разрешено двигаться только по тому полю, которое цепочка РЕАЛЬНО обработала: границу берём из плана
+        // сетки той же функцией, что рисует кадр (`VideoChainSpec::plan_for`), второй копии формул нет. Иначе
+        // края окна читали бы необработанные данные (чёрные или «растянутые» края файла).
+        let active_rect = match self.chain_spec.plan_for(meta.valid_area, meta.sensor_orientation) {
+            Ok(plan) => Some(plan.source_crop),
+            Err(error) => {
+                tracing::warn!(target: "render_loop::video_stabilization", %error, "план поля не построен: окно ограничено всей областью");
+                None
+            }
+        };
         self.stabilizer.set_active_source_rect(active_rect);
 
         let input = FrameStabilizationInput {
@@ -554,42 +585,6 @@ fn resolve_camera_geometry(
         clock_offset: ClockOffset::ZERO,
     })
     .ok()
-}
-
-/// Возвращает активную очищенную область `CleanedCellImage` для `4K Native1x1` (совпадает
-/// с веткой `near_1x1_for_4k` в `isp_vulkan::viewfinder::preview_grid_video::resolve_video_warp`);
-/// в `1080p/720p AreaBox` шумодав покрывает всю `valid_area`, поэтому возвращает `None`.
-fn compute_active_source_rect(
-    valid_area: PixelRect,
-    target_extent: PixelSize,
-    stab_margin_cells: (u32, u32),
-) -> Option<PixelRect> {
-    let src_cw = valid_area.size.width / 2;
-    let src_ch = valid_area.size.height / 2;
-    let tgt_long_c = target_extent.width.max(target_extent.height) / 2;
-    let tgt_short_c = target_extent.width.min(target_extent.height) / 2;
-    let (tgt_cw, tgt_ch) = if src_cw >= src_ch {
-        (tgt_long_c, tgt_short_c)
-    } else {
-        (tgt_short_c, tgt_long_c)
-    };
-    let near_1x1_for_4k = src_cw >= tgt_cw && src_ch >= tgt_ch && src_cw * 4 <= tgt_cw * 5;
-    if !near_1x1_for_4k {
-        return None;
-    }
-    let max_mx = (src_cw - tgt_cw) / 2;
-    let max_my = (src_ch - tgt_ch) / 2;
-    let mx = stab_margin_cells.0.min(max_mx);
-    let my = stab_margin_cells.1.min(max_my);
-    let out_cw = tgt_cw + 2 * mx;
-    let out_ch = tgt_ch + 2 * my;
-    let off_cx = (src_cw - out_cw) / 2;
-    let off_cy = (src_ch - out_ch) / 2;
-    Some(PixelRect {
-        left: valid_area.left + off_cx * 2,
-        top: valid_area.top + off_cy * 2,
-        size: PixelSize::new(out_cw * 2, out_ch * 2),
-    })
 }
 
 /// Переводит нейтральный [`WarpGrid`] из `video-stabilization` в GPU-буфер [`VideoWarpGrid`].

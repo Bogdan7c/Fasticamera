@@ -17,7 +17,7 @@ use super::super::video_path::encoder::{EncoderSource, PendingEncoderFrame};
 use super::super::video_path::encoder_feed::{EncoderCopy, FeedDecision, FeedFrame};
 use super::super::video_path::step_budget::{StepLoop, run_within_budget};
 use super::super::video_path::step_ring::{ENCODER_LANES_PER_STEP, StepSlot};
-use super::video_steps::{ENCODER_IMAGE_WAIT_STAGE, SYNC_STAGE};
+use super::video_steps::SYNC_STAGE;
 use super::{CameraSession, LOG_TARGET, SubmissionSerial};
 
 impl CameraSession {
@@ -118,7 +118,7 @@ impl CameraSession {
         }
         for frame in &encoder_frames {
             submission = submission
-                .wait_binary_handle(frame.acquired.acquire_semaphore, ENCODER_IMAGE_WAIT_STAGE)
+                .wait_binary_handle(frame.acquired.acquire_semaphore, frame.acquire_wait_stage)
                 .signal_binary_handle(frame.acquired.render_finished_semaphore, SYNC_STAGE);
         }
         if wants_export {

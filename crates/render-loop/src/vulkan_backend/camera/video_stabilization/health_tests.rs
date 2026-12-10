@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicU64;
 use shell_contract::gravity::{GravitySlot, GravitySubscription, GravityVector};
 use shell_contract::motion::{AngularVelocity, GyroRequest, GyroSample, OrientationSubscription, SensorSourceError};
 
-use super::tests::{TrackedLease, meta_at};
+use super::tests::{TrackedLease, chain_spec_for, meta_at};
 use super::*;
 use crate::viewfinder::stabilizer_health::SensorUnavailableReason;
 use video_stabilization::HorizonLevelingCropPolicy;
@@ -82,7 +82,15 @@ fn core_with(
     config: VideoStabilizationAttachConfig,
     source: Option<Arc<dyn MotionSource>>,
 ) -> StabilizerCore<TrackedLease> {
-    StabilizerCore::<TrackedLease>::new(config, (64, 144), source, None, None, ActiveWarpGridSlot::default()).unwrap()
+    StabilizerCore::<TrackedLease>::new(
+        config,
+        chain_spec_for(&config),
+        source,
+        None,
+        None,
+        ActiveWarpGridSlot::default(),
+    )
+    .unwrap()
 }
 
 fn lease(seq: u64) -> TrackedLease {

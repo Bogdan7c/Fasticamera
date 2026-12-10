@@ -1,0 +1,241 @@
+//! Подставные данные для тестов отчёта и вердикта `video-budget`: запись с известными числами и худший случай.
+
+use std::time::Duration;
+
+use render_loop::config::LateLatchMode;
+use render_loop::path_timing::{DurationStats, EncoderSurfaceFacts, VideoPathTiming};
+use render_loop::viewfinder::{GpuWorkSuppression, SuppressibleGpuWork};
+
+use super::video_budget_measurement::{ActionRecord, RecordingMeasurement};
+use super::video_budget_report::ReportInput;
+use super::video_render_integrity::RenderRecordingIntegrity;
+use super::video_ui_smoke_clips::{ClipRecord, expectation_of};
+use super::video_ui_smoke_report::VideoUiStepRecord;
+use super::video_ui_smoke_test_support::ui_4k60_sdr;
+use crate::power_measurement::ThermalSnapshot;
+use crate::video_budget_config::{BudgetAction, VideoBudgetPlan};
+
+/// Сводка с заданными p95 и числом выборок; остальные перцентили выведены из p95.
+pub fn stats(samples: u64, p95_us: u64) -> DurationStats {
+    DurationStats {
+        samples,
+        mean: Duration::from_micros(p95_us * 6 / 10),
+        p50: Duration::from_micros(p95_us * 7 / 10),
+        p95: Duration::from_micros(p95_us),
+        p99: Duration::from_micros(p95_us * 12 / 10),
+        max: Duration::from_micros(p95_us * 2),
+        overflow_samples: 1,
+    }
+}
+
+/// Ролик плана `4K · 60 · SDR` (как после взведения пути в сценарии).
+pub fn clip_4k60() -> ClipRecord {
+    let ui = ui_4k60_sdr();
+    ClipRecord {
+        uri: "content://media/external/video/media/42".to_owned(),
+        expect: expectation_of("video_budget_record", &ui.live, &ui.pill, None),
+    }
+}
+
+/// Окно с известными числами: 3000 итераций и 3600 шагов за 60 с; GPU шага p95 6,5 мс, кадра экрана 2 мс.
+pub fn timing_60s() -> VideoPathTiming {
+    let mut timing = VideoPathTiming::default();
+    timing.window.number = 4;
+    timing.window.iterations = 3_000;
+    timing.video_step_cpu.steps_submitted = 3_600;
+    timing.video_step_gpu.step_total = stats(3_600, 6_500);
+    timing.display_frame_gpu.frame_total = stats(3_000, 2_000);
+    timing
+}
+
+/// Итог записи «чистой» минуты: потерь нет, подавления нет.
+pub fn clean_measurement() -> RecordingMeasurement {
+    let before = RenderRecordingIntegrity {
+        frames_composed: 500,
+        camera_lost_frames: 9,
+        encoder_busy_frames: 4,
+        ..RenderRecordingIntegrity::default()
+    };
+    let after = RenderRecordingIntegrity {
+        frames_composed: 500 + 3_600,
+        camera_lost_frames: 9,
+        encoder_busy_frames: 4,
+        ..RenderRecordingIntegrity::default()
+    };
+    RecordingMeasurement {
+        integrity_before: before,
+        integrity_after: after,
+        timing_at_stop: timing_60s(),
+        gpu_work_suppression_at_stop: GpuWorkSuppression::NONE,
+        suppression_confirmed: true,
+        late_latch: LateLatchMode::Disabled,
+        recorded_ms: 60_000,
+        window_ms: 60_000,
+        sensor_fps: Some(59.987),
+        stream_fps: Some(60),
+        actions: Vec::new(),
+        warnings: Vec::new(),
+    }
+}
+
+pub fn passed_steps() -> Vec<VideoUiStepRecord> {
+    vec![VideoUiStepRecord {
+        name: "video_budget_record",
+        passed: true,
+        duration_ms: 63_000,
+        detail: "запись 60000 мс по часам".to_owned(),
+    }]
+}
+
+/// Вход отчёта по чистой записи и плану `plan`.
+pub fn input_for(plan: VideoBudgetPlan, measurement: RecordingMeasurement) -> ReportInput {
+    ReportInput {
+        plan,
+        measurement: Some(measurement),
+        clip: Some(clip_4k60()),
+        steps: passed_steps(),
+        heat_start: None,
+        heat_end: None,
+        recorded_uris: vec![clip_4k60().uri],
+        still_uris: Vec::new(),
+        input_refusals: 0,
+        early_error: None,
+    }
+}
+
+/// Длинная кириллическая причина (худший случай свободного текста).
+pub fn long_text(label: &str) -> String {
+    format!("{label}: {}", "отказ драйвера при записи прохода ".repeat(40))
+}
+
+/// Окно, в котором заполнено ВСЁ: каждая сводка, каждый счётчик, поверхность кодера.
+pub fn full_timing() -> VideoPathTiming {
+    let mut timing = timing_60s();
+    let heavy = stats(3_600, 12_340);
+    timing.loop_cpu.iteration = heavy;
+    timing.loop_cpu.vsync_wait = heavy;
+    timing.loop_cpu.video_steps_before_vsync = heavy;
+    timing.loop_cpu.render_frame = heavy;
+    timing.loop_cpu.advance_stills = heavy;
+    timing.loop_cpu.publish = heavy;
+    timing.loop_cpu.idle_wait_without_display = heavy;
+    timing.loop_cpu.video_steps_without_display = heavy;
+    timing.loop_cpu.vsync_wait_timeouts = 123_456;
+    timing.display_frame_cpu.frames_started = 3_600;
+    timing.display_frame_cpu.frames_display_suppressed = 3_600;
+    timing.display_frame_cpu.video_steps_in_frame = heavy;
+    timing.display_frame_cpu.slot_fence_wait = heavy;
+    timing.display_frame_cpu.acquire_image = heavy;
+    timing.display_frame_cpu.latch_wait = heavy;
+    timing.display_frame_cpu.ui_plan = heavy;
+    timing.display_frame_cpu.record = heavy;
+    timing.display_frame_cpu.submit = heavy;
+    timing.display_frame_cpu.queue_present = heavy;
+    timing.display_frame_cpu.frame_total = heavy;
+    timing.video_step_cpu.step = heavy;
+    timing.video_step_cpu.queue_overflow_frames = 77;
+    timing.encoder.acquire_taken = heavy;
+    timing.encoder.acquire_no_free_image = heavy;
+    timing.encoder.queue_present = heavy;
+    timing.encoder.poll_still = heavy;
+    timing.encoder.arrival_to_submit = heavy;
+    timing.encoder.arrival_to_present = heavy;
+    timing.encoder.surface = Some(EncoderSurfaceFacts {
+        min_image_count: 3,
+        max_image_count: 0,
+        granted_image_count: 5,
+        image_count_request: render_loop::config::EncoderImageCount::AtLeast { count: 5 },
+        supports_color_attachment: true,
+        supports_storage: true,
+        supports_transfer_dst: true,
+        supports_sampled: true,
+        supported_usage_bits: 0x1FF,
+        direct_write: render_loop::path_timing::EncoderDirectWriteFacts::Available,
+    });
+    // Маршруты: прямые шаги и все причины пути через цепочку (худший случай по размеру строки результата).
+    timing.encoder_routes.direct = 999_999;
+    timing.encoder_routes.through_chain = [999_999; render_loop::path_timing::ThroughChainReason::COUNT];
+    timing.switches.encoder_write = render_loop::config::EncoderWritePolicy::CopyWithStorageUsage;
+    timing.video_step_gpu.denoise_align = heavy;
+    timing.video_step_gpu.isp_warp = heavy;
+    timing.video_step_gpu.encoder_compose = heavy;
+    timing.display_frame_gpu.compose = heavy;
+    timing.display_frame_gpu.ui = heavy;
+    timing.distributions.steps_per_wake_thread_loop = [999_999; 5];
+    timing.distributions.steps_per_wake_in_display_frame = [999_999; 5];
+    timing.distributions.queued_frames_at_wake = [999_999; 4];
+    timing.distributions.frame_wait_at_step_start = heavy;
+    timing.switches.initial_gpu_work_suppression = GpuWorkSuppression::NONE
+        .suppressing(SuppressibleGpuWork::ColorScopes)
+        .suppressing(SuppressibleGpuWork::UiOverlayDrawing)
+        .suppressing(SuppressibleGpuWork::ViewfinderDenoise)
+        .suppressing(SuppressibleGpuWork::ScreenPresentation);
+    timing
+}
+
+/// Худший случай записи: все счётчики потерь ненулевые и огромные, все действия, длинные тексты.
+pub fn worst_measurement() -> RecordingMeasurement {
+    let huge = |scale: u64| RenderRecordingIntegrity {
+        frames_composed: 1_000_000_000 * scale,
+        camera_lost_frames: 999_999_999 * scale,
+        encoder_busy_frames: 999_999_999 * scale,
+        encoder_busy_duplicate_frames: 999_999_999 * scale,
+        encoder_error_frames: 999_999_999 * scale,
+        render_not_live_frames: 999_999_999 * scale,
+        stop_tail_timeouts: 999_999_999 * scale,
+        steps_waited_for_encoder_image: 999_999_999 * scale,
+        source_unavailable_frames: 999_999_999 * scale,
+        before_start_frames: 999_999_999 * scale,
+        lookahead_frames_discarded: 999_999_999 * scale,
+        video_clock_failures: 999_999_999 * scale,
+        step_submit_failures: 999_999_999 * scale,
+        step_rings_leaked: 999_999_999 * scale,
+        front_duplicate_collided: 999_999_999 * scale,
+        front_duplicate_unwritten: 999_999_999 * scale,
+        hidden_frame_fillers: 999_999_999 * scale,
+        hidden_frames_unfilled: 999_999_999 * scale,
+        encoders_lost: 999_999_999 * scale,
+        ..RenderRecordingIntegrity::default()
+    };
+    let actions = [
+        BudgetAction::PauseResume,
+        BudgetAction::Still,
+        BudgetAction::Zoom,
+        BudgetAction::FlipFront,
+    ]
+    .into_iter()
+    .map(|action| ActionRecord {
+        action,
+        started_at_ms: 599_999,
+        took_ms: 599_999,
+        detail: long_text("действие"),
+    })
+    .collect();
+    RecordingMeasurement {
+        integrity_before: huge(1),
+        integrity_after: huge(3),
+        timing_at_stop: full_timing(),
+        gpu_work_suppression_at_stop: GpuWorkSuppression::NONE
+            .suppressing(SuppressibleGpuWork::ColorScopes)
+            .suppressing(SuppressibleGpuWork::UiOverlayDrawing)
+            .suppressing(SuppressibleGpuWork::ViewfinderDenoise)
+            .suppressing(SuppressibleGpuWork::ScreenPresentation),
+        suppression_confirmed: false,
+        late_latch: LateLatchMode::BeforeCameraPoll,
+        recorded_ms: 600_000,
+        window_ms: 599_999,
+        sensor_fps: Some(59.987),
+        stream_fps: Some(60),
+        actions,
+        warnings: vec![long_text("предупреждение"), long_text("ещё одно")],
+    }
+}
+
+/// Тепло с длинной причиной ошибки (худший случай).
+pub fn worst_heat() -> ThermalSnapshot {
+    ThermalSnapshot {
+        status: None,
+        headroom: Some(0.987_654),
+        error: Some(long_text("тепло")),
+    }
+}

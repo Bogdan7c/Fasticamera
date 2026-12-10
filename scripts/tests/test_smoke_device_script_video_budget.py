@@ -1,0 +1,159 @@
+"""Сквозные тесты ``device-smoke.sh`` для ``video-budget`` и параметров A/B видеопути (фейковый adb, телефон не нужен).
+
+Прогон «успешный» не требует файла на телефоне: результат подсовывается проваленный без отчёта (быстрый выход), а
+проверяется то, что ушло на «телефон» (`am start` с нужными ``-e``) и что напечатал скрипт (таймаут).
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPTS_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(SCRIPTS_DIR))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_smoke_device_script import FAKE_ADB, FIXTURES, SERIAL, result_line  # noqa: E402
+
+QUICK_FAIL = {"scenario": "video-budget", "status": "failed", "error": "нет отчёта: прогон прерван тестом"}
+
+
+class VideoBudgetScriptTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        work = Path(temp_dir.name)
+        (work / "bin").mkdir()
+        fake_adb = work / "bin" / "adb"
+        fake_adb.write_text(FAKE_ADB, encoding="utf-8")
+        fake_adb.chmod(0o755)
+        self.fake_bin = work / "bin"
+        self.adb_log = work / "adb.log"
+        self.adb_log.write_text("", encoding="utf-8")
+        self.apk = work / "app.apk"
+        self.apk.write_bytes(b"")
+        self.logcat = work / "logcat.txt"
+        self.dump = work / "dump.xml"
+        self.dump.write_text((FIXTURES / "dialog_aosp.xml").read_text(encoding="utf-8"), encoding="utf-8")
+
+    def run_script(self, *arguments: str, scenario_result: dict | None = None) -> subprocess.CompletedProcess[str]:
+        self.logcat.write_text(result_line(scenario_result or QUICK_FAIL), encoding="utf-8")
+        environment = dict(os.environ)
+        environment.update(
+            PATH=f"{self.fake_bin}{os.pathsep}{environment['PATH']}",
+            ANDROID_SERIAL=SERIAL,
+            FASTICAMERA_APK_PATH=str(self.apk),
+            FAKE_ADB_LOG=str(self.adb_log),
+            FAKE_LOGCAT_FILE=str(self.logcat),
+            FAKE_DUMP_FILE=str(self.dump),
+            FAKE_FAILING_PM_COMMAND="",
+        )
+        return subprocess.run(
+            ["bash", str(SCRIPTS_DIR / "device-smoke.sh"), "--no-build", "--variant", "release", *arguments],
+            capture_output=True,
+            text=True,
+            env=environment,
+            timeout=60,
+        )
+
+    def start_call(self) -> str:
+        calls = self.adb_log.read_text(encoding="utf-8").splitlines()
+        return next(call for call in calls if " am start" in call or "am start" in call)
+
+    def assert_refused_before_the_phone(self, completed: subprocess.CompletedProcess[str]) -> None:
+        self.assertEqual(completed.returncode, 64, completed.stderr)
+        self.assertEqual(self.adb_log.read_text(encoding="utf-8"), "", "adb не должен вызываться")
+
+    # ---- план ----
+
+    def test_the_plan_goes_to_the_phone_in_single_quotes_and_the_timeout_is_its_duration_plus_the_margin(self) -> None:
+        plan = '{"duration_ms":30000,"stabilization":"off"}'
+
+        completed = self.run_script("--video-budget-plan", plan, "video-budget")
+
+        self.assertIn(f"-e video_budget_plan '{plan}'", self.start_call())
+        self.assertIn("до 120 с", completed.stdout + completed.stderr, "30 с записи + 90 с запаса")
+
+    def test_without_a_plan_the_timeout_follows_the_default_minute(self) -> None:
+        completed = self.run_script("video-budget")
+
+        self.assertIn("до 150 с", completed.stdout + completed.stderr, "60 с записи по умолчанию + 90 с запаса")
+        self.assertNotIn("video_budget_plan", self.start_call())
+
+    def test_an_explicit_timeout_wins_over_the_plan(self) -> None:
+        completed = self.run_script("--timeout", "999", "--video-budget-plan", '{"duration_ms":30000}', "video-budget")
+
+        self.assertIn("до 999 с", completed.stdout + completed.stderr)
+
+    def test_a_duration_that_is_not_a_whole_second_rounds_up(self) -> None:
+        completed = self.run_script("--video-budget-plan", '{"duration_ms":2500}', "video-budget")
+
+        self.assertIn("до 93 с", completed.stdout + completed.stderr, "ceil(2,5) = 3 с + 90 с")
+
+    def test_bad_plans_and_wrong_scenarios_are_refused_before_touching_the_phone(self) -> None:
+        cases = {
+            "одинарная кавычка": (("--video-budget-plan", '{"a":"it\'s"}', "video-budget"),),
+            "не JSON": (("--video-budget-plan", "{oops", "video-budget"),),
+            "не объект": (("--video-budget-plan", "[1,2]", "video-budget"),),
+            "длительность строкой": (("--video-budget-plan", '{"duration_ms":"60000"}', "video-budget"),),
+            "длительность отрицательная": (("--video-budget-plan", '{"duration_ms":-5}', "video-budget"),),
+            "чужой сценарий": (("--video-budget-plan", '{"duration_ms":30000}', "video"),),
+        }
+        for label, (arguments,) in cases.items():
+            with self.subTest(label):
+                self.adb_log.write_text("", encoding="utf-8")
+                self.assert_refused_before_the_phone(self.run_script(*arguments))
+
+    def test_keep_captures_is_allowed_for_video_budget_and_still_refused_for_others(self) -> None:
+        allowed = self.run_script("--keep-captures", "video-budget")
+        self.assertNotEqual(allowed.returncode, 64, allowed.stderr)
+
+        self.adb_log.write_text("", encoding="utf-8")
+        self.assert_refused_before_the_phone(self.run_script("--keep-captures", "lifecycle"))
+
+    # ---- A/B видеопути ----
+
+    def test_video_path_ab_and_late_latch_reach_the_phone(self) -> None:
+        ab = '{"encoder_image_wait":"no_wait","step_budget":"unlimited"}'
+
+        self.run_script(
+            "--video-path-ab", ab, "--late-latch", "before_camera_poll", "video-budget"
+        )
+
+        start = self.start_call()
+        self.assertIn(f"-e video_path_ab '{ab}'", start)
+        self.assertIn("-e late_latch before_camera_poll", start)
+
+    def test_without_the_flags_no_extras_are_sent(self) -> None:
+        self.run_script("video-budget")
+
+        start = self.start_call()
+        for extra in ("video_path_ab", "late_latch"):
+            self.assertNotIn(extra, start)
+
+    def test_ab_flags_are_checked_up_front(self) -> None:
+        cases = {
+            "кавычка в video-path-ab": ("--video-path-ab", '{"a":"it\'s"}', "video-budget"),
+            "video-path-ab для не видео": ("--video-path-ab", '{"step_budget":"unlimited"}', "lifecycle"),
+            "late-latch не из набора": ("--late-latch", "always", "video-budget"),
+            "late-latch для hello": ("--late-latch", "disabled", "hello"),
+        }
+        for label, arguments in cases.items():
+            with self.subTest(label):
+                self.adb_log.write_text("", encoding="utf-8")
+                self.assert_refused_before_the_phone(self.run_script(*arguments))
+
+    def test_the_help_header_describes_every_new_flag(self) -> None:
+        completed = subprocess.run(
+            ["bash", str(SCRIPTS_DIR / "device-smoke.sh"), "--help"], capture_output=True, text=True, timeout=30
+        )
+
+        for flag in ("--video-budget-plan", "--video-path-ab", "--late-latch", "VIDEO_BUDGET_ROW"):
+            self.assertIn(flag, completed.stderr, flag)
+
+
+if __name__ == "__main__":
+    unittest.main()

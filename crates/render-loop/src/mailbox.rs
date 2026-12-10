@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use shell_contract::surface::{NativeSurface, SurfaceGeneration, SurfaceReleaseRequest, SurfaceSize};
 
+use crate::path_timing::TimingCommand;
 use crate::still::StillCommand;
 use crate::thread::{AdpfCommand, PresentTargetCommand};
 use crate::ui_overlay::UiOverlayCommand;
@@ -57,6 +58,9 @@ pub enum InboxEvent {
     Still(Box<StillCommand>),
     /// Команда измерительной пробы видео 06a: подключить или отсоединить `Surface` кодера.
     VideoProbe(VideoProbeCommand),
+    /// Команда измерителю видеопути (сессия video 11a): начать новое окно замера. Не схлопывается: каждое окно
+    /// получает свой номер.
+    Timing(TimingCommand),
 }
 
 /// Событие с моментом постановки в ящик: по нему считается задержка освобождения surface,
@@ -187,6 +191,11 @@ impl RenderInbox {
     /// Передаёт команду видеопробы 06a; итог — `RenderStatus::video_probe_commands`.
     pub fn video_probe_command(&self, command: VideoProbeCommand) -> InboxDelivery {
         self.push(InboxEvent::VideoProbe(command))
+    }
+
+    /// Передаёт команду измерителю видеопути (начало окна замера); номер окна — `RenderStatus::video_path_timing`.
+    pub fn timing_command(&self, command: TimingCommand) -> InboxDelivery {
+        self.push(InboxEvent::Timing(command))
     }
 
     /// Просит поток завершиться (после обработки уже лежащих событий).
@@ -375,6 +384,7 @@ mod tests {
                 InboxEvent::UiOverlay(_) => "ui_overlay",
                 InboxEvent::Still(_) => "still",
                 InboxEvent::VideoProbe(_) => "video_probe",
+                InboxEvent::Timing(_) => "timing",
             })
             .collect();
         assert_eq!(kinds, ["created", "changed", "destroyed"]);

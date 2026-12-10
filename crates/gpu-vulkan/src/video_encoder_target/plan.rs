@@ -3,6 +3,7 @@
 use ash::vk;
 
 use super::VideoEncoderError;
+use super::direct_write::{DirectWriteInputs, DirectWriteSupport, judge_direct_write};
 use crate::compositor::LogicalRect;
 use crate::swapchain::SurfaceSupport;
 use crate::test_pattern::SurfaceTransform;
@@ -20,6 +21,42 @@ pub enum VideoEncoderColorMode {
     EightBitSdr,
 }
 
+/// Сколько картинок просить у поверхности кодера (`minImageCount` swapchain). Выданное число всегда не меньше
+/// `minImageCount` поверхности и не больше её `maxImageCount` (если тот не ноль); итог виден в
+/// [`VideoEncoderInfo::image_count`](super::VideoEncoderInfo).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoEncoderImageCountRequest {
+    /// Не меньше `count` картинок (даже если минимум поверхности меньше). Умолчание — `AtLeast(5)`: прежнее
+    /// поведение, поглощает всплески I-кадров и хвостовые пики ISP без `EncoderBusy`.
+    AtLeast { count: u32 },
+    /// Минимум поверхности плюс `extra` картинок запаса (`extra = 0` — ровно минимум поверхности).
+    SurfaceMinimumPlus { extra: u32 },
+}
+
+impl VideoEncoderImageCountRequest {
+    /// Прежнее поведение: `max(minImageCount, 5)`.
+    pub const DEFAULT: Self = Self::AtLeast { count: 5 };
+
+    /// Число картинок для поверхности с такими границами (`max_image_count == 0` — без верхней границы).
+    pub fn resolve(self, min_image_count: u32, max_image_count: u32) -> u32 {
+        let wanted = match self {
+            Self::AtLeast { count } => min_image_count.max(count),
+            Self::SurfaceMinimumPlus { extra } => min_image_count.saturating_add(extra),
+        };
+        if max_image_count == 0 {
+            wanted
+        } else {
+            wanted.min(max_image_count)
+        }
+    }
+}
+
+impl Default for VideoEncoderImageCountRequest {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// Итог выбора параметров swapchain кодера.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoEncoderSwapchainPlan {
@@ -29,6 +66,9 @@ pub struct VideoEncoderSwapchainPlan {
     pub transform: vk::SurfaceTransformFlagsKHR,
     pub composite_alpha: vk::CompositeAlphaFlagsKHR,
     pub usage: vk::ImageUsageFlags,
+    /// Можно ли писать в картинки swapchain из compute. `STORAGE` входит в `usage` ровно при
+    /// [`DirectWriteSupport::Available`]: swapchain без прямой записи побитово прежний.
+    pub direct_write: DirectWriteSupport,
 }
 
 const TEN_BIT_FORMATS: [vk::Format; 2] = [
@@ -52,6 +92,37 @@ pub fn plan_video_encoder_swapchain(
     extent: vk::Extent2D,
     mode: VideoEncoderColorMode,
 ) -> Result<VideoEncoderSwapchainPlan, VideoEncoderError> {
+    plan_video_encoder_swapchain_with(support, formats, extent, mode, VideoEncoderImageCountRequest::DEFAULT)
+}
+
+/// То же с явным запросом числа картинок ([`VideoEncoderImageCountRequest`]).
+pub fn plan_video_encoder_swapchain_with(
+    support: &SurfaceSupport,
+    formats: &[vk::SurfaceFormatKHR],
+    extent: vk::Extent2D,
+    mode: VideoEncoderColorMode,
+    image_count_request: VideoEncoderImageCountRequest,
+) -> Result<VideoEncoderSwapchainPlan, VideoEncoderError> {
+    plan_video_encoder_swapchain_for_direct_write(
+        support,
+        formats,
+        extent,
+        mode,
+        image_count_request,
+        &DirectWriteInputs::NOT_REQUESTED,
+    )
+}
+
+/// То же с решением о прямой записи compute в картинки swapchain ([`DirectWriteInputs`]): `STORAGE` просится у
+/// поверхности только когда её, выбранный формат и устройство это позволяют (иначе usage прежний).
+pub fn plan_video_encoder_swapchain_for_direct_write(
+    support: &SurfaceSupport,
+    formats: &[vk::SurfaceFormatKHR],
+    extent: vk::Extent2D,
+    mode: VideoEncoderColorMode,
+    image_count_request: VideoEncoderImageCountRequest,
+    direct_write: &DirectWriteInputs<'_>,
+) -> Result<VideoEncoderSwapchainPlan, VideoEncoderError> {
     if extent.width == 0 || extent.height == 0 {
         return Err(VideoEncoderError::ZeroExtent);
     }
@@ -74,13 +145,16 @@ pub fn plan_video_encoder_swapchain(
             supported: support.supported_composite_alpha,
         })?;
 
-    // Не меньше 5 картинок в swapchain кодера: поглощает всплески I-кадров и хвостовые пики ISP
-    // без блокировки конвейера видоискателя (`EncoderBusy`).
-    let wanted = support.min_image_count.max(5);
-    let image_count = if support.max_image_count == 0 {
-        wanted
+    // Умолчание — не меньше 5 картинок: поглощает всплески I-кадров и хвостовые пики ISP без блокировки
+    // конвейера видоискателя (`EncoderBusy`). Запрос настраивается для A/B-замеров (см. `VideoEncoderImageCountRequest`).
+    let image_count = image_count_request.resolve(support.min_image_count, support.max_image_count);
+
+    // Прямая запись — решение по формату, который выбрала поверхность (запасной `B8G8R8A8` её не допускает).
+    let direct_write_support = judge_direct_write(direct_write, support.supported_usage, surface_format.format);
+    let usage = if direct_write_support.is_available() {
+        vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::STORAGE
     } else {
-        wanted.min(support.max_image_count)
+        vk::ImageUsageFlags::COLOR_ATTACHMENT
     };
 
     Ok(VideoEncoderSwapchainPlan {
@@ -89,7 +163,8 @@ pub fn plan_video_encoder_swapchain(
         extent,
         transform: support.current_transform,
         composite_alpha,
-        usage: vk::ImageUsageFlags::COLOR_ATTACHMENT,
+        usage,
+        direct_write: direct_write_support,
     })
 }
 

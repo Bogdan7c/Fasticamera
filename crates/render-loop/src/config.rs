@@ -22,6 +22,7 @@ mod still;
 mod tone;
 mod ui_overlay;
 mod unchanged_frame;
+mod video_path_ab;
 mod video_steps;
 mod viewfinder;
 mod white_balance;
@@ -44,6 +45,10 @@ pub use tone::{ToneBaseChoice, ToneConfigError, ViewfinderToneConfig};
 pub use ui_overlay::{UiOverlayConfig, UiOverlayConfigError};
 pub use unchanged_frame::{
     MAX_CONSECUTIVE_SKIPS_LIMIT, UnchangedFrameConfig, UnchangedFrameConfigError, UnchangedFramePolicy,
+};
+pub use video_path_ab::{
+    EncoderImageCount, EncoderImageWait, EncoderPresentTiming, EncoderWritePolicy, MAX_ENCODER_IMAGE_REQUEST,
+    StepBudgetPolicy, VideoPathAbConfig, VideoPathAbConfigError,
 };
 pub use video_steps::{MAX_VIDEO_STEP_INTERVAL_WITHOUT_DISPLAY_MS, VideoStepsConfig, VideoStepsConfigError};
 pub use viewfinder::{
@@ -122,6 +127,9 @@ pub enum ConfigError {
     /// Ошибка в секции шагов видео без показа.
     #[error(transparent)]
     VideoSteps(#[from] VideoStepsConfigError),
+    /// Ошибка в секции переключателей A/B видеопути.
+    #[error(transparent)]
+    VideoPathAb(#[from] VideoPathAbConfigError),
     /// Предел таблицы вида задан не в модели вида и расходится с ней.
     #[error(transparent)]
     LookLutLimit(#[from] LookLutLimitConflict),
@@ -232,6 +240,9 @@ pub struct RenderLoopConfig {
     /// Шаги взведённого видеопути, пока показа нет (пауза Activity при живой surface): срок пробуждения потока.
     /// JSON без ключа — умолчания секции.
     pub video_steps: VideoStepsConfig,
+    /// Переключатели A/B видеопути (сессия video 11a): ожидание картинки кодера, момент её показа, предел шагов,
+    /// число картинок кодера, начальное подавление работ GPU. JSON без ключа — продуктовые умолчания.
+    pub video_path_ab: VideoPathAbConfig,
 }
 
 impl Default for RenderLoopConfig {
@@ -260,6 +271,7 @@ impl Default for RenderLoopConfig {
             unchanged_frame: UnchangedFrameConfig::default(),
             still: StillDevelopConfig::default(),
             video_steps: VideoStepsConfig::default(),
+            video_path_ab: VideoPathAbConfig::default(),
         }
     }
 }
@@ -323,6 +335,7 @@ impl RenderLoopConfig {
         self.unchanged_frame.validate()?;
         self.still.validate()?;
         self.video_steps.validate()?;
+        self.video_path_ab.validate()?;
         // Предел таблицы вида один на видоискатель, стенд и снимок (модель вида), а не три независимых числа.
         look_lut::validate_single_source(&self.viewfinder, &self.still)?;
         Ok(())

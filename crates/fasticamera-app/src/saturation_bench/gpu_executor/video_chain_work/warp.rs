@@ -6,6 +6,7 @@ use ash::vk;
 use camera_contract::capture_result::SensorTimestamp;
 use camera_contract::geometry::{PixelRect, PixelSize, SensorOrientation};
 use camera_contract::ids::LensFacing;
+use camera_contract::viewfinder_crop::{CropAspect, ViewfinderCrop, ZoomFactor};
 use camera_motion::{
     BufferPoint, CameraGeometry, CameraGeometrySpec, ClockOffset, FrameTiming, FrameTimingParts, GyroAxes,
     OpticalStabilization,
@@ -13,8 +14,8 @@ use camera_motion::{
 use isp_vulkan::video::VideoWarpGrid;
 use video_contract::DynamicFramingCenter;
 use video_stabilization::{
-    FrameRollingShutterLut, GridDimensions, RadialDistortion, UnitQuat, WarpBuildParams, build_warp_grid,
-    full_360_lock_base_crop,
+    FrameRollingShutterLut, GridDimensions, ModeCropConfig, RadialDistortion, StabilizerConfigSpec, UnitQuat,
+    WarpBuildParams, WarpGrid, build_warp_grid, full_360_lock_base_crop,
 };
 
 use crate::saturation_bench::catalog::VideoChainBenchWarp;
@@ -32,6 +33,12 @@ pub(super) fn build_bench_warp_grid(
 ) -> Result<Option<VideoWarpGrid>, String> {
     if matches!(warp, VideoChainBenchWarp::Off) {
         return Ok(None);
+    }
+    if matches!(
+        warp,
+        VideoChainBenchWarp::ProductOff | VideoChainBenchWarp::LegacyProductOff
+    ) {
+        return Ok(Some(product_off_grid(frame_size, target_extent)?));
     }
 
     let valid_area = PixelRect {
@@ -52,11 +59,43 @@ pub(super) fn build_bench_warp_grid(
     .map_err(|e| e.to_string())?;
 
     let (readout_skew, roll_deg, pitch_deg, crop_scale) = match warp {
-        VideoChainBenchWarp::Off => unreachable!("checked above"),
+        VideoChainBenchWarp::Off | VideoChainBenchWarp::ProductOff | VideoChainBenchWarp::LegacyProductOff => {
+            unreachable!("checked above")
+        }
         VideoChainBenchWarp::Action => (Duration::from_millis(8), 2.5_f64, 1.2_f64, 1.12),
         VideoChainBenchWarp::Horizon4kLeveling => (Duration::from_millis(8), 25.0_f64, 0.0_f64, 1.32),
         VideoChainBenchWarp::Horizon1080p360Lock => {
             let lock_scale = full_360_lock_base_crop(frame_size, output_extent, 1.05, 8.0).max(1.0);
+            (Duration::from_millis(8), 35.0_f64, 0.0_f64, lock_scale)
+        }
+        // Продуктовые строки (`11a`): кропы и запасы режимов — умолчания стабилизатора, окно того же размера, что у продукта.
+        VideoChainBenchWarp::ProductStandard => (
+            Duration::from_millis(8),
+            0.8_f64,
+            0.6_f64,
+            ModeCropConfig::default().standard,
+        ),
+        VideoChainBenchWarp::ProductAction => (
+            Duration::from_millis(8),
+            2.5_f64,
+            1.2_f64,
+            ModeCropConfig::default().action,
+        ),
+        VideoChainBenchWarp::ProductHorizon4kLeveling => (
+            Duration::from_millis(8),
+            25.0_f64,
+            0.0_f64,
+            ModeCropConfig::default().horizon_4k_leveling,
+        ),
+        VideoChainBenchWarp::ProductHorizon360Lock => {
+            let defaults = StabilizerConfigSpec::default();
+            let lock_scale = full_360_lock_base_crop(
+                frame_size,
+                output_extent,
+                defaults.crops.horizon_360_extra_margin,
+                defaults.safety_margin_px,
+            )
+            .max(1.0);
             (Duration::from_millis(8), 35.0_f64, 0.0_f64, lock_scale)
         }
     };
@@ -101,4 +140,24 @@ pub(super) fn build_bench_warp_grid(
     )
     .map_err(|e| e.to_string())?;
     Ok(Some(gpu_grid))
+}
+
+/// Сетка продуктового режима без стабилизации: окно 1.0× (вписанный 16:9) без сдвига, как строит продукт при `Off`.
+fn product_off_grid(frame_size: PixelSize, target_extent: vk::Extent2D) -> Result<VideoWarpGrid, String> {
+    let valid_area = PixelRect {
+        left: 0,
+        top: 0,
+        size: frame_size,
+    };
+    let window = ViewfinderCrop::centered(CropAspect::SIXTEEN_BY_NINE, ZoomFactor::NONE)
+        .resolve(valid_area)
+        .map_err(|e| e.to_string())?;
+    let grid = WarpGrid::from_crop_rect(
+        BENCH_GRID,
+        valid_area,
+        window,
+        PixelSize::new(target_extent.width, target_extent.height),
+        RadialDistortion::None,
+    );
+    VideoWarpGrid::new(grid.cols() as u32, grid.rows() as u32, grid.sensor_uv().to_vec()).map_err(|e| e.to_string())
 }

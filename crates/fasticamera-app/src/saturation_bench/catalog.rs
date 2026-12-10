@@ -48,6 +48,7 @@ mod v4_tuning;
 mod video_4k60_combo;
 mod video_chain_16b;
 mod video_lut_parity;
+mod video_product_areas;
 mod video_stab_07;
 
 /// Какой прибор считает работа `scopes_*`.
@@ -261,11 +262,13 @@ pub enum WorkloadGroup {
     VideoLutParity,
     /// Цена и детерминизм GPU-варпа стабилизации `WarpGrid` внутри `VideoFastIsp` (сессия `07`).
     VideoStab07,
+    /// Цена продуктовых областей обработки видео: ровно те поля, что строит поток рендера по режиму (`11a`, `P1`).
+    VideoProductAreas,
 }
 
 impl WorkloadGroup {
     /// Все группы.
-    pub const ALL: [WorkloadGroup; 39] = [
+    pub const ALL: [WorkloadGroup; 40] = [
         Self::Baseline,
         Self::UiAblation,
         Self::IspAblation,
@@ -305,6 +308,7 @@ impl WorkloadGroup {
         Self::VideoChain16b,
         Self::VideoLutParity,
         Self::VideoStab07,
+        Self::VideoProductAreas,
     ];
 
     /// Имя группы в конфиге и флаге.
@@ -349,6 +353,7 @@ impl WorkloadGroup {
             Self::VideoChain16b => "video_chain_16b",
             Self::VideoLutParity => "video_lut_parity",
             Self::VideoStab07 => "video_stab_07",
+            Self::VideoProductAreas => "video_product_areas",
         }
     }
 
@@ -380,7 +385,8 @@ impl WorkloadGroup {
             | Self::DenoiseVideoModes
             | Self::VideoChain16b
             | Self::VideoLutParity
-            | Self::VideoStab07 => true,
+            | Self::VideoStab07
+            | Self::VideoProductAreas => true,
             Self::Baseline
             | Self::UiAblation
             | Self::IspAblation
@@ -492,6 +498,18 @@ pub enum VideoChainBenchWarp {
     Horizon4kLeveling,
     /// `1080p60 360° Horizon Lock` (сильный крен 35° на полном поле `4:3`).
     Horizon1080p360Lock,
+    /// «До» пакета `P1` сессии `11a`: режим без стабилизации с прежним запасом `64×72` ячеек поверх окна 1.0×.
+    LegacyProductOff,
+    /// Продуктовая область без стабилизации: окно 1.0× по сетке цифрового зума, поле — окно с каймой (`11a`).
+    ProductOff,
+    /// Продуктовая область `Standard`: окно кропа `1.08×`, поле режима (`11a`).
+    ProductStandard,
+    /// Продуктовая область `Action`: окно кропа `1.18×`, поле режима (`11a`).
+    ProductAction,
+    /// Продуктовая область `Horizon Leveling` в 4K (кроп `1.32×`, крен 25°, поле — весь сенсор) (`11a`).
+    ProductHorizon4kLeveling,
+    /// Продуктовая область `360° Horizon Lock` в 1080p/720p (крен 35°, поле — квадрат по короткой стороне) (`11a`).
+    ProductHorizon360Lock,
 }
 
 /// Целевая сетка выхода видео-конвейера `16b`.
@@ -500,6 +518,7 @@ pub enum VideoChainBenchWarp {
 pub enum VideoChainBenchGrid {
     Uhd4k,
     Fhd1080p,
+    Hd720p,
 }
 
 /// Конфигурация шумодава для работы `video_chain_16b`.
@@ -662,7 +681,7 @@ const fn without(stage: AblatedStage) -> WorkloadKind {
 /// Все работы стенда в порядке прогона по умолчанию.
 /// Таблицы групп в порядке каталога. Строки каждой группы лежат в своём модуле (`catalog/<группа>.rs`): каталог
 /// растёт с каждым опытом, а один файл на все группы перерос предел размера модуля.
-const GROUP_TABLES: [&[CatalogEntry]; 38] = [
+const GROUP_TABLES: [&[CatalogEntry]; 39] = [
     baseline::ENTRIES,
     ui_ablation::ENTRIES,
     isp_ablation::ENTRIES,
@@ -701,6 +720,7 @@ const GROUP_TABLES: [&[CatalogEntry]; 38] = [
     video_chain_16b::ENTRIES,
     video_lut_parity::ENTRIES,
     video_stab_07::ENTRIES,
+    video_product_areas::ENTRIES,
 ];
 
 /// Все работы каталога в порядке каталога (группа за группой).

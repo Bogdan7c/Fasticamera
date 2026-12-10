@@ -50,6 +50,21 @@ pub(super) struct ViewfinderCell {
     last_handed: Option<FrameSequence>,
     /// Переполнения политики `EveryFrame`, ещё не прочитанные рендером (он считает их потерями видео).
     every_frame_overflow_unread: u64,
+    /// Сколько кадров `EveryFrame` вытеснено переполнением с прошлого чтения: ровно кадры, без прибавки потерь камеры
+    /// (в отличие от `every_frame_overflow_unread`). Нужно измерителю видеопути отдельной цифрой.
+    every_frame_overflowed_frames_unread: u64,
+}
+
+/// Состояние очереди видоискателя на входе в пробуждение рендера (см. [`ViewfinderCell::take_queue_state`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ViewfinderQueueState {
+    /// Сколько кадров лежит в очереди сейчас.
+    pub queued_frames: usize,
+    /// Переполнения `EveryFrame` с прошлого чтения вместе с потерями камеры перед выброшенными кадрами:
+    /// столько кадров рендер записывает в потери камеры видеозаписи (то же число, что даёт `take_overflow_count`).
+    pub overflow_as_camera_loss: u64,
+    /// Сколько кадров вытеснено переполнением с прошлого чтения (только кадры, без потерь камеры).
+    pub overflowed_frames: u64,
 }
 
 impl ViewfinderCell {
@@ -61,6 +76,17 @@ impl ViewfinderCell {
             primed: false,
             last_handed: None,
             every_frame_overflow_unread: 0,
+            every_frame_overflowed_frames_unread: 0,
+        }
+    }
+
+    /// Забирает число переполнений `EveryFrame` с прошлого чтения и тут же сообщает глубину очереди: рендер на каждом
+    /// пробуждении читает и то и другое, одним обращением к ячейке.
+    pub(super) fn take_queue_state(&mut self) -> ViewfinderQueueState {
+        ViewfinderQueueState {
+            queued_frames: self.queue.len(),
+            overflow_as_camera_loss: std::mem::take(&mut self.every_frame_overflow_unread),
+            overflowed_frames: std::mem::take(&mut self.every_frame_overflowed_frames_unread),
         }
     }
 
@@ -217,6 +243,7 @@ impl ViewfinderCell {
                 // потеряла N»: рендер читает потери только у кадров, которые обработал. Без прибавки эти N кадров
                 // не попали бы ни в чей счёт — дыра в файле осталась бы необъяснённой.
                 self.every_frame_overflow_unread += 1 + oldest.camera_loss_before().lost_frames();
+                self.every_frame_overflowed_frames_unread += 1;
             }
             // Только отладка (14c): момент каждого выброса сверяется по логу с работой снимка и т. п.
             tracing::debug!(

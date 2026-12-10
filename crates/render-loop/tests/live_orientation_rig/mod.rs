@@ -1,0 +1,187 @@
+//! Общий стенд тестов видеопути поверх настоящего `VulkanDisplayBackend` (RADV): бэкенд с присоединённой surface, поток
+//! камеры и гироскоп с нулевыми отсчётами (`Bench`). Используют `vulkan_video_live_orientation` и
+//! `vulkan_video_stabilization_mode`; сам включающий тест объявляет соседние стенды (`denoise_rig`, `lens_flip_rig`...).
+
+#![allow(
+    dead_code,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "общий стенд интеграционных тестов видеопути: падение сигнализирует о провале"
+)]
+
+use std::sync::Arc;
+
+use camera_contract::geometry::{PixelSize, SensorOrientation};
+use raw_frame_stream::{RawFrameStream, RawFrameStreamConfig, StreamEpoch};
+use render_loop::backend::DisplayBackend;
+use render_loop::viewfinder::{
+    EncoderAttachRequest, RecordBoundary, StabilizationMarginCells, StabilizationRequest, VideoArmSpec, VideoPathPhase,
+    VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand, VideoProbeCommandOutcome, VideoProbeSinkDiagnostics,
+    VideoStabilizationAttachConfig,
+};
+use render_loop::vulkan_backend::VulkanDisplayBackend;
+use video_contract::{HorizonBehavior, StabilizationMode, VideoFps};
+use video_stabilization::{HorizonLevelingCropPolicy, OisCompensationMode, VideoOrientationHint};
+
+use crate::denoise_rig;
+use crate::lens_flip_rig::{
+    BACK_SIZE, BullseyeImporter, DISPLAY_SIZE, ENCODER_EXTENT, offer_with_noise, passport_for, render_config, timing_at,
+};
+use crate::support::{Journal, fake_surface};
+use crate::video_path_rig::{START_AT_ANY_FRAME, arm_spec, disarm_and_settle};
+use crate::viewfinder_rig::{GRAY_TS, MANUAL_KELVIN, Returned};
+use crate::vulkan_support::{
+    assert_no_validation_errors, assert_presented_or_skipped, headless_camera_backend_with_white_or_skip, held_white,
+};
+
+/// Глубина окна look-ahead стенда (кадров): хвост стопа дописывают следующие кадры камеры.
+pub const LOOK_AHEAD: usize = 3;
+/// Шаг кадров стенда (60 к/с).
+pub const FRAME_STEP_NS: i64 = 16_666_667;
+
+/// Спецификация взвода со стабилизацией и ориентацией «верха» `orientation`.
+pub fn stabilized_spec(orientation: VideoOrientationHint) -> VideoArmSpec {
+    VideoArmSpec {
+        stab_margin_cells: StabilizationMarginCells { width: 4, height: 2 },
+        stabilization: StabilizationRequest::Active(VideoStabilizationAttachConfig {
+            mode: StabilizationMode::Standard,
+            look_ahead_frames: LOOK_AHEAD,
+            horizon_behavior: HorizonBehavior::Disabled,
+            ois_mode: OisCompensationMode::PureGyro,
+            horizon_crop_policy: HorizonLevelingCropPolicy::NoUpscale,
+            orientation_hint: orientation,
+            ..Default::default()
+        }),
+        ..arm_spec(
+            ENCODER_EXTENT,
+            VideoProbeColorMode::Sdr8,
+            VideoFps::Fps60,
+            VideoProbeChainMode::UnifiedVideoIsp,
+        )
+    }
+}
+
+/// Стенд: настоящий бэкенд с присоединённой surface, поток камеры и источник гироскопа с нулевыми отсчётами.
+pub struct Bench {
+    pub backend: VulkanDisplayBackend,
+    pub stream: RawFrameStream,
+    pub epoch: StreamEpoch,
+    pub returned: Arc<Returned>,
+    pub journal: Arc<Journal>,
+    pub motion: Arc<denoise_rig::FakeMotionSource>,
+    pub frame_index: u64,
+    pub sequence: i64,
+    pub now_ns: i64,
+}
+
+impl Bench {
+    pub fn start() -> Option<Self> {
+        Self::start_with_sensor(BACK_SIZE)
+    }
+
+    /// Стенд с сенсором заданного размера (для проверок области обработки нужен сенсор, где поле режима не упирается
+    /// в границы кадра).
+    pub fn start_with_sensor(sensor_size: PixelSize) -> Option<Self> {
+        let stream = RawFrameStream::new(RawFrameStreamConfig {
+            viewfinder_pacing: raw_frame_stream::ViewfinderPacing::LatestWins,
+            snapshot_ring_max_frames: 0,
+            video_look_ahead_frames: LOOK_AHEAD as u32,
+            ..RawFrameStreamConfig::default()
+        });
+        let motion = denoise_rig::FakeMotionSource::new(true);
+        let mut backend = headless_camera_backend_with_white_or_skip(
+            &render_config(),
+            stream.viewfinder(),
+            Box::new(|context| Ok(Box::new(BullseyeImporter::new(context.clone())))),
+            held_white(MANUAL_KELVIN),
+        )?;
+        backend = backend.with_denoise_runtime(denoise_rig::test_denoise_runtime(Some(Arc::clone(&motion) as _)));
+        let journal = Arc::new(Journal::default());
+        backend
+            .attach(fake_surface(&journal, 10), DISPLAY_SIZE)
+            .expect("surface");
+        let passport = Arc::new(passport_for("2", sensor_size, SensorOrientation::Degrees90));
+        let epoch = stream.producer().begin_stream(passport).epoch;
+        Some(Self {
+            backend,
+            stream,
+            epoch,
+            returned: Arc::new(Returned::default()),
+            journal,
+            motion,
+            frame_index: 0,
+            sequence: 1,
+            now_ns: GRAY_TS,
+        })
+    }
+
+    /// Подаёт `count` кадров камеры и рисует по тику на кадр.
+    pub fn drive(&mut self, count: usize) {
+        for _ in 0..count {
+            self.now_ns += FRAME_STEP_NS;
+            self.motion.push_zero_gyro_up_to(self.now_ns);
+            offer_with_noise(&self.stream, self.epoch, self.now_ns, self.sequence, &self.returned);
+            self.sequence += 1;
+            assert_presented_or_skipped(
+                self.backend
+                    .render_and_present(timing_at(self.frame_index, self.now_ns)),
+            );
+            self.frame_index += 1;
+        }
+    }
+
+    pub fn probe(&mut self) -> VideoProbeSinkDiagnostics {
+        self.backend
+            .diagnostics()
+            .viewfinder
+            .expect("диагностика видоискателя")
+            .video_probe
+    }
+
+    pub fn command(&mut self, command: VideoProbeCommand) -> VideoProbeCommandOutcome {
+        self.backend.apply_video_probe_command(command)
+    }
+
+    /// Подключение кодера со своей ориентацией файла (стенд `attach_encoder_command` берёт её из спецификации).
+    pub fn attach_with_file_orientation(
+        &mut self,
+        spec: &VideoArmSpec,
+        file_orientation: VideoOrientationHint,
+    ) -> VideoProbeCommandOutcome {
+        let surface = fake_surface(&self.journal, 11);
+        self.command(VideoProbeCommand::AttachEncoder(EncoderAttachRequest {
+            surface,
+            expected: spec.encoder_format(),
+            starts_at: START_AT_ANY_FRAME,
+            file_orientation,
+        }))
+    }
+
+    /// Штатный стоп: граница на последнем снятом кадре, хвост look-ahead дописывают следующие кадры камеры.
+    pub fn stop_normally(&mut self) {
+        let ends_at = RecordBoundary::from_nanos(self.now_ns);
+        assert_eq!(
+            self.command(VideoProbeCommand::DetachEncoder { ends_at }),
+            VideoProbeCommandOutcome::Applied
+        );
+        // Хвост дописывают следующие кадры камеры; закрытие кодера доводят пробуждения потока (не больше 20 кадров).
+        for _ in 0..20 {
+            if self.probe().phase == VideoPathPhase::Armed {
+                break;
+            }
+            self.drive(1);
+        }
+        assert_eq!(
+            self.probe().phase,
+            VideoPathPhase::Armed,
+            "стоп завершён: кодер отключён, превью живёт"
+        );
+    }
+
+    pub fn finish(mut self) {
+        disarm_and_settle(&mut self.backend);
+        self.stream.producer().end_stream(self.epoch);
+        assert!(self.backend.detach().is_some());
+        assert_no_validation_errors(self.backend.context());
+    }
+}

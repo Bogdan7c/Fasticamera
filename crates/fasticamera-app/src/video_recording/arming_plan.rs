@@ -146,10 +146,8 @@ pub fn plan_arm(
         fps: request.profile.capture_fps,
         color_mode: color_mode_of(request.profile.color),
         chain_mode: request.chain_mode,
-        stab_margin_cells: StabilizationMarginCells {
-            width: stab_plan.stab_margin_cells.0,
-            height: stab_plan.stab_margin_cells.1,
-        },
+        // Поле обработки выводится из режима стабилизации в потоке рендера; запас сверх него продукту не нужен.
+        stab_margin_cells: StabilizationMarginCells::NONE,
         stabilization: stab_plan
             .attach
             .map_or(StabilizationRequest::Off, StabilizationRequest::Active),

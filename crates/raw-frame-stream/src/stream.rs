@@ -35,6 +35,7 @@ use crate::producer_frame::ProducerFrame;
 use crate::ring_pick::{FlashRingPick, RingPick, RingPickRequest};
 use crate::viewfinder_pacing::{ViewfinderPacing, ViewfinderPacingSwitch};
 use viewfinder_cell::CellTake;
+pub use viewfinder_cell::ViewfinderQueueState;
 
 pub use lossless::{
     LosslessFrames, LosslessPoll, LosslessQueuePlan, ReceiveStopped, StreamInterruption, StreamInterruptionCause,
@@ -348,6 +349,12 @@ impl ViewfinderFrames {
     /// это перед шагом, чтобы не ждать ресурс кодера, когда шага всё равно не будет.
     pub fn has_queued_frame(&self) -> bool {
         self.hub.with_state(|state, _| state.viewfinder.queued() > 0)
+    }
+
+    /// Глубина очереди и переполнения `EveryFrame` с прошлого чтения одним обращением к ячейке (забирает
+    /// счётчики переполнения, как [`Self::take_overflow_count`]). Рендер зовёт на входе в каждое пробуждение.
+    pub fn take_queue_state(&self) -> ViewfinderQueueState {
+        self.hub.with_state(|state, _| state.viewfinder.take_queue_state())
     }
 
     /// Переключает политику видоискателя со стороны рендера (взвод видеопути D1 включает

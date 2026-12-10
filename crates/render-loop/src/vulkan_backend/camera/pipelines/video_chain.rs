@@ -1,8 +1,9 @@
 //! Контроллер единой видеоцепочки `16b` ([`VideoChainController`]):
 //!
 //! Когда активна видеозапись/видеопроба в режиме [`VideoProbeChainMode::UnifiedVideoIsp`]:
-//! * кадрирование переднего прохода / шумодава выбирается политикой [`PreviewResolutionPolicy::VideoCrop`]
-//!   (`3840×2160` + запас стабилизации для `4K`, либо `AreaBox` до `1920×1080` для `1080p`);
+//! * поле обработки переднего прохода / шумодава выбирается политикой [`PreviewResolutionPolicy::VideoField`]:
+//!   ровно то поле сенсора, которое нужно режиму стабилизации (см. `video-stabilization::processing_field`);
+//!   в `4K` оно читается 1:1, в `1080p`/`720p` уменьшается `AreaBox` до шумодава;
 //! * шумодав переводится в видео-контекст (`Video1080p`, `Video4k30` или `Video4k60` без тяжёлого
 //!   пространственного фильтра, с `HotPixels + Temporal CR5 + InlineAlign` и без дневного/burst-bypass);
 //! * один вызов [`VideoFastIsp::record_from_cleaned_mosaic`] поверх `CleanedCellImage` (`RGBA16F`) строит
@@ -10,19 +11,24 @@
 //!   (`Identity`), и уменьшенный компоновщик экрана ([`SourceRotation`]).
 
 use ash::vk;
-use camera_contract::geometry::SensorOrientation;
+use camera_contract::geometry::{PixelRect, SensorOrientation};
 use denoise_model::DenoiseContext;
 use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::source_window::{HorizontalMirror, SourceRotation, SourceWindow};
 use gpu_vulkan::storage_image::SampledImageView;
 use isp_vulkan::normalized_plane::{CleanedCellImage, CleanedMosaic, CleanedMosaicStorage};
 use isp_vulkan::quality::QualityError;
-use isp_vulkan::video::{VideoFastIsp, VideoFastIspConfig, VideoRecordWindow, VideoTimingCollect, VideoWarpInput};
-use isp_vulkan::viewfinder::{PreviewResolutionPolicy, ViewfinderError, ViewfinderGeometry};
+use isp_vulkan::video::{
+    VideoEncoderOutput, VideoEncoderWriteSupport, VideoFastIsp, VideoFastIspConfig, VideoRecordWindow,
+    VideoTimingCollect, VideoWarpInput,
+};
+use isp_vulkan::viewfinder::{PreviewGridPlan, ViewfinderError, ViewfinderGeometry};
+use video_stabilization::ProcessingFieldRequest;
 
 use self::horizon_ledger::{HorizonLedger, RecordedHorizon};
 use super::display_roll::{RollDecision, roll_for};
-use super::{IspTarget, NewIspFrame};
+use super::{EncoderWrite, IspTarget, NewIspFrame};
+use crate::video_processing_area::VideoProcessingArea;
 use crate::viewfinder::{VideoDenoiseProfile, VideoHorizonFacts};
 use crate::vulkan_backend::camera::external_stage::{ExternalStageDiagnostics, ExternalStageExecutor};
 
@@ -45,6 +51,21 @@ pub enum VideoChainWarpMode {
     Enabled,
 }
 
+/// Годится ли выход цепочки для прямой записи кадра в картинку кодера (решает маршрут шага).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::vulkan_backend::camera) enum FileWindowFit {
+    /// Цепочки нет или у неё не собраны пайплайны прямой записи (устройство без `shaderStorageImageWriteWithoutFormat`
+    /// или переключатель выключил прямую запись).
+    NoDirectPipelines,
+    /// Окно источника тождественное: размер выхода цепочки равен кадру файла и поворота относительно начала файла нет.
+    /// Перенос был бы побитовой копией выхода, поэтому ISP может писать кадр прямо в картинку кодера.
+    Identity,
+    /// Размер выхода цепочки другой, чем у кадра файла (подрезка под пропорции: QuickTake из `PHOTO`).
+    SizeDiffers,
+    /// Камера повёрнута относительно начала файла (переворот спереди/сзади в одном файле).
+    RelativeRotation,
+}
+
 /// Спецификация активной видеоцепочки по запросу кодера.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoChainSpec {
@@ -52,8 +73,11 @@ pub struct VideoChainSpec {
     pub target_extent: vk::Extent2D,
     /// Целевая частота кадров видео (например, 30 или 60).
     pub fps: u32,
-    /// Запас ячеек `2×2` вокруг кадра кодера под стабилизацию в переднем проходе.
+    /// ДОПОЛНИТЕЛЬНЫЙ запас ячеек `2×2` вокруг поля режима (ручка пробы `video_probe.stab_margin_cells`; в продукте
+    /// `(0, 0)`: поле режима выводит сам стабилизатор).
     pub stab_margin_cells: vk::Extent2D,
+    /// Какой режим стабилизации задаёт поле обработки (режим, горизонт, политика кропа).
+    pub field_request: ProcessingFieldRequest,
     /// Активирована ли 2D-сетка стабилизации в `VideoFastIsp`.
     pub warp_mode: VideoChainWarpMode,
 }
@@ -86,19 +110,23 @@ impl VideoChainSpec {
         }
     }
 
-    /// Политика разрешения ячейковой сетки переднего прохода / шумодава.
-    ///
-    /// Всегда использует `VideoWarp` поверх `FULL_SENSOR` с минимальным запасом `(64, 72)`, чтобы
-    /// цифровой зум и переключение на меньший сенсор (фронтальная `2304×1728 → 4K`) не вызывали
-    /// перевыделение `FusedDenoiser` и скачок угла обзора при `1.0× → 1.05×`.
-    pub fn preview_policy(self) -> PreviewResolutionPolicy {
-        PreviewResolutionPolicy::VideoWarp {
-            target_extent: self.target_extent,
-            stab_margin_cells: vk::Extent2D {
-                width: self.stab_margin_cells.width.max(64),
-                height: self.stab_margin_cells.height.max(72),
-            },
+    /// Область обработки цепочки: единая формула в [`VideoProcessingArea`] (её же меряет стенд цены).
+    pub fn processing_area(self) -> VideoProcessingArea {
+        VideoProcessingArea {
+            request: self.field_request,
+            chain_extent: self.target_extent,
+            extra_margin_cells: (self.stab_margin_cells.width, self.stab_margin_cells.height),
         }
+    }
+
+    /// План сетки переднего прохода / шумодава для камеры с полезной областью `valid_area` (его читают и шаг
+    /// рисования кадра, и стабилизатор — границы окна берутся из того, что план реально обработал).
+    pub fn plan_for(
+        self,
+        valid_area: PixelRect,
+        sensor_orientation: SensorOrientation,
+    ) -> Result<PreviewGridPlan, ViewfinderError> {
+        self.processing_area().plan(valid_area, sensor_orientation)
     }
 }
 
@@ -163,8 +191,25 @@ impl VideoChainController {
         context: &GpuContext,
         frame_slots: usize,
         spec: VideoChainSpec,
+        encoder_write: crate::config::EncoderWritePolicy,
     ) -> Result<(), ViewfinderError> {
-        let config = VideoFastIspConfig::product(frame_slots, spec.target_extent);
+        // Пайплайны прямой записи собираем только при согласии переключателя и поддержке устройства: иначе цепочка
+        // остаётся ровно прежней (ни лишних шейдеров, ни лишних дескрипторов).
+        let direct_write =
+            if encoder_write.builds_direct_pipelines() && context.capabilities().storage_image_write_without_format {
+                VideoEncoderWriteSupport::Direct
+            } else {
+                VideoEncoderWriteSupport::PreviewOnly
+            };
+        // Факт для журнала: на телефоне по этой строке видно, собраны ли пайплайны прямой записи (а не только запрошены).
+        tracing::info!(
+            target: "fasticamera::render::video_path",
+            ?encoder_write,
+            device_writes_without_format = context.capabilities().storage_image_write_without_format,
+            direct_pipelines = matches!(direct_write, VideoEncoderWriteSupport::Direct),
+            "видеоцепочка: пайплайны прямой записи в картинку кодера"
+        );
+        let config = VideoFastIspConfig::product(frame_slots, spec.target_extent).with_encoder_write(direct_write);
         let isp = VideoFastIsp::new(context, &config).map_err(map_quality_error)?;
         self.last_gpu_us = None;
         self.active = Some(ActiveVideoChain {
@@ -214,9 +259,13 @@ impl VideoChainController {
             Some(grid) => VideoWarpInput::Grid(grid),
             None => VideoWarpInput::None,
         };
+        let encoder_output = match frame.encoder_write {
+            EncoderWrite::NotRequested => VideoEncoderOutput::NotRequested,
+            EncoderWrite::Direct(image) => VideoEncoderOutput::DirectImage(image),
+        };
         active
             .isp
-            .record_from_cleaned_mosaic_with_warp(
+            .record_from_cleaned_mosaic_to_outputs(
                 frame.command_buffer,
                 frame.ring_slot,
                 cell_img,
@@ -224,6 +273,7 @@ impl VideoChainController {
                 frame.display_color_space,
                 window,
                 warp,
+                encoder_output,
             )
             .map_err(map_quality_error)?;
 
@@ -323,6 +373,32 @@ impl VideoChainController {
             .content_window()
             .with_rotation(rotation_from_quarter_turns(relative_turns));
         Some((img.sampled_view(), window))
+    }
+
+    /// Можно ли кадру, который сейчас будет записан (с ориентацией сенсора `frame_orientation`), лечь в файл размера
+    /// `file_extent` прямой записью ISP. Ответ строится по тем же правилам, что окно кодера
+    /// ([`Self::live_encoder_source`]), но для БУДУЩЕГО кадра: ориентации прошлого кадра ещё не заменены новой, поэтому
+    /// `live_encoder_source` до записи ISP отвечал бы про предыдущий кадр.
+    pub(in crate::vulkan_backend::camera) fn file_window_fit(
+        &self,
+        file_extent: vk::Extent2D,
+        frame_orientation: SensorOrientation,
+    ) -> FileWindowFit {
+        let Some(active) = self.active.as_ref() else {
+            return FileWindowFit::NoDirectPipelines;
+        };
+        if !active.isp.supports_direct_encoder_write() {
+            return FileWindowFit::NoDirectPipelines;
+        }
+        if active.isp.output_image().extent() != file_extent {
+            return FileWindowFit::SizeDiffers;
+        }
+        // Первый кадр файла открывает ориентацию начала (как в `record_from_cleaned`): поворота относительно неё нет.
+        let initial = active.initial_orientation.unwrap_or(frame_orientation);
+        if !(quarter_turns(frame_orientation) + 4 - quarter_turns(initial)).is_multiple_of(4) {
+            return FileWindowFit::RelativeRotation;
+        }
+        FileWindowFit::Identity
     }
 
     /// То же [`VideoOutputImage`] для превью экрана: поворот сенсора в прямое положение + зеркало камеры.

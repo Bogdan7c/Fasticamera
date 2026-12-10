@@ -3,6 +3,7 @@
 use ash::vk;
 use camera_contract::geometry::PixelSize;
 use gpu_vulkan::storage_image::StorageFormatPolicy;
+use gpu_vulkan::video_encoder_target::EncoderDirectImage;
 
 use crate::lens_shading_map::LensShadingMapLimits;
 use crate::look::LookLutLimits;
@@ -17,6 +18,17 @@ pub enum VideoTailColorMode {
     DualLut65,
     /// Точный попиксельный хвост (для паритетных проверок `video_lut_parity` на `BenchScene::Probe`).
     Exact,
+}
+
+/// Умеет ли видео-ISP писать готовый кадр прямо в картинку кодера (собираются ли для этого отдельные пайплайны).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VideoEncoderWriteSupport {
+    /// Только выходная картинка цепочки (перенос в кодер делает растровый проход). Работает на любом устройстве.
+    #[default]
+    PreviewOnly,
+    /// Дополнительно собираются пайплайны с записью без формата в картинку кодера. Требует
+    /// `shaderStorageImageWriteWithoutFormat` на устройстве: вызывающий включает вариант только при ней.
+    Direct,
 }
 
 /// Настройки создания [`super::VideoFastIsp`].
@@ -34,6 +46,8 @@ pub struct VideoFastIspConfig {
     pub lens_shading_limits: LensShadingMapLimits,
     /// Ограничения таблицы вида.
     pub look_lut_limits: LookLutLimits,
+    /// Собирать ли пайплайны прямой записи в картинку кодера (по умолчанию нет).
+    pub encoder_write: VideoEncoderWriteSupport,
 }
 
 impl VideoFastIspConfig {
@@ -46,7 +60,15 @@ impl VideoFastIspConfig {
             format_policy: StorageFormatPolicy::PreferTenBitUnorm,
             lens_shading_limits: LensShadingMapLimits::default(),
             look_lut_limits: LookLutLimits::default(),
+            encoder_write: VideoEncoderWriteSupport::PreviewOnly,
         }
+    }
+
+    /// Та же настройка с выбранной поддержкой прямой записи в картинку кодера.
+    #[must_use]
+    pub fn with_encoder_write(mut self, encoder_write: VideoEncoderWriteSupport) -> Self {
+        self.encoder_write = encoder_write;
+        self
     }
 
     /// Проверяет корректность конфигурации до выделения ресурсов GPU.
@@ -80,6 +102,16 @@ impl VideoFastIspConfig {
             })?;
         Ok(())
     }
+}
+
+/// Куда, кроме выходной картинки цепочки, записывается кадр этого прохода.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VideoEncoderOutput {
+    /// Только выходная картинка цепочки ([`super::VideoOutputImage`]): кадр в кодер идёт отдельным проходом переноса.
+    NotRequested,
+    /// Тот же проход пишет готовый кадр ещё и прямо в картинку swapchain кодера (`EncoderDirectImage`): переноса нет.
+    /// Картинка должна быть того же размера, что выход цепочки; барьеры раскладки записывает сам проход.
+    DirectImage(EncoderDirectImage),
 }
 
 /// Геометрия вырезки выходного кадра внутри `CleanedCellImage` и виртуальной `valid_area` для карты виньетирования.

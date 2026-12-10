@@ -23,6 +23,7 @@
 //! Чистая логика без GPU: готовность шага приходит замыканием (тесты подставляют своё).
 
 use std::collections::VecDeque;
+use std::time::Instant;
 
 use gpu_vulkan::video_encoder_target::AcquiredEncoderImage;
 
@@ -39,6 +40,8 @@ pub(in crate::vulkan_backend::camera) struct DeferredPresent {
     pub pts_ns: i64,
     /// Порядковый номер кадра камеры (для событий об ошибке показа).
     pub sequence: Option<u64>,
+    /// Когда кадр камеры пришёл в хаб потока (измеритель «от прихода до показа кодеру»); `None` — копия без кадра камеры.
+    pub arrived_at: Option<Instant>,
 }
 
 /// Очередь отложенных показов (порядок = порядок отправки шагов).
@@ -95,6 +98,7 @@ mod tests {
             present_id,
             pts_ns: i64::from(present_id) * 16_666_667,
             sequence: Some(u64::from(present_id)),
+            arrived_at: None,
         }
     }
 

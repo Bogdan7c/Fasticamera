@@ -9,7 +9,7 @@ use super::super::video_path::encoder::EncoderSource;
 use super::super::video_path::encoder_feed::EncoderCopy;
 use super::super::video_path::state::ArmedPath;
 use super::super::video_path::step_ring::StepSlot;
-use super::video_steps::{ENCODER_IMAGE_WAIT_STAGE, SYNC_STAGE};
+use super::video_steps::SYNC_STAGE;
 use super::{CameraSession, LOG_TARGET};
 
 impl CameraSession {
@@ -138,7 +138,7 @@ impl CameraSession {
         let mut submission = QueueSubmission::new();
         for frame in &pending {
             submission = submission
-                .wait_binary_handle(frame.acquired.acquire_semaphore, ENCODER_IMAGE_WAIT_STAGE)
+                .wait_binary_handle(frame.acquired.acquire_semaphore, frame.acquire_wait_stage)
                 .signal_binary_handle(frame.acquired.render_finished_semaphore, SYNC_STAGE);
         }
         let serial = self.tracker.next_serial();

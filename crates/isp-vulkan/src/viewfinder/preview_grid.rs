@@ -14,6 +14,8 @@ use super::geometry::{OutputAllocation, ViewfinderGeometry};
 
 #[path = "preview_grid_video.rs"]
 mod video_crop;
+#[path = "preview_grid_field.rs"]
+mod video_field;
 
 /// Политика выбора разрешения превью видоискателя.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -42,6 +44,19 @@ pub enum PreviewResolutionPolicy {
         target_extent: vk::Extent2D,
         /// Запас ячеек 2×2 с каждой стороны вокруг кадра кодера.
         stab_margin_cells: vk::Extent2D,
+    },
+    /// Поле обработки видео ровно под режим (сессия `11a`): центрированное поле `field_size` в пикселях сенсора.
+    /// Размер поля и ширину окна файла `window_width_px` считает владелец стабилизации; в `4K` окно читается 1:1
+    /// (`Native1x1`), в `1080p`/`720p` поле уменьшается до шумодава так, чтобы окно легло на файл 1:1 (`AreaBox`).
+    /// Не зависит от цифрового зума: шаги зума не пересоздают шумодав. Продуктовая политика видео;
+    /// `VideoWarp`/`VideoCrop` остались эталонами прежнего поля для стенда сравнения и паритетных тестов.
+    VideoField {
+        /// Размер кадра цепочки (чётный, не меньше 4×4): файл или кадр фото у `QuickTake`.
+        target_extent: vk::Extent2D,
+        /// Размер поля обработки в пикселях сенсора (чётный, не больше полезной области).
+        field_size: PixelSize,
+        /// Ширина окна файла (масштаб 1.0×) в пикселях сенсора: по ней считается уменьшение до шумодава.
+        window_width_px: u32,
     },
 }
 
@@ -81,25 +96,21 @@ pub struct PreviewGridPlan {
 }
 
 impl PreviewGridPlan {
-    /// Проверяет, совместим ли план сетки превью с кадрированием `crop` кадра.
+    /// Проверяет, совместим ли план сетки превью с кадрированием `crop` кадра: область, которую читает план
+    /// (`source_crop`), обязана целиком лежать внутри `crop`.
     ///
-    /// Для уменьшения (`AreaBox`) план обязан охватывать весь `crop` целиком; для видео-вырезки `1:1`
-    /// (`PreviewResolutionPolicy::VideoCrop`) допускается строго вложенное центральное окно внутри `crop`
-    /// (напр. `3840×2160` + запас стабилизации внутри `4096×2304`).
+    /// Для превью (`ScreenSize`, `AreaBox` на всё кадрирование) `source_crop` совпадает с `crop`; для видео-вырезки
+    /// `1:1` (`VideoCrop`) и поля обработки видео (`VideoField`, и `1:1`, и `AreaBox`) это строго вложенное
+    /// центральное окно (напр. поле `4096×2502` внутри полного `4096×3072`).
     pub fn fits_within_crop(&self, crop: PixelRect) -> bool {
-        match self.sampling {
-            PreviewSamplingMode::AreaBox { .. } => self.source_crop == crop,
-            PreviewSamplingMode::Native1x1 => {
-                let src_right = self.source_crop.left.saturating_add(self.source_crop.size.width);
-                let src_bottom = self.source_crop.top.saturating_add(self.source_crop.size.height);
-                let crop_right = crop.left.saturating_add(crop.size.width);
-                let crop_bottom = crop.top.saturating_add(crop.size.height);
-                self.source_crop.left >= crop.left
-                    && self.source_crop.top >= crop.top
-                    && src_right <= crop_right
-                    && src_bottom <= crop_bottom
-            }
-        }
+        let src_right = self.source_crop.left.saturating_add(self.source_crop.size.width);
+        let src_bottom = self.source_crop.top.saturating_add(self.source_crop.size.height);
+        let crop_right = crop.left.saturating_add(crop.size.width);
+        let crop_bottom = crop.top.saturating_add(crop.size.height);
+        self.source_crop.left >= crop.left
+            && self.source_crop.top >= crop.top
+            && src_right <= crop_right
+            && src_bottom <= crop_bottom
     }
 
     /// Рассчитывает план сетки превью для кадрирования `crop` и политики `policy`.
@@ -160,6 +171,17 @@ impl PreviewGridPlan {
                 sensor_orientation,
                 target_extent,
                 stab_margin_cells,
+            ),
+            PreviewResolutionPolicy::VideoField {
+                target_extent,
+                field_size,
+                window_width_px,
+            } => video_field::resolve_video_field(
+                valid_area,
+                sensor_orientation,
+                target_extent,
+                field_size,
+                window_width_px,
             ),
         }
     }

@@ -8,10 +8,14 @@
 //!
 //! Это НЕ продуктовая настройка: продукт всегда работает с [`GpuWorkSuppression::NONE`]. Маска включается
 //! только командой замера ([`ViewfinderCommand::SuppressGpuWork`](super::ViewfinderCommand::SuppressGpuWork)),
-//! а конец сценария возвращает `NONE`.
+//! а конец сценария возвращает `NONE`. Начальную маску можно задать и конфигом потока рендера
+//! (`video_path_ab.initial_gpu_work_suppression`), чтобы A/B задавался параметром запуска.
+
+use serde::{Deserialize, Serialize};
 
 /// Работа продукта, которую замер умеет временно не выполнять.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SuppressibleGpuWork {
     /// Расчёт цветовых приборов (`isp-vulkan::scopes`): проход на каждом новом кадре камеры. Запрос экрана о приборах
     /// при этом помнится, объекты GPU приборов освобождаются (закрытые приборы ничего не стоят, решение 190).
@@ -23,6 +27,11 @@ pub enum SuppressibleGpuWork {
     /// Продуктовый шумодав видоискателя и GPU-совмещение (сессия 09): подавляется для A/B-замера цены в мА и мс GPU
     /// без изменения пользовательской настройки `denoise_mode`.
     ViewfinderDenoise,
+    /// Рисование и показ кадра экрана (acquire, запись, `vkQueuePresentKHR`): тик показа пропускается ЦЕЛИКОМ, а шаги
+    /// видео идут как обычно. Нужен A/B «запись с экраном и без него»: меняется ровно одна вещь. Поток рендера
+    /// просыпается по vsync как прежде (пейсинг и шаги видео не меняются), пропущенные тики считаются отдельно
+    /// (`DisplayFrameCpuTiming::frames_display_suppressed`), а не как «ничего не изменилось».
+    ScreenPresentation,
 }
 
 impl SuppressibleGpuWork {
@@ -32,6 +41,7 @@ impl SuppressibleGpuWork {
             Self::ColorScopes => 1 << 0,
             Self::UiOverlayDrawing => 1 << 1,
             Self::ViewfinderDenoise => 1 << 2,
+            Self::ScreenPresentation => 1 << 3,
         }
     }
 }
@@ -66,10 +76,11 @@ impl GpuWorkSuppression {
 mod tests {
     use super::*;
 
-    const ALL_WORK: [SuppressibleGpuWork; 3] = [
+    const ALL_WORK: [SuppressibleGpuWork; 4] = [
         SuppressibleGpuWork::ColorScopes,
         SuppressibleGpuWork::UiOverlayDrawing,
         SuppressibleGpuWork::ViewfinderDenoise,
+        SuppressibleGpuWork::ScreenPresentation,
     ];
 
     #[test]
@@ -104,7 +115,10 @@ mod tests {
         assert!(both.suppresses(SuppressibleGpuWork::ColorScopes));
         assert!(both.suppresses(SuppressibleGpuWork::UiOverlayDrawing));
         assert!(!both.suppresses(SuppressibleGpuWork::ViewfinderDenoise));
-        let all = both.suppressing(SuppressibleGpuWork::ViewfinderDenoise);
+        assert!(!both.suppresses(SuppressibleGpuWork::ScreenPresentation));
+        let all = both
+            .suppressing(SuppressibleGpuWork::ViewfinderDenoise)
+            .suppressing(SuppressibleGpuWork::ScreenPresentation);
         for work in ALL_WORK {
             assert!(all.suppresses(work), "{work:?}");
         }

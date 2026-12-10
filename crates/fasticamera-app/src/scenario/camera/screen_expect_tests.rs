@@ -45,6 +45,7 @@ fn delta() -> ProbeDelta {
             settings_open: false,
             settings_in_video: false,
             video_recorder_recording: false,
+            video_recorder_phase: crate::camera_screen_recorder_phase::VideoRecorderPhase::Idle,
             video_storage_unavailable: false,
             video_problem_raised: false,
         },

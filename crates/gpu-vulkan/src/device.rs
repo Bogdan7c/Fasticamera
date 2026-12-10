@@ -102,6 +102,10 @@ pub struct FeatureSupport {
     pub maintenance4: bool,
     /// `shaderStorageImageExtendedFormats` (включается, если есть; нужна для `r16ui`).
     pub storage_image_extended_formats: bool,
+    /// `shaderStorageImageWriteWithoutFormat` (включается, если есть): шейдер пишет в storage-картинку без
+    /// объявленного формата (`imageStore` в `writeonly image2D` без квалификатора). Нужна прямой записи ISP в картинку
+    /// swapchain кодера, формат которой выбирает поверхность, а не шейдер.
+    pub storage_image_write_without_format: bool,
     /// `VK_EXT_swapchain_maintenance1::swapchainMaintenance1`.
     pub swapchain_maintenance1: bool,
     /// Vulkan 1.2 `shaderFloat16` (необязательна, сессия 07): арифметика fp16 в шейдерах ISP.

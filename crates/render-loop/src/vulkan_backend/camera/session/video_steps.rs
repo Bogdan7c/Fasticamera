@@ -21,7 +21,8 @@ use super::super::dual_cam::RearStreamActivity;
 use super::super::dual_cam::pairing::RearPairing;
 use super::super::frame_role::{ViewfinderFrameRole, viewfinder_frame_role};
 use super::super::lease::FrameChange;
-use super::super::pipelines::{CameraPipelines, IspTarget, NewIspFrame, mirror_of};
+use super::super::pipelines::step_gpu_timer::StepGpuStage;
+use super::super::pipelines::{CameraPipelines, EncoderWrite, IspTarget, NewIspFrame, mirror_of};
 use super::super::video_path::encoder_feed::FeedFrame;
 use super::super::video_path::state::{ArmedPath, VideoPathController};
 use super::super::video_path::step_budget::{StepLoop, run_within_budget};
@@ -29,15 +30,23 @@ use super::super::video_path::step_ring::StepSlot;
 use super::super::video_stabilization::{StabilizeIngest, StabilizerFrameMeta};
 use super::prepare::build_digital_zoom_warp;
 use super::slot::effective_stages;
+use super::video_direct_steps::{IspRecording, StepEncoderFinish};
 use super::video_pre_isp::{PreIspEncoder, PreIspFrame, StepVisibility};
 use super::{CameraSession, Content, LOG_TARGET, Prepared, Recorded};
+use crate::path_timing::StepRoute;
 use crate::viewfinder::AwbFrameIdentity;
 
-/// Стадия ожидания картинки кодера: она нужна только с записи в цветовое вложение.
-pub(super) const ENCODER_IMAGE_WAIT_STAGE: ash::vk::PipelineStageFlags2 =
-    ash::vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT;
 /// Ожидание fence камеры и сигналы — на `ALL_COMMANDS` (приём у внешней очереди не имеет своей стадии).
 pub(super) const SYNC_STAGE: ash::vk::PipelineStageFlags2 = ash::vk::PipelineStageFlags2::ALL_COMMANDS;
+
+/// Куда и под каким номером сабмита записывается проход ISP шага.
+struct StepIspTarget {
+    slot: StepSlot,
+    command_buffer: ash::vk::CommandBuffer,
+    serial: super::SubmissionSerial,
+    /// Пишет ли хвост цепочки кадр ещё и прямо в картинку кодера.
+    encoder_write: EncoderWrite,
+}
 
 /// Что о кадре нужно записи копий в кодер.
 pub(super) struct StepFrame {
@@ -45,6 +54,8 @@ pub(super) struct StepFrame {
     pub(super) feed: FeedFrame,
     /// Решение пар `Dual-Cam` для этого выхода задней (`None` — пар нет).
     pub(super) front: Option<RearPairing>,
+    /// Когда кадр камеры пришёл в хаб потока (измеритель «от прихода до постановки в кодер»).
+    pub(super) arrived_at: Instant,
 }
 
 impl CameraSession {
@@ -58,22 +69,20 @@ impl CameraSession {
     }
 
     /// Прогоняет шаги видео для всех кадров, ждущих в очереди видоискателя (взведённый путь). Вызывается на каждом
-    /// пробуждении потока рендера, до решения тика показа. Без взвода — ничего.
-    pub(in crate::vulkan_backend) fn run_video_steps(&mut self, pipelines: &mut CameraPipelines, now: MonotonicNanos) {
-        if !self.video_path.is_armed() {
-            return;
-        }
+    /// пробуждении потока рендера, до решения тика показа (обёртка с измерением — `run_video_steps` в
+    /// `video_step_meter`). Возвращает, сколько кадров лежало в очереди на входе (для распределения измерителя).
+    pub(super) fn run_armed_video_steps(&mut self, pipelines: &mut CameraPipelines, now: MonotonicNanos) -> usize {
         // Видеофото двигается на каждом пробуждении: ему не нужен ни новый кадр камеры, ни освободившийся слот шага.
-        self.video_path.poll_still();
+        self.poll_video_still_measured();
         self.collect_finished_steps(pipelines);
         // Завершённые шаги отдают кодеру свои картинки: показ шага, который GPU уже закончил, не ждёт.
         self.present_finished_encoder_steps();
-        self.note_queue_overflow_as_camera_loss();
+        let queued_at_wake = self.note_queue_overflow_as_camera_loss();
         // Кодер закрывается или путь снимается: новые шаги не отправляются, пока кольцо не освободится (поток при этом
         // не спит — каждое пробуждение лишь спрашивает GPU). Кадры ждут в очереди видоискателя.
         if self.video_path.armed().is_some_and(ArmedPath::blocks_new_steps) {
             self.finish_encoder_after_stop(now);
-            return;
+            return queued_at_wake;
         }
         self.run_transition_filler(pipelines, now);
         // `Dual-Cam`: обычно кадры фронталки — до задней (выход задней ищет пару среди уже пришедших). Пока ведёт
@@ -88,16 +97,18 @@ impl CameraSession {
             self.run_front_steps(pipelines, now);
         }
         self.finish_encoder_after_stop(now);
+        queued_at_wake
     }
 
     /// Шаги задней камеры для кадров её очереди: не больше одного оборота кольца за пробуждение
     /// ([`StepRing::max_steps_per_wake`](super::super::video_path::step_ring::StepRing::max_steps_per_wake)). Остальные кадры ждут в очереди (она с потерями только при переполнении,
     /// и потеря считается), а поток возвращается к командам, паузе и тику показа.
     fn run_rear_steps(&mut self, pipelines: &mut CameraPipelines, now: MonotonicNanos) {
-        let step_budget = self
-            .video_path
-            .armed()
-            .map_or(0, |armed| armed.steps.max_steps_per_wake());
+        // Предел шагов за пробуждение: оборот кольца (продукт) или без предела (A/B `video_path_ab.step_budget`).
+        let switches = self.video_path.switches();
+        let step_budget = self.video_path.armed().map_or(0, |armed| {
+            switches.step_budget_for_wake(armed.steps.max_steps_per_wake())
+        });
         run_within_budget(step_budget, || {
             self.present_finished_encoder_steps();
             let slot = match self.video_path.armed().map(|armed| armed.steps.try_next_free()) {
@@ -231,8 +242,9 @@ impl CameraSession {
         }
     }
 
-    /// Запись и сабмит шага для кадра, вышедшего из look-ahead.
-    fn record_and_submit_step(
+    /// Запись и сабмит шага для кадра, вышедшего из look-ahead (обёртка с измерением — `record_and_submit_step`
+    /// в `video_step_meter`).
+    pub(super) fn record_and_submit_step_stages(
         &mut self,
         pipelines: &mut CameraPipelines,
         slot: StepSlot,
@@ -255,7 +267,7 @@ impl CameraSession {
             transition,
             ..
         } = prepared;
-        let (Content::IspNew { identity, .. }, Some(lease), Some(camera_wait), Some(transition)) =
+        let (Content::IspNew { identity, geometry, .. }, Some(lease), Some(camera_wait), Some(transition)) =
             (&content, new_lease, camera_wait, transition)
         else {
             // Кадр не подготовлен (параметры, геометрия, импорт): лизинг уже возвращён, пропуск учтён в `prepare`.
@@ -263,6 +275,8 @@ impl CameraSession {
             return;
         };
         let identity = *identity;
+        let frame_orientation = geometry.sensor_orientation;
+        let arrived_at = lease.arrived_at();
         let command_buffer = match self.video_path.armed_mut().map(|armed| armed.steps.begin(slot)) {
             Some(Ok(command_buffer)) => command_buffer,
             Some(Err(error)) => {
@@ -276,6 +290,8 @@ impl CameraSession {
                 return;
             }
         };
+        // Метки GPU стадий шага: от начала записи до конца копии в кодер (см. `pipelines::step_gpu_timer`).
+        pipelines.begin_step_gpu_timing(command_buffer, slot.resource_slot);
         self.sync_and_prepare_denoise(pipelines, &content, Some(&lease));
         if let Some(held) = transition.plan.begins_hold
             && let Err(error) = pipelines.hold_live_image(held)
@@ -307,7 +323,20 @@ impl CameraSession {
             },
             now,
         );
-        let isp_result = self.record_step_isp(pipelines, slot, command_buffer, &content, &transition, serial);
+        let PreIspEncoder { mut pending, live_plan } = pre_isp;
+        // Маршрут кадра файла решается ДО ISP: от него зависит, куда пишет хвост цепочки (в картинку кодера или в выход).
+        let encoder_write = self.choose_step_encoder_write(pipelines, slot, frame_orientation, live_plan.as_ref());
+        let isp_result = self.record_step_isp(
+            pipelines,
+            StepIspTarget {
+                slot,
+                command_buffer,
+                serial,
+                encoder_write: encoder_write.isp_write(),
+            },
+            &content,
+            &transition,
+        );
         self.video_path.set_current_frame_warp(None);
         let processed = isp_result.is_ok();
         if let Err(error) = &isp_result {
@@ -323,14 +352,33 @@ impl CameraSession {
             identity,
             feed: step_feed,
             front,
+            arrived_at,
         };
-        let PreIspEncoder { mut pending, live_plan } = pre_isp;
         if processed {
             self.video_path.note_live_identity(identity);
-            if let Some(plan) = live_plan {
-                pending.extend(self.record_step_encoder(pipelines, command_buffer, slot, &step_frame, plan, now));
-            }
         }
+        let encoder_outcome = self.finish_step_encoder_write(
+            pipelines,
+            StepEncoderFinish {
+                command_buffer,
+                slot,
+                write: encoder_write,
+                isp: if processed {
+                    IspRecording::Recorded
+                } else {
+                    IspRecording::Failed
+                },
+                frame: &step_frame,
+                live_plan,
+                now,
+            },
+        );
+        if !encoder_outcome.recorded.is_empty() && encoder_outcome.route != StepRoute::Direct {
+            pipelines.mark_step_gpu_stage(command_buffer, slot.resource_slot, StepGpuStage::EncoderCopy);
+        }
+        let step_route = encoder_outcome.route;
+        pending.extend(encoder_outcome.recorded);
+        pipelines.end_step_gpu_timing();
         let composed = match (transition.plan.screen, processed) {
             (Screen::Live, true) => Composed::Live,
             (Screen::Held, _) => Composed::Held,
@@ -351,7 +399,7 @@ impl CameraSession {
         }
         for frame in &pending {
             submission = submission
-                .wait_binary_handle(frame.acquired.acquire_semaphore, ENCODER_IMAGE_WAIT_STAGE)
+                .wait_binary_handle(frame.acquired.acquire_semaphore, frame.acquire_wait_stage)
                 .signal_binary_handle(frame.acquired.render_finished_semaphore, SYNC_STAGE);
         }
         if wants_export {
@@ -363,6 +411,9 @@ impl CameraSession {
         };
         match submitted {
             Ok(mut work) => {
+                self.video_path.note_step_submitted();
+                // Маршрут считается по принятому сабмиту: отвергнутый шаг в статистику «прямой/через цепочку» не попадает.
+                self.viewfinder.path_timing().note_encoder_route(step_route);
                 let exported = work
                     .take_release_signal()
                     .map(gpu_vulkan::sync::PendingReleaseSignal::export);
@@ -424,12 +475,16 @@ impl CameraSession {
     fn record_step_isp(
         &mut self,
         pipelines: &mut CameraPipelines,
-        slot: StepSlot,
-        command_buffer: ash::vk::CommandBuffer,
+        target: StepIspTarget,
         content: &Content,
         transition: &super::transition::TransitionFrame,
-        serial: super::SubmissionSerial,
     ) -> Result<(), isp_vulkan::viewfinder::ViewfinderError> {
+        let StepIspTarget {
+            slot,
+            command_buffer,
+            serial,
+            encoder_write,
+        } = target;
         let Content::IspNew {
             source,
             geometry,
@@ -452,6 +507,7 @@ impl CameraSession {
                 command_buffer,
                 display_color_space: color_space,
                 ring_slot: slot.resource_slot,
+                encoder_write,
             },
             &NewIspFrame {
                 submission: gpu_vulkan::backdrop::SubmissionSerial(serial.0),
@@ -535,14 +591,19 @@ impl CameraSession {
         }
     }
 
-    /// Переполнение очереди `EveryFrame` (рендер стоял дольше, чем вмещает очередь) — потери камеры записи.
-    fn note_queue_overflow_as_camera_loss(&mut self) {
-        let overflowed = self.frames.take_overflow_count();
-        if overflowed == 0 {
-            return;
+    /// Переполнение очереди `EveryFrame` (рендер стоял дольше, чем вмещает очередь) — потери камеры записи
+    /// (семантика прежняя: столько же кадров, сколько давал `take_overflow_count`). Заодно измеритель получает
+    /// число вытесненных кадров отдельной цифрой, а вызывающий — глубину очереди на входе в пробуждение.
+    fn note_queue_overflow_as_camera_loss(&mut self) -> usize {
+        let queue = self.frames.take_queue_state();
+        self.viewfinder
+            .path_timing()
+            .note_queue_overflow_frames(queue.overflowed_frames);
+        if queue.overflow_as_camera_loss > 0
+            && let Some(encoder) = self.video_path.encoder_mut()
+        {
+            encoder.note_camera_lost(queue.overflow_as_camera_loss, &mut self.viewfinder);
         }
-        if let Some(encoder) = self.video_path.encoder_mut() {
-            encoder.note_camera_lost(overflowed, &mut self.viewfinder);
-        }
+        queue.queued_frames
     }
 }

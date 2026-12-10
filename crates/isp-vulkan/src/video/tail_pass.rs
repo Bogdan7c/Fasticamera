@@ -10,13 +10,13 @@ use isp_model::output::OutputRendering;
 use isp_model::params::IspParams;
 
 use super::config::{VideoTailColorMode, WarpWindowMode};
+use super::tail_output::TailOutputKind;
 use crate::frame_style::FrameStyleBindings;
 use crate::normalized_plane::CleanedCellImage;
 use crate::quality::fast_video::{ColorLutCache, FIXED_TONE_MODEL_ID, ShaperConstants, WhiteLevelRange};
 use crate::quality::frame_params::CfaCode;
 use crate::quality::pass::{PassPushConstants, QualityPass};
 use crate::quality::tuning::LutWhiteScheme;
-use crate::shaders::blobs;
 use crate::tone_base::ToneBaseKind;
 
 /// Размер рабочей группы в ячейках 2×2 (`32×4` = 128 нитей вдоль горизонтальной строки чтения на Adreno 740).
@@ -78,6 +78,7 @@ const WARP_ACESCCT_BINDINGS: [BindingKind; 4] = [
     BindingKind::ReadOnlyStorageBuffer,
 ];
 
+/// Набор пайплайнов видео-хвоста одного варианта выхода ([`TailOutputKind`]).
 pub(super) enum VideoTailPass {
     /// 4 заранее скомпилированных варианта (`[Legacy, AgX, ACES, filmic]`) + прямой проход `ACEScct LOG`,
     /// в двух наборах: без варпа (`HA 5×5`) и со стабилизационным варпом (`WarpGrid`).
@@ -98,7 +99,16 @@ impl VideoTailPass {
         context: &GpuContext,
         frame_slots: usize,
         color_mode: VideoTailColorMode,
+        output: TailOutputKind,
     ) -> Result<Self, GpuError> {
+        let spirv = output.spirv();
+        // Прямой вариант: те же привязки плюс одна запись в картинку кодера в конце списка.
+        let dual_lut_bindings = output.bindings(&DUAL_LUT_BINDINGS);
+        let warp_dual_lut_bindings = output.bindings(&WARP_DUAL_LUT_BINDINGS);
+        let exact_bindings = output.bindings(&EXACT_BINDINGS);
+        let warp_exact_bindings = output.bindings(&WARP_EXACT_BINDINGS);
+        let acescct_bindings = output.bindings(&ACESCCT_BINDINGS);
+        let warp_acescct_bindings = output.bindings(&WARP_ACESCCT_BINDINGS);
         let local = LocalSize::new(VIDEO_LOCAL_CELLS_X, VIDEO_LOCAL_CELLS_Y)?;
         local.validate_for_device(context)?;
         // Варп-проходы также работают блоками 2×2 выходных пикселей (та же сетка `local`),
@@ -129,29 +139,29 @@ impl VideoTailPass {
                     make(
                         ToneBaseKind::Legacy,
                         "video_fused_ha_dual_lut_legacy",
-                        blobs::VIDEO_FUSED_HA_DUAL_LUT_RGB10A2_COMP,
-                        &DUAL_LUT_BINDINGS,
+                        spirv.ha_dual_lut,
+                        &dual_lut_bindings,
                         local,
                     )?,
                     make(
                         ToneBaseKind::Agx,
                         "video_fused_ha_dual_lut_agx",
-                        blobs::VIDEO_FUSED_HA_DUAL_LUT_RGB10A2_COMP,
-                        &DUAL_LUT_BINDINGS,
+                        spirv.ha_dual_lut,
+                        &dual_lut_bindings,
                         local,
                     )?,
                     make(
                         ToneBaseKind::Aces,
                         "video_fused_ha_dual_lut_aces",
-                        blobs::VIDEO_FUSED_HA_DUAL_LUT_RGB10A2_COMP,
-                        &DUAL_LUT_BINDINGS,
+                        spirv.ha_dual_lut,
+                        &dual_lut_bindings,
                         local,
                     )?,
                     make(
                         ToneBaseKind::Filmic,
                         "video_fused_ha_dual_lut_filmic",
-                        blobs::VIDEO_FUSED_HA_DUAL_LUT_RGB10A2_COMP,
-                        &DUAL_LUT_BINDINGS,
+                        spirv.ha_dual_lut,
+                        &dual_lut_bindings,
                         local,
                     )?,
                 ]);
@@ -159,45 +169,45 @@ impl VideoTailPass {
                     make(
                         ToneBaseKind::Legacy,
                         "video_fused_warp_dual_lut_legacy",
-                        blobs::VIDEO_FUSED_WARP_DUAL_LUT_RGB10A2_COMP,
-                        &WARP_DUAL_LUT_BINDINGS,
+                        spirv.warp_dual_lut,
+                        &warp_dual_lut_bindings,
                         warp_local,
                     )?,
                     make(
                         ToneBaseKind::Agx,
                         "video_fused_warp_dual_lut_agx",
-                        blobs::VIDEO_FUSED_WARP_DUAL_LUT_RGB10A2_COMP,
-                        &WARP_DUAL_LUT_BINDINGS,
+                        spirv.warp_dual_lut,
+                        &warp_dual_lut_bindings,
                         warp_local,
                     )?,
                     make(
                         ToneBaseKind::Aces,
                         "video_fused_warp_dual_lut_aces",
-                        blobs::VIDEO_FUSED_WARP_DUAL_LUT_RGB10A2_COMP,
-                        &WARP_DUAL_LUT_BINDINGS,
+                        spirv.warp_dual_lut,
+                        &warp_dual_lut_bindings,
                         warp_local,
                     )?,
                     make(
                         ToneBaseKind::Filmic,
                         "video_fused_warp_dual_lut_filmic",
-                        blobs::VIDEO_FUSED_WARP_DUAL_LUT_RGB10A2_COMP,
-                        &WARP_DUAL_LUT_BINDINGS,
+                        spirv.warp_dual_lut,
+                        &warp_dual_lut_bindings,
                         warp_local,
                     )?,
                 ]);
                 let acescct_pass = Box::new(QualityPass::new(
                     context,
                     "video_fused_ha_acescct",
-                    blobs::VIDEO_FUSED_HA_ACESCCT_RGB10A2_COMP,
-                    &ACESCCT_BINDINGS,
+                    spirv.ha_acescct,
+                    &acescct_bindings,
                     local,
                     frame_slots,
                 )?);
                 let warp_acescct_pass = Box::new(QualityPass::new(
                     context,
                     "video_fused_warp_acescct",
-                    blobs::VIDEO_FUSED_WARP_ACESCCT_RGB10A2_COMP,
-                    &WARP_ACESCCT_BINDINGS,
+                    spirv.warp_acescct,
+                    &warp_acescct_bindings,
                     warp_local,
                     frame_slots,
                 )?);
@@ -212,16 +222,16 @@ impl VideoTailPass {
                 unwarped: Box::new(QualityPass::new(
                     context,
                     "video_fused_ha_exact",
-                    blobs::VIDEO_FUSED_HA_EXACT_RGB10A2_COMP,
-                    &EXACT_BINDINGS,
+                    spirv.ha_exact,
+                    &exact_bindings,
                     local,
                     frame_slots,
                 )?),
                 warped: Box::new(QualityPass::new(
                     context,
                     "video_fused_warp_exact",
-                    blobs::VIDEO_FUSED_WARP_EXACT_RGB10A2_COMP,
-                    &WARP_EXACT_BINDINGS,
+                    spirv.warp_exact,
+                    &warp_exact_bindings,
                     warp_local,
                     frame_slots,
                 )?),
@@ -269,6 +279,7 @@ impl VideoTailPass {
         target_extent: vk::Extent2D,
         crop_offset_cells: vk::Offset2D,
         warp_binding: Option<DescriptorResource>,
+        encoder_binding: Option<DescriptorResource>,
     ) -> Result<PassPushConstants, GpuError> {
         let dispatch_extent = vk::Extent2D {
             width: target_extent.width / 2,
@@ -290,43 +301,49 @@ impl VideoTailPass {
                     if let Some(warp) = warp_binding {
                         warp_acescct_pass.bind(
                             frame_slot,
-                            &[
-                                BindingWrite {
-                                    binding: 0,
-                                    resource: cleaned_cell.read_only_binding(),
-                                },
-                                BindingWrite {
-                                    binding: 1,
-                                    resource: frame_binding,
-                                },
-                                BindingWrite {
-                                    binding: 2,
-                                    resource: output_binding,
-                                },
-                                BindingWrite {
-                                    binding: 3,
-                                    resource: warp,
-                                },
-                            ],
+                            &with_encoder_write(
+                                &[
+                                    BindingWrite {
+                                        binding: 0,
+                                        resource: cleaned_cell.read_only_binding(),
+                                    },
+                                    BindingWrite {
+                                        binding: 1,
+                                        resource: frame_binding,
+                                    },
+                                    BindingWrite {
+                                        binding: 2,
+                                        resource: output_binding,
+                                    },
+                                    BindingWrite {
+                                        binding: 3,
+                                        resource: warp,
+                                    },
+                                ],
+                                encoder_binding,
+                            ),
                         )?;
                         warp_acescct_pass.check_with_dispatch_extent(frame_slot, dispatch_extent)?;
                     } else {
                         acescct_pass.bind(
                             frame_slot,
-                            &[
-                                BindingWrite {
-                                    binding: 0,
-                                    resource: cleaned_cell.read_only_binding(),
-                                },
-                                BindingWrite {
-                                    binding: 1,
-                                    resource: frame_binding,
-                                },
-                                BindingWrite {
-                                    binding: 2,
-                                    resource: output_binding,
-                                },
-                            ],
+                            &with_encoder_write(
+                                &[
+                                    BindingWrite {
+                                        binding: 0,
+                                        resource: cleaned_cell.read_only_binding(),
+                                    },
+                                    BindingWrite {
+                                        binding: 1,
+                                        resource: frame_binding,
+                                    },
+                                    BindingWrite {
+                                        binding: 2,
+                                        resource: output_binding,
+                                    },
+                                ],
+                                encoder_binding,
+                            ),
                         )?;
                         acescct_pass.check_with_dispatch_extent(frame_slot, dispatch_extent)?;
                     }
@@ -348,76 +365,82 @@ impl VideoTailPass {
                     let pass = &mut warp_lut_passes[slot];
                     pass.bind(
                         frame_slot,
-                        &[
-                            BindingWrite {
-                                binding: 0,
-                                resource: cleaned_cell.read_only_binding(),
-                            },
-                            BindingWrite {
-                                binding: 1,
-                                resource: frame_binding,
-                            },
-                            BindingWrite {
-                                binding: 2,
-                                resource: output_binding,
-                            },
-                            BindingWrite {
-                                binding: 3,
-                                resource: style.tone_base,
-                            },
-                            BindingWrite {
-                                binding: 4,
-                                resource: lens_shading_binding,
-                            },
-                            BindingWrite {
-                                binding: 5,
-                                resource: cache.low_sampled_binding(),
-                            },
-                            BindingWrite {
-                                binding: 6,
-                                resource: high,
-                            },
-                            BindingWrite {
-                                binding: 7,
-                                resource: warp,
-                            },
-                        ],
+                        &with_encoder_write(
+                            &[
+                                BindingWrite {
+                                    binding: 0,
+                                    resource: cleaned_cell.read_only_binding(),
+                                },
+                                BindingWrite {
+                                    binding: 1,
+                                    resource: frame_binding,
+                                },
+                                BindingWrite {
+                                    binding: 2,
+                                    resource: output_binding,
+                                },
+                                BindingWrite {
+                                    binding: 3,
+                                    resource: style.tone_base,
+                                },
+                                BindingWrite {
+                                    binding: 4,
+                                    resource: lens_shading_binding,
+                                },
+                                BindingWrite {
+                                    binding: 5,
+                                    resource: cache.low_sampled_binding(),
+                                },
+                                BindingWrite {
+                                    binding: 6,
+                                    resource: high,
+                                },
+                                BindingWrite {
+                                    binding: 7,
+                                    resource: warp,
+                                },
+                            ],
+                            encoder_binding,
+                        ),
                     )?;
                     pass.check_with_dispatch_extent(frame_slot, dispatch_extent)?;
                 } else {
                     let pass = &mut lut_passes[slot];
                     pass.bind(
                         frame_slot,
-                        &[
-                            BindingWrite {
-                                binding: 0,
-                                resource: cleaned_cell.read_only_binding(),
-                            },
-                            BindingWrite {
-                                binding: 1,
-                                resource: frame_binding,
-                            },
-                            BindingWrite {
-                                binding: 2,
-                                resource: output_binding,
-                            },
-                            BindingWrite {
-                                binding: 3,
-                                resource: style.tone_base,
-                            },
-                            BindingWrite {
-                                binding: 4,
-                                resource: lens_shading_binding,
-                            },
-                            BindingWrite {
-                                binding: 5,
-                                resource: cache.low_sampled_binding(),
-                            },
-                            BindingWrite {
-                                binding: 6,
-                                resource: high,
-                            },
-                        ],
+                        &with_encoder_write(
+                            &[
+                                BindingWrite {
+                                    binding: 0,
+                                    resource: cleaned_cell.read_only_binding(),
+                                },
+                                BindingWrite {
+                                    binding: 1,
+                                    resource: frame_binding,
+                                },
+                                BindingWrite {
+                                    binding: 2,
+                                    resource: output_binding,
+                                },
+                                BindingWrite {
+                                    binding: 3,
+                                    resource: style.tone_base,
+                                },
+                                BindingWrite {
+                                    binding: 4,
+                                    resource: lens_shading_binding,
+                                },
+                                BindingWrite {
+                                    binding: 5,
+                                    resource: cache.low_sampled_binding(),
+                                },
+                                BindingWrite {
+                                    binding: 6,
+                                    resource: high,
+                                },
+                            ],
+                            encoder_binding,
+                        ),
                     )?;
                     pass.check_with_dispatch_extent(frame_slot, dispatch_extent)?;
                 }
@@ -436,75 +459,81 @@ impl VideoTailPass {
                 if let Some(warp) = warp_binding {
                     warped.bind(
                         frame_slot,
-                        &[
-                            BindingWrite {
-                                binding: 0,
-                                resource: cleaned_cell.read_only_binding(),
-                            },
-                            BindingWrite {
-                                binding: 1,
-                                resource: frame_binding,
-                            },
-                            BindingWrite {
-                                binding: 2,
-                                resource: output_binding,
-                            },
-                            BindingWrite {
-                                binding: 3,
-                                resource: style.tone_base,
-                            },
-                            BindingWrite {
-                                binding: 4,
-                                resource: lens_shading_binding,
-                            },
-                            BindingWrite {
-                                binding: 5,
-                                resource: style.look,
-                            },
-                            BindingWrite {
-                                binding: 6,
-                                resource: style.look_lut,
-                            },
-                            BindingWrite {
-                                binding: 7,
-                                resource: warp,
-                            },
-                        ],
+                        &with_encoder_write(
+                            &[
+                                BindingWrite {
+                                    binding: 0,
+                                    resource: cleaned_cell.read_only_binding(),
+                                },
+                                BindingWrite {
+                                    binding: 1,
+                                    resource: frame_binding,
+                                },
+                                BindingWrite {
+                                    binding: 2,
+                                    resource: output_binding,
+                                },
+                                BindingWrite {
+                                    binding: 3,
+                                    resource: style.tone_base,
+                                },
+                                BindingWrite {
+                                    binding: 4,
+                                    resource: lens_shading_binding,
+                                },
+                                BindingWrite {
+                                    binding: 5,
+                                    resource: style.look,
+                                },
+                                BindingWrite {
+                                    binding: 6,
+                                    resource: style.look_lut,
+                                },
+                                BindingWrite {
+                                    binding: 7,
+                                    resource: warp,
+                                },
+                            ],
+                            encoder_binding,
+                        ),
                     )?;
                     warped.check_with_dispatch_extent(frame_slot, dispatch_extent)?;
                 } else {
                     unwarped.bind(
                         frame_slot,
-                        &[
-                            BindingWrite {
-                                binding: 0,
-                                resource: cleaned_cell.read_only_binding(),
-                            },
-                            BindingWrite {
-                                binding: 1,
-                                resource: frame_binding,
-                            },
-                            BindingWrite {
-                                binding: 2,
-                                resource: output_binding,
-                            },
-                            BindingWrite {
-                                binding: 3,
-                                resource: style.tone_base,
-                            },
-                            BindingWrite {
-                                binding: 4,
-                                resource: lens_shading_binding,
-                            },
-                            BindingWrite {
-                                binding: 5,
-                                resource: style.look,
-                            },
-                            BindingWrite {
-                                binding: 6,
-                                resource: style.look_lut,
-                            },
-                        ],
+                        &with_encoder_write(
+                            &[
+                                BindingWrite {
+                                    binding: 0,
+                                    resource: cleaned_cell.read_only_binding(),
+                                },
+                                BindingWrite {
+                                    binding: 1,
+                                    resource: frame_binding,
+                                },
+                                BindingWrite {
+                                    binding: 2,
+                                    resource: output_binding,
+                                },
+                                BindingWrite {
+                                    binding: 3,
+                                    resource: style.tone_base,
+                                },
+                                BindingWrite {
+                                    binding: 4,
+                                    resource: lens_shading_binding,
+                                },
+                                BindingWrite {
+                                    binding: 5,
+                                    resource: style.look,
+                                },
+                                BindingWrite {
+                                    binding: 6,
+                                    resource: style.look_lut,
+                                },
+                            ],
+                            encoder_binding,
+                        ),
                     )?;
                     unwarped.check_with_dispatch_extent(frame_slot, dispatch_extent)?;
                 }
@@ -557,6 +586,19 @@ impl VideoTailPass {
             }
         }
     }
+}
+
+/// Записи привязок обычного варианта плюс (для прямого варианта) запись картинки кодера в привязку сразу за ними:
+/// номер привязки равен числу привязок обычного варианта (см. `VIDEO_DIRECT_ENCODER_OUTPUT_BINDING` в шейдерах).
+fn with_encoder_write(base: &[BindingWrite], encoder: Option<DescriptorResource>) -> Vec<BindingWrite> {
+    let mut writes = base.to_vec();
+    if let Some(resource) = encoder {
+        writes.push(BindingWrite {
+            binding: u32::try_from(base.len()).unwrap_or(u32::MAX),
+            resource,
+        });
+    }
+    writes
 }
 
 fn tone_base_slot(kind: ToneBaseKind) -> usize {

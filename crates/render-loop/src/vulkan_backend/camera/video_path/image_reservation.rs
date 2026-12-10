@@ -43,13 +43,36 @@ pub(in crate::vulkan_backend::camera) enum ImageReservation {
 }
 
 /// Заранее полученные картинки по полосам кодера и счёт пробуждений ожидания.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(in crate::vulkan_backend::camera) struct ImageReservations {
     held: Vec<(usize, AcquiredEncoderImage)>,
     busy_wakes: u32,
+    /// Предел ожидания в пробуждениях (A/B `video_path_ab.encoder_image_wait`; продукт — [`MAX_ENCODER_IMAGE_WAIT_WAKES`]).
+    max_wait_wakes: u32,
+}
+
+impl Default for ImageReservations {
+    fn default() -> Self {
+        Self::with_max_wait_wakes(MAX_ENCODER_IMAGE_WAIT_WAKES)
+    }
 }
 
 impl ImageReservations {
+    /// Резервы с заданным пределом ожидания; `0` — не ждать вовсе (кадр без картинки идёт «как есть»).
+    pub(in crate::vulkan_backend::camera) fn with_max_wait_wakes(max_wait_wakes: u32) -> Self {
+        Self {
+            held: Vec::new(),
+            busy_wakes: 0,
+            max_wait_wakes,
+        }
+    }
+
+    /// Предел ожидания в пробуждениях (проверка, что переключатель A/B дошёл до владельца).
+    #[cfg(test)]
+    pub(in crate::vulkan_backend::camera) fn max_wait_wakes(&self) -> u32 {
+        self.max_wait_wakes
+    }
+
     /// Есть ли резерв на полосе `lane`.
     pub(in crate::vulkan_backend::camera) fn holds(&self, lane: usize) -> bool {
         self.held.iter().any(|(held_lane, _)| *held_lane == lane)
@@ -79,7 +102,7 @@ impl ImageReservations {
 
     /// Все картинки кодера заняты на этом пробуждении: ждать ещё или пускать кадр как есть.
     pub(in crate::vulkan_backend::camera) fn note_busy(&mut self) -> ImageReservation {
-        if self.busy_wakes >= MAX_ENCODER_IMAGE_WAIT_WAKES {
+        if self.busy_wakes >= self.max_wait_wakes {
             self.busy_wakes = 0;
             return ImageReservation::GraceExpired;
         }
@@ -137,6 +160,14 @@ mod tests {
         assert_eq!(answers[waits], ImageReservation::GraceExpired);
         // После отпущенного кадра следующий снова получает полный срок ожидания.
         assert_eq!(answers[waits + 1], ImageReservation::WaitForImage);
+    }
+
+    #[test]
+    fn a_zero_wait_limit_lets_the_frame_go_at_once_every_time() {
+        let mut reservations = ImageReservations::with_max_wait_wakes(0);
+        for _ in 0..3 {
+            assert_eq!(reservations.note_busy(), ImageReservation::GraceExpired);
+        }
     }
 
     #[test]

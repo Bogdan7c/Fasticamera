@@ -11,6 +11,7 @@ fn full_features() -> FeatureSupport {
         timeline_semaphore: true,
         maintenance4: true,
         storage_image_extended_formats: true,
+        storage_image_write_without_format: true,
         swapchain_maintenance1: true,
         shader_float16: true,
         storage_buffer_16bit_access: true,

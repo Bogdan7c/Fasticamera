@@ -13,6 +13,7 @@ use super::present_target_stats::PresentTargetDiagnostics;
 use crate::backend::{BackendDiagnostics, DisplayInfo, PastPresentation};
 use crate::camera_diagnostics::CameraStreamDiagnostics;
 use crate::pacing::PacingSnapshot;
+use crate::path_timing::VideoPathTiming;
 use crate::viewfinder::{VideoProbeCommandLog, ViewfinderCommandLog, ViewfinderDiagnostics};
 
 /// Общее состояние потока.
@@ -162,6 +163,10 @@ pub struct RenderStatus {
     pub adpf_commands: AdpfCommandLog,
     /// Команды измерительной пробы видео 06a и их итоги.
     pub video_probe_commands: VideoProbeCommandLog,
+    /// Постоянный измеритель видеопути (сессия video 11a): окно замера, CPU потока и кадра экрана, шаги, кодер,
+    /// GPU стадий, распределения, применённые переключатели A/B. Круг потока и номер окна — свежие на каждой
+    /// итерации; остальное обновляется при опросе диагностики (раз в 250 мс) и сразу обнуляется командой окна.
+    pub video_path_timing: VideoPathTiming,
 }
 
 impl RenderStatus {
@@ -198,6 +203,7 @@ impl RenderStatus {
             adpf: AdpfDiagnostics::default(),
             adpf_commands: AdpfCommandLog::default(),
             video_probe_commands: VideoProbeCommandLog::default(),
+            video_path_timing: VideoPathTiming::default(),
         }
     }
 

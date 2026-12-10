@@ -2,6 +2,7 @@
 //! завершения шага на GPU. Подставной приёмник считает вызовы показа и сообщает, что именно показано.
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use ash::vk::{self, Handle};
 use camera_contract::ids::LensFacing;
@@ -12,6 +13,7 @@ use gpu_vulkan::video_encoder_target::{AcquiredEncoderImage, VideoEncoderAcquire
 use video_contract::VideoFps;
 
 use super::super::image_reservation::{ImageReservation, MAX_ENCODER_IMAGE_WAIT_WAKES};
+use super::super::switches::VideoPathSwitches;
 use super::*;
 use crate::viewfinder::{RecordBoundary, VideoProbeTargetExtent};
 
@@ -154,6 +156,8 @@ fn primary(number: i64) -> PendingEncoderFrame {
         }),
         sequence: Some(number as u64),
         used_pip: false,
+        arrived_at: None,
+        acquire_wait_stage: super::COMPOSE_ACQUIRE_WAIT_STAGE,
     }
 }
 
@@ -424,4 +428,137 @@ fn an_unused_reservation_is_not_presented_and_taints_the_sink_on_close() {
         "висящий семафор acquire: отключение дождётся простоя устройства"
     );
     assert_eq!(log.detached, 1);
+}
+
+// ---- переключатели A/B и измеритель (сессия video 11a) ----
+
+use crate::config::{EncoderImageWait, EncoderPresentTiming, StepBudgetPolicy};
+use crate::path_timing::PathTimingRecorder;
+
+fn switches(image_wait: EncoderImageWait, encoder_present: EncoderPresentTiming) -> VideoPathSwitches {
+    VideoPathSwitches {
+        image_wait,
+        encoder_present,
+        step_budget: StepBudgetPolicy::default(),
+        encoder_image_count: crate::config::EncoderImageCount::default(),
+        encoder_write: crate::config::EncoderWritePolicy::default(),
+    }
+}
+
+/// Сессия кодера с переключателями и общим измерителем.
+fn metered_session(
+    always_busy: bool,
+    switches: VideoPathSwitches,
+) -> (EncoderSession, Arc<Mutex<SinkLog>>, Arc<PathTimingRecorder>) {
+    let (session, log) = session_with(vec![], always_busy);
+    let recorder = Arc::new(PathTimingRecorder::default());
+    (session.with_path_ab(switches, Arc::clone(&recorder)), log, recorder)
+}
+
+#[test]
+fn present_immediately_after_submit_shows_the_picture_at_once_while_the_default_defers_it() {
+    // Продукт: картинка ждёт завершения шага (проверено выше). Включено «сразу»: показ внутри самого сабмита.
+    let (mut deferred, deferred_log, _) = metered_session(
+        false,
+        switches(EncoderImageWait::WaitOneWake, EncoderPresentTiming::AfterStepDone),
+    );
+    let (mut immediate, immediate_log, _) = metered_session(
+        false,
+        switches(
+            EncoderImageWait::WaitOneWake,
+            EncoderPresentTiming::ImmediatelyAfterSubmit,
+        ),
+    );
+    let mut stats = stats();
+    for session in [&mut deferred, &mut immediate] {
+        plan(session, 0);
+        session.present_submitted(step(0), vec![primary(0)], 0, &mut stats);
+    }
+    assert!(presented_ids(&deferred_log).is_empty(), "по умолчанию показ ждёт шаг");
+    assert_eq!(deferred.pending_present_count(), 1);
+    assert_eq!(
+        immediate_log.lock().unwrap().presented,
+        vec![(1, BASE)],
+        "A/B «сразу»: картинка показана с её меткой без ожидания шага"
+    );
+    assert_eq!(immediate.pending_present_count(), 0, "очередь отложенных пуста");
+    // Порядок сохраняется и в режиме «сразу»: два шага подряд — показы по порядку.
+    plan(&mut immediate, 1);
+    immediate.present_submitted(step(1), vec![primary(1)], 0, &mut stats);
+    assert_eq!(presented_ids(&immediate_log), vec![1, 2]);
+}
+
+#[test]
+fn the_image_wait_switch_reaches_the_reservations_and_bounds_the_wait() {
+    let (mut default_wait, _, _) = metered_session(
+        true,
+        switches(EncoderImageWait::WaitOneWake, EncoderPresentTiming::AfterStepDone),
+    );
+    let (mut no_wait, _, _) = metered_session(
+        true,
+        switches(EncoderImageWait::NoWait, EncoderPresentTiming::AfterStepDone),
+    );
+    assert_eq!(default_wait.image_wait_policy(), EncoderImageWait::WaitOneWake);
+    assert_eq!(no_wait.image_wait_policy(), EncoderImageWait::NoWait);
+    // Занятый кодер: по умолчанию кадр ждёт пробуждение, без ожидания шаг идёт сразу (кадр будет потерян как Busy).
+    assert_eq!(default_wait.reserve_image(0), ImageReservation::WaitForImage);
+    assert_eq!(no_wait.reserve_image(0), ImageReservation::GraceExpired);
+}
+
+#[test]
+fn acquire_attempts_are_measured_apart_by_outcome_and_failed_ones_are_not_counted() {
+    // Занятый кодер: две попытки — обе «свободной нет», ни одной «взяли».
+    let (mut busy, _, busy_timing) = metered_session(
+        true,
+        switches(EncoderImageWait::WaitOneWake, EncoderPresentTiming::AfterStepDone),
+    );
+    busy.reserve_image(0);
+    busy.reserve_image(0);
+    let measured = busy_timing.snapshot().encoder;
+    assert_eq!(measured.acquire_no_free_image.samples, 2);
+    assert_eq!(measured.acquire_taken.samples, 0);
+
+    // Свободный кодер: «взяли» растёт, «свободной нет» молчит; повторный вопрос о резерве acquire не делает.
+    let (mut free, _, free_timing) = metered_session(
+        false,
+        switches(EncoderImageWait::WaitOneWake, EncoderPresentTiming::AfterStepDone),
+    );
+    free.reserve_image(0);
+    free.reserve_image(0);
+    let measured = free_timing.snapshot().encoder;
+    assert_eq!(
+        measured.acquire_taken.samples, 1,
+        "резерв уже есть — второго acquire нет"
+    );
+    assert_eq!(measured.acquire_no_free_image.samples, 0);
+}
+
+#[test]
+fn queue_present_and_arrival_times_are_measured_for_frames_that_carry_an_arrival_instant() {
+    let (mut session, _, timing) = metered_session(
+        false,
+        switches(EncoderImageWait::WaitOneWake, EncoderPresentTiming::AfterStepDone),
+    );
+    let mut stats = stats();
+    plan(&mut session, 0);
+    plan(&mut session, 1);
+    let arrived = Instant::now() - Duration::from_millis(30);
+    let mut with_arrival = primary(0);
+    with_arrival.arrived_at = Some(arrived);
+    // Копия без прихода кадра (дубль, заполнитель) в «от прихода» не попадает, но показ измеряется.
+    let without_arrival = primary(1);
+    session.present_submitted(step(0), vec![with_arrival], 0, &mut stats);
+    session.present_submitted(step(1), vec![without_arrival], 0, &mut stats);
+    session.present_finished_steps(|_| true, &mut stats);
+
+    let measured = timing.snapshot().encoder;
+    assert_eq!(measured.queue_present.samples, 2, "оба показа кодеру измерены");
+    assert_eq!(measured.arrival_to_submit.samples, 1);
+    assert_eq!(measured.arrival_to_present.samples, 1);
+    assert!(
+        measured.arrival_to_submit.max >= Duration::from_millis(30),
+        "возраст кадра не меньше заданных 30 мс: {:?}",
+        measured.arrival_to_submit.max
+    );
+    assert!(measured.arrival_to_present.max >= measured.arrival_to_submit.max);
 }

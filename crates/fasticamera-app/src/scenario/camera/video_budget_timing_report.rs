@@ -1,0 +1,389 @@
+//! Раздел `timing` отчёта `video-budget`: сводки окна замера рендера (`render-loop::path_timing`) в миллисекундах,
+//! округлённых до сотых. Нулевые и пустые поля в отчёт не пишутся (строка результата ограничена по размеру).
+//!
+//! Модуль только переводит единицы и форму: что значат стадии и окно, описано в `render_loop::path_timing::status`.
+//! Время окна и пересчёт «в секунду» — в `video_budget_report`, там же известны часы телефона.
+
+use std::time::Duration;
+
+use std::collections::BTreeMap;
+
+use render_loop::config::{
+    EncoderImageCount, EncoderImageWait, EncoderPresentTiming, EncoderWritePolicy, StepBudgetPolicy,
+};
+use render_loop::path_timing::{
+    DurationStats, EncoderRouteCounters, EncoderSurfaceFacts, ThroughChainReason, VideoPathTiming,
+};
+use render_loop::viewfinder::{GpuWorkSuppression, SuppressibleGpuWork};
+use serde::Serialize;
+
+use super::viewfinder_metrics::round2;
+
+/// Вся работа, которую умеет подавлять замер, в порядке отчёта. Тест ниже сверяет её с маской из всех четырёх
+/// работ: новую работу в `render-loop` нужно добавить сюда, иначе тест упадёт.
+pub const ALL_SUPPRESSIBLE_WORK: [SuppressibleGpuWork; 4] = [
+    SuppressibleGpuWork::ColorScopes,
+    SuppressibleGpuWork::UiOverlayDrawing,
+    SuppressibleGpuWork::ViewfinderDenoise,
+    SuppressibleGpuWork::ScreenPresentation,
+];
+
+/// Какие работы подавлены в маске (имена — как в конфиге `video_path_ab`).
+pub fn suppressed_work(mask: GpuWorkSuppression) -> Vec<SuppressibleGpuWork> {
+    ALL_SUPPRESSIBLE_WORK
+        .into_iter()
+        .filter(|work| mask.suppresses(*work))
+        .collect()
+}
+
+/// Длительность в миллисекундах, округлённая до сотых.
+pub fn duration_ms(duration: Duration) -> f64 {
+    round2(duration.as_secs_f64() * 1_000.0)
+}
+
+/// Сводка одной стадии в миллисекундах.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StatsMs {
+    pub samples: u64,
+    pub mean_ms: f64,
+    pub p50_ms: f64,
+    pub p95_ms: f64,
+    pub p99_ms: f64,
+    pub max_ms: f64,
+    /// Выборки дольше диапазона корзин (100 мс): их перцентили не видят, поэтому они вынесены отдельно.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub overflow_samples: u64,
+}
+
+impl StatsMs {
+    /// `None`, если за окно не набралось ни одной выборки (стадия не работала).
+    pub fn of(stats: &DurationStats) -> Option<Self> {
+        (stats.samples > 0).then(|| Self {
+            samples: stats.samples,
+            mean_ms: duration_ms(stats.mean),
+            p50_ms: duration_ms(stats.p50),
+            p95_ms: duration_ms(stats.p95),
+            p99_ms: duration_ms(stats.p99),
+            max_ms: duration_ms(stats.max),
+            overflow_samples: stats.overflow_samples,
+        })
+    }
+}
+
+fn is_zero(count: &u64) -> bool {
+    *count == 0
+}
+
+fn all_zero<const N: usize>(counts: &[u64; N]) -> bool {
+    counts.iter().all(|count| *count == 0)
+}
+
+fn is_blank<T: Default + PartialEq>(section: &T) -> bool {
+    *section == T::default()
+}
+
+/// Круг потока рендера по CPU.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct LoopCpuReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub iteration: Option<StatsMs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vsync_wait: Option<StatsMs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_steps_before_vsync: Option<StatsMs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub render_frame: Option<StatsMs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub advance_stills: Option<StatsMs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub publish: Option<StatsMs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle_wait_without_display: Option<StatsMs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_steps_without_display: Option<StatsMs>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub vsync_wait_timeouts: u64,
+}
+
+/// Кадр экрана по CPU.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct DisplayFrameCpuReport {
+    #[serde(skip_serializing_if = "is_zero")]
+    pub frames_started: u64,
+    /// Тики показа, которые пропущены целиком подавлением `screen_presentation`.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub frames_display_suppressed: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_steps_in_frame: Option<StatsMs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slot_fence_wait: Option<StatsMs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acquire_image: Option<StatsMs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latch_wait: Option<StatsMs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui_plan: Option<StatsMs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record: Option<StatsMs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub submit: Option<StatsMs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue_present: Option<StatsMs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_total: Option<StatsMs>,
+}
+
+/// Шаг видео по CPU.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct VideoStepCpuReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<StatsMs>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub steps_submitted: u64,
+    /// Кадры, вытесненные из очереди видоискателя переполнением (рендер уже включает их в `camera_lost_frames`).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub queue_overflow_frames: u64,
+}
+
+/// Что поверхность кодера сообщила о себе.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SurfaceFactsReport {
+    pub min_image_count: u32,
+    pub max_image_count: u32,
+    pub granted_image_count: u32,
+    pub image_count_request: EncoderImageCount,
+    pub supports_color_attachment: bool,
+    pub supports_storage: bool,
+    pub supports_transfer_dst: bool,
+    pub supports_sampled: bool,
+    pub supported_usage_bits: u32,
+    /// Итог проверки прямой записи в картинки кодера: `available` или `blocked_*` с причиной (см. журнал подключения).
+    pub direct_write: &'static str,
+}
+
+impl From<&EncoderSurfaceFacts> for SurfaceFactsReport {
+    fn from(facts: &EncoderSurfaceFacts) -> Self {
+        Self {
+            min_image_count: facts.min_image_count,
+            max_image_count: facts.max_image_count,
+            granted_image_count: facts.granted_image_count,
+            image_count_request: facts.image_count_request,
+            supports_color_attachment: facts.supports_color_attachment,
+            supports_storage: facts.supports_storage,
+            supports_transfer_dst: facts.supports_transfer_dst,
+            supports_sampled: facts.supports_sampled,
+            supported_usage_bits: facts.supported_usage_bits,
+            direct_write: facts.direct_write.label(),
+        }
+    }
+}
+
+/// Кодер: приём картинок, показ.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct EncoderReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acquire_taken: Option<StatsMs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acquire_no_free_image: Option<StatsMs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queue_present: Option<StatsMs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub poll_still: Option<StatsMs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arrival_to_submit: Option<StatsMs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arrival_to_present: Option<StatsMs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surface: Option<SurfaceFactsReport>,
+}
+
+/// GPU стадий шага видео.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct VideoStepGpuReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub denoise_align: Option<StatsMs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub isp_warp: Option<StatsMs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub encoder_compose: Option<StatsMs>,
+    /// Шаг видео целиком (метки первой и последней стадии).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step_total: Option<StatsMs>,
+}
+
+/// GPU кадра экрана.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct DisplayFrameGpuReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_total: Option<StatsMs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compose: Option<StatsMs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui: Option<StatsMs>,
+}
+
+/// Распределения: сколько шагов видео приходится на пробуждение потока и сколько кадров ждало в очереди.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct DistributionsReport {
+    /// Шагов за пробуждение на уровне круга потока: корзины `0, 1, 2, 3, 4+`.
+    #[serde(skip_serializing_if = "all_zero")]
+    pub steps_per_wake_thread_loop: [u64; 5],
+    /// То же внутри кадра экрана.
+    #[serde(skip_serializing_if = "all_zero")]
+    pub steps_per_wake_in_display_frame: [u64; 5],
+    /// Сколько кадров ждало в очереди видоискателя на пробуждении: корзины `0, 1, 2, 3+`.
+    #[serde(skip_serializing_if = "all_zero")]
+    pub queued_frames_at_wake: [u64; 4],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_wait_at_step_start: Option<StatsMs>,
+}
+
+/// Маршруты кадра файла по принятым сабмитам шагов: сколько писалось прямо в картинку кодера и сколько шло через
+/// картинку цепочки (по причинам). Нулевые поля в отчёт не пишутся.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct EncoderRoutesReport {
+    /// Шагов, где готовый кадр записан прямо в картинку кодера.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub direct: u64,
+    /// Шагов через картинку цепочки, по причинам (только ненулевые): `no_file_frame` — кадра файла в шаге не было.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub through_chain: BTreeMap<&'static str, u64>,
+}
+
+impl EncoderRoutesReport {
+    pub fn of(routes: &EncoderRouteCounters) -> Self {
+        Self {
+            direct: routes.direct,
+            through_chain: ThroughChainReason::ALL
+                .into_iter()
+                .filter_map(|reason| {
+                    let count = routes.through_chain_for(reason);
+                    (count > 0).then_some((reason.label(), count))
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Применённые переключатели A/B рендера.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SwitchesReport {
+    pub encoder_image_wait: EncoderImageWait,
+    pub encoder_present: EncoderPresentTiming,
+    pub step_budget: StepBudgetPolicy,
+    pub encoder_image_count: EncoderImageCount,
+    /// Прямая запись ISP в картинку кодера или перенос.
+    pub encoder_write: EncoderWritePolicy,
+    /// Маска подавления из конфига потока рендера (начальная), не из команды сценария.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub initial_gpu_work_suppression: Vec<SuppressibleGpuWork>,
+}
+
+/// Сводки окна замера целиком.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TimingReport {
+    /// Номер окна рендера и сколько итераций потока в нём прошло.
+    pub window_number: u64,
+    pub window_iterations: u64,
+    #[serde(skip_serializing_if = "is_blank")]
+    pub loop_cpu: LoopCpuReport,
+    #[serde(skip_serializing_if = "is_blank")]
+    pub display_frame_cpu: DisplayFrameCpuReport,
+    #[serde(skip_serializing_if = "is_blank")]
+    pub video_step_cpu: VideoStepCpuReport,
+    #[serde(skip_serializing_if = "is_blank")]
+    pub encoder: EncoderReport,
+    #[serde(skip_serializing_if = "is_blank")]
+    pub video_step_gpu: VideoStepGpuReport,
+    #[serde(skip_serializing_if = "is_blank")]
+    pub display_frame_gpu: DisplayFrameGpuReport,
+    #[serde(skip_serializing_if = "is_blank")]
+    pub distributions: DistributionsReport,
+    #[serde(skip_serializing_if = "is_blank")]
+    pub encoder_routes: EncoderRoutesReport,
+    pub switches: SwitchesReport,
+}
+
+impl TimingReport {
+    pub fn of(timing: &VideoPathTiming) -> Self {
+        let loop_cpu = &timing.loop_cpu;
+        let display_cpu = &timing.display_frame_cpu;
+        let step_cpu = &timing.video_step_cpu;
+        let encoder = &timing.encoder;
+        let step_gpu = &timing.video_step_gpu;
+        let display_gpu = &timing.display_frame_gpu;
+        let distributions = &timing.distributions;
+        Self {
+            window_number: timing.window.number,
+            window_iterations: timing.window.iterations,
+            loop_cpu: LoopCpuReport {
+                iteration: StatsMs::of(&loop_cpu.iteration),
+                vsync_wait: StatsMs::of(&loop_cpu.vsync_wait),
+                video_steps_before_vsync: StatsMs::of(&loop_cpu.video_steps_before_vsync),
+                render_frame: StatsMs::of(&loop_cpu.render_frame),
+                advance_stills: StatsMs::of(&loop_cpu.advance_stills),
+                publish: StatsMs::of(&loop_cpu.publish),
+                idle_wait_without_display: StatsMs::of(&loop_cpu.idle_wait_without_display),
+                video_steps_without_display: StatsMs::of(&loop_cpu.video_steps_without_display),
+                vsync_wait_timeouts: loop_cpu.vsync_wait_timeouts,
+            },
+            display_frame_cpu: DisplayFrameCpuReport {
+                frames_started: display_cpu.frames_started,
+                frames_display_suppressed: display_cpu.frames_display_suppressed,
+                video_steps_in_frame: StatsMs::of(&display_cpu.video_steps_in_frame),
+                slot_fence_wait: StatsMs::of(&display_cpu.slot_fence_wait),
+                acquire_image: StatsMs::of(&display_cpu.acquire_image),
+                latch_wait: StatsMs::of(&display_cpu.latch_wait),
+                ui_plan: StatsMs::of(&display_cpu.ui_plan),
+                record: StatsMs::of(&display_cpu.record),
+                submit: StatsMs::of(&display_cpu.submit),
+                queue_present: StatsMs::of(&display_cpu.queue_present),
+                frame_total: StatsMs::of(&display_cpu.frame_total),
+            },
+            video_step_cpu: VideoStepCpuReport {
+                step: StatsMs::of(&step_cpu.step),
+                steps_submitted: step_cpu.steps_submitted,
+                queue_overflow_frames: step_cpu.queue_overflow_frames,
+            },
+            encoder: EncoderReport {
+                acquire_taken: StatsMs::of(&encoder.acquire_taken),
+                acquire_no_free_image: StatsMs::of(&encoder.acquire_no_free_image),
+                queue_present: StatsMs::of(&encoder.queue_present),
+                poll_still: StatsMs::of(&encoder.poll_still),
+                arrival_to_submit: StatsMs::of(&encoder.arrival_to_submit),
+                arrival_to_present: StatsMs::of(&encoder.arrival_to_present),
+                surface: encoder.surface.as_ref().map(SurfaceFactsReport::from),
+            },
+            video_step_gpu: VideoStepGpuReport {
+                denoise_align: StatsMs::of(&step_gpu.denoise_align),
+                isp_warp: StatsMs::of(&step_gpu.isp_warp),
+                encoder_compose: StatsMs::of(&step_gpu.encoder_compose),
+                step_total: StatsMs::of(&step_gpu.step_total),
+            },
+            display_frame_gpu: DisplayFrameGpuReport {
+                frame_total: StatsMs::of(&display_gpu.frame_total),
+                compose: StatsMs::of(&display_gpu.compose),
+                ui: StatsMs::of(&display_gpu.ui),
+            },
+            distributions: DistributionsReport {
+                steps_per_wake_thread_loop: distributions.steps_per_wake_thread_loop,
+                steps_per_wake_in_display_frame: distributions.steps_per_wake_in_display_frame,
+                queued_frames_at_wake: distributions.queued_frames_at_wake,
+                frame_wait_at_step_start: StatsMs::of(&distributions.frame_wait_at_step_start),
+            },
+            encoder_routes: EncoderRoutesReport::of(&timing.encoder_routes),
+            switches: SwitchesReport {
+                encoder_image_wait: timing.switches.encoder_image_wait,
+                encoder_present: timing.switches.encoder_present,
+                step_budget: timing.switches.step_budget,
+                encoder_image_count: timing.switches.encoder_image_count,
+                encoder_write: timing.switches.encoder_write,
+                initial_gpu_work_suppression: suppressed_work(timing.switches.initial_gpu_work_suppression),
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "video_budget_timing_report_tests.rs"]
+mod tests;

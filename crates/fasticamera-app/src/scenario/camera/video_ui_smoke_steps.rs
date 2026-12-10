@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 
 use camera_screen::ScreenAction;
-use render_loop::viewfinder::{VideoPathPhase, VideoProbeColorMode};
+use render_loop::viewfinder::{GpuWorkSuppression, VideoPathPhase, VideoProbeColorMode};
 use shell_contract::touch::TouchPhase;
 use video_contract::VideoColorProfile;
 
@@ -26,13 +26,28 @@ pub const PIP_MIN_MOVE_FRACTION: f32 = 0.05;
 /// Пауза между касаниями жеста: один образец на тик не чаще этого, чтобы жест распознался как жест.
 pub const TOUCH_STEP_GAP: Duration = Duration::from_millis(40);
 
-/// Команды, которые шаг кладёт экрану на этом тике.
+/// Просьба шага к потоку рендера (не к экрану): сценарий замера `video-budget` ставит маску подавления работ и
+/// начинает окно замера. Сценарий `video` их не выдаёт.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenderRequest {
+    /// Начать новое окно замера видеопути (сводки обнуляются, номер окна растёт на 1).
+    StartTimingWindow,
+    /// Подавлять ровно эти работы GPU (маска целиком, `NONE` снимает подавление).
+    SuppressGpuWork(GpuWorkSuppression),
+}
+
+/// Команды, которые шаг кладёт на этом тике.
+///
+/// Порядок доставки: СНАЧАЛА просьбы рендеру, потом действия экрана и касания. Так «начать окно» и «нажать Record»
+/// в одном тике дают окно, начатое раньше нажатия (сценарий замера всё равно ждёт подтверждения окна по статусу).
 #[derive(Debug, Default)]
 pub struct Cmds {
     /// Действия экрана (то, что выдают кнопки и строки).
     pub actions: Vec<ScreenAction>,
     /// Образцы касания пальца 0: фаза и точка как доли поверхности `(x, y)`.
     pub touches: Vec<(TouchPhase, (f64, f64))>,
+    /// Просьбы потоку рендера.
+    pub render: Vec<RenderRequest>,
 }
 
 /// Итог опроса шага на одном тике.
@@ -51,6 +66,11 @@ pub trait SmokeStep: Send {
     fn name(&self) -> &'static str;
     /// Название текущей стадии (попадает в причину таймаута).
     fn stage(&self) -> String;
+    /// Сколько шаг ждёт одну свою стадию, прежде чем провалиться. Шаг, у которого стадия законно длится дольше
+    /// ([`STAGE_TIMEOUT`]), — например, «держим запись 60 секунд» — переопределяет срок.
+    fn stage_timeout(&self) -> Duration {
+        STAGE_TIMEOUT
+    }
     /// Один опрос: смотрит наблюдение, кладёт команды. Возвращает вердикт шага.
     fn poll(&mut self, obs: &TickObs, cmds: &mut Cmds) -> Poll;
     /// Ролики, записанные шагом (после [`Poll::Done`]).

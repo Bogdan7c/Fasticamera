@@ -1,0 +1,311 @@
+//! План сценария `video-budget` (сессия video 11a): одна запись заданной длины через НАСТОЯЩИЙ экран `VIDEO`
+//! с отчётом времени по стадиям и честным счётом потерь (`camera.scenarios.video_budget`).
+//!
+//! План приходит одной строкой JSON из параметра запуска `video_budget_plan` (`--video-budget-plan` в
+//! `scripts/device-smoke.sh`) и проверяется при старте процесса: ошибка называет поле, опечатка в имени поля
+//! отвергается (`deny_unknown_fields`). Все значения по умолчанию — «4K · 60 · SDR, стабилизация `Standard`,
+//! 60 секунд без действий, только измерение».
+//!
+//! Модуль владеет ТОЛЬКО формой плана и его проверкой; как сценарий исполняет план — `scenario/camera/video_budget*`.
+
+use std::time::Duration;
+
+use render_loop::viewfinder::{GpuWorkSuppression, SuppressibleGpuWork};
+use serde::{Deserialize, Serialize};
+use video_contract::{StabilizationMode, VideoColorProfile, VideoFps, VideoResolution};
+
+/// Короче записи нет смысла: у сводок p95/p99 должно набраться хотя бы ~100 кадров при 60 к/с.
+pub const MIN_DURATION_MS: u64 = 2_000;
+/// Запись с действиями (пауза, фото, зум, переворот): каждому действию нужно время «до» и «после» него.
+pub const MIN_DURATION_WITH_ACTIONS_MS: u64 = 6_000;
+/// Дольше десяти минут одна запись — уже испытание на нагрев (оно живёт в сессии 13), а не замер бюджета кадра.
+pub const MAX_DURATION_MS: u64 = 600_000;
+/// Решение владельца (10.12.2026): бюджет GPU на кадр — 70% периода кадра.
+pub const DEFAULT_GPU_BUDGET_FRACTION: f64 = 0.70;
+
+/// Размер кадра файла в плане (имена как на плашке формата).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum BudgetResolution {
+    #[serde(rename = "720p")]
+    P720,
+    #[serde(rename = "1080p")]
+    P1080,
+    #[default]
+    #[serde(rename = "4k")]
+    Uhd4K,
+}
+
+impl BudgetResolution {
+    /// Разрешение в терминах контракта видео.
+    pub const fn to_contract(self) -> VideoResolution {
+        match self {
+            Self::P720 => VideoResolution::P720,
+            Self::P1080 => VideoResolution::P1080,
+            Self::Uhd4K => VideoResolution::Uhd4K,
+        }
+    }
+}
+
+/// Частота файла в плане: только числа, которые предлагает поповер формата (`24 | 30 | 50 | 60`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(try_from = "u32", into = "u32")]
+pub enum BudgetFps {
+    Fps24,
+    Fps30,
+    Fps50,
+    #[default]
+    Fps60,
+}
+
+impl BudgetFps {
+    /// Частота в терминах контракта видео.
+    pub const fn to_contract(self) -> VideoFps {
+        match self {
+            Self::Fps24 => VideoFps::Fps24,
+            Self::Fps30 => VideoFps::Fps30,
+            Self::Fps50 => VideoFps::Fps50,
+            Self::Fps60 => VideoFps::Fps60,
+        }
+    }
+}
+
+impl From<BudgetFps> for u32 {
+    fn from(fps: BudgetFps) -> Self {
+        fps.to_contract().as_u32()
+    }
+}
+
+impl TryFrom<u32> for BudgetFps {
+    type Error = String;
+
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        match value {
+            24 => Ok(Self::Fps24),
+            30 => Ok(Self::Fps30),
+            50 => Ok(Self::Fps50),
+            60 => Ok(Self::Fps60),
+            other => Err(format!("fps = {other}: допустимы 24, 30, 50 и 60")),
+        }
+    }
+}
+
+/// Цвет файла в плане (имена из настроек видео: `SDR`, `HLG` (HDR 10-bit), `LOG`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetColor {
+    #[default]
+    Sdr,
+    Hlg,
+    Log,
+}
+
+impl BudgetColor {
+    /// Цветовой профиль контракта видео.
+    pub const fn to_contract(self) -> VideoColorProfile {
+        match self {
+            Self::Sdr => VideoColorProfile::Sdr8Rec709,
+            Self::Hlg => VideoColorProfile::Hdr10Hlg,
+            Self::Log => VideoColorProfile::LogAcescct,
+        }
+    }
+}
+
+/// Режим стабилизации в плане.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetStabilization {
+    Off,
+    #[default]
+    Standard,
+    Action,
+    Horizon,
+}
+
+impl BudgetStabilization {
+    /// Режим в терминах контракта видео.
+    pub const fn to_contract(self) -> StabilizationMode {
+        match self {
+            Self::Off => StabilizationMode::Off,
+            Self::Standard => StabilizationMode::Standard,
+            Self::Action => StabilizationMode::Action,
+            Self::Horizon => StabilizationMode::Horizon,
+        }
+    }
+}
+
+/// Что делать во время записи. Каждое действие выполняется ровно один раз; моменты распределяются по длительности
+/// сами (см. `BudgetSchedule`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetAction {
+    /// Пауза и продолжение.
+    PauseResume,
+    /// Фото из записи.
+    Still,
+    /// Зум до кнопки `2×`.
+    Zoom,
+    /// Переворот на фронталку и обратно.
+    FlipFront,
+}
+
+/// Что делать с экраном камеры на время сценария.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetCameraScreen {
+    /// Экран работает (единственный вариант, который сценарий исполняет).
+    #[default]
+    KeepRunning,
+    /// Экран снят на время сценария: ПРИНЯТЬ ЭТО НЕЛЬЗЯ, см. [`VideoBudgetPlanError::CameraScreenSuspended`].
+    Suspended,
+}
+
+/// Строгость приёмки: что считать провалом сценария.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetAcceptance {
+    /// Только измерить: провал лишь на жёстких ошибках (не взвелось, файл не сохранён, запись оборвалась).
+    #[default]
+    MeasureOnly,
+    /// Превышение бюджета GPU, любая потеря кадра и неудавшееся подавление работ — нарушения.
+    Enforce,
+}
+
+/// Полная секция `camera.scenarios.video_budget`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct VideoBudgetPlan {
+    pub resolution: BudgetResolution,
+    pub fps: BudgetFps,
+    pub color: BudgetColor,
+    pub stabilization: BudgetStabilization,
+    /// Длина записи по часам телефона, мс.
+    pub duration_ms: u64,
+    /// Действия во время записи (пусто — просто запись).
+    pub actions: Vec<BudgetAction>,
+    /// Включить `Dual-Cam` (PiP) перед записью.
+    pub dual_cam: bool,
+    pub camera_screen: BudgetCameraScreen,
+    /// Работы GPU, которые сценарий подавляет командой перед записью (те же имена, что в
+    /// `render.video_path_ab.initial_gpu_work_suppression`).
+    pub gpu_work_suppression: Vec<SuppressibleGpuWork>,
+    /// Доля периода кадра, отведённая бюджету GPU (решение владельца 10.12: 0,70).
+    pub gpu_budget_fraction: f64,
+    pub acceptance: BudgetAcceptance,
+}
+
+impl Default for VideoBudgetPlan {
+    fn default() -> Self {
+        Self {
+            resolution: BudgetResolution::default(),
+            fps: BudgetFps::default(),
+            color: BudgetColor::default(),
+            stabilization: BudgetStabilization::default(),
+            duration_ms: 60_000,
+            actions: Vec::new(),
+            dual_cam: false,
+            camera_screen: BudgetCameraScreen::default(),
+            gpu_work_suppression: Vec::new(),
+            gpu_budget_fraction: DEFAULT_GPU_BUDGET_FRACTION,
+            acceptance: BudgetAcceptance::default(),
+        }
+    }
+}
+
+/// Что не так в плане `video_budget`. Каждая ошибка называет поле.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum VideoBudgetPlanError {
+    #[error("video_budget.duration_ms = {value}: нужно от {MIN_DURATION_MS} до {MAX_DURATION_MS}")]
+    DurationOutOfRange { value: u64 },
+    #[error(
+        "video_budget.duration_ms = {value} при {actions} действиях: с действиями нужно не меньше {MIN_DURATION_WITH_ACTIONS_MS} мс (каждому действию нужно время до и после него)"
+    )]
+    DurationTooShortForActions { value: u64, actions: usize },
+    #[error("video_budget.actions: действие {action:?} указано дважды (каждое выполняется один раз)")]
+    DuplicateAction { action: BudgetAction },
+    #[error("video_budget.gpu_budget_fraction = {value}: нужно число больше 0 и не больше 1")]
+    GpuBudgetFractionOutOfRange { value: f64 },
+    #[error(
+        "video_budget.camera_screen = \"suspended\": экран камеры снимать нельзя. Взвод видеопути, нажатия Record и Stop и \
+         наблюдение «показывает живую картинку» идут только через экран, без него запись нечем начать. Ступень «без источника \
+         UI» получается так: gpu_work_suppression = [\"ui_overlay_drawing\"] (UI не рисуется, экран работает) или \
+         сценарий video-probe (запись без экрана совсем)"
+    )]
+    CameraScreenSuspended,
+    #[error(
+        "video_budget.gpu_work_suppression содержит \"screen_presentation\", а actions не пуст: пока показ экрана подавлен, \
+         экран не принимает нажатия, и пауза, фото, зум и переворот не дойдут. Уберите одно из двух"
+    )]
+    ScreenPresentationWithActions,
+    #[error(
+        "video_budget: flip_front вместе с dual_cam = true не поддержан: в Dual-Cam задняя и фронтальная уже работают вместе"
+    )]
+    FlipFrontWithDualCam,
+}
+
+impl VideoBudgetPlan {
+    /// Проверяет план; первая найденная ошибка называет поле.
+    pub fn validate(&self) -> Result<(), VideoBudgetPlanError> {
+        if !(MIN_DURATION_MS..=MAX_DURATION_MS).contains(&self.duration_ms) {
+            return Err(VideoBudgetPlanError::DurationOutOfRange {
+                value: self.duration_ms,
+            });
+        }
+        if !self.actions.is_empty() && self.duration_ms < MIN_DURATION_WITH_ACTIONS_MS {
+            return Err(VideoBudgetPlanError::DurationTooShortForActions {
+                value: self.duration_ms,
+                actions: self.actions.len(),
+            });
+        }
+        for (index, action) in self.actions.iter().enumerate() {
+            if self.actions[..index].contains(action) {
+                return Err(VideoBudgetPlanError::DuplicateAction { action: *action });
+            }
+        }
+        let fraction = self.gpu_budget_fraction;
+        if !(fraction.is_finite() && fraction > 0.0 && fraction <= 1.0) {
+            return Err(VideoBudgetPlanError::GpuBudgetFractionOutOfRange { value: fraction });
+        }
+        if self.camera_screen == BudgetCameraScreen::Suspended {
+            return Err(VideoBudgetPlanError::CameraScreenSuspended);
+        }
+        if self.suppresses_screen_presentation() && !self.actions.is_empty() {
+            return Err(VideoBudgetPlanError::ScreenPresentationWithActions);
+        }
+        if self.dual_cam && self.actions.contains(&BudgetAction::FlipFront) {
+            return Err(VideoBudgetPlanError::FlipFrontWithDualCam);
+        }
+        Ok(())
+    }
+
+    /// Длина записи.
+    pub fn duration(&self) -> Duration {
+        Duration::from_millis(self.duration_ms)
+    }
+
+    /// Подавлен ли планом показ экрана (`screen_presentation`).
+    pub fn suppresses_screen_presentation(&self) -> bool {
+        self.gpu_work_suppression
+            .contains(&SuppressibleGpuWork::ScreenPresentation)
+    }
+
+    /// Маска подавления целиком (всё, что просит план).
+    pub fn suppression_mask(&self) -> GpuWorkSuppression {
+        self.gpu_work_suppression
+            .iter()
+            .fold(GpuWorkSuppression::NONE, |mask, work| mask.suppressing(*work))
+    }
+
+    /// Маска без показа экрана: её можно включать ДО записи, потому что экран при ней по-прежнему принимает нажатия
+    /// (источник UI получает `produce_frame` на каждом показанном кадре). Показ экрана включается только внутри
+    /// записи и снимается перед стопом (см. `video_budget_record`).
+    pub fn suppression_mask_with_screen_alive(&self) -> GpuWorkSuppression {
+        self.gpu_work_suppression
+            .iter()
+            .filter(|work| **work != SuppressibleGpuWork::ScreenPresentation)
+            .fold(GpuWorkSuppression::NONE, |mask, work| mask.suppressing(*work))
+    }
+}
+
+#[cfg(test)]
+#[path = "video_budget_config_tests.rs"]
+mod tests;

@@ -9,6 +9,7 @@
 //! * [`encoder`] — подключённый кодер: acquire, компоновка копий, `queue_present`.
 //! * [`deferred_present`] — очередь показов кодера, ждущих завершения своих шагов на GPU (показ не блокирует поток).
 //! * [`step_budget`] — предел шагов за одно пробуждение потока (цикл шагов не держит поток дольше оборота кольца).
+//! * [`switches`] — переключатели A/B видеопути (ожидание картинки кодера, момент показа, предел шагов).
 //! * [`shown_frame_keeper`] — копия последнего показанного кадра: из неё идут заполнители, пока экран прячет кадры.
 //! * [`transition_filler`] — размытый заполнитель паузы кадров при перевороте камеры в записи.
 //!
@@ -20,10 +21,12 @@ pub(in crate::vulkan_backend::camera) mod encoder_feed;
 pub(in crate::vulkan_backend::camera) mod front_duplicate;
 pub(in crate::vulkan_backend::camera) mod image_reservation;
 pub(in crate::vulkan_backend) mod memory;
+pub(in crate::vulkan_backend::camera) mod route;
 pub(in crate::vulkan_backend::camera) mod sample_gap;
 pub(in crate::vulkan_backend::camera) mod shown_frame_keeper;
 pub(in crate::vulkan_backend::camera) mod state;
 pub(in crate::vulkan_backend::camera) mod step_budget;
 pub(in crate::vulkan_backend) mod step_ring;
+pub(in crate::vulkan_backend) mod switches;
 pub(in crate::vulkan_backend::camera) mod teardown;
 pub(in crate::vulkan_backend::camera) mod transition_filler;

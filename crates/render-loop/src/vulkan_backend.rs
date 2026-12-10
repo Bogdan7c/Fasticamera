@@ -15,6 +15,7 @@
 //! Настоящее окно там не используется, но `NativeSurface` из вызова `attach` бэкенд удерживает
 //! и возвращает в `detach`, чтобы протокол «окно отпущено -> квитанция» проверялся одинаково.
 
+mod between_frames;
 mod camera;
 mod census;
 mod config;
@@ -47,6 +48,7 @@ use crate::backend::{
     PastPresentation, PresentOutcome,
 };
 use crate::camera_diagnostics::CameraStreamDiagnostics;
+use crate::path_timing::{PathTimingRecorder, VideoPathSwitchesStatus};
 use crate::pipeline_cache_store::PipelineCacheSaver;
 use crate::still::{StillCommand, StillCommandOutcome, StillWorkload};
 use crate::ui_overlay::{UiOverlayCommand, UiOverlayOutcome};
@@ -141,52 +143,11 @@ pub struct VulkanDisplayBackend {
     pending_denoise_reset: Option<denoise_model::MemoryResetCause>,
     /// Откуда шаги видео внутри тика берут «сейчас» (бой — реальные монотонные часы).
     video_step_clock: session::VideoStepClock,
+    /// Измеритель видеопути (сессия 11a): общий с сессией показа, шагами видео и кодером; живёт дольше surface.
+    path_timing: Arc<PathTimingRecorder>,
 }
 
 impl VulkanDisplayBackend {
-    /// Источник UI ушёл (снят, заменён, сломался) — запрос цветовых приборов отзывается: картинку прибора рисовать
-    /// некому, а считать её впустую нельзя (инвариант «закрытые приборы ничего не стоят»). Отзыв идёт через владельца
-    /// запроса (`ViewfinderSettings`), затем свежие настройки уходят в живую сессию показа, а СВЕЖИЙ запрос (без
-    /// источника — «закрыто») сразу попадает в `ScopePass`: набор выводится сейчас, а не на следующем кадре (кадров
-    /// может не быть: пауза), и никакой путь подготовки не построит объекты по устаревшему запросу.
-    fn withdraw_scopes_if_ui_source_left(&mut self) {
-        if !self.ui_overlay.take_source_lifetime_ended() {
-            return;
-        }
-        if self.viewfinder_settings.withdraw_scopes() == camera::ScopeWithdrawal::Withdrawn {
-            self.scope_withdrawals += 1;
-            if let Some(display) = self.attached.as_mut() {
-                display.apply_viewfinder_settings(self.viewfinder_settings.clone());
-            }
-        }
-        self.prepare_scopes_between_frames();
-    }
-
-    /// Готовит объекты цветовых приборов МЕЖДУ кадрами (набор GPU и картинка под размер запроса), а не внутри записи
-    /// кадра: создание пайплайнов в кадре рвёт vsync (то же правило, что у рендера UI). Зовётся после команды,
-    /// подключения и конца кадра; когда готовить нечего, стоит несколько сравнений.
-    fn prepare_scopes_between_frames(&mut self) {
-        let demand = self
-            .viewfinder_settings
-            .effective_scope_demand(self.ui_overlay.source_presence());
-        if let Some(display) = self.attached.as_mut() {
-            display.prepare_scopes(demand);
-        }
-    }
-
-    /// Создать рендер UI сразу при установке источника — МЕЖДУ кадрами, а не в первом кадре с UI:
-    /// конвейеры и загрузка атласа (блокирующая) заняли бы время записи кадра и сорвали бы его vsync
-    /// (ревью сессии 11). Цели показа ещё нет (surface не прикреплён) — рендер создастся лениво в
-    /// первом кадре, как раньше; отказ здесь не фатален: запись кадра повторит попытку и учтёт ошибку.
-    fn prepare_ui_renderer_between_frames(&mut self) {
-        let Some(display) = self.attached.as_mut() else {
-            return;
-        };
-        if let Err(error) = display.prepare_ui_overlay() {
-            tracing::warn!(target: LOG_TARGET, %error, "рендер UI не создан при установке источника: повтор в кадре");
-        }
-    }
-
     /// Боевой конструктор для Android: профиль `AndroidDisplay` (swapchain, AHB, display timing).
     /// Ошибка — честный `GpuInitError` (нет Vulkan, расширения, слоя validation…).
     #[cfg(target_os = "android")]
@@ -287,7 +248,21 @@ impl VulkanDisplayBackend {
                 dual_cam: crate::viewfinder::DualCamRenderConfig::default(),
             }
         });
-        let viewfinder_stats = Some(ViewfinderStats::new(config.viewfinder.gpu_time_window_frames));
+        // Измеритель видеопути и переключатели A/B: применённые значения уходят в статус вместе с замерами.
+        let path_timing = Arc::new(PathTimingRecorder::new(VideoPathSwitchesStatus {
+            encoder_image_wait: config.video_path_ab.encoder_image_wait,
+            encoder_present: config.video_path_ab.encoder_present,
+            step_budget: config.video_path_ab.step_budget,
+            encoder_image_count: config.video_path_ab.encoder_image_count,
+            encoder_write: config.video_path_ab.encoder_write,
+            initial_gpu_work_suppression: config.video_path_ab.initial_suppression_mask(),
+        }));
+        let mut viewfinder_settings = viewfinder_settings;
+        // Начальное подавление работ GPU из конфига (A/B параметром запуска); команда `SuppressGpuWork` его заменит.
+        viewfinder_settings.gpu_work_suppression = config.video_path_ab.initial_suppression_mask();
+        let viewfinder_stats = Some(
+            ViewfinderStats::new(config.viewfinder.gpu_time_window_frames).with_path_timing(Arc::clone(&path_timing)),
+        );
         let ui_overlay = UiOverlayState::new(config.viewfinder.gpu_time_window_frames);
         Ok(Self {
             pipeline_cache_saver,
@@ -310,6 +285,7 @@ impl VulkanDisplayBackend {
             shared_still_denoise_runtime: Arc::new(std::sync::Mutex::new(ViewfinderDenoiseRuntime::default())),
             pending_denoise_reset: None,
             video_step_clock: session::VideoStepClock::default(),
+            path_timing,
         })
     }
 
@@ -481,9 +457,10 @@ impl VulkanDisplayBackend {
             return Some(live);
         }
         let settings = self.viewfinder_settings.clone();
-        let stats = self
-            .viewfinder_stats
-            .get_or_insert_with(|| ViewfinderStats::new(self.config.viewfinder.gpu_time_window_frames));
+        let stats = self.viewfinder_stats.get_or_insert_with(|| {
+            ViewfinderStats::new(self.config.viewfinder.gpu_time_window_frames)
+                .with_path_timing(Arc::clone(&self.path_timing))
+        });
         // Сессии показа нет — объектов стенда V4 тоже нет (освобождены вместе с сессией).
         let mut snapshot = stats.snapshot(
             &settings,
@@ -538,6 +515,7 @@ impl DisplayBackend for VulkanDisplayBackend {
             feed,
             settings: self.viewfinder_settings.clone(),
             stats: &mut self.viewfinder_stats,
+            path_timing: &self.path_timing,
             gpu_time_window_frames: self.config.viewfinder.gpu_time_window_frames,
             awb_feed: &self.awb_feed,
             white_balance: WhiteBalanceParts {
@@ -552,7 +530,15 @@ impl DisplayBackend for VulkanDisplayBackend {
             denoise_runtime: self.denoise_runtime.clone(),
             initial_denoise_reset: self.pending_denoise_reset.take(),
         });
-        let display = AttachedDisplay::attach(&self.context, &self.config, presentation, held_surface, size, camera)?;
+        let display = AttachedDisplay::attach(
+            &self.context,
+            &self.config,
+            presentation,
+            held_surface,
+            size,
+            camera,
+            Arc::clone(&self.path_timing),
+        )?;
         self.attached = Some(display);
         // Запрос приборов мог пережить предыдущую surface: объекты поднимаем до первого кадра новой.
         self.prepare_scopes_between_frames();
@@ -646,7 +632,12 @@ impl DisplayBackend for VulkanDisplayBackend {
             detach_failures: self.detach_failures,
             display,
             known_deviations: validation.known_deviations,
+            video_path_timing: self.path_timing.snapshot(),
         }
+    }
+
+    fn start_measurement_window(&mut self) {
+        self.path_timing.start_window();
     }
 
     fn drain_past_presentations(&mut self) -> Vec<PastPresentation> {
@@ -785,7 +776,7 @@ impl DisplayBackend for VulkanDisplayBackend {
 
     fn run_video_steps(&mut self, now: shell_contract::clock::MonotonicNanos) {
         if let Some(display) = self.attached.as_mut() {
-            display.run_video_steps(now);
+            display.run_video_steps(now, crate::path_timing::VideoWakeSite::ThreadLoop);
         }
     }
 

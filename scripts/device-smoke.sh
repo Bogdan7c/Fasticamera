@@ -6,7 +6,8 @@
 #                           [--unchanged-frame skip|always] [--exposure-controller own|vendor] [--neutral-card] [--keep-captures] [--stop-app-after]
 #                           [--saturation-workloads LIST] [--saturation-measure-ms MS] [--saturation-warmup-ms MS]
 #                           [--tone-base agx|aces|filmic|legacy] [--mosaic-path fused|cleaned_mosaic]
-#                           [--raw-series-plan JSON] [--video-probe-plan JSON]
+#                           [--raw-series-plan JSON] [--video-probe-plan JSON] [--video-budget-plan JSON]
+#                           [--video-path-ab JSON] [--late-latch disabled|before_camera_poll]
 #                           <сценарий>
 #
 # Сценарии (--timeout в скобках): hello, panic (debug), lifecycle, permission (60), motion, platform,
@@ -19,6 +20,21 @@
 # Android/data/dev.fasticamera.rec/files/raw-series (забрать: scripts/raw_series_pull.py). JSON без одинарных кавычек.
 # Видеопроба 06a (denoise 06a): video-probe (180 по умолчанию; опциональный --video-probe-plan JSON, без одинарных кавычек):
 # {"mode":"single"|"ab_power"|"endurance","width":3840,"height":2160,"fps":60,"format":"hlg10"|"sdr8","duration_ms":N,"audio":true|false,"keep_file":true|false,...}.
+# Бюджет видеопути 11a: video-budget (длина плана + 90 с запаса; 60 с запись по умолчанию → 150): ОДНА запись через настоящий экран VIDEO
+# с окном замера и честным счётом потерь за эту запись; план — --video-budget-plan JSON без одинарных кавычек (все поля необязательны):
+# {"resolution":"720p"|"1080p"|"4k","fps":24|30|50|60,"color":"sdr"|"hlg"|"log","stabilization":"off"|"standard"|"action"|"horizon",
+# "duration_ms":60000,"actions":["pause_resume","still","zoom","flip_front"],"dual_cam":false,"camera_screen":"keep_running",
+# "gpu_work_suppression":["color_scopes","ui_overlay_drawing","viewfinder_denoise","screen_presentation"],"gpu_budget_fraction":0.7,
+# "acceptance":"measure_only"|"enforce"}. Без плана — 4K60 SDR standard, 60 с, measure_only. Отчёт: время по стадиям, потери за запись,
+# бюджет GPU; ПК считает частоту файла по меткам пакетов ffprobe и печатает ОДНУ строку VIDEO_BUDGET_ROW {json} (в конце вывода, и у
+# проваленного прогона тоже). enforce: частота файла не ниже 99 % плана, 0 пропавших кадров, 0 потерянных кадров, GPU в бюджете.
+# --keep-captures оставляет файл на телефоне. Пример: scripts/device-smoke.sh --variant release --video-budget-plan '{"duration_ms":60000}' video-budget
+# (в двойных кавычках оболочки: "{\"stabilization\":\"off\"}"; план с «Standard + пауза + фото + зум» — см. сессию 11a).
+# A/B видеопути: --video-path-ab JSON (без одинарных кавычек) уходит extra'ом video_path_ab в render.video_path_ab; поля:
+# {"encoder_image_wait":"no_wait"|"wait_one_wake","encoder_present":"after_step_done"|"immediately_after_submit",
+# "step_budget":"one_ring_turn_per_wake"|"unlimited","encoder_image_count":{"at_least":{"count":5}}|{"surface_minimum_plus":{"extra":1}},
+# "initial_gpu_work_suppression":["ui_overlay_drawing",...]} (screen_presentation через параметр запуска отвергается: его подавляет только план video-budget, и только внутри записи).
+# --late-latch disabled|before_camera_poll — поздний захват кадра камеры (render.present_target.late_latch), только сценарии с экраном/камерой.
 # Видоискатель 07: viewfinder (120; ISP за минуту: к/с, GPU, AWB, задержка, скриншоты; --neutral-card —
 # ещё и «серая карта в центре вышла серой», телефон наведён на карту); viewfinder-latency (240; ABBA
 # двух профилей baseline / tuned: 6 окон × 20 с = 120 с + запуск); viewfinder-stage-budget (~6 мин на строку, по умолчанию 9 строк = 3600;
@@ -133,6 +149,35 @@ usage() {
     awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}" >&2
 }
 
+# video-budget: запас сверх длины записи (вход в режим, взвод пути, действия плана, стоп, сохранение файла) и длина записи
+# плана по умолчанию (должна совпадать с `duration_ms` по умолчанию в `video_budget_config.rs`).
+VIDEO_BUDGET_TIMEOUT_MARGIN_SECONDS=90
+DEFAULT_VIDEO_BUDGET_DURATION_MS=60000
+
+# Длина записи из плана video-budget, мс (печатает число). Пустой план — умолчание; не JSON-объект или нецелое
+# `duration_ms` — код 1 (скрипт отказывается ДО запуска, а не ждёт отказ Rust при initialize).
+budget_plan_duration_ms() {
+    python3 - "$1" "$DEFAULT_VIDEO_BUDGET_DURATION_MS" <<'PY'
+import json
+import sys
+
+plan_text, default_ms = sys.argv[1], int(sys.argv[2])
+if not plan_text.strip():
+    print(default_ms)
+    sys.exit(0)
+try:
+    plan = json.loads(plan_text)
+except json.JSONDecodeError:
+    sys.exit(1)
+if not isinstance(plan, dict):
+    sys.exit(1)
+duration = plan.get("duration_ms", default_ms)
+if isinstance(duration, bool) or not isinstance(duration, int) or duration < 0:
+    sys.exit(1)
+print(duration)
+PY
+}
+
 variant="debug"
 should_build=true
 timeout_seconds=30
@@ -156,6 +201,9 @@ dng_mode=""
 denoise_mode=""
 raw_series_plan=""
 video_probe_plan=""
+video_budget_plan=""
+video_path_ab=""
+late_latch=""
 timeout_given=false
 neutral_card=false
 keep_captures=false
@@ -186,6 +234,9 @@ while [[ $# -gt 0 ]]; do
         --denoise-mode) denoise_mode="${2:-}"; shift 2 ;;
         --raw-series-plan) raw_series_plan="${2:-}"; shift 2 ;;
         --video-probe-plan) video_probe_plan="${2:-}"; shift 2 ;;
+        --video-budget-plan) video_budget_plan="${2:-}"; shift 2 ;;
+        --video-path-ab) video_path_ab="${2:-}"; shift 2 ;;
+        --late-latch) late_latch="${2:-}"; shift 2 ;;
         --neutral-card) neutral_card=true; shift ;;
         --keep-captures) keep_captures=true; shift ;;
         -h|--help) usage; exit "$EXIT_OK" ;;
@@ -271,6 +322,41 @@ if [[ -n "$video_probe_plan" && "$scenario" != "video-probe" ]]; then
 fi
 if [[ "$video_probe_plan" == *"'"* ]]; then
     log_error "--video-probe-plan не может содержать одинарную кавычку"
+    exit "$EXIT_USAGE"
+fi
+# План video-budget: JSON на устройстве разбирает оболочка, поэтому в одинарных кавычках без одинарной кавычки внутри.
+if [[ -n "$video_budget_plan" && "$scenario" != "video-budget" ]]; then
+    log_error "--video-budget-plan имеет смысл только для video-budget"
+    exit "$EXIT_USAGE"
+fi
+if [[ "$video_budget_plan" == *"'"* ]]; then
+    log_error "--video-budget-plan не может содержать одинарную кавычку"
+    exit "$EXIT_USAGE"
+fi
+# Таймаут video-budget по умолчанию — длина записи из плана плюс запас на вход в режим, стоп и сохранение файла.
+if [[ "$scenario" == "video-budget" && "$timeout_given" == false ]]; then
+    if ! budget_duration_ms="$(budget_plan_duration_ms "$video_budget_plan")"; then
+        log_error "--video-budget-plan: не JSON-объект или duration_ms не целое число: '$video_budget_plan'"
+        exit "$EXIT_USAGE"
+    fi
+    timeout_seconds=$(( (budget_duration_ms + 999) / 1000 + VIDEO_BUDGET_TIMEOUT_MARGIN_SECONDS ))
+fi
+# A/B видеопути и поздний захват — параметры конфига рендера; допустимость значений проверяет Rust при initialize.
+video_family_pattern='^(video|video-.*)$'
+if [[ -n "$video_path_ab" && ! "$scenario" =~ $video_family_pattern ]]; then
+    log_error "--video-path-ab имеет смысл только для видеосценариев (video, video-*), а не '$scenario'"
+    exit "$EXIT_USAGE"
+fi
+if [[ "$video_path_ab" == *"'"* ]]; then
+    log_error "--video-path-ab не может содержать одинарную кавычку"
+    exit "$EXIT_USAGE"
+fi
+if [[ -n "$late_latch" && ! "$late_latch" =~ ^(disabled|before_camera_poll)$ ]]; then
+    log_error "--late-latch ждёт disabled или before_camera_poll, а не '$late_latch'"
+    exit "$EXIT_USAGE"
+fi
+if [[ -n "$late_latch" && ! "$scenario" =~ ^(video|video-.*|viewfinder|viewfinder-.*|screen|zoom|3a|glass|capture|standby)$ ]]; then
+    log_error "--late-latch имеет смысл только для сценариев с видоискателем камеры, а не '$scenario'"
     exit "$EXIT_USAGE"
 fi
 if [[ -n "$stages" && ! "$stages" =~ ^[a-z0-9_]+(,[a-z0-9_]+)*$ ]]; then
@@ -400,8 +486,8 @@ if [[ "$neutral_card" == true && "$scenario" != "viewfinder" && "$scenario" != "
     log_error "--neutral-card имеет смысл только для viewfinder и 3a"
     exit "$EXIT_USAGE"
 fi
-if [[ "$keep_captures" == true && "$scenario" != "capture" && "$scenario" != "video" ]]; then
-    log_error "--keep-captures имеет смысл только для capture и video"
+if [[ "$keep_captures" == true && "$scenario" != "capture" && "$scenario" != "video" && "$scenario" != "video-budget" ]]; then
+    log_error "--keep-captures имеет смысл только для capture, video и video-budget"
     exit "$EXIT_USAGE"
 fi
 if [[ ! "$timeout_seconds" =~ ^[0-9]+$ ]]; then
@@ -470,6 +556,9 @@ start_activity "$serial" "$package" -e scenario "$scenario" ${stages:+-e stages 
     ${denoise_mode:+-e denoise_mode "$denoise_mode"} \
     ${raw_series_plan:+-e raw_series_plan "'$raw_series_plan'"} \
     ${video_probe_plan:+-e video_probe_plan "'$video_probe_plan'"} \
+    ${video_budget_plan:+-e video_budget_plan "'$video_budget_plan'"} \
+    ${video_path_ab:+-e video_path_ab "'$video_path_ab'"} \
+    ${late_latch:+-e late_latch "$late_latch"} \
     -e white_memory none \
     -e settings_memory none ||
     exit "$EXIT_BUILD_OR_INSTALL_FAILED"

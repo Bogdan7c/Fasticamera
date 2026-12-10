@@ -9,16 +9,30 @@ use gpu_vulkan::source_window::SourceWindow;
 use gpu_vulkan::storage_image::SampledImageView;
 use gpu_vulkan::swapchain::PresentationSurface;
 use gpu_vulkan::video_encoder_target::{
-    AcquiredEncoderImage, VideoEncoderAcquire, VideoEncoderAttachError, VideoEncoderDetachError, VideoEncoderError,
+    AcquiredEncoderImage, DirectWriteBlocker, DirectWriteRequest, DirectWriteSupport, EncoderDirectImage,
+    VideoEncoderAcquire, VideoEncoderAttachError, VideoEncoderDetachError, VideoEncoderError,
     VideoEncoderSurfaceTarget,
 };
 use shell_contract::surface::NativeSurface;
 
+use gpu_vulkan::video_encoder_target::{VideoEncoderImageCountRequest, VideoEncoderTargetConfig};
+
 use super::video_color_view::encoder_color_mode;
 use super::video_probe::VideoProbeSinkBackend;
+use crate::config::{EncoderImageCount, EncoderWritePolicy};
+use crate::path_timing::{EncoderDirectWriteBlocker, EncoderDirectWriteFacts, EncoderSurfaceFacts};
 use crate::viewfinder::{VideoProbeColorMode, VideoProbeCommandOutcome, VideoProbeTargetExtent};
 
 const LOG_TARGET: &str = "fasticamera::render::video_probe";
+
+/// Настройки swapchain кодера из переключателей A/B видеопути (читает точка подключения кодера).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::vulkan_backend) struct EncoderSurfacePolicy {
+    /// Сколько картинок просить у поверхности.
+    pub image_count: EncoderImageCount,
+    /// Просить ли `STORAGE` для прямой записи ISP (см. [`EncoderWritePolicy::requests_storage_usage`]).
+    pub encoder_write: EncoderWritePolicy,
+}
 
 /// Боевой приёмник поверх [`VideoEncoderSurfaceTarget`].
 pub(in crate::vulkan_backend) struct VulkanVideoEncoderSink {
@@ -37,13 +51,39 @@ impl VulkanVideoEncoderSink {
         extent: VideoProbeTargetExtent,
         color_mode: VideoProbeColorMode,
         frame_slots: usize,
+        surface_policy: EncoderSurfacePolicy,
     ) -> Result<Box<dyn VideoProbeSinkBackend>, VideoProbeCommandOutcome> {
         let gpu_mode = encoder_color_mode(color_mode);
         let target_extent = vk::Extent2D {
             width: extent.width,
             height: extent.height,
         };
-        match VideoEncoderSurfaceTarget::attach(context, presentation, target_extent, gpu_mode, frame_slots) {
+        // Число картинок swapchain кодера — переключатель A/B `video_path_ab.encoder_image_count` (умолчание «не меньше 5»).
+        let EncoderSurfacePolicy {
+            image_count,
+            encoder_write,
+        } = surface_policy;
+        let target_config = VideoEncoderTargetConfig::default()
+            .with_image_count_request(match image_count {
+                EncoderImageCount::AtLeast { count } => VideoEncoderImageCountRequest::AtLeast { count },
+                EncoderImageCount::SurfaceMinimumPlus { extra } => {
+                    VideoEncoderImageCountRequest::SurfaceMinimumPlus { extra }
+                }
+            })
+            // `STORAGE` у swapchain просим только когда политика прямой записи (или её A/B-двойника) это велит.
+            .with_direct_write(if encoder_write.requests_storage_usage() {
+                DirectWriteRequest::Wanted
+            } else {
+                DirectWriteRequest::NotWanted
+            });
+        match VideoEncoderSurfaceTarget::attach_with_config(
+            context,
+            presentation,
+            target_extent,
+            gpu_mode,
+            frame_slots,
+            target_config,
+        ) {
             Ok(target) => {
                 let info = target.info();
                 Ok(Box::new(Self {
@@ -130,6 +170,51 @@ impl VideoProbeSinkBackend for VulkanVideoEncoderSink {
 
     fn mark_acquire_tainted(&mut self) {
         self.target.mark_acquire_tainted();
+    }
+
+    fn supports_direct_write(&self) -> bool {
+        self.target.info().surface.direct_write.is_available()
+    }
+
+    fn direct_write_image(&mut self, acquired: AcquiredEncoderImage) -> Result<EncoderDirectImage, GpuError> {
+        self.target.direct_write_image(acquired)
+    }
+
+    fn surface_facts(&self) -> Option<EncoderSurfaceFacts> {
+        let info = self.target.info();
+        let usage = info.surface.supported_usage;
+        Some(EncoderSurfaceFacts {
+            min_image_count: info.surface.min_image_count,
+            max_image_count: info.surface.max_image_count,
+            granted_image_count: u32::try_from(info.image_count).unwrap_or(u32::MAX),
+            image_count_request: match info.surface.image_count_request {
+                VideoEncoderImageCountRequest::AtLeast { count } => EncoderImageCount::AtLeast { count },
+                VideoEncoderImageCountRequest::SurfaceMinimumPlus { extra } => {
+                    EncoderImageCount::SurfaceMinimumPlus { extra }
+                }
+            },
+            supports_color_attachment: usage.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT),
+            supports_storage: usage.contains(vk::ImageUsageFlags::STORAGE),
+            supports_transfer_dst: usage.contains(vk::ImageUsageFlags::TRANSFER_DST),
+            supports_sampled: usage.contains(vk::ImageUsageFlags::SAMPLED),
+            supported_usage_bits: usage.as_raw(),
+            direct_write: match info.surface.direct_write {
+                DirectWriteSupport::Available => EncoderDirectWriteFacts::Available,
+                DirectWriteSupport::Unavailable(blocker) => EncoderDirectWriteFacts::Unavailable(match blocker {
+                    DirectWriteBlocker::NotRequested => EncoderDirectWriteBlocker::NotRequested,
+                    DirectWriteBlocker::DeviceLacksWriteWithoutFormat => {
+                        EncoderDirectWriteBlocker::DeviceLacksWriteWithoutFormat
+                    }
+                    DirectWriteBlocker::SurfaceLacksStorageUsage => EncoderDirectWriteBlocker::SurfaceLacksStorageUsage,
+                    DirectWriteBlocker::FormatLacksStorageImage(_) => {
+                        EncoderDirectWriteBlocker::FormatLacksStorageImage
+                    }
+                    DirectWriteBlocker::FormatNotWritableWithoutFormat(_) => {
+                        EncoderDirectWriteBlocker::FormatNotWritableWithoutFormat
+                    }
+                }),
+            },
+        })
     }
 
     fn detach(self: Box<Self>) -> Result<(), String> {

@@ -6,18 +6,24 @@
 //! видео и тик показа живут штатно. Если сабмит шага сорвался до очереди, семафор acquire кодера помечается
 //! «испорченным»: при отключении цель ждёт простоя устройства, не вешая семафор в воздухе.
 
+use std::sync::Arc;
+use std::time::Instant;
+
 use ash::vk;
 use gpu_vulkan::compositor::CompositeViewOptions;
 use gpu_vulkan::pip_compositor::{PipCardStyle, PipLayerSource};
 use gpu_vulkan::source_window::SourceWindow;
 use gpu_vulkan::storage_image::SampledImageView;
-use gpu_vulkan::video_encoder_target::{AcquiredEncoderImage, VideoEncoderAcquire};
+use gpu_vulkan::video_encoder_target::{AcquiredEncoderImage, VideoEncoderAcquire, VideoEncoderError};
 use shell_contract::video_probe::VideoProbeDropReason;
 
 use super::deferred_present::{DeferredPresent, DeferredPresents};
 use super::encoder_feed::{CopyOutcome, EncoderCopy, EncoderFeed, FeedFrame};
 use super::image_reservation::{ImageReservation, ImageReservations};
 use super::step_ring::StepSlot;
+use super::switches::VideoPathSwitches;
+use crate::config::EncoderPresentTiming;
+use crate::path_timing::{EncoderAcquireOutcome, PathTimingRecorder};
 use crate::vulkan_backend::camera::video_probe::VideoProbeSinkBackend;
 use crate::vulkan_backend::camera::viewfinder_stats::ViewfinderStats;
 
@@ -48,7 +54,17 @@ pub(in crate::vulkan_backend::camera) struct PendingEncoderFrame {
     pub frame: Option<FeedFrame>,
     pub sequence: Option<u64>,
     pub used_pip: bool,
+    /// Когда кадр камеры пришёл в хаб потока (для измерителя «от прихода до постановки в кодер»). `None` — копия без
+    /// кадра камеры (дубль, заполнитель): в сводки прихода не идёт. Выставляет вызывающий, `record_copy` пишет `None`.
+    pub arrived_at: Option<Instant>,
+    /// Стадия, на которой GPU ждёт семафор acquire картинки: цветовое вложение для копии проходом переноса,
+    /// `COMPUTE_SHADER` для прямой записи ISP ([`direct::DIRECT_WRITE_ACQUIRE_WAIT_STAGE`]).
+    pub acquire_wait_stage: vk::PipelineStageFlags2,
 }
+
+/// Стадия ожидания семафора acquire для копии, которую пишет проход переноса (растровое цветовое вложение).
+pub(in crate::vulkan_backend::camera) const COMPOSE_ACQUIRE_WAIT_STAGE: vk::PipelineStageFlags2 =
+    vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT;
 
 /// Итог показа копий шага в кодер (после принятого сабмита).
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -70,6 +86,10 @@ pub(in crate::vulkan_backend::camera) struct EncoderSession {
     deferred_presents: DeferredPresents,
     /// Картинки, полученные до шага (см. [`ImageReservations`]); копия кадра забирает свою.
     reserved_images: ImageReservations,
+    /// Когда показывать картинки кодера (A/B `video_path_ab.encoder_present`).
+    present_timing: EncoderPresentTiming,
+    /// Измеритель видеопути: попытки acquire, `queue_present`, «от прихода кадра до кодера».
+    timing: Arc<PathTimingRecorder>,
 }
 
 impl EncoderSession {
@@ -83,7 +103,47 @@ impl EncoderSession {
             saw_first_camera_frame: false,
             deferred_presents: DeferredPresents::default(),
             reserved_images: ImageReservations::default(),
+            present_timing: EncoderPresentTiming::default(),
+            timing: Arc::default(),
         }
+    }
+
+    /// Подключает переключатели A/B (ожидание картинки, момент показа) и общий измеритель видеопути. Без вызова —
+    /// продуктовое поведение и собственный (никому не видимый) измеритель.
+    #[must_use]
+    pub(in crate::vulkan_backend::camera) fn with_path_ab(
+        mut self,
+        switches: VideoPathSwitches,
+        timing: Arc<PathTimingRecorder>,
+    ) -> Self {
+        self.reserved_images = ImageReservations::with_max_wait_wakes(switches.image_wait.max_wait_wakes());
+        self.present_timing = switches.encoder_present;
+        self.timing = timing;
+        self
+    }
+
+    /// Какое ожидание картинки кодера действует (для проверки, что переключатель дошёл до владельца).
+    #[cfg(test)]
+    pub(in crate::vulkan_backend::camera) fn image_wait_policy(&self) -> crate::config::EncoderImageWait {
+        match self.reserved_images.max_wait_wakes() {
+            0 => crate::config::EncoderImageWait::NoWait,
+            _ => crate::config::EncoderImageWait::WaitOneWake,
+        }
+    }
+
+    /// Неблокирующий acquire с замером: успех и «свободной нет» пишутся в РАЗНЫЕ сводки (ошибка — ни в одну).
+    fn acquire_measured(&mut self, lane: usize) -> Result<VideoEncoderAcquire, VideoEncoderError> {
+        let started = Instant::now();
+        let acquisition = self.sink.acquire_nonblocking(lane);
+        let outcome = match &acquisition {
+            Ok(VideoEncoderAcquire::Ready(_)) => Some(EncoderAcquireOutcome::ImageTaken),
+            Ok(VideoEncoderAcquire::Busy) => Some(EncoderAcquireOutcome::NoFreeImage),
+            Err(_) => None,
+        };
+        if let Some(outcome) = outcome {
+            self.timing.record_encoder_acquire(outcome, started.elapsed());
+        }
+        acquisition
     }
 
     /// Правила кормления.
@@ -154,7 +214,7 @@ impl EncoderSession {
             self.reserved_images.note_not_waiting();
             return ImageReservation::Reserved;
         }
-        match self.sink.acquire_nonblocking(lane) {
+        match self.acquire_measured(lane) {
             Ok(VideoEncoderAcquire::Ready(image)) => {
                 self.reserved_images.hold(lane, image);
                 ImageReservation::Reserved
@@ -198,7 +258,7 @@ impl EncoderSession {
         // Картинка, взятая до шага, идёт первой: на её полосе семафор acquire уже сигналит, второй acquire нельзя.
         let acquisition = match self.reserved_images.take(lane) {
             Some(image) => Ok(VideoEncoderAcquire::Ready(image)),
-            None => self.sink.acquire_nonblocking(lane),
+            None => self.acquire_measured(lane),
         };
         match acquisition {
             Ok(VideoEncoderAcquire::Busy) => {
@@ -230,6 +290,8 @@ impl EncoderSession {
                         frame,
                         sequence,
                         used_pip: matches!(source, EncoderSource::Pip { .. }),
+                        arrived_at: None,
+                        acquire_wait_stage: COMPOSE_ACQUIRE_WAIT_STAGE,
                     }),
                     Err(error) => {
                         // Семафор acquire не пойдёт в сабмит шага: помечаем, чтобы отключение дождалось простоя.
@@ -272,6 +334,9 @@ impl EncoderSession {
             self.feed
                 .commit(frame.frame, frame.copy, frame.pts_ns, CopyOutcome::Queued, now_mono_ns);
             report.pip_presented += u64::from(frame.used_pip);
+            if let Some(arrived_at) = frame.arrived_at {
+                self.timing.record_arrival_to_encoder_submit(arrived_at.elapsed());
+            }
             if let (EncoderCopy::Primary, Some(live)) = (frame.copy, frame.frame) {
                 report.written_live_ts.push(live.sensor_ts_ns);
             }
@@ -281,7 +346,14 @@ impl EncoderSession {
                 present_id,
                 pts_ns: frame.pts_ns,
                 sequence: frame.sequence,
+                arrived_at: frame.arrived_at,
             });
+        }
+        // A/B: без отложенного показа картинки уходят в кодер сразу после сабмита (так было до `DeferredPresents`).
+        if self.present_timing == EncoderPresentTiming::ImmediatelyAfterSubmit {
+            while let Some(queued) = self.deferred_presents.pop_any() {
+                self.present_now(queued, stats);
+            }
         }
         stats.video_probe_mut().note_feed_counters(self.feed.counters());
         stats.video_probe_mut().note_recording_start(self.feed.start_report());
@@ -313,10 +385,15 @@ impl EncoderSession {
             self.sink.mark_acquire_tainted();
             return;
         }
+        let present_started = Instant::now();
         let shown = self
             .sink
             .queue_present(present.acquired, present.present_id, present.pts_ns);
+        self.timing.record_encoder_queue_present(present_started.elapsed());
         if shown.is_ok() {
+            if let Some(arrived_at) = present.arrived_at {
+                self.timing.record_arrival_to_encoder_present(arrived_at.elapsed());
+            }
             stats
                 .video_probe_mut()
                 .note_submitted(present.present_id, present.pts_ns);
@@ -401,6 +478,9 @@ pub(in crate::vulkan_backend::camera) fn passthrough_source(
         view: CompositeViewOptions::PASSTHROUGH,
     }
 }
+
+#[path = "encoder_direct.rs"]
+pub(in crate::vulkan_backend::camera) mod direct;
 
 #[cfg(test)]
 #[path = "encoder_present_tests.rs"]

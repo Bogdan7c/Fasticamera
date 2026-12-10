@@ -34,6 +34,7 @@ impl HubState {
             pending.acquire_fence,
             pending.camera_loss_before,
             reader_pool,
+            pending.arrived_at,
             self.accounting.clone(),
         );
         StreamAccounting::bump(&self.accounting.frames_published);

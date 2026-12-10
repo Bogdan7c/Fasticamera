@@ -16,7 +16,9 @@ use super::SwapchainError;
 use super::config::{DisplayColorPreference, DisplayTargetConfig};
 use super::display_timing;
 use super::fault_injection::{FaultPlan, InjectedFault};
-use super::frame::{AcquireOutcome, DisplayFrame, LayoutTransition, PresentOutcome, PresentRequest};
+use super::frame::{
+    AcquireOutcome, AcquireWaitSplit, DisplayFrame, LayoutTransition, PresentCpuSplit, PresentOutcome, PresentRequest,
+};
 use super::policy::{PlanOutcome, PlanRequest, SwapchainPlan, plan_swapchain};
 use super::present_fences::{PresentTracking, PresentsDone};
 use super::present_sync::{PresentSync, SubmitProgress, SyncedPresent};
@@ -92,6 +94,10 @@ pub(super) struct TargetState {
     acquire_semaphores_tainted: bool,
     /// Взведённые тестовые швы отказов (в боевых сборках пусты).
     faults: FaultPlan,
+    /// Разбивка ожидания последнего `acquire_frame` (читается через `DisplayTarget::last_acquire_wait`).
+    last_acquire_wait: AcquireWaitSplit,
+    /// Разбивка CPU последнего `present` (читается через `DisplayTarget::last_present_cpu`).
+    last_present_cpu: Option<PresentCpuSplit>,
 }
 
 /// Результат создания частей до сборки состояния.
@@ -152,7 +158,18 @@ impl TargetState {
             present_tracking,
             acquire_semaphores_tainted: false,
             faults: FaultPlan::default(),
+            last_acquire_wait: AcquireWaitSplit::default(),
+            last_present_cpu: None,
         }
+    }
+
+    /// Разбивка ожидания последнего `acquire_frame`.
+    pub(super) fn last_acquire_wait(&self) -> AcquireWaitSplit {
+        self.last_acquire_wait
+    }
+
+    pub(super) fn last_present_cpu(&self) -> Option<PresentCpuSplit> {
+        self.last_present_cpu
     }
 
     /// Взводит тестовый шов отказа.
@@ -228,11 +245,19 @@ impl TargetState {
         // Единый бюджет ожидания: слот (fence) + acquire не должны вместе превысить acquire_timeout.
         let timeout = self.config.acquire_timeout;
         let started = Instant::now();
+        // Разбивка ожидания для измерителя видеопути: «fence слота» и «vkAcquireNextImageKHR» — разные причины.
+        self.last_acquire_wait = AcquireWaitSplit::default();
+        self.last_present_cpu = None;
         let slot = match self.ring.wait_for_next_slot(timeout)? {
             SlotWait::Ready(slot) => slot,
-            SlotWait::TimedOut => return Ok(AcquireOutcome::TimedOut),
+            SlotWait::TimedOut => {
+                self.last_acquire_wait.slot_fence_wait = started.elapsed();
+                return Ok(AcquireOutcome::TimedOut);
+            }
         };
-        let remaining = timeout.saturating_sub(started.elapsed());
+        let fence_wait = started.elapsed();
+        self.last_acquire_wait.slot_fence_wait = fence_wait;
+        let remaining = timeout.saturating_sub(fence_wait);
 
         let loader = self.context.swapchain_loader()?;
         // SAFETY: swapchain и семафор слота живы; семафор не ждёт никто другой (fence слота сигнален,
@@ -245,6 +270,7 @@ impl TargetState {
                 vk::Fence::null(),
             )
         };
+        self.last_acquire_wait.image_acquire = started.elapsed().saturating_sub(fence_wait);
         let (image_index, acquired_suboptimal) = match classify_acquire(acquired) {
             AcquireResult::Image { index, suboptimal } => (index, suboptimal),
             AcquireResult::TimedOut => return Ok(AcquireOutcome::TimedOut),
@@ -374,15 +400,25 @@ impl TargetState {
             });
         }
 
+        let mut present_cpu = PresentCpuSplit::default();
+        self.last_present_cpu = None;
+        let submit_started = Instant::now();
         LayoutTransition::ColorAttachmentToPresent.record(self.context.device(), frame.command_buffer, frame.image);
-        let release_signal = match self.ring.end_and_submit_with_sync(frame.slot, frame.image_index, sync) {
+        let submitted = self.ring.end_and_submit_with_sync(frame.slot, frame.image_index, sync);
+        present_cpu.submit = submit_started.elapsed();
+        self.last_present_cpu = Some(present_cpu);
+        let release_signal = match submitted {
             Ok(release_signal) => release_signal,
             Err(error) => return SyncedPresent::failed_before_submit(error),
         };
         // Сабмит принят: кадр больше не «висит», даже если сам показ ниже вернёт ошибку.
         self.outstanding_frame = None;
 
-        let outcome = self.queue_present(&frame, request).map(|outcome| {
+        let present_started = Instant::now();
+        let queued = self.queue_present(&frame, request);
+        present_cpu.queue_present = present_started.elapsed();
+        self.last_present_cpu = Some(present_cpu);
+        let outcome = queued.map(|outcome| {
             if frame.acquired_suboptimal {
                 self.needs_recreate = true;
             }

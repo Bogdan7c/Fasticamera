@@ -3,6 +3,8 @@
 //! без второго прохода на GPU.
 
 mod front;
+#[cfg(test)]
+mod product_tests;
 mod warp;
 
 use ash::vk;
@@ -32,6 +34,9 @@ use isp_vulkan::viewfinder::{
     FrontPassAwbMode, IspStage, PreviewGridPlan, PreviewResolutionPolicy, ViewfinderGeometry,
 };
 use look_contract::ToneBaseModel;
+use render_loop::video_processing_area::VideoProcessingArea;
+use video_contract::{HorizonBehavior, StabilizationMode};
+use video_stabilization::{HorizonLevelingCropPolicy, ProcessingFieldRequest};
 
 use self::front::VideoChainFront;
 use super::fused_work::{DIGEST_STREAM, FailureSlot, WARMUP_SLOT, WINDOW_STREAM, build_err};
@@ -41,6 +46,13 @@ use crate::saturation_bench::catalog::{
     VideoChainBenchWarp, ViewfinderVariant,
 };
 use crate::saturation_bench::extras::WorkloadExtras;
+
+/// Запас ячеек старых строк `video_stab_07` с варпом: прежняя продуктовая константа (до пакета `P1` сессии `11a`),
+/// сохранена как эталон для сравнения с прежними отчётами.
+const LEGACY_ACTIVE_STAB_MARGIN_CELLS: (u32, u32) = (64, 456);
+
+/// Прежний минимальный запас режима без стабилизации (до пакета `P1` сессии `11a`).
+const LEGACY_OFF_STAB_MARGIN_CELLS: (u32, u32) = (64, 72);
 
 const IMAGE_PART_LABEL: &str = "image";
 const AWB_STATISTICS_PART_LABEL: &str = "awb_statistics";
@@ -79,6 +91,14 @@ fn target_extent_for(grid: VideoChainBenchGrid) -> (vk::Extent2D, DenoiseProfile
             },
             DenoiseProfileGrid::Video1080p,
         ),
+        // Профиль шумодава 720p в продукте тот же, что у 1080p (`VideoChainSpec::denoise_context`).
+        VideoChainBenchGrid::Hd720p => (
+            vk::Extent2D {
+                width: 1280,
+                height: 720,
+            },
+            DenoiseProfileGrid::Video1080p,
+        ),
     }
 }
 
@@ -95,6 +115,31 @@ fn tail_color_mode_for(color_mode: VideoChainBenchColorMode) -> VideoTailColorMo
     match color_mode {
         VideoChainBenchColorMode::DualLut65 => VideoTailColorMode::DualLut65,
         VideoChainBenchColorMode::Exact => VideoTailColorMode::Exact,
+    }
+}
+
+/// Режим стабилизации продуктовой строки стенда (`None` — строка старой группы с запасом «на глаз»).
+fn product_field_request(warp: VideoChainBenchWarp) -> Option<ProcessingFieldRequest> {
+    let request = |mode, horizon_behavior| ProcessingFieldRequest {
+        mode,
+        horizon_behavior,
+        leveling_crop_policy: HorizonLevelingCropPolicy::FixedScale,
+    };
+    match warp {
+        VideoChainBenchWarp::ProductOff => Some(ProcessingFieldRequest::UNSTABILIZED),
+        VideoChainBenchWarp::ProductStandard => Some(request(StabilizationMode::Standard, HorizonBehavior::Disabled)),
+        VideoChainBenchWarp::ProductAction => Some(request(StabilizationMode::Action, HorizonBehavior::Disabled)),
+        VideoChainBenchWarp::ProductHorizon4kLeveling => {
+            Some(request(StabilizationMode::Horizon, HorizonBehavior::Leveling))
+        }
+        VideoChainBenchWarp::ProductHorizon360Lock => {
+            Some(request(StabilizationMode::Horizon, HorizonBehavior::Full360Lock))
+        }
+        VideoChainBenchWarp::Off
+        | VideoChainBenchWarp::LegacyProductOff
+        | VideoChainBenchWarp::Action
+        | VideoChainBenchWarp::Horizon4kLeveling
+        | VideoChainBenchWarp::Horizon1080p360Lock => None,
     }
 }
 
@@ -124,7 +169,15 @@ fn resolve_video_crop_plan(
         width: stab_margin_cells.0,
         height: stab_margin_cells.1,
     };
-    let policy = if uses_warp {
+    // Продуктовые строки меряют ту же политику, что строит поток рендера (`VideoProcessingArea`), без своей копии формул.
+    let policy = if let Some(request) = product_field_request(warp) {
+        VideoProcessingArea {
+            request,
+            chain_extent: target_extent,
+            extra_margin_cells: (0, 0),
+        }
+        .policy(valid_area.size)
+    } else if uses_warp {
         PreviewResolutionPolicy::VideoWarp {
             target_extent,
             stab_margin_cells: margin,
@@ -513,10 +566,13 @@ impl GpuWorkloadExecutor {
         warp: VideoChainBenchWarp,
         scene: SceneOverride,
     ) -> Result<Box<dyn BenchWork>, BuildError> {
-        let stab_margin_cells = if matches!(warp, VideoChainBenchWarp::Off) {
-            (0, 0)
-        } else {
-            crate::video_recording::ACTIVE_STABILIZATION_MARGIN_CELLS
+        // Запас старых строк группы `video_stab_07` (поле «на глаз», как до пакета `P1` сессии `11a`); продуктовые
+        // строки запаса не просят: их поле выводит `VideoProcessingArea`.
+        let stab_margin_cells = match warp {
+            VideoChainBenchWarp::Off => (0, 0),
+            _ if product_field_request(warp).is_some() => (0, 0),
+            VideoChainBenchWarp::LegacyProductOff => LEGACY_OFF_STAB_MARGIN_CELLS,
+            _ => LEGACY_ACTIVE_STAB_MARGIN_CELLS,
         };
         self.build_video_chain_inner(grid, stab_margin_cells, denoise, tone_base, color_mode, warp, scene)
     }

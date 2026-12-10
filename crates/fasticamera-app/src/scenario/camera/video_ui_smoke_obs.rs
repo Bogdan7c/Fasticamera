@@ -15,6 +15,7 @@ use render_loop::viewfinder::{
 use shell_contract::clock::MonotonicNanos;
 use shell_contract::surface::SurfaceSize;
 
+use super::video_budget_obs::MeasureObs;
 use super::video_ui_smoke_view::VideoUiView;
 use super::zoom_views::EngineView;
 use crate::camera_screen_effects::EffectCounters;
@@ -119,6 +120,8 @@ pub struct TickObs {
     /// Какой стороной смотрит активная камера движка.
     pub engine_facing: Option<LensFacing>,
     pub probe: Option<ProbeObs>,
+    /// Срез рендера для замера бюджета (`video-budget`); сценарий `video` его не снимает (`None`).
+    pub measure: Option<MeasureObs>,
     /// URI записанных роликов ЭТОГО прогона (по порядку записи).
     pub clip_uris: Vec<String>,
     /// URI видео-фото ЭТОГО прогона.

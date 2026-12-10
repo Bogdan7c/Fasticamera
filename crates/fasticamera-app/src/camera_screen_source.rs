@@ -40,6 +40,7 @@ use crate::camera_screen_effects::{EffectCounters, EffectExecutor};
 use crate::camera_screen_facts::{CameraFactsSource, CameraFactsWatcher, FactsChange, FactsDiagnostics};
 use crate::camera_screen_gravity::{GravityFeed, GravityPoll};
 use crate::camera_screen_input::{ScreenInput, ScreenInputReceiver, ScreenInputStats};
+use crate::camera_screen_recorder_phase::VideoRecorderPhase;
 use crate::camera_screen_white_view::WhiteView;
 use crate::horizon_facts::{HorizonFactsUpdate, HorizonFactsWatcher, HorizonIndicator};
 use crate::look_facts::{LookFactsChange, LookFactsSource};
@@ -147,7 +148,10 @@ pub struct ScreenStateSnapshot {
     /// Открыт ли подраздел `Settings → Video ›`.
     pub settings_in_video: bool,
     /// Фактическое состояние бэкенд-рекордера: запись уже запущена на `ProductVideoRecorder`.
+    /// Только «пишет прямо сейчас»: на паузе — `false`; различать паузу и обрыв — по `video_recorder_phase`.
     pub video_recorder_recording: bool,
+    /// Фактическое состояние бэкенд-рекордера по видам: пишет, на паузе, останавливается, упал, не пишет.
+    pub video_recorder_phase: VideoRecorderPhase,
 }
 
 /// Зум глазами отчёта: коэффициент (в тысячных, чтобы снимок оставался `Eq`), направление, открыто ли колесо.
@@ -218,6 +222,7 @@ impl ScreenStateSnapshot {
                 state.video().facts().recording_state,
                 video_contract::RecordingState::Recording
             ),
+            video_recorder_phase: VideoRecorderPhase::of(&state.video().facts().recording_state),
             shutter_activity: match state.shutter() {
                 ShutterState::Idle => ShutterActivity::Idle,
                 ShutterState::Countdown { .. } => ShutterActivity::Countdown,

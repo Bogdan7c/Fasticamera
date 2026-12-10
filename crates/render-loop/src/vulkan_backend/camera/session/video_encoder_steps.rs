@@ -75,6 +75,11 @@ impl CameraSession {
                 now.as_nanos(),
                 &mut self.viewfinder,
             )
+            .map(|mut pending| {
+                // Приход кадра камеры нужен измерителю «от прихода до постановки в кодер».
+                pending.arrived_at = Some(frame.arrived_at);
+                pending
+            })
             .into_iter()
             .collect()
     }

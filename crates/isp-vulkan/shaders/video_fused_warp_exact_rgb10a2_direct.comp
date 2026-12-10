@@ -1,0 +1,6 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Прямой вариант: то же тело, но каждый пиксель дополнительно пишется (без формата) в картинку swapchain кодера,
+// привязка 8 (следующая за привязками обычного варианта). Нужен `shaderStorageImageWriteWithoutFormat`.
+#define VIDEO_DIRECT_ENCODER_OUTPUT_BINDING 8
+#include "video_fused_warp_exact_body.glsl"

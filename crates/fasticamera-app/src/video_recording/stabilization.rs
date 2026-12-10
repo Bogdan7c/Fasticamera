@@ -6,7 +6,8 @@
 //!   (по умолчанию `Standard ≈ 67 мс`, `Action`/`Horizon ≈ 133 мс`; `0` при `Off`), см.
 //!   [`stabilization_look_ahead_frames`]. Бюджеты приходят из конфигурации запуска
 //!   ([`crate::video_stabilization_config`]): владелец подбирает их на телефоне сравнением A/B без пересборки;
-//! * формат считывания сенсора `4:3` (`ReadoutAspect::FourByThree`) для максимального вертикального запаса;
+//! * формат считывания сенсора `4:3` (`ReadoutAspect::FourByThree`) для вертикального запаса окна (какое поле сенсора
+//!   обрабатывать, решает не этот план: его выводит `video-stabilization::processing_field` из режима);
 //! * явный режим OIS через Camera2 (`On` для `HybridWithOis`, `Off` для `PureGyro`, `VendorDefault` при выключенной стабилизации);
 //! * конфигурация `VideoStabilizationAttachConfig` для `render-loop` (`FixedScale` в 4K Horizon для `±30°+`).
 
@@ -50,17 +51,11 @@ pub fn stabilization_look_ahead_frames(profile: &ResolvedVideoProfile, budgets: 
     video_stabilization::look_ahead_frames(profile.stabilization, profile.capture_fps, budgets)
 }
 
-/// Полный запас ячеек 2×2 для 4K (весь сенсор 4096×3072 = 2048×1536 ячеек под наклон `±30°+`);
-/// в `1080p` `resolve_video_warp` дополнительно зажимает шаг до `min(64)` для изотропного `AreaBox`.
-pub const ACTIVE_STABILIZATION_MARGIN_CELLS: (u32, u32) = (64, 456);
-
 /// Согласованный план включения/отключения стабилизации для одного старта записи.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VideoStabilizationPlan {
     /// Сколько кадров запаса потребовать от пула `RawFrameStream` (`0` при `Off`, иначе глубина режима).
     pub look_ahead_frames: u32,
-    /// Запас ячеек стабилизации для `VideoChain` (`(0, 0)` при `Off`, полный `4:3` запас при работе).
-    pub stab_margin_cells: (u32, u32),
     /// Желаемое соотношение сторон считывания сенсора (`Some(FourByThree)` при активной стабилизации).
     pub preferred_readout: Option<ReadoutAspect>,
     /// Команда оптической стабилизации объектива (`VendorDefault`, `On` или `Off`).
@@ -85,7 +80,6 @@ impl VideoStabilizationPlan {
         if profile.stabilization == StabilizationMode::Off {
             return Self {
                 look_ahead_frames: 0,
-                stab_margin_cells: (0, 0),
                 preferred_readout: None,
                 optical_stabilization: OpticalStabilizationControl::VendorDefault,
                 attach: None,
@@ -114,7 +108,6 @@ impl VideoStabilizationPlan {
         Self {
             // Глубина ограничена `MAX_LOOK_AHEAD_FRAMES` (12), в `u32` помещается всегда.
             look_ahead_frames: u32::try_from(look_ahead_frames).unwrap_or(u32::MAX),
-            stab_margin_cells: ACTIVE_STABILIZATION_MARGIN_CELLS,
             preferred_readout: Some(ReadoutAspect::FourByThree),
             optical_stabilization,
             attach: Some(attach),
@@ -214,7 +207,6 @@ mod tests {
 
         assert!(!plan.is_active());
         assert_eq!(plan.look_ahead_frames, 0);
-        assert_eq!(plan.stab_margin_cells, (0, 0));
         assert_eq!(plan.preferred_readout, None);
         assert_eq!(plan.optical_stabilization, OpticalStabilizationControl::VendorDefault);
         assert_eq!(plan.attach, None);
@@ -232,7 +224,6 @@ mod tests {
         assert!(plan.is_active());
         // Action при 60 к/с: бюджет 133 мс = 8 кадров.
         assert_eq!(plan.look_ahead_frames, 8);
-        assert_eq!(plan.stab_margin_cells, ACTIVE_STABILIZATION_MARGIN_CELLS);
         assert_eq!(plan.preferred_readout, Some(ReadoutAspect::FourByThree));
         assert_eq!(plan.optical_stabilization, OpticalStabilizationControl::On);
         let attach = plan.attach.expect("attach config must be present");

@@ -75,7 +75,28 @@ pub trait VideoProbeSinkBackend: Send {
         sensor_timestamp_ns: i64,
     ) -> Result<(), VideoEncoderError>;
     fn mark_acquire_tainted(&mut self);
+    /// Можно ли писать готовый кадр прямо в картинки приёмника (swapchain создан с `STORAGE`, формат допускает запись
+    /// без формата). Тестовые приёмники без настоящей поверхности отвечают `false`: кадр идёт переносом.
+    fn supports_direct_write(&self) -> bool {
+        false
+    }
+    /// Отдаёт полученную картинку `acquired` под прямую запись compute. Без [`Self::supports_direct_write`] — ошибка
+    /// состояния: вызывающий обязан сперва спросить.
+    fn direct_write_image(
+        &mut self,
+        acquired: AcquiredEncoderImage,
+    ) -> Result<gpu_vulkan::video_encoder_target::EncoderDirectImage, GpuError> {
+        let _ = acquired;
+        Err(GpuError::InvalidState {
+            what: "приёмник видеокодера не поддерживает прямую запись в картинку".to_owned(),
+        })
+    }
     fn detach(self: Box<Self>) -> Result<(), String>;
+    /// Факты поверхности кодера для измерителя видеопути: границы числа картинок, поддержанные usage, сколько
+    /// картинок выдал драйвер. Тестовые приёмники без настоящей поверхности отвечают `None`.
+    fn surface_facts(&self) -> Option<crate::path_timing::EncoderSurfaceFacts> {
+        None
+    }
 }
 
 /// Накопительная диагностика видеопробы (живёт внутри `ViewfinderStats`, поэтому переживает `Detach`).
@@ -99,6 +120,7 @@ pub(super) struct VideoProbeStats {
     chain_mode: Option<VideoProbeChainMode>,
     video_denoise_profile: Option<VideoDenoiseProfile>,
     video_output_extent: Option<VideoProbeTargetExtent>,
+    video_processed_extent: Option<VideoProbeTargetExtent>,
     unified_frames_rendered: u64,
     video_isp_gpu_us_last: Option<u64>,
     paused: bool,
@@ -143,6 +165,8 @@ impl VideoProbeStats {
     pub(super) fn note_armed(&mut self, color_mode: VideoProbeColorMode, chain_spec: Option<VideoChainSpec>) {
         self.phase = VideoPathPhase::Armed;
         self.video_path_builds += 1;
+        // Область обработки известна только по плану кадра (зависит от сенсора): до первого кадра её нет.
+        self.video_processed_extent = None;
         self.color_mode = Some(color_mode);
         match chain_spec {
             Some(spec) => {
@@ -161,9 +185,15 @@ impl VideoProbeStats {
         }
     }
 
+    /// Область обработки видео по плану только что подготовленного кадра (пиксели сенсора, ячейки `2×2` × 2).
+    pub(super) fn note_processed_area(&mut self, width: u32, height: u32) {
+        self.video_processed_extent = Some(VideoProbeTargetExtent { width, height });
+    }
+
     /// Взвод снят.
     pub(super) fn note_disarmed(&mut self) {
         self.phase = VideoPathPhase::Disarmed;
+        self.video_processed_extent = None;
         self.stabilizer.active = false;
         self.stabilizer.buffered_frames = 0;
     }
@@ -363,6 +393,7 @@ impl VideoProbeStats {
             chain_mode: self.chain_mode,
             video_denoise_profile: self.video_denoise_profile,
             video_output_extent: self.video_output_extent,
+            video_processed_extent: self.video_processed_extent,
             unified_frames_rendered: self.unified_frames_rendered,
             video_isp_gpu_us_last: self.video_isp_gpu_us_last,
             paused: self.paused,

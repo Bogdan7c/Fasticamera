@@ -12,6 +12,7 @@ use shell_contract::clock::MonotonicNanos;
 
 use crate::camera_diagnostics::CameraStreamDiagnostics;
 use crate::config::LateLatchMode;
+use crate::path_timing::BackendPathTiming;
 use crate::still::{StillCommand, StillCommandOutcome, StillWorkload};
 use crate::still_diagnostics::StillDiagnostics;
 use crate::thread::{SleepUntil, SleepUntilOutcome, SystemMonotonicTimer, sleep_until};
@@ -176,6 +177,11 @@ pub enum PresentOutcome {
     /// продолжает держать прежний (решение 214). Это не потеря кадра и не ошибка: счётчик показов не растёт,
     /// пейсинг учитывает пропущенные тики как задуманные, а оценка стоимости кадра их не видит.
     SkippedUnchanged,
+    /// Показ экрана подавлен замером A/B (`SuppressibleGpuWork::ScreenPresentation`): кадр экрана не рисовался
+    /// (ни acquire, ни записи, ни `vkQueuePresentKHR`), шаги видео внутри тика прошли как обычно. Не потеря кадра и
+    /// не ошибка: поток считает такой тик задуманным пропуском пейсинга, но НЕ «картинка не изменилась»
+    /// (`ticks_skipped_unchanged` не растёт), а бэкенд ведёт отдельный счётчик (`frames_display_suppressed`).
+    DisplaySuppressed,
     /// Swapchain устарел (`SUBOPTIMAL`/`OUT_OF_DATE`/смена размера): нужно пересоздать
     /// цепочку для текущего размера. Кадр не показан.
     NeedsRecreate,
@@ -273,6 +279,9 @@ pub struct BackendDiagnostics {
     pub viewfinder: Option<ViewfinderDiagnostics>,
     /// Снимки без задержки затвора (сессия 14); `None` — бэкенд снимков не умеет.
     pub still: Option<StillDiagnostics>,
+    /// Часть измерителя видеопути на стороне бэкенда за текущее окно замера (сессия video 11a). Бэкенды без
+    /// измерителя (fake, тестовый паттерн) отдают нули.
+    pub video_path_timing: BackendPathTiming,
 }
 
 /// Бэкенд показа. Все методы вызываются из одного потока рендера (но сам объект может быть
@@ -372,6 +381,10 @@ pub trait DisplayBackend: Send + 'static {
     /// реализацией. Это НЕ реакция на пропажу surface: без surface захваченные снимки доводятся до файла.
     /// По умолчанию снимков нет — ничего.
     fn abandon_stills(&mut self) {}
+
+    /// Начало нового окна замера измерителя видеопути: бэкенд обнуляет свои сводки и счётчики (команда
+    /// `TimingCommand::StartWindow`). Накопительные счётчики потерь окном не затрагиваются. По умолчанию — ничего.
+    fn start_measurement_window(&mut self) {}
 
     /// Показ возобновлён после паузы (HOME и возврат): пока приложение было скрыто, система могла сбросить буферы
     /// окна, поэтому что сейчас на экране, неизвестно. Бэкенд, который пропускает тики без изменений (решение 214),

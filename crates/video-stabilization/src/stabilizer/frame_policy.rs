@@ -7,11 +7,64 @@ use video_contract::{HorizonBehavior, StabilizationMode};
 
 use super::VideoStabilizer;
 use crate::bounds::{full_360_lock_base_crop, max_inscribed_roll_angle_rad, max_no_upscale_crop_scale};
-use crate::config::{AutoZoomPolicy, HorizonLevelingCropPolicy, OisCompensationMode};
+use crate::config::{AutoZoomPolicy, HorizonLevelingCropPolicy, OisCompensationMode, StabilizerConfig};
 
 /// Минимальный полезный угол выравнивания горизонта (`5°`), ниже которого режим `Leveling`
 /// при политике `NoUpscale` не включается (например, на полном сенсоре `16:9` для `4K`).
 const MIN_USEFUL_LEVELING_ROLL_DEG: f64 = 5.0;
+
+/// Горизонт, который режим реально удерживает: только `Horizon` держит горизонт, остальные режимы — нет.
+pub(crate) fn effective_horizon_behavior_of(config: &StabilizerConfig) -> HorizonBehavior {
+    match config.settings().mode {
+        StabilizationMode::Horizon => config.horizon_behavior(),
+        StabilizationMode::Off | StabilizationMode::Standard | StabilizationMode::Action => HorizonBehavior::Disabled,
+    }
+}
+
+/// Горизонт, базовый кроп и потолок суммарного кропа для кадра: единственное место, где режим и размер
+/// сенсора превращаются в размер окна. Им пользуются и стабилизатор кадра, и расчёт поля обработки
+/// ([`crate::processing_field`]) — вторых копий формул нет.
+///
+/// `valid_size` — размер полезной области буфера камеры (окно считается от неё, а НЕ от поля обработки).
+pub(crate) fn resolve_horizon_crop(
+    config: &StabilizerConfig,
+    raw_horizon: HorizonBehavior,
+    valid_size: PixelSize,
+    output_extent: PixelSize,
+) -> (HorizonBehavior, f64, Option<f64>) {
+    match raw_horizon {
+        HorizonBehavior::Full360Lock => (
+            HorizonBehavior::Full360Lock,
+            full_360_lock_base_crop(
+                valid_size,
+                output_extent,
+                config.base_crop_scale(),
+                config.safety_margin_px(),
+            ),
+            None,
+        ),
+        HorizonBehavior::Disabled => (HorizonBehavior::Disabled, config.base_crop_scale(), None),
+        HorizonBehavior::Leveling => match config.horizon_leveling_crop_policy() {
+            HorizonLevelingCropPolicy::FixedScale => (HorizonBehavior::Leveling, config.base_crop_scale(), None),
+            HorizonLevelingCropPolicy::NoUpscale => {
+                let max_no_upscale = max_no_upscale_crop_scale(valid_size, output_extent);
+                if max_no_upscale <= 1.0 + 1e-4 {
+                    // Сенсор не даёт 1:1 запаса (полный сенсор 16:9 или меньше выхода): Horizon отключается.
+                    return (HorizonBehavior::Disabled, 1.0, Some(1.0));
+                }
+                let capped_base = config.base_crop_scale().min(max_no_upscale).max(1.0);
+                let max_roll_deg =
+                    max_inscribed_roll_angle_rad(valid_size, output_extent, capped_base, config.safety_margin_px())
+                        .to_degrees();
+                if max_roll_deg < MIN_USEFUL_LEVELING_ROLL_DEG {
+                    // Напр., 4096×2304 (16:9) для 4K (3840×2160): крен ~2°, режим горизонта отключается.
+                    return (HorizonBehavior::Disabled, capped_base, Some(max_no_upscale));
+                }
+                (HorizonBehavior::Leveling, capped_base, Some(max_no_upscale))
+            }
+        },
+    }
+}
 
 impl VideoStabilizer {
     pub(super) fn resolve_horizon_crop_for_frame(
@@ -20,53 +73,11 @@ impl VideoStabilizer {
         valid_size: PixelSize,
         output_extent: PixelSize,
     ) -> (HorizonBehavior, f64, Option<f64>) {
-        match raw_horizon {
-            HorizonBehavior::Full360Lock => (
-                HorizonBehavior::Full360Lock,
-                full_360_lock_base_crop(
-                    valid_size,
-                    output_extent,
-                    self.config.base_crop_scale(),
-                    self.config.safety_margin_px(),
-                ),
-                None,
-            ),
-            HorizonBehavior::Disabled => (HorizonBehavior::Disabled, self.config.base_crop_scale(), None),
-            HorizonBehavior::Leveling => match self.config.horizon_leveling_crop_policy() {
-                HorizonLevelingCropPolicy::FixedScale => {
-                    (HorizonBehavior::Leveling, self.config.base_crop_scale(), None)
-                }
-                HorizonLevelingCropPolicy::NoUpscale => {
-                    let max_no_upscale = max_no_upscale_crop_scale(valid_size, output_extent);
-                    if max_no_upscale <= 1.0 + 1e-4 {
-                        // Сенсор не даёт 1:1 запаса (полный сенсор 16:9 или меньше выхода): Horizon отключается.
-                        return (HorizonBehavior::Disabled, 1.0, Some(1.0));
-                    }
-                    let capped_base = self.config.base_crop_scale().min(max_no_upscale).max(1.0);
-                    let max_roll_deg = max_inscribed_roll_angle_rad(
-                        valid_size,
-                        output_extent,
-                        capped_base,
-                        self.config.safety_margin_px(),
-                    )
-                    .to_degrees();
-                    if max_roll_deg < MIN_USEFUL_LEVELING_ROLL_DEG {
-                        // Напр., 4096×2304 (16:9) для 4K (3840×2160): крен ~2°, режим горизонта отключается.
-                        return (HorizonBehavior::Disabled, capped_base, Some(max_no_upscale));
-                    }
-                    (HorizonBehavior::Leveling, capped_base, Some(max_no_upscale))
-                }
-            },
-        }
+        resolve_horizon_crop(&self.config, raw_horizon, valid_size, output_extent)
     }
 
     pub(super) fn effective_horizon_behavior(&self) -> HorizonBehavior {
-        match self.config.settings().mode {
-            StabilizationMode::Horizon => self.config.horizon_behavior(),
-            StabilizationMode::Off | StabilizationMode::Standard | StabilizationMode::Action => {
-                HorizonBehavior::Disabled
-            }
-        }
+        effective_horizon_behavior_of(&self.config)
     }
 
     pub(super) fn effective_bounds_rect(&self, valid_area: PixelRect) -> PixelRect {

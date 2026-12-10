@@ -135,6 +135,7 @@ fn probe_device(instance: &Instance, physical_device: vk::PhysicalDevice) -> Res
             timeline_semaphore: features_12.timeline_semaphore == vk::TRUE,
             maintenance4: features_13.maintenance4 == vk::TRUE,
             storage_image_extended_formats: base_features.shader_storage_image_extended_formats == vk::TRUE,
+            storage_image_write_without_format: base_features.shader_storage_image_write_without_format == vk::TRUE,
             swapchain_maintenance1: maintenance1_features.swapchain_maintenance1 == vk::TRUE,
             shader_float16: features_12.shader_float16 == vk::TRUE,
             storage_buffer_16bit_access: features_11.storage_buffer16_bit_access == vk::TRUE,

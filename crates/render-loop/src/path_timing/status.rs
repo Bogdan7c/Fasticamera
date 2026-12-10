@@ -1,0 +1,316 @@
+//! Публичные типы раздела статуса `RenderStatus::video_path_timing` (сессия video 11a).
+//!
+//! Все типы — фиксированного размера (сводки и массивы счётчиков, без `Vec` и `String`): статус клонируется под
+//! мьютексом на каждой итерации потока, а сводки пересчитываются только при опросе диагностики (раз в 250 мс).
+//! `serde` здесь нет: сериализацией занимается приложение (как у остальных диагностик крейта).
+//!
+//! # Единицы и окно
+//! Все длительности — `Duration`; сводка — [`DurationStats`] (`samples / mean / p50 / p95 / p99 / max`, перцентили
+//! по корзинам: 0,1 мс до 100 мс и 1 мс до 1000 мс, дальше переполнение). Всё в разделе, кроме чисто накопительных полей ВНЕ окна, относится к текущему «окну замера»
+//! ([`MeasurementWindowStatus`]): команда `TimingCommand::StartWindow` обнуляет сводки и счётчики и увеличивает
+//! номер окна. Накопительные счётчики потерь `VideoProbeSinkDiagnostics` окном не затрагиваются.
+
+pub use super::histogram::DurationStats;
+use super::route::EncoderRouteCounters;
+use crate::config::{EncoderImageCount, EncoderImageWait, EncoderPresentTiming, EncoderWritePolicy, StepBudgetPolicy};
+use crate::viewfinder::GpuWorkSuppression;
+
+/// Текущее окно замера.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MeasurementWindowStatus {
+    /// Номер окна: 0 — с запуска потока, дальше растёт на 1 с каждой командой начала окна.
+    pub number: u64,
+    /// Сколько итераций потока рендера прошло в этом окне.
+    pub iterations: u64,
+}
+
+/// CPU круга потока рендера (уровень `RenderWorker`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LoopCpuTiming {
+    /// Итерация целиком: от забора ящика до конца `sync_screen_wake`, КРОМЕ сна на ящике без показа. Снимок строится
+    /// внутри итерации (в `publish`), поэтому текущая итерация в эту сводку попадает со следующим снимком.
+    pub iteration: DurationStats,
+    /// Ожидание vsync (`FrameClock::wait_next_frame`) — единственный штатный сон при показе.
+    pub vsync_wait: DurationStats,
+    /// Шаги видео на пробуждении ДО ожидания vsync.
+    pub video_steps_before_vsync: DurationStats,
+    /// `render_frame` целиком (план линии, кадр бэкенда, учёт, опрос диагностики).
+    pub render_frame: DurationStats,
+    /// `advance_stills` после показа кадра.
+    pub advance_stills: DurationStats,
+    /// `publish`: клон статуса под мьютексом.
+    pub publish: DurationStats,
+    /// Без показа: сколько поток спал на ящике (`wait_for_events`).
+    pub idle_wait_without_display: DurationStats,
+    /// Без показа: шаги видео на пробуждении.
+    pub video_steps_without_display: DurationStats,
+    /// Сколько раз ожидание vsync кончилось таймаутом (тика не было).
+    pub vsync_wait_timeouts: u64,
+}
+
+/// CPU кадра экрана (уровень бэкенда, `AttachedDisplay::render_and_present`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DisplayFrameCpuTiming {
+    /// Сколько тиков дошло до кадра экрана (после проверки «цепочку надо пересоздать»).
+    pub frames_started: u64,
+    /// Сколько тиков пропущено подавлением `SuppressibleGpuWork::ScreenPresentation` (ни acquire, ни записи, ни показа).
+    pub frames_display_suppressed: u64,
+    /// `run_video_steps` внутри кадра (второй вызов за итерацию).
+    pub video_steps_in_frame: DurationStats,
+    /// Ожидание fence слота кольца кадров (`vkWaitForFences`): GPU ещё занят прошлым кадром этого слота.
+    pub slot_fence_wait: DurationStats,
+    /// `vkAcquireNextImageKHR` (отдельно от fence слота).
+    pub acquire_image: DurationStats,
+    /// Ожидание момента позднего захвата (`late_latch`).
+    pub latch_wait: DurationStats,
+    /// Построение UI-плана тика (`prepare_ui_tick`).
+    pub ui_plan: DurationStats,
+    /// Запись команд кадра экрана.
+    pub record: DurationStats,
+    /// `vkQueueSubmit2` кадра экрана.
+    pub submit: DurationStats,
+    /// `vkQueuePresentKHR` кадра экрана.
+    pub queue_present: DurationStats,
+    /// `render_and_present` бэкенда целиком.
+    pub frame_total: DurationStats,
+}
+
+/// CPU шага видео.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VideoStepCpuTiming {
+    /// Один шаг (`record_and_submit_step`) на CPU, включая подготовку кадра и запись команд.
+    pub step: DurationStats,
+    /// Сколько шагов принято в очередь GPU в этом окне.
+    pub steps_submitted: u64,
+    /// Сколько кадров камеры вытеснено переполнением очереди видоискателя (`EveryFrame`) в этом окне. Отдельная
+    /// цифра рядом с `camera_lost`: семантика `camera_lost` не менялась (переполнение по-прежнему учитывается
+    /// там вместе с потерями камеры перед выброшенными кадрами).
+    pub queue_overflow_frames: u64,
+}
+
+/// Кодер: приём картинок и показ.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EncoderTiming {
+    /// Попытки взять картинку кодера, закончившиеся успехом (`vkAcquireNextImageKHR` без ожидания).
+    pub acquire_taken: DurationStats,
+    /// Попытки взять картинку, закончившиеся «свободной нет» (`Busy`).
+    pub acquire_no_free_image: DurationStats,
+    /// `vkQueuePresentKHR` кодера (может ждать fence прошлой картинки внутри окна кодера).
+    pub queue_present: DurationStats,
+    /// Продвижение видеофото (`poll_still`) на пробуждении.
+    pub poll_still: DurationStats,
+    /// От прихода кадра камеры в хаб потока до принятого сабмита шага с его картинкой в кодер.
+    pub arrival_to_submit: DurationStats,
+    /// От прихода кадра камеры до `vkQueuePresentKHR` его картинки кодеру (настоящая «постановка в кодер»).
+    pub arrival_to_present: DurationStats,
+    /// Факты поверхности кодера (один раз при подключении; `None` — кодер не подключался с запуска).
+    pub surface: Option<EncoderSurfaceFacts>,
+}
+
+/// Что поверхность кодера сообщила о себе при подключении.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EncoderSurfaceFacts {
+    /// `minImageCount` поверхности.
+    pub min_image_count: u32,
+    /// `maxImageCount` поверхности; `0` — без верхней границы.
+    pub max_image_count: u32,
+    /// Сколько картинок swapchain реально выдал драйвер.
+    pub granted_image_count: u32,
+    /// Запрос, с которым выбрано число картинок.
+    pub image_count_request: EncoderImageCount,
+    /// Поверхность поддерживает `COLOR_ATTACHMENT` (без него кодер не подключился бы).
+    pub supports_color_attachment: bool,
+    /// Поверхность поддерживает `STORAGE` (запись compute-шейдером прямо в картинку кодера).
+    pub supports_storage: bool,
+    /// Поверхность поддерживает `TRANSFER_DST`.
+    pub supports_transfer_dst: bool,
+    /// Поверхность поддерживает `SAMPLED`.
+    pub supports_sampled: bool,
+    /// `supportedUsageFlags` как есть (битовая маска `VkImageUsageFlags`), чтобы не потерять остальные флаги.
+    pub supported_usage_bits: u32,
+    /// Запрошен ли у swapchain `STORAGE` и можно ли писать в его картинки из compute (с причиной отказа).
+    pub direct_write: EncoderDirectWriteFacts,
+}
+
+/// Итог проверки «можно ли писать готовый кадр прямо в картинки кодера» при подключении (причина — перечислением).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EncoderDirectWriteFacts {
+    /// Приёмник не сообщил (тестовые приёмники без настоящей поверхности).
+    #[default]
+    NotReported,
+    /// Swapchain создан с `STORAGE`, формат допускает запись без формата: ISP может писать прямо.
+    Available,
+    /// Прямой записи нет; кадр идёт через картинку цепочки.
+    Unavailable(EncoderDirectWriteBlocker),
+}
+
+impl EncoderDirectWriteFacts {
+    /// Стабильное имя исхода для журнала и отчёта сценария.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NotReported => "not_reported",
+            Self::Available => "available",
+            Self::Unavailable(blocker) => blocker.label(),
+        }
+    }
+}
+
+impl EncoderDirectWriteBlocker {
+    /// Стабильное имя причины отсутствия прямой записи.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NotRequested => "blocked_not_requested",
+            Self::DeviceLacksWriteWithoutFormat => "blocked_device_lacks_write_without_format",
+            Self::SurfaceLacksStorageUsage => "blocked_surface_lacks_storage_usage",
+            Self::FormatLacksStorageImage => "blocked_format_lacks_storage_image",
+            Self::FormatNotWritableWithoutFormat => "blocked_format_not_writable_without_format",
+        }
+    }
+}
+
+/// Почему прямой записи в картинки кодера нет (зеркало `gpu_vulkan::video_encoder_target::DirectWriteBlocker`
+/// без привязки формата: отчёту нужна причина, а формат есть в `EncoderSurfaceFacts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EncoderDirectWriteBlocker {
+    /// Выключена переключателем замеров.
+    NotRequested,
+    /// На устройстве нет `shaderStorageImageWriteWithoutFormat`.
+    DeviceLacksWriteWithoutFormat,
+    /// Поверхность не перечисляет `STORAGE`.
+    SurfaceLacksStorageUsage,
+    /// У выбранного формата нет `STORAGE_IMAGE`.
+    FormatLacksStorageImage,
+    /// Формат не входит в список форматов, для которых допустима запись без формата.
+    FormatNotWritableWithoutFormat,
+}
+
+/// GPU-время стадий шага видео. Точки — метки `vkCmdWriteTimestamp2` с остановкой на `ALL_COMMANDS`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VideoStepGpuTiming {
+    /// Шумодав и выравнивание (от начала шага до начала прохода ISP).
+    pub denoise_align: DurationStats,
+    /// ISP и варп стабилизации (хвост видеоцепочки, включая запекание LUT, когда оно было в шаге).
+    pub isp_warp: DurationStats,
+    /// Композит кадра в картинку кодера (`record_compose_with_view`). Считается только в шагах, где копия в кодер
+    /// была записана. Включает ожидание семафора acquire картинки (оно стоит на `COLOR_ATTACHMENT_OUTPUT`): это не
+    /// чистая работа GPU. Копии ДО ISP (дубль фронталки, заполнитель) и работа второй камеры `Dual-Cam` попадают в
+    /// отрезок «шумодав и выравнивание».
+    pub encoder_compose: DurationStats,
+    /// Шаг целиком (от первой до последней метки шага).
+    pub step_total: DurationStats,
+}
+
+/// GPU-время кадра экрана (вторая сводка по окну рядом с накопительными `ViewfinderGpuTimes`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DisplayFrameGpuTiming {
+    /// Кадр экрана целиком (метки `frame-start` … последняя).
+    pub frame_total: DurationStats,
+    /// Компоновка на экран.
+    pub compose: DurationStats,
+    /// UI поверх компоновки (только кадры, где UI рисовался).
+    pub ui: DurationStats,
+}
+
+/// Распределения: целочисленные и «возраст».
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VideoPathDistributions {
+    /// Сколько шагов принято за пробуждение потока (до ожидания vsync): корзины `0, 1, 2, 3, 4 и больше`.
+    pub steps_per_wake_thread_loop: [u64; 5],
+    /// То же для пробуждения внутри кадра экрана.
+    pub steps_per_wake_in_display_frame: [u64; 5],
+    /// Сколько кадров лежало в очереди видоискателя на входе в пробуждение (оба вида): `0, 1, 2, 3 и больше`.
+    pub queued_frames_at_wake: [u64; 4],
+    /// Возраст кадра камеры в очереди на старте его шага: `Instant` шага минус `RawFrameLease::arrived_at`
+    /// (пара одних и тех же часов; метка сенсора на другой шкале и включает экспозицию). Кадр, прошедший
+    /// look-ahead стабилизатора, к шагу заведомо старше на глубину окна.
+    pub frame_wait_at_step_start: DurationStats,
+}
+
+/// Применённые значения переключателей A/B (из конфига бэкенда: доказательство, что состояние действует).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct VideoPathSwitchesStatus {
+    /// Ожидание картинки кодера до шага.
+    pub encoder_image_wait: EncoderImageWait,
+    /// Момент показа картинки кодера.
+    pub encoder_present: EncoderPresentTiming,
+    /// Предел шагов за пробуждение.
+    pub step_budget: StepBudgetPolicy,
+    /// Запрос числа картинок кодера.
+    pub encoder_image_count: EncoderImageCount,
+    /// Как кадр попадает в картинку кодера: прямая запись ISP или перенос (`video_path_ab.encoder_write`).
+    pub encoder_write: EncoderWritePolicy,
+    /// Подавление работ GPU, заданное конфигом со старта (текущая маска — в `ViewfinderDiagnostics`).
+    pub initial_gpu_work_suppression: GpuWorkSuppression,
+}
+
+/// Часть раздела, которую даёт бэкенд (поток рендера добавляет окно и круг потока).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BackendPathTiming {
+    pub display_frame_cpu: DisplayFrameCpuTiming,
+    pub video_step_cpu: VideoStepCpuTiming,
+    pub encoder: EncoderTiming,
+    pub video_step_gpu: VideoStepGpuTiming,
+    pub display_frame_gpu: DisplayFrameGpuTiming,
+    pub distributions: VideoPathDistributions,
+    pub encoder_routes: EncoderRouteCounters,
+    pub switches: VideoPathSwitchesStatus,
+}
+
+impl BackendPathTiming {
+    /// Часть бэкенда сразу после команды начала окна: все сводки и счётчики нулевые, а свойства, не зависящие от
+    /// окна (применённые переключатели и факты поверхности кодера), сохраняются.
+    #[must_use]
+    pub fn reset_for_new_window(self) -> Self {
+        Self {
+            encoder: EncoderTiming {
+                surface: self.encoder.surface,
+                ..EncoderTiming::default()
+            },
+            switches: self.switches,
+            ..Self::default()
+        }
+    }
+}
+
+/// Раздел статуса потока рендера: постоянный измеритель видеопути.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VideoPathTiming {
+    /// Окно замера: номер и число итераций.
+    pub window: MeasurementWindowStatus,
+    /// CPU круга потока.
+    pub loop_cpu: LoopCpuTiming,
+    /// CPU кадра экрана.
+    pub display_frame_cpu: DisplayFrameCpuTiming,
+    /// CPU шага видео.
+    pub video_step_cpu: VideoStepCpuTiming,
+    /// Кодер: приём картинок, показ, факты поверхности.
+    pub encoder: EncoderTiming,
+    /// GPU стадий шага видео.
+    pub video_step_gpu: VideoStepGpuTiming,
+    /// GPU кадра экрана за окно.
+    pub display_frame_gpu: DisplayFrameGpuTiming,
+    /// Распределения.
+    pub distributions: VideoPathDistributions,
+    /// Маршруты кадра файла по принятым сабмитам шагов за окно (прямая запись или через картинку цепочки).
+    pub encoder_routes: EncoderRouteCounters,
+    /// Применённые переключатели A/B.
+    pub switches: VideoPathSwitchesStatus,
+}
+
+impl VideoPathTiming {
+    /// Собирает раздел из окна, круга потока и части бэкенда.
+    pub fn from_parts(window: MeasurementWindowStatus, loop_cpu: LoopCpuTiming, backend: BackendPathTiming) -> Self {
+        Self {
+            window,
+            loop_cpu,
+            display_frame_cpu: backend.display_frame_cpu,
+            video_step_cpu: backend.video_step_cpu,
+            encoder: backend.encoder,
+            video_step_gpu: backend.video_step_gpu,
+            display_frame_gpu: backend.display_frame_gpu,
+            distributions: backend.distributions,
+            encoder_routes: backend.encoder_routes,
+            switches: backend.switches,
+        }
+    }
+}

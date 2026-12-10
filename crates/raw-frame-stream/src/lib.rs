@@ -51,5 +51,6 @@ pub use stream::{
     DefectReason, LosslessFrames, LosslessPoll, LosslessQueuePlan, OfferOutcome, OfferedFrame, RawFrameProducer,
     RawFrameStream, ReceiveStopped, ResultOutcome, SnapshotRingFrames, StandbyBegin, StandbyPromotion, StreamDefect,
     StreamEpoch, StreamInterruption, StreamInterruptionCause, StreamStart, ViewfinderFrames, ViewfinderPoll,
+    ViewfinderQueueState,
 };
 pub use viewfinder_pacing::{JitterBufferConfig, ViewfinderPacing, ViewfinderPacingSwitch};

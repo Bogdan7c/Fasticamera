@@ -1,0 +1,7 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_samplerless_texture_functions : require
+// Прямой вариант: то же тело, но каждый пиксель дополнительно пишется (без формата) в картинку swapchain кодера,
+// привязка 7 (следующая за привязками обычного варианта). Нужен `shaderStorageImageWriteWithoutFormat`.
+#define VIDEO_DIRECT_ENCODER_OUTPUT_BINDING 7
+#include "video_fused_ha_exact_body.glsl"

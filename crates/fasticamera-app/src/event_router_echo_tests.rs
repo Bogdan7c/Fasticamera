@@ -114,3 +114,65 @@ fn logcat_output_repeats_only_after_a_result() {
     });
     assert_eq!(output.repeat_last_result(), RepeatOutcome::Repeated);
 }
+
+/// Приёмник строк итога в память: показывает, что именно ушло бы в logcat.
+#[derive(Debug, Clone, Default)]
+struct SharedLineWriter(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl crate::result_line::ResultLineWriter for SharedLineWriter {
+    fn write_line(&mut self, line: &str) {
+        self.0.lock().expect("замок").push(line.to_owned());
+    }
+}
+
+fn passed_report(report: serde_json::Value) -> ScenarioReport {
+    ScenarioReport {
+        scenario: "hello".to_owned(),
+        outcome: ScenarioOutcome::Passed { report },
+    }
+}
+
+#[test]
+fn echo_repeats_the_whole_group_of_parts_not_just_one_line() {
+    let writer = SharedLineWriter::default();
+    let mut output = LogcatScenarioOutput::with_result_writer(Box::new(writer.clone()));
+    // Отчёт заведомо длиннее одной записи logcat: уйдёт группой частей.
+    output.result(passed_report(serde_json::json!({ "blob": "отчёт ".repeat(2_000) })));
+    let first_emission = writer.0.lock().expect("замок").clone();
+    assert!(
+        first_emission.len() > 1,
+        "ожидалась группа частей: {}",
+        first_emission.len()
+    );
+
+    assert_eq!(output.repeat_last_result(), RepeatOutcome::Repeated);
+    assert_eq!(output.repeat_last_result(), RepeatOutcome::Repeated);
+
+    // Первая выдача и два эха — три одинаковые целые группы, строка в строку.
+    let all_lines = writer.0.lock().expect("замок").clone();
+    assert_eq!(all_lines.len(), first_emission.len() * 3);
+    for emission in all_lines.chunks(first_emission.len()) {
+        assert_eq!(emission, first_emission.as_slice());
+    }
+}
+
+#[test]
+fn echo_of_a_short_report_repeats_the_single_legacy_line() {
+    let writer = SharedLineWriter::default();
+    let mut output = LogcatScenarioOutput::with_result_writer(Box::new(writer.clone()));
+    output.result(passed_report(serde_json::json!({"marker": 7})));
+    assert_eq!(output.repeat_last_result(), RepeatOutcome::Repeated);
+
+    let lines = writer.0.lock().expect("замок").clone();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0], lines[1]);
+    assert!(lines[0].starts_with("FASTICAMERA_RESULT {"), "{}", lines[0]);
+}
+
+#[test]
+fn nothing_is_written_when_there_is_nothing_to_repeat() {
+    let writer = SharedLineWriter::default();
+    let mut output = LogcatScenarioOutput::with_result_writer(Box::new(writer.clone()));
+    assert_eq!(output.repeat_last_result(), RepeatOutcome::NothingToRepeat);
+    assert!(writer.0.lock().expect("замок").is_empty());
+}

@@ -15,6 +15,7 @@ use crate::vulkan_backend::config::VulkanBackendConfig;
 use super::CameraAttach;
 use crate::vulkan_backend::camera::video_path::memory::{RememberedCommand, VideoPathMemory};
 use crate::vulkan_backend::camera::video_path::step_ring::SlotPlan;
+use crate::vulkan_backend::camera::video_path::switches::VideoPathSwitches;
 
 /// Заново применяет память видеопути к новой сессии показа (отказ взвода — в лог: экран живёт без видеопути).
 fn restore_video_path(session: &mut CameraSession, pipelines: &mut CameraPipelines, memory: VideoPathMemory) {
@@ -68,10 +69,9 @@ pub(super) fn create_camera_painter(
     );
     // Подписи прибора идут на доску в связке белой (решения 326, 327): та же дорога до сессии показа, что у упоров.
     pipelines.attach_scope_labels_board(camera.white_balance.links.scope_labels.clone());
-    let stats = camera
-        .stats
-        .take()
-        .unwrap_or_else(|| ViewfinderStats::new(camera.gpu_time_window_frames));
+    let stats = camera.stats.take().unwrap_or_else(|| {
+        ViewfinderStats::new(camera.gpu_time_window_frames).with_path_timing(Arc::clone(camera.path_timing))
+    });
     let headroom_mode = camera.settings.headroom;
     let mut session = CameraSession::new(
         context,
@@ -98,6 +98,7 @@ pub(super) fn create_camera_painter(
             unchanged_frame: config.unchanged_frame,
             slot_plan,
             display_facts: (info.display_color_space, info.logical_extent),
+            video_path_switches: VideoPathSwitches::from_config(&config.video_path_ab),
         },
     )
     .map_err(|failure| {
@@ -159,6 +160,7 @@ impl super::AttachedDisplay {
                     spec.target_extent,
                     spec.color_mode,
                     session.video_encoder_lanes(),
+                    session.encoder_surface_policy(),
                 ) {
                     Ok(sink) => {
                         session.attach_video_encoder(pipelines, sink, request.starts_at, request.file_orientation)
@@ -196,11 +198,15 @@ impl super::AttachedDisplay {
 
     /// Шаги видео взведённого пути (каждый кадр камеры — свой сабмит), независимо от тика показа. Тот же вызов
     /// продвигает снятие взвода (`Disarm`) на один небольшой шаг: ничего не ждёт.
-    pub(in crate::vulkan_backend) fn run_video_steps(&mut self, now: shell_contract::clock::MonotonicNanos) {
+    pub(in crate::vulkan_backend) fn run_video_steps(
+        &mut self,
+        now: shell_contract::clock::MonotonicNanos,
+        site: crate::path_timing::VideoWakeSite,
+    ) {
         if let Some(chain) = self.chain.as_mut()
             && let super::Painter::Camera { pipelines, session } = &mut chain.painter
         {
-            session.run_video_steps(pipelines, now);
+            session.run_video_steps(pipelines, now, site);
             session.progress_video_teardown(&chain.target, pipelines);
         }
     }

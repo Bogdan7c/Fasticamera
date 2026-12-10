@@ -1,0 +1,200 @@
+//! Что шаг записи сценария `video-budget` измерил за ОДНУ запись: срез рендера «до» и «после», сводки окна замера на
+//! момент стопа, что делали во время записи.
+//!
+//! Шаг (`video_budget_record`) кладёт итог в [`MeasurementSlot`] один раз, когда файл сохранён; сценарий забирает его
+//! из слота при сборке отчёта. Слот нужен потому, что очередь шагов хранит шаги как `Box<dyn SmokeStep>` и достать из
+//! них данные после прогона нельзя.
+//!
+//! Разность счётчиков потерь [`RecordingLosses::between`] — единственное место, где решено, ЧТО считается потерей
+//! кадра, а что просто фактом записи (см. описание типа).
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use render_loop::config::LateLatchMode;
+use render_loop::path_timing::VideoPathTiming;
+use render_loop::viewfinder::GpuWorkSuppression;
+use serde::Serialize;
+
+use super::video_render_integrity::RenderRecordingIntegrity;
+use crate::video_budget_config::BudgetAction;
+
+/// Что сделано во время записи (одна запись плана `actions`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ActionRecord {
+    pub action: BudgetAction,
+    /// Момент начала действия от начала записи по часам телефона, мс.
+    pub started_at_ms: u64,
+    /// Сколько действие заняло, мс.
+    pub took_ms: u64,
+    /// Что наблюдали (коротко: файл фото, коэффициент зума, длительность паузы).
+    pub detail: String,
+}
+
+/// Потери записи ЗА ЭТУ ЗАПИСЬ: разность накопительных счётчиков рендера между нажатием `Record` и сохранением файла.
+///
+/// Что здесь потеря кадра ([`Self::frames_lost`]): кадр, который должен был попасть в файл и не попал — камера не
+/// донесла, кодер был занят, ошибка кодера, кадр не стал выходом цепочки, не было картинки-источника, спрятанный
+/// кадр без заполнителя, не записанный дубль фронталки, шаг не принят очередью. Остальное — факты записи, а не
+/// потери: `frames_composed` (сколько записано), `before_start_frames` (так и задумано), `steps_waited_for_encoder_image`
+/// (кадр ждал и НЕ потерян), `hidden_frame_fillers` (заполнитель записан), `lookahead_frames_discarded` (штатно при
+/// перевороте). Сбои без числа кадров — [`Self::faults`]; потеря кодера (`encoders_lost`) — всегда жёсткая ошибка.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct RecordingLosses {
+    #[serde(skip_serializing_if = "is_zero")]
+    pub frames_composed: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub camera_lost_frames: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub encoder_busy_frames: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub encoder_busy_duplicate_frames: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub encoder_error_frames: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub render_not_live_frames: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub source_unavailable_frames: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub hidden_frames_unfilled: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub front_duplicate_collided: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub front_duplicate_unwritten: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub step_submit_failures: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub stop_tail_timeouts: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub video_clock_failures: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub step_rings_leaked: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub encoders_lost: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub before_start_frames: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub steps_waited_for_encoder_image: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub hidden_frame_fillers: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub lookahead_frames_discarded: u64,
+}
+
+fn is_zero(count: &u64) -> bool {
+    *count == 0
+}
+
+impl RecordingLosses {
+    /// Разность счётчиков `after - before` (насыщающая: счётчик не бывает меньше, но отчёт не паникует).
+    pub fn between(before: &RenderRecordingIntegrity, after: &RenderRecordingIntegrity) -> Self {
+        Self {
+            frames_composed: after.frames_composed.saturating_sub(before.frames_composed),
+            camera_lost_frames: after.camera_lost_frames.saturating_sub(before.camera_lost_frames),
+            encoder_busy_frames: after.encoder_busy_frames.saturating_sub(before.encoder_busy_frames),
+            encoder_busy_duplicate_frames: after
+                .encoder_busy_duplicate_frames
+                .saturating_sub(before.encoder_busy_duplicate_frames),
+            encoder_error_frames: after.encoder_error_frames.saturating_sub(before.encoder_error_frames),
+            render_not_live_frames: after
+                .render_not_live_frames
+                .saturating_sub(before.render_not_live_frames),
+            source_unavailable_frames: after
+                .source_unavailable_frames
+                .saturating_sub(before.source_unavailable_frames),
+            hidden_frames_unfilled: after
+                .hidden_frames_unfilled
+                .saturating_sub(before.hidden_frames_unfilled),
+            front_duplicate_collided: after
+                .front_duplicate_collided
+                .saturating_sub(before.front_duplicate_collided),
+            front_duplicate_unwritten: after
+                .front_duplicate_unwritten
+                .saturating_sub(before.front_duplicate_unwritten),
+            step_submit_failures: after.step_submit_failures.saturating_sub(before.step_submit_failures),
+            stop_tail_timeouts: after.stop_tail_timeouts.saturating_sub(before.stop_tail_timeouts),
+            video_clock_failures: after.video_clock_failures.saturating_sub(before.video_clock_failures),
+            step_rings_leaked: after.step_rings_leaked.saturating_sub(before.step_rings_leaked),
+            encoders_lost: after.encoders_lost.saturating_sub(before.encoders_lost),
+            before_start_frames: after.before_start_frames.saturating_sub(before.before_start_frames),
+            steps_waited_for_encoder_image: after
+                .steps_waited_for_encoder_image
+                .saturating_sub(before.steps_waited_for_encoder_image),
+            hidden_frame_fillers: after.hidden_frame_fillers.saturating_sub(before.hidden_frame_fillers),
+            lookahead_frames_discarded: after
+                .lookahead_frames_discarded
+                .saturating_sub(before.lookahead_frames_discarded),
+        }
+    }
+
+    /// Сколько кадров потеряно за запись (сумма причин, см. описание типа). `queue_overflow_frames` окна сюда НЕ
+    /// входит: рендер уже учитывает переполнение внутри `camera_lost_frames`.
+    pub fn frames_lost(&self) -> u64 {
+        self.camera_lost_frames
+            + self.encoder_busy_frames
+            + self.encoder_busy_duplicate_frames
+            + self.encoder_error_frames
+            + self.render_not_live_frames
+            + self.source_unavailable_frames
+            + self.hidden_frames_unfilled
+            + self.front_duplicate_collided
+            + self.front_duplicate_unwritten
+            + self.step_submit_failures
+    }
+
+    /// Сбои записи, у которых нет числа потерянных кадров (хвост стопа по сроку, часы, утёкшие кольца).
+    pub fn faults(&self) -> u64 {
+        self.stop_tail_timeouts + self.video_clock_failures + self.step_rings_leaked
+    }
+}
+
+/// Всё, что шаг записи измерил (кладётся в слот при `Poll::Done`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecordingMeasurement {
+    /// Счётчики рендера в тик нажатия `Record`.
+    pub integrity_before: RenderRecordingIntegrity,
+    /// Счётчики рендера в тик, когда файл сохранён (хвост стопа уже учтён).
+    pub integrity_after: RenderRecordingIntegrity,
+    /// Сводки окна замера в тик перед нажатием стопа (могут отставать от «сейчас» до 250 мс: рендер пересчитывает
+    /// сводки при опросе диагностики).
+    pub timing_at_stop: VideoPathTiming,
+    /// Какие работы подавлены по статусу рендера в тот же момент.
+    pub gpu_work_suppression_at_stop: GpuWorkSuppression,
+    /// Подтвердил ли статус рендера требуемую маску подавления (`true` и когда подавление не просили).
+    pub suppression_confirmed: bool,
+    /// Применённый поздний захват в тот же момент.
+    pub late_latch: LateLatchMode,
+    /// Сколько шла запись по часам телефона (от подтверждённого старта до нажатия стопа), мс.
+    pub recorded_ms: u64,
+    /// Сколько шло окно замера (от подтверждения окна до нажатия стопа), мс.
+    pub window_ms: u64,
+    /// Измеренная частота потока камеры по меткам сенсора, к/с.
+    pub sensor_fps: Option<f64>,
+    /// Частота потока сессии камеры (по конфигурации), к/с.
+    pub stream_fps: Option<u32>,
+    /// Что делали во время записи.
+    pub actions: Vec<ActionRecord>,
+    /// Предупреждения шага (не нарушения): например, маска не подтвердилась в режиме «только измерить».
+    pub warnings: Vec<String>,
+}
+
+/// Общий слот между шагом записи и сценарием.
+#[derive(Debug, Clone, Default)]
+pub struct MeasurementSlot {
+    cell: Arc<Mutex<Option<RecordingMeasurement>>>,
+}
+
+impl MeasurementSlot {
+    /// Кладёт итог записи (повторная запись затирает прежний: шаг пишет один раз).
+    pub fn store(&self, measurement: RecordingMeasurement) {
+        *self.cell.lock().unwrap_or_else(PoisonError::into_inner) = Some(measurement);
+    }
+
+    /// Забирает итог (после этого слот пуст).
+    pub fn take(&self) -> Option<RecordingMeasurement> {
+        self.cell.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+#[cfg(test)]
+#[path = "video_budget_measurement_tests.rs"]
+mod tests;

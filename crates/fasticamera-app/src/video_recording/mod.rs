@@ -44,7 +44,7 @@ pub use pool_demand::{
 };
 pub use service::{PreviewArmError, ProductVideoRecorder, VideoStopOutcome};
 pub use service_start::{RecordingStartParams, encoder_format_of};
-pub use stabilization::{ACTIVE_STABILIZATION_MARGIN_CELLS, VideoStabilizationPlan, stabilization_pool_reserve_frames};
+pub use stabilization::{VideoStabilizationPlan, stabilization_pool_reserve_frames};
 pub use start_failure::VideoStartFailure;
 pub use still_worker::{
     VideoStillCaptureOutcome, VideoStillFormatChoice, VideoStillPlatformServices, start_video_still,

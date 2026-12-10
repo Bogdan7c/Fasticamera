@@ -19,6 +19,7 @@ use isp_vulkan::viewfinder::{
 
 #[cfg(test)]
 use super::FrameTarget;
+use super::step_gpu_timer::StepGpuStage;
 use super::viewfinder_denoise::ViewfinderDenoisePass;
 use super::{IspTarget, NewIspFrame};
 use crate::config::{DenoiseStrength, ViewfinderDenoiseAlignment, ViewfinderDenoiseMode, ViewfinderDenoisePolicy};
@@ -216,9 +217,15 @@ impl MosaicPathState {
         video_chain: &mut super::video_chain::VideoChainController,
         frame: &IspTarget,
         input: &NewIspFrame<'_>,
+        step_timer: &mut super::step_gpu_timer::StepGpuTimer,
     ) -> Result<(), ViewfinderError> {
         let (mosaic, isp_geometry) = self.record_cleaned_front(frame, input)?;
-        video_chain.record_from_cleaned(frame, input, mosaic, isp_geometry)
+        step_timer.mark(frame.command_buffer, frame.ring_slot, StepGpuStage::FrontPass);
+        let recorded = video_chain.record_from_cleaned(frame, input, mosaic, isp_geometry);
+        if recorded.is_ok() {
+            step_timer.mark(frame.command_buffer, frame.ring_slot, StepGpuStage::VideoChain);
+        }
+        recorded
     }
 
     fn record_cleaned_front<'a>(

@@ -51,7 +51,7 @@ impl CameraSession {
             return;
         }
         // Видеофото в полёте читает выход цепочки: сначала двигаем его, и только завершённое не мешает простою.
-        self.video_path.poll_still();
+        self.poll_video_still_measured();
         let still_idle = !self.video_path.still_in_flight();
         let tail_pending = self.stop_tail_pending();
         let Some(armed) = self.video_path.armed_mut() else {

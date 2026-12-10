@@ -525,6 +525,7 @@ impl FakeRender {
             adpf: AdpfDiagnostics::default(),
             adpf_commands: AdpfCommandLog::default(),
             video_probe_commands: VideoProbeCommandLog::default(),
+            video_path_timing: Default::default(),
         };
         Self {
             log,

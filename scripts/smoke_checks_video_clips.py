@@ -15,6 +15,7 @@ B-кадрами ``passthrough`` ничего не печатает, ложны�
 
 from __future__ import annotations
 
+import enum
 import json
 import subprocess
 from collections.abc import Callable
@@ -25,6 +26,21 @@ ToolRunner = Callable[[list[str]], "subprocess.CompletedProcess[str]"]
 
 FPS_TOLERANCE = 0.10
 """Допуск средней частоты файла к плану: датчик отдаёт 59.94/29.97, а старт записи может съесть пару кадров."""
+
+
+
+class FpsPolicy(enum.Enum):
+    """Кто судит частоту файла.
+
+    ``PLAN_TOLERANCE`` — средняя частота ``ffprobe`` обязана уложиться в план ±10 % (сценарий ``video``).
+    ``JUDGED_BY_CALLER`` — частоту файла считает и судит вызывающий (сценарий ``video-budget`` считает её по меткам
+    времени пакетов и сам решает, нарушение это или только число в отчёте): здесь частота не проверяется совсем,
+    иначе прогон «только измерить» проваливался бы на той самой просадке, которую он и призван показать.
+    """
+
+    PLAN_TOLERANCE = "plan_tolerance"
+    JUDGED_BY_CALLER = "judged_by_caller"
+
 
 HDR_TRANSFERS = frozenset({"arib-std-b67", "smpte2084"})
 """Передаточные характеристики HDR (HLG и PQ). ``SDR`` и ``LOG`` их объявлять не вправе."""
@@ -150,7 +166,9 @@ def container_problems(probe: dict, plan: ClipPlan, label: str) -> list[str]:
     return []
 
 
-def video_problems(video: dict | None, fmt: dict, plan: ClipPlan, label: str) -> list[str]:
+def video_problems(
+    video: dict | None, fmt: dict, plan: ClipPlan, label: str, *, fps_policy: FpsPolicy = FpsPolicy.PLAN_TOLERANCE
+) -> list[str]:
     """Видеодорожка: кодек, ``pix_fmt``, передаточная характеристика, размер, частота, длительность."""
     if video is None:
         return [f"{label}: в файле нет видеодорожки"]
@@ -164,7 +182,8 @@ def video_problems(video: dict | None, fmt: dict, plan: ClipPlan, label: str) ->
         problems.append(
             f"{label}: размер {video.get('width')}x{video.get('height')}, ожидался {plan.width}x{plan.height}"
         )
-    problems.extend(_fps_problems(_fps_of(video.get("avg_frame_rate")), plan, label))
+    if fps_policy is FpsPolicy.PLAN_TOLERANCE:
+        problems.extend(_fps_problems(_fps_of(video.get("avg_frame_rate")), plan, label))
     duration = _float_or_none(video.get("duration")) or _float_or_none(fmt.get("duration")) or 0.0
     if duration <= 0.0:
         problems.append(f"{label}: длительность {duration} с, ожидалось > 0")
@@ -230,14 +249,16 @@ def timestamp_problems(packets: list[dict], streams: list[dict], label: str) -> 
     return problems
 
 
-def probe_problems(probe: dict, plan: ClipPlan, label: str) -> list[str]:
+def probe_problems(
+    probe: dict, plan: ClipPlan, label: str, *, fps_policy: FpsPolicy = FpsPolicy.PLAN_TOLERANCE
+) -> list[str]:
     """Все проверки готового ``ffprobe``-JSON против плана ролика."""
     streams = [item for item in probe.get("streams") or [] if isinstance(item, dict)]
     packets = [item for item in probe.get("packets") or [] if isinstance(item, dict)]
     fmt = probe.get("format") or {}
     return [
         *container_problems(probe, plan, label),
-        *video_problems(_stream_of(streams, "video"), fmt, plan, label),
+        *video_problems(_stream_of(streams, "video"), fmt, plan, label, fps_policy=fps_policy),
         *audio_problems(_stream_of(streams, "audio"), plan, label),
         *timestamp_problems(packets, streams, label),
     ]
@@ -282,13 +303,27 @@ def decode_problems(path: Path, run_tool: ToolRunner, label: str) -> list[str]:
     return []
 
 
-def check_clip_file(path: Path, plan: ClipPlan, run_tool: ToolRunner) -> tuple[list[str], list[str]]:
-    """Ролик целиком: ffprobe против плана + полное декодирование. Возвращает ``(нарушения, пояснения)``."""
+@dataclass(frozen=True)
+class ClipInspection:
+    """Итог проверки одного ролика: нарушения, пояснения и сырой ``ffprobe``-JSON (``None`` — файл не разобран)."""
+
+    problems: list[str]
+    notes: list[str]
+    probe: dict | None
+
+
+def inspect_clip_file(
+    path: Path, plan: ClipPlan, run_tool: ToolRunner, *, fps_policy: FpsPolicy = FpsPolicy.PLAN_TOLERANCE
+) -> ClipInspection:
+    """Ролик целиком: ffprobe против плана + полное декодирование; ``ffprobe``-JSON отдаётся вызывающему.
+
+    ``check_clip_file`` — та же проверка без JSON; сценарий ``video-budget`` берёт отсюда метки времени пакетов.
+    """
     label = f"{plan.step} ({path.name})"
     probe, failure = run_probe(path, run_tool)
     if probe is None:
-        return [f"{label}: {failure}"], []
-    problems = probe_problems(probe, plan, label)
+        return ClipInspection([f"{label}: {failure}"], [], None)
+    problems = probe_problems(probe, plan, label, fps_policy=fps_policy)
     problems.extend(decode_problems(path, run_tool, label))
     video = _stream_of([item for item in probe.get("streams") or [] if isinstance(item, dict)], "video") or {}
     note = (
@@ -296,7 +331,13 @@ def check_clip_file(path: Path, plan: ClipPlan, run_tool: ToolRunner) -> tuple[l
         f"{video.get('width')}x{video.get('height')} @{_fps_of(video.get('avg_frame_rate'))} к/с, "
         f"transfer={video.get('color_transfer')}"
     )
-    return problems, [note]
+    return ClipInspection(problems, [note], probe)
+
+
+def check_clip_file(path: Path, plan: ClipPlan, run_tool: ToolRunner) -> tuple[list[str], list[str]]:
+    """Ролик целиком: ffprobe против плана + полное декодирование. Возвращает ``(нарушения, пояснения)``."""
+    inspection = inspect_clip_file(path, plan, run_tool)
+    return inspection.problems, inspection.notes
 
 
 def check_still_file(path: Path, mime_type: str | None, run_tool: ToolRunner) -> list[str]:

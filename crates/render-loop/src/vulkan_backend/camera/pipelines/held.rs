@@ -99,6 +99,15 @@ impl CameraPipelines {
         ))
     }
 
+    /// Подходит ли выход цепочки для прямой записи кадра в файл размера `file_extent` (см. `FileWindowFit`).
+    pub(in crate::vulkan_backend::camera) fn video_file_window_fit(
+        &self,
+        file_extent: ash::vk::Extent2D,
+        frame_orientation: camera_contract::geometry::SensorOrientation,
+    ) -> super::video_chain::FileWindowFit {
+        self.video_chain.file_window_fit(file_extent, frame_orientation)
+    }
+
     /// Размер выхода единой видеоцепочки (`None` — цепочки нет, например отладочный путь 06a).
     pub(in crate::vulkan_backend::camera) fn video_output_extent(&self) -> Option<ash::vk::Extent2D> {
         self.video_chain.output_extent()

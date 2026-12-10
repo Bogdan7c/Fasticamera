@@ -20,6 +20,7 @@ use super::encoder::EncoderSession;
 use super::encoder_feed::FeedFrame;
 use super::shown_frame_keeper::ShownFrameKeeper;
 use super::step_ring::{StepRing, StepRingRetirement};
+use super::switches::VideoPathSwitches;
 use super::teardown::{StepQuiesce, TeardownStage};
 use crate::viewfinder::{
     ActiveWarpGridSlot, AwbFrameIdentity, VideoArmSpec, VideoHorizonFacts, VideoProbeCommandOutcome, VideoStillRequest,
@@ -133,9 +134,37 @@ pub(in crate::vulkan_backend::camera) struct VideoPathController {
     /// Выходная картинка цепочки (до записи следующего шага) — кадр, который показал экран. `false` после кадра,
     /// который экран спрятал (чёрный, удержание): его картинку нельзя класть в файл ни как заполнитель, ни как дубль.
     previous_output_visible: bool,
+    /// Переключатели A/B (конфиг потока): задаются при создании сессии показа, дальше только читаются.
+    switches: VideoPathSwitches,
+    /// Сколько шагов видео принято очередью GPU за жизнь сессии (монотонный счётчик; измеритель берёт разность
+    /// на пробуждение, поэтому счётчик окном замера не сбрасывается).
+    steps_submitted_total: u64,
 }
 
 impl VideoPathController {
+    /// Контроллер с заданными переключателями A/B (умолчание — продуктовое поведение).
+    pub(in crate::vulkan_backend::camera) fn with_switches(switches: VideoPathSwitches) -> Self {
+        Self {
+            switches,
+            ..Self::default()
+        }
+    }
+
+    /// Шаг принят очередью GPU (зовёт сессия камеры в момент принятого сабмита).
+    pub(in crate::vulkan_backend::camera) fn note_step_submitted(&mut self) {
+        self.steps_submitted_total += 1;
+    }
+
+    /// Сколько шагов принято очередью GPU с начала жизни сессии.
+    pub(in crate::vulkan_backend::camera) fn steps_submitted_total(&self) -> u64 {
+        self.steps_submitted_total
+    }
+
+    /// Действующие переключатели A/B.
+    pub(in crate::vulkan_backend::camera) fn switches(&self) -> VideoPathSwitches {
+        self.switches
+    }
+
     /// Взведён ли путь (кадры камеры принадлежат шагам видео).
     pub(in crate::vulkan_backend::camera) fn is_armed(&self) -> bool {
         self.armed.is_some()

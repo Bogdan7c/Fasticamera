@@ -105,6 +105,18 @@ import org.json.JSONObject
  * громко, а не берёт молча умолчание. Пределы (≈ 17…200 мс) проверяет Rust, ошибка называет поле. Без параметра поля
  * нет, и Rust берёт умолчание (≈ 67 и ≈ 133 мс).
  *
+ * `videoBudgetPlan` — план сценария `video-budget` одной строкой JSON (intent-параметр `video_budget_plan`, секция
+ * `camera.scenarios.video_budget`, сессия video 11a): разрешение, частота, цвет, стабилизация, длина записи, действия,
+ * подавление работ GPU, режим приёмки. Строку разбирает и проверяет Rust (неизвестное поле или значение — отказ
+ * initialize, ошибка называет поле); Kotlin лишь проверяет, что это JSON-объект. Без параметра — план по умолчанию.
+ *
+ * `videoPathAb` — переключатели A/B видеопути одной строкой JSON (intent-параметр `video_path_ab`, секция
+ * `render.video_path_ab`): ожидание картинки кодера, момент показа, предел шагов, число картинок, начальное
+ * подавление работ GPU. Строку проверяет Rust (неизвестное поле — отказ initialize). Без параметра — продуктовый путь.
+ *
+ * `lateLatch` — поздний захват кадра камеры (intent-параметр `late_latch`, поле `render.present_target.late_latch`):
+ * `disabled` или `before_camera_poll`. Значение — строкой как есть, проверяет Rust.
+ *
  * `untrustedOpticalAxisCameras` — ID камер, чьей оптической оси из калибровки HAL верить нельзя (профиль
  * телефона из `fasticamera.zoom.untrustedOpticalAxisCameras`, поле `camera.engine.zoom.untrusted_optical_axis_cameras`).
  * Пустой список в JSON не попадает: Rust берёт пустое умолчание. ID проверяет Rust.
@@ -141,6 +153,9 @@ data class NativeConfig(
     val rawSeriesPlan: String? = null,
     val videoProbeDirectory: String? = null,
     val videoProbePlan: String? = null,
+    val videoBudgetPlan: String? = null,
+    val videoPathAb: String? = null,
+    val lateLatch: String? = null,
     val dngMode: String? = null,
     val denoiseMode: String? = null,
 ) {
@@ -198,6 +213,8 @@ data class NativeConfig(
             }
             scenarios.put("video_probe", videoProbe)
         }
+        // План бюджета видеопути: объект целиком в секцию сценария, содержимое проверяет Rust.
+        videoBudgetPlan?.let { plan -> scenarios.put("video_budget", JSONObject(plan)) }
         if (scenarios.length() > 0) {
             camera.put("scenarios", scenarios)
         }
@@ -241,6 +258,9 @@ data class NativeConfig(
             render.put("viewfinder", viewfinder)
         }
         unchangedFrame?.let { value -> render.put("unchanged_frame", JSONObject().put("policy", value.trim())) }
+        // A/B видеопути и поздний захват: содержимое и значения проверяет Rust (render-loop), здесь только форма JSON.
+        videoPathAb?.let { value -> render.put("video_path_ab", JSONObject(value)) }
+        lateLatch?.let { value -> render.put("present_target", JSONObject().put("late_latch", value.trim())) }
         if (render.length() > 0) {
             json.put("render", render)
         }
@@ -309,6 +329,15 @@ data class NativeConfig(
 
         /** Intent-параметр с планом сценария `video-probe` (одна строка JSON, проба 06a). */
         const val EXTRA_VIDEO_PROBE_PLAN = "video_probe_plan"
+
+        /** Intent-параметр с планом сценария `video-budget` (одна строка JSON, бюджет видеопути 11a). */
+        const val EXTRA_VIDEO_BUDGET_PLAN = "video_budget_plan"
+
+        /** Intent-параметр с переключателями A/B видеопути (одна строка JSON, секция `render.video_path_ab`). */
+        const val EXTRA_VIDEO_PATH_AB = "video_path_ab"
+
+        /** Intent-параметр позднего захвата кадра камеры (`disabled` | `before_camera_poll`). */
+        const val EXTRA_LATE_LATCH = "late_latch"
 
         /** Intent-параметр со списком работ `gpu-saturation-bench` через запятую (имена каталога). */
         const val EXTRA_SATURATION_WORKLOADS = "saturation_workloads"
@@ -434,6 +463,9 @@ data class NativeConfig(
             rawSeriesPlan = intent.getStringExtra(EXTRA_RAW_SERIES_PLAN),
             videoProbeDirectory = videoProbeDirectoryFor(intent, externalFilesDirectory),
             videoProbePlan = intent.getStringExtra(EXTRA_VIDEO_PROBE_PLAN),
+            videoBudgetPlan = intent.getStringExtra(EXTRA_VIDEO_BUDGET_PLAN),
+            videoPathAb = intent.getStringExtra(EXTRA_VIDEO_PATH_AB),
+            lateLatch = intent.getStringExtra(EXTRA_LATE_LATCH),
             dngMode = intent.getStringExtra(EXTRA_DNG_MODE),
             denoiseMode = intent.getStringExtra(EXTRA_DENOISE_MODE),
         )

@@ -7,6 +7,7 @@
 //! * переносит кадр видоискателя через [`crate::compositor::ImageCompositor`] в том же командном буфере;
 //! * передаёт `SENSOR_TIMESTAMP` (`CLOCK_BOOTTIME`) в `vkQueuePresentKHR` через `VK_GOOGLE_display_timing`.
 
+mod direct_write;
 mod plan;
 mod target;
 
@@ -20,12 +21,17 @@ use ash::vk;
 use crate::error::GpuError;
 use crate::swapchain::SwapchainError;
 
+pub use self::direct_write::{
+    DirectWriteBlocker, DirectWriteInputs, DirectWriteRequest, DirectWriteSupport, EncoderDirectImage,
+    judge_direct_write,
+};
 pub use self::plan::{
-    VideoEncoderColorMode, VideoEncoderSwapchainPlan, compose_layout_for_encoder, plan_video_encoder_swapchain,
+    VideoEncoderColorMode, VideoEncoderImageCountRequest, VideoEncoderSwapchainPlan, compose_layout_for_encoder,
+    plan_video_encoder_swapchain, plan_video_encoder_swapchain_for_direct_write, plan_video_encoder_swapchain_with,
 };
 pub use self::target::{
     AcquiredEncoderImage, VideoEncoderAcquire, VideoEncoderAttachError, VideoEncoderDetachError, VideoEncoderInfo,
-    VideoEncoderSurfaceTarget,
+    VideoEncoderSurfaceFacts, VideoEncoderSurfaceTarget,
 };
 
 /// Настройки многокадровой цели видеокодера.
@@ -35,12 +41,30 @@ pub struct VideoEncoderTargetConfig {
     pub teardown_timeout: Duration,
     /// Сколько fence'ов показа держит пул (`VK_EXT_swapchain_maintenance1`).
     pub present_fence_capacity: usize,
+    /// Сколько картинок просить у поверхности кодера (умолчание — прежнее `max(min, 5)`).
+    pub image_count_request: VideoEncoderImageCountRequest,
+    /// Просить ли у поверхности `STORAGE` для прямой записи ISP в картинки кодера (умолчание — просить, если можно).
+    pub direct_write: DirectWriteRequest,
 }
 
 impl VideoEncoderTargetConfig {
     pub const DEFAULT_TEARDOWN_TIMEOUT: Duration = Duration::from_secs(5);
     /// 8 fence'ов покрывают очередь кодера при 60 к/с с запасом.
     pub const DEFAULT_PRESENT_FENCE_CAPACITY: usize = 8;
+
+    /// Та же настройка с другим запросом числа картинок swapchain.
+    #[must_use]
+    pub fn with_image_count_request(mut self, request: VideoEncoderImageCountRequest) -> Self {
+        self.image_count_request = request;
+        self
+    }
+
+    /// Та же настройка с другим решением о прямой записи.
+    #[must_use]
+    pub fn with_direct_write(mut self, request: DirectWriteRequest) -> Self {
+        self.direct_write = request;
+        self
+    }
 }
 
 impl Default for VideoEncoderTargetConfig {
@@ -48,6 +72,8 @@ impl Default for VideoEncoderTargetConfig {
         Self {
             teardown_timeout: Self::DEFAULT_TEARDOWN_TIMEOUT,
             present_fence_capacity: Self::DEFAULT_PRESENT_FENCE_CAPACITY,
+            image_count_request: VideoEncoderImageCountRequest::DEFAULT,
+            direct_write: DirectWriteRequest::default(),
         }
     }
 }

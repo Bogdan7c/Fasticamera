@@ -26,6 +26,7 @@ use render_loop::config::{
     ViewfinderDenoiseMode, ViewfinderDenoisePolicy,
 };
 use render_loop::mailbox::{InboxDelivery, RenderInbox};
+use render_loop::path_timing::TimingCommand;
 use render_loop::thread::{AdpfCommand, PresentTargetCommand};
 use render_loop::ui_overlay::UiOverlayCommand;
 use render_loop::viewfinder::{
@@ -106,6 +107,15 @@ pub trait RenderControl: Send + Sync {
         }
     }
 
+    /// Команда постоянному измерителю видеопути (начало окна замера). Итог — номер окна в
+    /// `RenderStatus::video_path_timing`; здесь только доставка. Умолчание — «не поддержано»: фейки без измерителя
+    /// остаются как были, а сценарий замера получает честный отказ, а не молчание.
+    fn timing_command(&self, _command: TimingCommand) -> ControlDelivery {
+        ControlDelivery::RenderUnavailable {
+            reason: "измеритель видеопути не поддержан этим управлением рендером".to_owned(),
+        }
+    }
+
     /// Заявка на «какой вид сейчас на рендере» (14o): общая у сценария замера и исполнителя вида экрана. Управление
     /// рендером отдаёт ТОТ ЖЕ объект каждому, кто спросит (клоны делят состояние). Умолчание — новая свободная заявка:
     /// фейкам без вида она ни к чему, а исполнитель вида на ней просто никогда не увидит заявки.
@@ -152,6 +162,10 @@ impl RenderControl for InboxRenderControl {
         ControlDelivery::of_inbox(self.inbox.video_probe_command(command))
     }
 
+    fn timing_command(&self, command: TimingCommand) -> ControlDelivery {
+        ControlDelivery::of_inbox(self.inbox.timing_command(command))
+    }
+
     fn look_claim(&self) -> LookRenderClaim {
         self.look_claim.clone()
     }
@@ -183,6 +197,12 @@ impl RenderControl for UnavailableRenderControl {
     }
 
     fn video_probe(&self, _command: VideoProbeCommand) -> ControlDelivery {
+        ControlDelivery::RenderUnavailable {
+            reason: self.reason.clone(),
+        }
+    }
+
+    fn timing_command(&self, _command: TimingCommand) -> ControlDelivery {
         ControlDelivery::RenderUnavailable {
             reason: self.reason.clone(),
         }

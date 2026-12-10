@@ -222,6 +222,7 @@ impl DisplayBackend for FakeBackend {
             camera: None,
             viewfinder: self.probe.viewfinder.lock().expect("видоискатель").clone(),
             still: None,
+            video_path_timing: Default::default(),
         }
     }
 

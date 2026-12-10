@@ -8,7 +8,7 @@ use super::super::raw_stream_report::DegradedNote;
 use super::super::stream_report::ConfiguredEntry;
 use super::super::viewfinder_session::SessionSummary;
 use crate::logging::record::LOGCAT_MAX_TEXT_BYTES;
-use crate::result_line::{RESULT_LINE_PREFIX, format_result_line};
+use crate::result_line::{RESULT_LINE_PREFIX, format_result_lines};
 use crate::scenario::{ScenarioOutcome, ScenarioReport};
 
 /// Длинная причина с кириллицей (худший случай свободного текста): ~2,5 КБ.
@@ -54,14 +54,18 @@ pub fn assert_failure_line_fits(scenario: &str, outcome: ScenarioOutcome) -> Val
         scenario: scenario.to_owned(),
         outcome,
     };
-    let (line, json) = format_result_line(&report);
+    let lines = format_result_lines(&report);
+    let line = lines
+        .single_line()
+        .unwrap_or_else(|| panic!("{scenario}: отчёт ушёл частями, а бюджет сводки — одна строка"));
+    let json = lines.json();
     assert!(
         line.len() <= LOGCAT_MAX_TEXT_BYTES,
         "{scenario}: строка {} байт",
         line.len()
     );
     assert!(line.starts_with(RESULT_LINE_PREFIX));
-    let parsed: Value = serde_json::from_str(&json).expect("JSON строки результата");
+    let parsed: Value = serde_json::from_str(json).expect("JSON строки результата");
     assert_eq!(parsed["status"], "failed", "{scenario}: {parsed}");
     assert!(
         parsed.get("report").is_some_and(Value::is_object),

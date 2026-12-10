@@ -34,11 +34,11 @@ const HOLD_AFTER_STILL: Duration = Duration::from_millis(1000);
 /// Сколько пишем обычный короткий ролик.
 const SHORT_CLIP_HOLD: Duration = Duration::from_millis(1200);
 /// Сколько пишем на фронталке, чтобы счётчик удвоенных кадров успел вырасти.
-const FRONT_HOLD: Duration = Duration::from_millis(1500);
+pub const FRONT_HOLD: Duration = Duration::from_millis(1500);
 /// Целевой зум шага записи: кнопка ленты `2×` (цифровой кроп основной камеры, объектив не меняется).
-const ZOOM_TARGET_RATIO: f32 = 2.0;
+pub const ZOOM_TARGET_RATIO: f32 = 2.0;
 /// Потолок частоты файла `Dual-Cam` (решение: `24/30 fps` при любом разрешении).
-const DUAL_CAM_MAX_FPS: u32 = 30;
+pub const DUAL_CAM_MAX_FPS: u32 = 30;
 /// Куда тащим карточку PiP: сдвиг центра как доля поверхности (влево и вниз).
 const PIP_DRAG_DELTA: (f64, f64) = (-0.45, 0.40);
 /// Сколько промежуточных точек у перетаскивания.

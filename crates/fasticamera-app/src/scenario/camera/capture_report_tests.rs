@@ -5,7 +5,7 @@ use super::super::capture_render_still::StillDiagnosticsDelta;
 use super::super::capture_test_support::healthy_report;
 use super::*;
 use crate::logging::record::LOGCAT_MAX_TEXT_BYTES;
-use crate::result_line::format_result_line;
+use crate::result_line::format_result_lines;
 use crate::scenario::ScenarioReport;
 
 #[test]
@@ -135,10 +135,12 @@ fn the_press_to_thumbnail_time_is_in_the_summary_only_for_shots_that_have_it() {
 fn a_healthy_summary_with_frame_numbers_still_fits_the_logcat_record() {
     use super::super::result_budget::judge_within_budget;
     let verdict = judge_within_budget(healthy_report().summary(), Vec::new());
-    let (line, _) = format_result_line(&ScenarioReport {
+    let lines = format_result_lines(&ScenarioReport {
         scenario: "capture".to_owned(),
         outcome: verdict.outcome,
     });
+    // Бюджет сводки: здоровый отчёт по-прежнему идёт одной строкой, а не частями.
+    let line = lines.single_line().expect("здоровая сводка — одна строка");
     assert!(line.len() <= LOGCAT_MAX_TEXT_BYTES, "строка {} байт", line.len());
 }
 
@@ -173,12 +175,13 @@ fn the_worst_case_result_line_with_thirteen_long_uris_fits_the_logcat_record() {
 
     let verdict = judge_within_budget(report.summary(), violations);
 
-    let (line, json_text) = format_result_line(&ScenarioReport {
+    let lines = format_result_lines(&ScenarioReport {
         scenario: "capture".to_owned(),
         outcome: verdict.outcome,
     });
+    let line = lines.single_line().expect("худший случай — по-прежнему одна строка");
 
-    let json: serde_json::Value = serde_json::from_str(&json_text).expect("строка результата — JSON");
+    let json: serde_json::Value = serde_json::from_str(lines.json()).expect("строка результата — JSON");
 
     assert!(line.len() <= LOGCAT_MAX_TEXT_BYTES, "строка {} байт", line.len());
     assert_eq!(

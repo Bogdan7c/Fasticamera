@@ -65,13 +65,14 @@ mod scope_labels_publisher;
 mod scope_pass;
 #[cfg(test)]
 mod screen_tests;
+pub(in crate::vulkan_backend::camera) mod step_gpu_timer;
 mod ui_pass;
 pub(in crate::vulkan_backend::camera) mod video_chain;
 mod video_step;
 pub(in crate::vulkan_backend::camera) mod viewfinder_denoise;
 pub(in crate::vulkan_backend::camera) mod viewfinder_denoise_policy;
 
-pub use frame_target::{FrameTarget, IspTarget};
+pub use frame_target::{EncoderWrite, FrameTarget, IspTarget};
 pub use held::ShowFrameAs;
 pub(in crate::vulkan_backend::camera) use held::mirror_of;
 pub(in crate::vulkan_backend::camera) use pip_pass::StagedDisplayPip;
@@ -189,6 +190,8 @@ pub struct SlotCollection {
     pub compositor: Result<(), GpuError>,
     /// Освобождение слота рендера UI (без рендера — `Ok`).
     pub ui: Result<(), ui_render_vulkan::UiRenderError>,
+    /// GPU-время стадий шага видео (только слот шага, чей сабмит закончился и дошёл до конца видеоцепочки).
+    pub step_gpu: Option<crate::path_timing::StepGpuSample>,
 }
 
 /// Объекты GPU показа камеры (см. модуль).
@@ -206,6 +209,8 @@ pub struct CameraPipelines {
     /// Поворот показа: что реально ушло в компоновщик и какие показы шли без него.
     display_roll: display_roll::DisplayRollStats,
     frame_timestamps: GpuTimestamps,
+    /// Метки GPU стадий шага видео (свой пул, чтобы не мешать меткам кадра экрана).
+    step_gpu_timer: step_gpu_timer::StepGpuTimer,
     /// Рендер UI поверх видоискателя: создаётся лениво при первом кадре с установленным источником.
     ui: UiPass,
     /// Цветовые приборы (14h): объекты GPU создаются по запросу экрана МЕЖДУ кадрами и уходят вместе с ним.
@@ -256,6 +261,7 @@ impl CameraPipelines {
             pip_composed_in_last_frame: false,
             display_roll: display_roll::DisplayRollStats::default(),
             frame_timestamps: GpuTimestamps::new(context, frames_in_flight, &FRAME_POINTS)?,
+            step_gpu_timer: step_gpu_timer::StepGpuTimer::new(context, frames_in_flight)?,
             ui: UiPass::new(context, target, ui_config),
             scopes: ScopePass::new(context, frames_in_flight, scopes_config),
             view: held::ViewState::default(),
@@ -271,8 +277,10 @@ impl CameraPipelines {
         frame_slots: usize,
         spec: video_chain::VideoChainSpec,
         color_mode: crate::viewfinder::VideoProbeColorMode,
+        encoder_write: crate::config::EncoderWritePolicy,
     ) -> Result<(), ViewfinderError> {
-        self.video_chain.activate(&self.context, frame_slots, spec)?;
+        self.video_chain
+            .activate(&self.context, frame_slots, spec, encoder_write)?;
         self.mosaic_path.set_denoise_context(spec.denoise_context());
         self.screen_view.active_video_color = Some(color_mode);
         Ok(())
@@ -440,7 +448,32 @@ impl CameraPipelines {
             // видоискателя после смены размера): fence слота пройден.
             compositor,
             ui: self.ui.release_slot_after_fence(slot),
+            step_gpu: self.step_gpu_timer.collect(slot),
         }
+    }
+
+    /// Начало записи шага видео: метки GPU стадий шага (см. `step_gpu_timer`).
+    pub(in crate::vulkan_backend::camera) fn begin_step_gpu_timing(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        slot: usize,
+    ) {
+        self.step_gpu_timer.begin(command_buffer, slot);
+    }
+
+    /// Метка стадии шага (вне шага — ничего).
+    pub(in crate::vulkan_backend::camera) fn mark_step_gpu_stage(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        slot: usize,
+        stage: step_gpu_timer::StepGpuStage,
+    ) {
+        self.step_gpu_timer.mark(command_buffer, slot, stage);
+    }
+
+    /// Запись шага закончена: метки больше не пишутся.
+    pub(in crate::vulkan_backend::camera) fn end_step_gpu_timing(&mut self) {
+        self.step_gpu_timer.end();
     }
 
     /// Записанный кадр слота `slot` НЕ отправлен (сбой сабмита после успешной записи): части, которые помнят

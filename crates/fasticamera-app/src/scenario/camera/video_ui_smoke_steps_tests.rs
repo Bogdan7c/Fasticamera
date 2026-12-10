@@ -1,128 +1,14 @@
 //! Тесты вердиктов шагов сценария `video`: для каждого вердикта — сходящееся и расходящееся наблюдение.
 
-use std::sync::Arc;
-use std::time::Instant;
-
 use camera_contract::ids::LensFacing;
-use camera_contract::zoom::ZoomCatalog;
-use camera_screen::CameraPresence;
-use render_loop::viewfinder::{VideoPathPhase, VideoProbeColorMode, VideoProbeTargetExtent, VideoViewAssistMode};
-use settings_contract::VideoSettings;
-use shell_contract::clock::MonotonicNanos;
+use render_loop::viewfinder::VideoProbeTargetExtent;
 use shell_contract::touch::TouchPhase;
-use video_contract::{PipGeometry, VideoColorProfile, VideoFps, VideoResolution};
+use video_contract::{VideoFps, VideoResolution};
 
-use super::super::video_ui_smoke_obs::{ProbeObs, ScreenSlice, TickObs};
-use super::super::video_ui_smoke_view::{PillView, PipView, VideoUiView};
-use super::super::zoom_test_support::quiet_standby;
-use super::super::zoom_views::EngineView;
+use super::super::video_ui_smoke_obs::{ProbeObs, TickObs};
+use super::super::video_ui_smoke_test_support::*;
 use super::*;
-use crate::camera_screen_source::{ModeKind, PanelKind, Presence, ScreenStateSnapshot, ShutterPlacement, ZoomView};
-use crate::camera_screen_video::VideoIntentCounters;
-
-fn snapshot(activity: ShutterActivity, recorder_recording: bool) -> ScreenStateSnapshot {
-    ScreenStateSnapshot {
-        panel: PanelKind::Closed,
-        lock_plaque: Presence::Hidden,
-        focus_indicator: Presence::Hidden,
-        exposure_steps: 0,
-        mode: ModeKind::Video,
-        shutter_placement: ShutterPlacement::Visible,
-        shutter_activity: activity,
-        zoom: ZoomView {
-            ratio_milli: 1_000,
-            facing: LensFacing::Back,
-            wheel_open: false,
-            gliding: false,
-        },
-        safe_area: shell_contract::safe_area::SafeAreaInsets::NONE,
-        white: crate::camera_screen_white_view::WhiteView::starting(),
-        settings_open: false,
-        settings_in_video: false,
-        video_recorder_recording: recorder_recording,
-        video_storage_unavailable: false,
-        video_problem_raised: false,
-    }
-}
-
-fn ui_4k60_sdr() -> VideoUiView {
-    VideoUiView {
-        pill: PillView {
-            format_label: "4K · 60".to_owned(),
-            effective_resolution: VideoResolution::Uhd4K,
-            effective_fps: VideoFps::Fps60,
-            fps_clamped_from: None,
-            color_tag: None,
-            view_assist_active: false,
-        },
-        pip: PipView {
-            enabled: false,
-            geometry: PipGeometry::default(),
-            center_surface_fraction: None,
-        },
-        live: VideoSettings {
-            resolution: VideoResolution::Uhd4K,
-            fps: VideoFps::Fps60,
-            color: VideoColorProfile::Sdr8Rec709,
-            ..VideoSettings::default()
-        },
-        page: None,
-    }
-}
-
-fn probe(phase: VideoPathPhase, builds: u64) -> ProbeObs {
-    ProbeObs {
-        phase,
-        path_builds: builds,
-        front_doubled_frames: 0,
-        color_mode: Some(VideoProbeColorMode::Sdr8),
-        extent: Some(VideoProbeTargetExtent {
-            width: 3840,
-            height: 2160,
-        }),
-        view_assist: VideoViewAssistMode::FlatLog,
-        encoder_attached: phase == VideoPathPhase::Recording,
-        paused: false,
-        frames_composed: 0,
-        capture_still: None,
-    }
-}
-
-fn obs(activity: ShutterActivity, recording: bool, probe: ProbeObs, sessions: u64, accepted: u64) -> TickObs {
-    let catalog = Arc::new(ZoomCatalog::default());
-    TickObs {
-        screen: ScreenSlice {
-            state: snapshot(activity, recording),
-            presence: CameraPresence::Live,
-            video: VideoIntentCounters {
-                accepted,
-                ..VideoIntentCounters::default()
-            },
-        },
-        ui: Some(ui_4k60_sdr()),
-        engine: EngineView {
-            streaming: true,
-            active: None,
-            catalog: Arc::clone(&catalog),
-            measured_fps: Some(60.0),
-            standby: quiet_standby(catalog),
-        },
-        sessions_configured: sessions,
-        stream_fps: Some(60),
-        engine_facing: Some(LensFacing::Back),
-        probe: Some(probe),
-        clip_uris: Vec::new(),
-        still_uris: Vec::new(),
-        shows_live: true,
-        surface: None,
-        now: Instant::now(),
-        ts: MonotonicNanos::from_nanos(1),
-    }
-}
-
-fn armed_obs() -> TickObs {
-    obs(ShutterActivity::Idle, false, probe(VideoPathPhase::Armed, 5), 3, 0)
-}
+use crate::camera_screen_source::{ModeKind, PanelKind};
 
 #[test]
 fn armed_spec_matches_the_plan_and_each_mismatch_is_named() {

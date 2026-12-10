@@ -18,7 +18,10 @@ use gpu_vulkan::storage_image::{SampledImageView, StorageFormatPolicy};
 use isp_model::params::IspParams;
 use isp_vulkan::normalized_plane::{CleanedCellImage, CleanedMosaicStorage};
 use isp_vulkan::quality::StreamGeneration;
-use isp_vulkan::video::{VideoFastIsp, VideoFastIspConfig, VideoRecordWindow, VideoTailColorMode, VideoTimingCollect};
+use isp_vulkan::video::{
+    VideoEncoderWriteSupport, VideoFastIsp, VideoFastIspConfig, VideoRecordWindow, VideoTailColorMode,
+    VideoTimingCollect,
+};
 use isp_vulkan::viewfinder::{
     FrontPassAwbMode, FrontPassOutputStorage, PreviewGridPlan, PreviewResolutionPolicy, ViewfinderError,
     ViewfinderFrontFrame, ViewfinderFrontPass, ViewfinderFrontPassConfig, ViewfinderIspConfig,
@@ -97,6 +100,8 @@ impl SecondaryIspChain {
                 format_policy: SECONDARY_FORMAT_POLICY,
                 lens_shading_limits: isp_config.lens_shading_map,
                 look_lut_limits: isp_config.look_lut,
+                // Вторая камера пишет только в собственную картинку: прямая запись в кодер ей не нужна.
+                encoder_write: VideoEncoderWriteSupport::PreviewOnly,
             },
         )
         .map_err(|error| ViewfinderError::InvalidConfig {

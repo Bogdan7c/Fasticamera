@@ -8,6 +8,7 @@
 use ash::vk;
 use gpu_vulkan::swapchain::{DisplayColorSpace, DisplayFrame};
 use gpu_vulkan::test_pattern::{PatternTarget, SurfaceTransform};
+use gpu_vulkan::video_encoder_target::EncoderDirectImage;
 
 /// Цель одного кадра: куда и с каким поворотом дисплея записывать команды.
 #[derive(Debug, Clone, Copy)]
@@ -26,6 +27,16 @@ pub struct FrameTarget {
     pub ring_slot: usize,
 }
 
+/// Пишет ли проход ISP кадр прямо в картинку кодера (блок P2 сессии video 11a).
+#[derive(Debug, Clone, Copy, Default)]
+pub enum EncoderWrite {
+    /// Только выход цепочки: в кодер кадр попадает отдельным проходом переноса (или не попадает вовсе).
+    #[default]
+    NotRequested,
+    /// Хвост видео-ISP пишет готовый кадр ещё и в эту картинку кодера (владелец картинки — сессия кодера).
+    Direct(EncoderDirectImage),
+}
+
 /// Цель только прохода ISP (без картинки экрана): командный буфер, слот и пространство цвета дисплея.
 ///
 /// Нужна шагу видео (D1): кадр камеры обрабатывается своим сабмитом без swapchain, а на экран выход цепочки
@@ -38,6 +49,8 @@ pub struct IspTarget {
     pub display_color_space: DisplayColorSpace,
     /// Слот ресурсов проходов.
     pub ring_slot: usize,
+    /// Прямая запись кадра в картинку кодера (только шаги видео с видеоцепочкой; иначе `NotRequested`).
+    pub encoder_write: EncoderWrite,
 }
 
 impl FrameTarget {
@@ -47,6 +60,7 @@ impl FrameTarget {
             command_buffer: self.command_buffer,
             display_color_space: self.display_color_space,
             ring_slot: self.ring_slot,
+            encoder_write: EncoderWrite::NotRequested,
         }
     }
 

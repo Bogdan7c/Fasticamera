@@ -10,6 +10,7 @@ use std::io;
 use std::mem;
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use camera_contract::frame_passport::RawFramePassport;
 use shell_contract::hardware_buffer::BorrowedHardwareBuffer;
@@ -30,6 +31,8 @@ pub(crate) struct SharedFrame {
     camera_loss_before: CameraLossBeforeFrame,
     /// Пул reader-а, из которого пришёл буфер (эпоха и `maxImages`): потребителю нужен размер пула, а не формула плана.
     reader_pool: ReaderPool,
+    /// Когда кадр пришёл от камеры в хаб (`Instant`; ДО ожидания пары с результатом захвата).
+    arrived_at: Instant,
     state: Mutex<ShareState>,
     accounting: Arc<StreamAccounting>,
 }
@@ -59,6 +62,7 @@ impl SharedFrame {
         acquire_fence: GpuWaitFence,
         camera_loss_before: CameraLossBeforeFrame,
         reader_pool: ReaderPool,
+        arrived_at: Instant,
         accounting: Arc<StreamAccounting>,
     ) -> RawFrameLease {
         let buffer = producer.hardware_buffer().as_ptr();
@@ -69,6 +73,7 @@ impl SharedFrame {
             acquire_fence,
             camera_loss_before,
             reader_pool,
+            arrived_at,
             state: Mutex::new(ShareState {
                 holders: 1,
                 release: ReleaseFences::default(),
@@ -117,6 +122,15 @@ impl RawFrameLease {
 
     pub fn passport(&self) -> &RawFramePassport {
         &self.frame.passport
+    }
+
+    /// Когда кадр пришёл от камеры в хаб потока (`Instant`, те же часы, что у рендера). Момент берётся ДО ожидания
+    /// пары с результатом захвата, поэтому «возраст в очереди» честно включает это ожидание. Метка сенсора
+    /// (`BOOTTIME`, начало экспозиции) для такого замера не годится: она на другой шкале и включает экспозицию и
+    /// считывание, на которые рендер повлиять не может. Кадр, прошедший look-ahead стабилизатора, к своему шагу
+    /// заведомо старше на глубину окна: это не задержка очереди.
+    pub fn arrived_at(&self) -> Instant {
+        self.frame.arrived_at
     }
 
     /// Потеряла ли камера кадры прямо перед этим кадром (дыра в метках сенсора показываемой эпохи).

@@ -17,7 +17,7 @@ use shell_contract::surface::SurfaceSize;
 use super::SwapchainError;
 use super::config::DisplayTargetConfig;
 use super::display_timing::PastPresentation;
-use super::frame::{AcquireOutcome, DisplayFrame, PresentOutcome, PresentRequest};
+use super::frame::{AcquireOutcome, AcquireWaitSplit, DisplayFrame, PresentCpuSplit, PresentOutcome, PresentRequest};
 use super::present_sync::{PresentSync, SyncedPresent};
 use super::state::TargetState;
 use super::surface::PresentationSurface;
@@ -155,6 +155,18 @@ impl DisplayTarget {
     /// Выдаёт следующий кадр на рисование. Не блокируется дольше `acquire_timeout`.
     pub fn acquire_frame(&mut self) -> Result<AcquireOutcome, SwapchainError> {
         self.state_mut()?.acquire_frame()
+    }
+
+    /// Из чего состояло CPU последнего `present` (сабмит кадра и `vkQueuePresentKHR`). `None` — после последнего
+    /// `acquire_frame` сабмит не пробовался (кадр пропущен или оборван до `present`) либо цели нет. Только чтение.
+    pub fn last_present_cpu(&self) -> Option<PresentCpuSplit> {
+        self.state().ok().and_then(TargetState::last_present_cpu)
+    }
+
+    /// Из чего состояло ожидание последнего `acquire_frame` (fence слота кольца и `vkAcquireNextImageKHR`).
+    /// Без подключённой цели — нули. Только чтение: ничего не ждёт и не меняет состояние цели.
+    pub fn last_acquire_wait(&self) -> AcquireWaitSplit {
+        self.state().map(TargetState::last_acquire_wait).unwrap_or_default()
     }
 
     /// Показывает кадр.
