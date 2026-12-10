@@ -68,6 +68,7 @@ class VideoMediaCodecBridge(
         audioSampleRate: Int,
         audioChannels: Int,
         audioBitrateBps: Int,
+        operatingRateFps: Int,
     ): MovVideoEncoderSession = MovVideoEncoderSession.open(
         context = context,
         safStorage = safStorage,
@@ -91,6 +92,7 @@ class VideoMediaCodecBridge(
         audioSampleRate = audioSampleRate,
         audioChannels = audioChannels,
         audioBitrateBps = audioBitrateBps,
+        operatingRateFps = operatingRateFps,
     )
 
     fun open(
@@ -116,6 +118,7 @@ class VideoMediaCodecBridge(
         audioChannels: Int,
         audioBitrateBps: Int,
         initialMuteMs: Int,
+        operatingRateFps: Int,
     ): ProductVideoSession {
         val availableBytes = availableSpaceBytes(targetMode, filePath, safTreeUri, safRemovableUsb)
         if (availableBytes < MIN_FREE_SPACE_BYTES) {
@@ -149,6 +152,7 @@ class VideoMediaCodecBridge(
                 useHevc,
                 colorModeCode,
                 hdrPeakNits,
+                operatingRateFps,
             )
             vCodec.configure(vFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             val inputSurface = vCodec.createInputSurface()
@@ -277,13 +281,15 @@ class VideoMediaCodecBridge(
         useHevc: Boolean,
         colorModeCode: Int,
         hdrPeakNits: Int,
+        operatingRateFps: Int,
     ): MediaFormat {
         val mime = if (useHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
         return MediaFormat.createVideoFormat(mime, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            setInteger(MediaFormat.KEY_OPERATING_RATE, fps)
+            // Рабочая частота — отдельное число от частоты файла: запас задаёт запуск (по умолчанию равна `fps`).
+            setInteger(MediaFormat.KEY_OPERATING_RATE, operatingRateFps)
             setInteger(MediaFormat.KEY_PRIORITY, 0)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, iFrameIntervalS)
             VideoHdrMetadata.applyVideoColorFormat(this, useHevc, colorModeCode, hdrPeakNits)

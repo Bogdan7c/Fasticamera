@@ -5,7 +5,7 @@
 //! команд, хаптики, датчиков, тепла и диагностики. Бизнес-логики здесь нет.
 //!
 //! Раскладка:
-//! * нейтральная часть (собирается и тестируется на ПК): [`config`], [`touch_decode`], [`key_decode`] (клавиши громкости), [`system_gesture_decode`] (зоны системных жестов),
+//! * нейтральная часть (собирается и тестируется на ПК): [`config`], [`encoder_operating_rate`] (рабочая частота видеокодера), [`touch_decode`], [`key_decode`] (клавиши громкости), [`system_gesture_decode`] (зоны системных жестов),
 //!   [`haptic_plan`], [`permission_answer`], [`orientation_classifier`], [`gravity_source`] (гравитация для блика: путь и фильтр), [`surface_registry`],
 //!   [`accounting`], [`thermal_codes`], [`command_codes`], [`vsync_timeline`],
 //!   [`battery_snapshot`] (разбор снимка батареи от Kotlin), [`power_pacing`] (сетка опроса),
@@ -23,6 +23,7 @@ pub mod battery_snapshot;
 pub mod command_codes;
 pub mod config;
 pub mod detached_worker;
+pub mod encoder_operating_rate;
 pub mod gravity_source;
 pub mod haptic_plan;
 pub mod key_decode;

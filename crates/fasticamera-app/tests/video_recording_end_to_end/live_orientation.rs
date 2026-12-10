@@ -19,8 +19,8 @@ use video_contract::{StabilizationMode, VideoFps};
 use video_stabilization::VideoOrientationHint;
 
 use super::preview_arming::{
-    arms, disarms, enter_video_and_wait_armed, let_service_settle, record_and_wait, stand_with_settle,
-    stop_and_wait_saved,
+    arms, disarms, enter_video_and_wait_armed, enter_video_and_wait_armed_at, let_service_settle, record_and_wait,
+    stand_with_settle, stop_and_wait_saved,
 };
 use super::render_status_fakes::viewfinder_with_probe;
 use super::screen_stand::ScreenStand;
@@ -365,12 +365,25 @@ fn missing_reference() -> VideoHorizonFacts {
     }
 }
 
-fn enter_video_horizon(stand: &mut ScreenStand) {
+/// Формат стенда — 4K30. `Horizon` в 4K доступен только до 30 к/с (решение владельца 10.12.2026), а у стенда по
+/// умолчанию 4K60: без этого владелец настроек отвергнет `Horizon`.
+fn use_4k30(stand: &ScreenStand) {
+    stand
+        .store
+        .apply(SettingChange::VideoQuick(VideoQuickChoice::Fps(VideoFps::Fps30)));
+}
+
+fn choose_horizon(stand: &ScreenStand) {
     stand
         .store
         .apply(SettingChange::VideoQuick(VideoQuickChoice::Stabilization(
             StabilizationMode::Horizon,
         )));
+}
+
+fn enter_video_horizon(stand: &mut ScreenStand) {
+    use_4k30(stand);
+    choose_horizon(stand);
     stand.send_action(ScreenAction::ModeSelected(CaptureMode::Video));
     stand.pump_until("превью видео взведено со стабилизацией Horizon", |s| arms(s) == 1);
 }
@@ -445,8 +458,9 @@ fn the_indicator_follows_what_the_render_published_through_the_screen_debounce()
 #[test]
 fn facts_do_not_reach_the_screen_outside_video_horizon() {
     let mut stand = stand_with_settle();
+    use_4k30(&stand);
     // VIDEO со стабилизацией `Standard`: путь взведён, рендер публикует факты, но индикатор уровня экрану не нужен.
-    enter_video_and_wait_armed(&mut stand);
+    enter_video_and_wait_armed_at(&mut stand, VideoFps::Fps30);
     publish_horizon(&stand, Some(at_limit(9.0)));
     frames_for(&mut stand, 40);
     assert_eq!(
@@ -457,11 +471,7 @@ fn facts_do_not_reach_the_screen_outside_video_horizon() {
     assert_eq!(indicator_status(&stand), None);
 
     // Положительный маркер: переключив стабилизацию на Horizon (перевзвод), экран получает ровно те же факты.
-    stand
-        .store
-        .apply(SettingChange::VideoQuick(VideoQuickChoice::Stabilization(
-            StabilizationMode::Horizon,
-        )));
+    choose_horizon(&stand);
     stand.pump_until("перевзвод под Horizon", |s| arms(s) == 2);
     frames_for(&mut stand, 80);
     assert_eq!(stand.horizon_counters().facts_sent, 1);

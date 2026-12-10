@@ -165,6 +165,18 @@ fn the_observed_suppression_and_late_latch_are_reported_from_the_render_status()
 }
 
 #[test]
+fn the_encoder_operating_rate_of_the_launch_is_reported_as_a_percent_of_the_file_rate() {
+    let mut raised_input = input_for(VideoBudgetPlan::default(), clean_measurement());
+    raised_input.encoder_operating_rate = EncoderOperatingRate::from_percent(150).expect("150% допустимо");
+    let raised = serde_json::to_value(build_report(raised_input)).expect("json");
+    assert_eq!(raised["applied"]["encoder_operating_rate_percent"], 150);
+
+    // Без параметра запуска пишется сотня: прогон A/B сверяют по числу, а не по его отсутствию.
+    let default = report_of(clean_measurement());
+    assert_eq!(default["applied"]["encoder_operating_rate_percent"], 100);
+}
+
+#[test]
 fn the_worst_case_report_with_every_field_and_long_texts_fits_the_parted_result_limit() {
     let mut input = input_for(
         VideoBudgetPlan {

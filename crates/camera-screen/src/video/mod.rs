@@ -17,6 +17,7 @@ pub use contract::{
 };
 pub use display::{
     color_badge_label, format_recording_timer, format_remaining_time, fps_label, resolution_short_label,
+    stabilization_unavailable_caption,
 };
 pub use facts::{CheckedStorage, StorageBadge, VideoFacts, VideoStartReadiness, VideoTopSummary, summarize_video_bar};
 pub use layout::{RIGHT_STATUS_BADGE_SLOTS, VideoUiLayout, VideoUiLayoutError};

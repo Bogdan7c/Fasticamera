@@ -45,6 +45,7 @@ use super::manual_exposure_card::ManualExposureCardWidget;
 use super::manual_exposure_card_site::ManualExposureCardSite;
 use super::side_button::{IconTurn, SideButton, SideButtonLook};
 use super::text_runs::{TextRuns, displayable_text};
+use super::tool_card_availability::{has_state_dependent_availability, with_availability};
 use super::tool_card_content::{
     card_value, current_option, has_option_row, open_card_tool, option_entries, tool_title,
 };
@@ -431,8 +432,19 @@ impl ToolCardWidget {
                 self.options.unbind(kit)?;
             }
         } else if !self.options.is_bound_to(tool) || !self.options.is_touchable() {
-            let entries = option_entries(&ctx.state.settings_view().timer_config(), tool);
+            let entries = with_availability(
+                ctx.state,
+                option_entries(&ctx.state.settings_view().timer_config(), tool),
+            );
             self.options.bind(kit, ctx, ctx.geometry.card(), tool, entries)?;
+        } else if has_state_dependent_availability(tool) {
+            // Снимок настроек мог прийти под открытой карточкой (формат сменился): доступность вариантов следует за
+            // состоянием, а не за моментом открытия.
+            let fresh = with_availability(
+                ctx.state,
+                option_entries(&ctx.state.settings_view().timer_config(), tool),
+            );
+            self.options.refresh_availability(kit, &fresh)?;
         }
         Ok(())
     }
@@ -549,6 +561,15 @@ impl ToolCardWidget {
             Layer::Content,
             centered_text(value, at(value_at.x, value_at.y), colors.text_primary, opacity),
         );
+        // Под рядом вариантов — почему один из них неактивен (например, Horizon в 4K на 60 к/с).
+        if let Some(caption) = self.options.unavailable_caption() {
+            let caption_at = ctx.geometry.card_caption_center();
+            let run = texts.run(ctx, caption, TextRoleKind::Caption)?;
+            layers.push(
+                Layer::Content,
+                centered_text(run, at(caption_at.x, caption_at.y), colors.text_muted, opacity),
+            );
+        }
         Ok(())
     }
 

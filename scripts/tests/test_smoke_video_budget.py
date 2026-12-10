@@ -516,6 +516,15 @@ class RowTests(unittest.TestCase):
         self.assertEqual(row["cpu_gpu_ms"]["display_queue_present_p95"], 0.4)
         self.assertEqual(row["applied"]["switches"], {"display_present": "after_gpu_done", "gpu_wake": "event"})
 
+    def test_the_row_shows_the_encoder_operating_rate_the_run_was_made_with(self) -> None:
+        raised = self.analysed(budget_result(), even_stamps(60, 3))
+        raised["report"]["applied"]["encoder_operating_rate_percent"] = 150
+        default = self.analysed(budget_result(), even_stamps(60, 3))
+        default["report"]["applied"]["encoder_operating_rate_percent"] = 100
+
+        self.assertEqual(budget.build_row(raised)["applied"]["encoder_operating_rate_percent"], 150)
+        self.assertEqual(budget.build_row(default)["applied"]["encoder_operating_rate_percent"], 100)
+
     def test_the_formatted_line_is_one_line_with_the_prefix_and_parsable_json(self) -> None:
         result = self.analysed(budget_result(), even_stamps(60, 2))
 

@@ -51,6 +51,7 @@ pub(crate) mod side_button;
 pub(crate) mod text_runs;
 pub(crate) mod thumbnail;
 pub(crate) mod tool_card;
+pub(crate) mod tool_card_availability;
 pub(crate) mod tool_card_content;
 pub(crate) mod tool_card_options;
 pub(crate) mod tool_card_styles;

@@ -25,6 +25,7 @@ use super::intent::{ButtonId, ScreenGesture};
 use super::kit::SceneKit;
 use super::layers::{DrawLayers, Layer, VisualIndex};
 use super::text_runs::TextRuns;
+use super::tool_card_availability::{OptionAvailability, caption_for};
 use super::tool_card_content::{OptionEntry, OptionFace};
 use super::{Ctx, Outputs};
 use crate::action::ScreenAction;
@@ -96,12 +97,38 @@ impl OptionRow {
                 kit.move_node(slot.button.node(), rect, card_rect)?;
                 slot.button.set_frame(rect)?;
             }
-            kit.set_interactive(slot.button.node(), occupied)?;
+            let selectable = entries
+                .get(index)
+                .is_some_and(|entry| entry.availability.is_selectable());
+            kit.set_interactive(slot.button.node(), occupied && selectable)?;
         }
         self.bound_tool = Some(tool);
         self.entries = entries;
         self.touchable = true;
         Ok(())
+    }
+
+    /// Обновляет доступность вариантов по свежему состоянию (`fresh` — те же варианты в том же порядке, что при
+    /// [`Self::bind`]). Менялись только доступность и, значит, касания: слоты остаются на местах. После
+    /// [`Self::stop_touches`] касания не возвращаются.
+    pub(crate) fn refresh_availability(
+        &mut self,
+        kit: &mut SceneKit,
+        fresh: &[OptionEntry],
+    ) -> Result<(), WidgetError> {
+        for ((slot, entry), fresh_entry) in self.slots.iter().zip(self.entries.iter_mut()).zip(fresh) {
+            if entry.availability == fresh_entry.availability {
+                continue;
+            }
+            entry.availability = fresh_entry.availability;
+            kit.set_interactive(slot.button.node(), self.touchable && entry.availability.is_selectable())?;
+        }
+        Ok(())
+    }
+
+    /// Подпись «почему вариант неактивен» под рядом; `None` — все варианты доступны.
+    pub(crate) fn unavailable_caption(&self) -> Option<&'static str> {
+        caption_for(&self.entries)
     }
 
     /// Ряд сейчас привязан к вариантам именно этого инструмента.
@@ -161,6 +188,7 @@ impl OptionRow {
             .ok_or_else(|| WidgetError::Inconsistent(format!("слота варианта {index} нет")))?;
         if slot.button.handle(event.state, event.data, event.time)? == ButtonEvent::Activated
             && let Some(entry) = self.entries.get(index)
+            && entry.availability.is_selectable()
         {
             out.actions.push(ScreenAction::SubmenuOptionSelected(entry.option));
         }
@@ -186,7 +214,12 @@ impl OptionRow {
             else {
                 continue;
             };
-            let opacity = Opacity::new((button.opacity * alpha).clamp(0.0, 1.0))
+            // Неактивный вариант приглушён так же, как недоступные таблетки калибровки.
+            let dimming = match entry.availability {
+                OptionAvailability::Selectable => 1.0,
+                OptionAvailability::Unavailable(_) => ctx.config.calibration.widgets.disabled_row_opacity,
+            };
+            let opacity = Opacity::new((button.opacity * alpha * dimming).clamp(0.0, 1.0))
                 .map_err(|_| WidgetError::Inconsistent("прозрачность варианта вне 0..1".to_owned()))?;
             let color = if selected == Some(entry.option) {
                 colors.focus_yellow

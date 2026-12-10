@@ -16,6 +16,8 @@
 //! 2. Качество активного звукового формата совпадает с запомненным качеством этого формата
 //!    (`VideoSettings::audio_quality`); качество другого формата при переключении не теряется.
 //! 3. Фонарик видео — только живое состояние: при запуске всегда `Off` (по аналогии с решением 348).
+//! 4. Режим стабилизации совместим с форматом (`разрешение × частота`) своего набора — живого и умолчаний
+//!    (решение 10.12.2026: `Horizon` в `4K` только до `30 к/с`; правило — в [`crate::video_stabilization_rule`]).
 
 use serde::{Deserialize, Serialize};
 use video_contract::{
@@ -209,6 +211,8 @@ impl AppSettings {
     /// Живой быстрый выбор с экрана VIDEO: умолчание в `Settings` не меняется.
     pub fn choose_video_live(&mut self, choice: VideoQuickChoice) {
         self.video.store_live(choice);
+        // Новый формат мог отнять у выбранной стабилизации право на жизнь (`Horizon` в 4K на 50/60 к/с).
+        self.video.settle_stabilization();
     }
 
     /// Умолчание из `Settings → Video`; живое значение сразу следует за НОВЫМ умолчанием.
@@ -221,6 +225,8 @@ impl AppSettings {
         }
         self.video_defaults.store(choice, self.video.hdr_standard);
         self.video.store_live(choice);
+        // Живой формат и формат умолчаний у каждого свой: правило стабилизации применяется к обоим.
+        self.settle_video_stabilization();
     }
 
     /// Умолчание уже равно выбору: [`AppSettings::choose_video_default`] ничего не изменит, живое значение тоже.
@@ -264,6 +270,8 @@ impl AppSettings {
         self.video.torch = TorchVideoMode::Off;
         self.align_hdr_standard_with_profiles();
         self.video.audio_quality.remember(self.video.audio.format);
+        // Старый файл (или `Reset` одной группы при `Keep` другой) мог оставить недоступное сочетание.
+        self.settle_video_stabilization();
     }
 
     /// Предпочтение HDR берётся у живого HDR-профиля, иначе у HDR-умолчания; затем все HDR-профили выравниваются.

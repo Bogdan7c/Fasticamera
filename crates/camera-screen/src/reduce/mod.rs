@@ -35,6 +35,7 @@ mod settings_video;
 mod shutter;
 mod video;
 mod video_horizon;
+mod video_stabilization_notice;
 mod video_sync;
 mod video_sync_arming;
 mod viewfinder;
@@ -114,6 +115,9 @@ mod video_horizon_tests;
 #[cfg(test)]
 #[path = "video_quick_ui_tests.rs"]
 mod video_quick_ui_tests;
+#[cfg(test)]
+#[path = "video_stabilization_notice_tests.rs"]
+mod video_stabilization_notice_tests;
 #[cfg(test)]
 #[path = "video_sync_arming_tests.rs"]
 mod video_sync_arming_tests;

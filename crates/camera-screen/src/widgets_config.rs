@@ -280,6 +280,9 @@ pub struct CardLayout {
     pub option_pitch_pt: f64,
     /// Высота зоны касания варианта. `[estimate]` 56 (≥ 44 pt по HIG); ширина зоны — шаг.
     pub option_touch_height_pt: f64,
+    /// Центр подписи под рядом вариантов («Available up to 30 fps or in 1080p») от верха карточки. `[estimate]` 160:
+    /// ряд вариантов кончается около T+146 (центр T+118, зона касания 56), карточка — 183.
+    pub options_caption_center_from_top_pt: f64,
     /// Сторона значка варианта (flash, timer). `[measured: C t=40.0]` ≈ 21,7 × 20,7 → квадрат 21,7.
     pub option_icon_size_pt: f64,
     /// Низ рисок шкалы Exposure от верха карточки. `[measured: C t=40.0]` T+129.
@@ -322,6 +325,7 @@ impl Default for CardLayout {
             },
             option_pitch_pt: 75.7,
             option_touch_height_pt: 56.0,
+            options_caption_center_from_top_pt: 160.0,
             option_icon_size_pt: 21.7,
             ruler_ticks_bottom_from_top_pt: 129.0,
             ruler_touch_height_pt: 60.0,
@@ -538,6 +542,10 @@ impl WidgetLayoutConfig {
         }
         finite("card.title_center_from_top_pt", card.title_center_from_top_pt)?;
         finite("card.value_center_from_top_pt", card.value_center_from_top_pt)?;
+        finite(
+            "card.options_caption_center_from_top_pt",
+            card.options_caption_center_from_top_pt,
+        )?;
         finite(
             "card.ruler_ticks_bottom_from_top_pt",
             card.ruler_ticks_bottom_from_top_pt,

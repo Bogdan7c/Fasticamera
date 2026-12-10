@@ -368,20 +368,22 @@ fn launch_latency_budgets_reach_the_frame_pool_and_the_render_stabilizer_of_a_re
     .with_video_pool_demand_control(Arc::clone(&pool_demand) as Arc<_>)
     .with_video_pool_plan(pool_plan);
 
-    let horizon_4k60 = resolve_video_profile(
+    // `Action` делит с `Horizon` один бюджет задержки (`action_and_horizon`), а `Horizon` в 4K выше 30 к/с недоступен
+    // (решение владельца 10.12.2026): самый глубокий режим при 4K60 — `Action`.
+    let action_4k60 = resolve_video_profile(
         &VideoProfileRequest {
             resolution: VideoResolution::Uhd4K,
             fps: VideoFps::Fps60,
             codec: VideoCodec::Hevc,
             color: VideoColorProfile::Sdr8Rec709,
-            stabilization: StabilizationMode::Horizon,
+            stabilization: StabilizationMode::Action,
             ..VideoProfileRequest::default()
         },
         &VideoDeviceLimits::oneplus_cph2447(),
     );
     recorder
         .start(
-            &horizon_4k60,
+            &action_4k60,
             StorageDestination::DefaultMediaStore,
             LowSpaceWarningThreshold::Gb5,
             0,
@@ -398,7 +400,7 @@ fn launch_latency_budgets_reach_the_frame_pool_and_the_render_stabilizer_of_a_re
         .lock()
         .unwrap()
         .expect("Attach must be recorded")
-        .expect("Horizon mode must send attach stabilization config");
+        .expect("Action mode must send attach stabilization config");
     assert_eq!(attached.look_ahead_frames, 12, "очередь стабилизатора рендера");
     // Сам фильтр получает те же бюджеты: иначе выросла бы только очередь, а окно сглаживания осталось бы прежним.
     assert_eq!(attached.latency_budgets, budgets);
@@ -446,7 +448,8 @@ fn stabilization_wiring_sets_the_mode_look_ahead_passes_attach_config_and_restor
     let horizon_4k = resolve_video_profile(
         &VideoProfileRequest {
             resolution: VideoResolution::Uhd4K,
-            fps: VideoFps::Fps60,
+            // `Horizon` в 4K доступен только до 30 к/с (решение владельца 10.12.2026), поэтому 4K30.
+            fps: VideoFps::Fps30,
             codec: VideoCodec::Hevc,
             color: VideoColorProfile::Sdr8Rec709,
             stabilization: StabilizationMode::Horizon,
@@ -465,12 +468,12 @@ fn stabilization_wiring_sets_the_mode_look_ahead_passes_attach_config_and_restor
             render_loop::viewfinder::VideoProbeChainMode::UnifiedVideoIsp,
             None,
         )
-        .expect("start stabilized 4K60 recording");
+        .expect("start stabilized 4K30 recording");
 
-    // Одна глубина и в пуле кадров, и в стабилизаторе рендера: бюджет задержки режима `Horizon` при 60 к/с.
+    // Одна глубина и в пуле кадров, и в стабилизаторе рендера: бюджет задержки режима `Horizon` при 30 к/с.
     let horizon_depth = video_stabilization::look_ahead_frames(
         StabilizationMode::Horizon,
-        VideoFps::Fps60,
+        VideoFps::Fps30,
         video_stabilization::StabilizationLatencyBudgets::DEFAULT,
     );
     assert!(horizon_depth > 0, "активная стабилизация обязана держать кадры вперёд");

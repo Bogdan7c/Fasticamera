@@ -283,6 +283,9 @@ pub enum VideoAlert {
     StoppedByError,
     /// Запись закончилась, но файл не сохранён.
     RecordingLost,
+    /// Выбранный формат (`4K` на `50/60 к/с`) не держит `Horizon`: режим стабилизации сам перешёл на `Standard`
+    /// (решение 10.12.2026). Это не сбой, а сообщение об автоматической поправке настройки.
+    HorizonUnavailableUsingStandard,
 }
 
 impl VideoCommandProblem {

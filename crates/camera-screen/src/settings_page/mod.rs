@@ -33,6 +33,8 @@ mod video_honest_tests;
 #[cfg(test)]
 mod video_motion_cap_tests;
 #[cfg(test)]
+mod video_stabilization_availability_tests;
+#[cfg(test)]
 mod video_tests;
 
 pub use config::{HeifQualityRow, RecorderRows, SettingsPageConfig, SettingsPageConfigError};

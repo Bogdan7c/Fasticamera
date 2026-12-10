@@ -9,7 +9,10 @@ use render_loop::viewfinder::{
     DualCamArm, StabilizationMarginCells, StabilizationRequest, VideoArmSpec, VideoProbeChainMode, VideoProbeColorMode,
     VideoProbeTargetExtent,
 };
-use video_contract::{ResolvedVideoProfile, StabilizationSettings, VideoColorProfile, VideoFps, VideoResolution};
+use video_contract::{
+    ResolvedVideoProfile, StabilizationSettings, StabilizationUnavailable, VideoColorProfile, VideoFps,
+    VideoResolution, stabilization_availability,
+};
 use video_stabilization::{FramingPolicy, OisCompensationMode, StabilizationLatencyBudgets, VideoOrientationHint};
 
 use super::encoder_port::DEFAULT_HDR_PEAK_NITS;
@@ -102,6 +105,28 @@ pub enum DualCamCamera {
 pub struct ArmPlan {
     pub spec: VideoArmSpec,
     pub camera: CameraTargets,
+}
+
+/// Защита на границе взвода: режим стабилизации профиля должен допускаться форматом записи (решение владельца
+/// 10.12.2026: `Horizon` в `4K` — только до `30 к/с`). Судит по тому, что реально будет записано: разрешение и
+/// частота сенсора из РАЗРЕШЁННОГО профиля. QuickTake (`KeepCurrentStream`) стабилизацию отключает целиком, поэтому
+/// режим профиля его не касается.
+///
+/// Экран и владелец настроек не пускают такое сочетание в профиль; эта проверка ловит то, что прошло мимо них
+/// (сценарии, старый путь, ошибка в коде), до единого изменения на камере и рендере.
+pub fn check_stabilization_fits_format(request: &VideoArmRequest) -> Result<(), StabilizationUnavailable> {
+    match request.setup {
+        CameraSetup::KeepCurrentStream => Ok(()),
+        CameraSetup::VideoMode => {
+            let profile = &request.profile;
+            match stabilization_availability(profile.stabilization, profile.resolution, profile.capture_fps)
+                .unavailable_reason()
+            {
+                Some(reason) => Err(reason),
+                None => Ok(()),
+            }
+        }
+    }
 }
 
 /// Строит план взвода. `rear_ois_mode` — стратегия OIS для задней камеры; у фронтальной OIS нет, поэтому для

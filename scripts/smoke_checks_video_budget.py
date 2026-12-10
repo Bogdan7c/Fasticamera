@@ -333,6 +333,7 @@ def build_row(result: dict) -> dict:
                 "gpu_work_suppression": applied.get("gpu_work_suppression"),
                 "suppression_confirmed": applied.get("suppression_confirmed"),
                 "late_latch": applied.get("late_latch"),
+                "encoder_operating_rate_percent": applied.get("encoder_operating_rate_percent"),
                 "switches": timing.get("switches"),
             }
         ),

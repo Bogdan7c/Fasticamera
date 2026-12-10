@@ -27,6 +27,17 @@ fn active_config(clip: &super::stand::RecordedClip) -> VideoStabilizationAttachC
     }
 }
 
+/// `Horizon` в 4K доступен только до 30 к/с (решение владельца 10.12.2026), а умолчание стенда — 4K60: перед выбором
+/// `Horizon` страница умолчаний переводится на 4K30, иначе строки `Horizon` на ней нет.
+fn choose_4k30(stand: &mut Stand) {
+    stand.open_subpage(SettingsPage::Video, FPS_PAGE);
+    stand.choose(
+        FPS_PAGE,
+        SettingChange::VideoDefault(VideoQuickChoice::Fps(VideoFps::Fps30)),
+    );
+    stand.back();
+}
+
 fn choose_stabilization(stand: &mut Stand, mode: StabilizationMode) {
     stand.open_subpage(SettingsPage::Video, STABILIZATION_PAGE);
     stand.choose(
@@ -69,7 +80,10 @@ fn stabilization_mode_sensitivity_and_pan_response_reach_the_armed_render_path()
     );
     assert_eq!(config.latency_budgets, StabilizationLatencyBudgets::DEFAULT);
 
-    let horizon = stand.change_settings_and_record(|s| choose_stabilization(s, StabilizationMode::Horizon));
+    let horizon = stand.change_settings_and_record(|s| {
+        choose_4k30(s);
+        choose_stabilization(s, StabilizationMode::Horizon);
+    });
     let config = active_config(&horizon);
     assert_eq!(config.mode, StabilizationMode::Horizon);
     assert_eq!(

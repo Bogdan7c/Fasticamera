@@ -284,6 +284,23 @@ impl SettingsView {
             })
     }
 
+    /// Доступность режима стабилизации на ЖИВОМ формате (быстрый выбор экрана VIDEO). Правило — у владельца
+    /// настроек (`VideoSettings::stabilization_availability`), экран его только спрашивает.
+    pub fn live_stabilization_availability(
+        &self,
+        mode: settings_contract::StabilizationMode,
+    ) -> settings_contract::StabilizationAvailability {
+        self.video().stabilization_availability(mode)
+    }
+
+    /// То же для умолчаний `Settings → Video`: судится по формату умолчаний, а не живому.
+    pub fn default_stabilization_availability(
+        &self,
+        mode: settings_contract::StabilizationMode,
+    ) -> settings_contract::StabilizationAvailability {
+        self.video_defaults().stabilization_availability(mode)
+    }
+
     /// Умолчания быстрых видео-переключателей из `Settings → Video` — их показывает страница настроек
     /// (до первого снимка — заводские). Живое значение — в [`Self::video`].
     pub fn video_defaults(&self) -> settings_contract::VideoQuickDefaults {

@@ -11,6 +11,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use android_shell::encoder_operating_rate::EncoderOperatingRate;
 use serde::Serialize;
 use shell_contract::audio_capture::AudioCaptureService;
 use shell_contract::commands::{PlatformCommand, ShellCommands};
@@ -60,6 +61,12 @@ impl ThermalListenerReport {
 pub trait PlatformFacts: Send + Sync {
     fn thermal_listener(&self) -> ThermalListenerReport;
     fn has_vibrator(&self) -> bool;
+
+    /// Какая рабочая частота назначена видеокодеру относительно частоты файла (параметр запуска
+    /// `--encoder-operating-rate-percent`). Умолчание — «равна частоте файла»: стенды без оболочки запас не знают.
+    fn encoder_operating_rate(&self) -> EncoderOperatingRate {
+        EncoderOperatingRate::MatchesFrameRate
+    }
 }
 
 /// Сервисы оболочки, которые видят сценарии (на телефоне — один `AndroidShellServices`).

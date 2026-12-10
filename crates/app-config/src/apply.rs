@@ -1,6 +1,9 @@
 //! Применение одного изменения к значениям настроек (чистая функция, без ввода-вывода).
 
-use settings_contract::{AppSettings, RejectionReason, SettingChange, SettingRejected, TimerSlots, VideoQuickChoice};
+use settings_contract::{
+    AppSettings, RejectionReason, SettingChange, SettingRejected, StabilizationUnavailable, TimerSlots,
+    VideoQuickChoice,
+};
 
 /// Изменилось ли что-то после применения.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +35,21 @@ fn change_with(settings: &mut AppSettings, rule: impl FnOnce(&mut AppSettings)) 
         ApplyEffect::Unchanged
     } else {
         ApplyEffect::Changed
+    }
+}
+
+/// Отказ владельца, если выбор недоступен на формате записи (`Horizon` в `4K` выше `30 к/с`): значение не
+/// трогается, причина идёт экрану типом. Недоступность считает владелец значений (`AppSettings`), не этот модуль.
+fn refuse_if_unavailable(
+    change: SettingChange,
+    unavailability: Option<StabilizationUnavailable>,
+) -> Result<(), SettingRejected> {
+    match unavailability {
+        Some(reason) => Err(SettingRejected {
+            item: change.item(),
+            reason: RejectionReason::StabilizationUnavailable(reason),
+        }),
+        None => Ok(()),
     }
 }
 
@@ -82,8 +100,14 @@ pub(crate) fn apply_change(settings: &mut AppSettings, change: SettingChange) ->
         SettingChange::DenoiseHotPixels(value) => assign(&mut settings.denoise.hot_pixels, value),
         SettingChange::DenoiseTemporal(value) => assign(&mut settings.denoise.temporal, value),
         SettingChange::DenoiseSpatial(value) => assign(&mut settings.denoise.spatial, value),
-        SettingChange::VideoQuick(choice) => change_with(settings, |all| all.choose_video_live(choice)),
-        SettingChange::VideoDefault(choice) => change_with(settings, |all| all.choose_video_default(choice)),
+        SettingChange::VideoQuick(choice) => {
+            refuse_if_unavailable(change, settings.video_live_choice_unavailability(choice))?;
+            change_with(settings, |all| all.choose_video_live(choice))
+        }
+        SettingChange::VideoDefault(choice) => {
+            refuse_if_unavailable(change, settings.video_default_choice_unavailability(choice))?;
+            change_with(settings, |all| all.choose_video_default(choice))
+        }
         SettingChange::VideoHdrStandard(standard) => change_with(settings, |all| all.choose_hdr_standard(standard)),
         SettingChange::VideoAudioFormatKind(kind) => {
             change_with(settings, |all| all.video.choose_audio_format_kind(kind))
@@ -98,9 +122,11 @@ pub(crate) fn apply_change(settings: &mut AppSettings, change: SettingChange) ->
             all.choose_video_live(VideoQuickChoice::ViewAssist(value))
         }),
         SettingChange::VideoBitratePreset(value) => assign(&mut settings.video.bitrate_preset, value),
-        SettingChange::VideoStabilizationMode(value) => change_with(settings, |all| {
-            all.choose_video_live(VideoQuickChoice::Stabilization(value))
-        }),
+        SettingChange::VideoStabilizationMode(value) => {
+            let choice = VideoQuickChoice::Stabilization(value);
+            refuse_if_unavailable(change, settings.video_live_choice_unavailability(choice))?;
+            change_with(settings, |all| all.choose_video_live(choice))
+        }
         SettingChange::VideoStabilizationSensitivity(value) => {
             assign(&mut settings.video.stabilization.sensitivity, value)
         }

@@ -90,6 +90,17 @@ pub(super) fn on_option_selected(ctx: &mut Ctx<'_>, option: ToolOption) -> Actio
     if let ToolOption::DualCam(toggle) = option {
         return super::pip::on_toggle(ctx, toggle);
     }
+    // Недоступный на формате режим (`Horizon` в 4K на 50/60 к/с) карточка рисует неактивным; сюда его тап дойти не
+    // должен, а если дошёл (синтетическое действие) — явный отказ, владельцу настроек ничего не уходит.
+    if let ToolOption::Stabilization(mode) = option
+        && !ctx
+            .state
+            .settings_view
+            .live_stabilization_availability(mode)
+            .is_available()
+    {
+        return ActionOutcome::Rejected(Rejection::StabilizationUnavailableForFormat);
+    }
     if !apply_option(ctx, option) {
         return ActionOutcome::Rejected(Rejection::UnsupportedOption);
     }

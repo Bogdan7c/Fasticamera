@@ -8,6 +8,7 @@
 use ui_draw::icons::IconId;
 
 use super::exposure_link::format_ev;
+use super::tool_card_availability::OptionAvailability;
 use crate::config::ScreenConfig;
 use settings_contract::Aid;
 use video_contract::{DualCamToggle, StabilizationMode, TorchVideoMode, ViewAssistMode};
@@ -28,6 +29,9 @@ pub(crate) enum OptionFace {
 pub(crate) struct OptionEntry {
     pub option: ToolOption,
     pub face: OptionFace,
+    /// Можно ли выбрать вариант сейчас; ряд строится как доступный, недоступность проставляет
+    /// [`super::tool_card_availability::with_availability`] по состоянию экрана.
+    pub availability: OptionAvailability,
 }
 
 /// Инструмент открытой карточки: подменю `tool` или панель Exposure. `None` — карточки нет.
@@ -165,6 +169,7 @@ fn label(option: ToolOption, text: &str) -> OptionEntry {
     OptionEntry {
         option,
         face: OptionFace::Label(text.to_owned()),
+        availability: OptionAvailability::Selectable,
     }
 }
 
@@ -172,6 +177,7 @@ fn icon(option: ToolOption, icon: IconId) -> OptionEntry {
     OptionEntry {
         option,
         face: OptionFace::Icon(icon),
+        availability: OptionAvailability::Selectable,
     }
 }
 

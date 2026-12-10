@@ -10,6 +10,8 @@ use shell_contract::video_recorder::{
     VideoRecorderSpec, VideoRecorderStats,
 };
 
+use crate::encoder_operating_rate::EncoderOperatingRate;
+
 /// Коды целевого места сохранения (`SafStorageBridge.TARGET_MODE_*`).
 pub const TARGET_MODE_MEDIA_STORE: i32 = 0;
 pub const TARGET_MODE_FILE_PATH: i32 = 1;
@@ -63,6 +65,9 @@ pub struct VideoRecorderJniRequest {
     pub width: i32,
     pub height: i32,
     pub fps: i32,
+    /// Рабочая частота кодера, к/с (`KEY_OPERATING_RATE`): уже посчитана по `fps` и запасу запуска, Kotlin её не
+    /// пересчитывает (округление — в `EncoderOperatingRate::operating_rate_for`).
+    pub operating_rate_fps: i32,
     pub bitrate_bps: i32,
     pub i_frame_interval_s: i32,
     pub orientation_hint_degrees: i32,
@@ -78,9 +83,11 @@ pub struct VideoRecorderJniRequest {
     pub initial_mute_ms: i32,
 }
 
-/// Проверяет [`VideoRecorderSpec`] перед переходом через JNI.
+/// Проверяет [`VideoRecorderSpec`] перед переходом через JNI. `encoder_operating_rate` — запас рабочей частоты
+/// кодера из конфига запуска: по нему здесь считается число для `KEY_OPERATING_RATE`.
 pub fn prepare_video_recorder_request(
     spec: &VideoRecorderSpec,
+    encoder_operating_rate: EncoderOperatingRate,
 ) -> Result<VideoRecorderJniRequest, VideoRecorderFailure> {
     let codec_name = hardware_codec_name(spec.codec, spec.color)?.to_owned();
     let (target_mode, display_name, relative_path, file_path, saf_tree_uri, container_mime_type, saf_is_removable_usb) =
@@ -250,6 +257,7 @@ pub fn prepare_video_recorder_request(
         width,
         height,
         fps,
+        operating_rate_fps: encoder_operating_rate.operating_rate_for(fps),
         bitrate_bps,
         i_frame_interval_s,
         orientation_hint_degrees: i32::from(spec.orientation_hint_degrees),
@@ -395,7 +403,8 @@ mod tests {
 
     #[test]
     fn validates_codec_color_and_target_combinations() {
-        let hevc = prepare_video_recorder_request(&sample_spec()).expect("hevc sdr");
+        let hevc =
+            prepare_video_recorder_request(&sample_spec(), EncoderOperatingRate::MatchesFrameRate).expect("hevc sdr");
         assert_eq!(hevc.target_mode, TARGET_MODE_MEDIA_STORE);
         assert!(hevc.use_hevc);
         assert!(!hevc.enable_rust_aac);
@@ -408,21 +417,22 @@ mod tests {
         pq_spec.color = VideoRecorderColor::Hdr10Pq {
             nominal_peak_nits: 1000,
         };
-        let pq = prepare_video_recorder_request(&pq_spec).expect("hevc pq10");
+        let pq = prepare_video_recorder_request(&pq_spec, EncoderOperatingRate::MatchesFrameRate).expect("hevc pq10");
         assert_eq!(pq.codec_name, "c2.qti.hevc.encoder.hdr");
         assert_eq!(pq.color_mode_code, COLOR_MODE_PQ10);
         assert_eq!(pq.hdr_peak_nits, 1000);
 
         let mut log_spec = sample_spec();
         log_spec.color = VideoRecorderColor::LogAcescct;
-        let log_req = prepare_video_recorder_request(&log_spec).expect("hevc acescct10");
+        let log_req =
+            prepare_video_recorder_request(&log_spec, EncoderOperatingRate::MatchesFrameRate).expect("hevc acescct10");
         assert_eq!(log_req.codec_name, "c2.qti.hevc.encoder.hdr");
         assert_eq!(log_req.color_mode_code, COLOR_MODE_ACESCCT10);
         assert_eq!(log_req.hdr_peak_nits, 0);
 
         let mut h264_sdr = sample_spec();
         h264_sdr.codec = VideoCodecKind::H264;
-        let avc = prepare_video_recorder_request(&h264_sdr).expect("h264 sdr");
+        let avc = prepare_video_recorder_request(&h264_sdr, EncoderOperatingRate::MatchesFrameRate).expect("h264 sdr");
         assert!(!avc.use_hevc);
         assert_eq!(avc.codec_name, "c2.qti.avc.encoder");
 
@@ -437,7 +447,7 @@ mod tests {
             h264_10.codec = VideoCodecKind::H264;
             h264_10.color = ten_bit;
             assert!(matches!(
-                prepare_video_recorder_request(&h264_10),
+                prepare_video_recorder_request(&h264_10, EncoderOperatingRate::MatchesFrameRate),
                 Err(VideoRecorderFailure::EncoderStartFailed { .. })
             ));
         }
@@ -445,7 +455,7 @@ mod tests {
         let mut bad_pq = sample_spec();
         bad_pq.color = VideoRecorderColor::Hdr10Pq { nominal_peak_nits: 50 };
         assert!(matches!(
-            prepare_video_recorder_request(&bad_pq),
+            prepare_video_recorder_request(&bad_pq, EncoderOperatingRate::MatchesFrameRate),
             Err(VideoRecorderFailure::EncoderStartFailed { .. })
         ));
     }
@@ -493,7 +503,8 @@ mod tests {
             channel_count: 2,
             bitrate_bps: 256_000,
         };
-        let req = prepare_video_recorder_request(&spec).expect("saf + rust aac");
+        let req =
+            prepare_video_recorder_request(&spec, EncoderOperatingRate::MatchesFrameRate).expect("saf + rust aac");
         assert_eq!(req.target_mode, TARGET_MODE_SAF_TREE);
         assert!(req.saf_is_removable_usb);
         assert!(req.enable_rust_aac);
@@ -507,7 +518,8 @@ mod tests {
             relative_path: "DCIM/Camera".to_owned(),
             mime_type: "video/quicktime".to_owned(),
         };
-        let mov_req = prepare_video_recorder_request(&mov_spec).expect("media store mov");
+        let mov_req =
+            prepare_video_recorder_request(&mov_spec, EncoderOperatingRate::MatchesFrameRate).expect("media store mov");
         assert_eq!(mov_req.target_mode, TARGET_MODE_MEDIA_STORE);
         assert_eq!(mov_req.container_mime_type, "video/quicktime");
 
@@ -526,5 +538,28 @@ mod tests {
             classify_recorder_failure("SafUnavailableException: нет прав", true),
             VideoRecorderFailure::SafFolderUnavailable { .. }
         ));
+    }
+
+    #[test]
+    fn the_operating_rate_follows_the_file_rate_by_default_and_the_launch_percent_when_raised() {
+        let default_request =
+            prepare_video_recorder_request(&sample_spec(), EncoderOperatingRate::MatchesFrameRate).expect("умолчание");
+        assert_eq!(default_request.fps, 60);
+        assert_eq!(
+            default_request.operating_rate_fps, 60,
+            "без параметра запуска рабочая = частоте файла"
+        );
+
+        let raised = EncoderOperatingRate::from_percent(150).expect("150% допустимо");
+        let raised_request = prepare_video_recorder_request(&sample_spec(), raised).expect("запас 150%");
+        assert_eq!(raised_request.fps, 60, "частота файла запасом не меняется");
+        assert_eq!(raised_request.operating_rate_fps, 90);
+
+        let mut thirty = sample_spec();
+        thirty.fps = 30;
+        let at_thirty =
+            prepare_video_recorder_request(&thirty, EncoderOperatingRate::from_percent(400).expect("потолок"))
+                .expect("запас 400%");
+        assert_eq!(at_thirty.operating_rate_fps, 120);
     }
 }

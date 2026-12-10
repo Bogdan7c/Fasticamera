@@ -117,6 +117,8 @@ pub(super) fn on_facts_changed(ctx: &mut Ctx<'_>, snapshot: Arc<SettingsSnapshot
     let previous_video = ctx.state.settings_view.video();
     let previous_storage = previous_video.storage.clone();
     ctx.state.settings_view.accept_snapshot(Arc::clone(&snapshot));
+    // Смена формата могла перевести стабилизацию на ближайший доступный режим: человеку надо сказать об этом.
+    super::video_stabilization_notice::announce_fallback_if_any(ctx, &previous_video);
     // Значение ползунка, о вводе которого говорит уведомление, сдвинулось другим путём: уведомление устарело.
     if let Some(notice) = ctx.state.settings_view.numeric_notice()
         && notice.is_outdated_by(&previous_video, &snapshot.settings.video)

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -146,12 +147,62 @@ class VideoBudgetScriptTests(unittest.TestCase):
                 self.adb_log.write_text("", encoding="utf-8")
                 self.assert_refused_before_the_phone(self.run_script(*arguments))
 
+    # ---- рабочая частота видеокодера ----
+
+    def test_the_encoder_operating_rate_reaches_the_phone_as_a_plain_number(self) -> None:
+        for percent in ("100", "150", "400"):
+            with self.subTest(percent):
+                self.adb_log.write_text("", encoding="utf-8")
+
+                self.run_script("--encoder-operating-rate-percent", percent, "video-budget")
+
+                self.assertIn(f"-e encoder_operating_rate_percent {percent}", self.start_call())
+
+    def test_the_encoder_operating_rate_is_not_sent_unless_asked(self) -> None:
+        self.run_script("video-budget")
+
+        self.assertNotIn("encoder_operating_rate", self.start_call())
+
+    def test_an_operating_rate_outside_100_to_400_or_not_a_number_is_refused_before_the_phone(self) -> None:
+        for value in ("99", "401", "0", "1000", "abc", "150.5", "-150", " "):
+            with self.subTest(value):
+                self.adb_log.write_text("", encoding="utf-8")
+                completed = self.run_script("--encoder-operating-rate-percent", value, "video-budget")
+                self.assert_refused_before_the_phone(completed)
+                self.assertIn("--encoder-operating-rate-percent", completed.stderr)
+
+    def test_the_operating_rate_is_refused_for_scenarios_without_a_video_encoder(self) -> None:
+        self.assert_refused_before_the_phone(self.run_script("--encoder-operating-rate-percent", "150", "hello"))
+
+    def test_the_script_range_is_the_same_as_the_rust_range(self) -> None:
+        # Две копии границ (ранний отказ скрипта и настоящая проверка Rust) не должны разойтись.
+        rust = (SCRIPTS_DIR.parent / "crates/android-shell/src/encoder_operating_rate.rs").read_text(encoding="utf-8")
+        lowest = re.search(r"pub const MIN_OPERATING_RATE_PERCENT: u32 = (\d+);", rust)
+        highest = re.search(r"pub const MAX_OPERATING_RATE_PERCENT: u32 = (\d+);", rust)
+        self.assertIsNotNone(lowest)
+        self.assertIsNotNone(highest)
+        for inside in (int(lowest.group(1)), int(highest.group(1))):
+            self.adb_log.write_text("", encoding="utf-8")
+            self.run_script("--encoder-operating-rate-percent", str(inside), "video-budget")
+            self.assertIn(f"-e encoder_operating_rate_percent {inside}", self.start_call())
+        for outside in (int(lowest.group(1)) - 1, int(highest.group(1)) + 1):
+            self.adb_log.write_text("", encoding="utf-8")
+            self.assert_refused_before_the_phone(
+                self.run_script("--encoder-operating-rate-percent", str(outside), "video-budget")
+            )
+
     def test_the_help_header_describes_every_new_flag(self) -> None:
         completed = subprocess.run(
             ["bash", str(SCRIPTS_DIR / "device-smoke.sh"), "--help"], capture_output=True, text=True, timeout=30
         )
 
-        for flag in ("--video-budget-plan", "--video-path-ab", "--late-latch", "VIDEO_BUDGET_ROW"):
+        for flag in (
+            "--video-budget-plan",
+            "--video-path-ab",
+            "--late-latch",
+            "--encoder-operating-rate-percent",
+            "VIDEO_BUDGET_ROW",
+        ):
             self.assertIn(flag, completed.stderr, flag)
 
 

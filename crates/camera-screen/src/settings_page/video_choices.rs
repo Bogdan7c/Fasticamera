@@ -13,6 +13,7 @@ use video_contract::{
 use super::content::{GroupContent, RowContent, RowIntent, SafPickerTarget};
 use super::pages::{PageInputs, check_of};
 use super::{video_explain, video_labels};
+use crate::video::stabilization_unavailable_caption;
 
 fn option_row(label: impl Into<String>, selected: bool, change: SettingChange) -> RowContent {
     RowContent {
@@ -20,6 +21,16 @@ fn option_row(label: impl Into<String>, selected: bool, change: SettingChange) -
         value: None,
         accessory: check_of(selected),
         intent: RowIntent::Choose(change),
+    }
+}
+
+/// Строка варианта, который сейчас выбрать нельзя: без галочки и без нажатия, вместо галочки — короткое значение.
+fn unavailable_row(label: impl Into<String>, value: &str) -> RowContent {
+    RowContent {
+        label: label.into(),
+        value: Some(value.to_owned()),
+        accessory: RowAccessory::None,
+        intent: RowIntent::Inert,
     }
 }
 
@@ -246,17 +257,35 @@ pub(super) fn video_choice_groups(inputs: &PageInputs<'_>, item: SettingItem) ->
         SettingItem::VideoStabilizationMode => {
             // `Horizon` назван по тому, как он реально держит горизонт на разрешении по умолчанию.
             let horizon = horizon_behavior_at_default_resolution(inputs);
+            let mut unavailable_reason = None;
             let rows = StabilizationMode::ALL
                 .into_iter()
                 .map(|mode| {
-                    option_row(
-                        video_labels::stabilization_mode_name(values, mode, horizon),
-                        defaults.stabilization == mode,
-                        SettingChange::VideoDefault(VideoQuickChoice::Stabilization(mode)),
-                    )
+                    let name = video_labels::stabilization_mode_name(values, mode, horizon);
+                    // Режим, который формат умолчаний не держит (`Horizon` в 4K на 50/60 к/с), — неактивная строка:
+                    // галочки и нажатия нет, причина — в сноске (решение владельца 10.12.2026).
+                    match defaults.stabilization_availability(mode).unavailable_reason() {
+                        Some(reason) => {
+                            unavailable_reason = Some(reason);
+                            unavailable_row(name, &values.stab_horizon_unavailable)
+                        }
+                        None => option_row(
+                            name,
+                            defaults.stabilization == mode,
+                            SettingChange::VideoDefault(VideoQuickChoice::Stabilization(mode)),
+                        ),
+                    }
                 })
                 .collect();
-            single_group(rows, footnote_for(inputs, moment, &notes.stabilization_mode))
+            let explanation = match unavailable_reason {
+                Some(reason) => format!(
+                    "{} {}.",
+                    notes.stabilization_mode,
+                    stabilization_unavailable_caption(reason)
+                ),
+                None => notes.stabilization_mode.clone(),
+            };
+            single_group(rows, footnote_for(inputs, moment, &explanation))
         }
         SettingItem::VideoStabilizationPanResponse => {
             let rows = PanResponseCurve::ALL

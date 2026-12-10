@@ -14,6 +14,11 @@ use crate::settings::TimerSetting;
 use crate::state::{PanelState, ShutterVisibility};
 use crate::tools::ToolId;
 
+// Доступность вариантов карточки (`Horizon` в 4K выше 30 к/с неактивен). Подключён отсюда, а не из `screen/mod.rs`:
+// тот уже упёрся в жёсткий предел размера модуля (800 строк), а тесты карточки — одна тема.
+#[path = "screen_card_availability_tests.rs"]
+mod availability;
+
 /// Допуск сравнения координат, px.
 const PX_TOLERANCE: f32 = 1.5;
 

@@ -22,6 +22,7 @@ mod snapshot;
 mod timer;
 mod video;
 mod video_quick;
+mod video_stabilization_rule;
 mod white;
 
 pub use advanced::{AdvancedSettings, LensShadingSetting, MediaFolder, MeteringOwner, ShadingStrength};
@@ -56,10 +57,12 @@ pub use video_contract::{
     DualCamToggle, DualCamWindowSource, HARD_STOP_FREE_SPACE_BYTES, HdrStandard, HdrStandardOfProfile, HorizonBehavior,
     HorizonExplanation, LowLightFpsFloor, LowSpaceWarningThreshold, ManualBitrateError, ManualBitrateMbps,
     Mp4MuxerBackend, NormalizedCoord, NormalizedCoordError, PanResponseCurve, PcmBitDepth, PipAspectRatio, PipGeometry,
-    PipScale, PipScaleError, PresetFallbackReason, RangeClamp, SlowMoBehavior, SpaceStatus, StabilizationMode,
-    StabilizationSensitivity, StabilizationSensitivityError, StabilizationSettings, StorageDestination, TorchVideoMode,
-    UriRef, UriRefError, VideoBitrateError, VideoBitrateKbps, VideoCodec, VideoColorMode, VideoColorProfile, VideoFps,
-    VideoProfileExplanation, VideoResolution, ViewAssistMode, WindFilterHpf,
+    PipScale, PipScaleError, PresetFallbackReason, RangeClamp, SlowMoBehavior, SpaceStatus, StabilizationAvailability,
+    StabilizationMode, StabilizationSensitivity, StabilizationSensitivityError, StabilizationSettings,
+    StabilizationUnavailable, StorageDestination, TorchVideoMode, UriRef, UriRefError, VideoBitrateError,
+    VideoBitrateKbps, VideoCodec, VideoColorMode, VideoColorProfile, VideoFps, VideoProfileExplanation,
+    VideoResolution, ViewAssistMode, WindFilterHpf,
 };
 pub use video_quick::{VideoQuickChoice, VideoQuickDefaults, VideoQuickGroup};
+pub use video_stabilization_rule::StabilizationFallback;
 pub use white::{ThumbSide, WhiteFollowSpeed, WhiteOnReturn, WhiteSettings};

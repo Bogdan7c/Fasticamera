@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use shell_contract::event_queue::ShellQueueConfig;
 use shell_contract::motion::{GyroRequest, SensorRate};
 
+use crate::encoder_operating_rate::{EncoderOperatingRate, EncoderOperatingRateError};
 use crate::gravity_source::{GravityConfig, GravityConfigError, GravitySettings};
 use crate::orientation_classifier::{OrientationClassifierConfig, OrientationConfigError};
 
@@ -42,6 +43,10 @@ pub struct ShellConfig {
     pub orientation: OrientationClassifierConfig,
     /// Гравитация для блика стекла: частота и фильтр отката на акселерометр.
     pub gravity: GravityConfig,
+    /// Рабочая частота видеокодера в процентах от частоты файла (`KEY_OPERATING_RATE = fps × N / 100`), `100..=400`.
+    /// По умолчанию 100 (рабочая = частоте файла, как было всегда). Параметр запуска `encoder_operating_rate_percent`
+    /// нужен владельцу для сравнения A/B на телефоне без пересборки; вне диапазона запуск отвергается.
+    pub encoder_operating_rate_percent: u32,
 }
 
 impl Default for ShellConfig {
@@ -56,6 +61,7 @@ impl Default for ShellConfig {
             accelerometer_rate_hz: 50,
             orientation: OrientationClassifierConfig::default(),
             gravity: GravityConfig::default(),
+            encoder_operating_rate_percent: 100,
         }
     }
 }
@@ -71,6 +77,8 @@ pub enum ShellConfigError {
     Orientation(#[from] OrientationConfigError),
     #[error("гравитация: {0}")]
     Gravity(#[from] GravityConfigError),
+    #[error("{0}")]
+    EncoderOperatingRate(#[from] EncoderOperatingRateError),
 }
 
 /// Проверенные настройки в виде, удобном коду оболочки.
@@ -84,6 +92,8 @@ pub struct ValidatedShellConfig {
     pub accelerometer_rate: SensorRate,
     pub orientation: OrientationClassifierConfig,
     pub gravity: GravitySettings,
+    /// Рабочая частота видеокодера относительно частоты файла (кодер на любом пути записи: продукт, `.mov`, проба).
+    pub encoder_operating_rate: EncoderOperatingRate,
 }
 
 impl ShellConfig {
@@ -120,6 +130,7 @@ impl ShellConfig {
             accelerometer_rate: SensorRate::new(nonzero_rate(self.accelerometer_rate_hz, "accelerometer_rate_hz")?),
             orientation: self.orientation.validate()?,
             gravity: self.gravity.validate()?,
+            encoder_operating_rate: EncoderOperatingRate::from_percent(self.encoder_operating_rate_percent)?,
         })
     }
 }
@@ -157,6 +168,37 @@ mod tests {
             ..ShellConfig::default()
         };
         assert_eq!(config.validate(), Err(ShellConfigError::ThermalPollTooFrequent(500)));
+    }
+
+    #[test]
+    fn the_encoder_operating_rate_defaults_to_the_file_rate_and_reads_the_launch_percent() {
+        let defaults = ShellConfig::default().validate().expect("дефолты валидны");
+        assert_eq!(defaults.encoder_operating_rate, EncoderOperatingRate::MatchesFrameRate);
+
+        let raised: ShellConfig =
+            serde_json::from_str(r#"{"encoder_operating_rate_percent": 150}"#).expect("процент запуска читается");
+        let validated = raised.validate().expect("150% допустимо");
+        assert_eq!(validated.encoder_operating_rate.percent(), 150);
+        assert_eq!(validated.encoder_operating_rate.operating_rate_for(60), 90);
+    }
+
+    #[test]
+    fn an_operating_rate_outside_100_to_400_refuses_the_whole_config_naming_the_field() {
+        for outside in [0, 99, 401] {
+            let config = ShellConfig {
+                encoder_operating_rate_percent: outside,
+                ..ShellConfig::default()
+            };
+            let error = config.validate().expect_err("вне диапазона");
+            assert_eq!(
+                error,
+                ShellConfigError::EncoderOperatingRate(EncoderOperatingRateError { value: outside })
+            );
+            assert!(error.to_string().contains("encoder_operating_rate_percent"), "{error}");
+        }
+        // Нечисловая строка от запуска не превращается молча в умолчание: разбор JSON её отвергает.
+        assert!(serde_json::from_str::<ShellConfig>(r#"{"encoder_operating_rate_percent": "abc"}"#).is_err());
+        assert!(serde_json::from_str::<ShellConfig>(r#"{"encoder_operating_rate_percent": 150.5}"#).is_err());
     }
 
     #[test]

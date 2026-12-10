@@ -14,6 +14,7 @@
 //! * бюджет GPU: `gpu_per_frame_p95_upper_bound_ms` — СУММА p95 шага видео и p95 кадра экрана. Сумма перцентилей
 //!   не равна перцентилю суммы, она всегда не меньше его: это верхняя оценка, и подпись в имени поля это говорит.
 
+use android_shell::encoder_operating_rate::EncoderOperatingRate;
 use render_loop::config::LateLatchMode;
 use render_loop::viewfinder::SuppressibleGpuWork;
 use serde::Serialize;
@@ -54,6 +55,9 @@ pub struct AppliedReport {
     /// Статус рендера подтвердил маску, которую просил план (`false` — состояние не действовало, числа нечестные).
     pub suppression_confirmed: bool,
     pub late_latch: LateLatchMode,
+    /// Рабочая частота видеокодера (`KEY_OPERATING_RATE`) в процентах от частоты файла, `100` — равна частоте файла
+    /// (параметр запуска `--encoder-operating-rate-percent`). Пишется всегда: прогон A/B без этого числа не сверить.
+    pub encoder_operating_rate_percent: u32,
 }
 
 /// Сама запись: сколько шла, что делали.
@@ -195,6 +199,8 @@ pub struct ReportInput {
     pub recorded_uris: Vec<String>,
     pub still_uris: Vec<String>,
     pub input_refusals: u64,
+    /// Рабочая частота видеокодера, назначенная при запуске (оболочка применила её при открытии сессии кодера).
+    pub encoder_operating_rate: EncoderOperatingRate,
     /// Причина раннего завершения (шаг провален, рендер пропал).
     pub early_error: Option<String>,
 }
@@ -257,6 +263,7 @@ pub fn build_report(input: ReportInput) -> VideoBudgetReport {
         recorded_uris,
         still_uris,
         input_refusals,
+        encoder_operating_rate,
         early_error,
     } = input;
     // Свободный текст ограничиваем ДО сборки: нарушения строятся из него же.
@@ -278,6 +285,7 @@ pub fn build_report(input: ReportInput) -> VideoBudgetReport {
         gpu_work_suppression: suppressed_work(m.gpu_work_suppression_at_stop),
         suppression_confirmed: m.suppression_confirmed,
         late_latch: m.late_latch,
+        encoder_operating_rate_percent: encoder_operating_rate.percent(),
     });
     let recording = measurement.as_ref().map(|m| RecordingReport {
         recorded_ms: m.recorded_ms,

@@ -99,9 +99,10 @@ fn even_with_stabilization_off_the_pool_is_sized_for_the_deepest_mode() {
 }
 
 #[test]
-fn switching_standard_to_horizon_at_60_fps_with_the_heaviest_budgets_neither_starves_nor_restarts_the_stream() {
-    // Standard — бюджет по умолчанию, Action/Horizon — 200 мс (12 кадров при 60 к/с): пул обязан быть готов к Horizon
-    // уже на взводе Standard.
+fn switching_standard_to_action_at_60_fps_with_the_heaviest_budgets_neither_starves_nor_restarts_the_stream() {
+    // Standard — бюджет по умолчанию, Action/Horizon — 200 мс (12 кадров при 60 к/с): пул обязан быть готов к самому
+    // глубокому режиму уже на взводе Standard. При 4K60 это `Action`: `Horizon` в 4K выше 30 к/с недоступен
+    // (решение владельца 10.12.2026), а бюджет у них общий.
     let mut rig = ArmRig::start_with(budgets_default_standard_200_ms_horizon(), ArmingTiming::default());
     rig.recorder
         .arm_preview(&video_arm_request(
@@ -114,26 +115,26 @@ fn switching_standard_to_horizon_at_60_fps_with_the_heaviest_budgets_neither_sta
     let latched_before = rig.pool.latched_by_current_stream();
     assert_eq!(
         latched_before.look_ahead_frames, 12,
-        "запас под Horizon при 200 мс и 60 к/с"
+        "запас под Action при 200 мс и 60 к/с"
     );
 
     let outcome = rig
         .recorder
         .arm_preview(&video_arm_request(
-            StabilizationMode::Horizon,
+            StabilizationMode::Action,
             CameraSetup::VideoMode,
             PORTRAIT,
         ))
-        .expect("перевзвод на Horizon");
+        .expect("перевзвод на Action");
 
     assert_eq!(outcome, ArmOutcome::Rearmed);
     assert_eq!(rig.configures(), configures_before, "камеру не перезапускали");
     let needed = rig.recorder.armed_spec().expect("взведено").pool_demand();
-    assert_eq!(needed.look_ahead_frames, 12, "Horizon реально просит 12 кадров");
+    assert_eq!(needed.look_ahead_frames, 12, "Action реально просит 12 кадров");
     assert!(
         latched_before.look_ahead_frames >= needed.look_ahead_frames
             && latched_before.in_flight_frames >= needed.in_flight_frames,
-        "действующий пул {latched_before:?} покрывает нужду Horizon {needed:?}"
+        "действующий пул {latched_before:?} покрывает нужду Action {needed:?}"
     );
     assert_eq!(rig.pool.latched_by_current_stream(), latched_before);
     assert_eq!(rig.recorder.preview_pool_demand_effect(), PoolDemandEffect::InEffect);
@@ -283,12 +284,15 @@ fn entering_4k60_from_a_photo_stream_at_60_fps_needs_no_restart_either() {
     let mut rig = ArmRig::start_on_photo_stream(VideoFps::Fps60, plan, ArmingTiming::default());
     let configures_before = rig.configures();
     let baseline = rig.plan.photo_baseline();
-    assert_eq!(baseline.look_ahead_frames, 8, "Action/Horizon при 60 к/с по умолчанию");
+    assert_eq!(
+        baseline.look_ahead_frames, 8,
+        "Action/Horizon при 60 к/с по умолчанию (в 4K60 доступен Action: Horizon выше 30 к/с в 4K недоступен)"
+    );
 
     let outcome = rig
         .recorder
         .arm_preview(&video_arm_request(
-            StabilizationMode::Horizon,
+            StabilizationMode::Action,
             CameraSetup::VideoMode,
             PORTRAIT,
         ))

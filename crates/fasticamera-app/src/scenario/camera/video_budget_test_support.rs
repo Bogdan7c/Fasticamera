@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use android_shell::encoder_operating_rate::EncoderOperatingRate;
 use render_loop::config::LateLatchMode;
 use render_loop::path_timing::{DurationStats, EncoderSurfaceFacts, VideoPathTiming};
 use render_loop::viewfinder::{GpuWorkSuppression, SuppressibleGpuWork};
@@ -109,6 +110,7 @@ pub fn input_for(plan: VideoBudgetPlan, measurement: RecordingMeasurement) -> Re
         recorded_uris: vec![clip_4k60().uri],
         still_uris: Vec::new(),
         input_refusals: 0,
+        encoder_operating_rate: EncoderOperatingRate::MatchesFrameRate,
         early_error: None,
     }
 }

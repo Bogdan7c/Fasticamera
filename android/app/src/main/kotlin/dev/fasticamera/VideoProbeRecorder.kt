@@ -49,6 +49,7 @@ class VideoProbeRecorder(private val context: Context) {
         audioSampleRate: Int,
         audioChannels: Int,
         audioBitrateBps: Int,
+        operatingRateFps: Int,
     ): VideoProbeSession {
         val outFile = File(outputPath)
         outFile.parentFile?.mkdirs()
@@ -69,7 +70,7 @@ class VideoProbeRecorder(private val context: Context) {
         try {
             val vCodec = MediaCodec.createByCodecName(codecName)
             videoCodec = vCodec
-            val vFormat = buildVideoFormat(width, height, fps, bitrateBps, iFrameIntervalS, tenBitHlg)
+            val vFormat = buildVideoFormat(width, height, fps, bitrateBps, iFrameIntervalS, tenBitHlg, operatingRateFps)
             vCodec.configure(vFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             val inputSurface = vCodec.createInputSurface()
             surface = inputSurface
@@ -140,13 +141,15 @@ class VideoProbeRecorder(private val context: Context) {
         bitrateBps: Int,
         iFrameIntervalS: Int,
         tenBitHlg: Boolean,
+        operatingRateFps: Int,
     ): MediaFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_HEVC, width, height).apply {
         setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
         setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
         setInteger(MediaFormat.KEY_FRAME_RATE, fps)
         // Задаём целевую частоту работы и realtime-приоритет, чтобы аппаратный кодек сразу
-        // поднимал частоты с первого кадра без просадки на стартовом разгоне DVFS.
-        setInteger(MediaFormat.KEY_OPERATING_RATE, fps)
+        // поднимал частоты с первого кадра без просадки на стартовом разгоне DVFS. Рабочая частота — отдельное число
+        // от частоты файла: запас задаёт запуск (по умолчанию равна `fps`).
+        setInteger(MediaFormat.KEY_OPERATING_RATE, operatingRateFps)
         setInteger(MediaFormat.KEY_PRIORITY, 0)
         setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, iFrameIntervalS)
         if (tenBitHlg) {

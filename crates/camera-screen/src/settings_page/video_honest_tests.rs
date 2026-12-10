@@ -155,6 +155,8 @@ fn the_social_fallback_note_appears_only_where_social_does_not_apply() {
 #[test]
 fn horizon_is_named_after_what_it_really_does_at_the_default_resolution() {
     let mut settings = AppSettings::default();
+    // `Horizon` в 4K доступен только до 30 к/с (решение 10.12.2026): умолчание — 4K30.
+    settings.choose_video_default(VideoQuickChoice::Fps(VideoFps::Fps30));
     settings.choose_video_default(VideoQuickChoice::Stabilization(StabilizationMode::Horizon));
     settings.choose_video_default(VideoQuickChoice::Resolution(VideoResolution::Uhd4K));
     let at_4k = simple(SettingsPage::Video, &settings);

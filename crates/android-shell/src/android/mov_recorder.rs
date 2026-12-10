@@ -93,7 +93,7 @@ impl AndroidMovRecorderSession {
                 .call_method(
                     &recorder,
                     jni_str!("openMov"),
-                    jni_sig!("(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZIIIIILjava/lang/String;ZIIZIII)Ldev/fasticamera/MovVideoEncoderSession;"),
+                    jni_sig!("(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZIIIIILjava/lang/String;ZIIZIIII)Ldev/fasticamera/MovVideoEncoderSession;"),
                     &[
                         JValue::Int(req.target_mode),
                         JValue::Object(&display_name),
@@ -115,6 +115,8 @@ impl AndroidMovRecorderSession {
                         JValue::Int(req.audio_sample_rate),
                         JValue::Int(req.audio_channels),
                         JValue::Int(req.audio_bitrate_bps),
+                        // Последний параметр `operatingRateFps`: рабочая частота кодера, уже посчитанная в Rust.
+                        JValue::Int(req.operating_rate_fps),
                     ],
                 )?
                 .l()?;

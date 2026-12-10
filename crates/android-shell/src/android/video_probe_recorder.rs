@@ -56,7 +56,16 @@ impl VideoProbeRecorderService for AndroidVideoProbeRecorderService {
     }
 
     fn open(&self, spec: &VideoProbeSpec) -> Result<Box<dyn VideoProbeSession>, VideoProbeFailure> {
-        let req = prepare_video_probe_request(spec)?;
+        let encoder_operating_rate = self.runtime.config().encoder_operating_rate;
+        let req = prepare_video_probe_request(spec, encoder_operating_rate)?;
+        // Журнал подключения кодера пробы: две назначенные ему частоты (для сверки прогона A/B на телефоне).
+        tracing::info!(
+            target: "fasticamera::video_probe",
+            fps = req.fps,
+            operating_rate_fps = req.operating_rate_fps,
+            operating_rate = %encoder_operating_rate,
+            "кодер пробы: открытие сессии"
+        );
         let accounting = Arc::clone(self.runtime.accounting());
         let (session, window) = call_platform(&self.runtime, |env, platform| {
             let recorder = video_probe_recorder_object(env, platform)?;
@@ -66,7 +75,7 @@ impl VideoProbeRecorderService for AndroidVideoProbeRecorderService {
                 .call_method(
                     &recorder,
                     jni_str!("open"),
-                    jni_sig!("(Ljava/lang/String;IIIIIILjava/lang/String;ZZIII)Ldev/fasticamera/VideoProbeSession;"),
+                    jni_sig!("(Ljava/lang/String;IIIIIILjava/lang/String;ZZIIII)Ldev/fasticamera/VideoProbeSession;"),
                     &[
                         JValue::Object(&output_path),
                         JValue::Int(req.width),
@@ -81,6 +90,8 @@ impl VideoProbeRecorderService for AndroidVideoProbeRecorderService {
                         JValue::Int(req.audio_sample_rate),
                         JValue::Int(req.audio_channels),
                         JValue::Int(req.audio_bitrate_bps),
+                        // Последний параметр `operatingRateFps`: рабочая частота кодера, уже посчитанная в Rust.
+                        JValue::Int(req.operating_rate_fps),
                     ],
                 )?
                 .l()?;

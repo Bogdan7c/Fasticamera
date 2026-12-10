@@ -8,6 +8,7 @@
 #                           [--tone-base agx|aces|filmic|legacy] [--mosaic-path fused|cleaned_mosaic]
 #                           [--raw-series-plan JSON] [--video-probe-plan JSON] [--video-budget-plan JSON]
 #                           [--video-path-ab JSON] [--late-latch disabled|before_camera_poll]
+#                           [--encoder-operating-rate-percent N]
 #                           <сценарий>
 #
 # Сценарии (--timeout в скобках): hello, panic (debug), lifecycle, permission (60), motion, platform,
@@ -36,6 +37,10 @@
 # "display_present":"after_gpu_done"(по умолчанию: показ экрана уходит, когда GPU закончил кадр; в режиме фото показ всегда сразу)|"immediately_after_submit"(прежнее поведение),
 # "initial_gpu_work_suppression":["ui_overlay_drawing",...]} (screen_presentation через параметр запуска отвергается: его подавляет только план video-budget, и только внутри записи).
 # --late-latch disabled|before_camera_poll — поздний захват кадра камеры (render.present_target.late_latch), только сценарии с экраном/камерой.
+# --encoder-operating-rate-percent N — рабочая частота видеокодера (MediaFormat.KEY_OPERATING_RATE) в процентах от частоты файла: fps × N / 100
+# (целое, 100..400; по умолчанию 100 — рабочая равна частоте файла, как было всегда). Для сравнения A/B «запас по рабочей частоте» на 4K60
+# без пересборки; только сценарии видео (video, video-*). Значение вне 100..400 запуск отвергает; применённое число пишется в отчёт
+# video-budget (applied.encoder_operating_rate_percent) и в журнал открытия кодера. Пример: --encoder-operating-rate-percent 150 video-budget
 # Видоискатель 07: viewfinder (120; ISP за минуту: к/с, GPU, AWB, задержка, скриншоты; --neutral-card —
 # ещё и «серая карта в центре вышла серой», телефон наведён на карту); viewfinder-latency (240; ABBA
 # двух профилей baseline / tuned: 6 окон × 20 с = 120 с + запуск); viewfinder-stage-budget (~6 мин на строку, по умолчанию 9 строк = 3600;
@@ -205,6 +210,7 @@ video_probe_plan=""
 video_budget_plan=""
 video_path_ab=""
 late_latch=""
+encoder_operating_rate_percent=""
 timeout_given=false
 neutral_card=false
 keep_captures=false
@@ -238,6 +244,7 @@ while [[ $# -gt 0 ]]; do
         --video-budget-plan) video_budget_plan="${2:-}"; shift 2 ;;
         --video-path-ab) video_path_ab="${2:-}"; shift 2 ;;
         --late-latch) late_latch="${2:-}"; shift 2 ;;
+        --encoder-operating-rate-percent) encoder_operating_rate_percent="${2:-}"; shift 2 ;;
         --neutral-card) neutral_card=true; shift ;;
         --keep-captures) keep_captures=true; shift ;;
         -h|--help) usage; exit "$EXIT_OK" ;;
@@ -354,6 +361,17 @@ if [[ "$video_path_ab" == *"'"* ]]; then
 fi
 if [[ -n "$late_latch" && ! "$late_latch" =~ ^(disabled|before_camera_poll)$ ]]; then
     log_error "--late-latch ждёт disabled или before_camera_poll, а не '$late_latch'"
+    exit "$EXIT_USAGE"
+fi
+# Границы повторяют MIN/MAX_OPERATING_RATE_PERCENT из crates/android-shell/src/encoder_operating_rate.rs (сверяет тест
+# scripts/tests/test_smoke_device_script_operating_rate.py); Rust всё равно отвергает значение вне границ, это лишь ранний отказ.
+if [[ -n "$encoder_operating_rate_percent" ]] &&
+    { [[ ! "$encoder_operating_rate_percent" =~ ^[0-9]+$ ]] || ((10#$encoder_operating_rate_percent < 100 || 10#$encoder_operating_rate_percent > 400)); }; then
+    log_error "--encoder-operating-rate-percent ждёт целое от 100 до 400, а не '$encoder_operating_rate_percent'"
+    exit "$EXIT_USAGE"
+fi
+if [[ -n "$encoder_operating_rate_percent" && ! "$scenario" =~ ^(video|video-.*)$ ]]; then
+    log_error "--encoder-operating-rate-percent имеет смысл только для сценариев видео, а не '$scenario'"
     exit "$EXIT_USAGE"
 fi
 if [[ -n "$late_latch" && ! "$scenario" =~ ^(video|video-.*|viewfinder|viewfinder-.*|screen|zoom|3a|glass|capture|standby)$ ]]; then
@@ -560,6 +578,7 @@ start_activity "$serial" "$package" -e scenario "$scenario" ${stages:+-e stages 
     ${video_budget_plan:+-e video_budget_plan "'$video_budget_plan'"} \
     ${video_path_ab:+-e video_path_ab "'$video_path_ab'"} \
     ${late_latch:+-e late_latch "$late_latch"} \
+    ${encoder_operating_rate_percent:+-e encoder_operating_rate_percent "$((10#$encoder_operating_rate_percent))"} \
     -e white_memory none \
     -e settings_memory none ||
     exit "$EXIT_BUILD_OR_INSTALL_FAILED"

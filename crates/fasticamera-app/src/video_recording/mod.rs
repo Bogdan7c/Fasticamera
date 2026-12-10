@@ -11,6 +11,8 @@
 pub mod arming;
 pub mod arming_plan;
 mod arming_pool;
+#[cfg(test)]
+mod arming_stabilization_guard_tests;
 mod arming_support;
 #[cfg(test)]
 mod arming_timing_tests;

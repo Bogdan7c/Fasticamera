@@ -396,6 +396,7 @@ class MovVideoEncoderSession private constructor(
             audioSampleRate: Int,
             audioChannels: Int,
             audioBitrateBps: Int,
+            operatingRateFps: Int,
         ): MovVideoEncoderSession {
             val resolveLocal: (String) -> File = { rawPath ->
                 val raw = File(rawPath)
@@ -432,7 +433,8 @@ class MovVideoEncoderSession private constructor(
                     setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                     setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
                     setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                    setInteger(MediaFormat.KEY_OPERATING_RATE, fps)
+                    // Рабочая частота — отдельное число от частоты файла: запас задаёт запуск (по умолчанию равна `fps`).
+                    setInteger(MediaFormat.KEY_OPERATING_RATE, operatingRateFps)
                     setInteger(MediaFormat.KEY_PRIORITY, 0)
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, iFrameIntervalS)
                     VideoHdrMetadata.applyVideoColorFormat(this, useHevc, colorModeCode, hdrPeakNits)

@@ -17,6 +17,7 @@ mod recording;
 pub mod resolve;
 mod source_frame;
 mod stabilization;
+mod stabilization_rules;
 mod storage;
 
 pub use audio::{
@@ -61,6 +62,9 @@ pub use source_frame::{
 pub use stabilization::{
     HorizonBehavior, MAX_STABILIZATION_SENSITIVITY, MIN_STABILIZATION_SENSITIVITY, PanResponseCurve, StabilizationMode,
     StabilizationSensitivity, StabilizationSensitivityError, StabilizationSettings,
+};
+pub use stabilization_rules::{
+    StabilizationAvailability, StabilizationUnavailable, nearest_available_stabilization, stabilization_availability,
 };
 pub use storage::{
     ContainerFormat, HARD_STOP_FREE_SPACE_BYTES, HARD_STOP_RESERVE_SECONDS, LowSpaceWarningThreshold, MAX_URI_REF_LEN,

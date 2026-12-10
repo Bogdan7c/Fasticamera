@@ -110,6 +110,8 @@ pub struct VideoValueTexts {
     pub stab_horizon_leveling: String,
     /// `Horizon` там, где он держит горизонт на полные 360° (`1080p`, `720p`).
     pub stab_horizon_lock: String,
+    /// Значение строки `Horizon`, пока формат записи его не держит (`4K` на `50/60 к/с`); причина — в сноске.
+    pub stab_horizon_unavailable: String,
     pub pan_adaptive: String,
     pub pan_locked: String,
     pub audio_own_dsp: String,
@@ -302,6 +304,7 @@ impl Default for VideoValueTexts {
             stab_action: owned("Action"),
             stab_horizon_leveling: owned("Horizon Leveling ±31°"),
             stab_horizon_lock: owned("Horizon Lock 360°"),
+            stab_horizon_unavailable: owned("Unavailable"),
             pan_adaptive: owned("Adaptive"),
             pan_locked: owned("Locked hold"),
             audio_own_dsp: owned("Own DSP"),

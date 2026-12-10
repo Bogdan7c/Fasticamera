@@ -117,6 +117,11 @@ import org.json.JSONObject
  * `lateLatch` — поздний захват кадра камеры (intent-параметр `late_latch`, поле `render.present_target.late_latch`):
  * `disabled` или `before_camera_poll`. Значение — строкой как есть, проверяет Rust.
  *
+ * `encoderOperatingRatePercent` — рабочая частота видеокодера в процентах от частоты файла (intent-параметр
+ * `encoder_operating_rate_percent`, поле `shell.encoder_operating_rate_percent`): `KEY_OPERATING_RATE = fps × N / 100`,
+ * `100..=400`. Число уходит в JSON числом, а нечисловая строка — как есть: Rust отвергает её при initialize громко, а
+ * не берёт молча умолчание. Без параметра поля нет, и Rust берёт 100 (рабочая частота равна частоте файла).
+ *
  * `untrustedOpticalAxisCameras` — ID камер, чьей оптической оси из калибровки HAL верить нельзя (профиль
  * телефона из `fasticamera.zoom.untrustedOpticalAxisCameras`, поле `camera.engine.zoom.untrusted_optical_axis_cameras`).
  * Пустой список в JSON не попадает: Rust берёт пустое умолчание. ID проверяет Rust.
@@ -156,6 +161,7 @@ data class NativeConfig(
     val videoBudgetPlan: String? = null,
     val videoPathAb: String? = null,
     val lateLatch: String? = null,
+    val encoderOperatingRatePercent: String? = null,
     val dngMode: String? = null,
     val denoiseMode: String? = null,
 ) {
@@ -264,6 +270,11 @@ data class NativeConfig(
         if (render.length() > 0) {
             json.put("render", render)
         }
+        // Рабочая частота видеокодера: число — числом, нечисловая строка — как есть (её отвергнет Rust). Секция `shell`
+        // в Kotlin больше ничем не заполняется, остальные её поля Rust берёт по умолчанию.
+        encoderOperatingRatePercent?.let { value ->
+            json.put("shell", JSONObject().put("encoder_operating_rate_percent", numberOrRaw(value)))
+        }
         // Токены поверхности и «меньше движения» живут в одной секции `camera_screen`: собираем её целиком, чтобы одно
         // не затёрло другое.
         val cameraScreen = JSONObject()
@@ -338,6 +349,9 @@ data class NativeConfig(
 
         /** Intent-параметр позднего захвата кадра камеры (`disabled` | `before_camera_poll`). */
         const val EXTRA_LATE_LATCH = "late_latch"
+
+        /** Intent-параметр рабочей частоты видеокодера, % от частоты файла (строка с целым `100..=400`, проверяет Rust). */
+        const val EXTRA_ENCODER_OPERATING_RATE_PERCENT = "encoder_operating_rate_percent"
 
         /** Intent-параметр со списком работ `gpu-saturation-bench` через запятую (имена каталога). */
         const val EXTRA_SATURATION_WORKLOADS = "saturation_workloads"
@@ -466,6 +480,7 @@ data class NativeConfig(
             videoBudgetPlan = intent.getStringExtra(EXTRA_VIDEO_BUDGET_PLAN),
             videoPathAb = intent.getStringExtra(EXTRA_VIDEO_PATH_AB),
             lateLatch = intent.getStringExtra(EXTRA_LATE_LATCH),
+            encoderOperatingRatePercent = intent.getStringExtra(EXTRA_ENCODER_OPERATING_RATE_PERCENT),
             dngMode = intent.getStringExtra(EXTRA_DNG_MODE),
             denoiseMode = intent.getStringExtra(EXTRA_DENOISE_MODE),
         )

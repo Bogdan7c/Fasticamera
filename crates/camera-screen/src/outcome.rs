@@ -122,11 +122,14 @@ pub enum Rejection {
     NotRecording,
     /// Координатор видеозаписи ещё финализирует прошлую запись или ждёт результата порта.
     VideoStillBusy,
+    /// Режим стабилизации недоступен на выбранном формате записи (`Horizon` в `4K` на `50/60 к/с`, решение
+    /// 10.12.2026): пункт неактивен, тап по нему (в обход экрана) получает отказ.
+    StabilizationUnavailableForFormat,
 }
 
 impl Rejection {
     /// Число причин (размер таблицы счётчиков). Сверяется с [`Rejection::ALL`] на этапе компиляции.
-    const COUNT: usize = 34;
+    const COUNT: usize = 35;
 
     /// Номер ячейки счётчика. `match` без `_`: новый вариант `Rejection` не скомпилируется, пока ему
     /// не дали номер, — забытая ячейка невозможна. Согласованность номеров с `ALL` проверяет тест.
@@ -166,6 +169,7 @@ impl Rejection {
             Rejection::RecordingInProgress => 31,
             Rejection::NotRecording => 32,
             Rejection::VideoStillBusy => 33,
+            Rejection::StabilizationUnavailableForFormat => 34,
         }
     }
 
@@ -205,6 +209,7 @@ impl Rejection {
         Rejection::RecordingInProgress,
         Rejection::NotRecording,
         Rejection::VideoStillBusy,
+        Rejection::StabilizationUnavailableForFormat,
     ];
 }
 

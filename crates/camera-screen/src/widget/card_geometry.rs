@@ -59,6 +59,15 @@ impl ScreenGeometry {
         )
     }
 
+    /// Центр подписи под рядом вариантов («почему вариант неактивен»).
+    pub(crate) fn card_caption_center(&self) -> Point {
+        let card = &self.config().card;
+        Point::new(
+            self.card().center().x,
+            self.card().min_y() + card.options_caption_center_from_top_pt,
+        )
+    }
+
     /// Зона варианта `index` из `count`: ряд центрирован по `options_center` (середина карточки плюс смещение), шаг — конфиг.
     pub(crate) fn card_option_slot(&self, index: usize, count: usize) -> Rect {
         let card = &self.config().card;

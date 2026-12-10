@@ -6,6 +6,8 @@ use settings_contract::*;
 #[test]
 fn live_choice_does_not_touch_the_default_and_default_choice_moves_both() {
     let mut settings = AppSettings::default();
+    // `Horizon` в 4K доступен только до 30 к/с (решение 10.12.2026): живой формат — 4K30.
+    settings.choose_video_live(VideoQuickChoice::Fps(VideoFps::Fps30));
     settings.choose_video_live(VideoQuickChoice::Stabilization(StabilizationMode::Horizon));
     assert_eq!(settings.video.stabilization.mode, StabilizationMode::Horizon);
     assert_eq!(settings.video_defaults.stabilization, StabilizationMode::Standard);
@@ -16,6 +18,16 @@ fn live_choice_does_not_touch_the_default_and_default_choice_moves_both() {
     // Другие группы не тронуты.
     assert_eq!(settings.video.resolution, VideoResolution::Uhd4K);
     assert_eq!(settings.video_defaults.resolution, VideoResolution::Uhd4K);
+    assert_eq!(
+        settings.video.fps,
+        VideoFps::Fps30,
+        "частота живого значения не тронута"
+    );
+    assert_eq!(
+        settings.video_defaults.fps,
+        VideoFps::Fps60,
+        "частота умолчания не тронута"
+    );
 }
 
 #[test]
@@ -125,7 +137,7 @@ fn choosing_the_already_current_default_leaves_the_diverged_live_value_untouched
     settings.choose_video_default(VideoQuickChoice::Stabilization(StabilizationMode::Action));
     // На экране съёмки выбрано другое, чем умолчание.
     settings.choose_video_live(VideoQuickChoice::Resolution(VideoResolution::Uhd4K));
-    settings.choose_video_live(VideoQuickChoice::Fps(VideoFps::Fps60));
+    settings.choose_video_live(VideoQuickChoice::Fps(VideoFps::Fps24));
     settings.choose_video_live(VideoQuickChoice::ColorMode(VideoColorMode::Sdr));
     settings.choose_video_live(VideoQuickChoice::Stabilization(StabilizationMode::Horizon));
     let before = settings.clone();
@@ -143,7 +155,7 @@ fn choosing_the_already_current_default_leaves_the_diverged_live_value_untouched
 
     assert_eq!(settings, before, "повторный выбор текущего умолчания ничего не меняет");
     assert_eq!(settings.video.resolution, VideoResolution::Uhd4K);
-    assert_eq!(settings.video.fps, VideoFps::Fps60);
+    assert_eq!(settings.video.fps, VideoFps::Fps24);
     assert_eq!(settings.video.stabilization.mode, StabilizationMode::Horizon);
 }
 

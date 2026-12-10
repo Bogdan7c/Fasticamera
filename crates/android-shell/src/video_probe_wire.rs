@@ -7,6 +7,8 @@ use std::time::Duration;
 use serde::Deserialize;
 use shell_contract::video_probe::{VideoProbeAudioMode, VideoProbeFailure, VideoProbeSpec, VideoProbeTrackStats};
 
+use crate::encoder_operating_rate::EncoderOperatingRate;
+
 /// Проверенные параметры `VideoProbeRecorder.open(...)` для JNI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoProbeJniRequest {
@@ -14,6 +16,8 @@ pub struct VideoProbeJniRequest {
     pub width: i32,
     pub height: i32,
     pub fps: i32,
+    /// Рабочая частота кодера, к/с (`KEY_OPERATING_RATE`): уже посчитана по `fps` и запасу запуска.
+    pub operating_rate_fps: i32,
     pub bitrate_bps: i32,
     pub i_frame_interval_s: i32,
     pub orientation_hint_degrees: i32,
@@ -25,8 +29,12 @@ pub struct VideoProbeJniRequest {
     pub audio_bitrate_bps: i32,
 }
 
-/// Проверяет `VideoProbeSpec` перед переходом через JNI.
-pub fn prepare_video_probe_request(spec: &VideoProbeSpec) -> Result<VideoProbeJniRequest, VideoProbeFailure> {
+/// Проверяет `VideoProbeSpec` перед переходом через JNI. `encoder_operating_rate` — запас рабочей частоты кодера из
+/// конфига запуска: по нему здесь считается число для `KEY_OPERATING_RATE`.
+pub fn prepare_video_probe_request(
+    spec: &VideoProbeSpec,
+    encoder_operating_rate: EncoderOperatingRate,
+) -> Result<VideoProbeJniRequest, VideoProbeFailure> {
     if spec.output_path.trim().is_empty() {
         return Err(VideoProbeFailure::EncoderStartFailed {
             reason: "пустой путь выходного MP4".to_owned(),
@@ -68,6 +76,7 @@ pub fn prepare_video_probe_request(spec: &VideoProbeSpec) -> Result<VideoProbeJn
         width,
         height,
         fps,
+        operating_rate_fps: encoder_operating_rate.operating_rate_for(fps),
         bitrate_bps,
         i_frame_interval_s,
         orientation_hint_degrees: i32::from(spec.orientation_hint_degrees),
@@ -194,7 +203,7 @@ mod tests {
 
     #[test]
     fn prepares_valid_spec_and_rejects_bad_dimensions() {
-        let req = prepare_video_probe_request(&sample_spec()).expect("valid");
+        let req = prepare_video_probe_request(&sample_spec(), EncoderOperatingRate::MatchesFrameRate).expect("valid");
         assert!(req.ten_bit_hlg);
         assert!(req.audio_enabled);
         assert_eq!((req.width, req.height, req.fps), (3840, 2160, 60));
@@ -202,9 +211,21 @@ mod tests {
         let mut bad = sample_spec();
         bad.width = 0;
         assert!(matches!(
-            prepare_video_probe_request(&bad),
+            prepare_video_probe_request(&bad, EncoderOperatingRate::MatchesFrameRate),
             Err(VideoProbeFailure::EncoderStartFailed { .. })
         ));
+    }
+
+    #[test]
+    fn the_operating_rate_follows_the_file_rate_by_default_and_the_launch_percent_when_raised() {
+        let default_request =
+            prepare_video_probe_request(&sample_spec(), EncoderOperatingRate::MatchesFrameRate).expect("умолчание");
+        assert_eq!(default_request.operating_rate_fps, 60);
+
+        let raised = EncoderOperatingRate::from_percent(200).expect("200% допустимо");
+        let raised_request = prepare_video_probe_request(&sample_spec(), raised).expect("запас 200%");
+        assert_eq!(raised_request.fps, 60, "частота файла запасом не меняется");
+        assert_eq!(raised_request.operating_rate_fps, 120);
     }
 
     #[test]

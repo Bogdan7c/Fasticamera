@@ -103,25 +103,34 @@ pub(super) fn stand_with_retry(attempts: u32) -> ScreenStand {
 /// Видеорежим умолчаний (`4K60`, стабилизация `Standard`): `4:3`, 60 к/с, 3A `Video`, OIS вкл., look-ahead по бюджету
 /// режима `Standard` при 60 к/с.
 pub(super) fn is_video_mode_setup(setup: &CameraSetup) -> bool {
-    setup
-        .stream
-        .is_some_and(|mode| mode.readout == ReadoutAspect::FourByThree && mode.frame_rate.frames_per_second() == 60)
-        && setup.three_a == ThreeAProfile::Video
+    is_video_mode_setup_at(setup, VideoFps::Fps60)
+}
+
+/// То же при частоте файла `fps`: камера идёт на этой частоте, а пул — с запасом под самый глубокий режим при ней.
+pub(super) fn is_video_mode_setup_at(setup: &CameraSetup, fps: VideoFps) -> bool {
+    setup.stream.is_some_and(|mode| {
+        mode.readout == ReadoutAspect::FourByThree && mode.frame_rate.frames_per_second() == fps.as_u32()
+    }) && setup.three_a == ThreeAProfile::Video
         && setup.ois == Some(OpticalStabilizationControl::On)
         // Пул взвода — запас под самый глубокий режим стабилизации, а не глубина Standard (решение владельца 09.12).
         && setup.look_ahead_frames
             == fasticamera::video_recording::stabilization_pool_reserve_demand(
-                VideoFps::Fps60,
+                fps,
                 video_stabilization::StabilizationLatencyBudgets::DEFAULT,
             )
             .look_ahead_frames
 }
 
 pub(super) fn enter_video_and_wait_armed(stand: &mut ScreenStand) {
+    enter_video_and_wait_armed_at(stand, VideoFps::Fps60);
+}
+
+/// Вход в VIDEO и ожидание взвода при частоте файла `fps` (формат стенда задан заранее).
+pub(super) fn enter_video_and_wait_armed_at(stand: &mut ScreenStand, fps: VideoFps) {
     stand.send_action(ScreenAction::ModeSelected(CaptureMode::Video));
     stand.pump_until(
         "превью видео взведено, камера в видеорежиме",
-        |s| arms(s) == 1 && is_video_mode_setup(&camera_setup(s)),
+        |s| arms(s) == 1 && is_video_mode_setup_at(&camera_setup(s), fps),
     );
 }
 

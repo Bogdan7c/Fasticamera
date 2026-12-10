@@ -184,3 +184,54 @@ fn a_misspelled_ab_key_or_late_latch_value_rejects_the_whole_config() {
         );
     }
 }
+
+/// Конфиг с секцией `shell` (как её собирает Kotlin из `encoder_operating_rate_percent`).
+fn with_shell(shell: &str) -> String {
+    format!(r#"{{"build_type":"debug","log_filter":"info","shell":{shell}}}"#)
+}
+
+#[test]
+fn the_encoder_operating_rate_percent_from_kotlin_reaches_the_validated_shell_config() {
+    // Kotlin кладёт число (`numberOrRaw`); в JSON целое приходит без дробной части.
+    let config = RuntimeConfig::from_json(&with_shell(r#"{"encoder_operating_rate_percent":150}"#)).expect("конфиг");
+    let rate = config.validated_shell().encoder_operating_rate;
+    assert_eq!(rate.percent(), 150);
+    assert_eq!(
+        rate.operating_rate_for(60),
+        90,
+        "4K60 с запасом 150% просит у кодера 90 к/с"
+    );
+
+    let defaults = RuntimeConfig::from_json(r#"{"build_type":"debug","log_filter":"info"}"#).expect("конфиг");
+    assert_eq!(
+        defaults.validated_shell().encoder_operating_rate,
+        android_shell::encoder_operating_rate::EncoderOperatingRate::MatchesFrameRate,
+        "без параметра запуска рабочая частота равна частоте файла"
+    );
+}
+
+#[test]
+fn an_encoder_operating_rate_outside_the_range_or_not_a_number_rejects_the_whole_config() {
+    for (label, shell) in [
+        ("ниже диапазона", r#"{"encoder_operating_rate_percent":99}"#),
+        ("выше диапазона", r#"{"encoder_operating_rate_percent":401}"#),
+        ("нуль", r#"{"encoder_operating_rate_percent":0}"#),
+        ("строка вместо числа", r#"{"encoder_operating_rate_percent":"abc"}"#),
+        ("дробное", r#"{"encoder_operating_rate_percent":150.5}"#),
+    ] {
+        let error = RuntimeConfig::from_json(&with_shell(shell)).expect_err(label);
+        assert!(
+            matches!(error, ConfigError::Shell(_) | ConfigError::Malformed(_)),
+            "{label}: {error}"
+        );
+    }
+    // Число вне диапазона отвергает проверка оболочки, и её ошибка называет поле и границы.
+    let error = RuntimeConfig::from_json(&with_shell(r#"{"encoder_operating_rate_percent":450}"#))
+        .expect_err("450 вне диапазона");
+    assert!(matches!(error, ConfigError::Shell(_)), "{error}");
+    let message = error.to_string();
+    assert!(
+        message.contains("encoder_operating_rate_percent") && message.contains("450") && message.contains("400"),
+        "{message}"
+    );
+}

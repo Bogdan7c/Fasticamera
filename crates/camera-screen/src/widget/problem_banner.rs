@@ -72,6 +72,7 @@ pub(crate) const fn video_alert_text(alert: VideoAlert) -> &'static str {
         VideoAlert::StoppedAppBackground => "STOPPED: APP IN BACKGROUND",
         VideoAlert::StoppedByError => "STOPPED: RECORDING ERROR",
         VideoAlert::RecordingLost => "CLIP NOT SAVED",
+        VideoAlert::HorizonUnavailableUsingStandard => "HORIZON NEEDS 30 FPS: USING STANDARD",
     }
 }
 

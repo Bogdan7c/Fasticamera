@@ -24,6 +24,8 @@ use shell_contract::text_input::{TextInputService, TextRequest};
 use shell_contract::thermal::{HeadroomForecast, ThermalHeadroom, ThermalSource, ThermalSourceError, ThermalStatus};
 use shell_contract::vsync::{VsyncSlot, VsyncSource, VsyncSourceError, VsyncSubscription};
 
+use crate::encoder_operating_rate::EncoderOperatingRate;
+
 use super::choreographer_thread::start_choreographer_thread;
 use super::platform_calls::PlatformCall;
 use super::power_sampler::{PowerSamplerThread, start_power_sampler};
@@ -66,6 +68,12 @@ impl AndroidShellServices {
         self.runtime
             .attached_platform()
             .map(|platform| platform.haptic_capabilities().clone())
+    }
+
+    /// Рабочая частота видеокодера относительно частоты файла по конфигу запуска (для отчётов сценариев: что
+    /// действовало на кодере; сами кодеры берут её из того же конфига при открытии сессии).
+    pub fn encoder_operating_rate(&self) -> EncoderOperatingRate {
+        self.runtime.config().encoder_operating_rate
     }
 
     /// Состояние подписки теплового монитора.

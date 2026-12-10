@@ -2,7 +2,7 @@
 //!
 //! Все строки используют только символы из `crates/ui-draw/assets/bake.json` (ASCII + `·` + `•`).
 
-use video_contract::{VideoColorProfile, VideoFps, VideoResolution};
+use video_contract::{StabilizationUnavailable, VideoColorProfile, VideoFps, VideoResolution};
 
 /// Форматирует длительность активной записи в `HH:MM:SS` (без учёта паузы).
 pub fn format_recording_timer(duration_us: u64) -> String {
@@ -66,5 +66,13 @@ pub const fn color_popover_label(profile: VideoColorProfile) -> &'static str {
         VideoColorProfile::Sdr8Rec709 => "SDR",
         VideoColorProfile::Hdr10Hlg | VideoColorProfile::Hdr10Pq => "HDR",
         VideoColorProfile::LogAcescct => "LOG",
+    }
+}
+
+/// Подпись «почему режим стабилизации неактивен» (английский, как весь UI). Один источник для карточки STAB над
+/// затвором и для страницы `Settings → Video`, чтобы формулировка не разошлась.
+pub const fn stabilization_unavailable_caption(reason: StabilizationUnavailable) -> &'static str {
+    match reason {
+        StabilizationUnavailable::HorizonNeeds30FpsOrLessIn4K => "Available up to 30 fps or in 1080p",
     }
 }

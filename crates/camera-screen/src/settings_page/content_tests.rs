@@ -354,10 +354,15 @@ fn every_choice_item_has_a_page_with_rows_and_switch_items_have_none() {
     for item in SettingsPage::CHOICE_ITEMS {
         let content = simple(SettingsPage::Choice(item), &AppSettings::default());
         assert!(!rows(&content).is_empty(), "{item:?}: пустая подстраница");
+        // Строка, которую формат не допускает (`Horizon` в 4K на 60 к/с), неактивна и галочки не имеет.
+        let inert_rows = rows(&content)
+            .into_iter()
+            .filter(|row| matches!(row.intent, RowIntent::Inert))
+            .count();
         assert_eq!(
             rows(&content).len(),
-            checked_row_count(&content),
-            "{item:?}: у каждой строки выбора есть галочка-аксессуар"
+            checked_row_count(&content) + inert_rows,
+            "{item:?}: у каждой строки выбора есть галочка-аксессуар (кроме неактивных)"
         );
         assert!(!content.title.is_empty(), "{item:?}: нет заголовка");
     }

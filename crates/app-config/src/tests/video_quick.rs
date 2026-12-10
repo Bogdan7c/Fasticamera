@@ -38,7 +38,8 @@ fn choose_defaults_and_different_live_values(dir: &Path) {
     applied(store.apply(SettingChange::VideoQuick(VideoQuickChoice::Resolution(
         VideoResolution::Uhd4K,
     ))));
-    applied(store.apply(SettingChange::VideoQuick(VideoQuickChoice::Fps(VideoFps::Fps60))));
+    // 24 к/с, а не 60: `Horizon` в 4K доступен только до 30 к/с (решение 10.12.2026), а ниже живым выбирается Horizon.
+    applied(store.apply(SettingChange::VideoQuick(VideoQuickChoice::Fps(VideoFps::Fps24))));
     applied(store.apply(SettingChange::VideoQuick(VideoQuickChoice::ColorMode(
         VideoColorMode::Log,
     ))));
@@ -108,7 +109,7 @@ fn keep_groups_survive_restart_with_live_values() {
         VideoResolution::Uhd4K,
         "Keep: живое разрешение"
     );
-    assert_eq!(settings.video.fps, VideoFps::Fps60, "Keep: живой FPS");
+    assert_eq!(settings.video.fps, VideoFps::Fps24, "Keep: живой FPS");
     assert_eq!(settings.video.color, VideoColorProfile::LogAcescct, "Keep: живой цвет");
     assert_eq!(
         settings.video.view_assist,
@@ -409,10 +410,12 @@ fn v2_migration_keeps_defaults_and_remembered_live_values_apart_for_kept_groups(
         "формат keep: живое 4K"
     );
     assert_eq!(settings.video.fps, VideoFps::Fps60, "формат keep: живое 60");
+    // В файле v2 лежит `4K60 + Horizon`: недопустимое сочетание при чтении приводится правилом владельца
+    // (решение 10.12.2026), миграция файла не нужна. Формат (keep) остаётся как был, меняется только режим.
     assert_eq!(
         settings.video.stabilization.mode,
-        StabilizationMode::Horizon,
-        "стабилизация keep: живой Horizon"
+        StabilizationMode::Standard,
+        "стабилизация keep: Horizon в 4K на 60 к/с при загрузке стал Standard"
     );
     // Группа `reset` (цвет): запомненный LOG не воскресает, живое = умолчание.
     assert_eq!(settings.video.color, VideoColorProfile::Sdr8Rec709);
@@ -431,7 +434,11 @@ fn v2_migration_keeps_defaults_and_remembered_live_values_apart_for_kept_groups(
     let settings = &reopened.store.snapshot().settings;
     assert_eq!(settings.video.resolution, VideoResolution::Uhd4K);
     assert_eq!(settings.video.fps, VideoFps::Fps60);
-    assert_eq!(settings.video.stabilization.mode, StabilizationMode::Horizon);
+    assert_eq!(
+        settings.video.stabilization.mode,
+        StabilizationMode::Standard,
+        "нормализованное значение записалось и пережило перезапуск"
+    );
     assert_eq!(settings.video_defaults.resolution, VideoResolution::P1080);
     assert_eq!(settings.video_defaults.stabilization, StabilizationMode::Standard);
 }

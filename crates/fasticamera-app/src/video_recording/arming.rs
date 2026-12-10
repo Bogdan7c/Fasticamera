@@ -44,10 +44,13 @@ use render_loop::viewfinder::{
     VideoProbeCommandKind, VideoProbeCommandOutcome, ViewfinderCommand,
 };
 use thiserror::Error;
-use video_contract::PipGeometry;
+use video_contract::{PipGeometry, StabilizationMode, StabilizationUnavailable};
 use video_stabilization::OisCompensationMode;
 
-use super::arming_plan::{ArmLifetime, ArmPlan, CameraSetup, CameraTargets, DualCamCamera, VideoArmRequest, plan_arm};
+use super::arming_plan::{
+    ArmLifetime, ArmPlan, CameraSetup, CameraTargets, DualCamCamera, VideoArmRequest, check_stabilization_fits_format,
+    plan_arm,
+};
 use super::arming_pool::{PoolDemandEffect, PoolDemandHold, PoolShortfallCause, StreamChange};
 use super::arming_support::{camera_rejected, same_chain_ignoring_orientation, same_readout_and_rate, streaming_mode};
 use super::pool_demand::{VideoPoolPlan, armed_pool_demand};
@@ -162,6 +165,13 @@ pub enum ArmedFormatCheck {
 /// Почему взвод не удался (всё уже откатено к базе).
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum VideoArmFailure {
+    /// Режим стабилизации профиля недоступен на формате записи (`Horizon` в `4K` выше `30 к/с`, решение 10.12.2026).
+    /// Отказ ДО любых изменений камеры и рендера.
+    #[error("режим стабилизации {mode:?} недоступен на формате записи: {reason:?}")]
+    StabilizationUnavailableForFormat {
+        mode: StabilizationMode,
+        reason: StabilizationUnavailable,
+    },
     /// Камера не вышла на поток за срок: перенастроить её нечем.
     #[error("камера не идёт потоком: взвести видео нельзя")]
     CameraNotStreaming,
@@ -327,6 +337,17 @@ impl VideoArming {
 
     /// Взводит (или перевзводит) путь. При сбое всё откатывается к базе и путь снимается.
     pub fn arm(&mut self, request: &VideoArmRequest) -> Result<ArmOutcome, VideoArmFailure> {
+        if let Err(reason) = check_stabilization_fits_format(request) {
+            let failure = VideoArmFailure::StabilizationUnavailableForFormat {
+                mode: request.profile.stabilization,
+                reason,
+            };
+            tracing::warn!(target: LOG_TARGET, %failure, "взвод отвергнут до изменений: путь снимается");
+            // Сбой взвода всегда оставляет путь снятым (инвариант модуля; вызывающий сбрасывает по нему трекер
+            // ориентации): прежний взвод, если был, снимается, а не оставляется под чужой запрос.
+            self.disarm().log_if_incomplete("отказ взвода по правилу стабилизации");
+            return Err(failure);
+        }
         let plan = plan_arm(request, self.rear_ois_mode, self.pool_plan.budgets());
         if let Some(armed) = self.armed
             && same_chain_ignoring_orientation(&armed.spec, &plan.spec)
