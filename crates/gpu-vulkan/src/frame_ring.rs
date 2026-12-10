@@ -185,6 +185,23 @@ impl FrameRing {
         }
     }
 
+    /// Закончил ли GPU кадр, занимающий слот: опрос fence слота без ожидания (`vkGetFenceStatus`). Ничего не
+    /// сбрасывает и не занимает.
+    pub(crate) fn is_slot_finished(&self, slot: SlotIndex) -> Result<bool, GpuError> {
+        // SAFETY: fence принадлежит этому устройству; опрос только читает его состояние.
+        match unsafe {
+            self.context
+                .device()
+                .get_fence_status(self.slots[slot.0].in_flight.handle())
+        } {
+            Ok(finished) => Ok(finished),
+            Err(result) => Err(GpuError::Vulkan {
+                step: "vkGetFenceStatus(слот кадра)",
+                result,
+            }),
+        }
+    }
+
     /// Семафор «картинка получена» слота (его сигналит `vkAcquireNextImageKHR`).
     pub(crate) fn image_acquired_semaphore(&self, slot: SlotIndex) -> vk::Semaphore {
         self.slots[slot.0].image_acquired.handle()
@@ -254,9 +271,25 @@ impl FrameRing {
             // ошибка вызывающего, и она не должна оставить слот с несигнальным fence.
             export.reserve_for_signal()?;
         }
+        // Значение сигнала завершения занимается так же заранее: отказ сабмита откатывает резерв.
+        let completion = match sync.completion_signal() {
+            Some((timeline, value)) => match timeline.reserve_signal_value(value) {
+                Ok(reservation) => Some((timeline, reservation)),
+                Err(error) => {
+                    if let Some(export) = release_export {
+                        export.cancel_reservation();
+                    }
+                    return Err(error);
+                }
+            },
+            None => None,
+        };
         if let Err(error) = self.submit_slot(slot, render_finished, sync) {
             if let Some(export) = release_export {
                 export.cancel_reservation();
+            }
+            if let Some((timeline, reservation)) = completion {
+                timeline.cancel_reservation(reservation);
             }
             return Err(error);
         }
@@ -329,6 +362,14 @@ impl FrameRing {
                 vk::SemaphoreSubmitInfo::default()
                     .semaphore(extra_sem)
                     .stage_mask(extra_stage),
+            );
+        }
+        if let Some((timeline, value)) = sync.completion_signal() {
+            signals.push(
+                vk::SemaphoreSubmitInfo::default()
+                    .semaphore(timeline.handle())
+                    .value(value)
+                    .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS),
             );
         }
         let command_buffers = [vk::CommandBufferSubmitInfo::default().command_buffer(frame.command_buffer)];

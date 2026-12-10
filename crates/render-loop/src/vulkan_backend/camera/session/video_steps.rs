@@ -73,17 +73,31 @@ impl CameraSession {
     /// Есть ли работа GPU, завершение которой надо заметить быстро: шаг в полёте или показ картинки кодера, ждущий
     /// конца шага. Пока есть, поток просыпается по короткому сроку опроса и отдаёт кадр кодеру сразу, а не на тике.
     pub(in crate::vulkan_backend) fn video_gpu_watch(&self) -> crate::viewfinder::VideoGpuWatch {
+        use crate::viewfinder::VideoGpuWatch;
         let Some(armed) = self.video_path.armed() else {
-            return crate::viewfinder::VideoGpuWatch::NothingInFlight;
+            return VideoGpuWatch::NothingInFlight;
         };
         let presents_pending = armed
             .encoder
             .as_ref()
             .is_some_and(|encoder| encoder.pending_present_count() > 0);
-        if presents_pending || !armed.steps.is_idle() {
-            crate::viewfinder::VideoGpuWatch::WorkInFlight
+        if !presents_pending && armed.steps.is_idle() {
+            return VideoGpuWatch::NothingInFlight;
+        }
+        self.watch_for_gpu_work_in_flight()
+    }
+
+    /// Как поток узнает о конце работы GPU, которая уже в полёте (шаги видео или кадр экрана с отложенным показом):
+    /// событием или, если события недоступны, опросом. Режим мог смениться на ходу (ожидатель остановился): статус
+    /// обновляется на том же опросе.
+    pub(in crate::vulkan_backend) fn watch_for_gpu_work_in_flight(&self) -> crate::viewfinder::VideoGpuWatch {
+        use crate::viewfinder::VideoGpuWatch;
+        let mode = self.gpu_done.mode();
+        self.viewfinder.path_timing().note_gpu_wake_mode(mode);
+        if mode.needs_polling() {
+            VideoGpuWatch::WorkInFlightPolled
         } else {
-            crate::viewfinder::VideoGpuWatch::NothingInFlight
+            VideoGpuWatch::WorkInFlightEventDriven
         }
     }
 
@@ -453,7 +467,7 @@ impl CameraSession {
             submission = submission.signal_for_export(&self.export, SYNC_STAGE);
         }
         let submitted = match self.video_path.armed_mut() {
-            Some(armed) => armed.steps.submit(slot, submission),
+            Some(armed) => armed.steps.submit(slot, submission, &self.gpu_done),
             None => return,
         };
         match submitted {

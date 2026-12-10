@@ -57,8 +57,11 @@ impl AttachedDisplay {
         if let Some(split) = chain.target.last_present_cpu() {
             self.path_timing
                 .record_display_stage(DisplayFrameStage::Submit, split.submit);
-            self.path_timing
-                .record_display_stage(DisplayFrameStage::QueuePresent, split.queue_present);
+            // Отложенный показ вызова не делал: его время (и время от сабмита до отдачи) пишется при отдаче.
+            if !chain.target.has_pending_present() {
+                self.path_timing
+                    .record_display_stage(DisplayFrameStage::QueuePresent, split.queue_present);
+            }
         }
     }
 }

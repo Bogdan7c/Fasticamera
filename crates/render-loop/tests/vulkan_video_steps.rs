@@ -168,10 +168,22 @@ fn every_camera_frame_reaches_encoder_on_chain(chain_mode: VideoProbeChainMode) 
     let probe = bench.backend.diagnostics().viewfinder.expect("vf").video_probe;
     assert_eq!(probe.frames_composed, FRAMES as u64);
     assert_eq!(probe.drops_camera_lost, 0);
-    let spurious = log.lock().expect("log").wsi_spurious_busy;
+    // Ложный «занят» тестового WSI приходит на каждый 32-й его acquire. Конвейер видит это реже или чаще в
+    // зависимости от загрузки машины: повторы подставного кодера тоже считаются в эти 32, поэтому на 120
+    // кадров выходит 4–5 ответов (замер 10.12.2026: период 22–24 запроса конвейера). Жёсткий потолок «4»
+    // ловил загрузку процессора, а не дефект. Проверяем то, что важно: «занят» остаётся редким (не чаще
+    // одного на 16 запросов) — системное обратное давление кодера дало бы его на каждом втором-третьем.
+    let (spurious, acquire_requests) = {
+        let log = log.lock().expect("log");
+        (log.wsi_spurious_busy, log.acquire_requests)
+    };
     assert!(
-        spurious <= FRAMES / 32 + 1,
-        "повторы acquire — только ложные ответы WSI раз в 32 acquire: {spurious}"
+        acquire_requests >= FRAMES,
+        "каждый кадр просил картинку кодера: {acquire_requests}"
+    );
+    assert!(
+        spurious * 16 <= acquire_requests,
+        "«занят» без сценария — только редкие ложные ответы WSI: {spurious} на {acquire_requests} запросов"
     );
     assert_eq!(probe.drops_render_not_live, 0);
     assert_eq!(bench.stream.counters().dropped_jitter_overflow, 0);

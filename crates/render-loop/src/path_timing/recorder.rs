@@ -20,7 +20,8 @@ use super::histogram::{CountDistribution, DurationHistogram};
 use super::route::{EncoderRouteCounters, StepRoute, ThroughChainReason};
 use super::status::{
     AppliedPreviewScale, BackendPathTiming, DisplayFrameCpuTiming, DisplayFrameGpuTiming, EncoderSurfaceFacts,
-    EncoderTiming, VideoPathDistributions, VideoPathSwitchesStatus, VideoStepCpuTiming, VideoStepGpuTiming,
+    EncoderTiming, GpuWakeMode, VideoPathDistributions, VideoPathSwitchesStatus, VideoStepCpuTiming,
+    VideoStepGpuTiming,
 };
 
 /// Стадия CPU кадра экрана.
@@ -33,6 +34,8 @@ pub enum DisplayFrameStage {
     Record,
     Submit,
     QueuePresent,
+    /// От сабмита кадра экрана до отдачи его показа (отложенный показ: ждал готовности GPU и пробуждения потока).
+    SubmitToPresent,
     FrameTotal,
 }
 
@@ -68,6 +71,7 @@ struct DisplayFrameCells {
     frames_started: AtomicU64,
     frames_display_suppressed: AtomicU64,
     ticks_skipped_screen_busy: AtomicU64,
+    ticks_skipped_previous_present_pending: AtomicU64,
     slot_fence_wait: DurationHistogram,
     acquire_image: DurationHistogram,
     latch_wait: DurationHistogram,
@@ -75,6 +79,7 @@ struct DisplayFrameCells {
     record: DurationHistogram,
     submit: DurationHistogram,
     queue_present: DurationHistogram,
+    submit_to_present: DurationHistogram,
     frame_total: DurationHistogram,
     gpu_frame_total: DurationHistogram,
     gpu_compose: DurationHistogram,
@@ -125,6 +130,8 @@ pub struct PathTimingRecorder {
     routes: RouteCells,
     /// Размер превью, выбранный при взводе (0 — не выбран, 1 — полное, 2 — половинное); не сбрасывается окном.
     applied_preview: std::sync::atomic::AtomicU8,
+    /// Чем поток узнаёт о завершении GPU (`GpuWakeMode` числом); не сбрасывается окном.
+    gpu_wake: std::sync::atomic::AtomicU8,
     /// Применённые значения переключателей A/B (из конфига, неизменны).
     switches: VideoPathSwitchesStatus,
 }
@@ -145,6 +152,7 @@ impl PathTimingRecorder {
             surface_facts: Mutex::new(None),
             routes: RouteCells::default(),
             applied_preview: std::sync::atomic::AtomicU8::new(0),
+            gpu_wake: std::sync::atomic::AtomicU8::new(0),
             switches,
         }
     }
@@ -166,6 +174,14 @@ impl PathTimingRecorder {
         self.display.ticks_skipped_screen_busy.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Тик пропущен: предыдущий кадр экрана сабмичен, но его показ ещё ждёт готовности GPU (отложенный показ), новый
+    /// кадр начинать нельзя.
+    pub fn note_display_tick_skipped_previous_present_pending(&self) {
+        self.display
+            .ticks_skipped_previous_present_pending
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
     /// Длительность стадии CPU кадра экрана.
     pub fn record_display_stage(&self, stage: DisplayFrameStage, duration: Duration) {
         let cells = &self.display;
@@ -177,6 +193,7 @@ impl PathTimingRecorder {
             DisplayFrameStage::Record => &cells.record,
             DisplayFrameStage::Submit => &cells.submit,
             DisplayFrameStage::QueuePresent => &cells.queue_present,
+            DisplayFrameStage::SubmitToPresent => &cells.submit_to_present,
             DisplayFrameStage::FrameTotal => &cells.frame_total,
         };
         histogram.record(duration);
@@ -296,6 +313,17 @@ impl PathTimingRecorder {
         self.applied_preview.store(code, Ordering::Relaxed);
     }
 
+    /// Бэкенд сообщает, чем поток узнаёт о завершении работы GPU (при создании сессии камеры и при отказе ожидателя).
+    pub fn note_gpu_wake_mode(&self, mode: GpuWakeMode) {
+        let code = match mode {
+            GpuWakeMode::NotAttached => 0,
+            GpuWakeMode::Event => 1,
+            GpuWakeMode::PollingWaiterNotStarted => 2,
+            GpuWakeMode::PollingWaiterStopped => 3,
+        };
+        self.gpu_wake.store(code, Ordering::Relaxed);
+    }
+
     // ---- окно и снимок ----
 
     /// Начало нового окна: все гистограммы и счётчики обнуляются. Факты поверхности кодера остаются.
@@ -304,6 +332,9 @@ impl PathTimingRecorder {
         display.frames_started.store(0, Ordering::Relaxed);
         display.frames_display_suppressed.store(0, Ordering::Relaxed);
         display.ticks_skipped_screen_busy.store(0, Ordering::Relaxed);
+        display
+            .ticks_skipped_previous_present_pending
+            .store(0, Ordering::Relaxed);
         for histogram in [
             &display.slot_fence_wait,
             &display.acquire_image,
@@ -312,6 +343,7 @@ impl PathTimingRecorder {
             &display.record,
             &display.submit,
             &display.queue_present,
+            &display.submit_to_present,
             &display.frame_total,
             &display.gpu_frame_total,
             &display.gpu_compose,
@@ -361,6 +393,9 @@ impl PathTimingRecorder {
                 frames_started: display.frames_started.load(Ordering::Relaxed),
                 frames_display_suppressed: display.frames_display_suppressed.load(Ordering::Relaxed),
                 ticks_skipped_screen_busy: display.ticks_skipped_screen_busy.load(Ordering::Relaxed),
+                ticks_skipped_previous_present_pending: display
+                    .ticks_skipped_previous_present_pending
+                    .load(Ordering::Relaxed),
                 slot_fence_wait: display.slot_fence_wait.summary(),
                 acquire_image: display.acquire_image.summary(),
                 latch_wait: display.latch_wait.summary(),
@@ -368,6 +403,7 @@ impl PathTimingRecorder {
                 record: display.record.summary(),
                 submit: display.submit.summary(),
                 queue_present: display.queue_present.summary(),
+                submit_to_present: display.submit_to_present.summary(),
                 frame_total: display.frame_total.summary(),
             },
             video_step_cpu: VideoStepCpuTiming {
@@ -408,6 +444,12 @@ impl PathTimingRecorder {
                 1 => AppliedPreviewScale::Full,
                 2 => AppliedPreviewScale::Half,
                 _ => AppliedPreviewScale::NotChosen,
+            },
+            gpu_wake: match self.gpu_wake.load(Ordering::Relaxed) {
+                1 => GpuWakeMode::Event,
+                2 => GpuWakeMode::PollingWaiterNotStarted,
+                3 => GpuWakeMode::PollingWaiterStopped,
+                _ => GpuWakeMode::NotAttached,
             },
             switches: self.switches,
         }

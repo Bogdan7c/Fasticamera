@@ -252,6 +252,7 @@ impl VulkanDisplayBackend {
             encoder_image_count: config.video_path_ab.encoder_image_count,
             encoder_write: config.video_path_ab.encoder_write,
             preview_scale: config.video_path_ab.preview_scale,
+            display_present: config.video_path_ab.display_present,
             initial_gpu_work_suppression: config.video_path_ab.initial_suppression_mask(),
         }));
         let mut viewfinder_settings = viewfinder_settings;
@@ -785,7 +786,11 @@ impl DisplayBackend for VulkanDisplayBackend {
     }
 
     fn attach_render_wake(&mut self, wake: crate::thread::RenderWake) {
-        if let Some(feed) = self.camera_feed.as_ref() {
+        if let Some(display) = self.attached.as_mut() {
+            // Сессия камеры уже создана (пульт выдан позже): ожидатель завершений GPU запускается на ней сейчас.
+            display.attach_render_wake(wake.clone());
+        }
+        if let Some(feed) = self.camera_feed.as_mut() {
             feed.wake_render_thread_on_arrival(wake);
         }
     }

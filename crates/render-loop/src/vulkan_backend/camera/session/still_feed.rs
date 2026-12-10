@@ -42,9 +42,11 @@ impl CameraSession {
         outcome: &Result<GpuPresentOutcome, SwapchainError>,
     ) {
         let present_id = match outcome {
-            Ok(GpuPresentOutcome::Presented { present_id } | GpuPresentOutcome::Suboptimal { present_id }) => {
-                *present_id
-            }
+            Ok(
+                GpuPresentOutcome::Presented { present_id }
+                | GpuPresentOutcome::Suboptimal { present_id }
+                | GpuPresentOutcome::Deferred { present_id },
+            ) => *present_id,
             Ok(GpuPresentOutcome::NeedsRecreate) | Err(_) => return,
         };
         let live = composed == Composed::Live;

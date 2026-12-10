@@ -15,7 +15,7 @@
 //! молчит ([`RenderWake::note_video_workload`]), чтобы фото-режим не просыпался на каждый кадр камеры зря.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use raw_frame_stream::FrameArrivalListener;
 
@@ -32,6 +32,30 @@ struct RenderWakeShared {
     targets: Vec<Arc<dyn WakeTarget>>,
     /// Взведён ли видеопуть: только тогда приход кадра камеры будит поток.
     video_armed: AtomicBool,
+    /// Какие события разбудили поток с прошлого `take_causes` (битовая маска `CAUSE_*`): по ней измеритель делит
+    /// пробуждения на «пришёл кадр» и «GPU закончил».
+    causes: AtomicU8,
+}
+
+/// Бит причины: пришёл кадр камеры.
+const CAUSE_FRAME_ARRIVAL: u8 = 0b01;
+/// Бит причины: GPU закончил работу, завершение которой ждёт видеопуть.
+const CAUSE_GPU_DONE: u8 = 0b10;
+
+/// Что разбудило поток с прошлого опроса (оба события могут совпасть: два пробуждения схлопнулись в одно).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WakeCauses {
+    /// Пришёл кадр камеры (взведённый видеопуть).
+    pub frame_arrival: bool,
+    /// GPU закончил отслеживаемую работу (шаг видео, кадр экрана с отложенным показом).
+    pub gpu_done: bool,
+}
+
+impl WakeCauses {
+    /// Не было ни одного события пульта (разбудили часы или ящик иначе).
+    pub fn is_empty(self) -> bool {
+        !self.frame_arrival && !self.gpu_done
+    }
 }
 
 /// Пульт пробуждения потока рендера. Дёшево клонируется.
@@ -47,6 +71,7 @@ impl RenderWake {
             shared: Arc::new(RenderWakeShared {
                 targets,
                 video_armed: AtomicBool::new(false),
+                causes: AtomicU8::new(0),
             }),
         }
     }
@@ -63,10 +88,27 @@ impl RenderWake {
             .store(workload == VideoWorkload::Armed, Ordering::Release);
     }
 
-    /// Будит поток безусловно (например, закончилась работа GPU, которую ждёт отдача кодеру).
+    /// Будит поток безусловно, без пометки причины (команды, тесты).
     pub fn wake_now(&self) {
         for target in &self.shared.targets {
             target.wake();
+        }
+    }
+
+    /// GPU закончил работу, завершение которой ждёт видеопуть (шаг, кадр экрана с отложенным показом): будит поток и
+    /// помечает причину. Зовётся с потока-ожидателя (`GpuCompletionWatch`); не блокируется.
+    pub fn gpu_completed(&self) {
+        self.shared.causes.fetch_or(CAUSE_GPU_DONE, Ordering::AcqRel);
+        self.wake_now();
+    }
+
+    /// Забирает и сбрасывает причины пробуждений, накопленные с прошлого вызова. Зовёт поток рендера после
+    /// пробуждения `Woken`.
+    pub fn take_causes(&self) -> WakeCauses {
+        let bits = self.shared.causes.swap(0, Ordering::AcqRel);
+        WakeCauses {
+            frame_arrival: bits & CAUSE_FRAME_ARRIVAL != 0,
+            gpu_done: bits & CAUSE_GPU_DONE != 0,
         }
     }
 }
@@ -74,6 +116,7 @@ impl RenderWake {
 impl FrameArrivalListener for RenderWake {
     fn frame_arrived(&self) {
         if self.shared.video_armed.load(Ordering::Acquire) {
+            self.shared.causes.fetch_or(CAUSE_FRAME_ARRIVAL, Ordering::AcqRel);
             self.wake_now();
         }
     }
@@ -123,5 +166,40 @@ mod tests {
         wake.wake_now();
         assert_eq!(target.0.load(Ordering::SeqCst), 1);
         RenderWake::inert().wake_now();
+    }
+
+    #[test]
+    fn causes_tell_a_frame_arrival_from_a_finished_gpu_and_reset_on_take() {
+        let (target, wake) = counting();
+        wake.note_video_workload(VideoWorkload::Armed);
+        assert!(wake.take_causes().is_empty(), "до событий причин нет");
+        wake.frame_arrived();
+        assert_eq!(
+            wake.take_causes(),
+            WakeCauses {
+                frame_arrival: true,
+                gpu_done: false
+            }
+        );
+        wake.gpu_completed();
+        assert_eq!(
+            wake.take_causes(),
+            WakeCauses {
+                frame_arrival: false,
+                gpu_done: true
+            }
+        );
+        // Оба события до одного опроса схлопываются в одно пробуждение, но обе причины видны.
+        wake.frame_arrived();
+        wake.gpu_completed();
+        assert_eq!(
+            wake.take_causes(),
+            WakeCauses {
+                frame_arrival: true,
+                gpu_done: true
+            }
+        );
+        assert!(wake.take_causes().is_empty(), "опрос сбрасывает причины");
+        assert_eq!(target.0.load(Ordering::SeqCst), 4, "каждое событие будит цель");
     }
 }

@@ -515,6 +515,24 @@ fn video_probe_pause_window_is_excluded_and_resumed_timestamps_continue_without_
         .map(|index| frame_timestamp(0) + FRAME_STEP_NANOS * index)
         .collect();
     assert_eq!(pts, expected);
+    // Входы частоты сенсора за запись (`video-budget`): метка сенсора первого кадра файла и метка ФАЙЛА последнего. Паузу
+    // (3 кадра) метки уже вычли: окно записи равно трём периодам кадра, и вычитать `paused_offset_ns` ещё раз нельзя.
+    let first_frame = probe
+        .recording_start
+        .expect("итог старта записи")
+        .first_frame_sensor_ts_ns;
+    assert_eq!(first_frame, Some(frame_timestamp(0)));
+    let last_stamp = probe.submitted_stamps.last().expect("метки есть").sensor_timestamp_ns;
+    assert_eq!(
+        last_stamp - frame_timestamp(0),
+        3 * FRAME_STEP_NANOS,
+        "окно записи без паузы"
+    );
+    assert_eq!(
+        probe.paused_offset_ns,
+        3 * FRAME_STEP_NANOS,
+        "пауза учтена сдвигом, а не окном"
+    );
 
     stop_and_disarm(&mut bench.backend, stop_after_frame(6));
     bench.finish();

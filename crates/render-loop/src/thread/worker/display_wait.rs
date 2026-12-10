@@ -24,6 +24,18 @@ pub(super) enum DisplayWait {
 }
 
 impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
+    /// Считает причины пробуждения `Woken` по пульту: «пришёл кадр» и «GPU закончил» отдельно. Пробуждение без причин
+    /// пульта (другое событие часов) идёт в «пришёл кадр»: оно будит тем же путём и означает «посмотри очередь».
+    fn note_wake_causes(&mut self) {
+        let causes = self.render_wake.take_causes();
+        if causes.gpu_done {
+            self.loop_timing.note_wake(WakeReason::GpuDone);
+        }
+        if causes.frame_arrival || causes.is_empty() {
+            self.loop_timing.note_wake(WakeReason::FrameArrival);
+        }
+    }
+
     /// Ждёт тик не дольше `vsync_wait_timeout`, обрабатывая видео на каждом пробуждении, и рисует кадр экрана.
     pub(super) fn present_next_frame(&mut self, workload: VideoWorkload) -> DisplayWait {
         let wait_started = Instant::now();
@@ -52,7 +64,7 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
                     self.loop_timing.record_since(LoopStage::RenderFrame, frame_started);
                     return DisplayWait::FrameRendered;
                 }
-                FrameWait::Woken => self.loop_timing.note_wake(WakeReason::FrameArrival),
+                FrameWait::Woken => self.note_wake_causes(),
                 FrameWait::TimedOut => {
                     self.loop_timing.note_wake(WakeReason::Timer);
                     // Срок всего ожидания вышел (а не короткий срок видеопути): тика нет, как раньше.

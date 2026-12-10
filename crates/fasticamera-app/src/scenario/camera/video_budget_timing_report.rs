@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use std::collections::BTreeMap;
 
-use render_loop::config::{EncoderImageCount, EncoderWritePolicy, PreviewScalePolicy};
+use render_loop::config::{DisplayPresentTiming, EncoderImageCount, EncoderWritePolicy, PreviewScalePolicy};
 use render_loop::path_timing::{
     DurationStats, EncoderRouteCounters, EncoderSurfaceFacts, LongestIterationTiming, ThroughChainReason,
     VideoPathTiming,
@@ -116,6 +116,8 @@ pub struct LoopCpuReport {
 pub struct WakeReasonsReport {
     pub display_ticks: u64,
     pub frame_arrivals: u64,
+    /// Работа GPU видеопути закончилась: событие потока-ожидателя (`vkWaitSemaphores`), а не опрос по таймеру.
+    pub gpu_completions: u64,
     pub timers: u64,
 }
 
@@ -161,6 +163,10 @@ pub struct DisplayFrameCpuReport {
     /// экрана потерян, файл — нет.
     #[serde(skip_serializing_if = "is_zero")]
     pub ticks_skipped_screen_busy: u64,
+    /// Тики, пропущенные потому, что прежний кадр экрана ещё не отдан на показ (показ ждёт конца работы GPU над
+    /// ним, `display_present = after_gpu_done`): кадр экрана потерян, файл — нет.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub ticks_skipped_previous_present_pending: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slot_fence_wait: Option<StatsMs>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -175,6 +181,9 @@ pub struct DisplayFrameCpuReport {
     pub submit: Option<StatsMs>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue_present: Option<StatsMs>,
+    /// Время от сабмита кадра экрана до отдачи его на показ (при отложенном показе: сколько GPU работал над кадром).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub submit_to_present: Option<StatsMs>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frame_total: Option<StatsMs>,
 }
@@ -319,6 +328,12 @@ pub struct SwitchesReport {
     pub preview_scale: PreviewScalePolicy,
     /// Размер превью, который видеоцепочка реально выбрала при взводе (`not_chosen`, `full`, `half`).
     pub applied_preview: &'static str,
+    /// Когда экран отдаётся на показ: сразу после сабмита или после конца работы GPU (из конфига; в режиме фото
+    /// показ всегда немедленный).
+    pub display_present: DisplayPresentTiming,
+    /// Чем поток узнаёт, что GPU закончил: `event` (поток-ожидатель будит поток), `polling_*` (запасной опрос по
+    /// таймеру, с причиной), `not_attached` (стенд без потока рендера).
+    pub gpu_wake: &'static str,
     /// Маска подавления из конфига потока рендера (начальная), не из команды сценария.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub initial_gpu_work_suppression: Vec<SuppressibleGpuWork>,
@@ -374,6 +389,7 @@ impl TimingReport {
                 wake_reasons: WakeReasonsReport {
                     display_ticks: loop_cpu.wake_reasons.display_ticks,
                     frame_arrivals: loop_cpu.wake_reasons.frame_arrivals,
+                    gpu_completions: loop_cpu.wake_reasons.gpu_completions,
                     timers: loop_cpu.wake_reasons.timers,
                 },
                 longest_iteration: LongestIterationReport::of(&loop_cpu.longest_iteration),
@@ -382,6 +398,7 @@ impl TimingReport {
                 frames_started: display_cpu.frames_started,
                 frames_display_suppressed: display_cpu.frames_display_suppressed,
                 ticks_skipped_screen_busy: display_cpu.ticks_skipped_screen_busy,
+                ticks_skipped_previous_present_pending: display_cpu.ticks_skipped_previous_present_pending,
                 slot_fence_wait: StatsMs::of(&display_cpu.slot_fence_wait),
                 acquire_image: StatsMs::of(&display_cpu.acquire_image),
                 latch_wait: StatsMs::of(&display_cpu.latch_wait),
@@ -389,6 +406,7 @@ impl TimingReport {
                 record: StatsMs::of(&display_cpu.record),
                 submit: StatsMs::of(&display_cpu.submit),
                 queue_present: StatsMs::of(&display_cpu.queue_present),
+                submit_to_present: StatsMs::of(&display_cpu.submit_to_present),
                 frame_total: StatsMs::of(&display_cpu.frame_total),
             },
             video_step_cpu: VideoStepCpuReport {
@@ -427,6 +445,8 @@ impl TimingReport {
                 encoder_write: timing.switches.encoder_write,
                 preview_scale: timing.switches.preview_scale,
                 applied_preview: timing.applied_preview.label(),
+                display_present: timing.switches.display_present,
+                gpu_wake: timing.gpu_wake.label(),
                 initial_gpu_work_suppression: suppressed_work(timing.switches.initial_gpu_work_suppression),
             },
         }

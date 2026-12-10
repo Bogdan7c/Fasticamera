@@ -137,6 +137,8 @@ pub struct EncoderLog {
     pub detached: bool,
     /// Сколько раз тестовый headless WSI ответил «занят» без сценария (повторено).
     pub wsi_spurious_busy: usize,
+    /// Сколько раз конвейер попросил картинку кодера (вызовы `acquire_nonblocking` подставного кодера).
+    pub acquire_requests: usize,
 }
 
 /// Сколько раз подставной кодер повторяет ложный `NOT_READY` тестового WSI.
@@ -199,6 +201,7 @@ impl VideoProbeSinkBackend for RecordingSink {
 
     fn acquire_nonblocking(&mut self, lane: usize) -> Result<VideoEncoderAcquire, VideoEncoderError> {
         self.acquire_calls += 1;
+        self.log.lock().expect("log").acquire_requests = self.acquire_calls;
         if self.busy_on.contains(&self.acquire_calls) {
             return Ok(VideoEncoderAcquire::Busy);
         }
@@ -306,11 +309,13 @@ pub trait RenderWithVideoSteps: DisplayBackend {
         &mut self,
         timing: render_loop::backend::FrameTiming,
     ) -> render_loop::backend::PresentOutcome {
-        let now = render_loop::thread::SystemMonotonicTimer
-            .now()
-            .expect("монотонные часы читаются");
-        self.run_video_steps(now);
-        self.render_and_present(timing)
+        super::vulkan_support::repeat_pass_while_previous_screen_frame_is_pending(self, |backend| {
+            let now = render_loop::thread::SystemMonotonicTimer
+                .now()
+                .expect("монотонные часы читаются");
+            backend.run_video_steps(now);
+            backend.render_and_present(timing)
+        })
     }
 
     /// Шаги по времени показа кадра стенда (синтетические часы): сроки заполнителя переворота и хвоста стопа, измеряемые
@@ -319,8 +324,10 @@ pub trait RenderWithVideoSteps: DisplayBackend {
         &mut self,
         timing: render_loop::backend::FrameTiming,
     ) -> render_loop::backend::PresentOutcome {
-        self.run_video_steps(timing.target.expected_present);
-        self.render_and_present(timing)
+        super::vulkan_support::repeat_pass_while_previous_screen_frame_is_pending(self, |backend| {
+            backend.run_video_steps(timing.target.expected_present);
+            backend.render_and_present(timing)
+        })
     }
 }
 

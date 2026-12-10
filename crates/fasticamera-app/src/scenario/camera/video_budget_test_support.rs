@@ -8,7 +8,7 @@ use render_loop::viewfinder::{GpuWorkSuppression, SuppressibleGpuWork};
 
 use super::video_budget_measurement::{ActionRecord, RecordingMeasurement};
 use super::video_budget_report::ReportInput;
-use super::video_render_integrity::RenderRecordingIntegrity;
+use super::video_render_integrity::{RecordingStartView, RenderRecordingIntegrity};
 use super::video_ui_smoke_clips::{ClipRecord, expectation_of};
 use super::video_ui_smoke_report::VideoUiStepRecord;
 use super::video_ui_smoke_test_support::ui_4k60_sdr;
@@ -56,10 +56,20 @@ pub fn clean_measurement() -> RecordingMeasurement {
         encoder_busy_frames: 4,
         ..RenderRecordingIntegrity::default()
     };
+    // 3600 кадров по 60 к/с: от метки первого кадра до последнего 3599 периодов по 1/60 с.
+    let first_frame_ns = 5_000_000_000_i64;
     let after = RenderRecordingIntegrity {
+        recording_start: Some(RecordingStartView {
+            requested_ns: first_frame_ns,
+            effective_ns: first_frame_ns,
+            gap_frames: 0,
+            first_frame_sensor_ts_ns: Some(first_frame_ns),
+            start_shift_ns: 0,
+        }),
         frames_composed: 500 + 3_600,
         camera_lost_frames: 9,
         encoder_busy_frames: 4,
+        last_submitted_pts_ns: Some(first_frame_ns + 3_599 * 1_000_000_000 / 60),
         ..RenderRecordingIntegrity::default()
     };
     RecordingMeasurement {
@@ -71,7 +81,7 @@ pub fn clean_measurement() -> RecordingMeasurement {
         late_latch: LateLatchMode::Disabled,
         recorded_ms: 60_000,
         window_ms: 60_000,
-        sensor_fps: Some(59.987),
+        session_fps: Some(59.987),
         stream_fps: Some(60),
         actions: Vec::new(),
         warnings: Vec::new(),
@@ -124,6 +134,7 @@ pub fn full_timing() -> VideoPathTiming {
     timing.loop_cpu.wake_reasons = render_loop::path_timing::WakeReasonCounts {
         display_ticks: 999_999,
         frame_arrivals: 999_999,
+        gpu_completions: 999_999,
         timers: 999_999,
     };
     timing.loop_cpu.longest_iteration = render_loop::path_timing::LongestIterationTiming {
@@ -139,6 +150,9 @@ pub fn full_timing() -> VideoPathTiming {
     timing.display_frame_cpu.frames_started = 3_600;
     timing.display_frame_cpu.frames_display_suppressed = 3_600;
     timing.display_frame_cpu.ticks_skipped_screen_busy = 3_600;
+    timing.display_frame_cpu.ticks_skipped_previous_present_pending = 3_600;
+    timing.display_frame_cpu.submit_to_present = heavy;
+    timing.gpu_wake = render_loop::path_timing::GpuWakeMode::PollingWaiterNotStarted;
     timing.display_frame_cpu.slot_fence_wait = heavy;
     timing.display_frame_cpu.acquire_image = heavy;
     timing.display_frame_cpu.latch_wait = heavy;
@@ -211,6 +225,16 @@ pub fn worst_measurement() -> RecordingMeasurement {
         hidden_frame_fillers: 999_999_999 * scale,
         hidden_frames_unfilled: 999_999_999 * scale,
         encoders_lost: 999_999_999 * scale,
+        front_doubled_frames: 999_999_999 * scale,
+        held_transition_frames: 999_999_999 * scale,
+        last_submitted_pts_ns: Some(999_999_999_999_999 * i64::try_from(scale).expect("масштаб")),
+        recording_start: Some(RecordingStartView {
+            requested_ns: 999_999_999_999,
+            effective_ns: 999_999_999_999,
+            gap_frames: 999_999_999,
+            first_frame_sensor_ts_ns: Some(999_999_999_999),
+            start_shift_ns: 999_999_999,
+        }),
         ..RenderRecordingIntegrity::default()
     };
     let actions = [
@@ -240,7 +264,7 @@ pub fn worst_measurement() -> RecordingMeasurement {
         late_latch: LateLatchMode::BeforeCameraPoll,
         recorded_ms: 600_000,
         window_ms: 599_999,
-        sensor_fps: Some(59.987),
+        session_fps: Some(59.987),
         stream_fps: Some(60),
         actions,
         warnings: vec![long_text("предупреждение"), long_text("ещё одно")],

@@ -110,6 +110,10 @@ pub(super) fn create_camera_painter(
         })
     })?;
     session.attach_active_warp_slot(active_warp_slot);
+    // Пульт потока (если он уже выдан): шаги видео и кадры экрана будят поток событием «GPU закончил».
+    if let Some(wake) = camera.feed.render_wake.clone() {
+        session.attach_render_wake(wake);
+    }
     // Взвод и `View Assist` переживают пересоздание рисовальщика: новая сессия получает их заново.
     restore_video_path(&mut session, &mut pipelines, camera.feed.video_memory);
     Ok(Painter::Camera {
@@ -198,15 +202,37 @@ impl super::AttachedDisplay {
 
     /// Есть ли у видеопути работа GPU, завершение которой надо заметить быстро.
     pub(in crate::vulkan_backend) fn video_gpu_watch(&self) -> crate::viewfinder::VideoGpuWatch {
-        match self.chain.as_ref().map(|chain| &chain.painter) {
-            Some(super::Painter::Camera { session, .. }) => session.video_gpu_watch(),
-            _ => crate::viewfinder::VideoGpuWatch::NothingInFlight,
+        use crate::viewfinder::VideoGpuWatch;
+        let Some(chain) = self.chain.as_ref() else {
+            return VideoGpuWatch::NothingInFlight;
+        };
+        let super::Painter::Camera { session, .. } = &chain.painter else {
+            return VideoGpuWatch::NothingInFlight;
+        };
+        match session.video_gpu_watch() {
+            // Шагов в полёте нет, но показ кадра экрана ждёт конца GPU: его тоже надо заметить сразу.
+            VideoGpuWatch::NothingInFlight if chain.target.has_pending_present() => {
+                session.watch_for_gpu_work_in_flight()
+            }
+            watch => watch,
+        }
+    }
+
+    /// Пульт потока выдан, когда сессия камеры уже живёт: запускает на ней ожидатель завершений GPU.
+    pub(in crate::vulkan_backend) fn attach_render_wake(&mut self, wake: crate::thread::RenderWake) {
+        if let Some(chain) = self.chain.as_mut()
+            && let super::Painter::Camera { session, .. } = &mut chain.painter
+        {
+            session.attach_render_wake(wake);
         }
     }
 
     /// Шаги видео взведённого пути (каждый кадр камеры — свой сабмит), независимо от тика показа. Тот же вызов
     /// продвигает снятие взвода (`Disarm`) на один небольшой шаг: ничего не ждёт.
     pub(in crate::vulkan_backend) fn run_video_steps(&mut self, now: shell_contract::clock::MonotonicNanos) {
+        // Показ экрана, ждавший готовности GPU, уходит на любом пробуждении (кадр камеры, событие GPU), а не только
+        // на тике экрана.
+        self.release_screen_present_between_frames();
         if let Some(chain) = self.chain.as_mut()
             && let super::Painter::Camera { pipelines, session } = &mut chain.painter
         {

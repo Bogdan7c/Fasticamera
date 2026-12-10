@@ -18,6 +18,11 @@ use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::error::GpuError;
 use gpu_vulkan::submit_ring::SubmitRing;
 
+use crate::vulkan_backend::camera::gpu_done_wake::GpuDoneWake;
+
+/// Стадия сигнала завершения шага: после всей работы сабмита.
+const COMPLETION_STAGE: ash::vk::PipelineStageFlags2 = ash::vk::PipelineStageFlags2::ALL_COMMANDS;
+
 /// Сколько шагов видео может быть в полёте одновременно. Три: шаг 4K60 занимает GPU ~12 мс из 16,7 мс периода,
 /// третий слот покрывает дрожь прихода кадров и тик показа между шагами, не копя задержку.
 pub(in crate::vulkan_backend) const VIDEO_STEP_SLOTS: usize = crate::viewfinder::VIDEO_STEP_SLOTS;
@@ -137,12 +142,25 @@ impl StepRing {
     }
 
     /// Отправляет шаг; при успехе слот занят, следующий по кругу становится кандидатом.
+    ///
+    /// Шаг сигналит значение общего timeline-семафора `completion`: по его достижении поток-ожидатель будит поток
+    /// рендера (отдача кадра кодеру сразу по готовности GPU, без опроса). Без событий (`completion` без сигнала) шаг
+    /// уходит как раньше, а завершение замечается опросом.
     pub(in crate::vulkan_backend::camera) fn submit<'resources>(
         &mut self,
         slot: StepSlot,
         submission: gpu_vulkan::sync::QueueSubmission<'resources>,
+        completion: &'resources GpuDoneWake,
     ) -> Result<gpu_vulkan::sync::SubmittedWork<'resources>, GpuError> {
+        let signal = completion.next_signal();
+        let submission = match signal {
+            Some(signal) => submission.signal_timeline(signal.timeline, signal.value, COMPLETION_STAGE),
+            None => submission,
+        };
         let work = self.ring.submit(slot.index, submission)?;
+        if let Some(signal) = signal {
+            completion.note_submitted(signal);
+        }
         self.awaiting_collect[slot.index] = true;
         self.next = (slot.index + 1) % self.plan.steps;
         Ok(work)

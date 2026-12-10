@@ -231,7 +231,9 @@ impl CameraSession {
     ) {
         let queued_for_display = matches!(
             outcome,
-            Ok(GpuPresentOutcome::Presented { .. } | GpuPresentOutcome::Suboptimal { .. })
+            Ok(GpuPresentOutcome::Presented { .. }
+                | GpuPresentOutcome::Suboptimal { .. }
+                | GpuPresentOutcome::Deferred { .. })
         );
         let clean = composed == Composed::Live
             && ui_complete

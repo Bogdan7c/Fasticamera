@@ -26,7 +26,9 @@ fn a_clean_minute_reports_the_recording_the_rates_and_the_budget_in_milliseconds
     // 3000 итераций и 3600 шагов за 60 с окна.
     assert_eq!(json["derived"]["loops_per_s"], 50.0);
     assert_eq!(json["derived"]["video_steps_per_s"], 60.0);
-    assert_eq!(json["derived"]["sensor_fps"], 59.99);
+    // Частота сенсора за запись (кадры и метки записи), а не за всю сессию потока: она отдельным полем.
+    assert_eq!(json["derived"]["sensor_fps"], 60.0);
+    assert_eq!(json["derived"]["session_fps"], 59.99);
     assert_eq!(json["derived"]["recorded_s"], 60.0);
     assert_eq!(json["timing"]["window_number"], 4);
     assert_eq!(json["timing"]["video_step_gpu"]["step_total"]["p95_ms"], 6.5);
@@ -217,4 +219,34 @@ fn the_worst_case_report_with_every_field_and_long_texts_fits_the_parted_result_
         "отчёт не заменён сообщением «не помещается»: {}",
         &json[..json.len().min(300)]
     );
+}
+
+#[test]
+fn repeated_frames_are_one_group_and_are_not_duplicated_among_the_loss_counters() {
+    let mut measurement = clean_measurement();
+    measurement.integrity_after.hidden_frame_fillers = 12;
+    measurement.integrity_after.front_doubled_frames = 300;
+    measurement.integrity_after.held_transition_frames = 5;
+
+    let json = report_of(measurement);
+
+    assert_eq!(
+        json["losses"]["repeated_frames"],
+        serde_json::json!({
+            "hidden_frame_fillers": 12,
+            "front_doubled_frames": 300,
+            "held_transition_frames": 5,
+            "total": 317,
+        })
+    );
+    // Число живёт только в группе: у счётчиков потерь его нет, и повторы потерями не считаются.
+    assert!(json["losses"].get("hidden_frame_fillers").is_none());
+    assert!(json["losses"].get("front_doubled_frames").is_none());
+    assert_eq!(json["losses"]["frames_lost"], 0);
+}
+
+#[test]
+fn a_recording_without_repeats_has_no_repeated_frames_group() {
+    let json = report_of(clean_measurement());
+    assert!(json["losses"].get("repeated_frames").is_none());
 }

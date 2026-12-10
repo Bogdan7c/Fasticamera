@@ -120,12 +120,57 @@ pub enum AcquireOutcome {
     NeedsRecreate,
 }
 
+/// Когда вызывать `vkQueuePresentKHR` после сабмита кадра.
+///
+/// Драйвер внутри `vkQueuePresentKHR` может ждать завершения работы GPU над картинкой (если её fence ещё не
+/// сигнален): поток рендера стоит в показе, пока GPU занят, и не обрабатывает кадры камеры. «После готовности GPU»
+/// выносит этот вызов из момента сабмита: показ ставится в очередь цели и уходит, когда fence кадра сигнален (тогда
+/// драйверу ждать нечего).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PresentTiming {
+    /// Сразу после сабмита (прежнее поведение).
+    #[default]
+    Immediate,
+    /// Когда GPU закончил кадр: `present` возвращает [`PresentOutcome::Deferred`], а показ уходит вызовом
+    /// `release_pending_present`. Пока он не ушёл, новый кадр не выдаётся (`acquire` вернёт ошибку состояния).
+    AfterGpuDone,
+}
+
 /// Запрос показа.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PresentRequest {
     /// Желаемое время показа (`CLOCK_MONOTONIC`) для `VK_GOOGLE_display_timing`; `None` — как можно раньше.
     /// Без расширения (ПК) игнорируется.
     pub desired_present_time: Option<MonotonicNanos>,
+    /// Когда вызывать `vkQueuePresentKHR` (по умолчанию сразу после сабмита).
+    pub timing: PresentTiming,
+}
+
+/// Как отдать показ, ждущий готовности GPU (`release_pending_present`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresentRelease {
+    /// Только если fence кадра сигнален: опрос без ожидания, поток не блокируется.
+    WhenGpuDone,
+    /// Безусловно: вызов может ждать драйвера. Для переходов (пересоздание, отсоединение), где ждать всё равно.
+    Immediately,
+}
+
+/// Что вернул `release_pending_present`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingPresentRelease {
+    /// Отложенного показа нет.
+    NothingPending,
+    /// Показ ждёт, GPU ещё не закончил кадр (только для [`PresentRelease::WhenGpuDone`]).
+    StillRunning,
+    /// Показ ушёл в `vkQueuePresentKHR`.
+    Released {
+        /// Исход вызова (`Presented`, `Suboptimal` или `NeedsRecreate`).
+        outcome: PresentOutcome,
+        /// От сабмита кадра до отдачи показа: сколько показ ждал GPU и пробуждения потока.
+        since_submit: std::time::Duration,
+        /// Сколько длился сам `vkQueuePresentKHR` (при готовом GPU драйверу ждать нечего).
+        queue_present: std::time::Duration,
+    },
 }
 
 /// Итог `present`.
@@ -143,6 +188,12 @@ pub enum PresentOutcome {
     },
     /// Показ не принят: swapchain устарел (`OUT_OF_DATE`), нужен `recreate`.
     NeedsRecreate,
+    /// Сабмит принят, показ ждёт готовности GPU ([`PresentTiming::AfterGpuDone`]); итог придёт из
+    /// `release_pending_present`.
+    Deferred {
+        /// Идентификатор показа (= `frame_index`).
+        present_id: u32,
+    },
 }
 
 /// Переход раскладки картинки swapchain, который записывает цель вокруг рисования вызывающего.

@@ -143,7 +143,7 @@ impl CameraSession {
         }
         let serial = self.tracker.next_serial();
         let ArmedPath { steps, encoder, .. } = armed;
-        match steps.submit(slot, submission) {
+        match steps.submit(slot, submission, &self.gpu_done) {
             Ok(_) => {
                 self.tracker.note_submitted(slot.resource_slot, serial);
                 if let Some(encoder) = encoder.as_mut() {

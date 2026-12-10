@@ -115,7 +115,7 @@ fn the_slot_hands_the_measurement_over_once() {
         late_latch: LateLatchMode::Disabled,
         recorded_ms: 60_000,
         window_ms: 59_900,
-        sensor_fps: Some(59.9),
+        session_fps: Some(59.9),
         stream_fps: Some(60),
         actions: Vec::new(),
         warnings: Vec::new(),

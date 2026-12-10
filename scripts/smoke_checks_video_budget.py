@@ -72,10 +72,10 @@ LOSS_SERVICE_FIELDS = (
     "before_start_frames",
     "queue_overflow_outside_recording_frames",
     "steps_waited_for_encoder_image",
-    "hidden_frame_fillers",
     "lookahead_frames_discarded",
 )
-"""Служебные счётчики записи: это факты, а не потери (вне записи, до старта, ожидание кодера, заполнители)."""
+"""Служебные счётчики записи: это факты, а не потери (вне записи, до старта, ожидание кодера). Повторённые кадры
+(заполнители, вторая запись кадра фронталки, удержанные кадры) — отдельная группа ``repeated_frames``."""
 
 
 def _acceptance_of(report: dict) -> str:
@@ -324,6 +324,7 @@ def build_row(result: dict) -> dict:
     step_cpu = timing.get("video_step_cpu")
     step_gpu = timing.get("video_step_gpu")
     display_gpu = timing.get("display_frame_gpu")
+    display_cpu = timing.get("display_frame_cpu")
     row = {
         "status": result.get("status"),
         "plan": report.get("plan"),
@@ -342,6 +343,7 @@ def build_row(result: dict) -> dict:
                 "faults": losses.get("faults"),
                 "by_cause": by_cause or None,
                 "service": service or None,
+                "repeated_frames": losses.get("repeated_frames") if isinstance(losses.get("repeated_frames"), dict) else None,
                 "loss_sum_matches": loss_sum_matches if frames_lost is not None else None,
             }
         ),
@@ -354,6 +356,8 @@ def build_row(result: dict) -> dict:
                 "video_step_gpu_p50": _stat(step_gpu, "step_total", "p50_ms"),
                 "video_step_gpu_p95": _stat(step_gpu, "step_total", "p95_ms"),
                 "display_frame_gpu_p95": _stat(display_gpu, "frame_total", "p95_ms"),
+                "display_submit_to_present_p95": _stat(display_cpu, "submit_to_present", "p95_ms"),
+                "display_queue_present_p95": _stat(display_cpu, "queue_present", "p95_ms"),
                 "gpu_per_frame_p95_upper_bound": budget.get("gpu_per_frame_p95_upper_bound_ms"),
                 "budget": budget.get("budget_ms"),
             }
@@ -363,7 +367,19 @@ def build_row(result: dict) -> dict:
                 "loops_per_s": derived.get("loops_per_s"),
                 "video_steps_per_s": derived.get("video_steps_per_s"),
                 "sensor_fps": derived.get("sensor_fps"),
+                "session_fps": derived.get("session_fps"),
                 "recorded_s": derived.get("recorded_s"),
+            }
+        ),
+        "wakes": _compact(
+            {
+                "wake_reasons": loop.get("wake_reasons") if isinstance(loop, dict) else None,
+                "ticks_skipped_previous_present_pending": display_cpu.get("ticks_skipped_previous_present_pending")
+                if isinstance(display_cpu, dict)
+                else None,
+                "ticks_skipped_screen_busy": display_cpu.get("ticks_skipped_screen_busy")
+                if isinstance(display_cpu, dict)
+                else None,
             }
         ),
         "heat": _compact(

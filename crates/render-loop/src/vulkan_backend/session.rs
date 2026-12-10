@@ -49,6 +49,7 @@ mod frame_hold;
 mod metered_frame;
 #[cfg(feature = "test-support")]
 mod scope_readback;
+mod screen_present;
 mod timing;
 
 use camera_painter::create_camera_painter;
@@ -209,6 +210,8 @@ pub(super) struct AttachedDisplay {
     path_timing: Arc<PathTimingRecorder>,
     /// Сколько можно ждать экран на тике, пока видеопуть взведён (`video_steps.display_acquire_budget_ms`).
     armed_acquire_budget: Duration,
+    /// Когда отдавать кадр экрана в показ при взведённом видеопути (`video_path_ab.display_present`).
+    display_present: crate::config::DisplayPresentTiming,
 }
 
 impl AttachedDisplay {
@@ -263,6 +266,7 @@ impl AttachedDisplay {
             frame_hold: FrameHold::default(),
             path_timing,
             armed_acquire_budget: config.video_steps.display_acquire_budget(),
+            display_present: config.video_path_ab.display_present,
         })
     }
 
@@ -295,6 +299,15 @@ impl AttachedDisplay {
         if self.screen_presentation_suppressed() {
             self.path_timing.note_display_frame_suppressed();
             return PresentOutcome::DisplaySuppressed;
+        }
+        // Показ прошлого кадра экрана, ждавший готовности GPU, уходит до нового кадра; не ушёл — такт пропускается.
+        match self.settle_screen_present_within(self.armed_acquire_budget) {
+            Ok(screen_present::ScreenPresentState::Clear) => {}
+            Ok(screen_present::ScreenPresentState::StillWaiting) => {
+                self.path_timing.note_display_tick_skipped_previous_present_pending();
+                return PresentOutcome::TimedOut;
+            }
+            Err(error) => return failure_outcome("queue_present", &error),
         }
         // Решение о бюджете ожидания берётся до заимствования цепочки.
         let armed_video = self.video_workload() == crate::viewfinder::VideoWorkload::Armed;
@@ -409,6 +422,8 @@ impl AttachedDisplay {
         timing: FrameTiming,
         ui: &mut UiOverlayState,
     ) -> PresentOutcome {
+        // Правило «когда отдавать показ» читает состояние видеопути: решается до заимствования цепочки.
+        let present_timing = self.screen_present_timing();
         let Some(chain) = self.chain.as_mut() else {
             return PresentOutcome::Failed(chain_missing("draw_and_present"));
         };
@@ -419,6 +434,7 @@ impl AttachedDisplay {
                 self.present_time
                     .desired_present_time(timing.expected_present(), self.measured_refresh_period.get()),
             ),
+            timing: present_timing,
         };
         // К этому моменту ожидание позднего захвата (если включено) уже прошло: сессия камеры
         // забирает кадр этого vsync — ровно один опрос потока на кадр показа (политика потока решает,
@@ -472,7 +488,8 @@ impl AttachedDisplay {
             }
         };
         match presented {
-            Ok(GpuPresentOutcome::Presented { present_id }) => {
+            // Отложенный показ записывается в историю сразу: номер показа известен при сабмите, а отдача идёт позже.
+            Ok(GpuPresentOutcome::Presented { present_id } | GpuPresentOutcome::Deferred { present_id }) => {
                 self.present_history.record(present_id, timing.frame_index);
                 PresentOutcome::Presented
             }

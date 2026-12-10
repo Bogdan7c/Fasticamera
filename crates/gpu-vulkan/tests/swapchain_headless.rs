@@ -21,8 +21,10 @@ use gpu_vulkan::device::DeviceProfile;
 use gpu_vulkan::error::GpuError;
 use gpu_vulkan::swapchain::{
     AcquireOutcome, ColorDepthPreference, DisplayFrame, DisplayTarget, DisplayTargetConfig, FramesInFlight,
-    PresentOutcome, PresentRequest, PresentationSurface, RecreateOutcome, SwapchainError,
+    PendingPresentRelease, PresentOutcome, PresentRelease, PresentRequest, PresentSync, PresentTiming,
+    PresentationSurface, RecreateOutcome, SubmitProgress, SwapchainError,
 };
+use gpu_vulkan::sync::{TimelineSemaphore, TimelineWait};
 use gpu_vulkan::test_pattern::{SurfaceTransform, TestPattern};
 use gpu_vulkan::validation::ValidationMode;
 use shell_contract::clock::MonotonicNanos;
@@ -307,6 +309,7 @@ fn desired_present_time_is_accepted_without_display_timing_extension() {
     let pattern = TestPattern::new(&context, target.info().unwrap().format).unwrap();
     let request = PresentRequest {
         desired_present_time: Some(MonotonicNanos::from_nanos(123_456_789)),
+        ..PresentRequest::default()
     };
     let (frame_index, outcome) = draw_and_present(&mut target, &pattern, request);
     assert_eq!(
@@ -472,6 +475,192 @@ fn single_frame_in_flight_ring_still_pipelines_frames_and_headless_reports_ident
         assert_eq!(frame_index, expected);
         assert!(matches!(outcome, PresentOutcome::Presented { .. }));
     }
+    target.detach().map_err(|error| error.error).unwrap();
+    assert_no_validation_errors(&context);
+}
+
+/// Запрос показа «после готовности GPU».
+fn after_gpu_done() -> PresentRequest {
+    PresentRequest {
+        timing: PresentTiming::AfterGpuDone,
+        ..PresentRequest::default()
+    }
+}
+
+/// Ждёт, пока отложенный показ уйдёт по готовности GPU (опрос без ожидания); возвращает исход отдачи.
+fn release_when_gpu_done(target: &mut DisplayTarget) -> PendingPresentRelease {
+    let started = std::time::Instant::now();
+    loop {
+        let released = target.release_pending_present(PresentRelease::WhenGpuDone).unwrap();
+        if released != PendingPresentRelease::StillRunning || started.elapsed() > Duration::from_secs(5) {
+            return released;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_deferred_present_is_not_queued_until_released_and_blocks_the_next_acquire() {
+    let Some(context) = presentation_context_or_skip() else {
+        return;
+    };
+    let mut target = attach(&context, config_with_size(START_SIZE));
+    let pattern = TestPattern::new(&context, target.info().unwrap().format).unwrap();
+
+    // Ничего не отложено: отдавать нечего, и это не ошибка.
+    assert_eq!(
+        target.release_pending_present(PresentRelease::WhenGpuDone).unwrap(),
+        PendingPresentRelease::NothingPending
+    );
+    assert!(!target.has_pending_present());
+
+    let (frame_index, outcome) = draw_and_present(&mut target, &pattern, after_gpu_done());
+    assert_eq!(
+        outcome,
+        PresentOutcome::Deferred {
+            present_id: frame_index
+        }
+    );
+    assert!(target.has_pending_present(), "показ ждёт готовности GPU");
+    assert_eq!(
+        target.last_present_cpu().expect("сабмит измерен").queue_present,
+        Duration::ZERO,
+        "vkQueuePresentKHR не вызывался: время показа ноль"
+    );
+
+    // Пока показ не ушёл, новый кадр не начинается: это ошибка состояния, а не таймаут.
+    let refused = target.acquire_frame().unwrap_err();
+    assert!(
+        matches!(refused, SwapchainError::Gpu(GpuError::InvalidState { .. })),
+        "{refused:?}"
+    );
+    assert!(target.has_pending_present(), "отказ acquire показ не трогает");
+
+    match release_when_gpu_done(&mut target) {
+        PendingPresentRelease::Released {
+            outcome, since_submit, ..
+        } => {
+            assert_eq!(
+                outcome,
+                PresentOutcome::Presented {
+                    present_id: frame_index
+                }
+            );
+            assert!(since_submit > Duration::ZERO, "от сабмита до отдачи прошло время");
+        }
+        other => panic!("показ обязан уйти, когда GPU закончил: {other:?}"),
+    }
+    assert!(!target.has_pending_present());
+    // Вторая отдача — пустая: показ не уходит дважды.
+    assert_eq!(
+        target.release_pending_present(PresentRelease::Immediately).unwrap(),
+        PendingPresentRelease::NothingPending
+    );
+    // После отдачи цель снова выдаёт кадры, номера идут подряд.
+    let (next_index, next_outcome) = draw_and_present(&mut target, &pattern, PresentRequest::default());
+    assert_eq!(next_index, frame_index + 1);
+    assert_eq!(next_outcome, PresentOutcome::Presented { present_id: next_index });
+    target.detach().map_err(|error| error.error).unwrap();
+    assert_no_validation_errors(&context);
+}
+
+#[test]
+fn an_immediate_release_sends_the_pending_present_even_before_the_gpu_is_known_to_be_done() {
+    let Some(context) = presentation_context_or_skip() else {
+        return;
+    };
+    let mut target = attach(&context, config_with_size(START_SIZE));
+    let pattern = TestPattern::new(&context, target.info().unwrap().format).unwrap();
+    let (frame_index, _) = draw_and_present(&mut target, &pattern, after_gpu_done());
+    let released = target.release_pending_present(PresentRelease::Immediately).unwrap();
+    assert!(
+        matches!(
+            released,
+            PendingPresentRelease::Released { outcome: PresentOutcome::Presented { present_id }, .. } if present_id == frame_index
+        ),
+        "{released:?}"
+    );
+    assert!(!target.has_pending_present());
+    target.detach().map_err(|error| error.error).unwrap();
+    assert_no_validation_errors(&context);
+}
+
+#[test]
+fn recreate_and_detach_send_a_pending_present_first_and_leave_no_validation_errors() {
+    let Some(context) = presentation_context_or_skip() else {
+        return;
+    };
+    let mut target = attach(&context, config_with_size(START_SIZE));
+    let pattern = TestPattern::new(&context, target.info().unwrap().format).unwrap();
+
+    let _ = draw_and_present(&mut target, &pattern, after_gpu_done());
+    assert!(target.has_pending_present());
+    // Пересоздание не может идти при показе, ждущем отдачи: цель отдаёт его сама.
+    assert!(matches!(
+        target.recreate(Some(RESIZED)).unwrap(),
+        RecreateOutcome::Recreated { .. }
+    ));
+    assert!(!target.has_pending_present(), "пересоздание отдало отложенный показ");
+    let (_, outcome) = draw_and_present(&mut target, &pattern, PresentRequest::default());
+    assert!(matches!(outcome, PresentOutcome::Presented { .. }), "{outcome:?}");
+
+    // Отсоединение с отложенным показом: тоже без ошибок validation и без утечки кадра.
+    let _ = draw_and_present(&mut target, &pattern, after_gpu_done());
+    assert!(target.has_pending_present());
+    target.detach().map_err(|error| error.error).unwrap();
+    assert_no_validation_errors(&context);
+}
+
+#[test]
+fn a_frame_submit_signals_the_completion_timeline_and_a_rejected_value_leaves_no_trace() {
+    let Some(context) = presentation_context_or_skip() else {
+        return;
+    };
+    let mut target = attach(&context, config_with_size(START_SIZE));
+    let pattern = TestPattern::new(&context, target.info().unwrap().format).unwrap();
+    let progress = TimelineSemaphore::new(&context, 0).unwrap();
+
+    let frame = acquire_ready(&mut target);
+    pattern
+        .record(
+            frame.command_buffer(),
+            frame.pattern_target(),
+            frame.frame_index(),
+            frame.transform(),
+        )
+        .unwrap();
+    let synced = target.present_with_sync(
+        frame,
+        PresentRequest::default(),
+        &PresentSync::none().signal_completion_on(&progress, 1),
+    );
+    assert_eq!(synced.submit, SubmitProgress::Submitted);
+    assert!(synced.outcome.is_ok());
+    // Завершение кадра видно как значение счётчика: по нему ожидатель будит поток рендера.
+    assert_eq!(
+        progress.wait_cpu(1, Duration::from_secs(5)).unwrap(),
+        TimelineWait::Reached
+    );
+    assert_eq!(progress.completed_value().unwrap(), 1);
+
+    // Значение, не большее отправленного, отвергается до сабмита: кадр не принят, резерв не занят.
+    let frame = acquire_ready(&mut target);
+    pattern
+        .record(
+            frame.command_buffer(),
+            frame.pattern_target(),
+            frame.frame_index(),
+            frame.transform(),
+        )
+        .unwrap();
+    let rejected = target.present_with_sync(
+        frame,
+        PresentRequest::default(),
+        &PresentSync::none().signal_completion_on(&progress, 1),
+    );
+    assert_eq!(rejected.submit, SubmitProgress::NotSubmitted);
+    assert!(rejected.outcome.is_err());
+    assert_eq!(progress.last_submitted_value(), 1, "отказ не сдвинул резерв значения");
     target.detach().map_err(|error| error.error).unwrap();
     assert_no_validation_errors(&context);
 }

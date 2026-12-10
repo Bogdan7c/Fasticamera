@@ -9,6 +9,9 @@
 )]
 #![allow(dead_code, reason = "каждый тест-крейт берёт из стенда своё подмножество")]
 
+mod prebuilt_import;
+use prebuilt_import::ImportCost;
+
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -366,10 +369,12 @@ pub fn offer(stream: &RawFrameStream, epoch: StreamEpoch, sensor_ts: i64, sequen
 /// поэтому `render_and_present` их не выполняет; стенды без потока эмулируют проход этим помощником. Без взвода
 /// `run_video_steps` ничего не делает, и поведение стенда не меняется.
 pub fn step_then_present(backend: &mut VulkanDisplayBackend, frame_timing: FrameTiming) -> PresentOutcome {
-    let now = render_loop::thread::MonotonicTimer::now(&render_loop::thread::SystemMonotonicTimer)
-        .expect("монотонные часы читаются");
-    backend.run_video_steps(now);
-    backend.render_and_present(frame_timing)
+    super::vulkan_support::repeat_pass_while_previous_screen_frame_is_pending(backend, |backend| {
+        let now = render_loop::thread::MonotonicTimer::now(&render_loop::thread::SystemMonotonicTimer)
+            .expect("монотонные часы читаются");
+        backend.run_video_steps(now);
+        backend.render_and_present(frame_timing)
+    })
 }
 
 /// Рисует кадры, пока ISP не обработает `processed_target` кадров; возвращает следующий номер кадра.
@@ -484,6 +489,30 @@ impl ViewfinderBench {
             AutoExposureWiring::Off,
             stream_passport(),
             stream_config,
+            ImportCost::OneShotPerFrame,
+        )
+    }
+
+    /// То же, что `start`, но импорт кадра не отправляет работу на GPU (одна готовая картинка): для тестов, где GPU
+    /// намеренно занят и блокирующая загрузка кадра встала бы вместе с ним.
+    pub fn start_with_prebuilt_import(
+        render_config: &RenderLoopConfig,
+        scene: CellValues,
+        frames: usize,
+    ) -> Option<Self> {
+        let stream_config = RawFrameStreamConfig {
+            viewfinder_pacing: raw_frame_stream::ViewfinderPacing::LatestWins,
+            snapshot_ring_max_frames: 0,
+            video_queue_demand: raw_frame_stream::VideoQueueDemand::VideoDepth,
+            ..RawFrameStreamConfig::default()
+        };
+        Self::start_wired_with_stream(
+            render_config,
+            &vec![scene; frames],
+            AutoExposureWiring::Off,
+            stream_passport(),
+            stream_config,
+            ImportCost::PrebuiltOnce,
         )
     }
 
@@ -520,7 +549,14 @@ impl ViewfinderBench {
             video_queue_demand: raw_frame_stream::VideoQueueDemand::VideoDepth,
             ..RawFrameStreamConfig::default()
         };
-        Self::start_wired_with_stream(render_config, scenes, auto_exposure, passport, stream_config)
+        Self::start_wired_with_stream(
+            render_config,
+            scenes,
+            auto_exposure,
+            passport,
+            stream_config,
+            ImportCost::OneShotPerFrame,
+        )
     }
 
     fn start_wired_with_stream(
@@ -529,6 +565,7 @@ impl ViewfinderBench {
         auto_exposure: AutoExposureWiring,
         passport: StreamPassport,
         stream_config: RawFrameStreamConfig,
+        import_cost: ImportCost,
     ) -> Option<Self> {
         let stream = RawFrameStream::new(stream_config);
         let cells: HashMap<i64, CellValues> = scenes
@@ -541,13 +578,14 @@ impl ViewfinderBench {
         let backend = headless_camera_backend_with_white_or_skip(
             render_config,
             stream.viewfinder(),
-            Box::new(move |context| {
-                Ok(Box::new(UniformImporter {
+            Box::new(move |context| match import_cost {
+                ImportCost::OneShotPerFrame => Ok(Box::new(UniformImporter {
                     context: context.clone(),
                     cells: cells.clone(),
                     entries: HashMap::new(),
                     counters: ImportCacheCounters::default(),
-                }))
+                })),
+                ImportCost::PrebuiltOnce => prebuilt_import::importer_for(context, &cells),
             }),
             white,
         )?;

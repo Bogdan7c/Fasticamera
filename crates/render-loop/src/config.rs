@@ -47,8 +47,8 @@ pub use unchanged_frame::{
     MAX_CONSECUTIVE_SKIPS_LIMIT, UnchangedFrameConfig, UnchangedFrameConfigError, UnchangedFramePolicy,
 };
 pub use video_path_ab::{
-    EncoderImageCount, EncoderWritePolicy, MAX_ENCODER_IMAGE_REQUEST, PreviewScalePolicy, VideoPathAbConfig,
-    VideoPathAbConfigError,
+    DisplayPresentTiming, EncoderImageCount, EncoderWritePolicy, MAX_ENCODER_IMAGE_REQUEST, PreviewScalePolicy,
+    VideoPathAbConfig, VideoPathAbConfigError,
 };
 pub use video_steps::{
     MAX_DISPLAY_ACQUIRE_BUDGET_MS, MAX_VIDEO_STEP_INTERVAL_WITHOUT_DISPLAY_MS, VideoStepsConfig, VideoStepsConfigError,

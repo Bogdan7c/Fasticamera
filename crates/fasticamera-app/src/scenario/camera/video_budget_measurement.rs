@@ -80,10 +80,49 @@ pub struct RecordingLosses {
     pub before_start_frames: u64,
     #[serde(skip_serializing_if = "is_zero")]
     pub steps_waited_for_encoder_image: u64,
-    #[serde(skip_serializing_if = "is_zero")]
+    /// Заполнители скрытых кадров: повтор, в отчёте живёт в группе [`RepeatedFrames`] (не дублируется здесь).
+    #[serde(skip)]
     pub hidden_frame_fillers: u64,
+    /// Кадры фронталки, записанные вторично: повтор, в отчёте живёт в группе [`RepeatedFrames`].
+    #[serde(skip)]
+    pub front_doubled_frames: u64,
+    /// Размытые удержанные кадры холодного переоткрытия: повтор, в отчёте живёт в группе [`RepeatedFrames`].
+    #[serde(skip)]
+    pub held_transition_frames: u64,
     #[serde(skip_serializing_if = "is_zero")]
     pub lookahead_frames_discarded: u64,
+}
+
+/// Кадры файла, которых нет среди кадров сенсора записи: тот же кадр записан ещё раз или кадра вместо потерянного
+/// нет, а файл просит метку. Одна группа в отчёте (критерий приёмки называет счётчик «кадр повторён»); числа не
+/// дублируются у своих владельцев.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct RepeatedFrames {
+    /// Размытый заполнитель на метке кадра, спрятанного экраном.
+    pub hidden_frame_fillers: u64,
+    /// Кадр фронталки (камера 30 к/с) записан вторично в файле 60 к/с.
+    pub front_doubled_frames: u64,
+    /// Размытый удержанный кадр на время холодного переоткрытия `back <-> front`.
+    pub held_transition_frames: u64,
+    /// Сумма трёх причин.
+    pub total: u64,
+}
+
+impl RepeatedFrames {
+    /// Группа по счётчикам записи.
+    pub fn of(losses: &RecordingLosses) -> Self {
+        Self {
+            hidden_frame_fillers: losses.hidden_frame_fillers,
+            front_doubled_frames: losses.front_doubled_frames,
+            held_transition_frames: losses.held_transition_frames,
+            total: losses.hidden_frame_fillers + losses.front_doubled_frames + losses.held_transition_frames,
+        }
+    }
+
+    /// Повторов не было (группа в отчёт не пишется).
+    pub fn is_empty(&self) -> bool {
+        self.total == 0
+    }
 }
 
 fn is_zero(count: &u64) -> bool {
@@ -130,6 +169,10 @@ impl RecordingLosses {
                 .steps_waited_for_encoder_image
                 .saturating_sub(before.steps_waited_for_encoder_image),
             hidden_frame_fillers: after.hidden_frame_fillers.saturating_sub(before.hidden_frame_fillers),
+            front_doubled_frames: after.front_doubled_frames.saturating_sub(before.front_doubled_frames),
+            held_transition_frames: after
+                .held_transition_frames
+                .saturating_sub(before.held_transition_frames),
             lookahead_frames_discarded: after
                 .lookahead_frames_discarded
                 .saturating_sub(before.lookahead_frames_discarded),
@@ -153,6 +196,23 @@ impl RecordingLosses {
             + self.front_duplicate_collided
             + self.front_duplicate_unwritten
             + self.step_submit_failures
+    }
+
+    /// Сколько из `frames_lost` — кадры СЕНСОРА: потерянные дубли (кодер занят у дубля, дубль фронталки не записан)
+    /// кадрами сенсора не были, их в окне сенсора нет.
+    pub fn sensor_frames_lost(&self) -> u64 {
+        self.frames_lost()
+            .saturating_sub(self.encoder_busy_duplicate_frames)
+            .saturating_sub(self.front_duplicate_collided)
+            .saturating_sub(self.front_duplicate_unwritten)
+    }
+
+    /// Кадры сенсора записи: кадры файла без повторов плюс потерянные кадры сенсора.
+    pub fn sensor_frames_of_recording(&self) -> u64 {
+        self.frames_composed
+            .saturating_sub(self.front_doubled_frames)
+            .saturating_sub(self.held_transition_frames)
+            + self.sensor_frames_lost()
     }
 
     /// Сбои записи, у которых нет числа потерянных кадров (хвост стопа по сроку, часы, утёкшие кольца).
@@ -181,8 +241,9 @@ pub struct RecordingMeasurement {
     pub recorded_ms: u64,
     /// Сколько шло окно замера (от подтверждения окна до нажатия стопа), мс.
     pub window_ms: u64,
-    /// Измеренная частота потока камеры по меткам сенсора, к/с.
-    pub sensor_fps: Option<f64>,
+    /// Частота потока камеры по меткам сенсора ЗА ВСЮ СЕССИЮ потока (`measured_frames_per_second` движка), к/с. Это
+    /// не частота записи: та считается по окну записи (`video_budget_sensor_rate`).
+    pub session_fps: Option<f64>,
     /// Частота потока сессии камеры (по конфигурации), к/с.
     pub stream_fps: Option<u32>,
     /// Что делали во время записи.

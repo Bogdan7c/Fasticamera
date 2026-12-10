@@ -125,6 +125,25 @@ fn the_other_form_of_encoder_image_count_from_the_script_header_is_read_too() {
 }
 
 #[test]
+fn the_screen_present_switch_from_the_script_header_is_read_by_name_and_defaults_to_after_gpu_done() {
+    use render_loop::config::DisplayPresentTiming;
+
+    let immediate = RuntimeConfig::from_json(&with_render(
+        r#"{"video_path_ab":{"display_present":"immediately_after_submit"}}"#,
+    ))
+    .expect("конфиг");
+    assert_eq!(
+        immediate.render().video_path_ab.display_present,
+        DisplayPresentTiming::ImmediatelyAfterSubmit
+    );
+    let untouched = RuntimeConfig::from_json(&with_render(r#"{"video_path_ab":{}}"#)).expect("конфиг");
+    assert_eq!(
+        untouched.render().video_path_ab.display_present,
+        DisplayPresentTiming::AfterGpuDone
+    );
+}
+
+#[test]
 fn late_latch_alone_changes_only_that_field_of_the_present_target() {
     let config = RuntimeConfig::from_json(&with_render(
         r#"{"present_target":{"late_latch":"before_camera_poll"}}"#,

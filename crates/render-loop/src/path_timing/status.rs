@@ -12,7 +12,7 @@
 
 pub use super::histogram::DurationStats;
 use super::route::EncoderRouteCounters;
-use crate::config::{EncoderImageCount, EncoderWritePolicy, PreviewScalePolicy};
+use crate::config::{DisplayPresentTiming, EncoderImageCount, EncoderWritePolicy, PreviewScalePolicy};
 use crate::viewfinder::GpuWorkSuppression;
 
 /// Текущее окно замера.
@@ -60,8 +60,10 @@ pub enum WakeReason {
     DisplayTick,
     /// Разбудил приход кадра камеры (или другое событие пульта `RenderWake`).
     FrameArrival,
-    /// Истёк срок опроса: проверка завершения GPU или служебная проверка взведённого пути.
+    /// Истёк срок опроса: служебная проверка взведённого пути (или запасной опрос GPU без событий).
     Timer,
+    /// Разбудило событие «GPU закончил»: шаг видео или кадр экрана с отложенным показом (поток-ожидатель).
+    GpuDone,
 }
 
 /// Счётчики причин пробуждения за окно.
@@ -70,6 +72,8 @@ pub struct WakeReasonCounts {
     pub display_ticks: u64,
     pub frame_arrivals: u64,
     pub timers: u64,
+    /// Пробуждения по событию «GPU закончил» (не опрос по таймеру): отдача кадра кодеру и показа экрана сразу по готовности.
+    pub gpu_completions: u64,
 }
 
 impl WakeReasonCounts {
@@ -78,6 +82,7 @@ impl WakeReasonCounts {
             WakeReason::DisplayTick => self.display_ticks += 1,
             WakeReason::FrameArrival => self.frame_arrivals += 1,
             WakeReason::Timer => self.timers += 1,
+            WakeReason::GpuDone => self.gpu_completions += 1,
         }
     }
 }
@@ -113,6 +118,9 @@ pub struct DisplayFrameCpuTiming {
     /// Сколько тиков экран пропустил, потому что не оказался готов за короткий бюджет ожидания (слот кольца или
     /// картинка swapchain заняты), пока видеопуть взведён. Кадр экрана потерян, файл — нет: поток видео не ждёт экран.
     pub ticks_skipped_screen_busy: u64,
+    /// Сколько тиков экран пропустил, потому что предыдущий кадр экрана сабмичен, а его показ ещё ждёт готовности GPU
+    /// (`display_present = after_gpu_done`): новый кадр до отдачи показа не начинается. Файл не страдает.
+    pub ticks_skipped_previous_present_pending: u64,
     /// Ожидание fence слота кольца кадров (`vkWaitForFences`): GPU ещё занят прошлым кадром этого слота.
     pub slot_fence_wait: DurationStats,
     /// `vkAcquireNextImageKHR` (отдельно от fence слота).
@@ -127,6 +135,9 @@ pub struct DisplayFrameCpuTiming {
     pub submit: DurationStats,
     /// `vkQueuePresentKHR` кадра экрана.
     pub queue_present: DurationStats,
+    /// От сабмита кадра экрана до отдачи его показа (только при отложенном показе): сколько показ ждал GPU и
+    /// пробуждения потока.
+    pub submit_to_present: DurationStats,
     /// `render_and_present` бэкенда целиком.
     pub frame_total: DurationStats,
 }
@@ -289,6 +300,8 @@ pub struct VideoPathSwitchesStatus {
     pub encoder_write: EncoderWritePolicy,
     /// Размер превью прямого шага (политика из конфига; применённый размер — `VideoPathTiming::applied_preview`).
     pub preview_scale: PreviewScalePolicy,
+    /// Когда кадр экрана отдаётся в `vkQueuePresentKHR` (`video_path_ab.display_present`).
+    pub display_present: DisplayPresentTiming,
     /// Подавление работ GPU, заданное конфигом со старта (текущая маска — в `ViewfinderDiagnostics`).
     pub initial_gpu_work_suppression: GpuWorkSuppression,
 }
@@ -316,6 +329,37 @@ impl AppliedPreviewScale {
     }
 }
 
+/// Чем поток узнаёт, что GPU закончил работу видеопути (шаг, кадр экрана с отложенным показом).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GpuWakeMode {
+    /// Пульт пробуждения не получен (тестовый стенд без потока рендера) или сессии камеры нет: событий нет.
+    #[default]
+    NotAttached,
+    /// Служебный поток-ожидатель будит поток рендера по событию (`vkWaitSemaphores`): опроса по таймеру нет.
+    Event,
+    /// Запасной опрос по таймеру (`gpu_poll_interval_us`): поток-ожидатель не запустился.
+    PollingWaiterNotStarted,
+    /// Запасной опрос по таймеру: поток-ожидатель остановился на ошибке (потеря устройства).
+    PollingWaiterStopped,
+}
+
+impl GpuWakeMode {
+    /// Стабильное имя для отчёта.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NotAttached => "not_attached",
+            Self::Event => "event",
+            Self::PollingWaiterNotStarted => "polling_waiter_not_started",
+            Self::PollingWaiterStopped => "polling_waiter_stopped",
+        }
+    }
+
+    /// Нужен ли запасной опрос завершения GPU по таймеру.
+    pub const fn needs_polling(self) -> bool {
+        !matches!(self, Self::Event)
+    }
+}
+
 /// Часть раздела, которую даёт бэкенд (поток рендера добавляет окно и круг потока).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BackendPathTiming {
@@ -327,6 +371,8 @@ pub struct BackendPathTiming {
     pub distributions: VideoPathDistributions,
     pub encoder_routes: EncoderRouteCounters,
     pub applied_preview: AppliedPreviewScale,
+    /// Чем поток узнаёт о завершении работы GPU (событие или запасной опрос).
+    pub gpu_wake: GpuWakeMode,
     pub switches: VideoPathSwitchesStatus,
 }
 
@@ -342,6 +388,7 @@ impl BackendPathTiming {
             },
             switches: self.switches,
             applied_preview: self.applied_preview,
+            gpu_wake: self.gpu_wake,
             ..Self::default()
         }
     }
@@ -370,6 +417,8 @@ pub struct VideoPathTiming {
     pub encoder_routes: EncoderRouteCounters,
     /// Размер превью, выбранный при взводе видеопути.
     pub applied_preview: AppliedPreviewScale,
+    /// Чем поток узнаёт о завершении работы GPU: событие или запасной опрос (с причиной).
+    pub gpu_wake: GpuWakeMode,
     /// Применённые переключатели A/B.
     pub switches: VideoPathSwitchesStatus,
 }
@@ -388,6 +437,7 @@ impl VideoPathTiming {
             distributions: backend.distributions,
             encoder_routes: backend.encoder_routes,
             applied_preview: backend.applied_preview,
+            gpu_wake: backend.gpu_wake,
             switches: backend.switches,
         }
     }

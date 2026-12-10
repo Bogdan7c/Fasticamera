@@ -48,8 +48,11 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
             .guarded(|backend| backend.video_gpu_watch())
             .unwrap_or(VideoGpuWatch::NothingInFlight);
         Some(match watch {
-            VideoGpuWatch::WorkInFlight => self.config.video_steps.gpu_poll_interval(),
-            VideoGpuWatch::NothingInFlight => self.config.video_steps.step_interval_without_display(),
+            VideoGpuWatch::WorkInFlightPolled => self.config.video_steps.gpu_poll_interval(),
+            // События будят поток сами: срок нужен лишь служебной проверке, а не завершению GPU.
+            VideoGpuWatch::WorkInFlightEventDriven | VideoGpuWatch::NothingInFlight => {
+                self.config.video_steps.step_interval_without_display()
+            }
         })
     }
 

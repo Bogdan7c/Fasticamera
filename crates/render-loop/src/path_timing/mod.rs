@@ -26,7 +26,7 @@ pub use recorder::{DisplayFrameStage, DisplayGpuStage, EncoderAcquireOutcome, Pa
 pub use route::{EncoderRouteCounters, StepRoute, ThroughChainReason};
 pub use status::{
     AppliedPreviewScale, BackendPathTiming, DisplayFrameCpuTiming, DisplayFrameGpuTiming, EncoderDirectWriteBlocker,
-    EncoderDirectWriteFacts, EncoderSurfaceFacts, EncoderTiming, LongestIterationTiming, LoopCpuTiming,
+    EncoderDirectWriteFacts, EncoderSurfaceFacts, EncoderTiming, GpuWakeMode, LongestIterationTiming, LoopCpuTiming,
     MeasurementWindowStatus, VideoPathDistributions, VideoPathSwitchesStatus, VideoPathTiming, VideoStepCpuTiming,
     VideoStepGpuTiming, WakeReason, WakeReasonCounts,
 };

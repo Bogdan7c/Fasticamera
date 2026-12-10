@@ -124,6 +124,7 @@ mod video_budget_measurement;
 mod video_budget_obs;
 mod video_budget_record;
 mod video_budget_report;
+mod video_budget_sensor_rate;
 mod video_budget_steps;
 #[cfg(test)]
 mod video_budget_test_support;

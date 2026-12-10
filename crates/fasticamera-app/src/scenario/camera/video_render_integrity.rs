@@ -113,6 +113,19 @@ pub struct RenderRecordingIntegrity {
     /// Последняя потеря кодера: причина и метка последнего записанного кадра.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_encoder_loss: Option<EncoderLossView>,
+    /// Кадры фронталки, записанные вторично (шаг ровно в период файла при половинной частоте камеры). Повтор, а не
+    /// кадр сенсора; в отчёт `video-ui` не пишется (его место — группа «повторённые кадры» отчёта `video-budget`).
+    #[serde(skip)]
+    pub front_doubled_frames: u64,
+    /// Размытые удержанные кадры холодного переоткрытия `back <-> front`: повтор, а не кадр сенсора (не пишется).
+    #[serde(skip)]
+    pub held_transition_frames: u64,
+    /// Метка ФАЙЛА (`pts`) последнего кадра, отданного кодеру: время сенсора минус накопленные паузы записи (последняя
+    /// запись окна отправленных меток). Паузы в ней уже вычтены, поэтому разность с меткой сенсора первого кадра файла
+    /// (`recording_start.first_frame_sensor_ts_ns`, до паузы сдвиг нулевой) — окно записи без пауз
+    /// (`video_budget_sensor_rate`). Не пишется в отчёт.
+    #[serde(skip)]
+    pub last_submitted_pts_ns: Option<i64>,
 }
 
 /// Потеря кодера рендером для отчёта (копия [`EncoderLoss`]).
@@ -160,6 +173,13 @@ impl RenderRecordingIntegrity {
             hidden_frames_unfilled: diagnostics.hidden_frames_unfilled,
             encoders_lost: diagnostics.encoders_lost,
             last_encoder_loss: diagnostics.last_encoder_loss.map(EncoderLossView::from),
+            front_doubled_frames: diagnostics.front_doubled_frames,
+            held_transition_frames: diagnostics.held_transition_frames,
+            // Поле `sensor_timestamp_ns` отметки на деле несёт `pts` кадра файла (`sensor_ts - paused_offset`).
+            last_submitted_pts_ns: diagnostics
+                .submitted_stamps
+                .last()
+                .map(|stamp| stamp.sensor_timestamp_ns),
         }
     }
 }

@@ -79,6 +79,23 @@ pub enum PreviewScalePolicy {
     AlwaysHalf,
 }
 
+/// Когда кадр экрана отдаётся в `vkQueuePresentKHR` при взведённом видеопути (пакет P3b сессии video 11a).
+///
+/// Драйвер внутри `vkQueuePresentKHR` ждёт завершения работы GPU над картинкой, если её fence ещё не сигнален: поток
+/// рендера стоял в показе (p95 3–4 мс при свободной GPU, 13–18 мс и до 55–75 мс при забитой) и не обрабатывал кадры
+/// камеры. В фото-режиме (видеопуть не взведён) показ всегда идёт сразу: поздний захват фото-видоискателя рассчитан
+/// на момент отдачи, лишнее пробуждение там сдвинуло бы задержку.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DisplayPresentTiming {
+    /// Показ уходит, когда fence кадра сигнален (опрос на пробуждениях потока, их будят события GPU); пока он не ушёл,
+    /// новый кадр экрана не начинается (такт пропускается и считается). Продуктовое поведение.
+    #[default]
+    AfterGpuDone,
+    /// Прежнее поведение: показ сразу после сабмита, драйвер при необходимости ждёт GPU внутри вызова.
+    ImmediatelyAfterSubmit,
+}
+
 /// Все переключатели A/B видеопути.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -90,6 +107,8 @@ pub struct VideoPathAbConfig {
     pub encoder_write: EncoderWritePolicy,
     /// Размер превью прямого шага (действует при взводе видеопути).
     pub preview_scale: PreviewScalePolicy,
+    /// Когда отдавать кадр экрана в показ при взведённом видеопути (действует сразу на следующем кадре экрана).
+    pub display_present: DisplayPresentTiming,
     /// Какие работы GPU подавлены СО СТАРТА (то же, что команда `SuppressGpuWork`, но задаётся параметром запуска).
     /// Пусто — продукт. Повторы безвредны.
     pub initial_gpu_work_suppression: Vec<SuppressibleGpuWork>,
@@ -136,6 +155,7 @@ mod tests {
         assert_eq!(config.encoder_image_count, EncoderImageCount::AtLeast { count: 5 });
         assert_eq!(config.encoder_write, EncoderWritePolicy::Direct);
         assert_eq!(config.preview_scale, PreviewScalePolicy::FitScreen);
+        assert_eq!(config.display_present, DisplayPresentTiming::AfterGpuDone);
         assert!(config.initial_suppression_mask().is_none());
         assert_eq!(config.validate(), Ok(()));
     }
@@ -229,5 +249,18 @@ mod tests {
             ..VideoPathAbConfig::default()
         };
         assert_eq!(zero_extra.validate(), Ok(()), "ровно минимум поверхности — допустимо");
+    }
+
+    #[test]
+    fn display_present_is_read_from_json_by_its_stable_names_and_unknown_names_are_rejected() {
+        let after: VideoPathAbConfig = serde_json::from_str(r#"{"display_present":"after_gpu_done"}"#).expect("json");
+        assert_eq!(after.display_present, DisplayPresentTiming::AfterGpuDone);
+        let immediately: VideoPathAbConfig =
+            serde_json::from_str(r#"{"display_present":"immediately_after_submit"}"#).expect("json");
+        assert_eq!(
+            immediately.display_present,
+            DisplayPresentTiming::ImmediatelyAfterSubmit
+        );
+        assert!(serde_json::from_str::<VideoPathAbConfig>(r#"{"display_present":"later"}"#).is_err());
     }
 }

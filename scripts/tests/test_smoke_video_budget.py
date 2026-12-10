@@ -478,6 +478,44 @@ class RowTests(unittest.TestCase):
         self.assertNotIn("by_cause", row["losses"])
         self.assertTrue(row["losses"]["loss_sum_matches"])
 
+    def test_the_row_carries_the_recording_sensor_rate_apart_from_the_whole_session_rate(self) -> None:
+        result = self.analysed(budget_result(), even_stamps(60, 3))
+        result["report"]["derived"] = {"recorded_s": 60.0, "sensor_fps": 60.0, "session_fps": 41.5}
+
+        row = budget.build_row(result)
+
+        self.assertEqual(row["rates"]["sensor_fps"], 60.0)
+        self.assertEqual(row["rates"]["session_fps"], 41.5)
+
+    def test_repeated_frames_are_one_group_in_the_row_and_not_a_service_counter(self) -> None:
+        result = self.analysed(budget_result(), even_stamps(60, 3))
+        repeated = {"hidden_frame_fillers": 4, "front_doubled_frames": 300, "held_transition_frames": 0, "total": 304}
+        result["report"]["losses"] = {"frames_lost": 0, "repeated_frames": repeated, "frames_composed": 900}
+
+        row = budget.build_row(result)
+
+        self.assertEqual(row["losses"]["repeated_frames"], repeated)
+        self.assertEqual(row["losses"]["service"], {"frames_composed": 900})
+
+    def test_the_row_shows_how_the_thread_was_woken_and_the_screen_ticks_it_skipped(self) -> None:
+        result = self.analysed(budget_result(), even_stamps(60, 3))
+        timing = result["report"]["timing"]
+        timing["loop_cpu"]["wake_reasons"] = {"frame_arrivals": 3600, "gpu_completions": 3590, "timers": 12}
+        timing["display_frame_cpu"] = {
+            "ticks_skipped_previous_present_pending": 7,
+            "submit_to_present": {"samples": 50, "p95_ms": 9.5},
+            "queue_present": {"samples": 50, "p95_ms": 0.4},
+        }
+        timing["switches"] = {"display_present": "after_gpu_done", "gpu_wake": "event"}
+
+        row = budget.build_row(result)
+
+        self.assertEqual(row["wakes"]["wake_reasons"]["gpu_completions"], 3590)
+        self.assertEqual(row["wakes"]["ticks_skipped_previous_present_pending"], 7)
+        self.assertEqual(row["cpu_gpu_ms"]["display_submit_to_present_p95"], 9.5)
+        self.assertEqual(row["cpu_gpu_ms"]["display_queue_present_p95"], 0.4)
+        self.assertEqual(row["applied"]["switches"], {"display_present": "after_gpu_done", "gpu_wake": "event"})
+
     def test_the_formatted_line_is_one_line_with_the_prefix_and_parsable_json(self) -> None:
         result = self.analysed(budget_result(), even_stamps(60, 2))
 

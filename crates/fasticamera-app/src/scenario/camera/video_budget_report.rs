@@ -18,7 +18,8 @@ use render_loop::config::LateLatchMode;
 use render_loop::viewfinder::SuppressibleGpuWork;
 use serde::Serialize;
 
-use super::video_budget_measurement::{ActionRecord, RecordingLosses, RecordingMeasurement};
+use super::video_budget_measurement::{ActionRecord, RecordingLosses, RecordingMeasurement, RepeatedFrames};
+use super::video_budget_sensor_rate::recording_sensor_fps;
 use super::video_budget_timing_report::{TimingReport, suppressed_work};
 use super::video_render_integrity::{EncoderLossView, RecordingStartView};
 use super::video_ui_smoke_clips::ClipRecord;
@@ -76,6 +77,10 @@ pub struct LossesReport {
     pub counters: RecordingLosses,
     /// Сколько кадров потеряно за запись (сумма причин, см. `RecordingLosses`).
     pub frames_lost: u64,
+    /// Повторённые кадры файла: заполнители скрытых кадров, вторая запись кадра фронталки, удержанные кадры
+    /// переоткрытия (одна группа; у владельцев-счётчиков эти числа не дублируются). Нет повторов — группы нет.
+    #[serde(skip_serializing_if = "RepeatedFrames::is_empty")]
+    pub repeated_frames: RepeatedFrames,
     /// Сбои без числа кадров (хвост стопа, часы, утёкшие кольца).
     #[serde(skip_serializing_if = "is_zero")]
     pub faults: u64,
@@ -98,9 +103,14 @@ pub struct DerivedReport {
     pub loops_per_s: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub video_steps_per_s: Option<f64>,
-    /// Частота потока камеры по меткам сенсора, к/с.
+    /// Частота кадров сенсора ЗА ЗАПИСЬ, к/с: кадры сенсора записи (файл без повторов плюс потери) к окну записи по
+    /// меткам сенсора без пауз (`video_budget_sensor_rate`). Пауза, прогрев и потери рендера её не снижают.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sensor_fps: Option<f64>,
+    /// Частота потока камеры по меткам сенсора за ВСЮ сессию потока (метрика движка `measured_frames_per_second`):
+    /// не частота записи, оставлена для сверки со сценариями вне записи.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_fps: Option<f64>,
 }
 
 /// Бюджет GPU на кадр.
@@ -286,6 +296,7 @@ pub fn build_report(input: ReportInput) -> VideoBudgetReport {
         let counters = RecordingLosses::between(&m.integrity_before, &m.integrity_after);
         LossesReport {
             frames_lost: counters.frames_lost(),
+            repeated_frames: RepeatedFrames::of(&counters),
             faults: counters.faults(),
             recording_start: m.integrity_after.recording_start,
             last_encoder_loss: m.integrity_after.last_encoder_loss.clone(),
@@ -296,7 +307,8 @@ pub fn build_report(input: ReportInput) -> VideoBudgetReport {
         recorded_s: round2(m.recorded_ms as f64 / 1_000.0),
         loops_per_s: per_second(m.timing_at_stop.window.iterations, m.window_ms),
         video_steps_per_s: per_second(m.timing_at_stop.video_step_cpu.steps_submitted, m.window_ms),
-        sensor_fps: m.sensor_fps.map(round2),
+        sensor_fps: recording_sensor_fps(&m.integrity_before, &m.integrity_after).map(round2),
+        session_fps: m.session_fps.map(round2),
     });
     let warnings = measurement
         .map(|m| m.warnings.iter().map(|warning| clip_text(warning)).collect())

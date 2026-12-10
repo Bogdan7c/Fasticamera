@@ -100,7 +100,7 @@ struct StopSnapshot {
     late_latch: render_loop::config::LateLatchMode,
     recorded_ms: u64,
     window_ms: u64,
-    sensor_fps: Option<f64>,
+    session_fps: Option<f64>,
     stream_fps: Option<u32>,
 }
 
@@ -252,7 +252,7 @@ impl BudgetRecord {
             late_latch: measure.late_latch,
             recorded_ms: u64::try_from(self.recorded_for(obs.now).as_millis()).unwrap_or(u64::MAX),
             window_ms,
-            sensor_fps: obs.engine.measured_fps,
+            session_fps: obs.engine.measured_fps,
             stream_fps: obs.stream_fps,
         }
     }
@@ -412,7 +412,7 @@ impl BudgetRecord {
             late_latch: snapshot.late_latch,
             recorded_ms: snapshot.recorded_ms,
             window_ms: snapshot.window_ms,
-            sensor_fps: snapshot.sensor_fps,
+            session_fps: snapshot.session_fps,
             stream_fps: snapshot.stream_fps,
             actions: std::mem::take(&mut self.finished_actions),
             warnings: std::mem::take(&mut self.warnings),

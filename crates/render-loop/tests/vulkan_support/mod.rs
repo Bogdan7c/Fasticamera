@@ -135,6 +135,38 @@ pub fn headless_camera_backend_keeping_unchanged_policy_or_skip(
     }
 }
 
+/// Проход потока рендера, у которого кадр экрана не должен упираться в «прежний кадр ещё не отдан».
+///
+/// При взведённом видеопути показ экрана ждёт конца работы GPU (`display_present = after_gpu_done`), а тик, пришедший
+/// раньше, пропускается (`TimedOut`). В бою тики идут раз в vsync, а GPU успевает; стенды без потока рендера гонят
+/// тики подряд, и на нагруженной машине (параллельные тесты, слои валидации) GPU не успевает за 2 мс. Помощник
+/// повторяет проход, как поток на следующем пробуждении (до 5 с), но ТОЛЬКО пока `TimedOut` объясняется именно этой
+/// причиной (счётчик `ticks_skipped_previous_present_pending` вырос за проход): таймаут acquire и прочие исходы
+/// возвращаются как есть и проваливают тест.
+pub fn repeat_pass_while_previous_screen_frame_is_pending<B: render_loop::backend::DisplayBackend + ?Sized>(
+    backend: &mut B,
+    mut pass: impl FnMut(&mut B) -> render_loop::backend::PresentOutcome,
+) -> render_loop::backend::PresentOutcome {
+    fn skipped_for_pending_present<B: render_loop::backend::DisplayBackend + ?Sized>(backend: &mut B) -> u64 {
+        backend
+            .diagnostics()
+            .video_path_timing
+            .display_frame_cpu
+            .ticks_skipped_previous_present_pending
+    }
+    let started = std::time::Instant::now();
+    loop {
+        let skipped_before = skipped_for_pending_present(backend);
+        let outcome = pass(backend);
+        let waiting_for_previous_frame = outcome == render_loop::backend::PresentOutcome::TimedOut
+            && skipped_for_pending_present(backend) > skipped_before;
+        if !waiting_for_previous_frame || started.elapsed() > std::time::Duration::from_secs(5) {
+            return outcome;
+        }
+        std::thread::sleep(std::time::Duration::from_micros(500));
+    }
+}
+
 /// Тик показа стенда вернул `Presented` — или `SkippedUnchanged`, когда набор идёт под пропуском тиков без изменений
 /// (`FASTICAMERA_TEST_UNCHANGED_POLICY=skip`). Любой другой исход — провал: стенд ждёт, что тик дошёл до показа либо
 /// осознанно пропущен как «ничего не изменилось», но не ошибку, таймаут или пересоздание.

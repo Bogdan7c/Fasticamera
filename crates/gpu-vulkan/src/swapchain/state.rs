@@ -18,6 +18,7 @@ use super::display_timing;
 use super::fault_injection::{FaultPlan, InjectedFault};
 use super::frame::{
     AcquireOutcome, AcquireWaitSplit, DisplayFrame, LayoutTransition, PresentCpuSplit, PresentOutcome, PresentRequest,
+    PresentTiming,
 };
 use super::policy::{PlanOutcome, PlanRequest, SwapchainPlan, plan_swapchain};
 use super::present_fences::{PresentTracking, PresentsDone};
@@ -29,6 +30,10 @@ use crate::context::GpuContext;
 use crate::error::GpuError;
 use crate::frame_ring::{FrameRing, SlotIndex, SlotWait, timeout_nanos};
 use crate::live_objects::OwnedSurface;
+
+mod deferred_present;
+
+use self::deferred_present::{PendingPresent, PresentedImage};
 
 /// Какое предпочтение цвета можно реально передать политике: Display P3 без включённого расширения
 /// instance `VK_EXT_swapchain_colorspace` использовать нельзя (пространство не определено), поэтому
@@ -98,6 +103,8 @@ pub(super) struct TargetState {
     last_acquire_wait: AcquireWaitSplit,
     /// Разбивка CPU последнего `present` (читается через `DisplayTarget::last_present_cpu`).
     last_present_cpu: Option<PresentCpuSplit>,
+    /// Показ, ждущий готовности GPU ([`PresentTiming::AfterGpuDone`]); пока он есть, новый кадр не выдаётся.
+    pending_present: Option<PendingPresent>,
 }
 
 /// Результат создания частей до сборки состояния.
@@ -160,6 +167,7 @@ impl TargetState {
             faults: FaultPlan::default(),
             last_acquire_wait: AcquireWaitSplit::default(),
             last_present_cpu: None,
+            pending_present: None,
         }
     }
 
@@ -245,6 +253,7 @@ impl TargetState {
             }
             .into());
         }
+        self.refuse_acquire_while_present_is_pending()?;
         if self.needs_recreate {
             return Ok(AcquireOutcome::NeedsRecreate);
         }
@@ -421,21 +430,20 @@ impl TargetState {
         // Сабмит принят: кадр больше не «висит», даже если сам показ ниже вернёт ошибку.
         self.outstanding_frame = None;
 
+        if request.timing == PresentTiming::AfterGpuDone {
+            // Показ уйдёт позже, когда GPU закончит кадр (`release_pending_present`): сейчас запоминаем его.
+            let outcome = self.defer_present(PendingPresent::of_frame(&frame, request, submit_started));
+            return SyncedPresent {
+                submit: SubmitProgress::Submitted,
+                release_signal,
+                outcome,
+            };
+        }
         let present_started = Instant::now();
-        let queued = self.queue_present(&frame, request);
+        let queued = self.queue_present(PresentedImage::of_frame(&frame), request);
         present_cpu.queue_present = present_started.elapsed();
         self.last_present_cpu = Some(present_cpu);
-        let outcome = queued.map(|outcome| {
-            if frame.acquired_suboptimal {
-                self.needs_recreate = true;
-            }
-            match outcome {
-                PresentOutcome::Presented { present_id } if frame.acquired_suboptimal => {
-                    PresentOutcome::Suboptimal { present_id }
-                }
-                other => other,
-            }
-        });
+        let outcome = queued.map(|outcome| self.settle_present_outcome(outcome, frame.acquired_suboptimal));
         SyncedPresent {
             submit: SubmitProgress::Submitted,
             release_signal,
@@ -443,18 +451,31 @@ impl TargetState {
         }
     }
 
+    /// Учитывает `SUBOPTIMAL` при acquire: показ прошёл, но swapchain надо пересоздать.
+    fn settle_present_outcome(&mut self, outcome: PresentOutcome, acquired_suboptimal: bool) -> PresentOutcome {
+        if acquired_suboptimal {
+            self.needs_recreate = true;
+        }
+        match outcome {
+            PresentOutcome::Presented { present_id } if acquired_suboptimal => {
+                PresentOutcome::Suboptimal { present_id }
+            }
+            other => other,
+        }
+    }
+
     /// `vkQueuePresentKHR` с данными display timing (если расширение включено).
     fn queue_present(
         &mut self,
-        frame: &DisplayFrame,
+        image: PresentedImage,
         request: PresentRequest,
     ) -> Result<PresentOutcome, SwapchainError> {
         let loader = self.context.swapchain_loader()?;
-        let wait_semaphores = [self.ring.render_finished_semaphore(frame.image_index)?];
+        let wait_semaphores = [self.ring.render_finished_semaphore(image.image_index)?];
         let swapchains = [self.resources.swapchain_handle()];
-        let image_indices = [frame.image_index];
+        let image_indices = [image.image_index];
         let present_times = [display_timing::present_time_entry(
-            frame.frame_index,
+            image.frame_index,
             request.desired_present_time,
         )];
         let mut times_info = vk::PresentTimesInfoGOOGLE::default().times(&present_times);
@@ -482,12 +503,12 @@ impl TargetState {
             .with_queue(|queue| unsafe { loader.queue_present(queue, &present_info) });
         match result {
             Ok(false) => Ok(PresentOutcome::Presented {
-                present_id: frame.frame_index,
+                present_id: image.frame_index,
             }),
             Ok(true) => {
                 self.needs_recreate = true;
                 Ok(PresentOutcome::Suboptimal {
-                    present_id: frame.frame_index,
+                    present_id: image.frame_index,
                 })
             }
             Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
@@ -517,6 +538,8 @@ impl TargetState {
                 step: "внедрённый отказ: GPU не освобождается",
             });
         }
+        // Отложенный показ уходит до ожидания: его картинка и семафор принадлежат цели, а GPU ждать их нечего.
+        self.flush_pending_present_before_teardown();
         let budget = self.config.teardown_timeout;
         let started = Instant::now();
         self.ring.wait_for_idle(budget)?;

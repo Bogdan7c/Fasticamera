@@ -16,7 +16,7 @@
 
 mod support;
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -39,6 +39,9 @@ const SIZE: SurfaceSize = SurfaceSize {
     width_px: 1080,
     height_px: 2412,
 };
+
+const GPU_EVENT_DRIVEN: u8 = 1;
+const GPU_POLLED: u8 = 2;
 
 /// Общее состояние часов-«молчунов»: тиков не бывает никогда, будить их можно.
 #[derive(Default)]
@@ -103,7 +106,8 @@ impl FrameClock for QuietClock {
 #[derive(Default)]
 struct VideoProbe {
     armed: AtomicBool,
-    gpu_in_flight: AtomicBool,
+    /// Что бэкенд отвечает про работу GPU: `GPU_*`.
+    gpu_watch: AtomicU8,
     step_calls: AtomicU64,
     step_moments: Mutex<Vec<Instant>>,
     wake: Mutex<Option<RenderWake>>,
@@ -153,10 +157,10 @@ impl DisplayBackend for WakeAwareBackend {
     }
 
     fn video_gpu_watch(&self) -> VideoGpuWatch {
-        if self.video.gpu_in_flight.load(Ordering::SeqCst) {
-            VideoGpuWatch::WorkInFlight
-        } else {
-            VideoGpuWatch::NothingInFlight
+        match self.video.gpu_watch.load(Ordering::SeqCst) {
+            GPU_EVENT_DRIVEN => VideoGpuWatch::WorkInFlightEventDriven,
+            GPU_POLLED => VideoGpuWatch::WorkInFlightPolled,
+            _ => VideoGpuWatch::NothingInFlight,
         }
     }
 
@@ -227,6 +231,12 @@ impl Rig {
 
     fn step_calls(&self) -> u64 {
         self.video.step_calls.load(Ordering::SeqCst)
+    }
+
+    /// Сообщает, что GPU закончил работу видеопути (как поток-ожидатель).
+    fn gpu_completes(&self) {
+        let wake = self.video.wake.lock().expect("замок").clone().expect("пульт получен");
+        wake.gpu_completed();
     }
 
     /// Сообщает, что пришёл кадр камеры (как слушатель хаба кадров).
@@ -324,7 +334,7 @@ fn camera_frame_arrivals_do_not_wake_the_thread_in_photo_mode() {
 }
 
 #[test]
-fn while_gpu_work_is_in_flight_the_thread_polls_completion_every_millisecond_with_no_tick_and_no_frame() {
+fn while_gpu_work_is_in_flight_without_events_the_thread_polls_completion_every_millisecond() {
     // Срок без работы GPU — 20 мс; пока бэкенд отвечает «в полёте» — 1 мс (`gpu_poll_interval_us`).
     let rig = start(VideoStepsConfig {
         step_interval_without_display_ms: 20,
@@ -339,7 +349,7 @@ fn while_gpu_work_is_in_flight_the_thread_polls_completion_every_millisecond_wit
     std::thread::sleep(Duration::from_millis(300));
     let idle_calls = rig.step_calls() - idle_before;
 
-    rig.video.gpu_in_flight.store(true, Ordering::SeqCst);
+    rig.video.gpu_watch.store(GPU_POLLED, Ordering::SeqCst);
     std::thread::sleep(Duration::from_millis(60));
     let busy_before = rig.step_calls();
     std::thread::sleep(Duration::from_millis(300));
@@ -353,5 +363,135 @@ fn while_gpu_work_is_in_flight_the_thread_polls_completion_every_millisecond_wit
         busy_calls >= 80,
         "пока GPU работает, завершение проверяется раз в миллисекунду (кадр уходит кодеру сразу после готовности), \
          было {busy_calls} вызовов за 300 мс"
+    );
+}
+
+#[test]
+fn while_gpu_work_is_in_flight_with_events_the_thread_does_not_poll_by_timer() {
+    // Работа в полёте, но завершение придёт событием (поток-ожидатель): таймер 1 мс не нужен, спим на длинном сроке.
+    let rig = start(VideoStepsConfig {
+        step_interval_without_display_ms: 20,
+        gpu_poll_interval_us: 1_000,
+        ..VideoStepsConfig::default()
+    });
+    rig.show_surface();
+    rig.video.armed.store(true, Ordering::SeqCst);
+    rig.video.gpu_watch.store(GPU_EVENT_DRIVEN, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(100));
+    let before = rig.step_calls();
+    std::thread::sleep(Duration::from_millis(300));
+    let calls = rig.step_calls() - before;
+    assert!(
+        calls <= 20,
+        "с событиями поток спит по служебному сроку (20 мс), а не опрашивает раз в миллисекунду: {calls} вызовов за 300 мс"
+    );
+}
+
+#[test]
+fn a_gpu_completion_event_wakes_the_thread_at_once_and_is_counted_apart_from_frames_and_timers() {
+    let rig = start(config(33));
+    rig.show_surface();
+    rig.video.armed.store(true, Ordering::SeqCst);
+    rig.video.gpu_watch.store(GPU_EVENT_DRIVEN, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(150));
+
+    let mut latencies = Vec::new();
+    for pause_ms in [47, 31, 59, 37, 71, 41, 53, 43, 67, 29] {
+        std::thread::sleep(Duration::from_millis(pause_ms));
+        let before = Instant::now();
+        rig.gpu_completes();
+        assert!(
+            wait_until(Duration::from_millis(200), || {
+                rig.video
+                    .step_moments
+                    .lock()
+                    .expect("замок")
+                    .iter()
+                    .any(|moment| *moment >= before)
+            }),
+            "шаг видео не вызван после события GPU"
+        );
+        let first_call_after = rig
+            .video
+            .step_moments
+            .lock()
+            .expect("замок")
+            .iter()
+            .copied()
+            .find(|moment| *moment >= before)
+            .expect("вызов есть");
+        latencies.push(first_call_after.duration_since(before));
+    }
+    let worst = latencies.iter().max().copied().expect("замеры");
+    assert!(
+        worst < Duration::from_millis(12),
+        "задержка шага после события GPU должна быть событийной, а была {latencies:?}"
+    );
+    // Измеритель делит пробуждения: события GPU отдельно от прихода кадров (кадров не было) и от таймера.
+    assert!(
+        wait_until(DEADLINE, || rig
+            .handle
+            .status()
+            .video_path_timing
+            .loop_cpu
+            .wake_reasons
+            .gpu_completions
+            >= 8),
+        "события GPU не посчитаны отдельно: {:?}",
+        rig.handle.status().video_path_timing.loop_cpu.wake_reasons
+    );
+    assert_eq!(
+        rig.handle
+            .status()
+            .video_path_timing
+            .loop_cpu
+            .wake_reasons
+            .frame_arrivals,
+        0,
+        "кадры камеры не приходили: причина «пришёл кадр» не должна расти"
+    );
+}
+
+#[test]
+fn awake_counts_stay_within_the_events_that_arrived_plus_the_service_timer() {
+    let rig = start(config(33));
+    rig.show_surface();
+    rig.video.armed.store(true, Ordering::SeqCst);
+    rig.video.gpu_watch.store(GPU_EVENT_DRIVEN, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(100));
+    let baseline = rig.handle.status().video_path_timing.loop_cpu.wake_reasons;
+
+    // 30 кадров камеры по 16 мс и 30 завершений GPU через 5 мс после каждого: 60 событий за ~0,5 с.
+    let started = Instant::now();
+    for _ in 0..30 {
+        rig.camera_frame_arrives();
+        std::thread::sleep(Duration::from_millis(5));
+        rig.gpu_completes();
+        std::thread::sleep(Duration::from_millis(11));
+    }
+    let elapsed = started.elapsed();
+    std::thread::sleep(Duration::from_millis(60));
+    let after = rig.handle.status().video_path_timing.loop_cpu.wake_reasons;
+
+    let frame_wakes = after.frame_arrivals - baseline.frame_arrivals;
+    let gpu_wakes = after.gpu_completions - baseline.gpu_completions;
+    let timer_wakes = after.timers - baseline.timers;
+    assert!(
+        frame_wakes <= 30,
+        "пробуждений по кадрам {frame_wakes} больше самих кадров (30)"
+    );
+    assert!(
+        gpu_wakes <= 30,
+        "пробуждений по событиям GPU {gpu_wakes} больше самих событий (30)"
+    );
+    assert!(
+        frame_wakes + gpu_wakes >= 30,
+        "события обязаны будить: {frame_wakes}+{gpu_wakes}"
+    );
+    // Служебный таймер (33 мс) — не опрос по 1 мс: за интервал не больше срока/33 мс плюс допуск.
+    let allowed_timers = u64::try_from((elapsed + Duration::from_millis(160)).as_millis() / 33).expect("число") + 3;
+    assert!(
+        timer_wakes <= allowed_timers,
+        "таймерных пробуждений {timer_wakes} за {elapsed:?}: поток не должен опрашивать чаще служебного срока ({allowed_timers})"
     );
 }

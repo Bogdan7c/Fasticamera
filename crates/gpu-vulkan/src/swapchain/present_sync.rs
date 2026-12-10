@@ -29,7 +29,7 @@
 
 use crate::swapchain::SwapchainError;
 use crate::swapchain::frame::PresentOutcome;
-use crate::sync::{ExportableSemaphore, PendingReleaseSignal, WaitSemaphore};
+use crate::sync::{ExportableSemaphore, PendingReleaseSignal, TimelineSemaphore, WaitSemaphore};
 
 /// Что добавить к сабмиту кадра показа. По умолчанию (`PresentSync::none()`) — ничего:
 /// поведение `present` не меняется.
@@ -40,6 +40,7 @@ pub struct PresentSync<'resources> {
     release_export: Option<&'resources ExportableSemaphore>,
     extra_wait: Option<(ash::vk::Semaphore, ash::vk::PipelineStageFlags2)>,
     extra_signal: Option<(ash::vk::Semaphore, ash::vk::PipelineStageFlags2)>,
+    completion_signal: Option<(&'resources TimelineSemaphore, u64)>,
 }
 
 impl<'resources> PresentSync<'resources> {
@@ -108,6 +109,20 @@ impl<'resources> PresentSync<'resources> {
     ) -> Self {
         self.extra_signal = Some((semaphore, stage));
         self
+    }
+
+    /// Сабмит просигналит timeline-семафор значением `value` по завершении всей работы кадра: ожидатель
+    /// ([`GpuCompletionWatch`](crate::sync::GpuCompletionWatch)) по нему будит поток рендера, когда кадр готов
+    /// (и отложенный показ можно отдать). Значение должно быть строго больше отправленных; при отказе сабмита резерв
+    /// значения откатывается.
+    #[must_use]
+    pub fn signal_completion_on(mut self, timeline: &'resources TimelineSemaphore, value: u64) -> Self {
+        self.completion_signal = Some((timeline, value));
+        self
+    }
+
+    pub(crate) fn completion_signal(&self) -> Option<(&'resources TimelineSemaphore, u64)> {
+        self.completion_signal
     }
 
     pub(crate) fn extra_wait(&self) -> Option<(ash::vk::Semaphore, ash::vk::PipelineStageFlags2)> {

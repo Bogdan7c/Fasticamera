@@ -329,7 +329,7 @@ fn the_recording_is_held_for_the_planned_time_by_the_clock_before_stop_is_presse
     );
     assert_eq!(shutter_positions(&phone.log).len(), 2, "один Record и один стоп");
     assert_eq!(measurement.stream_fps, Some(60));
-    assert_eq!(measurement.sensor_fps, Some(60.0));
+    assert_eq!(measurement.session_fps, Some(60.0));
     assert_eq!(step.clips().len(), 1);
     assert_eq!(step.clips()[0].uri, "content://media/external/video/media/7");
 }

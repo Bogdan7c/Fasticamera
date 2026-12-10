@@ -37,6 +37,7 @@ mod exposure;
 pub(in crate::vulkan_backend::camera) mod external_stage;
 mod flash_facts;
 mod frame_role;
+mod gpu_done_wake;
 mod headroom_bench;
 mod headroom_stats;
 mod isp_params;
@@ -179,12 +180,16 @@ pub struct CameraFeed {
     pub(super) make_importer: SharedImporterFactory,
     /// Взвод видеопути и `View Assist`: переживают пересоздание рисовальщика камеры.
     pub(super) video_memory: self::video_path::memory::VideoPathMemory,
+    /// Пульт пробуждения потока рендера (появляется, когда поток его выдал): сессия камеры запускает по нему
+    /// ожидатель завершений GPU.
+    pub(super) render_wake: Option<crate::thread::RenderWake>,
 }
 
 impl CameraFeed {
     /// Хаб кадров (основной и второй для `Dual-Cam`) будит поток рендера по приходу кадра. Слушатель один на хаб и
     /// живёт, пока жив хаб; в PHOTO-режиме пробуждение гасит сам `RenderWake` (путь не взведён).
-    pub(super) fn wake_render_thread_on_arrival(&self, wake: crate::thread::RenderWake) {
+    pub(super) fn wake_render_thread_on_arrival(&mut self, wake: crate::thread::RenderWake) {
+        self.render_wake = Some(wake.clone());
         let listener: Arc<dyn raw_frame_stream::FrameArrivalListener> = Arc::new(wake);
         self.frames.set_arrival_listener(Some(Arc::clone(&listener)));
         if let Some(secondary) = self.secondary_frames.as_ref() {
@@ -199,6 +204,7 @@ impl CameraFeed {
             secondary_frames: None,
             make_importer: SharedImporterFactory::new(make_importer),
             video_memory: self::video_path::memory::VideoPathMemory::default(),
+            render_wake: None,
         }
     }
 

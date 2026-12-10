@@ -3,6 +3,7 @@
 use serde_json::json;
 
 use super::*;
+use render_loop::config::DisplayPresentTiming;
 
 fn stats(samples: u64, mean_us: u64, p50_us: u64, p95_us: u64, p99_us: u64, max_us: u64) -> DurationStats {
     DurationStats {
@@ -175,4 +176,29 @@ fn a_window_without_any_step_has_no_routes_section_and_the_surface_facts_carry_t
         json["encoder"]["surface"]["direct_write"], "blocked_surface_lacks_storage_usage",
         "отчёт называет причину, по которой прямой записи нет"
     );
+}
+
+#[test]
+fn the_screen_present_switch_the_gpu_wake_mode_and_the_new_counters_reach_the_report() {
+    let mut timing = VideoPathTiming::default();
+    timing.switches.display_present = DisplayPresentTiming::ImmediatelyAfterSubmit;
+    timing.gpu_wake = render_loop::path_timing::GpuWakeMode::PollingWaiterStopped;
+    timing.loop_cpu.wake_reasons.gpu_completions = 41;
+    timing.loop_cpu.wake_reasons.timers = 3;
+    timing.display_frame_cpu.ticks_skipped_previous_present_pending = 12;
+    timing.display_frame_cpu.submit_to_present = stats(7, 9_000, 8_000, 21_000, 21_000, 21_000);
+
+    let json = serde_json::to_value(TimingReport::of(&timing)).expect("json");
+
+    assert_eq!(json["switches"]["display_present"], "immediately_after_submit");
+    assert_eq!(json["switches"]["gpu_wake"], "polling_waiter_stopped");
+    assert_eq!(json["loop_cpu"]["wake_reasons"]["gpu_completions"], 41);
+    assert_eq!(json["loop_cpu"]["wake_reasons"]["timers"], 3);
+    assert_eq!(json["display_frame_cpu"]["ticks_skipped_previous_present_pending"], 12);
+    assert_eq!(json["display_frame_cpu"]["submit_to_present"]["p95_ms"], 21.0);
+
+    // Значение по умолчанию (после конца работы GPU) тоже видно в отчёте: без поля не понять, что включено.
+    let default_json = serde_json::to_value(TimingReport::of(&VideoPathTiming::default())).expect("json");
+    assert_eq!(default_json["switches"]["display_present"], "after_gpu_done");
+    assert_eq!(default_json["switches"]["gpu_wake"], "not_attached");
 }

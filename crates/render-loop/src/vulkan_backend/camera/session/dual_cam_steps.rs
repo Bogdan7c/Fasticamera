@@ -123,7 +123,7 @@ impl CameraSession {
             submission = submission.signal_for_export(&self.export, SYNC_STAGE);
         }
         let submitted = match self.video_path.armed_mut() {
-            Some(armed) => armed.steps.submit(slot, submission),
+            Some(armed) => armed.steps.submit(slot, submission, &self.gpu_done),
             None => return,
         };
         match submitted {

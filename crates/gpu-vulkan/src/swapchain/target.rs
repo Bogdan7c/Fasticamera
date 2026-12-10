@@ -17,7 +17,10 @@ use shell_contract::surface::SurfaceSize;
 use super::SwapchainError;
 use super::config::DisplayTargetConfig;
 use super::display_timing::PastPresentation;
-use super::frame::{AcquireOutcome, AcquireWaitSplit, DisplayFrame, PresentCpuSplit, PresentOutcome, PresentRequest};
+use super::frame::{
+    AcquireOutcome, AcquireWaitSplit, DisplayFrame, PendingPresentRelease, PresentCpuSplit, PresentOutcome,
+    PresentRelease, PresentRequest,
+};
 use super::present_sync::{PresentSync, SyncedPresent};
 use super::state::TargetState;
 use super::surface::PresentationSurface;
@@ -196,6 +199,22 @@ impl DisplayTarget {
             Ok(state) => state.present(frame, request, sync),
             Err(error) => SyncedPresent::failed_before_submit(error),
         }
+    }
+
+    /// Есть ли показ, чей сабмит принят, а `vkQueuePresentKHR` ждёт готовности GPU
+    /// ([`PresentTiming::AfterGpuDone`](super::frame::PresentTiming)). Пока есть, `acquire_frame` отказывает ошибкой
+    /// состояния: пропустите такт и отдайте показ ([`Self::release_pending_present`]). Нет цели — `false`.
+    pub fn has_pending_present(&self) -> bool {
+        self.state().is_ok_and(TargetState::has_pending_present)
+    }
+
+    /// Отдаёт отложенный показ в `vkQueuePresentKHR`. `WhenGpuDone` — опрос fence кадра без ожидания
+    /// (`StillRunning`, если GPU не закончил); `Immediately` — безусловно (может ждать драйвера).
+    pub fn release_pending_present(
+        &mut self,
+        release: PresentRelease,
+    ) -> Result<PendingPresentRelease, SwapchainError> {
+        self.state_mut()?.release_pending_present(release)
     }
 
     /// Завершает кадр, который не удалось дорисовать: картинка с неопределённым содержимым всё равно

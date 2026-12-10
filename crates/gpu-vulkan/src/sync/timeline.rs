@@ -114,7 +114,7 @@ impl TimelineSemaphore {
     /// Атомарно проверяет и занимает значение сигнала: проверка «больше отправленного» и запись
     /// нового значения — один шаг, поэтому два потока не могут оба получить одно значение
     /// (раздельные «проверить» и «записать после сабмита» это допускали).
-    pub(super) fn reserve_signal_value(&self, value: u64) -> Result<SignalReservation, GpuError> {
+    pub(crate) fn reserve_signal_value(&self, value: u64) -> Result<SignalReservation, GpuError> {
         let mut last = self.last_submitted_value.load(Ordering::Acquire);
         loop {
             if value <= last {
@@ -135,7 +135,7 @@ impl TimelineSemaphore {
 
     /// Отменяет резерв после неудачной отправки. Если за это время другой поток уже занял большее
     /// значение, откатывать нечего: его резерв остаётся в силе.
-    pub(super) fn cancel_reservation(&self, reservation: SignalReservation) {
+    pub(crate) fn cancel_reservation(&self, reservation: SignalReservation) {
         if self
             .last_submitted_value
             .compare_exchange(
@@ -157,7 +157,7 @@ impl TimelineSemaphore {
 
 /// Занятое значение сигнала timeline: нужно, чтобы откатить его, если отправка не удалась.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct SignalReservation {
+pub(crate) struct SignalReservation {
     previous: u64,
     value: u64,
 }

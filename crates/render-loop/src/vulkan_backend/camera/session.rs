@@ -71,6 +71,7 @@ use super::dual_cam::DualCamCoordinator;
 use super::export_recovery::ExportRecovery;
 use super::exposure::ExposureSlotFrame;
 use super::exposure::{AutoExposureParts, ExposureRunner};
+use super::gpu_done_wake::GpuDoneWake;
 use super::headroom_bench::{BenchSubmit, HeadroomBenchParts, HeadroomBenchRunner, HeadroomFrame};
 use super::isp_params::IspParamsCache;
 use super::lease::{FrameChange, LeaseLedger};
@@ -259,10 +260,18 @@ pub struct CameraSession {
     dual_cam: DualCamCoordinator,
     /// Слоты ресурсов проходов: показ и шаги видео.
     slot_plan: SlotPlan,
+    /// Событие «GPU закончил» для шагов видео и кадра экрана с отложенным показом (пульт потока подключает бэкенд).
+    gpu_done: GpuDoneWake,
     context: GpuContext,
 }
 
 impl CameraSession {
+    /// Подключает пульт потока: запускает ожидатель завершений GPU (событие вместо опроса), режим виден в статусе.
+    pub fn attach_render_wake(&mut self, wake: crate::thread::RenderWake) {
+        self.gpu_done = GpuDoneWake::attach(&self.context, wake);
+        self.viewfinder.path_timing().note_gpu_wake_mode(self.gpu_done.mode());
+    }
+
     /// Создаёт сессию: импортёр (по фабрике бэкенда) и экспортируемый семафор.
     /// Ошибка возвращает статистику видоискателя владельцу.
     pub fn new(context: &GpuContext, parts: CameraSessionParts<'_>) -> Result<Self, Box<CameraSessionFailure>> {
@@ -400,6 +409,7 @@ impl CameraSession {
             step_display: display_facts,
             dual_cam,
             slot_plan,
+            gpu_done: GpuDoneWake::not_attached(),
             context: context.clone(),
         })
     }
@@ -612,7 +622,17 @@ impl CameraSession {
         if wants_release_fence {
             sync = sync.export_release_after_submit(&self.export);
         }
+        // Отложенный показ отдаётся по событию «кадр готов»: кадр сигналит общий timeline.
+        let completion_signal = self.gpu_done.signal_for_screen_frame(request.timing);
+        if let Some(signal) = completion_signal {
+            sync = sync.signal_completion_on(signal.timeline, signal.value);
+        }
         let synced = display.present_with_sync(frame, request, &sync);
+        if let Some(signal) = completion_signal
+            && synced.submit == SubmitProgress::Submitted
+        {
+            self.gpu_done.note_submitted(signal);
+        }
         let gpu_vulkan::swapchain::SyncedPresent {
             submit,
             release_signal,
