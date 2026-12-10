@@ -33,6 +33,7 @@ mod plan_motion_cap;
 mod plan_numeric_input;
 mod plan_saf_resilience;
 mod plan_stabilization;
+mod plan_stabilization_live;
 mod plan_storage_pip;
 mod preserve_restart;
 mod probe;

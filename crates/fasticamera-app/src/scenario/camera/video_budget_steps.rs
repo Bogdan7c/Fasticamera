@@ -1,5 +1,6 @@
 //! Подготовительные шаги сценария `video-budget` — всё, что нужно до записи, ТОЛЬКО через настоящие страницы и
-//! кнопки экрана: стабилизация из плана (страница `Settings → Video › Stabilization`) и `Dual-Cam` (кнопка панели).
+//! кнопки экрана: стабилизация из плана (страница `Settings → Video › Stabilization`, а `Horizon` — карточка `STAB`
+//! экрана VIDEO по живому формату) и `Dual-Cam` (кнопка панели).
 //!
 //! Формат (разрешение/частота/цвет) выбирает общий `FormatPopover` с целью из плана, вход в режим — `EnterVideoMode`.
 
@@ -11,7 +12,9 @@ use super::video_ui_smoke_steps::{Cmds, Poll, SmokeStep, armed_spec_verdict, nee
 use super::video_ui_smoke_steps_record::DUAL_CAM_MAX_FPS;
 use super::video_ui_smoke_steps_settings::SettingsDriver;
 
-/// Шаг: выставить стабилизацию плана страницами настроек и дождаться перевзведённого пути.
+/// Шаг: выставить стабилизацию плана теми же страницами и карточкой, что нажимает человек, и дождаться перевзведённого
+/// пути. Порядок шагов `video-budget` — сначала формат (`FormatPopover`), потом этот шаг: доступность `Horizon` судится
+/// по живому формату, который к этому моменту уже выставлен.
 pub struct PlanStabilization {
     target: StabilizationMode,
     driver: SettingsDriver,

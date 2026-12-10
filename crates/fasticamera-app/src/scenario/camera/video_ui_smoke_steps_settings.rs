@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use camera_screen::modes::CaptureMode;
 use camera_screen::settings_page::{RowIntent, ToggleTarget};
-use camera_screen::tools::ToolId;
+use camera_screen::tools::{ToolId, ToolOption};
 use camera_screen::{CameraPresence, ScreenAction, SettingsPage};
 use render_loop::viewfinder::VideoViewAssistMode;
 use settings_contract::{SettingChange, SettingItem, VideoQuickChoice, VideoSettings};
@@ -72,9 +72,14 @@ enum Op {
     BackTo(SettingsPage),
     /// Выйти из настроек в камеру: страница закрыта, камера живая.
     CloseAll,
-    /// Выбрать стабилизацию в живых настройках так, как это делает карточка меню на экране VIDEO (то же
-    /// `SettingChange::VideoQuick`); подтверждение — живые настройки приняли режим.
-    RequestLiveStabilization(StabilizationMode),
+    /// Открыть карточку `STAB` из меню Controls; подтверждение — открыто подменю инструмента.
+    OpenStabilizationCard,
+    /// Нажать режим на карточке `STAB`: ровно то действие, которым карточка меняет ЖИВОЕ значение (умолчание
+    /// страницы не трогается); подтверждение — живые настройки приняли режим. Прямой `SettingChangeRequested` при
+    /// закрытой странице настроек экран отвергает (`Rejection::SettingsPageClosed`), поэтому так нельзя.
+    ChooseStabilizationOnCard(StabilizationMode),
+    /// Закрыть меню Controls (карточка закрывается вместе с ним); подтверждение — панели закрыты.
+    CloseMenu,
 }
 
 /// Исполнитель сценария по страницам настроек.
@@ -205,9 +210,15 @@ impl SettingsDriver {
         // `Horizon` в 4K доступен только до 30 к/с (решение владельца 10.12.2026), и доступность считается по формату
         // той группы, которую меняют: страница `Settings → Video` правит УМОЛЧАНИЯ (у них формат по умолчанию, 4K60 —
         // строки `Horizon` там нет), а запись идёт по ЖИВОМУ формату, который сценарий уже выставил поповером формата.
-        // Поэтому `Horizon` выбирается карточкой стабилизации экрана VIDEO, то есть живым значением.
+        // Поэтому `Horizon` выбирается карточкой стабилизации экрана VIDEO (меню → STAB → режим → закрыть меню),
+        // то есть теми же действиями и тем же живым значением, что у человека.
         if mode == StabilizationMode::Horizon {
-            return Self::new(vec![Op::RequestLiveStabilization(mode)]);
+            return Self::new(vec![
+                Op::OpenMenu,
+                Op::OpenStabilizationCard,
+                Op::ChooseStabilizationOnCard(mode),
+                Op::CloseMenu,
+            ]);
         }
         // Выбор и подтверждение — функции без захвата (`fn`), поэтому по режиму они выбираются явно.
         let (choose, accepted): (ChangeMatcher, VideoMatcher) = match mode {
@@ -279,7 +290,9 @@ impl SettingsDriver {
             Op::OpenSettings => obs.screen.state.settings_open && page == Some(SettingsPage::Main),
             Op::Tap(_, Goal::Page(wanted)) => page == Some(wanted),
             Op::Tap(_, Goal::Live(accepted)) => accepted(&ui.live),
-            Op::RequestLiveStabilization(mode) => ui.live.stabilization.mode == mode,
+            Op::OpenStabilizationCard => obs.screen.state.panel == PanelKind::Submenu,
+            Op::ChooseStabilizationOnCard(mode) => ui.live.stabilization.mode == mode,
+            Op::CloseMenu => obs.screen.state.panel == PanelKind::Closed,
             Op::BackTo(wanted) => page == Some(wanted),
             Op::CloseAll => {
                 !obs.screen.state.settings_open && obs.screen.presence == CameraPresence::Live && obs.shows_live
@@ -317,12 +330,13 @@ impl SettingsDriver {
                     .ok_or_else(|| format!("строка страницы {page:?} не нажимается: {:?}", offer.intent))?;
                 cmds.actions.push(action);
             }
-            Op::RequestLiveStabilization(mode) => {
-                cmds.actions
-                    .push(ScreenAction::SettingChangeRequested(SettingChange::VideoQuick(
-                        VideoQuickChoice::Stabilization(mode),
-                    )))
-            }
+            Op::OpenStabilizationCard => cmds
+                .actions
+                .push(ScreenAction::ControlsItemSelected(ToolId::Stabilization)),
+            Op::ChooseStabilizationOnCard(mode) => cmds
+                .actions
+                .push(ScreenAction::SubmenuOptionSelected(ToolOption::Stabilization(mode))),
+            Op::CloseMenu => cmds.actions.push(ScreenAction::ControlsMenuCloseRequested),
             Op::BackTo(_) | Op::CloseAll => cmds.actions.push(ScreenAction::SettingsBackRequested),
         }
         self.issued_at = Some(obs.now);

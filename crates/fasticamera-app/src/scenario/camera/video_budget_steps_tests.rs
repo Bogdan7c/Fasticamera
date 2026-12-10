@@ -4,9 +4,13 @@
 use std::time::Duration;
 
 use camera_screen::settings_page::RowIntent;
+use camera_screen::tools::{ToolId, ToolOption};
 use camera_screen::{ScreenAction, SettingsPage};
+use render_loop::viewfinder::VideoProbeTargetExtent;
 use settings_contract::{SettingChange, SettingItem, VideoQuickChoice};
-use video_contract::{DualCamToggle, VideoColorProfile, VideoFps, VideoResolution};
+use video_contract::{
+    DualCamToggle, StabilizationSettings, VideoColorProfile, VideoFps, VideoResolution, stabilization_availability,
+};
 
 use super::super::video_ui_smoke_obs::TickObs;
 use super::super::video_ui_smoke_steps_settings::{FormatPopover, FormatTarget};
@@ -45,11 +49,21 @@ fn rows_of(page: SettingsPage) -> Vec<RowOffer> {
     }
 }
 
-/// Экран настроек, отвечающий на действия шага.
+/// Экран с настройками, отвечающий на действия шага ТАК ЖЕ, как настоящий редьюсер `camera-screen`
+/// (`reduce::menu`, `reduce::settings`):
+/// * `SettingChangeRequested` при закрытой странице настроек отвергается (`Rejection::SettingsPageClosed`);
+/// * режим карточки `STAB` принимается только при открытом подменю этого инструмента и только если формат ЖИВЫХ
+///   настроек его допускает (`Horizon` в `4K` на 50/60 к/с — отказ);
+/// * принятый режим карточки уходит владельцу настроек как `VideoQuick` и сразу виден в живых настройках.
+///
+/// Подставной экран, принимающий всё подряд, и скрыл дефект шага: на телефоне `Horizon` до живых настроек не доходил.
+/// Что отвергает настоящий экран, закреплено сквозным тестом `video_settings_end_to_end::plan_stabilization_live`.
 struct SettingsPhone {
     obs: TickObs,
     pages: Vec<SettingsPage>,
     changes_sent: Vec<SettingChange>,
+    /// Действия, которые экран отверг (владельцу настроек они не ушли).
+    refused: Vec<ScreenAction>,
 }
 
 impl SettingsPhone {
@@ -58,7 +72,39 @@ impl SettingsPhone {
             obs: armed_obs(),
             pages: Vec::new(),
             changes_sent: Vec::new(),
+            refused: Vec::new(),
         }
+    }
+
+    /// Живой формат экрана (разрешение × частота): плашка, живые настройки и частота потока камеры согласны.
+    fn with_live_format(mut self, resolution: VideoResolution, fps: VideoFps) -> Self {
+        let ui = self.obs.ui.as_mut().expect("ui");
+        ui.live.resolution = resolution;
+        ui.live.fps = fps;
+        ui.pill.effective_resolution = resolution;
+        ui.pill.effective_fps = fps;
+        self.obs.stream_fps = Some(fps.as_u32());
+        // Взведённый путь рендера идёт в размере живого разрешения.
+        let (width, height) = match resolution {
+            VideoResolution::Uhd4K => (3840, 2160),
+            VideoResolution::P1080 => (1920, 1080),
+            VideoResolution::P720 => (1280, 720),
+        };
+        self.obs.probe.as_mut().expect("probe").extent = Some(VideoProbeTargetExtent { width, height });
+        self
+    }
+
+    /// Применяет `mode` из карточки `STAB`, если живой формат его допускает; иначе экран отказывает.
+    fn apply_stabilization_option(&mut self, action: ScreenAction, mode: StabilizationMode) {
+        let ui = self.obs.ui.as_mut().expect("ui");
+        let available = stabilization_availability(mode, ui.live.resolution, ui.live.fps).is_available();
+        if self.obs.screen.state.panel != PanelKind::Submenu || !available {
+            self.refused.push(action);
+            return;
+        }
+        ui.live.stabilization.mode = mode;
+        self.changes_sent
+            .push(SettingChange::VideoQuick(VideoQuickChoice::Stabilization(mode)));
     }
 
     fn tick(&mut self, step: &mut dyn SmokeStep) -> Poll {
@@ -67,20 +113,33 @@ impl SettingsPhone {
         for action in cmds.actions {
             match action {
                 ScreenAction::ControlsMenuOpenRequested => self.obs.screen.state.panel = PanelKind::ControlsMenu,
-                ScreenAction::ControlsItemSelected(_) => {
+                ScreenAction::ControlsItemSelected(ToolId::Settings)
+                    if self.obs.screen.state.panel == PanelKind::ControlsMenu =>
+                {
                     self.obs.screen.state.panel = PanelKind::Closed;
                     self.obs.screen.state.settings_open = true;
                     self.pages = vec![SettingsPage::Main];
                 }
+                ScreenAction::ControlsItemSelected(ToolId::Stabilization)
+                    if self.obs.screen.state.panel == PanelKind::ControlsMenu =>
+                {
+                    self.obs.screen.state.panel = PanelKind::Submenu;
+                }
+                ScreenAction::SubmenuOptionSelected(ToolOption::Stabilization(mode)) => {
+                    self.apply_stabilization_option(action, mode);
+                }
+                ScreenAction::ControlsMenuCloseRequested => self.obs.screen.state.panel = PanelKind::Closed,
                 ScreenAction::SettingsPagePushed(page) => self.pages.push(page),
                 ScreenAction::SettingsBackRequested => {
                     self.pages.pop();
                     self.obs.screen.state.settings_open = !self.pages.is_empty();
                 }
+                ScreenAction::SettingChangeRequested(change) if !self.obs.screen.state.settings_open => {
+                    // `Rejection::SettingsPageClosed`: с закрытой страницей настроек выбор пункта не принимается.
+                    self.refused.push(ScreenAction::SettingChangeRequested(change));
+                }
                 ScreenAction::SettingChangeRequested(change) => {
-                    if let SettingChange::VideoDefault(VideoQuickChoice::Stabilization(mode))
-                    | SettingChange::VideoQuick(VideoQuickChoice::Stabilization(mode)) = &change
-                    {
+                    if let SettingChange::VideoDefault(VideoQuickChoice::Stabilization(mode)) = &change {
                         self.obs.ui.as_mut().expect("ui").live.stabilization.mode = *mode;
                     }
                     self.changes_sent.push(change);
@@ -111,11 +170,17 @@ impl SettingsPhone {
 fn each_stabilization_mode_is_chosen_by_its_own_row_and_by_no_other() {
     for mode in ALL_MODES {
         let mut step = PlanStabilization::new(mode);
-        let mut phone = SettingsPhone::new();
+        // 4K30 — формат плана, на котором доступны все четыре режима.
+        let mut phone = SettingsPhone::new().with_live_format(VideoResolution::Uhd4K, VideoFps::Fps30);
 
         let poll = phone.run(&mut step);
 
         assert!(matches!(poll, Poll::Done(_)), "{mode:?}: {poll:?}");
+        assert!(
+            phone.refused.is_empty(),
+            "{mode:?}: экран отверг действия шага: {:?}",
+            phone.refused
+        );
         // `Horizon` страница умолчаний не предлагает при формате по умолчанию (4K60): его выбирает карточка экрана VIDEO,
         // то есть живое значение; остальные режимы — строки страницы `Settings → Video`.
         let expected = match mode {
@@ -133,6 +198,66 @@ fn each_stabilization_mode_is_chosen_by_its_own_row_and_by_no_other() {
             "{mode:?}: настройки закрыты, камера живая"
         );
     }
+}
+
+/// Живые форматы плана, на которых `Horizon` доступен (решение владельца 10.12.2026): `4K` до 30 к/с и `1080p` на любой
+/// частоте. Шаг обязан довести режим до ЖИВЫХ настроек карточкой экрана VIDEO, а не «с воздуха».
+#[test]
+fn horizon_is_chosen_through_the_card_on_every_live_format_that_allows_it() {
+    for (resolution, fps) in [
+        (VideoResolution::Uhd4K, VideoFps::Fps30),
+        (VideoResolution::Uhd4K, VideoFps::Fps24),
+        (VideoResolution::P1080, VideoFps::Fps60),
+    ] {
+        let mut step = PlanStabilization::new(StabilizationMode::Horizon);
+        let mut phone = SettingsPhone::new().with_live_format(resolution, fps);
+
+        let poll = phone.run(&mut step);
+
+        assert!(matches!(poll, Poll::Done(_)), "{resolution:?} {fps:?}: {poll:?}");
+        assert!(phone.refused.is_empty(), "{resolution:?} {fps:?}: {:?}", phone.refused);
+        assert_eq!(
+            phone.changes_sent,
+            [SettingChange::VideoQuick(VideoQuickChoice::Stabilization(
+                StabilizationMode::Horizon
+            ))],
+            "{resolution:?} {fps:?}: живое изменение карточки, умолчание страницы не трогается"
+        );
+        assert_eq!(
+            phone.obs.ui.as_ref().expect("ui").live.stabilization.mode,
+            StabilizationMode::Horizon
+        );
+        assert_eq!(
+            phone.obs.screen.state.panel,
+            PanelKind::Closed,
+            "меню закрыто, камера живая"
+        );
+    }
+}
+
+/// Тот же шаг, но живой формат 4K60: экран `Horizon` не принимает, и шаг не делает вид, что режим включился.
+#[test]
+fn horizon_step_does_not_pretend_when_the_live_4k60_format_refuses_it() {
+    let mut step = PlanStabilization::new(StabilizationMode::Horizon);
+    let mut phone = SettingsPhone::new().with_live_format(VideoResolution::Uhd4K, VideoFps::Fps60);
+
+    assert_eq!(
+        phone.run(&mut step),
+        Poll::Wait,
+        "режим не принят, шаг ждёт до таймаута стадии"
+    );
+
+    assert_eq!(
+        phone.refused,
+        [ScreenAction::SubmenuOptionSelected(ToolOption::Stabilization(
+            StabilizationMode::Horizon
+        ))]
+    );
+    assert!(phone.changes_sent.is_empty(), "владельцу настроек ничего не ушло");
+    assert_eq!(
+        phone.obs.ui.as_ref().expect("ui").live.stabilization.mode,
+        StabilizationSettings::default().mode
+    );
 }
 
 #[test]

@@ -5,17 +5,14 @@ use std::path::Path;
 
 use app_config::{LegacyWhiteSource, SettingsStore, StoreConfig, StoreMode};
 use camera_screen::settings_page::ToggleTarget;
-use camera_screen::tools::{ToolId, ToolOption};
 use camera_screen::{ScreenAction, SettingsPage};
 use render_loop::viewfinder::StabilizationRequest;
 use ui_kit::list::SwitchState;
 use video_contract::{StabilizationMode, StabilizationSettings, VideoColorProfile, VideoFps, VideoResolution};
 
 use super::expect::{Color, DEFAULT_TRACK, Track, assert_track};
+use super::plan_stabilization_live::select_stabilization_in_menu;
 use super::stand::{Stand, StandConfig};
-
-/// Сколько кадров UI ждём, пока затвор вернётся на место после закрытия шторки.
-const SHUTTER_SETTLE_UI_FRAMES: usize = 30;
 
 /// Файловое хранилище в своём каталоге; запись на диск без задержек, чтобы перезапуск видел последние правки.
 fn open_file_store(dir: &Path) -> SettingsStore {
@@ -35,17 +32,6 @@ fn shut_down(stand: Stand) {
     // Запись на диск идёт отдельным потоком хранилища: даём ему закончить до перезапуска.
     std::thread::sleep(std::time::Duration::from_millis(100));
     drop(stand);
-}
-
-/// Режим стабилизации из меню экрана VIDEO (живое значение, умолчание страницы не трогается).
-fn select_stabilization_in_menu(stand: &mut Stand, mode: StabilizationMode) {
-    stand.send(ScreenAction::ControlsMenuOpenRequested);
-    stand.send(ScreenAction::ControlsItemSelected(ToolId::Stabilization));
-    stand.send(ScreenAction::SubmenuOptionSelected(ToolOption::Stabilization(mode)));
-    // Шторка закрывается кнопкой, как у пользователя: с открытой шторкой затвор поднят и запись не начать.
-    stand.send(ScreenAction::ControlsMenuCloseRequested);
-    // Затвор возвращается на место анимацией: тап до её конца попал бы мимо кнопки.
-    stand.ui_frames(SHUTTER_SETTLE_UI_FRAMES);
 }
 
 fn stabilization_mode_of(clip: &super::stand::RecordedClip) -> Option<StabilizationMode> {
