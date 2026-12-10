@@ -4,10 +4,12 @@
 //! `vulkan_backend::camera::video_still`. Захват идёт прямо из активного `VideoOutputImage`
 //! (`VideoFastIsp`) в разрешении видеопотока, без смены режима сенсора и без пропуска видеокадров.
 
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use camera_contract::geometry::PixelSize;
 use shell_contract::surface::NativeSurface;
+use still_contract::shot::{OwnedPixels, PixelStorageSizeMismatch, Rgba8Image};
 
 /// Итоговый формат фото, снятого из видеопотока.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +155,43 @@ impl std::fmt::Debug for VideoStillRequest {
     }
 }
 
+/// Где лежат пиксели готового видеофото.
+///
+/// Разные варианты — разные ответы на вопрос «что делать дальше»: у HEIF пикселей на стороне хоста нет вовсе, у JPEG
+/// они лежат в памяти, куда их записал GPU, и уходят потребителю БЕЗ копирования (владение, не байты).
+#[derive(Debug, Clone)]
+pub enum VideoStillPixels {
+    /// HEIF: кадр уже показан в поверхность аппаратного кодера (GPU-в-GPU), на стороне хоста пикселей нет.
+    InEncoderSurface,
+    /// JPEG: картинка RGBA8 над памятью, видимой процессору, куда её записал GPU. Клон картинки делит то же
+    /// хранилище (`Arc`), байты не копируются; память освобождается, когда уйдёт последний владелец.
+    Rgba8(Rgba8Image),
+}
+
+impl VideoStillPixels {
+    /// Картинка из байтов в обычной памяти процесса (CPU-пути и тестовые рендеры): `width * height * 4` байт RGBA8.
+    /// Боевой путь рендера строит картинку над памятью GPU без копирования, этот конструктор ему не нужен.
+    pub fn owned_rgba8(width: u32, height: u32, rgba: Vec<u8>) -> Result<Self, PixelStorageSizeMismatch> {
+        let size = PixelSize { width, height };
+        Rgba8Image::new(size, Arc::new(OwnedPixels(rgba))).map(Self::Rgba8)
+    }
+}
+
+impl PartialEq for VideoStillPixels {
+    /// Сравнение по содержимому (размер и байты): нужно тестам, `Rgba8Image` само равенства не даёт.
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::InEncoderSurface, Self::InEncoderSurface) => true,
+            (Self::Rgba8(left), Self::Rgba8(right)) => {
+                left.size() == right.size() && left.rgba_bytes() == right.rgba_bytes()
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Eq for VideoStillPixels {}
+
 /// Готовый результат фото во время видеозаписи, снятого из `VideoFastIsp`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoStillCaptureResult {
@@ -162,12 +201,22 @@ pub struct VideoStillCaptureResult {
     pub width: u32,
     /// Высота фото (равна целевому разрешению видео).
     pub height: u32,
-    /// Байты `R8G8B8A8_UNORM` для JPEG-кодирования (пустой вектор для zero-copy HEIF).
-    pub rgba_bytes: Vec<u8>,
+    /// Пиксели: у JPEG — картинка `R8G8B8A8_UNORM` без копирования байт, у HEIF — уже в поверхности кодера.
+    pub pixels: VideoStillPixels,
     /// Таймштамп сенсора исходного кадра видео-ISP, нс.
     pub sensor_timestamp_nanos: i64,
     /// Номер кадра сенсора.
     pub sequence: u64,
+}
+
+impl VideoStillCaptureResult {
+    /// Байты RGBA8 для JPEG-кодирования; `None` — пикселей на стороне хоста нет (HEIF, кадр в поверхности кодера).
+    pub fn rgba_bytes(&self) -> Option<&[u8]> {
+        match &self.pixels {
+            VideoStillPixels::Rgba8(image) => Some(image.rgba_bytes()),
+            VideoStillPixels::InEncoderSurface => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -175,11 +224,13 @@ mod tests {
     use super::*;
 
     fn sample_result() -> VideoStillCaptureResult {
+        let image = Rgba8Image::new(PixelSize { width: 4, height: 2 }, Arc::new(OwnedPixels(vec![7; 32])))
+            .expect("32 байта = 4x2 RGBA");
         VideoStillCaptureResult {
             kind: VideoStillKind::Jpeg,
             width: 4,
             height: 2,
-            rgba_bytes: vec![7; 32],
+            pixels: VideoStillPixels::Rgba8(image),
             sensor_timestamp_nanos: 11,
             sequence: 3,
         }
@@ -233,5 +284,50 @@ mod tests {
         let _ = StillResponder::new(sender).send(Ok(sample_result()));
         let _ = receiver.try_recv().expect("единственный ответ");
         assert!(matches!(receiver.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
+    }
+}
+
+#[cfg(test)]
+mod pixels_tests {
+    use super::*;
+
+    fn image(fill: u8) -> Rgba8Image {
+        Rgba8Image::new(PixelSize { width: 2, height: 1 }, Arc::new(OwnedPixels(vec![fill; 8]))).expect("8 байт")
+    }
+
+    /// Результат JPEG отдаёт байты картинки как есть, у HEIF на стороне хоста байт нет.
+    #[test]
+    fn only_a_jpeg_result_exposes_host_bytes() {
+        let jpeg = VideoStillCaptureResult {
+            kind: VideoStillKind::Jpeg,
+            width: 2,
+            height: 1,
+            pixels: VideoStillPixels::Rgba8(image(5)),
+            sensor_timestamp_nanos: 0,
+            sequence: 0,
+        };
+        assert_eq!(jpeg.rgba_bytes(), Some([5_u8; 8].as_slice()));
+        let heif = VideoStillCaptureResult {
+            kind: VideoStillKind::Heif,
+            pixels: VideoStillPixels::InEncoderSurface,
+            ..jpeg.clone()
+        };
+        assert_eq!(heif.rgba_bytes(), None);
+    }
+
+    /// Равенство пикселей — по содержимому: другое число или другой вариант — не равны; клон делит хранилище.
+    #[test]
+    fn pixels_compare_by_content_and_a_clone_shares_the_storage() {
+        assert_eq!(VideoStillPixels::Rgba8(image(1)), VideoStillPixels::Rgba8(image(1)));
+        assert_ne!(VideoStillPixels::Rgba8(image(1)), VideoStillPixels::Rgba8(image(2)));
+        assert_ne!(VideoStillPixels::Rgba8(image(1)), VideoStillPixels::InEncoderSurface);
+        let original = image(9);
+        let VideoStillPixels::Rgba8(cloned) = VideoStillPixels::Rgba8(original.clone()).clone() else {
+            unreachable!("клон того же варианта")
+        };
+        assert!(
+            std::ptr::eq(original.rgba_bytes().as_ptr(), cloned.rgba_bytes().as_ptr()),
+            "клон картинки не копирует байты"
+        );
     }
 }

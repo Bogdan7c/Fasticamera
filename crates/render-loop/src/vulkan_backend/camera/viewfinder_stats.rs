@@ -15,6 +15,7 @@ use gpu_vulkan::swapchain::DisplayColorSpace;
 use isp_vulkan::viewfinder::{VariantCacheStats, ViewfinderImage};
 
 use super::headroom_stats::{HeadroomBenchStats, HeadroomLiveState};
+use super::isp_failure_log::{FailureReport, RepeatedFailureGate};
 use super::isp_params::{HintsSource, ParamsDecision, ParamsOutcome, ParamsUnavailable};
 use super::pipelines::viewfinder_denoise_policy::PolicyTelemetrySnapshot;
 use super::settings::ViewfinderSettings;
@@ -79,6 +80,8 @@ pub struct ViewfinderStats {
     /// Измеритель видеопути (сессия 11a): общий с бэкендом и сессией показа. Окна замера у него свои
     /// (`PathTimingRecorder::start_window`), а накопительные окна выше команда окна не трогает.
     path_timing: Arc<PathTimingRecorder>,
+    /// Ограничитель повторов журнала для отказа записи ISP видоискателя (счётчик при этом считает каждый кадр).
+    isp_failure_gate: RepeatedFailureGate,
 }
 
 /// Накопленная статистика шумодава видоискателя за жизнь бэкенда.
@@ -262,6 +265,7 @@ impl ViewfinderStats {
             video_probe: VideoProbeStats::default(),
             denoise: DenoiseStats::new(window_frames),
             path_timing: Arc::default(),
+            isp_failure_gate: RepeatedFailureGate::default(),
         }
     }
 
@@ -313,6 +317,25 @@ impl ViewfinderStats {
     /// Статистика стенда V4 для правки владельцем показа.
     pub fn headroom_mut(&mut self) -> &mut HeadroomBenchStats {
         &mut self.headroom
+    }
+
+    /// Учитывает отказ записи ISP видоискателя: считает КАЖДЫЙ кадр (счётчик и последняя причина) и говорит, писать ли
+    /// его в журнал сейчас. Устойчивый отказ не засоряет журнал 60 строками в секунду: одна запись на смену причины,
+    /// дальше — не чаще раза в несколько секунд с числом пропущенных повторов.
+    pub(in crate::vulkan_backend::camera) fn note_isp_record_failure(
+        &mut self,
+        reason: String,
+        now: std::time::Instant,
+    ) -> FailureReport {
+        let report = self.isp_failure_gate.note_failure(&reason, now);
+        self.counters.isp_record_failures += 1;
+        self.counters.last_isp_failure = Some(reason);
+        report
+    }
+
+    /// Кадр ISP видоискателя записан: следующий отказ снова считается новым событием журнала.
+    pub(in crate::vulkan_backend::camera) fn note_isp_recorded(&mut self) {
+        self.isp_failure_gate.note_success();
     }
 
     /// Счётчики для правки владельцем показа (сессия видоискателя).

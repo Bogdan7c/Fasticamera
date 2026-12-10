@@ -4,11 +4,14 @@
 use std::sync::Mutex;
 use std::time::Instant;
 
-use render_loop::viewfinder::{ABANDONED_WITHOUT_ANSWER, VideoStillCaptureResult};
+use render_loop::viewfinder::{ABANDONED_WITHOUT_ANSWER, VideoStillCaptureResult, VideoStillPixels};
 use shell_contract::still_media::{
     EncodeError, HeifEncodeSettings, HeifEncoderService, HeifSurfaceEncoder, MediaStoreError, PendingMedia,
     PublishedMedia,
 };
+
+use camera_contract::geometry::PixelSize;
+use still_contract::shot::{OwnedPixels, Rgba8Image};
 
 use super::*;
 use crate::viewfinder_control::{ControlDelivery, RenderAdjustment};
@@ -25,6 +28,8 @@ type PublishedLog = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 enum RenderBehavior {
     /// Отвечает кадром `JPEG` 2×1.
     Serve,
+    /// Отвечает кадром `JPEG` над ЗАДАННЫМ хранилищем (проверка: приложение не копирует байты кадра).
+    ServeImage(Rgba8Image),
     /// Отвечает отказом с причиной.
     Refuse(&'static str),
     /// Уничтожает команду, не отвечая (ответ даёт только `Drop` ответчика).
@@ -66,7 +71,18 @@ impl RenderControl for ScriptedRender {
                     kind: VideoStillKind::Jpeg,
                     width: 2,
                     height: 1,
-                    rgba_bytes: vec![9; 8],
+                    pixels: VideoStillPixels::owned_rgba8(2, 1, vec![9; 8]).expect("8 байт = 2x1 RGBA"),
+                    sensor_timestamp_nanos: 5,
+                    sequence: 1,
+                }));
+            }
+            RenderBehavior::ServeImage(image) => {
+                let size = image.size();
+                let _ = request.responder.send(Ok(VideoStillCaptureResult {
+                    kind: VideoStillKind::Jpeg,
+                    width: size.width,
+                    height: size.height,
+                    pixels: VideoStillPixels::Rgba8(image.clone()),
                     sensor_timestamp_nanos: 5,
                     sequence: 1,
                 }));
@@ -167,6 +183,86 @@ fn run_jpeg_still(behavior: RenderBehavior) -> (Result<VideoStillCaptureOutcome,
         .recv_timeout(Duration::from_secs(2))
         .expect("рабочий поток обязан ответить приложению");
     (result, published)
+}
+
+/// Компрессор, запоминающий АДРЕС входных байт: по нему видно, копировало ли приложение кадр по дороге.
+struct AddressRecordingJpeg {
+    seen_address: Arc<Mutex<Option<usize>>>,
+}
+
+impl JpegCompressor for AddressRecordingJpeg {
+    fn compress(&self, rgba: &[u8], _width: u32, _height: u32, _quality: u8) -> Result<Vec<u8>, EncodeError> {
+        *self.seen_address.lock().expect("замок") = Some(rgba.as_ptr() as usize);
+        Ok(vec![1])
+    }
+}
+
+/// Приложение сжимает JPEG из ТОЙ ЖЕ памяти, которую отдал рендер: владение кадром передано без копии байтов.
+/// Скопируй приложение кадр (`to_vec()` на любом шаге) — адрес байт у компрессора не совпал бы с адресом хранилища.
+#[test]
+fn the_jpeg_compressor_reads_the_very_memory_the_render_handed_over() {
+    let storage = Arc::new(OwnedPixels(vec![7; 8]));
+    let storage_address = storage.0.as_ptr() as usize;
+    let image = Rgba8Image::new(PixelSize { width: 2, height: 1 }, storage).expect("8 байт = 2x1 RGBA");
+    let seen_address = Arc::new(Mutex::new(None));
+    let (mut services, published) = services();
+    services.jpeg = Arc::new(AddressRecordingJpeg {
+        seen_address: Arc::clone(&seen_address),
+    });
+    let render = ScriptedRender::render(RenderBehavior::ServeImage(image));
+    let receiver = start_video_still_with_waits(&services, &render, VideoStillFormatChoice::Jpeg, 2, 1, 0, TEST_WAITS)
+        .expect("запрос видеофото принят рендером");
+    let outcome = receiver
+        .recv_timeout(Duration::from_secs(2))
+        .expect("рабочий поток ответил")
+        .expect("фото сохранено");
+    assert_eq!(
+        (outcome.kind, outcome.width, outcome.height),
+        (VideoStillKind::Jpeg, 2, 1)
+    );
+    assert_eq!(
+        *seen_address.lock().expect("замок"),
+        Some(storage_address),
+        "байты кадра не копировались между рендером и сжатием"
+    );
+    assert_eq!(published.lock().expect("замок").len(), 1);
+}
+
+/// Ответ рендера для JPEG без пикселей — осознанная ошибка приложения, а не паника и не пустой файл.
+#[test]
+fn a_jpeg_answer_without_host_pixels_is_a_typed_error_and_publishes_nothing() {
+    struct EncoderSurfaceRender;
+    impl RenderControl for EncoderSurfaceRender {
+        fn adjust(&self, _adjustment: RenderAdjustment) -> ControlDelivery {
+            ControlDelivery::Delivered
+        }
+        fn ui_overlay(&self, _command: render_loop::ui_overlay::UiOverlayCommand) -> ControlDelivery {
+            ControlDelivery::Delivered
+        }
+        fn video_probe(&self, command: VideoProbeCommand) -> ControlDelivery {
+            if let VideoProbeCommand::CaptureVideoStill(request) = command {
+                let _ = request.responder.send(Ok(VideoStillCaptureResult {
+                    kind: VideoStillKind::Jpeg,
+                    width: 2,
+                    height: 1,
+                    pixels: VideoStillPixels::InEncoderSurface,
+                    sensor_timestamp_nanos: 5,
+                    sequence: 1,
+                }));
+            }
+            ControlDelivery::Delivered
+        }
+    }
+    let (services, published) = services();
+    let render: Arc<dyn RenderControl> = Arc::new(EncoderSurfaceRender);
+    let receiver = start_video_still_with_waits(&services, &render, VideoStillFormatChoice::Jpeg, 2, 1, 0, TEST_WAITS)
+        .expect("запрос принят");
+    let error = receiver
+        .recv_timeout(Duration::from_secs(2))
+        .expect("рабочий поток ответил")
+        .expect_err("пикселей нет: ошибка");
+    assert!(error.contains("не передал пиксели"), "{error}");
+    assert!(published.lock().expect("замок").is_empty());
 }
 
 #[test]

@@ -410,3 +410,155 @@ fn semaphore_wait_orders_dependent_work_after_its_producer() {
     assert_eq!(context.live_objects(), baseline);
     assert_clean(&context);
 }
+
+/// Работа с сигналом завершения выставляет значение timeline-семафора ожидателя: именно по нему поток рендера
+/// просыпается событием. Ворота закрыты — значение НЕ достигнуто; открыты — достигнуто, и данные GPU видны.
+#[test]
+fn work_signalling_a_timeline_reaches_the_value_only_after_the_gpu_finished_it() {
+    let Some(context) = gpu_context_or_skip() else { return };
+    {
+        let mut submitter = OneShotSubmitter::new(&context, 1).unwrap();
+        let gate = Gate::new(&context);
+        let completion_timeline = TimelineSemaphore::new(&context, 0).unwrap();
+        let buffer = HostReadbackBuffer::new(&context, BUFFER_BYTES).unwrap();
+        let timeline_waits = [(gate.timeline.handle(), 1_u64)];
+        // Ворота и сигнал в одном сабмите: ждём ворота (wait), после команд сигналим значение 1 общего семафора.
+        let timeline_signals = [(completion_timeline.handle(), 1_u64)];
+        let reservation = completion_timeline.reserve_signal_value(1).unwrap();
+        let work = submitter
+            .submit_with_sync(
+                Vec::new(),
+                &SemaphoreSync {
+                    timeline_waits: &timeline_waits,
+                    timeline_signals: &timeline_signals,
+                    ..SemaphoreSync::default()
+                },
+                fill_commands(&context, &buffer),
+            )
+            .unwrap();
+        let _ = reservation;
+        assert_eq!(
+            completion_timeline.completed_value().unwrap(),
+            0,
+            "ворота закрыты: сигнал завершения ещё не выставлен"
+        );
+        gate.open();
+        assert_eq!(
+            completion_timeline.wait_cpu(1, EVENTUALLY).unwrap(),
+            crate::sync::TimelineWait::Reached
+        );
+        let proof = wait_completed(&mut submitter, &work);
+        assert!(filled(&seal_after(buffer, &work, &proof)));
+    }
+    assert_clean(&context);
+}
+
+/// Публичный путь: `submit_signalling_timeline` сам занимает значение и по завершении работы выставляет его.
+#[test]
+fn submit_signalling_timeline_signals_the_reserved_value_on_completion() {
+    let Some(context) = gpu_context_or_skip() else { return };
+    {
+        let mut submitter = OneShotSubmitter::new(&context, 1).unwrap();
+        let completion_timeline = TimelineSemaphore::new(&context, 0).unwrap();
+        let buffer = HostReadbackBuffer::new(&context, BUFFER_BYTES).unwrap();
+        let work = submitter
+            .submit_signalling_timeline(
+                Vec::new(),
+                Some(TimelineCompletion {
+                    timeline: &completion_timeline,
+                    value: 5,
+                }),
+                fill_commands(&context, &buffer),
+            )
+            .unwrap();
+        assert_eq!(completion_timeline.last_submitted_value(), 5, "значение занято");
+        assert_eq!(
+            completion_timeline.wait_cpu(5, EVENTUALLY).unwrap(),
+            crate::sync::TimelineWait::Reached,
+            "по завершении работы семафор достиг занятого значения"
+        );
+        let proof = wait_completed(&mut submitter, &work);
+        assert!(filled(&seal_after(buffer, &work, &proof)));
+    }
+    assert_clean(&context);
+}
+
+/// Отказ записи команд откатывает занятое значение и не занимает слот: ожидатель никогда не ждал бы значение,
+/// которого никто не просигналит.
+#[test]
+fn a_failed_recording_rolls_back_the_reserved_timeline_value_and_keeps_the_slot_free() {
+    let Some(context) = gpu_context_or_skip() else { return };
+    {
+        let mut submitter = OneShotSubmitter::new(&context, 1).unwrap();
+        let completion_timeline = TimelineSemaphore::new(&context, 0).unwrap();
+        let refused = submitter.submit_signalling_timeline(
+            Vec::new(),
+            Some(TimelineCompletion {
+                timeline: &completion_timeline,
+                value: 3,
+            }),
+            |_command_buffer| Err::<(), &str>("запись не удалась"),
+        );
+        assert!(matches!(refused, Err(SubmitError::Record("запись не удалась"))));
+        assert_eq!(
+            completion_timeline.last_submitted_value(),
+            0,
+            "значение откатилось: сабмита с сигналом не было"
+        );
+        assert_eq!(submitter.in_flight_count(), 0);
+        // Слот свободен, и то же значение занимается снова.
+        let work = submitter
+            .submit_signalling_timeline(
+                Vec::new(),
+                Some(TimelineCompletion {
+                    timeline: &completion_timeline,
+                    value: 3,
+                }),
+                |_command_buffer| Ok::<(), GpuError>(()),
+            )
+            .unwrap();
+        assert_eq!(
+            completion_timeline.wait_cpu(3, EVENTUALLY).unwrap(),
+            crate::sync::TimelineWait::Reached
+        );
+        let _ = wait_completed(&mut submitter, &work);
+    }
+    assert_clean(&context);
+}
+
+/// Значение, не большее отправленных, отвергается ДО записи команд; без сигнала (`None`) работа идёт как обычная.
+#[test]
+fn a_stale_timeline_value_is_refused_before_recording_and_no_signal_means_plain_submit() {
+    let Some(context) = gpu_context_or_skip() else { return };
+    {
+        let mut submitter = OneShotSubmitter::new(&context, 1).unwrap();
+        let completion_timeline = TimelineSemaphore::new(&context, 4).unwrap();
+        let mut recorded = false;
+        let refused = submitter.submit_signalling_timeline(
+            Vec::new(),
+            Some(TimelineCompletion {
+                timeline: &completion_timeline,
+                value: 4,
+            }),
+            |_command_buffer| {
+                recorded = true;
+                Ok::<(), GpuError>(())
+            },
+        );
+        assert!(matches!(
+            refused,
+            Err(SubmitError::Gpu(GpuError::InvalidArgument { .. }))
+        ));
+        assert!(!recorded, "команды не записывались");
+        let work = submitter
+            .submit_signalling_timeline(Vec::new(), None, |_command_buffer| Ok::<(), GpuError>(()))
+            .unwrap();
+        let _ = wait_completed(&mut submitter, &work);
+        assert_eq!(
+            completion_timeline.last_submitted_value(),
+            4,
+            "без сигнала семафор не тронут"
+        );
+    }
+    assert_clean(&context);
+}

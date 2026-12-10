@@ -8,6 +8,7 @@ use gpu_vulkan::error::GpuError;
 use gpu_vulkan::raw_mosaic_preview::{FrameHandoff, MosaicSource, PreviewFrame, SourceAcquire};
 use gpu_vulkan::swapchain::DisplayFrame;
 
+use super::super::isp_failure_log::FailureReport;
 use super::super::ownership::{AcquireNew, OwnershipPlan, ReleaseDisplayed};
 use super::super::pipelines::{
     AcquiredSourceReader, CameraPipelines, FrameTarget, IspFrameRecording, NewIspFrame, ScreenContent,
@@ -255,13 +256,25 @@ impl CameraSession {
 
     /// Учитывает отказы записи кадра видоискателя; возвращает, что реально попало на экран.
     fn account_recording(&mut self, pipelines: &CameraPipelines, recording: &IspFrameRecording) -> Composed {
-        let counters = self.viewfinder.counters_mut();
-        counters.gpu_timing_failures += recording.timing_failures;
-        if let Err(error) = &recording.isp {
-            counters.isp_record_failures += 1;
-            counters.last_isp_failure = Some(error.to_string());
-            tracing::warn!(target: LOG_TARGET, %error, "ISP видоискателя не записан: кадр возвращён камере, на экране чёрный");
+        self.viewfinder.counters_mut().gpu_timing_failures += recording.timing_failures;
+        match &recording.isp {
+            Err(error) => {
+                // Счётчик считает каждый кадр, а журнал — по смене причины (устойчивый отказ не пишется 60 раз в секунду).
+                let report = self
+                    .viewfinder
+                    .note_isp_record_failure(error.to_string(), std::time::Instant::now());
+                if let FailureReport::Log { suppressed_since_last } = report {
+                    tracing::warn!(
+                        target: LOG_TARGET,
+                        %error,
+                        suppressed_since_last,
+                        "ISP видоискателя не записан: кадр возвращён камере, на экране чёрный"
+                    );
+                }
+            }
+            Ok(()) => self.viewfinder.note_isp_recorded(),
         }
+        let counters = self.viewfinder.counters_mut();
         let composed = match &recording.screen {
             ScreenContent::Viewfinder { .. } => Composed::Live,
             ScreenContent::Held { .. } => Composed::Held,

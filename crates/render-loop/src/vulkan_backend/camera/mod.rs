@@ -40,6 +40,7 @@ mod frame_role;
 mod gpu_done_wake;
 mod headroom_bench;
 mod headroom_stats;
+mod isp_failure_log;
 mod isp_params;
 mod isp_params_stops;
 mod lease;

@@ -304,10 +304,15 @@ impl RenderControl for FakeRender {
                     kind,
                     width: 1920,
                     height: 1080,
-                    rgba_bytes: if kind == render_loop::viewfinder::VideoStillKind::Jpeg {
-                        vec![128_u8; 1920 * 1080 * 4]
+                    pixels: if kind == render_loop::viewfinder::VideoStillKind::Jpeg {
+                        render_loop::viewfinder::VideoStillPixels::owned_rgba8(
+                            1920,
+                            1080,
+                            vec![128_u8; 1920 * 1080 * 4],
+                        )
+                        .expect("размер кадра")
                     } else {
-                        Vec::new()
+                        render_loop::viewfinder::VideoStillPixels::InEncoderSurface
                     },
                     sensor_timestamp_nanos: 1_000_000_000,
                     sequence: 1,

@@ -403,3 +403,29 @@ impl crate::vulkan_backend::VulkanDisplayBackend {
         }
     }
 }
+
+#[cfg(feature = "fault-injection")]
+impl crate::vulkan_backend::VulkanDisplayBackend {
+    /// Тестовый шов: ближайшее снятие видеопути считает, что GPU не освободился (ожидание сабмитов показа не удалось),
+    /// хотя GPU свободен. Одноразовый. Ошибка — нет присоединённой сессии камеры.
+    pub fn inject_gpu_busy_at_next_video_take_down(&mut self) -> Result<(), BackendError> {
+        let session = self
+            .attached
+            .as_mut()
+            .and_then(|display| display.chain.as_mut())
+            .and_then(|chain| match &mut chain.painter {
+                super::Painter::Camera { session, .. } => Some(session),
+                super::Painter::TestPattern(_) => None,
+            });
+        match session {
+            Some(session) => {
+                session.inject_gpu_busy_at_next_take_down();
+                Ok(())
+            }
+            None => Err(BackendError {
+                operation: "inject_gpu_busy_at_next_video_take_down".to_owned(),
+                reason: "нет присоединённой сессии камеры".to_owned(),
+            }),
+        }
+    }
+}

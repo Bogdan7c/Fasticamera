@@ -32,7 +32,7 @@ use render_loop::config::{DisplayColorConfig, RenderLoopConfig, ViewfinderConfig
 use render_loop::viewfinder::{
     ABANDONED_WITHOUT_ANSWER, PausedOffset, RecordBoundary, StillResponder, VIDEO_STILL_REPLY_DEADLINE, VideoArmSpec,
     VideoProbeChainMode, VideoProbeColorMode, VideoProbeCommand, VideoProbeCommandOutcome, VideoProbeTargetExtent,
-    VideoStillAnswer, VideoStillFormat, VideoStillKind, VideoStillRequest,
+    VideoStillAnswer, VideoStillFormat, VideoStillKind, VideoStillPixels, VideoStillRequest,
 };
 use shell_contract::clock::MonotonicNanos;
 use support::{Journal, fake_surface};
@@ -196,12 +196,17 @@ fn still_during_recording_case(chain_mode: VideoProbeChainMode, heif: bool, wake
         "размер кадра фото: {captured:?}"
     );
     if heif {
-        assert!(captured.rgba_bytes.is_empty(), "HEIF идёт GPU-в-GPU без копии на CPU");
+        assert_eq!(
+            captured.pixels,
+            VideoStillPixels::InEncoderSurface,
+            "HEIF идёт GPU-в-GPU без копии на CPU"
+        );
     } else {
         let expected_len = usize::try_from(captured.width * captured.height * 4).expect("размер");
-        assert_eq!(captured.rgba_bytes.len(), expected_len);
+        let rgba_bytes = captured.rgba_bytes().expect("у JPEG есть пиксели на стороне хоста");
+        assert_eq!(rgba_bytes.len(), expected_len);
         assert!(
-            captured.rgba_bytes.iter().any(|&byte| byte > 0),
+            rgba_bytes.iter().any(|&byte| byte > 0),
             "фото из записи не чёрное: в кадре серый сюжет"
         );
     }
@@ -352,5 +357,137 @@ fn a_still_not_finished_within_its_deadline_gets_a_refusal_naming_the_stage_on_s
         "отказ называет этап и срок от запроса: {reason}"
     );
     assert_ne!(reason, ABANDONED_WITHOUT_ANSWER);
+    bench.finish();
+}
+
+fn heif_format(journal: &Arc<Journal>, generation: u64) -> VideoStillFormat {
+    VideoStillFormat::Heif {
+        surface: fake_surface(journal, generation),
+    }
+}
+
+/// Сумма потерь кадров видео по всем причинам: фото не должно её менять ни на единицу.
+fn video_drops_total(bench: &mut ViewfinderBench) -> u64 {
+    let probe = bench
+        .backend
+        .diagnostics()
+        .viewfinder
+        .expect("видоискатель")
+        .video_probe;
+    probe.drops_camera_lost
+        + probe.drops_queue_overflow
+        + probe.drops_encoder_busy
+        + probe.drops_encoder_error
+        + probe.drops_render_not_live
+}
+
+/// Обратное давление: пока первое фото в работе, второе получает явный отказ «ещё выполняется» (и исходом команды, и в
+/// своём канале), а первое всё равно отвечает кадром. Когда первое закончилось, слот свободен — третье принимается.
+/// Для HEIF «в работе» включает хвост на рабочем потоке: слот держится, пока он не ответил приложению.
+#[test]
+fn a_second_still_during_the_first_is_refused_and_the_slot_returns_when_the_first_is_done() {
+    for first_is_heif in [false, true] {
+        let Some((mut bench, journal)) = recording_after_pause_and_resume(VideoProbeChainMode::UnifiedVideoIsp) else {
+            return;
+        };
+        let first_format = if first_is_heif {
+            heif_format(&journal, 21)
+        } else {
+            VideoStillFormat::Jpeg
+        };
+        let (first_outcome, first_receiver) = request_still(&mut bench, first_format);
+        assert_eq!(first_outcome, VideoProbeCommandOutcome::Applied, "heif={first_is_heif}");
+
+        let (second_outcome, second_receiver) = request_still(&mut bench, VideoStillFormat::Jpeg);
+        let VideoProbeCommandOutcome::Rejected { reason } = second_outcome else {
+            panic!("heif={first_is_heif}: второе фото при первом в работе обязано быть отклонено: {second_outcome:?}");
+        };
+        assert!(reason.contains("ещё выполняется"), "{reason}");
+        assert_eq!(
+            second_receiver.try_recv(),
+            Ok(Err(reason)),
+            "та же причина лежит в канале второго запроса"
+        );
+
+        let first_answer =
+            wait_for_answer(&mut bench, &first_receiver, Wakes::PresentWithNewFrames).expect("первое фото отвечает");
+        first_answer.expect("первое фото снято, несмотря на отказ второму");
+
+        let (third_outcome, third_receiver) = request_still(&mut bench, VideoStillFormat::Jpeg);
+        assert_eq!(
+            third_outcome,
+            VideoProbeCommandOutcome::Applied,
+            "heif={first_is_heif}: после ответа на первое слот свободен"
+        );
+        wait_for_answer(&mut bench, &third_receiver, Wakes::PresentWithNewFrames)
+            .expect("третье фото отвечает")
+            .expect("третье фото снято");
+        stop_and_disarm(&mut bench.backend, RecordBoundary::from_nanos(frame_timestamp(6)));
+        bench.finish();
+    }
+}
+
+/// Критерий приёмки 5 («фото во время записи не даёт ни одного потерянного кадра видео») на стенде шагов: HEIF-фото
+/// посреди записи (подключение кодера фото идёт на рабочем потоке), кадры камеры продолжают идти — число потерянных
+/// кадров видео за время фото не меняется, а фото получено в размере файла с кадром в поверхности кодера.
+#[test]
+fn a_heif_still_in_the_middle_of_a_recording_loses_no_video_frame() {
+    let Some((mut bench, journal)) = recording_after_pause_and_resume(VideoProbeChainMode::UnifiedVideoIsp) else {
+        return;
+    };
+    let drops_before = video_drops_total(&mut bench);
+    let (outcome, receiver) = request_still(&mut bench, heif_format(&journal, 21));
+    assert_eq!(outcome, VideoProbeCommandOutcome::Applied);
+    let captured = wait_for_answer(&mut bench, &receiver, Wakes::PresentWithNewFrames)
+        .expect("фото отвечает")
+        .expect("фото снято");
+    assert_eq!(captured.kind, VideoStillKind::Heif);
+    assert_eq!(
+        (captured.width, captured.height),
+        (ENCODER_EXTENT.width, ENCODER_EXTENT.height),
+        "фото в размере файла"
+    );
+    // Ещё несколько кадров после фото: запись идёт дальше как ни в чём не бывало.
+    for _ in 0..3 {
+        bench.show_next_frame();
+    }
+    assert_eq!(
+        video_drops_total(&mut bench),
+        drops_before,
+        "за время фото не потеряно ни одного кадра видео"
+    );
+    stop_and_disarm(&mut bench.backend, RecordBoundary::from_nanos(frame_timestamp(6)));
+    bench.finish();
+}
+
+/// Снятие взвода, когда HEIF-фото уже на хвосте (композиция закончена, подключение кодера и показ идут на рабочем
+/// потоке): приложение получает ответ (кадр либо типизированный отказ), поток хвоста не остаётся без владельца, а
+/// validation не видит уничтожения объектов, которые GPU ещё читает.
+#[test]
+fn disarm_with_a_heif_still_on_the_worker_tail_answers_the_app_and_destroys_nothing_in_use() {
+    let Some((mut bench, journal)) = recording_after_pause_and_resume(VideoProbeChainMode::UnifiedVideoIsp) else {
+        return;
+    };
+    let (outcome, receiver) = request_still(&mut bench, heif_format(&journal, 21));
+    assert_eq!(outcome, VideoProbeCommandOutcome::Applied);
+    // Даём композиции закончиться и хвосту стартовать (пробуждения только шагами видео).
+    let mut tick = 20_000_u64;
+    for _ in 0..4 {
+        tick += 1;
+        bench.backend.run_video_steps(MonotonicNanos::from_nanos(
+            i64::try_from(tick).expect("тик") * 1_000_000,
+        ));
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    stop_and_disarm(&mut bench.backend, RecordBoundary::from_nanos(frame_timestamp(6)));
+    let answer = receiver
+        .recv_timeout(ANSWER_WAIT)
+        .expect("к концу снятия взвода приложение получило ответ на HEIF-фото");
+    if let Err(reason) = &answer {
+        assert_ne!(
+            reason, ABANDONED_WITHOUT_ANSWER,
+            "отказ осознанный и называет причину: {reason}"
+        );
+    }
     bench.finish();
 }

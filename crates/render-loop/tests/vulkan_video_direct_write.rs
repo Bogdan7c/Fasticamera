@@ -600,7 +600,11 @@ fn a_photo_during_recording_with_half_preview_is_written_by_a_direct_step_that_a
         "фото в размере файла"
     );
     assert!(
-        photo.rgba_bytes.iter().any(|&byte| byte > 0),
+        photo
+            .rgba_bytes()
+            .expect("JPEG-фото несёт пиксели")
+            .iter()
+            .any(|&byte| byte > 0),
         "фото не чёрное: в кадре серый сюжет"
     );
 }

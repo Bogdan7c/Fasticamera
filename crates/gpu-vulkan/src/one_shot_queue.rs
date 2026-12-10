@@ -36,7 +36,7 @@ use crate::context::GpuContext;
 use crate::error::{GpuError, run_step};
 use crate::frame_ring::timeout_nanos;
 use crate::live_objects::{OwnedCommandPool, OwnedFence};
-use crate::sync::WaitSemaphore;
+use crate::sync::{TimelineSemaphore, WaitSemaphore};
 
 #[cfg(test)]
 mod tests;
@@ -224,6 +224,42 @@ impl OneShotSubmitter {
         self.submit_with_sync(waits, &SemaphoreSync::default(), record)
     }
 
+    /// То же, что [`Self::submit`], но работа в конце сигналит значение `completion.value` timeline-семафора: поток-
+    /// ожидатель ([`crate::sync::GpuCompletionWatch`]) по нему будит поток рендера СОБЫТИЕМ, а не таймером.
+    ///
+    /// Значение занимается атомарно ДО записи и откатывается при любой ошибке (запись, слот, драйвер): отказавшая
+    /// работа не оставляет «отправленного» значения, которого никто никогда не просигналит. `None` — сигнала нет,
+    /// работа ровно как у [`Self::submit`] (опрос по таймеру).
+    ///
+    /// Вызывающий обязан после `Ok` сообщить ожидателю о принятом значении (`GpuCompletionWatch::note_submitted`).
+    pub fn submit_signalling_timeline<E: fmt::Debug>(
+        &mut self,
+        waits: Vec<WaitSemaphore>,
+        completion: Option<TimelineCompletion<'_>>,
+        record: impl FnOnce(vk::CommandBuffer) -> Result<(), E>,
+    ) -> Result<SubmittedWork, SubmitError<E>> {
+        let Some(completion) = completion else {
+            return self.submit(waits, record);
+        };
+        let reservation = completion
+            .timeline
+            .reserve_signal_value(completion.value)
+            .map_err(SubmitError::Gpu)?;
+        let timeline_signals = [(completion.timeline.handle(), completion.value)];
+        let result = self.submit_with_sync(
+            waits,
+            &SemaphoreSync {
+                timeline_signals: &timeline_signals,
+                ..SemaphoreSync::default()
+            },
+            record,
+        );
+        if result.is_err() {
+            completion.timeline.cancel_reservation(reservation);
+        }
+        result
+    }
+
     /// То же, но с сырыми бинарными семафорами (acquire/«рендер готов» цели кодера). Семафоры принадлежат
     /// вызывающему и обязаны жить до завершения работы.
     pub(crate) fn submit_with_sync<E: fmt::Debug>(
@@ -270,6 +306,13 @@ impl OneShotSubmitter {
                     .semaphore(*semaphore)
                     .stage_mask(SYNC_STAGE)
             })
+            // Timeline-сигналы: `value` — значение, которое работа выставит по завершении.
+            .chain(sync.timeline_signals.iter().map(|(semaphore, value)| {
+                vk::SemaphoreSubmitInfo::default()
+                    .semaphore(*semaphore)
+                    .value(*value)
+                    .stage_mask(SYNC_STAGE)
+            }))
             .collect();
         let command_buffer_infos = [vk::CommandBufferSubmitInfo::default().command_buffer(command_buffer)];
         let submit = vk::SubmitInfo2::default()
@@ -499,6 +542,17 @@ pub(crate) struct SemaphoreSync<'a> {
     pub(crate) timeline_waits: &'a [(vk::Semaphore, u64)],
     /// Сигналить после команд.
     pub(crate) signals: &'a [vk::Semaphore],
+    /// Timeline-семафоры и значения, которые выставить после команд (значения заняты вызывающим заранее).
+    pub(crate) timeline_signals: &'a [(vk::Semaphore, u64)],
+}
+
+/// Куда сигналить завершение работы: общий timeline-семафор ожидателя и значение, строго большее отправленных.
+#[derive(Debug, Clone, Copy)]
+pub struct TimelineCompletion<'a> {
+    /// Timeline-семафор ожидателя завершений.
+    pub timeline: &'a TimelineSemaphore,
+    /// Значение, которое выставит работа.
+    pub value: u64,
 }
 
 /// Создаёт слот: пул (TRANSIENT) с одним первичным буфером и несигнальный fence.

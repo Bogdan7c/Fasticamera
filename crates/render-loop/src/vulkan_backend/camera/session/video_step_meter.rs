@@ -53,16 +53,15 @@ impl CameraSession {
     }
 
     /// Опрос видеофото с замером (только при взведённом пути: без него опрос — пустой вызов, и нули в сводке
-    /// скрыли бы настоящую стоимость).
+    /// скрыли бы настоящую стоимость). В замер входит и старт фото, ждавшего полного кадра: он тоже на потоке рендера.
     pub(super) fn poll_video_still_measured(&mut self, pipelines: &CameraPipelines) {
-        // Фото, заказавшее полный кадр, стартует здесь: шаги прошлого пробуждения уже приняты или откатаны.
-        self.video_path.advance_pending_still(pipelines, Instant::now());
-        if !self.video_path.is_armed() {
-            self.video_path.poll_still();
-            return;
-        }
         let started = Instant::now();
+        // Фото, заказавшее полный кадр, стартует здесь: шаги прошлого пробуждения уже приняты или откатаны.
+        self.video_path
+            .advance_pending_still(pipelines, &self.gpu_done, Instant::now());
         self.video_path.poll_still();
-        self.viewfinder.path_timing().record_poll_still(started.elapsed());
+        if self.video_path.is_armed() {
+            self.viewfinder.path_timing().record_poll_still(started.elapsed());
+        }
     }
 }

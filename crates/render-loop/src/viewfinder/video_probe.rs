@@ -509,6 +509,9 @@ pub struct VideoProbeSinkDiagnostics {
     pub steps_waited_for_encoder_image: u64,
     /// Кольца шагов видео, оставленные в утечке: GPU не освободился за срок ожидания при снятии (не уничтожаются).
     pub step_rings_leaked: u64,
+    /// Видеоцепочки (`VideoFastIsp`), оставленные в утечке по той же причине: GPU не освободился при снятии, но
+    /// цепочка ушла из работы, и видоискатель вернулся к обычному ISP (см. `CameraPipelines::retire_video_chain_leaking`).
+    pub video_chains_leaked: u64,
     /// Дубли кадров фронтальной камеры, не записанные: следующий живой кадр пришёл раньше слота дубля (слот отдан
     /// живому кадру — живой кадр не теряется ради копии).
     pub front_duplicate_collided: u64,

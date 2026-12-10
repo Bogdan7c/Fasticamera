@@ -21,6 +21,7 @@ use super::super::continuity::{Composed, Screen};
 use super::super::dual_cam::RearStreamActivity;
 use super::super::dual_cam::pairing::RearPairing;
 use super::super::frame_role::{ViewfinderFrameRole, viewfinder_frame_role};
+use super::super::isp_failure_log::FailureReport;
 use super::super::lease::FrameChange;
 use super::super::pipelines::step_gpu_timer::StepGpuStage;
 use super::super::pipelines::{CameraPipelines, EncoderWrite, IspTarget, NewIspFrame, mirror_of};
@@ -407,11 +408,21 @@ impl CameraSession {
         self.video_path.set_current_frame_warp(None);
         let processed = isp_result.is_ok();
         if let Err(error) = &isp_result {
-            let counters = self.viewfinder.counters_mut();
-            counters.isp_record_failures += 1;
-            counters.last_isp_failure = Some(error.to_string());
-            tracing::warn!(target: LOG_TARGET, %error, "шаг видео: ISP не записан, кадр возвращён камере");
+            // Счётчик считает каждый шаг, а журнал — по смене причины (см. `RepeatedFailureGate`).
+            let report = self
+                .viewfinder
+                .note_isp_record_failure(error.to_string(), Instant::now());
+            if let FailureReport::Log { suppressed_since_last } = report {
+                tracing::warn!(
+                    target: LOG_TARGET,
+                    %error,
+                    suppressed_since_last,
+                    "шаг видео: ISP не записан, кадр возвращён камере"
+                );
+            }
             self.note_video_frame_not_live(lease.passport());
+        } else {
+            self.viewfinder.note_isp_recorded();
         }
         let (secondary, front) =
             self.record_step_secondary(serial, command_buffer, slot, identity.sensor_timestamp_nanos);

@@ -202,13 +202,12 @@ fn start_video_still_with_waits(
                         let captured = gpu_rx
                             .recv_timeout(waits.gpu_answer)
                             .map_err(|err| describe_missing_gpu_answer(err, "JPEG", waits.gpu_answer))??;
+                        // Байты кадра читаются прямо из памяти, куда их записал GPU: рендер отдал владение, а не копию.
+                        let rgba_bytes = captured
+                            .rgba_bytes()
+                            .ok_or_else(|| "рендер не передал пиксели JPEG видеофото".to_owned())?;
                         let bytes = jpeg
-                            .compress(
-                                &captured.rgba_bytes,
-                                captured.width,
-                                captured.height,
-                                VIDEO_STILL_JPEG_QUALITY,
-                            )
+                            .compress(rgba_bytes, captured.width, captured.height, VIDEO_STILL_JPEG_QUALITY)
                             .map_err(|err| format!("сжатие JPEG видеофото: {err}"))?;
                         let mut pending = store
                             .create_pending(&PendingMediaRequest {

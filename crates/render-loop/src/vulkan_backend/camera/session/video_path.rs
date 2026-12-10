@@ -172,6 +172,12 @@ impl CameraSession {
         VideoProbeCommandOutcome::Applied
     }
 
+    /// Тестовый шов: ближайшее снятие видеопути считает GPU занятым (см. `VideoPathController`).
+    #[cfg(feature = "fault-injection")]
+    pub(in crate::vulkan_backend) fn inject_gpu_busy_at_next_take_down(&mut self) {
+        self.video_path.inject_gpu_busy_at_next_take_down();
+    }
+
     /// Снимает взвод. Команда ПРИНИМАЕТСЯ сразу, а само снятие идёт по частям на пробуждениях потока
     /// (`progress_video_teardown`): хвост стопа дописывается обычными шагами, потом шаги видео опрашиваются на простой
     /// без ожидания, и только на подтверждённом простое GPU цепочка уходит (фаза пути становится `Disarmed`).
@@ -437,7 +443,14 @@ impl CameraSession {
         pipelines: &CameraPipelines,
         request: VideoStillRequest,
     ) -> VideoProbeCommandOutcome {
-        self.video_path.capture_video_still(&self.context, pipelines, request)
+        // Приём запроса (выбор кадра, подготовка цели, постановка чтения на GPU) тоже стоит на потоке рендера:
+        // он идёт в тот же замер, что и опрос фото, чтобы наихудшая стоимость фото на потоке была видна в сводке.
+        let started = std::time::Instant::now();
+        let outcome = self
+            .video_path
+            .capture_video_still(&self.context, pipelines, &self.gpu_done, request);
+        self.viewfinder.path_timing().record_poll_still(started.elapsed());
+        outcome
     }
 
     /// Кадр камеры не дошёл до выхода цепочки (параметры, геометрия, импорт): в записи — пропуск `RenderNotLive`.
@@ -511,7 +524,15 @@ impl CameraSession {
             pipelines.deactivate_video_chain();
             self.dual_cam.drop_front_ring_gpu_idle();
         } else {
-            tracing::error!(target: LOG_TARGET, "GPU не освободился: видеоцепочка оставлена до закрытия сессии");
+            // Занятый GPU: цепочку нельзя уничтожить, но и оставлять её «активной» без взвода нельзя: видоискатель
+            // шёл бы через неё и отказывал на каждом кадре (чёрный экран). Объекты уходят в учтённую утечку.
+            if pipelines.retire_video_chain_leaking() {
+                self.viewfinder.video_probe_mut().note_video_chain_leaked();
+            }
+            tracing::error!(
+                target: LOG_TARGET,
+                "GPU не освободился: видеоцепочка выведена из работы, её объекты оставлены в утечке до закрытия процесса"
+            );
         }
         // Кольцо шагов уничтожается только на подтверждённом простое GPU (занятое — учтённая утечка), в том же
         // месте и по тому же правилу, что при закрытии сессии.
@@ -528,7 +549,8 @@ impl CameraSession {
     /// Ждёт сабмиты показа (шаги уже дождались) и возвращает всё, что держалось до завершения GPU: лизинги,
     /// импорты, семафоры ожидания. `false` — GPU не освободился (ничего не уничтожаем).
     fn release_everything_after_gpu_idle(&mut self, display: &DisplayTarget) -> bool {
-        if display.wait_for_submitted_frames().is_err() {
+        // Тестовый шов: изображает таймаут ожидания сабмитов показа (на ПК-стенде GPU не бывает занят настолько долго).
+        if self.video_path.take_injected_gpu_busy_at_take_down() || display.wait_for_submitted_frames().is_err() {
             return false;
         }
         self.tracker.note_gpu_idle();

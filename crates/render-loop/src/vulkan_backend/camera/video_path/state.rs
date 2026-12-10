@@ -28,6 +28,7 @@ use crate::viewfinder::{
     ActiveWarpGridSlot, AwbFrameIdentity, VideoArmSpec, VideoHorizonFacts, VideoProbeCommandOutcome, VideoStillRequest,
     VideoViewAssistMode,
 };
+use crate::vulkan_backend::camera::gpu_done_wake::GpuDoneWake;
 use crate::vulkan_backend::camera::pipelines::CameraPipelines;
 use crate::vulkan_backend::camera::pipelines::video_chain::VideoChainSpec;
 use crate::vulkan_backend::camera::video_color_view::output_profile_for_video_mode;
@@ -153,6 +154,10 @@ pub(in crate::vulkan_backend::camera) struct VideoPathController {
     /// Сколько шагов видео принято очередью GPU за жизнь сессии (монотонный счётчик; измеритель берёт разность
     /// на пробуждение, поэтому счётчик окном замера не сбрасывается).
     steps_submitted_total: u64,
+    /// Тестовый шов (feature `fault-injection`): ближайшее снятие видеопути считает, что GPU не освободился, хотя
+    /// он свободен. Так детерминированно проходится ветка «ожидание простоя не удалось», которую на ПК-стенде не вызвать.
+    #[cfg(feature = "fault-injection")]
+    gpu_busy_at_next_take_down: bool,
 }
 
 impl VideoPathController {
@@ -161,6 +166,24 @@ impl VideoPathController {
         Self {
             switches,
             ..Self::default()
+        }
+    }
+
+    /// Взводит одноразовый шов: ближайшее снятие считает GPU занятым (см. поле `gpu_busy_at_next_take_down`).
+    #[cfg(feature = "fault-injection")]
+    pub(in crate::vulkan_backend) fn inject_gpu_busy_at_next_take_down(&mut self) {
+        self.gpu_busy_at_next_take_down = true;
+    }
+
+    /// Срабатывает ли шов «GPU занят при снятии»; сработавший шов снимается. Без feature `fault-injection` — всегда `false`.
+    pub(in crate::vulkan_backend::camera) fn take_injected_gpu_busy_at_take_down(&mut self) -> bool {
+        #[cfg(feature = "fault-injection")]
+        {
+            std::mem::take(&mut self.gpu_busy_at_next_take_down)
+        }
+        #[cfg(not(feature = "fault-injection"))]
+        {
+            false
         }
     }
 
@@ -441,6 +464,7 @@ impl VideoPathController {
         &mut self,
         context: &GpuContext,
         pipelines: &CameraPipelines,
+        completion: &GpuDoneWake,
         request: VideoStillRequest,
     ) -> VideoProbeCommandOutcome {
         if self.still_capturer.is_none() {
@@ -458,7 +482,7 @@ impl VideoPathController {
             return VideoProbeCommandOutcome::Rejected { reason };
         };
         match intake(pipelines.video_applied_preview_scale(), pipelines.video_live_pictures()) {
-            StillIntake::StartNow => capturer.start_capture(pipelines, self.last_identity, request),
+            StillIntake::StartNow => capturer.start_capture(pipelines, self.last_identity, completion, request),
             StillIntake::WaitForFullFrame { full_serial_at_request } => {
                 if self.pending_still.is_some() {
                     let reason = "предыдущее фото во время записи ещё ждёт полного кадра цепочки".to_owned();
@@ -481,6 +505,7 @@ impl VideoPathController {
     pub(in crate::vulkan_backend::camera) fn advance_pending_still(
         &mut self,
         pipelines: &CameraPipelines,
+        completion: &GpuDoneWake,
         now: std::time::Instant,
     ) {
         let Some(pending) = self.pending_still.take() else {
@@ -501,7 +526,7 @@ impl VideoPathController {
                     return;
                 };
                 // Исход старта (кадр или отказ) уходит в канал запроса: тут он уже не нужен.
-                let _outcome = capturer.start_capture(pipelines, self.last_identity, request);
+                let _outcome = capturer.start_capture(pipelines, self.last_identity, completion, request);
             }
         }
     }
@@ -514,11 +539,12 @@ impl VideoPathController {
         }
     }
 
-    /// Видеофото ещё в работе на GPU: цепочку-источник уничтожать рано.
-    pub(in crate::vulkan_backend::camera) fn still_in_flight(&self) -> bool {
+    /// Видеофото ещё читает выход цепочки на GPU: цепочку-источник уничтожать рано. Хвост HEIF на рабочем потоке
+    /// цепочку не читает и снятию не мешает.
+    pub(in crate::vulkan_backend::camera) fn still_reads_chain_output(&self) -> bool {
         self.still_capturer
             .as_ref()
-            .is_some_and(VideoStillCapturer::has_job_in_flight)
+            .is_some_and(VideoStillCapturer::reads_video_chain_output)
     }
 
     /// Закрывает захватчик видеофото: задание в полёте получает типизированный отказ `cause`, ресурсы отпускаются.

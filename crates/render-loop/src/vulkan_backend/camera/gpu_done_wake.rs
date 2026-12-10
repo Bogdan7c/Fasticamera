@@ -17,6 +17,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpu_vulkan::context::GpuContext;
+use gpu_vulkan::one_shot_queue::TimelineCompletion;
 use gpu_vulkan::swapchain::PresentTiming;
 use gpu_vulkan::sync::{CompletionWatchHealth, GpuCompletionWatch, TimelineSemaphore};
 
@@ -32,6 +33,16 @@ pub(in crate::vulkan_backend) struct CompletionSignal<'watch> {
     pub timeline: &'watch TimelineSemaphore,
     /// Значение, строго большее всех отправленных.
     pub value: u64,
+}
+
+impl<'watch> CompletionSignal<'watch> {
+    /// Тот же сигнал для очереди одноразовой работы (`OneShotSubmitter::submit_signalling_timeline`).
+    pub(in crate::vulkan_backend) fn as_timeline_completion(self) -> TimelineCompletion<'watch> {
+        TimelineCompletion {
+            timeline: self.timeline,
+            value: self.value,
+        }
+    }
 }
 
 enum WakeSource {

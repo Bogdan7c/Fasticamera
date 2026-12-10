@@ -167,6 +167,8 @@ pub(super) struct VideoProbeStats {
     steps_waited_for_encoder_image: u64,
     /// Кольца шагов видео, оставленные в утечке: GPU не освободился за срок ожидания при снятии.
     step_rings_leaked: u64,
+    /// Видеоцепочки, оставленные в утечке: GPU не освободился при снятии, цепочка выведена из работы без уничтожения.
+    video_chains_leaked: u64,
     /// Сколько раз снятие взвода пришлось довести с блокирующим ожиданием (перевзвод при незаконченном снятии).
     teardown_blocking_fallbacks: u64,
     /// Сколько раз кодер потерян не по команде стопа (пересоздание рисовальщика во время записи).
@@ -295,6 +297,11 @@ impl VideoProbeStats {
     /// Кольцо шагов оставлено в учтённой утечке (GPU не освободился: уничтожить fence и пул под ним нельзя).
     pub(super) fn note_step_ring_leaked(&mut self) {
         self.step_rings_leaked += 1;
+    }
+
+    /// Видеоцепочка выведена из работы и оставлена в учтённой утечке (GPU не освободился: уничтожить её под ним нельзя).
+    pub(super) fn note_video_chain_leaked(&mut self) {
+        self.video_chains_leaked += 1;
     }
 
     /// Часы рендера не прочитались (шаги тика отложены либо срок хвоста стопа запущен лениво).
@@ -458,6 +465,7 @@ impl VideoProbeStats {
             step_submit_failures: self.step_submit_failures,
             steps_waited_for_encoder_image: self.steps_waited_for_encoder_image,
             step_rings_leaked: self.step_rings_leaked,
+            video_chains_leaked: self.video_chains_leaked,
             front_duplicate_collided: feed.front_duplicate_collided,
             front_duplicate_unwritten: feed.front_duplicate_unwritten,
             hidden_frame_fillers: feed.hidden_frame_fillers,

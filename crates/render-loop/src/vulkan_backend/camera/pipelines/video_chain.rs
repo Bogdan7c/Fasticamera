@@ -254,6 +254,22 @@ impl VideoChainController {
         self.active = None;
     }
 
+    /// Выводит цепочку из работы БЕЗ уничтожения её GPU-объектов: GPU не освободился (занят шагами или показом), а
+    /// уничтожить объекты под занятым GPU нельзя. Объекты `VideoFastIsp` остаются в учтённой утечке (как кольцо шагов
+    /// при том же исходе, см. `StepRing::retire`); остальное состояние цепочки обычное и освобождается. `true` —
+    /// цепочка была активна.
+    pub(in crate::vulkan_backend::camera) fn retire_leaking_gpu_objects(&mut self) -> bool {
+        let Some(ActiveVideoChain { isp, .. }) = self.active.take() else {
+            return false;
+        };
+        tracing::error!(
+            target: "fasticamera::render::video_path",
+            "GPU не освободился до снятия видеоцепочки: объекты VideoFastIsp оставлены в утечке"
+        );
+        std::mem::forget(isp);
+        true
+    }
+
     /// Записывает проход [`VideoFastIsp`] поверх уже готовой очищенной ячейковой мозаики `RGBA16F`.
     pub(in crate::vulkan_backend::camera) fn record_from_cleaned(
         &mut self,

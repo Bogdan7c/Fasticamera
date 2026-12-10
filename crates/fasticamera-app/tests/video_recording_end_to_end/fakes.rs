@@ -25,7 +25,7 @@ use render_loop::thread::{
 use render_loop::viewfinder::{
     DualCamRenderConfig, StabilizationRequest, VideoArmSpec, VideoProbeCommand, VideoProbeCommandKind,
     VideoProbeCommandLog, VideoProbeCommandOutcome, VideoStabilizationAttachConfig, VideoStillCaptureResult,
-    VideoStillFormat, VideoStillKind, ViewfinderCommand, ViewfinderCommandLog,
+    VideoStillFormat, VideoStillKind, VideoStillPixels, ViewfinderCommand, ViewfinderCommandLog,
 };
 use shell_contract::clock::BoottimeNanos;
 use shell_contract::commands::{CommandOutcome, FrameRate, FrameRateOutcome, ScreenWake, ShellCommands};
@@ -742,10 +742,10 @@ impl RenderControl for FakeRender {
                     kind: kind_out,
                     width: 1920,
                     height: 1080,
-                    rgba_bytes: if kind_out == VideoStillKind::Jpeg {
-                        vec![200_u8; 1920 * 1080 * 4]
+                    pixels: if kind_out == VideoStillKind::Jpeg {
+                        VideoStillPixels::owned_rgba8(1920, 1080, vec![200_u8; 1920 * 1080 * 4]).expect("размер кадра")
                     } else {
-                        Vec::new()
+                        VideoStillPixels::InEncoderSurface
                     },
                     sensor_timestamp_nanos: 5_000_000_000,
                     sequence: 77,

@@ -78,7 +78,7 @@ pub use video_probe::{
 };
 pub use video_still::{
     ABANDONED_WITHOUT_ANSWER, StillDelivery, StillResponder, VIDEO_STILL_REPLY_DEADLINE, VideoStillAnswer,
-    VideoStillCaptureResult, VideoStillFormat, VideoStillKind, VideoStillRequest,
+    VideoStillCaptureResult, VideoStillFormat, VideoStillKind, VideoStillPixels, VideoStillRequest,
 };
 pub use video_teardown_budget::{VIDEO_STEP_DRAIN_TIMEOUT, VIDEO_STOP_TAIL_STALL, VIDEO_TEARDOWN_WORST_CASE};
 pub use white_balance::{ColdStartState, WhiteBalanceDiagnostics, WhiteDelta, WhiteReading};

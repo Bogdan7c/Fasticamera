@@ -571,9 +571,10 @@ fn video_still_capture_produces_jpeg_rgba_and_heif_without_video_drops() {
         .expect("jpeg result");
     assert_eq!(jpeg.kind, VideoStillKind::Jpeg);
     assert!(jpeg.width > 0 && jpeg.height > 0);
-    assert_eq!(jpeg.rgba_bytes.len(), (jpeg.width * jpeg.height * 4) as usize);
+    let jpeg_bytes = jpeg.rgba_bytes().expect("у JPEG есть пиксели на стороне хоста");
+    assert_eq!(jpeg_bytes.len(), (jpeg.width * jpeg.height * 4) as usize);
     assert!(
-        jpeg.rgba_bytes.iter().any(|&b| b > 0),
+        jpeg_bytes.iter().any(|&b| b > 0),
         "ожидались ненулевые пиксели JPEG видеофото"
     );
 
@@ -597,7 +598,10 @@ fn video_still_capture_produces_jpeg_rgba_and_heif_without_video_drops() {
         .expect("heif channel")
         .expect("heif result");
     assert_eq!(heif.kind, VideoStillKind::Heif);
-    assert!(heif.rgba_bytes.is_empty());
+    assert!(
+        heif.rgba_bytes().is_none(),
+        "HEIF идёт GPU-в-GPU: пикселей на хосте нет"
+    );
 
     let probe = bench.backend.diagnostics().viewfinder.expect("vf").video_probe;
     assert_eq!(probe.drops_encoder_busy, 0);

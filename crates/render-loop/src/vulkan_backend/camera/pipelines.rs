@@ -295,6 +295,18 @@ impl CameraPipelines {
             .set_denoise_context(denoise_model::DenoiseContext::Viewfinder);
     }
 
+    /// Выводит видеоцепочку из работы, когда GPU не освободился и её объекты уничтожить нельзя: они остаются в учтённой
+    /// утечке, а видоискатель возвращается к обычному ISP (контекст шумодава `Viewfinder`, цветовой режим экрана снят).
+    /// Без этого цепочка оставалась «активной» без взвода, и каждый кадр видоискателя шёл через неё и отказывал.
+    /// `true` — цепочка была активна и ушла в утечку (её надо записать в диагностику).
+    pub(in crate::vulkan_backend::camera) fn retire_video_chain_leaking(&mut self) -> bool {
+        let leaked = self.video_chain.retire_leaking_gpu_objects();
+        self.screen_view.active_video_color = None;
+        self.mosaic_path
+            .set_denoise_context(denoise_model::DenoiseContext::Viewfinder);
+        leaked
+    }
+
     /// Переключает режим экранного `View Assist` без пересоздания видеоцепочки.
     pub(in crate::vulkan_backend::camera) fn set_video_view_assist(
         &mut self,
