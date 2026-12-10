@@ -16,7 +16,7 @@ use super::super::video_path::encoder::PendingEncoderFrame;
 use super::super::video_path::encoder::direct::{
     CardOverFailed, CardOverFrame, CardOverlay, DirectWriteClaim, DirectWriteTarget,
 };
-use super::super::video_path::encoder_feed::WritePlan;
+use super::super::video_path::encoder_feed::{DuplicateSettlement, WritePlan};
 use super::super::video_path::route::{
     DirectPlan, DualCamMode, FileFramePlan, FullFrameNeed, RouteChoice, RouteInputs, choose_route,
 };
@@ -98,6 +98,8 @@ impl CameraSession {
         live_plan: Option<&WritePlan>,
     ) -> StepEncoderWrite {
         let policy = self.video_path.switches().encoder_write;
+        // Метка следующего живого кадра в очереди (кадр остаётся в очереди): по ней решается судьба дубля.
+        let next_live_sensor_ts_ns = self.frames.next_queued_sensor_timestamp_ns();
         let dual_cam = match self.dual_cam.encoder_base_layer() {
             EncoderBaseLayer::NoSecondLayer => DualCamMode::Disabled,
             EncoderBaseLayer::RearCamera => DualCamMode::RearIsBaseLayer,
@@ -137,7 +139,9 @@ impl CameraSession {
             RouteChoice::TryDirect(plan) => match encoder.claim_direct_write_target(slot.encoder_lane(0)) {
                 DirectWriteTarget::Claimed(primary) => {
                     // Дубль кадра фронталки (файл 50/60) пишется тем же проходом во вторую картинку кодера.
-                    let duplicate = if encoder.feed().owes_front_duplicate_of_current_frame() {
+                    // Дубль не должен стоить живого кадра: следующий кадр уже в очереди раньше слота дубля — слот ему.
+                    let duplicate_settlement = encoder.feed_mut().settle_planned_duplicate(next_live_sensor_ts_ns);
+                    let duplicate = if duplicate_settlement == DuplicateSettlement::Kept {
                         encoder.claim_duplicate_write_target(slot.encoder_lane(1))
                     } else {
                         None

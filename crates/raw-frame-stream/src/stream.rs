@@ -360,6 +360,14 @@ impl ViewfinderFrames {
         self.hub.with_state(|state, _| state.viewfinder.queued() > 0)
     }
 
+    /// Метка сенсора (нс) кадра, который очередь видоискателя выдаст следующим, без выдачи: кадр остаётся в очереди.
+    /// Видеопуть спрашивает это перед записью дубля кадра: дубль, чей слот позже метки следующего живого кадра,
+    /// заставил бы охрану монотонности отбросить живой кадр. `None` — очередь пуста.
+    pub fn next_queued_sensor_timestamp_ns(&self) -> Option<i64> {
+        self.hub
+            .with_state(|state, _| state.viewfinder.next_queued_sensor_timestamp_ns())
+    }
+
     /// Глубина очереди и переполнения `EveryFrame` с прошлого чтения одним обращением к ячейке (забирает
     /// счётчики переполнения, как [`Self::take_overflow_count`]). Рендер зовёт на входе в каждое пробуждение.
     pub fn take_queue_state(&self) -> ViewfinderQueueState {

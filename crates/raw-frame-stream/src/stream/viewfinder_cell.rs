@@ -133,6 +133,14 @@ impl ViewfinderCell {
         self.queue.len()
     }
 
+    /// Метка сенсора кадра, который очередь отдаст рендеру следующим (кадр остаётся в очереди, ничего не выдаётся и не
+    /// считается). `None` — очередь пуста.
+    pub(super) fn next_queued_sensor_timestamp_ns(&self) -> Option<i64> {
+        self.queue
+            .front()
+            .map(|next| next.passport().sensor_timestamp.as_nanos())
+    }
+
     pub(super) fn pacing(&self) -> ViewfinderPacing {
         self.pacing
     }

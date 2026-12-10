@@ -91,6 +91,70 @@ fn a_quarter_turn_against_the_file_start_is_named_instead_of_being_guessed() {
     }
 }
 
+/// Ориентации сенсоров всех камер продукта по фикстурам каталога (тыловые и фронтальная), без повторов. Берутся из
+/// каталога, а не вписаны числом: новая камера с другой ориентацией попадёт в перебор сама.
+fn product_orientations() -> Vec<SensorOrientation> {
+    use camera_contract::fixtures::{front_camera, logical_back_camera, main_wide_camera, ultra_wide_camera};
+    let mut orientations = Vec::new();
+    for camera in [
+        main_wide_camera(),
+        ultra_wide_camera(),
+        front_camera(),
+        logical_back_camera(),
+    ] {
+        if !orientations.contains(&camera.capabilities.sensor_orientation) {
+            orientations.push(camera.capabilities.sensor_orientation);
+        }
+    }
+    orientations
+}
+
+#[test]
+fn no_product_combination_ever_needs_the_copy_route_for_scale_or_a_quarter_turn() {
+    use video_contract::{PhotoFrameShape, VideoSourceFrame, chain_extent_for_source_frame};
+    let sources = [
+        VideoSourceFrame::MatchesFile,
+        VideoSourceFrame::PhotoFrame(PhotoFrameShape::FourByThree),
+        VideoSourceFrame::PhotoFrame(PhotoFrameShape::Square),
+    ];
+    let orientations = product_orientations();
+    assert!(
+        orientations.len() >= 2,
+        "в каталоге есть и тыловая, и фронтальная ориентации: {orientations:?}"
+    );
+    let mut checked = 0;
+    // Размеры файла продукта (720p, 1080p, 4K) × форматы кадра × камера начала файла × камера текущего кадра
+    // (тыл → тыл, тыл → фронталка после переворота, фронталка → тыл, фронталка → фронталка).
+    for file in [extent(1280, 720), extent(1920, 1080), extent(3840, 2160)] {
+        for source in sources {
+            let (width, height) = chain_extent_for_source_frame(file.width, file.height, source).expect("цепочка");
+            let chain = extent(width, height);
+            for &initial in &orientations {
+                for &frame in &orientations {
+                    let fit = fit_chain_window_to_file(chain, file, frame, initial);
+                    let FileWindowFit::Placed(placement) = fit else {
+                        panic!(
+                            "файл {file:?} из {source:?}, начало {initial:?}, кадр {frame:?}: {fit:?} — путь с копией \
+                             возник на продуктовой комбинации"
+                        );
+                    };
+                    let expected_turn = if frame == initial {
+                        PlacementTurn::None
+                    } else {
+                        PlacementTurn::HalfTurn
+                    };
+                    assert_eq!(
+                        placement.turn, expected_turn,
+                        "{file:?} {source:?} {initial:?}->{frame:?}"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 3 * 3 * orientations.len().pow(2), "перебраны все комбинации");
+}
+
 #[test]
 fn every_product_file_size_and_photo_shape_is_a_centered_window_so_no_real_scale_occurs() {
     use video_contract::{PhotoFrameShape, VideoSourceFrame, chain_extent_for_source_frame};

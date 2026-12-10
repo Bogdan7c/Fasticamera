@@ -208,3 +208,35 @@ fn an_overflowed_frame_hands_over_the_camera_loss_it_carried_to_the_renderer_cou
         "камерная потеря посчитана потоком"
     );
 }
+
+#[test]
+fn the_next_queued_timestamp_names_the_oldest_waiting_frame_without_taking_it() {
+    let rig = every_frame_rig();
+    assert_eq!(
+        rig.stream.viewfinder().next_queued_sensor_timestamp_ns(),
+        None,
+        "очередь пуста"
+    );
+    arrive(&rig, 1_000);
+    arrive(&rig, 2_000);
+    let viewfinder = rig.stream.viewfinder();
+    assert_eq!(viewfinder.next_queued_sensor_timestamp_ns(), Some(1_000));
+    assert_eq!(
+        viewfinder.next_queued_sensor_timestamp_ns(),
+        Some(1_000),
+        "вопрос ничего не забирает"
+    );
+    assert_eq!(
+        rig.stream.counters().viewfinder_delivered,
+        0,
+        "кадры не выданы и не посчитаны выданными"
+    );
+    assert_eq!(tick(&rig), Some(1_000), "кадр на месте и выдаётся первым");
+    assert_eq!(
+        viewfinder.next_queued_sensor_timestamp_ns(),
+        Some(2_000),
+        "теперь следующий — второй"
+    );
+    assert_eq!(tick(&rig), Some(2_000));
+    assert_eq!(viewfinder.next_queued_sensor_timestamp_ns(), None);
+}

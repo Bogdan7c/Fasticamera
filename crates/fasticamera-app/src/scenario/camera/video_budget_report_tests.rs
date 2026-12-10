@@ -239,6 +239,7 @@ fn repeated_frames_are_one_group_and_are_not_duplicated_among_the_loss_counters(
     measurement.integrity_after.hidden_frame_fillers = 12;
     measurement.integrity_after.front_doubled_frames = 300;
     measurement.integrity_after.held_transition_frames = 5;
+    measurement.integrity_after.front_duplicate_collided = 4;
 
     let json = report_of(measurement);
 
@@ -248,9 +249,11 @@ fn repeated_frames_are_one_group_and_are_not_duplicated_among_the_loss_counters(
             "hidden_frame_fillers": 12,
             "front_doubled_frames": 300,
             "held_transition_frames": 5,
-            "total": 317,
+            "front_duplicates_given_to_live_frames": 4,
+            "total": 321,
         })
     );
+    assert!(json["losses"].get("front_duplicate_collided").is_none());
     // Число живёт только в группе: у счётчиков потерь его нет, и повторы потерями не считаются.
     assert!(json["losses"].get("hidden_frame_fillers").is_none());
     assert!(json["losses"].get("front_doubled_frames").is_none());

@@ -77,9 +77,10 @@ fn a_recording_without_any_new_loss_reports_zero_even_after_a_lossy_past() {
 fn frames_lost_sums_exactly_the_frame_loss_causes_and_not_the_facts_of_a_recording() {
     let losses = RecordingLosses::between(&RenderRecordingIntegrity::default(), &integrity(1));
 
-    // camera_lost 2 + busy 3 + busy_duplicate 5 + error 7 + not_live 11 + source 19 + unfilled 59 + collided 43
-    // + unwritten 47 + submit 37.
-    assert_eq!(losses.frames_lost(), 2 + 3 + 5 + 7 + 11 + 19 + 59 + 43 + 47 + 37);
+    // camera_lost 2 + busy 3 + busy_duplicate 5 + error 7 + not_live 11 + source 19 + unfilled 59 + unwritten 47
+    // + submit 37. Дубль, отданный живому кадру (collided 43), потерей не считается: он в группе повторов.
+    assert_eq!(losses.frames_lost(), 2 + 3 + 5 + 7 + 11 + 19 + 59 + 47 + 37);
+    assert_eq!(RepeatedFrames::of(&losses).front_duplicates_given_to_live_frames, 43);
     // Сбои без числа кадров: хвост стопа 13 + часы 31 + утёкшие кольца 41.
     assert_eq!(losses.faults(), 13 + 31 + 41);
     // Факты записи (записано, до границы старта, ждали картинку, заполнители, look-ahead) в потери не входят.

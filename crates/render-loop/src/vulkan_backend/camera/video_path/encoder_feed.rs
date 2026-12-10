@@ -122,6 +122,17 @@ pub(in crate::vulkan_backend::camera) enum PauseCommandError {
     ResumeBeforePause { at: i64, paused_at: i64 },
 }
 
+/// Что решено с обещанным дублем кадра фронтальной камеры ([`EncoderFeed::settle_planned_duplicate`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::vulkan_backend::camera) enum DuplicateSettlement {
+    /// Дубль кадру не обещан (задняя камера, файл 30, фронталка на полной частоте файла).
+    NotOwed,
+    /// Дубль остаётся обещанным: шаг пишет его второй картинкой кодера.
+    Kept,
+    /// Дубль отдан живому кадру, лежащему в очереди раньше его слота: не пишется, посчитан.
+    GivenToLiveFrame,
+}
+
 /// Счётчики кормления за одно подключение кодера.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(in crate::vulkan_backend::camera) struct FeedCounters {
@@ -420,8 +431,33 @@ impl EncoderFeed {
 
     /// Обещан ли дубль кадру, план записи которого только что выдан [`Self::plan`]: прямой шаг пишет его второй
     /// картинкой кодера в том же проходе ISP (см. `claim_duplicate_write_target`).
+    #[cfg(test)]
     pub(in crate::vulkan_backend::camera) fn owes_front_duplicate_of_current_frame(&self) -> bool {
         self.duplicates.is_planned()
+    }
+
+    /// Решает судьбу обещанного дубля ТЕКУЩЕГО кадра по метке сенсора следующего живого кадра, который уже лежит в
+    /// очереди (`None` — очередь пуста). Дубль встаёт в файл на `pts + период`; если следующий живой кадр ложится
+    /// раньше слота дубля (меньше минимального зазора), охрана монотонности отбросила бы ЖИВОЙ кадр. Поэтому дубль
+    /// отдаётся живому кадру: не пишется и считается (`front_duplicate_collided`), живой кадр идёт в файл.
+    pub(in crate::vulkan_backend::camera) fn settle_planned_duplicate(
+        &mut self,
+        next_live_sensor_ts_ns: Option<i64>,
+    ) -> DuplicateSettlement {
+        let Some(planned_pts_ns) = self.duplicates.planned_pts_ns() else {
+            return DuplicateSettlement::NotOwed;
+        };
+        let next_pts_ns = next_live_sensor_ts_ns.and_then(|sensor_ts| {
+            self.offset_for(sensor_ts)
+                .map(|offset| sensor_ts.saturating_sub(offset.as_nanos()))
+        });
+        match next_pts_ns {
+            Some(next_pts_ns) if planned_pts_ns.saturating_add(min_copy_gap_ns(self.period_ns)) > next_pts_ns => {
+                self.duplicates.give_planned_to_live_frame();
+                DuplicateSettlement::GivenToLiveFrame
+            }
+            _ => DuplicateSettlement::Kept,
+        }
     }
 
     /// Забирает метку дубля текущего кадра, чтобы записать его в этом же шаге (вторая картинка кодера): обещание

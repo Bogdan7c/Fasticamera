@@ -9,6 +9,10 @@
 //! Это правило действует на пути с переносом (копия прошлого полного кадра). Прямой шаг (без копии кадра) пишет дубль
 //! ТЕКУЩЕГО кадра второй картинкой кодера в том же проходе ISP ([`FrontDuplicates::take_planned`]): картинку swapchain,
 //! в которую уже записали, потом не вернуть, поэтому отложить такой дубль без копии нельзя.
+//! Чтобы дубль не стоил живого кадра, прямой шаг ПЕРЕД записью спрашивает у очереди видоискателя метку следующего
+//! живого кадра ([`FrontDuplicates::give_planned_to_live_frame`] через `EncoderFeed::settle_planned_duplicate`):
+//! если он уже лежит в очереди раньше слота дубля, дубль не пишется и считается (`collided_with_live_frame`),
+//! живой кадр идёт в файл. Кадр, которого в очереди ещё нет, дубль не отменяет: дубль встаёт вторым изображением.
 //!
 //! Поэтому после записи основного кадра дубль только ПОМНИТСЯ ([`FrontDuplicates::remember_after_primary`]) и
 //! решается на следующем живом кадре, когда его метка известна: дубль пишется, только если его слот раньше метки
@@ -42,6 +46,7 @@ impl FrontDuplicates {
     }
 
     /// Запланирован ли дубль для кадра, который записывается сейчас (прямой шаг пишет его второй картинкой кодера).
+    #[cfg(test)]
     pub(in crate::vulkan_backend::camera) fn is_planned(&self) -> bool {
         self.planned_pts_ns.is_some()
     }
@@ -73,6 +78,19 @@ impl FrontDuplicates {
     /// Планирует дубль для основного кадра, который сейчас записывается (`None` — дубль не нужен).
     pub(in crate::vulkan_backend::camera) fn plan(&mut self, duplicate_pts_ns: Option<i64>) {
         self.planned_pts_ns = duplicate_pts_ns;
+    }
+
+    /// Метка запланированного дубля, без изменения состояния.
+    pub(in crate::vulkan_backend::camera) fn planned_pts_ns(&self) -> Option<i64> {
+        self.planned_pts_ns
+    }
+
+    /// Запланированный дубль отдан живому кадру, который уже лежит в очереди раньше его слота: дубль не пишется и
+    /// считается (`collided_with_live_frame`), обещание снято.
+    pub(in crate::vulkan_backend::camera) fn give_planned_to_live_frame(&mut self) {
+        if self.planned_pts_ns.take().is_some() {
+            self.counters.collided_with_live_frame += 1;
+        }
     }
 
     /// Забирает метку запланированного дубля (его пишет тот же шаг второй картинкой кодера, без ожидания).

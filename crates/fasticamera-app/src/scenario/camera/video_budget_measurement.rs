@@ -34,7 +34,7 @@ pub struct ActionRecord {
 ///
 /// Что здесь потеря кадра ([`Self::frames_lost`]): кадр, который должен был попасть в файл и не попал — камера не
 /// донесла, кодер был занят, ошибка кодера, кадр не стал выходом цепочки, не было картинки-источника, спрятанный
-/// кадр без заполнителя, не записанный дубль фронталки, шаг не принят очередью. Остальное — факты записи, а не
+/// кадр без заполнителя, не записанный из-за конца файла дубль фронталки, шаг не принят очередью. Остальное — факты записи, а не
 /// потери: `frames_composed` (сколько записано), `before_start_frames` (так и задумано), `queue_overflow_outside_recording_frames` (вне записи), `steps_waited_for_encoder_image`
 /// (кадр ждал и НЕ потерян), `hidden_frame_fillers` (заполнитель записан), `lookahead_frames_discarded` (штатно при
 /// перевороте). Сбои без числа кадров — [`Self::faults`]; потеря кодера (`encoders_lost`) — всегда жёсткая ошибка.
@@ -62,7 +62,8 @@ pub struct RecordingLosses {
     pub source_unavailable_frames: u64,
     #[serde(skip_serializing_if = "is_zero")]
     pub hidden_frames_unfilled: u64,
-    #[serde(skip_serializing_if = "is_zero")]
+    /// Число живёт в группе повторов ([`RepeatedFrames`]), у счётчиков потерь его нет.
+    #[serde(skip)]
     pub front_duplicate_collided: u64,
     #[serde(skip_serializing_if = "is_zero")]
     pub front_duplicate_unwritten: u64,
@@ -104,7 +105,10 @@ pub struct RepeatedFrames {
     pub front_doubled_frames: u64,
     /// Размытый удержанный кадр на время холодного переоткрытия `back <-> front`.
     pub held_transition_frames: u64,
-    /// Сумма трёх причин.
+    /// Дубль фронталки не записан сознательно: следующий живой кадр уже лежал в очереди раньше слота дубля, и слот
+    /// отдан ему. Это не кадр сенсора и не потеря: файл теряет повтор, а не кадр.
+    pub front_duplicates_given_to_live_frames: u64,
+    /// Сумма четырёх причин.
     pub total: u64,
 }
 
@@ -115,7 +119,11 @@ impl RepeatedFrames {
             hidden_frame_fillers: losses.hidden_frame_fillers,
             front_doubled_frames: losses.front_doubled_frames,
             held_transition_frames: losses.held_transition_frames,
-            total: losses.hidden_frame_fillers + losses.front_doubled_frames + losses.held_transition_frames,
+            front_duplicates_given_to_live_frames: losses.front_duplicate_collided,
+            total: losses.hidden_frame_fillers
+                + losses.front_doubled_frames
+                + losses.held_transition_frames
+                + losses.front_duplicate_collided,
         }
     }
 
@@ -193,7 +201,6 @@ impl RecordingLosses {
             + self.render_not_live_frames
             + self.source_unavailable_frames
             + self.hidden_frames_unfilled
-            + self.front_duplicate_collided
             + self.front_duplicate_unwritten
             + self.step_submit_failures
     }
@@ -203,7 +210,6 @@ impl RecordingLosses {
     pub fn sensor_frames_lost(&self) -> u64 {
         self.frames_lost()
             .saturating_sub(self.encoder_busy_duplicate_frames)
-            .saturating_sub(self.front_duplicate_collided)
             .saturating_sub(self.front_duplicate_unwritten)
     }
 
