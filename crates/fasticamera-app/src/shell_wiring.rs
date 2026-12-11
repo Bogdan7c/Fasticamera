@@ -36,6 +36,7 @@ use shell_contract::text_input::TextInputService;
 use shell_contract::thermal_policy::{ThermalPolicy, ThermalPolicyConfigError};
 use shell_contract::vsync::VsyncSource;
 
+use android_shell::encoder_experiment::EncoderExperiment;
 use android_shell::encoder_operating_rate::EncoderOperatingRate;
 use android_shell::package_name::PackageName;
 
@@ -487,5 +488,9 @@ impl PlatformFacts for AndroidFacts {
 
     fn encoder_operating_rate(&self) -> EncoderOperatingRate {
         self.0.encoder_operating_rate()
+    }
+
+    fn encoder_experiment(&self) -> EncoderExperiment {
+        self.0.encoder_experiment()
     }
 }

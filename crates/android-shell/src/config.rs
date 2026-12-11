@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use shell_contract::event_queue::ShellQueueConfig;
 use shell_contract::motion::{GyroRequest, SensorRate};
 
+use crate::encoder_experiment::{EncoderExperiment, EncoderExperimentError, EncoderMaxBFrames, EncoderMuxerWrite};
 use crate::encoder_operating_rate::{EncoderOperatingRate, EncoderOperatingRateError};
 use crate::gravity_source::{GravityConfig, GravityConfigError, GravitySettings};
 use crate::orientation_classifier::{OrientationClassifierConfig, OrientationConfigError};
@@ -47,6 +48,12 @@ pub struct ShellConfig {
     /// По умолчанию 100 (рабочая = частоте файла, как было всегда). Параметр запуска `encoder_operating_rate_percent`
     /// нужен владельцу для сравнения A/B на телефоне без пересборки; вне диапазона запуск отвергается.
     pub encoder_operating_rate_percent: u32,
+    /// Максимум B-кадров кодера (`KEY_MAX_B_FRAMES`), `0..=4`. Поля нет — ключ в формат не кладётся (решает драйвер);
+    /// `0` — явный запрет B-кадров. Параметр запуска `encoder_max_b_frames` для замера на телефоне.
+    pub encoder_max_b_frames: Option<u32>,
+    /// Как писать сжатые видеопакеты в `MediaMuxer`: `inline` (умолчание, поток слива пишет сам) или `decoupled`
+    /// (отдельный поток через ограниченную очередь). Параметр запуска `encoder_muxer_write`.
+    pub encoder_muxer_write: EncoderMuxerWrite,
 }
 
 impl Default for ShellConfig {
@@ -62,6 +69,8 @@ impl Default for ShellConfig {
             orientation: OrientationClassifierConfig::default(),
             gravity: GravityConfig::default(),
             encoder_operating_rate_percent: 100,
+            encoder_max_b_frames: None,
+            encoder_muxer_write: EncoderMuxerWrite::Inline,
         }
     }
 }
@@ -79,6 +88,8 @@ pub enum ShellConfigError {
     Gravity(#[from] GravityConfigError),
     #[error("{0}")]
     EncoderOperatingRate(#[from] EncoderOperatingRateError),
+    #[error("{0}")]
+    EncoderExperiment(#[from] EncoderExperimentError),
 }
 
 /// Проверенные настройки в виде, удобном коду оболочки.
@@ -94,6 +105,8 @@ pub struct ValidatedShellConfig {
     pub gravity: GravitySettings,
     /// Рабочая частота видеокодера относительно частоты файла (кодер на любом пути записи: продукт, `.mov`, проба).
     pub encoder_operating_rate: EncoderOperatingRate,
+    /// Переключатели кодера для замеров (B-кадры, способ записи пакетов в муксер); умолчание — поведение без параметров.
+    pub encoder_experiment: EncoderExperiment,
 }
 
 impl ShellConfig {
@@ -131,6 +144,10 @@ impl ShellConfig {
             orientation: self.orientation.validate()?,
             gravity: self.gravity.validate()?,
             encoder_operating_rate: EncoderOperatingRate::from_percent(self.encoder_operating_rate_percent)?,
+            encoder_experiment: EncoderExperiment {
+                max_b_frames: EncoderMaxBFrames::from_config(self.encoder_max_b_frames)?,
+                muxer_write: self.encoder_muxer_write,
+            },
         })
     }
 }
@@ -199,6 +216,37 @@ mod tests {
         // Нечисловая строка от запуска не превращается молча в умолчание: разбор JSON её отвергает.
         assert!(serde_json::from_str::<ShellConfig>(r#"{"encoder_operating_rate_percent": "abc"}"#).is_err());
         assert!(serde_json::from_str::<ShellConfig>(r#"{"encoder_operating_rate_percent": 150.5}"#).is_err());
+    }
+
+    #[test]
+    fn the_encoder_experiment_defaults_to_the_old_behaviour_and_reads_the_launch_values() {
+        let defaults = ShellConfig::default().validate().expect("дефолты валидны");
+        assert_eq!(defaults.encoder_experiment, EncoderExperiment::default());
+        assert_eq!(defaults.encoder_experiment.max_b_frames, EncoderMaxBFrames::NotSet);
+        assert_eq!(defaults.encoder_experiment.muxer_write, EncoderMuxerWrite::Inline);
+
+        let requested: ShellConfig =
+            serde_json::from_str(r#"{"encoder_max_b_frames": 0, "encoder_muxer_write": "decoupled"}"#)
+                .expect("значения запуска читаются");
+        let validated = requested.validate().expect("допустимо");
+        assert_eq!(validated.encoder_experiment.max_b_frames.requested_limit(), Some(0));
+        assert_eq!(validated.encoder_experiment.muxer_write, EncoderMuxerWrite::Decoupled);
+        // Соседние настройки не задеты.
+        assert_eq!(validated.encoder_operating_rate, EncoderOperatingRate::MatchesFrameRate);
+    }
+
+    #[test]
+    fn a_bad_encoder_experiment_refuses_the_whole_config_naming_the_field() {
+        let too_many = ShellConfig {
+            encoder_max_b_frames: Some(5),
+            ..ShellConfig::default()
+        };
+        let error = too_many.validate().expect_err("5 B-кадров вне предела");
+        assert!(error.to_string().contains("encoder_max_b_frames"), "{error}");
+        // Неизвестный режим и нечисловое значение не превращаются молча в умолчание: разбор JSON их отвергает.
+        assert!(serde_json::from_str::<ShellConfig>(r#"{"encoder_muxer_write": "threaded"}"#).is_err());
+        assert!(serde_json::from_str::<ShellConfig>(r#"{"encoder_max_b_frames": "abc"}"#).is_err());
+        assert!(serde_json::from_str::<ShellConfig>(r#"{"encoder_max_b_frames": -1}"#).is_err());
     }
 
     #[test]

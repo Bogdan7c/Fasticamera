@@ -122,6 +122,13 @@ import org.json.JSONObject
  * `100..=400`. Число уходит в JSON числом, а нечисловая строка — как есть: Rust отвергает её при initialize громко, а
  * не берёт молча умолчание. Без параметра поля нет, и Rust берёт 100 (рабочая частота равна частоте файла).
  *
+ * `encoderMaxBFrames` — максимум B-кадров между опорными (intent-параметр `encoder_max_b_frames`, поле
+ * `shell.encoder_max_b_frames`): `KEY_MAX_B_FRAMES`, `0` — явный запрет. Без параметра ключ в формат кодера не
+ * кладётся. Число уходит числом, нечисловая строка — как есть (Rust отвергает её при initialize).
+ *
+ * `encoderMuxerWrite` — как писать сжатые пакеты в `MediaMuxer` (intent-параметр `encoder_muxer_write`, поле
+ * `shell.encoder_muxer_write`): `inline` (умолчание) или `decoupled`. Строка как есть, значение проверяет Rust.
+ *
  * `untrustedOpticalAxisCameras` — ID камер, чьей оптической оси из калибровки HAL верить нельзя (профиль
  * телефона из `fasticamera.zoom.untrustedOpticalAxisCameras`, поле `camera.engine.zoom.untrusted_optical_axis_cameras`).
  * Пустой список в JSON не попадает: Rust берёт пустое умолчание. ID проверяет Rust.
@@ -162,6 +169,8 @@ data class NativeConfig(
     val videoPathAb: String? = null,
     val lateLatch: String? = null,
     val encoderOperatingRatePercent: String? = null,
+    val encoderMaxBFrames: String? = null,
+    val encoderMuxerWrite: String? = null,
     val dngMode: String? = null,
     val denoiseMode: String? = null,
 ) {
@@ -270,10 +279,14 @@ data class NativeConfig(
         if (render.length() > 0) {
             json.put("render", render)
         }
-        // Рабочая частота видеокодера: число — числом, нечисловая строка — как есть (её отвергнет Rust). Секция `shell`
-        // в Kotlin больше ничем не заполняется, остальные её поля Rust берёт по умолчанию.
-        encoderOperatingRatePercent?.let { value ->
-            json.put("shell", JSONObject().put("encoder_operating_rate_percent", numberOrRaw(value)))
+        // Переключатели видеокодера (все в одной секции `shell`, чтобы одно не затёрло другое): числа — числами,
+        // нечисловая строка — как есть (её отвергнет Rust). Остальные поля секции Rust берёт по умолчанию.
+        val shell = JSONObject()
+        encoderOperatingRatePercent?.let { value -> shell.put("encoder_operating_rate_percent", numberOrRaw(value)) }
+        encoderMaxBFrames?.let { value -> shell.put("encoder_max_b_frames", numberOrRaw(value)) }
+        encoderMuxerWrite?.let { value -> shell.put("encoder_muxer_write", value.trim()) }
+        if (shell.length() > 0) {
+            json.put("shell", shell)
         }
         // Токены поверхности и «меньше движения» живут в одной секции `camera_screen`: собираем её целиком, чтобы одно
         // не затёрло другое.
@@ -352,6 +365,12 @@ data class NativeConfig(
 
         /** Intent-параметр рабочей частоты видеокодера, % от частоты файла (строка с целым `100..=400`, проверяет Rust). */
         const val EXTRA_ENCODER_OPERATING_RATE_PERCENT = "encoder_operating_rate_percent"
+
+        /** Intent-параметр максимума B-кадров кодера (строка с целым, проверяет Rust; без параметра ключ не кладётся). */
+        const val EXTRA_ENCODER_MAX_B_FRAMES = "encoder_max_b_frames"
+
+        /** Intent-параметр режима записи пакетов в муксер (`inline` | `decoupled`, проверяет Rust). */
+        const val EXTRA_ENCODER_MUXER_WRITE = "encoder_muxer_write"
 
         /** Intent-параметр со списком работ `gpu-saturation-bench` через запятую (имена каталога). */
         const val EXTRA_SATURATION_WORKLOADS = "saturation_workloads"
@@ -481,6 +500,8 @@ data class NativeConfig(
             videoPathAb = intent.getStringExtra(EXTRA_VIDEO_PATH_AB),
             lateLatch = intent.getStringExtra(EXTRA_LATE_LATCH),
             encoderOperatingRatePercent = intent.getStringExtra(EXTRA_ENCODER_OPERATING_RATE_PERCENT),
+            encoderMaxBFrames = intent.getStringExtra(EXTRA_ENCODER_MAX_B_FRAMES),
+            encoderMuxerWrite = intent.getStringExtra(EXTRA_ENCODER_MUXER_WRITE),
             dngMode = intent.getStringExtra(EXTRA_DNG_MODE),
             denoiseMode = intent.getStringExtra(EXTRA_DENOISE_MODE),
         )

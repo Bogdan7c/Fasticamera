@@ -24,6 +24,7 @@ use shell_contract::text_input::{TextInputService, TextRequest};
 use shell_contract::thermal::{HeadroomForecast, ThermalHeadroom, ThermalSource, ThermalSourceError, ThermalStatus};
 use shell_contract::vsync::{VsyncSlot, VsyncSource, VsyncSourceError, VsyncSubscription};
 
+use crate::encoder_experiment::EncoderExperiment;
 use crate::encoder_operating_rate::EncoderOperatingRate;
 
 use super::choreographer_thread::start_choreographer_thread;
@@ -74,6 +75,11 @@ impl AndroidShellServices {
     /// действовало на кодере; сами кодеры берут её из того же конфига при открытии сессии).
     pub fn encoder_operating_rate(&self) -> EncoderOperatingRate {
         self.runtime.config().encoder_operating_rate
+    }
+
+    /// Переключатели кодера (B-кадры, способ записи пакетов в муксер) по конфигу запуска — для отчётов сценариев.
+    pub fn encoder_experiment(&self) -> EncoderExperiment {
+        self.runtime.config().encoder_experiment
     }
 
     /// Состояние подписки теплового монитора.

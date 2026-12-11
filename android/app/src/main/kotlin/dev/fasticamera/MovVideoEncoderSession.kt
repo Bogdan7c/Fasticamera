@@ -396,6 +396,7 @@ class MovVideoEncoderSession private constructor(
             audioSampleRate: Int,
             audioChannels: Int,
             audioBitrateBps: Int,
+            maxBFrames: Int,
             operatingRateFps: Int,
         ): MovVideoEncoderSession {
             val resolveLocal: (String) -> File = { rawPath ->
@@ -438,6 +439,8 @@ class MovVideoEncoderSession private constructor(
                     setInteger(MediaFormat.KEY_PRIORITY, 0)
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, iFrameIntervalS)
                     VideoHdrMetadata.applyVideoColorFormat(this, useHevc, colorModeCode, hdrPeakNits)
+                    // Путь `.mov` уже развязан очередью и потоком Rust: из переключателей замера ему нужны только B-кадры.
+                    EncoderExperiment(maxBFrames = maxBFrames).applyTo(this)
                 }
                 codec.configure(vFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 val inSurface = codec.createInputSurface()

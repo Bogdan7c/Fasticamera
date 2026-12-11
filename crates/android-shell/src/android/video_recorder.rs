@@ -91,13 +91,17 @@ impl VideoRecorderService for AndroidVideoRecorderService {
 
     fn open(&self, spec: &VideoRecorderSpec) -> Result<Box<dyn VideoRecorderSession>, VideoRecorderFailure> {
         let encoder_operating_rate = self.runtime.config().encoder_operating_rate;
-        let req = prepare_video_recorder_request(spec, encoder_operating_rate)?;
+        let encoder_experiment = self.runtime.config().encoder_experiment;
+        let req =
+            prepare_video_recorder_request(spec, encoder_operating_rate)?.with_encoder_experiment(encoder_experiment);
         // Журнал подключения кодера: какие две частоты ему назначены (по ним владелец сверяет прогон A/B на телефоне).
         tracing::info!(
             target: "fasticamera::video_recorder",
             fps = req.fps,
             operating_rate_fps = req.operating_rate_fps,
             operating_rate = %encoder_operating_rate,
+            max_b_frames = ?encoder_experiment.max_b_frames.requested_limit(),
+            muxer_write = encoder_experiment.muxer_write.label(),
             "кодер видео: открытие сессии"
         );
         if matches!(
@@ -119,7 +123,7 @@ impl VideoRecorderService for AndroidVideoRecorderService {
                 .call_method(
                     &recorder,
                     jni_str!("open"),
-                    jni_sig!("(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZIIIIIILjava/lang/String;ZIIIIIIII)Ldev/fasticamera/ProductVideoSession;"),
+                    jni_sig!("(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZIIIIIILjava/lang/String;ZIIIIIIIIII)Ldev/fasticamera/ProductVideoSession;"),
                     &[
                         JValue::Int(req.target_mode),
                         JValue::Object(&display_name),
@@ -143,6 +147,8 @@ impl VideoRecorderService for AndroidVideoRecorderService {
                         JValue::Int(req.audio_channels),
                         JValue::Int(req.audio_bitrate_bps),
                         JValue::Int(req.initial_mute_ms),
+                        JValue::Int(req.max_b_frames),
+                        JValue::Int(req.muxer_write_code),
                         // Последний параметр `operatingRateFps`: рабочая частота кодера, уже посчитанная в Rust.
                         JValue::Int(req.operating_rate_fps),
                     ],

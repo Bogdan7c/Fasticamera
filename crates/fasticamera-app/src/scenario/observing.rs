@@ -11,6 +11,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use android_shell::encoder_experiment::EncoderExperiment;
 use android_shell::encoder_operating_rate::EncoderOperatingRate;
 use serde::Serialize;
 use shell_contract::audio_capture::AudioCaptureService;
@@ -66,6 +67,12 @@ pub trait PlatformFacts: Send + Sync {
     /// `--encoder-operating-rate-percent`). Умолчание — «равна частоте файла»: стенды без оболочки запас не знают.
     fn encoder_operating_rate(&self) -> EncoderOperatingRate {
         EncoderOperatingRate::MatchesFrameRate
+    }
+
+    /// Какие переключатели кодера назначены (параметры запуска `--encoder-max-b-frames` и `--encoder-muxer-write`).
+    /// Умолчание — поведение без параметров: стенды без оболочки переключателей не знают.
+    fn encoder_experiment(&self) -> EncoderExperiment {
+        EncoderExperiment::default()
     }
 }
 

@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use android_shell::encoder_experiment::EncoderExperiment;
 use android_shell::encoder_operating_rate::EncoderOperatingRate;
 use render_loop::config::LateLatchMode;
 use render_loop::path_timing::{DurationStats, EncoderSurfaceFacts, VideoPathTiming};
@@ -111,6 +112,7 @@ pub fn input_for(plan: VideoBudgetPlan, measurement: RecordingMeasurement) -> Re
         still_uris: Vec::new(),
         input_refusals: 0,
         encoder_operating_rate: EncoderOperatingRate::MatchesFrameRate,
+        encoder_experiment: EncoderExperiment::default(),
         early_error: None,
     }
 }

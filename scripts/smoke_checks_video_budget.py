@@ -334,6 +334,8 @@ def build_row(result: dict) -> dict:
                 "suppression_confirmed": applied.get("suppression_confirmed"),
                 "late_latch": applied.get("late_latch"),
                 "encoder_operating_rate_percent": applied.get("encoder_operating_rate_percent"),
+                "encoder_max_b_frames": applied.get("encoder_max_b_frames"),
+                "encoder_muxer_write": applied.get("encoder_muxer_write"),
                 "switches": timing.get("switches"),
             }
         ),

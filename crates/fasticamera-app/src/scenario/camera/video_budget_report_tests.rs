@@ -1,6 +1,7 @@
 //! Тесты отчёта `video-budget`: числа из известных входов, потери только за запись, бюджет по сумме p95,
 //! худший случай по размеру против предела передачи результата частями.
 
+use android_shell::encoder_experiment::EncoderMaxBFrames;
 use render_loop::path_timing::DurationStats;
 use render_loop::viewfinder::{GpuWorkSuppression, SuppressibleGpuWork};
 
@@ -174,6 +175,29 @@ fn the_encoder_operating_rate_of_the_launch_is_reported_as_a_percent_of_the_file
     // Без параметра запуска пишется сотня: прогон A/B сверяют по числу, а не по его отсутствию.
     let default = report_of(clean_measurement());
     assert_eq!(default["applied"]["encoder_operating_rate_percent"], 100);
+}
+
+#[test]
+fn the_encoder_experiment_of_the_launch_is_reported_with_zero_b_frames_kept_apart_from_not_set() {
+    let mut requested_input = input_for(VideoBudgetPlan::default(), clean_measurement());
+    requested_input.encoder_experiment = EncoderExperiment {
+        max_b_frames: EncoderMaxBFrames::from_config(Some(0)).expect("ноль допустим"),
+        muxer_write: EncoderMuxerWrite::Decoupled,
+    };
+    let requested = serde_json::to_value(build_report(requested_input)).expect("json");
+    assert_eq!(
+        requested["applied"]["encoder_max_b_frames"], 0,
+        "ноль — явный запрет, поле есть"
+    );
+    assert_eq!(requested["applied"]["encoder_muxer_write"], "decoupled");
+
+    // Без параметров запуска: B-кадры не заказаны (поля нет), запись пишется как всегда и это названо.
+    let default = report_of(clean_measurement());
+    assert!(
+        default["applied"].get("encoder_max_b_frames").is_none(),
+        "не задано — поля нет"
+    );
+    assert_eq!(default["applied"]["encoder_muxer_write"], "inline");
 }
 
 #[test]

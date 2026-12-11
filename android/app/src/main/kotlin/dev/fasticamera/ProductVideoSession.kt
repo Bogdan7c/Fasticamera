@@ -11,6 +11,7 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.util.Log
 import android.view.Surface
 import org.json.JSONArray
 import org.json.JSONObject
@@ -46,6 +47,7 @@ class ProductVideoSession internal constructor(
     private val audioChannels: Int,
     private val initialMuteMs: Int,
     private val muxer: MediaMuxer,
+    private val encoderExperiment: EncoderExperiment = EncoderExperiment(),
 ) {
     private val audioEnabled = audioCodec != null
     private val stopRequested = AtomicBoolean(false)
@@ -78,6 +80,36 @@ class ProductVideoSession internal constructor(
     private var audioLastPtsUs: Long? = null
     private var audioTimestampsAvailable = 0L
     private var audioTimestampsUnavailable = 0L
+
+    /** Замер слива видеокодера (итог — одна строка журнала при остановке записи, см. [logEncoderDrainTiming]). */
+    private val drainTiming = EncoderDrainTiming()
+
+    /** Описание пакета для записи потоком развязки: им пользуется только поток записи, поэтому общий объект безопасен. */
+    private val decoupledWriteInfo = MediaCodec.BufferInfo()
+
+    /**
+     * Писатель пакетов в муксер на отдельном потоке (`--encoder-muxer-write decoupled`); в режиме `inline` его нет, и
+     * поток слива пишет сам. Создаётся ДО потока слива: тот использует его с первого пакета.
+     */
+    private val decoupledWriter: DecoupledPacketWriter? =
+        if (encoderExperiment.muxerWriteMode == MuxerWriteMode.DECOUPLED) {
+            DecoupledPacketWriter(
+                sink = { presentationTimeUs, flags, bytes, size ->
+                    decoupledWriteInfo.set(0, size, presentationTimeUs, flags)
+                    handleEncodedSample(isVideo = true, buf = ByteBuffer.wrap(bytes, 0, size), info = decoupledWriteInfo)
+                },
+                // Ошибка записи идёт тем же путём, что при записи на потоке слива: сбой сессии и запрос остановки.
+                onFailure = { error ->
+                    if (!aborted.get()) {
+                        recordFailure(classifyError(error), error)
+                        stopRequested.set(true)
+                    }
+                },
+                onThreadStart = { Process.setThreadPriority(Process.THREAD_PRIORITY_VIDEO) },
+            )
+        } else {
+            null
+        }
 
     private val videoThread = Thread(::runVideoDrain, "fasticamera-video-drain").apply { start() }
     private val audioInThread = if (audioRecord != null && audioCodec != null) {
@@ -154,6 +186,8 @@ class ProductVideoSession internal constructor(
         joinWithin(audioOutThread, deadlineMs)
         joinWithin(videoThread, deadlineMs)
         releaseResources(stopMuxer = true)
+        // Журнал замера слива пишем ДО проверки сбоя: именно на сбойной или потерявшей кадры записи он нужен.
+        logEncoderDrainTiming()
 
         val failure = runtimeFailure.get()
         if (failure != null) {
@@ -174,8 +208,15 @@ class ProductVideoSession internal constructor(
         joinWithin(audioInThread, deadlineMs)
         joinWithin(audioOutThread, deadlineMs)
         joinWithin(videoThread, deadlineMs)
+        decoupledWriter?.abort()
         releaseResources(stopMuxer = false)
         cleanupFailedDraft()
+    }
+
+    /** Одна строка `ключ=значение` с замером слива видеокодера (читать: `adb logcat -d -s FastiEncoderDrain`). */
+    private fun logEncoderDrainTiming() {
+        val line = synchronized(muxerLock) { drainTiming.toLogLine(encoderExperiment.muxerWriteMode.label) }
+        Log.i(LOG_TAG, line)
     }
 
     private fun publishDraftAndMeasureSize(): Long {
@@ -221,6 +262,8 @@ class ProductVideoSession internal constructor(
     private fun runVideoDrain() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_VIDEO)
         val info = MediaCodec.BufferInfo()
+        // Когда поток начал ждать следующий пакет: копится через пустые таймауты и смену формата до самого пакета.
+        var waitStartNs = System.nanoTime()
         try {
             while (!aborted.get()) {
                 val idx = videoCodec.dequeueOutputBuffer(info, DEQUEUE_TIMEOUT_US)
@@ -235,16 +278,34 @@ class ProductVideoSession internal constructor(
                     if (stopRequested.get() && reachedVideoEos) break
                     continue
                 }
+                val dequeuedAtNs = System.nanoTime()
                 val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
                 val isEos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
-                if (!isConfig && info.size > 0) {
+                // Замеряем только настоящие видеопакеты: конфигурация и конец потока слив не нагружают.
+                val isSample = !isConfig && info.size > 0
+                if (isSample) {
+                    drainTiming.recordPacketDequeued(
+                        waitStartNs,
+                        dequeuedAtNs,
+                        info.presentationTimeUs,
+                        SystemClock.elapsedRealtimeNanos() / NANOS_PER_MICRO,
+                    )
                     val buf = videoCodec.getOutputBuffer(idx)
                     if (buf != null) {
-                        handleEncodedSample(isVideo = true, buf = buf, info = info)
+                        deliverVideoSample(buf, info)
                     }
                 }
+                val releaseStartNs = System.nanoTime()
                 videoCodec.releaseOutputBuffer(idx, false)
+                val releasedAtNs = System.nanoTime()
+                if (isSample) {
+                    drainTiming.recordPacketReleased(releasedAtNs - releaseStartNs, releasedAtNs - dequeuedAtNs)
+                }
+                waitStartNs = releasedAtNs
                 if (isEos) {
+                    // Конец потока: дописываем очередь развязанной записи ДО отметки «EOS достигнут», иначе
+                    // `finish()` закроет муксер раньше последних пакетов.
+                    decoupledWriter?.finishAndAwait()
                     reachedVideoEos = true
                     break
                 }
@@ -254,7 +315,26 @@ class ProductVideoSession internal constructor(
                 recordFailure(classifyError(error), error)
                 stopRequested.set(true)
             }
+        } finally {
+            // Выход без нормального конца потока (отмена, сбой): очередь выбрасываем, поток записи останавливаем.
+            if (!reachedVideoEos) decoupledWriter?.abort()
         }
+    }
+
+    /**
+     * Отдаёт видеопакет на запись: на потоке слива сразу в муксер (`inline`) или копией в очередь писателя
+     * (`decoupled`; время ожидания места в полной очереди идёт в замер).
+     */
+    private fun deliverVideoSample(buf: ByteBuffer, info: MediaCodec.BufferInfo) {
+        val writer = decoupledWriter
+        if (writer == null) {
+            handleEncodedSample(isVideo = true, buf = buf, info = info)
+            return
+        }
+        buf.position(info.offset)
+        buf.limit(info.offset + info.size)
+        val waitedNs = writer.submit(buf, info.size, info.presentationTimeUs, info.flags)
+        if (waitedNs > 0L) drainTiming.recordHandoffWait(waitedNs)
     }
 
     private fun runAudioCapture() {
@@ -365,11 +445,15 @@ class ProductVideoSession internal constructor(
     private fun handleEncodedSample(isVideo: Boolean, buf: ByteBuffer, info: MediaCodec.BufferInfo) {
         buf.position(info.offset)
         buf.limit(info.offset + info.size)
+        val lockRequestedAtNs = System.nanoTime()
         synchronized(muxerLock) {
+            // Ожидание общего замка со звуком (или с потоком записи): видно, мешает ли звук видео.
+            muxerTimingOf(isVideo).recordLockWait((System.nanoTime() - lockRequestedAtNs) / NANOS_PER_MICRO)
             if (isVideo && originBoottimeUs == null) {
                 originBoottimeUs = info.presentationTimeUs
             }
             if (!muxerStarted || originBoottimeUs == null) {
+                if (isVideo) drainTiming.recordBufferedBeforeMuxerStart()
                 val copy = ByteArray(info.size)
                 buf.get(copy)
                 pendingSamples.add(ProductBufferedSample(isVideo, info.presentationTimeUs, info.flags, copy))
@@ -384,14 +468,21 @@ class ProductVideoSession internal constructor(
         if (muxerStarted) return
         val ready = videoTrackIndex >= 0 && (!audioEnabled || audioTrackIndex >= 0) && originBoottimeUs != null
         if (!ready) return
+        // Запуск муксера со сбросом накопленных пакетов: может выполнять и поток звука, и он держит замок всё это время.
+        val startedAtNs = System.nanoTime()
         muxer.start()
         muxerStarted = true
+        val flushedPackets = pendingSamples.size
         for (sample in pendingSamples) {
             val wrapped = ByteBuffer.wrap(sample.bytes)
             writeSampleLocked(sample.isVideo, sample.rawPtsUs, sample.flags, wrapped, sample.bytes.size)
         }
         pendingSamples.clear()
+        drainTiming.recordMuxerStartFlush(flushedPackets, System.nanoTime() - startedAtNs)
     }
+
+    /** Замеры доступа к муксеру той стороны, чей пакет записывается (под `muxerLock`). */
+    private fun muxerTimingOf(isVideo: Boolean): MuxerAccessTiming = if (isVideo) drainTiming.video else drainTiming.audio
 
     private fun writeSampleLocked(
         isVideo: Boolean,
@@ -420,7 +511,9 @@ class ProductVideoSession internal constructor(
             set(0, size, relativePtsUs, flags)
         }
         val track = if (isVideo) videoTrackIndex else audioTrackIndex
+        val writeStartNs = System.nanoTime()
         muxer.writeSampleData(track, data, outInfo)
+        muxerTimingOf(isVideo).recordWrite((System.nanoTime() - writeStartNs) / NANOS_PER_MICRO)
         totalBytesWritten.addAndGet(size.toLong())
         if (isVideo) {
             encodedVideoFrames += 1
@@ -517,6 +610,9 @@ class ProductVideoSession internal constructor(
     }
 
     private companion object {
+        /** Тег журнала: одну итоговую строку замера слива вытаскивают `adb logcat -d -s FastiEncoderDrain`. */
+        private const val LOG_TAG = "FastiEncoderDrain"
+        private const val NANOS_PER_MICRO = 1_000L
         private const val DEQUEUE_TIMEOUT_US = 10_000L
         private const val AAC_ENCODER_PRIMING_SAMPLES = 1600L
     }

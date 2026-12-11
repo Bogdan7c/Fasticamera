@@ -191,6 +191,77 @@ class VideoBudgetScriptTests(unittest.TestCase):
                 self.run_script("--encoder-operating-rate-percent", str(outside), "video-budget")
             )
 
+    # ---- B-кадры и способ записи в муксер ----
+
+    def test_the_encoder_switches_reach_the_phone_and_zero_b_frames_is_not_dropped(self) -> None:
+        for b_frames in ("0", "1", "4"):
+            with self.subTest(b_frames):
+                self.adb_log.write_text("", encoding="utf-8")
+
+                self.run_script("--encoder-max-b-frames", b_frames, "video-budget")
+
+                # Ноль — явный запрет B-кадров, он обязан дойти до телефона (а не пропасть как «пустое»).
+                self.assertIn(f"-e encoder_max_b_frames {b_frames}", self.start_call())
+        for mode in ("inline", "decoupled"):
+            with self.subTest(mode):
+                self.adb_log.write_text("", encoding="utf-8")
+
+                self.run_script("--encoder-muxer-write", mode, "video-budget")
+
+                self.assertIn(f"-e encoder_muxer_write {mode}", self.start_call())
+
+    def test_the_encoder_switches_are_not_sent_unless_asked(self) -> None:
+        self.run_script("--encoder-operating-rate-percent", "150", "video-budget")
+
+        start = self.start_call()
+        self.assertNotIn("encoder_max_b_frames", start)
+        self.assertNotIn("encoder_muxer_write", start)
+
+    def test_the_three_encoder_switches_travel_together(self) -> None:
+        self.run_script(
+            "--encoder-operating-rate-percent", "200",
+            "--encoder-max-b-frames", "0",
+            "--encoder-muxer-write", "decoupled",
+            "video-budget",
+        )
+
+        start = self.start_call()
+        self.assertIn("-e encoder_operating_rate_percent 200", start)
+        self.assertIn("-e encoder_max_b_frames 0", start)
+        self.assertIn("-e encoder_muxer_write decoupled", start)
+
+    def test_bad_encoder_switch_values_are_refused_before_the_phone(self) -> None:
+        cases = {
+            "B-кадров больше предела": ("--encoder-max-b-frames", "5", "video-budget"),
+            "B-кадров отрицательно": ("--encoder-max-b-frames", "-1", "video-budget"),
+            "B-кадров не число": ("--encoder-max-b-frames", "abc", "video-budget"),
+            "B-кадров пробел": ("--encoder-max-b-frames", " ", "video-budget"),
+            "B-кадров дробное": ("--encoder-max-b-frames", "1.5", "video-budget"),
+            "режим не из набора": ("--encoder-muxer-write", "threaded", "video-budget"),
+            "режим с большой буквы": ("--encoder-muxer-write", "Inline", "video-budget"),
+            "B-кадры для не видео": ("--encoder-max-b-frames", "0", "hello"),
+            "режим записи для не видео": ("--encoder-muxer-write", "decoupled", "hello"),
+        }
+        for label, arguments in cases.items():
+            with self.subTest(label):
+                self.adb_log.write_text("", encoding="utf-8")
+                completed = self.run_script(*arguments)
+                self.assert_refused_before_the_phone(completed)
+                self.assertIn("--encoder-", completed.stderr)
+
+    def test_the_script_b_frame_limit_is_the_same_as_the_rust_limit(self) -> None:
+        rust = (SCRIPTS_DIR.parent / "crates/android-shell/src/encoder_experiment.rs").read_text(encoding="utf-8")
+        limit = re.search(r"pub const MAX_B_FRAMES_LIMIT: u32 = (\d+);", rust)
+        self.assertIsNotNone(limit)
+        highest = int(limit.group(1))
+        self.adb_log.write_text("", encoding="utf-8")
+        self.run_script("--encoder-max-b-frames", str(highest), "video-budget")
+        self.assertIn(f"-e encoder_max_b_frames {highest}", self.start_call())
+        self.adb_log.write_text("", encoding="utf-8")
+        self.assert_refused_before_the_phone(
+            self.run_script("--encoder-max-b-frames", str(highest + 1), "video-budget")
+        )
+
     def test_the_help_header_describes_every_new_flag(self) -> None:
         completed = subprocess.run(
             ["bash", str(SCRIPTS_DIR / "device-smoke.sh"), "--help"], capture_output=True, text=True, timeout=30
@@ -201,6 +272,9 @@ class VideoBudgetScriptTests(unittest.TestCase):
             "--video-path-ab",
             "--late-latch",
             "--encoder-operating-rate-percent",
+            "--encoder-max-b-frames",
+            "--encoder-muxer-write",
+            "FastiEncoderDrain",
             "VIDEO_BUDGET_ROW",
         ):
             self.assertIn(flag, completed.stderr, flag)

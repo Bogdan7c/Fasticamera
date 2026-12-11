@@ -235,3 +235,53 @@ fn an_encoder_operating_rate_outside_the_range_or_not_a_number_rejects_the_whole
         "{message}"
     );
 }
+
+#[test]
+fn the_encoder_switches_from_kotlin_reach_the_validated_shell_config_next_to_each_other() {
+    // Все три параметра кодера лежат в одной секции `shell`: одно не затирает другое.
+    let config = RuntimeConfig::from_json(&with_shell(
+        r#"{"encoder_operating_rate_percent":200,"encoder_max_b_frames":0,"encoder_muxer_write":"decoupled"}"#,
+    ))
+    .expect("конфиг");
+    let shell = config.validated_shell();
+    assert_eq!(shell.encoder_operating_rate.percent(), 200);
+    assert_eq!(
+        shell.encoder_experiment.max_b_frames.requested_limit(),
+        Some(0),
+        "ноль B-кадров — явный запрет"
+    );
+    assert_eq!(
+        shell.encoder_experiment.muxer_write,
+        android_shell::encoder_experiment::EncoderMuxerWrite::Decoupled
+    );
+
+    let defaults = RuntimeConfig::from_json(r#"{"build_type":"debug","log_filter":"info"}"#).expect("конфиг");
+    assert_eq!(
+        defaults.validated_shell().encoder_experiment,
+        android_shell::encoder_experiment::EncoderExperiment::default(),
+        "без параметров запуска кодер настраивается как всегда"
+    );
+}
+
+#[test]
+fn a_bad_encoder_switch_rejects_the_whole_config_naming_the_field() {
+    for (label, shell) in [
+        ("B-кадров больше предела", r#"{"encoder_max_b_frames":5}"#),
+        ("отрицательное число B-кадров", r#"{"encoder_max_b_frames":-1}"#),
+        ("строка вместо числа", r#"{"encoder_max_b_frames":"abc"}"#),
+        ("неизвестный режим записи", r#"{"encoder_muxer_write":"threaded"}"#),
+        ("режим записи числом", r#"{"encoder_muxer_write":1}"#),
+    ] {
+        let error = RuntimeConfig::from_json(&with_shell(shell)).expect_err(label);
+        assert!(
+            matches!(error, ConfigError::Shell(_) | ConfigError::Malformed(_)),
+            "{label}: {error}"
+        );
+    }
+    let error =
+        RuntimeConfig::from_json(&with_shell(r#"{"encoder_max_b_frames":9}"#)).expect_err("9 B-кадров вне предела");
+    assert!(
+        error.to_string().contains("encoder_max_b_frames") && error.to_string().contains('9'),
+        "{error}"
+    );
+}

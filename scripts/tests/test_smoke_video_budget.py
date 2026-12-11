@@ -537,6 +537,22 @@ class RowTests(unittest.TestCase):
         self.assertEqual(budget.build_row(raised)["applied"]["encoder_operating_rate_percent"], 150)
         self.assertEqual(budget.build_row(default)["applied"]["encoder_operating_rate_percent"], 100)
 
+    def test_the_row_shows_the_encoder_switches_and_keeps_zero_b_frames_apart_from_not_set(self) -> None:
+        requested = self.analysed(budget_result(), even_stamps(60, 3))
+        requested["report"]["applied"]["encoder_max_b_frames"] = 0
+        requested["report"]["applied"]["encoder_muxer_write"] = "decoupled"
+        default = self.analysed(budget_result(), even_stamps(60, 3))
+        default["report"]["applied"]["encoder_muxer_write"] = "inline"
+
+        applied_requested = budget.build_row(requested)["applied"]
+        applied_default = budget.build_row(default)["applied"]
+
+        # Ноль — явный запрет и в строке остаётся; «не задано» — поля нет.
+        self.assertEqual(applied_requested["encoder_max_b_frames"], 0)
+        self.assertEqual(applied_requested["encoder_muxer_write"], "decoupled")
+        self.assertNotIn("encoder_max_b_frames", applied_default)
+        self.assertEqual(applied_default["encoder_muxer_write"], "inline")
+
     def test_the_formatted_line_is_one_line_with_the_prefix_and_parsable_json(self) -> None:
         result = self.analysed(budget_result(), even_stamps(60, 2))
 

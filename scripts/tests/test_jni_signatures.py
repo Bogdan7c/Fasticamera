@@ -169,6 +169,75 @@ class OpenEntryPointsMatchKotlinTests(unittest.TestCase):
                 self.assertRegex(rust_source, r"JValue::Int\(req\.operating_rate_fps\),\s*\],")
 
 
+def kotlin_parameter_names(source: str, method: str) -> list[str]:
+    """Имена параметров Kotlin-метода по порядку (``fun open(a: Int, b: String)`` → ``["a", "b"]``)."""
+    match = re.search(r"\bfun " + re.escape(method) + r"\(", source)
+    if match is None:
+        raise AssertionError(f"в Kotlin нет метода {method!r}")
+    depth, index = 1, match.end()
+    while depth:
+        depth += {"(": 1, ")": -1}.get(source[index], 0)
+        index += 1
+    return [parameter.split(":", 1)[0].strip() for parameter in split_top_level(source[match.end() : index - 1])]
+
+
+def camel_case(snake_name: str) -> str:
+    """``max_b_frames`` → ``maxBFrames``: так Rust-поле запроса называется в Kotlin."""
+    head, *tail = snake_name.split("_")
+    return head + "".join(part.capitalize() for part in tail)
+
+
+class EncoderParametersKeepTheirMeaningTests(unittest.TestCase):
+    """Дескриптор не отличает один ``Int`` от другого: порядок смысла сверяем по именам параметров."""
+
+    # Хвост параметров каждого вызова: поля запроса Rust по порядку (последним всегда стоит рабочая частота кодера).
+    TAILS = {
+        "open": ("max_b_frames", "muxer_write_code", "operating_rate_fps"),
+        "openMov": ("max_b_frames", "operating_rate_fps"),
+    }
+
+    def test_the_tail_of_each_open_call_is_the_same_named_fields_in_rust_and_kotlin(self) -> None:
+        for entry in ENTRY_POINTS:
+            expected = self.TAILS.get(entry.method)
+            if expected is None or entry.kotlin_file != "VideoMediaCodecBridge.kt":
+                continue
+            with self.subTest(entry.label):
+                rust_source = (RUST_DIRECTORY / entry.rust_file).read_text(encoding="utf-8")
+                kotlin_source = (KOTLIN_DIRECTORY / entry.kotlin_file).read_text(encoding="utf-8")
+
+                rust_arguments = re.findall(r"JValue::Int\(req\.(\w+)\)", rust_call_text(rust_source, entry.method))
+                kotlin_names = kotlin_parameter_names(kotlin_source, entry.method)
+
+                self.assertEqual(tuple(rust_arguments[-len(expected) :]), expected)
+                self.assertEqual(tuple(kotlin_names[-len(expected) :]), tuple(camel_case(name) for name in expected))
+
+    def test_the_wire_values_of_the_encoder_switches_are_the_same_in_rust_and_kotlin(self) -> None:
+        rust = (REPOSITORY / "crates/android-shell/src/encoder_experiment.rs").read_text(encoding="utf-8")
+        kotlin = (KOTLIN_DIRECTORY / "EncoderExperiment.kt").read_text(encoding="utf-8")
+
+        rust_not_set = re.search(r"pub const NOT_SET_WIRE_VALUE: i32 = (-?\d+);", rust)
+        kotlin_not_set = re.search(r"const val MAX_B_FRAMES_NOT_SET = (-?\d+)", kotlin)
+        self.assertIsNotNone(rust_not_set)
+        self.assertIsNotNone(kotlin_not_set)
+        self.assertEqual(rust_not_set.group(1), kotlin_not_set.group(1))
+
+        for rust_variant, kotlin_variant in (("Inline", "INLINE"), ("Decoupled", "DECOUPLED")):
+            rust_code = re.search(r"Self::" + rust_variant + r" => (\d+),", rust)
+            kotlin_code = re.search(kotlin_variant + r"\((\d+), ", kotlin)
+            self.assertIsNotNone(rust_code, rust_variant)
+            self.assertIsNotNone(kotlin_code, kotlin_variant)
+            self.assertEqual(rust_code.group(1), kotlin_code.group(1), rust_variant)
+
+
+def rust_call_text(source: str, method: str) -> str:
+    """Текст аргументов ``&[..]`` единственного вызова ``method`` (для сверки имён полей запроса)."""
+    pattern = re.compile(r'jni_str!\("' + re.escape(method) + r'"\).*?&\[(.*?)\n\s*\],', re.DOTALL)
+    matches = pattern.findall(source)
+    if len(matches) != 1:
+        raise AssertionError(f"вызов {method!r} должен быть в Rust ровно один, найдено {len(matches)}")
+    return matches[0]
+
+
 class ComparatorCatchesDriftTests(unittest.TestCase):
     """Сама сверка должна ронять разошедшийся шов, иначе её зелёный цвет ничего не значит."""
 

@@ -10,6 +10,7 @@ use shell_contract::video_recorder::{
     VideoRecorderSpec, VideoRecorderStats,
 };
 
+use crate::encoder_experiment::{EncoderExperiment, EncoderMaxBFrames, EncoderMuxerWrite};
 use crate::encoder_operating_rate::EncoderOperatingRate;
 
 /// Коды целевого места сохранения (`SafStorageBridge.TARGET_MODE_*`).
@@ -68,6 +69,10 @@ pub struct VideoRecorderJniRequest {
     /// Рабочая частота кодера, к/с (`KEY_OPERATING_RATE`): уже посчитана по `fps` и запасу запуска, Kotlin её не
     /// пересчитывает (округление — в `EncoderOperatingRate::operating_rate_for`).
     pub operating_rate_fps: i32,
+    /// `KEY_MAX_B_FRAMES` для кодера или [`EncoderMaxBFrames::NOT_SET_WIRE_VALUE`] (ключ не класть).
+    pub max_b_frames: i32,
+    /// Код способа записи пакетов в муксер ([`EncoderMuxerWrite::wire_code`]); путь `.mov` его не использует.
+    pub muxer_write_code: i32,
     pub bitrate_bps: i32,
     pub i_frame_interval_s: i32,
     pub orientation_hint_degrees: i32,
@@ -81,6 +86,19 @@ pub struct VideoRecorderJniRequest {
     pub audio_channels: i32,
     pub audio_bitrate_bps: i32,
     pub initial_mute_ms: i32,
+}
+
+impl VideoRecorderJniRequest {
+    /// Накладывает переключатели кодера из конфига запуска (B-кадры и способ записи в муксер). Остальные поля
+    /// запроса не трогает: они проверены в [`prepare_video_recorder_request`].
+    #[must_use]
+    pub fn with_encoder_experiment(self, experiment: EncoderExperiment) -> Self {
+        Self {
+            max_b_frames: experiment.max_b_frames.wire_value(),
+            muxer_write_code: experiment.muxer_write.wire_code(),
+            ..self
+        }
+    }
 }
 
 /// Проверяет [`VideoRecorderSpec`] перед переходом через JNI. `encoder_operating_rate` — запас рабочей частоты
@@ -258,6 +276,9 @@ pub fn prepare_video_recorder_request(
         height,
         fps,
         operating_rate_fps: encoder_operating_rate.operating_rate_for(fps),
+        // Переключатели замера по умолчанию не заказаны; запуск накладывает их через `with_encoder_experiment`.
+        max_b_frames: EncoderMaxBFrames::NOT_SET_WIRE_VALUE,
+        muxer_write_code: EncoderMuxerWrite::Inline.wire_code(),
         bitrate_bps,
         i_frame_interval_s,
         orientation_hint_degrees: i32::from(spec.orientation_hint_degrees),
@@ -561,5 +582,44 @@ mod tests {
             prepare_video_recorder_request(&thirty, EncoderOperatingRate::from_percent(400).expect("потолок"))
                 .expect("запас 400%");
         assert_eq!(at_thirty.operating_rate_fps, 120);
+    }
+
+    #[test]
+    fn without_launch_switches_the_request_asks_for_the_old_encoder_behaviour() {
+        let request =
+            prepare_video_recorder_request(&sample_spec(), EncoderOperatingRate::MatchesFrameRate).expect("умолчание");
+        assert_eq!(
+            request.max_b_frames,
+            EncoderMaxBFrames::NOT_SET_WIRE_VALUE,
+            "ключ B-кадров не заказан"
+        );
+        assert_eq!(request.muxer_write_code, EncoderMuxerWrite::Inline.wire_code());
+
+        let with_defaults = request.clone().with_encoder_experiment(EncoderExperiment::default());
+        assert_eq!(with_defaults, request, "умолчание переключателей запрос не меняет");
+    }
+
+    #[test]
+    fn the_launch_switches_reach_the_request_without_touching_the_other_fields() {
+        let base =
+            prepare_video_recorder_request(&sample_spec(), EncoderOperatingRate::MatchesFrameRate).expect("умолчание");
+        let experiment = EncoderExperiment {
+            max_b_frames: EncoderMaxBFrames::from_config(Some(0)).expect("ноль допустим"),
+            muxer_write: EncoderMuxerWrite::Decoupled,
+        };
+
+        let request = base.clone().with_encoder_experiment(experiment);
+
+        assert_eq!(request.max_b_frames, 0, "ноль — явный запрет, а не «не задано»");
+        assert_eq!(request.muxer_write_code, EncoderMuxerWrite::Decoupled.wire_code());
+        assert_eq!(
+            VideoRecorderJniRequest {
+                max_b_frames: base.max_b_frames,
+                muxer_write_code: base.muxer_write_code,
+                ..request
+            },
+            base,
+            "остальные поля запроса не изменились"
+        );
     }
 }

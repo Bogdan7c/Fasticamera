@@ -8,7 +8,7 @@
 #                           [--tone-base agx|aces|filmic|legacy] [--mosaic-path fused|cleaned_mosaic]
 #                           [--raw-series-plan JSON] [--video-probe-plan JSON] [--video-budget-plan JSON]
 #                           [--video-path-ab JSON] [--late-latch disabled|before_camera_poll]
-#                           [--encoder-operating-rate-percent N]
+#                           [--encoder-operating-rate-percent N] [--encoder-max-b-frames N] [--encoder-muxer-write inline|decoupled]
 #                           <сценарий>
 #
 # Сценарии (--timeout в скобках): hello, panic (debug), lifecycle, permission (60), motion, platform,
@@ -41,6 +41,14 @@
 # (целое, 100..400; по умолчанию 100 — рабочая равна частоте файла, как было всегда). Для сравнения A/B «запас по рабочей частоте» на 4K60
 # без пересборки; только сценарии видео (video, video-*). Значение вне 100..400 запуск отвергает; применённое число пишется в отчёт
 # video-budget (applied.encoder_operating_rate_percent) и в журнал открытия кодера. Пример: --encoder-operating-rate-percent 150 video-budget
+# --encoder-max-b-frames N — максимум B-кадров кодера (MediaFormat.KEY_MAX_B_FRAMES), целое 0..4. Без параметра ключ в формат не кладётся
+# (решает драйвер, как было всегда); 0 — явный запрет B-кадров. Только сценарии видео; применённое значение — в отчёте video-budget
+# (applied.encoder_max_b_frames, поля нет, если не задано) и в журнале открытия кодера.
+# --encoder-muxer-write inline|decoupled — как писать сжатые пакеты в MediaMuxer: inline (умолчание) — поток слива кодера пишет сам до возврата
+# буфера кодеру; decoupled — копия пакета в ограниченную очередь (64 пакета) и отдельный поток записи, буфер кодеру возвращается сразу.
+# Только продуктовый MP4 на системном MediaMuxer (путь .mov и Rust-муксер уже развязаны очередью); отчёт: applied.encoder_muxer_write.
+# Замер слива кодера (ожидание пакета, замок, запись, возврат буфера) пишется всегда одной строкой журнала при остановке записи:
+#   adb logcat -d -s FastiEncoderDrain   (ключ=значение; mode=inline|decoupled)
 # Видоискатель 07: viewfinder (120; ISP за минуту: к/с, GPU, AWB, задержка, скриншоты; --neutral-card —
 # ещё и «серая карта в центре вышла серой», телефон наведён на карту); viewfinder-latency (240; ABBA
 # двух профилей baseline / tuned: 6 окон × 20 с = 120 с + запуск); viewfinder-stage-budget (~6 мин на строку, по умолчанию 9 строк = 3600;
@@ -211,6 +219,8 @@ video_budget_plan=""
 video_path_ab=""
 late_latch=""
 encoder_operating_rate_percent=""
+encoder_max_b_frames=""
+encoder_muxer_write=""
 timeout_given=false
 neutral_card=false
 keep_captures=false
@@ -245,6 +255,8 @@ while [[ $# -gt 0 ]]; do
         --video-path-ab) video_path_ab="${2:-}"; shift 2 ;;
         --late-latch) late_latch="${2:-}"; shift 2 ;;
         --encoder-operating-rate-percent) encoder_operating_rate_percent="${2:-}"; shift 2 ;;
+        --encoder-max-b-frames) encoder_max_b_frames="${2:-}"; shift 2 ;;
+        --encoder-muxer-write) encoder_muxer_write="${2:-}"; shift 2 ;;
         --neutral-card) neutral_card=true; shift ;;
         --keep-captures) keep_captures=true; shift ;;
         -h|--help) usage; exit "$EXIT_OK" ;;
@@ -372,6 +384,21 @@ if [[ -n "$encoder_operating_rate_percent" ]] &&
 fi
 if [[ -n "$encoder_operating_rate_percent" && ! "$scenario" =~ ^(video|video-.*)$ ]]; then
     log_error "--encoder-operating-rate-percent имеет смысл только для сценариев видео, а не '$scenario'"
+    exit "$EXIT_USAGE"
+fi
+# Предел повторяет MAX_B_FRAMES_LIMIT из crates/android-shell/src/encoder_experiment.rs (сверяет тест
+# scripts/tests/test_smoke_device_script_video_budget.py); Rust всё равно отвергает значение вне предела, это лишь ранний отказ.
+if [[ -n "$encoder_max_b_frames" ]] &&
+    { [[ ! "$encoder_max_b_frames" =~ ^[0-9]+$ ]] || ((10#$encoder_max_b_frames > 4)); }; then
+    log_error "--encoder-max-b-frames ждёт целое от 0 до 4, а не '$encoder_max_b_frames'"
+    exit "$EXIT_USAGE"
+fi
+if [[ -n "$encoder_muxer_write" && ! "$encoder_muxer_write" =~ ^(inline|decoupled)$ ]]; then
+    log_error "--encoder-muxer-write ждёт inline или decoupled, а не '$encoder_muxer_write'"
+    exit "$EXIT_USAGE"
+fi
+if [[ ( -n "$encoder_max_b_frames" || -n "$encoder_muxer_write" ) && ! "$scenario" =~ ^(video|video-.*)$ ]]; then
+    log_error "--encoder-max-b-frames и --encoder-muxer-write имеют смысл только для сценариев видео, а не '$scenario'"
     exit "$EXIT_USAGE"
 fi
 if [[ -n "$late_latch" && ! "$scenario" =~ ^(video|video-.*|viewfinder|viewfinder-.*|screen|zoom|3a|glass|capture|standby)$ ]]; then
@@ -579,6 +606,8 @@ start_activity "$serial" "$package" -e scenario "$scenario" ${stages:+-e stages 
     ${video_path_ab:+-e video_path_ab "'$video_path_ab'"} \
     ${late_latch:+-e late_latch "$late_latch"} \
     ${encoder_operating_rate_percent:+-e encoder_operating_rate_percent "$((10#$encoder_operating_rate_percent))"} \
+    ${encoder_max_b_frames:+-e encoder_max_b_frames "$((10#$encoder_max_b_frames))"} \
+    ${encoder_muxer_write:+-e encoder_muxer_write "$encoder_muxer_write"} \
     -e white_memory none \
     -e settings_memory none ||
     exit "$EXIT_BUILD_OR_INSTALL_FAILED"

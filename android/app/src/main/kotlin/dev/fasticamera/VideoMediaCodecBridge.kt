@@ -68,6 +68,7 @@ class VideoMediaCodecBridge(
         audioSampleRate: Int,
         audioChannels: Int,
         audioBitrateBps: Int,
+        maxBFrames: Int,
         operatingRateFps: Int,
     ): MovVideoEncoderSession = MovVideoEncoderSession.open(
         context = context,
@@ -92,6 +93,7 @@ class VideoMediaCodecBridge(
         audioSampleRate = audioSampleRate,
         audioChannels = audioChannels,
         audioBitrateBps = audioBitrateBps,
+        maxBFrames = maxBFrames,
         operatingRateFps = operatingRateFps,
     )
 
@@ -118,8 +120,12 @@ class VideoMediaCodecBridge(
         audioChannels: Int,
         audioBitrateBps: Int,
         initialMuteMs: Int,
+        maxBFrames: Int,
+        muxerWriteCode: Int,
         operatingRateFps: Int,
     ): ProductVideoSession {
+        // Переключатели замера кодера (по умолчанию — поведение приложения: B-кадры не заказываются, запись inline).
+        val encoderExperiment = EncoderExperiment.fromWire(maxBFrames, muxerWriteCode)
         val availableBytes = availableSpaceBytes(targetMode, filePath, safTreeUri, safRemovableUsb)
         if (availableBytes < MIN_FREE_SPACE_BYTES) {
             throw StorageFullException("мало свободного места: ${availableBytes / (1024 * 1024)} МиБ")
@@ -153,6 +159,7 @@ class VideoMediaCodecBridge(
                 colorModeCode,
                 hdrPeakNits,
                 operatingRateFps,
+                encoderExperiment,
             )
             vCodec.configure(vFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             val inputSurface = vCodec.createInputSurface()
@@ -255,6 +262,7 @@ class VideoMediaCodecBridge(
                 audioChannels = audioChannels,
                 initialMuteMs = initialMuteMs,
                 muxer = m,
+                encoderExperiment = encoderExperiment,
             )
         } catch (error: Throwable) {
             closeSuppressingInto(error) { audioRecord?.stop(); audioRecord?.release() }
@@ -282,6 +290,7 @@ class VideoMediaCodecBridge(
         colorModeCode: Int,
         hdrPeakNits: Int,
         operatingRateFps: Int,
+        encoderExperiment: EncoderExperiment,
     ): MediaFormat {
         val mime = if (useHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
         return MediaFormat.createVideoFormat(mime, width, height).apply {
@@ -293,6 +302,8 @@ class VideoMediaCodecBridge(
             setInteger(MediaFormat.KEY_PRIORITY, 0)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, iFrameIntervalS)
             VideoHdrMetadata.applyVideoColorFormat(this, useHevc, colorModeCode, hdrPeakNits)
+            // Ключи, которые заказал запуск для замера (по умолчанию ничего не добавляется).
+            encoderExperiment.applyTo(this)
         }
     }
 

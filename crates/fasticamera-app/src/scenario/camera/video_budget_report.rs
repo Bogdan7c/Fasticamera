@@ -14,6 +14,7 @@
 //! * бюджет GPU: `gpu_per_frame_p95_upper_bound_ms` — СУММА p95 шага видео и p95 кадра экрана. Сумма перцентилей
 //!   не равна перцентилю суммы, она всегда не меньше его: это верхняя оценка, и подпись в имени поля это говорит.
 
+use android_shell::encoder_experiment::{EncoderExperiment, EncoderMuxerWrite};
 use android_shell::encoder_operating_rate::EncoderOperatingRate;
 use render_loop::config::LateLatchMode;
 use render_loop::viewfinder::SuppressibleGpuWork;
@@ -58,6 +59,13 @@ pub struct AppliedReport {
     /// Рабочая частота видеокодера (`KEY_OPERATING_RATE`) в процентах от частоты файла, `100` — равна частоте файла
     /// (параметр запуска `--encoder-operating-rate-percent`). Пишется всегда: прогон A/B без этого числа не сверить.
     pub encoder_operating_rate_percent: u32,
+    /// Заказанный максимум B-кадров кодера (`KEY_MAX_B_FRAMES`, параметр запуска `--encoder-max-b-frames`); поля нет —
+    /// ключ в формат не клали и решал драйвер. `0` в отчёте — явный запрет, не «не задано».
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub encoder_max_b_frames: Option<u32>,
+    /// Как писались пакеты в `MediaMuxer` (параметр запуска `--encoder-muxer-write`). Пишется всегда: сравнение A/B
+    /// `inline` и `decoupled` без этого поля не сверить.
+    pub encoder_muxer_write: EncoderMuxerWrite,
 }
 
 /// Сама запись: сколько шла, что делали.
@@ -201,6 +209,8 @@ pub struct ReportInput {
     pub input_refusals: u64,
     /// Рабочая частота видеокодера, назначенная при запуске (оболочка применила её при открытии сессии кодера).
     pub encoder_operating_rate: EncoderOperatingRate,
+    /// Переключатели кодера, назначенные при запуске (B-кадры, способ записи пакетов в муксер).
+    pub encoder_experiment: EncoderExperiment,
     /// Причина раннего завершения (шаг провален, рендер пропал).
     pub early_error: Option<String>,
 }
@@ -264,6 +274,7 @@ pub fn build_report(input: ReportInput) -> VideoBudgetReport {
         still_uris,
         input_refusals,
         encoder_operating_rate,
+        encoder_experiment,
         early_error,
     } = input;
     // Свободный текст ограничиваем ДО сборки: нарушения строятся из него же.
@@ -286,6 +297,8 @@ pub fn build_report(input: ReportInput) -> VideoBudgetReport {
         suppression_confirmed: m.suppression_confirmed,
         late_latch: m.late_latch,
         encoder_operating_rate_percent: encoder_operating_rate.percent(),
+        encoder_max_b_frames: encoder_experiment.max_b_frames.requested_limit(),
+        encoder_muxer_write: encoder_experiment.muxer_write,
     });
     let recording = measurement.as_ref().map(|m| RecordingReport {
         recorded_ms: m.recorded_ms,

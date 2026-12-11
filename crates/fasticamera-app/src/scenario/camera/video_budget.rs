@@ -164,6 +164,7 @@ impl VideoBudgetScenario {
             still_uris,
             input_refusals: outcome.input_refusals,
             encoder_operating_rate: context.services.facts.encoder_operating_rate(),
+            encoder_experiment: context.services.facts.encoder_experiment(),
             early_error,
         });
         let violations = report.violations.clone();
