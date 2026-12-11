@@ -16,6 +16,9 @@ use shell_contract::clock::MonotonicNanos;
 use super::super::pipelines::CameraPipelines;
 use super::super::video_path::step_ring::StepSlot;
 use super::CameraSession;
+use super::video_step_work_ledger::SubmittedStepFacts;
+use crate::backend::VideoStepWork;
+use crate::thread::{MonotonicTimer, SystemMonotonicTimer};
 
 impl CameraSession {
     /// Шаги видео на пробуждении потока: как [`Self::run_armed_video_steps`], плюс итог пробуждения в измеритель
@@ -46,10 +49,32 @@ impl CameraSession {
         now: MonotonicNanos,
     ) {
         let started = Instant::now();
+        // Начало шага для подсказки системе — часы шага, а не пробуждения: за одно пробуждение идёт несколько шагов.
+        // Часы не прочитались — берём момент пробуждения (шаг не должен остаться без отчёта из-за сбоя часов).
+        let started_at = SystemMonotonicTimer.now().unwrap_or(now);
+        let camera_frame_period = lease.passport().stream.frame_rate.frame_duration().as_duration();
         let timing = std::sync::Arc::clone(self.viewfinder.path_timing());
         timing.record_frame_wait_at_step_start(started.saturating_duration_since(lease.arrived_at()));
+        let steps_before = self.video_path.steps_submitted_total();
         self.record_and_submit_step_stages(pipelines, slot, lease, now);
-        timing.record_step_cpu(started.elapsed());
+        let cpu = started.elapsed();
+        timing.record_step_cpu(cpu);
+        // Факты шага запоминаются только для ПРИНЯТОГО сабмита: у сорванного шага меток GPU не будет.
+        if self.video_path.steps_submitted_total() > steps_before {
+            self.video_step_works.note_step_submitted(
+                slot.resource_slot,
+                SubmittedStepFacts {
+                    started_at,
+                    cpu,
+                    camera_frame_period,
+                },
+            );
+        }
+    }
+
+    /// Вычерпывает работы шагов видео, чьи метки GPU собраны (для подсказки системе; см. `VideoStepWorkLedger`).
+    pub(in crate::vulkan_backend) fn drain_video_step_works(&mut self) -> Vec<VideoStepWork> {
+        self.video_step_works.drain_completed()
     }
 
     /// Опрос видеофото с замером (только при взведённом пути: без него опрос — пустой вызов, и нули в сводке

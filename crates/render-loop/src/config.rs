@@ -23,6 +23,7 @@ mod tone;
 mod ui_overlay;
 mod unchanged_frame;
 mod video_path_ab;
+mod video_performance_hint;
 mod video_steps;
 mod viewfinder;
 mod white_balance;
@@ -49,6 +50,10 @@ pub use unchanged_frame::{
 pub use video_path_ab::{
     DisplayPresentTiming, EncoderImageCount, EncoderWritePolicy, MAX_ENCODER_IMAGE_REQUEST,
     PRODUCT_ENCODER_IMAGE_RESERVE, PreviewScalePolicy, VideoPathAbConfig, VideoPathAbConfigError,
+};
+pub use video_performance_hint::{
+    MAX_VIDEO_STEP_TARGET_FRACTION, MIN_VIDEO_STEP_TARGET_FRACTION, VideoPerformanceHint, VideoStepTargetFraction,
+    VideoStepTargetFractionOutOfRange,
 };
 pub use video_steps::{
     MAX_DISPLAY_ACQUIRE_BUDGET_MS, MAX_VIDEO_STEP_INTERVAL_WITHOUT_DISPLAY_MS, VideoStepsConfig, VideoStepsConfigError,

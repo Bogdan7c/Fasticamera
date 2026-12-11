@@ -128,6 +128,13 @@ class VideoBudgetScriptTests(unittest.TestCase):
         self.assertIn(f"-e video_path_ab '{ab}'", start)
         self.assertIn("-e late_latch before_camera_poll", start)
 
+    def test_the_performance_hint_switch_reaches_the_phone_untouched(self) -> None:
+        ab = '{"performance_hint":{"video_step":{"target_fraction":0.63}}}'
+
+        self.run_script("--video-path-ab", ab, "video-budget")
+
+        self.assertIn(f"-e video_path_ab '{ab}'", self.start_call())
+
     def test_without_the_flags_no_extras_are_sent(self) -> None:
         self.run_script("video-budget")
 
@@ -276,6 +283,8 @@ class VideoBudgetScriptTests(unittest.TestCase):
             "--encoder-muxer-write",
             "FastiEncoderDrain",
             "VIDEO_BUDGET_ROW",
+            "performance_hint",
+            "target_fraction",
         ):
             self.assertIn(flag, completed.stderr, flag)
 

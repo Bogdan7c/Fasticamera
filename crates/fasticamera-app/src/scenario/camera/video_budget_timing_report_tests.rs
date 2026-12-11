@@ -244,3 +244,34 @@ fn the_encoder_attach_timing_reaches_the_report_with_stages_and_the_start_shift(
         "нулевые стадии не пишутся: {attach}"
     );
 }
+
+#[test]
+fn the_report_carries_the_performance_hint_value_in_switches_and_a_short_state_section_only_when_it_is_on() {
+    use render_loop::config::{VideoPerformanceHint, VideoStepTargetFraction};
+    use render_loop::thread::AdpfSessionState;
+
+    let off = serde_json::to_value(TimingReport::of(&VideoPathTiming::default())).expect("json");
+    assert_eq!(off["switches"]["performance_hint"], "off");
+    assert!(
+        off.get("performance_hint").is_none(),
+        "выключенная подсказка секции не пишет: {off}"
+    );
+
+    let mut timing = VideoPathTiming::default();
+    timing.performance_hint.mode = VideoPerformanceHint::VideoStep {
+        target_fraction: VideoStepTargetFraction::new(0.63).expect("доля"),
+    };
+    timing.performance_hint.session = AdpfSessionState::Active;
+    timing.performance_hint.reports_sent = 1_795;
+    timing.performance_hint.target = Some(Duration::from_micros(10_500));
+    timing.performance_hint.last_actual = Some(Duration::from_micros(14_000));
+    let on = serde_json::to_value(TimingReport::of(&timing)).expect("json");
+    assert_eq!(
+        on["switches"]["performance_hint"],
+        json!({"video_step": {"target_fraction": 0.63}})
+    );
+    assert_eq!(on["performance_hint"]["session"], "active");
+    assert_eq!(on["performance_hint"]["reports_sent"], 1_795);
+    assert_eq!(on["performance_hint"]["target_ms"], 10.5);
+    assert_eq!(on["performance_hint"]["last_actual_ms"], 14.0);
+}

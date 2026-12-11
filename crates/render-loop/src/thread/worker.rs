@@ -121,7 +121,8 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
         let status = RenderStatus::initial(config.expected_refresh_period());
         // Задуманные линии ждут записей о показе столько же, сколько статус хранит сами записи.
         let present_target = PresentTargetTracker::new(&config.present_target, config.recent_presentations_capacity);
-        let adpf = AdpfReporter::new(config.adpf.clone(), performance_hints);
+        let adpf = AdpfReporter::new(config.adpf.clone(), performance_hints)
+            .with_video_step_hint(config.video_path_ab.performance_hint);
         // Пульт будит и ящик (поток без показа спит на нём), и часы кадров, если они поддерживают пробуждение.
         let mut wake_targets = vec![receiver.wake_target()];
         wake_targets.extend(clock.wake_target());
@@ -205,6 +206,7 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
         // Пульт будит поток по приходу кадров только при взведённом видеопути (решение принимают события выше).
         let workload = self.armed_video_workload();
         self.render_wake.note_video_workload(workload);
+        self.adpf.video_workload_changed(workload);
         let frame_rendered = if self.machine.should_present() {
             // Видео обрабатывается на каждом пробуждении внутри ожидания тика; кадр экрана идёт по тику.
             self.present_next_frame(workload) == display_wait::DisplayWait::FrameRendered

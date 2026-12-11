@@ -37,5 +37,7 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
             self.loop_timing.snapshot(),
             self.backend_path_timing,
         );
+        // Подсказка системе по шагам видео — состояние потока (не бэкенда): кладётся в тот же раздел отчёта замера.
+        self.status.video_path_timing.performance_hint = self.adpf.video_step_status();
     }
 }

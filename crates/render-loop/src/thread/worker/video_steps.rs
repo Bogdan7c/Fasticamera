@@ -34,8 +34,18 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
         };
         self.guarded(|backend| backend.run_video_steps(now));
         self.loop_timing.record_since(stage, started);
+        self.report_finished_video_steps();
         // Шаги на пробуждении установили готовый приёмник кодера (или отказ его построения): итог в журнал.
         self.collect_finished_video_probe_commands();
+    }
+
+    /// Отдаёт модулю ADPF работы шагов, чьи метки GPU собраны на этом пробуждении (вызов вне шагов не нужен: при
+    /// снятом взводе работ нет). Модуль сам решает, отчитываться ли (переключатель замера) и как.
+    fn report_finished_video_steps(&mut self) {
+        let works = self
+            .guarded(|backend| backend.drain_video_step_works())
+            .unwrap_or_default();
+        self.adpf.video_steps_finished(&works);
     }
 
     /// Не дольше какого срока спать до следующей проверки видеопути. `None` — видеопуть не взведён: будить его

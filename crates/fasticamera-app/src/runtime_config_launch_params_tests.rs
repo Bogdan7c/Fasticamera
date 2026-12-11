@@ -144,6 +144,39 @@ fn the_screen_present_switch_from_the_script_header_is_read_by_name_and_defaults
 }
 
 #[test]
+fn the_performance_hint_switch_from_the_script_header_is_read_and_out_of_range_fractions_reject_the_launch() {
+    use render_loop::config::{VideoPerformanceHint, VideoStepTargetFraction};
+
+    let hinted = RuntimeConfig::from_json(&with_render(
+        r#"{"video_path_ab":{"performance_hint":{"video_step":{"target_fraction":0.63}}}}"#,
+    ))
+    .expect("конфиг");
+    assert_eq!(
+        hinted.render().video_path_ab.performance_hint,
+        VideoPerformanceHint::VideoStep {
+            target_fraction: VideoStepTargetFraction::new(0.63).expect("доля")
+        }
+    );
+    let off =
+        RuntimeConfig::from_json(&with_render(r#"{"video_path_ab":{"performance_hint":"off"}}"#)).expect("конфиг");
+    assert_eq!(off.render().video_path_ab.performance_hint, VideoPerformanceHint::Off);
+    let untouched = RuntimeConfig::from_json(&with_render(r#"{"video_path_ab":{}}"#)).expect("конфиг");
+    assert_eq!(
+        untouched.render().video_path_ab.performance_hint,
+        VideoPerformanceHint::Off,
+        "без поля подсказки нет: продукт не меняется"
+    );
+    for bad in [
+        r#"{"video_step":{"target_fraction":0.29}}"#,
+        r#"{"video_step":{"target_fraction":1.01}}"#,
+        r#""on""#,
+    ] {
+        let render = format!(r#"{{"video_path_ab":{{"performance_hint":{bad}}}}}"#);
+        assert!(RuntimeConfig::from_json(&with_render(&render)).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn late_latch_alone_changes_only_that_field_of_the_present_target() {
     let config = RuntimeConfig::from_json(&with_render(
         r#"{"present_target":{"late_latch":"before_camera_poll"}}"#,

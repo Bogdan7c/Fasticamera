@@ -148,6 +148,8 @@ impl CameraSession {
             .note_armed(spec.color_mode, chain_spec);
         // Новый взвод — новый покой зума: планы прежнего взвода не переезжают.
         self.frame_plans.clear();
+        // Работы прежнего взвода уйти в подсказку системе уже не должны: у нового взвода свой период и свои часы.
+        self.video_step_works.clear();
         self.video_path.install(
             ArmedPath {
                 spec,

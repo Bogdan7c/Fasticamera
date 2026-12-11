@@ -35,6 +35,12 @@
 # {"encoder_write":"direct"|"copy_with_storage_usage"|"copy","preview_scale":"fit_screen"|"always_full"|"always_half",
 # "encoder_image_count":{"at_least":{"count":5}}|{"surface_minimum_plus":{"extra":1}},
 # "display_present":"after_gpu_done"(по умолчанию: показ экрана уходит, когда GPU закончил кадр; в режиме фото показ всегда сразу)|"immediately_after_submit"(прежнее поведение),
+# "performance_hint":"off"(по умолчанию, поведение не меняется)|{"video_step":{"target_fraction":0.63}} (инструмент замера управления частотой GPU, пакет P7:
+# пока видеопуть взведён, система через ADPF узнаёт длительность шага видео = GPU шага + CPU шага; цель = период кадров камеры × доля, доля 0.3..1.0,
+# вне диапазона запуск отвергается; кадры экрана в это время отдельно не отчитываются. Сравнивать «с подсказкой / без» по секции timing.video_step_gpu.step_total
+# (мс шага) и занятости GPU; секции отчёта video-budget: switches.performance_hint (значение) и performance_hint (session: active|unsupported|failed|pending,
+# reports_sent, target_ms, last_actual_ms; last_actual_ms больше target_ms — система получила цель ниже фактической).
+# Пример: --video-path-ab '{"performance_hint":{"video_step":{"target_fraction":0.63}}}' video-budget),
 # "initial_gpu_work_suppression":["ui_overlay_drawing",...]} (screen_presentation через параметр запуска отвергается: его подавляет только план video-budget, и только внутри записи).
 # --late-latch disabled|before_camera_poll — поздний захват кадра камеры (render.present_target.late_latch), только сценарии с экраном/камерой.
 # --encoder-operating-rate-percent N — рабочая частота видеокодера (MediaFormat.KEY_OPERATING_RATE) в процентах от частоты файла: fps × N / 100

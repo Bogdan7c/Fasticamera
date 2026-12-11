@@ -13,6 +13,7 @@
 pub use super::histogram::DurationStats;
 use super::route::EncoderRouteCounters;
 use crate::config::{DisplayPresentTiming, EncoderImageCount, EncoderWritePolicy, PreviewScalePolicy};
+use crate::thread::VideoStepHintStatus;
 use crate::viewfinder::GpuWorkSuppression;
 
 /// Текущее окно замера.
@@ -443,6 +444,9 @@ pub struct VideoPathTiming {
     pub gpu_wake: GpuWakeMode,
     /// Применённые переключатели A/B.
     pub switches: VideoPathSwitchesStatus,
+    /// Подсказка системе (ADPF) о работе шага видео: значение переключателя и состояние сессии. Состояние потока
+    /// рендера, а не бэкенда: его ставит поток после сборки раздела (`adopt_backend_path_timing`), накопительно.
+    pub performance_hint: VideoStepHintStatus,
 }
 
 impl VideoPathTiming {
@@ -461,6 +465,7 @@ impl VideoPathTiming {
             applied_preview: backend.applied_preview,
             gpu_wake: backend.gpu_wake,
             switches: backend.switches,
+            performance_hint: VideoStepHintStatus::default(),
         }
     }
 }

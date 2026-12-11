@@ -44,6 +44,7 @@ mod video_filler_steps;
 mod video_path;
 mod video_pre_isp;
 mod video_step_meter;
+mod video_step_work_ledger;
 mod video_steps;
 mod video_teardown;
 
@@ -238,6 +239,8 @@ pub struct CameraSession {
     slot_frame_indices: Vec<Option<u64>>,
     /// Собранные времена кадров на GPU, ждущие потока рендера (`drain_frame_gpu_timings`).
     completed_gpu_timings: Vec<FrameGpuTiming>,
+    /// Работа шагов видео для подсказки системе (ADPF): факты шага + время GPU (`drain_video_step_works`).
+    video_step_works: video_step_work_ledger::VideoStepWorkLedger,
     /// Стенд «запас под видео» (V4).
     bench: HeadroomBenchRunner,
     /// Машина непрерывности картинки при смене потока (сессия 13) и её сроки.
@@ -397,6 +400,7 @@ impl CameraSession {
             slot_frames: Vec::new(),
             slot_frame_indices: Vec::new(),
             completed_gpu_timings: Vec::new(),
+            video_step_works: video_step_work_ledger::VideoStepWorkLedger::default(),
             bench: HeadroomBenchRunner::new(context, headroom),
             continuity: ContinuityMachine::new(continuity),
             continuity_config: continuity,

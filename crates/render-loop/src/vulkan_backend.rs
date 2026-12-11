@@ -644,6 +644,10 @@ impl DisplayBackend for VulkanDisplayBackend {
             .unwrap_or_default()
     }
 
+    fn drain_video_step_works(&mut self) -> Vec<crate::backend::VideoStepWork> {
+        self.drain_attached_video_step_works()
+    }
+
     fn apply_viewfinder_command(&mut self, command: ViewfinderCommand) -> ViewfinderCommandOutcome {
         if self.camera_feed.is_none() {
             return ViewfinderCommandOutcome::Unsupported;

@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use std::collections::BTreeMap;
 
-use render_loop::config::{DisplayPresentTiming, EncoderImageCount, EncoderWritePolicy, PreviewScalePolicy};
+use render_loop::config::{
+    DisplayPresentTiming, EncoderImageCount, EncoderWritePolicy, PreviewScalePolicy, VideoPerformanceHint,
+};
 use render_loop::path_timing::{
     DurationStats, EncoderAttachTiming, EncoderRouteCounters, EncoderSurfaceFacts, LongestIterationTiming,
     ThroughChainReason, VideoPathTiming,
@@ -16,6 +18,7 @@ use render_loop::path_timing::{
 use render_loop::viewfinder::{GpuWorkSuppression, SuppressibleGpuWork};
 use serde::Serialize;
 
+use super::video_budget_hint_report::PerformanceHintReport;
 use super::viewfinder_metrics::round2;
 
 /// Вся работа, которую умеет подавлять замер, в порядке отчёта. Тест ниже сверяет её с маской из всех четырёх
@@ -398,6 +401,9 @@ pub struct SwitchesReport {
     /// Когда экран отдаётся на показ: сразу после сабмита или после конца работы GPU (из конфига; в режиме фото
     /// показ всегда немедленный).
     pub display_present: DisplayPresentTiming,
+    /// Подсказка системе (ADPF) о работе шага видео: значение переключателя (состояние сессии — в секции
+    /// `performance_hint`).
+    pub performance_hint: VideoPerformanceHint,
     /// Чем поток узнаёт, что GPU закончил: `event` (поток-ожидатель будит поток), `polling_*` (запасной опрос по
     /// таймеру, с причиной), `not_attached` (стенд без потока рендера).
     pub gpu_wake: &'static str,
@@ -428,6 +434,9 @@ pub struct TimingReport {
     pub distributions: DistributionsReport,
     #[serde(skip_serializing_if = "is_blank")]
     pub encoder_routes: EncoderRoutesReport,
+    /// Состояние подсказки системе по шагам видео (пакет P7); при выключенном переключателе не пишется.
+    #[serde(skip_serializing_if = "is_blank")]
+    pub performance_hint: PerformanceHintReport,
     pub switches: SwitchesReport,
 }
 
@@ -508,12 +517,14 @@ impl TimingReport {
                 frame_wait_at_step_start: StatsMs::of(&distributions.frame_wait_at_step_start),
             },
             encoder_routes: EncoderRoutesReport::of(&timing.encoder_routes),
+            performance_hint: PerformanceHintReport::of(&timing.performance_hint),
             switches: SwitchesReport {
                 encoder_image_count: timing.switches.encoder_image_count,
                 encoder_write: timing.switches.encoder_write,
                 preview_scale: timing.switches.preview_scale,
                 applied_preview: timing.applied_preview.label(),
                 display_present: timing.switches.display_present,
+                performance_hint: timing.performance_hint.mode,
                 gpu_wake: timing.gpu_wake.label(),
                 initial_gpu_work_suppression: suppressed_work(timing.switches.initial_gpu_work_suppression),
             },

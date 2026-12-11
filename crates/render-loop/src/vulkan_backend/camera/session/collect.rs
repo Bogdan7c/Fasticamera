@@ -67,6 +67,9 @@ impl CameraSession {
         // Приборы освободили слот внутри `pipelines.collect_slot`: их приращения уходят в статистику видоискателя.
         self.note_scope_events(&pipelines.take_scope_events());
         // GPU-время стадий шага видео (у слота показа образца нет): отдельная сводка за окно замера.
+        // Время шага целиком склеивается с CPU шага для подсказки системе (ADPF); без меток — работы нет.
+        self.video_step_works
+            .note_slot_collected(slot, collected.step_gpu.map(|sample| sample.step_total));
         if let Some(sample) = collected.step_gpu {
             self.viewfinder.path_timing().record_step_gpu(sample);
         }

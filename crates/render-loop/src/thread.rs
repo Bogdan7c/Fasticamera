@@ -29,7 +29,9 @@ use std::thread::{self, JoinHandle};
 use shell_contract::commands::ShellCommands;
 use shell_contract::performance_hint::PerformanceHintService;
 
-pub use adpf::{AdpfCommand, AdpfCommandLog, AdpfCommandOutcome, AdpfDiagnostics, AdpfSessionState};
+pub use adpf::{
+    AdpfCommand, AdpfCommandLog, AdpfCommandOutcome, AdpfDiagnostics, AdpfSessionState, VideoStepHintStatus,
+};
 pub use frame_clock::{FrameClock, FrameTick, FrameWait};
 pub use latch_sleep::{SleepUntil, SleepUntilOutcome, sleep_until};
 pub use monotonic_clock::{ClockReadError, MonotonicTimer, SystemMonotonicTimer};

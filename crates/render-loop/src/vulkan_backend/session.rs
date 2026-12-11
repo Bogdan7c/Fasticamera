@@ -51,6 +51,7 @@ mod metered_frame;
 mod scope_readback;
 mod screen_present;
 mod timing;
+mod video_step_works;
 
 use camera_painter::create_camera_painter;
 use frame_hold::FrameHold;

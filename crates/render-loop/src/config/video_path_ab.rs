@@ -11,6 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::video_performance_hint::VideoPerformanceHint;
 use crate::viewfinder::{GpuWorkSuppression, SuppressibleGpuWork};
 
 /// Наибольшее число картинок, которое можно просить у поверхности кодера. Поверхности Android дают `maxImageCount`
@@ -120,6 +121,9 @@ pub struct VideoPathAbConfig {
     pub preview_scale: PreviewScalePolicy,
     /// Когда отдавать кадр экрана в показ при взведённом видеопути (действует сразу на следующем кадре экрана).
     pub display_present: DisplayPresentTiming,
+    /// Подсказка системе (ADPF) о работе шага видео: инструмент замера управления частотой GPU (пакет P7). По
+    /// умолчанию выключена; значение и состояние сессии попадают в отчёт `video-budget` (`performance_hint`).
+    pub performance_hint: VideoPerformanceHint,
     /// Какие работы GPU подавлены СО СТАРТА (то же, что команда `SuppressGpuWork`, но задаётся параметром запуска).
     /// Пусто — продукт. Повторы безвредны.
     pub initial_gpu_work_suppression: Vec<SuppressibleGpuWork>,
@@ -172,6 +176,7 @@ mod tests {
         assert_eq!(config.encoder_write, EncoderWritePolicy::Direct);
         assert_eq!(config.preview_scale, PreviewScalePolicy::FitScreen);
         assert_eq!(config.display_present, DisplayPresentTiming::AfterGpuDone);
+        assert_eq!(config.performance_hint, VideoPerformanceHint::Off);
         assert!(config.initial_suppression_mask().is_none());
         assert_eq!(config.validate(), Ok(()));
     }

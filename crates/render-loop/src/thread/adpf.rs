@@ -15,6 +15,11 @@
 //! Общая длительность = CPU + GPU: GPU начинает кадр после сабмита, модель последовательная —
 //! чуть завышенная оценка лишь слегка поднимает частоты.
 //!
+//! # Видеорежим
+//! В видеорежиме единицей работы может стать шаг видео, а не кадр экрана (переключатель замера
+//! `video_path_ab.performance_hint`, пакет P7 сессии video 11a): правило и отчёты — в `adpf_video.rs`, а здесь
+//! только развязка двух ритмов: пока шаги видео ведут отчёт, сессия экрана закрыта и кадры экрана не принимаются.
+//!
 //! # Отказы
 //! Ничто здесь не блокирует и не роняет рендер. Сессия не создалась — честное состояние
 //! `Unsupported`/`Failed` с причиной, повтор только по новой команде включения (без шторма попыток
@@ -28,8 +33,14 @@ use serde::{Deserialize, Serialize};
 use shell_contract::clock::MonotonicNanos;
 use shell_contract::performance_hint::{FrameWork, FrameWorkSession, PerformanceHintError, PerformanceHintService};
 
-use crate::backend::{FrameCpuTiming, FrameGpuTiming};
-use crate::config::{AdpfConfig, AdpfMode};
+use crate::backend::{FrameCpuTiming, FrameGpuTiming, VideoStepWork};
+use crate::config::{AdpfConfig, AdpfMode, VideoPerformanceHint};
+use crate::viewfinder::VideoWorkload;
+
+#[path = "adpf_video.rs"]
+mod video;
+
+pub use video::VideoStepHintStatus;
 
 const LOG_TARGET: &str = "fasticamera::render::adpf";
 
@@ -38,7 +49,7 @@ const LOG_TARGET: &str = "fasticamera::render::adpf";
 const TARGET_UPDATE_MIN_CHANGE: f64 = 0.01;
 
 /// Состояние сессии ADPF.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AdpfSessionState {
     /// ADPF выключен (конфиг или команда): сессии нет.
     #[default]
@@ -51,6 +62,19 @@ pub enum AdpfSessionState {
     Unsupported,
     /// Создание сессии не удалось (причина в `last_error`); повтор — новой командой.
     Failed,
+}
+
+impl AdpfSessionState {
+    /// Стабильное имя для отчётов.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::Pending => "pending",
+            Self::Active => "active",
+            Self::Unsupported => "unsupported",
+            Self::Failed => "failed",
+        }
+    }
 }
 
 /// Снимок учёта ADPF (часть `RenderStatus`). Счётчики накопительные за жизнь потока: сценарии
@@ -174,6 +198,8 @@ pub(super) struct AdpfReporter {
     /// Показанные кадры, ждущие времени GPU (по возрастанию номера).
     awaiting_gpu: VecDeque<PresentedFrameWork>,
     diagnostics: AdpfDiagnostics,
+    /// Отчёты по шагам видео (переключатель замера P7); по умолчанию выключены.
+    video: video::VideoStepHints,
 }
 
 impl AdpfReporter {
@@ -183,6 +209,7 @@ impl AdpfReporter {
             AdpfMode::Enabled => AdpfSessionState::Pending,
         };
         Self {
+            video: video::VideoStepHints::new(VideoPerformanceHint::Off, Arc::clone(&service)),
             service,
             diagnostics: AdpfDiagnostics {
                 mode: config.mode,
@@ -195,9 +222,40 @@ impl AdpfReporter {
         }
     }
 
+    /// Включает отчёты по шагам видео (переключатель замера `video_path_ab.performance_hint`).
+    #[must_use]
+    pub(super) fn with_video_step_hint(mut self, hint: VideoPerformanceHint) -> Self {
+        self.video.set_mode(hint);
+        self
+    }
+
     /// Снимок для статуса.
     pub(super) fn snapshot(&self) -> AdpfDiagnostics {
         self.diagnostics.clone()
+    }
+
+    /// Состояние подсказки по шагам видео (для раздела `video_path_timing` статуса).
+    pub(super) fn video_step_status(&self) -> VideoStepHintStatus {
+        self.video.status()
+    }
+
+    /// Поток сообщает состояние видеопути на каждой итерации. Когда шаги видео берут ведение отчётов, сессия
+    /// экрана закрывается (поток не может состоять в двух сессиях с разными ритмами) и ждёт конца взвода: после
+    /// него кадры экрана создадут её заново.
+    pub(super) fn video_workload_changed(&mut self, workload: VideoWorkload) {
+        self.video.workload_changed(workload);
+        if self.video.takes_over_work_reports() && self.session.is_some() {
+            // Drop сессии закрывает её у системы.
+            self.session = None;
+            self.awaiting_gpu.clear();
+            self.diagnostics.session = AdpfSessionState::Pending;
+            self.diagnostics.target = None;
+        }
+    }
+
+    /// Работы шагов видео с собранными метками GPU: отчёт по каждому (если шаги ведут отчёты).
+    pub(super) fn video_steps_finished(&mut self, works: &[VideoStepWork]) {
+        self.video.steps_finished(works);
     }
 
     /// Применяет команду: выключение закрывает сессию и забывает ждущие кадры; включение после
@@ -230,7 +288,7 @@ impl AdpfReporter {
     /// Показанный кадр: при включённом ADPF — создать сессию (первый кадр), поправить цель под
     /// период экрана, поставить кадр ждать время GPU и отчитаться за кадры, которые ждали слишком долго.
     pub(super) fn frame_presented(&mut self, frame: PresentedFrameWork, refresh_period: Duration) {
-        if self.config.mode == AdpfMode::Disabled {
+        if self.config.mode == AdpfMode::Disabled || self.video.takes_over_work_reports() {
             return;
         }
         let target = self.target_for(refresh_period);
