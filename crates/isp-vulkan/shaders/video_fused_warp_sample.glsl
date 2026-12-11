@@ -13,6 +13,10 @@ layout(set = 0, binding = WARP_GRID_BINDING, std430) readonly buffer WarpGridBuf
     uvec4 grid_info;
     // x = cell_origin_x_in_valid, y = cell_origin_y_in_valid, z = valid_w, w = valid_h
     vec4 origin_valid;
+    // Где в индексах пикселей мозаики лежат фазы Байера внутри ячейки: x = фаза 0 по X, y = фаза 1 по X,
+    // z = фаза 0 по Y, w = фаза 1 по Y. У плоскости 1:1 это (0, 1, 0, 1); у уменьшенной `AreaBox` с шагом `s`
+    // фазы сведены к центру ячейки: (0.5 - 0.5/s, 0.5 + 0.5/s) (`PlaneMapping::phase_offsets`).
+    vec4 phase_offsets;
     // Узлы сетки [mx_cell_mosaic, my_cell_mosaic] в порядке строк (rows * cols).
     vec2 nodes[];
 } warp_grid;
@@ -76,10 +80,11 @@ vec3 video_warp_sample_mosaic_pos(
     float mx = clamp(m_pos.x, 0.0, max_m.x);
     float my = clamp(m_pos.y, 0.0, max_m.y);
 
-    float cx0 = clamp(mx * 0.5, 0.0, max_c.x);
-    float cx1 = clamp((mx - 1.0) * 0.5, 0.0, max_c.x);
-    float cy0 = clamp(my * 0.5, 0.0, max_c.y);
-    float cy1 = clamp((my - 1.0) * 0.5, 0.0, max_c.y);
+    // Ячейку фазы `p` ищем там, где эта фаза действительно лежит (при шаге 1 это прежние `mx / 2` и `(mx - 1) / 2`).
+    float cx0 = clamp((mx - warp_grid.phase_offsets.x) * 0.5, 0.0, max_c.x);
+    float cx1 = clamp((mx - warp_grid.phase_offsets.y) * 0.5, 0.0, max_c.x);
+    float cy0 = clamp((my - warp_grid.phase_offsets.z) * 0.5, 0.0, max_c.y);
+    float cy1 = clamp((my - warp_grid.phase_offsets.w) * 0.5, 0.0, max_c.y);
 
     float s = 1.0 / 1024.0;
     float s00 = max(texture(cleaned_cells, vec2(cx0 + 0.5, cy0 + 0.5) * inv_cap).x * s, 0.0);

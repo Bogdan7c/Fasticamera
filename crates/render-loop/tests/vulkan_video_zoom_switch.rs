@@ -155,10 +155,11 @@ fn switching_back_to_the_wide_plan_carries_the_history_too() {
 
 /// Наибольший сдвиг картинки между соседними кадрами у неподвижной камеры и устоявшегося зума вне шва, пиксели файла.
 const STEADY_SHIFT_LIMIT: f64 = 0.05;
-/// Граница сдвига на кадре шва, пиксели файла. ОТКРЫТАЯ НЕДОРАБОТКА (отчёт пакета `P1c`): замер даёт `~0.3..0.4` px
-/// одним кадром на смене плана — планы читают сетку с разной фазой выборки; цель владельца — ноль в пределах доли
-/// пикселя. Граница страхует от роста, а не объявляет шов бесшовным.
-const SEAM_SHIFT_KNOWN_BOUND: f64 = 0.6;
+/// Наибольший сдвиг картинки на кадре шва, пиксели файла (центр кадра, оценка по сумме квадратов разностей). До
+/// исправления `P1d` шов давал `~0.35` px (`2×`): планы читали плоскость с разной фазой выборки и положение узлов варпа
+/// считалось по округлённой «виртуальной» области. Теперь шов не больше доли пикселя; точный замер по пятнам — в
+/// `vulkan_video_zoom_geometry.rs`.
+const SEAM_SHIFT_LIMIT: f64 = 0.05;
 
 fn largest_shift(shots: &[zoom_switch_rig::FrameShot], range: std::ops::Range<usize>) -> f64 {
     range
@@ -172,7 +173,15 @@ fn largest_shift(shots: &[zoom_switch_rig::FrameShot], range: std::ops::Range<us
 #[test]
 fn a_still_camera_and_still_zoom_keep_the_picture_in_place_through_the_plan_switch_with_and_without_stabilization() {
     for stabilization in [Stabilization::Off, Stabilization::StandardWithStillGyro] {
-        let Some(mut rig) = SwitchBench::start_with(SceneNoise::Clean, None, stabilization) else {
+        // Сцена — гладкие пятна: оценка сдвига по сумме квадратов разностей на текстуре с мелкой деталью врёт на `~0.2` px
+        // между планами (чёткий видит деталь, широкий усредняет её), и это не геометрия; на гладких пятнах оценка
+        // откалибрована до `~0.01` px.
+        let Some(mut rig) = SwitchBench::start_scene(
+            SceneNoise::Clean,
+            zoom_switch_rig::ScenePattern::Bumps(zoom_switch_rig::BUMP_GRID),
+            None,
+            stabilization,
+        ) else {
             return;
         };
         let mut shots = rig.frames_that_reached_output(10);
@@ -192,11 +201,11 @@ fn a_still_camera_and_still_zoom_keep_the_picture_in_place_through_the_plan_swit
             before <= STEADY_SHIFT_LIMIT && after <= STEADY_SHIFT_LIMIT,
             "{stabilization:?}: сдвиг вне шва {before:.3} / {after:.3} px"
         );
-        // На шве: граница, не цель.
+        // На шве картинка тоже не двигается.
         let seam = largest_shift(&shots, switch..switch + 1);
         assert!(
-            seam <= SEAM_SHIFT_KNOWN_BOUND,
-            "{stabilization:?}: на шве картинка прыгнула на {seam:.3} px (граница {SEAM_SHIFT_KNOWN_BOUND})"
+            seam <= SEAM_SHIFT_LIMIT,
+            "{stabilization:?}: на шве картинка прыгнула на {seam:.3} px (допуск {SEAM_SHIFT_LIMIT})"
         );
     }
 }

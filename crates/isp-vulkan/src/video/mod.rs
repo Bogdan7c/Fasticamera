@@ -457,6 +457,7 @@ impl VideoFastIsp {
                     window.valid_area_size,
                     cleaned_cell.origin_in_valid_area(),
                     active_cells,
+                    cleaned_cell.plane_mapping(),
                 )?;
                 Some(self.warp_buffers[frame_slot].binding())
             }

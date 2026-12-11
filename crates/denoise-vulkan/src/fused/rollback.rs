@@ -4,6 +4,7 @@ use ash::vk;
 use denoise_model::MemoryLedgerSnapshot;
 use denoise_model::anchored::{AnchorFrameTracker, AnchorStep};
 use gpu_vulkan::storage_image::StorageImagePreviousUse;
+use isp_vulkan::plane_mapping::PlaneMapping;
 use isp_vulkan::quality::StreamGeneration;
 
 use super::FusedOutcome;
@@ -15,6 +16,8 @@ pub(crate) struct WrittenCellOutput {
     pub sequence: u64,
     pub active_extent: vk::Extent2D,
     pub origin_in_valid_area: vk::Offset2D,
+    /// Как плоскость лежит на сенсоре (точное начало и шаг уменьшенной плоскости): читает хвост ISP.
+    pub plane_mapping: PlaneMapping,
 }
 
 pub(crate) struct FusedRollbackSnapshot {

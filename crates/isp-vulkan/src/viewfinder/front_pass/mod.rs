@@ -46,6 +46,7 @@ use super::retirement::{RecordSerial, RetirementQueue};
 pub use super::statistics::AwbTileBuffers;
 use crate::lens_shading_map::{LensShadingMapBuffer, LensShadingMapLimits};
 use crate::normalized_plane::CleanedMosaic;
+use crate::plane_mapping::PlaneMapping;
 use crate::plane_meaning::{PlaneMeaningFacts, PlaneMeaningSlots};
 use crate::quality::input::source_addressing;
 use crate::quality::mosaic_stage::{LevelsTarget, MosaicStageFrame, MosaicStageSlot, StageRoute};
@@ -556,7 +557,15 @@ impl ViewfinderFrontPass {
         }
 
         if let Some(active) = self.active_output.as_mut() {
-            active.mark_written(active_extent, origin_in_valid, input.stream, input.sequence);
+            // Как плоскость лежит на сенсоре: у уменьшенной сетки (`AreaBox`) хвост читает по точным началу и шагу.
+            let plane_mapping = preview_grid.map_or(PlaneMapping::Native, |plan| plan.plane_mapping(valid_area_rect));
+            active.mark_written(
+                active_extent,
+                origin_in_valid,
+                plane_mapping,
+                input.stream,
+                input.sequence,
+            );
         }
         self.slots[slot] = FrontSlotState {
             last_record: Some(serial),

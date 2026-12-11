@@ -11,6 +11,7 @@ use camera_contract::viewfinder_crop::{ViewfinderCrop, ZoomFactor};
 
 use super::error::ViewfinderError;
 use super::geometry::{OutputAllocation, ViewfinderGeometry};
+use crate::plane_mapping::{PlaneMapping, ReducedPlane};
 
 #[path = "preview_grid_video.rs"]
 mod video_crop;
@@ -121,6 +122,28 @@ impl PreviewGridPlan {
             (self.sensor_px_per_preview_cell.0 * 0.5).max(1.0),
             (self.sensor_px_per_preview_cell.1 * 0.5).max(1.0),
         )
+    }
+
+    /// Как плоскость этого плана лежит на сенсоре с полезной областью `sensor_valid_area` (НЕ виртуальной области
+    /// `isp_geometry`): для `1:1` — [`PlaneMapping::Native`], для `AreaBox` — точное начало поля и шаг, по которым
+    /// передний проход читает сенсор. Хвост ISP считает положение пикселей файла по этому соответствию, поэтому
+    /// округление «виртуальной» области (`isp_geometry`) на картинку не влияет.
+    #[must_use]
+    pub fn plane_mapping(&self, sensor_valid_area: PixelRect) -> PlaneMapping {
+        match self.sampling {
+            PreviewSamplingMode::Native1x1 => PlaneMapping::Native,
+            PreviewSamplingMode::AreaBox { .. } => {
+                let (step_x, step_y) = self.sensor_px_per_plane_px();
+                PlaneMapping::Reduced(ReducedPlane {
+                    sensor_valid_size: sensor_valid_area.size,
+                    origin_px: (
+                        (self.source_crop.left - sensor_valid_area.left) as f32,
+                        (self.source_crop.top - sensor_valid_area.top) as f32,
+                    ),
+                    sensor_px_per_plane_px: (step_x as f32, step_y as f32),
+                })
+            }
+        }
     }
 
     /// Проверяет, совместим ли план сетки превью с кадрированием `crop` кадра: область, которую читает план

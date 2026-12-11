@@ -20,6 +20,7 @@ use gpu_vulkan::storage_image::{
 use super::AWB_LAYOUT_CONSTANT_ID;
 use super::FrontPassAwbMode;
 use crate::normalized_plane::{CleanedCellImage, CleanedMosaic, CleanedMosaicFrame, NormalizedMosaicPlane};
+use crate::plane_mapping::PlaneMapping;
 use crate::quality::mosaic_stage::{LevelsTarget, MosaicStageAccess, MosaicStagePlanes, NeighbourPlanes, StageRoute};
 use crate::quality::{NeighbourStagePlanes, StreamGeneration};
 use crate::shaders::blobs;
@@ -43,6 +44,7 @@ pub(super) struct WrittenPlane {
     pub sequence: u64,
     pub active_extent: vk::Extent2D,
     pub origin_in_valid_area: vk::Offset2D,
+    pub plane_mapping: PlaneMapping,
 }
 
 struct ReservedNeighbourBuffers {
@@ -214,6 +216,7 @@ impl AllocatedFrontOutput {
         &mut self,
         active_extent: vk::Extent2D,
         origin_in_valid_area: vk::Offset2D,
+        plane_mapping: PlaneMapping,
         stream: StreamGeneration,
         sequence: u64,
     ) {
@@ -222,6 +225,7 @@ impl AllocatedFrontOutput {
             sequence,
             active_extent,
             origin_in_valid_area,
+            plane_mapping,
         });
     }
 
@@ -236,7 +240,8 @@ impl AllocatedFrontOutput {
                 written.sequence,
             ),
             OutputBacking::CellImageDn { image, .. } => CleanedMosaicFrame::from_cell_image(
-                CleanedCellImage::with_origin_in_valid_area(image, written.active_extent, written.origin_in_valid_area),
+                CleanedCellImage::with_origin_in_valid_area(image, written.active_extent, written.origin_in_valid_area)
+                    .with_plane_mapping(written.plane_mapping),
                 written.stream,
                 written.sequence,
             ),

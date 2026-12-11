@@ -393,6 +393,29 @@ impl crate::vulkan_backend::VulkanDisplayBackend {
         }
     }
 
+    /// Тестовый шов: следующий кадр видео не записывается в книгу планов зума, и выдача берёт для него план соседа, как
+    /// для кадра заполнителя или повтора. Одноразовый. Ошибка — нет присоединённой сессии камеры.
+    pub fn leave_next_video_frame_out_of_plan_book(&mut self) -> Result<(), BackendError> {
+        let session = self
+            .attached
+            .as_mut()
+            .and_then(|display| display.chain.as_mut())
+            .and_then(|chain| match &mut chain.painter {
+                super::Painter::Camera { session, .. } => Some(session),
+                super::Painter::TestPattern(_) => None,
+            });
+        match session {
+            Some(session) => {
+                session.leave_next_video_frame_out_of_plan_book();
+                Ok(())
+            }
+            None => Err(BackendError {
+                operation: "leave_next_video_frame_out_of_plan_book".to_owned(),
+                reason: "нет присоединённой сессии камеры".to_owned(),
+            }),
+        }
+    }
+
     /// Читает выходную картинку единого видео-ISP (`VideoOutputImage`) на присоединённой surface.
     pub fn read_video_output_image(
         &self,

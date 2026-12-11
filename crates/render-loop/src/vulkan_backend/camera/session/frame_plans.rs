@@ -29,6 +29,9 @@ pub(super) struct FramePlanBook {
     /// План последнего выданного кадра: его берут кадры «вне книги» (заполнитель, повтор кадра), чтобы лечь в ту же
     /// сетку, что и соседи по потоку, а не прыгнуть на широкий план посреди чёткого.
     last_emitted: Option<SelectedPlan>,
+    /// Тестовый шов: следующий принятый кадр в книгу не записывается (как кадр, не проходивший приём).
+    #[cfg(feature = "test-support")]
+    next_frame_left_out: bool,
 }
 
 impl FramePlanBook {
@@ -62,8 +65,19 @@ impl FramePlanBook {
         if self.pending.len() >= MAX_PENDING_PLANS {
             let _ = self.pending.pop_front();
         }
+        #[cfg(feature = "test-support")]
+        if std::mem::take(&mut self.next_frame_left_out) {
+            return Ok(selected);
+        }
         self.pending.push_back((timestamp_ns, selected));
         Ok(selected)
+    }
+
+    /// Тестовый шов (фича `test-support`): следующий принятый кадр в книгу не записывается, и выдача берёт для него
+    /// план соседа (`neighbour_plan`), как для кадра заполнителя или повтора. Одноразовый.
+    #[cfg(feature = "test-support")]
+    pub(super) fn leave_next_frame_out(&mut self) {
+        self.next_frame_left_out = true;
     }
 
     /// План кадра при выдаче (шаг рисования): тот, что выбран при приёме. `None` — кадр не проходил приём (напр.

@@ -11,6 +11,7 @@ use gpu_vulkan::compute::DescriptorResource;
 use gpu_vulkan::hardware_buffer_cache::queue_handoff::ConsumerStage;
 use gpu_vulkan::storage_image::{StorageImage, StorageImagePreviousUse};
 use isp_vulkan::normalized_plane::CleanedMosaic;
+use isp_vulkan::plane_mapping::PlaneMapping;
 use isp_vulkan::plane_meaning::PlaneMeaningBindings;
 use isp_vulkan::quality::QualityError;
 use isp_vulkan::viewfinder::front_pass::{CheckedFrontGeometry, FrontPassAwbShape, FrontPreviewPacking};
@@ -34,6 +35,8 @@ pub(super) struct ResolvedPreviewPlan {
     pub front_packing: Option<FrontPreviewPacking>,
     pub awb_extent: PixelSize,
     pub preview_key: Option<GridPlacement>,
+    /// Как плоскость легла на сенсор (точное начало и шаг для уменьшенной): едет к хвосту ISP вместе с очищенной мозаикой.
+    pub plane_mapping: PlaneMapping,
     pub effective_crop: PixelRect,
     pub averaging_factor: Option<SampleAveragingFactor>,
     pub static_map_active: bool,
@@ -66,6 +69,7 @@ pub(super) fn resolve_preview_plan(
             front_packing: None,
             awb_extent: checked_geom.crop.size,
             preview_key: None,
+            plane_mapping: PlaneMapping::Native,
             effective_crop: checked_geom.crop,
             averaging_factor: None,
             static_map_active,
@@ -123,6 +127,7 @@ pub(super) fn resolve_preview_plan(
         front_packing: Some(packing),
         awb_extent,
         preview_key: Some(GridPlacement::of_plan(grid)),
+        plane_mapping: grid.plane_mapping(valid_area),
         effective_crop: grid.source_crop,
         averaging_factor,
         static_map_active: grid_static_map,

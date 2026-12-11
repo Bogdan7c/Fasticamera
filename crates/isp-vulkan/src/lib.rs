@@ -27,6 +27,7 @@ pub mod lens_shading_map;
 pub mod look;
 pub mod normalized_plane;
 pub mod photo;
+pub mod plane_mapping;
 pub mod plane_meaning;
 pub mod quality;
 pub mod saturation;

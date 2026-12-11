@@ -295,3 +295,56 @@ fn read_step_clamps_to_one_and_rejects_non_numbers() {
     assert_eq!(ReadStep::from_sensor_px_per_file_px(f64::NAN), None);
     assert_eq!(ReadStep::from_sensor_px_per_file_px(f64::INFINITY), None);
 }
+
+/// Соответствие плоскости сенсору: у `AreaBox` — точные начало и шаг, с которыми передний проход читает сенсор (а не
+/// округлённая «виртуальная» область), у `1:1` — `Native`.
+#[test]
+fn the_plane_mapping_names_the_exact_read_origin_and_step_of_the_plan() {
+    use crate::plane_mapping::{PlaneMapping, ReducedPlane};
+
+    let valid_area = valid(4096, 3072);
+    let field = PixelRect {
+        left: 1030,
+        top: 880,
+        size: PixelSize::new(2112, 1216),
+    };
+    let plan = zoomed_plan(valid_area, (1920, 1080), field, 1.1, (960, 555)).unwrap();
+    let PreviewSamplingMode::AreaBox { scale_x, scale_y } = plan.sampling else {
+        panic!("шаг 1.1 читается AreaBox, получено {:?}", plan.sampling);
+    };
+    let PlaneMapping::Reduced(ReducedPlane {
+        sensor_valid_size,
+        origin_px,
+        sensor_px_per_plane_px,
+    }) = plan.plane_mapping(valid_area)
+    else {
+        panic!("уменьшенная плоскость обязана назвать своё соответствие");
+    };
+    assert_eq!(sensor_valid_size, valid_area.size);
+    assert_eq!(
+        origin_px,
+        (
+            (plan.source_crop.left - valid_area.left) as f32,
+            (plan.source_crop.top - valid_area.top) as f32
+        )
+    );
+    assert_eq!(sensor_px_per_plane_px, (scale_x, scale_y));
+
+    // Зачем оно нужно: положение, которое получилось бы из «виртуальной» области, уходит от настоящего начала поля.
+    let virtual_valid = plan.isp_geometry.valid_area.size;
+    let virtual_origin_on_sensor = f64::from(plan.cell_image_origin_in_valid.x) * f64::from(valid_area.size.width)
+        / f64::from(virtual_valid.width);
+    let exact_origin = f64::from(origin_px.0);
+    assert!(
+        (virtual_origin_on_sensor - exact_origin).abs() > 0.5,
+        "виртуальное начало {virtual_origin_on_sensor} почти совпало с настоящим {exact_origin}: пример не показывает ошибку"
+    );
+
+    // Шаг 1:1 — плоскость `Native`: у неё нет ни начала, ни шага для уточнения.
+    let native_field = PixelRect {
+        size: PixelSize::new(1920, 1080),
+        ..field
+    };
+    let native = zoomed_plan(valid_area, (1920, 1080), native_field, 1.0, (960, 555)).unwrap();
+    assert_eq!(native.plane_mapping(valid_area), PlaneMapping::Native);
+}

@@ -180,6 +180,12 @@ impl CameraSession {
         self.video_path.inject_gpu_busy_at_next_take_down();
     }
 
+    /// Тестовый шов: следующий принятый кадр видео не попадает в книгу планов зума (см. `FramePlanBook`).
+    #[cfg(feature = "test-support")]
+    pub(in crate::vulkan_backend) fn leave_next_video_frame_out_of_plan_book(&mut self) {
+        self.frame_plans.leave_next_frame_out();
+    }
+
     /// Снимает взвод. Команда ПРИНИМАЕТСЯ сразу, а само снятие идёт по частям на пробуждениях потока
     /// (`progress_video_teardown`): хвост стопа дописывается обычными шагами, потом шаги видео опрашиваются на простой
     /// без ожидания, и только на подтверждённом простое GPU цепочка уходит (фаза пути становится `Disarmed`).

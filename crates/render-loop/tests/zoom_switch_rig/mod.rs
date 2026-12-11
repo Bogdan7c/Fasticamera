@@ -12,12 +12,15 @@
     reason = "общий стенд интеграционных тестов: падение сигнализирует о провале"
 )]
 
+mod bumps;
+pub mod metering;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use camera_contract::geometry::{PixelSize, SensorOrientation};
 use camera_contract::ids::LensFacing;
-use camera_contract::viewfinder_crop::CropAspect;
+use camera_contract::viewfinder_crop::{CropAspect, CropCenter, ViewfinderCrop, ZoomFactor};
 use camera_contract::zoom::{ZoomFraming, ZoomRatio};
 use gpu_vulkan::hardware_buffer_cache::ImportCacheCounters;
 use gpu_vulkan::raw_mosaic_preview::MosaicSource;
@@ -33,6 +36,11 @@ use render_loop::viewfinder::{
 use render_loop::vulkan_backend::{CameraFrameImporter, CameraImportError, SubmissionSerial, ViewfinderReadback};
 use video_contract::VideoFps;
 use video_stabilization::VideoOrientationHint;
+
+use metering::{SensorBox, automatic_exposure_links};
+
+#[allow(unused_imports, reason = "общий стенд: каждый тест берёт своё подмножество")]
+pub use bumps::{BUMP_GRID, Channel, centroid_near, centroid_near_of};
 
 use crate::denoise_rig::{self, BLACK_LEVEL, READ_COEFF, SHOT_COEFF, WHITE_LEVEL};
 use crate::lens_flip_rig::{
@@ -81,6 +89,61 @@ pub enum SceneNoise {
     Noisy,
     /// Кадры без шума: эталон картинки.
     Clean,
+}
+
+/// Какая сцена идёт в кадры стенда.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ScenePattern {
+    /// Текстура с мишенями (шум, смаз, двоение).
+    Textured,
+    /// Ровный тёмный фон и гладкие яркие пятна (гауссианы) в известных точках сенсора: центр тяжести пятна в файле
+    /// показывает, куда легла точка сенсора (замер геометрии «точка сенсора — точка файла», кадры без шума). Пятна
+    /// гладкие, поэтому решётка выборки (ячейки `2×2`, фазы Байера) не вносит в центр тяжести шума округления.
+    Bumps(&'static [SensorBump]),
+    /// Ровный тёмный тон внутри прямоугольника, яркое окружение вокруг (замер AE по окну зума, а не по полю плана).
+    DarkWindow(SensorBox),
+    /// Те же пятна, но сцена едет по сенсору: до кадра `pan_starts_after_frame` (счёт с `1`) пятна стоят в своих точках,
+    /// на каждый кадр дальше сдвигаются на `px_per_frame` вправо (панорама камеры; гиро стенда нулевой, поэтому
+    /// движение шумодав находит только по картинке).
+    PanningBumps {
+        bumps: &'static [SensorBump],
+        px_per_frame: f64,
+        pan_starts_after_frame: i64,
+    },
+}
+
+/// Гладкое пятно на сенсоре: центр (`x`, `y`) в координатах границ пикселей и среднеквадратичная ширина `sigma`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SensorBump {
+    pub x: f64,
+    pub y: f64,
+    pub sigma: f64,
+}
+
+/// Яркость вершины пятна над фоном и фона сцены «пятна» (доля диапазона); пятно обрезано на `BUMP_RADIUS` сигм.
+const BUMP_PEAK: f64 = 0.55;
+const BUMP_BACKGROUND: f64 = 0.10;
+const BUMP_RADIUS: f64 = 3.5;
+
+/// Кадр сенсора сцены «пятна» без шума.
+fn bumps_frame(bumps: &[SensorBump], shift_x: f64) -> Vec<u16> {
+    let span = f64::from(WHITE_LEVEL - BLACK_LEVEL);
+    let mut texels = vec![0_u16; (SENSOR.width * SENSOR.height) as usize];
+    for y in 0..SENSOR.height {
+        for x in 0..SENSOR.width {
+            // Центр пикселя в координатах границ.
+            let (cx, cy) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+            let mut level = BUMP_BACKGROUND;
+            for bump in bumps {
+                let distance_sq = (cx - bump.x - shift_x).powi(2) + (cy - bump.y).powi(2);
+                if distance_sq <= (BUMP_RADIUS * bump.sigma).powi(2) {
+                    level += BUMP_PEAK * (-distance_sq / (2.0 * bump.sigma * bump.sigma)).exp();
+                }
+            }
+            texels[(y * SENSOR.width + x) as usize] = (level * span + f64::from(BLACK_LEVEL)).round() as u16;
+        }
+    }
+    texels
 }
 
 /// Сцена стенда: гладкая текстура на весь кадр (опора совмещения), в центре — штриховая мишень 4 px (деталь, на
@@ -137,6 +200,7 @@ fn scene_frame(noise: SceneNoise, seed: u64, with_patch: bool) -> Vec<u16> {
 struct SceneImporter {
     context: gpu_vulkan::context::GpuContext,
     noise: SceneNoise,
+    pattern: ScenePattern,
     /// Последний кадр (счёт с `1`), на котором в сцене есть плашка; `None` — плашки нет вовсе.
     last_frame_with_patch: Option<i64>,
     entries: HashMap<i64, (SyntheticRaw16, u64)>,
@@ -158,7 +222,19 @@ impl CameraFrameImporter for SceneImporter {
         self.counters.misses += 1;
         let frame_number = (sensor_ts - GRAY_TS) / FRAME_STEP_NS;
         let with_patch = self.last_frame_with_patch.is_some_and(|last| frame_number <= last);
-        let texels = scene_frame(self.noise, sensor_ts as u64, with_patch);
+        let texels = match self.pattern {
+            ScenePattern::Textured => scene_frame(self.noise, sensor_ts as u64, with_patch),
+            ScenePattern::Bumps(bumps) => bumps_frame(bumps, 0.0),
+            ScenePattern::PanningBumps {
+                bumps,
+                px_per_frame,
+                pan_starts_after_frame,
+            } => bumps_frame(
+                bumps,
+                (frame_number - pan_starts_after_frame).max(0) as f64 * px_per_frame,
+            ),
+            ScenePattern::DarkWindow(dark) => metering::dark_window_frame(dark),
+        };
         let source = SyntheticRaw16::new(&self.context, SENSOR.width, SENSOR.height, &texels)?;
         let mosaic = source.source();
         self.entries.insert(sensor_ts, (source, submission.0));
@@ -221,6 +297,32 @@ impl SwitchBench {
         last_frame_with_patch: Option<i64>,
         stabilization: Stabilization,
     ) -> Option<Self> {
+        Self::start_scene(noise, ScenePattern::Textured, last_frame_with_patch, stabilization)
+    }
+
+    /// Самый полный вариант: ещё и выбор сцены.
+    pub fn start_scene(
+        noise: SceneNoise,
+        pattern: ScenePattern,
+        last_frame_with_patch: Option<i64>,
+        stabilization: Stabilization,
+    ) -> Option<Self> {
+        Self::start_scene_metered(noise, pattern, last_frame_with_patch, stabilization, None)
+    }
+
+    /// То же, но с автоэкспозицией: `Some(config)` включает AE (ящики с указанием «авто» заведены стендом), и диагностика
+    /// видоискателя показывает замер сцены ([`Self::observed_scene_log2`]).
+    pub fn start_scene_metered(
+        noise: SceneNoise,
+        pattern: ScenePattern,
+        last_frame_with_patch: Option<i64>,
+        stabilization: Stabilization,
+        auto_exposure: Option<render_loop::config::AutoExposureConfig>,
+    ) -> Option<Self> {
+        let mut config = render_config();
+        if let Some(auto_exposure) = auto_exposure {
+            config.viewfinder.auto_exposure = auto_exposure;
+        }
         let stream = RawFrameStream::new(RawFrameStreamConfig {
             viewfinder_pacing: raw_frame_stream::ViewfinderPacing::LatestWins,
             snapshot_ring_max_frames: 0,
@@ -229,12 +331,13 @@ impl SwitchBench {
         });
         let motion = denoise_rig::FakeMotionSource::new(true);
         let mut backend = headless_camera_backend_with_white_or_skip(
-            &render_config(),
+            &config,
             stream.viewfinder(),
             Box::new(move |context| {
                 Ok(Box::new(SceneImporter {
                     context: context.clone(),
                     noise,
+                    pattern,
                     last_frame_with_patch,
                     entries: HashMap::new(),
                     counters: ImportCacheCounters::default(),
@@ -242,6 +345,9 @@ impl SwitchBench {
             }),
             held_white(MANUAL_KELVIN),
         )?;
+        if auto_exposure.is_some() {
+            backend = backend.with_auto_exposure(automatic_exposure_links());
+        }
         backend = backend.with_denoise_runtime(denoise_rig::test_denoise_runtime(Some(Arc::clone(&motion) as _)));
         let journal = Arc::new(Journal::default());
         backend
@@ -291,6 +397,28 @@ impl SwitchBench {
             self.bench.backend.apply_viewfinder_command(command),
             ViewfinderCommandOutcome::Applied
         );
+    }
+
+    /// Зум `ratio`× вокруг точки `center` буфера сенсора (`None` — центр полезной области). Возвращает кадрирование, чтобы
+    /// тест мог посчитать, где окно лежит на сенсоре.
+    pub fn set_fixed_zoom(&mut self, ratio: f32, center: Option<(f32, f32)>) -> ViewfinderCrop {
+        let crop = ViewfinderCrop {
+            aspect: CropAspect::LongToShort { long: 16, short: 9 },
+            zoom: ZoomFactor::new(ratio).expect("зум"),
+            center: match center {
+                Some((x, y)) => CropCenter::BufferPixel { x, y },
+                None => CropCenter::ValidAreaCenter,
+            },
+        };
+        let command = ViewfinderCommand::SetFraming(ViewfinderFraming {
+            crop: FramingCrop::Fixed(crop),
+            destination: FramingDestination::Configured,
+        });
+        assert_eq!(
+            self.bench.backend.apply_viewfinder_command(command),
+            ViewfinderCommandOutcome::Applied
+        );
+        crop
     }
 
     /// Один кадр камеры, тик рендера и снимок того, как кадр обработан.
@@ -369,6 +497,15 @@ impl SwitchBench {
             .expect("vf")
             .denoise
             .frames_grid_carried
+    }
+
+    /// Следующий кадр камеры в книгу планов зума не записывается (как кадр, не проходивший приём): сессия берёт для него
+    /// план соседа по потоку.
+    pub fn leave_next_frame_out_of_plan_book(&mut self) {
+        self.bench
+            .backend
+            .leave_next_video_frame_out_of_plan_book()
+            .expect("сессия камеры присоединена");
     }
 
     pub fn finish(self) {

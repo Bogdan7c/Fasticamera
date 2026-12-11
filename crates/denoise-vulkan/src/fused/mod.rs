@@ -403,7 +403,8 @@ impl FusedDenoiser {
             return CleanedMosaic::NotReady;
         };
         CleanedMosaic::Ready(CleanedMosaicFrame::from_cell_image(
-            CleanedCellImage::with_origin_in_valid_area(img, written.active_extent, written.origin_in_valid_area),
+            CleanedCellImage::with_origin_in_valid_area(img, written.active_extent, written.origin_in_valid_area)
+                .with_plane_mapping(written.plane_mapping),
             written.stream,
             written.sequence,
         ))

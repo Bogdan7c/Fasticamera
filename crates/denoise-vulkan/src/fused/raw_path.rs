@@ -648,6 +648,7 @@ impl FusedDenoiser {
                     sequence: raw_frame.sequence,
                     active_extent: preview.active_extent,
                     origin_in_valid_area: preview.origin_in_valid,
+                    plane_mapping: preview.plane_mapping,
                 });
                 raw_state.has_written_ever = true;
             } else {

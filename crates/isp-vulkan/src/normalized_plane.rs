@@ -22,6 +22,7 @@ use gpu_vulkan::device_buffer::DeviceBuffer;
 use gpu_vulkan::raw_mosaic_preview::MosaicSource;
 use gpu_vulkan::storage_image::StorageImage;
 
+use crate::plane_mapping::PlaneMapping;
 use crate::quality::StreamGeneration;
 
 /// Байт на отсчёт плоскости (`f32`).
@@ -53,6 +54,8 @@ pub struct CleanedCellImage<'a> {
     mosaic_extent: vk::Extent2D,
     /// Смещение левого верхнего отсчёта изображения внутри `valid_area` (пиксели мозаики, чётное `≥ 0`).
     origin_in_valid_area: vk::Offset2D,
+    /// Как изображение лежит на сенсоре: `1:1` или уменьшенное `AreaBox` с точными началом и шагом.
+    mapping: PlaneMapping,
 }
 
 /// Хранилище очищенной мозаики для читателя (ISP / следующий этап конвейера).
@@ -257,6 +260,7 @@ impl<'a> CleanedCellImage<'a> {
             image,
             mosaic_extent,
             origin_in_valid_area: vk::Offset2D { x: 0, y: 0 },
+            mapping: PlaneMapping::Native,
         }
     }
 
@@ -270,7 +274,20 @@ impl<'a> CleanedCellImage<'a> {
             image,
             mosaic_extent,
             origin_in_valid_area,
+            mapping: PlaneMapping::Native,
         }
+    }
+
+    /// То же изображение с точным соответствием сенсору (уменьшенная плоскость `AreaBox`): хвост ISP читает по нему, а
+    /// не по смещению и размеру «виртуальной» области.
+    #[must_use]
+    pub fn with_plane_mapping(self, mapping: PlaneMapping) -> Self {
+        Self { mapping, ..self }
+    }
+
+    /// Как изображение лежит на сенсоре.
+    pub fn plane_mapping(&self) -> PlaneMapping {
+        self.mapping
     }
 
     /// Размер покрытой мозаики в отсчётах (кратно 2).
