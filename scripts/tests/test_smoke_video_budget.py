@@ -497,6 +497,18 @@ class RowTests(unittest.TestCase):
         self.assertEqual(row["losses"]["repeated_frames"], repeated)
         self.assertEqual(row["losses"]["service"], {"frames_composed": 900})
 
+    def test_a_front_duplicate_given_to_a_live_frame_is_a_repeat_group_member_and_never_a_loss_cause(self) -> None:
+        result = self.analysed(budget_result(), even_stamps(60, 3))
+        repeated = {"front_doubled_frames": 300, "front_duplicates_given_to_live_frames": 4, "total": 304}
+        # Устаревшее поле в потерях (до P2d дубль, столкнувшийся с живым кадром, считался потерей): причиной не служит.
+        result["report"]["losses"] = {"frames_lost": 0, "front_duplicate_collided": 4, "repeated_frames": repeated}
+
+        row = budget.build_row(result)
+
+        self.assertEqual(row["losses"]["repeated_frames"]["front_duplicates_given_to_live_frames"], 4)
+        self.assertNotIn("by_cause", row["losses"])
+        self.assertTrue(row["losses"]["loss_sum_matches"], "потерь 0 и причин нет: сумма сходится")
+
     def test_the_row_shows_how_the_thread_was_woken_and_the_screen_ticks_it_skipped(self) -> None:
         result = self.analysed(budget_result(), even_stamps(60, 3))
         timing = result["report"]["timing"]

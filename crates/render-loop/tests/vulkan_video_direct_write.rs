@@ -51,7 +51,8 @@ use render_loop::viewfinder::{
 };
 use render_loop::vulkan_backend::{VIDEO_ENCODER_LANES, VideoProbeSinkBackend};
 use video_contract::{PhotoFrameShape, VideoFps, VideoSourceFrame, chain_extent_for_source_frame};
-use video_path_rig::{EncoderLog, arm_and_attach_sink, arm_spec, stop_and_disarm};
+use video_path_rig::held_limit::PHONE_HELD_IMAGES;
+use video_path_rig::{EncoderLog, arm_and_attach_sink, arm_and_attach_sink_holding, arm_spec, stop_and_disarm};
 use viewfinder_rig::{ViewfinderBench, frame_timestamp, neutral_gray, offer, timing};
 
 const ENCODER_EXTENT: VideoProbeTargetExtent = VideoProbeTargetExtent { width: 128, height: 72 };
@@ -316,11 +317,14 @@ fn run_with(setup: RunSetup) -> Option<RunOutcome> {
     let (sink, composes, log) = DirectCapableSink::new(&bench.backend.context().clone(), setup.behaviour, setup.color)?;
     let direct_write_supported = sink.supports_direct_write();
     let context = bench.backend.context().clone();
-    arm_and_attach_sink(
+    // Предел телефона без запаса (18 из 18: ОДНА удержанная картинка): прямая запись, фото в записи и QuickTake обязаны
+    // работать на нём, а не только на поверхности с запасом.
+    let held = arm_and_attach_sink_holding(
         &mut bench.backend,
         unified_spec(setup.color, setup.source_frame),
         Box::new(sink),
         RecordBoundary::from_nanos(frame_timestamp(0)),
+        PHONE_HELD_IMAGES,
     );
     // Пайплайны видео-хвоста собраны при взводе; считаем только те, что появятся уже под кадрами записи.
     let pipelines_before = context.live_objects().count(LiveObjectKind::Pipeline);
@@ -371,6 +375,12 @@ fn run_with(setup: RunSetup) -> Option<RunOutcome> {
     );
     let composes = *composes.lock().expect("счётчик");
     let presented = log.lock().expect("log").presented.clone();
+    let held = held.lock().expect("журнал ограничителя").clone();
+    assert_eq!(
+        held.held_now, 0,
+        "ни одна захваченная картинка кодера не утекла: {held:?}"
+    );
+    assert!(held.max_held <= PHONE_HELD_IMAGES, "{held:?}");
     bench.finish();
     Some(RunOutcome {
         timing,

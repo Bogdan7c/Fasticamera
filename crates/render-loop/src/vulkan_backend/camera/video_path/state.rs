@@ -62,6 +62,13 @@ pub(in crate::vulkan_backend::camera) struct ArmedPath {
 }
 
 impl ArmedPath {
+    /// Слот для следующего шага видео: по кругу, но слот с неиспользованным резервом картинки кодера идёт первым
+    /// (картинку, однажды полученную у swapchain, возвращать нельзя: её обязан записать шаг этого слота).
+    pub fn try_next_step_slot(&self) -> Result<Option<super::step_ring::StepSlot>, gpu_vulkan::error::GpuError> {
+        let reserved_lane = self.encoder.as_ref().and_then(EncoderSession::reserved_lane);
+        self.steps.try_next_free_honoring_reserve(reserved_lane)
+    }
+
     /// Пока кодер закрывается или путь снимается, новые шаги видео не отправляются: кольцу шагов нужно освободиться.
     pub fn blocks_new_steps(&self) -> bool {
         self.encoder_close.is_some() || self.teardown.is_some_and(TeardownStage::blocks_new_steps)
@@ -176,6 +183,16 @@ impl VideoPathController {
     /// Взведённый путь.
     pub(in crate::vulkan_backend::camera) fn armed(&self) -> Option<&ArmedPath> {
         self.armed.as_ref()
+    }
+
+    /// Метка сенсора (нс) кадра, который стабилизатор выдаст на выход следующим (`None` — стабилизации нет или окно
+    /// look-ahead пусто). Видеошаг спрашивает это перед записью дубля кадра фронталки.
+    pub(in crate::vulkan_backend::camera) fn next_stabilized_output_timestamp_ns(&self) -> Option<i64> {
+        self.armed
+            .as_ref()?
+            .stabilizer
+            .as_ref()?
+            .next_output_sensor_timestamp_ns()
     }
 
     /// Взведённый путь для изменения.

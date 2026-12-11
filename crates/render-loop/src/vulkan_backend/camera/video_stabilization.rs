@@ -436,6 +436,12 @@ impl<L: ReleasableLease> StabilizerCore<L> {
         self.queue.clear_and_release()
     }
 
+    /// Метка сенсора (нс) кадра, который стабилизатор выдаст на выход следующим: он уже лежит в окне look-ahead, хотя
+    /// из очереди видоискателя давно взят. `None` — окно пусто (стабилизация выключена или кадров ещё нет).
+    pub(in crate::vulkan_backend::camera) fn next_output_sensor_timestamp_ns(&self) -> Option<i64> {
+        self.queue.next_output_sensor_timestamp_ns()
+    }
+
     /// Снимок текущей диагностики стабилизатора.
     pub(in crate::vulkan_backend::camera) fn diagnostics(&self) -> StabilizerDiagnosticsSnapshot {
         StabilizerDiagnosticsSnapshot {

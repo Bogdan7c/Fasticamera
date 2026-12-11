@@ -267,6 +267,17 @@ impl CameraSession {
         let display_timing = sink.display_timing_supported();
         // Факты поверхности кодера (границы числа картинок, usage): раз при подключении, в статус и в журнал.
         if let Some(facts) = sink.surface_facts() {
+            if facts.lacks_product_image_reserve() {
+                // Не ошибка запуска, но дубль фронталки и заполнитель перехода будут упираться в `Busy`: видно в журнале.
+                tracing::warn!(
+                    target: LOG_TARGET,
+                    min_image_count = facts.min_image_count,
+                    max_image_count = facts.max_image_count,
+                    granted_image_count = facts.granted_image_count,
+                    simultaneously_held = facts.simultaneously_held_images(),
+                    "поверхность кодера не даёт запаса картинок продукта: дубли и заполнители будут получать Busy"
+                );
+            }
             self.viewfinder.path_timing().set_encoder_surface_facts(facts);
         }
         let (file_fps, extent) = (armed.spec.fps, armed.spec.target_extent);

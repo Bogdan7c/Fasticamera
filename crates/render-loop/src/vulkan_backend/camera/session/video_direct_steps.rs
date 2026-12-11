@@ -99,7 +99,12 @@ impl CameraSession {
     ) -> StepEncoderWrite {
         let policy = self.video_path.switches().encoder_write;
         // Метка следующего живого кадра в очереди (кадр остаётся в очереди): по ней решается судьба дубля.
-        let next_live_sensor_ts_ns = self.frames.next_queued_sensor_timestamp_ns();
+        // При стабилизации следующий кадр на выход уже взят из очереди видоискателя и лежит в окне look-ahead: спрашиваем
+        // сначала окно, потом очередь.
+        let next_live_sensor_ts_ns = self
+            .video_path
+            .next_stabilized_output_timestamp_ns()
+            .or_else(|| self.frames.next_queued_sensor_timestamp_ns());
         let dual_cam = match self.dual_cam.encoder_base_layer() {
             EncoderBaseLayer::NoSecondLayer => DualCamMode::Disabled,
             EncoderBaseLayer::RearCamera => DualCamMode::RearIsBaseLayer,

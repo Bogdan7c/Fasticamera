@@ -13,11 +13,18 @@ use raw_frame_stream::RawFrameLease;
 /// Контракт лизинга, который может быть возвращён производителю без чтения на GPU.
 pub(in crate::vulkan_backend::camera) trait ReleasableLease {
     fn release_unused(self);
+
+    /// Метка сенсора кадра, который держит лизинг (нс): по ней очередь отвечает, какой кадр выйдет следующим.
+    fn sensor_timestamp_ns(&self) -> i64;
 }
 
 impl ReleasableLease for RawFrameLease {
     fn release_unused(self) {
         RawFrameLease::release_unused(self);
+    }
+
+    fn sensor_timestamp_ns(&self) -> i64 {
+        self.passport().sensor_timestamp.as_nanos()
     }
 }
 
@@ -88,6 +95,12 @@ impl<L: ReleasableLease> LookAheadQueue<L> {
         released
     }
 
+    /// Метка сенсора (нс) кадра, который очередь выдаст на выход следующим (старейший удержанный); `None` — очередь
+    /// пуста. Ничего не забирает и не меняет.
+    pub(in crate::vulkan_backend::camera) fn next_output_sensor_timestamp_ns(&self) -> Option<i64> {
+        self.entries.front().map(|(_, lease)| lease.sensor_timestamp_ns())
+    }
+
     /// Число удерживаемых лизингов в очереди сейчас.
     pub(in crate::vulkan_backend::camera) fn len(&self) -> usize {
         self.entries.len()
@@ -122,6 +135,16 @@ mod tests {
         fn release_unused(self) {
             self.released.fetch_add(1, Ordering::Relaxed);
         }
+
+        fn sensor_timestamp_ns(&self) -> i64 {
+            i64::try_from(self.id).unwrap_or(i64::MAX) * 1_000
+        }
+    }
+
+    #[test]
+    fn an_empty_window_has_no_next_output() {
+        let q: LookAheadQueue<TestLease> = LookAheadQueue::new(3);
+        assert_eq!(q.next_output_sensor_timestamp_ns(), None);
     }
 
     #[test]
@@ -146,6 +169,10 @@ mod tests {
         assert_eq!(popped.id, 3);
         assert_eq!(released.load(Ordering::Relaxed), 2);
         assert_eq!(q.discarded_total(), 2);
+
+        // Следующим на выход пойдёт старейший из удержанных.
+        assert_eq!(q.next_output_sensor_timestamp_ns(), Some(4_000));
+        assert_eq!(q.len(), 1, "вопрос ничего не забирает");
 
         // Остался кадр 4: drain_all отдаёт его, а clear_and_release при drop не даёт утечки.
         let drained = q.drain_all();

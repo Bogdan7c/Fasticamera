@@ -31,7 +31,7 @@ impl CameraSession {
         // Как у задней камеры: граница шагов за пробуждение из конфига, остальное ждёт в очереди.
         let step_budget = self.video_path.switches().max_steps_per_wake;
         run_within_budget(step_budget, || {
-            let slot = match self.video_path.armed().map(|armed| armed.steps.try_next_free()) {
+            let slot = match self.video_path.armed().map(|armed| armed.try_next_step_slot()) {
                 Some(Ok(Some(slot))) => slot,
                 // Все слоты в полёте: кадры фронталки подождут в своей очереди до следующего пробуждения.
                 Some(Ok(None)) | None => return StepLoop::Done,

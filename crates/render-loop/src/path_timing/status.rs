@@ -199,6 +199,25 @@ pub struct EncoderSurfaceFacts {
     pub direct_write: EncoderDirectWriteFacts,
 }
 
+impl EncoderSurfaceFacts {
+    /// Сколько картинок приложение может держать захваченными одновременно (правило Vulkan:
+    /// `выдано − minImageCount + 1`). Видеопуть держит две и более (кадр и дубль или заполнитель, кадр в полёте и резерв
+    /// следующего шага): при `1` дубль и заполнитель на этой поверхности упрутся в `Busy`.
+    pub const fn simultaneously_held_images(&self) -> u32 {
+        self.granted_image_count
+            .saturating_sub(self.min_image_count)
+            .saturating_add(1)
+    }
+
+    /// Хватает ли поверхности картинок под запас продукта ([`crate::config::PRODUCT_ENCODER_IMAGE_RESERVE`]).
+    /// `true` — не хватает (например, `maxImageCount` равен `minImageCount` и запас срезан): дубль фронталки и
+    /// заполнитель перехода рядом с живым кадром на такой поверхности упрутся в `Busy`.
+    pub fn lacks_product_image_reserve(&self) -> bool {
+        let wanted = 1_u32.saturating_add(crate::config::PRODUCT_ENCODER_IMAGE_RESERVE);
+        self.simultaneously_held_images() < wanted
+    }
+}
+
 /// Итог проверки «можно ли писать готовый кадр прямо в картинки кодера» при подключении (причина — перечислением).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EncoderDirectWriteFacts {

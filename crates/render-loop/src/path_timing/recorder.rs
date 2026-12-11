@@ -539,6 +539,31 @@ mod tests {
     }
 
     #[test]
+    fn the_phone_surface_with_eighteen_of_eighteen_images_lets_the_app_hold_one_and_the_product_reserve_gives_three() {
+        let facts_with = |granted_image_count| EncoderSurfaceFacts {
+            min_image_count: 18,
+            max_image_count: 0,
+            granted_image_count,
+            image_count_request: crate::config::EncoderImageCount::default(),
+            supports_color_attachment: true,
+            supports_storage: true,
+            supports_transfer_dst: true,
+            supports_sampled: true,
+            supported_usage_bits: 0,
+            direct_write: super::super::status::EncoderDirectWriteFacts::NotReported,
+        };
+        assert_eq!(
+            facts_with(18).simultaneously_held_images(),
+            1,
+            "прежний запрос: 18 из 18"
+        );
+        let reserve = crate::config::PRODUCT_ENCODER_IMAGE_RESERVE;
+        assert_eq!(facts_with(18 + reserve).simultaneously_held_images(), 1 + reserve);
+        assert!(facts_with(18).lacks_product_image_reserve(), "18 из 18: запаса нет");
+        assert!(!facts_with(18 + reserve).lacks_product_image_reserve());
+    }
+
+    #[test]
     fn start_window_forgets_samples_and_counters_but_keeps_surface_facts() {
         let recorder = PathTimingRecorder::default();
         let facts = EncoderSurfaceFacts {

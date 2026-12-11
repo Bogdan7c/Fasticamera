@@ -29,6 +29,8 @@ use video_contract::{VideoFps, VideoSourceFrame};
 
 use super::support::{Journal, fake_surface};
 
+pub mod held_limit;
+
 /// Граница старта «с любого кадра» (все кадры стендов позже неё).
 pub const START_AT_ANY_FRAME: RecordBoundary = RecordBoundary::from_nanos(0);
 
@@ -61,17 +63,40 @@ pub fn arm(backend: &mut VulkanDisplayBackend, spec: VideoArmSpec) {
 }
 
 /// Взвод + подставной приёмник кодера (вместо настоящей `Surface`) со стартом `starts_at`.
+///
+/// Приёмник оборачивается в [`held_limit::HeldImagesLimit`] с пределом телефона при запасе продукта
+/// ([`held_limit::PRODUCT_HELD_IMAGES`]): стенд видит дефекты, которых headless RADV не показывает. Сценарии, которым
+/// нужна одна картинка (поверхность без запаса: телефон 18 из 18), задают предел явно: [`arm_and_attach_sink_holding`]
+/// с [`held_limit::PHONE_HELD_IMAGES`]. Переменная окружения `FASTICAMERA_TEST_HELD_IMAGES` подменяет предел всех
+/// стендов (диагностика: прогнать весь набор «как на телефоне без запаса»).
 pub fn arm_and_attach_sink(
     backend: &mut VulkanDisplayBackend,
     spec: VideoArmSpec,
     sink: Box<dyn VideoProbeSinkBackend>,
     starts_at: RecordBoundary,
 ) {
+    arm_and_attach_sink_holding(backend, spec, sink, starts_at, held_limit::default_held_images());
+}
+
+/// То же, что [`arm_and_attach_sink`], но с явным числом одновременно удержанных картинок (`held_limit`).
+pub fn arm_and_attach_sink_holding(
+    backend: &mut VulkanDisplayBackend,
+    spec: VideoArmSpec,
+    sink: Box<dyn VideoProbeSinkBackend>,
+    starts_at: RecordBoundary,
+    held_limit: usize,
+) -> std::sync::Arc<Mutex<held_limit::HeldImagesLog>> {
+    let (sink, held) = held_limit::HeldImagesLimit::new(sink, held_limit);
     arm(backend, spec);
     assert_eq!(
-        backend.attach_video_encoder_sink_for_test(sink, starts_at, spec.orientation_hint().unwrap_or_default()),
+        backend.attach_video_encoder_sink_for_test(
+            Box::new(sink),
+            starts_at,
+            spec.orientation_hint().unwrap_or_default()
+        ),
         VideoProbeCommandOutcome::Applied
     );
+    held
 }
 
 /// Подключение кодера настоящей командой `AttachEncoder` (headless swapchain на ПК).

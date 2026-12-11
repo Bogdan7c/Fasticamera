@@ -243,6 +243,13 @@ impl EncoderSession {
         }
     }
 
+    /// Полоса, на которой лежит неиспользованный резерв: следующий шаг обязан идти в слоте этой полосы и забрать
+    /// резерв (см. [`ImageReservations::first_held_primary_lane`]). `None` — резервов нет, слот выбирается по кругу.
+    pub(in crate::vulkan_backend::camera) fn reserved_lane(&self) -> Option<usize> {
+        self.reserved_images
+            .first_held_primary_lane(super::step_ring::ENCODER_LANES_PER_STEP)
+    }
+
     /// Сколько картинок получено заранее и не использовано.
     #[cfg(test)]
     pub(in crate::vulkan_backend::camera) fn reserved_image_count(&self) -> usize {

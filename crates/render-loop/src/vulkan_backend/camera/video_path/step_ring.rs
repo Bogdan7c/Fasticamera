@@ -112,13 +112,22 @@ impl StepRing {
         })
     }
 
-    /// Следующий слот по кругу, если его прошлый шаг уже завершён на GPU (без ожидания). `None` — все слоты в
-    /// полёте: кадр остаётся в очереди видоискателя до следующего пробуждения (не теряется).
-    pub(in crate::vulkan_backend::camera) fn try_next_free(&self) -> Result<Option<StepSlot>, GpuError> {
-        if !self.ring.is_slot_free(self.next)? {
+    /// Слот для следующего шага с учётом резерва картинки кодера. `reserved_lane` — полоса неиспользованного резерва
+    /// (см. `EncoderSession::reserved_lane`): шаг обязан идти в слоте этой полосы, потому что картинку, однажды
+    /// полученную у swapchain, нельзя вернуть и нельзя заменить второй (предел телефона — одна захваченная). Слот
+    /// резерва ещё в полёте — `None`: кадр ждёт в очереди видоискателя, ничего не теряется. Без резерва — слот по кругу.
+    pub(in crate::vulkan_backend::camera) fn try_next_free_honoring_reserve(
+        &self,
+        reserved_lane: Option<usize>,
+    ) -> Result<Option<StepSlot>, GpuError> {
+        let index = reserved_lane
+            .map(|lane| lane / ENCODER_LANES_PER_STEP)
+            .filter(|&index| index < self.plan.steps)
+            .unwrap_or(self.next);
+        if !self.ring.is_slot_free(index)? {
             return Ok(None);
         }
-        Ok(Some(self.slot_of(self.next)))
+        Ok(Some(self.slot_of(index)))
     }
 
     /// Слот отправлял работу и её итоги надо собрать перед новой записью (true — один раз).

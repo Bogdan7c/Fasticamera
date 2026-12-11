@@ -21,15 +21,26 @@ pub const MAX_ENCODER_IMAGE_REQUEST: u32 = 32;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum EncoderImageCount {
-    /// Не меньше `count` картинок. Продукт — `count = 5`.
+    /// Не меньше `count` картинок (прежний продукт — `count = 5`; на телефоне при `minImageCount = 18` это ровно 18 и
+    /// одна одновременно удержанная картинка — для продукта не годится).
     AtLeast { count: u32 },
     /// Минимум поверхности плюс `extra` картинок запаса.
     SurfaceMinimumPlus { extra: u32 },
 }
 
+/// Запас картинок кодера сверх `minImageCount` поверхности в продукте.
+///
+/// Приложение держит захваченными одновременно не больше `выдано − minImageCount + 1` картинок (правило Vulkan; на
+/// телефоне `minImageCount = 18`). При запасе 0 это ОДНА картинка, а видеопуть держит две и более сразу: кадр шага и
+/// его дубль (фронталка 30 к/с в файле 60), кадр и заполнитель перехода, кадр в полёте и резерв под следующий шаг.
+/// Запас 2 даёт три: цена одна-две лишние картинки кодера (4K — около 33 МБ каждая, 1080p — 8 МБ).
+pub const PRODUCT_ENCODER_IMAGE_RESERVE: u32 = 2;
+
 impl Default for EncoderImageCount {
     fn default() -> Self {
-        Self::AtLeast { count: 5 }
+        Self::SurfaceMinimumPlus {
+            extra: PRODUCT_ENCODER_IMAGE_RESERVE,
+        }
     }
 }
 
@@ -152,7 +163,12 @@ mod tests {
     #[test]
     fn defaults_are_the_current_product_behaviour() {
         let config = VideoPathAbConfig::default();
-        assert_eq!(config.encoder_image_count, EncoderImageCount::AtLeast { count: 5 });
+        assert_eq!(
+            config.encoder_image_count,
+            EncoderImageCount::SurfaceMinimumPlus {
+                extra: PRODUCT_ENCODER_IMAGE_RESERVE
+            }
+        );
         assert_eq!(config.encoder_write, EncoderWritePolicy::Direct);
         assert_eq!(config.preview_scale, PreviewScalePolicy::FitScreen);
         assert_eq!(config.display_present, DisplayPresentTiming::AfterGpuDone);

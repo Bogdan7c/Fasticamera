@@ -58,6 +58,27 @@ impl ImageReservations {
         Some(self.held.swap_remove(index).1)
     }
 
+    /// Младшая ПЕРВИЧНАЯ полоса (`lane % lanes_per_step == 0`), на которой лежит неиспользованный резерв
+    /// (`None` — таких резервов нет).
+    ///
+    /// Инвариант владельца: картинка swapchain, однажды полученная, не возвращается драйверу, а полоса (семафор
+    /// acquire, дескрипторы) принадлежит слоту шага. Поэтому резерв, который шаг получает перед кадром, обязан забрать
+    /// СЛЕДУЮЩИЙ шаг ЭТОГО слота: выдача слотов спрашивает полосу резерва
+    /// ([`super::encoder::EncoderSession::reserved_lane`]) и не уходит на другой слот. Иначе при пределе «держим одну
+    /// картинку» (телефон: выдано 18 из `minImageCount` 18) другой слот просит вторую картинку, получает `Busy` и
+    /// ждёт вечно, а резерв так и лежит нетронутым.
+    ///
+    /// Вторичные полосы (дубль кадра фронталки, второй заполнитель) слот не закрепляют: их резерв появляется, когда
+    /// кадр шага не дошёл до записи, и достаётся следующему дублю того же слота; закрепи он слот, шаги навсегда
+    /// сузились бы до одного слота.
+    pub(in crate::vulkan_backend::camera) fn first_held_primary_lane(&self, lanes_per_step: usize) -> Option<usize> {
+        self.held
+            .iter()
+            .map(|(lane, _)| *lane)
+            .filter(|lane| lane % lanes_per_step == 0)
+            .min()
+    }
+
     /// Сколько резервов не забрано.
     #[cfg(test)]
     pub(in crate::vulkan_backend::camera) fn held_count(&self) -> usize {
@@ -95,6 +116,40 @@ mod tests {
         assert_eq!(reservations.take(2).map(|taken| taken.image_index), Some(7));
         assert!(reservations.take(2).is_none(), "второй раз тот же резерв не выдаётся");
         assert_eq!(reservations.held_count(), 0);
+    }
+
+    #[test]
+    fn the_lowest_primary_lane_is_reported_until_its_image_is_taken() {
+        let mut reservations = ImageReservations::default();
+        assert_eq!(reservations.first_held_primary_lane(2), None);
+        reservations.hold(6, image(1));
+        reservations.hold(4, image(2));
+        assert_eq!(reservations.first_held_primary_lane(2), Some(4));
+        assert!(reservations.take(4).is_some());
+        assert_eq!(reservations.first_held_primary_lane(2), Some(6));
+        assert!(reservations.take(6).is_some());
+        assert_eq!(reservations.first_held_primary_lane(2), None);
+    }
+
+    #[test]
+    fn a_stray_duplicate_lane_reserve_never_pins_a_step_slot() {
+        let mut reservations = ImageReservations::default();
+        // Кадр шага не дошёл до записи: вернулись обе картинки, первичная (полоса 2) и вторичная (полоса 3).
+        reservations.hold(3, image(1));
+        assert_eq!(
+            reservations.first_held_primary_lane(2),
+            None,
+            "одна вторичная полоса слот не закрепляет"
+        );
+        reservations.hold(2, image(2));
+        assert_eq!(reservations.first_held_primary_lane(2), Some(2));
+        assert!(reservations.take(2).is_some());
+        assert_eq!(
+            reservations.first_held_primary_lane(2),
+            None,
+            "вторичный резерв остался, слот свободен"
+        );
+        assert_eq!(reservations.held_count(), 1, "картинка вторичной полосы не потеряна");
     }
 
     #[test]

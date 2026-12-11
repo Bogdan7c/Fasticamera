@@ -34,13 +34,15 @@ use raw_frame_stream::{RawFrameStream, RawFrameStreamConfig};
 use render_loop::backend::DisplayBackend;
 use render_loop::path_timing::ThroughChainReason;
 use render_loop::viewfinder::{
-    FramingCrop, FramingDestination, VideoProbeChainMode, VideoProbeColorMode, ViewfinderCommand,
-    ViewfinderCommandOutcome, ViewfinderFraming,
+    FramingCrop, FramingDestination, StabilizationMarginCells, StabilizationRequest, VideoArmSpec, VideoProbeChainMode,
+    VideoProbeColorMode, VideoStabilizationAttachConfig, ViewfinderCommand, ViewfinderCommandOutcome,
+    ViewfinderFraming,
 };
 use render_loop::vulkan_backend::VIDEO_ENCODER_LANES;
 use support::{Journal, fake_surface};
-use video_contract::VideoFps;
+use video_contract::{HorizonBehavior, StabilizationMode, VideoFps};
 use video_path_rig::{START_AT_ANY_FRAME, arm_and_attach_sink, arm_spec, stop_and_disarm};
+use video_stabilization::{HorizonLevelingCropPolicy, OisCompensationMode};
 use viewfinder_rig::{GRAY_TS, MANUAL_KELVIN, Returned};
 use vulkan_support::{
     assert_no_validation_errors, assert_presented_or_skipped, headless_camera_backend_with_white_or_skip, held_white,
@@ -66,21 +68,48 @@ const FRAMES_FASTER_THAN_THE_FILE: usize = 1;
 /// Кадров всплеска, у которых следующий кадр уже в очереди раньше слота дубля (первый кадр всплеска).
 const DUPLICATES_GIVEN_TO_LIVE_FRAMES: usize = 1;
 
-#[test]
-fn a_burst_of_front_frames_loses_no_live_frame_and_the_skipped_duplicates_are_counted_as_repeats() {
+/// Стабилизация видео в прогоне.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BurstStabilization {
+    /// Выходы идут сразу по приходу кадров: следующий кадр лежит в очереди видоискателя.
+    Off,
+    /// Режим `Standard` с окном look-ahead: следующий кадр на выход уже взят из очереди и ждёт в окне стабилизатора.
+    Standard,
+}
+
+/// Окно look-ahead стенда со стабилизацией, кадров.
+const LOOK_AHEAD_FRAMES: u32 = 3;
+
+/// Итог прогона всплеска.
+struct BurstOutcome {
+    routes: render_loop::path_timing::EncoderRouteCounters,
+    probe: render_loop::viewfinder::VideoProbeSinkDiagnostics,
+    /// `(номер показа, метка)` кадров, поставленных в кодер.
+    presented: Vec<(u32, i64)>,
+}
+
+/// Снимает сценарий «ровные кадры → всплеск из двух → ровные» на фронталке 30 к/с в файле 60 к/с.
+fn run_burst(stabilization: BurstStabilization) -> Option<BurstOutcome> {
     let stream = RawFrameStream::new(RawFrameStreamConfig {
         viewfinder_pacing: raw_frame_stream::ViewfinderPacing::LatestWins,
         snapshot_ring_max_frames: 0,
+        video_look_ahead_frames: if stabilization == BurstStabilization::Standard {
+            LOOK_AHEAD_FRAMES
+        } else {
+            0
+        },
         ..RawFrameStreamConfig::default()
     });
-    let Some(mut backend) = headless_camera_backend_with_white_or_skip(
+    let gyro = denoise_rig::FakeMotionSource::new(true);
+    let mut backend = headless_camera_backend_with_white_or_skip(
         &render_config(),
         stream.viewfinder(),
         Box::new(|ctx| Ok(Box::new(BullseyeImporter::new(ctx.clone())))),
         held_white(MANUAL_KELVIN),
-    ) else {
-        return;
-    };
+    )?;
+    if stabilization == BurstStabilization::Standard {
+        backend = backend.with_denoise_runtime(denoise_rig::test_denoise_runtime(Some(Arc::clone(&gyro) as _)));
+    }
     let journal = Arc::new(Journal::default());
     backend
         .attach(fake_surface(&journal, 20), DISPLAY_SIZE)
@@ -96,14 +125,28 @@ fn a_burst_of_front_frames_loses_no_live_frame_and_the_skipped_duplicates_are_co
         .with_direct_write();
     if !render_loop::vulkan_backend::VideoProbeSinkBackend::supports_direct_write(&sink) {
         eprintln!("пропуск: headless swapchain кодера не даёт STORAGE на этом устройстве");
-        return;
+        return None;
     }
-    let spec = arm_spec(
+    let mut spec = arm_spec(
         ENCODER_EXTENT,
         VideoProbeColorMode::Sdr8,
         VideoFps::Fps60,
         VideoProbeChainMode::UnifiedVideoIsp,
     );
+    if stabilization == BurstStabilization::Standard {
+        spec = VideoArmSpec {
+            stab_margin_cells: StabilizationMarginCells { width: 4, height: 2 },
+            stabilization: StabilizationRequest::Active(VideoStabilizationAttachConfig {
+                mode: StabilizationMode::Standard,
+                look_ahead_frames: LOOK_AHEAD_FRAMES as usize,
+                horizon_behavior: HorizonBehavior::Disabled,
+                ois_mode: OisCompensationMode::PureGyro,
+                horizon_crop_policy: HorizonLevelingCropPolicy::NoUpscale,
+                ..Default::default()
+            }),
+            ..spec
+        };
+    }
     arm_and_attach_sink(&mut backend, spec, Box::new(sink), START_AT_ANY_FRAME);
     assert_eq!(
         backend.apply_viewfinder_command(ViewfinderCommand::SetFraming(ViewfinderFraming {
@@ -135,8 +178,20 @@ fn a_burst_of_front_frames_loses_no_live_frame_and_the_skipped_duplicates_are_co
     let after_burst_ts_ns = burst_first_ts_ns + (BURST_FRAMES - 1) * BURST_SPACING_NS + SENSOR_PERIOD_30_NS;
     schedule.push((after_burst_ts_ns, burst_tick + 2));
     assert_eq!(schedule.len(), LIVE_FRAMES);
+    // Под стабилизацией выход отстаёт от входа на окно look-ahead: добавляем ровные кадры, чтобы всплеск дошёл до файла.
+    let mut last_tick = burst_tick + 3;
+    if stabilization == BurstStabilization::Standard {
+        for extra in 1..=i64::from(LOOK_AHEAD_FRAMES) + 2 {
+            schedule.push((
+                after_burst_ts_ns + extra * SENSOR_PERIOD_30_NS,
+                burst_tick + 2 + 2 * extra as u64,
+            ));
+        }
+        last_tick = burst_tick + 4 + 2 * (i64::from(LOOK_AHEAD_FRAMES) as u64 + 2);
+    }
 
-    for tick in 0..=burst_tick + 3 {
+    for tick in 0..=last_tick {
+        gyro.push_zero_gyro_up_to(now_ns + TICK_NS);
         for &(sensor_ts_ns, _) in schedule.iter().filter(|(_, offer_tick)| *offer_tick == tick) {
             offer_with_noise(&stream, epoch, sensor_ts_ns, sequence, &ret);
             sequence += 1;
@@ -150,6 +205,30 @@ fn a_burst_of_front_frames_loses_no_live_frame_and_the_skipped_duplicates_are_co
     let diagnostics = backend.diagnostics();
     let routes = diagnostics.video_path_timing.encoder_routes;
     let probe = diagnostics.viewfinder.expect("vf").video_probe;
+    let presented = log.lock().expect("log").presented.clone();
+    stop_and_disarm(&mut backend, START_AT_ANY_FRAME);
+    stream.producer().end_stream(epoch);
+    assert!(backend.detach().is_some());
+    let counters = stream.counters();
+    assert_eq!(counters.leaked_leases, 0, "{counters:?}");
+    assert_no_validation_errors(backend.context());
+    Some(BurstOutcome {
+        routes,
+        probe,
+        presented,
+    })
+}
+
+#[test]
+fn a_burst_of_front_frames_loses_no_live_frame_and_the_skipped_duplicates_are_counted_as_repeats() {
+    let Some(BurstOutcome {
+        routes,
+        probe,
+        presented,
+    }) = run_burst(BurstStabilization::Off)
+    else {
+        return;
+    };
     assert_eq!(
         routes.direct, LIVE_FRAMES as u64,
         "все живые кадры фронталки идут прямой записью: {routes:?}"
@@ -182,7 +261,6 @@ fn a_burst_of_front_frames_loses_no_live_frame_and_the_skipped_duplicates_are_co
         "отданный дубль не считается невписанным: {probe:?}"
     );
 
-    let presented = log.lock().expect("log").presented.clone();
     assert_eq!(
         presented.len(),
         LIVE_FRAMES + written_duplicates,
@@ -201,11 +279,39 @@ fn a_burst_of_front_frames_loses_no_live_frame_and_the_skipped_duplicates_are_co
         exact_period_steps, written_duplicates,
         "каждый записанный дубль стоит ровно на период файла после своего кадра: {presented:?}"
     );
+}
 
-    stop_and_disarm(&mut backend, START_AT_ANY_FRAME);
-    stream.producer().end_stream(epoch);
-    assert!(backend.detach().is_some());
-    let counters = stream.counters();
-    assert_eq!(counters.leaked_leases, 0, "{counters:?}");
-    assert_no_validation_errors(backend.context());
+#[test]
+fn a_burst_under_stabilization_also_loses_no_live_frame_because_the_next_output_is_asked_from_the_look_ahead_window() {
+    let Some(BurstOutcome {
+        routes,
+        probe,
+        presented,
+    }) = run_burst(BurstStabilization::Standard)
+    else {
+        return;
+    };
+    assert_eq!(
+        probe.non_monotonic_dropped.total(),
+        0,
+        "ни один живой кадр не отброшен охраной монотонности: {probe:?}"
+    );
+    assert_eq!(
+        probe.drops_queue_overflow + probe.drops_camera_lost + probe.drops_encoder_busy + probe.drops_encoder_error,
+        0,
+        "{probe:?}"
+    );
+    assert_eq!(
+        probe.front_duplicate_collided, 1,
+        "дубль первого кадра всплеска отдан следующему кадру из окна look-ahead: {probe:?}"
+    );
+    assert!(
+        presented.windows(2).all(|pair| pair[1].1 > pair[0].1),
+        "метки кодера строго растут: {presented:?}"
+    );
+    assert_eq!(
+        routes.through_chain_total(),
+        0,
+        "все кадры файла идут прямой записью, ни одного через копию: {routes:?}"
+    );
 }

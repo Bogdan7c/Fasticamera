@@ -45,6 +45,7 @@ use render_loop::viewfinder::{
 use render_loop::vulkan_backend::VIDEO_ENCODER_LANES;
 use support::{Journal, fake_surface};
 use video_contract::VideoFps;
+use video_path_rig::held_limit::HeldImagesLimit;
 use video_path_rig::{START_AT_ANY_FRAME, arm_and_attach_sink, arm_spec, stop_and_disarm};
 use viewfinder_rig::{GRAY_TS, MANUAL_KELVIN, Returned};
 use vulkan_support::{
@@ -55,6 +56,8 @@ use vulkan_support::{
 const FILE_PERIOD_NS: i64 = 16_666_666;
 /// Шаг тика показа стенда.
 const TICK_NS: i64 = 16_666_667;
+/// Сколько картинок кодера одновременно держит приложение на телефоне при умолчании запроса (`минимум + 2`).
+const HELD_IMAGES_LIMIT: usize = 3;
 
 fn unified_60() -> VideoArmSpec {
     arm_spec(
@@ -130,6 +133,8 @@ fn run_flip_scenario(cfg: RenderLoopConfig, expected_preview: AppliedPreviewScal
         eprintln!("пропуск: headless swapchain кодера не даёт STORAGE на этом устройстве");
         return;
     }
+    // Как у телефона с запасом `DEFAULT_ENCODER_IMAGES_HELD`: кадр + дубль/заполнитель держатся одновременно.
+    let (sink, held) = HeldImagesLimit::new(Box::new(sink), HELD_IMAGES_LIMIT);
     arm_and_attach_sink(&mut backend, unified_60(), Box::new(sink), START_AT_ANY_FRAME);
     assert_eq!(
         backend.apply_viewfinder_command(framing(LensFacing::Back, &catalog)),
@@ -247,6 +252,8 @@ fn run_flip_scenario(cfg: RenderLoopConfig, expected_preview: AppliedPreviewScal
     let counters = stream.counters();
     assert_eq!(counters.leaked_leases, 0, "{counters:?}");
     assert_no_validation_errors(backend.context());
+    let held = held.lock().expect("журнал ограничителя").clone();
+    assert_eq!(held.held_now, 0, "ни одна захваченная картинка не потеряна: {held:?}");
 }
 
 /// Умеет ли подставной кодер на этой поверхности писать прямо (иначе сценарий проверять нечем).

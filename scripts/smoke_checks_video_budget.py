@@ -59,7 +59,6 @@ LOSS_CAUSE_FIELDS = (
     "render_not_live_frames",
     "source_unavailable_frames",
     "hidden_frames_unfilled",
-    "front_duplicate_collided",
     "front_duplicate_unwritten",
     "step_submit_failures",
 )
@@ -75,7 +74,8 @@ LOSS_SERVICE_FIELDS = (
     "lookahead_frames_discarded",
 )
 """Служебные счётчики записи: это факты, а не потери (вне записи, до старта, ожидание кодера). Повторённые кадры
-(заполнители, вторая запись кадра фронталки, удержанные кадры) — отдельная группа ``repeated_frames``."""
+(заполнители, вторая запись кадра фронталки, удержанные кадры, дубли, отданные живым кадрам) — отдельная группа
+``repeated_frames``: дубль, уступивший слот живому кадру, не потеря (ни один кадр файла не пропал)."""
 
 
 def _acceptance_of(report: dict) -> str:

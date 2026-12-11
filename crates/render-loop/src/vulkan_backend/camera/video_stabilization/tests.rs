@@ -31,6 +31,10 @@ impl ReleasableLease for TrackedLease {
         self.finished = true;
         self.released_unused.fetch_add(1, Ordering::Relaxed);
     }
+
+    fn sensor_timestamp_ns(&self) -> i64 {
+        i64::try_from(self.frame_seq).unwrap_or(i64::MAX)
+    }
 }
 
 impl Drop for TrackedLease {
