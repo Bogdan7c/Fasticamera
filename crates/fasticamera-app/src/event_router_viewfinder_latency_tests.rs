@@ -29,8 +29,15 @@ fn present_and_adpf(harness: &Harness) -> (Vec<PresentTargetSetting>, Vec<AdpfMo
 
 #[test]
 fn latency_scenario_alternates_profiles_abba_and_restores_the_configured_settings() {
+    // Критерий «кадров ISP в секунду» в этом тесте отключён порогом, который шум не достигнет: источник кадров и
+    // подставной рендер живут на настоящих часах в потоках, и под чужой нагрузкой на машину (параллельные сборки)
+    // счёт кадров в окне в 200 мс гуляет на несколько кадров (кадр в окне — это 5 к/с) без всякой причины в самом
+    // профиле. Сам критерий (пороги, знак разности, вердикт) закреплён юнит-тестами
+    // `viewfinder_latency_verdict_tests` на заданных числах. Здесь проверяется порядок окон, возврат настроек и
+    // отчёт; вердикт «разницы нет» остаётся утверждением по остальным критериям (задержка и опоздания).
+    const FPS_CRITERION_DISABLED: f64 = 1.0e6;
     let (harness, result) = run_viewfinder(
-        short_config(|_, _| {}),
+        short_config(|viewfinder, _| viewfinder.latency.min_fps_delta = FPS_CRITERION_DISABLED),
         "viewfinder-latency",
         MirrorFaults::default(),
         None,

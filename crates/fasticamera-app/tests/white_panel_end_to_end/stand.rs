@@ -11,6 +11,7 @@
 //! эталон — чистый кадр видоискателя; экран исполняет эффекты и рисует свой список, который тест читает.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use camera_contract::frame_passport::CaptureColorHints;
@@ -18,8 +19,10 @@ use camera_contract::white_reading::WhiteReadingBoard;
 use camera_contract::zoom::LensIntentChannel;
 use camera_core::CameraHandle;
 use camera_core::status::CameraStatus;
-use camera_screen::{CameraScreen, ScreenAction, ScreenConfig, ScreenTouch};
-use fasticamera::camera_screen_effects::{EffectCounters, EffectExecutor, EffectTargets, HandleCameraPort};
+use camera_screen::{CameraScreen, ScreenAction, ScreenCameraIntent, ScreenConfig, ScreenTouch};
+use fasticamera::camera_screen_effects::{
+    CameraIntentOutcome, CameraIntentPort, EffectCounters, EffectExecutor, EffectTargets, HandleCameraPort,
+};
 use fasticamera::camera_screen_facts::EngineFactsSource;
 use fasticamera::camera_screen_input::{InputDelivery, ScreenInputSender, screen_input_channel};
 use fasticamera::camera_screen_service::SilentShutterSound;
@@ -62,6 +65,29 @@ pub enum CameraPort {
     Absent,
 }
 
+/// Порт к движку, который помнит номер последней команды, принятой очередью движка по просьбе экрана.
+///
+/// Экран на потоке теста ставит команды в очередь движка, а движок разбирает их на СВОЁМ потоке: кадры UI идут
+/// быстрее, чем на телефоне (виртуальное время, без реального ожидания), и под нагрузкой на машину поток движка
+/// отстаёт на десятки команд. Тест, прочитавший статус движка сразу после жеста, видел бы лишь начало жеста.
+/// Номер последней принятой команды позволяет дождаться, пока движок разберёт ВСЁ, что сказал экран
+/// ([`PanelStand::wait_engine_handled_screen_commands`]).
+struct CommandRecordingPort {
+    inner: Box<dyn CameraIntentPort>,
+    last_accepted_command: Arc<AtomicU64>,
+}
+
+impl CameraIntentPort for CommandRecordingPort {
+    fn deliver(&self, intent: ScreenCameraIntent) -> CameraIntentOutcome {
+        let outcome = self.inner.deliver(intent);
+        if let CameraIntentOutcome::Sent(command) = outcome {
+            // Номера команд растут вместе с порядком прихода; нужен самый большой из принятых.
+            self.last_accepted_command.fetch_max(command.0, Ordering::SeqCst);
+        }
+        outcome
+    }
+}
+
 pub struct PanelStand {
     /// Движок + рендер + эталонные прогоны кадров камеры.
     pub engine: Stand,
@@ -73,6 +99,8 @@ pub struct PanelStand {
     side: ScreenSideRecords,
     last_ui: DrawList,
     ui_frame_index: i64,
+    /// Номер последней команды, которую очередь движка приняла по просьбе экрана (`0` — ни одной).
+    last_accepted_command: Arc<AtomicU64>,
 }
 
 impl PanelStand {
@@ -99,8 +127,12 @@ impl PanelStand {
         let facts_freeze = FactsFreeze::default();
         let (sender, receiver) = screen_input_channel(INPUT_QUEUE_CAPACITY);
         let board = Arc::new(ScreenBoard::default());
-        let camera: Box<dyn fasticamera::camera_screen_effects::CameraIntentPort> = match port {
-            CameraPort::LiveEngine => Box::new(HandleCameraPort::new(engine.handle())),
+        let last_accepted_command = Arc::new(AtomicU64::new(0));
+        let camera: Box<dyn CameraIntentPort> = match port {
+            CameraPort::LiveEngine => Box::new(CommandRecordingPort {
+                inner: Box::new(HandleCameraPort::new(engine.handle())),
+                last_accepted_command: Arc::clone(&last_accepted_command),
+            }),
             CameraPort::Absent => Box::new(fasticamera::camera_screen_effects::AbsentCameraPort),
         };
         let executor = EffectExecutor::new(EffectTargets {
@@ -146,6 +178,7 @@ impl PanelStand {
             side,
             last_ui: DrawList::new(LightDirection::from_angle_degrees(45.0)),
             ui_frame_index: 0,
+            last_accepted_command,
         };
         // Первый кадр: экран разбирает размер поверхности и строит раскладку (до этого цели касаний не посчитать).
         stand.ui_frames(1);
@@ -157,13 +190,29 @@ impl PanelStand {
         self.engine.handle()
     }
 
+    /// Статус движка ПОСЛЕ того, как он разобрал всё, что сказал экран (иначе под нагрузкой видно полжеста).
     pub fn status(&self) -> CameraStatus {
+        self.wait_engine_handled_screen_commands();
         self.engine.status()
     }
 
-    /// Ждёт состояния движка по условию (`Stand::wait_status`).
+    /// Ждёт состояния движка по условию (`Stand::wait_status`), но не раньше, чем движок разобрал всё, что сказал
+    /// экран: условие вида «белое стало ручным» выполняется уже первым шагом жеста, а тест читает итог целого жеста.
     pub fn wait_status(&self, what: &str, matches: impl Fn(&CameraStatus) -> bool) -> CameraStatus {
+        self.wait_engine_handled_screen_commands();
         self.engine.wait_status(what, matches)
+    }
+
+    /// Ждёт, пока движок разберёт все команды, которые очередь приняла по просьбе экрана. Очередь движка идёт строго
+    /// по номерам, поэтому «разобрано не меньше N команд» значит «разобрана и команда номер N, и все до неё».
+    pub fn wait_engine_handled_screen_commands(&self) {
+        let last_accepted = self.last_accepted_command.load(Ordering::SeqCst);
+        if last_accepted == 0 {
+            return;
+        }
+        self.engine.wait_status("движок разобрал команды экрана", |status| {
+            status.counters.commands_handled >= last_accepted
+        });
     }
 
     /// Возобновление приложения: движок открывает камеру, рендер получает поток; экран «видит живую камеру» с
@@ -257,6 +306,11 @@ impl PanelStand {
     /// движок на этих кадрах).
     pub fn ui_frames(&mut self, count: usize) {
         for _ in 0..count {
+            // На телефоне между кадрами UI проходят 16 мс, а движок разбирает команду за доли миллисекунды: к
+            // следующему кадру экран видит факты, уже учитывающие его прежние намерения. Здесь кадры идут без
+            // реального ожидания, поэтому «движок успел» обеспечивается явно (без этого под нагрузкой часть жеста
+            // считалась бы от устаревших фактов и терялась). Нарочно отстающие факты воспроизводит `FactsFreeze`.
+            self.wait_engine_handled_screen_commands();
             self.ui_frame_index += 1;
             let request = UiFrameRequest {
                 present_time: MonotonicNanos::from_nanos(self.ui_frame_index * UI_FRAME_MS * 1_000_000),

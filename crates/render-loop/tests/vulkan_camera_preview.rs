@@ -227,6 +227,17 @@ fn frames_flow_and_leases_return(policy: UnchangedFramePolicy) {
         wait_until(DEADLINE, || rig.imports_alive.load(Ordering::SeqCst) == 0),
         "импорты не освобождены после остановки потока"
     );
+    // Статус рендера публикует счётчики показа раз в период опроса диагностики и отстаёт от событий потока: счёт сразу
+    // после возвратов мог не включать последних показанных кадров (тогда проверка ниже видела «новые кадры после
+    // остановки», которых не было). Поэтому счёт берётся, когда статус ДОГНАЛ число кадров, которые поток выдал на
+    // показ: раньше читать его нельзя, а после этого новые кадры могли бы появиться только по ошибке потока.
+    assert!(
+        wait_until(DEADLINE, || rig.camera_presented()
+            == rig.stream.counters().viewfinder_delivered),
+        "статус не догнал число выданных на показ кадров: показано {}, выдано {}",
+        rig.camera_presented(),
+        rig.stream.counters().viewfinder_delivered
+    );
     let presented_after_stop = rig.camera_presented();
 
     rig.destroy_surface(1);

@@ -5,6 +5,7 @@
 #![allow(dead_code, reason = "общий модуль тестов: каждый тест берёт своё подмножество")]
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ash::vk;
@@ -18,6 +19,7 @@ use gpu_vulkan::video_encoder_target::{
     AcquiredEncoderImage, VideoEncoderAcquire, VideoEncoderColorMode, VideoEncoderError, VideoEncoderSurfaceTarget,
 };
 
+use raw_frame_stream::RawFrameStream;
 use render_loop::backend::DisplayBackend;
 use render_loop::thread::MonotonicTimer as _;
 use render_loop::viewfinder::{
@@ -177,6 +179,33 @@ pub fn settle_disarm(backend: &mut VulkanDisplayBackend) {
     panic!("снятие взвода не завершилось за 4 с пробуждений");
 }
 
+/// Сколько ждать, пока поток рендера стенда разберёт очередь видоискателя: щедрый предел на самую нагруженную машину.
+/// Это не срок, который тест проверяет, а защита от зависания: в норме очередь пустеет за десятки миллисекунд.
+const QUEUE_DRAIN_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Пробуждения потока рендера (`wake`) до тех пор, пока очередь видоискателя не опустеет (`viewfinder_queued == 0`).
+///
+/// Зачем. «Поток рендера успевает за камерой» в стенде нельзя выражать паузой между кадрами: сколько кадров поток
+/// разберёт за пробуждение, зависит от того, как быстро GPU освобождает слоты шагов, то есть от нагрузки машины.
+/// Тест, чья точная арифметика потерь предполагает «очередь к приходу следующего кадра пуста», ждёт именно этого
+/// наблюдаемого состояния. Возвращает число сделанных пробуждений. Не дольше [`QUEUE_DRAIN_LIMIT`]: очередь, которая
+/// не пустеет (кодер занят, слотов нет), — провал теста с диагностикой, а не бесконечное ожидание.
+pub fn wake_until_viewfinder_queue_is_empty(stream: &RawFrameStream, mut wake: impl FnMut()) -> usize {
+    let started = std::time::Instant::now();
+    let mut wakes = 0;
+    while stream.counters().viewfinder_queued > 0 {
+        assert!(
+            started.elapsed() < QUEUE_DRAIN_LIMIT,
+            "очередь видоискателя не опустела за {QUEUE_DRAIN_LIMIT:?} ({wakes} пробуждений): {:?}",
+            stream.counters()
+        );
+        wake();
+        wakes += 1;
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    wakes
+}
+
 /// Что подставной кодер увидел: метки показанных кадров и окна источника каждой компоновки.
 #[derive(Debug, Default)]
 pub struct EncoderLog {
@@ -195,12 +224,40 @@ pub struct EncoderLog {
 /// Сколько раз подставной кодер повторяет ложный `NOT_READY` тестового WSI.
 const WSI_SPURIOUS_RETRIES: usize = 20;
 
+/// Ворота «кодер занят», которыми тест управляет по СОБЫТИЯМ сценария (после такого-то кадра камеры), а не по числу
+/// вызовов `acquire`.
+///
+/// Сценарий `busy_on` у [`RecordingSink`] привязан к номерам вызовов `acquire`, а число вызовов на один кадр камеры
+/// зависит от скорости машины: проход стенда повторяется, пока показ экрана ждёт GPU
+/// ([`super::vulkan_support::repeat_pass_while_previous_screen_frame_is_pending`]), и под чужой нагрузкой те же 14
+/// «занятых» вызовов кончаются за меньшее число кадров. Ворота закрывает и открывает тест: пока закрыты, кодер не
+/// отдаёт ни одной картинки, сколько бы раз его ни спросили.
+#[derive(Clone, Debug, Default)]
+pub struct EncoderBusyGate(Arc<AtomicBool>);
+
+impl EncoderBusyGate {
+    /// Кодер «занят»: каждый `acquire` отвечает `Busy`.
+    pub fn hold_encoder_busy(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    /// Кодер освободился: `acquire` снова отдаёт картинки.
+    pub fn release_encoder(&self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+
+    fn is_encoder_busy(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
 /// Подставной кодер поверх настоящего headless `VideoEncoderSurfaceTarget` со сценарием `Busy`: `busy_on`
-/// — номера вызовов `acquire` (с 1), на которых кодер «занят».
+/// — номера вызовов `acquire` (с 1), на которых кодер «занят»; [`EncoderBusyGate`] — «занят», пока тест держит ворота.
 pub struct RecordingSink {
     real: Option<VideoEncoderSurfaceTarget>,
     extent: VideoProbeTargetExtent,
     busy_on: Vec<usize>,
+    busy_gate: EncoderBusyGate,
     acquire_calls: usize,
     pending: VecDeque<(SourceWindow, f32)>,
     log: Arc<Mutex<EncoderLog>>,
@@ -230,12 +287,20 @@ impl RecordingSink {
                 real: Some(target),
                 extent,
                 busy_on,
+                busy_gate: EncoderBusyGate::default(),
                 acquire_calls: 0,
                 pending: VecDeque::new(),
                 log: Arc::clone(&log),
             },
             log,
         )
+    }
+}
+
+impl RecordingSink {
+    /// Ворота «кодер занят» этого приёмника (открыты, пока тест их не закрыл). Берутся ДО передачи приёмника бэкенду.
+    pub fn busy_gate(&self) -> EncoderBusyGate {
+        self.busy_gate.clone()
     }
 }
 
@@ -253,7 +318,7 @@ impl VideoProbeSinkBackend for RecordingSink {
     fn acquire_nonblocking(&mut self, lane: usize) -> Result<VideoEncoderAcquire, VideoEncoderError> {
         self.acquire_calls += 1;
         self.log.lock().expect("log").acquire_requests = self.acquire_calls;
-        if self.busy_on.contains(&self.acquire_calls) {
+        if self.busy_on.contains(&self.acquire_calls) || self.busy_gate.is_encoder_busy() {
             return Ok(VideoEncoderAcquire::Busy);
         }
         // Headless WSI Mesa (RADV) отвечает `NOT_READY` на каждый 32-й acquire, даже когда все картинки

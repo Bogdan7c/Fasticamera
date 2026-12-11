@@ -15,6 +15,17 @@
 //!   них не тратится (число шагов равно числу кадров файла);
 //! * вытеснение до границы старта — не потеря файла, считается отдельно;
 //! * дыра камеры считается потерей камеры, и баланс сходится.
+//!
+//! # Как тесты не зависят от скорости машины
+//! Потери здесь считаются ТОЧНО, а точная арифметика верна только тогда, когда поток рендера «успевает» между
+//! событиями сценария. Скорость GPU и число повторных проходов стенда (показ экрана ждёт GPU, проход повторяется)
+//! зависят от чужой нагрузки, поэтому ни паузы (`sleep`), ни номера вызовов `acquire`, ни настоящее время камеры
+//! сценарий не задают. Вместо них:
+//! * «поток застрял в показе» = за это время пришло N кадров камеры, а пробуждений не было (число кадров, не
+//!   миллисекунды);
+//! * «кодер занят» = ворота ([`EncoderBusyGate`]), которые тест закрывает и открывает между кадрами камеры;
+//! * «поток успевает» = после пробуждения тест ждёт наблюдаемого состояния «очередь видоискателя пуста»
+//!   ([`wake_until_viewfinder_queue_is_empty`]), а не фиксированного числа пробуждений.
 
 #![cfg(not(target_os = "android"))]
 #![allow(
@@ -29,8 +40,7 @@ use video_path_rig::RenderWithVideoSteps as _;
 mod viewfinder_rig;
 mod vulkan_support;
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
 
 use raw_frame_stream::{RawFrameStreamConfig, VideoQueueDemand, ViewfinderPacing};
 use render_loop::backend::DisplayBackend as _;
@@ -40,14 +50,13 @@ use render_loop::viewfinder::{
     VideoProbeTargetExtent,
 };
 use video_contract::VideoFps;
-use video_path_rig::{RecordingSink, arm_and_attach_sink, arm_spec, stop_and_disarm};
-use viewfinder_rig::{ViewfinderBench, frame_timestamp, neutral_gray, offer, timing};
+use video_path_rig::{
+    EncoderBusyGate, EncoderLog, RecordingSink, arm_and_attach_sink, arm_spec, stop_and_disarm,
+    wake_until_viewfinder_queue_is_empty,
+};
+use viewfinder_rig::{ViewfinderBench, flush_encoder_presents, frame_timestamp, neutral_gray, offer, timing};
 
 const ENCODER_EXTENT: VideoProbeTargetExtent = VideoProbeTargetExtent { width: 128, height: 72 };
-/// Период кадров камеры 60 к/с.
-const CAMERA_PERIOD: Duration = Duration::from_micros(16_667);
-/// Пауза между пробуждениями стенда (на телефоне поток просыпается по приходу кадра; стенд опрашивает).
-const WAKE_SPACING: Duration = Duration::from_millis(4);
 
 fn bench_config() -> RenderLoopConfig {
     RenderLoopConfig {
@@ -118,122 +127,169 @@ impl Recording {
     }
 }
 
-/// Как поток рендера ведёт себя на тиках: сколько стоит в «показе» (медленный экран) и как часто.
+/// Медленный показ: поток рендера периодически застревает в `acquire`/`queue_present`, а камера в это время шлёт кадры.
+///
+/// Длительность застоя выражена числом кадров камеры, пришедших за него, а не миллисекундами: застой в 50 мс при
+/// 60 к/с — это три кадра, и очередь переживает или не переживает именно их число.
 #[derive(Clone, Copy)]
 struct SlowDisplay {
-    /// Каждый `every_ticks`-й тик поток стоит в показе `stall`.
-    every_ticks: u32,
-    stall: Duration,
-    /// Медленный показ только на первых `until_tick` тиках: хвост записи идёт без задержек (кадр границы стопа
+    /// После каждого `every_wakes`-го пробуждения поток застревает в показе.
+    every_wakes: u32,
+    /// Сколько кадров камеры приходит за один застой (пробуждений за это время нет). К ним добавляется обычный кадр
+    /// следующего тика: он тоже приходит ДО первого пробуждения после застоя.
+    backlog_frames: usize,
+    /// Медленный показ только на первых `until_wake` пробуждениях: хвост записи идёт без застоев (кадр границы стопа
     /// обязан дойти).
-    until_tick: u32,
+    until_wake: u32,
 }
 
 /// Сколько кадров стенд прогоняет синхронно до начала записи: первый шаг видео компилирует пайплайны (сотни мс), и
 /// это холодный старт, а не то, что проверяют тесты ниже. Кадры прогрева лежат до границы старта.
 const WARMUP_FRAMES: usize = 8;
 
-/// Гоняет кадры камеры 60 к/с из отдельного потока, пока «поток рендера» (этот) просыпается и разбирает очередь;
-/// `slow` — медленный показ. Запись начинается с кадра `WARMUP_FRAMES` и кончается на последнем; `frames` — всего
-/// кадров вместе с прогревом.
-fn record_with_camera_thread(
-    queue: VideoQueueDemand,
-    frames: usize,
-    slow: Option<SlowDisplay>,
-    busy_on: Vec<usize>,
-) -> Option<Recording> {
-    let mut bench =
-        ViewfinderBench::start_with_stream_config(&bench_config(), neutral_gray(), frames, stream_config(queue))?;
-    let (sink, log) = RecordingSink::new(&bench.backend.context().clone(), ENCODER_EXTENT, busy_on);
-    arm_and_attach_sink(
-        &mut bench.backend,
-        spec_60(),
-        Box::new(sink),
-        RecordBoundary::from_nanos(frame_timestamp(WARMUP_FRAMES)),
-    );
-    // Прогрев: кадры до границы старта идут синхронно, по одному на пробуждение.
-    let mut frame_index = 0_u64;
-    for index in 0..WARMUP_FRAMES {
+/// Глубина очереди видеопути (`VideoDepth`): из конфига потока, а не число «из головы» в проверках потерь.
+fn video_queue_depth() -> usize {
+    usize::try_from(stream_config(VideoQueueDemand::VideoDepth).video_queue_depth_frames).expect("глубина очереди")
+}
+
+/// Стенд записи: бэкенд с подставным кодером и пробуждения потока рендера, которыми тест управляет по событиям
+/// сценария (см. шапку файла).
+struct RecordingStand {
+    bench: ViewfinderBench,
+    log: Arc<Mutex<EncoderLog>>,
+    busy_gate: EncoderBusyGate,
+    /// Номер следующего пробуждения (номер кадра показа в `FrameTiming`).
+    next_wake: u64,
+    /// Сколько кадров рассчитан весь сценарий (метка последнего кадра закрывает запись).
+    total_frames: usize,
+}
+
+impl RecordingStand {
+    /// Бэкенд, взвод и кодер; запись начинается с кадра `recording_starts_at_frame`. `None` — GPU пропущен осознанно.
+    fn start(queue: VideoQueueDemand, total_frames: usize, recording_starts_at_frame: usize) -> Option<Self> {
+        let mut bench = ViewfinderBench::start_with_stream_config(
+            &bench_config(),
+            neutral_gray(),
+            total_frames,
+            stream_config(queue),
+        )?;
+        let (sink, log) = RecordingSink::new(&bench.backend.context().clone(), ENCODER_EXTENT, Vec::new());
+        let busy_gate = sink.busy_gate();
+        arm_and_attach_sink(
+            &mut bench.backend,
+            spec_60(),
+            Box::new(sink),
+            RecordBoundary::from_nanos(frame_timestamp(recording_starts_at_frame)),
+        );
+        Some(Self {
+            bench,
+            log,
+            busy_gate,
+            next_wake: 0,
+            total_frames,
+        })
+    }
+
+    /// Камера присылает кадр номер `index` (метка сенсора — функция номера; номер кадра камеры — `index + 1`).
+    fn camera_delivers(&self, index: usize) {
         offer(
-            &bench.stream,
-            bench.epoch,
+            &self.bench.stream,
+            self.bench.epoch,
             frame_timestamp(index),
             i64::try_from(index).expect("индекс") + 1,
-            &bench.returned,
+            &self.bench.returned,
         );
-        bench.backend.render_with_video_steps(timing(frame_index));
-        frame_index += 1;
-        std::thread::sleep(WAKE_SPACING);
     }
-    let camera_done = AtomicBool::new(false);
-    let ViewfinderBench {
-        backend,
-        stream,
-        epoch,
-        returned,
-        ..
-    } = &mut bench;
-    let mut tick = 0_u32;
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let started = Instant::now();
-            for index in WARMUP_FRAMES..frames {
-                // Камера не ждёт поток рендера: кадр приходит по своим часам.
-                let due = started + CAMERA_PERIOD * u32::try_from(index - WARMUP_FRAMES).expect("индекс");
-                std::thread::sleep(due.saturating_duration_since(Instant::now()));
-                offer(
-                    stream,
-                    *epoch,
-                    frame_timestamp(index),
-                    i64::try_from(index).expect("индекс") + 1,
-                    returned,
-                );
-            }
-            camera_done.store(true, Ordering::Release);
+
+    /// Одно пробуждение потока рендера: шаги видео по очереди и кадр показа.
+    fn wake(&mut self) {
+        self.bench.backend.render_with_video_steps(timing(self.next_wake));
+        self.next_wake += 1;
+    }
+
+    /// Пробуждение и ожидание, пока поток разберёт очередь до конца («поток успевает за камерой»).
+    fn wake_and_catch_up(&mut self) {
+        self.wake();
+        let Self { bench, next_wake, .. } = self;
+        wake_until_viewfinder_queue_is_empty(&bench.stream, || {
+            bench.backend.render_with_video_steps(timing(*next_wake));
+            *next_wake += 1;
         });
-        while !camera_done.load(Ordering::Acquire) {
-            backend.render_with_video_steps(timing(frame_index));
-            frame_index += 1;
-            tick += 1;
-            std::thread::sleep(WAKE_SPACING);
-            if let Some(slow) = slow
-                && tick <= slow.until_tick
-                && tick.is_multiple_of(slow.every_ticks)
-            {
-                // Поток застрял в показе: acquire/`queue_present` долго не возвращаются, очередь копится.
-                std::thread::sleep(slow.stall);
+    }
+
+    /// Дописывает запись: поток разбирает очередь, GPU заканчивает отправленное, кодеру отдаются все готовые кадры.
+    /// Затем снимает итог, останавливает запись на последнем кадре и освобождает стенд.
+    fn finish(mut self) -> Recording {
+        self.wake_and_catch_up();
+        flush_encoder_presents(&mut self.bench.backend, frame_timestamp(self.total_frames));
+        let probe = self.bench.backend.diagnostics().viewfinder.expect("vf").video_probe;
+        let steps_submitted = self
+            .bench
+            .backend
+            .diagnostics()
+            .video_path_timing
+            .video_step_cpu
+            .steps_submitted;
+        let presented_pts = self
+            .log
+            .lock()
+            .expect("log")
+            .presented
+            .iter()
+            .map(|&(_, pts)| pts)
+            .collect();
+        stop_and_disarm(
+            &mut self.bench.backend,
+            RecordBoundary::from_nanos(frame_timestamp(self.total_frames - 1)),
+        );
+        self.bench.finish();
+        Recording {
+            presented_pts,
+            probe,
+            steps_submitted,
+        }
+    }
+}
+
+/// Запись, в которой камера шлёт кадры по одному на пробуждение, а `slow` периодически застревает в показе.
+/// Запись начинается с кадра `WARMUP_FRAMES` и кончается на последнем; `frames` — всего кадров вместе с прогревом.
+fn record_with_slow_display(queue: VideoQueueDemand, frames: usize, slow: SlowDisplay) -> Option<Recording> {
+    let mut stand = RecordingStand::start(queue, frames, WARMUP_FRAMES)?;
+    // Прогрев: кадры до границы старта идут по одному на пробуждение.
+    for index in 0..WARMUP_FRAMES {
+        stand.camera_delivers(index);
+        stand.wake_and_catch_up();
+    }
+    let mut next_frame = WARMUP_FRAMES;
+    let mut wakes = 0_u32;
+    while next_frame < frames {
+        stand.camera_delivers(next_frame);
+        next_frame += 1;
+        stand.wake_and_catch_up();
+        wakes += 1;
+        if wakes <= slow.until_wake && wakes.is_multiple_of(slow.every_wakes) {
+            // Поток застрял в показе: пробуждений нет, а камера шлёт кадры в очередь.
+            for _ in 0..slow.backlog_frames.min(frames - next_frame) {
+                stand.camera_delivers(next_frame);
+                next_frame += 1;
             }
         }
-    });
-    // Хвост: дописать оставшиеся шаги.
-    for _ in 0..12 {
-        backend.render_with_video_steps(timing(frame_index));
-        frame_index += 1;
-        std::thread::sleep(WAKE_SPACING);
     }
-    let probe = backend.diagnostics().viewfinder.expect("vf").video_probe;
-    let steps_submitted = backend.diagnostics().video_path_timing.video_step_cpu.steps_submitted;
-    let presented_pts = log.lock().expect("log").presented.iter().map(|&(_, pts)| pts).collect();
-    stop_and_disarm(backend, RecordBoundary::from_nanos(frame_timestamp(frames - 1)));
-    bench.finish();
-    Some(Recording {
-        presented_pts,
-        probe,
-        steps_submitted,
-    })
+    Some(stand.finish())
 }
 
 #[test]
 fn a_slow_display_does_not_cost_the_file_a_frame_with_the_deep_video_queue_but_does_with_the_photo_queue() {
     const RECORDED: usize = 90;
     const FRAMES: usize = WARMUP_FRAMES + RECORDED;
-    // Каждый 8-й тик (в первой половине записи) поток стоит в показе 50 мс: за это время приходит ~3 кадра камеры.
-    let slow = Some(SlowDisplay {
-        every_ticks: 8,
-        stall: Duration::from_millis(50),
-        until_tick: 80,
-    });
-    let Some(deep) = record_with_camera_thread(VideoQueueDemand::VideoDepth, FRAMES, slow, Vec::new()) else {
+    // После каждого 4-го пробуждения (в начале записи) поток стоит в показе: за это время приходят 3 кадра камеры
+    // (50 мс при 60 к/с).
+    let slow = SlowDisplay {
+        every_wakes: 4,
+        backlog_frames: 3,
+        until_wake: 40,
+    };
+    let Some(deep) = record_with_slow_display(VideoQueueDemand::VideoDepth, FRAMES, slow) else {
         return;
     };
     let expected: Vec<i64> = (WARMUP_FRAMES..FRAMES).map(frame_timestamp).collect();
@@ -247,7 +303,7 @@ fn a_slow_display_does_not_cost_the_file_a_frame_with_the_deep_video_queue_but_d
 
     // Контроль: тот же медленный экран на фото-очереди (глубина 2) ломает файл. Без глубины очереди пакет P3 не
     // доказан: потеря ровно такого рода и была на телефоне.
-    let Some(shallow) = record_with_camera_thread(VideoQueueDemand::PhotoDepth, FRAMES, slow, Vec::new()) else {
+    let Some(shallow) = record_with_slow_display(VideoQueueDemand::PhotoDepth, FRAMES, slow) else {
         return;
     };
     assert!(
@@ -262,18 +318,26 @@ fn a_slow_display_does_not_cost_the_file_a_frame_with_the_deep_video_queue_but_d
 fn a_display_stall_longer_than_the_queue_loses_the_oldest_frames_as_queue_overflow_and_the_sum_balances() {
     const RECORDED: usize = 90;
     const FRAMES: usize = WARMUP_FRAMES + RECORDED;
-    // Раз в 20 тиков поток стоит 200 мс (12 кадров камеры) при очереди в 6 кадров: часть кадров вытесняется.
-    let slow = Some(SlowDisplay {
-        every_ticks: 20,
-        stall: Duration::from_millis(200),
-        until_tick: 40,
-    });
-    let Some(run) = record_with_camera_thread(VideoQueueDemand::VideoDepth, FRAMES, slow, Vec::new()) else {
+    // Два застоя (после 20-го и 40-го пробуждений) по 12 кадров камеры (200 мс при 60 к/с) при очереди в 6 кадров;
+    // кадр следующего тика приходит ещё до первого пробуждения после застоя, поэтому до пробуждения ждут 13 кадров.
+    const STALLS: usize = 2;
+    let slow = SlowDisplay {
+        every_wakes: 20,
+        backlog_frames: 12,
+        until_wake: 40,
+    };
+    let Some(run) = record_with_slow_display(VideoQueueDemand::VideoDepth, FRAMES, slow) else {
         return;
     };
-    assert!(
-        run.probe.drops_queue_overflow >= 4,
-        "очередь в 6 кадров не держит остановку 200 мс (12 кадров): {:?}",
+    // К началу каждого застоя очередь пуста («поток успевает»): из 13 ждущих кадров остаются самые новые, по глубине
+    // очереди, остальные вытеснены. Число вытесненных точное, а не «не меньше».
+    let evicted_per_stall = slow.backlog_frames + 1 - video_queue_depth();
+    assert_eq!(
+        run.probe.drops_queue_overflow,
+        (STALLS * evicted_per_stall) as u64,
+        "очередь в {} кадров не держит остановку в {} кадров (и кадр следующего тика): {:?}",
+        video_queue_depth(),
+        slow.backlog_frames,
         run.probe
     );
     assert_eq!(
@@ -301,64 +365,48 @@ fn a_display_stall_longer_than_the_queue_loses_the_oldest_frames_as_queue_overfl
     );
 }
 
-/// Запись без камеры-потока: `frames` кадров, по одному на пробуждение; кодер «занят» на acquire из `busy_on`.
-fn record_with_busy_encoder(frames: usize, busy_on: Vec<usize>) -> Option<Recording> {
-    let mut bench = ViewfinderBench::start_with_stream_config(
-        &bench_config(),
-        neutral_gray(),
-        frames,
-        stream_config(VideoQueueDemand::VideoDepth),
-    )?;
-    let (sink, log) = RecordingSink::new(&bench.backend.context().clone(), ENCODER_EXTENT, busy_on);
-    arm_and_attach_sink(
-        &mut bench.backend,
-        spec_60(),
-        Box::new(sink),
-        RecordBoundary::from_nanos(frame_timestamp(0)),
-    );
-    let mut frame_index = 0_u64;
+/// Окно «кодер занят» в кадрах камеры: ворота кодера закрыты на `busy_frames` кадров начиная с кадра `first_busy_frame`
+/// (кадры приходят, а картинок кодер не отдаёт).
+#[derive(Clone, Copy)]
+struct EncoderBusyWindow {
+    first_busy_frame: usize,
+    busy_frames: usize,
+}
+
+/// Запись без застоев показа: `frames` кадров, по одному на пробуждение; в окне `busy` кодер «занят».
+fn record_with_busy_encoder(frames: usize, busy: EncoderBusyWindow) -> Option<Recording> {
+    let mut stand = RecordingStand::start(VideoQueueDemand::VideoDepth, frames, 0)?;
+    let busy_end = busy.first_busy_frame + busy.busy_frames;
     for index in 0..frames {
-        offer(
-            &bench.stream,
-            bench.epoch,
-            frame_timestamp(index),
-            i64::try_from(index).expect("индекс") + 1,
-            &bench.returned,
-        );
-        bench.backend.render_with_video_steps(timing(frame_index));
-        frame_index += 1;
-        std::thread::sleep(WAKE_SPACING);
+        if index == busy.first_busy_frame {
+            stand.busy_gate.hold_encoder_busy();
+        }
+        if index == busy_end {
+            // Кодер освободился до прихода следующего кадра: поток успевает разобрать накопленное, не получив лишнего.
+            stand.busy_gate.release_encoder();
+            stand.wake_and_catch_up();
+        }
+        stand.camera_delivers(index);
+        if (busy.first_busy_frame..busy_end).contains(&index) {
+            // Кодер занят: поток просыпается, но разобрать очередь не может — кадры копятся.
+            stand.wake();
+        } else {
+            stand.wake_and_catch_up();
+        }
     }
-    for _ in 0..12 {
-        bench.backend.render_with_video_steps(timing(frame_index));
-        frame_index += 1;
-        std::thread::sleep(WAKE_SPACING);
-    }
-    let probe = bench.backend.diagnostics().viewfinder.expect("vf").video_probe;
-    let steps_submitted = bench
-        .backend
-        .diagnostics()
-        .video_path_timing
-        .video_step_cpu
-        .steps_submitted;
-    let presented_pts = log.lock().expect("log").presented.iter().map(|&(_, pts)| pts).collect();
-    stop_and_disarm(
-        &mut bench.backend,
-        RecordBoundary::from_nanos(frame_timestamp(frames - 1)),
-    );
-    bench.finish();
-    Some(Recording {
-        presented_pts,
-        probe,
-        steps_submitted,
-    })
+    Some(stand.finish())
 }
 
 #[test]
 fn an_encoder_busy_for_fewer_wakes_than_the_queue_depth_loses_no_frame_and_wastes_no_gpu() {
     const FRAMES: usize = 24;
-    // Acquire 2..=4 заняты: три пробуждения подряд кодер не отдаёт картинку (3 <= глубины очереди 6).
-    let Some(run) = record_with_busy_encoder(FRAMES, vec![2, 3, 4]) else {
+    // Кадры 2..=4 приходят, пока кодер занят: три кадра подряд кодер не отдаёт картинку (3 <= глубины очереди 6).
+    let busy = EncoderBusyWindow {
+        first_busy_frame: 2,
+        busy_frames: 3,
+    };
+    assert!(busy.busy_frames <= video_queue_depth());
+    let Some(run) = record_with_busy_encoder(FRAMES, busy) else {
         return;
     };
     let expected: Vec<i64> = (0..FRAMES).map(frame_timestamp).collect();
@@ -369,20 +417,30 @@ fn an_encoder_busy_for_fewer_wakes_than_the_queue_depth_loses_no_frame_and_waste
         run.steps_submitted, FRAMES as u64,
         "один шаг на кадр: ожидание GPU не тратило"
     );
-    run.assert_balanced(FRAMES, "кодер занят 3 пробуждения");
+    run.assert_balanced(FRAMES, "кодер занят 3 кадра");
 }
 
 #[test]
 fn an_encoder_busy_for_more_wakes_than_the_queue_depth_loses_the_oldest_frames_as_encoder_busy_with_no_gpu_spent() {
     const FRAMES: usize = 30;
-    // Acquire 2..=15 заняты: 14 пробуждений подряд кодер не отдаёт картинку (14 > глубины очереди 6).
-    let Some(run) = record_with_busy_encoder(FRAMES, (2..=15).collect()) else {
+    // Кадры 1..=14 приходят, пока кодер занят: 14 кадров подряд кодер не отдаёт картинку (14 > глубины очереди 6).
+    let busy = EncoderBusyWindow {
+        first_busy_frame: 1,
+        busy_frames: 14,
+    };
+    let Some(run) = record_with_busy_encoder(FRAMES, busy) else {
         return;
     };
     let lost = (FRAMES - run.presented_pts.len()) as u64;
-    assert!(
-        lost >= 6,
-        "14 ждущих кадров в очереди из 6: вытеснено не меньше шести, потеряно {lost}"
+    // К началу окна очередь пуста («поток успевает»): из 14 ждущих кадров остаются самые новые, по глубине очереди,
+    // остальные вытеснены как «кодер занят». Число точное.
+    let expected_lost = (busy.busy_frames - video_queue_depth()) as u64;
+    assert_eq!(
+        lost,
+        expected_lost,
+        "{} ждущих кадров в очереди из {}: вытеснено ровно {expected_lost}, потеряно {lost}",
+        busy.busy_frames,
+        video_queue_depth()
     );
     assert_eq!(
         run.probe.drops_encoder_busy, lost,
@@ -424,74 +482,33 @@ fn frames_evicted_before_the_recording_start_are_counted_apart_and_are_not_file_
     const BEFORE_START: usize = 12;
     const RECORDED: usize = 10;
     let frames = BEFORE_START + RECORDED;
-    let Some(mut bench) = ViewfinderBench::start_with_stream_config(
-        &bench_config(),
-        neutral_gray(),
-        frames,
-        stream_config(VideoQueueDemand::VideoDepth),
-    ) else {
+    // Запись начинается с кадра BEFORE_START; предыдущие 12 приходят, пока поток рендера не просыпается.
+    let Some(mut stand) = RecordingStand::start(VideoQueueDemand::VideoDepth, frames, BEFORE_START) else {
         return;
     };
-    let (sink, log) = RecordingSink::new(&bench.backend.context().clone(), ENCODER_EXTENT, Vec::new());
-    // Запись начинается с кадра BEFORE_START; предыдущие 12 приходят, пока поток рендера не просыпается.
-    arm_and_attach_sink(
-        &mut bench.backend,
-        spec_60(),
-        Box::new(sink),
-        RecordBoundary::from_nanos(frame_timestamp(BEFORE_START)),
-    );
     for index in 0..BEFORE_START {
-        offer(
-            &bench.stream,
-            bench.epoch,
-            frame_timestamp(index),
-            i64::try_from(index).expect("индекс") + 1,
-            &bench.returned,
-        );
+        stand.camera_delivers(index);
     }
-    let mut frame_index = 0_u64;
     for index in BEFORE_START..frames {
-        offer(
-            &bench.stream,
-            bench.epoch,
-            frame_timestamp(index),
-            i64::try_from(index).expect("индекс") + 1,
-            &bench.returned,
-        );
-        bench.backend.render_with_video_steps(timing(frame_index));
-        frame_index += 1;
-        std::thread::sleep(WAKE_SPACING);
+        stand.camera_delivers(index);
+        stand.wake_and_catch_up();
     }
-    for _ in 0..12 {
-        bench.backend.render_with_video_steps(timing(frame_index));
-        frame_index += 1;
-        std::thread::sleep(WAKE_SPACING);
-    }
-    let probe = bench.backend.diagnostics().viewfinder.expect("vf").video_probe;
-    let presented: Vec<i64> = log.lock().expect("log").presented.iter().map(|&(_, pts)| pts).collect();
-    stop_and_disarm(
-        &mut bench.backend,
-        RecordBoundary::from_nanos(frame_timestamp(frames - 1)),
-    );
-    bench.finish();
+    let run = stand.finish();
 
     assert_eq!(
-        probe.queue_overflow_outside_recording, 7,
-        "13 кадров пришли до первого пробуждения в очередь из 6: вытеснено 7 самых старых, все до границы старта: {probe:?}"
+        run.probe.queue_overflow_outside_recording,
+        (BEFORE_START + 1 - video_queue_depth()) as u64,
+        "13 кадров пришли до первого пробуждения в очередь из 6: вытеснено 7 самых старых, все до границы старта: {:?}",
+        run.probe
     );
-    assert_eq!(probe.drops_queue_overflow, 0, "в запись вытеснение не попало");
+    assert_eq!(run.probe.drops_queue_overflow, 0, "в запись вытеснение не попало");
     let recorded: Vec<i64> = (BEFORE_START..frames).map(frame_timestamp).collect();
     assert_eq!(
-        presented, recorded,
+        run.presented_pts, recorded,
         "в файле ровно кадры от границы старта, ни один не потерян"
     );
-    let recording = Recording {
-        presented_pts: presented,
-        probe,
-        steps_submitted: 0,
-    };
-    assert_eq!(recording.lost_total(), 0);
-    recording.assert_balanced(RECORDED, "вытеснение до старта");
+    assert_eq!(run.lost_total(), 0);
+    run.assert_balanced(RECORDED, "вытеснение до старта");
 }
 
 #[test]
@@ -499,59 +516,22 @@ fn a_camera_gap_is_counted_as_camera_loss_next_to_the_file_and_the_sum_balances(
     const FRAMES: usize = 24;
     // Камера не донесла кадры 8, 9 и 10: метки сенсора идут дальше, номера кадров камеры тоже.
     const GAP: std::ops::Range<usize> = 8..11;
-    let Some(mut bench) = ViewfinderBench::start_with_stream_config(
-        &bench_config(),
-        neutral_gray(),
-        FRAMES,
-        stream_config(VideoQueueDemand::VideoDepth),
-    ) else {
+    let Some(mut stand) = RecordingStand::start(VideoQueueDemand::VideoDepth, FRAMES, 0) else {
         return;
     };
-    let (sink, log) = RecordingSink::new(&bench.backend.context().clone(), ENCODER_EXTENT, Vec::new());
-    arm_and_attach_sink(
-        &mut bench.backend,
-        spec_60(),
-        Box::new(sink),
-        RecordBoundary::from_nanos(frame_timestamp(0)),
-    );
-    let mut frame_index = 0_u64;
     for index in 0..FRAMES {
         if !GAP.contains(&index) {
-            offer(
-                &bench.stream,
-                bench.epoch,
-                frame_timestamp(index),
-                i64::try_from(index).expect("индекс") + 1,
-                &bench.returned,
-            );
+            stand.camera_delivers(index);
         }
-        bench.backend.render_with_video_steps(timing(frame_index));
-        frame_index += 1;
-        std::thread::sleep(WAKE_SPACING);
+        stand.wake_and_catch_up();
     }
-    for _ in 0..12 {
-        bench.backend.render_with_video_steps(timing(frame_index));
-        frame_index += 1;
-        std::thread::sleep(WAKE_SPACING);
-    }
-    let probe = bench.backend.diagnostics().viewfinder.expect("vf").video_probe;
-    let presented: Vec<i64> = log.lock().expect("log").presented.iter().map(|&(_, pts)| pts).collect();
-    stop_and_disarm(
-        &mut bench.backend,
-        RecordBoundary::from_nanos(frame_timestamp(FRAMES - 1)),
-    );
-    bench.finish();
+    let run = stand.finish();
 
     let expected: Vec<i64> = (0..FRAMES)
         .filter(|index| !GAP.contains(index))
         .map(frame_timestamp)
         .collect();
-    assert_eq!(presented, expected, "в файле все доставленные кадры");
-    let run = Recording {
-        presented_pts: presented,
-        probe,
-        steps_submitted: 0,
-    };
+    assert_eq!(run.presented_pts, expected, "в файле все доставленные кадры");
     assert_eq!(
         run.probe.drops_camera_lost,
         GAP.len() as u64,

@@ -10,16 +10,48 @@
 mod common;
 
 use common::{assert_no_validation_errors, gpu_context_or_skip};
-use gpu_vulkan::sync::diagnostics::{FenceOrderParams, WorkBDependency, busy_loop_expected_value, fence_order_check};
+use gpu_vulkan::sync::diagnostics::{
+    FenceOrderParams, FenceOrderReport, WorkBDependency, busy_loop_expected_value, fence_order_check,
+};
+
+/// Сколько раз удвоить длину работы A, прежде чем признать, что A не стала достаточно длинной (на каждой попытке A
+/// вдвое длиннее: 500 тыс. итераций × 2^5 — больше 16 млн).
+const MAX_WORK_A_LENGTHENINGS: u32 = 5;
+
+/// Прогон диагностики, у которого работа A заведомо длиннее погрешности меток и дольше, чем CPU идёт от отправки A до
+/// экспорта её fence.
+///
+/// Длительность A по меткам GPU зависит от тактовой частоты GPU: на простаивающем GPU она ~14 мс, а под чужой
+/// нагрузкой частота поднята, и те же итерации занимают меньше `MIN_WORK_A_NS` (или A кончается раньше, чем CPU,
+/// отнятый планировщиком, успел экспортировать fence, и экспорт честно отвечает «уже сигнален»). Оба случая — признаки,
+/// что A оказалась слишком короткой ДЛЯ ЭТОЙ ПРОВЕРКИ, а не дефект продукта, поэтому A удлиняется вдвое и прогон
+/// повторяется. Если продукт на самом деле всегда отдаёт «уже сигнален», удлинение не поможет и тест упадёт на
+/// последней попытке с тем же утверждением.
+fn check_with_work_a_long_enough(context: &gpu_vulkan::context::GpuContext) -> (FenceOrderParams, FenceOrderReport) {
+    let mut params = FenceOrderParams::default();
+    for attempt in 0..=MAX_WORK_A_LENGTHENINGS {
+        let report = fence_order_check(context, params).unwrap();
+        let long_enough = report.work_a_duration_ns >= MIN_WORK_A_NS
+            && !report.exported_fence_was_already_signaled
+            && report.release_fence_pending_at_export != Some(false);
+        if long_enough || attempt == MAX_WORK_A_LENGTHENINGS {
+            return (params, report);
+        }
+        eprintln!(
+            "работа A слишком коротка для проверки порядка (попытка {attempt}, {} итераций): {report:?}; удлиняю вдвое",
+            params.busy_iterations
+        );
+        params.busy_iterations *= 2;
+    }
+    unreachable!("цикл возвращает результат на последней попытке")
+}
 
 /// Главный тест: B получила именно итог A и стартовала после конца A по меткам GPU.
 #[test]
 fn work_b_waits_for_exported_fence_and_reads_work_a_result() {
     let Some(context) = gpu_context_or_skip() else { return };
     let baseline = context.live_objects();
-    let params = FenceOrderParams::default();
-
-    let report = fence_order_check(&context, params).unwrap();
+    let (params, report) = check_with_work_a_long_enough(&context);
 
     let expected = busy_loop_expected_value(params.busy_seed, params.busy_iterations);
     assert_eq!(report.expected_value, expected);

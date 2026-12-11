@@ -97,13 +97,22 @@ fn request_of(
 }
 
 /// Область обработки, которую цепочка сообщила по последнему кадру.
+///
+/// Область появляется, когда цепочка подготовила кадр камеры. Поданный кадр подготовлен не на каждом тике (тик может
+/// не взять кадр, пока GPU заканчивает прошлый показ), поэтому, пока области нет, подаются новые кадры — но не больше
+/// `PROCESSED_EXTENT_TICK_LIMIT`: цепочка, которая так и не сообщила область, остаётся провалом теста.
 fn processed_extent(bench: &mut Bench) -> (u32, u32) {
-    let extent = bench
-        .probe()
-        .video_processed_extent
-        .expect("после кадров цепочка сообщает область обработки");
-    (extent.width, extent.height)
+    for _ in 0..PROCESSED_EXTENT_TICK_LIMIT {
+        if let Some(extent) = bench.probe().video_processed_extent {
+            return (extent.width, extent.height);
+        }
+        bench.drive(1);
+    }
+    panic!("за {PROCESSED_EXTENT_TICK_LIMIT} кадров цепочка не сообщила область обработки");
 }
+
+/// Сколько кадров подать в ожидании области обработки (с большим запасом против нескольких пропущенных тиков).
+const PROCESSED_EXTENT_TICK_LIMIT: usize = 64;
 
 /// (6) Смена режима стабилизации вне записи пересобирает цепочку, а область обработки идёт за режимом:
 /// без стабилизации — самая узкая, `Standard` шире, `Action` ещё шире, `Horizon Leveling` — весь сенсор.
@@ -169,11 +178,11 @@ fn changing_the_stabilization_mode_rebuilds_the_chain_and_the_processed_area_fol
         }
         if circle == 1 {
             // Отложенное удаление старой цепочки уходит за несколько кадров: снимок берём после них.
-            bench.drive(8);
+            bench.drive_and_settle(8);
             objects_after_first_circle = Some(bench.backend.context().live_objects());
         }
     }
-    bench.drive(8);
+    bench.drive_and_settle(8);
     let height = |name: &str| areas[name].1;
     assert!(
         height("Off") < height("Standard")
@@ -304,7 +313,7 @@ fn pixel_exact_framing_narrows_the_processed_field_and_switching_it_rebuilds_the
         }
         if circle == 2 {
             // Отложенное удаление старой цепочки уходит за несколько кадров: снимок берём после них.
-            bench.drive(8);
+            bench.drive_and_settle(8);
             objects_after_first_circle = Some(bench.backend.context().live_objects());
         }
     }
@@ -313,7 +322,7 @@ fn pixel_exact_framing_narrows_the_processed_field_and_switching_it_rebuilds_the
         wide_area,
         "кадрировка меняет поле обработки (на этом сенсоре — по ширине: окно 1:1 против ужатого широкого окна)"
     );
-    bench.drive(8);
+    bench.drive_and_settle(8);
     assert_eq!(
         Some(bench.backend.context().live_objects()),
         objects_after_first_circle,

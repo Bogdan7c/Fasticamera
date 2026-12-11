@@ -26,7 +26,7 @@ use isp_vulkan::viewfinder::{IspStage, IspStageSet, ViewfinderStorageFormat};
 use saturation_support::viewfinder_support::{
     ParamsSpec, assert_no_validation_errors, gpu_context_or_skip, test_config,
 };
-use saturation_support::{bench_config, quality_params, serialize_gpu_timing};
+use saturation_support::{bench_config, quality_params, run_for_frames, serialize_gpu_timing};
 use scope_contract::{ScopeImageSize, ScopeKind};
 use scope_model::ScopeModelSettings;
 
@@ -62,6 +62,24 @@ fn viewfinder_digest(context: &GpuContext, config: ViewfinderSaturationConfig, m
     (work.output_digest().unwrap().combined().to_string(), frames)
 }
 
+/// Короткий и длинный прогон в тестах «дайджест не зависит от числа кадров»: число кадров задаёт тест, а не скорость
+/// GPU (окно по времени на занятой машине даёт у длинного прогона МЕНЬШЕ кадров, чем у короткого, и тест ничего бы
+/// не доказывал).
+const SHORT_RUN_FRAMES: u64 = 12;
+const LONG_RUN_FRAMES: u64 = 120;
+
+/// Дайджест выхода после ровно `frames` кадров и число завершённых кадров.
+fn viewfinder_digest_after_frames(
+    context: &GpuContext,
+    config: ViewfinderSaturationConfig,
+    frames: u64,
+) -> (String, u64) {
+    let mut work = ViewfinderSaturation::new_synthetic(context, config, ParamsSpec::default().build()).unwrap();
+    let completed = run_for_frames(context, &mut work, frames);
+    assert!(work.take_failure().is_none());
+    (work.output_digest().unwrap().combined().to_string(), completed)
+}
+
 /// Отпечаток одной части выхода (`None` — такой части нет).
 fn viewfinder_part_digest(context: &GpuContext, config: ViewfinderSaturationConfig, label: &str) -> Option<String> {
     let mut work = ViewfinderSaturation::new_synthetic(context, config, ParamsSpec::default().build()).unwrap();
@@ -80,11 +98,12 @@ fn viewfinder_digest_does_not_depend_on_the_frame_count_or_on_the_awb_statistics
     let _serial = serialize_gpu_timing();
     let Some(context) = gpu_context_or_skip() else { return };
     let scene = SceneContent::default();
-    let (short, short_frames) = viewfinder_digest(&context, viewfinder_config(4, scene), 60);
-    let (long, long_frames) = viewfinder_digest(&context, viewfinder_config(4, scene), 400);
-    assert!(
-        long_frames > short_frames,
-        "окна разной длины дали разное число кадров: {short_frames} и {long_frames}"
+    let (short, short_frames) = viewfinder_digest_after_frames(&context, viewfinder_config(4, scene), SHORT_RUN_FRAMES);
+    let (long, long_frames) = viewfinder_digest_after_frames(&context, viewfinder_config(4, scene), LONG_RUN_FRAMES);
+    assert_eq!(
+        (short_frames, long_frames),
+        (SHORT_RUN_FRAMES, LONG_RUN_FRAMES),
+        "прогоны разной длины дали не то число кадров"
     );
     assert_eq!(short, long, "дайджест зависит от числа кадров прогона");
     // Статистика AWB только считает: картинка не зависит ни от неё, ни от её каденции.
@@ -212,7 +231,7 @@ fn digest_of_work_that_recorded_no_frame_is_a_typed_empty_frame_error() {
 fn headroom_digest_is_stable_between_runs_of_different_length() {
     let _serial = serialize_gpu_timing();
     let Some(context) = gpu_context_or_skip() else { return };
-    let digest = |measure_ms: u64| {
+    let digest = |frames: u64| {
         let mut work = HeadroomSaturation::new_synthetic(
             &context,
             HeadroomSaturationConfig {
@@ -222,12 +241,16 @@ fn headroom_digest_is_stable_between_runs_of_different_length() {
             quality_params(isp_model::image::DisplayGamut::Srgb),
         )
         .unwrap();
-        let frames = run_for(&context, &mut work, measure_ms);
-        (work.output_digest().unwrap().combined().to_string(), frames)
+        let completed = run_for_frames(&context, &mut work, frames);
+        (work.output_digest().unwrap().combined().to_string(), completed)
     };
-    let (short, short_frames) = digest(80);
-    let (long, long_frames) = digest(400);
-    assert!(long_frames > short_frames, "{short_frames} и {long_frames}");
+    let (short, short_frames) = digest(SHORT_RUN_FRAMES);
+    let (long, long_frames) = digest(LONG_RUN_FRAMES);
+    assert_eq!(
+        (short_frames, long_frames),
+        (SHORT_RUN_FRAMES, LONG_RUN_FRAMES),
+        "прогоны разной длины дали не то число кадров"
+    );
     assert_eq!(short, long);
     assert_no_validation_errors(&context);
 }
@@ -238,7 +261,7 @@ fn headroom_digest_is_stable_between_runs_of_different_length() {
 fn scopes_digest_has_counters_and_picture_parts_and_does_not_depend_on_the_frame_count() {
     let _serial = serialize_gpu_timing();
     let Some(context) = gpu_context_or_skip() else { return };
-    let digest = |kind: ScopeKind, measure_ms: u64| {
+    let digest = |kind: ScopeKind, frames: u64| {
         let config = ScopesSaturationConfig {
             viewfinder: viewfinder_config(1, SceneContent::default()),
             kind,
@@ -252,16 +275,17 @@ fn scopes_digest_has_counters_and_picture_parts_and_does_not_depend_on_the_frame
             ..ScopesSaturationConfig::default()
         };
         let mut work = ScopesSaturation::new_synthetic(&context, config, ParamsSpec::default().build()).unwrap();
-        run_for(&context, &mut work, measure_ms);
+        let completed = run_for_frames(&context, &mut work, frames);
+        assert_eq!(completed, frames, "прогон дал не то число кадров");
         assert!(work.take_failure().is_none());
         work.output_digest().unwrap()
     };
-    let short = digest(ScopeKind::Waveform, 60);
-    let long = digest(ScopeKind::Waveform, 300);
+    let short = digest(ScopeKind::Waveform, SHORT_RUN_FRAMES);
+    let long = digest(ScopeKind::Waveform, LONG_RUN_FRAMES);
     assert_eq!(short, long, "дайджест приборов зависит от числа кадров");
     let labels: Vec<&str> = short.parts().iter().map(|part| part.label).collect();
     assert_eq!(labels, ["counters", "picture"]);
-    let parade = digest(ScopeKind::RgbParade, 60);
+    let parade = digest(ScopeKind::RgbParade, SHORT_RUN_FRAMES);
     assert_ne!(short.combined(), parade.combined(), "другой прибор — другой дайджест");
     // RGB waveform и parade — одно правило трёх плоскостей: счётчики те же, различается способ рисования (наложение
     // против секций), то есть часть «picture».
@@ -275,7 +299,7 @@ fn scopes_digest_has_counters_and_picture_parts_and_does_not_depend_on_the_frame
         parade.parts()[1].digest,
         "картинки наложения и секций различаются"
     );
-    let vectorscope = digest(ScopeKind::Vectorscope, 60);
+    let vectorscope = digest(ScopeKind::Vectorscope, SHORT_RUN_FRAMES);
     assert_ne!(
         short.parts()[0].digest,
         vectorscope.parts()[0].digest,

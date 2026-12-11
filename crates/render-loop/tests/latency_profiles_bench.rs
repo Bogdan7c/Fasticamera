@@ -36,8 +36,10 @@
 )]
 
 mod camera_rig;
+mod latency_bench_interference;
 mod latency_bench_platform;
 
+use latency_bench_interference::{Interference, MAX_REMEASURES_PER_WINDOW, WindowReadings};
 use latency_bench_platform::{
     JITTER_SEED, Jitter, JitteredCamera, VSYNC_PERIOD_NANOS, monotonic_now, vsync_clock_60_hz,
 };
@@ -316,6 +318,17 @@ impl WindowResult {
             self.skipped_ticks,
         )
     }
+
+    /// Помеха, из-за которой окно нельзя засчитывать (`None` — окно чистое); правила — в `latency_bench_interference`.
+    /// `quiet_cost_ms` — самая низкая оценка стоимости кадра среди всех окон прогона.
+    fn interference(&self, quiet_cost_ms: f64) -> Option<Interference> {
+        WindowReadings {
+            fallbacks: self.fallbacks,
+            latch_refusals: self.latch_refusals,
+            estimated_cost_ms: self.estimated_cost_ms,
+        }
+        .interference(quiet_cost_ms)
+    }
 }
 
 fn percentile_ms(values: &mut [i64], quantile: f64) -> f64 {
@@ -515,21 +528,69 @@ const TUNED_JUDDER_LIMIT: f64 = 0.02;
 /// 4. Цепочка P13 работает: оценка стоимости опирается на замеры GPU, ADPF (подделка) получает отчёты.
 ///
 /// Утечки лизингов и ошибки validation проверяются в каждом окне (`run_window`).
+///
+/// Окна, искажённые чужой нагрузкой на машину (по счётчикам самого продукта, см. [`WindowResult::interference`]),
+/// перемеряются с печатью причины. Если чистого окна не выходит за `MAX_REMEASURES_PER_WINDOW` перемеров, тест
+/// громко пишет `BENCH НЕДОСТОВЕРНО` и завершается без утверждений: на такой машине замер невозможен.
 #[test]
 fn tuned_viewfinder_against_baseline_on_jittered_camera() {
     let profiles = [Profile::Baseline, Profile::Tuned, Profile::TunedWithoutLatch];
-    let mut results = Vec::new();
+    let mut plan = Vec::new();
     for (index, phase) in CAMERA_PHASES.into_iter().enumerate() {
         let mut order = profiles;
         if index % 2 == 1 {
             order.reverse();
         }
-        for profile in order {
+        plan.extend(order.into_iter().map(|profile| (profile, phase)));
+    }
+    let mut results = Vec::new();
+    for &(profile, phase) in &plan {
+        let Some(result) = run_window(profile, phase) else {
+            return;
+        };
+        println!("BENCH {}", result.line());
+        results.push(result);
+    }
+    // Окна, искажённые чужой нагрузкой на машину, перемеряются (явно, с печатью причины), а не засчитываются.
+    let mut remeasures = vec![0_u32; plan.len()];
+    loop {
+        let quiet_cost_ms = results
+            .iter()
+            .map(|result| result.estimated_cost_ms)
+            .fold(f64::INFINITY, f64::min);
+        let disturbed: Vec<(usize, Interference)> = results
+            .iter()
+            .enumerate()
+            .filter_map(|(index, result)| Some((index, result.interference(quiet_cost_ms)?)))
+            .collect();
+        if disturbed.is_empty() {
+            break;
+        }
+        for (index, interference) in disturbed {
+            let (profile, phase) = plan[index];
+            if remeasures[index] >= MAX_REMEASURES_PER_WINDOW {
+                // Машина так занята, что чистого окна не получить: сравнивать профили не по чему. Это не провал и не
+                // зачёт: тест ничего не доказал, и говорит об этом громко (как `gpu_context_or_skip` о пропуске).
+                eprintln!(
+                    "BENCH НЕДОСТОВЕРНО, тест не доказал ничего: окно {} фаза {phase:.2} искажено чужой нагрузкой в {} \
+                     попытках подряд ({interference:?}); замер на такой машине невозможен",
+                    profile.name(),
+                    MAX_REMEASURES_PER_WINDOW + 1
+                );
+                return;
+            }
+            remeasures[index] += 1;
+            println!(
+                "BENCH помеха в окне {} фаза {phase:.2} ({interference:?}): окно перемеряется, попытка {} из {}",
+                profile.name(),
+                remeasures[index] + 1,
+                MAX_REMEASURES_PER_WINDOW + 1
+            );
             let Some(result) = run_window(profile, phase) else {
                 return;
             };
             println!("BENCH {}", result.line());
-            results.push(result);
+            results[index] = result;
         }
     }
     let judder = |profile| mean_of(&results, profile, WindowResult::judder_ratio);

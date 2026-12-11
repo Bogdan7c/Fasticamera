@@ -55,6 +55,59 @@ pub fn run_quick(
     report
 }
 
+/// Работа, которая сама останавливает прогон стенда после `frame_budget` записанных кадров.
+///
+/// Нужна тестам вида «отпечаток не зависит от числа кадров»: им важно, что короткий и длинный прогоны различаются
+/// ЧИСЛОМ кадров, а окно по времени этого не гарантирует (длинное окно на занятой машине даёт меньше кадров, чем
+/// короткое на свободной). Число записанных кадров здесь определяет тест, а не скорость GPU.
+pub struct FrameBudget<'work> {
+    inner: &'work mut dyn SaturationWorkload,
+    frame_budget: u64,
+    recorded: u64,
+    stop: CancelToken,
+}
+
+impl SaturationWorkload for FrameBudget<'_> {
+    fn record_frame(&mut self, recording: FrameRecording) -> Result<(), GpuError> {
+        self.inner.record_frame(recording)?;
+        self.recorded += 1;
+        if self.recorded >= self.frame_budget {
+            // Кадр записан и будет отправлен; новых стенд не попросит, а отправленные дождётся.
+            self.stop.cancel();
+        }
+        Ok(())
+    }
+
+    fn release_slot_after_fence(&mut self, slot: SlotId) {
+        self.inner.release_slot_after_fence(slot);
+    }
+}
+
+/// Прогон работы ровно на `frame_budget` кадров (с ожиданием GPU после него); возвращает число завершённых кадров.
+/// Окно по времени задано с запасом на самую медленную машину и служит лишь защитой от зависания: прогон кончается
+/// по числу кадров, а не по часам.
+pub fn run_for_frames(context: &GpuContext, workload: &mut dyn SaturationWorkload, frame_budget: u64) -> u64 {
+    const FAILSAFE_WINDOW: Duration = Duration::from_secs(120);
+    let mut bench = SaturationBench::new(context, bench_config(2, Duration::ZERO, FAILSAFE_WINDOW)).unwrap();
+    let stop = CancelToken::new();
+    let mut budgeted = FrameBudget {
+        inner: workload,
+        frame_budget,
+        recorded: 0,
+        stop: stop.clone(),
+    };
+    let report = bench.run(&mut budgeted, &stop).unwrap();
+    assert_eq!(
+        budgeted.recorded, frame_budget,
+        "прогон должен остановиться ровно на бюджете кадров: {report:?}"
+    );
+    drop(bench);
+    context.wait_idle().unwrap();
+    report.total_completed_frames()
+}
+
+use gpu_vulkan::error::GpuError;
+use gpu_vulkan::saturation::{FrameRecording, SlotId};
 use isp_model::image::DisplayGamut;
 use isp_model::params::IspParams;
 use isp_vulkan::saturation::ProductParamsRecipe;

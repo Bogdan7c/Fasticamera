@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use gpu_vulkan::device_buffer::DeviceBuffer;
-use gpu_vulkan::one_shot_queue::OneShotSubmitter;
+use gpu_vulkan::one_shot_queue::{OneShotSubmitter, SubmittedWork, WorkStatus};
 use render_loop::backend::DisplayBackend;
 use render_loop::config::{
     DisplayColorConfig, DisplayPresentTiming, RenderLoopConfig, VideoPathAbConfig, ViewfinderConfig, WhiteBalanceConfig,
@@ -87,6 +87,8 @@ struct GpuBurner {
     submitter: OneShotSubmitter,
     buffer: DeviceBuffer,
     fill_duration: Duration,
+    /// Последняя отправленная работа: по ней стенд узнаёт, идёт ли нагрузка до сих пор.
+    last_work: Option<SubmittedWork>,
 }
 
 const BURNER_BUFFER_BYTES: u64 = 256 * 1024 * 1024;
@@ -99,6 +101,7 @@ impl GpuBurner {
             submitter: OneShotSubmitter::new(context, 2).expect("очередь"),
             buffer: DeviceBuffer::new(context, BURNER_BUFFER_BYTES).expect("буфер"),
             fill_duration: Duration::from_millis(1),
+            last_work: None,
         };
         const CALIBRATION_FILLS: u32 = 16;
         let started = Instant::now();
@@ -110,7 +113,8 @@ impl GpuBurner {
 
     fn submit_fills(&mut self, fills: u32) {
         let buffer = &self.buffer;
-        self.submitter
+        let work = self
+            .submitter
             .submit::<gpu_vulkan::error::GpuError>(Vec::new(), |command_buffer| {
                 for _ in 0..fills {
                     buffer.record_clear_for_compute(command_buffer, BURNER_BUFFER_BYTES)?;
@@ -118,6 +122,16 @@ impl GpuBurner {
                 Ok(())
             })
             .expect("отправка нагрузки");
+        self.last_work = Some(work);
+    }
+
+    /// Идёт ли нагрузка прямо сейчас (неблокирующий опрос fence). Нагрузка одна на очередь и не возобновляется: если
+    /// ответ «идёт», то она шла на всём отрезке времени ДО этого опроса. На этом держатся все утверждения «пока GPU
+    /// занят»: стенд проверяет не «прошло столько-то миллисекунд», а наблюдаемый факт, что нагрузка не кончилась.
+    fn is_still_running(&mut self) -> bool {
+        self.last_work
+            .as_ref()
+            .is_some_and(|work| matches!(self.submitter.poll(work), WorkStatus::Pending))
     }
 
     /// Ставит в очередь GPU работу примерно на `duration` и сразу возвращается.
@@ -218,50 +232,114 @@ impl ArmedBench {
     }
 }
 
-/// Занимает GPU на `BUSY_FOR`, подаёт кадры камеры по 60 к/с, пока GPU занят, потом ждёт конца нагрузки и доводит всё
-/// до кодера. Возвращает (самый долгий проход потока при занятом GPU, сводку измерителя за время занятости).
+/// Длина нагрузки первой попытки сценария «занятый GPU»; следующие попытки удваивают её (см. [`busy_gpu_scenario`]).
 const BUSY_FOR: Duration = Duration::from_millis(300);
 const BUSY_FRAMES: usize = 9;
+/// Сколько попыток сценарий «занятый GPU» делает, прежде чем объявить провал.
+const BUSY_GPU_ATTEMPTS: u32 = 4;
+/// Сколько ждать, пока кадры дойдут до кодера после конца нагрузки: защита от зависания, а не проверяемый срок.
+const CATCH_UP_LIMIT: Duration = Duration::from_secs(30);
 
-fn run_with_busy_gpu(armed: &mut ArmedBench) -> (Duration, BackendPathTiming) {
+/// Что сценарий «занятый GPU» снял, пока нагрузка ЗАВЕДОМО шла (каждое значение проверено опросом нагрузки после
+/// чтения), и что — после её конца.
+struct BusyGpuRun {
+    /// Сводка измерителя до нагрузки.
+    before: BackendPathTiming,
+    /// Сводка измерителя, снятая при идущей нагрузке.
+    busy: BackendPathTiming,
+    /// Сколько кадров получил кодер, пока нагрузка шла.
+    encoder_frames_while_busy: usize,
+    /// Столько нагрузка ЗАВЕДОМО шла после первого прохода: показ первого кадра экрана не мог уйти раньше её конца.
+    busy_after_first_pass: Duration,
+}
+
+/// Одна попытка: занимает GPU на `burn`, подаёт кадры камеры по 60 к/с и пробуждает поток, пока нагрузка идёт, потом
+/// ждёт конца нагрузки и доводит всё до кодера.
+///
+/// `None` — попытка НЕ УБЕДИТЕЛЬНА: нагрузка кончилась раньше, чем стенд успел что-либо проверить. Так бывает в двух
+/// случаях, которые по времени не различить: машина так занята, что поток стенда не получил процессор на срок
+/// нагрузки, или поток рендера действительно ждал GPU и вернулся только после конца нагрузки. Различает их
+/// повторение с удвоенной нагрузкой ([`busy_gpu_scenario`]): первая причина проходит, вторая остаётся.
+fn attempt_busy_gpu(armed: &mut ArmedBench, burn: Duration) -> Option<BusyGpuRun> {
+    let before = path_timing(&mut armed.bench);
     let mut burner = GpuBurner::new(&armed.bench);
-    burner.hold_gpu_for(BUSY_FOR);
-    let mut longest_pass = Duration::ZERO;
+    burner.hold_gpu_for(burn);
+    let mut first_pass_done: Option<Instant> = None;
     for _ in 0..BUSY_FRAMES {
         armed.offer_next_frame();
-        longest_pass = longest_pass.max(armed.pass());
+        armed.pass();
+        // Проход вернулся, а нагрузка ещё идёт: поток не стоял ни на acquire, ни на показе, ни на шаге.
+        if !burner.is_still_running() {
+            burner.finish();
+            return None;
+        }
+        first_pass_done.get_or_insert_with(Instant::now);
         std::thread::sleep(Duration::from_millis(16));
     }
-    // Занятость длится ещё ~150 мс: за это время GPU не закончил ни одного шага.
+    // Чтение наблюдаемого, затем проверка, что нагрузка шла и в момент чтения (она не возобновляется).
     let busy = path_timing(&mut armed.bench);
-    assert_eq!(
-        armed.presented().len(),
-        WARMUP_FRAMES,
-        "пока GPU занят, кодер не получает новых кадров"
-    );
+    let encoder_frames_while_busy = armed.presented().len();
+    let checked_at = Instant::now();
+    if !burner.is_still_running() {
+        burner.finish();
+        return None;
+    }
+    let busy_after_first_pass =
+        first_pass_done.map_or(Duration::ZERO, |done| checked_at.saturating_duration_since(done));
     burner.finish();
     let target = WARMUP_FRAMES + BUSY_FRAMES;
     let started = Instant::now();
-    while armed.presented().len() < target && started.elapsed() < Duration::from_secs(10) {
+    while armed.presented().len() < target && started.elapsed() < CATCH_UP_LIMIT {
         armed.pass();
         std::thread::sleep(WAKE_SPACING);
     }
-    (longest_pass, busy)
+    Some(BusyGpuRun {
+        before,
+        busy,
+        encoder_frames_while_busy,
+        busy_after_first_pass,
+    })
+}
+
+/// Сценарий «занятый GPU» на свежем взведённом стенде. Неубедительную попытку ([`attempt_busy_gpu`]) повторяет с
+/// нагрузкой вдвое длиннее: это не «повторять до зелёного», а ответ на ОБНАРУЖЕННОЕ вмешательство, причём каждый
+/// повтор печатается. Если убедительной попытки так и нет, тест падает: поток рендера, ждущий GPU, ломает каждую
+/// попытку при любой длине нагрузки, и такой дефект не маскируется. `None` — GPU пропущен осознанно.
+fn busy_gpu_scenario(display_present: DisplayPresentTiming) -> Option<(ArmedBench, BusyGpuRun)> {
+    let mut burn = BUSY_FOR;
+    for attempt in 1..=BUSY_GPU_ATTEMPTS {
+        let mut armed = ArmedBench::start(display_present, WARMUP_FRAMES + BUSY_FRAMES)?;
+        if let Some(run) = attempt_busy_gpu(&mut armed, burn) {
+            return Some((armed, run));
+        }
+        eprintln!(
+            "попытка {attempt} из {BUSY_GPU_ATTEMPTS}: нагрузка на {burn:?} кончилась раньше, чем стенд что-либо проверил \
+             (машина занята или поток ждал GPU); повтор с нагрузкой вдвое длиннее"
+        );
+        armed.finish();
+        burn *= 2;
+    }
+    panic!(
+        "ни одна из {BUSY_GPU_ATTEMPTS} попыток не убедительна даже с нагрузкой {:?}: проход потока рендера возвращался только \
+         после конца нагрузки GPU, то есть поток ждал GPU",
+        burn / 2
+    );
 }
 
 #[test]
 fn a_busy_gpu_does_not_block_the_thread_the_screen_skips_ticks_and_every_frame_still_reaches_the_file() {
-    let Some(mut armed) = ArmedBench::start(DisplayPresentTiming::AfterGpuDone, WARMUP_FRAMES + BUSY_FRAMES) else {
+    // Сценарий убедителен, только если каждый проход потока вернулся, пока нагрузка GPU ещё шла: поток не стоял ни на
+    // acquire, ни на показе, ни на шаге (иначе он вернулся бы после конца нагрузки, и попытка отвергается).
+    let Some((mut armed, run)) = busy_gpu_scenario(DisplayPresentTiming::AfterGpuDone) else {
         return;
     };
-    let before = path_timing(&mut armed.bench);
-    let (longest_pass, busy) = run_with_busy_gpu(&mut armed);
+    let BusyGpuRun {
+        before,
+        busy,
+        encoder_frames_while_busy,
+        busy_after_first_pass,
+    } = run;
 
-    // Поток не стоял ни на acquire, ни на показе: каждый проход быстрый, хотя GPU занят ещё 150 мс.
-    assert!(
-        longest_pass < Duration::from_millis(60),
-        "проход потока при занятом GPU занял {longest_pass:?}: поток блокировался"
-    );
     // Экран пропускал такты с отдельной причиной «предыдущий кадр ещё не отдан».
     let skipped = busy.display_frame_cpu.ticks_skipped_previous_present_pending
         - before.display_frame_cpu.ticks_skipped_previous_present_pending;
@@ -276,13 +354,19 @@ fn a_busy_gpu_does_not_block_the_thread_the_screen_skips_ticks_and_every_frame_s
         presents_while_busy <= 1,
         "показ экрана ушёл при занятом GPU {presents_while_busy} раз"
     );
+    assert_eq!(
+        encoder_frames_while_busy, WARMUP_FRAMES,
+        "пока GPU занят, кодер не получает новых кадров"
+    );
 
-    // После конца нагрузки всё доходит: показ экрана ушёл и его ожидание видно в измерителе.
+    // После конца нагрузки всё доходит: показ экрана ушёл и его ожидание видно в измерителе. Нижняя граница ожидания
+    // — не число «из головы», а время, которое нагрузка заведомо шла после первого прохода: показ первого кадра
+    // экрана отдан не раньше её конца.
     let after = path_timing(&mut armed.bench);
     let waited = after.display_frame_cpu.submit_to_present;
     assert!(
-        waited.max >= Duration::from_millis(100),
-        "показ экрана ждал конца нагрузки (≥100 мс), а в измерителе максимум {:?}",
+        waited.max >= busy_after_first_pass,
+        "показ экрана ждал конца нагрузки (не меньше {busy_after_first_pass:?}), а в измерителе максимум {:?}",
         waited.max
     );
     let expected: Vec<i64> = (0..WARMUP_FRAMES + BUSY_FRAMES).map(frame_timestamp).collect();
@@ -302,14 +386,10 @@ fn a_busy_gpu_does_not_block_the_thread_the_screen_skips_ticks_and_every_frame_s
 
 #[test]
 fn the_immediate_value_of_the_switch_presents_at_submit_and_never_defers_or_skips_for_it() {
-    let Some(mut armed) = ArmedBench::start(
-        DisplayPresentTiming::ImmediatelyAfterSubmit,
-        WARMUP_FRAMES + BUSY_FRAMES,
-    ) else {
+    let Some((mut armed, run)) = busy_gpu_scenario(DisplayPresentTiming::ImmediatelyAfterSubmit) else {
         return;
     };
-    let before = path_timing(&mut armed.bench);
-    let (_, busy) = run_with_busy_gpu(&mut armed);
+    let BusyGpuRun { before, busy, .. } = run;
     let after = path_timing(&mut armed.bench);
 
     // Прежнее поведение целиком: показ идёт сразу после сабмита (QueuePresent считается), отложенного показа нет.
