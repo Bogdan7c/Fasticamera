@@ -47,11 +47,27 @@ pub const RESIZED: SurfaceSize = SurfaceSize {
 /// Период ~120 Гц, наносекунды.
 const VSYNC_PERIOD: Duration = Duration::from_nanos(8_333_333);
 
-/// Настройки бэкенда ПК-стенда: полная validation и заготовка вариантов ISP на потоке рендера. Фоновая заготовка
-/// (умолчание продукта) делала бы число пайплайнов и живых объектов зависимым от времени, а тесты их считают.
-fn stand_backend_config(render_config: &RenderLoopConfig) -> Result<VulkanBackendConfig, gpu_vulkan::error::GpuError> {
+/// Сколько стенд ждёт GPU в `acquire` кадра экрана и при освобождении цепочки (вместо продуктовых 100 и 150 мс).
+///
+/// Продуктовые бюджеты рассчитаны на телефон со свободной GPU: истёк — кадр экрана пропущен (`TimedOut`) либо
+/// объекты цепочки оставлены в учтённой утечке (`mem::forget` импортёра и семафоров), и оболочка вовремя получает
+/// квитанцию. На ПК полный прогон держит одну GPU в десятках процессов, и она на 100–150 мс уходит к соседям: тест
+/// фото-режима ловил `TimedOut` в `acquire` (`slot_fence_wait` max ≈ 105 мс, счётчики отложенного показа и занятого
+/// экрана — нули), а тест окна — «утёкший» кадр импорта после `detach` (ожидание GPU 150 мс не уложилось). Стенд
+/// проверяет работу конвейера, а не скорость общей GPU, поэтому ждёт fence слота и сабмитов до настоящего зависания.
+/// Бюджеты самих `acquire`/`detach` проверяют собственные тесты gpu-vulkan и render-loop с явными числами.
+pub const STAND_GPU_WAIT_BUDGET: Duration = Duration::from_secs(10);
+
+/// Настройки бэкенда ПК-стенда: полная validation, заготовка вариантов ISP на потоке рендера и ожидания GPU без
+/// продуктовых «телефонных» бюджетов ([`STAND_GPU_WAIT_BUDGET`]). Фоновая заготовка (умолчание продукта) делала бы
+/// число пайплайнов и живых объектов зависимым от времени, а тесты их считают.
+pub fn stand_backend_config(
+    render_config: &RenderLoopConfig,
+) -> Result<VulkanBackendConfig, gpu_vulkan::error::GpuError> {
     let mut config = VulkanBackendConfig::from_render_config(render_config, ValidationMode::FULL)?;
     config.viewfinder.isp.variant_prewarm = isp_vulkan::viewfinder::VariantPrewarm::OnRenderThread;
+    config.acquire_timeout = STAND_GPU_WAIT_BUDGET;
+    config.teardown_timeout = STAND_GPU_WAIT_BUDGET;
     Ok(config)
 }
 
