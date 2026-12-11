@@ -20,7 +20,7 @@ use camera_contract::zoom::FramedCrop;
 use shell_contract::clock::MonotonicNanos;
 
 use super::super::continuity::{ExposureReadiness, PictureMeta, ProcessedFrame, Screen, StreamEvent};
-use super::super::exposure::{ExposureFrameFacts, ExposureFramePlan, ExposureSlotFrame};
+use super::super::exposure::{ExposureFrameFacts, ExposureFramePlan, ExposureSlotFrame, StatisticsCoverage};
 use super::super::frame_role::{ViewfinderFrameRole, frame_light, viewfinder_frame_role};
 use super::super::isp_params::ParamsOutcome;
 use super::super::passport::preview_params;
@@ -231,12 +231,19 @@ impl CameraSession {
                 .take_for_emit(u64::try_from(lease.passport().sensor_timestamp.as_nanos()).unwrap_or(0))
             {
                 Some(selected) => Ok(selected),
-                None => spec
-                    .plan_for(stream.valid_area, stream.sensor_orientation)
-                    .map(|plan| SelectedPlan {
-                        plan,
-                        kind: PlanKind::Wide,
-                    }),
+                // Кадр восстановления ложится в сетку соседей; широкий план по спецификации — лишь когда соседей нет.
+                None => match self
+                    .frame_plans
+                    .neighbour_plan(stream.valid_area, stream.sensor_orientation)
+                {
+                    Some(neighbour) => Ok(neighbour),
+                    None => spec
+                        .plan_for(stream.valid_area, stream.sensor_orientation)
+                        .map(|plan| SelectedPlan {
+                            plan,
+                            kind: PlanKind::Wide,
+                        }),
+                },
             };
             match selected {
                 Ok(selected) => {
@@ -287,7 +294,10 @@ impl CameraSession {
                 self.stats.camera_frames_imported += 1;
                 let identity = frame_identity(&lease);
                 let light = frame_light(lease.passport());
-                let exposure = self.exposure_slot_frame(exposure_plan, &lease, screen_geometry.crop);
+                // Плитки статистики покрывают поле плана сетки (у видео оно шире окна зума и разное у широкого и
+                // чёткого планов), а видно в кадре окно зума: замер идёт по окну, план на него не влияет.
+                let coverage = StatisticsCoverage::of_frame(preview_plan.as_ref(), screen_geometry.crop);
+                let exposure = self.exposure_slot_frame(exposure_plan, &lease, coverage);
                 // Стенд V4 (если включён) читает тот же кадр в том же сабмите: параметры Menon из тех
                 // же входов, нагрузка — по полезной области.
                 let headroom =
@@ -367,12 +377,12 @@ impl CameraSession {
         &self,
         exposure_plan: Option<ExposureFramePlan>,
         lease: &RawFrameLease,
-        crop: PixelRect,
+        coverage: StatisticsCoverage,
     ) -> Option<ExposureSlotFrame> {
         let (exposure_plan, params) = (exposure_plan?, self.params.current()?);
         Some(ExposureSlotFrame {
             stream: exposure_plan.stream,
-            facts: ExposureFrameFacts::of_frame(lease.passport(), params, crop),
+            facts: ExposureFrameFacts::of_frame(lease.passport(), params, coverage),
         })
     }
 

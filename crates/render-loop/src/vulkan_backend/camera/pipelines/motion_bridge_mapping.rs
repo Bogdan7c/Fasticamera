@@ -14,12 +14,16 @@ use isp_vulkan::viewfinder::PreviewGridPlan;
 pub(super) fn preview_mapping(valid_area: PixelRect, preview_plan: Option<&PreviewGridPlan>) -> (f64, f64, f64, f64) {
     match preview_plan {
         None => (1.0_f64, 1.0_f64, f64::from(valid_area.left), f64::from(valid_area.top)),
-        Some(plan) => (
-            (plan.sensor_px_per_preview_cell.0 * 0.5).max(1.0),
-            (plan.sensor_px_per_preview_cell.1 * 0.5).max(1.0),
-            f64::from(plan.source_crop.left),
-            f64::from(plan.source_crop.top),
-        ),
+        Some(plan) => {
+            // Формула «плоскость сетки → сенсор» одна, у плана сетки (её же использует перенос памяти шумодава).
+            let (scale_x, scale_y) = plan.sensor_px_per_plane_px();
+            (
+                scale_x,
+                scale_y,
+                f64::from(plan.source_crop.left),
+                f64::from(plan.source_crop.top),
+            )
+        }
     }
 }
 

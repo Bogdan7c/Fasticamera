@@ -38,6 +38,9 @@ pub struct ViewfinderDenoiseDiagnostics {
     pub frames_folded: u64,
     /// Перезапусков временной памяти.
     pub frames_restarted: u64,
+    /// Кадров смены сетки превью (план зума), на которых память перенесена в новую сетку, а не сброшена; такой кадр
+    /// считается и среди сложенных (`frames_folded`).
+    pub frames_grid_carried: u64,
     /// Байпас-кадров (отсутствие модели шума).
     pub frames_bypassed_no_noise: u64,
     /// Кадров, где движение не сошлось или было недоступно.

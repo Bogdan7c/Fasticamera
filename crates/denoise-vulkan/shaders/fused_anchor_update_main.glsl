@@ -98,29 +98,32 @@ void main() {
 
     if (mode == 2u) {
         // SoftRebase (решение A1): текущий кадр становится новой сеткой якоря; старую память
-        // перепроецируем через CR5 по `frame_to_anchor` и ограничиваем её вес `old_count <= 4.0`.
+        // перепроецируем через CR5 по `frame_to_anchor` и ограничиваем её вес `old_count <= rebased_memory.z`.
+        // Прежняя память может лежать в сетке другого размера (перенос между планами зума): границы чтения памяти — её
+        // собственный размер `rebased_memory.xy`, а не размер текущего кадра.
         has_current = true;
         cur_dn = texelFetch(current_dn_tex, cell, 0);
         cur_flags = texelFetch(current_flags_tex, cell, 0).r & 0xfu;
 
+        ivec2 old_extent = ivec2(fused_frame.rebased_memory.xy);
         vec2 old_uv;
         bool in_prev = fused_anchor_project(
             fused_frame.frame_to_anchor_row0,
             fused_frame.frame_to_anchor_row1,
             fused_frame.frame_to_anchor_row2,
             cell,
-            cell_extent,
+            old_extent,
             old_uv);
         if (in_prev) {
-            ivec2 nearest_old = clamp(ivec2(floor(old_uv + vec2(0.5))), ivec2(0), cell_extent - ivec2(1));
+            ivec2 nearest_old = clamp(ivec2(floor(old_uv + vec2(0.5))), ivec2(0), old_extent - ivec2(1));
             uint cbyte = texelFetch(count_in_tex, nearest_old, 0).r;
-            old_count = min(fused_decode_count_frames(cbyte), 4.0);
+            old_count = min(fused_decode_count_frames(cbyte), fused_frame.rebased_memory.z);
             old_sat = fused_decode_count_saturated(cbyte);
             if (old_count > 0.0 && !old_sat) {
                 old_mem_dn = fused_anchor_sample(
                     memory_in_tex,
                     old_uv,
-                    cell_extent,
+                    old_extent,
                     fused_frame.inv_cell_and_exposure.xy,
                     TEMPORAL_SAMPLER);
             }

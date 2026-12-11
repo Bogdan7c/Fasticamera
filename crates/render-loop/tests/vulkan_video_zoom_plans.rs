@@ -1,6 +1,6 @@
 //! Два плана видеоцепочки по зуму на настоящем `VulkanDisplayBackend` (RADV), сессия `11a`, пакет `P1b`:
 //! зум меняется — широкий план, зум устоялся `300 мс` — чёткий; смена плана не пересоздаёт буферы GPU, не пропускает
-//! шаги и не теряет кадры в записи; перезапуск шумодава при смене — измеренный, а не молчаливый.
+//! шаги и не теряет кадры в записи; история шумодава при смене переносится, а не сбрасывается (пакет `P1c`).
 //!
 //! План читается из ДИАГНОСТИКИ (`video_zoom_plan`): это то, с чем цепочка реально обработала последний кадр.
 
@@ -160,10 +160,11 @@ fn zoom_rest_switches_to_the_sharp_plan_during_recording_without_losing_a_frame(
     bench.finish();
 }
 
-/// Цена запасного варианта (шумодав мягко перезапускается при смене плана): каждая смена — ровно один перезапуск
-/// истории, зум внутри одного плана перезапусков не даёт. Число задокументировано в отчёте как решение владельца.
+/// Смена плана не сбрасывает историю шумодава, а переносит её в новую сетку: ни одного перезапуска, ровно один перенос
+/// на смену; зум внутри одного плана не переносит ничего (сетка та же). Как это выглядит в файле — в
+/// `vulkan_video_zoom_switch.rs`.
 #[test]
-fn each_plan_switch_restarts_the_denoiser_history_exactly_once_and_zoom_inside_a_plan_does_not() {
+fn each_plan_switch_carries_the_denoiser_history_once_and_zoom_inside_a_plan_does_not() {
     let Some(mut bench) = Bench::start() else { return };
     let spec = arm_spec(
         FILE,
@@ -172,47 +173,46 @@ fn each_plan_switch_restarts_the_denoiser_history_exactly_once_and_zoom_inside_a
         VideoProbeChainMode::UnifiedVideoIsp,
     );
     video_path_rig::arm(&mut bench.backend, spec);
-    let restarts = |bench: &mut Bench| {
-        bench
-            .backend
-            .diagnostics()
-            .viewfinder
-            .expect("vf")
-            .denoise
-            .frames_restarted
+    let counters = |bench: &mut Bench| {
+        let denoise = bench.backend.diagnostics().viewfinder.expect("vf").denoise;
+        (denoise.frames_restarted, denoise.frames_grid_carried)
     };
     bench.drive(8);
-    let at_start = restarts(&mut bench);
+    let (restarts_at_start, carries_at_start) = counters(&mut bench);
 
-    // Движение зума в широком плане: перезапусков нет (поле одно и то же).
+    // Движение зума в широком плане: поле одно и то же — ни перезапусков, ни переносов.
     for ratio in [1.2, 1.4, 1.6, 1.8, 2.0] {
         set_zoom(&mut bench, ratio);
         bench.drive(1);
     }
     assert_eq!(
-        restarts(&mut bench),
-        at_start,
-        "зум в движении (широкий план) не перезапускает шумодав"
+        counters(&mut bench),
+        (restarts_at_start, carries_at_start),
+        "зум в движении (широкий план) не трогает историю шумодава"
     );
-    // Покой: чёткий план — ровно один перезапуск.
+    // Покой: чёткий план — ровно один перенос, перезапусков нет.
     bench.drive(REST_FRAMES);
     assert_eq!(plan_of(&mut bench).0, PlanKind::Sharp);
     assert_eq!(
-        restarts(&mut bench),
-        at_start + 1,
-        "смена на чёткий план — один перезапуск"
+        counters(&mut bench),
+        (restarts_at_start, carries_at_start + 1),
+        "смена на чёткий план — один перенос истории без перезапуска"
     );
-    // Ещё покой: больше перезапусков нет.
+    // Ещё покой: больше ничего не происходит.
     bench.drive(30);
-    assert_eq!(restarts(&mut bench), at_start + 1, "в покое перезапусков больше нет");
-    // Зум тронулся: назад на широкий — ещё один.
+    assert_eq!(
+        counters(&mut bench),
+        (restarts_at_start, carries_at_start + 1),
+        "в покое история не переносится повторно"
+    );
+    // Зум тронулся: назад на широкий — ещё один перенос.
     set_zoom(&mut bench, 1.0);
     bench.drive(2);
     assert_eq!(plan_of(&mut bench).0, PlanKind::Wide);
     assert_eq!(
-        restarts(&mut bench),
-        at_start + 2,
-        "смена на широкий план — один перезапуск"
+        counters(&mut bench),
+        (restarts_at_start, carries_at_start + 2),
+        "смена на широкий план — ещё один перенос"
     );
     bench.finish();
 }

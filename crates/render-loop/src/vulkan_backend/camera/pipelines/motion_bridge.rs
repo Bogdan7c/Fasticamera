@@ -549,13 +549,14 @@ impl MotionBridge {
     /// Фиксирует опорный штамп при `Restarted` или сдвигает пошаговую базу гироскопа при `Folded`.
     pub(in crate::vulkan_backend::camera) fn commit_after_submit(
         &mut self,
-        restarted: bool,
+        anchor_replaced: bool,
         recorded_anchor: bool,
         promoted_keyframe: bool,
         target_stamp: Option<FrameStamp>,
         sensor_to_anchor: Option<TargetToReference>,
     ) {
-        if restarted {
+        // `anchor_replaced`: кадр стал новым якорем памяти шумодава (перезапуск или перенос памяти в новую сетку).
+        if anchor_replaced {
             if recorded_anchor || self.live_align.is_none() {
                 self.anchor_stamp = target_stamp.clone();
                 let anchor_base = target_stamp.map(|stamp| GyroBase {

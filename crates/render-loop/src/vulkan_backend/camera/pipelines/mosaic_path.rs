@@ -94,6 +94,14 @@ impl MosaicPathState {
         self.denoise.set_context(context);
     }
 
+    pub(super) fn restart_denoise_memory_for_new_chain(&mut self) {
+        self.denoise.restart_memory_for_new_chain();
+    }
+
+    pub(super) fn set_denoise_grid_change_policy(&mut self, policy: denoise_vulkan::GridChangePolicy) {
+        self.denoise.set_grid_change_policy(policy);
+    }
+
     pub(super) fn sync_denoise_mode(
         &mut self,
         mode: ViewfinderDenoiseMode,

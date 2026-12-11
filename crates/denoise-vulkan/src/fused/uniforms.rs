@@ -1,5 +1,5 @@
 //! Uniform-блок слитого шумодава (`FusedFrame` в `shaders/fused_common.glsl`,
-//! std140, 17 строк × 16 байт = 272 байта).
+//! std140, 18 строк × 16 байт = 288 байт).
 
 use ash::vk;
 use denoise_model::anchored::{AnchorStep, DN_SCALE, MAX_ENCODABLE_COUNT};
@@ -7,8 +7,10 @@ use denoise_model::hot_pixels::HotPixelParams;
 use denoise_model::spatial::SpatialParams;
 use denoise_model::{FoldPlan, NoiseCheckParams, NoiseThresholds, PlaneTransform, TemporalParams};
 
+use super::grid_carry::CarriedFrames;
+
 /// Размер uniform-блока `FusedFrame`, байт.
-pub const FUSED_UNIFORM_BYTES: u64 = 17 * 16;
+pub const FUSED_UNIFORM_BYTES: u64 = 18 * 16;
 /// Индекс строки `vec4` поля `extent_and_flags` (`.z` = `is_restart`) в `FusedFrame`.
 pub const FUSED_UNIFORM_EXTENT_FLAGS_VEC4_OFFSET: u32 = 0;
 /// Начальный индекс трёх строк `vec4` гомографии `anchor_to_frame_row0..2` в `FusedFrame`.
@@ -29,7 +31,19 @@ pub(crate) enum FusedUniformStep<'a> {
     SoftRebase {
         plan: &'a FoldPlan,
         step: &'a AnchorStep,
+        /// Что лежит в переносимой памяти (размер прежней сетки и предел веса накопления).
+        memory: RebasedMemory,
     },
+}
+
+/// Переносимая память шага `SoftRebase`: где в ней есть данные и сколько кадров накопления она сохраняет.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RebasedMemory {
+    /// Размер сетки, в которой лежит прежняя память, в ячейках `2×2`: за её пределами памяти нет. При перевязке по
+    /// крену это размер текущей сетки; при переносе между сетками превью — размер ПРЕЖНЕЙ.
+    pub active_cells: (u32, u32),
+    /// Предел веса накопления перенесённой памяти.
+    pub carried: CarriedFrames,
 }
 
 /// Все параметры одного кадра для `FusedFrame`.
@@ -52,7 +66,7 @@ pub(crate) struct FusedUniformInput<'a> {
     pub spatial_params: &'a SpatialParams,
 }
 
-/// Собирает std140-блок `FusedFrame` (272 байта).
+/// Собирает std140-блок `FusedFrame` (288 байт).
 pub(crate) fn fused_uniform_bytes(input: &FusedUniformInput<'_>) -> [u8; FUSED_UNIFORM_BYTES as usize] {
     let cw = (input.extent.width / 2).max(1);
     let ch = (input.extent.height / 2).max(1);
@@ -66,6 +80,15 @@ pub(crate) fn fused_uniform_bytes(input: &FusedUniformInput<'_>) -> [u8; FUSED_U
             (coeffs.map(|c| c.shot), coeffs.map(|c| c.read), true)
         }
         NoiseThresholds::Unavailable(_) => ([0.0_f32; 4], [0.0_f32; 4], false),
+    };
+
+    // Переносимая память: на `SoftRebase` — что дал владелец, на остальных шагах не читается (размер текущей сетки).
+    let rebased_memory = match input.step {
+        FusedUniformStep::SoftRebase { memory, .. } => memory,
+        FusedUniformStep::Restart | FusedUniformStep::Fold { .. } => RebasedMemory {
+            active_cells: (cw, ch),
+            carried: CarriedFrames::SOFT_REBASE,
+        },
     };
 
     let (is_restart, shift_cells, ratio, a2f, f2a) = match input.step {
@@ -83,7 +106,7 @@ pub(crate) fn fused_uniform_bytes(input: &FusedUniformInput<'_>) -> [u8; FUSED_U
             step.anchor_to_frame.matrix(),
             step.frame_to_anchor.matrix(),
         ),
-        FusedUniformStep::SoftRebase { plan, step } => (
+        FusedUniformStep::SoftRebase { plan, step, .. } => (
             2_u32,
             [0_i32, 0_i32],
             plan.exposure_ratio.value() as f32,
@@ -145,6 +168,12 @@ pub(crate) fn fused_uniform_bytes(input: &FusedUniformInput<'_>) -> [u8; FUSED_U
         input.spatial_params.shadow_level.fraction_of_white(),
     ]);
     w.vec4([input.spatial_params.detail_preserve.value(), 0.0, 0.0, 0.0]);
+    w.vec4([
+        rebased_memory.active_cells.0 as f32,
+        rebased_memory.active_cells.1 as f32,
+        rebased_memory.carried.frames(),
+        0.0,
+    ]);
     w.finish()
 }
 
@@ -209,6 +238,7 @@ mod tests {
                 "vec4 hot_thresholds;",
                 "vec4 spatial_a;",
                 "vec4 spatial_b;",
+                "vec4 rebased_memory;",
             ]
         );
         let temporal_params = TemporalParams {
@@ -235,5 +265,13 @@ mod tests {
         assert_eq!(FUSED_UNIFORM_EXTENT_FLAGS_VEC4_OFFSET, 0);
         assert_eq!(FUSED_UNIFORM_ANCHOR_TO_FRAME_VEC4_OFFSET, 8);
         assert_eq!(FUSED_UNIFORM_FRAME_TO_ANCHOR_VEC4_OFFSET, 11);
+        // Последняя строка — переносимая память: вне `SoftRebase` это размер текущей сетки (32×24 ячейки) и прежний
+        // предел веса накопления 4 кадра.
+        let last_row = &bytes[bytes.len() - 16..];
+        let floats: Vec<f32> = last_row
+            .chunks_exact(4)
+            .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+            .collect();
+        assert_eq!(floats, [32.0, 24.0, CarriedFrames::SOFT_REBASE.frames(), 0.0]);
     }
 }

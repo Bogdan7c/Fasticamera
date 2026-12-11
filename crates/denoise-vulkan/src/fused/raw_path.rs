@@ -1,7 +1,7 @@
 //! Прямой RAW-путь [`super::FusedDenoiser`]: `RAW10`/`RAW16` → `CellImageDn` (`RGBA16F 0..1024`) + AWB.
 
 use ash::vk;
-use camera_contract::geometry::{PixelRect, PixelSize};
+use camera_contract::geometry::PixelSize;
 use denoise_model::{FrameDecision, FusedSpatialMode, MemoryResetCause, NoiseThresholds};
 use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::device_buffer::record_compute_pass_dependency;
@@ -22,6 +22,7 @@ use isp_vulkan::viewfinder::{
     FrontPassAwbMode, LargestMosaicConfig, PreviewGridPlan, ViewfinderError, ViewfinderGeometry,
 };
 
+use super::grid_carry::{GridChangeAction, GridPlacement, resolve_grid_change};
 use super::inline_align::InlineAlignmentHook;
 use super::pipelines::{self, raw_hot_binding};
 use super::rollback::WrittenCellOutput;
@@ -79,7 +80,8 @@ pub(crate) struct RawState {
     pub awb_pending: Vec<bool>,
     pub last_cell_written: Option<WrittenCellOutput>,
     pub has_written_ever: bool,
-    pub last_preview_key: Option<(PixelRect, vk::Extent2D)>,
+    /// Где лежала сетка прошлого записанного кадра (ключ «та же ли сетка» и основа переноса памяти).
+    pub last_preview_key: Option<GridPlacement>,
 }
 
 impl RawState {
@@ -262,16 +264,31 @@ impl FusedDenoiser {
             self.ledger.request_reset(MemoryResetCause::ModeChanged);
         }
 
-        // Смена кадрирования/размера сетки превью при зуме или переходе AreaBox ↔ Native1x1 меняет сетку,
-        // поэтому временная память обязана сброситься до выбора шага (со снэпшотом для отката!).
+        // Смена кадрирования/размера сетки превью при зуме или переходе AreaBox ↔ Native1x1 меняет сетку. Если владелец
+        // потока не разрешил перенос, временная память обязана сброситься до выбора шага (со снэпшотом для отката!);
+        // если разрешил и перенос возможен — память переедет в новую сетку на этом кадре (`SoftRebase`).
+        self.grid_carry = None;
         if let Some(raw_state) = self.raw.as_mut()
             && raw_state.last_preview_key != preview.preview_key
         {
-            if raw_state.has_written_ever {
-                self.ledger.request_reset(MemoryResetCause::ModeChanged);
+            match resolve_grid_change(
+                self.grid_change_policy,
+                raw_state.last_preview_key.as_ref(),
+                preview.preview_key.as_ref(),
+                raw_state.has_written_ever,
+            ) {
+                GridChangeAction::Unchanged => {}
+                GridChangeAction::RestartMemory => self.ledger.request_reset(MemoryResetCause::ModeChanged),
+                GridChangeAction::Carry(carry) => self.grid_carry = Some(carry),
             }
             raw_state.last_preview_key = preview.preview_key;
         }
+        // На кадре смены сетки совмещение с памятью — геометрический перенос, а не ответ модуля движения (он ещё
+        // считает по прежней сетке).
+        let facts = match &self.grid_carry {
+            Some(carry) => carry.align_facts(facts),
+            None => facts,
+        };
 
         // Масштабируем дисперсию шума ровно один раз (при `AreaBox`: `σ² / K_eff`), не меняя `Unavailable`.
         let effective_noise = match preview.averaging_factor {

@@ -1,13 +1,13 @@
 //! Снимок состояния [`super::FusedDenoiser`] для отката при отмене отправки командного буфера (бэклог № 27).
 
 use ash::vk;
-use camera_contract::geometry::PixelRect;
 use denoise_model::MemoryLedgerSnapshot;
 use denoise_model::anchored::{AnchorFrameTracker, AnchorStep};
 use gpu_vulkan::storage_image::StorageImagePreviousUse;
 use isp_vulkan::quality::StreamGeneration;
 
 use super::FusedOutcome;
+use super::grid_carry::GridPlacement;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct WrittenCellOutput {
@@ -24,6 +24,7 @@ pub(crate) struct FusedRollbackSnapshot {
     pub last_was_restart: bool,
     pub pending_soft_rebase: bool,
     pub last_was_soft_rebase: bool,
+    pub last_was_grid_carry: bool,
     pub last_step: Option<AnchorStep>,
     pub outcome: FusedOutcome,
     pub pair_prev_uses: [(StorageImagePreviousUse, StorageImagePreviousUse); 2],
@@ -33,6 +34,6 @@ pub(crate) struct FusedRollbackSnapshot {
     pub cell_output_prev_use: StorageImagePreviousUse,
     pub last_cell_written: Option<WrittenCellOutput>,
     pub has_cell_written_ever: bool,
-    pub last_preview_key: Option<(PixelRect, vk::Extent2D)>,
+    pub last_preview_key: Option<GridPlacement>,
     pub awb_slot_to_clear: Option<(usize, bool)>,
 }

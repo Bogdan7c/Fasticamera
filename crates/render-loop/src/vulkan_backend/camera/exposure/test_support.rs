@@ -15,7 +15,7 @@ use camera_contract::control::ExposureBias;
 use camera_contract::exposure_stamp::ExposureStamp;
 use camera_contract::fixtures::camera_id;
 use camera_contract::frame_passport::{CaptureColorHints, FrameCaptureDetails, FrameSequence, MissingCaptureMeta};
-use camera_contract::geometry::{PixelSize, SensorOrientation};
+use camera_contract::geometry::{PixelRect, PixelSize, SensorOrientation};
 use camera_contract::raw_format::{CfaLayout, MosaicKind, MosaicPattern, RawFormat};
 use camera_contract::stream::{FrameRateMechanism, ReadoutAspect, TargetFrameRate};
 use camera_contract::three_a::{
@@ -191,7 +191,7 @@ pub(super) fn facts_of(passport: &RawFramePassport) -> ExposureFrameFacts {
         product: frame_exposure_product(passport),
         stamp: frame_exposure_stamp(passport),
         luminance: LUMINANCE,
-        crop: passport.stream.valid_area,
+        coverage: StatisticsCoverage::whole_grid_visible(passport.stream.valid_area),
         light: frame_light(passport),
     }
 }

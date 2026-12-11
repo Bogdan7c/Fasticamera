@@ -283,6 +283,11 @@ impl CameraPipelines {
         self.video_chain
             .activate(&self.context, frame_slots, spec, encoder_write, preview_scale)?;
         self.mosaic_path.set_denoise_context(spec.denoise_context());
+        self.mosaic_path
+            .set_denoise_grid_change_policy(spec.grid_change_policy());
+        // Новая цепочка — новый поток кадров (другой файл, поле обработки, запас стабилизатора): память прежней в неё
+        // не переносится. Переносит память только смена плана зума ВНУТРИ работающей цепочки.
+        self.mosaic_path.restart_denoise_memory_for_new_chain();
         self.screen_view.active_video_color = Some(color_mode);
         Ok(())
     }
@@ -293,6 +298,8 @@ impl CameraPipelines {
         self.screen_view.active_video_color = None;
         self.mosaic_path
             .set_denoise_context(denoise_model::DenoiseContext::Viewfinder);
+        self.mosaic_path
+            .set_denoise_grid_change_policy(denoise_vulkan::GridChangePolicy::RestartMemory);
     }
 
     /// Выводит видеоцепочку из работы, когда GPU не освободился и её объекты уничтожить нельзя: они остаются в учтённой
@@ -304,6 +311,8 @@ impl CameraPipelines {
         self.screen_view.active_video_color = None;
         self.mosaic_path
             .set_denoise_context(denoise_model::DenoiseContext::Viewfinder);
+        self.mosaic_path
+            .set_denoise_grid_change_policy(denoise_vulkan::GridChangePolicy::RestartMemory);
         leaked
     }
 

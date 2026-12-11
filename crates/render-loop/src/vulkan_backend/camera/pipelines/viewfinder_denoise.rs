@@ -27,7 +27,7 @@ use denoise_model::{
 };
 use denoise_vulkan::{
     FusedCreateError, FusedDenoiser, FusedDenoiserConfig, FusedOutcome, FusedPipelineProfile, FusedRawConfig,
-    FusedRawFrame, TemporalFrameFacts,
+    FusedRawFrame, GridChangePolicy, TemporalFrameFacts,
 };
 use gpu_vulkan::context::GpuContext;
 use isp_model::{exposure::LuminanceWeights, statistics::AwbStatistics};
@@ -92,6 +92,8 @@ struct PendingSlotCommit {
     sensor_to_anchor: Option<camera_motion::TargetToReference>,
     recorded_anchor: bool,
     promoted_keyframe: bool,
+    /// Память шумодава на этом кадре перенесена в новую сетку превью (смена плана зума), а не сброшена.
+    memory_carried_to_new_grid: bool,
 }
 
 /// Управляет жизненным циклом `FusedDenoiser`, `MotionBridge` и адаптивной политики внутри показа видоискателя.
@@ -107,6 +109,8 @@ pub(super) struct ViewfinderDenoisePass {
     live: Option<DenoiserSet>,
     retiring: Vec<DenoiserSet>,
     pending_reset: Option<MemoryResetCause>,
+    /// Что делать с памятью при смене сетки превью; живёт дольше `FusedDenoiser` и отдаётся каждому новому.
+    grid_change_policy: GridChangePolicy,
     last_camera: Option<CameraId>,
     last_stream_gen: Option<StreamGeneration>,
     last_preview_key: Option<(PixelRect, vk::Extent2D)>,
@@ -148,6 +152,7 @@ impl ViewfinderDenoisePass {
             live: None,
             retiring: Vec::new(),
             pending_reset: initial_reset,
+            grid_change_policy: GridChangePolicy::default(),
             last_camera: None,
             last_stream_gen: None,
             last_preview_key: None,
@@ -238,6 +243,25 @@ impl ViewfinderDenoisePass {
     /// Переключает контекст политики шумодава (видоискатель / видео) без пересоздания GPU-ресурсов.
     pub(super) fn set_context(&mut self, context: denoise_model::DenoiseContext) {
         self.policy.set_context(context);
+    }
+
+    /// Что делать с временной памятью, когда сетка превью сменилась между кадрами: видео с планами зума переносит её
+    /// в новую сетку, остальные потоки (видоискатель) начинают заново.
+    pub(super) fn set_grid_change_policy(&mut self, policy: GridChangePolicy) {
+        self.grid_change_policy = policy;
+        if let Some(live) = self.live.as_mut() {
+            live.denoiser.set_grid_change_policy(policy);
+        }
+    }
+
+    /// Начинается новая видеоцепочка (другой файл, поле обработки, запас стабилизатора): память шумодава прежней в неё
+    /// не переносится, даже если политика разрешает перенос между планами зума внутри работающей цепочки.
+    /// Если живого шумодава ещё нет, память и так начнётся с первого кадра.
+    pub(super) fn restart_memory_for_new_chain(&mut self) {
+        if let Some(live) = self.live.as_mut() {
+            live.denoiser.reset(MemoryResetCause::ModeChanged);
+        }
+        self.motion_bridge.invalidate_anchor();
     }
 
     /// Синхронизирует политику, живые ресурсы GPU и гироскоп с настройками.
@@ -401,6 +425,7 @@ impl ViewfinderDenoisePass {
             });
         };
 
+        live.denoiser.set_grid_change_policy(self.grid_change_policy);
         live.denoiser.set_active_layers(prepared.layers);
         live.denoiser.apply_preset_params(self.presets.preset(self.strength));
 
@@ -475,6 +500,7 @@ impl ViewfinderDenoisePass {
                         sensor_to_anchor,
                         recorded_anchor,
                         promoted_keyframe,
+                        memory_carried_to_new_grid: live.denoiser.last_was_grid_carry(),
                     });
                 }
                 Ok(live.denoiser.current_cleaned_mosaic())
@@ -511,8 +537,14 @@ impl ViewfinderDenoisePass {
             }
             FusedOutcome::NoFrameYet | FusedOutcome::Refused(_) | FusedOutcome::Failed => {}
         }
+        if commit.memory_carried_to_new_grid {
+            stats.note_grid_carried();
+        }
+        // Перенос памяти в новую сетку делает кадр смены новым якорем так же, как перезапуск: прежний якорь движения
+        // лежал в старой сетке.
+        let anchor_replaced = restarted || commit.memory_carried_to_new_grid;
         self.motion_bridge.commit_after_submit(
-            restarted,
+            anchor_replaced,
             commit.recorded_anchor,
             commit.promoted_keyframe,
             commit.target_stamp,

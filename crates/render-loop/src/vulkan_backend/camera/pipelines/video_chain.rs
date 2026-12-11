@@ -38,6 +38,7 @@ use crate::video_processing_area::VideoProcessingArea;
 use crate::video_zoom_plan::ZoomPlanning;
 use crate::viewfinder::{VideoDenoiseProfile, VideoHorizonFacts};
 use crate::vulkan_backend::camera::external_stage::{ExternalStageDiagnostics, ExternalStageExecutor};
+use denoise_vulkan::{CarriedFrames, GridChangePolicy};
 
 mod horizon_ledger;
 pub(in crate::vulkan_backend::camera) mod pictures;
@@ -92,7 +93,26 @@ pub struct VideoChainSpec {
     pub zoom_planning: ZoomPlanning,
 }
 
+/// Сколько кадров накопления шумодава переживает смена плана зума (широкий ↔ чёткий): предел веса перенесённой
+/// памяти. Замер на стенде `vulkan_video_zoom_switch` (шум на кадре смены относительно плато, гладкая область):
+/// предел 2 даёт `1.5×` (на чёткий), 4 — `1.05×` и `1.6×`, 8 — `0.85×` и `1.4×`, 16 — `0.8×` и `1.3×`; без
+/// переноса — `4.4×` и `3.8×`. Мелкая деталь от предела не зависит (там история отвергается как не похожая).
+/// Выбрано 8: оба направления не выше `1.4×` плато, вдвое меньше полного предела накопления (16).
+const ZOOM_SWITCH_CARRIED_FRAMES: f32 = 8.0;
+
 impl VideoChainSpec {
+    /// Что шумодав делает с временной памятью, когда сетка чтения сменилась: цепочка с планами зума переносит память
+    /// в новую сетку (смена плана не должна быть видна в файле), остальные начинают заново.
+    pub fn grid_change_policy(self) -> GridChangePolicy {
+        match self.zoom_planning {
+            ZoomPlanning::SharpOnSettle => match CarriedFrames::new(ZOOM_SWITCH_CARRIED_FRAMES) {
+                Some(carried) => GridChangePolicy::CarryHistory { carried },
+                None => GridChangePolicy::RestartMemory,
+            },
+            ZoomPlanning::WideOnly => GridChangePolicy::RestartMemory,
+        }
+    }
+
     /// Раскладывает `(target_extent, fps)` в контекст политики шумодава `denoise-model`.
     pub fn denoise_context(self) -> DenoiseContext {
         let long_side = self.target_extent.width.max(self.target_extent.height);

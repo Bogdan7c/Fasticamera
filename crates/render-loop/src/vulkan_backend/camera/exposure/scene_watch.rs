@@ -108,7 +108,8 @@ impl SceneWatch {
             statistics: frame.statistics,
             product,
             sensor_timestamp: frame.sensor_timestamp,
-            framing: frame.facts.crop,
+            // Эталон сцены сравнивает плитки статистики: рамка — то, что покрывает сетка, а не окно зума.
+            framing: frame.facts.coverage.grid,
         });
         match step {
             SceneWatchStep::ReferenceTaken(reason) => {
@@ -219,7 +220,7 @@ impl ExposureRunner {
     ) {
         let current = WeightsKey {
             stream,
-            crop: facts.crop,
+            coverage: facts.coverage,
             area: MeteredArea::for_point(self.directive.metering),
         };
         if !self.region_is_outside_grid_for(current) {

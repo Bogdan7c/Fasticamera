@@ -13,7 +13,7 @@ use camera_contract::scene_change::{PointObsolete, PointObsoleteCause};
 use camera_contract::stream::ReadoutAspect;
 use camera_contract::three_a::{AeAfLock, MeteringRegion, RequestOrigin, SensorPoint};
 
-use camera_contract::geometry::PixelSize;
+use camera_contract::geometry::{PixelRect, PixelSize};
 
 use super::super::test_support::*;
 use super::super::*;
@@ -39,7 +39,7 @@ fn step_cropped(harness: &mut Harness, crop: PixelRect, statistics: &AwbStatisti
     harness.next_index += 1;
     let plan = harness.runner.plan_frame(&passport);
     let facts = ExposureFrameFacts {
-        crop,
+        coverage: StatisticsCoverage::whole_grid_visible(crop),
         ..facts_of(&passport)
     };
     harness

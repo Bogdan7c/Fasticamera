@@ -19,6 +19,7 @@ use noise_model::SampleAveragingFactor;
 
 use super::FusedDenoiser;
 use super::export_pipeline::{CleanedRaw16Exporter, PendingCleanedRaw16};
+use super::grid_carry::GridPlacement;
 use super::inline_align::InlineAlignmentHook;
 use super::pipelines;
 use super::raw_path::{FusedRawConfig, FusedRawFrame};
@@ -32,7 +33,7 @@ pub(super) struct ResolvedPreviewPlan {
     pub lens_shading_size: PixelSize,
     pub front_packing: Option<FrontPreviewPacking>,
     pub awb_extent: PixelSize,
-    pub preview_key: Option<(PixelRect, vk::Extent2D)>,
+    pub preview_key: Option<GridPlacement>,
     pub effective_crop: PixelRect,
     pub averaging_factor: Option<SampleAveragingFactor>,
     pub static_map_active: bool,
@@ -121,7 +122,7 @@ pub(super) fn resolve_preview_plan(
         lens_shading_size: grid.isp_geometry.valid_area.size,
         front_packing: Some(packing),
         awb_extent,
-        preview_key: Some((grid.source_crop, grid.output_cells)),
+        preview_key: Some(GridPlacement::of_plan(grid)),
         effective_crop: grid.source_crop,
         averaging_factor,
         static_map_active: grid_static_map,

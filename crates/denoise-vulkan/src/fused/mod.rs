@@ -2,6 +2,7 @@
 //! под Adreno 740 (`FusedDenoiser`, сессия `08b`, решения `DN81`–`DN82`).
 
 pub(crate) mod export_pipeline;
+mod grid_carry;
 pub(crate) mod inline_align;
 pub(crate) mod pipelines;
 mod plane_path;
@@ -31,16 +32,18 @@ use isp_vulkan::normalized_plane::{CleanedCellImage, CleanedMosaic, CleanedMosai
 use isp_vulkan::quality::QualityError;
 use isp_vulkan::viewfinder::ViewfinderError;
 
+use self::grid_carry::GridCarry;
 use self::pipelines::FusedPipelines;
 use self::raw_path::RawState;
 use self::resources::FusedResources;
 use self::rollback::FusedRollbackSnapshot;
-use self::uniforms::{FUSED_UNIFORM_BYTES, FusedUniformInput, FusedUniformStep, fused_uniform_bytes};
+use self::uniforms::{FUSED_UNIFORM_BYTES, FusedUniformInput, FusedUniformStep, RebasedMemory, fused_uniform_bytes};
 use crate::anchored::AnchoredHistoryView;
 use crate::frame::{TemporalFrameFacts, TemporalRefusal};
 use crate::layout::ExtentError;
 
 pub use self::export_pipeline::{CleanedRaw16Exporter, PendingCleanedRaw16, cleaned_dng_level_scale};
+pub use self::grid_carry::{CarriedFrames, GridChangePolicy};
 pub use self::inline_align::{InlineAlignPatch, InlineAlignmentHook, InlineAlignmentStage};
 pub use self::raw_path::{FusedRawConfig, FusedRawFrame, FusedRawReport};
 pub use self::still_path::FusedSpatialStage;
@@ -158,6 +161,12 @@ pub struct FusedDenoiser {
     pub(super) last_was_restart: bool,
     pub(super) pending_soft_rebase: bool,
     pub(super) last_was_soft_rebase: bool,
+    /// Что делать с памятью при смене сетки превью (задаёт владелец потока кадров; по умолчанию — начать заново).
+    pub(super) grid_change_policy: GridChangePolicy,
+    /// Перенос памяти в новую сетку на ТЕКУЩЕМ кадре (решается при записи кадра, живёт только до его конца).
+    pub(super) grid_carry: Option<GridCarry>,
+    /// На последнем записанном кадре память перенесена из прежней сетки (не сброшена и не сложена обычным шагом).
+    pub(super) last_was_grid_carry: bool,
     pub(super) last_step: Option<denoise_model::anchored::AnchorStep>,
     pub(super) outcome: FusedOutcome,
     pub(super) last_rollback: Option<FusedRollbackSnapshot>,
@@ -221,6 +230,9 @@ impl FusedDenoiser {
             last_was_restart: false,
             pending_soft_rebase: false,
             last_was_soft_rebase: false,
+            grid_change_policy: GridChangePolicy::default(),
+            grid_carry: None,
+            last_was_grid_carry: false,
             last_step: None,
             outcome: FusedOutcome::NoFrameYet,
             last_rollback: None,
@@ -259,6 +271,7 @@ impl FusedDenoiser {
         self.temporal_enabled = enabled;
         self.pending_soft_rebase = false;
         self.last_was_soft_rebase = false;
+        self.last_was_grid_carry = false;
         self.tracker.reset();
         self.ledger.request_reset(if enabled {
             MemoryResetCause::Reenabled
@@ -308,6 +321,7 @@ impl FusedDenoiser {
         self.last_rollback = None;
         self.pending_soft_rebase = false;
         self.last_was_soft_rebase = false;
+        self.last_was_grid_carry = false;
         self.ledger.request_reset(cause);
         if let Some(raw) = self.raw.as_mut() {
             raw.last_cell_written = None;
@@ -335,6 +349,18 @@ impl FusedDenoiser {
     /// Выполнилась ли на последнем записанном кадре мягкая перевязка якоря (`SoftRebase`).
     pub fn last_was_soft_rebase(&self) -> bool {
         self.last_was_soft_rebase
+    }
+
+    /// Что делать с временной памятью, когда сетка превью сменилась между кадрами (по умолчанию — начать заново).
+    /// Намерение задаёт владелец потока кадров: видео с планами по зуму разрешает перенос
+    /// ([`GridChangePolicy::CarryHistory`]), видоискатель, у которого сетка меняется вместе с кадрированием, — нет.
+    pub fn set_grid_change_policy(&mut self, policy: GridChangePolicy) {
+        self.grid_change_policy = policy;
+    }
+
+    /// Перенесена ли на последнем записанном кадре память из прежней сетки превью (а не сброшена).
+    pub fn last_was_grid_carry(&self) -> bool {
+        self.last_was_grid_carry
     }
 
     pub fn accounting(&self) -> &LedgerAccounting {
@@ -404,6 +430,7 @@ impl FusedDenoiser {
         self.last_was_restart = snap.last_was_restart;
         self.pending_soft_rebase = snap.pending_soft_rebase;
         self.last_was_soft_rebase = snap.last_was_soft_rebase;
+        self.last_was_grid_carry = snap.last_was_grid_carry;
         self.last_step = snap.last_step;
         self.outcome = snap.outcome;
         self.resources.pairs[0].values_prev_use = snap.pair_prev_uses[0].0;
@@ -444,6 +471,7 @@ impl FusedDenoiser {
             last_was_restart: self.last_was_restart,
             pending_soft_rebase: self.pending_soft_rebase,
             last_was_soft_rebase: self.last_was_soft_rebase,
+            last_was_grid_carry: self.last_was_grid_carry,
             last_step: self.last_step,
             outcome: self.outcome.clone(),
             pair_prev_uses: [
@@ -496,7 +524,7 @@ impl FusedDenoiser {
                 .map_err(|err| QualityError::InvalidInput {
                     what: format!("слитый шумодав: геометрия: {err}"),
                 })?;
-                if self.pending_soft_rebase {
+                if self.pending_soft_rebase || self.grid_carry.is_some() {
                     let step = self
                         .tracker
                         .rebase_onto_current_frame(&geom, plan.alignment, facts.alignment_reference)
@@ -518,10 +546,28 @@ impl FusedDenoiser {
             }
         };
         self.last_was_soft_rebase = is_soft_rebase;
+        // Память перенесена из прежней сетки только если кадр действительно сложен (а не начат заново по другой причине).
+        let carry = self.grid_carry.filter(|_| is_soft_rebase);
+        self.last_was_grid_carry = carry.is_some();
+        // Что лежит в памяти, которую переносит шаг: размер прежней сетки и предел веса накопления.
+        let rebased_memory = match carry {
+            Some(carry) => RebasedMemory {
+                active_cells: carry.previous_cells,
+                carried: carry.carried,
+            },
+            None => RebasedMemory {
+                active_cells: (active_extent.width / 2, active_extent.height / 2),
+                carried: CarriedFrames::SOFT_REBASE,
+            },
+        };
 
         let uniform_step = match (&fold_info, is_soft_rebase) {
             (None, _) => FusedUniformStep::Restart,
-            (Some((plan, step)), true) => FusedUniformStep::SoftRebase { plan, step },
+            (Some((plan, step)), true) => FusedUniformStep::SoftRebase {
+                plan,
+                step,
+                memory: rebased_memory,
+            },
             (Some((plan, step)), false) => FusedUniformStep::Fold { plan, step },
         };
         let bytes = fused_uniform_bytes(&FusedUniformInput {
@@ -547,6 +593,8 @@ impl FusedDenoiser {
         self.last_was_restart = false;
         self.pending_soft_rebase = false;
         self.last_was_soft_rebase = false;
+        self.last_was_grid_carry = false;
+        self.grid_carry = None;
         self.last_step = None;
         self.tracker.reset();
         self.outcome = FusedOutcome::Failed;

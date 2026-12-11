@@ -41,7 +41,6 @@ use camera_contract::auto_exposure::{
 use camera_contract::exposure_stamp::FrameExposureStamp;
 use camera_contract::flash::{FlashFramePlan, FrameLight, PreflashMetering};
 use camera_contract::frame_passport::{FrameCaptureMeta, RawFramePassport, StreamPassport};
-use camera_contract::geometry::PixelRect;
 use camera_contract::three_a::{DirectiveGeneration, DirectiveSlot, PointOfInterest};
 use isp_model::exposure::{ExposureGain, LuminanceWeights};
 use isp_model::params::IspParams;
@@ -54,6 +53,7 @@ use scene_estimation::exposure::{
 };
 
 use self::frame_exposure::{frame_exposure_stamp, metered_frame_exposure};
+pub use self::placement::StatisticsCoverage;
 use self::placement::tile_placement;
 use self::preflash::PreflashMeter;
 pub use self::residual_gain::ResidualGainLimits;
@@ -110,21 +110,21 @@ pub struct ExposureFrameFacts {
     pub stamp: FrameExposureStamp,
     /// Веса яркости из `IspParams`, с которыми обработан ЭТОТ кадр.
     pub luminance: LuminanceWeights,
-    /// Кадрирование, по которому ISP посчитал плитки статистики (координаты буфера).
-    pub crop: PixelRect,
+    /// Что покрывает сетка статистики кадра и какая часть видна в кадре (координаты буфера).
+    pub coverage: StatisticsCoverage,
     /// Чем освещён кадр (по его результату): кадр со светодиодом даёт замер предвспышки, но не питает
     /// контроллер AE видоискателя.
     pub light: FrameLight,
 }
 
 impl ExposureFrameFacts {
-    /// Факты кадра `passport`, обработанного параметрами `params` с кадрированием `crop`.
-    pub fn of_frame(passport: &RawFramePassport, params: &IspParams, crop: PixelRect) -> Self {
+    /// Факты кадра `passport`, обработанного параметрами `params`; плитки статистики покрывают `coverage`.
+    pub fn of_frame(passport: &RawFramePassport, params: &IspParams, coverage: StatisticsCoverage) -> Self {
         Self {
             product: frame_exposure_product(passport),
             stamp: frame_exposure_stamp(passport),
             luminance: params.scene_luminance_weights(),
-            crop,
+            coverage,
             light: frame_light(passport),
         }
     }
@@ -163,7 +163,7 @@ struct CachedWeights {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct WeightsKey {
     stream: ExposureStream,
-    crop: PixelRect,
+    coverage: StatisticsCoverage,
     area: MeteredArea,
 }
 
@@ -402,7 +402,7 @@ impl ExposureRunner {
         self.ensure_weights(
             WeightsKey {
                 stream,
-                crop: facts.crop,
+                coverage: facts.coverage,
                 area,
             },
             statistics,
@@ -587,7 +587,7 @@ impl ExposureRunner {
         if self.weights.as_ref().is_some_and(|cached| cached.key == key) {
             return;
         }
-        let built = self.build_weights(key.crop, statistics);
+        let built = self.build_weights(key.coverage, statistics);
         match &built {
             Ok(_) => self.area_unavailable = false,
             Err(failure) => {
@@ -600,13 +600,13 @@ impl ExposureRunner {
 
     fn build_weights(
         &self,
-        crop: PixelRect,
+        coverage: StatisticsCoverage,
         statistics: &AwbStatistics,
     ) -> Result<MeteringWeights, WeightsUnavailable> {
         let Some(bound) = &self.bound else {
             return Err(WeightsUnavailable::Failed(MeteringWeightsError::InvalidPlacement));
         };
-        let placement = tile_placement(&bound.passport, crop).map_err(WeightsUnavailable::Failed)?;
+        let placement = tile_placement(&bound.passport, coverage).map_err(WeightsUnavailable::Failed)?;
         let area = match self.directive.metering {
             PointOfInterest::WholeFrame => MeteringArea::Matrix,
             PointOfInterest::Point { region, .. } => MeteringArea::Spot(region),

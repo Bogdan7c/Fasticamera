@@ -55,6 +55,8 @@ pub struct TilePlacement {
     right: f32,
     bottom: f32,
     active_aspect_ratio: f32,
+    /// Окно, которое видит пользователь (файл): плитки вне него не участвуют в замере. `None` — участвуют все.
+    visible: Option<Rect>,
 }
 
 impl TilePlacement {
@@ -83,6 +85,33 @@ impl TilePlacement {
             right,
             bottom,
             active_aspect_ratio,
+            visible: None,
+        })
+    }
+
+    /// Замер только по тому, что видно в кадре: плитки, центр которых лежит вне окна `[left, right] × [top, bottom]`
+    /// (те же нормированные оси), получают нулевой вес. Нужно, когда сетка статистики шире показанного окна (видео
+    /// читает поле вокруг окна зума): замер не должен зависеть от того, насколько поле шире окна.
+    pub fn with_visible_window(
+        self,
+        left: f32,
+        top: f32,
+        right: f32,
+        bottom: f32,
+    ) -> Result<Self, MeteringWeightsError> {
+        let in_unit =
+            |low: f32, high: f32| low.is_finite() && high.is_finite() && 0.0 <= low && low < high && high <= 1.0;
+        if !(in_unit(left, right) && in_unit(top, bottom)) {
+            return Err(MeteringWeightsError::InvalidPlacement);
+        }
+        Ok(Self {
+            visible: Some(Rect {
+                left: f64::from(left),
+                top: f64::from(top),
+                right: f64::from(right),
+                bottom: f64::from(bottom),
+            }),
+            ..self
         })
     }
 
@@ -93,7 +122,7 @@ impl TilePlacement {
 }
 
 /// Прямоугольник в нормированных осях.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Rect {
     left: f64,
     top: f64,
@@ -137,10 +166,13 @@ impl MeteringWeights {
                 rows: grid.rows,
             });
         }
-        let raw = match area {
+        let mut raw = match area {
             MeteringArea::Matrix => matrix_weights(grid, placement, config),
             MeteringArea::Spot(region) => spot_weights(grid, placement, region, config)?,
         };
+        if let Some(visible) = placement.visible {
+            keep_only_visible_tiles(&mut raw, grid, placement, visible)?;
+        }
         Ok(Self {
             grid,
             weights: normalize(&raw),
@@ -223,6 +255,36 @@ fn spot_weights(
         Ok(weights)
     } else {
         Err(MeteringWeightsError::RegionOutsideGrid)
+    }
+}
+
+/// Обнуляет вес плиток, центр которых вне видимого окна. Если не осталось ни одной плитки — замерять нечего.
+fn keep_only_visible_tiles(
+    raw: &mut [f64],
+    grid: TileGrid,
+    placement: TilePlacement,
+    visible: Rect,
+) -> Result<(), MeteringWeightsError> {
+    let mut any_visible = false;
+    for row in 0..grid.rows {
+        for column in 0..grid.columns {
+            let tile = tile_rect(grid, placement, column, row);
+            let centre_x = (tile.left + tile.right) / 2.0;
+            let centre_y = (tile.top + tile.bottom) / 2.0;
+            let inside = visible.left <= centre_x
+                && centre_x <= visible.right
+                && visible.top <= centre_y
+                && centre_y <= visible.bottom;
+            any_visible |= inside;
+            if !inside && let Some(weight) = raw.get_mut((row * grid.columns + column) as usize) {
+                *weight = 0.0;
+            }
+        }
+    }
+    if any_visible {
+        Ok(())
+    } else {
+        Err(MeteringWeightsError::InvalidPlacement)
     }
 }
 

@@ -135,3 +135,80 @@ fn placement_maps_tiles_into_the_covered_part_of_the_frame() {
         Err(MeteringWeightsError::RegionOutsideGrid)
     );
 }
+
+/// Яркость сцены в нормированных осях: плавный градиент и яркое пятно у правого края (вне показанного окна).
+fn scene_luminance(x: f64, y: f64) -> f64 {
+    let gradient = 0.2 + 0.5 * x + 0.2 * y;
+    if x > 0.85 { gradient + 3.0 } else { gradient }
+}
+
+/// Замер сцены по таблице весов сетки `placement`: взвешенное среднее яркости в центрах плиток.
+fn metered_scene(placement: TilePlacement, area: MeteringArea) -> f64 {
+    let weights = MeteringWeights::build(GRID, placement, area, &MeteringConfig::default()).unwrap();
+    let (left, top) = (f64::from(placement.left), f64::from(placement.top));
+    let width = f64::from(placement.right - placement.left) / f64::from(GRID.columns);
+    let height = f64::from(placement.bottom - placement.top) / f64::from(GRID.rows);
+    let mut metered = 0.0;
+    for row in 0..GRID.rows {
+        for column in 0..GRID.columns {
+            let x = left + width * (f64::from(column) + 0.5);
+            let y = top + height * (f64::from(row) + 0.5);
+            metered += f64::from(weight_at(&weights, column, row)) * scene_luminance(x, y);
+        }
+    }
+    metered
+}
+
+/// Сетка статистики видео шире (широкий план) или уже (чёткий план) показанного окна `[0.25, 0.75]²`.
+fn wide_and_sharp_grids(visible: bool) -> (TilePlacement, TilePlacement) {
+    let place = |left: f32, right: f32| {
+        let placement = TilePlacement::new(left, left, right, right, 1.0).unwrap();
+        if visible {
+            placement.with_visible_window(0.25, 0.25, 0.75, 0.75).unwrap()
+        } else {
+            placement
+        }
+    };
+    (place(0.0, 1.0), place(0.15, 0.85))
+}
+
+#[test]
+fn the_visible_window_makes_the_metered_scene_independent_of_how_wide_the_statistics_grid_is() {
+    for area in [MeteringArea::Matrix, MeteringArea::Spot(region(0.5, 0.5, 0.3))] {
+        let (wide, sharp) = wide_and_sharp_grids(true);
+        let (metered_wide, metered_sharp) = (metered_scene(wide, area), metered_scene(sharp, area));
+        let relative = (metered_wide - metered_sharp).abs() / metered_sharp;
+        assert!(
+            relative < 0.03,
+            "{area:?}: широкая {metered_wide}, узкая {metered_sharp}"
+        );
+    }
+}
+
+#[test]
+fn without_the_visible_window_a_wider_grid_meters_the_bright_edge_outside_the_picture() {
+    let (wide, sharp) = wide_and_sharp_grids(false);
+    let (metered_wide, metered_sharp) = (
+        metered_scene(wide, MeteringArea::Matrix),
+        metered_scene(sharp, MeteringArea::Matrix),
+    );
+    assert!(
+        (metered_wide - metered_sharp) / metered_sharp > 0.10,
+        "контроль: без окна широкая сетка видна пятну вне кадра: {metered_wide} против {metered_sharp}"
+    );
+}
+
+#[test]
+fn a_visible_window_outside_the_grid_or_a_broken_one_is_an_error() {
+    let grid_only = TilePlacement::new(0.0, 0.0, 0.4, 0.4, 1.0).unwrap();
+    let far_window = grid_only.with_visible_window(0.6, 0.6, 0.9, 0.9).unwrap();
+    assert_eq!(
+        MeteringWeights::build(GRID, far_window, MeteringArea::Matrix, &MeteringConfig::default()),
+        Err(MeteringWeightsError::InvalidPlacement),
+        "в окне нет ни одной плитки"
+    );
+    assert_eq!(
+        grid_only.with_visible_window(0.5, 0.0, 0.5, 1.0),
+        Err(MeteringWeightsError::InvalidPlacement)
+    );
+}

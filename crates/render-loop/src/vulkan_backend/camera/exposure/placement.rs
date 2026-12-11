@@ -18,28 +18,91 @@
 use camera_contract::frame_passport::StreamPassport;
 use camera_contract::geometry::{PixelRect, PixelSize};
 use camera_contract::stream::ReadoutAspect;
+use isp_vulkan::viewfinder::PreviewGridPlan;
 use scene_estimation::exposure::{MeteringWeightsError, TilePlacement};
 
-/// Положение сетки статистики для кадрирования `crop` (в координатах буфера) потока `stream`.
-pub(super) fn tile_placement(stream: &StreamPassport, crop: PixelRect) -> Result<TilePlacement, MeteringWeightsError> {
+/// Какую часть буфера покрывает сетка статистики кадра и какая часть из неё видна в кадре (в координатах буфера).
+///
+/// Видео читает поле обработки вокруг окна зума, причём поле у «широкого» и «чёткого» планов разное: сетка статистики
+/// покрывает поле плана, а в файле видно окно зума. Замер обязан зависеть от окна, а не от плана.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StatisticsCoverage {
+    /// Область буфера, по которой ISP посчитал плитки статистики (поле плана видео либо кадрирование видоискателя).
+    pub grid: PixelRect,
+    /// Область буфера, которую видит пользователь; плитки вне неё в замере не участвуют.
+    pub visible: PixelRect,
+}
+
+impl StatisticsCoverage {
+    /// Сетка покрывает ровно то, что видно (видоискатель без поля вокруг окна).
+    pub fn whole_grid_visible(crop: PixelRect) -> Self {
+        Self {
+            grid: crop,
+            visible: crop,
+        }
+    }
+
+    /// Покрытие статистики кадра: сетка читает поле плана `plan` (если у кадра есть план сетки; иначе — ровно то, что
+    /// видно), а видно в кадре окно `shown`. Для видео поле плана шире окна зума и разное у широкого и чёткого планов.
+    pub fn of_frame(plan: Option<&PreviewGridPlan>, shown: PixelRect) -> Self {
+        match plan {
+            Some(plan) => Self::grid_with_visible_window(plan.source_crop, shown),
+            None => Self::whole_grid_visible(shown),
+        }
+    }
+
+    /// Сетка покрывает `grid` (поле плана), а видно из неё только окно `visible`.
+    pub fn grid_with_visible_window(grid: PixelRect, visible: PixelRect) -> Self {
+        Self { grid, visible }
+    }
+}
+
+/// Положение сетки статистики потока `stream` и видимое окно замера по покрытию `coverage`.
+pub(super) fn tile_placement(
+    stream: &StreamPassport,
+    coverage: StatisticsCoverage,
+) -> Result<TilePlacement, MeteringWeightsError> {
     let active = stream.buffer_size;
     if active.width == 0 || active.height == 0 {
         return Err(MeteringWeightsError::InvalidPlacement);
     }
-    let (offset_x, offset_y) = valid_area_offset(stream.readout, active, stream.valid_area.size);
+    let offset = valid_area_offset(stream.readout, active, stream.valid_area.size);
+    let grid = normalized_rect(offset, active, coverage.grid);
+    let placement = TilePlacement::new(
+        grid.left,
+        grid.top,
+        grid.right,
+        grid.bottom,
+        (f64::from(active.width) / f64::from(active.height)) as f32,
+    )?;
+    // Видно всё, что покрывает сетка: ограничивать замер нечем.
+    if coverage.visible == coverage.grid {
+        return Ok(placement);
+    }
+    let visible = normalized_rect(offset, active, coverage.visible);
+    placement.with_visible_window(visible.left, visible.top, visible.right, visible.bottom)
+}
+
+/// Прямоугольник в нормированных осях активной области.
+struct NormalizedRect {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+}
+
+/// Прямоугольник буфера `rect` в нормированных осях активной области (буфер начинается в `offset`).
+fn normalized_rect(offset: (u32, u32), active: PixelSize, rect: PixelRect) -> NormalizedRect {
     let active_width = f64::from(active.width);
     let active_height = f64::from(active.height);
-    let left = (f64::from(offset_x) + f64::from(crop.left)) / active_width;
-    let top = (f64::from(offset_y) + f64::from(crop.top)) / active_height;
-    let right = left + f64::from(crop.size.width) / active_width;
-    let bottom = top + f64::from(crop.size.height) / active_height;
-    TilePlacement::new(
-        left as f32,
-        top as f32,
-        right as f32,
-        bottom as f32,
-        (active_width / active_height) as f32,
-    )
+    let left = (f64::from(offset.0) + f64::from(rect.left)) / active_width;
+    let top = (f64::from(offset.1) + f64::from(rect.top)) / active_height;
+    NormalizedRect {
+        left: left as f32,
+        top: top as f32,
+        right: (left + f64::from(rect.size.width) / active_width) as f32,
+        bottom: (top + f64::from(rect.size.height) / active_height) as f32,
+    }
 }
 
 /// Смещение начала буфера в осях активной области, пиксели.

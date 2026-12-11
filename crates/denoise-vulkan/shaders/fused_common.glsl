@@ -29,7 +29,7 @@ const uint FUSED_SAMPLER_NEAREST = 0u;
 const uint FUSED_SAMPLER_BILINEAR = 1u;
 const uint FUSED_SAMPLER_CATMULL_ROM = 2u;
 
-// Uniform-блок слитого шумодава (std140, 17 строк × 16 байт = 272 байта).
+// Uniform-блок слитого шумодава (std140, 18 строк × 16 байт = 288 байт).
 // Зеркало Rust: `denoise_vulkan::fused::uniforms::FUSED_UNIFORM_BYTES`.
 layout(set = 0, binding = FUSED_FRAME_BINDING, std140) uniform FusedFrame {
     // x, y — ширина/высота полезной области в отсчётах; z — is_restart (0/1); w — static_map_active (0/1).
@@ -61,6 +61,10 @@ layout(set = 0, binding = FUSED_FRAME_BINDING, std140) uniform FusedFrame {
     vec4 spatial_a;
     // x — detail_preserve, y, z, w — 0.
     vec4 spatial_b;
+    // Только для SoftRebase (extent_and_flags.z == 2): x, y — размер сетки, в которой лежит прежняя память, в ячейках
+    // (при крене якоря равен текущему; при переносе между планами зума — размер ПРЕЖНЕЙ сетки); z — предел веса
+    // накопления перенесённой памяти (кадры); w — 0.
+    vec4 rebased_memory;
 } fused_frame;
 
 float fused_exp(float x) {

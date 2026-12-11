@@ -26,6 +26,9 @@ pub(super) struct FramePlanBook {
     selector: Option<ZoomPlanSelector>,
     /// Планы принятых, но ещё не выданных кадров: `(метка сенсора, план)`.
     pending: VecDeque<(u64, SelectedPlan)>,
+    /// План последнего выданного кадра: его берут кадры «вне книги» (заполнитель, повтор кадра), чтобы лечь в ту же
+    /// сетку, что и соседи по потоку, а не прыгнуть на широкий план посреди чёткого.
+    last_emitted: Option<SelectedPlan>,
 }
 
 impl FramePlanBook {
@@ -45,6 +48,7 @@ impl FramePlanBook {
         if self.selector.as_ref().is_none_or(|selector| selector.area() != area) {
             self.selector = Some(ZoomPlanSelector::new(area, ZoomPlanConfig::PRODUCT));
             self.pending.clear();
+            self.last_emitted = None;
         }
         let selector = self.selector.as_mut().ok_or_else(|| ViewfinderError::InvalidGeometry {
             what: "автомат планов зума не создан".to_owned(),
@@ -68,7 +72,26 @@ impl FramePlanBook {
         let position = self.pending.iter().position(|(ts, _)| *ts == timestamp_ns)?;
         // Кадры выдаются по порядку приёма: всё, что старше выданного, потеряно по дороге — не копим.
         self.pending.drain(..position);
-        self.pending.pop_front().map(|(_, plan)| plan)
+        let selected = self.pending.pop_front().map(|(_, plan)| plan);
+        if selected.is_some() {
+            self.last_emitted = selected;
+        }
+        selected
+    }
+
+    /// План для кадра, которого нет в книге (заполнитель, повтор кадра, отладочный путь): план ближайшего выданного
+    /// кадра потока, если он ложится на этот кадр (та же ориентация, поле внутри `valid_area`). Иначе `None` —
+    /// вызывающий берёт широкий план по спецификации. Так кадр восстановления не меняет сетку шумодава и окно
+    /// стабилизатора относительно соседей: смена плана посреди чёткого дала бы перенос истории туда и обратно.
+    pub(super) fn neighbour_plan(
+        &self,
+        valid_area: PixelRect,
+        sensor_orientation: SensorOrientation,
+    ) -> Option<SelectedPlan> {
+        let neighbour = self.last_emitted?;
+        (neighbour.plan.isp_geometry.sensor_orientation == sensor_orientation
+            && neighbour.plan.fits_within_crop(valid_area))
+        .then_some(neighbour)
     }
 
     /// Сколько раз план менялся (широкий ↔ чёткий) с создания автомата.
@@ -80,6 +103,7 @@ impl FramePlanBook {
     pub(super) fn clear(&mut self) {
         self.selector = None;
         self.pending.clear();
+        self.last_emitted = None;
     }
 }
 

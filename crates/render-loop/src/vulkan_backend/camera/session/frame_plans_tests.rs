@@ -120,6 +120,106 @@ fn a_new_chain_spec_restarts_the_selector_and_forgets_pending_plans() {
     assert_eq!(book.switches(), 0);
 }
 
+/// Кадр вне книги (заполнитель, повтор кадра фронталки) на чётком плане берёт ЧЁТКИЙ план соседей, а не широкий:
+/// иначе посреди чёткого стояла бы сетка другого шага и история шумодава ездила бы туда и обратно.
+#[test]
+fn a_frame_outside_the_book_takes_the_plan_of_its_neighbours_not_the_wide_default() {
+    let mut book = FramePlanBook::default();
+    let spec = spec_1080p(ZoomPlanning::SharpOnSettle);
+    assert_eq!(
+        book.neighbour_plan(valid_area(), SensorOrientation::Degrees90),
+        None,
+        "соседей ещё нет: вызывающий берёт широкий план по спецификации"
+    );
+    for frame in 0..40 {
+        ingest(&mut book, spec, frame, 2.0);
+    }
+    let sharp = ingest(&mut book, spec, 40, 2.0);
+    assert_eq!(sharp.kind, PlanKind::Sharp);
+    assert_eq!(
+        book.neighbour_plan(valid_area(), SensorOrientation::Degrees90),
+        None,
+        "принятый, но ещё не выданный кадр соседом не считается"
+    );
+    assert_eq!(book.take_for_emit(40 * FRAME_NS), Some(sharp));
+    assert_eq!(
+        book.neighbour_plan(valid_area(), SensorOrientation::Degrees90),
+        Some(sharp),
+        "кадр восстановления ложится в чёткую сетку выданного соседа"
+    );
+    assert_ne!(
+        book.neighbour_plan(valid_area(), SensorOrientation::Degrees90)
+            .map(|selected| selected.plan),
+        spec.plan_for(valid_area(), SensorOrientation::Degrees90).ok(),
+        "контроль: широкий план спецификации — другая сетка"
+    );
+}
+
+/// Сосед из другого потока (иная ориентация или поле вне новой полезной области) кадру не подходит; снятие взвода и
+/// новая спецификация цепочки забывают соседа.
+#[test]
+fn a_neighbour_plan_is_not_lent_across_streams_or_after_the_chain_is_rearmed() {
+    let mut book = FramePlanBook::default();
+    let spec = spec_1080p(ZoomPlanning::SharpOnSettle);
+    for frame in 0..41 {
+        ingest(&mut book, spec, frame, 2.0);
+    }
+    assert!(book.take_for_emit(40 * FRAME_NS).is_some());
+    assert_eq!(
+        book.neighbour_plan(valid_area(), SensorOrientation::Degrees270),
+        None,
+        "камера с другой ориентацией (переворот) — прежняя сетка не подходит"
+    );
+    let smaller = PixelRect {
+        left: 0,
+        top: 0,
+        size: PixelSize::new(1024, 768),
+    };
+    assert_eq!(
+        book.neighbour_plan(smaller, SensorOrientation::Degrees90),
+        None,
+        "поле плана не лежит в полезной области другого потока"
+    );
+    book.clear();
+    assert_eq!(book.neighbour_plan(valid_area(), SensorOrientation::Degrees90), None);
+}
+
+/// Плитки статистики видео покрывают поле плана (у широкого и чёткого оно разное), а замер идёт по окну зума: у обоих
+/// планов одно и то же видимое окно, разная лишь сетка. Без этого замер AE прыгал бы на смене плана.
+#[test]
+fn statistics_coverage_follows_the_plan_field_while_the_visible_window_stays_the_zoom_window() {
+    use crate::vulkan_backend::camera::exposure::StatisticsCoverage;
+    let mut book = FramePlanBook::default();
+    let spec = spec_1080p(ZoomPlanning::SharpOnSettle);
+    let wide = ingest(&mut book, spec, 0, 2.0);
+    for frame in 1..40 {
+        ingest(&mut book, spec, frame, 2.0);
+    }
+    let sharp = ingest(&mut book, spec, 40, 2.0);
+    let window = PixelRect {
+        left: 1024,
+        top: 768,
+        size: PixelSize::new(2048, 1536),
+    };
+    let on_wide = StatisticsCoverage::of_frame(Some(&wide.plan), window);
+    let on_sharp = StatisticsCoverage::of_frame(Some(&sharp.plan), window);
+    assert_eq!(
+        (on_wide.grid, on_sharp.grid),
+        (wide.plan.source_crop, sharp.plan.source_crop)
+    );
+    assert_ne!(on_wide.grid, on_sharp.grid, "поля планов разные");
+    assert_eq!(
+        (on_wide.visible, on_sharp.visible),
+        (window, window),
+        "видимое окно от плана не зависит"
+    );
+    assert_eq!(
+        StatisticsCoverage::of_frame(None, window),
+        StatisticsCoverage::whole_grid_visible(window),
+        "кадр без плана сетки: статистика ровно по видимому окну"
+    );
+}
+
 /// Зум и центр вида считаются от кадрирования приложения: `2×` вокруг оптической оси даёт зум 2.0 и центр окна.
 #[test]
 fn zoom_view_reads_the_zoom_and_the_window_center_from_the_framed_crop() {

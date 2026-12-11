@@ -89,6 +89,7 @@ pub struct ViewfinderStats {
 pub struct DenoiseStats {
     frames_folded: u64,
     frames_restarted: u64,
+    frames_grid_carried: u64,
     frames_bypassed_no_noise: u64,
     frames_bypassed_auto_daylight: u64,
     frames_bypassed_burst: u64,
@@ -119,6 +120,7 @@ impl DenoiseStats {
         Self {
             frames_folded: 0,
             frames_restarted: 0,
+            frames_grid_carried: 0,
             frames_bypassed_no_noise: 0,
             frames_bypassed_auto_daylight: 0,
             frames_bypassed_burst: 0,
@@ -158,6 +160,11 @@ impl DenoiseStats {
 
     pub fn note_folded(&mut self) {
         self.frames_folded += 1;
+    }
+
+    /// Кадр смены сетки превью: память перенесена в новую сетку (сам кадр учтён отдельно как сложенный).
+    pub fn note_grid_carried(&mut self) {
+        self.frames_grid_carried += 1;
     }
 
     pub fn note_restarted(&mut self, reason: &RestartReason) {
@@ -232,6 +239,7 @@ impl DenoiseStats {
             alignment_gpu_bytes: self.alignment_gpu_bytes,
             frames_folded: self.frames_folded,
             frames_restarted: self.frames_restarted,
+            frames_grid_carried: self.frames_grid_carried,
             frames_bypassed_no_noise: self.frames_bypassed_no_noise,
             frames_motion_unavailable: self.frames_motion_unavailable,
             keyframe_promotions: self.keyframe_promotions,
