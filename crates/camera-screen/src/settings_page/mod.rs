@@ -79,6 +79,8 @@ fn item_title(text: &SettingsPageText, item: SettingItem) -> &str {
         SettingItem::PreserveExposure => &items.preserve_exposure,
         SettingItem::Haptics => &items.haptics,
         SettingItem::FlightRecorder => &text.debug.flight_recorder,
+        SettingItem::DebugAllLayers => &text.debug.all_layers,
+        SettingItem::DebugSummaryGrid => &text.debug.summary_grid,
         SettingItem::JpegQuality => &items.jpeg_quality,
         SettingItem::LensShading => &items.lens_shading,
         SettingItem::Metering => &items.metering,
@@ -95,6 +97,8 @@ fn item_title(text: &SettingsPageText, item: SettingItem) -> &str {
         SettingItem::DenoiseSpatial => &items.denoise_spatial,
         // Сетка и уровень живут в шторке, своих страниц у них нет.
         SettingItem::Grid | SettingItem::Level => "",
+        // Тумблеры слоёв журнала подстраницы не имеют.
+        SettingItem::DebugLayer => "",
         SettingItem::VideoResolution => &text.video.items.resolution,
         SettingItem::VideoFps => &text.video.items.fps,
         SettingItem::VideoCodec => &text.video.items.codec,

@@ -23,7 +23,7 @@ use shell_contract::video_recorder::VideoOutputTarget;
 use video_contract::{ContainerFormat, VideoCodec, VideoColorProfile, VideoFps};
 use video_output::{ActiveVideoEncoder as _, EncoderFinishStats};
 
-use super::hevc::{CLIP_HEIGHT, CLIP_WIDTH, HevcClip, generate_clip};
+use super::hevc::{CLIP_HEIGHT, CLIP_WIDTH, ClipSize, HevcClip, generate_clip_sized};
 use super::journal::{ClosedJournal, JournalMode, StandJournal};
 use super::session::PacketsFromEncoderLog;
 use crate::video_path_rig::{
@@ -111,9 +111,9 @@ fn bench_config(display_present: DisplayPresentTiming) -> RenderLoopConfig {
 }
 
 /// Единая видеоцепочка: картинка «для показа» знает, какой кадр камеры в ней лежит.
-fn unified_spec() -> VideoArmSpec {
+fn unified_spec(extent: VideoProbeTargetExtent) -> VideoArmSpec {
     arm_spec(
-        ENCODER_EXTENT,
+        extent,
         VideoProbeColorMode::Sdr8,
         VideoFps::Fps60,
         VideoProbeChainMode::UnifiedVideoIsp,
@@ -158,6 +158,27 @@ pub struct PauseWindow {
     pub first_after: usize,
 }
 
+/// Что в стенде можно менять сверх сценария: размер цепочки и слои журнала. Умолчание — как у прежних сценариев.
+#[derive(Debug, Clone, Copy)]
+pub struct StandVariant {
+    /// Размер клипа, он же цель кодера и выход цепочки.
+    pub clip: ClipSize,
+    /// Слои журнала, включённые на старте записи.
+    pub layers: frame_journal::LayerSet,
+    /// Сторона сетки зон сводок.
+    pub grid_side: frame_journal::SummaryGridSide,
+}
+
+impl Default for StandVariant {
+    fn default() -> Self {
+        Self {
+            clip: ClipSize::DEFAULT,
+            layers: frame_journal::LayerSet::empty(),
+            grid_side: frame_journal::SummaryGridSide::DEFAULT,
+        }
+    }
+}
+
 /// Собранная цепочка записи.
 pub struct MovStand {
     pub bench: ViewfinderBench,
@@ -175,10 +196,20 @@ pub struct MovStand {
 impl MovStand {
     /// Собирает и запускает запись. `None` — GPU осознанно пропущен (рядом выведена строка `SKIP`).
     pub fn start(setup: StandSetup) -> Option<Self> {
+        Self::start_with(setup, StandVariant::default())
+    }
+
+    /// То же с размером цепочки и слоями журнала по `variant`.
+    pub fn start_with(setup: StandSetup, variant: StandVariant) -> Option<Self> {
         let scratch = Scratch::new(setup.label);
-        let clip: Arc<HevcClip> = Arc::new(generate_clip(scratch.path()).expect("HEVC-клип для стенда"));
+        let clip: Arc<HevcClip> =
+            Arc::new(generate_clip_sized(scratch.path(), variant.clip).expect("HEVC-клип для стенда"));
+        let encoder_extent = VideoProbeTargetExtent {
+            width: variant.clip.width,
+            height: variant.clip.height,
+        };
         let journal_directory = scratch.path().join("flight-recorder");
-        let journal = StandJournal::new(&journal_directory, setup.journal);
+        let journal = StandJournal::with_layers(&journal_directory, setup.journal, variant.layers, variant.grid_side);
         let sink = journal.sink();
 
         let (display_present, scene) = match setup.screen {
@@ -203,9 +234,9 @@ impl MovStand {
             "журнал потока кадров подключился"
         );
         // Запись журнала начинается ДО первого кадра: в предысторию ничего не попадает.
-        journal.begin_mov_recording(VIDEO_FILE_NAME, 60.0);
+        journal.begin_mov_recording(VIDEO_FILE_NAME, 60.0, variant.clip);
 
-        let (recording_sink, log) = RecordingSink::new(bench.backend.context(), ENCODER_EXTENT, Vec::new());
+        let (recording_sink, log) = RecordingSink::new(bench.backend.context(), encoder_extent, Vec::new());
         let busy_gate = recording_sink.busy_gate();
         let video_path = scratch.path().join(VIDEO_FILE_NAME);
         let session = PacketsFromEncoderLog::new(Arc::clone(&clip), Arc::clone(&log), video_path.clone());
@@ -217,8 +248,8 @@ impl MovStand {
                     path: video_path.to_string_lossy().into_owned(),
                 },
                 codec: VideoCodec::Hevc,
-                width: CLIP_WIDTH,
-                height: CLIP_HEIGHT,
+                width: variant.clip.width,
+                height: variant.clip.height,
                 fps: 60,
                 orientation_hint_degrees: 0,
                 color: VideoColorProfile::Sdr8Rec709,
@@ -234,7 +265,7 @@ impl MovStand {
         .expect("муксер .mov запустился");
         arm_and_attach_sink(
             &mut bench.backend,
-            unified_spec(),
+            unified_spec(encoder_extent),
             Box::new(recording_sink),
             RecordBoundary::from_nanos(frame_timestamp(0)),
         );

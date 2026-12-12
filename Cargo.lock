@@ -259,6 +259,7 @@ dependencies = [
  "camera-contract",
  "camera-motion",
  "denoise-model",
+ "denoise-vulkan",
  "gpu-vulkan",
  "isp-model",
  "isp-vulkan",
@@ -929,6 +930,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "tracing",
  "video-contract",
 ]
 

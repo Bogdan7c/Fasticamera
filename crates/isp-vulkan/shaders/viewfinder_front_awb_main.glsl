@@ -55,6 +55,16 @@ layout(set = 0, binding = 2, std430) writeonly buffer MosaicPlane {
 
 uvec4 front_read_raw_cell(uvec2 frame_origin);
 
+// Максимум сырых отсчётов бокса area-box нужен AWB и сводке уровней (она ищет пересвет сенсора по всему боксу).
+#if defined(VIEWFINDER_FRONT_AWB) || defined(SHADER_SUMMARY_BINDING)
+#define VIEWFINDER_FRONT_TRACK_MAX_RAW
+#endif
+
+#ifdef SHADER_SUMMARY_BINDING
+// Сводка «уровней» (flight-recorder 01a, стадия `front_levels`); поля и определения — в заголовке.
+#include "front_levels_summary.glsl"
+#endif
+
 #ifdef VIEWFINDER_FRONT_AWB
 layout(set = 0, binding = 4, std430) buffer AwbTiles {
     uint words[];
@@ -214,6 +224,11 @@ void main() {
     vec4 awb_norm = vec4(0.0);
     vec4 awb_corr = vec4(0.0);
 
+#ifdef SHADER_SUMMARY_BINDING
+    // Сводка: begin()/end() звать ВСЕМИ нитями группы (внутри барьеры), раннего return здесь нет.
+    shader_summary_group_begin();
+#endif
+
 #ifdef VIEWFINDER_FRONT_AREA_BOX
     if (inside) {
         uint src_crop_x0 = front.crop_cells.x;
@@ -237,7 +252,7 @@ void main() {
         // сумма весов линейна по отсчётам, а условие пересвета монотонно по `max_raw`.
         vec4 sum_raw = vec4(0.0);
         float sum_w = 0.0;
-#ifdef VIEWFINDER_FRONT_AWB
+#ifdef VIEWFINDER_FRONT_TRACK_MAX_RAW
         uvec4 max_raw = uvec4(0u);
 #endif
 
@@ -258,7 +273,7 @@ void main() {
                 uvec4 raw_cell = front_read_raw_cell(uvec2(src_x, src_y));
                 row_raw += wx * vec4(raw_cell);
                 row_w += wx;
-#ifdef VIEWFINDER_FRONT_AWB
+#ifdef VIEWFINDER_FRONT_TRACK_MAX_RAW
                 max_raw = max(max_raw, raw_cell);
 #endif
             }
@@ -274,6 +289,9 @@ void main() {
                     front.level_ranges[p]);
             }
         }
+#ifdef SHADER_SUMMARY_BINDING
+        front_levels_summary_note_sensor(max_raw);
+#endif
         bool any_raw_sat = false;
 #ifdef VIEWFINDER_FRONT_AWB
         vec4 sat_raw_guard = front.black_levels + (front.awb_thresholds.x - 1e-4) * front.level_ranges;
@@ -311,12 +329,19 @@ void main() {
             float wb = front.white_and_gains[1u + color];
             precise float balanced = min(shaded_signed * wb, clip_level);
             plane_out[p] = balanced;
+#ifdef SHADER_SUMMARY_BINDING
+            precise float unclipped_balanced = shaded_signed * wb;
+            front_levels_summary_note_position(mean_linear[p], unclipped_balanced, clip_level, shading_gain);
+#endif
 #ifdef VIEWFINDER_FRONT_AWB
             precise float norm_clamped = any_raw_sat ? front.awb_thresholds.x : max(mean_linear[p], 0.0);
             awb_norm[p] = norm_clamped;
             awb_corr[p] = shaded ? (norm_clamped * shading_gain) : norm_clamped;
 #endif
         }
+#ifdef SHADER_SUMMARY_BINDING
+        front_levels_summary_flush(plane_out);
+#endif
         imageStore(mosaic_cells, ivec2(cell), plane_out * 1024.0);
     }
 
@@ -351,6 +376,9 @@ void main() {
 
         uvec2 frame_origin = front.source_area.xy + uvec2(x0, y0);
         uvec4 raw_cell = front_read_raw_cell(frame_origin);
+#ifdef SHADER_SUMMARY_BINDING
+        front_levels_summary_note_sensor(raw_cell);
+#endif
 
         vec4 plane_out;
         for (uint p = 0u; p < 4u; ++p) {
@@ -364,12 +392,19 @@ void main() {
             float wb = front.white_and_gains[1u + color];
             precise float balanced = min(shaded_signed * wb, clip_level);
             plane_out[p] = balanced;
+#ifdef SHADER_SUMMARY_BINDING
+            precise float unclipped_balanced = shaded_signed * wb;
+            front_levels_summary_note_position(signed_linear, unclipped_balanced, clip_level, shading_gain);
+#endif
 #ifdef VIEWFINDER_FRONT_AWB
             precise float norm_clamped = max(signed_linear, 0.0);
             awb_norm[p] = norm_clamped;
             awb_corr[p] = shaded ? (norm_clamped * shading_gain) : norm_clamped;
 #endif
         }
+#ifdef SHADER_SUMMARY_BINDING
+        front_levels_summary_flush(plane_out);
+#endif
 
 #ifdef VIEWFINDER_FRONT_OUTPUT_CELL_IMAGE
         imageStore(mosaic_cells, ivec2(cell), plane_out * 1024.0);
@@ -407,5 +442,8 @@ void main() {
         }
     }
 #endif
+#endif
+#ifdef SHADER_SUMMARY_BINDING
+    shader_summary_group_end();
 #endif
 }

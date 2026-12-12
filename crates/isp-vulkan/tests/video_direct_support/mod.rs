@@ -33,7 +33,7 @@ use isp_vulkan::normalized_plane::{CleanedMosaic, CleanedMosaicStorage};
 use isp_vulkan::quality::{QualityError, StreamGeneration};
 use isp_vulkan::saturation::{SceneContent, synthesize_raw10};
 use isp_vulkan::video::{
-    VideoEncoderOutput, VideoEncoderWriteSupport, VideoFastIsp, VideoFastIspConfig, VideoRecordWindow,
+    TailSummary, VideoEncoderOutput, VideoEncoderWriteSupport, VideoFastIsp, VideoFastIspConfig, VideoRecordWindow,
     VideoTailColorMode, VideoTimingCollect, VideoWarpGrid, VideoWarpInput,
 };
 use isp_vulkan::viewfinder::{
@@ -268,6 +268,7 @@ impl Frame<'_> {
                 window,
                 warp,
                 output,
+                TailSummary::Off,
             ) {
                 failure = Some(error);
             }

@@ -1,0 +1,13 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// ВАРИАНТ СО СВОДКОЙ (flight-recorder 01a, стадия `front_levels`): тот же результат, что у `fused_raw_area_hot_pack_raw16_awb.comp`, плюс буфер
+// сводки в привязке 9 (следующей за всеми привязками варианта). Включается выбором варианта; обычный вариант
+// не меняется. Пять полей — `front_levels_summary.glsl`.
+// Слитый Проход 1 для уменьшения area-box: RAW16 + AWB.
+#extension GL_EXT_samplerless_texture_functions : require
+#define FUSED_RAW_AREA_BOX
+#define FUSED_RAW_AWB
+#define SHADER_SUMMARY_BINDING 9
+#define SHADER_SUMMARY_FIELDS 5
+#include "fused_raw_hot_pack_main.glsl"
+#include "viewfinder_front_source_raw16.glsl"

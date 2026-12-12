@@ -209,6 +209,8 @@ impl RuntimeConfig {
         parsed.device.validate()?;
         // Журнал «чёрный ящик»: неверное значение отвергает запуск с именем поля, а не молча отключает журнал.
         let flight_recorder = parsed.flight_recorder.validate()?;
+        // Сетки, которые предлагает страница Debug, против предела журнала: конфиги двух crate-ов.
+        flight_recorder.check_summary_grid_choices(&parsed.camera_screen.screen.settings_page.summary_grid_choices)?;
         // Имена и значения встроенных пресетов проверяются здесь, а не при открытии файла: опечатка в конфиге
         // отвергает запуск сразу, а не молча ломает пресеты.
         parsed

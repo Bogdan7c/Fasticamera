@@ -18,6 +18,8 @@ from flight_recorder_timeline import (
     Timeline,
     census_untimed_presents,
 )
+from flight_recorder_zones import digest, parse_summary
+from flight_recorder_zones_render import render_digest_lines
 from flight_recorder_video import (
     VideoToolError,
     extract_frame_png,
@@ -75,10 +77,23 @@ def locate_frame(journal: Journal, timeline: Timeline, thresholds: Thresholds, f
         "encoder_submit": frame.submits,
         "muxer_packet": timeline.packets_of_submit.get(id(submit), []),
         "screen": [_tick_with_present(timeline, census, tick) for tick in frame.shown_ticks],
+        "shader_summary": _summary_digests(frame.shader_summaries, result["warnings"]),
     }
     if frame.camera_frame is None:
         result["problems"].append("записи camera_frame для этого кадра нет")
     return _with_window(journal, timeline, result, window_ms, center_ns=frame.sensor_ns)
+
+
+def _summary_digests(records: list[dict], warnings: list[str]) -> list[dict]:
+    """Итоги сводок шейдеров кадра (суммы, доли, средние); нечитаемая сводка — предупреждение, а не молчание."""
+    digests = []
+    for record in records:
+        parsed = parse_summary(record)
+        if isinstance(parsed, str):
+            warnings.append(f"сводка шейдера {record.get('stage')} seq={record.get('seq')} не разобрана: {parsed}")
+        else:
+            digests.append(digest(parsed))
+    return digests
 
 
 def _tick_with_present(timeline: Timeline, census: PresentTimingCensus, tick: dict) -> dict:
@@ -165,6 +180,7 @@ def render_at_text(result: dict, journal: Journal) -> str:
             lines.append(text)
         if not records["screen"]:
             lines.append("  экран: этот кадр ни на одном тике не показан")
+        lines.extend(render_digest_lines(records["shader_summary"]))
     window = result["window"]
     if window["center"] is not None:
         lines.append(f"События/действия в окне ±{window['half_width_ms']:g} мс вокруг кадра:")

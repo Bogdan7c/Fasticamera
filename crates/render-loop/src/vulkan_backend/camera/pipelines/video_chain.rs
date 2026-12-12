@@ -42,6 +42,7 @@ use denoise_vulkan::{CarriedFrames, GridChangePolicy};
 
 mod horizon_ledger;
 pub(in crate::vulkan_backend::camera) mod pictures;
+pub(in crate::vulkan_backend::camera) mod tail_summary;
 
 /// Порог короткой стороны (пиксели) для распознавания `4K`-цели (3840×2160).
 const UHD_SHORT_SIDE_PX: u32 = 2160;
@@ -187,6 +188,8 @@ struct ActiveVideoChain {
     preview_scale: VideoPreviewScale,
     rendered_frames: u64,
     last_gpu_us: Option<u64>,
+    /// Сводка шейдера хвоста этого взвода (двойники строятся только при включённом слое журнала).
+    tail_summary: tail_summary::TailSummaryChannel,
 }
 
 /// Ленивый владелец GPU-объектов [`VideoFastIsp`]: пока видеопоток не запущен (`Attach`),
@@ -264,6 +267,7 @@ impl VideoChainController {
             preview_scale,
             rendered_frames: 0,
             last_gpu_us: None,
+            tail_summary: tail_summary::TailSummaryChannel::default(),
         });
         Ok(())
     }
@@ -331,6 +335,7 @@ impl VideoChainController {
                 window,
                 warp,
                 encoder_output,
+                frame.tail_summary.for_isp(),
             )
             .map_err(map_quality_error)?;
         // Какую картинку записал шаг: от этого зависит, что показывать и свежа ли полноразмерная.

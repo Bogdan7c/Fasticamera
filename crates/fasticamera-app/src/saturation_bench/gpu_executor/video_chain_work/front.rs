@@ -12,6 +12,7 @@ use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::kit_test_support::read_storage_image_bytes;
 use gpu_vulkan::raw_mosaic_preview::MosaicSource;
 use gpu_vulkan::saturation::{DigestPart, Fnv1a64, PassTimeLog};
+use gpu_vulkan::shader_summary::SummaryReadout;
 use isp_model::params::IspParams;
 use isp_model::statistics::AwbStatistics;
 use isp_vulkan::normalized_plane::CleanedMosaic;
@@ -21,6 +22,7 @@ use isp_vulkan::saturation::{
     synthesize_raw10, synthesize_sequence, synthetic_raw10_holder,
 };
 use isp_vulkan::video::{VideoPassTimes, VideoTimingCollect};
+use isp_vulkan::viewfinder::front_pass::summary::{FrontLevelsCollect, FrontSummary};
 use isp_vulkan::viewfinder::{
     FrontPassAwbMode, FrontPassOutputStorage, PreviewGridPlan, ViewfinderFrontFrame, ViewfinderFrontPass,
     ViewfinderFrontPassConfig, ViewfinderGeometry,
@@ -212,10 +214,11 @@ impl VideoChainFront {
         stream: StreamGeneration,
         frame_index: u64,
         cur_shift_preview: PlaneShift,
+        summary: FrontSummary,
     ) -> Result<CleanedMosaic<'a>, String> {
         match self {
             Self::FrontPass { front } => front
-                .record_preview_grid(
+                .record_preview_grid_with_summary(
                     cmd,
                     &ViewfinderFrontFrame {
                         source,
@@ -227,6 +230,7 @@ impl VideoChainFront {
                         sequence: frame_index,
                     },
                     plan,
+                    summary,
                 )
                 .map_err(|e| e.to_string()),
             Self::Fused {
@@ -256,7 +260,30 @@ impl VideoChainFront {
                 },
                 plan,
                 cur_shift_preview,
+                summary,
             ),
+        }
+    }
+
+    /// Строит близнецы со сводкой уровней в проходе, который делает уровни (передний проход или первый проход шумодава).
+    pub(super) fn ensure_levels_summary(&mut self) -> Result<(), String> {
+        match self {
+            Self::FrontPass { front } => front.ensure_levels_summary().map_err(|e| e.to_string()),
+            Self::Fused { denoiser, .. } => denoiser.ensure_raw_levels_summary().map_err(|e| e.to_string()),
+        }
+    }
+
+    /// Собирает сводку уровней слота после fence в приёмник.
+    pub(super) fn collect_levels_summary(
+        &mut self,
+        slot: usize,
+        readout: &mut SummaryReadout,
+    ) -> Result<FrontLevelsCollect, String> {
+        match self {
+            Self::FrontPass { front } => front.collect_levels_summary(slot, readout).map_err(|e| e.to_string()),
+            Self::Fused { denoiser, .. } => denoiser
+                .collect_raw_levels_summary(slot, readout)
+                .map_err(|e| e.to_string()),
         }
     }
 

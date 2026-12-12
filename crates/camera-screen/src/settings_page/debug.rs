@@ -1,12 +1,19 @@
-//! Страница `Debug`: тумблер журнала «чёрного ящика» и очистка журналов (план `flight-recorder`, FR16–FR19).
+//! Страница `Debug`: тумблер журнала «чёрного ящика», слои, сетка зон сводки и очистка журналов
+//! (план `flight-recorder`, FR12, FR16–FR19, FR21).
 //!
-//! Страница — последняя строка главной (после «Advanced»). Значение тумблера берётся из снимка настроек. Строка
-//! очистки — действие, а не настройка: нажатие идёт через двойное касание ([`crate::settings_view::ClearJournalsConfirmation`]).
+//! Страница — последняя строка главной (после «Advanced»). Значения берутся из снимка настроек. Порядок групп:
+//! журнал → слои («All Layers» и по строке на слой) → сетка зон → очистка. Строка очистки — действие, а не
+//! настройка: нажатие идёт через двойное касание ([`crate::settings_view::ClearJournalsConfirmation`]).
+//!
+//! Пока «All Layers» включён, строки слоёв показывают «включено» и не нажимаются (`RowIntent::Inert`): готового
+//! «серого» вида строки в `ui-kit` нет, а новый вид ради одной страницы не заводим. Причину объясняет сноска.
 
+use settings_contract::{DebugLayer, SettingItem, SummaryGridSetting};
 use ui_kit::list::RowAccessory;
 
 use super::content::{GroupContent, PageContent, RowContent, RowIntent, ToggleTarget};
-use super::pages::{PageInputs, group, switch_row};
+use super::debug_text::DebugSettingsText;
+use super::pages::{PageInputs, check_of, choice_row, group, switch_row};
 use super::text::SettingsPageText;
 use crate::settings_view::{ClearJournalsConfirmation, SettingsPage};
 
@@ -38,6 +45,16 @@ pub(super) fn debug_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
                 ToggleTarget::FlightRecorder,
             )],
             Some(text.flight_recorder_footnote.clone()),
+        ),
+        layers_group(inputs),
+        group(
+            &text.summary_grid_group,
+            vec![choice_row(
+                SettingItem::DebugSummaryGrid,
+                &text.summary_grid,
+                grid_name(text, inputs.settings.debug.summary_grid),
+            )],
+            Some(text.summary_grid_footnote.clone()),
         ),
         group(
             &text.journals_group,
@@ -72,4 +89,71 @@ pub(super) fn show_clear_confirmation(
     if let Some(row) = armed_row {
         row.label = text.debug.clear_journals_confirm.clone();
     }
+}
+
+/// Название слоя на странице. Явный `match` без `_`: новый слой без названия не соберётся.
+fn layer_name(text: &DebugSettingsText, layer: DebugLayer) -> &str {
+    match layer {
+        DebugLayer::ProcessingZoom => &text.layer_processing_zoom,
+    }
+}
+
+/// Значение сетки текстом: «4×4».
+fn grid_name(text: &DebugSettingsText, grid: SummaryGridSetting) -> String {
+    let side = grid.side();
+    format!("{side}{}{side}", text.summary_grid_separator)
+}
+
+/// Группа слоёв: «All Layers» и по строке на слой (порядок — [`DebugLayer::ALL`]).
+///
+/// При включённом «All Layers» слои показываются включёнными и не нажимаются. Выбор `chosen` при этом хранится
+/// как был: после выключения «All» строки вернутся к нему.
+fn layers_group(inputs: &PageInputs<'_>) -> GroupContent {
+    let text = &inputs.config.text.debug;
+    let selection = inputs.settings.debug.layers;
+    let all_on = selection.all_layers.is_on();
+    let mut rows = vec![switch_row(&text.all_layers, all_on, ToggleTarget::DebugAllLayers)];
+    for layer in DebugLayer::ALL {
+        let mut row = switch_row(
+            layer_name(text, layer),
+            selection.includes(layer),
+            ToggleTarget::DebugLayer(layer),
+        );
+        if all_on {
+            row.intent = RowIntent::Inert;
+        }
+        rows.push(row);
+    }
+    let footnote = if all_on {
+        &text.layers_footnote_all_on
+    } else {
+        &text.layers_footnote
+    };
+    group(&text.layers_group, rows, Some(footnote.clone()))
+}
+
+/// Подстраница сетки зон: варианты из конфига; текущее значение, которого в списке нет (файл или конфиг менялись),
+/// добавляется на своё место, чтобы выбранное не пропало с экрана.
+pub(super) fn summary_grid_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
+    let text = &inputs.config.text.debug;
+    let current = inputs.settings.debug.summary_grid;
+    let mut options = inputs.config.summary_grids();
+    if !options.contains(&current) {
+        options.push(current);
+    }
+    options.sort();
+    let rows = options
+        .into_iter()
+        .map(|grid| RowContent {
+            label: grid_name(text, grid),
+            value: None,
+            accessory: check_of(grid == current),
+            intent: RowIntent::Choose(settings_contract::SettingChange::DebugSummaryGrid(grid)),
+        })
+        .collect();
+    vec![GroupContent {
+        caption: None,
+        rows,
+        footnote: Some(text.summary_grid_footnote.clone()),
+    }]
 }

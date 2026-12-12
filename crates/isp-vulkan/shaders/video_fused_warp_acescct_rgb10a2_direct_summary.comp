@@ -1,0 +1,11 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Прямой вариант: то же тело, но каждый пиксель дополнительно пишется (без формата) в картинку swapchain кодера,
+// привязка 4 (следующая за привязками обычного варианта). Нужен `shaderStorageImageWriteWithoutFormat`.
+#define VIDEO_DIRECT_ENCODER_OUTPUT_BINDING 4
+// ВАРИАНТ СО СВОДКОЙ (flight-recorder 01a, стадия `video_tail`): та же картинка, что у `video_fused_warp_acescct_rgb10a2_direct.comp`, плюс буфер сводки
+// в привязке 6 (следующей за всеми привязками варианта и картинками кодера). Включается выбором
+// варианта; обычный вариант не меняется. Семь полей — `video_tail_summary.glsl`.
+#define SHADER_SUMMARY_BINDING 6
+#define SHADER_SUMMARY_FIELDS 7
+#include "video_fused_warp_acescct_body.glsl"

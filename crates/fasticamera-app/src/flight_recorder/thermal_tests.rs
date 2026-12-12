@@ -2,7 +2,7 @@
 
 use frame_journal::record::{EventRecord, ThermalLevel};
 use frame_journal::{BeginOutcome, JournalSink};
-use settings_contract::FlightRecorderSwitch;
+use settings_contract::{DebugSettings, FlightRecorderSwitch};
 use shell_contract::thermal::{ThermalHeadroom, ThermalReading, ThermalStatus};
 
 use super::{note_thermal_reading, thermal_change};
@@ -54,7 +54,7 @@ fn a_stream_of_repeated_polls_writes_exactly_one_event_per_change() {
     let directory = TempDirectory::new("thermal");
     let recorder = start_recorder(directory.path(), Some("on"));
     let link = recorder.link().clone();
-    link.post_setting(FlightRecorderSwitch::Off);
+    link.post_debug_settings(DebugSettings::default().with_recorder(FlightRecorderSwitch::Off));
     assert!(link.wait_until_idle(IDLE_TIMEOUT));
     let recording = link.recording_journal();
     let BeginOutcome::Started { path } = recording.begin(|_| sample_start("VID_1.mp4")) else {

@@ -10,6 +10,9 @@ use gpu_vulkan::swapchain::{DisplayColorSpace, DisplayFrame};
 use gpu_vulkan::test_pattern::{PatternTarget, SurfaceTransform};
 use isp_vulkan::video::DirectEncoderWrite;
 
+use super::front_levels::FrontLevelsRequest;
+use super::video_chain::tail_summary::TailSummaryRequest;
+
 /// Цель одного кадра: куда и с каким поворотом дисплея записывать команды.
 #[derive(Debug, Clone, Copy)]
 pub struct FrameTarget {
@@ -51,6 +54,10 @@ pub struct IspTarget {
     pub ring_slot: usize,
     /// Прямая запись кадра в картинку кодера (только шаги видео с видеоцепочкой; иначе `NotRequested`).
     pub encoder_write: EncoderWrite,
+    /// Сводка шейдера хвоста видеоцепочки для этого кадра (решает журнал на шаге видео; у кадров показа — `Off`).
+    pub tail_summary: TailSummaryRequest,
+    /// Сводка уровней переднего прохода / шумодава для этого кадра (так же: решает журнал на шаге видео, иначе `Off`).
+    pub front_levels: FrontLevelsRequest,
 }
 
 impl FrameTarget {
@@ -61,6 +68,8 @@ impl FrameTarget {
             display_color_space: self.display_color_space,
             ring_slot: self.ring_slot,
             encoder_write: EncoderWrite::NotRequested,
+            tail_summary: TailSummaryRequest::Off,
+            front_levels: FrontLevelsRequest::Off,
         }
     }
 

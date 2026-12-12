@@ -8,7 +8,7 @@
     encoder_submit.pts_ns     (совпадение по мкс, допуск на округление кодека; два кандидата — неоднозначность)
         │  та же запись: sensor_ns (+ seq)
         ▼
-    camera_frame / video_step / video_step_gpu / screen_tick(shown_*)  — всё про один кадр
+    camera_frame / video_step / video_step_gpu / shader_summary / screen_tick(shown_*)  — всё про один кадр
 
 Модуль только читает журнал и ничего не печатает: потребители (anomalies, at, reconcile) сами решают,
 как показать «нет связи» или «неоднозначно».
@@ -54,6 +54,7 @@ class FrameRecords:
     video_step_gpus: list[dict] = field(default_factory=list)
     submits: list[dict] = field(default_factory=list)
     shown_ticks: list[dict] = field(default_factory=list)  # screen_tick, на которых показан этот кадр
+    shader_summaries: list[dict] = field(default_factory=list)  # shader_summary: сводки шейдерных стадий кадра
 
     @property
     def seq(self) -> int | None:
@@ -108,6 +109,8 @@ class Timeline:
                 self._frame(sensor_ns).video_steps.append(record)
             elif kind == "video_step_gpu" and sensor_ns is not None:
                 self._frame(sensor_ns).video_step_gpus.append(record)
+            elif kind == "shader_summary" and sensor_ns is not None:
+                self._frame(sensor_ns).shader_summaries.append(record)
             elif kind == "encoder_submit":
                 self._index_submit(record, sensor_ns)
             elif kind == "muxer_packet":

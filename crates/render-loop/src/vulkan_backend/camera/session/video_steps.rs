@@ -592,6 +592,7 @@ impl CameraSession {
         else {
             return Ok(());
         };
+        let tail_summary = self.plan_step_tail_summary(pipelines);
         let Some(params) = self.params.current() else {
             return Err(isp_vulkan::viewfinder::ViewfinderError::InvalidConfig {
                 what: "кадр шага видео без параметров ISP".to_owned(),
@@ -604,6 +605,8 @@ impl CameraSession {
                 display_color_space: color_space,
                 ring_slot: slot.resource_slot,
                 encoder_write,
+                tail_summary,
+                front_levels: self.plan_step_front_levels(),
             },
             &NewIspFrame {
                 submission: gpu_vulkan::backdrop::SubmissionSerial(serial.0),
@@ -625,6 +628,7 @@ impl CameraSession {
             },
         );
         self.viewfinder.note_pipeline_variants(pipelines.isp().variant_stats());
+        self.report_front_levels_failure(pipelines);
         result
     }
 

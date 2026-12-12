@@ -270,6 +270,120 @@ impl HostBuffer {
         Ok(())
     }
 
+    /// Читает слова `u32` с `offset_bytes` в `destination` БЕЗ выделения памяти (в отличие от [`Self::read_bytes`],
+    /// которая возвращает новый `Vec`): для горячего пути, где читатель держит свой буфер приёма. Слова — в
+    /// родном порядке байт хоста, как их пишет GPU. Выход за размер буфера — `InvalidArgument`, `destination`
+    /// не меняется.
+    ///
+    /// Контракт тот же, что у [`Self::read_bytes`]: запись GPU завершена (fence дождались) и сделана видимой хосту.
+    pub fn read_words_into(&self, offset_bytes: u64, destination: &mut [u32]) -> Result<(), GpuError> {
+        let length_bytes = std::mem::size_of_val(destination);
+        let start = self.checked_range(offset_bytes, length_bytes)?;
+        // Копируем побайтово сырым указателем по той же причине, что в `read_bytes` (ссылку над памятью, которую
+        // пишет GPU, не создаём), и в `*mut u8`, чтобы не зависеть от выравнивания отображения.
+        // SAFETY: start..start+length_bytes проверен внутри отображения (живого до `Drop`); приёмник — чужой
+        // изменяемый срез `u32` ровно той же длины в байтах, области не пересекаются; у `u32` нет
+        // недопустимых значений.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                self.mapped.as_ptr().add(start),
+                destination.as_mut_ptr().cast::<u8>(),
+                length_bytes,
+            );
+        }
+        Ok(())
+    }
+
+    /// Готовит буфер к накоплению «сводки шейдера» (`shader_summary`): одной последовательностью команд
+    /// записывает `header_words` в начало буфера (`vkCmdUpdateBuffer`) и обнуляет `zeroed_words` слов, начиная со
+    /// слова `zeroed_first_word` (`vkCmdFillBuffer`), затем делает обе записи видимыми compute-шейдеру.
+    /// Только для `ReadWriteStorage`. Ничего не меняет вне этих двух диапазонов.
+    ///
+    /// Обе команды — «передача» с точки зрения синхронизации (`ALL_TRANSFER`), поэтому барьеры названы по ней.
+    /// Барьер ПЕРЕД записью ждёт прежние обращения compute-шейдера к буферу (запись после записи и после чтения);
+    /// чтение хоста порядком задаёт fence слота, как у [`Self::record_clear_for_compute`].
+    ///
+    /// Ограничения Vulkan проверяются ДО записи команд (`InvalidArgument`): `vkCmdUpdateBuffer` принимает не
+    /// больше 65536 байт, оба диапазона внутри буфера.
+    pub fn record_write_header_and_zero_range_for_compute(
+        &self,
+        command_buffer: vk::CommandBuffer,
+        header_words: &[u32],
+        zeroed_first_word: u64,
+        zeroed_words: u64,
+    ) -> Result<(), GpuError> {
+        if self.usage != HostBufferUsage::ReadWriteStorage {
+            return Err(GpuError::InvalidState {
+                what: format!(
+                    "заголовок и обнуление командой возможны только у ReadWriteStorage, а буфер {:?}",
+                    self.usage
+                ),
+            });
+        }
+        let word_bytes = std::mem::size_of::<u32>() as u64;
+        // Слова `u32` как байты в родном порядке (так их и читает шейдер) — без выделения памяти: функция идёт
+        // на горячем пути записи кадра.
+        // SAFETY: `u8` не требует выравнивания, длина в байтах = длина среза × 4, память живёт, пока жив срез.
+        let header_bytes: &[u8] = unsafe {
+            std::slice::from_raw_parts(header_words.as_ptr().cast::<u8>(), std::mem::size_of_val(header_words))
+        };
+        let header_length = header_bytes.len() as u64;
+        // `vkCmdUpdateBuffer`: размер ≤ 65536 и кратен 4 (кратность даёт `u32`), внутри буфера.
+        const MAX_UPDATE_BYTES: u64 = 65536;
+        let zero_offset = zeroed_first_word.checked_mul(word_bytes);
+        let zero_length = zeroed_words.checked_mul(word_bytes);
+        let zero_end = zero_offset
+            .zip(zero_length)
+            .and_then(|(offset, length)| offset.checked_add(length));
+        let (Some(zero_offset), Some(zero_length), Some(zero_end)) = (zero_offset, zero_length, zero_end) else {
+            return Err(GpuError::InvalidArgument {
+                what: "диапазон обнуления переполняет u64".to_owned(),
+            });
+        };
+        if header_length > MAX_UPDATE_BYTES || header_length > self.size_bytes || zero_end > self.size_bytes {
+            return Err(GpuError::InvalidArgument {
+                what: format!(
+                    "заголовок {header_length} байт и обнуление {zero_offset}+{zero_length} байт не помещаются в буфер {} байт (обновление ≤ {MAX_UPDATE_BYTES})",
+                    self.size_bytes
+                ),
+            });
+        }
+        let device = self.context.device();
+        let before_transfer = self.barrier(
+            (
+                vk::PipelineStageFlags2::COMPUTE_SHADER,
+                vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_STORAGE_WRITE,
+            ),
+            (vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_WRITE),
+        );
+        let after_transfer = self.barrier(
+            (vk::PipelineStageFlags2::ALL_TRANSFER, vk::AccessFlags2::TRANSFER_WRITE),
+            (
+                vk::PipelineStageFlags2::COMPUTE_SHADER,
+                vk::AccessFlags2::SHADER_STORAGE_READ | vk::AccessFlags2::SHADER_STORAGE_WRITE,
+            ),
+        );
+        // SAFETY: командный буфер в состоянии записи (контракт вызывающего), вне рендеринга; буфер с usage
+        // TRANSFER_DST; смещения и размеры кратны 4 и внутри буфера (проверено выше).
+        unsafe {
+            device.cmd_pipeline_barrier2(
+                command_buffer,
+                &vk::DependencyInfo::default().buffer_memory_barriers(&[before_transfer]),
+            );
+            if !header_bytes.is_empty() {
+                device.cmd_update_buffer(command_buffer, self.buffer.handle(), 0, header_bytes);
+            }
+            if zero_length > 0 {
+                device.cmd_fill_buffer(command_buffer, self.buffer.handle(), zero_offset, zero_length, 0);
+            }
+            device.cmd_pipeline_barrier2(
+                command_buffer,
+                &vk::DependencyInfo::default().buffer_memory_barriers(&[after_transfer]),
+            );
+        }
+        Ok(())
+    }
+
     /// Делает записи compute-шейдера видимыми хосту (перед чтением после fence).
     pub fn record_compute_write_to_host_read(&self, command_buffer: vk::CommandBuffer) {
         let barrier = self.barrier(

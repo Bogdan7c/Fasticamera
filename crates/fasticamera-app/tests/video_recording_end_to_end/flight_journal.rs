@@ -85,7 +85,7 @@ fn journal_link(
         },
     );
     let link = recorder.link().clone();
-    link.post_setting(switch);
+    link.post_debug_settings(settings_contract::DebugSettings::default().with_recorder(switch));
     assert!(link.wait_until_idle(IDLE_TIMEOUT), "управляющий поток применил тумблер");
     (recorder, link)
 }

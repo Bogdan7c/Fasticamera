@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use frame_journal::{AppInfo, DeviceInfo, JournalDirectory, JournalService, JournalSink};
-use settings_contract::FlightRecorderSwitch;
+use settings_contract::DebugSettings;
 use shell_contract::thermal_policy::ThermalPolicy;
 
 use super::control::{ControlHandle, ControlOutcome, JournalControl, PostOutcome};
@@ -113,11 +113,12 @@ impl FlightRecorderLink {
         }
     }
 
-    /// Передаёт тумблер настроек журналу: желаемое состояние = настройка с учётом переопределения запуска
-    /// (`launch_override` сильнее настройки). Не ждёт: просьба уходит управляющему потоку (см. `control.rs`).
-    pub fn post_setting(&self, setting: FlightRecorderSwitch) -> PostOutcome {
+    /// Передаёт журналу группу настроек Debug целиком (тумблер, слои, сетка): желаемое состояние = настройки с учётом
+    /// переопределений запуска (`launch_override`, слои и сетка из конфига запуска сильнее настроек). Не ждёт:
+    /// просьба уходит управляющему потоку (см. `control.rs`).
+    pub fn post_debug_settings(&self, settings: DebugSettings) -> PostOutcome {
         match &*self.state {
-            LinkState::Running(running) => running.control.post_desired(running.launch.desired_for(setting)),
+            LinkState::Running(running) => running.control.post_desired(running.launch.desired_for(settings)),
             LinkState::Unavailable { .. } => PostOutcome::Unavailable,
         }
     }

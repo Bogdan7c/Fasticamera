@@ -54,9 +54,24 @@ def _brief_header(header: dict) -> dict:
         f"{video.get('codec', '?')} {video.get('dynamic_range', '?')}",
         "stabilization": video.get("stabilization", "?"),
         "layers": header.get("layers", []),
+        "summary_grid": _summary_grid(header),
         "started_at": started_at,
         "prehistory_records": header.get("prehistory_records"),
     }
+
+
+def _summary_grid(header: dict) -> str | None:
+    """Сетка зон сводок шейдеров из заголовка ("4x4"); у журналов до сессии 01a поля нет — ``None``."""
+    grid = header.get("summary_grid")
+    if not isinstance(grid, dict):
+        return None
+    columns, rows = int_field(grid, "columns"), int_field(grid, "rows")
+    return None if columns is None or rows is None else f"{columns}x{rows}"
+
+
+def _summaries_by_stage(journal: Journal) -> dict[str, int]:
+    """Сколько сводок шейдеров у каждой стадии (стадии и поля могут быть неизвестны инструменту — считаем все)."""
+    return _name_counts(journal, "shader_summary", "stage")
 
 
 def _name_counts(journal: Journal, kind: str, name_field: str) -> dict[str, int]:
@@ -113,6 +128,7 @@ def build_summary(journal: Journal) -> dict:
         "submit_outcomes": _count_values(submits, "outcome"),
         "screen_tick_outcomes": _count_values(ticks, "outcome"),
         "present_timing": _present_timing_summary(journal),
+        "shader_summaries": _summaries_by_stage(journal),
         "events": _name_counts(journal, "event", "event"),
         "actions": _name_counts(journal, "action", "action"),
     }
@@ -162,6 +178,8 @@ def render_summary_text(summary: dict) -> str:
         f"Подачи: {_format_counts(summary['submit_outcomes'])}",
         f"Тики экрана: {_format_counts(summary['screen_tick_outcomes'])}",
         _format_present_timing(summary["present_timing"]),
+        f"Сетка зон сводок: {header['summary_grid'] or 'н/д (в заголовке нет)'}; "
+        f"сводки шейдеров по стадиям: {_format_counts(summary['shader_summaries'])}",
         f"События: {_format_counts(summary['events'])}",
         f"Действия: {_format_counts(summary['actions'])}",
     ]

@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use camera_screen::CameraActivityWish;
-use settings_contract::{FlightRecorderSwitch, SettingChange};
+use frame_journal::JournalLayer;
+use settings_contract::{DebugLayer, FlightRecorderSwitch, LayerSwitch, SettingChange, SummaryGridSetting};
 
 use super::runtime_video_tests::{AcceptingRender, RecordingEngine, SharedEngine, TempDirectory, open_store};
 use super::{SettingsRuntime, SettingsWiring};
@@ -102,4 +103,63 @@ fn an_unavailable_journal_leaves_the_toggle_in_place_and_the_screen_working() {
         "тумблер остаётся включённым"
     );
     assert_eq!(runtime.clear_flight_recorder_journals(), PostOutcome::Unavailable);
+}
+
+#[test]
+fn layers_and_grid_chosen_on_the_screen_reach_the_journal_and_follow_every_change() {
+    let settings_dir = TempDirectory::new("fr-layers-settings");
+    let journal_dir = TempDirectory::new("fr-layers-journal");
+    let store = open_store(settings_dir.path());
+    let recorder = start_recorder(journal_dir.path(), None);
+    let link = recorder.link().clone();
+    let mut runtime = runtime_over(&store, &link);
+    let settle = |runtime: &mut SettingsRuntime| {
+        runtime.drive(CameraActivityWish::Live);
+        assert!(link.wait_until_idle(IDLE_TIMEOUT));
+    };
+
+    runtime.apply_change(SettingChange::FlightRecorder(FlightRecorderSwitch::On));
+    settle(&mut runtime);
+    assert!(link.sink().is_base_active());
+    assert!(
+        !link.sink().is_layer_active(JournalLayer::ProcessingZoom),
+        "по умолчанию слои выключены (FR23): пишется только основа"
+    );
+    assert_eq!(link.sink().summary_grid().columns().get(), 4, "сетка по умолчанию 4×4");
+
+    runtime.apply_change(SettingChange::DebugLayer {
+        layer: DebugLayer::ProcessingZoom,
+        switch: LayerSwitch::On,
+    });
+    runtime.apply_change(SettingChange::DebugSummaryGrid(
+        SummaryGridSetting::try_from(8).expect("8 допустимо"),
+    ));
+    settle(&mut runtime);
+    assert!(
+        link.sink().is_layer_active(JournalLayer::ProcessingZoom),
+        "тумблер слоя дошёл до журнала"
+    );
+    assert_eq!(
+        link.sink().summary_grid().columns().get(),
+        8,
+        "выбор сетки дошёл до журнала"
+    );
+
+    runtime.apply_change(SettingChange::DebugLayer {
+        layer: DebugLayer::ProcessingZoom,
+        switch: LayerSwitch::Off,
+    });
+    runtime.apply_change(SettingChange::DebugAllLayers(LayerSwitch::On));
+    settle(&mut runtime);
+    assert!(
+        link.sink().is_layer_active(JournalLayer::ProcessingZoom),
+        "All Layers включает слой, даже когда выбор слоёв пуст"
+    );
+
+    runtime.apply_change(SettingChange::DebugAllLayers(LayerSwitch::Off));
+    settle(&mut runtime);
+    assert!(
+        !link.sink().is_layer_active(JournalLayer::ProcessingZoom),
+        "выключили All Layers — слой выключился вслед за пустым выбором"
+    );
 }

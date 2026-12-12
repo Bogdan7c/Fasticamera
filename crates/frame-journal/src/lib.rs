@@ -6,11 +6,12 @@
 //!
 //! Карта модулей (кто чем владеет):
 //! - [`record`] — словарь записей схемы v1 (заморожен);
-//! - [`sink`] — приёмник: атомарная проверка флага, `try_send`, учёт потерь;
+//! - [`sink`] — приёмник: атомарная проверка флага, `try_send`, учёт потерь (основная очередь и полоса сводок);
+//! - [`summary`] — сводка шейдера: сетка зон, запись фиксированного размера, строка `shader_summary`;
 //! - [`service`] — жизнь журнала: тумблер, слои, поток записи, начало и конец записи;
 //! - `writer` — поток `fasticamera-journal`, файл, предыстория, итог;
 //! - [`directory`] — имя файла и очистка журналов;
-//! - [`layer`] — слои (в продукте пока нет, FR17);
+//! - [`layer`] — слои (продуктовый слой пока один: «Обработка и зум»);
 //! - [`config`] — значения по умолчанию и проверка;
 //! - `clock` — единственный `unsafe`: чтение `CLOCK_BOOTTIME`.
 //!
@@ -30,6 +31,7 @@ pub mod record;
 mod recording;
 pub mod service;
 pub mod sink;
+pub mod summary;
 mod writer;
 
 #[cfg(test)]
@@ -38,7 +40,7 @@ mod test_support;
 mod tests;
 
 pub use clock::boottime_ns;
-pub use config::{ConfigError, JournalConfig};
+pub use config::{ConfigError, DEFAULT_SUMMARY_GRID_SIDE, JournalConfig, MAX_SUMMARY_GRID_SIDE};
 pub use directory::JournalDirectory;
 pub use layer::{JournalDesired, JournalLayer, LayerSet, UnknownLayer};
 pub use outcome::{BeginOutcome, ClearOutcome, ClearSummary, EndOutcome, IoStage, JournalFailure, RecordingSummary};
@@ -47,3 +49,7 @@ pub use recording::{
 };
 pub use service::JournalService;
 pub use sink::JournalSink;
+pub use summary::{
+    JournalSummaryGrid, MAX_SUMMARY_FIELDS, MAX_SUMMARY_WORDS, ShaderSummaryRecord, SummaryExtent, SummaryFrameKey,
+    SummaryGridError, SummaryGridSide, SummaryShape, SummaryShapeError, SummaryUnit,
+};

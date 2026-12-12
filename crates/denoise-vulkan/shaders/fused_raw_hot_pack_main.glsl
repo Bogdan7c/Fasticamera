@@ -40,6 +40,17 @@ layout(set = 0, binding = 5, r8ui) uniform writeonly uimage2D count_out;
 
 uvec4 front_read_raw_cell(uvec2 frame_origin);
 
+// Максимум сырых отсчётов бокса area-box нужен AWB и сводке уровней (она ищет пересвет сенсора по всему боксу).
+#if defined(FUSED_RAW_AWB) || defined(SHADER_SUMMARY_BINDING)
+#define FUSED_RAW_TRACK_MAX_RAW
+#endif
+
+#ifdef SHADER_SUMMARY_BINDING
+// Сводка «уровней» (flight-recorder 01a, стадия `front_levels`): те же пять полей, что у переднего прохода
+// видоискателя (`isp-vulkan`, шумодав выключен), считаются здесь на уровневой части прохода — ДО горячих пикселей.
+#include "front_levels_summary.glsl"
+#endif
+
 #ifdef FUSED_RAW_AWB
 layout(set = 0, binding = 8, std430) buffer AwbTiles {
     uint words[];
@@ -241,6 +252,17 @@ vec4 fhp_eval_shading_and_clip(
     precise float b1 = min(sh1 * wb1, clip_level);
     precise float b2 = min(sh2 * wb2, clip_level);
     precise float b3 = min(sh3 * wb3, clip_level);
+#ifdef SHADER_SUMMARY_BINDING
+    // Сводка только наблюдает: `unclipped_*` — те же произведения, что под `min` выше (потолок строго `>`).
+    precise float unclipped0 = sh0 * wb0;
+    precise float unclipped1 = sh1 * wb1;
+    precise float unclipped2 = sh2 * wb2;
+    precise float unclipped3 = sh3 * wb3;
+    front_levels_summary_note_position(signed_linear.x, unclipped0, clip_level, s0);
+    front_levels_summary_note_position(signed_linear.y, unclipped1, clip_level, s1);
+    front_levels_summary_note_position(signed_linear.z, unclipped2, clip_level, s2);
+    front_levels_summary_note_position(signed_linear.w, unclipped3, clip_level, s3);
+#endif
 
     precise float n0 = any_raw_sat ? front.awb_thresholds.x : max(signed_linear.x, 0.0);
     precise float n1 = any_raw_sat ? front.awb_thresholds.x : max(signed_linear.y, 0.0);
@@ -281,7 +303,7 @@ vec4 fhp_eval_area_box_cell(
     // сумма весов линейна по отсчётам, а условие пересвета монотонно по `max_raw`.
     vec4 sum_raw = vec4(0.0);
     float sum_w = 0.0;
-#ifdef FUSED_RAW_AWB
+#ifdef FUSED_RAW_TRACK_MAX_RAW
     uvec4 max_raw = uvec4(0u);
 #endif
 
@@ -302,7 +324,7 @@ vec4 fhp_eval_area_box_cell(
             uvec4 raw_cell = front_read_raw_cell(uvec2(src_x, src_y));
             row_raw += wx * vec4(raw_cell);
             row_w += wx;
-#ifdef FUSED_RAW_AWB
+#ifdef FUSED_RAW_TRACK_MAX_RAW
             max_raw = max(max_raw, raw_cell);
 #endif
         }
@@ -318,6 +340,9 @@ vec4 fhp_eval_area_box_cell(
                 front.level_ranges[p]);
         }
     }
+#ifdef SHADER_SUMMARY_BINDING
+    front_levels_summary_note_sensor(max_raw);
+#endif
     bool any_raw_sat = false;
 #ifdef FUSED_RAW_AWB
     vec4 sat_raw_guard = front.black_levels + (front.awb_thresholds.x - 1e-4) * front.level_ranges;
@@ -352,6 +377,9 @@ vec4 fhp_eval_raw_cell(
 ) {
     uvec2 frame_origin = front.source_area.xy + src_cell * 2u;
     uvec4 raw_cell = front_read_raw_cell(frame_origin);
+#ifdef SHADER_SUMMARY_BINDING
+    front_levels_summary_note_sensor(raw_cell);
+#endif
 
     precise float sl0 = divide_correctly_rounded(float(raw_cell.x) - front.black_levels.x, front.level_ranges.x);
     precise float sl1 = divide_correctly_rounded(float(raw_cell.y) - front.black_levels.y, front.level_ranges.y);
@@ -381,6 +409,11 @@ void main() {
     vec4 awb_norm = vec4(0.0);
     vec4 awb_corr = vec4(0.0);
 
+#ifdef SHADER_SUMMARY_BINDING
+    // Сводка: begin()/end() звать ВСЕМИ нитями группы (внутри барьеры), раннего return здесь нет.
+    shader_summary_group_begin();
+#endif
+
     if (inside) {
         vec4 cell_gains;
         float cell_clip;
@@ -389,6 +422,9 @@ void main() {
 #else
         uvec2 src_cell = cell + front.preview_cells_and_virtual.zw;
         vec4 v = fhp_eval_raw_cell(src_cell, cell_gains, cell_clip, awb_norm, awb_corr);
+#endif
+#ifdef SHADER_SUMMARY_BINDING
+        front_levels_summary_flush(v);
 #endif
         vec4 linear = v / cell_gains;
         float sat = fused_frame.shadow_and_sat.z;
@@ -451,5 +487,8 @@ void main() {
         }
     }
 #endif
+#endif
+#ifdef SHADER_SUMMARY_BINDING
+    shader_summary_group_end();
 #endif
 }

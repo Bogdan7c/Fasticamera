@@ -22,6 +22,17 @@ pub const DEFAULT_FLUSH_INTERVAL_MS: u64 = 250;
 pub const DEFAULT_PREHISTORY_MS: u64 = 2000;
 /// Предел предыстории по числу записей, чтобы память была ограничена при любой нагрузке.
 pub const DEFAULT_PREHISTORY_MAX_RECORDS: usize = 8192;
+/// Сторона сетки зон сводки шейдера по умолчанию (FR21): 4×4 зон. Мельче сетка — точнее место, но больше работы
+/// видеокарты и больше чисел в журнале; 4×4 — выбор владельца сессии 01a.
+pub const DEFAULT_SUMMARY_GRID_SIDE: u32 = 4;
+/// Жёсткий предел стороны сетки зон: 16×16. Это число зашито в размеры массивов (запись полосы сводок и
+/// буфер видеокарты выделяются под него один раз), поэтому конфиг может только уменьшить предел, не увеличить.
+pub const MAX_SUMMARY_GRID_SIDE: u32 = 16;
+/// Ёмкость полосы сводок шейдера. Поток записи опрашивает полосу раз в 20 мс (`DEFAULT_DRAIN_INTERVAL_MS`),
+/// а сводки идут со скоростью около 120 в секунду на 1080p60 при двух стадиях (≈ 2–3 за такт). 64 места — запас
+/// более чем в 20 раз для такого режима и около шестикратного для тяжёлого (4K60 и больше стадий), при этом
+/// полоса занимает примерно 0,8 МБ (запись фиксированного размера ≈ 12 КБ).
+pub const DEFAULT_SUMMARY_QUEUE_CAPACITY: usize = 64;
 /// Сколько управляющий поток ждёт ответ потока записи на `begin_recording`/`end_recording`.
 /// Открытие файла на медленном накопителе занимает сотни миллисекунд; две секунды — запас, после
 /// которого исход честно становится `Timeout`, а не вечным ожиданием.
@@ -34,6 +45,8 @@ const MAX_FLUSH_INTERVAL_MS: u64 = 10_000;
 const MAX_PREHISTORY_MS: u64 = 60_000;
 const MAX_PREHISTORY_RECORDS: u64 = 1_048_576;
 const MAX_COMMAND_TIMEOUT_MS: u64 = 60_000;
+/// Предел ёмкости полосы сводок: 1024 места ≈ 12,6 МБ, выделяемых заранее при первом включении журнала.
+const MAX_SUMMARY_QUEUE_CAPACITY: u64 = 1024;
 
 /// Значение поля конфига вне допустимых границ.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -67,6 +80,11 @@ pub struct JournalConfig {
     ///
     /// Расхождение со схемой брифа: поле добавлено к пяти заданным и попадает в `header.config`.
     pub command_timeout_ms: u64,
+    /// Наибольшая сторона сетки зон сводки, которую служба применит (не больше [`MAX_SUMMARY_GRID_SIDE`]).
+    /// Желание владельца крупнее этого значения урезается до него с записью в лог.
+    pub summary_grid_max_side: u32,
+    /// Ёмкость отдельной полосы сводок шейдера (записи фиксированного размера под сетку 16×16).
+    pub summary_queue_capacity: usize,
 }
 
 impl Default for JournalConfig {
@@ -78,6 +96,8 @@ impl Default for JournalConfig {
             prehistory_ms: DEFAULT_PREHISTORY_MS,
             prehistory_max_records: DEFAULT_PREHISTORY_MAX_RECORDS,
             command_timeout_ms: DEFAULT_COMMAND_TIMEOUT_MS,
+            summary_grid_max_side: MAX_SUMMARY_GRID_SIDE,
+            summary_queue_capacity: DEFAULT_SUMMARY_QUEUE_CAPACITY,
         }
     }
 }
@@ -94,7 +114,17 @@ impl JournalConfig {
             self.prehistory_max_records as u64,
             MAX_PREHISTORY_RECORDS,
         )?;
-        check_range("command_timeout_ms", self.command_timeout_ms, MAX_COMMAND_TIMEOUT_MS)
+        check_range("command_timeout_ms", self.command_timeout_ms, MAX_COMMAND_TIMEOUT_MS)?;
+        check_range(
+            "summary_grid_max_side",
+            u64::from(self.summary_grid_max_side),
+            u64::from(MAX_SUMMARY_GRID_SIDE),
+        )?;
+        check_range(
+            "summary_queue_capacity",
+            self.summary_queue_capacity as u64,
+            MAX_SUMMARY_QUEUE_CAPACITY,
+        )
     }
 
     /// Период опроса очереди как `Duration`.
@@ -141,11 +171,20 @@ mod tests {
         assert_eq!(JournalConfig::default().validate(), Ok(()));
     }
 
+    /// Умолчание не выше жёсткого предела сетки, а сетка по умолчанию помещается в предел конфига.
+    #[test]
+    fn summary_defaults_fit_the_hard_caps() {
+        let config = JournalConfig::default();
+        assert_eq!(config.summary_grid_max_side, MAX_SUMMARY_GRID_SIDE);
+        assert!(DEFAULT_SUMMARY_GRID_SIDE <= config.summary_grid_max_side);
+        assert_eq!(config.summary_queue_capacity, 64);
+    }
+
     /// Каждое поле отвергает 0 и «слишком большое», и ошибка называет именно это поле.
     #[test]
     fn every_field_rejects_zero_and_too_large_naming_the_field() {
         type Setter = fn(&mut JournalConfig, u64);
-        let cases: [(&str, Setter, u64); 6] = [
+        let cases: [(&str, Setter, u64); 8] = [
             (
                 "queue_capacity",
                 |c, v| c.queue_capacity = v as usize,
@@ -171,6 +210,16 @@ mod tests {
                 "command_timeout_ms",
                 |c, v| c.command_timeout_ms = v,
                 MAX_COMMAND_TIMEOUT_MS,
+            ),
+            (
+                "summary_grid_max_side",
+                |c, v| c.summary_grid_max_side = v as u32,
+                u64::from(MAX_SUMMARY_GRID_SIDE),
+            ),
+            (
+                "summary_queue_capacity",
+                |c, v| c.summary_queue_capacity = v as usize,
+                MAX_SUMMARY_QUEUE_CAPACITY,
             ),
         ];
         for (name, set, max) in cases {

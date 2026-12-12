@@ -24,7 +24,7 @@ use std::sync::Arc;
 use camera_core::StreamingPause;
 use camera_screen::{CameraActivityWish, ScreenAction};
 use render_loop::viewfinder::{VideoProbeCommand, ViewfinderCommand};
-use settings_contract::{AppSettings, FlightRecorderSwitch, Haptics, SettingChange, SettingsSnapshot, ShootingMemory};
+use settings_contract::{AppSettings, DebugSettings, Haptics, SettingChange, SettingsSnapshot, ShootingMemory};
 
 use app_config::{ChangeOutcome, PersistenceOutcome, RememberOutcome, SettingsStore};
 
@@ -95,7 +95,7 @@ impl SettingsWiring {
             video_auto_low_light_fps: AcknowledgedLevel::new("авто-FPS видео в темноте"),
             video_motion_shutter_cap: AcknowledgedLevel::new("потолок выдержки видео ради резкости"),
             video_view_assist: AcknowledgedLevel::new("LOG View Assist видоискателя"),
-            flight_recorder_switch: AcknowledgedLevel::new("тумблер журнала Flight Recorder"),
+            debug_settings: AcknowledgedLevel::new("настройки журнала Flight Recorder (тумблер, слои, сетка)"),
             counters: SettingsCounters::default(),
         }
     }
@@ -134,7 +134,7 @@ pub struct SettingsRuntime {
     video_auto_low_light_fps: AcknowledgedLevel<VideoAutoLowLightFps>,
     video_motion_shutter_cap: AcknowledgedLevel<MotionShutterCap>,
     video_view_assist: AcknowledgedLevel<ViewAssistMode>,
-    flight_recorder_switch: AcknowledgedLevel<FlightRecorderSwitch>,
+    debug_settings: AcknowledgedLevel<DebugSettings>,
     counters: SettingsCounters,
 }
 
@@ -270,10 +270,8 @@ impl SettingsRuntime {
         });
         // Журнал: просьба уходит в почтовый ящик управляющего потока, службу на потоке рендера не зовём.
         let journal = &self.flight_recorder;
-        self.flight_recorder_switch
-            .drive(settings.debug.flight_recorder, |setting| {
-                deliver_flight_recorder(journal, setting)
-            });
+        self.debug_settings
+            .drive(settings.debug, |debug| deliver_debug_settings(journal, debug));
     }
 
     /// Исходы записей `settings.json`: неудачные считаем (предупреждение `SaveFailed` уже лежит в снимке).
@@ -345,9 +343,10 @@ impl SettingsRuntime {
     }
 }
 
-/// Тумблер журнала: желаемое состояние в ящик управляющего потока (`launch_override` учитывает ссылка).
-fn deliver_flight_recorder(journal: &FlightRecorderLink, setting: FlightRecorderSwitch) -> Delivery {
-    match journal.post_setting(setting) {
+/// Группа Debug (тумблер, слои, сетка) журналу: желаемое состояние в ящик управляющего потока
+/// (переопределения запуска учитывает ссылка).
+fn deliver_debug_settings(journal: &FlightRecorderLink, debug: DebugSettings) -> Delivery {
+    match journal.post_debug_settings(debug) {
         PostOutcome::Posted => Delivery::Accepted,
         PostOutcome::Unavailable => Delivery::Unavailable,
     }

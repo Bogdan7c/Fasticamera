@@ -347,6 +347,13 @@ fn every_event_has_exact_line() {
             EventRecord::MuxerFailure { reason: None },
             r#"{"t":42,"k":"event","event":"muxer_failure"}"#,
         ),
+        (
+            EventRecord::ShaderSummaryUnavailable {
+                stage: StaticLabel::new("video_tail"),
+                reason: StaticLabel::new("build_failed"),
+            },
+            r#"{"t":42,"k":"event","event":"shader_summary_unavailable","stage":"video_tail","reason":"build_failed"}"#,
+        ),
     ];
     for (event, expected) in cases {
         assert_eq!(event_line(event), format!("{expected}\n"));
@@ -379,8 +386,19 @@ fn frame_lost_reasons_and_thermal_levels_use_frozen_names() {
 #[test]
 fn journal_own_events_have_exact_lines() {
     assert_line(
-        QueuedRecord::journal_event(JournalOwnEvent::JournalRecordsLost { count: 12 }),
+        QueuedRecord::journal_event(JournalOwnEvent::JournalRecordsLost {
+            count: 12,
+            lane: LossLane::Base,
+        }),
         r#"{"t":42,"k":"event","event":"journal_records_lost","count":12}"#,
+    );
+    // Потеря полосы сводок — то же событие с пометкой полосы (расширение схемы 1, версия не меняется).
+    assert_line(
+        QueuedRecord::journal_event(JournalOwnEvent::JournalRecordsLost {
+            count: 3,
+            lane: LossLane::Summary,
+        }),
+        r#"{"t":42,"k":"event","event":"journal_records_lost","count":3,"lane":"summary"}"#,
     );
     assert_line(
         QueuedRecord::journal_event(JournalOwnEvent::Panic {

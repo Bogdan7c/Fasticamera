@@ -5,6 +5,7 @@
 mod front;
 #[cfg(test)]
 mod product_tests;
+mod summary;
 mod warp;
 
 use ash::vk;
@@ -28,7 +29,8 @@ use isp_vulkan::saturation::{
     ViewfinderSaturationConfig,
 };
 use isp_vulkan::video::{
-    VideoFastIsp, VideoFastIspConfig, VideoRecordWindow, VideoTailColorMode, VideoWarpGrid, VideoWarpInput,
+    VideoEncoderOutput, VideoFastIsp, VideoFastIspConfig, VideoRecordWindow, VideoTailColorMode, VideoWarpGrid,
+    VideoWarpInput,
 };
 use isp_vulkan::viewfinder::{
     FrontPassAwbMode, IspStage, PreviewGridPlan, PreviewResolutionPolicy, ViewfinderGeometry,
@@ -39,11 +41,12 @@ use video_contract::{HorizonBehavior, StabilizationMode};
 use video_stabilization::{FramingPolicy, HorizonLevelingCropPolicy, ProcessingFieldRequest};
 
 use self::front::VideoChainFront;
+use self::summary::SummaryRun;
 use super::fused_work::{DIGEST_STREAM, FailureSlot, WARMUP_SLOT, WINDOW_STREAM, build_err};
 use super::{BenchWork, BuildError, GpuWorkloadExecutor, PipelineKind, SceneOverride, viewfinder_variant};
 use crate::saturation_bench::catalog::{
-    DenoiseProfileGrid, VideoChainBenchColorMode, VideoChainBenchDenoise, VideoChainBenchGrid, VideoChainBenchToneBase,
-    VideoChainBenchWarp, ViewfinderVariant,
+    BenchSummaryPlan, DenoiseProfileGrid, VideoChainBenchColorMode, VideoChainBenchDenoise, VideoChainBenchGrid,
+    VideoChainBenchToneBase, VideoChainBenchWarp, ViewfinderVariant,
 };
 use crate::saturation_bench::extras::WorkloadExtras;
 
@@ -60,6 +63,8 @@ const AWB_STATISTICS_PART_LABEL: &str = "awb_statistics";
 struct VideoChainWork {
     front: VideoChainFront,
     video_isp: VideoFastIsp,
+    /// Сводки хвоста и уровней строки (`shader_summary_cost`); у прежних строк — режим `Off`, путь не меняется.
+    summary: SummaryRun,
     warp_grid: Option<VideoWarpGrid>,
     params: IspParams,
     full_geometry: ViewfinderGeometry,
@@ -237,6 +242,7 @@ impl VideoChainWork {
         denoise: VideoChainBenchDenoise,
         color_mode: VideoChainBenchColorMode,
         warp: VideoChainBenchWarp,
+        summary: BenchSummaryPlan,
         scene: SceneOverride,
     ) -> Result<Self, String> {
         config.validate().map_err(|e| e.to_string())?;
@@ -247,10 +253,10 @@ impl VideoChainWork {
             (64, 144)
         };
         let (full_geometry, plan) = resolve_video_crop_plan(&mut config, target_extent, effective_margin, warp)?;
-        let built = VideoChainFront::build(context, &config, &plan, profile_grid, denoise, scene)?;
+        let mut built = VideoChainFront::build(context, &config, &plan, profile_grid, denoise, scene)?;
         let warp_grid = warp::build_bench_warp_grid(config.frame_size, target_extent, config.sensor_orientation, warp)?;
         let slots = config.isp.frame_slots;
-        let video_isp = VideoFastIsp::new(
+        let mut video_isp = VideoFastIsp::new(
             context,
             &VideoFastIspConfig {
                 color_mode: tail_color_mode_for(color_mode),
@@ -261,11 +267,15 @@ impl VideoChainWork {
             },
         )
         .map_err(|e| e.to_string())?;
+        // Двойники со сводкой строятся ДО прогрева: в измеряемых кадрах пайплайнов не создаётся.
+        let summary = SummaryRun::new(summary)?;
+        summary.prepare(&mut video_isp, &mut built.front)?;
 
         let sources = built.holders.iter().map(|h| h.source()).collect();
         let mut work = Self {
             front: built.front,
             video_isp,
+            summary,
             warp_grid,
             params,
             full_geometry,
@@ -296,6 +306,8 @@ impl VideoChainWork {
         let mut inner_err: Option<String> = None;
         let front = &mut self.front;
         let video_isp = &mut self.video_isp;
+        let summary_request = self.summary.request();
+        let front_summary_request = self.summary.front_request();
         let warp_grid = &self.warp_grid;
         let params = &self.params;
         let full_geometry = self.full_geometry;
@@ -315,6 +327,7 @@ impl VideoChainWork {
                     stream,
                     frame_index,
                     cur_shift,
+                    front_summary_request,
                 )
                 .and_then(|cleaned| {
                     let target_extent = video_isp.target_extent();
@@ -322,7 +335,7 @@ impl VideoChainWork {
                         build_video_record_window(target_extent, cleaned, stream, plan.isp_geometry)?;
                     let warp_input = warp_grid.as_ref().map_or(VideoWarpInput::None, VideoWarpInput::Grid);
                     video_isp
-                        .record_from_cleaned_mosaic_with_warp(
+                        .record_from_cleaned_mosaic_to_outputs(
                             cmd,
                             WARMUP_SLOT,
                             cell_img,
@@ -330,6 +343,8 @@ impl VideoChainWork {
                             display_color_space,
                             window,
                             warp_input,
+                            VideoEncoderOutput::NotRequested,
+                            summary_request,
                         )
                         .map_err(|e| e.to_string())
                 });
@@ -343,6 +358,8 @@ impl VideoChainWork {
         .map_err(|e| inner_err.unwrap_or_else(|| e.to_string()))?;
         self.front.collect_blocking(WARMUP_SLOT, &mut self.last_awb)?;
         self.video_isp.collect_slot(WARMUP_SLOT).map_err(|e| e.to_string())?;
+        self.summary
+            .collect_after_fence(&mut self.video_isp, &mut self.front, WARMUP_SLOT)?;
         Ok(())
     }
 
@@ -395,6 +412,7 @@ impl SaturationWorkload for VideoChainWork {
                 WINDOW_STREAM,
                 frame_index,
                 cur_shift,
+                self.summary.front_request(),
             )
             .and_then(|cleaned| {
                 let (cell_img, window) =
@@ -404,7 +422,7 @@ impl SaturationWorkload for VideoChainWork {
                     .as_ref()
                     .map_or(VideoWarpInput::None, VideoWarpInput::Grid);
                 self.video_isp
-                    .record_from_cleaned_mosaic_with_warp(
+                    .record_from_cleaned_mosaic_to_outputs(
                         cmd,
                         slot,
                         cell_img,
@@ -412,6 +430,8 @@ impl SaturationWorkload for VideoChainWork {
                         self.config.display,
                         window,
                         warp_input,
+                        VideoEncoderOutput::NotRequested,
+                        self.summary.request(),
                     )
                     .map_err(|e| e.to_string())
             });
@@ -430,14 +450,23 @@ impl SaturationWorkload for VideoChainWork {
     fn release_slot_after_fence(&mut self, slot: SlotId) {
         let idx = slot.index();
         match self.video_isp.collect_slot(idx) {
-            Ok(visp) => self.front.collect_measured(
-                idx,
-                visp,
-                &mut self.counters,
-                &mut self.last_awb,
-                &mut self.times,
-                &mut self.failure,
-            ),
+            Ok(visp) => {
+                // Сводка хвоста собирается после fence слота, как в продукте (чтение без ожиданий).
+                if let Err(error) = self
+                    .summary
+                    .collect_after_fence(&mut self.video_isp, &mut self.front, idx)
+                {
+                    self.failure.note(error);
+                }
+                self.front.collect_measured(
+                    idx,
+                    visp,
+                    &mut self.counters,
+                    &mut self.last_awb,
+                    &mut self.times,
+                    &mut self.failure,
+                );
+            }
             Err(e) => {
                 self.failure.note(e.to_string());
             }
@@ -514,7 +543,7 @@ impl BenchWork for VideoChainWork {
     }
 
     fn digest_note(&self) -> Option<String> {
-        match self.front {
+        let front_note = match self.front {
             VideoChainFront::FrontPass { .. } => self.counters.last_frame_had_statistics.map(|had| {
                 if had {
                     "last_frame=awb_statistics".to_owned()
@@ -523,6 +552,11 @@ impl BenchWork for VideoChainWork {
                 }
             }),
             VideoChainFront::Fused { .. } => Some(format!("digest_after_reset_frames={DEFAULT_DIGEST_FRAMES}")),
+        };
+        match (front_note, self.summary.digest_note()) {
+            (Some(front), Some(summary)) => Some(format!("{front};{summary}")),
+            (note, None) => note,
+            (None, summary) => summary,
         }
     }
 
@@ -557,6 +591,7 @@ impl GpuWorkloadExecutor {
             tone_base,
             color_mode,
             VideoChainBenchWarp::Off,
+            BenchSummaryPlan::OFF,
             scene,
         )
     }
@@ -579,7 +614,37 @@ impl GpuWorkloadExecutor {
             VideoChainBenchWarp::LegacyProductOff => LEGACY_OFF_STAB_MARGIN_CELLS,
             _ => LEGACY_ACTIVE_STAB_MARGIN_CELLS,
         };
-        self.build_video_chain_inner(grid, stab_margin_cells, denoise, tone_base, color_mode, warp, scene)
+        self.build_video_chain_inner(
+            grid,
+            stab_margin_cells,
+            denoise,
+            tone_base,
+            color_mode,
+            warp,
+            BenchSummaryPlan::OFF,
+            scene,
+        )
+    }
+
+    /// Собирает работу `shader_summary_cost` (flight-recorder 01a): видеоцепочка `16b` без запаса стабилизации и варпа с
+    /// выбранным режимом сводки хвоста.
+    pub(super) fn build_video_chain_summary(
+        &self,
+        grid: VideoChainBenchGrid,
+        denoise: VideoChainBenchDenoise,
+        summary: BenchSummaryPlan,
+        scene: SceneOverride,
+    ) -> Result<Box<dyn BenchWork>, BuildError> {
+        self.build_video_chain_inner(
+            grid,
+            (0, 0),
+            denoise,
+            VideoChainBenchToneBase::Agx,
+            VideoChainBenchColorMode::DualLut65,
+            VideoChainBenchWarp::Off,
+            summary,
+            scene,
+        )
     }
 
     #[expect(
@@ -594,6 +659,7 @@ impl GpuWorkloadExecutor {
         tone_base: VideoChainBenchToneBase,
         color_mode: VideoChainBenchColorMode,
         warp: VideoChainBenchWarp,
+        summary: BenchSummaryPlan,
         scene: SceneOverride,
     ) -> Result<Box<dyn BenchWork>, BuildError> {
         let params = self
@@ -610,6 +676,7 @@ impl GpuWorkloadExecutor {
             denoise,
             color_mode,
             warp,
+            summary,
             scene,
         )
         .map_err(build_err)?;

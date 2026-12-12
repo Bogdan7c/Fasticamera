@@ -19,13 +19,19 @@ use isp_vulkan::viewfinder::{
 
 #[cfg(test)]
 use super::FrameTarget;
+use super::front_levels::{
+    FrontLevelsChannel, FrontLevelsCollected, FrontLevelsReadError, FrontLevelsRequest, FrontLevelsRoute, LevelsHook,
+    ReadyLevels,
+};
 use super::step_gpu_timer::StepGpuStage;
 use super::viewfinder_denoise::ViewfinderDenoisePass;
 use super::{IspTarget, NewIspFrame};
 use crate::config::{DenoiseStrength, ViewfinderDenoiseAlignment, ViewfinderDenoiseMode, ViewfinderDenoisePolicy};
 use crate::viewfinder::ViewfinderMosaicPath;
 use crate::vulkan_backend::camera::denoise_runtime::ViewfinderDenoiseRuntime;
+use crate::vulkan_backend::camera::journal::summary_failure::SummaryFailure;
 use crate::vulkan_backend::camera::viewfinder_stats::DenoiseStats;
+use isp_vulkan::viewfinder::front_pass::summary::FrontLevelsCollect;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FrontRecorder {
@@ -40,6 +46,8 @@ pub(super) struct MosaicPathState {
     front_config: ViewfinderFrontPassConfig,
     denoise: ViewfinderDenoisePass,
     front_recorded_in_slot: Vec<FrontRecorder>,
+    /// Сводка уровней переднего прохода / шумодава (слой журнала «Обработка и зум»), см. `front_levels`.
+    levels: FrontLevelsChannel,
     context: GpuContext,
 }
 
@@ -70,6 +78,7 @@ impl MosaicPathState {
             front_config,
             denoise,
             front_recorded_in_slot: vec![FrontRecorder::None; isp_config.frame_slots],
+            levels: FrontLevelsChannel::default(),
             context: context.clone(),
         })
     }
@@ -198,7 +207,7 @@ impl MosaicPathState {
                 .map(|_recorded| ())
             }
             ViewfinderMosaicPath::CleanedMosaic => {
-                let (mosaic, isp_geometry) = self.record_cleaned_front(frame, input)?;
+                let (mosaic, isp_geometry) = self.record_cleaned_front(frame, input, FrontLevelsRequest::Off)?;
                 isp.record_from_cleaned_mosaic(
                     frame.command_buffer,
                     &ViewfinderCleanedFrame {
@@ -227,7 +236,7 @@ impl MosaicPathState {
         input: &NewIspFrame<'_>,
         step_timer: &mut super::step_gpu_timer::StepGpuTimer,
     ) -> Result<(), ViewfinderError> {
-        let (mosaic, isp_geometry) = self.record_cleaned_front(frame, input)?;
+        let (mosaic, isp_geometry) = self.record_cleaned_front(frame, input, frame.front_levels)?;
         step_timer.mark(frame.command_buffer, frame.ring_slot, StepGpuStage::FrontPass);
         let recorded = video_chain.record_from_cleaned(frame, input, mosaic, isp_geometry);
         if recorded.is_ok() {
@@ -240,10 +249,17 @@ impl MosaicPathState {
         &'a mut self,
         frame: &IspTarget,
         input: &NewIspFrame<'_>,
+        levels: FrontLevelsRequest,
     ) -> Result<(isp_vulkan::normalized_plane::CleanedMosaic<'a>, ViewfinderGeometry), ViewfinderError> {
         let slot = frame.ring_slot;
+        // Новая запись в слот отменяет ожидание сводки уровней прошлой записи.
+        self.levels.forget_slot(slot);
         if self.denoise.is_active_for_record() {
-            let mosaic = self.denoise.record_frame(frame.command_buffer, slot, input)?;
+            let hook = LevelsHook {
+                request: levels,
+                channel: &mut self.levels,
+            };
+            let mosaic = self.denoise.record_frame(frame.command_buffer, slot, input, hook)?;
             let isp_geometry = match &input.preview_plan {
                 Some(plan) => plan.isp_geometry,
                 None => input.geometry,
@@ -267,8 +283,11 @@ impl MosaicPathState {
             FrontPassAwbMode::Skip
         };
         let (mosaic, isp_geometry) = match &input.preview_plan {
-            Some(plan) => (
-                front_pass.record_preview_grid(
+            Some(plan) => {
+                let summary = self
+                    .levels
+                    .resolve(FrontLevelsRoute::FrontPass, levels, Some(plan), front_pass);
+                let recorded = front_pass.record_preview_grid_with_summary(
                     frame.command_buffer,
                     &ViewfinderFrontFrame {
                         source: input.source,
@@ -280,9 +299,12 @@ impl MosaicPathState {
                         sequence: input.frame_number,
                     },
                     plan,
-                )?,
-                plan.isp_geometry,
-            ),
+                    summary,
+                )?;
+                // Записано без отказа: слот теперь ждёт чтения сводки (или нет, если кадр шёл как `Off`).
+                self.levels.note_recorded(slot, FrontLevelsRoute::FrontPass, summary);
+                (recorded, plan.isp_geometry)
+            }
             None => (
                 front_pass.record_with_mosaic_stage(
                     frame.command_buffer,
@@ -346,6 +368,7 @@ impl MosaicPathState {
     }
 
     pub(super) fn note_frame_not_submitted(&mut self, slot: usize) {
+        self.levels.forget_slot(slot);
         if let Some(used) = self.front_recorded_in_slot.get_mut(slot) {
             *used = FrontRecorder::None;
         }
@@ -353,6 +376,60 @@ impl MosaicPathState {
             front.note_frame_not_submitted(slot);
         }
         self.denoise.note_frame_not_submitted(slot);
+    }
+
+    /// Взвод видеоцепочки: `levels` — что журнал просит у сводки уровней сейчас. Слой включён — близнецы переднего прохода
+    /// (и живого шумодава, если он уже есть) строятся сейчас; выключен — не строится ничего. Отказ сборки не теряется:
+    /// первый же кадр, которому сводка нужна, назовёт причину (`take_front_levels_failure`).
+    pub(super) fn arm_front_levels(&mut self, levels: FrontLevelsRequest) {
+        self.levels.begin_arm();
+        if let FrontLevelsRequest::Collect(_) = levels {
+            if let Some(front) = self.front_pass.as_mut() {
+                self.levels.prebuild(FrontLevelsRoute::FrontPass, front);
+            }
+            self.denoise.prebuild_levels(&mut self.levels);
+        }
+    }
+
+    /// Тестовый шов: снимает живой шумодав видоискателя посреди взвода (см. `ViewfinderDenoisePass::retire_live_for_tests`).
+    #[cfg(feature = "test-support")]
+    pub(super) fn retire_denoiser_for_tests(&mut self) {
+        self.denoise.retire_live_for_tests();
+    }
+
+    /// Причина, по которой последний запрос сводки уровней пришлось выполнить без сводки (забирается один раз).
+    pub(super) fn take_front_levels_failure(&mut self) -> Option<SummaryFailure> {
+        self.levels.take_failure()
+    }
+
+    /// Сводка уровней слота после fence (не ждёт): читает тот проход, который её записал. Слот без сводки —
+    /// `NothingPending` без обращения к GPU.
+    pub(super) fn collect_front_levels(&mut self, slot: usize) -> FrontLevelsCollected<'_> {
+        let Some(route) = self.levels.take_route(slot) else {
+            return FrontLevelsCollected::NothingPending;
+        };
+        let Some(readout) = self.levels.readout_mut() else {
+            return FrontLevelsCollected::Failed(FrontLevelsReadError::ReadoutMissing);
+        };
+        let collected = match route {
+            FrontLevelsRoute::FrontPass => match self.front_pass.as_mut() {
+                Some(front) => front
+                    .collect_levels_summary(slot, readout)
+                    .map_err(FrontLevelsReadError::from),
+                None => Ok(FrontLevelsCollect::NothingPending),
+            },
+            FrontLevelsRoute::DenoisePack => self
+                .denoise
+                .collect_levels(slot, readout)
+                .map_err(FrontLevelsReadError::from),
+        };
+        match (collected, self.levels.readout_mut()) {
+            (Ok(FrontLevelsCollect::Ready(info)), Some(readout)) => {
+                FrontLevelsCollected::Ready(ReadyLevels { info, readout })
+            }
+            (Ok(_), _) => FrontLevelsCollected::NothingPending,
+            (Err(error), _) => FrontLevelsCollected::Failed(error),
+        }
     }
 
     pub(super) fn note_stream_inactive(&mut self) {

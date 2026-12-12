@@ -11,6 +11,8 @@ mod advanced;
 mod aids;
 mod change;
 mod debug;
+mod debug_grid;
+mod debug_layers;
 mod denoise;
 mod exposure;
 mod look;
@@ -30,6 +32,11 @@ pub use advanced::{AdvancedSettings, LensShadingSetting, MediaFolder, MeteringOw
 pub use aids::{Aid, FeedbackSettings, FramingAids, Haptics};
 pub use change::{ApplyMoment, RejectionReason, SettingChange, SettingItem, SettingRejected};
 pub use debug::{DebugSettings, FlightRecorderSwitch};
+pub use debug_grid::{
+    DEFAULT_SUMMARY_GRID_SIDE, MAX_SUMMARY_GRID_SIDE, MIN_SUMMARY_GRID_SIDE, SummaryGridSetting,
+    SummaryGridSettingError,
+};
+pub use debug_layers::{DebugLayer, DebugLayerSelection, DebugLayerSet, LayerSwitch};
 pub use denoise::{
     AutoDenoisePresetSetting, DenoiseLayerToggle, DenoiseModeSetting, DenoisePolicySetting, DenoiseSettings,
     DenoiseStrengthSetting, ImageAlignmentSetting,

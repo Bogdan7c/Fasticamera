@@ -1,7 +1,7 @@
 //! Конфиг страницы настроек: тексты и списки допустимых вариантов (решения 355–357).
 
 use serde::{Deserialize, Serialize};
-use settings_contract::{EncoderQuality, EncoderQualityError};
+use settings_contract::{EncoderQuality, EncoderQualityError, SummaryGridSetting, SummaryGridSettingError};
 use thiserror::Error;
 use video_contract::VideoDeviceLimits;
 
@@ -18,6 +18,16 @@ pub enum SettingsPageConfigError {
     },
     #[error("список качества {list} пуст: выбирать было бы не из чего")]
     EmptyQualityList { list: &'static str },
+    #[error("список сеток сводки summary_grid_choices пуст: выбирать было бы не из чего")]
+    EmptySummaryGridChoices,
+    #[error("сетка сводки в summary_grid_choices: {0}")]
+    SummaryGridChoice(#[source] SummaryGridSettingError),
+    #[error(
+        "список сеток сводки summary_grid_choices должен идти по возрастанию без повторов: {previous}, потом {next}"
+    )]
+    SummaryGridChoicesNotIncreasing { previous: u8, next: u8 },
+    #[error("умолчание сетки сводки {default} должно быть среди вариантов summary_grid_choices")]
+    SummaryGridDefaultNotChoosable { default: u8 },
     #[error("срок подтверждения очистки журналов должен быть больше нуля: второе касание не успеть")]
     ZeroClearJournalsConfirmWindow,
 }
@@ -49,6 +59,11 @@ pub struct SettingsPageConfig {
     /// касание, а не одно). `[estimate]` 3000: хватает, чтобы прочитать «Tap Again to Clear» и нажать; дольше —
     /// риск, что забытое первое касание превратится в случайную очистку. Подбирается на приёмке.
     pub clear_journals_confirm_ms: u32,
+    /// Стороны сетки зон сводки шейдера, из которых выбирает страница Debug (FR21: 4, 8, 16). Строго по возрастанию,
+    /// каждая в 1..=16, среди них умолчание настройки (`SummaryGridSetting::DEFAULT`). Верхний предел сверху проверяет
+    /// конфиг запуска против `JournalConfig::summary_grid_max_side`. Текущее значение из файла, которого нет в списке,
+    /// показывается отдельной строкой (как качество).
+    pub summary_grid_choices: Vec<u8>,
 }
 
 /// Видимость группы «Recorder» на главной странице.
@@ -92,6 +107,7 @@ impl Default for SettingsPageConfig {
             recorder_rows: RecorderRows::Hidden,
             video_device_limits: VideoDeviceLimits::oneplus_cph2447(),
             clear_journals_confirm_ms: DEFAULT_CLEAR_JOURNALS_CONFIRM_MS,
+            summary_grid_choices: vec![4, 8, 16],
         }
     }
 }
@@ -102,6 +118,7 @@ impl SettingsPageConfig {
         if self.clear_journals_confirm_ms == 0 {
             return Err(SettingsPageConfigError::ZeroClearJournalsConfirmWindow);
         }
+        self.validate_summary_grid_choices()?;
         for (list, values) in [
             ("heif_quality_choices", &self.heif_quality_choices),
             ("jpeg_quality_choices", &self.jpeg_quality_choices),
@@ -114,6 +131,39 @@ impl SettingsPageConfig {
             }
         }
         Ok(())
+    }
+
+    /// Список сеток: не пуст, каждая в допустимых пределах, строго по возрастанию, умолчание выбираемо.
+    fn validate_summary_grid_choices(&self) -> Result<(), SettingsPageConfigError> {
+        if self.summary_grid_choices.is_empty() {
+            return Err(SettingsPageConfigError::EmptySummaryGridChoices);
+        }
+        for side in &self.summary_grid_choices {
+            SummaryGridSetting::try_from(*side).map_err(SettingsPageConfigError::SummaryGridChoice)?;
+        }
+        for pair in self.summary_grid_choices.windows(2) {
+            if pair[0] >= pair[1] {
+                return Err(SettingsPageConfigError::SummaryGridChoicesNotIncreasing {
+                    previous: pair[0],
+                    next: pair[1],
+                });
+            }
+        }
+        let default = SummaryGridSetting::DEFAULT;
+        if !self.summary_grid_choices.contains(&default.side()) {
+            return Err(SettingsPageConfigError::SummaryGridDefaultNotChoosable {
+                default: default.side(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Проверенные варианты сетки сводки (`validate` уже отверг недопустимые).
+    pub(crate) fn summary_grids(&self) -> Vec<SummaryGridSetting> {
+        self.summary_grid_choices
+            .iter()
+            .filter_map(|side| SummaryGridSetting::try_from(*side).ok())
+            .collect()
     }
 
     /// Проверенные варианты качества HEIF.

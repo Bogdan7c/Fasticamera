@@ -19,8 +19,9 @@ use crate::layer::JournalDesired;
 use crate::outcome::{BeginOutcome, ClearOutcome, EndOutcome, JournalFailure};
 use crate::record::{JournalOwnEvent, QueuedRecord};
 use crate::recording::{RecordingJournalEnd, RecordingJournalStart};
-use crate::sink::{JournalSink, SinkShared};
-use crate::writer::{BeginRequest, Command, EndRequest, QueueSlot, WriterHandle, spawn_writer};
+use crate::sink::{JournalSink, SinkLanes, SinkShared};
+use crate::summary::{JournalSummaryGrid, SummaryGridSide};
+use crate::writer::{BeginRequest, Command, EndRequest, QueueSlot, WriterHandle, WriterQueues, spawn_writer};
 
 /// Служба журнала.
 pub struct JournalService {
@@ -69,8 +70,8 @@ impl JournalService {
         JournalSink::connected(Arc::clone(&self.shared))
     }
 
-    /// Задаёт желаемое состояние (общий тумблер и слои). Вне записи действует сразу; во время записи —
-    /// со следующей (набор слоёв фиксируется на старте записи и стоит в заголовке, E14).
+    /// Задаёт желаемое состояние (общий тумблер, слои и сетка зон сводок). Вне записи действует сразу; во время
+    /// записи — со следующей (набор слоёв и сетка фиксируются на старте записи и стоят в заголовке, E14).
     pub fn set_desired(&self, desired: JournalDesired) {
         let mut state = self.lock_state();
         if state.recording_path.is_some() {
@@ -98,6 +99,7 @@ impl JournalService {
         let request = BeginRequest {
             start,
             layers: state.applied.layers,
+            summary_grid: state.applied.summary_grid,
             started_ns: boottime_ns(),
             started_unix_ms: unix_now_ms(),
             reply,
@@ -182,31 +184,53 @@ impl JournalService {
             // Флаги включаем только при живом потоке: иначе записи копились бы в очереди без читателя.
             let writer_alive = state.writer.is_some();
             let applied = if writer_alive {
-                desired
+                self.within_config_limits(desired)
             } else {
                 JournalDesired::disabled()
             };
-            self.shared.publish_state(applied.enabled, applied.layers);
+            self.shared
+                .publish_state(applied.enabled, applied.layers, applied.summary_grid);
             state.applied = applied;
         } else {
-            // Сначала выключаем приёмники, потом останавливаем поток: он дочерпывает остаток очереди.
-            self.shared.publish_state(false, desired.layers);
+            // Сначала выключаем приёмники, потом останавливаем поток: он дочерпывает остаток очередей.
+            let applied = self.within_config_limits(desired);
+            self.shared.publish_state(false, applied.layers, applied.summary_grid);
             if let Some(writer) = state.writer.take() {
                 writer.stop();
             }
-            state.applied = desired;
+            state.applied = applied;
         }
     }
 
-    /// Создаёт очередь (при первом включении) и запускает поток записи, если его ещё нет.
+    /// Желание, приведённое к пределам конфига: сетка зон не крупнее `summary_grid_max_side`. Урезание не
+    /// молчаливое: оно попадает в лог, а действующая сетка видна в заголовке записи.
+    fn within_config_limits(&self, desired: JournalDesired) -> JournalDesired {
+        // Конфиг проверен при создании службы, поэтому сторона в пределах; запасной вариант — жёсткий предел.
+        let limit = SummaryGridSide::new(self.config.summary_grid_max_side).unwrap_or(SummaryGridSide::MAX);
+        let grid = desired.summary_grid.limited_to(limit);
+        if grid != desired.summary_grid {
+            tracing::warn!(
+                requested = ?desired.summary_grid,
+                applied = ?grid,
+                "frame-journal: summary grid is larger than summary_grid_max_side, clipped"
+            );
+        }
+        desired.with_summary_grid(grid)
+    }
+
+    /// Создаёт очередь и полосу сводок (при первом включении) и запускает поток записи, если его ещё нет.
     fn ensure_writer(&self, state: &mut ServiceState) {
         if state.writer.is_some() {
             return;
         }
-        if !self.shared.has_queue() {
-            let (sender, receiver) = mpsc::sync_channel(self.config.queue_capacity);
-            self.shared.install_queue(sender);
-            *self.queue_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(receiver);
+        if !self.shared.has_lanes() {
+            let (records_sender, records) = mpsc::sync_channel(self.config.queue_capacity);
+            let (summaries_sender, summaries) = mpsc::sync_channel(self.config.summary_queue_capacity);
+            self.shared.install_lanes(SinkLanes {
+                records: records_sender,
+                summaries: summaries_sender,
+            });
+            *self.queue_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(WriterQueues { records, summaries });
         }
         match spawn_writer(
             self.config.clone(),
@@ -229,7 +253,8 @@ impl JournalService {
 impl Drop for JournalService {
     /// Останавливает поток записи. Журнал открытой записи остаётся оборванным (без итога), как после гибели процесса.
     fn drop(&mut self) {
-        self.shared.publish_state(false, crate::layer::LayerSet::empty());
+        self.shared
+            .publish_state(false, crate::layer::LayerSet::empty(), JournalSummaryGrid::DEFAULT);
         let state = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
         if let Some(writer) = state.writer.take() {
             writer.stop();

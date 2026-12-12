@@ -5,6 +5,7 @@ use serde::Serialize;
 use crate::config::JournalConfig;
 use crate::record::ThermalLevel;
 use crate::recording::{AppInfo, DeviceInfo, RecordingMode, SettingsSnapshot, VideoInfo};
+use crate::summary::JournalSummaryGrid;
 
 /// Версия схемы файла. Менять нельзя без решения владельца плана.
 pub(crate) const SCHEMA_VERSION: u32 = 1;
@@ -19,6 +20,8 @@ pub(crate) struct Header<'a> {
     pub video: &'a VideoInfo,
     /// Имена слоёв, включённых на эту запись (E14); основа не числится.
     pub layers: Vec<&'static str>,
+    /// Сетка зон сводок шейдеров, зафиксированная на эту запись (дополнение схемы 1: версия не меняется).
+    pub summary_grid: JournalSummaryGrid,
     pub config: &'a JournalConfig,
     pub started_ns: u64,
     /// Время по настенным часам; нет, если часы показывают время до 1970 года.

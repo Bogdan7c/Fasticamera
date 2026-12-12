@@ -3,7 +3,7 @@
 //! Чистая модель без сцены и рисования: строится из снимка настроек и конфига ([`super::build_page`]), а виджет
 //! только раскладывает её на экране. Поэтому «что показывает страница» проверяется обычными тестами без GPU.
 
-use settings_contract::SettingChange;
+use settings_contract::{DebugLayer, SettingChange};
 use ui_kit::list::{RowAccessory, SwitchState};
 
 use super::slider::{SliderTarget, SliderValue};
@@ -31,6 +31,10 @@ pub enum ToggleTarget {
     VideoRecordSound,
     VideoAudioLimiter,
     FlightRecorder,
+    /// Тумблер «All Layers» журнала.
+    DebugAllLayers,
+    /// Тумблер одного слоя журнала.
+    DebugLayer(DebugLayer),
 }
 
 impl ToggleTarget {
@@ -38,13 +42,14 @@ impl ToggleTarget {
     pub fn change_for(self, state: SwitchState) -> SettingChange {
         use settings_contract::{
             AutoLowLightFpsSetting, DenoiseLayerToggle, FlightRecorderSwitch, FrontMirror, Haptics,
-            ImageAlignmentSetting, LockCameraSetting, MotionShutterCapSetting, Preserve, VideoQuickChoice,
+            ImageAlignmentSetting, LayerSwitch, LockCameraSetting, MotionShutterCapSetting, Preserve, VideoQuickChoice,
             VideoRecordSoundSetting,
         };
         use video_contract::{AudioLimiterToggle, ViewAssistMode};
 
         let on = state == SwitchState::On;
         let preserve = if on { Preserve::Keep } else { Preserve::Reset };
+        let layer_switch = if on { LayerSwitch::On } else { LayerSwitch::Off };
         let layer = if on {
             DenoiseLayerToggle::On
         } else {
@@ -107,6 +112,11 @@ impl ToggleTarget {
             } else {
                 FlightRecorderSwitch::Off
             }),
+            ToggleTarget::DebugAllLayers => SettingChange::DebugAllLayers(layer_switch),
+            ToggleTarget::DebugLayer(layer) => SettingChange::DebugLayer {
+                layer,
+                switch: layer_switch,
+            },
         }
     }
 }

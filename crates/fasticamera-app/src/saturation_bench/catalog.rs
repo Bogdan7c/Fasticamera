@@ -32,10 +32,15 @@ mod plane_cut_awb;
 
 pub use denoise_profile::{BenchHotPixels, BenchInlineAlignment, DenoiseProfileGrid, DenoiseProfileVariant};
 pub use motion_align::{MotionAlignResolution, MotionAlignVariant};
+pub use shader_summary_cost::{BenchFrontSummary, BenchSummaryPlan, BenchTailSummary};
+pub use video_chain_bench::{
+    VideoChainBenchColorMode, VideoChainBenchDenoise, VideoChainBenchGrid, VideoChainBenchToneBase,
+};
 mod scene_probe;
 mod scopes_ablation;
 mod scopes_merging;
 mod scopes_pages;
+mod shader_summary_cost;
 mod spatial_candidates;
 mod spatial_pairs;
 mod still_tuning;
@@ -47,6 +52,7 @@ mod ui_ablation;
 mod v4_tuning;
 mod video_4k60_combo;
 mod video_chain_16b;
+mod video_chain_bench;
 mod video_lut_parity;
 mod video_product_areas;
 mod video_stab_07;
@@ -264,11 +270,14 @@ pub enum WorkloadGroup {
     VideoStab07,
     /// Цена продуктовых областей обработки видео: ровно те поля, что строит поток рендера по режиму (`11a`, `P1`).
     VideoProductAreas,
+    /// Цена «сводки шейдера» видео-хвоста: обычный хвост, вариант со сводкой при выключенном заголовке, сетки 4×4 и 16×16
+    /// на видеоцепочке `16b` (flight-recorder 01a).
+    ShaderSummaryCost,
 }
 
 impl WorkloadGroup {
     /// Все группы.
-    pub const ALL: [WorkloadGroup; 40] = [
+    pub const ALL: [WorkloadGroup; 41] = [
         Self::Baseline,
         Self::UiAblation,
         Self::IspAblation,
@@ -309,6 +318,7 @@ impl WorkloadGroup {
         Self::VideoLutParity,
         Self::VideoStab07,
         Self::VideoProductAreas,
+        Self::ShaderSummaryCost,
     ];
 
     /// Имя группы в конфиге и флаге.
@@ -354,6 +364,7 @@ impl WorkloadGroup {
             Self::VideoLutParity => "video_lut_parity",
             Self::VideoStab07 => "video_stab_07",
             Self::VideoProductAreas => "video_product_areas",
+            Self::ShaderSummaryCost => "shader_summary_cost",
         }
     }
 
@@ -386,7 +397,8 @@ impl WorkloadGroup {
             | Self::VideoChain16b
             | Self::VideoLutParity
             | Self::VideoStab07
-            | Self::VideoProductAreas => true,
+            | Self::VideoProductAreas
+            | Self::ShaderSummaryCost => true,
             Self::Baseline
             | Self::UiAblation
             | Self::IspAblation
@@ -476,6 +488,14 @@ pub enum WorkloadKind {
         tone_base: VideoChainBenchToneBase,
         color_mode: VideoChainBenchColorMode,
     },
+    /// Единая видеоцепочка `16b` с выбранным режимом сводки хвоста (`shader_summary_cost`, flight-recorder 01a): те же
+    /// стадии, что у [`Self::VideoChain16b`] без запаса стабилизации и варпа, плюс режим сводки.
+    VideoChainSummary {
+        grid: VideoChainBenchGrid,
+        denoise: VideoChainBenchDenoise,
+        tail_summary: BenchTailSummary,
+        front_summary: BenchFrontSummary,
+    },
     /// Единая видеоцепочка с GPU-варпом стабилизации `WarpGrid` (`video_stab_07`).
     VideoStab07 {
         grid: VideoChainBenchGrid,
@@ -513,44 +533,6 @@ pub enum VideoChainBenchWarp {
     ProductHorizon4kLeveling,
     /// Продуктовая область `360° Horizon Lock` в 1080p/720p (крен 35°, поле — квадрат по короткой стороне) (`11a`).
     ProductHorizon360Lock,
-}
-
-/// Целевая сетка выхода видео-конвейера `16b`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VideoChainBenchGrid {
-    Uhd4k,
-    Fhd1080p,
-    Hd720p,
-}
-
-/// Конфигурация шумодава для работы `video_chain_16b`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-#[serde(tag = "denoise_state", rename_all = "snake_case")]
-pub enum VideoChainBenchDenoise {
-    Off,
-    Active {
-        spatial: FusedSpatialBenchMode,
-        align: BenchInlineAlignment,
-    },
-}
-
-/// Основа тона для работы `video_lut_parity` / `video_chain_16b`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VideoChainBenchToneBase {
-    Agx,
-    Aces,
-    Filmic,
-    Legacy,
-}
-
-/// Режим цветового хвоста внутри `VideoFastIsp`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VideoChainBenchColorMode {
-    DualLut65,
-    Exact,
 }
 
 /// Сэмплер временной истории для каталога `denoise_fused` (без зависимости от GPU).
@@ -684,7 +666,7 @@ const fn without(stage: AblatedStage) -> WorkloadKind {
 /// Все работы стенда в порядке прогона по умолчанию.
 /// Таблицы групп в порядке каталога. Строки каждой группы лежат в своём модуле (`catalog/<группа>.rs`): каталог
 /// растёт с каждым опытом, а один файл на все группы перерос предел размера модуля.
-const GROUP_TABLES: [&[CatalogEntry]; 39] = [
+const GROUP_TABLES: [&[CatalogEntry]; 40] = [
     baseline::ENTRIES,
     ui_ablation::ENTRIES,
     isp_ablation::ENTRIES,
@@ -724,6 +706,7 @@ const GROUP_TABLES: [&[CatalogEntry]; 39] = [
     video_lut_parity::ENTRIES,
     video_stab_07::ENTRIES,
     video_product_areas::ENTRIES,
+    shader_summary_cost::ENTRIES,
 ];
 
 /// Все работы каталога в порядке каталога (группа за группой).

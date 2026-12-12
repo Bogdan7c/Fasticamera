@@ -13,6 +13,22 @@ pub const FFPROBE: &str = "/usr/bin/ffprobe";
 /// Размер картинки клипа: совпадает с целью подставного кодера (`ENCODER_EXTENT` теста).
 pub const CLIP_WIDTH: u32 = 128;
 pub const CLIP_HEIGHT: u32 = 72;
+/// Размер картинки клипа и цели кодера. Умолчание стенда — `CLIP_WIDTH × CLIP_HEIGHT`; сценарию сводок шейдера нужна
+/// цепочка шире (на 128×72 у хвоста 2×9 рабочих групп и сетка 4×4 урезалась бы до 2×4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClipSize {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl ClipSize {
+    /// Размер клипа по умолчанию.
+    pub const DEFAULT: Self = Self {
+        width: CLIP_WIDTH,
+        height: CLIP_HEIGHT,
+    };
+}
+
 /// Длина GOP клипа: каждые 12 кадров идёт ключевой кадр.
 pub const CLIP_GOP_FRAMES: usize = 12;
 
@@ -48,6 +64,11 @@ impl HevcClip {
 
 /// Кодирует клип в `scratch_dir`; `Err` с текстом — `ffmpeg` отказал (тест падает, а не пропускается молча).
 pub fn generate_clip(scratch_dir: &Path) -> Result<HevcClip, String> {
+    generate_clip_sized(scratch_dir, ClipSize::DEFAULT)
+}
+
+/// То же для клипа заданного размера.
+pub fn generate_clip_sized(scratch_dir: &Path, size: ClipSize) -> Result<HevcClip, String> {
     let raw_path = scratch_dir.join("clip.h265");
     let output = Command::new(FFMPEG)
         .args([
@@ -57,7 +78,7 @@ pub fn generate_clip(scratch_dir: &Path) -> Result<HevcClip, String> {
             "-f",
             "lavfi",
             "-i",
-            &format!("testsrc=size={CLIP_WIDTH}x{CLIP_HEIGHT}:rate=60:duration=1"),
+            &format!("testsrc=size={}x{}:rate=60:duration=1", size.width, size.height),
             "-frames:v",
             &CLIP_GOP_FRAMES.to_string(),
             "-pix_fmt",

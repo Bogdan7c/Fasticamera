@@ -1,17 +1,22 @@
 //! Слои журнала (E12–E14): каждая запись принадлежит ровно одному слою, выключенный слой не создаёт записей.
 //!
 //! «Основа» — не слой из этого списка: она пишется всегда при включённом журнале (тип `BaseRecord`).
-//! В продукте слоёв пока нет (FR17): они появляются вместе со своими сессиями плана. Механизм проверяется
-//! пробным слоем `Probe`, который существует только в `#[cfg(test)]` внутри crate-а.
+//! Слои появляются вместе со своими сессиями плана (FR17): первый — «Обработка и зум» (сессия 01a).
+//! Механизм слоёв дополнительно проверяется пробным слоем `Probe`, который существует только в
+//! `#[cfg(test)]` внутри crate-а и в продукт не попадает.
 
 use std::fmt;
 
+use crate::summary::JournalSummaryGrid;
+
 /// Слой журнала.
 ///
-/// Пока вариантов нет: слой добавляется в этот перечень вместе с первой записью своей сессии
-/// (01a и далее), с именем для заголовка, индексом бита и строкой в списке настроек.
+/// Слой добавляется в этот перечень вместе с первой записью своей сессии, с именем для заголовка, индексом
+/// бита и строкой в списке настроек.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum JournalLayer {
+    /// «Обработка и зум» (сессия 01a): сводки шейдеров основной обработки кадра.
+    ProcessingZoom,
     /// Пробный слой для тестов механизма. В сборке продукта его нет.
     #[cfg(test)]
     Probe,
@@ -20,17 +25,18 @@ pub enum JournalLayer {
 impl JournalLayer {
     /// Все слои, известные этой сборке (в тестах включая пробный).
     #[cfg(not(test))]
-    pub const ALL: &'static [JournalLayer] = &[];
+    pub const ALL: &'static [JournalLayer] = &[JournalLayer::ProcessingZoom];
     /// Все слои, известные этой сборке (в тестах включая пробный).
     #[cfg(test)]
-    pub const ALL: &'static [JournalLayer] = &[JournalLayer::Probe];
+    pub const ALL: &'static [JournalLayer] = &[JournalLayer::ProcessingZoom, JournalLayer::Probe];
 
     /// Слои для раздела настроек. Всегда без пробного: механизм слоёв не показывается владельцу (FR17).
-    pub const PRODUCT: &'static [JournalLayer] = &[];
+    pub const PRODUCT: &'static [JournalLayer] = &[JournalLayer::ProcessingZoom];
 
     /// Имя слоя в заголовке журнала и в конфиге запуска.
     pub fn name(self) -> &'static str {
         match self {
+            JournalLayer::ProcessingZoom => "processing_zoom",
             #[cfg(test)]
             JournalLayer::Probe => "probe",
         }
@@ -44,8 +50,9 @@ impl JournalLayer {
     /// Номер бита слоя в [`LayerSet`].
     fn bit_index(self) -> u32 {
         match self {
+            JournalLayer::ProcessingZoom => 0,
             #[cfg(test)]
-            JournalLayer::Probe => 0,
+            JournalLayer::Probe => 1,
         }
     }
 
@@ -136,13 +143,17 @@ impl fmt::Debug for LayerSet {
 
 /// Желаемое состояние журнала: что владелец включил в настройках.
 ///
-/// Во время записи изменение не действует до её конца (E14: набор слоёв фиксируется на старте записи).
+/// Во время записи изменение не действует до её конца (E14: набор слоёв и сетка зон сводки фиксируются на
+/// старте записи).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct JournalDesired {
     /// Общий тумблер журнала.
     pub enabled: bool,
     /// Включённые слои (основа пишется при `enabled` всегда).
     pub layers: LayerSet,
+    /// Сетка зон сводок шейдеров (FR21: одна на все слои). Применяется так же, как слои: служба урезает её до
+    /// `JournalConfig::summary_grid_max_side`, а во время записи ждёт её конца.
+    pub summary_grid: JournalSummaryGrid,
 }
 
 impl JournalDesired {
@@ -151,12 +162,22 @@ impl JournalDesired {
         Self {
             enabled: false,
             layers: LayerSet::empty(),
+            summary_grid: JournalSummaryGrid::DEFAULT,
         }
     }
 
-    /// Журнал включён с заданным набором слоёв.
+    /// Журнал включён с заданным набором слоёв и сеткой зон по умолчанию (4×4).
     pub const fn enabled(layers: LayerSet) -> Self {
-        Self { enabled: true, layers }
+        Self {
+            enabled: true,
+            layers,
+            summary_grid: JournalSummaryGrid::DEFAULT,
+        }
+    }
+
+    /// То же желание, но с выбранной сеткой зон сводок.
+    pub const fn with_summary_grid(self, summary_grid: JournalSummaryGrid) -> Self {
+        Self { summary_grid, ..self }
     }
 }
 
@@ -168,21 +189,60 @@ mod tests {
     fn set_operations_round_trip() {
         let set = LayerSet::empty().with(JournalLayer::Probe);
         assert!(set.contains(JournalLayer::Probe));
+        assert!(
+            !set.contains(JournalLayer::ProcessingZoom),
+            "соседний слой не включился"
+        );
         assert_eq!(set.names(), vec!["probe"]);
         assert!(!set.without(JournalLayer::Probe).contains(JournalLayer::Probe));
         assert!(set.without(JournalLayer::Probe).is_empty());
-        assert_eq!(LayerSet::all(), set);
+        // «Все слои» в тестах — продуктовый и пробный, в порядке перечня `ALL`.
+        assert_eq!(LayerSet::all().names(), vec!["processing_zoom", "probe"]);
     }
 
     #[test]
     fn names_resolve_and_unknown_is_an_error() {
-        assert_eq!(LayerSet::from_names(["probe"]), Ok(LayerSet::all()));
+        assert_eq!(
+            LayerSet::from_names(["processing_zoom"]),
+            Ok(LayerSet::empty().with(JournalLayer::ProcessingZoom))
+        );
+        assert_eq!(LayerSet::from_names(["probe", "processing_zoom"]), Ok(LayerSet::all()));
         assert_eq!(LayerSet::from_names(["nope"]), Err(UnknownLayer("nope".to_owned())));
         assert_eq!(LayerSet::from_names([]), Ok(LayerSet::empty()));
     }
 
     #[test]
-    fn product_list_never_contains_the_probe_layer() {
-        assert!(JournalLayer::PRODUCT.is_empty());
+    fn product_list_has_the_processing_zoom_layer_and_never_the_probe() {
+        assert_eq!(JournalLayer::PRODUCT, &[JournalLayer::ProcessingZoom]);
+        assert!(!JournalLayer::PRODUCT.contains(&JournalLayer::Probe));
+        assert!(
+            JournalLayer::ALL.contains(&JournalLayer::Probe),
+            "в тестах пробный слой есть"
+        );
+    }
+
+    #[test]
+    fn layer_bits_are_distinct() {
+        let masks: Vec<u32> = JournalLayer::ALL.iter().map(|layer| layer.mask()).collect();
+        assert_eq!(masks, vec![0b01, 0b10]);
+    }
+
+    #[test]
+    fn desired_defaults_to_the_default_grid_and_the_builder_replaces_it() {
+        use crate::summary::SummaryGridSide;
+        assert_eq!(
+            JournalDesired::enabled(LayerSet::empty()).summary_grid,
+            JournalSummaryGrid::DEFAULT
+        );
+        assert_eq!(JournalDesired::disabled().summary_grid, JournalSummaryGrid::DEFAULT);
+        let eight = JournalSummaryGrid::square(SummaryGridSide::new(8).unwrap());
+        let desired = JournalDesired::enabled(LayerSet::all()).with_summary_grid(eight);
+        assert!(desired.enabled);
+        assert_eq!(
+            desired.layers,
+            LayerSet::all(),
+            "построитель сетки не трогает остальное"
+        );
+        assert_eq!(desired.summary_grid, eight);
     }
 }

@@ -259,6 +259,51 @@ class VideoBudgetScriptTests(unittest.TestCase):
                 self.adb_log.write_text("", encoding="utf-8")
                 self.assert_refused_before_the_phone(self.run_script("--flight-recorder", value, "video-budget"))
 
+    def test_flight_recorder_layers_reach_the_phone_as_given(self) -> None:
+        for value in ("all", "none", "processing_zoom", "processing_zoom,other_layer"):
+            with self.subTest(value):
+                self.adb_log.write_text("", encoding="utf-8")
+
+                self.run_script("--flight-recorder", "on", "--flight-recorder-layers", value, "video-budget")
+
+                start = self.start_call()
+                self.assertIn(f"-e flight_recorder_layers {value}", start)
+                self.assertIn("-e flight_recorder on", start, "слои сами журнал не включают")
+
+    def test_flight_recorder_grid_reaches_the_phone_as_given(self) -> None:
+        for side in ("4", "8", "16"):
+            with self.subTest(side):
+                self.adb_log.write_text("", encoding="utf-8")
+
+                self.run_script("--flight-recorder-grid", side, "video-budget")
+
+                self.assertIn(f"-e flight_recorder_grid {side}", self.start_call())
+
+    def test_without_layer_and_grid_flags_the_settings_decide(self) -> None:
+        self.adb_log.write_text("", encoding="utf-8")
+
+        self.run_script("--flight-recorder", "on", "video-budget")
+
+        start = self.start_call()
+        self.assertNotIn("flight_recorder_layers", start)
+        self.assertNotIn("flight_recorder_grid", start)
+
+    def test_bad_flight_recorder_layers_and_grid_are_refused_before_the_phone(self) -> None:
+        cases = {
+            "пустые слои": ("--flight-recorder-layers", ""),
+            "слова нет в словаре": ("--flight-recorder-layers", "everything!"),
+            "заглавные буквы": ("--flight-recorder-layers", "ALL"),
+            "пустое имя в списке": ("--flight-recorder-layers", "processing_zoom,"),
+            "сетка не число": ("--flight-recorder-grid", "big"),
+            "сетка вне выбора": ("--flight-recorder-grid", "5"),
+            "сетка 32": ("--flight-recorder-grid", "32"),
+            "пустая сетка": ("--flight-recorder-grid", ""),
+        }
+        for name, (flag, value) in cases.items():
+            with self.subTest(name):
+                self.adb_log.write_text("", encoding="utf-8")
+                self.assert_refused_before_the_phone(self.run_script(flag, value, "video-budget"))
+
     def test_bad_encoder_switch_values_are_refused_before_the_phone(self) -> None:
         cases = {
             "B-кадров больше предела": ("--encoder-max-b-frames", "5", "video-budget"),

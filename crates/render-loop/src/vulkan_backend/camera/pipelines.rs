@@ -55,6 +55,7 @@ mod display_roll;
 #[cfg(test)]
 mod display_roll_tests;
 mod frame_target;
+pub(in crate::vulkan_backend::camera) mod front_levels;
 mod held;
 mod mosaic_path;
 pub(in crate::vulkan_backend::camera) mod motion_bridge;

@@ -4,10 +4,11 @@ use std::path::{Path, PathBuf};
 
 use frame_journal::{
     AppInfo, BeginOutcome, DeviceInfo, EndOutcome, JournalConfig, JournalDesired, JournalDirectory, JournalService,
-    JournalSink, LayerSet, RecordingJournalEnd, RecordingJournalStart, RecordingMode, SettingsSnapshot, VideoInfo,
+    JournalSink, JournalSummaryGrid, LayerSet, RecordingJournalEnd, RecordingJournalStart, RecordingMode,
+    SettingsSnapshot, SummaryGridSide, VideoInfo,
 };
 
-use super::hevc::{CLIP_HEIGHT, CLIP_WIDTH};
+use super::hevc::ClipSize;
 
 /// Как часто поток записи журнала забирает очередь и сбрасывает файл: стенд сокращает умолчания, чтобы тест не ждал.
 const STAND_DRAIN_INTERVAL_MS: u64 = 5;
@@ -39,6 +40,11 @@ pub struct StandJournal {
 impl StandJournal {
     /// Создаёт службу над `directory` (каталог создаёт `JournalService`, как на телефоне).
     pub fn new(directory: &Path, mode: JournalMode) -> Self {
+        Self::with_layers(directory, mode, LayerSet::empty(), SummaryGridSide::DEFAULT)
+    }
+
+    /// То же с включёнными слоями и стороной сетки зон сводок (фиксируются на старте записи, как в продукте).
+    pub fn with_layers(directory: &Path, mode: JournalMode, layers: LayerSet, grid_side: SummaryGridSide) -> Self {
         let config = JournalConfig {
             drain_interval_ms: STAND_DRAIN_INTERVAL_MS,
             flush_interval_ms: STAND_FLUSH_INTERVAL_MS,
@@ -47,7 +53,9 @@ impl StandJournal {
         let service =
             JournalService::new(config, JournalDirectory::new(directory)).expect("конфиг журнала стенда верен");
         service.set_desired(match mode {
-            JournalMode::Enabled => JournalDesired::enabled(LayerSet::empty()),
+            JournalMode::Enabled => {
+                JournalDesired::enabled(layers).with_summary_grid(JournalSummaryGrid::square(grid_side))
+            }
             JournalMode::SwitchedOff => JournalDesired::disabled(),
         });
         Self {
@@ -68,7 +76,7 @@ impl StandJournal {
     }
 
     /// Начинает запись журнала видео `.mov` до первого кадра. Выключенный журнал обязан ответить `Off`.
-    pub fn begin_mov_recording(&self, video_file_name: &str, fps: f32) {
+    pub fn begin_mov_recording(&self, video_file_name: &str, fps: f32, size: ClipSize) {
         let start = RecordingJournalStart {
             app: AppInfo {
                 version: "e2e".to_owned(),
@@ -82,8 +90,8 @@ impl StandJournal {
                 file_name: video_file_name.to_owned(),
                 container: "mov".to_owned(),
                 muxer_backend: "rust_mov".to_owned(),
-                width: CLIP_WIDTH,
-                height: CLIP_HEIGHT,
+                width: size.width,
+                height: size.height,
                 fps,
                 codec: "hevc".to_owned(),
                 dynamic_range: "sdr".to_owned(),

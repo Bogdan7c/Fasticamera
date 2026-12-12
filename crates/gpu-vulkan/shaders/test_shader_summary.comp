@@ -1,0 +1,37 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// ТЕСТОВЫЙ шейдер механизма «сводка шейдера» (`shader_summary.glsl`): каждая нить внутри выхода вносит известные
+// вклады, по которым ПК-тест строит точный эталон. В продукте не используется.
+//
+// Группа 8×4 = 32 нити ≥ 5 полей (требование заголовка). Размер литералом: шейдер идёт только на ПК, а вопрос Adreno
+// про `local_size_x_id` касается продуктовых шейдеров.
+
+layout(local_size_x = 8, local_size_y = 4) in;
+
+#define SHADER_SUMMARY_BINDING 0
+#define SHADER_SUMMARY_FIELDS 5
+#include "shader_summary.glsl"
+
+layout(push_constant) uniform TestParameters {
+    // Размер выхода в единицах (нити вне него не вносят вклад, но обязаны дойти до end()).
+    uvec2 output_extent;
+} parameters;
+
+void main() {
+    uvec2 unit = gl_GlobalInvocationID.xy;
+    bool in_range = unit.x < parameters.output_extent.x && unit.y < parameters.output_extent.y;
+    shader_summary_group_begin();
+    if (in_range) {
+        // Поле 0: счёт единиц (площадь зоны).
+        shader_summary_add(0u, 1u);
+        // Поле 1: зависит от x — ловит перепутанные зоны по горизонтали.
+        shader_summary_add(1u, unit.x + 1u);
+        // Поле 2: зависит от обеих координат — ловит перепутанные зоны по вертикали.
+        shader_summary_add(2u, (unit.y * 3u + unit.x) % 7u);
+        // Поле 3: редкий ненулевой вклад (путь «значение 0 пропускается»).
+        shader_summary_add(3u, ((unit.x ^ unit.y) & 7u) == 0u ? 5u : 0u);
+        // Поле 4: вклад всегда 0 — накопитель обязан остаться нулём.
+        shader_summary_add(4u, 0u);
+    }
+    shader_summary_group_end();
+}

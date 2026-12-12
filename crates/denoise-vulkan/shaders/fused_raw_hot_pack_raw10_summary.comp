@@ -1,0 +1,10 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// ВАРИАНТ СО СВОДКОЙ (flight-recorder 01a, стадия `front_levels`): тот же результат, что у `fused_raw_hot_pack_raw10.comp`, плюс буфер
+// сводки в привязке 8 (следующей за всеми привязками варианта). Включается выбором варианта; обычный вариант
+// не меняется. Пять полей — `front_levels_summary.glsl`.
+// Слитый Проход 1: RAW10 без AWB.
+#define SHADER_SUMMARY_BINDING 8
+#define SHADER_SUMMARY_FIELDS 5
+#include "fused_raw_hot_pack_main.glsl"
+#include "viewfinder_front_source_raw10.glsl"

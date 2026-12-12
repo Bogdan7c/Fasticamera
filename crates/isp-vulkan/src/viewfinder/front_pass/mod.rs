@@ -14,7 +14,10 @@
 //! (`collect`), без ожиданий GPU.
 
 pub mod awb_layout;
+mod levels_summary;
 mod output_storage;
+pub mod summary;
+pub mod summary_pipelines;
 mod uniforms;
 
 use ash::vk;
@@ -30,8 +33,11 @@ use isp_model::params::{CURRENT_ISP_PARAMS_VERSION, IspParams};
 use isp_model::statistics::{AwbStatistics, AwbStatisticsSettings};
 
 pub use self::awb_layout::FrontPassAwbShape;
+use self::levels_summary::FrontPassLevelsSummary;
 pub use self::output_storage::FrontPassOutputStorage;
 use self::output_storage::{AllocatedFrontOutput, FrontPassPipelines};
+use self::summary::FrontSummary;
+use self::summary_pipelines::FrontLevelsPassVariant;
 use self::uniforms::pack_front_uniforms;
 pub use self::uniforms::{
     CheckedFrontGeometry, FRONT_PASS_UNIFORM_BYTES, FrontPreviewPacking, pack_front_uniforms_raw,
@@ -182,6 +188,8 @@ pub struct ViewfinderFrontPass {
     lens_shading_maps: Vec<LensShadingMapBuffer>,
     plane_meaning: PlaneMeaningSlots,
     awb_buffers: AwbTileBuffers,
+    /// Близнецы со сводкой уровней и её буферы; `None`, пока слой сводки не взведён (`ensure_levels_summary`).
+    levels_summary: Option<FrontPassLevelsSummary>,
     timestamps: GpuTimestamps,
     slots: Vec<FrontSlotState>,
     next_serial: RecordSerial,
@@ -211,6 +219,7 @@ impl ViewfinderFrontPass {
             lens_shading_maps,
             plane_meaning: PlaneMeaningSlots::new(context, slots).map_err(map_quality_error)?,
             awb_buffers: AwbTileBuffers::new(context, slots, config.awb_statistics.grid)?,
+            levels_summary: None,
             timestamps: GpuTimestamps::new(context, slots, &TIMESTAMP_POINTS)?,
             slots: vec![FrontSlotState::default(); slots],
             next_serial: RecordSerial(0),
@@ -252,6 +261,7 @@ impl ViewfinderFrontPass {
         if let Some(slot) = self.slots.get_mut(frame_slot) {
             slot.awb_pending = false;
         }
+        self.discard_levels_summary_pending(frame_slot);
         if let Some(active) = self.active_output.as_mut() {
             active.reset_after_not_submitted();
         }
@@ -265,7 +275,7 @@ impl ViewfinderFrontPass {
         input: &ViewfinderFrontFrame<'_>,
         mosaic_stage: MosaicStageSlot<'_>,
     ) -> Result<CleanedMosaic<'_>, ViewfinderError> {
-        self.record_inner(command_buffer, input, mosaic_stage, None)
+        self.record_inner(command_buffer, input, mosaic_stage, None, FrontSummary::Off)
     }
 
     /// Записывает передний проход в сетке превью [`PreviewGridPlan`] (`AreaBox` под экран или `Native1x1` при зуме)
@@ -276,12 +286,7 @@ impl ViewfinderFrontPass {
         input: &ViewfinderFrontFrame<'_>,
         preview_grid: &PreviewGridPlan,
     ) -> Result<CleanedMosaic<'_>, ViewfinderError> {
-        if self.config.output_storage != FrontPassOutputStorage::CellImageDn {
-            return Err(ViewfinderError::InvalidConfig {
-                what: "сетка превью PreviewGridPlan требует FrontPassOutputStorage::CellImageDn".to_owned(),
-            });
-        }
-        self.record_inner(command_buffer, input, MosaicStageSlot::Empty, Some(preview_grid))
+        self.record_preview_grid_with_summary(command_buffer, input, preview_grid, FrontSummary::Off)
     }
 
     fn record_inner(
@@ -290,6 +295,7 @@ impl ViewfinderFrontPass {
         input: &ViewfinderFrontFrame<'_>,
         mut mosaic_stage: MosaicStageSlot<'_>,
         preview_grid: Option<&PreviewGridPlan>,
+        summary: FrontSummary,
     ) -> Result<CleanedMosaic<'_>, ViewfinderError> {
         // --- Фаза 1: чистые проверки без изменения состояния слота и буферов ---
         let slot = self.check_slot(input.frame_slot)?;
@@ -393,8 +399,9 @@ impl ViewfinderFrontPass {
 
         let awb_layout = self.awb_layout_for(input.awb_mode, &effective_geometry, preview_grid, preview_packing);
         let groups = WorkgroupCount::covering(dispatch_cells.0, dispatch_cells.1, self.local_size);
-        self.pipelines
-            .select(input.source, input.awb_mode, awb_layout, sampling)?
+        let summary_plan = self.plan_levels_summary(summary, dispatch_cells, sampling)?;
+        let variant = FrontLevelsPassVariant::new(input.source, input.awb_mode, awb_layout, sampling);
+        self.pass_pipeline(&summary_plan, variant)?
             .check_dispatch_shape(0, groups)?;
 
         // Ленивое выделение / пересоздание выхода (ёмкость меняется только при смене потока или соотношения сторон).
@@ -504,9 +511,8 @@ impl ViewfinderFrontPass {
                 resource: awb_buffer_binding,
             });
         }
-        self.pipelines
-            .select_mut(input.source, input.awb_mode, awb_layout, sampling)?
-            .bind(slot, &writes)?;
+        self.push_levels_summary_binding(&summary_plan, variant, slot, &mut writes)?;
+        self.pass_pipeline_mut(&summary_plan, variant)?.bind(slot, &writes)?;
 
         // --- Фаза 3: запись команд GPU ---
         self.timestamps.record_reset(command_buffer, slot)?;
@@ -519,9 +525,7 @@ impl ViewfinderFrontPass {
         }
         self.timestamps
             .record_point(command_buffer, slot, POINT_START, TimestampStage::AllCommandsDone)?;
-        self.pipelines
-            .select(input.source, input.awb_mode, awb_layout, sampling)?
-            .record_dispatch(command_buffer, slot, &[], groups)?;
+        self.record_pass_dispatch(command_buffer, slot, &summary_plan, variant, groups)?;
         record_compute_pass_dependency(&self.context, command_buffer);
 
         if let (MosaicStageSlot::Stage(stage), Some(meaning)) = (&mut mosaic_stage, &meaning) {
@@ -584,6 +588,7 @@ impl ViewfinderFrontPass {
             self.retired_outputs.release_completed(completed);
         }
         self.pipelines.release_slot_after_fence(slot)?;
+        self.release_levels_summary_slot_after_fence(slot)?;
         let front_gpu_time = self.timestamps.try_collect(slot)?;
         let awb_statistics = if state.awb_pending {
             self.slots[slot].awb_pending = false;

@@ -61,3 +61,37 @@ fn a_bad_value_rejects_the_whole_config_and_names_the_field() {
     assert!(matches!(error, ConfigError::Malformed(_)), "{error}");
     assert!(error.to_string().contains("directry"), "{error}");
 }
+
+#[test]
+fn the_launch_extras_for_layers_and_grid_reach_the_launch_state() {
+    // Форма, которую строит `NativeConfig.toJson()` при `-e flight_recorder_layers ...` и `-e flight_recorder_grid ...`.
+    let config = RuntimeConfig::from_json(&with_section(
+        r#"{"directory":"/d","launch_override":"on","layers":"all","summary_grid_side":16}"#,
+    ))
+    .expect("конфиг");
+    let desired = config
+        .flight_recorder()
+        .desired_for(settings_contract::DebugSettings::default());
+
+    assert!(desired.enabled);
+    assert_eq!(desired.layers, frame_journal::LayerSet::all());
+    assert_eq!(desired.summary_grid.columns().get(), 16);
+}
+
+#[test]
+fn a_page_grid_choice_above_the_journal_limit_rejects_the_whole_config() {
+    // Страница предлагает 16×16 (умолчание), а предел журнала урезан до 8: владелец выбрал бы то, чего не будет.
+    let error = RuntimeConfig::from_json(&with_section(r#"{"directory":"/d","summary_grid_max_side":8}"#))
+        .expect_err("выбор страницы шире предела журнала");
+    assert!(matches!(error, ConfigError::FlightRecorder(_)), "{error}");
+    let message = error.to_string();
+    assert!(message.contains("summary_grid_choices"), "{message}");
+    assert!(message.contains("summary_grid_max_side"), "{message}");
+
+    // Страница без 16×16 с тем же пределом журнала — конфиг принят.
+    let json = format!(
+        r#"{{"build_type":"release","log_filter":"info","camera_screen":{{"screen":{{"settings_page":{{"summary_grid_choices":[4,8]}}}}}},"flight_recorder":{}}}"#,
+        r#"{"directory":"/d","summary_grid_max_side":8}"#
+    );
+    RuntimeConfig::from_json(&json).expect("выбор 4 и 8 влезает в предел 8");
+}

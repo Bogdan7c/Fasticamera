@@ -10,6 +10,7 @@ mod placement;
 mod tail_output;
 mod tail_pass;
 mod tail_passes;
+mod tail_summary;
 pub mod warp;
 
 use ash::vk;
@@ -32,7 +33,13 @@ pub use self::config::{
 };
 pub use self::output_image::VideoOutputImage;
 pub use self::placement::{DirectEncoderWrite, EncoderPlacement, FullPictureRequest, PlacementTurn};
+use self::tail_output::{TailExtraBindings, TailPassFlavor};
 use self::tail_passes::{TailOutputChoice, VideoTailPasses};
+pub use self::tail_summary::{
+    TailSummary, TailSummaryCollect, TailSummaryInfo, TailSummaryUnit, TailSummaryVariant,
+    VIDEO_TAIL_SUMMARY_FIELD_NAMES,
+};
+use self::tail_summary::{TailSummaryFrame, TailSummaryStage};
 use self::warp::WarpGridBuffer;
 pub use self::warp::{MAX_WARP_GRID_NODES, VideoWarpGrid, VideoWarpInput};
 use crate::frame_style::{FrameStyleBuffers, check_style_fits};
@@ -58,6 +65,8 @@ pub struct VideoFastIsp {
     config: VideoFastIspConfig,
     lut_cache: Option<ColorLutCache>,
     tail_pass: VideoTailPasses,
+    /// Двойники хвоста со сводкой и буферы сводки: `None`, пока их не запросили (`ensure_tail_summary`).
+    tail_summary: Option<TailSummaryStage>,
     output_image: VideoOutputImage,
     /// Вдвое меньшее превью для экрана: есть только при [`VideoEncoderWriteSupport::DirectWithHalfPreview`].
     half_preview: Option<VideoOutputImage>,
@@ -102,7 +111,13 @@ impl VideoFastIsp {
             )?),
             VideoTailColorMode::Exact => None,
         };
-        let tail_pass = VideoTailPasses::new(context, slots, config.color_mode, config.encoder_write)?;
+        let tail_pass = VideoTailPasses::new(
+            context,
+            slots,
+            config.color_mode,
+            config.encoder_write,
+            TailPassFlavor::Plain,
+        )?;
         let output_image = VideoOutputImage::new(context, config.target_extent, config.format_policy)?;
         let half_preview = match config.encoder_write.direct_preview() {
             Some(VideoPreviewScale::Half) => Some(VideoOutputImage::new(
@@ -135,6 +150,7 @@ impl VideoFastIsp {
             config: *config,
             lut_cache,
             tail_pass,
+            tail_summary: None,
             output_image,
             half_preview,
             slot_wrote_half_preview: vec![false; slots],
@@ -254,6 +270,9 @@ impl VideoFastIsp {
             cache.release_slot_after_fence(frame_slot)?;
         }
         self.tail_pass.release_slot_after_fence(frame_slot)?;
+        if let Some(summary) = &self.tail_summary {
+            summary.release_slot_after_fence(frame_slot)?;
+        }
         if !self.recorded_slots[frame_slot] {
             return Ok(VideoTimingCollect::NotRecorded);
         }
@@ -292,6 +311,12 @@ impl VideoFastIsp {
     pub fn note_frame_not_submitted(&mut self, frame_slot: usize) {
         if let Some(slot_recorded) = self.recorded_slots.get_mut(frame_slot) {
             *slot_recorded = false;
+        }
+        // Ожидающая сводка не отправленного кадра не должна достаться следующему кадру слота.
+        if let Some(summary) = self.tail_summary.as_mut()
+            && let Err(error) = summary.discard_pending(frame_slot)
+        {
+            tracing::warn!(frame_slot, %error, "не удалось снять ожидающую сводку хвоста не отправленного кадра");
         }
         // Сбрасывается раскладка только той картинки, которую писал этот шаг: вторая хранит прошлый кадр нетронутым.
         let wrote_half = self.slot_wrote_half_preview.get(frame_slot).copied().unwrap_or(false);
@@ -356,6 +381,7 @@ impl VideoFastIsp {
             window,
             warp,
             VideoEncoderOutput::NotRequested,
+            TailSummary::Off,
         )
     }
 
@@ -365,6 +391,10 @@ impl VideoFastIsp {
     /// пишется собственная полноразмерная картинка (её читают экран, фото, дубль кадра и заполнители), при
     /// [`VideoEncoderWriteSupport::DirectWithHalfPreview`] — только вдвое меньшее превью (`VideoRecordReport::written`
     /// сообщает, какая именно); без картинки кодера (`NotRequested`) всегда пишется собственная.
+    ///
+    /// `tail_summary` — сводка хвоста этого кадра ([`TailSummary`]): `Off` — ровно прежний путь и прежние пайплайны;
+    /// остальное требует заранее построенных двойников ([`Self::ensure_tail_summary`]). Результат собирает
+    /// [`Self::collect_tail_summary`] после fence слота.
     #[expect(
         clippy::too_many_arguments,
         reason = "полная запись видео-ISP кадра с опциональным варпом и выходом в картинку кодера"
@@ -379,6 +409,7 @@ impl VideoFastIsp {
         window: VideoRecordWindow,
         warp: VideoWarpInput<'_>,
         encoder_output: VideoEncoderOutput,
+        tail_summary: TailSummary,
     ) -> Result<VideoRecordReport, QualityError> {
         if frame_slot >= self.config.frame_slots {
             return Err(QualityError::InvalidConfig {
@@ -435,6 +466,19 @@ impl VideoFastIsp {
             VideoWarpInput::Grid(_) => WarpWindowMode::Warped,
         };
         window.validate(self.config.target_extent, cleaned_cell, warp_mode)?;
+        // Что кадр делает со сводкой, решается и проверяется ДО любой записи команд и записи в буферы.
+        let summary_frame = tail_summary::plan_frame(
+            self.tail_summary.as_ref(),
+            tail_summary,
+            self.config.color_mode,
+            params,
+            warp_mode,
+            self.config.target_extent,
+        )?;
+        if let (TailSummaryFrame::Plain, Some(stage)) = (&summary_frame, self.tail_summary.as_mut()) {
+            // Кадр без сводки: несобранная сводка прошлого кадра слота не должна дожить до следующей сборки.
+            stage.discard_pending(frame_slot)?;
+        }
 
         let cleaned_cells = CleanedCellImage::cell_extent(cleaned_cell.mosaic_extent());
         let output_origin = OutputWindowOrigin {
@@ -524,7 +568,15 @@ impl VideoFastIsp {
             (Some(preview), true) => preview.storage_image().storage_binding(),
             _ => self.output_image.storage_image().storage_binding(),
         };
-        let push = self.tail_pass.prepare_and_check(
+        let summary_binding = match (&summary_frame, self.tail_summary.as_ref()) {
+            (TailSummaryFrame::Twin { .. }, Some(stage)) => Some(stage.summary_binding(frame_slot)?),
+            _ => None,
+        };
+        let tail_passes = match (&summary_frame, self.tail_summary.as_mut()) {
+            (TailSummaryFrame::Twin { .. }, Some(stage)) => stage.passes_mut(),
+            _ => &mut self.tail_pass,
+        };
+        let push = tail_passes.prepare_and_check(
             frame_slot,
             params,
             cleaned_cell,
@@ -538,7 +590,10 @@ impl VideoFastIsp {
             window.cell_crop_offset,
             warp_binding,
             tail_output,
-            encoder_write.map(|write| write.storage_bindings()),
+            TailExtraBindings {
+                encoder: encoder_write.map(|write| write.storage_bindings()),
+                summary: summary_binding,
+            },
         )?;
 
         self.timestamps.record_reset(command_buffer, frame_slot)?;
@@ -566,8 +621,20 @@ impl VideoFastIsp {
         for image in encoder_write.iter().flat_map(|write| write.images()) {
             image.record_prepare_for_compute_write(&self.context, command_buffer);
         }
-        self.tail_pass
-            .record(command_buffer, frame_slot, params, &push, warp_mode, tail_output)?;
+        match (&summary_frame, self.tail_summary.as_mut()) {
+            (TailSummaryFrame::Twin { activation, variant }, Some(stage)) => stage.record_tail(
+                command_buffer,
+                frame_slot,
+                (*activation, *variant),
+                params,
+                &push,
+                warp_mode,
+                tail_output,
+            )?,
+            _ => self
+                .tail_pass
+                .record(command_buffer, frame_slot, params, &push, warp_mode, tail_output)?,
+        }
         shown_image
             .storage_image()
             .record_compute_write_to_sampled_read(command_buffer, ConsumerStage::Fragment);

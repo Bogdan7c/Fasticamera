@@ -1,0 +1,15 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_samplerless_texture_functions : require
+// ВАРИАНТ СО СВОДКОЙ (flight-recorder 01a, стадия `front_levels`): тот же результат, что у `viewfinder_front_cell_raw16_awb.comp`, плюс буфер
+// сводки в привязке 5 (следующей за всеми привязками варианта). Включается выбором варианта; обычный вариант
+// не меняется. Пять полей — `front_levels_summary.glsl`.
+// Продуктовый передний проход видоискателя (RAW16 + AWB → ячейковое RGBA16F 0..1024).
+
+#define VIEWFINDER_FRONT_AWB
+#define VIEWFINDER_FRONT_OUTPUT_CELL_IMAGE
+
+#define SHADER_SUMMARY_BINDING 5
+#define SHADER_SUMMARY_FIELDS 5
+#include "viewfinder_front_awb_main.glsl"
+#include "viewfinder_front_source_raw16.glsl"

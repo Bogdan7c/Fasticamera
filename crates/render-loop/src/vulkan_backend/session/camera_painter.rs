@@ -340,6 +340,24 @@ impl super::AttachedDisplay {
             _ => Ok(None),
         }
     }
+
+    /// Построены ли у видеоцепочки двойники шейдеров со сводкой (тестовый шов: слой журнала выключен — их нет).
+    /// `false` и при отсутствии цепочки.
+    #[cfg(feature = "test-support")]
+    pub(in crate::vulkan_backend) fn video_chain_has_tail_summary(&self) -> bool {
+        match self.chain.as_ref().map(|chain| &chain.painter) {
+            Some(super::Painter::Camera { pipelines, .. }) => pipelines.video_chain_has_tail_summary(),
+            _ => false,
+        }
+    }
+
+    /// Тестовый шов: снимает живой шумодав видоискателя посреди взвода (следующий кадр создаст новый).
+    #[cfg(feature = "test-support")]
+    pub(in crate::vulkan_backend) fn retire_viewfinder_denoiser_for_tests(&mut self) {
+        if let Some(super::Painter::Camera { pipelines, .. }) = self.chain.as_mut().map(|chain| &mut chain.painter) {
+            pipelines.retire_viewfinder_denoiser_for_tests();
+        }
+    }
 }
 
 #[cfg(feature = "test-support")]
@@ -415,6 +433,21 @@ impl crate::vulkan_backend::VulkanDisplayBackend {
                 operation: "leave_next_video_frame_out_of_plan_book".to_owned(),
                 reason: "нет присоединённой сессии камеры".to_owned(),
             }),
+        }
+    }
+
+    /// Построены ли у видеоцепочки двойники шейдеров со сводкой журнала (тестовый шов; нет surface — `false`).
+    pub fn video_chain_has_tail_summary(&self) -> bool {
+        self.attached
+            .as_ref()
+            .is_some_and(|display| display.video_chain_has_tail_summary())
+    }
+
+    /// Снимает живой шумодав видоискателя посреди взвода, как смена размера кадра или снятие видеопамяти политикой
+    /// (тестовый шов; следующий кадр создаст новый шумодав). Нет surface — ничего.
+    pub fn retire_viewfinder_denoiser_for_tests(&mut self) {
+        if let Some(display) = self.attached.as_mut() {
+            display.retire_viewfinder_denoiser_for_tests();
         }
     }
 

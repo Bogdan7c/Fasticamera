@@ -65,6 +65,16 @@ import org.json.JSONObject
  * не разбирает, а передаёт как есть; неизвестное значение Rust отвергает при initialize. Нет параметра — решает
  * тумблер в настройках.
  *
+ * `flightRecorderLayers` — слои журнала на один запуск (intent-параметр `flight_recorder_layers`, поле
+ * `flight_recorder.layers`): `all`, `none` или имена слоёв через запятую (`processing_zoom,...`). Слово уходит строкой,
+ * список имён — массивом (см. [flightRecorderLayersJson]); пустая строка тоже уходит строкой, и Rust её отвергает, а не
+ * принимает за «ни одного слоя». Сильнее набора слоёв из настроек; нет параметра — решают настройки.
+ *
+ * `flightRecorderGrid` — сторона сетки зон сводки шейдера на один запуск (intent-параметр `flight_recorder_grid`, поле
+ * `flight_recorder.summary_grid_side`): число, как `4`, `8` или `16`. Не число — параметр не передаётся (так же, как
+ * у других числовых параметров запуска; скрипт `device-smoke.sh` проверяет значение до телефона). Допустимость числа
+ * проверяет Rust. Сильнее сетки из настроек.
+ *
  * `reduceMotion` — «Меньше движения» из системы (решение 346): `true`, когда Android выключил анимации
  * (`Settings.Global.ANIMATOR_DURATION_SCALE` = 0). Тогда в JSON уходит `camera_screen.motion = "reduced"`; иначе поле не
  * передаётся, и Rust берёт обычное движение. Своего пункта в настройках у этого нет.
@@ -159,6 +169,8 @@ data class NativeConfig(
     val settingsMemory: String? = null,
     val flightRecorderDirectory: String? = null,
     val flightRecorder: String? = null,
+    val flightRecorderLayers: String? = null,
+    val flightRecorderGrid: Int? = null,
     val reduceMotion: Boolean = false,
     val toneContrast: String? = null,
     val toneDisplayMiddleGray: String? = null,
@@ -315,10 +327,24 @@ data class NativeConfig(
         val flightRecorderSection = JSONObject()
         flightRecorderDirectory?.let { directory -> flightRecorderSection.put("directory", directory) }
         flightRecorder?.let { mode -> flightRecorderSection.put("launch_override", mode.trim()) }
+        flightRecorderLayers?.let { layers -> flightRecorderSection.put("layers", flightRecorderLayersJson(layers)) }
+        flightRecorderGrid?.let { side -> flightRecorderSection.put("summary_grid_side", side) }
         if (flightRecorderSection.length() > 0) {
             json.put("flight_recorder", flightRecorderSection)
         }
         return json.toString()
+    }
+
+    /**
+     * Значение `flight_recorder.layers`: слова `all` и `none` и пустая строка идут строкой (Rust пустую отвергнет),
+     * всё остальное — список имён слоёв через запятую, массивом. Имена не проверяются: неизвестное отвергает Rust.
+     */
+    private fun flightRecorderLayersJson(layers: String): Any {
+        val trimmed = layers.trim()
+        if (trimmed.isEmpty() || trimmed == "all" || trimmed == "none") {
+            return trimmed
+        }
+        return JSONArray(trimmed.split(',').map { name -> name.trim() })
     }
 
     /**
@@ -414,6 +440,12 @@ data class NativeConfig(
         /** Intent-параметр с переопределением тумблера журнала «чёрный ящик» на один запуск: `on` или `off` (проверяет Rust). */
         const val EXTRA_FLIGHT_RECORDER = "flight_recorder"
 
+        /** Intent-параметр со слоями журнала на один запуск: `all`, `none` или имена через запятую (проверяет Rust). */
+        const val EXTRA_FLIGHT_RECORDER_LAYERS = "flight_recorder_layers"
+
+        /** Intent-параметр со стороной сетки зон сводки шейдера на один запуск (число, допустимость проверяет Rust). */
+        const val EXTRA_FLIGHT_RECORDER_GRID = "flight_recorder_grid"
+
         /** Подкаталог внешней папки приложения для журналов «чёрного ящика». */
         private const val FLIGHT_RECORDER_DIRECTORY_NAME = "flight-recorder"
 
@@ -499,6 +531,10 @@ data class NativeConfig(
             flightRecorderDirectory = externalFilesDirectory?.let { File(it, FLIGHT_RECORDER_DIRECTORY_NAME).absolutePath },
             // Нет параметра — null, поле в JSON не попадает, решает тумблер настроек.
             flightRecorder = intent.getStringExtra(EXTRA_FLIGHT_RECORDER),
+            // Нет параметра — null, поле в JSON не попадает, слои решают настройки.
+            flightRecorderLayers = intent.getStringExtra(EXTRA_FLIGHT_RECORDER_LAYERS),
+            // Нет параметра или не число — null, сетку решает настройка.
+            flightRecorderGrid = intent.getStringExtra(EXTRA_FLIGHT_RECORDER_GRID)?.toIntOrNull(),
             reduceMotion = systemReducesMotion(contentResolver),
             // Нет параметра — null, секция тона в JSON не попадает, Rust берёт умолчание.
             toneContrast = intent.getStringExtra(EXTRA_TONE_CONTRAST),

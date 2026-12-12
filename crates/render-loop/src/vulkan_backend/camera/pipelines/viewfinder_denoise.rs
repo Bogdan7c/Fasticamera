@@ -41,6 +41,7 @@ use isp_vulkan::{
 use noise_model::{DeviceNoiseTable, FrameNoiseFacts, NoModelReason, NoiseModelSource, ProfilePlausibility};
 use shell_contract::motion::MotionSource;
 
+use super::front_levels::{FrontLevelsRoute, LevelsHook};
 use super::{
     NewIspFrame,
     motion_bridge::{InlineAlignPlan, MotionBridge, PreparedMotion},
@@ -48,6 +49,8 @@ use super::{
 };
 use crate::config::{ViewfinderDenoiseAlignment, ViewfinderDenoiseMode, ViewfinderDenoisePolicy};
 use crate::vulkan_backend::camera::{denoise_runtime::ViewfinderDenoiseRuntime, viewfinder_stats::DenoiseStats};
+
+mod levels;
 
 const LOG_TARGET: &str = "fasticamera::render::denoise";
 
@@ -403,6 +406,7 @@ impl ViewfinderDenoisePass {
         command_buffer: vk::CommandBuffer,
         slot: usize,
         input: &NewIspFrame<'_>,
+        mut levels: LevelsHook<'_>,
     ) -> Result<CleanedMosaic<'_>, ViewfinderError> {
         let Some(prepared) = self.prepared.take() else {
             return Err(ViewfinderError::InvalidConfig {
@@ -425,6 +429,7 @@ impl ViewfinderDenoisePass {
             });
         };
 
+        let levels_summary = levels::resolve_levels(&mut levels, &mut live.denoiser, input.preview_plan.as_ref());
         live.denoiser.set_grid_change_policy(self.grid_change_policy);
         live.denoiser.set_active_layers(prepared.layers);
         live.denoiser.apply_preset_params(self.presets.preset(self.strength));
@@ -473,19 +478,26 @@ impl ViewfinderDenoisePass {
             Ok(patch)
         };
         let record_res = match &input.preview_plan {
-            Some(plan) => live.denoiser.record_preview_raw_with_alignment(
+            Some(plan) => live.denoiser.record_preview_raw_with_alignment_and_summary(
                 command_buffer,
                 &raw_frame,
                 plan,
                 Some(&mut inline_hook),
+                levels_summary,
             ),
-            None => live
-                .denoiser
-                .record_from_raw_with_alignment(command_buffer, &raw_frame, Some(&mut inline_hook)),
+            None => live.denoiser.record_from_raw_with_alignment_and_summary(
+                command_buffer,
+                &raw_frame,
+                Some(&mut inline_hook),
+                levels_summary,
+            ),
         };
 
         match record_res {
             Ok(_) => {
+                levels
+                    .channel
+                    .note_recorded(slot, FrontLevelsRoute::DenoisePack, levels_summary);
                 if let Some(in_use) = live.slots_in_use.get_mut(slot) {
                     *in_use = true;
                 }

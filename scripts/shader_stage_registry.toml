@@ -1,0 +1,241 @@
+# Реестр шейдерных стадий камеры для «сводки шейдера» (журнал полёта, сессия 01a).
+#
+# Каждый шейдерный ВХОДНОЙ файл (`.comp`, `.frag`, `.vert` в `crates/*/shaders/` и `tools/**/shaders/`;
+# подключаемые `.glsl` в реестр не входят) обязан попасть РОВНО в одну запись `[[entry]]`.
+# Проверяет `scripts/check_shader_stage_registry.py` (в CI — через `scripts/tests/test_shader_stage_registry.py`).
+# Новый шейдер без записи роняет проверку: надо решить, будет ли у стадии сводка.
+#
+# Статусы записи (`status`):
+#   summary  — стадия отдаёт сводку в журнал. Обязательны `layer` (слой журнала) и `summary_stage` (имя стадии
+#              в записи `shader_summary`). Проверка требует рядом близнеца `<имя>_summary.<расширение>`, который
+#              (через `#include`) подключает `shader_summary.glsl` и определяет `SHADER_SUMMARY_BINDING`.
+#              Сами близнецы отдельно в реестр не вносятся: они считаются частью записи своего обычного файла.
+#   planned  — сводка будет в одной из следующих сессий плана. Обязательны `layer`, `session` и `reason`.
+#   excluded — сводки не будет никогда. Обязательны `class` (класс исключения) и `reason`.
+#
+# Шаблоны `patterns` — пути от корня репозитория: `*` — любые символы внутри одного каталога, `**` — любая
+# вложенность, `?` — один символ, `{a,b}` — перечисление (пустой вариант `{,_awb}` допустим).
+# Запись, у которой ни один шаблон ничего не нашёл, — ошибка (реестр устарел).
+
+[meta]
+# Слои журнала, которым разрешено встречаться в `layer`. Имена — как в заголовке журнала.
+layers = ["processing_zoom", "stabilization", "denoise", "exposure", "white", "photo"]
+# Классы исключений (`class`).
+exclusion_classes = [
+    "ui",              # рисование интерфейса: кадр камеры не меняет
+    "instrument",      # приборы (гистограмма, осциллограф и подобные): кадр камеры не меняют
+    "no_camera_frame", # стадия не работает с кадром камеры (например, запекание таблицы цвета)
+    "compositor",      # копия готового кадра хвоста на экран и в файл (FR20)
+    "diagnostics",     # отладочный рисовальщик, тестовая картинка, замеры устройства
+    "bench",           # только стенд, тест, лаборатория или эталон для сравнения
+    "unused_fallback", # запасной путь, который продукт не выбирает
+]
+
+# ---------------------------------------------------------------------------------------------------------
+# summary: сводка есть уже в сессии 01a
+# ---------------------------------------------------------------------------------------------------------
+
+[[entry]]
+name = "video_tail"
+status = "summary"
+layer = "processing_zoom"
+summary_stage = "video_tail"
+patterns = [
+    # Слитый хвост видео: демозаика Хамильтона-Адамса или варп, затем двойная LUT или ACEScct; три способа вывода.
+    "crates/isp-vulkan/shaders/video_fused_{ha,warp}_{dual_lut,acescct}_rgb10a2{,_direct,_direct_half}.comp",
+]
+
+[[entry]]
+name = "front_levels"
+status = "summary"
+layer = "processing_zoom"
+summary_stage = "front_levels"
+patterns = [
+    # Передний проход (шумодав выключен), решение владельца FR22.
+    "crates/isp-vulkan/shaders/viewfinder_front_cell_{raw10,raw16}{,_awb}.comp",
+    "crates/isp-vulkan/shaders/viewfinder_front_cell_area_{raw10,raw16}{,_awb}.comp",
+    # Первый проход шумодава (шумодав включён): ту же работу над уровнями делает он.
+    "crates/denoise-vulkan/shaders/fused_raw_hot_pack_{raw10,raw16}{,_awb}.comp",
+    "crates/denoise-vulkan/shaders/fused_raw_area_hot_pack_{raw10,raw16}{,_awb}.comp",
+]
+
+# ---------------------------------------------------------------------------------------------------------
+# planned: сводка появится в сессии своего слоя
+# ---------------------------------------------------------------------------------------------------------
+
+[[entry]]
+name = "denoise_cell_passes"
+status = "planned"
+layer = "denoise"
+session = "04"
+reason = "решения шумодава (горячие пиксели, якорь, временной и пространственный проходы) журналируются в сессии 04"
+patterns = [
+    "crates/denoise-vulkan/shaders/fused_hot_detect{,_f16}.comp",
+    "crates/denoise-vulkan/shaders/fused_hot_apply.comp",
+    "crates/denoise-vulkan/shaders/fused_anchor_update.comp",
+    "crates/denoise-vulkan/shaders/fused_output_temporal_only_cell.comp",
+    "crates/denoise-vulkan/shaders/fused_spatial_{bilateral,bilateral3x3,chroma_half,chroma_half3x3}_cell.comp",
+]
+
+[[entry]]
+name = "denoise_motion_estimation"
+status = "planned"
+layer = "denoise"
+session = "04"
+reason = "оценка движения для шумодава (пирамида, шум по плиткам, выравнивание, гомография) — сессия 04"
+patterns = [
+    "crates/motion-vulkan/shaders/pyramid_base_cell_dn_l2.comp",
+    "crates/motion-vulkan/shaders/pyramid_downsample.comp",
+    "crates/motion-vulkan/shaders/tile_noise_from_hist.comp",
+    "crates/motion-vulkan/shaders/tile_align_lk.comp",
+    "crates/motion-vulkan/shaders/tile_solve_homography.comp",
+]
+
+[[entry]]
+name = "photo_preview_tail"
+status = "planned"
+layer = "processing_zoom"
+session = "07"
+reason = "хвост предпросмотра фото (из ячеек кадра шумодава) подключается вместе с журналом фото в сессии 07"
+patterns = [
+    "crates/isp-vulkan/shaders/viewfinder_cell_image_{rgb10a2,rgba16f}{,_subgroup}.comp",
+]
+
+[[entry]]
+name = "photo_assembly"
+status = "planned"
+layer = "photo"
+session = "07"
+reason = "стадии сборки снимка (захват, уровни, демозаика, вывод, миниатюра) — сводки в сессии 07"
+patterns = [
+    "crates/isp-vulkan/shaders/photo_capture_{raw10,raw16}.comp",
+    "crates/isp-vulkan/shaders/photo_levels.comp",
+    "crates/isp-vulkan/shaders/photo_unpack_cleaned_cells.comp",
+    "crates/isp-vulkan/shaders/photo_output_rgba8.comp",
+    "crates/isp-vulkan/shaders/photo_thumbnail.comp",
+    "crates/isp-vulkan/shaders/v4_demosaic_hamilton_adams.comp",
+    "crates/denoise-vulkan/shaders/fused_cell_to_raw16.comp",
+]
+
+# ---------------------------------------------------------------------------------------------------------
+# excluded: сводки не будет
+# ---------------------------------------------------------------------------------------------------------
+
+[[entry]]
+name = "ui_drawing"
+status = "excluded"
+class = "ui"
+reason = "рисование интерфейса (форма, текст, стекло, картинка, размытие фона): кадр камеры не меняет (FR20)"
+patterns = ["crates/ui-render-vulkan/shaders/ui_*"]
+
+[[entry]]
+name = "scopes"
+status = "excluded"
+class = "instrument"
+reason = "приборы (гистограмма, векторскоп CIE/Oklab, осциллограф): строят картинку прибора, кадр камеры не меняют (FR20)"
+patterns = [
+    "crates/isp-vulkan/shaders/scope_accumulate_*",
+    "crates/isp-vulkan/shaders/scope_resample.comp",
+    "crates/isp-vulkan/shaders/scope_render{,_cie,_histogram}.comp",
+]
+
+[[entry]]
+name = "lut_bake"
+status = "excluded"
+class = "no_camera_frame"
+reason = "запекание 3D-таблицы цвета строит таблицу, а не обрабатывает кадр камеры (FR20)"
+patterns = ["crates/isp-vulkan/shaders/v4_color_lut_bake.comp"]
+
+[[entry]]
+name = "compositor"
+status = "excluded"
+class = "compositor"
+reason = "композитор копирует готовый кадр хвоста на экран и в файл (включая карточку картинка-в-картинке) (FR20)"
+patterns = [
+    "crates/gpu-vulkan/shaders/image_compositor*.frag",
+    "crates/gpu-vulkan/shaders/fullscreen_triangle.vert",
+]
+
+[[entry]]
+name = "diagnostics"
+status = "excluded"
+class = "diagnostics"
+reason = "отладочный рисовальщик мозаики, замеры устройства (суммы буфера, забор, пробы регистров, диагностика приборов): кадр камеры не меняют"
+patterns = [
+    "crates/gpu-vulkan/shaders/raw_mosaic_preview_*",
+    "crates/gpu-vulkan/shaders/ahb_sum_*",
+    "crates/gpu-vulkan/shaders/fence_*",
+    "crates/isp-vulkan/shaders/scope_diag_*",
+    "crates/isp-vulkan/shaders/v4_probe_*",
+]
+
+[[entry]]
+name = "test_shaders"
+status = "excluded"
+class = "bench"
+reason = "тестовые шейдеры (в том числе пробная стадия самого механизма сводки), в продукте не работают"
+patterns = [
+    "crates/*/shaders/test_*",
+    "crates/gpu-vulkan/shaders/kit_*",
+    "crates/ui-render-vulkan/shaders/reference_ui_*",
+]
+
+[[entry]]
+name = "isp_quality_bench"
+status = "excluded"
+class = "bench"
+reason = "стенд качества и эталоны для сравнения (quality_*, v4_*, *_reference, front_levels_cell_*): продукт их не запускает"
+patterns = [
+    "crates/isp-vulkan/shaders/quality_*",
+    "crates/isp-vulkan/shaders/front_levels_cell_*",
+    "crates/isp-vulkan/shaders/scope_render_reference.comp",
+    "crates/isp-vulkan/shaders/photo_output_rgba8_reference.comp",
+    "crates/isp-vulkan/shaders/photo_thumbnail_reference.comp",
+    "crates/isp-vulkan/shaders/v4_demosaic_{bilinear,half_res_guided}.comp",
+    "crates/isp-vulkan/shaders/v4_output_*",
+    "crates/isp-vulkan/shaders/v4_fused_*",
+    # Точные (exact) хвосты видео — только для сравнения с хвостом на таблицах.
+    "crates/isp-vulkan/shaders/video_fused_{ha,warp}_exact_rgb10a2{,_direct,_direct_half}.comp",
+]
+
+[[entry]]
+name = "viewfinder_unused_fallbacks"
+status = "excluded"
+class = "unused_fallback"
+reason = "запасные пути предпросмотра (плоскость с плавающей точкой, прежний слитый проход) продукт не выбирает"
+patterns = [
+    "crates/isp-vulkan/shaders/viewfinder_front_{raw10,raw16}{,_awb}.comp",
+    "crates/isp-vulkan/shaders/viewfinder_{raw10,raw16}_*",
+    "crates/isp-vulkan/shaders/viewfinder_plane_*",
+]
+
+[[entry]]
+name = "denoise_bench"
+status = "excluded"
+class = "bench"
+reason = "стендовые варианты шумодава (плоскостные, нефьюзные, абляции): продукт идёт по ячеечному слитому пути"
+patterns = [
+    "crates/denoise-vulkan/shaders/hot_pixel_correct.comp",
+    "crates/denoise-vulkan/shaders/spatial_*",
+    "crates/denoise-vulkan/shaders/temporal_*",
+    "crates/denoise-vulkan/shaders/fused_plane_*",
+    "crates/denoise-vulkan/shaders/fused_output_temporal_only_plane.comp",
+    "crates/denoise-vulkan/shaders/fused_spatial_*_plane.comp",
+]
+
+[[entry]]
+name = "motion_bench"
+status = "excluded"
+class = "bench"
+reason = "стендовые базовые уровни пирамиды движения (сырые форматы без шумодава)"
+patterns = ["crates/motion-vulkan/shaders/pyramid_base_{raw10,r16,u16}{,_l0,_l2}.comp"]
+
+[[entry]]
+name = "lab_and_tools"
+status = "excluded"
+class = "bench"
+reason = "лабораторные стадии и инструменты (lab-stages, isp-lab, device-probe): только стенд и замеры"
+patterns = [
+    "crates/lab-stages/shaders/*",
+    "tools/**/shaders/*",
+]

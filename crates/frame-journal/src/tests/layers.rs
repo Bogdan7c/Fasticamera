@@ -29,6 +29,11 @@ fn end(service: &JournalService) {
     ));
 }
 
+/// Набор из одного пробного слоя: `LayerSet::all()` теперь включает и продуктовые слои.
+fn probe_only() -> LayerSet {
+    LayerSet::empty().with(JournalLayer::Probe)
+}
+
 fn probe_lines(lines: &[serde_json::Value]) -> Vec<u64> {
     lines
         .iter()
@@ -75,7 +80,7 @@ fn enabled_layer_is_named_in_header_and_its_records_are_written() {
     let temp = TempDir::new("layer-on");
     let service = service_in(&temp);
     let sink = service.sink();
-    service.set_desired(JournalDesired::enabled(LayerSet::all()));
+    service.set_desired(JournalDesired::enabled(probe_only()));
     let path = begin_path(&service, "on.mov");
 
     assert!(sink.is_layer_active(JournalLayer::Probe));
@@ -93,7 +98,7 @@ fn set_desired_during_recording_takes_effect_from_the_next_recording() {
     let temp = TempDir::new("layer-deferred");
     let service = service_in(&temp);
     let sink = service.sink();
-    service.set_desired(JournalDesired::enabled(LayerSet::all()));
+    service.set_desired(JournalDesired::enabled(probe_only()));
     let first = begin_path(&service, "first.mov");
     sink.emit_probe(|| ProbeRecord { value: 1 });
 

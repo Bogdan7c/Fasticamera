@@ -153,5 +153,14 @@ pub(crate) fn apply_change(settings: &mut AppSettings, change: SettingChange) ->
         SettingChange::VideoTorch(value) => assign(&mut settings.video.torch, value),
         SettingChange::VideoRecordSound(value) => assign(&mut settings.video.record_sound, value),
         SettingChange::FlightRecorder(value) => assign(&mut settings.debug.flight_recorder, value),
+        SettingChange::DebugAllLayers(switch) => {
+            let next = settings.debug.layers.with_all_layers(switch);
+            assign(&mut settings.debug.layers, next)
+        }
+        SettingChange::DebugLayer { layer, switch } => {
+            let next = settings.debug.layers.with_layer(layer, switch);
+            assign(&mut settings.debug.layers, next)
+        }
+        SettingChange::DebugSummaryGrid(grid) => assign(&mut settings.debug.summary_grid, grid),
     })
 }

@@ -19,7 +19,9 @@ fn a_panic_report_becomes_a_panic_event_in_the_open_journal() {
     let runtime = NativeRuntime::new();
     runtime.initialize(&config_with_journal(directory.path()));
     let journal = runtime.flight_recorder().expect("журнал создан при initialize").clone();
-    journal.post_setting(settings_contract::FlightRecorderSwitch::Off);
+    journal.post_debug_settings(
+        settings_contract::DebugSettings::default().with_recorder(settings_contract::FlightRecorderSwitch::Off),
+    );
     assert!(journal.wait_until_idle(crate::flight_recorder::test_support::IDLE_TIMEOUT));
     let recording = journal.recording_journal();
     let BeginOutcome::Started { path } = recording.begin(|_| sample_start("VID_1.mp4")) else {

@@ -6,6 +6,7 @@
     flight_recorder.py anomalies <журнал> [--thresholds FILE] [--limit N] [--json]
     flight_recorder.py at <журнал> --file-time СЕК [--video FILE --frame-out PNG] [--window-ms 100] [--json]
     flight_recorder.py reconcile <журнал> --video FILE [--thresholds FILE] [--json]
+    flight_recorder.py zones <журнал> --stage S --field F (--file-time СЕК | --seq N | --series) [--variant V] [--json]
 
 Агент не читает журнал целиком: каждая команда отвечает коротко (счётчики, первые N аномалий, одна цепочка кадра).
 Только стандартная библиотека Python и внешние ``adb``/``ffprobe``/``ffmpeg``.
@@ -14,7 +15,8 @@
 2 — журнал/видео не читается или нет устройства/инструмента; 3 — схема журнала не 1; 64 — неверный вызов.
 
 Модули: чтение журнала — ``flight_recorder_log``; связь кадр↔пакет — ``flight_recorder_timeline``; команды —
-``flight_recorder_{summary,anomalies,at,reconcile,pull}``; пороги — ``flight_recorder_thresholds.toml``.
+``flight_recorder_{summary,anomalies,at,reconcile,pull,zones_cmd}`` (сводки шейдеров по зонам — ещё
+``flight_recorder_zones`` и ``flight_recorder_zones_render``); пороги — ``flight_recorder_thresholds.toml``.
 """
 
 from __future__ import annotations
@@ -37,6 +39,14 @@ from flight_recorder_reconcile import reconcile, render_reconcile_text
 from flight_recorder_summary import build_summary, render_summary_text
 from flight_recorder_timeline import Timeline
 from flight_recorder_video import VideoToolError, probe_video_packets
+from flight_recorder_zones_cmd import (
+    ZonesProblem,
+    ZonesQuery,
+    render_frame_text,
+    render_series_text,
+    series_by_second,
+    zones_of_frame,
+)
 
 DEFAULT_ANOMALY_LIMIT = 40
 DEFAULT_WINDOW_MS = 100.0
@@ -86,6 +96,18 @@ def build_parser() -> argparse.ArgumentParser:
     reconcile_parser.add_argument("--video", type=Path, required=True)
     reconcile_parser.add_argument("--thresholds", type=Path, default=None)
     reconcile_parser.add_argument("--json", action="store_true")
+
+    zones = sub.add_parser("zones", help="сводка шейдера: сетка зон одного поля для кадра или ряд по секундам файла")
+    zones.add_argument("journal", type=Path)
+    zones.add_argument("--stage", required=True, help="стадия сводки (например video_tail)")
+    zones.add_argument("--field", required=True, help="поле сводки (например clipped_px)")
+    zones.add_argument("--variant", default=None, help="вариант шейдера, если у кадра несколько сводок стадии")
+    which = zones.add_mutually_exclusive_group(required=True)
+    which.add_argument("--file-time", type=float, default=None, help="секунды от начала видеофайла")
+    which.add_argument("--seq", type=int, default=None, help="номер кадра камеры")
+    which.add_argument("--series", action="store_true", help="сумма поля по секундам файла за весь журнал")
+    zones.add_argument("--thresholds", type=Path, default=None)
+    zones.add_argument("--json", action="store_true")
     return parser
 
 
@@ -166,6 +188,20 @@ def run_reconcile(args: argparse.Namespace, out: TextIO) -> int:
     return config.EXIT_OK if result["ok"] else config.EXIT_PROBLEMS
 
 
+def run_zones(args: argparse.Namespace, out: TextIO) -> int:
+    thresholds = config.load_thresholds(args.thresholds)
+    journal = _load_journal(args.journal)
+    timeline = Timeline(journal, thresholds)
+    query = ZonesQuery(stage=args.stage, field=args.field, variant=args.variant)
+    if args.series:
+        series = series_by_second(journal, timeline, query)
+        _emit(out, args.json, series, render_series_text(series))
+    else:
+        frame = zones_of_frame(journal, timeline, thresholds, query, file_time_s=args.file_time, seq=args.seq)
+        _emit(out, args.json, {key: value for key, value in frame.items() if key != "table"}, render_frame_text(frame))
+    return config.EXIT_OK
+
+
 def run_pull(args: argparse.Namespace, out: TextIO, run_adb: AdbRunner, environment: dict[str, str]) -> int:
     serial = args.serial or find_device_serial(run_adb, environment)  # нет телефона — ThermalLogError (код 2)
     phone = PhoneFiles(run_adb, serial, args.package)
@@ -189,7 +225,13 @@ def main(
         args = build_parser().parse_args(argv)
         if args.command == "pull":
             return run_pull(args, out, run_adb, env)
-        handlers = {"summary": run_summary, "anomalies": run_anomalies, "at": run_at, "reconcile": run_reconcile}
+        handlers = {
+            "summary": run_summary,
+            "anomalies": run_anomalies,
+            "at": run_at,
+            "reconcile": run_reconcile,
+            "zones": run_zones,
+        }
         return handlers[args.command](args, out)
     except UsageError as error:
         print(f"неверный вызов: {error}", file=err)
@@ -200,6 +242,9 @@ def main(
     except (JournalUnreadable, VideoToolError, config.ThresholdsError, ThermalLogError) as error:
         print(f"ошибка: {error}", file=err)
         return config.EXIT_UNREADABLE
+    except ZonesProblem as error:  # нет кадра, стадии или поля, либо выбор неоднозначен
+        print(f"проблема: {error}", file=err)
+        return config.EXIT_PROBLEMS
     except PullError as error:  # телефон есть, но журналов/каталога нет или скачивание не удалось
         print(f"ошибка: {error}", file=err)
         return config.EXIT_PROBLEMS

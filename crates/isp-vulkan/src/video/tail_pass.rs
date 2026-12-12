@@ -10,8 +10,7 @@ use isp_model::output::OutputRendering;
 use isp_model::params::IspParams;
 
 use super::config::{VideoTailColorMode, WarpWindowMode};
-use super::placement::EncoderBindings;
-use super::tail_output::TailOutputKind;
+use super::tail_output::{TailExtraBindings, TailOutputKind, TailPassFlavor};
 use crate::frame_style::FrameStyleBindings;
 use crate::normalized_plane::CleanedCellImage;
 use crate::quality::fast_video::{ColorLutCache, FIXED_TONE_MODEL_ID, ShaperConstants, WhiteLevelRange};
@@ -21,8 +20,8 @@ use crate::quality::tuning::LutWhiteScheme;
 use crate::tone_base::ToneBaseKind;
 
 /// Размер рабочей группы в ячейках 2×2 (`32×4` = 128 нитей вдоль горизонтальной строки чтения на Adreno 740).
-const VIDEO_LOCAL_CELLS_X: u32 = 32;
-const VIDEO_LOCAL_CELLS_Y: u32 = 4;
+pub(super) const VIDEO_LOCAL_CELLS_X: u32 = 32;
+pub(super) const VIDEO_LOCAL_CELLS_Y: u32 = 4;
 
 const DUAL_LUT_BINDINGS: [BindingKind; 7] = [
     BindingKind::SampledImage,
@@ -101,15 +100,16 @@ impl VideoTailPass {
         frame_slots: usize,
         color_mode: VideoTailColorMode,
         output: TailOutputKind,
+        flavor: TailPassFlavor,
     ) -> Result<Self, GpuError> {
-        let spirv = output.spirv();
+        let spirv = output.spirv(flavor);
         // Прямой вариант: те же привязки плюс одна запись в картинку кодера в конце списка.
-        let dual_lut_bindings = output.bindings(&DUAL_LUT_BINDINGS);
-        let warp_dual_lut_bindings = output.bindings(&WARP_DUAL_LUT_BINDINGS);
-        let exact_bindings = output.bindings(&EXACT_BINDINGS);
-        let warp_exact_bindings = output.bindings(&WARP_EXACT_BINDINGS);
-        let acescct_bindings = output.bindings(&ACESCCT_BINDINGS);
-        let warp_acescct_bindings = output.bindings(&WARP_ACESCCT_BINDINGS);
+        let dual_lut_bindings = output.bindings(&DUAL_LUT_BINDINGS, flavor);
+        let warp_dual_lut_bindings = output.bindings(&WARP_DUAL_LUT_BINDINGS, flavor);
+        let exact_bindings = output.bindings(&EXACT_BINDINGS, flavor);
+        let warp_exact_bindings = output.bindings(&WARP_EXACT_BINDINGS, flavor);
+        let acescct_bindings = output.bindings(&ACESCCT_BINDINGS, flavor);
+        let warp_acescct_bindings = output.bindings(&WARP_ACESCCT_BINDINGS, flavor);
         let local = LocalSize::new(VIDEO_LOCAL_CELLS_X, VIDEO_LOCAL_CELLS_Y)?;
         local.validate_for_device(context)?;
         // Варп-проходы также работают блоками 2×2 выходных пикселей (та же сетка `local`),
@@ -280,7 +280,7 @@ impl VideoTailPass {
         target_extent: vk::Extent2D,
         crop_offset_cells: vk::Offset2D,
         warp_binding: Option<DescriptorResource>,
-        encoder_binding: Option<EncoderBindings>,
+        extra_bindings: TailExtraBindings,
     ) -> Result<PassPushConstants, GpuError> {
         let dispatch_extent = vk::Extent2D {
             width: target_extent.width / 2,
@@ -321,7 +321,7 @@ impl VideoTailPass {
                                         resource: warp,
                                     },
                                 ],
-                                encoder_binding,
+                                extra_bindings,
                             ),
                         )?;
                         warp_acescct_pass.check_with_dispatch_extent(frame_slot, dispatch_extent)?;
@@ -343,7 +343,7 @@ impl VideoTailPass {
                                         resource: output_binding,
                                     },
                                 ],
-                                encoder_binding,
+                                extra_bindings,
                             ),
                         )?;
                         acescct_pass.check_with_dispatch_extent(frame_slot, dispatch_extent)?;
@@ -401,7 +401,7 @@ impl VideoTailPass {
                                     resource: warp,
                                 },
                             ],
-                            encoder_binding,
+                            extra_bindings,
                         ),
                     )?;
                     pass.check_with_dispatch_extent(frame_slot, dispatch_extent)?;
@@ -440,7 +440,7 @@ impl VideoTailPass {
                                     resource: high,
                                 },
                             ],
-                            encoder_binding,
+                            extra_bindings,
                         ),
                     )?;
                     pass.check_with_dispatch_extent(frame_slot, dispatch_extent)?;
@@ -495,7 +495,7 @@ impl VideoTailPass {
                                     resource: warp,
                                 },
                             ],
-                            encoder_binding,
+                            extra_bindings,
                         ),
                     )?;
                     warped.check_with_dispatch_extent(frame_slot, dispatch_extent)?;
@@ -533,7 +533,7 @@ impl VideoTailPass {
                                     resource: style.look_lut,
                                 },
                             ],
-                            encoder_binding,
+                            extra_bindings,
                         ),
                     )?;
                     unwarped.check_with_dispatch_extent(frame_slot, dispatch_extent)?;
@@ -591,10 +591,11 @@ impl VideoTailPass {
 
 /// Записи привязок обычного варианта плюс (для прямого варианта) запись картинки кодера в привязку сразу за ними:
 /// номер привязки основной картинки равен числу привязок обычного варианта (`VIDEO_DIRECT_ENCODER_OUTPUT_BINDING` в
-/// шейдерах), следующая за ней — картинка дубля.
-fn with_encoder_write(base: &[BindingWrite], encoder: Option<EncoderBindings>) -> Vec<BindingWrite> {
+/// шейдерах), следующая за ней — картинка дубля; последней (двойник со сводкой) — буфер сводки
+/// (`SHADER_SUMMARY_BINDING` обёртки `*_summary.comp`).
+fn with_encoder_write(base: &[BindingWrite], extra: TailExtraBindings) -> Vec<BindingWrite> {
     let mut writes = base.to_vec();
-    if let Some(bindings) = encoder {
+    if let Some(bindings) = extra.encoder {
         let first = u32::try_from(base.len()).unwrap_or(u32::MAX);
         writes.push(BindingWrite {
             binding: first,
@@ -603,6 +604,12 @@ fn with_encoder_write(base: &[BindingWrite], encoder: Option<EncoderBindings>) -
         writes.push(BindingWrite {
             binding: first.saturating_add(1),
             resource: bindings.duplicate,
+        });
+    }
+    if let Some(summary) = extra.summary {
+        writes.push(BindingWrite {
+            binding: u32::try_from(writes.len()).unwrap_or(u32::MAX),
+            resource: summary,
         });
     }
     writes

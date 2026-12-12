@@ -13,8 +13,10 @@ use frame_journal::record::{
     ScreenTickOutcome, ScreenTickRecord, StaticLabel, VideoStepGpuRecord, VideoStepOutcome, VideoStepRecord,
 };
 use frame_journal::{
-    AppInfo, BeginOutcome, DeviceInfo, EndOutcome, JournalConfig, JournalDesired, JournalDirectory, JournalService,
-    LayerSet, RecordingJournalEnd, RecordingJournalStart, RecordingMode, RecordingSummary, SettingsSnapshot, VideoInfo,
+    AppInfo, BeginOutcome, DeviceInfo, EndOutcome, JournalConfig, JournalDesired, JournalDirectory, JournalLayer,
+    JournalService, JournalSummaryGrid, LayerSet, RecordingJournalEnd, RecordingJournalStart, RecordingMode,
+    RecordingSummary, SettingsSnapshot, ShaderSummaryRecord, SummaryExtent, SummaryFrameKey, SummaryShape,
+    SummaryShapeError, SummaryUnit, VideoInfo,
 };
 use serde_json::Value;
 
@@ -60,6 +62,51 @@ pub fn service_in(directory: &Path, config: JournalConfig) -> JournalService {
 
 pub fn enable(service: &JournalService) {
     service.set_desired(JournalDesired::enabled(LayerSet::empty()));
+}
+
+/// Набор слоёв с одним продуктовым слоем «Обработка и зум».
+pub fn processing_zoom_layers() -> LayerSet {
+    LayerSet::empty().with(JournalLayer::ProcessingZoom)
+}
+
+/// Включает журнал с продуктовым слоем «Обработка и зум» и заданной сеткой зон.
+pub fn enable_processing_zoom(service: &JournalService, grid: JournalSummaryGrid) {
+    service.set_desired(JournalDesired::enabled(processing_zoom_layers()).with_summary_grid(grid));
+}
+
+/// Поля тестовой сводки: два, чтобы видеть раскладку «по полям».
+pub const SUMMARY_FIELDS: &[&str] = &["clipped_px", "luma_q1023_sum"];
+
+/// Слово тестовой сводки кадра `seq` для зоны `zone` и поля `field`: по числу видно, чьё оно.
+pub fn summary_word(seq: u64, zone: usize, field: usize) -> u32 {
+    (seq * 1000) as u32 + (zone * SUMMARY_FIELDS.len() + field) as u32
+}
+
+/// Сводка стадии `video_tail` кадра `seq` на сетке `grid` (числа см. [`summary_word`]).
+pub fn summary_record(seq: u64, grid: JournalSummaryGrid) -> Result<ShaderSummaryRecord, SummaryShapeError> {
+    let words: Vec<u32> = (0..grid.zone_count())
+        .flat_map(|zone| (0..SUMMARY_FIELDS.len()).map(move |field| summary_word(seq, zone, field)))
+        .collect();
+    ShaderSummaryRecord::new(
+        SummaryFrameKey {
+            seq,
+            sensor_ns: 1_000 * seq as i64,
+            slot: (seq % 3) as u32,
+        },
+        SummaryShape {
+            stage: StaticLabel::new("video_tail"),
+            variant: StaticLabel::new("ha_dual_lut"),
+            unit: SummaryUnit::Pixel,
+            field_names: SUMMARY_FIELDS,
+            grid,
+            extent: SummaryExtent {
+                width: 1920,
+                height: 1080,
+            },
+            group: SummaryExtent { width: 64, height: 8 },
+        },
+        &words,
+    )
 }
 
 pub fn start_for(file_name: &str) -> RecordingJournalStart {

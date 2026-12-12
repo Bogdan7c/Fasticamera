@@ -2,7 +2,7 @@
 
 use frame_journal::BeginOutcome;
 use frame_journal::record::{MuxerBackend, MuxerTrack, StaticLabel};
-use settings_contract::FlightRecorderSwitch;
+use settings_contract::{DebugSettings, FlightRecorderSwitch};
 
 use super::{WrittenPacket, forced_step_us};
 use crate::flight_recorder::test_support::{IDLE_TIMEOUT, TempDirectory, read_journal, sample_start, start_recorder};
@@ -28,7 +28,7 @@ fn every_written_and_dropped_packet_becomes_one_muxer_packet_line_with_both_cloc
     let directory = TempDirectory::new("mux-packets");
     let recorder = start_recorder(directory.path(), Some("on"));
     let link = recorder.link().clone();
-    link.post_setting(FlightRecorderSwitch::Off);
+    link.post_debug_settings(DebugSettings::default().with_recorder(FlightRecorderSwitch::Off));
     assert!(link.wait_until_idle(IDLE_TIMEOUT));
     let recording = link.recording_journal();
     let BeginOutcome::Started { path } = recording.begin(|_| sample_start("VID_1.mov")) else {
@@ -100,7 +100,7 @@ fn a_packet_journal_of_a_recording_without_a_journal_writes_nothing_anywhere() {
     let directory = TempDirectory::new("mux-packets-off");
     let recorder = start_recorder(directory.path(), Some("off"));
     let link = recorder.link().clone();
-    link.post_setting(FlightRecorderSwitch::On);
+    link.post_debug_settings(DebugSettings::default().with_recorder(FlightRecorderSwitch::On));
     assert!(link.wait_until_idle(IDLE_TIMEOUT));
     let recording = link.recording_journal();
     // Журнал записи не открыт (выключен переопределением запуска): журнал пакетов — пустышка.

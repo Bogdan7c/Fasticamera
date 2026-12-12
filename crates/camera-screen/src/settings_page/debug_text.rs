@@ -17,6 +17,24 @@ pub struct DebugSettingsText {
     /// Настройка применяется сразу (`ApplyMoment::Immediately`), поэтому про «со следующей записи» говорит
     /// этот текст, а не общая сноска момента вступления в силу.
     pub flight_recorder_footnote: String,
+    /// Подпись группы со слоями журнала.
+    pub layers_group: String,
+    /// Название общего тумблера слоёв.
+    pub all_layers: String,
+    /// Название слоя «Обработка и зум» (`&` есть в запечённом атласе).
+    pub layer_processing_zoom: String,
+    /// Пояснение под слоями: когда слои выбираются по одному.
+    pub layers_footnote: String,
+    /// Пояснение под слоями, пока «All Layers» включён: отдельные тумблеры не нажимаются.
+    pub layers_footnote_all_on: String,
+    /// Подпись группы с сеткой зон.
+    pub summary_grid_group: String,
+    /// Название строки сетки зон и заголовок её подстраницы.
+    pub summary_grid: String,
+    /// Знак между сторонами сетки в значении («4×4»); символ обязан быть в атласе.
+    pub summary_grid_separator: String,
+    /// Пояснение под строкой и на подстранице сетки (E18: точнее место, но дороже видеокарта и больше журнал).
+    pub summary_grid_footnote: String,
     /// Подпись группы с очисткой.
     pub journals_group: String,
     /// Строка очистки в покое.
@@ -35,6 +53,20 @@ impl Default for DebugSettingsText {
             flight_recorder: "Flight Recorder".to_owned(),
             flight_recorder_footnote: "Records per-frame camera state while a video is recording. Journals are saved \
                                        in the app folder. Applies from the next recording."
+                .to_owned(),
+            layers_group: "Layers".to_owned(),
+            all_layers: "All Layers".to_owned(),
+            layer_processing_zoom: "Processing & Zoom".to_owned(),
+            layers_footnote: "Each layer adds its own numbers to the journal. All Layers also includes layers added \
+                              later. Applies from the next recording."
+                .to_owned(),
+            layers_footnote_all_on: "All Layers is on: every layer is recorded. Turn it off to pick layers one by one."
+                .to_owned(),
+            summary_grid_group: "Summary".to_owned(),
+            summary_grid: "Summary Grid".to_owned(),
+            summary_grid_separator: "×".to_owned(),
+            summary_grid_footnote: "A finer grid pinpoints where in the frame something happened, but costs more GPU \
+                                    time and makes the journal larger. Applies from the next recording."
                 .to_owned(),
             journals_group: "Journals".to_owned(),
             clear_journals: "Clear Journals".to_owned(),

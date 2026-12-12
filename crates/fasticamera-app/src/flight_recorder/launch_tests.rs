@@ -1,6 +1,6 @@
 //! Секция `flight_recorder` конфига запуска: форма JSON, которую собирает Kotlin, и отказ с именем поля.
 
-use settings_contract::FlightRecorderSwitch;
+use settings_contract::{DebugSettings, FlightRecorderSwitch};
 
 use super::*;
 
@@ -53,6 +53,15 @@ fn every_rejected_value_names_its_field() {
         (r#"{"launch_override":"maybe"}"#, "flight_recorder.launch_override"),
         (r#"{"directory":"  "}"#, "flight_recorder.directory"),
         (r#"{"layers":["no_such_layer"]}"#, "flight_recorder.layers"),
+        (r#"{"layers":"everything"}"#, "flight_recorder.layers"),
+        (r#"{"summary_grid_side":0}"#, "flight_recorder.summary_grid_side"),
+        (r#"{"summary_grid_side":17}"#, "flight_recorder.summary_grid_side"),
+        (
+            r#"{"summary_grid_side":16,"summary_grid_max_side":8}"#,
+            "flight_recorder.summary_grid_side",
+        ),
+        (r#"{"summary_grid_max_side":0}"#, "summary_grid_max_side"),
+        (r#"{"summary_queue_capacity":0}"#, "summary_queue_capacity"),
         (r#"{"queue_capacity":0}"#, "queue_capacity"),
         (r#"{"flush_interval_ms":999999}"#, "flush_interval_ms"),
         (r#"{"command_timeout_ms":0}"#, "command_timeout_ms"),
@@ -73,7 +82,7 @@ fn an_unknown_field_in_the_section_is_an_error_not_a_silent_ignore() {
 }
 
 #[test]
-fn launch_override_beats_the_setting_in_both_directions_and_layers_follow_the_launch_config() {
+fn launch_override_beats_the_setting_in_both_directions_and_layers_stay_with_the_settings() {
     let cases = [
         (None, FlightRecorderSwitch::Off, false),
         (None, FlightRecorderSwitch::On, true),
@@ -87,8 +96,26 @@ fn launch_override_beats_the_setting_in_both_directions_and_layers_follow_the_la
         }
         .validate()
         .expect("верна");
-        let desired = launch.desired_for(setting);
+        let desired = launch.desired_for(DebugSettings::default().with_recorder(setting));
         assert_eq!(desired.enabled, expected, "{launch_override:?} / {setting:?}");
-        assert!(desired.layers.is_empty(), "слоёв в продукте пока нет (FR17)");
+        assert!(desired.layers.is_empty(), "слои по умолчанию выключены (FR23)");
     }
+}
+
+#[test]
+fn the_error_for_a_wrong_shape_of_layers_names_the_field() {
+    // Число вместо слова или списка: форма не подходит, ошибку даёт разбор JSON, и в ней имя поля.
+    let error = serde_json::from_str::<FlightRecorderSection>(r#"{"layers":5}"#).expect_err("число вместо списка");
+    assert!(error.to_string().contains("flight_recorder.layers"), "{error}");
+}
+
+#[test]
+fn the_new_journal_limits_are_overridden_like_the_other_journal_fields() {
+    let launch = section(r#"{"directory":"/d","summary_grid_max_side":8,"summary_queue_capacity":16}"#)
+        .validate()
+        .expect("верна");
+    assert_eq!(launch.journal_config().summary_grid_max_side, 8);
+    assert_eq!(launch.journal_config().summary_queue_capacity, 16);
+    let defaults = frame_journal::JournalConfig::default();
+    assert_eq!(launch.journal_config().queue_capacity, defaults.queue_capacity);
 }

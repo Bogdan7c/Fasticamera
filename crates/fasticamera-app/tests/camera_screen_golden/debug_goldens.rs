@@ -11,9 +11,10 @@
 //! врёт про верх экрана.
 
 use camera_screen::{ScreenAction, ScreenConfig, SettingsPage};
-use settings_contract::FlightRecorderSwitch;
+use settings_contract::{DebugLayer, FlightRecorderSwitch, LayerSwitch, SettingItem, SummaryGridSetting};
 use shell_contract::edge_insets::RawEdgeInsetsPx;
 use shell_contract::safe_area::SafeAreaInsets;
+use ui_draw::icons::IconId;
 
 use crate::driver::{HEIGHT_PX, PX_PER_PT, SETTLE_MS, ScreenDriver, WIDTH_PX};
 use crate::golden_files::check_golden;
@@ -230,5 +231,98 @@ fn the_armed_clear_row_changes_only_its_own_row() {
         );
         assert!(x1 - x0 > 0);
         check_golden("settings_debug_page_clear_armed", &armed_shot);
+    });
+}
+
+/// Страница `Debug` с настройками из `edit`, открытая и устоявшаяся.
+fn debug_page_with(edit: impl FnOnce(&mut settings_contract::AppSettings)) -> ScreenDriver {
+    let mut driver = driver_with_page(edit);
+    driver.act(ScreenAction::SettingsPagePushed(SettingsPage::Debug));
+    driver.run(SETTLE_MS);
+    driver
+}
+
+/// Центры жёлтых переключателей сверху вниз.
+fn yellow_switch_ys_px(driver: &ScreenDriver) -> Vec<f32> {
+    let mut ys: Vec<f32> = yellow_switch_centers_px(driver).into_iter().map(|(_, y)| y).collect();
+    ys.sort_by(f32::total_cmp);
+    ys
+}
+
+#[test]
+fn all_layers_on_shows_the_all_row_and_the_layer_row_on_and_the_chosen_layer_alone_shows_only_its_row() {
+    with_rig(|rig| {
+        let all_on = debug_page_with(|settings| {
+            settings.debug.layers = settings.debug.layers.with_all_layers(LayerSwitch::On);
+        });
+        let all_on_shot = render(rig, &all_on);
+        let all_on_ys = yellow_switch_ys_px(&all_on);
+        assert_eq!(
+            all_on_ys.len(),
+            2,
+            "журнал выключен, но «All Layers» и слой показаны включёнными: {all_on_ys:?}"
+        );
+
+        let chosen_only = debug_page_with(|settings| {
+            settings.debug.layers = settings
+                .debug
+                .layers
+                .with_layer(DebugLayer::ProcessingZoom, LayerSwitch::On);
+        });
+        let chosen_ys = yellow_switch_ys_px(&chosen_only);
+        assert_eq!(chosen_ys.len(), 1, "включён только выбранный слой: {chosen_ys:?}");
+        assert!(
+            (chosen_ys[0] - all_on_ys[1]).abs() < 2.0,
+            "единственный жёлтый переключатель — в строке слоя (вторая жёлтая при «All Layers»): {chosen_ys:?} / {all_on_ys:?}"
+        );
+        assert!(margin_strip_is_black(&all_on_shot), "страница непрозрачна");
+        check_golden("settings_debug_page_all_layers", &all_on_shot);
+    });
+}
+
+#[test]
+fn the_grid_page_marks_the_current_side_with_an_accent_checkmark_that_follows_the_snapshot() {
+    with_rig(|rig| {
+        let open_grid = |side: u8| {
+            let mut driver = driver_with_page(|settings| {
+                settings.debug.summary_grid = SummaryGridSetting::try_from(side).expect("допустимая сторона");
+            });
+            driver.act(ScreenAction::SettingsPagePushed(SettingsPage::Choice(
+                SettingItem::DebugSummaryGrid,
+            )));
+            driver.run(SETTLE_MS);
+            driver
+        };
+        let default_grid = open_grid(4);
+        let default_shot = render(rig, &default_grid);
+        let eight = open_grid(8);
+        let eight_shot = render(rig, &eight);
+
+        assert!(margin_strip_is_black(&eight_shot), "подстраница непрозрачна");
+        let first_check = default_grid.icon_center_px(IconId::Check).expect("галочка у 4×4");
+        let second_check = eight.icon_center_px(IconId::Check).expect("галочка у 8×8");
+        assert!(
+            second_check.1 > first_check.1 + 20.0,
+            "галочка переехала на строку ниже вслед за снимком: {first_check:?} → {second_check:?}"
+        );
+        let window_of = |center: (f32, f32)| {
+            (
+                (center.0 - 24.0) as u32,
+                (center.1 - 24.0) as u32,
+                (center.0 + 24.0) as u32,
+                (center.1 + 24.0) as u32,
+            )
+        };
+        assert!(
+            eight_shot.count_in(window_of(second_check), focus_yellow) > 50,
+            "галочка жёлтая"
+        );
+        assert_eq!(
+            eight_shot.count_in(window_of(first_check), focus_yellow),
+            0,
+            "у 4×4 галочки больше нет"
+        );
+        let _ = default_shot;
+        check_golden("settings_debug_summary_grid_page", &eight_shot);
     });
 }

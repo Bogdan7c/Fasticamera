@@ -189,6 +189,7 @@ fn expected_labels(entry: &CatalogEntry) -> Vec<&'static str> {
         | WorkloadKind::MotionAlign { .. }
         | WorkloadKind::DenoiseProfile { .. }
         | WorkloadKind::VideoChain16b { .. }
+        | WorkloadKind::VideoChainSummary { .. }
         | WorkloadKind::VideoStab07 { .. } => unreachable!("не baseline"),
         // Снимок: образцовая полоса по проходам и отрезки «до/после образца» и отделки (`photo::timing`).
         WorkloadKind::Still | WorkloadKind::StillTuned { .. } => isp_vulkan::photo::PhotoGpuPoint::span_labels(),

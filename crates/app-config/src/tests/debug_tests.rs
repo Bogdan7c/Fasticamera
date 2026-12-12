@@ -1,7 +1,7 @@
 //! Тесты группы «Debug»: тумблер журнала меняет снимок, переживает перезапуск, старый файл без группы читается.
 
 use serde_json::json;
-use settings_contract::{FlightRecorderSwitch, SettingChange};
+use settings_contract::{DebugLayer, FlightRecorderSwitch, LayerSwitch, SettingChange, SummaryGridSetting};
 use std::fs;
 
 use super::{FILE_NAME, applied, open, read_json};
@@ -56,8 +56,144 @@ fn file_written_before_the_debug_group_reads_with_recorder_off() {
     let settings = opened.store.snapshot().settings.clone();
     assert_eq!(settings.debug.flight_recorder, FlightRecorderSwitch::Off);
     assert_eq!(
+        settings.debug.layers.all_layers,
+        LayerSwitch::Off,
+        "слои выключены (FR23)"
+    );
+    assert!(settings.debug.layers.chosen.is_empty());
+    assert_eq!(
+        settings.debug.summary_grid,
+        SummaryGridSetting::default(),
+        "сетка 4x4 (FR21)"
+    );
+    assert_eq!(
         settings.photo.format,
         settings_contract::PhotoFormat::Jpeg,
         "остальное из файла не потеряно"
+    );
+}
+
+#[test]
+fn file_of_session_01_with_only_the_recorder_switch_reads_with_default_layers_and_grid() {
+    let dir = TempDir::new("debug-old-recorder-only");
+    // Файл из сессии 01: в группе `debug` один тумблер, слоёв и сетки ещё нет.
+    let old_file = format!(
+        r#"{{"schema_version":{CURRENT_SCHEMA_VERSION},"settings":{{"debug":{{"flight_recorder":"on"}}}},"imported":{{"legacy_white":true}}}}"#
+    );
+    fs::write(dir.path().join(FILE_NAME), old_file).expect("запись");
+    let opened = open(dir.path());
+    assert_eq!(opened.outcome, LoadOutcome::Loaded { migrated_from: None });
+    let debug = opened.store.snapshot().settings.debug;
+    assert_eq!(debug.flight_recorder, FlightRecorderSwitch::On, "тумблер не потерян");
+    assert_eq!(debug.layers.all_layers, LayerSwitch::Off);
+    assert_eq!(debug.summary_grid.side(), 4);
+}
+
+#[test]
+fn layer_selection_and_grid_are_applied_persisted_and_seen_after_reopen() {
+    let dir = TempDir::new("debug-layers-grid");
+    {
+        let opened = open(dir.path());
+        let chosen = applied(opened.store.apply(SettingChange::DebugLayer {
+            layer: DebugLayer::ProcessingZoom,
+            switch: LayerSwitch::On,
+        }));
+        assert!(chosen.settings.debug.layers.chosen.contains(DebugLayer::ProcessingZoom));
+        assert_eq!(
+            chosen.settings.debug.layers.all_layers,
+            LayerSwitch::Off,
+            "All не тронут"
+        );
+        let all_on = applied(opened.store.apply(SettingChange::DebugAllLayers(LayerSwitch::On)));
+        assert_eq!(all_on.settings.debug.layers.all_layers, LayerSwitch::On);
+        assert!(
+            all_on.settings.debug.layers.chosen.contains(DebugLayer::ProcessingZoom),
+            "выбор сохранён"
+        );
+        let grid = SummaryGridSetting::try_from(16).expect("16 допустимо");
+        let after = applied(opened.store.apply(SettingChange::DebugSummaryGrid(grid)));
+        assert_eq!(after.settings.debug.summary_grid, grid);
+    }
+    assert_eq!(
+        read_json(dir.path())["settings"]["debug"]["layers"],
+        json!({ "all_layers": "on", "chosen": ["processing_zoom"] })
+    );
+    assert_eq!(read_json(dir.path())["settings"]["debug"]["summary_grid"], json!(16));
+    let reopened = open(dir.path());
+    let debug = reopened.store.snapshot().settings.debug;
+    assert_eq!(debug.layers.all_layers, LayerSwitch::On);
+    assert!(debug.layers.chosen.contains(DebugLayer::ProcessingZoom));
+    assert_eq!(debug.summary_grid.side(), 16);
+}
+
+#[test]
+fn turning_all_layers_off_after_reopen_restores_the_chosen_set() {
+    let dir = TempDir::new("debug-all-off-restores");
+    {
+        let opened = open(dir.path());
+        applied(opened.store.apply(SettingChange::DebugLayer {
+            layer: DebugLayer::ProcessingZoom,
+            switch: LayerSwitch::On,
+        }));
+        applied(opened.store.apply(SettingChange::DebugAllLayers(LayerSwitch::On)));
+    }
+    let reopened = open(dir.path());
+    let after = applied(reopened.store.apply(SettingChange::DebugAllLayers(LayerSwitch::Off)));
+    assert_eq!(after.settings.debug.layers.all_layers, LayerSwitch::Off);
+    assert!(
+        after.settings.debug.layers.includes(DebugLayer::ProcessingZoom),
+        "прежний выбор вернулся"
+    );
+}
+
+#[test]
+fn file_with_a_layer_unknown_to_this_build_loads_without_losing_other_settings() {
+    let dir = TempDir::new("debug-unknown-layer");
+    // Файл записала сборка новее (в ней есть слой, которого здесь нет), схема файла та же: без терпимости к имени
+    // слоя весь файл ушёл бы в карантин, а настройки владельца сбросились бы на умолчания.
+    let newer_build_file = format!(
+        r#"{{"schema_version":{CURRENT_SCHEMA_VERSION},"settings":{{"photo":{{"format":"jpeg"}},"debug":{{"flight_recorder":"on","layers":{{"all_layers":"off","chosen":["future_layer","processing_zoom"]}},"summary_grid":16}}}},"imported":{{"legacy_white":true}}}}"#
+    );
+    fs::write(dir.path().join(FILE_NAME), newer_build_file).expect("запись");
+    let opened = open(dir.path());
+    assert_eq!(
+        opened.outcome,
+        LoadOutcome::Loaded { migrated_from: None },
+        "файл прочитан, а не отложен в карантин"
+    );
+    let settings = opened.store.snapshot().settings.clone();
+    assert_eq!(
+        settings.photo.format,
+        settings_contract::PhotoFormat::Jpeg,
+        "настройки владельца целы"
+    );
+    assert_eq!(settings.debug.flight_recorder, FlightRecorderSwitch::On);
+    assert_eq!(settings.debug.summary_grid.side(), 16);
+    assert!(settings.debug.layers.chosen.contains(DebugLayer::ProcessingZoom));
+    let quarantined = fs::read_dir(dir.path())
+        .expect("каталог")
+        .filter_map(Result::ok)
+        .any(|entry| entry.file_name().to_string_lossy().contains(".corrupt-"));
+    assert!(!quarantined, "карантинного файла нет");
+}
+
+#[test]
+fn file_with_a_grid_out_of_range_is_still_set_aside_whole_like_any_invalid_value() {
+    let dir = TempDir::new("debug-grid-out-of-range");
+    // Недопустимое ЗНАЧЕНИЕ (в отличие от неизвестного имени слоя) остаётся ошибкой формы файла, как у всех настроек.
+    let bad_file = format!(
+        r#"{{"schema_version":{CURRENT_SCHEMA_VERSION},"settings":{{"debug":{{"summary_grid":99}}}},"imported":{{"legacy_white":true}}}}"#
+    );
+    fs::write(dir.path().join(FILE_NAME), bad_file).expect("запись");
+    let opened = open(dir.path());
+    assert!(
+        matches!(opened.outcome, LoadOutcome::CorruptSetAside { .. }),
+        "{:?}",
+        opened.outcome
+    );
+    assert_eq!(
+        opened.store.snapshot().settings.debug.summary_grid.side(),
+        4,
+        "умолчание"
     );
 }

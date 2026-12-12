@@ -2,6 +2,7 @@
 //!
 //! Журнал пишет crate `frame-journal`; приложение только собирает его и раздаёт системам узкие ссылки. Модули:
 //! * [`launch`] — секция `flight_recorder` конфига запуска (каталог, переопределения, `launch_override`);
+//! * [`debug_mapping`] — единственное место, где слои и сетка настроек Debug связываются со слоями и сеткой журнала;
 //! * [`control`] — управляющий поток: запросы с потока отрисовки (тумблер, очистка) идут через почтовый ящик;
 //! * [`service_wiring`] — [`FlightRecorder`] (владелец жизни, создаётся при `initialize`) и [`FlightRecorderLink`]
 //!   (то, что получают остальные части приложения);
@@ -15,6 +16,7 @@
 //! предупреждение в лог и исход, не паника и не отказ записи.
 
 pub mod control;
+mod debug_mapping;
 pub mod launch;
 pub mod mux_packets;
 pub mod recording_header;
@@ -24,7 +26,9 @@ pub mod thermal;
 pub mod thermal_source;
 
 pub use control::{ControlHandle, ControlOutcome, PostOutcome};
-pub use launch::{FlightRecorderConfigError, FlightRecorderLaunch, FlightRecorderSection, LaunchOverride};
+pub use launch::{
+    FlightRecorderConfigError, FlightRecorderLaunch, FlightRecorderSection, LaunchLayers, LaunchOverride,
+};
 pub use mux_packets::{MuxPacketJournal, WrittenPacket, forced_step_us};
 pub use recording_journal::RecordingJournal;
 pub use service_wiring::{FlightRecorder, FlightRecorderLink, RecorderIdentity};
@@ -40,6 +44,8 @@ pub fn scenario_recording_journal() -> RecordingJournal {
         .unwrap_or_default()
 }
 
+#[cfg(test)]
+mod launch_overrides_tests;
 #[cfg(test)]
 mod recording_journal_tests;
 #[cfg(test)]

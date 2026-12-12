@@ -31,6 +31,7 @@ use isp_vulkan::saturation::{
     DEFAULT_DIGEST_FRAMES, GpuMemoryReport, PASS_LOG_CAPACITY_FRAMES, PlaneShift, RawFrameHolder, SequenceConfig,
     ViewfinderCounters, ViewfinderSaturationConfig, synthesize_sequence, synthetic_raw10_holder,
 };
+use isp_vulkan::viewfinder::front_pass::summary::FrontSummary;
 use isp_vulkan::viewfinder::{
     FrontPassAwbMode, IspStage, PreviewGridPlan, PreviewResolutionPolicy, ViewfinderGeometry, ViewfinderIsp,
 };
@@ -134,6 +135,7 @@ pub(super) fn record_with_optional_align<'a>(
     raw_frame: &FusedRawFrame<'_>,
     plan: &PreviewGridPlan,
     cur_shift_preview: PlaneShift,
+    summary: FrontSummary,
 ) -> Result<isp_vulkan::normalized_plane::CleanedMosaic<'a>, String> {
     let slot = raw_frame.frame_slot;
     let use_sliding = !matches!(grid, DenoiseProfileGrid::Screen1440x1080);
@@ -212,12 +214,12 @@ pub(super) fn record_with_optional_align<'a>(
             })
         };
         denoiser
-            .record_preview_raw_with_alignment(command_buffer, raw_frame, plan, Some(&mut hook))
+            .record_preview_raw_with_alignment_and_summary(command_buffer, raw_frame, plan, Some(&mut hook), summary)
             .map_err(|e| e.to_string())
     } else {
         slot_used_solver[slot] = false;
         denoiser
-            .record_preview_raw(command_buffer, raw_frame, plan)
+            .record_preview_raw_with_alignment_and_summary(command_buffer, raw_frame, plan, None, summary)
             .map_err(|e| e.to_string())
     }
 }
@@ -351,6 +353,7 @@ impl DenoiseProfileWork {
                 },
                 &self.plan,
                 cur_shift_preview,
+                FrontSummary::Off,
             )
             .and_then(|mosaic| {
                 record_isp_cleaned(
@@ -453,6 +456,7 @@ impl SaturationWorkload for DenoiseProfileWork {
             },
             &self.plan,
             cur_shift_preview,
+            FrontSummary::Off,
         )
         .and_then(|mosaic| {
             record_isp_cleaned(

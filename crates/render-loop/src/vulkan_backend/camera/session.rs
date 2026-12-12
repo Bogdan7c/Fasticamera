@@ -37,6 +37,7 @@ mod release;
 mod shutdown;
 mod slot;
 mod still_feed;
+mod tail_summary;
 mod transition;
 mod unchanged;
 mod video_direct_steps;

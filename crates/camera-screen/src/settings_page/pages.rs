@@ -53,7 +53,7 @@ fn drill_row(label: &str, value: String, page: SettingsPage) -> RowContent {
     }
 }
 
-fn choice_row(item: SettingItem, label: &str, value: String) -> RowContent {
+pub(super) fn choice_row(item: SettingItem, label: &str, value: String) -> RowContent {
     drill_row(label, value, SettingsPage::Choice(item))
 }
 

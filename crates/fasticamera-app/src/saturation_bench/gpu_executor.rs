@@ -21,7 +21,8 @@ use isp_vulkan::saturation::{
 use ui_render_vulkan::saturation::FrameComposition;
 
 use super::catalog::{
-    BackdropRhythm, CatalogEntry, DisplayScreen, PlaneCutPath, ScopeInputKind, ViewfinderVariant, WorkloadKind,
+    BackdropRhythm, BenchSummaryPlan, CatalogEntry, DisplayScreen, PlaneCutPath, ScopeInputKind, ViewfinderVariant,
+    WorkloadKind,
 };
 use super::digest_report::DigestOutcome;
 use super::draw_filter::DrawFilter;
@@ -298,6 +299,20 @@ impl GpuWorkloadExecutor {
                 tone_base,
                 color_mode,
             } => self.build_video_chain_16b(grid, stab_margin_cells, denoise, tone_base, color_mode, scene),
+            WorkloadKind::VideoChainSummary {
+                grid,
+                denoise,
+                tail_summary,
+                front_summary,
+            } => self.build_video_chain_summary(
+                grid,
+                denoise,
+                BenchSummaryPlan {
+                    tail: tail_summary,
+                    front: front_summary,
+                },
+                scene,
+            ),
             WorkloadKind::VideoStab07 {
                 grid,
                 denoise,

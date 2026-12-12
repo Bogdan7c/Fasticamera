@@ -6,7 +6,8 @@
 //!   swapchain растёт на всё время жизни бэкенда, а не одной surface;
 //! * приёмник ([`frame_journal::JournalSink`]) по умолчанию выключен (`JournalSink::disabled()`): тогда ни одна запись
 //!   не собирается, а решения конвейера от журнала не зависят ни при каком состоянии приёмника;
-//! * [`steps`] — записи шага видео и время GPU шага; [`encoder`] — подачи в кодер; [`loss`] — потери кадров, события
+//! * [`steps`] — записи шага видео и время GPU шага; `summary` — сводка шейдера видео-хвоста (слой «Обработка и
+//!   зум»); [`encoder`] — подачи в кодер; [`loss`] — потери кадров, события
 //!   сбоев и действия; [`screen`] — тики экрана и реальные времена показа.
 //!
 //! # Инварианты
@@ -20,9 +21,12 @@
 //! 4. Свои причины и маршруты поток рендера переводит в метки журнала здесь, словари `frame-journal` их не знают.
 
 pub(in crate::vulkan_backend::camera) mod encoder;
+mod front_levels;
 pub(in crate::vulkan_backend::camera) mod loss;
 pub(in crate::vulkan_backend) mod screen;
 pub(in crate::vulkan_backend::camera) mod steps;
+mod summary;
+pub(in crate::vulkan_backend::camera) mod summary_failure;
 
 use frame_journal::JournalSink;
 
@@ -39,6 +43,8 @@ pub(in crate::vulkan_backend) struct RenderJournal {
     screen: ScreenJournalState,
     /// Последний отданный коэффициент зума (отдаётся только при изменении).
     last_zoom_ratio: Option<f32>,
+    /// Какие стадии уже записали событие «сводка шейдера недоступна» в этом взводе (раз за взвод, см. `summary`).
+    summary_unavailable_reported: summary::UnavailableReported,
 }
 
 impl RenderJournal {

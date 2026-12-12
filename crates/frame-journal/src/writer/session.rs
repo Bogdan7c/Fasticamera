@@ -12,7 +12,7 @@ use super::header::{Header, SCHEMA_VERSION};
 use super::line_sink::{AppendOutcome, FlushFailure, LineSink};
 use crate::config::JournalConfig;
 use crate::outcome::{IoStage, JournalFailure, RecordingSummary};
-use crate::record::{JournalOwnEvent, QueuedRecord, StampedRecord, append_json_line};
+use crate::record::{JournalOwnEvent, LossLane, QueuedRecord, StampedRecord, append_json_line};
 
 pub(crate) struct RecordingSession<W: Write> {
     sink: LineSink<W>,
@@ -42,6 +42,7 @@ impl<W: Write> RecordingSession<W> {
             mode: request.start.mode,
             video: &request.start.video,
             layers: request.layers.names(),
+            summary_grid: request.summary_grid,
             config,
             started_ns: request.started_ns,
             started_unix_ms: request.started_unix_ms,
@@ -91,10 +92,11 @@ impl<W: Write> RecordingSession<W> {
         }
     }
 
-    /// Записывает потерю: считает `count` потерянных и (если файл жив) пишет событие `journal_records_lost`.
-    pub(crate) fn report_lost(&mut self, count: u64, now_ns: u64) {
+    /// Записывает потерю: считает `count` потерянных и (если файл жив) пишет событие `journal_records_lost`
+    /// с пометкой полосы, в которой записи пропали.
+    pub(crate) fn report_lost(&mut self, count: u64, lane: LossLane, now_ns: u64) {
         self.counters.note_lost(count);
-        let event = QueuedRecord::journal_event(JournalOwnEvent::JournalRecordsLost { count });
+        let event = QueuedRecord::journal_event(JournalOwnEvent::JournalRecordsLost { count, lane });
         // Событие о потере — тоже запись: сломанный файл его не примет, но потеря уже посчитана выше.
         let stamped = StampedRecord {
             timestamp_ns: now_ns,
@@ -175,6 +177,7 @@ mod tests {
     use crate::layer::LayerSet;
     use crate::record::{ActionRecord, BaseRecord};
     use crate::recording::{AppInfo, DeviceInfo, RecordingJournalStart, RecordingMode, SettingsSnapshot, VideoInfo};
+    use crate::summary::JournalSummaryGrid;
 
     /// Писатель, который складывает байты в общий буфер и по сигналу начинает падать.
     #[derive(Clone)]
@@ -230,6 +233,7 @@ mod tests {
                 thermal_at_start: None,
             },
             layers: LayerSet::empty(),
+            summary_grid: JournalSummaryGrid::DEFAULT,
             started_ns: 10,
             started_unix_ms: None,
             reply,
@@ -295,7 +299,7 @@ mod tests {
         )
         .unwrap();
         session.accept(&record(20));
-        session.report_lost(4, 30);
+        session.report_lost(4, LossLane::Base, 30);
         let summary = session.finish(100);
 
         let text = String::from_utf8(written.lock().unwrap().clone()).unwrap();

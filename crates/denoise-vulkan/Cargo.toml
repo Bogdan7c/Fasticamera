@@ -22,10 +22,16 @@ noise-model.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+# Свой же crate с фичей test-support: чтение накопителей сводки уровней в тестах (как у isp-vulkan).
+denoise-vulkan = { path = ".", features = ["test-support"] }
 # Блокирующие отправки и readback для ПК-тестов на настоящем GPU.
 gpu-vulkan = { workspace = true, features = ["test-support"] }
 camera-contract = { workspace = true, features = ["fixtures"] }
 isp-model.workspace = true
+
+[features]
+# Чтение сырых накопителей сводки уровней для ПК-тестов. В боевые сборки НЕ включается.
+test-support = ["isp-vulkan/test-support"]
 
 [lints]
 workspace = true

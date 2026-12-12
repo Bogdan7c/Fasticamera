@@ -11,8 +11,7 @@ use gpu_vulkan::error::GpuError;
 use isp_model::params::IspParams;
 
 use super::config::{VideoEncoderWriteSupport, VideoTailColorMode, WarpWindowMode};
-use super::placement::EncoderBindings;
-use super::tail_output::TailOutputKind;
+use super::tail_output::{TailExtraBindings, TailOutputKind, TailPassFlavor};
 use super::tail_pass::VideoTailPass;
 use crate::frame_style::FrameStyleBindings;
 use crate::normalized_plane::CleanedCellImage;
@@ -48,8 +47,9 @@ impl VideoTailPasses {
         frame_slots: usize,
         color_mode: VideoTailColorMode,
         encoder_write: VideoEncoderWriteSupport,
+        flavor: TailPassFlavor,
     ) -> Result<Self, GpuError> {
-        let preview_only = VideoTailPass::new(context, frame_slots, color_mode, TailOutputKind::PreviewOnly)?;
+        let preview_only = VideoTailPass::new(context, frame_slots, color_mode, TailOutputKind::PreviewOnly, flavor)?;
         let direct_kind = match encoder_write {
             VideoEncoderWriteSupport::PreviewOnly => None,
             VideoEncoderWriteSupport::Direct => Some(TailOutputKind::PreviewAndEncoderImage),
@@ -57,7 +57,7 @@ impl VideoTailPasses {
         };
         let with_encoder_image = match direct_kind {
             None => None,
-            Some(kind) => Some(VideoTailPass::new(context, frame_slots, color_mode, kind)?),
+            Some(kind) => Some(VideoTailPass::new(context, frame_slots, color_mode, kind, flavor)?),
         };
         // Половинное превью оставляет полноразмерную картинку нетронутой, а фото во время записи читает именно её:
         // второй набор прямых пайплайнов с полной картинкой собирается сразу, чтобы шаг с фото не компилировал шейдеры.
@@ -67,6 +67,7 @@ impl VideoTailPasses {
                 frame_slots,
                 color_mode,
                 TailOutputKind::PreviewAndEncoderImage,
+                flavor,
             )?),
             VideoEncoderWriteSupport::PreviewOnly | VideoEncoderWriteSupport::Direct => None,
         };
@@ -98,8 +99,9 @@ impl VideoTailPasses {
         Ok(())
     }
 
-    /// Привязывает ресурсы кадра выбранному варианту и проверяет dispatch. `encoder_binding` — картинка кодера для
-    /// прямого варианта (`Some` ⇔ выбран [`TailOutputChoice::PreviewAndEncoderImage`]).
+    /// Привязывает ресурсы кадра выбранному варианту и проверяет dispatch. `extra_bindings.encoder` — картинка кодера для
+    /// прямого варианта (`Some` ⇔ выбран [`TailOutputChoice::PreviewAndEncoderImage`]); `extra_bindings.summary` — буфер
+    /// сводки двойника со сводкой.
     #[expect(
         clippy::too_many_arguments,
         reason = "привязка и проверка dispatch прохода видео-ISP"
@@ -119,7 +121,7 @@ impl VideoTailPasses {
         crop_offset_cells: vk::Offset2D,
         warp_binding: Option<DescriptorResource>,
         output: TailOutputChoice,
-        encoder_binding: Option<EncoderBindings>,
+        extra_bindings: TailExtraBindings,
     ) -> Result<PassPushConstants, GpuError> {
         let pass = self.pass_mut(output)?;
         pass.prepare_and_check(
@@ -135,7 +137,7 @@ impl VideoTailPasses {
             target_extent,
             crop_offset_cells,
             warp_binding,
-            encoder_binding,
+            extra_bindings,
         )
     }
 

@@ -137,7 +137,7 @@ pub fn ensure_installed(
         .flight_recorder()
         .cloned()
         .unwrap_or_else(|| FlightRecorderLink::unavailable("initialize не создал журнал"));
-    flight_recorder.post_setting(settings.snapshot.settings.debug.flight_recorder);
+    flight_recorder.post_debug_settings(settings.snapshot.settings.debug);
     let journal_sink = flight_recorder.sink().clone();
     // Пресеты вида открываются ДО рендера: начальный вид (активный пресет) обязан действовать с первого кадра
     // видоискателя, поэтому уходит бэкенду при сборке, а не командой после старта.

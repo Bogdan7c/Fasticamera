@@ -14,7 +14,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use frame_journal::{
     AppInfo, BeginOutcome, DeviceInfo, EndOutcome, JournalConfig, JournalDesired, JournalDirectory, JournalService,
-    JournalSink, LayerSet, RecordingJournalEnd, RecordingJournalStart, RecordingMode, SettingsSnapshot, VideoInfo,
+    JournalSink, JournalSummaryGrid, LayerSet, RecordingJournalEnd, RecordingJournalStart, RecordingMode,
+    SettingsSnapshot, SummaryGridSide, VideoInfo,
 };
 use serde_json::Value;
 
@@ -49,20 +50,61 @@ pub struct JournalProbe {
     service: JournalService,
     _directory: TempDirectory,
     path: PathBuf,
+    label: String,
 }
 
 impl JournalProbe {
     /// Включает журнал и начинает запись видео `label` (до кадров: предыстория держит лишь последние секунды).
     pub fn recording(label: &str) -> Self {
-        let directory = TempDirectory::new(label);
-        let config = JournalConfig {
+        Self::recording_with(label, JournalDesired::enabled(LayerSet::empty()), Self::quick_config())
+    }
+
+    /// Журнал с включёнными слоями `layers` и сеткой зон сводок `grid_side` x `grid_side` (слои и сетка фиксируются на
+    /// старте записи, как в продукте).
+    pub fn recording_with_layers(label: &str, layers: LayerSet, grid_side: u32) -> Self {
+        let side = SummaryGridSide::new(grid_side).expect("сторона сетки в пределах журнала");
+        let desired = JournalDesired::enabled(layers).with_summary_grid(JournalSummaryGrid::square(side));
+        Self::recording_with(label, desired, Self::quick_config())
+    }
+
+    /// Конфиг службы с частым сбросом: тесты не ждут по четверти секунды.
+    pub fn quick_config() -> JournalConfig {
+        JournalConfig {
             drain_interval_ms: 5,
             flush_interval_ms: 20,
             ..JournalConfig::default()
-        };
+        }
+    }
+
+    /// Запись с произвольным желаемым состоянием и конфигом службы.
+    pub fn recording_with(label: &str, desired: JournalDesired, config: JournalConfig) -> Self {
+        let mut probe = Self::idle_with(label, desired, config);
+        probe.begin_recording();
+        probe
+    }
+
+    /// Служба включена по `desired`, приёмник отдан системам, но запись видео ещё НЕ началась: журнал копит
+    /// предысторию, а слои и сетку можно сменить [`Self::set_desired`] (как в продукте вне записи).
+    pub fn idle_with(label: &str, desired: JournalDesired, config: JournalConfig) -> Self {
+        let directory = TempDirectory::new(label);
         let service =
             JournalService::new(config, JournalDirectory::new(directory.path())).expect("конфиг журнала верен");
-        service.set_desired(JournalDesired::enabled(LayerSet::empty()));
+        service.set_desired(desired);
+        Self {
+            service,
+            _directory: directory,
+            path: PathBuf::new(),
+            label: label.to_owned(),
+        }
+    }
+
+    /// Меняет желаемое состояние службы (вне записи применяется сразу, во время записи откладывается до её конца).
+    pub fn set_desired(&self, desired: JournalDesired) {
+        self.service.set_desired(desired);
+    }
+
+    /// Начинает запись видео: слои и сетка замораживаются.
+    pub fn begin_recording(&mut self) {
         let start = RecordingJournalStart {
             app: AppInfo {
                 version: "test".to_owned(),
@@ -73,7 +115,7 @@ impl JournalProbe {
             },
             mode: RecordingMode::Video,
             video: VideoInfo {
-                file_name: format!("{label}.mp4"),
+                file_name: format!("{}.mp4", self.label),
                 container: "mp4".to_owned(),
                 muxer_backend: "rust_mp4".to_owned(),
                 width: 128,
@@ -86,14 +128,10 @@ impl JournalProbe {
             settings: SettingsSnapshot::new(),
             thermal_at_start: None,
         };
-        let BeginOutcome::Started { path } = service.begin_recording(start) else {
+        let BeginOutcome::Started { path } = self.service.begin_recording(start) else {
             panic!("запись журнала не началась");
         };
-        Self {
-            service,
-            _directory: directory,
-            path,
-        }
+        self.path = path;
     }
 
     /// Журнал ВЫКЛЮЧЕН: служба есть, приёмник отдан системам, но записи нет и файла нет (`begin_recording` → `Off`).
@@ -106,6 +144,7 @@ impl JournalProbe {
             service,
             _directory: directory,
             path: PathBuf::new(),
+            label: label.to_owned(),
         }
     }
 

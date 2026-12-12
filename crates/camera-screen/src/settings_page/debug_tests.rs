@@ -1,11 +1,38 @@
 //! Модель страницы `Debug` и входа на неё (FR16–FR19): что показывается по снимку и что уходит по нажатию.
 
-use settings_contract::{AppSettings, FlightRecorderSwitch, SettingChange};
-use ui_kit::list::{RowAccessory, SwitchState};
+use settings_contract::{
+    AppSettings, DebugLayer, FlightRecorderSwitch, LayerSwitch, PersistenceState, SettingChange, SettingItem,
+    SummaryGridSetting,
+};
+use ui_kit::list::{CheckState, RowAccessory, SwitchState};
 
-use super::content_tests::{row, rows, simple};
-use super::{RowIntent, SettingsPageConfig, SettingsPageConfigError, ToggleTarget};
+use super::content_tests::{checked_labels, row, rows, simple};
+use super::{
+    PageContent, PageInputs, RowIntent, SettingsPageConfig, SettingsPageConfigError, ToggleTarget, build_page,
+};
 use crate::settings_view::SettingsPage;
+
+/// Страница `page` по снимку `settings` и заданному конфигу (общий помощник берёт конфиг по умолчанию).
+fn page_with_config(page: SettingsPage, settings: &AppSettings, config: &SettingsPageConfig) -> PageContent {
+    build_page(
+        page,
+        Some(SettingsPage::Debug),
+        &PageInputs {
+            settings,
+            persistence: &PersistenceState::Saved,
+            warnings: &[],
+            presets: &[],
+            video_facts: &crate::video::VideoFacts::default(),
+            saf_notice: None,
+            numeric_notice: None,
+            config,
+        },
+    )
+}
+
+fn grid(side: u8) -> SummaryGridSetting {
+    SummaryGridSetting::try_from(side).expect("допустимая сторона сетки")
+}
 
 #[test]
 fn debug_is_the_last_group_of_the_main_page_after_advanced() {
@@ -88,5 +115,214 @@ fn the_confirmation_window_comes_from_config_data_and_zero_is_refused() {
     assert_eq!(
         zero.validate(),
         Err(SettingsPageConfigError::ZeroClearJournalsConfirmWindow)
+    );
+}
+
+#[test]
+fn the_debug_page_rows_come_in_the_decided_order() {
+    let content = simple(SettingsPage::Debug, &AppSettings::default());
+
+    let labels: Vec<_> = rows(&content).iter().map(|row| row.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Flight Recorder",
+            "All Layers",
+            "Processing & Zoom",
+            "Summary Grid",
+            "Clear Journals"
+        ]
+    );
+}
+
+#[test]
+fn by_default_all_layers_and_every_layer_are_off_and_toggleable() {
+    let content = simple(SettingsPage::Debug, &AppSettings::default());
+
+    let all = row(&content, "All Layers");
+    assert_eq!(all.accessory, RowAccessory::Switch(SwitchState::Off));
+    assert_eq!(all.intent, RowIntent::Toggle(ToggleTarget::DebugAllLayers));
+    let layer = row(&content, "Processing & Zoom");
+    assert_eq!(layer.accessory, RowAccessory::Switch(SwitchState::Off));
+    assert_eq!(
+        layer.intent,
+        RowIntent::Toggle(ToggleTarget::DebugLayer(DebugLayer::ProcessingZoom))
+    );
+}
+
+#[test]
+fn layer_toggles_send_the_matching_changes() {
+    assert_eq!(
+        ToggleTarget::DebugAllLayers.change_for(SwitchState::On),
+        SettingChange::DebugAllLayers(LayerSwitch::On)
+    );
+    assert_eq!(
+        ToggleTarget::DebugLayer(DebugLayer::ProcessingZoom).change_for(SwitchState::Off),
+        SettingChange::DebugLayer {
+            layer: DebugLayer::ProcessingZoom,
+            switch: LayerSwitch::Off
+        }
+    );
+}
+
+#[test]
+fn a_chosen_layer_shows_on_while_all_layers_is_off() {
+    let mut settings = AppSettings::default();
+    settings.debug.layers = settings
+        .debug
+        .layers
+        .with_layer(DebugLayer::ProcessingZoom, LayerSwitch::On);
+    let content = simple(SettingsPage::Debug, &settings);
+
+    assert_eq!(
+        row(&content, "All Layers").accessory,
+        RowAccessory::Switch(SwitchState::Off)
+    );
+    let layer = row(&content, "Processing & Zoom");
+    assert_eq!(layer.accessory, RowAccessory::Switch(SwitchState::On));
+    assert!(
+        matches!(layer.intent, RowIntent::Toggle(_)),
+        "при выключенном All слой нажимается"
+    );
+}
+
+#[test]
+fn with_all_layers_on_the_layer_rows_show_on_and_a_tap_does_nothing() {
+    let mut settings = AppSettings::default();
+    settings.debug.layers = settings.debug.layers.with_all_layers(LayerSwitch::On);
+    let content = simple(SettingsPage::Debug, &settings);
+
+    assert_eq!(
+        row(&content, "All Layers").accessory,
+        RowAccessory::Switch(SwitchState::On)
+    );
+    let layer = row(&content, "Processing & Zoom");
+    assert_eq!(
+        layer.accessory,
+        RowAccessory::Switch(SwitchState::On),
+        "выбор слоёв пуст, но All включает любой слой"
+    );
+    assert_eq!(
+        layer.intent,
+        RowIntent::Inert,
+        "нажатие по слою при включённом All ничего не шлёт"
+    );
+    let footnote = content
+        .groups
+        .iter()
+        .find(|group| group.rows.iter().any(|row| row.label == "All Layers"))
+        .and_then(|group| group.footnote.as_deref())
+        .expect("под слоями есть сноска");
+    assert!(
+        footnote.contains("Turn it off"),
+        "сноска объясняет, почему слои не нажимаются: {footnote}"
+    );
+}
+
+#[test]
+fn turning_all_off_brings_back_the_previous_layer_rows() {
+    let mut settings = AppSettings::default();
+    settings.debug.layers = settings.debug.layers.with_all_layers(LayerSwitch::On);
+    let all_on = simple(SettingsPage::Debug, &settings);
+    settings.debug.layers = settings.debug.layers.with_all_layers(LayerSwitch::Off);
+    let all_off = simple(SettingsPage::Debug, &settings);
+
+    assert_eq!(
+        row(&all_on, "Processing & Zoom").accessory,
+        RowAccessory::Switch(SwitchState::On)
+    );
+    assert_eq!(
+        row(&all_off, "Processing & Zoom").accessory,
+        RowAccessory::Switch(SwitchState::Off),
+        "ничего не выбирали — после выключения All слой снова выключен"
+    );
+}
+
+#[test]
+fn the_summary_grid_row_shows_the_value_and_opens_the_choice_page() {
+    let content = simple(SettingsPage::Debug, &AppSettings::default());
+    let grid_row = row(&content, "Summary Grid");
+
+    assert_eq!(grid_row.value.as_deref(), Some("4×4"));
+    assert_eq!(grid_row.accessory, RowAccessory::Chevron);
+    assert_eq!(
+        grid_row.intent,
+        RowIntent::Open(SettingsPage::Choice(SettingItem::DebugSummaryGrid))
+    );
+    assert!(SettingsPage::Choice(SettingItem::DebugSummaryGrid).exists());
+    let footnote = content
+        .groups
+        .iter()
+        .find(|group| group.rows.iter().any(|row| row.label == "Summary Grid"))
+        .and_then(|group| group.footnote.as_deref())
+        .expect("под сеткой есть сноска");
+    assert!(footnote.contains("GPU"), "сноска называет цену сетки: {footnote}");
+    assert!(footnote.contains("larger"), "сноска называет рост журнала: {footnote}");
+}
+
+#[test]
+fn the_grid_page_lists_the_configured_options_checks_the_current_one_and_a_tap_requests_it() {
+    let mut settings = AppSettings::default();
+    settings.debug.summary_grid = grid(8);
+    let content = simple(SettingsPage::Choice(SettingItem::DebugSummaryGrid), &settings);
+
+    assert_eq!(content.title, "Summary Grid");
+    let labels: Vec<_> = rows(&content).iter().map(|row| row.label.as_str()).collect();
+    assert_eq!(labels, ["4×4", "8×8", "16×16"]);
+    assert_eq!(checked_labels(&content), ["8×8"]);
+    assert_eq!(
+        row(&content, "16×16").intent,
+        RowIntent::Choose(SettingChange::DebugSummaryGrid(grid(16)))
+    );
+    assert_eq!(
+        row(&content, "4×4").accessory,
+        RowAccessory::Check(CheckState::Unchecked)
+    );
+}
+
+#[test]
+fn the_grid_options_come_from_config_data_and_an_unlisted_current_value_still_shows() {
+    let config: SettingsPageConfig =
+        serde_json::from_str(r#"{"summary_grid_choices":[2,4]}"#).expect("конфиг с другим списком сеток");
+    assert_eq!(config.validate(), Ok(()));
+    let mut settings = AppSettings::default();
+    settings.debug.summary_grid = grid(16);
+    let content = page_with_config(SettingsPage::Choice(SettingItem::DebugSummaryGrid), &settings, &config);
+
+    let labels: Vec<_> = rows(&content).iter().map(|row| row.label.as_str()).collect();
+    assert_eq!(labels, ["2×2", "4×4", "16×16"], "значение из файла не пропало с экрана");
+    assert_eq!(checked_labels(&content), ["16×16"]);
+}
+
+#[test]
+fn a_bad_grid_list_in_config_is_refused_with_its_reason() {
+    let with = |choices: Vec<u8>| SettingsPageConfig {
+        summary_grid_choices: choices,
+        ..SettingsPageConfig::default()
+    };
+    assert_eq!(SettingsPageConfig::default().validate(), Ok(()));
+    assert_eq!(
+        with(vec![]).validate(),
+        Err(SettingsPageConfigError::EmptySummaryGridChoices)
+    );
+    assert!(matches!(
+        with(vec![4, 17]).validate(),
+        Err(SettingsPageConfigError::SummaryGridChoice(_))
+    ));
+    assert!(matches!(
+        with(vec![0, 4]).validate(),
+        Err(SettingsPageConfigError::SummaryGridChoice(_))
+    ));
+    assert_eq!(
+        with(vec![8, 4, 16]).validate(),
+        Err(SettingsPageConfigError::SummaryGridChoicesNotIncreasing { previous: 8, next: 4 })
+    );
+    assert_eq!(
+        with(vec![4, 4, 8]).validate(),
+        Err(SettingsPageConfigError::SummaryGridChoicesNotIncreasing { previous: 4, next: 4 })
+    );
+    assert_eq!(
+        with(vec![8, 16]).validate(),
+        Err(SettingsPageConfigError::SummaryGridDefaultNotChoosable { default: 4 })
     );
 }

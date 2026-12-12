@@ -7,20 +7,21 @@ use std::thread::JoinHandle;
 
 use super::command::{BeginRequest, Command, EndRequest};
 use super::prehistory::Prehistory;
+use super::queues::WriterQueues;
 use super::session::RecordingSession;
 use crate::clock::boottime_ns;
 use crate::config::JournalConfig;
 use crate::directory::JournalDirectory;
 use crate::outcome::JournalFailure;
-use crate::record::{JournalOwnEvent, QueuedRecord, StampedRecord};
+use crate::record::{JournalOwnEvent, LossLane, QueuedRecord, StampedRecord};
 use crate::sink::SinkShared;
 
 /// Имя потока записи (Linux обрезает имена до 15 байт, в `/proc` оно видно как `fasticamera-jou`).
 const WRITER_THREAD_NAME: &str = "fasticamera-journal";
 
-/// Место, где лежит получатель очереди, пока поток не запущен: поток забирает его при старте и возвращает при
-/// выходе. Если запустить поток не удалось, получатель остаётся тут и следующая попытка его найдёт.
-pub(crate) type QueueSlot = Arc<Mutex<Option<Receiver<StampedRecord>>>>;
+/// Место, где лежат получатели очередей, пока поток не запущен: поток забирает их при старте и возвращает при
+/// выходе. Если запустить поток не удалось, получатели остаются тут и следующая попытка их найдёт.
+pub(crate) type QueueSlot = Arc<Mutex<Option<WriterQueues>>>;
 
 /// Рукоятка живого потока записи.
 pub(crate) struct WriterHandle {
@@ -57,9 +58,9 @@ pub(crate) fn spawn_writer(
     let join = std::thread::Builder::new()
         .name(WRITER_THREAD_NAME.to_owned())
         .spawn(move || {
-            let queue = queue_slot.lock().unwrap_or_else(PoisonError::into_inner).take();
-            let Some(queue) = queue else {
-                tracing::error!("frame-journal: record queue is missing, writer exits");
+            let queues = queue_slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+            let Some(queues) = queues else {
+                tracing::error!("frame-journal: record queues are missing, writer exits");
                 return;
             };
             let prehistory = Prehistory::new(config.prehistory_ns(), config.prehistory_max_records);
@@ -67,14 +68,14 @@ pub(crate) fn spawn_writer(
                 config,
                 directory,
                 shared,
-                queue,
+                queues,
                 control: control_receiver,
                 prehistory,
                 session: None,
                 flush_requested: false,
             };
-            let queue = worker.run();
-            *queue_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(queue);
+            let queues = worker.run();
+            *queue_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(queues);
         })?;
     Ok(WriterHandle { control, join })
 }
@@ -83,7 +84,7 @@ struct WriterThread {
     config: JournalConfig,
     directory: JournalDirectory,
     shared: Arc<SinkShared>,
-    queue: Receiver<StampedRecord>,
+    queues: WriterQueues,
     control: Receiver<Command>,
     prehistory: Prehistory,
     session: Option<RecordingSession<File>>,
@@ -92,8 +93,8 @@ struct WriterThread {
 }
 
 impl WriterThread {
-    /// Главный цикл. Возвращает получатель очереди для следующего запуска.
-    fn run(mut self) -> Receiver<StampedRecord> {
+    /// Главный цикл. Возвращает получатели очередей для следующего запуска.
+    fn run(mut self) -> WriterQueues {
         loop {
             match self.control.recv_timeout(self.config.drain_interval()) {
                 Ok(Command::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
@@ -111,7 +112,7 @@ impl WriterThread {
             }
             self.flush_if_due();
         }
-        self.queue
+        self.queues
     }
 
     fn execute(&mut self, command: Command) {
@@ -122,17 +123,20 @@ impl WriterThread {
         }
     }
 
-    /// Вычерпывает очередь записей (но не больше её ёмкости за раз, чтобы поток нагруженного продюсера не
-    /// заперл цикл) и учитывает потери приёмника.
+    /// Вычерпывает обе очереди (основную и полосу сводок; не больше их ёмкости за раз, чтобы нагруженный
+    /// продюсер не запер цикл) и учитывает потери приёмника по каждой полосе.
     fn drain_queue(&mut self) {
         let now_ns = boottime_ns();
-        for _ in 0..self.config.queue_capacity {
-            let Ok(stamped) = self.queue.try_recv() else { break };
+        for stamped in self.queues.drain_in_time_order(&self.config) {
             self.route(stamped, now_ns);
         }
         let lost = self.shared.take_lost();
         if lost > 0 {
-            self.route_loss(lost, now_ns);
+            self.route_loss(lost, LossLane::Base, now_ns);
+        }
+        let lost_summaries = self.shared.take_lost_summaries();
+        if lost_summaries > 0 {
+            self.route_loss(lost_summaries, LossLane::Summary, now_ns);
         }
         if self.session.is_none() {
             self.prehistory.trim_by_age(now_ns);
@@ -150,12 +154,12 @@ impl WriterThread {
         }
     }
 
-    /// Потеря на входе очереди видна в журнале событием `journal_records_lost` (инвариант 3).
-    fn route_loss(&mut self, count: u64, now_ns: u64) {
+    /// Потеря на входе очереди или полосы сводок видна в журнале событием `journal_records_lost` (инвариант 3).
+    fn route_loss(&mut self, count: u64, lane: LossLane, now_ns: u64) {
         match self.session.as_mut() {
-            Some(session) => session.report_lost(count, now_ns),
+            Some(session) => session.report_lost(count, lane, now_ns),
             None => {
-                let event = QueuedRecord::journal_event(JournalOwnEvent::JournalRecordsLost { count });
+                let event = QueuedRecord::journal_event(JournalOwnEvent::JournalRecordsLost { count, lane });
                 self.prehistory.push(
                     StampedRecord {
                         timestamp_ns: now_ns,
@@ -173,7 +177,7 @@ impl WriterThread {
         match self.open_session(&request, records) {
             Ok(mut session) => {
                 if lost_by_limit > 0 {
-                    session.report_lost(lost_by_limit, boottime_ns());
+                    session.report_lost(lost_by_limit, LossLane::Base, boottime_ns());
                 }
                 let path = session.path().to_owned();
                 if request.reply.send(Ok(path.clone())).is_ok() {
@@ -249,18 +253,20 @@ mod tests {
     use super::*;
     use crate::layer::LayerSet;
     use crate::recording::{AppInfo, DeviceInfo, RecordingJournalStart, RecordingMode, SettingsSnapshot, VideoInfo};
+    use crate::summary::JournalSummaryGrid;
     use crate::test_support::TempDir;
 
     fn worker_in(directory: &std::path::Path) -> WriterThread {
         let config = JournalConfig::default();
-        let (_record_sender, queue) = mpsc::sync_channel(4);
+        let (_record_sender, records) = mpsc::sync_channel(4);
+        let (_summary_sender, summaries) = mpsc::sync_channel(4);
         let (_control_sender, control) = mpsc::channel();
         WriterThread {
             prehistory: Prehistory::new(config.prehistory_ns(), config.prehistory_max_records),
             config,
             directory: JournalDirectory::new(directory),
             shared: Arc::new(SinkShared::new()),
-            queue,
+            queues: WriterQueues { records, summaries },
             control,
             session: None,
             flush_requested: false,
@@ -297,6 +303,7 @@ mod tests {
                 thermal_at_start: None,
             },
             layers: LayerSet::empty(),
+            summary_grid: JournalSummaryGrid::DEFAULT,
             started_ns: boottime_ns(),
             started_unix_ms: None,
             reply,

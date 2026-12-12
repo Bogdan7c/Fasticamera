@@ -72,16 +72,51 @@ pub(in crate::vulkan_backend::camera) struct StepTiming {
     pub cpu: Duration,
 }
 
-/// Шаг, отправленный на GPU, чьё время ещё не собрано.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct StepAwaitingGpu {
-    sequence: u64,
-    sensor_timestamp_ns: i64,
+/// Кадр и слот шага, отправленного на GPU: ключи, по которым к нему привязываются поздние записи (время GPU,
+/// сводки шейдеров).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct StepKey {
+    pub(super) sequence: u64,
+    pub(super) sensor_timestamp_ns: i64,
     /// Слот кольца шагов, как он записан в `video_step` (по нему запись GPU сопоставляется с шагом).
-    ring_slot: u32,
+    pub(super) ring_slot: u32,
 }
 
-/// Учёт шагов, ждущих времени GPU: по слоту ресурсов, один шаг на слот (слот не выдаётся новому шагу, пока
+/// Кто из потребителей ещё не забрал ключ шага. Потребители независимы и приходят в любом порядке: ключ живёт, пока
+/// его ждёт хоть один.
+#[derive(Debug, Clone, Copy)]
+struct PendingClaims {
+    gpu_time: bool,
+    /// Сводка хвоста видеоцепочки (`video_tail`).
+    summary: bool,
+    /// Сводка уровней (`front_levels`: передний проход или первый проход шумодава).
+    front_levels: bool,
+}
+
+impl PendingClaims {
+    fn is_empty(self) -> bool {
+        !self.gpu_time && !self.summary && !self.front_levels
+    }
+}
+
+/// Шаг, отправленный на GPU, чьи поздние записи (время GPU, сводка) ещё не отданы.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct StepAwaitingGpu {
+    key: StepKey,
+    claims: PendingClaims,
+}
+
+/// Нужна ли шагу сводка шейдера: её привязка к кадру начинается с шага, а не с того, кто её потом читает.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::vulkan_backend::camera) enum StepSummaryClaim {
+    /// Сводка шага может прийти: ключ ждёт её чтения.
+    Expected,
+    /// Сводке этого шага верить нельзя (запись ISP шага не удалась, GPU мог исполнить неполные команды): пришедшая
+    /// сводка будет отброшена. Сам сбой шага уже записан событием `isp_record_failed`.
+    Untrustworthy,
+}
+
+/// Учёт шагов, ждущих поздних записей: по слоту ресурсов, один шаг на слот (слот не выдаётся новому шагу, пока
 /// предыдущий не собран). Вектор растёт один раз на слот при первом шаге в нём, дальше без аллокаций.
 #[derive(Debug, Default)]
 pub(in crate::vulkan_backend::camera) struct StepGpuLedger {
@@ -89,16 +124,58 @@ pub(in crate::vulkan_backend::camera) struct StepGpuLedger {
 }
 
 impl StepGpuLedger {
-    fn remember(&mut self, resource_slot: usize, step: StepAwaitingGpu) {
+    fn remember(&mut self, resource_slot: usize, key: StepKey, summary: StepSummaryClaim) {
         if self.awaiting.len() <= resource_slot {
             self.awaiting.resize(resource_slot + 1, None);
         }
-        self.awaiting[resource_slot] = Some(step);
+        self.awaiting[resource_slot] = Some(StepAwaitingGpu {
+            key,
+            claims: PendingClaims {
+                gpu_time: true,
+                summary: summary == StepSummaryClaim::Expected,
+                front_levels: summary == StepSummaryClaim::Expected,
+            },
+        });
     }
 
-    /// Забирает шаг слота (освобождая его): после сбора слота ждать нечего, даже если меток GPU не было.
-    fn take(&mut self, resource_slot: usize) -> Option<StepAwaitingGpu> {
-        self.awaiting.get_mut(resource_slot).and_then(Option::take)
+    /// Забывает шаг слота: новый шаг в слоте (даже не принятый очередью или не записанный журналом) никогда не
+    /// получит чужой ключ прошлого шага.
+    pub(super) fn forget(&mut self, resource_slot: usize) {
+        if let Some(entry) = self.awaiting.get_mut(resource_slot) {
+            *entry = None;
+        }
+    }
+
+    /// Ключ шага слота для записи времени GPU (отдаётся один раз). После сбора слота ждать нечего, даже если меток
+    /// GPU не было.
+    pub(super) fn claim_for_gpu_time(&mut self, resource_slot: usize) -> Option<StepKey> {
+        self.claim(resource_slot, |claims| &mut claims.gpu_time)
+    }
+
+    /// Ключ шага слота для записи сводки шейдера (отдаётся один раз). Тот, кто собрал слот и сводки не нашёл,
+    /// тоже обязан забрать ключ (`release`): иначе он дожил бы до чужого кадра.
+    pub(super) fn claim_for_summary(&mut self, resource_slot: usize) -> Option<StepKey> {
+        self.claim(resource_slot, |claims| &mut claims.summary)
+    }
+
+    /// Ключ шага слота для записи сводки уровней (отдаётся один раз; правила те же, что у [`Self::claim_for_summary`]).
+    pub(super) fn claim_for_front_levels(&mut self, resource_slot: usize) -> Option<StepKey> {
+        self.claim(resource_slot, |claims| &mut claims.front_levels)
+    }
+
+    fn claim(&mut self, resource_slot: usize, flag: impl FnOnce(&mut PendingClaims) -> &mut bool) -> Option<StepKey> {
+        let entry = self.awaiting.get_mut(resource_slot)?;
+        let step = entry.as_mut()?;
+        let flag = flag(&mut step.claims);
+        if !*flag {
+            return None;
+        }
+        *flag = false;
+        let key = step.key;
+        if step.claims.is_empty() {
+            *entry = None;
+        }
+        Some(key)
     }
 }
 
@@ -116,6 +193,8 @@ impl RenderJournal {
     /// Шаг видео дошёл до исхода сабмита: запись `video_step`; принятый сабмит (в том числе с отказом ISP: GPU всё
     /// равно отработает шаг) становится ждущим времени GPU.
     pub(in crate::vulkan_backend::camera) fn note_step(&mut self, step: StepJournalFacts, timing: StepTiming) {
+        // Новый шаг слота обнуляет прошлого при любом состоянии журнала: ключ прошлого шага чужому кадру не достанется.
+        self.steps.forget(step.slot.resource_slot);
         if !self.sink.is_base_active() {
             return;
         }
@@ -131,13 +210,18 @@ impl RenderJournal {
             })
         });
         if step.outcome != VideoStepOutcome::SubmitFailed {
+            let summary = match step.outcome {
+                VideoStepOutcome::IspRecordFailed => StepSummaryClaim::Untrustworthy,
+                _ => StepSummaryClaim::Expected,
+            };
             self.steps.remember(
                 step.slot.resource_slot,
-                StepAwaitingGpu {
+                StepKey {
                     sequence: step.identity.sequence,
                     sensor_timestamp_ns: step.identity.sensor_timestamp_nanos,
                     ring_slot: ring_slot_number(step.slot),
                 },
+                summary,
             );
         }
     }
@@ -149,7 +233,7 @@ impl RenderJournal {
         resource_slot: usize,
         sample: Option<StepGpuSample>,
     ) {
-        let Some(step) = self.steps.take(resource_slot) else {
+        let Some(step) = self.steps.claim_for_gpu_time(resource_slot) else {
             return;
         };
         let Some(sample) = sample else {
@@ -173,8 +257,8 @@ impl RenderJournal {
 mod tests {
     use super::*;
 
-    fn awaiting(sequence: u64) -> StepAwaitingGpu {
-        StepAwaitingGpu {
+    fn key(sequence: u64) -> StepKey {
+        StepKey {
             sequence,
             sensor_timestamp_ns: i64::try_from(sequence).unwrap_or(0) * 1_000,
             ring_slot: 0,
@@ -184,20 +268,73 @@ mod tests {
     #[test]
     fn a_slot_hands_out_its_step_once_and_other_slots_are_independent() {
         let mut ledger = StepGpuLedger::default();
-        ledger.remember(3, awaiting(7));
-        ledger.remember(1, awaiting(8));
-        assert!(ledger.take(0).is_none(), "слот без шага ничего не отдаёт");
-        assert_eq!(ledger.take(3).map(|step| step.sequence), Some(7));
-        assert!(ledger.take(3).is_none(), "шаг отдаётся один раз");
-        assert_eq!(ledger.take(1).map(|step| step.sequence), Some(8));
+        ledger.remember(3, key(7), StepSummaryClaim::Expected);
+        ledger.remember(1, key(8), StepSummaryClaim::Expected);
+        assert!(ledger.claim_for_gpu_time(0).is_none(), "слот без шага ничего не отдаёт");
+        assert_eq!(ledger.claim_for_gpu_time(3).map(|step| step.sequence), Some(7));
+        assert!(
+            ledger.claim_for_gpu_time(3).is_none(),
+            "время GPU шага отдаётся один раз"
+        );
+        assert_eq!(ledger.claim_for_gpu_time(1).map(|step| step.sequence), Some(8));
     }
 
     #[test]
     fn a_new_step_replaces_the_stale_one_of_the_same_slot() {
         let mut ledger = StepGpuLedger::default();
-        ledger.remember(2, awaiting(1));
-        ledger.remember(2, awaiting(2));
-        assert_eq!(ledger.take(2).map(|step| step.sequence), Some(2));
+        ledger.remember(2, key(1), StepSummaryClaim::Expected);
+        ledger.remember(2, key(2), StepSummaryClaim::Expected);
+        assert_eq!(ledger.claim_for_gpu_time(2).map(|step| step.sequence), Some(2));
+    }
+
+    #[test]
+    fn the_gpu_time_and_the_summary_claim_the_same_key_in_any_order() {
+        let mut ledger = StepGpuLedger::default();
+        // Сначала время GPU, потом сводка: ключ не потерян после первого потребителя.
+        ledger.remember(0, key(5), StepSummaryClaim::Expected);
+        assert_eq!(ledger.claim_for_gpu_time(0), Some(key(5)));
+        assert_eq!(ledger.claim_for_summary(0), Some(key(5)));
+        assert!(ledger.awaiting[0].is_some(), "сводка уровней ещё не забрала ключ");
+        assert_eq!(ledger.claim_for_front_levels(0), Some(key(5)));
+        assert!(ledger.awaiting[0].is_none(), "все забрали: слот свободен");
+        // Сначала сводка, потом время GPU.
+        ledger.remember(0, key(6), StepSummaryClaim::Expected);
+        assert_eq!(ledger.claim_for_summary(0), Some(key(6)));
+        assert_eq!(ledger.claim_for_gpu_time(0), Some(key(6)));
+        assert!(ledger.claim_for_summary(0).is_none(), "сводка отдаётся один раз");
+        assert_eq!(ledger.claim_for_front_levels(0), Some(key(6)));
+    }
+
+    #[test]
+    fn the_two_summaries_and_the_gpu_time_claim_one_key_each_in_any_order() {
+        let mut ledger = StepGpuLedger::default();
+        ledger.remember(0, key(11), StepSummaryClaim::Expected);
+        assert_eq!(ledger.claim_for_front_levels(0), Some(key(11)));
+        assert_eq!(ledger.claim_for_gpu_time(0), Some(key(11)));
+        assert!(ledger.claim_for_front_levels(0).is_none(), "уровни отдаются один раз");
+        assert!(ledger.awaiting[0].is_some(), "сводка хвоста ещё не забрала ключ");
+        assert_eq!(ledger.claim_for_summary(0), Some(key(11)));
+        assert!(ledger.awaiting[0].is_none(), "все трое забрали: слот свободен");
+    }
+
+    #[test]
+    fn an_untrustworthy_step_gives_its_gpu_time_but_never_a_summary_key() {
+        let mut ledger = StepGpuLedger::default();
+        ledger.remember(4, key(9), StepSummaryClaim::Untrustworthy);
+        assert!(ledger.claim_for_summary(4).is_none());
+        assert!(ledger.claim_for_front_levels(4).is_none());
+        assert_eq!(ledger.claim_for_gpu_time(4), Some(key(9)));
+    }
+
+    #[test]
+    fn forgetting_a_slot_drops_the_key_of_the_previous_step() {
+        let mut ledger = StepGpuLedger::default();
+        ledger.remember(1, key(3), StepSummaryClaim::Expected);
+        ledger.forget(1);
+        ledger.forget(7); // слота нет вообще: не паника и не рост вектора
+        assert!(ledger.claim_for_summary(1).is_none());
+        assert!(ledger.claim_for_gpu_time(1).is_none());
+        assert_eq!(ledger.awaiting.len(), 2);
     }
 
     #[test]

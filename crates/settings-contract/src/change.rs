@@ -11,6 +11,8 @@ use video_contract::{
 use crate::advanced::{LensShadingSetting, MediaFolder, MeteringOwner};
 use crate::aids::{Aid, Haptics};
 use crate::debug::FlightRecorderSwitch;
+use crate::debug_grid::SummaryGridSetting;
+use crate::debug_layers::{DebugLayer, LayerSwitch};
 use crate::denoise::{
     AutoDenoisePresetSetting, DenoiseLayerToggle, DenoiseModeSetting, DenoisePolicySetting, DenoiseStrengthSetting,
     ImageAlignmentSetting,
@@ -178,6 +180,12 @@ pub enum SettingItem {
     VideoRecordSound,
     /// Журнал «чёрного ящика» (Flight Recorder).
     FlightRecorder,
+    /// Тумблер «All Layers» журнала.
+    DebugAllLayers,
+    /// Тумблер одного слоя журнала (все слои — один пункт: у них общие правила и момент вступления в силу).
+    DebugLayer,
+    /// Сетка зон сводки шейдера (4×4 / 8×8 / 16×16).
+    DebugSummaryGrid,
 }
 
 impl SettingItem {
@@ -250,7 +258,10 @@ impl SettingItem {
             | Self::VideoTorch
             | Self::VideoRecordSound
             // Снимок меняется сразу; смену во время записи владелец журнала сам откладывает до следующей записи.
-            | Self::FlightRecorder => ApplyMoment::Immediately,
+            | Self::FlightRecorder
+            | Self::DebugAllLayers
+            | Self::DebugLayer
+            | Self::DebugSummaryGrid => ApplyMoment::Immediately,
         }
     }
 }
@@ -404,6 +415,12 @@ pub enum SettingChange {
     VideoRecordSound(VideoRecordSoundSetting),
     /// Журнал «чёрного ящика» (Flight Recorder).
     FlightRecorder(FlightRecorderSwitch),
+    /// Тумблер «All Layers»: выбранный набор слоёв не стирается.
+    DebugAllLayers(LayerSwitch),
+    /// Тумблер одного слоя журнала (набор «All Layers» не трогается).
+    DebugLayer { layer: DebugLayer, switch: LayerSwitch },
+    /// Сторона сетки зон сводки шейдера.
+    DebugSummaryGrid(SummaryGridSetting),
 }
 
 impl SettingChange {
@@ -480,6 +497,9 @@ impl SettingChange {
             Self::VideoTorch(_) => SettingItem::VideoTorch,
             Self::VideoRecordSound(_) => SettingItem::VideoRecordSound,
             Self::FlightRecorder(_) => SettingItem::FlightRecorder,
+            Self::DebugAllLayers(_) => SettingItem::DebugAllLayers,
+            Self::DebugLayer { .. } => SettingItem::DebugLayer,
+            Self::DebugSummaryGrid(_) => SettingItem::DebugSummaryGrid,
         }
     }
 }

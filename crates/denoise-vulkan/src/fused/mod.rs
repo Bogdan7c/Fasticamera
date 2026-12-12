@@ -4,6 +4,7 @@
 pub(crate) mod export_pipeline;
 mod grid_carry;
 pub(crate) mod inline_align;
+mod levels_summary;
 pub(crate) mod pipelines;
 mod plane_path;
 mod raw_path;
@@ -451,6 +452,10 @@ impl FusedDenoiser {
             {
                 *entry = prev_pending;
             }
+        }
+        // Сводка уровней слота записанного кадра не будет записана GPU: ожидание снимается (как у AWB выше).
+        if let Some((slot, _)) = snap.awb_slot_to_clear {
+            self.discard_raw_levels_summary_pending(slot);
         }
     }
 

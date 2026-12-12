@@ -16,12 +16,14 @@ mod screen;
 
 use serde::Serialize;
 
+use crate::summary::ShaderSummaryLine;
+
 pub use action::{ActionRecord, CameraFacing};
 pub use encoder::{
     EncoderSubmitKind, EncoderSubmitOutcome, EncoderSubmitRecord, MuxerBackend, MuxerPacketOutcome, MuxerPacketRecord,
     MuxerTrack,
 };
-pub use event::{EventRecord, FrameLostReason, JournalOwnEvent, ThermalLevel};
+pub use event::{EventRecord, FrameLostReason, JournalOwnEvent, LossLane, ThermalLevel};
 pub use frame::{CameraFrameRecord, MetaState, VideoStepGpuRecord, VideoStepOutcome, VideoStepRecord};
 pub use label::StaticLabel;
 pub(crate) use line::append_json_line;
@@ -49,7 +51,7 @@ pub struct ProbeRecord {
     pub value: u64,
 }
 
-/// Содержимое очереди: запись основы, запись пробного слоя (в тестах) или событие самого журнала.
+/// Содержимое очереди: запись основы, запись пробного слоя (в тестах), событие самого журнала или сводка шейдера.
 ///
 /// Сериализуется «прозрачно»: у каждого варианта свой тег `k`, лишнего уровня вложенности нет.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -59,6 +61,9 @@ pub(crate) enum QueuedRecord {
     #[cfg(test)]
     Probe(ProbeLine),
     Journal(JournalOwnLine),
+    /// Сводка шейдера. Приходит с полосы сводок и упаковывается потоком записи (`Box` держит запись очереди
+    /// того же размера, что и раньше: сами числа лежат в куче и только в занятой части).
+    Summary(Box<ShaderSummaryLine>),
 }
 
 /// Строка пробного слоя `{"k":"probe",...}`.
@@ -91,6 +96,7 @@ impl QueuedRecord {
             #[cfg(test)]
             Self::Probe(_) => "probe",
             Self::Journal(_) => "event",
+            Self::Summary(_) => "shader_summary",
         }
     }
 

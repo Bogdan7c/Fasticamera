@@ -1,9 +1,13 @@
 //! Группа «Debug»: отладочные возможности приложения (план `flight-recorder`, решения FR16–FR19).
 //!
-//! Сейчас в группе один тумблер — «чёрный ящик» (покадровый журнал записи). Слои журнала появятся в настройках
-//! вместе со своими сессиями (FR17): пока их нет, поле слоя не заводится, чтобы тумблер не обещал того, чего нет.
+//! В группе: тумблер «чёрного ящика» (покадровый журнал записи), выбор слоёв журнала (`debug_layers`) и сетка зон
+//! сводки шейдера (`debug_grid`). Слой появляется в настройках вместе со своей сессией (FR17): тумблер не обещает
+//! того, чего ещё нет.
 
 use serde::{Deserialize, Serialize};
+
+use crate::debug_grid::SummaryGridSetting;
+use crate::debug_layers::DebugLayerSelection;
 
 /// Включён ли журнал «чёрного ящика» (Flight Recorder). Включённый журнал замедляет приложение (E18), поэтому
 /// умолчание — выключен, а на экране камеры, пока он включён, виден значок «Debug» (FR18).
@@ -33,4 +37,18 @@ impl FlightRecorderSwitch {
 pub struct DebugSettings {
     /// Журнал «чёрного ящика».
     pub flight_recorder: FlightRecorderSwitch,
+    /// Какие слои пишет журнал (FR12). Умолчание — все выключены, пишется только основа (FR23).
+    pub layers: DebugLayerSelection,
+    /// Сетка зон сводки шейдера (FR21): одна на все слои, умолчание 4×4.
+    pub summary_grid: SummaryGridSetting,
+}
+
+impl DebugSettings {
+    /// Те же настройки с другим положением тумблера журнала; слои и сетка не трогаются.
+    pub const fn with_recorder(self, flight_recorder: FlightRecorderSwitch) -> Self {
+        Self {
+            flight_recorder,
+            ..self
+        }
+    }
 }

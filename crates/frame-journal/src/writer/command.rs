@@ -6,6 +6,7 @@ use std::sync::mpsc::SyncSender;
 use crate::layer::LayerSet;
 use crate::outcome::{JournalFailure, RecordingSummary};
 use crate::recording::RecordingJournalStart;
+use crate::summary::JournalSummaryGrid;
 
 /// Команда потоку записи. Перед выполнением любой команды поток вычерпывает очередь записей: всё, что
 /// отдано до команды, попадает в журнал.
@@ -21,6 +22,8 @@ pub(crate) enum Command {
 pub(crate) struct BeginRequest {
     pub start: RecordingJournalStart,
     pub layers: LayerSet,
+    /// Сетка зон сводок, зафиксированная на эту запись (идёт в заголовок).
+    pub summary_grid: JournalSummaryGrid,
     /// Момент вызова `begin_recording`, нс BOOTTIME: граница предыстории.
     pub started_ns: u64,
     pub started_unix_ms: Option<u64>,

@@ -2,7 +2,10 @@
 // Вспомогательные вызовы интеграционного теста вне #[test]: падение здесь и есть сообщение о провале.
 #![allow(clippy::expect_used)]
 
-use settings_contract::{AppSettings, ApplyMoment, FlightRecorderSwitch, SettingChange, SettingItem};
+use settings_contract::{
+    AppSettings, ApplyMoment, DebugLayer, DebugLayerSelection, DebugLayerSet, FlightRecorderSwitch, LayerSwitch,
+    SettingChange, SettingItem, SummaryGridSetting,
+};
 
 #[test]
 fn flight_recorder_is_off_by_default() {
@@ -45,4 +48,170 @@ fn flight_recorder_change_names_its_item_and_applies_immediately() {
     assert_eq!(change.item(), SettingItem::FlightRecorder);
     // Смену во время записи откладывает владелец журнала, а не настройки.
     assert_eq!(SettingItem::FlightRecorder.apply_moment(), ApplyMoment::Immediately);
+}
+
+#[test]
+fn layers_are_all_off_and_grid_is_four_by_default() {
+    let settings = AppSettings::default();
+    assert_eq!(
+        settings.debug.layers.all_layers,
+        LayerSwitch::Off,
+        "FR23: слои выключены"
+    );
+    assert!(settings.debug.layers.chosen.is_empty());
+    assert_eq!(settings.debug.layers.effective_layers().count(), 0);
+    assert_eq!(settings.debug.summary_grid.side(), 4, "FR21: сетка 4x4");
+}
+
+#[test]
+fn stored_shape_of_the_debug_group_is_stable() {
+    let mut settings = AppSettings::default();
+    settings.debug.layers = DebugLayerSelection::default()
+        .with_layer(DebugLayer::ProcessingZoom, LayerSwitch::On)
+        .with_all_layers(LayerSwitch::On);
+    settings.debug.summary_grid = SummaryGridSetting::try_from(8).expect("8 допустимо");
+
+    let value = serde_json::to_value(&settings).expect("сериализация настроек");
+    // Эти имена лежат в файле пользователя: менять их нельзя без миграции.
+    assert_eq!(
+        value["debug"],
+        serde_json::json!({
+            "flight_recorder": "off",
+            "layers": { "all_layers": "on", "chosen": ["processing_zoom"] },
+            "summary_grid": 8,
+        })
+    );
+    let back: AppSettings = serde_json::from_value(value).expect("чтение настроек");
+    assert_eq!(back, settings);
+}
+
+#[test]
+fn debug_group_written_before_layers_reads_with_defaults() {
+    // Файл сессии 01: в группе только тумблер журнала.
+    let old_file = r#"{ "debug": { "flight_recorder": "on" } }"#;
+    let settings: AppSettings = serde_json::from_str(old_file).expect("старый файл должен читаться");
+    assert_eq!(
+        settings.debug.flight_recorder,
+        FlightRecorderSwitch::On,
+        "тумблер не потерян"
+    );
+    assert_eq!(settings.debug.layers, DebugLayerSelection::default());
+    assert_eq!(settings.debug.summary_grid, SummaryGridSetting::default());
+}
+
+#[test]
+fn turning_all_layers_off_restores_the_previous_choice() {
+    let chosen = DebugLayerSelection::default().with_layer(DebugLayer::ProcessingZoom, LayerSwitch::On);
+    let all_on = chosen.with_all_layers(LayerSwitch::On);
+    let all_off_again = all_on.with_all_layers(LayerSwitch::Off);
+
+    assert_eq!(all_off_again, chosen, "прежний выбор вернулся как был");
+    // «All» включает слой, которого владелец не выбирал, не трогая набор.
+    let nothing_chosen = DebugLayerSelection::default().with_all_layers(LayerSwitch::On);
+    assert!(nothing_chosen.chosen.is_empty());
+    assert!(nothing_chosen.includes(DebugLayer::ProcessingZoom));
+    assert!(!DebugLayerSelection::default().includes(DebugLayer::ProcessingZoom));
+}
+
+#[test]
+fn layer_set_collapses_duplicates_and_keeps_the_order_of_all() {
+    let set: DebugLayerSet = [DebugLayer::ProcessingZoom, DebugLayer::ProcessingZoom]
+        .into_iter()
+        .collect();
+    assert_eq!(set.iter().collect::<Vec<_>>(), vec![DebugLayer::ProcessingZoom]);
+    assert_eq!(set, DebugLayerSet::all());
+    assert!(set.with(DebugLayer::ProcessingZoom, LayerSwitch::Off).is_empty());
+}
+
+#[test]
+fn grid_side_outside_one_to_sixteen_is_refused_in_the_file_too() {
+    assert!(SummaryGridSetting::try_from(0).is_err());
+    assert!(SummaryGridSetting::try_from(17).is_err());
+    assert_eq!(SummaryGridSetting::try_from(16).expect("16 допустимо").side(), 16);
+    let refused = serde_json::from_str::<AppSettings>(r#"{ "debug": { "summary_grid": 99 } }"#);
+    assert!(refused.is_err(), "файл с недопустимой сеткой не читается молча");
+}
+
+#[test]
+fn layer_and_grid_changes_name_their_items_and_apply_immediately() {
+    let cases = [
+        (
+            SettingChange::DebugAllLayers(LayerSwitch::On),
+            SettingItem::DebugAllLayers,
+        ),
+        (
+            SettingChange::DebugLayer {
+                layer: DebugLayer::ProcessingZoom,
+                switch: LayerSwitch::On,
+            },
+            SettingItem::DebugLayer,
+        ),
+        (
+            SettingChange::DebugSummaryGrid(SummaryGridSetting::DEFAULT),
+            SettingItem::DebugSummaryGrid,
+        ),
+    ];
+    for (change, item) in cases {
+        assert_eq!(change.item(), item);
+        assert_eq!(item.apply_moment(), ApplyMoment::Immediately);
+    }
+}
+
+#[test]
+fn layer_names_unknown_to_this_build_are_skipped_and_the_rest_of_the_file_reads() {
+    // Файл записала сборка новее: в `chosen` есть слой, которого здесь нет, а рядом — настройки владельца.
+    let file = r#"{
+        "feedback": { "haptics": "off" },
+        "debug": {
+            "flight_recorder": "on",
+            "layers": { "all_layers": "on", "chosen": ["future_layer", "processing_zoom", "another_future_layer"] },
+            "summary_grid": 8
+        }
+    }"#;
+    let settings: AppSettings = serde_json::from_str(file).expect("неизвестный слой не делает файл нечитаемым");
+    assert_eq!(
+        settings.debug.layers.chosen,
+        DebugLayerSet::all(),
+        "известный слой сохранён"
+    );
+    assert_eq!(
+        settings.debug.layers.all_layers,
+        LayerSwitch::On,
+        "остальные поля группы целы"
+    );
+    assert_eq!(settings.debug.flight_recorder, FlightRecorderSwitch::On);
+    assert_eq!(settings.debug.summary_grid.side(), 8);
+    assert_eq!(
+        settings.feedback.haptics,
+        settings_contract::Haptics::Off,
+        "чужие группы целы"
+    );
+
+    // Повторная запись знает только свои слои: неизвестное имя в файл не возвращается.
+    let rewritten = serde_json::to_value(&settings).expect("сериализация настроек");
+    assert_eq!(
+        rewritten["debug"]["layers"]["chosen"],
+        serde_json::json!(["processing_zoom"])
+    );
+}
+
+#[test]
+fn a_chosen_list_of_only_unknown_layers_reads_as_empty_and_other_strictness_stays() {
+    let only_unknown: AppSettings =
+        serde_json::from_str(r#"{ "debug": { "layers": { "chosen": ["future_layer"] } } }"#).expect("читается");
+    assert!(only_unknown.debug.layers.chosen.is_empty());
+    // Значение, а не имя: поломанные типы и недопустимая сетка по-прежнему не читаются молча.
+    assert!(serde_json::from_str::<AppSettings>(r#"{ "debug": { "layers": { "chosen": [7] } } }"#).is_err());
+    assert!(serde_json::from_str::<AppSettings>(r#"{ "debug": { "layers": { "all_layers": "maybe" } } }"#).is_err());
+}
+
+#[test]
+fn every_known_layer_survives_the_file_round_trip() {
+    // Защита от забытого имени: каждый слой из `ALL` читается обратно как тот же слой, а не как «неизвестный».
+    for layer in DebugLayer::ALL {
+        let set = DebugLayerSet::EMPTY.with(layer, LayerSwitch::On);
+        let json = serde_json::to_string(&set).expect("сериализация");
+        let back: DebugLayerSet = serde_json::from_str(&json).expect("чтение");
+        assert_eq!(back, set, "слой {layer:?} прочитан не тем, что записан: {json}");
+    }
 }

@@ -88,6 +88,13 @@ pub enum EventRecord {
         #[serde(skip_serializing_if = "Option::is_none")]
         reason: Option<StaticLabel>,
     },
+    /// Сводка шейдера стадии `stage` недоступна, хотя её слой включён (двойники шейдеров не построены, чтение сводки
+    /// отказало): кадры идут без сводки, картинка не меняется. Пишется один раз за взвод (FR4: сбой виден всегда).
+    /// `reason` — метка из словаря владельца стадии (`snake_case`), полный текст ошибки — в текстовом логе.
+    ShaderSummaryUnavailable {
+        stage: StaticLabel,
+        reason: StaticLabel,
+    },
 }
 
 impl EventRecord {
@@ -112,7 +119,27 @@ impl EventRecord {
             Self::ThermalChanged { .. } => "thermal_changed",
             Self::AutoStop { .. } => "auto_stop",
             Self::MuxerFailure { .. } => "muxer_failure",
+            Self::ShaderSummaryUnavailable { .. } => "shader_summary_unavailable",
         }
+    }
+}
+
+/// Какая полоса приёмника потеряла записи (поле `lane` события `journal_records_lost`).
+///
+/// Основная полоса — прежний вид события без поля: старые журналы и инструмент на ПК не меняются.
+/// Потеря полосы сводок пишется тем же событием с `"lane":"summary"` (расширение схемы 1 без смены версии).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LossLane {
+    /// Основная очередь записей.
+    Base,
+    /// Полоса сводок шейдера.
+    Summary,
+}
+
+impl LossLane {
+    fn is_base(&self) -> bool {
+        *self == Self::Base
     }
 }
 
@@ -120,8 +147,14 @@ impl EventRecord {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum JournalOwnEvent {
-    /// Столько записей журнала потеряно (очередь полна, предыстория вытеснена, запись на диск не удалась).
-    JournalRecordsLost { count: u64 },
+    /// Столько записей журнала потеряно (очередь или полоса сводок полна, предыстория вытеснена, запись на диск
+    /// не удалась).
+    JournalRecordsLost {
+        count: u64,
+        /// Откуда потеря; для основной очереди поле не пишется.
+        #[serde(skip_serializing_if = "LossLane::is_base")]
+        lane: LossLane,
+    },
     /// Паника в потоке приложения.
     Panic { thread: String, message: String },
 }

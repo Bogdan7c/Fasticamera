@@ -30,6 +30,7 @@ KNOWN_KINDS = frozenset(
         "screen_presented",
         "event",
         "action",
+        "shader_summary",
         "footer",
     }
 )

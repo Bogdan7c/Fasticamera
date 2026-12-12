@@ -16,7 +16,10 @@ fn settle(link: &FlightRecorderLink) {
 
 /// Применяет тумблер и ждёт, пока поток управления его исполнит; возвращает «журнал включён» по приёмнику систем.
 fn journal_active_after(link: &FlightRecorderLink, setting: FlightRecorderSwitch) -> bool {
-    assert_eq!(link.post_setting(setting), PostOutcome::Posted);
+    assert_eq!(
+        link.post_debug_settings(settings_contract::DebugSettings::default().with_recorder(setting)),
+        PostOutcome::Posted
+    );
     settle(link);
     link.sink().is_base_active()
 }
@@ -100,8 +103,18 @@ fn the_latest_desire_wins_and_a_pending_clear_is_not_erased_by_a_toggle() {
     let link = recorder.link().clone();
 
     assert_eq!(link.post_clear(), PostOutcome::Posted);
-    assert_eq!(link.post_setting(FlightRecorderSwitch::On), PostOutcome::Posted);
-    assert_eq!(link.post_setting(FlightRecorderSwitch::Off), PostOutcome::Posted);
+    assert_eq!(
+        link.post_debug_settings(
+            settings_contract::DebugSettings::default().with_recorder(settings_contract::FlightRecorderSwitch::On)
+        ),
+        PostOutcome::Posted
+    );
+    assert_eq!(
+        link.post_debug_settings(
+            settings_contract::DebugSettings::default().with_recorder(settings_contract::FlightRecorderSwitch::Off)
+        ),
+        PostOutcome::Posted
+    );
     settle(&link);
 
     assert!(!link.sink().is_base_active(), "последнее желание — выкл");
@@ -176,7 +189,12 @@ fn without_a_directory_the_journal_is_unavailable_loudly_but_the_camera_side_kee
         link.unavailable_reason()
             .is_some_and(|reason| reason.contains("flight_recorder.directory"))
     );
-    assert_eq!(link.post_setting(FlightRecorderSwitch::On), PostOutcome::Unavailable);
+    assert_eq!(
+        link.post_debug_settings(
+            settings_contract::DebugSettings::default().with_recorder(settings_contract::FlightRecorderSwitch::On)
+        ),
+        PostOutcome::Unavailable
+    );
     assert_eq!(link.post_clear(), PostOutcome::Unavailable);
     assert!(!link.sink().is_base_active(), "приёмник — пустышка");
     assert_eq!(

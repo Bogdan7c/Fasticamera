@@ -107,6 +107,40 @@ pub fn at_file_time(journal: &Path, file_time_s: &str, video: &Path, frame_png: 
     ])
 }
 
+/// `at <журнал> --file-time <сек> --video <файл> --frame-out <png>`: текстовый ответ, как его читает человек (без
+/// `--json`).
+pub fn at_file_time_text(journal: &Path, file_time_s: &str, video: &Path, frame_png: &Path) -> ToolRun {
+    run_flight_recorder(&[
+        "at".as_ref(),
+        journal.as_ref(),
+        "--file-time".as_ref(),
+        file_time_s.as_ref(),
+        "--video".as_ref(),
+        video.as_ref(),
+        "--frame-out".as_ref(),
+        frame_png.as_ref(),
+    ])
+}
+
+/// `zones <журнал> --stage S --field F --file-time <сек>`: сетка зон одного поля сводки шейдера для кадра на этом
+/// времени файла (текстовая таблица или `--json`).
+pub fn zones_at_file_time(journal: &Path, stage: &str, field: &str, file_time_s: &str, as_json: bool) -> ToolRun {
+    let mut arguments: Vec<&std::ffi::OsStr> = vec![
+        "zones".as_ref(),
+        journal.as_ref(),
+        "--stage".as_ref(),
+        stage.as_ref(),
+        "--field".as_ref(),
+        field.as_ref(),
+        "--file-time".as_ref(),
+        file_time_s.as_ref(),
+    ];
+    if as_json {
+        arguments.push("--json".as_ref());
+    }
+    run_flight_recorder(&arguments)
+}
+
 /// Все аномалии журнала: общее число и записи как есть.
 #[derive(Debug)]
 pub struct AnomalyReport {

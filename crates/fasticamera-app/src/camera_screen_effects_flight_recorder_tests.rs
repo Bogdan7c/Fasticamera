@@ -2,7 +2,7 @@
 //! удаляются, открытый нет, а поток экрана диск не ждёт.
 
 use frame_journal::BeginOutcome;
-use settings_contract::FlightRecorderSwitch;
+use settings_contract::{DebugSettings, FlightRecorderSwitch};
 
 use super::*;
 use crate::app_settings::SettingsWiring;
@@ -41,7 +41,7 @@ fn the_clear_effect_removes_closed_journals_and_leaves_the_open_one_alone() {
     let settings_dir = TempDirectory::new("effect-clear-settings");
     let recorder = start_recorder(journal_dir.path(), Some("on"));
     let link = recorder.link().clone();
-    link.post_setting(FlightRecorderSwitch::Off);
+    link.post_debug_settings(DebugSettings::default().with_recorder(FlightRecorderSwitch::Off));
     assert!(link.wait_until_idle(IDLE_TIMEOUT));
     let finished = link.recording_journal();
     assert!(matches!(

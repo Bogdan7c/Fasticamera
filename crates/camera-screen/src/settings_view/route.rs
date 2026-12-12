@@ -27,7 +27,7 @@ pub enum SettingsPage {
 
 impl SettingsPage {
     /// Пункты, у которых есть подстраница вариантов. Остальные — переключатели, ползунки или отдельные страницы.
-    pub const CHOICE_ITEMS: [SettingItem; 39] = [
+    pub const CHOICE_ITEMS: [SettingItem; 40] = [
         SettingItem::PhotoFormat,
         SettingItem::DngMode,
         SettingItem::HeifQuality,
@@ -67,6 +67,7 @@ impl SettingsPage {
         SettingItem::VideoAudioChannels,
         SettingItem::VideoDualCamPipAspect,
         SettingItem::VideoLowSpaceWarning,
+        SettingItem::DebugSummaryGrid,
     ];
 
     /// Есть ли такая страница (подстраница пункта-переключателя не существует).

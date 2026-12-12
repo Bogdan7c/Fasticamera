@@ -363,6 +363,7 @@ pub(super) fn choice_groups(inputs: &PageInputs<'_>, item: SettingItem) -> Vec<G
                 .collect();
             single_group(rows, footnote_of(inputs, item, &footnotes.denoise_strength))
         }
+        SettingItem::DebugSummaryGrid => super::debug::summary_grid_groups(inputs),
         SettingItem::TimerSlots => timer_groups(inputs, settings),
         SettingItem::StartupPreset => startup_preset_groups(inputs, settings),
         // У переключателей и пунктов шторки подстраницы нет (`SettingsPage::exists` не пускает сюда).
@@ -374,6 +375,8 @@ pub(super) fn choice_groups(inputs: &PageInputs<'_>, item: SettingItem) -> Vec<G
         | SettingItem::Level
         | SettingItem::Haptics
         | SettingItem::FlightRecorder
+        | SettingItem::DebugAllLayers
+        | SettingItem::DebugLayer
         | SettingItem::DenoiseHotPixels
         | SettingItem::DenoiseTemporal
         | SettingItem::DenoiseImageAlignment

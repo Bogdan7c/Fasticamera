@@ -220,6 +220,98 @@ pub const PAIRS: &[ComparePair] = &[
         reference: "vc16b_4k_isp_only",
         gate: PairGate::BitExact,
     },
+    // Группа `shader_summary_cost` (flight-recorder 01a): сводка хвоста не имеет права менять картинку — каждый вариант
+    // со сводкой (заголовок выключен, сетки 4×4 и 16×16, сводки хвоста и уровней вместе) и повтор основы совпадают с основой своего режима бит в бит.
+    ComparePair {
+        variant: "scs_1080p_off_disabled",
+        reference: "scs_1080p_off_plain",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "scs_1080p_off_grid4",
+        reference: "scs_1080p_off_plain",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "scs_1080p_off_grid16",
+        reference: "scs_1080p_off_plain",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "scs_1080p_off_plain_again",
+        reference: "scs_1080p_off_plain",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "scs_4k_off_disabled",
+        reference: "scs_4k_off_plain",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "scs_4k_off_grid4",
+        reference: "scs_4k_off_plain",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "scs_4k_off_grid16",
+        reference: "scs_4k_off_plain",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "scs_4k_off_plain_again",
+        reference: "scs_4k_off_plain",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "scs_1080p_full_disabled",
+        reference: "scs_1080p_full_plain",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "scs_1080p_full_grid4",
+        reference: "scs_1080p_full_plain",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "scs_1080p_full_grid16",
+        reference: "scs_1080p_full_plain",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "scs_1080p_full_plain_again",
+        reference: "scs_1080p_full_plain",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "scs_1080p_off_both_grid4",
+        reference: "scs_1080p_off_plain",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "scs_1080p_off_both_grid16",
+        reference: "scs_1080p_off_plain",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "scs_4k_off_both_grid4",
+        reference: "scs_4k_off_plain",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "scs_4k_off_both_grid16",
+        reference: "scs_4k_off_plain",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "scs_1080p_full_both_grid4",
+        reference: "scs_1080p_full_plain",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "scs_1080p_full_both_grid16",
+        reference: "scs_1080p_full_plain",
+        gate: PairGate::BitExact,
+    },
     // Группа `video_stab_07` (`07`): повтор эталона `vs07_4k_isp_only` в конце группы — бит в бит.
     ComparePair {
         variant: "vs07_4k_isp_only_again",
@@ -315,6 +407,7 @@ pub fn picture_source(kind: WorkloadKind) -> PictureSource {
         | WorkloadKind::ScreenPreviewViewfinder { mode: _ }
         | WorkloadKind::DenoiseProfile { .. }
         | WorkloadKind::VideoChain16b { .. }
+        | WorkloadKind::VideoChainSummary { .. }
         | WorkloadKind::VideoStab07 { .. }
         | WorkloadKind::PlaneCutUnshaded { .. } => PictureSource::ViewfinderImage,
         WorkloadKind::HeadroomV4Tuned(_) => PictureSource::HeadroomV4Image,

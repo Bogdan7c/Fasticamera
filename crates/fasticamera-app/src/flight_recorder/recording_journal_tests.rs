@@ -2,7 +2,7 @@
 
 use frame_journal::record::{ActionRecord, EventRecord, StaticLabel};
 use frame_journal::{BeginOutcome, EndOutcome};
-use settings_contract::FlightRecorderSwitch;
+use settings_contract::{DebugSettings, FlightRecorderSwitch};
 
 use super::recording_journal::RecordingJournal;
 use super::test_support::{IDLE_TIMEOUT, TempDirectory, is_closed, read_journal, sample_start, start_recorder};
@@ -39,7 +39,7 @@ fn a_second_recorder_cannot_close_the_journal_of_a_recording_that_is_not_its_own
     let directory = TempDirectory::new("foreign-end");
     let recorder = start_recorder(directory.path(), Some("on"));
     let link = recorder.link().clone();
-    link.post_setting(FlightRecorderSwitch::Off);
+    link.post_debug_settings(DebugSettings::default().with_recorder(FlightRecorderSwitch::Off));
     assert!(link.wait_until_idle(IDLE_TIMEOUT));
     let first = link.recording_journal();
     let second = link.recording_journal();
@@ -69,7 +69,7 @@ fn the_packet_flag_is_fixed_by_the_recording_and_actions_land_in_the_open_file()
     let directory = TempDirectory::new("flag");
     let recorder = start_recorder(directory.path(), Some("on"));
     let link = recorder.link().clone();
-    link.post_setting(FlightRecorderSwitch::Off);
+    link.post_debug_settings(DebugSettings::default().with_recorder(FlightRecorderSwitch::Off));
     assert!(link.wait_until_idle(IDLE_TIMEOUT));
     let recording = link.recording_journal();
     assert!(!recording.packets_enabled(), "до старта записи флага нет");
@@ -83,7 +83,7 @@ fn the_packet_flag_is_fixed_by_the_recording_and_actions_land_in_the_open_file()
         reason: StaticLabel::new("render_rejected"),
     });
     // Тумблер выключили посреди записи: флаг не меняется до её конца (E14).
-    link.post_setting(FlightRecorderSwitch::Off);
+    link.post_debug_settings(DebugSettings::default().with_recorder(FlightRecorderSwitch::Off));
     assert!(link.wait_until_idle(IDLE_TIMEOUT));
     assert!(recording.packets_enabled());
     recording.end().expect("закрыт");

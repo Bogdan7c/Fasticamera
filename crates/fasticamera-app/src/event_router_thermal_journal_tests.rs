@@ -1,7 +1,7 @@
 //! Маршрутизатор пишет в журнал `thermal_changed` ровно на смену уровня нагрева: показания приходят на каждом опросе.
 
 use frame_journal::BeginOutcome;
-use settings_contract::FlightRecorderSwitch;
+use settings_contract::{DebugSettings, FlightRecorderSwitch};
 
 use super::*;
 use crate::flight_recorder::test_support::{IDLE_TIMEOUT, TempDirectory, read_journal, sample_start, start_recorder};
@@ -18,7 +18,7 @@ fn repeated_polls_of_the_same_level_write_nothing_and_each_change_writes_one_eve
     let directory = TempDirectory::new("router-thermal");
     let recorder = start_recorder(directory.path(), Some("on"));
     let link = recorder.link().clone();
-    link.post_setting(FlightRecorderSwitch::Off);
+    link.post_debug_settings(DebugSettings::default().with_recorder(FlightRecorderSwitch::Off));
     assert!(link.wait_until_idle(IDLE_TIMEOUT));
     let recording = link.recording_journal();
     let BeginOutcome::Started { path } = recording.begin(|_| sample_start("VID_1.mp4")) else {

@@ -121,6 +121,7 @@ impl CameraSession {
                 reason: format!("не удалось запустить видео-ISP 16b: {error}"),
             };
         }
+        self.prepare_tail_summary_at_arm(pipelines);
         let stabilizer = match self.build_stabilizer(pipelines, &spec, chain_spec) {
             Ok(stabilizer) => stabilizer,
             Err(reason) => {
