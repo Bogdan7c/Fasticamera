@@ -66,7 +66,7 @@ import org.json.JSONObject
  * тумблер в настройках.
  *
  * `flightRecorderLayers` — слои журнала на один запуск (intent-параметр `flight_recorder_layers`, поле
- * `flight_recorder.layers`): `all`, `none` или имена слоёв через запятую (`processing_zoom,...`). Слово уходит строкой,
+ * `flight_recorder.layers`): `all`, `none` или имена слоёв через запятую (`processing_zoom,speed_encoder`). Слово уходит строкой,
  * список имён — массивом (см. [flightRecorderLayersJson]); пустая строка тоже уходит строкой, и Rust её отвергает, а не
  * принимает за «ни одного слоя». Сильнее набора слоёв из настроек; нет параметра — решают настройки.
  *

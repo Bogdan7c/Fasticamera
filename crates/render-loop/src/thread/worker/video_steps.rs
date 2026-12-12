@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use super::super::frame_clock::FrameClock;
 use super::super::monotonic_clock::{MonotonicTimer, SystemMonotonicTimer};
 use super::{LOG_TARGET, RenderWorker};
-use crate::backend::DisplayBackend;
+use crate::backend::{DisplayBackend, VideoStepHintReporting};
 use crate::path_timing::LoopStage;
 use crate::viewfinder::{VideoGpuWatch, VideoWorkload};
 
@@ -45,7 +45,19 @@ impl<B: DisplayBackend, C: FrameClock> RenderWorker<B, C> {
         let works = self
             .guarded(|backend| backend.drain_video_step_works())
             .unwrap_or_default();
-        self.adpf.video_steps_finished(&works);
+        if works.is_empty() {
+            return;
+        }
+        // Бэкенд говорит один раз на пробуждение, нужны ли ему факты отправленного: не нужны (журнал выключен) —
+        // поток их не собирает и бэкенд не зовёт.
+        let reporting = self
+            .guarded(|backend| backend.wants_video_step_hint_reports())
+            .unwrap_or(VideoStepHintReporting::NotWanted);
+        let sent = self.adpf.video_steps_finished(&works, reporting);
+        // Бэкенд (владелец журнала) узнаёт, что реально отправлено системе. Подсказка выключена — отчётов нет, вызова нет.
+        if !sent.is_empty() {
+            self.guarded(|backend| backend.note_video_step_hints(&sent));
+        }
     }
 
     /// Не дольше какого срока спать до следующей проверки видеопути. `None` — видеопуть не взведён: будить его

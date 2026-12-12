@@ -5,13 +5,18 @@
 //! `file_pts_us` — что легло в контейнер, `forced_step_us` — на сколько метка сдвинута ради строгого роста.
 //! Арифметикой (начало отсчёта, пауза, округление до мкс) связь не восстанавливается.
 //!
+//! Слой «Speed & Encoder» добавляет к каждому записанному пакету запись `muxer_write` (когда и сколько писали сэмпл
+//! в файл). Время начала берёт [`WriteTimer`]: при выключенном слое он не читает часы вовсе (E13). Запись `muxer_packet`
+//! от слоя не зависит и не меняется (E20).
+//!
 //! Тип дёшево клонируется и безопасен для потока муксера: внутри приёмник журнала (атомарная проверка флага и
 //! `try_send`), замков и ожиданий нет.
 
-use frame_journal::JournalSink;
 use frame_journal::record::{
-    BaseRecord, EventRecord, MuxerBackend, MuxerPacketOutcome, MuxerPacketRecord, MuxerTrack, StaticLabel,
+    BaseRecord, EventRecord, MuxerBackend, MuxerPacketOutcome, MuxerPacketRecord, MuxerTrack, MuxerWriteRecord,
+    SpeedEncoderRecord, StaticLabel,
 };
+use frame_journal::{JournalLayer, JournalSink, boottime_ns};
 
 /// Что известно о пакете, который муксер положил в файл (или отбросил).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +32,23 @@ pub struct WrittenPacket {
     /// Размер сэмпла в файле, байт (для видео — после перевода Annex-B в длины, его возвращает муксер).
     pub size_bytes: usize,
     pub key_frame: bool,
+}
+
+/// Как пакет дошёл до записи в файл: сразу или ждал, пока муксер получит первый видеопакет (ноль файла).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PacketArrival {
+    /// Записан, как только пришёл.
+    Live,
+    /// Копился в буфере до первого видеопакета и записан при старте файла (`buffered_before_start` в журнале).
+    BufferedBeforeStart,
+}
+
+/// Секундомер записи одного сэмпла в файл: берётся ДО записи, закрывается в [`MuxPacketJournal::written`].
+/// Слой выключен — секундомер пустой и часов не читает.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WriteTimer {
+    /// Начало записи (BOOTTIME, нс); `None` — слой выключен, время не меряется.
+    started_at_boottime_ns: Option<u64>,
 }
 
 /// Журнал пакетов одной сессии записи файла. Пустышка, если журнал записи не открыт.
@@ -49,8 +71,37 @@ impl MuxPacketJournal {
         }
     }
 
-    /// Пакет записан в файл.
-    pub fn written(&self, packet: WrittenPacket) {
+    /// Включён ли слой «Speed & Encoder» для этой записи: стоит ли Kotlin и потоку записи мерить время пути пакета.
+    /// Набор слоёв фиксируется на старте записи, поэтому ответ не меняется до её конца.
+    pub fn timing_enabled(&self) -> bool {
+        self.sink.is_layer_active(JournalLayer::SpeedEncoder)
+    }
+
+    /// Запускает секундомер записи сэмпла. Звать прямо перед записью в муксер.
+    pub fn start_write_timer(&self) -> WriteTimer {
+        WriteTimer {
+            started_at_boottime_ns: self.timing_enabled().then(boottime_ns),
+        }
+    }
+
+    /// Пакет записан в файл: запись `muxer_packet` (основа, не меняется) и, если секундомер шёл, `muxer_write`.
+    pub fn written(&self, packet: WrittenPacket, timer: WriteTimer, arrival: PacketArrival) {
+        // Часы читаем до отдачи записей: их постановка в очередь в длительность записи не входит.
+        if let Some(start_ns) = timer.started_at_boottime_ns {
+            let end_ns = boottime_ns();
+            self.sink.emit_speed_encoder(|| {
+                SpeedEncoderRecord::MuxerWrite(MuxerWriteRecord {
+                    backend: self.backend,
+                    track: packet.track,
+                    raw_pts_us: packet.raw_pts_us,
+                    // Замка муксера у Rust-пути нет: пишет один поток `fasticamera-video-mux`.
+                    lock_wait_ns: None,
+                    write_start_ns: i64::try_from(start_ns).unwrap_or(i64::MAX),
+                    write_ns: end_ns.saturating_sub(start_ns),
+                    buffered_before_start: arrival == PacketArrival::BufferedBeforeStart,
+                })
+            });
+        }
         self.sink.emit_base(|| {
             BaseRecord::MuxerPacket(MuxerPacketRecord {
                 backend: self.backend,

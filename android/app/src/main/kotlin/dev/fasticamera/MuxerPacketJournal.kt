@@ -13,6 +13,11 @@ fun interface MuxerPacketSink {
     /**
      * Одна запись о пакете. Коды — из [MuxerPacketWire]; [filePtsUs] и [forcedStepUs] смысл имеют только при исходе
      * «записан» (иначе равны нулю).
+     *
+     * Времена записи в файл (слой «Speed & Encoder», уровень журнала `PACKETS_AND_TIMING`): [lockWaitNs] — ожидание
+     * замка муксера; [writeStartNs] — BOOTTIME начала записи; [writeNs] — её длительность;
+     * [bufferedBeforeStart] — пакет ждал старта муксера в буфере. Не мерялось (уровень ниже, пакет не записан) —
+     * [MuxerPacketWire.ABSENT_NS] (у [lockWaitNs] он же и у буферизованного пакета).
      */
     fun accept(
         trackCode: Int,
@@ -22,6 +27,10 @@ fun interface MuxerPacketSink {
         keyFrame: Boolean,
         outcomeCode: Int,
         forcedStepUs: Long,
+        lockWaitNs: Long,
+        writeStartNs: Long,
+        writeNs: Long,
+        bufferedBeforeStart: Boolean,
     )
 }
 
@@ -48,6 +57,15 @@ object MuxerPacketWire {
 
     /** «Метка не сдвигалась»: у записанного пакета, чья метка выросла сама. Сдвиг всегда не меньше одной мкс. */
     const val NO_FORCED_STEP_US = 0L
+
+    /**
+     * «Длительности или момента нет» (зеркало `ABSENT_NS` в `video_recording/journal_wire.rs`). Нуль — настоящее
+     * значение (ожидания не было), поэтому «нет» — отрицательное число.
+     */
+    const val ABSENT_NS = -1L
+
+    /** «Числа нет» у счётчика (зеркало `ABSENT_COUNT` в Rust): так же, как [ABSENT_NS], не ноль. */
+    const val ABSENT_COUNT = -1
 }
 
 /**
@@ -89,6 +107,10 @@ class MuxerPacketJournal private constructor(
         private var keyFrames = BooleanArray(capacity)
         private var outcomeCodes = IntArray(capacity)
         private var forcedStepsUs = LongArray(capacity)
+        private var lockWaitsNs = LongArray(capacity)
+        private var writeStartsNs = LongArray(capacity)
+        private var writesNs = LongArray(capacity)
+        private var bufferedBeforeStarts = BooleanArray(capacity)
 
         fun append(
             trackCode: Int,
@@ -98,6 +120,10 @@ class MuxerPacketJournal private constructor(
             keyFrame: Boolean,
             outcomeCode: Int,
             forcedStep: Long,
+            lockWaitNs: Long,
+            writeStartNs: Long,
+            writeNs: Long,
+            bufferedBeforeStart: Boolean,
         ) {
             if (count == capacity) grow()
             trackCodes[count] = trackCode
@@ -107,6 +133,10 @@ class MuxerPacketJournal private constructor(
             keyFrames[count] = keyFrame
             outcomeCodes[count] = outcomeCode
             forcedStepsUs[count] = forcedStep
+            lockWaitsNs[count] = lockWaitNs
+            writeStartsNs[count] = writeStartNs
+            writesNs[count] = writeNs
+            bufferedBeforeStarts[count] = bufferedBeforeStart
             count += 1
         }
 
@@ -125,6 +155,10 @@ class MuxerPacketJournal private constructor(
                         keyFrames[index],
                         outcomeCodes[index],
                         forcedStepsUs[index],
+                        lockWaitsNs[index],
+                        writeStartsNs[index],
+                        writesNs[index],
+                        bufferedBeforeStarts[index],
                     )
                 } catch (_: Throwable) {
                     failures.incrementAndGet()
@@ -141,6 +175,10 @@ class MuxerPacketJournal private constructor(
             keyFrames = keyFrames.copyOf(newCapacity)
             outcomeCodes = outcomeCodes.copyOf(newCapacity)
             forcedStepsUs = forcedStepsUs.copyOf(newCapacity)
+            lockWaitsNs = lockWaitsNs.copyOf(newCapacity)
+            writeStartsNs = writeStartsNs.copyOf(newCapacity)
+            writesNs = writesNs.copyOf(newCapacity)
+            bufferedBeforeStarts = bufferedBeforeStarts.copyOf(newCapacity)
             capacity = newCapacity
         }
     }
@@ -161,7 +199,7 @@ class MuxerPacketJournal private constructor(
     /**
      * Запоминает пакет, УЖЕ записанный в контейнер. Вызывать под замком записи, сразу после успешной записи.
      * [forcedStepUs] — на сколько мкс метка сдвинута вперёд, чтобы время росло ([MuxerPacketWire.NO_FORCED_STEP_US]
-     * — не сдвигалась).
+     * — не сдвигалась). Времена записи — как у [MuxerPacketSink.accept]; по умолчанию «не мерялись».
      */
     fun noteWrittenLocked(
         trackCode: Int,
@@ -170,6 +208,10 @@ class MuxerPacketJournal private constructor(
         forcedStepUs: Long,
         sizeBytes: Int,
         keyFrame: Boolean,
+        lockWaitNs: Long = MuxerPacketWire.ABSENT_NS,
+        writeStartNs: Long = MuxerPacketWire.ABSENT_NS,
+        writeNs: Long = MuxerPacketWire.ABSENT_NS,
+        bufferedBeforeStart: Boolean = false,
     ) {
         if (sink == null) return
         laneOfCurrentThread().append(
@@ -180,6 +222,10 @@ class MuxerPacketJournal private constructor(
             keyFrame,
             MuxerPacketWire.OUTCOME_WRITTEN,
             forcedStepUs,
+            lockWaitNs,
+            writeStartNs,
+            writeNs,
+            bufferedBeforeStart,
         )
     }
 
@@ -194,6 +240,11 @@ class MuxerPacketJournal private constructor(
             keyFrame,
             MuxerPacketWire.OUTCOME_DROPPED_NEGATIVE_PTS,
             MuxerPacketWire.NO_FORCED_STEP_US,
+            // Пакет в файл не писался: записи `muxer_write` у него быть не может.
+            MuxerPacketWire.ABSENT_NS,
+            MuxerPacketWire.ABSENT_NS,
+            MuxerPacketWire.ABSENT_NS,
+            false,
         )
     }
 

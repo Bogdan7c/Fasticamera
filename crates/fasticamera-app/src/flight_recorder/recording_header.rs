@@ -8,7 +8,9 @@
 use std::path::Path;
 
 use frame_journal::record::ThermalLevel;
-use frame_journal::{RecordingJournalStart, RecordingMode, SettingsSnapshot, VideoInfo};
+use frame_journal::{
+    PerformanceHintMode, PowerAtStart, RecordingJournalStart, RecordingMode, SettingsSnapshot, VideoInfo,
+};
 use serde::Serialize;
 use shell_contract::video_recorder::VideoOutputTarget;
 use video_contract::{ResolvedVideoProfile, StorageDestination};
@@ -33,14 +35,27 @@ pub fn file_name_of(target: &VideoOutputTarget) -> String {
     }
 }
 
-/// Заголовок записи: профиль, параметры старта, выбранный муксер и имя файла, которое получит запись.
-/// `thermal_at_start` — уровень нагрева на момент старта (`None` — показаний ещё не было, поле не пишется).
+/// Среда на момент нажатия «Запись»: то, что не следует из профиля и параметров старта, а снимается у владельцев
+/// (нагрев — у тепловой политики, питание — у выборки батареи, подсказка системе — из конфига рендера). `None` в
+/// поле — владелец ничего не знает (не подключён, показаний ещё не было): поле в заголовке не пишется.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct StartEnvironment {
+    /// Уровень нагрева на момент старта (`header.thermal_at_start`).
+    pub thermal_at_start: Option<ThermalLevel>,
+    /// Питание на момент старта (`header.power_at_start`).
+    pub power_at_start: Option<PowerAtStart>,
+    /// Режим подсказки системе на эту запись (`header.performance_hint`).
+    pub performance_hint: Option<PerformanceHintMode>,
+}
+
+/// Заголовок записи: профиль, параметры старта, выбранный муксер и имя файла, которое получит запись, плюс среда
+/// на момент старта.
 pub fn recording_start_of(
     identity: &RecorderIdentity,
     profile: &ResolvedVideoProfile,
     params: &RecordingStartParams,
     target: &VideoOutputTarget,
-    thermal_at_start: Option<ThermalLevel>,
+    environment: StartEnvironment,
 ) -> RecordingJournalStart {
     let muxer = FileMuxer::choose(profile.container, params.audio_config.format, params.mp4_muxer);
     let (width, height) = profile.resolution.dimensions();
@@ -60,7 +75,9 @@ pub fn recording_start_of(
             stabilization: serde_name(&profile.stabilization),
         },
         settings: settings_snapshot_of(profile, params),
-        thermal_at_start,
+        thermal_at_start: environment.thermal_at_start,
+        power_at_start: environment.power_at_start,
+        performance_hint: environment.performance_hint,
     }
 }
 

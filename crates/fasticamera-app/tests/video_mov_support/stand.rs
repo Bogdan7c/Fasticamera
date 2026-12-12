@@ -20,12 +20,16 @@ use render_loop::viewfinder::{
     VideoProbeCommandOutcome, VideoProbeSinkDiagnostics, VideoProbeTargetExtent,
 };
 use shell_contract::video_recorder::VideoOutputTarget;
+use shell_contract::video_recorder::VideoRecorderSession as _;
 use video_contract::{ContainerFormat, VideoCodec, VideoColorProfile, VideoFps};
+use video_output::SeekableFdWriter;
 use video_output::{ActiveVideoEncoder as _, EncoderFinishStats};
 
 use super::hevc::{CLIP_HEIGHT, CLIP_WIDTH, ClipSize, HevcClip, generate_clip_sized};
 use super::journal::{ClosedJournal, JournalMode, StandJournal};
 use super::session::PacketsFromEncoderLog;
+use super::slow_writer::{SLOW_WRITER_BUFFER_BYTES, SampleStall, SlowSampleWriter, StallProbe};
+use crate::video_path_rig::writer_backpressure::UnmergedPacketLimit;
 use crate::video_path_rig::{
     EncoderBusyGate, EncoderLog, RecordingSink, RenderWithVideoSteps as _, arm_and_attach_sink, arm_spec,
     stop_and_disarm, wake_until_viewfinder_queue_is_empty,
@@ -179,6 +183,61 @@ impl Default for StandVariant {
     }
 }
 
+/// Что стенд делает с записью пакетов в файл.
+#[derive(Debug, Clone, Copy, Default)]
+pub enum StorageBehaviour {
+    /// Обычный файл через штатный `MovActiveEncoder::start`.
+    #[default]
+    Normal,
+    /// Файл через медленного писателя: одна запись сэмпла зависает (`MovActiveEncoder::start_with_writer`).
+    SlowSample(SampleStall),
+    /// Тот же путь и тот же писатель с мелким буфером, но запись не зависает: контрольный прогон, где от сценария с
+    /// зависанием отличается только сама задержка.
+    SampleWriterWithoutStall,
+}
+
+/// Когда подставной кодер отвечает «занят» из-за записи.
+#[derive(Debug, Clone, Copy, Default)]
+pub enum EncoderBackpressure {
+    /// Не отвечает: «занят» бывает только по сценарию теста (ворота).
+    #[default]
+    Off,
+    /// «Занят», пока неслитых пакетов (выдано кодером, не забрано потоком записи) больше `max_unmerged_packets`.
+    WhenWriterFallsBehind { max_unmerged_packets: usize },
+}
+
+/// Запись пакетов сверх обычного сценария: поведение файла и обратное давление на кодер.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WriterSetup {
+    pub storage: StorageBehaviour,
+    pub backpressure: EncoderBackpressure,
+}
+
+/// Запускает муксер поверх файла сессии через [`SlowSampleWriter`] (`stall = None` — без задержки). Ручка наблюдения за
+/// зависанием кладётся в `stall_probe`.
+fn start_through_sample_writer(
+    mut session: PacketsFromEncoderLog,
+    stall: Option<SampleStall>,
+    params: MovSessionParams,
+    stall_probe: &mut Option<StallProbe>,
+) -> Result<MovActiveEncoder, video_output::VideoEncoderPortError> {
+    let output_file = session
+        .take_mov_output_file()
+        .expect("сессия стенда отдаёт выходной файл");
+    let probe = StallProbe::default();
+    *stall_probe = Some(probe.clone());
+    MovActiveEncoder::start_with_writer(
+        Box::new(session),
+        SeekableFdWriter::with_capacity(
+            SLOW_WRITER_BUFFER_BYTES,
+            SlowSampleWriter::new(output_file, stall, probe),
+        ),
+        params,
+        None,
+        Arc::new(Mutex::new(None)),
+    )
+}
+
 /// Собранная цепочка записи.
 pub struct MovStand {
     pub bench: ViewfinderBench,
@@ -189,6 +248,7 @@ pub struct MovStand {
     scratch: Scratch,
     video_path: PathBuf,
     clip: Arc<HevcClip>,
+    stall_probe: Option<StallProbe>,
     next_wake: u64,
     pub total_frames: usize,
 }
@@ -201,6 +261,11 @@ impl MovStand {
 
     /// То же с размером цепочки и слоями журнала по `variant`.
     pub fn start_with(setup: StandSetup, variant: StandVariant) -> Option<Self> {
+        Self::start_with_writer(setup, variant, WriterSetup::default())
+    }
+
+    /// То же, плюс поведение записи пакетов в файл и обратное давление записи на кодер по `writer`.
+    pub fn start_with_writer(setup: StandSetup, variant: StandVariant, writer: WriterSetup) -> Option<Self> {
         let scratch = Scratch::new(setup.label);
         let clip: Arc<HevcClip> =
             Arc::new(generate_clip_sized(scratch.path(), variant.clip).expect("HEVC-клип для стенда"));
@@ -239,29 +304,42 @@ impl MovStand {
         let (recording_sink, log) = RecordingSink::new(bench.backend.context(), encoder_extent, Vec::new());
         let busy_gate = recording_sink.busy_gate();
         let video_path = scratch.path().join(VIDEO_FILE_NAME);
-        let session = PacketsFromEncoderLog::new(Arc::clone(&clip), Arc::clone(&log), video_path.clone());
-        let encoder = MovActiveEncoder::start(
-            Box::new(session),
-            MovSessionParams {
-                container: ContainerFormat::Mov,
-                target: VideoOutputTarget::FilePath {
-                    path: video_path.to_string_lossy().into_owned(),
-                },
-                codec: VideoCodec::Hevc,
-                width: variant.clip.width,
-                height: variant.clip.height,
-                fps: 60,
-                orientation_hint_degrees: 0,
-                color: VideoColorProfile::Sdr8Rec709,
-                hdr_peak_nits: 1000,
-                sample_rate_hz: 48_000,
-                channel_count: 2,
-                audio_kind: RustMuxAudioKind::None,
-                packet_journal: MuxPacketJournal::new(sink, MuxerBackend::RustMov),
+        let session = PacketsFromEncoderLog::new(Arc::clone(&clip), Arc::clone(&log), video_path.clone())
+            .with_drain_journal(sink.clone());
+        let recording_sink = match writer.backpressure {
+            EncoderBackpressure::Off => recording_sink,
+            EncoderBackpressure::WhenWriterFallsBehind { max_unmerged_packets } => recording_sink
+                .with_writer_backpressure(UnmergedPacketLimit::new(max_unmerged_packets, session.packets_taken())),
+        };
+        let params = MovSessionParams {
+            container: ContainerFormat::Mov,
+            target: VideoOutputTarget::FilePath {
+                path: video_path.to_string_lossy().into_owned(),
             },
-            None,
-            Arc::new(Mutex::new(None)),
-        )
+            codec: VideoCodec::Hevc,
+            width: variant.clip.width,
+            height: variant.clip.height,
+            fps: 60,
+            orientation_hint_degrees: 0,
+            color: VideoColorProfile::Sdr8Rec709,
+            hdr_peak_nits: 1000,
+            sample_rate_hz: 48_000,
+            channel_count: 2,
+            audio_kind: RustMuxAudioKind::None,
+            packet_journal: MuxPacketJournal::new(sink, MuxerBackend::RustMov),
+        };
+        let mut stall_probe = None;
+        let encoder = match writer.storage {
+            StorageBehaviour::Normal => {
+                MovActiveEncoder::start(Box::new(session), params, None, Arc::new(Mutex::new(None)))
+            }
+            StorageBehaviour::SlowSample(stall) => {
+                start_through_sample_writer(session, Some(stall), params, &mut stall_probe)
+            }
+            StorageBehaviour::SampleWriterWithoutStall => {
+                start_through_sample_writer(session, None, params, &mut stall_probe)
+            }
+        }
         .expect("муксер .mov запустился");
         arm_and_attach_sink(
             &mut bench.backend,
@@ -278,9 +356,15 @@ impl MovStand {
             scratch,
             video_path,
             clip,
+            stall_probe,
             next_wake: 0,
             total_frames: setup.frames,
         })
+    }
+
+    /// Наблюдение за зависшей записью; `None` — сценарий без медленной записи.
+    pub fn stall_probe(&self) -> Option<&StallProbe> {
+        self.stall_probe.as_ref()
     }
 
     /// Камера присылает кадр `index` (метка сенсора — функция номера; номер кадра камеры — `index + 1`).

@@ -14,7 +14,23 @@ object NativeMuxerPacketSink : MuxerPacketSink {
         keyFrame: Boolean,
         outcomeCode: Int,
         forcedStepUs: Long,
+        lockWaitNs: Long,
+        writeStartNs: Long,
+        writeNs: Long,
+        bufferedBeforeStart: Boolean,
     ) {
-        NativeBridge.journalMuxerPacket(trackCode, rawPtsUs, filePtsUs, sizeBytes, keyFrame, outcomeCode, forcedStepUs)
+        NativeBridge.journalMuxerPacket(
+            trackCode,
+            rawPtsUs,
+            filePtsUs,
+            sizeBytes,
+            keyFrame,
+            outcomeCode,
+            forcedStepUs,
+            lockWaitNs,
+            writeStartNs,
+            writeNs,
+            bufferedBeforeStart,
+        )
     }
 }

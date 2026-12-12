@@ -93,7 +93,7 @@ impl AndroidMovRecorderSession {
                 .call_method(
                     &recorder,
                     jni_str!("openMov"),
-                    jni_sig!("(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZIIIIILjava/lang/String;ZIIZIIIII)Ldev/fasticamera/MovVideoEncoderSession;"),
+                    jni_sig!("(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZIIIIILjava/lang/String;ZIIZIIIIIII)Ldev/fasticamera/MovVideoEncoderSession;"),
                     &[
                         JValue::Int(req.target_mode),
                         JValue::Object(&display_name),
@@ -115,6 +115,10 @@ impl AndroidMovRecorderSession {
                         JValue::Int(req.audio_sample_rate),
                         JValue::Int(req.audio_channels),
                         JValue::Int(req.audio_bitrate_bps),
+                        // Журнал пакетов: уровень (0/1/2) и чьи это пакеты (`rust_mov`/`rust_mp4`). Оба — ПЕРЕД хвостом
+                        // `maxBFrames`, `operatingRateFps` (порядок сторожит `scripts/tests/test_jni_signatures.py`).
+                        JValue::Int(req.packet_journal_code),
+                        JValue::Int(req.journal_backend_code),
                         // Путь `.mov` уже развязан очередью и потоком Rust: из переключателей кодера ему нужны B-кадры.
                         JValue::Int(req.max_b_frames),
                         // Последний параметр `operatingRateFps`: рабочая частота кодера, уже посчитанная в Rust.

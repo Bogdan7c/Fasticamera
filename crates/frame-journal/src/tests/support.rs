@@ -41,6 +41,8 @@ pub(super) fn start_for(file_name: &str) -> RecordingJournalStart {
         },
         settings: SettingsSnapshot::new().with_flag("flight_recorder", true),
         thermal_at_start: None,
+        power_at_start: None,
+        performance_hint: None,
     }
 }
 

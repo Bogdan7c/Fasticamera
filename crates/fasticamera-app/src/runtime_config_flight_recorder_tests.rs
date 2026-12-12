@@ -95,3 +95,28 @@ fn a_page_grid_choice_above_the_journal_limit_rejects_the_whole_config() {
     );
     RuntimeConfig::from_json(&json).expect("выбор 4 и 8 влезает в предел 8");
 }
+
+#[test]
+fn the_environment_subsection_of_the_launch_config_reaches_the_sampler_settings_and_a_zero_is_rejected() {
+    let config = RuntimeConfig::from_json(&with_section(
+        r#"{"directory":"/d","environment":{"mailbox_capacity":3,"failure_log_every":5}}"#,
+    ))
+    .expect("конфиг");
+    let settings = config
+        .flight_recorder()
+        .environment()
+        .settings_for(std::time::Duration::from_secs(2));
+    assert_eq!((settings.mailbox_capacity, settings.warn_every), (3, 5));
+
+    let error = RuntimeConfig::from_json(&with_section(
+        r#"{"directory":"/d","environment":{"mailbox_capacity":0}}"#,
+    ))
+    .expect_err("ящик на ноль мест");
+    assert!(matches!(error, ConfigError::FlightRecorder(_)), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("flight_recorder.environment.mailbox_capacity"),
+        "{error}"
+    );
+}

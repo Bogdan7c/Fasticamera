@@ -145,6 +145,24 @@ fn layers_and_grid_chosen_on_the_screen_reach_the_journal_and_follow_every_chang
         "выбор сетки дошёл до журнала"
     );
 
+    assert!(
+        !link.sink().is_layer_active(JournalLayer::SpeedEncoder),
+        "слой «Speed & Encoder» не выбирали: он выключен, пока зум включён"
+    );
+    runtime.apply_change(SettingChange::DebugLayer {
+        layer: DebugLayer::SpeedEncoder,
+        switch: LayerSwitch::On,
+    });
+    settle(&mut runtime);
+    assert!(
+        link.sink().is_layer_active(JournalLayer::SpeedEncoder),
+        "тумблер «Speed & Encoder» дошёл до журнала"
+    );
+    runtime.apply_change(SettingChange::DebugLayer {
+        layer: DebugLayer::SpeedEncoder,
+        switch: LayerSwitch::Off,
+    });
+
     runtime.apply_change(SettingChange::DebugLayer {
         layer: DebugLayer::ProcessingZoom,
         switch: LayerSwitch::Off,
@@ -152,14 +170,16 @@ fn layers_and_grid_chosen_on_the_screen_reach_the_journal_and_follow_every_chang
     runtime.apply_change(SettingChange::DebugAllLayers(LayerSwitch::On));
     settle(&mut runtime);
     assert!(
-        link.sink().is_layer_active(JournalLayer::ProcessingZoom),
-        "All Layers включает слой, даже когда выбор слоёв пуст"
+        link.sink().is_layer_active(JournalLayer::ProcessingZoom)
+            && link.sink().is_layer_active(JournalLayer::SpeedEncoder),
+        "All Layers включает оба слоя, даже когда выбор слоёв пуст"
     );
 
     runtime.apply_change(SettingChange::DebugAllLayers(LayerSwitch::Off));
     settle(&mut runtime);
     assert!(
-        !link.sink().is_layer_active(JournalLayer::ProcessingZoom),
-        "выключили All Layers — слой выключился вслед за пустым выбором"
+        !link.sink().is_layer_active(JournalLayer::ProcessingZoom)
+            && !link.sink().is_layer_active(JournalLayer::SpeedEncoder),
+        "выключили All Layers — слои выключились вслед за пустым выбором"
     );
 }

@@ -12,6 +12,7 @@ use settings_contract::{DebugLayer, DebugLayerSelection, SummaryGridSetting};
 pub(crate) const fn journal_layer_of(layer: DebugLayer) -> JournalLayer {
     match layer {
         DebugLayer::ProcessingZoom => JournalLayer::ProcessingZoom,
+        DebugLayer::SpeedEncoder => JournalLayer::SpeedEncoder,
     }
 }
 
@@ -21,6 +22,7 @@ pub(crate) const fn journal_layer_of(layer: DebugLayer) -> JournalLayer {
 pub(crate) const fn debug_layer_of(layer: JournalLayer) -> DebugLayer {
     match layer {
         JournalLayer::ProcessingZoom => DebugLayer::ProcessingZoom,
+        JournalLayer::SpeedEncoder => DebugLayer::SpeedEncoder,
     }
 }
 
@@ -117,6 +119,16 @@ mod tests {
 
         let chosen = nothing.with_layer(DebugLayer::ProcessingZoom, LayerSwitch::On);
         assert!(journal_layers_of(chosen).contains(JournalLayer::ProcessingZoom));
+        assert!(
+            !journal_layers_of(chosen).contains(JournalLayer::SpeedEncoder),
+            "выбран один слой: соседний не включился"
+        );
+        let speed = nothing.with_layer(DebugLayer::SpeedEncoder, LayerSwitch::On);
+        assert_eq!(
+            journal_layers_of(speed),
+            LayerSet::empty().with(JournalLayer::SpeedEncoder),
+            "слой «Speed & Encoder» доходит до слоя журнала с тем же названием"
+        );
 
         let all = nothing.with_all_layers(LayerSwitch::On);
         assert_eq!(

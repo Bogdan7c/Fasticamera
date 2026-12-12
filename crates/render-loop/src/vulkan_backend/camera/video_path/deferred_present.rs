@@ -27,6 +27,8 @@ use std::time::Instant;
 
 use gpu_vulkan::video_encoder_target::AcquiredEncoderImage;
 
+use crate::vulkan_backend::camera::journal::encoder::SubmitFacts;
+
 /// Картинка кодера, записанная в сабмит шага `step_index`, которую осталось показать.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::vulkan_backend::camera) struct DeferredPresent {
@@ -42,6 +44,9 @@ pub(in crate::vulkan_backend::camera) struct DeferredPresent {
     pub sequence: Option<u64>,
     /// Когда кадр камеры пришёл в хаб потока (измеритель «от прихода до показа кодеру»); `None` — копия без кадра камеры.
     pub arrived_at: Option<Instant>,
+    /// Ключ подачи для журнала: считан в момент постановки (ДО того, как `commit` двинул правила кормления), и в
+    /// момент показа его уже не восстановить (дубль и заполнитель называют кадр по последнему записанному).
+    pub submit: SubmitFacts,
 }
 
 /// Очередь отложенных показов (порядок = порядок отправки шагов).
@@ -98,6 +103,12 @@ mod tests {
             pts_ns: i64::from(present_id) * 16_666_667,
             sequence: Some(u64::from(present_id)),
             arrived_at: None,
+            submit: SubmitFacts {
+                kind: frame_journal::record::EncoderSubmitKind::Live,
+                seq: Some(u64::from(present_id)),
+                sensor_ns: i64::from(present_id) * 16_666_667,
+                pts_ns: i64::from(present_id) * 16_666_667,
+            },
         }
     }
 

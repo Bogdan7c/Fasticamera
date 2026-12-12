@@ -15,7 +15,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::clock::boottime_ns;
 use crate::layer::{JournalLayer, LayerSet};
-use crate::record::{BaseRecord, QueuedRecord, StampedRecord};
+use crate::record::{BaseRecord, QueuedRecord, SpeedEncoderRecord, StampedRecord};
 use crate::summary::{JournalSummaryGrid, ShaderSummaryRecord, StampedSummary, SummaryShapeError};
 
 /// Отправляющие концы обеих полос. Создаются вместе, чтобы приёмник не видел «полосу без пары».
@@ -196,6 +196,19 @@ impl JournalSink {
             Ok(record) => shared.push_summary(record),
             Err(error) => shared.note_malformed_summary(error),
         }
+    }
+
+    /// Отдаёт запись слоя «Скорость и кодер». Слой (или журнал) выключен — `make` НЕ вызывается (ни вычислений,
+    /// ни копирования записи).
+    pub fn emit_speed_encoder(&self, make: impl FnOnce() -> SpeedEncoderRecord) {
+        let Some(shared) = self
+            .shared
+            .as_ref()
+            .filter(|shared| shared.is_layer_active(JournalLayer::SpeedEncoder))
+        else {
+            return;
+        };
+        shared.push(QueuedRecord::SpeedEncoder(make()));
     }
 
     /// Отдаёт запись пробного слоя (только для тестов механизма слоёв): слой выключен — `make` не вызывается.

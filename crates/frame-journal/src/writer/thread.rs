@@ -301,6 +301,8 @@ mod tests {
                 },
                 settings: SettingsSnapshot::new(),
                 thermal_at_start: None,
+                power_at_start: None,
+                performance_hint: None,
             },
             layers: LayerSet::empty(),
             summary_grid: JournalSummaryGrid::DEFAULT,

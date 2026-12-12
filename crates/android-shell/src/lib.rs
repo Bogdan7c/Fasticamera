@@ -8,7 +8,7 @@
 //! * нейтральная часть (собирается и тестируется на ПК): [`config`], [`encoder_operating_rate`] (рабочая частота видеокодера), [`encoder_experiment`] (B-кадры и способ записи пакетов в муксер), [`touch_decode`], [`key_decode`] (клавиши громкости), [`system_gesture_decode`] (зоны системных жестов),
 //!   [`haptic_plan`], [`permission_answer`], [`orientation_classifier`], [`gravity_source`] (гравитация для блика: путь и фильтр), [`surface_registry`],
 //!   [`accounting`], [`thermal_codes`], [`command_codes`], [`vsync_timeline`],
-//!   [`battery_snapshot`] (разбор снимка батареи от Kotlin), [`power_pacing`] (сетка опроса),
+//!   [`battery_snapshot`] (разбор снимка батареи от Kotlin), [`battery_state_wire`] (лёгкое чтение состояния батареи для журнала), [`power_pacing`] (сетка опроса),
 //!   [`still_pending_draft`] (черновик снимка: один итог), [`still_encode_input`] (вход кодеров HEIF/JPEG), [`platform_call_error`], [`text_input_wire`] (провод диалога ввода текста);
 //! * только Android: модуль `android` — регистрация JNI-методов, safety-модули FFI
 //!   (`ANativeWindow`, `AMotionEvent`, датчики, тепло) и поток команд к Kotlin.
@@ -20,6 +20,7 @@
 pub mod accounting;
 pub mod audio_capture_wire;
 pub mod battery_snapshot;
+pub mod battery_state_wire;
 pub mod command_codes;
 pub mod config;
 pub mod detached_worker;

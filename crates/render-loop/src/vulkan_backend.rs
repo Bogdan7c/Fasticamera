@@ -371,16 +371,6 @@ impl VulkanDisplayBackend {
         self.awb_feed.reader()
     }
 
-    /// Читает изображение видоискателя присоединённой surface (тестовый шов, фича `test-support`):
-    /// размер и пиксели `[r, g, b, a]` построчно сверху вниз. `Ok(None)` — нет surface, камеры или кадра.
-    #[cfg(feature = "test-support")]
-    pub fn read_viewfinder_image(&self) -> Result<Option<ViewfinderReadback>, gpu_vulkan::error::GpuError> {
-        match self.attached.as_ref() {
-            Some(display) => display.read_viewfinder_image(),
-            None => Ok(None),
-        }
-    }
-
     /// Пересоздаёт всё, что зависит от формата цели, как при смене формата в `resize` (тестовый шов, фича
     /// `test-support`: на headless-стенде формат цели не меняется, а путь пересоздания должен проверяться). Затем
     /// тот же шаг, что в `resize`: объекты приборов поднимаются по свежему запросу.
@@ -414,16 +404,6 @@ impl VulkanDisplayBackend {
     ) -> Result<Option<isp_vulkan::scopes::PictureReadback>, isp_vulkan::scopes::ScopeError> {
         match self.attached.as_ref() {
             Some(display) => display.read_scope_picture(),
-            None => Ok(None),
-        }
-    }
-
-    /// Читает содержимое удержанного кадра присоединённой surface (тестовый шов, фича `test-support`).
-    /// `Ok(None)` — нет surface, камеры или удержания.
-    #[cfg(feature = "test-support")]
-    pub fn read_held_image(&self) -> Result<Option<ViewfinderReadback>, gpu_vulkan::error::GpuError> {
-        match self.attached.as_ref() {
-            Some(display) => display.read_held_image(),
             None => Ok(None),
         }
     }
@@ -647,6 +627,14 @@ impl DisplayBackend for VulkanDisplayBackend {
 
     fn drain_video_step_works(&mut self) -> Vec<crate::backend::VideoStepWork> {
         self.drain_attached_video_step_works()
+    }
+
+    fn wants_video_step_hint_reports(&self) -> crate::backend::VideoStepHintReporting {
+        self.attached_video_step_hint_reporting()
+    }
+
+    fn note_video_step_hints(&mut self, reports: &[crate::backend::VideoStepHintReport]) {
+        self.note_attached_video_step_hints(reports);
     }
 
     fn apply_viewfinder_command(&mut self, command: ViewfinderCommand) -> ViewfinderCommandOutcome {

@@ -129,6 +129,7 @@ fn the_debug_page_rows_come_in_the_decided_order() {
             "Flight Recorder",
             "All Layers",
             "Processing & Zoom",
+            "Speed & Encoder",
             "Summary Grid",
             "Clear Journals"
         ]
@@ -147,6 +148,40 @@ fn by_default_all_layers_and_every_layer_are_off_and_toggleable() {
     assert_eq!(
         layer.intent,
         RowIntent::Toggle(ToggleTarget::DebugLayer(DebugLayer::ProcessingZoom))
+    );
+}
+
+#[test]
+fn the_speed_encoder_row_toggles_its_own_layer_and_shows_its_own_state() {
+    let off = simple(SettingsPage::Debug, &AppSettings::default());
+    let layer = row(&off, "Speed & Encoder");
+    assert_eq!(layer.accessory, RowAccessory::Switch(SwitchState::Off));
+    assert_eq!(
+        layer.intent,
+        RowIntent::Toggle(ToggleTarget::DebugLayer(DebugLayer::SpeedEncoder))
+    );
+    assert_eq!(
+        ToggleTarget::DebugLayer(DebugLayer::SpeedEncoder).change_for(SwitchState::On),
+        SettingChange::DebugLayer {
+            layer: DebugLayer::SpeedEncoder,
+            switch: LayerSwitch::On
+        }
+    );
+
+    // Выбран только этот слой: соседний остаётся выключенным.
+    let mut settings = AppSettings::default();
+    settings.debug.layers = settings
+        .debug
+        .layers
+        .with_layer(DebugLayer::SpeedEncoder, LayerSwitch::On);
+    let chosen = simple(SettingsPage::Debug, &settings);
+    assert_eq!(
+        row(&chosen, "Speed & Encoder").accessory,
+        RowAccessory::Switch(SwitchState::On)
+    );
+    assert_eq!(
+        row(&chosen, "Processing & Zoom").accessory,
+        RowAccessory::Switch(SwitchState::Off)
     );
 }
 

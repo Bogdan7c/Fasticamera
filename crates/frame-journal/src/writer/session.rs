@@ -49,6 +49,8 @@ impl<W: Write> RecordingSession<W> {
             prehistory_records,
             settings: &request.start.settings,
             thermal_at_start: request.start.thermal_at_start,
+            power_at_start: request.start.power_at_start,
+            performance_hint: request.start.performance_hint,
         };
         let mut header_line = serde_json::to_vec(&header).map_err(|error| {
             tracing::warn!(%error, "frame-journal: header is not serializable");
@@ -231,6 +233,8 @@ mod tests {
                 },
                 settings: SettingsSnapshot::new(),
                 thermal_at_start: None,
+                power_at_start: None,
+                performance_hint: None,
             },
             layers: LayerSet::empty(),
             summary_grid: JournalSummaryGrid::DEFAULT,

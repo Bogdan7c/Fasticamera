@@ -11,5 +11,6 @@
 pub mod hevc;
 pub mod journal;
 pub mod session;
+pub mod slow_writer;
 pub mod stand;
 pub mod tool;

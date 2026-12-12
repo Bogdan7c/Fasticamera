@@ -15,7 +15,12 @@
 //! границы кодера (сорванный сабмит шага, ошибка записи компоновки), отдельной записью НЕ дублируются: их сбой —
 //! событие `frame_lost{encoder_error}` в [`super::loss`], чтобы кадр не считался дважды.
 
-use frame_journal::record::{BaseRecord, EncoderSubmitKind, EncoderSubmitOutcome, EncoderSubmitRecord, StaticLabel};
+use std::time::Duration;
+
+use frame_journal::record::{
+    BaseRecord, EncoderPresentOutcome, EncoderPresentRecord, EncoderSubmitKind, EncoderSubmitOutcome,
+    EncoderSubmitRecord, SpeedEncoderRecord, StaticLabel,
+};
 
 use super::RenderJournal;
 use crate::vulkan_backend::camera::video_path::encoder_feed::{EncoderCopy, EncoderFeed, FeedFrame};
@@ -43,6 +48,22 @@ pub(in crate::vulkan_backend::camera) fn submit_kind_of(copy: EncoderCopy) -> En
         EncoderCopy::HiddenFrameFiller => EncoderSubmitKind::HiddenFiller,
         EncoderCopy::TransitionFiller => EncoderSubmitKind::HeldTransition,
     }
+}
+
+/// Что известно о показе кадра кодеру (`queue_present` в поверхность кодера после готовности GPU).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::vulkan_backend::camera) struct EncoderPresentFacts {
+    /// Ключ подачи, которую показ исполняет: тот же, что стоит в её записи `encoder_submit`.
+    pub submit: SubmitFacts,
+    /// Номер показа, под которым подача ушла в кодер.
+    pub present_id: u32,
+    /// Принят ли показ.
+    pub outcome: EncoderPresentOutcome,
+    /// Длительность вызова показа. Это ТО ЖЕ число, что идёт в гистограмму `encoder_queue_present` (E21); у показа,
+    /// который не пробовали (запись уже в сбое или кодер закрывается без простоя GPU), — нуль.
+    pub call: Duration,
+    /// Сколько показов ещё ждёт своих шагов.
+    pub in_flight_after: usize,
 }
 
 impl SubmitFacts {
@@ -95,6 +116,25 @@ impl RenderJournal {
                 outcome: EncoderSubmitOutcome::Dropped,
                 drop_reason: Some(DROP_REASON_ENCODER_BUSY),
                 encoder_present_id: None,
+            })
+        });
+    }
+}
+
+impl RenderJournal {
+    /// Кадр реально отдан кодеру (или показ не удался): запись слоя «Скорость и кодер» `encoder_present`. На каждую
+    /// подачу `encoder_submit{queued}` приходится ровно одна такая запись; у `dropped` её нет.
+    pub(in crate::vulkan_backend::camera) fn encoder_present(&self, facts: EncoderPresentFacts) {
+        self.sink.emit_speed_encoder(|| {
+            SpeedEncoderRecord::EncoderPresent(EncoderPresentRecord {
+                seq: facts.submit.seq,
+                sensor_ns: facts.submit.sensor_ns,
+                pts_ns: facts.submit.pts_ns,
+                kind: facts.submit.kind,
+                present_id: Some(u64::from(facts.present_id)),
+                outcome: facts.outcome,
+                present_call_ns: u64::try_from(facts.call.as_nanos()).unwrap_or(u64::MAX),
+                in_flight_after: u32::try_from(facts.in_flight_after).unwrap_or(u32::MAX),
             })
         });
     }

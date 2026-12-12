@@ -178,8 +178,8 @@ pub struct EventRouter {
     pause: PauseSequencer,
     /// Откуда порядок паузы узнаёт, дописан ли файл.
     recording_state: RecordingStateProbe,
-    /// Журнал «чёрный ящик»: роутер отдаёт `thermal_changed` на смену уровня нагрева. По умолчанию — пустышка.
-    journal: frame_journal::JournalSink,
+    /// Журнал «чёрный ящик»: показания монитора нагрева (`thermal_changed`, `power_sample`). По умолчанию — пустышка.
+    journal: crate::flight_recorder::ThermalJournal,
 }
 
 /// Источник состояния видеозаписи для порядка паузы.
@@ -239,7 +239,7 @@ impl EventRouter {
             video_interrupt: Some(video_interrupt),
             pause: PauseSequencer::new(PauseSequenceConfig::default()),
             recording_state: RecordingStateProbe::CameraScreenService,
-            journal: frame_journal::JournalSink::disabled(),
+            journal: crate::flight_recorder::ThermalJournal::default(),
         };
         (router, ScenarioStarter { sender })
     }
@@ -280,16 +280,17 @@ impl EventRouter {
         self.pause.counters()
     }
 
-    /// Подключает приёмник журнала «чёрный ящик» (события тепла).
+    /// Подключает журнал «чёрный ящик» для показаний тепла: голый приёмник (только `thermal_changed`) или
+    /// `FlightRecorderLink::thermal_journal` (ещё и `power_sample`).
     #[must_use]
-    pub fn with_journal_sink(mut self, sink: frame_journal::JournalSink) -> Self {
+    pub fn with_journal_sink(mut self, sink: impl Into<crate::flight_recorder::ThermalJournal>) -> Self {
         self.set_journal_sink(sink);
         self
     }
 
     /// То же, что [`Self::with_journal_sink`], для уже собранного маршрутизатора (тесты).
-    pub(crate) fn set_journal_sink(&mut self, sink: frame_journal::JournalSink) {
-        self.journal = sink;
+    pub(crate) fn set_journal_sink(&mut self, sink: impl Into<crate::flight_recorder::ThermalJournal>) {
+        self.journal = sink.into();
     }
 
     /// Подключает брокер запросов текста: ответы диалога (`ShellEvent::TextInput`) и отказы показа идут ему.
@@ -435,11 +436,8 @@ impl EventRouter {
                     signal.request_stop(video_contract::VideoStopReason::ThermalCriticalFinalized);
                 }
                 // `thermal_changed` — только на смену уровня: прежнее показание держит политика, читаем ДО `observe`.
-                crate::flight_recorder::note_thermal_reading(
-                    &self.journal,
-                    self.thermal_policy.latest_reading(),
-                    &reading,
-                );
+                self.journal
+                    .note_reading(self.thermal_policy.latest_reading(), &reading);
                 self.thermal_policy.observe(reading);
             }
             ShellEvent::DeviceOrientation(orientation) => {

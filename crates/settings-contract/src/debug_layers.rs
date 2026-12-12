@@ -16,11 +16,14 @@ use serde::{Deserialize, Serialize};
 pub enum DebugLayer {
     /// «Обработка и зум»: сводки шейдеров обработки видео (FR22).
     ProcessingZoom,
+    /// «Speed & Encoder»: процессор шага по стадиям, показ кадра кодеру, пакет кодера, запись в файл, подсказка
+    /// системе (сессия 02, FR27).
+    SpeedEncoder,
 }
 
 impl DebugLayer {
     /// Все слои в порядке показа на странице. Порядок строк страницы и порядок в файле берутся отсюда.
-    pub const ALL: [Self; 1] = [Self::ProcessingZoom];
+    pub const ALL: [Self; 2] = [Self::ProcessingZoom, Self::SpeedEncoder];
 
     /// Слой по имени из файла настроек (то же имя, что пишет `Serialize`); `None` — этой сборке слой неизвестен.
     /// Имена берутся у самого `Deserialize` перечисления, а не из второй таблицы: новый слой не потеряется.
@@ -33,6 +36,7 @@ impl DebugLayer {
     const fn mask(self) -> u32 {
         match self {
             Self::ProcessingZoom => 1 << 0,
+            Self::SpeedEncoder => 1 << 1,
         }
     }
 }

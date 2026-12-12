@@ -82,6 +82,8 @@ fn recording_start() -> RecordingJournalStart {
         },
         settings: SettingsSnapshot::new(),
         thermal_at_start: None,
+        power_at_start: None,
+        performance_hint: None,
     }
 }
 

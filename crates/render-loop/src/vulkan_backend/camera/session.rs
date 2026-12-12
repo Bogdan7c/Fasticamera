@@ -36,6 +36,7 @@ mod record;
 mod release;
 mod shutdown;
 mod slot;
+mod step_cpu_stages;
 mod still_feed;
 mod tail_summary;
 mod transition;

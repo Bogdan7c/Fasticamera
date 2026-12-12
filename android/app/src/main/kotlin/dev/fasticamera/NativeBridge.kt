@@ -35,6 +35,8 @@ object NativeBridge {
      * примитивы; без возврата и без исключений: журнал только наблюдает, сбой на этой границе запись файла не
      * прерывает. Таблица кодов [trackCode] и [outcomeCode] — [MuxerPacketWire] (и её зеркало в Rust).
      * [filePtsUs] и [forcedStepUs] читаются только при исходе «записан»; [forcedStepUs] = 0 — метка не сдвигалась.
+     * Времена записи в файл ([lockWaitNs], [writeStartNs], [writeNs], [bufferedBeforeStart]) нужны слою
+     * «Speed & Encoder»; не мерялись — [MuxerPacketWire.ABSENT_NS]; Rust тогда отдаёт только основу.
      */
     @JvmStatic external fun journalMuxerPacket(
         trackCode: Int,
@@ -44,5 +46,28 @@ object NativeBridge {
         keyFrame: Boolean,
         outcomeCode: Int,
         forcedStepUs: Long,
+        lockWaitNs: Long,
+        writeStartNs: Long,
+        writeNs: Long,
+        bufferedBeforeStart: Boolean,
+    )
+
+    /**
+     * Запись `encoder_output` слоя «Speed & Encoder»: пакет выдан кодером. Зовётся ТОЛЬКО с потока слива, после
+     * `releaseOutputBuffer`, вне замков, и только на уровне журнала `PACKETS_AND_TIMING` ([EncoderOutputJournal]).
+     * Только примитивы; без возврата и без исключений: журнал только наблюдает. Коды — [EncoderOutputWire];
+     * «нет значения» — [MuxerPacketWire.ABSENT_NS]/[MuxerPacketWire.ABSENT_COUNT]. [dequeuedNs] — BOOTTIME.
+     * [handoffWaitNs] и [queueDepth] есть только при записи через очередь (decoupled), иначе «нет».
+     */
+    @JvmStatic external fun journalEncoderOutput(
+        backendCode: Int,
+        writeModeCode: Int,
+        rawPtsUs: Long,
+        dequeuedNs: Long,
+        dequeueWaitNs: Long,
+        busyNs: Long,
+        releaseNs: Long,
+        handoffWaitNs: Long,
+        queueDepth: Int,
     )
 }

@@ -29,7 +29,9 @@ use std::time::Duration;
 use shell_contract::performance_hint::{FrameWork, PerformanceHintError, PerformanceHintService};
 
 use super::{ActiveSession, AdpfSessionState, LOG_TARGET, TARGET_UPDATE_MIN_CHANGE};
-use crate::backend::VideoStepWork;
+use crate::backend::{
+    VideoStepHintDelivery, VideoStepHintReport, VideoStepHintReporting, VideoStepTargetUpdate, VideoStepWork,
+};
 use crate::config::VideoPerformanceHint;
 use crate::viewfinder::VideoWorkload;
 
@@ -124,9 +126,19 @@ impl VideoStepHints {
 
     /// Работы шагов, чьи метки GPU собраны: по одному отчёту на шаг. Вне взведённого пути (или при выключенном
     /// переключателе) работы отбрасываются без единого вызова системы.
-    pub(super) fn steps_finished(&mut self, works: &[VideoStepWork]) {
+    ///
+    /// Возвращает факты: что реально отправлено системе по каждому шагу (отчёт и смена цели) — для журнала «чёрного
+    /// ящика»; решений журнал не принимает. Шаг, чьи числа не годились и ничего не ушло, фактов не даёт. Пока
+    /// подсказка выключена или бэкенду факты не нужны (`reporting`), возвращается пустой список без аллокации: отправка
+    /// системе и счётчики статуса от этого не зависят.
+    pub(super) fn steps_finished(
+        &mut self,
+        works: &[VideoStepWork],
+        reporting: VideoStepHintReporting,
+    ) -> Vec<VideoStepHintReport> {
+        let mut sent = Vec::new();
         if !self.takes_over_work_reports() {
-            return;
+            return sent;
         }
         for work in works {
             let Some(target) = self.target_for(work) else {
@@ -137,11 +149,15 @@ impl VideoStepHints {
             }
             if self.session.is_none() {
                 // Не поддерживается или не создалась: повторов на каждом шаге нет, остальные работы пропадают.
-                return;
+                return sent;
             }
-            self.update_target_if_changed(target);
-            self.report(work);
+            let target_update = self.update_target_if_changed(target);
+            let report = self.report(work, target_update);
+            if reporting == VideoStepHintReporting::Wanted {
+                sent.extend(report);
+            }
         }
+        sent
     }
 
     /// Цель шага: период кадров камеры × доля из переключателя. `None` — число не годится (нулевой период).
@@ -191,46 +207,50 @@ impl VideoStepHints {
         }
     }
 
-    fn update_target_if_changed(&mut self, target: Duration) {
+    /// Отправляет новую цель, если она ушла от действующей сильнее порога. Итог — что было с целью: не менялась,
+    /// отправлена или отвергнута системой (прежняя цель остаётся).
+    fn update_target_if_changed(&mut self, target: Duration) -> VideoStepTargetUpdate {
         let Some(active) = self.session.as_mut() else {
-            return;
+            return VideoStepTargetUpdate::Unchanged;
         };
         let current = active.target.as_secs_f64();
         let change = (target.as_secs_f64() - current).abs() / current.max(f64::MIN_POSITIVE);
         if change < TARGET_UPDATE_MIN_CHANGE {
-            return;
+            return VideoStepTargetUpdate::Unchanged;
         }
         match active.session.update_target(target) {
             Ok(()) => {
                 active.target = target;
                 self.status.target = Some(target);
                 self.status.target_updates += 1;
+                VideoStepTargetUpdate::Sent
             }
             Err(error) => {
                 // Прежняя цель остаётся; следующая попытка — на следующем шаге (вызов дешёвый).
                 self.status.target_update_failures += 1;
                 tracing::warn!(target: LOG_TARGET, %error, "цель ADPF для шагов видео не обновлена");
+                VideoStepTargetUpdate::Failed
             }
         }
     }
 
-    fn report(&mut self, work: &VideoStepWork) {
-        let Some(active) = self.session.as_mut() else {
-            return;
-        };
+    /// Отчёт о шаге системе. `None` — числа шага не годились, вызова системе не было (журналу сообщать нечего).
+    fn report(&mut self, work: &VideoStepWork, target_update: VideoStepTargetUpdate) -> Option<VideoStepHintReport> {
+        let active = self.session.as_mut()?;
         let total = work.cpu.saturating_add(work.gpu);
         let frame = match FrameWork::new(work.started_at, total, work.cpu, Some(work.gpu)) {
             Ok(frame) => frame,
             Err(invalid) => {
                 self.status.invalid_steps += 1;
                 tracing::warn!(target: LOG_TARGET, error = %invalid, "работа шага видео не годится для отчёта ADPF");
-                return;
+                return None;
             }
         };
-        match active.session.report_frame(&frame) {
+        let delivery = match active.session.report_frame(&frame) {
             Ok(()) => {
                 self.status.reports_sent += 1;
                 self.status.last_actual = Some(total);
+                VideoStepHintDelivery::Sent
             }
             Err(error) => {
                 // Журнал только на первом отказе: на каждый шаг (60 в секунду) он засорил бы лог.
@@ -238,8 +258,18 @@ impl VideoStepHints {
                     tracing::warn!(target: LOG_TARGET, %error, "отчёт ADPF о шаге видео отвергнут (дальше — только счётчик)");
                 }
                 self.status.report_failures += 1;
+                VideoStepHintDelivery::Failed
             }
-        }
+        };
+        Some(VideoStepHintReport {
+            frame: work.frame,
+            target: active.target,
+            actual: total,
+            cpu: work.cpu,
+            gpu: work.gpu,
+            delivery,
+            target_update,
+        })
     }
 }
 

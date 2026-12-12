@@ -174,14 +174,8 @@ class ShellPlatform(private val activity: Activity, private val promptView: Oper
         val sampledAtNanos = System.nanoTime()
         val chargeCounter = batteryManager.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
         val isCharging = batteryManager.isCharging
-        // Липкое намерение: receiver = null только читает последнее состояние, не подписывается.
-        // Флаг экспорта для системной рассылки не обязателен, но явный флаг не даёт lint гадать.
-        val sticky: Intent? = activity.registerReceiver(
-            null,
-            IntentFilter(Intent.ACTION_BATTERY_CHANGED),
-            Context.RECEIVER_NOT_EXPORTED,
-        )
-        fun extra(name: String): Long = (sticky?.getIntExtra(name, Int.MIN_VALUE) ?: Int.MIN_VALUE).toLong()
+        val sticky = stickyBatteryIntent()
+        fun extra(name: String): Long = stickyExtra(sticky, name)
         return longArrayOf(
             BATTERY_SNAPSHOT_LAYOUT_VERSION,
             sampledAtNanos,
@@ -196,6 +190,40 @@ class ShellPlatform(private val activity: Activity, private val promptView: Oper
             if (isCharging) 1L else 0L,
         )
     }
+
+    /**
+     * Лёгкое состояние батареи для журнала «чёрный ящик» (Rust: `android::battery_state_reader`, раскладка слотов —
+     * `crates/android-shell/src/battery_state_wire.rs`, модуль `slot`). Только липкое `ACTION_BATTERY_CHANGED`:
+     * без тока (`CURRENT_NOW`), счётчика заряда и `isCharging()` — это отдельные вызовы системы, нужные замеру тока.
+     * Вызывается с собственного потока журнала, не с главного. Толкований нет: отсутствующий extra передаётся как
+     * `Int.MIN_VALUE`.
+     */
+    fun readBatteryState(): LongArray {
+        val sticky = stickyBatteryIntent()
+        return longArrayOf(
+            BATTERY_STATE_LAYOUT_VERSION,
+            stickyExtra(sticky, BatteryManager.EXTRA_STATUS),
+            stickyExtra(sticky, BatteryManager.EXTRA_PLUGGED),
+            stickyExtra(sticky, BatteryManager.EXTRA_TEMPERATURE),
+            stickyExtra(sticky, BatteryManager.EXTRA_LEVEL),
+            stickyExtra(sticky, BatteryManager.EXTRA_SCALE),
+        )
+    }
+
+    /**
+     * Липкое намерение батареи: `receiver = null` только читает последнее состояние и ничего не регистрирует.
+     * Флаг экспорта для системной рассылки (`ACTION_BATTERY_CHANGED`) не обязателен, но явный флаг не даёт lint гадать
+     * и защищает от `SecurityException` на API 34+, если фильтр однажды перестанет быть системным.
+     */
+    private fun stickyBatteryIntent(): Intent? = activity.registerReceiver(
+        null,
+        IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+        Context.RECEIVER_NOT_EXPORTED,
+    )
+
+    /** Целый extra липкого намерения как `Long`; нет намерения или extra — `Int.MIN_VALUE` (маркер «нет значения»). */
+    private fun stickyExtra(sticky: Intent?, name: String): Long =
+        (sticky?.getIntExtra(name, Int.MIN_VALUE) ?: Int.MIN_VALUE).toLong()
 
     /** Ответ придёт в `MainActivity.onRequestPermissionsResult` → `ShellBridge`. */
     fun requestCameraPermission() = onMainThread(COMMAND_REQUEST_CAMERA_PERMISSION) {
@@ -257,6 +285,9 @@ class ShellPlatform(private val activity: Activity, private val promptView: Oper
 
         /** Версия раскладки `readBatterySnapshot` — контракт с `BATTERY_SNAPSHOT_LAYOUT_VERSION` в Rust. */
         const val BATTERY_SNAPSHOT_LAYOUT_VERSION = 1L
+
+        /** Версия раскладки `readBatteryState` — контракт с `BATTERY_STATE_LAYOUT_VERSION` в Rust. */
+        const val BATTERY_STATE_LAYOUT_VERSION = 1L
 
         /** requestCode запроса разрешения камеры (MainActivity маршрутизирует ответ по нему). */
         const val CAMERA_PERMISSION_REQUEST = 1001

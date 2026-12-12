@@ -15,12 +15,15 @@ use video_output::{QuickTimeMovMuxer, SeekableFdWriter};
 
 use super::audio_pipeline::MovAudioChunk;
 use super::mov_session::MuxLoopFailure;
+use crate::flight_recorder::mux_packets::PacketArrival;
 use crate::flight_recorder::{MuxPacketJournal, WrittenPacket, forced_step_us};
 
 /// Состояние звуковой дорожки файла: последняя записанная метка (строгий рост) и журнал пакетов.
 pub(super) struct AudioTrackState {
     last_rel_pts_us: Option<i64>,
     journal: MuxPacketJournal,
+    /// Как сейчас доходят пакеты звука до файла: сразу или сбросом накопленного при старте (метка в журнале).
+    arrival: PacketArrival,
 }
 
 impl AudioTrackState {
@@ -28,7 +31,18 @@ impl AudioTrackState {
         Self {
             last_rel_pts_us: None,
             journal,
+            arrival: PacketArrival::Live,
         }
+    }
+
+    /// Начался сброс звука, накопленного до первого видеопакета: пакеты, записанные дальше, помечаются в журнале.
+    pub(super) fn begin_buffered_flush(&mut self) {
+        self.arrival = PacketArrival::BufferedBeforeStart;
+    }
+
+    /// Сброс накопленного звука закончен: дальше пакеты пишутся сразу.
+    pub(super) fn end_buffered_flush(&mut self) {
+        self.arrival = PacketArrival::Live;
     }
 }
 
@@ -58,18 +72,23 @@ pub(super) fn write_aligned_aac<W: Write + Seek + Send>(
     {
         rel_pts_us = prev + 1;
     }
+    let write_timer = track.journal.start_write_timer();
     muxer
         .write_audio_aac_packet(rel_pts_us, sample_count, payload)
         .map_err(|err| MuxLoopFailure::from_mux_error(&err, writer_failure_code))?;
     track.last_rel_pts_us = Some(rel_pts_us);
-    track.journal.written(WrittenPacket {
-        track: MuxerTrack::Audio,
-        raw_pts_us: pts_us,
-        file_pts_us: rel_pts_us,
-        forced_step_us: forced_step_us(natural_pts_us, rel_pts_us),
-        size_bytes: payload.len(),
-        key_frame: false,
-    });
+    track.journal.written(
+        WrittenPacket {
+            track: MuxerTrack::Audio,
+            raw_pts_us: pts_us,
+            file_pts_us: rel_pts_us,
+            forced_step_us: forced_step_us(natural_pts_us, rel_pts_us),
+            size_bytes: payload.len(),
+            key_frame: false,
+        },
+        write_timer,
+        track.arrival,
+    );
     Ok(())
 }
 
@@ -141,17 +160,26 @@ pub(super) fn write_aligned_lpcm<W: Write + Seek + Send>(
     {
         pts_us = prev + 1;
     }
+    let write_timer = track.journal.start_write_timer();
     muxer
         .write_audio_pcm_chunk(pts_us, slice)
         .map_err(|err| MuxLoopFailure::from_mux_error(&err, writer_failure_code))?;
     track.last_rel_pts_us = Some(pts_us);
-    track.journal.written(WrittenPacket {
-        track: MuxerTrack::Audio,
-        raw_pts_us: chunk.pts_us,
-        file_pts_us: pts_us,
-        forced_step_us: forced_step_us(natural_pts_us, pts_us),
-        size_bytes: slice.len(),
-        key_frame: false,
-    });
+    track.journal.written(
+        WrittenPacket {
+            track: MuxerTrack::Audio,
+            raw_pts_us: chunk.pts_us,
+            file_pts_us: pts_us,
+            forced_step_us: forced_step_us(natural_pts_us, pts_us),
+            size_bytes: slice.len(),
+            key_frame: false,
+        },
+        write_timer,
+        track.arrival,
+    );
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "mov_audio_align_tests.rs"]
+mod tests;

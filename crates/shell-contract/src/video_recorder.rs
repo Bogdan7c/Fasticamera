@@ -160,15 +160,20 @@ pub struct VideoRecorderSpec {
     pub codec: VideoCodecKind,
     pub color: VideoRecorderColor,
     pub audio: VideoAudioTrackSpec,
-    /// Писать ли пакеты файла в журнал «чёрный ящик». Решение принимает приложение при старте записи (набор слоёв
-    /// фиксируется на всю запись), платформа его только исполняет: `Off` — ни одного вызова журнала на пакет.
-    /// Нужен пути системного MP4 (пакеты пишет Kotlin); Rust-муксеры получают тот же признак другим путём.
+    /// Что писать в журнал «чёрный ящик» о пакетах файла. Решение принимает приложение при старте записи (набор
+    /// слоёв фиксируется на всю запись), платформа его только исполняет: `Off` — ни одного вызова журнала на пакет.
+    /// Нужен путям, где пакеты ведёт Kotlin (системный MP4, слив кодера `.mov`/`.mp4`); Rust-муксеры получают
+    /// тот же признак другим путём.
     #[serde(default)]
     pub packet_journal: PacketJournaling,
+    /// Каким муксером пишется файл — для подписи записей журнала на стороне Kotlin (`backend`). Kotlin сам не может
+    /// отличить `.mov` от `.mp4` нашего муксера: у записи без звука оба идут по одному пути открытия.
+    #[serde(default)]
+    pub packet_journal_backend: PacketJournalBackend,
 }
 
-/// Нужно ли отдавать в журнал запись о каждом пакете, ушедшем в файл. Отдельное перечисление, а не голый `bool`,
-/// чтобы место вызова читалось без комментария.
+/// Что отдавать в журнал о пакетах файла. Отдельное перечисление, а не голый `bool`, чтобы место вызова читалось
+/// без комментария. Числа на шве JNI — [`PacketJournaling::wire_code`] (зеркало Kotlin `PacketJournalLevel`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PacketJournaling {
@@ -176,14 +181,84 @@ pub enum PacketJournaling {
     #[default]
     Off,
     /// Каждый пакет, записанный в файл или отброшенный, уходит записью `muxer_packet` в журнал.
-    On,
+    Packets,
+    /// То же, что [`Self::Packets`], плюс времена пути пакета (`encoder_output`, `muxer_write`): включён слой
+    /// «Speed & Encoder». Платформа обязана мерить и отдавать их; на уровнях ниже — ни одного лишнего вызова.
+    PacketsAndTiming,
 }
 
 impl PacketJournaling {
-    /// Включён ли журнал пакетов: единственное место, где признак превращается в `bool` для платформенного шва.
+    /// Код на шве JNI. Менять только вместе с Kotlin `PacketJournalLevel` (сверяет `test_jni_signatures.py`).
+    pub const WIRE_OFF: i32 = 0;
+    /// См. [`Self::WIRE_OFF`].
+    pub const WIRE_PACKETS: i32 = 1;
+    /// См. [`Self::WIRE_OFF`].
+    pub const WIRE_PACKETS_AND_TIMING: i32 = 2;
+
+    /// Число для JNI.
     #[must_use]
-    pub const fn is_on(self) -> bool {
-        matches!(self, Self::On)
+    pub const fn wire_code(self) -> i32 {
+        match self {
+            Self::Off => Self::WIRE_OFF,
+            Self::Packets => Self::WIRE_PACKETS,
+            Self::PacketsAndTiming => Self::WIRE_PACKETS_AND_TIMING,
+        }
+    }
+
+    /// Нужно ли вообще вести журнал пакетов (`muxer_packet`).
+    #[must_use]
+    pub const fn writes_packets(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    /// Нужно ли мерить и отдавать времена пути пакета (`encoder_output`, `muxer_write`).
+    #[must_use]
+    pub const fn writes_timing(self) -> bool {
+        matches!(self, Self::PacketsAndTiming)
+    }
+}
+
+/// Каким муксером пишется файл (для подписи записей журнала на стороне Kotlin). Зеркало `MuxerBackend` журнала:
+/// `shell-contract` от `frame-journal` не зависит, поэтому перечисление своё, перевод — в приложении.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PacketJournalBackend {
+    /// Системный `MediaMuxer` (умолчание).
+    #[default]
+    SystemMp4,
+    /// Наш QuickTime-муксер, `.mov`.
+    RustMov,
+    /// Наш ISOBMFF-муксер, `.mp4`.
+    RustMp4,
+}
+
+impl PacketJournalBackend {
+    /// Код на шве JNI (зеркало Kotlin `EncoderOutputWire.BACKEND_*`).
+    pub const WIRE_SYSTEM_MP4: i32 = 0;
+    /// См. [`Self::WIRE_SYSTEM_MP4`].
+    pub const WIRE_RUST_MOV: i32 = 1;
+    /// См. [`Self::WIRE_SYSTEM_MP4`].
+    pub const WIRE_RUST_MP4: i32 = 2;
+
+    /// Число для JNI.
+    #[must_use]
+    pub const fn wire_code(self) -> i32 {
+        match self {
+            Self::SystemMp4 => Self::WIRE_SYSTEM_MP4,
+            Self::RustMov => Self::WIRE_RUST_MOV,
+            Self::RustMp4 => Self::WIRE_RUST_MP4,
+        }
+    }
+
+    /// Обратный перевод кода, пришедшего от Kotlin. Неизвестный код — `None`: домысливать подпись записи нельзя.
+    #[must_use]
+    pub const fn from_wire_code(code: i32) -> Option<Self> {
+        match code {
+            Self::WIRE_SYSTEM_MP4 => Some(Self::SystemMp4),
+            Self::WIRE_RUST_MOV => Some(Self::RustMov),
+            Self::WIRE_RUST_MP4 => Some(Self::RustMp4),
+            _ => None,
+        }
     }
 }
 

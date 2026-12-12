@@ -36,6 +36,7 @@ use super::super::video_stabilization::{StabilizeIngest, StabilizerFrameMeta};
 use super::frame_plans::zoom_view_of;
 use super::prepare::build_digital_zoom_warp;
 use super::slot::effective_stages;
+use super::step_cpu_stages::{StepStage, StepStopwatch};
 use super::video_direct_steps::{IspRecording, StepEncoderFinish};
 use super::video_pre_isp::{PreIspEncoder, PreIspFrame, StepVisibility};
 use super::{CameraSession, Content, LOG_TARGET, Prepared, Recorded};
@@ -319,14 +320,18 @@ impl CameraSession {
     /// Запись и сабмит шага для кадра, вышедшего из look-ahead (обёртка с измерением — `record_and_submit_step`
     /// в `video_step_meter`). Возвращает факты шага для журнала, если шаг дошёл до исхода сабмита; `None` — кадр
     /// не подготовлен или запись шага не началась (кадр возвращён нетронутым, шага как такового не было).
+    /// `stopwatch` — секундомер стадий процессора (слой «Скорость и кодер», границы — `step_cpu_stages`); стадию
+    /// `Finish` закрывает вызывающий.
     pub(super) fn record_and_submit_step_stages(
         &mut self,
         pipelines: &mut CameraPipelines,
         slot: StepSlot,
         lease: RawFrameLease,
         now: MonotonicNanos,
+        stopwatch: &mut StepStopwatch,
     ) -> Option<StepJournalFacts> {
         self.collect_step_slot_if_due(pipelines, slot);
+        stopwatch.lap(StepStage::Collect);
         let facing = self
             .settings
             .crop
@@ -352,6 +357,7 @@ impl CameraSession {
         let identity = *identity;
         let frame_orientation = geometry.sensor_orientation;
         let arrived_at = lease.arrived_at();
+        stopwatch.lap(StepStage::Prepare);
         let command_buffer = match self.video_path.armed_mut().map(|armed| armed.steps.begin(slot)) {
             Some(Ok(command_buffer)) => command_buffer,
             Some(Err(error)) => {
@@ -376,6 +382,7 @@ impl CameraSession {
         }
         let gyro_ring = pipelines.denoise_gyro_ring();
         self.video_path.sync_stabilizer_gyro_ring(gyro_ring);
+        stopwatch.lap(StepStage::Record);
         // Копии, которым нужна картинка ДО перезаписи выхода цепочки этим шагом: дубль прошлого кадра фронтальной
         // камеры и заполнитель вместо кадра, который экран прячет (в файле нет кадров, которых не видит экран).
         let step_feed = FeedFrame {
@@ -407,6 +414,7 @@ impl CameraSession {
             identity.sensor_timestamp_nanos,
             live_plan.as_ref(),
         );
+        stopwatch.lap(StepStage::Encoder);
         let isp_result = self.record_step_isp(
             pipelines,
             StepIspTarget {
@@ -439,6 +447,7 @@ impl CameraSession {
         }
         let (secondary, front) =
             self.record_step_secondary(serial, command_buffer, slot, identity.sensor_timestamp_nanos);
+        stopwatch.lap(StepStage::Record);
         let step_frame = StepFrame {
             identity,
             feed: step_feed,
@@ -474,6 +483,7 @@ impl CameraSession {
         }
         let step_route = encoder_outcome.route;
         pending.extend(encoder_outcome.recorded);
+        stopwatch.lap(StepStage::Encoder);
         pipelines.end_step_gpu_timing();
         let composed = match (transition.plan.screen, processed) {
             (Screen::Live, true) => Composed::Live,
@@ -501,8 +511,11 @@ impl CameraSession {
         if wants_export {
             submission = submission.signal_for_export(&self.export, SYNC_STAGE);
         }
+        // Переход и сборка сабмита — неразмеченная склейка: круг `Submit` начинается прямо перед `vkQueueSubmit`.
+        stopwatch.skip_unmarked();
         let armed = self.video_path.armed_mut()?;
         let submitted = armed.steps.submit(slot, submission, &self.gpu_done);
+        stopwatch.lap(StepStage::Submit);
         match submitted {
             Ok(mut work) => {
                 self.video_path.note_step_submitted();
@@ -700,6 +713,10 @@ impl CameraSession {
         self.viewfinder
             .path_timing()
             .note_queue_overflow_frames(u64::try_from(queue.overflowed.len()).unwrap_or(u64::MAX));
+        // Журнал запоминает глубину очереди этого пробуждения для записей `video_step_cpu` (только наблюдение).
+        self.viewfinder
+            .journal_mut()
+            .note_queue_depth_at_wake(queue.queued_frames);
         for evicted in queue.overflowed {
             match self.video_path.encoder_mut() {
                 Some(encoder) => encoder.note_frame_evicted_from_queue(evicted, &mut self.viewfinder),

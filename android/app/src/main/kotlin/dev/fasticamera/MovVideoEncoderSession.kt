@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.provider.MediaStore
+import android.util.Log
 import android.view.Surface
 import java.io.File
 import java.nio.ByteBuffer
@@ -72,6 +73,11 @@ class MovVideoEncoderSession private constructor(
     private val audioSampleRate: Int,
     private val audioChannels: Int,
     initialFd: Int,
+    /**
+     * Замер слива для журнала «чёрный ящик» (запись `encoder_output`); `null` — уровень журнала ниже «пакеты и времена»,
+     * тогда слив не делает ни лишних чтений часов, ни нативных вызовов.
+     */
+    private val drainTelemetry: VideoDrainTelemetry? = null,
 ) {
     private val stopRequested = AtomicBoolean(false)
     private val aborted = AtomicBoolean(false)
@@ -80,6 +86,7 @@ class MovVideoEncoderSession private constructor(
     private var detachedFd: Int = initialFd
     private val runtimeFailure = AtomicReference<String?>(null)
     private val packetQueue = LinkedBlockingQueue<MovVideoPacket>(512)
+    private val packetDepth = QueueDepthProbe { packetQueue.size }
     private val audioPacketQueue = LinkedBlockingQueue<MovAudioPacket>(512)
     private val drainThread = Thread(::runDrain, "fasticamera-mov-vdrain").apply { start() }
     private val audioDrainThread = if (audioCodec != null) {
@@ -171,6 +178,7 @@ class MovVideoEncoderSession private constructor(
             Thread.currentThread().interrupt()
         }
         releaseCodec()
+        logJournalFailures()
 
         val failure = runtimeFailure.get()
         if (failure != null) {
@@ -219,10 +227,18 @@ class MovVideoEncoderSession private constructor(
         cleanupDraft()
     }
 
+    /** Сбои отдачи в журнал не прерывают запись, но не глотаются молча: одна строка в логе. */
+    private fun logJournalFailures() {
+        val failures = drainTelemetry?.journalDeliveryFailureCount() ?: 0L
+        if (failures > 0L) Log.w(LOG_TAG, "журнал выдачи пакетов: не отдано записей из-за ошибок приёмника: $failures")
+    }
+
     private fun runDrain() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_VIDEO)
         val info = MediaCodec.BufferInfo()
         var emittedFormatCsd = false
+        val telemetry = drainTelemetry
+        telemetry?.drainStarted()
         try {
             while (!aborted.get()) {
                 val idx = videoCodec.dequeueOutputBuffer(info, 10_000L)
@@ -243,6 +259,8 @@ class MovVideoEncoderSession private constructor(
                 }
                 val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
                 val isEos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                // Мерится только настоящий видеопакет (как у системного MP4): конфигурация и конец потока — нет.
+                telemetry?.dequeued(isSample = !isConfig && info.size > 0, presentationTimeUs = info.presentationTimeUs)
                 if (info.size > 0) {
                     val buf = videoCodec.getOutputBuffer(idx)
                     if (buf != null) {
@@ -256,11 +274,18 @@ class MovVideoEncoderSession private constructor(
                             }
                         } else {
                             val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
-                            packetQueue.put(MovVideoPacket(false, isKey, false, info.presentationTimeUs, copy))
+                            val waitedNs = packetQueue.putAndMeasureWaitNs(
+                                MovVideoPacket(false, isKey, false, info.presentationTimeUs, copy),
+                                SystemPacketClocks,
+                            )
+                            // Глубина — сразу после постановки; пишет поток Rust, он мог уже забрать пакет.
+                            telemetry?.handoffCompleted(waitedNs, packetDepth)
                         }
                     }
                 }
+                telemetry?.releaseStarting()
                 videoCodec.releaseOutputBuffer(idx, false)
+                telemetry?.released()
                 if (isEos) {
                     packetQueue.put(MovVideoPacket(false, false, true, 0L, ByteArray(0)))
                     break
@@ -370,6 +395,7 @@ class MovVideoEncoderSession private constructor(
     }
 
     companion object {
+        private const val LOG_TAG = "FastiMovDrain"
         private const val MIN_FREE_SPACE_BYTES = 1_073_741_824L
         private const val AAC_FRAME_SAMPLES = 1024
 
@@ -396,6 +422,7 @@ class MovVideoEncoderSession private constructor(
             audioSampleRate: Int,
             audioChannels: Int,
             audioBitrateBps: Int,
+            drainTelemetry: VideoDrainTelemetry?,
             maxBFrames: Int,
             operatingRateFps: Int,
         ): MovVideoEncoderSession {
@@ -526,6 +553,7 @@ class MovVideoEncoderSession private constructor(
                     audioSampleRate = audioSampleRate,
                     audioChannels = audioChannels,
                     initialFd = rawFd,
+                    drainTelemetry = drainTelemetry,
                 )
             } catch (error: Throwable) {
                 try { pfd?.close() } catch (_: Throwable) {}

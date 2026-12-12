@@ -17,8 +17,10 @@ use super::super::journal::steps::StepTiming;
 use super::super::pipelines::CameraPipelines;
 use super::super::video_path::step_ring::StepSlot;
 use super::CameraSession;
+use super::prepare::frame_identity;
+use super::step_cpu_stages::StepStage;
 use super::video_step_work_ledger::SubmittedStepFacts;
-use crate::backend::VideoStepWork;
+use crate::backend::{VideoStepFrame, VideoStepHintReport, VideoStepHintReporting, VideoStepWork};
 use crate::thread::{MonotonicTimer, SystemMonotonicTimer};
 
 impl CameraSession {
@@ -54,11 +56,22 @@ impl CameraSession {
         // Часы не прочитались — берём момент пробуждения (шаг не должен остаться без отчёта из-за сбоя часов).
         let started_at = SystemMonotonicTimer.now().unwrap_or(now);
         let camera_frame_period = lease.passport().stream.frame_rate.frame_duration().as_duration();
+        // Кадр шага: ключ для поздних фактов (время GPU, подсказка системе); лизинг уходит в тело шага.
+        let identity = frame_identity(&lease);
+        let step_frame = VideoStepFrame {
+            sequence: identity.sequence,
+            sensor_timestamp_ns: identity.sensor_timestamp_nanos,
+        };
         let timing = std::sync::Arc::clone(self.viewfinder.path_timing());
         let frame_wait = started.saturating_duration_since(lease.arrived_at());
         timing.record_frame_wait_at_step_start(frame_wait);
         let steps_before = self.video_path.steps_submitted_total();
-        let journal_facts = self.record_and_submit_step_stages(pipelines, slot, lease, now);
+        // Секундомер стадий идёт внутри окна `cpu` ниже (его часы стартуют позже `started`), поэтому сумма стадий не
+        // больше `cpu_ns` основы; слой выключен — секундомер пустой и часов не читает.
+        let mut stopwatch = self.step_stopwatch();
+        let journal_facts = self.record_and_submit_step_stages(pipelines, slot, lease, now, &mut stopwatch);
+        // Хвост шага после тела (учёт отправки и постановка показов кодеру, выход из тела).
+        stopwatch.lap(StepStage::Finish);
         let cpu = started.elapsed();
         timing.record_step_cpu(cpu);
         // Журнал «чёрного ящика» получает значения этого шага отдельно от агрегатов измерителя (они записей на кадр не
@@ -67,12 +80,15 @@ impl CameraSession {
             self.viewfinder
                 .journal_mut()
                 .note_step(facts, StepTiming { wait: frame_wait, cpu });
+            // Слой «Скорость и кодер»: процессор шага по стадиям — в тот же момент, с тем же ключом.
+            self.journal_step_cpu(facts, stopwatch);
         }
         // Факты шага запоминаются только для ПРИНЯТОГО сабмита: у сорванного шага меток GPU не будет.
         if self.video_path.steps_submitted_total() > steps_before {
             self.video_step_works.note_step_submitted(
                 slot.resource_slot,
                 SubmittedStepFacts {
+                    frame: step_frame,
                     started_at,
                     cpu,
                     camera_frame_period,
@@ -84,6 +100,23 @@ impl CameraSession {
     /// Вычерпывает работы шагов видео, чьи метки GPU собраны (для подсказки системе; см. `VideoStepWorkLedger`).
     pub(in crate::vulkan_backend) fn drain_video_step_works(&mut self) -> Vec<VideoStepWork> {
         self.video_step_works.drain_completed()
+    }
+
+    /// Нужны ли журналу отчёты подсказки системе: только при включённом слое «Скорость и кодер» (E13).
+    pub(in crate::vulkan_backend) fn video_step_hint_reporting(&self) -> VideoStepHintReporting {
+        if self.viewfinder.journal().is_speed_encoder_active() {
+            VideoStepHintReporting::Wanted
+        } else {
+            VideoStepHintReporting::NotWanted
+        }
+    }
+
+    /// Отчёты, которые поток рендера реально отправил системе подсказкой: в журнал «чёрного ящика» (только наблюдение).
+    pub(in crate::vulkan_backend) fn note_video_step_hints(&self, reports: &[VideoStepHintReport]) {
+        let journal = self.viewfinder.journal();
+        for report in reports {
+            journal.note_video_step_hint(report);
+        }
     }
 
     /// Опрос видеофото с замером (только при взведённом пути: без него опрос — пустой вызов, и нули в сводке

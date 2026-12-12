@@ -1,5 +1,8 @@
 //! Заголовок журнала записи: полное имя файла, выбранный муксер, формат и снимок настроек без адресов носителя.
 
+use frame_journal::PerformanceHintMode;
+use frame_journal::PowerAtStart;
+use frame_journal::record::{ChargingState, PowerSource};
 use shell_contract::video_recorder::VideoOutputTarget;
 use video_contract::{
     AacBitrateKbps, AudioFormat, AudioRecordingConfig, ContainerFormat, LowSpaceWarningThreshold, Mp4MuxerBackend,
@@ -7,7 +10,7 @@ use video_contract::{
     VideoProfileRequest, VideoResolution, resolve_video_profile,
 };
 
-use super::{file_name_of, recording_start_of};
+use super::{StartEnvironment, file_name_of, recording_start_of};
 use crate::flight_recorder::test_support::test_identity;
 use crate::video_recording::RecordingStartParams;
 
@@ -101,7 +104,7 @@ fn the_header_names_the_muxer_the_encoder_port_will_really_use() {
             &profile,
             &params,
             &media_store_target("VID_1.x"),
-            None,
+            StartEnvironment::default(),
         );
         assert_eq!(
             start.video.muxer_backend, expected_backend,
@@ -135,7 +138,16 @@ fn the_header_carries_the_format_of_the_file_and_never_a_storage_address() {
         &profile,
         &params,
         &media_store_target("VID_9.mp4"),
-        Some(frame_journal::record::ThermalLevel::Light),
+        StartEnvironment {
+            thermal_at_start: Some(frame_journal::record::ThermalLevel::Light),
+            power_at_start: Some(PowerAtStart {
+                charging: ChargingState::Discharging,
+                power_source: PowerSource::Unplugged,
+                battery_temp_dc: Some(312),
+                battery_level_pct: Some(64),
+            }),
+            performance_hint: Some(PerformanceHintMode::VideoStep { target_fraction: 0.63 }),
+        },
     );
 
     assert_eq!(start.video.file_name, "VID_9.mp4");
@@ -152,6 +164,21 @@ fn the_header_carries_the_format_of_the_file_and_never_a_storage_address() {
         start.thermal_at_start,
         Some(frame_journal::record::ThermalLevel::Light),
         "уровень нагрева на старте доехал до заголовка"
+    );
+    assert_eq!(
+        start.power_at_start,
+        Some(PowerAtStart {
+            charging: ChargingState::Discharging,
+            power_source: PowerSource::Unplugged,
+            battery_temp_dc: Some(312),
+            battery_level_pct: Some(64),
+        }),
+        "питание на старте доехало до заголовка"
+    );
+    assert_eq!(
+        start.performance_hint,
+        Some(PerformanceHintMode::VideoStep { target_fraction: 0.63 }),
+        "режим подсказки системе доехал до заголовка"
     );
     let settings = serde_json::to_value(&start.settings).expect("снимок — JSON");
     assert_eq!(settings["storage"], "saf_folder", "виден вид носителя");

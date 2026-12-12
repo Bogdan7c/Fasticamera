@@ -336,5 +336,12 @@ fn layer_is_selectable_by_its_name() {
         LayerSet::from_names(["processing_zoom"]).unwrap(),
         LayerSet::empty().with(JournalLayer::ProcessingZoom)
     );
-    assert_eq!(JournalLayer::PRODUCT, &[JournalLayer::ProcessingZoom]);
+    assert_eq!(
+        LayerSet::from_names(["speed_encoder"]).unwrap(),
+        LayerSet::empty().with(JournalLayer::SpeedEncoder)
+    );
+    assert_eq!(
+        JournalLayer::PRODUCT,
+        &[JournalLayer::ProcessingZoom, JournalLayer::SpeedEncoder]
+    );
 }

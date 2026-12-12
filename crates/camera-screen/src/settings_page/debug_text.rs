@@ -23,6 +23,8 @@ pub struct DebugSettingsText {
     pub all_layers: String,
     /// Название слоя «Обработка и зум» (`&` есть в запечённом атласе).
     pub layer_processing_zoom: String,
+    /// Название слоя «Скорость и кодер» (`&` есть в запечённом атласе).
+    pub layer_speed_encoder: String,
     /// Пояснение под слоями: когда слои выбираются по одному.
     pub layers_footnote: String,
     /// Пояснение под слоями, пока «All Layers» включён: отдельные тумблеры не нажимаются.
@@ -57,6 +59,7 @@ impl Default for DebugSettingsText {
             layers_group: "Layers".to_owned(),
             all_layers: "All Layers".to_owned(),
             layer_processing_zoom: "Processing & Zoom".to_owned(),
+            layer_speed_encoder: "Speed & Encoder".to_owned(),
             layers_footnote: "Each layer adds its own numbers to the journal. All Layers also includes layers added \
                               later. Applies from the next recording."
                 .to_owned(),

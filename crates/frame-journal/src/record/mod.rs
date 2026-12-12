@@ -12,7 +12,9 @@ mod event;
 mod frame;
 mod label;
 mod line;
+mod power;
 mod screen;
+mod speed;
 
 use serde::Serialize;
 
@@ -27,7 +29,12 @@ pub use event::{EventRecord, FrameLostReason, JournalOwnEvent, LossLane, Thermal
 pub use frame::{CameraFrameRecord, MetaState, VideoStepGpuRecord, VideoStepOutcome, VideoStepRecord};
 pub use label::StaticLabel;
 pub(crate) use line::append_json_line;
+pub use power::{ChargingState, PowerSampleRecord, PowerSource};
 pub use screen::{ScreenPresentedRecord, ScreenTickOutcome, ScreenTickRecord};
+pub use speed::{
+    EncoderOutputRecord, EncoderPresentOutcome, EncoderPresentRecord, EncoderWriteMode, HintReportOutcome,
+    HintTargetUpdate, MuxerWriteRecord, PerformanceHintRecord, SpeedEncoderRecord, VideoStepCpuRecord,
+};
 
 /// Запись слоя «основа»: пишется всегда, пока журнал включён (E12). Вид — внутренний тег `k`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -42,6 +49,7 @@ pub enum BaseRecord {
     ScreenPresented(ScreenPresentedRecord),
     Event(EventRecord),
     Action(ActionRecord),
+    PowerSample(PowerSampleRecord),
 }
 
 /// Запись пробного слоя: только для тестов механизма слоёв.
@@ -51,13 +59,16 @@ pub struct ProbeRecord {
     pub value: u64,
 }
 
-/// Содержимое очереди: запись основы, запись пробного слоя (в тестах), событие самого журнала или сводка шейдера.
+/// Содержимое очереди: запись основы, запись слоя, запись пробного слоя (в тестах), событие самого журнала или
+/// сводка шейдера.
 ///
 /// Сериализуется «прозрачно»: у каждого варианта свой тег `k`, лишнего уровня вложенности нет.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub(crate) enum QueuedRecord {
     Base(BaseRecord),
+    /// Запись слоя «Скорость и кодер».
+    SpeedEncoder(SpeedEncoderRecord),
     #[cfg(test)]
     Probe(ProbeLine),
     Journal(JournalOwnLine),
@@ -93,6 +104,7 @@ impl QueuedRecord {
     pub(crate) fn kind_name(&self) -> &'static str {
         match self {
             Self::Base(record) => base_kind_name(record),
+            Self::SpeedEncoder(record) => record.kind_name(),
             #[cfg(test)]
             Self::Probe(_) => "probe",
             Self::Journal(_) => "event",
@@ -134,6 +146,13 @@ fn base_kind_name(record: &BaseRecord) -> &'static str {
         BaseRecord::ScreenPresented(_) => "screen_presented",
         BaseRecord::Event(_) => "event",
         BaseRecord::Action(_) => "action",
+        BaseRecord::PowerSample(_) => "power_sample",
+    }
+}
+
+impl From<SpeedEncoderRecord> for QueuedRecord {
+    fn from(record: SpeedEncoderRecord) -> Self {
+        Self::SpeedEncoder(record)
     }
 }
 
@@ -143,5 +162,7 @@ impl From<BaseRecord> for QueuedRecord {
     }
 }
 
+#[cfg(test)]
+mod speed_tests;
 #[cfg(test)]
 mod tests;

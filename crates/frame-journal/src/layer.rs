@@ -1,7 +1,7 @@
 //! Слои журнала (E12–E14): каждая запись принадлежит ровно одному слою, выключенный слой не создаёт записей.
 //!
 //! «Основа» — не слой из этого списка: она пишется всегда при включённом журнале (тип `BaseRecord`).
-//! Слои появляются вместе со своими сессиями плана (FR17): первый — «Обработка и зум» (сессия 01a).
+//! Слои появляются вместе со своими сессиями плана (FR17): «Обработка и зум» (сессия 01a), «Скорость и кодер» (02).
 //! Механизм слоёв дополнительно проверяется пробным слоем `Probe`, который существует только в
 //! `#[cfg(test)]` внутри crate-а и в продукт не попадает.
 
@@ -17,6 +17,8 @@ use crate::summary::JournalSummaryGrid;
 pub enum JournalLayer {
     /// «Обработка и зум» (сессия 01a): сводки шейдеров основной обработки кадра.
     ProcessingZoom,
+    /// «Скорость и кодер» (сессия 02): процессор шага, показ кодеру, пакет кодера, запись в файл, подсказка системе.
+    SpeedEncoder,
     /// Пробный слой для тестов механизма. В сборке продукта его нет.
     #[cfg(test)]
     Probe,
@@ -25,18 +27,23 @@ pub enum JournalLayer {
 impl JournalLayer {
     /// Все слои, известные этой сборке (в тестах включая пробный).
     #[cfg(not(test))]
-    pub const ALL: &'static [JournalLayer] = &[JournalLayer::ProcessingZoom];
+    pub const ALL: &'static [JournalLayer] = &[JournalLayer::ProcessingZoom, JournalLayer::SpeedEncoder];
     /// Все слои, известные этой сборке (в тестах включая пробный).
     #[cfg(test)]
-    pub const ALL: &'static [JournalLayer] = &[JournalLayer::ProcessingZoom, JournalLayer::Probe];
+    pub const ALL: &'static [JournalLayer] = &[
+        JournalLayer::ProcessingZoom,
+        JournalLayer::SpeedEncoder,
+        JournalLayer::Probe,
+    ];
 
     /// Слои для раздела настроек. Всегда без пробного: механизм слоёв не показывается владельцу (FR17).
-    pub const PRODUCT: &'static [JournalLayer] = &[JournalLayer::ProcessingZoom];
+    pub const PRODUCT: &'static [JournalLayer] = &[JournalLayer::ProcessingZoom, JournalLayer::SpeedEncoder];
 
     /// Имя слоя в заголовке журнала и в конфиге запуска.
     pub fn name(self) -> &'static str {
         match self {
             JournalLayer::ProcessingZoom => "processing_zoom",
+            JournalLayer::SpeedEncoder => "speed_encoder",
             #[cfg(test)]
             JournalLayer::Probe => "probe",
         }
@@ -51,8 +58,9 @@ impl JournalLayer {
     fn bit_index(self) -> u32 {
         match self {
             JournalLayer::ProcessingZoom => 0,
+            JournalLayer::SpeedEncoder => 1,
             #[cfg(test)]
-            JournalLayer::Probe => 1,
+            JournalLayer::Probe => 2,
         }
     }
 
@@ -197,7 +205,10 @@ mod tests {
         assert!(!set.without(JournalLayer::Probe).contains(JournalLayer::Probe));
         assert!(set.without(JournalLayer::Probe).is_empty());
         // «Все слои» в тестах — продуктовый и пробный, в порядке перечня `ALL`.
-        assert_eq!(LayerSet::all().names(), vec!["processing_zoom", "probe"]);
+        assert_eq!(
+            LayerSet::all().names(),
+            vec!["processing_zoom", "speed_encoder", "probe"]
+        );
     }
 
     #[test]
@@ -206,14 +217,24 @@ mod tests {
             LayerSet::from_names(["processing_zoom"]),
             Ok(LayerSet::empty().with(JournalLayer::ProcessingZoom))
         );
-        assert_eq!(LayerSet::from_names(["probe", "processing_zoom"]), Ok(LayerSet::all()));
+        assert_eq!(
+            LayerSet::from_names(["speed_encoder"]),
+            Ok(LayerSet::empty().with(JournalLayer::SpeedEncoder))
+        );
+        assert_eq!(
+            LayerSet::from_names(["probe", "processing_zoom", "speed_encoder"]),
+            Ok(LayerSet::all())
+        );
         assert_eq!(LayerSet::from_names(["nope"]), Err(UnknownLayer("nope".to_owned())));
         assert_eq!(LayerSet::from_names([]), Ok(LayerSet::empty()));
     }
 
     #[test]
-    fn product_list_has_the_processing_zoom_layer_and_never_the_probe() {
-        assert_eq!(JournalLayer::PRODUCT, &[JournalLayer::ProcessingZoom]);
+    fn product_list_has_the_product_layers_and_never_the_probe() {
+        assert_eq!(
+            JournalLayer::PRODUCT,
+            &[JournalLayer::ProcessingZoom, JournalLayer::SpeedEncoder]
+        );
         assert!(!JournalLayer::PRODUCT.contains(&JournalLayer::Probe));
         assert!(
             JournalLayer::ALL.contains(&JournalLayer::Probe),
@@ -224,7 +245,7 @@ mod tests {
     #[test]
     fn layer_bits_are_distinct() {
         let masks: Vec<u32> = JournalLayer::ALL.iter().map(|layer| layer.mask()).collect();
-        assert_eq!(masks, vec![0b01, 0b10]);
+        assert_eq!(masks, vec![0b001, 0b010, 0b100]);
     }
 
     #[test]

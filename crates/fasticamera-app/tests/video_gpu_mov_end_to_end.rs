@@ -416,6 +416,17 @@ fn frames_lost_to_a_busy_encoder_are_named_by_the_tool_and_the_file_still_reconc
                 first_lost,
                 "экран пропустил с первого потерянного: {anomaly}"
             ),
+            // Под параллельной нагрузкой на общую видеокарту стенд повторяет проход, пока GPU не отпустил прошлый
+            // показ экрана (`repeat_pass_while_previous_screen_frame_is_pending`), и журнал честно пишет эти тики как
+            // пропущенные. Два и больше подряд инструмент называет `screen_skip_run`. Это верное наблюдение о стенде,
+            // а не дефект записи (сессия 02: 28 из 40 падений при 10 параллельных процессах — все этого вида).
+            // Допустим только этот повод пропуска; любой другой остаётся ошибкой.
+            "screen_skip_run" => assert!(
+                anomaly["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("skipped_previous_present_pending")),
+                "пропуск тиков экрана только из-за незаконченного показа прошлого кадра: {anomaly}"
+            ),
             other => assert!(
                 STEP_COST_KINDS.contains(&other),
                 "других аномалий, кроме потерь, их следствий на экране и цены шага, нет: {anomaly}"

@@ -180,3 +180,216 @@ fn an_evicted_frame_is_journaled_by_its_sensor_time_and_the_reason_follows_the_e
         "ни потери камеры, ни выдуманного seq"
     );
 }
+
+// ---- слой «Скорость и кодер»: показ кадра кодеру (`encoder_present`) ----
+
+use frame_journal::{JournalLayer, LayerSet};
+
+/// Журнал с включённым слоем «Скорость и кодер» (сетка сводок не важна).
+fn speed_probe(label: &str) -> JournalProbe {
+    JournalProbe::recording_with_layers(label, LayerSet::empty().with(JournalLayer::SpeedEncoder), 4)
+}
+
+/// Метка записи журнала `t` (момент отдачи, BOOTTIME).
+fn stamp(record: &serde_json::Value) -> u64 {
+    record["t"].as_u64().expect("у записи есть время отдачи")
+}
+
+#[test]
+fn every_queued_submit_gets_exactly_one_present_record_with_the_key_of_its_submit() {
+    let probe = speed_probe("encoder-present-keys");
+    let (mut session, _) = session(vec![]);
+    let mut stats = journaled_stats(probe.sink());
+    plan(&mut session, 0);
+    session.present_submitted(step(0), vec![primary(0)], 0, &mut stats);
+    // Дубль без своего кадра: ключ берётся у правил кормления ПРИ ПОДАЧЕ и доезжает до показа вместе с картинкой.
+    let mut duplicate = primary(1);
+    duplicate.copy = EncoderCopy::FrontDuplicate;
+    duplicate.frame = None;
+    duplicate.sequence = None;
+    duplicate.pts_ns = BASE + PERIOD;
+    session.present_submitted(step(1), vec![duplicate], 0, &mut stats);
+    session.present_finished_steps(|_| true, &mut stats);
+    let file = probe.finish();
+
+    let submits = file.submits("queued");
+    let presents = file.of_kind("encoder_present");
+    assert_eq!(submits.len(), 2);
+    assert_eq!(presents.len(), 2, "по показу на подачу: {:?}", file.lines);
+    for (submit, present) in submits.iter().zip(&presents) {
+        assert_eq!(present["pts_ns"], submit["pts_ns"], "ключ связи — метка файла");
+        assert_eq!(present["present_id"], submit["encoder_present_id"]);
+        assert_eq!(present["kind"], submit["kind"]);
+        assert_eq!(present["sensor_ns"], submit["sensor_ns"]);
+        assert_eq!(
+            present["seq"], submit["seq"],
+            "и номер кадра (или его отсутствие у дубля)"
+        );
+        assert_eq!(present["outcome"], "presented");
+        assert!(
+            stamp(present) >= stamp(submit),
+            "показ не раньше подачи: {present} против {submit}"
+        );
+    }
+    assert!(
+        presents[1].get("seq").is_none(),
+        "у дубля номера кадра нет и не выдумывается"
+    );
+    // Сколько ещё ждёт показа ПОСЛЕ этого показа: у первого остался второй, у последнего — никого.
+    assert_eq!(
+        [
+            presents[0]["in_flight_after"].as_u64(),
+            presents[1]["in_flight_after"].as_u64()
+        ],
+        [Some(1), Some(0)]
+    );
+}
+
+#[test]
+fn the_present_call_duration_of_the_journal_is_the_very_number_of_the_diagnostics_histogram() {
+    let probe = speed_probe("encoder-present-e21");
+    let (session, _) = session(vec![]);
+    let timing = Arc::new(PathTimingRecorder::default());
+    let mut session = session.with_timing(Arc::clone(&timing));
+    let mut stats = journaled_stats(probe.sink());
+    for number in 0..20 {
+        plan(&mut session, number);
+        session.present_submitted(step(0), vec![primary(number)], 0, &mut stats);
+        session.present_finished_steps(|_| true, &mut stats);
+    }
+    let file = probe.finish();
+
+    let calls: Vec<u64> = file
+        .of_kind("encoder_present")
+        .iter()
+        .map(|record| record["present_call_ns"].as_u64().expect("длительность вызова"))
+        .collect();
+    let measured = timing.snapshot().encoder.queue_present;
+    assert_eq!(
+        u64::try_from(calls.len()).expect("число записей"),
+        measured.samples,
+        "столько же замеров, сколько записей"
+    );
+    assert_eq!(
+        Duration::from_nanos(calls.iter().copied().max().expect("записи есть")),
+        measured.max,
+        "максимум один и тот же"
+    );
+    // Среднее гистограммы — точная сумма нс, делённая нацело на число замеров: если хоть один показ журнала измерен
+    // вторым чтением часов, сумма разойдётся и среднее не совпадёт (а не только максимум).
+    let total: u64 = calls.iter().sum();
+    assert_eq!(
+        measured.mean,
+        Duration::from_nanos(total / measured.samples),
+        "сумма журнала = сумма гистограммы (E21)"
+    );
+}
+
+#[test]
+fn a_busy_encoder_gives_a_dropped_submit_and_no_present_record_at_all() {
+    let probe = speed_probe("encoder-present-busy");
+    let (mut session, _) = session_with(vec![], true);
+    let mut stats = journaled_stats(probe.sink());
+    plan(&mut session, 0);
+    assert!(record_primary(&mut session, 0, 0, &mut stats).is_none());
+    session.present_finished_steps(|_| true, &mut stats);
+    let file = probe.finish();
+
+    assert_eq!(file.submits("dropped").len(), 1);
+    assert!(
+        file.of_kind("encoder_present").is_empty(),
+        "у отвергнутой подачи показа нет: {:?}",
+        file.lines
+    );
+}
+
+#[test]
+fn a_failed_present_is_one_failed_record_and_the_frames_behind_it_are_explicitly_failed_without_a_call() {
+    let probe = speed_probe("encoder-present-failed");
+    let (mut session, log) = session(vec![1]);
+    let mut stats = journaled_stats(probe.sink());
+    for number in 0..3 {
+        plan(&mut session, number);
+        session.present_submitted(
+            step(usize::try_from(number).expect("номер")),
+            vec![primary(number)],
+            0,
+            &mut stats,
+        );
+    }
+    session.present_finished_steps(|_| true, &mut stats);
+    let file = probe.finish();
+
+    assert_eq!(
+        log.lock().expect("журнал приёмника").presented.len(),
+        1,
+        "после сбоя приёмник не вызывается"
+    );
+    let presents = file.of_kind("encoder_present");
+    assert_eq!(
+        presents.len(),
+        3,
+        "по записи на каждую принятую подачу: {:?}",
+        file.lines
+    );
+    assert!(
+        presents.iter().all(|record| record["outcome"] == "failed"),
+        "{presents:?}"
+    );
+    assert!(
+        presents[0]["present_call_ns"].as_u64().is_some(),
+        "первый показ вызывался и отказал"
+    );
+    assert_eq!(
+        [
+            presents[1]["present_call_ns"].as_u64(),
+            presents[2]["present_call_ns"].as_u64()
+        ],
+        [Some(0), Some(0)],
+        "показы после сбоя не пробовали: нуль, а не выдуманная длительность"
+    );
+}
+
+#[test]
+fn closing_while_the_gpu_is_busy_journals_every_unshown_picture_as_failed() {
+    let probe = speed_probe("encoder-present-close");
+    let (mut session, log) = session(vec![]);
+    let mut stats = journaled_stats(probe.sink());
+    plan(&mut session, 0);
+    plan(&mut session, 1);
+    session.present_submitted(step(0), vec![primary(0)], 0, &mut stats);
+    session.present_submitted(step(1), vec![primary(1)], 0, &mut stats);
+    session.close(false, &mut stats);
+    let file = probe.finish();
+
+    assert!(
+        log.lock().expect("журнал приёмника").presented.is_empty(),
+        "GPU занят — ничего не показано"
+    );
+    let presents = file.of_kind("encoder_present");
+    assert_eq!(
+        presents.len(),
+        2,
+        "каждая подача закрыта явной записью: {:?}",
+        file.lines
+    );
+    assert!(
+        presents
+            .iter()
+            .all(|record| record["outcome"] == "failed" && record["present_call_ns"] == 0)
+    );
+}
+
+#[test]
+fn with_the_layer_off_the_base_submits_stay_and_no_present_records_appear() {
+    let probe = JournalProbe::recording("encoder-present-layer-off");
+    let (mut session, _) = session(vec![]);
+    let mut stats = journaled_stats(probe.sink());
+    plan(&mut session, 0);
+    session.present_submitted(step(0), vec![primary(0)], 0, &mut stats);
+    session.present_finished_steps(|_| true, &mut stats);
+    let file = probe.finish();
+
+    assert_eq!(file.submits("queued").len(), 1, "основа на месте");
+    assert!(file.of_kind("encoder_present").is_empty());
+}

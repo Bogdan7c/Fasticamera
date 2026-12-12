@@ -134,6 +134,8 @@ pub fn start_for(file_name: &str) -> RecordingJournalStart {
             .with_flag("flight_recorder", true)
             .with_text("resolution", "1080p"),
         thermal_at_start: None,
+        power_at_start: None,
+        performance_hint: None,
     }
 }
 

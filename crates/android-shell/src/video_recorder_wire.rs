@@ -73,6 +73,10 @@ pub struct VideoRecorderJniRequest {
     pub max_b_frames: i32,
     /// Код способа записи пакетов в муксер ([`EncoderMuxerWrite::wire_code`]); путь `.mov` его не использует.
     pub muxer_write_code: i32,
+    /// Уровень журнала пакетов (`PacketJournaling::wire_code`).
+    pub packet_journal_code: i32,
+    /// Чьи это пакеты в журнале (`PacketJournalBackend::wire_code`); читает только путь `.mov`/`.mp4` нашим муксером.
+    pub journal_backend_code: i32,
     pub bitrate_bps: i32,
     pub i_frame_interval_s: i32,
     pub orientation_hint_degrees: i32,
@@ -279,6 +283,8 @@ pub fn prepare_video_recorder_request(
         // Переключатели замера по умолчанию не заказаны; запуск накладывает их через `with_encoder_experiment`.
         max_b_frames: EncoderMaxBFrames::NOT_SET_WIRE_VALUE,
         muxer_write_code: EncoderMuxerWrite::Inline.wire_code(),
+        packet_journal_code: spec.packet_journal.wire_code(),
+        journal_backend_code: spec.packet_journal_backend.wire_code(),
         bitrate_bps,
         i_frame_interval_s,
         orientation_hint_degrees: i32::from(spec.orientation_hint_degrees),
@@ -396,7 +402,7 @@ pub fn classify_recorder_failure(message: &str, during_open: bool) -> VideoRecor
 
 #[cfg(test)]
 mod tests {
-    use shell_contract::video_recorder::PacketJournaling;
+    use shell_contract::video_recorder::{PacketJournalBackend, PacketJournaling};
 
     use super::*;
 
@@ -422,7 +428,23 @@ mod tests {
                 initial_mute_ms: 250,
             },
             packet_journal: PacketJournaling::Off,
+            packet_journal_backend: PacketJournalBackend::SystemMp4,
         }
+    }
+
+    #[test]
+    fn the_journal_level_and_backend_of_the_spec_reach_the_jni_request_as_codes() {
+        let mut spec = sample_spec();
+        spec.packet_journal = PacketJournaling::PacketsAndTiming;
+        spec.packet_journal_backend = PacketJournalBackend::RustMp4;
+        let request = prepare_video_recorder_request(&spec, EncoderOperatingRate::MatchesFrameRate).expect("запрос");
+        assert_eq!(request.packet_journal_code, PacketJournaling::WIRE_PACKETS_AND_TIMING);
+        assert_eq!(request.journal_backend_code, PacketJournalBackend::WIRE_RUST_MP4);
+
+        let quiet =
+            prepare_video_recorder_request(&sample_spec(), EncoderOperatingRate::MatchesFrameRate).expect("запрос");
+        assert_eq!(quiet.packet_journal_code, PacketJournaling::WIRE_OFF);
+        assert_eq!(quiet.journal_backend_code, PacketJournalBackend::WIRE_SYSTEM_MP4);
     }
 
     #[test]

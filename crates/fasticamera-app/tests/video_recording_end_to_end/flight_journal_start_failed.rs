@@ -219,3 +219,136 @@ fn the_header_has_no_thermal_field_while_no_reading_has_arrived() {
         lines[0]
     );
 }
+
+/// Состояние батареи, которое отдаёт поддельная оболочка: телефон на зарядке по USB.
+fn charging_on_usb() -> shell_contract::power::BatteryState {
+    shell_contract::power::BatteryState {
+        charging: shell_contract::power::ChargingState::Charging,
+        plug: shell_contract::power::PowerPlug::Usb,
+        temperature: Some(shell_contract::power::DeciCelsius::from_deci_celsius(358)),
+        level_percent: Some(65),
+    }
+}
+
+#[test]
+fn the_header_carries_the_power_state_and_the_hint_mode_of_the_start() {
+    let mut rig = failing_start_rig("power-and-hint");
+    let battery =
+        Arc::new(shell_contract::power::battery_state::fake::FakeBatteryStateSource::always(charging_on_usb()));
+    assert!(
+        rig.link
+            .attach_battery_source(Arc::clone(&battery) as _, Duration::from_secs(2))
+    );
+    let hint = render_loop::config::VideoPerformanceHint::VideoStep {
+        target_fraction: render_loop::config::VideoStepTargetFraction::new(0.5).expect("доля в диапазоне"),
+    };
+    assert!(rig.link.attach_performance_hint(hint));
+    // Журнал включён: источник сразу греет кэш на своём потоке; старт записи кэш берёт, а не ждёт.
+    assert!(rig.link.wait_until_idle(IDLE_TIMEOUT));
+
+    try_start_system_mp4(&mut rig).expect("запись стартовала");
+    finish_recording(&mut rig);
+
+    let lines = only_journal(&rig);
+    assert_eq!(lines[0]["k"], "header");
+    assert_eq!(
+        lines[0]["power_at_start"],
+        serde_json::json!({
+            "charging": "charging",
+            "power_source": "usb",
+            "battery_temp_dc": 358,
+            "battery_level_pct": 65
+        }),
+        "питание на старте доехало до заголовка: {}",
+        lines[0]
+    );
+    assert_eq!(
+        lines[0]["performance_hint"],
+        serde_json::json!({"mode": "video_step", "target_fraction": 0.5})
+    );
+    assert_eq!(
+        battery.reads(),
+        1,
+        "одно чтение ради кэша (прогрев); старт записи систему не читал"
+    );
+}
+
+#[test]
+fn a_disabled_hint_is_visible_in_the_header_and_unknown_power_leaves_no_field() {
+    let mut rig = failing_start_rig("hint-off");
+    assert!(
+        rig.link
+            .attach_performance_hint(render_loop::config::VideoPerformanceHint::Off)
+    );
+
+    try_start_system_mp4(&mut rig).expect("запись стартовала");
+    finish_recording(&mut rig);
+
+    let lines = only_journal(&rig);
+    assert_eq!(
+        lines[0]["performance_hint"],
+        serde_json::json!({"mode": "off"}),
+        "«подсказка выключена» отличима от «слой выключен»: {}",
+        lines[0]
+    );
+    assert!(
+        lines[0].get("power_at_start").is_none(),
+        "источник батареи не подключён — поля нет: {}",
+        lines[0]
+    );
+}
+
+/// Источник батареи, чтение которого висит, пока тест не отпустит его (зависший вызов системы).
+struct HangingBattery {
+    started: std::sync::Mutex<std::sync::mpsc::Sender<()>>,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl shell_contract::power::BatteryStateSource for HangingBattery {
+    fn battery_state_now(
+        &self,
+    ) -> Result<shell_contract::power::BatteryState, shell_contract::power::BatteryStateError> {
+        self.started
+            .lock()
+            .expect("замок")
+            .send(())
+            .expect("тест ждёт начала чтения");
+        let _ = self.release.lock().expect("замок").recv();
+        Ok(charging_on_usb())
+    }
+}
+
+#[test]
+fn a_recording_start_does_not_wait_for_a_hanging_battery_read_and_the_header_has_no_power() {
+    let mut rig = failing_start_rig("power-hanging");
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let battery = Arc::new(HangingBattery {
+        started: std::sync::Mutex::new(started_tx),
+        release: std::sync::Mutex::new(release_rx),
+    });
+    assert!(rig.link.attach_battery_source(battery, Duration::from_secs(2)));
+    started_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("прогрев кэша начался и завис");
+
+    // Кэш пуст, чтение висит: старт записи обязан пройти без ожидания (E10), заголовок — без питания.
+    let began = std::time::Instant::now();
+    try_start_system_mp4(&mut rig).expect("запись стартовала");
+    let start_took = began.elapsed();
+    // Чтение отпускаем до конца записи: `wait_until_idle` ждёт и поток чтения батареи.
+    drop(release_tx);
+    finish_recording(&mut rig);
+
+    assert!(
+        start_took < Duration::from_secs(5),
+        "старт не ждал зависшего чтения: {start_took:?}"
+    );
+    let lines = only_journal(&rig);
+    assert_eq!(lines[0]["k"], "header");
+    assert!(
+        lines[0].get("power_at_start").is_none(),
+        "кэша нет — поля нет: {}",
+        lines[0]
+    );
+}

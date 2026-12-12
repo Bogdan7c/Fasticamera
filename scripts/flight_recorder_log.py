@@ -31,6 +31,14 @@ KNOWN_KINDS = frozenset(
         "event",
         "action",
         "shader_summary",
+        # Основа (сессия 02, FR24): показание монитора нагрева и батареи.
+        "power_sample",
+        # Слой speed_encoder (сессия 02, FR27): шаг по стадиям, показ кодеру, пакет кодера, запись в файл, подсказка системе.
+        "video_step_cpu",
+        "encoder_present",
+        "encoder_output",
+        "muxer_write",
+        "performance_hint",
         "footer",
     }
 )

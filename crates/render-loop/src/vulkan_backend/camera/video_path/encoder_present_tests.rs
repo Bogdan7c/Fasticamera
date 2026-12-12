@@ -23,7 +23,7 @@ pub(super) const BASE: i64 = 1_000_000_000;
 #[derive(Debug, Default)]
 pub(super) struct SinkLog {
     /// `(present_id, pts)` каждого вызова `queue_present` в порядке вызовов.
-    presented: Vec<(u32, i64)>,
+    pub(super) presented: Vec<(u32, i64)>,
     /// Сколько раз приёмник пометили «висящим семафором».
     tainted: u32,
     /// Сколько раз вызвали `detach`.

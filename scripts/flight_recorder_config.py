@@ -60,6 +60,14 @@ class Thresholds:
     shown_repeat_max: int
     present_interval_deviation_fraction: float
     pts_match_tolerance_ns: int
+    muxer_write_period_fraction: float
+    muxer_lock_wait_period_fraction: float
+    encoder_latency_excess_period_fraction: float
+    writer_queue_backlog_depth: int
+    lost_window_frames: int
+    lost_outlier_period_fraction: float
+    lost_clock_window_periods: float
+    lost_clock_tail_periods: float
     reconcile_pts_tolerance_own_muxer_us: int
     reconcile_pts_tolerance_system_mp4_us: int
     reconcile_report_limit: int

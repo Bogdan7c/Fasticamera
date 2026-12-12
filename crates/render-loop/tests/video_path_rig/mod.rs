@@ -32,6 +32,7 @@ use video_contract::{VideoFps, VideoSourceFrame};
 use super::support::{Journal, fake_surface};
 
 pub mod held_limit;
+pub mod writer_backpressure;
 
 /// Граница старта «с любого кадра» (все кадры стендов позже неё).
 pub const START_AT_ANY_FRAME: RecordBoundary = RecordBoundary::from_nanos(0);
@@ -258,6 +259,8 @@ pub struct RecordingSink {
     extent: VideoProbeTargetExtent,
     busy_on: Vec<usize>,
     busy_gate: EncoderBusyGate,
+    /// Режим «кодер занят от неслитых пакетов» (выключен, пока тест его не включил).
+    writer_backpressure: Option<writer_backpressure::UnmergedPacketLimit>,
     acquire_calls: usize,
     pending: VecDeque<(SourceWindow, f32)>,
     log: Arc<Mutex<EncoderLog>>,
@@ -288,6 +291,7 @@ impl RecordingSink {
                 extent,
                 busy_on,
                 busy_gate: EncoderBusyGate::default(),
+                writer_backpressure: None,
                 acquire_calls: 0,
                 pending: VecDeque::new(),
                 log: Arc::clone(&log),
@@ -298,6 +302,13 @@ impl RecordingSink {
 }
 
 impl RecordingSink {
+    /// Включает обратное давление записи: приёмник отвечает «занят», пока поток записи не забрал выданные пакеты
+    /// (см. [`writer_backpressure`]). Без вызова приёмник ведёт себя как раньше.
+    pub fn with_writer_backpressure(mut self, limit: writer_backpressure::UnmergedPacketLimit) -> Self {
+        self.writer_backpressure = Some(limit);
+        self
+    }
+
     /// Ворота «кодер занят» этого приёмника (открыты, пока тест их не закрыл). Берутся ДО передачи приёмника бэкенду.
     pub fn busy_gate(&self) -> EncoderBusyGate {
         self.busy_gate.clone()
@@ -320,6 +331,12 @@ impl VideoProbeSinkBackend for RecordingSink {
         self.log.lock().expect("log").acquire_requests = self.acquire_calls;
         if self.busy_on.contains(&self.acquire_calls) || self.busy_gate.is_encoder_busy() {
             return Ok(VideoEncoderAcquire::Busy);
+        }
+        if let Some(limit) = &self.writer_backpressure {
+            let presented = self.log.lock().expect("log").presented.len();
+            if limit.encoder_is_busy(presented) {
+                return Ok(VideoEncoderAcquire::Busy);
+            }
         }
         // Headless WSI Mesa (RADV) отвечает `NOT_READY` на каждый 32-й acquire, даже когда все картинки
         // свободны и GPU простаивает. Проверено отдельным экспериментом только на `gpu-vulkan`, без

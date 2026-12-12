@@ -139,7 +139,12 @@ fn supported(value: i64) -> Option<i64> {
 
 /// Слот, который в Java — `int`: маркер отсутствия → `None`, выход за `i32` — ошибка раскладки.
 fn int_slot(slots: &[i64; slot::COUNT], index: usize, name: &'static str) -> Result<Option<i32>, BatterySnapshotError> {
-    let value = slots[index];
+    int_value(slots[index], name)
+}
+
+/// Значение, которое в Java — `int`: маркер отсутствия → `None`, выход за `i32` — ошибка раскладки.
+/// Общее для снимка тока и лёгкого чтения состояния (`battery_state_wire`).
+pub(crate) fn int_value(value: i64, name: &'static str) -> Result<Option<i32>, BatterySnapshotError> {
     if value == JAVA_INT_UNSUPPORTED {
         return Ok(None);
     }
@@ -151,7 +156,7 @@ fn int_slot(slots: &[i64; slot::COUNT], index: usize, name: &'static str) -> Res
 /// Статус заряда. `isCharging()` — отдельное мнение платформы о заряде: если оно «да», а
 /// `EXTRA_STATUS` говорит иное (вендорские статусы бывают отстающими), побеждает «заряжается».
 /// Ошибиться в сторону «заряжается» безопасно: замер тогда честно откажется.
-fn charging_state(status: Option<i32>, platform_says_charging: bool) -> ChargingState {
+pub(crate) fn charging_state(status: Option<i32>, platform_says_charging: bool) -> ChargingState {
     let from_status = match status.map(i64::from) {
         Some(STATUS_CHARGING) => ChargingState::Charging,
         Some(STATUS_DISCHARGING) => ChargingState::Discharging,
@@ -168,7 +173,7 @@ fn charging_state(status: Option<i32>, platform_says_charging: bool) -> Charging
 
 /// Источник питания. Незнакомый ненулевой код (будущий тип или битовая смесь) — `Unknown`:
 /// доказать «на батарее» нельзя, и замер откажется.
-fn power_plug(plugged: Option<i32>) -> PowerPlug {
+pub(crate) fn power_plug(plugged: Option<i32>) -> PowerPlug {
     match plugged.map(i64::from) {
         Some(PLUGGED_NONE) => PowerPlug::Unplugged,
         Some(PLUGGED_AC) => PowerPlug::Ac,
@@ -180,7 +185,7 @@ fn power_plug(plugged: Option<i32>) -> PowerPlug {
 }
 
 /// Уровень в процентах: `level × 100 / scale` с округлением к ближайшему, не больше 100.
-fn level_percent(level: Option<i32>, scale: Option<i32>) -> Option<u8> {
+pub(crate) fn level_percent(level: Option<i32>, scale: Option<i32>) -> Option<u8> {
     let level = i64::from(level?);
     let scale = i64::from(scale?);
     if level < 0 || scale <= 0 {

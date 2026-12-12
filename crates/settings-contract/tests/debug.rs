@@ -119,8 +119,40 @@ fn layer_set_collapses_duplicates_and_keeps_the_order_of_all() {
         .into_iter()
         .collect();
     assert_eq!(set.iter().collect::<Vec<_>>(), vec![DebugLayer::ProcessingZoom]);
-    assert_eq!(set, DebugLayerSet::all());
     assert!(set.with(DebugLayer::ProcessingZoom, LayerSwitch::Off).is_empty());
+
+    // Слои независимы: у каждого свой бит; в `all()` оба, в порядке `ALL` (порядок строк страницы и файла).
+    let both: DebugLayerSet = [DebugLayer::SpeedEncoder, DebugLayer::ProcessingZoom]
+        .into_iter()
+        .collect();
+    assert_eq!(
+        both.iter().collect::<Vec<_>>(),
+        vec![DebugLayer::ProcessingZoom, DebugLayer::SpeedEncoder]
+    );
+    assert_eq!(both, DebugLayerSet::all());
+    let speed_only = DebugLayerSet::EMPTY.with(DebugLayer::SpeedEncoder, LayerSwitch::On);
+    assert!(speed_only.contains(DebugLayer::SpeedEncoder));
+    assert!(
+        !speed_only.contains(DebugLayer::ProcessingZoom),
+        "соседний слой не включился"
+    );
+}
+
+#[test]
+fn speed_encoder_layer_is_stored_under_its_name_and_all_layers_includes_it() {
+    let chosen = DebugLayerSelection::default().with_layer(DebugLayer::SpeedEncoder, LayerSwitch::On);
+    assert_eq!(
+        serde_json::to_value(chosen).unwrap(),
+        serde_json::json!({ "all_layers": "off", "chosen": ["speed_encoder"] })
+    );
+    assert!(chosen.includes(DebugLayer::SpeedEncoder));
+    assert!(!chosen.includes(DebugLayer::ProcessingZoom));
+    let all = DebugLayerSelection::default().with_all_layers(LayerSwitch::On);
+    assert_eq!(
+        all.effective_layers().collect::<Vec<_>>(),
+        vec![DebugLayer::ProcessingZoom, DebugLayer::SpeedEncoder],
+        "«All Layers» включает и слой, которого владелец не выбирал"
+    );
 }
 
 #[test]
@@ -171,8 +203,8 @@ fn layer_names_unknown_to_this_build_are_skipped_and_the_rest_of_the_file_reads(
     let settings: AppSettings = serde_json::from_str(file).expect("неизвестный слой не делает файл нечитаемым");
     assert_eq!(
         settings.debug.layers.chosen,
-        DebugLayerSet::all(),
-        "известный слой сохранён"
+        DebugLayerSet::EMPTY.with(DebugLayer::ProcessingZoom, LayerSwitch::On),
+        "известный слой сохранён, соседний известный (не названный в файле) не включился"
     );
     assert_eq!(
         settings.debug.layers.all_layers,

@@ -6,7 +6,8 @@
 //!   swapchain растёт на всё время жизни бэкенда, а не одной surface;
 //! * приёмник ([`frame_journal::JournalSink`]) по умолчанию выключен (`JournalSink::disabled()`): тогда ни одна запись
 //!   не собирается, а решения конвейера от журнала не зависят ни при каком состоянии приёмника;
-//! * [`steps`] — записи шага видео и время GPU шага; `summary` — сводка шейдера видео-хвоста (слой «Обработка и
+//! * [`steps`] — записи шага видео и время GPU шага; [`speed`] — записи слоя «Скорость и кодер» (процессор шага по
+//!   стадиям, подсказка системе; показ кодеру — в [`encoder`]); `summary` — сводка шейдера видео-хвоста (слой «Обработка и
 //!   зум»); [`encoder`] — подачи в кодер; [`loss`] — потери кадров, события
 //!   сбоев и действия; [`screen`] — тики экрана и реальные времена показа.
 //!
@@ -24,6 +25,7 @@ pub(in crate::vulkan_backend::camera) mod encoder;
 mod front_levels;
 pub(in crate::vulkan_backend::camera) mod loss;
 pub(in crate::vulkan_backend) mod screen;
+pub(in crate::vulkan_backend::camera) mod speed;
 pub(in crate::vulkan_backend::camera) mod steps;
 mod summary;
 pub(in crate::vulkan_backend::camera) mod summary_failure;
@@ -45,6 +47,8 @@ pub(in crate::vulkan_backend) struct RenderJournal {
     last_zoom_ratio: Option<f32>,
     /// Какие стадии уже записали событие «сводка шейдера недоступна» в этом взводе (раз за взвод, см. `summary`).
     summary_unavailable_reported: summary::UnavailableReported,
+    /// Глубина очереди видео на входе в последнее пробуждение шагов (для записи `video_step_cpu`).
+    queue_depth_at_wake: usize,
 }
 
 impl RenderJournal {

@@ -18,6 +18,8 @@ from flight_recorder_timeline import (
     Timeline,
     census_untimed_presents,
 )
+from flight_recorder_speed import SpeedIndex
+from flight_recorder_speed_at import render_speed_lines, speed_section_of_frame
 from flight_recorder_zones import digest, parse_summary
 from flight_recorder_zones_render import render_digest_lines
 from flight_recorder_video import (
@@ -78,6 +80,7 @@ def locate_frame(journal: Journal, timeline: Timeline, thresholds: Thresholds, f
         "muxer_packet": timeline.packets_of_submit.get(id(submit), []),
         "screen": [_tick_with_present(timeline, census, tick) for tick in frame.shown_ticks],
         "shader_summary": _summary_digests(frame.shader_summaries, result["warnings"]),
+        "speed_encoder": speed_section_of_frame(SpeedIndex(journal, timeline, thresholds), frame, submit, result["problems"]),
     }
     if frame.camera_frame is None:
         result["problems"].append("записи camera_frame для этого кадра нет")
@@ -181,6 +184,7 @@ def render_at_text(result: dict, journal: Journal) -> str:
         if not records["screen"]:
             lines.append("  экран: этот кадр ни на одном тике не показан")
         lines.extend(render_digest_lines(records["shader_summary"]))
+        lines.extend(render_speed_lines(records.get("speed_encoder")))
     window = result["window"]
     if window["center"] is not None:
         lines.append(f"События/действия в окне ±{window['half_width_ms']:g} мс вокруг кадра:")

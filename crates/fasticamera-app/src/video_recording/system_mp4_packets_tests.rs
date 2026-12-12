@@ -4,12 +4,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use frame_journal::{
-    AppInfo, BeginOutcome, DeviceInfo, EndOutcome, JournalConfig, JournalDesired, JournalDirectory, JournalService,
-    LayerSet, RecordingJournalEnd, RecordingJournalStart, RecordingMode, SettingsSnapshot, VideoInfo,
+    AppInfo, BeginOutcome, DeviceInfo, EndOutcome, JournalConfig, JournalDesired, JournalDirectory, JournalLayer,
+    JournalService, LayerSet, RecordingJournalEnd, RecordingJournalStart, RecordingMode, SettingsSnapshot, VideoInfo,
 };
 use serde_json::Value;
 
 use super::*;
+use crate::video_recording::journal_wire::ABSENT_NS;
 
 fn wire(track_code: i32, outcome_code: i32) -> SystemMp4PacketWire {
     SystemMp4PacketWire {
@@ -20,6 +21,20 @@ fn wire(track_code: i32, outcome_code: i32) -> SystemMp4PacketWire {
         key_frame: true,
         outcome_code,
         forced_step_us: 0,
+        lock_wait_ns: ABSENT_NS,
+        write_start_ns: ABSENT_NS,
+        write_ns: ABSENT_NS,
+        buffered_before_start: false,
+    }
+}
+
+/// Вызов с измеренными временами записи (слой «Speed & Encoder»).
+fn timed_wire(track_code: i32, outcome_code: i32) -> SystemMp4PacketWire {
+    SystemMp4PacketWire {
+        lock_wait_ns: 120_000,
+        write_start_ns: 9_000_000_000,
+        write_ns: 450_000,
+        ..wire(track_code, outcome_code)
     }
 }
 
@@ -118,13 +133,17 @@ impl Drop for TempDirectory {
 }
 
 fn service_in(directory: &Path) -> JournalService {
+    service_with_layers(directory, LayerSet::empty())
+}
+
+fn service_with_layers(directory: &Path, layers: LayerSet) -> JournalService {
     let config = JournalConfig {
         drain_interval_ms: 5,
         flush_interval_ms: 20,
         ..JournalConfig::default()
     };
     let service = JournalService::new(config, JournalDirectory::new(directory)).expect("конфиг верен");
-    service.set_desired(JournalDesired::enabled(LayerSet::empty()));
+    service.set_desired(JournalDesired::enabled(layers));
     service
 }
 
@@ -149,17 +168,24 @@ fn recording_start() -> RecordingJournalStart {
         },
         settings: SettingsSnapshot::new(),
         thermal_at_start: None,
+        power_at_start: None,
+        performance_hint: None,
     }
 }
 
-/// Строки журнала записи вида `muxer_packet`.
-fn muxer_packet_lines(journal_path: &Path) -> Vec<Value> {
+/// Строки журнала записи вида `kind`.
+fn lines_of_kind(journal_path: &Path, kind: &str) -> Vec<Value> {
     std::fs::read_to_string(journal_path)
         .expect("файл журнала читается")
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).expect("строка — JSON"))
-        .filter(|record| record["k"] == "muxer_packet")
+        .filter(|record| record["k"] == kind)
         .collect()
+}
+
+/// Строки журнала записи вида `muxer_packet`.
+fn muxer_packet_lines(journal_path: &Path) -> Vec<Value> {
+    lines_of_kind(journal_path, "muxer_packet")
 }
 
 #[test]
@@ -266,4 +292,168 @@ fn rejected_calls_are_counted_every_time_even_though_the_warning_is_logged_once(
     assert_eq!(intake.rejected_count(), 5);
     let _ = service.end_recording(RecordingJournalEnd::now());
     assert!(muxer_packet_lines(&path).is_empty());
+}
+
+#[test]
+fn a_timed_call_gives_the_unchanged_muxer_packet_and_a_muxer_write_with_the_same_key() {
+    let directory = TempDirectory::new("timed");
+    let service = service_with_layers(directory.path(), LayerSet::empty().with(JournalLayer::SpeedEncoder));
+    let BeginOutcome::Started { path } = service.begin_recording(recording_start()) else {
+        panic!("журнал должен открыться");
+    };
+    let intake = SystemMp4PacketIntake::new();
+    intake.deliver(&service.sink(), timed_wire(TRACK_CODE_VIDEO, OUTCOME_CODE_WRITTEN));
+    // Звук ждал старта муксера в буфере: замок взят раньше, поэтому ожидания замка у записи нет.
+    intake.deliver(
+        &service.sink(),
+        SystemMp4PacketWire {
+            lock_wait_ns: ABSENT_NS,
+            buffered_before_start: true,
+            raw_pts_us: 7,
+            ..timed_wire(TRACK_CODE_AUDIO, OUTCOME_CODE_WRITTEN)
+        },
+    );
+    let _ = service.end_recording(RecordingJournalEnd::now());
+
+    let packets = muxer_packet_lines(&path);
+    assert_eq!(packets.len(), 2, "основа — по записи на пакет, как без слоя");
+    let writes = lines_of_kind(&path, "muxer_write");
+    assert_eq!(writes.len(), 2);
+    let video = &writes[0];
+    assert_eq!(video["backend"], "system_mp4");
+    assert_eq!(video["track"], "video");
+    assert_eq!(
+        video["raw_pts_us"], packets[0]["raw_pts_us"],
+        "ключ связи с muxer_packet"
+    );
+    assert_eq!(video["lock_wait_ns"], 120_000);
+    assert_eq!(video["write_start_ns"], 9_000_000_000_i64);
+    assert_eq!(video["write_ns"], 450_000);
+    assert_eq!(video["buffered_before_start"], false);
+    let audio = &writes[1];
+    assert_eq!(audio["track"], "audio");
+    assert_eq!(audio["raw_pts_us"], 7);
+    assert!(
+        audio.get("lock_wait_ns").is_none(),
+        "страж «нет» стал отсутствующим полем"
+    );
+    assert_eq!(audio["buffered_before_start"], true);
+    assert_eq!(intake.rejected_count(), 0);
+}
+
+#[test]
+fn with_the_layer_off_the_base_record_is_the_same_and_no_muxer_write_appears() {
+    let directory = TempDirectory::new("layer-off");
+    let service = service_in(directory.path());
+    let BeginOutcome::Started { path } = service.begin_recording(recording_start()) else {
+        panic!("журнал должен открыться");
+    };
+    let intake = SystemMp4PacketIntake::new();
+    intake.deliver(&service.sink(), timed_wire(TRACK_CODE_VIDEO, OUTCOME_CODE_WRITTEN));
+    // Мусор во временах при выключенном слое не разбирается и не считается: слой не влияет на основу.
+    intake.deliver(
+        &service.sink(),
+        SystemMp4PacketWire {
+            write_ns: -7,
+            ..timed_wire(TRACK_CODE_VIDEO, OUTCOME_CODE_WRITTEN)
+        },
+    );
+    let _ = service.end_recording(RecordingJournalEnd::now());
+
+    let packets = muxer_packet_lines(&path);
+    assert_eq!(packets.len(), 2);
+    assert_eq!(packets[0]["file_pts_us"], 33_457);
+    assert!(lines_of_kind(&path, "muxer_write").is_empty());
+    assert_eq!(intake.rejected_count(), 0);
+}
+
+#[test]
+fn an_unmeasured_call_with_the_layer_on_gives_only_the_base_record() {
+    // Уровень `Packets` (Kotlin времён не мерил), слой при этом включён: только основа.
+    let directory = TempDirectory::new("unmeasured");
+    let service = service_with_layers(directory.path(), LayerSet::empty().with(JournalLayer::SpeedEncoder));
+    let BeginOutcome::Started { path } = service.begin_recording(recording_start()) else {
+        panic!("журнал должен открыться");
+    };
+    let intake = SystemMp4PacketIntake::new();
+    intake.deliver(&service.sink(), wire(TRACK_CODE_VIDEO, OUTCOME_CODE_WRITTEN));
+    let _ = service.end_recording(RecordingJournalEnd::now());
+
+    assert_eq!(muxer_packet_lines(&path).len(), 1);
+    assert!(lines_of_kind(&path, "muxer_write").is_empty());
+    assert_eq!(intake.rejected_count(), 0);
+}
+
+#[test]
+fn timing_values_are_validated_and_inconsistent_groups_are_errors() {
+    assert_eq!(
+        timed_wire(TRACK_CODE_VIDEO, OUTCOME_CODE_WRITTEN)
+            .into_write_record()
+            .expect("верно")
+            .expect("измерено")
+            .write_ns,
+        450_000
+    );
+    assert_eq!(
+        wire(TRACK_CODE_VIDEO, OUTCOME_CODE_WRITTEN).into_write_record(),
+        Ok(None)
+    );
+    // Ноль — настоящее значение, а не «нет».
+    let zero_wait = SystemMp4PacketWire {
+        lock_wait_ns: 0,
+        ..timed_wire(TRACK_CODE_VIDEO, OUTCOME_CODE_WRITTEN)
+    };
+    assert_eq!(
+        zero_wait
+            .into_write_record()
+            .expect("верно")
+            .expect("измерено")
+            .lock_wait_ns,
+        Some(0)
+    );
+    let half_measured = SystemMp4PacketWire {
+        write_ns: ABSENT_NS,
+        ..timed_wire(TRACK_CODE_VIDEO, OUTCOME_CODE_WRITTEN)
+    };
+    assert_eq!(
+        half_measured.into_write_record(),
+        Err(PacketWireError::TimingGroupIncomplete)
+    );
+    let negative = SystemMp4PacketWire {
+        lock_wait_ns: -5,
+        ..timed_wire(TRACK_CODE_VIDEO, OUTCOME_CODE_WRITTEN)
+    };
+    assert_eq!(
+        negative.into_write_record(),
+        Err(PacketWireError::NegativeValue {
+            field: "lock_wait_ns",
+            value: -5
+        })
+    );
+    assert_eq!(
+        timed_wire(TRACK_CODE_VIDEO, OUTCOME_CODE_DROPPED_NEGATIVE_PTS).into_write_record(),
+        Err(PacketWireError::TimingOnUnwrittenPacket)
+    );
+}
+
+#[test]
+fn a_broken_timing_group_is_counted_but_does_not_take_the_base_record_away() {
+    let directory = TempDirectory::new("broken-timing");
+    let service = service_with_layers(directory.path(), LayerSet::empty().with(JournalLayer::SpeedEncoder));
+    let BeginOutcome::Started { path } = service.begin_recording(recording_start()) else {
+        panic!("журнал должен открыться");
+    };
+    let intake = SystemMp4PacketIntake::new();
+    intake.deliver(
+        &service.sink(),
+        SystemMp4PacketWire {
+            write_ns: ABSENT_NS,
+            ..timed_wire(TRACK_CODE_VIDEO, OUTCOME_CODE_WRITTEN)
+        },
+    );
+    let _ = service.end_recording(RecordingJournalEnd::now());
+
+    assert_eq!(muxer_packet_lines(&path).len(), 1);
+    assert!(lines_of_kind(&path, "muxer_write").is_empty());
+    assert_eq!(intake.rejected_count(), 1);
 }

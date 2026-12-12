@@ -11,7 +11,7 @@
 //! - [`service`] — жизнь журнала: тумблер, слои, поток записи, начало и конец записи;
 //! - `writer` — поток `fasticamera-journal`, файл, предыстория, итог;
 //! - [`directory`] — имя файла и очистка журналов;
-//! - [`layer`] — слои (продуктовый слой пока один: «Обработка и зум»);
+//! - [`layer`] — слои (продуктовые слои: «Обработка и зум», «Скорость и кодер»);
 //! - [`config`] — значения по умолчанию и проверка;
 //! - `clock` — единственный `unsafe`: чтение `CLOCK_BOOTTIME`.
 //!
@@ -45,7 +45,8 @@ pub use directory::JournalDirectory;
 pub use layer::{JournalDesired, JournalLayer, LayerSet, UnknownLayer};
 pub use outcome::{BeginOutcome, ClearOutcome, ClearSummary, EndOutcome, IoStage, JournalFailure, RecordingSummary};
 pub use recording::{
-    AppInfo, DeviceInfo, RecordingJournalEnd, RecordingJournalStart, RecordingMode, SettingsSnapshot, VideoInfo,
+    AppInfo, DeviceInfo, PerformanceHintMode, PowerAtStart, RecordingJournalEnd, RecordingJournalStart, RecordingMode,
+    SettingsSnapshot, VideoInfo,
 };
 pub use service::JournalService;
 pub use sink::JournalSink;

@@ -7,6 +7,8 @@
     flight_recorder.py at <журнал> --file-time СЕК [--video FILE --frame-out PNG] [--window-ms 100] [--json]
     flight_recorder.py reconcile <журнал> --video FILE [--thresholds FILE] [--json]
     flight_recorder.py zones <журнал> --stage S --field F (--file-time СЕК | --seq N | --series) [--variant V] [--json]
+    flight_recorder.py lost <журнал> [--frames N] [--json]
+    flight_recorder.py time <журнал> [--from СЕК --to СЕК | --seq-from N --seq-to N] [--json]
 
 Агент не читает журнал целиком: каждая команда отвечает коротко (счётчики, первые N аномалий, одна цепочка кадра).
 Только стандартная библиотека Python и внешние ``adb``/``ffprobe``/``ffmpeg``.
@@ -16,7 +18,9 @@
 
 Модули: чтение журнала — ``flight_recorder_log``; связь кадр↔пакет — ``flight_recorder_timeline``; команды —
 ``flight_recorder_{summary,anomalies,at,reconcile,pull,zones_cmd}`` (сводки шейдеров по зонам — ещё
-``flight_recorder_zones`` и ``flight_recorder_zones_render``); пороги — ``flight_recorder_thresholds.toml``.
+``flight_recorder_zones`` и ``flight_recorder_zones_render``); слой «Speed & Encoder» (сессия 02): ``flight_recorder_speed``
+(связи), ``..._speed_frames`` (числа кадра), ``flight_recorder_{lost,time}`` (команды ``lost``/``time``),
+``..._speed_{at,anomalies,summary}``, ``flight_recorder_power`` (нагрев и батарея); пороги — ``flight_recorder_thresholds.toml``.
 """
 
 from __future__ import annotations
@@ -34,9 +38,12 @@ from device_thermal_log import AdbRunner, ThermalLogError, find_device_serial
 from flight_recorder_anomalies import Anomaly, analyze_journal, count_by_kind
 from flight_recorder_at import attach_frame_png, locate_frame, render_at_text
 from flight_recorder_log import Journal, JournalSchemaError, JournalUnreadable, read_journal
+from flight_recorder_lost import build_lost_report
+from flight_recorder_lost_render import render_lost_text
 from flight_recorder_pull import PhoneFiles, PullError, pull_journals, render_pull_text, run_adb_subprocess
 from flight_recorder_reconcile import reconcile, render_reconcile_text
 from flight_recorder_summary import build_summary, render_summary_text
+from flight_recorder_time import TimeSelection, build_time_report, render_time_text
 from flight_recorder_timeline import Timeline
 from flight_recorder_video import VideoToolError, probe_video_packets
 from flight_recorder_zones_cmd import (
@@ -108,6 +115,21 @@ def build_parser() -> argparse.ArgumentParser:
     which.add_argument("--series", action="store_true", help="сумма поля по секундам файла за весь журнал")
     zones.add_argument("--thresholds", type=Path, default=None)
     zones.add_argument("--json", action="store_true")
+
+    lost = sub.add_parser("lost", help="по каждому потерянному кадру: что делали видеокарта, процессор, кодер и запись в файл рядом")
+    lost.add_argument("journal", type=Path)
+    lost.add_argument("--frames", type=int, default=None, help="кадров камеры по обе стороны от потерянного (иначе lost_window_frames из порогов)")
+    lost.add_argument("--thresholds", type=Path, default=None)
+    lost.add_argument("--json", action="store_true")
+
+    time_parser = sub.add_parser("time", help="куда ушло время: стадии, p50/p95/max, доли периода, потери и нагрев за отрезок")
+    time_parser.add_argument("journal", type=Path)
+    time_parser.add_argument("--from", dest="file_from", type=float, default=None, help="начало отрезка, секунды видеофайла")
+    time_parser.add_argument("--to", dest="file_to", type=float, default=None, help="конец отрезка, секунды видеофайла")
+    time_parser.add_argument("--seq-from", type=int, default=None, help="первый кадр камеры отрезка (seq)")
+    time_parser.add_argument("--seq-to", type=int, default=None, help="последний кадр камеры отрезка (seq)")
+    time_parser.add_argument("--thresholds", type=Path, default=None)
+    time_parser.add_argument("--json", action="store_true")
     return parser
 
 
@@ -202,6 +224,29 @@ def run_zones(args: argparse.Namespace, out: TextIO) -> int:
     return config.EXIT_OK
 
 
+def run_lost(args: argparse.Namespace, out: TextIO) -> int:
+    if args.frames is not None and args.frames < 0:
+        raise UsageError("--frames не может быть отрицательным")
+    thresholds = config.load_thresholds(args.thresholds)
+    journal = _load_journal(args.journal)
+    report = build_lost_report(journal, Timeline(journal, thresholds), thresholds, args.frames)
+    _emit(out, args.json, report, render_lost_text(report))
+    return config.EXIT_OK
+
+
+def run_time(args: argparse.Namespace, out: TextIO) -> int:
+    by_file = args.file_from is not None or args.file_to is not None
+    by_seq = args.seq_from is not None or args.seq_to is not None
+    if by_file and by_seq:
+        raise UsageError("отрезок задаётся ИЛИ временем файла (--from/--to), ИЛИ номерами кадров (--seq-from/--seq-to), не обоими")
+    selection = TimeSelection(args.file_from, args.file_to, args.seq_from, args.seq_to)
+    thresholds = config.load_thresholds(args.thresholds)
+    journal = _load_journal(args.journal)
+    report = build_time_report(journal, Timeline(journal, thresholds), thresholds, selection)
+    _emit(out, args.json, report, render_time_text(report))
+    return config.EXIT_PROBLEMS if report["problems"] else config.EXIT_OK
+
+
 def run_pull(args: argparse.Namespace, out: TextIO, run_adb: AdbRunner, environment: dict[str, str]) -> int:
     serial = args.serial or find_device_serial(run_adb, environment)  # нет телефона — ThermalLogError (код 2)
     phone = PhoneFiles(run_adb, serial, args.package)
@@ -231,6 +276,8 @@ def main(
             "at": run_at,
             "reconcile": run_reconcile,
             "zones": run_zones,
+            "lost": run_lost,
+            "time": run_time,
         }
         return handlers[args.command](args, out)
     except UsageError as error:

@@ -48,9 +48,10 @@ class ProductVideoSession internal constructor(
     private val initialMuteMs: Int,
     private val muxer: MediaMuxer,
     private val encoderExperiment: EncoderExperiment = EncoderExperiment(),
-    /** Журнал пакетов «чёрного ящика»; по умолчанию выключен (ни одного вызова ради журнала). */
-    private val packetJournal: MuxerPacketJournal = MuxerPacketJournal.disabled(),
+    /** Журналы пакетов «чёрного ящика» по уровню от Rust; по умолчанию выключены (ни одного вызова ради журнала). */
+    private val journaling: PacketJournalSetup = PacketJournalSetup.disabled(),
 ) {
+    private val packetJournal = journaling.packets
     private val audioEnabled = audioCodec != null
     private val stopRequested = AtomicBoolean(false)
     private val aborted = AtomicBoolean(false)
@@ -88,6 +89,10 @@ class ProductVideoSession internal constructor(
 
     /** Замер слива видеокодера (итог — одна строка журнала при остановке записи, см. [logEncoderDrainTiming]). */
     private val drainTiming = EncoderDrainTiming()
+
+    /** Замеры записи в муксер и слива: одно число идёт и в [drainTiming], и в журнал «чёрного ящика» (E21). */
+    private val muxerTelemetry = MuxerWriteTelemetry(drainTiming, packetJournal, SystemPacketClocks, journaling.timingEnabled)
+    private val drainTelemetry = VideoDrainTelemetry(drainTiming, journaling.encoderOutput, SystemPacketClocks)
 
     /** Описание пакета для записи потоком развязки: им пользуется только поток записи, поэтому общий объект безопасен. */
     private val decoupledWriteInfo = MediaCodec.BufferInfo()
@@ -227,7 +232,7 @@ class ProductVideoSession internal constructor(
 
     /** Сбои отдачи в журнал пакетов не прерывают запись, но не глотаются молча: одна строка в логе. */
     private fun logPacketJournalFailures() {
-        val failures = packetJournal.deliveryFailureCount()
+        val failures = packetJournal.deliveryFailureCount() + journaling.encoderOutput.deliveryFailureCount()
         if (failures > 0L) Log.w(LOG_TAG, "журнал пакетов: не отдано записей из-за ошибок приёмника: $failures")
     }
 
@@ -274,8 +279,7 @@ class ProductVideoSession internal constructor(
     private fun runVideoDrain() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_VIDEO)
         val info = MediaCodec.BufferInfo()
-        // Когда поток начал ждать следующий пакет: копится через пустые таймауты и смену формата до самого пакета.
-        var waitStartNs = System.nanoTime()
+        drainTelemetry.drainStarted()
         try {
             while (!aborted.get()) {
                 val idx = videoCodec.dequeueOutputBuffer(info, DEQUEUE_TIMEOUT_US)
@@ -292,30 +296,20 @@ class ProductVideoSession internal constructor(
                     if (stopRequested.get() && reachedVideoEos) break
                     continue
                 }
-                val dequeuedAtNs = System.nanoTime()
                 val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
                 val isEos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                 // Замеряем только настоящие видеопакеты: конфигурация и конец потока слив не нагружают.
                 val isSample = !isConfig && info.size > 0
+                drainTelemetry.dequeued(isSample, info.presentationTimeUs)
                 if (isSample) {
-                    drainTiming.recordPacketDequeued(
-                        waitStartNs,
-                        dequeuedAtNs,
-                        info.presentationTimeUs,
-                        SystemClock.elapsedRealtimeNanos() / NANOS_PER_MICRO,
-                    )
                     val buf = videoCodec.getOutputBuffer(idx)
                     if (buf != null) {
                         deliverVideoSample(buf, info)
                     }
                 }
-                val releaseStartNs = System.nanoTime()
+                drainTelemetry.releaseStarting()
                 videoCodec.releaseOutputBuffer(idx, false)
-                val releasedAtNs = System.nanoTime()
-                if (isSample) {
-                    drainTiming.recordPacketReleased(releasedAtNs - releaseStartNs, releasedAtNs - dequeuedAtNs)
-                }
-                waitStartNs = releasedAtNs
+                drainTelemetry.released()
                 if (isEos) {
                     // Конец потока: дописываем очередь развязанной записи ДО отметки «EOS достигнут», иначе
                     // `finish()` закроет муксер раньше последних пакетов.
@@ -348,7 +342,7 @@ class ProductVideoSession internal constructor(
         buf.position(info.offset)
         buf.limit(info.offset + info.size)
         val waitedNs = writer.submit(buf, info.size, info.presentationTimeUs, info.flags)
-        if (waitedNs > 0L) drainTiming.recordHandoffWait(waitedNs)
+        drainTelemetry.handoffCompleted(waitedNs, writer)
     }
 
     private fun runAudioCapture() {
@@ -460,11 +454,11 @@ class ProductVideoSession internal constructor(
     private fun handleEncodedSample(isVideo: Boolean, buf: ByteBuffer, info: MediaCodec.BufferInfo) {
         buf.position(info.offset)
         buf.limit(info.offset + info.size)
-        val lockRequestedAtNs = System.nanoTime()
+        val lockRequestedAtNs = muxerTelemetry.now()
         try {
             synchronized(muxerLock) {
                 // Ожидание общего замка со звуком (или с потоком записи): видно, мешает ли звук видео.
-                muxerTimingOf(isVideo).recordLockWait((System.nanoTime() - lockRequestedAtNs) / NANOS_PER_MICRO)
+                val lockWaitNs = muxerTelemetry.lockAcquiredLocked(isVideo, lockRequestedAtNs)
                 if (isVideo && originBoottimeUs == null) {
                     originBoottimeUs = info.presentationTimeUs
                 }
@@ -476,7 +470,7 @@ class ProductVideoSession internal constructor(
                     tryStartMuxerLocked()
                     return@synchronized
                 }
-                writeSampleLocked(isVideo, info.presentationTimeUs, info.flags, buf, info.size)
+                writeSampleLocked(isVideo, info.presentationTimeUs, info.flags, buf, info.size, lockWaitNs, bufferedBeforeStart = false)
             }
         } finally {
             // Журнал пакетов: всё, что записали под замком (в том числе пачка из сброса), уходит ПОСЛЕ выхода из него.
@@ -495,14 +489,13 @@ class ProductVideoSession internal constructor(
         val flushedPackets = pendingSamples.size
         for (sample in pendingSamples) {
             val wrapped = ByteBuffer.wrap(sample.bytes)
-            writeSampleLocked(sample.isVideo, sample.rawPtsUs, sample.flags, wrapped, sample.bytes.size)
+            // Ожидание замка у такого пакета было раньше, при буферизации: у записи оно «нет».
+            val noLockWait = MuxerPacketWire.ABSENT_NS
+            writeSampleLocked(sample.isVideo, sample.rawPtsUs, sample.flags, wrapped, sample.bytes.size, noLockWait, bufferedBeforeStart = true)
         }
         pendingSamples.clear()
         drainTiming.recordMuxerStartFlush(flushedPackets, System.nanoTime() - startedAtNs)
     }
-
-    /** Замеры доступа к муксеру той стороны, чей пакет записывается (под `muxerLock`). */
-    private fun muxerTimingOf(isVideo: Boolean): MuxerAccessTiming = if (isVideo) drainTiming.video else drainTiming.audio
 
     private fun writeSampleLocked(
         isVideo: Boolean,
@@ -510,6 +503,8 @@ class ProductVideoSession internal constructor(
         flags: Int,
         data: ByteBuffer,
         size: Int,
+        lockWaitNs: Long,
+        bufferedBeforeStart: Boolean,
     ) {
         val originUs = originBoottimeUs ?: return
         val trackCode = if (isVideo) MuxerPacketWire.TRACK_VIDEO else MuxerPacketWire.TRACK_AUDIO
@@ -525,11 +520,14 @@ class ProductVideoSession internal constructor(
             set(0, size, relativePtsUs, flags)
         }
         val track = if (isVideo) videoTrackIndex else audioTrackIndex
-        val writeStartNs = System.nanoTime()
+        val writeStartNs = muxerTelemetry.now()
         muxer.writeSampleData(track, data, outInfo)
-        muxerTimingOf(isVideo).recordWrite((System.nanoTime() - writeStartNs) / NANOS_PER_MICRO)
         // Только после успешной записи: пакет, на котором муксер упал, «записанным» не считается.
-        packetJournal.noteWrittenLocked(trackCode, rawPtsUs, relativePtsUs, filePtsMapper.forcedStepUs, size, keyFrame)
+        muxerTelemetry.writtenLocked(
+            isVideo = isVideo, writeStartNs = writeStartNs, trackCode = trackCode, rawPtsUs = rawPtsUs,
+            filePtsUs = relativePtsUs, forcedStepUs = filePtsMapper.forcedStepUs, sizeBytes = size, keyFrame = keyFrame,
+            lockWaitNs = lockWaitNs, bufferedBeforeStart = bufferedBeforeStart,
+        )
         totalBytesWritten.addAndGet(size.toLong())
         if (isVideo) {
             encodedVideoFrames += 1
@@ -628,7 +626,6 @@ class ProductVideoSession internal constructor(
     private companion object {
         /** Тег журнала: одну итоговую строку замера слива вытаскивают `adb logcat -d -s FastiEncoderDrain`. */
         private const val LOG_TAG = "FastiEncoderDrain"
-        private const val NANOS_PER_MICRO = 1_000L
         private const val DEQUEUE_TIMEOUT_US = 10_000L
         private const val AAC_ENCODER_PRIMING_SAMPLES = 1600L
     }

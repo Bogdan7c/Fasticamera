@@ -21,6 +21,7 @@ use serde::Deserialize;
 use settings_contract::DebugSettings;
 
 use super::debug_mapping::desired_from;
+use super::launch_environment::{EnvironmentConfig, EnvironmentConfigError, EnvironmentSection};
 
 /// Переопределение тумблера на ОДИН запуск: сильнее настройки, в `settings.json` не пишется (прецедент —
 /// `exposure_controller` в `app_settings/startup.rs`).
@@ -91,6 +92,8 @@ pub struct FlightRecorderSection {
     pub command_timeout_ms: Option<u64>,
     pub summary_grid_max_side: Option<u32>,
     pub summary_queue_capacity: Option<usize>,
+    /// Настройки выборки питания и батареи (подсекция `environment`).
+    pub environment: EnvironmentSection,
 }
 
 /// Почему секция не годится. Каждое сообщение называет поле, как оно записано в JSON.
@@ -115,6 +118,8 @@ pub enum FlightRecorderConfigError {
     SummaryGridChoiceAboveLimit { choice: u8, max: u32 },
     #[error("flight_recorder: {0}")]
     Journal(#[from] ConfigError),
+    #[error(transparent)]
+    Environment(#[from] EnvironmentConfigError),
 }
 
 /// Проверенная секция: то, что нужно приложению для запуска службы.
@@ -125,6 +130,7 @@ pub struct FlightRecorderLaunch {
     layers_override: Option<LaunchLayers>,
     summary_grid_override: Option<SummaryGridSide>,
     launch_override: Option<LaunchOverride>,
+    environment: EnvironmentConfig,
 }
 
 impl Default for FlightRecorderLaunch {
@@ -136,6 +142,7 @@ impl Default for FlightRecorderLaunch {
             layers_override: None,
             summary_grid_override: None,
             launch_override: None,
+            environment: EnvironmentConfig::default(),
         }
     }
 }
@@ -162,12 +169,14 @@ impl FlightRecorderSection {
         let journal = self.journal_config();
         journal.validate()?;
         let summary_grid_override = self.summary_grid_override(&journal)?;
+        let environment = self.environment.validate()?;
         Ok(FlightRecorderLaunch {
             directory,
             journal,
             layers_override,
             summary_grid_override,
             launch_override,
+            environment,
         })
     }
 
@@ -243,6 +252,11 @@ impl FlightRecorderLaunch {
     /// Настройки журнала для службы.
     pub fn journal_config(&self) -> &JournalConfig {
         &self.journal
+    }
+
+    /// Настройки выборки питания и батареи.
+    pub fn environment(&self) -> &EnvironmentConfig {
+        &self.environment
     }
 
     /// Переопределение тумблера на этот запуск.

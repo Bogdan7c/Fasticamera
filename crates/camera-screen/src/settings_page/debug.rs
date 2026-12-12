@@ -95,6 +95,7 @@ pub(super) fn show_clear_confirmation(
 fn layer_name(text: &DebugSettingsText, layer: DebugLayer) -> &str {
     match layer {
         DebugLayer::ProcessingZoom => &text.layer_processing_zoom,
+        DebugLayer::SpeedEncoder => &text.layer_speed_encoder,
     }
 }
 

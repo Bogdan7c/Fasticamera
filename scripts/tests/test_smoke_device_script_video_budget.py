@@ -260,7 +260,14 @@ class VideoBudgetScriptTests(unittest.TestCase):
                 self.assert_refused_before_the_phone(self.run_script("--flight-recorder", value, "video-budget"))
 
     def test_flight_recorder_layers_reach_the_phone_as_given(self) -> None:
-        for value in ("all", "none", "processing_zoom", "processing_zoom,other_layer"):
+        for value in (
+            "all",
+            "none",
+            "processing_zoom",
+            "speed_encoder",
+            "processing_zoom,speed_encoder",
+            "processing_zoom,other_layer",
+        ):
             with self.subTest(value):
                 self.adb_log.write_text("", encoding="utf-8")
 

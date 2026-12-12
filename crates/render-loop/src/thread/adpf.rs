@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use shell_contract::clock::MonotonicNanos;
 use shell_contract::performance_hint::{FrameWork, FrameWorkSession, PerformanceHintError, PerformanceHintService};
 
-use crate::backend::{FrameCpuTiming, FrameGpuTiming, VideoStepWork};
+use crate::backend::{FrameCpuTiming, FrameGpuTiming, VideoStepHintReport, VideoStepHintReporting, VideoStepWork};
 use crate::config::{AdpfConfig, AdpfMode, VideoPerformanceHint};
 use crate::viewfinder::VideoWorkload;
 
@@ -253,9 +253,14 @@ impl AdpfReporter {
         }
     }
 
-    /// Работы шагов видео с собранными метками GPU: отчёт по каждому (если шаги ведут отчёты).
-    pub(super) fn video_steps_finished(&mut self, works: &[VideoStepWork]) {
-        self.video.steps_finished(works);
+    /// Работы шагов видео с собранными метками GPU: отчёт по каждому (если шаги ведут отчёты). Возвращает факты
+    /// отправленного (для журнала бэкенда).
+    pub(super) fn video_steps_finished(
+        &mut self,
+        works: &[VideoStepWork],
+        reporting: VideoStepHintReporting,
+    ) -> Vec<VideoStepHintReport> {
+        self.video.steps_finished(works, reporting)
     }
 
     /// Применяет команду: выключение закрывает сессию и забывает ждущие кадры; включение после

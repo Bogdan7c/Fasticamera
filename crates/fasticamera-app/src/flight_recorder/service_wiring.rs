@@ -16,13 +16,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use frame_journal::{AppInfo, DeviceInfo, JournalDirectory, JournalService, JournalSink};
+use render_loop::config::VideoPerformanceHint;
 use settings_contract::DebugSettings;
+use shell_contract::power::BatteryStateSource;
 use shell_contract::thermal_policy::ThermalPolicy;
 
 use super::control::{ControlHandle, ControlOutcome, JournalControl, PostOutcome};
+use super::environment::EnvironmentSampler;
+use super::environment_mapping::performance_hint_mode_of;
 use super::launch::FlightRecorderLaunch;
 use super::recording_journal::RecordingJournal;
-use super::thermal_source::ThermalSource;
+use super::start_environment::StartEnvironmentSource;
+use super::thermal::ThermalJournal;
 use crate::runtime_config::{BuildType, RuntimeConfig};
 
 const LOG_TARGET: &str = "fasticamera::flight_recorder";
@@ -62,8 +67,9 @@ struct Running {
     sink: JournalSink,
     identity: RecorderIdentity,
     launch: FlightRecorderLaunch,
-    /// Уровень нагрева для заголовков записей; тепловая политика подключается позже (`attach_thermal_policy`).
-    thermal: ThermalSource,
+    /// Нагрев, питание и режим подсказки для заголовков записей; части подключаются позже журнала
+    /// (`attach_thermal_policy`, `attach_battery_source`, `attach_performance_hint`).
+    environment: StartEnvironmentSource,
 }
 
 enum LinkState {
@@ -131,10 +137,13 @@ impl FlightRecorderLink {
         }
     }
 
-    /// Ждёт, пока управляющий поток исполнит все принятые просьбы (тесты, остановка). Недоступный журнал — `true`.
+    /// Ждёт, пока управляющий поток исполнит все принятые просьбы, а поток чтения батареи обработает принятые
+    /// показания (тесты, остановка). Недоступный журнал — `true`.
     pub fn wait_until_idle(&self, timeout: Duration) -> bool {
         match &*self.state {
-            LinkState::Running(running) => running.control.wait_until_idle(timeout),
+            LinkState::Running(running) => {
+                running.control.wait_until_idle(timeout) && running.environment.power.flush(timeout)
+            }
             LinkState::Unavailable { .. } => true,
         }
     }
@@ -154,7 +163,7 @@ impl FlightRecorderLink {
                 Arc::clone(&running.service),
                 running.sink.clone(),
                 running.identity.clone(),
-                running.thermal.clone(),
+                running.environment.clone(),
             ),
             LinkState::Unavailable { .. } => RecordingJournal::off(),
         }
@@ -165,8 +174,45 @@ impl FlightRecorderLink {
     /// показаний журнал не держит. `false` — журнала нет или политика уже подключена.
     pub fn attach_thermal_policy(&self, policy: Arc<ThermalPolicy>) -> bool {
         match &*self.state {
-            LinkState::Running(running) => running.thermal.attach(policy),
+            LinkState::Running(running) => running.environment.thermal.attach(policy),
             LinkState::Unavailable { .. } => false,
+        }
+    }
+
+    /// Подключает источник состояния батареи: с этого момента каждое показание монитора нагрева даёт `power_sample`
+    /// (на потоке `fasticamera-journal-power`), а заголовок записи получает `power_at_start`. Источник создаётся
+    /// вместе с оболочкой, позже журнала, поэтому подключается отдельно и один раз. `monitor_period` — период
+    /// монитора нагрева: от него (и от `flight_recorder.environment` конфига запуска) зависит, как долго кэш батареи
+    /// годится для заголовка. `false` — журнала нет, источник уже
+    /// подключён или поток чтения не создан.
+    pub fn attach_battery_source(&self, source: Arc<dyn BatteryStateSource>, monitor_period: Duration) -> bool {
+        match &*self.state {
+            LinkState::Running(running) => running
+                .environment
+                .power
+                .attach_source(source, running.launch.environment().settings_for(monitor_period)),
+            LinkState::Unavailable { .. } => false,
+        }
+    }
+
+    /// Фиксирует режим подсказки системе (ADPF) на эту сборку по тому же переключателю, что читает рендер
+    /// (`render.video_path_ab.performance_hint`): режим попадает в заголовок каждой записи, чтобы инструмент
+    /// отличал «подсказка выключена» от «слой выключен». `false` — журнала нет или режим уже зафиксирован.
+    pub fn attach_performance_hint(&self, hint: VideoPerformanceHint) -> bool {
+        match &*self.state {
+            LinkState::Running(running) => running
+                .environment
+                .attach_performance_hint(performance_hint_mode_of(hint)),
+            LinkState::Unavailable { .. } => false,
+        }
+    }
+
+    /// Журнал показаний монитора нагрева для маршрутизатора событий: `thermal_changed` на смену уровня и
+    /// `power_sample` на каждое показание. Недоступный журнал даёт «выключенный».
+    pub fn thermal_journal(&self) -> ThermalJournal {
+        match &*self.state {
+            LinkState::Running(running) => ThermalJournal::new(running.sink.clone(), running.environment.power.clone()),
+            LinkState::Unavailable { .. } => ThermalJournal::default(),
         }
     }
 
@@ -216,16 +262,20 @@ impl FlightRecorder {
         let service = JournalService::new(launch.journal_config().clone(), JournalDirectory::new(directory))
             .map_err(|error| format!("служба журнала не создана: {error}"))?;
         let service = Arc::new(service);
-        let control = JournalControl::spawn(Arc::clone(&service))
-            .map_err(|error| format!("поток управления журналом не запущен: {error}"))?;
         let sink = service.sink();
+        let environment = StartEnvironmentSource::new(EnvironmentSampler::new(sink.clone()));
+        // Журнал включился (желаемое состояние применено) — выборка питания греет кэш батареи на СВОЁМ потоке: так
+        // старт записи берёт готовое состояние и не ждёт чтения (E10). Не включился — вызов ничего не делает.
+        let power = environment.power.clone();
+        let control = JournalControl::spawn(Arc::clone(&service), Box::new(move || power.note_journal_enabled()))
+            .map_err(|error| format!("поток управления журналом не запущен: {error}"))?;
         let running = Running {
             service,
             control: control.handle(),
+            environment,
             sink,
             identity,
             launch: launch.clone(),
-            thermal: ThermalSource::default(),
         };
         Ok(Self {
             link: FlightRecorderLink {

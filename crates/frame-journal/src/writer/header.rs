@@ -4,7 +4,9 @@ use serde::Serialize;
 
 use crate::config::JournalConfig;
 use crate::record::ThermalLevel;
-use crate::recording::{AppInfo, DeviceInfo, RecordingMode, SettingsSnapshot, VideoInfo};
+use crate::recording::{
+    AppInfo, DeviceInfo, PerformanceHintMode, PowerAtStart, RecordingMode, SettingsSnapshot, VideoInfo,
+};
 use crate::summary::JournalSummaryGrid;
 
 /// Версия схемы файла. Менять нельзя без решения владельца плана.
@@ -33,4 +35,10 @@ pub(crate) struct Header<'a> {
     /// Уровень нагрева на старте записи; нет — показаний ещё не было, поле не пишется.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thermal_at_start: Option<ThermalLevel>,
+    /// Питание на старте записи; нет — показаний ещё не было, поле не пишется.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub power_at_start: Option<PowerAtStart>,
+    /// Режим подсказки системе на эту запись; нет — приложение не сообщило, поле не пишется.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub performance_hint: Option<PerformanceHintMode>,
 }

@@ -100,6 +100,8 @@ impl StandJournal {
             settings: SettingsSnapshot::new(),
             // Показаний нагрева на стенде нет: поле в заголовок не пишется.
             thermal_at_start: None,
+            power_at_start: None,
+            performance_hint: None,
         };
         match (self.mode, self.service.begin_recording(start)) {
             (JournalMode::Enabled, BeginOutcome::Started { path }) => {

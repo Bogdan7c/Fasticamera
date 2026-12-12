@@ -27,8 +27,9 @@ use frame_journal::{
 };
 
 use super::mux_packets::MuxPacketJournal;
+use super::recording_header::StartEnvironment;
 use super::service_wiring::RecorderIdentity;
-use super::thermal_source::ThermalSource;
+use super::start_environment::StartEnvironmentSource;
 
 const LOG_TARGET: &str = "fasticamera::flight_recorder";
 
@@ -36,8 +37,9 @@ struct Target {
     service: Arc<JournalService>,
     sink: JournalSink,
     identity: RecorderIdentity,
-    /// Откуда брать уровень нагрева для заголовка; политика подключается корнем композиции позже журнала.
-    thermal: ThermalSource,
+    /// Откуда брать нагрев, питание и режим подсказки для заголовка; части подключаются корнем композиции позже
+    /// журнала.
+    environment: StartEnvironmentSource,
 }
 
 /// Журнал записи видео для одного рекордера. Клон делит состояние «журнал этой записи открыт».
@@ -68,14 +70,14 @@ impl RecordingJournal {
         service: Arc<JournalService>,
         sink: JournalSink,
         identity: RecorderIdentity,
-        thermal: ThermalSource,
+        environment: StartEnvironmentSource,
     ) -> Self {
         Self {
             target: Some(Arc::new(Target {
                 service,
                 sink,
                 identity,
-                thermal,
+                environment,
             })),
             started: Arc::new(AtomicBool::new(false)),
         }
@@ -127,7 +129,15 @@ impl RecordingJournal {
     /// Уровень нагрева на этот момент для заголовка записи (`header.thermal_at_start`). `None` — журнала нет,
     /// тепловая политика не подключена или показаний ещё не было: поле в заголовке тогда не пишется.
     pub fn thermal_at_start(&self) -> Option<ThermalLevel> {
-        self.target.as_ref()?.thermal.level_now()
+        self.target.as_ref()?.environment.thermal.level_now()
+    }
+
+    /// Среда на этот момент для заголовка записи: нагрев, питание, режим подсказки системе. Журнала нет — пусто.
+    /// Ничего не ждёт и систему не читает (E10): питание — из свежего кэша выборки батареи, иначе поля нет.
+    pub fn start_environment(&self) -> StartEnvironment {
+        self.target
+            .as_ref()
+            .map_or_else(StartEnvironment::default, |target| target.environment.capture())
     }
 
     /// Включён ли журнал вообще (есть служба и общий тумблер включён): стоит ли готовить заголовок.

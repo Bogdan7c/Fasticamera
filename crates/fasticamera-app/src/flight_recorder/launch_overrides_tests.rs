@@ -60,6 +60,22 @@ fn launch_layers_beat_the_settings_in_every_form() {
         zoom_set()
     );
 
+    // Слой «Скорость и кодер» — по имени, отдельно и вместе с соседним; «all» включает оба.
+    let speed_only = LayerSet::empty().with(JournalLayer::SpeedEncoder);
+    assert_eq!(
+        desired_of(r#"{"layers":["speed_encoder"]}"#, settings).layers,
+        speed_only
+    );
+    assert_eq!(
+        desired_of(r#"{"layers":["processing_zoom","speed_encoder"]}"#, settings).layers,
+        zoom_set().with(JournalLayer::SpeedEncoder)
+    );
+    assert_eq!(
+        desired_of(r#"{"layers":"all"}"#, settings).layers,
+        zoom_set().with(JournalLayer::SpeedEncoder),
+        "«all» включает оба продуктовых слоя"
+    );
+
     // «none» сильнее даже включённого владельцем «All Layers».
     let all_on = owner_settings(LayerSwitch::On, LayerSwitch::On, 4);
     assert!(desired_of(r#"{"layers":"none"}"#, all_on).layers.is_empty());
@@ -151,4 +167,26 @@ fn the_settings_alone_turn_on_the_layers_and_the_grid_for_the_systems() {
         "All Layers включил слой, который владелец не выбирал"
     );
     assert_eq!(link.sink().summary_grid().columns().get(), 16);
+}
+
+/// Слой «Скорость и кодер» из конфига запуска доходит до систем через приёмник один, без соседнего слоя.
+#[test]
+fn the_launch_json_turns_on_only_the_speed_encoder_layer_for_the_systems() {
+    let directory = TempDirectory::new("launch-speed-encoder");
+    let json = format!(
+        r#"{{"build_type":"debug","log_filter":"info","flight_recorder":{{"directory":{},"launch_override":"on","layers":["speed_encoder"]}}}}"#,
+        serde_json::to_string(&directory.path().to_string_lossy()).expect("путь в JSON"),
+    );
+    let config = RuntimeConfig::from_json(&json).expect("конфиг запуска верен");
+    let recorder = FlightRecorder::start(config.flight_recorder(), test_identity());
+    let link = recorder.link().clone();
+
+    link.post_debug_settings(DebugSettings::default());
+    assert!(link.wait_until_idle(IDLE_TIMEOUT));
+
+    assert!(link.sink().is_layer_active(JournalLayer::SpeedEncoder));
+    assert!(
+        !link.sink().is_layer_active(JournalLayer::ProcessingZoom),
+        "названный в конфиге запуска слой один: соседний выключен"
+    );
 }

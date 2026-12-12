@@ -7,7 +7,7 @@
 //! «испорченным»: при отключении цель ждёт простоя устройства, не вешая семафор в воздухе.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ash::vk;
 use gpu_vulkan::compositor::CompositeViewOptions;
@@ -22,11 +22,11 @@ use super::encoder_feed::{CopyOutcome, EncoderCopy, EncoderFeed, FeedFrame};
 use super::image_reservation::{ImageReservation, ImageReservations};
 use super::step_ring::StepSlot;
 use crate::path_timing::{EncoderAcquireOutcome, PathTimingRecorder};
-use crate::vulkan_backend::camera::journal::encoder::SubmitFacts;
+use crate::vulkan_backend::camera::journal::encoder::{EncoderPresentFacts, SubmitFacts};
 use crate::vulkan_backend::camera::journal::loss::{FrameLoss, frame_lost_reason_of};
 use crate::vulkan_backend::camera::video_probe::VideoProbeSinkBackend;
 use crate::vulkan_backend::camera::viewfinder_stats::ViewfinderStats;
-use frame_journal::record::FrameLostReason;
+use frame_journal::record::{EncoderPresentOutcome, FrameLostReason};
 
 const LOG_TARGET: &str = "fasticamera::render::video_path";
 
@@ -260,8 +260,7 @@ impl EncoderSession {
             .first_held_primary_lane(super::step_ring::ENCODER_LANES_PER_STEP)
     }
 
-    /// Сколько картинок получено заранее и не использовано.
-    #[cfg(test)]
+    /// Сколько картинок получено заранее и не использовано (в том числе для журнала: состав очереди кодера).
     pub(in crate::vulkan_backend::camera) fn reserved_image_count(&self) -> usize {
         self.reserved_images.held_count()
     }
@@ -369,10 +368,8 @@ impl EncoderSession {
             self.next_present_id = self.next_present_id.checked_add(1).unwrap_or(1);
             // Журнал: подача принята под номером показа `present_id`. Ключ берётся ДО `commit` (он двигает правила
             // кормления, а дубль и заполнитель называют кадр по последнему записанному).
-            stats.journal().encoder_submit_queued(
-                SubmitFacts::of_copy(&self.feed, frame.copy, frame.frame, frame.sequence, frame.pts_ns),
-                present_id,
-            );
+            let submit = SubmitFacts::of_copy(&self.feed, frame.copy, frame.frame, frame.sequence, frame.pts_ns);
+            stats.journal().encoder_submit_queued(submit, present_id);
             self.feed
                 .commit(frame.frame, frame.copy, frame.pts_ns, CopyOutcome::Queued, now_mono_ns);
             report.pip_presented += u64::from(frame.used_pip);
@@ -389,6 +386,7 @@ impl EncoderSession {
                 pts_ns: frame.pts_ns,
                 sequence: frame.sequence,
                 arrived_at: frame.arrived_at,
+                submit,
             });
         }
         stats.video_probe_mut().note_feed_counters(self.feed.counters());
@@ -413,18 +411,44 @@ impl EncoderSession {
         self.deferred_presents.len()
     }
 
-    /// Вызов `vkQueuePresentKHR` одной картинки. После сбоя записи картинка не показывается: её семафор остаётся
-    /// «висящим», поэтому приёмник помечается, и отключение дождётся простоя устройства.
+    /// Показ, который так и не был вызван (запись в сбое или кодер закрывается без простоя GPU): картинка не
+    /// показывается, а её семафор остаётся «висящим», поэтому приёмник помечается и отключение дождётся простоя
+    /// устройства. Журнал получает явный `failed` (на каждую принятую подачу — ровно один `encoder_present`).
+    fn skip_present(&mut self, present: &DeferredPresent, stats: &ViewfinderStats) {
+        self.sink.mark_acquire_tainted();
+        stats.journal().encoder_present(EncoderPresentFacts {
+            submit: present.submit,
+            present_id: present.present_id,
+            outcome: EncoderPresentOutcome::Failed,
+            call: Duration::ZERO,
+            in_flight_after: self.deferred_presents.len(),
+        });
+    }
+
+    /// Вызов `vkQueuePresentKHR` одной картинки. После сбоя записи картинка не показывается (см. [`Self::skip_present`]).
     fn present_now(&mut self, present: DeferredPresent, stats: &mut ViewfinderStats) {
         if self.failed {
-            self.sink.mark_acquire_tainted();
+            self.skip_present(&present, stats);
             return;
         }
         let present_started = Instant::now();
         let shown = self
             .sink
             .queue_present(present.acquired, present.present_id, present.pts_ns);
-        self.timing.record_encoder_queue_present(present_started.elapsed());
+        // Один замер — два потребителя: гистограмма диагностики и запись журнала получают одно и то же число (E21).
+        let present_call = present_started.elapsed();
+        self.timing.record_encoder_queue_present(present_call);
+        stats.journal().encoder_present(EncoderPresentFacts {
+            submit: present.submit,
+            present_id: present.present_id,
+            outcome: if shown.is_ok() {
+                EncoderPresentOutcome::Presented
+            } else {
+                EncoderPresentOutcome::Failed
+            },
+            call: present_call,
+            in_flight_after: self.deferred_presents.len(),
+        });
         if shown.is_ok() {
             if let Some(arrived_at) = present.arrived_at {
                 self.timing.record_arrival_to_encoder_present(arrived_at.elapsed());
@@ -470,6 +494,8 @@ impl EncoderSession {
         while let Some(rest) = self.deferred_presents.pop_any() {
             if gpu_idle {
                 self.present_now(rest, stats);
+            } else {
+                self.skip_present(&rest, stats);
             }
         }
         // Не использованные заранее картинки: их семафоры acquire сигналят, и потребить их некому.

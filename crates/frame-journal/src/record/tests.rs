@@ -17,7 +17,7 @@ fn line_of(record: impl Into<QueuedRecord>) -> String {
 }
 
 /// Проверяет точную строку и что имя вида/события из `QueuedRecord` совпадает с записанным в JSON.
-fn assert_line(record: impl Into<QueuedRecord>, expected: &str) {
+pub(super) fn assert_line(record: impl Into<QueuedRecord>, expected: &str) {
     let record: QueuedRecord = record.into();
     let text = line_of(record.clone());
     assert_eq!(text, format!("{expected}\n"));

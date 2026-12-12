@@ -7,10 +7,16 @@
 //! Первое показание процесса события не даёт: «от чего менялось» неизвестно, а выдумывать `from = none` нельзя.
 //! Запись, целиком снятая на одном уровне нагрева, несёт уровень в заголовке (`header.thermal_at_start`, см.
 //! [`super::thermal_source`]).
+//!
+//! Тот же момент — показание монитора — даёт и `power_sample` (нагрев и батарея, FR24) на КАЖДОЕ показание, а не
+//! на смену: его ведёт [`super::environment`]. Маршрутизатору для обоих нужен один вызов
+//! [`ThermalJournal::note_reading`].
 
 use frame_journal::JournalSink;
 use frame_journal::record::{BaseRecord, EventRecord, ThermalLevel};
 use shell_contract::thermal::{ThermalReading, ThermalStatus};
+
+use super::environment::EnvironmentSampler;
 
 /// Уровень журнала по статусу Android (шкалы совпадают по именам и порядку).
 pub fn thermal_level_of(status: ThermalStatus) -> ThermalLevel {
@@ -40,6 +46,39 @@ pub fn note_thermal_reading(sink: &JournalSink, previous: Option<ThermalReading>
         return;
     };
     sink.emit_base(|| BaseRecord::Event(event));
+}
+
+/// Что журнал делает с каждым показанием монитора нагрева: `thermal_changed` на смену уровня и передача показания
+/// выборке питания (`power_sample` на каждое). Держит маршрутизатор событий вместо голого приёмника.
+#[derive(Clone, Default)]
+pub struct ThermalJournal {
+    sink: JournalSink,
+    environment: EnvironmentSampler,
+}
+
+impl ThermalJournal {
+    /// Приёмник и выборка питания одного журнала (выборку отдаёт ссылка на журнал).
+    pub fn new(sink: JournalSink, environment: EnvironmentSampler) -> Self {
+        Self { sink, environment }
+    }
+
+    /// Показание монитора: событие смены уровня (если сменился) и передача выборке питания. `previous` — показание
+    /// ДО этого, его держит `ThermalPolicy`. Выключенный журнал не делает ничего; чтение батареи уходит на поток
+    /// выборки, маршрутизатор систему не зовёт.
+    pub fn note_reading(&self, previous: Option<ThermalReading>, current: &ThermalReading) {
+        note_thermal_reading(&self.sink, previous, current);
+        self.environment.note_thermal_reading(current);
+    }
+}
+
+impl From<JournalSink> for ThermalJournal {
+    /// Только приёмник, без выборки питания: тесты маршрутизатора и сценарии без оболочки.
+    fn from(sink: JournalSink) -> Self {
+        Self {
+            sink,
+            environment: EnvironmentSampler::default(),
+        }
+    }
 }
 
 #[cfg(test)]

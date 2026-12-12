@@ -126,6 +126,27 @@ fn layer_selection_and_grid_are_applied_persisted_and_seen_after_reopen() {
     assert_eq!(debug.summary_grid.side(), 16);
 }
 
+/// Слой «Speed & Encoder» выбирается и переживает перезапуск отдельно от соседнего слоя.
+#[test]
+fn speed_encoder_layer_is_persisted_by_name_without_touching_the_other_layer() {
+    let dir = TempDir::new("debug-speed-encoder");
+    {
+        let opened = open(dir.path());
+        applied(opened.store.apply(SettingChange::DebugLayer {
+            layer: DebugLayer::SpeedEncoder,
+            switch: LayerSwitch::On,
+        }));
+    }
+    assert_eq!(
+        read_json(dir.path())["settings"]["debug"]["layers"],
+        json!({ "all_layers": "off", "chosen": ["speed_encoder"] })
+    );
+    let reopened = open(dir.path());
+    let layers = reopened.store.snapshot().settings.debug.layers;
+    assert!(layers.includes(DebugLayer::SpeedEncoder));
+    assert!(!layers.includes(DebugLayer::ProcessingZoom));
+}
+
 #[test]
 fn turning_all_layers_off_after_reopen_restores_the_chosen_set() {
     let dir = TempDir::new("debug-all-off-restores");

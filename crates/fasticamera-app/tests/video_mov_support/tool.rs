@@ -92,6 +92,24 @@ pub fn anomalies(journal: &Path, as_json: bool) -> ToolRun {
     run_flight_recorder(&arguments)
 }
 
+/// `lost <журнал> [--json]`: по каждому потерянному кадру окно соседей, активность систем по часам и подозреваемый.
+pub fn lost(journal: &Path, as_json: bool) -> ToolRun {
+    let mut arguments: Vec<&std::ffi::OsStr> = vec!["lost".as_ref(), journal.as_ref()];
+    if as_json {
+        arguments.push("--json".as_ref());
+    }
+    run_flight_recorder(&arguments)
+}
+
+/// `time <журнал> [--json]`: куда ушло время за всю запись (стадии, p50/p95/max).
+pub fn time(journal: &Path, as_json: bool) -> ToolRun {
+    let mut arguments: Vec<&std::ffi::OsStr> = vec!["time".as_ref(), journal.as_ref()];
+    if as_json {
+        arguments.push("--json".as_ref());
+    }
+    run_flight_recorder(&arguments)
+}
+
 /// `at <журнал> --file-time <сек> --video <файл> --frame-out <png> --json`.
 pub fn at_file_time(journal: &Path, file_time_s: &str, video: &Path, frame_png: &Path) -> ToolRun {
     run_flight_recorder(&[

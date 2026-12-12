@@ -31,6 +31,11 @@ const CONTROL_THREAD_NAME: &str = "fasticamera-journal-control";
 /// Сколько исходов помнить до `drain_outcomes`: старые вытесняются. Просьбы редкие (щелчок человека), 32 с запасом.
 const OUTCOME_QUEUE_CAPACITY: usize = 32;
 
+/// Что делает управляющий поток сразу после того, как желаемое состояние передано службе (например, прогрев кэша
+/// батареи, когда журнал включился). Зовётся на потоке `fasticamera-journal-control`, без замка ящика; обязан быть
+/// быстрым и не ждать.
+pub type AfterDesiredApplied = Box<dyn Fn() + Send + 'static>;
+
 /// Исход исполненной просьбы.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlOutcome {
@@ -145,7 +150,8 @@ pub struct JournalControl {
 
 impl JournalControl {
     /// Запускает поток над службой. Ошибка создания потока возвращается: журнал тогда недоступен, камера — нет.
-    pub fn spawn(service: Arc<JournalService>) -> std::io::Result<Self> {
+    /// `after_desired_applied` зовётся на этом потоке после каждой передачи желаемого состояния службе.
+    pub fn spawn(service: Arc<JournalService>, after_desired_applied: AfterDesiredApplied) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
             mailbox: Mutex::new(Mailbox::default()),
             wake: Condvar::new(),
@@ -154,7 +160,7 @@ impl JournalControl {
         let worker_shared = Arc::clone(&shared);
         let worker = thread::Builder::new()
             .name(CONTROL_THREAD_NAME.to_owned())
-            .spawn(move || run_control(&worker_shared, &service))?;
+            .spawn(move || run_control(&worker_shared, &service, &after_desired_applied))?;
         Ok(Self {
             handle: ControlHandle { shared },
             worker: Some(worker),
@@ -185,7 +191,7 @@ struct TakenRequests {
     clear: bool,
 }
 
-fn run_control(shared: &Shared, service: &JournalService) {
+fn run_control(shared: &Shared, service: &JournalService, after_desired_applied: &AfterDesiredApplied) {
     loop {
         let taken = {
             let mut mailbox = shared.lock();
@@ -203,7 +209,7 @@ fn run_control(shared: &Shared, service: &JournalService) {
             }
         };
         // Службу зовём БЕЗ замка ящика: она может ждать диск или поток записи, а ящик нужен потоку рендера.
-        let outcomes = execute(service, taken);
+        let outcomes = execute(service, taken, after_desired_applied);
         let mut mailbox = shared.lock();
         for outcome in outcomes {
             if mailbox.outcomes.len() >= OUTCOME_QUEUE_CAPACITY {
@@ -217,10 +223,15 @@ fn run_control(shared: &Shared, service: &JournalService) {
 }
 
 /// Исполняет взятое: сначала желаемое состояние, затем очистка (так очистка видит уже применённое).
-fn execute(service: &JournalService, taken: TakenRequests) -> Vec<ControlOutcome> {
+fn execute(
+    service: &JournalService,
+    taken: TakenRequests,
+    after_desired_applied: &AfterDesiredApplied,
+) -> Vec<ControlOutcome> {
     let mut outcomes = Vec::new();
     if let Some(desired) = taken.desired {
         service.set_desired(desired);
+        after_desired_applied();
         tracing::info!(target: LOG_TARGET, ?desired, "желаемое состояние журнала передано службе");
         outcomes.push(ControlOutcome::DesiredApplied(desired));
     }

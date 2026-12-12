@@ -4,6 +4,11 @@ import java.nio.ByteBuffer
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 
+/** Источник «сколько пакетов ждёт записи сейчас»: для журнала, который читает глубину только когда она нужна. */
+fun interface QueueDepthProbe {
+    fun queuedPacketCount(): Int
+}
+
 /** Куда писатель отдаёт сжатый пакет (в продукте — запись в `MediaMuxer` под общим замком со звуком). */
 fun interface EncodedPacketSink {
     /** Записывает пакет: [bytes] действительны с нуля до [size]; буфер после возврата будет переиспользован. */
@@ -34,7 +39,7 @@ class DecoupledPacketWriter(
     initialSlotBytes: Int = DEFAULT_INITIAL_SLOT_BYTES,
     threadName: String = "fasticamera-video-mux",
     private val onThreadStart: () -> Unit = {},
-) {
+) : QueueDepthProbe {
     /** Один переиспользуемый буфер пакета с его описанием. */
     private class Slot(initialBytes: Int) {
         var bytes = ByteArray(initialBytes)
@@ -93,6 +98,14 @@ class DecoupledPacketWriter(
         check(filledSlots.offer(slot)) { "очередь записи переполнена при свободном буфере (нарушен счёт буферов)" }
         return waitedNs
     }
+
+    /**
+     * Сколько пакетов ждёт записи в очереди в этот момент (включая только что поставленный, если поток записи его ещё
+     * не забрал). Для журнала «чёрный ящик»: показывает, копится ли очередь за медленной записью. Звать сразу после
+     * [submit] и ТОЛЬКО когда глубина нужна: `size()` берёт тот же замок очереди, что и поток записи, поэтому ни
+     * [submit], ни выключенный журнал это чтение не делают.
+     */
+    override fun queuedPacketCount(): Int = filledSlots.size
 
     /** Дописывает всё, что в очереди, и ждёт конца потока записи. Идемпотентна. */
     fun finishAndAwait() {

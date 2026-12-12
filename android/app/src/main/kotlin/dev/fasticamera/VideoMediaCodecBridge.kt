@@ -14,6 +14,7 @@ import android.media.MediaRecorder
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
+import android.util.Log
 import android.view.Surface
 import java.io.File
 
@@ -28,6 +29,26 @@ class VideoMediaCodecBridge(
     private val context: Context,
     private val safStorage: SafStorageBridge = SafStorageBridge(context),
 ) {
+
+    /**
+     * Уровень журнала пакетов по коду от Rust. Неизвестный код (рассинхрон версий) не должен ронять запись: журнал
+     * только наблюдает, поэтому уровень «выключен» и строка в логе.
+     */
+    private fun packetJournalLevelOf(code: Int): PacketJournalLevel =
+        PacketJournalLevel.fromWireOrNull(code) ?: run {
+            Log.w(LOG_TAG, "неизвестный уровень журнала пакетов $code: журнал пакетов выключен")
+            PacketJournalLevel.OFF
+        }
+
+    /** Замер слива для пути `.mov`/`.mp4` нашим муксером: только на уровне «пакеты и времена», иначе `null` (замера нет). */
+    private fun movDrainTelemetry(packetJournalCode: Int, journalBackendCode: Int): VideoDrainTelemetry? {
+        if (!packetJournalLevelOf(packetJournalCode).writesTiming) return null
+        return VideoDrainTelemetry(
+            EncoderDrainTiming(),
+            EncoderOutputJournal.enabled(NativeEncoderOutputSink, journalBackendCode, EncoderOutputWire.WRITE_MODE_DECOUPLED),
+            SystemPacketClocks,
+        )
+    }
 
     fun hasAudioPermission(): Boolean =
         context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
@@ -68,6 +89,10 @@ class VideoMediaCodecBridge(
         audioSampleRate: Int,
         audioChannels: Int,
         audioBitrateBps: Int,
+        // Уровень журнала пакетов (`PacketJournalLevel.wireCode`) и чей это путь записи (`EncoderOutputWire.BACKEND_*`):
+        // оба решает Rust, оба стоят перед хвостом переключателей кодера (порядок сторожит test_jni_signatures.py).
+        packetJournalCode: Int,
+        journalBackendCode: Int,
         maxBFrames: Int,
         operatingRateFps: Int,
     ): MovVideoEncoderSession = MovVideoEncoderSession.open(
@@ -93,6 +118,7 @@ class VideoMediaCodecBridge(
         audioSampleRate = audioSampleRate,
         audioChannels = audioChannels,
         audioBitrateBps = audioBitrateBps,
+        drainTelemetry = movDrainTelemetry(packetJournalCode, journalBackendCode),
         maxBFrames = maxBFrames,
         operatingRateFps = operatingRateFps,
     )
@@ -120,9 +146,10 @@ class VideoMediaCodecBridge(
         audioChannels: Int,
         audioBitrateBps: Int,
         initialMuteMs: Int,
-        // Писать ли пакеты файла в журнал «чёрный ящик» (`VideoRecorderSpec.packet_journal`); выключено — ни одного нативного вызова.
-        // Стоит перед хвостом переключателей кодера: последним всегда идёт `operatingRateFps` (сторожит test_jni_signatures.py).
-        packetJournal: Boolean,
+        // Уровень журнала пакетов «чёрный ящик» (`VideoRecorderSpec.packet_journal`, `PacketJournalLevel.wireCode`):
+        // 0 выключен — ни одного нативного вызова. Стоит перед хвостом переключателей кодера: последним всегда идёт
+        // `operatingRateFps` (сторожит test_jni_signatures.py).
+        packetJournalCode: Int,
         maxBFrames: Int,
         muxerWriteCode: Int,
         operatingRateFps: Int,
@@ -266,7 +293,16 @@ class VideoMediaCodecBridge(
                 initialMuteMs = initialMuteMs,
                 muxer = m,
                 encoderExperiment = encoderExperiment,
-                packetJournal = if (packetJournal) MuxerPacketJournal.enabled(NativeMuxerPacketSink) else MuxerPacketJournal.disabled(),
+                journaling = PacketJournalSetup.forLevel(
+                    level = packetJournalLevelOf(packetJournalCode),
+                    packetSink = NativeMuxerPacketSink,
+                    encoderOutputSink = NativeEncoderOutputSink,
+                    backendCode = EncoderOutputWire.BACKEND_SYSTEM_MP4,
+                    writeModeCode = when (encoderExperiment.muxerWriteMode) {
+                        MuxerWriteMode.DECOUPLED -> EncoderOutputWire.WRITE_MODE_DECOUPLED
+                        MuxerWriteMode.INLINE -> EncoderOutputWire.WRITE_MODE_INLINE
+                    },
+                ),
             )
         } catch (error: Throwable) {
             closeSuppressingInto(error) { audioRecord?.stop(); audioRecord?.release() }
@@ -317,6 +353,7 @@ class VideoMediaCodecBridge(
 
     companion object {
         // 1 ГиБ — жёсткий порог автостопа (решение A4), плюс проверка на входе.
+        private const val LOG_TAG = "FastiVideoBridge"
         private const val MIN_FREE_SPACE_BYTES = 1_073_741_824L
         private const val MIN_AUDIO_BUFFER_BYTES = 32_768
         const val AUDIO_MODE_DISABLED = 0

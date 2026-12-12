@@ -25,11 +25,12 @@ use video_output::{
     VideoEncoderPortError, VideoSampleClock, build_aac_lc_audio_specific_config, classify_io_error,
 };
 
-use frame_journal::record::{MuxerTrack, StaticLabel};
+use frame_journal::record::StaticLabel;
 
 use super::audio_pipeline::{AudioPipelineHandle, AudioPipelineSummary, MovAudioChunk};
 use super::mov_audio_align::{AudioTrackState, write_aligned_aac, write_aligned_lpcm};
-use crate::flight_recorder::{MuxPacketJournal, WrittenPacket, forced_step_us};
+use super::mov_video_journal::{VideoPlacement, journal_video_written};
+use crate::flight_recorder::MuxPacketJournal;
 
 const FDK_AAC_PRIMING_SAMPLES: u32 = 1600;
 
@@ -484,6 +485,7 @@ fn run_mux_worker<W: Write + Seek + Send>(
                         Some(o) => o,
                         None => {
                             origin_boottime_us = Some(pkt.pts_us);
+                            audio_track.begin_buffered_flush();
                             while let Some(chunk) = pending_lpcm.pop_front() {
                                 if let Err(err) = write_aligned_lpcm(
                                     &mut muxer,
@@ -514,6 +516,7 @@ fn run_mux_worker<W: Write + Seek + Send>(
                                     break;
                                 }
                             }
+                            audio_track.end_buffered_flush();
                             pkt.pts_us
                         }
                     };
@@ -526,6 +529,7 @@ fn run_mux_worker<W: Write + Seek + Send>(
                         Some(origin),
                         "ноль файла видео = ноль выравнивания звука"
                     );
+                    let write_timer = video_journal.start_write_timer();
                     let written_sample = match muxer.write_video_frame(rel_pts_us, pkt.is_keyframe, &pkt.payload) {
                         Ok(sample) => sample,
                         Err(err) => {
@@ -536,17 +540,12 @@ fn run_mux_worker<W: Write + Seek + Send>(
                             break;
                         }
                     };
-                    video_journal.written(WrittenPacket {
-                        track: MuxerTrack::Video,
-                        raw_pts_us: pkt.pts_us,
+                    let placement = VideoPlacement {
+                        origin_us: origin,
                         file_pts_us: rel_pts_us,
-                        // Естественная метка — без требования строгого роста; сдвиг делает `VideoSampleClock`.
-                        forced_step_us: forced_step_us((pkt.pts_us - origin).max(0), rel_pts_us),
-                        // Размер сэмпла в ФАЙЛЕ, а не пакета кодера: муксер переводит стартовые коды Annex-B
-                        // в длины, и при кодах по 3 байта сэмпл длиннее пакета (по нему сверяет `reconcile`).
-                        size_bytes: usize::try_from(written_sample.size_bytes).unwrap_or(usize::MAX),
-                        key_frame: pkt.is_keyframe,
-                    });
+                        sample_size_bytes: u64::from(written_sample.size_bytes),
+                    };
+                    journal_video_written(&video_journal, write_timer, &pkt, &placement);
                 }
                 Ok(VideoPacketPoll::Empty) => {}
                 Ok(VideoPacketPoll::EndOfStream) => {

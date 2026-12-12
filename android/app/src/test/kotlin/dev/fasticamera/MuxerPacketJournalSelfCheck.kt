@@ -39,6 +39,10 @@ private data class Delivered(
     val keyFrame: Boolean,
     val outcomeCode: Int,
     val forcedStepUs: Long,
+    val lockWaitNs: Long,
+    val writeStartNs: Long,
+    val writeNs: Long,
+    val bufferedBeforeStart: Boolean,
     val threadName: String,
     val heldLockDuringDelivery: Boolean,
 )
@@ -55,10 +59,15 @@ private class RecordingSink(private val lockToWatch: Any) : MuxerPacketSink {
         keyFrame: Boolean,
         outcomeCode: Int,
         forcedStepUs: Long,
+        lockWaitNs: Long,
+        writeStartNs: Long,
+        writeNs: Long,
+        bufferedBeforeStart: Boolean,
     ) {
         delivered.add(
             Delivered(
                 trackCode, rawPtsUs, filePtsUs, sizeBytes, keyFrame, outcomeCode, forcedStepUs,
+                lockWaitNs, writeStartNs, writeNs, bufferedBeforeStart,
                 Thread.currentThread().name, Thread.holdsLock(lockToWatch),
             ),
         )
@@ -307,7 +316,7 @@ private fun steadyStateDoesNotAllocatePerPacket() {
     val threadId = Thread.currentThread().id
     var checksum = 0L
     var count = 0L
-    val sink = MuxerPacketSink { trackCode, rawPtsUs, filePtsUs, sizeBytes, keyFrame, outcomeCode, forcedStepUs ->
+    val sink = MuxerPacketSink { trackCode, rawPtsUs, filePtsUs, sizeBytes, keyFrame, outcomeCode, forcedStepUs, _, _, _, _ ->
         checksum += trackCode + rawPtsUs + filePtsUs + sizeBytes + outcomeCode + forcedStepUs + if (keyFrame) 1 else 0
         count += 1
     }
@@ -340,7 +349,7 @@ private fun steadyStateDoesNotAllocatePerPacket() {
 private fun failingSinkNeverBreaksTheRecording() {
     var failuresToThrow = 2
     val received = ArrayList<Long>()
-    val sink = MuxerPacketSink { _, rawPtsUs, _, _, _, _, _ ->
+    val sink = MuxerPacketSink { _, rawPtsUs, _, _, _, _, _, _, _, _, _ ->
         if (failuresToThrow > 0) {
             failuresToThrow -= 1
             throw IllegalStateException("нативный журнал недоступен")

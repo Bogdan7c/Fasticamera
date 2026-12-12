@@ -24,6 +24,7 @@ use crate::result_line::emit_result_line;
 use crate::runtime::{InitReport, process_runtime};
 use crate::scenario::{DispatchOutcome, dispatch};
 use crate::shell_wiring;
+use crate::video_recording::encoder_output_packets::{EncoderOutputWire, process_encoder_output_intake};
 use crate::video_recording::system_mp4_packets::{SystemMp4PacketWire, process_intake};
 
 const NATIVE_BRIDGE_CLASS: &jni::strings::JNIStr = jni_str!("dev/fasticamera/NativeBridge");
@@ -47,7 +48,26 @@ const NATIVE_BRIDGE_METHODS: &[NativeMethod] = &[
             size_bytes: jint,
             key_frame: bool,
             outcome_code: jint,
-            forced_step_us: jlong
+            forced_step_us: jlong,
+            lock_wait_ns: jlong,
+            write_start_ns: jlong,
+            write_ns: jlong,
+            buffered_before_start: bool
+        ),
+        error_policy = LogErrorAndDefault,
+    },
+    // Слив кодера Kotlin, после `releaseOutputBuffer`; политика ошибок та же: журнал только наблюдает.
+    native_method! {
+        static fn journal_encoder_output(
+            backend_code: jint,
+            write_mode_code: jint,
+            raw_pts_us: jlong,
+            dequeued_ns: jlong,
+            dequeue_wait_ns: jlong,
+            busy_ns: jlong,
+            release_ns: jlong,
+            handoff_wait_ns: jlong,
+            queue_depth: jint
         ),
         error_policy = LogErrorAndDefault,
     },
@@ -164,12 +184,14 @@ fn run_scenario<'local>(
 }
 
 /// `external fun journalMuxerPacket(trackCode: Int, rawPtsUs: Long, filePtsUs: Long, sizeBytes: Int, keyFrame: Boolean,
-/// outcomeCode: Int, forcedStepUs: Long)` — одна запись журнала о пакете системного MP4 (`backend = system_mp4`).
-/// Зовётся потоками записи Kotlin ВНЕ замка записи, ~100 раз в секунду: без замков и аллокаций, паника не выходит
-/// за границу (`run_guarded`). Таблица кодов и разбор — `video_recording::system_mp4_packets`.
+/// outcomeCode: Int, forcedStepUs: Long, lockWaitNs: Long, writeStartNs: Long, writeNs: Long,
+/// bufferedBeforeStart: Boolean)` — запись журнала о пакете системного MP4 (`backend = system_mp4`) и, если слой
+/// «Speed & Encoder» включён, времена его записи в файл (`muxer_write`). Зовётся потоками записи Kotlin ВНЕ замка
+/// записи, ~100 раз в секунду: без замков и аллокаций, паника не выходит за границу (`run_guarded`). Таблица кодов,
+/// стражи «нет» и разбор — `video_recording::system_mp4_packets`.
 #[expect(
     clippy::too_many_arguments,
-    reason = "число параметров задано JNI-сигнатурой `NativeBridge.journalMuxerPacket` (7 чисел пакета + env + класс); \
+    reason = "число параметров задано JNI-сигнатурой `NativeBridge.journalMuxerPacket` (11 чисел пакета + env + класс); \
               объединить их нельзя без объекта на каждый вызов"
 )]
 fn journal_muxer_packet<'local>(
@@ -182,6 +204,10 @@ fn journal_muxer_packet<'local>(
     key_frame: bool,
     outcome_code: jint,
     forced_step_us: jlong,
+    lock_wait_ns: jlong,
+    write_start_ns: jlong,
+    write_ns: jlong,
+    buffered_before_start: bool,
 ) -> jni::errors::Result<()> {
     let wire = SystemMp4PacketWire {
         track_code,
@@ -191,12 +217,60 @@ fn journal_muxer_packet<'local>(
         key_frame,
         outcome_code,
         forced_step_us,
+        lock_wait_ns,
+        write_start_ns,
+        write_ns,
+        buffered_before_start,
     };
     // Паника (её место уже записал хук паник) журнал только наблюдающий: запись файла она не должна задеть.
     if let Err(panic) = run_guarded(|| process_intake().deliver(process_runtime().journal_sink(), wire)) {
         emit_unfiltered(
             LogPriority::Error,
             format!("journalMuxerPacket: паника: {}", panic.log_text()),
+        );
+    }
+    Ok(())
+}
+
+/// `external fun journalEncoderOutput(backendCode: Int, writeModeCode: Int, rawPtsUs: Long, dequeuedNs: Long,
+/// dequeueWaitNs: Long, busyNs: Long, releaseNs: Long, handoffWaitNs: Long, queueDepth: Int)` — запись `encoder_output`
+/// слоя «Speed & Encoder»: пакет выдан кодером. Зовётся потоком слива Kotlin ПОСЛЕ `releaseOutputBuffer` и только на
+/// уровне журнала «пакеты и времена»; без замков и аллокаций, паника не выходит за границу. Коды, стражи и разбор —
+/// `video_recording::encoder_output_packets`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "число параметров задано JNI-сигнатурой `NativeBridge.journalEncoderOutput` (9 чисел пакета + env + класс); \
+              объединить их нельзя без объекта на каждый вызов"
+)]
+fn journal_encoder_output<'local>(
+    _env: &mut Env<'local>,
+    _class: JClass<'local>,
+    backend_code: jint,
+    write_mode_code: jint,
+    raw_pts_us: jlong,
+    dequeued_ns: jlong,
+    dequeue_wait_ns: jlong,
+    busy_ns: jlong,
+    release_ns: jlong,
+    handoff_wait_ns: jlong,
+    queue_depth: jint,
+) -> jni::errors::Result<()> {
+    let wire = EncoderOutputWire {
+        backend_code,
+        write_mode_code,
+        raw_pts_us,
+        dequeued_ns,
+        dequeue_wait_ns,
+        busy_ns,
+        release_ns,
+        handoff_wait_ns,
+        queue_depth,
+    };
+    if let Err(panic) = run_guarded(|| process_encoder_output_intake().deliver(process_runtime().journal_sink(), wire))
+    {
+        emit_unfiltered(
+            LogPriority::Error,
+            format!("journalEncoderOutput: паника: {}", panic.log_text()),
         );
     }
     Ok(())

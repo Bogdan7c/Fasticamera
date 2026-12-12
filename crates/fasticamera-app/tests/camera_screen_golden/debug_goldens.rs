@@ -250,7 +250,7 @@ fn yellow_switch_ys_px(driver: &ScreenDriver) -> Vec<f32> {
 }
 
 #[test]
-fn all_layers_on_shows_the_all_row_and_the_layer_row_on_and_the_chosen_layer_alone_shows_only_its_row() {
+fn all_layers_on_shows_the_all_row_and_every_layer_row_on_and_a_chosen_layer_alone_shows_only_its_row() {
     with_rig(|rig| {
         let all_on = debug_page_with(|settings| {
             settings.debug.layers = settings.debug.layers.with_all_layers(LayerSwitch::On);
@@ -259,8 +259,8 @@ fn all_layers_on_shows_the_all_row_and_the_layer_row_on_and_the_chosen_layer_alo
         let all_on_ys = yellow_switch_ys_px(&all_on);
         assert_eq!(
             all_on_ys.len(),
-            2,
-            "журнал выключен, но «All Layers» и слой показаны включёнными: {all_on_ys:?}"
+            3,
+            "журнал выключен, но «All Layers» и оба слоя показаны включёнными: {all_on_ys:?}"
         );
 
         let chosen_only = debug_page_with(|settings| {
@@ -273,7 +273,24 @@ fn all_layers_on_shows_the_all_row_and_the_layer_row_on_and_the_chosen_layer_alo
         assert_eq!(chosen_ys.len(), 1, "включён только выбранный слой: {chosen_ys:?}");
         assert!(
             (chosen_ys[0] - all_on_ys[1]).abs() < 2.0,
-            "единственный жёлтый переключатель — в строке слоя (вторая жёлтая при «All Layers»): {chosen_ys:?} / {all_on_ys:?}"
+            "единственный жёлтый переключатель — в строке слоя «Processing & Zoom» (вторая жёлтая при «All Layers»): {chosen_ys:?} / {all_on_ys:?}"
+        );
+
+        let speed_only = debug_page_with(|settings| {
+            settings.debug.layers = settings
+                .debug
+                .layers
+                .with_layer(DebugLayer::SpeedEncoder, LayerSwitch::On);
+        });
+        let speed_ys = yellow_switch_ys_px(&speed_only);
+        assert_eq!(speed_ys.len(), 1, "включён только слой «Speed & Encoder»: {speed_ys:?}");
+        assert!(
+            (speed_ys[0] - all_on_ys[2]).abs() < 2.0,
+            "единственный жёлтый переключатель — в строке слоя «Speed & Encoder» (третья жёлтая при «All Layers»): {speed_ys:?} / {all_on_ys:?}"
+        );
+        assert!(
+            speed_ys[0] > chosen_ys[0] + 20.0,
+            "строка «Speed & Encoder» стоит ниже строки «Processing & Zoom»: {speed_ys:?} / {chosen_ys:?}"
         );
         assert!(margin_strip_is_black(&all_on_shot), "страница непрозрачна");
         check_golden("settings_debug_page_all_layers", &all_on_shot);

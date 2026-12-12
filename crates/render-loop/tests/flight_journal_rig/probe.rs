@@ -127,6 +127,8 @@ impl JournalProbe {
             },
             settings: SettingsSnapshot::new(),
             thermal_at_start: None,
+            power_at_start: None,
+            performance_hint: None,
         };
         let BeginOutcome::Started { path } = self.service.begin_recording(start) else {
             panic!("запись журнала не началась");

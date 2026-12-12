@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use shell_contract::clock::MonotonicNanos;
 
-use crate::backend::VideoStepWork;
+use crate::backend::{VideoStepFrame, VideoStepWork};
 
 /// Сколько склеенных работ держать до вычерпывания потоком. Поток вычерпывает их на каждом пробуждении шагов
 /// (обычно 0–2 штуки), так что 64 — заведомый запас; дальше вытесняются самые старые (со счётчиком).
@@ -24,6 +24,8 @@ const MAX_PENDING_STEP_WORKS: usize = 64;
 /// Что известно о шаге сразу после принятого сабмита.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct SubmittedStepFacts {
+    /// Кадр камеры, давший шаг: ключ, который доезжает до подсказки системе и журнала вместе с работой.
+    pub frame: VideoStepFrame,
     /// Когда шаг начал работу на потоке рендера (`CLOCK_MONOTONIC`).
     pub started_at: MonotonicNanos,
     /// Сколько CPU занял весь шаг (подготовка, запись, сабмит, показ кодеру).
@@ -69,6 +71,7 @@ impl VideoStepWorkLedger {
             );
         }
         self.completed.push(VideoStepWork {
+            frame: facts.frame,
             started_at: facts.started_at,
             cpu: facts.cpu,
             gpu,
@@ -94,8 +97,16 @@ mod tests {
 
     const PERIOD: Duration = Duration::from_nanos(16_666_667);
 
+    fn frame_of(start_nanos: i64) -> VideoStepFrame {
+        VideoStepFrame {
+            sequence: u64::try_from(start_nanos).expect("неотрицательный номер"),
+            sensor_timestamp_ns: start_nanos * 3,
+        }
+    }
+
     fn facts(start_nanos: i64, cpu_ms: u64) -> SubmittedStepFacts {
         SubmittedStepFacts {
+            frame: frame_of(start_nanos),
             started_at: MonotonicNanos::from_nanos(start_nanos),
             cpu: Duration::from_millis(cpu_ms),
             camera_frame_period: PERIOD,
@@ -112,6 +123,7 @@ mod tests {
         assert_eq!(
             works,
             vec![VideoStepWork {
+                frame: frame_of(1_000),
                 started_at: MonotonicNanos::from_nanos(1_000),
                 cpu: Duration::from_millis(2),
                 gpu: Duration::from_millis(12),
@@ -151,6 +163,11 @@ mod tests {
         assert_eq!(starts, vec![5_000, 2_000]);
         assert_eq!(works[0].gpu, Duration::from_millis(10));
         assert_eq!(works[1].cpu, Duration::from_millis(2));
+        assert_eq!(
+            [works[0].frame, works[1].frame],
+            [frame_of(5_000), frame_of(2_000)],
+            "ключ кадра остался у своей работы, а не уехал к соседу по порядку сбора"
+        );
     }
 
     #[test]

@@ -5,6 +5,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use super::packet_journaling::{packet_journaling_level, platform_backend};
 use audio_engine::PcmSampleFormat;
 use frame_journal::record::{EventRecord, StaticLabel};
 use shell_contract::audio_capture::AudioCaptureService;
@@ -128,14 +129,10 @@ impl ShellVideoEncoderPort {
         *self.journal.lock().unwrap_or_else(PoisonError::into_inner) = journal;
     }
 
-    /// Писать ли пакеты файла в журнал в записи, которая открывается СЕЙЧАС. Флаг фиксируется при открытии
-    /// журнала записи и до её конца не меняется (E14). Rust-муксер берёт его сам; для системного MP4 (Kotlin)
-    /// порт передаёт его в сессию записи при открытии.
-    pub fn journal_packets_enabled(&self) -> bool {
-        self.journal
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .packets_enabled()
+    /// Что писать в журнал о пакетах в записи, которая открывается СЕЙЧАС (E25). Платформа получает решение готовым.
+    fn packet_journaling_level(&self, file_muxer: FileMuxer) -> PacketJournaling {
+        let journal = self.journal.lock().unwrap_or_else(PoisonError::into_inner);
+        packet_journaling_level(&journal, file_muxer.journal_backend())
     }
 
     /// Подключает сервис проверки SAF-папок и внешнего USB OTG.
@@ -422,12 +419,9 @@ impl VideoEncoderPort for ShellVideoEncoderPort {
             codec,
             color,
             audio: audio_spec,
-            // Флаг фиксируется на всю запись (E14): Kotlin-сессия системного MP4 получает его при открытии.
-            packet_journal: if self.journal_packets_enabled() {
-                PacketJournaling::On
-            } else {
-                PacketJournaling::Off
-            },
+            // Уровень фиксируется на всю запись (E14, E25): Kotlin-сессия получает его при открытии.
+            packet_journal: self.packet_journaling_level(file_muxer),
+            packet_journal_backend: platform_backend(file_muxer.journal_backend()),
         };
         let session = self.service.open(&spec).map_err(|err| match err {
             VideoRecorderFailure::UsbDisconnected { .. } => VideoEncoderPortError::UsbDisconnected,

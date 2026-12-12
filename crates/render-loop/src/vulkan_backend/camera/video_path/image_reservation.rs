@@ -80,7 +80,6 @@ impl ImageReservations {
     }
 
     /// Сколько резервов не забрано.
-    #[cfg(test)]
     pub(in crate::vulkan_backend::camera) fn held_count(&self) -> usize {
         self.held.len()
     }

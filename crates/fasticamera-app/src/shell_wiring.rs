@@ -157,6 +157,13 @@ pub fn ensure_installed(
     flight_recorder.attach_thermal_policy(Arc::clone(&thermal_policy));
     let handles = android_shell::android::install(config.shell(), package_name)?;
     let services = handles.services;
+    // Журнал питания: батарею читает та же оболочка (липкое намерение, без заявки на опрос тока); режим подсказки
+    // системе — из того же конфига рендера, что получит рендер (решение FR24, заголовок `performance_hint`).
+    flight_recorder.attach_battery_source(
+        Arc::clone(&services) as Arc<dyn shell_contract::power::BatteryStateSource>,
+        std::time::Duration::from_millis(config.shell().thermal_poll_interval_ms),
+    );
+    flight_recorder.attach_performance_hint(config.render().video_path_ab.performance_hint);
     let validation = config.validation_mode();
     // Два потока RAW-кадров на процесс: основной для задних/одиночных камер и вторичный для фронталки в Dual-Cam (09).
     // Основной поток создаётся с базой пула потока `PHOTO`: шаги в полёте под QuickTake лежат в пуле с первого кадра
@@ -303,7 +310,7 @@ pub fn ensure_installed(
     let router = router
         .with_text_input(text_input)
         .with_saf_picker(saf_picker)
-        .with_journal_sink(journal_sink);
+        .with_journal_sink(flight_recorder.thermal_journal());
     thread::Builder::new()
         .name("fasticamera-router".to_owned())
         .spawn(move || {

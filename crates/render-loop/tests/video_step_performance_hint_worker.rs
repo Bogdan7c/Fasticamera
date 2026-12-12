@@ -15,12 +15,13 @@
 mod support;
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use render_loop::backend::{
     AttachError, BackendDiagnostics, BackendError, DisplayBackend, FrameTiming, PastPresentation, PresentOutcome,
+    VideoStepFrame, VideoStepHintDelivery, VideoStepHintReport, VideoStepHintReporting, VideoStepTargetUpdate,
     VideoStepWork,
 };
 use render_loop::config::{RenderLoopConfig, VideoPathAbConfig, VideoPerformanceHint, VideoStepTargetFraction};
@@ -46,13 +47,27 @@ const FRACTION: f64 = 0.63;
 struct VideoStepSource {
     armed: AtomicBool,
     pending_works: Mutex<VecDeque<VideoStepWork>>,
+    /// Номер кадра следующей работы (у каждой работы свой ключ кадра).
+    next_sequence: AtomicU64,
+    /// Отчёты, которые поток рендера передал бэкенду: что он реально отправил системе.
+    hint_reports: Mutex<Vec<VideoStepHintReport>>,
+    /// Нужны ли «бэкенду» (журналу) отчёты о подсказке.
+    reports_wanted: AtomicBool,
+    /// Сколько раз бэкенд спросили, нужны ли отчёты, и сколько раз ему их передали.
+    wanted_asked: AtomicU64,
+    hint_handovers: AtomicU64,
 }
 
 impl VideoStepSource {
     fn push_steps(&self, count: u64, period: Duration, gpu: Duration) {
         let mut pending = self.pending_works.lock().expect("работы");
         for index in 0..count {
+            let sequence = self.next_sequence.fetch_add(1, Ordering::SeqCst) + 1_000;
             pending.push_back(VideoStepWork {
+                frame: VideoStepFrame {
+                    sequence,
+                    sensor_timestamp_ns: 9_000_000 + i64::try_from(sequence).expect("номер") * 1_000,
+                },
                 started_at: MonotonicNanos::from_nanos(1_000_000_000 + i64::try_from(index).expect("индекс") * 1_000),
                 cpu: Duration::from_millis(2),
                 gpu,
@@ -63,6 +78,10 @@ impl VideoStepSource {
 
     fn undrained(&self) -> usize {
         self.pending_works.lock().expect("работы").len()
+    }
+
+    fn reports_seen(&self) -> Vec<VideoStepHintReport> {
+        self.hint_reports.lock().expect("отчёты").clone()
     }
 }
 
@@ -107,6 +126,24 @@ impl DisplayBackend for SteppingBackend {
 
     fn drain_video_step_works(&mut self) -> Vec<VideoStepWork> {
         self.source.pending_works.lock().expect("работы").drain(..).collect()
+    }
+
+    fn wants_video_step_hint_reports(&self) -> VideoStepHintReporting {
+        self.source.wanted_asked.fetch_add(1, Ordering::SeqCst);
+        if self.source.reports_wanted.load(Ordering::SeqCst) {
+            VideoStepHintReporting::Wanted
+        } else {
+            VideoStepHintReporting::NotWanted
+        }
+    }
+
+    fn note_video_step_hints(&mut self, reports: &[VideoStepHintReport]) {
+        self.source.hint_handovers.fetch_add(1, Ordering::SeqCst);
+        self.source
+            .hint_reports
+            .lock()
+            .expect("отчёты")
+            .extend_from_slice(reports);
     }
 }
 
@@ -281,5 +318,144 @@ fn an_unsupported_device_gives_a_distinct_status_and_one_attempt_per_arming_not_
     assert_eq!((hint.session_create_failures, hint.reports_sent), (1, 0));
     assert_eq!(fake.journal().create_attempts, 1, "20 шагов — одна попытка");
     assert!(fake.journal().reports.is_empty());
+    rig.stop();
+}
+
+#[test]
+fn every_report_the_thread_sent_reaches_the_backend_with_the_key_of_its_own_step() {
+    let fake = FakePerformanceHints::new(FAKE_TID);
+    let rig = start(enabled(), &fake);
+    rig.source.armed.store(true, Ordering::SeqCst);
+    rig.source.reports_wanted.store(true, Ordering::SeqCst);
+    rig.source.push_steps(8, PERIOD_60, Duration::from_millis(12));
+    assert!(
+        wait_until(DEADLINE, || rig.source.reports_seen().len() >= 8),
+        "отчёты дошли до бэкенда: {:?}",
+        rig.source.reports_seen().len()
+    );
+    // Камера перешла на 30 к/с: цель в живой сессии меняется на ПЕРВОМ шаге нового периода.
+    rig.source.push_steps(3, PERIOD_30, Duration::from_millis(20));
+    assert!(wait_until(DEADLINE, || rig.source.reports_seen().len() >= 11));
+
+    let seen = rig.source.reports_seen();
+    let status = rig.wait_status("статус не опубликован", |status| {
+        status.video_path_timing.performance_hint.reports_sent >= 11
+    });
+    let hint = status.video_path_timing.performance_hint;
+    assert_eq!(
+        u64::try_from(seen.len()).expect("число"),
+        hint.reports_sent + hint.report_failures,
+        "бэкенду отдано ровно столько отчётов, сколько отправлено системе"
+    );
+    let sequences: Vec<u64> = seen.iter().map(|report| report.frame.sequence).collect();
+    assert_eq!(
+        sequences,
+        (1_000..1_011).collect::<Vec<u64>>(),
+        "ключ шага едет с его отчётом, по порядку шагов"
+    );
+    assert!(seen.iter().all(|report| report.delivery == VideoStepHintDelivery::Sent));
+    assert_eq!(
+        (seen[0].actual, seen[0].cpu, seen[0].gpu, seen[0].target),
+        (
+            Duration::from_millis(14),
+            Duration::from_millis(2),
+            Duration::from_millis(12),
+            PERIOD_60.mul_f64(FRACTION)
+        )
+    );
+    let updates: Vec<usize> = seen
+        .iter()
+        .enumerate()
+        .filter(|(_, report)| report.target_update == VideoStepTargetUpdate::Sent)
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(updates, vec![8], "цель ушла один раз — на первом шаге с 30 к/с");
+    assert_eq!(seen[8].target, PERIOD_30.mul_f64(FRACTION));
+    assert_eq!(
+        fake.journal().reports.len(),
+        seen.len(),
+        "платформа получила столько же, сколько отражено"
+    );
+    rig.stop();
+}
+
+#[test]
+fn a_platform_that_refuses_reports_still_gives_the_backend_one_failed_fact_per_attempt() {
+    let fake = FakePerformanceHints::new(FAKE_TID);
+    fake.set_behavior(FakeHintBehavior {
+        report_error: Some(PerformanceHintError::Failed {
+            operation: "reportActualWorkDuration2",
+            code: -32,
+        }),
+        ..FakeHintBehavior::default()
+    });
+    let rig = start(enabled(), &fake);
+    rig.source.armed.store(true, Ordering::SeqCst);
+    rig.source.reports_wanted.store(true, Ordering::SeqCst);
+    rig.source.push_steps(5, PERIOD_60, Duration::from_millis(12));
+    assert!(wait_until(DEADLINE, || rig.source.reports_seen().len() >= 5));
+    let seen = rig.source.reports_seen();
+    assert!(
+        seen.iter()
+            .all(|report| report.delivery == VideoStepHintDelivery::Failed),
+        "{seen:?}"
+    );
+    let status = rig.wait_status("статус не опубликован", |status| {
+        status.video_path_timing.performance_hint.report_failures >= 5
+    });
+    assert_eq!(status.video_path_timing.performance_hint.reports_sent, 0);
+    rig.stop();
+}
+
+#[test]
+fn with_the_switch_off_or_the_path_not_armed_the_backend_is_never_told_about_a_hint() {
+    let fake = FakePerformanceHints::new(FAKE_TID);
+    let off = start(VideoPerformanceHint::Off, &fake);
+    off.source.armed.store(true, Ordering::SeqCst);
+    off.source.push_steps(6, PERIOD_60, Duration::from_millis(12));
+    assert!(wait_until(DEADLINE, || off.source.undrained() == 0), "работы вычерпаны");
+    off.wait_status("статус не опубликован", |status| {
+        status.video_path_timing.performance_hint.mode == VideoPerformanceHint::Off
+    });
+    assert!(
+        off.source.reports_seen().is_empty(),
+        "подсказка выключена — отчётов бэкенду нет"
+    );
+    off.stop();
+
+    let idle_fake = FakePerformanceHints::new(FAKE_TID);
+    let idle = start(enabled(), &idle_fake);
+    idle.source.push_steps(6, PERIOD_60, Duration::from_millis(12));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        idle.source.reports_seen().is_empty(),
+        "видеопуть не взведён — отчётов нет"
+    );
+    assert!(idle_fake.journal().reports.is_empty());
+    idle.stop();
+}
+
+#[test]
+fn with_the_hint_on_but_no_reports_wanted_the_platform_gets_every_step_and_the_backend_is_never_handed_a_report() {
+    let fake = FakePerformanceHints::new(FAKE_TID);
+    let rig = start(enabled(), &fake);
+    rig.source.armed.store(true, Ordering::SeqCst);
+    // `reports_wanted` не взведён: слой журнала выключен.
+    rig.source.push_steps(10, PERIOD_60, Duration::from_millis(12));
+    let status = rig.wait_status("отчёты не дошли до платформы", |status| {
+        status.video_path_timing.performance_hint.reports_sent >= 10
+    });
+    assert_eq!(
+        status.video_path_timing.performance_hint.reports_sent, 10,
+        "платформа получила всё, как раньше"
+    );
+    assert_eq!(fake.journal().reports.len(), 10);
+    assert!(rig.source.wanted_asked.load(Ordering::SeqCst) >= 1, "бэкенд спрашивали");
+    assert_eq!(
+        rig.source.hint_handovers.load(Ordering::SeqCst),
+        0,
+        "отчёты не нужны — бэкенд не вызывался"
+    );
+    assert!(rig.source.reports_seen().is_empty());
     rig.stop();
 }

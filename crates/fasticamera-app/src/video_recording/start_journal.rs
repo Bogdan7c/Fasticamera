@@ -30,11 +30,12 @@ impl ProductVideoRecorder {
             .target_override
             .clone()
             .unwrap_or_else(|| ShellVideoEncoderPort::default_target_for(&params.destination, profile.container));
-        // Уровень нагрева снимается ДО открытия: он описывает момент нажатия «Запись», а не конец открытия файла.
-        let thermal_at_start = self.journal.thermal_at_start();
+        // Нагрев, питание и режим подсказки снимаются ДО открытия: они описывают момент нажатия «Запись», а не конец
+        // открытия файла. Питание берётся у выборки батареи (кэш или короткое чтение на её потоке), не здесь.
+        let environment = self.journal.start_environment();
         let outcome = self
             .journal
-            .begin(|identity| recording_start_of(identity, profile, &params, &target, thermal_at_start));
+            .begin(|identity| recording_start_of(identity, profile, &params, &target, environment));
         if matches!(outcome, BeginOutcome::Started { .. }) {
             // Порт откроет файл под тем же именем, которое записано в заголовке.
             params.target_override = Some(target);
