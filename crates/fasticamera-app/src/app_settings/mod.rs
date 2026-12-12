@@ -34,3 +34,6 @@ mod startup_tests;
 
 #[cfg(test)]
 mod runtime_video_tests;
+
+#[cfg(test)]
+mod runtime_flight_recorder_tests;

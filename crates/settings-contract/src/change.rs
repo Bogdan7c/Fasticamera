@@ -10,6 +10,7 @@ use video_contract::{
 
 use crate::advanced::{LensShadingSetting, MediaFolder, MeteringOwner};
 use crate::aids::{Aid, Haptics};
+use crate::debug::FlightRecorderSwitch;
 use crate::denoise::{
     AutoDenoisePresetSetting, DenoiseLayerToggle, DenoiseModeSetting, DenoisePolicySetting, DenoiseStrengthSetting,
     ImageAlignmentSetting,
@@ -175,6 +176,8 @@ pub enum SettingItem {
     VideoTorch,
     /// Звук старта/стопа видеозаписи.
     VideoRecordSound,
+    /// Журнал «чёрного ящика» (Flight Recorder).
+    FlightRecorder,
 }
 
 impl SettingItem {
@@ -245,7 +248,9 @@ impl SettingItem {
             | Self::VideoLockCamera
             | Self::VideoAutoLowLightFps
             | Self::VideoTorch
-            | Self::VideoRecordSound => ApplyMoment::Immediately,
+            | Self::VideoRecordSound
+            // Снимок меняется сразу; смену во время записи владелец журнала сам откладывает до следующей записи.
+            | Self::FlightRecorder => ApplyMoment::Immediately,
         }
     }
 }
@@ -397,6 +402,8 @@ pub enum SettingChange {
     VideoTorch(TorchVideoMode),
     /// Звуки старта/стопа видеозаписи.
     VideoRecordSound(VideoRecordSoundSetting),
+    /// Журнал «чёрного ящика» (Flight Recorder).
+    FlightRecorder(FlightRecorderSwitch),
 }
 
 impl SettingChange {
@@ -472,6 +479,7 @@ impl SettingChange {
             Self::VideoAutoLowLightFps(_) => SettingItem::VideoAutoLowLightFps,
             Self::VideoTorch(_) => SettingItem::VideoTorch,
             Self::VideoRecordSound(_) => SettingItem::VideoRecordSound,
+            Self::FlightRecorder(_) => SettingItem::FlightRecorder,
         }
     }
 }

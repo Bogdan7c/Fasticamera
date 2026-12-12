@@ -1,0 +1,137 @@
+//! События (`k = "event"`): сбои и странности, которые их владелец пишет сам, в момент сбоя (FR4).
+//!
+//! Все события — слой «основа»: они пишутся при любом наборе слоёв.
+
+use serde::Serialize;
+
+use super::label::StaticLabel;
+
+/// Причина потери кадра (`frame_lost.reason`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameLostReason {
+    CameraLost,
+    QueueOverflow,
+    EncoderBusy,
+    EncoderError,
+    RenderNotLive,
+    NonMonotonic,
+}
+
+/// Уровень нагрева по шкале Android (`thermal_changed`); имена совпадают со шкалой `ThermalStatus` проекта.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThermalLevel {
+    None,
+    Light,
+    Moderate,
+    Severe,
+    Critical,
+    Emergency,
+    Shutdown,
+}
+
+/// События, которые отдают системы-владельцы сбоев. Вложенный тег — поле `event`.
+///
+/// События самого журнала (`journal_records_lost`, `panic`) отдаёт только журнал: см. [`super::JournalOwnEvent`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum EventRecord {
+    /// Кадр потерян. Ключи `seq`/`sensor_ns`/`pts_ns` пишутся только те, что реально известны владельцу.
+    FrameLost {
+        reason: FrameLostReason,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        seq: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sensor_ns: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pts_ns: Option<i64>,
+        /// Сколько кадров потеряно этим событием, если больше одного или кадры не имеют своих ключей:
+        /// камера сообщает о потере пачкой (разрыв номеров кадров), а не по кадру.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        lost_frames: Option<u32>,
+        /// Номер кадра Camera2 (`frame_number`), на котором владелец заметил потерю, если он известен.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        frame_number: Option<i64>,
+    },
+    StopTailTimeout,
+    VideoChainLeaked,
+    StepRingLeaked,
+    TeardownBlockingFallback,
+    EncoderLost,
+    StepSubmitFailed,
+    VideoClockFailed,
+    IspRecordFailed,
+    ImportCacheReimport,
+    StabilizationDegraded,
+    StreamDegraded {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<StaticLabel>,
+    },
+    ArmFailed {
+        reason: StaticLabel,
+    },
+    AttachTimeout,
+    /// Старт записи не удался после того, как журнал уже открыт (носитель, кодер, прогрев превью и т. п.).
+    /// `reason` — метка причины из словаря владельца старта записи (`snake_case`).
+    StartFailed {
+        reason: StaticLabel,
+    },
+    ThermalChanged {
+        from: ThermalLevel,
+        to: ThermalLevel,
+    },
+    AutoStop {
+        reason: StaticLabel,
+    },
+    MuxerFailure {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<StaticLabel>,
+    },
+}
+
+impl EventRecord {
+    /// Имя события, как оно записано в поле `event` (ключ карты `footer.events`).
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::FrameLost { .. } => "frame_lost",
+            Self::StopTailTimeout => "stop_tail_timeout",
+            Self::VideoChainLeaked => "video_chain_leaked",
+            Self::StepRingLeaked => "step_ring_leaked",
+            Self::TeardownBlockingFallback => "teardown_blocking_fallback",
+            Self::EncoderLost => "encoder_lost",
+            Self::StepSubmitFailed => "step_submit_failed",
+            Self::VideoClockFailed => "video_clock_failed",
+            Self::IspRecordFailed => "isp_record_failed",
+            Self::ImportCacheReimport => "import_cache_reimport",
+            Self::StabilizationDegraded => "stabilization_degraded",
+            Self::StreamDegraded { .. } => "stream_degraded",
+            Self::ArmFailed { .. } => "arm_failed",
+            Self::AttachTimeout => "attach_timeout",
+            Self::StartFailed { .. } => "start_failed",
+            Self::ThermalChanged { .. } => "thermal_changed",
+            Self::AutoStop { .. } => "auto_stop",
+            Self::MuxerFailure { .. } => "muxer_failure",
+        }
+    }
+}
+
+/// События, которые пишет только сам журнал. Строки допустимы: это редкие записи, не горячий путь.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum JournalOwnEvent {
+    /// Столько записей журнала потеряно (очередь полна, предыстория вытеснена, запись на диск не удалась).
+    JournalRecordsLost { count: u64 },
+    /// Паника в потоке приложения.
+    Panic { thread: String, message: String },
+}
+
+impl JournalOwnEvent {
+    /// Имя события в поле `event`.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::JournalRecordsLost { .. } => "journal_records_lost",
+            Self::Panic { .. } => "panic",
+        }
+    }
+}

@@ -1,0 +1,33 @@
+//! Управляющие команды потоку записи. Идут отдельным каналом, не через очередь записей.
+
+use std::path::PathBuf;
+use std::sync::mpsc::SyncSender;
+
+use crate::layer::LayerSet;
+use crate::outcome::{JournalFailure, RecordingSummary};
+use crate::recording::RecordingJournalStart;
+
+/// Команда потоку записи. Перед выполнением любой команды поток вычерпывает очередь записей: всё, что
+/// отдано до команды, попадает в журнал.
+pub(crate) enum Command {
+    /// Открыть файл, записать заголовок и предысторию, подтвердить ответом.
+    Begin(Box<BeginRequest>),
+    /// Дочерпать очередь, записать итог, закрыть файл, подтвердить ответом.
+    End(EndRequest),
+    /// Остановить поток. Открытый файл сбрасывается на диск, но итог не пишется (оборванный журнал).
+    Shutdown,
+}
+
+pub(crate) struct BeginRequest {
+    pub start: RecordingJournalStart,
+    pub layers: LayerSet,
+    /// Момент вызова `begin_recording`, нс BOOTTIME: граница предыстории.
+    pub started_ns: u64,
+    pub started_unix_ms: Option<u64>,
+    pub reply: SyncSender<Result<PathBuf, JournalFailure>>,
+}
+
+pub(crate) struct EndRequest {
+    pub ended_ns: u64,
+    pub reply: SyncSender<Result<RecordingSummary, JournalFailure>>,
+}

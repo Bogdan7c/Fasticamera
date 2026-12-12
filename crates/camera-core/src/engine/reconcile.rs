@@ -332,6 +332,8 @@ impl CameraEngine {
         // по-прежнему получит запрошенную частоту.
         self.frame_rate_limits
             .remember_ceiling(stream.camera.clone(), fallback.frame_rate);
+        // Журнал получает факт отката там же, где он рождается.
+        self.journal.stream_degraded(&failure);
         self.events.push(CameraEvent::StreamDegraded {
             requested,
             fallback,

@@ -20,7 +20,7 @@
 use gpu_vulkan::source_window::{HorizontalMirror, SourceWindow};
 use isp_vulkan::viewfinder::ViewfinderImage;
 
-use super::video_chain::pictures::{FullPictureAge, LivePictures};
+use super::video_chain::pictures::{FullPictureAge, LivePictures, PictureFrame};
 use super::{CameraPipelines, FrameTarget, LOG_TARGET, ScreenContent};
 use crate::viewfinder::EffectivePlacement;
 use crate::vulkan_backend::camera::continuity::PictureMeta;
@@ -119,6 +119,16 @@ impl CameraPipelines {
     /// Что лежит в картинках единой видеоцепочки (`None` — цепочки нет).
     pub(in crate::vulkan_backend::camera) fn video_live_pictures(&self) -> Option<LivePictures> {
         self.video_chain.live_pictures()
+    }
+
+    /// Шаг видео только что записан и написал кадр `frame`: картинка «для показа» цепочки содержит именно его.
+    pub(in crate::vulkan_backend::camera) fn stamp_video_display_frame(&mut self, frame: PictureFrame) {
+        self.video_chain.stamp_display_frame(frame);
+    }
+
+    /// Какой кадр камеры лежит в картинке «для показа» единой видеоцепочки (`None` — цепочки нет или кадр не назван).
+    pub(in crate::vulkan_backend::camera) fn video_display_frame(&self) -> Option<PictureFrame> {
+        self.video_chain.live_pictures().and_then(|pictures| pictures.frame)
     }
 
     /// Размер превью прямых шагов активной цепочки (`None` — цепочки или прямых шагов нет).

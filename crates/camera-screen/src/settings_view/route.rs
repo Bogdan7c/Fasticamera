@@ -19,6 +19,8 @@ pub enum SettingsPage {
     Denoise,
     /// «Advanced»: качество JPEG, виньетирование, экспонометрия, папка.
     Advanced,
+    /// «Debug»: журнал «чёрного ящика» и очистка журналов (последняя строка главной страницы, FR16).
+    Debug,
     /// Подстраница вариантов одного пункта (список с галочкой и пояснением).
     Choice(SettingItem),
 }
@@ -76,7 +78,8 @@ impl SettingsPage {
             | SettingsPage::VideoAudioQuality
             | SettingsPage::VideoStorageDestination
             | SettingsPage::Denoise
-            | SettingsPage::Advanced => true,
+            | SettingsPage::Advanced
+            | SettingsPage::Debug => true,
             SettingsPage::Choice(item) => Self::CHOICE_ITEMS.contains(&item),
         }
     }

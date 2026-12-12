@@ -188,6 +188,7 @@ pub(super) fn on_change_requested(ctx: &mut Ctx<'_>, change: SettingChange) -> A
         return ActionOutcome::NoChange(NoChangeReason::ValueUnchanged);
     }
     forget_notices_outdated_by(ctx, &change);
+    super::settings_debug::cancel_confirmation_on_other_row(ctx);
     ctx.emit(Effect::Settings(change));
     ActionOutcome::Applied
 }

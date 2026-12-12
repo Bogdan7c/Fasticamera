@@ -448,6 +448,14 @@ impl VideoChainController {
         self.active.as_ref().map(|active| active.pictures.live())
     }
 
+    /// Шаг, только что записанный в цепочку, написал кадр `frame`: картинка «для показа» содержит именно его (метка
+    /// для журнала «чёрного ящика»; цепочки нет — ничего не меняется).
+    pub(in crate::vulkan_backend::camera) fn stamp_display_frame(&mut self, frame: pictures::PictureFrame) {
+        if let Some(active) = self.active.as_mut() {
+            active.pictures.stamp_frame(frame);
+        }
+    }
+
     /// Размер превью, выбранный при взводе (`None` — цепочки нет или прямых шагов в ней нет).
     pub(in crate::vulkan_backend::camera) fn applied_preview_scale(&self) -> Option<VideoPreviewScale> {
         let active = self.active.as_ref()?;

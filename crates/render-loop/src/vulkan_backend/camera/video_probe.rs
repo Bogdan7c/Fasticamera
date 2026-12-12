@@ -182,9 +182,22 @@ pub(super) struct VideoProbeStats {
     display_roll: Option<AppliedDisplayRoll>,
     display_roll_skipped_dual_cam: u64,
     display_roll_rejected: u64,
+    /// Приёмник журнала «чёрного ящика»: сбои этой сводки (утечки, срыв сабмита, потеря кодера, сбой часов) уходят в
+    /// него в тот же момент, когда считаются. Выключен, пока владелец не подключил настоящий.
+    journal: frame_journal::JournalSink,
 }
 
 impl VideoProbeStats {
+    /// Подключает приёмник журнала (см. поле `journal`).
+    pub(super) fn set_journal(&mut self, sink: frame_journal::JournalSink) {
+        self.journal = sink;
+    }
+
+    /// Событие сбоя без полей в журнал: общий путь счётчиков ниже.
+    fn journal_event(&self, event: frame_journal::record::EventRecord) {
+        super::journal::loss::emit_event(&self.journal, event);
+    }
+
     /// Видеопуть взведён: режим цепочки и выход по спецификации (кодера ещё нет).
     pub(super) fn note_armed(&mut self, color_mode: VideoProbeColorMode, chain_spec: Option<VideoChainSpec>) {
         self.phase = VideoPathPhase::Armed;
@@ -252,12 +265,14 @@ impl VideoProbeStats {
 
     /// Снятие взвода довели с ожиданием: поток рендера на это время заблокирован (единственный такой путь).
     pub(super) fn note_teardown_blocking_fallback(&mut self) {
+        self.journal_event(frame_journal::record::EventRecord::TeardownBlockingFallback);
         self.teardown_blocking_fallbacks += 1;
     }
 
     /// Кодер потерян не по команде стопа: файл оборван. Потеря видна в диагностике и ответе на следующую команду
     /// кодеру (см. [`Self::unacknowledged_encoder_loss`]), а не сливается с обычным отсоединением.
     pub(super) fn note_encoder_lost(&mut self, loss: EncoderLoss) {
+        self.journal_event(frame_journal::record::EventRecord::EncoderLost);
         self.encoders_lost += 1;
         self.last_encoder_loss = Some(loss);
         self.unacknowledged_encoder_loss = Some(loss);
@@ -280,12 +295,18 @@ impl VideoProbeStats {
         if recording {
             for _ in 0..discarded {
                 self.note_drop(VideoProbeDropReason::RenderNotLive, None, None);
+                // Журнал: ключей кадра у сброшенного look-ahead здесь нет (их знает стабилизатор): потеря без них.
+                super::journal::loss::emit_frame_lost(
+                    &self.journal,
+                    super::journal::loss::FrameLoss::new(frame_journal::record::FrameLostReason::RenderNotLive),
+                );
             }
         }
     }
 
     /// Сабмит шага видео не принят очередью (кадр возвращён камере, слот кольца остался рабочим).
     pub(super) fn note_step_submit_failure(&mut self) {
+        self.journal_event(frame_journal::record::EventRecord::StepSubmitFailed);
         self.step_submit_failures += 1;
     }
 
@@ -296,16 +317,19 @@ impl VideoProbeStats {
 
     /// Кольцо шагов оставлено в учтённой утечке (GPU не освободился: уничтожить fence и пул под ним нельзя).
     pub(super) fn note_step_ring_leaked(&mut self) {
+        self.journal_event(frame_journal::record::EventRecord::StepRingLeaked);
         self.step_rings_leaked += 1;
     }
 
     /// Видеоцепочка выведена из работы и оставлена в учтённой утечке (GPU не освободился: уничтожить её под ним нельзя).
     pub(super) fn note_video_chain_leaked(&mut self) {
+        self.journal_event(frame_journal::record::EventRecord::VideoChainLeaked);
         self.video_chains_leaked += 1;
     }
 
     /// Часы рендера не прочитались (шаги тика отложены либо срок хвоста стопа запущен лениво).
     pub(super) fn note_clock_failure(&mut self) {
+        self.journal_event(frame_journal::record::EventRecord::VideoClockFailed);
         self.video_clock_failures += 1;
     }
 

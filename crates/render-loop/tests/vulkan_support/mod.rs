@@ -12,6 +12,8 @@
 )]
 #![allow(dead_code, reason = "каждый тестовый файл использует свою часть помощников")]
 
+pub mod gpu_burner;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};

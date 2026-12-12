@@ -19,7 +19,7 @@ pub use coordinator::{
 };
 pub use mov_muxer::{
     MovAudioCodec, MovAudioTrackConfig, MovMuxerConfig, MovMuxerError, MovVideoTrackConfig, QuickTimeMovMuxer,
-    build_aac_lc_audio_specific_config,
+    WrittenVideoSample, build_aac_lc_audio_specific_config,
 };
 pub use ports::{
     ActiveVideoEncoder, AudioGuardMode, ClockPort, ContainerCheckpoint, ContainerSinkError, ContainerTrackId,

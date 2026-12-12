@@ -25,7 +25,11 @@ use video_output::{
     VideoEncoderPortError, VideoSampleClock, build_aac_lc_audio_specific_config, classify_io_error,
 };
 
+use frame_journal::record::{MuxerTrack, StaticLabel};
+
 use super::audio_pipeline::{AudioPipelineHandle, AudioPipelineSummary, MovAudioChunk};
+use super::mov_audio_align::{AudioTrackState, write_aligned_aac, write_aligned_lpcm};
+use crate::flight_recorder::{MuxPacketJournal, WrittenPacket, forced_step_us};
 
 const FDK_AAC_PRIMING_SAMPLES: u32 = 1600;
 
@@ -54,6 +58,8 @@ pub struct MovSessionParams {
     pub sample_rate_hz: u32,
     pub channel_count: u8,
     pub audio_kind: RustMuxAudioKind,
+    /// Журнал пакетов файла («чёрный ящик»): по записи `muxer_packet` на каждый пакет. Пустышка — журнала нет.
+    pub packet_journal: MuxPacketJournal,
 }
 
 #[derive(Debug)]
@@ -280,13 +286,21 @@ impl ActiveVideoEncoder for MovActiveEncoder {
     }
 }
 
-enum MuxLoopFailure {
+pub(super) enum MuxLoopFailure {
     UsbDisconnected(String),
     Other(String),
 }
 
 impl MuxLoopFailure {
-    fn from_mux_error(err: &MovMuxerError, failure_code: u8) -> Self {
+    /// Метка причины отказа муксера для журнала «чёрный ящик» (`muxer_failure.reason`).
+    fn journal_label(&self) -> StaticLabel {
+        StaticLabel::new(match self {
+            Self::UsbDisconnected(_) => "usb_disconnected",
+            Self::Other(_) => "muxer_error",
+        })
+    }
+
+    pub(super) fn from_mux_error(err: &MovMuxerError, failure_code: u8) -> Self {
         if failure_code == 1 {
             return Self::UsbDisconnected(err.to_string());
         }
@@ -325,7 +339,9 @@ fn run_mux_worker<W: Write + Seek + Send>(
     let mut origin_boottime_us: Option<i64> = None;
     // Метки видеосэмплов файла: строгий рост со счётчиком вынужденных сдвигов (раньше сдвиг был молчаливым).
     let mut video_clock = VideoSampleClock::new();
-    let mut last_audio_rel_pts_us: Option<i64> = None;
+    // Звуковая дорожка файла: последняя метка (строгий рост) и журнал пакетов звука.
+    let mut audio_track = AudioTrackState::new(params.packet_journal.clone());
+    let video_journal = params.packet_journal.clone();
     let mut pending_lpcm: VecDeque<MovAudioChunk> = VecDeque::with_capacity(64);
     let mut pending_aac: VecDeque<PendingAacPacket> = VecDeque::with_capacity(64);
     let mut eos_sent = false;
@@ -381,7 +397,7 @@ fn run_mux_worker<W: Write + Seek + Send>(
                                 origin,
                                 params.sample_rate_hz,
                                 bytes_per_lpcm_frame,
-                                &mut last_audio_rel_pts_us,
+                                &mut audio_track,
                                 writer_failure_code.load(Ordering::Acquire),
                             ) {
                                 mux_failure = Some(err);
@@ -423,7 +439,7 @@ fn run_mux_worker<W: Write + Seek + Send>(
                                 pkt.sample_count,
                                 &pkt.payload,
                                 origin,
-                                &mut last_audio_rel_pts_us,
+                                &mut audio_track,
                                 writer_failure_code.load(Ordering::Acquire),
                             ) {
                                 mux_failure = Some(err);
@@ -475,7 +491,7 @@ fn run_mux_worker<W: Write + Seek + Send>(
                                     pkt.pts_us,
                                     params.sample_rate_hz,
                                     bytes_per_lpcm_frame,
-                                    &mut last_audio_rel_pts_us,
+                                    &mut audio_track,
                                     writer_failure_code.load(Ordering::Acquire),
                                 ) {
                                     mux_failure = Some(err);
@@ -491,7 +507,7 @@ fn run_mux_worker<W: Write + Seek + Send>(
                                     apkt.sample_count,
                                     &apkt.payload,
                                     pkt.pts_us,
-                                    &mut last_audio_rel_pts_us,
+                                    &mut audio_track,
                                     writer_failure_code.load(Ordering::Acquire),
                                 ) {
                                     mux_failure = Some(err);
@@ -510,13 +526,27 @@ fn run_mux_worker<W: Write + Seek + Send>(
                         Some(origin),
                         "ноль файла видео = ноль выравнивания звука"
                     );
-                    if let Err(err) = muxer.write_video_frame(rel_pts_us, pkt.is_keyframe, &pkt.payload) {
-                        mux_failure = Some(MuxLoopFailure::from_mux_error(
-                            &err,
-                            writer_failure_code.load(Ordering::Acquire),
-                        ));
-                        break;
-                    }
+                    let written_sample = match muxer.write_video_frame(rel_pts_us, pkt.is_keyframe, &pkt.payload) {
+                        Ok(sample) => sample,
+                        Err(err) => {
+                            mux_failure = Some(MuxLoopFailure::from_mux_error(
+                                &err,
+                                writer_failure_code.load(Ordering::Acquire),
+                            ));
+                            break;
+                        }
+                    };
+                    video_journal.written(WrittenPacket {
+                        track: MuxerTrack::Video,
+                        raw_pts_us: pkt.pts_us,
+                        file_pts_us: rel_pts_us,
+                        // Естественная метка — без требования строгого роста; сдвиг делает `VideoSampleClock`.
+                        forced_step_us: forced_step_us((pkt.pts_us - origin).max(0), rel_pts_us),
+                        // Размер сэмпла в ФАЙЛЕ, а не пакета кодера: муксер переводит стартовые коды Annex-B
+                        // в длины, и при кодах по 3 байта сэмпл длиннее пакета (по нему сверяет `reconcile`).
+                        size_bytes: usize::try_from(written_sample.size_bytes).unwrap_or(usize::MAX),
+                        key_frame: pkt.is_keyframe,
+                    });
                 }
                 Ok(VideoPacketPoll::Empty) => {}
                 Ok(VideoPacketPoll::EndOfStream) => {
@@ -536,6 +566,9 @@ fn run_mux_worker<W: Write + Seek + Send>(
     }
 
     if abort_requested.load(Ordering::Acquire) || mux_failure.is_some() {
+        if let Some(failure) = &mux_failure {
+            video_journal.muxer_failure(failure.journal_label());
+        }
         let port_err = match mux_failure {
             Some(MuxLoopFailure::UsbDisconnected(reason)) => {
                 *health.lock().unwrap_or_else(PoisonError::into_inner) = EncoderHealth::UsbDisconnected;
@@ -567,9 +600,10 @@ fn run_mux_worker<W: Write + Seek + Send>(
                 origin,
                 params.sample_rate_hz,
                 bytes_per_lpcm_frame,
-                &mut last_audio_rel_pts_us,
+                &mut audio_track,
                 writer_failure_code.load(Ordering::Acquire),
             ) {
+                video_journal.muxer_failure(err.journal_label());
                 *health.lock().unwrap_or_else(PoisonError::into_inner) = match &err {
                     MuxLoopFailure::UsbDisconnected(_) => EncoderHealth::UsbDisconnected,
                     MuxLoopFailure::Other(msg) => EncoderHealth::Failed { detail: msg.clone() },
@@ -601,6 +635,7 @@ fn run_mux_worker<W: Write + Seek + Send>(
         Ok(size) => size,
         Err(err) => {
             let loop_err = MuxLoopFailure::from_mux_error(&err, writer_failure_code.load(Ordering::Acquire));
+            video_journal.muxer_failure(loop_err.journal_label());
             muxer.abort();
             drop(muxer);
             session.abort();
@@ -660,99 +695,4 @@ fn map_mux_start_error(err: &MovMuxerError) -> VideoEncoderPortError {
     VideoEncoderPortError::StartFailed {
         reason: err.to_string(),
     }
-}
-
-fn write_aligned_aac<W: Write + Seek + Send>(
-    muxer: &mut QuickTimeMovMuxer<SeekableFdWriter<W>>,
-    pts_us: i64,
-    sample_count: u32,
-    payload: &[u8],
-    origin_boottime_us: i64,
-    last_audio_rel_pts_us: &mut Option<i64>,
-    writer_failure_code: u8,
-) -> Result<(), MuxLoopFailure> {
-    if payload.is_empty() || sample_count == 0 {
-        return Ok(());
-    }
-    let mut rel_pts_us = pts_us - origin_boottime_us;
-    if rel_pts_us < 0 {
-        return Ok(());
-    }
-    if let Some(prev) = *last_audio_rel_pts_us
-        && rel_pts_us <= prev
-    {
-        rel_pts_us = prev + 1;
-    }
-    muxer
-        .write_audio_aac_packet(rel_pts_us, sample_count, payload)
-        .map_err(|err| MuxLoopFailure::from_mux_error(&err, writer_failure_code))?;
-    *last_audio_rel_pts_us = Some(rel_pts_us);
-    Ok(())
-}
-
-/// Выравнивает LPCM-чанк на `origin_boottime_us` (обрезает сэмплы до первого кадра видео с точностью до 1 семпла).
-fn write_aligned_lpcm<W: Write + Seek + Send>(
-    muxer: &mut QuickTimeMovMuxer<SeekableFdWriter<W>>,
-    chunk: &MovAudioChunk,
-    origin_boottime_us: i64,
-    sample_rate_hz: u32,
-    bytes_per_frame: usize,
-    last_audio_rel_pts_us: &mut Option<i64>,
-    writer_failure_code: u8,
-) -> Result<(), MuxLoopFailure> {
-    if chunk.frames == 0 || chunk.pcm_bytes.is_empty() || bytes_per_frame == 0 {
-        return Ok(());
-    }
-    let rel_start_us = chunk.pts_us - origin_boottime_us;
-    let chunk_dur_us = (i64::from(chunk.frames) * 1_000_000) / i64::from(sample_rate_hz.max(1));
-    if rel_start_us + chunk_dur_us <= 0 {
-        return Ok(());
-    }
-
-    // Если самый первый аудиочанк начался позже первого видеокадра (`rel_start_us > 0`),
-    // добавляем в начало LPCM-дорожки тишину от `pts_us = 0` до `rel_start_us`.
-    if last_audio_rel_pts_us.is_none() && rel_start_us > 0 {
-        let pad_frames = ((rel_start_us.min(2_000_000) * i64::from(sample_rate_hz)) / 1_000_000) as usize;
-        if pad_frames > 0 {
-            const PAD_BLOCK_FRAMES: usize = 4096;
-            let zero_block = vec![0_u8; PAD_BLOCK_FRAMES * bytes_per_frame];
-            let mut remaining = pad_frames;
-            let mut next_pts_us = 0_i64;
-            while remaining > 0 {
-                let step = remaining.min(PAD_BLOCK_FRAMES);
-                let byte_len = step * bytes_per_frame;
-                muxer
-                    .write_audio_pcm_chunk(next_pts_us, &zero_block[..byte_len])
-                    .map_err(|err| MuxLoopFailure::from_mux_error(&err, writer_failure_code))?;
-                *last_audio_rel_pts_us = Some(next_pts_us);
-                let adv_us = ((step as i64) * 1_000_000) / i64::from(sample_rate_hz.max(1));
-                next_pts_us = next_pts_us.saturating_add(adv_us.max(1));
-                remaining -= step;
-            }
-        }
-    }
-
-    let (mut pts_us, slice) = if rel_start_us < 0 {
-        let skip_frames_u64 = (((-rel_start_us) * i64::from(sample_rate_hz)) / 1_000_000) as usize;
-        let skip_frames = skip_frames_u64.min(chunk.frames as usize);
-        let skip_bytes = skip_frames * bytes_per_frame;
-        if skip_bytes >= chunk.pcm_bytes.len() {
-            return Ok(());
-        }
-        let adjusted_pts = (rel_start_us + ((skip_frames as i64 * 1_000_000) / i64::from(sample_rate_hz))).max(0);
-        (adjusted_pts, &chunk.pcm_bytes[skip_bytes..])
-    } else {
-        (rel_start_us, chunk.pcm_bytes.as_slice())
-    };
-
-    if let Some(prev) = *last_audio_rel_pts_us
-        && pts_us <= prev
-    {
-        pts_us = prev + 1;
-    }
-    muxer
-        .write_audio_pcm_chunk(pts_us, slice)
-        .map_err(|err| MuxLoopFailure::from_mux_error(&err, writer_failure_code))?;
-    *last_audio_rel_pts_us = Some(pts_us);
-    Ok(())
 }

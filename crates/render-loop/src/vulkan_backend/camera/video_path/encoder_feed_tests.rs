@@ -653,11 +653,11 @@ fn stop_without_clock_starts_the_tail_timer_at_the_first_readable_clock_instead_
 #[test]
 fn abandoned_stop_tail_is_counted_once_and_closes_the_feed() {
     let mut feed = EncoderFeed::new(VideoFps::Fps60, RecordBoundary::from_nanos(BASE));
-    feed.abandon_stop_tail();
+    assert!(!feed.abandon_stop_tail(), "без стопа бросать нечего");
     assert!(!feed.is_finished(), "без стопа бросать нечего");
     feed.request_stop_without_clock(RecordBoundary::from_nanos(BASE + 10 * PERIOD_60));
-    feed.abandon_stop_tail();
-    feed.abandon_stop_tail();
+    assert!(feed.abandon_stop_tail(), "срок засчитан именно этим вызовом");
+    assert!(!feed.abandon_stop_tail(), "повторный вызов ничего не засчитывает");
     assert!(feed.is_finished());
     assert_eq!(feed.counters().stop_tail_timeouts, 1);
 }

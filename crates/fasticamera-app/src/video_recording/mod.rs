@@ -20,16 +20,21 @@ pub mod audio_pipeline;
 pub mod dual_cam;
 mod encoder_loss_watch;
 pub mod encoder_port;
+mod journal_labels;
 pub mod lifecycle;
 pub mod live_orientation;
+mod mov_audio_align;
 pub mod mov_session;
+pub mod muxer_choice;
 pub mod pool_demand;
 pub mod render_confirm;
 pub mod service;
 pub mod service_start;
 pub mod stabilization;
 pub mod start_failure;
+mod start_journal;
 pub mod still_worker;
+pub mod system_mp4_packets;
 
 pub use arming::{
     ArmOutcome, ArmedFormatCheck, ArmingTiming, DisarmOutcome, RENDER_TEARDOWN_MARGIN, VideoArmFailure, VideoArming,

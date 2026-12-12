@@ -56,6 +56,15 @@ import org.json.JSONObject
  * отвергает неизвестный режим при initialize. Правило возврата белого и скорость слежения — теперь пункты настроек
  * (решение 347), а не параметры запуска: `white_resume_rule` и `white_follow_ms` убраны.
  *
+ * `flightRecorderDirectory` — каталог журналов «чёрного ящика» (`getExternalFilesDir(null)/flight-recorder`, то есть
+ * `Android/data/<пакет>/files/flight-recorder`: папку забирают по USB и из release). Передаётся ВСЕМ сборкам, поле
+ * `flight_recorder.directory`. Внешнего каталога нет — поля нет, Rust сообщает «журнал недоступен» и камера работает.
+ *
+ * `flightRecorder` — переопределение тумблера журнала на один запуск (intent-параметр `flight_recorder`, поле
+ * `flight_recorder.launch_override`: `on` или `off`). Сильнее настройки, в `settings.json` не пишется. Kotlin значение
+ * не разбирает, а передаёт как есть; неизвестное значение Rust отвергает при initialize. Нет параметра — решает
+ * тумблер в настройках.
+ *
  * `reduceMotion` — «Меньше движения» из системы (решение 346): `true`, когда Android выключил анимации
  * (`Settings.Global.ANIMATOR_DURATION_SCALE` = 0). Тогда в JSON уходит `camera_screen.motion = "reduced"`; иначе поле не
  * передаётся, и Rust берёт обычное движение. Своего пункта в настройках у этого нет.
@@ -148,6 +157,8 @@ data class NativeConfig(
     val exposureController: String? = null,
     val whiteMemory: String? = null,
     val settingsMemory: String? = null,
+    val flightRecorderDirectory: String? = null,
+    val flightRecorder: String? = null,
     val reduceMotion: Boolean = false,
     val toneContrast: String? = null,
     val toneDisplayMiddleGray: String? = null,
@@ -300,6 +311,13 @@ data class NativeConfig(
         }
         // Хранилище настроек: `none` → «только память»; остальное — как есть (проверяет Rust).
         settingsMemory?.let { mode -> json.put("app_config", JSONObject().put("mode", appConfigMode(mode))) }
+        // Журнал «чёрный ящик»: каталог всем сборкам, переопределение тумблера — только если дан параметр запуска.
+        val flightRecorderSection = JSONObject()
+        flightRecorderDirectory?.let { directory -> flightRecorderSection.put("directory", directory) }
+        flightRecorder?.let { mode -> flightRecorderSection.put("launch_override", mode.trim()) }
+        if (flightRecorderSection.length() > 0) {
+            json.put("flight_recorder", flightRecorderSection)
+        }
         return json.toString()
     }
 
@@ -393,6 +411,12 @@ data class NativeConfig(
         /** Intent-параметр с режимом хранилища настроек: `file` или `none` (`none` → только память; smoke-прогоны шлют `none`). */
         const val EXTRA_SETTINGS_MEMORY = "settings_memory"
 
+        /** Intent-параметр с переопределением тумблера журнала «чёрный ящик» на один запуск: `on` или `off` (проверяет Rust). */
+        const val EXTRA_FLIGHT_RECORDER = "flight_recorder"
+
+        /** Подкаталог внешней папки приложения для журналов «чёрного ящика». */
+        private const val FLIGHT_RECORDER_DIRECTORY_NAME = "flight-recorder"
+
         /** Intent-параметр с контрастом тона видоискателя (строка с числом, проверяет Rust). */
         const val EXTRA_TONE_CONTRAST = "tone_contrast"
 
@@ -471,6 +495,10 @@ data class NativeConfig(
             whiteMemory = intent.getStringExtra(EXTRA_WHITE_MEMORY),
             // Нет параметра — null, секция в JSON не попадает, Rust берёт умолчание (файл настроек).
             settingsMemory = intent.getStringExtra(EXTRA_SETTINGS_MEMORY),
+            // Каталог журналов есть у всех сборок; нет внешней папки — null, поле в JSON не попадает.
+            flightRecorderDirectory = externalFilesDirectory?.let { File(it, FLIGHT_RECORDER_DIRECTORY_NAME).absolutePath },
+            // Нет параметра — null, поле в JSON не попадает, решает тумблер настроек.
+            flightRecorder = intent.getStringExtra(EXTRA_FLIGHT_RECORDER),
             reduceMotion = systemReducesMotion(contentResolver),
             // Нет параметра — null, секция тона в JSON не попадает, Rust берёт умолчание.
             toneContrast = intent.getStringExtra(EXTRA_TONE_CONTRAST),

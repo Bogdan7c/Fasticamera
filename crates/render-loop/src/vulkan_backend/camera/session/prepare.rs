@@ -475,7 +475,10 @@ impl CameraSession {
         lease: &RawFrameLease,
         serial: SubmissionSerial,
     ) -> Result<(MosaicSource, WaitSemaphore), NewFrameError> {
-        let source = self.importer.import_frame(lease, serial).map_err(NewFrameError::from)?;
+        let reimports_before = self.journal_reimports_before_import();
+        let imported = self.importer.import_frame(lease, serial);
+        self.journal_note_reimports_since(reimports_before);
+        let source = imported.map_err(NewFrameError::from)?;
         let fence = lease
             .acquire_fence()
             .map_err(|error| NewFrameError(format!("acquire-fence кадра: {error}")))?;

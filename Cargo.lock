@@ -152,6 +152,7 @@ name = "camera-core"
 version = "0.1.0"
 dependencies = [
  "camera-contract",
+ "frame-journal",
  "serde",
  "serde_json",
  "thiserror",
@@ -290,6 +291,7 @@ dependencies = [
  "camera-screen",
  "denoise-model",
  "denoise-vulkan",
+ "frame-journal",
  "gpu-vulkan",
  "isp-model",
  "isp-vulkan",
@@ -338,6 +340,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "835ae9d781464a79026cde387f9cbc650c9a4909d7cf7e658b127e3c35d2f35d"
 dependencies = [
  "bytemuck",
+]
+
+[[package]]
+name = "frame-journal"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tracing",
 ]
 
 [[package]]
@@ -692,6 +705,7 @@ name = "raw-frame-stream"
 version = "0.1.0"
 dependencies = [
  "camera-contract",
+ "frame-journal",
  "serde",
  "serde_json",
  "shell-contract",
@@ -777,6 +791,7 @@ dependencies = [
  "camera-motion",
  "denoise-model",
  "denoise-vulkan",
+ "frame-journal",
  "gpu-vulkan",
  "isp-model",
  "isp-vulkan",

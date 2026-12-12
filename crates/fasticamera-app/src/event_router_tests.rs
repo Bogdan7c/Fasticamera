@@ -71,6 +71,8 @@ mod saturation;
 mod settings_on_pause;
 #[path = "event_router_text_input_tests.rs"]
 mod text_input;
+#[path = "event_router_thermal_journal_tests.rs"]
+mod thermal_journal;
 #[path = "event_router_three_a_tests.rs"]
 mod three_a;
 #[path = "event_router_ui_overlay_tests.rs"]

@@ -25,6 +25,7 @@ use crate::inbox::{CameraInbox, InboxItem, LensIntentWaker};
 use crate::lens_wiring::LensWiring;
 use crate::status::AppPresence;
 use crate::three_a_wiring::ThreeAWiring;
+use frame_journal::JournalSink;
 
 const LOG_TARGET: &str = "fasticamera::camera::runtime";
 
@@ -80,7 +81,7 @@ impl CameraRuntime {
         factory: BackendFactory,
         wiring: ThreeAWiring,
     ) -> Result<(CameraRuntime, CameraHandle), RuntimeSpawnError> {
-        Self::spawn_inner(config, presence, factory, wiring, None)
+        Self::spawn_inner(config, presence, factory, wiring, None, JournalSink::disabled())
     }
 
     /// То же, что [`CameraRuntime::spawn_with_wiring`], плюс ящик намерений объектива от экрана
@@ -93,7 +94,21 @@ impl CameraRuntime {
         wiring: ThreeAWiring,
         lens: LensWiring,
     ) -> Result<(CameraRuntime, CameraHandle), RuntimeSpawnError> {
-        Self::spawn_inner(config, presence, factory, wiring, Some(lens))
+        Self::spawn_inner(config, presence, factory, wiring, Some(lens), JournalSink::disabled())
+    }
+
+    /// То же, что [`CameraRuntime::spawn_with_lens_wiring`], плюс приёмник журнала («чёрный ящик»): движок на
+    /// потоке камеры сам отдаёт в него смену объектива и откат частоты потока ([`CameraEngine::with_journal`]).
+    /// Выключенный приёмник (`JournalSink::disabled()`) даёт ровно то же поведение, что `spawn_with_lens_wiring`.
+    pub fn spawn_with_journal(
+        config: CameraEngineConfig,
+        presence: AppPresence,
+        factory: BackendFactory,
+        wiring: ThreeAWiring,
+        lens: LensWiring,
+        journal: JournalSink,
+    ) -> Result<(CameraRuntime, CameraHandle), RuntimeSpawnError> {
+        Self::spawn_inner(config, presence, factory, wiring, Some(lens), journal)
     }
 
     fn spawn_inner(
@@ -102,6 +117,7 @@ impl CameraRuntime {
         factory: BackendFactory,
         wiring: ThreeAWiring,
         lens: Option<LensWiring>,
+        journal: JournalSink,
     ) -> Result<(CameraRuntime, CameraHandle), RuntimeSpawnError> {
         config.validate()?;
         let drop_shutdown_timeout = Duration::from_millis(config.runtime.drop_shutdown_timeout_ms);
@@ -126,6 +142,7 @@ impl CameraRuntime {
             factory,
             wiring,
             lens,
+            journal,
             inbox: Arc::clone(&inbox),
             output: Arc::clone(&output),
             finished_signal,
@@ -200,6 +217,7 @@ struct Worker {
     factory: BackendFactory,
     wiring: ThreeAWiring,
     lens: Option<LensWiring>,
+    journal: JournalSink,
     inbox: Arc<CameraInbox>,
     output: Arc<EngineOutput>,
     finished_signal: Sender<()>,
@@ -213,6 +231,7 @@ impl Worker {
             factory,
             wiring,
             lens,
+            journal,
             inbox,
             output,
             finished_signal,
@@ -220,7 +239,7 @@ impl Worker {
         // Порядок удаления: сначала ящик помечается остановленным, потом сигнал «вышел».
         let _finished = finished_signal;
         let _stopped = StoppedOnDrop(Arc::clone(&inbox));
-        let engine = build_engine(config, presence, factory, wiring, lens, &inbox);
+        let engine = build_engine(config, presence, factory, wiring, lens, journal, &inbox);
         let mut state = LoopState {
             engine,
             inbox: &inbox,
@@ -239,13 +258,14 @@ fn build_engine(
     factory: BackendFactory,
     wiring: ThreeAWiring,
     lens: Option<LensWiring>,
+    journal: JournalSink,
     inbox: &Arc<CameraInbox>,
 ) -> CameraEngine {
     let listener: Arc<dyn BackendEventListener> = Arc::clone(inbox) as Arc<dyn BackendEventListener>;
     let sink = BackendEventSink::new(listener);
     match catch_unwind(AssertUnwindSafe(|| factory(sink))) {
         Ok(Ok(backend)) => {
-            let engine = CameraEngine::with_wiring(config, presence, backend, wiring);
+            let engine = CameraEngine::with_wiring(config, presence, backend, wiring).with_journal(journal);
             match lens {
                 Some(lens) => engine.with_lens_wiring(lens),
                 None => engine,
@@ -368,3 +388,7 @@ impl LoopState<'_> {
 #[cfg(test)]
 #[path = "runtime_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "runtime_journal_tests.rs"]
+mod journal_tests;

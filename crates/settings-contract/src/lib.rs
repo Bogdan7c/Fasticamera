@@ -10,6 +10,7 @@
 mod advanced;
 mod aids;
 mod change;
+mod debug;
 mod denoise;
 mod exposure;
 mod look;
@@ -28,6 +29,7 @@ mod white;
 pub use advanced::{AdvancedSettings, LensShadingSetting, MediaFolder, MeteringOwner, ShadingStrength};
 pub use aids::{Aid, FeedbackSettings, FramingAids, Haptics};
 pub use change::{ApplyMoment, RejectionReason, SettingChange, SettingItem, SettingRejected};
+pub use debug::{DebugSettings, FlightRecorderSwitch};
 pub use denoise::{
     AutoDenoisePresetSetting, DenoiseLayerToggle, DenoiseModeSetting, DenoisePolicySetting, DenoiseSettings,
     DenoiseStrengthSetting, ImageAlignmentSetting,

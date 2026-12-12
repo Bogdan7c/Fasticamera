@@ -33,6 +33,18 @@ pub enum MovMuxerError {
     InvalidAacPacket { sample_count: u32, bytes: usize },
 }
 
+/// Видеосэмпл, который муксер на самом деле положил в `mdat`.
+///
+/// Размер в файле может отличаться от размера пакета кодера: Annex-B со стартовыми кодами по 3 байта
+/// переводится в длины по 4 байта (+1 байт на каждый NAL), а с кодами по 4 байта размер не меняется.
+/// Журнал «чёрного ящика» пишет размер ИЗ ФАЙЛА: по нему инструмент на ПК сверяет пакеты файла
+/// с журналом один к одному.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WrittenVideoSample {
+    /// Размер сэмпла в файле, байт (то же число, что в таблице `stsz`).
+    pub size_bytes: u32,
+}
+
 /// Параметры видеодорожки контейнера.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MovVideoTrackConfig {
@@ -192,7 +204,15 @@ impl<W: Write + Seek + Send> QuickTimeMovMuxer<W> {
     }
 
     /// Записывает видеокадр (конвертирует Annex-B в 4-байтовый length-prefixed формат) в `mdat`.
-    pub fn write_video_frame(&mut self, pts_us: i64, is_keyframe: bool, payload: &[u8]) -> Result<(), MovMuxerError> {
+    ///
+    /// Возвращает то, что легло в файл: размер сэмпла после перевода может отличаться от `payload.len()`
+    /// (см. [`WrittenVideoSample`]).
+    pub fn write_video_frame(
+        &mut self,
+        pts_us: i64,
+        is_keyframe: bool,
+        payload: &[u8],
+    ) -> Result<WrittenVideoSample, MovMuxerError> {
         if self.finalized || self.aborted {
             return Err(ContainerSinkError::AlreadyFinalized.into());
         }
@@ -223,7 +243,7 @@ impl<W: Write + Seek + Send> QuickTimeMovMuxer<W> {
         if is_keyframe || sample_index_1based == 1 {
             self.video_keyframes_1based.push(sample_index_1based);
         }
-        Ok(())
+        Ok(WrittenVideoSample { size_bytes: size })
     }
 
     /// Записывает чанк несжатого LPCM (`I16Le` или `I24PackedLe`) в `mdat`.
@@ -431,6 +451,8 @@ impl<W: Write + Seek + Send> VideoContainerSink for QuickTimeMovMuxer<W> {
         }
         if Some(packet.track) == self.video_track_id {
             self.write_video_frame(packet.pts_us, packet.is_keyframe, &packet.payload)
+                // Контракт `VideoContainerSink` размер сэмпла не возвращает: он нужен только журналу сессии записи.
+                .map(|_written_sample| ())
                 .map_err(|err| match err {
                     MovMuxerError::Sink(s) => s,
                     other => ContainerSinkError::IoFailed {
@@ -489,3 +511,7 @@ impl<W: Write + Seek + Send> VideoContainerSink for QuickTimeMovMuxer<W> {
         self.aborted = true;
     }
 }
+
+#[cfg(test)]
+#[path = "written_sample_tests.rs"]
+mod written_sample_tests;

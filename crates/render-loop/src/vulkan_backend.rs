@@ -20,6 +20,7 @@ mod camera;
 mod census;
 mod config;
 mod dual_cam;
+mod journal_entry;
 mod mapping;
 mod present_history;
 mod present_time;

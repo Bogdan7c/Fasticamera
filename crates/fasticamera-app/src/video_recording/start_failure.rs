@@ -43,6 +43,23 @@ pub enum VideoStartFailure {
 }
 
 impl VideoStartFailure {
+    /// Метка причины для журнала «чёрный ящик» (`start_failed.reason`): `snake_case`, значения стабильны, их читает
+    /// инструмент на ПК. Без подробностей (`reason`/`detail` — строки): метка — `&'static str`, запись не аллоцирует.
+    pub fn journal_label(&self) -> &'static str {
+        match self {
+            Self::UsbStorageMissing { .. } => "usb_storage_missing",
+            Self::FolderUnavailable { .. } => "folder_unavailable",
+            Self::StorageFull => "storage_full",
+            Self::StorageCheckFailed { .. } => "storage_check_failed",
+            Self::NotIdle => "not_idle",
+            Self::EncoderFailed { .. } => "encoder_failed",
+            Self::PreviewChainRejected { .. } => "preview_chain_rejected",
+            Self::PreviewNotArmed => "preview_not_armed",
+            Self::PreviewSpecMismatch { .. } => "preview_spec_mismatch",
+            Self::PreviewArmFailed { .. } => "preview_arm_failed",
+        }
+    }
+
     /// Отказ на этапе проверки носителя ([`video_output::VideoRecordingCoordinator::preflight_start`]).
     pub(crate) fn from_preflight(error: CoordinatorError) -> Self {
         match error {

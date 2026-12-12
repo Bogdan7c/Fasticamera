@@ -1,0 +1,166 @@
+"""Чтение журнала чёрного ящика (JSON Lines, схема v1) с честной обработкой обрывов.
+
+Правила чтения (решения E7/E8 и бриф сессии 01):
+  * обрезанная последняя строка (убитое приложение) — читаем всё до обрыва, предупреждаем «журнал оборван»;
+  * нет записи ``footer`` — предупреждаем «журнал оборван (нет итога)»;
+  * ``schema`` не 1 — отказ (``JournalSchemaError``), а не попытка угадать формат;
+  * неизвестный вид ``k`` или имя события не роняет разбор: запись сохраняется и считается в сводке;
+  * записи с ``t`` раньше ``header.started_ns`` — предыстория (до нажатия «Запись»), помечаются.
+"""
+
+from __future__ import annotations
+
+import json
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from flight_recorder_config import SUPPORTED_SCHEMA
+
+# Виды записей схемы v1. Всё остальное — «неизвестный вид» (вперёд-совместимость): хранится и считается.
+KNOWN_KINDS = frozenset(
+    {
+        "header",
+        "camera_frame",
+        "video_step",
+        "video_step_gpu",
+        "encoder_submit",
+        "muxer_packet",
+        "screen_tick",
+        "screen_presented",
+        "event",
+        "action",
+        "footer",
+    }
+)
+
+
+class JournalUnreadable(Exception):
+    """Файла нет, он пуст или в нём нет читаемого заголовка (код выхода 2)."""
+
+
+class JournalSchemaError(Exception):
+    """``schema`` журнала не поддерживается (код выхода 3)."""
+
+
+def int_field(record: dict, name: str) -> int | None:
+    """Целое поле записи или ``None``. ``bool`` (это тоже ``int`` в Python) и дробные значения не принимаются."""
+    value = record.get(name)
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def str_field(record: dict, name: str) -> str | None:
+    value = record.get(name)
+    return value if isinstance(value, str) else None
+
+
+@dataclass
+class Journal:
+    """Прочитанный журнал: заголовок, итог (если есть), записи в порядке файла и всё, что пошло не так."""
+
+    path: Path
+    header: dict
+    footer: dict | None
+    records: list[dict]
+    warnings: list[str] = field(default_factory=list)
+    tail_truncated: bool = False
+    bad_line_numbers: list[int] = field(default_factory=list)
+
+    @property
+    def started_ns(self) -> int | None:
+        return int_field(self.header, "started_ns")
+
+    @property
+    def is_complete(self) -> bool:
+        """Есть итог (штатное завершение) и последняя строка не обрезана."""
+        return self.footer is not None and not self.tail_truncated
+
+    def is_prehistory(self, record: dict) -> bool:
+        """Запись сделана ДО старта записи видео (предыстория из памяти, E6)."""
+        started = self.started_ns
+        time_ns = int_field(record, "t")
+        return started is not None and time_ns is not None and time_ns < started
+
+    def kind_counts(self) -> Counter[str]:
+        """Число записей по видам (заголовок и итог не входят: они не «записи потока»)."""
+        return Counter(str(record.get("k", "?")) for record in self.records)
+
+    def unknown_kinds(self) -> Counter[str]:
+        return Counter({kind: count for kind, count in self.kind_counts().items() if kind not in KNOWN_KINDS})
+
+    def journal_seconds(self, time_ns: int) -> float | None:
+        """Время записи относительно начала записи видео (``header.started_ns``), секунды."""
+        started = self.started_ns
+        return None if started is None else (time_ns - started) / 1e9
+
+
+def _parse_line(text: str) -> dict | None:
+    """Строка → объект JSON или ``None``, если это не объект JSON."""
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def read_journal(path: Path) -> Journal:
+    """Читает журнал целиком в память (чтение — работа инструмента, агент сам файл не читает)."""
+    try:
+        raw_text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as error:
+        raise JournalUnreadable(f"журнал {path} не читается: {error}") from error
+    numbered_lines = [(number, line) for number, line in enumerate(raw_text.split("\n"), start=1) if line.strip()]
+    if not numbered_lines:
+        raise JournalUnreadable(f"журнал {path} пуст")
+
+    header_number, header_text = numbered_lines[0]
+    header = _parse_line(header_text)
+    if header is None or header.get("k") != "header":
+        raise JournalUnreadable(f"в {path} первая строка ({header_number}) не заголовок журнала")
+    schema = header.get("schema")
+    if schema != SUPPORTED_SCHEMA:
+        raise JournalSchemaError(f"схема журнала {schema!r}; инструмент понимает только схему {SUPPORTED_SCHEMA}")
+
+    journal = Journal(path=path, header=header, footer=None, records=[])
+    last_number = numbered_lines[-1][0]
+    missing_time = 0
+    for number, text in numbered_lines[1:]:
+        record = _parse_line(text)
+        if record is None:
+            if number == last_number and len(numbered_lines) > 1:
+                # Обрезанная строка бывает только в конце файла (запись оборвалась на полуслове).
+                journal.tail_truncated = True
+            else:
+                journal.bad_line_numbers.append(number)
+            continue
+        kind = record.get("k")
+        if kind == "footer":
+            journal.footer = record
+            continue
+        if kind == "header":
+            journal.bad_line_numbers.append(number)  # второй заголовок — признак склейки/порчи
+            continue
+        if int_field(record, "t") is None:
+            missing_time += 1
+            continue
+        journal.records.append(record)
+    _add_warnings(journal, missing_time)
+    return journal
+
+
+def _add_warnings(journal: Journal, missing_time: int) -> None:
+    if journal.tail_truncated:
+        journal.warnings.append("журнал оборван: последняя строка обрезана, прочитано до обрыва")
+    if journal.footer is None:
+        journal.warnings.append("журнал оборван (нет итога)")
+    if journal.bad_line_numbers:
+        shown = ", ".join(str(number) for number in journal.bad_line_numbers[:5])
+        more = "" if len(journal.bad_line_numbers) <= 5 else f" и ещё {len(journal.bad_line_numbers) - 5}"
+        journal.warnings.append(f"нечитаемых строк: {len(journal.bad_line_numbers)} (строки {shown}{more}), пропущены")
+    if missing_time:
+        journal.warnings.append(f"записей без поля t: {missing_time}, пропущены")
+    prehistory = sum(1 for record in journal.records if journal.is_prehistory(record))
+    if prehistory:
+        journal.warnings.append(f"предыстория (до начала записи): {prehistory} записей, помечены")

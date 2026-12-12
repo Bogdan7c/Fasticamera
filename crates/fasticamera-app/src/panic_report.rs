@@ -89,12 +89,35 @@ pub fn install_panic_hook() {
         std::panic::set_hook(Box::new(|info| {
             let report = PanicReport::from_hook_info(info);
             emit_unfiltered(LogPriority::Fatal, report.log_text());
+            note_panic_in_journal(crate::runtime::process_runtime(), &report);
             LAST_PANIC.with(|slot| *slot.borrow_mut() = Some(report));
         }));
     });
+}
+
+/// Сообщает о панике журналу «чёрный ящик» (событие `panic`: поток, сообщение и место).
+///
+/// Хук паник глобален по природе и ставится ДО разбора конфига, поэтому он не получает журнал аргументом, а
+/// читает его из процесса в момент паники — это единственное исключение из правила «ссылки на журнал раздаёт
+/// composition root». Чтение — атомарная загрузка `OnceLock`, внутри журнала — только `try_send` (без замков и
+/// ожиданий): паникующий поток не зависнет. Журнала нет (паника при разборе конфига) — тихо ничего: logcat уже
+/// получил запись FATAL выше.
+fn note_panic_in_journal(runtime: &crate::runtime::NativeRuntime, report: &PanicReport) {
+    let Some(journal) = runtime.flight_recorder() else {
+        return;
+    };
+    let message = match &report.location {
+        Some(location) => format!("{} (at {location})", report.message),
+        None => report.message.clone(),
+    };
+    journal.note_panic(&report.thread, &message);
 }
 
 /// Забирает отчёт о последней панике этого потока (слот очищается).
 pub fn take_last_panic_on_this_thread() -> Option<PanicReport> {
     LAST_PANIC.with(|slot| slot.borrow_mut().take())
 }
+
+#[cfg(test)]
+#[path = "panic_report_journal_tests.rs"]
+mod journal_tests;

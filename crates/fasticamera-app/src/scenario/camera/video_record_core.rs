@@ -185,6 +185,8 @@ impl ObservingScenario for VideoRecordCoreScenario {
             Arc::new(SystemBoottimeClock),
         )
         .with_camera(running.handle().clone())
+        // Журнал «чёрный ящик» (E16): запуск сценария с `-e flight_recorder on` снимает журнал без нажатий.
+        .with_recording_journal(crate::flight_recorder::scenario_recording_journal())
         .with_video_pool_plan(camera.video_pool_plan());
         if let Some(still_services) = context.services.video_still.clone() {
             recorder = recorder.with_still_services(still_services);

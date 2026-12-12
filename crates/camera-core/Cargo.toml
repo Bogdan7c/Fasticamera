@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 camera-contract.workspace = true
+# Только приёмник журнала («чёрный ящик»): движок отдаёт записи в месте рождения факта и ничего не ждёт.
+frame-journal.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

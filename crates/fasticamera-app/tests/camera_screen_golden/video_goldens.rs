@@ -13,7 +13,7 @@ use camera_screen::{
     ScreenAction, ScreenConfig, ShutterVisibility, VideoCommandId, VideoCommandKind, VideoCommandOutcome,
     VideoCommandSubmission, VideoFacts, VideoRecorderEvent, VideoRecorderUpdate,
 };
-use settings_contract::{AppSettings, PersistenceState, SettingsGeneration, SettingsSnapshot, VideoSettings};
+use settings_contract::{AppSettings, PersistenceState, SettingsGeneration, SettingsSnapshot};
 use shell_contract::orientation::DeviceOrientation;
 use ui_core::geometry::Point;
 use ui_draw::draw_list::DrawItem;
@@ -34,7 +34,7 @@ fn record_red(pixel: [f32; 3]) -> bool {
     pixel[0] > 0.65 && pixel[1] < 0.25 && pixel[2] < 0.25
 }
 
-fn render_video(rig: &mut RenderRig, driver: &ScreenDriver) -> Snapshot {
+pub(crate) fn render_video(rig: &mut RenderRig, driver: &ScreenDriver) -> Snapshot {
     let (x0, y0, x1, y1) = frame_rect_px(driver, AspectRatio::SixteenByNine);
     rig.render(
         driver.list(),
@@ -53,17 +53,6 @@ fn shutter_ns(ns: u64) -> ExposureTime {
 
 fn iso(value: u32) -> Iso {
     Iso::new(value).expect("ненулевой ISO")
-}
-
-fn settings_action(edit: impl FnOnce(&mut VideoSettings)) -> ScreenAction {
-    let mut settings = AppSettings::default();
-    edit(&mut settings.video);
-    ScreenAction::SettingsFactsChanged(Arc::new(SettingsSnapshot {
-        generation: SettingsGeneration::INITIAL.next(),
-        settings,
-        persistence: PersistenceState::Saved,
-        warnings: Vec::new(),
-    }))
 }
 
 fn video_facts(recording_state: RecordingState, status: SpaceStatus, remaining_seconds: u64) -> VideoFacts {
@@ -111,15 +100,27 @@ fn manual_supported_facts() -> CameraFacts {
     }
 }
 
-fn video_idle_driver() -> ScreenDriver {
+pub(crate) fn video_idle_driver() -> ScreenDriver {
+    video_idle_driver_with(|_| {})
+}
+
+/// То же, но поверх видео-настроек эталона правится вся `AppSettings` (например, включается журнал `Debug`):
+/// снимок один, поэтому формат `4K · 60 · LOG` не сбрасывается.
+pub(crate) fn video_idle_driver_with(edit: impl FnOnce(&mut AppSettings)) -> ScreenDriver {
     let mut driver = ScreenDriver::new();
     driver.act(ScreenAction::CameraFactsChanged(manual_supported_facts()));
-    driver.act(settings_action(|v| {
-        v.resolution = VideoResolution::Uhd4K;
-        v.fps = VideoFps::Fps60;
-        v.color = VideoColorProfile::LogAcescct;
-        v.view_assist = ViewAssistMode::Rec709Preview;
-    }));
+    let mut settings = AppSettings::default();
+    settings.video.resolution = VideoResolution::Uhd4K;
+    settings.video.fps = VideoFps::Fps60;
+    settings.video.color = VideoColorProfile::LogAcescct;
+    settings.video.view_assist = ViewAssistMode::Rec709Preview;
+    edit(&mut settings);
+    driver.act(ScreenAction::SettingsFactsChanged(Arc::new(SettingsSnapshot {
+        generation: SettingsGeneration::INITIAL.next(),
+        settings,
+        persistence: PersistenceState::Saved,
+        warnings: Vec::new(),
+    })));
     driver.act(ScreenAction::ModeSelected(CaptureMode::Video));
     driver.act(ScreenAction::VideoFactsChanged(video_facts(
         RecordingState::Idle,

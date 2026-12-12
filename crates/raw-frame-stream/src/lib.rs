@@ -49,9 +49,9 @@ pub use ring_pick::{
     FlashRingPick, RingPick, RingPickRequest, RingPickWithPredecessors, RingSubstitutionReason, RingUnavailableReason,
 };
 pub use stream::{
-    DefectReason, FrameArrivalListener, LosslessFrames, LosslessPoll, LosslessQueuePlan, OfferOutcome, OfferedFrame,
-    OverflowedFrame, RawFrameProducer, RawFrameStream, ReceiveStopped, ResultOutcome, SnapshotRingFrames, StandbyBegin,
-    StandbyPromotion, StreamDefect, StreamEpoch, StreamInterruption, StreamInterruptionCause, StreamStart,
-    ViewfinderFrames, ViewfinderPoll, ViewfinderQueueState,
+    DefectReason, FrameArrivalListener, JournalAttachment, LosslessFrames, LosslessPoll, LosslessQueuePlan,
+    OfferOutcome, OfferedFrame, OverflowedFrame, RawFrameProducer, RawFrameStream, ReceiveStopped, ResultOutcome,
+    SnapshotRingFrames, StandbyBegin, StandbyPromotion, StreamDefect, StreamEpoch, StreamInterruption,
+    StreamInterruptionCause, StreamStart, ViewfinderFrames, ViewfinderPoll, ViewfinderQueueState,
 };
 pub use viewfinder_pacing::{JitterBufferConfig, ViewfinderPacing, ViewfinderPacingSwitch};

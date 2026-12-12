@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Самопроверка чистой Kotlin-логики замера слива кодера и развязанной записи пакетов.
+# Самопроверка чистой Kotlin-логики: замер слива кодера, развязанная запись пакетов, журнал пакетов системного MP4.
 #
-# Компилирует EncoderDrainTiming.kt, DecoupledPacketWriter.kt, EncoderExperiment.kt и
-# android/app/src/test/kotlin/dev/fasticamera/EncoderDrainSelfCheck.kt встроенным компилятором Kotlin из кэша Gradle
+# Компилирует EncoderDrainTiming.kt, DecoupledPacketWriter.kt, EncoderExperiment.kt, MuxerPacketJournal.kt,
+# FilePtsMapper.kt и проверки android/app/src/test/kotlin/dev/fasticamera/{EncoderDrainSelfCheck,
+# MuxerPacketJournalSelfCheck}.kt встроенным компилятором Kotlin из кэша Gradle
 # (ничего не скачивает и не добавляет в зависимости приложения) и запускает проверки на обычной JVM.
 # Нужно: JDK, один раз собранный проект (кэш ~/.gradle заполнен), ANDROID_HOME (android.jar нужен только для
 # ссылки на MediaFormat в EncoderExperiment.kt: тела методов Android в самопроверке не вызываются).
@@ -12,7 +13,7 @@ set -euo pipefail
 
 repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 kotlin_sources="$repository_root/android/app/src/main/kotlin/dev/fasticamera"
-self_check_source="$repository_root/android/app/src/test/kotlin/dev/fasticamera/EncoderDrainSelfCheck.kt"
+self_check_directory="$repository_root/android/app/src/test/kotlin/dev/fasticamera"
 gradle_cache="${GRADLE_USER_HOME:-$HOME/.gradle}/caches/modules-2/files-2.1"
 android_home="${ANDROID_HOME:-$HOME/Android/Sdk}"
 
@@ -52,6 +53,13 @@ java -cp "$compiler_classpath" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
     "$kotlin_sources/EncoderDrainTiming.kt" \
     "$kotlin_sources/DecoupledPacketWriter.kt" \
     "$kotlin_sources/EncoderExperiment.kt" \
-    "$self_check_source"
+    "$kotlin_sources/MuxerPacketJournal.kt" \
+    "$kotlin_sources/FilePtsMapper.kt" \
+    "$self_check_directory/EncoderDrainSelfCheck.kt" \
+    "$self_check_directory/MuxerPacketJournalSelfCheck.kt"
 
-java -cp "$output_directory:$stdlib_jar:$android_jar" dev.fasticamera.EncoderDrainSelfCheckKt
+# Две независимые самопроверки: падение первой не должно скрыть вторую, итоговый код — худший из двух.
+exit_code=0
+java -cp "$output_directory:$stdlib_jar:$android_jar" dev.fasticamera.EncoderDrainSelfCheckKt || exit_code=1
+java -cp "$output_directory:$stdlib_jar:$android_jar" dev.fasticamera.MuxerPacketJournalSelfCheckKt || exit_code=1
+exit "$exit_code"

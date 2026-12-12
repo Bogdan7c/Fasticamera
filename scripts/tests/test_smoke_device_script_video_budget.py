@@ -237,6 +237,28 @@ class VideoBudgetScriptTests(unittest.TestCase):
         self.assertIn("-e encoder_max_b_frames 0", start)
         self.assertIn("-e encoder_muxer_write decoupled", start)
 
+    # ---- «чёрный ящик» (план flight-recorder) ----
+
+    def test_flight_recorder_switch_reaches_the_phone_only_when_asked(self) -> None:
+        for mode in ("on", "off"):
+            with self.subTest(mode):
+                self.adb_log.write_text("", encoding="utf-8")
+
+                self.run_script("--flight-recorder", mode, "video-budget")
+
+                self.assertIn(f"-e flight_recorder {mode}", self.start_call())
+        self.adb_log.write_text("", encoding="utf-8")
+
+        self.run_script("video-budget")
+
+        self.assertNotIn("flight_recorder", self.start_call(), "без флага журнал решают настройки")
+
+    def test_bad_flight_recorder_values_are_refused_before_the_phone(self) -> None:
+        for value in ("yes", " ", "ON"):
+            with self.subTest(value):
+                self.adb_log.write_text("", encoding="utf-8")
+                self.assert_refused_before_the_phone(self.run_script("--flight-recorder", value, "video-budget"))
+
     def test_bad_encoder_switch_values_are_refused_before_the_phone(self) -> None:
         cases = {
             "B-кадров больше предела": ("--encoder-max-b-frames", "5", "video-budget"),

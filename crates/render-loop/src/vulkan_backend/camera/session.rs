@@ -30,6 +30,7 @@ mod dual_cam_steps;
 mod encoder_attach;
 mod errors;
 mod frame_plans;
+mod journal_hooks;
 mod prepare;
 mod record;
 mod release;
@@ -679,6 +680,7 @@ impl CameraSession {
                 }
                 self.note_submitted_content(&content, recorded, change, new_lease.as_ref(), &outcome);
                 self.note_still_present(&content, recorded, composed, new_lease.as_ref(), &outcome);
+                self.journal_note_screen_present(pipelines, &content, recorded, composed, &outcome);
                 self.note_submitted_viewfinder(slot, &content, recorded);
                 pipelines.finish_denoise_submitted(slot, self.viewfinder.denoise_mut());
                 if let Some((transition, report)) = committed {

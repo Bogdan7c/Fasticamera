@@ -32,6 +32,7 @@ use camera_contract::zoom::{LensIntent, LensIntentChannel, ZoomCatalog, ZoomGest
 use super::lens_switch::{LensSwitchTracker, RetargetCause, Revert};
 use super::{CameraEngine, Halt, LOG_TARGET};
 use crate::command::{CommandOutcome, InvalidStateReason};
+use crate::event::CameraEvent;
 use crate::lens_status::{ActiveLens, LensStatus, LensSwitchFailure};
 use crate::zoom::{select_initial_lens, select_lens};
 use camera_contract::three_a::DirectiveGeneration;
@@ -271,6 +272,10 @@ impl CameraEngine {
             self.lens.last_streamed_back_role = Some(role);
         }
         if let Some(event) = self.lens.tracker.on_frame(role, now) {
+            // Единственное место рождения `LensSwitched`: журнал получает факт здесь, а не от потребителя событий.
+            if let CameraEvent::LensSwitched { from, to, .. } = &event {
+                self.journal.lens_switched(*from, *to);
+            }
             self.events.push(event);
         }
     }

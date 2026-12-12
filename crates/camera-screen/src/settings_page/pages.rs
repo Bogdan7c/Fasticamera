@@ -57,7 +57,7 @@ fn choice_row(item: SettingItem, label: &str, value: String) -> RowContent {
     drill_row(label, value, SettingsPage::Choice(item))
 }
 
-fn switch_row(label: &str, on: bool, target: ToggleTarget) -> RowContent {
+pub(super) fn switch_row(label: &str, on: bool, target: ToggleTarget) -> RowContent {
     RowContent {
         label: label.to_owned(),
         value: None,
@@ -66,7 +66,7 @@ fn switch_row(label: &str, on: bool, target: ToggleTarget) -> RowContent {
     }
 }
 
-fn group(caption: &str, rows: Vec<RowContent>, footnote: Option<String>) -> GroupContent {
+pub(super) fn group(caption: &str, rows: Vec<RowContent>, footnote: Option<String>) -> GroupContent {
     GroupContent {
         caption: Some(caption.to_owned()),
         rows,
@@ -320,6 +320,8 @@ pub(super) fn main_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
         }],
         footnote: None,
     });
+    // «Debug» — всегда последняя строка главной страницы (FR16).
+    groups.push(super::debug::entry_group(text));
     groups
 }
 

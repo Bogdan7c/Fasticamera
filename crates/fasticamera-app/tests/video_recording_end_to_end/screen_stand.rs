@@ -185,6 +185,9 @@ impl ScreenStand {
         let wiring = SettingsWiring {
             store: store.clone(),
             still_plan: StillPlanSettingsSource::default(),
+            flight_recorder: fasticamera::flight_recorder::FlightRecorderLink::unavailable(
+                "в тесте журнал не подключён",
+            ),
         };
         let initial = VideoPortContext {
             settings: store.snapshot().settings.video.clone(),

@@ -123,7 +123,7 @@ impl VideoRecorderService for AndroidVideoRecorderService {
                 .call_method(
                     &recorder,
                     jni_str!("open"),
-                    jni_sig!("(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZIIIIIILjava/lang/String;ZIIIIIIIIII)Ldev/fasticamera/ProductVideoSession;"),
+                    jni_sig!("(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZIIIIIILjava/lang/String;ZIIIIIIIZIII)Ldev/fasticamera/ProductVideoSession;"),
                     &[
                         JValue::Int(req.target_mode),
                         JValue::Object(&display_name),
@@ -147,6 +147,10 @@ impl VideoRecorderService for AndroidVideoRecorderService {
                         JValue::Int(req.audio_channels),
                         JValue::Int(req.audio_bitrate_bps),
                         JValue::Int(req.initial_mute_ms),
+                        // `packetJournal`: писать ли пакеты файла в журнал «чёрный ящик». Стоит ПЕРЕД хвостом из трёх
+                        // `Int` переключателей кодера: дескриптор JNI не отличает один `Int` от другого, и порядок хвоста
+                        // (`maxBFrames`, `muxerWriteCode`, `operatingRateFps` последним) сторожит `scripts/tests/test_jni_signatures.py`.
+                        JValue::Bool(spec.packet_journal.is_on()),
                         JValue::Int(req.max_b_frames),
                         JValue::Int(req.muxer_write_code),
                         // Последний параметр `operatingRateFps`: рабочая частота кодера, уже посчитанная в Rust.

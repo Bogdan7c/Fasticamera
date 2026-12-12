@@ -189,6 +189,10 @@ impl ProductVideoRecorder {
             // Неудачный взвод откатывается снятием: у рендера пути больше нет.
             Err(failure) => {
                 self.live_orientation.rebase(None);
+                // Единственная точка, через которую идёт любой взвод (превью и разовая запись): отказ — в журнал.
+                self.journal.event(frame_journal::record::EventRecord::ArmFailed {
+                    reason: super::journal_labels::arm_failure_label(&failure),
+                });
                 Err(failure)
             }
         }

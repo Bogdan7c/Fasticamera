@@ -22,6 +22,7 @@ mod calibration_scope_toggles_goldens;
 mod calibration_surface_goldens;
 mod calibration_wheels_goldens;
 mod calibration_white_goldens;
+mod debug_goldens;
 mod driver;
 mod golden_files;
 mod mode_capsule_goldens;

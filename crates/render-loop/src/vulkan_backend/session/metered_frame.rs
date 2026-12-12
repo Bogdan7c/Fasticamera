@@ -27,6 +27,8 @@ impl AttachedDisplay {
         let outcome = self.render_and_present_stages(timing, ui);
         self.path_timing
             .record_display_stage_since(DisplayFrameStage::FrameTotal, started);
+        // Журнал: запись `screen_tick` на каждый тик, дошедший до бэкенда (факты собрали места их рождения).
+        self.journal_screen_tick(timing.frame_index, &outcome);
         outcome
     }
 

@@ -1,0 +1,234 @@
+//! Раздел «Debug» на настоящем рендере (план `flight-recorder`, FR16–FR19): значок «Debug» над кадром камеры и
+//! страница `Debug` в настройках.
+//!
+//! Что доказывается по пикселям, а не по списку рисования:
+//! * включение журнала меняет кадр только внутри небольшой пилюли в верхней служебной зоне — под полосой системы,
+//!   по центру, выше верхнего ряда значков и панели VIDEO (ничего другого не задето и не перекрыто);
+//! * страница `Debug` показывает жёлтый переключатель при включённом журнале, а подтверждение очистки меняет только
+//!   строку «Clear Journals» (переключатель выше не тронут).
+//!
+//! Эталоны снимаются с зонами жестов телефона владельца (156 / 132 px), как у раздела калибровки: без них стенд
+//! врёт про верх экрана.
+
+use camera_screen::{ScreenAction, ScreenConfig, SettingsPage};
+use settings_contract::FlightRecorderSwitch;
+use shell_contract::edge_insets::RawEdgeInsetsPx;
+use shell_contract::safe_area::SafeAreaInsets;
+
+use crate::driver::{HEIGHT_PX, PX_PER_PT, SETTLE_MS, ScreenDriver, WIDTH_PX};
+use crate::golden_files::check_golden;
+use crate::render_rig::Snapshot;
+use crate::settings_page_goldens::{driver_with_page, margin_strip_is_black, snapshot_of, yellow_switch_centers_px};
+use crate::video_goldens::{render_video, video_idle_driver_with};
+use crate::{Window, focus_yellow, render, with_rig};
+
+/// Зоны жестов телефона владельца (px): верх — вырез и строка состояния.
+const OWNER_INSETS: RawEdgeInsetsPx = RawEdgeInsetsPx {
+    left: 0,
+    top: 156,
+    right: 0,
+    bottom: 132,
+};
+/// Канал, на который два кадра должны отличаться, чтобы пиксель считался изменённым (шум округления рендера ниже).
+const CHANGED_PIXEL_THRESHOLD: f32 = 2.0 / 255.0;
+/// Сколько жёлтых пикселей считается «пилюля видна»: пилюля ≈ 60 × 22 pt, текст темнее, заливки всё равно тысячи.
+const MIN_BADGE_YELLOW_PIXELS: usize = 1_000;
+/// Наибольшая ширина «небольшой пилюли», px (≈ 110 pt).
+const MAX_BADGE_WIDTH_PX: u32 = 270;
+/// Допуск центрирования по горизонтали, px.
+const CENTER_TOLERANCE_PX: f32 = 6.0;
+
+fn with_owner_insets(driver: &mut ScreenDriver) {
+    driver.act(ScreenAction::SafeAreaChanged(
+        SafeAreaInsets::try_from_insets(OWNER_INSETS).expect("зона"),
+    ));
+    driver.run(SETTLE_MS);
+}
+
+fn recorder_snapshot(switch: FlightRecorderSwitch) -> ScreenAction {
+    snapshot_of(|settings| settings.debug.flight_recorder = switch)
+}
+
+/// Охватывающий прямоугольник пикселей, которыми два кадра различаются; `None` — кадры одинаковы.
+fn changed_bounds(a: &Snapshot, b: &Snapshot) -> Option<Window> {
+    let mut bounds: Option<Window> = None;
+    for y in 0..HEIGHT_PX {
+        for x in 0..WIDTH_PX {
+            let (left, right) = (a.at(x, y), b.at(x, y));
+            if (0..3).any(|channel| (left[channel] - right[channel]).abs() > CHANGED_PIXEL_THRESHOLD) {
+                bounds = Some(match bounds {
+                    None => (x, y, x + 1, y + 1),
+                    Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1)),
+                });
+            }
+        }
+    }
+    bounds
+}
+
+/// Значок «Debug» — маленькая пилюля по центру под полосой системы; возвращает её рамку по разнице кадров.
+fn assert_badge_only_change(off: &Snapshot, on: &Snapshot, context: &str) -> Window {
+    let (x0, y0, x1, y1) =
+        changed_bounds(off, on).unwrap_or_else(|| panic!("{context}: включённый журнал не меняет кадр"));
+    let safe_top_px = OWNER_INSETS.top.unsigned_abs();
+    assert!(
+        y0 >= safe_top_px,
+        "{context}: значок залез в полосу системы: верх {y0} px при зоне {safe_top_px} px"
+    );
+    assert!(
+        x1 - x0 <= MAX_BADGE_WIDTH_PX,
+        "{context}: значок должен быть небольшим, а он {} px шириной",
+        x1 - x0
+    );
+    let center_x = (x0 + x1) as f32 * 0.5;
+    assert!(
+        (center_x - WIDTH_PX as f32 * 0.5).abs() <= CENTER_TOLERANCE_PX,
+        "{context}: значок по центру экрана, а его центр {center_x} px"
+    );
+    assert!(
+        on.count_in((x0, y0, x1, y1), focus_yellow) >= MIN_BADGE_YELLOW_PIXELS,
+        "{context}: пилюля жёлтая и заметная"
+    );
+    assert_eq!(
+        off.count_in((x0, y0, x1, y1), focus_yellow),
+        0,
+        "{context}: без журнала на этом месте жёлтого нет"
+    );
+    (x0, y0, x1, y1)
+}
+
+#[test]
+fn the_debug_badge_on_the_photo_screen_is_a_small_pill_under_the_system_bar_and_touches_nothing_else() {
+    with_rig(|rig| {
+        let mut off = ScreenDriver::new();
+        with_owner_insets(&mut off);
+        let off_shot = render(rig, &off);
+
+        let mut on = ScreenDriver::new();
+        with_owner_insets(&mut on);
+        on.act(recorder_snapshot(FlightRecorderSwitch::On));
+        on.run(SETTLE_MS);
+        let on_shot = render(rig, &on);
+
+        let (_, _, _, badge_bottom) = assert_badge_only_change(&off_shot, &on_shot, "PHOTO");
+        // Ряд значков над кадром (вспышка, RAW, EV) стоит ниже значка: зазор не меньше 8 pt.
+        let strip_top_px = {
+            let layout = on.screen().state().layout().expect("раскладка");
+            let strip = ScreenConfig::default().widgets.strip;
+            ((strip.center_y_pt + layout.bottom_anchor_shift_pt() - strip.touch_size_pt * 0.5) * f64::from(PX_PER_PT))
+                as u32
+        };
+        assert!(
+            badge_bottom + (8.0 * PX_PER_PT) as u32 <= strip_top_px,
+            "значок {badge_bottom} px выше ряда значков {strip_top_px} px с зазором"
+        );
+        check_golden("debug_badge_photo", &on_shot);
+    });
+}
+
+#[test]
+fn the_debug_badge_on_the_video_screen_sits_above_the_format_pill() {
+    with_rig(|rig| {
+        let mut off = video_idle_driver_with(|_| {});
+        with_owner_insets(&mut off);
+        let off_shot = render_video(rig, &off);
+
+        // Журнал включается тем же снимком, что и формат `4K · 60 · LOG`: плашка формата остаётся прежней.
+        let mut on = video_idle_driver_with(|settings| settings.debug.flight_recorder = FlightRecorderSwitch::On);
+        with_owner_insets(&mut on);
+        let on_shot = render_video(rig, &on);
+
+        let (_, _, _, badge_bottom) = assert_badge_only_change(&off_shot, &on_shot, "VIDEO");
+        let pill_top_px = {
+            let layout = on.screen().state().layout().expect("раскладка");
+            let video = ScreenConfig::default().widgets.video;
+            let safe_top_pt = f64::from(OWNER_INSETS.top) / f64::from(PX_PER_PT);
+            let pill = video.format_pill_visual_rect(layout.bottom_anchor_shift_pt(), safe_top_pt);
+            (pill.min_y() * f64::from(PX_PER_PT)) as u32
+        };
+        assert!(
+            badge_bottom + (8.0 * PX_PER_PT) as u32 <= pill_top_px,
+            "значок {badge_bottom} px выше плашки формата {pill_top_px} px с зазором"
+        );
+        check_golden("debug_badge_video_idle", &on_shot);
+    });
+}
+
+#[test]
+fn the_debug_page_shows_a_yellow_switch_only_when_the_recorder_is_on() {
+    with_rig(|rig| {
+        let open_debug = |switch: FlightRecorderSwitch| {
+            let mut driver = driver_with_page(|settings| settings.debug.flight_recorder = switch);
+            driver.act(ScreenAction::SettingsPagePushed(SettingsPage::Debug));
+            driver.run(SETTLE_MS);
+            driver
+        };
+        let off = open_debug(FlightRecorderSwitch::Off);
+        let off_shot = render(rig, &off);
+        let on = open_debug(FlightRecorderSwitch::On);
+        let on_shot = render(rig, &on);
+
+        assert!(margin_strip_is_black(&on_shot), "страница непрозрачна");
+        assert_eq!(
+            yellow_switch_centers_px(&off).len(),
+            0,
+            "журнал выключен — жёлтых переключателей нет"
+        );
+        let switches = yellow_switch_centers_px(&on);
+        assert_eq!(
+            switches.len(),
+            1,
+            "журнал включён — один жёлтый переключатель: {switches:?}"
+        );
+        let (switch_x, switch_y) = switches[0];
+        assert!(
+            on_shot.count_in(
+                (
+                    (switch_x - 22.0) as u32,
+                    (switch_y - 22.0) as u32,
+                    (switch_x + 22.0) as u32,
+                    (switch_y + 22.0) as u32
+                ),
+                focus_yellow
+            ) > 150,
+            "жёлтая дорожка видна в пикселях"
+        );
+        assert_eq!(
+            off.screen().state().settings_view().route().current(),
+            Some(SettingsPage::Debug)
+        );
+        check_golden("settings_debug_page", &on_shot);
+        let _ = off_shot;
+    });
+}
+
+#[test]
+fn the_armed_clear_row_changes_only_its_own_row() {
+    with_rig(|rig| {
+        let mut idle = driver_with_page(|settings| settings.debug.flight_recorder = FlightRecorderSwitch::On);
+        idle.act(ScreenAction::SettingsPagePushed(SettingsPage::Debug));
+        idle.run(SETTLE_MS);
+        let idle_shot = render(rig, &idle);
+
+        let mut armed = driver_with_page(|settings| settings.debug.flight_recorder = FlightRecorderSwitch::On);
+        armed.act(ScreenAction::SettingsPagePushed(SettingsPage::Debug));
+        armed.run(SETTLE_MS);
+        armed.act(ScreenAction::ClearJournalsTapped);
+        armed.run(SETTLE_MS);
+        let armed_shot = render(rig, &armed);
+
+        let (x0, y0, x1, y1) = changed_bounds(&idle_shot, &armed_shot).expect("подпись строки очистки изменилась");
+        let (_, switch_y) = yellow_switch_centers_px(&idle)[0];
+        assert!(
+            y0 as f32 > switch_y + 40.0,
+            "изменилась только строка ниже переключателя: верх изменений {y0} px, переключатель {switch_y} px"
+        );
+        assert!(
+            y1 - y0 < (60.0 * PX_PER_PT) as u32,
+            "изменилась одна строка, а не страница: {} px",
+            y1 - y0
+        );
+        assert!(x1 - x0 > 0);
+        check_golden("settings_debug_page_clear_armed", &armed_shot);
+    });
+}

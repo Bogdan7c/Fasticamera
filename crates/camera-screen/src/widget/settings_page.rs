@@ -571,10 +571,13 @@ impl BuiltPage {
             (RowIntent::RequestSafPicker(target), RowEvent::Activated) => {
                 out.actions.push(ScreenAction::SafPickerRequested(*target));
             }
+            (RowIntent::ClearJournals, RowEvent::Activated) => {
+                out.actions.push(ScreenAction::ClearJournalsTapped);
+            }
             // Строка-уведомление не нажимается; остальные сочетания несовместимы с видом аксессуара.
             (RowIntent::Inert, _)
             | (
-                RowIntent::Open(_) | RowIntent::Choose(_) | RowIntent::RequestSafPicker(_),
+                RowIntent::Open(_) | RowIntent::Choose(_) | RowIntent::RequestSafPicker(_) | RowIntent::ClearJournals,
                 RowEvent::SwitchToggled { .. } | RowEvent::SliderValueTapped | RowEvent::SliderChanged { .. },
             )
             | (

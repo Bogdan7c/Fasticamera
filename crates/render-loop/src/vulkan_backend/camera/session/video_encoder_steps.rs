@@ -148,6 +148,12 @@ impl CameraSession {
         };
         if armed.encoder_close.is_none() {
             let timed_out = encoder.feed_mut().stop_tail_timed_out(now.as_nanos());
+            if timed_out {
+                // Журнал: хвост стопа завис дольше срока, кодер отключается по сроку.
+                self.viewfinder
+                    .journal()
+                    .event(frame_journal::record::EventRecord::StopTailTimeout);
+            }
             let failed_while_stopping = encoder.is_failed() && encoder.feed().is_stopping();
             if !(encoder.feed().is_finished() || timed_out || failed_while_stopping) {
                 return;

@@ -1,0 +1,171 @@
+"""Команда ``summary``: короткая сводка журнала (что за запись, сколько чего, были ли потери и обрыв)."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from flight_recorder_log import Journal, int_field, str_field
+from flight_recorder_timeline import census_untimed_presents
+
+
+def _rate_per_second(journal: Journal, records: list[dict]) -> float | None:
+    """Частота по записям: (n-1) интервалов на размах времени ``t``; меньше двух записей — частоты нет."""
+    times = sorted(r["t"] for r in records)
+    if len(times) < 2 or times[-1] == times[0]:
+        return None
+    return (len(times) - 1) / ((times[-1] - times[0]) / 1e9)
+
+
+def _recording_records(journal: Journal, kind: str, **match: str) -> list[dict]:
+    """Записи вида ``kind`` после начала записи видео (предыстория в частоты не входит)."""
+    return [
+        r
+        for r in journal.records
+        if r.get("k") == kind and not journal.is_prehistory(r) and all(r.get(k) == v for k, v in match.items())
+    ]
+
+
+def _duration_seconds(journal: Journal) -> float | None:
+    started = journal.started_ns
+    if started is None:
+        return None
+    ended = int_field(journal.footer or {}, "ended_ns")
+    if ended is None and journal.records:
+        ended = max(r["t"] for r in journal.records)
+    return None if ended is None else (ended - started) / 1e9
+
+
+def _brief_header(header: dict) -> dict:
+    video = header.get("video") if isinstance(header.get("video"), dict) else {}
+    app = header.get("app") if isinstance(header.get("app"), dict) else {}
+    device = header.get("device") if isinstance(header.get("device"), dict) else {}
+    started_unix_ms = int_field(header, "started_unix_ms")
+    started_at = None
+    if started_unix_ms is not None:
+        started_at = datetime.fromtimestamp(started_unix_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    return {
+        "app": f"{app.get('version', '?')} ({app.get('build_type', '?')})",
+        "device": device.get("model", "?"),
+        "mode": header.get("mode", "?"),
+        "video_file": video.get("file_name", "?"),
+        "container": video.get("container", "?"),
+        "muxer_backend": video.get("muxer_backend", "?"),
+        "format": f"{video.get('width', '?')}x{video.get('height', '?')}@{video.get('fps', '?')} "
+        f"{video.get('codec', '?')} {video.get('dynamic_range', '?')}",
+        "stabilization": video.get("stabilization", "?"),
+        "layers": header.get("layers", []),
+        "started_at": started_at,
+        "prehistory_records": header.get("prehistory_records"),
+    }
+
+
+def _name_counts(journal: Journal, kind: str, name_field: str) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for record in journal.records:
+        if record.get("k") == kind:
+            name = str_field(record, name_field) or "?"
+            counts[name] = counts.get(name, 0) + 1
+    return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+
+
+def _records_lost(journal: Journal) -> dict:
+    footer_value = int_field(journal.footer or {}, "records_lost")
+    reported_by_events = sum(
+        int_field(r, "count") or 0 for r in journal.records if r.get("k") == "event" and r.get("event") == "journal_records_lost"
+    )
+    return {"footer": footer_value, "by_events": reported_by_events}
+
+
+def _present_timing_summary(journal: Journal) -> dict:
+    """Показы без времени от драйвера: сколько из скольких, сколько отброшено композитором, сколько хвоста не считано."""
+    census = census_untimed_presents(journal)
+    return {
+        "shown_total": census.shown_total,
+        "unknown": len(census.unknown),
+        "dropped_by_compositor": len(census.dropped),
+        "not_yet_drained": census.not_yet_drained,
+    }
+
+
+def build_summary(journal: Journal) -> dict:
+    """Сводка в виде словаря (из него делается и текст, и ``--json``)."""
+    submits = _recording_records(journal, "encoder_submit")
+    packets = _recording_records(journal, "muxer_packet", track="video", outcome="written")
+    frames = _recording_records(journal, "camera_frame")
+    ticks = _recording_records(journal, "screen_tick")
+    prehistory = sum(1 for r in journal.records if journal.is_prehistory(r))
+    return {
+        "file": str(journal.path),
+        "header": _brief_header(journal.header),
+        "duration_s": _duration_seconds(journal),
+        "complete": journal.is_complete,
+        "warnings": list(journal.warnings),
+        "records": sum(journal.kind_counts().values()),
+        "prehistory_records": prehistory,
+        "counts": dict(sorted(journal.kind_counts().items())),
+        "unknown_kinds": dict(journal.unknown_kinds()),
+        "records_lost": _records_lost(journal),
+        "rates_per_s": {
+            "camera_frame": _rate_per_second(journal, frames),
+            "encoder_submit": _rate_per_second(journal, submits),
+            "muxer_packet_video": _rate_per_second(journal, packets),
+        },
+        "submit_outcomes": _count_values(submits, "outcome"),
+        "screen_tick_outcomes": _count_values(ticks, "outcome"),
+        "present_timing": _present_timing_summary(journal),
+        "events": _name_counts(journal, "event", "event"),
+        "actions": _name_counts(journal, "action", "action"),
+    }
+
+
+def _count_values(records: list[dict], name: str) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for record in records:
+        value = str(record.get(name, "?"))
+        counts[value] = counts.get(value, 0) + 1
+    return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+
+
+def _format_counts(counts: dict[str, int]) -> str:
+    return ", ".join(f"{name}={count}" for name, count in counts.items()) or "нет"
+
+
+def _format_rate(value: float | None) -> str:
+    return "н/д" if value is None else f"{value:.2f}/с"
+
+
+def _format_present_timing(timing: dict) -> str:
+    return (
+        f"Показы без времени от драйвера: {timing['unknown']} из {timing['shown_total']} (показан ли кадр — неизвестно); "
+        f"отброшено композитором {timing['dropped_by_compositor']}, хвост не считан {timing['not_yet_drained']}"
+    )
+
+
+def render_summary_text(summary: dict) -> str:
+    header = summary["header"]
+    duration = summary["duration_s"]
+    lost = summary["records_lost"]
+    lines = [
+        f"Журнал: {summary['file']}",
+        f"Запись: {header['format']} ({header['video_file']}, {header['container']}/{header['muxer_backend']}), "
+        f"стаб {header['stabilization']}, слои {','.join(header['layers']) or 'только основа'}",
+        f"Приложение {header['app']}, {header['device']}, начало {header['started_at'] or 'н/д'}",
+        f"Длительность: {'н/д' if duration is None else f'{duration:.2f} с'}; "
+        f"{'завершён штатно' if summary['complete'] else 'ОБОРВАН'}; записей {summary['records']}"
+        f" (предыстория {summary['prehistory_records']})",
+        f"Записи по видам: {_format_counts(summary['counts'])}",
+        f"Потеряно записей журнала: итог={'н/д' if lost['footer'] is None else lost['footer']}, "
+        f"по событиям={lost['by_events']}",
+        f"Частоты: камера {_format_rate(summary['rates_per_s']['camera_frame'])}, "
+        f"подачи в кодер {_format_rate(summary['rates_per_s']['encoder_submit'])}, "
+        f"пакеты видео {_format_rate(summary['rates_per_s']['muxer_packet_video'])}",
+        f"Подачи: {_format_counts(summary['submit_outcomes'])}",
+        f"Тики экрана: {_format_counts(summary['screen_tick_outcomes'])}",
+        _format_present_timing(summary["present_timing"]),
+        f"События: {_format_counts(summary['events'])}",
+        f"Действия: {_format_counts(summary['actions'])}",
+    ]
+    if summary["unknown_kinds"]:
+        lines.append(f"Неизвестные виды записей (посчитаны, разбор не сломан): {_format_counts(summary['unknown_kinds'])}")
+    lines.extend(f"ВНИМАНИЕ: {warning}" for warning in summary["warnings"])
+    return "\n".join(lines)

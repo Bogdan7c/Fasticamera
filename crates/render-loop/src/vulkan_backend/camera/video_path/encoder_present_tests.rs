@@ -16,12 +16,12 @@ use super::super::image_reservation::ImageReservation;
 use super::*;
 use crate::viewfinder::{RecordBoundary, VideoProbeTargetExtent};
 
-const PERIOD: i64 = 16_666_666;
-const BASE: i64 = 1_000_000_000;
+pub(super) const PERIOD: i64 = 16_666_666;
+pub(super) const BASE: i64 = 1_000_000_000;
 
 /// Что видел подставной приёмник.
 #[derive(Debug, Default)]
-struct SinkLog {
+pub(super) struct SinkLog {
     /// `(present_id, pts)` каждого вызова `queue_present` в порядке вызовов.
     presented: Vec<(u32, i64)>,
     /// Сколько раз приёмник пометили «висящим семафором».
@@ -114,11 +114,11 @@ impl VideoProbeSinkBackend for FakeSink {
     }
 }
 
-fn session(fail_present_ids: Vec<u32>) -> (EncoderSession, Arc<Mutex<SinkLog>>) {
+pub(super) fn session(fail_present_ids: Vec<u32>) -> (EncoderSession, Arc<Mutex<SinkLog>>) {
     session_with(fail_present_ids, false)
 }
 
-fn session_with(fail_present_ids: Vec<u32>, always_busy: bool) -> (EncoderSession, Arc<Mutex<SinkLog>>) {
+pub(super) fn session_with(fail_present_ids: Vec<u32>, always_busy: bool) -> (EncoderSession, Arc<Mutex<SinkLog>>) {
     let log = Arc::new(Mutex::new(SinkLog::default()));
     let sink = FakeSink {
         log: Arc::clone(&log),
@@ -129,7 +129,7 @@ fn session_with(fail_present_ids: Vec<u32>, always_busy: bool) -> (EncoderSessio
     (EncoderSession::new(Box::new(sink), feed), log)
 }
 
-fn step(index: usize) -> StepSlot {
+pub(super) fn step(index: usize) -> StepSlot {
     StepSlot {
         index,
         resource_slot: 3 + index,
@@ -137,7 +137,7 @@ fn step(index: usize) -> StepSlot {
 }
 
 /// Кадр основной копии: метка сенсора = `BASE + number * PERIOD`.
-fn primary(number: i64) -> PendingEncoderFrame {
+pub(super) fn primary(number: i64) -> PendingEncoderFrame {
     let ts = BASE + number * PERIOD;
     PendingEncoderFrame {
         acquired: AcquiredEncoderImage {
@@ -161,7 +161,7 @@ fn primary(number: i64) -> PendingEncoderFrame {
 }
 
 /// Планирует кадр у правил кормления, как это делает шаг до записи копий (иначе `commit` не знает границы).
-fn plan(session: &mut EncoderSession, number: i64) {
+pub(super) fn plan(session: &mut EncoderSession, number: i64) {
     let ts = BASE + number * PERIOD;
     let decision = session.feed_mut().plan(FeedFrame {
         sensor_ts_ns: ts,
@@ -177,7 +177,7 @@ fn plan(session: &mut EncoderSession, number: i64) {
     );
 }
 
-fn stats() -> ViewfinderStats {
+pub(super) fn stats() -> ViewfinderStats {
     ViewfinderStats::new(8)
 }
 
@@ -310,7 +310,7 @@ fn a_failed_present_fails_the_recording_and_later_pictures_are_dropped_not_prese
 }
 
 /// Записывает основную копию кадра `number` на полосе `lane` (как шаг видео после ISP).
-fn record_primary(
+pub(super) fn record_primary(
     session: &mut EncoderSession,
     lane: usize,
     number: i64,
@@ -394,7 +394,7 @@ fn a_busy_encoder_makes_the_step_wait_without_limit_and_never_hands_the_frame_on
 }
 
 /// Вытесненный кадр с меткой `ts_ns`, перед которым камера потеряла `camera_lost_before` кадров.
-fn evicted(ts_ns: i64, camera_lost_before: u64) -> raw_frame_stream::OverflowedFrame {
+pub(super) fn evicted(ts_ns: i64, camera_lost_before: u64) -> raw_frame_stream::OverflowedFrame {
     raw_frame_stream::OverflowedFrame {
         sensor_timestamp_ns: ts_ns,
         camera_lost_before,

@@ -11,6 +11,7 @@ mod flash_sequence;
 mod flash_support;
 mod frame_rate_fallback;
 mod front_half_rate_fallback;
+mod journal;
 mod lens_blocks;
 mod lens_frame_rate;
 mod lens_intents;
@@ -115,6 +116,21 @@ impl Rig {
     /// Стенд с каталогом OnePlus 11, приложение на переднем плане, каталог прочитан.
     pub(super) fn new() -> Self {
         Self::with_config(CameraEngineConfig::default(), AppPresence::Foreground)
+    }
+
+    /// Стенд с каталогом и приёмником журнала в движке (тесты отдачи фактов в «чёрный ящик»).
+    pub(super) fn with_config_and_journal(config: CameraEngineConfig, journal: frame_journal::JournalSink) -> Self {
+        let fake = FakeBackendControl::new();
+        let collector = Arc::new(Collector::default());
+        let listener: Arc<dyn BackendEventListener> = Arc::clone(&collector) as Arc<dyn BackendEventListener>;
+        let backend = fake.backend(BackendEventSink::new(listener));
+        let wiring = ThreeAWiring::vendor(&config.three_a);
+        let engine = CameraEngine::with_wiring(config, AppPresence::Foreground, backend, wiring).with_journal(journal);
+        let mut rig = Self::from_parts(engine, fake, collector);
+        rig.engine.load_catalog(rig.now);
+        rig.settle();
+        rig.fake.take_calls();
+        rig
     }
 
     pub(super) fn with_config(config: CameraEngineConfig, presence: AppPresence) -> Self {

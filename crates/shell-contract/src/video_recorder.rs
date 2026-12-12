@@ -160,7 +160,36 @@ pub struct VideoRecorderSpec {
     pub codec: VideoCodecKind,
     pub color: VideoRecorderColor,
     pub audio: VideoAudioTrackSpec,
+    /// Писать ли пакеты файла в журнал «чёрный ящик». Решение принимает приложение при старте записи (набор слоёв
+    /// фиксируется на всю запись), платформа его только исполняет: `Off` — ни одного вызова журнала на пакет.
+    /// Нужен пути системного MP4 (пакеты пишет Kotlin); Rust-муксеры получают тот же признак другим путём.
+    #[serde(default)]
+    pub packet_journal: PacketJournaling,
 }
+
+/// Нужно ли отдавать в журнал запись о каждом пакете, ушедшем в файл. Отдельное перечисление, а не голый `bool`,
+/// чтобы место вызова читалось без комментария.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PacketJournaling {
+    /// Журнал пакетов выключен (умолчание): платформа не делает ни одного вызова ради журнала.
+    #[default]
+    Off,
+    /// Каждый пакет, записанный в файл или отброшенный, уходит записью `muxer_packet` в журнал.
+    On,
+}
+
+impl PacketJournaling {
+    /// Включён ли журнал пакетов: единственное место, где признак превращается в `bool` для платформенного шва.
+    #[must_use]
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+}
+
+#[cfg(test)]
+#[path = "video_recorder_tests.rs"]
+mod tests;
 
 /// Обновление паузы для активного рекордера.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

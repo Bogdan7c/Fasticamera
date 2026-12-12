@@ -516,6 +516,31 @@ impl ViewfinderBench {
         )
     }
 
+    /// `start_with_prebuilt_import` с приёмником журнала «чёрного ящика» (тесты «медленного экрана»: GPU занят
+    /// намеренно, а журнал обязан это показать).
+    pub fn start_with_prebuilt_import_and_journal(
+        render_config: &RenderLoopConfig,
+        scene: CellValues,
+        frames: usize,
+        journal: frame_journal::JournalSink,
+    ) -> Option<Self> {
+        let stream_config = RawFrameStreamConfig {
+            viewfinder_pacing: raw_frame_stream::ViewfinderPacing::LatestWins,
+            snapshot_ring_max_frames: 0,
+            video_queue_demand: raw_frame_stream::VideoQueueDemand::VideoDepth,
+            ..RawFrameStreamConfig::default()
+        };
+        Self::start_wired_with_journal(
+            render_config,
+            &vec![scene; frames],
+            AutoExposureWiring::Off,
+            stream_passport(),
+            stream_config,
+            ImportCost::PrebuiltOnce,
+            journal,
+        )
+    }
+
     /// То же, что `start`, но с нашим AE на потоке рендера: единственный потребитель статистики кадра (без него
     /// статистика не считается). Кадры стенда несут выдержку и ISO, поэтому AE их измеряет.
     pub fn start_with_auto_exposure(
@@ -567,6 +592,51 @@ impl ViewfinderBench {
         stream_config: RawFrameStreamConfig,
         import_cost: ImportCost,
     ) -> Option<Self> {
+        Self::start_wired_with_journal(
+            render_config,
+            scenes,
+            auto_exposure,
+            passport,
+            stream_config,
+            import_cost,
+            frame_journal::JournalSink::disabled(),
+        )
+    }
+
+    /// Стенд видоискателя с глубокой очередью видеопути и приёмником журнала «чёрного ящика» (план flight-recorder):
+    /// тесты журнала подключают настоящий `JournalService`, остальные стенды идут с выключенным приёмником.
+    pub fn start_with_journal(
+        render_config: &RenderLoopConfig,
+        scene: CellValues,
+        frames: usize,
+        journal: frame_journal::JournalSink,
+    ) -> Option<Self> {
+        let stream_config = RawFrameStreamConfig {
+            viewfinder_pacing: raw_frame_stream::ViewfinderPacing::LatestWins,
+            snapshot_ring_max_frames: 0,
+            video_queue_demand: raw_frame_stream::VideoQueueDemand::VideoDepth,
+            ..RawFrameStreamConfig::default()
+        };
+        Self::start_wired_with_journal(
+            render_config,
+            &vec![scene; frames],
+            AutoExposureWiring::Off,
+            stream_passport(),
+            stream_config,
+            ImportCost::OneShotPerFrame,
+            journal,
+        )
+    }
+
+    fn start_wired_with_journal(
+        render_config: &RenderLoopConfig,
+        scenes: &[CellValues],
+        auto_exposure: AutoExposureWiring,
+        passport: StreamPassport,
+        stream_config: RawFrameStreamConfig,
+        import_cost: ImportCost,
+        journal_sink: frame_journal::JournalSink,
+    ) -> Option<Self> {
         let stream = RawFrameStream::new(stream_config);
         let cells: HashMap<i64, CellValues> = scenes
             .iter()
@@ -589,6 +659,8 @@ impl ViewfinderBench {
             }),
             white,
         )?;
+        // Приёмник журнала подключается ДО присоединения surface (пока статистику не забрала сессия показа).
+        let backend = backend.with_journal(journal_sink);
         let mut backend = match auto_exposure {
             AutoExposureWiring::Off => backend,
             AutoExposureWiring::On => backend.with_auto_exposure(AutoExposureLinks {

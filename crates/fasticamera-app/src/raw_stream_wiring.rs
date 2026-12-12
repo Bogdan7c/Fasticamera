@@ -8,7 +8,8 @@
 use std::sync::Arc;
 
 use camera_android::CpuAccessProbe;
-use raw_frame_stream::{RawFrameStream, RawFrameStreamConfig, RawFrameStreamConfigError};
+use frame_journal::JournalSink;
+use raw_frame_stream::{JournalAttachment, RawFrameStream, RawFrameStreamConfig, RawFrameStreamConfigError};
 
 use crate::clock_offset::SystemClocks;
 use crate::raw_stream_services::RawStreamServices;
@@ -25,12 +26,19 @@ pub struct RawStreamCreation {
     pub rejected_config: Option<RawFrameStreamConfigError>,
 }
 
-/// Создаёт поток. Неверный конфиг не роняет приложение: поток всё равно нужен рендеру (канал
+/// Создаёт поток без журнала. Неверный конфиг не роняет приложение: поток всё равно нужен рендеру (канал
 /// видоискателя), поэтому он строится на значениях по умолчанию, а отказ возвращается и логируется.
 pub fn create_raw_stream(config: &RawFrameStreamConfig) -> RawStreamCreation {
+    create_journaled_raw_stream(config, JournalSink::disabled())
+}
+
+/// То же, что [`create_raw_stream`], но поток сразу получает приёмник журнала «чёрный ящик» (`camera_frame` на
+/// каждый опубликованный кадр, `frame_lost` на потерю камеры). Приёмник подключается на ОБОИХ путях — и при верном
+/// конфиге, и при откате на значения по умолчанию: журнал не должен зависеть от того, годился ли конфиг потока.
+pub fn create_journaled_raw_stream(config: &RawFrameStreamConfig, journal: JournalSink) -> RawStreamCreation {
     match config.validate() {
         Ok(()) => RawStreamCreation {
-            stream: RawFrameStream::new(config.clone()),
+            stream: attach_journal(RawFrameStream::new(config.clone()), journal),
             effective_config: config.clone(),
             rejected_config: None,
         },
@@ -42,12 +50,21 @@ pub fn create_raw_stream(config: &RawFrameStreamConfig) -> RawStreamCreation {
             );
             let fallback = RawFrameStreamConfig::default();
             RawStreamCreation {
-                stream: RawFrameStream::new(fallback.clone()),
+                stream: attach_journal(RawFrameStream::new(fallback.clone()), journal),
                 effective_config: fallback,
                 rejected_config: Some(error),
             }
         }
     }
+}
+
+/// Подключает приёмник журнала к только что созданному потоку. Подключение разовое; «уже подключён» у свежего потока
+/// невозможно, но об этом не молчим.
+fn attach_journal(stream: RawFrameStream, journal: JournalSink) -> RawFrameStream {
+    if stream.attach_journal(journal) == JournalAttachment::AlreadyAttached {
+        tracing::error!(target: LOG_TARGET, "у свежесозданного потока кадров уже есть приёмник журнала");
+    }
+    stream
 }
 
 /// Наблюдательные сервисы для сценариев над созданным потоком. `probe` — рубильник пробы CPU,

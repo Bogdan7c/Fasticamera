@@ -42,6 +42,7 @@ mod commands;
 mod dual_cam;
 mod flash;
 mod frame_rate_fallback;
+mod journal;
 mod lens_intent;
 mod lens_switch;
 mod live_settings;
@@ -279,6 +280,8 @@ pub struct CameraEngine {
     video_lens_lock: VideoLensLockPolicy,
     last_unavailable: Option<CameraUnavailableReason>,
     events: Vec<CameraEvent>,
+    /// Отдача фактов движка в журнал («чёрный ящик»); по умолчанию выключена.
+    journal: journal::EngineJournal,
     /// После паники внутри итерации бэкенд и внутренности в неизвестном состоянии:
     /// движок только отвечает на команды `EngineFailed`.
     poisoned: bool,
@@ -357,6 +360,7 @@ impl CameraEngine {
             video_lens_lock: VideoLensLockPolicy::Unlocked,
             last_unavailable: None,
             events: Vec::new(),
+            journal: journal::EngineJournal::default(),
             poisoned: false,
         };
         // Стартовая белая (из памяти или запасная) и её прижим к пределам видны с первого статуса.
@@ -369,6 +373,14 @@ impl CameraEngine {
     /// Движок с подключённым ящиком намерений объектива (корень композиции, `CameraRuntime`, тесты).
     pub fn with_lens_wiring(mut self, wiring: LensWiring) -> Self {
         self.lens.attach_intents(wiring.intents);
+        self
+    }
+
+    /// Движок с подключённым приёмником журнала («чёрный ящик»): сам отдаёт `lens_switched` и `stream_degraded`
+    /// в месте рождения. Единственная точка входа журнала в движок; без неё приёмник выключен, поведение и
+    /// события движка не зависят от того, включён ли журнал.
+    pub fn with_journal(mut self, sink: frame_journal::JournalSink) -> Self {
+        self.journal = journal::EngineJournal::new(sink);
         self
     }
 

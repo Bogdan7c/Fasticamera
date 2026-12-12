@@ -333,12 +333,17 @@ impl EncoderFeed {
     }
 
     /// Хвост стопа не дождаться (часы рендера недоступны, шаги не пойдут): отключение по сроку, один раз считается.
-    pub(in crate::vulkan_backend::camera) fn abandon_stop_tail(&mut self) {
+    /// Возвращает `true`, если срок засчитан именно сейчас (стоп был принят и файл ещё не закрыт), иначе вызов
+    /// ничего не менял.
+    #[must_use]
+    pub(in crate::vulkan_backend::camera) fn abandon_stop_tail(&mut self) -> bool {
         if self.stop.is_some() && !self.stop_reached {
             self.stop_reached = true;
             self.counters.stop_tail_timeouts += 1;
             self.duplicates.abandon_pending();
+            return true;
         }
+        false
     }
 
     /// Должен ли кадр с меткой сенсора `sensor_ts` попасть в файл: метка не раньше границы старта, не позже границы

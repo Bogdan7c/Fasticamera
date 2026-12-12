@@ -78,6 +78,7 @@ impl RowOffer {
                 Some(ScreenAction::SettingChangeRequested(target.change_for(next)))
             }
             RowIntent::RequestSafPicker(target) => Some(ScreenAction::SafPickerRequested(*target)),
+            RowIntent::ClearJournals => Some(ScreenAction::ClearJournalsTapped),
             RowIntent::Inert | RowIntent::Slider { .. } => None,
         }
     }

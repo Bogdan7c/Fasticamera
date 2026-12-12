@@ -297,6 +297,9 @@ pub enum ScreenAction {
     SettingsSliderKeyboardRequested(crate::settings_page::SliderTarget),
     /// Строка в `Settings → Video` просит открыть системный Android SAF-пикер папки / USB OTG.
     SafPickerRequested(crate::settings_page::SafPickerTarget),
+    /// Касание строки «Clear Journals» на странице `Debug`: первое взводит подтверждение, второе в пределах срока
+    /// отправляет приложению намерение очистки (`Effect::ClearFlightRecorderJournals`).
+    ClearJournalsTapped,
     /// Приложение поставило запрос SAF-пикера в очередь и выдало ему монотонный номер.
     SafDirectoryRequestIssued {
         id: SafPickRequestId,

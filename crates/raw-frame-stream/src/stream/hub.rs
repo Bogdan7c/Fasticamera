@@ -4,12 +4,16 @@
 //! `StreamHub::state` (хаб) → `SharedFrame::state` (внутри `RawFrameLease::share`).
 //! Обратного порядка нет: лизинг при возврате хаб не трогает. Замок камеры (`AImageReader`)
 //! под замком хаба не берётся никогда: возвраты производителю копятся в [`Deferred`]
-//! и выполняются после отпускания замка хаба.
+//! и выполняются после отпускания замка хаба. Так же устроен журнал («чёрный ящик»): записи собираются под
+//! замком в `Deferred`, а отдаются приёмнику после него, на том же потоке (`journal.rs`).
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use frame_journal::JournalSink;
+
 use super::deferred::Deferred;
+use super::journal::{JournalAttachment, JournalPort};
 use super::state::HubState;
 use crate::config::RawFrameStreamConfig;
 use crate::counters::StreamAccounting;
@@ -21,6 +25,8 @@ pub(super) struct StreamHub {
     /// Слушатель прихода кадров в очередь видоискателя (поток рендера: пробуждение по приходу кадра). Хаб ничего не
     /// знает о том, кто слушает и что делает с уведомлением; вызывается вне замка хаба.
     arrival_listener: Mutex<Option<Arc<dyn FrameArrivalListener>>>,
+    /// Приёмник журнала («чёрный ящик»); пуст, пока приложение его не подключило. Читается без замка.
+    journal: JournalPort,
     pub(super) accounting: Arc<StreamAccounting>,
 }
 
@@ -38,6 +44,7 @@ impl StreamHub {
             state: Mutex::new(HubState::new(config, Arc::clone(&accounting))),
             lossless_wakeup: Condvar::new(),
             arrival_listener: Mutex::new(None),
+            journal: JournalPort::default(),
             accounting,
         }
     }
@@ -50,7 +57,7 @@ impl StreamHub {
 
     /// Выполняет `operation` под замком, а накопленные возвраты — уже без него.
     pub(super) fn with_state<R>(&self, operation: impl FnOnce(&mut HubState, &mut Deferred) -> R) -> R {
-        let mut deferred = Deferred::default();
+        let mut deferred = Deferred::collecting_journal(self.journal.collection());
         let (outcome, wake_waiters, frame_arrived) = {
             let mut state = self.lock();
             let outcome = operation(&mut state, &mut deferred);
@@ -60,6 +67,10 @@ impl StreamHub {
                 state.viewfinder.take_arrival_notice(),
             )
         };
+        // Журнал — до возвратов камере: метка времени записи ближе к моменту публикации. Замок хаба уже отпущен.
+        if let Some(sink) = self.journal.sink() {
+            deferred.emit_journal(sink);
+        }
         deferred.finish();
         if wake_waiters {
             self.lossless_wakeup.notify_all();
@@ -68,6 +79,17 @@ impl StreamHub {
             self.announce_arrival();
         }
         outcome
+    }
+
+    /// Подключает приёмник журнала (разово, см. [`JournalAttachment`]).
+    pub(super) fn attach_journal(&self, sink: JournalSink) -> JournalAttachment {
+        self.journal.attach(sink)
+    }
+
+    /// Свободен ли замок хаба прямо сейчас (для теста: запись журнала не должна отдаваться под замком).
+    #[cfg(test)]
+    pub(super) fn state_lock_is_free(&self) -> bool {
+        self.state.try_lock().is_ok()
     }
 
     /// Ставит (или снимает, `None`) слушателя прихода кадров.

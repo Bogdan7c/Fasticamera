@@ -28,6 +28,7 @@
 pub mod action;
 pub mod calibration;
 pub mod config;
+pub mod debug_badge_layout;
 pub mod display_roll;
 pub mod effect;
 pub mod exposure;
@@ -108,10 +109,12 @@ pub use screen::{
     ScreenBuildError, ScreenDiagnostics, ScreenTouch, WhiteCardTargets, WhiteTouchTargets,
 };
 pub use settings_page::{
-    ClampEdge, HeifQualityRow, KeyboardEntry, NumericNotice, NumericNoticeKind, PageContent, RecorderRows, SafNotice,
-    SafPickerTarget, SettingsPageConfig, SettingsPageText, SliderTarget, SliderValue,
+    ClampEdge, DebugSettingsText, HeifQualityRow, KeyboardEntry, NumericNotice, NumericNoticeKind, PageContent,
+    RecorderRows, SafNotice, SafPickerTarget, SettingsPageConfig, SettingsPageText, SliderTarget, SliderValue,
 };
-pub use settings_view::{BackOutcome, CameraActivityWish, SettingsPage, SettingsRoute, SettingsView};
+pub use settings_view::{
+    BackOutcome, CameraActivityWish, ClearJournalsConfirmation, SettingsPage, SettingsRoute, SettingsView,
+};
 pub use state::{PanelState, ScreenState, ShutterVisibility, ViewfinderUnavailable};
 pub use video::{
     CheckedStorage, QuickTakePhase, RecordingEndCause, RecordingEndResult, ShutterPreset, StorageBadge, VideoAlert,

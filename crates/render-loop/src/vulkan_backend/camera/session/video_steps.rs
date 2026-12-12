@@ -22,8 +22,11 @@ use super::super::dual_cam::RearStreamActivity;
 use super::super::dual_cam::pairing::RearPairing;
 use super::super::frame_role::{ViewfinderFrameRole, viewfinder_frame_role};
 use super::super::isp_failure_log::FailureReport;
+use super::super::journal::loss::{camera_facing_of, zoom_ratio_of};
+use super::super::journal::steps::StepJournalFacts;
 use super::super::lease::FrameChange;
 use super::super::pipelines::step_gpu_timer::StepGpuStage;
+use super::super::pipelines::video_chain::pictures::PictureFrame;
 use super::super::pipelines::{CameraPipelines, EncoderWrite, IspTarget, NewIspFrame, mirror_of};
 use super::super::video_path::encoder_feed::FeedFrame;
 use super::super::video_path::state::{ArmedPath, VideoPathController};
@@ -38,6 +41,7 @@ use super::video_pre_isp::{PreIspEncoder, PreIspFrame, StepVisibility};
 use super::{CameraSession, Content, LOG_TARGET, Prepared, Recorded};
 use crate::path_timing::StepRoute;
 use crate::viewfinder::AwbFrameIdentity;
+use frame_journal::record::ActionRecord;
 
 /// Ожидание fence камеры и сигналы — на `ALL_COMMANDS` (приём у внешней очереди не имеет своей стадии).
 pub(super) const SYNC_STAGE: ash::vk::PipelineStageFlags2 = ash::vk::PipelineStageFlags2::ALL_COMMANDS;
@@ -178,6 +182,7 @@ impl CameraSession {
         }
         self.forget_inactive_stream();
         self.video_path.note_stream_inactive(now.as_nanos());
+        self.viewfinder.journal().action(ActionRecord::CameraStreamInactive);
         // `Dual-Cam`: на время простоя задней ведёт фронталка.
         self.dual_cam.note_rear_stream(RearStreamActivity::Inactive);
         self.video_stream_went_inactive = true;
@@ -216,6 +221,10 @@ impl CameraSession {
         let framed = self.settings.crop.framed_for(&passport.stream.camera);
         let valid_area = passport.stream.valid_area;
         let screen_crop_rect = framed.crop.resolve(valid_area).unwrap_or(valid_area);
+        // Журнал: применённое кадрирование (зум) — запись только при изменении.
+        self.viewfinder
+            .journal_mut()
+            .note_zoom_applied(zoom_ratio_of(valid_area, screen_crop_rect));
         let Some(chain_spec) = self.video_path.active_chain_spec() else {
             // Отладочный путь 06a: без варпа и стабилизации.
             self.video_path.set_current_frame_warp(None);
@@ -300,19 +309,23 @@ impl CameraSession {
             stream: self.stream_generation.0,
         };
         if self.video_path.announce_first_live_frame(frame) {
+            self.viewfinder.journal().action(ActionRecord::FirstLiveFrame {
+                facing: camera_facing_of(frame.facing),
+            });
             self.run_transition_filler(pipelines, now);
         }
     }
 
     /// Запись и сабмит шага для кадра, вышедшего из look-ahead (обёртка с измерением — `record_and_submit_step`
-    /// в `video_step_meter`).
+    /// в `video_step_meter`). Возвращает факты шага для журнала, если шаг дошёл до исхода сабмита; `None` — кадр
+    /// не подготовлен или запись шага не началась (кадр возвращён нетронутым, шага как такового не было).
     pub(super) fn record_and_submit_step_stages(
         &mut self,
         pipelines: &mut CameraPipelines,
         slot: StepSlot,
         lease: RawFrameLease,
         now: MonotonicNanos,
-    ) {
+    ) -> Option<StepJournalFacts> {
         self.collect_step_slot_if_due(pipelines, slot);
         let facing = self
             .settings
@@ -334,7 +347,7 @@ impl CameraSession {
         else {
             // Кадр не подготовлен (параметры, геометрия, импорт): лизинг уже возвращён, пропуск учтён в `prepare`.
             self.video_path.set_current_frame_warp(None);
-            return;
+            return None;
         };
         let identity = *identity;
         let frame_orientation = geometry.sensor_orientation;
@@ -345,11 +358,11 @@ impl CameraSession {
                 tracing::warn!(target: LOG_TARGET, %error, "запись шага видео не начата: кадр возвращён нетронутым");
                 self.note_video_frame_not_live(lease.passport());
                 lease.release_unused();
-                return;
+                return None;
             }
             None => {
                 lease.release_unused();
-                return;
+                return None;
             }
         };
         // Метки GPU стадий шага: от начала записи до конца копии в кодер (см. `pipelines::step_gpu_timer`).
@@ -434,6 +447,11 @@ impl CameraSession {
         };
         if processed {
             self.video_path.note_live_identity(identity);
+            // Картинка «для показа» теперь содержит этот кадр (по порядку отправок: экран спросит об этом на тике).
+            pipelines.stamp_video_display_frame(PictureFrame {
+                sequence: identity.sequence,
+                sensor_timestamp_ns: identity.sensor_timestamp_nanos,
+            });
         }
         let encoder_outcome = self.finish_step_encoder_write(
             pipelines,
@@ -483,10 +501,8 @@ impl CameraSession {
         if wants_export {
             submission = submission.signal_for_export(&self.export, SYNC_STAGE);
         }
-        let submitted = match self.video_path.armed_mut() {
-            Some(armed) => armed.steps.submit(slot, submission, &self.gpu_done),
-            None => return,
-        };
+        let armed = self.video_path.armed_mut()?;
+        let submitted = armed.steps.submit(slot, submission, &self.gpu_done);
         match submitted {
             Ok(mut work) => {
                 self.video_path.note_step_submitted();
@@ -526,6 +542,7 @@ impl CameraSession {
                 // Новый выход цепочки — экрану есть что показать (тик не пропускается как «без изменений»).
                 self.unchanged.note_scene_changed();
                 let _presented = self.present_step_encoder_frames(slot, pending, now);
+                Some(StepJournalFacts::submitted(identity, slot, step_route, processed))
             }
             Err(error) => {
                 tracing::warn!(target: LOG_TARGET, %error, "сабмит шага видео не принят: кадр возвращён нетронутым");
@@ -545,6 +562,7 @@ impl CameraSession {
                 if let Some(armed) = self.video_path.armed_mut() {
                     armed.shown_frame.rollback();
                 }
+                Some(StepJournalFacts::submit_failed(identity, slot, step_route))
             }
         }
     }

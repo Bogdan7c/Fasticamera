@@ -19,6 +19,8 @@ mod dual_cam;
 mod encoder_lost;
 mod failures;
 mod fakes;
+mod flight_journal;
+mod flight_journal_start_failed;
 mod lens_zoom_flip;
 mod live_orientation;
 mod live_orientation_recorder;

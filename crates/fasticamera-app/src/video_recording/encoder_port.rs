@@ -1,10 +1,12 @@
 //! Адаптеры портов `video-output` (`ShellLifecycleGuard`, `ShellVideoEncoderPort`, `SystemBoottimeClock`).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use audio_engine::PcmSampleFormat;
+use frame_journal::record::{EventRecord, StaticLabel};
 use shell_contract::audio_capture::AudioCaptureService;
 use shell_contract::clock::BoottimeNanos;
 use shell_contract::commands::{ScreenWake, ShellCommands};
@@ -12,12 +14,13 @@ use shell_contract::haptics::{HapticRecordingMode, HapticsService};
 use shell_contract::saf_storage::{SafDirectoryProbe, SafStorageService, SafVolumeExpectation};
 use shell_contract::surface::NativeSurface;
 use shell_contract::video_recorder::{
-    ForegroundMicUsage, VideoAudioTrackSpec, VideoCodecKind, VideoOutputTarget, VideoPauseUpdate, VideoRecorderColor,
-    VideoRecorderFailure, VideoRecorderRuntimeState, VideoRecorderService, VideoRecorderSession, VideoRecorderSpec,
+    ForegroundMicUsage, PacketJournaling, VideoAudioTrackSpec, VideoCodecKind, VideoOutputTarget, VideoPauseUpdate,
+    VideoRecorderColor, VideoRecorderFailure, VideoRecorderRuntimeState, VideoRecorderService, VideoRecorderSession,
+    VideoRecorderSpec,
 };
 use video_contract::{
     AudioChannelLayout, AudioDspSettings, AudioFormat, AudioLevelSnapshot, AudioPipelineMode, AudioRouteStatus,
-    ContainerFormat, Mp4MuxerBackend, PcmBitDepth, StorageDestination, VideoCodec, VideoColorProfile,
+    ContainerFormat, PcmBitDepth, StorageDestination, VideoCodec, VideoColorProfile,
 };
 use video_output::{
     ActiveVideoEncoder, AudioGuardMode, ClockPort, EncoderHealth, EncoderPauseState, LifecycleGuardPort,
@@ -26,7 +29,9 @@ use video_output::{
 
 use super::audio_pipeline::{AudioLiveControl, AudioPipelineHandle, AudioPipelineSummary, AudioProcessedSink};
 use super::mov_session::{MovActiveEncoder, MovSessionParams, RustMuxAudioKind};
+use super::muxer_choice::FileMuxer;
 use crate::clock_offset::SystemClocks;
+use crate::flight_recorder::RecordingJournal;
 
 const AUDIO_START_MUTE_MS: u32 = 250;
 pub(super) const DEFAULT_HDR_PEAK_NITS: u16 = 1000;
@@ -96,6 +101,8 @@ pub struct ShellVideoEncoderPort {
     active_route_status: Arc<Mutex<Option<AudioRouteStatus>>>,
     active_live_control: Arc<Mutex<Option<AudioLiveControl>>>,
     last_audio_summary: Arc<Mutex<Option<AudioPipelineSummary>>>,
+    /// Журнал записи («чёрный ящик»): порт берёт у него журнал пакетов для сессии записи файла.
+    journal: Mutex<RecordingJournal>,
 }
 
 impl ShellVideoEncoderPort {
@@ -112,7 +119,23 @@ impl ShellVideoEncoderPort {
             active_route_status: Arc::new(Mutex::new(None)),
             active_live_control: Arc::new(Mutex::new(None)),
             last_audio_summary: Arc::new(Mutex::new(None)),
+            journal: Mutex::new(RecordingJournal::off()),
         }
+    }
+
+    /// Подключает журнал записи («чёрный ящик»). По умолчанию журнала нет.
+    pub fn set_journal(&self, journal: RecordingJournal) {
+        *self.journal.lock().unwrap_or_else(PoisonError::into_inner) = journal;
+    }
+
+    /// Писать ли пакеты файла в журнал в записи, которая открывается СЕЙЧАС. Флаг фиксируется при открытии
+    /// журнала записи и до её конца не меняется (E14). Rust-муксер берёт его сам; для системного MP4 (Kotlin)
+    /// порт передаёт его в сессию записи при открытии.
+    pub fn journal_packets_enabled(&self) -> bool {
+        self.journal
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .packets_enabled()
     }
 
     /// Подключает сервис проверки SAF-папок и внешнего USB OTG.
@@ -171,7 +194,10 @@ impl ShellVideoEncoderPort {
             .clone()
     }
 
-    fn default_target_for(destination: &StorageDestination, container: ContainerFormat) -> VideoOutputTarget {
+    pub(super) fn default_target_for(
+        destination: &StorageDestination,
+        container: ContainerFormat,
+    ) -> VideoOutputTarget {
         let mime_type = container.mime_type();
         match destination {
             StorageDestination::DefaultMediaStore => VideoOutputTarget::MediaStore {
@@ -333,10 +359,11 @@ impl VideoEncoderPort for ShellVideoEncoderPort {
             AudioChannelLayout::Mono => 1_u16,
             AudioChannelLayout::Stereo => 2_u16,
         };
-        let is_mov = matches!(request.container, ContainerFormat::Mov)
-            || matches!(request.audio.format, AudioFormat::WavLpcm { .. });
-        let use_rust_mp4 = !is_mov && matches!(request.mp4_muxer, Mp4MuxerBackend::RustIsomMuxer);
-        let use_rust_muxer = is_mov || use_rust_mp4;
+        // То же решение берёт заголовок журнала «чёрный ящик» (`FileMuxer::choose`): порт и журнал не расходятся.
+        let file_muxer = FileMuxer::choose(request.container, request.audio.format, request.mp4_muxer);
+        let is_mov = file_muxer == FileMuxer::RustMov;
+        let use_rust_mp4 = file_muxer == FileMuxer::RustMp4;
+        let use_rust_muxer = file_muxer.is_rust();
 
         let aac_bitrate_bps = match request.audio.format {
             AudioFormat::Aac { bitrate_kbps } => bitrate_kbps.as_bps(),
@@ -395,6 +422,12 @@ impl VideoEncoderPort for ShellVideoEncoderPort {
             codec,
             color,
             audio: audio_spec,
+            // Флаг фиксируется на всю запись (E14): Kotlin-сессия системного MP4 получает его при открытии.
+            packet_journal: if self.journal_packets_enabled() {
+                PacketJournaling::On
+            } else {
+                PacketJournaling::Off
+            },
         };
         let session = self.service.open(&spec).map_err(|err| match err {
             VideoRecorderFailure::UsbDisconnected { .. } => VideoEncoderPortError::UsbDisconnected,
@@ -484,6 +517,11 @@ impl VideoEncoderPort for ShellVideoEncoderPort {
                     sample_rate_hz: 48_000,
                     channel_count: channel_count as u8,
                     audio_kind,
+                    packet_journal: self
+                        .journal
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .packet_journal(file_muxer.journal_backend()),
                 },
                 audio_pair,
                 Arc::clone(&self.last_audio_summary),
@@ -531,6 +569,8 @@ impl VideoEncoderPort for ShellVideoEncoderPort {
             session,
             audio: audio_handle,
             shared_audio_summary: Arc::clone(&self.last_audio_summary),
+            journal: self.journal.lock().unwrap_or_else(PoisonError::into_inner).clone(),
+            failure_reported: AtomicBool::new(false),
         }))
     }
 }
@@ -539,6 +579,21 @@ struct ShellActiveEncoder {
     session: Box<dyn VideoRecorderSession>,
     audio: Option<AudioPipelineHandle>,
     shared_audio_summary: Arc<Mutex<Option<AudioPipelineSummary>>>,
+    /// Журнал записи («чёрный ящик»): отказ платформенной сессии (кодер или системный муксер) пишется событием.
+    journal: RecordingJournal,
+    /// Отказ сессии уже записан: `poll_health` зовётся каждый тик, а событие нужно одно.
+    failure_reported: AtomicBool,
+}
+
+impl ShellActiveEncoder {
+    /// Записывает `muxer_failure` при ПЕРВОМ отказе платформенной сессии записи файла.
+    fn report_session_failure(&self, reason: &'static str) {
+        if !self.failure_reported.swap(true, Ordering::Relaxed) {
+            self.journal.event(EventRecord::MuxerFailure {
+                reason: Some(StaticLabel::new(reason)),
+            });
+        }
+    }
 }
 
 impl ActiveVideoEncoder for ShellActiveEncoder {
@@ -571,11 +626,15 @@ impl ActiveVideoEncoder for ShellActiveEncoder {
         match self.session.poll_state() {
             VideoRecorderRuntimeState::Running | VideoRecorderRuntimeState::Paused => EncoderHealth::Running,
             VideoRecorderRuntimeState::Failed(VideoRecorderFailure::UsbDisconnected { .. }) => {
+                self.report_session_failure("usb_disconnected");
                 EncoderHealth::UsbDisconnected
             }
-            VideoRecorderRuntimeState::Failed(err) => EncoderHealth::Failed {
-                detail: err.to_string(),
-            },
+            VideoRecorderRuntimeState::Failed(err) => {
+                self.report_session_failure("session_failed");
+                EncoderHealth::Failed {
+                    detail: err.to_string(),
+                }
+            }
         }
     }
 

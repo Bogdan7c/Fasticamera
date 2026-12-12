@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 
 use serde::Serialize;
 
+use crate::flight_recorder::{FlightRecorder, FlightRecorderLink, RecorderIdentity};
 use crate::logging::{LoggingInstall, install_global_logging};
 use crate::panic_report::install_panic_hook;
 use crate::runtime_config::RuntimeConfig;
@@ -16,6 +17,9 @@ use crate::runtime_config::RuntimeConfig;
 /// отдельные экземпляры нужны тестам, чтобы проверять переходы состояния.
 pub struct NativeRuntime {
     config: OnceLock<RuntimeConfig>,
+    /// Журнал «чёрный ящик»: создаётся один раз вместе с конфигом и живёт весь процесс (служба, управляющий поток).
+    /// Недоступный журнал (нет каталога, служба не создалась) — тоже значение: тумблер в настройках остаётся.
+    flight_recorder: OnceLock<FlightRecorder>,
 }
 
 /// Итог `initialize`. Поле `status` в JSON: `initialized` / `already_initialized` / `failed`.
@@ -45,6 +49,7 @@ impl NativeRuntime {
     pub const fn new() -> Self {
         Self {
             config: OnceLock::new(),
+            flight_recorder: OnceLock::new(),
         }
     }
 
@@ -71,6 +76,7 @@ impl NativeRuntime {
         }
         match self.config.set(requested.clone()) {
             Ok(()) => {
+                self.start_flight_recorder(&requested);
                 tracing::info!(
                     target: "fasticamera::runtime",
                     build_type = ?requested.build_type(),
@@ -95,12 +101,42 @@ impl NativeRuntime {
     pub fn config(&self) -> Option<&RuntimeConfig> {
         self.config.get()
     }
+
+    /// Создаёт журнал по принятому конфигу (один раз на процесс). Никогда не роняет запуск: отказ — недоступный журнал
+    /// с предупреждением в логе (см. `FlightRecorder::start`).
+    fn start_flight_recorder(&self, config: &RuntimeConfig) {
+        let recorder = FlightRecorder::start(config.flight_recorder(), RecorderIdentity::from_config(config));
+        if self.flight_recorder.set(recorder).is_err() {
+            tracing::error!(target: "fasticamera::runtime", "журнал уже создан: повторное создание отброшено");
+        }
+    }
+
+    /// Журнал процесса: ссылка для настроек, рекордера, роутера и систем. Пока `initialize` не прошёл, журнала нет
+    /// (`None`): так хук паник и ранний код отличают «ещё нет» от «недоступен».
+    pub fn flight_recorder(&self) -> Option<&FlightRecorderLink> {
+        self.flight_recorder.get().map(FlightRecorder::link)
+    }
+
+    /// Приёмник журнала для горячих путей (в том числе вызова из JNI, ~110 раз в секунду). Безблокировочно: атомарная
+    /// загрузка `OnceLock` и ссылка на приёмник, без клона и без замков. Журнала нет — приёмник-пустышка.
+    pub fn journal_sink(&self) -> &frame_journal::JournalSink {
+        match self.flight_recorder.get() {
+            Some(recorder) => recorder.link().sink(),
+            None => disabled_sink(),
+        }
+    }
 }
 
 impl Default for NativeRuntime {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Пустышка-приёмник на процесс для случая «журнала ещё нет»: ссылку на неё можно отдавать без клонирования.
+fn disabled_sink() -> &'static frame_journal::JournalSink {
+    static DISABLED: OnceLock<frame_journal::JournalSink> = OnceLock::new();
+    DISABLED.get_or_init(frame_journal::JournalSink::disabled)
 }
 
 fn already_initialized(active: &RuntimeConfig, requested: &RuntimeConfig) -> InitReport {
@@ -190,6 +226,40 @@ mod tests {
             runtime.initialize(DEBUG_CONFIG),
             InitReport::Initialized { .. }
         ));
+    }
+
+    #[test]
+    fn initialize_creates_the_journal_once_and_without_a_directory_it_is_unavailable_but_present() {
+        let runtime = NativeRuntime::new();
+        assert!(runtime.flight_recorder().is_none(), "до initialize журнала нет");
+        assert!(!runtime.journal_sink().is_base_active());
+
+        runtime.initialize(DEBUG_CONFIG);
+        let journal = runtime
+            .flight_recorder()
+            .expect("после initialize журнал есть (хоть и недоступный)");
+        assert!(!journal.is_available());
+        assert!(
+            journal
+                .unavailable_reason()
+                .is_some_and(|reason| reason.contains("flight_recorder.directory"))
+        );
+    }
+
+    #[test]
+    fn initialize_with_a_directory_makes_the_journal_available_and_a_repeat_keeps_the_first_one() {
+        let directory = crate::flight_recorder::test_support::TempDirectory::new("runtime-init");
+        let config = format!(
+            r#"{{"build_type":"debug","log_filter":"debug","flight_recorder":{{"directory":{}}}}}"#,
+            serde_json::to_string(&directory.path().to_string_lossy()).expect("путь")
+        );
+        let runtime = NativeRuntime::new();
+        runtime.initialize(&config);
+        assert!(runtime.flight_recorder().expect("журнал").is_available());
+
+        // Повторный initialize (новая Activity) журнал не пересоздаёт: служба и поток управления одни на процесс.
+        runtime.initialize(&config);
+        assert!(runtime.flight_recorder().expect("журнал").is_available());
     }
 
     #[test]

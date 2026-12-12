@@ -160,6 +160,9 @@ pub(in crate::vulkan_backend::camera) struct StabilizerCore<L: ReleasableLease> 
     last_gyro_ns: Option<i64>,
     next_frame_id: u64,
     degraded_frames: u64,
+    /// Приёмник журнала «чёрного ящика» (по умолчанию выключен): каждый кадр без стабилизации — событие в момент,
+    /// когда он засчитан.
+    journal: frame_journal::JournalSink,
     health: StabilizerHealthDiagnostics,
     timing_memory: StreamTimingMemory,
     frame_crops: std::collections::VecDeque<(u64, PixelRect, PixelSize)>,
@@ -273,11 +276,26 @@ impl<L: ReleasableLease> StabilizerCore<L> {
             last_gyro_ns: None,
             next_frame_id: 1,
             degraded_frames: 0,
+            journal: frame_journal::JournalSink::disabled(),
             health,
             timing_memory: StreamTimingMemory::default(),
             frame_crops: std::collections::VecDeque::with_capacity(crop_history_capacity),
             orientation_book: orientation_control::OrientationBook::default(),
         })
+    }
+
+    /// Подключает приёмник журнала «чёрного ящика» (см. поле `journal`).
+    #[must_use]
+    pub(in crate::vulkan_backend::camera) fn with_journal(mut self, sink: frame_journal::JournalSink) -> Self {
+        self.journal = sink;
+        self
+    }
+
+    /// Кадр прошёл без стабилизации (нет геометрии камеры или тайминга, либо стабилизатор сам деградировал): счётчик
+    /// и событие `stabilization_degraded` рождаются в одном месте.
+    fn note_degraded_frame(&mut self) {
+        self.degraded_frames = self.degraded_frames.saturating_add(1);
+        super::journal::loss::emit_event(&self.journal, frame_journal::record::EventRecord::StabilizationDegraded);
     }
 
     /// Возвращает собственное кольцо гироскопа стабилизатора, чтобы `MotionBridge` мог читать его без
@@ -361,7 +379,7 @@ impl<L: ReleasableLease> StabilizerCore<L> {
             meta,
             self.stabilizer.config().ois_mode(),
         ) else {
-            self.degraded_frames = self.degraded_frames.saturating_add(1);
+            self.note_degraded_frame();
             return StabilizeIngest::Ready {
                 lease,
                 warp_grid: None,
@@ -379,7 +397,7 @@ impl<L: ReleasableLease> StabilizerCore<L> {
             readout_skew: resolved_timing.readout_skew,
             rows: meta.valid_area.size.height.max(1),
         }) else {
-            self.degraded_frames = self.degraded_frames.saturating_add(1);
+            self.note_degraded_frame();
             return StabilizeIngest::Ready {
                 lease,
                 warp_grid: None,
@@ -506,7 +524,7 @@ impl<L: ReleasableLease> StabilizerCore<L> {
             StabilizerOutput::Buffering { .. } => return StabilizeIngest::Buffering,
             StabilizerOutput::Ready(sf) | StabilizerOutput::Passthrough(sf) => sf,
             StabilizerOutput::Degraded { frame, .. } => {
-                self.degraded_frames = self.degraded_frames.saturating_add(1);
+                self.note_degraded_frame();
                 frame
             }
         };

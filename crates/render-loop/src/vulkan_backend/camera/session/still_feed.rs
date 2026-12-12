@@ -27,6 +27,8 @@ impl CameraSession {
     /// Цепочка показа пересоздана: номера показов начались заново.
     pub fn note_presents_restarted(&mut self) {
         self.still_feed.note_presents_restarted();
+        // Журнал: новая цепочка — новое поколение номеров показов.
+        self.viewfinder.journal_mut().begin_swapchain();
         // Цепочка новая: на её картинках ещё ничего не показано, прежний кадр сравнения больше не на экране.
         self.unchanged.invalidate();
     }

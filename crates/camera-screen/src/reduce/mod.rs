@@ -31,6 +31,7 @@ mod scope_labels;
 mod scopes;
 mod sensors;
 mod settings;
+mod settings_debug;
 mod settings_video;
 mod shutter;
 mod video;
@@ -94,6 +95,9 @@ mod scopes_tests;
 #[cfg(test)]
 #[path = "sensors_tests.rs"]
 mod sensors_tests;
+#[cfg(test)]
+#[path = "settings_debug_tests.rs"]
+mod settings_debug_tests;
 #[cfg(test)]
 #[path = "settings_tests.rs"]
 mod settings_tests;
@@ -471,6 +475,7 @@ fn dispatch_action(ctx: &mut Ctx<'_>, action: ScreenAction) -> ActionOutcome {
         ScreenAction::SettingsSliderKeyboardRequested(target) => {
             settings_video::on_slider_keyboard_requested(ctx, target)
         }
+        ScreenAction::ClearJournalsTapped => settings_debug::on_clear_journals_tapped(ctx),
         ScreenAction::SafPickerRequested(target) => settings_video::on_saf_picker_requested(ctx, target),
         ScreenAction::SafDirectoryRequestIssued { id, target } => {
             settings_video::on_saf_request_issued(ctx, id, target)

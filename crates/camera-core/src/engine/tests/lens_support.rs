@@ -3,6 +3,7 @@
 use camera_contract::fixtures::camera_id;
 use camera_contract::ids::{LensFacing, LensRole};
 use camera_contract::zoom::{LensIntent, LensIntentChannel, ZoomGesture, ZoomRatio};
+use frame_journal::JournalSink;
 
 use super::*;
 use crate::lens_status::LensSwitchState;
@@ -19,6 +20,11 @@ pub(super) struct LensRig {
 impl LensRig {
     /// Движок с ящиком намерений, каталог прочитан, камера не открыта.
     pub(super) fn closed() -> Self {
+        Self::closed_with_journal(JournalSink::disabled())
+    }
+
+    /// То же, но с приёмником журнала в движке (тесты отдачи фактов в «чёрный ящик»).
+    pub(super) fn closed_with_journal(journal: JournalSink) -> Self {
         let intents = LensIntentChannel::new();
         let config = CameraEngineConfig::default();
         let fake = FakeBackendControl::new();
@@ -27,7 +33,8 @@ impl LensRig {
         let backend = fake.backend(BackendEventSink::new(listener));
         let wiring = ThreeAWiring::vendor(&config.three_a);
         let engine = CameraEngine::with_wiring(config, AppPresence::Foreground, backend, wiring)
-            .with_lens_wiring(LensWiring::new(intents.clone()));
+            .with_lens_wiring(LensWiring::new(intents.clone()))
+            .with_journal(journal);
         let mut rig = Rig::from_parts(engine, fake, collector);
         rig.engine.load_catalog(rig.now);
         rig.fresh_events();
@@ -37,7 +44,12 @@ impl LensRig {
 
     /// Основная камера стримит 4:3@60, пришли кадры: `Steady(Wide)`. Журналы очищены.
     pub(super) fn streaming_on_wide() -> Self {
-        let mut lens = Self::closed();
+        Self::streaming_on_wide_with_journal(JournalSink::disabled())
+    }
+
+    /// То же, но с приёмником журнала в движке.
+    pub(super) fn streaming_on_wide_with_journal(journal: JournalSink) -> Self {
+        let mut lens = Self::closed_with_journal(journal);
         lens.rig.send(CameraCommand::Open { target: wide() });
         lens.rig.send(CameraCommand::Configure {
             mode: mode_raw10_4x3_at(60),

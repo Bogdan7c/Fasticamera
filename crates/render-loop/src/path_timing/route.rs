@@ -14,6 +14,30 @@ pub enum StepRoute {
     ThroughChainImage(ThroughChainReason),
 }
 
+impl StepRoute {
+    /// Метка маршрута для журнала «чёрного ящика» (`video_step.route`, `snake_case`):
+    /// * `direct` — хвост ISP пишет кадр прямо в картинку кодера;
+    /// * `through_chain_<причина>` — прежний путь через картинку цепочки, причина — [`ThroughChainReason::label`]
+    ///   (`no_file_frame`, `disabled_by_switch`, `direct_write_unavailable`, `no_reserved_image`,
+    ///   `front_camera_is_base_layer`, `chain_needs_scale`, `relative_quarter_turn`).
+    ///
+    /// Значения перечислены литералами, а не склеены: метка журнала — `&'static str` без выделения памяти.
+    pub const fn journal_label(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::ThroughChainImage(reason) => match reason {
+                ThroughChainReason::NoFileFrame => "through_chain_no_file_frame",
+                ThroughChainReason::DisabledBySwitch => "through_chain_disabled_by_switch",
+                ThroughChainReason::DirectWriteUnavailable => "through_chain_direct_write_unavailable",
+                ThroughChainReason::NoReservedImage => "through_chain_no_reserved_image",
+                ThroughChainReason::FrontCameraIsBaseLayer => "through_chain_front_camera_is_base_layer",
+                ThroughChainReason::ChainNeedsScale => "through_chain_chain_needs_scale",
+                ThroughChainReason::RelativeQuarterTurn => "through_chain_relative_quarter_turn",
+            },
+        }
+    }
+}
+
 /// Почему шаг пошёл прежним путём. Каждая причина — отдельная цифра в статусе: слитый счётчик «не прямо» прятал бы,
 /// какое именно условие не выполнено.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -112,6 +136,22 @@ impl EncoderRouteCounters {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn journal_labels_name_the_route_and_the_reason_and_never_repeat() {
+        assert_eq!(StepRoute::Direct.journal_label(), "direct");
+        let mut seen = vec!["direct"];
+        for reason in ThroughChainReason::ALL {
+            let label = StepRoute::ThroughChainImage(reason).journal_label();
+            assert_eq!(
+                label,
+                format!("through_chain_{}", reason.label()),
+                "метка маршрута = префикс + имя причины отчёта"
+            );
+            assert!(!seen.contains(&label), "повтор метки {label}");
+            seen.push(label);
+        }
+    }
 
     #[test]
     fn reason_indices_are_dense_unique_and_match_the_all_list() {

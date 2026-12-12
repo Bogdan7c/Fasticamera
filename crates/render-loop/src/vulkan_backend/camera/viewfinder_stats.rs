@@ -17,6 +17,7 @@ use isp_vulkan::viewfinder::{VariantCacheStats, ViewfinderImage};
 use super::headroom_stats::{HeadroomBenchStats, HeadroomLiveState};
 use super::isp_failure_log::{FailureReport, RepeatedFailureGate};
 use super::isp_params::{HintsSource, ParamsDecision, ParamsOutcome, ParamsUnavailable};
+use super::journal::RenderJournal;
 use super::pipelines::viewfinder_denoise_policy::PolicyTelemetrySnapshot;
 use super::settings::ViewfinderSettings;
 use super::video_probe::VideoProbeStats;
@@ -82,6 +83,9 @@ pub struct ViewfinderStats {
     path_timing: Arc<PathTimingRecorder>,
     /// Ограничитель повторов журнала для отказа записи ISP видоискателя (счётчик при этом считает каждый кадр).
     isp_failure_gate: RepeatedFailureGate,
+    /// Отдача записей «чёрного ящика» (по умолчанию приёмник выключен). Лежит здесь, потому что статистика
+    /// переживает surface: поколение swapchain журнала растёт на всё время жизни бэкенда.
+    journal: RenderJournal,
 }
 
 /// Накопленная статистика шумодава видоискателя за жизнь бэкенда.
@@ -274,7 +278,27 @@ impl ViewfinderStats {
             denoise: DenoiseStats::new(window_frames),
             path_timing: Arc::default(),
             isp_failure_gate: RepeatedFailureGate::default(),
+            journal: RenderJournal::default(),
         }
+    }
+
+    /// Подключает приёмник журнала «чёрного ящика»: его получают отдача потока рендера и правила видеопробы, которые
+    /// сами рождают сбои (счётчики видеопробы). Без вызова приёмник выключен и ни одна запись не собирается.
+    #[must_use]
+    pub fn with_journal(mut self, sink: frame_journal::JournalSink) -> Self {
+        self.video_probe.set_journal(sink.clone());
+        self.journal = RenderJournal::new(sink);
+        self
+    }
+
+    /// Отдача записей журнала.
+    pub(in crate::vulkan_backend) fn journal(&self) -> &RenderJournal {
+        &self.journal
+    }
+
+    /// Отдача записей журнала с изменением её состояния (поколение swapchain, факты тика, учёт шагов).
+    pub(in crate::vulkan_backend) fn journal_mut(&mut self) -> &mut RenderJournal {
+        &mut self.journal
     }
 
     /// Подключает общий измеритель видеопути вместо собственного (пустого).
@@ -336,6 +360,8 @@ impl ViewfinderStats {
         now: std::time::Instant,
     ) -> FailureReport {
         let report = self.isp_failure_gate.note_failure(&reason, now);
+        // Журнал «чёрного ящика» получает КАЖДЫЙ отказ (ограничитель повторов нужен только текстовому логу).
+        self.journal.event(frame_journal::record::EventRecord::IspRecordFailed);
         self.counters.isp_record_failures += 1;
         self.counters.last_isp_failure = Some(reason);
         report

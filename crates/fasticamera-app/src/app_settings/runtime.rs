@@ -24,7 +24,7 @@ use std::sync::Arc;
 use camera_core::StreamingPause;
 use camera_screen::{CameraActivityWish, ScreenAction};
 use render_loop::viewfinder::{VideoProbeCommand, ViewfinderCommand};
-use settings_contract::{AppSettings, Haptics, SettingChange, SettingsSnapshot, ShootingMemory};
+use settings_contract::{AppSettings, FlightRecorderSwitch, Haptics, SettingChange, SettingsSnapshot, ShootingMemory};
 
 use app_config::{ChangeOutcome, PersistenceOutcome, RememberOutcome, SettingsStore};
 
@@ -37,6 +37,7 @@ use super::translate::{
     lens_shading_control_for, low_light_priority_of, photo_auto_max_shutter_of, resume_rule_of, still_plan_settings_of,
     video_auto_low_light_fps_of, video_view_assist_of,
 };
+use crate::flight_recorder::{FlightRecorderLink, PostOutcome};
 use crate::still_plan_settings::StillPlanSettingsSource;
 use crate::viewfinder_control::{ControlDelivery, RenderAdjustment, RenderControl};
 use camera_contract::control::ExposureTime;
@@ -55,6 +56,8 @@ pub struct SettingsWiring {
     pub store: SettingsStore,
     /// Ячейка плана снимка: ТА ЖЕ, что читает сервис снимка на каждом нажатии.
     pub still_plan: StillPlanSettingsSource,
+    /// Журнал «чёрный ящик»: тумблер настроек доносится до него через управляющий поток (не на потоке рендера).
+    pub flight_recorder: FlightRecorderLink,
 }
 
 impl SettingsWiring {
@@ -73,6 +76,7 @@ impl SettingsWiring {
         SettingsRuntime {
             store: self.store.clone(),
             still_plan: self.still_plan.clone(),
+            flight_recorder: self.flight_recorder.clone(),
             engine,
             render,
             seen_snapshot: None,
@@ -91,6 +95,7 @@ impl SettingsWiring {
             video_auto_low_light_fps: AcknowledgedLevel::new("авто-FPS видео в темноте"),
             video_motion_shutter_cap: AcknowledgedLevel::new("потолок выдержки видео ради резкости"),
             video_view_assist: AcknowledgedLevel::new("LOG View Assist видоискателя"),
+            flight_recorder_switch: AcknowledgedLevel::new("тумблер журнала Flight Recorder"),
             counters: SettingsCounters::default(),
         }
     }
@@ -108,6 +113,7 @@ fn streaming_pause_of(wish: CameraActivityWish) -> StreamingPause {
 pub struct SettingsRuntime {
     store: SettingsStore,
     still_plan: StillPlanSettingsSource,
+    flight_recorder: FlightRecorderLink,
     engine: Box<dyn EngineSettingsPort>,
     render: Arc<dyn RenderControl>,
     /// Снимок, о котором экран уже знает; `None` — экрану ещё ничего не отправляли.
@@ -128,6 +134,7 @@ pub struct SettingsRuntime {
     video_auto_low_light_fps: AcknowledgedLevel<VideoAutoLowLightFps>,
     video_motion_shutter_cap: AcknowledgedLevel<MotionShutterCap>,
     video_view_assist: AcknowledgedLevel<ViewAssistMode>,
+    flight_recorder_switch: AcknowledgedLevel<FlightRecorderSwitch>,
     counters: SettingsCounters,
 }
 
@@ -261,6 +268,12 @@ impl SettingsRuntime {
         self.video_view_assist.drive(settings.video.view_assist, |mode| {
             deliver_video_view_assist(render, mode)
         });
+        // Журнал: просьба уходит в почтовый ящик управляющего потока, службу на потоке рендера не зовём.
+        let journal = &self.flight_recorder;
+        self.flight_recorder_switch
+            .drive(settings.debug.flight_recorder, |setting| {
+                deliver_flight_recorder(journal, setting)
+            });
     }
 
     /// Исходы записей `settings.json`: неудачные считаем (предупреждение `SaveFailed` уже лежит в снимке).
@@ -301,6 +314,17 @@ impl SettingsRuntime {
         }
     }
 
+    /// `Effect::ClearFlightRecorderJournals`: просит управляющий поток удалить закрытые журналы. Поток рендера диск
+    /// не ждёт: исход приходит в лог (и в `drain_outcomes` ссылки на журнал). Журнала нет — просьба отброшена с
+    /// предупреждением.
+    pub fn clear_flight_recorder_journals(&mut self) -> PostOutcome {
+        let outcome = self.flight_recorder.post_clear();
+        if outcome == PostOutcome::Unavailable {
+            tracing::warn!(target: LOG_TARGET, reason = ?self.flight_recorder.unavailable_reason(), "очистка журналов невозможна: журнал недоступен");
+        }
+        outcome
+    }
+
     /// Играть ли вибро-отклик сейчас; выключенный отклик считается.
     pub fn haptics_allowed(&mut self) -> bool {
         let allowed = self.store.snapshot().settings.feedback.haptics == Haptics::On;
@@ -318,6 +342,14 @@ impl SettingsRuntime {
             self.pause
                 .drive(StreamingPause::Running, |pause| self.engine.set_streaming_pause(pause));
         }
+    }
+}
+
+/// Тумблер журнала: желаемое состояние в ящик управляющего потока (`launch_override` учитывает ссылка).
+fn deliver_flight_recorder(journal: &FlightRecorderLink, setting: FlightRecorderSwitch) -> Delivery {
+    match journal.post_setting(setting) {
+        PostOutcome::Posted => Delivery::Accepted,
+        PostOutcome::Unavailable => Delivery::Unavailable,
     }
 }
 

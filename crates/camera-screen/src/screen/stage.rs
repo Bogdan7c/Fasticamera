@@ -27,6 +27,7 @@ use crate::widget::calibration::{CalibrationSection, MenuButtonDrawing, SectionK
 use crate::widget::capture_blink::CaptureBlinkWidget;
 use crate::widget::controls_drawer::ControlsDrawerWidget;
 use crate::widget::countdown::CountdownWidget;
+use crate::widget::debug_badge::DebugBadgeWidget;
 use crate::widget::error::WidgetError;
 use crate::widget::flip_button::FlipButtonWidget;
 use crate::widget::focus_indicator::FocusIndicatorWidget;
@@ -571,6 +572,7 @@ impl Stage {
         blink.draw(ctx, &mut layers)?;
         self.focus.draw(ctx, &mut layers)?;
         self.banner.draw(ctx, &mut layers, &mut self.texts)?;
+        DebugBadgeWidget::draw(ctx, &mut layers, &mut self.texts)?;
         self.problem_banner.draw(ctx, &mut layers, &mut self.texts, |size| {
             Some(ProblemBannerWidget::photo_placement(ctx, size))
         })?;
@@ -637,6 +639,7 @@ impl Stage {
         veil.draw(ctx, &mut layers)?;
         blink.draw(ctx, &mut layers)?;
         UnavailableNoticeWidget::draw(ctx, &mut layers, &mut self.texts)?;
+        DebugBadgeWidget::draw(ctx, &mut layers, &mut self.texts)?;
         if let Some(section) = &self.calibration {
             let menu_button = if glide.is_some() {
                 MenuButtonDrawing::Suppressed

@@ -29,7 +29,7 @@ const MIN_ACCENT_PIXELS: usize = 150;
 /// боковое поле списка — 16 pt, берём меньше.
 const MARGIN_STRIP_PX: u32 = 20;
 
-fn snapshot_of(edit: impl FnOnce(&mut AppSettings)) -> ScreenAction {
+pub(crate) fn snapshot_of(edit: impl FnOnce(&mut AppSettings)) -> ScreenAction {
     let mut settings = AppSettings::default();
     edit(&mut settings);
     ScreenAction::SettingsFactsChanged(std::sync::Arc::new(SettingsSnapshot {
@@ -41,7 +41,7 @@ fn snapshot_of(edit: impl FnOnce(&mut AppSettings)) -> ScreenAction {
 }
 
 /// Экран с открытой главной страницей настроек (тем же действием, каким её открывает пункт шторки).
-fn driver_with_page(edit: impl FnOnce(&mut AppSettings)) -> ScreenDriver {
+pub(crate) fn driver_with_page(edit: impl FnOnce(&mut AppSettings)) -> ScreenDriver {
     let mut driver = ScreenDriver::new();
     driver.act(ScreenAction::ControlsMenuOpenRequested);
     driver.run(700);
@@ -66,13 +66,13 @@ fn save_if_asked(name: &str, snapshot: &Snapshot) {
 }
 
 /// Чёрная подложка на боковом поле: ни пикселя кадра камеры, ни карточки (карточки начинаются дальше поля).
-fn margin_strip_is_black(snapshot: &Snapshot) -> bool {
+pub(crate) fn margin_strip_is_black(snapshot: &Snapshot) -> bool {
     let (top, bottom) = (HEIGHT_PX / 8, HEIGHT_PX - HEIGHT_PX / 8);
     snapshot.count_in((0, top, MARGIN_STRIP_PX, bottom), |pixel| !near_black(pixel)) == 0
 }
 
 /// Центры жёлтых «пилюль» включённых переключателей (капсулы цвета акцента), px.
-fn yellow_switch_centers_px(driver: &ScreenDriver) -> Vec<(f32, f32)> {
+pub(crate) fn yellow_switch_centers_px(driver: &ScreenDriver) -> Vec<(f32, f32)> {
     let accent = UiKitTokens::default().colors.focus_yellow;
     driver
         .list()

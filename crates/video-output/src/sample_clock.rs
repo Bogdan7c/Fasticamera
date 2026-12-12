@@ -160,7 +160,9 @@ mod tests {
 
         let mut raw_muxer = new_muxer();
         let rejected = encoder_pts_us.iter().enumerate().try_for_each(|(index, pts_us)| {
-            raw_muxer.write_video_frame(pts_us - encoder_pts_us[0], index == 0, &payload)
+            raw_muxer
+                .write_video_frame(pts_us - encoder_pts_us[0], index == 0, &payload)
+                .map(|_written_sample| ())
         });
         assert!(rejected.is_err(), "без шкалы совпавшие метки муксер отвергает");
     }

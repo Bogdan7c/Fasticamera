@@ -20,6 +20,7 @@ use camera_core::backend::BackendFactory;
 use camera_core::flash_status::FlashStillObserver;
 use camera_core::white::WhiteWiring;
 use camera_core::{AppPresence, CameraRuntime, LensWiring, ThreeAWiring};
+use frame_journal::JournalSink;
 use look_contract::LookWhiteStopsBoard;
 use render_loop::viewfinder::WhiteLinks;
 use scope_contract::ScopeLabelsBoard;
@@ -76,6 +77,9 @@ pub struct CameraLinks {
     /// Наблюдатель итогов снимков со вспышкой (14d): движок сообщает ему итог, а служба снимков при запуске
     /// подключает к нему рендер (поздняя привязка, `FlashStillRelay`). Один на процесс.
     pub flash_relay: Arc<FlashStillRelay>,
+    /// Приёмник журнала («чёрный ящик»): движок на потоке камеры сам отдаёт в него смену объектива и откат частоты
+    /// потока. По умолчанию выключен (тесты, стенды): журнал только наблюдает, поведение движка от него не зависит.
+    pub journal: JournalSink,
 }
 
 /// Рендерная половина тех же ящиков ([`CameraLinks::render_side`]).
@@ -210,12 +214,13 @@ fn spawn_engine(config: &CameraConfig, backend: CameraBackendParts, links: Camer
     let look_white_stops = links.look_white_stops.clone();
     let scope_labels = links.scope_labels.clone();
     let lens_intents = links.lens_intents.clone();
-    match CameraRuntime::spawn_with_lens_wiring(
+    match CameraRuntime::spawn_with_journal(
         config.engine.clone(),
         AppPresence::Background,
         factory,
         wiring,
         LensWiring::new(lens_intents.clone()),
+        links.journal.clone(),
     ) {
         Ok((runtime, handle)) => {
             tracing::info!(

@@ -70,9 +70,11 @@ pub(super) fn create_camera_painter(
     );
     // Подписи прибора идут на доску в связке белой (решения 326, 327): та же дорога до сессии показа, что у упоров.
     pipelines.attach_scope_labels_board(camera.white_balance.links.scope_labels.clone());
-    let stats = camera.stats.take().unwrap_or_else(|| {
+    let mut stats = camera.stats.take().unwrap_or_else(|| {
         ViewfinderStats::new(camera.gpu_time_window_frames).with_path_timing(Arc::clone(camera.path_timing))
     });
+    // Журнал: цепочка показа новая, номера показов начинаются заново (поколение растёт на всё время жизни бэкенда).
+    stats.journal_mut().begin_swapchain();
     let headroom_mode = camera.settings.headroom;
     let mut session = CameraSession::new(
         context,

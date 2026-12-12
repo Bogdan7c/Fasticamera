@@ -18,7 +18,12 @@ pub enum SettingsPageConfigError {
     },
     #[error("список качества {list} пуст: выбирать было бы не из чего")]
     EmptyQualityList { list: &'static str },
+    #[error("срок подтверждения очистки журналов должен быть больше нуля: второе касание не успеть")]
+    ZeroClearJournalsConfirmWindow,
 }
+
+/// Умолчание срока подтверждения очистки журналов, мс (см. [`SettingsPageConfig::clear_journals_confirm_ms`]).
+const DEFAULT_CLEAR_JOURNALS_CONFIRM_MS: u32 = 3_000;
 
 /// Конфиг страницы настроек.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +45,10 @@ pub struct SettingsPageConfig {
     /// поддерживаемого телефона, тот же, что у драйвера записи приложения (`VideoDeviceLimits::oneplus_cph2447`);
     /// приложение подставляет свой, когда устройств станет больше.
     pub video_device_limits: VideoDeviceLimits,
+    /// Сколько мс после первого касания «Clear Journals» ждать второго (очистка необратима, поэтому двойное
+    /// касание, а не одно). `[estimate]` 3000: хватает, чтобы прочитать «Tap Again to Clear» и нажать; дольше —
+    /// риск, что забытое первое касание превратится в случайную очистку. Подбирается на приёмке.
+    pub clear_journals_confirm_ms: u32,
 }
 
 /// Видимость группы «Recorder» на главной странице.
@@ -82,6 +91,7 @@ impl Default for SettingsPageConfig {
             heif_quality_row: HeifQualityRow::Hidden,
             recorder_rows: RecorderRows::Hidden,
             video_device_limits: VideoDeviceLimits::oneplus_cph2447(),
+            clear_journals_confirm_ms: DEFAULT_CLEAR_JOURNALS_CONFIRM_MS,
         }
     }
 }
@@ -89,6 +99,9 @@ impl Default for SettingsPageConfig {
 impl SettingsPageConfig {
     /// Проверка: каждое качество — допустимое значение словаря, списки не пусты.
     pub fn validate(&self) -> Result<(), SettingsPageConfigError> {
+        if self.clear_journals_confirm_ms == 0 {
+            return Err(SettingsPageConfigError::ZeroClearJournalsConfirmWindow);
+        }
         for (list, values) in [
             ("heif_quality_choices", &self.heif_quality_choices),
             ("jpeg_quality_choices", &self.jpeg_quality_choices),

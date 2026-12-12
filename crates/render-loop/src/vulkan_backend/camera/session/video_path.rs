@@ -5,12 +5,14 @@
 
 use ash::vk;
 use camera_contract::frame_passport::RawFramePassport;
+use frame_journal::record::{EventRecord, FrameLostReason};
 use gpu_vulkan::swapchain::DisplayTarget;
 use raw_frame_stream::ViewfinderPacing;
 use shell_contract::clock::MonotonicNanos;
 use shell_contract::video_probe::VideoProbeDropReason;
 use video_contract::{StabilizationMode, VideoSourceFrame, chain_extent_for_source_frame};
 
+use super::super::journal::loss::FrameLoss;
 use super::super::pipelines::CameraPipelines;
 use super::super::pipelines::video_chain::{VideoChainSpec, VideoChainWarpMode};
 use super::super::video_path::encoder::EncoderSession;
@@ -204,7 +206,9 @@ impl CameraSession {
             // в счётчиках, а не мгновенный «таймаут от нуля».
             self.viewfinder.video_probe_mut().note_clock_failure();
             if let Some(encoder) = self.video_path.encoder_mut() {
-                encoder.feed_mut().abandon_stop_tail();
+                if encoder.feed_mut().abandon_stop_tail() {
+                    self.viewfinder.journal().event(EventRecord::StopTailTimeout);
+                }
                 self.viewfinder
                     .video_probe_mut()
                     .note_feed_counters(encoder.feed().counters());
@@ -469,6 +473,11 @@ impl CameraSession {
                 Some(passport.sensor_timestamp.as_nanos()),
                 Some(passport.sequence.0),
             );
+            self.viewfinder.journal().frame_lost(
+                FrameLoss::new(FrameLostReason::RenderNotLive)
+                    .with_seq(passport.sequence.0)
+                    .with_sensor_ns(passport.sensor_timestamp.as_nanos()),
+            );
         }
     }
 
@@ -593,7 +602,7 @@ impl CameraSession {
             motion_profile,
             self.video_path.active_warp_slot().clone(),
         )
-        .map(Some)
+        .map(|stabilizer| Some(stabilizer.with_journal(self.viewfinder.journal().sink().clone())))
         .map_err(|error| format!("не удалось запустить стабилизатор видео: {error}"))
     }
 }

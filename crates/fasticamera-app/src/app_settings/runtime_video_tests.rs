@@ -23,7 +23,7 @@ use crate::viewfinder_control::{ControlDelivery, RenderAdjustment, RenderControl
 
 /// Порт движка, который записывает команды авто-FPS в темноте (остальное принимает молча).
 #[derive(Default)]
-struct RecordingEngine {
+pub(super) struct RecordingEngine {
     low_light_fps: Mutex<Vec<VideoAutoLowLightFps>>,
     motion_caps: Mutex<Vec<MotionShutterCap>>,
 }
@@ -38,7 +38,7 @@ impl RecordingEngine {
     }
 }
 
-struct SharedEngine(Arc<RecordingEngine>);
+pub(super) struct SharedEngine(pub(super) Arc<RecordingEngine>);
 
 impl EngineSettingsPort for SharedEngine {
     fn set_flicker_protection(&self, _setting: FlickerProtectionSetting) -> Delivery {
@@ -70,7 +70,7 @@ impl EngineSettingsPort for SharedEngine {
 }
 
 /// Рендер, который всё принимает.
-struct AcceptingRender;
+pub(super) struct AcceptingRender;
 
 impl RenderControl for AcceptingRender {
     fn adjust(&self, _adjustment: RenderAdjustment) -> ControlDelivery {
@@ -82,10 +82,10 @@ impl RenderControl for AcceptingRender {
 }
 
 /// Отдельный временный каталог на тест (удаляется в конце).
-struct TempDirectory(PathBuf);
+pub(super) struct TempDirectory(PathBuf);
 
 impl TempDirectory {
-    fn new(label: &str) -> Self {
+    pub(super) fn new(label: &str) -> Self {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let path = std::env::temp_dir().join(format!(
             "fasticamera-runtime-video-{label}-{}-{}",
@@ -94,6 +94,12 @@ impl TempDirectory {
         ));
         std::fs::create_dir_all(&path).expect("каталог создан");
         Self(path)
+    }
+}
+
+impl TempDirectory {
+    pub(super) fn path(&self) -> &Path {
+        &self.0
     }
 }
 
@@ -106,7 +112,7 @@ impl Drop for TempDirectory {
     }
 }
 
-fn open_store(path: &Path) -> SettingsStore {
+pub(super) fn open_store(path: &Path) -> SettingsStore {
     let config = StoreConfig {
         min_write_interval_ms: 0,
         ..StoreConfig::default()
@@ -120,6 +126,7 @@ fn runtime_for(store: &SettingsStore, engine: &Arc<RecordingEngine>) -> Settings
     let wiring = SettingsWiring {
         store: store.clone(),
         still_plan: StillPlanSettingsSource::default(),
+        flight_recorder: crate::flight_recorder::FlightRecorderLink::unavailable("в тесте журнал не подключён"),
     };
     wiring.runtime_for_screen(Box::new(SharedEngine(Arc::clone(engine))), Arc::new(AcceptingRender))
 }

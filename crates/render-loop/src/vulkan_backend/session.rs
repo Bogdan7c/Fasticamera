@@ -28,6 +28,7 @@ use shell_contract::surface::{NativeSurface, SurfaceSize};
 #[cfg(feature = "test-support")]
 use super::ViewfinderReadback;
 use super::camera::StillFeed;
+use super::camera::journal::screen::TickCause;
 use super::camera::{
     AcquiredFrame, AutoExposureParts, CameraDrawError, CameraFeed, CameraPipelines, CameraSession, FrameDisposition,
     UiOverlayFrame, UiOverlayState, ViewfinderSettings, ViewfinderStats, WhiteBalanceParts,
@@ -38,7 +39,7 @@ use super::present_history::PresentHistory;
 use super::present_time::PresentTimePolicy;
 use crate::backend::{
     AttachError, BackendError, DisplayInfo, FrameCpuTiming, FrameGpuTiming, FrameLatchPlan, FrameTiming,
-    LatchWaitResult, PastPresentation, PresentOutcome,
+    LatchWaitResult, PresentOutcome,
 };
 use crate::camera_diagnostics::CameraStreamDiagnostics;
 use crate::path_timing::PathTimingRecorder;
@@ -49,6 +50,7 @@ mod frame_hold;
 mod metered_frame;
 #[cfg(feature = "test-support")]
 mod scope_readback;
+mod screen_journal;
 mod screen_present;
 mod timing;
 mod video_step_works;
@@ -306,6 +308,7 @@ impl AttachedDisplay {
             Ok(screen_present::ScreenPresentState::Clear) => {}
             Ok(screen_present::ScreenPresentState::StillWaiting) => {
                 self.path_timing.note_display_tick_skipped_previous_present_pending();
+                self.journal_tick_cause(TickCause::PreviousPresentPending);
                 return PresentOutcome::TimedOut;
             }
             Err(error) => return failure_outcome("queue_present", &error),
@@ -347,6 +350,7 @@ impl AttachedDisplay {
                 if armed_video {
                     self.path_timing.note_display_tick_skipped_screen_busy();
                 }
+                self.journal_tick_cause(TickCause::ScreenBusy);
                 return PresentOutcome::TimedOut;
             }
             Ok(AcquireOutcome::NeedsRecreate) => return PresentOutcome::NeedsRecreate,
@@ -695,31 +699,6 @@ impl AttachedDisplay {
             .flatten();
         self.measured_refresh_period.set(refresh_cycle);
         Some(display_info(&info, refresh_cycle))
-    }
-
-    /// Вычерпывает реальные времена показа и привязывает их к кадрам потока.
-    pub(super) fn drain_past_presentations(&mut self) -> Vec<PastPresentation> {
-        let Some(chain) = self.chain.as_ref() else {
-            return Vec::new();
-        };
-        let drained = match chain.target.drain_past_presentations() {
-            Ok(drained) => drained,
-            Err(error) => {
-                tracing::warn!(target: LOG_TARGET, %error, "не удалось вычерпать времена показа");
-                return Vec::new();
-            }
-        };
-        drained
-            .into_iter()
-            .filter_map(|past| {
-                let frame_index = self.present_history.resolve(past.present_id)?;
-                Some(PastPresentation {
-                    present_id: past.present_id,
-                    frame_index,
-                    actual_present: past.actual,
-                })
-            })
-            .collect()
     }
 
     /// Полное освобождение: дождаться GPU, уничтожить цепочку и вернуть окно, затем паттерн

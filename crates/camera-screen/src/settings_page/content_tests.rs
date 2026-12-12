@@ -83,6 +83,7 @@ fn the_main_page_has_the_groups_of_the_approved_layout_in_order() {
             Some("Preserve settings"),
             Some("Feedback"),
             None,
+            None,
             None
         ]
     );
@@ -509,6 +510,7 @@ fn by_default_the_main_page_has_no_recorder_group_and_the_layout_is_unchanged() 
             Some("Preserve settings"),
             Some("Feedback"),
             None,
+            None,
             None
         ]
     );
@@ -520,15 +522,20 @@ fn by_default_the_main_page_has_no_recorder_group_and_the_layout_is_unchanged() 
 }
 
 #[test]
-fn the_recorder_group_shows_current_length_before_the_advanced_entry() {
+fn the_recorder_group_shows_current_length_before_the_advanced_and_debug_entries() {
     let mut settings = AppSettings::default();
     settings.recorder.series_length = settings_contract::SeriesLength::FiveSeconds;
 
     let content = main_page_with(&recorder_config(), &settings);
 
     let captions: Vec<_> = content.groups.iter().map(|group| group.caption.as_deref()).collect();
-    assert_eq!(captions[captions.len() - 2], Some("Recorder"));
-    assert_eq!(captions[captions.len() - 1], None, "вход на Advanced остался последним");
+    assert_eq!(captions[captions.len() - 3], Some("Recorder"));
+    assert_eq!(
+        captions[captions.len() - 2],
+        None,
+        "вход на Advanced идёт сразу после Recorder"
+    );
+    assert_eq!(captions[captions.len() - 1], None, "вход на Debug — последний (FR16)");
     let length = row(&content, "Series length");
     assert_eq!(length.value.as_deref(), Some("5 s"));
     assert_eq!(

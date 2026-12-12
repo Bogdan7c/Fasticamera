@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::debug_text::DebugSettingsText;
 use super::video_text::VideoSettingsText;
 
 /// Все тексты страницы настроек.
@@ -31,6 +32,8 @@ pub struct SettingsPageText {
     pub notices: NoticeTexts,
     /// Тексты раздела `Settings → Video ›`.
     pub video: VideoSettingsText,
+    /// Тексты раздела `Debug` (журнал «чёрного ящика»).
+    pub debug: DebugSettingsText,
 }
 
 /// Подписи групп (рисуются ЗАГЛАВНЫМИ самим списком).
@@ -249,6 +252,7 @@ impl Default for SettingsPageText {
             footnotes: FootnoteTexts::default(),
             notices: NoticeTexts::default(),
             video: VideoSettingsText::default(),
+            debug: DebugSettingsText::default(),
         }
     }
 }

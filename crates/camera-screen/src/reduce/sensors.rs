@@ -41,6 +41,7 @@ pub(super) fn on_tick(ctx: &mut Ctx<'_>, now: MonotonicNanos) -> ActionOutcome {
     ctx.state.focus.expire_lock_wait(now);
     zoom::on_tick(ctx, now);
     pip::on_tick(ctx, now);
+    super::settings_debug::expire_overdue_confirmation(ctx, now);
     // Первый кадр с новой картинкой миниатюры защёлкивает начало растворения.
     ctx.state.thumbnail_tracker.on_tick(now);
     ActionOutcome::Applied

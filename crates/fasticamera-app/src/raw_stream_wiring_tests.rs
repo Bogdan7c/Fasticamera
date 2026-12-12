@@ -54,3 +54,33 @@ fn services_plan_the_pool_from_the_effective_config_not_the_rejected_one() {
         RawFrameStreamConfig::default().pool_slack
     );
 }
+
+#[test]
+fn the_journal_sink_is_attached_on_both_paths_of_stream_creation() {
+    // Подключение разовое: если приёмник уже стоит, повторная попытка отвечает `AlreadyAttached`. Так видно, что
+    // `create_journaled_raw_stream` подключил приёмник и при верном конфиге, и при откате на значения по умолчанию.
+    let valid = create_journaled_raw_stream(&RawFrameStreamConfig::default(), JournalSink::disabled());
+    assert_eq!(valid.rejected_config, None);
+    assert_eq!(
+        valid.stream.attach_journal(JournalSink::disabled()),
+        JournalAttachment::AlreadyAttached,
+        "верный конфиг: приёмник уже подключён при создании"
+    );
+
+    let rejected = create_journaled_raw_stream(
+        &RawFrameStreamConfig {
+            max_pending_frames: 0,
+            ..RawFrameStreamConfig::default()
+        },
+        JournalSink::disabled(),
+    );
+    assert!(
+        rejected.rejected_config.is_some(),
+        "конфиг отвергнут, поток на значениях по умолчанию"
+    );
+    assert_eq!(
+        rejected.stream.attach_journal(JournalSink::disabled()),
+        JournalAttachment::AlreadyAttached,
+        "откат на умолчания: приёмник тоже подключён"
+    );
+}

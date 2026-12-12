@@ -120,6 +120,9 @@ class VideoMediaCodecBridge(
         audioChannels: Int,
         audioBitrateBps: Int,
         initialMuteMs: Int,
+        // Писать ли пакеты файла в журнал «чёрный ящик» (`VideoRecorderSpec.packet_journal`); выключено — ни одного нативного вызова.
+        // Стоит перед хвостом переключателей кодера: последним всегда идёт `operatingRateFps` (сторожит test_jni_signatures.py).
+        packetJournal: Boolean,
         maxBFrames: Int,
         muxerWriteCode: Int,
         operatingRateFps: Int,
@@ -263,6 +266,7 @@ class VideoMediaCodecBridge(
                 initialMuteMs = initialMuteMs,
                 muxer = m,
                 encoderExperiment = encoderExperiment,
+                packetJournal = if (packetJournal) MuxerPacketJournal.enabled(NativeMuxerPacketSink) else MuxerPacketJournal.disabled(),
             )
         } catch (error: Throwable) {
             closeSuppressingInto(error) { audioRecord?.stop(); audioRecord?.release() }

@@ -73,6 +73,8 @@ impl CameraSession {
         if let Some(sample) = collected.step_gpu {
             self.viewfinder.path_timing().record_step_gpu(sample);
         }
+        // Журнал: слот собран — шаг, ждавший времени GPU, получает его запись (или освобождает слот без неё).
+        self.viewfinder.journal_mut().note_step_gpu(slot, collected.step_gpu);
         let slot_frame_index = self.slot_frame_indices.get(slot).copied().flatten();
         match collected.frame {
             Ok(frame_time) => {

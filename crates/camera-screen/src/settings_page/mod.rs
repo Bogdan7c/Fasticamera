@@ -10,6 +10,8 @@
 mod choices;
 mod config;
 mod content;
+mod debug;
+mod debug_text;
 mod labels;
 mod notice;
 mod pages;
@@ -25,6 +27,8 @@ mod video_text;
 #[path = "content_tests.rs"]
 mod content_tests;
 #[cfg(test)]
+mod debug_tests;
+#[cfg(test)]
 mod denoise_tests;
 #[cfg(test)]
 mod video_flow_tests;
@@ -39,6 +43,7 @@ mod video_tests;
 
 pub use config::{HeifQualityRow, RecorderRows, SettingsPageConfig, SettingsPageConfigError};
 pub use content::{GroupContent, PageContent, RowContent, RowIntent, SafPickerTarget, ToggleTarget};
+pub use debug_text::DebugSettingsText;
 pub use notice::{NumericNotice, NumericNoticeKind, SafNotice};
 pub use pages::PageInputs;
 pub(crate) use slider::clamp_edge;
@@ -73,6 +78,7 @@ fn item_title(text: &SettingsPageText, item: SettingItem) -> &str {
         SettingItem::PreserveRaw => &items.preserve_raw,
         SettingItem::PreserveExposure => &items.preserve_exposure,
         SettingItem::Haptics => &items.haptics,
+        SettingItem::FlightRecorder => &text.debug.flight_recorder,
         SettingItem::JpegQuality => &items.jpeg_quality,
         SettingItem::LensShading => &items.lens_shading,
         SettingItem::Metering => &items.metering,
@@ -134,6 +140,7 @@ fn page_title(text: &SettingsPageText, page: SettingsPage) -> &str {
         SettingsPage::VideoStorageDestination => &text.video.items.storage_destination,
         SettingsPage::Denoise => &text.denoise_title,
         SettingsPage::Advanced => &text.advanced_title,
+        SettingsPage::Debug => &text.debug.page_title,
         SettingsPage::Choice(item) => item_title(text, item),
     }
 }
@@ -149,6 +156,7 @@ pub fn build_page(page: SettingsPage, parent: Option<SettingsPage>, inputs: &Pag
         SettingsPage::VideoStorageDestination => video_choices::storage_destination_groups(inputs),
         SettingsPage::Denoise => pages::denoise_groups(inputs),
         SettingsPage::Advanced => pages::advanced_groups(inputs),
+        SettingsPage::Debug => debug::debug_groups(inputs),
         SettingsPage::Choice(item) => choices::choice_groups(inputs, item),
     };
     let back_label = match parent {
@@ -181,5 +189,8 @@ pub fn current_page(state: &crate::state::ScreenState, config: &SettingsPageConf
         numeric_notice: state.settings_view().numeric_notice(),
         config,
     };
-    Some(build_page(page, route.parent(), &inputs))
+    let mut content = build_page(page, route.parent(), &inputs);
+    // Подтверждение очистки журналов — состояние экрана, а не настройка: подпись строки меняется здесь.
+    debug::show_clear_confirmation(&mut content, state.settings_view().clear_journals(), &config.text);
+    Some(content)
 }

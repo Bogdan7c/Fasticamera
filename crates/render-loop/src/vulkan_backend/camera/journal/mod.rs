@@ -1,0 +1,269 @@
+//! Выдача записей «чёрного ящика» потоком рендера (план flight-recorder, сессия 01): ось времени видео и сбои.
+//!
+//! # Кто чем владеет
+//! * [`RenderJournal`] — единственная точка, через которую поток рендера отдаёт записи. Она живёт внутри
+//!   `ViewfinderStats` (статистика переживает снятие surface и пересоздание цепочки), поэтому счётчик поколений
+//!   swapchain растёт на всё время жизни бэкенда, а не одной surface;
+//! * приёмник ([`frame_journal::JournalSink`]) по умолчанию выключен (`JournalSink::disabled()`): тогда ни одна запись
+//!   не собирается, а решения конвейера от журнала не зависят ни при каком состоянии приёмника;
+//! * [`steps`] — записи шага видео и время GPU шага; [`encoder`] — подачи в кодер; [`loss`] — потери кадров, события
+//!   сбоев и действия; [`screen`] — тики экрана и реальные времена показа.
+//!
+//! # Инварианты
+//! 1. Отдача — только `JournalSink::emit_base(|| …)`: атомарная проверка и `try_send` фиксированной структуры, без
+//!    замков, ожиданий и аллокаций. Здесь нет ни одного `String`/`Vec` на пути записи.
+//! 2. Журнал только наблюдает: ни один метод этого модуля не возвращает значение, от которого зависело бы решение
+//!    конвейера.
+//! 3. Запись отдаёт тот, кто владеет состоянием, в момент его рождения. Исключение одно и названо там, где оно
+//!    есть: повторный импорт буфера камеры ([`CameraSession`](super::session::CameraSession)) считает владелец кэша
+//!    в другом crate-е, поэтому поток рендера замечает его сразу после вызова импорта (на этом же потоке).
+//! 4. Свои причины и маршруты поток рендера переводит в метки журнала здесь, словари `frame-journal` их не знают.
+
+pub(in crate::vulkan_backend::camera) mod encoder;
+pub(in crate::vulkan_backend::camera) mod loss;
+pub(in crate::vulkan_backend) mod screen;
+pub(in crate::vulkan_backend::camera) mod steps;
+
+use frame_journal::JournalSink;
+
+use self::screen::ScreenJournalState;
+use self::steps::StepGpuLedger;
+
+/// Точка отдачи записей потока рендера в журнал. См. документацию модуля.
+#[derive(Debug, Default)]
+pub(in crate::vulkan_backend) struct RenderJournal {
+    sink: JournalSink,
+    /// Шаги видео, ждущие времени GPU (по слотам ресурсов).
+    steps: StepGpuLedger,
+    /// Состояние записей экрана: поколение swapchain, факты тика.
+    screen: ScreenJournalState,
+    /// Последний отданный коэффициент зума (отдаётся только при изменении).
+    last_zoom_ratio: Option<f32>,
+}
+
+impl RenderJournal {
+    /// Журнал с приёмником `sink` (выключенный приёмник — журнал-пустышка).
+    pub(in crate::vulkan_backend) fn new(sink: JournalSink) -> Self {
+        Self {
+            sink,
+            ..Self::default()
+        }
+    }
+
+    /// Приёмник (клонируют владельцы, которым запись нужна вне статистики: стабилизатор, правила видеопробы).
+    pub(in crate::vulkan_backend) fn sink(&self) -> &JournalSink {
+        &self.sink
+    }
+
+    /// Включён ли журнал: подготовка данных ради записи нужна только тогда.
+    pub(in crate::vulkan_backend::camera) fn is_active(&self) -> bool {
+        self.sink.is_base_active()
+    }
+}
+
+/// Настоящий файл журнала для модульных тестов (общий с интеграционными тестами потока рендера).
+#[cfg(test)]
+#[path = "../../../../tests/flight_journal_rig/probe.rs"]
+pub(in crate::vulkan_backend) mod test_probe;
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::steps::{StepJournalFacts, StepTiming};
+    use super::test_probe::JournalProbe;
+    use crate::path_timing::{StepGpuSample, StepRoute, ThroughChainReason};
+    use crate::viewfinder::AwbFrameIdentity;
+    use crate::vulkan_backend::camera::video_path::step_ring::StepSlot;
+    use crate::vulkan_backend::camera::viewfinder_stats::ViewfinderStats;
+
+    fn identity(sequence: u64) -> AwbFrameIdentity {
+        AwbFrameIdentity {
+            sequence,
+            sensor_timestamp_nanos: 1_000 + i64::try_from(sequence).unwrap_or(0),
+            frame_number: None,
+        }
+    }
+
+    fn gpu_sample() -> StepGpuSample {
+        StepGpuSample {
+            denoise_align: Duration::from_micros(100),
+            isp_warp: Duration::from_micros(200),
+            encoder_compose: Some(Duration::from_micros(50)),
+            step_total: Duration::from_micros(400),
+        }
+    }
+
+    #[test]
+    fn a_step_is_journaled_at_submit_and_its_gpu_time_follows_with_the_same_keys_and_slot() {
+        let probe = JournalProbe::recording("journal-steps");
+        let mut journal = super::RenderJournal::new(probe.sink());
+        let slot = StepSlot {
+            index: 2,
+            resource_slot: 5,
+        };
+        let failed_slot = StepSlot {
+            index: 0,
+            resource_slot: 3,
+        };
+        let timing = StepTiming {
+            wait: Duration::from_micros(7),
+            cpu: Duration::from_micros(9),
+        };
+        let route = StepRoute::ThroughChainImage(ThroughChainReason::NoFileFrame);
+        journal.note_step(StepJournalFacts::submitted(identity(41), slot, route, true), timing);
+        // Сорванный сабмит: запись шага есть, времени GPU у шага не будет.
+        journal.note_step(
+            StepJournalFacts::submit_failed(identity(42), failed_slot, StepRoute::Direct),
+            timing,
+        );
+        journal.note_step_gpu(3, Some(gpu_sample()));
+        journal.note_step_gpu(5, Some(gpu_sample()));
+        let file = probe.finish();
+
+        let steps = file.of_kind("video_step");
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0]["outcome"], "submitted");
+        assert_eq!(steps[0]["route"], "through_chain_no_file_frame");
+        assert_eq!(
+            (steps[0]["wait_ns"].as_u64(), steps[0]["cpu_ns"].as_u64()),
+            (Some(7_000), Some(9_000))
+        );
+        assert_eq!(steps[0]["slot"], 2, "слот кольца шагов, а не слот ресурсов");
+        assert_eq!(steps[1]["outcome"], "submit_failed");
+        let gpu = file.of_kind("video_step_gpu");
+        assert_eq!(gpu.len(), 1, "время GPU только у принятого шага: {gpu:?}");
+        assert_eq!((gpu[0]["seq"].as_u64(), gpu[0]["slot"].as_u64()), (Some(41), Some(2)));
+    }
+
+    #[test]
+    fn the_gpu_time_of_an_accepted_step_is_journaled_once_with_the_parts_of_the_step() {
+        let probe = JournalProbe::recording("journal-gpu");
+        let mut journal = super::RenderJournal::new(probe.sink());
+        let slot = StepSlot {
+            index: 1,
+            resource_slot: 4,
+        };
+        let timing = StepTiming {
+            wait: Duration::ZERO,
+            cpu: Duration::from_micros(1),
+        };
+        journal.note_step(
+            StepJournalFacts::submitted(identity(7), slot, StepRoute::Direct, false),
+            timing,
+        );
+        journal.note_step_gpu(4, Some(gpu_sample()));
+        journal.note_step_gpu(4, Some(gpu_sample()));
+        let file = probe.finish();
+
+        assert_eq!(file.of_kind("video_step")[0]["outcome"], "isp_record_failed");
+        let gpu = file.of_kind("video_step_gpu");
+        assert_eq!(gpu.len(), 1, "время GPU шага отдаётся один раз");
+        assert_eq!(gpu[0]["seq"], 7);
+        assert_eq!(gpu[0]["slot"], 1);
+        assert_eq!(
+            (
+                gpu[0]["gpu_total_ns"].as_u64(),
+                gpu[0]["denoise_align_ns"].as_u64(),
+                gpu[0]["isp_warp_ns"].as_u64(),
+                gpu[0]["encoder_compose_ns"].as_u64()
+            ),
+            (Some(400_000), Some(100_000), Some(200_000), Some(50_000))
+        );
+    }
+
+    #[test]
+    fn a_disabled_journal_keeps_no_state_and_emits_nothing() {
+        let mut journal = super::RenderJournal::default();
+        let slot = StepSlot {
+            index: 0,
+            resource_slot: 0,
+        };
+        let timing = StepTiming {
+            wait: Duration::ZERO,
+            cpu: Duration::ZERO,
+        };
+        journal.note_step(
+            StepJournalFacts::submitted(identity(1), slot, StepRoute::Direct, true),
+            timing,
+        );
+        assert!(
+            journal.steps.awaiting.is_empty(),
+            "выключенный журнал учёта шагов не ведёт"
+        );
+        journal.note_zoom_applied(2.0);
+        assert!(
+            journal.last_zoom_ratio.is_none(),
+            "и зум не запоминает: включённый позже получит его с первого кадра"
+        );
+    }
+
+    #[test]
+    fn zoom_is_journaled_on_change_only_and_never_when_not_finite() {
+        let probe = JournalProbe::recording("journal-zoom");
+        let mut journal = super::RenderJournal::new(probe.sink());
+        for ratio in [1.0, 1.0, 2.0, f32::NAN, 2.0, 1.0] {
+            journal.note_zoom_applied(ratio);
+        }
+        let file = probe.finish();
+        let ratios: Vec<f64> = file
+            .actions("zoom")
+            .iter()
+            .map(|record| record["ratio"].as_f64().expect("ratio"))
+            .collect();
+        assert_eq!(ratios, vec![1.0, 2.0, 1.0]);
+    }
+
+    #[test]
+    fn failures_counted_by_the_video_probe_reach_the_journal_at_the_moment_they_are_counted() {
+        let probe = JournalProbe::recording("journal-probe-events");
+        let mut stats = ViewfinderStats::new(8).with_journal(probe.sink());
+        let video_probe = stats.video_probe_mut();
+        video_probe.note_teardown_blocking_fallback();
+        video_probe.note_step_submit_failure();
+        video_probe.note_step_submit_failure();
+        video_probe.note_step_ring_leaked();
+        video_probe.note_video_chain_leaked();
+        video_probe.note_clock_failure();
+        video_probe.note_encoder_lost(crate::viewfinder::EncoderLoss {
+            cause: crate::viewfinder::EncoderLossCause::PainterRebuilt,
+            last_written_sensor_ts_ns: None,
+        });
+        video_probe.note_lookahead_discarded(2, true);
+        video_probe.note_lookahead_discarded(3, false);
+        let file = probe.finish();
+
+        let count = |name: &str| file.events(name).len();
+        assert_eq!(count("teardown_blocking_fallback"), 1);
+        assert_eq!(count("step_submit_failed"), 2, "каждый срыв сабмита — событие");
+        assert_eq!(count("step_ring_leaked"), 1);
+        assert_eq!(count("video_chain_leaked"), 1);
+        assert_eq!(count("video_clock_failed"), 1);
+        assert_eq!(count("encoder_lost"), 1);
+        let lost = file.events("frame_lost");
+        assert_eq!(lost.len(), 2, "look-ahead в записи: по кадру, вне записи — нет");
+        assert!(lost.iter().all(|record| record["reason"] == "render_not_live"));
+    }
+
+    #[test]
+    fn every_isp_record_failure_is_journaled_even_when_the_text_log_is_throttled() {
+        let probe = JournalProbe::recording("journal-isp-failure");
+        let mut stats = ViewfinderStats::new(8).with_journal(probe.sink());
+        let now = Instant::now();
+        let reports: Vec<_> = (0..5)
+            .map(|_| stats.note_isp_record_failure("тот же отказ".to_owned(), now))
+            .collect();
+        let file = probe.finish();
+        assert_eq!(file.events("isp_record_failed").len(), 5, "журналу — каждый сбой");
+        let logged = reports
+            .iter()
+            .filter(|report| {
+                matches!(
+                    report,
+                    crate::vulkan_backend::camera::isp_failure_log::FailureReport::Log { .. }
+                )
+            })
+            .count();
+        assert!(logged < 5, "а текстовый лог при этом прореживается ({logged} из 5)");
+    }
+}

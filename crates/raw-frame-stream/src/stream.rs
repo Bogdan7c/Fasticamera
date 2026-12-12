@@ -7,6 +7,7 @@
 mod camera_loss_watch;
 mod deferred;
 mod hub;
+mod journal;
 mod lossless;
 mod pairing;
 mod publish;
@@ -23,6 +24,7 @@ use std::time::Instant;
 use camera_contract::capture_result::SensorTimestamp;
 use camera_contract::flash::FlashShotId;
 use camera_contract::frame_passport::{FrameCaptureDetails, FrameSequence, StreamPassport};
+use frame_journal::JournalSink;
 use serde::Serialize;
 use shell_contract::sync_fence::GpuWaitFence;
 
@@ -35,6 +37,7 @@ use crate::producer_frame::ProducerFrame;
 use crate::ring_pick::{FlashRingPick, RingPick, RingPickRequest};
 use crate::viewfinder_pacing::{ViewfinderPacing, ViewfinderPacingSwitch};
 pub use hub::FrameArrivalListener;
+pub use journal::JournalAttachment;
 use viewfinder_cell::CellTake;
 pub use viewfinder_cell::{OverflowedFrame, ViewfinderQueueState};
 
@@ -165,6 +168,14 @@ impl RawFrameStream {
     /// со следующего `begin_stream`: подключать надо ДО начала потока (или перед его перезапуском).
     pub fn attach_lossless_consumer(&self, plan: LosslessQueuePlan) -> LosslessFrames {
         LosslessFrames::attached(Arc::clone(&self.hub), plan)
+    }
+
+    /// Подключает журнал («чёрный ящик»): поток сам отдаёт ему `camera_frame` на каждый опубликованный кадр и
+    /// `frame_lost{camera_lost}` на каждую потерю кадров камерой. Запись отдаётся после отпускания замка хаба,
+    /// без ожидания; поведение и счётчики потока от журнала не зависят. Подключение разовое: пока не вызвано,
+    /// журнала нет. Зовёт владелец потока (composition root) один раз после создания.
+    pub fn attach_journal(&self, sink: JournalSink) -> JournalAttachment {
+        self.hub.attach_journal(sink)
     }
 
     pub fn counters(&self) -> RawStreamCounters {

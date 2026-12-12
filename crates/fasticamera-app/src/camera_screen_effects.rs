@@ -369,6 +369,18 @@ impl EffectExecutor {
                     initial_tree_uri,
                 } => feedback.push(self.saf.request(target, initial_tree_uri)),
                 Effect::ReleaseSafGrant { tree_uri } => self.saf.release(tree_uri),
+                // Очистка закрытых журналов Flight Recorder (FR19): просьба уходит управляющему потоку журнала,
+                // на потоке рендера диск не трогается; открытый журнал служба не удаляет.
+                Effect::ClearFlightRecorderJournals => match &mut self.settings {
+                    Some(settings) => {
+                        settings.clear_flight_recorder_journals();
+                    }
+                    None => {
+                        tracing::warn!(
+                            "очистка журналов Flight Recorder запрошена, но настроек (и журнала) в этом окружении нет"
+                        )
+                    }
+                },
                 Effect::UpdateDualCamRender(intent) => self.deliver_dual_cam_render(intent),
                 Effect::Video(intent) => {
                     if let Some(settings) = &self.settings {

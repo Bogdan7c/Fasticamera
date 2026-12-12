@@ -13,6 +13,7 @@ use std::time::Instant;
 use raw_frame_stream::RawFrameLease;
 use shell_contract::clock::MonotonicNanos;
 
+use super::super::journal::steps::StepTiming;
 use super::super::pipelines::CameraPipelines;
 use super::super::video_path::step_ring::StepSlot;
 use super::CameraSession;
@@ -54,11 +55,19 @@ impl CameraSession {
         let started_at = SystemMonotonicTimer.now().unwrap_or(now);
         let camera_frame_period = lease.passport().stream.frame_rate.frame_duration().as_duration();
         let timing = std::sync::Arc::clone(self.viewfinder.path_timing());
-        timing.record_frame_wait_at_step_start(started.saturating_duration_since(lease.arrived_at()));
+        let frame_wait = started.saturating_duration_since(lease.arrived_at());
+        timing.record_frame_wait_at_step_start(frame_wait);
         let steps_before = self.video_path.steps_submitted_total();
-        self.record_and_submit_step_stages(pipelines, slot, lease, now);
+        let journal_facts = self.record_and_submit_step_stages(pipelines, slot, lease, now);
         let cpu = started.elapsed();
         timing.record_step_cpu(cpu);
+        // Журнал «чёрного ящика» получает значения этого шага отдельно от агрегатов измерителя (они записей на кадр не
+        // хранят): шаг, дошедший до исхода сабмита, — запись `video_step`.
+        if let Some(facts) = journal_facts {
+            self.viewfinder
+                .journal_mut()
+                .note_step(facts, StepTiming { wait: frame_wait, cpu });
+        }
         // Факты шага запоминаются только для ПРИНЯТОГО сабмита: у сорванного шага меток GPU не будет.
         if self.video_path.steps_submitted_total() > steps_before {
             self.video_step_works.note_step_submitted(

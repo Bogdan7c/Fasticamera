@@ -34,6 +34,8 @@ pub mod flash_config;
 pub mod flash_status;
 pub mod handle;
 pub mod inbox;
+#[cfg(test)]
+mod journal_test_support;
 pub mod lens_status;
 pub mod lens_wiring;
 pub mod point_hold;

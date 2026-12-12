@@ -1,0 +1,306 @@
+//! Владелец жизни журнала: включает и выключает его, держит поток записи, открывает и закрывает файл записи.
+//!
+//! Методы зовут управляющие потоки приложения (настройки, сценарий записи), НЕ поток отрисовки и не поток
+//! камеры: они берут замок службы и могут ждать ответа потока записи (до `command_timeout_ms`).
+//! Продюсеры замка службы не видят: им хватает [`crate::JournalSink`].
+//!
+//! Состояние службы — одно, под одним замком, поэтому «включить», «начать запись» и «очистить» не гоняются
+//! друг с другом.
+
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::clock::boottime_ns;
+use crate::config::{ConfigError, JournalConfig};
+use crate::directory::JournalDirectory;
+use crate::layer::JournalDesired;
+use crate::outcome::{BeginOutcome, ClearOutcome, EndOutcome, JournalFailure};
+use crate::record::{JournalOwnEvent, QueuedRecord};
+use crate::recording::{RecordingJournalEnd, RecordingJournalStart};
+use crate::sink::{JournalSink, SinkShared};
+use crate::writer::{BeginRequest, Command, EndRequest, QueueSlot, WriterHandle, spawn_writer};
+
+/// Служба журнала.
+pub struct JournalService {
+    config: JournalConfig,
+    directory: JournalDirectory,
+    shared: Arc<SinkShared>,
+    /// Получатель очереди: лежит здесь, пока поток записи не запущен.
+    queue_slot: QueueSlot,
+    state: Mutex<ServiceState>,
+}
+
+/// Изменяемое состояние службы.
+struct ServiceState {
+    /// Что сейчас действует (приёмники видят именно это).
+    applied: JournalDesired,
+    /// Желание, пришедшее во время записи: действует со следующей записи (E14).
+    deferred: Option<JournalDesired>,
+    /// Файл текущей записи, если она идёт.
+    recording_path: Option<PathBuf>,
+    /// Живой поток записи; есть, пока журнал включён.
+    writer: Option<WriterHandle>,
+}
+
+impl JournalService {
+    /// Создаёт службу. Журнал выключен: потока, очереди и файлов нет, пока не придёт [`Self::set_desired`].
+    ///
+    /// Конфиг проверяется здесь: неверное значение — ошибка с именем поля, а не молчаливая подгонка.
+    pub fn new(config: JournalConfig, directory: JournalDirectory) -> Result<Self, ConfigError> {
+        config.validate()?;
+        Ok(Self {
+            config,
+            directory,
+            shared: Arc::new(SinkShared::new()),
+            queue_slot: Arc::new(Mutex::new(None)),
+            state: Mutex::new(ServiceState {
+                applied: JournalDesired::disabled(),
+                deferred: None,
+                recording_path: None,
+                writer: None,
+            }),
+        })
+    }
+
+    /// Приёмник для систем. Можно раздать до включения журнала: он оживёт, когда журнал включат.
+    pub fn sink(&self) -> JournalSink {
+        JournalSink::connected(Arc::clone(&self.shared))
+    }
+
+    /// Задаёт желаемое состояние (общий тумблер и слои). Вне записи действует сразу; во время записи —
+    /// со следующей (набор слоёв фиксируется на старте записи и стоит в заголовке, E14).
+    pub fn set_desired(&self, desired: JournalDesired) {
+        let mut state = self.lock_state();
+        if state.recording_path.is_some() {
+            state.deferred = Some(desired);
+        } else {
+            self.apply(&mut state, desired);
+        }
+    }
+
+    /// Начинает журнал записи видео: открывает файл, пишет заголовок и предысторию. Исход возвращается
+    /// синхронно; запись видео от него не зависит (сбой журнала не роняет камеру).
+    pub fn begin_recording(&self, start: RecordingJournalStart) -> BeginOutcome {
+        let mut state = self.lock_state();
+        if state.recording_path.is_some() {
+            return BeginOutcome::AlreadyRecording;
+        }
+        if !state.applied.enabled {
+            return BeginOutcome::Off;
+        }
+        let Some(writer) = state.writer.as_ref() else {
+            return BeginOutcome::Failed(JournalFailure::WriterUnavailable);
+        };
+
+        let (reply, answer) = mpsc::sync_channel(1);
+        let request = BeginRequest {
+            start,
+            layers: state.applied.layers,
+            started_ns: boottime_ns(),
+            started_unix_ms: unix_now_ms(),
+            reply,
+        };
+        if let Err(failure) = writer.send(Command::Begin(Box::new(request))) {
+            return BeginOutcome::Failed(failure);
+        }
+        match wait_for_answer(&answer, &self.config) {
+            Ok(path) => {
+                state.recording_path = Some(path.clone());
+                BeginOutcome::Started { path }
+            }
+            Err(failure) => {
+                tracing::warn!(
+                    ?failure,
+                    "frame-journal: begin_recording failed, recording continues without a journal"
+                );
+                BeginOutcome::Failed(failure)
+            }
+        }
+    }
+
+    /// Заканчивает журнал записи: поток дочерпывает очередь, пишет итог и закрывает файл.
+    pub fn end_recording(&self, end: RecordingJournalEnd) -> EndOutcome {
+        let mut state = self.lock_state();
+        if state.recording_path.is_none() {
+            return EndOutcome::NotRecording;
+        }
+        let outcome = self.finish_recording(&state, end);
+        // Что бы ни ответил поток, запись для службы закончена; отложенное желание вступает в силу.
+        state.recording_path = None;
+        if let Some(deferred) = state.deferred.take() {
+            self.apply(&mut state, deferred);
+        }
+        outcome
+    }
+
+    /// Удаляет закрытые журналы. Журнал, который пишется сейчас, не трогает (FR19). Работает и при
+    /// выключенном журнале: потока для этого не нужно.
+    pub fn clear_journals(&self) -> ClearOutcome {
+        let state = self.lock_state();
+        self.directory.clear_closed(state.recording_path.as_deref())
+    }
+
+    /// Паника в потоке приложения: событие `panic` в очередь (только `try_send`), файл пишет поток записи
+    /// и сбрасывает его на диск в ближайший такт.
+    pub fn note_panic(&self, thread_name: &str, message: &str) {
+        if !self.shared.is_active() {
+            return;
+        }
+        let event = JournalOwnEvent::Panic {
+            thread: thread_name.to_owned(),
+            message: message.to_owned(),
+        };
+        self.shared.push(QueuedRecord::journal_event(event));
+    }
+
+    fn finish_recording(&self, state: &ServiceState, end: RecordingJournalEnd) -> EndOutcome {
+        let Some(writer) = state.writer.as_ref() else {
+            return EndOutcome::Failed(JournalFailure::WriterUnavailable);
+        };
+        let (reply, answer) = mpsc::sync_channel(1);
+        if let Err(failure) = writer.send(Command::End(EndRequest {
+            ended_ns: end.ended_ns(),
+            reply,
+        })) {
+            return EndOutcome::Failed(failure);
+        }
+        match wait_for_answer(&answer, &self.config) {
+            Ok(summary) => EndOutcome::Finished(summary),
+            Err(failure) => {
+                tracing::warn!(?failure, "frame-journal: end_recording was not confirmed");
+                EndOutcome::Failed(failure)
+            }
+        }
+    }
+
+    /// Применяет желаемое состояние: поднимает или останавливает поток, публикует флаги приёмникам.
+    fn apply(&self, state: &mut ServiceState, desired: JournalDesired) {
+        if desired.enabled {
+            self.ensure_writer(state);
+            // Флаги включаем только при живом потоке: иначе записи копились бы в очереди без читателя.
+            let writer_alive = state.writer.is_some();
+            let applied = if writer_alive {
+                desired
+            } else {
+                JournalDesired::disabled()
+            };
+            self.shared.publish_state(applied.enabled, applied.layers);
+            state.applied = applied;
+        } else {
+            // Сначала выключаем приёмники, потом останавливаем поток: он дочерпывает остаток очереди.
+            self.shared.publish_state(false, desired.layers);
+            if let Some(writer) = state.writer.take() {
+                writer.stop();
+            }
+            state.applied = desired;
+        }
+    }
+
+    /// Создаёт очередь (при первом включении) и запускает поток записи, если его ещё нет.
+    fn ensure_writer(&self, state: &mut ServiceState) {
+        if state.writer.is_some() {
+            return;
+        }
+        if !self.shared.has_queue() {
+            let (sender, receiver) = mpsc::sync_channel(self.config.queue_capacity);
+            self.shared.install_queue(sender);
+            *self.queue_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(receiver);
+        }
+        match spawn_writer(
+            self.config.clone(),
+            self.directory.clone(),
+            Arc::clone(&self.shared),
+            Arc::clone(&self.queue_slot),
+        ) {
+            Ok(writer) => state.writer = Some(writer),
+            Err(error) => tracing::error!(%error, "frame-journal: cannot start the writer thread, journal stays off"),
+        }
+    }
+
+    fn lock_state(&self) -> MutexGuard<'_, ServiceState> {
+        // Отравленный замок не повод ронять камеру: состояние службы остаётся согласованным (каждая операция
+        // завершается до отпускания замка).
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Drop for JournalService {
+    /// Останавливает поток записи. Журнал открытой записи остаётся оборванным (без итога), как после гибели процесса.
+    fn drop(&mut self) {
+        self.shared.publish_state(false, crate::layer::LayerSet::empty());
+        let state = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
+        if let Some(writer) = state.writer.take() {
+            writer.stop();
+        }
+    }
+}
+
+/// Ждёт ответ потока записи не дольше срока из конфига.
+fn wait_for_answer<T>(
+    answer: &Receiver<Result<T, JournalFailure>>,
+    config: &JournalConfig,
+) -> Result<T, JournalFailure> {
+    match answer.recv_timeout(config.command_timeout()) {
+        Ok(result) => result,
+        Err(RecvTimeoutError::Timeout) => Err(JournalFailure::Timeout),
+        // Поток записи вышел, не ответив.
+        Err(RecvTimeoutError::Disconnected) => Err(JournalFailure::WriterUnavailable),
+    }
+}
+
+/// Настенное время, мс от 1970 года; `None`, если часы показывают время до 1970.
+fn unix_now_ms() -> Option<u64> {
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(since_epoch) => Some(since_epoch.as_millis() as u64),
+        Err(error) => {
+            tracing::warn!(%error, "frame-journal: wall clock is before 1970, started_unix_ms omitted");
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn missing_answer_within_the_deadline_is_a_timeout() {
+        let config = JournalConfig {
+            command_timeout_ms: 5,
+            ..JournalConfig::default()
+        };
+        let (_sender, answer) = mpsc::sync_channel::<Result<u32, JournalFailure>>(1);
+        let started = std::time::Instant::now();
+        assert_eq!(wait_for_answer(&answer, &config), Err(JournalFailure::Timeout));
+        assert!(started.elapsed() >= Duration::from_millis(5));
+    }
+
+    #[test]
+    fn answer_and_closed_channel_are_told_apart() {
+        let config = JournalConfig::default();
+        let (sender, answer) = mpsc::sync_channel::<Result<u32, JournalFailure>>(1);
+        sender.send(Ok(7)).unwrap();
+        assert_eq!(wait_for_answer(&answer, &config), Ok(7));
+        drop(sender);
+        assert_eq!(
+            wait_for_answer(&answer, &config),
+            Err(JournalFailure::WriterUnavailable)
+        );
+    }
+
+    #[test]
+    fn invalid_config_is_rejected_with_the_field_name() {
+        let config = JournalConfig {
+            queue_capacity: 0,
+            ..JournalConfig::default()
+        };
+        let error = JournalService::new(config, JournalDirectory::new("/nonexistent"))
+            .err()
+            .unwrap();
+        assert_eq!(error.field, "queue_capacity");
+    }
+}

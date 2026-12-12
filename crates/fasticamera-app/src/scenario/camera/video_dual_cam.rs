@@ -127,6 +127,8 @@ impl ObservingScenario for VideoDualCamScenario {
             Arc::new(SystemBoottimeClock),
         )
         .with_camera(running.handle().clone())
+        // Журнал «чёрный ящик» (E16): запуск сценария с `-e flight_recorder on` снимает журнал без нажатий.
+        .with_recording_journal(crate::flight_recorder::scenario_recording_journal())
         .with_video_pool_plan(context.camera.video_pool_plan())
         .with_video_pool_demand_control(context.camera.raw_stream().video_pool_demand_control())
         .with_lock_camera(LockCameraSetting::Off);

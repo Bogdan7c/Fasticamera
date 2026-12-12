@@ -39,6 +39,15 @@ pub(in crate::vulkan_backend::camera) enum FullPictureAge {
     LatestOnly,
 }
 
+/// Какой кадр камеры лежит в картинке «для показа» (паспорт для журнала «чёрного ящика»: связь «показ ↔ кадр»).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::vulkan_backend::camera) struct PictureFrame {
+    /// Наш порядковый номер кадра (`FrameSequence`).
+    pub sequence: u64,
+    /// Метка сенсора кадра, нс (`BOOTTIME`).
+    pub sensor_timestamp_ns: i64,
+}
+
 /// Что показывает цепочка и что лежит в её полноразмерной картинке.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::vulkan_backend::camera) struct LivePictures {
@@ -47,6 +56,10 @@ pub(in crate::vulkan_backend::camera) struct LivePictures {
     /// Сколько кадров записано в полноразмерную картинку (растёт на каждом шаге, писавшем её): по нему «заказ» полного
     /// кадра узнаёт, что нужный шаг уже записан.
     pub full_serial: u64,
+    /// Кадр камеры, чей выход лежит в картинке «для показа» (последний записанный шаг: и полный выход, и превью
+    /// пишет один и тот же шаг). `None` — шагов ещё не было или владелец шага не назвал кадр. Метку ставит
+    /// [`PictureLedger::stamp_frame`] сразу после записи шага, откат непринятого сабмита возвращает прежнюю.
+    pub frame: Option<PictureFrame>,
 }
 
 impl LivePictures {
@@ -54,6 +67,7 @@ impl LivePictures {
         display: DisplayPicture::FullOutput,
         full: FullPicture::Never,
         full_serial: 0,
+        frame: None,
     };
 
     /// Годится ли полноразмерная картинка читателю с требованием `age`.
@@ -96,6 +110,7 @@ impl PictureLedger {
                 display: DisplayPicture::FullOutput,
                 full: FullPicture::Latest,
                 full_serial: self.live.full_serial + 1,
+                frame: self.live.frame,
             },
             VideoPictureWritten::HalfPreviewOnly => LivePictures {
                 display: DisplayPicture::HalfPreview,
@@ -104,8 +119,16 @@ impl PictureLedger {
                     FullPicture::Stale | FullPicture::Latest => FullPicture::Stale,
                 },
                 full_serial: self.live.full_serial,
+                frame: self.live.frame,
             },
         };
+    }
+
+    /// Шаг, только что записанный методом [`Self::record`], написал кадр `frame`: картинка «для показа» теперь
+    /// содержит именно его. Вызывать сразу после `record` того же шага (метку откатит `roll_back_unsubmitted`
+    /// вместе со всем остальным состоянием слота).
+    pub(super) fn stamp_frame(&mut self, frame: PictureFrame) {
+        self.live.frame = Some(frame);
     }
 
     /// Сабмит шага слота `slot` принят: откат больше не нужен.
@@ -137,7 +160,8 @@ mod tests {
             LivePictures {
                 display: DisplayPicture::HalfPreview,
                 full: FullPicture::Never,
-                full_serial: 0
+                full_serial: 0,
+                frame: None,
             },
             "полной картинки не было и не появилось"
         );
@@ -189,6 +213,33 @@ mod tests {
             ledger.live().display,
             DisplayPicture::HalfPreview,
             "принятый шаг откатить нельзя"
+        );
+    }
+
+    #[test]
+    fn the_display_picture_names_the_frame_of_the_last_recorded_step_and_a_rollback_forgets_it() {
+        let first = PictureFrame {
+            sequence: 10,
+            sensor_timestamp_ns: 1_000,
+        };
+        let second = PictureFrame {
+            sequence: 11,
+            sensor_timestamp_ns: 2_000,
+        };
+        let mut ledger = PictureLedger::new(3);
+        assert_eq!(ledger.live().frame, None, "шагов ещё не было");
+        ledger.record(0, VideoPictureWritten::FullOutput);
+        ledger.stamp_frame(first);
+        ledger.confirm_submitted(0);
+        // Шаг с превью пишет только превью, но показываемая картинка — тоже его кадр.
+        ledger.record(1, VideoPictureWritten::HalfPreviewOnly);
+        ledger.stamp_frame(second);
+        assert_eq!(ledger.live().frame, Some(second));
+        ledger.roll_back_unsubmitted(1);
+        assert_eq!(
+            ledger.live().frame,
+            Some(first),
+            "сабмит не принят: в картинке по-прежнему прошлый кадр"
         );
     }
 }

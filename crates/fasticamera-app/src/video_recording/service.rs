@@ -34,17 +34,21 @@ use video_output::{
 };
 use video_stabilization::OisCompensationMode;
 
+use frame_journal::record::{ActionRecord, EventRecord};
+
 use super::arming::{ArmOutcome, ArmingTiming, DisarmOutcome, VideoArmFailure, VideoArming};
 use super::arming_plan::{ArmLifetime, VideoArmRequest};
 use super::audio_pipeline::AudioPipelineSummary;
 use super::encoder_loss_watch::{EncoderLossWatch, reason_after_detach, stop_reason_for_loss};
 use super::encoder_port::{ShellLifecycleGuard, ShellVideoEncoderPort};
+use super::journal_labels::stop_reason_label;
 use super::lifecycle::VideoInterruptSignal;
 use super::pool_demand::VideoPoolPlan;
 use super::render_confirm::{EncoderCloseWait, await_encoder_close, mark_encoder_close};
 use super::still_worker::{
     VideoStillCaptureOutcome, VideoStillFormatChoice, VideoStillPlatformServices, start_video_still,
 };
+use crate::flight_recorder::RecordingJournal;
 use crate::gpu_services::RenderStatusSource;
 use crate::viewfinder_control::{ControlDelivery, RenderControl};
 use crate::viewfinder_pacing_control::VideoPoolDemandControl;
@@ -102,6 +106,9 @@ pub struct ProductVideoRecorder {
     pub(super) loss_watch: EncoderLossWatch,
     /// Часы `CLOCK_BOOTTIME` (те же, что у координатора): границы записи/паузы в метках сенсора.
     pub(super) clock: Arc<dyn video_output::ClockPort>,
+    /// Журнал записи («чёрный ящик»): начало при старте, действия на границах, конец после закрытия файла.
+    /// По умолчанию журнала нет; рекордер работает как раньше.
+    pub(super) journal: RecordingJournal,
 }
 
 impl ProductVideoRecorder {
@@ -139,7 +146,16 @@ impl ProductVideoRecorder {
             live_orientation: Default::default(),
             loss_watch: EncoderLossWatch::default(),
             clock,
+            journal: RecordingJournal::off(),
         }
+    }
+
+    /// Подключает журнал записи («чёрный ящик»). Тот же журнал получает порт кодера (флаг «писать пакеты»).
+    #[must_use]
+    pub fn with_recording_journal(mut self, journal: RecordingJournal) -> Self {
+        self.encoder_port.set_journal(journal.clone());
+        self.journal = journal;
+        self
     }
 
     #[must_use]
@@ -374,6 +390,9 @@ impl ProductVideoRecorder {
             }
             return Err(format!("команда Pause не доставлена рендеру: {delivery:?}"));
         }
+        self.journal.action(ActionRecord::RecordPause {
+            boundary_ns: Some(at.as_nanos()),
+        });
         Ok(outcome)
     }
 
@@ -397,6 +416,9 @@ impl ProductVideoRecorder {
             }
             return Err(format!("команда Resume не доставлена рендерам: {delivery:?}"));
         }
+        self.journal.action(ActionRecord::RecordResume {
+            boundary_ns: Some(at.as_nanos()),
+        });
         Ok(outcome)
     }
 
@@ -440,18 +462,38 @@ impl ProductVideoRecorder {
         let Some((width, height)) = self.active_extent else {
             return Err("видеозапись неактивна".to_owned());
         };
-        start_video_still(
+        let started = start_video_still(
             services,
             &self.render,
             format,
             width,
             height,
             self.active_orientation_degrees,
-        )
+        );
+        // Фото во время записи принято в работу: действие человека пишет владелец записи.
+        if started.is_ok() {
+            self.journal.action(ActionRecord::PhotoInRecording);
+        }
+        started
     }
 
     /// Периодический опрос состояния рендера, прерываний (`A2`), здоровья кодера, места (`A4`) и тепла (`VD2`).
     pub fn poll_tick(&mut self, thermal: ThermalStatus, render_status: Option<&RenderStatus>) -> CoordinatorAction {
+        let action = self.poll_tick_unjournaled(thermal, render_status);
+        // Автостоп (потеря кодера, прерывание, нагрев, место) пишет тот, кто его решил: рекордер на выходе опроса.
+        if let CoordinatorAction::NeedFinalize(reason) = &action {
+            self.journal.event(EventRecord::AutoStop {
+                reason: stop_reason_label(reason),
+            });
+        }
+        action
+    }
+
+    fn poll_tick_unjournaled(
+        &mut self,
+        thermal: ThermalStatus,
+        render_status: Option<&RenderStatus>,
+    ) -> CoordinatorAction {
         if let Some(status) = render_status
             && let Some(vf) = status.backend.viewfinder.as_ref()
         {
@@ -508,6 +550,8 @@ impl ProductVideoRecorder {
             .finalize_after_render_detach(reason, timeout)
             .cloned()
             .map_err(|err| err.to_string());
+        // Файл закрыт, все пакеты записаны (поток муксера дождались в финализации): журнал записи закрывается.
+        self.journal.end();
         // Звук остановки играется СТРОГО ПОСЛЕ закрытия аудио/видео муксера, чтобы никогда не попасть в файл.
         let outcome = finalized.map(|phase| self.stop_outcome_for(phase));
 
@@ -554,6 +598,9 @@ impl ProductVideoRecorder {
             tracing::warn!(target: LOG_TARGET, ?delivery, "отключение кодера не доставлено рендеру");
             return None;
         }
+        self.journal.action(ActionRecord::RecordStop {
+            boundary_ns: Some(ends_at.as_nanos()),
+        });
         match await_encoder_close(render_status_source, mark, RENDER_DETACH_TIMEOUT) {
             EncoderCloseWait::Closed | EncoderCloseWait::DetachHandled => {}
             EncoderCloseWait::StatusUnavailable => {

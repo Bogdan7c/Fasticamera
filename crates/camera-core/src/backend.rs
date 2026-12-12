@@ -77,6 +77,17 @@ pub enum UnsupportedStream {
     FrameRateNotAchievable { requested: TargetFrameRate },
 }
 
+impl UnsupportedStream {
+    /// Метка причины для журнала («чёрного ящика»): `snake_case`, значения стабильны (схема v1).
+    pub fn journal_label(&self) -> &'static str {
+        match self {
+            UnsupportedStream::FormatNotOffered { .. } => "format_not_offered",
+            UnsupportedStream::ReadoutNotAvailable { .. } => "readout_not_available",
+            UnsupportedStream::FrameRateNotAchievable { .. } => "frame_rate_not_achievable",
+        }
+    }
+}
+
 /// Почему не сконфигурировалась сессия.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, thiserror::Error)]
 #[serde(rename_all = "snake_case", tag = "kind")]
@@ -92,6 +103,19 @@ pub enum ConfigureFailure {
     RejectedByHal { detail: String },
     #[error(transparent)]
     Backend(BackendFailure),
+}
+
+impl ConfigureFailure {
+    /// Метка причины для журнала («чёрного ящика»): `snake_case`, значения стабильны (схема v1).
+    /// Подробности (`detail` HAL, коды бэкенда) в журнал не идут: метка — `&'static str`, без аллокаций.
+    pub fn journal_label(&self) -> &'static str {
+        match self {
+            ConfigureFailure::DeviceDisconnected => "device_disconnected",
+            ConfigureFailure::Unsupported(unsupported) => unsupported.journal_label(),
+            ConfigureFailure::RejectedByHal { .. } => "rejected_by_hal",
+            ConfigureFailure::Backend(_) => "backend_failure",
+        }
+    }
 }
 
 /// Почему не принят повторяющийся запрос.

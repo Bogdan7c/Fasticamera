@@ -28,6 +28,8 @@ camera-contract.workspace = true
 camera-core.workspace = true
 # Экран камеры (сессия 12): «мозг» и фасад `CameraScreen`; приложение только собирает его и исполняет эффекты.
 camera-screen.workspace = true
+# Журнал «чёрный ящик» (план flight-recorder): приложение владеет службой журнала, системы получают только приёмник.
+frame-journal.workspace = true
 gpu-vulkan.workspace = true
 isp-vulkan.workspace = true
 # Стенд насыщения со стадией шумодава (`denoise` 05, G2): кандидаты временного слоя на GPU, их эталон на CPU (паритет на

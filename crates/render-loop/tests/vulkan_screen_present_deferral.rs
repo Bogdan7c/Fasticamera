@@ -29,8 +29,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use gpu_vulkan::device_buffer::DeviceBuffer;
-use gpu_vulkan::one_shot_queue::{OneShotSubmitter, SubmittedWork, WorkStatus};
 use render_loop::backend::DisplayBackend;
 use render_loop::config::{
     DisplayColorConfig, DisplayPresentTiming, RenderLoopConfig, VideoPathAbConfig, ViewfinderConfig, WhiteBalanceConfig,
@@ -43,6 +41,7 @@ use render_loop::viewfinder::{
 use video_contract::VideoFps;
 use video_path_rig::{EncoderLog, RecordingSink, arm_and_attach_sink, arm_spec, stop_and_disarm};
 use viewfinder_rig::{ViewfinderBench, frame_timestamp, neutral_gray, offer, timing};
+use vulkan_support::gpu_burner::GpuBurner;
 
 const ENCODER_EXTENT: VideoProbeTargetExtent = VideoProbeTargetExtent { width: 128, height: 72 };
 const WAKE_SPACING: Duration = Duration::from_millis(4);
@@ -77,75 +76,6 @@ fn spec_60() -> VideoArmSpec {
 
 fn path_timing(bench: &mut ViewfinderBench) -> BackendPathTiming {
     bench.backend.diagnostics().video_path_timing
-}
-
-/// «Занятый GPU»: настоящая работа GPU заданной длительности (заливка большого буфера много раз), отправленная в ту
-/// же очередь без ожидания. Более поздние сабмиты (шаги видео, кадры экрана) встают в очередь за ней, как за
-/// тяжёлым кадром на нагруженном телефоне. Ворота на ожидании семафора здесь не годятся: драйвер откладывает
-/// такие сабмиты на уровне CPU, и экспорт release-fence шага блокировал бы поток, чего с реальной нагрузкой нет.
-struct GpuBurner {
-    submitter: OneShotSubmitter,
-    buffer: DeviceBuffer,
-    fill_duration: Duration,
-    /// Последняя отправленная работа: по ней стенд узнаёт, идёт ли нагрузка до сих пор.
-    last_work: Option<SubmittedWork>,
-}
-
-const BURNER_BUFFER_BYTES: u64 = 256 * 1024 * 1024;
-
-impl GpuBurner {
-    /// Создаёт нагрузку и замеряет, сколько GPU занимает одна заливка (калибровка под конкретный GPU).
-    fn new(bench: &ViewfinderBench) -> Self {
-        let context = bench.backend.context();
-        let mut burner = Self {
-            submitter: OneShotSubmitter::new(context, 2).expect("очередь"),
-            buffer: DeviceBuffer::new(context, BURNER_BUFFER_BYTES).expect("буфер"),
-            fill_duration: Duration::from_millis(1),
-            last_work: None,
-        };
-        const CALIBRATION_FILLS: u32 = 16;
-        let started = Instant::now();
-        burner.submit_fills(CALIBRATION_FILLS);
-        burner.finish();
-        burner.fill_duration = (started.elapsed() / CALIBRATION_FILLS).max(Duration::from_micros(100));
-        burner
-    }
-
-    fn submit_fills(&mut self, fills: u32) {
-        let buffer = &self.buffer;
-        let work = self
-            .submitter
-            .submit::<gpu_vulkan::error::GpuError>(Vec::new(), |command_buffer| {
-                for _ in 0..fills {
-                    buffer.record_clear_for_compute(command_buffer, BURNER_BUFFER_BYTES)?;
-                }
-                Ok(())
-            })
-            .expect("отправка нагрузки");
-        self.last_work = Some(work);
-    }
-
-    /// Идёт ли нагрузка прямо сейчас (неблокирующий опрос fence). Нагрузка одна на очередь и не возобновляется: если
-    /// ответ «идёт», то она шла на всём отрезке времени ДО этого опроса. На этом держатся все утверждения «пока GPU
-    /// занят»: стенд проверяет не «прошло столько-то миллисекунд», а наблюдаемый факт, что нагрузка не кончилась.
-    fn is_still_running(&mut self) -> bool {
-        self.last_work
-            .as_ref()
-            .is_some_and(|work| matches!(self.submitter.poll(work), WorkStatus::Pending))
-    }
-
-    /// Ставит в очередь GPU работу примерно на `duration` и сразу возвращается.
-    fn hold_gpu_for(&mut self, duration: Duration) {
-        let fills = u32::try_from((duration.as_nanos() / self.fill_duration.as_nanos()).max(1)).expect("число");
-        self.submit_fills(fills);
-    }
-
-    /// Ждёт конца нагрузки.
-    fn finish(&mut self) {
-        self.submitter
-            .drain(Duration::from_secs(30))
-            .expect("нагрузка закончилась");
-    }
 }
 
 /// Взведённый стенд: кодер-приёмник подключён, прогрев пройден (первый шаг компилирует пайплайны — сотни мс).
@@ -262,7 +192,7 @@ struct BusyGpuRun {
 /// повторение с удвоенной нагрузкой ([`busy_gpu_scenario`]): первая причина проходит, вторая остаётся.
 fn attempt_busy_gpu(armed: &mut ArmedBench, burn: Duration) -> Option<BusyGpuRun> {
     let before = path_timing(&mut armed.bench);
-    let mut burner = GpuBurner::new(&armed.bench);
+    let mut burner = GpuBurner::new(armed.bench.backend.context());
     burner.hold_gpu_for(burn);
     let mut first_pass_done: Option<Instant> = None;
     for _ in 0..BUSY_FRAMES {
@@ -519,7 +449,7 @@ fn the_thread_polls_gpu_completion_only_when_no_wake_handle_exists_and_the_statu
     let Some(mut polled) = ArmedBench::start(DisplayPresentTiming::AfterGpuDone, WARMUP_FRAMES + 2) else {
         return;
     };
-    let mut burner = GpuBurner::new(&polled.bench);
+    let mut burner = GpuBurner::new(polled.bench.backend.context());
     burner.hold_gpu_for(Duration::from_millis(200));
     polled.offer_next_frame();
     let now = render_loop::thread::MonotonicTimer::now(&render_loop::thread::SystemMonotonicTimer).expect("часы");
@@ -540,7 +470,7 @@ fn the_thread_polls_gpu_completion_only_when_no_wake_handle_exists_and_the_statu
     let wake = RenderWake::new(vec![Arc::new(CountingTarget(AtomicU64::new(0))) as Arc<dyn WakeTarget>]);
     wake.note_video_workload(render_loop::viewfinder::VideoWorkload::Armed);
     evented.bench.backend.attach_render_wake(wake);
-    let mut burner = GpuBurner::new(&evented.bench);
+    let mut burner = GpuBurner::new(evented.bench.backend.context());
     burner.hold_gpu_for(Duration::from_millis(200));
     evented.offer_next_frame();
     let now = render_loop::thread::MonotonicTimer::now(&render_loop::thread::SystemMonotonicTimer).expect("часы");
@@ -569,7 +499,7 @@ fn a_screen_frame_waiting_for_the_gpu_keeps_the_thread_watching_even_when_no_vid
     settle_until_nothing_in_flight(&mut armed);
 
     // GPU занят, кадр камеры не подаётся (шага нет), тик экрана рисует и откладывает показ.
-    let mut burner = GpuBurner::new(&armed.bench);
+    let mut burner = GpuBurner::new(armed.bench.backend.context());
     burner.hold_gpu_for(Duration::from_millis(200));
     let outcome = armed.bench.backend.render_and_present(timing(armed.frame_index));
     assert_ne!(

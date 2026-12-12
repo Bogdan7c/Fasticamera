@@ -9,9 +9,9 @@
 
 use std::ffi::c_void;
 
-use jni::errors::ThrowRuntimeExAndDefault;
+use jni::errors::{LogErrorAndDefault, ThrowRuntimeExAndDefault};
 use jni::objects::{JClass, JString};
-use jni::sys::{JNI_ERR, JNI_VERSION_1_6, jint};
+use jni::sys::{JNI_ERR, JNI_VERSION_1_6, jint, jlong};
 use jni::{Env, JavaVM, NativeMethod, jni_str, native_method};
 
 use android_shell::package_name::PackageName;
@@ -24,6 +24,7 @@ use crate::result_line::emit_result_line;
 use crate::runtime::{InitReport, process_runtime};
 use crate::scenario::{DispatchOutcome, dispatch};
 use crate::shell_wiring;
+use crate::video_recording::system_mp4_packets::{SystemMp4PacketWire, process_intake};
 
 const NATIVE_BRIDGE_CLASS: &jni::strings::JNIStr = jni_str!("dev/fasticamera/NativeBridge");
 
@@ -35,6 +36,20 @@ const NATIVE_BRIDGE_METHODS: &[NativeMethod] = &[
     native_method! {
         static fn run_scenario(name: JString) -> JString,
         error_policy = ThrowRuntimeExAndDefault,
+    },
+    // Горячий путь потоков записи Kotlin: ошибка JNI здесь НЕ бросает исключение (оно попало бы в `catch` потока слива
+    // и оборвало бы запись файла): журнал только наблюдает, политика лишь логирует и возвращает пустое значение.
+    native_method! {
+        static fn journal_muxer_packet(
+            track_code: jint,
+            raw_pts_us: jlong,
+            file_pts_us: jlong,
+            size_bytes: jint,
+            key_frame: bool,
+            outcome_code: jint,
+            forced_step_us: jlong
+        ),
+        error_policy = LogErrorAndDefault,
     },
 ];
 
@@ -146,4 +161,43 @@ fn run_scenario<'local>(
         }
     };
     env.new_string(json)
+}
+
+/// `external fun journalMuxerPacket(trackCode: Int, rawPtsUs: Long, filePtsUs: Long, sizeBytes: Int, keyFrame: Boolean,
+/// outcomeCode: Int, forcedStepUs: Long)` — одна запись журнала о пакете системного MP4 (`backend = system_mp4`).
+/// Зовётся потоками записи Kotlin ВНЕ замка записи, ~100 раз в секунду: без замков и аллокаций, паника не выходит
+/// за границу (`run_guarded`). Таблица кодов и разбор — `video_recording::system_mp4_packets`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "число параметров задано JNI-сигнатурой `NativeBridge.journalMuxerPacket` (7 чисел пакета + env + класс); \
+              объединить их нельзя без объекта на каждый вызов"
+)]
+fn journal_muxer_packet<'local>(
+    _env: &mut Env<'local>,
+    _class: JClass<'local>,
+    track_code: jint,
+    raw_pts_us: jlong,
+    file_pts_us: jlong,
+    size_bytes: jint,
+    key_frame: bool,
+    outcome_code: jint,
+    forced_step_us: jlong,
+) -> jni::errors::Result<()> {
+    let wire = SystemMp4PacketWire {
+        track_code,
+        raw_pts_us,
+        file_pts_us,
+        size_bytes,
+        key_frame,
+        outcome_code,
+        forced_step_us,
+    };
+    // Паника (её место уже записал хук паник) журнал только наблюдающий: запись файла она не должна задеть.
+    if let Err(panic) = run_guarded(|| process_intake().deliver(process_runtime().journal_sink(), wire)) {
+        emit_unfiltered(
+            LogPriority::Error,
+            format!("journalMuxerPacket: паника: {}", panic.log_text()),
+        );
+    }
+    Ok(())
 }

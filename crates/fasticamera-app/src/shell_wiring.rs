@@ -25,6 +25,7 @@ use android_shell::android::{
     ShellInstallError, ThermalListenerState,
 };
 use camera_contract::lens_shading::LensShadingCalibrations;
+use frame_journal::JournalSink;
 use gpu_vulkan::validation::ValidationMode;
 use look_contract::LookRecipe;
 use raw_frame_stream::RawFrameStream;
@@ -51,13 +52,15 @@ use crate::camera_wiring::{CameraBackendParts, CameraLinks, RenderLinks, start_c
 use crate::denoise_profiles::{DenoiseProfileError, embedded_denoise_runtime};
 use crate::event_router::{EventRouter, LogcatScenarioOutput, RouterParts, ScenarioStarter};
 use crate::flash_still_relay::FlashStillRelay;
+use crate::flight_recorder::FlightRecorderLink;
 use crate::gpu_services::{GpuDiagnostics, GpuServices, ValidationState};
 use crate::jni_boundary::run_guarded;
 use crate::lens_shading_profile::{LensShadingProfileError, embedded_lens_shading};
 use crate::look_startup::{catalog_environment, open_look_service};
 use crate::pipeline_cache_file::PipelineCacheFile;
-use crate::raw_stream_wiring::{RawStreamCreation, create_raw_stream, observe_stream};
+use crate::raw_stream_wiring::{RawStreamCreation, create_journaled_raw_stream, create_raw_stream, observe_stream};
 use crate::render_wiring::RenderRuntime;
+use crate::runtime::process_runtime;
 use crate::runtime_config::RuntimeConfig;
 use crate::saturation_bench::services::SaturationServices;
 use crate::scenario::observing::{ObservingScenario, PlatformFacts, ShellServices, ThermalListenerReport};
@@ -127,6 +130,15 @@ pub fn ensure_installed(
     // рендер, камера и снимок читают его, а не исходный, поэтому стартуют сразу с выбором человека.
     let settings = open_app_settings(app_directory, config)?;
     let config = &settings.config;
+    // Журнал «чёрный ящик» создан при `initialize` (один на процесс). Тумблер из настроек (с учётом `launch_override`)
+    // уходит ему сразу, до первого экрана: журнал включённым пережил перезапуск (FR18). Просьба идёт в ящик
+    // управляющего потока — здесь служба не вызывается. Журнала нет — работаем без него (причина уже в логе).
+    let flight_recorder = process_runtime()
+        .flight_recorder()
+        .cloned()
+        .unwrap_or_else(|| FlightRecorderLink::unavailable("initialize не создал журнал"));
+    flight_recorder.post_setting(settings.snapshot.settings.debug.flight_recorder);
+    let journal_sink = flight_recorder.sink().clone();
     // Пресеты вида открываются ДО рендера: начальный вид (активный пресет) обязан действовать с первого кадра
     // видоискателя, поэтому уходит бэкенду при сборке, а не командой после старта.
     let look = open_look_service(
@@ -141,6 +153,8 @@ pub fn ensure_installed(
         config.look_presets(),
     );
     let thermal_policy = Arc::new(ThermalPolicy::new(config.thermal_policy())?);
+    // Рекордер видео берёт у политики уровень нагрева на старте записи (заголовок журнала); копии показаний нет.
+    flight_recorder.attach_thermal_policy(Arc::clone(&thermal_policy));
     let handles = android_shell::android::install(config.shell(), package_name)?;
     let services = handles.services;
     let validation = config.validation_mode();
@@ -155,10 +169,12 @@ pub fn ensure_installed(
         tracing::warn!(target: "fasticamera::video_arming", %error, "план пула видео не собран: поток фото создан с планом по умолчанию");
         VideoPoolPlan::default()
     });
-    let raw_stream = create_raw_stream(&provision_photo_stream_baseline(
-        config.camera().raw_stream.clone(),
-        video_pool_plan.photo_baseline(),
-    ));
+    let raw_stream = create_journaled_raw_stream(
+        &provision_photo_stream_baseline(config.camera().raw_stream.clone(), video_pool_plan.photo_baseline()),
+        journal_sink.clone(),
+    );
+    // Вторичный поток (фронталка Dual-Cam) в журнал не пишет: у него своя нумерация кадров, и записи двух потоков
+    // с одним ключом `seq` перемешали бы связь «кадр ↔ файл».
     let secondary_raw_stream = create_raw_stream(&config.camera().raw_stream);
     // Сборка REC: очередь рекордера входит в план пула камеры, поэтому подключается ДО старта камеры.
     #[cfg(feature = "raw-series")]
@@ -180,6 +196,8 @@ pub fn ensure_installed(
         white_memory: settings.white_memory.clone(),
         // Ёмкость памяти итогов вспышки — та же, что у журнала снимков (конфиг `photo.journal_capacity`).
         flash_relay: Arc::new(FlashStillRelay::new(config.photo().journal_capacity)),
+        // Движок камеры сам отдаёт в журнал смену объектива и откат частоты потока (в месте рождения факта).
+        journal: journal_sink.clone(),
         ..CameraLinks::default()
     };
     // Реестр источников белого собирается здесь, из конфига рендера: рендеру и движку источники не вшиты.
@@ -204,6 +222,7 @@ pub fn ensure_installed(
         look.handle.active_recipe(),
         // Кэш пайплайнов GPU между запусками: файл в той же папке приложения.
         Arc::new(PipelineCacheFile::in_app_directory(app_directory)),
+        journal_sink.clone(),
     );
     // Камера узнаёт, есть ли у нашего AE рендер: без него она получит вендорский AE (с предупреждением).
     links.render_auto_exposure = render_auto_exposure;
@@ -272,6 +291,7 @@ pub fn ensure_installed(
         settings: Some(SettingsWiring {
             store: settings.store.clone(),
             still_plan: still.plan_settings.clone(),
+            flight_recorder: flight_recorder.clone(),
         }),
     });
     // Диалог ввода текста (решение 197): брокер ведёт запросы и ответы. Приёмник итогов подключит экран камеры
@@ -280,7 +300,10 @@ pub fn ensure_installed(
     let saf_picker = crate::saf_picker_broker::SafPickerBroker::new(
         Arc::clone(&services) as Arc<dyn shell_contract::saf_storage::SafStorageService>
     );
-    let router = router.with_text_input(text_input).with_saf_picker(saf_picker);
+    let router = router
+        .with_text_input(text_input)
+        .with_saf_picker(saf_picker)
+        .with_journal_sink(journal_sink);
     thread::Builder::new()
         .name("fasticamera-router".to_owned())
         .spawn(move || {
@@ -327,6 +350,7 @@ fn start_render(
     denoise_runtime: render_loop::vulkan_backend::ViewfinderDenoiseRuntime,
     initial_look: LookRecipe,
     pipeline_cache: SharedPipelineCacheStore,
+    journal: JournalSink,
 ) -> (RenderRuntime, RenderAutoExposure) {
     match try_start_render(
         render_config,
@@ -338,6 +362,7 @@ fn start_render(
         denoise_runtime,
         initial_look,
         pipeline_cache,
+        journal,
     ) {
         Ok(runtime) => (runtime, RenderAutoExposure::Connected),
         Err(reason) => {
@@ -361,6 +386,7 @@ fn try_start_render(
     denoise_runtime: render_loop::vulkan_backend::ViewfinderDenoiseRuntime,
     initial_look: LookRecipe,
     pipeline_cache: SharedPipelineCacheStore,
+    journal: JournalSink,
 ) -> Result<RenderRuntime, String> {
     let RenderLinks { white, auto_exposure } = links;
     let backend_config = VulkanBackendConfig::from_render_config(render_config, validation.clone())
@@ -373,7 +399,9 @@ fn try_start_render(
         .with_denoise_runtime(denoise_runtime)
         // Стартовый вид — активный пресет из файла: ручки и основа действуют с первого кадра (решения 99, 195).
         .with_initial_look(Arc::new(initial_look.settings))
-        .with_initial_tone_base(initial_look.base);
+        .with_initial_tone_base(initial_look.base)
+        // Журнал «чёрный ящик»: цепочкой после конструктора и ДО присоединения surface (см. `with_journal`).
+        .with_journal(journal);
     // Наш AE (08a): рендер меряет сцену и пишет предложения движку, читает его указания. `None` —
     // у камеры вендорский AE (`camera.exposure_controller = "vendor"`, A/B): рендеру мерить нечего,
     // подтяжка ISP остаётся единичной.

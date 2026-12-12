@@ -57,14 +57,19 @@ impl RenderControl for RefusingStillRender {
     }
 }
 
-struct Rig {
-    recorder: ProductVideoRecorder,
-    clock: Arc<FakeClock>,
+pub(super) struct Rig {
+    pub(super) recorder: ProductVideoRecorder,
+    pub(super) clock: Arc<FakeClock>,
     still_platform: Arc<FakeStillPlatform>,
-    fake_render: Arc<FakeRender>,
+    pub(super) fake_render: Arc<FakeRender>,
 }
 
 fn recording_rig(refusals: u32) -> Rig {
+    recording_rig_journaled(refusals, fasticamera::flight_recorder::RecordingJournal::off())
+}
+
+/// Стенд записи с фото; `journal` — журнал записи («чёрный ящик»), подключённый ДО старта.
+pub(super) fn recording_rig_journaled(refusals: u32, journal: fasticamera::flight_recorder::RecordingJournal) -> Rig {
     let platform = Arc::new(FakeShellPlatform::new(10 * 1024 * 1024 * 1024));
     let bridge = Arc::new(RecordingPlatformBridge(Arc::clone(&platform)));
     let fake_render = Arc::new(FakeRender::new(Arc::clone(&platform)));
@@ -86,7 +91,8 @@ fn recording_rig(refusals: u32) -> Rig {
         media_store: Arc::clone(&still_platform) as Arc<_>,
         heif: Arc::clone(&still_platform) as Arc<_>,
         jpeg: Arc::clone(&still_platform) as Arc<_>,
-    });
+    })
+    .with_recording_journal(journal);
     let profile = resolve_video_profile(
         &VideoProfileRequest {
             resolution: VideoResolution::P1080,
@@ -117,7 +123,7 @@ fn recording_rig(refusals: u32) -> Rig {
     }
 }
 
-fn pause_and_resume(rig: &mut Rig) {
+pub(super) fn pause_and_resume(rig: &mut Rig) {
     rig.clock.advance_ms(700);
     rig.recorder.pause().unwrap();
     assert_eq!(rig.recorder.recording_state(), RecordingState::Paused);

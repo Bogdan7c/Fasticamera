@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::advanced::AdvancedSettings;
 use crate::aids::{FeedbackSettings, FramingAids};
+use crate::debug::DebugSettings;
 use crate::denoise::DenoiseSettings;
 use crate::exposure::ExposureSettings;
 use crate::look::LookSettings;
@@ -46,4 +47,6 @@ pub struct AppSettings {
     pub video: VideoSettings,
     /// Умолчания быстрых видео-переключателей из `Settings → Video` (решение 09.12.2026, пункт A).
     pub video_defaults: VideoQuickDefaults,
+    /// Отладка: журнал «чёрного ящика» (FR16–FR19). Файл без группы берёт умолчание (выключено).
+    pub debug: DebugSettings,
 }

@@ -65,7 +65,14 @@ impl ScreenVideoLink {
     ) -> Option<Box<dyn VideoScreenPort>> {
         let interrupt = self.interrupt.clone();
         let journal = self.journal.clone();
-        self.attach_screen_with(|| build_driver(env, shutter_sound, interrupt, journal), settings)
+        // Журнал «чёрный ящик» для записи: ссылка идёт вместе с настройками; без настроек (сценарии) журнала нет.
+        let recording_journal = settings
+            .map(|wiring| wiring.flight_recorder.recording_journal())
+            .unwrap_or_default();
+        self.attach_screen_with(
+            || build_driver(env, shutter_sound, interrupt, journal, recording_journal),
+            settings,
+        )
     }
 
     /// Подключение экрана с явной сборкой драйвера: служба создаётся один раз, дальше — только новое подключение.
@@ -158,6 +165,7 @@ fn build_driver(
     shutter_sound: Arc<dyn ShutterSoundService>,
     interrupt_signal: VideoInterruptSignal,
     journal: RecordedVideoJournal,
+    recording_journal: crate::flight_recorder::RecordingJournal,
 ) -> Option<VideoRecorderDriver> {
     let recorder_service = env.services.video_recorder.as_ref()?.clone();
     let mut recorder = ProductVideoRecorder::new(
@@ -173,7 +181,9 @@ fn build_driver(
     .with_video_pool_plan(env.camera.video_pool_plan())
     // Взвод и подключение кодера подтверждаются итогом рендера, а не только доставкой в ящик (D1, P2).
     .with_render_status(Arc::clone(&env.gpu.render))
-    .with_interrupt_signal(interrupt_signal);
+    .with_interrupt_signal(interrupt_signal)
+    // Журнал записи («чёрный ящик»): начало при нажатии «Запись», конец после закрытия файла.
+    .with_recording_journal(recording_journal);
 
     if let Ok(running) = env.camera.running() {
         recorder = recorder.with_camera(running.handle().clone());

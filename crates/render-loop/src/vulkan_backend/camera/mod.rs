@@ -43,6 +43,7 @@ mod headroom_stats;
 mod isp_failure_log;
 mod isp_params;
 mod isp_params_stops;
+pub(in crate::vulkan_backend) mod journal;
 mod lease;
 mod look_ahead;
 mod look_stops_publisher;

@@ -152,5 +152,6 @@ pub(crate) fn apply_change(settings: &mut AppSettings, change: SettingChange) ->
         SettingChange::VideoAutoLowLightFps(value) => assign(&mut settings.video.auto_low_light_fps, value),
         SettingChange::VideoTorch(value) => assign(&mut settings.video.torch, value),
         SettingChange::VideoRecordSound(value) => assign(&mut settings.video.record_sound, value),
+        SettingChange::FlightRecorder(value) => assign(&mut settings.debug.flight_recorder, value),
     })
 }

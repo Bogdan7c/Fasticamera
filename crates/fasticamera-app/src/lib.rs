@@ -65,6 +65,7 @@ pub mod flash_shot_route;
 pub mod flash_still_relay;
 #[cfg(test)]
 mod flash_test_support;
+pub mod flight_recorder;
 pub mod glass_scenario_config;
 pub mod gpu_config;
 pub mod gpu_services;

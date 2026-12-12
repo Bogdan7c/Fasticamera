@@ -8,6 +8,7 @@ mod epochs;
 mod every_frame;
 mod jitter_buffer;
 mod jitter_buffer_property;
+mod journal;
 mod lossless_intake;
 mod pairing;
 mod pool_and_flow;

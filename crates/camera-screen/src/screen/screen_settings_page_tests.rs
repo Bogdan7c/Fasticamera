@@ -639,3 +639,6 @@ fn a_repeat_tap_on_the_track_after_a_keyboard_edit_is_sent_again() {
 
 #[path = "screen_settings_slider_tests.rs"]
 mod slider_gesture_tests;
+
+#[path = "screen_debug_tests.rs"]
+mod screen_debug_tests;

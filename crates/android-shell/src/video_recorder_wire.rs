@@ -396,6 +396,8 @@ pub fn classify_recorder_failure(message: &str, during_open: bool) -> VideoRecor
 
 #[cfg(test)]
 mod tests {
+    use shell_contract::video_recorder::PacketJournaling;
+
     use super::*;
 
     fn sample_spec() -> VideoRecorderSpec {
@@ -419,6 +421,7 @@ mod tests {
                 bitrate_bps: 192_000,
                 initial_mute_ms: 250,
             },
+            packet_journal: PacketJournaling::Off,
         }
     }
 

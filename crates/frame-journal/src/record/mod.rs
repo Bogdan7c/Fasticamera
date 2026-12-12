@@ -1,0 +1,141 @@
+//! Словарь записей журнала, схема v1 (ЗАМОРОЖЕНА: имена видов и полей менять нельзя).
+//!
+//! Одна запись — одна строка JSON. Вид записи — поле `k`, момент отдачи — поле `t` (CLOCK_BOOTTIME, нс; его
+//! добавляет поток записи при записи строки, продюсер его не задаёт). Отсутствующее поле не пишется.
+//!
+//! Горячие виды (кадр, шаг, подача, пакет, тик, показ, события потерь) — фиксированные структуры без
+//! `String`/`Vec`: создание записи не выделяет память. Строки есть только у заголовка, итога и `panic`.
+
+mod action;
+mod encoder;
+mod event;
+mod frame;
+mod label;
+mod line;
+mod screen;
+
+use serde::Serialize;
+
+pub use action::{ActionRecord, CameraFacing};
+pub use encoder::{
+    EncoderSubmitKind, EncoderSubmitOutcome, EncoderSubmitRecord, MuxerBackend, MuxerPacketOutcome, MuxerPacketRecord,
+    MuxerTrack,
+};
+pub use event::{EventRecord, FrameLostReason, JournalOwnEvent, ThermalLevel};
+pub use frame::{CameraFrameRecord, MetaState, VideoStepGpuRecord, VideoStepOutcome, VideoStepRecord};
+pub use label::StaticLabel;
+pub(crate) use line::append_json_line;
+pub use screen::{ScreenPresentedRecord, ScreenTickOutcome, ScreenTickRecord};
+
+/// Запись слоя «основа»: пишется всегда, пока журнал включён (E12). Вид — внутренний тег `k`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(tag = "k", rename_all = "snake_case")]
+pub enum BaseRecord {
+    CameraFrame(CameraFrameRecord),
+    VideoStep(VideoStepRecord),
+    VideoStepGpu(VideoStepGpuRecord),
+    EncoderSubmit(EncoderSubmitRecord),
+    MuxerPacket(MuxerPacketRecord),
+    ScreenTick(ScreenTickRecord),
+    ScreenPresented(ScreenPresentedRecord),
+    Event(EventRecord),
+    Action(ActionRecord),
+}
+
+/// Запись пробного слоя: только для тестов механизма слоёв.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct ProbeRecord {
+    pub value: u64,
+}
+
+/// Содержимое очереди: запись основы, запись пробного слоя (в тестах) или событие самого журнала.
+///
+/// Сериализуется «прозрачно»: у каждого варианта свой тег `k`, лишнего уровня вложенности нет.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub(crate) enum QueuedRecord {
+    Base(BaseRecord),
+    #[cfg(test)]
+    Probe(ProbeLine),
+    Journal(JournalOwnLine),
+}
+
+/// Строка пробного слоя `{"k":"probe",...}`.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(tag = "k", rename_all = "snake_case")]
+pub(crate) enum ProbeLine {
+    Probe(ProbeRecord),
+}
+
+/// Строка события журнала `{"k":"event","event":"panic",...}`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "k", rename_all = "snake_case")]
+pub(crate) enum JournalOwnLine {
+    Event(JournalOwnEvent),
+}
+
+/// Запись очереди вместе с меткой момента отдачи (BOOTTIME, нс).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct StampedRecord {
+    pub timestamp_ns: u64,
+    pub record: QueuedRecord,
+}
+
+impl QueuedRecord {
+    /// Значение поля `k` (ключ карты `footer.counts`).
+    pub(crate) fn kind_name(&self) -> &'static str {
+        match self {
+            Self::Base(record) => base_kind_name(record),
+            #[cfg(test)]
+            Self::Probe(_) => "probe",
+            Self::Journal(_) => "event",
+        }
+    }
+
+    /// Имя события, если это событие (ключ карты `footer.events`).
+    pub(crate) fn event_name(&self) -> Option<&'static str> {
+        match self {
+            Self::Base(BaseRecord::Event(event)) => Some(event.name()),
+            Self::Journal(JournalOwnLine::Event(event)) => Some(event.name()),
+            _ => None,
+        }
+    }
+
+    /// Событие самого журнала (потери, паника).
+    pub(crate) fn journal_event(event: JournalOwnEvent) -> Self {
+        Self::Journal(JournalOwnLine::Event(event))
+    }
+
+    /// Паника: после неё поток записи сбрасывает буфер на диск в ближайший такт.
+    pub(crate) fn is_panic(&self) -> bool {
+        matches!(
+            self,
+            Self::Journal(JournalOwnLine::Event(JournalOwnEvent::Panic { .. }))
+        )
+    }
+}
+
+fn base_kind_name(record: &BaseRecord) -> &'static str {
+    match record {
+        BaseRecord::CameraFrame(_) => "camera_frame",
+        BaseRecord::VideoStep(_) => "video_step",
+        BaseRecord::VideoStepGpu(_) => "video_step_gpu",
+        BaseRecord::EncoderSubmit(_) => "encoder_submit",
+        BaseRecord::MuxerPacket(_) => "muxer_packet",
+        BaseRecord::ScreenTick(_) => "screen_tick",
+        BaseRecord::ScreenPresented(_) => "screen_presented",
+        BaseRecord::Event(_) => "event",
+        BaseRecord::Action(_) => "action",
+    }
+}
+
+impl From<BaseRecord> for QueuedRecord {
+    fn from(record: BaseRecord) -> Self {
+        Self::Base(record)
+    }
+}
+
+#[cfg(test)]
+mod tests;

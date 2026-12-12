@@ -354,6 +354,9 @@ impl Stand {
         let wiring = SettingsWiring {
             store: store.clone(),
             still_plan: StillPlanSettingsSource::default(),
+            flight_recorder: fasticamera::flight_recorder::FlightRecorderLink::unavailable(
+                "в тесте журнал не подключён",
+            ),
         };
         let low_light_commands = Arc::new(Mutex::new(Vec::new()));
         let motion_cap_commands = Arc::new(Mutex::new(Vec::new()));

@@ -229,6 +229,11 @@ impl CameraSession {
                     Some(frame.front_ts_ns),
                     None,
                 );
+                // Журнал: у кадра фронталки номера `seq` здесь нет — ключ только метка сенсора.
+                self.viewfinder.journal().frame_lost(
+                    super::super::journal::loss::FrameLoss::new(frame_journal::record::FrameLostReason::NonMonotonic)
+                        .with_sensor_ns(frame.front_ts_ns),
+                );
                 self.viewfinder
                     .video_probe_mut()
                     .note_feed_counters(encoder.feed().counters());

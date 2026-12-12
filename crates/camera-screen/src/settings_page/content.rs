@@ -30,14 +30,16 @@ pub enum ToggleTarget {
     VideoLockCamera,
     VideoRecordSound,
     VideoAudioLimiter,
+    FlightRecorder,
 }
 
 impl ToggleTarget {
     /// Изменение настройки для нового положения переключателя.
     pub fn change_for(self, state: SwitchState) -> SettingChange {
         use settings_contract::{
-            AutoLowLightFpsSetting, DenoiseLayerToggle, FrontMirror, Haptics, ImageAlignmentSetting, LockCameraSetting,
-            MotionShutterCapSetting, Preserve, VideoQuickChoice, VideoRecordSoundSetting,
+            AutoLowLightFpsSetting, DenoiseLayerToggle, FlightRecorderSwitch, FrontMirror, Haptics,
+            ImageAlignmentSetting, LockCameraSetting, MotionShutterCapSetting, Preserve, VideoQuickChoice,
+            VideoRecordSoundSetting,
         };
         use video_contract::{AudioLimiterToggle, ViewAssistMode};
 
@@ -100,6 +102,11 @@ impl ToggleTarget {
             } else {
                 AudioLimiterToggle::Off
             }),
+            ToggleTarget::FlightRecorder => SettingChange::FlightRecorder(if on {
+                FlightRecorderSwitch::On
+            } else {
+                FlightRecorderSwitch::Off
+            }),
         }
     }
 }
@@ -134,6 +141,8 @@ pub enum RowIntent {
     },
     /// Открыть системный SAF-пикер каталога или USB OTG.
     RequestSafPicker(SafPickerTarget),
+    /// Очистить журналы «чёрного ящика»: нажатие идёт через двойное касание (подтверждение — на экране).
+    ClearJournals,
 }
 
 /// Строка страницы.

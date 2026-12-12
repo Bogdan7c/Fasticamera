@@ -29,6 +29,8 @@ use crate::gpu_test_support::RecordingRenderControl;
 mod calibration;
 #[path = "camera_screen_effects_dual_cam_tests.rs"]
 mod dual_cam;
+#[path = "camera_screen_effects_flight_recorder_tests.rs"]
+mod flight_recorder;
 #[path = "camera_screen_effects_haptic_ring_tests.rs"]
 mod haptic_ring;
 #[path = "camera_screen_effects_look_tests.rs"]

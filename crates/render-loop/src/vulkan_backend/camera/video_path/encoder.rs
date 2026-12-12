@@ -22,8 +22,11 @@ use super::encoder_feed::{CopyOutcome, EncoderCopy, EncoderFeed, FeedFrame};
 use super::image_reservation::{ImageReservation, ImageReservations};
 use super::step_ring::StepSlot;
 use crate::path_timing::{EncoderAcquireOutcome, PathTimingRecorder};
+use crate::vulkan_backend::camera::journal::encoder::SubmitFacts;
+use crate::vulkan_backend::camera::journal::loss::{FrameLoss, frame_lost_reason_of};
 use crate::vulkan_backend::camera::video_probe::VideoProbeSinkBackend;
 use crate::vulkan_backend::camera::viewfinder_stats::ViewfinderStats;
+use frame_journal::record::FrameLostReason;
 
 const LOG_TARGET: &str = "fasticamera::render::video_path";
 
@@ -184,6 +187,13 @@ impl EncoderSession {
         stats
             .video_probe_mut()
             .note_drop(reason, Some(evicted.sensor_timestamp_ns), None);
+        // Журнал: `seq` у вытесненного кадра нет (его знает очередь камеры), ключ — метка сенсора; потеря камеры
+        // (`CameraLost`) сюда не попадает и журналом не отдаётся (её владелец — `raw-frame-stream`).
+        if let Some(journal_reason) = frame_lost_reason_of(reason) {
+            stats
+                .journal()
+                .frame_lost(FrameLoss::new(journal_reason).with_sensor_ns(evicted.sensor_timestamp_ns));
+        }
     }
 
     /// Потери камеры перед кадром (кроме самого первого после подключения) — в события пропусков.
@@ -284,6 +294,10 @@ impl EncoderSession {
         };
         match acquisition {
             Ok(VideoEncoderAcquire::Busy) => {
+                // Журнал: подача отброшена кодером. Ключ берётся ДО `commit` (он двигает правила кормления).
+                stats
+                    .journal()
+                    .encoder_submit_busy(SubmitFacts::of_copy(&self.feed, copy, frame, sequence, pts_ns));
                 self.feed.commit(frame, copy, pts_ns, CopyOutcome::Busy, now_mono_ns);
                 if copy != EncoderCopy::FrontDuplicate {
                     stats
@@ -353,6 +367,12 @@ impl EncoderSession {
         for frame in pending {
             let present_id = self.next_present_id;
             self.next_present_id = self.next_present_id.checked_add(1).unwrap_or(1);
+            // Журнал: подача принята под номером показа `present_id`. Ключ берётся ДО `commit` (он двигает правила
+            // кормления, а дубль и заполнитель называют кадр по последнему записанному).
+            stats.journal().encoder_submit_queued(
+                SubmitFacts::of_copy(&self.feed, frame.copy, frame.frame, frame.sequence, frame.pts_ns),
+                present_id,
+            );
             self.feed
                 .commit(frame.frame, frame.copy, frame.pts_ns, CopyOutcome::Queued, now_mono_ns);
             report.pip_presented += u64::from(frame.used_pip);
@@ -478,6 +498,11 @@ impl EncoderSession {
         stats
             .video_probe_mut()
             .note_drop(VideoProbeDropReason::EncoderError, Some(pts_ns), sequence);
+        // Журнал: кадр с этой меткой файла потерян сбоем кодера (метка сенсора здесь неизвестна: только `pts`).
+        let loss = FrameLoss::new(FrameLostReason::EncoderError).with_pts_ns(pts_ns);
+        stats
+            .journal()
+            .frame_lost(sequence.map_or(loss, |seq| loss.with_seq(seq)));
         stats.video_probe_mut().note_failed(reason);
     }
 }
@@ -500,3 +525,7 @@ pub(in crate::vulkan_backend::camera) mod direct;
 #[cfg(test)]
 #[path = "encoder_present_tests.rs"]
 mod present_tests;
+
+#[cfg(test)]
+#[path = "encoder_journal_tests.rs"]
+mod journal_tests;

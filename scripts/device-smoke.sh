@@ -9,6 +9,7 @@
 #                           [--raw-series-plan JSON] [--video-probe-plan JSON] [--video-budget-plan JSON]
 #                           [--video-path-ab JSON] [--late-latch disabled|before_camera_poll]
 #                           [--encoder-operating-rate-percent N] [--encoder-max-b-frames N] [--encoder-muxer-write inline|decoupled]
+#                           [--flight-recorder on|off]
 #                           <сценарий>
 #
 # Сценарии (--timeout в скобках): hello, panic (debug), lifecycle, permission (60), motion, platform,
@@ -53,6 +54,9 @@
 # --encoder-muxer-write inline|decoupled — как писать сжатые пакеты в MediaMuxer: inline (умолчание) — поток слива кодера пишет сам до возврата
 # буфера кодеру; decoupled — копия пакета в ограниченную очередь (64 пакета) и отдельный поток записи, буфер кодеру возвращается сразу.
 # Только продуктовый MP4 на системном MediaMuxer (путь .mov и Rust-муксер уже развязаны очередью); отчёт: applied.encoder_muxer_write.
+# --flight-recorder on|off — «чёрный ящик» (план flight-recorder, E16) на этот запуск: on — журнал включён, сильнее настройки
+# (прогон всё равно идёт с -e settings_memory none, файл настроек владельца не трогается); off — выключен. Без флага — умолчание
+# настроек (выключен). Журналы: /sdcard/Android/data/<пакет>/files/flight-recorder/, забирать `scripts/flight_recorder.py pull`.
 # Замер слива кодера (ожидание пакета, замок, запись, возврат буфера) пишется всегда одной строкой журнала при остановке записи:
 #   adb logcat -d -s FastiEncoderDrain   (ключ=значение; mode=inline|decoupled)
 # Видоискатель 07: viewfinder (120; ISP за минуту: к/с, GPU, AWB, задержка, скриншоты; --neutral-card —
@@ -227,6 +231,7 @@ late_latch=""
 encoder_operating_rate_percent=""
 encoder_max_b_frames=""
 encoder_muxer_write=""
+flight_recorder=""
 timeout_given=false
 neutral_card=false
 keep_captures=false
@@ -263,6 +268,7 @@ while [[ $# -gt 0 ]]; do
         --encoder-operating-rate-percent) encoder_operating_rate_percent="${2:-}"; shift 2 ;;
         --encoder-max-b-frames) encoder_max_b_frames="${2:-}"; shift 2 ;;
         --encoder-muxer-write) encoder_muxer_write="${2:-}"; shift 2 ;;
+        --flight-recorder) flight_recorder="${2:-}"; shift 2 ;;
         --neutral-card) neutral_card=true; shift ;;
         --keep-captures) keep_captures=true; shift ;;
         -h|--help) usage; exit "$EXIT_OK" ;;
@@ -401,6 +407,10 @@ if [[ -n "$encoder_max_b_frames" ]] &&
 fi
 if [[ -n "$encoder_muxer_write" && ! "$encoder_muxer_write" =~ ^(inline|decoupled)$ ]]; then
     log_error "--encoder-muxer-write ждёт inline или decoupled, а не '$encoder_muxer_write'"
+    exit "$EXIT_USAGE"
+fi
+if [[ -n "$flight_recorder" && ! "$flight_recorder" =~ ^(on|off)$ ]]; then
+    log_error "--flight-recorder ждёт on или off, а не '$flight_recorder'"
     exit "$EXIT_USAGE"
 fi
 if [[ ( -n "$encoder_max_b_frames" || -n "$encoder_muxer_write" ) && ! "$scenario" =~ ^(video|video-.*)$ ]]; then
@@ -614,6 +624,7 @@ start_activity "$serial" "$package" -e scenario "$scenario" ${stages:+-e stages 
     ${encoder_operating_rate_percent:+-e encoder_operating_rate_percent "$((10#$encoder_operating_rate_percent))"} \
     ${encoder_max_b_frames:+-e encoder_max_b_frames "$((10#$encoder_max_b_frames))"} \
     ${encoder_muxer_write:+-e encoder_muxer_write "$encoder_muxer_write"} \
+    ${flight_recorder:+-e flight_recorder "$flight_recorder"} \
     -e white_memory none \
     -e settings_memory none ||
     exit "$EXIT_BUILD_OR_INSTALL_FAILED"

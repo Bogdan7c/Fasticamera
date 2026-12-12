@@ -113,6 +113,7 @@ mod tests {
             display: DisplayPicture::HalfPreview,
             full,
             full_serial,
+            frame: None,
         }
     }
 
@@ -140,6 +141,7 @@ mod tests {
             display: DisplayPicture::FullOutput,
             full: FullPicture::Latest,
             full_serial: 3,
+            frame: None,
         };
         assert_eq!(
             intake(Some(VideoPreviewScale::Half), Some(fresh)),
@@ -155,6 +157,7 @@ mod tests {
             display: DisplayPicture::FullOutput,
             full: FullPicture::Never,
             full_serial: 0,
+            frame: None,
         };
         assert_eq!(
             intake(Some(VideoPreviewScale::Half), Some(no_frame_yet)),

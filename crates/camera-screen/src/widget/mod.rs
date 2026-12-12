@@ -19,6 +19,7 @@ pub(crate) mod card_geometry;
 pub(crate) mod chip_row;
 pub(crate) mod controls_drawer;
 pub(crate) mod countdown;
+pub(crate) mod debug_badge;
 pub(crate) mod error;
 pub(crate) mod exposure_link;
 pub(crate) mod exposure_ruler;

@@ -40,10 +40,10 @@ impl Drop for TempCleanup {
     }
 }
 
-struct FakeMovVideoRecorder {
-    csd: Vec<u8>,
-    frames: Vec<Vec<u8>>,
-    last_aac_queue: Mutex<Option<Arc<FakeAudioPcmQueue>>>,
+pub(super) struct FakeMovVideoRecorder {
+    pub(super) csd: Vec<u8>,
+    pub(super) frames: Vec<Vec<u8>>,
+    pub(super) last_aac_queue: Mutex<Option<Arc<FakeAudioPcmQueue>>>,
 }
 
 struct FakeMovVideoSession {
@@ -252,7 +252,7 @@ impl VideoRecorderService for FakeMovVideoRecorder {
 
 static NEXT_TMP_ID: AtomicU64 = AtomicU64::new(0);
 
-fn generate_test_hevc() -> (Vec<u8>, Vec<Vec<u8>>) {
+pub(super) fn generate_test_hevc() -> (Vec<u8>, Vec<Vec<u8>>) {
     let seq = NEXT_TMP_ID.fetch_add(1, Ordering::Relaxed);
     let raw_path = std::env::temp_dir().join(format!("fasticamera_e2e_hevc_{}_{seq}.h265", std::process::id()));
     let _cleanup = TempCleanup(vec![raw_path.clone()]);

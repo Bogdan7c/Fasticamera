@@ -41,6 +41,9 @@ ui-render-vulkan.workspace = true
 # Словарь и эталон цветовых приборов (14h): намерение экрана, правило прибора для `ColorScopes`, настройки модели.
 scope-contract.workspace = true
 scope-model.workspace = true
+# «Чёрный ящик»: поток рендера отдаёт записи оси времени видео и свои сбои в приёмник журнала (план flight-recorder,
+# сессия 01). Только `JournalSink`: файлом и его жизнью владеет приложение; по умолчанию приёмник выключен.
+frame-journal.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

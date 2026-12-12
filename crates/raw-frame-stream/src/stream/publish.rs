@@ -27,6 +27,10 @@ impl HubState {
             sensor_timestamp: pending.sensor_timestamp,
             capture,
         };
+        // Журнал: под замком только запоминаем готовые значения, отдаст их `StreamHub::with_state` после замка.
+        deferred
+            .journal_mut()
+            .note_frame_published(&passport, pending.camera_loss_before);
         let frame: Box<dyn ProducerFrame> = pending.frame;
         let lease = SharedFrame::lease(
             passport,

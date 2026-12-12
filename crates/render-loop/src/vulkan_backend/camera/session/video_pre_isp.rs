@@ -12,9 +12,11 @@
 //! Обычный (видимый) кадр пишется после ISP — [`CameraSession::record_step_encoder`].
 
 use super::super::pipelines::video_chain::pictures::FullPictureAge;
+use frame_journal::record::FrameLostReason;
 use shell_contract::clock::MonotonicNanos;
 use shell_contract::video_probe::VideoProbeDropReason;
 
+use super::super::journal::loss::FrameLoss;
 use super::super::pipelines::CameraPipelines;
 use super::super::video_path::encoder::{PendingEncoderFrame, passthrough_source};
 use super::super::video_path::encoder_feed::{EncoderCopy, FeedDecision, FeedFrame, WritePlan};
@@ -108,6 +110,11 @@ impl CameraSession {
                     VideoProbeDropReason::NonMonotonic,
                     Some(feed.sensor_ts_ns),
                     Some(sequence),
+                );
+                self.viewfinder.journal().frame_lost(
+                    FrameLoss::new(FrameLostReason::NonMonotonic)
+                        .with_seq(sequence)
+                        .with_sensor_ns(feed.sensor_ts_ns),
                 );
                 self.viewfinder
                     .video_probe_mut()
@@ -212,6 +219,11 @@ impl CameraSession {
                 VideoProbeDropReason::RenderNotLive,
                 Some(feed.sensor_ts_ns),
                 Some(sequence),
+            );
+            self.viewfinder.journal().frame_lost(
+                FrameLoss::new(FrameLostReason::RenderNotLive)
+                    .with_seq(sequence)
+                    .with_sensor_ns(feed.sensor_ts_ns),
             );
             return;
         };

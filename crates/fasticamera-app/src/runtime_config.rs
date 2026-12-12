@@ -23,6 +23,7 @@ use crate::camera_config::{CameraConfig, CameraConfigError};
 use crate::camera_screen_config::{CameraScreenConfig, CameraScreenConfigError};
 use crate::camera_screen_white_facts::range_facts_of;
 use crate::device_config::{DeviceConfig, DeviceIdentityError};
+use crate::flight_recorder::{FlightRecorderConfigError, FlightRecorderLaunch, FlightRecorderSection};
 use crate::gpu_config::GpuConfig;
 use crate::photo_config::{PhotoConfig, PhotoConfigError};
 use crate::scenario::ScenarioConfig;
@@ -130,6 +131,9 @@ struct RuntimeConfigJson {
     /// Запись серий RAW (только сборка REC, denoise 01): каталог и параметры рекордера.
     #[serde(default)]
     raw_series: Option<RawSeriesSection>,
+    /// Журнал «чёрный ящик» (план `flight-recorder`): каталог, переопределения и переопределение тумблера запуска.
+    #[serde(default)]
+    flight_recorder: FlightRecorderSection,
 }
 
 /// Проверенный конфиг нативной части.
@@ -150,6 +154,7 @@ pub struct RuntimeConfig {
     look_presets: PresetStoreConfig,
     app_config: StoreConfig,
     raw_series: Option<RawSeriesSection>,
+    flight_recorder: FlightRecorderLaunch,
 }
 
 impl RuntimeConfig {
@@ -202,6 +207,8 @@ impl RuntimeConfig {
             });
         }
         parsed.device.validate()?;
+        // Журнал «чёрный ящик»: неверное значение отвергает запуск с именем поля, а не молча отключает журнал.
+        let flight_recorder = parsed.flight_recorder.validate()?;
         // Имена и значения встроенных пресетов проверяются здесь, а не при открытии файла: опечатка в конфиге
         // отвергает запуск сразу, а не молча ломает пресеты.
         parsed
@@ -244,6 +251,7 @@ impl RuntimeConfig {
             look_presets: parsed.look_presets,
             app_config: parsed.app_config,
             raw_series: parsed.raw_series,
+            flight_recorder,
         })
     }
 
@@ -319,6 +327,11 @@ impl RuntimeConfig {
         &self.app_config
     }
 
+    /// Журнал «чёрный ящик»: каталог, настройки службы, переопределение тумблера на этот запуск.
+    pub fn flight_recorder(&self) -> &FlightRecorderLaunch {
+        &self.flight_recorder
+    }
+
     /// Секция записи серий RAW (`None` — не REC).
     pub fn raw_series(&self) -> Option<&RawSeriesSection> {
         self.raw_series.as_ref()
@@ -367,6 +380,8 @@ pub enum ConfigError {
     AppConfig(#[from] app_config::ConfigError),
     #[error("запись серий RAW (raw_series): {0}")]
     RawSeries(#[from] RawSeriesConfigError),
+    #[error("{0}")]
+    FlightRecorder(#[from] FlightRecorderConfigError),
     #[error(
         "render.release_receipt_budget_ms ({render_budget_ms}) должен быть меньше shell.surface_release_timeout_ms ({shell_timeout_ms})"
     )]
@@ -383,6 +398,9 @@ mod photo_tests;
 #[path = "runtime_config_raw_series_tests.rs"]
 mod raw_series_tests;
 
+#[cfg(test)]
+#[path = "runtime_config_flight_recorder_tests.rs"]
+mod flight_recorder_tests;
 #[cfg(test)]
 #[path = "runtime_config_launch_params_tests.rs"]
 mod launch_params_tests;

@@ -366,6 +366,7 @@ fn midstream_eio_and_enodev_disconnect_aborts_mux_worker_under_200ms() {
                 sample_rate_hz: 48_000,
                 channel_count: 2,
                 audio_kind: RustMuxAudioKind::None,
+                packet_journal: fasticamera::flight_recorder::MuxPacketJournal::disabled(),
             },
             None,
             Arc::new(Mutex::new(None)),

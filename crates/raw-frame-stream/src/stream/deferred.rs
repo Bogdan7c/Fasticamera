@@ -1,7 +1,11 @@
 //! Отложенные возвраты: всё, что надо вернуть производителю, но нельзя делать под замком хаба.
-//! Туда же — строки лога о потерях камеры: печать под замком хаба держала бы колбэк камеры.
+//! Туда же — строки лога о потерях камеры (печать под замком хаба держала бы колбэк камеры) и записи журнала
+//! («чёрного ящика»): их отдача тоже происходит строго после отпускания замка хаба.
+
+use frame_journal::JournalSink;
 
 use super::camera_loss_watch::CameraLossLogEvent;
+use super::journal::{DeferredJournal, JournalCollection};
 use crate::lease::RawFrameLease;
 use crate::producer_frame::{ProducerFrame, ReleaseFences};
 
@@ -20,9 +24,28 @@ pub(super) struct Deferred {
     untouched_frames: Vec<Box<dyn ProducerFrame>>,
     /// Строки лога о потерях камеры, решённые под замком (первая дыра отрезка, итог отрезка).
     camera_loss_log: Vec<CameraLossLogEvent>,
+    /// Записи журнала, решённые под замком (кадр опубликован, камера потеряла кадры); без кучи на обычном кадре.
+    journal: DeferredJournal,
 }
 
 impl Deferred {
+    /// Копилка вызова хаба; `journal` — собирать ли записи журнала (подключён и включён ли он).
+    pub(super) fn collecting_journal(journal: JournalCollection) -> Self {
+        let mut deferred = Self::default();
+        deferred.journal = DeferredJournal::collecting(journal);
+        deferred
+    }
+
+    /// Записи журнала этого вызова (только для заполнения под замком).
+    pub(super) fn journal_mut(&mut self) -> &mut DeferredJournal {
+        &mut self.journal
+    }
+
+    /// Отдаёт накопленные записи журнала приёмнику. Зовётся строго без замка хаба, до [`Self::finish`].
+    pub(super) fn emit_journal(&mut self, sink: &JournalSink) {
+        self.journal.emit_to(sink);
+    }
+
     pub(super) fn release_unused_later(&mut self, lease: RawFrameLease) {
         self.unused_leases.push(lease);
     }

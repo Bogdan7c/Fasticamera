@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Инструмент агента на ПК для «чёрного ящика» камеры (план user/flight-recorder/, решения E7, E8, FR8).
+
+    flight_recorder.py pull [--serial S] [--package dev.fasticamera] [--dest DIR] [--with-video]
+    flight_recorder.py summary <журнал> [--json]
+    flight_recorder.py anomalies <журнал> [--thresholds FILE] [--limit N] [--json]
+    flight_recorder.py at <журнал> --file-time СЕК [--video FILE --frame-out PNG] [--window-ms 100] [--json]
+    flight_recorder.py reconcile <журнал> --video FILE [--thresholds FILE] [--json]
+
+Агент не читает журнал целиком: каждая команда отвечает коротко (счётчики, первые N аномалий, одна цепочка кадра).
+Только стандартная библиотека Python и внешние ``adb``/``ffprobe``/``ffmpeg``.
+
+Коды выхода: 0 — готово; 1 — расхождения (reconcile), цепочка кадра не найдена (at), проблемы переноса (pull);
+2 — журнал/видео не читается или нет устройства/инструмента; 3 — схема журнала не 1; 64 — неверный вызов.
+
+Модули: чтение журнала — ``flight_recorder_log``; связь кадр↔пакет — ``flight_recorder_timeline``; команды —
+``flight_recorder_{summary,anomalies,at,reconcile,pull}``; пороги — ``flight_recorder_thresholds.toml``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import NoReturn, TextIO
+
+import flight_recorder_config as config
+from device_thermal_log import AdbRunner, ThermalLogError, find_device_serial
+from flight_recorder_anomalies import Anomaly, analyze_journal, count_by_kind
+from flight_recorder_at import attach_frame_png, locate_frame, render_at_text
+from flight_recorder_log import Journal, JournalSchemaError, JournalUnreadable, read_journal
+from flight_recorder_pull import PhoneFiles, PullError, pull_journals, render_pull_text, run_adb_subprocess
+from flight_recorder_reconcile import reconcile, render_reconcile_text
+from flight_recorder_summary import build_summary, render_summary_text
+from flight_recorder_timeline import Timeline
+from flight_recorder_video import VideoToolError, probe_video_packets
+
+DEFAULT_ANOMALY_LIMIT = 40
+DEFAULT_WINDOW_MS = 100.0
+
+
+class UsageError(Exception):
+    """Неверный вызов командной строки (код выхода 64)."""
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:  # argparse по умолчанию выходит с кодом 2, у нас неверный вызов = 64
+        raise UsageError(message)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = _Parser(description="Чёрный ящик камеры: инструмент агента на ПК")
+    sub = parser.add_subparsers(dest="command", required=True, parser_class=_Parser)
+
+    pull = sub.add_parser("pull", help="выгрузить журналы с телефона (ничего на телефоне не удаляет)")
+    pull.add_argument("--serial", default=None, help="серийник телефона (иначе ANDROID_SERIAL или единственный подходящий)")
+    pull.add_argument("--package", default=config.DEFAULT_PACKAGE)
+    pull.add_argument("--dest", type=Path, default=config.DEFAULT_DESTINATION)
+    pull.add_argument("--with-video", action="store_true", help="забрать и видео с тем же именем из DCIM/Camera")
+    pull.add_argument("--json", action="store_true")
+
+    summary = sub.add_parser("summary", help="короткая сводка журнала")
+    summary.add_argument("journal", type=Path)
+    summary.add_argument("--json", action="store_true")
+
+    anomalies = sub.add_parser("anomalies", help="аномалии: по строке на каждую")
+    anomalies.add_argument("journal", type=Path)
+    anomalies.add_argument("--thresholds", type=Path, default=None, help="свой файл порогов (перекрывает умолчания)")
+    anomalies.add_argument("--limit", type=int, default=DEFAULT_ANOMALY_LIMIT, help="сколько печатать (0 = все)")
+    anomalies.add_argument("--json", action="store_true")
+
+    at = sub.add_parser("at", help="время в видеофайле -> кадр и все его записи")
+    at.add_argument("journal", type=Path)
+    at.add_argument("--file-time", type=float, required=True, help="секунды от начала видеофайла")
+    at.add_argument("--video", type=Path, default=None)
+    at.add_argument("--frame-out", type=Path, default=None, help="куда положить PNG кадра (нужен --video)")
+    at.add_argument("--window-ms", type=float, default=DEFAULT_WINDOW_MS)
+    at.add_argument("--thresholds", type=Path, default=None)
+    at.add_argument("--json", action="store_true")
+
+    reconcile_parser = sub.add_parser("reconcile", help="сверка пакетов видеофайла с журналом один к одному")
+    reconcile_parser.add_argument("journal", type=Path)
+    reconcile_parser.add_argument("--video", type=Path, required=True)
+    reconcile_parser.add_argument("--thresholds", type=Path, default=None)
+    reconcile_parser.add_argument("--json", action="store_true")
+    return parser
+
+
+def _emit(out: TextIO, as_json: bool, payload: dict, text: str) -> None:
+    out.write((json.dumps(payload, ensure_ascii=False) if as_json else text) + "\n")
+
+
+def _load_journal(path: Path) -> Journal:
+    return read_journal(path.expanduser())
+
+
+# ---- команды ----
+
+
+def run_summary(args: argparse.Namespace, out: TextIO) -> int:
+    summary = build_summary(_load_journal(args.journal))
+    _emit(out, args.json, summary, render_summary_text(summary))
+    return config.EXIT_OK
+
+
+def _format_anomaly(anomaly: Anomaly) -> str:
+    file_part = "file ?" if anomaly.file_time_us is None else f"file {anomaly.file_time_us / 1e6:.3f}s"
+    journal_part = "j ?" if anomaly.journal_seconds is None else f"j{anomaly.journal_seconds:+.3f}s"
+    frame_part = f"seq={'?' if anomaly.seq is None else anomaly.seq}"
+    if anomaly.sensor_ns is not None:
+        frame_part += f" sensor_ns={anomaly.sensor_ns}"
+    prehistory = " [предыстория]" if anomaly.prehistory else ""
+    return f"{file_part} | {journal_part} | {frame_part} | {anomaly.kind}: {anomaly.text}{prehistory}"
+
+
+def run_anomalies(args: argparse.Namespace, out: TextIO) -> int:
+    thresholds = config.load_thresholds(args.thresholds)
+    journal = _load_journal(args.journal)
+    report = analyze_journal(journal, Timeline(journal, thresholds), thresholds)
+    found = report.anomalies
+    warnings = [*journal.warnings, *report.warnings]
+    shown = found if args.limit == 0 else found[: args.limit]
+    payload = {
+        "file": str(journal.path),
+        "total": len(found),
+        "by_kind": count_by_kind(found),
+        "shown": len(shown),
+        "anomalies": [anomaly.to_json() for anomaly in shown],
+        "warnings": warnings,
+    }
+    by_kind = ", ".join(f"{kind}={count}" for kind, count in sorted(payload["by_kind"].items()))
+    lines = [f"Аномалий: {len(found)}" + (f" ({by_kind})" if by_kind else "")]
+    lines.extend(_format_anomaly(anomaly) for anomaly in shown)
+    if len(found) > len(shown):
+        lines.append(f"... показано {len(shown)} из {len(found)} (--limit 0 — все)")
+    lines.extend(f"ВНИМАНИЕ: {warning}" for warning in warnings)
+    _emit(out, args.json, payload, "\n".join(lines))
+    return config.EXIT_OK
+
+
+def run_at(args: argparse.Namespace, out: TextIO) -> int:
+    if (args.video is None) != (args.frame_out is None):
+        raise UsageError("--video и --frame-out нужны вместе (кадр вынимается из видео в PNG)")
+    thresholds = config.load_thresholds(args.thresholds)
+    journal = _load_journal(args.journal)
+    timeline = Timeline(journal, thresholds)
+    result = locate_frame(journal, timeline, thresholds, args.file_time, args.window_ms)
+    if args.video is not None:
+        tolerance = config.pts_tolerance_for(journal.header, thresholds)  # тот же выбор допуска, что у reconcile
+        if tolerance.warning is not None:
+            result["warnings"].append(tolerance.warning)
+        attach_frame_png(result, args.video.expanduser(), args.frame_out.expanduser(), tolerance.tolerance_us)
+    _emit(out, args.json, result, render_at_text(result, journal))
+    return config.EXIT_PROBLEMS if result["problems"] else config.EXIT_OK
+
+
+def run_reconcile(args: argparse.Namespace, out: TextIO) -> int:
+    thresholds = config.load_thresholds(args.thresholds)
+    journal = _load_journal(args.journal)
+    file_packets = probe_video_packets(args.video.expanduser())
+    result = reconcile(journal, Timeline(journal, thresholds), file_packets, thresholds)
+    _emit(out, args.json, result, render_reconcile_text(result, thresholds.reconcile_report_limit))
+    return config.EXIT_OK if result["ok"] else config.EXIT_PROBLEMS
+
+
+def run_pull(args: argparse.Namespace, out: TextIO, run_adb: AdbRunner, environment: dict[str, str]) -> int:
+    serial = args.serial or find_device_serial(run_adb, environment)  # нет телефона — ThermalLogError (код 2)
+    phone = PhoneFiles(run_adb, serial, args.package)
+    rows = pull_journals(phone, args.dest.expanduser(), with_video=args.with_video, report=lambda line: print(line, file=sys.stderr))
+    _emit(out, args.json, {"files": [row.to_json() for row in rows]}, render_pull_text(rows))
+    return config.EXIT_PROBLEMS if any(row.problem for row in rows) else config.EXIT_OK
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    run_adb: AdbRunner = run_adb_subprocess,
+    out: TextIO | None = None,
+    err: TextIO | None = None,
+    environment: dict[str, str] | None = None,
+) -> int:
+    out = sys.stdout if out is None else out
+    err = sys.stderr if err is None else err
+    env = dict(os.environ) if environment is None else environment
+    try:
+        args = build_parser().parse_args(argv)
+        if args.command == "pull":
+            return run_pull(args, out, run_adb, env)
+        handlers = {"summary": run_summary, "anomalies": run_anomalies, "at": run_at, "reconcile": run_reconcile}
+        return handlers[args.command](args, out)
+    except UsageError as error:
+        print(f"неверный вызов: {error}", file=err)
+        return config.EXIT_USAGE
+    except JournalSchemaError as error:
+        print(f"отказ: {error}", file=err)
+        return config.EXIT_UNSUPPORTED_SCHEMA
+    except (JournalUnreadable, VideoToolError, config.ThresholdsError, ThermalLogError) as error:
+        print(f"ошибка: {error}", file=err)
+        return config.EXIT_UNREADABLE
+    except PullError as error:  # телефон есть, но журналов/каталога нет или скачивание не удалось
+        print(f"ошибка: {error}", file=err)
+        return config.EXIT_PROBLEMS
+
+
+if __name__ == "__main__":
+    sys.exit(main())

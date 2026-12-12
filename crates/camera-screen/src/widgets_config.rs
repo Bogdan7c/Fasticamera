@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use ui_draw::color::DisplayColor;
 
+use crate::debug_badge_layout::DebugBadgeLayout;
 use crate::manual_exposure_layout::ManualExposureCardLayout;
 use crate::video::layout::{VideoUiLayout, VideoUiLayoutError};
 use crate::white_button_layout::WhiteButtonLayout;
@@ -35,6 +36,9 @@ pub enum WidgetConfigError {
     #[error("карточка белого: {0}")]
     WhiteCard(#[from] crate::white_layout::WhiteLayoutError),
     /// Раскладка кнопки белого у затвора (WB35).
+    /// Раскладка значка «Debug» (план `flight-recorder`).
+    #[error("значок Debug: {0}")]
+    DebugBadge(#[from] crate::debug_badge_layout::DebugBadgeLayoutError),
     #[error("кнопка белого: {0}")]
     WhiteButton(#[from] crate::white_button_layout::WhiteButtonLayoutError),
     /// Раскладка карточки выдержки и ISO (сессия 08e).
@@ -443,6 +447,8 @@ pub struct WidgetLayoutConfig {
     pub video: VideoUiLayout,
     pub focus: FocusLayout,
     pub overlay: OverlayLayout,
+    /// Значок «Debug» над кадром, пока журнал включён (`debug_badge_layout.rs`, FR18).
+    pub debug_badge: DebugBadgeLayout,
     /// Ёмкость очереди эффектов до опустошения приложением. `[estimate]` 64: за кадр экран выдаёт единицы
     /// эффектов; переполнение считается в диагностике, а не теряется молча.
     pub effect_queue_capacity: usize,
@@ -468,6 +474,7 @@ impl Default for WidgetLayoutConfig {
             video: VideoUiLayout::default(),
             focus: FocusLayout::default(),
             overlay: OverlayLayout::default(),
+            debug_badge: DebugBadgeLayout::default(),
             effect_queue_capacity: 64,
             stage_rebuild_backoff_ms: 250.0,
             text_run_cache_capacity: 128,
@@ -653,6 +660,7 @@ impl WidgetLayoutConfig {
         Self::validate_card_placement(card)?;
         self.white_card.validate(card)?;
         self.white_button.validate()?;
+        self.debug_badge.validate()?;
         self.manual_exposure_card.validate(card)?;
         self.video.validate(bottom, card)?;
         positive("stage_rebuild_backoff_ms", self.stage_rebuild_backoff_ms)?;

@@ -1,0 +1,33 @@
+//! Заголовок журнала (`k = "header"`): первая строка файла.
+
+use serde::Serialize;
+
+use crate::config::JournalConfig;
+use crate::record::ThermalLevel;
+use crate::recording::{AppInfo, DeviceInfo, RecordingMode, SettingsSnapshot, VideoInfo};
+
+/// Версия схемы файла. Менять нельзя без решения владельца плана.
+pub(crate) const SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Serialize)]
+pub(crate) struct Header<'a> {
+    pub k: &'static str,
+    pub schema: u32,
+    pub app: &'a AppInfo,
+    pub device: &'a DeviceInfo,
+    pub mode: RecordingMode,
+    pub video: &'a VideoInfo,
+    /// Имена слоёв, включённых на эту запись (E14); основа не числится.
+    pub layers: Vec<&'static str>,
+    pub config: &'a JournalConfig,
+    pub started_ns: u64,
+    /// Время по настенным часам; нет, если часы показывают время до 1970 года.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_unix_ms: Option<u64>,
+    /// Сколько первых строк после заголовка пришло из предыстории.
+    pub prehistory_records: u64,
+    pub settings: &'a SettingsSnapshot,
+    /// Уровень нагрева на старте записи; нет — показаний ещё не было, поле не пишется.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thermal_at_start: Option<ThermalLevel>,
+}

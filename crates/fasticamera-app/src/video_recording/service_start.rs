@@ -10,6 +10,7 @@
 
 use camera_contract::flash::VideoRecordingActivity;
 use camera_contract::ids::LensFacing;
+use frame_journal::record::{ActionRecord, EventRecord};
 use render_loop::viewfinder::{
     DualCamRenderConfig, EncoderAttachRequest, EncoderFormat, RecordBoundary, VideoProbeChainMode, VideoProbeCommand,
     VideoProbeCommandKind, VideoProbeCommandOutcome, VideoProbeTargetExtent,
@@ -74,6 +75,18 @@ impl ProductVideoRecorder {
         if self.is_recording_active() {
             return Err(VideoStartFailure::NotIdle);
         }
+        // Журнал записи открывается ДО проверки носителя и кодера: сбой старта тоже должен остаться в нём (FR3).
+        let params = self.open_recording_journal(profile, params);
+        let started = self.start_on_armed_preview_checked(profile, params);
+        self.close_journal_after_failed_start(&started);
+        started
+    }
+
+    fn start_on_armed_preview_checked(
+        &mut self,
+        profile: &ResolvedVideoProfile,
+        params: RecordingStartParams,
+    ) -> Result<(), VideoStartFailure> {
         // Сначала взвод: перенастраивать камеру на нажатии нельзя, поэтому несоответствие — честный отказ ДО
         // носителя, звука и кодера.
         let lifetime = self.armed_lifetime_for(profile)?;
@@ -90,6 +103,18 @@ impl ProductVideoRecorder {
         if self.is_recording_active() {
             return Err(VideoStartFailure::NotIdle);
         }
+        // Журнал записи открывается ДО взвода и проверки носителя: отказ взвода тоже должен остаться в нём (FR3).
+        let params = self.open_recording_journal(&arm.profile, params);
+        let started = self.start_one_shot_checked(arm, params);
+        self.close_journal_after_failed_start(&started);
+        started
+    }
+
+    fn start_one_shot_checked(
+        &mut self,
+        arm: &VideoArmRequest,
+        params: RecordingStartParams,
+    ) -> Result<(), VideoStartFailure> {
         let request = VideoArmRequest {
             lifetime: ArmLifetime::UntilRecordingStops,
             ..arm.clone()
@@ -298,6 +323,9 @@ impl ProductVideoRecorder {
             self.roll_back_encoder(&failure);
             return Err(failure);
         }
+        self.journal.action(ActionRecord::RecordStart {
+            boundary_ns: Some(starts_at.as_nanos()),
+        });
         // Рендер заморозил «верх» ориентацией файла: именно она теперь у него, а поворот в записи он отложит до стопа.
         self.note_orientation_frozen_by_encoder(file_orientation);
         self.begin_encoder_loss_watch();
@@ -349,6 +377,7 @@ impl ProductVideoRecorder {
                 detail: format!("{other:?}"),
             }),
             RenderCommandConfirmation::TimedOut => {
+                self.journal.event(EventRecord::AttachTimeout);
                 self.cancel_late_attach();
                 Err(VideoStartFailure::PreviewChainRejected {
                     detail: "рендер не подключил кодер за срок".to_owned(),

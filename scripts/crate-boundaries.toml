@@ -22,6 +22,8 @@ roles = ["platform_neutral", "android_platform", "gpu", "output", "composition_r
 "raw-frame-stream" = "platform_neutral"
 "raw-series" = "platform_neutral"
 "raw-series-recorder" = "platform_neutral"
+# План flight-recorder, сессия 01: чёрный ящик (словарь записей, приёмник, поток записи журнала). Лист графа.
+"frame-journal" = "platform_neutral"
 "still-contract" = "platform_neutral"
 "video-contract" = "platform_neutral"
 "video-stabilization" = "platform_neutral"
@@ -137,6 +139,13 @@ applies_to_crates = ["look-contract"]
 forbid = []
 forbid_other_crates = true
 reason = "look-contract — словарь вида картинки без логики и без зависимостей от других crate-ов проекта (лист, как camera-contract), решение 178"
+
+[[rules]]
+id = "frame-journal-is-leaf"
+applies_to_crates = ["frame-journal"]
+forbid = []
+forbid_other_crates = true
+reason = "frame-journal — владелец журнала («чёрный ящик») и лист графа: все системы знают только его приёмник, а он не знает ни одной системы; причины и виды записей продюсеры переводят в словарь журнала у себя, план flight-recorder, сессия 01"
 
 [[rules]]
 id = "scope-contract-is-leaf"

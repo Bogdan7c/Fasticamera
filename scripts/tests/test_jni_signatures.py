@@ -95,8 +95,17 @@ def split_top_level(text: str) -> list[str]:
     return [part.strip() for part in parts if part.strip()]
 
 
+def without_line_comments(source: str) -> str:
+    """Убирает строчные комментарии ``// …``: Kotlin разрешает их между параметрами, а в них бывают скобки и двоеточия.
+
+    Строк с ``//`` внутри сигнатур открытия нет; комментарий вне сигнатуры разбору не мешает.
+    """
+    return re.sub(r"//[^\n]*", "", source)
+
+
 def kotlin_method(source: str, method: str) -> tuple[str, str]:
     """Дескриптор параметров и возвращаемый дескриптор Kotlin-метода ``fun method(..): Type``."""
+    source = without_line_comments(source)
     match = re.search(r"\bfun " + re.escape(method) + r"\(", source)
     if match is None:
         raise AssertionError(f"в Kotlin нет метода {method!r}")
@@ -145,6 +154,20 @@ def problems_of(rust_source: str, kotlin_source: str, method: str) -> list[str]:
     return problems
 
 
+class KotlinParserTests(unittest.TestCase):
+    def test_comments_between_parameters_are_ignored(self) -> None:
+        source = """
+        fun open(
+            // ширина кадра (в пикселях): скобки и двоеточия в комментарии
+            width: Int,
+            flag: Boolean, // хвостовой комментарий: тоже (со скобками)
+        ): ProductVideoSession {
+        """
+
+        self.assertEqual(kotlin_method(source, "open"), ("IZ", f"L{KOTLIN_PACKAGE_PATH}/ProductVideoSession;"))
+        self.assertEqual(kotlin_parameter_names(source, "open"), ["width", "flag"])
+
+
 class OpenEntryPointsMatchKotlinTests(unittest.TestCase):
     def test_every_open_call_matches_its_kotlin_method(self) -> None:
         for entry in ENTRY_POINTS:
@@ -171,6 +194,7 @@ class OpenEntryPointsMatchKotlinTests(unittest.TestCase):
 
 def kotlin_parameter_names(source: str, method: str) -> list[str]:
     """Имена параметров Kotlin-метода по порядку (``fun open(a: Int, b: String)`` → ``["a", "b"]``)."""
+    source = without_line_comments(source)
     match = re.search(r"\bfun " + re.escape(method) + r"\(", source)
     if match is None:
         raise AssertionError(f"в Kotlin нет метода {method!r}")

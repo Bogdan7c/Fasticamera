@@ -178,6 +178,8 @@ pub struct EventRouter {
     pause: PauseSequencer,
     /// Откуда порядок паузы узнаёт, дописан ли файл.
     recording_state: RecordingStateProbe,
+    /// Журнал «чёрный ящик»: роутер отдаёт `thermal_changed` на смену уровня нагрева. По умолчанию — пустышка.
+    journal: frame_journal::JournalSink,
 }
 
 /// Источник состояния видеозаписи для порядка паузы.
@@ -237,6 +239,7 @@ impl EventRouter {
             video_interrupt: Some(video_interrupt),
             pause: PauseSequencer::new(PauseSequenceConfig::default()),
             recording_state: RecordingStateProbe::CameraScreenService,
+            journal: frame_journal::JournalSink::disabled(),
         };
         (router, ScenarioStarter { sender })
     }
@@ -275,6 +278,18 @@ impl EventRouter {
     /// Счётчики порядка паузы: причины пауз и как отпускалась камера.
     pub fn pause_sequence_counters(&self) -> PauseSequenceCounters {
         self.pause.counters()
+    }
+
+    /// Подключает приёмник журнала «чёрный ящик» (события тепла).
+    #[must_use]
+    pub fn with_journal_sink(mut self, sink: frame_journal::JournalSink) -> Self {
+        self.set_journal_sink(sink);
+        self
+    }
+
+    /// То же, что [`Self::with_journal_sink`], для уже собранного маршрутизатора (тесты).
+    pub(crate) fn set_journal_sink(&mut self, sink: frame_journal::JournalSink) {
+        self.journal = sink;
     }
 
     /// Подключает брокер запросов текста: ответы диалога (`ShellEvent::TextInput`) и отказы показа идут ему.
@@ -419,6 +434,12 @@ impl EventRouter {
                 {
                     signal.request_stop(video_contract::VideoStopReason::ThermalCriticalFinalized);
                 }
+                // `thermal_changed` — только на смену уровня: прежнее показание держит политика, читаем ДО `observe`.
+                crate::flight_recorder::note_thermal_reading(
+                    &self.journal,
+                    self.thermal_policy.latest_reading(),
+                    &reading,
+                );
                 self.thermal_policy.observe(reading);
             }
             ShellEvent::DeviceOrientation(orientation) => {
