@@ -66,6 +66,11 @@ pub(crate) struct FusedUniformInput<'a> {
     pub spatial_params: &'a SpatialParams,
 }
 
+/// Предел накопления, который уходит в шейдер: предел ручки, не больше того, что кодирует карта счёта.
+pub(crate) fn effective_accumulation_limit(params: &TemporalParams) -> f32 {
+    params.limit.frames().min(MAX_ENCODABLE_COUNT)
+}
+
 /// Собирает std140-блок `FusedFrame` (288 байт).
 pub(crate) fn fused_uniform_bytes(input: &FusedUniformInput<'_>) -> [u8; FUSED_UNIFORM_BYTES as usize] {
     let cw = (input.extent.width / 2).max(1);
@@ -115,7 +120,7 @@ pub(crate) fn fused_uniform_bytes(input: &FusedUniformInput<'_>) -> [u8; FUSED_U
         ),
     };
 
-    let limit = input.temporal_params.limit.frames().min(MAX_ENCODABLE_COUNT);
+    let limit = effective_accumulation_limit(input.temporal_params);
     let sat_linear = input.temporal_params.saturation.level() as f32;
     let sat_dn = sat_linear * DN_SCALE;
     let hot_active = u32::from(input.hot_enabled && has_noise);

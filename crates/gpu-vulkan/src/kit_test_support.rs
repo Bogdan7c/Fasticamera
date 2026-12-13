@@ -7,6 +7,8 @@
 use ash::vk;
 
 use crate::color_target::{ColorTarget, ColorTargetPreviousUse};
+#[cfg(any(test, feature = "test-support"))]
+use crate::compute::DescriptorResource;
 use crate::context::GpuContext;
 use crate::error::GpuError;
 use crate::host_buffer::HostBuffer;
@@ -108,4 +110,53 @@ pub fn read_host_buffer(buffer: &HostBuffer) -> Result<Vec<u8>, GpuError> {
 /// Раскодирует IEEE 754 binary16 в f32 (для тестов, которые читают fp16 из буферов).
 pub fn half_to_f32(bits: u16) -> f32 {
     crate::storage_image::readback::half_to_f32(bits)
+}
+
+/// Переписывает одно слово `u32` storage-буфера КОМАНДОЙ ПЕРЕДАЧИ внутри командного буфера и делает запись видимой
+/// следующим compute-проходам. Так тест воспроизводит «GPU пропатчил параметры кадра после записи CPU» (то, что делает
+/// решатель совмещения при откате), не заводя отдельного шейдера. Буфер обязан быть создан с `TRANSFER_DST`
+/// (`HostBufferUsage::UniformAndStorageUpdatableForTests`; продуктовый `UniformAndStorage` `TRANSFER_DST` не имеет); `ReadWriteBuffer` — единственный подходящий вид ресурса, иначе `InvalidArgument`.
+///
+/// Первая область барьера охватывает все прежние compute-обращения очереди к буферу (запись после чтения и записи).
+/// Только для тестов: функция существует лишь с фичей `test-support` (и в тестах crate), в продуктовую сборку не входит.
+#[cfg(any(test, feature = "test-support"))]
+pub fn record_overwrite_storage_word(
+    context: &GpuContext,
+    command_buffer: vk::CommandBuffer,
+    target: DescriptorResource,
+    byte_offset: u64,
+    word: u32,
+) -> Result<(), GpuError> {
+    let DescriptorResource::ReadWriteBuffer { buffer, range_bytes } = target else {
+        return Err(GpuError::InvalidArgument {
+            what: "перезапись слова: нужен ресурс ReadWriteBuffer".to_owned(),
+        });
+    };
+    if !byte_offset.is_multiple_of(4) || byte_offset + 4 > range_bytes {
+        return Err(GpuError::InvalidArgument {
+            what: format!("перезапись слова по смещению {byte_offset} вне буфера {range_bytes} байт или не кратна 4"),
+        });
+    }
+    let before = vk::MemoryBarrier2::default()
+        .src_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+        .src_access_mask(vk::AccessFlags2::SHADER_STORAGE_WRITE)
+        .dst_stage_mask(vk::PipelineStageFlags2::ALL_TRANSFER)
+        .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE);
+    let after = vk::MemoryBarrier2::default()
+        .src_stage_mask(vk::PipelineStageFlags2::ALL_TRANSFER)
+        .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+        .dst_stage_mask(vk::PipelineStageFlags2::COMPUTE_SHADER)
+        .dst_access_mask(vk::AccessFlags2::UNIFORM_READ | vk::AccessFlags2::SHADER_STORAGE_READ);
+    let device = context.device();
+    // SAFETY: командный буфер в состоянии записи вне рендеринга (контракт вызывающего); буфер создан с TRANSFER_DST
+    // (контракт выше); смещение и размер кратны 4 и внутри буфера (проверено).
+    unsafe {
+        device.cmd_pipeline_barrier2(
+            command_buffer,
+            &vk::DependencyInfo::default().memory_barriers(&[before]),
+        );
+        device.cmd_update_buffer(command_buffer, buffer, byte_offset, &word.to_ne_bytes());
+        device.cmd_pipeline_barrier2(command_buffer, &vk::DependencyInfo::default().memory_barriers(&[after]));
+    }
+    Ok(())
 }

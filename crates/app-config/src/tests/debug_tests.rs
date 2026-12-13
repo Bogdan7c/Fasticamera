@@ -276,3 +276,32 @@ fn file_of_session_02_without_the_warp_grid_reads_with_the_summary_default() {
     assert_eq!(debug.warp_grid, WarpGridSetting::SummaryOnly);
     assert_eq!(debug.summary_grid.side(), 8, "остальное из файла не потеряно");
 }
+
+#[test]
+fn the_denoise_layer_and_the_32_grid_are_applied_persisted_and_seen_after_reopen() {
+    let dir = TempDir::new("debug-denoise-grid-32");
+    {
+        let opened = open(dir.path());
+        let chosen = applied(opened.store.apply(SettingChange::DebugLayer {
+            layer: DebugLayer::Denoise,
+            switch: LayerSwitch::On,
+        }));
+        assert!(chosen.settings.debug.layers.chosen.contains(DebugLayer::Denoise));
+        assert!(
+            !chosen.settings.debug.layers.chosen.contains(DebugLayer::Stabilization),
+            "соседний слой не включился"
+        );
+        let grid = SummaryGridSetting::try_from(32).expect("32 допустимо");
+        let after = applied(opened.store.apply(SettingChange::DebugSummaryGrid(grid)));
+        assert_eq!(after.settings.debug.summary_grid, grid);
+    }
+    let file = read_json(dir.path());
+    assert_eq!(
+        file["settings"]["debug"]["layers"],
+        json!({ "all_layers": "off", "chosen": ["denoise"] })
+    );
+    assert_eq!(file["settings"]["debug"]["summary_grid"], json!(32));
+    let debug = open(dir.path()).store.snapshot().settings.debug;
+    assert!(debug.layers.chosen.contains(DebugLayer::Denoise));
+    assert_eq!(debug.summary_grid.side(), 32);
+}

@@ -44,13 +44,31 @@ pub enum BenchFrontSummary {
     Grid16x16,
 }
 
-/// Режимы сводки строки: хвост и уровни независимо.
+/// Что делает шумодав со сводками своих четырёх стадий в строке стенда (flight-recorder 04; зеркало
+/// `denoise_vulkan::DenoiseSummaryRequest`: каталог GPU не знает). Стадии: `denoise_hot`, `denoise_temporal`,
+/// `denoise_readout`, `denoise_spatial`. Режим требует шумодав в строке ([`VideoChainBenchDenoise::Active`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BenchDenoiseSummary {
+    /// Сводок стадий нет: обычные пайплайны, как сегодня.
+    Off,
+    /// Сводки стадий включены, сетка зон 4×4.
+    Grid4x4,
+    /// Сводки стадий включены, сетка зон 16×16.
+    Grid16x16,
+    /// Сводки стадий включены, сетка зон 32×32 (наибольшая, какую допускает слой).
+    Grid32x32,
+}
+
+/// Режимы сводки строки: хвост, уровни и стадии шумодава независимо.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 pub struct BenchSummaryPlan {
     /// Сводка видео-хвоста.
     pub tail: BenchTailSummary,
     /// Сводка уровней.
     pub front: BenchFrontSummary,
+    /// Сводки стадий шумодава.
+    pub denoise: BenchDenoiseSummary,
 }
 
 impl BenchSummaryPlan {
@@ -58,6 +76,7 @@ impl BenchSummaryPlan {
     pub const OFF: Self = Self {
         tail: BenchTailSummary::Off,
         front: BenchFrontSummary::Off,
+        denoise: BenchDenoiseSummary::Off,
     };
 }
 
@@ -69,7 +88,7 @@ struct ChainMode {
 }
 
 /// Продуктовый 1080p с шумодавом: те же настройки, что у строки `vc16b_1080p_full`.
-const PRODUCT_DENOISE: VideoChainBenchDenoise = VideoChainBenchDenoise::Active {
+pub(super) const PRODUCT_DENOISE: VideoChainBenchDenoise = VideoChainBenchDenoise::Active {
     spatial: FusedSpatialBenchMode::ChromaOnlyHalfRes3x3,
     align: BenchInlineAlignment::On,
 };
@@ -110,6 +129,7 @@ const fn summary_row_with_levels(
             denoise: mode.denoise,
             tail_summary,
             front_summary,
+            denoise_summary: BenchDenoiseSummary::Off,
         },
         scene: BenchScene::KindDefault,
         group: WorkloadGroup::ShaderSummaryCost,

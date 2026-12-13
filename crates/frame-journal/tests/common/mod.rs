@@ -3,6 +3,7 @@
 //! `dead_code` здесь разрешён (общий модуль подключается в каждый бинарник целиком).
 #![allow(dead_code)]
 
+pub mod processing;
 pub mod stab;
 
 use std::path::{Path, PathBuf};

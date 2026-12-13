@@ -72,6 +72,7 @@ impl Phone {
             timing: VideoPathTiming::default(),
             integrity: RenderRecordingIntegrity::default(),
             stabilizer: StabilizerReading::default(),
+            denoiser: Default::default(),
             gpu_work_suppression: GpuWorkSuppression::NONE,
             late_latch: render_loop::config::LateLatchMode::Disabled,
         });
@@ -736,3 +737,7 @@ mod stabilizer;
 // Тесты паузы перед нажатием `Record` (`pre_record_ms` плана) — отдельным файлом (предел размера модуля).
 #[path = "video_budget_record_pre_record_tests.rs"]
 mod pre_record;
+
+// Тесты раздела `denoiser` (те же три снимка, что у `stabilizer`) — отдельным файлом (предел размера модуля).
+#[path = "video_budget_record_denoiser_tests.rs"]
+mod denoiser;

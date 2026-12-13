@@ -10,13 +10,13 @@ use camera_motion::{ImageAlignConfig, TargetToReference};
 use crate::layout::PyramidLayout;
 
 /// Числа статуса плитки из `tile_align_lk.comp`.
-const STATUS_CONVERGED: u32 = 0;
-const STATUS_NOT_CONVERGED: u32 = 1;
-const STATUS_DEGENERATE: u32 = 2;
-const STATUS_DIVERGED: u32 = 3;
-const STATUS_LEFT_THE_FRAME: u32 = 4;
-const STATUS_NO_TEXTURE_TARGET: u32 = 5;
-const STATUS_NO_TEXTURE_REFERENCE: u32 = 6;
+pub(crate) const STATUS_CONVERGED: u32 = 0;
+pub(crate) const STATUS_NOT_CONVERGED: u32 = 1;
+pub(crate) const STATUS_DEGENERATE: u32 = 2;
+pub(crate) const STATUS_DIVERGED: u32 = 3;
+pub(crate) const STATUS_LEFT_THE_FRAME: u32 = 4;
+pub(crate) const STATUS_NO_TEXTURE_TARGET: u32 = 5;
+pub(crate) const STATUS_NO_TEXTURE_REFERENCE: u32 = 6;
 
 /// Uniform `PyramidParams` (80 байт, std140).
 pub(crate) fn encode_pyramid_params(

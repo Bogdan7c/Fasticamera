@@ -62,6 +62,15 @@ pub(super) fn stream(color_calibration: Vec<ColorCalibrationSet>) -> Arc<StreamP
     })
 }
 
+/// Настоящие параметры ISP одного кадра (дневной свет, охват sRGB): для тестов соседних модулей, которым нужны
+/// `IspParams` без собственной сборки паспорта потока.
+pub(in crate::vulkan_backend::camera) fn sample_params() -> isp_model::params::IspParams {
+    let stream = stream(calibration());
+    let mut cache = IspParamsCache::default();
+    cache.prepare(&frame(&stream, plain()), DAYLIGHT, DisplayGamut::Srgb);
+    cache.current().cloned().expect("параметры посчитаны")
+}
+
 /// Дневной свет и тёплая лампа (≈ 2856 К, точка A) — две заведомо разные белые.
 pub(super) const DAYLIGHT: Chromaticity = Chromaticity::D65;
 const WARM_LAMP: Chromaticity = Chromaticity { x: 0.44757, y: 0.40745 };
@@ -208,6 +217,62 @@ fn white_or_gamut_change_triggers_a_fresh_resolve_with_different_params() {
         Some(DisplayGamut::DisplayP3),
         "охват выхода следует экрану"
     );
+}
+
+/// Журнал: кэш называет, какие входы изменились при пересчёте (факт решения, параметры от него не зависят).
+#[test]
+fn the_cache_reports_which_inputs_changed_on_each_resolve_and_nothing_otherwise() {
+    use frame_journal::record::ParamChange;
+    let changes = |cache: &IspParamsCache| cache.last_resolve_changes().iter().collect::<Vec<_>>();
+    let stream = stream(calibration());
+    let mut cache = IspParamsCache::default();
+    // Первый пересчёт потока: «изменился поток», остальные входы не перечисляются.
+    cache.prepare(&frame(&stream, plain()), DAYLIGHT, DisplayGamut::Srgb);
+    assert_eq!(changes(&cache), vec![ParamChange::Stream]);
+    // Те же входы: пересчёта нет, и набор прошлого пересчёта не доживает до этого решения.
+    assert_eq!(
+        cache.prepare(&frame(&stream, plain()), DAYLIGHT, DisplayGamut::Srgb),
+        this_frame(ParamsOutcome::Unchanged)
+    );
+    assert!(changes(&cache).is_empty());
+    // Меняется только белая.
+    cache.prepare(&frame(&stream, plain()), WARM_LAMP, DisplayGamut::Srgb);
+    assert_eq!(changes(&cache), vec![ParamChange::White]);
+    // Белая и охват сразу, в порядке записи журнала; профиль выхода SDR следует за охватом, поэтому меняется вместе с ним.
+    cache.prepare(&frame(&stream, plain()), DAYLIGHT, DisplayGamut::DisplayP3);
+    assert_eq!(
+        changes(&cache),
+        vec![ParamChange::White, ParamChange::Gamut, ParamChange::OutputProfile]
+    );
+    // Подтяжка нашего AE.
+    cache.prepare_with_exposure_gain(
+        &frame(&stream, plain()),
+        DAYLIGHT,
+        ExposureGain::new(1.5).expect("подтяжка допустима"),
+        DisplayGamut::DisplayP3,
+    );
+    assert_eq!(changes(&cache), vec![ParamChange::ExposureGain]);
+    // Основа тона меняется командой на ходу.
+    assert_eq!(
+        cache.set_tone_base(look_contract::ToneBaseModel::Aces),
+        LookChange::Changed,
+        "основа по умолчанию — не ACES"
+    );
+    cache.prepare_with_exposure_gain(
+        &frame(&stream, plain()),
+        DAYLIGHT,
+        ExposureGain::new(1.5).expect("подтяжка допустима"),
+        DisplayGamut::DisplayP3,
+    );
+    assert_eq!(changes(&cache), vec![ParamChange::ToneBase]);
+    // Отказ пересчёта и кадр без параметров изменений не дают.
+    cache.forget_stream();
+    let missing_decision = cache.prepare(&frame(&stream, missing()), DAYLIGHT, DisplayGamut::DisplayP3);
+    assert_eq!(
+        missing_decision.outcome,
+        ParamsOutcome::Unavailable(ParamsUnavailable::NoMetadataYet)
+    );
+    assert!(changes(&cache).is_empty());
 }
 
 /// Критерий выхода 08: HAL-подсказки цвета (коэффициенты, нейтральная точка) на параметры ISP не влияют.

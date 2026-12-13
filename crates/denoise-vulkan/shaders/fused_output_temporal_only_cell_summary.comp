@@ -1,0 +1,11 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// ВАРИАНТ СО СВОДКОЙ (flight-recorder 04, стадия `denoise_readout`): тот же результат, что у
+// `fused_output_temporal_only_cell.comp`, плюс буфер сводки в привязке 9 (следующей за всеми привязками варианта).
+// Включается выбором варианта; обычный вариант не меняется. Девять полей — `fused_readout_summary.glsl`.
+// Слитый Проход 3: только временной выход (Off) → CleanedCellImage RGBA16F.
+#define FUSED_SPATIAL_OFF
+#define FUSED_OUTPUT_CELL_IMAGE
+#define SHADER_SUMMARY_BINDING 9
+#define SHADER_SUMMARY_FIELDS 9
+#include "fused_output_spatial_main.glsl"

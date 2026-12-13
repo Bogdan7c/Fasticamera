@@ -41,12 +41,10 @@ use render_loop::backend::DisplayBackend as _;
 use serde_json::Value;
 use video_mov_support::journal::JournalMode;
 use video_mov_support::stand::{MovStand, PauseWindow, RecordingRun, ScreenLoad, StandSetup};
-use video_mov_support::tool::{self, AnomalyReport};
+use video_mov_support::tool::{self, AnomalyReport, is_clean_run_finding};
 use viewfinder_rig::{ViewfinderBench, frame_timestamp, timing};
 use vulkan_support::gpu_burner::GpuBurner;
 
-/// Аномалии «цена шага видео выше порога»: зависят от машины и нагрузки на общий GPU, а не от логики записи.
-const STEP_COST_KINDS: [&str; 3] = ["slow_cpu_ns", "slow_wait_ns", "slow_gpu_total_ns"];
 /// Кадров в чистом прогоне (требование: не меньше 120).
 const CLEAN_FRAMES: usize = 150;
 /// Пауза посередине: кадры 50..70 приходят, но в файл не идут.
@@ -243,7 +241,7 @@ fn a_clean_recording_with_a_pause_reconciles_with_its_file_and_a_file_time_names
     tool::summary(&journal.path).print("summary");
     for anomaly in &anomalies.items {
         assert!(
-            STEP_COST_KINDS.contains(&anomaly["kind"].as_str().unwrap_or("?")),
+            is_clean_run_finding(anomaly["kind"].as_str().unwrap_or("?")),
             "в чистом прогоне допустима только цена шага, а нашлось: {anomaly}"
         );
     }
@@ -428,7 +426,7 @@ fn frames_lost_to_a_busy_encoder_are_named_by_the_tool_and_the_file_still_reconc
                 "пропуск тиков экрана только из-за незаконченного показа прошлого кадра: {anomaly}"
             ),
             other => assert!(
-                STEP_COST_KINDS.contains(&other),
+                is_clean_run_finding(other),
                 "других аномалий, кроме потерь, их следствий на экране и цены шага, нет: {anomaly}"
             ),
         }

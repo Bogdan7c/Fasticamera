@@ -15,6 +15,7 @@ use std::time::Duration;
 pub mod lens_map;
 pub mod preview_raw;
 pub mod scenes;
+pub mod summary_rig;
 
 use ash::vk;
 use camera_contract::auto_exposure::ExposureProduct;

@@ -65,7 +65,10 @@ pub fn timing(frame_index: u64) -> FrameTiming {
 }
 
 pub struct Rig {
-    pub backend: VulkanDisplayBackend,
+    /// Бэкенд показа — в куче, а не по значению: он весит около 40 КБ, а стенды панели белого держат по нескольку
+    /// стендов в одной тестовой функции и передают их по значению через цепочку `start`. По значению стек теста
+    /// стоял у края 2 МБ (1,98 МБ до flight-recorder 04) и переполнялся от любого роста бэкенда.
+    pub backend: Box<VulkanDisplayBackend>,
     pub stream: RawFrameStream,
     pub epoch: StreamEpoch,
     pub returned: Arc<Returned>,
@@ -132,7 +135,7 @@ pub fn rig_or_skip(
     let epoch = stream.producer().begin_stream(Arc::new(stream_passport())).epoch;
     Some((
         Rig {
-            backend,
+            backend: Box::new(backend),
             stream,
             epoch,
             returned: Arc::new(Returned::default()),

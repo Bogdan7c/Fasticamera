@@ -21,6 +21,8 @@ impl CameraSession {
         // Сводка уровней: передний проход строит близнецы сейчас, шумодав — вместе со своим созданием (первый кадр).
         pipelines.arm_front_levels(self.plan_step_front_levels());
         self.report_front_levels_failure(pipelines);
+        // Сводки стадий шумодава (слой «Denoise & Motion»): так же, на взводе.
+        self.arm_denoise_summaries_at_arm(pipelines);
     }
 
     /// Что шагу видео делать со сводкой хвоста. Решение журнала проверено видеоцепочкой: двойников нет и построить

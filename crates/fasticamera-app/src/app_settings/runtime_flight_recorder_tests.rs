@@ -183,3 +183,49 @@ fn layers_and_grid_chosen_on_the_screen_reach_the_journal_and_follow_every_chang
         "выключили All Layers — слои выключились вслед за пустым выбором"
     );
 }
+
+#[test]
+fn the_denoise_layer_and_the_32_grid_chosen_on_the_screen_reach_the_journal() {
+    let settings_dir = TempDirectory::new("fr-denoise-settings");
+    let journal_dir = TempDirectory::new("fr-denoise-journal");
+    let store = open_store(settings_dir.path());
+    let recorder = start_recorder(journal_dir.path(), None);
+    let link = recorder.link().clone();
+    let mut runtime = runtime_over(&store, &link);
+    let settle = |runtime: &mut SettingsRuntime| {
+        runtime.drive(CameraActivityWish::Live);
+        assert!(link.wait_until_idle(IDLE_TIMEOUT));
+    };
+
+    runtime.apply_change(SettingChange::FlightRecorder(FlightRecorderSwitch::On));
+    settle(&mut runtime);
+    assert!(
+        !link.sink().is_layer_active(JournalLayer::Denoise),
+        "по умолчанию слой выключен (FR23)"
+    );
+
+    runtime.apply_change(SettingChange::DebugLayer {
+        layer: DebugLayer::Denoise,
+        switch: LayerSwitch::On,
+    });
+    runtime.apply_change(SettingChange::DebugSummaryGrid(
+        SummaryGridSetting::try_from(32).expect("32 допустимо"),
+    ));
+    settle(&mut runtime);
+    assert!(
+        link.sink().is_layer_active(JournalLayer::Denoise),
+        "тумблер слоя «Denoise & Motion» дошёл до журнала"
+    );
+    assert!(
+        !link.sink().is_layer_active(JournalLayer::Stabilization),
+        "соседний слой не включился"
+    );
+    assert_eq!(
+        (
+            link.sink().summary_grid().columns().get(),
+            link.sink().summary_grid().rows().get()
+        ),
+        (32, 32),
+        "выбор сетки 32×32 дошёл до журнала целиком, а не урезан"
+    );
+}

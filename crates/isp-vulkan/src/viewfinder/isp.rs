@@ -373,10 +373,8 @@ impl ViewfinderIsp {
             what: "изображение не создано (внутренняя ошибка порядка вызовов)".to_owned(),
         })?;
         // «Пропуск» виньетирования в параметрах вырезает стадию из прохода (константа специализации).
-        let stages = frame
-            .stages
-            .resolved_for_lens_shading(&frame.params.lens_shading)
-            .resolved_for_look_lut(&frame.params.look);
+        // Таблица вида в параметрах кадра вырезает стадию так же. Правило одно на ключ варианта и журнал.
+        let stages = frame.stages.resolved_for_params(frame.params);
         let key = VariantKey {
             source: frame.input.source_kind(),
             format: image.format(),

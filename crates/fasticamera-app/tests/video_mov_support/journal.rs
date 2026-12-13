@@ -45,11 +45,27 @@ impl StandJournal {
 
     /// То же с включёнными слоями и стороной сетки зон сводок (фиксируются на старте записи, как в продукте).
     pub fn with_layers(directory: &Path, mode: JournalMode, layers: LayerSet, grid_side: SummaryGridSide) -> Self {
-        let config = JournalConfig {
+        Self::with_config(directory, mode, layers, grid_side, Self::stand_config())
+    }
+
+    /// Конфиг журнала стенда: умолчания продукта с короткими интервалами слива и сброса (тест не ждёт).
+    pub fn stand_config() -> JournalConfig {
+        JournalConfig {
             drain_interval_ms: STAND_DRAIN_INTERVAL_MS,
             flush_interval_ms: STAND_FLUSH_INTERVAL_MS,
             ..JournalConfig::default()
-        };
+        }
+    }
+
+    /// То же со своим конфигом журнала: сценарию, где кадры идут быстрее реального времени и полос записей много
+    /// (шумодав: ~10 записей на кадр), нужны очереди крупнее продуктовых, чтобы потерь не было.
+    pub fn with_config(
+        directory: &Path,
+        mode: JournalMode,
+        layers: LayerSet,
+        grid_side: SummaryGridSide,
+        config: JournalConfig,
+    ) -> Self {
         let service =
             JournalService::new(config, JournalDirectory::new(directory)).expect("конфиг журнала стенда верен");
         service.set_desired(match mode {

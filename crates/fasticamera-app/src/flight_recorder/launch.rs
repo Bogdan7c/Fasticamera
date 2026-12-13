@@ -82,7 +82,7 @@ pub struct FlightRecorderSection {
     /// Слои на этот запуск (E16): `"all"`, `"none"` или список имён. Нет поля — решают настройки. Неизвестное
     /// имя или слово отвергает запуск.
     pub layers: Option<LayersField>,
-    /// Сторона сетки зон сводки на этот запуск (4, 8, 16…); нет поля — решает настройка. Не больше
+    /// Сторона сетки зон сводки на этот запуск (4, 8, 16, 32…); нет поля — решает настройка. Не больше
     /// `summary_grid_max_side`.
     pub summary_grid_side: Option<u32>,
     /// Подробность сетки искажения стабилизатора на этот запуск (E16, FR30): `"full"` или `"summary_only"`; нет поля —
@@ -98,6 +98,8 @@ pub struct FlightRecorderSection {
     pub summary_grid_max_side: Option<u32>,
     pub summary_queue_capacity: Option<usize>,
     pub stabilization_queue_capacity: Option<usize>,
+    /// Ёмкость полосы `processing` слоёв `denoise` и `processing_zoom` (сессия 04, E38).
+    pub processing_queue_capacity: Option<usize>,
     /// Настройки выборки питания и батареи (подсекция `environment`).
     pub environment: EnvironmentSection,
 }
@@ -255,6 +257,9 @@ impl FlightRecorderSection {
             stabilization_queue_capacity: self
                 .stabilization_queue_capacity
                 .unwrap_or(defaults.stabilization_queue_capacity),
+            processing_queue_capacity: self
+                .processing_queue_capacity
+                .unwrap_or(defaults.processing_queue_capacity),
         }
     }
 }

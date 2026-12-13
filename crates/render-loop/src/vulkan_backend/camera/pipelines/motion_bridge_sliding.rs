@@ -11,6 +11,7 @@ use motion_vulkan::{InlineAlignDiagnostics, InlineAlignModel, InlineAlignStatus,
 use shell_contract::clock::BoottimeNanos;
 use shell_contract::motion::{GyroSample, MotionRing};
 
+use super::{GyroBase, MAX_CONFIRMED_BASE_AGE_NS};
 use crate::vulkan_backend::camera::viewfinder_stats::DenoiseStats;
 
 const LOG_TARGET: &str = "fasticamera::render::denoise";
@@ -190,10 +191,33 @@ pub(super) fn resolve_cached_estimator<'a>(
 }
 
 impl super::MotionBridge {
+    fn is_usable_base(base: &GyroBase, target: &FrameStamp) -> bool {
+        base.stamp.stream == target.stream && target.timing.exposure_start() > base.stamp.timing.exposure_start()
+    }
+
+    /// Выбирает лучшую недавнюю базу: сначала GPU-подтверждённую (пока моложе 1,5 с), иначе последний шаг гироскопа.
+    pub(super) fn select_gyro_base(&self, target: &FrameStamp) -> Option<&GyroBase> {
+        if let Some(confirmed) = self.confirmed_base.as_ref()
+            && Self::is_usable_base(confirmed, target)
+        {
+            let age_ns = target
+                .timing
+                .exposure_start()
+                .as_nanos()
+                .saturating_sub(confirmed.stamp.timing.exposure_start().as_nanos());
+            if age_ns <= MAX_CONFIRMED_BASE_AGE_NS {
+                return Some(confirmed);
+            }
+        }
+        self.gyro_base
+            .as_ref()
+            .filter(|base| Self::is_usable_base(base, target))
+    }
+
     /// Приостанавливает совмещение на время bypass (дневного или `StillBurst`), сохраняя живые буферы
     /// `InlineAlignmentSession` и подписку гироскопа, чтобы возврат на границе не вызывал переаллокаций.
     pub(in crate::vulkan_backend::camera) fn pause_preserving_vram(&mut self) {
-        self.invalidate_anchor();
+        self.invalidate_anchor_for_bypass();
     }
 }
 

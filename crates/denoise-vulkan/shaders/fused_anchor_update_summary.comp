@@ -1,0 +1,9 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// ВАРИАНТ СО СВОДКОЙ (flight-recorder 04, стадия `denoise_temporal`): тот же результат, что у `fused_anchor_update.comp`,
+// плюс буфер сводки в привязке 7 (следующей за всеми привязками варианта). Включается выбором варианта; обычный вариант
+// не меняется. Одиннадцать полей — `fused_temporal_summary.glsl`.
+// Слитый Проход 2 (`anchor_update`): переносимый вариант SLM через `packHalf2x16`.
+#define SHADER_SUMMARY_BINDING 7
+#define SHADER_SUMMARY_FIELDS 11
+#include "fused_anchor_update_main.glsl"

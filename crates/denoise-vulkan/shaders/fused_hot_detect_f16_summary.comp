@@ -1,0 +1,10 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+// ВАРИАНТ СО СВОДКОЙ (flight-recorder 04, стадия `denoise_hot`): тот же результат, что у `fused_hot_detect_f16.comp`, плюс буфер
+// сводки в привязке 7 (следующей за всеми привязками варианта). Включается выбором варианта; обычный вариант не меняется.
+// Девять полей — `fused_hot_summary.glsl`.
+#define FUSED_USE_FP16
+#define SHADER_SUMMARY_BINDING 7
+#define SHADER_SUMMARY_FIELDS 9
+#include "fused_hot_detect_main.glsl"

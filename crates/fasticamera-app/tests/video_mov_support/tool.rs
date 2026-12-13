@@ -30,6 +30,18 @@ pub fn external_tools_missing() -> Option<String> {
     }
 }
 
+/// Аномалии «цена шага видео выше порога»: зависят от машины и нагрузки на общий GPU, а не от логики записи.
+const STEP_COST_KINDS: [&str; 3] = ["slow_cpu_ns", "slow_wait_ns", "slow_gpu_total_ns"];
+/// У этого стенда нет таблицы шума, поэтому шумодав обходится, а основа журнала пишет по сбросу «нет модели шума» на каждый кадр
+/// (событие `denoise_reset`, E36). Инструмент собирает такие события при выключенном слое шумодава в ОДНУ находку; это штатное
+/// следствие устройства стенда, а не дефект записи.
+const BYPASSED_DENOISER_KINDS: [&str; 1] = ["event:denoise_reset_run"];
+
+/// Допустимая в чистом прогоне находка: цена шага или сводный сброс обойдённого шумодава.
+pub fn is_clean_run_finding(kind: &str) -> bool {
+    STEP_COST_KINDS.contains(&kind) || BYPASSED_DENOISER_KINDS.contains(&kind)
+}
+
 /// Ответ одного запуска инструмента.
 #[derive(Debug)]
 pub struct ToolRun {
@@ -157,6 +169,39 @@ pub fn zones_at_file_time(journal: &Path, stage: &str, field: &str, file_time_s:
         arguments.push("--json".as_ref());
     }
     run_flight_recorder(&arguments)
+}
+
+/// `denoise <журнал> [--json]`: шумодав за всю запись — сбросы, провалы истории, совмещение, история.
+pub fn denoise(journal: &Path, as_json: bool) -> ToolRun {
+    let mut arguments: Vec<&std::ffi::OsStr> = vec!["denoise".as_ref(), journal.as_ref()];
+    if as_json {
+        arguments.push("--json".as_ref());
+    }
+    run_flight_recorder(&arguments)
+}
+
+/// `zones <журнал> --view plastic --file-time <сек> --json`: средний d2 принятых ячеек и чистка яркости по зонам кадра.
+pub fn zones_plastic_at_file_time(journal: &Path, file_time_s: &str) -> ToolRun {
+    run_flight_recorder(&[
+        "zones".as_ref(),
+        journal.as_ref(),
+        "--view".as_ref(),
+        "plastic".as_ref(),
+        "--file-time".as_ref(),
+        file_time_s.as_ref(),
+        "--json".as_ref(),
+    ])
+}
+
+/// `summary <журнал> --video-budget <отчёт> --json`: сводка журнала со сверкой счётчиков шумодава против отчёта.
+pub fn summary_with_video_budget(journal: &Path, report: &Path) -> ToolRun {
+    run_flight_recorder(&[
+        "summary".as_ref(),
+        journal.as_ref(),
+        "--video-budget".as_ref(),
+        report.as_ref(),
+        "--json".as_ref(),
+    ])
 }
 
 /// `stab-export <журнал> --from <с> --to <с> --out <вырезка> --json`: вырезка отрезка (секунды видеофайла) для повтора

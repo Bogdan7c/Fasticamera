@@ -19,12 +19,13 @@ use isp_vulkan::viewfinder::{
 
 #[cfg(test)]
 use super::FrameTarget;
+use super::denoise_summaries::{DenoiseJournalHook, DenoiseJournalRequest, DenoiseSummaryChannel};
 use super::front_levels::{
     FrontLevelsChannel, FrontLevelsCollected, FrontLevelsReadError, FrontLevelsRequest, FrontLevelsRoute, LevelsHook,
     ReadyLevels,
 };
 use super::step_gpu_timer::StepGpuStage;
-use super::viewfinder_denoise::ViewfinderDenoisePass;
+use super::viewfinder_denoise::{DenoiseFactsWish, SubmittedDenoise, ViewfinderDenoisePass};
 use super::{IspTarget, NewIspFrame};
 use crate::config::{DenoiseStrength, ViewfinderDenoiseAlignment, ViewfinderDenoiseMode, ViewfinderDenoisePolicy};
 use crate::viewfinder::ViewfinderMosaicPath;
@@ -32,6 +33,8 @@ use crate::vulkan_backend::camera::denoise_runtime::ViewfinderDenoiseRuntime;
 use crate::vulkan_backend::camera::journal::summary_failure::SummaryFailure;
 use crate::vulkan_backend::camera::viewfinder_stats::DenoiseStats;
 use isp_vulkan::viewfinder::front_pass::summary::FrontLevelsCollect;
+
+mod denoise_summaries;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FrontRecorder {
@@ -48,6 +51,8 @@ pub(super) struct MosaicPathState {
     front_recorded_in_slot: Vec<FrontRecorder>,
     /// Сводка уровней переднего прохода / шумодава (слой журнала «Обработка и зум»), см. `front_levels`.
     levels: FrontLevelsChannel,
+    /// Сводки стадий шумодава (слой журнала «Denoise & Motion»), см. `denoise_summaries`.
+    denoise_summaries: DenoiseSummaryChannel,
     context: GpuContext,
 }
 
@@ -79,6 +84,7 @@ impl MosaicPathState {
             denoise,
             front_recorded_in_slot: vec![FrontRecorder::None; isp_config.frame_slots],
             levels: FrontLevelsChannel::default(),
+            denoise_summaries: DenoiseSummaryChannel::default(),
             context: context.clone(),
         })
     }
@@ -174,8 +180,18 @@ impl MosaicPathState {
         );
     }
 
-    pub(super) fn finish_denoise_submitted(&mut self, slot: usize, stats: &mut DenoiseStats) {
-        self.denoise.finish_submitted(slot, stats);
+    pub(super) fn finish_denoise_submitted(
+        &mut self,
+        slot: usize,
+        stats: &mut DenoiseStats,
+        wish: DenoiseFactsWish,
+    ) -> Option<SubmittedDenoise> {
+        self.denoise.finish_submitted(slot, stats, wish)
+    }
+
+    /// Журнал: итог GPU-решателя слота, собранного последним `collect_slot` (отдаётся один раз).
+    pub(super) fn take_denoise_align_outcome(&mut self, slot: usize) -> Option<super::motion_bridge::AlignOutcome> {
+        self.denoise.take_align_outcome(slot)
     }
 
     /// Записывает кадр видоискателя выбранным путём (`Fused`, `CleanedMosaic` или `CleanedMosaic + Denoise`).
@@ -207,7 +223,8 @@ impl MosaicPathState {
                 .map(|_recorded| ())
             }
             ViewfinderMosaicPath::CleanedMosaic => {
-                let (mosaic, isp_geometry) = self.record_cleaned_front(frame, input, FrontLevelsRequest::Off)?;
+                let (mosaic, isp_geometry) =
+                    self.record_cleaned_front(frame, input, FrontLevelsRequest::Off, DenoiseJournalRequest::OFF)?;
                 isp.record_from_cleaned_mosaic(
                     frame.command_buffer,
                     &ViewfinderCleanedFrame {
@@ -236,7 +253,8 @@ impl MosaicPathState {
         input: &NewIspFrame<'_>,
         step_timer: &mut super::step_gpu_timer::StepGpuTimer,
     ) -> Result<(), ViewfinderError> {
-        let (mosaic, isp_geometry) = self.record_cleaned_front(frame, input, frame.front_levels)?;
+        let (mosaic, isp_geometry) =
+            self.record_cleaned_front(frame, input, frame.front_levels, frame.denoise_journal)?;
         step_timer.mark(frame.command_buffer, frame.ring_slot, StepGpuStage::FrontPass);
         let recorded = video_chain.record_from_cleaned(frame, input, mosaic, isp_geometry);
         if recorded.is_ok() {
@@ -250,6 +268,7 @@ impl MosaicPathState {
         frame: &IspTarget,
         input: &NewIspFrame<'_>,
         levels: FrontLevelsRequest,
+        denoise_journal: DenoiseJournalRequest,
     ) -> Result<(isp_vulkan::normalized_plane::CleanedMosaic<'a>, ViewfinderGeometry), ViewfinderError> {
         let slot = frame.ring_slot;
         // Новая запись в слот отменяет ожидание сводки уровней прошлой записи.
@@ -259,7 +278,13 @@ impl MosaicPathState {
                 request: levels,
                 channel: &mut self.levels,
             };
-            let mosaic = self.denoise.record_frame(frame.command_buffer, slot, input, hook)?;
+            let journal_hook = DenoiseJournalHook {
+                request: denoise_journal,
+                channel: &mut self.denoise_summaries,
+            };
+            let mosaic = self
+                .denoise
+                .record_frame(frame.command_buffer, slot, input, hook, journal_hook)?;
             let isp_geometry = match &input.preview_plan {
                 Some(plan) => plan.isp_geometry,
                 None => input.geometry,

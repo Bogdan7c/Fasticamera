@@ -25,6 +25,7 @@
 
 use gpu_vulkan::compute::SpecializationConstant;
 use isp_model::lens_shading::LensShadingStep;
+use isp_model::params::IspParams;
 
 /// Отключаемая стадия слитого прохода.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -144,9 +145,22 @@ impl IspStageSet {
         }
     }
 
+    /// Набор с учётом ВСЕХ решений параметров кадра, которые вырезают стадии из прохода: виньетирование
+    /// ([`Self::resolved_for_lens_shading`]) и таблица вида ([`Self::resolved_for_look_lut`]). Единственное место этого
+    /// правила: ключ варианта шейдера и журнал «чёрного ящика» берут набор здесь и разойтись не могут.
+    pub fn resolved_for_params(self, params: &IspParams) -> Self {
+        self.resolved_for_lens_shading(&params.lens_shading)
+            .resolved_for_look_lut(&params.look)
+    }
+
     /// Включена ли стадия.
     pub const fn contains(self, stage: IspStage) -> bool {
         self.0 & stage.bit() != 0
+    }
+
+    /// Включённые стадии в порядке прохода ([`IspStage::ALL`]).
+    pub fn iter(self) -> impl Iterator<Item = IspStage> {
+        IspStage::ALL.into_iter().filter(move |stage| self.contains(*stage))
     }
 
     /// Specialization-константы выключателей (булевы константы GLSL — 32-битные 0/1).
@@ -228,6 +242,48 @@ mod tests {
         };
         assert_eq!(value_of(14), Some(0));
         assert_eq!(value_of(13), Some(1));
+    }
+
+    #[test]
+    fn iter_lists_the_enabled_stages_in_pass_order_and_nothing_else() {
+        assert_eq!(IspStageSet::ALL.iter().collect::<Vec<_>>(), IspStage::ALL.to_vec());
+        let reduced = IspStageSet::ALL.without(IspStage::Tone).without(IspStage::Levels);
+        let listed: Vec<IspStage> = reduced.iter().collect();
+        assert_eq!(listed.len(), IspStage::ALL.len() - 2);
+        assert!(!listed.contains(&IspStage::Tone) && !listed.contains(&IspStage::Levels));
+        assert_eq!(listed.first(), Some(&IspStage::LensShading), "порядок прохода сохранён");
+    }
+
+    #[test]
+    fn params_decisions_cut_lens_shading_and_the_look_table_together_and_never_add_stages() {
+        use crate::quality::test_params::{quality_params, quality_params_with_look};
+        use isp_model::cfa::BayerPattern;
+        use isp_model::look::LookControls;
+        use isp_model::look::lut::LookLut;
+        use isp_model::tone::base::ToneBase;
+
+        // Сенсор без калибровки виньетирования и вид без таблицы: обе стадии вырезаны, остальные на месте.
+        let plain = quality_params(BayerPattern::RGGB);
+        let resolved = IspStageSet::ALL.resolved_for_params(&plain);
+        assert_eq!(
+            resolved,
+            IspStageSet::ALL
+                .without(IspStage::LensShading)
+                .without(IspStage::LookLut)
+        );
+        // Таблица в параметрах возвращает только стадию таблицы (виньетирование по-прежнему не откалибровано).
+        let with_table = quality_params_with_look(
+            BayerPattern::RGGB,
+            ToneBase::Legacy,
+            LookControls::default().with_lut(LookLut::identity(3, 65).unwrap()),
+        );
+        assert_eq!(
+            IspStageSet::ALL.resolved_for_params(&with_table),
+            IspStageSet::ALL.without(IspStage::LensShading)
+        );
+        // Набор без стадии остаётся без неё: параметры стадии не добавляют.
+        let ab_set = IspStageSet::ALL.without(IspStage::Tone);
+        assert!(!ab_set.resolved_for_params(&with_table).contains(IspStage::Tone));
     }
 
     #[test]

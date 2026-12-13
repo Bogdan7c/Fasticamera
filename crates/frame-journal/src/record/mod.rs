@@ -7,12 +7,15 @@
 //! `String`/`Vec`: создание записи не выделяет память. Строки есть только у заголовка, итога и `panic`.
 
 mod action;
+mod denoise;
 mod encoder;
 mod event;
 mod frame;
 mod label;
 mod line;
 mod power;
+mod processing;
+mod processing_lane;
 mod screen;
 mod speed;
 mod stabilization;
@@ -22,6 +25,14 @@ use serde::Serialize;
 use crate::summary::ShaderSummaryLine;
 
 pub use action::{ActionRecord, CameraFacing};
+pub use denoise::{
+    DENOISE_ALIGN_TILE_CAPACITY, DenoiseAlignModel, DenoiseAlignRecord, DenoiseAlignStatus, DenoiseAlignTile,
+    DenoiseAlignTiles, DenoiseAnchorMissing, DenoiseContext, DenoiseFold, DenoiseFoldAlignment, DenoiseFrameRecord,
+    DenoiseHistory, DenoiseKnobs, DenoiseLayersOn, DenoiseNoise, DenoiseNoiseSource, DenoiseOutcome,
+    DenoisePlannedGpuMode, DenoisePolicy, DenoisePolicyState, DenoiseRecord, DenoiseResetCause, DenoiseRestart,
+    DenoiseRestartReason, DenoiseSpatialKnobs, DenoiseSpatialMode, DenoiseStrength, DenoiseTemporalKnobs,
+    DenoiseTileStatus,
+};
 pub use encoder::{
     EncoderSubmitKind, EncoderSubmitOutcome, EncoderSubmitRecord, MuxerBackend, MuxerPacketOutcome, MuxerPacketRecord,
     MuxerTrack,
@@ -31,6 +42,14 @@ pub use frame::{CameraFrameRecord, MetaState, VideoStepGpuRecord, VideoStepOutco
 pub use label::StaticLabel;
 pub(crate) use line::append_json_line;
 pub use power::{ChargingState, PowerSampleRecord, PowerSource};
+pub use processing::{
+    LookFingerprint, ParamChange, ParamChangeSet, ProcessingParamsCause, ProcessingParamsEffect,
+    ProcessingParamsFailure, ProcessingParamsRecord, ProcessingStage, ProcessingStageSet, ProcessingZoomRecord,
+    StreamChangeCause, StreamChangeRecord, ZoomPlanChangedRecord, ZoomPlanKind, ZoomPlanRecord, ZoomPlanSource,
+    ZoomSampling,
+};
+pub use processing_lane::ProcessingRecordError;
+pub(crate) use processing_lane::{ProcessingLaneRecord, ProcessingLine, StampedProcessing};
 pub use screen::{ScreenPresentedRecord, ScreenTickOutcome, ScreenTickRecord};
 pub use speed::{
     EncoderOutputRecord, EncoderPresentOutcome, EncoderPresentRecord, EncoderWriteMode, HintReportOutcome,
@@ -84,6 +103,8 @@ pub(crate) enum QueuedRecord {
     /// Запись слоя «Stabilization & Gyro»: с полосы слоя (упакована потоком записи) или редкая `stab_config`
     /// из основной очереди. Тело в `Box`, поэтому запись очереди не растёт.
     Stabilization(StabilizationLine),
+    /// Запись слоя `denoise` или `processing_zoom` с полосы `processing` (упакована потоком записи).
+    Processing(ProcessingLine),
     #[cfg(test)]
     Probe(ProbeLine),
     Journal(JournalOwnLine),
@@ -121,6 +142,7 @@ impl QueuedRecord {
             Self::Base(record) => base_kind_name(record),
             Self::SpeedEncoder(record) => record.kind_name(),
             Self::Stabilization(line) => line.kind_name(),
+            Self::Processing(line) => line.kind_name(),
             #[cfg(test)]
             Self::Probe(_) => "probe",
             Self::Journal(_) => "event",

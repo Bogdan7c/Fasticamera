@@ -26,11 +26,14 @@ use isp_vulkan::viewfinder::PreviewGridPlan;
 use motion_vulkan::{InlineAlignRequest, InlineAlignStatus, InlineAlignmentSession, InlineAnchorMode};
 use shell_contract::motion::{GyroRequest, GyroSubscription, MotionRing, MotionSource, SensorRate};
 
+#[path = "motion_bridge_journal.rs"]
+mod journal;
 #[path = "motion_bridge_mapping.rs"]
 mod mapping;
 #[path = "motion_bridge_sliding.rs"]
 mod sliding;
 
+pub(in crate::vulkan_backend::camera) use journal::{AlignOutcome, AnchorGap};
 pub use mapping::transform_sensor_to_preview;
 use mapping::{conjugate_sensor_to_preview, frame_stamp_of, preview_mapping, recover_sensor_transform_from_gpu_fit};
 use sliding::{CachedEstimator, InlineAlignSet};
@@ -113,6 +116,8 @@ pub(in crate::vulkan_backend::camera) struct MotionBridge {
     keyframe_generation: u64,
     frames_since_keyframe: u32,
     slot_meta: Vec<Option<SlotAlignMeta>>,
+    /// Факты для журнала (E10: на решения моста не влияют).
+    journal: journal::BridgeJournalFacts,
 }
 
 impl MotionBridge {
@@ -142,6 +147,7 @@ impl MotionBridge {
             keyframe_generation: 0,
             frames_since_keyframe: 0,
             slot_meta: vec![None; frame_slots],
+            journal: journal::BridgeJournalFacts::new(frame_slots),
         }
     }
 
@@ -182,7 +188,7 @@ impl MotionBridge {
             self.gyro_sub = None;
             self.gyro_failed = false;
             self.retire_live();
-            self.invalidate_anchor();
+            self.invalidate_anchor_for_bypass();
             return;
         }
 
@@ -214,6 +220,7 @@ impl MotionBridge {
                     match InlineAlignmentSession::new(&self.context, self.frame_slots) {
                         Ok(session) => {
                             self.live_align = Some(InlineAlignSet::new(session, self.frame_slots));
+                            self.note_live_session_created();
                             // Опорный штамп без пирамиды мог остаться от GyroOnly: перестроим опору с кадра.
                             self.invalidate_anchor();
                         }
@@ -242,6 +249,7 @@ impl MotionBridge {
         self.anchor_generation = self.anchor_generation.wrapping_add(1);
         self.keyframe_generation = self.keyframe_generation.wrapping_add(1);
         self.slot_meta.fill(None);
+        self.journal.note_anchor_invalidated();
         if let Some(set) = self.live_align.as_mut() {
             set.session.clear_anchor();
         }
@@ -266,29 +274,6 @@ impl MotionBridge {
         }
     }
 
-    fn is_usable_base(base: &GyroBase, target: &FrameStamp) -> bool {
-        base.stamp.stream == target.stream && target.timing.exposure_start() > base.stamp.timing.exposure_start()
-    }
-
-    /// Выбирает лучшую недавнюю базу: сначала GPU-подтверждённую (пока моложе 1,5 с), иначе последний шаг гироскопа.
-    fn select_gyro_base(&self, target: &FrameStamp) -> Option<&GyroBase> {
-        if let Some(confirmed) = self.confirmed_base.as_ref()
-            && Self::is_usable_base(confirmed, target)
-        {
-            let age_ns = target
-                .timing
-                .exposure_start()
-                .as_nanos()
-                .saturating_sub(confirmed.stamp.timing.exposure_start().as_nanos());
-            if age_ns <= MAX_CONFIRMED_BASE_AGE_NS {
-                return Some(confirmed);
-            }
-        }
-        self.gyro_base
-            .as_ref()
-            .filter(|base| Self::is_usable_base(base, target))
-    }
-
     /// Чисто на CPU готовит предсказание гироскопа и план встроенного GPU-совмещения (без `vkWaitForFences`).
     pub(in crate::vulkan_backend::camera) fn prepare_alignment(
         &mut self,
@@ -298,6 +283,7 @@ impl MotionBridge {
         policy: ViewfinderDenoiseAlignment,
         alignment_tolerance_px: f64,
     ) -> PreparedMotion {
+        self.journal.begin_prepare();
         let target_stamp = frame_stamp_of(passport, stream_gen);
         let cur_exposure_product = sliding::exposure_product_of(passport);
         let inline_active = policy == ViewfinderDenoiseAlignment::GyroAndImage && self.live_align.is_some();
@@ -314,6 +300,7 @@ impl MotionBridge {
             target_stamp.clone(),
         ) else {
             let reason = if self.anchor_stamp.is_none() || need_anchor_pyramid {
+                self.journal.note_stand_in_for_missing_anchor();
                 NoMotionReason::DifferentStream
             } else {
                 NoMotionReason::NoEvidence {
@@ -330,6 +317,7 @@ impl MotionBridge {
             };
         };
         let Some(base) = self.select_gyro_base(&target).cloned() else {
+            self.journal.note_stand_in_for_missing_gyro_base();
             let reason = if anchor_stamp.stream != target.stream {
                 NoMotionReason::DifferentStream
             } else {
@@ -519,9 +507,10 @@ impl MotionBridge {
             patch_fused_enabled: true,
             anchor_mode,
         };
-        match set
-            .session
-            .record_align_and_patch(stage.command_buffer, stage.frame_slot, &request)
+        // Запись совмещения идёт через журнал: плитки просятся на ЭТОМ кадре и учитываются после успешной записи.
+        match self
+            .journal
+            .record_align_and_patch(&mut set.session, stage.command_buffer, stage.frame_slot, &request)
         {
             Ok(patched) => {
                 let meta = target_stamp.map(|stamp| SlotAlignMeta {
@@ -569,6 +558,7 @@ impl MotionBridge {
                 self.anchor_generation = self.anchor_generation.wrapping_add(1);
                 self.keyframe_generation = self.keyframe_generation.wrapping_add(1);
                 self.slot_meta.fill(None);
+                self.journal.note_anchor_established();
             } else {
                 self.invalidate_anchor();
             }
@@ -596,6 +586,7 @@ impl MotionBridge {
     /// Откатывает состояние встроенного GPU-совмещения, если командный буфер слота не ушёл на GPU.
     #[allow(dead_code, reason = "общая граница сброса несостоявшегося сабмита")]
     pub(in crate::vulkan_backend::camera) fn note_frame_not_submitted(&mut self, slot: usize) {
+        self.journal.clear_tile_request(slot);
         if let Some(entry) = self.slot_meta.get_mut(slot) {
             *entry = None;
         }
@@ -637,6 +628,7 @@ impl MotionBridge {
 
     fn collect_slot_inner(&mut self, slot: usize, stats: Option<&mut DenoiseStats>) {
         sliding::collect_retiring_sets(&mut self.retiring_align, slot);
+        self.journal.clear_verdict(slot);
 
         let meta = self.slot_meta.get_mut(slot).and_then(Option::take);
         let collect_res = {
@@ -647,10 +639,13 @@ impl MotionBridge {
                 return;
             }
             set.slots_in_use[slot] = false;
-            set.session.collect_slot(slot)
+            // Плитки журнала (если просили) забираются тем же вызовом, сразу после fence.
+            self.journal.collect_slot(&mut set.session, slot)
         };
         match collect_res {
             Ok(report) => {
+                // Вердикт слота — журналу в любом случае: защитник поколения ниже его судьбу не решает.
+                self.journal.store_verdict(slot, report.solver);
                 let stats_ref = stats;
                 if let Some(stats) = stats_ref {
                     stats.note_alignment_time(report.gpu_time);
@@ -680,14 +675,13 @@ impl MotionBridge {
                                 "GPU FallbackReset, перестроим опору на следующем кадре"
                             );
                             self.invalidate_anchor();
+                            self.journal.note_gpu_fallback_reset();
                         }
                         InlineAlignStatus::FallbackGyro => {}
                     }
                 }
             }
-            Err(error) => {
-                tracing::warn!(target: LOG_TARGET, %error, "ошибка сбора слота GPU-совмещения");
-            }
+            Err(error) => self.journal.log_slot_collect_failure(&error),
         }
     }
 

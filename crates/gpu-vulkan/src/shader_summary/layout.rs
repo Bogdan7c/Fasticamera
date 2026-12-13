@@ -9,9 +9,9 @@
 
 use super::error::SummaryError;
 
-/// Наибольшее число зон по одной оси (решение владельца FR21: предел 16×16).
-pub const SUMMARY_MAX_GRID_SIDE: u32 = 16;
-/// Наибольшее число зон (`16 × 16`).
+/// Наибольшее число зон по одной оси (решение владельца FR34: выбор 4/8/16/32, предел 32×32; до FR34 было 16×16).
+pub const SUMMARY_MAX_GRID_SIDE: u32 = 32;
+/// Наибольшее число зон (`32 × 32`).
 pub const SUMMARY_MAX_ZONES: usize = (SUMMARY_MAX_GRID_SIDE * SUMMARY_MAX_GRID_SIDE) as usize;
 /// Наибольшее число полей на зону: буфер сводки выделяется под него один раз, смена сетки не перевыделяет.
 pub const SUMMARY_MAX_FIELDS: usize = 12;
@@ -26,7 +26,7 @@ pub const SUMMARY_FIRST_STAGE_WORD: usize = 3;
 /// Смещение первого накопителя в словах (сразу за заголовком).
 pub const SUMMARY_ACCUMULATOR_OFFSET_WORDS: usize = SUMMARY_HEADER_WORDS;
 
-/// Сетка зон `columns × rows`, каждая ось `1..=16`.
+/// Сетка зон `columns × rows`, каждая ось `1..=32`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SummaryGrid {
     columns: u32,
@@ -34,7 +34,7 @@ pub struct SummaryGrid {
 }
 
 impl SummaryGrid {
-    /// Сетка с проверкой пределов; вне `1..=16` — [`SummaryError::InvalidGrid`].
+    /// Сетка с проверкой пределов; вне `1..=32` — [`SummaryError::InvalidGrid`].
     pub fn new(columns: u32, rows: u32) -> Result<Self, SummaryError> {
         let in_limits = |side: u32| (1..=SUMMARY_MAX_GRID_SIDE).contains(&side);
         if in_limits(columns) && in_limits(rows) {
@@ -314,7 +314,7 @@ impl SummaryZoneMap {
     pub fn new(requested: SummaryGrid, shape: SummaryDispatchShape) -> Self {
         let columns = requested.columns().min(shape.group_count().x);
         let rows = requested.rows().min(shape.group_count().y);
-        // `columns` и `rows` ≥ 1 (запрошенное ≥ 1, групп ≥ 1 по проверке формы) и ≤ 16 — конструктор не откажет.
+        // `columns` и `rows` ≥ 1 (запрошенное ≥ 1, групп ≥ 1 по проверке формы) и ≤ 32 — конструктор не откажет.
         let grid = SummaryGrid { columns, rows };
         Self { grid, shape }
     }
@@ -423,11 +423,14 @@ mod tests {
     }
 
     #[test]
-    fn grid_accepts_only_one_to_sixteen_on_each_axis() {
+    fn grid_accepts_only_one_to_thirty_two_on_each_axis() {
         assert_eq!(SummaryGrid::new(4, 4).unwrap().zone_count(), 16);
         assert_eq!(SummaryGrid::new(16, 16).unwrap().zone_count(), 256);
+        // Выбор владельца FR34: 4/8/16/32; 32×32 — предел и по зонам, и по размеру буфера.
+        assert_eq!(SummaryGrid::new(32, 32).unwrap().zone_count(), SUMMARY_MAX_ZONES);
+        assert_eq!(SUMMARY_MAX_ZONES, 1024);
         assert_eq!(SummaryGrid::square(8).unwrap(), SummaryGrid::new(8, 8).unwrap());
-        for (columns, rows) in [(0, 4), (4, 0), (17, 4), (4, 17)] {
+        for (columns, rows) in [(0, 4), (4, 0), (33, 4), (4, 33), (17 + 17, 1)] {
             assert!(
                 matches!(SummaryGrid::new(columns, rows), Err(SummaryError::InvalidGrid { .. })),
                 "{columns}×{rows}"

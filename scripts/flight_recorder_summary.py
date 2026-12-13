@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from flight_recorder_log import Journal, int_field, str_field
+from flight_recorder_config import Thresholds
+from flight_recorder_denoise_summary import denoise_summary, render_denoise_lines
 from flight_recorder_speed_summary import render_speed_power_lines, speed_power_summary
 from flight_recorder_stab_summary import render_stab_lines, stab_summary
 from flight_recorder_timeline import census_untimed_presents
@@ -104,8 +106,11 @@ def _present_timing_summary(journal: Journal) -> dict:
     }
 
 
-def build_summary(journal: Journal) -> dict:
-    """Сводка в виде словаря (из него делается и текст, и ``--json``)."""
+def build_summary(journal: Journal, thresholds: Thresholds, denoiser_report: dict | None = None) -> dict:
+    """Сводка в виде словаря (из него делается и текст, и ``--json``).
+
+    ``denoiser_report`` — раздел ``denoiser`` отчёта ``video-budget`` (``--video-budget``): по нему сверяются счётчики шумодава.
+    """
     submits = _recording_records(journal, "encoder_submit")
     packets = _recording_records(journal, "muxer_packet", track="video", outcome="written")
     frames = _recording_records(journal, "camera_frame")
@@ -133,6 +138,7 @@ def build_summary(journal: Journal) -> dict:
         "shader_summaries": _summaries_by_stage(journal),
         "speed_encoder": speed_power_summary(journal),
         "stabilization": stab_summary(journal),
+        "denoise": denoise_summary(journal, thresholds, denoiser_report),
         "events": _name_counts(journal, "event", "event"),
         "actions": _name_counts(journal, "action", "action"),
     }
@@ -189,6 +195,7 @@ def render_summary_text(summary: dict) -> str:
     ]
     lines.extend(render_speed_power_lines(summary["speed_encoder"]))
     lines.extend(render_stab_lines(summary["stabilization"]))
+    lines.extend(render_denoise_lines(summary["denoise"]))
     if summary["unknown_kinds"]:
         lines.append(f"Неизвестные виды записей (посчитаны, разбор не сломан): {_format_counts(summary['unknown_kinds'])}")
     lines.extend(f"ВНИМАНИЕ: {warning}" for warning in summary["warnings"])

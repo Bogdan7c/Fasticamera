@@ -51,6 +51,8 @@ use crate::config::{
 use crate::viewfinder::{EffectivePlacement, ViewfinderMosaicPath};
 use crate::vulkan_backend::camera::denoise_runtime::ViewfinderDenoiseRuntime;
 
+mod denoise_journal;
+pub(in crate::vulkan_backend::camera) mod denoise_summaries;
 mod display_roll;
 #[cfg(test)]
 mod display_roll_tests;
@@ -403,8 +405,13 @@ impl CameraPipelines {
     }
 
     /// Фиксирует успешный сабмит кадра для шумодава и опорной пирамиды.
-    pub fn finish_denoise_submitted(&mut self, slot: usize, stats: &mut DenoiseStats) {
-        self.mosaic_path.finish_denoise_submitted(slot, stats);
+    pub(in crate::vulkan_backend::camera) fn finish_denoise_submitted(
+        &mut self,
+        slot: usize,
+        stats: &mut DenoiseStats,
+        wish: viewfinder_denoise::DenoiseFactsWish,
+    ) -> Option<viewfinder_denoise::SubmittedDenoise> {
+        self.mosaic_path.finish_denoise_submitted(slot, stats, wish)
     }
 
     /// Сообщает шумодаву о жизненном сбросе (выход из фона / потеря поверхности).

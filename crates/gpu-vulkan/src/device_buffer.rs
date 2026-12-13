@@ -24,6 +24,7 @@ use ash::vk;
 use crate::compute::DescriptorResource;
 use crate::context::{GpuContext, MemoryLocation};
 use crate::error::{GpuError, run_step};
+use crate::host_buffer::{HostBuffer, HostBufferUsage};
 use crate::live_objects::{OwnedBuffer, OwnedDeviceMemory};
 
 /// Буфер в памяти GPU. Порядок полей = порядок уничтожения: буфер → память.
@@ -150,6 +151,72 @@ impl DeviceBuffer {
         Ok(())
     }
 
+    /// Копирует первые `byte_count` байт буфера в `destination` командой GPU (`vkCmdCopyBuffer`) и делает копию видимой
+    /// хосту после fence: так журнал берёт промежуточный результат compute-прохода, не добавляя ожидания на горячем пути.
+    /// Остальная часть приёмника не меняется; сам источник не меняется.
+    ///
+    /// Приёмник — `HostBuffer` вида [`HostBufferUsage::ReadWriteStorage`] (у него `TRANSFER_DST`); иначе
+    /// `InvalidState`. `byte_count` — от 4 до размера меньшего из буферов, кратно 4; иначе `InvalidArgument`. Все проверки —
+    /// ДО записи команд: при ошибке командный буфер не тронут.
+    ///
+    /// Барьер перед копированием ждёт прежние compute-записи в источник (RAW), барьер после — делает запись передачи
+    /// видимой хосту (чтение хоста порядком задаёт fence слота, как у остальных буферов чтения). Записывать вне
+    /// динамического рендеринга.
+    pub fn record_copy_prefix_to_host(
+        &self,
+        command_buffer: vk::CommandBuffer,
+        destination: &HostBuffer,
+        byte_count: u64,
+    ) -> Result<(), GpuError> {
+        if destination.usage() != HostBufferUsage::ReadWriteStorage {
+            return Err(GpuError::InvalidState {
+                what: format!(
+                    "копировать в HostBuffer можно только вида ReadWriteStorage (TRANSFER_DST), а он {:?}",
+                    destination.usage()
+                ),
+            });
+        }
+        validate_copy_size(byte_count, self.size_bytes, destination.size_bytes())?;
+        let before_copy = self.whole_buffer_barrier(
+            (
+                vk::PipelineStageFlags2::COMPUTE_SHADER,
+                vk::AccessFlags2::SHADER_STORAGE_WRITE,
+            ),
+            (vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_READ),
+        );
+        let to_host = vk::BufferMemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::COPY)
+            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+            .dst_stage_mask(vk::PipelineStageFlags2::HOST)
+            .dst_access_mask(vk::AccessFlags2::HOST_READ)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .buffer(destination.buffer_handle())
+            .offset(0)
+            .size(vk::WHOLE_SIZE);
+        let region = vk::BufferCopy::default().size(byte_count);
+        let device = self.context.device();
+        // SAFETY: командный буфер в состоянии записи вне рендеринга (контракт вызывающего); источник с TRANSFER_SRC,
+        // приёмник с TRANSFER_DST (проверено выше); область внутри обоих буферов (проверено); барьеры живут до конца вызовов.
+        unsafe {
+            device.cmd_pipeline_barrier2(
+                command_buffer,
+                &vk::DependencyInfo::default().buffer_memory_barriers(&[before_copy]),
+            );
+            device.cmd_copy_buffer(
+                command_buffer,
+                self.buffer.handle(),
+                destination.buffer_handle(),
+                &[region],
+            );
+            device.cmd_pipeline_barrier2(
+                command_buffer,
+                &vk::DependencyInfo::default().buffer_memory_barriers(&[to_host]),
+            );
+        }
+        Ok(())
+    }
+
     /// Барьер всего буфера между двумя областями `(стадия, доступ)`.
     fn whole_buffer_barrier(
         &self,
@@ -210,6 +277,19 @@ fn validate_clear_size(byte_count: u64, buffer_bytes: u64) -> Result<(), GpuErro
     if byte_count == 0 || !byte_count.is_multiple_of(4) || byte_count > buffer_bytes {
         return Err(GpuError::InvalidArgument {
             what: format!("заливка {byte_count} байт в DeviceBuffer {buffer_bytes} байт: нужно 4..=размер, кратно 4"),
+        });
+    }
+    Ok(())
+}
+
+/// Проверка размера копирования — чистая функция (тестируется без GPU).
+fn validate_copy_size(byte_count: u64, source_bytes: u64, destination_bytes: u64) -> Result<(), GpuError> {
+    if byte_count == 0 || !byte_count.is_multiple_of(4) || byte_count > source_bytes || byte_count > destination_bytes {
+        return Err(GpuError::InvalidArgument {
+            what: format!(
+                "копирование {byte_count} байт из DeviceBuffer {source_bytes} байт в HostBuffer {destination_bytes} байт: \
+                 нужно 4..=меньший размер, кратно 4"
+            ),
         });
     }
     Ok(())
@@ -420,6 +500,62 @@ mod tests {
             })
             .unwrap();
         assert_eq!(buffer.read_back_blocking().unwrap(), after);
+        assert_eq!(
+            context.validation_report().errors,
+            0,
+            "{:?}",
+            context.validation_report()
+        );
+    }
+
+    #[test]
+    fn copy_size_must_fit_both_buffers_and_be_a_word_multiple() {
+        assert!(validate_copy_size(0, 64, 64).is_err(), "ноль");
+        assert!(validate_copy_size(6, 64, 64).is_err(), "не кратно 4");
+        assert!(validate_copy_size(68, 64, 128).is_err(), "больше источника");
+        assert!(validate_copy_size(68, 128, 64).is_err(), "больше приёмника");
+        assert_eq!(validate_copy_size(64, 64, 128), Ok(()));
+    }
+
+    #[test]
+    fn copy_to_host_moves_exactly_the_requested_prefix_and_bad_requests_leave_everything_untouched() {
+        let Some(context) = gpu_context_or_skip() else { return };
+        let source = DeviceBuffer::new(&context, 256).unwrap();
+        let pattern: Vec<u8> = (0..256_u32).map(|index| (index % 250) as u8 + 1).collect();
+        source.upload_blocking(&pattern).unwrap();
+        let mut destination = HostBuffer::new(&context, 128, HostBufferUsage::ReadWriteStorage).unwrap();
+        destination.write_bytes(0, &[0xEE; 128]).unwrap();
+        context
+            .run_one_shot(|command_buffer| source.record_copy_prefix_to_host(command_buffer, &destination, 96))
+            .unwrap();
+        let copied = destination.read_bytes(0, 128).unwrap();
+        assert_eq!(copied[..96], pattern[..96], "префикс скопирован");
+        assert!(
+            copied[96..].iter().all(|&byte| byte == 0xEE),
+            "хвост приёмника не тронут"
+        );
+        assert_eq!(source.read_back_blocking().unwrap(), pattern, "источник не изменился");
+        // Плохие запросы — ошибка ДО команд: приёмник остаётся прежним.
+        let uniform = HostBuffer::new(&context, 128, HostBufferUsage::UniformParameters).unwrap();
+        destination.write_bytes(0, &[0x11; 128]).unwrap();
+        context
+            .run_one_shot(|command_buffer| {
+                assert!(matches!(
+                    source.record_copy_prefix_to_host(command_buffer, &destination, 0),
+                    Err(GpuError::InvalidArgument { .. })
+                ));
+                assert!(matches!(
+                    source.record_copy_prefix_to_host(command_buffer, &destination, 132),
+                    Err(GpuError::InvalidArgument { .. })
+                ));
+                assert!(matches!(
+                    source.record_copy_prefix_to_host(command_buffer, &uniform, 16),
+                    Err(GpuError::InvalidState { .. })
+                ));
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(destination.read_bytes(0, 128).unwrap(), vec![0x11; 128]);
         assert_eq!(
             context.validation_report().errors,
             0,

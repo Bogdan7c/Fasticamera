@@ -94,7 +94,7 @@ class RegistrationTests(FakeRepositoryTestCase):
         self.write_file("crates/ui/shaders/brand_new_stage.comp")
         self.write_registry(self.EXCLUDED_UI_ENTRY)
         result = self.assert_fails_with("unregistered shader stage: crates/ui/shaders/brand_new_stage.comp")
-        self.assertIn("summary/planned/excluded", result.stderr)
+        self.assertIn("summary/copied/planned/excluded", result.stderr)
 
     def test_file_matching_two_entries_is_ambiguous(self) -> None:
         self.write_file("crates/ui/shaders/ui_shape.frag")
@@ -365,6 +365,42 @@ class ExtraStageTests(FakeRepositoryTestCase):
         self.assert_fails_with("допустимо только у записей со статусом `summary`")
 
 
+class CopiedStatusTests(FakeRepositoryTestCase):
+    """Статус `copied`: решения копируются как есть в запись журнала (плитки выравнивания, FR33)."""
+
+    COPIED_ENTRY = """
+        [[entry]]
+        name = "tile_align"
+        status = "copied"
+        layer = "denoise"
+        journal_record = "denoise_align"
+        patterns = ["crates/motion/shaders/tile_align.comp"]
+    """
+
+    def test_copied_entry_needs_no_twin_and_is_listed_with_its_journal_record(self) -> None:
+        self.write_file("crates/motion/shaders/tile_align.comp")
+        self.write_registry(self.COPIED_ENTRY)
+        self.assert_passes()
+        result = run_check(self.repo, "--list")
+        row = next(line for line in result.stdout.splitlines() if line.startswith("tile_align"))
+        for expected in ("denoise", "copied", "`denoise_align`"):
+            self.assertIn(expected, row)
+
+    def test_copied_entry_without_journal_record_fails(self) -> None:
+        self.write_file("crates/motion/shaders/tile_align.comp")
+        self.write_registry(self.COPIED_ENTRY.replace('journal_record = "denoise_align"\n', ""))
+        self.assert_fails_with("нет обязательного поля `journal_record`")
+
+    def test_copied_entry_may_not_carry_extra_stages(self) -> None:
+        self.write_file("crates/motion/shaders/tile_align.comp")
+        self.write_registry(
+            self.COPIED_ENTRY.replace(
+                "patterns = [", 'extra_stages = [{ summary_stage = "x", layer = "denoise", patterns = ["a"] }]\n        patterns = ['
+            )
+        )
+        self.assert_fails_with("допустимо только у записей со статусом `summary`")
+
+
 class ListOutputTests(FakeRepositoryTestCase):
     def test_list_prints_stage_layer_status_and_session(self) -> None:
         self.write_file("crates/denoise/shaders/hot.comp")
@@ -401,6 +437,23 @@ class RealRepositoryTests(unittest.TestCase):
         self.assertIn("stabilization", row)
         # 2 цвета × 3 способа вывода = 6 обычных файлов варианта с варпом (у `ha` стадии нет).
         self.assertIn("|      6 |", row)
+
+    def test_real_denoise_stages_have_twins_per_stage_and_the_tile_alignment_is_copied_into_its_record(self) -> None:
+        result = run_check(REPO_ROOT, "--list")
+        self.assertEqual(result.returncode, EXIT_OK, result.stdout + result.stderr)
+        rows = {line.split("|")[0].strip(): line for line in result.stdout.splitlines()}
+        # Горячие: обычный и f16-вариант; память и выдача — по одному файлу; чистка — четыре режима (близнецы считаются).
+        expected_files = {"denoise_hot": "4", "denoise_temporal": "2", "denoise_readout": "2", "denoise_spatial": "8"}
+        for name, files in expected_files.items():
+            self.assertIn("| summary", rows[name], name)
+            self.assertIn(f"`{name}`", rows[name], name)
+            self.assertIn(f"|      {files} |", rows[name], name)
+        self.assertIn("| copied", rows["denoise_tile_align"])
+        self.assertIn("`denoise_align`", rows["denoise_tile_align"])
+        # Остальные шейдеры оценки движения и проход применения патчей исключены с причиной, а не «спланированы».
+        for name in ("denoise_hot_apply", "denoise_motion_pyramid", "denoise_motion_noise", "denoise_motion_solver"):
+            self.assertIn("| excluded", rows[name], name)
+        self.assertFalse(any("| planned" in line and "| denoise " in line for line in rows.values()))
 
 
 if __name__ == "__main__":

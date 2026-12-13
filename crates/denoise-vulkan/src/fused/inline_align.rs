@@ -8,6 +8,8 @@
 use ash::vk;
 use gpu_vulkan::compute::DescriptorResource;
 use gpu_vulkan::device_buffer::record_compute_pass_dependency;
+#[cfg(any(test, feature = "test-support"))]
+use gpu_vulkan::host_buffer::{HostBuffer, HostBufferUsage};
 use isp_vulkan::quality::QualityError;
 
 use super::FusedDenoiser;
@@ -79,6 +81,27 @@ impl FusedDenoiser {
             self.fused_uniforms[slot].record_compute_write_to_uniform_read(command_buffer);
             record_compute_pass_dependency(&self.context, command_buffer);
         }
+        Ok(())
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl FusedDenoiser {
+    /// Тестовый шов: блоки `FusedFrame` всех слотов пересоздаются с `TRANSFER_DST`, чтобы тест мог перезаписать слово
+    /// блока командой передачи внутри [`InlineAlignmentHook`] (так воспроизводится «GPU пропатчил режим кадра после записи
+    /// CPU»). Продуктовые блоки `TRANSFER_DST` не имеют, в сборку продукта этот метод не входит. Вызывать до первого
+    /// кадра: содержимое блоков не переносится (CPU пишет блок заново на каждом кадре).
+    pub fn make_frame_blocks_gpu_updatable_for_tests(&mut self) -> Result<(), QualityError> {
+        let slots = self.fused_uniforms.len();
+        self.fused_uniforms = (0..slots)
+            .map(|_| {
+                HostBuffer::new(
+                    &self.context,
+                    super::uniforms::FUSED_UNIFORM_BYTES,
+                    HostBufferUsage::UniformAndStorageUpdatableForTests,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(())
     }
 }

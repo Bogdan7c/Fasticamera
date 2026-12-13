@@ -6,13 +6,14 @@
 //!
 //! Карта модулей (кто чем владеет):
 //! - [`record`] — словарь записей схемы v1 (заморожен);
-//! - [`sink`] — приёмник: атомарная проверка флага, `try_send`, учёт потерь (основная очередь, полоса сводок и
-//!   полоса слоя `stabilization`);
+//! - [`sink`] — приёмник: атомарная проверка флага, `try_send`, учёт потерь (основная очередь, полоса сводок,
+//!   полоса слоя `stabilization` и полоса `processing` слоёв `denoise` и `processing_zoom`);
 //! - [`summary`] — сводка шейдера: сетка зон, запись фиксированного размера, строка `shader_summary`;
 //! - [`service`] — жизнь журнала: тумблер, слои, поток записи, начало и конец записи;
 //! - `writer` — поток `fasticamera-journal`, файл, предыстория, итог;
 //! - [`directory`] — имя файла и очистка журналов;
-//! - [`layer`] — слои (продуктовые слои: «Обработка и зум», «Скорость и кодер», «Stabilization & Gyro»);
+//! - `file_epoch` — номер файла журнала: продюсер замечает «начался новый файл» и повторяет своё состояние;
+//! - [`layer`] — слои (продуктовые слои: «Обработка и зум», «Скорость и кодер», «Stabilization & Gyro», «Denoise & Motion»);
 //! - [`config`] — значения по умолчанию и проверка;
 //! - `clock` — единственный `unsafe`: чтение `CLOCK_BOOTTIME`.
 //!
@@ -26,6 +27,7 @@
 mod clock;
 pub mod config;
 pub mod directory;
+mod file_epoch;
 pub mod layer;
 mod outcome;
 pub mod record;
@@ -42,9 +44,11 @@ mod tests;
 
 pub use clock::boottime_ns;
 pub use config::{
-    ConfigError, DEFAULT_STABILIZATION_QUEUE_CAPACITY, DEFAULT_SUMMARY_GRID_SIDE, JournalConfig, MAX_SUMMARY_GRID_SIDE,
+    ConfigError, DEFAULT_PROCESSING_QUEUE_CAPACITY, DEFAULT_STABILIZATION_QUEUE_CAPACITY, DEFAULT_SUMMARY_GRID_SIDE,
+    JournalConfig, MAX_SUMMARY_GRID_SIDE,
 };
 pub use directory::JournalDirectory;
+pub use file_epoch::JournalFileEpoch;
 pub use layer::{JournalDesired, JournalLayer, LayerSet, UnknownLayer, WarpGridDetail};
 pub use outcome::{BeginOutcome, ClearOutcome, ClearSummary, EndOutcome, IoStage, JournalFailure, RecordingSummary};
 pub use recording::{

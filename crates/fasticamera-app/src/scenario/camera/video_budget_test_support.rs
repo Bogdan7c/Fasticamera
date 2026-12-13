@@ -8,6 +8,7 @@ use render_loop::config::LateLatchMode;
 use render_loop::path_timing::{DurationStats, EncoderSurfaceFacts, VideoPathTiming};
 use render_loop::viewfinder::{GpuWorkSuppression, SuppressibleGpuWork};
 
+use super::video_budget_denoiser::{DenoiserCounters, DenoiserReading, DenoiserSnapshot, DenoiserWindow};
 use super::video_budget_measurement::{ActionRecord, RecordingMeasurement};
 use super::video_budget_report::ReportInput;
 use super::video_budget_stabilizer::{StabilizerCounters, StabilizerSnapshot, StabilizerWindow};
@@ -79,6 +80,7 @@ pub fn clean_measurement() -> RecordingMeasurement {
         integrity_before: before,
         integrity_after: after,
         stabilizer: known_stabilizer_window(),
+        denoiser: known_denoiser_window(),
         timing_at_stop: timing_60s(),
         gpu_work_suppression_at_stop: GpuWorkSuppression::NONE,
         suppression_confirmed: true,
@@ -110,6 +112,42 @@ pub fn known_stabilizer_window() -> StabilizerWindow {
         before: snapshot(5_000_000_000, [10, 100, 7, 0, 30]),
         at_stop: snapshot(65_000_000_000, [14, 120, 9, 1, 35]),
         after: snapshot(65_400_000_000, [16, 124, 10, 1, 38]),
+    }
+}
+
+/// Показание работающего шумодава (`ChromaOnlyHalfRes3x3`, политика `Active`, проба плана зума есть) с заданными
+/// счётчиками. Порядок: сложенные, перезапущенные, перенос сетки, движение недоступно, мягкие перевязки, сбросы GPU,
+/// смены ключевого кадра, фолбэки сдвига, смены плана зума, разрешённые параметры.
+pub fn denoiser_reading(counters: [u64; 10]) -> DenoiserReading {
+    DenoiserReading {
+        active: true,
+        effective_mode: render_loop::config::ViewfinderDenoiseMode::ChromaOnlyHalfRes3x3,
+        zoom_plan_present: true,
+        counters: DenoiserCounters {
+            frames_folded: counters[0],
+            frames_restarted: counters[1],
+            frames_grid_carried: counters[2],
+            frames_motion_unavailable: counters[3],
+            soft_rebases: counters[4],
+            gpu_fallback_resets: counters[5],
+            keyframe_promotions: counters[6],
+            translation_fallbacks: counters[7],
+            zoom_plan_switches: Some(counters[8]),
+            params_resolved: counters[9],
+        },
+        ..DenoiserReading::default()
+    }
+}
+
+/// Шумодав работает; счётчики после запуска не нулевые (накопленное ДО записи в разность не попадает). Разности: до
+/// остановки 50/4/2/1/3/1/2/1/1/10, к сохранению файла 60/5/2/2/4/1/2/1/2/12.
+pub fn known_denoiser_window() -> DenoiserWindow {
+    let snapshot =
+        |boottime_ns: i64, counters: [u64; 10]| DenoiserSnapshot::at(denoiser_reading(counters), Some(boottime_ns));
+    DenoiserWindow {
+        before: snapshot(5_000_000_000, [1_000, 20, 5, 3, 7, 2, 4, 6, 1, 100]),
+        at_stop: snapshot(65_000_000_000, [1_050, 24, 7, 4, 10, 3, 6, 7, 2, 110]),
+        after: snapshot(65_400_000_000, [1_060, 25, 7, 5, 11, 3, 6, 7, 3, 112]),
     }
 }
 
@@ -303,6 +341,7 @@ pub fn worst_measurement() -> RecordingMeasurement {
         integrity_before: huge(1),
         integrity_after: huge(3),
         stabilizer: known_stabilizer_window(),
+        denoiser: known_denoiser_window(),
         timing_at_stop: full_timing(),
         gpu_work_suppression_at_stop: GpuWorkSuppression::NONE
             .suppressing(SuppressibleGpuWork::ColorScopes)

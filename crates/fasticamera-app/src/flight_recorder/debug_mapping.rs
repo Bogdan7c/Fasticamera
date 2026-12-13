@@ -1,4 +1,4 @@
-//! Соответствие «настройки Debug ↔ журнал» (план `flight-recorder`, FR12, FR17, FR21).
+//! Соответствие «настройки Debug ↔ журнал» (план `flight-recorder`, FR12, FR17, FR21, FR32, FR34).
 //!
 //! Словарь настроек (`settings-contract`) и журнал (`frame-journal`) намеренно не знают друг друга: оба — листья
 //! графа. Связывает их только composition root, то есть этот модуль, и только он. Все соответствия — явные `match`
@@ -16,6 +16,7 @@ pub(crate) const fn journal_layer_of(layer: DebugLayer) -> JournalLayer {
         DebugLayer::ProcessingZoom => JournalLayer::ProcessingZoom,
         DebugLayer::SpeedEncoder => JournalLayer::SpeedEncoder,
         DebugLayer::Stabilization => JournalLayer::Stabilization,
+        DebugLayer::Denoise => JournalLayer::Denoise,
     }
 }
 
@@ -27,6 +28,7 @@ pub(crate) const fn debug_layer_of(layer: JournalLayer) -> DebugLayer {
         JournalLayer::ProcessingZoom => DebugLayer::ProcessingZoom,
         JournalLayer::SpeedEncoder => DebugLayer::SpeedEncoder,
         JournalLayer::Stabilization => DebugLayer::Stabilization,
+        JournalLayer::Denoise => DebugLayer::Denoise,
     }
 }
 
@@ -42,7 +44,7 @@ pub(crate) fn journal_layers_of(selection: DebugLayerSelection) -> LayerSet {
         .fold(LayerSet::empty(), |set, layer| set.with(journal_layer_of(layer)))
 }
 
-/// Сетка зон журнала для стороны из настроек. Словарь настроек и журнал держат свои пределы (`1..=16`) каждый у себя;
+/// Сетка зон журнала для стороны из настроек. Словарь настроек и журнал держат свои пределы (`1..=32`) каждый у себя;
 /// расхождение пределов — ошибка, а не молчаливая подгонка (тест ниже следит, что сегодня они равны).
 pub(crate) fn journal_grid_of(grid: SummaryGridSetting) -> Result<JournalSummaryGrid, SummaryGridError> {
     SummaryGridSide::new(u32::from(grid.side())).map(JournalSummaryGrid::square)
@@ -212,6 +214,30 @@ mod tests {
         let desired = desired_from(layer_only);
         assert!(desired.layers.contains(JournalLayer::Stabilization));
         assert_eq!(desired.warp_grid, WarpGridDetail::SummaryOnly);
+    }
+
+    #[test]
+    fn the_denoise_settings_layer_is_the_denoise_journal_layer_and_the_grid_32_reaches_the_journal() {
+        assert_eq!(journal_layer_of(DebugLayer::Denoise), JournalLayer::Denoise);
+        assert_eq!(debug_layer_of(JournalLayer::Denoise), DebugLayer::Denoise);
+        let chosen = DebugLayerSelection::default().with_layer(DebugLayer::Denoise, LayerSwitch::On);
+        assert_eq!(
+            journal_layers_of(chosen),
+            LayerSet::empty().with(JournalLayer::Denoise),
+            "выбран один слой: соседние не включились"
+        );
+        let settings = DebugSettings {
+            layers: chosen,
+            summary_grid: SummaryGridSetting::try_from(32).expect("32 допустимо"),
+            ..DebugSettings::default()
+        };
+        let desired = desired_from(settings);
+        assert!(desired.layers.contains(JournalLayer::Denoise));
+        assert_eq!(
+            (desired.summary_grid.columns().get(), desired.summary_grid.rows().get()),
+            (32, 32),
+            "сетка 32×32 дошла до журнала, а не заменена умолчанием"
+        );
     }
 
     #[test]

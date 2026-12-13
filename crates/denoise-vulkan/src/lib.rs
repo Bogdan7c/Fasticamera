@@ -45,6 +45,12 @@ pub use fused::{
     GridChangePolicy, InlineAlignPatch, InlineAlignmentHook, InlineAlignmentStage, PendingCleanedRaw16,
     cleaned_dng_level_scale,
 };
+pub use fused::{
+    DENOISE_HOT_SUMMARY_FIELD_NAMES, DENOISE_READOUT_SUMMARY_FIELD_NAMES, DENOISE_SPATIAL_SUMMARY_FIELD_NAMES,
+    DENOISE_TEMPORAL_SUMMARY_FIELD_NAMES, DenoiseStageCollect, DenoiseStageInfo, DenoiseSummaryCollect,
+    DenoiseSummaryError, DenoiseSummaryReadouts, DenoiseSummaryRequest, DenoiseSummaryStage, RawFrameSummaries,
+    SPATIAL_CHANGE_CAP_SIGMA, SPATIAL_FIXED_POINT_SCALE, TEMPORAL_ACCEPTED_D2_CAP, TEMPORAL_ACCEPTED_D2_SCALE,
+};
 pub use hot_pixels::{HotPixelConfig, HotPixelCorrector, HotPixelCreateError, HotPixelGpuOutcome, HotPixelRefusal};
 pub use layout::{CountSample, HistoryPrecision};
 pub use spatial::{

@@ -13,7 +13,7 @@ use denoise_model::spatial::SpatialParams;
 use denoise_model::{FusedSpatialMode, HistorySampler, MemoryResetCause, NoiseCheckParams};
 use denoise_vulkan::{
     FusedDenoiser, FusedDenoiserConfig, FusedPipelineProfile, FusedRawConfig, FusedRawFrame, InlineAlignPatch,
-    InlineAlignmentStage,
+    InlineAlignmentStage, RawFrameSummaries,
 };
 use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::error::GpuError;
@@ -31,7 +31,6 @@ use isp_vulkan::saturation::{
     DEFAULT_DIGEST_FRAMES, GpuMemoryReport, PASS_LOG_CAPACITY_FRAMES, PlaneShift, RawFrameHolder, SequenceConfig,
     ViewfinderCounters, ViewfinderSaturationConfig, synthesize_sequence, synthetic_raw10_holder,
 };
-use isp_vulkan::viewfinder::front_pass::summary::FrontSummary;
 use isp_vulkan::viewfinder::{
     FrontPassAwbMode, IspStage, PreviewGridPlan, PreviewResolutionPolicy, ViewfinderGeometry, ViewfinderIsp,
 };
@@ -135,7 +134,7 @@ pub(super) fn record_with_optional_align<'a>(
     raw_frame: &FusedRawFrame<'_>,
     plan: &PreviewGridPlan,
     cur_shift_preview: PlaneShift,
-    summary: FrontSummary,
+    summaries: RawFrameSummaries,
 ) -> Result<isp_vulkan::normalized_plane::CleanedMosaic<'a>, String> {
     let slot = raw_frame.frame_slot;
     let use_sliding = !matches!(grid, DenoiseProfileGrid::Screen1440x1080);
@@ -214,12 +213,12 @@ pub(super) fn record_with_optional_align<'a>(
             })
         };
         denoiser
-            .record_preview_raw_with_alignment_and_summary(command_buffer, raw_frame, plan, Some(&mut hook), summary)
+            .record_preview_raw_with_summaries(command_buffer, raw_frame, plan, Some(&mut hook), summaries)
             .map_err(|e| e.to_string())
     } else {
         slot_used_solver[slot] = false;
         denoiser
-            .record_preview_raw_with_alignment_and_summary(command_buffer, raw_frame, plan, None, summary)
+            .record_preview_raw_with_summaries(command_buffer, raw_frame, plan, None, summaries)
             .map_err(|e| e.to_string())
     }
 }
@@ -353,7 +352,7 @@ impl DenoiseProfileWork {
                 },
                 &self.plan,
                 cur_shift_preview,
-                FrontSummary::Off,
+                RawFrameSummaries::NONE,
             )
             .and_then(|mosaic| {
                 record_isp_cleaned(
@@ -456,7 +455,7 @@ impl SaturationWorkload for DenoiseProfileWork {
             },
             &self.plan,
             cur_shift_preview,
-            FrontSummary::Off,
+            RawFrameSummaries::NONE,
         )
         .and_then(|mosaic| {
             record_isp_cleaned(

@@ -41,6 +41,11 @@ pub enum HostBufferUsage {
     /// Общий буфер, который CPU заполняет исходными параметрами, compute-шейдер может пропатчить как
     /// `STORAGE_BUFFER`, а последующие compute-проходы читают как `UNIFORM_BUFFER` (`UNIFORM | STORAGE`).
     UniformAndStorage,
+    /// Как [`Self::UniformAndStorage`], плюс приёмник обновления (`TRANSFER_DST`): тест перезаписывает слово блока
+    /// командой `vkCmdUpdateBuffer` и так воспроизводит «GPU пропатчил параметры кадра после записи CPU», не заводя
+    /// отдельного шейдера. Только для тестов: в продуктовую сборку не входит, продукт `TRANSFER_DST` у блока не просит.
+    #[cfg(any(test, feature = "test-support"))]
+    UniformAndStorageUpdatableForTests,
 }
 
 impl HostBufferUsage {
@@ -50,6 +55,22 @@ impl HostBufferUsage {
             Self::ReadWriteStorage => vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST,
             Self::ReadOnlyStorage => vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_SRC,
             Self::UniformAndStorage => vk::BufferUsageFlags::UNIFORM_BUFFER | vk::BufferUsageFlags::STORAGE_BUFFER,
+            #[cfg(any(test, feature = "test-support"))]
+            Self::UniformAndStorageUpdatableForTests => {
+                vk::BufferUsageFlags::UNIFORM_BUFFER
+                    | vk::BufferUsageFlags::STORAGE_BUFFER
+                    | vk::BufferUsageFlags::TRANSFER_DST
+            }
+        }
+    }
+
+    /// Буфер этого вида и привязывается как uniform (основное назначение), и принимает storage-привязку записи-чтения.
+    fn is_uniform_and_storage(self) -> bool {
+        match self {
+            Self::UniformAndStorage => true,
+            #[cfg(any(test, feature = "test-support"))]
+            Self::UniformAndStorageUpdatableForTests => true,
+            Self::UniformParameters | Self::ReadWriteStorage | Self::ReadOnlyStorage => false,
         }
     }
 }
@@ -192,36 +213,32 @@ impl HostBuffer {
 
     /// Ресурс для привязки по основному назначению буфера (для `UniformAndStorage` — uniform-привязка).
     pub fn binding(&self) -> DescriptorResource {
+        let buffer = self.buffer.handle();
+        let range_bytes = self.size_bytes;
         match self.usage {
+            HostBufferUsage::ReadWriteStorage => DescriptorResource::ReadWriteBuffer { buffer, range_bytes },
+            HostBufferUsage::ReadOnlyStorage => DescriptorResource::ReadOnlyBuffer { buffer, range_bytes },
             HostBufferUsage::UniformParameters | HostBufferUsage::UniformAndStorage => {
-                DescriptorResource::UniformBuffer {
-                    buffer: self.buffer.handle(),
-                    range_bytes: self.size_bytes,
-                }
+                DescriptorResource::UniformBuffer { buffer, range_bytes }
             }
-            HostBufferUsage::ReadWriteStorage => DescriptorResource::ReadWriteBuffer {
-                buffer: self.buffer.handle(),
-                range_bytes: self.size_bytes,
-            },
-            HostBufferUsage::ReadOnlyStorage => DescriptorResource::ReadOnlyBuffer {
-                buffer: self.buffer.handle(),
-                range_bytes: self.size_bytes,
-            },
+            #[cfg(any(test, feature = "test-support"))]
+            HostBufferUsage::UniformAndStorageUpdatableForTests => {
+                DescriptorResource::UniformBuffer { buffer, range_bytes }
+            }
         }
     }
 
     /// Storage-привязка записи-чтения для `ReadWriteStorage` и `UniformAndStorage`.
     pub fn storage_binding(&self) -> Result<DescriptorResource, GpuError> {
-        match self.usage {
-            HostBufferUsage::ReadWriteStorage | HostBufferUsage::UniformAndStorage => {
-                Ok(DescriptorResource::ReadWriteBuffer {
-                    buffer: self.buffer.handle(),
-                    range_bytes: self.size_bytes,
-                })
-            }
-            other => Err(GpuError::InvalidState {
-                what: format!("буфер {other:?} не поддерживает storage-привязку на запись"),
-            }),
+        if self.usage == HostBufferUsage::ReadWriteStorage || self.usage.is_uniform_and_storage() {
+            Ok(DescriptorResource::ReadWriteBuffer {
+                buffer: self.buffer.handle(),
+                range_bytes: self.size_bytes,
+            })
+        } else {
+            Err(GpuError::InvalidState {
+                what: format!("буфер {:?} не поддерживает storage-привязку на запись", self.usage),
+            })
         }
     }
 
@@ -554,6 +571,53 @@ mod tests {
                     Ok(())
                 })
                 .unwrap();
+        }
+        assert_eq!(context.live_objects(), baseline);
+        assert_eq!(context.validation_report().errors, 0);
+    }
+
+    #[test]
+    fn updatable_uniform_and_storage_takes_a_transfer_word_overwrite_and_keeps_the_other_bytes() {
+        use crate::kit_test_support::record_overwrite_storage_word;
+        let Some(context) = gpu_context_or_skip() else { return };
+        let baseline = context.live_objects();
+        {
+            let mut buf = HostBuffer::new(&context, 32, HostBufferUsage::UniformAndStorageUpdatableForTests).unwrap();
+            buf.write_bytes(0, &[7; 32]).unwrap();
+            // Привязки те же, что у `UniformAndStorage`: uniform по умолчанию и storage на запись.
+            assert!(matches!(
+                buf.binding(),
+                DescriptorResource::UniformBuffer { range_bytes: 32, .. }
+            ));
+            let storage = buf.storage_binding().unwrap();
+            assert!(matches!(
+                storage,
+                DescriptorResource::ReadWriteBuffer { range_bytes: 32, .. }
+            ));
+            context
+                .run_one_shot(|cb| {
+                    record_overwrite_storage_word(&context, cb, storage, 8, 0xDEAD_BEEF)?;
+                    // Запись передачи должна стать видимой хосту до чтения после fence.
+                    let barrier = vk::MemoryBarrier2::default()
+                        .src_stage_mask(vk::PipelineStageFlags2::ALL_TRANSFER)
+                        .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                        .dst_stage_mask(vk::PipelineStageFlags2::HOST)
+                        .dst_access_mask(vk::AccessFlags2::HOST_READ);
+                    // SAFETY: командный буфер в состоянии записи вне рендеринга (контракт `run_one_shot`).
+                    unsafe {
+                        context
+                            .device()
+                            .cmd_pipeline_barrier2(cb, &vk::DependencyInfo::default().memory_barriers(&[barrier]));
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            let bytes = buf.read_bytes(0, 32).unwrap();
+            assert_eq!(&bytes[8..12], &0xDEAD_BEEF_u32.to_ne_bytes(), "слово перезаписано");
+            assert!(
+                bytes[..8].iter().chain(&bytes[12..]).all(|&byte| byte == 7),
+                "остальные байты не тронуты"
+            );
         }
         assert_eq!(context.live_objects(), baseline);
         assert_eq!(context.validation_report().errors, 0);

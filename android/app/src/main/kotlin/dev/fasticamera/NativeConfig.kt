@@ -66,12 +66,12 @@ import org.json.JSONObject
  * тумблер в настройках.
  *
  * `flightRecorderLayers` — слои журнала на один запуск (intent-параметр `flight_recorder_layers`, поле
- * `flight_recorder.layers`): `all`, `none` или имена слоёв через запятую (`processing_zoom,speed_encoder,stabilization`). Слово уходит строкой,
+ * `flight_recorder.layers`): `all`, `none` или имена слоёв через запятую (`processing_zoom,speed_encoder,stabilization,denoise`; `denoise` — «Denoise & Motion»). Слово уходит строкой,
  * список имён — массивом (см. [flightRecorderLayersJson]); пустая строка тоже уходит строкой, и Rust её отвергает, а не
  * принимает за «ни одного слоя». Сильнее набора слоёв из настроек; нет параметра — решают настройки.
  *
  * `flightRecorderGrid` — сторона сетки зон сводки шейдера на один запуск (intent-параметр `flight_recorder_grid`, поле
- * `flight_recorder.summary_grid_side`): число, как `4`, `8` или `16`. Не число — параметр не передаётся (так же, как
+ * `flight_recorder.summary_grid_side`): число, как `4`, `8`, `16` или `32`. Не число — параметр не передаётся (так же, как
  * у других числовых параметров запуска; скрипт `device-smoke.sh` проверяет значение до телефона). Допустимость числа
  * проверяет Rust. Сильнее сетки из настроек.
  *

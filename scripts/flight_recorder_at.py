@@ -20,6 +20,9 @@ from flight_recorder_timeline import (
 )
 from flight_recorder_speed import SpeedIndex
 from flight_recorder_speed_at import render_speed_lines, speed_section_of_frame
+from flight_recorder_denoise import DenoiseIndex
+from flight_recorder_denoise_at import denoise_section_of_frame, processing_section_of_frame
+from flight_recorder_denoise_at import render_denoise_lines
 from flight_recorder_stab import StabIndex
 from flight_recorder_stab_at import render_stab_lines, stab_section_of_frame
 from flight_recorder_zones import digest, parse_summary
@@ -73,6 +76,7 @@ def locate_frame(journal: Journal, timeline: Timeline, thresholds: Thresholds, f
         result["problems"].append(f"подача pts_ns={submit.get('pts_ns')} не связана с кадром камеры (нет sensor_ns)")
         return _with_window(journal, timeline, result, window_ms, center_ns=packet["t"])
     census = census_untimed_presents(journal)
+    denoise_index = DenoiseIndex(journal)
     result["frame"] = {"seq": frame.seq, "sensor_ns": frame.sensor_ns, "submit_kind": submit.get("kind")}
     result["records"] = {
         "camera_frame": frame.camera_frame,
@@ -84,6 +88,8 @@ def locate_frame(journal: Journal, timeline: Timeline, thresholds: Thresholds, f
         "shader_summary": _summary_digests(frame.shader_summaries, result["warnings"]),
         "speed_encoder": speed_section_of_frame(SpeedIndex(journal, timeline, thresholds), frame, submit, result["problems"]),
         "stabilization": stab_section_of_frame(StabIndex(journal), frame, thresholds),
+        "denoise": denoise_section_of_frame(denoise_index, frame, thresholds),
+        "processing": processing_section_of_frame(denoise_index, frame),
     }
     if frame.camera_frame is None:
         result["problems"].append("записи camera_frame для этого кадра нет")
@@ -189,6 +195,7 @@ def render_at_text(result: dict, journal: Journal) -> str:
         lines.extend(render_digest_lines(records["shader_summary"]))
         lines.extend(render_speed_lines(records.get("speed_encoder")))
         lines.extend(render_stab_lines(records.get("stabilization")))
+        lines.extend(render_denoise_lines(records.get("denoise"), records.get("processing")))
     window = result["window"]
     if window["center"] is not None:
         lines.append(f"События/действия в окне ±{window['half_width_ms']:g} мс вокруг кадра:")

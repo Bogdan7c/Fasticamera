@@ -27,6 +27,8 @@ pub struct DebugSettingsText {
     pub layer_speed_encoder: String,
     /// Название слоя «Стабилизация и гироскоп» (`&` есть в запечённом атласе).
     pub layer_stabilization: String,
+    /// Название слоя «Шумодав и движение» (`&` есть в запечённом атласе).
+    pub layer_denoise: String,
     /// Пояснение под слоями: когда слои выбираются по одному.
     pub layers_footnote: String,
     /// Пояснение под слоями, пока «All Layers» включён: отдельные тумблеры не нажимаются.
@@ -69,6 +71,7 @@ impl Default for DebugSettingsText {
             layer_processing_zoom: "Processing & Zoom".to_owned(),
             layer_speed_encoder: "Speed & Encoder".to_owned(),
             layer_stabilization: "Stabilization & Gyro".to_owned(),
+            layer_denoise: "Denoise & Motion".to_owned(),
             layers_footnote: "Each layer adds its own numbers to the journal. All Layers also includes layers added \
                               later. Applies from the next recording."
                 .to_owned(),

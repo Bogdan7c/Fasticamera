@@ -131,6 +131,7 @@ fn the_debug_page_rows_come_in_the_decided_order() {
             "Processing & Zoom",
             "Speed & Encoder",
             "Stabilization & Gyro",
+            "Denoise & Motion",
             "Full Warp Grid",
             "Summary Grid",
             "Clear Journals"
@@ -185,6 +186,40 @@ fn the_speed_encoder_row_toggles_its_own_layer_and_shows_its_own_state() {
         row(&chosen, "Processing & Zoom").accessory,
         RowAccessory::Switch(SwitchState::Off)
     );
+}
+
+#[test]
+fn the_denoise_row_toggles_its_own_layer_and_shows_its_own_state() {
+    let off = simple(SettingsPage::Debug, &AppSettings::default());
+    let layer = row(&off, "Denoise & Motion");
+    assert_eq!(layer.accessory, RowAccessory::Switch(SwitchState::Off));
+    assert_eq!(
+        layer.intent,
+        RowIntent::Toggle(ToggleTarget::DebugLayer(DebugLayer::Denoise))
+    );
+    assert_eq!(
+        ToggleTarget::DebugLayer(DebugLayer::Denoise).change_for(SwitchState::On),
+        SettingChange::DebugLayer {
+            layer: DebugLayer::Denoise,
+            switch: LayerSwitch::On
+        }
+    );
+
+    // Выбран только этот слой: соседи остаются выключенными.
+    let mut settings = AppSettings::default();
+    settings.debug.layers = settings.debug.layers.with_layer(DebugLayer::Denoise, LayerSwitch::On);
+    let chosen = simple(SettingsPage::Debug, &settings);
+    assert_eq!(
+        row(&chosen, "Denoise & Motion").accessory,
+        RowAccessory::Switch(SwitchState::On)
+    );
+    for neighbour in ["Processing & Zoom", "Speed & Encoder", "Stabilization & Gyro"] {
+        assert_eq!(
+            row(&chosen, neighbour).accessory,
+            RowAccessory::Switch(SwitchState::Off),
+            "{neighbour}"
+        );
+    }
 }
 
 #[test]
@@ -305,7 +340,7 @@ fn the_grid_page_lists_the_configured_options_checks_the_current_one_and_a_tap_r
 
     assert_eq!(content.title, "Summary Grid");
     let labels: Vec<_> = rows(&content).iter().map(|row| row.label.as_str()).collect();
-    assert_eq!(labels, ["4×4", "8×8", "16×16"]);
+    assert_eq!(labels, ["4×4", "8×8", "16×16", "32×32"]);
     assert_eq!(checked_labels(&content), ["8×8"]);
     assert_eq!(
         row(&content, "16×16").intent,
@@ -339,11 +374,16 @@ fn a_bad_grid_list_in_config_is_refused_with_its_reason() {
     };
     assert_eq!(SettingsPageConfig::default().validate(), Ok(()));
     assert_eq!(
+        with(vec![4, 32]).validate(),
+        Ok(()),
+        "32 — наибольшая допустимая сторона"
+    );
+    assert_eq!(
         with(vec![]).validate(),
         Err(SettingsPageConfigError::EmptySummaryGridChoices)
     );
     assert!(matches!(
-        with(vec![4, 17]).validate(),
+        with(vec![4, 33]).validate(),
         Err(SettingsPageConfigError::SummaryGridChoice(_))
     ));
     assert!(matches!(

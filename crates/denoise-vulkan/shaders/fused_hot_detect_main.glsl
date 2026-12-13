@@ -9,6 +9,10 @@ layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
 #define PLANE_MEANING_BINDING 5
 #define LENS_SHADING_MAP_BINDING 6
 #include "fused_common.glsl"
+#ifdef SHADER_SUMMARY_BINDING
+// Сводка (flight-recorder 04): близнец `*_summary.comp` считает решения прохода по зонам кадра.
+#include "fused_hot_summary.glsl"
+#endif
 
 layout(set = 0, binding = 0) uniform texture2D dn_in_tex;
 layout(set = 0, binding = 1) uniform utexture2D flags_in_tex;
@@ -69,6 +73,11 @@ float fhp_process_dn_pixel(uint x, uint y, uint width, uint height) {
     float n7 = fhp_dn_sample(xp2, yp2);
 
     bool replace = fhp_is_static_raw(x, y, width);
+#ifdef SHADER_SUMMARY_BINDING
+    if (replace) {
+        fhp_obs.static_px += 1u;
+    }
+#endif
     if (!replace) {
         float n_min = min(min(min(n0, n1), min(n2, n3)), min(min(n4, n5), min(n6, n7)));
         float n_max = max(max(max(n0, n1), max(n2, n3)), max(max(n4, n5), max(n6, n7)));
@@ -79,6 +88,14 @@ float fhp_process_dn_pixel(uint x, uint y, uint width, uint height) {
 
         bool is_hot = p > n_max + fused_frame.hot_thresholds.x * fhp_sigma(shot_dn, read_dn, 1.0, n_max);
         bool is_cold = p < n_min - fused_frame.hot_thresholds.y * fhp_sigma(shot_dn, read_dn, 1.0, n_min);
+#ifdef SHADER_SUMMARY_BINDING
+        if (is_hot) {
+            fhp_obs.hot_px += 1u;
+        }
+        if (is_cold) {
+            fhp_obs.cold_px += 1u;
+        }
+#endif
         if (is_hot || is_cold) {
             uint xm1 = fhp_clamp_same_parity(x, -1, width);
             uint xp1 = fhp_clamp_same_parity(x, 1, width);
@@ -134,13 +151,29 @@ float fhp_process_dn_pixel(uint x, uint y, uint width, uint height) {
                     fhp_dn_sample(xp1, yp1),
                     is_hot, protect);
             }
+#ifdef SHADER_SUMMARY_BINDING
+            if (keep) {
+                fhp_obs.kept_px += 1u;
+            }
+#endif
             replace = !keep;
         }
     }
+#ifdef SHADER_SUMMARY_BINDING
+    if (replace) {
+        fhp_obs.replaced_px += 1u;
+    }
+#endif
     return replace ? fhp_median8(n0, n1, n2, n3, n4, n5, n6, n7) : p;
 }
 
+#ifdef SHADER_SUMMARY_BINDING
+// Тело прохода вынесено из `main`, чтобы его ранние `return` не обходили `shader_summary_group_end()`: в `barrier()`
+// внутри него обязана дойти КАЖДАЯ нить группы. Обычный вариант собирается тем же `void main()`, что и до сводки.
+void fused_hot_detect_body() {
+#else
 void main() {
+#endif
     uint width = fused_frame.extent_and_flags.x;
     uint height = fused_frame.extent_and_flags.y;
     uint cw = width >> 1u;
@@ -229,6 +262,10 @@ void main() {
         }
     }
 
+#ifdef SHADER_SUMMARY_BINDING
+    // Сюда доходят только ячейки с подозрением (без карты дефектов ячейки без подозрений вышли выше).
+    fhp_obs.suspect_px = bitCount(suspect_mask);
+#endif
     vec4 out_dn = center_dn;
     for (uint k = 0u; k < 4u; ++k) {
         if ((suspect_mask & (1u << k)) == 0u) {
@@ -273,8 +310,24 @@ void main() {
     uint new_count = fused_encode_count_byte(1.0, untrusted_bits == 0xfu);
 
     uint idx = atomicAdd(hot_patches.count, 1u);
+#ifdef SHADER_SUMMARY_BINDING
+    if (idx < MAX_HOT_PATCHES) {
+        fhp_obs.patched_cells = 1u;
+    } else {
+        fhp_obs.overflow_cells = 1u;
+    }
+#endif
     if (idx < MAX_HOT_PATCHES) {
         hot_patches.entries[idx].cell_and_flags = uvec4(cell.x, cell.y, new_flags, new_count);
         hot_patches.entries[idx].dn = out_dn;
     }
 }
+
+#ifdef SHADER_SUMMARY_BINDING
+void main() {
+    shader_summary_group_begin();
+    fused_hot_detect_body();
+    fhp_summary_flush();
+    shader_summary_group_end();
+}
+#endif

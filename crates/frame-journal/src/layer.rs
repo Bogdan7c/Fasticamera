@@ -2,7 +2,7 @@
 //!
 //! «Основа» — не слой из этого списка: она пишется всегда при включённом журнале (тип `BaseRecord`).
 //! Слои появляются вместе со своими сессиями плана (FR17): «Обработка и зум» (сессия 01a), «Скорость и кодер» (02),
-//! «Стабилизация и гироскоп» (03).
+//! «Стабилизация и гироскоп» (03), «Denoise & Motion» (04).
 //! Механизм слоёв дополнительно проверяется пробным слоем `Probe`, который существует только в
 //! `#[cfg(test)]` внутри crate-а и в продукт не попадает.
 
@@ -22,6 +22,8 @@ pub enum JournalLayer {
     SpeedEncoder,
     /// «Stabilization & Gyro» (сессия 03): вход стабилизатора, решение по кадру, сырые отсчёты гироскопа, управление.
     Stabilization,
+    /// «Denoise & Motion» (сессия 04): решения шумодава по кадру и результат совмещения плиток на GPU.
+    Denoise,
     /// Пробный слой для тестов механизма. В сборке продукта его нет.
     #[cfg(test)]
     Probe,
@@ -34,6 +36,7 @@ impl JournalLayer {
         JournalLayer::ProcessingZoom,
         JournalLayer::SpeedEncoder,
         JournalLayer::Stabilization,
+        JournalLayer::Denoise,
     ];
     /// Все слои, известные этой сборке (в тестах включая пробный).
     #[cfg(test)]
@@ -41,6 +44,7 @@ impl JournalLayer {
         JournalLayer::ProcessingZoom,
         JournalLayer::SpeedEncoder,
         JournalLayer::Stabilization,
+        JournalLayer::Denoise,
         JournalLayer::Probe,
     ];
 
@@ -49,6 +53,7 @@ impl JournalLayer {
         JournalLayer::ProcessingZoom,
         JournalLayer::SpeedEncoder,
         JournalLayer::Stabilization,
+        JournalLayer::Denoise,
     ];
 
     /// Имя слоя в заголовке журнала и в конфиге запуска.
@@ -57,6 +62,7 @@ impl JournalLayer {
             JournalLayer::ProcessingZoom => "processing_zoom",
             JournalLayer::SpeedEncoder => "speed_encoder",
             JournalLayer::Stabilization => "stabilization",
+            JournalLayer::Denoise => "denoise",
             #[cfg(test)]
             JournalLayer::Probe => "probe",
         }
@@ -73,8 +79,9 @@ impl JournalLayer {
             JournalLayer::ProcessingZoom => 0,
             JournalLayer::SpeedEncoder => 1,
             JournalLayer::Stabilization => 2,
+            JournalLayer::Denoise => 3,
             #[cfg(test)]
-            JournalLayer::Probe => 3,
+            JournalLayer::Probe => 4,
         }
     }
 
@@ -251,7 +258,7 @@ mod tests {
         // «Все слои» в тестах — продуктовый и пробный, в порядке перечня `ALL`.
         assert_eq!(
             LayerSet::all().names(),
-            vec!["processing_zoom", "speed_encoder", "stabilization", "probe"]
+            vec!["processing_zoom", "speed_encoder", "stabilization", "denoise", "probe"]
         );
     }
 
@@ -270,7 +277,11 @@ mod tests {
             Ok(LayerSet::empty().with(JournalLayer::Stabilization))
         );
         assert_eq!(
-            LayerSet::from_names(["probe", "processing_zoom", "speed_encoder", "stabilization"]),
+            LayerSet::from_names(["denoise"]),
+            Ok(LayerSet::empty().with(JournalLayer::Denoise))
+        );
+        assert_eq!(
+            LayerSet::from_names(["probe", "processing_zoom", "speed_encoder", "stabilization", "denoise"]),
             Ok(LayerSet::all())
         );
         assert_eq!(LayerSet::from_names(["nope"]), Err(UnknownLayer("nope".to_owned())));
@@ -284,7 +295,8 @@ mod tests {
             &[
                 JournalLayer::ProcessingZoom,
                 JournalLayer::SpeedEncoder,
-                JournalLayer::Stabilization
+                JournalLayer::Stabilization,
+                JournalLayer::Denoise
             ]
         );
         assert!(!JournalLayer::PRODUCT.contains(&JournalLayer::Probe));
@@ -297,7 +309,7 @@ mod tests {
     #[test]
     fn layer_bits_are_distinct() {
         let masks: Vec<u32> = JournalLayer::ALL.iter().map(|layer| layer.mask()).collect();
-        assert_eq!(masks, vec![0b0001, 0b0010, 0b0100, 0b1000]);
+        assert_eq!(masks, vec![0b0_0001, 0b0_0010, 0b0_0100, 0b0_1000, 0b1_0000]);
     }
 
     #[test]

@@ -55,7 +55,7 @@ fn every_rejected_value_names_its_field() {
         (r#"{"layers":["no_such_layer"]}"#, "flight_recorder.layers"),
         (r#"{"layers":"everything"}"#, "flight_recorder.layers"),
         (r#"{"summary_grid_side":0}"#, "flight_recorder.summary_grid_side"),
-        (r#"{"summary_grid_side":17}"#, "flight_recorder.summary_grid_side"),
+        (r#"{"summary_grid_side":33}"#, "flight_recorder.summary_grid_side"),
         (
             r#"{"summary_grid_side":16,"summary_grid_max_side":8}"#,
             "flight_recorder.summary_grid_side",
@@ -64,6 +64,9 @@ fn every_rejected_value_names_its_field() {
         (r#"{"warp_grid":"Full"}"#, "flight_recorder.warp_grid"),
         (r#"{"warp_grid":""}"#, "flight_recorder.warp_grid"),
         (r#"{"stabilization_queue_capacity":0}"#, "stabilization_queue_capacity"),
+        (r#"{"processing_queue_capacity":0}"#, "processing_queue_capacity"),
+        (r#"{"processing_queue_capacity":999999}"#, "processing_queue_capacity"),
+        (r#"{"summary_grid_max_side":33}"#, "summary_grid_max_side"),
         (r#"{"summary_grid_max_side":0}"#, "summary_grid_max_side"),
         (r#"{"summary_queue_capacity":0}"#, "summary_queue_capacity"),
         (r#"{"queue_capacity":0}"#, "queue_capacity"),
@@ -143,6 +146,45 @@ fn the_stabilization_lane_capacity_is_overridden_like_the_other_journal_fields()
             .journal_config()
             .stabilization_queue_capacity,
         defaults.stabilization_queue_capacity
+    );
+}
+
+#[test]
+fn the_processing_lane_capacity_is_overridden_like_the_other_journal_fields() {
+    let defaults = frame_journal::JournalConfig::default();
+    assert_eq!(defaults.processing_queue_capacity, 256);
+    let launch = section(r#"{"directory":"/d","processing_queue_capacity":32}"#)
+        .validate()
+        .expect("верна");
+    assert_eq!(launch.journal_config().processing_queue_capacity, 32);
+    assert_eq!(
+        launch.journal_config().stabilization_queue_capacity,
+        defaults.stabilization_queue_capacity,
+        "соседняя полоса осталась умолчанием"
+    );
+    assert_eq!(
+        section(r#"{"directory":"/d"}"#)
+            .validate()
+            .expect("верна")
+            .journal_config()
+            .processing_queue_capacity,
+        defaults.processing_queue_capacity
+    );
+}
+
+#[test]
+fn the_launch_summary_grid_accepts_32_by_default_limits_and_the_denoise_layer_by_name() {
+    let launch = section(r#"{"directory":"/d","layers":["denoise"],"summary_grid_side":32}"#)
+        .validate()
+        .expect("32 и слой `denoise` допустимы");
+    let desired = launch.desired_for(DebugSettings::default().with_recorder(FlightRecorderSwitch::On));
+    assert_eq!(
+        (desired.summary_grid.columns().get(), desired.summary_grid.rows().get()),
+        (32, 32)
+    );
+    assert_eq!(
+        desired.layers,
+        frame_journal::LayerSet::empty().with(frame_journal::JournalLayer::Denoise)
     );
 }
 

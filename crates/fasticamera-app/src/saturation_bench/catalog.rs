@@ -21,6 +21,7 @@ mod denoise_fused_video;
 mod denoise_fused_video_fast;
 mod denoise_profile;
 mod denoise_screen;
+mod denoise_summary_cost;
 mod denoise_video_modes;
 mod isp_ablation;
 mod isp_tuning;
@@ -32,7 +33,7 @@ mod plane_cut_awb;
 
 pub use denoise_profile::{BenchHotPixels, BenchInlineAlignment, DenoiseProfileGrid, DenoiseProfileVariant};
 pub use motion_align::{MotionAlignResolution, MotionAlignVariant};
-pub use shader_summary_cost::{BenchFrontSummary, BenchSummaryPlan, BenchTailSummary};
+pub use shader_summary_cost::{BenchDenoiseSummary, BenchFrontSummary, BenchSummaryPlan, BenchTailSummary};
 pub use video_chain_bench::{
     VideoChainBenchColorMode, VideoChainBenchDenoise, VideoChainBenchGrid, VideoChainBenchToneBase,
 };
@@ -273,11 +274,14 @@ pub enum WorkloadGroup {
     /// Цена «сводки шейдера» видео-хвоста: обычный хвост, вариант со сводкой при выключенном заголовке, сетки 4×4 и 16×16
     /// на видеоцепочке `16b` (flight-recorder 01a).
     ShaderSummaryCost,
+    /// Цена сводок четырёх стадий шумодава (`denoise_hot`/`denoise_temporal`/`denoise_readout`/`denoise_spatial`) на
+    /// видеоцепочке `16b` в 1080p (продуктовый шумодав) и 4K (только временной слой) (flight-recorder 04).
+    DenoiseSummaryCost,
 }
 
 impl WorkloadGroup {
     /// Все группы.
-    pub const ALL: [WorkloadGroup; 41] = [
+    pub const ALL: [WorkloadGroup; 42] = [
         Self::Baseline,
         Self::UiAblation,
         Self::IspAblation,
@@ -319,6 +323,7 @@ impl WorkloadGroup {
         Self::VideoStab07,
         Self::VideoProductAreas,
         Self::ShaderSummaryCost,
+        Self::DenoiseSummaryCost,
     ];
 
     /// Имя группы в конфиге и флаге.
@@ -365,6 +370,7 @@ impl WorkloadGroup {
             Self::VideoStab07 => "video_stab_07",
             Self::VideoProductAreas => "video_product_areas",
             Self::ShaderSummaryCost => "shader_summary_cost",
+            Self::DenoiseSummaryCost => "denoise_summary_cost",
         }
     }
 
@@ -398,7 +404,8 @@ impl WorkloadGroup {
             | Self::VideoLutParity
             | Self::VideoStab07
             | Self::VideoProductAreas
-            | Self::ShaderSummaryCost => true,
+            | Self::ShaderSummaryCost
+            | Self::DenoiseSummaryCost => true,
             Self::Baseline
             | Self::UiAblation
             | Self::IspAblation
@@ -488,13 +495,15 @@ pub enum WorkloadKind {
         tone_base: VideoChainBenchToneBase,
         color_mode: VideoChainBenchColorMode,
     },
-    /// Единая видеоцепочка `16b` с выбранным режимом сводки хвоста (`shader_summary_cost`, flight-recorder 01a): те же
-    /// стадии, что у [`Self::VideoChain16b`] без запаса стабилизации и варпа, плюс режим сводки.
+    /// Единая видеоцепочка `16b` с выбранными режимами сводок (`shader_summary_cost`, flight-recorder 01a, и
+    /// `denoise_summary_cost`, 04): те же стадии, что у [`Self::VideoChain16b`] без запаса стабилизации и варпа, плюс
+    /// сводки хвоста, уровней и стадий шумодава.
     VideoChainSummary {
         grid: VideoChainBenchGrid,
         denoise: VideoChainBenchDenoise,
         tail_summary: BenchTailSummary,
         front_summary: BenchFrontSummary,
+        denoise_summary: BenchDenoiseSummary,
     },
     /// Единая видеоцепочка с GPU-варпом стабилизации `WarpGrid` (`video_stab_07`).
     VideoStab07 {
@@ -666,7 +675,7 @@ const fn without(stage: AblatedStage) -> WorkloadKind {
 /// Все работы стенда в порядке прогона по умолчанию.
 /// Таблицы групп в порядке каталога. Строки каждой группы лежат в своём модуле (`catalog/<группа>.rs`): каталог
 /// растёт с каждым опытом, а один файл на все группы перерос предел размера модуля.
-const GROUP_TABLES: [&[CatalogEntry]; 40] = [
+const GROUP_TABLES: [&[CatalogEntry]; 41] = [
     baseline::ENTRIES,
     ui_ablation::ENTRIES,
     isp_ablation::ENTRIES,
@@ -707,6 +716,7 @@ const GROUP_TABLES: [&[CatalogEntry]; 40] = [
     video_stab_07::ENTRIES,
     video_product_areas::ENTRIES,
     shader_summary_cost::ENTRIES,
+    denoise_summary_cost::ENTRIES,
 ];
 
 /// Все работы каталога в порядке каталога (группа за группой).

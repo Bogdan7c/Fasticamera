@@ -13,6 +13,10 @@ layout(constant_id = 2) const uint TEMPORAL_SAMPLER = 2u;
 #define FUSED_FORCE_CELL_CENTRE
 #endif
 #include "fused_common.glsl"
+#ifdef SHADER_SUMMARY_BINDING
+// Сводка (flight-recorder 04): близнец `*_summary.comp` считает, откуда взята выдача, по зонам кадра.
+#include "fused_readout_summary.glsl"
+#endif
 
 #ifdef FUSED_OUTPUT_CELL_IMAGE
 layout(set = 0, binding = 0, rgba16f) uniform writeonly image2D cell_out;
@@ -28,7 +32,13 @@ layout(set = 0, binding = 3) uniform texture2D current_dn_tex;
 layout(set = 0, binding = 4) uniform utexture2D current_flags_tex;
 layout(set = 0, binding = 8, r8ui) uniform writeonly uimage2D frame_count_out;
 
+#ifdef SHADER_SUMMARY_BINDING
+// Тело прохода вынесено из `main`, чтобы его раннее `return` не обходило `shader_summary_group_end()` с его `barrier()`:
+// туда обязана дойти КАЖДАЯ нить группы. Обычный вариант собирается тем же `void main()`, что и до сводки.
+void fused_output_body() {
+#else
 void main() {
+#endif
     uint width = fused_frame.extent_and_flags.x;
     uint height = fused_frame.extent_and_flags.y;
     uint cw = width >> 1u;
@@ -48,6 +58,10 @@ void main() {
     if (fused_frame.extent_and_flags.z != 0u) {
         out_cbyte = texelFetch(count_in_tex, cell_coord, 0).r;
         out_dn = texelFetch(memory_in_tex, cell_coord, 0) * gc.gains;
+#ifdef SHADER_SUMMARY_BINDING
+        // Режим 1 — рестарт/откат; режим 2 — мягкая перевязка (выдаётся накопленная память этой сетки).
+        rsum_class = (fused_frame.extent_and_flags.z == 1u) ? RSUM_RESTART_CELLS : RSUM_MEMORY_CELLS;
+#endif
     } else {
         uint cur_mask = texelFetch(current_flags_tex, cell_coord, 0).r & 0xfu;
         vec4 cur_dn = texelFetch(current_dn_tex, cell_coord, 0) * gc.gains;
@@ -62,15 +76,24 @@ void main() {
         if (cur_mask == 0xfu) {
             out_cbyte = 0x81u;
             out_dn = cur_dn;
+#ifdef SHADER_SUMMARY_BINDING
+            rsum_class = RSUM_ALL_CLIPPED_CELLS;
+#endif
         } else if (!valid_proj) {
             out_cbyte = 0x01u;
             out_dn = cur_dn;
+#ifdef SHADER_SUMMARY_BINDING
+            rsum_class = RSUM_NO_PROJECTION_CELLS;
+#endif
         } else {
             ivec2 nearest_anchor = clamp(ivec2(floor(anchor_uv + vec2(0.5))), ivec2(0), cell_extent - ivec2(1));
             uint cbyte = texelFetch(count_in_tex, nearest_anchor, 0).r;
             if (fused_decode_count_frames(cbyte) <= 1.0 || fused_decode_count_saturated(cbyte)) {
                 out_cbyte = 0x01u;
                 out_dn = cur_dn;
+#ifdef SHADER_SUMMARY_BINDING
+                rsum_class = RSUM_FRESH_CELLS;
+#endif
             } else {
                 out_cbyte = cbyte;
                 vec4 mem_dn = fused_anchor_sample(
@@ -87,10 +110,16 @@ void main() {
                         ((cur_mask & 2u) != 0u) ? cur_dn.y : hist_dn.y,
                         ((cur_mask & 4u) != 0u) ? cur_dn.z : hist_dn.z,
                         ((cur_mask & 8u) != 0u) ? cur_dn.w : hist_dn.w);
+#ifdef SHADER_SUMMARY_BINDING
+                rsum_class = (cur_mask == 0u) ? RSUM_MEMORY_CELLS : RSUM_MIXED_CLIP_CELLS;
+#endif
             }
         }
     }
 
+#ifdef SHADER_SUMMARY_BINDING
+    rsum_flush(out_cbyte);
+#endif
     if (fused_frame.mode_flags.y != 0u) {
         imageStore(frame_count_out, cell_coord, uvec4(out_cbyte, 0u, 0u, 0u));
     }
@@ -109,3 +138,11 @@ void main() {
     plane_out.samples[row1 + 1u] = out_norm.w;
 #endif
 }
+
+#ifdef SHADER_SUMMARY_BINDING
+void main() {
+    shader_summary_group_begin();
+    fused_output_body();
+    shader_summary_group_end();
+}
+#endif

@@ -76,6 +76,7 @@ impl CameraSession {
         // Журнал: слот собран — шаг, ждавший времени GPU, получает его запись (или освобождает слот без неё).
         self.viewfinder.journal_mut().note_step_gpu(slot, collected.step_gpu);
         self.journal_tail_summary_of_slot(pipelines, slot);
+        self.journal_denoise_align_of_slot(pipelines, slot);
         let slot_frame_index = self.slot_frame_indices.get(slot).copied().flatten();
         match collected.frame {
             Ok(frame_time) => {

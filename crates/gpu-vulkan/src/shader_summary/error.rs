@@ -6,7 +6,7 @@ use crate::error::GpuError;
 /// «Vulkan отказал».
 #[derive(Debug, thiserror::Error)]
 pub enum SummaryError {
-    /// Сетка зон вне `1..=16` по оси.
+    /// Сетка зон вне `1..=32` по оси.
     #[error("сетка сводки {columns}×{rows} вне 1..={max}×1..={max}")]
     InvalidGrid {
         /// Запрошено колонок.

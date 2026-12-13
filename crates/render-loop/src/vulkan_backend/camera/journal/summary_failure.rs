@@ -1,6 +1,6 @@
 //! Словарь недоступности сводок шейдеров: какая стадия и почему сводки нет, хотя слой включён.
 //!
-//! Общий для стадий `video_tail`, `video_warp` и `front_levels`: владельцы стадий (видеоцепочка, передний проход, шумодав) называют
+//! Общий для стадий `video_tail`, `video_warp`, `front_levels` и четырёх стадий шумодава (`denoise_*`): владельцы стадий (видеоцепочка, передний проход, шумодав) называют
 //! причину этим типом, журнал переводит её в метки события `shader_summary_unavailable`. Журнал только наблюдает:
 //! недоступная сводка никогда не отказывает шагу.
 
@@ -14,6 +14,14 @@ pub(in crate::vulkan_backend::camera) enum SummaryStage {
     VideoWarp,
     /// Уровни: передний проход или первый проход шумодава.
     FrontLevels,
+    /// Поиск горячих пикселей шумодава (слой «Denoise & Motion»).
+    DenoiseHot,
+    /// Обновление опорной памяти шумодава (слой «Denoise & Motion»).
+    DenoiseTemporal,
+    /// Выдача очищенной картинки из памяти шумодава (слой «Denoise & Motion»).
+    DenoiseReadout,
+    /// Пространственная чистка шумодава (слой «Denoise & Motion»).
+    DenoiseSpatial,
 }
 
 impl SummaryStage {
@@ -23,6 +31,28 @@ impl SummaryStage {
             Self::VideoTail => "video_tail",
             Self::VideoWarp => "video_warp",
             Self::FrontLevels => "front_levels",
+            Self::DenoiseHot => "denoise_hot",
+            Self::DenoiseTemporal => "denoise_temporal",
+            Self::DenoiseReadout => "denoise_readout",
+            Self::DenoiseSpatial => "denoise_spatial",
+        }
+    }
+
+    /// Четыре стадии шумодава: один запрос сводки шумодава отказывает им всем разом.
+    pub(in crate::vulkan_backend::camera) const DENOISE_STAGES: [Self; 4] = [
+        Self::DenoiseHot,
+        Self::DenoiseTemporal,
+        Self::DenoiseReadout,
+        Self::DenoiseSpatial,
+    ];
+
+    /// Стадия журнала для стадии шумодава `stage` (словарь шумодава журналу неизвестен: перевод только здесь).
+    pub(in crate::vulkan_backend::camera) const fn of_denoise(stage: denoise_vulkan::DenoiseSummaryStage) -> Self {
+        match stage {
+            denoise_vulkan::DenoiseSummaryStage::Hot => Self::DenoiseHot,
+            denoise_vulkan::DenoiseSummaryStage::Temporal => Self::DenoiseTemporal,
+            denoise_vulkan::DenoiseSummaryStage::Readout => Self::DenoiseReadout,
+            denoise_vulkan::DenoiseSummaryStage::Spatial => Self::DenoiseSpatial,
         }
     }
 }

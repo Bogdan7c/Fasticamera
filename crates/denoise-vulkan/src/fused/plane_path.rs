@@ -9,6 +9,7 @@ use gpu_vulkan::storage_image::StorageImagePreviousUse;
 use isp_vulkan::plane_meaning::PlaneMeaningBindings;
 use isp_vulkan::quality::{MosaicStage, MosaicStageAccess, MosaicStageFrame, QualityError};
 
+use super::denoise_summary::{ReadoutOutput, StageDispatch};
 use super::pipelines::{
     self, hot_apply_binding, hot_detect_binding, output_binding, plane_hot_binding, spatial_binding, update_binding,
 };
@@ -97,10 +98,14 @@ impl FusedDenoiser {
             write(hot_detect_binding::MEANING, meaning.parameters()),
             write(hot_detect_binding::LENS_SHADING, meaning.lens_shading_map()),
         ];
-        self.pipelines.hot_detect.bind(slot, &detect_writes)?;
-        self.pipelines
-            .hot_detect
-            .record_dispatch(command_buffer, slot, &[], hot_detect_groups)?;
+        // Обычный пайплайн или близнец со сводкой `denoise_hot` (решает кадр).
+        self.dispatch_hot_detect(&StageDispatch {
+            command_buffer,
+            frame_slot: slot,
+            active_cells,
+            writes: &detect_writes,
+            groups: hot_detect_groups,
+        })?;
 
         record_compute_pass_dependency(&self.context, command_buffer);
 
@@ -223,9 +228,17 @@ impl FusedDenoiser {
                 write(update_binding::COUNT_OUT, write_pair.counts.storage_binding()),
                 write(update_binding::FRAME, frame_binding),
             ];
-            let update_pipe = self.pipelines.update_pipeline_mut(sampler)?;
-            update_pipe.bind(slot, &update_writes)?;
-            update_pipe.record_dispatch(command_buffer, slot, &[], update_groups)?;
+            // Обычный пайплайн или близнец со сводкой `denoise_temporal` (решает кадр).
+            self.dispatch_anchor_update(
+                &StageDispatch {
+                    command_buffer,
+                    frame_slot: slot,
+                    active_cells,
+                    writes: &update_writes,
+                    groups: update_groups,
+                },
+                sampler,
+            )?;
 
             let written_mut = &mut self.resources.pairs[target];
             written_mut
@@ -307,10 +320,23 @@ impl FusedDenoiser {
             ),
         ];
 
-        let cell_pipe_output = uses_spatial || output_to_cell_image;
-        let out_pipe = self.pipelines.temporal_out_pipeline_mut(cell_pipe_output, sampler)?;
-        out_pipe.bind(slot, &out_writes)?;
-        out_pipe.record_dispatch(command_buffer, slot, &[], out_groups)?;
+        // Обычный пайплайн или близнец со сводкой `denoise_readout` (решает кадр; близнец — только у ячейкового выхода).
+        let readout_output = if uses_spatial || output_to_cell_image {
+            ReadoutOutput::CellImage
+        } else {
+            ReadoutOutput::Plane
+        };
+        self.dispatch_temporal_readout(
+            &StageDispatch {
+                command_buffer,
+                frame_slot: slot,
+                active_cells,
+                writes: &out_writes,
+                groups: out_groups,
+            },
+            readout_output,
+            sampler,
+        )?;
 
         self.resources
             .frame_counts
@@ -376,22 +402,23 @@ impl FusedDenoiser {
                 write(spatial_binding::LENS_SHADING, meaning_bindings.lens_shading_map()),
             ];
 
-            let spatial_pipe = if output_to_cell_image {
-                self.pipelines
-                    .spatial_cell
-                    .as_mut()
-                    .and_then(|set| set.select_mut(spatial_mode))
+            // Обычный пайплайн или близнец со сводкой `denoise_spatial` (решает кадр; близнец — только у ячейкового выхода).
+            let spatial_output = if output_to_cell_image {
+                ReadoutOutput::CellImage
             } else {
-                self.pipelines
-                    .spatial_plane
-                    .as_mut()
-                    .and_then(|set| set.select_mut(spatial_mode))
-            }
-            .ok_or_else(|| QualityError::InvalidConfig {
-                what: "пространственный пайплайн не найден".to_owned(),
-            })?;
-            spatial_pipe.bind(slot, &spatial_writes)?;
-            spatial_pipe.record_dispatch(command_buffer, slot, &[], spatial_groups)?;
+                ReadoutOutput::Plane
+            };
+            self.dispatch_spatial(
+                &StageDispatch {
+                    command_buffer,
+                    frame_slot: slot,
+                    active_cells,
+                    writes: &spatial_writes,
+                    groups: spatial_groups,
+                },
+                spatial_output,
+                spatial_mode,
+            )?;
 
             if output_to_cell_image && let Some(cell_img) = self.resources.cell_output.as_ref() {
                 cell_img.record_compute_write_to_sampled_read(command_buffer, ConsumerStage::Compute);

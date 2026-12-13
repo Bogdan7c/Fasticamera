@@ -1,29 +1,35 @@
-//! Сводки в работах видеоцепочки (группа `shader_summary_cost`, flight-recorder 01a): видео-хвоста и уровней.
+//! Сводки в работах видеоцепочки (группы `shader_summary_cost` и `denoise_summary_cost`, flight-recorder 01a и 04):
+//! видео-хвоста, уровней и четырёх стадий шумодава (последние — в [`super::denoise_summaries`]).
 //!
 //! Работа выбирает режимы сводок каталога ([`BenchSummaryPlan`]); здесь они переводятся в запросы
 //! [`isp_vulkan::video::TailSummary`] и [`isp_vulkan::viewfinder::front_pass::summary::FrontSummary`], строятся
 //! двойники пайплайнов (ДО прогрева, чтобы в измеряемых кадрах не было компиляций) и после fence каждого слота сводки
 //! собираются в приёмники, выделенные один раз — как это делает продукт.
 
+use denoise_vulkan::RawFrameSummaries;
 use gpu_vulkan::shader_summary::{SummaryGrid, SummaryReadout};
 use isp_vulkan::video::{TailSummary, TailSummaryCollect, VIDEO_TAIL_SUMMARY_FIELD_NAMES, VideoFastIsp};
+use isp_vulkan::viewfinder::PreviewGridPlan;
 use isp_vulkan::viewfinder::front_pass::summary::{FRONT_LEVELS_SUMMARY_FIELD_NAMES, FrontLevelsCollect, FrontSummary};
 
+use super::denoise_summaries::DenoiseSummaryRun;
 use super::front::VideoChainFront;
-use crate::saturation_bench::catalog::{BenchFrontSummary, BenchSummaryPlan, BenchTailSummary};
+use crate::saturation_bench::catalog::{BenchFrontSummary, BenchSummaryPlan, BenchTailSummary, VideoChainBenchDenoise};
 
-/// Состояние сводок одной работы видеоцепочки: хвоста и уровней.
+/// Состояние сводок одной работы видеоцепочки: хвоста, уровней и стадий шумодава.
 pub(super) struct SummaryRun {
     tail: TailSummaryRun,
     front: FrontSummaryRun,
+    denoise: DenoiseSummaryRun,
 }
 
 impl SummaryRun {
-    /// Переводит режимы каталога в запросы.
-    pub(super) fn new(plan: BenchSummaryPlan) -> Result<Self, String> {
+    /// Переводит режимы каталога в запросы. `denoise` — шумодав строки: сводки его стадий без шумодава невозможны.
+    pub(super) fn new(plan: BenchSummaryPlan, denoise: VideoChainBenchDenoise) -> Result<Self, String> {
         Ok(Self {
             tail: TailSummaryRun::new(plan.tail)?,
             front: FrontSummaryRun::new(plan.front)?,
+            denoise: DenoiseSummaryRun::new(plan.denoise, denoise)?,
         })
     }
 
@@ -32,15 +38,25 @@ impl SummaryRun {
         self.tail.request()
     }
 
-    /// Запрос переднему проходу / первому проходу шумодава, с которым пишется каждый кадр.
-    pub(super) fn front_request(&self) -> FrontSummary {
-        self.front.request
+    /// Все сводки RAW-кадра (уровни и стадии шумодава), с которыми пишется каждый кадр передней стадии.
+    pub(super) fn frame_summaries(&self) -> RawFrameSummaries {
+        RawFrameSummaries {
+            levels: self.front.request,
+            denoise: self.denoise.request(),
+        }
     }
 
-    /// Строит двойники пайплайнов хвоста и уровней, если режимы их требуют. Звать до прогрева.
-    pub(super) fn prepare(&self, video: &mut VideoFastIsp, front: &mut VideoChainFront) -> Result<(), String> {
+    /// Строит двойники пайплайнов хвоста, уровней и стадий шумодава, если режимы их требуют. Звать до прогрева. `plan` —
+    /// сетка превью кадра: по ней проверяется сетка зон стадий шумодава.
+    pub(super) fn prepare(
+        &self,
+        video: &mut VideoFastIsp,
+        front: &mut VideoChainFront,
+        plan: &PreviewGridPlan,
+    ) -> Result<(), String> {
         self.tail.prepare(video)?;
-        self.front.prepare(front)
+        self.front.prepare(front)?;
+        self.denoise.prepare(front, plan)
     }
 
     /// После fence слота: собирает сводки кадра (хвоста и уровней).
@@ -54,12 +70,32 @@ impl SummaryRun {
         self.front.collect_after_fence(front, slot)
     }
 
+    /// После fence слота И после `collect_raw_slot` шумодава: собирает сводки его стадий (порядок требует
+    /// `FusedDenoiser::collect_denoise_summaries`).
+    pub(super) fn collect_denoise_after_raw_slot(
+        &mut self,
+        front: &mut VideoChainFront,
+        slot: usize,
+    ) -> Result<(), String> {
+        self.denoise.collect_after_raw_slot(front, slot)
+    }
+
+    /// Итог прогона по стадиям шумодава: правда ли, что близнецы обязательных стадий работали.
+    pub(super) fn verify_denoise_after_run(&self) -> Result<(), String> {
+        self.denoise.verify_after_run()
+    }
+
     /// Заметка отпечатка строки: что считалось и суммы полей последнего кадра. `None` — сводок нет.
     pub(super) fn digest_note(&self) -> Option<String> {
-        match (self.tail.digest_note(), self.front.digest_note()) {
-            (Some(tail), Some(front)) => Some(format!("{tail};{front}")),
-            (tail, front) => tail.or(front),
-        }
+        let notes: Vec<String> = [
+            self.tail.digest_note(),
+            self.front.digest_note(),
+            self.denoise.digest_note(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        (!notes.is_empty()).then(|| notes.join(";"))
     }
 }
 

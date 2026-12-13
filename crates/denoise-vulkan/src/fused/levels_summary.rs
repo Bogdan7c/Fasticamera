@@ -25,6 +25,7 @@ use isp_vulkan::viewfinder::front_pass::summary_pipelines::{
 };
 use isp_vulkan::viewfinder::{PreviewGridPlan, PreviewSamplingMode};
 
+use super::denoise_summary::RawFrameSummaries;
 use super::pipelines::{PASS1_RAW_WG_X, PASS1_RAW_WG_Y};
 use super::raw_path::FusedRawFrame;
 use super::still_path::FusedSpatialStage;
@@ -192,7 +193,7 @@ impl FusedDenoiser {
             None,
             inline_align,
             FusedSpatialStage::FullSpatial,
-            summary,
+            RawFrameSummaries::levels_only(summary),
         )
     }
 
@@ -211,7 +212,7 @@ impl FusedDenoiser {
             Some(preview_grid),
             inline_align,
             FusedSpatialStage::FullSpatial,
-            summary,
+            RawFrameSummaries::levels_only(summary),
         )
     }
 
@@ -230,7 +231,7 @@ impl FusedDenoiser {
             preview_grid,
             inline_align,
             stage,
-            FrontSummary::Off,
+            RawFrameSummaries::NONE,
         )
     }
 

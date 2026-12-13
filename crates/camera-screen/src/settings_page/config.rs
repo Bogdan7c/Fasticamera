@@ -59,8 +59,8 @@ pub struct SettingsPageConfig {
     /// касание, а не одно). `[estimate]` 3000: хватает, чтобы прочитать «Tap Again to Clear» и нажать; дольше —
     /// риск, что забытое первое касание превратится в случайную очистку. Подбирается на приёмке.
     pub clear_journals_confirm_ms: u32,
-    /// Стороны сетки зон сводки шейдера, из которых выбирает страница Debug (FR21: 4, 8, 16). Строго по возрастанию,
-    /// каждая в 1..=16, среди них умолчание настройки (`SummaryGridSetting::DEFAULT`). Верхний предел сверху проверяет
+    /// Стороны сетки зон сводки шейдера, из которых выбирает страница Debug (FR21, FR34: 4, 8, 16, 32). Строго по возрастанию,
+    /// каждая в 1..=32, среди них умолчание настройки (`SummaryGridSetting::DEFAULT`). Верхний предел сверху проверяет
     /// конфиг запуска против `JournalConfig::summary_grid_max_side`. Текущее значение из файла, которого нет в списке,
     /// показывается отдельной строкой (как качество).
     pub summary_grid_choices: Vec<u8>,
@@ -107,7 +107,7 @@ impl Default for SettingsPageConfig {
             recorder_rows: RecorderRows::Hidden,
             video_device_limits: VideoDeviceLimits::oneplus_cph2447(),
             clear_journals_confirm_ms: DEFAULT_CLEAR_JOURNALS_CONFIRM_MS,
-            summary_grid_choices: vec![4, 8, 16],
+            summary_grid_choices: vec![4, 8, 16, 32],
         }
     }
 }

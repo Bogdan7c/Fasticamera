@@ -535,7 +535,7 @@ impl CameraSession {
                         shown: processed,
                     },
                 );
-                pipelines.finish_denoise_submitted(slot.resource_slot, self.viewfinder.denoise_mut());
+                self.finish_denoise_submitted_in_step(pipelines, slot, identity);
                 self.note_transition_presented(now, &transition, report, false);
                 self.ledger.commit_submitted(FrameChange::Consume, Some(lease), serial);
                 self.dual_cam.on_submit_succeeded(secondary, serial);
@@ -620,6 +620,7 @@ impl CameraSession {
                 encoder_write,
                 tail_summary,
                 front_levels: self.plan_step_front_levels(),
+                denoise_journal: self.plan_step_denoise_journal(),
             },
             &NewIspFrame {
                 submission: gpu_vulkan::backdrop::SubmissionSerial(serial.0),
@@ -642,6 +643,7 @@ impl CameraSession {
         );
         self.viewfinder.note_pipeline_variants(pipelines.isp().variant_stats());
         self.report_front_levels_failure(pipelines);
+        self.report_denoise_summaries_failure(pipelines);
         result
     }
 

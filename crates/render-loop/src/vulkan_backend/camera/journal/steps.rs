@@ -91,11 +91,16 @@ struct PendingClaims {
     summary: bool,
     /// Сводка уровней (`front_levels`: передний проход или первый проход шумодава).
     front_levels: bool,
+    /// Сводки четырёх стадий шумодава (`denoise_hot`/`denoise_temporal`/`denoise_readout`/`denoise_spatial`): один
+    /// проход слитого шумодава на шаг, поэтому одна заявка на все четыре.
+    denoise_summary: bool,
+    /// Вердикт GPU-решателя совмещения шумодава (`denoise_align`, событие `denoise_gpu_reset`).
+    denoise_align: bool,
 }
 
 impl PendingClaims {
     fn is_empty(self) -> bool {
-        !self.gpu_time && !self.summary && !self.front_levels
+        !self.gpu_time && !self.summary && !self.front_levels && !self.denoise_summary && !self.denoise_align
     }
 }
 
@@ -134,6 +139,11 @@ impl StepGpuLedger {
                 gpu_time: true,
                 summary: summary == StepSummaryClaim::Expected,
                 front_levels: summary == StepSummaryClaim::Expected,
+                denoise_summary: summary == StepSummaryClaim::Expected,
+                // Вердикт решателя — не сводка шейдера кадра: он идёт в счётчики и мост движения при любом исходе записи ISP
+                // шага, поэтому и журнал называет его всегда (как время GPU): иначе сброс опоры по вердикту остался
+                // бы в журнале без события `denoise_gpu_reset`.
+                denoise_align: true,
             },
         });
     }
@@ -163,6 +173,18 @@ impl StepGpuLedger {
         self.claim(resource_slot, |claims| &mut claims.front_levels)
     }
 
+    /// Ключ шага слота для записей сводок стадий шумодава (отдаётся один раз; правила те же, что у
+    /// [`Self::claim_for_summary`]: тот, кто собрал слот, обязан забрать ключ, даже если сводок в слоте не было).
+    pub(super) fn claim_for_denoise_summary(&mut self, resource_slot: usize) -> Option<StepKey> {
+        self.claim(resource_slot, |claims| &mut claims.denoise_summary)
+    }
+
+    /// Ключ шага слота для записи вердикта GPU-решателя совмещения (отдаётся один раз; правила те же, что у
+    /// [`Self::claim_for_summary`]: тот, кто собрал слот, обязан забрать ключ, даже если решатель в слоте не работал).
+    pub(super) fn claim_for_denoise_align(&mut self, resource_slot: usize) -> Option<StepKey> {
+        self.claim(resource_slot, |claims| &mut claims.denoise_align)
+    }
+
     fn claim(&mut self, resource_slot: usize, flag: impl FnOnce(&mut PendingClaims) -> &mut bool) -> Option<StepKey> {
         let entry = self.awaiting.get_mut(resource_slot)?;
         let step = entry.as_mut()?;
@@ -185,7 +207,7 @@ fn nanos_of(duration: Duration) -> u64 {
 }
 
 /// Номер слота кольца для записи (насыщение вместо паники).
-fn ring_slot_number(slot: StepSlot) -> u32 {
+pub(super) fn ring_slot_number(slot: StepSlot) -> u32 {
     u32::try_from(slot.index).unwrap_or(u32::MAX)
 }
 
@@ -296,6 +318,10 @@ mod tests {
         assert_eq!(ledger.claim_for_summary(0), Some(key(5)));
         assert!(ledger.awaiting[0].is_some(), "сводка уровней ещё не забрала ключ");
         assert_eq!(ledger.claim_for_front_levels(0), Some(key(5)));
+        assert!(ledger.awaiting[0].is_some(), "сводки шумодава ещё не забрали ключ");
+        assert_eq!(ledger.claim_for_denoise_summary(0), Some(key(5)));
+        assert!(ledger.awaiting[0].is_some(), "вердикт решателя ещё не забрал ключ");
+        assert_eq!(ledger.claim_for_denoise_align(0), Some(key(5)));
         assert!(ledger.awaiting[0].is_none(), "все забрали: слот свободен");
         // Сначала сводка, потом время GPU.
         ledger.remember(0, key(6), StepSummaryClaim::Expected);
@@ -314,15 +340,30 @@ mod tests {
         assert!(ledger.claim_for_front_levels(0).is_none(), "уровни отдаются один раз");
         assert!(ledger.awaiting[0].is_some(), "сводка хвоста ещё не забрала ключ");
         assert_eq!(ledger.claim_for_summary(0), Some(key(11)));
-        assert!(ledger.awaiting[0].is_none(), "все трое забрали: слот свободен");
+        assert_eq!(ledger.claim_for_denoise_summary(0), Some(key(11)));
+        assert_eq!(ledger.claim_for_denoise_align(0), Some(key(11)));
+        assert!(ledger.awaiting[0].is_none(), "все пятеро забрали: слот свободен");
+        assert!(
+            ledger.claim_for_denoise_align(0).is_none(),
+            "вердикт решателя отдаётся один раз, слот свободен"
+        );
     }
 
     #[test]
-    fn an_untrustworthy_step_gives_its_gpu_time_but_never_a_summary_key() {
+    fn an_untrustworthy_step_gives_its_gpu_time_and_its_solver_verdict_but_never_a_summary_key() {
         let mut ledger = StepGpuLedger::default();
         ledger.remember(4, key(9), StepSummaryClaim::Untrustworthy);
         assert!(ledger.claim_for_summary(4).is_none());
         assert!(ledger.claim_for_front_levels(4).is_none());
+        assert!(
+            ledger.claim_for_denoise_summary(4).is_none(),
+            "сводкам шумодава сбойного шага верить нельзя"
+        );
+        assert_eq!(
+            ledger.claim_for_denoise_align(4),
+            Some(key(9)),
+            "вердикт решателя идёт и в счётчики, и в мост движения: журнал называет его у любого принятого шага"
+        );
         assert_eq!(ledger.claim_for_gpu_time(4), Some(key(9)));
     }
 
@@ -333,6 +374,7 @@ mod tests {
         ledger.forget(1);
         ledger.forget(7); // слота нет вообще: не паника и не рост вектора
         assert!(ledger.claim_for_summary(1).is_none());
+        assert!(ledger.claim_for_denoise_summary(1).is_none());
         assert!(ledger.claim_for_gpu_time(1).is_none());
         assert_eq!(ledger.awaiting.len(), 2);
     }

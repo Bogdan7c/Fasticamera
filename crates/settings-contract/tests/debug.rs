@@ -135,10 +135,16 @@ fn layer_set_collapses_duplicates_and_keeps_the_order_of_all() {
         DebugLayerSet::all(),
         "третьего слоя в наборе нет: «все» шире двух"
     );
-    assert_eq!(
-        both.with(DebugLayer::Stabilization, LayerSwitch::On),
+    let three = both.with(DebugLayer::Stabilization, LayerSwitch::On);
+    assert_ne!(
+        three,
         DebugLayerSet::all(),
-        "все три слоя = «все»"
+        "четвёртого слоя в наборе нет: «все» шире трёх"
+    );
+    assert_eq!(
+        three.with(DebugLayer::Denoise, LayerSwitch::On),
+        DebugLayerSet::all(),
+        "все четыре слоя = «все»"
     );
     let speed_only = DebugLayerSet::EMPTY.with(DebugLayer::SpeedEncoder, LayerSwitch::On);
     assert!(speed_only.contains(DebugLayer::SpeedEncoder));
@@ -163,17 +169,22 @@ fn speed_encoder_layer_is_stored_under_its_name_and_all_layers_includes_it() {
         vec![
             DebugLayer::ProcessingZoom,
             DebugLayer::SpeedEncoder,
-            DebugLayer::Stabilization
+            DebugLayer::Stabilization,
+            DebugLayer::Denoise
         ],
         "«All Layers» включает и слой, которого владелец не выбирал"
     );
 }
 
 #[test]
-fn grid_side_outside_one_to_sixteen_is_refused_in_the_file_too() {
+fn grid_side_outside_one_to_thirty_two_is_refused_in_the_file_too() {
     assert!(SummaryGridSetting::try_from(0).is_err());
-    assert!(SummaryGridSetting::try_from(17).is_err());
+    assert!(SummaryGridSetting::try_from(33).is_err());
+    assert_eq!(SummaryGridSetting::try_from(32).expect("32 допустимо").side(), 32);
     assert_eq!(SummaryGridSetting::try_from(16).expect("16 допустимо").side(), 16);
+    let accepted: AppSettings =
+        serde_json::from_str(r#"{ "debug": { "summary_grid": 32 } }"#).expect("сетка 32 читается из файла");
+    assert_eq!(accepted.debug.summary_grid.side(), 32);
     let refused = serde_json::from_str::<AppSettings>(r#"{ "debug": { "summary_grid": 99 } }"#);
     assert!(refused.is_err(), "файл с недопустимой сеткой не читается молча");
 }
@@ -274,10 +285,36 @@ fn the_stabilization_layer_is_stored_under_its_name_and_is_independent_of_its_ne
     assert!(!chosen.includes(DebugLayer::ProcessingZoom));
     assert!(!chosen.includes(DebugLayer::SpeedEncoder));
     assert_eq!(
-        DebugLayer::ALL.last(),
-        Some(&DebugLayer::Stabilization),
+        DebugLayer::ALL[2],
+        DebugLayer::Stabilization,
         "строка слоя идёт после «Speed & Encoder»"
     );
+}
+
+#[test]
+fn the_denoise_layer_is_stored_under_its_name_comes_last_and_is_independent_of_its_neighbours() {
+    let chosen = DebugLayerSelection::default().with_layer(DebugLayer::Denoise, LayerSwitch::On);
+    assert_eq!(
+        serde_json::to_value(chosen).unwrap(),
+        serde_json::json!({ "all_layers": "off", "chosen": ["denoise"] }),
+        "имя в файле — `denoise`"
+    );
+    assert!(chosen.includes(DebugLayer::Denoise));
+    for neighbour in [
+        DebugLayer::ProcessingZoom,
+        DebugLayer::SpeedEncoder,
+        DebugLayer::Stabilization,
+    ] {
+        assert!(!chosen.includes(neighbour), "{neighbour:?} не включился сам");
+    }
+    assert_eq!(
+        DebugLayer::ALL.last(),
+        Some(&DebugLayer::Denoise),
+        "строка слоя идёт после «Stabilization & Gyro»"
+    );
+    // Файл, записанный до сессии 04, читается без слоя.
+    let old: DebugLayerSet = serde_json::from_str(r#"["processing_zoom","stabilization"]"#).unwrap();
+    assert!(!old.contains(DebugLayer::Denoise));
 }
 
 #[test]

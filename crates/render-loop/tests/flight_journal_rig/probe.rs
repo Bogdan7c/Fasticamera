@@ -172,7 +172,17 @@ impl JournalProbe {
 
     /// То же, что [`Self::finish`], плюс ТЕКСТ файла как есть (повтор на ПК и инструмент читают его, а не разобранные
     /// значения: числа обязаны вернуться теми же битами).
-    pub fn finish_with_text(self) -> (JournalFile, String) {
+    pub fn finish_with_text(mut self) -> (JournalFile, String) {
+        self.finish_current_file_with_text()
+    }
+
+    /// Заканчивает ТЕКУЩУЮ запись и читает её файл, оставляя службу живой: после этого можно начать следующую
+    /// ([`Self::begin_recording`]) — стенд нескольких файлов за один поток камеры.
+    pub fn finish_current_file(&mut self) -> JournalFile {
+        self.finish_current_file_with_text().0
+    }
+
+    fn finish_current_file_with_text(&mut self) -> (JournalFile, String) {
         let EndOutcome::Finished(summary) = self.service.end_recording(RecordingJournalEnd::now()) else {
             panic!("запись журнала не закрылась штатно");
         };

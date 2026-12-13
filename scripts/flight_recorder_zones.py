@@ -28,6 +28,7 @@ _COUNT_FIELD = re.compile(r"^.+_(px|cells)$")
 _Q_SUM_FIELD = re.compile(r"^.+_q(?P<scale>\d+)_sum$")
 _MIN_FIELD = re.compile(r"^.+_min$")
 _MAX_FIELD = re.compile(r"^.+_max$")
+_Q_EXTREME_FIELD = re.compile(r"^.+_q(?P<scale>\d+)_(min|max)$")  # крайнее значение с фиксированной запятой: ``chroma_change_q64_max``
 
 
 class FieldKind(StrEnum):
@@ -58,6 +59,12 @@ def classify_field(name: str) -> FieldMeaning:
     if _MAX_FIELD.match(name):
         return FieldMeaning(FieldKind.MAX)
     return FieldMeaning(FieldKind.RAW)
+
+
+def extreme_scale(name: str) -> int | None:
+    """N из ``<имя>_q<N>_min`` / ``_max`` (крайнее значение в фиксированной запятой 1/N); у других имён — ``None``."""
+    match = _Q_EXTREME_FIELD.match(name)
+    return int(match.group("scale")) if match is not None and int(match.group("scale")) > 0 else None
 
 
 def aggregate_over_zones(name: str, values: list[int]) -> int:
@@ -182,10 +189,16 @@ def field_totals(summary: ParsedSummary) -> dict[str, int]:
     return {name: aggregate_over_zones(name, values) for name, values in summary.fields.items()}
 
 
+# Суммы ``_q<N>_sum``, среднее которых считается НЕ на площадь выхода, а на число особых ячеек (средний d2 — на число принятых,
+# средний вес — на число оценённых): общее правило «сумма / (N × площадь)» для них вводило бы в заблуждение. Их средние —
+# производные поля шумодава (``flight_recorder_denoise_zones``); здесь они остаются просто суммами.
+MEAN_NOT_OVER_AREA = frozenset({"accepted_d2_q64_sum", "weight_q1023_sum"})
+
+
 def _normalized(name: str, total: int, units: int) -> tuple[FieldKind, float | None]:
     """Доля (для счётчиков) или среднее (для q-сумм) числа ``total`` на ``units`` единицах; ``None`` — не определено."""
     meaning = classify_field(name)
-    if meaning.kind in (FieldKind.RAW, FieldKind.MIN, FieldKind.MAX) or units <= 0:  # у min/max доли и среднего нет
+    if meaning.kind in (FieldKind.RAW, FieldKind.MIN, FieldKind.MAX) or units <= 0 or name in MEAN_NOT_OVER_AREA:  # у min/max доли и среднего нет
         return meaning.kind, None
     if meaning.kind is FieldKind.COUNT:
         return meaning.kind, total / units
@@ -204,7 +217,7 @@ def field_fractions(summary: ParsedSummary) -> dict[str, float]:
 
 
 def field_means(summary: ParsedSummary) -> dict[str, float]:
-    """Средние ``*_q<N>_sum`` по всему кадру: сумма / (N × единицы выхода)."""
+    """Средние ``*_q<N>_sum`` по всему кадру: сумма / (N × единицы выхода); у полей ``MEAN_NOT_OVER_AREA`` среднего нет (``_normalized``)."""
     totals = field_totals(summary)
     return {
         name: value
@@ -262,6 +275,13 @@ def digest(summary: ParsedSummary) -> dict:
         "group": list(summary.group),
         "totals": field_totals(summary),
         "aggregates": {name: classify_field(name).kind.value for name in summary.fields if classify_field(name).kind in (FieldKind.MIN, FieldKind.MAX)},
+        # Крайние значения в единицах поля (``chroma_change_q64_max`` = 126 — это 1,97 σ, а не 126 σ): целое число без масштаба читалось бы неверно.
+        # У стадии ``video_warp`` свои единицы (четверти пикселя) и своя строка ``warp`` в пикселях сенсора: её поля здесь не дублируются.
+        "extreme_values": {
+            name: aggregate_over_zones(name, values) / scale
+            for name, values in summary.fields.items()
+            if summary.stage != "video_warp" and (scale := extreme_scale(name)) is not None
+        },
         "warp": warp_digest(summary),
         "fractions": field_fractions(summary),
         "means": field_means(summary),

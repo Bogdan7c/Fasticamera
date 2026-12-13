@@ -4,7 +4,9 @@
 
 use serde::Serialize;
 
+use super::denoise::{DenoiseResetCause, DenoiseRestartReason};
 use super::label::StaticLabel;
+use super::processing::{ProcessingParamsEffect, ProcessingParamsFailure};
 
 /// Причина потери кадра (`frame_lost.reason`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -94,6 +96,33 @@ pub enum EventRecord {
         sensor_ns: Option<i64>,
         cause: StabilizationCause,
     },
+    /// Память шумодава начата заново (сессия 04, E36): пишется при отправке шага на каждый CPU-перезапуск памяти,
+    /// при любом наборе слоёв. `cause` — причина, известная владельцу кадра: запрос сброса или пересоздание
+    /// шумодава (`recreated_*` при `reason = first_frame`); нет — причины снаружи не было.
+    DenoiseReset {
+        seq: u64,
+        sensor_ns: i64,
+        reason: DenoiseRestartReason,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cause: Option<DenoiseResetCause>,
+    },
+    /// GPU не принял решение совмещения и потребовал сброс памяти (сессия 04, E36): пишется после забега шага.
+    /// Числа — то, на чём решал решатель.
+    DenoiseGpuReset {
+        seq: u64,
+        sensor_ns: i64,
+        usable_tiles: u32,
+        inlier_tiles: u32,
+        required_inliers: u32,
+    },
+    /// Параметры ISP кадра не посчитаны (сессия 04). `effect` отличает «взяты прежние, кадр обработан» от «параметров
+    /// нет, кадр не показан»: счётчики старой диагностики их различают, и журналу это различие нужно тоже.
+    ProcessingParamsFailed {
+        seq: u64,
+        sensor_ns: i64,
+        reason: ProcessingParamsFailure,
+        effect: ProcessingParamsEffect,
+    },
     StreamDegraded {
         #[serde(skip_serializing_if = "Option::is_none")]
         reason: Option<StaticLabel>,
@@ -142,6 +171,9 @@ impl EventRecord {
             Self::IspRecordFailed => "isp_record_failed",
             Self::ImportCacheReimport => "import_cache_reimport",
             Self::StabilizationDegradedAt { .. } => "stabilization_degraded",
+            Self::DenoiseReset { .. } => "denoise_reset",
+            Self::DenoiseGpuReset { .. } => "denoise_gpu_reset",
+            Self::ProcessingParamsFailed { .. } => "processing_params_failed",
             Self::StreamDegraded { .. } => "stream_degraded",
             Self::ArmFailed { .. } => "arm_failed",
             Self::AttachTimeout => "attach_timeout",
@@ -158,7 +190,7 @@ impl EventRecord {
 ///
 /// Основная полоса — прежний вид события без поля: старые журналы и инструмент на ПК не меняются.
 /// Потеря полосы сводок пишется тем же событием с `"lane":"summary"`, потеря широкой полосы слоя `stabilization` —
-/// с `"lane":"stabilization"` (расширения схемы 1 без смены версии).
+/// с `"lane":"stabilization"`, потеря полосы `processing` — с `"lane":"processing"` (расширения схемы 1 без смены версии).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LossLane {
@@ -168,6 +200,8 @@ pub enum LossLane {
     Summary,
     /// Широкая полоса слоя `stabilization`.
     Stabilization,
+    /// Полоса `processing` слоёв `denoise` и `processing_zoom`.
+    Processing,
 }
 
 impl LossLane {

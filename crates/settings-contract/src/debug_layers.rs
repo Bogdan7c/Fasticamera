@@ -22,11 +22,18 @@ pub enum DebugLayer {
     /// «Stabilization & Gyro»: вход стабилизатора, решение по кадру, сырые отсчёты гироскопа, управление
     /// (сессия 03, FR29).
     Stabilization,
+    /// «Denoise & Motion»: решения шумодава по кадру и результат совмещения плиток на видеокарте (сессия 04, FR32).
+    Denoise,
 }
 
 impl DebugLayer {
     /// Все слои в порядке показа на странице. Порядок строк страницы и порядок в файле берутся отсюда.
-    pub const ALL: [Self; 3] = [Self::ProcessingZoom, Self::SpeedEncoder, Self::Stabilization];
+    pub const ALL: [Self; 4] = [
+        Self::ProcessingZoom,
+        Self::SpeedEncoder,
+        Self::Stabilization,
+        Self::Denoise,
+    ];
 
     /// Слой по имени из файла настроек (то же имя, что пишет `Serialize`); `None` — этой сборке слой неизвестен.
     /// Имена берутся у самого `Deserialize` перечисления, а не из второй таблицы: новый слой не потеряется.
@@ -41,6 +48,7 @@ impl DebugLayer {
             Self::ProcessingZoom => 1 << 0,
             Self::SpeedEncoder => 1 << 1,
             Self::Stabilization => 1 << 2,
+            Self::Denoise => 1 << 3,
         }
     }
 }

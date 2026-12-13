@@ -1,8 +1,8 @@
 //! [`ShaderSummaryBuffers`] — буферы сводки по слотам кадров: запись заголовка и обнуление, барьеры, привязка, чтение.
 //!
 //! По образцу `AwbTileBuffers` (`isp-vulkan`): один `HostBuffer` (host-visible coherent, `ReadWriteStorage`) на слот
-//! кадра, чтобы не затереть то, что GPU ещё читает. Буфер выделяется под предел сетки `16×16` × `12` полей ОДИН раз
-//! (около 12 КБ на слот) — смена размера сетки не перевыделяет память и не добавляет пайплайнов.
+//! кадра, чтобы не затереть то, что GPU ещё читает. Буфер выделяется под предел сетки `32×32` × `12` полей ОДИН раз
+//! (около 48 КБ на слот) — смена размера сетки не перевыделяет память и не добавляет пайплайнов.
 //!
 //! # Жизнь слота за кадр
 //! 1. [`ShaderSummaryBuffers::record_begin`] — в командный буфер: заголовок (`vkCmdUpdateBuffer`), обнуление накопителей
@@ -146,7 +146,8 @@ impl ShaderSummaryBuffers {
         self.buffers.len()
     }
 
-    /// Сколько раз новая запись нашла в слоте несобранную сводку и отбросила её.
+    /// Сколько раз новая запись нашла в слоте записанную, но несобранную сводку и отбросила её (через
+    /// [`Self::record_begin`] или [`Self::discard_uncollected`]); откаты [`Self::note_not_submitted`] не считаются.
     pub fn uncollected_discarded(&self) -> u64 {
         self.uncollected_discarded
     }
@@ -274,6 +275,18 @@ impl ShaderSummaryBuffers {
         } else {
             SummaryDiscard::NothingPending
         })
+    }
+
+    /// Слот хотят переписать, а в нём осталась сводка, которую записали и отправили, но так и не собрали: она
+    /// отбрасывается и ЗАСЧИТЫВАЕТСЯ в [`Self::uncollected_discarded`] (число потерянных сводок), в отличие от
+    /// [`Self::note_not_submitted`] (откат: сводка не была ни записана GPU, ни потеряна). Без счёта потерянная сводка
+    /// неотличима от «стадия не запускалась».
+    pub fn discard_uncollected(&mut self, slot: usize) -> Result<SummaryDiscard, SummaryError> {
+        let discard = self.note_not_submitted(slot)?;
+        if discard == SummaryDiscard::DiscardedPending {
+            self.uncollected_discarded += 1;
+        }
+        Ok(discard)
     }
 
     /// Сырые слова накопителей слота (без учёта ожидания) — для тестов, которым надо увидеть, что шейдер оставил в

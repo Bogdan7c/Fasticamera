@@ -14,7 +14,7 @@ use camera_contract::viewfinder_crop::{ViewfinderCrop, ZoomFactor};
 use isp_vulkan::viewfinder::ViewfinderError;
 
 use super::super::pipelines::video_chain::VideoChainSpec;
-use crate::video_zoom_plan::{SelectedPlan, ZoomPlanConfig, ZoomPlanSelector, ZoomPlanning, ZoomView};
+use crate::video_zoom_plan::{PlanKind, SelectedPlan, ZoomPlanConfig, ZoomPlanSelector, ZoomPlanning, ZoomView};
 
 /// Сколько планов держит книга: глубина `look-ahead` не превышает 12 кадров, шагов в полёте — 3; с запасом.
 const MAX_PENDING_PLANS: usize = 48;
@@ -29,6 +29,9 @@ pub(super) struct FramePlanBook {
     /// План последнего выданного кадра: его берут кадры «вне книги» (заполнитель, повтор кадра), чтобы лечь в ту же
     /// сетку, что и соседи по потоку, а не прыгнуть на широкий план посреди чёткого.
     last_emitted: Option<SelectedPlan>,
+    /// Вид плана, последний раз названный журналу (любой источник плана, не только книга). Чистый факт наблюдения
+    /// (E10): на выбор планов не влияет; сбрасывается вместе с автоматом, как и счётчик его смен.
+    last_reported_kind: Option<PlanKind>,
     /// Тестовый шов: следующий принятый кадр в книгу не записывается (как кадр, не проходивший приём).
     #[cfg(feature = "test-support")]
     next_frame_left_out: bool,
@@ -52,6 +55,7 @@ impl FramePlanBook {
             self.selector = Some(ZoomPlanSelector::new(area, ZoomPlanConfig::PRODUCT));
             self.pending.clear();
             self.last_emitted = None;
+            self.last_reported_kind = None;
         }
         let selector = self.selector.as_mut().ok_or_else(|| ViewfinderError::InvalidGeometry {
             what: "автомат планов зума не создан".to_owned(),
@@ -108,6 +112,13 @@ impl FramePlanBook {
         .then_some(neighbour)
     }
 
+    /// Запоминает вид плана, с которым собран очередной шаг, и отдаёт вид ПРЕДЫДУЩЕГО шага (`None` — шаг первый после
+    /// создания автомата). Для записи `zoom_plan_changed`: вид сравнивается по всем источникам плана (книга, сосед,
+    /// умолчание цепочки), потому что смена видоискателя на экране идёт по тому плану, что реально использован.
+    pub(super) fn note_reported_kind(&mut self, kind: PlanKind) -> Option<PlanKind> {
+        self.last_reported_kind.replace(kind)
+    }
+
     /// Сколько раз план менялся (широкий ↔ чёткий) с создания автомата.
     pub(super) fn switches(&self) -> u64 {
         self.selector.as_ref().map_or(0, ZoomPlanSelector::switches)
@@ -118,6 +129,7 @@ impl FramePlanBook {
         self.selector = None;
         self.pending.clear();
         self.last_emitted = None;
+        self.last_reported_kind = None;
     }
 }
 

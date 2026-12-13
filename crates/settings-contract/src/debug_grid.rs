@@ -1,4 +1,4 @@
-//! Сетка зон сводки шейдера в настройках (план `flight-recorder`, решение FR21).
+//! Сетка зон сводки шейдера в настройках (план `flight-recorder`, решения FR21 и FR34).
 
 use serde::{Deserialize, Serialize};
 
@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 pub const MIN_SUMMARY_GRID_SIDE: u8 = 1;
 /// Наибольшая сторона сетки словаря настроек. Рабочий предел задаёт конфиг журнала
 /// (`JournalConfig::summary_grid_max_side`); при сборке приложения конфиг проверяет, что выбор страницы в него влезает.
-pub const MAX_SUMMARY_GRID_SIDE: u8 = 16;
-/// Умолчание: сетка 4×4 (FR21 — самая лёгкая из трёх).
+pub const MAX_SUMMARY_GRID_SIDE: u8 = 32;
+/// Умолчание: сетка 4×4 (FR21, FR34 — самая лёгкая из четырёх: 4, 8, 16, 32).
 pub const DEFAULT_SUMMARY_GRID_SIDE: u8 = 4;
 
 /// Сторона квадратной сетки зон сводки: значение `n` значит сетку n×n. Одна сетка на все слои.

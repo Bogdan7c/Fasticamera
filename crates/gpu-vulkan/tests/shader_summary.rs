@@ -237,6 +237,33 @@ fn full_sixteen_by_sixteen_grid_is_exact() {
 }
 
 #[test]
+fn full_thirty_two_by_thirty_two_grid_is_exact() {
+    let Some(context) = gpu_context_or_skip() else { return };
+    let mut rig = SummaryRig::new(&context);
+    // 640×512: 80×128 групп, сетка 32×32 (предел FR34) — все 1024 зоны, каждая с непустым прямоугольником.
+    let output = (640, 512);
+    rig.run(
+        0,
+        SummaryActivation::Collect {
+            grid: SummaryGrid::square(32).unwrap(),
+            shape: shape_for(output),
+        },
+        output,
+    );
+    let SummaryCollect::Ready(map) = rig.collect(0) else {
+        panic!("сводка обязана быть готова");
+    };
+    assert_eq!(map.zone_count(), 1024);
+    assert_eq!(rig.readout_sums(), reference_sums(&map));
+    assert_eq!(
+        rig.readout.field_total(0),
+        Some(640 * 512),
+        "зоны покрывают выход ровно один раз"
+    );
+    assert_no_validation_errors(&context);
+}
+
+#[test]
 fn header_with_zero_columns_makes_the_shader_do_nothing_and_leaves_cleared_accumulators() {
     let Some(context) = gpu_context_or_skip() else { return };
     let mut rig = SummaryRig::new(&context);
@@ -379,6 +406,45 @@ fn not_submitted_slot_has_nothing_pending_and_the_next_frame_starts_clean() {
         panic!("кадр после снятого ожидания обязан собраться");
     };
     assert_eq!(rig.readout_sums(), reference_sums(&map));
+    assert_no_validation_errors(&context);
+}
+
+#[test]
+fn discarding_an_uncollected_summary_counts_a_loss_while_a_rollback_does_not() {
+    let Some(context) = gpu_context_or_skip() else { return };
+    let mut rig = SummaryRig::new(&context);
+    let output = (64, 32);
+    let activation = SummaryActivation::Collect {
+        grid: SummaryGrid::square(2).unwrap(),
+        shape: shape_for(output),
+    };
+    // Пустой слот: нечего отбрасывать, счёт не растёт.
+    assert_eq!(
+        rig.buffers.discard_uncollected(0).unwrap(),
+        SummaryDiscard::NothingPending
+    );
+    assert_eq!(rig.buffers.uncollected_discarded(), 0);
+    // Записана и отправлена, но не собрана: потеря.
+    rig.run(0, activation, output);
+    assert_eq!(
+        rig.buffers.discard_uncollected(0).unwrap(),
+        SummaryDiscard::DiscardedPending
+    );
+    assert_eq!(rig.buffers.uncollected_discarded(), 1);
+    assert_eq!(rig.collect(0), SummaryCollect::NothingPending);
+    // Откат отправки потерей не считается.
+    rig.run(0, activation, output);
+    assert_eq!(
+        rig.buffers.note_not_submitted(0).unwrap(),
+        SummaryDiscard::DiscardedPending
+    );
+    assert_eq!(rig.buffers.uncollected_discarded(), 1);
+    // Слот вне кольца — отдельная ошибка, счёт не меняется.
+    assert!(matches!(
+        rig.buffers.discard_uncollected(2),
+        Err(SummaryError::SlotOutOfRange { slot: 2, slots: 2 })
+    ));
+    assert_eq!(rig.buffers.uncollected_discarded(), 1);
     assert_no_validation_errors(&context);
 }
 

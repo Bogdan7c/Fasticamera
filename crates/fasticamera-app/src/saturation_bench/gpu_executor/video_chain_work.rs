@@ -2,6 +2,7 @@
 //! единый видео-конвейер `PreviewResolutionPolicy::VideoCrop → FrontPass/FusedDenoiser → VideoFastIsp`
 //! без второго прохода на GPU.
 
+mod denoise_summaries;
 mod front;
 #[cfg(test)]
 mod product_tests;
@@ -268,8 +269,8 @@ impl VideoChainWork {
         )
         .map_err(|e| e.to_string())?;
         // Двойники со сводкой строятся ДО прогрева: в измеряемых кадрах пайплайнов не создаётся.
-        let summary = SummaryRun::new(summary)?;
-        summary.prepare(&mut video_isp, &mut built.front)?;
+        let summary = SummaryRun::new(summary, denoise)?;
+        summary.prepare(&mut video_isp, &mut built.front, &plan)?;
 
         let sources = built.holders.iter().map(|h| h.source()).collect();
         let mut work = Self {
@@ -307,7 +308,7 @@ impl VideoChainWork {
         let front = &mut self.front;
         let video_isp = &mut self.video_isp;
         let summary_request = self.summary.request();
-        let front_summary_request = self.summary.front_request();
+        let frame_summaries = self.summary.frame_summaries();
         let warp_grid = &self.warp_grid;
         let params = &self.params;
         let full_geometry = self.full_geometry;
@@ -327,7 +328,7 @@ impl VideoChainWork {
                     stream,
                     frame_index,
                     cur_shift,
-                    front_summary_request,
+                    frame_summaries,
                 )
                 .and_then(|cleaned| {
                     let target_extent = video_isp.target_extent();
@@ -360,6 +361,9 @@ impl VideoChainWork {
         self.video_isp.collect_slot(WARMUP_SLOT).map_err(|e| e.to_string())?;
         self.summary
             .collect_after_fence(&mut self.video_isp, &mut self.front, WARMUP_SLOT)?;
+        // Сводки стадий шумодава — строго после `collect_raw_slot` (выше, в `collect_blocking`).
+        self.summary
+            .collect_denoise_after_raw_slot(&mut self.front, WARMUP_SLOT)?;
         Ok(())
     }
 
@@ -412,7 +416,7 @@ impl SaturationWorkload for VideoChainWork {
                 WINDOW_STREAM,
                 frame_index,
                 cur_shift,
-                self.summary.front_request(),
+                self.summary.frame_summaries(),
             )
             .and_then(|cleaned| {
                 let (cell_img, window) =
@@ -466,6 +470,10 @@ impl SaturationWorkload for VideoChainWork {
                     &mut self.times,
                     &mut self.failure,
                 );
+                // Сводки стадий шумодава — строго ПОСЛЕ `collect_raw_slot` (его делает `collect_measured`).
+                if let Err(error) = self.summary.collect_denoise_after_raw_slot(&mut self.front, idx) {
+                    self.failure.note(error);
+                }
             }
             Err(e) => {
                 self.failure.note(e.to_string());
@@ -508,6 +516,10 @@ impl BenchWork for VideoChainWork {
                 FrontPassAwbMode::Skip
             };
             self.run_blocking_frame(frame_index, DIGEST_STREAM, awb_mode)?;
+        }
+        // Итог прогона по сводкам стадий шумодава: близнецы обязательных стадий действительно работали.
+        if let Err(error) = self.summary.verify_denoise_after_run() {
+            self.failure.note(error);
         }
         Ok(())
     }

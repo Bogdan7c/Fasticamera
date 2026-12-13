@@ -7,12 +7,15 @@ use ash::vk;
 use denoise_model::hot_pixels::HotPixelParams;
 use denoise_model::spatial::SpatialParams;
 use denoise_model::{HistorySampler, MemoryResetCause, NoiseCheckParams};
-use denoise_vulkan::{FusedDenoiser, FusedDenoiserConfig, FusedPipelineProfile, FusedRawConfig, FusedRawFrame};
+use denoise_vulkan::{
+    DenoiseSummaryCollect, DenoiseSummaryReadouts, DenoiseSummaryRequest, FusedDenoiser, FusedDenoiserConfig,
+    FusedPipelineProfile, FusedRawConfig, FusedRawFrame, RawFrameSummaries,
+};
 use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::kit_test_support::read_storage_image_bytes;
 use gpu_vulkan::raw_mosaic_preview::MosaicSource;
 use gpu_vulkan::saturation::{DigestPart, Fnv1a64, PassTimeLog};
-use gpu_vulkan::shader_summary::SummaryReadout;
+use gpu_vulkan::shader_summary::{SummaryGrid, SummaryReadout};
 use isp_model::params::IspParams;
 use isp_model::statistics::AwbStatistics;
 use isp_vulkan::normalized_plane::CleanedMosaic;
@@ -22,7 +25,7 @@ use isp_vulkan::saturation::{
     synthesize_raw10, synthesize_sequence, synthetic_raw10_holder,
 };
 use isp_vulkan::video::{VideoPassTimes, VideoTimingCollect};
-use isp_vulkan::viewfinder::front_pass::summary::{FrontLevelsCollect, FrontSummary};
+use isp_vulkan::viewfinder::front_pass::summary::FrontLevelsCollect;
 use isp_vulkan::viewfinder::{
     FrontPassAwbMode, FrontPassOutputStorage, PreviewGridPlan, ViewfinderFrontFrame, ViewfinderFrontPass,
     ViewfinderFrontPassConfig, ViewfinderGeometry,
@@ -214,25 +217,31 @@ impl VideoChainFront {
         stream: StreamGeneration,
         frame_index: u64,
         cur_shift_preview: PlaneShift,
-        summary: FrontSummary,
+        summaries: RawFrameSummaries,
     ) -> Result<CleanedMosaic<'a>, String> {
         match self {
-            Self::FrontPass { front } => front
-                .record_preview_grid_with_summary(
-                    cmd,
-                    &ViewfinderFrontFrame {
-                        source,
-                        params,
-                        geometry: full_geometry,
-                        awb_mode,
-                        frame_slot: slot,
-                        stream,
-                        sequence: frame_index,
-                    },
-                    plan,
-                    summary,
-                )
-                .map_err(|e| e.to_string()),
+            Self::FrontPass { front } => {
+                // Передний проход без шумодава стадий шумодава не имеет: такой запрос — ошибка строки, а не `Off`.
+                if summaries.denoise != DenoiseSummaryRequest::Off {
+                    return Err("сводки стадий шумодава запрошены у видеоцепочки без шумодава".to_owned());
+                }
+                front
+                    .record_preview_grid_with_summary(
+                        cmd,
+                        &ViewfinderFrontFrame {
+                            source,
+                            params,
+                            geometry: full_geometry,
+                            awb_mode,
+                            frame_slot: slot,
+                            stream,
+                            sequence: frame_index,
+                        },
+                        plan,
+                        summaries.levels,
+                    )
+                    .map_err(|e| e.to_string())
+            }
             Self::Fused {
                 profile_grid,
                 denoiser,
@@ -260,7 +269,7 @@ impl VideoChainFront {
                 },
                 plan,
                 cur_shift_preview,
-                summary,
+                summaries,
             ),
         }
     }
@@ -283,6 +292,43 @@ impl VideoChainFront {
             Self::FrontPass { front } => front.collect_levels_summary(slot, readout).map_err(|e| e.to_string()),
             Self::Fused { denoiser, .. } => denoiser
                 .collect_raw_levels_summary(slot, readout)
+                .map_err(|e| e.to_string()),
+        }
+    }
+
+    /// Проверяет сетку зон `grid` для кадра сетки превью `plan` (той же функцией, что и запись кадра) и строит близнецы
+    /// стадий шумодава. Без шумодава (передний проход) — ошибка: сводок стадий там нет.
+    pub(super) fn prepare_denoise_summaries(
+        &mut self,
+        grid: SummaryGrid,
+        plan: &PreviewGridPlan,
+    ) -> Result<(), String> {
+        match self {
+            Self::FrontPass { .. } => Err("сводки стадий шумодава невозможны у видеоцепочки без шумодава".to_owned()),
+            Self::Fused { denoiser, .. } => {
+                FusedDenoiser::check_denoise_summary_grid(grid, (plan.output_cells.width, plan.output_cells.height))
+                    .map_err(|e| e.to_string())?;
+                denoiser.ensure_denoise_summaries().map_err(|e| e.to_string())?;
+                // Владелец, который «построил» и всё равно не показывает близнецов, — отказ сборки, а не успех.
+                if denoiser.has_denoise_summaries() {
+                    Ok(())
+                } else {
+                    Err("близнецы сводок шумодава не построены".to_owned())
+                }
+            }
+        }
+    }
+
+    /// Собирает сводки стадий шумодава слота после fence И после `collect_raw_slot` в приёмники `readouts`.
+    pub(super) fn collect_denoise_summaries(
+        &mut self,
+        slot: usize,
+        readouts: &mut DenoiseSummaryReadouts,
+    ) -> Result<DenoiseSummaryCollect, String> {
+        match self {
+            Self::FrontPass { .. } => Err("сводок стадий шумодава нет у видеоцепочки без шумодава".to_owned()),
+            Self::Fused { denoiser, .. } => denoiser
+                .collect_denoise_summaries(slot, readouts)
                 .map_err(|e| e.to_string()),
         }
     }

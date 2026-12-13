@@ -80,7 +80,7 @@ fn the_launch_extras_for_layers_and_grid_reach_the_launch_state() {
 
 #[test]
 fn a_page_grid_choice_above_the_journal_limit_rejects_the_whole_config() {
-    // Страница предлагает 16×16 (умолчание), а предел журнала урезан до 8: владелец выбрал бы то, чего не будет.
+    // Страница предлагает 16×16 и 32×32 (умолчание), а предел журнала урезан до 8: владелец выбрал бы то, чего не будет.
     let error = RuntimeConfig::from_json(&with_section(r#"{"directory":"/d","summary_grid_max_side":8}"#))
         .expect_err("выбор страницы шире предела журнала");
     assert!(matches!(error, ConfigError::FlightRecorder(_)), "{error}");
@@ -88,12 +88,29 @@ fn a_page_grid_choice_above_the_journal_limit_rejects_the_whole_config() {
     assert!(message.contains("summary_grid_choices"), "{message}");
     assert!(message.contains("summary_grid_max_side"), "{message}");
 
-    // Страница без 16×16 с тем же пределом журнала — конфиг принят.
+    // Страница без 16×16 и 32×32 с тем же пределом журнала — конфиг принят.
     let json = format!(
         r#"{{"build_type":"release","log_filter":"info","camera_screen":{{"screen":{{"settings_page":{{"summary_grid_choices":[4,8]}}}}}},"flight_recorder":{}}}"#,
         r#"{"directory":"/d","summary_grid_max_side":8}"#
     );
     RuntimeConfig::from_json(&json).expect("выбор 4 и 8 влезает в предел 8");
+}
+
+#[test]
+fn the_default_page_offers_32_and_the_default_journal_limit_accepts_it_but_a_limit_of_16_does_not() {
+    let config = RuntimeConfig::from_json(&with_section(r#"{"directory":"/d"}"#)).expect("умолчания согласованы");
+    assert_eq!(
+        config.camera_screen().screen.settings_page.summary_grid_choices,
+        [4, 8, 16, 32],
+        "страница предлагает четыре сетки"
+    );
+    assert_eq!(config.flight_recorder().journal_config().summary_grid_max_side, 32);
+
+    let error = RuntimeConfig::from_json(&with_section(r#"{"directory":"/d","summary_grid_max_side":16}"#))
+        .expect_err("страница предлагает 32, а журнал урезан до 16");
+    let message = error.to_string();
+    assert!(message.contains("32"), "ошибка называет лишнюю сторону: {message}");
+    assert!(message.contains("summary_grid_max_side = 16"), "{message}");
 }
 
 #[test]

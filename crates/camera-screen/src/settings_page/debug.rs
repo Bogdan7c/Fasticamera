@@ -107,6 +107,7 @@ fn layer_name(text: &DebugSettingsText, layer: DebugLayer) -> &str {
         DebugLayer::ProcessingZoom => &text.layer_processing_zoom,
         DebugLayer::SpeedEncoder => &text.layer_speed_encoder,
         DebugLayer::Stabilization => &text.layer_stabilization,
+        DebugLayer::Denoise => &text.layer_denoise,
     }
 }
 

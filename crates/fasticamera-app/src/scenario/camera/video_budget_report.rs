@@ -20,6 +20,7 @@ use render_loop::config::LateLatchMode;
 use render_loop::viewfinder::SuppressibleGpuWork;
 use serde::Serialize;
 
+use super::video_budget_denoiser::DenoiserReport;
 use super::video_budget_measurement::{ActionRecord, RecordingLosses, RecordingMeasurement, RepeatedFrames};
 use super::video_budget_sensor_rate::recording_sensor_fps;
 use super::video_budget_stabilizer::StabilizerReport;
@@ -177,6 +178,10 @@ pub struct VideoBudgetReport {
     /// разности): по ним ПК-скрипт сверяет журнал слоя `stabilization` с прежней диагностикой.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stabilizer: Option<StabilizerReport>,
+    /// Счётчики шумодава, плана зума и параметров кадра за окно записи (тот же вид, что у `stabilizer`): по ним
+    /// ПК-скрипт сверяет журнал слоя шумодава и записи `zoom_plan_changed`/`processing_params` с прежней диагностикой.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub denoiser: Option<DenoiserReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timing: Option<TimingReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -330,6 +335,7 @@ pub fn build_report(input: ReportInput) -> VideoBudgetReport {
         }
     });
     let stabilizer = measurement.as_ref().map(|m| StabilizerReport::of(&m.stabilizer));
+    let denoiser = measurement.as_ref().map(|m| DenoiserReport::of(&m.denoiser));
     let derived = measurement.as_ref().map(|m| DerivedReport {
         recorded_s: round2(m.recorded_ms as f64 / 1_000.0),
         loops_per_s: per_second(m.timing_at_stop.window.iterations, m.window_ms),
@@ -348,6 +354,7 @@ pub fn build_report(input: ReportInput) -> VideoBudgetReport {
         recording,
         losses,
         stabilizer,
+        denoiser,
         timing,
         derived,
         budget,

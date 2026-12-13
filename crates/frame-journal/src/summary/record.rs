@@ -2,7 +2,7 @@
 //!
 //! Запись — `Copy` без `String`/`Vec`: она едет по отдельной ограниченной полосе (`sync_channel` с заранее
 //! выделенными местами), поэтому отдача на горячем пути — это копирование памяти, без аллокации и замка.
-//! Запись целиком около 12 КБ (числа под сетку 16×16 и 12 полей), поэтому её нельзя класть в основную
+//! Запись целиком около 48 КБ (числа под сетку 32×32 и 12 полей; до сессии 04 было 12 КБ под 16×16), поэтому её нельзя класть в основную
 //! очередь: та выросла бы в десятки раз.
 
 use serde::Serialize;
@@ -14,7 +14,7 @@ use crate::record::StaticLabel;
 
 /// Наибольшее число полей на зону. Больше — ошибка формы, а не молчаливая обрезка.
 pub const MAX_SUMMARY_FIELDS: usize = 12;
-/// Размер массива чисел записи: все зоны сетки 16×16 по 12 полей.
+/// Размер массива чисел записи: все зоны сетки 32×32 по 12 полей (12 288 слов ≈ 48 КБ).
 pub const MAX_SUMMARY_WORDS: usize = (MAX_SUMMARY_GRID_SIDE * MAX_SUMMARY_GRID_SIDE) as usize * MAX_SUMMARY_FIELDS;
 
 /// В чём стадия считает свои числа: единицы определяют, на что делить суммы (делит инструмент на ПК).
@@ -111,7 +111,7 @@ impl ShaderSummaryRecord {
     pub fn new(frame: SummaryFrameKey, shape: SummaryShape, zone_words: &[u32]) -> Result<Self, SummaryShapeError> {
         validate_shape(&shape)?;
         let expected = shape.grid.zone_count() * shape.field_names.len();
-        // Сетка не больше 16×16, полей не больше 12: `expected` не превышает `MAX_SUMMARY_WORDS`.
+        // Сетка не больше 32×32, полей не больше 12: `expected` не превышает `MAX_SUMMARY_WORDS`.
         if zone_words.len() != expected {
             return Err(SummaryShapeError::WordCountMismatch {
                 expected,
@@ -144,14 +144,14 @@ impl ShaderSummaryRecord {
     }
 
     /// Компактная форма для потока записи: хранит только занятые числа (запись очереди остаётся маленькой, а
-    /// предыстория не раздувается до 12 КБ на сводку). Вызывается на потоке записи, не на горячем пути.
+    /// предыстория не раздувается до 48 КБ на сводку). Вызывается на потоке записи, не на горячем пути.
     pub(crate) fn pack_for_writer(&self) -> ShaderSummaryLine {
         ShaderSummaryLine::from_record(self)
     }
 }
 
 impl std::fmt::Debug for ShaderSummaryRecord {
-    /// Без вывода 3072 чисел: форма и занятая часть.
+    /// Без вывода 12 288 чисел: форма и занятая часть.
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("ShaderSummaryRecord")

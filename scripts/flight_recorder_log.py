@@ -46,6 +46,14 @@ KNOWN_KINDS = frozenset(
         "gyro_samples",
         "stab_control",
         "stab_grid",
+        # Слои denoise («Denoise & Motion») и processing_zoom (сессия 04): кадр шумодава, вердикт совмещения на видеокарте,
+        # смена параметров обработки, план зума, смена плана и смена потока.
+        "denoise_frame",
+        "denoise_align",
+        "processing_params",
+        "zoom_plan",
+        "zoom_plan_changed",
+        "stream_change",
         "footer",
     }
 )

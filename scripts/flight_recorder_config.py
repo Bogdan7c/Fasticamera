@@ -81,6 +81,22 @@ class Thresholds:
     stab_export_warmup_s: float
     stab_export_margin_before_ms: float
     stab_export_margin_after_ms: float
+    denoise_reset_run_per_second: float
+    denoise_gpu_fallback_run_min_count: int
+    denoise_cluster_gap_frames: int
+    denoise_short_history_frames: int
+    denoise_short_history_run_min_frames: int
+    denoise_link_window_ms: float
+    denoise_join_max_delay_frames: int
+    denoise_reconcile_counters_max_age_ms: float
+    denoise_reconcile_ingest_lead_ms: float
+    denoise_report_row_limit: int
+    denoise_plastic_d2_ratio: float
+    denoise_plastic_rejected_share_max: float
+    denoise_plastic_y_cleaned_share_min: float
+    denoise_burst_rejected_share: float
+    denoise_burst_min_evaluated_share: float
+    denoise_burst_gap_frames: int
 
 
 def _read_toml(path: Path) -> dict:

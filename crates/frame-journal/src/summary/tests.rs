@@ -52,21 +52,21 @@ fn line_of(record: &ShaderSummaryRecord) -> String {
 #[test]
 fn grid_side_accepts_exactly_one_to_the_hard_cap() {
     assert_eq!(SummaryGridSide::new(0), Err(SummaryGridError { side: 0 }));
-    assert_eq!(SummaryGridSide::new(17), Err(SummaryGridError { side: 17 }));
+    assert_eq!(SummaryGridSide::new(33), Err(SummaryGridError { side: 33 }));
     assert_eq!(SummaryGridSide::new(1).unwrap().get(), 1);
-    assert_eq!(SummaryGridSide::new(16).unwrap(), SummaryGridSide::MAX);
+    assert_eq!(SummaryGridSide::new(32).unwrap(), SummaryGridSide::MAX);
     assert_eq!(SummaryGridSide::default().get(), 4);
-    assert!(SummaryGridError { side: 17 }.to_string().contains("17"));
+    assert!(SummaryGridError { side: 33 }.to_string().contains("33"));
 }
 
 #[test]
 fn grid_zone_count_limit_and_pack_round_trip() {
     let sixteen = JournalSummaryGrid::square(SummaryGridSide::MAX);
-    assert_eq!(sixteen.zone_count(), 256);
+    assert_eq!(sixteen.zone_count(), 1024);
     assert_eq!(JournalSummaryGrid::default().zone_count(), 16);
     assert_eq!(sixteen.limited_to(side(8)), JournalSummaryGrid::square(side(8)));
     assert_eq!(
-        grid(4, 16).limited_to(side(8)),
+        grid(4, 32).limited_to(side(8)),
         grid(4, 8),
         "каждая сторона урезается отдельно"
     );
@@ -75,7 +75,7 @@ fn grid_zone_count_limit_and_pack_round_trip() {
         grid(4, 4),
         "мельче предела — без изменений"
     );
-    for original in [grid(1, 1), grid(4, 4), grid(16, 3), grid(16, 16)] {
+    for original in [grid(1, 1), grid(4, 4), grid(16, 3), grid(32, 32)] {
         assert_eq!(JournalSummaryGrid::unpack(original.pack()), original);
     }
     assert_eq!(
@@ -166,7 +166,7 @@ fn malformed_shapes_are_rejected_with_a_reason() {
     );
 }
 
-/// Крайний случай: сетка 16×16 и 12 полей занимают весь массив записи.
+/// Крайний случай: сетка 32×32 и 12 полей занимают весь массив записи.
 #[test]
 fn the_largest_record_fills_the_whole_word_array() {
     let mut largest = shape(JournalSummaryGrid::square(SummaryGridSide::MAX));
@@ -174,7 +174,7 @@ fn the_largest_record_fills_the_whole_word_array() {
     let words = vec![7; MAX_SUMMARY_WORDS];
     let record = ShaderSummaryRecord::new(frame(), largest, &words).unwrap();
     assert_eq!(record.zone_words().len(), MAX_SUMMARY_WORDS);
-    assert_eq!(MAX_SUMMARY_WORDS, 16 * 16 * 12);
+    assert_eq!(MAX_SUMMARY_WORDS, 32 * 32 * 12);
 }
 
 /// Основная очередь не выросла от сводки: большие числа лежат в куче за `Box`, а не в записи очереди.
@@ -213,6 +213,48 @@ fn stabilization_lane_record_is_wide_and_the_base_queue_stays_small() {
         "строка слоя в очереди — тег и указатель"
     );
     assert_eq!(size_of::<QueuedRecord>(), BASE_QUEUED_RECORD_SIZE);
+}
+
+/// Полоса `processing` не растит основную очередь: в ней (и в предыстории) лежит только `Box` на тело записи, а место
+/// самой полосы — значение порядка килобайта (самая крупная запись — `denoise_align` с 24 плитками).
+#[test]
+fn processing_lane_record_is_kilobyte_sized_and_the_base_queue_stays_small() {
+    use std::mem::size_of;
+
+    use crate::record::{DENOISE_ALIGN_TILE_CAPACITY, DenoiseAlignTile, ProcessingLaneRecord, ProcessingLine};
+    assert!(
+        size_of::<ProcessingLaneRecord>() >= DENOISE_ALIGN_TILE_CAPACITY * size_of::<DenoiseAlignTile>(),
+        "место полосы вмещает все плитки"
+    );
+    assert!(
+        size_of::<ProcessingLaneRecord>() < 2048,
+        "место полосы `processing` разрослось: {} байт",
+        size_of::<ProcessingLaneRecord>()
+    );
+    assert!(
+        size_of::<ProcessingLine>() <= 16,
+        "строка полосы в очереди — тег и указатель"
+    );
+    assert_eq!(size_of::<QueuedRecord>(), BASE_QUEUED_RECORD_SIZE, "QueuedRecord вырос");
+}
+
+/// Размеры записи сводки на сетке 32×32: место полосы сводок (≈ 48 КБ) и то, что лежит в предыстории (только занятые
+/// числа, а не весь массив).
+#[test]
+fn summary_lane_record_is_about_48_kib_and_prehistory_keeps_only_the_used_words() {
+    use std::mem::size_of;
+    assert!(size_of::<ShaderSummaryRecord>() >= MAX_SUMMARY_WORDS * 4);
+    assert!(size_of::<ShaderSummaryRecord>() < MAX_SUMMARY_WORDS * 4 + 512);
+    assert_eq!(MAX_SUMMARY_WORDS * 4, 49_152, "48 КБ под 32×32 зоны × 12 полей");
+    // Сводка 4×4 × 2 поля: в строке потока записи лежат 32 слова, а не 12 288.
+    let record = ShaderSummaryRecord::new(frame(), shape(grid(4, 4)), &[1; 4 * 4 * 2]).unwrap();
+    let line = record.pack_for_writer();
+    assert!(
+        size_of_val(&line) < 512,
+        "строка сводки в очереди не несёт массив слов: {} байт",
+        size_of_val(&line)
+    );
+    assert_eq!(record.zone_words().len(), 32);
 }
 
 /// Приёмник-пустышка: сетка по умолчанию, сводка не собирается.

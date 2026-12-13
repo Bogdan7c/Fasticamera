@@ -259,8 +259,8 @@ fn all_layers_on_shows_the_all_row_and_every_layer_row_on_and_a_chosen_layer_alo
         let all_on_ys = yellow_switch_ys_px(&all_on);
         assert_eq!(
             all_on_ys.len(),
-            4,
-            "журнал выключен, но «All Layers» и все три слоя показаны включёнными: {all_on_ys:?}"
+            5,
+            "журнал выключен, но «All Layers» и все четыре слоя показаны включёнными: {all_on_ys:?}"
         );
 
         let chosen_only = debug_page_with(|settings| {
@@ -313,6 +313,24 @@ fn all_layers_on_shows_the_all_row_and_every_layer_row_on_and_a_chosen_layer_alo
             stabilization_ys[0] > speed_ys[0] + 20.0,
             "строка «Stabilization & Gyro» стоит ниже строки «Speed & Encoder»: {stabilization_ys:?} / {speed_ys:?}"
         );
+
+        let denoise_only = debug_page_with(|settings| {
+            settings.debug.layers = settings.debug.layers.with_layer(DebugLayer::Denoise, LayerSwitch::On);
+        });
+        let denoise_ys = yellow_switch_ys_px(&denoise_only);
+        assert_eq!(
+            denoise_ys.len(),
+            1,
+            "включён только слой «Denoise & Motion»: {denoise_ys:?}"
+        );
+        assert!(
+            (denoise_ys[0] - all_on_ys[4]).abs() < 2.0,
+            "единственный жёлтый переключатель — в строке слоя «Denoise & Motion» (пятая жёлтая при «All Layers»): {denoise_ys:?} / {all_on_ys:?}"
+        );
+        assert!(
+            denoise_ys[0] > stabilization_ys[0] + 20.0,
+            "строка «Denoise & Motion» стоит ниже строки «Stabilization & Gyro»: {denoise_ys:?} / {stabilization_ys:?}"
+        );
         assert!(margin_strip_is_black(&all_on_shot), "страница непрозрачна");
         check_golden("settings_debug_page_all_layers", &all_on_shot);
     });
@@ -338,7 +356,7 @@ fn the_full_warp_grid_switch_is_a_single_yellow_row_below_the_layer_rows_and_ind
         });
         let all_layers_ys = yellow_switch_ys_px(&all_layers);
         assert!(
-            full_ys[0] > all_layers_ys[3] + 20.0,
+            full_ys[0] > all_layers_ys[4] + 20.0,
             "тумблер сетки стоит ниже самой нижней строки слоёв: {full_ys:?} / {all_layers_ys:?}"
         );
 
@@ -349,8 +367,8 @@ fn the_full_warp_grid_switch_is_a_single_yellow_row_below_the_layer_rows_and_ind
         let both_ys = yellow_switch_ys_px(&both);
         assert_eq!(
             both_ys.len(),
-            5,
-            "«All Layers» с тремя слоями и тумблер сетки: пять жёлтых строк: {both_ys:?}"
+            6,
+            "«All Layers» с четырьмя слоями и тумблер сетки: шесть жёлтых строк: {both_ys:?}"
         );
         assert!(margin_strip_is_black(&full_shot), "страница непрозрачна");
         check_golden("settings_debug_page_full_warp_grid", &full_shot);
@@ -400,6 +418,19 @@ fn the_grid_page_marks_the_current_side_with_an_accent_checkmark_that_follows_th
             "у 4×4 галочки больше нет"
         );
         let _ = default_shot;
+        // FR34: четвёртая строка — «32×32»; галочка для неё стоит ещё ниже, а страница остаётся непрозрачной.
+        let thirty_two = open_grid(32);
+        let thirty_two_shot = render(rig, &thirty_two);
+        assert!(margin_strip_is_black(&thirty_two_shot), "подстраница непрозрачна");
+        let last_check = thirty_two.icon_center_px(IconId::Check).expect("галочка у 32×32");
+        assert!(
+            last_check.1 > second_check.1 + 20.0,
+            "галочка у 32×32 ниже, чем у 8×8: {second_check:?} → {last_check:?}"
+        );
+        assert!(
+            thirty_two_shot.count_in(window_of(last_check), focus_yellow) > 50,
+            "галочка у 32×32 жёлтая"
+        );
         check_golden("settings_debug_summary_grid_page", &eight_shot);
     });
 }

@@ -15,32 +15,30 @@ use std::time::Instant;
 
 use ash::vk;
 use camera_contract::{
-    frame_passport::{FrameCaptureMeta, FrameSequence, RawFramePassport},
+    frame_passport::{FrameSequence, RawFramePassport},
     geometry::PixelRect,
     ids::CameraId,
 };
 use camera_motion::{DeviceMotionProfile, NoMotionReason, StreamEpoch, StreamKey};
 use denoise_model::{
-    ActiveDenoiseLayers, AlignmentReference, DenoisePresetBank, DenoiseStrength, FrameAlignment, FrameExposure,
-    FusedSpatialMode, MemoryResetCause, NoiseThresholds, RestartReason, ViewfinderPolicyDecision,
-    ViewfinderPolicyState, VramRetention,
+    AlignmentReference, DenoisePresetBank, DenoiseStrength, FrameAlignment, FusedSpatialMode, MemoryResetCause,
+    NoiseThresholds, ViewfinderPolicyDecision, ViewfinderPolicyState, VramRetention,
 };
 use denoise_vulkan::{
-    FusedCreateError, FusedDenoiser, FusedDenoiserConfig, FusedOutcome, FusedPipelineProfile, FusedRawConfig,
-    FusedRawFrame, GridChangePolicy, TemporalFrameFacts,
+    FusedDenoiser, FusedDenoiserConfig, FusedPipelineProfile, FusedRawConfig, FusedRawFrame, GridChangePolicy,
+    RawFrameSummaries, TemporalFrameFacts,
 };
 use gpu_vulkan::context::GpuContext;
 use isp_model::{exposure::LuminanceWeights, statistics::AwbStatistics};
 use isp_vulkan::{
     normalized_plane::CleanedMosaic,
-    quality::{QualityError, StreamGeneration},
-    viewfinder::{
-        FrontPassAwbMode, FrontPassSlotReport, IspStage, PreviewGridPlan, ViewfinderError, ViewfinderFrontPassConfig,
-    },
+    quality::StreamGeneration,
+    viewfinder::{FrontPassAwbMode, IspStage, PreviewGridPlan, ViewfinderError, ViewfinderFrontPassConfig},
 };
-use noise_model::{DeviceNoiseTable, FrameNoiseFacts, NoModelReason, NoiseModelSource, ProfilePlausibility};
+use noise_model::DeviceNoiseTable;
 use shell_contract::motion::MotionSource;
 
+use super::denoise_summaries::DenoiseJournalHook;
 use super::front_levels::{FrontLevelsRoute, LevelsHook};
 use super::{
     NewIspFrame,
@@ -48,56 +46,28 @@ use super::{
     viewfinder_denoise_policy::ViewfinderDenoisePolicyController,
 };
 use crate::config::{ViewfinderDenoiseAlignment, ViewfinderDenoiseMode, ViewfinderDenoisePolicy};
-use crate::vulkan_backend::camera::{denoise_runtime::ViewfinderDenoiseRuntime, viewfinder_stats::DenoiseStats};
+use crate::vulkan_backend::camera::denoise_runtime::ViewfinderDenoiseRuntime;
 
+mod errors;
+mod journal_facts;
 mod levels;
+mod noise;
+mod slots;
+mod submit;
+mod summaries;
+
+use self::errors::{map_create_error, map_quality_error};
+use self::journal_facts::PassJournalFacts;
+pub(in crate::vulkan_backend::camera) use self::journal_facts::{
+    BypassedDenoiseFrame, DenoiseFactsWish, DenoiserRecreation, PreparedFrameFacts, RecordedFrameFacts,
+    SubmittedDenoise, SubmittedDenoiseFrame,
+};
+use self::noise::{provenance_of, resolve_noise_outcome_with_table};
+pub(in crate::vulkan_backend::camera) use self::noise::{resolve_frame_exposure, resolve_noise_thresholds_with_table};
+pub(super) use self::slots::PreparedDenoiseFrame;
+use self::slots::{DenoiserSet, InFlightRecord, PendingSlotCommit};
 
 const LOG_TARGET: &str = "fasticamera::render::denoise";
-
-/// Действующий набор `FusedDenoiser` со слотами кольца кадров, которые его ещё читают.
-struct DenoiserSet {
-    denoiser: FusedDenoiser,
-    extent: vk::Extent2D,
-    slots_in_use: Vec<bool>,
-}
-
-impl DenoiserSet {
-    fn is_in_flight(&self) -> bool {
-        self.slots_in_use.iter().any(|&used| used)
-    }
-
-    fn total_bytes(&self) -> u64 {
-        self.denoiser.memory_bytes().total()
-    }
-}
-
-/// Факты кадра, подготовленные ДО записи команд, для связи `prepare` → `record` → `submit`.
-pub(super) struct PreparedDenoiseFrame {
-    pub sequence: u64,
-    pub layers: ActiveDenoiseLayers,
-    pub needed_extent: vk::Extent2D,
-    pub noise: NoiseThresholds,
-    pub exposure: FrameExposure,
-    pub stream_key: StreamKey,
-    pub motion: PreparedMotion,
-    pub explicit_reset: Option<MemoryResetCause>,
-}
-
-#[derive(Clone)]
-struct InFlightRecord {
-    outcome: FusedOutcome,
-    explicit_reset: Option<MemoryResetCause>,
-}
-
-struct PendingSlotCommit {
-    in_flight: InFlightRecord,
-    target_stamp: Option<camera_motion::FrameStamp>,
-    sensor_to_anchor: Option<camera_motion::TargetToReference>,
-    recorded_anchor: bool,
-    promoted_keyframe: bool,
-    /// Память шумодава на этом кадре перенесена в новую сетку превью (смена плана зума), а не сброшена.
-    memory_carried_to_new_grid: bool,
-}
 
 /// Управляет жизненным циклом `FusedDenoiser`, `MotionBridge` и адаптивной политики внутри показа видоискателя.
 pub(super) struct ViewfinderDenoisePass {
@@ -120,6 +90,8 @@ pub(super) struct ViewfinderDenoisePass {
     prepared: Option<PreparedDenoiseFrame>,
     pending_slots: Vec<Option<PendingSlotCommit>>,
     pending_bypass_slots: Vec<Option<ViewfinderPolicyState>>,
+    /// Факты для журнала, живущие между кадрами (E10: решений не касаются).
+    journal: PassJournalFacts,
 }
 
 impl ViewfinderDenoisePass {
@@ -162,6 +134,7 @@ impl ViewfinderDenoisePass {
             prepared: None,
             pending_slots: (0..front_config.frame_slots).map(|_| None).collect(),
             pending_bypass_slots: vec![None; front_config.frame_slots],
+            journal: PassJournalFacts::default(),
         }
     }
 
@@ -284,6 +257,9 @@ impl ViewfinderDenoisePass {
         if !decision.layers.is_any_active() {
             self.prepared = None;
             if decision.vram == VramRetention::Release {
+                if self.live.is_some() {
+                    self.journal.note_vram_released();
+                }
                 self.retire_live();
                 self.motion_bridge
                     .sync_mode(ViewfinderDenoiseMode::Off, ViewfinderDenoiseAlignment::GyroOnly);
@@ -355,7 +331,8 @@ impl ViewfinderDenoisePass {
             self.motion_bridge.invalidate_anchor();
         }
 
-        let noise = self.resolve_noise_thresholds(passport);
+        let noise_outcome = resolve_noise_outcome_with_table(self.noise_table.as_ref(), passport);
+        let noise = NoiseThresholds::from_outcome(noise_outcome);
         let exposure = resolve_frame_exposure(passport);
         let stream_key = StreamKey {
             camera: passport.stream.camera.clone(),
@@ -374,11 +351,20 @@ impl ViewfinderDenoisePass {
         } else {
             ViewfinderDenoiseAlignment::GyroOnly
         };
-        let motion = if decision.layers.uses_temporal() && matches!(noise, NoiseThresholds::Ready(_)) {
+        let noise_ready = matches!(noise, NoiseThresholds::Ready(_));
+        let motion = if decision.layers.uses_temporal() && noise_ready {
             self.motion_bridge
                 .prepare_alignment(passport, stream_gen, preview_plan, eff_alignment, tolerance_px)
         } else {
-            self.motion_bridge.invalidate_anchor();
+            if decision.layers.uses_temporal() {
+                // Модель шума не готова. Журнал: опору не строили именно поэтому (причина липкая до новой опоры, и
+                // она же — причина отсутствия опоры у кадра, который готовится сейчас).
+                self.motion_bridge.invalidate_anchor();
+                self.motion_bridge.note_anchor_gap_noise_not_ready();
+            } else {
+                // Временной слой выключен: опоры нет по другой причине, прежняя журнальная причина её не объясняет.
+                self.motion_bridge.invalidate_anchor_for_bypass();
+            }
             PreparedMotion {
                 alignment: FrameAlignment::Unavailable(NoMotionReason::DifferentStream),
                 target_stamp: None,
@@ -397,6 +383,19 @@ impl ViewfinderDenoisePass {
             stream_key,
             motion,
             explicit_reset,
+            journal: PreparedFrameFacts {
+                noise_provenance: provenance_of(&noise_outcome),
+                iso: passport
+                    .capture
+                    .details()
+                    .and_then(|details| details.result.sensitivity_iso),
+                exposure_ns: passport
+                    .capture
+                    .details()
+                    .and_then(|details| details.result.exposure_time)
+                    .and_then(|exposure| i64::try_from(exposure.as_nanos()).ok()),
+                anchor_missing: self.motion_bridge.take_anchor_missing_fact(),
+            },
         });
     }
 
@@ -407,6 +406,7 @@ impl ViewfinderDenoisePass {
         slot: usize,
         input: &NewIspFrame<'_>,
         mut levels: LevelsHook<'_>,
+        mut journal_hook: DenoiseJournalHook<'_>,
     ) -> Result<CleanedMosaic<'_>, ViewfinderError> {
         let Some(prepared) = self.prepared.take() else {
             return Err(ViewfinderError::InvalidConfig {
@@ -423,6 +423,8 @@ impl ViewfinderDenoisePass {
         }
 
         self.ensure_live_for_extent(prepared.needed_extent, prepared.layers.spatial)?;
+        // Журнал: этот кадр рождает пересозданный шумодав (если так) — причина едет в заявку слота.
+        let recreation = self.journal.take_created();
         let Some(live) = self.live.as_mut() else {
             return Err(ViewfinderError::InvalidConfig {
                 what: "внутренняя ошибка: живой FusedDenoiser отсутствует".to_owned(),
@@ -433,6 +435,15 @@ impl ViewfinderDenoisePass {
         live.denoiser.set_grid_change_policy(self.grid_change_policy);
         live.denoiser.set_active_layers(prepared.layers);
         live.denoiser.apply_preset_params(self.presets.preset(self.strength));
+        // Сводки стадий решаются ПОСЛЕ слоёв и пресета кадра: от них зависит покрытие близнецов выборкой истории.
+        let denoise_summaries =
+            summaries::resolve_summaries(&mut journal_hook, &mut live.denoiser, input.preview_plan.as_ref());
+        let frame_summaries = RawFrameSummaries {
+            levels: levels_summary,
+            denoise: denoise_summaries,
+        };
+        // Копия плиток совмещения для журнала: просьба действует на запись совмещения этого кадра (E10: не решение).
+        self.motion_bridge.set_tile_copy_request(journal_hook.request.tiles);
 
         // Важно: `ModeChanged` при изменении сетки `preview_key` внутри `ScreenSize` `FusedDenoiser::record_raw_inner`
         // распознаёт сам по `last_preview_key`; явные же сбросы камеры/потока/возврата подаём явно ДО `prepare_frame`.
@@ -478,18 +489,18 @@ impl ViewfinderDenoisePass {
             Ok(patch)
         };
         let record_res = match &input.preview_plan {
-            Some(plan) => live.denoiser.record_preview_raw_with_alignment_and_summary(
+            Some(plan) => live.denoiser.record_preview_raw_with_summaries(
                 command_buffer,
                 &raw_frame,
                 plan,
                 Some(&mut inline_hook),
-                levels_summary,
+                frame_summaries,
             ),
-            None => live.denoiser.record_from_raw_with_alignment_and_summary(
+            None => live.denoiser.record_from_raw_with_summaries(
                 command_buffer,
                 &raw_frame,
                 Some(&mut inline_hook),
-                levels_summary,
+                frame_summaries,
             ),
         };
 
@@ -502,6 +513,21 @@ impl ViewfinderDenoisePass {
                     *in_use = true;
                 }
                 let outcome = live.denoiser.last_outcome().clone();
+                let journal = RecordedFrameFacts {
+                    prepared: prepared.journal,
+                    layers: prepared.layers,
+                    noise: prepared.noise,
+                    averaging_factor: input.preview_plan.as_ref().map(|plan| plan.noise_averaging_factor),
+                    policy_state: self.policy.last_decision().state,
+                    context: self.policy.context(),
+                    strength: self.strength,
+                    recreation,
+                    soft_rebase: live.denoiser.last_was_soft_rebase(),
+                    carried_frames: live
+                        .denoiser
+                        .last_grid_carry_frames()
+                        .map(denoise_vulkan::CarriedFrames::frames),
+                };
                 if let Some(slot_entry) = self.pending_slots.get_mut(slot) {
                     *slot_entry = Some(PendingSlotCommit {
                         in_flight: InFlightRecord {
@@ -513,130 +539,17 @@ impl ViewfinderDenoisePass {
                         recorded_anchor,
                         promoted_keyframe,
                         memory_carried_to_new_grid: live.denoiser.last_was_grid_carry(),
+                        journal,
                     });
                 }
                 Ok(live.denoiser.current_cleaned_mosaic())
             }
-            Err(error) => Err(map_quality_error(error)),
-        }
-    }
-
-    /// Фиксирует успешный сабмит кадра: обновляет статистику, политику и базу шагового совмещения.
-    pub(super) fn finish_submitted(&mut self, slot: usize, stats: &mut DenoiseStats) {
-        if let Some(bypass_state) = self.pending_bypass_slots.get_mut(slot).and_then(Option::take) {
-            match bypass_state {
-                ViewfinderPolicyState::DaylightBypass => stats.note_daylight_bypass_frame(),
-                ViewfinderPolicyState::BurstBypass => stats.note_burst_bypass_frame(),
-                ViewfinderPolicyState::Active | ViewfinderPolicyState::ManualOff => {}
+            Err(error) => {
+                // Кадр не записан: причина пересоздания достанется следующему.
+                self.journal.rearm_created(recreation);
+                Err(map_quality_error(error))
             }
         }
-        stats.note_policy_telemetry(self.policy.telemetry(self.live.is_some()));
-        let Some(commit) = self.pending_slots.get_mut(slot).and_then(Option::take) else {
-            stats.note_memory_bytes(self.denoise_memory_bytes(), self.alignment_memory_bytes());
-            return;
-        };
-        let restarted = matches!(commit.in_flight.outcome, FusedOutcome::Restarted { .. });
-        match &commit.in_flight.outcome {
-            FusedOutcome::Folded { .. } => stats.note_folded(),
-            FusedOutcome::Restarted { reason, .. } => {
-                stats.note_restarted(reason);
-                if let Some(explicit) = commit.in_flight.explicit_reset
-                    && matches!(reason, RestartReason::FirstFrame)
-                {
-                    // Если набор пересоздан (например после SurfaceLost/Off/Reenabled), сохраняем реальную причину в отчёте.
-                    stats.note_explicit_reset(explicit);
-                }
-            }
-            FusedOutcome::NoFrameYet | FusedOutcome::Refused(_) | FusedOutcome::Failed => {}
-        }
-        if commit.memory_carried_to_new_grid {
-            stats.note_grid_carried();
-        }
-        // Перенос памяти в новую сетку делает кадр смены новым якорем так же, как перезапуск: прежний якорь движения
-        // лежал в старой сетке.
-        let anchor_replaced = restarted || commit.memory_carried_to_new_grid;
-        self.motion_bridge.commit_after_submit(
-            anchor_replaced,
-            commit.recorded_anchor,
-            commit.promoted_keyframe,
-            commit.target_stamp,
-            commit.sensor_to_anchor,
-        );
-        stats.note_memory_bytes(self.denoise_memory_bytes(), self.alignment_memory_bytes());
-    }
-
-    /// Командный буфер не ушёл на GPU: откатывает учёт шумодава и встроенного GPU-совмещения.
-    pub(super) fn note_frame_not_submitted(&mut self, slot: usize) {
-        if let Some(entry) = self.pending_bypass_slots.get_mut(slot) {
-            *entry = None;
-        }
-        if let Some(prepared) = self.prepared.take()
-            && let Some(cause) = prepared.explicit_reset
-        {
-            self.pending_reset.get_or_insert(cause);
-        }
-        if let Some(entry) = self.pending_slots.get_mut(slot)
-            && let Some(commit) = entry.take()
-            && let Some(cause) = commit.in_flight.explicit_reset
-        {
-            self.pending_reset.get_or_insert(cause);
-        }
-        self.motion_bridge.note_frame_not_submitted(slot);
-        if let Some(live) = self.live.as_mut() {
-            live.denoiser.note_frame_not_submitted();
-            if let Some(in_use) = live.slots_in_use.get_mut(slot) {
-                *in_use = false;
-            }
-        }
-    }
-
-    /// Собирает статистику AWB и тайминги слота после fence, освобождая уходящие наборы.
-    pub(super) fn collect_slot(
-        &mut self,
-        slot: usize,
-        stats: &mut DenoiseStats,
-    ) -> Result<Option<FrontPassSlotReport>, ViewfinderError> {
-        let mut first_error: Option<ViewfinderError> = None;
-
-        for set in &mut self.retiring {
-            if set.slots_in_use.get(slot).copied().unwrap_or(false) {
-                set.slots_in_use[slot] = false;
-                if let Err(err) = set.denoiser.collect_raw_slot(slot)
-                    && first_error.is_none()
-                {
-                    first_error = Some(map_quality_error(err));
-                }
-            }
-        }
-        self.retiring.retain(DenoiserSet::is_in_flight);
-
-        let mut live_report = None;
-        if let Some(live) = self.live.as_mut()
-            && live.slots_in_use.get(slot).copied().unwrap_or(false)
-        {
-            live.slots_in_use[slot] = false;
-            match live.denoiser.collect_raw_slot(slot) {
-                Ok(report) => {
-                    stats.note_gpu_time(&report.gpu_time);
-                    live_report = Some(FrontPassSlotReport {
-                        front_gpu_time: report.gpu_time,
-                        awb_statistics: report.awb_statistics,
-                    });
-                }
-                Err(err) => {
-                    if first_error.is_none() {
-                        first_error = Some(map_quality_error(err));
-                    }
-                }
-            }
-        }
-
-        self.motion_bridge.collect_slot(slot, stats);
-        stats.note_memory_bytes(self.denoise_memory_bytes(), self.alignment_memory_bytes());
-        if let Some(err) = first_error {
-            return Err(err);
-        }
-        Ok(live_report)
     }
 
     fn detect_explicit_reset(
@@ -661,10 +574,6 @@ impl ViewfinderDenoisePass {
         reset
     }
 
-    fn resolve_noise_thresholds(&self, passport: &RawFramePassport) -> NoiseThresholds {
-        resolve_noise_thresholds_with_table(self.noise_table.as_ref(), passport)
-    }
-
     fn ensure_live_for_extent(
         &mut self,
         needed_extent: vk::Extent2D,
@@ -673,6 +582,8 @@ impl ViewfinderDenoisePass {
         if self.live.as_ref().is_some_and(|set| set.extent == needed_extent) {
             return Ok(());
         }
+        // Журнал: прежний шумодав другого размера заменяется новым (причина пустой памяти нового кадра).
+        let replaced_live = self.live.is_some();
         self.retire_live();
         let preset = self.presets.preset(self.strength);
         let cfg = FusedDenoiserConfig {
@@ -695,6 +606,7 @@ impl ViewfinderDenoisePass {
                     extent: needed_extent,
                     slots_in_use: vec![false; self.frame_slots],
                 });
+                self.journal.note_denoiser_created(replaced_live);
                 Ok(())
             }
             Err(error) => {
@@ -710,69 +622,5 @@ impl ViewfinderDenoisePass {
         {
             self.retiring.push(old);
         }
-    }
-}
-
-/// Разрешает пороги модели шума по таблице устройства (приоритетно) или встроенному DNG-профилю кадра.
-pub(in crate::vulkan_backend::camera) fn resolve_noise_thresholds_with_table(
-    noise_table: Option<&Arc<DeviceNoiseTable>>,
-    passport: &RawFramePassport,
-) -> NoiseThresholds {
-    let (iso, phone_profile) = match &passport.capture {
-        FrameCaptureMeta::Paired(details) => {
-            let Some(iso) = details.result.sensitivity_iso else {
-                return NoiseThresholds::Unavailable(NoModelReason::ProfileAbsent);
-            };
-            (iso, details.color.noise_profile.as_ref())
-        }
-        FrameCaptureMeta::Missing { .. } => {
-            return NoiseThresholds::Unavailable(NoModelReason::ProfileAbsent);
-        }
-    };
-    let facts = FrameNoiseFacts {
-        camera: &passport.stream.camera,
-        iso,
-        phone_profile,
-    };
-    let outcome = match noise_table {
-        Some(table) => match NoiseModelSource::DeviceTable(Arc::clone(table)).resolve(&facts) {
-            ready @ noise_model::NoiseModelOutcome::Ready { .. } => ready,
-            noise_model::NoiseModelOutcome::Unavailable(NoModelReason::CameraNotInTable) => {
-                NoiseModelSource::PhoneProfile(ProfilePlausibility::default()).resolve(&facts)
-            }
-            other => other,
-        },
-        None => NoiseModelSource::PhoneProfile(ProfilePlausibility::default()).resolve(&facts),
-    };
-    NoiseThresholds::from_outcome(outcome)
-}
-
-pub(in crate::vulkan_backend::camera) fn resolve_frame_exposure(passport: &RawFramePassport) -> FrameExposure {
-    match &passport.capture {
-        FrameCaptureMeta::Paired(details) => match (details.result.exposure_time, details.result.sensitivity_iso) {
-            (Some(exposure_time), Some(sensitivity_iso)) => FrameExposure::from_result(exposure_time, sensitivity_iso),
-            _ => FrameExposure::Unreported,
-        },
-        FrameCaptureMeta::Missing { .. } => FrameExposure::Unreported,
-    }
-}
-
-fn map_quality_error(error: QualityError) -> ViewfinderError {
-    match error {
-        QualityError::Gpu(gpu) => ViewfinderError::Gpu(gpu),
-        other => ViewfinderError::InvalidConfig {
-            what: other.to_string(),
-        },
-    }
-}
-
-fn map_create_error(error: FusedCreateError) -> ViewfinderError {
-    match error {
-        FusedCreateError::Gpu(gpu) => ViewfinderError::Gpu(gpu),
-        FusedCreateError::RawConfig(vf) => vf,
-        FusedCreateError::Quality(q) => map_quality_error(q),
-        other => ViewfinderError::InvalidConfig {
-            what: other.to_string(),
-        },
     }
 }

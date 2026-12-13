@@ -76,8 +76,9 @@ fn launch_layers_beat_the_settings_in_every_form() {
         desired_of(r#"{"layers":"all"}"#, settings).layers,
         zoom_set()
             .with(JournalLayer::SpeedEncoder)
-            .with(JournalLayer::Stabilization),
-        "«all» включает все три продуктовых слоя"
+            .with(JournalLayer::Stabilization)
+            .with(JournalLayer::Denoise),
+        "«all» включает все четыре продуктовых слоя"
     );
 
     // «none» сильнее даже включённого владельцем «All Layers».
@@ -264,6 +265,21 @@ fn the_stabilization_layer_is_named_in_the_launch_json_and_all_includes_it() {
         desired_of(r#"{"layers":"all"}"#, settings)
             .layers
             .contains(JournalLayer::Stabilization)
+    );
+}
+
+#[test]
+fn the_denoise_layer_is_named_in_the_launch_json_and_all_includes_it() {
+    let settings = owner_settings(LayerSwitch::Off, LayerSwitch::Off, 4);
+    assert_eq!(
+        desired_of(r#"{"layers":["denoise"]}"#, settings).layers,
+        LayerSet::empty().with(JournalLayer::Denoise),
+        "имя слоя из конфига запуска разобрано, соседние слои не включились"
+    );
+    assert!(
+        desired_of(r#"{"layers":"all"}"#, settings)
+            .layers
+            .contains(JournalLayer::Denoise)
     );
 }
 

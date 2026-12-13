@@ -312,6 +312,58 @@ pub const PAIRS: &[ComparePair] = &[
         reference: "scs_1080p_full_plain",
         gate: PairGate::BitExact,
     },
+    // Группа `denoise_summary_cost` (flight-recorder 04): сводки стадий шумодава не имеют права менять картинку — каждый
+    // вариант (сетки 4×4, 16×16, 32×32, все слои сразу) и повтор основы совпадают с основой своей сцены бит в бит.
+    ComparePair {
+        variant: "dsc_1080p_grid4",
+        reference: "dsc_1080p_plain",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "dsc_1080p_grid16",
+        reference: "dsc_1080p_plain",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "dsc_1080p_grid32",
+        reference: "dsc_1080p_plain",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "dsc_1080p_all_grid16",
+        reference: "dsc_1080p_plain",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "dsc_1080p_plain_again",
+        reference: "dsc_1080p_plain",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "dsc_4k_grid4",
+        reference: "dsc_4k_plain",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "dsc_4k_grid16",
+        reference: "dsc_4k_plain",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "dsc_4k_grid32",
+        reference: "dsc_4k_plain",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "dsc_4k_all_grid16",
+        reference: "dsc_4k_plain",
+        gate: PairGate::BitExact,
+    },
+    ComparePair {
+        variant: "dsc_4k_plain_again",
+        reference: "dsc_4k_plain",
+        gate: PairGate::BitExact,
+    },
     // Группа `video_stab_07` (`07`): повтор эталона `vs07_4k_isp_only` в конце группы — бит в бит.
     ComparePair {
         variant: "vs07_4k_isp_only_again",

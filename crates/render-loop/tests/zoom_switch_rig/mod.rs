@@ -13,44 +13,42 @@
 )]
 
 mod bumps;
+mod geometry;
+mod journaled;
 pub mod metering;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use camera_contract::geometry::{PixelSize, SensorOrientation};
+use camera_contract::geometry::PixelSize;
 use camera_contract::ids::LensFacing;
 use camera_contract::viewfinder_crop::{CropAspect, CropCenter, ViewfinderCrop, ZoomFactor};
 use camera_contract::zoom::{ZoomFraming, ZoomRatio};
 use gpu_vulkan::hardware_buffer_cache::ImportCacheCounters;
 use gpu_vulkan::raw_mosaic_preview::MosaicSource;
 use gpu_vulkan::raw_mosaic_preview::synthetic::SyntheticRaw16;
-use raw_frame_stream::{RawFrameLease, RawFrameStream, RawFrameStreamConfig};
+use raw_frame_stream::RawFrameLease;
 use render_loop::backend::DisplayBackend;
 use render_loop::video_zoom_plan::PlanKind;
-use render_loop::viewfinder::VideoArmSpec;
 use render_loop::viewfinder::{
-    FramingCrop, FramingDestination, VideoProbeChainMode, VideoProbeColorMode, VideoProbeTargetExtent,
-    ViewfinderCommand, ViewfinderCommandOutcome, ViewfinderFraming,
+    FramingCrop, FramingDestination, VideoProbeTargetExtent, ViewfinderCommand, ViewfinderCommandOutcome,
+    ViewfinderFraming,
 };
 use render_loop::vulkan_backend::{CameraFrameImporter, CameraImportError, SubmissionSerial, ViewfinderReadback};
-use video_contract::VideoFps;
-use video_stabilization::VideoOrientationHint;
 
-use metering::{SensorBox, automatic_exposure_links};
+use metering::SensorBox;
 
 #[allow(unused_imports, reason = "общий стенд: каждый тест берёт своё подмножество")]
 pub use bumps::{BUMP_GRID, Channel, centroid_near, centroid_near_of};
 
+#[allow(unused_imports, reason = "общий стенд: каждый тест берёт своё подмножество")]
+pub use geometry::{GeneratedFrame, SceneGenerator, SwitchGeometry};
+
 use crate::denoise_rig::{self, BLACK_LEVEL, READ_COEFF, SHOT_COEFF, WHITE_LEVEL};
-use crate::lens_flip_rig::{
-    BACK_SIZE, DISPLAY_SIZE, lens_catalog, offer_with_noise, passport_for, render_config, timing_at,
-};
-use crate::live_orientation_rig::{Bench, FRAME_STEP_NS, stabilized_spec};
-use crate::support::{Journal, fake_surface};
-use crate::video_path_rig::{RenderWithVideoSteps as _, arm, arm_spec};
-use crate::viewfinder_rig::{GRAY_TS, MANUAL_KELVIN, Returned};
-use crate::vulkan_support::{headless_camera_backend_with_white_or_skip, held_white};
+use crate::lens_flip_rig::{BACK_SIZE, lens_catalog, offer_with_noise, timing_at};
+use crate::live_orientation_rig::{Bench, FRAME_STEP_NS};
+use crate::video_path_rig::RenderWithVideoSteps as _;
+use crate::viewfinder_rig::GRAY_TS;
 
 /// Файл `320×180` на сенсоре `512×384`: окно `1.0×` (512 px) в 1.6 раза крупнее файла — широкий план читает `AreaBox`
 /// с шагом 1.6, а на зуме `2×` окно (256 px) уже файла — чёткий план читает 1:1.
@@ -91,8 +89,8 @@ pub enum SceneNoise {
     Clean,
 }
 
-/// Какая сцена идёт в кадры стенда.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Какая сцена идёт в кадры стенда (без `PartialEq`: у варианта `Generated` функция, её адрес не сравнивают).
+#[derive(Debug, Clone, Copy)]
 pub enum ScenePattern {
     /// Текстура с мишенями (шум, смаз, двоение).
     Textured,
@@ -110,6 +108,9 @@ pub enum ScenePattern {
         px_per_frame: f64,
         pan_starts_after_frame: i64,
     },
+    /// Кадры строит функция теста по номеру кадра (счёт с `1`) и размеру сенсора: сцена со своим движением, текстурой и
+    /// шумом. Размер сенсора берётся у [`SwitchGeometry`] стенда, а не из `SENSOR`.
+    Generated(SceneGenerator),
 }
 
 /// Гладкое пятно на сенсоре: центр (`x`, `y`) в координатах границ пикселей и среднеквадратичная ширина `sigma`.
@@ -199,6 +200,8 @@ fn scene_frame(noise: SceneNoise, seed: u64, with_patch: bool) -> Vec<u16> {
 /// Импортёр кадров сцены: каждый кадр (по метке сенсора) генерируется со своим зерном шума.
 struct SceneImporter {
     context: gpu_vulkan::context::GpuContext,
+    /// Размер кадра сенсора стенда.
+    sensor: PixelSize,
     noise: SceneNoise,
     pattern: ScenePattern,
     /// Последний кадр (счёт с `1`), на котором в сцене есть плашка; `None` — плашки нет вовсе.
@@ -234,8 +237,13 @@ impl CameraFrameImporter for SceneImporter {
                 (frame_number - pan_starts_after_frame).max(0) as f64 * px_per_frame,
             ),
             ScenePattern::DarkWindow(dark) => metering::dark_window_frame(dark),
+            ScenePattern::Generated(generate) => generate(&GeneratedFrame {
+                number: frame_number,
+                sensor_ns: sensor_ts,
+                sensor: self.sensor,
+            }),
         };
-        let source = SyntheticRaw16::new(&self.context, SENSOR.width, SENSOR.height, &texels)?;
+        let source = SyntheticRaw16::new(&self.context, self.sensor.width, self.sensor.height, &texels)?;
         let mosaic = source.source();
         self.entries.insert(sensor_ts, (source, submission.0));
         Ok(mosaic)
@@ -272,6 +280,13 @@ pub struct FrameShot {
     pub gpu_us: Option<u64>,
     /// Байт видеопамяти шумодава на этом кадре.
     pub denoise_gpu_bytes: u64,
+}
+
+/// Читать ли картинку цепочки после кадра.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadBack {
+    Picture,
+    Skip,
 }
 
 /// Стенд видеоцепочки с кадрами сцены.
@@ -319,67 +334,14 @@ impl SwitchBench {
         stabilization: Stabilization,
         auto_exposure: Option<render_loop::config::AutoExposureConfig>,
     ) -> Option<Self> {
-        let mut config = render_config();
-        if let Some(auto_exposure) = auto_exposure {
-            config.viewfinder.auto_exposure = auto_exposure;
-        }
-        let stream = RawFrameStream::new(RawFrameStreamConfig {
-            viewfinder_pacing: raw_frame_stream::ViewfinderPacing::LatestWins,
-            snapshot_ring_max_frames: 0,
-            video_look_ahead_frames: crate::live_orientation_rig::LOOK_AHEAD as u32,
-            ..RawFrameStreamConfig::default()
-        });
-        let motion = denoise_rig::FakeMotionSource::new(true);
-        let mut backend = headless_camera_backend_with_white_or_skip(
-            &config,
-            stream.viewfinder(),
-            Box::new(move |context| {
-                Ok(Box::new(SceneImporter {
-                    context: context.clone(),
-                    noise,
-                    pattern,
-                    last_frame_with_patch,
-                    entries: HashMap::new(),
-                    counters: ImportCacheCounters::default(),
-                }))
-            }),
-            held_white(MANUAL_KELVIN),
-        )?;
-        if auto_exposure.is_some() {
-            backend = backend.with_auto_exposure(automatic_exposure_links());
-        }
-        backend = backend.with_denoise_runtime(denoise_rig::test_denoise_runtime(Some(Arc::clone(&motion) as _)));
-        let journal = Arc::new(Journal::default());
-        backend
-            .attach(fake_surface(&journal, 10), DISPLAY_SIZE)
-            .expect("surface");
-        let passport = Arc::new(passport_for("2", SENSOR, SensorOrientation::Degrees90));
-        let epoch = stream.producer().begin_stream(passport).epoch;
-        let mut bench = Bench {
-            backend,
-            stream,
-            epoch,
-            returned: Arc::new(Returned::default()),
-            journal,
-            motion,
-            frame_index: 0,
-            sequence: 1,
-            now_ns: GRAY_TS,
-        };
-        let spec = match stabilization {
-            Stabilization::Off => arm_spec(
-                FILE,
-                VideoProbeColorMode::Sdr8,
-                VideoFps::Fps60,
-                VideoProbeChainMode::UnifiedVideoIsp,
-            ),
-            Stabilization::StandardWithStillGyro => VideoArmSpec {
-                target_extent: FILE,
-                ..stabilized_spec(VideoOrientationHint::Landscape0)
-            },
-        };
-        arm(&mut bench.backend, spec);
-        Some(Self { bench })
+        Self::start_scene_journaled(
+            noise,
+            pattern,
+            last_frame_with_patch,
+            stabilization,
+            auto_exposure,
+            frame_journal::JournalSink::disabled(),
+        )
     }
 
     /// Зум приложения (`ratio`×) по центру кадра.
@@ -433,6 +395,10 @@ impl SwitchBench {
     }
 
     fn try_frame(&mut self) -> Option<FrameShot> {
+        self.try_frame_reading(ReadBack::Picture)
+    }
+
+    fn try_frame_reading(&mut self, readback: ReadBack) -> Option<FrameShot> {
         let bench = &mut self.bench;
         bench.now_ns += FRAME_STEP_NS;
         bench.motion.push_zero_gyro_up_to(bench.now_ns);
@@ -454,6 +420,9 @@ impl SwitchBench {
         let plan = probe.video_zoom_plan?;
         let processed = probe.video_processed_extent?;
         let gpu_us = probe.video_isp_gpu_us_last;
+        if readback == ReadBack::Skip {
+            return None;
+        }
         let image = bench.backend.read_video_output_image().expect("readback")?;
         let denoise_gpu_bytes = bench
             .backend

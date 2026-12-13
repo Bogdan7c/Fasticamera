@@ -252,6 +252,10 @@ pub struct RenderLoopConfig {
     pub video_path_ab: VideoPathAbConfig,
 }
 
+/// Умолчание периода опроса диагностики потока рендера, мс. Так же давно, самое большее, обновлялись накопительные
+/// счётчики статуса, которые читают сценарии и тесты (раздел `denoiser` отчёта `video-budget` берёт отсюда окно давности).
+pub const DEFAULT_DIAGNOSTICS_POLL_INTERVAL_MS: u64 = 250;
+
 impl Default for RenderLoopConfig {
     fn default() -> Self {
         Self {
@@ -262,7 +266,7 @@ impl Default for RenderLoopConfig {
             pacing_max_miss_ratio: 0.005,
             pacing_window_s: 10.0,
             pacing_min_coverage_ratio: 0.9,
-            diagnostics_poll_interval_ms: 250,
+            diagnostics_poll_interval_ms: DEFAULT_DIAGNOSTICS_POLL_INTERVAL_MS,
             teardown_timeout_ms: 150,
             release_receipt_budget_ms: 450,
             recreate_retry_interval_ms: 100,
@@ -406,6 +410,11 @@ mod tests {
         assert_eq!(config.vsync_wait_timeout(), Duration::from_millis(50));
         assert_eq!(config.pacing_max_miss_ratio, 0.005);
         assert_eq!(config.pacing_window(), Duration::from_secs(10));
+        assert_eq!(
+            config.diagnostics_poll_interval(),
+            Duration::from_millis(DEFAULT_DIAGNOSTICS_POLL_INTERVAL_MS),
+            "умолчание конфига — та самая константа, которую читают сценарии"
+        );
     }
 
     #[test]

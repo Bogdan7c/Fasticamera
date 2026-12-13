@@ -10,6 +10,7 @@ use gpu_vulkan::swapchain::{DisplayColorSpace, DisplayFrame};
 use gpu_vulkan::test_pattern::{PatternTarget, SurfaceTransform};
 use isp_vulkan::video::DirectEncoderWrite;
 
+use super::denoise_summaries::DenoiseJournalRequest;
 use super::front_levels::FrontLevelsRequest;
 use super::video_chain::tail_summary::TailSummaryRequest;
 
@@ -58,6 +59,9 @@ pub struct IspTarget {
     pub tail_summary: TailSummaryRequest,
     /// Сводка уровней переднего прохода / шумодава для этого кадра (так же: решает журнал на шаге видео, иначе `Off`).
     pub front_levels: FrontLevelsRequest,
+    /// Сводки стадий шумодава и копия плиток совмещения для журнала (слой «Denoise & Motion»; решает журнал на шаге
+    /// видео, иначе `OFF`).
+    pub denoise_journal: DenoiseJournalRequest,
 }
 
 impl FrameTarget {
@@ -70,6 +74,7 @@ impl FrameTarget {
             encoder_write: EncoderWrite::NotRequested,
             tail_summary: TailSummaryRequest::Off,
             front_levels: FrontLevelsRequest::Off,
+            denoise_journal: DenoiseJournalRequest::OFF,
         }
     }
 

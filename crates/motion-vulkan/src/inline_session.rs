@@ -24,6 +24,7 @@ use crate::inline_state::{
     AnchorGpuState, AnchorGpuStateBuffer, InlineAnchorMode, NoiseHistTarget, PyramidBuildTarget, ensure_pyramid_slot,
     record_cell_pyramid_and_noise,
 };
+use crate::inline_tiles::{InlineTileResults, SlotTileCopy};
 use crate::inline_uniforms::{
     INLINE_MAX_TILES, InlineAlignDiagnostics, SOLVE_DIAG_BYTES, SOLVE_UNIFORM_BYTES, SolveUniformInput,
     decode_solve_diagnostics, encode_solve_uniforms, inline_preview_align_config,
@@ -117,6 +118,8 @@ struct InlineSlotBuffers {
     pending_prev_next_anchor: usize,
     pending_prev_epoch: u32,
     pending_swapped_anchor_slot: Option<usize>,
+    /// Копия результатов плиток для журнала (только по просьбе; без просьбы ничего не выделяется и не записывается).
+    tile_copy: SlotTileCopy,
 }
 
 impl InlineSlotBuffers {
@@ -140,6 +143,7 @@ impl InlineSlotBuffers {
             pending_prev_next_anchor: 0,
             pending_prev_epoch: 0,
             pending_swapped_anchor_slot: None,
+            tile_copy: SlotTileCopy::default(),
         })
     }
 
@@ -229,6 +233,12 @@ impl InlineAlignmentSession {
         let noise: u64 = self.anchor_noise.iter().map(DeviceBuffer::size_bytes).sum();
         let slots: u64 = self.slots.iter().map(InlineSlotBuffers::memory_bytes).sum();
         anchor_pyr + noise + self.anchor_state.size_bytes() + slots
+    }
+
+    /// Память буферов копии плиток для журнала (0 — слой журнала не взводили). В [`Self::memory_bytes`] НЕ входит:
+    /// диагностика памяти совмещения не должна зависеть от того, включён ли журнал (E10).
+    pub fn tile_copy_memory_bytes(&self) -> u64 {
+        self.slots.iter().map(|slot| slot.tile_copy.memory_bytes()).sum()
     }
 
     /// Записывает построение опорной пирамиды и её шумов из `packed_cell_dn` (`Restart`) с экспозицией 0.
@@ -322,6 +332,8 @@ impl InlineAlignmentSession {
 
         slot.pending_is_restart = true;
         slot.pending_has_solver = false;
+        // Кадр-опора плиток не считает: копировать нечего (просьба слота, если была, тоже снимается).
+        slot.tile_copy.clear();
         slot.pending_prev_anchor_idx = prev_anchor;
         slot.pending_prev_next_anchor = prev_next;
         slot.pending_prev_epoch = prev_epoch;
@@ -341,6 +353,8 @@ impl InlineAlignmentSession {
         req: &InlineAlignRequest,
     ) -> Result<bool, MotionVulkanError> {
         self.validate_slot(frame_slot)?;
+        // Просьба скопировать результаты плиток одноразовая: запись совмещения забирает её, даже если опоры ещё нет.
+        let copy_tile_results = self.slots[frame_slot].tile_copy.take_request();
         let Some(anchor_idx) = self.anchor_idx else {
             return Ok(false);
         };
@@ -497,6 +511,16 @@ impl InlineAlignmentSession {
             WorkgroupCount { x: 1, y: 1, z: 1 },
         )?;
         slot.solve_diag.record_compute_write_to_host_read(command_buffer);
+        if copy_tile_results {
+            // Работа только для журнала (FR33): результаты плиток как есть, до складывания в одну гомографию. Отказ
+            // копии не отказ совмещения (E10): он ждёт в слоте ([`Self::take_tile_copy_failure`]).
+            slot.tile_copy.record_copy(
+                command_buffer,
+                &slot.tile_results,
+                (layout.grid.columns, layout.grid.rows),
+                frame_slot,
+            );
+        }
         // Гарантируем видимость обновлённого `AnchorGpuState` для последующих кадров в том же command buffer.
         if matches!(req.anchor_mode, InlineAnchorMode::GpuSlidingKeyframe { .. }) {
             record_compute_pass_dependency(&self.context, command_buffer);
@@ -594,6 +618,50 @@ impl InlineAlignmentSession {
         slot.pending_is_restart = false;
         slot.pending_has_solver = false;
         slot.pending_prev_anchor_idx = None;
+        slot.tile_copy.clear();
+    }
+
+    /// Выделяет буферы копии результатов плиток для всех слотов (идемпотентно). Вызывать при взводе слоя журнала — вне
+    /// записи кадра: тогда запись совмещения ничего не выделяет. Без вызова просьба [`Self::request_tile_results`]
+    /// даёт отказ копии ([`MotionVulkanError::TileCopyNotPrepared`]), а не выделение посреди записи.
+    pub fn prepare_tile_results(&mut self) -> Result<(), MotionVulkanError> {
+        for slot in &mut self.slots {
+            slot.tile_copy.prepare(&self.context)?;
+        }
+        Ok(())
+    }
+
+    /// Просит на ближайшей записи совмещения слота ([`Self::record_align_and_patch`]) дополнительно скопировать
+    /// результат КАЖДОЙ плитки Лукаса–Канаде для журнала (решение FR33). Просьба одноразовая: запись без новой просьбы
+    /// копии не делает и буфер копии не трогает. Забрать плитки — [`Self::take_tile_results`] после fence слота.
+    pub fn request_tile_results(&mut self, frame_slot: usize) -> Result<(), MotionVulkanError> {
+        self.validate_slot(frame_slot)?;
+        self.slots[frame_slot].tile_copy.request();
+        Ok(())
+    }
+
+    /// Записана ли в слоте копия плиток, которую ещё не забрали [`Self::take_tile_results`] (`false` для слота вне кольца).
+    pub fn has_pending_tile_results(&self, frame_slot: usize) -> bool {
+        self.slots
+            .get(frame_slot)
+            .is_some_and(|slot| slot.tile_copy.is_pending())
+    }
+
+    /// Отказ копии плиток на последней записи слота (отдаётся один раз; `None` — копия снята или не просилась). Само
+    /// совмещение на этой записи выполнено как обычно: пропали только плитки журнала.
+    pub fn take_tile_copy_failure(
+        &mut self,
+        frame_slot: usize,
+    ) -> Result<Option<MotionVulkanError>, MotionVulkanError> {
+        self.validate_slot(frame_slot)?;
+        Ok(self.slots[frame_slot].tile_copy.take_failure())
+    }
+
+    /// Плитки последней записи слота, если копию просили и запись дошла до них (ПОСЛЕ fence слота; отдаются один раз).
+    /// `None` — копии нет: не просили, на кадре не было совмещения (опора, нет якоря) или отправка откатилась.
+    pub fn take_tile_results(&mut self, frame_slot: usize) -> Result<Option<InlineTileResults>, MotionVulkanError> {
+        self.validate_slot(frame_slot)?;
+        self.slots[frame_slot].tile_copy.take()
     }
 
     fn validate_slot(&self, frame_slot: usize) -> Result<(), MotionVulkanError> {

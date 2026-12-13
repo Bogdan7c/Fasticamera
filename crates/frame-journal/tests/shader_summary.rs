@@ -177,7 +177,7 @@ fn grid_is_clipped_to_the_configured_maximum() {
     let header = &read_lines(&path)[0];
     assert_eq!(header["summary_grid"], json!({"columns": 8, "rows": 8}));
     assert_eq!(header["config"]["summary_grid_max_side"], 8);
-    assert_eq!(header["config"]["summary_queue_capacity"], 64);
+    assert_eq!(header["config"]["summary_queue_capacity"], 128);
 }
 
 /// Заголовок без слоя тоже называет сетку (по умолчанию 4×4).
@@ -345,11 +345,16 @@ fn layer_is_selectable_by_its_name() {
         LayerSet::empty().with(JournalLayer::Stabilization)
     );
     assert_eq!(
+        LayerSet::from_names(["denoise"]).unwrap(),
+        LayerSet::empty().with(JournalLayer::Denoise)
+    );
+    assert_eq!(
         JournalLayer::PRODUCT,
         &[
             JournalLayer::ProcessingZoom,
             JournalLayer::SpeedEncoder,
-            JournalLayer::Stabilization
+            JournalLayer::Stabilization,
+            JournalLayer::Denoise
         ]
     );
 }

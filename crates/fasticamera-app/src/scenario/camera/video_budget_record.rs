@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use render_loop::viewfinder::GpuWorkSuppression;
 
 use super::video_budget_actions::{ActionPoll, ActionRun, ScheduledAction, recorder_problem, schedule_of};
+use super::video_budget_denoiser::{DenoiserSnapshot, DenoiserWindowRecorder};
 use super::video_budget_measurement::{ActionRecord, MeasurementSlot, RecordingMeasurement};
 use super::video_budget_obs::MeasureObs;
 use super::video_budget_stabilizer::{StabilizerSnapshot, StabilizerWindowRecorder};
@@ -136,6 +137,8 @@ pub struct BudgetRecord {
     integrity_before: Option<RenderRecordingIntegrity>,
     /// Снимки счётчиков стабилизатора на нажатии `Record` и перед `Stop`; итог собирается при сохранении файла.
     stabilizer: StabilizerWindowRecorder,
+    /// То же для шумодава: снимки на нажатии `Record` и перед `Stop`.
+    denoiser: DenoiserWindowRecorder,
     schedule: Vec<ScheduledAction>,
     next_action: usize,
     current_action: Option<RunningAction>,
@@ -162,6 +165,7 @@ impl BudgetRecord {
             warnings: Vec::new(),
             integrity_before: None,
             stabilizer: StabilizerWindowRecorder::default(),
+            denoiser: DenoiserWindowRecorder::default(),
             schedule,
             next_action: 0,
             current_action: None,
@@ -338,6 +342,8 @@ impl BudgetRecord {
                     self.integrity_before = Some(measure.integrity.clone());
                     self.stabilizer
                         .note_record_pressed(StabilizerSnapshot::take(measure.stabilizer));
+                    self.denoiser
+                        .note_record_pressed(DenoiserSnapshot::take(measure.denoiser));
                     self.stage = Stage::WaitStart;
                 }
                 Ok(false) => {}
@@ -386,6 +392,7 @@ impl BudgetRecord {
                     self.snapshot = Some(self.take_snapshot(obs, measure));
                     self.stabilizer
                         .note_stop_due(StabilizerSnapshot::take(measure.stabilizer));
+                    self.denoiser.note_stop_due(DenoiserSnapshot::take(measure.denoiser));
                     self.stage = if self.settings.screen_presentation_inside_recording {
                         Stage::LiftMask
                     } else {
@@ -422,9 +429,13 @@ impl BudgetRecord {
     /// Файл сохранён: итог — в слот, шаг пройден.
     fn finish(&mut self, clip: ClipRecord, measure: &MeasureObs) -> Poll {
         let stabilizer_window = self.stabilizer.finish(StabilizerSnapshot::take(measure.stabilizer));
-        let (Some(snapshot), Some(integrity_before), Some(stabilizer)) =
-            (self.snapshot.take(), self.integrity_before.take(), stabilizer_window)
-        else {
+        let denoiser_window = self.denoiser.finish(DenoiserSnapshot::take(measure.denoiser));
+        let (Some(snapshot), Some(integrity_before), Some(stabilizer), Some(denoiser)) = (
+            self.snapshot.take(),
+            self.integrity_before.take(),
+            stabilizer_window,
+            denoiser_window,
+        ) else {
             return Poll::Fail("внутренняя ошибка: нет снимка записи или счётчиков «до»".to_owned());
         };
         let detail = format!(
@@ -438,6 +449,7 @@ impl BudgetRecord {
             integrity_before,
             integrity_after: measure.integrity.clone(),
             stabilizer,
+            denoiser,
             timing_at_stop: snapshot.timing,
             gpu_work_suppression_at_stop: snapshot.suppression,
             suppression_confirmed: self.suppression_confirmed,

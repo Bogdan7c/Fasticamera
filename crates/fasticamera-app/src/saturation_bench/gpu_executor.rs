@@ -304,12 +304,14 @@ impl GpuWorkloadExecutor {
                 denoise,
                 tail_summary,
                 front_summary,
+                denoise_summary,
             } => self.build_video_chain_summary(
                 grid,
                 denoise,
                 BenchSummaryPlan {
                     tail: tail_summary,
                     front: front_summary,
+                    denoise: denoise_summary,
                 },
                 scene,
             ),

@@ -236,6 +236,25 @@ impl SummaryStand {
         geometry: Geometry,
         render_config: RenderLoopConfig,
     ) -> Option<Self> {
+        Self::start_with_white(
+            journal,
+            scenes,
+            pick,
+            geometry,
+            render_config,
+            held_white(MANUAL_KELVIN),
+        )
+    }
+
+    /// То же со связкой владельца белой, которой управляет тест (указания белой публикуются посреди прогона).
+    pub fn start_with_white(
+        journal: JournalSink,
+        scenes: Vec<Scene>,
+        pick: ScenePick,
+        geometry: Geometry,
+        render_config: RenderLoopConfig,
+        white: render_loop::viewfinder::WhiteLinks,
+    ) -> Option<Self> {
         let stream = RawFrameStream::new(RawFrameStreamConfig {
             viewfinder_pacing: raw_frame_stream::ViewfinderPacing::LatestWins,
             snapshot_ring_max_frames: 0,
@@ -255,7 +274,7 @@ impl SummaryStand {
                     counters: ImportCacheCounters::default(),
                 }))
             }),
-            held_white(MANUAL_KELVIN),
+            white,
         )?;
         // Приёмник журнала подключается ДО присоединения surface.
         let mut backend = backend.with_journal(journal);
@@ -317,6 +336,29 @@ impl SummaryStand {
             backend.render_with_video_steps(timing(*next_wake));
             *next_wake += 1;
         });
+        index
+    }
+
+    /// Камера присылает кадр БЕЗ результата съёмки (пара не придёт: поток отдаёт кадр без метаданных после ожидания).
+    /// Разбор очереди — как у [`Self::deliver_next_frame`]. Возвращает номер кадра.
+    pub fn deliver_next_frame_without_metadata(&mut self) -> usize {
+        let index = self.delivered;
+        let sensor_ts = frame_timestamp(index);
+        self.stream.producer().offer_frame(
+            self.epoch,
+            raw_frame_stream::OfferedFrame {
+                sensor_timestamp: camera_contract::capture_result::SensorTimestamp::from_nanos(sensor_ts),
+                acquire_fence: gpu_vulkan::sync::GpuWaitFence::already_signaled(),
+                frame: Box::new(super::viewfinder_rig::FakeFrame::new(
+                    sensor_ts,
+                    Arc::clone(&self.returned),
+                )),
+            },
+            std::time::Instant::now(),
+        );
+        self.delivered += 1;
+        self.wake();
+        self.wake_until_idle();
         index
     }
 

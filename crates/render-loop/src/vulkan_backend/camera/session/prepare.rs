@@ -34,6 +34,8 @@ use crate::viewfinder::{
     AwbFrameIdentity, FrameCropReport, ViewfinderMosaicPath, ViewfinderPainter, ViewfinderPreviewScale,
 };
 use crate::vulkan_backend::camera::SubmissionSerial;
+use crate::vulkan_backend::camera::journal::loss::zoom_ratio_of;
+use crate::vulkan_backend::camera::journal::processing::PlanOrigin;
 use crate::vulkan_backend::camera::lease::FrameChange;
 use crate::vulkan_backend::camera::pipelines::IspPresentation;
 use crate::vulkan_backend::camera::still::FrameStillParams;
@@ -113,8 +115,13 @@ impl CameraSession {
     /// решение 42). Общая часть тика видоискателя и шага видео.
     pub(super) fn forget_inactive_stream(&mut self) {
         self.video_path.abort_stabilizer_queue(&mut self.viewfinder);
+        // Опрос неактивного потока повторяется на каждом тике: журналу — только переход «был активен → неактивен».
+        let stream_was_active = self.active_stream_passport.is_some();
         self.active_stream_passport = None;
         self.stream_generation = StreamGeneration(self.stream_generation.0.wrapping_add(1));
+        if stream_was_active {
+            self.journal_stream_went_inactive();
+        }
         self.params.forget_stream();
         // Упоры забытого потока чужие: на доске снова «неизвестно».
         self.look_stops.sync(&self.params);
@@ -176,6 +183,7 @@ impl CameraSession {
             self.params
                 .prepare_with_output_profile(lease.passport(), plan.white, exposure_gain, gamut, output_profile);
         self.viewfinder.note_params(&decision);
+        self.journal_params_decision(&lease, &decision, plan.white, exposure_gain);
         // Упоры считаются в кэше при смене входов; на доску уходят, только если изменились.
         self.look_stops.sync(&self.params);
         if let ParamsOutcome::Unavailable(reason) = &decision.outcome {
@@ -201,6 +209,7 @@ impl CameraSession {
         {
             self.active_stream_passport = Some(std::sync::Arc::clone(stream));
             self.stream_generation = StreamGeneration(self.stream_generation.0.wrapping_add(1));
+            self.journal_new_stream_generation(lease.passport(), frame_identity(&lease));
         }
         // Кадрирование — для камеры ЭТОГО кадра (по паспорту его потока), а не «текущей»: кадр старой камеры,
         // ещё идущий через ISP во время переключения, не получает кадрирование новой (нет скачка на кадр).
@@ -230,23 +239,26 @@ impl CameraSession {
                 .frame_plans
                 .take_for_emit(u64::try_from(lease.passport().sensor_timestamp.as_nanos()).unwrap_or(0))
             {
-                Some(selected) => Ok(selected),
+                Some(selected) => Ok((selected, PlanOrigin::IngestBook)),
                 // Кадр восстановления ложится в сетку соседей; широкий план по спецификации — лишь когда соседей нет.
                 None => match self
                     .frame_plans
                     .neighbour_plan(stream.valid_area, stream.sensor_orientation)
                 {
-                    Some(neighbour) => Ok(neighbour),
-                    None => spec
-                        .plan_for(stream.valid_area, stream.sensor_orientation)
-                        .map(|plan| SelectedPlan {
-                            plan,
-                            kind: PlanKind::Wide,
-                        }),
+                    Some(neighbour) => Ok((neighbour, PlanOrigin::Neighbour)),
+                    None => spec.plan_for(stream.valid_area, stream.sensor_orientation).map(|plan| {
+                        (
+                            SelectedPlan {
+                                plan,
+                                kind: PlanKind::Wide,
+                            },
+                            PlanOrigin::ChainDefault,
+                        )
+                    }),
                 },
             };
             match selected {
-                Ok(selected) => {
+                Ok((selected, origin)) => {
                     let plan = selected.plan;
                     // Диагностика: какую область сенсора обрабатывает цепочка и каким планом по зуму (широкий или
                     // чёткий, шаг чтения, число переключений).
@@ -258,6 +270,9 @@ impl CameraSession {
                         downscale_step: selected.downscale_step(),
                         switches,
                     });
+                    // Журнал: план, с которым собирается шаг (тот же факт, что и диагностика выше).
+                    let zoom_ratio = zoom_ratio_of(stream.valid_area, screen_geometry.crop);
+                    self.journal_zoom_plan(frame_identity(&lease), selected.kind, origin, plan, zoom_ratio);
                     (full_geometry, Some(plan))
                 }
                 Err(error) => {

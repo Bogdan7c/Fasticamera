@@ -4,8 +4,9 @@
 //! проверка флага, вызов `make()` и `try_send` фиксированной структуры. Очередь полна — запись
 //! выброшена, а потеря посчитана атомарным счётчиком (инвариант 3).
 //!
-//! У приёмника три полосы: основная очередь (записи основы и слоёв, маленькие), полоса сводок шейдера (записи по
-//! ≈ 12 КБ) и полоса слоя `stabilization` (записи до ≈ 2,4 КБ). Все — `std::sync::mpsc::sync_channel`: он выделяет все места заранее при создании,
+//! У приёмника четыре полосы: основная очередь (записи основы и слоёв, маленькие), полоса сводок шейдера (записи по
+//! ≈ 48 КБ под сетку 32×32), полоса слоя `stabilization` (записи до ≈ 2,4 КБ) и полоса `processing` слоёв `denoise`
+//! и `processing_zoom` (записи порядка килобайта). Все — `std::sync::mpsc::sync_channel`: он выделяет все места заранее при создании,
 //! поэтому `try_send` — это копирование памяти без аллокации, а замок берётся, только если получатель уснул
 //! на этом канале, чего поток записи не делает (он лишь опрашивает `try_recv`).
 
@@ -14,10 +15,12 @@ use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, OnceLock};
 
 use crate::clock::boottime_ns;
+use crate::file_epoch::{FileEpochCounter, JournalFileEpoch};
 use crate::layer::{JournalLayer, LayerSet, WarpGridDetail};
 use crate::record::{
-    BaseRecord, QueuedRecord, SpeedEncoderRecord, StabConfigRecord, StabRecordError, StabilizationRecord,
-    StampedRecord, StampedStabilization,
+    BaseRecord, DenoiseRecord, ProcessingLaneRecord, ProcessingRecordError, ProcessingZoomRecord, QueuedRecord,
+    SpeedEncoderRecord, StabConfigRecord, StabRecordError, StabilizationRecord, StampedProcessing, StampedRecord,
+    StampedStabilization,
 };
 use crate::summary::{JournalSummaryGrid, ShaderSummaryRecord, StampedSummary, SummaryShapeError};
 
@@ -26,6 +29,7 @@ pub(crate) struct SinkLanes {
     pub records: SyncSender<StampedRecord>,
     pub summaries: SyncSender<StampedSummary>,
     pub stabilization: SyncSender<StampedStabilization>,
+    pub processing: SyncSender<StampedProcessing>,
 }
 
 /// Общая часть приёмников и службы: флаги, очередь, счётчик потерь.
@@ -50,8 +54,15 @@ pub(crate) struct SinkShared {
     lost_stabilization: AtomicU64,
     /// Ошибка сборки записи слоя `stabilization` уже попала в лог.
     malformed_stabilization_logged: AtomicBool,
+    /// Записи полосы `processing`, выброшенные приёмником (полоса полна или запись не собрана); забирает
+    /// [`Self::take_lost_processing`].
+    lost_processing: AtomicU64,
+    /// Ошибка сборки записи полосы `processing` уже попала в лог.
+    malformed_processing_logged: AtomicBool,
     /// Полная сетка искажения стабилизатора (FR30) включена на эту запись; читается без замка.
     full_warp_grid: AtomicBool,
+    /// Сколько файлов записи служба открыла; продюсеры читают номер без замка ([`JournalSink::file_epoch`]).
+    file_epoch: FileEpochCounter,
     /// Полосы создаются при первом включении журнала (выключенному журналу память под них не нужна)
     /// и живут столько же, сколько служба. Чтение `OnceLock` — атомарная загрузка, без замка.
     lanes: OnceLock<SinkLanes>,
@@ -68,7 +79,10 @@ impl SinkShared {
             malformed_summary_logged: AtomicBool::new(false),
             lost_stabilization: AtomicU64::new(0),
             malformed_stabilization_logged: AtomicBool::new(false),
+            lost_processing: AtomicU64::new(0),
+            malformed_processing_logged: AtomicBool::new(false),
             full_warp_grid: AtomicBool::new(false),
+            file_epoch: FileEpochCounter::default(),
             lanes: OnceLock::new(),
         }
     }
@@ -96,6 +110,11 @@ impl SinkShared {
         self.summary_grid.store(summary_grid.pack(), Ordering::Release);
         self.full_warp_grid.store(warp_grid.is_full(), Ordering::Release);
         self.active.store(active, Ordering::Release);
+    }
+
+    /// Служба открыла файл записи (поток записи уже отрезал предысторию): продюсеры увидят другой номер файла.
+    pub(crate) fn note_file_started(&self) {
+        self.file_epoch.note_file_started();
     }
 
     pub(crate) fn summary_grid(&self) -> JournalSummaryGrid {
@@ -160,6 +179,30 @@ impl SinkShared {
         }
     }
 
+    /// Ставит запись на полосу `processing` с меткой «сейчас». Не ждёт: полна полоса — потеря +1.
+    pub(crate) fn push_processing(&self, record: ProcessingLaneRecord) {
+        let stamped = StampedProcessing {
+            timestamp_ns: boottime_ns(),
+            record,
+        };
+        let accepted = match self.lanes.get() {
+            Some(lanes) => lanes.processing.try_send(stamped).is_ok(),
+            None => false,
+        };
+        if !accepted {
+            self.lost_processing.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Запись полосы `processing` не собрана (плиток больше ёмкости, длинный идентификатор камеры): это ошибка
+    /// продюсера, а не нагрузка. Запись считается потерянной (видно в итоге журнала), причина один раз попадает в лог.
+    pub(crate) fn note_malformed_processing(&self, error: ProcessingRecordError) {
+        self.lost_processing.fetch_add(1, Ordering::Relaxed);
+        if !self.malformed_processing_logged.swap(true, Ordering::Relaxed) {
+            tracing::warn!(%error, "frame-journal: a processing-lane record cannot be built and is dropped");
+        }
+    }
+
     /// Запись слоя `stabilization` не собрана (сетка не влезла, текст длиннее ёмкости…): это ошибка продюсера, а не
     /// нагрузка. Запись считается потерянной (видно в итоге журнала), причина один раз попадает в лог.
     pub(crate) fn note_malformed_stabilization(&self, error: StabRecordError) {
@@ -191,6 +234,11 @@ impl SinkShared {
     /// Забирает и обнуляет счётчик потерь полосы слоя `stabilization`.
     pub(crate) fn take_lost_stabilization(&self) -> u64 {
         self.lost_stabilization.swap(0, Ordering::Relaxed)
+    }
+
+    /// Забирает и обнуляет счётчик потерь полосы `processing`.
+    pub(crate) fn take_lost_processing(&self) -> u64 {
+        self.lost_processing.swap(0, Ordering::Relaxed)
     }
 }
 
@@ -229,6 +277,17 @@ impl JournalSink {
         self.shared.as_ref().is_some_and(|shared| shared.is_layer_active(layer))
     }
 
+    /// Номер файла журнала: меняется, когда служба открыла новый файл записи (отказ `begin_recording` и конец записи
+    /// номер не меняют). Продюсер, который пишет своё состояние только при изменении, сравнивает номер с запомненным на
+    /// каждом кадре и при отличии повторяет полное состояние: запись, отданная после того, как номер замечен, попадёт
+    /// в новый файл (см. [`JournalFileEpoch`]). Одна атомарная загрузка, без замка и памяти; у приёмника-пустышки номер
+    /// постоянный.
+    pub fn file_epoch(&self) -> JournalFileEpoch {
+        self.shared
+            .as_ref()
+            .map_or(JournalFileEpoch::default(), |shared| shared.file_epoch.current())
+    }
+
     /// Сетка зон сводок, действующая в текущей (или ближайшей) записи. Читается без замка; фиксируется на
     /// старте записи так же, как набор слоёв. У приёмника-пустышки — сетка по умолчанию.
     pub fn summary_grid(&self) -> JournalSummaryGrid {
@@ -265,6 +324,40 @@ impl JournalSink {
             return;
         };
         shared.push(QueuedRecord::SpeedEncoder(make()));
+    }
+
+    /// Отдаёт запись слоя «Denoise & Motion» по полосе `processing`. Слой (или журнал) выключен — `make` НЕ вызывается
+    /// (ни вычислений, ни копирования записи). Запись, которую не удалось собрать (плиток больше ёмкости), не молчит:
+    /// она считается потерянной на полосе `processing` и один раз попадает в лог.
+    pub fn emit_denoise(&self, make: impl FnOnce() -> Result<DenoiseRecord, ProcessingRecordError>) {
+        let Some(shared) = self
+            .shared
+            .as_ref()
+            .filter(|shared| shared.is_layer_active(JournalLayer::Denoise))
+        else {
+            return;
+        };
+        match make() {
+            Ok(record) => shared.push_processing(ProcessingLaneRecord::Denoise(record)),
+            Err(error) => shared.note_malformed_processing(error),
+        }
+    }
+
+    /// Отдаёт запись слоя «Обработка и зум» (параметры ISP, план зума, смена потока) по полосе `processing`. Слой (или
+    /// журнал) выключен — `make` НЕ вызывается. Сводки шейдеров этого слоя идут отдельным методом
+    /// [`Self::emit_shader_summary`]. Ошибка сборки — как у [`Self::emit_denoise`].
+    pub fn emit_processing_zoom(&self, make: impl FnOnce() -> Result<ProcessingZoomRecord, ProcessingRecordError>) {
+        let Some(shared) = self
+            .shared
+            .as_ref()
+            .filter(|shared| shared.is_layer_active(JournalLayer::ProcessingZoom))
+        else {
+            return;
+        };
+        match make() {
+            Ok(record) => shared.push_processing(ProcessingLaneRecord::ProcessingZoom(record)),
+            Err(error) => shared.note_malformed_processing(error),
+        }
     }
 
     /// Полная сетка искажения стабилизатора (FR30) запрошена на эту запись: журнал активен, слой `stabilization`

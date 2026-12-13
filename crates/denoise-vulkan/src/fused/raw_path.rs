@@ -14,7 +14,7 @@ use isp_vulkan::lens_shading_map::{LensShadingMapBuffer, LensShadingMapLimits};
 use isp_vulkan::normalized_plane::CleanedMosaic;
 use isp_vulkan::plane_meaning::{PLANE_MEANING_UNIFORM_BYTES, PlaneMeaningFacts, PlaneMeaningSlots};
 use isp_vulkan::quality::{QualityError, StreamGeneration};
-use isp_vulkan::viewfinder::front_pass::summary::{FrontLevelsPlan, FrontSummary};
+use isp_vulkan::viewfinder::front_pass::summary::FrontLevelsPlan;
 use isp_vulkan::viewfinder::front_pass::summary_pipelines::FrontLevelsPassVariant;
 use isp_vulkan::viewfinder::front_pass::{
     AwbTileBuffers, CheckedFrontGeometry, FRONT_PASS_UNIFORM_BYTES, check_front_params, check_front_raw_geometry,
@@ -24,6 +24,7 @@ use isp_vulkan::viewfinder::{
     FrontPassAwbMode, LargestMosaicConfig, PreviewGridPlan, ViewfinderError, ViewfinderGeometry,
 };
 
+use super::denoise_summary::RawFrameSummaries;
 use super::grid_carry::{GridChangeAction, GridPlacement, resolve_grid_change};
 use super::inline_align::InlineAlignmentHook;
 use super::levels_summary::RawLevelsSummary;
@@ -193,7 +194,7 @@ impl FusedDenoiser {
         preview_grid: Option<&PreviewGridPlan>,
         inline_align: Option<InlineAlignmentHook<'_>>,
         stage: FusedSpatialStage,
-        summary: FrontSummary,
+        summaries: RawFrameSummaries,
     ) -> Result<CleanedMosaic<'_>, QualityError> {
         let Some(raw_cfg) = self.raw.as_ref().map(|r| r.config) else {
             return Err(QualityError::InvalidConfig {
@@ -240,8 +241,9 @@ impl FusedDenoiser {
                 })?;
         }
 
-        // Сводка уровней: запрос проверяется ДО того, как шумодав заберёт факты кадра и тронет состояние.
-        let summary_plan = self.plan_raw_levels_summary(summary, preview.active_cells, preview.sampling)?;
+        // Сводки (уровни и стадии шумодава): запросы проверяются ДО того, как шумодав заберёт факты кадра.
+        let (summary_plan, denoise_grid) =
+            self.plan_raw_frame_summaries(summaries, preview.active_cells, preview.sampling)?;
 
         let facts = match &self.pending {
             Some(f) if f.sequence.0 == raw_frame.sequence => self.pending.take(),
@@ -315,6 +317,7 @@ impl FusedDenoiser {
         );
         let effective_inline_align = if self.temporal_enabled { inline_align } else { None };
 
+        self.begin_denoise_summary_frame(slot, denoise_grid);
         let result = self.execute_raw_frame(
             command_buffer,
             slot,
@@ -329,6 +332,7 @@ impl FusedDenoiser {
             effective_inline_align,
             stage,
         );
+        self.end_denoise_summary_frame();
 
         match result {
             Ok(()) => {
@@ -341,7 +345,7 @@ impl FusedDenoiser {
                 Ok(self.current_cleaned_mosaic())
             }
             Err(error) => {
-                self.discard_raw_levels_summary_pending(slot);
+                self.discard_raw_frame_summaries_pending(slot);
                 self.last_rollback = None;
                 self.ledger.request_reset(MemoryResetCause::ProcessingFailed);
                 self.clear_state_on_failure();
@@ -669,7 +673,7 @@ impl FusedDenoiser {
     /// Собирает тайминги и статистику AWB после завершения fence слота для `record_from_raw` и `record_preview_raw`.
     pub fn collect_raw_slot(&mut self, frame_slot: usize) -> Result<FusedRawReport, QualityError> {
         self.pipelines.release_slot_after_fence(frame_slot)?;
-        self.release_raw_levels_summary_slot_after_fence(frame_slot)?;
+        self.release_raw_frame_summary_slots_after_fence(frame_slot)?;
         let raw_state = self.raw.as_mut().ok_or_else(|| QualityError::InvalidConfig {
             what: "FusedDenoiser создан без raw_support".to_owned(),
         })?;

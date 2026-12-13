@@ -1,0 +1,12 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// ВАРИАНТ СО СВОДКОЙ (flight-recorder 04, стадия `denoise_spatial`): тот же результат, что у `fused_spatial_bilateral_cell.comp`,
+// плюс буфер сводки в привязке 7 (следующей за всеми привязками варианта). Включается выбором варианта; обычный вариант
+// не меняется. Одиннадцать полей — `fused_spatial_summary.glsl`.
+// Слитый Проход 3b: чистый Bilateral 5×5 → CleanedCellImage RGBA16F.
+#define FUSED_OUTPUT_CELL_IMAGE
+#define SHADER_SUMMARY_BINDING 7
+#define SHADER_SUMMARY_FIELDS 11
+// Поля 9 и 10 копятся максимумом (бит поля = бит маски).
+#define SHADER_SUMMARY_MAX_FIELD_MASK 0x600u
+#include "fused_spatial_main.glsl"

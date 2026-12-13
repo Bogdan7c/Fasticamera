@@ -16,6 +16,10 @@ pub enum MotionVulkanError {
     /// Несовместимая геометрия входного буфера мозаики.
     #[error("входной буфер мозаики {what}")]
     InvalidInputLayout { what: String },
+    /// Копию результатов плиток для журнала просили, а буферы копии не подготовлены
+    /// (`InlineAlignmentSession::prepare_tile_results` не вызывали): копия на этой записи не снята.
+    #[error("буферы копии результатов плиток не подготовлены (слот {slot})")]
+    TileCopyNotPrepared { slot: usize },
     /// Ошибка работы с Vulkan.
     #[error("Vulkan: {0}")]
     Gpu(#[from] GpuError),

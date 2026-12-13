@@ -8,7 +8,7 @@ use isp_vulkan::plane_mapping::PlaneMapping;
 use isp_vulkan::quality::StreamGeneration;
 
 use super::FusedOutcome;
-use super::grid_carry::GridPlacement;
+use super::grid_carry::{CarriedFrames, GridPlacement};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct WrittenCellOutput {
@@ -27,7 +27,7 @@ pub(crate) struct FusedRollbackSnapshot {
     pub last_was_restart: bool,
     pub pending_soft_rebase: bool,
     pub last_was_soft_rebase: bool,
-    pub last_was_grid_carry: bool,
+    pub last_carried_frames: Option<CarriedFrames>,
     pub last_step: Option<AnchorStep>,
     pub outcome: FusedOutcome,
     pub pair_prev_uses: [(StorageImagePreviousUse, StorageImagePreviousUse); 2],

@@ -1,7 +1,8 @@
 //! Слитый GPU-шумодав `HotPixels → Anchored CR5 → {Off | Bilateral 5×5 | ChromaOnlyHalfRes}`
 //! под Adreno 740 (`FusedDenoiser`, сессия `08b`, решения `DN81`–`DN82`).
 
-pub(crate) mod export_pipeline;
+pub(crate) mod denoise_summary;
+mod export_pipeline;
 mod grid_carry;
 pub(crate) mod inline_align;
 mod levels_summary;
@@ -33,6 +34,7 @@ use isp_vulkan::normalized_plane::{CleanedCellImage, CleanedMosaic, CleanedMosai
 use isp_vulkan::quality::QualityError;
 use isp_vulkan::viewfinder::ViewfinderError;
 
+use self::denoise_summary::DenoiseSummaryState;
 use self::grid_carry::GridCarry;
 use self::pipelines::FusedPipelines;
 use self::raw_path::RawState;
@@ -43,6 +45,12 @@ use crate::anchored::AnchoredHistoryView;
 use crate::frame::{TemporalFrameFacts, TemporalRefusal};
 use crate::layout::ExtentError;
 
+pub use self::denoise_summary::{
+    DENOISE_HOT_SUMMARY_FIELD_NAMES, DENOISE_READOUT_SUMMARY_FIELD_NAMES, DENOISE_SPATIAL_SUMMARY_FIELD_NAMES,
+    DENOISE_TEMPORAL_SUMMARY_FIELD_NAMES, DenoiseStageCollect, DenoiseStageInfo, DenoiseSummaryCollect,
+    DenoiseSummaryError, DenoiseSummaryReadouts, DenoiseSummaryRequest, DenoiseSummaryStage, RawFrameSummaries,
+    SPATIAL_CHANGE_CAP_SIGMA, SPATIAL_FIXED_POINT_SCALE, TEMPORAL_ACCEPTED_D2_CAP, TEMPORAL_ACCEPTED_D2_SCALE,
+};
 pub use self::export_pipeline::{CleanedRaw16Exporter, PendingCleanedRaw16, cleaned_dng_level_scale};
 pub use self::grid_carry::{CarriedFrames, GridChangePolicy};
 pub use self::inline_align::{InlineAlignPatch, InlineAlignmentHook, InlineAlignmentStage};
@@ -167,10 +175,14 @@ pub struct FusedDenoiser {
     /// Перенос памяти в новую сетку на ТЕКУЩЕМ кадре (решается при записи кадра, живёт только до его конца).
     pub(super) grid_carry: Option<GridCarry>,
     /// На последнем записанном кадре память перенесена из прежней сетки (не сброшена и не сложена обычным шагом).
-    pub(super) last_was_grid_carry: bool,
+    /// Сколько кадров накопления сохранила память, перенесённая из прежней сетки на ПОСЛЕДНЕМ записанном кадре
+    /// (`None` — перенос не выполнялся): предел веса перенесённой памяти.
+    pub(super) last_carried_frames: Option<CarriedFrames>,
     pub(super) last_step: Option<denoise_model::anchored::AnchorStep>,
     pub(super) outcome: FusedOutcome,
     pub(super) last_rollback: Option<FusedRollbackSnapshot>,
+    /// Близнецы и решение кадра для сводок стадий шумодава (слой `denoise` журнала); без запроса пусто.
+    pub(in crate::fused) denoise_summary: DenoiseSummaryState,
 }
 
 impl FusedDenoiser {
@@ -233,10 +245,11 @@ impl FusedDenoiser {
             last_was_soft_rebase: false,
             grid_change_policy: GridChangePolicy::default(),
             grid_carry: None,
-            last_was_grid_carry: false,
+            last_carried_frames: None,
             last_step: None,
             outcome: FusedOutcome::NoFrameYet,
             last_rollback: None,
+            denoise_summary: DenoiseSummaryState::default(),
         })
     }
 
@@ -272,7 +285,7 @@ impl FusedDenoiser {
         self.temporal_enabled = enabled;
         self.pending_soft_rebase = false;
         self.last_was_soft_rebase = false;
-        self.last_was_grid_carry = false;
+        self.last_carried_frames = None;
         self.tracker.reset();
         self.ledger.request_reset(if enabled {
             MemoryResetCause::Reenabled
@@ -322,7 +335,7 @@ impl FusedDenoiser {
         self.last_rollback = None;
         self.pending_soft_rebase = false;
         self.last_was_soft_rebase = false;
-        self.last_was_grid_carry = false;
+        self.last_carried_frames = None;
         self.ledger.request_reset(cause);
         if let Some(raw) = self.raw.as_mut() {
             raw.last_cell_written = None;
@@ -361,7 +374,25 @@ impl FusedDenoiser {
 
     /// Перенесена ли на последнем записанном кадре память из прежней сетки превью (а не сброшена).
     pub fn last_was_grid_carry(&self) -> bool {
-        self.last_was_grid_carry
+        self.last_carried_frames.is_some()
+    }
+
+    /// Предел веса накопления, с которым память перенесена из прежней сетки на последнем записанном кадре (`None` —
+    /// на этом кадре перенос не выполнялся). Снимок на момент записи кадра; откат отправки возвращает прежнее значение.
+    pub fn last_grid_carry_frames(&self) -> Option<CarriedFrames> {
+        self.last_carried_frames
+    }
+
+    /// Кадров в временной памяти с её начала (0 — памяти нет: сброс или рестарт ещё не записан). Для записи журнала:
+    /// сколько истории держал шумодав, когда принял решение по кадру.
+    pub fn frames_held(&self) -> u64 {
+        self.ledger.frames_held()
+    }
+
+    /// Предел накопления кадров, который шумодав ФАКТИЧЕСКИ передаёт шейдеру (предел ручки, ограниченный тем, что
+    /// кодирует карта счёта): та же формула, что у упаковки `FusedFrame`.
+    pub fn accumulation_limit_frames(&self) -> f32 {
+        uniforms::effective_accumulation_limit(&self.temporal_params)
     }
 
     pub fn accounting(&self) -> &LedgerAccounting {
@@ -432,7 +463,7 @@ impl FusedDenoiser {
         self.last_was_restart = snap.last_was_restart;
         self.pending_soft_rebase = snap.pending_soft_rebase;
         self.last_was_soft_rebase = snap.last_was_soft_rebase;
-        self.last_was_grid_carry = snap.last_was_grid_carry;
+        self.last_carried_frames = snap.last_carried_frames;
         self.last_step = snap.last_step;
         self.outcome = snap.outcome;
         self.resources.pairs[0].values_prev_use = snap.pair_prev_uses[0].0;
@@ -456,6 +487,8 @@ impl FusedDenoiser {
         // Сводка уровней слота записанного кадра не будет записана GPU: ожидание снимается (как у AWB выше).
         if let Some((slot, _)) = snap.awb_slot_to_clear {
             self.discard_raw_levels_summary_pending(slot);
+            // Сводки стадий слота (слой `denoise`) тоже не будут записаны GPU.
+            self.discard_denoise_summaries_pending(slot);
         }
     }
 
@@ -477,7 +510,7 @@ impl FusedDenoiser {
             last_was_restart: self.last_was_restart,
             pending_soft_rebase: self.pending_soft_rebase,
             last_was_soft_rebase: self.last_was_soft_rebase,
-            last_was_grid_carry: self.last_was_grid_carry,
+            last_carried_frames: self.last_carried_frames,
             last_step: self.last_step,
             outcome: self.outcome.clone(),
             pair_prev_uses: [
@@ -554,7 +587,7 @@ impl FusedDenoiser {
         self.last_was_soft_rebase = is_soft_rebase;
         // Память перенесена из прежней сетки только если кадр действительно сложен (а не начат заново по другой причине).
         let carry = self.grid_carry.filter(|_| is_soft_rebase);
-        self.last_was_grid_carry = carry.is_some();
+        self.last_carried_frames = carry.map(|carry| carry.carried);
         // Что лежит в памяти, которую переносит шаг: размер прежней сетки и предел веса накопления.
         let rebased_memory = match carry {
             Some(carry) => RebasedMemory {
@@ -599,7 +632,7 @@ impl FusedDenoiser {
         self.last_was_restart = false;
         self.pending_soft_rebase = false;
         self.last_was_soft_rebase = false;
-        self.last_was_grid_carry = false;
+        self.last_carried_frames = None;
         self.grid_carry = None;
         self.last_step = None;
         self.tracker.reset();

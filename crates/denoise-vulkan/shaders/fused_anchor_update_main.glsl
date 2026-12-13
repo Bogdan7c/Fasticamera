@@ -9,6 +9,10 @@ layout(constant_id = 2) const uint TEMPORAL_SAMPLER = 2u;
 #define FUSED_FRAME_BINDING 6
 #include "fused_common.glsl"
 #include "temporal_falloff.glsl"
+#ifdef SHADER_SUMMARY_BINDING
+// Сводка (flight-recorder 04): близнец `*_summary.comp` считает итоги складывания по зонам якоря.
+#include "fused_temporal_summary.glsl"
+#endif
 
 layout(set = 0, binding = 0) uniform sampler2D memory_in_tex;
 layout(set = 0, binding = 1) uniform utexture2D count_in_tex;
@@ -55,7 +59,14 @@ uint fused_flags_footprint_gather(vec2 uv, ivec2 cell_extent, vec2 inv_cell_size
     return mask & 0xfu;
 }
 
+#ifdef SHADER_SUMMARY_BINDING
+// Тело прохода вынесено из `main`, чтобы его ранние `return` (в том числе нитей гало) не обходили
+// `shader_summary_group_end()` с его `barrier()`: туда обязана дойти КАЖДАЯ нить группы. Обычный вариант собирается тем же
+// `void main()`, что и до сводки.
+void fused_anchor_update_body() {
+#else
 void main() {
+#endif
     ivec2 cell_extent = ivec2(fused_frame.anchor_shift.zw);
     ivec2 shift_cells = ivec2(int(fused_frame.anchor_shift.x), int(fused_frame.anchor_shift.y));
 
@@ -74,6 +85,9 @@ void main() {
         if (raw_cell.x < 0 || raw_cell.y < 0 || raw_cell.x >= cell_extent.x || raw_cell.y >= cell_extent.y) {
             return;
         }
+#ifdef SHADER_SUMMARY_BINDING
+        tsum_class = TSUM_RESTART_CELLS;
+#endif
         vec4 cur_dn0 = texelFetch(current_dn_tex, raw_cell, 0);
         uint cflags = texelFetch(current_flags_tex, raw_cell, 0).r & 0xfu;
         float sat_dn0 = fused_frame.temporal_params.y;
@@ -211,6 +225,10 @@ void main() {
         return;
     }
 
+#ifdef SHADER_SUMMARY_BINDING
+    // С этой точки нить — внутренняя нить плитки внутри кадра: она отвечает за свою ячейку якоря.
+    tsum_class = TSUM_OUT_OF_FRAME_CELLS;
+#endif
     if (!has_current) {
         imageStore(memory_out, raw_cell, old_count > 0.0 ? old_mem_dn : vec4(0.0));
         imageStore(count_out, raw_cell, uvec4(fused_encode_count_byte(old_count, old_sat), 0u, 0u, 0u));
@@ -218,6 +236,10 @@ void main() {
     }
 
     if (trusted_mask == 0u) {
+#ifdef SHADER_SUMMARY_BINDING
+        // Нет доверенных отсчётов: либо истории ещё нет, либо она (или кадр) пересвечена.
+        tsum_class = (old_count > 0.0) ? TSUM_SATURATED_CELLS : TSUM_NO_HISTORY_CELLS;
+#endif
         bool all_sat =
             ((cur_flags & 1u) != 0u || cur_dn.x >= sat_dn) &&
             ((cur_flags & 2u) != 0u || cur_dn.y >= sat_dn) &&
@@ -279,6 +301,21 @@ void main() {
     float strength = fused_frame.temporal_params.z;
     float n_next = min(old_count + 1.0, limit);
     float weight = rho * strength * (n_next - 1.0) / n_next;
+#ifdef SHADER_SUMMARY_BINDING
+    if (any_unexplained) {
+        tsum_class = TSUM_UNEXPLAINED_CELLS;
+    } else if (rho >= 1.0) {
+        tsum_class = TSUM_FULL_TRUST_CELLS;
+    } else if (rho > 0.0) {
+        tsum_class = TSUM_PARTIAL_TRUST_CELLS;
+    } else {
+        tsum_class = TSUM_REJECTED_CELLS;
+    }
+    tsum_weight_q1023 = uint(clamp(weight, 0.0, 1.0) * 1023.0 + 0.5);
+    if (rho > 0.0) {
+        tsum_d2_q64 = uint(min(d2, TSUM_ACCEPTED_D2_CAP) * TSUM_D2_SCALE + 0.5);
+    }
+#endif
     float new_count = min(1.0 / (1.0 - weight), limit);
     vec4 folded_dn = mix(cur_dn, hist_dn, ch_mask * weight);
     bool all_sat =
@@ -290,3 +327,13 @@ void main() {
     imageStore(memory_out, raw_cell, folded_dn * store_scale);
     imageStore(count_out, raw_cell, uvec4(fused_encode_count_byte(new_count, all_sat), 0u, 0u, 0u));
 }
+
+#ifdef SHADER_SUMMARY_BINDING
+void main() {
+    shader_summary_group_begin();
+    fused_anchor_update_body();
+    // Режим — тот, что шейдер читал из uniform-блока (его мог пропатчить GPU-решатель после записи CPU).
+    tsum_flush(fused_frame.extent_and_flags.z);
+    shader_summary_group_end();
+}
+#endif

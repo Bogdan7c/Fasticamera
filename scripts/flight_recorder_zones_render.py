@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from flight_recorder_zones import FieldKind, ParsedSummary, axis_ranges, classify_field, field_totals, zone_values
+from flight_recorder_zones import MEAN_NOT_OVER_AREA, FieldKind, ParsedSummary, axis_ranges, classify_field, field_totals, zone_values
 
 _AGGREGATE_LABELS = {"min": " (наименьшее по зонам)", "max": " (наибольшее по зонам)"}
 VALUE_DIGITS = 6  # знаков после запятой у долей и средних: хватает, чтобы видеть доли сотых процента
@@ -28,7 +28,10 @@ def render_digest_lines(digests: list[dict]) -> list[str]:
             elif name in digest["means"]:
                 lines.append(f"    {name}={total} среднее={format_value(digest['means'][name])}")
             else:
-                lines.append(f"    {name}={total}{_AGGREGATE_LABELS.get(digest.get('aggregates', {}).get(name), '')}")
+                scaled = digest.get("extreme_values", {}).get(name)
+                unit = "" if scaled is None else f"; в единицах поля {format_value(scaled)}"
+                label = _AGGREGATE_LABELS.get(digest.get("aggregates", {}).get(name), "")
+                lines.append(f"    {name}={total}{label[:-1] + unit + ')' if unit and label else label}")
         warp = digest.get("warp")
         if warp is not None:
             lines.append(
@@ -42,6 +45,8 @@ def _meaning_text(field_name: str) -> str:
     meaning = classify_field(field_name)
     if meaning.kind is FieldKind.COUNT:
         return "доля = число / площадь зоны"
+    if field_name in MEAN_NOT_OVER_AREA:
+        return f"сумма как есть (шкала {meaning.scale}); среднее делится не на площадь, а на число ячеек — см. производные поля шумодава (accepted_d2_mean, mean_weight)"
     if meaning.kind is FieldKind.Q_SUM:
         return f"среднее = сумма / ({meaning.scale} × площадь зоны)"
     if meaning.kind is FieldKind.MIN:

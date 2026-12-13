@@ -3,8 +3,8 @@
 
 Реестр `scripts/shader_stage_registry.toml` обязан описывать КАЖДЫЙ входной шейдер
 (`.comp`, `.frag`, `.vert` в `crates/*/shaders/` и `tools/**/shaders/`; `.glsl`-подключения не входят)
-ровно одним статусом: `summary` (стадия отдаёт сводку), `planned` (будет в сессии плана) или
-`excluded` (сводки не будет никогда, с причиной).
+ровно одним статусом: `summary` (стадия отдаёт сводку), `copied` (решения копируются как есть в запись журнала),
+`planned` (будет в сессии плана) или `excluded` (сводки не будет никогда, с причиной).
 
 Что проверяется:
   * схема реестра (обязательные поля каждого статуса, известные слои и классы исключений);
@@ -52,11 +52,13 @@ IGNORED_DIRECTORY_NAMES = frozenset({"target", "build", ".git", ".gradle", "node
 SUMMARY_SESSION_LABEL = "01a"
 
 STATUS_SUMMARY = "summary"
+STATUS_COPIED = "copied"
 STATUS_PLANNED = "planned"
 STATUS_EXCLUDED = "excluded"
 # Обязательные поля для каждого статуса (кроме общих `name`, `status`, `patterns`).
 REQUIRED_FIELDS_BY_STATUS = {
     STATUS_SUMMARY: ("layer", "summary_stage"),
+    STATUS_COPIED: ("layer", "journal_record"),
     STATUS_PLANNED: ("layer", "session", "reason"),
     STATUS_EXCLUDED: ("class", "reason"),
 }
@@ -95,6 +97,7 @@ class RegistryEntry:
     layer: str | None = None
     summary_stage: str | None = None
     session: str | None = None
+    journal_record: str | None = None
     exclusion_class: str | None = None
     reason: str | None = None
     extra_stages: tuple[ExtraStage, ...] = ()
@@ -286,6 +289,7 @@ def parse_entry(
         layer=layer,
         summary_stage=raw_entry.get("summary_stage"),
         session=raw_entry.get("session"),
+        journal_record=raw_entry.get("journal_record"),
         exclusion_class=exclusion_class,
         reason=raw_entry.get("reason"),
         extra_stages=extra_stages,
@@ -471,7 +475,7 @@ def check_registry(repo_root: Path, registry_path: Path) -> CheckReport:
         if not matching:
             report.problems.append(
                 f"unregistered shader stage: {file_path} — add it to scripts/shader_stage_registry.toml "
-                f"with summary/planned/excluded (шейдерная стадия не внесена в реестр)"
+                f"with summary/copied/planned/excluded (шейдерная стадия не внесена в реестр)"
             )
         elif len(matching) > 1:
             names = ", ".join(f"`{entry.name}`" for entry, _ in matching)
@@ -534,7 +538,9 @@ def format_stage_table(registry: Registry, report: CheckReport) -> str:
     for entry in registry.entries:
         files = report.files_by_entry.get(entry.name, [])
         if entry.status == STATUS_SUMMARY:
-            detail = f"{SUMMARY_SESSION_LABEL}; стадия журнала `{entry.summary_stage}`"
+            detail = f"{entry.session or SUMMARY_SESSION_LABEL}; стадия журнала `{entry.summary_stage}`"
+        elif entry.status == STATUS_COPIED:
+            detail = f"копия как есть в запись журнала `{entry.journal_record}`"
         elif entry.status == STATUS_PLANNED:
             detail = f"{entry.session}; {entry.reason}"
         else:

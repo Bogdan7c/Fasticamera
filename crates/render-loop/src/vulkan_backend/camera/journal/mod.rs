@@ -21,15 +21,20 @@
 //!    в другом crate-е, поэтому поток рендера замечает его сразу после вызова импорта (на этом же потоке).
 //! 4. Свои причины и маршруты поток рендера переводит в метки журнала здесь, словари `frame-journal` их не знают.
 
+pub(in crate::vulkan_backend::camera) mod denoise;
+mod denoise_summary;
 pub(in crate::vulkan_backend::camera) mod encoder;
 mod front_levels;
 pub(in crate::vulkan_backend::camera) mod loss;
+pub(in crate::vulkan_backend::camera) mod processing;
+mod processing_repeat;
 pub(in crate::vulkan_backend) mod screen;
 pub(in crate::vulkan_backend::camera) mod speed;
 pub(in crate::vulkan_backend::camera) mod stabilization;
 pub(in crate::vulkan_backend::camera) mod steps;
 mod summary;
 pub(in crate::vulkan_backend::camera) mod summary_failure;
+mod summary_scratch;
 
 use frame_journal::JournalSink;
 
@@ -44,10 +49,15 @@ pub(in crate::vulkan_backend) struct RenderJournal {
     steps: StepGpuLedger,
     /// Состояние записей экрана: поколение swapchain, факты тика.
     screen: ScreenJournalState,
+    /// Для какого файла журнала и после какого включения слоя записано полное состояние обработки (повтор состояния,
+    /// FR36; см. `processing_repeat`).
+    processing_params_repeat: processing_repeat::ProcessingParamsRepeat,
     /// Последний отданный коэффициент зума (отдаётся только при изменении).
     last_zoom_ratio: Option<f32>,
     /// Какие стадии уже записали событие «сводка шейдера недоступна» в этом взводе (раз за взвод, см. `summary`).
     summary_unavailable_reported: summary::UnavailableReported,
+    /// Черновик слов зон сводки: одно выделение за жизнь журнала, на кадр памяти не берётся (см. `summary_scratch`).
+    summary_scratch: summary::SummaryScratch,
     /// Глубина очереди видео на входе в последнее пробуждение шагов (для записи `video_step_cpu`).
     queue_depth_at_wake: usize,
     /// Сколько стабилизаторов создано за жизнь потока рендера (номер экземпляра в записях слоя `stabilization`).

@@ -43,7 +43,7 @@ const PLANE_HOT_PACK_BINDINGS: [BindingKind; 8] = [
     PlaneMeaningBindings::LENS_SHADING_MAP_KIND,
 ];
 
-const HOT_DETECT_BINDINGS: [BindingKind; 7] = [
+pub(super) const HOT_DETECT_BINDINGS: [BindingKind; 7] = [
     BindingKind::SampledImage,
     BindingKind::SampledImage,
     BindingKind::ReadOnlyStorageBuffer,
@@ -61,7 +61,7 @@ const HOT_APPLY_BINDINGS: [BindingKind; 5] = [
     BindingKind::UniformBuffer,
 ];
 
-const UPDATE_BINDINGS: [BindingKind; 7] = [
+pub(super) const UPDATE_BINDINGS: [BindingKind; 7] = [
     BindingKind::CombinedImageSampler,
     BindingKind::SampledImage,
     BindingKind::CombinedImageSampler,
@@ -71,7 +71,7 @@ const UPDATE_BINDINGS: [BindingKind; 7] = [
     BindingKind::UniformBuffer,
 ];
 
-const fn temporal_out_bindings(plane_out: bool) -> [BindingKind; 9] {
+pub(super) const fn temporal_out_bindings(plane_out: bool) -> [BindingKind; 9] {
     [
         if plane_out {
             BindingKind::ReadWriteStorageBuffer
@@ -700,7 +700,7 @@ fn make_sampler_slots(
     clippy::too_many_arguments,
     reason = "специализация локального размера группы и режима выборки истории"
 )]
-fn create_sampler_pipeline(
+pub(super) fn create_sampler_pipeline(
     context: &GpuContext,
     label: &'static str,
     spirv: &'static [u8],
@@ -737,7 +737,7 @@ fn create_sampler_pipeline(
     )
 }
 
-fn sampler_index(sampler: HistorySampler) -> usize {
+pub(super) fn sampler_index(sampler: HistorySampler) -> usize {
     match sampler {
         HistorySampler::Nearest => 0,
         HistorySampler::Bilinear => 1,

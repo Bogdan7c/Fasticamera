@@ -12,6 +12,8 @@ from dataclasses import asdict, dataclass
 
 from flight_recorder_config import MIN_INTERVALS_FOR_MEDIAN, Thresholds
 from flight_recorder_log import Journal, int_field, str_field
+from flight_recorder_denoise import DENOISE_LAYER_NAME, layer_enabled
+from flight_recorder_denoise_anomalies import explained_base_event_keys, find_denoise_anomalies
 from flight_recorder_speed_anomalies import find_speed_anomalies
 from flight_recorder_stab_anomalies import find_stab_anomalies
 from flight_recorder_timeline import (
@@ -93,7 +95,7 @@ def analyze_journal(journal: Journal, timeline: Timeline, thresholds: Thresholds
     warnings: list[str] = []
     frames = _camera_frames(journal)
     period_ns = _median_sensor_period_ns(frames)  # один период кадра на обе проверки: разрыв сенсора и шаг видео
-    _events(journal, collector)
+    _events(journal, collector, thresholds)
     _camera_frame_gaps(frames, period_ns, collector, thresholds)
     _video_steps(journal, collector, thresholds, period_ns, warnings)
     _submits_and_packets(journal, timeline, collector)
@@ -103,6 +105,7 @@ def analyze_journal(journal: Journal, timeline: Timeline, thresholds: Thresholds
     _untimed_presents(journal, collector, warnings)
     find_speed_anomalies(journal, timeline, thresholds, period_ns, collector, warnings)  # слой Speed & Encoder (выкл. — пропуск)
     find_stab_anomalies(journal, thresholds, collector, warnings)  # слой Stabilization & Gyro (выкл. — пропуск)
+    find_denoise_anomalies(journal, thresholds, collector, warnings)  # слой Denoise & Motion (выкл. — пропуск, кроме потери полосы)
     _footer_records_lost(journal, collector)
     collector.found.sort(key=lambda anomaly: anomaly.t)
     return AnomalyReport(collector.found, warnings)
@@ -124,13 +127,67 @@ def _describe_fields(record: dict, skip: frozenset[str]) -> str:
 # ---- события телефона (FR4): все — аномалии ----
 
 
-def _events(journal: Journal, collector: _Collector) -> None:
+# События основы про сбросы шумодава (E36): при включённом слое их разбирают свои проверки (`denoise_reset_run`,
+# `denoise_gpu_fallback_run`, `denoise_reset_unexplained`) и сводка; общей строкой «событие» они бы забили вывод (каждый сброс на
+# 4K60). Слой выключен — собственных проверок нет, и события идут общим путём, как любые другие; кроме штатного первого кадра и
+# сбросов, объяснённых причиной или событием рядом (`explained_base_event_keys`): остальные собираются в серии.
+DENOISE_RESET_EVENTS = frozenset({"denoise_reset", "denoise_gpu_reset"})
+
+
+def _events(journal: Journal, collector: _Collector, thresholds: Thresholds) -> None:
+    denoise_checks_on = layer_enabled(journal, DENOISE_LAYER_NAME)
+    # Слой выключен: сбросы, объяснённые причиной или событием рядом (смена объектива, потока, зума), аномалией не считаются —
+    # те же правила, что у слоя, по тому, что есть в основе. Нормальная запись с переключением объективов остаётся тихой.
+    explained_resets = set() if denoise_checks_on else explained_base_event_keys(journal, thresholds)
+    layer_off_resets: list[dict] = []
     for record in journal.records:
         if record.get("k") != "event":
             continue
         name = str_field(record, "event") or "?"
+        if denoise_checks_on and name in DENOISE_RESET_EVENTS:
+            continue
+        if name == "denoise_reset" and record.get("reason") == "first_frame" and record.get("cause") is None:
+            continue  # начало цепочки шумодава — штатный сброс (E36 пишет его всегда); без слоя иначе у каждой записи была бы «аномалия»
+        if name in DENOISE_RESET_EVENTS:
+            if (int_field(record, "seq"), int_field(record, "sensor_ns")) in explained_resets:
+                continue
+            layer_off_resets.append(record)  # слой выключен: сбросы собираются в серии ниже (на 4K60 их ~12 в секунду)
+            continue
         details = _describe_fields(record, EVENT_SERVICE_FIELDS)
         collector.add(f"event:{name}", record, f"{name} {details}".strip())
+    _layer_off_reset_runs(layer_off_resets, collector, thresholds)
+
+
+def _layer_off_reset_runs(resets: list[dict], collector: _Collector, thresholds: Thresholds) -> None:
+    """Сбросы шумодава из событий основы при ВЫКЛЮЧЕННОМ слое: соседние (не дальше ``denoise_cluster_gap_frames`` кадров) — одна находка.
+
+    Без слоя нет записей кадров, по которым склеиваются сброс видеокарты и эхо процессора, поэтому каждое событие остаётся
+    событием; но печатать их по одному на 4K60 (~12 в секунду) значит забить вывод. Одиночный сброс печатается как раньше.
+    """
+    clusters: list[list[dict]] = []
+    for record in sorted((record for record in resets if int_field(record, "seq") is not None), key=lambda record: record["seq"]):
+        if clusters and record["seq"] - clusters[-1][-1]["seq"] <= thresholds.denoise_cluster_gap_frames:
+            clusters[-1].append(record)
+        else:
+            clusters.append([record])
+    for record in resets:
+        if int_field(record, "seq") is None:  # без ключа кадра склеивать нечем: как отдельное событие
+            collector.add(f"event:{record.get('event')}", record, f"{record.get('event')} {_describe_fields(record, EVENT_SERVICE_FIELDS)}".strip())
+    for cluster in clusters:
+        if len(cluster) == 1:
+            record = cluster[0]
+            collector.add(f"event:{record.get('event')}", record, f"{record.get('event')} {_describe_fields(record, EVENT_SERVICE_FIELDS)}".strip())
+            continue
+        by_name = Counter(str_field(record, "event") for record in cluster)
+        reasons = Counter(str_field(record, "reason") for record in cluster if record.get("event") == "denoise_reset")
+        span_s = (cluster[-1]["t"] - cluster[0]["t"]) / 1e9
+        collector.add(
+            "event:denoise_reset_run", cluster[0],
+            f"{len(cluster)} сбросов памяти шумодава за {span_s:.2f} с (seq {cluster[0]['seq']}..{cluster[-1]['seq']}): "
+            + ", ".join(f"{name}={count}" for name, count in sorted(by_name.items()))
+            + (f"; причины процессора: {', '.join(f'{reason}={count}' for reason, count in reasons.most_common())}" if reasons else "")
+            + "; слой Denoise & Motion выключен: включите его, чтобы склеить сброс видеокарты с эхом процессора и увидеть причину каждого сброса",
+        )
 
 
 # ---- ось кадров камеры ----

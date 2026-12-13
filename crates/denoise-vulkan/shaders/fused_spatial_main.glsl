@@ -23,6 +23,10 @@ layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z = 1) in;
 #define FUSED_FORCE_CELL_CENTRE
 #endif
 #include "fused_common.glsl"
+#ifdef SHADER_SUMMARY_BINDING
+// Сводка (flight-recorder 04): близнец `*_summary.comp` считает, что сделала чистка, по зонам кадра.
+#include "fused_spatial_summary.glsl"
+#endif
 
 #ifdef FUSED_OUTPUT_CELL_IMAGE
 layout(set = 0, binding = 0, rgba16f) uniform writeonly image2D cell_out;
@@ -143,7 +147,13 @@ void fused_store_spatial_output(uvec2 cell, uint width, vec4 out_dn) {
 #endif
 }
 
+#ifdef SHADER_SUMMARY_BINDING
+// Тело прохода вынесено из `main`, чтобы его ранние `return` не обходили `shader_summary_group_end()` с его `barrier()`:
+// туда обязана дойти КАЖДАЯ нить группы. Обычный вариант собирается тем же `void main()`, что и до сводки.
+void fused_spatial_body() {
+#else
 void main() {
+#endif
     uint width = fused_frame.extent_and_flags.x;
     uint height = fused_frame.extent_and_flags.y;
     uint cw = width >> 1u;
@@ -244,6 +254,12 @@ void main() {
     float fresh_mult = 1.0 + (fresh_boost - 1.0) / n_eff;
     float t_sh = clamp((abs(float(cy.x)) * FUSED_INV_DN_SCALE) / shadow_level, 0.0, 1.0);
     float scale = (fresh_mult / sqrt(n_eff)) * (shadow_boost + (1.0 - shadow_boost) * t_sh);
+#ifdef SHADER_SUMMARY_BINDING
+    // С этой точки нить — ячейка внутри кадра (нити вне кадра вышли выше): она отвечает за свою ячейку.
+    ssum_active = true;
+    ssum_n_eff = n_eff;
+    ssum_scale = scale;
+#endif
 
     const float SQRT_HALF_LOG2E = 0.849321800288;
     FHP_FLOAT k_sp_c = FHP_CONST((-FUSED_LOG2E * 0.5) / (1.8 * 1.8));
@@ -266,6 +282,9 @@ void main() {
     // что убирает перерасход регистров и расхождение подгрупп (warp divergence) на Adreno 740.
     float fresh_luma_mix = (luma_strength > 0.0) ? clamp((3.0 - n_eff) * 0.5, 0.0, 1.0) : 0.0;
     if (chroma_strength == 0.0 && fresh_luma_mix == 0.0) {
+#ifdef SHADER_SUMMARY_BINDING
+        ssum_bypass = true;
+#endif
         fused_store_spatial_output(cell, width, orig_dn);
         return;
     }
@@ -315,6 +334,14 @@ void main() {
     float y_delta_dn = do_y ? (float(sum_dy) / float(sum_w_y)) * fresh_luma_mix : 0.0;
     float cr_out = (chroma_strength == 0.0) ? float(cy.y) : (float(cy.y) + float(sum_dcr) / float(sum_w_c));
     float cb_out = (chroma_strength == 0.0) ? float(cy.z) : (float(cy.z) + float(sum_dcb) / float(sum_w_c));
+#ifdef SHADER_SUMMARY_BINDING
+    ssum_fresh_mix = fresh_luma_mix;
+    ssum_y_cleaned = do_y;
+    ssum_note_changes(
+        y_delta_dn, cns.sigma_y_dn,
+        cr_out - float(cy.y), cns.sigma_cr_dn,
+        cb_out - float(cy.z), cns.sigma_cb_dn);
+#endif
 
     uint cfa = plane_meaning.layout_and_policy.x;
     float g1;
@@ -410,6 +437,13 @@ void main() {
     float dg_out = (luma_strength == 0.0) ? float(cy.w) : (float(cy.w) + float(sum_ddg) / float(sum_w_dg));
     float cr_out = (chroma_strength == 0.0) ? float(cy.y) : (float(cy.y) + float(sum_dcr) / float(sum_w_c));
     float cb_out = (chroma_strength == 0.0) ? float(cy.z) : (float(cy.z) + float(sum_dcb) / float(sum_w_c));
+#ifdef SHADER_SUMMARY_BINDING
+    ssum_y_cleaned = (luma_strength != 0.0);
+    ssum_note_changes(
+        y_out - float(cy.x), cns.sigma_y_dn,
+        cr_out - float(cy.y), cns.sigma_cr_dn,
+        cb_out - float(cy.z), cns.sigma_cb_dn);
+#endif
     vec4 clean_dn = fused_ycc_to_cell(vec4(y_out, cr_out, cb_out, dg_out));
 #endif
 
@@ -418,5 +452,17 @@ void main() {
         ((clipped_mask & 2u) != 0u || orig_dn.y >= clip_dn) ? orig_dn.y : clean_dn.y,
         ((clipped_mask & 4u) != 0u || orig_dn.z >= clip_dn) ? orig_dn.z : clean_dn.z,
         ((clipped_mask & 8u) != 0u || orig_dn.w >= clip_dn) ? orig_dn.w : clean_dn.w);
+#ifdef SHADER_SUMMARY_BINDING
+    ssum_clipped_kept = (clipped_mask & 0xfu) != 0u || any(greaterThanEqual(orig_dn, vec4(clip_dn)));
+#endif
     fused_store_spatial_output(cell, width, final_dn);
 }
+
+#ifdef SHADER_SUMMARY_BINDING
+void main() {
+    shader_summary_group_begin();
+    fused_spatial_body();
+    ssum_flush();
+    shader_summary_group_end();
+}
+#endif

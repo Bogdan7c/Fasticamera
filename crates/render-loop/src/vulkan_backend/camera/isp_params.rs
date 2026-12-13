@@ -64,6 +64,8 @@ use isp_model::tone::ToneCurveSettings;
 use isp_model::tone::base::ToneBase;
 use look_contract::{LookSettings, ToneBaseModel};
 
+use frame_journal::record::ParamChangeSet;
+
 use crate::config::ViewfinderToneConfig;
 
 use super::isp_params_stops::{KnobStopsMemo, KnobStopsOutcome};
@@ -174,6 +176,8 @@ struct StreamBoundState {
     current: Option<(ResolvedInputs, IspParams)>,
     /// Упоры ручек теплоты и оттенка для экрана (решения 288, 293): считаются при смене белой или этих двух ручек.
     knob_stops: KnobStopsMemo,
+    /// Последний названный журналу набор стадий ISP этого потока (чистое наблюдение, E10).
+    applied_stages: applied_stages::AppliedStagesMemory,
 }
 
 impl StreamBoundState {
@@ -183,6 +187,7 @@ impl StreamBoundState {
             last_hints: None,
             current: None,
             knob_stops: KnobStopsMemo::default(),
+            applied_stages: applied_stages::AppliedStagesMemory::default(),
         }
     }
 }
@@ -217,6 +222,9 @@ pub struct IspParamsCache {
     sensor: Option<CachedSensor>,
     /// Подсказки и параметры текущего потока (`None` — потока нет или он забыт).
     bound: Option<StreamBoundState>,
+    /// Входы, изменившиеся в ПОСЛЕДНЕМ вызове `prepare*` (непусто только при исходе `Resolved`): факт решения для
+    /// журнала, читается [`IspParamsCache::last_resolve_changes`] сразу после вызова. Не влияет ни на что в параметрах.
+    last_changes: ParamChangeSet,
 }
 
 impl Default for IspParamsCache {
@@ -243,6 +251,7 @@ impl IspParamsCache {
             },
             sensor: None,
             bound: None,
+            last_changes: ParamChangeSet::empty(),
         }
     }
 
@@ -344,6 +353,13 @@ impl IspParamsCache {
         self.recipe.lens_shading = lens_shading;
     }
 
+    /// Какие входы изменились в последнем вызове `prepare*` против прежних параметров потока. Непусто только если он
+    /// кончился исходом [`ParamsOutcome::Resolved`]; первый пересчёт в потоке даёт `[stream]`. Чистый факт для
+    /// журнала (E10): параметры от него не зависят.
+    pub fn last_resolve_changes(&self) -> ParamChangeSet {
+        self.last_changes
+    }
+
     /// Действующие параметры текущего потока (`None` — в этом потоке ещё ни разу не посчитаны).
     pub fn current(&self) -> Option<&IspParams> {
         self.bound
@@ -406,7 +422,14 @@ impl IspParamsCache {
         output_profile: OutputProfile,
     ) -> ParamsDecision {
         // Раздельные заимствования: состояние потока и кэш сенсора — независимые поля.
-        let Self { recipe, sensor, bound } = self;
+        let Self {
+            recipe,
+            sensor,
+            bound,
+            last_changes,
+        } = self;
+        // Без нового пересчёта изменений нет: набор последнего решения не должен пережить его.
+        *last_changes = ParamChangeSet::empty();
         let bound = bind_to_stream(bound, &passport.stream);
         let (hints, source) = match &passport.capture {
             FrameCaptureMeta::Paired(details) => {
@@ -431,10 +454,11 @@ impl IspParamsCache {
             gamut,
             output_profile,
         };
-        let outcome = match bound.resolve_if_changed(sensor, recipe, &hints, request) {
-            Ok(outcome) => outcome,
-            Err(failure) => bound.fallback(failure, gamut, output_profile),
+        let (outcome, changed) = match bound.resolve_if_changed(sensor, recipe, &hints, request) {
+            Ok(resolution) => resolution,
+            Err(failure) => (bound.fallback(failure, gamut, output_profile), ParamChangeSet::empty()),
         };
+        *last_changes = changed;
         ParamsDecision { hints: source, outcome }
     }
 }
@@ -484,7 +508,7 @@ impl StreamBoundState {
         recipe: &ProcessingRecipe,
         hints: &CaptureColorHints,
         request: FrameResolveRequest,
-    ) -> Result<ParamsOutcome, ParamsFailure> {
+    ) -> Result<(ParamsOutcome, ParamChangeSet), ParamsFailure> {
         let FrameResolveRequest {
             white,
             exposure_gain,
@@ -503,7 +527,7 @@ impl StreamBoundState {
             tone_base: recipe.tone_base,
         };
         if self.current.as_ref().is_some_and(|(current, _)| *current == inputs) {
-            return Ok(ParamsOutcome::Unchanged);
+            return Ok((ParamsOutcome::Unchanged, ParamChangeSet::empty()));
         }
         let sensor = sensor_for(sensor, &self.stream)?;
         let frame =
@@ -532,8 +556,10 @@ impl StreamBoundState {
             &recipe.look_model,
             &recipe.look,
         );
+        // Что изменилось, считает владелец входов (`change.rs`): сравнение со входами ПРЕЖНЕГО пересчёта этого потока.
+        let changed = inputs.changes_since(self.current.as_ref().map(|(previous, _)| previous));
         self.current = Some((inputs, params));
-        Ok(ParamsOutcome::Resolved)
+        Ok((ParamsOutcome::Resolved, changed))
     }
 
     /// Пересчёт не удался: прежние параметры этого потока, если они посчитаны под тот же охват
@@ -574,9 +600,15 @@ fn sensor_for<'a>(
     }
 }
 
+mod applied_stages;
+mod change;
+mod look_fingerprint;
+
+pub(in crate::vulkan_backend::camera) use applied_stages::StageSetChange;
+
 #[cfg(test)]
 #[path = "isp_params_tests.rs"]
-mod tests;
+pub(in crate::vulkan_backend::camera) mod tests;
 
 #[cfg(test)]
 #[path = "isp_params_lens_shading_tests.rs"]

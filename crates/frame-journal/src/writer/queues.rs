@@ -3,15 +3,16 @@
 use std::sync::mpsc::Receiver;
 
 use crate::config::JournalConfig;
-use crate::record::{QueuedRecord, StampedRecord, StampedStabilization};
+use crate::record::{QueuedRecord, StampedProcessing, StampedRecord, StampedStabilization};
 use crate::summary::StampedSummary;
 
-/// Получатели основной очереди и полос (сводок и слоя `stabilization`). Живут у потока записи; между его
+/// Получатели основной очереди и полос (сводок, слоя `stabilization` и `processing`). Живут у потока записи; между его
 /// запусками лежат в `QueueSlot`.
 pub(crate) struct WriterQueues {
     pub records: Receiver<StampedRecord>,
     pub summaries: Receiver<StampedSummary>,
     pub stabilization: Receiver<StampedStabilization>,
+    pub processing: Receiver<StampedProcessing>,
 }
 
 impl WriterQueues {
@@ -19,7 +20,7 @@ impl WriterQueues {
     ///
     /// За такт берётся не больше ёмкости каждой полосы, чтобы нагруженный продюсер не запер цикл потока.
     /// Порядок внутри каждой полосы сохраняется; при равных метках порядок полос такой: основа, сводки, слой
-    /// `stabilization`. Сводка и запись слоя упаковываются здесь, на потоке записи: аллокация не касается
+    /// `stabilization`, полоса `processing`. Сводка и запись слоя упаковываются здесь, на потоке записи: аллокация не касается
     /// горячего пути. Метка строки (`t`) — момент отдачи записи продюсером, а не время сенсора кадра.
     pub(crate) fn drain_in_time_order(&self, config: &JournalConfig) -> Vec<StampedRecord> {
         let base: Vec<StampedRecord> = std::iter::from_fn(|| self.records.try_recv().ok())
@@ -37,9 +38,18 @@ impl WriterQueues {
                 timestamp_ns: stamped.timestamp_ns,
                 record: QueuedRecord::Stabilization(stamped.record.pack_for_writer()),
             });
-        // Слияние попарное: сначала основа со сводками, потом результат со слоем (при равных метках первым
-        // остаётся уже слитое, то есть основа и сводки идут раньше записей слоя).
-        merge_by_timestamp(merge_by_timestamp(base, summaries), stabilization)
+        let processing = std::iter::from_fn(|| self.processing.try_recv().ok())
+            .take(config.processing_queue_capacity)
+            .map(|stamped| StampedRecord {
+                timestamp_ns: stamped.timestamp_ns,
+                record: QueuedRecord::Processing(stamped.record.pack_for_writer()),
+            });
+        // Слияние попарное, по порядку полос: основа со сводками, результат со слоем `stabilization`, результат с полосой
+        // `processing` (при равных метках первым остаётся уже слитое, то есть порядок полос при равенстве — тот же).
+        merge_by_timestamp(
+            merge_by_timestamp(merge_by_timestamp(base, summaries), stabilization),
+            processing,
+        )
     }
 }
 
@@ -135,10 +145,13 @@ mod tests {
 
     /// Настоящие полосы: порядок по меткам времени, а при равной метке — основа, сводка, слой `stabilization`.
     #[test]
-    fn drain_orders_three_lanes_by_stamp_and_breaks_ties_base_then_summary_then_stabilization() {
+    fn drain_orders_four_lanes_by_stamp_and_breaks_ties_base_summary_stabilization_processing() {
         use std::sync::mpsc::sync_channel;
 
-        use crate::record::{StabControlOp, StabControlRecord, StabilizationRecord, StampedStabilization};
+        use crate::record::{
+            ProcessingLaneRecord, ProcessingZoomRecord, StabControlOp, StabControlRecord, StabilizationRecord,
+            StampedProcessing, StampedStabilization, ZoomPlanChangedRecord, ZoomPlanKind,
+        };
         use crate::summary::{
             JournalSummaryGrid, ShaderSummaryRecord, SummaryExtent, SummaryFrameKey, SummaryShape, SummaryUnit,
         };
@@ -146,10 +159,12 @@ mod tests {
         let (record_sender, records) = sync_channel(8);
         let (summary_sender, summaries) = sync_channel(8);
         let (stabilization_sender, stabilization) = sync_channel(8);
+        let (processing_sender, processing) = sync_channel(8);
         let queues = WriterQueues {
             records,
             summaries,
             stabilization,
+            processing,
         };
         let summary_at = |timestamp_ns: u64| StampedSummary {
             timestamp_ns,
@@ -181,7 +196,23 @@ mod tests {
                 before_frame_id: 0,
             }),
         };
-        // Слой: метки 3, 5, 9; сводка: 5, 7; основа: 5, 8. Равные метки (5) — по порядку полос.
+        let plan_changed_at = |timestamp_ns: u64| StampedProcessing {
+            timestamp_ns,
+            record: ProcessingLaneRecord::ProcessingZoom(ProcessingZoomRecord::ZoomPlanChanged(
+                ZoomPlanChangedRecord {
+                    seq: 1,
+                    sensor_ns: 1,
+                    from: ZoomPlanKind::Wide,
+                    to: ZoomPlanKind::Sharp,
+                    switches: 1,
+                },
+            )),
+        };
+        // Слой `stabilization`: метки 3, 5, 9; сводка: 5, 7; основа: 5, 8; полоса `processing`: 1, 5, 9.
+        // Равные метки (5 и 9) — по порядку полос: основа, сводка, слой `stabilization`, полоса `processing`.
+        processing_sender.send(plan_changed_at(1)).unwrap();
+        processing_sender.send(plan_changed_at(5)).unwrap();
+        processing_sender.send(plan_changed_at(9)).unwrap();
         stabilization_sender.send(control_at(3)).unwrap();
         stabilization_sender.send(control_at(5)).unwrap();
         stabilization_sender.send(control_at(9)).unwrap();
@@ -198,13 +229,16 @@ mod tests {
         assert_eq!(
             order,
             vec![
+                (1, "zoom_plan_changed"),
                 (3, "stab_control"),
                 (5, "action"),
                 (5, "shader_summary"),
                 (5, "stab_control"),
+                (5, "zoom_plan_changed"),
                 (7, "shader_summary"),
                 (8, "action"),
                 (9, "stab_control"),
+                (9, "zoom_plan_changed"),
             ]
         );
     }

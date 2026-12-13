@@ -25,6 +25,7 @@
 mod acquired;
 mod collect;
 mod denoise;
+mod denoise_journal;
 mod dual_cam;
 mod dual_cam_steps;
 mod encoder_attach;
@@ -32,6 +33,7 @@ mod errors;
 mod frame_plans;
 mod journal_hooks;
 mod prepare;
+mod processing_journal;
 mod record;
 mod release;
 mod shutdown;
@@ -83,6 +85,7 @@ use super::lease::{FrameChange, LeaseLedger};
 use super::look_stops_publisher::LookStopsPublisher;
 use super::ownership::OwnershipPlan;
 use super::pipelines::CameraPipelines;
+use super::pipelines::viewfinder_denoise::DenoiseFactsWish;
 use super::settings::ViewfinderSettings;
 use super::statistics_schedule::{StatisticsDecision, StatisticsSchedule};
 use super::still::StillFeedRecorder;
@@ -684,7 +687,8 @@ impl CameraSession {
                 self.note_still_present(&content, recorded, composed, new_lease.as_ref(), &outcome);
                 self.journal_note_screen_present(pipelines, &content, recorded, composed, &outcome);
                 self.note_submitted_viewfinder(slot, &content, recorded);
-                pipelines.finish_denoise_submitted(slot, self.viewfinder.denoise_mut());
+                // Видоискатель не идёт при взведённом видео, а журнал пишет только запись видео: итог шумодава не нужен.
+                pipelines.finish_denoise_submitted(slot, self.viewfinder.denoise_mut(), DenoiseFactsWish::NotWanted);
                 if let Some((transition, report)) = committed {
                     let replaced_by_held = processed && composed == Composed::Held;
                     self.note_transition_presented(now, transition, report, replaced_by_held);

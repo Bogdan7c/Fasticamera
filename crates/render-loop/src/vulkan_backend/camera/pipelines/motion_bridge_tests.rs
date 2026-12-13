@@ -539,3 +539,7 @@ fn sliding_keyframe_promotion_resets_gyro_base_keeps_anchor_gen_and_filters_stal
 fn ts_after(base: i64, k: i64, step: i64) -> i64 {
     base + k * step
 }
+
+// Тесты журнальных фактов моста (flight-recorder 04): отдельный файл, чтобы этот не рос.
+#[path = "motion_bridge_journal_tests.rs"]
+mod journal_tests;

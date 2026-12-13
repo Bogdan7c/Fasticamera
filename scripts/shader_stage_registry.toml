@@ -10,10 +10,15 @@
 #              в записи `shader_summary`). Проверка требует рядом близнеца `<имя>_summary.<расширение>`, который
 #              (через `#include`) подключает `shader_summary.glsl` и определяет `SHADER_SUMMARY_BINDING`.
 #              Сами близнецы отдельно в реестр не вносятся: они считаются частью записи своего обычного файла.
+#              Необязательное `session` — сессия плана, где стадия подключена (в таблице `--list`; по умолчанию 01a).
 #              Необязательное `extra_stages` — дополнительные стадии журнала, которые отдаёт ТОТ ЖЕ проход шейдера из
 #              тех же близнецов: список `{ summary_stage, layer, patterns }`, шаблоны — подмножество файлов самой записи
 #              (например, `video_warp` слоя `stabilization` у вариантов хвоста с варпом). Стадия журнала принадлежит
 #              ровно одной записи.
+#   copied   — решения стадии не сводятся по зонам, а КОПИРУЮТСЯ как есть в запись журнала (например, результат каждой
+#              плитки выравнивания `tile_align_lk` ложится в запись `denoise_align`, решение владельца FR33). Обязательны
+#              `layer` и `journal_record` (имя записи журнала, куда копируется результат). Близнеца у такой стадии нет:
+#              копия — отдельная команда рядом с обычным проходом, а не вариант шейдера.
 #   planned  — сводка будет в одной из следующих сессий плана. Обязательны `layer`, `session` и `reason`.
 #   excluded — сводки не будет никогда. Обязательны `class` (класс исключения) и `reason`.
 #
@@ -33,6 +38,9 @@ exclusion_classes = [
     "diagnostics",     # отладочный рисовальщик, тестовая картинка, замеры устройства
     "bench",           # только стенд, тест, лаборатория или эталон для сравнения
     "unused_fallback", # запасной путь, который продукт не выбирает
+    "no_region_decisions", # стадия не принимает решений по областям кадра (строит данные для следующей): сводить нечего
+    "read_by_cpu",     # итог стадии уже читает CPU целиком и кладёт в журнал сам (сводка по зонам не нужна)
+    "patch_layout",    # проход по списку патчей предыдущей стадии, а не по зонам кадра: решения сосчитаны там
 ]
 
 # ---------------------------------------------------------------------------------------------------------
@@ -70,37 +78,58 @@ patterns = [
     "crates/denoise-vulkan/shaders/fused_raw_area_hot_pack_{raw10,raw16}{,_awb}.comp",
 ]
 
-# ---------------------------------------------------------------------------------------------------------
-# planned: сводка появится в сессии своего слоя
-# ---------------------------------------------------------------------------------------------------------
+# Сессия 04 (слой `denoise`, «Denoise & Motion»): по записи на стадию журнала — у каждой своя таблица полей, свой размер
+# группы и своя сетка зон (временная стадия — в сетке якоря с выходом группы 14×14). Близнецы строятся лениво и только
+# по запросу слоя (`FusedDenoiser::ensure_denoise_summaries`); ниже перечислены все варианты, которые продукт выбирает.
 
 [[entry]]
-name = "denoise_cell_passes"
-status = "planned"
+name = "denoise_hot"
+status = "summary"
 layer = "denoise"
+summary_stage = "denoise_hot"
 session = "04"
-reason = "решения шумодава (горячие пиксели, якорь, временной и пространственный проходы) журналируются в сессии 04"
+patterns = ["crates/denoise-vulkan/shaders/fused_hot_detect{,_f16}.comp"]
+
+[[entry]]
+name = "denoise_temporal"
+status = "summary"
+layer = "denoise"
+summary_stage = "denoise_temporal"
+session = "04"
+patterns = ["crates/denoise-vulkan/shaders/fused_anchor_update.comp"]
+
+[[entry]]
+name = "denoise_readout"
+status = "summary"
+layer = "denoise"
+summary_stage = "denoise_readout"
+session = "04"
+patterns = ["crates/denoise-vulkan/shaders/fused_output_temporal_only_cell.comp"]
+
+[[entry]]
+name = "denoise_spatial"
+status = "summary"
+layer = "denoise"
+summary_stage = "denoise_spatial"
+session = "04"
 patterns = [
-    "crates/denoise-vulkan/shaders/fused_hot_detect{,_f16}.comp",
-    "crates/denoise-vulkan/shaders/fused_hot_apply.comp",
-    "crates/denoise-vulkan/shaders/fused_anchor_update.comp",
-    "crates/denoise-vulkan/shaders/fused_output_temporal_only_cell.comp",
     "crates/denoise-vulkan/shaders/fused_spatial_{bilateral,bilateral3x3,chroma_half,chroma_half3x3}_cell.comp",
 ]
 
+# ---------------------------------------------------------------------------------------------------------
+# copied: результат копируется в запись журнала как есть
+# ---------------------------------------------------------------------------------------------------------
+
 [[entry]]
-name = "denoise_motion_estimation"
-status = "planned"
+name = "denoise_tile_align"
+status = "copied"
 layer = "denoise"
-session = "04"
-reason = "оценка движения для шумодава (пирамида, шум по плиткам, выравнивание, гомография) — сессия 04"
-patterns = [
-    "crates/motion-vulkan/shaders/pyramid_base_cell_dn_l2.comp",
-    "crates/motion-vulkan/shaders/pyramid_downsample.comp",
-    "crates/motion-vulkan/shaders/tile_noise_from_hist.comp",
-    "crates/motion-vulkan/shaders/tile_align_lk.comp",
-    "crates/motion-vulkan/shaders/tile_solve_homography.comp",
-]
+journal_record = "denoise_align"
+patterns = ["crates/motion-vulkan/shaders/tile_align_lk.comp"]
+
+# ---------------------------------------------------------------------------------------------------------
+# planned: сводка появится в сессии своего слоя
+# ---------------------------------------------------------------------------------------------------------
 
 [[entry]]
 name = "photo_preview_tail"
@@ -131,6 +160,37 @@ patterns = [
 # ---------------------------------------------------------------------------------------------------------
 # excluded: сводки не будет
 # ---------------------------------------------------------------------------------------------------------
+
+[[entry]]
+name = "denoise_hot_apply"
+status = "excluded"
+class = "patch_layout"
+reason = "проход 1c применяет список патчей, который записал поиск горячих пикселей; решения сосчитаны там (`denoise_hot`: replaced_px, patched_cells), своих по-зонных решений у прохода нет (FR33)"
+patterns = ["crates/denoise-vulkan/shaders/fused_hot_apply.comp"]
+
+[[entry]]
+name = "denoise_motion_pyramid"
+status = "excluded"
+class = "no_region_decisions"
+reason = "пирамида яркости для выравнивания (база из ячеек и уменьшение) только строит данные, решений по областям кадра не принимает (FR33)"
+patterns = [
+    "crates/motion-vulkan/shaders/pyramid_base_cell_dn_l2.comp",
+    "crates/motion-vulkan/shaders/pyramid_downsample.comp",
+]
+
+[[entry]]
+name = "denoise_motion_noise"
+status = "excluded"
+class = "no_region_decisions"
+reason = "оценка шума плиток по гистограммам даёт числа для спуска Лукаса–Канаде, решений по областям кадра не принимает (FR33)"
+patterns = ["crates/motion-vulkan/shaders/tile_noise_from_hist.comp"]
+
+[[entry]]
+name = "denoise_motion_solver"
+status = "excluded"
+class = "read_by_cpu"
+reason = "итог решателя гомографии (`SolveDiag`: статус, модель, плитки, остаток) CPU уже читает целиком после fence и кладёт в запись `denoise_align` (FR33)"
+patterns = ["crates/motion-vulkan/shaders/tile_solve_homography.comp"]
 
 [[entry]]
 name = "ui_drawing"

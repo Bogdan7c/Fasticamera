@@ -283,6 +283,8 @@ class VideoBudgetScriptTests(unittest.TestCase):
             "speed_encoder",
             "processing_zoom,speed_encoder",
             "processing_zoom,other_layer",
+            "denoise",
+            "stabilization,denoise",
         ):
             with self.subTest(value):
                 self.adb_log.write_text("", encoding="utf-8")
@@ -294,7 +296,7 @@ class VideoBudgetScriptTests(unittest.TestCase):
                 self.assertIn("-e flight_recorder on", start, "слои сами журнал не включают")
 
     def test_flight_recorder_grid_reaches_the_phone_as_given(self) -> None:
-        for side in ("4", "8", "16"):
+        for side in ("4", "8", "16", "32"):
             with self.subTest(side):
                 self.adb_log.write_text("", encoding="utf-8")
 
@@ -338,7 +340,8 @@ class VideoBudgetScriptTests(unittest.TestCase):
             "пустое имя в списке": ("--flight-recorder-layers", "processing_zoom,"),
             "сетка не число": ("--flight-recorder-grid", "big"),
             "сетка вне выбора": ("--flight-recorder-grid", "5"),
-            "сетка 32": ("--flight-recorder-grid", "32"),
+            "сетка выше предела 32": ("--flight-recorder-grid", "33"),
+            "сетка 64": ("--flight-recorder-grid", "64"),
             "пустая сетка": ("--flight-recorder-grid", ""),
             "подробность сетки искажения не из набора": ("--flight-recorder-warp-grid", "all"),
             "подробность с большой буквы": ("--flight-recorder-warp-grid", "Full"),

@@ -6,10 +6,13 @@
 //! решение шага («окно началось», «маска действует», «потери выросли») проверяется юнит-тестом на искусственном
 //! наблюдении, без рендера и телефона.
 
-use render_loop::config::LateLatchMode;
+use std::time::Duration;
+
+use render_loop::config::{DEFAULT_DIAGNOSTICS_POLL_INTERVAL_MS, LateLatchMode};
 use render_loop::path_timing::VideoPathTiming;
 use render_loop::viewfinder::GpuWorkSuppression;
 
+use super::video_budget_denoiser::DenoiserReading;
 use super::video_budget_stabilizer::StabilizerReading;
 use super::video_render_integrity::RenderRecordingIntegrity;
 use crate::gpu_services::RenderObservation;
@@ -23,6 +26,9 @@ pub struct MeasureObs {
     pub integrity: RenderRecordingIntegrity,
     /// Показание стабилизатора: активен ли он и его накопительные счётчики (от них шаг считает разность за запись).
     pub stabilizer: StabilizerReading,
+    /// Показание шумодава видоискателя: работает ли он и его накопительные счётчики вместе со счётчиками плана зума и
+    /// параметров кадра (от них шаг считает разность за запись, как у стабилизатора).
+    pub denoiser: DenoiserReading,
     /// Какие работы GPU подавлены СЕЙЧАС (по статусу рендера, а не по доставке команды).
     pub gpu_work_suppression: GpuWorkSuppression,
     /// Применённый поздний захват камеры перед опросом (по статусу выбора линии кадра).
@@ -40,6 +46,12 @@ impl MeasureObs {
             timing: status.video_path_timing,
             integrity: RenderRecordingIntegrity::of(&viewfinder.video_probe),
             stabilizer: StabilizerReading::of(&viewfinder.video_probe),
+            denoiser: DenoiserReading::of(
+                &viewfinder.denoise,
+                &viewfinder.counters,
+                &viewfinder.video_probe,
+                Duration::from_millis(DEFAULT_DIAGNOSTICS_POLL_INTERVAL_MS),
+            ),
             gpu_work_suppression: viewfinder.gpu_work_suppression,
             late_latch: status.present_target.selection.late_latch,
         })

@@ -199,6 +199,11 @@ impl ViewfinderDenoisePolicyController {
         }
     }
 
+    /// Контекст, для которого сейчас выбираются слои (для журнала).
+    pub(super) fn context(&self) -> DenoiseContext {
+        self.context
+    }
+
     /// Последнее решение автомата.
     pub(super) fn last_decision(&self) -> ViewfinderPolicyDecision {
         self.last_decision

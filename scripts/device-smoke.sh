@@ -10,7 +10,7 @@
 #                           [--video-path-ab JSON] [--late-latch disabled|before_camera_poll]
 #                           [--encoder-operating-rate-percent N] [--encoder-max-b-frames N] [--encoder-muxer-write inline|decoupled]
 #                           [--flight-recorder on|off] [--flight-recorder-layers all|none|имя[,имя]]
-#                           [--flight-recorder-grid 4|8|16] [--flight-recorder-warp-grid full|summary_only]
+#                           [--flight-recorder-grid 4|8|16|32] [--flight-recorder-warp-grid full|summary_only]
 #                           <сценарий>
 #
 # Сценарии (--timeout в скобках): hello, panic (debug), lifecycle, permission (60), motion, platform,
@@ -61,10 +61,10 @@
 # (прогон всё равно идёт с -e settings_memory none, файл настроек владельца не трогается); off — выключен. Без флага — умолчание
 # настроек (выключен). Журналы: /sdcard/Android/data/<пакет>/files/flight-recorder/, забирать `scripts/flight_recorder.py pull`.
 # --flight-recorder-layers all|none|имя[,имя] — слои журнала на этот запуск: all — все (в том числе будущие), none — только основа,
-# иначе имена слоёв через запятую (сейчас: processing_zoom — «Processing & Zoom», сводки шейдеров обработки; speed_encoder — «Speed & Encoder», скорость и кодер; stabilization — «Stabilization & Gyro», стабилизатор и гироскоп). Сильнее слоёв из настроек;
+# иначе имена слоёв через запятую (сейчас: processing_zoom — «Processing & Zoom», сводки шейдеров обработки; speed_encoder — «Speed & Encoder», скорость и кодер; stabilization — «Stabilization & Gyro», стабилизатор и гироскоп; denoise — «Denoise & Motion», шумодав и совмещение кадров). Сильнее слоёв из настроек;
 # прогон идёт с -e settings_memory none, и это единственный способ задать слои без нажатий на экране. Неизвестное имя отвергает приложение
 # при запуске (в логе имя поля flight_recorder.layers). Само по себе журнал не включает: нужен --flight-recorder on.
-# --flight-recorder-grid 4|8|16 — сторона сетки зон сводки шейдера (4 → 4×4 зоны) на этот запуск. Сильнее сетки из настроек. Мельче сетка —
+# --flight-recorder-grid 4|8|16|32 — сторона сетки зон сводки шейдера (4 → 4×4 зоны) на этот запуск. Сильнее сетки из настроек. Мельче сетка —
 # точнее место события, но больше работы видеокарты и больше журнал. Без флага — сетка из настроек (4×4).
 # --flight-recorder-warp-grid full|summary_only — подробность сетки искажения стабилизатора на этот запуск: full — полная сетка каждого
 # кадра (около +18 МБ журнала в минуту в 1080p60), summary_only — только сводка в записи кадра. Сильнее тумблера «Full Warp Grid» в
@@ -440,11 +440,11 @@ if [[ -n "$flight_recorder" && ! "$flight_recorder" =~ ^(on|off)$ ]]; then
 fi
 # Пустое значение флага (`--flight-recorder-layers ""`) — тоже ошибка, а не «флаг не дан»: поэтому отдельные признаки `*_given`.
 if [[ "$flight_recorder_layers_given" == true && ! "$flight_recorder_layers" =~ ^(all|none|[a-z][a-z0-9_]*(,[a-z][a-z0-9_]*)*)$ ]]; then
-    log_error "--flight-recorder-layers ждёт all, none или имена слоёв через запятую (processing_zoom, speed_encoder, stabilization), а не '$flight_recorder_layers'"
+    log_error "--flight-recorder-layers ждёт all, none или имена слоёв через запятую (processing_zoom, speed_encoder, stabilization, denoise), а не '$flight_recorder_layers'"
     exit "$EXIT_USAGE"
 fi
-if [[ "$flight_recorder_grid_given" == true && ! "$flight_recorder_grid" =~ ^(4|8|16)$ ]]; then
-    log_error "--flight-recorder-grid ждёт 4, 8 или 16, а не '$flight_recorder_grid'"
+if [[ "$flight_recorder_grid_given" == true && ! "$flight_recorder_grid" =~ ^(4|8|16|32)$ ]]; then
+    log_error "--flight-recorder-grid ждёт 4, 8, 16 или 32, а не '$flight_recorder_grid'"
     exit "$EXIT_USAGE"
 fi
 if [[ "$flight_recorder_warp_grid_given" == true && ! "$flight_recorder_warp_grid" =~ ^(full|summary_only)$ ]]; then

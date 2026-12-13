@@ -2,14 +2,16 @@
 """Инструмент агента на ПК для «чёрного ящика» камеры (план user/flight-recorder/, решения E7, E8, FR8).
 
     flight_recorder.py pull [--serial S] [--package dev.fasticamera] [--dest DIR] [--with-video]
-    flight_recorder.py summary <журнал> [--json]
+    flight_recorder.py summary <журнал> [--video-budget ОТЧЁТ.json] [--json]
     flight_recorder.py anomalies <журнал> [--thresholds FILE] [--limit N] [--json]
     flight_recorder.py at <журнал> --file-time СЕК [--video FILE --frame-out PNG] [--window-ms 100] [--json]
     flight_recorder.py reconcile <журнал> --video FILE [--thresholds FILE] [--json]
     flight_recorder.py zones <журнал> --stage S --field F (--file-time СЕК | --seq N | --series) [--variant V] [--json]
+    flight_recorder.py zones <журнал> --view plastic (--file-time СЕК | --seq N) [--variant V] [--json]
     flight_recorder.py lost <журнал> [--frames N] [--json]
     flight_recorder.py time <журнал> [--from СЕК --to СЕК | --seq-from N --seq-to N] [--json]
     flight_recorder.py stab <журнал> [--from СЕК --to СЕК | --seq-from N --seq-to N] [--per second|frame] [--json]
+    flight_recorder.py denoise <журнал> [--from СЕК --to СЕК | --seq-from N --seq-to N] [--per second|frame] [--min-history N] [--json]
     flight_recorder.py stab-export <журнал> (--from СЕК --to СЕК | --seq-from N --seq-to N) --out ВЫРЕЗКА.jsonl [--json]
     flight_recorder.py stab-replay <журнал> [--instance N] [--json] [--tolerances ...] [--spec-override F] [--frames-out F] [--warm-up-ms N] [--no-memory-restore]
 
@@ -25,7 +27,10 @@
 (связи), ``..._speed_frames`` (числа кадра), ``flight_recorder_{lost,time}`` (команды ``lost``/``time``),
 ``..._speed_{at,anomalies,summary}``, ``flight_recorder_power`` (нагрев и батарея); слой «Stabilization & Gyro» (сессия 03):
 ``flight_recorder_stab`` (индекс слоя), ``..._stab_{report,render}`` (команда ``stab``), ``..._stab_{at,anomalies,summary}``,
-``..._stab_export`` (``stab-export``), ``..._stab_replay`` (обёртка над crate ``stab-replay``); пороги — ``flight_recorder_thresholds.toml``.
+``..._stab_export`` (``stab-export``), ``..._stab_replay`` (обёртка над crate ``stab-replay``); слои «Denoise & Motion» и
+«Обработка и зум» (сессия 04): ``flight_recorder_denoise`` (индекс), ``..._denoise_join`` (склейка двух правд E35 и связи
+сброса), ``..._denoise_{report,render}`` (команда ``denoise``), ``..._denoise_{at,anomalies,summary}``, ``..._denoise_zones``
+(производные поля сводок и вид ``zones --view plastic``); пороги — ``flight_recorder_thresholds.toml``.
 """
 
 from __future__ import annotations
@@ -42,6 +47,11 @@ import flight_recorder_config as config
 from device_thermal_log import AdbRunner, ThermalLogError, find_device_serial
 from flight_recorder_anomalies import Anomaly, analyze_journal, count_by_kind
 from flight_recorder_at import attach_frame_png, locate_frame, render_at_text
+from flight_recorder_denoise_render import render_denoise_text
+from flight_recorder_denoise_report import PER_FRAME as DENOISE_PER_FRAME
+from flight_recorder_denoise_report import PER_SECOND as DENOISE_PER_SECOND
+from flight_recorder_denoise_report import build_denoise_report
+from flight_recorder_denoise_summary import VideoBudgetReportError, load_denoiser_section
 from flight_recorder_log import Journal, JournalSchemaError, JournalUnreadable, read_journal
 from flight_recorder_lost import build_lost_report
 from flight_recorder_lost_render import render_lost_text
@@ -55,10 +65,14 @@ from flight_recorder_summary import build_summary, render_summary_text
 from flight_recorder_time import TimeSelection, build_time_report, render_time_text
 from flight_recorder_timeline import Timeline
 from flight_recorder_video import VideoToolError, probe_video_packets
+from flight_recorder_denoise_zones import PLASTIC_VIEW, is_derived_field
 from flight_recorder_zones_cmd import (
     ZonesProblem,
     ZonesQuery,
+    derived_series_by_second,
+    plastic_of_frame,
     render_frame_text,
+    render_plastic_text,
     render_series_text,
     series_by_second,
     zones_of_frame,
@@ -90,6 +104,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     summary = sub.add_parser("summary", help="короткая сводка журнала")
     summary.add_argument("journal", type=Path)
+    summary.add_argument("--video-budget", type=Path, default=None, help="отчёт сценария video-budget (JSON с разделом denoiser): сверка журнала со старыми счётчиками шумодава")
+    summary.add_argument("--thresholds", type=Path, default=None)
     summary.add_argument("--json", action="store_true")
 
     anomalies = sub.add_parser("anomalies", help="аномалии: по строке на каждую")
@@ -113,10 +129,11 @@ def build_parser() -> argparse.ArgumentParser:
     reconcile_parser.add_argument("--thresholds", type=Path, default=None)
     reconcile_parser.add_argument("--json", action="store_true")
 
-    zones = sub.add_parser("zones", help="сводка шейдера: сетка зон одного поля для кадра или ряд по секундам файла")
+    zones = sub.add_parser("zones", help="сводка шейдера: сетка зон одного поля для кадра или ряд по секундам файла; --view plastic — вид «пластик»")
     zones.add_argument("journal", type=Path)
-    zones.add_argument("--stage", required=True, help="стадия сводки (например video_tail)")
-    zones.add_argument("--field", required=True, help="поле сводки (например clipped_px)")
+    zones.add_argument("--stage", default=None, help="стадия сводки (например video_tail); обязательна без --view")
+    zones.add_argument("--field", default=None, help="поле сводки (например clipped_px) или производное поле шумодава (accepted_d2_mean); обязательно без --view")
+    zones.add_argument("--view", choices=(PLASTIC_VIEW,), default=None, help="готовый вид вместо --stage/--field: plastic — средний d2 принятых ячеек и чистка яркости по зонам")
     zones.add_argument("--variant", default=None, help="вариант шейдера, если у кадра несколько сводок стадии")
     which = zones.add_mutually_exclusive_group(required=True)
     which.add_argument("--file-time", type=float, default=None, help="секунды от начала видеофайла")
@@ -144,6 +161,12 @@ def build_parser() -> argparse.ArgumentParser:
     _add_segment_arguments(stab)
     stab.add_argument("--per", choices=(PER_SECOND, PER_FRAME), default=PER_SECOND, help="строка отчёта: секунда файла (умолчание) или кадр")
     stab.add_argument("--json", action="store_true")
+
+    denoise = sub.add_parser("denoise", help="шумодав: сбросы памяти с причинами и частотой, история, совмещение, связи со сменой зума/объектива")
+    _add_segment_arguments(denoise)
+    denoise.add_argument("--per", choices=(DENOISE_PER_SECOND, DENOISE_PER_FRAME), default=DENOISE_PER_SECOND, help="строка отчёта: секунда файла (умолчание) или кадр")
+    denoise.add_argument("--min-history", type=int, default=None, help="история короче стольких кадров — «короткая» (умолчание denoise_short_history_frames из порогов)")
+    denoise.add_argument("--json", action="store_true")
 
     stab_export = sub.add_parser("stab-export", help="вырезка отрезка журнала для повтора/тюнинга стабилизатора на ПК")
     _add_segment_arguments(stab_export)
@@ -177,7 +200,9 @@ def _load_journal(path: Path) -> Journal:
 
 
 def run_summary(args: argparse.Namespace, out: TextIO) -> int:
-    summary = build_summary(_load_journal(args.journal))
+    thresholds = config.load_thresholds(args.thresholds)
+    denoiser = None if args.video_budget is None else load_denoiser_section(args.video_budget.expanduser())
+    summary = build_summary(_load_journal(args.journal), thresholds, denoiser_report=denoiser)
     _emit(out, args.json, summary, render_summary_text(summary))
     return config.EXIT_OK
 
@@ -243,12 +268,21 @@ def run_reconcile(args: argparse.Namespace, out: TextIO) -> int:
 
 
 def run_zones(args: argparse.Namespace, out: TextIO) -> int:
+    if args.view is not None:
+        if args.stage is not None or args.field is not None or args.series:
+            raise UsageError("--view не сочетается с --stage/--field/--series: вид сам берёт нужные стадии кадра (--file-time или --seq)")
+    elif args.stage is None or args.field is None:
+        raise UsageError("нужны --stage и --field (или готовый вид: --view plastic)")
     thresholds = config.load_thresholds(args.thresholds)
     journal = _load_journal(args.journal)
     timeline = Timeline(journal, thresholds)
+    if args.view is not None:
+        result = plastic_of_frame(journal, timeline, thresholds, file_time_s=args.file_time, seq=args.seq, variant=args.variant)
+        _emit(out, args.json, result, render_plastic_text(result))
+        return config.EXIT_OK
     query = ZonesQuery(stage=args.stage, field=args.field, variant=args.variant)
     if args.series:
-        series = series_by_second(journal, timeline, query)
+        series = (derived_series_by_second if is_derived_field(args.stage, args.field) else series_by_second)(journal, timeline, query)
         _emit(out, args.json, series, render_series_text(series))
     else:
         frame = zones_of_frame(journal, timeline, thresholds, query, file_time_s=args.file_time, seq=args.seq)
@@ -290,6 +324,18 @@ def run_stab(args: argparse.Namespace, out: TextIO) -> int:
     journal = _load_journal(args.journal)
     report = build_stab_report(journal, Timeline(journal, thresholds), selection, args.per)
     _emit(out, args.json, report, render_stab_text(report))
+    return config.EXIT_PROBLEMS if report["problems"] else config.EXIT_OK
+
+
+def run_denoise(args: argparse.Namespace, out: TextIO) -> int:
+    selection = _selection_of(args)
+    if args.min_history is not None and args.min_history < 1:
+        raise UsageError("--min-history должен быть не меньше 1")
+    thresholds = config.load_thresholds(args.thresholds)
+    min_history = thresholds.denoise_short_history_frames if args.min_history is None else args.min_history
+    journal = _load_journal(args.journal)
+    report = build_denoise_report(journal, Timeline(journal, thresholds), thresholds, selection, args.per, min_history)
+    _emit(out, args.json, report, render_denoise_text(report, thresholds.denoise_report_row_limit))
     return config.EXIT_PROBLEMS if report["problems"] else config.EXIT_OK
 
 
@@ -337,6 +383,7 @@ def main(
             "lost": run_lost,
             "time": run_time,
             "stab": run_stab,
+            "denoise": run_denoise,
             "stab-export": run_stab_export,
         }
         return handlers[args.command](args, out)
@@ -346,7 +393,7 @@ def main(
     except JournalSchemaError as error:
         print(f"отказ: {error}", file=err)
         return config.EXIT_UNSUPPORTED_SCHEMA
-    except (JournalUnreadable, VideoToolError, config.ThresholdsError, ThermalLogError) as error:
+    except (JournalUnreadable, VideoToolError, config.ThresholdsError, ThermalLogError, VideoBudgetReportError) as error:
         print(f"ошибка: {error}", file=err)
         return config.EXIT_UNREADABLE
     except ZonesProblem as error:  # нет кадра, стадии или поля, либо выбор неоднозначен

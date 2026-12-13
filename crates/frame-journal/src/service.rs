@@ -111,6 +111,9 @@ impl JournalService {
         match wait_for_answer(&answer, &self.config) {
             Ok(path) => {
                 state.recording_path = Some(path.clone());
+                // Номер файла растёт ТОЛЬКО после того, как поток записи отрезал предысторию и открыл файл: продюсер,
+                // заметивший новый номер, отдаёт записи, которые встанут в очередь позже среза и попадут в этот файл.
+                self.shared.note_file_started();
                 BeginOutcome::Started { path }
             }
             Err(failure) => {
@@ -229,15 +232,18 @@ impl JournalService {
             let (records_sender, records) = mpsc::sync_channel(self.config.queue_capacity);
             let (summaries_sender, summaries) = mpsc::sync_channel(self.config.summary_queue_capacity);
             let (stabilization_sender, stabilization) = mpsc::sync_channel(self.config.stabilization_queue_capacity);
+            let (processing_sender, processing) = mpsc::sync_channel(self.config.processing_queue_capacity);
             self.shared.install_lanes(SinkLanes {
                 records: records_sender,
                 summaries: summaries_sender,
                 stabilization: stabilization_sender,
+                processing: processing_sender,
             });
             *self.queue_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(WriterQueues {
                 records,
                 summaries,
                 stabilization,
+                processing,
             });
         }
         match spawn_writer(
