@@ -377,6 +377,7 @@ pub(super) fn choice_groups(inputs: &PageInputs<'_>, item: SettingItem) -> Vec<G
         | SettingItem::FlightRecorder
         | SettingItem::DebugAllLayers
         | SettingItem::DebugLayer
+        | SettingItem::DebugWarpGrid
         | SettingItem::DenoiseHotPixels
         | SettingItem::DenoiseTemporal
         | SettingItem::DenoiseImageAlignment

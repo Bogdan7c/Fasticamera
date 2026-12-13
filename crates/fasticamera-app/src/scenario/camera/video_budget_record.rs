@@ -20,6 +20,7 @@ use render_loop::viewfinder::GpuWorkSuppression;
 use super::video_budget_actions::{ActionPoll, ActionRun, ScheduledAction, recorder_problem, schedule_of};
 use super::video_budget_measurement::{ActionRecord, MeasurementSlot, RecordingMeasurement};
 use super::video_budget_obs::MeasureObs;
+use super::video_budget_stabilizer::{StabilizerSnapshot, StabilizerWindowRecorder};
 use super::video_render_integrity::RenderRecordingIntegrity;
 use super::video_ui_smoke_clips::ClipRecord;
 use super::video_ui_smoke_obs::TickObs;
@@ -40,6 +41,8 @@ pub const ARMED_TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordSettings {
     pub duration: Duration,
+    /// Пауза между «путь взведён» и нажатием `Record` (`pre_record_ms` плана; `0` — без паузы).
+    pub pre_record: Duration,
     pub actions: Vec<BudgetAction>,
     /// Маска, безопасная до записи (показ экрана не подавлен).
     pub early_mask: GpuWorkSuppression,
@@ -56,6 +59,7 @@ impl RecordSettings {
     pub fn of(plan: &VideoBudgetPlan) -> Self {
         Self {
             duration: plan.duration(),
+            pre_record: plan.pre_record(),
             actions: plan.actions.clone(),
             early_mask: plan.suppression_mask_with_screen_alive(),
             full_mask: plan.suppression_mask(),
@@ -69,6 +73,8 @@ impl RecordSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
     WaitArmed,
+    /// Пауза `pre_record_ms`: путь взведён, стабилизатор работает, `Record` ещё не нажат.
+    PreRecordWait,
     EarlyMask,
     WaitEarlyMask,
     StartWindow,
@@ -123,9 +129,13 @@ pub struct BudgetRecord {
     window_started_at: Option<Instant>,
     mask_since: Option<Instant>,
     armed_since: Option<Instant>,
+    /// Тик, на котором путь впервые оказался взведённым под план и показывает живую картинку: от него идёт пауза.
+    armed_at: Option<Instant>,
     suppression_confirmed: bool,
     warnings: Vec<String>,
     integrity_before: Option<RenderRecordingIntegrity>,
+    /// Снимки счётчиков стабилизатора на нажатии `Record` и перед `Stop`; итог собирается при сохранении файла.
+    stabilizer: StabilizerWindowRecorder,
     schedule: Vec<ScheduledAction>,
     next_action: usize,
     current_action: Option<RunningAction>,
@@ -147,9 +157,11 @@ impl BudgetRecord {
             window_started_at: None,
             mask_since: None,
             armed_since: None,
+            armed_at: None,
             suppression_confirmed: true,
             warnings: Vec::new(),
             integrity_before: None,
+            stabilizer: StabilizerWindowRecorder::default(),
             schedule,
             next_action: 0,
             current_action: None,
@@ -272,7 +284,12 @@ impl BudgetRecord {
                 };
                 match mismatch {
                     None => {
-                        self.stage = Stage::EarlyMask;
+                        self.armed_at = Some(now);
+                        self.stage = if self.settings.pre_record.is_zero() {
+                            Stage::EarlyMask
+                        } else {
+                            Stage::PreRecordWait
+                        };
                     }
                     Some(mismatch) => {
                         let since = *self.armed_since.get_or_insert(now);
@@ -280,6 +297,13 @@ impl BudgetRecord {
                             return Poll::Fail(format!("путь не взведён под план за {ARMED_TIMEOUT:?}: {mismatch}"));
                         }
                     }
+                }
+            }
+            Stage::PreRecordWait => {
+                // Ожидание по часам сценария, без блокировки потока: шаг просто не двигает стадию до срока.
+                let armed_at = *self.armed_at.get_or_insert(now);
+                if now.saturating_duration_since(armed_at) >= self.settings.pre_record {
+                    self.stage = Stage::EarlyMask;
                 }
             }
             Stage::EarlyMask => {
@@ -312,6 +336,8 @@ impl BudgetRecord {
                 Ok(true) => {
                     // Счётчики «до» берутся в тик нажатия: накопленное раньше в потери этой записи не попадёт.
                     self.integrity_before = Some(measure.integrity.clone());
+                    self.stabilizer
+                        .note_record_pressed(StabilizerSnapshot::take(measure.stabilizer));
                     self.stage = Stage::WaitStart;
                 }
                 Ok(false) => {}
@@ -358,6 +384,8 @@ impl BudgetRecord {
                 }
                 if self.hold_is_over(now) {
                     self.snapshot = Some(self.take_snapshot(obs, measure));
+                    self.stabilizer
+                        .note_stop_due(StabilizerSnapshot::take(measure.stabilizer));
                     self.stage = if self.settings.screen_presentation_inside_recording {
                         Stage::LiftMask
                     } else {
@@ -393,7 +421,10 @@ impl BudgetRecord {
 
     /// Файл сохранён: итог — в слот, шаг пройден.
     fn finish(&mut self, clip: ClipRecord, measure: &MeasureObs) -> Poll {
-        let (Some(snapshot), Some(integrity_before)) = (self.snapshot.take(), self.integrity_before.take()) else {
+        let stabilizer_window = self.stabilizer.finish(StabilizerSnapshot::take(measure.stabilizer));
+        let (Some(snapshot), Some(integrity_before), Some(stabilizer)) =
+            (self.snapshot.take(), self.integrity_before.take(), stabilizer_window)
+        else {
             return Poll::Fail("внутренняя ошибка: нет снимка записи или счётчиков «до»".to_owned());
         };
         let detail = format!(
@@ -406,6 +437,7 @@ impl BudgetRecord {
         self.slot.store(RecordingMeasurement {
             integrity_before,
             integrity_after: measure.integrity.clone(),
+            stabilizer,
             timing_at_stop: snapshot.timing,
             gpu_work_suppression_at_stop: snapshot.suppression,
             suppression_confirmed: self.suppression_confirmed,
@@ -439,6 +471,7 @@ impl SmokeStep for BudgetRecord {
     fn stage_timeout(&self) -> Duration {
         match (self.stage, &self.current_action) {
             (Stage::Hold, None) => self.settings.duration + STAGE_TIMEOUT,
+            (Stage::PreRecordWait, _) => self.settings.pre_record + STAGE_TIMEOUT,
             _ => STAGE_TIMEOUT,
         }
     }

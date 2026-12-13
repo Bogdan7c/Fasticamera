@@ -19,11 +19,14 @@ pub enum DebugLayer {
     /// «Speed & Encoder»: процессор шага по стадиям, показ кадра кодеру, пакет кодера, запись в файл, подсказка
     /// системе (сессия 02, FR27).
     SpeedEncoder,
+    /// «Stabilization & Gyro»: вход стабилизатора, решение по кадру, сырые отсчёты гироскопа, управление
+    /// (сессия 03, FR29).
+    Stabilization,
 }
 
 impl DebugLayer {
     /// Все слои в порядке показа на странице. Порядок строк страницы и порядок в файле берутся отсюда.
-    pub const ALL: [Self; 2] = [Self::ProcessingZoom, Self::SpeedEncoder];
+    pub const ALL: [Self; 3] = [Self::ProcessingZoom, Self::SpeedEncoder, Self::Stabilization];
 
     /// Слой по имени из файла настроек (то же имя, что пишет `Serialize`); `None` — этой сборке слой неизвестен.
     /// Имена берутся у самого `Deserialize` перечисления, а не из второй таблицы: новый слой не потеряется.
@@ -37,6 +40,7 @@ impl DebugLayer {
         match self {
             Self::ProcessingZoom => 1 << 0,
             Self::SpeedEncoder => 1 << 1,
+            Self::Stabilization => 1 << 2,
         }
     }
 }

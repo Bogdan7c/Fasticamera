@@ -163,6 +163,15 @@ pub fn full_360_lock_base_crop(
     circle_crop.max(1.0) * extra_margin.max(1.0)
 }
 
+/// Долгая память авто-зума (см. [`crate::StabilizerLongMemory`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AutoZoomMemory {
+    /// Текущий множитель авто-зума (`≥ 1.0`).
+    pub current_zoom: f64,
+    /// Момент прошлого кадра, нс: от него считается шаг плавного спада.
+    pub last_time_ns: Option<i64>,
+}
+
 /// Состояние плавного страховочного авто-зума (`A2`) между кадрами.
 #[derive(Debug, Clone)]
 pub struct AutoZoomState {
@@ -194,6 +203,22 @@ impl AutoZoomState {
     /// Текущее значение множителя авто-зума (`≥ 1.0`).
     pub const fn current_zoom(&self) -> f64 {
         self.current_zoom
+    }
+
+    /// Снимок долгой памяти авто-зума.
+    #[must_use]
+    pub const fn memory(&self) -> AutoZoomMemory {
+        AutoZoomMemory {
+            current_zoom: self.current_zoom,
+            last_time_ns: self.last_time_ns,
+        }
+    }
+
+    /// Возвращает авто-зум к снимку долгой памяти (только для повтора на ПК).
+    #[cfg(feature = "replay")]
+    pub fn restore_memory(&mut self, memory: AutoZoomMemory) {
+        self.current_zoom = memory.current_zoom;
+        self.last_time_ns = memory.last_time_ns;
     }
 
     /// Плавный спад зума к `1.0` за время шага (без резких «дыханий»), возвращая минимальный

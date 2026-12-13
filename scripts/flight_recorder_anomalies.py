@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass
 from flight_recorder_config import MIN_INTERVALS_FOR_MEDIAN, Thresholds
 from flight_recorder_log import Journal, int_field, str_field
 from flight_recorder_speed_anomalies import find_speed_anomalies
+from flight_recorder_stab_anomalies import find_stab_anomalies
 from flight_recorder_timeline import (
     LINK_AMBIGUOUS,
     LINK_NO_SUBMIT,
@@ -101,6 +102,7 @@ def analyze_journal(journal: Journal, timeline: Timeline, thresholds: Thresholds
     _uneven_presents(timeline, collector, thresholds)
     _untimed_presents(journal, collector, warnings)
     find_speed_anomalies(journal, timeline, thresholds, period_ns, collector, warnings)  # слой Speed & Encoder (выкл. — пропуск)
+    find_stab_anomalies(journal, thresholds, collector, warnings)  # слой Stabilization & Gyro (выкл. — пропуск)
     _footer_records_lost(journal, collector)
     collector.found.sort(key=lambda anomaly: anomaly.t)
     return AnomalyReport(collector.found, warnings)

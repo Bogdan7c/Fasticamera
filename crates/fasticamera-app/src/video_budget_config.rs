@@ -23,6 +23,9 @@ pub const MIN_DURATION_MS: u64 = 2_000;
 pub const MIN_DURATION_WITH_ACTIONS_MS: u64 = 6_000;
 /// Дольше десяти минут одна запись — уже испытание на нагрев (оно живёт в сессии 13), а не замер бюджета кадра.
 pub const MAX_DURATION_MS: u64 = 600_000;
+/// Дольше минуты ждать перед нажатием `Record` незачем: пауза нужна, чтобы стабилизатор прожил дольше предыстории журнала
+/// (2 с), а не чтобы греть телефон до записи.
+pub const MAX_PRE_RECORD_MS: i64 = 60_000;
 /// Решение владельца (10.12.2026): бюджет GPU на кадр — 70% периода кадра.
 pub const DEFAULT_GPU_BUDGET_FRACTION: f64 = 0.70;
 
@@ -183,6 +186,11 @@ pub struct VideoBudgetPlan {
     pub stabilization: BudgetStabilization,
     /// Длина записи по часам телефона, мс.
     pub duration_ms: u64,
+    /// Пауза перед нажатием `Record`, мс: от момента, когда видеопуть взведён под план (стабилизатор уже работает), до
+    /// нажатия. Нужна, чтобы журнал начинался посреди жизни стабилизатора (предыстория журнала всего 2 с). `0` —
+    /// нажимать сразу. Число знаковое только ради отказа с ИМЕНЕМ поля: отрицательное значение serde отвергло бы без
+    /// имени поля, а `validate` называет его.
+    pub pre_record_ms: i64,
     /// Действия во время записи (пусто — просто запись).
     pub actions: Vec<BudgetAction>,
     /// Включить `Dual-Cam` (PiP) перед записью.
@@ -204,6 +212,7 @@ impl Default for VideoBudgetPlan {
             color: BudgetColor::default(),
             stabilization: BudgetStabilization::default(),
             duration_ms: 60_000,
+            pre_record_ms: 0,
             actions: Vec::new(),
             dual_cam: false,
             camera_screen: BudgetCameraScreen::default(),
@@ -219,6 +228,8 @@ impl Default for VideoBudgetPlan {
 pub enum VideoBudgetPlanError {
     #[error("video_budget.duration_ms = {value}: нужно от {MIN_DURATION_MS} до {MAX_DURATION_MS}")]
     DurationOutOfRange { value: u64 },
+    #[error("video_budget.pre_record_ms = {value}: нужно от 0 до {MAX_PRE_RECORD_MS}")]
+    PreRecordOutOfRange { value: i64 },
     #[error(
         "video_budget.duration_ms = {value} при {actions} действиях: с действиями нужно не меньше {MIN_DURATION_WITH_ACTIONS_MS} мс (каждому действию нужно время до и после него)"
     )]
@@ -264,6 +275,11 @@ impl VideoBudgetPlan {
                 value: self.duration_ms,
             });
         }
+        if !(0..=MAX_PRE_RECORD_MS).contains(&self.pre_record_ms) {
+            return Err(VideoBudgetPlanError::PreRecordOutOfRange {
+                value: self.pre_record_ms,
+            });
+        }
         if !self.actions.is_empty() && self.duration_ms < MIN_DURATION_WITH_ACTIONS_MS {
             return Err(VideoBudgetPlanError::DurationTooShortForActions {
                 value: self.duration_ms,
@@ -306,6 +322,11 @@ impl VideoBudgetPlan {
     /// Длина записи.
     pub fn duration(&self) -> Duration {
         Duration::from_millis(self.duration_ms)
+    }
+
+    /// Пауза перед нажатием `Record` (после `validate` значение неотрицательное).
+    pub fn pre_record(&self) -> Duration {
+        Duration::from_millis(u64::try_from(self.pre_record_ms).unwrap_or(0))
     }
 
     /// Подавлен ли планом показ экрана (`screen_presentation`).

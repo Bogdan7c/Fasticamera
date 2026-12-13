@@ -3,6 +3,8 @@
 //! `dead_code` здесь разрешён (общий модуль подключается в каждый бинарник целиком).
 #![allow(dead_code)]
 
+pub mod stab;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};

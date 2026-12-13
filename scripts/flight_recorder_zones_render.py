@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from flight_recorder_zones import FieldKind, ParsedSummary, axis_ranges, classify_field, field_totals, zone_values
 
+_AGGREGATE_LABELS = {"min": " (наименьшее по зонам)", "max": " (наибольшее по зонам)"}
 VALUE_DIGITS = 6  # знаков после запятой у долей и средних: хватает, чтобы видеть доли сотых процента
 
 
@@ -27,7 +28,13 @@ def render_digest_lines(digests: list[dict]) -> list[str]:
             elif name in digest["means"]:
                 lines.append(f"    {name}={total} среднее={format_value(digest['means'][name])}")
             else:
-                lines.append(f"    {name}={total}")
+                lines.append(f"    {name}={total}{_AGGREGATE_LABELS.get(digest.get('aggregates', {}).get(name), '')}")
+        warp = digest.get("warp")
+        if warp is not None:
+            lines.append(
+                f"    варп (px сенсора): наименьший запас до края {warp['edge_margin_px_min']:g}, наибольший вылет {warp['edge_overrun_px_max']:g}, "
+                f"сдвиг от «неподвижной камеры»: наибольший {warp['still_shift_px_max']:g}, средний {format_value(warp['still_shift_px_mean'])}"
+            )
     return lines
 
 
@@ -37,6 +44,10 @@ def _meaning_text(field_name: str) -> str:
         return "доля = число / площадь зоны"
     if meaning.kind is FieldKind.Q_SUM:
         return f"среднее = сумма / ({meaning.scale} × площадь зоны)"
+    if meaning.kind is FieldKind.MIN:
+        return "наименьшее по зоне; по кадру — наименьшее по зонам"
+    if meaning.kind is FieldKind.MAX:
+        return "наибольшее по зоне; по кадру — наибольшее по зонам"
     return "число как есть"
 
 
@@ -58,5 +69,6 @@ def render_zone_table(summary: ParsedSummary, field_name: str) -> list[str]:
     for row in range(summary.rows):
         row_cells = cells[row * summary.columns : (row + 1) * summary.columns]
         lines.append(f"r{row:<2} " + " ".join(cell.rjust(width) for cell in row_cells))
-    lines.append(f"Сумма по кадру: {total}")
+    label = {FieldKind.MIN: "Наименьшее по зонам", FieldKind.MAX: "Наибольшее по зонам"}.get(classify_field(field_name).kind, "Сумма по кадру")
+    lines.append(f"{label}: {total}")
     return lines

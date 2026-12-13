@@ -149,6 +149,9 @@ ndk_tags! {
     AF_STATE = 0x0001_0020 => ACAMERA_CONTROL_AF_STATE;
     AE_STATE = 0x0001_001f => ACAMERA_CONTROL_AE_STATE;
     LENS_STATE = 0x0008_0009 => ACAMERA_LENS_STATE;
+    /// `float`: фокусное расстояние объектива на кадре, мм (читается только в результате; журнал полёта, E30).
+    /// Режим OIS читается тем же тегом `LENS_OPTICAL_STABILIZATION_MODE`, что и пишется в запрос.
+    LENS_FOCAL_LENGTH = 0x0008_0002 => ACAMERA_LENS_FOCAL_LENGTH;
     SCENE_FLICKER = 0x0011_000e => ACAMERA_STATISTICS_SCENE_FLICKER;
     /// Состояние вспышки на кадре (14d).
     FLASH_STATE = 0x0004_0005 => ACAMERA_FLASH_STATE;

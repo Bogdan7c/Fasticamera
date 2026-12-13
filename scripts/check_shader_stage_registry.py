@@ -16,6 +16,11 @@
 
 Близнецы отдельно в реестр не вносятся: они относятся к записи своего обычного файла.
 
+Один проход шейдера может отдавать несколько записей журнала. Запись `summary` объявляет дополнительные стадии полем
+`extra_stages` — список `{ summary_stage, layer, patterns }`: каждая такая стадия считается из тех же близнецов
+(например, `video_tail` слоя `processing_zoom` объявляет `video_warp` слоя `stabilization` для вариантов хвоста с варпом).
+Шаблоны дополнительной стадии обязаны найти хотя бы один файл и только файлы своей же записи.
+
 Запуск: `python3 scripts/check_shader_stage_registry.py [--repo КОРЕНЬ] [--list]`.
 Код возврата: 0 — реестр согласован, 1 — есть проблемы.
 """
@@ -56,14 +61,28 @@ REQUIRED_FIELDS_BY_STATUS = {
     STATUS_EXCLUDED: ("class", "reason"),
 }
 COMMON_FIELDS = ("name", "status", "patterns")
-ALL_KNOWN_FIELDS = frozenset(COMMON_FIELDS) | {
-    field_name for fields in REQUIRED_FIELDS_BY_STATUS.values() for field_name in fields
-}
+# Поле `extra_stages` есть только у записей `summary` (необязательное).
+EXTRA_STAGES_FIELD = "extra_stages"
+EXTRA_STAGE_FIELDS = ("summary_stage", "layer", "patterns")
+ALL_KNOWN_FIELDS = (
+    frozenset(COMMON_FIELDS)
+    | {field_name for fields in REQUIRED_FIELDS_BY_STATUS.values() for field_name in fields}
+    | {EXTRA_STAGES_FIELD}
+)
 
 INCLUDE_DIRECTIVE = re.compile(r'^\s*#\s*include\s*["<]([^">]+)[">]', re.MULTILINE)
 BINDING_DEFINE = re.compile(rf"^\s*#\s*define\s+{SUMMARY_BINDING_MACRO}\b", re.MULTILINE)
 BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
 LINE_COMMENT = re.compile(r"//[^\n]*")
+
+
+@dataclass(frozen=True)
+class ExtraStage:
+    """Дополнительная стадия журнала, которую отдаёт тот же проход шейдера (`extra_stages` записи `summary`)."""
+
+    summary_stage: str
+    layer: str
+    patterns: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -78,6 +97,7 @@ class RegistryEntry:
     session: str | None = None
     exclusion_class: str | None = None
     reason: str | None = None
+    extra_stages: tuple[ExtraStage, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -98,6 +118,8 @@ class CheckReport:
     files_by_entry: dict[str, list[str]] = field(default_factory=dict)
     # Только обычные файлы записи (не близнецы): для них проверяется наличие близнеца.
     plain_files_by_entry: dict[str, list[str]] = field(default_factory=dict)
+    # Обычные файлы дополнительных стадий: ключ `<запись>/<стадия журнала>`.
+    extra_stage_files: dict[str, list[str]] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -195,7 +217,25 @@ def load_registry(registry_path: Path) -> tuple[Registry | None, list[str]]:
         entries.append(entry)
     if not entries:
         problems.append("реестр не содержит ни одной записи [[entry]]")
+    problems.extend(check_unique_journal_stages(entries))
     return Registry(layers, exclusion_classes, tuple(entries)), problems
+
+
+def check_unique_journal_stages(entries: list[RegistryEntry]) -> list[str]:
+    """Стадия журнала (`summary_stage`, в том числе дополнительная) принадлежит ровно одной записи."""
+    owners: dict[str, str] = {}
+    problems: list[str] = []
+    for entry in entries:
+        if entry.status != STATUS_SUMMARY:
+            continue
+        stage_names = [entry.summary_stage] + [stage.summary_stage for stage in entry.extra_stages]
+        for stage_name in stage_names:
+            previous_owner = owners.setdefault(stage_name, entry.name)
+            if previous_owner != entry.name:
+                problems.append(
+                    f"стадия журнала {stage_name!r} объявлена и записью `{previous_owner}`, и записью `{entry.name}`"
+                )
+    return problems
 
 
 def parse_entry(
@@ -235,6 +275,8 @@ def parse_entry(
             expand_braces(pattern)
         except ValueError as error:
             problems.append(f"запись `{label}`: {error}")
+    extra_stages, extra_problems = parse_extra_stages(raw_entry, label, status, layers)
+    problems.extend(extra_problems)
     if problems:
         return None, problems
     return RegistryEntry(
@@ -246,7 +288,51 @@ def parse_entry(
         session=raw_entry.get("session"),
         exclusion_class=exclusion_class,
         reason=raw_entry.get("reason"),
+        extra_stages=extra_stages,
     ), []
+
+
+def parse_extra_stages(
+    raw_entry: dict, label: str, status: str, layers: frozenset[str]
+) -> tuple[tuple[ExtraStage, ...], list[str]]:
+    """Разбирает `extra_stages` записи: только у `summary`, у каждой стадии свои имя, слой и шаблоны."""
+    if EXTRA_STAGES_FIELD not in raw_entry:
+        return (), []
+    problems: list[str] = []
+    if status != STATUS_SUMMARY:
+        return (), [f"запись `{label}`: `{EXTRA_STAGES_FIELD}` допустимо только у записей со статусом `summary`"]
+    raw_stages = raw_entry[EXTRA_STAGES_FIELD]
+    if not isinstance(raw_stages, list) or not raw_stages or not all(isinstance(item, dict) for item in raw_stages):
+        return (), [f"запись `{label}`: `{EXTRA_STAGES_FIELD}` должен быть непустым списком таблиц"]
+    stages: list[ExtraStage] = []
+    seen_stage_names = {raw_entry.get("summary_stage")}
+    for position, raw_stage in enumerate(raw_stages, start=1):
+        stage_label = f"запись `{label}`, extra_stages №{position}"
+        for field_name in raw_stage:
+            if field_name not in EXTRA_STAGE_FIELDS:
+                problems.append(f"{stage_label}: неизвестное поле `{field_name}` (опечатка?)")
+        for field_name in EXTRA_STAGE_FIELDS:
+            if not raw_stage.get(field_name):
+                problems.append(f"{stage_label}: нет обязательного поля `{field_name}`")
+        stage_name = raw_stage.get("summary_stage")
+        if stage_name in seen_stage_names:
+            problems.append(f"{stage_label}: стадия журнала {stage_name!r} повторяется внутри записи")
+        seen_stage_names.add(stage_name)
+        layer = raw_stage.get("layer")
+        if layer is not None and layer not in layers:
+            problems.append(f"{stage_label}: слой {layer!r} не объявлен в [meta] layers")
+        patterns = raw_stage.get("patterns")
+        if not isinstance(patterns, list) or not patterns or not all(isinstance(item, str) for item in patterns):
+            problems.append(f"{stage_label}: `patterns` должен быть непустым списком строк")
+            continue
+        for pattern in patterns:
+            try:
+                expand_braces(pattern)
+            except ValueError as error:
+                problems.append(f"{stage_label}: {error}")
+        if not problems:
+            stages.append(ExtraStage(summary_stage=stage_name, layer=layer, patterns=tuple(patterns)))
+    return tuple(stages), problems
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -409,7 +495,33 @@ def check_registry(repo_root: Path, registry_path: Path) -> CheckReport:
             continue
         for plain_path in report.plain_files_by_entry[entry.name]:
             report.problems.extend(check_summary_twin(repo_root, plain_path, entry))
+        report.problems.extend(check_extra_stages(entry, report, shader_files))
     return report
+
+
+def check_extra_stages(entry: RegistryEntry, report: CheckReport, shader_files: list[str]) -> list[str]:
+    """Дополнительные стадии записи: шаблоны находят файлы, и только обычные файлы своей же записи."""
+    problems: list[str] = []
+    entry_plain_files = set(report.plain_files_by_entry[entry.name])
+    for stage in entry.extra_stages:
+        stage_files = [
+            file_path
+            for file_path in shader_files
+            if any(pattern_matches(pattern, file_path) for pattern in stage.patterns)
+        ]
+        report.extra_stage_files[f"{entry.name}/{stage.summary_stage}"] = stage_files
+        if not stage_files:
+            problems.append(
+                f"stale pattern: запись `{entry.name}`, стадия `{stage.summary_stage}` не нашла ни одного шейдера "
+                f"(шаблоны {list(stage.patterns)!r}; реестр устарел)"
+            )
+        for file_path in stage_files:
+            if file_path not in entry_plain_files:
+                problems.append(
+                    f"{file_path}: дополнительная стадия `{stage.summary_stage}` записи `{entry.name}` захватила файл, "
+                    f"который не относится к самой записи (стадия считается из близнеца той же записи)"
+                )
+    return problems
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -428,6 +540,17 @@ def format_stage_table(registry: Registry, report: CheckReport) -> str:
         else:
             detail = f"[{entry.exclusion_class}] {entry.reason}"
         rows.append((entry.name, entry.layer or "-", entry.status, detail, str(len(files))))
+        for stage in entry.extra_stages:
+            stage_files = report.extra_stage_files.get(f"{entry.name}/{stage.summary_stage}", [])
+            rows.append(
+                (
+                    f"{entry.name}/{stage.summary_stage}",
+                    stage.layer,
+                    entry.status,
+                    f"{SUMMARY_SESSION_LABEL}+; стадия журнала `{stage.summary_stage}` из тех же близнецов",
+                    str(len(stage_files)),
+                )
+            )
     name_width = max(len(row[0]) for row in rows)
     layer_width = max(len(row[1]) for row in rows)
     status_width = max(len(row[2]) for row in rows)

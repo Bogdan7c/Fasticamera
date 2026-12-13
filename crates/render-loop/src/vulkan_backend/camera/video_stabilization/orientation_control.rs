@@ -11,6 +11,7 @@
 //! * При освобождении заморозки запомненный поворот применяется ровно один раз и забывается.
 //! * Исходы не сливаются: «ничего не изменилось», «переезд начат» и «отложено» — три разных значения.
 
+use frame_journal::record::{StabConfigReason, StabControlOp};
 use video_stabilization::{OrientationUpdate, VideoOrientationHint};
 
 use super::StabilizerCore;
@@ -61,6 +62,9 @@ impl<L: ReleasableLease> StabilizerCore<L> {
             OrientationUpdate::Unchanged => LiveOrientationOutcome::Unchanged,
             OrientationUpdate::TransitionStarted => {
                 self.orientation_book.transitions += 1;
+                // Только вызов, который что-то изменил в памяти стабилизатора (повторы и отложенное — не события).
+                self.tape
+                    .note_control(StabControlOp::OrientationLive, Some(orientation), self.next_frame_id);
                 LiveOrientationOutcome::TransitionStarted
             }
             OrientationUpdate::IgnoredWhileFrozen => {
@@ -80,6 +84,15 @@ impl<L: ReleasableLease> StabilizerCore<L> {
     ) {
         self.orientation_book.deferred = None;
         self.stabilizer.freeze_orientation_for_recording(file_orientation);
+        self.tape.note_control(
+            StabControlOp::OrientationFreeze,
+            Some(file_orientation),
+            self.next_frame_id,
+        );
+        // Запись началась: настройки повторяются, чтобы они были в самом файле журнала записи (создание могло
+        // уйти в предысторию, где живут только последние секунды).
+        self.tape
+            .note_config(StabConfigReason::RecordingStart, self.stabilizer.config());
     }
 
     /// Кодер ушёл: заморозка снимается, отложенный поворот (если был) применяется. Возвращает исход применения
@@ -88,6 +101,8 @@ impl<L: ReleasableLease> StabilizerCore<L> {
         &mut self,
     ) -> Option<LiveOrientationOutcome> {
         self.stabilizer.release_orientation_after_recording();
+        self.tape
+            .note_control(StabControlOp::OrientationRelease, None, self.next_frame_id);
         let deferred = self.orientation_book.deferred.take()?;
         Some(self.set_live_orientation(deferred))
     }

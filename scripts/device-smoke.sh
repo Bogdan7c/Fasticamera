@@ -10,7 +10,7 @@
 #                           [--video-path-ab JSON] [--late-latch disabled|before_camera_poll]
 #                           [--encoder-operating-rate-percent N] [--encoder-max-b-frames N] [--encoder-muxer-write inline|decoupled]
 #                           [--flight-recorder on|off] [--flight-recorder-layers all|none|имя[,имя]]
-#                           [--flight-recorder-grid 4|8|16]
+#                           [--flight-recorder-grid 4|8|16] [--flight-recorder-warp-grid full|summary_only]
 #                           <сценарий>
 #
 # Сценарии (--timeout в скобках): hello, panic (debug), lifecycle, permission (60), motion, platform,
@@ -26,9 +26,11 @@
 # Бюджет видеопути 11a: video-budget (длина плана + 90 с запаса; 60 с запись по умолчанию → 150): ОДНА запись через настоящий экран VIDEO
 # с окном замера и честным счётом потерь за эту запись; план — --video-budget-plan JSON без одинарных кавычек (все поля необязательны):
 # {"resolution":"720p"|"1080p"|"4k","fps":24|30|50|60,"color":"sdr"|"hlg"|"log","stabilization":"off"|"standard"|"action"|"horizon",
-# "duration_ms":60000,"actions":["pause_resume","still","zoom","flip_front"],"dual_cam":false,"camera_screen":"keep_running",
+# "duration_ms":60000,"pre_record_ms":0,"actions":["pause_resume","still","zoom","flip_front"],"dual_cam":false,"camera_screen":"keep_running",
 # "gpu_work_suppression":["color_scopes","ui_overlay_drawing","viewfinder_denoise","screen_presentation"],"gpu_budget_fraction":0.7,
-# "acceptance":"measure_only"|"enforce"}. "horizon" в 4K только при fps 24 или 30 (решение 10.12.2026), иначе приложение отвергает план при старте. Без плана — 4K60 SDR standard, 60 с, measure_only. Отчёт: время по стадиям, потери за запись,
+# "acceptance":"measure_only"|"enforce"}. "horizon" в 4K только при fps 24 или 30 (решение 10.12.2026), иначе приложение отвергает план при старте. Без плана — 4K60 SDR standard, 60 с, measure_only. "pre_record_ms" (0..60000, по умолчанию 0) — пауза перед нажатием Record
+# от момента, когда видеопуть взведён и стабилизатор работает: нужна, чтобы журнал начинался посреди жизни стабилизатора (предыстория журнала
+# всего 2 с); к таймауту скрипта пауза прибавляется; значение вне диапазона приложение отвергает при старте (в логе имя поля). Отчёт: время по стадиям, потери за запись,
 # бюджет GPU; ПК считает частоту файла по меткам пакетов ffprobe и печатает ОДНУ строку VIDEO_BUDGET_ROW {json} (в конце вывода, и у
 # проваленного прогона тоже). enforce: частота файла не ниже 99 % плана, 0 пропавших кадров, 0 потерянных кадров, GPU в бюджете.
 # --keep-captures оставляет файл на телефоне. Пример: scripts/device-smoke.sh --variant release --video-budget-plan '{"duration_ms":60000}' video-budget
@@ -59,11 +61,14 @@
 # (прогон всё равно идёт с -e settings_memory none, файл настроек владельца не трогается); off — выключен. Без флага — умолчание
 # настроек (выключен). Журналы: /sdcard/Android/data/<пакет>/files/flight-recorder/, забирать `scripts/flight_recorder.py pull`.
 # --flight-recorder-layers all|none|имя[,имя] — слои журнала на этот запуск: all — все (в том числе будущие), none — только основа,
-# иначе имена слоёв через запятую (сейчас: processing_zoom — «Processing & Zoom», сводки шейдеров обработки; speed_encoder — «Speed & Encoder», скорость и кодер). Сильнее слоёв из настроек;
+# иначе имена слоёв через запятую (сейчас: processing_zoom — «Processing & Zoom», сводки шейдеров обработки; speed_encoder — «Speed & Encoder», скорость и кодер; stabilization — «Stabilization & Gyro», стабилизатор и гироскоп). Сильнее слоёв из настроек;
 # прогон идёт с -e settings_memory none, и это единственный способ задать слои без нажатий на экране. Неизвестное имя отвергает приложение
 # при запуске (в логе имя поля flight_recorder.layers). Само по себе журнал не включает: нужен --flight-recorder on.
 # --flight-recorder-grid 4|8|16 — сторона сетки зон сводки шейдера (4 → 4×4 зоны) на этот запуск. Сильнее сетки из настроек. Мельче сетка —
 # точнее место события, но больше работы видеокарты и больше журнал. Без флага — сетка из настроек (4×4).
+# --flight-recorder-warp-grid full|summary_only — подробность сетки искажения стабилизатора на этот запуск: full — полная сетка каждого
+# кадра (около +18 МБ журнала в минуту в 1080p60), summary_only — только сводка в записи кадра. Сильнее тумблера «Full Warp Grid» в
+# настройках; слой сам не включает (нужен --flight-recorder-layers stabilization или all). Без флага — решает настройка (сводка).
 # Замер слива кодера (ожидание пакета, замок, запись, возврат буфера) пишется всегда одной строкой журнала при остановке записи:
 #   adb logcat -d -s FastiEncoderDrain   (ключ=значение; mode=inline|decoupled)
 # Видоискатель 07: viewfinder (120; ISP за минуту: к/с, GPU, AWB, задержка, скриншоты; --neutral-card —
@@ -180,14 +185,15 @@ usage() {
     awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}" >&2
 }
 
-# video-budget: запас сверх длины записи (вход в режим, взвод пути, действия плана, стоп, сохранение файла) и длина записи
-# плана по умолчанию (должна совпадать с `duration_ms` по умолчанию в `video_budget_config.rs`).
+# video-budget: запас сверх длины записи и паузы перед ней (вход в режим, взвод пути, действия плана, стоп, сохранение файла) и длина
+# записи плана по умолчанию (должна совпадать с `duration_ms` по умолчанию в `video_budget_config.rs`).
 VIDEO_BUDGET_TIMEOUT_MARGIN_SECONDS=90
 DEFAULT_VIDEO_BUDGET_DURATION_MS=60000
 
-# Длина записи из плана video-budget, мс (печатает число). Пустой план — умолчание; не JSON-объект или нецелое
-# `duration_ms` — код 1 (скрипт отказывается ДО запуска, а не ждёт отказ Rust при initialize).
-budget_plan_duration_ms() {
+# Сколько плану video-budget нужно по часам, мс (печатает число): длина записи `duration_ms` плюс пауза `pre_record_ms`
+# перед ней. Пустой план — умолчание; не JSON-объект, нецелое `duration_ms` или нецелое `pre_record_ms` — код 1 (скрипт
+# отказывается ДО запуска, а не ждёт отказ Rust при initialize). Допустимость диапазонов проверяет Rust.
+budget_plan_run_ms() {
     python3 - "$1" "$DEFAULT_VIDEO_BUDGET_DURATION_MS" <<'PY'
 import json
 import sys
@@ -205,7 +211,10 @@ if not isinstance(plan, dict):
 duration = plan.get("duration_ms", default_ms)
 if isinstance(duration, bool) or not isinstance(duration, int) or duration < 0:
     sys.exit(1)
-print(duration)
+pre_record = plan.get("pre_record_ms", 0)
+if isinstance(pre_record, bool) or not isinstance(pre_record, int) or pre_record < 0:
+    sys.exit(1)
+print(duration + pre_record)
 PY
 }
 
@@ -243,6 +252,8 @@ flight_recorder_layers=""
 flight_recorder_layers_given=false
 flight_recorder_grid=""
 flight_recorder_grid_given=false
+flight_recorder_warp_grid=""
+flight_recorder_warp_grid_given=false
 timeout_given=false
 neutral_card=false
 keep_captures=false
@@ -282,6 +293,7 @@ while [[ $# -gt 0 ]]; do
         --flight-recorder) flight_recorder="${2:-}"; shift 2 ;;
         --flight-recorder-layers) flight_recorder_layers="${2:-}"; flight_recorder_layers_given=true; shift 2 ;;
         --flight-recorder-grid) flight_recorder_grid="${2:-}"; flight_recorder_grid_given=true; shift 2 ;;
+        --flight-recorder-warp-grid) flight_recorder_warp_grid="${2:-}"; flight_recorder_warp_grid_given=true; shift 2 ;;
         --neutral-card) neutral_card=true; shift ;;
         --keep-captures) keep_captures=true; shift ;;
         -h|--help) usage; exit "$EXIT_OK" ;;
@@ -380,11 +392,11 @@ if [[ "$video_budget_plan" == *"'"* ]]; then
 fi
 # Таймаут video-budget по умолчанию — длина записи из плана плюс запас на вход в режим, стоп и сохранение файла.
 if [[ "$scenario" == "video-budget" && "$timeout_given" == false ]]; then
-    if ! budget_duration_ms="$(budget_plan_duration_ms "$video_budget_plan")"; then
-        log_error "--video-budget-plan: не JSON-объект или duration_ms не целое число: '$video_budget_plan'"
+    if ! budget_run_ms="$(budget_plan_run_ms "$video_budget_plan")"; then
+        log_error "--video-budget-plan: не JSON-объект, либо duration_ms или pre_record_ms не целое неотрицательное число: '$video_budget_plan'"
         exit "$EXIT_USAGE"
     fi
-    timeout_seconds=$(( (budget_duration_ms + 999) / 1000 + VIDEO_BUDGET_TIMEOUT_MARGIN_SECONDS ))
+    timeout_seconds=$(( (budget_run_ms + 999) / 1000 + VIDEO_BUDGET_TIMEOUT_MARGIN_SECONDS ))
 fi
 # A/B видеопути и поздний захват — параметры конфига рендера; допустимость значений проверяет Rust при initialize.
 video_family_pattern='^(video|video-.*)$'
@@ -428,11 +440,15 @@ if [[ -n "$flight_recorder" && ! "$flight_recorder" =~ ^(on|off)$ ]]; then
 fi
 # Пустое значение флага (`--flight-recorder-layers ""`) — тоже ошибка, а не «флаг не дан»: поэтому отдельные признаки `*_given`.
 if [[ "$flight_recorder_layers_given" == true && ! "$flight_recorder_layers" =~ ^(all|none|[a-z][a-z0-9_]*(,[a-z][a-z0-9_]*)*)$ ]]; then
-    log_error "--flight-recorder-layers ждёт all, none или имена слоёв через запятую (processing_zoom, speed_encoder), а не '$flight_recorder_layers'"
+    log_error "--flight-recorder-layers ждёт all, none или имена слоёв через запятую (processing_zoom, speed_encoder, stabilization), а не '$flight_recorder_layers'"
     exit "$EXIT_USAGE"
 fi
 if [[ "$flight_recorder_grid_given" == true && ! "$flight_recorder_grid" =~ ^(4|8|16)$ ]]; then
     log_error "--flight-recorder-grid ждёт 4, 8 или 16, а не '$flight_recorder_grid'"
+    exit "$EXIT_USAGE"
+fi
+if [[ "$flight_recorder_warp_grid_given" == true && ! "$flight_recorder_warp_grid" =~ ^(full|summary_only)$ ]]; then
+    log_error "--flight-recorder-warp-grid ждёт full или summary_only, а не '$flight_recorder_warp_grid'"
     exit "$EXIT_USAGE"
 fi
 if [[ ( -n "$encoder_max_b_frames" || -n "$encoder_muxer_write" ) && ! "$scenario" =~ ^(video|video-.*)$ ]]; then
@@ -649,6 +665,7 @@ start_activity "$serial" "$package" -e scenario "$scenario" ${stages:+-e stages 
     ${flight_recorder:+-e flight_recorder "$flight_recorder"} \
     ${flight_recorder_layers:+-e flight_recorder_layers "$flight_recorder_layers"} \
     ${flight_recorder_grid:+-e flight_recorder_grid "$flight_recorder_grid"} \
+    ${flight_recorder_warp_grid:+-e flight_recorder_warp_grid "$flight_recorder_warp_grid"} \
     -e white_memory none \
     -e settings_memory none ||
     exit "$EXIT_BUILD_OR_INSTALL_FAILED"

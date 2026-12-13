@@ -60,6 +60,11 @@ camera-contract = { workspace = true, features = ["fixtures"] }
 # Синтетические RAW-источники на обычной памяти Vulkan для функционального теста показа кадров камеры на ПК.
 gpu-vulkan = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
+# Чтение долгой памяти стабилизатора обратно из слов журнала (тесты ленты журнала стабилизатора).
+video-stabilization = { workspace = true, features = ["replay"] }
+# Повтор стабилизатора на ПК по файлу журнала, снятому стендом с настоящим движением (flight-recorder 03, тесты повтора).
+# Только dev: проверка границ crate-ов dev-зависимости не считает.
+stab-replay = { path = "../stab-replay" }
 # Подделка службы ADPF для тестов отчётов потока рендера.
 shell-contract = { workspace = true, features = ["fake-performance-hints"] }
 # Интеграционные тесты потока включают швы отказов через самого себя.

@@ -2,8 +2,10 @@
 //! единственный путь задать слои без нажатий. Проверяем путь целиком: JSON запуска → желаемое состояние журнала →
 //! то, что видят системы через приёмник.
 
-use frame_journal::{JournalDesired, JournalLayer, LayerSet};
-use settings_contract::{DebugLayer, DebugSettings, FlightRecorderSwitch, LayerSwitch, SummaryGridSetting};
+use frame_journal::{JournalDesired, JournalLayer, LayerSet, WarpGridDetail};
+use settings_contract::{
+    DebugLayer, DebugSettings, FlightRecorderSwitch, LayerSwitch, SummaryGridSetting, WarpGridSetting,
+};
 
 use super::launch::FlightRecorderSection;
 use super::service_wiring::FlightRecorder;
@@ -72,8 +74,10 @@ fn launch_layers_beat_the_settings_in_every_form() {
     );
     assert_eq!(
         desired_of(r#"{"layers":"all"}"#, settings).layers,
-        zoom_set().with(JournalLayer::SpeedEncoder),
-        "«all» включает оба продуктовых слоя"
+        zoom_set()
+            .with(JournalLayer::SpeedEncoder)
+            .with(JournalLayer::Stabilization),
+        "«all» включает все три продуктовых слоя"
     );
 
     // «none» сильнее даже включённого владельцем «All Layers».
@@ -189,4 +193,135 @@ fn the_launch_json_turns_on_only_the_speed_encoder_layer_for_the_systems() {
         !link.sink().is_layer_active(JournalLayer::ProcessingZoom),
         "названный в конфиге запуска слой один: соседний выключен"
     );
+}
+
+/// Настройки владельца: журнал включён, слои — по умолчанию, подробность сетки искажения — как задана.
+fn owner_settings_with_warp_grid(warp_grid: WarpGridSetting) -> DebugSettings {
+    let mut settings = DebugSettings::default().with_recorder(FlightRecorderSwitch::On);
+    settings.warp_grid = warp_grid;
+    settings
+}
+
+#[test]
+fn the_warp_grid_comes_from_the_settings_and_never_turns_a_layer_on_by_itself() {
+    let summary = desired_of("{}", owner_settings_with_warp_grid(WarpGridSetting::SummaryOnly));
+    assert_eq!(summary.warp_grid, WarpGridDetail::SummaryOnly);
+
+    let full = desired_of("{}", owner_settings_with_warp_grid(WarpGridSetting::Full));
+    assert_eq!(full.warp_grid, WarpGridDetail::Full);
+    assert!(
+        full.layers.is_empty(),
+        "полная сетка включена, а слоя «Stabilization & Gyro» нет: слой сам не включился"
+    );
+}
+
+#[test]
+fn the_launch_warp_grid_beats_the_setting_in_both_directions_and_leaves_layers_and_grid_alone() {
+    let owner_full = owner_settings_with_warp_grid(WarpGridSetting::Full);
+    assert_eq!(
+        desired_of(r#"{"warp_grid":"summary_only"}"#, owner_full).warp_grid,
+        WarpGridDetail::SummaryOnly,
+        "запуск выключил то, что владелец включил"
+    );
+    let owner_summary = owner_settings_with_warp_grid(WarpGridSetting::SummaryOnly);
+    let forced_full = desired_of(r#"{"warp_grid":"full"}"#, owner_summary);
+    assert_eq!(
+        forced_full.warp_grid,
+        WarpGridDetail::Full,
+        "запуск включил полную сетку"
+    );
+    assert!(forced_full.layers.is_empty(), "слои остались из настроек");
+    assert_eq!(
+        forced_full.summary_grid.columns().get(),
+        4,
+        "сетка зон осталась из настроек"
+    );
+
+    // Остальные переопределения подробность не трогают.
+    let layers_only = desired_of(r#"{"layers":"all","summary_grid_side":8}"#, owner_full);
+    assert_eq!(
+        layers_only.warp_grid,
+        WarpGridDetail::Full,
+        "подробность осталась из настроек"
+    );
+}
+
+#[test]
+fn a_disabled_journal_stays_disabled_whatever_the_launch_warp_grid_says() {
+    let desired = desired_of(r#"{"warp_grid":"full"}"#, DebugSettings::default());
+    assert_eq!(desired, JournalDesired::disabled());
+}
+
+#[test]
+fn the_stabilization_layer_is_named_in_the_launch_json_and_all_includes_it() {
+    let settings = owner_settings(LayerSwitch::Off, LayerSwitch::Off, 4);
+    assert_eq!(
+        desired_of(r#"{"layers":["stabilization"]}"#, settings).layers,
+        LayerSet::empty().with(JournalLayer::Stabilization),
+        "имя слоя из конфига запуска разобрано, соседние слои не включились"
+    );
+    assert!(
+        desired_of(r#"{"layers":"all"}"#, settings)
+            .layers
+            .contains(JournalLayer::Stabilization)
+    );
+}
+
+/// Путь агента целиком: JSON запуска (слой по имени + полная сетка) -> служба журнала -> приёмник, который видит
+/// стабилизатор в потоке рендера. Настройки владельца — умолчания (`settings_memory none`).
+#[test]
+fn the_launch_json_alone_turns_on_the_stabilization_layer_and_the_full_warp_grid_for_the_systems() {
+    let directory = TempDirectory::new("launch-stabilization");
+    let json = format!(
+        r#"{{"build_type":"debug","log_filter":"info","flight_recorder":{{"directory":{},"launch_override":"on","layers":["stabilization"],"warp_grid":"full"}}}}"#,
+        serde_json::to_string(&directory.path().to_string_lossy()).expect("путь в JSON"),
+    );
+    let config = RuntimeConfig::from_json(&json).expect("конфиг запуска верен");
+    let recorder = FlightRecorder::start(config.flight_recorder(), test_identity());
+    let link = recorder.link().clone();
+    assert!(
+        !link.sink().wants_full_warp_grid(),
+        "до первой просьбы настроек полной сетки не просят"
+    );
+
+    link.post_debug_settings(DebugSettings::default());
+    assert!(link.wait_until_idle(IDLE_TIMEOUT));
+
+    assert!(link.sink().is_layer_active(JournalLayer::Stabilization));
+    assert!(
+        !link.sink().is_layer_active(JournalLayer::ProcessingZoom),
+        "названный слой один: соседний выключен"
+    );
+    assert!(
+        link.sink().wants_full_warp_grid(),
+        "полная сетка запрошена запуском и доходит до приёмника вместе со слоем"
+    );
+}
+
+/// Полная сетка без слоя «Stabilization & Gyro» до продюсера не доходит: журнал сам игнорирует её (E13).
+#[test]
+fn the_full_warp_grid_without_the_stabilization_layer_is_not_wanted_by_the_systems() {
+    let directory = TempDirectory::new("settings-warp-grid-no-layer");
+    let section = FlightRecorderSection {
+        directory: Some(directory.path().to_string_lossy().into_owned()),
+        ..FlightRecorderSection::default()
+    };
+    let recorder = FlightRecorder::start(&section.validate().expect("секция верна"), test_identity());
+    let link = recorder.link().clone();
+
+    link.post_debug_settings(owner_settings_with_warp_grid(WarpGridSetting::Full));
+    assert!(link.wait_until_idle(IDLE_TIMEOUT));
+
+    assert!(link.sink().is_base_active());
+    assert!(!link.sink().is_layer_active(JournalLayer::Stabilization));
+    assert!(
+        !link.sink().wants_full_warp_grid(),
+        "слоя нет — полная сетка продюсеру не нужна"
+    );
+
+    let mut with_layer = owner_settings_with_warp_grid(WarpGridSetting::Full);
+    with_layer.layers = with_layer.layers.with_layer(DebugLayer::Stabilization, LayerSwitch::On);
+    link.post_debug_settings(with_layer);
+    assert!(link.wait_until_idle(IDLE_TIMEOUT));
+    assert!(link.sink().wants_full_warp_grid(), "слой включили — сетка нужна");
 }

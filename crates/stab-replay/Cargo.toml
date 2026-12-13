@@ -1,0 +1,28 @@
+[package]
+name = "stab-replay"
+description = "Повтор стабилизатора на ПК по журналу чёрного ящика: те же вызовы, что были на телефоне, и сверка с записанным (план flight-recorder, сессия 03, FR15, E28, E33)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Только ПК. Фича `replay` стабилизатора (восстановление долгой памяти из журнала) включается здесь и больше
+# нигде: APK собирается по пакету `fasticamera-app`, который от этого crate-а не зависит.
+[dependencies]
+camera-contract.workspace = true
+camera-motion.workspace = true
+frame-journal.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shell-contract.workspace = true
+thiserror.workspace = true
+video-contract.workspace = true
+video-stabilization = { workspace = true, features = ["replay"] }
+
+[[bin]]
+name = "stab-replay"
+path = "src/bin/stab-replay.rs"
+
+[lints]
+workspace = true

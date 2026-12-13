@@ -94,6 +94,20 @@ class VideoBudgetScriptTests(unittest.TestCase):
 
         self.assertIn("до 93 с", completed.stdout + completed.stderr, "ceil(2,5) = 3 с + 90 с")
 
+    def test_the_pause_before_record_is_added_to_the_timeout(self) -> None:
+        completed = self.run_script(
+            "--video-budget-plan", '{"duration_ms":30000,"pre_record_ms":5000}', "video-budget"
+        )
+
+        self.assertIn("до 125 с", completed.stdout + completed.stderr, "30 с записи + 5 с паузы + 90 с запаса")
+        self.assertIn('"pre_record_ms":5000', self.start_call(), "план уходит на телефон как есть")
+
+    def test_the_header_describes_the_pre_record_pause(self) -> None:
+        text = (SCRIPTS_DIR / "device-smoke.sh").read_text(encoding="utf-8")
+
+        self.assertIn('"pre_record_ms":0', text, "поле плана описано в шапке")
+        self.assertIn("пауза перед нажатием Record", text)
+
     def test_bad_plans_and_wrong_scenarios_are_refused_before_touching_the_phone(self) -> None:
         cases = {
             "одинарная кавычка": (("--video-budget-plan", '{"a":"it\'s"}', "video-budget"),),
@@ -101,6 +115,8 @@ class VideoBudgetScriptTests(unittest.TestCase):
             "не объект": (("--video-budget-plan", "[1,2]", "video-budget"),),
             "длительность строкой": (("--video-budget-plan", '{"duration_ms":"60000"}', "video-budget"),),
             "длительность отрицательная": (("--video-budget-plan", '{"duration_ms":-5}', "video-budget"),),
+            "пауза строкой": (("--video-budget-plan", '{"pre_record_ms":"5000"}', "video-budget"),),
+            "пауза отрицательная": (("--video-budget-plan", '{"pre_record_ms":-1}', "video-budget"),),
             "чужой сценарий": (("--video-budget-plan", '{"duration_ms":30000}', "video"),),
         }
         for label, (arguments,) in cases.items():
@@ -286,6 +302,24 @@ class VideoBudgetScriptTests(unittest.TestCase):
 
                 self.assertIn(f"-e flight_recorder_grid {side}", self.start_call())
 
+    def test_flight_recorder_warp_grid_reaches_the_phone_as_given(self) -> None:
+        for detail in ("full", "summary_only"):
+            with self.subTest(detail):
+                self.adb_log.write_text("", encoding="utf-8")
+
+                self.run_script("--flight-recorder-warp-grid", detail, "video-budget")
+
+                start = self.start_call()
+                self.assertIn(f"-e flight_recorder_warp_grid {detail}", start)
+                self.assertNotIn("-e flight_recorder on", start, "подробность сетки сама журнал не включает")
+
+    def test_the_stabilization_layer_name_reaches_the_phone_as_given(self) -> None:
+        self.adb_log.write_text("", encoding="utf-8")
+
+        self.run_script("--flight-recorder", "on", "--flight-recorder-layers", "stabilization", "video-budget")
+
+        self.assertIn("-e flight_recorder_layers stabilization", self.start_call())
+
     def test_without_layer_and_grid_flags_the_settings_decide(self) -> None:
         self.adb_log.write_text("", encoding="utf-8")
 
@@ -294,6 +328,7 @@ class VideoBudgetScriptTests(unittest.TestCase):
         start = self.start_call()
         self.assertNotIn("flight_recorder_layers", start)
         self.assertNotIn("flight_recorder_grid", start)
+        self.assertNotIn("flight_recorder_warp_grid", start)
 
     def test_bad_flight_recorder_layers_and_grid_are_refused_before_the_phone(self) -> None:
         cases = {
@@ -305,6 +340,9 @@ class VideoBudgetScriptTests(unittest.TestCase):
             "сетка вне выбора": ("--flight-recorder-grid", "5"),
             "сетка 32": ("--flight-recorder-grid", "32"),
             "пустая сетка": ("--flight-recorder-grid", ""),
+            "подробность сетки искажения не из набора": ("--flight-recorder-warp-grid", "all"),
+            "подробность с большой буквы": ("--flight-recorder-warp-grid", "Full"),
+            "пустая подробность": ("--flight-recorder-warp-grid", ""),
         }
         for name, (flag, value) in cases.items():
             with self.subTest(name):

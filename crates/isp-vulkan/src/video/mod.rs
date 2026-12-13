@@ -11,7 +11,9 @@ mod tail_output;
 mod tail_pass;
 mod tail_passes;
 mod tail_summary;
+mod tail_summary_fields;
 pub mod warp;
+mod warp_still;
 
 use ash::vk;
 use gpu_vulkan::backdrop::BackdropFrameNumber;
@@ -36,12 +38,17 @@ pub use self::placement::{DirectEncoderWrite, EncoderPlacement, FullPictureReque
 use self::tail_output::{TailExtraBindings, TailPassFlavor};
 use self::tail_passes::{TailOutputChoice, VideoTailPasses};
 pub use self::tail_summary::{
-    TailSummary, TailSummaryCollect, TailSummaryInfo, TailSummaryUnit, TailSummaryVariant,
-    VIDEO_TAIL_SUMMARY_FIELD_NAMES,
+    TailSummary, TailSummaryCollect, TailSummaryInfo, TailSummaryUnit, TailSummaryVariant, WarpSummaryState,
 };
-use self::tail_summary::{TailSummaryFrame, TailSummaryStage};
+use self::tail_summary::{TailSummaryFrame, TailSummaryStage, WarpSummaryInputs};
+pub use self::tail_summary_fields::{
+    EDGE_MARGIN_CAP_Q4, EDGE_OVERRUN_CAP_Q4, STILL_SHIFT_MAX_CAP_Q4, STILL_SHIFT_SUM_CAP_Q4,
+    VIDEO_TAIL_RECORD_SHADER_FIELDS, VIDEO_TAIL_SUMMARY_FIELD_NAMES, VIDEO_WARP_RECORD_SHADER_FIELDS,
+    VIDEO_WARP_SUMMARY_FIELD_NAMES,
+};
 use self::warp::WarpGridBuffer;
 pub use self::warp::{MAX_WARP_GRID_NODES, VideoWarpGrid, VideoWarpInput};
+pub use self::warp_still::WarpStillReference;
 use crate::frame_style::{FrameStyleBuffers, check_style_fits};
 use crate::lens_shading_map::LensShadingMapBuffer;
 use crate::normalized_plane::CleanedCellImage;
@@ -625,7 +632,16 @@ impl VideoFastIsp {
             (TailSummaryFrame::Twin { activation, variant }, Some(stage)) => stage.record_tail(
                 command_buffer,
                 frame_slot,
-                (*activation, *variant),
+                (
+                    *activation,
+                    *variant,
+                    WarpSummaryInputs::of_frame(
+                        warp,
+                        cleaned_cell.plane_mapping(),
+                        window.valid_area_size,
+                        cleaned_cell.origin_in_valid_area(),
+                    ),
+                ),
                 params,
                 &push,
                 warp_mode,

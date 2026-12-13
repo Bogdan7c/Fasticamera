@@ -110,6 +110,26 @@ pub struct BoundedWarpParams {
     pub roll_limited: bool,
 }
 
+/// Долгая память ограничителя: смещения не затухают сами никогда (см. [`crate::StabilizerLongMemory`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BoundsLimiterMemory {
+    /// Смещение сдвига `(x, y)`, радианы (оси камеры).
+    pub swing_offset_rad: [f64; 2],
+    /// Смещение крена, радианы.
+    pub roll_offset_rad: f64,
+    /// Виртуальная поза и момент прошлого кадра (`None` — кадров ещё не было).
+    pub last_frame: Option<LimiterLastFrame>,
+}
+
+/// Виртуальная поза и момент прошлого кадра ограничителя.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LimiterLastFrame {
+    /// Сглаженная поза кадра в осях планировщика, компоненты кватерниона `(w, x, y, z)`.
+    pub virtual_pose_wxyz: [f64; 4],
+    /// Момент кадра, нс.
+    pub time_ns: i64,
+}
+
 /// Состояние ограничителя между кадрами.
 #[derive(Debug, Clone, Default)]
 pub struct BoundsLimiter {
@@ -144,6 +164,29 @@ impl BoundsLimiter {
     #[must_use]
     pub const fn roll_offset_rad(&self) -> f64 {
         self.roll_offset_rad
+    }
+
+    /// Снимок долгой памяти ограничителя.
+    #[must_use]
+    pub fn memory(&self) -> BoundsLimiterMemory {
+        BoundsLimiterMemory {
+            swing_offset_rad: self.swing_offset_rad,
+            roll_offset_rad: self.roll_offset_rad,
+            last_frame: self.last_frame.map(|(pose, time_ns)| LimiterLastFrame {
+                virtual_pose_wxyz: pose.components(),
+                time_ns,
+            }),
+        }
+    }
+
+    /// Возвращает ограничитель к снимку долгой памяти (только для повтора на ПК).
+    #[cfg(feature = "replay")]
+    pub fn restore_memory(&mut self, memory: BoundsLimiterMemory) {
+        self.swing_offset_rad = memory.swing_offset_rad;
+        self.roll_offset_rad = memory.roll_offset_rad;
+        self.last_frame = memory
+            .last_frame
+            .map(|last| (UnitQuat::from_wxyz(last.virtual_pose_wxyz), last.time_ns));
     }
 
     /// Подгоняет желаемую поправку кадра в границы сенсора.

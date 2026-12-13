@@ -1,6 +1,7 @@
 use camera_contract::control::ExposureBias;
 use camera_contract::exposure_stamp::{ExposureStamp, FrameExposureStamp};
 use camera_contract::flash::{FlashModeEcho, FlashResult, FlashShotId, FlashState};
+use camera_contract::lens_echo::{FocalLengthMm, LensResultEcho, OpticalStabilizationEcho};
 use camera_contract::three_a::{BurstId, PointRequestId, RequestOrigin};
 
 use super::*;
@@ -35,6 +36,7 @@ fn full_result_maps_every_key_and_keeps_the_origin_and_the_exposure_stamp() {
             },
             origin,
             exposure_stamp,
+            lens_echo: LensResultEcho::UNREPORTED,
         }
     );
     assert_eq!(parsed.unreadable_keys, Vec::new());
@@ -250,4 +252,98 @@ fn unknown_or_wrong_type_flash_values_are_unreadable_and_leave_the_other_key_int
     );
     assert_eq!(half.state.flash.state, None);
     assert_eq!(half.unreadable_keys, vec![ThreeAResultKey::FlashState]);
+}
+
+/// Ответ с эхом объектива: OIS включён, фокусное расстояние основной камеры OnePlus 11.
+fn lens_echo_result() -> FakeMetadata {
+    three_a_result_fixture()
+        .bytes(
+            tags::LENS_OPTICAL_STABILIZATION_MODE,
+            &[tags::LENS_OPTICAL_STABILIZATION_MODE_ON],
+        )
+        .floats(tags::LENS_FOCAL_LENGTH, &[5.59])
+}
+
+#[test]
+fn lens_echo_carries_the_ois_mode_and_focal_length_the_camera_reported() {
+    let parsed = parse(&lens_echo_result());
+    assert_eq!(
+        parsed.state.lens_echo,
+        LensResultEcho {
+            optical_stabilization: Some(OpticalStabilizationEcho::On),
+            focal_length: FocalLengthMm::new(5.59),
+        }
+    );
+    assert_eq!(parsed.unreadable_keys, Vec::new());
+    assert_eq!(
+        parsed.state.focus_distance_diopters,
+        Some(2.5),
+        "соседние ключи 3A не задеты"
+    );
+}
+
+#[test]
+fn ois_mode_off_is_reported_as_off_not_as_absent() {
+    let parsed = parse(&FakeMetadata::default().bytes(
+        tags::LENS_OPTICAL_STABILIZATION_MODE,
+        &[tags::LENS_OPTICAL_STABILIZATION_MODE_OFF],
+    ));
+    assert_eq!(
+        parsed.state.lens_echo.optical_stabilization,
+        Some(OpticalStabilizationEcho::Off)
+    );
+    assert_eq!(parsed.state.lens_echo.focal_length, None);
+}
+
+#[test]
+fn absent_lens_echo_keys_are_none_and_not_unreadable() {
+    let parsed = parse(
+        &lens_echo_result()
+            .without(tags::LENS_OPTICAL_STABILIZATION_MODE)
+            .without(tags::LENS_FOCAL_LENGTH),
+    );
+    assert_eq!(parsed.state.lens_echo, LensResultEcho::UNREPORTED);
+    assert_eq!(parsed.unreadable_keys, Vec::new(), "отсутствие — не сбой чтения");
+}
+
+#[test]
+fn unknown_ois_mode_code_is_kept_as_other_and_is_not_an_error() {
+    let parsed = parse(&lens_echo_result().bytes(tags::LENS_OPTICAL_STABILIZATION_MODE, &[3]));
+    assert_eq!(
+        parsed.state.lens_echo.optical_stabilization,
+        Some(OpticalStabilizationEcho::Other(3))
+    );
+    assert_eq!(
+        parsed.unreadable_keys,
+        Vec::new(),
+        "незнакомый код сохраняется, а не отвергается"
+    );
+}
+
+#[test]
+fn unusable_focal_length_is_none_and_listed_as_unreadable() {
+    for bad in [0.0_f32, -5.59, f32::NAN, f32::INFINITY] {
+        let parsed = parse(&lens_echo_result().floats(tags::LENS_FOCAL_LENGTH, &[bad]));
+        assert_eq!(parsed.state.lens_echo.focal_length, None, "{bad}");
+        assert_eq!(parsed.unreadable_keys, vec![ThreeAResultKey::FocalLength], "{bad}");
+        assert_eq!(
+            parsed.state.lens_echo.optical_stabilization,
+            Some(OpticalStabilizationEcho::On),
+            "здоровый ключ не задет"
+        );
+    }
+}
+
+#[test]
+fn wrong_type_lens_echo_keys_are_unreadable_not_absent() {
+    let parsed = parse(
+        &lens_echo_result()
+            .int32s(tags::LENS_OPTICAL_STABILIZATION_MODE, &[1])
+            .unreadable(tags::LENS_FOCAL_LENGTH, -10000),
+    );
+    assert_eq!(parsed.state.lens_echo, LensResultEcho::UNREPORTED);
+    assert_eq!(
+        parsed.unreadable_keys,
+        vec![ThreeAResultKey::OpticalStabilizationMode, ThreeAResultKey::FocalLength]
+    );
 }

@@ -123,8 +123,8 @@ impl WriterThread {
         }
     }
 
-    /// Вычерпывает обе очереди (основную и полосу сводок; не больше их ёмкости за раз, чтобы нагруженный
-    /// продюсер не запер цикл) и учитывает потери приёмника по каждой полосе.
+    /// Вычерпывает все очереди (основную, полосу сводок и полосу слоя `stabilization`; не больше их ёмкости за
+    /// раз, чтобы нагруженный продюсер не запер цикл) и учитывает потери приёмника по каждой полосе.
     fn drain_queue(&mut self) {
         let now_ns = boottime_ns();
         for stamped in self.queues.drain_in_time_order(&self.config) {
@@ -137,6 +137,10 @@ impl WriterThread {
         let lost_summaries = self.shared.take_lost_summaries();
         if lost_summaries > 0 {
             self.route_loss(lost_summaries, LossLane::Summary, now_ns);
+        }
+        let lost_stabilization = self.shared.take_lost_stabilization();
+        if lost_stabilization > 0 {
+            self.route_loss(lost_stabilization, LossLane::Stabilization, now_ns);
         }
         if self.session.is_none() {
             self.prehistory.trim_by_age(now_ns);
@@ -154,7 +158,7 @@ impl WriterThread {
         }
     }
 
-    /// Потеря на входе очереди или полосы сводок видна в журнале событием `journal_records_lost` (инвариант 3).
+    /// Потеря на входе очереди или полосы видна в журнале событием `journal_records_lost` (инвариант 3).
     fn route_loss(&mut self, count: u64, lane: LossLane, now_ns: u64) {
         match self.session.as_mut() {
             Some(session) => session.report_lost(count, lane, now_ns),
@@ -251,7 +255,7 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
-    use crate::layer::LayerSet;
+    use crate::layer::{LayerSet, WarpGridDetail};
     use crate::recording::{AppInfo, DeviceInfo, RecordingJournalStart, RecordingMode, SettingsSnapshot, VideoInfo};
     use crate::summary::JournalSummaryGrid;
     use crate::test_support::TempDir;
@@ -260,13 +264,18 @@ mod tests {
         let config = JournalConfig::default();
         let (_record_sender, records) = mpsc::sync_channel(4);
         let (_summary_sender, summaries) = mpsc::sync_channel(4);
+        let (_stabilization_sender, stabilization) = mpsc::sync_channel(4);
         let (_control_sender, control) = mpsc::channel();
         WriterThread {
             prehistory: Prehistory::new(config.prehistory_ns(), config.prehistory_max_records),
             config,
             directory: JournalDirectory::new(directory),
             shared: Arc::new(SinkShared::new()),
-            queues: WriterQueues { records, summaries },
+            queues: WriterQueues {
+                records,
+                summaries,
+                stabilization,
+            },
             control,
             session: None,
             flush_requested: false,
@@ -306,6 +315,7 @@ mod tests {
             },
             layers: LayerSet::empty(),
             summary_grid: JournalSummaryGrid::DEFAULT,
+            warp_grid: WarpGridDetail::SummaryOnly,
             started_ns: boottime_ns(),
             started_unix_ms: None,
             reply,

@@ -22,7 +22,7 @@ EXIT_OK, EXIT_PROBLEMS = 0, 1
 
 REGISTRY_HEADER = """
 [meta]
-layers = ["processing_zoom", "denoise"]
+layers = ["processing_zoom", "denoise", "stabilization"]
 exclusion_classes = ["ui", "bench"]
 """
 
@@ -267,6 +267,104 @@ class SummaryTwinTests(FakeRepositoryTestCase):
         self.assert_fails_with("unregistered shader stage: crates/isp/shaders/other_summary.comp")
 
 
+class ExtraStageTests(FakeRepositoryTestCase):
+    """`extra_stages`: один проход шейдера отдаёт вторую стадию журнала другого слоя (например, `video_warp`)."""
+
+    TAIL_ENTRY = """
+        [[entry]]
+        name = "tail"
+        status = "summary"
+        layer = "processing_zoom"
+        summary_stage = "video_tail"
+        patterns = ["crates/isp/shaders/tail_{ha,warp}.comp"]
+        extra_stages = [
+            { summary_stage = "video_warp", layer = "stabilization", patterns = ["crates/isp/shaders/tail_warp.comp"] },
+        ]
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.write_file("crates/gpu-vulkan/shaders/shader_summary.glsl", SUMMARY_HEADER_SOURCE)
+        for variant in ("ha", "warp"):
+            self.write_file(f"crates/isp/shaders/tail_{variant}.comp")
+            self.write_file(f"crates/isp/shaders/tail_{variant}_summary.comp", GOOD_TWIN_SOURCE)
+        self.write_file("crates/isp/shaders/body.comp")
+
+    def with_tail_entry(self, tail_entry: str) -> None:
+        self.write_registry(
+            tail_entry
+            + """
+            [[entry]]
+            name = "body_bench"
+            status = "excluded"
+            class = "bench"
+            reason = "подключаемое тело"
+            patterns = ["crates/isp/shaders/body.comp"]
+            """
+        )
+
+    def test_extra_stage_over_a_subset_of_the_entry_files_passes_and_is_listed_with_its_layer(self) -> None:
+        self.with_tail_entry(self.TAIL_ENTRY)
+        result = run_check(self.repo, "--list")
+        self.assertEqual(result.returncode, EXIT_OK, result.stdout + result.stderr)
+        row = next(line for line in result.stdout.splitlines() if line.startswith("tail/video_warp"))
+        self.assertIn("stabilization", row)
+        self.assertIn("|      1 |", row, "в дополнительную стадию входит один обычный файл варианта warp")
+        # Файлы стадии не считаются дважды: запись `tail` по-прежнему держит все свои файлы (2 обычных + 2 близнеца).
+        tail_row = next(line for line in result.stdout.splitlines() if line.startswith("tail "))
+        self.assertIn("|      4 |", tail_row)
+
+    def test_extra_stage_with_a_pattern_that_finds_nothing_is_stale(self) -> None:
+        self.with_tail_entry(self.TAIL_ENTRY.replace("tail_warp.comp\"]", "tail_gone.comp\"]"))
+        result = self.assert_fails_with("stale pattern")
+        self.assertIn("video_warp", result.stderr)
+
+    def test_extra_stage_may_not_grab_a_file_of_another_entry(self) -> None:
+        self.with_tail_entry(self.TAIL_ENTRY.replace('patterns = ["crates/isp/shaders/tail_warp.comp"]', 'patterns = ["crates/isp/shaders/body.comp"]'))
+        result = self.assert_fails_with("body.comp")
+        self.assertIn("не относится к самой записи", result.stderr)
+
+    def test_extra_stage_with_unknown_layer_or_missing_field_fails(self) -> None:
+        self.with_tail_entry(self.TAIL_ENTRY.replace('layer = "stabilization"', 'layer = "nowhere"'))
+        self.assert_fails_with("слой 'nowhere' не объявлен")
+        self.with_tail_entry(self.TAIL_ENTRY.replace('summary_stage = "video_warp", ', ""))
+        self.assert_fails_with("нет обязательного поля `summary_stage`")
+
+    def test_extra_stage_name_may_not_repeat_the_entry_stage_or_another_entry(self) -> None:
+        self.with_tail_entry(self.TAIL_ENTRY.replace('summary_stage = "video_warp"', 'summary_stage = "video_tail"'))
+        self.assert_fails_with("повторяется внутри записи")
+        # Та же стадия журнала у другой записи.
+        self.write_file("crates/isp/shaders/other.comp")
+        self.write_file("crates/isp/shaders/other_summary.comp", GOOD_TWIN_SOURCE)
+        self.with_tail_entry(
+            self.TAIL_ENTRY
+            + """
+            [[entry]]
+            name = "other"
+            status = "summary"
+            layer = "stabilization"
+            summary_stage = "video_warp"
+            patterns = ["crates/isp/shaders/other.comp"]
+            """
+        )
+        self.assert_fails_with("объявлена и записью `tail`, и записью `other`")
+
+    def test_extra_stages_are_allowed_only_for_summary_entries(self) -> None:
+        self.write_file("crates/ui/shaders/ui_shape.frag")
+        self.write_registry(
+            """
+            [[entry]]
+            name = "ui"
+            status = "excluded"
+            class = "ui"
+            reason = "интерфейс"
+            patterns = ["crates/ui/shaders/ui_*"]
+            extra_stages = [{ summary_stage = "x", layer = "stabilization", patterns = ["crates/ui/shaders/ui_*"] }]
+            """
+        )
+        self.assert_fails_with("допустимо только у записей со статусом `summary`")
+
+
 class ListOutputTests(FakeRepositoryTestCase):
     def test_list_prints_stage_layer_status_and_session(self) -> None:
         self.write_file("crates/denoise/shaders/hot.comp")
@@ -295,6 +393,14 @@ class RealRepositoryTests(unittest.TestCase):
     def test_real_repository_registry_is_consistent(self) -> None:
         result = run_check(REPO_ROOT)
         self.assertEqual(result.returncode, EXIT_OK, result.stdout + result.stderr)
+
+    def test_real_video_tail_declares_the_warp_stage_of_the_stabilization_layer_for_warp_variants_only(self) -> None:
+        result = run_check(REPO_ROOT, "--list")
+        self.assertEqual(result.returncode, EXIT_OK, result.stdout + result.stderr)
+        row = next(line for line in result.stdout.splitlines() if line.startswith("video_tail/video_warp"))
+        self.assertIn("stabilization", row)
+        # 2 цвета × 3 способа вывода = 6 обычных файлов варианта с варпом (у `ha` стадии нет).
+        self.assertIn("|      6 |", row)
 
 
 if __name__ == "__main__":

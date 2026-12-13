@@ -1,23 +1,26 @@
-//! Принимающие концы обеих полос приёмника и слияние их содержимого в порядке времени.
+//! Принимающие концы полос приёмника и слияние их содержимого в порядке времени.
 
 use std::sync::mpsc::Receiver;
 
 use crate::config::JournalConfig;
-use crate::record::{QueuedRecord, StampedRecord};
+use crate::record::{QueuedRecord, StampedRecord, StampedStabilization};
 use crate::summary::StampedSummary;
 
-/// Получатели основной очереди и полосы сводок. Живут у потока записи; между его запусками лежат в `QueueSlot`.
+/// Получатели основной очереди и полос (сводок и слоя `stabilization`). Живут у потока записи; между его
+/// запусками лежат в `QueueSlot`.
 pub(crate) struct WriterQueues {
     pub records: Receiver<StampedRecord>,
     pub summaries: Receiver<StampedSummary>,
+    pub stabilization: Receiver<StampedStabilization>,
 }
 
 impl WriterQueues {
-    /// Вычерпывает обе полосы, не блокируясь, и отдаёт записи в порядке меток времени.
+    /// Вычерпывает все полосы, не блокируясь, и отдаёт записи в порядке меток времени.
     ///
     /// За такт берётся не больше ёмкости каждой полосы, чтобы нагруженный продюсер не запер цикл потока.
-    /// Порядок внутри каждой полосы сохраняется; при равных метках основа идёт раньше сводки. Сводка
-    /// упаковывается здесь, на потоке записи: аллокация не касается горячего пути.
+    /// Порядок внутри каждой полосы сохраняется; при равных метках порядок полос такой: основа, сводки, слой
+    /// `stabilization`. Сводка и запись слоя упаковываются здесь, на потоке записи: аллокация не касается
+    /// горячего пути. Метка строки (`t`) — момент отдачи записи продюсером, а не время сенсора кадра.
     pub(crate) fn drain_in_time_order(&self, config: &JournalConfig) -> Vec<StampedRecord> {
         let base: Vec<StampedRecord> = std::iter::from_fn(|| self.records.try_recv().ok())
             .take(config.queue_capacity)
@@ -28,7 +31,15 @@ impl WriterQueues {
                 timestamp_ns: stamped.timestamp_ns,
                 record: QueuedRecord::Summary(Box::new(stamped.record.pack_for_writer())),
             });
-        merge_by_timestamp(base, summaries)
+        let stabilization = std::iter::from_fn(|| self.stabilization.try_recv().ok())
+            .take(config.stabilization_queue_capacity)
+            .map(|stamped| StampedRecord {
+                timestamp_ns: stamped.timestamp_ns,
+                record: QueuedRecord::Stabilization(stamped.record.pack_for_writer()),
+            });
+        // Слияние попарное: сначала основа со сводками, потом результат со слоем (при равных метках первым
+        // остаётся уже слитое, то есть основа и сводки идут раньше записей слоя).
+        merge_by_timestamp(merge_by_timestamp(base, summaries), stabilization)
     }
 }
 
@@ -120,5 +131,81 @@ mod tests {
     fn merge_of_only_summaries_keeps_them_all() {
         let merged = merge_by_timestamp(Vec::new(), vec![stamped(4, true), stamped(6, true)].into_iter());
         assert_eq!(order(&merged), vec![(4, true), (6, true)]);
+    }
+
+    /// Настоящие полосы: порядок по меткам времени, а при равной метке — основа, сводка, слой `stabilization`.
+    #[test]
+    fn drain_orders_three_lanes_by_stamp_and_breaks_ties_base_then_summary_then_stabilization() {
+        use std::sync::mpsc::sync_channel;
+
+        use crate::record::{StabControlOp, StabControlRecord, StabilizationRecord, StampedStabilization};
+        use crate::summary::{
+            JournalSummaryGrid, ShaderSummaryRecord, SummaryExtent, SummaryFrameKey, SummaryShape, SummaryUnit,
+        };
+
+        let (record_sender, records) = sync_channel(8);
+        let (summary_sender, summaries) = sync_channel(8);
+        let (stabilization_sender, stabilization) = sync_channel(8);
+        let queues = WriterQueues {
+            records,
+            summaries,
+            stabilization,
+        };
+        let summary_at = |timestamp_ns: u64| StampedSummary {
+            timestamp_ns,
+            record: ShaderSummaryRecord::new(
+                SummaryFrameKey {
+                    seq: 1,
+                    sensor_ns: 1,
+                    slot: 0,
+                },
+                SummaryShape {
+                    stage: crate::record::StaticLabel::new("video_tail"),
+                    variant: crate::record::StaticLabel::new("v"),
+                    unit: SummaryUnit::Pixel,
+                    field_names: &["a"],
+                    grid: JournalSummaryGrid::DEFAULT,
+                    extent: SummaryExtent { width: 8, height: 8 },
+                    group: SummaryExtent { width: 8, height: 8 },
+                },
+                &[0; 16],
+            )
+            .unwrap(),
+        };
+        let control_at = |timestamp_ns: u64| StampedStabilization {
+            timestamp_ns,
+            record: StabilizationRecord::StabControl(StabControlRecord {
+                instance: 1,
+                op: StabControlOp::Reset,
+                orientation: None,
+                before_frame_id: 0,
+            }),
+        };
+        // Слой: метки 3, 5, 9; сводка: 5, 7; основа: 5, 8. Равные метки (5) — по порядку полос.
+        stabilization_sender.send(control_at(3)).unwrap();
+        stabilization_sender.send(control_at(5)).unwrap();
+        stabilization_sender.send(control_at(9)).unwrap();
+        summary_sender.send(summary_at(5)).unwrap();
+        summary_sender.send(summary_at(7)).unwrap();
+        record_sender.send(stamped(5, false)).unwrap();
+        record_sender.send(stamped(8, false)).unwrap();
+
+        let drained = queues.drain_in_time_order(&JournalConfig::default());
+        let order: Vec<(u64, &str)> = drained
+            .iter()
+            .map(|record| (record.timestamp_ns, record.record.kind_name()))
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                (3, "stab_control"),
+                (5, "action"),
+                (5, "shader_summary"),
+                (5, "stab_control"),
+                (7, "shader_summary"),
+                (8, "action"),
+                (9, "stab_control"),
+            ]
+        );
     }
 }

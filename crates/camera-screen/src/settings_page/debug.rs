@@ -2,7 +2,8 @@
 //! (план `flight-recorder`, FR12, FR16–FR19, FR21).
 //!
 //! Страница — последняя строка главной (после «Advanced»). Значения берутся из снимка настроек. Порядок групп:
-//! журнал → слои («All Layers» и по строке на слой) → сетка зон → очистка. Строка очистки — действие, а не
+//! журнал → слои («All Layers» и по строке на слой) → полная сетка искажения (тумблер «Full Warp Grid») → сетка зон
+//! → очистка. Строка очистки — действие, а не
 //! настройка: нажатие идёт через двойное касание ([`crate::settings_view::ClearJournalsConfirmation`]).
 //!
 //! Пока «All Layers» включён, строки слоёв показывают «включено» и не нажимаются (`RowIntent::Inert`): готового
@@ -47,6 +48,15 @@ pub(super) fn debug_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
             Some(text.flight_recorder_footnote.clone()),
         ),
         layers_group(inputs),
+        group(
+            &text.warp_grid_group,
+            vec![switch_row(
+                &text.warp_grid,
+                inputs.settings.debug.warp_grid.is_full(),
+                ToggleTarget::DebugWarpGrid,
+            )],
+            Some(text.warp_grid_footnote.clone()),
+        ),
         group(
             &text.summary_grid_group,
             vec![choice_row(
@@ -96,6 +106,7 @@ fn layer_name(text: &DebugSettingsText, layer: DebugLayer) -> &str {
     match layer {
         DebugLayer::ProcessingZoom => &text.layer_processing_zoom,
         DebugLayer::SpeedEncoder => &text.layer_speed_encoder,
+        DebugLayer::Stabilization => &text.layer_stabilization,
     }
 }
 

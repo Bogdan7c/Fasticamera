@@ -44,6 +44,42 @@ pub enum HorizonReference {
     Unavailable,
 }
 
+/// Что стало с показанием гравитации, поданным вместе с кадром.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GravityOutcome {
+    /// Показание принято и вошло в оценку вертикали.
+    Used,
+    /// Показание старше `0.5 с` относительно кадра и отвергнуто.
+    Stale,
+    /// Модуль вектора отличается от `9.81 м/с²` больше допуска (удар, бег): показание отвергнуто.
+    BadMagnitude,
+    /// Показания не было.
+    Absent,
+}
+
+/// Итог одного обновления [`HorizonTracker::update_with_outcome`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HorizonUpdate {
+    /// Оценка «вверх» в осях устройства после обновления (`None`, пока ни одно показание не принято).
+    pub world_up_in_device: Option<Vec3>,
+    /// Что стало с показанием гравитации.
+    pub gravity: GravityOutcome,
+    /// Возраст поданного показания относительно кадра, нс: `время кадра − время показания`, положительный —
+    /// показание старше кадра. `None`, если показания не было.
+    pub gravity_age_ns: Option<i64>,
+}
+
+/// Долгая память трекера вертикали: всё, что он переносит между кадрами (см. [`crate::StabilizerLongMemory`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HorizonTrackerMemory {
+    /// Оценка «вверх» в осях устройства (`None`, пока вертикаль не известна).
+    pub world_up_in_device: Option<Vec3>,
+    /// Момент прошлого обновления, нс: от него считается шаг комплементарного фильтра.
+    pub last_time_ns: Option<i64>,
+    /// Время последнего принятого показания гравитации, нс: по нему отличается новое показание от повторного.
+    pub last_gravity_sample_ns: Option<i64>,
+}
+
 /// Состояние оценки вектора «вверх» (противоположно ускорению падения, но в Android `TYPE_GRAVITY`
 /// вектор направлен вверх — `(0, +9.81, 0)` в вертикальном портрете).
 #[derive(Debug, Clone)]
@@ -89,6 +125,21 @@ impl HorizonTracker {
         delta_device_from_prev: UnitQuat,
         gravity: Option<GravitySample>,
     ) -> Option<Vec3> {
+        self.update_with_outcome(frame_time_ns, delta_device_from_prev, gravity)
+            .world_up_in_device
+    }
+
+    /// То же, что [`Self::update`], но вместе с вертикалью отдаёт, что стало с показанием гравитации
+    /// ([`HorizonUpdate`]): принято или отвергнуто и по какой причине. Причина отбраковки определяется здесь,
+    /// в том же месте, где показание принимается или отвергается, — второй проверки ради журнала нет.
+    pub fn update_with_outcome(
+        &mut self,
+        frame_time_ns: i64,
+        delta_device_from_prev: UnitQuat,
+        gravity: Option<GravitySample>,
+    ) -> HorizonUpdate {
+        let mut outcome = GravityOutcome::Absent;
+        let mut gravity_age_ns = None;
         let dt_s = self
             .last_time_ns
             .map(|prev| ((frame_time_ns - prev) as f64 / 1e9).clamp(0.0, 0.25))
@@ -112,6 +163,8 @@ impl HorizonTracker {
             let age_s = ((frame_time_ns - sample.time.as_nanos()) as f64 / 1e9).abs();
             let valid_mag = (mag - GRAVITY_NOMINAL_MPS2).abs() <= GRAVITY_MAGNITUDE_TOLERANCE_MPS2;
             let is_fresh = age_s <= 0.5;
+            // Возраст со знаком: положительный — показание старше момента кадра.
+            gravity_age_ns = Some(frame_time_ns.saturating_sub(sample.time.as_nanos()));
             let is_new_sample = self
                 .last_gravity_sample_ns
                 .is_none_or(|prev| sample.time.as_nanos() != prev);
@@ -140,15 +193,46 @@ impl HorizonTracker {
                     Some(_) => {}
                 }
                 self.last_gravity_sample_ns = Some(sample.time.as_nanos());
+                outcome = GravityOutcome::Used;
+            } else {
+                // Возраст — первичная причина: устаревшее показание отвергается как устаревшее, даже если и
+                // модуль у него плох. Вектор, который нечем нормировать, — тоже плохой модуль.
+                outcome = if is_fresh {
+                    GravityOutcome::BadMagnitude
+                } else {
+                    GravityOutcome::Stale
+                };
             }
         }
 
-        self.world_up_in_device
+        HorizonUpdate {
+            world_up_in_device: self.world_up_in_device,
+            gravity: outcome,
+            gravity_age_ns,
+        }
     }
 
     /// Текущая оценка «вверх» в осях устройства.
     pub fn world_up_in_device(&self) -> Option<Vec3> {
         self.world_up_in_device
+    }
+
+    /// Снимок долгой памяти трекера.
+    #[must_use]
+    pub const fn memory(&self) -> HorizonTrackerMemory {
+        HorizonTrackerMemory {
+            world_up_in_device: self.world_up_in_device,
+            last_time_ns: self.last_time_ns,
+            last_gravity_sample_ns: self.last_gravity_sample_ns,
+        }
+    }
+
+    /// Возвращает трекер в состояние снимка (только для повтора на ПК, см. [`crate::VideoStabilizer::restore_long_memory`]).
+    #[cfg(feature = "replay")]
+    pub fn restore_memory(&mut self, memory: HorizonTrackerMemory) {
+        self.world_up_in_device = memory.world_up_in_device;
+        self.last_time_ns = memory.last_time_ns;
+        self.last_gravity_sample_ns = memory.last_gravity_sample_ns;
     }
 }
 
@@ -248,6 +332,22 @@ fn fold_roll_beyond_quarter_turn(roll_rad: f64) -> f64 {
     }
 }
 
+/// Снимок состояния плавного включения горизонта (см. [`crate::StabilizerLongMemory`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HorizonEngagementMemory {
+    /// Ни один кадр ещё не выдан.
+    NoFramesYet,
+    /// Кадры выдаются без вертикали.
+    WithoutReference,
+    /// Вертикаль появилась посреди потока в момент `start_ns`: идёт плавное включение.
+    Engaging {
+        /// Момент кадра, с которого началось включение, нс.
+        start_ns: i64,
+    },
+    /// Горизонт удерживается в полную силу.
+    Engaged,
+}
+
 /// Плавное включение удержания горизонта, когда вертикаль появилась не с первого кадра.
 ///
 /// Пока вертикали нет, крен сглаживается как в `Action` (кадр не выравнивается). Первое принятое показание
@@ -271,6 +371,27 @@ pub(crate) enum HorizonEngagement {
 }
 
 impl HorizonEngagement {
+    /// Снимок долгой памяти плавного включения горизонта.
+    pub(crate) const fn memory(self) -> HorizonEngagementMemory {
+        match self {
+            Self::NoFramesYet => HorizonEngagementMemory::NoFramesYet,
+            Self::WithoutReference => HorizonEngagementMemory::WithoutReference,
+            Self::Engaging { start_ns } => HorizonEngagementMemory::Engaging { start_ns },
+            Self::Engaged => HorizonEngagementMemory::Engaged,
+        }
+    }
+
+    /// Возвращает состояние включения к снимку (только для повтора на ПК).
+    #[cfg(feature = "replay")]
+    pub(crate) fn restore_memory(&mut self, memory: HorizonEngagementMemory) {
+        *self = match memory {
+            HorizonEngagementMemory::NoFramesYet => Self::NoFramesYet,
+            HorizonEngagementMemory::WithoutReference => Self::WithoutReference,
+            HorizonEngagementMemory::Engaging { start_ns } => Self::Engaging { start_ns },
+            HorizonEngagementMemory::Engaged => Self::Engaged,
+        };
+    }
+
     /// Сбрасывает состояние (новый поток, переворот камеры).
     pub(crate) fn reset(&mut self) {
         *self = Self::NoFramesYet;

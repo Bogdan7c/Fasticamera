@@ -1,14 +1,17 @@
 //! Словарь недоступности сводок шейдеров: какая стадия и почему сводки нет, хотя слой включён.
 //!
-//! Общий для стадий `video_tail` и `front_levels`: владельцы стадий (видеоцепочка, передний проход, шумодав) называют
+//! Общий для стадий `video_tail`, `video_warp` и `front_levels`: владельцы стадий (видеоцепочка, передний проход, шумодав) называют
 //! причину этим типом, журнал переводит её в метки события `shader_summary_unavailable`. Журнал только наблюдает:
 //! недоступная сводка никогда не отказывает шагу.
 
 /// Стадия, у которой сводки нет.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::vulkan_backend::camera) enum SummaryStage {
-    /// Хвост видеоцепочки.
+    /// Хвост видеоцепочки (поля `video_tail`, слой «Обработка и зум»).
     VideoTail,
+    /// Тот же проход хвоста, поля варпа (запись `video_warp`, слой «Стабилизация и гироскоп»). Сборка близнецов и
+    /// отказы чтения — общие с `VideoTail` и сообщаются как `VideoTail`; эта стадия называет запись при отдаче.
+    VideoWarp,
     /// Уровни: передний проход или первый проход шумодава.
     FrontLevels,
 }
@@ -18,6 +21,7 @@ impl SummaryStage {
     pub(in crate::vulkan_backend::camera) const fn label(self) -> &'static str {
         match self {
             Self::VideoTail => "video_tail",
+            Self::VideoWarp => "video_warp",
             Self::FrontLevels => "front_levels",
         }
     }

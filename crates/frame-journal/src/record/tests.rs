@@ -301,8 +301,12 @@ fn every_event_has_exact_line() {
             r#"{"t":42,"k":"event","event":"import_cache_reimport"}"#,
         ),
         (
-            EventRecord::StabilizationDegraded,
-            r#"{"t":42,"k":"event","event":"stabilization_degraded"}"#,
+            EventRecord::StabilizationDegradedAt {
+                seq: None,
+                sensor_ns: None,
+                cause: StabilizationCause::GyroNoSamples,
+            },
+            r#"{"t":42,"k":"event","event":"stabilization_degraded","cause":"gyro_no_samples"}"#,
         ),
         (
             EventRecord::StreamDegraded { reason: None },

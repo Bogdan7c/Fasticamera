@@ -3,7 +3,8 @@
 //!
 //! Kotlin (`NativeConfig.toJson`) шлёт каталог (`getExternalFilesDir(null)/flight-recorder`) и, если даны параметры
 //! запуска, поля `launch_override` (`-e flight_recorder on|off`), `layers` (`-e flight_recorder_layers all|none|a,b`)
-//! и `summary_grid_side` (`-e flight_recorder_grid 4|8|16`). Каждое переопределение сильнее настройки владельца
+//! `summary_grid_side` (`-e flight_recorder_grid 4|8|16`) и `warp_grid` (`-e flight_recorder_warp_grid
+//! full|summary_only`). Каждое переопределение сильнее настройки владельца
 //! и в `settings.json` не пишется: смоук-прогон агента идёт с `settings_memory none`, и это единственный путь
 //! задать слои без нажатий на экране. Остальные поля (размеры очередей, периоды) агент может добавить в JSON
 //! вручную: умолчания живут в `frame-journal` (`JournalConfig`), здесь их не дублируем.
@@ -16,6 +17,7 @@ use std::path::PathBuf;
 
 use frame_journal::{
     ConfigError, JournalConfig, JournalDesired, JournalSummaryGrid, LayerSet, SummaryGridError, SummaryGridSide,
+    WarpGridDetail,
 };
 use serde::Deserialize;
 use settings_contract::DebugSettings;
@@ -83,6 +85,9 @@ pub struct FlightRecorderSection {
     /// Сторона сетки зон сводки на этот запуск (4, 8, 16…); нет поля — решает настройка. Не больше
     /// `summary_grid_max_side`.
     pub summary_grid_side: Option<u32>,
+    /// Подробность сетки искажения стабилизатора на этот запуск (E16, FR30): `"full"` или `"summary_only"`; нет поля —
+    /// решает настройка. Читается строкой и проверяется здесь, чтобы ошибка называла поле.
+    pub warp_grid: Option<String>,
     /// Переопределения `JournalConfig` (умолчания — в `frame-journal`).
     pub queue_capacity: Option<usize>,
     pub drain_interval_ms: Option<u64>,
@@ -92,6 +97,7 @@ pub struct FlightRecorderSection {
     pub command_timeout_ms: Option<u64>,
     pub summary_grid_max_side: Option<u32>,
     pub summary_queue_capacity: Option<usize>,
+    pub stabilization_queue_capacity: Option<usize>,
     /// Настройки выборки питания и батареи (подсекция `environment`).
     pub environment: EnvironmentSection,
 }
@@ -107,6 +113,8 @@ pub enum FlightRecorderConfigError {
     UnknownLayer { name: String },
     #[error("flight_recorder.layers = {value:?}: слово допустимо только `all` или `none`, иначе список имён слоёв")]
     UnknownLayersKeyword { value: String },
+    #[error("flight_recorder.warp_grid = {value:?}: допустимо только `full` или `summary_only`")]
+    UnknownWarpGrid { value: String },
     #[error("flight_recorder.summary_grid_side: {0}")]
     SummaryGridSide(#[from] SummaryGridError),
     #[error("flight_recorder.summary_grid_side = {side} больше предела summary_grid_max_side = {max}")]
@@ -129,6 +137,7 @@ pub struct FlightRecorderLaunch {
     journal: JournalConfig,
     layers_override: Option<LaunchLayers>,
     summary_grid_override: Option<SummaryGridSide>,
+    warp_grid_override: Option<WarpGridDetail>,
     launch_override: Option<LaunchOverride>,
     environment: EnvironmentConfig,
 }
@@ -141,6 +150,7 @@ impl Default for FlightRecorderLaunch {
             journal: JournalConfig::default(),
             layers_override: None,
             summary_grid_override: None,
+            warp_grid_override: None,
             launch_override: None,
             environment: EnvironmentConfig::default(),
         }
@@ -169,12 +179,14 @@ impl FlightRecorderSection {
         let journal = self.journal_config();
         journal.validate()?;
         let summary_grid_override = self.summary_grid_override(&journal)?;
+        let warp_grid_override = self.warp_grid_override()?;
         let environment = self.environment.validate()?;
         Ok(FlightRecorderLaunch {
             directory,
             journal,
             layers_override,
             summary_grid_override,
+            warp_grid_override,
             launch_override,
             environment,
         })
@@ -194,6 +206,18 @@ impl FlightRecorderSection {
             Some(LayersField::Names(names)) => LayerSet::from_names(names.iter().map(String::as_str))
                 .map(|set| Some(LaunchLayers::Named(set)))
                 .map_err(|unknown| FlightRecorderConfigError::UnknownLayer { name: unknown.0 }),
+        }
+    }
+
+    /// Поле `warp_grid` как подробность сетки искажения: `full` или `summary_only`, иное слово отвергает запуск.
+    fn warp_grid_override(&self) -> Result<Option<WarpGridDetail>, FlightRecorderConfigError> {
+        match self.warp_grid.as_deref() {
+            None => Ok(None),
+            Some("full") => Ok(Some(WarpGridDetail::Full)),
+            Some("summary_only") => Ok(Some(WarpGridDetail::SummaryOnly)),
+            Some(other) => Err(FlightRecorderConfigError::UnknownWarpGrid {
+                value: other.to_owned(),
+            }),
         }
     }
 
@@ -228,6 +252,9 @@ impl FlightRecorderSection {
             command_timeout_ms: self.command_timeout_ms.unwrap_or(defaults.command_timeout_ms),
             summary_grid_max_side: self.summary_grid_max_side.unwrap_or(defaults.summary_grid_max_side),
             summary_queue_capacity: self.summary_queue_capacity.unwrap_or(defaults.summary_queue_capacity),
+            stabilization_queue_capacity: self
+                .stabilization_queue_capacity
+                .unwrap_or(defaults.stabilization_queue_capacity),
         }
     }
 }
@@ -266,6 +293,7 @@ impl FlightRecorderLaunch {
 
     /// Желаемое состояние журнала. Каждое переопределение запуска (тумблер, слои, сетка) сильнее настройки
     /// владельца и действует независимо от остальных: можно задать только сетку, а слои оставить настройкам.
+    /// Подробность сетки искажения (`warp_grid`) тоже независима: ни слой, ни сетка зон её не задают.
     pub fn desired_for(&self, settings: DebugSettings) -> JournalDesired {
         let enabled = match self.launch_override {
             Some(LaunchOverride::On) => true,
@@ -275,14 +303,17 @@ impl FlightRecorderLaunch {
         if !enabled {
             return JournalDesired::disabled();
         }
-        let from_settings = desired_from(settings.layers, settings.summary_grid);
+        let from_settings = desired_from(settings);
         let layers = self
             .layers_override
             .map_or(from_settings.layers, LaunchLayers::layer_set);
         let summary_grid = self
             .summary_grid_override
             .map_or(from_settings.summary_grid, JournalSummaryGrid::square);
-        JournalDesired::enabled(layers).with_summary_grid(summary_grid)
+        let warp_grid = self.warp_grid_override.unwrap_or(from_settings.warp_grid);
+        JournalDesired::enabled(layers)
+            .with_summary_grid(summary_grid)
+            .with_warp_grid(warp_grid)
     }
 }
 

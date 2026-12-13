@@ -10,6 +10,10 @@
 #              в записи `shader_summary`). Проверка требует рядом близнеца `<имя>_summary.<расширение>`, который
 #              (через `#include`) подключает `shader_summary.glsl` и определяет `SHADER_SUMMARY_BINDING`.
 #              Сами близнецы отдельно в реестр не вносятся: они считаются частью записи своего обычного файла.
+#              Необязательное `extra_stages` — дополнительные стадии журнала, которые отдаёт ТОТ ЖЕ проход шейдера из
+#              тех же близнецов: список `{ summary_stage, layer, patterns }`, шаблоны — подмножество файлов самой записи
+#              (например, `video_warp` слоя `stabilization` у вариантов хвоста с варпом). Стадия журнала принадлежит
+#              ровно одной записи.
 #   planned  — сводка будет в одной из следующих сессий плана. Обязательны `layer`, `session` и `reason`.
 #   excluded — сводки не будет никогда. Обязательны `class` (класс исключения) и `reason`.
 #
@@ -43,6 +47,13 @@ summary_stage = "video_tail"
 patterns = [
     # Слитый хвост видео: демозаика Хамильтона-Адамса или варп, затем двойная LUT или ACEScct; три способа вывода.
     "crates/isp-vulkan/shaders/video_fused_{ha,warp}_{dual_lut,acescct}_rgb10a2{,_direct,_direct_half}.comp",
+]
+# Сессия 03 (E29): тот же проход у вариантов с варпом отдаёт ещё и стадию `video_warp` слоя стабилизации
+# (запас до края мозаики, сдвиг выборки относительно «неподвижной камеры»); запись `video_tail` не меняется.
+extra_stages = [
+    { summary_stage = "video_warp", layer = "stabilization", patterns = [
+        "crates/isp-vulkan/shaders/video_fused_warp_{dual_lut,acescct}_rgb10a2{,_direct,_direct_half}.comp",
+    ] },
 ]
 
 [[entry]]

@@ -4,8 +4,8 @@
 //! проверка флага, вызов `make()` и `try_send` фиксированной структуры. Очередь полна — запись
 //! выброшена, а потеря посчитана атомарным счётчиком (инвариант 3).
 //!
-//! У приёмника две полосы: основная очередь (записи основы и слоёв, маленькие) и полоса сводок шейдера
-//! (записи по ≈ 12 КБ). Обе — `std::sync::mpsc::sync_channel`: он выделяет все места заранее при создании,
+//! У приёмника три полосы: основная очередь (записи основы и слоёв, маленькие), полоса сводок шейдера (записи по
+//! ≈ 12 КБ) и полоса слоя `stabilization` (записи до ≈ 2,4 КБ). Все — `std::sync::mpsc::sync_channel`: он выделяет все места заранее при создании,
 //! поэтому `try_send` — это копирование памяти без аллокации, а замок берётся, только если получатель уснул
 //! на этом канале, чего поток записи не делает (он лишь опрашивает `try_recv`).
 
@@ -14,14 +14,18 @@ use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, OnceLock};
 
 use crate::clock::boottime_ns;
-use crate::layer::{JournalLayer, LayerSet};
-use crate::record::{BaseRecord, QueuedRecord, SpeedEncoderRecord, StampedRecord};
+use crate::layer::{JournalLayer, LayerSet, WarpGridDetail};
+use crate::record::{
+    BaseRecord, QueuedRecord, SpeedEncoderRecord, StabConfigRecord, StabRecordError, StabilizationRecord,
+    StampedRecord, StampedStabilization,
+};
 use crate::summary::{JournalSummaryGrid, ShaderSummaryRecord, StampedSummary, SummaryShapeError};
 
-/// Отправляющие концы обеих полос. Создаются вместе, чтобы приёмник не видел «полосу без пары».
+/// Отправляющие концы всех полос. Создаются вместе, чтобы приёмник не видел «полосу без пары».
 pub(crate) struct SinkLanes {
     pub records: SyncSender<StampedRecord>,
     pub summaries: SyncSender<StampedSummary>,
+    pub stabilization: SyncSender<StampedStabilization>,
 }
 
 /// Общая часть приёмников и службы: флаги, очередь, счётчик потерь.
@@ -41,6 +45,13 @@ pub(crate) struct SinkShared {
     lost_summaries: AtomicU64,
     /// Неверная форма сводки уже попала в лог (чтобы ошибка стадии не засыпала лог сто раз в секунду).
     malformed_summary_logged: AtomicBool,
+    /// Записи слоя `stabilization`, выброшенные приёмником (полоса полна или запись не собрана);
+    /// забирает [`Self::take_lost_stabilization`].
+    lost_stabilization: AtomicU64,
+    /// Ошибка сборки записи слоя `stabilization` уже попала в лог.
+    malformed_stabilization_logged: AtomicBool,
+    /// Полная сетка искажения стабилизатора (FR30) включена на эту запись; читается без замка.
+    full_warp_grid: AtomicBool,
     /// Полосы создаются при первом включении журнала (выключенному журналу память под них не нужна)
     /// и живут столько же, сколько служба. Чтение `OnceLock` — атомарная загрузка, без замка.
     lanes: OnceLock<SinkLanes>,
@@ -55,6 +66,9 @@ impl SinkShared {
             lost_records: AtomicU64::new(0),
             lost_summaries: AtomicU64::new(0),
             malformed_summary_logged: AtomicBool::new(false),
+            lost_stabilization: AtomicU64::new(0),
+            malformed_stabilization_logged: AtomicBool::new(false),
+            full_warp_grid: AtomicBool::new(false),
             lanes: OnceLock::new(),
         }
     }
@@ -68,11 +82,19 @@ impl SinkShared {
         self.lanes.get().is_some()
     }
 
-    /// Применяет включённость журнала, набор слоёв и сетку зон. Вызывает только служба под своим замком.
-    pub(crate) fn publish_state(&self, active: bool, layers: LayerSet, summary_grid: JournalSummaryGrid) {
-        // Слои и сетка публикуются раньше флага: приёмник, увидевший `active`, увидит и актуальные значения.
+    /// Применяет включённость журнала, набор слоёв, сетку зон и подробность сетки стабилизатора. Вызывает только
+    /// служба под своим замком.
+    pub(crate) fn publish_state(
+        &self,
+        active: bool,
+        layers: LayerSet,
+        summary_grid: JournalSummaryGrid,
+        warp_grid: WarpGridDetail,
+    ) {
+        // Слои и сетки публикуются раньше флага: приёмник, увидевший `active`, увидит и актуальные значения.
         self.layers.store(layers.bits(), Ordering::Release);
         self.summary_grid.store(summary_grid.pack(), Ordering::Release);
+        self.full_warp_grid.store(warp_grid.is_full(), Ordering::Release);
         self.active.store(active, Ordering::Release);
     }
 
@@ -86,6 +108,11 @@ impl SinkShared {
 
     pub(crate) fn is_layer_active(&self, layer: JournalLayer) -> bool {
         self.is_active() && LayerSet::from_bits(self.layers.load(Ordering::Acquire)).contains(layer)
+    }
+
+    /// Полная сетка включена: журнал активен, слой `stabilization` включён И подробность — «полная».
+    pub(crate) fn is_full_warp_grid(&self) -> bool {
+        self.is_layer_active(JournalLayer::Stabilization) && self.full_warp_grid.load(Ordering::Acquire)
     }
 
     /// Ставит запись в очередь с меткой «сейчас». Не ждёт: полна очередь — потеря +1.
@@ -118,6 +145,30 @@ impl SinkShared {
         }
     }
 
+    /// Ставит запись на широкую полосу слоя `stabilization` с меткой «сейчас». Не ждёт: полна полоса — потеря +1.
+    pub(crate) fn push_stabilization(&self, record: StabilizationRecord) {
+        let stamped = StampedStabilization {
+            timestamp_ns: boottime_ns(),
+            record,
+        };
+        let accepted = match self.lanes.get() {
+            Some(lanes) => lanes.stabilization.try_send(stamped).is_ok(),
+            None => false,
+        };
+        if !accepted {
+            self.lost_stabilization.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Запись слоя `stabilization` не собрана (сетка не влезла, текст длиннее ёмкости…): это ошибка продюсера, а не
+    /// нагрузка. Запись считается потерянной (видно в итоге журнала), причина один раз попадает в лог.
+    pub(crate) fn note_malformed_stabilization(&self, error: StabRecordError) {
+        self.lost_stabilization.fetch_add(1, Ordering::Relaxed);
+        if !self.malformed_stabilization_logged.swap(true, Ordering::Relaxed) {
+            tracing::warn!(%error, "frame-journal: a stabilization record cannot be built and is dropped");
+        }
+    }
+
     /// Сводка собрана с неверной формой: это ошибка стадии, а не нагрузка. Сводка считается потерянной (видно в
     /// итоге журнала), а причина один раз попадает в лог.
     pub(crate) fn note_malformed_summary(&self, error: SummaryShapeError) {
@@ -135,6 +186,11 @@ impl SinkShared {
     /// Забирает и обнуляет счётчик потерь полосы сводок.
     pub(crate) fn take_lost_summaries(&self) -> u64 {
         self.lost_summaries.swap(0, Ordering::Relaxed)
+    }
+
+    /// Забирает и обнуляет счётчик потерь полосы слоя `stabilization`.
+    pub(crate) fn take_lost_stabilization(&self) -> u64 {
+        self.lost_stabilization.swap(0, Ordering::Relaxed)
     }
 }
 
@@ -209,6 +265,48 @@ impl JournalSink {
             return;
         };
         shared.push(QueuedRecord::SpeedEncoder(make()));
+    }
+
+    /// Полная сетка искажения стабилизатора (FR30) запрошена на эту запись: журнал активен, слой `stabilization`
+    /// включён И желание владельца — «полная сетка». Продюсер спрашивает это ДО того, как считывать сетку для
+    /// журнала: ложь — работа не нужна. Фиксируется на старте записи так же, как набор слоёв.
+    pub fn wants_full_warp_grid(&self) -> bool {
+        self.shared.as_ref().is_some_and(|shared| shared.is_full_warp_grid())
+    }
+
+    /// Отдаёт горячую запись слоя `stabilization` по широкой полосе. Слой (или журнал) выключен — `make` НЕ
+    /// вызывается (ни вычислений, ни копирования записи). Запись, которую не удалось собрать (сетка крупнее
+    /// ёмкости, слишком длинный идентификатор камеры), не молчит: она считается потерянной и один раз попадает в
+    /// лог. Полная сетка (`stab_grid`) без запрошенной полной сетки отбрасывается: журнал не растёт сверх желания.
+    pub fn emit_stabilization(&self, make: impl FnOnce() -> Result<StabilizationRecord, StabRecordError>) {
+        let Some(shared) = self
+            .shared
+            .as_ref()
+            .filter(|shared| shared.is_layer_active(JournalLayer::Stabilization))
+        else {
+            return;
+        };
+        match make() {
+            Ok(record) if record.is_full_grid() && !shared.is_full_warp_grid() => {}
+            Ok(record) => shared.push_stabilization(record),
+            Err(error) => shared.note_malformed_stabilization(error),
+        }
+    }
+
+    /// Отдаёт редкую запись `stab_config` по основной очереди (в ней есть куча, на широкую полосу она не едет).
+    /// Слой выключен — `make` НЕ вызывается. Ошибка сборки (настройки не объект) — как у [`Self::emit_stabilization`].
+    pub fn emit_stabilization_config(&self, make: impl FnOnce() -> Result<StabConfigRecord, StabRecordError>) {
+        let Some(shared) = self
+            .shared
+            .as_ref()
+            .filter(|shared| shared.is_layer_active(JournalLayer::Stabilization))
+        else {
+            return;
+        };
+        match make() {
+            Ok(record) => shared.push(record.into()),
+            Err(error) => shared.note_malformed_stabilization(error),
+        }
     }
 
     /// Отдаёт запись пробного слоя (только для тестов механизма слоёв): слой выключен — `make` не вызывается.

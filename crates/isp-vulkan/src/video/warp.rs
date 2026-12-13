@@ -12,6 +12,7 @@ use gpu_vulkan::host_buffer::{HostBuffer, HostBufferUsage};
 use crate::normalized_plane::CleanedCellImage;
 use crate::plane_mapping::PlaneMapping;
 use crate::quality::QualityError;
+use crate::video::warp_still::WarpStillReference;
 
 /// Верхний предел числа узлов сетки варпа по одной оси (совпадает с `video_stabilization::MAX_GRID_NODES`).
 pub const MAX_WARP_GRID_NODES: u32 = 65;
@@ -35,6 +36,9 @@ pub struct VideoWarpGrid {
     cols: u32,
     rows: u32,
     nodes_valid_uv: Vec<[f32; 2]>,
+    /// «Неподвижная камера» кадра для сводки варпа (журнал, слой `stabilization`); `None` — не передана.
+    /// Влияет ТОЛЬКО на сводку: картинку и узлы не меняет.
+    still_reference: Option<WarpStillReference>,
 }
 
 impl VideoWarpGrid {
@@ -66,7 +70,23 @@ impl VideoWarpGrid {
             cols,
             rows,
             nodes_valid_uv,
+            still_reference: None,
         })
+    }
+
+    /// Прикладывает к сетке «неподвижную камеру» для сводки варпа: осевое отображение выхода в долях полезной области
+    /// (`uv = out_uv · scale + offset`, см. [`WarpStillReference`]). Нужна ТОЛЬКО сводке (запись `video_warp` журнала);
+    /// без неё сводка не считает сдвиг выборки, а сама картинка не меняется. Не конечное отображение отбрасывается.
+    #[must_use]
+    pub fn with_still_reference(mut self, still: WarpStillReference) -> Self {
+        let finite = still.scale.iter().chain(&still.offset).all(|value| value.is_finite());
+        self.still_reference = finite.then_some(still);
+        self
+    }
+
+    /// «Неподвижная камера» кадра, если её приложили ([`Self::with_still_reference`]).
+    pub const fn still_reference(&self) -> Option<WarpStillReference> {
+        self.still_reference
     }
 
     /// Число узлов сетки по горизонтали.

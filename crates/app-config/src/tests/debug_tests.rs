@@ -1,7 +1,9 @@
 //! Тесты группы «Debug»: тумблер журнала меняет снимок, переживает перезапуск, старый файл без группы читается.
 
 use serde_json::json;
-use settings_contract::{DebugLayer, FlightRecorderSwitch, LayerSwitch, SettingChange, SummaryGridSetting};
+use settings_contract::{
+    DebugLayer, FlightRecorderSwitch, LayerSwitch, SettingChange, SummaryGridSetting, WarpGridSetting,
+};
 use std::fs;
 
 use super::{FILE_NAME, applied, open, read_json};
@@ -217,4 +219,60 @@ fn file_with_a_grid_out_of_range_is_still_set_aside_whole_like_any_invalid_value
         4,
         "умолчание"
     );
+}
+
+/// «Full Warp Grid» меняет только своё поле, пишется в файл под своим именем и переживает перезапуск; слои, сетка зон и
+/// тумблер журнала остаются как были.
+#[test]
+fn warp_grid_is_applied_persisted_and_leaves_the_neighbouring_debug_fields_alone() {
+    let dir = TempDir::new("debug-warp-grid");
+    {
+        let opened = open(dir.path());
+        assert_eq!(
+            opened.store.snapshot().settings.debug.warp_grid,
+            WarpGridSetting::SummaryOnly,
+            "по умолчанию — сводка"
+        );
+        applied(
+            opened
+                .store
+                .apply(SettingChange::FlightRecorder(FlightRecorderSwitch::On)),
+        );
+        applied(opened.store.apply(SettingChange::DebugLayer {
+            layer: DebugLayer::Stabilization,
+            switch: LayerSwitch::On,
+        }));
+        let before = opened.store.snapshot().settings.debug;
+        let after = applied(opened.store.apply(SettingChange::DebugWarpGrid(WarpGridSetting::Full)))
+            .settings
+            .debug;
+        assert_eq!(after.warp_grid, WarpGridSetting::Full);
+        assert_eq!(after.flight_recorder, before.flight_recorder);
+        assert_eq!(after.layers, before.layers, "слои не тронуты");
+        assert_eq!(after.summary_grid, before.summary_grid, "сетка зон не тронута");
+    }
+    let file = read_json(dir.path());
+    assert_eq!(file["settings"]["debug"]["warp_grid"], json!("full"));
+    assert_eq!(
+        file["settings"]["debug"]["layers"],
+        json!({ "all_layers": "off", "chosen": ["stabilization"] })
+    );
+    let reopened = open(dir.path());
+    let debug = reopened.store.snapshot().settings.debug;
+    assert_eq!(debug.warp_grid, WarpGridSetting::Full, "тумблер пережил перезапуск");
+    assert!(debug.layers.chosen.contains(DebugLayer::Stabilization));
+}
+
+#[test]
+fn file_of_session_02_without_the_warp_grid_reads_with_the_summary_default() {
+    let dir = TempDir::new("debug-old-without-warp-grid");
+    let old_file = format!(
+        r#"{{"schema_version":{CURRENT_SCHEMA_VERSION},"settings":{{"debug":{{"flight_recorder":"on","layers":{{"all_layers":"off","chosen":["speed_encoder"]}},"summary_grid":8}}}},"imported":{{"legacy_white":true}}}}"#
+    );
+    fs::write(dir.path().join(FILE_NAME), old_file).expect("запись");
+    let opened = open(dir.path());
+    assert_eq!(opened.outcome, LoadOutcome::Loaded { migrated_from: None });
+    let debug = opened.store.snapshot().settings.debug;
+    assert_eq!(debug.warp_grid, WarpGridSetting::SummaryOnly);
+    assert_eq!(debug.summary_grid.side(), 8, "остальное из файла не потеряно");
 }

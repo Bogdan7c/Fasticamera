@@ -315,6 +315,7 @@ dependencies = [
  "serde_json",
  "settings-contract",
  "shell-contract",
+ "stab-replay",
  "still-contract",
  "thiserror",
  "tracing",
@@ -808,6 +809,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shell-contract",
+ "stab-replay",
  "still-contract",
  "thiserror",
  "tracing",
@@ -992,6 +994,21 @@ name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
+
+[[package]]
+name = "stab-replay"
+version = "0.1.0"
+dependencies = [
+ "camera-contract",
+ "camera-motion",
+ "frame-journal",
+ "serde",
+ "serde_json",
+ "shell-contract",
+ "thiserror",
+ "video-contract",
+ "video-stabilization",
+]
 
 [[package]]
 name = "stable_deref_trait"

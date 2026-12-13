@@ -14,6 +14,8 @@ fn an_empty_plan_is_4k60_sdr_standard_for_a_minute_measure_only() {
     assert_eq!(plan.color, BudgetColor::Sdr);
     assert_eq!(plan.stabilization, BudgetStabilization::Standard);
     assert_eq!(plan.duration_ms, 60_000);
+    assert_eq!(plan.pre_record_ms, 0, "без поля — нажимать Record сразу, как раньше");
+    assert_eq!(plan.pre_record(), Duration::ZERO);
     assert!(plan.actions.is_empty());
     assert!(!plan.dual_cam);
     assert_eq!(plan.camera_screen, BudgetCameraScreen::KeepRunning);
@@ -277,4 +279,36 @@ fn horizon_stays_valid_where_the_rule_allows_it_and_other_modes_stay_valid_in_4k
     ] {
         assert_eq!(plan_with(|plan| plan.stabilization = stabilization), Ok(()));
     }
+}
+
+#[test]
+fn pre_record_ms_is_read_by_name_and_accepts_the_whole_range() {
+    let plan = parse(r#"{"pre_record_ms":2500}"#).expect("план с паузой");
+    assert_eq!(plan.pre_record(), Duration::from_millis(2_500));
+    assert_eq!(plan.validate(), Ok(()));
+    for edge in [0, MAX_PRE_RECORD_MS] {
+        assert_eq!(
+            plan_with(|plan| plan.pre_record_ms = edge),
+            Ok(()),
+            "граница {edge} допустима"
+        );
+    }
+}
+
+#[test]
+fn pre_record_ms_outside_the_range_is_refused_with_the_field_name() {
+    for bad in [-1, MAX_PRE_RECORD_MS + 1, i64::MAX] {
+        let error = plan_with(|plan| plan.pre_record_ms = bad).expect_err("вне диапазона");
+        assert_eq!(error, VideoBudgetPlanError::PreRecordOutOfRange { value: bad });
+        assert!(error.to_string().contains("video_budget.pre_record_ms"), "{error}");
+    }
+    // Из JSON отрицательное число доходит до проверки плана (а не падает в serde без имени поля).
+    let from_json = parse(r#"{"pre_record_ms":-5}"#).expect("читается");
+    assert!(
+        from_json
+            .validate()
+            .expect_err("отказ")
+            .to_string()
+            .contains("video_budget.pre_record_ms")
+    );
 }

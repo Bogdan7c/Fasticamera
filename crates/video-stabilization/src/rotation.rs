@@ -298,9 +298,24 @@ impl UnitQuat {
         (self.then(twist.inverse()), twist_rad)
     }
 
-    /// Компоненты `(w, x, y, z)` для отладки и тестов.
+    /// Компоненты `(w, x, y, z)` для отладки, тестов и снимков долгой памяти.
     pub const fn components(self) -> [f64; 4] {
         [self.w, self.x, self.y, self.z]
+    }
+
+    /// Кватернион из компонент `(w, x, y, z)`, снятых ранее [`Self::components`] (только для повтора на ПК).
+    ///
+    /// Компоненты берутся как есть, без повторной нормировки: пересчёт длины сменил бы последние биты
+    /// у кватерниона, который и так единичный, а повтор обязан вернуть ту же позу бит в бит. Единичность
+    /// компонент проверяет вызывающий ([`crate::StabilizerLongMemory::from_words`]).
+    #[cfg(feature = "replay")]
+    pub(crate) const fn from_wxyz(components: [f64; 4]) -> Self {
+        Self {
+            w: components[0],
+            x: components[1],
+            y: components[2],
+            z: components[3],
+        }
     }
 
     fn normalized(self) -> Self {

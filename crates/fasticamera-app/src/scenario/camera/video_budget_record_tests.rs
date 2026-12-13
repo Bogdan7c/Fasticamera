@@ -10,6 +10,7 @@ use render_loop::path_timing::VideoPathTiming;
 use render_loop::viewfinder::{GpuWorkSuppression, SuppressibleGpuWork, VideoPathPhase};
 
 use super::super::video_budget_measurement::RecordingLosses;
+use super::super::video_budget_stabilizer::StabilizerReading;
 use super::super::video_ui_smoke_steps_record::DUAL_CAM_MAX_FPS;
 use super::super::video_ui_smoke_test_support::{armed_obs, catalog_with_two_x, probe};
 use super::*;
@@ -39,6 +40,7 @@ fn mask_of(works: &[SuppressibleGpuWork]) -> GpuWorkSuppression {
 fn settings(duration_ms: u64, early: &[SuppressibleGpuWork], full: &[SuppressibleGpuWork]) -> RecordSettings {
     RecordSettings {
         duration: Duration::from_millis(duration_ms),
+        pre_record: Duration::ZERO,
         actions: Vec::new(),
         early_mask: mask_of(early),
         full_mask: mask_of(full),
@@ -69,6 +71,7 @@ impl Phone {
         obs.measure = Some(MeasureObs {
             timing: VideoPathTiming::default(),
             integrity: RenderRecordingIntegrity::default(),
+            stabilizer: StabilizerReading::default(),
             gpu_work_suppression: GpuWorkSuppression::NONE,
             late_latch: render_loop::config::LateLatchMode::Disabled,
         });
@@ -724,3 +727,12 @@ fn a_pause_that_the_scenario_did_not_ask_for_fails_instead_of_being_waited_out()
         other => panic!("ожидался провал, а не {other:?}"),
     }
 }
+
+// Тесты раздела `stabilizer` (снимки счётчиков на нажатии Record, перед Stop и на сохранении файла) — отдельным файлом,
+// чтобы этот не перерос предел размера модуля.
+#[path = "video_budget_record_stabilizer_tests.rs"]
+mod stabilizer;
+
+// Тесты паузы перед нажатием `Record` (`pre_record_ms` плана) — отдельным файлом (предел размера модуля).
+#[path = "video_budget_record_pre_record_tests.rs"]
+mod pre_record;

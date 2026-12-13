@@ -6,6 +6,7 @@ use render_loop::path_timing::VideoPathTiming;
 use render_loop::viewfinder::GpuWorkSuppression;
 
 use super::super::CameraScenario;
+use super::super::video_budget_stabilizer::StabilizerReading;
 use super::super::video_render_integrity::RenderRecordingIntegrity;
 use super::*;
 use crate::runtime_config::RuntimeConfig;
@@ -57,6 +58,7 @@ fn measure_with_initial_mask(mask: GpuWorkSuppression) -> MeasureObs {
     MeasureObs {
         timing,
         integrity: RenderRecordingIntegrity::default(),
+        stabilizer: StabilizerReading::default(),
         gpu_work_suppression: mask,
         late_latch: LateLatchMode::Disabled,
     }

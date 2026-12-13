@@ -17,19 +17,20 @@
 use camera_motion::GyroUnavailable;
 use video_contract::{DynamicFramingCenter, HorizonBehavior};
 
+use super::facts::{FactsInputs, GridSource, StabilizationFacts};
 use super::{
     BufferedFramePayload, FrameStabilizationInput, StabilizationDegradedReason, StabilizedFrame, StabilizerOutput,
     VideoStabilizer,
 };
 use crate::bounds::{SafeUvBounds, max_inscribed_roll_angle_rad};
-use crate::bounds_limiter::{ContainRequest, CorrectionDemand};
+use crate::bounds_limiter::{BoundsLimiter, ContainRequest, CorrectionDemand};
 use crate::config::{GridDimensions, RadialDistortion};
 use crate::gyro_integrator::device_quat_to_camera;
 use crate::horizon::{HorizonReference, HorizonRollDecision, compute_horizon_roll_decision};
 use crate::horizon_report::{FrameHorizonReport, HorizonReportInputs};
 use crate::orientation::UpDirection;
 use crate::rotation::{UnitQuat, Vec3};
-use crate::trajectory::PlannedFramePose;
+use crate::trajectory::{PlannedFramePose, SmoothingWindowFacts};
 use crate::warp_grid::{WarpBuildParams, WarpGrid, build_warp_grid};
 
 /// Желаемая поправка кадра вместе с решением по горизонту, из которого она получена.
@@ -47,6 +48,20 @@ struct GridMarks {
     horizon_roll_rad: f64,
     /// Отличается ли применённая поправка от желаемой из-за пределов.
     boundary_clamped: bool,
+}
+
+/// Что в итоге применено к кадру: сетка и всё, что нужно отчётам о ней.
+struct AppliedFrame {
+    grid: WarpGrid,
+    roll_rad: f64,
+    smoothing_roll_rad: f64,
+    limited_by_range: bool,
+    /// Применённая поправка камеры (`IDENTITY`, если поворот не применялся).
+    correction: UnitQuat,
+    auto_zoom: f64,
+    /// Упор в границы сенсора (см. [`StabilizationFacts::clamped`]).
+    clamped: bool,
+    grid_source: GridSource,
 }
 
 /// Всё неизменное для кадра, из чего строится его сетка варпа при любой пробной поправке.
@@ -119,7 +134,13 @@ impl VideoStabilizer {
         };
 
         if let Err(gyro_unavailable) = &payload.gyro_step_available {
-            return degraded_frame(&source, reference, *gyro_unavailable);
+            return degraded_frame(
+                &source,
+                reference,
+                *gyro_unavailable,
+                &self.bounds_limiter,
+                planned.window,
+            );
         }
 
         let desired = self.desired_correction(&planned, up_direction, center_ns);
@@ -162,34 +183,59 @@ impl VideoStabilizer {
         );
         // Если даже при нулевой поправке rolling shutter выводит край за [0..1]² из-за отсутствия запаса
         // сенсора (например, фронталка 2304×1728 под 4K с запретом авто-зума), отдаём тождественную сетку.
-        // Тогда к кадру не применено никакого крена — отчёт обязан сказать именно это.
-        let (warp_grid, applied_roll_rad, smoothing_roll_rad, limited_by_range) =
-            if candidate_grid.all_vertices_within_unit_bounds() {
-                (
-                    candidate_grid,
-                    bounded.applied_roll_rad,
-                    desired.smoothing_roll_rad,
-                    limited_by_range,
-                )
-            } else {
-                (source.identity(), 0.0, 0.0, true)
-            };
+        // Тогда к кадру не применено никакого крена, поворота и автозума — отчёт и факты обязаны сказать
+        // именно это, а упором такой кадр считается: запаса у сенсора не нашлось.
+        let candidate_fits = candidate_grid.all_vertices_within_unit_bounds();
+        let applied = if candidate_fits {
+            AppliedFrame {
+                grid: candidate_grid,
+                roll_rad: bounded.applied_roll_rad,
+                smoothing_roll_rad: desired.smoothing_roll_rad,
+                limited_by_range,
+                correction: bounded.camera_correction,
+                auto_zoom: bounded.applied_auto_zoom,
+                clamped: bounded.boundary_clamped,
+                grid_source: GridSource::Solved,
+            }
+        } else {
+            AppliedFrame {
+                grid: source.identity(),
+                roll_rad: 0.0,
+                smoothing_roll_rad: 0.0,
+                limited_by_range: true,
+                correction: UnitQuat::IDENTITY,
+                auto_zoom: 1.0,
+                clamped: true,
+                grid_source: GridSource::FallbackIdentity,
+            }
+        };
 
         let camera_roll_rad =
             (horizon_held && reference == HorizonReference::Gravity).then_some(desired.horizon.measured_roll_rad);
+        let facts = StabilizationFacts::from_applied(FactsInputs {
+            grid: &applied.grid,
+            processing_rect: payload.bounds_rect,
+            correction: applied.correction,
+            auto_zoom: applied.auto_zoom,
+            clamped: applied.clamped,
+            grid_source: applied.grid_source,
+            limiter: &self.bounds_limiter,
+            look_ahead: planned.window,
+        });
         StabilizerOutput::Ready(StabilizedFrame {
             frame_id: input.frame_id,
             stream: input.stream.clone(),
-            warp_grid,
+            warp_grid: applied.grid,
             local_angular_speed_rad_s: planned.local_speed_rad_s,
             horizon: FrameHorizonReport::new(HorizonReportInputs {
                 behavior: payload.horizon_behavior,
                 reference,
                 camera_roll_rad,
-                applied_roll_rad,
-                smoothing_roll_rad,
-                limited_by_range,
+                applied_roll_rad: applied.roll_rad,
+                smoothing_roll_rad: applied.smoothing_roll_rad,
+                limited_by_range: applied.limited_by_range,
             }),
+            facts,
         })
     }
 
@@ -270,15 +316,31 @@ fn degraded_frame(
     source: &FrameGridSource<'_>,
     reference: HorizonReference,
     gyro_unavailable: GyroUnavailable,
+    limiter: &BoundsLimiter,
+    look_ahead: SmoothingWindowFacts,
 ) -> StabilizerOutput {
     let input = &source.payload.input;
+    let warp_grid = source.identity();
+    // Применено ровно «ничего»: нулевая поправка, автозум `1`. Упором кадр не считается — ограничитель к нему
+    // не обращался; его накопленные смещения в фактах — просто состояние, которое осталось как было.
+    let facts = StabilizationFacts::from_applied(FactsInputs {
+        grid: &warp_grid,
+        processing_rect: source.payload.bounds_rect,
+        correction: UnitQuat::IDENTITY,
+        auto_zoom: 1.0,
+        clamped: false,
+        grid_source: GridSource::Unsolved,
+        limiter,
+        look_ahead,
+    });
     StabilizerOutput::Degraded {
         frame: StabilizedFrame {
             frame_id: input.frame_id,
             stream: input.stream.clone(),
-            warp_grid: source.identity(),
+            warp_grid,
             local_angular_speed_rad_s: 0.0,
             horizon: FrameHorizonReport::without_roll(source.payload.horizon_behavior, reference),
+            facts,
         },
         reason: StabilizationDegradedReason::GyroUnavailable(gyro_unavailable),
     }

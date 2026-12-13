@@ -49,7 +49,7 @@ use render_loop::viewfinder::{
 };
 use render_loop::vulkan_backend::{ViewfinderDenoiseRuntime, ViewfinderReadback, VulkanDisplayBackend};
 use shell_contract::clock::BoottimeNanos;
-use shell_contract::gravity::GravitySubscription;
+use shell_contract::gravity::{GravitySample, GravitySlot, GravitySubscription, GravityVector};
 use shell_contract::motion::{
     AngularVelocity, GyroRequest, GyroSample, GyroSubscription, MotionRing, MotionSource, OrientationSubscription,
     SensorSourceError,
@@ -93,12 +93,29 @@ impl Default for OfferOptions {
     }
 }
 
-/// Поддельный источник гироскопа: 400 Гц нулевые угловые скорости в реальном `MotionRing`, счётчик живых подписок.
+/// Сценарий движения для [`FakeMotionSource`]: что «чувствует» телефон в каждый момент (стенды стабилизации задают
+/// известный поворот, дыры датчика и наклон телефона). Без сценария источник отдаёт нулевую скорость.
+pub trait MotionScript: Send + Sync {
+    /// Угловая скорость гироскопа (оси устройства Android) в момент `time_ns`; `None` — отсчёта нет (дыра датчика).
+    fn velocity_at(&self, time_ns: i64) -> Option<AngularVelocity>;
+
+    /// Вектор гравитации телефона в момент `time_ns`; `None` — сценарий гравитацию не задаёт (датчика «нет»).
+    fn gravity_at(&self, time_ns: i64) -> Option<GravityVector>;
+}
+
+/// Поддельный источник гироскопа: 400 Гц угловые скорости в реальном `MotionRing` (нулевые, пока не задан сценарий
+/// [`MotionScript`]), счётчик живых подписок.
 pub struct FakeMotionSource {
     ring: Arc<MotionRing>,
     gyro_available: AtomicBool,
     active_subscriptions: Arc<AtomicUsize>,
     last_pushed_ns: Mutex<Option<i64>>,
+    /// Сценарий движения; `None` — нули и без гравитации (прежнее поведение стендов).
+    script: Option<Arc<dyn MotionScript>>,
+    /// Слот гравитации, который обновляет `push_zero_gyro_up_to` по сценарию (подписка выдаётся только со сценарием).
+    gravity: Arc<GravitySlot>,
+    /// Каждый отсчёт, который источник отдал кольцу (без дыр сценария): независимый перечень для сверки с журналом.
+    emitted: Mutex<Vec<GyroSample>>,
 }
 
 struct SubscriptionDropGuard(Arc<AtomicUsize>);
@@ -110,12 +127,30 @@ impl Drop for SubscriptionDropGuard {
 
 impl FakeMotionSource {
     pub fn new(gyro_available: bool) -> Arc<Self> {
+        Self::build(gyro_available, None)
+    }
+
+    /// Источник со сценарием движения: те же 400 Гц, но скорости и дыры задаёт `script`, а гравитация (если сценарий её
+    /// задаёт) доступна подпиской. Всё, что отдано кольцу, видно в [`Self::emitted_samples`].
+    pub fn with_script(script: Arc<dyn MotionScript>) -> Arc<Self> {
+        Self::build(true, Some(script))
+    }
+
+    fn build(gyro_available: bool, script: Option<Arc<dyn MotionScript>>) -> Arc<Self> {
         Arc::new(Self {
             ring: Arc::new(MotionRing::new(NonZeroUsize::new(4096).expect("capacity > 0"))),
             gyro_available: AtomicBool::new(gyro_available),
             active_subscriptions: Arc::new(AtomicUsize::new(0)),
             last_pushed_ns: Mutex::new(None),
+            script,
+            gravity: Arc::new(GravitySlot::new()),
+            emitted: Mutex::new(Vec::new()),
         })
+    }
+
+    /// Все отсчёты, отданные кольцу за жизнь источника (по порядку времени; дыры сценария в списке отсутствуют).
+    pub fn emitted_samples(&self) -> Vec<GyroSample> {
+        self.emitted.lock().expect("замок").clone()
     }
 
     pub fn set_available(&self, available: bool) {
@@ -133,16 +168,34 @@ impl FakeMotionSource {
         let end = up_to_ns + 60_000_000;
         let mut t = start;
         while t <= end {
-            let _ = self.ring.push(GyroSample {
-                time: BoottimeNanos::from_nanos(t),
-                velocity: AngularVelocity {
+            // Без сценария — нулевая скорость; со сценарием `None` значит дыру датчика: отсчёта в кольце нет совсем.
+            let velocity = match &self.script {
+                None => Some(AngularVelocity {
                     x_rad_per_s: 0.0,
                     y_rad_per_s: 0.0,
                     z_rad_per_s: 0.0,
-                },
-            });
+                }),
+                Some(script) => script.velocity_at(t),
+            };
+            if let Some(velocity) = velocity {
+                let sample = GyroSample {
+                    time: BoottimeNanos::from_nanos(t),
+                    velocity,
+                };
+                let _ = self.ring.push(sample);
+                if self.script.is_some() {
+                    self.emitted.lock().expect("замок").push(sample);
+                }
+            }
             *last = Some(t);
             t += 2_500_000;
+        }
+        // Гравитация обновляется на момент кадра, как у телефона (датчик гравитации медленнее гироскопа).
+        if let Some(vector) = self.script.as_ref().and_then(|script| script.gravity_at(up_to_ns)) {
+            self.gravity.publish(GravitySample {
+                time: BoottimeNanos::from_nanos(up_to_ns),
+                vector,
+            });
         }
     }
 }
@@ -166,7 +219,16 @@ impl MotionSource for FakeMotionSource {
     }
 
     fn start_gravity(&self) -> Result<GravitySubscription, SensorSourceError> {
-        Err(SensorSourceError::SensorAbsent { sensor: "gravity" })
+        // Гравитацию выдаёт только сценарий, который её задаёт (первое чтение слота в нулевой момент — «ещё нет отсчёта»).
+        let has_gravity = self
+            .script
+            .as_ref()
+            .is_some_and(|script| script.gravity_at(BASE_TS_NANOS).is_some());
+        if has_gravity {
+            Ok(GravitySubscription::new(Arc::clone(&self.gravity), Box::new(())))
+        } else {
+            Err(SensorSourceError::SensorAbsent { sensor: "gravity" })
+        }
     }
 }
 

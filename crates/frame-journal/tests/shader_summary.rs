@@ -341,7 +341,15 @@ fn layer_is_selectable_by_its_name() {
         LayerSet::empty().with(JournalLayer::SpeedEncoder)
     );
     assert_eq!(
+        LayerSet::from_names(["stabilization"]).unwrap(),
+        LayerSet::empty().with(JournalLayer::Stabilization)
+    );
+    assert_eq!(
         JournalLayer::PRODUCT,
-        &[JournalLayer::ProcessingZoom, JournalLayer::SpeedEncoder]
+        &[
+            JournalLayer::ProcessingZoom,
+            JournalLayer::SpeedEncoder,
+            JournalLayer::Stabilization
+        ]
     );
 }

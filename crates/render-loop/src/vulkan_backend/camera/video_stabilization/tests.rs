@@ -65,6 +65,8 @@ pub(super) fn meta_at(ts_ns: i64) -> StabilizerFrameMeta {
         sensor_orientation: SensorOrientation::Degrees90,
         lens_facing: LensFacing::Back,
         sensor_timestamp: SensorTimestamp::from_nanos(ts_ns),
+        sequence: FrameSequence(0),
+        lens_echo: LensResultEcho::UNREPORTED,
         exposure: Some(Duration::from_millis(8)),
         readout_skew: Some(Duration::from_millis(12)),
         nominal_readout: None,

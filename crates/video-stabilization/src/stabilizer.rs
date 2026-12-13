@@ -10,8 +10,13 @@
 //! Файл держит владельца состояния и приём кадров; сборка выдаваемого кадра — в `finalize`,
 //! покадровые правила кропа и горизонта — в `frame_policy`.
 
+mod facts;
 mod finalize;
 pub(crate) mod frame_policy;
+mod push_report;
+
+pub use self::facts::{GridSource, StabilizationFacts};
+pub use self::push_report::{GravityGate, GyroCoverage, PushReport};
 
 use camera_contract::geometry::{PixelRect, PixelSize};
 use camera_contract::ids::LensFacing;
@@ -21,7 +26,9 @@ use shell_contract::gravity::GravitySample;
 use shell_contract::motion::{GyroSample, MotionRing};
 use video_contract::{DynamicFramingCenter, HorizonBehavior, StabilizationMode, StabilizationSettings};
 
+use self::facts::FactsInputs;
 use self::frame_policy::effective_ois_mode;
+use self::push_report::{MeasuredStep, PushReportInputs};
 use crate::bounds::AutoZoomState;
 use crate::bounds_limiter::BoundsLimiter;
 use crate::config::{
@@ -30,10 +37,11 @@ use crate::config::{
 use crate::gyro_integrator::{GyroStreamIntegrator, device_quat_to_camera};
 use crate::horizon::{HorizonEngagement, HorizonReference, HorizonTracker};
 use crate::horizon_report::FrameHorizonReport;
+use crate::long_memory::StabilizerLongMemory;
 use crate::ois::OisHybridModel;
 use crate::orientation::{LiveOrientation, OrientationUpdate};
 use crate::rotation::{UnitQuat, Vec3};
-use crate::trajectory::LookAheadPlanner;
+use crate::trajectory::{LookAheadPlanner, SmoothingWindowFacts};
 use crate::warp_grid::{FrameRollingShutterLut, RollingShutterLensModel, WarpGrid};
 use crate::zoom_crop::resolve_user_zoom;
 
@@ -113,6 +121,29 @@ pub struct StabilizedFrame {
     /// Отчёт о горизонте и применённом крене: угол встречного поворота превью («окно в мир»),
     /// признак «выравнивание на пределе» и наличие опоры-вертикали.
     pub horizon: FrameHorizonReport,
+    /// Факты кадра: что стабилизатор применил (поправка, автозум, упор, запас до края, окно фильтра).
+    pub facts: StabilizationFacts,
+}
+
+impl StabilizedFrame {
+    /// Наименьший запас от источника выборки любого узла сетки до края активного поля обработки
+    /// ([`StabilizationFacts::processing_rect`]), пиксели источника; отрицательный — выборка за краем поля.
+    /// Считается по запросу (обход узлов сетки), в кадр заранее не кладётся.
+    ///
+    /// Край — сам прямоугольник поля, **без** страховочного отступа `safety_margin_px`: ограничитель держит
+    /// выборку на этом отступе от края, поэтому у работающего ограничителя запас не опускается ниже
+    /// `safety_margin_px`, и «упор» выглядит как запас, равный ему, а не нулю.
+    #[must_use]
+    pub fn edge_margin_px(&self) -> f64 {
+        facts::edge_margin_px(&self.warp_grid, self.facts.processing_rect)
+    }
+
+    /// Наибольший сдвиг узла сетки относительно «неподвижной камеры» с тем же кропом и зумом
+    /// ([`WarpGrid::still_reference`]), пиксели источника. Считается по запросу.
+    #[must_use]
+    pub fn grid_shift_max_px(&self) -> f64 {
+        self.warp_grid.max_shift_from_still_px()
+    }
 }
 
 /// Различимый результат подачи кадра в [`VideoStabilizer::push_frame`].
@@ -148,6 +179,12 @@ impl StabilizerOutput {
         }
     }
 
+    /// Факты выданного кадра (см. [`StabilizationFacts`]).
+    #[must_use]
+    pub fn facts(&self) -> Option<&StabilizationFacts> {
+        self.frame().map(|frame| &frame.facts)
+    }
+
     /// Отчёт о горизонте выданного кадра (см. [`FrameHorizonReport`]): на сколько превью должно повернуть
     /// кадр файла и упёрлось ли выравнивание в предел.
     #[must_use]
@@ -173,6 +210,12 @@ pub struct VideoStabilizer {
     last_frame_center_ns: Option<f64>,
     last_stream: Option<StreamKey>,
     last_facing: Option<LensFacing>,
+    /// Факты подачи кадра, поданного последним вызовом `push_frame`.
+    last_push_report: Option<PushReport>,
+    /// Только для повтора: после восстановления памяти ближайший кадр «прикрепляется» к потоку без сброса
+    /// модели OIS (ключ потока в память не входит, а сброс при первом кадре стёр бы восстановленное).
+    #[cfg(feature = "replay")]
+    restored_awaiting_stream: bool,
 }
 
 impl VideoStabilizer {
@@ -194,6 +237,9 @@ impl VideoStabilizer {
             last_frame_center_ns: None,
             last_stream: None,
             last_facing: None,
+            last_push_report: None,
+            #[cfg(feature = "replay")]
+            restored_awaiting_stream: false,
         }
     }
 
@@ -299,6 +345,58 @@ impl VideoStabilizer {
         self.last_frame_center_ns = None;
         self.last_stream = None;
         self.last_facing = None;
+        self.last_push_report = None;
+    }
+
+    /// Факты подачи кадра, поданного последним вызовом [`Self::push_frame`] (`None` до первого кадра и
+    /// после [`Self::reset`]). Выход вызова отстаёт от входа на глубину `look-ahead`, поэтому отчёт
+    /// относится к входному кадру, а не к кадру, который вызов выдал.
+    pub const fn last_push_report(&self) -> Option<PushReport> {
+        self.last_push_report
+    }
+
+    /// Снимок долгой памяти: всё, что стабилизатор переносит между кадрами дольше коротких окон фильтра
+    /// (смещения ограничителя, автозум, вертикаль, ориентация и т. д., см. [`StabilizerLongMemory`]).
+    /// Дёшево: копия нескольких чисел, без выделений памяти.
+    #[must_use]
+    pub fn long_memory(&self) -> StabilizerLongMemory {
+        StabilizerLongMemory {
+            limiter: self.bounds_limiter.memory(),
+            auto_zoom: self.auto_zoom.memory(),
+            horizon: self.horizon.memory(),
+            horizon_engagement: self.horizon_engagement.memory(),
+            ois: self.ois.memory(),
+            orientation: self.orientation.memory(),
+            planner: self.planner.memory(),
+            last_frame_center_ns: self.last_frame_center_ns,
+        }
+    }
+
+    /// Возвращает стабилизатор к долгой памяти из журнала (FR31). Только для повтора на ПК; продукт эту
+    /// фичу не включает.
+    ///
+    /// Снимок снят [`Self::long_memory`] **после** вызова `push_frame` некоторого кадра `k`. Его применяют
+    /// между вызовами повтора: перед кадром `k + 1` — и в начале повтора (тогда кадр `k` повтору подавать не
+    /// нужно), и после каждого вызова, пока короткая память наполняется. Ближайший после восстановления кадр
+    /// не считается «сменой потока» (ключ потока в память не входит), поэтому модель OIS им не сбрасывается.
+    ///
+    /// Короткая память — очередь `look-ahead`, прошлые позы окна фильтра, лента гироскопа — снимком не
+    /// восстанавливается: она наполняется повтором тех же вызовов и тех же отсчётов, и пока она неполна,
+    /// выходные кадры отличаются от записанных. Конфигурация, поле обработки и центр кадрирования тоже не
+    /// память, а входы: их повтор берёт из журнала сам. Подсказка ориентации в конфигурации возвращается
+    /// вместе с ориентацией.
+    #[cfg(feature = "replay")]
+    pub fn restore_long_memory(&mut self, memory: &StabilizerLongMemory) {
+        self.bounds_limiter.restore_memory(memory.limiter);
+        self.auto_zoom.restore_memory(memory.auto_zoom);
+        self.horizon.restore_memory(memory.horizon);
+        self.horizon_engagement.restore_memory(memory.horizon_engagement);
+        self.ois.restore_memory(memory.ois);
+        self.orientation.restore_memory(memory.orientation);
+        self.config = self.config.with_orientation_hint(self.orientation.target());
+        self.planner.restore_memory(memory.planner);
+        self.last_frame_center_ns = memory.last_frame_center_ns;
+        self.restored_awaiting_stream = true;
     }
 
     /// Передаёт в стабилизатор свежие показания из потокового кольца [`MotionRing`].
@@ -315,8 +413,15 @@ impl VideoStabilizer {
     pub fn push_frame(&mut self, input: FrameStabilizationInput, gravity: Option<GravitySample>) -> StabilizerOutput {
         // Если включился режим `Off` и в буфере нет старого хвоста — мгновенный `Passthrough` без задержки
         // (с учётом цифрового зума или масштабирования фронталки `2304×1728 → 4K`).
+        // Ближайший кадр после восстановления памяти не считается «новым потоком» (см. `restored_awaiting_stream`).
+        #[cfg(feature = "replay")]
+        let keep_ois_on_attach = std::mem::take(&mut self.restored_awaiting_stream);
+        #[cfg(not(feature = "replay"))]
+        let keep_ois_on_attach = false;
+
         if self.config.settings().mode == StabilizationMode::Off && self.planner.pending_len() == 0 {
-            let world_up_in_device = self.update_timing_without_stab(&input, gravity);
+            let (world_up_in_device, report) = self.update_timing_without_stab(&input, gravity);
+            self.last_push_report = Some(report);
             let grid = match input.user_zoom_crop {
                 Some(crop_rect) => WarpGrid::from_crop_rect(
                     self.config.grid(),
@@ -332,6 +437,17 @@ impl VideoStabilizer {
                     self.config.distortion(),
                 ),
             };
+            // Кадр выдан без очереди и без фильтра: применено «ничего», кроме кропа сетки.
+            let facts = StabilizationFacts::from_applied(FactsInputs {
+                grid: &grid,
+                processing_rect: self.effective_bounds_rect(input.valid_area),
+                correction: UnitQuat::IDENTITY,
+                auto_zoom: 1.0,
+                clamped: false,
+                grid_source: GridSource::Unsolved,
+                limiter: &self.bounds_limiter,
+                look_ahead: SmoothingWindowFacts::UNUSED,
+            });
             return StabilizerOutput::Passthrough(StabilizedFrame {
                 frame_id: input.frame_id,
                 stream: input.stream,
@@ -341,6 +457,7 @@ impl VideoStabilizer {
                     HorizonBehavior::Disabled,
                     horizon_reference_of(world_up_in_device),
                 ),
+                facts,
             });
         }
 
@@ -361,7 +478,9 @@ impl VideoStabilizer {
         // При смене потока/линзы сбрасываем оценку смещения линзы OIS, но НЕ сбрасываем
         // мировую ориентацию корпуса `planner`, чтобы переход `wide ↔ ultrawide` был бесшовным!
         if self.last_stream.as_ref() != Some(&input.stream) {
-            self.ois.reset();
+            if !(keep_ois_on_attach && self.last_stream.is_none()) {
+                self.ois.reset();
+            }
             self.last_stream = Some(input.stream.clone());
         }
 
@@ -377,11 +496,12 @@ impl VideoStabilizer {
 
         let interval_start = row_start.min(row_end).min(prev_center_ns);
         let interval_end = row_start.max(row_end).max(prev_center_ns);
-        let coverage = self
+        let inspection = self
             .integrator
-            .check_coverage(interval_start, interval_end, self.config.max_gyro_gap());
+            .inspect_coverage(interval_start, interval_end, self.config.max_gyro_gap());
+        let coverage = inspection.verdict;
 
-        let (delta_dev, rs_lut, world_up_in_device) = match coverage {
+        let (delta_dev, rs_lut, horizon_update, measured_step) = match coverage {
             Ok(()) => {
                 let raw_dev_step = self.integrator.device_rotation_between(prev_center_ns, center_ns);
                 let raw_cam_step = device_quat_to_camera(raw_dev_step, input.geometry.gyro_axes());
@@ -397,7 +517,9 @@ impl VideoStabilizer {
 
                 // Горизонт всегда обновляется по ЧЕСТНОМУ повороту корпуса `raw_dev_step`,
                 // потому что OIS крен не гасит и вектор гравитации привязан к корпусу!
-                let up = self.horizon.update(center_ns.round() as i64, raw_dev_step, gravity);
+                let up = self
+                    .horizon
+                    .update_with_outcome(center_ns.round() as i64, raw_dev_step, gravity);
 
                 // Доля поворота корпуса, доходящая до картинки за время чтения кадра, берётся из
                 // положения линзы, которое модель OIS только что обновила для этого кадра.
@@ -411,22 +533,24 @@ impl VideoStabilizer {
                     &input.timing,
                     lens_model,
                 );
-                (effective_dev_step, lut, up)
+                (effective_dev_step, lut, up, MeasuredStep::InCameraAxes(raw_cam_step))
             }
             Err(_) => {
                 // При дыре в гироскопе не подделываем движение, обновляем лишь оценку гравитации.
                 let up = self
                     .horizon
-                    .update(center_ns.round() as i64, UnitQuat::IDENTITY, gravity);
+                    .update_with_outcome(center_ns.round() as i64, UnitQuat::IDENTITY, gravity);
                 (
                     UnitQuat::IDENTITY,
                     FrameRollingShutterLut::identity(input.timing.rows()),
                     up,
+                    MeasuredStep::NotMeasured,
                 )
             }
         };
 
         self.last_frame_center_ns = Some(center_ns);
+        let world_up_in_device = horizon_update.world_up_in_device;
 
         let raw_horizon_behavior = if input.lens_facing == Some(LensFacing::Front) {
             HorizonBehavior::Disabled
@@ -438,6 +562,14 @@ impl VideoStabilizer {
             // Окно считается от ПОЛЕЗНОЙ области камеры, а не от поля обработки: сужение поля (`active_source_rect`)
             // ограничивает лишь то, куда окно может сместиться, и не меняет размер самого окна.
             self.resolve_horizon_crop_for_frame(raw_horizon_behavior, input.valid_area.size, input.output_extent);
+        self.last_push_report = Some(PushReport::new(PushReportInputs {
+            inspection,
+            window_ns: (interval_start, interval_end),
+            measured_step,
+            step_dt_ns: center_ns - prev_center_ns,
+            horizon_update,
+            horizon_needed: horizon_behavior != HorizonBehavior::Disabled,
+        }));
         let user_zoom = resolve_user_zoom(input.valid_area, input.user_zoom_crop, input.output_extent);
         let base_crop_scale = base_crop_only * user_zoom.scale;
         let auto_zoom_cap = raw_auto_zoom_cap.map(|cap| cap * user_zoom.scale);
@@ -484,34 +616,47 @@ impl VideoStabilizer {
             .collect()
     }
 
-    /// Ведёт часы кадров и оценку вертикали в режиме `Off`; возвращает текущую оценку «вверх».
+    /// Ведёт часы кадров и оценку вертикали в режиме `Off`; возвращает текущую оценку «вверх» и факты подачи.
     fn update_timing_without_stab(
         &mut self,
         input: &FrameStabilizationInput,
         gravity: Option<GravitySample>,
-    ) -> Option<Vec3> {
+    ) -> (Option<Vec3>, PushReport) {
         let clock = input.geometry.clock_offset();
         let center_ns = input.timing.center_mid_exposure_nanos(clock);
         let prev_center_ns = self.last_frame_center_ns.unwrap_or(center_ns);
-        let delta_dev = if self
+        let interval = (prev_center_ns.min(center_ns), prev_center_ns.max(center_ns));
+        let inspection = self
             .integrator
-            .check_coverage(
-                prev_center_ns.min(center_ns),
-                prev_center_ns.max(center_ns),
-                self.config.max_gyro_gap(),
-            )
-            .is_ok()
-        {
-            self.integrator.device_rotation_between(prev_center_ns, center_ns)
+            .inspect_coverage(interval.0, interval.1, self.config.max_gyro_gap());
+        let (delta_dev, measured_step) = if inspection.verdict.is_ok() {
+            let delta_dev = self.integrator.device_rotation_between(prev_center_ns, center_ns);
+            // Перевод в оси камеры нужен только отчёту и делается по его запросу.
+            let measured_step = MeasuredStep::InDeviceAxes {
+                step: delta_dev,
+                axes: *input.geometry.gyro_axes(),
+            };
+            (delta_dev, measured_step)
         } else {
-            UnitQuat::IDENTITY
+            (UnitQuat::IDENTITY, MeasuredStep::NotMeasured)
         };
-        let world_up_in_device = self.horizon.update(center_ns.round() as i64, delta_dev, gravity);
+        let horizon_update = self
+            .horizon
+            .update_with_outcome(center_ns.round() as i64, delta_dev, gravity);
         self.last_frame_center_ns = Some(center_ns);
         self.last_stream = Some(input.stream.clone());
         if let Some(facing) = input.lens_facing {
             self.last_facing = Some(facing);
         }
-        world_up_in_device
+        // В режиме `Off` горизонт не удерживается, гравитация нужна только как оценка вертикали.
+        let report = PushReport::new(PushReportInputs {
+            inspection,
+            window_ns: interval,
+            measured_step,
+            step_dt_ns: center_ns - prev_center_ns,
+            horizon_update,
+            horizon_needed: false,
+        });
+        (horizon_update.world_up_in_device, report)
     }
 }

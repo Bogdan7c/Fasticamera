@@ -99,6 +99,8 @@ fn item_title(text: &SettingsPageText, item: SettingItem) -> &str {
         SettingItem::Grid | SettingItem::Level => "",
         // Тумблеры слоёв журнала подстраницы не имеют.
         SettingItem::DebugLayer => "",
+        // Тумблер «Full Warp Grid» подстраницы не имеет.
+        SettingItem::DebugWarpGrid => "",
         SettingItem::VideoResolution => &text.video.items.resolution,
         SettingItem::VideoFps => &text.video.items.fps,
         SettingItem::VideoCodec => &text.video.items.codec,

@@ -15,7 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::clock::boottime_ns;
 use crate::config::{ConfigError, JournalConfig};
 use crate::directory::JournalDirectory;
-use crate::layer::JournalDesired;
+use crate::layer::{JournalDesired, WarpGridDetail};
 use crate::outcome::{BeginOutcome, ClearOutcome, EndOutcome, JournalFailure};
 use crate::record::{JournalOwnEvent, QueuedRecord};
 use crate::recording::{RecordingJournalEnd, RecordingJournalStart};
@@ -100,6 +100,7 @@ impl JournalService {
             start,
             layers: state.applied.layers,
             summary_grid: state.applied.summary_grid,
+            warp_grid: state.applied.warp_grid,
             started_ns: boottime_ns(),
             started_unix_ms: unix_now_ms(),
             reply,
@@ -189,12 +190,13 @@ impl JournalService {
                 JournalDesired::disabled()
             };
             self.shared
-                .publish_state(applied.enabled, applied.layers, applied.summary_grid);
+                .publish_state(applied.enabled, applied.layers, applied.summary_grid, applied.warp_grid);
             state.applied = applied;
         } else {
             // Сначала выключаем приёмники, потом останавливаем поток: он дочерпывает остаток очередей.
             let applied = self.within_config_limits(desired);
-            self.shared.publish_state(false, applied.layers, applied.summary_grid);
+            self.shared
+                .publish_state(false, applied.layers, applied.summary_grid, applied.warp_grid);
             if let Some(writer) = state.writer.take() {
                 writer.stop();
             }
@@ -218,7 +220,7 @@ impl JournalService {
         desired.with_summary_grid(grid)
     }
 
-    /// Создаёт очередь и полосу сводок (при первом включении) и запускает поток записи, если его ещё нет.
+    /// Создаёт очередь и полосы (при первом включении) и запускает поток записи, если его ещё нет.
     fn ensure_writer(&self, state: &mut ServiceState) {
         if state.writer.is_some() {
             return;
@@ -226,11 +228,17 @@ impl JournalService {
         if !self.shared.has_lanes() {
             let (records_sender, records) = mpsc::sync_channel(self.config.queue_capacity);
             let (summaries_sender, summaries) = mpsc::sync_channel(self.config.summary_queue_capacity);
+            let (stabilization_sender, stabilization) = mpsc::sync_channel(self.config.stabilization_queue_capacity);
             self.shared.install_lanes(SinkLanes {
                 records: records_sender,
                 summaries: summaries_sender,
+                stabilization: stabilization_sender,
             });
-            *self.queue_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(WriterQueues { records, summaries });
+            *self.queue_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(WriterQueues {
+                records,
+                summaries,
+                stabilization,
+            });
         }
         match spawn_writer(
             self.config.clone(),
@@ -253,8 +261,12 @@ impl JournalService {
 impl Drop for JournalService {
     /// Останавливает поток записи. Журнал открытой записи остаётся оборванным (без итога), как после гибели процесса.
     fn drop(&mut self) {
-        self.shared
-            .publish_state(false, crate::layer::LayerSet::empty(), JournalSummaryGrid::DEFAULT);
+        self.shared.publish_state(
+            false,
+            crate::layer::LayerSet::empty(),
+            JournalSummaryGrid::DEFAULT,
+            WarpGridDetail::SummaryOnly,
+        );
         let state = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
         if let Some(writer) = state.writer.take() {
             writer.stop();

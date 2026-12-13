@@ -603,7 +603,15 @@ impl CameraSession {
             motion_profile,
             self.video_path.active_warp_slot().clone(),
         )
-        .map(|stabilizer| Some(stabilizer.with_journal(self.viewfinder.journal().sink().clone())))
+        .map(|stabilizer| {
+            let journal = self.viewfinder.journal();
+            // Номер экземпляра выдаёт журнал потока рендера: он растёт с каждым созданным стабилизатором.
+            Some(stabilizer.with_journal(
+                journal.sink().clone(),
+                journal.next_stabilizer_instance(),
+                journal.gyro_cursor(),
+            ))
+        })
         .map_err(|error| format!("не удалось запустить стабилизатор видео: {error}"))
     }
 }

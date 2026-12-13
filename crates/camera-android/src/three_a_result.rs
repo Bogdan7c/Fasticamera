@@ -6,6 +6,7 @@
 //! В сессии из одного RAW-потока `AF_STATE` не приходит вовсе (факт зонда 08) — это штатное `None`.
 
 use camera_contract::flash::{FlashModeEcho, FlashResult, FlashState};
+use camera_contract::lens_echo::{FocalLengthMm, LensResultEcho, OpticalStabilizationEcho};
 use camera_contract::three_a::{AeState, AfState, LensState, SceneFlicker, ThreeAResultState};
 use serde::Serialize;
 
@@ -26,6 +27,10 @@ pub enum ThreeAResultKey {
     FlashMode,
     /// `FLASH_STATE` (14d).
     FlashState,
+    /// Режим OIS из ответа камеры (журнал полёта, E30).
+    OpticalStabilizationMode,
+    /// Фокусное расстояние из ответа камеры (журнал полёта, E30).
+    FocalLength,
 }
 
 /// Состояние 3A кадра и ключи, которые были, но не прочитались (в порядке [`ThreeAResultKey`]).
@@ -77,6 +82,7 @@ pub fn parse_three_a_result(source: &dyn MetadataSource, request: RequestIdentit
         ),
     };
     let focus_distance_diopters = focus_distance(&mut unreadable_keys, read_float(source, tags::LENS_FOCUS_DISTANCE));
+    let lens_echo = parse_lens_echo(&mut unreadable_keys, source);
     ParsedThreeA {
         state: ThreeAResultState {
             af_state,
@@ -87,9 +93,51 @@ pub fn parse_three_a_result(source: &dyn MetadataSource, request: RequestIdentit
             flash,
             origin: request.origin,
             exposure_stamp: request.exposure_stamp,
+            lens_echo,
         },
         unreadable_keys,
     }
+}
+
+/// Эхо объектива: режим OIS и фокусное расстояние из ответа. Ключи только читаются — запрос ради них
+/// не меняется (решение E30): нет ключа — `None` без заметки, непригодное значение — `None` и заметка.
+fn parse_lens_echo(unreadable: &mut Vec<ThreeAResultKey>, source: &dyn MetadataSource) -> LensResultEcho {
+    LensResultEcho {
+        optical_stabilization: enum_value(
+            unreadable,
+            ThreeAResultKey::OpticalStabilizationMode,
+            read_byte(source, tags::LENS_OPTICAL_STABILIZATION_MODE),
+            optical_stabilization_from_code,
+        ),
+        focal_length: focal_length(unreadable, read_float(source, tags::LENS_FOCAL_LENGTH)),
+    }
+}
+
+/// Фокусное расстояние: конечное и строго положительное (мм); иное — непригодная запись.
+fn focal_length(unreadable: &mut Vec<ThreeAResultKey>, read: Read<f32>) -> Option<FocalLengthMm> {
+    match read {
+        Ok(None) => None,
+        Ok(Some(millimeters)) => {
+            let focal_length = FocalLengthMm::new(millimeters);
+            if focal_length.is_none() {
+                unreadable.push(ThreeAResultKey::FocalLength);
+            }
+            focal_length
+        }
+        Err(_) => {
+            unreadable.push(ThreeAResultKey::FocalLength);
+            None
+        }
+    }
+}
+
+/// Режим OIS по коду HAL. Неизвестный код — не ошибка, а `Other(код)`: журнал сохраняет факт как есть.
+fn optical_stabilization_from_code(code: u8) -> Option<OpticalStabilizationEcho> {
+    Some(match code {
+        tags::LENS_OPTICAL_STABILIZATION_MODE_OFF => OpticalStabilizationEcho::Off,
+        tags::LENS_OPTICAL_STABILIZATION_MODE_ON => OpticalStabilizationEcho::On,
+        other => OpticalStabilizationEcho::Other(other),
+    })
 }
 
 /// Значение перечисления: ключ с незнакомым кодом или нечитаемый — `None` и запись в непригодные.

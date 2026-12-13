@@ -31,6 +31,25 @@ pub enum ThermalLevel {
     Shutdown,
 }
 
+/// Причина деградации стабилизатора на кадре (`stabilization_degraded.cause`, E31).
+///
+/// Пять значений описывают, почему кадр не получил полной стабилизации: кадр не дошёл до стабилизатора
+/// (`no_geometry`, `bad_timing`) или гироскоп не покрыл окно кадра (`gyro_*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StabilizationCause {
+    /// У кадра нет геометрии камеры.
+    NoGeometry,
+    /// Время кадра негодно.
+    BadTiming,
+    /// В окне кадра нет отсчётов гироскопа.
+    GyroNoSamples,
+    /// В окне кадра дыра в отсчётах гироскопа.
+    GyroGap,
+    /// В окне кадра нечисловые отсчёты гироскопа.
+    GyroNonFinite,
+}
+
 /// События, которые отдают системы-владельцы сбоев. Вложенный тег — поле `event`.
 ///
 /// События самого журнала (`journal_records_lost`, `panic`) отдаёт только журнал: см. [`super::JournalOwnEvent`].
@@ -63,7 +82,18 @@ pub enum EventRecord {
     VideoClockFailed,
     IspRecordFailed,
     ImportCacheReimport,
-    StabilizationDegraded,
+    /// Стабилизация деградировала на кадре (E31): ключ кадра и причина. На проводе — событие
+    /// `stabilization_degraded`. Прежнее событие без ключа кадра и причины удалено: все владельцы отдают этот вид.
+    /// Ключи `seq`/`sensor_ns` пишутся только те, что известны владельцу (кадр, не дошедший до подачи, может их не
+    /// иметь).
+    #[serde(rename = "stabilization_degraded")]
+    StabilizationDegradedAt {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        seq: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sensor_ns: Option<i64>,
+        cause: StabilizationCause,
+    },
     StreamDegraded {
         #[serde(skip_serializing_if = "Option::is_none")]
         reason: Option<StaticLabel>,
@@ -111,7 +141,7 @@ impl EventRecord {
             Self::VideoClockFailed => "video_clock_failed",
             Self::IspRecordFailed => "isp_record_failed",
             Self::ImportCacheReimport => "import_cache_reimport",
-            Self::StabilizationDegraded => "stabilization_degraded",
+            Self::StabilizationDegradedAt { .. } => "stabilization_degraded",
             Self::StreamDegraded { .. } => "stream_degraded",
             Self::ArmFailed { .. } => "arm_failed",
             Self::AttachTimeout => "attach_timeout",
@@ -127,7 +157,8 @@ impl EventRecord {
 /// Какая полоса приёмника потеряла записи (поле `lane` события `journal_records_lost`).
 ///
 /// Основная полоса — прежний вид события без поля: старые журналы и инструмент на ПК не меняются.
-/// Потеря полосы сводок пишется тем же событием с `"lane":"summary"` (расширение схемы 1 без смены версии).
+/// Потеря полосы сводок пишется тем же событием с `"lane":"summary"`, потеря широкой полосы слоя `stabilization` —
+/// с `"lane":"stabilization"` (расширения схемы 1 без смены версии).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LossLane {
@@ -135,6 +166,8 @@ pub enum LossLane {
     Base,
     /// Полоса сводок шейдера.
     Summary,
+    /// Широкая полоса слоя `stabilization`.
+    Stabilization,
 }
 
 impl LossLane {

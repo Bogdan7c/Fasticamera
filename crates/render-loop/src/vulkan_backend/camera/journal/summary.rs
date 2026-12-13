@@ -1,10 +1,13 @@
-//! Сводка шейдера видео-хвоста в журнале: решение «просить ли сводку», привязка её к кадру и отдача записи
-//! `shader_summary` (flight-recorder 01a, слой «Обработка и зум»).
+//! Сводка шейдера видео-хвоста в журнале: решение «просить ли сводку», привязка её к кадру и отдача записей
+//! `shader_summary` (flight-recorder 01a, слой «Обработка и зум»; сессия 03 — слой «Стабилизация и гироскоп»).
 //!
 //! # Кто чем владеет
-//! * решение «нужна ли сводка этому шагу» — здесь: сводка нужна, только пока слой `processing_zoom` включён и журнал
-//!   пишется. Набор слоёв и сетка зон заморожены на время записи самим журналом, вне записи могут меняться, поэтому
-//!   решение берётся на КАЖДОМ шаге;
+//! * решение «нужна ли сводка этому шагу» — здесь: сводка хвоста нужна, пока включён ЛЮБОЙ из двух слоёв —
+//!   `processing_zoom` или `stabilization` — и журнал пишется ([`RenderJournal::video_tail_summary_grid`]). Набор слоёв
+//!   и сетка зон заморожены на время записи самим журналом, вне записи могут меняться, поэтому решение берётся на
+//!   КАЖДОМ шаге. Один проход хвоста — две записи: `video_tail` (слой `processing_zoom`, прежние семь полей) и
+//!   `video_warp` (слой `stabilization`, поля варпа, только у варианта хвоста с варпом); каждая пишется, лишь если её
+//!   слой включён;
 //! * двойники шейдеров, буферы и чтение — `pipelines::video_chain::tail_summary` и `isp-vulkan`;
 //! * ключ кадра (`seq`, `sensor_ns`, слот) запоминает учёт шагов ([`super::steps`]) в момент сабмита; сводка приходит
 //!   через 1–3 кадра после fence слота и находит свой кадр по слоту.
@@ -16,13 +19,18 @@
 //!    только если слой включён; запись едет по полосе сводок фиксированным размером.
 //! 4. Событие «сводка недоступна» — один раз за взвод (FR4: сбой виден всегда, но не сто раз в секунду).
 
+use std::ops::Range;
+
 use frame_journal::record::{BaseRecord, EventRecord, StaticLabel};
 use frame_journal::{
     JournalLayer, JournalSummaryGrid, MAX_SUMMARY_WORDS, ShaderSummaryRecord, SummaryExtent, SummaryFrameKey,
     SummaryGridError, SummaryGridSide, SummaryShape, SummaryShapeError, SummaryUnit,
 };
 use gpu_vulkan::shader_summary::{SummaryGrid, SummaryReadout, SummaryZoneMap, UnitExtent};
-use isp_vulkan::video::{TailSummaryUnit, VIDEO_TAIL_SUMMARY_FIELD_NAMES};
+use isp_vulkan::video::{
+    TailSummaryInfo, TailSummaryUnit, VIDEO_TAIL_RECORD_SHADER_FIELDS, VIDEO_TAIL_SUMMARY_FIELD_NAMES,
+    VIDEO_WARP_RECORD_SHADER_FIELDS, VIDEO_WARP_SUMMARY_FIELD_NAMES,
+};
 
 use super::RenderJournal;
 use super::steps::StepKey;
@@ -33,6 +41,7 @@ use crate::vulkan_backend::camera::pipelines::video_chain::tail_summary::{TailSu
 #[derive(Debug, Default, Clone, Copy)]
 pub(super) struct UnavailableReported {
     video_tail: bool,
+    video_warp: bool,
     front_levels: bool,
 }
 
@@ -41,6 +50,7 @@ impl UnavailableReported {
     fn mark(&mut self, stage: SummaryStage) -> bool {
         let flag = match stage {
             SummaryStage::VideoTail => &mut self.video_tail,
+            SummaryStage::VideoWarp => &mut self.video_warp,
             SummaryStage::FrontLevels => &mut self.front_levels,
         };
         !std::mem::replace(flag, true)
@@ -55,6 +65,11 @@ impl RenderJournal {
         if !self.sink.is_layer_active(JournalLayer::ProcessingZoom) {
             return None;
         }
+        self.summary_grid_of_journal()
+    }
+
+    /// Сетка зон журнала в словах механизма сводки (сам слой вызывающий уже проверил).
+    fn summary_grid_of_journal(&self) -> Option<SummaryGrid> {
         let grid = self.sink.summary_grid();
         match SummaryGrid::new(grid.columns().get(), grid.rows().get()) {
             Ok(grid) => Some(grid),
@@ -67,9 +82,19 @@ impl RenderJournal {
         }
     }
 
+    /// Сетка зон выбранного размера, пока включён хотя бы один слой, которому нужна сводка ХВОСТА видео
+    /// (`processing_zoom` — поля `video_tail`, `stabilization` — поля `video_warp`), иначе ничего. Один проход хвоста
+    /// считает поля обоих слоёв, поэтому близнец строится и сводка собирается, если нужна хотя бы одному из них.
+    pub(in crate::vulkan_backend::camera) fn video_tail_summary_grid(&self) -> Option<SummaryGrid> {
+        if self.sink.is_layer_active(JournalLayer::Stabilization) {
+            return self.summary_grid_of_journal();
+        }
+        self.processing_zoom_grid()
+    }
+
     /// Чего журнал просит у сводки хвоста на этом шаге.
     pub(in crate::vulkan_backend::camera) fn tail_summary_wish(&self) -> TailSummaryRequest {
-        self.processing_zoom_grid()
+        self.video_tail_summary_grid()
             .map_or(TailSummaryRequest::Off, TailSummaryRequest::Collect)
     }
 
@@ -132,19 +157,7 @@ impl RenderJournal {
                 );
             }
             TailSummaryCollected::Ready(ready) => match key {
-                Some(key) => self.emit_summary(
-                    key,
-                    &SummaryBody {
-                        stage: SummaryStage::VideoTail,
-                        variant: ready.info.variant.name(),
-                        unit: match ready.info.unit {
-                            TailSummaryUnit::Pixel => SummaryUnit::Pixel,
-                        },
-                        field_names: VIDEO_TAIL_SUMMARY_FIELD_NAMES,
-                        zone_map: &ready.info.zone_map,
-                        readout: ready.readout,
-                    },
-                ),
+                Some(key) => self.emit_tail_summary_records(key, ready.info, ready.readout),
                 None => tracing::debug!(
                     resource_slot,
                     "сводка хвоста без ключа кадра отброшена (шаг не записан журналом или запись ISP шага не удалась)"
@@ -153,8 +166,67 @@ impl RenderJournal {
         }
     }
 
-    /// Отдаёт запись `shader_summary` стадии слоя «Обработка и зум»: форма из `body`, ключи кадра из `key`.
+    /// Один прочитанный проход хвоста → до двух записей: `video_tail` (всегда есть у хвоста; слой `processing_zoom`) и
+    /// `video_warp` (только у варианта с варпом и «неподвижной камерой»; слой `stabilization`). Каждая запись берёт
+    /// свои поля из одного прочитанного приёмника; запись слоя, который выключен, не строится вовсе (E13).
+    fn emit_tail_summary_records(&self, key: StepKey, info: TailSummaryInfo, readout: &SummaryReadout) {
+        let unit = match info.unit {
+            TailSummaryUnit::Pixel => SummaryUnit::Pixel,
+        };
+        self.emit_summary_slice(
+            key,
+            &SummaryBody {
+                stage: SummaryStage::VideoTail,
+                variant: info.variant.name(),
+                unit,
+                field_names: VIDEO_TAIL_SUMMARY_FIELD_NAMES,
+                zone_map: &info.zone_map,
+                readout,
+            },
+            SummarySlice {
+                layer: JournalLayer::ProcessingZoom,
+                shader_fields: VIDEO_TAIL_RECORD_SHADER_FIELDS,
+            },
+        );
+        if info.warp.has_warp_record() {
+            self.emit_summary_slice(
+                key,
+                &SummaryBody {
+                    stage: SummaryStage::VideoWarp,
+                    variant: info.variant.name(),
+                    unit,
+                    field_names: VIDEO_WARP_SUMMARY_FIELD_NAMES,
+                    zone_map: &info.zone_map,
+                    readout,
+                },
+                SummarySlice {
+                    layer: JournalLayer::Stabilization,
+                    shader_fields: VIDEO_WARP_RECORD_SHADER_FIELDS,
+                },
+            );
+        }
+    }
+
+    /// Отдаёт запись `shader_summary` стадии слоя «Обработка и зум» со ВСЕМИ полями приёмника: форма из `body`, ключи
+    /// кадра из `key`.
     pub(super) fn emit_summary(&self, key: StepKey, body: &SummaryBody<'_>) {
+        self.emit_summary_slice(
+            key,
+            body,
+            SummarySlice {
+                layer: JournalLayer::ProcessingZoom,
+                shader_fields: 0..body.readout.field_count(),
+            },
+        );
+    }
+
+    /// Отдаёт запись `shader_summary` слоя `slice.layer` с полями шейдера `slice.shader_fields` из приёмника (имена
+    /// полей записи — `body.field_names`, по одному на поле среза). Слой выключен — запись не строится.
+    fn emit_summary_slice(&self, key: StepKey, body: &SummaryBody<'_>, slice: SummarySlice) {
+        // Слой выключен (E13): ни формы записи, ни копии слов — ноль работы ради журнала.
+        if !self.sink.is_layer_active(slice.layer) {
+            return;
+        }
         let grid = match effective_grid(body.zone_map) {
             Ok(grid) => grid,
             Err(error) => {
@@ -180,8 +252,8 @@ impl RenderJournal {
             extent: extent_of(body.zone_map.shape().output_extent()),
             group: extent_of(body.zone_map.shape().group_extent()),
         };
-        self.sink.emit_shader_summary(JournalLayer::ProcessingZoom, || {
-            let words = zone_words_of(body.zone_map, body.readout)?;
+        self.sink.emit_shader_summary(slice.layer, || {
+            let words = zone_words_of(body.zone_map, body.readout, &slice.shader_fields)?;
             ShaderSummaryRecord::new(frame, shape, words.as_slice())
         });
     }
@@ -195,6 +267,12 @@ pub(super) struct SummaryBody<'a> {
     pub(super) field_names: &'static [&'static str],
     pub(super) zone_map: &'a SummaryZoneMap,
     pub(super) readout: &'a SummaryReadout,
+}
+
+/// Какой слой пишет запись и какие поля шейдера (по номерам, подряд) в неё входят.
+struct SummarySlice {
+    layer: JournalLayer,
+    shader_fields: Range<usize>,
 }
 
 /// Эффективная сетка зон записи (та, что реально посчитала видеокарта).
@@ -225,14 +303,24 @@ impl ZoneWords {
     }
 }
 
-fn zone_words_of(zone_map: &SummaryZoneMap, readout: &SummaryReadout) -> Result<ZoneWords, SummaryShapeError> {
+/// Копирует поля `shader_fields` каждой зоны (зона за зоной) из приёмника на стек.
+fn zone_words_of(
+    zone_map: &SummaryZoneMap,
+    readout: &SummaryReadout,
+    shader_fields: &Range<usize>,
+) -> Result<ZoneWords, SummaryShapeError> {
     let zones = zone_map.zone_count();
-    let per_zone = readout.field_count();
+    let per_zone = shader_fields.len();
     let used = zones * per_zone;
     let mut words = [0u32; MAX_SUMMARY_WORDS];
     for zone in 0..zones {
         let range = zone * per_zone..(zone + 1) * per_zone;
-        let (Some(target), Some(source)) = (words.get_mut(range.clone()), readout.zone_fields(zone)) else {
+        let (Some(target), Some(source)) = (
+            words.get_mut(range.clone()),
+            readout
+                .zone_fields(zone)
+                .and_then(|fields| fields.get(shader_fields.clone())),
+        ) else {
             return Err(SummaryShapeError::WordCountMismatch {
                 expected: used,
                 actual: zone * per_zone,

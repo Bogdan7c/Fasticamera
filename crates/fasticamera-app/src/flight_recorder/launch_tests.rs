@@ -60,6 +60,10 @@ fn every_rejected_value_names_its_field() {
             r#"{"summary_grid_side":16,"summary_grid_max_side":8}"#,
             "flight_recorder.summary_grid_side",
         ),
+        (r#"{"warp_grid":"everything"}"#, "flight_recorder.warp_grid"),
+        (r#"{"warp_grid":"Full"}"#, "flight_recorder.warp_grid"),
+        (r#"{"warp_grid":""}"#, "flight_recorder.warp_grid"),
+        (r#"{"stabilization_queue_capacity":0}"#, "stabilization_queue_capacity"),
         (r#"{"summary_grid_max_side":0}"#, "summary_grid_max_side"),
         (r#"{"summary_queue_capacity":0}"#, "summary_queue_capacity"),
         (r#"{"queue_capacity":0}"#, "queue_capacity"),
@@ -118,4 +122,40 @@ fn the_new_journal_limits_are_overridden_like_the_other_journal_fields() {
     assert_eq!(launch.journal_config().summary_queue_capacity, 16);
     let defaults = frame_journal::JournalConfig::default();
     assert_eq!(launch.journal_config().queue_capacity, defaults.queue_capacity);
+}
+
+#[test]
+fn the_stabilization_lane_capacity_is_overridden_like_the_other_journal_fields() {
+    let launch = section(r#"{"directory":"/d","stabilization_queue_capacity":32}"#)
+        .validate()
+        .expect("верна");
+    assert_eq!(launch.journal_config().stabilization_queue_capacity, 32);
+    let defaults = frame_journal::JournalConfig::default();
+    assert_eq!(
+        launch.journal_config().summary_queue_capacity,
+        defaults.summary_queue_capacity,
+        "остальные поля — умолчания службы"
+    );
+    assert_eq!(
+        section(r#"{"directory":"/d"}"#)
+            .validate()
+            .expect("верна")
+            .journal_config()
+            .stabilization_queue_capacity,
+        defaults.stabilization_queue_capacity
+    );
+}
+
+#[test]
+fn the_launch_warp_grid_is_parsed_from_both_words() {
+    for (word, expected) in [
+        ("full", frame_journal::WarpGridDetail::Full),
+        ("summary_only", frame_journal::WarpGridDetail::SummaryOnly),
+    ] {
+        let launch = section(&format!(r#"{{"warp_grid":"{word}"}}"#))
+            .validate()
+            .expect("верна");
+        let desired = launch.desired_for(DebugSettings::default().with_recorder(FlightRecorderSwitch::On));
+        assert_eq!(desired.warp_grid, expected, "{word}");
+    }
 }

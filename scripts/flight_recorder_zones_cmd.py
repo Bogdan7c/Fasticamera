@@ -15,7 +15,7 @@ from flight_recorder_at import locate_frame
 from flight_recorder_config import Thresholds
 from flight_recorder_log import Journal
 from flight_recorder_timeline import Timeline
-from flight_recorder_zones import FieldKind, ParsedSummary, classify_field, parse_summary, zone_values
+from flight_recorder_zones import FieldKind, ParsedSummary, aggregate_over_zones, classify_field, parse_summary, zone_values
 from flight_recorder_zones_render import format_value, render_zone_table
 
 MICROSECONDS_PER_SECOND = 1_000_000
@@ -100,7 +100,7 @@ def render_frame_text(result: dict) -> str:
 
 
 def series_by_second(journal: Journal, timeline: Timeline, query: ZonesQuery) -> dict:
-    """Сумма поля по секундам файла: каждая сводка идёт в секунду, на которой её кадр лежит в видеофайле."""
+    """Итог поля по секундам файла (сумма; у ``_min``/``_max`` — наименьшее/наибольшее по кадрам секунды): сводка идёт в секунду её кадра."""
     meaning = classify_field(query.field)
     seconds: dict[int, dict] = {}
     without_file_time = 0
@@ -115,13 +115,14 @@ def series_by_second(journal: Journal, timeline: Timeline, query: ZonesQuery) ->
         if file_time_us is None:
             without_file_time += 1
             continue
-        bucket = seconds.setdefault(file_time_us // MICROSECONDS_PER_SECOND, {"summaries": 0, "total": 0, "units": 0})
+        bucket = seconds.setdefault(file_time_us // MICROSECONDS_PER_SECOND, {"summaries": 0, "totals": [], "units": 0})
         bucket["summaries"] += 1
-        bucket["total"] += sum(summary.fields[query.field])
+        bucket["totals"].append(aggregate_over_zones(query.field, summary.fields[query.field]))  # итог кадра по зонам
         bucket["units"] += summary.units
     rows = []
     for second in sorted(seconds):
-        bucket = seconds[second]
+        bucket = {"summaries": seconds[second]["summaries"], "units": seconds[second]["units"],
+                  "total": aggregate_over_zones(query.field, seconds[second]["totals"])}  # итог секунды по кадрам: тот же вид (сумма/min/max)
         value: float | None = None
         if meaning.kind is FieldKind.COUNT and bucket["units"] > 0:
             value = bucket["total"] / bucket["units"]
@@ -147,7 +148,8 @@ def render_series_text(result: dict) -> str:
     lines = [f"Стадия {result['stage']}, поле {result['field']} по секундам файла:"]
     for row in result["seconds"]:
         value_part = "" if kind is None else f" {kind}={format_value(row['value'])}"
-        lines.append(f"файл {row['second']} с: сводок {row['summaries']} сумма={row['total']}{value_part}")
+        label = {FieldKind.MIN: "наименьшее", FieldKind.MAX: "наибольшее"}.get(FieldKind(result["value_kind"]), "сумма")
+        lines.append(f"файл {row['second']} с: сводок {row['summaries']} {label}={row['total']}{value_part}")
     if not result["seconds"]:
         lines.append("нет ни одной сводки со временем в файле")
     if result["without_file_time"]:

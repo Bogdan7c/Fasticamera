@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 from flight_recorder_log import Journal, int_field, str_field
 from flight_recorder_speed_summary import render_speed_power_lines, speed_power_summary
+from flight_recorder_stab_summary import render_stab_lines, stab_summary
 from flight_recorder_timeline import census_untimed_presents
 
 
@@ -131,6 +132,7 @@ def build_summary(journal: Journal) -> dict:
         "present_timing": _present_timing_summary(journal),
         "shader_summaries": _summaries_by_stage(journal),
         "speed_encoder": speed_power_summary(journal),
+        "stabilization": stab_summary(journal),
         "events": _name_counts(journal, "event", "event"),
         "actions": _name_counts(journal, "action", "action"),
     }
@@ -186,6 +188,7 @@ def render_summary_text(summary: dict) -> str:
         f"Действия: {_format_counts(summary['actions'])}",
     ]
     lines.extend(render_speed_power_lines(summary["speed_encoder"]))
+    lines.extend(render_stab_lines(summary["stabilization"]))
     if summary["unknown_kinds"]:
         lines.append(f"Неизвестные виды записей (посчитаны, разбор не сломан): {_format_counts(summary['unknown_kinds'])}")
     lines.extend(f"ВНИМАНИЕ: {warning}" for warning in summary["warnings"])

@@ -1,0 +1,40 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// ТЕСТОВЫЙ шейдер полей «максимум» и «минимум» механизма «сводка шейдера» (`shader_summary.glsl`): каждая нить внутри
+// выхода вносит известные вклады, по которым ПК-тест строит точный эталон. Проверяет и слова стадии заголовка.
+// В продукте не используется.
+//
+// Поля: 0 — сумма (контроль, что суммы рядом с «максимумом» не сломаны), 1 — максимум, 2 — минимум не больше
+// `TEST_MIN_CAP`, 3 — максимум, равный слову стадии 0 (проверка, что слова стадии доходят до шейдера побитно).
+// Маска «максимум»: поля 1, 2, 3 = 0xEu. Группа 8×4 = 32 нити ≥ 4 полей.
+
+layout(local_size_x = 8, local_size_y = 4) in;
+
+#define SHADER_SUMMARY_BINDING 0
+#define SHADER_SUMMARY_FIELDS 4
+#define SHADER_SUMMARY_MAX_FIELD_MASK 0xEu
+#include "shader_summary.glsl"
+
+// Предел поля «минимум» (зеркало `TEST_MIN_CAP` в `tests/shader_summary_extremes.rs`).
+const uint TEST_MIN_CAP = 50u;
+
+layout(push_constant) uniform TestParameters {
+    // Размер выхода в единицах (нити вне него не вносят вклад, но обязаны дойти до end()).
+    uvec2 output_extent;
+} parameters;
+
+void main() {
+    uvec2 unit = gl_GlobalInvocationID.xy;
+    bool in_range = unit.x < parameters.output_extent.x && unit.y < parameters.output_extent.y;
+    shader_summary_group_begin();
+    if (in_range) {
+        shader_summary_add(0u, 1u);
+        // Поле 1: максимум возрастающей функции от обеих координат (в зоне он у её дальнего угла: зоны различимы).
+        shader_summary_max(1u, unit.x + 2u * unit.y + 1u);
+        // Поле 2: минимум другой возрастающей функции (в зоне он у её ближнего угла); значения выше предела 50 «не различаются».
+        shader_summary_min_below(2u, (unit.x + unit.y) / 2u, TEST_MIN_CAP);
+        // Поле 3: константа из слова стадии; шейдер её не знает.
+        shader_summary_max(3u, shader_summary_stage_word(0u));
+    }
+    shader_summary_group_end();
+}

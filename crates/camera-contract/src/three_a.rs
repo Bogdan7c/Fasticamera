@@ -15,6 +15,7 @@ use crate::capabilities::Rational;
 use crate::control::{ExposureTime, Iso};
 use crate::exposure_stamp::{ExposureStamp, FrameExposureStamp};
 use crate::flash::{FlashResult, FlashShotId};
+use crate::lens_echo::LensResultEcho;
 
 /// Профиль автоматики (V6): скорость адаптации AE/AWB и допустимость скачков.
 /// В 08 реализуется `Photo`, но каждый контракт принимает профиль с первого дня.
@@ -547,6 +548,10 @@ pub struct ThreeAResultState {
     /// С какой компенсацией EV посчитана экспозиция запроса этого кадра (14q): метку ставит движок, бэкенд
     /// возвращает. Это не ключ HAL — как и `origin`, её знает слой колбэков.
     pub exposure_stamp: FrameExposureStamp,
+    /// Что объектив сообщил о себе на этом кадре: режим OIS и фокусное расстояние (журнал полёта, E30).
+    /// Пустое эхо не пишется в сериализацию, а старые записи без него читаются как пустое.
+    #[serde(default, skip_serializing_if = "LensResultEcho::is_unreported")]
+    pub lens_echo: LensResultEcho,
 }
 
 impl ThreeAResultState {
@@ -561,6 +566,7 @@ impl ThreeAResultState {
             flash: FlashResult::UNREPORTED,
             origin,
             exposure_stamp: FrameExposureStamp::Lost,
+            lens_echo: LensResultEcho::UNREPORTED,
         }
     }
 

@@ -39,6 +39,13 @@ KNOWN_KINDS = frozenset(
         "encoder_output",
         "muxer_write",
         "performance_hint",
+        # Слой stabilization (сессия 03): подача кадров стабилизатору, его решения, сырые отсчёты гироскопа.
+        "stab_config",
+        "stab_input",
+        "stab_frame",
+        "gyro_samples",
+        "stab_control",
+        "stab_grid",
         "footer",
     }
 )

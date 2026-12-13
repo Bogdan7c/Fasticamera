@@ -2,7 +2,7 @@
 
 use settings_contract::{
     AppSettings, DebugLayer, FlightRecorderSwitch, LayerSwitch, PersistenceState, SettingChange, SettingItem,
-    SummaryGridSetting,
+    SummaryGridSetting, WarpGridSetting,
 };
 use ui_kit::list::{CheckState, RowAccessory, SwitchState};
 
@@ -130,6 +130,8 @@ fn the_debug_page_rows_come_in_the_decided_order() {
             "All Layers",
             "Processing & Zoom",
             "Speed & Encoder",
+            "Stabilization & Gyro",
+            "Full Warp Grid",
             "Summary Grid",
             "Clear Journals"
         ]
@@ -359,5 +361,95 @@ fn a_bad_grid_list_in_config_is_refused_with_its_reason() {
     assert_eq!(
         with(vec![8, 16]).validate(),
         Err(SettingsPageConfigError::SummaryGridDefaultNotChoosable { default: 4 })
+    );
+}
+
+#[test]
+fn the_stabilization_row_toggles_its_own_layer_and_shows_its_own_state() {
+    let off = simple(SettingsPage::Debug, &AppSettings::default());
+    let layer = row(&off, "Stabilization & Gyro");
+    assert_eq!(layer.accessory, RowAccessory::Switch(SwitchState::Off));
+    assert_eq!(
+        layer.intent,
+        RowIntent::Toggle(ToggleTarget::DebugLayer(DebugLayer::Stabilization))
+    );
+    assert_eq!(
+        ToggleTarget::DebugLayer(DebugLayer::Stabilization).change_for(SwitchState::On),
+        SettingChange::DebugLayer {
+            layer: DebugLayer::Stabilization,
+            switch: LayerSwitch::On
+        }
+    );
+
+    // Выбран только этот слой: соседние остаются выключенными.
+    let mut settings = AppSettings::default();
+    settings.debug.layers = settings
+        .debug
+        .layers
+        .with_layer(DebugLayer::Stabilization, LayerSwitch::On);
+    let chosen = simple(SettingsPage::Debug, &settings);
+    assert_eq!(
+        row(&chosen, "Stabilization & Gyro").accessory,
+        RowAccessory::Switch(SwitchState::On)
+    );
+    assert_eq!(
+        row(&chosen, "Speed & Encoder").accessory,
+        RowAccessory::Switch(SwitchState::Off)
+    );
+}
+
+#[test]
+fn the_full_warp_grid_row_sits_below_the_layers_follows_the_snapshot_and_toggles_its_own_setting() {
+    let off = simple(SettingsPage::Debug, &AppSettings::default());
+    let toggle = row(&off, "Full Warp Grid");
+    assert_eq!(
+        toggle.accessory,
+        RowAccessory::Switch(SwitchState::Off),
+        "по умолчанию — сводка"
+    );
+    assert_eq!(toggle.intent, RowIntent::Toggle(ToggleTarget::DebugWarpGrid));
+
+    let mut settings = AppSettings::default();
+    settings.debug.warp_grid = WarpGridSetting::Full;
+    let on = simple(SettingsPage::Debug, &settings);
+    assert_eq!(
+        row(&on, "Full Warp Grid").accessory,
+        RowAccessory::Switch(SwitchState::On)
+    );
+
+    assert_eq!(
+        ToggleTarget::DebugWarpGrid.change_for(SwitchState::On),
+        SettingChange::DebugWarpGrid(WarpGridSetting::Full)
+    );
+    assert_eq!(
+        ToggleTarget::DebugWarpGrid.change_for(SwitchState::Off),
+        SettingChange::DebugWarpGrid(WarpGridSetting::SummaryOnly)
+    );
+}
+
+#[test]
+fn the_full_warp_grid_row_stays_tappable_with_all_layers_on_and_its_footnote_names_the_layer_and_the_cost() {
+    // «All Layers» делает неактивными строки слоёв, но не эту: подробность сетки от слоёв не зависит.
+    let mut settings = AppSettings::default();
+    settings.debug.layers = settings.debug.layers.with_all_layers(LayerSwitch::On);
+    let content = simple(SettingsPage::Debug, &settings);
+    assert_eq!(
+        row(&content, "Full Warp Grid").intent,
+        RowIntent::Toggle(ToggleTarget::DebugWarpGrid)
+    );
+    let footnote = content
+        .groups
+        .iter()
+        .find(|group| group.rows.iter().any(|row| row.label == "Full Warp Grid"))
+        .and_then(|group| group.footnote.as_deref())
+        .expect("под тумблером есть сноска");
+    assert!(
+        footnote.contains("Stabilization & Gyro"),
+        "сноска говорит, что нужен слой: {footnote}"
+    );
+    assert!(footnote.contains("larger"), "сноска называет рост журнала: {footnote}");
+    assert!(
+        footnote.contains("Applies from the next recording"),
+        "сноска честно говорит про следующую запись: {footnote}"
     );
 }

@@ -13,6 +13,7 @@ mod change;
 mod debug;
 mod debug_grid;
 mod debug_layers;
+mod debug_warp_grid;
 mod denoise;
 mod exposure;
 mod look;
@@ -37,6 +38,7 @@ pub use debug_grid::{
     SummaryGridSettingError,
 };
 pub use debug_layers::{DebugLayer, DebugLayerSelection, DebugLayerSet, LayerSwitch};
+pub use debug_warp_grid::WarpGridSetting;
 pub use denoise::{
     AutoDenoisePresetSetting, DenoiseLayerToggle, DenoiseModeSetting, DenoisePolicySetting, DenoiseSettings,
     DenoiseStrengthSetting, ImageAlignmentSetting,

@@ -34,6 +34,7 @@ vec3 encode_acescct_pixel(vec3 camera_rgb, float exposure_scale) {
 // ---- Вариант со сводкой (flight-recorder 01a). Картинка считается ТЕМИ ЖЕ выражениями, что и в `#else`; наблюдается
 // только линейный AP1 до кодирования ACEScct. Поля `high_lut_weight_q255_sum` здесь всегда 0 (таблиц нет).
 #include "video_tail_summary.glsl"
+#include "video_fused_warp_summary.glsl"
 
 // Копия `encode_acescct_pixel` с наблюдением линейного AP1 до кодирования: строки расчёта и возврата те же.
 // `over_range_px` — какой-либо канал линейного AP1 кодируется ACEScct выше 1 (то есть линейно выше ~222.9);
@@ -65,9 +66,10 @@ void main() {
     if (in_range) {
         vec3 rgb00, rgb10, rgb01, rgb11;
         uvec2 valid_center;
-        uint edge_px;
-        video_warp_sample_block2x2_observed(cx, cy, geometry.width, geometry.height, rgb00, rgb10, rgb01, rgb11, valid_center, edge_px);
-        counts.edge_px = edge_px;
+        vec2 m00, m10, m01, m11, max_m;
+        video_warp_sample_block2x2_observed(cx, cy, geometry.width, geometry.height, rgb00, rgb10, rgb01, rgb11, valid_center, m00, m10, m01, m11, max_m);
+        // `edge_px`, запас до края мозаики и сдвиг от «неподвижной камеры» (поля `video_tail` + `video_warp`).
+        video_warp_summary_count_block(counts, cx, cy, geometry.width, geometry.height, m00, m10, m01, m11, max_m);
 
         float exposure_scale = uintBitsToFloat(frame.white_policy.z);
         int ox = int(cx * 2u);

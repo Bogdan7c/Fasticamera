@@ -9,6 +9,9 @@
     flight_recorder.py zones <журнал> --stage S --field F (--file-time СЕК | --seq N | --series) [--variant V] [--json]
     flight_recorder.py lost <журнал> [--frames N] [--json]
     flight_recorder.py time <журнал> [--from СЕК --to СЕК | --seq-from N --seq-to N] [--json]
+    flight_recorder.py stab <журнал> [--from СЕК --to СЕК | --seq-from N --seq-to N] [--per second|frame] [--json]
+    flight_recorder.py stab-export <журнал> (--from СЕК --to СЕК | --seq-from N --seq-to N) --out ВЫРЕЗКА.jsonl [--json]
+    flight_recorder.py stab-replay <журнал> [--instance N] [--json] [--tolerances ...] [--spec-override F] [--frames-out F] [--warm-up-ms N] [--no-memory-restore]
 
 Агент не читает журнал целиком: каждая команда отвечает коротко (счётчики, первые N аномалий, одна цепочка кадра).
 Только стандартная библиотека Python и внешние ``adb``/``ffprobe``/``ffmpeg``.
@@ -20,7 +23,9 @@
 ``flight_recorder_{summary,anomalies,at,reconcile,pull,zones_cmd}`` (сводки шейдеров по зонам — ещё
 ``flight_recorder_zones`` и ``flight_recorder_zones_render``); слой «Speed & Encoder» (сессия 02): ``flight_recorder_speed``
 (связи), ``..._speed_frames`` (числа кадра), ``flight_recorder_{lost,time}`` (команды ``lost``/``time``),
-``..._speed_{at,anomalies,summary}``, ``flight_recorder_power`` (нагрев и батарея); пороги — ``flight_recorder_thresholds.toml``.
+``..._speed_{at,anomalies,summary}``, ``flight_recorder_power`` (нагрев и батарея); слой «Stabilization & Gyro» (сессия 03):
+``flight_recorder_stab`` (индекс слоя), ``..._stab_{report,render}`` (команда ``stab``), ``..._stab_{at,anomalies,summary}``,
+``..._stab_export`` (``stab-export``), ``..._stab_replay`` (обёртка над crate ``stab-replay``); пороги — ``flight_recorder_thresholds.toml``.
 """
 
 from __future__ import annotations
@@ -42,6 +47,10 @@ from flight_recorder_lost import build_lost_report
 from flight_recorder_lost_render import render_lost_text
 from flight_recorder_pull import PhoneFiles, PullError, pull_journals, render_pull_text, run_adb_subprocess
 from flight_recorder_reconcile import reconcile, render_reconcile_text
+from flight_recorder_stab_export import build_stab_export, render_export_text
+from flight_recorder_stab_render import render_stab_text
+from flight_recorder_stab_replay import CommandRunner, add_replay_arguments, run_command_subprocess, run_stab_replay
+from flight_recorder_stab_report import PER_FRAME, PER_SECOND, build_stab_report
 from flight_recorder_summary import build_summary, render_summary_text
 from flight_recorder_time import TimeSelection, build_time_report, render_time_text
 from flight_recorder_timeline import Timeline
@@ -130,7 +139,30 @@ def build_parser() -> argparse.ArgumentParser:
     time_parser.add_argument("--seq-to", type=int, default=None, help="последний кадр камеры отрезка (seq)")
     time_parser.add_argument("--thresholds", type=Path, default=None)
     time_parser.add_argument("--json", action="store_true")
+
+    stab = sub.add_parser("stab", help="движение камеры и поправка стабилизатора: по секундам файла или по кадрам")
+    _add_segment_arguments(stab)
+    stab.add_argument("--per", choices=(PER_SECOND, PER_FRAME), default=PER_SECOND, help="строка отчёта: секунда файла (умолчание) или кадр")
+    stab.add_argument("--json", action="store_true")
+
+    stab_export = sub.add_parser("stab-export", help="вырезка отрезка журнала для повтора/тюнинга стабилизатора на ПК")
+    _add_segment_arguments(stab_export)
+    stab_export.add_argument("--out", type=Path, required=True, help="куда записать вырезку (журнал того же формата)")
+    stab_export.add_argument("--json", action="store_true")
+
+    stab_replay = sub.add_parser("stab-replay", help="повтор стабилизатора на ПК по журналу (обёртка над crate stab-replay)")
+    add_replay_arguments(stab_replay)
     return parser
+
+
+def _add_segment_arguments(parser: argparse.ArgumentParser) -> None:
+    """Журнал, отрезок (время видеофайла ИЛИ номера кадров) и файл порогов — общие у ``stab`` и ``stab-export``."""
+    parser.add_argument("journal", type=Path)
+    parser.add_argument("--from", dest="file_from", type=float, default=None, help="начало отрезка, секунды видеофайла")
+    parser.add_argument("--to", dest="file_to", type=float, default=None, help="конец отрезка, секунды видеофайла")
+    parser.add_argument("--seq-from", type=int, default=None, help="первый кадр камеры отрезка (seq)")
+    parser.add_argument("--seq-to", type=int, default=None, help="последний кадр камеры отрезка (seq)")
+    parser.add_argument("--thresholds", type=Path, default=None)
 
 
 def _emit(out: TextIO, as_json: bool, payload: dict, text: str) -> None:
@@ -234,16 +266,39 @@ def run_lost(args: argparse.Namespace, out: TextIO) -> int:
     return config.EXIT_OK
 
 
-def run_time(args: argparse.Namespace, out: TextIO) -> int:
+def _selection_of(args: argparse.Namespace) -> TimeSelection:
+    """Отрезок из аргументов: время видеофайла ИЛИ номера кадров, не оба сразу."""
     by_file = args.file_from is not None or args.file_to is not None
     by_seq = args.seq_from is not None or args.seq_to is not None
     if by_file and by_seq:
         raise UsageError("отрезок задаётся ИЛИ временем файла (--from/--to), ИЛИ номерами кадров (--seq-from/--seq-to), не обоими")
-    selection = TimeSelection(args.file_from, args.file_to, args.seq_from, args.seq_to)
+    return TimeSelection(args.file_from, args.file_to, args.seq_from, args.seq_to)
+
+
+def run_time(args: argparse.Namespace, out: TextIO) -> int:
+    selection = _selection_of(args)
     thresholds = config.load_thresholds(args.thresholds)
     journal = _load_journal(args.journal)
     report = build_time_report(journal, Timeline(journal, thresholds), thresholds, selection)
     _emit(out, args.json, report, render_time_text(report))
+    return config.EXIT_PROBLEMS if report["problems"] else config.EXIT_OK
+
+
+def run_stab(args: argparse.Namespace, out: TextIO) -> int:
+    selection = _selection_of(args)
+    thresholds = config.load_thresholds(args.thresholds)  # файл порогов проверяется и здесь: опечатка в ключе — ошибка, а не молчание
+    journal = _load_journal(args.journal)
+    report = build_stab_report(journal, Timeline(journal, thresholds), selection, args.per)
+    _emit(out, args.json, report, render_stab_text(report))
+    return config.EXIT_PROBLEMS if report["problems"] else config.EXIT_OK
+
+
+def run_stab_export(args: argparse.Namespace, out: TextIO) -> int:
+    selection = _selection_of(args)
+    thresholds = config.load_thresholds(args.thresholds)
+    journal = _load_journal(args.journal)
+    report = build_stab_export(journal, Timeline(journal, thresholds), thresholds, selection, args.out.expanduser())
+    _emit(out, args.json, report, render_export_text(report))
     return config.EXIT_PROBLEMS if report["problems"] else config.EXIT_OK
 
 
@@ -259,6 +314,7 @@ def main(
     argv: Sequence[str] | None = None,
     *,
     run_adb: AdbRunner = run_adb_subprocess,
+    run_command: CommandRunner = run_command_subprocess,
     out: TextIO | None = None,
     err: TextIO | None = None,
     environment: dict[str, str] | None = None,
@@ -270,6 +326,8 @@ def main(
         args = build_parser().parse_args(argv)
         if args.command == "pull":
             return run_pull(args, out, run_adb, env)
+        if args.command == "stab-replay":  # вывод и код выхода у crate свои: out не нужен
+            return run_stab_replay(args, err, run_command)
         handlers = {
             "summary": run_summary,
             "anomalies": run_anomalies,
@@ -278,6 +336,8 @@ def main(
             "zones": run_zones,
             "lost": run_lost,
             "time": run_time,
+            "stab": run_stab,
+            "stab-export": run_stab_export,
         }
         return handlers[args.command](args, out)
     except UsageError as error:

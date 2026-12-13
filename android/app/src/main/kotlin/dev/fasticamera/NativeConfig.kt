@@ -66,7 +66,7 @@ import org.json.JSONObject
  * тумблер в настройках.
  *
  * `flightRecorderLayers` — слои журнала на один запуск (intent-параметр `flight_recorder_layers`, поле
- * `flight_recorder.layers`): `all`, `none` или имена слоёв через запятую (`processing_zoom,speed_encoder`). Слово уходит строкой,
+ * `flight_recorder.layers`): `all`, `none` или имена слоёв через запятую (`processing_zoom,speed_encoder,stabilization`). Слово уходит строкой,
  * список имён — массивом (см. [flightRecorderLayersJson]); пустая строка тоже уходит строкой, и Rust её отвергает, а не
  * принимает за «ни одного слоя». Сильнее набора слоёв из настроек; нет параметра — решают настройки.
  *
@@ -74,6 +74,12 @@ import org.json.JSONObject
  * `flight_recorder.summary_grid_side`): число, как `4`, `8` или `16`. Не число — параметр не передаётся (так же, как
  * у других числовых параметров запуска; скрипт `device-smoke.sh` проверяет значение до телефона). Допустимость числа
  * проверяет Rust. Сильнее сетки из настроек.
+ *
+ * `flightRecorderWarpGrid` — подробность сетки искажения стабилизатора на один запуск (intent-параметр
+ * `flight_recorder_warp_grid`, поле `flight_recorder.warp_grid`): `full` (полная сетка каждого кадра) или `summary_only`
+ * (только сводка). Kotlin значение не разбирает, а передаёт как есть; неизвестное значение Rust отвергает при initialize
+ * (в логе имя поля). Сильнее тумблера «Full Warp Grid» в настройках; нет параметра — решает настройка. Слой
+ * `stabilization` сама не включает: без него полная сетка не пишется.
  *
  * `reduceMotion` — «Меньше движения» из системы (решение 346): `true`, когда Android выключил анимации
  * (`Settings.Global.ANIMATOR_DURATION_SCALE` = 0). Тогда в JSON уходит `camera_screen.motion = "reduced"`; иначе поле не
@@ -171,6 +177,7 @@ data class NativeConfig(
     val flightRecorder: String? = null,
     val flightRecorderLayers: String? = null,
     val flightRecorderGrid: Int? = null,
+    val flightRecorderWarpGrid: String? = null,
     val reduceMotion: Boolean = false,
     val toneContrast: String? = null,
     val toneDisplayMiddleGray: String? = null,
@@ -329,6 +336,7 @@ data class NativeConfig(
         flightRecorder?.let { mode -> flightRecorderSection.put("launch_override", mode.trim()) }
         flightRecorderLayers?.let { layers -> flightRecorderSection.put("layers", flightRecorderLayersJson(layers)) }
         flightRecorderGrid?.let { side -> flightRecorderSection.put("summary_grid_side", side) }
+        flightRecorderWarpGrid?.let { detail -> flightRecorderSection.put("warp_grid", detail.trim()) }
         if (flightRecorderSection.length() > 0) {
             json.put("flight_recorder", flightRecorderSection)
         }
@@ -446,6 +454,9 @@ data class NativeConfig(
         /** Intent-параметр со стороной сетки зон сводки шейдера на один запуск (число, допустимость проверяет Rust). */
         const val EXTRA_FLIGHT_RECORDER_GRID = "flight_recorder_grid"
 
+        /** Intent-параметр с подробностью сетки искажения стабилизатора на один запуск: `full` или `summary_only` (проверяет Rust). */
+        const val EXTRA_FLIGHT_RECORDER_WARP_GRID = "flight_recorder_warp_grid"
+
         /** Подкаталог внешней папки приложения для журналов «чёрного ящика». */
         private const val FLIGHT_RECORDER_DIRECTORY_NAME = "flight-recorder"
 
@@ -535,6 +546,8 @@ data class NativeConfig(
             flightRecorderLayers = intent.getStringExtra(EXTRA_FLIGHT_RECORDER_LAYERS),
             // Нет параметра или не число — null, сетку решает настройка.
             flightRecorderGrid = intent.getStringExtra(EXTRA_FLIGHT_RECORDER_GRID)?.toIntOrNull(),
+            // Нет параметра — null, поле в JSON не попадает, подробность решает настройка.
+            flightRecorderWarpGrid = intent.getStringExtra(EXTRA_FLIGHT_RECORDER_WARP_GRID),
             reduceMotion = systemReducesMotion(contentResolver),
             // Нет параметра — null, секция тона в JSON не попадает, Rust берёт умолчание.
             toneContrast = intent.getStringExtra(EXTRA_TONE_CONTRAST),

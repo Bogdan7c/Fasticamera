@@ -10,6 +10,7 @@ use render_loop::viewfinder::{GpuWorkSuppression, SuppressibleGpuWork};
 
 use super::video_budget_measurement::{ActionRecord, RecordingMeasurement};
 use super::video_budget_report::ReportInput;
+use super::video_budget_stabilizer::{StabilizerCounters, StabilizerSnapshot, StabilizerWindow};
 use super::video_render_integrity::{RecordingStartView, RenderRecordingIntegrity};
 use super::video_ui_smoke_clips::{ClipRecord, expectation_of};
 use super::video_ui_smoke_report::VideoUiStepRecord;
@@ -77,6 +78,7 @@ pub fn clean_measurement() -> RecordingMeasurement {
     RecordingMeasurement {
         integrity_before: before,
         integrity_after: after,
+        stabilizer: known_stabilizer_window(),
         timing_at_stop: timing_60s(),
         gpu_work_suppression_at_stop: GpuWorkSuppression::NONE,
         suppression_confirmed: true,
@@ -87,6 +89,27 @@ pub fn clean_measurement() -> RecordingMeasurement {
         stream_fps: Some(60),
         actions: Vec::new(),
         warnings: Vec::new(),
+    }
+}
+
+/// Стабилизатор активен; в окне набралось известное число кадров по каждой причине (после запуска счётчики не нулевые:
+/// накопленное ДО записи в разность не попадает). Разности: до остановки 4/20/2/1/5, к сохранению файла 6/24/3/1/8.
+pub fn known_stabilizer_window() -> StabilizerWindow {
+    let snapshot = |boottime_ns: i64, counters: [u64; 5]| StabilizerSnapshot {
+        boottime_ns: Some(boottime_ns),
+        active: true,
+        counters: StabilizerCounters {
+            degraded_frames: counters[0],
+            frames_at_bounds_limit: counters[1],
+            frames_at_horizon_limit: counters[2],
+            frames_without_vertical_reference: counters[3],
+            frames_with_fallback_metadata: counters[4],
+        },
+    };
+    StabilizerWindow {
+        before: snapshot(5_000_000_000, [10, 100, 7, 0, 30]),
+        at_stop: snapshot(65_000_000_000, [14, 120, 9, 1, 35]),
+        after: snapshot(65_400_000_000, [16, 124, 10, 1, 38]),
     }
 }
 
@@ -279,6 +302,7 @@ pub fn worst_measurement() -> RecordingMeasurement {
     RecordingMeasurement {
         integrity_before: huge(1),
         integrity_after: huge(3),
+        stabilizer: known_stabilizer_window(),
         timing_at_stop: full_timing(),
         gpu_work_suppression_at_stop: GpuWorkSuppression::NONE
             .suppressing(SuppressibleGpuWork::ColorScopes)

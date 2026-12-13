@@ -53,6 +53,7 @@ vec3 video_encode_lut_pixel(
 // ---- Вариант со сводкой (flight-recorder 01a). Картинка считается ТЕМИ ЖЕ выражениями, что и в `#else`; наблюдаются
 // только промежуточные значения (вход в таблицу, позиции выборки мозаики).
 #include "video_tail_summary.glsl"
+#include "video_fused_warp_summary.glsl"
 
 // Вход в рабочее пространство ДО обрезки в нуль — для счёта `out_of_gamut_px` (см. `video_tail_summary.glsl`).
 // Повторяет только начало `lut_entering_from_camera`; сами `entering`/`uvw` берутся из неё же.
@@ -102,9 +103,10 @@ void main() {
     if (in_range) {
         vec3 rgb00, rgb10, rgb01, rgb11;
         uvec2 valid_center;
-        uint edge_px;
-        video_warp_sample_block2x2_observed(cx, cy, geometry.width, geometry.height, rgb00, rgb10, rgb01, rgb11, valid_center, edge_px);
-        counts.edge_px = edge_px;
+        vec2 m00, m10, m01, m11, max_m;
+        video_warp_sample_block2x2_observed(cx, cy, geometry.width, geometry.height, rgb00, rgb10, rgb01, rgb11, valid_center, m00, m10, m01, m11, max_m);
+        // `edge_px`, запас до края мозаики и сдвиг от «неподвижной камеры» (поля `video_tail` + `video_warp`).
+        video_warp_summary_count_block(counts, cx, cy, geometry.width, geometry.height, m00, m10, m01, m11, max_m);
 
         uint tone_model = lut_tone_model();
         float offset = geometry.pass_parameters.x;

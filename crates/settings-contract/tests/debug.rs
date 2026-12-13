@@ -4,7 +4,7 @@
 
 use settings_contract::{
     AppSettings, ApplyMoment, DebugLayer, DebugLayerSelection, DebugLayerSet, FlightRecorderSwitch, LayerSwitch,
-    SettingChange, SettingItem, SummaryGridSetting,
+    SettingChange, SettingItem, SummaryGridSetting, WarpGridSetting,
 };
 
 #[test]
@@ -79,6 +79,7 @@ fn stored_shape_of_the_debug_group_is_stable() {
             "flight_recorder": "off",
             "layers": { "all_layers": "on", "chosen": ["processing_zoom"] },
             "summary_grid": 8,
+            "warp_grid": "summary_only",
         })
     );
     let back: AppSettings = serde_json::from_value(value).expect("чтение настроек");
@@ -129,7 +130,16 @@ fn layer_set_collapses_duplicates_and_keeps_the_order_of_all() {
         both.iter().collect::<Vec<_>>(),
         vec![DebugLayer::ProcessingZoom, DebugLayer::SpeedEncoder]
     );
-    assert_eq!(both, DebugLayerSet::all());
+    assert_ne!(
+        both,
+        DebugLayerSet::all(),
+        "третьего слоя в наборе нет: «все» шире двух"
+    );
+    assert_eq!(
+        both.with(DebugLayer::Stabilization, LayerSwitch::On),
+        DebugLayerSet::all(),
+        "все три слоя = «все»"
+    );
     let speed_only = DebugLayerSet::EMPTY.with(DebugLayer::SpeedEncoder, LayerSwitch::On);
     assert!(speed_only.contains(DebugLayer::SpeedEncoder));
     assert!(
@@ -150,7 +160,11 @@ fn speed_encoder_layer_is_stored_under_its_name_and_all_layers_includes_it() {
     let all = DebugLayerSelection::default().with_all_layers(LayerSwitch::On);
     assert_eq!(
         all.effective_layers().collect::<Vec<_>>(),
-        vec![DebugLayer::ProcessingZoom, DebugLayer::SpeedEncoder],
+        vec![
+            DebugLayer::ProcessingZoom,
+            DebugLayer::SpeedEncoder,
+            DebugLayer::Stabilization
+        ],
         "«All Layers» включает и слой, которого владелец не выбирал"
     );
 }
@@ -246,4 +260,61 @@ fn every_known_layer_survives_the_file_round_trip() {
         let back: DebugLayerSet = serde_json::from_str(&json).expect("чтение");
         assert_eq!(back, set, "слой {layer:?} прочитан не тем, что записан: {json}");
     }
+}
+
+#[test]
+fn the_stabilization_layer_is_stored_under_its_name_and_is_independent_of_its_neighbours() {
+    let chosen = DebugLayerSelection::default().with_layer(DebugLayer::Stabilization, LayerSwitch::On);
+    assert_eq!(
+        serde_json::to_value(chosen).unwrap(),
+        serde_json::json!({ "all_layers": "off", "chosen": ["stabilization"] }),
+        "имя в файле — `stabilization`"
+    );
+    assert!(chosen.includes(DebugLayer::Stabilization));
+    assert!(!chosen.includes(DebugLayer::ProcessingZoom));
+    assert!(!chosen.includes(DebugLayer::SpeedEncoder));
+    assert_eq!(
+        DebugLayer::ALL.last(),
+        Some(&DebugLayer::Stabilization),
+        "строка слоя идёт после «Speed & Encoder»"
+    );
+}
+
+#[test]
+fn the_warp_grid_is_summary_only_by_default_and_has_stable_json_names() {
+    assert_eq!(AppSettings::default().debug.warp_grid, WarpGridSetting::SummaryOnly);
+    assert!(!WarpGridSetting::SummaryOnly.is_full());
+    assert!(WarpGridSetting::Full.is_full());
+
+    let mut settings = AppSettings::default();
+    settings.debug.warp_grid = WarpGridSetting::Full;
+    let value = serde_json::to_value(&settings).expect("сериализация настроек");
+    // Это значение лежит в файле пользователя: менять его нельзя без миграции.
+    assert_eq!(value["debug"]["warp_grid"], "full");
+    let back: AppSettings = serde_json::from_value(value).expect("чтение настроек");
+    assert_eq!(back.debug.warp_grid, WarpGridSetting::Full);
+
+    let summary = serde_json::to_value(WarpGridSetting::SummaryOnly).expect("сериализация");
+    assert_eq!(summary, "summary_only");
+}
+
+#[test]
+fn debug_group_written_before_the_warp_grid_reads_with_the_summary_default() {
+    // Файл сессии 01a/02: слои и сетка есть, подробности сетки искажения ещё нет.
+    let old_file = r#"{ "debug": { "flight_recorder": "on", "layers": { "all_layers": "off", "chosen": ["speed_encoder"] }, "summary_grid": 8 } }"#;
+    let settings: AppSettings = serde_json::from_str(old_file).expect("старый файл должен читаться");
+    assert_eq!(settings.debug.warp_grid, WarpGridSetting::SummaryOnly);
+    assert_eq!(settings.debug.summary_grid.side(), 8, "остальное прочитано как было");
+    assert!(settings.debug.layers.chosen.contains(DebugLayer::SpeedEncoder));
+    assert!(
+        serde_json::from_str::<AppSettings>(r#"{ "debug": { "warp_grid": "everything" } }"#).is_err(),
+        "неизвестное значение подробности — испорченный файл, как у остальных значений"
+    );
+}
+
+#[test]
+fn the_warp_grid_change_names_its_item_applies_immediately_and_touches_nothing_else() {
+    let change = SettingChange::DebugWarpGrid(WarpGridSetting::Full);
+    assert_eq!(change.item(), SettingItem::DebugWarpGrid);
+    assert_eq!(SettingItem::DebugWarpGrid.apply_moment(), ApplyMoment::Immediately);
 }

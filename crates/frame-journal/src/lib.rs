@@ -6,12 +6,13 @@
 //!
 //! Карта модулей (кто чем владеет):
 //! - [`record`] — словарь записей схемы v1 (заморожен);
-//! - [`sink`] — приёмник: атомарная проверка флага, `try_send`, учёт потерь (основная очередь и полоса сводок);
+//! - [`sink`] — приёмник: атомарная проверка флага, `try_send`, учёт потерь (основная очередь, полоса сводок и
+//!   полоса слоя `stabilization`);
 //! - [`summary`] — сводка шейдера: сетка зон, запись фиксированного размера, строка `shader_summary`;
 //! - [`service`] — жизнь журнала: тумблер, слои, поток записи, начало и конец записи;
 //! - `writer` — поток `fasticamera-journal`, файл, предыстория, итог;
 //! - [`directory`] — имя файла и очистка журналов;
-//! - [`layer`] — слои (продуктовые слои: «Обработка и зум», «Скорость и кодер»);
+//! - [`layer`] — слои (продуктовые слои: «Обработка и зум», «Скорость и кодер», «Stabilization & Gyro»);
 //! - [`config`] — значения по умолчанию и проверка;
 //! - `clock` — единственный `unsafe`: чтение `CLOCK_BOOTTIME`.
 //!
@@ -40,9 +41,11 @@ mod test_support;
 mod tests;
 
 pub use clock::boottime_ns;
-pub use config::{ConfigError, DEFAULT_SUMMARY_GRID_SIDE, JournalConfig, MAX_SUMMARY_GRID_SIDE};
+pub use config::{
+    ConfigError, DEFAULT_STABILIZATION_QUEUE_CAPACITY, DEFAULT_SUMMARY_GRID_SIDE, JournalConfig, MAX_SUMMARY_GRID_SIDE,
+};
 pub use directory::JournalDirectory;
-pub use layer::{JournalDesired, JournalLayer, LayerSet, UnknownLayer};
+pub use layer::{JournalDesired, JournalLayer, LayerSet, UnknownLayer, WarpGridDetail};
 pub use outcome::{BeginOutcome, ClearOutcome, ClearSummary, EndOutcome, IoStage, JournalFailure, RecordingSummary};
 pub use recording::{
     AppInfo, DeviceInfo, PerformanceHintMode, PowerAtStart, RecordingJournalEnd, RecordingJournalStart, RecordingMode,

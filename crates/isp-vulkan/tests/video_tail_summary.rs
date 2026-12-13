@@ -30,8 +30,8 @@ use gpu_vulkan::shader_summary::{SummaryGrid, SummaryZoneMap};
 use isp_model::params::IspParams;
 use isp_vulkan::quality::QualityError;
 use isp_vulkan::video::{
-    TailSummary, TailSummaryCollect, TailSummaryUnit, TailSummaryVariant, VIDEO_TAIL_SUMMARY_FIELD_NAMES,
-    VideoEncoderWriteSupport, VideoTailColorMode, VideoWarpGrid,
+    TailSummary, TailSummaryCollect, TailSummaryUnit, TailSummaryVariant, VIDEO_TAIL_RECORD_SHADER_FIELDS,
+    VIDEO_TAIL_SUMMARY_FIELD_NAMES, VideoEncoderWriteSupport, VideoTailColorMode, VideoWarpGrid, WarpSummaryState,
 };
 use saturation_support::viewfinder_support::{assert_no_validation_errors, gpu_context_or_skip};
 use tail_summary_support::{RigRun, TailRig, luma_from_codes, pack_raw10, params_with_exposure, reference_from_codes};
@@ -45,6 +45,9 @@ const OUT_OF_GAMUT: usize = 3;
 const LUMA: usize = 4;
 const HIGH_LUT_WEIGHT: usize = 5;
 const EDGE: usize = 6;
+
+/// Число полей шейдера хвоста: 7 записи `video_tail` + 4 поля варпа (запись `video_warp`).
+const SHADER_FIELD_COUNT: usize = 11;
 
 /// Сенсорные коды RAW10 (зеркало `SENSOR_BLACK_CODE`/`SENSOR_WHITE_CODE`).
 const BLACK_CODE: u16 = 64;
@@ -172,6 +175,8 @@ fn clipped_and_crushed_counts_equal_the_picture_count_in_every_zone_and_totals_d
             let map = collected_map(&run);
             let expected = reference_from_codes(&run.codes, width, &map);
             let luma_expected = luma_from_codes(&run.codes, width, &map);
+            // Запись `video_tail` — прежние семь полей шейдера; поля варпа этот тест не проверяет.
+            assert_eq!(VIDEO_TAIL_RECORD_SHADER_FIELDS, 0..VIDEO_TAIL_SUMMARY_FIELD_NAMES.len());
             let mut totals = vec![0_u64; VIDEO_TAIL_SUMMARY_FIELD_NAMES.len()];
             for (zone, (reference, luma)) in expected.iter().zip(&luma_expected).enumerate() {
                 let fields = zone_fields(&rig, zone);
@@ -190,7 +195,7 @@ fn clipped_and_crushed_counts_equal_the_picture_count_in_every_zone_and_totals_d
                     "{name}/warp={with_warp}: luma зоны {zone}: {} против {luma} (допуск {tolerance})",
                     fields[LUMA]
                 );
-                for (total, value) in totals.iter_mut().zip(&fields) {
+                for (total, value) in totals.iter_mut().zip(&fields[VIDEO_TAIL_RECORD_SHADER_FIELDS]) {
                     *total += value;
                 }
             }
@@ -400,7 +405,16 @@ fn collect_reports_the_variant_unit_and_effective_grid_of_the_recorded_frame() {
             (info.zone_map.columns(), info.zone_map.rows()),
             (16.min(groups_x), 16.min(groups_y))
         );
-        assert_eq!(rig.readout.field_count(), VIDEO_TAIL_SUMMARY_FIELD_NAMES.len());
+        // Шейдер хвоста считает 11 полей (7 записи `video_tail` + 4 поля варпа записи `video_warp`), даже у хвоста без
+        // варпа (там поля варпа — нули).
+        assert_eq!(rig.readout.field_count(), SHADER_FIELD_COUNT);
+        // Сетка стенда `warp_grid()` без «неподвижной камеры»: у варпа поля варпа не полны, и это видно.
+        let expected_warp = if with_warp {
+            WarpSummaryState::StillReferenceMissing
+        } else {
+            WarpSummaryState::NotWarped
+        };
+        assert_eq!(info.warp, expected_warp, "{name}");
     }
 }
 
@@ -459,7 +473,7 @@ fn disabled_header_variant_writes_the_same_picture_and_leaves_nothing_to_collect
         let plain = rig.run(TailSummary::Off).bytes;
         // Сначала включённый кадр: накопители непустые.
         rig.run(TailSummary::Collect(grid(4, 4)));
-        let mut raw = vec![0_u32; 256 * VIDEO_TAIL_SUMMARY_FIELD_NAMES.len()];
+        let mut raw = vec![0_u32; 256 * SHADER_FIELD_COUNT];
         rig.video
             .read_raw_tail_summary_accumulators_for_tests(0, &mut raw)
             .unwrap();

@@ -185,6 +185,17 @@ impl FrameHorizonReport {
         }
     }
 
+    /// Остаточный завал горизонта в файле, радианы, только когда выравнивание упёрлось в предел
+    /// ([`LevelingStatus::AtLimit`]); иначе `None`. Знак — как у [`Self::camera_roll_rad`]. Отдельного числа
+    /// «уверенности» отчёт не несёт: оценка вертикали такого показателя не ведёт.
+    #[must_use]
+    pub fn residual_roll_rad(&self) -> Option<f64> {
+        match self.leveling() {
+            LevelingStatus::AtLimit { residual_roll_rad } => Some(residual_roll_rad),
+            LevelingStatus::Level => None,
+        }
+    }
+
     /// Короткая форма [`Self::leveling`]: выравнивание на пределе.
     #[must_use]
     pub fn is_leveling_at_limit(&self) -> bool {
@@ -229,6 +240,8 @@ mod tests {
             LevelingStatus::Level => panic!("кадр за пределом обязан сообщить об упоре"),
         }
         assert!(limited.is_leveling_at_limit());
+        assert!((limited.residual_roll_rad().expect("упор").to_degrees() - 10.0).abs() < 1e-9);
+        assert_eq!(report(12.0, -12.0, false).residual_roll_rad(), None);
 
         // Тот же остаток во время плавного включения пределом не считается.
         assert_eq!(report(40.0, -30.0, false).leveling(), LevelingStatus::Level);

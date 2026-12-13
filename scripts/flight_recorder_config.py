@@ -71,6 +71,16 @@ class Thresholds:
     reconcile_pts_tolerance_own_muxer_us: int
     reconcile_pts_tolerance_system_mp4_us: int
     reconcile_report_limit: int
+    stab_clamp_run_min_frames: int
+    stab_horizon_limit_run_min_frames: int
+    stab_gyro_gap_ms: float
+    stab_correction_jump_deg_per_frame: float
+    stab_correction_jump_motion_ratio: float
+    stab_look_ahead_slack_frames: int
+    stab_at_gyro_rows: int
+    stab_export_warmup_s: float
+    stab_export_margin_before_ms: float
+    stab_export_margin_after_ms: float
 
 
 def _read_toml(path: Path) -> dict:

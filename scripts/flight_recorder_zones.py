@@ -6,6 +6,8 @@
 
   * ``<имя>_px`` / ``<имя>_cells`` — сколько точек (ячеек) попало в зону; доля = число / площадь зоны;
   * ``<имя>_q<N>_sum`` — сумма ``round(N × значение)`` по точкам зоны; среднее = сумма / (N × площадь зоны);
+  * ``<имя>_min`` / ``<имя>_max`` — наименьшее / наибольшее значение по точкам зоны (стадия ``video_warp``):
+    по зонам их НЕЛЬЗЯ складывать, итог кадра — наименьшее / наибольшее по зонам (``aggregate_over_zones``);
   * остальное — число как есть (без доли и среднего).
 
 Площадь зоны считается в единицах выхода стадии (``extent`` и ``group`` заданы в тех же единицах).
@@ -24,6 +26,8 @@ from flight_recorder_log import int_field, str_field
 
 _COUNT_FIELD = re.compile(r"^.+_(px|cells)$")
 _Q_SUM_FIELD = re.compile(r"^.+_q(?P<scale>\d+)_sum$")
+_MIN_FIELD = re.compile(r"^.+_min$")
+_MAX_FIELD = re.compile(r"^.+_max$")
 
 
 class FieldKind(StrEnum):
@@ -31,6 +35,8 @@ class FieldKind(StrEnum):
 
     COUNT = "count"  # число точек/ячеек: считается доля
     Q_SUM = "q_sum"  # сумма квантованных значений: считается среднее
+    MIN = "min"  # наименьшее по зоне: итог кадра — наименьшее по зонам, не сумма
+    MAX = "max"  # наибольшее по зоне: итог кадра — наибольшее по зонам, не сумма
     RAW = "raw"  # имя не по соглашению: показывается число как есть
 
 
@@ -47,7 +53,21 @@ def classify_field(name: str) -> FieldMeaning:
         return FieldMeaning(FieldKind.Q_SUM, int(q_sum.group("scale")))
     if _COUNT_FIELD.match(name):
         return FieldMeaning(FieldKind.COUNT)
+    if _MIN_FIELD.match(name):
+        return FieldMeaning(FieldKind.MIN)
+    if _MAX_FIELD.match(name):
+        return FieldMeaning(FieldKind.MAX)
     return FieldMeaning(FieldKind.RAW)
+
+
+def aggregate_over_zones(name: str, values: list[int]) -> int:
+    """Итог поля по набору зон (или кадров): ``_min`` — наименьшее, ``_max`` — наибольшее, иначе сумма. ЕДИНСТВЕННОЕ место вида итога."""
+    kind = classify_field(name).kind
+    if kind is FieldKind.MIN:
+        return min(values)
+    if kind is FieldKind.MAX:
+        return max(values)
+    return sum(values)
 
 
 @dataclass(frozen=True)
@@ -158,14 +178,14 @@ def _int_pair(value: object) -> tuple[int, int] | None:
 
 
 def field_totals(summary: ParsedSummary) -> dict[str, int]:
-    """Сумма поля по всем зонам (целое, ``u64``-сумма)."""
-    return {name: sum(values) for name, values in summary.fields.items()}
+    """Итог поля по всем зонам: сумма, а у ``_min``/``_max`` — наименьшее/наибольшее (целое)."""
+    return {name: aggregate_over_zones(name, values) for name, values in summary.fields.items()}
 
 
 def _normalized(name: str, total: int, units: int) -> tuple[FieldKind, float | None]:
     """Доля (для счётчиков) или среднее (для q-сумм) числа ``total`` на ``units`` единицах; ``None`` — не определено."""
     meaning = classify_field(name)
-    if meaning.kind is FieldKind.RAW or units <= 0:
+    if meaning.kind in (FieldKind.RAW, FieldKind.MIN, FieldKind.MAX) or units <= 0:  # у min/max доли и среднего нет
         return meaning.kind, None
     if meaning.kind is FieldKind.COUNT:
         return meaning.kind, total / units
@@ -214,6 +234,23 @@ def zone_values(summary: ParsedSummary, field_name: str) -> list[dict]:
     return rows
 
 
+QUARTERS_PER_PIXEL = 4  # поля ``*_q4_*`` стадии video_warp — четверти пикселя СЕНСОРА
+
+
+def warp_digest(summary: ParsedSummary) -> dict | None:
+    """Итоги варпа кадра в пикселях сенсора (стадия ``video_warp``): запас до края, вылет, сдвиг от «неподвижной камеры»; иначе ``None``."""
+    totals = field_totals(summary)
+    needed = ("edge_margin_q4_min", "edge_overrun_q4_max", "still_shift_q4_max", "still_shift_q4_sum")
+    if summary.stage != "video_warp" or not all(name in totals for name in needed) or summary.units <= 0:
+        return None
+    return {
+        "edge_margin_px_min": totals["edge_margin_q4_min"] / QUARTERS_PER_PIXEL,
+        "edge_overrun_px_max": totals["edge_overrun_q4_max"] / QUARTERS_PER_PIXEL,
+        "still_shift_px_max": totals["still_shift_q4_max"] / QUARTERS_PER_PIXEL,
+        "still_shift_px_mean": totals["still_shift_q4_sum"] / (QUARTERS_PER_PIXEL * summary.units),
+    }
+
+
 def digest(summary: ParsedSummary) -> dict:
     """Короткое описание сводки для ``at``: геометрия, суммы, доли и средние (без массивов по зонам)."""
     return {
@@ -224,6 +261,8 @@ def digest(summary: ParsedSummary) -> dict:
         "extent": list(summary.extent),
         "group": list(summary.group),
         "totals": field_totals(summary),
+        "aggregates": {name: classify_field(name).kind.value for name in summary.fields if classify_field(name).kind in (FieldKind.MIN, FieldKind.MAX)},
+        "warp": warp_digest(summary),
         "fractions": field_fractions(summary),
         "means": field_means(summary),
     }

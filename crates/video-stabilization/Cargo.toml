@@ -9,6 +9,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Входы только для повтора на ПК: восстановление долгой памяти стабилизатора из журнала (FR31).
+# Продукт эту фичу не включает.
+replay = []
+
 [dependencies]
 camera-contract.workspace = true
 camera-motion.workspace = true

@@ -289,3 +289,53 @@ fn a_recording_without_repeats_has_no_repeated_frames_group() {
     let json = report_of(clean_measurement());
     assert!(json["losses"].get("repeated_frames").is_none());
 }
+
+#[test]
+fn the_report_carries_the_stabilizer_section_with_both_snapshots_and_their_difference() {
+    let json = report_of(clean_measurement());
+
+    let section = &json["stabilizer"];
+    assert_eq!(section["presence"], "active");
+    // Снимки лежат в отчёте как есть, со временем по CLOCK_BOOTTIME.
+    assert_eq!(section["before"]["boottime_ns"], 5_000_000_000_i64);
+    assert_eq!(section["before"]["frames_at_bounds_limit"], 100);
+    assert_eq!(section["after"]["boottime_ns"], 65_400_000_000_i64);
+    assert_eq!(section["after"]["frames_at_bounds_limit"], 124);
+    // Разность: after - before по каждому счётчику.
+    assert_eq!(section["delta"]["degraded_frames"], 6);
+    assert_eq!(section["delta"]["frames_at_bounds_limit"], 24);
+    assert_eq!(section["delta"]["frames_at_horizon_limit"], 3);
+    assert_eq!(section["delta"]["frames_without_vertical_reference"], 1);
+    assert_eq!(section["delta"]["frames_with_fallback_metadata"], 8);
+    assert_eq!(section["delta_until_stop"]["frames_at_bounds_limit"], 20);
+    assert_eq!(section["counters_restarted"], false);
+}
+
+#[test]
+fn a_recording_that_never_reached_the_file_has_no_stabilizer_section() {
+    let report = build_report(ReportInput {
+        measurement: None,
+        ..input_for(VideoBudgetPlan::default(), clean_measurement())
+    });
+
+    assert!(
+        report.stabilizer.is_none(),
+        "нет итога записи — нет и раздела, а не нулевой раздел"
+    );
+}
+
+#[test]
+fn the_report_carries_the_pre_record_pause_of_the_plan() {
+    let plan = VideoBudgetPlan {
+        pre_record_ms: 2_500,
+        ..VideoBudgetPlan::default()
+    };
+    let json = serde_json::to_value(build_report(input_for(plan, clean_measurement()))).expect("json");
+
+    assert_eq!(json["plan"]["pre_record_ms"], 2_500);
+    let default_json = report_of(clean_measurement());
+    assert_eq!(
+        default_json["plan"]["pre_record_ms"], 0,
+        "поле пишется всегда: по нему отличают прогон без паузы"
+    );
+}

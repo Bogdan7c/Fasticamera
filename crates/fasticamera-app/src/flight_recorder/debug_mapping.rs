@@ -5,14 +5,17 @@
 //! без `_`: новый слой журнала или настроек не соберётся, пока ему не дали пару. Тесты ниже дополнительно проверяют,
 //! что каждый продуктовый слой журнала имеет строку в настройках и наоборот (FR17: слой без строки не появится тихо).
 
-use frame_journal::{JournalDesired, JournalLayer, JournalSummaryGrid, LayerSet, SummaryGridError, SummaryGridSide};
-use settings_contract::{DebugLayer, DebugLayerSelection, SummaryGridSetting};
+use frame_journal::{
+    JournalDesired, JournalLayer, JournalSummaryGrid, LayerSet, SummaryGridError, SummaryGridSide, WarpGridDetail,
+};
+use settings_contract::{DebugLayer, DebugLayerSelection, DebugSettings, SummaryGridSetting, WarpGridSetting};
 
 /// Слой журнала, которому соответствует слой настроек.
 pub(crate) const fn journal_layer_of(layer: DebugLayer) -> JournalLayer {
     match layer {
         DebugLayer::ProcessingZoom => JournalLayer::ProcessingZoom,
         DebugLayer::SpeedEncoder => JournalLayer::SpeedEncoder,
+        DebugLayer::Stabilization => JournalLayer::Stabilization,
     }
 }
 
@@ -23,6 +26,7 @@ pub(crate) const fn debug_layer_of(layer: JournalLayer) -> DebugLayer {
     match layer {
         JournalLayer::ProcessingZoom => DebugLayer::ProcessingZoom,
         JournalLayer::SpeedEncoder => DebugLayer::SpeedEncoder,
+        JournalLayer::Stabilization => DebugLayer::Stabilization,
     }
 }
 
@@ -44,9 +48,26 @@ pub(crate) fn journal_grid_of(grid: SummaryGridSetting) -> Result<JournalSummary
     SummaryGridSide::new(u32::from(grid.side())).map(JournalSummaryGrid::square)
 }
 
-/// Желаемое состояние журнала по выбору слоёв и сетки. Сетка вне пределов журнала не роняет приложение: берётся
-/// сетка по умолчанию с предупреждением в лог (молча терять выбор владельца нельзя).
-pub(crate) fn desired_from(selection: DebugLayerSelection, grid: SummaryGridSetting) -> JournalDesired {
+/// Подробность сетки искажения журнала для значения из настроек (FR30). Явный `match` без `_`: новое значение
+/// настроек не соберётся, пока ему не дали пару в журнале.
+pub(crate) const fn journal_warp_grid_of(setting: WarpGridSetting) -> WarpGridDetail {
+    match setting {
+        WarpGridSetting::SummaryOnly => WarpGridDetail::SummaryOnly,
+        WarpGridSetting::Full => WarpGridDetail::Full,
+    }
+}
+
+/// Желаемое состояние журнала по настройкам Debug: слои, сетка зон и подробность сетки искажения. Сетка зон вне
+/// пределов журнала не роняет приложение: берётся сетка по умолчанию с предупреждением в лог (молча терять выбор
+/// владельца нельзя). Подробность сетки искажения от слоёв не зависит: без слоя `stabilization` журнал сам её
+/// игнорирует (E13), а слой полная сетка сама не включает.
+pub(crate) fn desired_from(settings: DebugSettings) -> JournalDesired {
+    let DebugSettings {
+        layers: selection,
+        summary_grid: grid,
+        warp_grid,
+        ..
+    } = settings;
     let summary_grid = journal_grid_of(grid).unwrap_or_else(|error| {
         tracing::warn!(
             target: "fasticamera::flight_recorder",
@@ -55,7 +76,9 @@ pub(crate) fn desired_from(selection: DebugLayerSelection, grid: SummaryGridSett
         );
         JournalSummaryGrid::DEFAULT
     });
-    JournalDesired::enabled(journal_layers_of(selection)).with_summary_grid(summary_grid)
+    JournalDesired::enabled(journal_layers_of(selection))
+        .with_summary_grid(summary_grid)
+        .with_warp_grid(journal_warp_grid_of(warp_grid))
 }
 
 #[cfg(test)]
@@ -150,11 +173,55 @@ mod tests {
         let selection = DebugLayerSelection::default().with_layer(DebugLayer::ProcessingZoom, LayerSwitch::On);
         let grid = SummaryGridSetting::try_from(8).expect("8 допустимо");
 
-        let desired = desired_from(selection, grid);
+        let settings = DebugSettings {
+            layers: selection,
+            summary_grid: grid,
+            ..DebugSettings::default()
+        };
+        let desired = desired_from(settings);
 
         assert!(desired.enabled);
         assert!(desired.layers.contains(JournalLayer::ProcessingZoom));
         assert_eq!(desired.summary_grid.columns().get(), 8);
         assert_eq!(desired.summary_grid.rows().get(), 8);
+    }
+
+    #[test]
+    fn the_warp_grid_setting_reaches_the_journal_without_touching_the_layers() {
+        // Умолчание — сводка.
+        assert_eq!(
+            desired_from(DebugSettings::default()).warp_grid,
+            WarpGridDetail::SummaryOnly
+        );
+
+        // Полная сетка включена, слоёв не выбрано: подробность дошла, слой сам не включился.
+        let settings = DebugSettings {
+            warp_grid: WarpGridSetting::Full,
+            ..DebugSettings::default()
+        };
+        let desired = desired_from(settings);
+        assert_eq!(desired.warp_grid, WarpGridDetail::Full);
+        assert!(
+            desired.layers.is_empty(),
+            "полная сетка не включает слой «Stabilization & Gyro» сама"
+        );
+
+        // Слой выбран, а сетка нет: слой включён, подробность осталась сводкой.
+        let mut layer_only = DebugSettings::default();
+        layer_only.layers = layer_only.layers.with_layer(DebugLayer::Stabilization, LayerSwitch::On);
+        let desired = desired_from(layer_only);
+        assert!(desired.layers.contains(JournalLayer::Stabilization));
+        assert_eq!(desired.warp_grid, WarpGridDetail::SummaryOnly);
+    }
+
+    #[test]
+    fn the_stabilization_settings_layer_is_the_stabilization_journal_layer() {
+        assert_eq!(journal_layer_of(DebugLayer::Stabilization), JournalLayer::Stabilization);
+        let chosen = DebugLayerSelection::default().with_layer(DebugLayer::Stabilization, LayerSwitch::On);
+        assert_eq!(
+            journal_layers_of(chosen),
+            LayerSet::empty().with(JournalLayer::Stabilization),
+            "выбран один слой: соседние не включились"
+        );
     }
 }

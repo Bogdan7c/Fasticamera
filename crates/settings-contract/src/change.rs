@@ -13,6 +13,7 @@ use crate::aids::{Aid, Haptics};
 use crate::debug::FlightRecorderSwitch;
 use crate::debug_grid::SummaryGridSetting;
 use crate::debug_layers::{DebugLayer, LayerSwitch};
+use crate::debug_warp_grid::WarpGridSetting;
 use crate::denoise::{
     AutoDenoisePresetSetting, DenoiseLayerToggle, DenoiseModeSetting, DenoisePolicySetting, DenoiseStrengthSetting,
     ImageAlignmentSetting,
@@ -186,6 +187,8 @@ pub enum SettingItem {
     DebugLayer,
     /// Сетка зон сводки шейдера (4×4 / 8×8 / 16×16).
     DebugSummaryGrid,
+    /// Тумблер «Full Warp Grid»: подробность сетки искажения стабилизатора в журнале.
+    DebugWarpGrid,
 }
 
 impl SettingItem {
@@ -261,7 +264,8 @@ impl SettingItem {
             | Self::FlightRecorder
             | Self::DebugAllLayers
             | Self::DebugLayer
-            | Self::DebugSummaryGrid => ApplyMoment::Immediately,
+            | Self::DebugSummaryGrid
+            | Self::DebugWarpGrid => ApplyMoment::Immediately,
         }
     }
 }
@@ -421,6 +425,8 @@ pub enum SettingChange {
     DebugLayer { layer: DebugLayer, switch: LayerSwitch },
     /// Сторона сетки зон сводки шейдера.
     DebugSummaryGrid(SummaryGridSetting),
+    /// Подробность сетки искажения стабилизатора (сводка или полная сетка каждого кадра).
+    DebugWarpGrid(WarpGridSetting),
 }
 
 impl SettingChange {
@@ -500,6 +506,7 @@ impl SettingChange {
             Self::DebugAllLayers(_) => SettingItem::DebugAllLayers,
             Self::DebugLayer { .. } => SettingItem::DebugLayer,
             Self::DebugSummaryGrid(_) => SettingItem::DebugSummaryGrid,
+            Self::DebugWarpGrid(_) => SettingItem::DebugWarpGrid,
         }
     }
 }

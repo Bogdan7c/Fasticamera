@@ -25,10 +25,18 @@ pub struct DebugSettingsText {
     pub layer_processing_zoom: String,
     /// Название слоя «Скорость и кодер» (`&` есть в запечённом атласе).
     pub layer_speed_encoder: String,
+    /// Название слоя «Стабилизация и гироскоп» (`&` есть в запечённом атласе).
+    pub layer_stabilization: String,
     /// Пояснение под слоями: когда слои выбираются по одному.
     pub layers_footnote: String,
     /// Пояснение под слоями, пока «All Layers» включён: отдельные тумблеры не нажимаются.
     pub layers_footnote_all_on: String,
+    /// Подпись группы с подробностью сетки искажения стабилизатора.
+    pub warp_grid_group: String,
+    /// Название тумблера полной сетки искажения.
+    pub warp_grid: String,
+    /// Пояснение под тумблером: цена, зависимость от слоя, момент действия.
+    pub warp_grid_footnote: String,
     /// Подпись группы с сеткой зон.
     pub summary_grid_group: String,
     /// Название строки сетки зон и заголовок её подстраницы.
@@ -60,10 +68,17 @@ impl Default for DebugSettingsText {
             all_layers: "All Layers".to_owned(),
             layer_processing_zoom: "Processing & Zoom".to_owned(),
             layer_speed_encoder: "Speed & Encoder".to_owned(),
+            layer_stabilization: "Stabilization & Gyro".to_owned(),
             layers_footnote: "Each layer adds its own numbers to the journal. All Layers also includes layers added \
                               later. Applies from the next recording."
                 .to_owned(),
             layers_footnote_all_on: "All Layers is on: every layer is recorded. Turn it off to pick layers one by one."
+                .to_owned(),
+            warp_grid_group: "Stabilization".to_owned(),
+            warp_grid: "Full Warp Grid".to_owned(),
+            warp_grid_footnote: "Records the whole warp grid of every frame, not just a summary. Needs the \
+                                 Stabilization & Gyro layer, and makes the journal much larger. Applies from the \
+                                 next recording."
                 .to_owned(),
             summary_grid_group: "Summary".to_owned(),
             summary_grid: "Summary Grid".to_owned(),

@@ -22,6 +22,11 @@
 //!   построчной компенсацией rolling shutter, дисторсией ширика, заделом `VA4` (`DynamicFramingCenter`)
 //!   и жёстким инвариантом «0 чёрных пикселей»: страховочный авто-зум, затем отступление поправки с
 //!   памятью между кадрами (сдвиг раньше крена).
+//! * [`PushReport`] и [`StabilizationFacts`] — факты для журнала: что стабилизатор знал о кадре при подаче
+//!   (покрытие гироскопом, измеренное движение, исход гравитации) и что применил к выходному кадру (поправка,
+//!   упор в край, запас до края, окно фильтра). Стабилизатор сам отдаёт эти числа и ничего не знает о журнале.
+//! * [`StabilizerLongMemory`] — долгая память (смещения ограничителя, автозум, вертикаль, ориентация, поза
+//!   планировщика) числами для повтора на ПК; восстановление — только под cargo-фичей `replay`.
 //! * [`horizon_report::FrameHorizonReport`] — покадровый отчёт для экрана: угол встречного поворота
 //!   превью («окно в мир»), признак «выравнивание на пределе», наличие опоры-вертикали.
 
@@ -33,11 +38,13 @@ pub mod gyro_integrator;
 pub mod horizon;
 pub mod horizon_report;
 pub mod latency_budget;
+pub mod long_memory;
 pub mod ois;
 pub mod orientation;
 pub mod processing_field;
 pub mod rotation;
 pub mod stabilizer;
+mod still_reference;
 pub mod trajectory;
 pub mod trajectory_filter;
 pub mod warp_grid;
@@ -64,12 +71,18 @@ pub use latency_budget::{
     MAX_LOOK_AHEAD_FRAMES, MIN_LOOK_AHEAD_BUDGET, STANDARD_LOOK_AHEAD_BUDGET, StabilizationLatencyBudgets,
     StabilizationLatencyBudgetsSpec, look_ahead_frames,
 };
+pub use long_memory::{
+    ALGORITHM_VERSION, LONG_MEMORY_LAYOUT_VERSION, LONG_MEMORY_WORDS, LongMemoryError, LongMemoryWords,
+    StabilizerLongMemory,
+};
 pub use ois::{OisHybridModel, OisLensState};
 pub use orientation::{LiveOrientation, OrientationUpdate, UP_TRANSITION_DURATION, UpDirection};
 pub use processing_field::{ProcessingField, ProcessingFieldRequest, WINDOW_GUARD_CELLS};
 pub use rotation::{Mat3, UnitQuat, Vec3};
 pub use stabilizer::{
-    FrameStabilizationInput, StabilizationDegradedReason, StabilizedFrame, StabilizerOutput, VideoStabilizer,
+    FrameStabilizationInput, GravityGate, GridSource, GyroCoverage, PushReport, StabilizationDegradedReason,
+    StabilizationFacts, StabilizedFrame, StabilizerOutput, VideoStabilizer,
 };
+pub use still_reference::StillReference;
 pub use trajectory::{LookAheadPlanner, PlannedFramePose};
 pub use warp_grid::{FrameRollingShutterLut, RollingShutterLensModel, WarpBuildParams, WarpGrid, build_warp_grid};

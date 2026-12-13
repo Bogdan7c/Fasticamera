@@ -220,3 +220,35 @@ fn three_a_state_and_origin_travel_with_the_result_and_unreadable_keys_are_repor
         burst
     );
 }
+
+#[test]
+fn lens_echo_reaches_the_frame_passport_meta_and_is_absent_without_the_keys() {
+    use camera_contract::lens_echo::{FocalLengthMm, OpticalStabilizationEcho};
+    let with_echo = camx_frame_result()
+        .bytes(
+            tags::LENS_OPTICAL_STABILIZATION_MODE,
+            &[tags::LENS_OPTICAL_STABILIZATION_MODE_OFF],
+        )
+        .floats(tags::LENS_FOCAL_LENGTH, &[5.59]);
+    let parsed = parse_capture_result(
+        &with_echo,
+        FrameNumber(9),
+        RequestIdentity::without_stamp(RequestOrigin::Repeating),
+    );
+    let echo = parsed.meta.three_a.lens_echo;
+    assert_eq!(echo.optical_stabilization, Some(OpticalStabilizationEcho::Off));
+    assert_eq!(echo.focal_length, FocalLengthMm::new(5.59));
+    assert_eq!(parsed.unreadable_three_a_keys, Vec::new());
+    assert_eq!(
+        parsed.meta.missing_keys(),
+        Vec::new(),
+        "эхо не входит в проверяемые ключи движка"
+    );
+
+    let without_echo = parse_capture_result(
+        &camx_frame_result(),
+        FrameNumber(10),
+        RequestIdentity::without_stamp(RequestOrigin::Repeating),
+    );
+    assert!(without_echo.meta.three_a.lens_echo.is_unreported());
+}

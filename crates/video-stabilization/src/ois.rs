@@ -95,6 +95,15 @@ fn lens_offset_after(offset_rad: f64, body_rotation_rad: f64, elapsed_s: f64) ->
     unclamped.clamp(-OIS_MAX_STROKE_RAD, OIS_MAX_STROKE_RAD)
 }
 
+/// Долгая память модели OIS (см. [`crate::StabilizerLongMemory`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OisMemory {
+    /// Оценка смещения линзы по `(pitch, yaw)`, радианы.
+    pub estimated_lens_offset_rad: [f64; 2],
+    /// Момент прошлого кадра, нс: от него считается шаг пружинной модели.
+    pub last_time_ns: Option<i64>,
+}
+
 /// Модель разделения движения корпуса (гироскоп) и движения картинки (с учётом OIS).
 #[derive(Debug, Clone)]
 pub struct OisHybridModel {
@@ -184,6 +193,22 @@ impl OisHybridModel {
     /// Текущая оценка смещения линзы OIS по `(pitch, yaw)` в радианах (для диагностики и тестов).
     pub const fn estimated_lens_offset_rad(&self) -> [f64; 2] {
         self.estimated_lens_offset_rad
+    }
+
+    /// Снимок долгой памяти модели.
+    #[must_use]
+    pub const fn memory(&self) -> OisMemory {
+        OisMemory {
+            estimated_lens_offset_rad: self.estimated_lens_offset_rad,
+            last_time_ns: self.last_time_ns,
+        }
+    }
+
+    /// Возвращает модель к снимку долгой памяти (только для повтора на ПК).
+    #[cfg(feature = "replay")]
+    pub fn restore_memory(&mut self, memory: OisMemory) {
+        self.estimated_lens_offset_rad = memory.estimated_lens_offset_rad;
+        self.last_time_ns = memory.last_time_ns;
     }
 
     /// Снимок положения линзы на момент последнего обработанного кадра — вход построчной модели

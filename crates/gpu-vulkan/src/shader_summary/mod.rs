@@ -25,10 +25,13 @@ mod error;
 mod layout;
 mod readout;
 
-pub use self::buffers::{ShaderSummaryBuffers, SummaryActivation, SummaryBegin, SummaryCollect, SummaryDiscard};
+pub use self::buffers::{
+    ShaderSummaryBuffers, SummaryActivation, SummaryBegin, SummaryCollect, SummaryDiscard, SummaryStageWords,
+};
 pub use self::error::SummaryError;
 pub use self::layout::{
-    GroupCount2d, SUMMARY_ACCUMULATOR_OFFSET_WORDS, SUMMARY_HEADER_WORDS, SUMMARY_MAX_FIELDS, SUMMARY_MAX_GRID_SIDE,
-    SUMMARY_MAX_ZONES, SummaryDispatchShape, SummaryFields, SummaryGrid, SummaryZoneMap, UnitExtent, UnitRect,
+    GroupCount2d, SUMMARY_ACCUMULATOR_OFFSET_WORDS, SUMMARY_FIRST_STAGE_WORD, SUMMARY_HEADER_WORDS, SUMMARY_MAX_FIELDS,
+    SUMMARY_MAX_GRID_SIDE, SUMMARY_MAX_ZONES, SUMMARY_STAGE_WORDS, SummaryDispatchShape, SummaryFieldKind,
+    SummaryFields, SummaryGrid, SummaryZoneMap, UnitExtent, UnitRect,
 };
 pub use self::readout::SummaryReadout;

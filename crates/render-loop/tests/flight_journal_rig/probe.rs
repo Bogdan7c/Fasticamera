@@ -167,18 +167,27 @@ impl JournalProbe {
 
     /// Заканчивает запись и читает файл: каждая строка обязана быть валидным JSON.
     pub fn finish(self) -> JournalFile {
+        self.finish_with_text().0
+    }
+
+    /// То же, что [`Self::finish`], плюс ТЕКСТ файла как есть (повтор на ПК и инструмент читают его, а не разобранные
+    /// значения: числа обязаны вернуться теми же битами).
+    pub fn finish_with_text(self) -> (JournalFile, String) {
         let EndOutcome::Finished(summary) = self.service.end_recording(RecordingJournalEnd::now()) else {
             panic!("запись журнала не закрылась штатно");
         };
-        let lines = std::fs::read_to_string(&summary.path)
-            .expect("файл журнала читается")
+        let text = std::fs::read_to_string(&summary.path).expect("файл журнала читается");
+        let lines = text
             .lines()
             .map(|line| serde_json::from_str(line).unwrap_or_else(|error| panic!("{error}: {line}")))
             .collect();
-        JournalFile {
-            lines,
-            records_lost: summary.records_lost,
-        }
+        (
+            JournalFile {
+                lines,
+                records_lost: summary.records_lost,
+            },
+            text,
+        )
     }
 }
 

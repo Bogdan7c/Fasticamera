@@ -41,6 +41,8 @@ roles = ["platform_neutral", "android_platform", "gpu", "output", "composition_r
 # План denoise, сессия 04: модуль движения камеры (решение 171) и замер движения по сериям.
 "camera-motion" = "platform_neutral"
 "motion-calibration" = "platform_neutral"
+# План flight-recorder, сессия 03: повтор стабилизатора на ПК по журналу (только ПК-анализ, как motion-calibration).
+"stab-replay" = "platform_neutral"
 # План denoise, сессия 05b: совмещение по картинке на GPU (порт эталона camera-motion::image_align).
 "motion-vulkan" = "gpu"
 # План denoise, сессия 05: эталон временного слоя шумодава на CPU (правила памяти, выборка истории, рамка сложения).
@@ -212,7 +214,7 @@ forbid = [
   "camera-contract", "shell-contract", "camera-core", "isp-model", "scene-estimation", "ui-core", "ui-kit",
   "ui-draw", "camera-screen", "raw-frame-stream", "raw-series", "raw-series-recorder", "still-contract",
   "look-contract", "look-presets", "app-config", "scope-contract", "scope-model", "noise-model",
-  "denoise-metrics", "noise-calibration", "camera-motion", "motion-calibration", "motion-vulkan",
+  "denoise-metrics", "noise-calibration", "camera-motion", "motion-calibration", "stab-replay", "motion-vulkan",
   "denoise-model", "camera-ndk-sys", "camera-android", "android-shell", "gpu-vulkan", "render-loop",
   "isp-vulkan", "lab-stages", "denoise-vulkan", "ui-render-vulkan", "photo-output", "video-stabilization",
   "audio-engine", "video-output", "fasticamera-app",
@@ -389,7 +391,7 @@ forbid = [
   "raw-series-recorder", "isp-model", "isp-vulkan", "scene-estimation", "render-loop", "gpu-vulkan",
   "lab-stages", "denoise-vulkan", "ui-core", "ui-kit", "ui-draw", "ui-render-vulkan", "camera-screen", "photo-output",
   "android-shell", "still-contract", "look-contract", "look-presets", "settings-contract", "app-config",
-  "scope-contract", "scope-model", "noise-model", "denoise-metrics", "noise-calibration", "motion-calibration",
+  "scope-contract", "scope-model", "noise-model", "denoise-metrics", "noise-calibration", "motion-calibration", "stab-replay",
   "fasticamera-app",
 ]
 reason = "camera-motion — единственный владелец ответа «как кадр A лёг на кадр B» (решение 171); видит только словари camera-contract (метки и паспорт кадра) и shell-contract (показания гироскопа) и не знает потребителей: ни шумодава, ни стенда, ни ISP, ни формата серий, сессия denoise 04"
@@ -402,7 +404,7 @@ forbid = [
   "raw-series-recorder", "isp-model", "isp-vulkan", "scene-estimation", "render-loop", "gpu-vulkan",
   "lab-stages", "denoise-vulkan", "ui-core", "ui-kit", "ui-draw", "ui-render-vulkan", "camera-screen", "photo-output",
   "android-shell", "still-contract", "look-contract", "look-presets", "settings-contract", "app-config",
-  "scope-contract", "scope-model", "denoise-metrics", "noise-calibration", "motion-calibration",
+  "scope-contract", "scope-model", "denoise-metrics", "noise-calibration", "motion-calibration", "stab-replay",
   "fasticamera-app",
 ]
 reason = "denoise-model — единственный владелец правил памяти временного слоя («сложить кадр или начать память заново и почему») и эталон сложения на CPU, как isp-model для isp-vulkan; видит только словарь camera-contract, модель шума (noise-model) и модуль движения (camera-motion, через него — shell-contract) и не знает ни GPU, ни платформы, ни формата серий, ни продукта, сессия denoise 05"
@@ -419,6 +421,19 @@ forbid = [
 reason = "motion-calibration — замер движения по записанным сериям на ПК: читает формат серии (raw-series) и спрашивает модуль движения (camera-motion); ни Android, ни GPU, ни продукта, сессия denoise 04"
 
 [[rules]]
+id = "stab-replay-pc-analysis-only"
+applies_to_crates = ["stab-replay"]
+forbid = [
+  "camera-core", "camera-android", "camera-ndk-sys", "raw-frame-stream", "raw-series", "raw-series-recorder",
+  "isp-model", "isp-vulkan", "scene-estimation", "render-loop", "gpu-vulkan", "lab-stages", "denoise-model",
+  "denoise-vulkan", "motion-vulkan", "ui-core", "ui-kit", "ui-draw", "ui-render-vulkan", "camera-screen",
+  "photo-output", "android-shell", "still-contract", "look-contract", "look-presets", "settings-contract",
+  "app-config", "scope-contract", "scope-model", "noise-model", "denoise-metrics", "noise-calibration",
+  "motion-calibration", "audio-engine", "video-output", "fasticamera-app",
+]
+reason = "stab-replay — повтор стабилизатора на ПК по журналу чёрного ящика: читает записи теми же типами (frame-journal) и гоняет настоящий video-stabilization с фичей replay; видит только словари camera-contract/camera-motion/shell-contract/video-contract; ни Android, ни GPU, ни продукта, и от него не зависит никто (обратная сторона правила — stab-replay в списках запретов остальных), план flight-recorder, сессия 03 (FR15, E33)"
+
+[[rules]]
 id = "motion-vulkan-motion-only"
 applies_to_crates = ["motion-vulkan"]
 forbid = [
@@ -426,7 +441,7 @@ forbid = [
   "isp-model", "isp-vulkan", "scene-estimation", "render-loop", "lab-stages", "denoise-model", "denoise-vulkan",
   "ui-core", "ui-kit", "ui-draw", "ui-render-vulkan", "camera-screen", "photo-output", "android-shell",
   "still-contract", "look-contract", "look-presets", "settings-contract", "app-config", "scope-contract",
-  "scope-model", "noise-model", "denoise-metrics", "noise-calibration", "motion-calibration", "fasticamera-app",
+  "scope-model", "noise-model", "denoise-metrics", "noise-calibration", "motion-calibration", "stab-replay", "fasticamera-app",
 ]
 reason = "motion-vulkan — порт совмещения по картинке на GPU (сессия denoise 05b): видит только Vulkan-ядро (gpu-vulkan) и модуль движения (camera-motion, с его словарями); ни шумодава, ни ISP, ни камеры, ни UI"
 
@@ -439,7 +454,7 @@ forbid = [
   "denoise-vulkan", "motion-vulkan", "ui-core", "ui-kit", "ui-draw", "ui-render-vulkan", "camera-screen",
   "photo-output", "android-shell", "still-contract", "look-contract", "look-presets", "settings-contract",
   "app-config", "scope-contract", "scope-model", "noise-model", "denoise-metrics", "noise-calibration",
-  "motion-calibration", "audio-engine", "video-output", "fasticamera-app",
+  "motion-calibration", "stab-replay", "audio-engine", "video-output", "fasticamera-app",
 ]
 reason = "video-stabilization — нейтральная математика 6-DOF + rolling shutter и горизонт: видит только camera-contract, shell-contract, camera-motion и video-contract (без GPU, Android и UI), план video сессия 01"
 
@@ -449,7 +464,7 @@ applies_to_crates = ["audio-engine"]
 forbid = [
   "camera-contract", "camera-core", "camera-android", "camera-ndk-sys", "raw-frame-stream", "raw-series",
   "raw-series-recorder", "isp-model", "isp-vulkan", "scene-estimation", "render-loop", "gpu-vulkan",
-  "lab-stages", "denoise-model", "denoise-vulkan", "camera-motion", "motion-calibration", "motion-vulkan",
+  "lab-stages", "denoise-model", "denoise-vulkan", "camera-motion", "motion-calibration", "stab-replay", "motion-vulkan",
   "ui-core", "ui-kit", "ui-draw", "ui-render-vulkan", "camera-screen", "photo-output", "android-shell",
   "still-contract", "look-contract", "look-presets", "settings-contract", "app-config", "scope-contract",
   "scope-model", "noise-model", "denoise-metrics", "noise-calibration", "video-stabilization", "video-output",
@@ -463,7 +478,7 @@ applies_to_crates = ["video-output"]
 forbid = [
   "camera-contract", "camera-core", "camera-android", "camera-ndk-sys", "raw-frame-stream", "raw-series",
   "raw-series-recorder", "isp-model", "isp-vulkan", "scene-estimation", "render-loop", "gpu-vulkan",
-  "lab-stages", "denoise-model", "denoise-vulkan", "camera-motion", "motion-calibration", "motion-vulkan",
+  "lab-stages", "denoise-model", "denoise-vulkan", "camera-motion", "motion-calibration", "stab-replay", "motion-vulkan",
   "ui-core", "ui-kit", "ui-draw", "ui-render-vulkan", "camera-screen", "photo-output", "android-shell",
   "still-contract", "look-contract", "look-presets", "settings-contract", "app-config", "scope-contract",
   "scope-model", "noise-model", "denoise-metrics", "noise-calibration", "video-stabilization", "fasticamera-app",

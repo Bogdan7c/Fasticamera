@@ -3,7 +3,7 @@
 // Тонкая обёртка: тело шейдера — `video_fused_warp_dual_lut_body.glsl` (общее с прямым вариантом, запись только в превью-картинку).
 // ВАРИАНТ СО СВОДКОЙ (flight-recorder 01a, стадия `video_tail`): та же картинка, что у `video_fused_warp_dual_lut_rgb10a2.comp`, плюс буфер сводки
 // в привязке 8 (следующей за всеми привязками варианта). Включается выбором
-// варианта; обычный вариант не меняется. Семь полей — `video_tail_summary.glsl`.
+// варианта; обычный вариант не меняется. Одиннадцать полей (семь `video_tail` + четыре `video_warp`) — `video_tail_summary.glsl`.
 #define SHADER_SUMMARY_BINDING 8
-#define SHADER_SUMMARY_FIELDS 7
+#define SHADER_SUMMARY_FIELDS 11
 #include "video_fused_warp_dual_lut_body.glsl"

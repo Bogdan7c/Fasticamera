@@ -85,6 +85,39 @@ struct UpTransition {
     start_ns: i64,
 }
 
+/// Закреплена ли ориентация за идущей записью (для снимка долгой памяти).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrientationLockMemory {
+    /// Ориентация следует за телефоном.
+    Live,
+    /// Ориентация заморожена на время записи.
+    FrozenForRecording,
+}
+
+/// Незавершённый переезд «верха» в снимке долгой памяти.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UpTransitionMemory {
+    /// Угол «верха» в начале переезда, радианы (по часовой, «развёрнутый»).
+    pub from_rad: f64,
+    /// Момент начала переезда, нс.
+    pub start_ns: i64,
+}
+
+/// Долгая память живой ориентации (см. [`crate::StabilizerLongMemory`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OrientationMemory {
+    /// Четверть оборота, к которой идёт или пришёл «верх».
+    pub target: VideoOrientationHint,
+    /// Угол цели в «развёрнутом» виде, радианы.
+    pub target_rad: f64,
+    /// Незавершённый переезд.
+    pub transition: Option<UpTransitionMemory>,
+    /// Заморожена ли ориентация на запись.
+    pub lock: OrientationLockMemory,
+    /// Момент последнего выданного кадра, нс.
+    pub last_frame_ns: Option<i64>,
+}
+
 /// Владелец ориентации ролика внутри стабилизатора.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LiveOrientation {
@@ -107,6 +140,43 @@ impl LiveOrientation {
             lock: OrientationLock::Live,
             last_frame_ns: None,
         }
+    }
+
+    /// Снимок долгой памяти ориентации.
+    #[must_use]
+    pub const fn memory(&self) -> OrientationMemory {
+        OrientationMemory {
+            target: self.target,
+            target_rad: self.target_rad,
+            transition: match self.transition {
+                Some(transition) => Some(UpTransitionMemory {
+                    from_rad: transition.from_rad,
+                    start_ns: transition.start_ns,
+                }),
+                None => None,
+            },
+            lock: match self.lock {
+                OrientationLock::Live => OrientationLockMemory::Live,
+                OrientationLock::FrozenForRecording => OrientationLockMemory::FrozenForRecording,
+            },
+            last_frame_ns: self.last_frame_ns,
+        }
+    }
+
+    /// Возвращает ориентацию к снимку долгой памяти (только для повтора на ПК).
+    #[cfg(feature = "replay")]
+    pub fn restore_memory(&mut self, memory: OrientationMemory) {
+        self.target = memory.target;
+        self.target_rad = memory.target_rad;
+        self.transition = memory.transition.map(|transition| UpTransition {
+            from_rad: transition.from_rad,
+            start_ns: transition.start_ns,
+        });
+        self.lock = match memory.lock {
+            OrientationLockMemory::Live => OrientationLock::Live,
+            OrientationLockMemory::FrozenForRecording => OrientationLock::FrozenForRecording,
+        };
+        self.last_frame_ns = memory.last_frame_ns;
     }
 
     /// Ориентация, к которой сейчас идёт или уже пришёл «верх».

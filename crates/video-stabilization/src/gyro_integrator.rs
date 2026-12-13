@@ -29,6 +29,44 @@ struct DeviceGyroSample {
     velocity: Vec3,
 }
 
+/// Факты об отсчётах гироскопа внутри проверенного интервала кадра.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GyroWindowStats {
+    /// Сколько отсчётов лежит внутри интервала (границы включены).
+    pub samples: u32,
+    /// Время первого отсчёта внутри интервала, нс (`None`, если внутри отсчётов нет).
+    pub first_ns: Option<i64>,
+    /// Время последнего отсчёта внутри интервала, нс (`None`, если внутри отсчётов нет).
+    pub last_ns: Option<i64>,
+    /// Наибольший промежуток между соседними отсчётами, перекрывающими интервал, нс. В пару входят и отсчёты,
+    /// стоящие чуть снаружи интервала, — именно по ним решается, есть ли дыра. `None`, если таких пар нет.
+    pub max_spacing_ns: Option<i64>,
+}
+
+/// Результат [`GyroStreamIntegrator::inspect_coverage`]: вердикт покрытия и факты об отсчётах интервала.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CoverageInspection {
+    /// Покрыт ли интервал (то же, что вернул бы `check_coverage`).
+    pub verdict: Result<(), GyroUnavailable>,
+    /// Факты об отсчётах интервала.
+    pub window: GyroWindowStats,
+}
+
+impl CoverageInspection {
+    /// Вердикт, вынесенный до просмотра отсчётов (нечисловой интервал, пустая лента): фактов нет.
+    const fn without_samples(verdict: Result<(), GyroUnavailable>) -> Self {
+        Self {
+            verdict,
+            window: GyroWindowStats {
+                samples: 0,
+                first_ns: None,
+                last_ns: None,
+                max_spacing_ns: None,
+            },
+        }
+    }
+}
+
 /// Упорядоченная лента гироскопа для потокового интегрирования и контроля дыр.
 #[derive(Debug, Clone)]
 pub struct GyroStreamIntegrator {
@@ -141,14 +179,23 @@ impl GyroStreamIntegrator {
     /// Проверяет покрытие интервала `[from_nanos, to_nanos]` без дыр шире `max_gap`.
     /// Правила полностью согласованы с `camera_motion::gyro::GyroTimeline::check_coverage`.
     pub fn check_coverage(&self, from_nanos: f64, to_nanos: f64, max_gap: Duration) -> Result<(), GyroUnavailable> {
+        self.inspect_coverage(from_nanos, to_nanos, max_gap).verdict
+    }
+
+    /// То же, что [`Self::check_coverage`], но вместе с вердиктом отдаёт факты об отсчётах интервала
+    /// ([`GyroWindowStats`]). Факты собираются в тех же проходах по ленте, что и проверка: второго чтения
+    /// ленты ради журнала нет (одно измерение — два потребителя). Вердикт и порядок проверок — те же, что у
+    /// `check_coverage`: сначала нечисловой интервал, затем «нет показаний», затем дыра в начале, дыры
+    /// внутри (первая по времени) и дыра в хвосте.
+    pub fn inspect_coverage(&self, from_nanos: f64, to_nanos: f64, max_gap: Duration) -> CoverageInspection {
         if !(from_nanos.is_finite() && to_nanos.is_finite() && from_nanos <= to_nanos) {
-            return Err(GyroUnavailable::NonFiniteInterval);
+            return CoverageInspection::without_samples(Err(GyroUnavailable::NonFiniteInterval));
         }
         let gap_nanos = i64::try_from(max_gap.as_nanos()).unwrap_or(i64::MAX);
         let gap = gap_nanos as f64;
 
         let (Some(first), Some(last)) = (self.samples.front(), self.samples.back()) else {
-            return Err(GyroUnavailable::NoSamples);
+            return CoverageInspection::without_samples(Err(GyroUnavailable::NoSamples));
         };
 
         let slice = self.as_contiguous_slices();
@@ -156,30 +203,44 @@ impl GyroStreamIntegrator {
             .iter()
             .any(|s| (s.time_nanos as f64) >= from_nanos - gap && (s.time_nanos as f64) <= to_nanos + gap);
         let surrounds = (first.time_nanos as f64) <= from_nanos && (last.time_nanos as f64) >= to_nanos;
-        if !any_near && !surrounds {
-            return Err(GyroUnavailable::NoSamples);
-        }
 
-        if (first.time_nanos as f64) - from_nanos > gap {
-            return Err(gap_between(from_nanos, first.time_nanos as f64));
-        }
-
+        // Один проход: отсчёты внутри интервала и наибольший промежуток между соседями, перекрывающими интервал.
+        // Первая дыра внутри запоминается, но проход идёт до конца, чтобы факты были полными и при дыре.
+        let mut window = GyroWindowStats::default();
+        let mut first_inner_gap: Option<GyroUnavailable> = None;
         let mut prev: Option<DeviceGyroSample> = None;
-        for curr in slice {
+        for curr in &slice {
+            let time = curr.time_nanos as f64;
+            if time >= from_nanos && time <= to_nanos {
+                window.samples += 1;
+                window.first_ns.get_or_insert(curr.time_nanos);
+                window.last_ns = Some(curr.time_nanos);
+            }
             if let Some(p) = prev {
-                let overlaps = (curr.time_nanos as f64) > from_nanos && (p.time_nanos as f64) < to_nanos;
-                if overlaps && curr.time_nanos.saturating_sub(p.time_nanos) > gap_nanos {
-                    return Err(gap_between(p.time_nanos as f64, curr.time_nanos as f64));
+                let overlaps = time > from_nanos && (p.time_nanos as f64) < to_nanos;
+                if overlaps {
+                    let spacing = curr.time_nanos.saturating_sub(p.time_nanos);
+                    window.max_spacing_ns = Some(window.max_spacing_ns.map_or(spacing, |known| known.max(spacing)));
+                    if spacing > gap_nanos && first_inner_gap.is_none() {
+                        first_inner_gap = Some(gap_between(p.time_nanos as f64, time));
+                    }
                 }
             }
-            prev = Some(curr);
+            prev = Some(*curr);
         }
 
-        if to_nanos - (last.time_nanos as f64) > gap {
-            return Err(gap_between(last.time_nanos as f64, to_nanos));
-        }
-
-        Ok(())
+        let verdict = if !any_near && !surrounds {
+            Err(GyroUnavailable::NoSamples)
+        } else if (first.time_nanos as f64) - from_nanos > gap {
+            Err(gap_between(from_nanos, first.time_nanos as f64))
+        } else if let Some(inner_gap) = first_inner_gap {
+            Err(inner_gap)
+        } else if to_nanos - (last.time_nanos as f64) > gap {
+            Err(gap_between(last.time_nanos as f64, to_nanos))
+        } else {
+            Ok(())
+        };
+        CoverageInspection { verdict, window }
     }
 
     /// Поворот корпуса устройства между моментами `from_nanos` и `to_nanos` в осях устройства
@@ -394,5 +455,153 @@ mod tests {
         ]);
         let err = integrator.check_coverage(15_000_000.0, 45_000_000.0, Duration::from_millis(20));
         assert!(matches!(err, Err(GyroUnavailable::Gap { .. })));
+    }
+
+    #[test]
+    fn inspection_gives_the_same_verdict_as_the_check_and_counts_the_samples_it_saw() {
+        let gap = Duration::from_millis(20);
+        let mut integrator = GyroStreamIntegrator::default();
+        // Отсчёты каждые 5 мс на `0..100 мс` и дыра `100..160 мс`, затем снова каждые 5 мс до `200 мс`.
+        let times_ms: Vec<i64> = (0..=20).map(|i| i * 5).chain((32..=40).map(|i| i * 5)).collect();
+        let samples: Vec<GyroSample> = times_ms
+            .iter()
+            .map(|time_ms| make_sample(time_ms * 1_000_000, 0.0, 0.0, 0.0))
+            .collect();
+        integrator.ingest_samples(&samples);
+
+        // Вердикты выписаны вручную по раскладке отсчётов, а не получены вызовом `check_coverage`.
+        let hole = Err(GyroUnavailable::Gap {
+            missing_from: BoottimeNanos::from_nanos(100_000_000),
+            missing_to: BoottimeNanos::from_nanos(160_000_000),
+        });
+        let expected: [((f64, f64), Result<(), GyroUnavailable>); 5] = [
+            ((20.0, 60.0), Ok(())),   // внутри плотного начала
+            ((90.0, 120.0), hole),    // дыра пересекает интервал справа
+            ((110.0, 150.0), hole),   // интервал целиком внутри дыры
+            ((170.0, 190.0), Ok(())), // внутри плотного конца
+            ((150.0, 400.0), hole),   // первая дыра по времени важнее хвоста за последним отсчётом
+        ];
+        for ((from_ms, to_ms), verdict) in expected {
+            let inspection = integrator.inspect_coverage(from_ms * 1e6, to_ms * 1e6, gap);
+            assert_eq!(inspection.verdict, verdict, "интервал {from_ms}..{to_ms} мс");
+            // Тонкая обёртка обязана отдавать тот же вердикт.
+            assert_eq!(integrator.check_coverage(from_ms * 1e6, to_ms * 1e6, gap), verdict);
+        }
+
+        // Интервал целиком внутри плотного участка: 9 отсчётов (20..=60 мс), промежуток ровно 5 мс.
+        let dense = integrator.inspect_coverage(20e6, 60e6, gap);
+        assert_eq!(dense.verdict, Ok(()));
+        assert_eq!(dense.window.samples, 9);
+        assert_eq!(dense.window.first_ns, Some(20_000_000));
+        assert_eq!(dense.window.last_ns, Some(60_000_000));
+        assert_eq!(dense.window.max_spacing_ns, Some(5_000_000));
+
+        // Интервал через дыру: вердикт — дыра с её границами, а наибольший промежуток — сама дыра `100..160 мс`.
+        let across = integrator.inspect_coverage(90e6, 170e6, gap);
+        assert_eq!(
+            across.verdict,
+            Err(GyroUnavailable::Gap {
+                missing_from: BoottimeNanos::from_nanos(100_000_000),
+                missing_to: BoottimeNanos::from_nanos(160_000_000),
+            })
+        );
+        assert_eq!(across.window.max_spacing_ns, Some(60_000_000));
+        // Внутри `[90, 170]` лежат отсчёты 90, 95, 100 и 160, 165, 170 мс.
+        assert_eq!(across.window.samples, 6);
+    }
+
+    #[test]
+    fn inspection_of_nonsense_intervals_has_no_facts() {
+        let mut integrator = GyroStreamIntegrator::default();
+        let gap = Duration::from_millis(20);
+        let silent = integrator.inspect_coverage(0.0, 10e6, gap);
+        assert_eq!(silent.verdict, Err(GyroUnavailable::NoSamples));
+        assert_eq!(silent.window, GyroWindowStats::default());
+
+        integrator.ingest_samples(&[make_sample(0, 0.0, 0.0, 0.0), make_sample(5_000_000, 0.0, 0.0, 0.0)]);
+        let inverted = integrator.inspect_coverage(10e6, 0.0, gap);
+        assert_eq!(inverted.verdict, Err(GyroUnavailable::NonFiniteInterval));
+        assert_eq!(inverted.window, GyroWindowStats::default());
+    }
+
+    /// Прежняя реализация проверки покрытия (до объединения с подсчётом фактов), по времени отсчётов.
+    fn reference_coverage(
+        times_ns: &[i64],
+        from_nanos: f64,
+        to_nanos: f64,
+        max_gap: Duration,
+    ) -> Result<(), GyroUnavailable> {
+        if !(from_nanos.is_finite() && to_nanos.is_finite() && from_nanos <= to_nanos) {
+            return Err(GyroUnavailable::NonFiniteInterval);
+        }
+        let gap_nanos = i64::try_from(max_gap.as_nanos()).unwrap_or(i64::MAX);
+        let gap = gap_nanos as f64;
+        let (Some(first), Some(last)) = (times_ns.first(), times_ns.last()) else {
+            return Err(GyroUnavailable::NoSamples);
+        };
+        let any_near = times_ns
+            .iter()
+            .any(|&t| (t as f64) >= from_nanos - gap && (t as f64) <= to_nanos + gap);
+        let surrounds = (*first as f64) <= from_nanos && (*last as f64) >= to_nanos;
+        if !any_near && !surrounds {
+            return Err(GyroUnavailable::NoSamples);
+        }
+        if (*first as f64) - from_nanos > gap {
+            return Err(gap_between(from_nanos, *first as f64));
+        }
+        for pair in times_ns.windows(2) {
+            let overlaps = (pair[1] as f64) > from_nanos && (pair[0] as f64) < to_nanos;
+            if overlaps && pair[1].saturating_sub(pair[0]) > gap_nanos {
+                return Err(gap_between(pair[0] as f64, pair[1] as f64));
+            }
+        }
+        if to_nanos - (*last as f64) > gap {
+            return Err(gap_between(*last as f64, to_nanos));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn inspection_verdict_matches_the_previous_check_on_many_random_layouts() {
+        // Простой детерминированный генератор: воспроизводимость важнее качества случайности.
+        let mut state = 0x2545_F491_4F6C_DD1D_u64;
+        let mut next = |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % bound
+        };
+        let max_gap = Duration::from_millis(20);
+        for _ in 0..2_000 {
+            // Лента: 0–40 отсчётов с шагом 1–30 мс, начиная с 0–50 мс.
+            let count = next(41);
+            let mut time_ms = next(51) as i64;
+            let mut times_ns = Vec::new();
+            for _ in 0..count {
+                times_ns.push(time_ms * 1_000_000);
+                time_ms += 1 + next(30) as i64;
+            }
+            let samples: Vec<GyroSample> = times_ns.iter().map(|&t| make_sample(t, 0.0, 0.0, 0.0)).collect();
+            let mut integrator = GyroStreamIntegrator::default();
+            integrator.ingest_samples(&samples);
+
+            let from_ns = next(900) as f64 * 1e6 / 2.0;
+            let to_ns = from_ns + next(400) as f64 * 1e6 / 2.0;
+            let inspection = integrator.inspect_coverage(from_ns, to_ns, max_gap);
+            assert_eq!(
+                inspection.verdict,
+                reference_coverage(&times_ns, from_ns, to_ns, max_gap),
+                "лента {times_ns:?}, интервал {from_ns}..{to_ns}"
+            );
+            // Факты согласованы с лентой: отсчёты внутри интервала посчитаны независимо.
+            let inside: Vec<i64> = times_ns
+                .iter()
+                .copied()
+                .filter(|&t| (t as f64) >= from_ns && (t as f64) <= to_ns)
+                .collect();
+            assert_eq!(inspection.window.samples as usize, inside.len());
+            assert_eq!(inspection.window.first_ns, inside.first().copied());
+            assert_eq!(inspection.window.last_ns, inside.last().copied());
+        }
     }
 }

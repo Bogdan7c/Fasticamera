@@ -33,6 +33,13 @@ pub const MAX_SUMMARY_GRID_SIDE: u32 = 16;
 /// более чем в 20 раз для такого режима и около шестикратного для тяжёлого (4K60 и больше стадий), при этом
 /// полоса занимает примерно 0,8 МБ (запись фиксированного размера ≈ 12 КБ).
 pub const DEFAULT_SUMMARY_QUEUE_CAPACITY: usize = 64;
+/// Ёмкость широкой полосы слоя `stabilization`. Слой пишет до четырёх записей на кадр (`stab_input`, `stab_frame`,
+/// пачка `gyro_samples` и при полной сетке `stab_grid`): около 240 в секунду на 60 к/с и около 480 на 120 к/с. Поток
+/// записи вычерпывает полосу каждые 20 мс (`DEFAULT_DRAIN_INTERVAL_MS`), то есть обычно в ней лежит 5–10 записей;
+/// 250 мс (`DEFAULT_FLUSH_INTERVAL_MS`) — период сброса на диск, а не опроса, и полоса от него не зависит.
+/// 256 мест — запас примерно в 1 с на 60 к/с и 0,5 с на 120 к/с, то есть переживает затор потока записи на десятки
+/// тактов. Место весит около 2,4 КБ (запись самой крупной формы, `stab_grid`), полоса — около 0,6 МБ.
+pub const DEFAULT_STABILIZATION_QUEUE_CAPACITY: usize = 256;
 /// Сколько управляющий поток ждёт ответ потока записи на `begin_recording`/`end_recording`.
 /// Открытие файла на медленном накопителе занимает сотни миллисекунд; две секунды — запас, после
 /// которого исход честно становится `Timeout`, а не вечным ожиданием.
@@ -47,6 +54,8 @@ const MAX_PREHISTORY_RECORDS: u64 = 1_048_576;
 const MAX_COMMAND_TIMEOUT_MS: u64 = 60_000;
 /// Предел ёмкости полосы сводок: 1024 места ≈ 12,6 МБ, выделяемых заранее при первом включении журнала.
 const MAX_SUMMARY_QUEUE_CAPACITY: u64 = 1024;
+/// Предел ёмкости полосы слоя `stabilization`: 4096 мест ≈ 10 МБ, выделяемых заранее при первом включении журнала.
+const MAX_STABILIZATION_QUEUE_CAPACITY: u64 = 4096;
 
 /// Значение поля конфига вне допустимых границ.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -85,6 +94,8 @@ pub struct JournalConfig {
     pub summary_grid_max_side: u32,
     /// Ёмкость отдельной полосы сводок шейдера (записи фиксированного размера под сетку 16×16).
     pub summary_queue_capacity: usize,
+    /// Ёмкость широкой полосы слоя `stabilization` (записи фиксированного размера до ≈ 2,4 КБ).
+    pub stabilization_queue_capacity: usize,
 }
 
 impl Default for JournalConfig {
@@ -98,6 +109,7 @@ impl Default for JournalConfig {
             command_timeout_ms: DEFAULT_COMMAND_TIMEOUT_MS,
             summary_grid_max_side: MAX_SUMMARY_GRID_SIDE,
             summary_queue_capacity: DEFAULT_SUMMARY_QUEUE_CAPACITY,
+            stabilization_queue_capacity: DEFAULT_STABILIZATION_QUEUE_CAPACITY,
         }
     }
 }
@@ -124,6 +136,11 @@ impl JournalConfig {
             "summary_queue_capacity",
             self.summary_queue_capacity as u64,
             MAX_SUMMARY_QUEUE_CAPACITY,
+        )?;
+        check_range(
+            "stabilization_queue_capacity",
+            self.stabilization_queue_capacity as u64,
+            MAX_STABILIZATION_QUEUE_CAPACITY,
         )
     }
 
@@ -184,7 +201,7 @@ mod tests {
     #[test]
     fn every_field_rejects_zero_and_too_large_naming_the_field() {
         type Setter = fn(&mut JournalConfig, u64);
-        let cases: [(&str, Setter, u64); 8] = [
+        let cases: [(&str, Setter, u64); 9] = [
             (
                 "queue_capacity",
                 |c, v| c.queue_capacity = v as usize,
@@ -220,6 +237,11 @@ mod tests {
                 "summary_queue_capacity",
                 |c, v| c.summary_queue_capacity = v as usize,
                 MAX_SUMMARY_QUEUE_CAPACITY,
+            ),
+            (
+                "stabilization_queue_capacity",
+                |c, v| c.stabilization_queue_capacity = v as usize,
+                MAX_STABILIZATION_QUEUE_CAPACITY,
             ),
         ];
         for (name, set, max) in cases {

@@ -60,6 +60,53 @@ struct PendingTrajectoryNode<T> {
     angular_speed_rad_s: f64,
 }
 
+/// Факты фильтра траектории на одном кадре: сколько будущего и прошлого было у окна и какой ширины окно
+/// выбрано. Считаются в том же месте, где окно выбирается, — второго расчёта ради журнала нет.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SmoothingWindowFacts {
+    /// Сколько кадров стояло в очереди после сглаживаемого (будущее окна).
+    pub future_frames: usize,
+    /// Сколько нс будущего было у кадра: от его центра до центра самого нового кадра очереди.
+    pub future_span_ns: i64,
+    /// Сколько нс прошлого хранилось перед кадром: от самой старой хранимой позы до центра кадра.
+    pub past_span_ns: i64,
+    /// Полуширина окна `H`, нс. `0` — окно не использовалось (режим `Off`).
+    pub half_width_ns: i64,
+    /// Доля, на которую окно сужено из-за проводки: `1.0` — полное окно, меньше — сужено
+    /// (функция `pan_narrowing_fraction` в `trajectory_filter`).
+    pub narrowing: f64,
+}
+
+impl SmoothingWindowFacts {
+    /// Окно не использовалось: кадр выдан без очереди `look-ahead` (режим `Off`, `Passthrough`).
+    pub const UNUSED: Self = Self {
+        future_frames: 0,
+        future_span_ns: 0,
+        past_span_ns: 0,
+        half_width_ns: 0,
+        narrowing: 1.0,
+    };
+}
+
+/// Полуширина окна и доля сужения, из которых она получена.
+#[derive(Debug, Clone, Copy)]
+struct KernelWidth {
+    half_width_s: f64,
+    narrowing: f64,
+}
+
+/// Долгая память планировщика (см. [`crate::StabilizerLongMemory`]): очереди кадров и прошлых поз — короткая
+/// память и сюда не входят, они наполняются повтором тех же вызовов.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlannerMemory {
+    /// Накопленная сырая поза корпуса: сумма всех шагов гироскопа с момента создания планировщика. Поза
+    /// «абсолютная» — на неё опираются поза прошлого кадра ограничителя и все будущие шаги, поэтому без неё
+    /// повтор получит другие числа в последних битах и разные «нули» поз.
+    pub current_pose: UnitQuat,
+    /// Момент прошлого кадра, нс: по нему считается шаг для скорости поворота.
+    pub last_time_ns: Option<i64>,
+}
+
 /// Результат планирования для одного готового кадра.
 #[derive(Debug, Clone)]
 pub struct PlannedFramePose<T> {
@@ -74,6 +121,8 @@ pub struct PlannedFramePose<T> {
     pub device_stabilization_delta: UnitQuat,
     /// Измеренная локальная скорость движения вокруг этого кадра, рад/с.
     pub local_speed_rad_s: f64,
+    /// Факты окна сглаживания, которым получена поза этого кадра.
+    pub window: SmoothingWindowFacts,
 }
 
 /// Потоковый планировщик траектории со скользящим `look-ahead` буфером.
@@ -118,6 +167,23 @@ impl<T> LookAheadPlanner<T> {
     /// Последняя известная сырая поза устройства.
     pub const fn current_pose(&self) -> UnitQuat {
         self.current_pose
+    }
+
+    /// Снимок долгой памяти планировщика.
+    #[must_use]
+    pub const fn memory(&self) -> PlannerMemory {
+        PlannerMemory {
+            current_pose: self.current_pose,
+            last_time_ns: self.last_time_ns,
+        }
+    }
+
+    /// Возвращает планировщик к снимку долгой памяти (только для повтора на ПК). Очереди кадров и прошлых
+    /// поз не трогаются: они — короткая память.
+    #[cfg(feature = "replay")]
+    pub fn restore_memory(&mut self, memory: PlannerMemory) {
+        self.current_pose = memory.current_pose;
+        self.last_time_ns = memory.last_time_ns;
     }
 
     /// Добавляет новый кадр по угловому приращению `delta_device_from_prev` (в осях устройства)
@@ -227,18 +293,40 @@ impl<T> LookAheadPlanner<T> {
     /// кадра. Слагаемое `T` ставит нуль окна на один кадр дальше последнего доступного, чтобы крайний кадр
     /// бюджета входил с ненулевым весом. Взятие минимума по прошлому и будущему и делает окно симметричным:
     /// в начале потока и на хвосте `flush` оно сужается, а не становится однобоким.
-    fn kernel_half_width_s(
+    fn kernel_width(
         &self,
         target_time_ns: i64,
         window: LookAheadWindow,
         settings: StabilizationSettings,
-    ) -> f64 {
+    ) -> KernelWidth {
         let period_s = self.local_frame_period_s(target_time_ns);
         let budget_s = window.time_budget.as_secs_f64();
         let narrowing = pan_narrowing_fraction(self.sustained_pan_speed_rad_s(), settings.pan_response);
         let wanted_s = (budget_s + period_s) * narrowing;
         let available_s = self.future_span_s().min(self.past_span_s(target_time_ns)) + period_s;
-        wanted_s.min(available_s)
+        KernelWidth {
+            half_width_s: wanted_s.min(available_s),
+            narrowing,
+        }
+    }
+
+    /// Факты окна для самого старого кадра очереди при выбранной полуширине `half_width_s`.
+    fn window_facts(&self, target: PoseSample, half_width_s: f64, narrowing: f64) -> SmoothingWindowFacts {
+        let newest_ns = self
+            .pending
+            .back()
+            .map_or(target.center_time_ns, |node| node.sample.center_time_ns);
+        let oldest_past_ns = self
+            .past
+            .front()
+            .map_or(target.center_time_ns, |oldest| oldest.center_time_ns);
+        SmoothingWindowFacts {
+            future_frames: self.pending.len().saturating_sub(1),
+            future_span_ns: newest_ns.saturating_sub(target.center_time_ns).max(0),
+            past_span_ns: target.center_time_ns.saturating_sub(oldest_past_ns).max(0),
+            half_width_ns: (half_width_s * 1e9).round() as i64,
+            narrowing,
+        }
     }
 
     /// Устойчивая скорость поворота: чистый угол между самой новой позой и позой на
@@ -269,20 +357,27 @@ impl<T> LookAheadPlanner<T> {
             .chain(self.pending.iter().map(|node| node.sample))
     }
 
-    /// Сглаженная поза самого старого кадра очереди (`None`, если очередь пуста).
-    fn smoothed_front_pose(&self, window: LookAheadWindow, settings: StabilizationSettings) -> Option<UnitQuat> {
+    /// Сглаженная поза самого старого кадра очереди и факты окна, которым она получена
+    /// (`None`, если очередь пуста).
+    fn smoothed_front(
+        &self,
+        window: LookAheadWindow,
+        settings: StabilizationSettings,
+    ) -> Option<(UnitQuat, SmoothingWindowFacts)> {
         let target = self.pending.front()?.sample;
         if settings.mode == StabilizationMode::Off {
-            return Some(target.raw_device_pose);
+            // Окно не используется: поза сырая, ширина окна нулевая, сужения нет.
+            return Some((target.raw_device_pose, self.window_facts(target, 0.0, 1.0)));
         }
-        let half_width_s = self.kernel_half_width_s(target.center_time_ns, window, settings);
-        let kernel = TrajectoryKernel::new(half_width_s, settings);
+        let width = self.kernel_width(target.center_time_ns, window, settings);
+        let facts = self.window_facts(target, width.half_width_s, width.narrowing);
+        let kernel = TrajectoryKernel::new(width.half_width_s, settings);
         let samples: Vec<PoseSample> = self.timeline().collect();
         let weighted = symmetric_window_weights(&samples, target.center_time_ns, kernel);
         if weighted.len() <= 1 {
-            return Some(target.raw_device_pose);
+            return Some((target.raw_device_pose, facts));
         }
-        Some(UnitQuat::geodesic_mean(weighted.iter().copied()))
+        Some((UnitQuat::geodesic_mean(weighted.iter().copied()), facts))
     }
 
     fn pop_smoothed_front(
@@ -290,7 +385,7 @@ impl<T> LookAheadPlanner<T> {
         window: LookAheadWindow,
         settings: StabilizationSettings,
     ) -> Option<PlannedFramePose<T>> {
-        let smoothed = self.smoothed_front_pose(window, settings)?;
+        let (smoothed, window_facts) = self.smoothed_front(window, settings)?;
         let target = self.pending.pop_front()?;
         // Поправка стабилизатора «реальная поза -> сглаженная виртуальная поза»:
         // d_world = R_raw · (R_raw⁻¹ · R_smooth) · d_virt = R_smooth · d_virt.
@@ -303,6 +398,7 @@ impl<T> LookAheadPlanner<T> {
             smoothed_device_pose: smoothed,
             device_stabilization_delta: delta,
             local_speed_rad_s: target.angular_speed_rad_s,
+            window: window_facts,
         })
     }
 

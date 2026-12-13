@@ -3,6 +3,7 @@
 use camera_contract::geometry::{PixelRect, PixelSize};
 
 use crate::config::GridDimensions;
+use crate::still_reference::StillReference;
 use crate::warp_grid::WarpGrid;
 
 /// Нормализованный пользовательский цифровой зум относительно вписанного в `valid_area` окна.
@@ -117,7 +118,17 @@ pub(crate) fn build_crop_rect_grid(
     }
 
     let effective_crop_scale = (inscribed_w / fit_w.max(1.0)).max(1.0) as f32;
-    WarpGrid::from_raw_parts(cols, rows, sensor_uv, valid_area, output_extent, effective_crop_scale)
+    // Сетка кадрирования — аффинное окно `[u0..u1] × [v0..v1]`: сама себе «неподвижная камера».
+    let still = StillReference::from_window([0.5 * (u0 + u1), 0.5 * (v0 + v1)], [u1 - u0, v1 - v0]);
+    WarpGrid::from_raw_parts(
+        cols,
+        rows,
+        sensor_uv,
+        valid_area,
+        output_extent,
+        effective_crop_scale,
+        still,
+    )
 }
 
 #[cfg(test)]

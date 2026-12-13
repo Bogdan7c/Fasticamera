@@ -1,7 +1,8 @@
 //! Слои журнала (E12–E14): каждая запись принадлежит ровно одному слою, выключенный слой не создаёт записей.
 //!
 //! «Основа» — не слой из этого списка: она пишется всегда при включённом журнале (тип `BaseRecord`).
-//! Слои появляются вместе со своими сессиями плана (FR17): «Обработка и зум» (сессия 01a), «Скорость и кодер» (02).
+//! Слои появляются вместе со своими сессиями плана (FR17): «Обработка и зум» (сессия 01a), «Скорость и кодер» (02),
+//! «Стабилизация и гироскоп» (03).
 //! Механизм слоёв дополнительно проверяется пробным слоем `Probe`, который существует только в
 //! `#[cfg(test)]` внутри crate-а и в продукт не попадает.
 
@@ -19,6 +20,8 @@ pub enum JournalLayer {
     ProcessingZoom,
     /// «Скорость и кодер» (сессия 02): процессор шага, показ кодеру, пакет кодера, запись в файл, подсказка системе.
     SpeedEncoder,
+    /// «Stabilization & Gyro» (сессия 03): вход стабилизатора, решение по кадру, сырые отсчёты гироскопа, управление.
+    Stabilization,
     /// Пробный слой для тестов механизма. В сборке продукта его нет.
     #[cfg(test)]
     Probe,
@@ -27,23 +30,33 @@ pub enum JournalLayer {
 impl JournalLayer {
     /// Все слои, известные этой сборке (в тестах включая пробный).
     #[cfg(not(test))]
-    pub const ALL: &'static [JournalLayer] = &[JournalLayer::ProcessingZoom, JournalLayer::SpeedEncoder];
+    pub const ALL: &'static [JournalLayer] = &[
+        JournalLayer::ProcessingZoom,
+        JournalLayer::SpeedEncoder,
+        JournalLayer::Stabilization,
+    ];
     /// Все слои, известные этой сборке (в тестах включая пробный).
     #[cfg(test)]
     pub const ALL: &'static [JournalLayer] = &[
         JournalLayer::ProcessingZoom,
         JournalLayer::SpeedEncoder,
+        JournalLayer::Stabilization,
         JournalLayer::Probe,
     ];
 
     /// Слои для раздела настроек. Всегда без пробного: механизм слоёв не показывается владельцу (FR17).
-    pub const PRODUCT: &'static [JournalLayer] = &[JournalLayer::ProcessingZoom, JournalLayer::SpeedEncoder];
+    pub const PRODUCT: &'static [JournalLayer] = &[
+        JournalLayer::ProcessingZoom,
+        JournalLayer::SpeedEncoder,
+        JournalLayer::Stabilization,
+    ];
 
     /// Имя слоя в заголовке журнала и в конфиге запуска.
     pub fn name(self) -> &'static str {
         match self {
             JournalLayer::ProcessingZoom => "processing_zoom",
             JournalLayer::SpeedEncoder => "speed_encoder",
+            JournalLayer::Stabilization => "stabilization",
             #[cfg(test)]
             JournalLayer::Probe => "probe",
         }
@@ -59,8 +72,9 @@ impl JournalLayer {
         match self {
             JournalLayer::ProcessingZoom => 0,
             JournalLayer::SpeedEncoder => 1,
+            JournalLayer::Stabilization => 2,
             #[cfg(test)]
-            JournalLayer::Probe => 2,
+            JournalLayer::Probe => 3,
         }
     }
 
@@ -149,6 +163,26 @@ impl fmt::Debug for LayerSet {
     }
 }
 
+/// Сколько данных о сетке искажения стабилизатора пишет слой `stabilization` (FR30, E14).
+///
+/// Полная сетка — это около +18 МБ журнала в минуту в 1080p60, поэтому по умолчанию пишется только сводка сетки
+/// (наибольший сдвиг узла в `stab_frame`). Значение, как и набор слоёв, фиксируется на старте записи.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WarpGridDetail {
+    /// Только сводка сетки в записи кадра: строк `stab_grid` нет.
+    #[default]
+    SummaryOnly,
+    /// Ещё и полная сетка каждого кадра (`stab_grid`): ровно то, что ушло в шейдер.
+    Full,
+}
+
+impl WarpGridDetail {
+    /// Включена ли полная сетка.
+    pub const fn is_full(self) -> bool {
+        matches!(self, Self::Full)
+    }
+}
+
 /// Желаемое состояние журнала: что владелец включил в настройках.
 ///
 /// Во время записи изменение не действует до её конца (E14: набор слоёв и сетка зон сводки фиксируются на
@@ -162,6 +196,9 @@ pub struct JournalDesired {
     /// Сетка зон сводок шейдеров (FR21: одна на все слои). Применяется так же, как слои: служба урезает её до
     /// `JournalConfig::summary_grid_max_side`, а во время записи ждёт её конца.
     pub summary_grid: JournalSummaryGrid,
+    /// Подробность сетки искажения стабилизатора (FR30). Действует, только если включён слой `stabilization`:
+    /// без него приёмник полную сетку не запрашивает. Фиксируется на старте записи.
+    pub warp_grid: WarpGridDetail,
 }
 
 impl JournalDesired {
@@ -171,6 +208,7 @@ impl JournalDesired {
             enabled: false,
             layers: LayerSet::empty(),
             summary_grid: JournalSummaryGrid::DEFAULT,
+            warp_grid: WarpGridDetail::SummaryOnly,
         }
     }
 
@@ -180,12 +218,18 @@ impl JournalDesired {
             enabled: true,
             layers,
             summary_grid: JournalSummaryGrid::DEFAULT,
+            warp_grid: WarpGridDetail::SummaryOnly,
         }
     }
 
     /// То же желание, но с выбранной сеткой зон сводок.
     pub const fn with_summary_grid(self, summary_grid: JournalSummaryGrid) -> Self {
         Self { summary_grid, ..self }
+    }
+
+    /// То же желание, но с выбранной подробностью сетки искажения стабилизатора (FR30).
+    pub const fn with_warp_grid(self, warp_grid: WarpGridDetail) -> Self {
+        Self { warp_grid, ..self }
     }
 }
 
@@ -207,7 +251,7 @@ mod tests {
         // «Все слои» в тестах — продуктовый и пробный, в порядке перечня `ALL`.
         assert_eq!(
             LayerSet::all().names(),
-            vec!["processing_zoom", "speed_encoder", "probe"]
+            vec!["processing_zoom", "speed_encoder", "stabilization", "probe"]
         );
     }
 
@@ -222,7 +266,11 @@ mod tests {
             Ok(LayerSet::empty().with(JournalLayer::SpeedEncoder))
         );
         assert_eq!(
-            LayerSet::from_names(["probe", "processing_zoom", "speed_encoder"]),
+            LayerSet::from_names(["stabilization"]),
+            Ok(LayerSet::empty().with(JournalLayer::Stabilization))
+        );
+        assert_eq!(
+            LayerSet::from_names(["probe", "processing_zoom", "speed_encoder", "stabilization"]),
             Ok(LayerSet::all())
         );
         assert_eq!(LayerSet::from_names(["nope"]), Err(UnknownLayer("nope".to_owned())));
@@ -233,7 +281,11 @@ mod tests {
     fn product_list_has_the_product_layers_and_never_the_probe() {
         assert_eq!(
             JournalLayer::PRODUCT,
-            &[JournalLayer::ProcessingZoom, JournalLayer::SpeedEncoder]
+            &[
+                JournalLayer::ProcessingZoom,
+                JournalLayer::SpeedEncoder,
+                JournalLayer::Stabilization
+            ]
         );
         assert!(!JournalLayer::PRODUCT.contains(&JournalLayer::Probe));
         assert!(
@@ -245,7 +297,7 @@ mod tests {
     #[test]
     fn layer_bits_are_distinct() {
         let masks: Vec<u32> = JournalLayer::ALL.iter().map(|layer| layer.mask()).collect();
-        assert_eq!(masks, vec![0b001, 0b010, 0b100]);
+        assert_eq!(masks, vec![0b0001, 0b0010, 0b0100, 0b1000]);
     }
 
     #[test]

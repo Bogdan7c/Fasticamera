@@ -15,6 +15,7 @@ mod line;
 mod power;
 mod screen;
 mod speed;
+mod stabilization;
 
 use serde::Serialize;
 
@@ -25,7 +26,7 @@ pub use encoder::{
     EncoderSubmitKind, EncoderSubmitOutcome, EncoderSubmitRecord, MuxerBackend, MuxerPacketOutcome, MuxerPacketRecord,
     MuxerTrack,
 };
-pub use event::{EventRecord, FrameLostReason, JournalOwnEvent, LossLane, ThermalLevel};
+pub use event::{EventRecord, FrameLostReason, JournalOwnEvent, LossLane, StabilizationCause, ThermalLevel};
 pub use frame::{CameraFrameRecord, MetaState, VideoStepGpuRecord, VideoStepOutcome, VideoStepRecord};
 pub use label::StaticLabel;
 pub(crate) use line::append_json_line;
@@ -35,6 +36,17 @@ pub use speed::{
     EncoderOutputRecord, EncoderPresentOutcome, EncoderPresentRecord, EncoderWriteMode, HintReportOutcome,
     HintTargetUpdate, MuxerWriteRecord, PerformanceHintRecord, SpeedEncoderRecord, VideoStepCpuRecord,
 };
+pub use stabilization::{
+    BoundedSeq, CAMERA_ID_CAPACITY, CameraOisMode, CapacityExceeded, GYRO_SAMPLES_PER_RECORD, GravityGate,
+    GyroCoverage, GyroSample, GyroSamplesRecord, InlineText, OisGeometry, ParseLineError, RecordScalar,
+    STAB_GRID_NODE_CAPACITY, STAB_GRID_SIDE_CAPACITY, STAB_GRID_VALUE_CAPACITY, STAB_MEMORY_WORDS, StabCameraState,
+    StabConfigReason, StabConfigRecord, StabControlOp, StabControlRecord, StabDegradedReason, StabFrameRecord,
+    StabGeometry, StabGravity, StabGridRecord, StabGridSource, StabHorizon, StabHorizonBehavior, StabHorizonReference,
+    StabIngest, StabInputRecord, StabLensFacing, StabLookAhead, StabMemory, StabMode, StabOrientation, StabOutcome,
+    StabPushReport, StabRecordError, StabSpecJson, StabStreamKey, StabTiming, StabilizationRecord, TextTooLong,
+    TimingFallback,
+};
+pub(crate) use stabilization::{StabilizationLine, StampedStabilization};
 
 /// Запись слоя «основа»: пишется всегда, пока журнал включён (E12). Вид — внутренний тег `k`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -69,6 +81,9 @@ pub(crate) enum QueuedRecord {
     Base(BaseRecord),
     /// Запись слоя «Скорость и кодер».
     SpeedEncoder(SpeedEncoderRecord),
+    /// Запись слоя «Stabilization & Gyro»: с полосы слоя (упакована потоком записи) или редкая `stab_config`
+    /// из основной очереди. Тело в `Box`, поэтому запись очереди не растёт.
+    Stabilization(StabilizationLine),
     #[cfg(test)]
     Probe(ProbeLine),
     Journal(JournalOwnLine),
@@ -105,6 +120,7 @@ impl QueuedRecord {
         match self {
             Self::Base(record) => base_kind_name(record),
             Self::SpeedEncoder(record) => record.kind_name(),
+            Self::Stabilization(line) => line.kind_name(),
             #[cfg(test)]
             Self::Probe(_) => "probe",
             Self::Journal(_) => "event",
@@ -147,6 +163,12 @@ fn base_kind_name(record: &BaseRecord) -> &'static str {
         BaseRecord::Event(_) => "event",
         BaseRecord::Action(_) => "action",
         BaseRecord::PowerSample(_) => "power_sample",
+    }
+}
+
+impl From<StabConfigRecord> for QueuedRecord {
+    fn from(record: StabConfigRecord) -> Self {
+        Self::Stabilization(StabilizationLine::StabConfig(Box::new(record)))
     }
 }
 

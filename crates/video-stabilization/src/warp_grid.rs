@@ -23,6 +23,7 @@ use crate::config::{GridDimensions, RadialDistortion};
 use crate::gyro_integrator::GyroStreamIntegrator;
 use crate::ois::OisLensState;
 use crate::rotation::{UnitQuat, Vec3};
+use crate::still_reference::{StillReference, max_shift_px};
 
 /// Число итераций фиксированной точки для точного расчёта строки `y_s` под rolling shutter.
 const RS_FIXED_POINT_ITERS: usize = 3;
@@ -77,6 +78,8 @@ pub struct WarpGrid {
     applied_roll_deg: f32,
     applied_auto_zoom: f32,
     boundary_clamped: bool,
+    /// Отображение «неподвижной камеры» с теми же кропом, автозумом и центром кадрирования.
+    still: StillReference,
 }
 
 impl WarpGrid {
@@ -111,6 +114,8 @@ impl WarpGrid {
             applied_roll_deg: 0.0,
             applied_auto_zoom: 1.0,
             boundary_clamped: false,
+            // Тождественная сетка сама и есть «неподвижная камера».
+            still: StillReference::from_window([0.5, 0.5], [2.0 * base_fit.0, 2.0 * base_fit.1]),
         }
     }
 
@@ -133,6 +138,7 @@ impl WarpGrid {
         valid_area: PixelRect,
         output_extent: PixelSize,
         effective_crop_scale: f32,
+        still: StillReference,
     ) -> Self {
         Self {
             cols,
@@ -144,6 +150,7 @@ impl WarpGrid {
             applied_roll_deg: 0.0,
             applied_auto_zoom: 1.0,
             boundary_clamped: false,
+            still,
         }
     }
 
@@ -190,6 +197,18 @@ impl WarpGrid {
     /// Был ли угол стабилизатора поджат ради удержания границ.
     pub const fn is_boundary_clamped(&self) -> bool {
         self.boundary_clamped
+    }
+
+    /// «Неподвижная камера»: осевое аффинное отображение выхода в `uv` источника для этого кадра без
+    /// поворотов, rolling shutter и смещения ограничителя (см. [`StillReference`]).
+    pub const fn still_reference(&self) -> StillReference {
+        self.still
+    }
+
+    /// Наибольший сдвиг узла сетки относительно «неподвижной камеры» ([`Self::still_reference`]), пиксели
+    /// источника. Для сетки без поворота равен нулю с точностью до округления `f32`.
+    pub fn max_shift_from_still_px(&self) -> f64 {
+        max_shift_px(&self.sensor_uv, self.cols, self.rows, self.valid_area.size, self.still)
     }
 
     /// Билинейная выборка UV-координат на сенсоре для произвольной точки выхода `(u_out, v_out) ∈ [0..1]²`
@@ -454,6 +473,18 @@ pub fn build_warp_grid(params: &WarpBuildParams<'_>, rs_lut: &FrameRollingShutte
         }
     }
 
+    // «Неподвижная камера»: те же формулы, что выше, при нулевом повороте. Центр окна — оптическая ось
+    // (`pp`) либо центр `VA4`/зума пользователя; размер окна — вписанное окно, делённое на итоговый кроп.
+    let still_center_uv = if aim_active {
+        [(virt_center_px_x - va_left) / va_w, (virt_center_px_y - va_top) / va_h]
+    } else {
+        [(pp.x - va_left) / va_w, (pp.y - va_top) / va_h]
+    };
+    let still_window_uv = [
+        inscribed_w_px / (effective_crop * va_w),
+        inscribed_h_px / (effective_crop * va_h),
+    ];
+
     WarpGrid {
         cols,
         rows,
@@ -464,6 +495,7 @@ pub fn build_warp_grid(params: &WarpBuildParams<'_>, rs_lut: &FrameRollingShutte
         applied_roll_deg: params.applied_roll_deg,
         applied_auto_zoom: params.applied_auto_zoom,
         boundary_clamped: params.boundary_clamped,
+        still: StillReference::from_window(still_center_uv, still_window_uv),
     }
 }
 

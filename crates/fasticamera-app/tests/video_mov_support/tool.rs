@@ -159,6 +159,22 @@ pub fn zones_at_file_time(journal: &Path, stage: &str, field: &str, file_time_s:
     run_flight_recorder(&arguments)
 }
 
+/// `stab-export <журнал> --from <с> --to <с> --out <вырезка> --json`: вырезка отрезка (секунды видеофайла) для повтора
+/// стабилизатора на ПК вместе с прогревом перед ним.
+pub fn stab_export(journal: &Path, from_file_s: &str, to_file_s: &str, out: &Path) -> ToolRun {
+    run_flight_recorder(&[
+        "stab-export".as_ref(),
+        journal.as_ref(),
+        "--from".as_ref(),
+        from_file_s.as_ref(),
+        "--to".as_ref(),
+        to_file_s.as_ref(),
+        "--out".as_ref(),
+        out.as_ref(),
+        "--json".as_ref(),
+    ])
+}
+
 /// Все аномалии журнала: общее число и записи как есть.
 #[derive(Debug)]
 pub struct AnomalyReport {

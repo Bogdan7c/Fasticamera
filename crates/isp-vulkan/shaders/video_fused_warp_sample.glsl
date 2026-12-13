@@ -137,14 +137,24 @@ void video_warp_sample_block2x2(
 }
 
 #ifdef SHADER_SUMMARY_BINDING
-// Только для варианта со сводкой (flight-recorder 01a). Вышла ли позиция выборки мозаики за допустимый диапазон
-// `[0, max_m]` — тот самый, в который `video_warp_sample_mosaic_pos` её прижимает (`clamp`).
+// Только для варианта со сводкой (flight-recorder 01a). Допуск на шум `f32` при проверке «за краем мозаики», в индексах
+// пикселей мозаики (1/128 пикселя). Позиция, лежащая НА границе по построению (окно ровно впритык к краю сенсора,
+// масштаб 1:1), приходит из сетки с шумом округления порядка 1e-7 (у правого края 4K — до 5e-4); без допуска такой
+// шум принимался бы за выход за край и красил в `edge_px` целый столбец кадра. Прижатие позиции при этом смещает её
+// не больше допуска — на картинке это не видно. Зеркало `EDGE_TOLERANCE_MOSAIC_PX` в тесте
+// `video_tail_summary_warp.rs`.
+const float VIDEO_WARP_EDGE_TOLERANCE = 1.0 / 128.0;
+
+// Вышла ли позиция выборки мозаики за допустимый диапазон `[0, max_m]` (тот самый, в который
+// `video_warp_sample_mosaic_pos` её прижимает) больше, чем на допуск `VIDEO_WARP_EDGE_TOLERANCE`.
 bool video_warp_position_outside_mosaic(vec2 m_pos, vec2 max_m) {
-    return any(lessThan(m_pos, vec2(0.0))) || any(greaterThan(m_pos, max_m));
+    return any(lessThan(m_pos, vec2(-VIDEO_WARP_EDGE_TOLERANCE)))
+        || any(greaterThan(m_pos, max_m + VIDEO_WARP_EDGE_TOLERANCE));
 }
 
-// Копия `video_warp_sample_block2x2` (те же вызовы и выражения, цвет не меняется), которая дополнительно считает
-// `edge_px` — сколько из четырёх пикселей блока 2×2 выбирались за пределами мозаики и были прижаты к краю.
+// Копия `video_warp_sample_block2x2` (те же вызовы и выражения, цвет не меняется), которая дополнительно отдаёт позиции
+// выборки четырёх пикселей блока 2×2 и границу мозаики `max_m`: по ним `video_fused_warp_summary.glsl` считает `edge_px`,
+// запас до края и сдвиг относительно «неподвижной камеры».
 void video_warp_sample_block2x2_observed(
     uint cx,
     uint cy,
@@ -155,12 +165,16 @@ void video_warp_sample_block2x2_observed(
     out vec3 rgb01,
     out vec3 rgb11,
     out uvec2 valid_center,
-    out uint edge_px
+    out vec2 m00,
+    out vec2 m10,
+    out vec2 m01,
+    out vec2 m11,
+    out vec2 max_m
 ) {
-    vec2 m00, m10, m01, m11, m_center;
+    vec2 m_center;
     video_warp_block2x2_positions(cx, cy, out_w, out_h, m00, m10, m01, m11, m_center);
 
-    vec2 max_m = vec2(float(warp_grid.grid_info.z * 2u - 1u), float(warp_grid.grid_info.w * 2u - 1u));
+    max_m = vec2(float(warp_grid.grid_info.z * 2u - 1u), float(warp_grid.grid_info.w * 2u - 1u));
     vec2 max_c = vec2(float(warp_grid.grid_info.z - 1u), float(warp_grid.grid_info.w - 1u));
     vec2 inv_cap = 1.0 / vec2(textureSize(cleaned_cells, 0));
     uint cfa_code = geometry.cfa_code;
@@ -170,10 +184,5 @@ void video_warp_sample_block2x2_observed(
     rgb10 = video_warp_sample_mosaic_pos(m10, inv_cap, max_m, max_c, cfa_code);
     rgb01 = video_warp_sample_mosaic_pos(m01, inv_cap, max_m, max_c, cfa_code);
     rgb11 = video_warp_sample_mosaic_pos(m11, inv_cap, max_m, max_c, cfa_code);
-
-    edge_px = (video_warp_position_outside_mosaic(m00, max_m) ? 1u : 0u)
-        + (video_warp_position_outside_mosaic(m10, max_m) ? 1u : 0u)
-        + (video_warp_position_outside_mosaic(m01, max_m) ? 1u : 0u)
-        + (video_warp_position_outside_mosaic(m11, max_m) ? 1u : 0u);
 }
 #endif

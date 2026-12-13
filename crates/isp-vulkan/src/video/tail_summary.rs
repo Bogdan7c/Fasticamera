@@ -1,8 +1,9 @@
 //! «Сводка шейдера» видео-хвоста (flight-recorder 01a, стадия `video_tail`): владелец двойников пайплайнов со сводкой,
 //! буферов сводки по слотам и учёта ожидающих сводок.
 //!
-//! Механизм (зоны, буфер, барьеры, чтение) — `gpu_vulkan::shader_summary`; смысл семи полей — шейдер
-//! `video_tail_summary.glsl`. Здесь — только склейка с хвостом:
+//! Механизм (зоны, буфер, барьеры, чтение) — `gpu_vulkan::shader_summary`; смысл одиннадцати полей (семь `video_tail`
+//! и четыре поля варпа, из которых журнал режет две записи) — шейдер `video_tail_summary.glsl` и `tail_summary_fields.rs`.
+//! Здесь — только склейка с хвостом:
 //! * двойники `*_summary.comp` строятся ТОЛЬКО по запросу ([`super::VideoFastIsp::ensure_tail_summary`]); обычный
 //!   `VideoFastIsp::new` их не строит, поэтому число пайплайнов при взведении камеры не меняется;
 //! * кадр выбирает исполнение явным [`TailSummary`]: `Off` — ровно прежний путь и прежние пайплайны;
@@ -14,7 +15,7 @@ use gpu_vulkan::context::GpuContext;
 use gpu_vulkan::error::GpuError;
 use gpu_vulkan::shader_summary::{
     GroupCount2d, ShaderSummaryBuffers, SummaryActivation, SummaryCollect, SummaryDispatchShape, SummaryError,
-    SummaryFields, SummaryGrid, SummaryReadout, SummaryZoneMap, UnitExtent,
+    SummaryFields, SummaryGrid, SummaryReadout, SummaryStageWords, SummaryZoneMap, UnitExtent,
 };
 use isp_model::output::OutputRendering;
 use isp_model::params::IspParams;
@@ -24,23 +25,12 @@ use super::config::{VideoEncoderWriteSupport, VideoTailColorMode, WarpWindowMode
 use super::tail_output::TailPassFlavor;
 use super::tail_pass::{VIDEO_LOCAL_CELLS_X, VIDEO_LOCAL_CELLS_Y};
 use super::tail_passes::{TailOutputChoice, VideoTailPasses};
+use super::tail_summary_fields::{MAX_SUM_FIELD_VALUE_PER_PIXEL, SHADER_FIELD_KINDS, SHADER_FIELD_NAMES};
+use super::warp::VideoWarpInput;
+use super::warp_still::{still_in_plane_coordinates, still_stage_words};
+use crate::plane_mapping::PlaneMapping;
 use crate::quality::QualityError;
 use crate::quality::pass::PassPushConstants;
-
-/// Имена семи полей сводки хвоста по порядку полей шейдера (`video_tail_summary.glsl`, там же — точные определения).
-pub const VIDEO_TAIL_SUMMARY_FIELD_NAMES: &[&str] = &[
-    "clipped_px",
-    "crushed_px",
-    "over_range_px",
-    "out_of_gamut_px",
-    "luma_q1023_sum",
-    "high_lut_weight_q255_sum",
-    "edge_px",
-];
-
-/// Наибольший вклад одного пикселя в одно поле (`luma_q1023_sum` — до 1023): по нему проверяется, что сумма по зоне
-/// помещается в `u32` шейдера.
-const MAX_FIELD_VALUE_PER_PIXEL: u64 = 1023;
 
 /// Размер рабочей группы хвоста в пикселях выхода: группа `32×4` ячеек 2×2 = `64×8` пикселей.
 const GROUP_PIXELS_X: u32 = VIDEO_LOCAL_CELLS_X * 2;
@@ -111,6 +101,26 @@ impl TailSummaryUnit {
     }
 }
 
+/// Есть ли у собранной сводки поля варпа (запись `video_warp` слоя `stabilization`) и чем они заполнены.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WarpSummaryState {
+    /// Хвост без варпа (`ha`): полей варпа нет, записи `video_warp` не будет.
+    NotWarped,
+    /// Варп есть, но «неподвижная камера» сетке не приложена ([`super::VideoWarpGrid::with_still_reference`]): запас до
+    /// края и `edge_px` посчитаны, а сдвиг — нет (нули). Писать из такой сводки `video_warp` нельзя: нули выглядели бы
+    /// как «выборка стоит ровно на неподвижной камере».
+    StillReferenceMissing,
+    /// Варп с «неподвижной камерой»: все поля `video_warp` посчитаны.
+    Complete,
+}
+
+impl WarpSummaryState {
+    /// Годится ли сводка для записи `video_warp`.
+    pub const fn has_warp_record(self) -> bool {
+        matches!(self, Self::Complete)
+    }
+}
+
 /// Описание собранной сводки хвоста: по какой карте зон читать слова и где они записаны.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TailSummaryInfo {
@@ -120,6 +130,8 @@ pub struct TailSummaryInfo {
     pub variant: TailSummaryVariant,
     /// Единица зон.
     pub unit: TailSummaryUnit,
+    /// Что в сводке про варп.
+    pub warp: WarpSummaryState,
 }
 
 /// Итог [`super::VideoFastIsp::collect_tail_summary`].
@@ -146,8 +158,56 @@ pub(super) enum TailSummaryFrame {
 pub(super) struct TailSummaryStage {
     passes: VideoTailPasses,
     buffers: ShaderSummaryBuffers,
-    /// Вариант хвоста ожидающей сводки слота (параллельно `ShaderSummaryBuffers::is_pending`).
-    pending_variant: Vec<Option<TailSummaryVariant>>,
+    /// Вариант хвоста и состояние полей варпа ожидающей сводки слота (параллельно `ShaderSummaryBuffers::is_pending`).
+    pending_frame: Vec<Option<PendingTailFrame>>,
+}
+
+/// Что стадия помнит о записанном, но не собранном кадре слота.
+#[derive(Debug, Clone, Copy)]
+struct PendingTailFrame {
+    variant: TailSummaryVariant,
+    warp: WarpSummaryState,
+}
+
+/// Что кадр передаёт сводке про варп: состояние полей и слова стадии заголовка («неподвижная камера» в координатах
+/// мозаики). Считается ДО записи команд; у `NotWarped` и `StillReferenceMissing` слова пустые.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct WarpSummaryInputs {
+    pub state: WarpSummaryState,
+    pub stage_words: SummaryStageWords,
+}
+
+impl WarpSummaryInputs {
+    /// По варпу кадра: без сетки — `NotWarped`; сетка без «неподвижной камеры» — `StillReferenceMissing`; иначе
+    /// камера переводится в координаты мозаики плоскости теми же формулами, что узлы сетки (`warp_still.rs`).
+    pub(super) fn of_frame(
+        warp: VideoWarpInput<'_>,
+        plane: PlaneMapping,
+        valid_area_size: camera_contract::geometry::PixelSize,
+        cell_origin_in_valid: ash::vk::Offset2D,
+    ) -> Self {
+        let VideoWarpInput::Grid(grid) = warp else {
+            return Self {
+                state: WarpSummaryState::NotWarped,
+                stage_words: SummaryStageWords::NONE,
+            };
+        };
+        let Some(still) = grid.still_reference() else {
+            return Self {
+                state: WarpSummaryState::StillReferenceMissing,
+                stage_words: SummaryStageWords::NONE,
+            };
+        };
+        let in_plane = still_in_plane_coordinates(still, plane, valid_area_size, cell_origin_in_valid);
+        let stage_words = still_stage_words(in_plane);
+        // Не конечное отображение (порча входа) шейдер не получит: сдвиг не считался бы, и сводка про это скажет.
+        let state = if stage_words == SummaryStageWords::NONE {
+            WarpSummaryState::StillReferenceMissing
+        } else {
+            WarpSummaryState::Complete
+        };
+        Self { state, stage_words }
+    }
 }
 
 impl TailSummaryStage {
@@ -160,7 +220,7 @@ impl TailSummaryStage {
         encoder_write: VideoEncoderWriteSupport,
     ) -> Result<Self, QualityError> {
         require_dual_lut(color_mode)?;
-        let fields = SummaryFields::new(VIDEO_TAIL_SUMMARY_FIELD_NAMES).map_err(summary_error)?;
+        let fields = SummaryFields::with_kinds(SHADER_FIELD_NAMES, SHADER_FIELD_KINDS).map_err(summary_error)?;
         let passes = VideoTailPasses::new(
             context,
             frame_slots,
@@ -172,7 +232,7 @@ impl TailSummaryStage {
         Ok(Self {
             passes,
             buffers,
-            pending_variant: vec![None; frame_slots],
+            pending_frame: vec![None; frame_slots],
         })
     }
 
@@ -186,7 +246,7 @@ impl TailSummaryStage {
     }
 
     /// Записывает хвост кадра со сводкой: заголовок и обнуление → dispatch двойника → барьер чтения хоста.
-    /// `summary` — что записать в заголовок и какой вариант хвоста пишется.
+    /// `summary` — что записать в заголовок, какой вариант хвоста пишется и что кадр передаёт про варп.
     #[expect(
         clippy::too_many_arguments,
         reason = "параметры записи хвоста кадра, как у `VideoTailPasses::record`"
@@ -195,14 +255,14 @@ impl TailSummaryStage {
         &mut self,
         command_buffer: ash::vk::CommandBuffer,
         frame_slot: usize,
-        summary: (SummaryActivation, TailSummaryVariant),
+        summary: (SummaryActivation, TailSummaryVariant, WarpSummaryInputs),
         params: &IspParams,
         push: &PassPushConstants,
         warp_mode: WarpWindowMode,
         output: TailOutputChoice,
     ) -> Result<(), QualityError> {
-        let (activation, variant) = summary;
-        self.record_begin(command_buffer, frame_slot, activation, variant)?;
+        let (activation, variant, warp) = summary;
+        self.record_begin(command_buffer, frame_slot, activation, variant, warp)?;
         self.passes
             .record(command_buffer, frame_slot, params, push, warp_mode, output)?;
         self.record_end(command_buffer, frame_slot)
@@ -220,12 +280,16 @@ impl TailSummaryStage {
         frame_slot: usize,
         activation: SummaryActivation,
         variant: TailSummaryVariant,
+        warp: WarpSummaryInputs,
     ) -> Result<(), QualityError> {
         self.buffers
-            .record_begin(command_buffer, frame_slot, activation)
+            .record_begin_with_stage_words(command_buffer, frame_slot, activation, warp.stage_words)
             .map_err(summary_error)?;
         let pending = matches!(activation, SummaryActivation::Collect { .. });
-        self.pending_variant[frame_slot] = pending.then_some(variant);
+        self.pending_frame[frame_slot] = pending.then_some(PendingTailFrame {
+            variant,
+            warp: warp.state,
+        });
         Ok(())
     }
 
@@ -239,8 +303,8 @@ impl TailSummaryStage {
     /// Кадр без сводки (или не отправленный сабмит): ожидающая сводка слота снимается без чтения.
     pub(super) fn discard_pending(&mut self, frame_slot: usize) -> Result<(), QualityError> {
         self.buffers.note_not_submitted(frame_slot).map_err(summary_error)?;
-        if let Some(variant) = self.pending_variant.get_mut(frame_slot) {
-            *variant = None;
+        if let Some(pending) = self.pending_frame.get_mut(frame_slot) {
+            *pending = None;
         }
         Ok(())
     }
@@ -254,8 +318,8 @@ impl TailSummaryStage {
         match self.buffers.collect(frame_slot, readout).map_err(summary_error)? {
             SummaryCollect::NothingPending => Ok(TailSummaryCollect::NothingPending),
             SummaryCollect::Ready(zone_map) => {
-                let variant = self
-                    .pending_variant
+                let pending = self
+                    .pending_frame
                     .get_mut(frame_slot)
                     .and_then(Option::take)
                     .ok_or_else(|| QualityError::InvalidInput {
@@ -263,8 +327,9 @@ impl TailSummaryStage {
                     })?;
                 Ok(TailSummaryCollect::Ready(TailSummaryInfo {
                     zone_map,
-                    variant,
+                    variant: pending.variant,
                     unit: TailSummaryUnit::Pixel,
+                    warp: pending.warp,
                 }))
             }
         }
@@ -317,10 +382,10 @@ fn check_grid_fits_frame(
     Ok(shape)
 }
 
-/// Сумма яркости (до 1023 на пиксель) самой большой зоны обязана помещаться в `u32` шейдера: иначе она молча
-/// завернулась бы. На 4K это значит «сетка не крупнее 2×1»; сетки продукта (4×4 и мельче) далеки от предела.
+/// Сумма яркости и сумма сдвигов (до 1023 на пиксель) самой большой зоны обязаны помещаться в `u32` шейдера: иначе
+/// они молча завернулись бы (поля «максимум» переполнения не знают). На 4K это значит «сетка не крупнее 2×1»; сетки продукта (4×4 и мельче) далеки от предела.
 fn check_sums_fit(zone_map: &SummaryZoneMap, target_extent: ash::vk::Extent2D) -> Result<(), QualityError> {
-    if zone_map.max_zone_units() * MAX_FIELD_VALUE_PER_PIXEL > u64::from(u32::MAX) {
+    if zone_map.max_zone_units() * MAX_SUM_FIELD_VALUE_PER_PIXEL > u64::from(u32::MAX) {
         return Err(QualityError::InvalidInput {
             what: format!(
                 "сетка сводки {}×{} слишком крупна для кадра {}×{}: зона до {} пикселей, сумма яркости не поместится в \
@@ -529,7 +594,10 @@ mod tests {
         assert_eq!(TailSummaryVariant::HaAcescct.name(), "ha_acescct");
         assert_eq!(TailSummaryVariant::WarpAcescct.name(), "warp_acescct");
         assert_eq!(TailSummaryUnit::Pixel.name(), "px");
-        assert_eq!(VIDEO_TAIL_SUMMARY_FIELD_NAMES.len(), 7);
-        assert!(SummaryFields::new(VIDEO_TAIL_SUMMARY_FIELD_NAMES).is_ok());
+        assert_eq!(
+            super::super::tail_summary_fields::VIDEO_TAIL_SUMMARY_FIELD_NAMES.len(),
+            7
+        );
+        assert!(SummaryFields::new(super::super::tail_summary_fields::VIDEO_TAIL_SUMMARY_FIELD_NAMES).is_ok());
     }
 }

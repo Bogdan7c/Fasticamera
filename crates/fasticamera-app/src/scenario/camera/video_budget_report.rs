@@ -22,6 +22,7 @@ use serde::Serialize;
 
 use super::video_budget_measurement::{ActionRecord, RecordingLosses, RecordingMeasurement, RepeatedFrames};
 use super::video_budget_sensor_rate::recording_sensor_fps;
+use super::video_budget_stabilizer::StabilizerReport;
 use super::video_budget_timing_report::{TimingReport, suppressed_work};
 use super::video_render_integrity::{EncoderLossView, RecordingStartView};
 use super::video_ui_smoke_clips::ClipRecord;
@@ -172,6 +173,10 @@ pub struct VideoBudgetReport {
     pub recording: Option<RecordingReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub losses: Option<LossesReport>,
+    /// Счётчики стабилизатора за окно записи (снимки на нажатии `Record`, перед `Stop`, на сохранении файла и их
+    /// разности): по ним ПК-скрипт сверяет журнал слоя `stabilization` с прежней диагностикой.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stabilizer: Option<StabilizerReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timing: Option<TimingReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -324,6 +329,7 @@ pub fn build_report(input: ReportInput) -> VideoBudgetReport {
             counters,
         }
     });
+    let stabilizer = measurement.as_ref().map(|m| StabilizerReport::of(&m.stabilizer));
     let derived = measurement.as_ref().map(|m| DerivedReport {
         recorded_s: round2(m.recorded_ms as f64 / 1_000.0),
         loops_per_s: per_second(m.timing_at_stop.window.iterations, m.window_ms),
@@ -341,6 +347,7 @@ pub fn build_report(input: ReportInput) -> VideoBudgetReport {
         clip,
         recording,
         losses,
+        stabilizer,
         timing,
         derived,
         budget,

@@ -15,9 +15,14 @@ pub const SUMMARY_MAX_GRID_SIDE: u32 = 16;
 pub const SUMMARY_MAX_ZONES: usize = (SUMMARY_MAX_GRID_SIDE * SUMMARY_MAX_GRID_SIDE) as usize;
 /// Наибольшее число полей на зону: буфер сводки выделяется под него один раз, смена сетки не перевыделяет.
 pub const SUMMARY_MAX_FIELDS: usize = 12;
-/// Слов заголовка буфера сводки: `[0]` колонки, `[1]` строки, `[2]` полей на зону, остальное резерв (зеркало
-/// `SHADER_SUMMARY_HEADER_WORDS` в `shader_summary.glsl`).
+/// Слов заголовка буфера сводки: `[0]` колонки, `[1]` строки, `[2]` полей на зону, `[3..8]` — слова стадии
+/// ([`SummaryStageWords`](super::SummaryStageWords)) (зеркало `SHADER_SUMMARY_HEADER_WORDS` в `shader_summary.glsl`).
 pub const SUMMARY_HEADER_WORDS: usize = 8;
+/// Слов стадии в заголовке (`[3..8]`): параметры, которые стадия передаёт своему шейдеру (зеркало
+/// `SHADER_SUMMARY_STAGE_WORDS` в `shader_summary.glsl`).
+pub const SUMMARY_STAGE_WORDS: usize = 5;
+/// Номер первого слова стадии в заголовке.
+pub const SUMMARY_FIRST_STAGE_WORD: usize = 3;
 /// Смещение первого накопителя в словах (сразу за заголовком).
 pub const SUMMARY_ACCUMULATOR_OFFSET_WORDS: usize = SUMMARY_HEADER_WORDS;
 
@@ -64,12 +69,47 @@ impl SummaryGrid {
     }
 }
 
-/// Имена полей сводки одной стадии: `1..=12` уникальных непустых имён в `snake_case`.
+/// Как копится поле сводки внутри зоны. Вид известен и шейдеру (маска `SHADER_SUMMARY_MAX_FIELD_MASK`), и Rust-стороне:
+/// от него зависит и сложение в шейдере, и раскодирование при чтении, и проверка переполнения суммы.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SummaryFieldKind {
+    /// Сумма вкладов (`atomicAdd`). Сумма по зоне обязана помещаться в `u32` — это проверяет стадия.
+    Sum,
+    /// Наибольший вклад по зоне (`atomicMax`); зона без вкладов даёт 0. Переполнения нет по построению.
+    Max,
+    /// Наименьший вклад по зоне, не больше `cap`: шейдер копит `cap - min(value, cap)` как максимум, а чтение
+    /// возвращает натуральное значение `cap - накопленное`. Зона без вкладов даёт `cap` («не меньше предела»).
+    /// `cap` общая у шейдера и Rust (стадия держит её в одном месте).
+    MinAtMost {
+        /// Предел значения: меньше не бывает, больше — не различается.
+        cap: u32,
+    },
+}
+
+impl SummaryFieldKind {
+    /// Копится ли поле максимумом (то есть его бит стоит в маске шейдера): `Max` и `MinAtMost`.
+    pub const fn accumulates_by_maximum(self) -> bool {
+        !matches!(self, Self::Sum)
+    }
+
+    /// Накопленное слово буфера → натуральное значение поля (для `MinAtMost` — разворот `cap - слово`).
+    pub(super) const fn decode(self, accumulated: u32) -> u32 {
+        match self {
+            Self::Sum | Self::Max => accumulated,
+            // Накопленное не превышает `cap` по построению; насыщающее вычитание защищает от порчи буфера.
+            Self::MinAtMost { cap } => cap.saturating_sub(accumulated),
+        }
+    }
+}
+
+/// Имена полей сводки одной стадии: `1..=12` уникальных непустых имён в `snake_case`, плюс вид каждого поля.
 ///
 /// Имена `'static`: их объявляет сама стадия константой, сводка хранит только ссылку (без выделения памяти).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SummaryFields {
     names: &'static [&'static str],
+    /// Вид каждого поля (`None` — все поля суммы, как у стадий до появления «максимума»).
+    kinds: Option<&'static [SummaryFieldKind]>,
 }
 
 impl SummaryFields {
@@ -92,7 +132,47 @@ impl SummaryFields {
                 return Err(invalid(format!("имя {name:?} повторяется")));
             }
         }
-        Ok(Self { names })
+        Ok(Self { names, kinds: None })
+    }
+
+    /// Те же имена, но с видом каждого поля (`kinds[i]` — вид поля `names[i]`). Число видов обязано совпасть с числом
+    /// имён; предел `cap` у `MinAtMost` — не нуль (иначе поле всегда пусто и бессмысленно).
+    pub fn with_kinds(
+        names: &'static [&'static str],
+        kinds: &'static [SummaryFieldKind],
+    ) -> Result<Self, SummaryError> {
+        let fields = Self::new(names)?;
+        if kinds.len() != names.len() {
+            return Err(SummaryError::InvalidFields {
+                reason: format!("видов полей {} при {} именах", kinds.len(), names.len()),
+            });
+        }
+        if kinds
+            .iter()
+            .any(|kind| matches!(kind, SummaryFieldKind::MinAtMost { cap: 0 }))
+        {
+            return Err(SummaryError::InvalidFields {
+                reason: "предел поля «минимум» не может быть нулём".to_owned(),
+            });
+        }
+        Ok(Self {
+            kinds: Some(kinds),
+            ..fields
+        })
+    }
+
+    /// Вид поля `index` (`Sum`, если виды не заданы или номер вне набора).
+    pub fn kind(self, index: usize) -> SummaryFieldKind {
+        self.kinds
+            .and_then(|kinds| kinds.get(index).copied())
+            .unwrap_or(SummaryFieldKind::Sum)
+    }
+
+    /// Маска полей, копящихся максимумом (бит `i` — поле `i`): значение `SHADER_SUMMARY_MAX_FIELD_MASK` шейдера.
+    pub fn max_field_mask(self) -> u32 {
+        (0..self.len())
+            .filter(|&index| self.kind(index).accumulates_by_maximum())
+            .fold(0_u32, |mask, index| mask | (1_u32 << index))
     }
 
     /// Имена по порядку полей (порядок = номер поля в шейдере).
@@ -375,6 +455,54 @@ mod tests {
             assert!(
                 matches!(SummaryFields::new(names), Err(SummaryError::InvalidFields { .. })),
                 "{names:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn field_kinds_give_the_shader_mask_and_decode_inverted_minimums() {
+        static NAMES: [&str; 4] = ["count_sum", "peak_max", "floor_min", "other_sum"];
+        static KINDS: [SummaryFieldKind; 4] = [
+            SummaryFieldKind::Sum,
+            SummaryFieldKind::Max,
+            SummaryFieldKind::MinAtMost { cap: 100 },
+            SummaryFieldKind::Sum,
+        ];
+        let fields = SummaryFields::with_kinds(&NAMES, &KINDS).unwrap();
+        // Биты 1 и 2: «максимум» и «минимум» копятся максимумом; суммы — нет.
+        assert_eq!(fields.max_field_mask(), 0b0110);
+        assert_eq!(fields.kind(0), SummaryFieldKind::Sum);
+        assert_eq!(fields.kind(2), SummaryFieldKind::MinAtMost { cap: 100 });
+        // Имена без видов — все суммы, маска пуста (прежние стадии не меняются).
+        let sums = SummaryFields::new(&NAMES).unwrap();
+        assert_eq!(sums.max_field_mask(), 0);
+        assert_eq!(sums.kind(1), SummaryFieldKind::Sum);
+        // Раскодирование: сумма и максимум — как есть; минимум — `cap - накопленное`, пустая зона даёт `cap`.
+        assert_eq!(SummaryFieldKind::Sum.decode(7), 7);
+        assert_eq!(SummaryFieldKind::Max.decode(7), 7);
+        let minimum = SummaryFieldKind::MinAtMost { cap: 100 };
+        assert_eq!(minimum.decode(0), 100, "вкладов не было: «не меньше предела»");
+        assert_eq!(minimum.decode(100 - 37), 37);
+        assert_eq!(minimum.decode(100), 0);
+        assert_eq!(
+            minimum.decode(u32::MAX),
+            0,
+            "порча накопителя не даёт отрицательных значений"
+        );
+    }
+
+    #[test]
+    fn kinds_must_match_names_and_minimum_cap_must_be_positive() {
+        static NAMES: [&str; 2] = ["a_px", "b_min"];
+        static SHORT: [SummaryFieldKind; 1] = [SummaryFieldKind::Sum];
+        static ZERO_CAP: [SummaryFieldKind; 2] = [SummaryFieldKind::Sum, SummaryFieldKind::MinAtMost { cap: 0 }];
+        for kinds in [&SHORT[..], &ZERO_CAP[..]] {
+            assert!(
+                matches!(
+                    SummaryFields::with_kinds(&NAMES, kinds),
+                    Err(SummaryError::InvalidFields { .. })
+                ),
+                "{kinds:?}"
             );
         }
     }

@@ -15,6 +15,7 @@ use render_loop::path_timing::VideoPathTiming;
 use render_loop::viewfinder::GpuWorkSuppression;
 use serde::Serialize;
 
+use super::video_budget_stabilizer::StabilizerWindow;
 use super::video_render_integrity::RenderRecordingIntegrity;
 use crate::video_budget_config::BudgetAction;
 
@@ -234,6 +235,8 @@ pub struct RecordingMeasurement {
     pub integrity_before: RenderRecordingIntegrity,
     /// Счётчики рендера в тик, когда файл сохранён (хвост стопа уже учтён).
     pub integrity_after: RenderRecordingIntegrity,
+    /// Счётчики стабилизатора на нажатии `Record`, перед `Stop` и на сохранении файла (`video_budget_stabilizer`).
+    pub stabilizer: StabilizerWindow,
     /// Сводки окна замера в тик перед нажатием стопа (могут отставать от «сейчас» до 250 мс: рендер пересчитывает
     /// сводки при опросе диагностики).
     pub timing_at_stop: VideoPathTiming,

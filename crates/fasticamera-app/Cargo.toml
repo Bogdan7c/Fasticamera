@@ -99,6 +99,9 @@ scene-estimation.workspace = true
 # Стенд насыщения со стадией над мозаикой (`denoise` 05, G1): учебная стадия «эхо прошлого кадра» с памятью —
 # проверка детерминированного отпечатка и учёта памяти стадии на настоящем GPU ПК. В обычные зависимости не входит.
 lab-stages.workspace = true
+# Сквозной тест стабилизации (flight-recorder 03): повтор стабилизатора на ПК по журналу, снятому цепочкой записи `.mov`.
+# Только dev: проверка границ crate-ов dev-зависимости не считает (`COUNTED_DEPENDENCY_KINDS`).
+stab-replay = { path = "../stab-replay" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni.workspace = true

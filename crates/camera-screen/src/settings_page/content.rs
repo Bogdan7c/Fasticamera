@@ -35,6 +35,8 @@ pub enum ToggleTarget {
     DebugAllLayers,
     /// Тумблер одного слоя журнала.
     DebugLayer(DebugLayer),
+    /// Тумблер «Full Warp Grid»: полная сетка искажения стабилизатора в журнале.
+    DebugWarpGrid,
 }
 
 impl ToggleTarget {
@@ -43,7 +45,7 @@ impl ToggleTarget {
         use settings_contract::{
             AutoLowLightFpsSetting, DenoiseLayerToggle, FlightRecorderSwitch, FrontMirror, Haptics,
             ImageAlignmentSetting, LayerSwitch, LockCameraSetting, MotionShutterCapSetting, Preserve, VideoQuickChoice,
-            VideoRecordSoundSetting,
+            VideoRecordSoundSetting, WarpGridSetting,
         };
         use video_contract::{AudioLimiterToggle, ViewAssistMode};
 
@@ -117,6 +119,11 @@ impl ToggleTarget {
                 layer,
                 switch: layer_switch,
             },
+            ToggleTarget::DebugWarpGrid => SettingChange::DebugWarpGrid(if on {
+                WarpGridSetting::Full
+            } else {
+                WarpGridSetting::SummaryOnly
+            }),
         }
     }
 }

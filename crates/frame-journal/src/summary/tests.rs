@@ -194,6 +194,27 @@ fn base_queue_record_did_not_grow() {
 
 const BASE_QUEUED_RECORD_SIZE: usize = 96;
 
+/// Слой `stabilization` тоже не растит основную очередь: его широкие записи едут по своей полосе, а в основной
+/// очереди (в предыстории) лежит только `Box` на тело.
+#[test]
+fn stabilization_lane_record_is_wide_and_the_base_queue_stays_small() {
+    use std::mem::size_of;
+
+    use crate::record::{StabilizationLine, StabilizationRecord};
+    // Самая крупная запись — полная сетка 17×17 (578 чисел `f32`): место полосы весит около 2,4 КБ.
+    assert!(size_of::<StabilizationRecord>() >= 17 * 17 * 2 * 4);
+    assert!(
+        size_of::<StabilizationRecord>() < 4096,
+        "место полосы слоя разрослось: {} байт",
+        size_of::<StabilizationRecord>()
+    );
+    assert!(
+        size_of::<StabilizationLine>() <= 16,
+        "строка слоя в очереди — тег и указатель"
+    );
+    assert_eq!(size_of::<QueuedRecord>(), BASE_QUEUED_RECORD_SIZE);
+}
+
 /// Приёмник-пустышка: сетка по умолчанию, сводка не собирается.
 #[test]
 fn disabled_sink_has_the_default_grid_and_never_builds_a_summary() {

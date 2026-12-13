@@ -20,8 +20,8 @@ use crate::host_buffer::{HostBuffer, HostBufferUsage};
 
 use super::error::SummaryError;
 use super::layout::{
-    SUMMARY_ACCUMULATOR_OFFSET_WORDS, SUMMARY_HEADER_WORDS, SUMMARY_MAX_FIELDS, SUMMARY_MAX_ZONES,
-    SummaryDispatchShape, SummaryFields, SummaryGrid, SummaryZoneMap,
+    SUMMARY_ACCUMULATOR_OFFSET_WORDS, SUMMARY_FIRST_STAGE_WORD, SUMMARY_HEADER_WORDS, SUMMARY_MAX_FIELDS,
+    SUMMARY_MAX_ZONES, SUMMARY_STAGE_WORDS, SummaryDispatchShape, SummaryFields, SummaryGrid, SummaryZoneMap,
 };
 use super::readout::SummaryReadout;
 
@@ -42,6 +42,32 @@ pub enum SummaryActivation {
     /// Вариант шейдера со сводкой, но заголовок обнулён: шейдер не делает ничего (замер цены «переключателя внутри
     /// одного шейдера»). Накопители обнуляются целиком, слот НЕ ожидает сбора.
     DisabledInHeader,
+}
+
+/// Слова стадии заголовка (`[3..8]`): параметры, которые стадия передаёт СВОЕМУ шейдеру сводки (например, «неподвижная
+/// камера» для сдвига выборки). Механизм их смысла не знает и не читает. Пять 32-битных слов; вещественные кладутся
+/// битами (`f32::to_bits`), шейдер читает `uintBitsToFloat(shader_summary_stage_word(i))`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SummaryStageWords([u32; SUMMARY_STAGE_WORDS]);
+
+impl SummaryStageWords {
+    /// Слов нет (все нули): так писал заголовок механизм до появления слов стадии.
+    pub const NONE: Self = Self([0; SUMMARY_STAGE_WORDS]);
+
+    /// Слова по порядку; лишние нули дополняются, больше пяти — ошибка вызывающего (`None`).
+    pub fn from_words(words: &[u32]) -> Option<Self> {
+        if words.len() > SUMMARY_STAGE_WORDS {
+            return None;
+        }
+        let mut padded = [0_u32; SUMMARY_STAGE_WORDS];
+        padded[..words.len()].copy_from_slice(words);
+        Some(Self(padded))
+    }
+
+    /// Слова как массив (по порядку заголовка).
+    pub const fn as_array(&self) -> &[u32; SUMMARY_STAGE_WORDS] {
+        &self.0
+    }
 }
 
 /// Итог [`ShaderSummaryBuffers::record_begin`]: различие важно читателю журнала (потерянная сводка прошлого кадра).
@@ -147,16 +173,28 @@ impl ShaderSummaryBuffers {
         slot: usize,
         activation: SummaryActivation,
     ) -> Result<SummaryBegin, SummaryError> {
+        self.record_begin_with_stage_words(command_buffer, slot, activation, SummaryStageWords::NONE)
+    }
+
+    /// То же, что [`Self::record_begin`], но в заголовок дополнительно пишутся слова стадии (`stage_words`) — параметры
+    /// кадра для шейдера стадии. При `DisabledInHeader` слова не пишутся (шейдер выключен и заголовок не читает).
+    pub fn record_begin_with_stage_words(
+        &mut self,
+        command_buffer: vk::CommandBuffer,
+        slot: usize,
+        activation: SummaryActivation,
+        stage_words: SummaryStageWords,
+    ) -> Result<SummaryBegin, SummaryError> {
         self.check_slot(slot)?;
         let field_count = self.fields.len();
         let (header, zone_map, zeroed_words) = match activation {
             SummaryActivation::Collect { grid, shape } => {
                 let map = SummaryZoneMap::new(grid, shape);
-                let header = summary_header(map.columns(), map.rows(), field_count);
+                let header = summary_header(map.columns(), map.rows(), field_count, stage_words);
                 (header, Some(map), map.zone_count() * field_count)
             }
             SummaryActivation::DisabledInHeader => (
-                summary_header(0, 0, field_count),
+                summary_header(0, 0, field_count, SummaryStageWords::NONE),
                 None,
                 SUMMARY_MAX_ZONES * SUMMARY_MAX_FIELDS,
             ),
@@ -206,10 +244,26 @@ impl ShaderSummaryBuffers {
             (SUMMARY_ACCUMULATOR_OFFSET_WORDS * std::mem::size_of::<u32>()) as u64,
             destination,
         )?;
+        // Поля «минимум» лежат в буфере перевёрнутыми (шейдер копит их максимумом): читатель получает натуральные числа.
+        self.decode_fields_in_place(destination);
         readout.mark_filled(zone_map, field_count);
         // Только после успешного чтения: при ошибке слот остаётся ожидающим.
         self.pending[index] = None;
         Ok(SummaryCollect::Ready(zone_map))
+    }
+
+    /// Разворачивает накопленные слова полей «минимум» в натуральные значения (остальные поля не трогает). Память не
+    /// выделяется; для стадий без «минимума» цикл не делает ничего.
+    fn decode_fields_in_place(&self, words: &mut [u32]) {
+        let field_count = self.fields.len();
+        if self.fields.max_field_mask() == 0 {
+            return;
+        }
+        for zone_words in words.chunks_exact_mut(field_count) {
+            for (index, word) in zone_words.iter_mut().enumerate() {
+                *word = self.fields.kind(index).decode(*word);
+            }
+        }
     }
 
     /// Командный буфер слота не отправлен: ожидание снимается без чтения (сводка не будет записана GPU).
@@ -246,12 +300,43 @@ impl ShaderSummaryBuffers {
     }
 }
 
-/// Заголовок буфера: колонки, строки, полей на зону, остальное резерв (раскладка — в `shader_summary.glsl`).
-fn summary_header(columns: u32, rows: u32, field_count: usize) -> [u32; SUMMARY_HEADER_WORDS] {
+/// Заголовок буфера: колонки, строки, полей на зону, слова стадии (раскладка — в `shader_summary.glsl`).
+fn summary_header(
+    columns: u32,
+    rows: u32,
+    field_count: usize,
+    stage_words: SummaryStageWords,
+) -> [u32; SUMMARY_HEADER_WORDS] {
     let mut header = [0_u32; SUMMARY_HEADER_WORDS];
     header[0] = columns;
     header[1] = rows;
     // `field_count` ≤ 12 (проверено в `SummaryFields`), в `u32` помещается всегда.
     header[2] = u32::try_from(field_count).unwrap_or(u32::MAX);
+    header[SUMMARY_FIRST_STAGE_WORD..SUMMARY_FIRST_STAGE_WORD + SUMMARY_STAGE_WORDS]
+        .copy_from_slice(stage_words.as_array());
     header
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn header_puts_grid_field_count_and_stage_words_in_their_slots() {
+        let stage_words = SummaryStageWords::from_words(&[11, 22, 33]).unwrap();
+        let header = summary_header(4, 3, 11, stage_words);
+        assert_eq!(header, [4, 3, 11, 11, 22, 33, 0, 0]);
+        // Слова стадии не заходят на слова колонок/строк/полей.
+        assert_eq!(&header[..3], &[4, 3, 11]);
+    }
+
+    #[test]
+    fn stage_words_reject_more_than_five_and_pad_with_zeros() {
+        assert!(SummaryStageWords::from_words(&[1; 6]).is_none());
+        assert_eq!(SummaryStageWords::from_words(&[]).unwrap(), SummaryStageWords::NONE);
+        assert_eq!(
+            SummaryStageWords::from_words(&[7]).unwrap().as_array(),
+            &[7, 0, 0, 0, 0]
+        );
+    }
 }

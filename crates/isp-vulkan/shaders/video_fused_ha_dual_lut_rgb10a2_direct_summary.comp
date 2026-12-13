@@ -6,7 +6,7 @@
 #define VIDEO_DIRECT_ENCODER_OUTPUT_BINDING 7
 // ВАРИАНТ СО СВОДКОЙ (flight-recorder 01a, стадия `video_tail`): та же картинка, что у `video_fused_ha_dual_lut_rgb10a2_direct.comp`, плюс буфер сводки
 // в привязке 9 (следующей за всеми привязками варианта и картинками кодера). Включается выбором
-// варианта; обычный вариант не меняется. Семь полей — `video_tail_summary.glsl`.
+// варианта; обычный вариант не меняется. Одиннадцать полей (семь `video_tail` + четыре `video_warp`) — `video_tail_summary.glsl`.
 #define SHADER_SUMMARY_BINDING 9
-#define SHADER_SUMMARY_FIELDS 7
+#define SHADER_SUMMARY_FIELDS 11
 #include "video_fused_ha_dual_lut_body.glsl"

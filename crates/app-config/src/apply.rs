@@ -162,5 +162,6 @@ pub(crate) fn apply_change(settings: &mut AppSettings, change: SettingChange) ->
             assign(&mut settings.debug.layers, next)
         }
         SettingChange::DebugSummaryGrid(grid) => assign(&mut settings.debug.summary_grid, grid),
+        SettingChange::DebugWarpGrid(detail) => assign(&mut settings.debug.warp_grid, detail),
     })
 }

@@ -459,6 +459,14 @@ class RowTests(unittest.TestCase):
         self.assertEqual(row["applied"]["switches"], {"encoder_image_count": "surface_minimum"})
         self.assertEqual(row["status"], "passed")
 
+    def test_the_row_carries_the_pre_record_pause_of_the_plan(self) -> None:
+        result = self.analysed(budget_result(), even_stamps(60, 3))
+        result["report"]["plan"]["pre_record_ms"] = 2500
+
+        row = budget.build_row(result)
+
+        self.assertEqual(row["plan"]["pre_record_ms"], 2500)
+
     def test_a_loss_total_that_is_not_the_sum_of_its_separate_causes_is_flagged_in_the_row(self) -> None:
         result = self.analysed(budget_result(), even_stamps(60, 3))
         # Рендер насчитал 5 потерь, а раздельных причин на 4: один кадр посчитан не там (или причина не названа).

@@ -12,14 +12,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ash::vk;
-use camera_contract::frame_passport::{FrameCaptureMeta, RawFramePassport};
+use camera_contract::frame_passport::{FrameCaptureMeta, FrameSequence, RawFramePassport};
 use camera_contract::geometry::{PixelRect, PixelSize};
 use camera_contract::ids::{CameraId, LensFacing};
+use camera_contract::lens_echo::LensResultEcho;
 use camera_contract::lens_shading::ValidAreaOnSensor;
 use camera_motion::{
-    BufferPoint, CameraGeometry, CameraGeometrySpec, ClockOffset, DeviceMotionProfile, FrameTiming, FrameTimingParts,
-    GyroAxes, OpticalStabilization, StreamEpoch, StreamGeometryFacts, StreamKey, TargetToReference,
+    BufferPoint, CameraGeometry, CameraGeometrySpec, ClockOffset, DeviceMotionProfile, FrameTiming, GyroAxes,
+    OpticalStabilization, StreamEpoch, StreamGeometryFacts, StreamKey, TargetToReference,
 };
+use frame_journal::record::{StabConfigReason, StabControlOp, StabIngest, StabilizationCause};
 use isp_vulkan::quality::StreamGeneration;
 use isp_vulkan::video::VideoWarpGrid;
 use raw_frame_stream::RawFrameLease;
@@ -32,13 +34,19 @@ use video_stabilization::{
     StabilizerConfigSpec, StabilizerOutput, VideoOrientationHint, VideoStabilizer, WarpGrid,
 };
 
+use self::journal_hooks::PushedFrame;
+use self::journal_tape::{FrameKey, OutputFacts, OutputOutcome, StabilizerJournalTape, degraded_cause_of};
 use self::sensor_start::{MotionSourceStart, gyro_request, start_gravity, start_gyro, warn_if_start_state_changed};
 use self::timing_memory::StreamTimingMemory;
+use super::journal::stabilization::{SharedGyroCursor, StabilizerInstance};
 use super::look_ahead::{LookAheadQueue, ReleasableLease};
 use super::pipelines::video_chain::VideoChainSpec;
 use crate::viewfinder::stabilizer_health::{SensorStartState, StabilizerHealthDiagnostics};
 use crate::viewfinder::{ActiveWarpGridSlot, ActiveWarpSnapshot, VideoHorizonFacts, VideoStabilizationAttachConfig};
 
+mod ingest_gates;
+mod journal_hooks;
+mod journal_tape;
 mod orientation_control;
 mod sensor_start;
 mod timing_memory;
@@ -60,6 +68,10 @@ pub(in crate::vulkan_backend::camera) struct StabilizerFrameMeta {
     pub sensor_orientation: camera_contract::geometry::SensorOrientation,
     pub lens_facing: LensFacing,
     pub sensor_timestamp: camera_contract::capture_result::SensorTimestamp,
+    /// Номер кадра в потоке камеры: вместе с меткой сенсора это ключ кадра в журнале.
+    pub sequence: FrameSequence,
+    /// Что объектив сообщил в ответе камеры (режим OIS, фокусное расстояние): только для журнала.
+    pub lens_echo: LensResultEcho,
     pub exposure: Option<Duration>,
     pub readout_skew: Option<Duration>,
     /// Номинальный перекос затвора потока, если приложение его знает (запасное значение для кадров без
@@ -82,9 +94,13 @@ impl StabilizerFrameMeta {
         target_extent: vk::Extent2D,
         plan_source_crop: Option<PixelRect>,
     ) -> Self {
-        let (exposure, readout_skew) = match &passport.capture {
-            FrameCaptureMeta::Paired(details) => (details.result.exposure_time, details.result.rolling_shutter_skew),
-            FrameCaptureMeta::Missing { .. } => (None, None),
+        let (exposure, readout_skew, lens_echo) = match &passport.capture {
+            FrameCaptureMeta::Paired(details) => (
+                details.result.exposure_time,
+                details.result.rolling_shutter_skew,
+                details.result.three_a.lens_echo,
+            ),
+            FrameCaptureMeta::Missing { .. } => (None, None, LensResultEcho::UNREPORTED),
         };
         let facing = match passport.stream.camera.as_str() {
             "1" => LensFacing::Front,
@@ -98,6 +114,8 @@ impl StabilizerFrameMeta {
             sensor_orientation: passport.stream.sensor_orientation,
             lens_facing: facing,
             sensor_timestamp: passport.sensor_timestamp,
+            sequence: passport.sequence,
+            lens_echo,
             exposure,
             readout_skew,
             nominal_readout: None,
@@ -160,9 +178,13 @@ pub(in crate::vulkan_backend::camera) struct StabilizerCore<L: ReleasableLease> 
     last_gyro_ns: Option<i64>,
     next_frame_id: u64,
     degraded_frames: u64,
-    /// Приёмник журнала «чёрного ящика» (по умолчанию выключен): каждый кадр без стабилизации — событие в момент,
-    /// когда он засчитан.
-    journal: frame_journal::JournalSink,
+    /// Журнальная половина экземпляра (по умолчанию выключена): события основы о кадрах без стабилизации и все
+    /// записи слоя «Stabilization & Gyro». Состояние стабилизатора рождается здесь, поэтому и записи отдаём отсюда.
+    tape: StabilizerJournalTape,
+    /// Тест-шов: принудительный отказ раннего выхода (кадр без геометрии / с негодным временем): в продукте оба
+    /// недостижимы, а журнал обязан их видеть.
+    #[cfg(test)]
+    injected_rejection: Option<journal_tape_tests::InjectedRejection>,
     health: StabilizerHealthDiagnostics,
     timing_memory: StreamTimingMemory,
     frame_crops: std::collections::VecDeque<(u64, PixelRect, PixelSize)>,
@@ -276,7 +298,9 @@ impl<L: ReleasableLease> StabilizerCore<L> {
             last_gyro_ns: None,
             next_frame_id: 1,
             degraded_frames: 0,
-            journal: frame_journal::JournalSink::disabled(),
+            tape: StabilizerJournalTape::default(),
+            #[cfg(test)]
+            injected_rejection: None,
             health,
             timing_memory: StreamTimingMemory::default(),
             frame_crops: std::collections::VecDeque::with_capacity(crop_history_capacity),
@@ -284,18 +308,28 @@ impl<L: ReleasableLease> StabilizerCore<L> {
         })
     }
 
-    /// Подключает приёмник журнала «чёрного ящика» (см. поле `journal`).
+    /// Подключает приёмник журнала «чёрного ящика» под номером экземпляра `instance` и сразу пишет `stab_config`
+    /// (`created`): настройки, из которых построен этот стабилизатор.
     #[must_use]
-    pub(in crate::vulkan_backend::camera) fn with_journal(mut self, sink: frame_journal::JournalSink) -> Self {
-        self.journal = sink;
+    pub(in crate::vulkan_backend::camera) fn with_journal(
+        mut self,
+        sink: frame_journal::JournalSink,
+        instance: StabilizerInstance,
+        gyro_cursor: SharedGyroCursor,
+    ) -> Self {
+        let mode = journal_tape::mode_label(self.stabilizer.config().settings().mode);
+        self.tape = StabilizerJournalTape::attached(sink, instance, gyro_cursor, mode, self.crop_history_capacity);
+        self.tape
+            .note_config(StabConfigReason::Created, self.stabilizer.config());
         self
     }
 
     /// Кадр прошёл без стабилизации (нет геометрии камеры или тайминга, либо стабилизатор сам деградировал): счётчик
-    /// и событие `stabilization_degraded` рождаются в одном месте.
-    fn note_degraded_frame(&mut self) {
+    /// и событие `stabilization_degraded` рождаются в одном месте. `key` — ключ кадра, о котором речь (у выходного
+    /// кадра — ключ ВЫХОДНОГО).
+    fn note_degraded_frame(&mut self, cause: StabilizationCause, key: Option<FrameKey>) {
         self.degraded_frames = self.degraded_frames.saturating_add(1);
-        super::journal::loss::emit_event(&self.journal, frame_journal::record::EventRecord::StabilizationDegraded);
+        self.tape.note_degraded_frame(cause, key);
     }
 
     /// Возвращает собственное кольцо гироскопа стабилизатора, чтобы `MotionBridge` мог читать его без
@@ -311,12 +345,19 @@ impl<L: ReleasableLease> StabilizerCore<L> {
             return;
         }
         if let Some(ring) = live_denoise_ring {
+            let ring_changed = self.is_other_ring_than_shared(&ring);
             self.shared_gyro_ring = Some(ring);
             self.health.note_gyro_start(SensorStartState::SharedWithDenoise);
+            if ring_changed {
+                self.note_ring_swapped();
+            }
             return;
         }
-        self.shared_gyro_ring = None;
+        let had_shared_ring = self.shared_gyro_ring.take().is_some();
         self.gyro = Self::start_own_gyro(self.motion_source.as_deref(), &mut self.health);
+        if had_shared_ring || self.gyro.is_some() {
+            self.note_ring_swapped();
+        }
     }
 
     /// Открывает собственную подписку гироскопа; исход (в том числе отказ) записывается в `health`.
@@ -373,13 +414,13 @@ impl<L: ReleasableLease> StabilizerCore<L> {
     ) -> StabilizeIngest<L> {
         let frame_id = self.next_frame_id;
         self.next_frame_id = self.next_frame_id.saturating_add(1);
+        // Один вопрос к журналу на кадр: дальше весь кадр работает по этому снимку (слой выключен — ноль работы).
+        self.tape.begin_frame();
+        let key = FrameKey::of(meta);
 
-        let Some(geometry) = resolve_camera_geometry(
-            self.motion_profile.as_deref(),
-            meta,
-            self.stabilizer.config().ois_mode(),
-        ) else {
-            self.note_degraded_frame();
+        let Some(geometry) = self.geometry_for(meta) else {
+            self.note_rejected_input(StabIngest::NoGeometry, frame_id, meta, None, None);
+            self.note_degraded_frame(StabilizationCause::NoGeometry, Some(key));
             return StabilizeIngest::Ready {
                 lease,
                 warp_grid: None,
@@ -391,13 +432,15 @@ impl<L: ReleasableLease> StabilizerCore<L> {
         if resolved_timing.used_fallback {
             self.health.note_frame_with_fallback_metadata();
         }
-        let Ok(timing) = FrameTiming::new(FrameTimingParts {
-            exposure_start: meta.sensor_timestamp,
-            exposure: resolved_timing.exposure,
-            readout_skew: resolved_timing.readout_skew,
-            rows: meta.valid_area.size.height.max(1),
-        }) else {
-            self.note_degraded_frame();
+        let Some(timing) = self.timing_for(meta, resolved_timing) else {
+            self.note_rejected_input(
+                StabIngest::BadTiming,
+                frame_id,
+                meta,
+                Some(&geometry),
+                Some(resolved_timing),
+            );
+            self.note_degraded_frame(StabilizationCause::BadTiming, Some(key));
             return StabilizeIngest::Ready {
                 lease,
                 warp_grid: None,
@@ -435,8 +478,19 @@ impl<L: ReleasableLease> StabilizerCore<L> {
 
         self.queue.push(frame_id, lease);
         self.push_crop_meta(frame_id, meta.screen_crop_rect, meta.sensor_area.active_array);
+        self.tape.remember_frame(frame_id, key);
 
         let out = self.stabilizer.push_frame(input, gravity_sample);
+        // Запись входа — после возврата `push_frame`: в ней отчёт стабилизатора о подаче и память ПОСЛЕ вызова.
+        let pushed = PushedFrame {
+            frame_id,
+            meta,
+            geometry: &geometry,
+            timing: &timing,
+            output_extent,
+            gravity: gravity_sample,
+        };
+        self.note_pushed_input(&pushed);
         self.map_output_to_ingest(out)
     }
 
@@ -448,6 +502,8 @@ impl<L: ReleasableLease> StabilizerCore<L> {
 
     /// Немедленно отпускает все удержанные лизинги при обрыве потока или аварийном завершении сессии.
     pub(in crate::vulkan_backend::camera) fn abort_and_release(&mut self) -> u64 {
+        self.tape.note_control(StabControlOp::Reset, None, self.next_frame_id);
+        self.tape.forget_frames();
         self.stabilizer.reset();
         self.frame_crops.clear();
         self.active_warp_slot.clear();
@@ -495,11 +551,14 @@ impl<L: ReleasableLease> StabilizerCore<L> {
         let query_to = end_ns.saturating_add(GYRO_LOOKAHEAD_MARGIN_NS);
         let query_from = self.last_gyro_ns.map_or(start_ns, |prev| prev.min(start_ns));
         if query_to >= query_from {
-            self.stabilizer.ingest_gyro_ring(
-                ring,
+            // ОДНО чтение кольца на кадр: те же отсчёты идут и стабилизатору, и в журнал (иначе они увидели бы
+            // разное, а «высокая вода» стала бы неверной). Это ровно то, что делает `VideoStabilizer::ingest_gyro_ring`.
+            let delivered = ring.samples_between(
                 BoottimeNanos::from_nanos(query_from),
                 BoottimeNanos::from_nanos(query_to),
             );
+            self.stabilizer.ingest_gyro_samples(&delivered);
+            self.tape.note_gyro_delivered(&delivered);
             self.last_gyro_ns = Some(query_to);
         }
     }
@@ -520,14 +579,17 @@ impl<L: ReleasableLease> StabilizerCore<L> {
     }
 
     fn map_output_to_ingest(&mut self, output: StabilizerOutput) -> StabilizeIngest<L> {
-        let sf = match output {
+        let (sf, outcome) = match output {
             StabilizerOutput::Buffering { .. } => return StabilizeIngest::Buffering,
-            StabilizerOutput::Ready(sf) | StabilizerOutput::Passthrough(sf) => sf,
-            StabilizerOutput::Degraded { frame, .. } => {
-                self.note_degraded_frame();
-                frame
-            }
+            StabilizerOutput::Ready(sf) => (sf, OutputOutcome::Ready),
+            StabilizerOutput::Passthrough(sf) => (sf, OutputOutcome::Passthrough),
+            StabilizerOutput::Degraded { frame, reason } => (frame, OutputOutcome::Degraded(reason)),
         };
+        // Ключ ВЫХОДНОГО кадра (он отстаёт от входного на глубину look-ahead).
+        let output_key = self.tape.recall_frame(sf.frame_id);
+        if let OutputOutcome::Degraded(reason) = &outcome {
+            self.note_degraded_frame(degraded_cause_of(reason), output_key);
+        }
         let Some(lease) = self.queue.pop_by_id(sf.frame_id) else {
             return StabilizeIngest::Buffering;
         };
@@ -541,6 +603,16 @@ impl<L: ReleasableLease> StabilizerCore<L> {
         }
         let horizon = Some(VideoHorizonFacts::from_report(&sf.horizon));
         let warp_grid = convert_warp_grid(&sf.warp_grid).ok();
+        // Запись выходного кадра рядом со счётчиками предела (E21): число кадров с признаком упора в журнале равно
+        // росту `frames_at_bounds_limit`.
+        if let Some(key) = output_key {
+            self.tape.note_output(|| OutputFacts {
+                key,
+                outcome: &outcome,
+                frame: &sf,
+                shader_grid: warp_grid.as_ref(),
+            });
+        }
         if let Some((crop_rect, active_array_size)) = self.take_crop_meta(sf.frame_id) {
             self.active_warp_slot.set(ActiveWarpSnapshot {
                 grid: Arc::new(sf.warp_grid),
@@ -616,10 +688,22 @@ fn resolve_camera_geometry(
 pub(in crate::vulkan_backend::camera) fn convert_warp_grid(grid: &WarpGrid) -> Result<VideoWarpGrid, String> {
     let cols = u32::try_from(grid.cols()).map_err(|_| "переполнение cols сетки варпа".to_owned())?;
     let rows = u32::try_from(grid.rows()).map_err(|_| "переполнение rows сетки варпа".to_owned())?;
-    VideoWarpGrid::new(cols, rows, grid.sensor_uv().to_vec()).map_err(|e| e.to_string())
+    // «Неподвижная камера» едет вместе с сеткой: по ней сводка шейдера мерит сдвиг выборки (запись `video_warp`).
+    // Картинку она не меняет — только наблюдение.
+    let still = grid.still_reference();
+    VideoWarpGrid::new(cols, rows, grid.sensor_uv().to_vec())
+        .map(|converted| {
+            converted.with_still_reference(isp_vulkan::video::WarpStillReference {
+                scale: still.scale,
+                offset: still.offset,
+            })
+        })
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
 mod health_tests;
+#[cfg(test)]
+mod journal_tape_tests;
 #[cfg(test)]
 mod tests;

@@ -15,7 +15,7 @@ use shell_contract::clock::BoottimeNanos;
 use shell_contract::gravity::{GravitySample, GravityVector};
 use shell_contract::motion::{AngularVelocity, GyroSample};
 use video_stabilization::rotation::UnitQuat;
-use video_stabilization::{FrameStabilizationInput, StabilizedFrame, WarpGrid, device_quat_to_camera};
+use video_stabilization::{FrameStabilizationInput, StabilizedFrame, VideoStabilizer, WarpGrid, device_quat_to_camera};
 
 pub const FRAME_DT_NS: i64 = 16_666_667; // 60 fps
 pub const GYRO_DT_NS: i64 = 2_500_000; // 400 Hz
@@ -228,4 +228,54 @@ pub fn frame_rotation_in_buffer_rad(grid: &WarpGrid) -> f64 {
     let left = grid.map_output_uv_to_buffer_px(0.2, 0.5);
     let right = grid.map_output_uv_to_buffer_px(0.8, 0.5);
     (right.y - left.y).atan2(right.x - left.x)
+}
+
+/// Подача гироскопа стабилизатору «по кадру», как в продукте: перед каждым кадром отдаются все ещё не
+/// отданные отсчёты до заданной «высокой воды». Интегратор хранит не больше `1500` отсчётов (`3.75 с`), поэтому
+/// длинную съёмку одним куском подавать нельзя.
+pub struct GyroFeeder<'a> {
+    samples: &'a [GyroSample],
+    next: usize,
+}
+
+impl<'a> GyroFeeder<'a> {
+    /// Подача с первого отсчёта.
+    pub fn new(samples: &'a [GyroSample]) -> Self {
+        Self { samples, next: 0 }
+    }
+
+    /// Подача с первого отсчёта не раньше `from_ns` (всё более раннее считается уже ушедшим из журнала).
+    pub fn starting_at(samples: &'a [GyroSample], from_ns: i64) -> Self {
+        let next = samples.partition_point(|sample| sample.time.as_nanos() < from_ns);
+        Self { samples, next }
+    }
+
+    /// Отдаёт стабилизатору все неотданные отсчёты со временем не позже `high_water_ns`.
+    pub fn feed_until(&mut self, stabilizer: &mut VideoStabilizer, high_water_ns: i64) {
+        let end =
+            self.next + self.samples[self.next..].partition_point(|sample| sample.time.as_nanos() <= high_water_ns);
+        stabilizer.ingest_gyro_samples(&self.samples[self.next..end]);
+        self.next = end;
+    }
+}
+
+impl HandheldShot<'_> {
+    /// Вход стабилизатора для кадра `frame_id` с заданным перекосом затвора (мс на всю высоту кадра).
+    pub fn input_with_readout(&self, frame_id: u64, readout_skew_ms: u64) -> FrameStabilizationInput {
+        FrameStabilizationInput {
+            timing: frame_timing((frame_id as i64) * FRAME_DT_NS + 30_000_000, readout_skew_ms, 3072),
+            ..self.input(frame_id)
+        }
+    }
+
+    /// «Высокая вода» подачи гироскопа для кадра, как в продукте: середина экспозиции последней строки
+    /// плюс `40 мс` запаса, нс.
+    pub fn gyro_high_water_ns(&self, frame_id: u64, readout_skew_ms: u64) -> i64 {
+        let input = self.input_with_readout(frame_id, readout_skew_ms);
+        let last_row = input.timing.rows().saturating_sub(1);
+        let last_row_mid = input
+            .timing
+            .row_mid_exposure_nanos(f64::from(last_row), self.geometry.clock_offset());
+        last_row_mid.round() as i64 + 40_000_000
+    }
 }

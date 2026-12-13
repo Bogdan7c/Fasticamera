@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::mpsc::SyncSender;
 
-use crate::layer::LayerSet;
+use crate::layer::{LayerSet, WarpGridDetail};
 use crate::outcome::{JournalFailure, RecordingSummary};
 use crate::recording::RecordingJournalStart;
 use crate::summary::JournalSummaryGrid;
@@ -24,6 +24,8 @@ pub(crate) struct BeginRequest {
     pub layers: LayerSet,
     /// Сетка зон сводок, зафиксированная на эту запись (идёт в заголовок).
     pub summary_grid: JournalSummaryGrid,
+    /// Подробность сетки искажения стабилизатора, зафиксированная на эту запись (FR30, идёт в заголовок).
+    pub warp_grid: WarpGridDetail,
     /// Момент вызова `begin_recording`, нс BOOTTIME: граница предыстории.
     pub started_ns: u64,
     pub started_unix_ms: Option<u64>,

@@ -11,6 +11,7 @@ use super::counters::RecordingCounters;
 use super::header::{Header, SCHEMA_VERSION};
 use super::line_sink::{AppendOutcome, FlushFailure, LineSink};
 use crate::config::JournalConfig;
+use crate::layer::JournalLayer;
 use crate::outcome::{IoStage, JournalFailure, RecordingSummary};
 use crate::record::{JournalOwnEvent, LossLane, QueuedRecord, StampedRecord, append_json_line};
 
@@ -43,6 +44,7 @@ impl<W: Write> RecordingSession<W> {
             video: &request.start.video,
             layers: request.layers.names(),
             summary_grid: request.summary_grid,
+            stab_full_grid: request.warp_grid.is_full() && request.layers.contains(JournalLayer::Stabilization),
             config,
             started_ns: request.started_ns,
             started_unix_ms: request.started_unix_ms,
@@ -176,7 +178,7 @@ mod tests {
     use std::sync::{Arc, Mutex, mpsc};
 
     use super::*;
-    use crate::layer::LayerSet;
+    use crate::layer::{LayerSet, WarpGridDetail};
     use crate::record::{ActionRecord, BaseRecord};
     use crate::recording::{AppInfo, DeviceInfo, RecordingJournalStart, RecordingMode, SettingsSnapshot, VideoInfo};
     use crate::summary::JournalSummaryGrid;
@@ -238,6 +240,7 @@ mod tests {
             },
             layers: LayerSet::empty(),
             summary_grid: JournalSummaryGrid::DEFAULT,
+            warp_grid: WarpGridDetail::SummaryOnly,
             started_ns: 10,
             started_unix_ms: None,
             reply,

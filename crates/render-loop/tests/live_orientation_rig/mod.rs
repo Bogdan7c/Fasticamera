@@ -20,7 +20,7 @@ use render_loop::viewfinder::{
     VideoStabilizationAttachConfig,
 };
 use render_loop::vulkan_backend::VulkanDisplayBackend;
-use video_contract::{HorizonBehavior, StabilizationMode, VideoFps};
+use video_contract::{HorizonBehavior, PanResponseCurve, StabilizationMode, StabilizationSensitivity, VideoFps};
 use video_stabilization::{HorizonLevelingCropPolicy, OisCompensationMode, VideoOrientationHint};
 
 use crate::denoise_rig;
@@ -47,15 +47,53 @@ pub const FRAME_STEP_NS: i64 = 16_666_667;
 
 /// Спецификация взвода со стабилизацией и ориентацией «верха» `orientation`.
 pub fn stabilized_spec(orientation: VideoOrientationHint) -> VideoArmSpec {
-    VideoArmSpec {
-        stab_margin_cells: StabilizationMarginCells { width: 4, height: 2 },
-        stabilization: StabilizationRequest::Active(VideoStabilizationAttachConfig {
+    stabilized_spec_with(SpecOptions::standard(orientation))
+}
+
+/// Что задать в спецификации взвода со стабилизацией (по умолчанию [`SpecOptions::standard`] — прежний стенд).
+#[derive(Debug, Clone, Copy)]
+pub struct SpecOptions {
+    /// Режим стабилизации.
+    pub mode: StabilizationMode,
+    /// Глубина look-ahead спецификации (кадров).
+    pub look_ahead_frames: usize,
+    /// Поведение горизонта (`Horizon` без него не выравнивает).
+    pub horizon_behavior: HorizonBehavior,
+    /// Ориентация «верха» файла.
+    pub orientation: VideoOrientationHint,
+    /// Чувствительность сглаживания.
+    pub sensitivity: StabilizationSensitivity,
+    /// Реакция на быструю панораму.
+    pub pan_response: PanResponseCurve,
+}
+
+impl SpecOptions {
+    /// Прежняя спецификация стенда: `Standard`, глубина [`LOOK_AHEAD`], горизонт выключен.
+    pub fn standard(orientation: VideoOrientationHint) -> Self {
+        Self {
             mode: StabilizationMode::Standard,
             look_ahead_frames: LOOK_AHEAD,
             horizon_behavior: HorizonBehavior::Disabled,
+            orientation,
+            sensitivity: StabilizationSensitivity::default(),
+            pan_response: PanResponseCurve::default(),
+        }
+    }
+}
+
+/// Спецификация взвода со стабилизацией по `options`.
+pub fn stabilized_spec_with(options: SpecOptions) -> VideoArmSpec {
+    VideoArmSpec {
+        stab_margin_cells: StabilizationMarginCells { width: 4, height: 2 },
+        stabilization: StabilizationRequest::Active(VideoStabilizationAttachConfig {
+            mode: options.mode,
+            look_ahead_frames: options.look_ahead_frames,
+            horizon_behavior: options.horizon_behavior,
             ois_mode: OisCompensationMode::PureGyro,
             horizon_crop_policy: HorizonLevelingCropPolicy::NoUpscale,
-            orientation_hint: orientation,
+            orientation_hint: options.orientation,
+            sensitivity: options.sensitivity,
+            pan_response: options.pan_response,
             ..Default::default()
         }),
         ..arm_spec(
@@ -64,6 +102,30 @@ pub fn stabilized_spec(orientation: VideoOrientationHint) -> VideoArmSpec {
             VideoFps::Fps60,
             VideoProbeChainMode::UnifiedVideoIsp,
         )
+    }
+}
+
+/// Что собрать в стенде [`Bench`]: сенсор, журнал, глубина look-ahead потока и источник движения.
+pub struct BenchSetup {
+    /// Размер сенсора (буфера) камеры стенда.
+    pub sensor_size: PixelSize,
+    /// Приёмник журнала «чёрного ящика»; `None` — журнала нет.
+    pub journal: Option<frame_journal::JournalSink>,
+    /// Глубина очереди look-ahead потока кадров (кадров): не меньше глубины стабилизатора.
+    pub look_ahead_frames: usize,
+    /// Источник движения (гироскоп 400 Гц и, по сценарию, гравитация).
+    pub motion: Arc<denoise_rig::FakeMotionSource>,
+}
+
+impl BenchSetup {
+    /// Прежний стенд: без журнала, нулевой гироскоп, глубина [`LOOK_AHEAD`].
+    pub fn with_sensor(sensor_size: PixelSize) -> Self {
+        Self {
+            sensor_size,
+            journal: None,
+            look_ahead_frames: LOOK_AHEAD,
+            motion: denoise_rig::FakeMotionSource::new(true),
+        }
     }
 }
 
@@ -88,25 +150,35 @@ impl Bench {
     /// Стенд с сенсором заданного размера (для проверок области обработки нужен сенсор, где поле режима не упирается
     /// в границы кадра).
     pub fn start_with_sensor(sensor_size: PixelSize) -> Option<Self> {
+        Self::start_with(BenchSetup::with_sensor(sensor_size))
+    }
+
+    /// Стенд по полному описанию: сенсор, приёмник журнала, глубина look-ahead потока и источник движения (со
+    /// сценарием или нулевой).
+    pub fn start_with(setup: BenchSetup) -> Option<Self> {
         let stream = RawFrameStream::new(RawFrameStreamConfig {
             viewfinder_pacing: raw_frame_stream::ViewfinderPacing::LatestWins,
             snapshot_ring_max_frames: 0,
-            video_look_ahead_frames: LOOK_AHEAD as u32,
+            video_look_ahead_frames: u32::try_from(setup.look_ahead_frames).expect("глубина look-ahead"),
             ..RawFrameStreamConfig::default()
         });
-        let motion = denoise_rig::FakeMotionSource::new(true);
+        let motion = setup.motion;
         let mut backend = headless_camera_backend_with_white_or_skip(
             &render_config(),
             stream.viewfinder(),
             Box::new(|context| Ok(Box::new(BullseyeImporter::new(context.clone())))),
             held_white(MANUAL_KELVIN),
         )?;
+        if let Some(sink) = setup.journal {
+            // Приёмник журнала подключается ДО присоединения surface (пока статистику не забрала сессия показа).
+            backend = backend.with_journal(sink);
+        }
         backend = backend.with_denoise_runtime(denoise_rig::test_denoise_runtime(Some(Arc::clone(&motion) as _)));
         let journal = Arc::new(Journal::default());
         backend
             .attach(fake_surface(&journal, 10), DISPLAY_SIZE)
             .expect("surface");
-        let passport = Arc::new(passport_for("2", sensor_size, SensorOrientation::Degrees90));
+        let passport = Arc::new(passport_for("2", setup.sensor_size, SensorOrientation::Degrees90));
         let epoch = stream.producer().begin_stream(passport).epoch;
         Some(Self {
             backend,

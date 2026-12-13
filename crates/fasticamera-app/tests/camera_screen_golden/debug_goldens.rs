@@ -259,8 +259,8 @@ fn all_layers_on_shows_the_all_row_and_every_layer_row_on_and_a_chosen_layer_alo
         let all_on_ys = yellow_switch_ys_px(&all_on);
         assert_eq!(
             all_on_ys.len(),
-            3,
-            "журнал выключен, но «All Layers» и оба слоя показаны включёнными: {all_on_ys:?}"
+            4,
+            "журнал выключен, но «All Layers» и все три слоя показаны включёнными: {all_on_ys:?}"
         );
 
         let chosen_only = debug_page_with(|settings| {
@@ -292,8 +292,68 @@ fn all_layers_on_shows_the_all_row_and_every_layer_row_on_and_a_chosen_layer_alo
             speed_ys[0] > chosen_ys[0] + 20.0,
             "строка «Speed & Encoder» стоит ниже строки «Processing & Zoom»: {speed_ys:?} / {chosen_ys:?}"
         );
+
+        let stabilization_only = debug_page_with(|settings| {
+            settings.debug.layers = settings
+                .debug
+                .layers
+                .with_layer(DebugLayer::Stabilization, LayerSwitch::On);
+        });
+        let stabilization_ys = yellow_switch_ys_px(&stabilization_only);
+        assert_eq!(
+            stabilization_ys.len(),
+            1,
+            "включён только слой «Stabilization & Gyro»: {stabilization_ys:?}"
+        );
+        assert!(
+            (stabilization_ys[0] - all_on_ys[3]).abs() < 2.0,
+            "единственный жёлтый переключатель — в строке слоя «Stabilization & Gyro» (четвёртая жёлтая при «All Layers»): {stabilization_ys:?} / {all_on_ys:?}"
+        );
+        assert!(
+            stabilization_ys[0] > speed_ys[0] + 20.0,
+            "строка «Stabilization & Gyro» стоит ниже строки «Speed & Encoder»: {stabilization_ys:?} / {speed_ys:?}"
+        );
         assert!(margin_strip_is_black(&all_on_shot), "страница непрозрачна");
         check_golden("settings_debug_page_all_layers", &all_on_shot);
+    });
+}
+
+/// Тумблер «Full Warp Grid» на настоящем рендере: включённая полная сетка даёт ровно один жёлтый переключатель,
+/// и он стоит ниже строк слоёв (под ними, отдельной группой); при «All Layers» строки слоёв неактивны, а тумблер
+/// сетки остаётся таким, каким его выбрал владелец.
+#[test]
+fn the_full_warp_grid_switch_is_a_single_yellow_row_below_the_layer_rows_and_independent_of_all_layers() {
+    with_rig(|rig| {
+        let full = debug_page_with(|settings| settings.debug.warp_grid = settings_contract::WarpGridSetting::Full);
+        let full_shot = render(rig, &full);
+        let full_ys = yellow_switch_ys_px(&full);
+        assert_eq!(
+            full_ys.len(),
+            1,
+            "полная сетка включена — один жёлтый переключатель: {full_ys:?}"
+        );
+
+        let all_layers = debug_page_with(|settings| {
+            settings.debug.layers = settings.debug.layers.with_all_layers(LayerSwitch::On);
+        });
+        let all_layers_ys = yellow_switch_ys_px(&all_layers);
+        assert!(
+            full_ys[0] > all_layers_ys[3] + 20.0,
+            "тумблер сетки стоит ниже самой нижней строки слоёв: {full_ys:?} / {all_layers_ys:?}"
+        );
+
+        let both = debug_page_with(|settings| {
+            settings.debug.warp_grid = settings_contract::WarpGridSetting::Full;
+            settings.debug.layers = settings.debug.layers.with_all_layers(LayerSwitch::On);
+        });
+        let both_ys = yellow_switch_ys_px(&both);
+        assert_eq!(
+            both_ys.len(),
+            5,
+            "«All Layers» с тремя слоями и тумблер сетки: пять жёлтых строк: {both_ys:?}"
+        );
+        assert!(margin_strip_is_black(&full_shot), "страница непрозрачна");
+        check_golden("settings_debug_page_full_warp_grid", &full_shot);
     });
 }
 

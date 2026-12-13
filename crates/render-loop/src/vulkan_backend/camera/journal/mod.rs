@@ -26,6 +26,7 @@ mod front_levels;
 pub(in crate::vulkan_backend::camera) mod loss;
 pub(in crate::vulkan_backend) mod screen;
 pub(in crate::vulkan_backend::camera) mod speed;
+pub(in crate::vulkan_backend::camera) mod stabilization;
 pub(in crate::vulkan_backend::camera) mod steps;
 mod summary;
 pub(in crate::vulkan_backend::camera) mod summary_failure;
@@ -49,6 +50,10 @@ pub(in crate::vulkan_backend) struct RenderJournal {
     summary_unavailable_reported: summary::UnavailableReported,
     /// Глубина очереди видео на входе в последнее пробуждение шагов (для записи `video_step_cpu`).
     queue_depth_at_wake: usize,
+    /// Сколько стабилизаторов создано за жизнь потока рендера (номер экземпляра в записях слоя `stabilization`).
+    stabilizer_instances: stabilization::StabilizerInstanceCounter,
+    /// Курсор сырых отсчётов гироскопа: один на журнал, общий для всех экземпляров стабилизатора.
+    gyro_cursor: stabilization::SharedGyroCursor,
 }
 
 impl RenderJournal {
