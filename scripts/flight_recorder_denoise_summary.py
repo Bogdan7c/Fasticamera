@@ -16,6 +16,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from flight_recorder_config import Thresholds
+from flight_recorder_counter_windows import find_section
 from flight_recorder_denoise import (
     DENOISE_KINDS,
     DENOISE_LAYER_NAME,
@@ -45,20 +46,10 @@ def load_denoiser_section(path: Path) -> dict:
         raise VideoBudgetReportError(f"отчёт video-budget {path} не читается: {error}") from error
     except json.JSONDecodeError as error:
         raise VideoBudgetReportError(f"отчёт video-budget {path} не JSON: {error}") from error
-    section = _find_section(document, "denoiser", depth=3)
+    section = find_section(document, "denoiser", depth=3)
     if section is None:
         raise VideoBudgetReportError(f"в отчёте {path} нет раздела denoiser (старая сборка или шумодав в сценарии не снимался)")
     return section
-
-
-def _find_section(node: object, name: str, depth: int) -> dict | None:
-    if not isinstance(node, dict):
-        return None
-    if isinstance(node.get(name), dict):
-        return node[name]
-    if depth <= 0:
-        return None
-    return next((found for child in node.values() if (found := _find_section(child, name, depth - 1)) is not None), None)
 
 
 # ---- сырые счётчики журнала ----

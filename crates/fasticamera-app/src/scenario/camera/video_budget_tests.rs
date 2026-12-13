@@ -61,6 +61,8 @@ fn measure_with_initial_mask(mask: GpuWorkSuppression) -> MeasureObs {
         integrity: RenderRecordingIntegrity::default(),
         stabilizer: StabilizerReading::default(),
         denoiser: DenoiserReading::default(),
+        three_a: Default::default(),
+        control: Default::default(),
         gpu_work_suppression: mask,
         late_latch: LateLatchMode::Disabled,
     }

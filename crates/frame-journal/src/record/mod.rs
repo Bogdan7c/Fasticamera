@@ -19,6 +19,7 @@ mod processing_lane;
 mod screen;
 mod speed;
 mod stabilization;
+mod three_a;
 
 use serde::Serialize;
 
@@ -66,6 +67,22 @@ pub use stabilization::{
     TimingFallback,
 };
 pub(crate) use stabilization::{StabilizationLine, StampedStabilization};
+pub use three_a::{
+    AE_ADJUSTMENT_CAPACITY, AdjustedParameter, AdjustmentCause, AeAdjustment, AeArea, AeAuthority, AeConvergence,
+    AeFrameRecord, AeMeasurement, AeMeteringRecord, AeMeteringVerdict, AePointReleasedRecord, AeProposalNote,
+    AeProposalReviewRecord, AeQuality, AeReach, AeRequestCause, AeRequestExposure, AeRequestLine, AeRequestRecord,
+    AeRequestSource, AeSplit, AeStampEcho, AeStampRecord, AeStateReading, AeStats, AeTracking, AfStateReading,
+    CommandRefusal, ExposureFrameRecord, ExposureRecord, FlickerProtectionMode, FocusFailure, FocusFrameRecord,
+    FocusOutcomeKind, FocusPlanRecord, FocusProgressRecord, FocusRecord, FocusStateCause, FocusStateRecord,
+    FollowPause, HeldWhiteRecord, InlineList, LensStateReading, LockState, LowLightShutter, ManualValue,
+    MotionCapState, NormalizedRect, PointReleaseReason, PointReleaseResult, ProposalVerdict, ResultAnchor,
+    ResultOrigin, SceneFlickerReading, SplitAnchorKind, StatsReason, StatsVerdict, StreamIntent, ThreeAParseError,
+    ThreeARecord, ThreeARecordError, TorchModeRecord, TransitionKind, WHITE_SOURCE_NAME_CAPACITY, WhiteAppliedFrom,
+    WhiteAxis, WhiteChromaticityRecord, WhiteFollowMode, WhiteFrameRecord, WhiteHintRecord, WhiteOriginRecord,
+    WhitePointRecord, WhiteRamp, WhiteRecord, WhiteResumeRuleRecord, WhiteReveal, WhiteSourceName, WhiteStateCause,
+    WhiteStateRecord,
+};
+pub(crate) use three_a::{StampedThreeA, ThreeALine};
 
 /// Запись слоя «основа»: пишется всегда, пока журнал включён (E12). Вид — внутренний тег `k`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -105,6 +122,8 @@ pub(crate) enum QueuedRecord {
     Stabilization(StabilizationLine),
     /// Запись слоя `denoise` или `processing_zoom` с полосы `processing` (упакована потоком записи).
     Processing(ProcessingLine),
+    /// Запись слоя `exposure`, `white` или `focus` с полосы `three_a` (упакована потоком записи).
+    ThreeA(ThreeALine),
     #[cfg(test)]
     Probe(ProbeLine),
     Journal(JournalOwnLine),
@@ -143,6 +162,7 @@ impl QueuedRecord {
             Self::SpeedEncoder(record) => record.kind_name(),
             Self::Stabilization(line) => line.kind_name(),
             Self::Processing(line) => line.kind_name(),
+            Self::ThreeA(line) => line.kind_name(),
             #[cfg(test)]
             Self::Probe(_) => "probe",
             Self::Journal(_) => "event",

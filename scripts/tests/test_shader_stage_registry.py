@@ -349,6 +349,41 @@ class ExtraStageTests(FakeRepositoryTestCase):
         )
         self.assert_fails_with("объявлена и записью `tail`, и записью `other`")
 
+    def test_cpu_read_extra_stage_is_listed_as_copied_and_its_files_still_belong_to_the_entry_with_twins(self) -> None:
+        self.with_tail_entry(
+            self.TAIL_ENTRY.replace(
+                'summary_stage = "video_warp", layer = "stabilization", ',
+                'summary_stage = "video_warp", layer = "stabilization", source = "cpu_read", ',
+            )
+        )
+        result = run_check(self.repo, "--list")
+        self.assertEqual(result.returncode, EXIT_OK, result.stdout + result.stderr)
+        row = next(line for line in result.stdout.splitlines() if line.startswith("tail/video_warp"))
+        self.assertIn("| copied", row)
+        self.assertIn("CPU читает целиком", row)
+        # Запись по-прежнему требует близнецов у своих файлов: источник стадии это не отменяет.
+        tail_row = next(line for line in result.stdout.splitlines() if line.startswith("tail "))
+        self.assertIn("| summary", tail_row)
+
+    def test_extra_stage_with_an_unknown_source_fails_and_names_the_allowed_ones(self) -> None:
+        self.with_tail_entry(
+            self.TAIL_ENTRY.replace(
+                'summary_stage = "video_warp", ', 'summary_stage = "video_warp", source = "magic", '
+            )
+        )
+        result = self.assert_fails_with("неизвестный источник `source` 'magic'")
+        self.assertIn("twin, cpu_read", result.stderr)
+
+    def test_cpu_read_stage_still_may_not_grab_a_file_of_another_entry(self) -> None:
+        self.with_tail_entry(
+            self.TAIL_ENTRY.replace(
+                'summary_stage = "video_warp", layer = "stabilization", patterns = ["crates/isp/shaders/tail_warp.comp"]',
+                'summary_stage = "video_warp", layer = "stabilization", source = "cpu_read", '
+                'patterns = ["crates/isp/shaders/body.comp"]',
+            )
+        )
+        self.assert_fails_with("не относится к самой записи")
+
     def test_extra_stages_are_allowed_only_for_summary_entries(self) -> None:
         self.write_file("crates/ui/shaders/ui_shape.frag")
         self.write_registry(
@@ -437,6 +472,18 @@ class RealRepositoryTests(unittest.TestCase):
         self.assertIn("stabilization", row)
         # 2 цвета × 3 способа вывода = 6 обычных файлов варианта с варпом (у `ha` стадии нет).
         self.assertIn("|      6 |", row)
+
+    def test_real_ae_tiles_are_read_by_the_cpu_from_the_awb_variants_of_the_front_pass_and_of_the_first_denoise_pass(self) -> None:
+        result = run_check(REPO_ROOT, "--list")
+        self.assertEqual(result.returncode, EXIT_OK, result.stdout + result.stderr)
+        row = next(line for line in result.stdout.splitlines() if line.startswith("front_levels/ae_tiles"))
+        self.assertIn("exposure", row)
+        self.assertIn("| copied", row)
+        # 2 формата RAW × (передний проход, area-box) + 2 × (шумодав, area-box шумодава) = 8 файлов `_awb`.
+        self.assertIn("|      8 |", row)
+        # `front_levels` остаётся записью со сводкой по зонам и своими близнецами.
+        levels_row = next(line for line in result.stdout.splitlines() if line.startswith("front_levels "))
+        self.assertIn("| summary", levels_row)
 
     def test_real_denoise_stages_have_twins_per_stage_and_the_tile_alignment_is_copied_into_its_record(self) -> None:
         result = run_check(REPO_ROOT, "--list")

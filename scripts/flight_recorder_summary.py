@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from flight_recorder_log import Journal, int_field, str_field
 from flight_recorder_config import Thresholds
 from flight_recorder_denoise_summary import denoise_summary, render_denoise_lines
+from flight_recorder_exposure_summary import render_three_a_lines, three_a_summary
 from flight_recorder_speed_summary import render_speed_power_lines, speed_power_summary
 from flight_recorder_stab_summary import render_stab_lines, stab_summary
 from flight_recorder_timeline import census_untimed_presents
@@ -106,10 +107,14 @@ def _present_timing_summary(journal: Journal) -> dict:
     }
 
 
-def build_summary(journal: Journal, thresholds: Thresholds, denoiser_report: dict | None = None) -> dict:
+def build_summary(
+    journal: Journal, thresholds: Thresholds, denoiser_report: dict | None = None, three_a_report: dict | None = None, *, compare_three_a: bool = False
+) -> dict:
     """Сводка в виде словаря (из него делается и текст, и ``--json``).
 
     ``denoiser_report`` — раздел ``denoiser`` отчёта ``video-budget`` (``--video-budget``): по нему сверяются счётчики шумодава.
+    ``three_a_report`` — его раздел ``three_a`` (счётчики автоматики экспозиции, белого и фокуса); ``compare_three_a`` — задан ли отчёт
+    вообще: без раздела в заданном отчёте сверка называет причину (``not_compared``), без отчёта её нет.
     """
     submits = _recording_records(journal, "encoder_submit")
     packets = _recording_records(journal, "muxer_packet", track="video", outcome="written")
@@ -139,6 +144,7 @@ def build_summary(journal: Journal, thresholds: Thresholds, denoiser_report: dic
         "speed_encoder": speed_power_summary(journal),
         "stabilization": stab_summary(journal),
         "denoise": denoise_summary(journal, thresholds, denoiser_report),
+        "three_a": three_a_summary(journal, thresholds, three_a_report, compare=compare_three_a),
         "events": _name_counts(journal, "event", "event"),
         "actions": _name_counts(journal, "action", "action"),
     }
@@ -196,6 +202,7 @@ def render_summary_text(summary: dict) -> str:
     lines.extend(render_speed_power_lines(summary["speed_encoder"]))
     lines.extend(render_stab_lines(summary["stabilization"]))
     lines.extend(render_denoise_lines(summary["denoise"]))
+    lines.extend(render_three_a_lines(summary["three_a"]))
     if summary["unknown_kinds"]:
         lines.append(f"Неизвестные виды записей (посчитаны, разбор не сломан): {_format_counts(summary['unknown_kinds'])}")
     lines.extend(f"ВНИМАНИЕ: {warning}" for warning in summary["warnings"])

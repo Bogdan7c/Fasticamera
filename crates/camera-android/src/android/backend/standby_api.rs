@@ -13,6 +13,7 @@
 
 use camera_contract::control::CaptureIntent;
 use camera_contract::ids::CameraId;
+use camera_contract::request_ticket::RequestTicket;
 use camera_contract::stream::{ConfiguredStream, ResolvedStream};
 use camera_core::backend::{
     BackendFailure, ConfigureFailure, DeviceGeneration, OpenFailure, RequestFailure, SessionGeneration,
@@ -154,6 +155,7 @@ impl StandbyCamera for AndroidCameraBackend {
         slot: StandbySlotId,
         intent: CaptureIntent,
         controls: &RequestControls,
+        ticket: RequestTicket,
     ) -> Result<(), RequestFailure> {
         self.reap_retired_readers();
         let Some(line) = self.standby.line_mut(slot) else {
@@ -167,7 +169,7 @@ impl StandbyCamera for AndroidCameraBackend {
             catalog: &self.catalog,
             diagnostics: &self.diagnostics,
         };
-        apply_repeating_request(&env, device, session, intent, controls).inspect_err(|_| {
+        apply_repeating_request(&env, device, session, intent, controls, ticket).inspect_err(|_| {
             self.diagnostics.standby().record_configure_failure(slot);
         })
     }

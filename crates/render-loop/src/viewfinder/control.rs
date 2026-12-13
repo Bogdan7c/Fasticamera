@@ -9,6 +9,7 @@
 //! рисовальщик (строка «камера без ISP» = отладочная мозаика 05) без перезапуска показа.
 
 use camera_contract::viewfinder_crop::{CropAspect, ViewfinderCrop};
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use isp_model::lens_shading::LensShadingControl;
@@ -117,6 +118,13 @@ pub enum ViewfinderCommand {
     SetDenoisePolicy(crate::config::ViewfinderDenoisePolicy),
     /// Переключение общей силы шумодава на ходу без сброса памяти и перекомпиляции шейдеров (`DN124`).
     SetDenoiseStrength(DenoiseStrength),
+    /// Частота замера нашей автоматики на ходу (FR39, настройка «Metering Rate»): статистика кадра считается на каждом
+    /// N-м обработанном кадре (1 — на каждом). Нуль отсекает сам тип. Верхнего предела рендер не ставит: диапазон
+    /// 1…15 держит словарь настроек, а конфиг (`viewfinder.auto_exposure.statistics_every_n_frames`) допускает любое
+    /// N ≥ 1. Счётчик расписания при смене не сбрасывается, принудительные «каждый кадр» (холодный старт, вспышка,
+    /// укрытие белого) не затрагиваются. Значение живёт в настройках видоискателя и переживает пересоздание
+    /// сессии показа. Повтор того же периода — `AlreadyInEffect`. Снимок эту команду не использует.
+    SetStatisticsPeriod(NonZeroU32),
     /// Включение/выключение `Dual-Cam` PiP, обновление геометрии карточки и зеркалирования фронталки в файл.
     SetDualCam(DualCamRenderConfig),
 }

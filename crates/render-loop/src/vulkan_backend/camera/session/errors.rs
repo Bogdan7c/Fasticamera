@@ -50,7 +50,4 @@ pub enum CameraSessionError {
     /// Настройки AE отвергнуты.
     #[error(transparent)]
     AutoExposure(#[from] AutoExposureSetupError),
-    /// Период статистики кадра нулевой (конфиг должен был отвергнуть это при старте).
-    #[error("viewfinder.auto_exposure.statistics_every_n_frames должен быть не меньше 1")]
-    StatisticsPeriod,
 }

@@ -12,28 +12,44 @@
 //!   Номер известен лишь после спаривания с результатом, потому событие отдаётся при публикации кадра, а не при
 //!   приёме; у кадра без метаданных ключ `frame_number` не пишется (не выдумываем).
 //!
+//! * Записи слоёв `exposure_frame`, `white_hint`, `focus_frame` (сессия 05, [`layers`]) — рядом с `camera_frame`,
+//!   только для кадров с результатом и только для включённых слоёв.
+//! * Событие основы `exposure_stamp_lost{seq, sensor_ns, origin}` — если у опубликованного кадра с результатом метка
+//!   экспозиции запроса не вернулась ([`FrameExposureStamp::Lost`]). Событие основы, а не слоя: сбой системы виден
+//!   при любом наборе слоёв (E12). Это тот же факт, что считает счётчик потерянных меток camera-android (E21).
+//!
 //! # Инварианты
 //! 1. Запись журнала НЕ отдаётся под замком хаба. Под замком собираются готовые значения записей в
 //!    [`DeferredJournal`] (часть [`super::deferred::Deferred`]); `StreamHub::with_state` отдаёт их приёмнику уже
 //!    после отпускания замка, на том же потоке камеры, раньше возвратов буферов камере (так метка времени
 //!    записи ближе к моменту публикации).
-//! 2. Без аллокаций на кадр: первые [`INLINE_RECORDS`] записей одного вызова хранятся в массиве на стеке
-//!    (обычный кадр даёт одну-две записи: потеря + кадр). Куча нужна, только если один вызов публикует
+//! 2. Без аллокаций на кадр: первые [`INLINE_RECORDS`] записей основы и первые [`INLINE_LAYER_FRAMES`] наборов
+//!    записей слоёв одного вызова хранятся в массивах на стеке (обычный кадр даёт одну-две записи основы и один набор
+//!    слоёв). Куча нужна, только если один вызов публикует
 //!    пачку кадров (истёк пакет ожидающих) — тогда запись не теряется, а уходит в `overflow`.
 //! 3. Журнал только наблюдает: счётчики и решения потока от него не зависят. Выключенный журнал (или его
-//!    отсутствие) — записи даже не собираются.
+//!    отсутствие) — записи даже не собираются; выключенный слой не собирает свою запись, даже когда включена основа.
+
+mod inline_queue;
+mod layers;
 
 use std::sync::OnceLock;
 
-use camera_contract::frame_passport::{FrameCaptureMeta, MissingCaptureMeta, RawFramePassport};
-use frame_journal::JournalSink;
+use camera_contract::exposure_stamp::FrameExposureStamp;
+use camera_contract::frame_passport::{FrameCaptureDetails, FrameCaptureMeta, MissingCaptureMeta, RawFramePassport};
 use frame_journal::record::{BaseRecord, CameraFrameRecord, EventRecord, FrameLostReason, MetaState, StaticLabel};
+use frame_journal::{JournalSink, LayerSet};
 
+use self::inline_queue::InlineQueue;
+use self::layers::{FrameKey, FrameLayerRecords, enabled_layers, result_origin};
 use crate::counters::CameraLossBeforeFrame;
 
-/// Сколько записей одного вызова хаба держим без кучи: потеря + кадр на одну публикацию, и ещё одна публикация
-/// (например, кадр, дождавшийся таймаута пары, и текущий кадр в одном вызове).
-const INLINE_RECORDS: usize = 4;
+/// Сколько записей основы одного вызова хаба держим без кучи: потеря + кадр + потерянная метка на одну публикацию
+/// и ещё одна публикация (например, кадр, дождавшийся таймаута пары, и текущий кадр в одном вызове).
+const INLINE_RECORDS: usize = 6;
+
+/// Сколько наборов записей слоёв держим без кучи: по одному на каждую из двух публикаций вызова.
+const INLINE_LAYER_FRAMES: usize = 2;
 
 /// Что стало с попыткой подключить журнал к потоку.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +85,9 @@ impl JournalPort {
     /// Надо ли собирать записи в этом вызове хаба: журнал подключён и включён.
     pub(super) fn collection(&self) -> JournalCollection {
         match self.sink.get() {
-            Some(sink) if sink.is_base_active() => JournalCollection::Enabled,
+            Some(sink) if sink.is_base_active() => JournalCollection::Enabled {
+                layers: enabled_layers(sink),
+            },
             Some(_) | None => JournalCollection::Disabled,
         }
     }
@@ -78,8 +96,8 @@ impl JournalPort {
 /// Собирает ли вызов хаба записи журнала (решается один раз при входе в `with_state`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum JournalCollection {
-    /// Журнал подключён и включён.
-    Enabled,
+    /// Журнал подключён и включён: основа пишется всегда, слои — только перечисленные.
+    Enabled { layers: LayerSet },
     /// Журнала нет или он выключен: записи не собираем.
     #[default]
     Disabled,
@@ -88,11 +106,10 @@ pub(super) enum JournalCollection {
 /// Записи журнала, решённые под замком хаба и отдаваемые после него (см. инварианты модуля).
 pub(super) struct DeferredJournal {
     collection: JournalCollection,
-    /// Первые записи вызова (без кучи); занято `inline_len` ячеек.
-    inline: [Option<BaseRecord>; INLINE_RECORDS],
-    inline_len: usize,
-    /// Записи сверх `INLINE_RECORDS`: редкий путь пачки публикаций, память нужна только тут.
-    overflow: Vec<BaseRecord>,
+    /// Записи основы (кадр, потеря камеры, потерянная метка): без кучи на обычном кадре.
+    base: InlineQueue<BaseRecord, INLINE_RECORDS>,
+    /// Записи слоёв опубликованных кадров: без кучи на обычном кадре.
+    layers: InlineQueue<FrameLayerRecords, INLINE_LAYER_FRAMES>,
 }
 
 impl Default for DeferredJournal {
@@ -105,49 +122,47 @@ impl DeferredJournal {
     pub(super) fn collecting(collection: JournalCollection) -> Self {
         Self {
             collection,
-            inline: [None; INLINE_RECORDS],
-            inline_len: 0,
-            overflow: Vec::new(),
+            base: InlineQueue::default(),
+            layers: InlineQueue::default(),
         }
     }
 
-    /// Кадр опубликован: потеря камеры перед ним (если была), затем сам кадр. Зовётся под замком хаба и
-    /// только запоминает готовые значения.
+    /// Кадр опубликован: потеря камеры перед ним (если была), затем сам кадр, затем (у кадра с результатом) его
+    /// записи слоёв и событие потерянной метки. Зовётся под замком хаба и только запоминает готовые значения.
     pub(super) fn note_frame_published(
         &mut self,
         passport: &RawFramePassport,
         camera_loss_before: CameraLossBeforeFrame,
     ) {
-        if self.collection == JournalCollection::Disabled {
+        let JournalCollection::Enabled { layers } = self.collection else {
             return;
-        }
+        };
         if let CameraLossBeforeFrame::Lost { frames } = camera_loss_before {
-            self.push(camera_lost_record(frames, camera_frame_number(&passport.capture)));
+            self.base
+                .push(camera_lost_record(frames, camera_frame_number(&passport.capture)));
         }
-        self.push(BaseRecord::CameraFrame(camera_frame_record(passport)));
+        self.base.push(BaseRecord::CameraFrame(camera_frame_record(passport)));
+        // Кадр без результата: слоям нечего сказать, причину пустоты уже несёт `camera_frame.missing_reason`.
+        let FrameCaptureMeta::Paired(details) = &passport.capture else {
+            return;
+        };
+        let key = FrameKey {
+            seq: passport.sequence.0,
+            sensor_ns: passport.sensor_timestamp.as_nanos(),
+        };
+        if let Some(record) = exposure_stamp_lost_record(key, details) {
+            self.base.push(record);
+        }
+        if let Some(records) = FrameLayerRecords::collect(layers, key, details) {
+            self.layers.push(records);
+        }
     }
 
-    fn push(&mut self, record: BaseRecord) {
-        match self.inline.get_mut(self.inline_len) {
-            Some(slot) => {
-                *slot = Some(record);
-                self.inline_len += 1;
-            }
-            None => self.overflow.push(record),
-        }
-    }
-
-    /// Отдаёт накопленное приёмнику в порядке появления и опустошает копилку. Зовётся строго БЕЗ замка хаба.
+    /// Отдаёт накопленное приёмнику (основа, затем слои) в порядке появления и опустошает копилку. Зовётся строго
+    /// БЕЗ замка хаба.
     pub(super) fn emit_to(&mut self, sink: &JournalSink) {
-        for slot in self.inline.iter_mut().take(self.inline_len) {
-            if let Some(record) = slot.take() {
-                emit_record(sink, record);
-            }
-        }
-        self.inline_len = 0;
-        for record in self.overflow.drain(..) {
-            emit_record(sink, record);
-        }
+        self.base.drain(|record| emit_record(sink, record));
+        self.layers.drain(|records| records.emit_to(sink));
     }
 }
 
@@ -192,6 +207,19 @@ fn camera_frame_record(passport: &RawFramePassport) -> CameraFrameRecord {
             meta: MetaState::Missing,
             missing_reason: Some(missing_reason_label(*reason)),
         },
+    }
+}
+
+/// Событие основы «метка экспозиции запроса не вернулась» для кадра с результатом; `None`, если метка на месте.
+/// `origin` отличает «нет контекста запроса» (`unknown`) от «запись вытеснена из таблицы» (`repeating`).
+fn exposure_stamp_lost_record(key: FrameKey, details: &FrameCaptureDetails) -> Option<BaseRecord> {
+    match details.result.three_a.exposure_stamp {
+        FrameExposureStamp::Echoed { .. } => None,
+        FrameExposureStamp::Lost => Some(BaseRecord::Event(EventRecord::ExposureStampLost {
+            seq: key.seq,
+            sensor_ns: key.sensor_ns,
+            origin: result_origin(details.result.three_a.origin),
+        })),
     }
 }
 

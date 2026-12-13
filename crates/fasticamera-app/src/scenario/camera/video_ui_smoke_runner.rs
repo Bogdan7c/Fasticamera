@@ -169,7 +169,9 @@ impl StepRunner {
             probe: ProbeObs::from_render(&render_observation),
             measure: match self.measure {
                 MeasureCapture::Skip => None,
-                MeasureCapture::EveryTick => MeasureObs::from_render(&render_observation),
+                // Движок и бэкенд камеры отдают свою часть счётчиков 3A (в статусе рендера её нет).
+                MeasureCapture::EveryTick => MeasureObs::from_render(&render_observation)
+                    .map(|measure| measure.with_backend(&status, &running.diagnostics_snapshot())),
             },
             clip_uris: all_videos.into_iter().skip(self.baseline_videos).collect(),
             still_uris: all_stills.into_iter().skip(self.baseline_stills).collect(),

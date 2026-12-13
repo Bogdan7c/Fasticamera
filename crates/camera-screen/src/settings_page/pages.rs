@@ -423,13 +423,13 @@ pub(super) fn denoise_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
     groups
 }
 
-/// Страница «Advanced»: качество JPEG, виньетирование, экспонометрия, папка.
+/// Страница «Advanced»: качество JPEG, виньетирование, экспонометрия и её частота, папка.
 pub(super) fn advanced_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
     let text = &inputs.config.text;
     let advanced = &inputs.settings.advanced;
     let values = &text.values;
     let items = &text.items;
-    vec![
+    let mut groups = vec![
         group(
             &text.groups.advanced_image,
             vec![
@@ -464,7 +464,13 @@ pub(super) fn advanced_groups(inputs: &PageInputs<'_>) -> Vec<GroupContent> {
             )],
             apply_moment_footnote(text, &[SettingItem::MediaFolder]),
         ),
-    ]
+    ];
+    // Частота замера действует сразу, поэтому не в группе владельца замера (там подсказка «при следующем запуске»);
+    // видна только при нашем замере. Стоит сразу после группы «Metering», перед хранилищем.
+    if let Some(rate) = super::metering_rate::advanced_group(inputs) {
+        groups.insert(2, rate);
+    }
+    groups
 }
 
 /// Подсвеченная галочка строки выбора.

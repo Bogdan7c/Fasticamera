@@ -16,6 +16,7 @@ use camera_contract::ids::CameraId;
 use camera_contract::stream::{ConfiguredStream, FrameRateMechanism, ResolvedStream};
 use camera_contract::three_a::RequestOrigin;
 
+use super::repeating::FakeRepeating;
 use super::{BackendCall, BackendMethod, FakeBackendControl, FakeCameraBackend, FakeEventDelivery};
 use crate::backend::{
     BackendEvent, BackendFailure, CameraBackend, ConfigureFailure, DeviceGeneration, OpenFailure, RequestFailure,
@@ -23,12 +24,13 @@ use crate::backend::{
 };
 use crate::backend_standby::{StandbyCamera, StandbySlotId, StandbySupport, StandbySwapFailure};
 use crate::request_controls::RequestControls;
+use camera_contract::request_ticket::RequestTicket;
 
 /// Одна ячейка fake: устройство, сессия и запрос тёплой.
 struct FakeSlot {
     device: (CameraId, DeviceGeneration),
     session: Option<SessionGeneration>,
-    repeating: Option<(CaptureIntent, RequestControls)>,
+    repeating: Option<FakeRepeating>,
     /// `StandbyStreaming` для этой сессии уже отправлено.
     streaming_announced: bool,
 }
@@ -119,7 +121,25 @@ impl FakeBackendControl {
     /// Параметры последнего запроса тёплой.
     pub fn standby_repeating_request(&self, slot: StandbySlotId) -> Option<(CaptureIntent, RequestControls)> {
         let state = self.lock();
-        state.standby.slots.get(slot.index())?.as_ref()?.repeating
+        state
+            .standby
+            .slots
+            .get(slot.index())?
+            .as_ref()?
+            .repeating
+            .map(FakeRepeating::parameters)
+    }
+
+    /// Номер последнего запроса тёплой в ячейке (FR40); после обмена ролей едет вместе с запросом.
+    pub fn standby_repeating_ticket(&self, slot: StandbySlotId) -> Option<RequestTicket> {
+        let state = self.lock();
+        state
+            .standby
+            .slots
+            .get(slot.index())?
+            .as_ref()?
+            .repeating
+            .map(|repeating| repeating.ticket)
     }
 
     /// Тёплая в ячейке отдала кадры: одно `StandbyStreaming` на сессию (повторы ничего не шлют).
@@ -241,6 +261,7 @@ impl StandbyCamera for FakeCameraBackend {
         slot: StandbySlotId,
         intent: CaptureIntent,
         controls: &RequestControls,
+        ticket: RequestTicket,
     ) -> Result<(), RequestFailure> {
         self.standby_call(
             BackendMethod::SetStandbyRepeatingRequest,
@@ -256,7 +277,7 @@ impl StandbyCamera for FakeCameraBackend {
         }
         match state.standby.slot_mut(slot).as_mut() {
             Some(fake_slot) if fake_slot.session.is_some() => {
-                fake_slot.repeating = Some((intent, *controls));
+                fake_slot.repeating = Some(FakeRepeating::new(intent, controls, ticket));
                 Ok(())
             }
             _ => Err(RequestFailure::NoSession),

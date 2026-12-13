@@ -17,6 +17,9 @@ pub(crate) const fn journal_layer_of(layer: DebugLayer) -> JournalLayer {
         DebugLayer::SpeedEncoder => JournalLayer::SpeedEncoder,
         DebugLayer::Stabilization => JournalLayer::Stabilization,
         DebugLayer::Denoise => JournalLayer::Denoise,
+        DebugLayer::Exposure => JournalLayer::Exposure,
+        DebugLayer::WhiteBalance => JournalLayer::White,
+        DebugLayer::Focus => JournalLayer::Focus,
     }
 }
 
@@ -29,6 +32,9 @@ pub(crate) const fn debug_layer_of(layer: JournalLayer) -> DebugLayer {
         JournalLayer::SpeedEncoder => DebugLayer::SpeedEncoder,
         JournalLayer::Stabilization => DebugLayer::Stabilization,
         JournalLayer::Denoise => DebugLayer::Denoise,
+        JournalLayer::Exposure => DebugLayer::Exposure,
+        JournalLayer::White => DebugLayer::WhiteBalance,
+        JournalLayer::Focus => DebugLayer::Focus,
     }
 }
 
@@ -249,5 +255,29 @@ mod tests {
             LayerSet::empty().with(JournalLayer::Stabilization),
             "выбран один слой: соседние не включились"
         );
+    }
+
+    #[test]
+    fn each_three_a_settings_layer_picks_exactly_its_own_journal_layer() {
+        // «White Balance» в настройках — слой `white` в журнале (имена разные, слой один).
+        for (settings_layer, journal_layer) in [
+            (DebugLayer::Exposure, JournalLayer::Exposure),
+            (DebugLayer::WhiteBalance, JournalLayer::White),
+            (DebugLayer::Focus, JournalLayer::Focus),
+        ] {
+            assert_eq!(journal_layer_of(settings_layer), journal_layer);
+            assert_eq!(debug_layer_of(journal_layer), settings_layer);
+            let chosen = DebugLayerSelection::default().with_layer(settings_layer, LayerSwitch::On);
+            assert_eq!(
+                journal_layers_of(chosen),
+                LayerSet::empty().with(journal_layer),
+                "выбран один слой {settings_layer:?}: соседние не включились"
+            );
+            let settings = DebugSettings {
+                layers: chosen,
+                ..DebugSettings::default()
+            };
+            assert!(desired_from(settings).layers.contains(journal_layer));
+        }
     }
 }

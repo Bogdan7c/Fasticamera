@@ -120,8 +120,9 @@ impl CameraBackend for LeverReportingBackend {
         &mut self,
         intent: CaptureIntent,
         controls: &RequestControls,
+        ticket: camera_contract::request_ticket::RequestTicket,
     ) -> Result<(), RequestFailure> {
-        self.inner.set_repeating_request(intent, controls)
+        self.inner.set_repeating_request(intent, controls, ticket)
     }
 
     /// Защита от мерцания, с которой движок строит запрос: fake её запоминает (тесты читают `flicker_protection()`).

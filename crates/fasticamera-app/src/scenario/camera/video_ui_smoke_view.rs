@@ -22,6 +22,7 @@
 use camera_screen::settings_page::{RowIntent, SettingsPageConfig, current_page};
 use camera_screen::{ScreenAction, ScreenState, SettingsPage};
 use settings_contract::VideoSettings;
+use ui_core::geometry::Point;
 use ui_kit::list::{RowAccessory, SwitchState};
 use video_contract::{PipGeometry, VideoFps, VideoResolution};
 
@@ -108,6 +109,9 @@ pub struct VideoUiView {
     pub live: VideoSettings,
     /// Открытая страница `Settings`; `None` — страница закрыта.
     pub page: Option<SettingsPageView>,
+    /// Центр видимого кадра на поверхности экрана, pt (куда падает тап «по кадру»); `None` — раскладки ещё нет.
+    /// Нужен действиям управления кадром сценария `video-budget` (тап и долгий тап по точке замера).
+    pub frame_center_pt: Option<Point>,
 }
 
 impl VideoUiView {
@@ -149,6 +153,7 @@ impl VideoUiView {
             pip,
             live: state.settings_view().video(),
             page,
+            frame_center_pt: state.frame_rect_in_surface().map(|frame| frame.center()),
         }
     }
 }

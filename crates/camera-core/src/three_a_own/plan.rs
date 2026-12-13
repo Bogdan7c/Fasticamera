@@ -14,6 +14,7 @@ use super::flicker::FlickerProtection;
 use super::motion_cap::{MotionCapContext, apply_motion_cap, iso_ceiling_of};
 use super::split::{Anchor, LowLightShutterState, Split, SplitLimits, next_low_light_state, split, split_with_policy};
 use crate::command::UnsupportedThreeA;
+use crate::exposure_provenance::{DecisionSource, DivisionAnchor, ExposureProvenance, LowLightMode, MotionCapOutcome};
 use crate::request_controls::ExposurePlan;
 use crate::three_a_control::{ExposureDecision, ThreeAContext};
 use crate::three_a_exposure_limits::{
@@ -139,20 +140,27 @@ pub(super) fn plan_exposure(
     // Потолок «резкости при движении»: только видео и только полностью свободный делёж (ручной ISO или
     // выдержка — явный выбор человека). `reach` ниже считается по пределам БЕЗ потолка: потолок — выбор
     // деления между выдержкой и ISO, а не предел достижимого света, и рендеру нельзя «сужать» его диапазон.
-    let divided = if video_locked && anchor == Anchor::Free {
-        apply_motion_cap(
-            divided,
-            requested.seconds_iso(),
-            MotionCapContext {
-                cap: basis.motion_shutter_cap,
-                iso_ceiling: iso_ceiling_of(basis.low_light_priority, limits),
-                flicker_period: basis.flicker.period(),
-                limits,
-            },
-        )
-    } else {
-        divided
-    };
+    let (divided, motion_cap) =
+        if video_locked && anchor == Anchor::Free && basis.motion_shutter_cap.max_shutter().is_some() {
+            let capped = apply_motion_cap(
+                divided,
+                requested.seconds_iso(),
+                MotionCapContext {
+                    cap: basis.motion_shutter_cap,
+                    iso_ceiling: iso_ceiling_of(basis.low_light_priority, limits),
+                    flicker_period: basis.flicker.period(),
+                    limits,
+                },
+            );
+            let outcome = if capped == divided {
+                MotionCapOutcome::Inactive
+            } else {
+                MotionCapOutcome::Applied
+            };
+            (capped, Some(outcome))
+        } else {
+            (divided, None)
+        };
     // Нулевые границы диапазонов — нелепые характеристики камеры, а не ошибка пользователя.
     let (Ok(iso), Ok(exposure_time)) = (Iso::new(divided.iso), ExposureTime::new(divided.shutter)) else {
         return Err(UnsupportedThreeA::ManualSensor);
@@ -163,6 +171,23 @@ pub(super) fn plan_exposure(
         stamp,
         adjustments,
         reach: reachable_products(anchor, limits, basis.flicker.period()),
+        provenance: ExposureProvenance {
+            // Кадр замера исполнитель дописывает сам: чистая функция плана видит только цель.
+            source: DecisionSource::Automatic {
+                measured_frame: None,
+                target: Some(basis.target),
+            },
+            anchor: Some(match anchor {
+                Anchor::Free => DivisionAnchor::Free,
+                Anchor::Iso(_) => DivisionAnchor::Iso,
+                Anchor::Shutter(_) => DivisionAnchor::Shutter,
+            }),
+            low_light: Some(match effective_state {
+                LowLightShutterState::FastFrameRate => LowLightMode::FastFrameRate,
+                LowLightShutterState::ExtendedShutter => LowLightMode::ExtendedShutter,
+            }),
+            motion_cap,
+        },
     })
 }
 

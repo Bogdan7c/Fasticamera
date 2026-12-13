@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use frame_journal::{
-    AppInfo, BeginOutcome, DeviceInfo, EndOutcome, JournalConfig, JournalDesired, JournalDirectory, JournalService,
-    JournalSink, LayerSet, RecordingJournalEnd, RecordingJournalStart, RecordingMode, SettingsSnapshot, VideoInfo,
+    AppInfo, BeginOutcome, DeviceInfo, EndOutcome, JournalConfig, JournalDesired, JournalDirectory, JournalLayer,
+    JournalService, JournalSink, LayerSet, RecordingJournalEnd, RecordingJournalStart, RecordingMode, SettingsSnapshot,
+    VideoInfo,
 };
 use serde_json::Value;
 
@@ -84,6 +85,22 @@ impl JournalProbe {
 
     pub(crate) fn enabled() -> Self {
         Self::new(JournalDesired::enabled(LayerSet::empty()))
+    }
+
+    /// Журнал включён, включены только перечисленные слои.
+    pub(crate) fn with_layers(layers: &[JournalLayer]) -> Self {
+        Self::new(Self::desired_with(layers))
+    }
+
+    /// Желаемое состояние журнала: включён, слои — ровно перечисленные.
+    pub(crate) fn desired_with(layers: &[JournalLayer]) -> JournalDesired {
+        let set = layers.iter().fold(LayerSet::empty(), |set, layer| set.with(*layer));
+        JournalDesired::enabled(set)
+    }
+
+    /// Сменить набор слоёв на ходу (включить или выключить слой посреди работы).
+    pub(crate) fn set_desired(&self, desired: JournalDesired) {
+        self.service.set_desired(desired);
     }
 
     pub(crate) fn sink(&self) -> JournalSink {

@@ -190,3 +190,143 @@ fn a_video_grid_wider_than_the_visible_window_meters_only_the_window() {
         "веса окна нормированы"
     );
 }
+
+// ---- размер изображения ячеек, над которым считаются плитки (журнал: `ae_tiles.extent`) ----
+
+fn screen_size_plan(display: (u32, u32)) -> PreviewGridPlan {
+    use isp_vulkan::viewfinder::PreviewResolutionPolicy;
+    PreviewGridPlan::resolve(
+        PixelRect {
+            left: 0,
+            top: 0,
+            size: BUFFER,
+        },
+        &camera_contract::viewfinder_crop::ViewfinderCrop::FULL_SENSOR,
+        SensorOrientation::Degrees0,
+        PreviewResolutionPolicy::ScreenSize {
+            display_logical: ash::vk::Extent2D {
+                width: display.0,
+                height: display.1,
+            },
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn without_a_grid_plan_the_tiles_are_counted_over_the_cells_of_what_is_visible() {
+    let shown = PixelRect {
+        left: 10,
+        top: 4,
+        size: PixelSize::new(2000, 1124),
+    };
+    let coverage = StatisticsCoverage::of_frame(None, shown);
+    assert_eq!(coverage.cell_extent, PixelSize::new(1000, 562));
+    let window = StatisticsCoverage::grid_with_visible_window(shown, full_crop(1124));
+    assert_eq!(
+        window.cell_extent,
+        PixelSize::new(1000, 562),
+        "ячейки поля сетки, а не окна"
+    );
+}
+
+#[test]
+fn a_downscaled_area_box_plan_counts_the_tiles_over_its_output_cells_not_over_the_field_it_reads() {
+    let plan = screen_size_plan((540, 720));
+    assert!(
+        matches!(
+            plan.sampling,
+            isp_vulkan::viewfinder::PreviewSamplingMode::AreaBox { .. }
+        ),
+        "экран в разы меньше сенсора: план с уменьшением"
+    );
+    let shown = full_crop(3072);
+    let coverage = StatisticsCoverage::of_frame(Some(&plan), shown);
+    assert_eq!(
+        coverage.cell_extent,
+        PixelSize::new(plan.output_cells.width, plan.output_cells.height),
+        "делитель плитки — размер выхода плана"
+    );
+    assert!(
+        coverage.cell_extent.width < plan.source_crop.size.width / 2,
+        "и он меньше поля плана в ячейках: {:?} против {:?}",
+        coverage.cell_extent,
+        plan.source_crop.size
+    );
+    assert_eq!(
+        coverage.grid, plan.source_crop,
+        "положение сетки по-прежнему — поле плана"
+    );
+}
+
+#[test]
+fn a_native_one_to_one_plan_reads_exactly_its_field_so_the_shader_divisor_equals_the_output_cells() {
+    // Передний проход без area-box делит на кроп поля плана в ячейках, а журнал называет размер выхода плана: они
+    // обязаны совпасть у каждого плана 1:1, иначе зоны `ae_tiles` поехали бы относительно плиток шейдера.
+    use camera_contract::viewfinder_crop::{CropAspect, CropCenter, ViewfinderCrop, ZoomFactor};
+    use isp_vulkan::viewfinder::{PreviewResolutionPolicy, PreviewSamplingMode};
+    let valid = PixelRect {
+        left: 0,
+        top: 0,
+        size: BUFFER,
+    };
+    let zoomed = |ratio: f32| ViewfinderCrop {
+        aspect: CropAspect::LongToShort { long: 16, short: 9 },
+        zoom: ZoomFactor::new(ratio).unwrap(),
+        center: CropCenter::ValidAreaCenter,
+    };
+    let extent = |width, height| ash::vk::Extent2D { width, height };
+    let cases = [
+        (
+            "экран крупнее кропа",
+            ViewfinderCrop::FULL_SENSOR,
+            PreviewResolutionPolicy::ScreenSize {
+                display_logical: extent(6000, 8000),
+            },
+        ),
+        (
+            "зум 4× на экран",
+            zoomed(4.0),
+            PreviewResolutionPolicy::ScreenSize {
+                display_logical: extent(1080, 1920),
+            },
+        ),
+        (
+            "полное поле",
+            ViewfinderCrop::FULL_SENSOR,
+            PreviewResolutionPolicy::FullSensor,
+        ),
+        (
+            "кроп под кодер 4K",
+            ViewfinderCrop::FULL_SENSOR,
+            PreviewResolutionPolicy::VideoCrop {
+                target_extent: extent(3840, 2160),
+                stab_margin_cells: extent(64, 36),
+            },
+        ),
+    ];
+    let mut native_plans = 0;
+    for (name, crop, policy) in cases {
+        let plan = PreviewGridPlan::resolve(valid, &crop, SensorOrientation::Degrees0, policy).unwrap();
+        let coverage = StatisticsCoverage::of_frame(Some(&plan), plan.source_crop);
+        assert_eq!(
+            coverage.cell_extent,
+            PixelSize::new(plan.output_cells.width, plan.output_cells.height),
+            "{name}"
+        );
+        if plan.sampling == PreviewSamplingMode::Native1x1 {
+            native_plans += 1;
+            assert_eq!(
+                PixelSize::new(plan.output_cells.width * 2, plan.output_cells.height * 2),
+                plan.source_crop.size,
+                "{name}: план 1:1 читает ровно своё поле"
+            );
+        } else {
+            assert!(
+                plan.output_cells.width * 2 <= plan.source_crop.size.width,
+                "{name}: area-box не увеличивает: {plan:?}"
+            );
+        }
+    }
+    assert!(native_plans >= 2, "в таблице есть и планы 1:1, и с уменьшением");
+}

@@ -74,6 +74,7 @@ pub fn ui_4k60_sdr() -> VideoUiView {
             ..VideoSettings::default()
         },
         page: None,
+        frame_center_pt: None,
     }
 }
 

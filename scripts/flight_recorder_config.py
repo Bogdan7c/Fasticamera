@@ -97,6 +97,24 @@ class Thresholds:
     denoise_burst_rejected_share: float
     denoise_burst_min_evaluated_share: float
     denoise_burst_gap_frames: int
+    exposure_mismatch_shutter_tolerance_fraction: float
+    exposure_mismatch_iso_tolerance_fraction: float
+    exposure_jump_ev_per_frame: float
+    exposure_jump_window_ev: float
+    exposure_jump_window_frames: int
+    exposure_jump_cluster_gap_frames: int
+    exposure_cause_window_ms: float
+    exposure_request_late_frames: int
+    exposure_latency_frame_number_step_max: int
+    exposure_stamp_lost_run_min_frames: int
+    exposure_report_row_limit: int
+    white_jump_mired: float
+    white_jump_duv: float
+    focus_hunting_window_ms: float
+    focus_hunting_min_af_changes: int
+    focus_hunting_min_reversals: int
+    focus_hunting_min_step_diopters: float
+    three_a_reconcile_counters_max_age_ms: float
 
 
 def _read_toml(path: Path) -> dict:

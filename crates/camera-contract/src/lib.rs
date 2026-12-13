@@ -52,6 +52,7 @@ pub mod lens_calibration;
 pub mod lens_echo;
 pub mod lens_shading;
 pub mod raw_format;
+pub mod request_ticket;
 pub mod scene_change;
 pub mod sensor_cadence;
 pub mod stream;

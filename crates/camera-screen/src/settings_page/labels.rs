@@ -4,11 +4,11 @@
 use settings_contract::{
     AppSettings, AutoDenoisePresetSetting, BuiltinLook, DenoiseModeSetting, DenoisePolicySetting,
     DenoiseStrengthSetting, DngModeSetting, EvRange, EvStep, FlickerProtection, LensShadingSetting,
-    LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting, MediaFolder, MeteringOwner, PhotoFormat,
-    SeriesLength, ShadingStrength, StartupPreset, ThumbSide, WhiteFollowSpeed, WhiteOnReturn,
+    LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting, MediaFolder, MeteringOwner, MeteringPeriod,
+    PhotoFormat, SeriesLength, ShadingStrength, StartupPreset, ThumbSide, WhiteFollowSpeed, WhiteOnReturn,
 };
 
-use super::text::{SettingsPageText, ValueTexts};
+use super::text::{METERING_COUNT_PLACEHOLDER, SettingsPageText, ValueTexts};
 
 pub(super) fn format_name(values: &ValueTexts, format: PhotoFormat) -> &str {
     match format {
@@ -110,6 +110,17 @@ pub(super) fn metering_name(values: &ValueTexts, owner: MeteringOwner) -> &str {
     match owner {
         MeteringOwner::Ours => &values.metering_ours,
         MeteringOwner::Phone => &values.metering_phone,
+    }
+}
+
+/// Частота замера текстом: «Every frame» при N = 1, иначе шаблон «Every N frames» с подставленным числом.
+pub(super) fn metering_period_name(values: &ValueTexts, period: MeteringPeriod) -> String {
+    if period.is_every_frame() {
+        values.metering_every_frame.clone()
+    } else {
+        values
+            .metering_every_n_frames
+            .replace(METERING_COUNT_PLACEHOLDER, &period.every_n_frames().to_string())
     }
 }
 

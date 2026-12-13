@@ -1,6 +1,7 @@
 //! Конфиг хранилища настроек: имя файла, режим, частота записи.
 
 use serde::{Deserialize, Serialize};
+use settings_contract::MeteringPeriod;
 
 /// Самый длинный допустимый интервал между записями: больше — правка успеет потеряться при закрытии.
 const MAX_WRITE_INTERVAL_MS: u64 = 10_000;
@@ -44,6 +45,27 @@ pub enum ConfigError {
     },
 }
 
+/// Значения пунктов настроек, закреплённые параметрами запуска (приёмка и замеры на телефоне).
+///
+/// Закреплённое значение сильнее того, что лежит в настройках, но в `settings.json` НЕ попадает и снимка не меняет:
+/// после запуска без закрепления действует выбор человека, как раньше. Получатели значения (старт приложения и
+/// исполнитель настроек экрана) спрашивают итог у хранилища ([`crate::SettingsStore::launch_pins`]), а не сравнивают
+/// сами. Сейчас закрепляется только частота замера автоматики (FR39): сценарий на телефоне задаёт её флагом, а
+/// режим `settings_memory none` иначе молча затёр бы флаг умолчанием настроек.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct LaunchPins {
+    /// Частота замера автоматики на этот запуск; `None` — решает настройка.
+    pub metering_period: Option<MeteringPeriod>,
+}
+
+impl LaunchPins {
+    /// Частота замера, которая действует на самом деле: закреплённая запуском, иначе выбранная человеком.
+    pub fn metering_period_over(&self, chosen: MeteringPeriod) -> MeteringPeriod {
+        self.metering_period.unwrap_or(chosen)
+    }
+}
+
 /// Настройки самого хранилища (не пользовательские настройки).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -58,6 +80,8 @@ pub struct StoreConfig {
     pub min_write_interval_ms: u64,
     /// Сколько ждать дописывания при `flush` и закрытии, мс. `[estimate]` 2 с с запасом на медленный флеш.
     pub flush_timeout_ms: u64,
+    /// Значения, закреплённые параметрами запуска поверх настроек (в файл не пишутся).
+    pub launch_pins: LaunchPins,
 }
 
 impl Default for StoreConfig {
@@ -68,6 +92,7 @@ impl Default for StoreConfig {
             mode: StoreMode::File,
             min_write_interval_ms: 250,
             flush_timeout_ms: 2_000,
+            launch_pins: LaunchPins::default(),
         }
     }
 }

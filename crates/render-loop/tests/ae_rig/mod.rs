@@ -8,6 +8,8 @@
     reason = "стенд тестов: падение — сигнал о провале"
 )]
 
+pub mod cpu_reference;
+
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -268,6 +270,20 @@ pub fn rig_with(setup: RigSetup) -> Option<(AeRig, Arc<Journal>)> {
 /// То же, но ящики AE (указания и предложения) заданы снаружи: владельцем указаний выступает НАСТОЯЩИЙ движок
 /// камеры (сквозные тесты), а не помощник стенда. `None` — стенд заводит свои ящики, как раньше.
 pub fn rig_with_links(setup: RigSetup, shared_links: Option<AutoExposureLinks>) -> Option<(AeRig, Arc<Journal>)> {
+    rig_with_links_journaled(setup, shared_links, None)
+}
+
+/// То же, плюс приёмник журнала «чёрного ящика» (подключается ДО присоединения surface, как в продукте).
+pub fn rig_journaled(setup: RigSetup, journal_sink: frame_journal::JournalSink) -> Option<(AeRig, Arc<Journal>)> {
+    rig_with_links_journaled(setup, None, Some(journal_sink))
+}
+
+/// Ящики AE и приёмник журнала заданы снаружи сразу: сквозные стенды «настоящий движок + журнал» (fasticamera-app).
+pub fn rig_with_links_journaled(
+    setup: RigSetup,
+    shared_links: Option<AutoExposureLinks>,
+    journal_sink: Option<frame_journal::JournalSink>,
+) -> Option<(AeRig, Arc<Journal>)> {
     let RigSetup {
         auto_exposure,
         white_balance,
@@ -310,7 +326,7 @@ pub fn rig_with_links(setup: RigSetup, shared_links: Option<AutoExposureLinks>) 
         Some(links) => (links.directives, links.proposals),
         None => (DirectiveSlot::new(), ExposureProposalChannel::new()),
     };
-    let mut backend = if enabled {
+    let backend = if enabled {
         backend.with_auto_exposure(AutoExposureLinks {
             directives: directives.clone(),
             proposals: proposals.clone(),
@@ -319,6 +335,10 @@ pub fn rig_with_links(setup: RigSetup, shared_links: Option<AutoExposureLinks>) 
         backend
     };
     let journal = Arc::new(Journal::default());
+    let mut backend = match journal_sink {
+        Some(sink) => backend.with_journal(sink),
+        None => backend,
+    };
     backend
         .attach(fake_surface(&journal, 1), SURFACE_SIZE)
         .expect("surface присоединяется");
@@ -374,10 +394,11 @@ impl AeRig {
         FIRST_TS + self.frame * FRAME_NANOS
     }
 
-    /// Мозаика сцены: яркость пропорциональна экспозиции кадра и отражению плитки, цвет — белая плитка лампы.
-    pub fn insert_scene(&self, sensor_ts: i64, sensor_product: f64) {
+    /// Плитки сцены (камерные доли белого до баланса): яркость пропорциональна экспозиции кадра, освещённости и
+    /// отражению плитки, цвет — белая плитка лампы. Чистая функция полей стенда: по ней же тест строит эталон CPU.
+    pub fn scene_tiles(&self, sensor_product: f64) -> Vec<[f64; 3]> {
         let level = self.scene_scale * self.light * sensor_product;
-        let tiles: Vec<[f64; 3]> = (0..TILE_COUNT)
+        (0..TILE_COUNT)
             .map(|index| {
                 let rgb = self
                     .tile
@@ -393,7 +414,12 @@ impl AeRig {
                     rgb
                 }
             })
-            .collect();
+            .collect()
+    }
+
+    /// Мозаика сцены кадра `sensor_ts` (см. [`Self::scene_tiles`]).
+    pub fn insert_scene(&self, sensor_ts: i64, sensor_product: f64) {
+        let tiles = self.scene_tiles(sensor_product);
         self.scenes
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

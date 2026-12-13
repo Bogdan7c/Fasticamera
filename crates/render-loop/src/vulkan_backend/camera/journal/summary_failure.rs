@@ -14,6 +14,8 @@ pub(in crate::vulkan_backend::camera) enum SummaryStage {
     VideoWarp,
     /// Уровни: передний проход или первый проход шумодава.
     FrontLevels,
+    /// Плитки статистики автоматики (запись `ae_tiles`, слой «Exposure»).
+    AeTiles,
     /// Поиск горячих пикселей шумодава (слой «Denoise & Motion»).
     DenoiseHot,
     /// Обновление опорной памяти шумодава (слой «Denoise & Motion»).
@@ -31,6 +33,7 @@ impl SummaryStage {
             Self::VideoTail => "video_tail",
             Self::VideoWarp => "video_warp",
             Self::FrontLevels => "front_levels",
+            Self::AeTiles => "ae_tiles",
             Self::DenoiseHot => "denoise_hot",
             Self::DenoiseTemporal => "denoise_temporal",
             Self::DenoiseReadout => "denoise_readout",

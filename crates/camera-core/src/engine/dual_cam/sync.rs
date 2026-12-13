@@ -13,7 +13,8 @@ use camera_contract::raw_format::RawFormat;
 use camera_contract::stream::{ReadoutAspect, ResolvedStream, TargetFrameRate};
 use camera_contract::three_a::{AeAfLock, ExposureCompensationSupport};
 
-use super::super::{CameraEngine, LOG_TARGET, OpenDevice};
+use super::super::journal::{PlanFacts, RequestLine, RequestSubmission, SubmissionContext, nominal_frame_duration_ns};
+use super::super::{CameraEngine, LOG_TARGET, OpenDevice, RepeatingRequest};
 use super::SecondarySession;
 use crate::backend::{DeviceGeneration, SessionGeneration};
 use crate::backend_secondary::{SecondaryCamera, SecondarySupport};
@@ -213,16 +214,39 @@ impl CameraEngine {
             .is_some_and(|session| !session.has_repeating());
         if needs_request {
             let controls = build_secondary_controls(&front_descriptor);
+            // Бэкенд без вторичной камеры запрос не получит — номер не тратим (FR40).
+            if self.secondary_backend().is_none() {
+                return;
+            }
+            let ticket = self.request_tickets.issue();
             let req_res = {
                 let Some(backend) = self.secondary_backend() else {
                     return;
                 };
-                backend.set_secondary_repeating_request(CaptureIntent::Preview, &controls)
+                backend.set_secondary_repeating_request(CaptureIntent::Preview, &controls, ticket)
             };
             match req_res {
                 Ok(()) => {
                     if let Some(session) = self.dual_cam.session.as_mut() {
-                        session.set_repeating(CaptureIntent::Preview, controls);
+                        session.set_repeating(CaptureIntent::Preview, controls, ticket);
+                        // Запрос вторичной камеры в журнал: номер общий с основным, и записи о нём должны быть.
+                        self.journal.ae_request_accepted(
+                            RequestLine::Secondary,
+                            RequestSubmission {
+                                ticket,
+                                request: RepeatingRequest {
+                                    intent: CaptureIntent::Preview,
+                                    controls,
+                                    flicker: camera_contract::three_a::FlickerProtectionSetting::Off,
+                                },
+                                plan: PlanFacts::UNATTRIBUTED,
+                                context: SubmissionContext {
+                                    last_result: None,
+                                    stream_generation: session.live.generation.0,
+                                    frame_duration_ns: nominal_frame_duration_ns(&session.live),
+                                },
+                            },
+                        );
                     }
                     self.dual_cam.phase = DualCamPhase::Streaming;
                 }

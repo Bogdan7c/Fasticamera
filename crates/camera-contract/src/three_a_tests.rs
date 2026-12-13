@@ -67,3 +67,30 @@ fn mains_frequency_reads_from_config_strings() {
     assert_eq!(parsed, MainsFrequency::Hz50);
     assert!(serde_json::from_str::<MainsFrequency>("\"55hz\"").is_err());
 }
+
+#[test]
+fn unreported_result_has_no_request_ticket_and_does_not_write_it() {
+    let state = ThreeAResultState::unreported(RequestOrigin::Repeating);
+    assert_eq!(state.request_ticket, None);
+    let json = serde_json::to_value(state).expect("запись состояния");
+    assert!(
+        json.get("request_ticket").is_none(),
+        "пустой номер не должен менять запись: {json}"
+    );
+}
+
+#[test]
+fn request_ticket_roundtrips_and_old_records_read_without_it() {
+    let with_ticket =
+        ThreeAResultState::unreported(RequestOrigin::Repeating).with_request_ticket(RequestTicket::from_raw(9));
+    let json = serde_json::to_value(with_ticket).expect("запись состояния");
+    assert_eq!(json["request_ticket"], 9);
+    let back: ThreeAResultState = serde_json::from_value(json.clone()).expect("чтение состояния");
+    assert_eq!(back.request_ticket, Some(RequestTicket::from_raw(9)));
+
+    // Запись, сделанная до появления номера, читается как «номера нет».
+    let mut legacy = json;
+    legacy.as_object_mut().expect("объект").remove("request_ticket");
+    let old: ThreeAResultState = serde_json::from_value(legacy).expect("чтение старой записи");
+    assert_eq!(old.request_ticket, None);
+}

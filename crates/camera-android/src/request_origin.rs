@@ -25,6 +25,10 @@
 //!   либо отправка не удалась ([`RequestOriginTable::unregister`]); таблица ограничена, при
 //!   переполнении вытесняется самая старая запись со счётом, а её результат станет `Unknown`.
 //!
+//! Номер повторяющегося запроса (FR40, [`RequestTicket`]) едет в той же записи, что и метка экспозиции, и
+//! возвращается тем же ответом ([`RequestEcho`]): «опознан — метка и номер» либо «потерян — ни того ни другого».
+//! Разовые запросы номера не имеют. Номер в запрос Camera2 не попадает, только в таблицу и в эхо.
+//!
 //! Запасной путь, если на телефоне контекст не доживёт до колбэков (проверяет smoke `3a`):
 //! сопоставлять по номеру кадра из `onCaptureStarted` — отправка возвращает `captureSequenceId`,
 //! а номера кадров серии идут подряд. Здесь он не реализован.
@@ -33,6 +37,7 @@ use std::collections::VecDeque;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use camera_contract::exposure_stamp::{ExposureStamp, FrameExposureStamp};
+use camera_contract::request_ticket::RequestTicket;
 use camera_contract::three_a::RequestOrigin;
 
 /// Старший бит ключа: «это повторяющийся запрос». Разовые ключи этого бита не получают никогда.
@@ -105,13 +110,46 @@ struct OneShotEntry {
     stamp: ExposureStamp,
 }
 
-/// Запись повторяющегося запроса: только метка, происхождение — в самом ключе.
+/// Запись повторяющегося запроса: метка и номер, происхождение — в самом ключе.
 #[derive(Debug, Clone, Copy)]
 struct RepeatingEntry {
     key: usize,
     stamp: ExposureStamp,
+    /// Номер запроса, присвоенный движком при отправке (FR40).
+    ticket: RequestTicket,
     /// Пришёл ли уже хоть один кадр этого запроса после того, как его заменили (для журнала приёмки).
     seen_after_replacement: bool,
+}
+
+/// Что таблица помнит о запросе, породившем результат: метка экспозиции и номер приходят **одним** ответом, поэтому
+/// «опознан» и «потерян» — одно понятие для обоих, а не две независимые проверки.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RequestEcho {
+    /// Запись жива. Номер есть только у повторяющегося запроса; у разового — `None`.
+    Identified {
+        exposure_stamp: ExposureStamp,
+        request_ticket: Option<RequestTicket>,
+    },
+    /// Записи нет (пустой контекст, незнакомый ключ, вытесненная запись): метка и номер потеряны вместе.
+    Lost,
+}
+
+impl RequestEcho {
+    /// Метка экспозиции для результата кадра.
+    pub fn exposure_stamp(self) -> FrameExposureStamp {
+        match self {
+            RequestEcho::Identified { exposure_stamp, .. } => FrameExposureStamp::echoed(exposure_stamp),
+            RequestEcho::Lost => FrameExposureStamp::Lost,
+        }
+    }
+
+    /// Номер повторяющегося запроса для результата кадра; потерянная запись и разовый запрос — `None`.
+    pub fn request_ticket(self) -> Option<RequestTicket> {
+        match self {
+            RequestEcho::Identified { request_ticket, .. } => request_ticket,
+            RequestEcho::Lost => None,
+        }
+    }
 }
 
 /// Чей кадр пришёл: текущего повторяющегося запроса или уже заменённого (его кадры ещё были в пути).
@@ -178,11 +216,11 @@ impl RequestOriginTable {
         }
     }
 
-    /// Заводит запись нового повторяющегося запроса (замены прежнего) с его меткой и выдаёт ключ. Вызывается
+    /// Заводит запись нового повторяющегося запроса (замены прежнего) с его меткой и номером и выдаёт ключ. Вызывается
     /// **до** отправки: первый кадр может прийти раньше, чем вернётся вызов. Старые записи здесь не вытесняются —
     /// это делает [`Self::commit_repeating`], когда NDK запрос принял; иначе неудачная отправка вытеснила бы
     /// запись запроса, который на самом деле идёт.
-    pub fn begin_repeating(&self, stamp: ExposureStamp) -> RequestKey {
+    pub fn begin_repeating(&self, stamp: ExposureStamp, ticket: RequestTicket) -> RequestKey {
         let mut state = self.state();
         let number = state.next_repeating_number;
         state.next_repeating_number = next_repeating_number(number);
@@ -190,6 +228,7 @@ impl RequestOriginTable {
         state.repeating.push_back(RepeatingEntry {
             key,
             stamp,
+            ticket,
             seen_after_replacement: false,
         });
         RequestKey(key)
@@ -231,27 +270,32 @@ impl RequestOriginTable {
             .map_or(OriginLookup::Unregistered, |entry| OriginLookup::Known(entry.origin))
     }
 
-    /// Метка экспозиции запроса по значению контекста из колбэка. Нет записи — `Lost`: чужую метку
-    /// (например, текущего запроса) не подставляем.
-    pub fn exposure_stamp(&self, raw_context: usize) -> FrameExposureStamp {
+    /// Метка экспозиции и номер запроса по значению контекста из колбэка. Нет записи — [`RequestEcho::Lost`]:
+    /// чужую метку или номер (например, текущего запроса) не подставляем.
+    pub fn echo(&self, raw_context: usize) -> RequestEcho {
         if raw_context == 0 {
-            return FrameExposureStamp::Lost;
+            return RequestEcho::Lost;
         }
         let state = self.state();
-        let stamp = if is_repeating_key(raw_context) {
+        if is_repeating_key(raw_context) {
             state
                 .repeating
                 .iter()
                 .find(|entry| entry.key == raw_context)
-                .map(|entry| entry.stamp)
+                .map_or(RequestEcho::Lost, |entry| RequestEcho::Identified {
+                    exposure_stamp: entry.stamp,
+                    request_ticket: Some(entry.ticket),
+                })
         } else {
             state
                 .one_shots
                 .iter()
                 .find(|entry| entry.key == raw_context)
-                .map(|entry| entry.stamp)
-        };
-        stamp.map_or(FrameExposureStamp::Lost, FrameExposureStamp::echoed)
+                .map_or(RequestEcho::Lost, |entry| RequestEcho::Identified {
+                    exposure_stamp: entry.stamp,
+                    request_ticket: None,
+                })
+        }
     }
 
     /// Отмечает результат повторяющегося запроса и говорит, чей он: текущего или заменённого. Нужен приёмке

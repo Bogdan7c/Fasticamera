@@ -22,6 +22,7 @@ use super::exposure_directive::applied_from_plan;
 use crate::backend::RequestFailure;
 use crate::command::UnsupportedThreeA;
 use crate::event::CameraEvent;
+use crate::exposure_provenance::ExposureProvenance;
 use crate::request_controls::{ExposurePlan, FocusPlan, RequestControls};
 use crate::three_a_control::{
     ExposureDecision, FocusDecision, FocusTriggerRequest, ThreeAContext, ThreeAIntent, TriggerDelivery,
@@ -38,11 +39,14 @@ pub(in crate::engine) struct PlannedRequest {
     pub(in crate::engine) adjustments: Vec<ControlAdjustment>,
     /// Достижимые произведения экспозиции этого плана (для указания рендеру).
     pub(in crate::engine) exposure_reach: ProductReach,
+    /// Откуда взялись значения экспозиции плана (для журнала; на запрос не влияет).
+    pub(in crate::engine) provenance: ExposureProvenance,
 }
 
 /// Чистое объединение планов исполнителей в план запроса.
 pub(super) fn combine_plans(exposure: ExposureDecision, focus: FocusDecision) -> PlannedRequest {
     let exposure_reach = exposure.reach;
+    let provenance = exposure.provenance;
     let mut adjustments = exposure.adjustments;
     adjustments.extend(focus.adjustments);
     PlannedRequest {
@@ -57,6 +61,7 @@ pub(super) fn combine_plans(exposure: ExposureDecision, focus: FocusDecision) ->
         trigger: focus.trigger,
         adjustments,
         exposure_reach,
+        provenance,
     }
 }
 
@@ -82,6 +87,7 @@ pub(super) fn degraded_exposure(controls: &ManualControl) -> ExposureDecision {
         stamp: ExposureStamp::Explicit,
         adjustments,
         reach: ProductReach::Unbounded,
+        provenance: ExposureProvenance::UNATTRIBUTED,
     }
 }
 
@@ -237,6 +243,8 @@ impl CameraEngine {
                 // поток идёт дальше, а тап получает явный итог, а не молчание.
                 tracing::warn!(target: LOG_TARGET, %failure, "запрос с триггером фокуса не принят");
                 self.three_a.counters.focus_trigger_failures += 1;
+                self.journal
+                    .focus_settled(trigger.request, FocusOutcome::TriggerNotDelivered);
                 self.three_a.focus.trigger_submitted(trigger, TriggerDelivery::Failed);
                 self.events.push(CameraEvent::FocusSettled {
                     request: trigger.request,

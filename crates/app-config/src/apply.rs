@@ -89,6 +89,7 @@ pub(crate) fn apply_change(settings: &mut AppSettings, change: SettingChange) ->
         SettingChange::JpegQuality(value) => assign(&mut settings.advanced.jpeg_quality, value),
         SettingChange::LensShading(value) => assign(&mut settings.advanced.lens_shading, value),
         SettingChange::Metering(value) => assign(&mut settings.advanced.metering, value),
+        SettingChange::MeteringPeriod(value) => assign(&mut settings.advanced.metering_period, value),
         SettingChange::MediaFolder(value) => assign(&mut settings.advanced.media_folder, value),
         SettingChange::SeriesLength(value) => assign(&mut settings.recorder.series_length, value),
         SettingChange::DenoisePolicy(value) => assign(&mut settings.denoise.policy, value),

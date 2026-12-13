@@ -95,7 +95,7 @@ impl CameraEngine {
         self.carry_exposure_memory_to(&plan.camera);
         if let Some(session) = &mut self.session {
             // Запрос новой основной перепоставит `step_repeating_request` по плану 3A этой камеры.
-            session.repeating = None;
+            session.clear_repeating();
             if let Some(stream) = &plan.stream {
                 self.cadence
                     .begin_session(session.generation, stream.frame_rate.frame_duration());

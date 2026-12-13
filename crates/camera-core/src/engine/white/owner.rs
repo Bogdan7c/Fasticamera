@@ -530,6 +530,11 @@ impl WhiteOwner {
         self.held
     }
 
+    /// Слежение без копии всего статуса (для журнала: статус клонирует поправки и описание памяти).
+    pub(super) fn follow_status(&self) -> crate::white::WhiteFollowStatus {
+        self.follow.status()
+    }
+
     /// Заявка, видимая снаружи. Вопросы слежения сюда не попадают: они идут десять раз в секунду, и «ждём ответа»
     /// мигало бы на экране.
     pub(super) fn request_state(&self) -> WhiteRequestState {

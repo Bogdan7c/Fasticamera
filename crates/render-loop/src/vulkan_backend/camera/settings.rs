@@ -4,6 +4,7 @@
 //! получает копию после каждой применённой команды. Здесь только правило «что меняет команда»
 //! (чистая логика, проверяется без GPU).
 
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use isp_model::lens_shading::LensShadingControl;
@@ -69,6 +70,10 @@ pub struct ViewfinderSettings {
     pub denoise_policy: ViewfinderDenoisePolicy,
     /// Общая сила шумодава (`Light / Standard / Strong`, решение `DN124`).
     pub denoise_strength: DenoiseStrength,
+    /// Период статистики кадра для нашей автоматики: на каждом N-м кадре (FR39). Стартует с
+    /// `viewfinder.auto_exposure.statistics_every_n_frames`, дальше меняется командой `SetStatisticsPeriod`. Лежит
+    /// здесь, а не в расписании сессии, чтобы переживать её пересоздание.
+    pub statistics_period: NonZeroU32,
     /// Настройки двухкамерного режима `Dual-Cam` PiP (выключен по умолчанию).
     pub dual_cam: DualCamRenderConfig,
 }
@@ -108,6 +113,7 @@ impl ViewfinderSettings {
             denoise_alignment: config.denoise.alignment,
             denoise_policy: config.denoise.policy,
             denoise_strength: config.denoise.strength,
+            statistics_period: config.auto_exposure.statistics_period()?,
             dual_cam: DualCamRenderConfig::default(),
         })
     }
@@ -237,6 +243,7 @@ impl ViewfinderSettings {
             ViewfinderCommand::SetDenoiseAlignment(alignment) => self.denoise_alignment = alignment,
             ViewfinderCommand::SetDenoisePolicy(policy) => self.denoise_policy = policy,
             ViewfinderCommand::SetDenoiseStrength(strength) => self.denoise_strength = strength,
+            ViewfinderCommand::SetStatisticsPeriod(period) => self.statistics_period = period,
             ViewfinderCommand::SetDualCam(dual_cam) => self.dual_cam = dual_cam,
         }
         if *self == before {
@@ -247,6 +254,8 @@ impl ViewfinderSettings {
     }
 }
 
+#[cfg(test)]
+mod statistics_period_tests;
 #[cfg(test)]
 mod suppression_tests;
 

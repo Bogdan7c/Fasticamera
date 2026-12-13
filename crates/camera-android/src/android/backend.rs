@@ -16,6 +16,7 @@ use camera_contract::exposure_stamp::ExposureStamp;
 use camera_contract::flash::FlashShotId;
 use camera_contract::ids::CameraId;
 use camera_contract::raw_format::{MosaicKind, NativeMosaic};
+use camera_contract::request_ticket::RequestTicket;
 use camera_contract::stream::{ConfiguredStream, ResolvedStream};
 use camera_contract::three_a::{BurstId, ExposureBracket, FlickerProtectionSetting, PointRequestId, RequestOrigin};
 use camera_core::backend::{
@@ -331,6 +332,7 @@ impl CameraBackend for AndroidCameraBackend {
         &mut self,
         intent: CaptureIntent,
         controls: &RequestControls,
+        ticket: RequestTicket,
     ) -> Result<(), RequestFailure> {
         self.reap_retired_readers();
         let (Some(device), Some(session)) = (self.device.as_ref(), self.session.as_mut()) else {
@@ -350,7 +352,7 @@ impl CameraBackend for AndroidCameraBackend {
             // Замена идущего запроса (новый план 3A) сюда не попадает — опора не сбрасывается.
             self.producer.note_repeating_request_resumed(session.epoch());
         }
-        let outcome = apply_repeating_request(&env, device, session, intent, controls);
+        let outcome = apply_repeating_request(&env, device, session, intent, controls, ticket);
         if outcome.is_err() && resumes_stopped_request {
             // Запрос не встал (сборка или `setRepeatingRequestV2` отказали): сессия по-прежнему не отдаёт
             // кадры (`is_streaming` остался ложью), и поток возвращаем в «остановлен» той же эпохи —

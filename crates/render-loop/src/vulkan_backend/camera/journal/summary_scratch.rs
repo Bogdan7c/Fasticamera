@@ -13,6 +13,7 @@ use std::ops::Range;
 
 use frame_journal::{MAX_SUMMARY_WORDS, SummaryShapeError};
 use gpu_vulkan::shader_summary::{SummaryReadout, SummaryZoneMap};
+use isp_model::statistics::AwbTile;
 
 /// Буфер-черновик слов зон: `None` — ни одной сводки ещё не отдавалось.
 #[derive(Debug, Default)]
@@ -51,6 +52,32 @@ impl SummaryScratch {
                 });
             };
             target.copy_from_slice(source);
+        }
+        Ok(&words[..used])
+    }
+
+    /// Копирует плитки статистики автоматики «как есть» (по строкам сетки, поля `AwbTile` подряд) в черновик и
+    /// возвращает занятую часть. Плиток больше, чем влезает в черновик, — ошибка формы (запись отбрасывается).
+    pub(super) fn pack_tiles(&mut self, tiles: &[AwbTile]) -> Result<&[u32], SummaryShapeError> {
+        const WORDS_PER_TILE: usize = 5;
+        let used = tiles.len() * WORDS_PER_TILE;
+        if used > MAX_SUMMARY_WORDS {
+            return Err(SummaryShapeError::WordCountMismatch {
+                expected: MAX_SUMMARY_WORDS,
+                actual: used,
+            });
+        }
+        let words = self
+            .words
+            .get_or_insert_with(|| vec![0_u32; MAX_SUMMARY_WORDS].into_boxed_slice());
+        for (target, tile) in words.chunks_exact_mut(WORDS_PER_TILE).zip(tiles) {
+            target.copy_from_slice(&[
+                tile.sum_r,
+                tile.sum_g,
+                tile.sum_b,
+                tile.used_cells,
+                tile.saturated_cells,
+            ]);
         }
         Ok(&words[..used])
     }

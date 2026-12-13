@@ -5,6 +5,7 @@
 
 pub mod processing;
 pub mod stab;
+pub mod three_a;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

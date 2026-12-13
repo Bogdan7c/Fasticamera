@@ -2,6 +2,7 @@ use camera_contract::control::ExposureBias;
 use camera_contract::exposure_stamp::{ExposureStamp, FrameExposureStamp};
 use camera_contract::flash::{FlashModeEcho, FlashResult, FlashShotId, FlashState};
 use camera_contract::lens_echo::{FocalLengthMm, LensResultEcho, OpticalStabilizationEcho};
+use camera_contract::request_ticket::RequestTicket;
 use camera_contract::three_a::{BurstId, PointRequestId, RequestOrigin};
 
 use super::*;
@@ -17,11 +18,19 @@ fn full_result_maps_every_key_and_keeps_the_origin_and_the_exposure_stamp() {
         burst: BurstId(2),
         index: 1,
     };
-    // Метка экспозиции (14q) — как и происхождение, приходит от слоя колбэков и не теряется в разборе.
+    // Метка экспозиции (14q) и номер запроса (FR40) — как и происхождение, приходят от слоя колбэков и не теряются в разборе.
     let exposure_stamp = FrameExposureStamp::echoed(ExposureStamp::FromTarget {
         compensation: ExposureBias::from_ev(-1.0).expect("компенсация"),
     });
-    let parsed = parse_three_a_result(&three_a_result_fixture(), RequestIdentity { origin, exposure_stamp });
+    let request_ticket = Some(RequestTicket::from_raw(41));
+    let parsed = parse_three_a_result(
+        &three_a_result_fixture(),
+        RequestIdentity {
+            origin,
+            exposure_stamp,
+            request_ticket,
+        },
+    );
     assert_eq!(
         parsed.state,
         ThreeAResultState {
@@ -36,6 +45,7 @@ fn full_result_maps_every_key_and_keeps_the_origin_and_the_exposure_stamp() {
             },
             origin,
             exposure_stamp,
+            request_ticket,
             lens_echo: LensResultEcho::UNREPORTED,
         }
     );
@@ -346,4 +356,41 @@ fn wrong_type_lens_echo_keys_are_unreadable_not_absent() {
         parsed.unreadable_keys,
         vec![ThreeAResultKey::OpticalStabilizationMode, ThreeAResultKey::FocalLength]
     );
+}
+
+#[test]
+fn a_result_without_a_known_request_carries_no_ticket_and_the_ticket_is_never_invented_from_metadata() {
+    // Номер приходит только от слоя колбэков (таблица происхождений); ключей HAL для него нет.
+    let parsed = parse_three_a_result(
+        &three_a_result_fixture(),
+        RequestIdentity::without_stamp(RequestOrigin::Repeating),
+    );
+    assert_eq!(parsed.state.request_ticket, None);
+    assert_eq!(parsed.state.exposure_stamp, FrameExposureStamp::Lost);
+}
+
+#[test]
+fn identity_built_from_an_echo_takes_stamp_and_ticket_from_the_same_answer() {
+    use crate::request_origin::RequestEcho;
+
+    let stamp = ExposureStamp::FromTarget {
+        compensation: ExposureBias::from_ev(0.5).expect("компенсация"),
+    };
+    let identified = RequestIdentity::with_echo(
+        RequestOrigin::Repeating,
+        RequestEcho::Identified {
+            exposure_stamp: stamp,
+            request_ticket: Some(RequestTicket::from_raw(3)),
+        },
+    );
+    let parsed = parse_three_a_result(&three_a_result_fixture(), identified);
+    assert_eq!(parsed.state.exposure_stamp, FrameExposureStamp::echoed(stamp));
+    assert_eq!(parsed.state.request_ticket, Some(RequestTicket::from_raw(3)));
+
+    // Потерянная запись: метка и номер пропадают вместе, происхождение остаётся.
+    let lost = RequestIdentity::with_echo(RequestOrigin::Repeating, RequestEcho::Lost);
+    let parsed = parse_three_a_result(&three_a_result_fixture(), lost);
+    assert_eq!(parsed.state.exposure_stamp, FrameExposureStamp::Lost);
+    assert_eq!(parsed.state.request_ticket, None);
+    assert_eq!(parsed.state.origin, RequestOrigin::Repeating);
 }

@@ -104,6 +104,8 @@ pub struct AppliedWhite {
     /// Применённая сейчас точка и её цветность; `None` — указаний не было.
     current: Option<(WhitePoint, Chromaticity)>,
     transition: Option<Transition>,
+    /// Доля пройденного перехода на последнем шаге (для журнала); `None` — перехода нет.
+    ramp_progress: Option<f32>,
     last_step_nanos: Option<i64>,
     /// Показан ли хоть один кадр с момента последнего скрытия.
     visible: bool,
@@ -185,6 +187,8 @@ impl AppliedWhite {
                     started_at_nanos: now_nanos,
                     duration_nanos,
                 });
+                // Кадр, принявший указание, показывает прежнюю белую: прогресс нулевой.
+                self.ramp_progress = Some(0.0);
             }
             _ => self.settle(target),
         }
@@ -193,6 +197,7 @@ impl AppliedWhite {
     fn settle(&mut self, target: Target) {
         self.current = Some((target.point, target.chromaticity));
         self.transition = None;
+        self.ramp_progress = None;
     }
 
     fn step(&mut self, now_nanos: i64) {
@@ -214,6 +219,7 @@ impl AppliedWhite {
         }
         // i64 → f64: переход — единицы секунд в наносекундах, точности f64 хватает с запасом.
         let progress = elapsed as f64 / transition.duration_nanos as f64;
+        self.ramp_progress = Some(progress as f32);
         let point = transition.from.lerp(target.point, progress);
         if let Ok(chromaticity) = point.chromaticity() {
             self.current = Some((point, chromaticity));
@@ -226,6 +232,16 @@ impl AppliedWhite {
     /// Цель (последняя принятая белая).
     pub fn target(&self) -> Option<WhiteBalanceSetting> {
         self.target.map(|target| target.setting)
+    }
+
+    /// Цель в координатах перехода (последняя принятая белая).
+    pub fn target_point(&self) -> Option<WhitePoint> {
+        self.target.map(|target| target.point)
+    }
+
+    /// Доля пройденного перехода на последнем шаге; `None` — перехода нет.
+    pub fn ramp_progress(&self) -> Option<f32> {
+        self.ramp_progress
     }
 
     /// Применённая сейчас точка.

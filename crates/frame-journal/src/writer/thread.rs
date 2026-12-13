@@ -123,8 +123,8 @@ impl WriterThread {
         }
     }
 
-    /// Вычерпывает все очереди (основную, полосу сводок, полосы слоя `stabilization` и `processing`; не больше их ёмкости за
-    /// раз, чтобы нагруженный продюсер не запер цикл) и учитывает потери приёмника по каждой полосе.
+    /// Вычерпывает все очереди (основную, полосу сводок, полосы слоя `stabilization`, `processing` и `three_a`; не
+    /// больше их ёмкости за раз, чтобы нагруженный продюсер не запер цикл) и учитывает потери приёмника по каждой полосе.
     fn drain_queue(&mut self) {
         let now_ns = boottime_ns();
         for stamped in self.queues.drain_in_time_order(&self.config) {
@@ -145,6 +145,10 @@ impl WriterThread {
         let lost_processing = self.shared.take_lost_processing();
         if lost_processing > 0 {
             self.route_loss(lost_processing, LossLane::Processing, now_ns);
+        }
+        let lost_three_a = self.shared.take_lost_three_a();
+        if lost_three_a > 0 {
+            self.route_loss(lost_three_a, LossLane::ThreeA, now_ns);
         }
         if self.session.is_none() {
             self.prehistory.trim_by_age(now_ns);
@@ -270,6 +274,7 @@ mod tests {
         let (_summary_sender, summaries) = mpsc::sync_channel(4);
         let (_stabilization_sender, stabilization) = mpsc::sync_channel(4);
         let (_processing_sender, processing) = mpsc::sync_channel(4);
+        let (_three_a_sender, three_a) = mpsc::sync_channel(4);
         let (_control_sender, control) = mpsc::channel();
         WriterThread {
             prehistory: Prehistory::new(config.prehistory_ns(), config.prehistory_max_records),
@@ -281,6 +286,7 @@ mod tests {
                 summaries,
                 stabilization,
                 processing,
+                three_a,
             },
             control,
             session: None,

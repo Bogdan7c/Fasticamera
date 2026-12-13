@@ -16,6 +16,7 @@ use crate::control::{ExposureTime, Iso};
 use crate::exposure_stamp::{ExposureStamp, FrameExposureStamp};
 use crate::flash::{FlashResult, FlashShotId};
 use crate::lens_echo::LensResultEcho;
+use crate::request_ticket::RequestTicket;
 
 /// Профиль автоматики (V6): скорость адаптации AE/AWB и допустимость скачков.
 /// В 08 реализуется `Photo`, но каждый контракт принимает профиль с первого дня.
@@ -548,6 +549,12 @@ pub struct ThreeAResultState {
     /// С какой компенсацией EV посчитана экспозиция запроса этого кадра (14q): метку ставит движок, бэкенд
     /// возвращает. Это не ключ HAL — как и `origin`, её знает слой колбэков.
     pub exposure_stamp: FrameExposureStamp,
+    /// Номер повторяющегося запроса, породившего кадр (FR40): движок присвоил его при отправке, бэкенд вернул
+    /// эхом. `Some` только у результата повторяющегося запроса, запись которого жива в таблице происхождений
+    /// (то же условие, при котором метка экспозиции `Echoed`); у разовых запросов, вытесненных записей и
+    /// результатов без контекста — `None`. Не ключ HAL, как и `origin`. Пустой номер не пишется в сериализацию.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_ticket: Option<RequestTicket>,
     /// Что объектив сообщил о себе на этом кадре: режим OIS и фокусное расстояние (журнал полёта, E30).
     /// Пустое эхо не пишется в сериализацию, а старые записи без него читаются как пустое.
     #[serde(default, skip_serializing_if = "LensResultEcho::is_unreported")]
@@ -566,7 +573,16 @@ impl ThreeAResultState {
             flash: FlashResult::UNREPORTED,
             origin,
             exposure_stamp: FrameExposureStamp::Lost,
+            request_ticket: None,
             lens_echo: LensResultEcho::UNREPORTED,
+        }
+    }
+
+    /// То же состояние с вернувшимся номером повторяющегося запроса.
+    pub fn with_request_ticket(self, ticket: RequestTicket) -> Self {
+        Self {
+            request_ticket: Some(ticket),
+            ..self
         }
     }
 

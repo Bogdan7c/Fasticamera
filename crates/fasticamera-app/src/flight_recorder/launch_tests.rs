@@ -66,6 +66,8 @@ fn every_rejected_value_names_its_field() {
         (r#"{"stabilization_queue_capacity":0}"#, "stabilization_queue_capacity"),
         (r#"{"processing_queue_capacity":0}"#, "processing_queue_capacity"),
         (r#"{"processing_queue_capacity":999999}"#, "processing_queue_capacity"),
+        (r#"{"three_a_queue_capacity":0}"#, "three_a_queue_capacity"),
+        (r#"{"three_a_queue_capacity":999999}"#, "three_a_queue_capacity"),
         (r#"{"summary_grid_max_side":33}"#, "summary_grid_max_side"),
         (r#"{"summary_grid_max_side":0}"#, "summary_grid_max_side"),
         (r#"{"summary_queue_capacity":0}"#, "summary_queue_capacity"),
@@ -169,6 +171,47 @@ fn the_processing_lane_capacity_is_overridden_like_the_other_journal_fields() {
             .journal_config()
             .processing_queue_capacity,
         defaults.processing_queue_capacity
+    );
+}
+
+#[test]
+fn the_three_a_lane_capacity_is_overridden_without_touching_the_neighbour_lanes() {
+    let defaults = frame_journal::JournalConfig::default();
+    assert_eq!(
+        defaults.three_a_queue_capacity,
+        frame_journal::DEFAULT_THREE_A_QUEUE_CAPACITY
+    );
+    let launch = section(r#"{"directory":"/d","three_a_queue_capacity":64}"#)
+        .validate()
+        .expect("верна");
+    assert_eq!(launch.journal_config().three_a_queue_capacity, 64);
+    assert_eq!(
+        launch.journal_config().processing_queue_capacity,
+        defaults.processing_queue_capacity,
+        "соседняя полоса осталась умолчанием"
+    );
+    assert_eq!(
+        section(r#"{"directory":"/d"}"#)
+            .validate()
+            .expect("верна")
+            .journal_config()
+            .three_a_queue_capacity,
+        defaults.three_a_queue_capacity
+    );
+}
+
+#[test]
+fn the_launch_layers_know_the_three_a_layers_by_name() {
+    let launch = section(r#"{"directory":"/d","layers":["exposure","white","focus"]}"#)
+        .validate()
+        .expect("слои `exposure`, `white`, `focus` допустимы");
+    let desired = launch.desired_for(DebugSettings::default().with_recorder(FlightRecorderSwitch::On));
+    assert_eq!(
+        desired.layers,
+        frame_journal::LayerSet::empty()
+            .with(frame_journal::JournalLayer::Exposure)
+            .with(frame_journal::JournalLayer::White)
+            .with(frame_journal::JournalLayer::Focus)
     );
 }
 

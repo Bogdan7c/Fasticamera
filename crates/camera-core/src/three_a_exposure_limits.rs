@@ -13,6 +13,7 @@ use camera_contract::three_a::ThreeAProfile;
 use std::time::Duration;
 
 use crate::command::UnsupportedThreeA;
+use crate::exposure_provenance::ExposureProvenance;
 use crate::request_controls::ExposurePlan;
 use crate::three_a_control::{ExposureDecision, ThreeAContext};
 use crate::three_a_status::{AdjustmentReason, ControlAdjustment, ControlParameter};
@@ -124,6 +125,7 @@ pub(crate) fn plan_manual_sensor(
         stamp: ExposureStamp::Explicit,
         adjustments,
         reach: ProductReach::Unbounded,
+        provenance: ExposureProvenance::MANUAL_BOTH,
     })
 }
 

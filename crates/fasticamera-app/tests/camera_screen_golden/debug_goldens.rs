@@ -14,6 +14,7 @@ use camera_screen::{ScreenAction, ScreenConfig, SettingsPage};
 use settings_contract::{DebugLayer, FlightRecorderSwitch, LayerSwitch, SettingItem, SummaryGridSetting};
 use shell_contract::edge_insets::RawEdgeInsetsPx;
 use shell_contract::safe_area::SafeAreaInsets;
+use ui_core::geometry::Point;
 use ui_draw::icons::IconId;
 
 use crate::driver::{HEIGHT_PX, PX_PER_PT, SETTLE_MS, ScreenDriver, WIDTH_PX};
@@ -203,33 +204,44 @@ fn the_debug_page_shows_a_yellow_switch_only_when_the_recorder_is_on() {
     });
 }
 
+/// Листает страницу `Debug` настоящей протяжкой до конца: семь строк слоёв сдвинули «Clear Journals» ниже первого
+/// экрана. Точки — в pt (экран 440 pt шириной), протяжка идёт снизу вверх по полосе списка.
+fn scroll_page_to_the_end(driver: &mut ScreenDriver) {
+    for _ in 0..3 {
+        driver.drag(Point::new(220.0, 800.0), Point::new(220.0, 40.0));
+        driver.run(SETTLE_MS);
+    }
+}
+
 #[test]
 fn the_armed_clear_row_changes_only_its_own_row() {
     with_rig(|rig| {
-        let mut idle = driver_with_page(|settings| settings.debug.flight_recorder = FlightRecorderSwitch::On);
-        idle.act(ScreenAction::SettingsPagePushed(SettingsPage::Debug));
-        idle.run(SETTLE_MS);
+        let open_scrolled = || {
+            let mut driver = driver_with_page(|settings| settings.debug.flight_recorder = FlightRecorderSwitch::On);
+            driver.act(ScreenAction::SettingsPagePushed(SettingsPage::Debug));
+            driver.run(SETTLE_MS);
+            scroll_page_to_the_end(&mut driver);
+            driver
+        };
+        let idle = open_scrolled();
         let idle_shot = render(rig, &idle);
 
-        let mut armed = driver_with_page(|settings| settings.debug.flight_recorder = FlightRecorderSwitch::On);
-        armed.act(ScreenAction::SettingsPagePushed(SettingsPage::Debug));
-        armed.run(SETTLE_MS);
+        let mut armed = open_scrolled();
         armed.act(ScreenAction::ClearJournalsTapped);
         armed.run(SETTLE_MS);
         let armed_shot = render(rig, &armed);
 
         let (x0, y0, x1, y1) = changed_bounds(&idle_shot, &armed_shot).expect("подпись строки очистки изменилась");
-        let (_, switch_y) = yellow_switch_centers_px(&idle)[0];
-        assert!(
-            y0 as f32 > switch_y + 40.0,
-            "изменилась только строка ниже переключателя: верх изменений {y0} px, переключатель {switch_y} px"
-        );
         assert!(
             y1 - y0 < (60.0 * PX_PER_PT) as u32,
             "изменилась одна строка, а не страница: {} px",
             y1 - y0
         );
         assert!(x1 - x0 > 0);
+        assert!(
+            y0 > HEIGHT_PX / 2,
+            "строка очистки — в нижней половине прокрученной страницы, а изменения начались с {y0} px"
+        );
         check_golden("settings_debug_page_clear_armed", &armed_shot);
     });
 }
@@ -259,8 +271,8 @@ fn all_layers_on_shows_the_all_row_and_every_layer_row_on_and_a_chosen_layer_alo
         let all_on_ys = yellow_switch_ys_px(&all_on);
         assert_eq!(
             all_on_ys.len(),
-            5,
-            "журнал выключен, но «All Layers» и все четыре слоя показаны включёнными: {all_on_ys:?}"
+            8,
+            "журнал выключен, но «All Layers» и все семь слоёв показаны включёнными: {all_on_ys:?}"
         );
 
         let chosen_only = debug_page_with(|settings| {
@@ -331,6 +343,31 @@ fn all_layers_on_shows_the_all_row_and_every_layer_row_on_and_a_chosen_layer_alo
             denoise_ys[0] > stabilization_ys[0] + 20.0,
             "строка «Denoise & Motion» стоит ниже строки «Stabilization & Gyro»: {denoise_ys:?} / {stabilization_ys:?}"
         );
+
+        // Слои сессии 05: каждый включает ровно свою строку (шестая, седьмая и восьмая жёлтая при «All Layers»),
+        // и порядок строк — Exposure, White Balance, Focus сверху вниз после «Denoise & Motion».
+        let mut previous_ys = denoise_ys[0];
+        for (layer, name, all_on_index) in [
+            (DebugLayer::Exposure, "Exposure", 5),
+            (DebugLayer::WhiteBalance, "White Balance", 6),
+            (DebugLayer::Focus, "Focus", 7),
+        ] {
+            let only = debug_page_with(|settings| {
+                settings.debug.layers = settings.debug.layers.with_layer(layer, LayerSwitch::On);
+            });
+            let only_ys = yellow_switch_ys_px(&only);
+            assert_eq!(only_ys.len(), 1, "включён только слой «{name}»: {only_ys:?}");
+            assert!(
+                (only_ys[0] - all_on_ys[all_on_index]).abs() < 2.0,
+                "единственный жёлтый переключатель — в строке слоя «{name}» (жёлтая №{} при «All Layers»): {only_ys:?} / {all_on_ys:?}",
+                all_on_index + 1
+            );
+            assert!(
+                only_ys[0] > previous_ys + 20.0,
+                "строка «{name}» стоит ниже предыдущей строки слоя: {only_ys:?} / {previous_ys}"
+            );
+            previous_ys = only_ys[0];
+        }
         assert!(margin_strip_is_black(&all_on_shot), "страница непрозрачна");
         check_golden("settings_debug_page_all_layers", &all_on_shot);
     });
@@ -356,7 +393,7 @@ fn the_full_warp_grid_switch_is_a_single_yellow_row_below_the_layer_rows_and_ind
         });
         let all_layers_ys = yellow_switch_ys_px(&all_layers);
         assert!(
-            full_ys[0] > all_layers_ys[4] + 20.0,
+            full_ys[0] > all_layers_ys[7] + 20.0,
             "тумблер сетки стоит ниже самой нижней строки слоёв: {full_ys:?} / {all_layers_ys:?}"
         );
 
@@ -367,8 +404,8 @@ fn the_full_warp_grid_switch_is_a_single_yellow_row_below_the_layer_rows_and_ind
         let both_ys = yellow_switch_ys_px(&both);
         assert_eq!(
             both_ys.len(),
-            6,
-            "«All Layers» с четырьмя слоями и тумблер сетки: шесть жёлтых строк: {both_ys:?}"
+            9,
+            "«All Layers» с семью слоями и тумблер сетки: девять жёлтых строк: {both_ys:?}"
         );
         assert!(margin_strip_is_black(&full_shot), "страница непрозрачна");
         check_golden("settings_debug_page_full_warp_grid", &full_shot);

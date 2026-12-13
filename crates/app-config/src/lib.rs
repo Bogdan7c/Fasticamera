@@ -8,7 +8,9 @@
 //! - файл версионируется и мигрирует цепочкой шагов; испорченный файл уходит в карантин
 //!   `<имя>.corrupt-<unix-мс>`, а файл НОВЕЕ нашей версии не трогается вообще;
 //! - память съёмки (aspect, RAW, EV по тумблерам «Сохранять …») лежит в том же файле;
-//! - выбор белого из прежнего `white.json` переносится один раз ([`LegacyWhiteSource`]).
+//! - выбор белого из прежнего `white.json` переносится один раз ([`LegacyWhiteSource`]);
+//! - значения, закреплённые параметрами запуска поверх настроек ([`LaunchPins`], сейчас — частота замера автоматики),
+//!   живут только в процессе: в снимок и в `settings.json` не попадают.
 //!
 //! Словарь значений — в `settings-contract`; crate видит только его.
 
@@ -27,7 +29,7 @@ mod test_support;
 #[cfg(test)]
 mod tests;
 
-pub use config::{ConfigError, StoreConfig, StoreMode};
+pub use config::{ConfigError, LaunchPins, StoreConfig, StoreMode};
 pub use file::{PRE_MIGRATION_BACKUP_MARKER, QUARANTINE_FILE_MARKER, SaveFailure};
 pub use legacy::{LegacyWhiteChoices, LegacyWhiteSource};
 pub use schema::{CURRENT_SCHEMA_VERSION, Migration, MigrationError, PRODUCT_MIGRATIONS};

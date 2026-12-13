@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::config::SettingsPageConfigError;
 use super::debug_text::DebugSettingsText;
 use super::video_text::VideoSettingsText;
 
@@ -34,6 +35,21 @@ pub struct SettingsPageText {
     pub video: VideoSettingsText,
     /// Тексты раздела `Debug` (журнал «чёрного ящика»).
     pub debug: DebugSettingsText,
+}
+
+/// Место числа кадров в тексте `metering_every_n_frames`.
+pub const METERING_COUNT_PLACEHOLDER: &str = "{n}";
+
+impl ValueTexts {
+    /// Текст «Every {n} frames» без места для числа показывал бы одно и то же при любой частоте: такой конфиг
+    /// отвергается при сборке экрана.
+    pub(super) fn validate_metering_template(&self) -> Result<(), SettingsPageConfigError> {
+        if self.metering_every_n_frames.contains(METERING_COUNT_PLACEHOLDER) {
+            Ok(())
+        } else {
+            Err(SettingsPageConfigError::MeteringTemplateWithoutPlaceholder)
+        }
+    }
 }
 
 /// Подписи групп (рисуются ЗАГЛАВНЫМИ самим списком).
@@ -87,6 +103,8 @@ pub struct ItemLabels {
     pub jpeg_quality: String,
     pub lens_shading: String,
     pub metering: String,
+    /// Строка «частота замера автоматики» (FR39) на странице «Advanced» и заголовок её подстраницы.
+    pub metering_period: String,
     pub media_folder: String,
     pub series_length: String,
     pub denoise_policy: String,
@@ -146,6 +164,10 @@ pub struct ValueTexts {
     pub shading_full: String,
     pub metering_ours: String,
     pub metering_phone: String,
+    /// Значение частоты замера при N = 1.
+    pub metering_every_frame: String,
+    /// Значение частоты замера при N > 1; обязано содержать [`METERING_COUNT_PLACEHOLDER`], на его место встаёт N.
+    pub metering_every_n_frames: String,
     pub series_1: String,
     pub series_3: String,
     pub series_5: String,
@@ -197,6 +219,8 @@ pub struct FootnoteTexts {
     pub jpeg_quality: String,
     pub lens_shading: String,
     pub metering: String,
+    /// Под подстраницей частоты замера: что это и чем отзывается быстрый замер.
+    pub metering_period: String,
     pub media_folder: String,
     pub series_length: String,
     pub denoise_policy: String,
@@ -308,6 +332,7 @@ impl Default for ItemLabels {
             jpeg_quality: owned("JPEG quality"),
             lens_shading: owned("Lens shading"),
             metering: owned("Metering"),
+            metering_period: owned("Metering rate"),
             media_folder: owned("Photo folder"),
             series_length: owned("Series length"),
             denoise_policy: owned("Policy"),
@@ -368,6 +393,8 @@ impl Default for ValueTexts {
             shading_full: owned("100%"),
             metering_ours: owned("Ours"),
             metering_phone: owned("Phone"),
+            metering_every_frame: owned("Every frame"),
+            metering_every_n_frames: owned("Every {n} frames"),
             series_1: owned("1 s"),
             series_3: owned("3 s"),
             series_5: owned("5 s"),
@@ -422,6 +449,9 @@ impl Default for FootnoteTexts {
             jpeg_quality: owned("Used when the format is JPEG."),
             lens_shading: owned("Evens out the dark corners of the lens."),
             metering: owned("Who measures the light: our own metering or the phone's."),
+            metering_period: owned(
+                "How often our auto exposure measures the scene. Every frame reacts fastest but costs the most power; at 60 fps every 15th frame is only 4 measurements a second, so exposure steps in jumps.",
+            ),
             media_folder: owned("Where new photos are saved."),
             series_length: owned(
                 "A series is a burst of RAW frames written straight to storage. A long series on a hot phone may get gaps; every gap is recorded.",

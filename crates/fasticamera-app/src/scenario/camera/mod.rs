@@ -120,6 +120,7 @@ mod three_a_verdict;
 mod video_audio_profiles;
 mod video_budget;
 mod video_budget_actions;
+mod video_budget_control;
 mod video_budget_denoiser;
 mod video_budget_hint_report;
 mod video_budget_measurement;
@@ -131,6 +132,7 @@ mod video_budget_stabilizer;
 mod video_budget_steps;
 #[cfg(test)]
 mod video_budget_test_support;
+mod video_budget_three_a;
 mod video_budget_timing_report;
 mod video_budget_verdict;
 mod video_color_profiles;

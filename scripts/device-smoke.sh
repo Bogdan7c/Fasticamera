@@ -3,7 +3,7 @@
 #
 #   scripts/device-smoke.sh [--variant debug|release|rec] [--no-build] [--timeout SEC] [--artifacts-dir DIR]
 #                           [--stages LIST] [--surface PLACE] [--scope-page PAGE] [--ab-window-ms MS] [--ab-pairs N] [--endurance-ms MS]
-#                           [--unchanged-frame skip|always] [--exposure-controller own|vendor] [--neutral-card] [--keep-captures] [--stop-app-after]
+#                           [--unchanged-frame skip|always] [--exposure-controller own|vendor] [--metering-period N] [--neutral-card] [--keep-captures] [--stop-app-after]
 #                           [--saturation-workloads LIST] [--saturation-measure-ms MS] [--saturation-warmup-ms MS]
 #                           [--tone-base agx|aces|filmic|legacy] [--mosaic-path fused|cleaned_mosaic]
 #                           [--raw-series-plan JSON] [--video-probe-plan JSON] [--video-budget-plan JSON]
@@ -28,7 +28,7 @@
 # {"resolution":"720p"|"1080p"|"4k","fps":24|30|50|60,"color":"sdr"|"hlg"|"log","stabilization":"off"|"standard"|"action"|"horizon",
 # "duration_ms":60000,"pre_record_ms":0,"actions":["pause_resume","still","zoom","flip_front"],"dual_cam":false,"camera_screen":"keep_running",
 # "gpu_work_suppression":["color_scopes","ui_overlay_drawing","viewfinder_denoise","screen_presentation"],"gpu_budget_fraction":0.7,
-# "acceptance":"measure_only"|"enforce"}. "horizon" в 4K только при fps 24 или 30 (решение 10.12.2026), иначе приложение отвергает план при старте. Без плана — 4K60 SDR standard, 60 с, measure_only. "pre_record_ms" (0..60000, по умолчанию 0) — пауза перед нажатием Record
+# "acceptance":"measure_only"|"enforce"}. Действия управления кадром (flight-recorder 05, приёмка слоёв exposure/white/focus; подтверждает ДВИЖОК камеры): metering_tap, lock_hold, lock_release (после lock_hold), ev_shift, ev_reset (после ev_shift), manual_exposure, auto_exposure (после manual_exposure; ev_shift между ними нельзя), white_phone, white_auto, white_manual; каждое один раз, на каждое нужно 3 с записи ((действий+1)×3000 мс). Пример: --video-budget-plan "{\"duration_ms\":40000,\"actions\":[\"metering_tap\",\"lock_hold\",\"lock_release\",\"ev_shift\",\"ev_reset\",\"manual_exposure\",\"auto_exposure\",\"white_phone\",\"white_auto\",\"white_manual\"]}" --flight-recorder on --flight-recorder-layers all video-budget. Фонарика среди действий нет: в записи значок скрыт. "horizon" в 4K только при fps 24 или 30 (решение 10.12.2026), иначе приложение отвергает план при старте. Без плана — 4K60 SDR standard, 60 с, measure_only. "pre_record_ms" (0..60000, по умолчанию 0) — пауза перед нажатием Record
 # от момента, когда видеопуть взведён и стабилизатор работает: нужна, чтобы журнал начинался посреди жизни стабилизатора (предыстория журнала
 # всего 2 с); к таймауту скрипта пауза прибавляется; значение вне диапазона приложение отвергает при старте (в логе имя поля). Отчёт: время по стадиям, потери за запись,
 # бюджет GPU; ПК считает частоту файла по меткам пакетов ffprobe и печатает ОДНУ строку VIDEO_BUDGET_ROW {json} (в конце вывода, и у
@@ -61,7 +61,7 @@
 # (прогон всё равно идёт с -e settings_memory none, файл настроек владельца не трогается); off — выключен. Без флага — умолчание
 # настроек (выключен). Журналы: /sdcard/Android/data/<пакет>/files/flight-recorder/, забирать `scripts/flight_recorder.py pull`.
 # --flight-recorder-layers all|none|имя[,имя] — слои журнала на этот запуск: all — все (в том числе будущие), none — только основа,
-# иначе имена слоёв через запятую (сейчас: processing_zoom — «Processing & Zoom», сводки шейдеров обработки; speed_encoder — «Speed & Encoder», скорость и кодер; stabilization — «Stabilization & Gyro», стабилизатор и гироскоп; denoise — «Denoise & Motion», шумодав и совмещение кадров). Сильнее слоёв из настроек;
+# иначе имена слоёв через запятую (сейчас: processing_zoom — «Processing & Zoom», сводки шейдеров обработки; speed_encoder — «Speed & Encoder», скорость и кодер; stabilization — «Stabilization & Gyro», стабилизатор и гироскоп; denoise — «Denoise & Motion», шумодав и совмещение кадров; exposure — «Exposure», замеры автоматики, запросы и метка экспозиции; white — «White Balance», белое и подсказки HAL; focus — «Focus», автофокус и объектив). Сильнее слоёв из настроек;
 # прогон идёт с -e settings_memory none, и это единственный способ задать слои без нажатий на экране. Неизвестное имя отвергает приложение
 # при запуске (в логе имя поля flight_recorder.layers). Само по себе журнал не включает: нужен --flight-recorder on.
 # --flight-recorder-grid 4|8|16|32 — сторона сетки зон сводки шейдера (4 → 4×4 зоны) на этот запуск. Сильнее сетки из настроек. Мельче сетка —
@@ -162,6 +162,11 @@
 # 180000 — короткий замер тока для A/B «наш AE / вендорский»; не короче шага снимков 60 с — проверит Rust).
 # --exposure-controller own|vendor — какая автоэкспозиция на этот запуск (camera.exposure_controller; без флага —
 # умолчание конфига, own); годится для любого сценария, допустимость значения проверяет Rust при initialize.
+# --metering-period N — частота замера нашей автоматики экспозиции на этот запуск: замер на каждом N-м кадре, N = 1…15 (1 — на каждом
+# кадре). Поле app_config.launch_pins.metering_period: сильнее настройки «Metering rate» и в settings.json не пишется (прогон идёт с
+# -e settings_memory none, и без закрепления умолчание настроек, 4, молча затёрло бы флаг). Без флага — выбор настроек (4). Для
+# вендорского замера (--exposure-controller vendor) ничего не меняет: статистика кадра нужна только нашему AE. Диапазон проверяет и тут,
+# и Rust при initialize.
 # Память белой (camera.white_memory) и настройки (app_config) на прогонах выключены ВСЕГДА (-e white_memory none,
 # -e settings_memory none): прогон не читает белую и настройки владельца и не портит их своими командами. Запуск без
 # памяти белой к тому же не отмечает разовый перенос выбора белого сделанным (он случится при обычном запуске).
@@ -231,6 +236,7 @@ unchanged_frame=""
 stop_app_after=false
 endurance_ms=""
 exposure_controller=""
+metering_period=""
 saturation_workloads=""
 saturation_measure_ms=""
 saturation_warmup_ms=""
@@ -274,6 +280,7 @@ while [[ $# -gt 0 ]]; do
         --stop-app-after) stop_app_after=true; shift ;;
         --endurance-ms) endurance_ms="${2:-}"; shift 2 ;;
         --exposure-controller) exposure_controller="${2:-}"; shift 2 ;;
+        --metering-period) metering_period="${2:-}"; shift 2 ;;
         --saturation-workloads) saturation_workloads="${2:-}"; shift 2 ;;
         --saturation-measure-ms) saturation_measure_ms="${2:-}"; shift 2 ;;
         --saturation-warmup-ms) saturation_warmup_ms="${2:-}"; shift 2 ;;
@@ -440,7 +447,7 @@ if [[ -n "$flight_recorder" && ! "$flight_recorder" =~ ^(on|off)$ ]]; then
 fi
 # Пустое значение флага (`--flight-recorder-layers ""`) — тоже ошибка, а не «флаг не дан»: поэтому отдельные признаки `*_given`.
 if [[ "$flight_recorder_layers_given" == true && ! "$flight_recorder_layers" =~ ^(all|none|[a-z][a-z0-9_]*(,[a-z][a-z0-9_]*)*)$ ]]; then
-    log_error "--flight-recorder-layers ждёт all, none или имена слоёв через запятую (processing_zoom, speed_encoder, stabilization, denoise), а не '$flight_recorder_layers'"
+    log_error "--flight-recorder-layers ждёт all, none или имена слоёв через запятую (processing_zoom, speed_encoder, stabilization, denoise, exposure, white, focus), а не '$flight_recorder_layers'"
     exit "$EXIT_USAGE"
 fi
 if [[ "$flight_recorder_grid_given" == true && ! "$flight_recorder_grid" =~ ^(4|8|16|32)$ ]]; then
@@ -520,6 +527,11 @@ fi
 # Имя автоэкспозиции — own или vendor; точный набор значений и тут, и в Rust (ExposureControllerKind).
 if [[ -n "$exposure_controller" && ! "$exposure_controller" =~ ^(own|vendor)$ ]]; then
     log_error "--exposure-controller ждёт own или vendor, а не '$exposure_controller'"
+    exit "$EXIT_USAGE"
+fi
+# Частота замера автоматики — целое 1…15 без ведущих нулей (диапазон словаря настроек; Rust проверит ещё раз при initialize).
+if [[ -n "$metering_period" && ! "$metering_period" =~ ^([1-9]|1[0-5])$ ]]; then
+    log_error "--metering-period ждёт целое число от 1 до 15, а не '$metering_period'"
     exit "$EXIT_USAGE"
 fi
 # Стенд насыщения: имена работ — только строчные буквы, цифры и «_» через запятую (набор имён проверит Rust при initialize);
@@ -649,6 +661,7 @@ start_activity "$serial" "$package" -e scenario "$scenario" ${stages:+-e stages 
     ${saturation_measure_ms:+-e saturation_measure_ms "$saturation_measure_ms"} \
     ${saturation_warmup_ms:+-e saturation_warmup_ms "$saturation_warmup_ms"} \
     ${exposure_controller:+-e exposure_controller "$exposure_controller"} \
+    ${metering_period:+-e metering_period "$metering_period"} \
     ${tone_base:+-e tone_base "$tone_base"} \
     ${mosaic_path:+-e mosaic_path "$mosaic_path"} \
     ${preview_scale:+-e preview_scale "$preview_scale"} \

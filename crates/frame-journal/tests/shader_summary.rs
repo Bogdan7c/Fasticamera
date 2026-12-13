@@ -349,12 +349,27 @@ fn layer_is_selectable_by_its_name() {
         LayerSet::empty().with(JournalLayer::Denoise)
     );
     assert_eq!(
+        LayerSet::from_names(["exposure"]).unwrap(),
+        LayerSet::empty().with(JournalLayer::Exposure)
+    );
+    assert_eq!(
+        LayerSet::from_names(["white"]).unwrap(),
+        LayerSet::empty().with(JournalLayer::White)
+    );
+    assert_eq!(
+        LayerSet::from_names(["focus"]).unwrap(),
+        LayerSet::empty().with(JournalLayer::Focus)
+    );
+    assert_eq!(
         JournalLayer::PRODUCT,
         &[
             JournalLayer::ProcessingZoom,
             JournalLayer::SpeedEncoder,
             JournalLayer::Stabilization,
-            JournalLayer::Denoise
+            JournalLayer::Denoise,
+            JournalLayer::Exposure,
+            JournalLayer::White,
+            JournalLayer::Focus
         ]
     );
 }

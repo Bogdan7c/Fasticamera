@@ -5,6 +5,7 @@
 //! * `follow` — слежение за источником: режим, темп, мёртвая зона, заморозка блокировкой;
 //! * `journal` — строки журнала о белой (редкие события, не на кадр);
 //! * `limits` — прижим значения к пределам конфига;
+//! * `state_journal` — запись `white_state` в журнал («чёрный ящик») и её повтор (FR36);
 //! * этот файл — [`WhiteEngine`]: машина + ящик указаний рендеру + ящик ответов + память; он превращает
 //!   уведомления машины в события и записи памяти и публикует указание, **когда оно изменилось**;
 //! * `hooks` — методы `CameraEngine`: команды, возобновление, поток, ответы, сроки.
@@ -18,6 +19,7 @@ mod limits;
 mod owner;
 #[cfg(test)]
 mod owner_tests;
+mod state_journal;
 
 use std::time::Instant;
 
@@ -34,6 +36,7 @@ use crate::white::{
 };
 use follow::{FollowChange, FollowTick};
 use owner::{FrameEffect, ManualOutcome, WhiteNotice, WhiteOwner, WhiteRemembered};
+use state_journal::{WhiteStateHint, WhiteStateJournal, WhiteStateView};
 
 /// Владелец белого вместе с его границами.
 pub(super) struct WhiteEngine {
@@ -54,6 +57,11 @@ pub(super) struct WhiteEngine {
     unsaved_followed: Option<HeldWhite>,
     /// События, ещё не отданные движку (движок выкладывает их в нужный момент относительно итога команды).
     events: Vec<CameraEvent>,
+    /// Поколение последней публикации указания рендеру (его несёт запись `white_state`). Помнится всегда: одно
+    /// число, а связать запись с кадром рендера иначе нечем.
+    last_generation: Option<DirectiveGeneration>,
+    /// Запись состояния белого в журнал и память её повтора (E10: только наблюдает).
+    journal: WhiteStateJournal,
 }
 
 impl WhiteEngine {
@@ -87,6 +95,8 @@ impl WhiteEngine {
             unflushed_saves: false,
             unsaved_followed: None,
             events: Vec::new(),
+            last_generation: None,
+            journal: WhiteStateJournal::default(),
         };
         if let WhiteMemoryStartup::Unreadable { reason } = engine.owner.memory_startup() {
             tracing::warn!(target: journal::LOG_TARGET, %reason, "память белой не читается, взят запасной свет");
@@ -94,6 +104,22 @@ impl WhiteEngine {
         journal::white_started(&engine.owner.held());
         engine.settle();
         engine
+    }
+
+    /// Подключить приёмник журнала. Белая уже опубликована при создании: первую запись положит повтор (FR36).
+    pub(super) fn attach_journal(&mut self, sink: frame_journal::JournalSink) {
+        self.journal.attach(sink);
+    }
+
+    /// Действующая белая (без копии статуса).
+    pub(super) fn held(&self) -> HeldWhite {
+        self.owner.held()
+    }
+
+    /// На результате кадра: повторить состояние, если положено (FR36), и заметить смену режима слежения, которая
+    /// пришла без уведомления владельца (блокировка AE/AF).
+    pub(super) fn repeat_state_if_owed(&mut self) {
+        self.note_state_for_journal(None);
     }
 
     /// Рука.
@@ -157,6 +183,8 @@ impl WhiteEngine {
         if effect == FrameEffect::RequestChanged {
             self.settle();
         }
+        // Пауза меняет режим слежения без уведомления владельца.
+        self.note_state_for_journal(None);
         change
     }
 
@@ -227,9 +255,12 @@ impl WhiteEngine {
 
     /// После каждого входа: уведомления машины → события и память, указание → рендеру (если изменилось).
     fn settle(&mut self) {
+        // Повод записи `white_state` от уведомлений владельца: «белая сменилась» сильнее «слежение сдвинуло».
+        let mut journal_hint: Option<WhiteStateHint> = None;
         for notice in self.owner.drain_notices() {
             match notice {
                 WhiteNotice::Changed(held) => {
+                    journal_hint = Some(WhiteStateHint::Changed);
                     journal::white_changed(&held);
                     // Новая белая заменяет ту, до которой довело слежение: старую помнить уже незачем.
                     self.unsaved_followed = None;
@@ -237,6 +268,7 @@ impl WhiteEngine {
                     self.events.push(CameraEvent::WhiteChanged { held });
                 }
                 WhiteNotice::Followed(held) => {
+                    journal_hint = journal_hint.or(Some(WhiteStateHint::Followed));
                     journal::white_changed(&held);
                     self.unsaved_followed = Some(held);
                     self.events.push(CameraEvent::WhiteChanged { held });
@@ -257,6 +289,7 @@ impl WhiteEngine {
                     self.events.push(CameraEvent::WhiteResumeRuleChanged { rule });
                 }
                 WhiteNotice::FollowChanged(follow) => {
+                    journal_hint = journal_hint.or(Some(WhiteStateHint::FollowChanged));
                     journal::follow_changed(&follow);
                     self.saves_requested += 1;
                     self.unflushed_saves = true;
@@ -270,8 +303,36 @@ impl WhiteEngine {
         }
         let directive = self.owner.directive();
         if self.last_published != Some(directive) {
-            self.directives.publish(directive);
+            self.last_generation = Some(self.directives.publish(directive));
             self.last_published = Some(directive);
+        }
+        // Запись состояния — после публикации: она несёт поколение той публикации, которую вызвало уведомление.
+        self.note_state_for_journal(journal_hint);
+    }
+
+    /// Сообщить журналу текущее состояние белого. Слой выключен — вид даже не собирается (E13).
+    fn note_state_for_journal(&mut self, hint: Option<WhiteStateHint>) {
+        if !self.journal.is_active() {
+            self.journal.forget();
+            return;
+        }
+        let view = self.state_view();
+        self.journal.observe(hint, self.last_generation, view);
+    }
+
+    /// Вид состояния для журнала: без копий статуса и без кучи.
+    fn state_view(&self) -> WhiteStateView {
+        let follow = self.owner.follow_status();
+        WhiteStateView {
+            held: self.owner.held(),
+            follow: follow.state,
+            follow_speed_ms: follow.speed.millis(),
+            resume_rule: self.owner.resume_rule(),
+            request: match self.owner.request_state() {
+                crate::white::WhiteRequestState::Waiting { request, .. } => Some(request.0),
+                crate::white::WhiteRequestState::Idle { .. } => None,
+            },
+            transition: self.owner.directive().transition,
         }
     }
 

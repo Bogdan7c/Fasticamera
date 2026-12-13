@@ -1,7 +1,10 @@
 //! Конфиг страницы настроек: тексты и списки допустимых вариантов (решения 355–357).
 
 use serde::{Deserialize, Serialize};
-use settings_contract::{EncoderQuality, EncoderQualityError, SummaryGridSetting, SummaryGridSettingError};
+use settings_contract::{
+    EncoderQuality, EncoderQualityError, MeteringPeriod, MeteringPeriodError, SummaryGridSetting,
+    SummaryGridSettingError,
+};
 use thiserror::Error;
 use video_contract::VideoDeviceLimits;
 
@@ -28,6 +31,18 @@ pub enum SettingsPageConfigError {
     SummaryGridChoicesNotIncreasing { previous: u8, next: u8 },
     #[error("умолчание сетки сводки {default} должно быть среди вариантов summary_grid_choices")]
     SummaryGridDefaultNotChoosable { default: u8 },
+    #[error("список частот замера metering_period_choices пуст: выбирать было бы не из чего")]
+    EmptyMeteringPeriodChoices,
+    #[error("частота замера в metering_period_choices: {0}")]
+    MeteringPeriodChoice(#[source] MeteringPeriodError),
+    #[error(
+        "список частот замера metering_period_choices должен идти по возрастанию без повторов: {previous}, потом {next}"
+    )]
+    MeteringPeriodChoicesNotIncreasing { previous: u8, next: u8 },
+    #[error("умолчание частоты замера {default} должно быть среди вариантов metering_period_choices")]
+    MeteringPeriodDefaultNotChoosable { default: u8 },
+    #[error("текст values.metering_every_n_frames должен содержать {{n}}: на его место встаёт число кадров")]
+    MeteringTemplateWithoutPlaceholder,
     #[error("срок подтверждения очистки журналов должен быть больше нуля: второе касание не успеть")]
     ZeroClearJournalsConfirmWindow,
 }
@@ -64,6 +79,10 @@ pub struct SettingsPageConfig {
     /// конфиг запуска против `JournalConfig::summary_grid_max_side`. Текущее значение из файла, которого нет в списке,
     /// показывается отдельной строкой (как качество).
     pub summary_grid_choices: Vec<u8>,
+    /// Частоты замера автоматики («каждый N-й кадр»), из которых выбирает подстраница «Metering rate» (FR39). Строго по
+    /// возрастанию, каждая в 1..=15 (границы словаря настроек), среди них умолчание (`MeteringPeriod::DEFAULT`).
+    /// Текущее значение из файла, которого нет в списке, показывается отдельной строкой (как качество и сетка).
+    pub metering_period_choices: Vec<u8>,
 }
 
 /// Видимость группы «Recorder» на главной странице.
@@ -108,6 +127,7 @@ impl Default for SettingsPageConfig {
             video_device_limits: VideoDeviceLimits::oneplus_cph2447(),
             clear_journals_confirm_ms: DEFAULT_CLEAR_JOURNALS_CONFIRM_MS,
             summary_grid_choices: vec![4, 8, 16, 32],
+            metering_period_choices: (1..=15).collect(),
         }
     }
 }
@@ -119,6 +139,8 @@ impl SettingsPageConfig {
             return Err(SettingsPageConfigError::ZeroClearJournalsConfirmWindow);
         }
         self.validate_summary_grid_choices()?;
+        self.validate_metering_period_choices()?;
+        self.text.values.validate_metering_template()?;
         for (list, values) in [
             ("heif_quality_choices", &self.heif_quality_choices),
             ("jpeg_quality_choices", &self.jpeg_quality_choices),
@@ -156,6 +178,39 @@ impl SettingsPageConfig {
             });
         }
         Ok(())
+    }
+
+    /// Список частот замера: не пуст, каждая в допустимых пределах, строго по возрастанию, умолчание выбираемо.
+    fn validate_metering_period_choices(&self) -> Result<(), SettingsPageConfigError> {
+        if self.metering_period_choices.is_empty() {
+            return Err(SettingsPageConfigError::EmptyMeteringPeriodChoices);
+        }
+        for value in &self.metering_period_choices {
+            MeteringPeriod::try_from(*value).map_err(SettingsPageConfigError::MeteringPeriodChoice)?;
+        }
+        for pair in self.metering_period_choices.windows(2) {
+            if pair[0] >= pair[1] {
+                return Err(SettingsPageConfigError::MeteringPeriodChoicesNotIncreasing {
+                    previous: pair[0],
+                    next: pair[1],
+                });
+            }
+        }
+        let default = MeteringPeriod::DEFAULT;
+        if !self.metering_period_choices.contains(&default.every_n_frames()) {
+            return Err(SettingsPageConfigError::MeteringPeriodDefaultNotChoosable {
+                default: default.every_n_frames(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Проверенные варианты частоты замера (`validate` уже отверг недопустимые).
+    pub(crate) fn metering_periods(&self) -> Vec<MeteringPeriod> {
+        self.metering_period_choices
+            .iter()
+            .filter_map(|value| MeteringPeriod::try_from(*value).ok())
+            .collect()
     }
 
     /// Проверенные варианты сетки сводки (`validate` уже отверг недопустимые).

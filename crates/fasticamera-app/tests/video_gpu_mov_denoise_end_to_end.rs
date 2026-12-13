@@ -652,9 +652,13 @@ fn a_pan_the_gyro_does_not_see_gives_gpu_resets_that_the_tool_reports_once_and_t
             counter(name)
         );
     }
+    // Нижняя граница — число эпизодов сброса (в каждом хотя бы один сброс видеокарты), а не фиксированное число:
+    // сырой счётчик считает ещё и хвосты гонки конвейера, их число зависит от загрузки машины (под нагрузкой CI
+    // выходило 27–29 при прежнем пороге 30). Точный состав счётчика проверяет сверка с эпизодами в конце теста.
     assert!(
-        counter("gpu_fallback_resets")["report"].as_u64().expect("число") >= 30,
-        "{}",
+        counter("gpu_fallback_resets")["report"].as_u64().expect("число") >= episodes.len() as u64,
+        "сбросов видеокарты не меньше эпизодов ({}): {}",
+        episodes.len(),
         counter("gpu_fallback_resets")
     );
     assert!(

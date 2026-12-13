@@ -60,6 +60,11 @@ pub(super) struct StandbyRig {
 impl StandbyRig {
     /// Основная стримит 4:3@60, кадры пришли, журналы вызовов и событий очищены.
     pub(super) fn streaming_on_wide(setup: StandbyRigSetup) -> Self {
+        Self::streaming_on_wide_with_journal(setup, frame_journal::JournalSink::disabled())
+    }
+
+    /// То же с приёмником журнала в движке.
+    pub(super) fn streaming_on_wide_with_journal(setup: StandbyRigSetup, journal: frame_journal::JournalSink) -> Self {
         let intents = camera_contract::zoom::LensIntentChannel::new();
         let mut config = CameraEngineConfig::default();
         config.standby.max_cameras = setup.max_cameras;
@@ -74,7 +79,8 @@ impl StandbyRig {
         let backend = fake.backend(BackendEventSink::new(listener));
         let wiring = ThreeAWiring::vendor(&config.three_a);
         let engine = CameraEngine::with_wiring(config, AppPresence::Foreground, backend, wiring)
-            .with_lens_wiring(LensWiring::new(intents.clone()));
+            .with_lens_wiring(LensWiring::new(intents.clone()))
+            .with_journal(journal);
         let mut rig = Rig::from_parts(engine, fake, collector);
         rig.engine.load_catalog(rig.now);
         let mut lens = LensRig { rig, intents };

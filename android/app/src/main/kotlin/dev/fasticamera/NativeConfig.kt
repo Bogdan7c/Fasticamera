@@ -56,6 +56,12 @@ import org.json.JSONObject
  * отвергает неизвестный режим при initialize. Правило возврата белого и скорость слежения — теперь пункты настроек
  * (решение 347), а не параметры запуска: `white_resume_rule` и `white_follow_ms` убраны.
  *
+ * `meteringPeriod` — частота замера нашей автоматики экспозиции на один запуск (intent-параметр `metering_period`, поле
+ * `app_config.launch_pins.metering_period`): автоматика меряет сцену на каждом N-м кадре, N = 1…15. Сильнее выбора в
+ * настройках («Metering rate»), в `settings.json` не пишется: приёмка на телефоне идёт с `settings_memory none`, и
+ * без закрепления настройка по умолчанию (4) молча затёрла бы флаг. Число уходит числом, нечисловая строка — как есть;
+ * границы проверяет Rust при initialize (вне 1…15 — отказ с названием поля).
+ *
  * `flightRecorderDirectory` — каталог журналов «чёрного ящика» (`getExternalFilesDir(null)/flight-recorder`, то есть
  * `Android/data/<пакет>/files/flight-recorder`: папку забирают по USB и из release). Передаётся ВСЕМ сборкам, поле
  * `flight_recorder.directory`. Внешнего каталога нет — поля нет, Rust сообщает «журнал недоступен» и камера работает.
@@ -173,6 +179,7 @@ data class NativeConfig(
     val exposureController: String? = null,
     val whiteMemory: String? = null,
     val settingsMemory: String? = null,
+    val meteringPeriod: String? = null,
     val flightRecorderDirectory: String? = null,
     val flightRecorder: String? = null,
     val flightRecorderLayers: String? = null,
@@ -329,7 +336,15 @@ data class NativeConfig(
             json.put("camera_screen", cameraScreen)
         }
         // Хранилище настроек: `none` → «только память»; остальное — как есть (проверяет Rust).
-        settingsMemory?.let { mode -> json.put("app_config", JSONObject().put("mode", appConfigMode(mode))) }
+        // Секция `app_config` собирается целиком: режим хранилища и закрепление частоты замера не затирают друг друга.
+        val appConfig = JSONObject()
+        settingsMemory?.let { mode -> appConfig.put("mode", appConfigMode(mode)) }
+        meteringPeriod?.let { value ->
+            appConfig.put("launch_pins", JSONObject().put("metering_period", numberOrRaw(value)))
+        }
+        if (appConfig.length() > 0) {
+            json.put("app_config", appConfig)
+        }
         // Журнал «чёрный ящик»: каталог всем сборкам, переопределение тумблера — только если дан параметр запуска.
         val flightRecorderSection = JSONObject()
         flightRecorderDirectory?.let { directory -> flightRecorderSection.put("directory", directory) }
@@ -445,6 +460,9 @@ data class NativeConfig(
         /** Intent-параметр с режимом хранилища настроек: `file` или `none` (`none` → только память; smoke-прогоны шлют `none`). */
         const val EXTRA_SETTINGS_MEMORY = "settings_memory"
 
+        /** Intent-параметр с частотой замера автоматики на один запуск: 1…15 кадров (границы проверяет Rust). */
+        const val EXTRA_METERING_PERIOD = "metering_period"
+
         /** Intent-параметр с переопределением тумблера журнала «чёрный ящик» на один запуск: `on` или `off` (проверяет Rust). */
         const val EXTRA_FLIGHT_RECORDER = "flight_recorder"
 
@@ -538,6 +556,8 @@ data class NativeConfig(
             whiteMemory = intent.getStringExtra(EXTRA_WHITE_MEMORY),
             // Нет параметра — null, секция в JSON не попадает, Rust берёт умолчание (файл настроек).
             settingsMemory = intent.getStringExtra(EXTRA_SETTINGS_MEMORY),
+            // Нет параметра — null, закрепления нет, частоту замера решает настройка.
+            meteringPeriod = intent.getStringExtra(EXTRA_METERING_PERIOD),
             // Каталог журналов есть у всех сборок; нет внешней папки — null, поле в JSON не попадает.
             flightRecorderDirectory = externalFilesDirectory?.let { File(it, FLIGHT_RECORDER_DIRECTORY_NAME).absolutePath },
             // Нет параметра — null, поле в JSON не попадает, решает тумблер настроек.

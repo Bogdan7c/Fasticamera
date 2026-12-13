@@ -279,10 +279,25 @@ impl Harness {
     }
 
     fn step_passport(&mut self, passport: &RawFramePassport, statistics: &AwbStatistics) -> ExposureFramePlan {
+        self.step_passport_observed(passport, statistics, &mut NoMeteringObserver)
+    }
+
+    /// Шаг готового паспорта с наблюдателем замеров (журнал AE).
+    pub(super) fn step_passport_observed(
+        &mut self,
+        passport: &RawFramePassport,
+        statistics: &AwbStatistics,
+        observer: &mut dyn MeteringObserver,
+    ) -> ExposureFramePlan {
         self.next_index += 1;
         let plan = self.runner.plan_frame(passport);
-        self.runner
-            .ingest_statistics(plan.stream, identity_of(passport), &facts_of(passport), statistics);
+        self.runner.ingest_statistics_observed(
+            plan.stream,
+            identity_of(passport),
+            &facts_of(passport),
+            statistics,
+            observer,
+        );
         plan
     }
 

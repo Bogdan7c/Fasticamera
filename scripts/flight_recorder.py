@@ -2,7 +2,7 @@
 """Инструмент агента на ПК для «чёрного ящика» камеры (план user/flight-recorder/, решения E7, E8, FR8).
 
     flight_recorder.py pull [--serial S] [--package dev.fasticamera] [--dest DIR] [--with-video]
-    flight_recorder.py summary <журнал> [--video-budget ОТЧЁТ.json] [--json]
+    flight_recorder.py summary <журнал> [--video-budget ОТЧЁТ.json] [--smoke-log ВЫВОД_СМОУКА.txt] [--three-a РАЗДЕЛ.json] [--json]
     flight_recorder.py anomalies <журнал> [--thresholds FILE] [--limit N] [--json]
     flight_recorder.py at <журнал> --file-time СЕК [--video FILE --frame-out PNG] [--window-ms 100] [--json]
     flight_recorder.py reconcile <журнал> --video FILE [--thresholds FILE] [--json]
@@ -12,6 +12,9 @@
     flight_recorder.py time <журнал> [--from СЕК --to СЕК | --seq-from N --seq-to N] [--json]
     flight_recorder.py stab <журнал> [--from СЕК --to СЕК | --seq-from N --seq-to N] [--per second|frame] [--json]
     flight_recorder.py denoise <журнал> [--from СЕК --to СЕК | --seq-from N --seq-to N] [--per second|frame] [--min-history N] [--json]
+    flight_recorder.py exposure <журнал> [--from СЕК --to СЕК | --seq-from N --seq-to N] [--per second|frame] [--json]
+    flight_recorder.py white <журнал> [--from СЕК --to СЕК | --seq-from N --seq-to N] [--per second|frame] [--json]
+    flight_recorder.py focus <журнал> [--from СЕК --to СЕК | --seq-from N --seq-to N] [--per second|frame] [--json]
     flight_recorder.py stab-export <журнал> (--from СЕК --to СЕК | --seq-from N --seq-to N) --out ВЫРЕЗКА.jsonl [--json]
     flight_recorder.py stab-replay <журнал> [--instance N] [--json] [--tolerances ...] [--spec-override F] [--frames-out F] [--warm-up-ms N] [--no-memory-restore]
 
@@ -30,7 +33,12 @@
 ``..._stab_export`` (``stab-export``), ``..._stab_replay`` (обёртка над crate ``stab-replay``); слои «Denoise & Motion» и
 «Обработка и зум» (сессия 04): ``flight_recorder_denoise`` (индекс), ``..._denoise_join`` (склейка двух правд E35 и связи
 сброса), ``..._denoise_{report,render}`` (команда ``denoise``), ``..._denoise_{at,anomalies,summary}``, ``..._denoise_zones``
-(производные поля сводок и вид ``zones --view plastic``); пороги — ``flight_recorder_thresholds.toml``.
+(производные поля сводок и вид ``zones --view plastic``); слои «Exposure», «White Balance» и «Focus» (сессия 05, полоса three_a):
+``flight_recorder_exposure`` (общий индекс трёх слоёв), ``..._exposure_chain`` (цепочка «замер → предложение → ворота → запрос →
+кадр», задержка в кадрах, запрошено/применено), ``..._exposure_{report,render}`` (команда ``exposure``), ``flight_recorder_white``
+и ``..._white_render`` (``white``), ``flight_recorder_focus`` и ``..._focus_render`` (``focus``), ``..._exposure_{at,summary,
+reconcile}`` (разделы ``at``/``summary`` и сверка с раздела ``three_a`` отчёта video-budget), ``..._{exposure,white,focus}_anomalies``;
+пороги — ``flight_recorder_thresholds.toml``.
 """
 
 from __future__ import annotations
@@ -51,10 +59,19 @@ from flight_recorder_denoise_render import render_denoise_text
 from flight_recorder_denoise_report import PER_FRAME as DENOISE_PER_FRAME
 from flight_recorder_denoise_report import PER_SECOND as DENOISE_PER_SECOND
 from flight_recorder_denoise_report import build_denoise_report
-from flight_recorder_denoise_summary import VideoBudgetReportError, load_denoiser_section
+from flight_recorder_denoise_summary import VideoBudgetReportError
+from flight_recorder_exposure_render import render_exposure_text
+from flight_recorder_exposure_report import PER_FRAME as EXPOSURE_PER_FRAME
+from flight_recorder_exposure_report import PER_SECOND as EXPOSURE_PER_SECOND
+from flight_recorder_exposure_report import build_exposure_report
+from flight_recorder_focus import build_focus_report
+from flight_recorder_focus_render import render_focus_text
+from flight_recorder_white import build_white_report
+from flight_recorder_white_render import render_white_text
 from flight_recorder_log import Journal, JournalSchemaError, JournalUnreadable, read_journal
 from flight_recorder_lost import build_lost_report
 from flight_recorder_lost_render import render_lost_text
+from flight_recorder_smoke_log import resolve_summary_sources
 from flight_recorder_pull import PhoneFiles, PullError, pull_journals, render_pull_text, run_adb_subprocess
 from flight_recorder_reconcile import reconcile, render_reconcile_text
 from flight_recorder_stab_export import build_stab_export, render_export_text
@@ -104,7 +121,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     summary = sub.add_parser("summary", help="короткая сводка журнала")
     summary.add_argument("journal", type=Path)
-    summary.add_argument("--video-budget", type=Path, default=None, help="отчёт сценария video-budget (JSON с разделом denoiser): сверка журнала со старыми счётчиками шумодава")
+    summary.add_argument("--video-budget", type=Path, default=None, help="отчёт сценария video-budget (JSON с разделами denoiser и/или three_a): сверка журнала со старыми счётчиками шумодава и автоматики 3A")
+    summary.add_argument("--smoke-log", type=Path, default=None, help="сохранённый вывод device-smoke.sh (video-budget): из него берутся результат (раздел denoiser) и раздел three_a из частей FASTICAMERA_DETAIL detail_three_a")
+    summary.add_argument("--three-a", type=Path, default=None, help="готовый JSON раздела three_a (слитые части detail_three_a); главнее раздела из --video-budget и --smoke-log")
     summary.add_argument("--thresholds", type=Path, default=None)
     summary.add_argument("--json", action="store_true")
 
@@ -168,6 +187,16 @@ def build_parser() -> argparse.ArgumentParser:
     denoise.add_argument("--min-history", type=int, default=None, help="история короче стольких кадров — «короткая» (умолчание denoise_short_history_frames из порогов)")
     denoise.add_argument("--json", action="store_true")
 
+    for name, help_text in (
+        ("exposure", "экспозиция: замер, цель, применённое камерой, цепочка запроса с задержкой в кадрах, расхождения запрошенного и применённого"),
+        ("white", "белое: применённое рендером (mired, duv), цель, переход, происхождение и слежение движка, оценка камеры"),
+        ("focus", "фокус: состояния AF, линза, дистанция, триггеры и их исходы"),
+    ):
+        layer_parser = sub.add_parser(name, help=help_text)
+        _add_segment_arguments(layer_parser)
+        layer_parser.add_argument("--per", choices=(EXPOSURE_PER_SECOND, EXPOSURE_PER_FRAME), default=EXPOSURE_PER_SECOND, help="строка отчёта: секунда файла (умолчание) или кадр")
+        layer_parser.add_argument("--json", action="store_true")
+
     stab_export = sub.add_parser("stab-export", help="вырезка отрезка журнала для повтора/тюнинга стабилизатора на ПК")
     _add_segment_arguments(stab_export)
     stab_export.add_argument("--out", type=Path, required=True, help="куда записать вырезку (журнал того же формата)")
@@ -201,8 +230,14 @@ def _load_journal(path: Path) -> Journal:
 
 def run_summary(args: argparse.Namespace, out: TextIO) -> int:
     thresholds = config.load_thresholds(args.thresholds)
-    denoiser = None if args.video_budget is None else load_denoiser_section(args.video_budget.expanduser())
-    summary = build_summary(_load_journal(args.journal), thresholds, denoiser_report=denoiser)
+    sources = resolve_summary_sources(
+        None if args.video_budget is None else args.video_budget.expanduser(),
+        None if args.smoke_log is None else args.smoke_log.expanduser(),
+        None if args.three_a is None else args.three_a.expanduser(),
+    )
+    summary = build_summary(
+        _load_journal(args.journal), thresholds, denoiser_report=sources.denoiser, three_a_report=sources.three_a, compare_three_a=sources.compare
+    )
     _emit(out, args.json, summary, render_summary_text(summary))
     return config.EXIT_OK
 
@@ -339,6 +374,33 @@ def run_denoise(args: argparse.Namespace, out: TextIO) -> int:
     return config.EXIT_PROBLEMS if report["problems"] else config.EXIT_OK
 
 
+def run_exposure(args: argparse.Namespace, out: TextIO) -> int:
+    selection = _selection_of(args)
+    thresholds = config.load_thresholds(args.thresholds)
+    journal = _load_journal(args.journal)
+    report = build_exposure_report(journal, Timeline(journal, thresholds), thresholds, selection, args.per)
+    _emit(out, args.json, report, render_exposure_text(report, thresholds.exposure_report_row_limit))
+    return config.EXIT_PROBLEMS if report["problems"] else config.EXIT_OK
+
+
+def run_white(args: argparse.Namespace, out: TextIO) -> int:
+    selection = _selection_of(args)
+    thresholds = config.load_thresholds(args.thresholds)
+    journal = _load_journal(args.journal)
+    report = build_white_report(journal, Timeline(journal, thresholds), thresholds, selection, args.per)
+    _emit(out, args.json, report, render_white_text(report, thresholds.exposure_report_row_limit))
+    return config.EXIT_PROBLEMS if report["problems"] else config.EXIT_OK
+
+
+def run_focus(args: argparse.Namespace, out: TextIO) -> int:
+    selection = _selection_of(args)
+    thresholds = config.load_thresholds(args.thresholds)
+    journal = _load_journal(args.journal)
+    report = build_focus_report(journal, Timeline(journal, thresholds), thresholds, selection, args.per)
+    _emit(out, args.json, report, render_focus_text(report, thresholds.exposure_report_row_limit))
+    return config.EXIT_PROBLEMS if report["problems"] else config.EXIT_OK
+
+
 def run_stab_export(args: argparse.Namespace, out: TextIO) -> int:
     selection = _selection_of(args)
     thresholds = config.load_thresholds(args.thresholds)
@@ -384,6 +446,9 @@ def main(
             "time": run_time,
             "stab": run_stab,
             "denoise": run_denoise,
+            "exposure": run_exposure,
+            "white": run_white,
+            "focus": run_focus,
             "stab-export": run_stab_export,
         }
         return handlers[args.command](args, out)

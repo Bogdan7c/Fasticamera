@@ -25,7 +25,7 @@ fn option_row(label: impl Into<String>, selected: bool, change: SettingChange) -
 }
 
 /// Пояснение подстраницы: объяснение пункта и, если пункт действует не сразу, момент вступления в силу.
-fn footnote_of(inputs: &PageInputs<'_>, item: SettingItem, explanation: &str) -> String {
+pub(super) fn footnote_of(inputs: &PageInputs<'_>, item: SettingItem, explanation: &str) -> String {
     let footnotes = &inputs.config.text.footnotes;
     match item.apply_moment() {
         ApplyMoment::Immediately => explanation.to_owned(),
@@ -364,6 +364,7 @@ pub(super) fn choice_groups(inputs: &PageInputs<'_>, item: SettingItem) -> Vec<G
             single_group(rows, footnote_of(inputs, item, &footnotes.denoise_strength))
         }
         SettingItem::DebugSummaryGrid => super::debug::summary_grid_groups(inputs),
+        SettingItem::MeteringPeriod => super::metering_rate::choice_groups(inputs),
         SettingItem::TimerSlots => timer_groups(inputs, settings),
         SettingItem::StartupPreset => startup_preset_groups(inputs, settings),
         // У переключателей и пунктов шторки подстраницы нет (`SettingsPage::exists` не пускает сюда).

@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use camera_contract::capabilities::FrameDuration;
+use camera_contract::exposure_stamp::ExposureStamp;
 use camera_contract::frame_passport::FrameCaptureDetails;
 use frame_journal::{
     AppInfo, BeginOutcome, DeviceInfo, EndOutcome, JournalConfig, JournalDesired, JournalDirectory, JournalService,
@@ -21,17 +22,17 @@ use crate::stream::JournalAttachment;
 use crate::stream::journal::tests_probe;
 
 /// Шаг 30 к/с, нс (как в тестах потерь камеры).
-const STEP: i64 = 33_333_333;
+pub(super) const STEP: i64 = 33_333_333;
 /// Метка первого кадра.
-const FIRST: i64 = 1_000_000_000;
+pub(super) const FIRST: i64 = 1_000_000_000;
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
 /// Временный каталог журналов, удаляемый при выходе из теста (`tempfile` в зависимости crate-а не входит).
-struct TempDirectory(PathBuf);
+pub(super) struct TempDirectory(PathBuf);
 
 impl TempDirectory {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let id = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!("raw-frame-stream-journal-{}-{id}", std::process::id()));
         std::fs::create_dir_all(&path).expect("создать временный каталог");
@@ -88,27 +89,33 @@ fn recording_start() -> RecordingJournalStart {
 }
 
 /// Включённый журнал с открытой записью: всё, что поток отдаст приёмнику, попадёт в файл.
-struct RecordingJournal {
+pub(super) struct RecordingJournal {
     service: JournalService,
     path: PathBuf,
 }
 
 impl RecordingJournal {
-    fn start(directory: &TempDirectory) -> Self {
+    /// Журнал только с основой (ни одного слоя).
+    pub(super) fn start(directory: &TempDirectory) -> Self {
+        Self::start_with_layers(directory, LayerSet::empty())
+    }
+
+    /// Журнал с основой и перечисленными слоями.
+    pub(super) fn start_with_layers(directory: &TempDirectory, layers: LayerSet) -> Self {
         let service = journal_service(directory);
-        service.set_desired(JournalDesired::enabled(LayerSet::empty()));
+        service.set_desired(JournalDesired::enabled(layers));
         let BeginOutcome::Started { path } = service.begin_recording(recording_start()) else {
             panic!("журнал включён: запись должна начаться");
         };
         Self { service, path }
     }
 
-    fn sink(&self) -> JournalSink {
+    pub(super) fn sink(&self) -> JournalSink {
         self.service.sink()
     }
 
     /// Закрывает запись (очередь дочерпана) и возвращает все строки файла.
-    fn finish(self) -> Vec<Value> {
+    pub(super) fn finish(self) -> Vec<Value> {
         let EndOutcome::Finished(summary) = self.service.end_recording(RecordingJournalEnd::now()) else {
             panic!("запись должна закрыться штатно");
         };
@@ -122,13 +129,16 @@ impl RecordingJournal {
 }
 
 /// Строки заданного вида (`k`).
-fn lines_of_kind<'a>(lines: &'a [Value], kind: &str) -> Vec<&'a Value> {
+pub(super) fn lines_of_kind<'a>(lines: &'a [Value], kind: &str) -> Vec<&'a Value> {
     lines.iter().filter(|line| line["k"] == kind).collect()
 }
 
 /// Результат кадра с экспозицией, ISO и «заявленной длительностью кадра», зависящими от индекса кадра.
+/// Метка экспозиции вернулась (как у штатного повторяющегося запроса): потерянная метка — отдельное событие основы,
+/// его проверяют тесты слоёв (`journal_layers`), а не эти.
 fn rich_result(timestamp: i64, index: u32) -> FrameCaptureDetails {
     let mut details = result_for(timestamp);
+    details.result.three_a = details.result.three_a.with_exposure_stamp(ExposureStamp::Explicit);
     details.result.exposure_time = Some(Duration::from_micros(8_000 + u64::from(index)));
     details.result.sensitivity_iso = Some(100 + index);
     details.result.reported_frame_duration = Some(FrameDuration::from_nanos(33_333_333));

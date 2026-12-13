@@ -31,6 +31,10 @@ pub struct StatisticsCoverage {
     pub grid: PixelRect,
     /// Область буфера, которую видит пользователь; плитки вне неё в замере не участвуют.
     pub visible: PixelRect,
+    /// Размер изображения ячеек 2×2, над которым передний проход считал плитки (формула плитки
+    /// `ячейка · сетка / ячеек`, делитель — эти размеры). Совпадает с `grid / 2`, кроме уменьшенной сетки превью
+    /// (area-box): там делитель — размер выхода плана, а не поле плана. Нужен журналу (`ae_tiles.extent`).
+    pub cell_extent: PixelSize,
 }
 
 impl StatisticsCoverage {
@@ -39,6 +43,7 @@ impl StatisticsCoverage {
         Self {
             grid: crop,
             visible: crop,
+            cell_extent: cell_extent_of(crop),
         }
     }
 
@@ -46,15 +51,28 @@ impl StatisticsCoverage {
     /// видно), а видно в кадре окно `shown`. Для видео поле плана шире окна зума и разное у широкого и чёткого планов.
     pub fn of_frame(plan: Option<&PreviewGridPlan>, shown: PixelRect) -> Self {
         match plan {
-            Some(plan) => Self::grid_with_visible_window(plan.source_crop, shown),
+            Some(plan) => Self {
+                // Делитель плиток — размер выхода плана (при 1:1 он равен полю плана, при area-box меньше его).
+                cell_extent: PixelSize::new(plan.output_cells.width, plan.output_cells.height),
+                ..Self::grid_with_visible_window(plan.source_crop, shown)
+            },
             None => Self::whole_grid_visible(shown),
         }
     }
 
     /// Сетка покрывает `grid` (поле плана), а видно из неё только окно `visible`.
     pub fn grid_with_visible_window(grid: PixelRect, visible: PixelRect) -> Self {
-        Self { grid, visible }
+        Self {
+            grid,
+            visible,
+            cell_extent: cell_extent_of(grid),
+        }
     }
+}
+
+/// Изображение ячеек 2×2 над прямоугольником буфера `rect`.
+fn cell_extent_of(rect: PixelRect) -> PixelSize {
+    PixelSize::new(rect.size.width / 2, rect.size.height / 2)
 }
 
 /// Положение сетки статистики потока `stream` и видимое окно замера по покрытию `coverage`.

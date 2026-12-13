@@ -17,6 +17,7 @@ use serde::Serialize;
 
 use super::video_budget_denoiser::DenoiserWindow;
 use super::video_budget_stabilizer::StabilizerWindow;
+use super::video_budget_three_a::ThreeAWindow;
 use super::video_render_integrity::RenderRecordingIntegrity;
 use crate::video_budget_config::BudgetAction;
 
@@ -241,6 +242,8 @@ pub struct RecordingMeasurement {
     /// Счётчики шумодава, плана зума и параметров кадра на нажатии `Record`, перед `Stop` и на сохранении файла
     /// (`video_budget_denoiser`).
     pub denoiser: DenoiserWindow,
+    /// Счётчики автоматики 3A на нажатии `Record`, перед `Stop` и на сохранении файла (`video_budget_three_a`).
+    pub three_a: ThreeAWindow,
     /// Сводки окна замера в тик перед нажатием стопа (могут отставать от «сейчас» до 250 мс: рендер пересчитывает
     /// сводки при опросе диагностики).
     pub timing_at_stop: VideoPathTiming,

@@ -13,6 +13,7 @@ mod content;
 mod debug;
 mod debug_text;
 mod labels;
+mod metering_rate;
 mod notice;
 mod pages;
 mod slider;
@@ -30,6 +31,8 @@ mod content_tests;
 mod debug_tests;
 #[cfg(test)]
 mod denoise_tests;
+#[cfg(test)]
+mod metering_rate_tests;
 #[cfg(test)]
 mod video_flow_tests;
 #[cfg(test)]
@@ -84,6 +87,7 @@ fn item_title(text: &SettingsPageText, item: SettingItem) -> &str {
         SettingItem::JpegQuality => &items.jpeg_quality,
         SettingItem::LensShading => &items.lens_shading,
         SettingItem::Metering => &items.metering,
+        SettingItem::MeteringPeriod => &items.metering_period,
         SettingItem::MediaFolder => &items.media_folder,
         SettingItem::SeriesLength => &items.series_length,
         SettingItem::DenoisePolicy => &items.denoise_policy,

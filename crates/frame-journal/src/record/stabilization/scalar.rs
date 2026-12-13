@@ -69,7 +69,7 @@ impl RecordScalar for i64 {
 }
 
 /// Обёртка «записать число по правилу» для элементов последовательностей.
-pub(super) struct WriteScalar<T>(pub T);
+pub(crate) struct WriteScalar<T>(pub T);
 
 impl<T: RecordScalar> Serialize for WriteScalar<T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -78,7 +78,7 @@ impl<T: RecordScalar> Serialize for WriteScalar<T> {
 }
 
 /// Обёртка «прочитать число по правилу» для элементов последовательностей.
-pub(super) struct ReadScalar<T>(pub T);
+pub(crate) struct ReadScalar<T>(pub T);
 
 impl<'de, T: RecordScalar> Deserialize<'de> for ReadScalar<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {

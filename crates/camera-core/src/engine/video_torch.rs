@@ -15,6 +15,22 @@ use camera_contract::flash::{
 
 use crate::three_a_control::{PlanRefresh, SceneForFlash};
 
+/// Решение режима `Auto`: загореться на весь ролик или остаться выключенным. Принимается один раз на старте
+/// записи (или при выборе `Auto` посреди записи, если фонарик ещё не защёлкнут) и держится до конца ролика.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::engine) enum AutoLatchDecision {
+    /// Сцена тёмная: фонарик защёлкнут включённым.
+    Lit,
+    /// Сцена светлая (или замера нет): фонарик остаётся выключенным.
+    NotLit,
+}
+
+impl AutoLatchDecision {
+    fn of(state: VideoTorchState) -> Self {
+        if state.is_lit() { Self::Lit } else { Self::NotLit }
+    }
+}
+
 /// Контроллер постоянного света при видеозаписи.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(in crate::engine) struct VideoTorchController {
@@ -24,7 +40,9 @@ pub(in crate::engine) struct VideoTorchController {
 }
 
 impl VideoTorchController {
-    /// Меняет пользовательский выбор режима (`Off` / `On` / `Auto`).
+    /// Меняет пользовательский выбор режима (`Off` / `On` / `Auto`). Движок зовёт [`Self::set_mode_reporting`]
+    /// (ему нужно решение `Auto` для журнала); эта форма — для проверок самого контроллера.
+    #[cfg(test)]
     pub(in crate::engine) fn set_mode(
         &mut self,
         mode: VideoTorchMode,
@@ -32,7 +50,21 @@ impl VideoTorchController {
         flash_unit: FlashUnit,
         auto_fire_threshold_log2: f64,
     ) -> PlanRefresh {
+        self.set_mode_reporting(mode, scene, flash_unit, auto_fire_threshold_log2)
+            .0
+    }
+
+    /// То же, что [`Self::set_mode`], и дополнительно сообщает решение `Auto`, если оно принято сейчас: выбрали `Auto`
+    /// посреди активной записи, фонарик ещё не защёлкнут, вспышка есть. Журнал берёт решение отсюда.
+    pub(in crate::engine) fn set_mode_reporting(
+        &mut self,
+        mode: VideoTorchMode,
+        scene: SceneForFlash,
+        flash_unit: FlashUnit,
+        auto_fire_threshold_log2: f64,
+    ) -> (PlanRefresh, Option<AutoLatchDecision>) {
         let prev = self.status();
+        let mut decision = None;
         self.mode = mode;
         self.state = match (mode, flash_unit.is_present()) {
             (_, false) | (VideoTorchMode::Off, true) => VideoTorchState::Off,
@@ -42,22 +74,29 @@ impl VideoTorchController {
                 VideoRecordingActivity::Active => {
                     let already_latched =
                         prev.mode == VideoTorchMode::Auto && prev.state == VideoTorchState::OnAutoLatched;
-                    if already_latched || is_scene_dark(scene, auto_fire_threshold_log2) {
+                    let latched = if already_latched || is_scene_dark(scene, auto_fire_threshold_log2) {
                         VideoTorchState::OnAutoLatched
                     } else {
                         VideoTorchState::Off
+                    };
+                    if !already_latched {
+                        decision = Some(AutoLatchDecision::of(latched));
                     }
+                    latched
                 }
             },
         };
-        if self.status() != prev {
+        let refresh = if self.status() != prev {
             PlanRefresh::Changed
         } else {
             PlanRefresh::Unchanged
-        }
+        };
+        (refresh, decision)
     }
 
-    /// Фиксирует старт/остановку активной видеозаписи (`A3`: защёлка `Auto` только в момент старта).
+    /// Фиксирует старт/остановку активной видеозаписи (`A3`: защёлка `Auto` только в момент старта). Движок зовёт
+    /// [`Self::set_recording_activity_reporting`]; эта форма — для проверок самого контроллера.
+    #[cfg(test)]
     pub(in crate::engine) fn set_recording_activity(
         &mut self,
         activity: VideoRecordingActivity,
@@ -65,7 +104,21 @@ impl VideoTorchController {
         flash_unit: FlashUnit,
         auto_fire_threshold_log2: f64,
     ) -> PlanRefresh {
+        self.set_recording_activity_reporting(activity, scene, flash_unit, auto_fire_threshold_log2)
+            .0
+    }
+
+    /// То же, что [`Self::set_recording_activity`], и дополнительно сообщает решение `Auto`, если оно принято сейчас:
+    /// переход к активной записи в режиме `Auto` при наличии вспышки. Журнал берёт решение отсюда.
+    pub(in crate::engine) fn set_recording_activity_reporting(
+        &mut self,
+        activity: VideoRecordingActivity,
+        scene: SceneForFlash,
+        flash_unit: FlashUnit,
+        auto_fire_threshold_log2: f64,
+    ) -> (PlanRefresh, Option<AutoLatchDecision>) {
         let prev = (self.recording, self.state);
+        let mut decision = None;
         let transitioned_to_active =
             self.recording == VideoRecordingActivity::Inactive && activity == VideoRecordingActivity::Active;
         self.recording = activity;
@@ -76,22 +129,25 @@ impl VideoTorchController {
                 VideoRecordingActivity::Inactive => VideoTorchState::Off,
                 VideoRecordingActivity::Active => {
                     if transitioned_to_active {
-                        if is_scene_dark(scene, auto_fire_threshold_log2) {
+                        let latched = if is_scene_dark(scene, auto_fire_threshold_log2) {
                             VideoTorchState::OnAutoLatched
                         } else {
                             VideoTorchState::Off
-                        }
+                        };
+                        decision = Some(AutoLatchDecision::of(latched));
+                        latched
                     } else {
                         self.state
                     }
                 }
             },
         };
-        if (self.recording, self.state) != prev {
+        let refresh = if (self.recording, self.state) != prev {
             PlanRefresh::Changed
         } else {
             PlanRefresh::Unchanged
-        }
+        };
+        (refresh, decision)
     }
 
     /// Значение `android.flash.mode` для повторяющегося запроса вне разовой вспышки.

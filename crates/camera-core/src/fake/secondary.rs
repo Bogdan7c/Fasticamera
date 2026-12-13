@@ -6,18 +6,20 @@ use camera_contract::control::CaptureIntent;
 use camera_contract::ids::CameraId;
 use camera_contract::stream::{ConfiguredStream, FrameRateMechanism, ResolvedStream};
 
+use super::repeating::FakeRepeating;
 use super::{BackendCall, BackendMethod, FakeBackendControl, FakeCameraBackend, FakeEventDelivery};
 use crate::backend::{
     BackendEvent, ConfigureFailure, DeviceErrorKind, DeviceGeneration, OpenFailure, RequestFailure, SessionGeneration,
 };
 use crate::backend_secondary::{SecondaryCamera, SecondarySupport};
 use crate::request_controls::RequestControls;
+use camera_contract::request_ticket::RequestTicket;
 
 pub(super) struct FakeSecondaryState {
     pub(super) supported: bool,
     pub(super) device: Option<(CameraId, DeviceGeneration)>,
     pub(super) session: Option<(ResolvedStream, SessionGeneration)>,
-    pub(super) repeating: Option<(CaptureIntent, RequestControls)>,
+    pub(super) repeating: Option<FakeRepeating>,
     pub(super) streaming_announced: bool,
     pub(super) open_script: VecDeque<Result<(), OpenFailure>>,
     pub(super) configure_script: VecDeque<Result<(), ConfigureFailure>>,
@@ -66,7 +68,12 @@ impl FakeBackendControl {
     }
 
     pub fn secondary_repeating_request(&self) -> Option<(CaptureIntent, RequestControls)> {
-        self.lock().secondary.repeating
+        self.lock().secondary.repeating.map(FakeRepeating::parameters)
+    }
+
+    /// Номер последнего запроса вторичной камеры (FR40).
+    pub fn secondary_repeating_ticket(&self) -> Option<RequestTicket> {
+        self.lock().secondary.repeating.map(|repeating| repeating.ticket)
     }
 
     pub fn disconnect_secondary_device(&self) -> FakeEventDelivery {
@@ -178,6 +185,7 @@ impl SecondaryCamera for FakeCameraBackend {
         &mut self,
         intent: CaptureIntent,
         controls: &RequestControls,
+        ticket: RequestTicket,
     ) -> Result<(), RequestFailure> {
         self.enter(
             BackendMethod::SetSecondaryRepeatingRequest,
@@ -193,7 +201,7 @@ impl SecondaryCamera for FakeCameraBackend {
         if let Some(Err(err)) = state.secondary.request_script.pop_front() {
             return Err(err);
         }
-        state.secondary.repeating = Some((intent, *controls));
+        state.secondary.repeating = Some(FakeRepeating::new(intent, controls, ticket));
         Ok(())
     }
 

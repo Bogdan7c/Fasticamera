@@ -30,6 +30,7 @@ mod dual_cam;
 mod dual_cam_steps;
 mod encoder_attach;
 mod errors;
+mod exposure_journal;
 mod frame_plans;
 mod journal_hooks;
 mod prepare;
@@ -63,7 +64,6 @@ use isp_model::look::model::LookModelSettings;
 use isp_vulkan::quality::StreamGeneration;
 use isp_vulkan::viewfinder::{PreviewGridPlan, ViewfinderGeometry, ViewfinderIspConfig};
 use raw_frame_stream::{RawFrameLease, ViewfinderFrames};
-use std::num::NonZeroU32;
 use std::sync::Arc;
 
 pub use self::acquired::{AcquiredFrame, FrameDisposition};
@@ -187,8 +187,6 @@ pub struct CameraSessionParts<'a> {
     pub white_balance: WhiteBalanceParts,
     /// Наш AE: настройки и ящики движка (`None` — вендорский AE, подтяжки и предложений нет).
     pub auto_exposure: Option<AutoExposureParts>,
-    /// Установившийся период статистики кадра (`viewfinder.auto_exposure.statistics_every_n_frames`, 1 — на каждом).
-    pub statistics_every_n_frames: u32,
     /// Стенд V4: настройки конвейера, слоты кольца, включён ли.
     pub headroom: HeadroomBenchParts,
     /// Ручки тона видоискателя (`viewfinder.tone`, уже проверены при старте).
@@ -296,7 +294,6 @@ impl CameraSession {
             awb_feed,
             white_balance,
             auto_exposure,
-            statistics_every_n_frames,
             headroom,
             tone,
             look_model,
@@ -338,12 +335,9 @@ impl CameraSession {
                 }));
             }
         };
-        let Some(statistics_period) = NonZeroU32::new(statistics_every_n_frames) else {
-            return Err(Box::new(CameraSessionFailure {
-                error: CameraSessionError::StatisticsPeriod,
-                viewfinder,
-            }));
-        };
+        // Период статистики — из настроек видоискателя (старт — конфиг, дальше команда `SetStatisticsPeriod`): так
+        // пересозданная сессия продолжает с тем периодом, который выбрал человек.
+        let statistics_period = settings.statistics_period;
         let export = match ExportableSemaphore::new(context) {
             Ok(export) => export,
             Err(error) => {
@@ -473,6 +467,14 @@ impl CameraSession {
             // Смена модели основы: параметры пересчитаются на следующем кадре (основа входит в ключ кэша),
             // нужный вариант шейдера уже заготовлен — паузы нет.
             self.params.set_tone_base(settings.tone_base);
+        }
+        if settings.statistics_period != self.settings.statistics_period {
+            // Период замера сменился: расписание статистики подхватывает его на ближайшем кадре, счётчик не сбрасывается.
+            self.statistics.set_period(settings.statistics_period);
+            // Журнал: смена частоты замера реально применена (действие основы `metering_period`).
+            self.viewfinder
+                .journal()
+                .note_metering_period_applied(settings.statistics_period);
         }
         if settings.lens_shading != self.settings.lens_shading {
             // Смена коррекции виньетирования: параметры пересчитаются на следующем кадре (управление входит в ключ

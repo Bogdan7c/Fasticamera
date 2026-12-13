@@ -542,6 +542,32 @@ class DeviceSmokeViewfinderTest(unittest.TestCase):
                 rejected = self.run_smoke("viewfinder", [], extra_arguments=("--exposure-controller", bad))
                 self.assertEqual(rejected.returncode, 64, rejected.stderr)
 
+    def test_metering_period_reaches_the_intent_and_is_validated_to_one_to_fifteen(self) -> None:
+        for good in ("1", "4", "15"):
+            with self.subTest(value=good):
+                self.adb_log.write_text("", encoding="utf-8")
+                completed = self.run_smoke(
+                    "viewfinder-stage-budget",
+                    [result_line(self.BUDGET_OK)],
+                    extra_arguments=("--metering-period", good),
+                )
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                start = next(call for call in self.adb_calls() if "am start" in call)
+                self.assertIn(f"-e metering_period {good}", start)
+                # Закрепление не отменяет «настройки только в памяти»: оба параметра идут вместе.
+                self.assertIn("-e settings_memory none", start)
+        for bad in ("0", "16", "04", "1.5", "often", "4;ls", "-1"):
+            with self.subTest(value=bad):
+                rejected = self.run_smoke("viewfinder", [], extra_arguments=("--metering-period", bad))
+                self.assertEqual(rejected.returncode, 64, rejected.stderr)
+                self.assertIn("--metering-period", rejected.stderr)
+
+    def test_without_the_flag_no_metering_period_is_sent(self) -> None:
+        completed = self.run_smoke("viewfinder-stage-budget", [result_line(self.BUDGET_OK)])
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        start = next(call for call in self.adb_calls() if "am start" in call)
+        self.assertNotIn("metering_period", start, "без флага решает настройка, закрепления нет")
+
     def test_smoke_runs_always_turn_the_owners_white_memory_and_settings_off(self) -> None:
         """Прогон не читает белую и настройки владельца и не портит их: intent ВСЕГДА несёт ``white_memory none`` и
         ``settings_memory none``, с любыми другими флагами и в обоих вариантах приложения."""

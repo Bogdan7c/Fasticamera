@@ -96,6 +96,11 @@ impl ProposalGate {
         GateVerdict::Accepted(proposal)
     }
 
+    /// Придержанное предложение, ещё не прошедшее отсев (для записи вердикта в журнал).
+    pub(super) fn held(&self) -> Option<ExposureProposal> {
+        self.held
+    }
+
     /// Новый поток: метка и придержанное предложение прошлого потока забыты. Счётчик
     /// отброшенных живёт дольше потока (диагностика).
     pub(super) fn reset_for_new_stream(&mut self) {

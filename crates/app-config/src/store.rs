@@ -20,7 +20,7 @@ use settings_contract::{
 };
 
 use crate::apply::{ApplyEffect, apply_change};
-use crate::config::{ConfigError, StoreConfig, StoreMode};
+use crate::config::{ConfigError, LaunchPins, StoreConfig, StoreMode};
 use crate::document::{ImportMarkers, SettingsContent};
 use crate::file::{CorruptionReason, LOG_TARGET, ReadResult, SettingsFile};
 use crate::legacy::{LegacyWhiteSource, import_legacy_white};
@@ -99,6 +99,8 @@ struct State {
 struct Inner {
     state: Mutex<State>,
     writer: Option<SettingsWriter>,
+    /// Закрепления запуска: неизменны всю жизнь хранилища, в снимок и файл не входят.
+    launch_pins: LaunchPins,
 }
 
 /// Хранилище настроек; дёшево клонируется (общее состояние внутри).
@@ -226,6 +228,7 @@ impl SettingsStore {
             inner: Arc::new(Inner {
                 state: Mutex::new(state),
                 writer,
+                launch_pins: config.launch_pins,
             }),
         };
         if marker_newly_set {
@@ -241,6 +244,12 @@ impl SettingsStore {
     /// Текущий снимок (дёшево: копируется только указатель).
     pub fn snapshot(&self) -> Arc<SettingsSnapshot> {
         Arc::clone(&self.lock_state().snapshot)
+    }
+
+    /// Значения, закреплённые параметрами запуска поверх настроек. Снимок и файл их не содержат: итог для получателя
+    /// считает [`LaunchPins`] из значения снимка.
+    pub fn launch_pins(&self) -> LaunchPins {
+        self.inner.launch_pins
     }
 
     /// Применяет изменение. Диск не ждёт: проверка в памяти, новое поколение, запрос записи.

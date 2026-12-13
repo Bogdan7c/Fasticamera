@@ -22,9 +22,15 @@
 //!    замера нового потока), а статистика чужого потока отбрасывается.
 //! 3. Кадры серии (`RequestOrigin::Burst`) сюда не доходят: их отпускают до `plan_frame`.
 //! 4. Ручная экспозиция: замер ничего не решает, статистику «на каждом кадре» AE не просит.
+//!
+//! # Журнал (flight-recorder 05)
+//! Runner отдаёт журналу только ФАКТЫ (модуль `journal_facts`): состояние кадра (`frame_facts`) и исход каждого замера
+//! (`MeteringObserver`, вызывается в той же ветке, что растит счётчик, E21). Записи строит `journal::exposure`; runner
+//! от журнала не зависит и решений по нему не принимает (E10).
 
 mod carried;
 mod frame_exposure;
+mod journal_facts;
 mod placement;
 mod preflash;
 mod residual_gain;
@@ -53,6 +59,11 @@ use scene_estimation::exposure::{
 };
 
 use self::frame_exposure::{frame_exposure_stamp, metered_frame_exposure};
+#[cfg(test)]
+pub use self::journal_facts::NoMeteringObserver;
+pub use self::journal_facts::{
+    AeFrameFacts, MeasurementFailure, MeteredFrame, MeteringNote, MeteringObserver, MeteringVerdict,
+};
 pub use self::placement::StatisticsCoverage;
 use self::placement::tile_placement;
 use self::preflash::PreflashMeter;
@@ -62,7 +73,7 @@ use self::scene_watch::SceneWatch;
 use super::continuity::ExposureReadiness;
 use super::flash_facts::AmbientLevel;
 use super::frame_role::frame_light;
-use super::statistics_schedule::StatisticsDemand;
+use super::statistics_schedule::{EveryFrameReason, StatisticsDemand};
 use crate::config::{AutoExposureConfig, RevealExposureCheck};
 use crate::viewfinder::{AutoExposureCounters, AutoExposureDiagnostics, AwbFrameIdentity};
 
@@ -214,6 +225,9 @@ pub struct ExposureRunner {
     /// Произведение показанного кадра, для которого посчитана `last_gain`.
     last_frame_product: Option<ExposureProduct>,
     last_proposal: Option<ExposureProposal>,
+    /// Предложение, опубликованное на ПОСЛЕДНЕМ кадре `plan_frame` (для журнала: `ae_frame.proposal`); на каждом кадре
+    /// сбрасывается, в отличие от `last_proposal`, которое живёт до смены потока.
+    published_on_frame: Option<ExposureProposal>,
     /// Объявления движка «чего ждать от нового потока», по камерам (см. `carried`).
     carried: carried::CarriedExpectations,
     /// Замеры предвспышки и факты для движка снимков (14d).
@@ -256,6 +270,7 @@ impl ExposureRunner {
             last_gain: ExposureGain::UNITY,
             last_frame_product: None,
             last_proposal: None,
+            published_on_frame: None,
             carried: carried::CarriedExpectations::default(),
             preflash: PreflashMeter::default(),
             scene_watch,
@@ -341,12 +356,14 @@ impl ExposureRunner {
         self.controller.expect_target(self.carried.expected_target(passport));
         // Шаг цели и предложение — по метке сенсора показываемого кадра.
         self.controller.advance(passport.sensor_timestamp);
+        self.published_on_frame = None;
         if let Some(proposal) = self
             .controller
             .proposal(passport.sensor_timestamp, CameraTag::of(&passport.stream.camera))
         {
             self.proposals.publish(proposal);
             self.last_proposal = Some(proposal);
+            self.published_on_frame = Some(proposal);
         }
         let frame_product = frame_exposure_product(passport);
         let gain = self.quantized(self.controller.display_gain(frame_product));
@@ -362,7 +379,9 @@ impl ExposureRunner {
         }
     }
 
-    /// Статистика кадра слота (собрана после fence): замер и приём его контроллером.
+    /// Статистика кадра слота (собрана после fence): замер и приём его контроллером. Без наблюдателя замеров — для
+    /// тестов runner; сессия камеры зовёт [`Self::ingest_statistics_observed`].
+    #[cfg(test)]
     pub fn ingest_statistics(
         &mut self,
         stream: ExposureStream,
@@ -370,17 +389,35 @@ impl ExposureRunner {
         facts: &ExposureFrameFacts,
         statistics: &AwbStatistics,
     ) {
+        self.ingest_statistics_observed(stream, frame, facts, statistics, &mut NoMeteringObserver);
+    }
+
+    /// То же, что [`Self::ingest_statistics`], и каждый исход замера (в том числе отказ и пропуск кадра) сообщается
+    /// `observer` в той же ветке, что увеличивает счётчик исхода (E21). Наблюдатель на решения не влияет (E10).
+    pub fn ingest_statistics_observed(
+        &mut self,
+        stream: ExposureStream,
+        frame: AwbFrameIdentity,
+        facts: &ExposureFrameFacts,
+        statistics: &AwbStatistics,
+        observer: &mut dyn MeteringObserver,
+    ) {
         if !self.bound.as_ref().is_some_and(|bound| bound.id == stream) {
             self.counters.statistics_stale += 1;
+            observer.note_metering(MeteringNote::without_measurement(
+                metered_frame_of(frame),
+                MeteredArea::for_point(self.directive.metering),
+                MeteringVerdict::StatisticsStale,
+            ));
             return;
         }
         // Слежение за сценой кормим ДО ранних выходов замера: ему нужны только произведение, кадрирование и свет кадра.
         self.feed_scene_watch(frame, facts, statistics);
-        self.submit_measurement(stream, frame, facts, statistics);
+        self.submit_measurement(stream, frame, facts, statistics, observer);
         self.report_region_outside_frame(stream, frame, facts, statistics);
         // Готовые замеры прошлых кадров забираем на КАЖДОМ пути, в том числе при раннем выходе (нет пары, область
         // недоступна, исполнитель занят): иначе оценка запаздывала бы на серию кадров без пары.
-        self.collect_measurements(stream);
+        self.collect_measurements(stream, observer);
     }
 
     /// Ставит замер кадра в очередь исполнителя (или учитывает, почему кадр пропущен).
@@ -390,15 +427,18 @@ impl ExposureRunner {
         frame: AwbFrameIdentity,
         facts: &ExposureFrameFacts,
         statistics: &AwbStatistics,
+        observer: &mut dyn MeteringObserver,
     ) {
+        let area = MeteredArea::for_point(self.directive.metering);
+        let skipped = |verdict| MeteringNote::without_measurement(metered_frame_of(frame), area, verdict);
         let frame_exposure = match metered_frame_exposure(facts.product, facts.stamp) {
             Ok(frame_exposure) => frame_exposure,
             Err(reason) => {
                 self.controller.note_skipped_measurement(reason);
+                observer.note_metering(skipped(MeteringVerdict::of_skip(reason)));
                 return;
             }
         };
-        let area = MeteredArea::for_point(self.directive.metering);
         self.ensure_weights(
             WeightsKey {
                 stream,
@@ -413,6 +453,7 @@ impl ExposureRunner {
         }) = &self.weights
         else {
             self.counters.skipped_area_unavailable += 1;
+            observer.note_metering(skipped(MeteringVerdict::SkippedAreaUnavailable));
             return;
         };
         let request = ExposureMeteringRequest {
@@ -431,6 +472,7 @@ impl ExposureRunner {
         };
         if self.meter.submit(request).is_err() {
             self.controller.note_skipped_measurement(SkippedMeasurement::MeterBusy);
+            observer.note_metering(skipped(MeteringVerdict::of_skip(SkippedMeasurement::MeterBusy)));
         } else {
             // Ответ придёт позже и без света кадра: запоминаем его по метке сенсора.
             self.preflash.note_submitted(frame.sensor_timestamp_nanos, facts.light);
@@ -564,18 +606,18 @@ impl ExposureRunner {
     fn statistics_demand(&mut self) -> StatisticsDemand {
         // Предвспышка: движку нужен замер КАЖДОГО кадра (и без фонарика, и с ним), чтобы поймать кадры с фонариком.
         if matches!(self.directive.flash.preflash, PreflashMetering::Active { .. }) {
-            return StatisticsDemand::EveryFrame;
+            return StatisticsDemand::EveryFrame(EveryFrameReason::Preflash);
         }
         if self.post_flash_every_frame_left > 0 {
             self.post_flash_every_frame_left -= 1;
-            return StatisticsDemand::EveryFrame;
+            return StatisticsDemand::EveryFrame(EveryFrameReason::AfterPreflash);
         }
         let manual = self.directive.authority == ExposureAuthority::Manual;
         let waiting = !self.has_estimate && !self.area_unavailable && !manual;
         if waiting && self.cold_start_frames < self.config.cold_start_every_frame_limit {
             self.cold_start_frames += 1;
             self.counters.cold_start_statistics_frames += 1;
-            StatisticsDemand::EveryFrame
+            StatisticsDemand::EveryFrame(EveryFrameReason::ColdStart)
         } else {
             StatisticsDemand::Periodic
         }
@@ -618,10 +660,19 @@ impl ExposureRunner {
     }
 
     /// Забирает готовые замеры у исполнителя и отдаёт контроллеру.
-    fn collect_measurements(&mut self, current: ExposureStream) {
+    fn collect_measurements(&mut self, current: ExposureStream, observer: &mut dyn MeteringObserver) {
         while let Some(done) = self.meter.poll() {
+            let measured_frame = MeteredFrame {
+                sequence: done.frame.sequence,
+                sensor_timestamp_nanos: done.frame.sensor_timestamp_nanos,
+            };
             if done.frame.stream_generation != current.0 {
                 self.counters.statistics_stale += 1;
+                observer.note_metering(MeteringNote::without_measurement(
+                    measured_frame,
+                    done.area,
+                    MeteringVerdict::StatisticsStale,
+                ));
                 continue;
             }
             let Some(bound) = self.bound.as_ref() else { continue };
@@ -642,10 +693,27 @@ impl ExposureRunner {
                 self.preflash.withheld_from_controller += 1;
                 continue;
             }
-            if self.controller.ingest(&done) == IngestOutcome::Accepted {
+            // Счётчик исхода растёт внутри `ingest` (та же ветка, откуда берётся исход для журнала, E21).
+            let outcome = self.controller.ingest(&done);
+            observer.note_metering(MeteringNote {
+                frame: measured_frame,
+                area: done.area,
+                verdict: MeteringVerdict::of_ingest(outcome),
+                measurement: done.outcome.as_ref().ok().copied(),
+                failure: done.outcome.as_ref().err().map(MeasurementFailure::of_error),
+            });
+            if outcome == IngestOutcome::Accepted {
                 self.has_estimate = true;
             }
         }
+    }
+}
+
+/// Ключ измеренного кадра для журнала.
+fn metered_frame_of(frame: AwbFrameIdentity) -> MeteredFrame {
+    MeteredFrame {
+        sequence: frame.sequence,
+        sensor_timestamp_nanos: frame.sensor_timestamp_nanos,
     }
 }
 
@@ -678,6 +746,9 @@ mod carried_tests;
 #[cfg(test)]
 #[path = "gain_tests.rs"]
 mod gain_tests;
+#[cfg(test)]
+#[path = "journal_facts_tests.rs"]
+mod journal_facts_tests;
 #[cfg(test)]
 #[path = "preflash_tests.rs"]
 mod preflash_tests;

@@ -27,6 +27,7 @@ pub mod command;
 pub mod config;
 pub mod engine;
 pub mod event;
+pub mod exposure_provenance;
 pub mod exposure_transfer;
 #[cfg(any(test, feature = "fake-backend"))]
 pub mod fake;

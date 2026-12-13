@@ -22,6 +22,7 @@ use crate::exposure::{
     EvRange, EvStep, FlickerProtection, LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting,
 };
 use crate::look::StartupPreset;
+use crate::metering_period::MeteringPeriod;
 use crate::photo::{DngModeSetting, FrontMirror, PhotoFormat};
 use crate::preserve::Preserve;
 use crate::quality::EncoderQuality;
@@ -101,6 +102,8 @@ pub enum SettingItem {
     LensShading,
     /// Кто замеряет экспозицию.
     Metering,
+    /// Как часто наша автоматика замеряет яркость (каждый N-й кадр).
+    MeteringPeriod,
     /// Папка снимков.
     MediaFolder,
     /// Длина серии записи RAW.
@@ -237,6 +240,7 @@ impl SettingItem {
             | Self::Level
             | Self::Haptics
             | Self::LensShading
+            | Self::MeteringPeriod
             | Self::DenoisePolicy
             | Self::DenoiseAutoPreset
             | Self::DenoisePreviewMode
@@ -327,6 +331,8 @@ pub enum SettingChange {
     LensShading(LensShadingSetting),
     /// Кто замеряет экспозицию.
     Metering(MeteringOwner),
+    /// Как часто наша автоматика замеряет яркость (каждый N-й кадр).
+    MeteringPeriod(MeteringPeriod),
     /// Папка снимков.
     MediaFolder(MediaFolder),
     /// Длина серии записи RAW.
@@ -460,6 +466,7 @@ impl SettingChange {
             Self::JpegQuality(_) => SettingItem::JpegQuality,
             Self::LensShading(_) => SettingItem::LensShading,
             Self::Metering(_) => SettingItem::Metering,
+            Self::MeteringPeriod(_) => SettingItem::MeteringPeriod,
             Self::MediaFolder(_) => SettingItem::MediaFolder,
             Self::SeriesLength(_) => SettingItem::SeriesLength,
             Self::DenoisePolicy(_) => SettingItem::DenoisePolicy,

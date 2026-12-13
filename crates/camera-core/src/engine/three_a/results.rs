@@ -58,6 +58,8 @@ impl CameraEngine {
         if let RequestOrigin::FlashStill { shot } = origin {
             self.collect_flash_result(shot, result, now);
         }
+        // Журнал: повтор состояний нового файла (FR36) и вид фокуса после результата.
+        self.journal_on_result_frame();
     }
 
     fn record_last_three_a_result(&mut self, result: &CaptureResultMeta) {
@@ -114,7 +116,9 @@ impl CameraEngine {
             self.three_a.focus_settle_deadline = None;
             if let Some(outcome) = self.three_a.focus.settle_timed_out(request) {
                 self.three_a.counters.focus_timeouts += 1;
+                self.journal.focus_settled(request, outcome);
                 self.events.push(CameraEvent::FocusSettled { request, outcome });
+                self.note_focus_state();
             }
         }
         if self

@@ -7,7 +7,8 @@
 //! * `split` — чистый делёж «выдержка × ISO» с кратностью периоду мерцания и пределами;
 //! * `motion_cap` — потолок авто-выдержки видео ради резкости при движении (`Action` / `Horizon`);
 //! * `flicker` — ручная защита от мерцания (период кратности выдержки; автодетекта нет, решение 77);
-//! * `proposal_gate` — отсев предложений прошлого потока.
+//! * `proposal_gate` — отсев предложений прошлого потока;
+//! * `proposal_journal` — запись вердиктов о предложениях в журнал («чёрный ящик»).
 //!
 //! Словарь границы с рендером — `camera_contract::auto_exposure`.
 
@@ -17,6 +18,7 @@ mod flicker;
 mod motion_cap;
 mod plan;
 mod proposal_gate;
+mod proposal_journal;
 mod split;
 
 pub use config::{FlickerPolicy, OwnExposureConfig};

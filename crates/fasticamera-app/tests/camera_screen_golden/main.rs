@@ -25,6 +25,7 @@ mod calibration_white_goldens;
 mod debug_goldens;
 mod driver;
 mod golden_files;
+mod metering_rate_goldens;
 mod mode_capsule_goldens;
 mod photo_surface_goldens;
 mod quicktake_goldens;

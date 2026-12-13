@@ -93,6 +93,7 @@ pub fn parse_three_a_result(source: &dyn MetadataSource, request: RequestIdentit
             flash,
             origin: request.origin,
             exposure_stamp: request.exposure_stamp,
+            request_ticket: request.request_ticket,
             lens_echo,
         },
         unreadable_keys,

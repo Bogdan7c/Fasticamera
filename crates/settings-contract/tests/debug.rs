@@ -141,10 +141,18 @@ fn layer_set_collapses_duplicates_and_keeps_the_order_of_all() {
         DebugLayerSet::all(),
         "четвёртого слоя в наборе нет: «все» шире трёх"
     );
-    assert_eq!(
-        three.with(DebugLayer::Denoise, LayerSwitch::On),
+    let four = three.with(DebugLayer::Denoise, LayerSwitch::On);
+    assert_ne!(
+        four,
         DebugLayerSet::all(),
-        "все четыре слоя = «все»"
+        "слоёв сессии 05 в наборе нет: «все» шире четырёх"
+    );
+    assert_eq!(
+        four.with(DebugLayer::Exposure, LayerSwitch::On)
+            .with(DebugLayer::WhiteBalance, LayerSwitch::On)
+            .with(DebugLayer::Focus, LayerSwitch::On),
+        DebugLayerSet::all(),
+        "все семь слоёв = «все»"
     );
     let speed_only = DebugLayerSet::EMPTY.with(DebugLayer::SpeedEncoder, LayerSwitch::On);
     assert!(speed_only.contains(DebugLayer::SpeedEncoder));
@@ -170,7 +178,10 @@ fn speed_encoder_layer_is_stored_under_its_name_and_all_layers_includes_it() {
             DebugLayer::ProcessingZoom,
             DebugLayer::SpeedEncoder,
             DebugLayer::Stabilization,
-            DebugLayer::Denoise
+            DebugLayer::Denoise,
+            DebugLayer::Exposure,
+            DebugLayer::WhiteBalance,
+            DebugLayer::Focus
         ],
         "«All Layers» включает и слой, которого владелец не выбирал"
     );
@@ -292,7 +303,7 @@ fn the_stabilization_layer_is_stored_under_its_name_and_is_independent_of_its_ne
 }
 
 #[test]
-fn the_denoise_layer_is_stored_under_its_name_comes_last_and_is_independent_of_its_neighbours() {
+fn the_denoise_layer_is_stored_under_its_name_comes_after_stabilization_and_is_independent_of_its_neighbours() {
     let chosen = DebugLayerSelection::default().with_layer(DebugLayer::Denoise, LayerSwitch::On);
     assert_eq!(
         serde_json::to_value(chosen).unwrap(),
@@ -308,8 +319,8 @@ fn the_denoise_layer_is_stored_under_its_name_comes_last_and_is_independent_of_i
         assert!(!chosen.includes(neighbour), "{neighbour:?} не включился сам");
     }
     assert_eq!(
-        DebugLayer::ALL.last(),
-        Some(&DebugLayer::Denoise),
+        DebugLayer::ALL[3],
+        DebugLayer::Denoise,
         "строка слоя идёт после «Stabilization & Gyro»"
     );
     // Файл, записанный до сессии 04, читается без слоя.
@@ -354,4 +365,39 @@ fn the_warp_grid_change_names_its_item_applies_immediately_and_touches_nothing_e
     let change = SettingChange::DebugWarpGrid(WarpGridSetting::Full);
     assert_eq!(change.item(), SettingItem::DebugWarpGrid);
     assert_eq!(SettingItem::DebugWarpGrid.apply_moment(), ApplyMoment::Immediately);
+}
+
+#[test]
+fn the_three_a_layers_are_stored_under_their_names_come_last_and_are_independent() {
+    // Имена в файле настроек — имена вариантов (`white_balance`); конфиг запуска зовёт журнальный слой `white`, это
+    // соответствие держит `debug_mapping` приложения.
+    let expectations = [
+        (DebugLayer::Exposure, "exposure"),
+        (DebugLayer::WhiteBalance, "white_balance"),
+        (DebugLayer::Focus, "focus"),
+    ];
+    for (layer, stored_name) in expectations {
+        let chosen = DebugLayerSelection::default().with_layer(layer, LayerSwitch::On);
+        assert_eq!(
+            serde_json::to_value(chosen).unwrap(),
+            serde_json::json!({ "all_layers": "off", "chosen": [stored_name] }),
+            "{layer:?}: имя в файле настроек"
+        );
+        for other in DebugLayer::ALL.into_iter().filter(|other| *other != layer) {
+            assert!(
+                !chosen.includes(other),
+                "{other:?} не включился сам при выборе {layer:?}"
+            );
+        }
+    }
+    assert_eq!(
+        DebugLayer::ALL[4..],
+        [DebugLayer::Exposure, DebugLayer::WhiteBalance, DebugLayer::Focus],
+        "три слоя сессии 05 идут после «Denoise & Motion» в этом порядке"
+    );
+    // Файл, записанный до сессии 05, читается без этих слоёв.
+    let old: DebugLayerSet = serde_json::from_str(r#"["processing_zoom","denoise"]"#).unwrap();
+    for layer in [DebugLayer::Exposure, DebugLayer::WhiteBalance, DebugLayer::Focus] {
+        assert!(!old.contains(layer));
+    }
 }

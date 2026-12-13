@@ -8,6 +8,7 @@
 
 use camera_contract::control::CaptureIntent;
 use camera_contract::ids::CameraId;
+use camera_contract::request_ticket::RequestTicket;
 use camera_contract::stream::{ConfiguredStream, ResolvedStream};
 
 use crate::backend::{ConfigureFailure, DeviceGeneration, OpenFailure, RequestFailure, SessionGeneration};
@@ -38,10 +39,12 @@ pub trait SecondaryCamera {
     ) -> Result<ConfiguredStream, ConfigureFailure>;
 
     /// Поставить (или обновить) повторяющийся запрос вторичной камеры.
+    /// `ticket` — номер запроса из общего счётчика движка (FR40), смысл тот же, что у основной камеры.
     fn set_secondary_repeating_request(
         &mut self,
         intent: CaptureIntent,
         controls: &RequestControls,
+        ticket: RequestTicket,
     ) -> Result<(), RequestFailure>;
 
     /// Закрыть сессию и устройство вторичной камеры. Идемпотентно.

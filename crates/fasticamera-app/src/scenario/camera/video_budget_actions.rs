@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use camera_contract::ids::LensFacing;
 use camera_screen::ScreenAction;
 
+use super::video_budget_control::ControlRun;
 use super::video_ui_smoke_obs::TickObs;
 use super::video_ui_smoke_steps::{Cmds, zoom_reached};
 use super::video_ui_smoke_steps_record::{FRONT_HOLD, ZOOM_TARGET_RATIO};
@@ -107,6 +108,8 @@ pub struct ActionRun {
     /// Коэффициент зума до действия и цель, тысячные (для `Zoom`).
     zoom_before_milli: u32,
     zoom_target_milli: u32,
+    /// Исполнение действия управления кадром (тап, блокировка, EV, ручная экспозиция, белое); `None` у прежних четырёх.
+    control: Option<ControlRun>,
 }
 
 impl ActionRun {
@@ -117,6 +120,7 @@ impl ActionRun {
             stills_before: 0,
             zoom_before_milli: 0,
             zoom_target_milli: 0,
+            control: action.is_camera_control().then(|| ControlRun::new(action)),
         }
     }
 
@@ -130,6 +134,9 @@ impl ActionRun {
     }
 
     fn phase_name(&self) -> &'static str {
+        if let Some(control) = &self.control {
+            return control.phase_name();
+        }
         match self.phase {
             Phase::Begin => "Begin",
             Phase::WaitPaused => "WaitPaused",
@@ -157,6 +164,21 @@ impl ActionRun {
             BudgetAction::Still => self.poll_still(obs, cmds),
             BudgetAction::Zoom => self.poll_zoom(obs, cmds),
             BudgetAction::FlipFront => self.poll_flip(obs, cmds),
+            BudgetAction::MeteringTap
+            | BudgetAction::LockHold
+            | BudgetAction::LockRelease
+            | BudgetAction::EvShift
+            | BudgetAction::EvReset
+            | BudgetAction::ManualExposure
+            | BudgetAction::AutoExposure
+            | BudgetAction::WhitePhone
+            | BudgetAction::WhiteAuto
+            | BudgetAction::WhiteManual => match self.control.as_mut() {
+                Some(control) => control.poll(obs, cmds),
+                None => {
+                    ActionPoll::Fail("внутренняя ошибка сценария: у действия управления нет исполнителя".to_owned())
+                }
+            },
         }
     }
 

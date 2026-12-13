@@ -32,7 +32,7 @@ use camera_contract::auto_exposure::{
     CameraTag, ExposureProduct, ExposureProposal, ExposureProposalChannel, ExposureTrackingPause, ProposalConvergence,
 };
 use camera_contract::capabilities::FrameDuration;
-use camera_contract::capture_result::CaptureResultMeta;
+use camera_contract::capture_result::{CaptureResultMeta, SensorTimestamp};
 use camera_contract::flash::PreflashSamples;
 use camera_contract::ids::CameraId;
 use camera_contract::scene_change::PointObsolete;
@@ -40,13 +40,16 @@ use camera_contract::three_a::{
     DirectiveGeneration, FlickerProtectionSetting, LowLightPriority, MainsFrequency, MotionShutterCap, RequestOrigin,
     VideoAutoLowLightFps,
 };
+use frame_journal::record::ProposalVerdict;
 
 use super::config::OwnExposureConfig;
 use super::flicker::FlickerProtection;
 use super::plan::{PlanBasis, plan_exposure};
 use super::proposal_gate::{GateVerdict, ProposalGate};
+use super::proposal_journal::ProposalJournal;
 use super::split::LowLightShutterState;
 use crate::command::UnsupportedThreeA;
+use crate::exposure_provenance::DecisionSource;
 use crate::exposure_transfer::ExposureTransfer;
 use crate::request_controls::ExposurePlan;
 use crate::three_a_control::{ExposureController, ExposureDecision, PlanRefresh, SceneForFlash, ThreeAContext};
@@ -64,6 +67,11 @@ pub struct RawStatsExposure {
     accepted: Option<ExposureProposal>,
     /// Цель, по которой построен текущий план; `None` — стартовое значение.
     driving_target: Option<ExposureProduct>,
+    /// Кадр замера предложения, которое стало `driving_target`; `None` — цель стартовая или из памяти. Не путать с
+    /// `accepted`: тот обновляется и при сдвиге ниже порога, а план при этом остаётся на прежней цели.
+    driving_measured_frame: Option<SensorTimestamp>,
+    /// Отдача вердиктов о предложениях в журнал (E10: только наблюдает).
+    journal: ProposalJournal,
     /// Защита от мерцания: задана человеком (конфиг + частота сети), меняется на лету.
     flicker: FlickerProtection,
     /// Политика частоты в темноте: задана человеком, меняется на лету.
@@ -103,6 +111,8 @@ impl RawStatsExposure {
             flicker,
             accepted: None,
             driving_target: None,
+            driving_measured_frame: None,
+            journal: ProposalJournal::default(),
             memory: None,
             configured_start,
         }
@@ -156,6 +166,7 @@ impl RawStatsExposure {
             return PlanRefresh::Unchanged;
         }
         self.driving_target = Some(proposal.target);
+        self.driving_measured_frame = Some(proposal.measured_frame);
         PlanRefresh::Changed
     }
 
@@ -172,7 +183,16 @@ impl ExposureController for RawStatsExposure {
     fn plan(&mut self, context: &ThreeAContext<'_>) -> Result<ExposureDecision, UnsupportedThreeA> {
         // Негодный конфиг без памяти и предложений: честный отказ, движок деградирует сам.
         let basis = self.basis().ok_or(UnsupportedThreeA::ManualSensor)?;
-        plan_exposure(&basis, context)
+        let mut decision = plan_exposure(&basis, context)?;
+        // Чистая функция плана видит только цель; кадр замера, по которому цель принята, знает исполнитель.
+        if let DecisionSource::Automatic { measured_frame, .. } = &mut decision.provenance.source {
+            *measured_frame = self.driving_measured_frame;
+        }
+        Ok(decision)
+    }
+
+    fn attach_journal(&mut self, sink: frame_journal::JournalSink) {
+        self.journal.attach(sink);
     }
 
     fn observe_result(&mut self, result: &CaptureResultMeta) {
@@ -194,6 +214,7 @@ impl ExposureController for RawStatsExposure {
             self.seen = Some(generation);
             if self.pause == ExposureTrackingPause::Paused {
                 // На паузе не даём устаревшим предложениям копиться и не меняем цель.
+                self.journal.reviewed(&proposal, ProposalVerdict::IgnoredPaused, None);
                 return PlanRefresh::Unchanged;
             }
             self.gate.offer(proposal);
@@ -201,12 +222,39 @@ impl ExposureController for RawStatsExposure {
         if self.pause == ExposureTrackingPause::Paused {
             return PlanRefresh::Unchanged;
         }
+        // Предложение, о котором решают сейчас: после `review` ворота его уже не держат.
+        let reviewed = self.gate.held();
         match self.gate.review() {
-            GateVerdict::Accepted(proposal) => self.adopt(proposal),
-            GateVerdict::NothingToReview
-            | GateVerdict::Waiting
-            | GateVerdict::RejectedStale
-            | GateVerdict::RejectedForeignCamera => PlanRefresh::Unchanged,
+            GateVerdict::Accepted(proposal) => {
+                let target_before = self.current_target();
+                let refresh = self.adopt(proposal);
+                let verdict = match refresh {
+                    PlanRefresh::Changed => ProposalVerdict::AcceptedReplanned,
+                    PlanRefresh::Unchanged => ProposalVerdict::AcceptedBelowThreshold,
+                };
+                self.journal.reviewed(&proposal, verdict, target_before);
+                refresh
+            }
+            GateVerdict::Waiting => {
+                if let Some(proposal) = reviewed {
+                    self.journal.waiting_for_stream_start(&proposal);
+                }
+                PlanRefresh::Unchanged
+            }
+            GateVerdict::RejectedStale => {
+                if let Some(proposal) = reviewed {
+                    self.journal.reviewed(&proposal, ProposalVerdict::RejectedStale, None);
+                }
+                PlanRefresh::Unchanged
+            }
+            GateVerdict::RejectedForeignCamera => {
+                if let Some(proposal) = reviewed {
+                    self.journal
+                        .reviewed(&proposal, ProposalVerdict::RejectedForeignCamera, None);
+                }
+                PlanRefresh::Unchanged
+            }
+            GateVerdict::NothingToReview => PlanRefresh::Unchanged,
         }
     }
 
@@ -320,6 +368,7 @@ impl ExposureController for RawStatsExposure {
             self.memory = Some(proposal.target);
         }
         self.driving_target = None;
+        self.driving_measured_frame = None;
         self.low_light_state = LowLightShutterState::FastFrameRate;
         self.gate.reset_for_new_stream();
     }

@@ -132,6 +132,9 @@ fn the_debug_page_rows_come_in_the_decided_order() {
             "Speed & Encoder",
             "Stabilization & Gyro",
             "Denoise & Motion",
+            "Exposure",
+            "White Balance",
+            "Focus",
             "Full Warp Grid",
             "Summary Grid",
             "Clear Journals"

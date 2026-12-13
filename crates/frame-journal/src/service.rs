@@ -233,17 +233,20 @@ impl JournalService {
             let (summaries_sender, summaries) = mpsc::sync_channel(self.config.summary_queue_capacity);
             let (stabilization_sender, stabilization) = mpsc::sync_channel(self.config.stabilization_queue_capacity);
             let (processing_sender, processing) = mpsc::sync_channel(self.config.processing_queue_capacity);
+            let (three_a_sender, three_a) = mpsc::sync_channel(self.config.three_a_queue_capacity);
             self.shared.install_lanes(SinkLanes {
                 records: records_sender,
                 summaries: summaries_sender,
                 stabilization: stabilization_sender,
                 processing: processing_sender,
+                three_a: three_a_sender,
             });
             *self.queue_slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(WriterQueues {
                 records,
                 summaries,
                 stabilization,
                 processing,
+                three_a,
             });
         }
         match spawn_writer(

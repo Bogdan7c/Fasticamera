@@ -22,6 +22,7 @@ use std::ptr::{self, NonNull};
 use std::sync::Arc;
 
 use camera_contract::exposure_stamp::ExposureStamp;
+use camera_contract::request_ticket::RequestTicket;
 use camera_contract::stream::{FrameRateMechanism, ResolvedStream};
 use camera_contract::three_a::RequestOrigin;
 use camera_core::backend::{BackendEventSink, BackendFailure, ConfigureFailure, RequestFailure, SessionGeneration};
@@ -228,19 +229,21 @@ impl ActiveSession {
 
     /// Ставит (или заменяет) повторяющийся запрос. Запрос собирается заново целиком:
     /// каждое значение приходит из плана, остатков прошлого запроса в нём нет. Ключ — новый ключ
-    /// повторяющегося с меткой экспозиции этого плана (14q): кадры прежнего запроса, которые ещё в
-    /// пути, вернут свой прежний ключ и свою метку.
+    /// повторяющегося с меткой экспозиции этого плана (14q) и номером запроса от движка (FR40): кадры
+    /// прежнего запроса, которые ещё в пути, вернут свой прежний ключ, свою метку и свой номер.
+    /// Номер лежит только в таблице происхождений, в запрос Camera2 не попадает.
     pub(super) fn set_repeating_request(
         &mut self,
         device: &OpenedDevice,
         plan: &RequestPlan,
         exposure_stamp: ExposureStamp,
+        ticket: RequestTicket,
         vendor: &VendorCapabilities,
     ) -> Result<(), RequestFailure> {
         // Запись — до отправки: первый кадр может прийти раньше, чем вернётся вызов. Принятие (вытеснение
         // старых) — после успеха, откат — при любой неудаче: текущим остаётся прежний запрос.
         let origins = self.handle.capture_context.origins();
-        let key = origins.begin_repeating(exposure_stamp);
+        let key = origins.begin_repeating(exposure_stamp, ticket);
         let request = match build_targeted_request(device, plan, vendor, &self.target, key) {
             Ok(request) => request,
             Err(failure) => {

@@ -15,7 +15,8 @@ use super::{Phase, Slot};
 use crate::backend::{ConfigureFailure, OpenFailure, UnsupportedStream};
 use crate::backend_standby::{StandbyCamera, StandbySlotId, StandbySupport};
 use crate::engine::CameraEngine;
-use crate::engine::{LOG_TARGET, LiveSession, OpenDevice};
+use crate::engine::journal::{PlanFacts, RequestLine, RequestSubmission, SubmissionContext, nominal_frame_duration_ns};
+use crate::engine::{LOG_TARGET, LiveSession, OpenDevice, RepeatingRequest};
 use crate::standby_status::StandbyFailureReason;
 use crate::zoom::standby_candidates;
 
@@ -248,12 +249,7 @@ impl CameraEngine {
         match backend.configure_standby_session(slot, stream, generation) {
             Ok(configured) => {
                 if let Some(state) = self.standby.slot_mut(slot) {
-                    state.session = Some(LiveSession {
-                        generation,
-                        configured,
-                        repeating: None,
-                        slow_pipeline: crate::engine::slow_pipeline::SlowShutterPipeline::default(),
-                    });
+                    state.session = Some(LiveSession::new(generation, configured));
                     state.phase = Phase::Configured;
                 }
                 true
@@ -290,14 +286,41 @@ impl CameraEngine {
         let Some(wanted) = self.wanted_standby_request(&stream.camera, stream) else {
             return;
         };
+        // Бэкенд без тёплых запрос не получит — номер не тратим. Иначе номер берём до заимствования бэкенда:
+        // у тёплой он свой, из общего счётчика движка (FR40).
+        if self.standby_backend().is_none() {
+            return;
+        }
+        let ticket = self.request_tickets.issue();
         let Some(backend) = self.standby_backend() else {
             return;
         };
-        match backend.set_standby_repeating_request(slot, wanted.intent, &wanted.controls) {
+        match backend.set_standby_repeating_request(slot, wanted.intent, &wanted.controls, ticket) {
             Ok(()) => {
                 self.standby.counters.requests_issued += 1;
                 if let Some(state) = self.standby.slot_mut(slot) {
                     state.issued = Some(wanted);
+                    if let Some(session) = &mut state.session {
+                        session.accept_standby_ticket(ticket);
+                        // Запрос тёплой в журнал: её кадры после повышения придут с этим номером.
+                        self.journal.ae_request_accepted(
+                            RequestLine::Standby(slot),
+                            RequestSubmission {
+                                ticket,
+                                request: RepeatingRequest {
+                                    intent: wanted.intent,
+                                    controls: wanted.controls,
+                                    flicker: self.flicker,
+                                },
+                                plan: PlanFacts::UNATTRIBUTED,
+                                context: SubmissionContext {
+                                    last_result: None,
+                                    stream_generation: session.generation.0,
+                                    frame_duration_ns: nominal_frame_duration_ns(session),
+                                },
+                            },
+                        );
+                    }
                     // Запрос в первый раз: теперь ждём первого результата. Готовая ячейка
                     // (бывшая основная) готовой и остаётся.
                     if state.phase == Phase::Configured {

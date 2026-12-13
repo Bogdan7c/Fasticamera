@@ -48,6 +48,12 @@ pub const DEFAULT_STABILIZATION_QUEUE_CAPACITY: usize = 256;
 /// ней 5–10 записей; 256 мест — запас около секунды на 60 к/с. Место весит 584 байта (самая крупная запись —
 /// `denoise_align` с 24 плитками), полоса — около 150 КБ.
 pub const DEFAULT_PROCESSING_QUEUE_CAPACITY: usize = 256;
+/// Ёмкость полосы `three_a` (слои `exposure`, `white`, `focus`, сессия 05). Слои пишут по кадру: `ae_frame`,
+/// `exposure_frame`, `white_frame`, `white_hint`, `focus_frame` (до пяти записей на кадр) плюс `ae_metering` на каждый
+/// замер и редкие записи движка (`ae_request`, `white_state`, `focus_state`, `ae_proposal_review`): около 300 в секунду
+/// на 60 к/с. Поток записи вычерпывает полосу каждые 20 мс, обычно в ней 5–10 записей; 256 мест — запас около секунды
+/// на 60 к/с. Место весит около 312 байт (размер самой крупной записи, `ae_request`, закреплён тестом), полоса — около 80 КБ.
+pub const DEFAULT_THREE_A_QUEUE_CAPACITY: usize = 256;
 /// Сколько управляющий поток ждёт ответ потока записи на `begin_recording`/`end_recording`.
 /// Открытие файла на медленном накопителе занимает сотни миллисекунд; две секунды — запас, после
 /// которого исход честно становится `Timeout`, а не вечным ожиданием.
@@ -67,6 +73,8 @@ const MAX_SUMMARY_QUEUE_CAPACITY: u64 = 512;
 const MAX_STABILIZATION_QUEUE_CAPACITY: u64 = 4096;
 /// Предел ёмкости полосы `processing`: 4096 мест ≈ 2,3 МБ, выделяемых заранее.
 const MAX_PROCESSING_QUEUE_CAPACITY: u64 = 4096;
+/// Предел ёмкости полосы `three_a`: 4096 мест, выделяемых заранее.
+const MAX_THREE_A_QUEUE_CAPACITY: u64 = 4096;
 
 /// Значение поля конфига вне допустимых границ.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -109,6 +117,8 @@ pub struct JournalConfig {
     pub stabilization_queue_capacity: usize,
     /// Ёмкость полосы `processing` слоёв `denoise` и `processing_zoom` (записи фиксированного размера по 584 байта).
     pub processing_queue_capacity: usize,
+    /// Ёмкость полосы `three_a` слоёв `exposure`, `white` и `focus` (записи фиксированного размера по ≈ 300 байт).
+    pub three_a_queue_capacity: usize,
 }
 
 impl Default for JournalConfig {
@@ -124,6 +134,7 @@ impl Default for JournalConfig {
             summary_queue_capacity: DEFAULT_SUMMARY_QUEUE_CAPACITY,
             stabilization_queue_capacity: DEFAULT_STABILIZATION_QUEUE_CAPACITY,
             processing_queue_capacity: DEFAULT_PROCESSING_QUEUE_CAPACITY,
+            three_a_queue_capacity: DEFAULT_THREE_A_QUEUE_CAPACITY,
         }
     }
 }
@@ -160,6 +171,11 @@ impl JournalConfig {
             "processing_queue_capacity",
             self.processing_queue_capacity as u64,
             MAX_PROCESSING_QUEUE_CAPACITY,
+        )?;
+        check_range(
+            "three_a_queue_capacity",
+            self.three_a_queue_capacity as u64,
+            MAX_THREE_A_QUEUE_CAPACITY,
         )
     }
 
@@ -215,13 +231,14 @@ mod tests {
         assert!(DEFAULT_SUMMARY_GRID_SIDE <= config.summary_grid_max_side);
         assert_eq!(config.summary_queue_capacity, 128);
         assert_eq!(config.processing_queue_capacity, 256);
+        assert_eq!(config.three_a_queue_capacity, 256);
     }
 
     /// Каждое поле отвергает 0 и «слишком большое», и ошибка называет именно это поле.
     #[test]
     fn every_field_rejects_zero_and_too_large_naming_the_field() {
         type Setter = fn(&mut JournalConfig, u64);
-        let cases: [(&str, Setter, u64); 10] = [
+        let cases: [(&str, Setter, u64); 11] = [
             (
                 "queue_capacity",
                 |c, v| c.queue_capacity = v as usize,
@@ -267,6 +284,11 @@ mod tests {
                 "processing_queue_capacity",
                 |c, v| c.processing_queue_capacity = v as usize,
                 MAX_PROCESSING_QUEUE_CAPACITY,
+            ),
+            (
+                "three_a_queue_capacity",
+                |c, v| c.three_a_queue_capacity = v as usize,
+                MAX_THREE_A_QUEUE_CAPACITY,
             ),
         ];
         for (name, set, max) in cases {

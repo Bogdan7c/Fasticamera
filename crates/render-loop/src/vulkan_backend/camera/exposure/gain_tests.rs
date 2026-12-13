@@ -22,7 +22,7 @@ fn statistics_are_demanded_every_frame_only_until_the_first_estimate() {
     let scene = uniform_scene(DARK_VALUE);
     assert_eq!(
         harness.step(Some(UNIT_EXPOSURE), &scene).statistics,
-        StatisticsDemand::EveryFrame
+        StatisticsDemand::EveryFrame(EveryFrameReason::ColdStart)
     );
     // Первый замер принят на предыдущем шаге: дальше AE довольствуется периодом статистики кадра.
     assert_eq!(
@@ -33,7 +33,7 @@ fn statistics_are_demanded_every_frame_only_until_the_first_estimate() {
     harness.directives.publish(point_directive(0.75, 0.5, 1));
     assert_eq!(
         harness.step(Some(UNIT_EXPOSURE), &scene).statistics,
-        StatisticsDemand::EveryFrame
+        StatisticsDemand::EveryFrame(EveryFrameReason::ColdStart)
     );
     assert_eq!(
         harness.step(Some(UNIT_EXPOSURE), &scene).statistics,
@@ -53,7 +53,7 @@ fn the_cold_start_demand_is_bounded_when_no_estimate_ever_comes() {
     assert_eq!(
         demands
             .iter()
-            .filter(|demand| **demand == StatisticsDemand::EveryFrame)
+            .filter(|demand| **demand == StatisticsDemand::EveryFrame(EveryFrameReason::ColdStart))
             .count(),
         5
     );

@@ -178,6 +178,8 @@ impl CameraSession {
                 cover: ColdStartCover::of_presentation(plan.presentation),
             },
         );
+        // Журнал автоматики: решения AE и белой этого кадра (расписание статистики уже решено).
+        self.journal_automation_frame(frame_identity(&lease), statistics, plan.white);
         let output_profile = self.video_path.active_output_profile(gamut);
         let decision =
             self.params

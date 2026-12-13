@@ -23,7 +23,7 @@ mod frame;
 mod grid;
 mod gyro;
 mod input;
-mod scalar;
+pub(crate) mod scalar;
 mod vocab;
 
 use serde::{Deserialize, Serialize};

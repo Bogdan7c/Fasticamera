@@ -58,12 +58,12 @@ use raw_frame_stream::{RawFrameProducer, StreamEpoch};
 
 use crate::diagnostics::BackendDiagnostics;
 use crate::frame_numbers::{FrameNumberMatcher, FrameNumberSource};
+use crate::request_origin::RequestEcho;
 use crate::request_origin::{OriginTableCapacity, RepeatingResultAge, RequestOriginTable};
 use crate::result_meta::{RequestIdentity, parse_capture_result, read_sensor_timestamp};
 use crate::result_routing::{CaptureRole, CompletedRoute, FailedRoute, ResultRouting};
 use crate::status_mapping::{capture_failure_reason, device_error_kind};
 use crate::tags;
-use camera_contract::exposure_stamp::FrameExposureStamp;
 
 use super::manager::MetadataView;
 
@@ -369,16 +369,14 @@ pub(super) unsafe extern "C" fn capture_on_completed(
         let origin_key = unsafe { request_origin_key(request) };
         let lookup = context.origins.resolve(origin_key);
         context.diagnostics.record_origin_lookup(lookup);
-        // Метка экспозиции запроса этого кадра (14q): по тому же ключу, без подстановки текущей.
-        let exposure_stamp = context.origins.exposure_stamp(origin_key);
-        if exposure_stamp == FrameExposureStamp::Lost {
+        // Метка экспозиции (14q) и номер запроса (FR40) этого кадра: по тому же ключу, одним ответом, без подстановки
+        // текущих. Потерянная запись теряет и метку, и номер вместе.
+        let echo = context.origins.echo(origin_key);
+        if echo == RequestEcho::Lost {
             context.diagnostics.record_lost_exposure_stamp();
         }
         note_replaced_repeating_result(context, origin_key);
-        let request_identity = RequestIdentity {
-            origin: lookup.origin(),
-            exposure_stamp,
-        };
+        let request_identity = RequestIdentity::with_echo(lookup.origin(), echo);
         let parsed = parse_capture_result(&view, source.frame_number(), request_identity);
         if !parsed.unreadable_three_a_keys.is_empty() {
             context

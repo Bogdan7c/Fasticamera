@@ -11,10 +11,12 @@ use camera_contract::capabilities::FrameDuration;
 use camera_contract::capture_result::{CaptureResultMeta, FrameNumber, ResultKey, SensorTimestamp};
 use camera_contract::exposure_stamp::FrameExposureStamp;
 use camera_contract::frame_passport::{CaptureColorHints, ColorCorrectionGains};
+use camera_contract::request_ticket::RequestTicket;
 use camera_contract::three_a::RequestOrigin;
 use serde::Serialize;
 
 use crate::entry::{MetadataSource, Read, read_floats, read_int32, read_int64, read_rationals};
+use crate::request_origin::RequestEcho;
 use crate::tags;
 use crate::three_a_result::{ThreeAResultKey, parse_three_a_result};
 
@@ -53,20 +55,32 @@ pub fn read_sensor_timestamp(source: &dyn MetadataSource) -> Option<SensorTimest
     }
 }
 
-/// Что слой колбэков знает о запросе этого результата (не ключи HAL): происхождение и метку
-/// экспозиции, которую движок поставил в запрос (14q).
+/// Что слой колбэков знает о запросе этого результата (не ключи HAL): происхождение, метку экспозиции, которую
+/// движок поставил в запрос (14q), и номер повторяющегося запроса (FR40).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RequestIdentity {
     pub origin: RequestOrigin,
     pub exposure_stamp: FrameExposureStamp,
+    /// Номер повторяющегося запроса; `None` у разовых запросов и когда запись вытеснена вместе с меткой.
+    pub request_ticket: Option<RequestTicket>,
 }
 
 impl RequestIdentity {
-    /// Запрос с этим происхождением, метка которого не вернулась.
+    /// Запрос с этим происхождением, метка и номер которого не вернулись.
     pub fn without_stamp(origin: RequestOrigin) -> Self {
         Self {
             origin,
             exposure_stamp: FrameExposureStamp::Lost,
+            request_ticket: None,
+        }
+    }
+
+    /// Запрос с этим происхождением и тем, что таблица помнит о нём: метка и номер берутся одним ответом.
+    pub fn with_echo(origin: RequestOrigin, echo: RequestEcho) -> Self {
+        Self {
+            origin,
+            exposure_stamp: echo.exposure_stamp(),
+            request_ticket: echo.request_ticket(),
         }
     }
 }

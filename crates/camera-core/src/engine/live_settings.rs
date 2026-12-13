@@ -153,7 +153,10 @@ impl CameraEngine {
         let flash_unit = self.planning_capabilities().map_or(FlashUnit::Absent, |c| c.flash);
         let scene = self.three_a.scene_for_flash();
         let threshold = self.config.three_a.flash.auto_fire_min_mid_gray_log2_seconds_iso;
-        self.video_torch.set_mode(mode, scene, flash_unit, threshold);
+        let (_, decision) = self.video_torch.set_mode_reporting(mode, scene, flash_unit, threshold);
+        if let Some(decision) = decision {
+            self.journal.torch_auto_latched(decision);
+        }
         if self.video_torch == prev {
             CommandOutcome::AlreadyInState
         } else {
@@ -169,8 +172,13 @@ impl CameraEngine {
         let flash_unit = self.planning_capabilities().map_or(FlashUnit::Absent, |c| c.flash);
         let scene = self.three_a.scene_for_flash();
         let threshold = self.config.three_a.flash.auto_fire_min_mid_gray_log2_seconds_iso;
-        self.video_torch
-            .set_recording_activity(activity, scene, flash_unit, threshold);
+        let (_, decision) = self
+            .video_torch
+            .set_recording_activity_reporting(activity, scene, flash_unit, threshold);
+        // Решение «Auto» принято здесь, один раз: журнал получает его вместе с фактическим итогом.
+        if let Some(decision) = decision {
+            self.journal.torch_auto_latched(decision);
+        }
         if self.video_torch == prev_torch && self.video_recording_activity == prev_activity {
             CommandOutcome::AlreadyInState
         } else {

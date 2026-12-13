@@ -237,6 +237,12 @@ impl VulkanDisplayBackend {
                 denoise_alignment: config.viewfinder.denoise.alignment,
                 denoise_policy: config.viewfinder.denoise.policy,
                 denoise_strength: config.viewfinder.denoise.strength,
+                // Нулевой период в обход проверки конфига — замер на каждом кадре.
+                statistics_period: config
+                    .viewfinder
+                    .auto_exposure
+                    .statistics_period()
+                    .unwrap_or(std::num::NonZeroU32::MIN),
                 dual_cam: crate::viewfinder::DualCamRenderConfig::default(),
             }
         });

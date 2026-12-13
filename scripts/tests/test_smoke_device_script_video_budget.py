@@ -285,6 +285,10 @@ class VideoBudgetScriptTests(unittest.TestCase):
             "processing_zoom,other_layer",
             "denoise",
             "stabilization,denoise",
+            "exposure",
+            "white",
+            "focus",
+            "exposure,white,focus",
         ):
             with self.subTest(value):
                 self.adb_log.write_text("", encoding="utf-8")

@@ -42,7 +42,7 @@ impl CameraSession {
                     match slot_frame {
                         Some(slot_frame) => {
                             // Сначала потребители (по ссылке), затем публикация: статистика уходит и ленте.
-                            self.route_statistics(&slot_frame, &statistics);
+                            self.route_statistics(slot, &slot_frame, &statistics);
                             if slot_frame.light.feeds_viewfinder_smoothing() {
                                 pipelines.note_denoise_awb_statistics(&statistics, slot_frame.luminance);
                             }
@@ -111,15 +111,38 @@ impl CameraSession {
     /// Кадр, освещённый светодиодом (14d), питает видоискатель НЕ ТАК: AE меряет его для расчёта вспышки, но
     /// внутри runner не отдаёт контроллеру. Белая видоискателя статистикой не питается вовсе (её ведёт владелец
     /// белого), а белая кадра со вспышкой — постоянный цвет светодиода из плана движка.
-    fn route_statistics(&mut self, slot_frame: &SlotFrame, statistics: &isp_model::statistics::AwbStatistics) {
+    fn route_statistics(
+        &mut self,
+        slot: usize,
+        slot_frame: &SlotFrame,
+        statistics: &isp_model::statistics::AwbStatistics,
+    ) {
         let light = slot_frame.light;
         if !light.feeds_viewfinder_smoothing() {
             self.viewfinder.counters_mut().led_lit_frames_withheld_from_smoothing += 1;
         }
+        // Журнал (слой `exposure`): плитки, прочитанные из слота, пишутся «как есть», кому бы они ни достались (в том
+        // числе кадру со светодиодом, который контроллеру не отдаётся). Размер изображения ячеек знает покрытие кадра.
+        if let Some(frame) = slot_frame.exposure.as_ref() {
+            self.viewfinder.journal_mut().emit_ae_tiles(
+                slot_frame.identity,
+                slot,
+                frame.facts.coverage.cell_extent,
+                statistics,
+            );
+        }
         if slot_frame.statistics.ae_receives()
             && let (Some(exposure), Some(frame)) = (self.exposure.as_mut(), slot_frame.exposure.as_ref())
         {
-            exposure.ingest_statistics(frame.stream, slot_frame.identity, &frame.facts, statistics);
+            // Исходы замеров уходят журналу из тех же веток, что растят счётчики AE (E21).
+            let mut observer = self.viewfinder.journal().metering_observer();
+            exposure.ingest_statistics_observed(
+                frame.stream,
+                slot_frame.identity,
+                &frame.facts,
+                statistics,
+                &mut observer,
+            );
         }
     }
 

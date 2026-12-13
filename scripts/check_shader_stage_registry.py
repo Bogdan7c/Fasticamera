@@ -21,6 +21,11 @@
 (например, `video_tail` слоя `processing_zoom` объявляет `video_warp` слоя `stabilization` для вариантов хвоста с варпом).
 Шаблоны дополнительной стадии обязаны найти хотя бы один файл и только файлы своей же записи.
 
+Необязательное поле `source` дополнительной стадии говорит, ОТКУДА стадия берёт числа: `twin` (по умолчанию — из близнеца
+со сводкой, по зонам шейдера) или `cpu_read` (итог стадии CPU читает целиком после fence и пишет в журнал сам, как есть:
+например, плитки статистики автоматики `ae_tiles` у тех же вариантов переднего прохода, что дают сводку `front_levels`).
+Стадия `cpu_read` близнеца не требует: он нужен записи (у неё свои файлы), а не этой стадии.
+
 Запуск: `python3 scripts/check_shader_stage_registry.py [--repo КОРЕНЬ] [--list]`.
 Код возврата: 0 — реестр согласован, 1 — есть проблемы.
 """
@@ -66,6 +71,11 @@ COMMON_FIELDS = ("name", "status", "patterns")
 # Поле `extra_stages` есть только у записей `summary` (необязательное).
 EXTRA_STAGES_FIELD = "extra_stages"
 EXTRA_STAGE_FIELDS = ("summary_stage", "layer", "patterns")
+# Необязательное поле дополнительной стадии: откуда она берёт числа.
+EXTRA_STAGE_SOURCE_FIELD = "source"
+EXTRA_STAGE_SOURCE_TWIN = "twin"
+EXTRA_STAGE_SOURCE_CPU_READ = "cpu_read"
+EXTRA_STAGE_SOURCES = (EXTRA_STAGE_SOURCE_TWIN, EXTRA_STAGE_SOURCE_CPU_READ)
 ALL_KNOWN_FIELDS = (
     frozenset(COMMON_FIELDS)
     | {field_name for fields in REQUIRED_FIELDS_BY_STATUS.values() for field_name in fields}
@@ -85,6 +95,8 @@ class ExtraStage:
     summary_stage: str
     layer: str
     patterns: tuple[str, ...]
+    # `twin` — числа по зонам из близнеца шейдера; `cpu_read` — итог стадии CPU читает целиком и пишет сам.
+    source: str = EXTRA_STAGE_SOURCE_TWIN
 
 
 @dataclass(frozen=True)
@@ -313,11 +325,17 @@ def parse_extra_stages(
     for position, raw_stage in enumerate(raw_stages, start=1):
         stage_label = f"запись `{label}`, extra_stages №{position}"
         for field_name in raw_stage:
-            if field_name not in EXTRA_STAGE_FIELDS:
+            if field_name not in EXTRA_STAGE_FIELDS and field_name != EXTRA_STAGE_SOURCE_FIELD:
                 problems.append(f"{stage_label}: неизвестное поле `{field_name}` (опечатка?)")
         for field_name in EXTRA_STAGE_FIELDS:
             if not raw_stage.get(field_name):
                 problems.append(f"{stage_label}: нет обязательного поля `{field_name}`")
+        source = raw_stage.get(EXTRA_STAGE_SOURCE_FIELD, EXTRA_STAGE_SOURCE_TWIN)
+        if source not in EXTRA_STAGE_SOURCES:
+            problems.append(
+                f"{stage_label}: неизвестный источник `{EXTRA_STAGE_SOURCE_FIELD}` {source!r}, "
+                f"допустимо: {', '.join(EXTRA_STAGE_SOURCES)}"
+            )
         stage_name = raw_stage.get("summary_stage")
         if stage_name in seen_stage_names:
             problems.append(f"{stage_label}: стадия журнала {stage_name!r} повторяется внутри записи")
@@ -335,7 +353,7 @@ def parse_extra_stages(
             except ValueError as error:
                 problems.append(f"{stage_label}: {error}")
         if not problems:
-            stages.append(ExtraStage(summary_stage=stage_name, layer=layer, patterns=tuple(patterns)))
+            stages.append(ExtraStage(summary_stage=stage_name, layer=layer, patterns=tuple(patterns), source=source))
     return tuple(stages), problems
 
 
@@ -548,12 +566,20 @@ def format_stage_table(registry: Registry, report: CheckReport) -> str:
         rows.append((entry.name, entry.layer or "-", entry.status, detail, str(len(files))))
         for stage in entry.extra_stages:
             stage_files = report.extra_stage_files.get(f"{entry.name}/{stage.summary_stage}", [])
+            if stage.source == EXTRA_STAGE_SOURCE_CPU_READ:
+                stage_status = STATUS_COPIED
+                stage_detail = (
+                    f"стадия журнала `{stage.summary_stage}`: итог стадии CPU читает целиком и пишет сам (как есть)"
+                )
+            else:
+                stage_status = entry.status
+                stage_detail = f"{SUMMARY_SESSION_LABEL}+; стадия журнала `{stage.summary_stage}` из тех же близнецов"
             rows.append(
                 (
                     f"{entry.name}/{stage.summary_stage}",
                     stage.layer,
-                    entry.status,
-                    f"{SUMMARY_SESSION_LABEL}+; стадия журнала `{stage.summary_stage}` из тех же близнецов",
+                    stage_status,
+                    stage_detail,
                     str(len(stage_files)),
                 )
             )

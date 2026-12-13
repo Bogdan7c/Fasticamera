@@ -37,6 +37,8 @@ pub struct SettingsCounters {
     pub white_speed: DeliveryCounters,
     /// Доставка коррекции виньетирования рендеру.
     pub lens_shading: DeliveryCounters,
+    /// Доставка частоты замера автоматики рендеру (FR39).
+    pub metering_period: DeliveryCounters,
     /// Доставка режима шумодава видоискателя рендеру.
     pub denoise_mode: DeliveryCounters,
     /// Доставка политики и слоёв шумодава видоискателя рендеру.

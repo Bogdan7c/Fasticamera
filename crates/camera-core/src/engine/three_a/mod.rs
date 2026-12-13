@@ -31,7 +31,9 @@ use camera_contract::three_a::{DirectiveSlot, PointRequestId};
 pub(in crate::engine) use planning::PlannedRequest;
 
 use crate::three_a_control::{ExposureController, FocusController, ThreeAIntent};
-use crate::three_a_status::{AutoExposureProgress, ControlAdjustment, LastThreeAResult, ThreeACounters, ThreeAStatus};
+use crate::three_a_status::{
+    AutoExposureProgress, ControlAdjustment, FocusProgress, LastThreeAResult, ThreeACounters, ThreeAStatus,
+};
 use crate::white::WhiteStatus;
 use bracket::BracketRun;
 use exposure_directive::{ExposurePublisher, refine_progress};
@@ -128,6 +130,22 @@ impl ThreeAEngine {
             intent.lock,
             &self.adjustments,
         )
+    }
+
+    /// Подключить приёмник журнала исполнителю экспозиции: вердикты о предложениях он пишет сам, там же, где считает
+    /// счётчики отсева.
+    pub(in crate::engine) fn attach_journal(&mut self, sink: frame_journal::JournalSink) {
+        self.exposure.attach_journal(sink);
+    }
+
+    /// Что сейчас делает фокус (для журнала).
+    pub(in crate::engine) fn focus_progress(&self) -> FocusProgress {
+        self.focus.progress()
+    }
+
+    /// Последний результат кадра, который видел движок (`None` — потока нет или результатов ещё не было).
+    pub(in crate::engine) fn last_seen_result(&self) -> Option<LastThreeAResult> {
+        self.last_result
     }
 
     /// Выбор человека «Выкл / 50 Гц / 60 Гц» — исполнителю экспозиции (наш AE меняет кратность выдержки).

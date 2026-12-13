@@ -25,6 +25,7 @@ mod sync;
 use std::time::{Duration, Instant};
 
 use camera_contract::ids::CameraId;
+use camera_contract::request_ticket::RequestTicket;
 use camera_contract::zoom::StandbyDemand;
 
 use super::{LiveSession, OpenDevice};
@@ -169,6 +170,11 @@ impl StandbyEngine {
             let index = u8::try_from(self.slots.len()).unwrap_or(u8::MAX);
             self.slots.push(Slot::idle(StandbySlotId::new(index)));
         }
+    }
+
+    /// Номер запроса, который бэкенд принял у тёплой ячейки и который ещё в силе (только чтение).
+    pub(super) fn standing_ticket(&self, id: StandbySlotId) -> Option<RequestTicket> {
+        self.slots.get(id.index())?.session.as_ref()?.standing_ticket()
     }
 
     fn slot_mut(&mut self, id: StandbySlotId) -> Option<&mut Slot> {

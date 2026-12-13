@@ -14,6 +14,8 @@ from flight_recorder_config import MIN_INTERVALS_FOR_MEDIAN, Thresholds
 from flight_recorder_log import Journal, int_field, str_field
 from flight_recorder_denoise import DENOISE_LAYER_NAME, layer_enabled
 from flight_recorder_denoise_anomalies import explained_base_event_keys, find_denoise_anomalies
+from flight_recorder_exposure import HANDLED_BASE_EVENTS
+from flight_recorder_exposure_anomalies import find_three_a_anomalies
 from flight_recorder_speed_anomalies import find_speed_anomalies
 from flight_recorder_stab_anomalies import find_stab_anomalies
 from flight_recorder_timeline import (
@@ -106,6 +108,7 @@ def analyze_journal(journal: Journal, timeline: Timeline, thresholds: Thresholds
     find_speed_anomalies(journal, timeline, thresholds, period_ns, collector, warnings)  # слой Speed & Encoder (выкл. — пропуск)
     find_stab_anomalies(journal, thresholds, collector, warnings)  # слой Stabilization & Gyro (выкл. — пропуск)
     find_denoise_anomalies(journal, thresholds, collector, warnings)  # слой Denoise & Motion (выкл. — пропуск, кроме потери полосы)
+    find_three_a_anomalies(journal, thresholds, collector, warnings)  # слои Exposure / White Balance / Focus (события основы и потеря полосы — и без слоёв)
     _footer_records_lost(journal, collector)
     collector.found.sort(key=lambda anomaly: anomaly.t)
     return AnomalyReport(collector.found, warnings)
@@ -144,6 +147,8 @@ def _events(journal: Journal, collector: _Collector, thresholds: Thresholds) -> 
         if record.get("k") != "event":
             continue
         name = str_field(record, "event") or "?"
+        if name in HANDLED_BASE_EVENTS:
+            continue  # exposure_stamp_lost (серии) и focus_failed (одна находка на сбой) разбирают проверки автоматики 3A
         if denoise_checks_on and name in DENOISE_RESET_EVENTS:
             continue
         if name == "denoise_reset" and record.get("reason") == "first_frame" and record.get("cause") is None:

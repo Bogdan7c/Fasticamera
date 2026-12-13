@@ -108,6 +108,9 @@ fn layer_name(text: &DebugSettingsText, layer: DebugLayer) -> &str {
         DebugLayer::SpeedEncoder => &text.layer_speed_encoder,
         DebugLayer::Stabilization => &text.layer_stabilization,
         DebugLayer::Denoise => &text.layer_denoise,
+        DebugLayer::Exposure => &text.layer_exposure,
+        DebugLayer::WhiteBalance => &text.layer_white_balance,
+        DebugLayer::Focus => &text.layer_focus,
     }
 }
 

@@ -6,7 +6,7 @@
 //! 2. хранилище настроек (`settings.json`) — с переносом, только если память белой в этом запуске есть и прочиталась
 //!    ([`LegacyWhiteSource`]); запуск без памяти (приёмка, `white_memory = none`) НЕ сжигает перенос навсегда;
 //! 3. пресет при запуске ([`super::startup_preset`]) — до рендера, чтобы вид действовал с первого кадра;
-//! 4. рендер получает коррекцию виньетирования из настроек, камера — защиту от мерцания, исполнителя экспозиции,
+//! 4. рендер получает коррекцию виньетирования и частоту замера автоматики из настроек, камера — защиту от мерцания, исполнителя экспозиции,
 //!    правило возврата и скорость слежения (через стартовые части памяти белой), снимок — план из настроек.
 //!
 //! Приоритет исполнителя экспозиции: параметр запуска `exposure_controller` (если дан) сильнее настройки
@@ -14,13 +14,13 @@
 
 use std::sync::Arc;
 
-use app_config::{LegacyWhiteChoices, LegacyWhiteSource, LoadOutcome, SettingsStore, StoreConfig};
+use app_config::{LaunchPins, LegacyWhiteChoices, LegacyWhiteSource, LoadOutcome, SettingsStore, StoreConfig};
 use camera_core::white::{NoWhiteMemory, WhiteMemoryLoad};
 use settings_contract::{SettingsSnapshot, SettingsWarning};
 
 use super::translate::{
     denoise_config_of, exposure_controller_of, flicker_policy_of, follow_speed_of, lens_shading_config_of,
-    low_light_priority_of, on_return_of, resume_rule_of,
+    low_light_priority_of, on_return_of, resume_rule_of, statistics_period_of,
 };
 use super::white_adapter::SettingsOwnedWhiteMemory;
 use crate::app_directory::AppDirectory;
@@ -62,7 +62,7 @@ pub fn open_app_settings(
 
     // 4б. Конфиг с наложенным выбором человека.
     let mut effective = config.clone();
-    overlay_user_settings(&mut effective, &snapshot);
+    overlay_user_settings(&mut effective, &snapshot, opened.store.launch_pins());
 
     Ok(AppSettingsStartup {
         store: opened.store,
@@ -102,13 +102,18 @@ fn hand_white_choices_to_engine(parts: &mut WhiteMemoryParts, snapshot: &Setting
 }
 
 /// Накладывает настройки на конфиг: коррекция виньетирования видоискателя, защита от мерцания (политика нашего AE и
-/// частота сети — её читают оба исполнителя экспозиции), исполнитель экспозиции (параметр запуска сильнее).
-fn overlay_user_settings(config: &mut RuntimeConfig, snapshot: &SettingsSnapshot) {
+/// частота сети — её читают оба исполнителя экспозиции), исполнитель экспозиции (параметр запуска сильнее) и частота
+/// замера автоматики (закрепление запуска `pins` сильнее настройки).
+fn overlay_user_settings(config: &mut RuntimeConfig, snapshot: &SettingsSnapshot, pins: LaunchPins) {
     let settings = &snapshot.settings;
     let (render, camera) = config.sections_for_user_settings();
     render.viewfinder.lens_shading =
         lens_shading_config_of(settings.advanced.lens_shading, render.viewfinder.lens_shading);
     render.viewfinder.denoise = denoise_config_of(settings.denoise);
+    // Частота замера: на старте рендер получает действующее значение (закрепление запуска или выбор человека), а на
+    // ходу то же значение держит исполнитель настроек экрана (`SettingsRuntime`), спрашивая то же `LaunchPins`.
+    render.viewfinder.auto_exposure.statistics_every_n_frames =
+        statistics_period_of(pins.metering_period_over(settings.advanced.metering_period)).get();
     let (policy, mains) = flicker_policy_of(settings.exposure.flicker, camera.android.mains_frequency);
     camera.engine.three_a.exposure.flicker = policy;
     camera.engine.three_a.exposure.low_light_priority = low_light_priority_of(

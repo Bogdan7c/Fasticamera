@@ -103,7 +103,7 @@ impl FakeBackendControl {
                 (exposure_time, iso, echoed_stamp_of(controls))
             }
             RequestOrigin::Repeating | RequestOrigin::FocusTrigger { .. } => {
-                let controls = state.repeating.map(|(_, controls)| controls);
+                let controls = state.repeating.map(|repeating| repeating.controls);
                 let (exposure_time, iso) = controls
                     .and_then(|controls| sensor_values(controls.exposure))
                     .unwrap_or((Duration::from_millis(8), 100));
@@ -112,10 +112,19 @@ impl FakeBackendControl {
             RequestOrigin::Unknown => {
                 let (exposure_time, iso) = state
                     .repeating
-                    .and_then(|(_, controls)| sensor_values(controls.exposure))
+                    .and_then(|repeating| sensor_values(repeating.controls.exposure))
                     .unwrap_or((Duration::from_millis(8), 100));
                 (exposure_time, iso, FrameExposureStamp::Lost)
             }
+        };
+        // Номер запроса (FR40) возвращается только кадрам повторяющегося запроса, как у настоящего бэкенда: у разовых
+        // запросов (триггер, серия, вспышка) номера нет, у неопознанного кадра — тем более.
+        let request_ticket = match origin {
+            RequestOrigin::Repeating => state.repeating.map(|repeating| repeating.ticket),
+            RequestOrigin::FocusTrigger { .. }
+            | RequestOrigin::Burst { .. }
+            | RequestOrigin::FlashStill { .. }
+            | RequestOrigin::Unknown => None,
         };
         CaptureResultMeta {
             frame_number: FrameNumber(frame),
@@ -127,6 +136,7 @@ impl FakeBackendControl {
             three_a: ThreeAResultState {
                 af_state,
                 exposure_stamp,
+                request_ticket,
                 ..ThreeAResultState::unreported(origin)
             },
         }
@@ -155,8 +165,10 @@ mod stamp_tests {
     use camera_contract::control::{CaptureIntent, ExposureBias, ExposureTime, Iso};
     use camera_contract::flash::FlashControl;
 
+    use super::super::repeating::FakeRepeating;
     use super::*;
     use crate::request_controls::FocusPlan;
+    use camera_contract::request_ticket::RequestTicket;
 
     fn stream_controls(stamp: ExposureStamp) -> RequestControls {
         RequestControls {
@@ -177,7 +189,11 @@ mod stamp_tests {
         let stamp = ExposureStamp::FromTarget {
             compensation: ExposureBias::from_ev(-1.0).expect("EV"),
         };
-        control.lock().repeating = Some((CaptureIntent::Preview, stream_controls(stamp)));
+        control.lock().repeating = Some(FakeRepeating::new(
+            CaptureIntent::Preview,
+            &stream_controls(stamp),
+            RequestTicket::from_raw(5),
+        ));
         let stream = control.next_result(RequestOrigin::Repeating, FAKE_FRAME_INTERVAL);
         assert_eq!(stream.three_a.exposure_stamp, FrameExposureStamp::echoed(stamp));
         let trigger = control.next_result(
@@ -203,9 +219,38 @@ mod stamp_tests {
     }
 
     #[test]
-    fn without_a_repeating_request_a_stream_frame_has_no_stamp() {
+    fn only_stream_frames_echo_the_request_ticket() {
+        let control = FakeBackendControl::new();
+        let stamp = ExposureStamp::Explicit;
+        control.lock().repeating = Some(FakeRepeating::new(
+            CaptureIntent::Preview,
+            &stream_controls(stamp),
+            RequestTicket::from_raw(5),
+        ));
+        let stream = control.next_result(RequestOrigin::Repeating, FAKE_FRAME_INTERVAL);
+        assert_eq!(stream.three_a.request_ticket, Some(RequestTicket::from_raw(5)));
+        // Разовые запросы и неопознанные кадры номера не получают — как у настоящего бэкенда.
+        let one_shots = [
+            RequestOrigin::FocusTrigger {
+                request: PointRequestId(3),
+            },
+            RequestOrigin::Burst {
+                burst: BurstId(1),
+                index: 0,
+            },
+            RequestOrigin::Unknown,
+        ];
+        for origin in one_shots {
+            let result = control.next_result(origin, FAKE_FRAME_INTERVAL);
+            assert_eq!(result.three_a.request_ticket, None, "{origin:?}");
+        }
+    }
+
+    #[test]
+    fn without_a_repeating_request_a_stream_frame_has_no_stamp_and_no_ticket() {
         let control = FakeBackendControl::new();
         let stream = control.next_result(RequestOrigin::Repeating, FAKE_FRAME_INTERVAL);
         assert_eq!(stream.three_a.exposure_stamp, FrameExposureStamp::Lost);
+        assert_eq!(stream.three_a.request_ticket, None);
     }
 }

@@ -261,7 +261,11 @@ fn a_region_outside_the_sixteen_by_nine_band_is_skipped_with_a_counter_and_stops
         ..ExposureDirective::DEFAULT
     });
     let first = harness.step(Some(UNIT_EXPOSURE), &uniform_scene(DARK_VALUE));
-    assert_eq!(first.statistics, StatisticsDemand::EveryFrame, "оценки ещё нет");
+    assert_eq!(
+        first.statistics,
+        StatisticsDemand::EveryFrame(EveryFrameReason::ColdStart),
+        "оценки ещё нет"
+    );
     let second = harness.step(Some(UNIT_EXPOSURE), &uniform_scene(DARK_VALUE));
     let counters = harness.runner.diagnostics().counters;
     assert_eq!((counters.skipped_area_unavailable, counters.accepted), (2, 0));

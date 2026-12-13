@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use camera_contract::control::CaptureIntent;
 use camera_contract::ids::CameraId;
+use camera_contract::request_ticket::RequestTicket;
 use camera_contract::stream::{ConfiguredStream, ResolvedStream};
 use camera_contract::three_a::FlickerProtectionSetting;
 use camera_core::backend::{
@@ -183,6 +184,7 @@ pub(super) fn apply_repeating_request(
     session: &mut ActiveSession,
     intent: CaptureIntent,
     controls: &RequestControls,
+    ticket: RequestTicket,
 ) -> Result<(), RequestFailure> {
     let Some(record) = env.catalog.get(&session.stream().camera) else {
         return Err(RequestFailure::NoSession);
@@ -198,7 +200,7 @@ pub(super) fn apply_repeating_request(
     });
     env.diagnostics.record_plan_notes(&planned.notes);
     session
-        .set_repeating_request(device, &planned.plan, controls.exposure_stamp, &record.vendor)
+        .set_repeating_request(device, &planned.plan, controls.exposure_stamp, ticket, &record.vendor)
         .inspect_err(|failure| {
             env.diagnostics
                 .record_failure("set_repeating_request", 0, &failure.to_string());

@@ -13,6 +13,7 @@ use camera_contract::exposure_stamp::ExposureStamp;
 use camera_contract::three_a::PointRequestId;
 
 use crate::command::UnsupportedThreeA;
+use crate::exposure_provenance::ExposureProvenance;
 use crate::request_controls::{ExposurePlan, FocusPlan};
 use crate::three_a_control::{
     ExposureController, ExposureDecision, FocusController, FocusDecision, FocusTriggerRequest, PlanRefresh,
@@ -56,6 +57,7 @@ impl ScriptedExposureController {
                 stamp: ExposureStamp::Explicit,
                 adjustments: Vec::new(),
                 reach: ProductReach::Unbounded,
+                provenance: ExposureProvenance::UNATTRIBUTED,
             }),
             refresh_reports_change: false,
             plan_calls: 0,
@@ -81,6 +83,7 @@ impl ScriptedExposure {
             stamp: ExposureStamp::Explicit,
             adjustments,
             reach: ProductReach::Unbounded,
+            provenance: ExposureProvenance::UNATTRIBUTED,
         });
         script.refresh_reports_change = true;
     }

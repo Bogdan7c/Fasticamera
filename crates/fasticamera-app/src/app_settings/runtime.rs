@@ -34,8 +34,8 @@ use super::engine_port::EngineSettingsPort;
 use super::motion_cap::motion_shutter_cap_of;
 use super::translate::{
     denoise_alignment_of, denoise_mode_of, denoise_policy_of, denoise_strength_of, flicker_setting_of, follow_speed_of,
-    lens_shading_control_for, low_light_priority_of, photo_auto_max_shutter_of, resume_rule_of, still_plan_settings_of,
-    video_auto_low_light_fps_of, video_view_assist_of,
+    lens_shading_control_for, low_light_priority_of, photo_auto_max_shutter_of, resume_rule_of, statistics_period_of,
+    still_plan_settings_of, video_auto_low_light_fps_of, video_view_assist_of,
 };
 use crate::flight_recorder::{FlightRecorderLink, PostOutcome};
 use crate::still_plan_settings::StillPlanSettingsSource;
@@ -44,7 +44,9 @@ use camera_contract::control::ExposureTime;
 use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority, MotionShutterCap, VideoAutoLowLightFps};
 use camera_core::white::{WhiteFollowSpeed as EngineFollowSpeed, WhiteResumeRule};
 use render_loop::config::ViewfinderDenoisePolicy;
-use settings_contract::{DenoiseModeSetting, DenoiseStrengthSetting, ImageAlignmentSetting, LensShadingSetting};
+use settings_contract::{
+    DenoiseModeSetting, DenoiseStrengthSetting, ImageAlignmentSetting, LensShadingSetting, MeteringPeriod,
+};
 use video_contract::ViewAssistMode;
 
 const LOG_TARGET: &str = "fasticamera::settings";
@@ -87,6 +89,7 @@ impl SettingsWiring {
             white_rule: AcknowledgedLevel::new("правило возврата белого"),
             white_speed: AcknowledgedLevel::new("скорость слежения за белым"),
             lens_shading: AcknowledgedLevel::new("коррекция виньетирования"),
+            metering_period: AcknowledgedLevel::new("частота замера автоматики"),
             denoise_mode: AcknowledgedLevel::new("режим шумодава видоискателя"),
             denoise_policy: AcknowledgedLevel::new("политика шумодава видоискателя"),
             denoise_strength: AcknowledgedLevel::new("сила шумодава видоискателя"),
@@ -126,6 +129,8 @@ pub struct SettingsRuntime {
     white_rule: AcknowledgedLevel<WhiteResumeRule>,
     white_speed: AcknowledgedLevel<EngineFollowSpeed>,
     lens_shading: AcknowledgedLevel<LensShadingSetting>,
+    /// Частота замера автоматики: действующая (закрепление запуска сильнее настройки), см. `LaunchPins`.
+    metering_period: AcknowledgedLevel<MeteringPeriod>,
     denoise_mode: AcknowledgedLevel<DenoiseModeSetting>,
     denoise_policy: AcknowledgedLevel<ViewfinderDenoisePolicy>,
     denoise_strength: AcknowledgedLevel<DenoiseStrengthSetting>,
@@ -148,6 +153,7 @@ impl SettingsRuntime {
             white_rule: self.white_rule.counters(),
             white_speed: self.white_speed.counters(),
             lens_shading: self.lens_shading.counters(),
+            metering_period: self.metering_period.counters(),
             denoise_mode: self.denoise_mode.counters(),
             denoise_policy: self.denoise_policy.counters(),
             denoise_strength: self.denoise_strength.counters(),
@@ -242,6 +248,14 @@ impl SettingsRuntime {
         self.lens_shading.drive(settings.advanced.lens_shading, |setting| {
             deliver_lens_shading(render, setting)
         });
+        // Частота замера: закреплённое запуском значение (флаг приёмки) сильнее выбора человека, иначе первый же кадр
+        // экрана затёр бы флаг умолчанием настроек (`settings_memory none`).
+        let metering_period = self
+            .store
+            .launch_pins()
+            .metering_period_over(settings.advanced.metering_period);
+        self.metering_period
+            .drive(metering_period, |period| deliver_metering_period(render, period));
         self.denoise_mode
             .drive(settings.denoise.preview_mode, |mode| deliver_denoise_mode(render, mode));
         self.denoise_policy
@@ -355,6 +369,16 @@ fn deliver_debug_settings(journal: &FlightRecorderLink, debug: DebugSettings) ->
 /// Коррекция виньетирования видоискателю: команда рендеру.
 fn deliver_lens_shading(render: &dyn RenderControl, setting: LensShadingSetting) -> Delivery {
     let command = ViewfinderCommand::SetLensShading(lens_shading_control_for(setting));
+    match render.adjust(RenderAdjustment::Viewfinder(command)) {
+        ControlDelivery::Delivered => Delivery::Accepted,
+        ControlDelivery::RenderGone | ControlDelivery::RenderUnavailable { .. } => Delivery::Unavailable,
+    }
+}
+
+/// Частота замера автоматики видоискателю: команда рендеру (FR39). Расписание статистики подхватывает её на
+/// ближайшем кадре, счётчик не сбрасывается.
+fn deliver_metering_period(render: &dyn RenderControl, period: MeteringPeriod) -> Delivery {
+    let command = ViewfinderCommand::SetStatisticsPeriod(statistics_period_of(period));
     match render.adjust(RenderAdjustment::Viewfinder(command)) {
         ControlDelivery::Delivered => Delivery::Accepted,
         ControlDelivery::RenderGone | ControlDelivery::RenderUnavailable { .. } => Delivery::Unavailable,

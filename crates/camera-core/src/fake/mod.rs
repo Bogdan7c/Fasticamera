@@ -35,6 +35,8 @@ use crate::backend::{
 use crate::backend_secondary::SecondarySupport;
 use crate::backend_standby::{StandbySlotId, StandbySupport};
 use crate::request_controls::{AfTrigger, RequestControls};
+use camera_contract::request_ticket::RequestTicket;
+use repeating::FakeRepeating;
 
 /// Вызов бэкенда в журнале (с аргументами и поколениями).
 #[derive(Debug, Clone, PartialEq)]
@@ -164,7 +166,7 @@ struct FakeState {
     calls: Vec<BackendCall>,
     device: Option<(CameraId, DeviceGeneration)>,
     session: Option<SessionGeneration>,
-    repeating: Option<(CaptureIntent, RequestControls)>,
+    repeating: Option<FakeRepeating>,
     trigger_script: VecDeque<Result<(), RequestFailure>>,
     bracket_script: VecDeque<Result<(), RequestFailure>>,
     /// Состояния AF для следующих результатов (по одному на результат).
@@ -184,6 +186,7 @@ struct FakeState {
 }
 
 mod flash;
+mod repeating;
 mod secondary;
 mod standby;
 mod three_a;
@@ -385,7 +388,13 @@ impl FakeBackendControl {
 
     /// Параметры последнего активного повторяющегося запроса.
     pub fn repeating_request(&self) -> Option<(CaptureIntent, RequestControls)> {
-        self.lock().repeating
+        self.lock().repeating.map(FakeRepeating::parameters)
+    }
+
+    /// Номер повторяющегося запроса в силе (FR40): тот, под которым движок прислал последний принятый запрос.
+    /// `None` — запроса нет (не поставлен, остановлен или принят отказ).
+    pub fn repeating_ticket(&self) -> Option<RequestTicket> {
+        self.lock().repeating.map(|repeating| repeating.ticket)
     }
 }
 
@@ -499,6 +508,7 @@ impl CameraBackend for FakeCameraBackend {
         &mut self,
         intent: CaptureIntent,
         controls: &RequestControls,
+        ticket: RequestTicket,
     ) -> Result<(), RequestFailure> {
         self.enter(
             BackendMethod::SetRepeatingRequest,
@@ -514,7 +524,7 @@ impl CameraBackend for FakeCameraBackend {
         if state.session.is_none() {
             return Err(RequestFailure::NoSession);
         }
-        state.repeating = Some((intent, *controls));
+        state.repeating = Some(FakeRepeating::new(intent, controls, ticket));
         Ok(())
     }
 

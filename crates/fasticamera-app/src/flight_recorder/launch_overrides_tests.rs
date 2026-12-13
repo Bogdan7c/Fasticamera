@@ -77,8 +77,11 @@ fn launch_layers_beat_the_settings_in_every_form() {
         zoom_set()
             .with(JournalLayer::SpeedEncoder)
             .with(JournalLayer::Stabilization)
-            .with(JournalLayer::Denoise),
-        "«all» включает все четыре продуктовых слоя"
+            .with(JournalLayer::Denoise)
+            .with(JournalLayer::Exposure)
+            .with(JournalLayer::White)
+            .with(JournalLayer::Focus),
+        "«all» включает все семь продуктовых слоёв"
     );
 
     // «none» сильнее даже включённого владельцем «All Layers».

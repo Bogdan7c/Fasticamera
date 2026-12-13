@@ -24,6 +24,7 @@
 pub(in crate::vulkan_backend::camera) mod denoise;
 mod denoise_summary;
 pub(in crate::vulkan_backend::camera) mod encoder;
+mod exposure;
 mod front_levels;
 pub(in crate::vulkan_backend::camera) mod loss;
 pub(in crate::vulkan_backend::camera) mod processing;

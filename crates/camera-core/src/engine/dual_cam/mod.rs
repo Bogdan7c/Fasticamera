@@ -19,6 +19,7 @@ mod sync;
 
 use camera_contract::dual_cam::{DualCamCommandRequest, DualCamEngineStatus, DualCamPhase};
 use camera_contract::ids::CameraId;
+use camera_contract::request_ticket::RequestTicket;
 use camera_contract::stream::ConfiguredStream;
 
 use super::{LiveSession, OpenDevice};
@@ -35,12 +36,7 @@ pub(super) struct SecondarySession {
 impl SecondarySession {
     pub(super) fn new(generation: SessionGeneration, configured: ConfiguredStream) -> Self {
         Self {
-            live: LiveSession {
-                generation,
-                configured,
-                repeating: None,
-                slow_pipeline: super::slow_pipeline::SlowShutterPipeline::default(),
-            },
+            live: LiveSession::new(generation, configured),
             streaming_announced: false,
         }
     }
@@ -49,12 +45,16 @@ impl SecondarySession {
         self.live.repeating.is_some()
     }
 
-    pub(super) fn set_repeating(&mut self, intent: CaptureIntent, controls: RequestControls) {
-        self.live.repeating = Some(super::RepeatingRequest {
-            intent,
-            controls,
-            flicker: camera_contract::three_a::FlickerProtectionSetting::Off,
-        });
+    /// Бэкенд принял запрос вторичной камеры под этим номером (FR40).
+    pub(super) fn set_repeating(&mut self, intent: CaptureIntent, controls: RequestControls, ticket: RequestTicket) {
+        self.live.accept_repeating(
+            super::RepeatingRequest {
+                intent,
+                controls,
+                flicker: camera_contract::three_a::FlickerProtectionSetting::Off,
+            },
+            ticket,
+        );
     }
 }
 
@@ -70,6 +70,11 @@ pub(super) struct DualCamEngine {
 }
 
 impl DualCamEngine {
+    /// Номер запроса вторичной камеры, который бэкенд принял и который ещё в силе (для журнала).
+    pub(super) fn standing_ticket(&self) -> Option<RequestTicket> {
+        self.session.as_ref()?.live.standing_ticket()
+    }
+
     pub(super) fn new() -> Self {
         Self {
             desired: DualCamCommandRequest::Off,

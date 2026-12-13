@@ -188,7 +188,7 @@ fn active_preflash_demands_statistics_on_every_frame_and_inactive_does_not() {
     for _ in 0..3 {
         assert_eq!(
             step_lit(&mut harness, UNIT_EXPOSURE, TORCH, &uniform_scene(0.3)).statistics,
-            StatisticsDemand::EveryFrame
+            StatisticsDemand::EveryFrame(EveryFrameReason::Preflash)
         );
     }
     publish_flash(&harness, FlashDirective::INACTIVE);
@@ -203,7 +203,7 @@ fn active_preflash_demands_statistics_on_every_frame_and_inactive_does_not() {
                 &uniform_scene(0.1)
             )
             .statistics,
-            StatisticsDemand::EveryFrame,
+            StatisticsDemand::EveryFrame(EveryFrameReason::AfterPreflash),
             "кадр {frame} после предвспышки"
         );
     }

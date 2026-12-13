@@ -24,15 +24,25 @@ pub enum DebugLayer {
     Stabilization,
     /// «Denoise & Motion»: решения шумодава по кадру и результат совмещения плиток на видеокарте (сессия 04, FR32).
     Denoise,
+    /// «Exposure»: плитки замера автоматики, замеры и вердикты расписания, ворота движка, принятые запросы экспозиции
+    /// и метка в результате кадра (сессия 05, FR38).
+    Exposure,
+    /// «White Balance»: применённое рендером белое, решения движка по белому и оценка белого от HAL (сессия 05, FR38).
+    WhiteBalance,
+    /// «Focus»: состояние автофокуса и объектива по кадру, план и исход фокусировки (сессия 05, FR38).
+    Focus,
 }
 
 impl DebugLayer {
     /// Все слои в порядке показа на странице. Порядок строк страницы и порядок в файле берутся отсюда.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 7] = [
         Self::ProcessingZoom,
         Self::SpeedEncoder,
         Self::Stabilization,
         Self::Denoise,
+        Self::Exposure,
+        Self::WhiteBalance,
+        Self::Focus,
     ];
 
     /// Слой по имени из файла настроек (то же имя, что пишет `Serialize`); `None` — этой сборке слой неизвестен.
@@ -49,6 +59,9 @@ impl DebugLayer {
             Self::SpeedEncoder => 1 << 1,
             Self::Stabilization => 1 << 2,
             Self::Denoise => 1 << 3,
+            Self::Exposure => 1 << 4,
+            Self::WhiteBalance => 1 << 5,
+            Self::Focus => 1 << 6,
         }
     }
 }

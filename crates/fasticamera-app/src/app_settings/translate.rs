@@ -6,6 +6,8 @@
 //! диапазон (скорость слежения, сила коррекции, качество кодера), настройки уже гарантируют диапазон, поэтому
 //! отказ проверки невозможен; на «невозможное» стоит запасное значение с громкой записью в журнал, а не паника.
 
+use std::num::NonZeroU32;
+
 use camera_contract::control::ExposureTime;
 use camera_contract::three_a::{FlickerProtectionSetting, LowLightPriority, MainsFrequency, VideoAutoLowLightFps};
 use camera_core::three_a_own::FlickerPolicy;
@@ -20,7 +22,7 @@ use settings_contract::{
     AppSettings, AutoDenoisePresetSetting, AutoLowLightFpsSetting, DenoiseLayerToggle, DenoiseModeSetting,
     DenoisePolicySetting, DenoiseSettings, DenoiseStrengthSetting, DngModeSetting, FlickerProtection, FrontMirror,
     ImageAlignmentSetting, LensShadingSetting, LowLightIsoThreshold, LowLightMaxShutter, LowLightPrioritySetting,
-    MeteringOwner, WhiteFollowSpeed, WhiteOnReturn,
+    MeteringOwner, MeteringPeriod, WhiteFollowSpeed, WhiteOnReturn,
 };
 use still_contract::denoise::{
     DngOutputMode, StillDenoiseAlignment, StillDenoiseLayerToggle, StillDenoiseMode, StillDenoisePlan,
@@ -109,6 +111,12 @@ pub fn exposure_controller_of(metering: MeteringOwner) -> ExposureControllerKind
         MeteringOwner::Ours => ExposureControllerKind::Own,
         MeteringOwner::Phone => ExposureControllerKind::Vendor,
     }
+}
+
+/// Частота замера человека («каждый N-й кадр», 1…15) → период статистики кадра рендера. Нуль словарь настроек не
+/// допускает; запасное значение «каждый кадр» нужно только типу.
+pub fn statistics_period_of(period: MeteringPeriod) -> NonZeroU32 {
+    NonZeroU32::new(u32::from(period.every_n_frames())).unwrap_or(NonZeroU32::MIN)
 }
 
 /// Коррекция виньетирования человека → словарь плана снимка.

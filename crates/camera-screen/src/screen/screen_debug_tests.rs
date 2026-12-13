@@ -85,6 +85,8 @@ fn the_debug_page_shows_the_switch_and_the_clear_row_and_the_switch_asks_the_own
 fn clearing_journals_needs_two_taps_and_the_first_one_only_changes_the_row_label() {
     let mut rig = Rig::new();
     open_debug_page(&mut rig);
+    // Слоёв стало семь: строка очистки ниже первого экрана, до неё страницу листают пальцем.
+    scroll_to_bottom(&mut rig);
     rig.effects();
 
     tap_row(&mut rig, "Clear Journals");
@@ -114,6 +116,7 @@ fn clearing_journals_needs_two_taps_and_the_first_one_only_changes_the_row_label
 fn a_forgotten_first_tap_expires_and_the_next_tap_only_arms_again() {
     let mut rig = Rig::new();
     open_debug_page(&mut rig);
+    scroll_to_bottom(&mut rig);
     rig.effects();
     tap_row(&mut rig, "Clear Journals");
     assert!(shows(&rig.last, "Tap Again to Clear", TextRoleKind::ListBody));

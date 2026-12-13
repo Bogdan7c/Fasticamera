@@ -147,6 +147,10 @@ impl CameraEngine {
     /// Смена камеры: точка и блокировка относились к прошлой камере (оценка по iOS, конфиг).
     pub(in crate::engine) fn reset_point_for_camera_change(&mut self) {
         if self.config.three_a.reset_point_on_camera_switch {
+            // Журнал: точка снята сменой камеры (если она была).
+            if let PointOfInterest::Point { request, .. } = self.desired.three_a.point {
+                self.journal.point_released_by_camera_switch(request);
+            }
             self.desired.three_a.point = PointOfInterest::WholeFrame;
             self.desired.three_a.lock = AeAfLock::Unlocked;
         }

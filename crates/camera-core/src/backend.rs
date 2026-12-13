@@ -24,6 +24,7 @@ use camera_contract::control::CaptureIntent;
 use camera_contract::flash::FlashShotId;
 use camera_contract::ids::CameraId;
 use camera_contract::raw_format::RawFormat;
+use camera_contract::request_ticket::RequestTicket;
 use camera_contract::stream::{ConfiguredStream, ReadoutAspect, ResolvedStream, TargetFrameRate};
 use camera_contract::three_a::{BurstId, ExposureBracket, FlickerProtectionSetting, PointRequestId, RequestOrigin};
 use serde::Serialize;
@@ -278,10 +279,15 @@ pub trait CameraBackend {
 
     /// Поставить (или заменить) повторяющийся запрос с этими намерением и планом управления.
     /// Результаты его кадров помечаются `RequestOrigin::Repeating`.
+    ///
+    /// `ticket` — номер запроса (FR40), присвоенный движком только для этой отправки. Бэкенд запоминает его рядом
+    /// с меткой экспозиции и возвращает эхом в `ThreeAResultState::request_ticket` каждого кадра этого запроса.
+    /// Номер не входит в сам запрос к платформе и не меняет её поведения; при отказе бэкенд его не запоминает.
     fn set_repeating_request(
         &mut self,
         intent: CaptureIntent,
         controls: &RequestControls,
+        ticket: RequestTicket,
     ) -> Result<(), RequestFailure>;
 
     /// Отправить **один** запрос с триггером автофокуса поверх идущего повторяющегося

@@ -12,6 +12,9 @@ mod flash_support;
 mod frame_rate_fallback;
 mod front_half_rate_fallback;
 mod journal;
+mod journal_three_a;
+mod journal_three_a_actions;
+mod journal_three_a_repeat;
 mod lens_blocks;
 mod lens_frame_rate;
 mod lens_intents;
@@ -21,6 +24,7 @@ mod lifecycle;
 mod point_release;
 mod recovery;
 mod recovery_limits;
+mod request_tickets;
 mod standby_demand;
 mod standby_failures;
 mod standby_promotion;
@@ -125,6 +129,24 @@ impl Rig {
         let listener: Arc<dyn BackendEventListener> = Arc::clone(&collector) as Arc<dyn BackendEventListener>;
         let backend = fake.backend(BackendEventSink::new(listener));
         let wiring = ThreeAWiring::vendor(&config.three_a);
+        let engine = CameraEngine::with_wiring(config, AppPresence::Foreground, backend, wiring).with_journal(journal);
+        let mut rig = Self::from_parts(engine, fake, collector);
+        rig.engine.load_catalog(rig.now);
+        rig.settle();
+        rig.fake.take_calls();
+        rig
+    }
+
+    /// Стенд с заданными исполнителями 3A и приёмником журнала в движке; каталог прочитан.
+    pub(super) fn with_wiring_and_journal(
+        config: CameraEngineConfig,
+        wiring: ThreeAWiring,
+        journal: frame_journal::JournalSink,
+    ) -> Self {
+        let fake = FakeBackendControl::new();
+        let collector = Arc::new(Collector::default());
+        let listener: Arc<dyn BackendEventListener> = Arc::clone(&collector) as Arc<dyn BackendEventListener>;
+        let backend = fake.backend(BackendEventSink::new(listener));
         let engine = CameraEngine::with_wiring(config, AppPresence::Foreground, backend, wiring).with_journal(journal);
         let mut rig = Self::from_parts(engine, fake, collector);
         rig.engine.load_catalog(rig.now);

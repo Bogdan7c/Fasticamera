@@ -21,6 +21,10 @@ use video_contract::{
 pub const MIN_DURATION_MS: u64 = 2_000;
 /// Запись с действиями (пауза, фото, зум, переворот): каждому действию нужно время «до» и «после» него.
 pub const MIN_DURATION_WITH_ACTIONS_MS: u64 = 6_000;
+/// Сколько записи нужно на каждое действие управления кадром, мс: открыть карточку, подать значение, дождаться
+/// подтверждения движком, закрыть карточку. Запись с такими действиями не короче `(действий + 1) × это`: расписание
+/// делит запись равными долями, и действие, не уложившееся в свою долю, сдвигает остальные.
+pub const MIN_MS_PER_CONTROL_ACTION: u64 = 3_000;
 /// Дольше десяти минут одна запись — уже испытание на нагрев (оно живёт в сессии 13), а не замер бюджета кадра.
 pub const MAX_DURATION_MS: u64 = 600_000;
 /// Дольше минуты ждать перед нажатием `Record` незачем: пауза нужна, чтобы стабилизатор прожил дольше предыстории журнала
@@ -152,6 +156,67 @@ pub enum BudgetAction {
     Zoom,
     /// Переворот на фронталку и обратно.
     FlipFront,
+    /// Тап по центру кадра: точка замера и фокуса (сессия 05 плана `flight-recorder`, FR41).
+    MeteringTap,
+    /// Долгий тап по точке замера: блокировка AE/AF. Подтверждается состоянием движка `Locked`.
+    LockHold,
+    /// Тап в другое место кадра после блокировки: блокировка снимается (пара к `lock_hold`).
+    LockRelease,
+    /// Сдвиг компенсации экспозиции на `+1 EV` жестом «солнца».
+    EvShift,
+    /// Возврат компенсации экспозиции в `0` (пара к `ev_shift`).
+    EvReset,
+    /// Ручные выдержка и ISO с карточки ручной экспозиции.
+    ManualExposure,
+    /// Возврат выдержки и ISO в авто долгим нажатием на кнопку ручной экспозиции (пара к `manual_exposure`).
+    AutoExposure,
+    /// Белое «взять у телефона» долгим нажатием на кнопку белого.
+    WhitePhone,
+    /// Белое «Auto» (слежение за телефоном) с карточки белого.
+    WhiteAuto,
+    /// Ручное белое: кнопка света с карточки белого.
+    WhiteManual,
+}
+
+impl BudgetAction {
+    /// Действие управления кадром (3A): подаётся действием экрана и подтверждается состоянием ДВИЖКА, а не экрана.
+    /// Прежние четыре действия (пауза, фото, зум, переворот) подтверждаются экраном и рендером.
+    pub const fn is_camera_control(self) -> bool {
+        match self {
+            Self::PauseResume | Self::Still | Self::Zoom | Self::FlipFront => false,
+            Self::MeteringTap
+            | Self::LockHold
+            | Self::LockRelease
+            | Self::EvShift
+            | Self::EvReset
+            | Self::ManualExposure
+            | Self::AutoExposure
+            | Self::WhitePhone
+            | Self::WhiteAuto
+            | Self::WhiteManual => true,
+        }
+    }
+
+    /// Действие, без которого это действие не имеет смысла: оно должно стоять в плане РАНЬШЕ (пары «поставить —
+    /// снять»). `None` — самостоятельное действие.
+    pub const fn requires_earlier(self) -> Option<Self> {
+        match self {
+            Self::LockRelease => Some(Self::LockHold),
+            Self::EvReset => Some(Self::EvShift),
+            Self::AutoExposure => Some(Self::ManualExposure),
+            Self::PauseResume
+            | Self::Still
+            | Self::Zoom
+            | Self::FlipFront
+            | Self::MeteringTap
+            | Self::LockHold
+            | Self::EvShift
+            | Self::ManualExposure
+            | Self::WhitePhone
+            | Self::WhiteAuto
+            | Self::WhiteManual => None,
+        }
+    }
 }
 
 /// Что делать с экраном камеры на время сценария.
@@ -236,6 +301,26 @@ pub enum VideoBudgetPlanError {
     DurationTooShortForActions { value: u64, actions: usize },
     #[error("video_budget.actions: действие {action:?} указано дважды (каждое выполняется один раз)")]
     DuplicateAction { action: BudgetAction },
+    #[error(
+        "video_budget.duration_ms = {value} при {actions} действиях, среди которых есть управление кадром: нужно не меньше {required} мс ({MIN_MS_PER_CONTROL_ACTION} мс на действие и доля до первого)"
+    )]
+    DurationTooShortForControlActions { value: u64, actions: usize, required: u64 },
+    #[error(
+        "video_budget.actions: действие {action:?} стоит раньше {requires:?} или без него (сначала ставят, потом снимают)"
+    )]
+    ActionWithoutEarlierPair {
+        action: BudgetAction,
+        requires: BudgetAction,
+    },
+    #[error(
+        "video_budget.actions: {action:?} между lock_hold и lock_release: тап по кадру снимает блокировку (lock_release \
+         стал бы подтверждением без действия), а слежение за белым под блокировкой заморожено"
+    )]
+    ActionWhileLocked { action: BudgetAction },
+    #[error(
+        "video_budget.actions: ev_shift между manual_exposure и auto_exposure: при полностью ручной экспозиции сдвиг EV игнорируется, подтвердить его нечем"
+    )]
+    EvShiftWhileFullyManual,
     #[error("video_budget.gpu_budget_fraction = {value}: нужно число больше 0 и не больше 1")]
     GpuBudgetFractionOutOfRange { value: f64 },
     #[error(
@@ -291,6 +376,7 @@ impl VideoBudgetPlan {
                 return Err(VideoBudgetPlanError::DuplicateAction { action: *action });
             }
         }
+        self.validate_control_actions()?;
         let fraction = self.gpu_budget_fraction;
         if !(fraction.is_finite() && fraction > 0.0 && fraction <= 1.0) {
             return Err(VideoBudgetPlanError::GpuBudgetFractionOutOfRange { value: fraction });
@@ -315,6 +401,59 @@ impl VideoBudgetPlan {
                 fps,
                 reason,
             });
+        }
+        Ok(())
+    }
+
+    /// Проверка действий управления кадром: хватает ли записи, стоят ли парные действия в нужном порядке и не лежит
+    /// ли сдвиг EV в окне полностью ручной экспозиции.
+    fn validate_control_actions(&self) -> Result<(), VideoBudgetPlanError> {
+        if !self.actions.iter().any(|action| action.is_camera_control()) {
+            return Ok(());
+        }
+        let slots = u64::try_from(self.actions.len() + 1).unwrap_or(u64::MAX);
+        let required = slots.saturating_mul(MIN_MS_PER_CONTROL_ACTION);
+        if self.duration_ms < required {
+            return Err(VideoBudgetPlanError::DurationTooShortForControlActions {
+                value: self.duration_ms,
+                actions: self.actions.len(),
+                required,
+            });
+        }
+        let position_of = |wanted: BudgetAction| self.actions.iter().position(|action| *action == wanted);
+        for (index, action) in self.actions.iter().enumerate() {
+            let Some(requires) = action.requires_earlier() else {
+                continue;
+            };
+            if !position_of(requires).is_some_and(|earlier| earlier < index) {
+                return Err(VideoBudgetPlanError::ActionWithoutEarlierPair {
+                    action: *action,
+                    requires,
+                });
+            }
+        }
+        if let Some(lock) = position_of(BudgetAction::LockHold) {
+            let release = position_of(BudgetAction::LockRelease).unwrap_or(usize::MAX);
+            let broken_by_lock = [
+                BudgetAction::MeteringTap,
+                BudgetAction::EvShift,
+                BudgetAction::EvReset,
+                BudgetAction::WhiteAuto,
+            ];
+            for action in broken_by_lock {
+                if position_of(action).is_some_and(|index| lock < index && index < release) {
+                    return Err(VideoBudgetPlanError::ActionWhileLocked { action });
+                }
+            }
+        }
+        if let (Some(manual), Some(shift)) = (
+            position_of(BudgetAction::ManualExposure),
+            position_of(BudgetAction::EvShift),
+        ) {
+            let back_to_auto = position_of(BudgetAction::AutoExposure).unwrap_or(usize::MAX);
+            if manual < shift && shift < back_to_auto {
+                return Err(VideoBudgetPlanError::EvShiftWhileFullyManual);
+            }
         }
         Ok(())
     }

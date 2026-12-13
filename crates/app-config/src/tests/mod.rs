@@ -725,6 +725,7 @@ fn invalid_config_is_rejected_with_field_name() {
 
 mod debug_tests;
 mod denoise_tests;
+mod metering_period_tests;
 mod video;
 mod video_quick;
 mod video_stabilization_rule;

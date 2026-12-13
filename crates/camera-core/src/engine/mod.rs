@@ -18,6 +18,8 @@
 //! * `backend_events` — события бэкенда (поколения, stale, темп);
 //! * `three_a` — автоматика 3A: тап и блокировка, ручные параметры, серии
 //!   (исполнители подключаются через [`crate::ThreeAWiring`]);
+//! * `journal` — отдача фактов движка в журнал («чёрный ящик»): запрос экспозиции, точка тапа, фокус, действия человека;
+//! * `request_ticket` — номера повторяющихся запросов (FR40): счётчик движка и «номер в силе» рядом с запросом;
 //! * `white` — владелец белой: единственная действующая белая, заявки источнику, сроки, память
 //!   (живёт вне `Desired`).
 //!
@@ -48,6 +50,7 @@ mod lens_switch;
 mod live_settings;
 mod reconcile;
 mod recovery;
+mod request_ticket;
 mod slow_pipeline;
 mod standby;
 mod three_a;
@@ -119,6 +122,10 @@ struct LiveSession {
     generation: SessionGeneration,
     configured: ConfiguredStream,
     repeating: Option<RepeatingRequest>,
+    /// Номер последнего повторяющегося запроса, принятого бэкендом для этой сессии, пока запрос не снят
+    /// (FR40). Хранится и меняется только через методы `request_ticket.rs`; в `RepeatingRequest` номера
+    /// нет намеренно: запросы сравниваются, и номер вызывал бы лишние перезапуски.
+    standing_ticket: Option<camera_contract::request_ticket::RequestTicket>,
     slow_pipeline: slow_pipeline::SlowShutterPipeline,
 }
 
@@ -168,6 +175,7 @@ impl CameraBackend for DeadBackend {
         &mut self,
         _intent: CaptureIntent,
         _controls: &RequestControls,
+        _ticket: camera_contract::request_ticket::RequestTicket,
     ) -> Result<(), crate::backend::RequestFailure> {
         Err(crate::backend::RequestFailure::Backend(Self::failure(
             "set_repeating_request",
@@ -278,6 +286,8 @@ pub struct CameraEngine {
     video_recording_activity: VideoRecordingActivity,
     /// Политика блокировки смены заднего объектива во время активной записи (`Lock Camera`).
     video_lens_lock: VideoLensLockPolicy,
+    /// Счётчик номеров повторяющихся запросов (FR40): один на жизнь движка и на все пути запросов.
+    request_tickets: request_ticket::RequestTicketIssuer,
     last_unavailable: Option<CameraUnavailableReason>,
     events: Vec<CameraEvent>,
     /// Отдача фактов движка в журнал («чёрный ящик»); по умолчанию выключена.
@@ -358,6 +368,7 @@ impl CameraEngine {
             optical_stabilization: OpticalStabilizationControl::default(),
             video_recording_activity: VideoRecordingActivity::Inactive,
             video_lens_lock: VideoLensLockPolicy::Unlocked,
+            request_tickets: request_ticket::RequestTicketIssuer::new(),
             last_unavailable: None,
             events: Vec::new(),
             journal: journal::EngineJournal::default(),
@@ -380,6 +391,9 @@ impl CameraEngine {
     /// в месте рождения. Единственная точка входа журнала в движок; без неё приёмник выключен, поведение и
     /// события движка не зависят от того, включён ли журнал.
     pub fn with_journal(mut self, sink: frame_journal::JournalSink) -> Self {
+        // Приёмник получают и те части движка, которые пишут сами: владелец белого и исполнитель экспозиции.
+        self.white.attach_journal(sink.clone());
+        self.three_a.attach_journal(sink.clone());
         self.journal = journal::EngineJournal::new(sink);
         self
     }
@@ -431,12 +445,16 @@ impl CameraEngine {
     pub fn handle_command(&mut self, id: CommandId, command: CameraCommand, now: Instant) {
         self.counters.commands_handled += 1;
         let name = command.name();
+        // Намерение до решения: по нему журнал видит, что команда сменила (например, компенсацию EV).
+        let intent_before = self.desired.three_a;
         let outcome = self.decide_command(id, &command, now);
         self.events.push(CameraEvent::CommandHandled {
             command: id,
             name,
             outcome: outcome.clone(),
         });
+        // Действие человека — после того, как движок принял команду (факт, а не нажатие, E24).
+        self.journal_command_outcome(&command, &outcome, &intent_before);
         // Отклонённая команда «взять белую» оставляет экрану отчёт «не спрашивали» (в том числе в `Fatal`).
         self.note_white_take_outcome(id, &command, &outcome);
         // Команда могла поставить или снять блокировку AE/AF: слежению за белой она нужна сразу.

@@ -12,6 +12,10 @@ use super::video_budget_denoiser::{DenoiserCounters, DenoiserReading, DenoiserSn
 use super::video_budget_measurement::{ActionRecord, RecordingMeasurement};
 use super::video_budget_report::ReportInput;
 use super::video_budget_stabilizer::{StabilizerCounters, StabilizerSnapshot, StabilizerWindow};
+use super::video_budget_three_a::{
+    AndroidTotals, AutoExposureTotals, EngineTotals, StatisticsTotals, ThreeAReading, ThreeASnapshot, ThreeATotals,
+    ThreeAWindow, WhiteEngineTotals, WhiteRenderTotals,
+};
 use super::video_render_integrity::{RecordingStartView, RenderRecordingIntegrity};
 use super::video_ui_smoke_clips::{ClipRecord, expectation_of};
 use super::video_ui_smoke_report::VideoUiStepRecord;
@@ -81,6 +85,7 @@ pub fn clean_measurement() -> RecordingMeasurement {
         integrity_after: after,
         stabilizer: known_stabilizer_window(),
         denoiser: known_denoiser_window(),
+        three_a: known_three_a_window(),
         timing_at_stop: timing_60s(),
         gpu_work_suppression_at_stop: GpuWorkSuppression::NONE,
         suppression_confirmed: true,
@@ -148,6 +153,57 @@ pub fn known_denoiser_window() -> DenoiserWindow {
         before: snapshot(5_000_000_000, [1_000, 20, 5, 3, 7, 2, 4, 6, 1, 100]),
         at_stop: snapshot(65_000_000_000, [1_050, 24, 7, 4, 10, 3, 6, 7, 2, 110]),
         after: snapshot(65_400_000_000, [1_060, 25, 7, 5, 11, 3, 6, 7, 3, 112]),
+    }
+}
+
+/// Автоматика 3A: наш AE и все источники живы, счётчики после запуска не нулевые. Разности: до остановки
+/// принято 40, к сохранению файла 48; движок — 60 и 66 результатов; бэкенд — потерянных меток 0 и 1.
+pub fn known_three_a_window() -> ThreeAWindow {
+    let snapshot = |boottime_ns: i64, accepted: u64, results_observed: u64, lost_stamps: u64| {
+        let mut reading = ThreeAReading::default();
+        reading.totals.auto_exposure = Some(AutoExposureTotals {
+            accepted,
+            ..AutoExposureTotals::default()
+        });
+        reading.totals.statistics = Some(StatisticsTotals {
+            requested: accepted * 4,
+            skipped_by_period: accepted * 12,
+        });
+        reading.totals.engine.results_observed = results_observed;
+        reading.totals.android.lost_exposure_stamps = lost_stamps;
+        reading.state.metering_every_n_frames = Some(4);
+        reading.render_max_age_ms = 250;
+        ThreeASnapshot::at(reading, Some(boottime_ns))
+    };
+    ThreeAWindow {
+        before: snapshot(5_000_000_000, 100, 1_000, 0),
+        at_stop: snapshot(65_000_000_000, 140, 1_060, 0),
+        after: snapshot(65_400_000_000, 148, 1_066, 1),
+    }
+}
+
+/// Худший по размеру отчёта случай автоматики 3A: все счётчики всех групп — девятизначные, обе `Option`-группы на месте.
+pub fn worst_three_a_window() -> ThreeAWindow {
+    let snapshot = |boottime_ns: i64, value: u64| {
+        let mut reading = ThreeAReading {
+            totals: ThreeATotals {
+                auto_exposure: Some(AutoExposureTotals::filled(value)),
+                statistics: Some(StatisticsTotals::filled(value)),
+                white_render: WhiteRenderTotals::filled(value),
+                engine: EngineTotals::filled(value),
+                white_engine: WhiteEngineTotals::filled(value),
+                android: AndroidTotals::filled(value),
+            },
+            render_max_age_ms: 250,
+            ..ThreeAReading::default()
+        };
+        reading.state.metering_every_n_frames = Some(15);
+        ThreeASnapshot::at(reading, Some(boottime_ns))
+    };
+    ThreeAWindow {
+        before: snapshot(599_999_999_999, 1),
+        at_stop: snapshot(599_999_999_999, 500_000_000),
+        after: snapshot(599_999_999_999, 999_999_999),
     }
 }
 
@@ -328,13 +384,29 @@ pub fn worst_measurement() -> RecordingMeasurement {
         BudgetAction::Still,
         BudgetAction::Zoom,
         BudgetAction::FlipFront,
+        BudgetAction::MeteringTap,
+        BudgetAction::LockHold,
+        BudgetAction::LockRelease,
+        BudgetAction::EvShift,
+        BudgetAction::EvReset,
+        BudgetAction::ManualExposure,
+        BudgetAction::AutoExposure,
+        BudgetAction::WhitePhone,
+        BudgetAction::WhiteAuto,
+        BudgetAction::WhiteManual,
     ]
     .into_iter()
     .map(|action| ActionRecord {
         action,
         started_at_ms: 599_999,
         took_ms: 599_999,
-        detail: long_text("действие"),
+        // Успешное действие пишет короткую фиксированную фразу шага (до ~60 символов); длинный свободный текст
+        // (причина драйвера) в записи действия — исключение, поэтому в худшем случае он один, у переворота камеры.
+        detail: if action == BudgetAction::FlipFront {
+            long_text("действие")
+        } else {
+            "движок держит ручные выдержку и ISO".to_owned()
+        },
     })
     .collect();
     RecordingMeasurement {
@@ -342,6 +414,7 @@ pub fn worst_measurement() -> RecordingMeasurement {
         integrity_after: huge(3),
         stabilizer: known_stabilizer_window(),
         denoiser: known_denoiser_window(),
+        three_a: worst_three_a_window(),
         timing_at_stop: full_timing(),
         gpu_work_suppression_at_stop: GpuWorkSuppression::NONE
             .suppressing(SuppressibleGpuWork::ColorScopes)

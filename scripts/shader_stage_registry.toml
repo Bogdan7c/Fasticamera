@@ -14,7 +14,11 @@
 #              Необязательное `extra_stages` — дополнительные стадии журнала, которые отдаёт ТОТ ЖЕ проход шейдера из
 #              тех же близнецов: список `{ summary_stage, layer, patterns }`, шаблоны — подмножество файлов самой записи
 #              (например, `video_warp` слоя `stabilization` у вариантов хвоста с варпом). Стадия журнала принадлежит
-#              ровно одной записи.
+#              ровно одной записи. Необязательное поле `source` стадии: `twin` (по умолчанию — числа по зонам из близнеца) или
+#              `cpu_read` — итог стадии CPU читает ЦЕЛИКОМ после fence и пишет в журнал сам, как есть (плитки статистики
+#              автоматики `ae_tiles` слоя `exposure` у вариантов `_awb` переднего прохода: те же файлы, что дают сводку
+#              `front_levels`, а файл может состоять только в одной записи, поэтому стадия объявлена тут). В таблице
+#              `--list` такая стадия идёт со статусом `copied`.
 #   copied   — решения стадии не сводятся по зонам, а КОПИРУЮТСЯ как есть в запись журнала (например, результат каждой
 #              плитки выравнивания `tile_align_lk` ложится в запись `denoise_align`, решение владельца FR33). Обязательны
 #              `layer` и `journal_record` (имя записи журнала, куда копируется результат). Близнеца у такой стадии нет:
@@ -76,6 +80,16 @@ patterns = [
     # Первый проход шумодава (шумодав включён): ту же работу над уровнями делает он.
     "crates/denoise-vulkan/shaders/fused_raw_hot_pack_{raw10,raw16}{,_awb}.comp",
     "crates/denoise-vulkan/shaders/fused_raw_area_hot_pack_{raw10,raw16}{,_awb}.comp",
+]
+# Сессия 05 (слой `exposure`): те же варианты `_awb` считают ещё и плитки статистики автоматики (сетка 32×24 из конфига);
+# итог читает CPU целиком и пишет в журнал как есть (запись `shader_summary`, стадия `ae_tiles`), без зон шейдера.
+extra_stages = [
+    { summary_stage = "ae_tiles", layer = "exposure", source = "cpu_read", patterns = [
+        "crates/isp-vulkan/shaders/viewfinder_front_cell_{raw10,raw16}_awb.comp",
+        "crates/isp-vulkan/shaders/viewfinder_front_cell_area_{raw10,raw16}_awb.comp",
+        "crates/denoise-vulkan/shaders/fused_raw_hot_pack_{raw10,raw16}_awb.comp",
+        "crates/denoise-vulkan/shaders/fused_raw_area_hot_pack_{raw10,raw16}_awb.comp",
+    ] },
 ]
 
 # Сессия 04 (слой `denoise`, «Denoise & Motion»): по записи на стадию журнала — у каждой своя таблица полей, свой размер

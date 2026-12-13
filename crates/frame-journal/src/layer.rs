@@ -2,7 +2,7 @@
 //!
 //! «Основа» — не слой из этого списка: она пишется всегда при включённом журнале (тип `BaseRecord`).
 //! Слои появляются вместе со своими сессиями плана (FR17): «Обработка и зум» (сессия 01a), «Скорость и кодер» (02),
-//! «Стабилизация и гироскоп» (03), «Denoise & Motion» (04).
+//! «Стабилизация и гироскоп» (03), «Denoise & Motion» (04), «Exposure», «White Balance», «Focus» (05).
 //! Механизм слоёв дополнительно проверяется пробным слоем `Probe`, который существует только в
 //! `#[cfg(test)]` внутри crate-а и в продукт не попадает.
 
@@ -24,6 +24,12 @@ pub enum JournalLayer {
     Stabilization,
     /// «Denoise & Motion» (сессия 04): решения шумодава по кадру и результат совмещения плиток на GPU.
     Denoise,
+    /// «Exposure» (сессия 05, FR38): кадр автоэкспозиции, замеры, решения движка, запросы к камере, результат кадра.
+    Exposure,
+    /// «White Balance» (сессия 05, FR38): применённое белое кадра, удерживаемое белое движка, оценка белого от HAL.
+    White,
+    /// «Focus» (сессия 05, FR38): состояние автофокуса и линзы кадра, план и исход фокусировки движка.
+    Focus,
     /// Пробный слой для тестов механизма. В сборке продукта его нет.
     #[cfg(test)]
     Probe,
@@ -37,6 +43,9 @@ impl JournalLayer {
         JournalLayer::SpeedEncoder,
         JournalLayer::Stabilization,
         JournalLayer::Denoise,
+        JournalLayer::Exposure,
+        JournalLayer::White,
+        JournalLayer::Focus,
     ];
     /// Все слои, известные этой сборке (в тестах включая пробный).
     #[cfg(test)]
@@ -45,6 +54,9 @@ impl JournalLayer {
         JournalLayer::SpeedEncoder,
         JournalLayer::Stabilization,
         JournalLayer::Denoise,
+        JournalLayer::Exposure,
+        JournalLayer::White,
+        JournalLayer::Focus,
         JournalLayer::Probe,
     ];
 
@@ -54,6 +66,9 @@ impl JournalLayer {
         JournalLayer::SpeedEncoder,
         JournalLayer::Stabilization,
         JournalLayer::Denoise,
+        JournalLayer::Exposure,
+        JournalLayer::White,
+        JournalLayer::Focus,
     ];
 
     /// Имя слоя в заголовке журнала и в конфиге запуска.
@@ -63,6 +78,9 @@ impl JournalLayer {
             JournalLayer::SpeedEncoder => "speed_encoder",
             JournalLayer::Stabilization => "stabilization",
             JournalLayer::Denoise => "denoise",
+            JournalLayer::Exposure => "exposure",
+            JournalLayer::White => "white",
+            JournalLayer::Focus => "focus",
             #[cfg(test)]
             JournalLayer::Probe => "probe",
         }
@@ -80,8 +98,11 @@ impl JournalLayer {
             JournalLayer::SpeedEncoder => 1,
             JournalLayer::Stabilization => 2,
             JournalLayer::Denoise => 3,
+            JournalLayer::Exposure => 4,
+            JournalLayer::White => 5,
+            JournalLayer::Focus => 6,
             #[cfg(test)]
-            JournalLayer::Probe => 4,
+            JournalLayer::Probe => 7,
         }
     }
 
@@ -258,7 +279,16 @@ mod tests {
         // «Все слои» в тестах — продуктовый и пробный, в порядке перечня `ALL`.
         assert_eq!(
             LayerSet::all().names(),
-            vec!["processing_zoom", "speed_encoder", "stabilization", "denoise", "probe"]
+            vec![
+                "processing_zoom",
+                "speed_encoder",
+                "stabilization",
+                "denoise",
+                "exposure",
+                "white",
+                "focus",
+                "probe"
+            ]
         );
     }
 
@@ -281,7 +311,28 @@ mod tests {
             Ok(LayerSet::empty().with(JournalLayer::Denoise))
         );
         assert_eq!(
-            LayerSet::from_names(["probe", "processing_zoom", "speed_encoder", "stabilization", "denoise"]),
+            LayerSet::from_names(["exposure"]),
+            Ok(LayerSet::empty().with(JournalLayer::Exposure))
+        );
+        assert_eq!(
+            LayerSet::from_names(["white"]),
+            Ok(LayerSet::empty().with(JournalLayer::White))
+        );
+        assert_eq!(
+            LayerSet::from_names(["focus"]),
+            Ok(LayerSet::empty().with(JournalLayer::Focus))
+        );
+        assert_eq!(
+            LayerSet::from_names([
+                "probe",
+                "processing_zoom",
+                "speed_encoder",
+                "stabilization",
+                "denoise",
+                "exposure",
+                "white",
+                "focus"
+            ]),
             Ok(LayerSet::all())
         );
         assert_eq!(LayerSet::from_names(["nope"]), Err(UnknownLayer("nope".to_owned())));
@@ -296,7 +347,10 @@ mod tests {
                 JournalLayer::ProcessingZoom,
                 JournalLayer::SpeedEncoder,
                 JournalLayer::Stabilization,
-                JournalLayer::Denoise
+                JournalLayer::Denoise,
+                JournalLayer::Exposure,
+                JournalLayer::White,
+                JournalLayer::Focus
             ]
         );
         assert!(!JournalLayer::PRODUCT.contains(&JournalLayer::Probe));
@@ -309,7 +363,19 @@ mod tests {
     #[test]
     fn layer_bits_are_distinct() {
         let masks: Vec<u32> = JournalLayer::ALL.iter().map(|layer| layer.mask()).collect();
-        assert_eq!(masks, vec![0b0_0001, 0b0_0010, 0b0_0100, 0b0_1000, 0b1_0000]);
+        assert_eq!(
+            masks,
+            vec![
+                0b0000_0001,
+                0b0000_0010,
+                0b0000_0100,
+                0b0000_1000,
+                0b0001_0000,
+                0b0010_0000,
+                0b0100_0000,
+                0b1000_0000
+            ]
+        );
     }
 
     #[test]

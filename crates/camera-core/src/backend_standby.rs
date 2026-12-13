@@ -10,6 +10,7 @@
 
 use camera_contract::control::CaptureIntent;
 use camera_contract::ids::CameraId;
+use camera_contract::request_ticket::RequestTicket;
 use camera_contract::stream::{ConfiguredStream, ResolvedStream};
 use serde::Serialize;
 
@@ -80,11 +81,13 @@ pub trait StandbyCamera {
     ) -> Result<ConfiguredStream, ConfigureFailure>;
 
     /// Повторяющийся запрос тёплой (экспозицию считает движок; фокус — непрерывный AF).
+    /// `ticket` — номер запроса из общего счётчика движка (FR40), смысл тот же, что у основной камеры.
     fn set_standby_repeating_request(
         &mut self,
         slot: StandbySlotId,
         intent: CaptureIntent,
         controls: &RequestControls,
+        ticket: RequestTicket,
     ) -> Result<(), RequestFailure>;
 
     /// Закрыть тёплую (сессию и устройство). Идемпотентно.

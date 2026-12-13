@@ -16,11 +16,13 @@
 
 use render_loop::viewfinder::SuppressibleGpuWork;
 
+use super::detail::emit_details;
 use super::video_budget_measurement::MeasurementSlot;
 use super::video_budget_obs::MeasureObs;
 use super::video_budget_record::{BudgetRecord, RecordSettings};
 use super::video_budget_report::{ReportInput, build_report};
 use super::video_budget_steps::{DualCamAim, PlanDualCam, PlanStabilization};
+use super::video_budget_three_a::{DETAIL_STAGE, ThreeAReport};
 use super::video_ui_smoke_runner::{MeasureCapture, RunnerTick, StepRunner};
 use super::video_ui_smoke_steps::SmokeStep;
 use super::video_ui_smoke_steps_settings::{EnterVideoMode, FormatPopover, FormatTarget};
@@ -153,9 +155,18 @@ impl VideoBudgetScenario {
         let (all_videos, all_stills) = context.camera_screen.recorded_video_media();
         let recorded_uris = all_videos.into_iter().skip(outcome.baseline_videos).collect();
         let still_uris = all_stills.into_iter().skip(outcome.baseline_stills).collect();
+        let measurement = run.slot.take();
+        // Раздел `three_a` в строку результата не лезет (предел 32 КиБ): уходит подробностями ДО результата.
+        if let Some(measurement) = measurement.as_ref() {
+            emit_details(
+                context,
+                DETAIL_STAGE,
+                ThreeAReport::of(&measurement.three_a).detail_items(),
+            );
+        }
         let report = build_report(ReportInput {
             plan: run.plan,
-            measurement: run.slot.take(),
+            measurement,
             clip: outcome.clips.into_iter().next(),
             steps: outcome.records,
             heat_start: run.heat_start,

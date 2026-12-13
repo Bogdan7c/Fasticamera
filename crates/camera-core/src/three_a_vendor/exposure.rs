@@ -8,6 +8,7 @@ use camera_contract::exposure_stamp::ExposureStamp;
 use camera_contract::three_a::{AeAfLock, ExposureCompensationSupport, LockSupport, PointOfInterest};
 
 use crate::command::UnsupportedThreeA;
+use crate::exposure_provenance::ExposureProvenance;
 use crate::request_controls::ExposurePlan;
 use crate::three_a_control::{ExposureController, ExposureDecision, PlanRefresh, ThreeAContext};
 use crate::three_a_exposure_limits::{DEFAULT_MANUAL_PREVIEW_SHUTTER_CAP, plan_manual_sensor};
@@ -79,6 +80,7 @@ fn plan_vendor_auto(context: &ThreeAContext<'_>) -> Result<ExposureDecision, Uns
         stamp: ExposureStamp::Explicit,
         adjustments,
         reach: ProductReach::Unbounded,
+        provenance: ExposureProvenance::UNATTRIBUTED,
     })
 }
 

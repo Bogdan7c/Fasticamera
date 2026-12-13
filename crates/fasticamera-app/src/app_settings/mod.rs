@@ -33,6 +33,9 @@ pub use startup::{AppSettingsStartup, open_app_settings};
 mod startup_tests;
 
 #[cfg(test)]
+mod runtime_metering_tests;
+
+#[cfg(test)]
 mod runtime_video_tests;
 
 #[cfg(test)]

@@ -4,6 +4,8 @@
 //! `ExposureControllerConfig`); здесь — то, что решает поток рендера: как долго просить статистику
 //! на каждом кадре, пока первой оценки сцены нет.
 
+use std::num::NonZeroU32;
+
 use scene_estimation::exposure::{ExposureControllerConfig, MeteringConfig, SceneChangeConfig};
 use serde::{Deserialize, Serialize};
 
@@ -21,7 +23,9 @@ pub struct AutoExposureConfig {
     pub cold_start_every_frame_limit: u32,
     /// Установившийся период статистики кадра на GPU: она считается на каждом N-м обработанном кадре (1 — на
     /// каждом). Статистика нужна AE; пока кадры спрятаны холодным стартом белой или AE просит «каждый кадр»,
-    /// считается чаще. Без AE на потоке рендера она не считается вовсе.
+    /// считается чаще. Без AE на потоке рендера она не считается вовсе. Это СТАРТОВОЕ значение: на ходу период меняет
+    /// команда `ViewfinderCommand::SetStatisticsPeriod` (настройка «Metering rate», 1…15), а приложение при запуске
+    /// накладывает на это поле выбор человека или флаг приёмки (`app_config.launch_pins.metering_period`).
     pub statistics_every_n_frames: u32,
     /// Шаг квантования остаточной подтяжки, EV. Подтяжка входит в ключ кэша параметров ISP: без квантования она
     /// дрожала бы в четвёртом знаке с каждым замером и параметры пересчитывались бы на каждом кадре. Со шагом
@@ -73,6 +77,11 @@ pub enum AutoExposureConfigError {
 }
 
 impl AutoExposureConfig {
+    /// Стартовый период статистики кадра как число, которое нельзя перепутать с нулём (нуль — ошибка секции).
+    pub fn statistics_period(&self) -> Result<NonZeroU32, AutoExposureConfigError> {
+        NonZeroU32::new(self.statistics_every_n_frames).ok_or(AutoExposureConfigError::StatisticsEveryZero)
+    }
+
     /// Проверяет секцию.
     pub fn validate(&self) -> Result<(), AutoExposureConfigError> {
         self.metering
@@ -81,9 +90,7 @@ impl AutoExposureConfig {
         self.controller
             .validate()
             .map_err(|error| AutoExposureConfigError::Controller(error.to_string()))?;
-        if self.statistics_every_n_frames == 0 {
-            return Err(AutoExposureConfigError::StatisticsEveryZero);
-        }
+        self.statistics_period()?;
         if !(self.residual_gain_step_ev.is_finite() && self.residual_gain_step_ev > 0.0) {
             return Err(AutoExposureConfigError::ResidualGainStep(
                 self.residual_gain_step_ev.to_string(),
@@ -106,6 +113,7 @@ mod tests {
         assert_eq!(config.validate(), Ok(()));
         assert_eq!(config.cold_start_every_frame_limit, 30);
         assert_eq!(config.statistics_every_n_frames, 4, "каждый 4-й кадр: 15 Гц при 60 к/с");
+        assert_eq!(config.statistics_period().map(NonZeroU32::get), Ok(4));
     }
 
     #[test]
@@ -116,6 +124,10 @@ mod tests {
         };
         let error = zero_period.validate().expect_err("0 — не период");
         assert_eq!(error, AutoExposureConfigError::StatisticsEveryZero);
+        assert_eq!(
+            zero_period.statistics_period(),
+            Err(AutoExposureConfigError::StatisticsEveryZero)
+        );
         assert!(
             error
                 .to_string()

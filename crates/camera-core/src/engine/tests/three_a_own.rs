@@ -26,7 +26,7 @@ use crate::three_a_status::{AdjustmentReason, AutoExposureProgress, ControlParam
 use crate::three_a_vendor::VendorFocus;
 
 /// Метка кадра `frame` на той же шкале, что у `result_meta`.
-fn timestamp(frame: i64) -> i64 {
+pub(super) fn timestamp(frame: i64) -> i64 {
     1_000_000_000 + frame * 16_666_667
 }
 
@@ -59,6 +59,15 @@ impl OwnRig {
     }
 
     pub(super) fn with_exposure_config(exposure: OwnExposureConfig) -> Self {
+        Self::with_exposure_config_and_journal(exposure, frame_journal::JournalSink::disabled())
+    }
+
+    /// Стенд с защитой 50 Гц и приёмником журнала в движке (запись запросов и вердиктов о предложениях).
+    pub(super) fn with_journal(journal: frame_journal::JournalSink) -> Self {
+        Self::with_exposure_config_and_journal(protected_exposure_config(), journal)
+    }
+
+    fn with_exposure_config_and_journal(exposure: OwnExposureConfig, journal: frame_journal::JournalSink) -> Self {
         let config = CameraEngineConfig {
             three_a: ThreeAConfig {
                 exposure,
@@ -82,7 +91,7 @@ impl OwnRig {
             )
             .with_exposure_directive_slot(directives.clone())
             .with_flicker_protection(config.three_a.exposure.flicker.setting_for(MainsFrequency::Hz50));
-        let mut rig = Rig::with_wiring(config, wiring);
+        let mut rig = Rig::with_wiring_and_journal(config, wiring, journal);
         rig.start_streaming_on_wide();
         Self {
             rig,
@@ -108,9 +117,20 @@ impl OwnRig {
 
     /// Рендер положил предложение по кадру `frame`.
     pub(super) fn propose(&mut self, frame: i64, target: f64, convergence: ProposalConvergence) {
+        self.propose_measured_on(frame, target, convergence, "2");
+    }
+
+    /// Предложение по кадру `frame`, измеренное на камере `camera` (чужая камера отсеивается воротами, 13b).
+    pub(super) fn propose_measured_on(
+        &mut self,
+        frame: i64,
+        target: f64,
+        convergence: ProposalConvergence,
+        camera: &str,
+    ) {
         self.channel.publish(ExposureProposal {
             measured_frame: SensorTimestamp::from_nanos(timestamp(frame)),
-            measured_on: CameraTag::of(&camera_id("2")),
+            measured_on: CameraTag::of(&camera_id(camera)),
             target: ExposureProduct::from_seconds_iso(target).expect("цель"),
             metered_area: MeteredArea::WholeFrame,
             convergence,
@@ -127,6 +147,17 @@ impl OwnRig {
             self.rig.engine.refresh_three_a(self.rig.now);
             self.rig.pump();
         }
+    }
+
+    /// Рендер сообщил, что точка тапа устарела (ящик наблюдений нашего AE), и движок это прочитал.
+    pub(super) fn observe_point_obsolete(&mut self, observation: camera_contract::scene_change::PointObsolete) {
+        self.channel.publish_point_obsolete(observation);
+        self.deliver_pushes();
+    }
+
+    /// Сколько предложений ворота отбросили как устаревшие (прежний счётчик диагностики).
+    pub(super) fn stale_count(&self) -> u64 {
+        self.stale.load(Ordering::SeqCst)
     }
 
     pub(super) fn sensor(&self) -> (Duration, u32) {

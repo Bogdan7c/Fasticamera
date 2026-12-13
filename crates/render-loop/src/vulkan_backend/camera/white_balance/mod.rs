@@ -23,9 +23,11 @@ pub(in crate::vulkan_backend::camera) mod applied;
 mod cold_start;
 mod diagnostics;
 mod hal_white;
+mod journal_facts;
 mod sources;
 
 pub(in crate::vulkan_backend::camera) use hal_white::HalWhiteTracker;
+pub use journal_facts::{ColdStartNote, WhiteFrameFacts};
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -104,6 +106,8 @@ pub struct WhiteBalanceRunner {
     next_stream_id: u64,
     hal: HalWhiteTracker,
     hal_white: Option<CctDuv>,
+    /// Что холодный старт решил на последнем кадре `plan_frame` (для журнала: `white_frame.cold_start`).
+    last_cold_start: Option<ColdStartNote>,
     counters: RunnerCounters,
 }
 
@@ -131,6 +135,7 @@ impl WhiteBalanceRunner {
             next_stream_id: 0,
             hal: HalWhiteTracker::default(),
             hal_white: None,
+            last_cold_start: None,
             counters: RunnerCounters::default(),
         })
     }
@@ -153,6 +158,7 @@ impl WhiteBalanceRunner {
         let verdict = self.cold_start.decide(request.map(|request| request.while_awaiting));
         let shown = verdict != ColdStartVerdict::Hide;
         let applied = self.applied.advance(passport.sensor_timestamp.as_nanos(), shown);
+        self.last_cold_start = ColdStartNote::of_frame(cold_start_before, request, verdict);
         self.note_cold_start(cold_start_before, verdict);
         self.note_hal(passport);
         if applied.without_directive {
@@ -281,6 +287,9 @@ fn directive_is_notable(previous: Option<&WhiteDirective>, next: &WhiteDirective
 #[cfg(test)]
 #[path = "applied_tests.rs"]
 mod applied_tests;
+#[cfg(test)]
+#[path = "journal_facts_tests.rs"]
+mod journal_facts_tests;
 #[cfg(test)]
 #[path = "runner_tests.rs"]
 mod runner_tests;

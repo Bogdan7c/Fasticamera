@@ -73,6 +73,8 @@ impl Phone {
             integrity: RenderRecordingIntegrity::default(),
             stabilizer: StabilizerReading::default(),
             denoiser: Default::default(),
+            three_a: Default::default(),
+            control: Default::default(),
             gpu_work_suppression: GpuWorkSuppression::NONE,
             late_latch: render_loop::config::LateLatchMode::Disabled,
         });
@@ -733,6 +735,10 @@ fn a_pause_that_the_scenario_did_not_ask_for_fails_instead_of_being_waited_out()
 // чтобы этот не перерос предел размера модуля.
 #[path = "video_budget_record_stabilizer_tests.rs"]
 mod stabilizer;
+
+// Тесты раздела `three_a` (те же три снимка, что у `stabilizer`) — отдельным файлом (предел размера модуля).
+#[path = "video_budget_record_three_a_tests.rs"]
+mod three_a;
 
 // Тесты паузы перед нажатием `Record` (`pre_record_ms` плана) — отдельным файлом (предел размера модуля).
 #[path = "video_budget_record_pre_record_tests.rs"]

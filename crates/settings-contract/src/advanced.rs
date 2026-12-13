@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::metering_period::MeteringPeriod;
 use crate::quality::EncoderQuality;
 
 /// Сила коррекции виньетирования объектива (решение 173).
@@ -93,6 +94,8 @@ pub struct AdvancedSettings {
     pub lens_shading: LensShadingSetting,
     /// Кто замеряет экспозицию.
     pub metering: MeteringOwner,
+    /// Как часто наша автоматика замеряет яркость: каждый N-й кадр, N = 1…15 (FR39). Файл без поля берёт 4.
+    pub metering_period: MeteringPeriod,
     /// Папка снимков.
     pub media_folder: MediaFolder,
 }

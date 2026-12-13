@@ -100,6 +100,8 @@ pub struct FlightRecorderSection {
     pub stabilization_queue_capacity: Option<usize>,
     /// Ёмкость полосы `processing` слоёв `denoise` и `processing_zoom` (сессия 04, E38).
     pub processing_queue_capacity: Option<usize>,
+    /// Ёмкость полосы `three_a` слоёв `exposure`, `white` и `focus` (сессия 05, E38).
+    pub three_a_queue_capacity: Option<usize>,
     /// Настройки выборки питания и батареи (подсекция `environment`).
     pub environment: EnvironmentSection,
 }
@@ -260,6 +262,7 @@ impl FlightRecorderSection {
             processing_queue_capacity: self
                 .processing_queue_capacity
                 .unwrap_or(defaults.processing_queue_capacity),
+            three_a_queue_capacity: self.three_a_queue_capacity.unwrap_or(defaults.three_a_queue_capacity),
         }
     }
 }

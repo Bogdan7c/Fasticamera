@@ -54,6 +54,19 @@ KNOWN_KINDS = frozenset(
         "zoom_plan",
         "zoom_plan_changed",
         "stream_change",
+        # Слои exposure, white и focus (сессия 05; общая полоса three_a): экспозиция (кадр обработки, замер, ворота предложения,
+        # запрос с номером, снятие точки, кадр с эхом номера), белое (кадр, состояние, оценка HAL) и фокус (кадр, состояние).
+        "ae_frame",
+        "ae_metering",
+        "ae_proposal_review",
+        "ae_request",
+        "ae_point_released",
+        "exposure_frame",
+        "white_frame",
+        "white_state",
+        "white_hint",
+        "focus_frame",
+        "focus_state",
         "footer",
     }
 )

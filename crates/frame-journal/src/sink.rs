@@ -4,9 +4,10 @@
 //! проверка флага, вызов `make()` и `try_send` фиксированной структуры. Очередь полна — запись
 //! выброшена, а потеря посчитана атомарным счётчиком (инвариант 3).
 //!
-//! У приёмника четыре полосы: основная очередь (записи основы и слоёв, маленькие), полоса сводок шейдера (записи по
-//! ≈ 48 КБ под сетку 32×32), полоса слоя `stabilization` (записи до ≈ 2,4 КБ) и полоса `processing` слоёв `denoise`
-//! и `processing_zoom` (записи порядка килобайта). Все — `std::sync::mpsc::sync_channel`: он выделяет все места заранее при создании,
+//! У приёмника пять полос: основная очередь (записи основы и слоёв, маленькие), полоса сводок шейдера (записи по
+//! ≈ 48 КБ под сетку 32×32), полоса слоя `stabilization` (записи до ≈ 2,4 КБ), полоса `processing` слоёв `denoise`
+//! и `processing_zoom` (записи порядка килобайта) и полоса `three_a` слоёв `exposure`, `white`, `focus` (записи до
+//! ≈ 300 байт). Все — `std::sync::mpsc::sync_channel`: он выделяет все места заранее при создании,
 //! поэтому `try_send` — это копирование памяти без аллокации, а замок берётся, только если получатель уснул
 //! на этом канале, чего поток записи не делает (он лишь опрашивает `try_recv`).
 
@@ -18,9 +19,10 @@ use crate::clock::boottime_ns;
 use crate::file_epoch::{FileEpochCounter, JournalFileEpoch};
 use crate::layer::{JournalLayer, LayerSet, WarpGridDetail};
 use crate::record::{
-    BaseRecord, DenoiseRecord, ProcessingLaneRecord, ProcessingRecordError, ProcessingZoomRecord, QueuedRecord,
-    SpeedEncoderRecord, StabConfigRecord, StabRecordError, StabilizationRecord, StampedProcessing, StampedRecord,
-    StampedStabilization,
+    BaseRecord, DenoiseRecord, ExposureRecord, FocusRecord, ProcessingLaneRecord, ProcessingRecordError,
+    ProcessingZoomRecord, QueuedRecord, SpeedEncoderRecord, StabConfigRecord, StabRecordError, StabilizationRecord,
+    StampedProcessing, StampedRecord, StampedStabilization, StampedThreeA, ThreeARecord, ThreeARecordError,
+    WhiteRecord,
 };
 use crate::summary::{JournalSummaryGrid, ShaderSummaryRecord, StampedSummary, SummaryShapeError};
 
@@ -30,6 +32,7 @@ pub(crate) struct SinkLanes {
     pub summaries: SyncSender<StampedSummary>,
     pub stabilization: SyncSender<StampedStabilization>,
     pub processing: SyncSender<StampedProcessing>,
+    pub three_a: SyncSender<StampedThreeA>,
 }
 
 /// Общая часть приёмников и службы: флаги, очередь, счётчик потерь.
@@ -59,6 +62,11 @@ pub(crate) struct SinkShared {
     lost_processing: AtomicU64,
     /// Ошибка сборки записи полосы `processing` уже попала в лог.
     malformed_processing_logged: AtomicBool,
+    /// Записи полосы `three_a`, выброшенные приёмником (полоса полна или запись не собрана); забирает
+    /// [`Self::take_lost_three_a`].
+    lost_three_a: AtomicU64,
+    /// Ошибка сборки записи полосы `three_a` уже попала в лог.
+    malformed_three_a_logged: AtomicBool,
     /// Полная сетка искажения стабилизатора (FR30) включена на эту запись; читается без замка.
     full_warp_grid: AtomicBool,
     /// Сколько файлов записи служба открыла; продюсеры читают номер без замка ([`JournalSink::file_epoch`]).
@@ -81,6 +89,8 @@ impl SinkShared {
             malformed_stabilization_logged: AtomicBool::new(false),
             lost_processing: AtomicU64::new(0),
             malformed_processing_logged: AtomicBool::new(false),
+            lost_three_a: AtomicU64::new(0),
+            malformed_three_a_logged: AtomicBool::new(false),
             full_warp_grid: AtomicBool::new(false),
             file_epoch: FileEpochCounter::default(),
             lanes: OnceLock::new(),
@@ -194,6 +204,30 @@ impl SinkShared {
         }
     }
 
+    /// Ставит запись на полосу `three_a` с меткой «сейчас». Не ждёт: полна полоса — потеря +1.
+    pub(crate) fn push_three_a(&self, record: ThreeARecord) {
+        let stamped = StampedThreeA {
+            timestamp_ns: boottime_ns(),
+            record,
+        };
+        let accepted = match self.lanes.get() {
+            Some(lanes) => lanes.three_a.try_send(stamped).is_ok(),
+            None => false,
+        };
+        if !accepted {
+            self.lost_three_a.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Запись полосы `three_a` не собрана (имя источника длиннее ёмкости, поправок больше ёмкости): это ошибка
+    /// продюсера, а не нагрузка. Запись считается потерянной (видно в итоге журнала), причина один раз попадает в лог.
+    pub(crate) fn note_malformed_three_a(&self, error: ThreeARecordError) {
+        self.lost_three_a.fetch_add(1, Ordering::Relaxed);
+        if !self.malformed_three_a_logged.swap(true, Ordering::Relaxed) {
+            tracing::warn!(%error, "frame-journal: a three_a-lane record cannot be built and is dropped");
+        }
+    }
+
     /// Запись полосы `processing` не собрана (плиток больше ёмкости, длинный идентификатор камеры): это ошибка
     /// продюсера, а не нагрузка. Запись считается потерянной (видно в итоге журнала), причина один раз попадает в лог.
     pub(crate) fn note_malformed_processing(&self, error: ProcessingRecordError) {
@@ -239,6 +273,11 @@ impl SinkShared {
     /// Забирает и обнуляет счётчик потерь полосы `processing`.
     pub(crate) fn take_lost_processing(&self) -> u64 {
         self.lost_processing.swap(0, Ordering::Relaxed)
+    }
+
+    /// Забирает и обнуляет счётчик потерь полосы `three_a`.
+    pub(crate) fn take_lost_three_a(&self) -> u64 {
+        self.lost_three_a.swap(0, Ordering::Relaxed)
     }
 }
 
@@ -357,6 +396,37 @@ impl JournalSink {
         match make() {
             Ok(record) => shared.push_processing(ProcessingLaneRecord::ProcessingZoom(record)),
             Err(error) => shared.note_malformed_processing(error),
+        }
+    }
+
+    /// Отдаёт запись слоя «Exposure» по полосе `three_a`. Слой (или журнал) выключен — `make` НЕ вызывается (ни
+    /// вычислений, ни копирования записи). Запись, которую не удалось собрать (поправок больше ёмкости), не молчит: она
+    /// считается потерянной на полосе `three_a` и один раз попадает в лог. Плитки замера (`ae_tiles`) идут не здесь, а
+    /// по полосе сводок: [`Self::emit_shader_summary`] со слоем [`JournalLayer::Exposure`].
+    pub fn emit_exposure(&self, make: impl FnOnce() -> Result<ExposureRecord, ThreeARecordError>) {
+        self.emit_three_a(JournalLayer::Exposure, || make().map(ThreeARecord::from));
+    }
+
+    /// Отдаёт запись слоя «White Balance» по полосе `three_a`. Слой (или журнал) выключен — `make` НЕ вызывается.
+    /// Ошибка сборки (имя источника длиннее ёмкости) — как у [`Self::emit_exposure`].
+    pub fn emit_white(&self, make: impl FnOnce() -> Result<WhiteRecord, ThreeARecordError>) {
+        self.emit_three_a(JournalLayer::White, || make().map(ThreeARecord::from));
+    }
+
+    /// Отдаёт запись слоя «Focus» по полосе `three_a`. Слой (или журнал) выключен — `make` НЕ вызывается. Ошибка
+    /// сборки — как у [`Self::emit_exposure`].
+    pub fn emit_focus(&self, make: impl FnOnce() -> Result<FocusRecord, ThreeARecordError>) {
+        self.emit_three_a(JournalLayer::Focus, || make().map(ThreeARecord::from));
+    }
+
+    /// Общая отдача на полосу `three_a`: проверка слоя и учёт ошибки сборки в одном месте.
+    fn emit_three_a(&self, layer: JournalLayer, make: impl FnOnce() -> Result<ThreeARecord, ThreeARecordError>) {
+        let Some(shared) = self.shared.as_ref().filter(|shared| shared.is_layer_active(layer)) else {
+            return;
+        };
+        match make() {
+            Ok(record) => shared.push_three_a(record),
+            Err(error) => shared.note_malformed_three_a(error),
         }
     }
 

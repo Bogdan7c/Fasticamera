@@ -7,6 +7,7 @@
 
 use camera_contract::control::CaptureIntent;
 use camera_contract::ids::CameraId;
+use camera_contract::request_ticket::RequestTicket;
 use camera_contract::stream::{ConfiguredStream, ResolvedStream};
 use camera_core::backend::{ConfigureFailure, DeviceGeneration, OpenFailure, RequestFailure, SessionGeneration};
 use camera_core::backend_secondary::{SecondaryCamera, SecondarySupport};
@@ -102,6 +103,7 @@ impl SecondaryCamera for AndroidCameraBackend {
         &mut self,
         intent: CaptureIntent,
         controls: &RequestControls,
+        ticket: RequestTicket,
     ) -> Result<(), RequestFailure> {
         self.reap_retired_readers();
         let (Some(device), Some(session)) = (self.secondary.device.as_ref(), self.secondary.session.as_mut()) else {
@@ -112,7 +114,7 @@ impl SecondaryCamera for AndroidCameraBackend {
             catalog: &self.catalog,
             diagnostics: &self.diagnostics,
         };
-        apply_repeating_request(&env, device, session, intent, controls)
+        apply_repeating_request(&env, device, session, intent, controls, ticket)
     }
 
     fn close_secondary(&mut self) {

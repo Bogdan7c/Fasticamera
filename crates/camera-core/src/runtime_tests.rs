@@ -108,8 +108,9 @@ impl CameraBackend for GatedBackend {
         &mut self,
         intent: CaptureIntent,
         controls: &RequestControls,
+        ticket: camera_contract::request_ticket::RequestTicket,
     ) -> Result<(), RequestFailure> {
-        self.inner.set_repeating_request(intent, controls)
+        self.inner.set_repeating_request(intent, controls, ticket)
     }
     fn submit_focus_trigger(
         &mut self,

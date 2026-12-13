@@ -19,6 +19,7 @@ use camera_contract::stream::{ResolvedStream, StreamMode};
 use super::frame_rate_fallback::{
     ConfigureAttempt, FrameRateFallbackChoice, choose_fallback_after_rejected_even_half, choose_frame_rate_fallback,
 };
+use super::three_a::PlannedRequest;
 use super::{CameraEngine, Halt, LOG_TARGET, LiveSession, OpenDevice, RepeatingRequest};
 use crate::backend::{ConfigureFailure, DeviceGeneration, OpenFailure, RequestFailure, SessionGeneration};
 use crate::event::CameraEvent;
@@ -237,12 +238,7 @@ impl CameraEngine {
                 self.events.push(CameraEvent::StreamConfigured {
                     stream: configured.clone(),
                 });
-                self.session = Some(LiveSession {
-                    generation,
-                    configured,
-                    repeating: None,
-                    slow_pipeline: super::slow_pipeline::SlowShutterPipeline::default(),
-                });
+                self.session = Some(LiveSession::new(generation, configured));
                 Ok(())
             }
             Err(ConfigureFailure::DeviceDisconnected) => {
@@ -408,9 +404,12 @@ impl CameraEngine {
             flicker: self.flicker,
         };
         if current != Some(wanted) {
-            self.start_repeating(wanted, now)?;
+            self.start_repeating(wanted, &planned, now)?;
         }
-        self.finish_planned_request(planned, now)
+        let finished = self.finish_planned_request(planned, now);
+        // Запрос и триггер тапа могли сменить план или прогресс фокуса: журнал сверяется с видом фокуса.
+        self.note_focus_state();
+        finished
     }
 
     /// Повторяющегося запроса нет: состояние «устройство открыто».
@@ -432,7 +431,12 @@ impl CameraEngine {
         }
     }
 
-    fn start_repeating(&mut self, request: RepeatingRequest, now: Instant) -> Result<(), Halt> {
+    fn start_repeating(
+        &mut self,
+        request: RepeatingRequest,
+        planned: &PlannedRequest,
+        now: Instant,
+    ) -> Result<(), Halt> {
         let should_flush = self.session.as_ref().is_some_and(|session| {
             session.repeating.is_some()
                 && !self.three_a.has_active_bracket()
@@ -444,20 +448,31 @@ impl CameraEngine {
                 return Err(self.fail_from_request_failure(failure, now));
             }
             if let Some(session) = &mut self.session {
-                session.repeating = None;
+                session.clear_repeating();
                 session.slow_pipeline.note_flushed(request.controls.exposure);
             }
         }
         // Защита от мерцания — до запроса: бэкенд строит режим ANTIBANDING из неё (вендорский AE).
         self.backend.set_flicker_protection(request.flicker);
-        match self.backend.set_repeating_request(request.intent, &request.controls) {
+        // Номер выдаётся только здесь: запрос решено отправлять (план отличается от текущего, сброс конвейера
+        // позади). Расходуется и при отказе бэкенда; «в силе» становится только после `Ok` (E24).
+        let ticket = self.request_tickets.issue();
+        match self
+            .backend
+            .set_repeating_request(request.intent, &request.controls, ticket)
+        {
             Ok(()) => {
                 let Some(session) = &mut self.session else {
                     return Ok(());
                 };
-                session.repeating = Some(request);
+                // Контекст для журнала берётся до того, как запрос стал «в силе»: якорь — результат, который видел
+                // движок в момент отправки.
+                let generation = session.generation;
+                let frame_duration = session.configured.stream.frame_rate.frame_duration();
+                session.accept_repeating(request, ticket);
                 session.slow_pipeline.note_submitted(request.controls.exposure);
                 let stream = session.configured.clone();
+                self.journal_request_accepted(ticket, request, planned, generation, frame_duration);
                 self.reconfiguring = false;
                 self.transition(CameraState::Streaming { stream });
                 // Кадры пойдут на экран: объектив с этого момента «показан» (первый показ — не смена).
@@ -472,7 +487,7 @@ impl CameraEngine {
         match self.backend.stop_repeating() {
             Ok(()) => {
                 if let Some(session) = &mut self.session {
-                    session.repeating = None;
+                    session.clear_repeating();
                     session.slow_pipeline.reset();
                 }
                 self.end_three_a_stream();

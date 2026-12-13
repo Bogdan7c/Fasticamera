@@ -104,7 +104,7 @@ fn effective(adjustments: &[RenderAdjustment]) -> Effective {
             // Вид (ручки и основа): строки вида (14o) ставят его заявкой и возвращают, продукт шлёт свой.
             RenderAdjustment::Viewfinder(ViewfinderCommand::SetLook(look)) => current.look = Some(Arc::clone(look)),
             RenderAdjustment::Viewfinder(ViewfinderCommand::SetToneBase(base)) => current.tone_base = Some(*base),
-            // Место, приборы и коррекция виньетирования — настройки продукта, сценарий их не трогает и не откатывает.
+            // Место, приборы, коррекция виньетирования и частота замера — настройки продукта, сценарий их не трогает и не откатывает.
             RenderAdjustment::Viewfinder(
                 ViewfinderCommand::SetCrop(_)
                 | ViewfinderCommand::SetFraming(_)
@@ -116,6 +116,7 @@ fn effective(adjustments: &[RenderAdjustment]) -> Effective {
                 | ViewfinderCommand::SetDenoiseAlignment(_)
                 | ViewfinderCommand::SetDenoisePolicy(_)
                 | ViewfinderCommand::SetDenoiseStrength(_)
+                | ViewfinderCommand::SetStatisticsPeriod(_)
                 | ViewfinderCommand::SetDualCam(_),
             ) => {}
             RenderAdjustment::Viewfinder(ViewfinderCommand::SuppressGpuWork(mask)) => current.suppression = *mask,

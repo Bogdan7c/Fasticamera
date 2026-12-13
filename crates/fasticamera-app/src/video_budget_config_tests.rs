@@ -312,3 +312,151 @@ fn pre_record_ms_outside_the_range_is_refused_with_the_field_name() {
             .contains("video_budget.pre_record_ms")
     );
 }
+
+fn control_plan(duration_ms: u64, actions: &[&str]) -> Result<VideoBudgetPlan, VideoBudgetPlanError> {
+    let list = actions
+        .iter()
+        .map(|name| format!("\"{name}\""))
+        .collect::<Vec<_>>()
+        .join(",");
+    let plan: VideoBudgetPlan =
+        parse(&format!(r#"{{"duration_ms":{duration_ms},"actions":[{list}]}}"#)).expect("форма плана верна");
+    plan.validate().map(|()| plan)
+}
+
+#[test]
+fn the_camera_control_actions_are_read_by_their_documented_names() {
+    let names = [
+        ("metering_tap", BudgetAction::MeteringTap),
+        ("lock_hold", BudgetAction::LockHold),
+        ("lock_release", BudgetAction::LockRelease),
+        ("ev_shift", BudgetAction::EvShift),
+        ("ev_reset", BudgetAction::EvReset),
+        ("manual_exposure", BudgetAction::ManualExposure),
+        ("auto_exposure", BudgetAction::AutoExposure),
+        ("white_phone", BudgetAction::WhitePhone),
+        ("white_auto", BudgetAction::WhiteAuto),
+        ("white_manual", BudgetAction::WhiteManual),
+    ];
+    for (name, expected) in names {
+        let parsed: BudgetAction = serde_json::from_str(&format!("\"{name}\"")).expect("имя действия");
+        assert_eq!(parsed, expected, "{name}");
+        assert!(
+            parsed.is_camera_control(),
+            "{name}: управление кадром подтверждается движком"
+        );
+    }
+    for old in [
+        BudgetAction::PauseResume,
+        BudgetAction::Still,
+        BudgetAction::Zoom,
+        BudgetAction::FlipFront,
+    ] {
+        assert!(
+            !old.is_camera_control(),
+            "{old:?}: прежнее действие подтверждается экраном и рендером"
+        );
+    }
+}
+
+#[test]
+fn a_full_forty_second_recording_with_every_control_action_is_a_valid_plan() {
+    let all = [
+        "metering_tap",
+        "lock_hold",
+        "lock_release",
+        "ev_shift",
+        "ev_reset",
+        "manual_exposure",
+        "auto_exposure",
+        "white_phone",
+        "white_auto",
+        "white_manual",
+    ];
+
+    let plan = control_plan(40_000, &all).expect("40 с хватает: 10 действий и 11 долей по 3 с и более");
+
+    assert_eq!(plan.actions.len(), 10);
+}
+
+#[test]
+fn a_recording_too_short_for_its_control_actions_is_refused_with_the_needed_length() {
+    let all = ["metering_tap", "ev_shift", "lock_hold", "white_phone"];
+
+    // 4 действия и 5 долей по 3000 мс = 15 000 мс; 14 000 не хватает.
+    assert_eq!(
+        control_plan(14_000, &all),
+        Err(VideoBudgetPlanError::DurationTooShortForControlActions {
+            value: 14_000,
+            actions: 4,
+            required: 15_000
+        })
+    );
+    assert!(control_plan(15_000, &all).is_ok());
+    // Прежние действия под это правило не попадают: им хватает 6 секунд, как раньше.
+    assert!(control_plan(6_000, &["pause_resume", "still", "zoom", "flip_front"]).is_ok());
+}
+
+#[test]
+fn a_releasing_action_before_or_without_its_pair_is_refused() {
+    for (releasing, pair, name) in [
+        (BudgetAction::LockRelease, BudgetAction::LockHold, "lock_release"),
+        (BudgetAction::EvReset, BudgetAction::EvShift, "ev_reset"),
+        (
+            BudgetAction::AutoExposure,
+            BudgetAction::ManualExposure,
+            "auto_exposure",
+        ),
+    ] {
+        let expected = Err(VideoBudgetPlanError::ActionWithoutEarlierPair {
+            action: releasing,
+            requires: pair,
+        });
+        assert_eq!(control_plan(60_000, &[name]), expected, "{name} без пары");
+        let pair_name = match pair {
+            BudgetAction::LockHold => "lock_hold",
+            BudgetAction::EvShift => "ev_shift",
+            _ => "manual_exposure",
+        };
+        assert_eq!(control_plan(60_000, &[name, pair_name]), expected, "{name} раньше пары");
+        assert!(control_plan(60_000, &[pair_name, name]).is_ok(), "{name} после пары");
+    }
+}
+
+#[test]
+fn an_ev_shift_inside_the_fully_manual_window_is_refused_because_the_engine_ignores_it() {
+    assert_eq!(
+        control_plan(60_000, &["manual_exposure", "ev_shift", "ev_reset", "auto_exposure"]),
+        Err(VideoBudgetPlanError::EvShiftWhileFullyManual)
+    );
+    assert!(
+        control_plan(60_000, &["ev_shift", "manual_exposure", "auto_exposure", "ev_reset"]).is_ok(),
+        "сдвиг до ручной экспозиции и сброс после возврата в авто — допустимы"
+    );
+}
+
+#[test]
+fn actions_that_break_or_freeze_under_a_lock_are_refused_between_lock_hold_and_lock_release() {
+    for broken in ["metering_tap", "ev_shift", "white_auto"] {
+        let expected_action = match broken {
+            "metering_tap" => BudgetAction::MeteringTap,
+            "ev_shift" => BudgetAction::EvShift,
+            _ => BudgetAction::WhiteAuto,
+        };
+        assert_eq!(
+            control_plan(60_000, &["lock_hold", broken, "lock_release"]),
+            Err(VideoBudgetPlanError::ActionWhileLocked {
+                action: expected_action
+            }),
+            "{broken} под блокировкой"
+        );
+        assert!(
+            control_plan(60_000, &[broken, "lock_hold", "lock_release"]).is_ok(),
+            "{broken} до блокировки"
+        );
+        assert!(
+            control_plan(60_000, &["lock_hold", "lock_release", broken]).is_ok(),
+            "{broken} после снятия блокировки"
+        );
+    }
+}

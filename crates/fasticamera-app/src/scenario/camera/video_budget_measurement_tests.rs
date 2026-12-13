@@ -112,6 +112,7 @@ fn the_slot_hands_the_measurement_over_once() {
         integrity_after: integrity(2),
         stabilizer: StabilizerWindow::default(),
         denoiser: DenoiserWindow::default(),
+        three_a: ThreeAWindow::default(),
         timing_at_stop: VideoPathTiming::default(),
         gpu_work_suppression_at_stop: GpuWorkSuppression::NONE,
         suppression_confirmed: true,

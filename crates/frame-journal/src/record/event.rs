@@ -7,6 +7,7 @@ use serde::Serialize;
 use super::denoise::{DenoiseResetCause, DenoiseRestartReason};
 use super::label::StaticLabel;
 use super::processing::{ProcessingParamsEffect, ProcessingParamsFailure};
+use super::three_a::{CommandRefusal, FocusFailure, ResultOrigin};
 
 /// Причина потери кадра (`frame_lost.reason`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -123,6 +124,32 @@ pub enum EventRecord {
         reason: ProcessingParamsFailure,
         effect: ProcessingParamsEffect,
     },
+    /// Фокусировка по тапу не удалась (сессия 05): камера не нашла фокус, срок вышел или триггер не дошёл. Пишется при
+    /// любом наборе слоёв (FR4); удачный исход в события не идёт (он виден в записях слоя `focus`).
+    FocusFailed {
+        request: u64,
+        outcome: FocusFailure,
+    },
+    /// Команда «взять белое у источника» отклонена до отправки заявки (сессия 05): белое не менялось.
+    WhiteTakeRefused {
+        reason: CommandRefusal,
+    },
+    /// Замер AE не получил результата (сессия 05): ошибка исполнителя замера. Ключи кадра пишутся те, что известны.
+    /// `reason` — метка из словаря владельца замера (`snake_case`).
+    AeMeasurementFailed {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        seq: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sensor_ns: Option<i64>,
+        reason: StaticLabel,
+    },
+    /// Метка экспозиции запроса не вернулась с результатом кадра (сессия 05, 14q): замер этого кадра невозможен.
+    /// `origin` отличает «нет контекста запроса» (`unknown`) от «запись вытеснена из таблицы» (`repeating`).
+    ExposureStampLost {
+        seq: u64,
+        sensor_ns: i64,
+        origin: ResultOrigin,
+    },
     StreamDegraded {
         #[serde(skip_serializing_if = "Option::is_none")]
         reason: Option<StaticLabel>,
@@ -174,6 +201,10 @@ impl EventRecord {
             Self::DenoiseReset { .. } => "denoise_reset",
             Self::DenoiseGpuReset { .. } => "denoise_gpu_reset",
             Self::ProcessingParamsFailed { .. } => "processing_params_failed",
+            Self::FocusFailed { .. } => "focus_failed",
+            Self::WhiteTakeRefused { .. } => "white_take_refused",
+            Self::AeMeasurementFailed { .. } => "ae_measurement_failed",
+            Self::ExposureStampLost { .. } => "exposure_stamp_lost",
             Self::StreamDegraded { .. } => "stream_degraded",
             Self::ArmFailed { .. } => "arm_failed",
             Self::AttachTimeout => "attach_timeout",
@@ -190,7 +221,8 @@ impl EventRecord {
 ///
 /// Основная полоса — прежний вид события без поля: старые журналы и инструмент на ПК не меняются.
 /// Потеря полосы сводок пишется тем же событием с `"lane":"summary"`, потеря широкой полосы слоя `stabilization` —
-/// с `"lane":"stabilization"`, потеря полосы `processing` — с `"lane":"processing"` (расширения схемы 1 без смены версии).
+/// с `"lane":"stabilization"`, потеря полосы `processing` — с `"lane":"processing"`, потеря полосы `three_a` — с `"lane":"three_a"` (расширения
+/// схемы 1 без смены версии).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LossLane {
@@ -202,6 +234,8 @@ pub enum LossLane {
     Stabilization,
     /// Полоса `processing` слоёв `denoise` и `processing_zoom`.
     Processing,
+    /// Полоса `three_a` слоёв `exposure`, `white` и `focus`.
+    ThreeA,
 }
 
 impl LossLane {

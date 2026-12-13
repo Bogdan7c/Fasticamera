@@ -104,7 +104,13 @@ impl CameraEngine {
     }
 
     /// Учесть итог попытки: счётчики, журнал и событие. `true` — точка снята и запрос надо перестроить.
-    pub(in crate::engine) fn announce_point_release(&mut self, outcome: PointReleaseOutcome) -> bool {
+    pub(in crate::engine) fn announce_point_release(
+        &mut self,
+        trigger: PointReleaseTrigger,
+        outcome: PointReleaseOutcome,
+    ) -> bool {
+        // Запись берёт тот же исход, что считают счётчики ниже (E21).
+        self.journal.point_release_attempted(trigger, outcome);
         match outcome {
             PointReleaseOutcome::Released { request, cause } => {
                 self.three_a.counters.points_released += 1;
@@ -132,8 +138,9 @@ impl CameraEngine {
             return false;
         };
         self.three_a.mark_point_obsolete_seen(generation);
-        let outcome = self.release_point(PointReleaseTrigger::Observation(observation));
-        self.announce_point_release(outcome)
+        let trigger = PointReleaseTrigger::Observation(observation);
+        let outcome = self.release_point(trigger);
+        self.announce_point_release(trigger, outcome)
     }
 
     /// Возврат из фона: незаблокированная точка снимается. Запрос перестроит вызывающий (`reconcile`).
@@ -141,7 +148,7 @@ impl CameraEngine {
         let outcome = self.release_point(PointReleaseTrigger::ReturnedToApp);
         // Без точки или при блокировке «не применено» считать нечем: возврат из фона — не наблюдение.
         if matches!(outcome, PointReleaseOutcome::Released { .. }) {
-            self.announce_point_release(outcome);
+            self.announce_point_release(PointReleaseTrigger::ReturnedToApp, outcome);
         }
     }
 }

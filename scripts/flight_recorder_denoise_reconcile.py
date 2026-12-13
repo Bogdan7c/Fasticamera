@@ -41,12 +41,10 @@
 
 from __future__ import annotations
 
-from bisect import bisect_right
-from collections.abc import Sequence
-
 from flight_recorder_config import Thresholds
 from flight_recorder_denoise import DenoiseIndex, sub
-from flight_recorder_log import Journal, int_field
+from flight_recorder_counter_windows import coverage_reason, count_between, non_negative_ms, to_ns
+from flight_recorder_log import int_field
 
 COUNTER_NAMES = (
     "frames_folded", "frames_restarted", "frames_grid_carried", "frames_motion_unavailable", "frames_bypassed_no_noise",
@@ -67,7 +65,6 @@ PROCESSING_COUNTERS = frozenset({"zoom_plan_switches", "params_resolved"})
 ZOOM_COUNTERS = frozenset({"zoom_plan_switches"})
 PARAMS_COUNTERS = frozenset({"params_resolved"})
 DENOISER_COUNTERS = frozenset(COUNTER_NAMES) - ZOOM_COUNTERS - PARAMS_COUNTERS
-NANOSECONDS_PER_MILLISECOND = 1e6
 
 
 def is_params_resolve(record: dict) -> bool:
@@ -107,61 +104,6 @@ def unavailable_layer_reason(index: DenoiseIndex, name: str) -> str | None:
         return "нельзя сверить: нужный слой журнала (denoise) выключен"
     if not index.processing_zoom_enabled and name in PROCESSING_COUNTERS:
         return "нельзя сверить: нужный слой журнала (processing_zoom) выключен"
-    return None
-
-
-def count_between(times: Sequence[int], after_ns: int, until_ns: int) -> int:
-    """Сколько меток в ``(after_ns, until_ns]`` (``times`` по возрастанию); окно перевёрнуто — 0."""
-    if until_ns <= after_ns:
-        return 0
-    return bisect_right(times, until_ns) - bisect_right(times, after_ns)
-
-
-def _non_negative_ms(value: object) -> float | None:
-    """Неотрицательное конечное число миллисекунд (``bool`` числом не считается) или ``None``."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    number = float(value)
-    return number if number >= 0 and number != float("inf") else None
-
-
-def _ns(milliseconds: float) -> int:
-    return round(milliseconds * NANOSECONDS_PER_MILLISECOND)
-
-
-# ---- покрытие журнала ----
-
-
-def journal_coverage(journal: Journal) -> tuple[int | None, int | None]:
-    """Отрезок меток ``t``, который журнал заведомо покрывает: ``(начало, конец)``; неизвестная граница — ``None``.
-
-    Начало — старт записи минус длина предыстории из ``header.config.prehistory_ms`` (до неё записей в файле нет, и их нехватка
-    ничего не значит). Конец — итог ``footer.ended_ns`` у целого журнала; у оборванного — последняя запись минус период сброса
-    на диск (``flush_interval_ms``): убитое приложение не успевает сбросить последние записи.
-    """
-    config = sub(journal.header, "config")
-    started = journal.started_ns
-    prehistory_ms = _non_negative_ms(config.get("prehistory_ms")) or 0.0
-    start = None if started is None else started - _ns(prehistory_ms)
-    last_record = max((record["t"] for record in journal.records), default=None)
-    if journal.is_complete:
-        ended = int_field(journal.footer or {}, "ended_ns")
-        return start, ended if ended is not None else last_record
-    flush_ms = _non_negative_ms(config.get("flush_interval_ms")) or 0.0
-    return start, None if last_record is None else last_record - _ns(flush_ms)
-
-
-def _coverage_reason(journal: Journal, needed_from: int, needed_to: int) -> str | None:
-    start, end = journal_coverage(journal)
-    if start is None or end is None:
-        return "границы покрытия журнала неизвестны (нет started_ns в заголовке или нет записей)"
-    if start > needed_from:
-        return (
-            f"журнал начинается на {(start - needed_from) / 1e6:.0f} мс позже, чем нужно сверке "
-            "(предыстория короче окна: показание before снято раньше начала журнала)"
-        )
-    if end < needed_to:
-        return f"журнал кончается на {(needed_to - end) / 1e6:.0f} мс раньше at_stop (оборван или обрезан)"
     return None
 
 
@@ -238,7 +180,7 @@ def _not_applicable_reason(report: dict, name: str, restarted: frozenset[str]) -
 
 def reconcile(index: DenoiseIndex, report: dict, thresholds: Thresholds, whole: dict[str, int | None]) -> dict:
     """Сверка счётчиков журнала с разделом ``denoiser`` отчёта (границы — в докстринге модуля)."""
-    declared_age = _non_negative_ms(report.get("counters_max_age_ms"))
+    declared_age = non_negative_ms(report.get("counters_max_age_ms"))
     age_ms = declared_age if declared_age is not None else float(thresholds.denoise_reconcile_counters_max_age_ms)
     lead_ms = float(thresholds.denoise_reconcile_ingest_lead_ms)
     result: dict = {
@@ -256,8 +198,8 @@ def reconcile(index: DenoiseIndex, report: dict, thresholds: Thresholds, whole: 
     if restart_failure is not None:
         result["reasons"].append(restart_failure)
         return result
-    age_ns, lead_ns = _ns(age_ms), _ns(lead_ms)
-    coverage_failure = _coverage_reason(index.journal, start - age_ns, stop)
+    age_ns, lead_ns = to_ns(age_ms), to_ns(lead_ms)
+    coverage_failure = coverage_reason(index.journal, start - age_ns, stop)
     if coverage_failure is not None:
         result["reasons"].append(coverage_failure)
         return result

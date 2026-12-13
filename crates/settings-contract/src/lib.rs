@@ -17,6 +17,7 @@ mod debug_warp_grid;
 mod denoise;
 mod exposure;
 mod look;
+mod metering_period;
 mod photo;
 mod preserve;
 mod quality;
@@ -48,6 +49,9 @@ pub use exposure::{
     LowLightPrioritySetting,
 };
 pub use look::{BuiltinLook, LookSettings, StartupPreset, UserPresetKey};
+pub use metering_period::{
+    DEFAULT_METERING_PERIOD, MAX_METERING_PERIOD, MIN_METERING_PERIOD, MeteringPeriod, MeteringPeriodError,
+};
 pub use photo::{DngModeSetting, FrontMirror, PhotoFormat, PhotoSettings};
 pub use preserve::{Preserve, PreserveSettings, RememberedAspect, RememberedRaw, RestoredShooting, ShootingMemory};
 pub use quality::{
