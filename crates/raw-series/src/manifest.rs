@@ -6,14 +6,14 @@
 //! «оборвана без итога» (приложение убито, питание, нет места даже на манифест).
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use shell_contract::clock::BoottimeNanos;
 
-use crate::durable::sync_directory;
+use crate::durable::replace_file_atomically;
+use crate::format_version::probe_version;
 use crate::frames_io::{FramesIoFacts, round_up_to_block};
 use crate::gyro::GyroSummary;
 use crate::layout::{BufferLayout, FrameRegion, RegionRequest};
@@ -22,7 +22,9 @@ use crate::stream_record::StreamPassportRecord;
 
 /// Маркер формата: по нему читатель отличает серию от чужого `series.json`.
 pub const FORMAT_MARKER: &str = "fasticamera-raw-series";
-/// Версия формата. Увеличивается при несовместимом изменении любого файла серии.
+/// Версия формата СЕРИИ. Увеличивается при несовместимом изменении любого файла серии.
+/// Следующая версия того же формата — сцена (`crate::scene::SCENE_FORMAT_VERSION`): у неё другой манифест,
+/// и читает её `SceneReader`; `SeriesReader` отвечает на неё «версия не поддерживается».
 pub const FORMAT_VERSION: u32 = 1;
 
 /// Идентификатор серии (имя каталога).
@@ -272,17 +274,8 @@ impl SeriesManifest {
         let place = FilePlace::whole(SeriesFile::Manifest);
         let io_error = |source| ManifestIoError::Io { place, source };
         let text = serde_json::to_string_pretty(self).map_err(|source| ManifestIoError::Json { place, source })?;
-        let temp_path = directory.join(MANIFEST_TEMP_FILE_NAME);
-        let final_path = directory.join(MANIFEST_FILE_NAME);
-        let mut temp_file = File::create(&temp_path).map_err(io_error)?;
-        temp_file.write_all(text.as_bytes()).map_err(io_error)?;
-        temp_file.write_all(b"\n").map_err(io_error)?;
-        // Данные на диск до переименования: иначе после сбоя питания rename мог бы пережить
-        // содержимое и оставить пустой файл вместо манифеста.
-        temp_file.sync_all().map_err(io_error)?;
-        fs::rename(&temp_path, &final_path).map_err(io_error)?;
-        // Само переименование живёт в каталоге: без `fsync` каталога оно может не пережить сбой питания.
-        sync_directory(directory).map_err(io_error)
+        replace_file_atomically(directory, MANIFEST_TEMP_FILE_NAME, MANIFEST_FILE_NAME, text.as_bytes())
+            .map_err(io_error)
     }
 
     /// Читает и разбирает манифест; формат и версия проверяются здесь же.
@@ -290,14 +283,17 @@ impl SeriesManifest {
         let place = FilePlace::whole(SeriesFile::Manifest);
         let text = fs::read_to_string(directory.join(MANIFEST_FILE_NAME))
             .map_err(|source| ManifestReadError::Io(ManifestIoError::Io { place, source }))?;
-        let mut manifest: Self = serde_json::from_str(&text)
-            .map_err(|source| ManifestReadError::Io(ManifestIoError::Json { place, source }))?;
-        if manifest.format != FORMAT_MARKER || manifest.version != FORMAT_VERSION {
+        // Версия — раньше разбора: у манифеста другой версии другие поля, и разбор упал бы на «нет поля»
+        // вместо честного «версия не поддерживается».
+        let found_version = probe_version(text.as_bytes())?;
+        if found_version != FORMAT_VERSION {
             return Err(ManifestReadError::UnsupportedFormat {
-                found_format: manifest.format,
-                found_version: manifest.version,
+                found_format: FORMAT_MARKER.to_owned(),
+                found_version,
             });
         }
+        let mut manifest: Self = serde_json::from_str(&text)
+            .map_err(|source| ManifestReadError::Io(ManifestIoError::Json { place, source }))?;
         manifest.normalize_record_layout()?;
         Ok(manifest)
     }

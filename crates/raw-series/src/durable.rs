@@ -61,6 +61,26 @@ pub(crate) fn flush_and_sync(sink: &mut impl DurableWrite) -> io::Result<()> {
     sink.sync_to_storage()
 }
 
+/// Атомарно заменяет файл `final_name`: пишет `text` и перевод строки во временный файл, сбрасывает его на
+/// носитель и переименовывает поверх старого. После сбоя на диске лежит либо старый, либо новый целый файл.
+pub(crate) fn replace_file_atomically(
+    directory: &Path,
+    temp_name: &str,
+    final_name: &str,
+    text: &[u8],
+) -> io::Result<()> {
+    let temp_path = directory.join(temp_name);
+    let mut temp_file = File::create(&temp_path)?;
+    temp_file.write_all(text)?;
+    temp_file.write_all(b"\n")?;
+    // Данные на диск до переименования: иначе после сбоя питания rename мог бы пережить
+    // содержимое и оставить пустой файл вместо манифеста.
+    temp_file.sync_all()?;
+    std::fs::rename(&temp_path, directory.join(final_name))?;
+    // Само переименование живёт в каталоге: без `fsync` каталога оно может не пережить сбой питания.
+    sync_directory(directory)
+}
+
 /// `fsync` каталога: без него после сбоя питания созданный/переименованный файл (`series.json`
 /// после `rename`, новые `frames.bin`) может пропасть из каталога, хотя его данные записаны.
 #[cfg(unix)]

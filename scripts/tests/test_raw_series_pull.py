@@ -1,4 +1,4 @@
-"""Тесты переноса серий RAW: подставной adb и подставной проверяющий бинарь, телефон не нужен."""
+"""Тесты переноса серий и сцен RAW: подставной adb и подставной проверяющий бинарь, телефон не нужен."""
 
 from __future__ import annotations
 
@@ -15,6 +15,8 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 import raw_series_pull as pull  # noqa: E402  (путь к scripts/ добавлен строкой выше)
 from device_thermal_log import AdbResult  # noqa: E402
 
+# Эталон сцены, написанный настоящим писателем (``crates/raw-series/tests/scene_fixture.rs``).
+REAL_SCENE_FIXTURE = SCRIPTS_DIR.parent / "crates/raw-series/tests/fixtures/v2_scene"
 SERIAL = "FAKE-SERIAL"
 ROOT = f"/sdcard/Android/data/{pull.DEFAULT_PACKAGE}/files/{pull.SERIES_SUBDIRECTORY}"
 
@@ -29,9 +31,38 @@ class FakePhone:
 
     def add_series(self, series_id: str, state: str = "completed", frames_size: int = 4096) -> None:
         manifest = {
+            "version": 1,
             "outcome": {"state": state},
             "counters": {"written": 3, "skipped": {"queue_overflow": 2}},
         }
+        self.add_manifest(series_id, manifest, frames_size)
+
+    def add_scene(
+        self,
+        scene_id: str,
+        ending: dict | None = None,
+        camera_lost_frames: int = 0,
+        version: int = 2,
+        frames_size: int = 4096,
+    ) -> None:
+        """Сцена: ``ending=None`` — незакрытая (``in_progress``), иначе закрытая с этой причиной конца."""
+        outcome = {"state": "in_progress"} if ending is None else {"state": "ended", "ending": ending}
+        manifest = {
+            "text_crc32c": "00000000",
+            "format": "fasticamera-raw-series",
+            "version": version,
+            "scene_id": scene_id,
+            "outcome": outcome,
+            "counters": {
+                "written": 7,
+                "camera_lost_frames": camera_lost_frames,
+                "frames_file_bytes": frames_size,
+                "reader_pool_exhaustions": 0,
+            },
+        }
+        self.add_manifest(scene_id, manifest, frames_size)
+
+    def add_manifest(self, series_id: str, manifest: dict, frames_size: int) -> None:
         self.series[series_id] = {
             "manifest": json.dumps(manifest),
             "files": {"series.json": len(json.dumps(manifest)), "frames.bin": frames_size, "frames.jsonl": 10},
@@ -79,7 +110,9 @@ class FakeChecker:
         return pull.CheckerVerdict(self.exit_code, '{"problems": []}')
 
 
-class PullScenarioTest(unittest.TestCase):
+class PullTestCase(unittest.TestCase):
+    """Общая обвязка: подставной телефон и проверяющий, временный каталог назначения, запуск ``pull``."""
+
     def setUp(self) -> None:
         self._temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self._temporary.cleanup)
@@ -99,6 +132,8 @@ class PullScenarioTest(unittest.TestCase):
                 report=self.output.append,
             )
 
+
+class PullScenarioTest(PullTestCase):
     def test_valid_series_is_pulled_checked_and_deleted_on_phone(self) -> None:
         self.phone.add_series("s1")
         self.assertEqual(self.run_main(), pull.EXIT_OK)
@@ -208,6 +243,149 @@ class PullScenarioTest(unittest.TestCase):
         )
         self.assertEqual(code, pull.EXIT_NO_DEVICE_OR_TOOL)
         self.assertEqual(self.phone.delete_calls(), [])
+
+
+SIZE_LIMIT = {"kind": "size_limit"}
+RECORDER_LOST = {
+    "kind": "recorder_lost",
+    "stream": "main",
+    "sequence": 42,
+    "sensor_timestamp": 123456789,
+    "reason": "queue_overflow",
+}
+
+
+class SceneScenarioTest(PullTestCase):
+    """Сцены (версия 2) идут теми же путями, что серии: те же шаги переноса, свои причины конца и версии."""
+
+    def row_of(self, record_id: str) -> str:
+        """Строка итоговой таблицы про запись (последний вывод)."""
+        lines = [line for line in self.output[-1].splitlines() if line.startswith(record_id)]
+        self.assertEqual(len(lines), 1, self.output[-1])
+        return lines[0]
+
+    def run_list(self) -> int:
+        return pull.main(["list"], run_adb=self.phone, environment={"ANDROID_SERIAL": SERIAL}, report=self.output.append)
+
+    def test_scene_ended_by_size_limit_is_valid_transferred_and_deleted(self) -> None:
+        self.phone.add_scene("scene-limit", SIZE_LIMIT)
+        self.assertEqual(self.run_main(), pull.EXIT_OK)
+        self.assertEqual((self.destination / "scene-limit" / "frames.bin").stat().st_size, 4096)
+        self.assertEqual(self.checker.checked, ["scene-limit"])
+        self.assertNotIn("scene-limit", self.phone.series)
+        row = self.row_of("scene-limit")
+        for expected in ("сцена", "7", "остановлена пределом объёма", pull.NO_SKIPS_CONCEPT):
+            self.assertIn(expected, row)
+        self.assertNotIn("потери камеры", row)  # потерь камеры нет — не шумим
+
+    def test_scene_lost_by_recorder_is_valid_and_deleted_and_names_the_reason(self) -> None:
+        self.phone.add_scene("scene-lost", RECORDER_LOST, camera_lost_frames=5)
+        self.assertEqual(self.run_main(), pull.EXIT_OK)
+        self.assertTrue((self.destination / "scene-lost").is_dir())
+        self.assertNotIn("scene-lost", self.phone.series)  # потеря рекордера — годная сцена, как сказано в формате
+        row = self.row_of("scene-lost")
+        for expected in ("рекордер потерял кадр", "основной поток", "кадр №42", "очередь записи переполнена", "потери камеры: 5"):
+            self.assertIn(expected, row)
+
+    def test_every_scene_ending_has_readable_text(self) -> None:
+        endings = {
+            "scene-stopped": ({"kind": "stopped"}, "остановлена"),
+            "scene-space": ({"kind": "out_of_space"}, "кончилось место"),
+            "scene-write": ({"kind": "write_failed", "message": "I/O error"}, "накопитель отказал при записи (I/O error)"),
+            "scene-camera": (
+                {"kind": "camera_interrupted", "cause": {"kind": "camera_disconnected"}},
+                "камера перестала отдавать кадры (камеру забрало другое приложение",
+            ),
+            "scene-new": ({"kind": "from_the_future"}, "неизвестная причина конца (from_the_future)"),
+        }
+        for scene_id, (ending, _) in endings.items():
+            self.phone.add_scene(scene_id, ending)
+        self.assertEqual(self.run_main(), pull.EXIT_OK)
+        for scene_id, (_, expected_text) in endings.items():
+            self.assertIn(expected_text, self.row_of(scene_id))
+
+    def test_unfinished_scene_skipped_without_flag_and_transferred_with_it(self) -> None:
+        self.phone.add_scene("scene-open")
+        self.assertEqual(self.run_main(), pull.EXIT_OK)
+        self.assertEqual(self.phone.pull_calls(), [])
+        self.assertEqual(self.phone.delete_calls(), [])
+        self.assertIn("--include-unfinished", self.row_of("scene-open"))
+        self.assertEqual(self.run_main("--include-unfinished"), pull.EXIT_OK)
+        self.assertTrue((self.destination / "scene-open").is_dir())
+        self.assertEqual(self.checker.checked, ["scene-open"])
+
+    def test_scene_rejected_by_checker_stays_on_phone_and_exits_1(self) -> None:
+        self.phone.add_scene("scene-bad", SIZE_LIMIT)
+        self.checker.exit_code = 1
+        self.assertEqual(self.run_main(), pull.EXIT_PROBLEMS)
+        self.assertIn("scene-bad", self.phone.series)
+        self.assertEqual(self.phone.delete_calls(), [])
+        self.assertTrue((self.destination / "scene-bad").is_dir())  # негодная лежит на ПК для разбора
+        self.assertIn("негодная", self.row_of("scene-bad"))
+
+    def test_scene_size_mismatch_is_caught_like_for_series(self) -> None:
+        self.phone.add_scene("scene-skew", SIZE_LIMIT)
+        self.phone.pull_size_error = 1
+        self.assertEqual(self.run_main(), pull.EXIT_PROBLEMS)
+        self.assertEqual(self.checker.checked, [])
+        self.assertEqual(self.phone.delete_calls(), [])
+        self.assertFalse((self.destination / "scene-skew").exists())
+
+    def test_unknown_version_is_neither_pulled_nor_deleted_even_with_unfinished_flag(self) -> None:
+        self.phone.add_scene("scene-v3", SIZE_LIMIT, version=3)
+        for extra in ((), ("--include-unfinished",)):
+            self.assertEqual(self.run_main(*extra), pull.EXIT_PROBLEMS)
+            self.assertIn("версия 3 не поддерживается этим сценарием", self.row_of("scene-v3"))
+        self.assertEqual(self.phone.pull_calls(), [])
+        self.assertEqual(self.phone.delete_calls(), [])
+        self.assertEqual(self.checker.checked, [])
+        self.assertIn("scene-v3", self.phone.series)
+        self.assertFalse((self.destination / "scene-v3").exists())
+
+    def test_unknown_version_does_not_block_valid_neighbours(self) -> None:
+        self.phone.add_scene("a-future", SIZE_LIMIT, version=3)
+        self.phone.add_scene("b-scene", SIZE_LIMIT)
+        self.phone.add_series("c-series")
+        self.assertEqual(self.run_main(), pull.EXIT_PROBLEMS)
+        self.assertEqual(set(self.phone.series), {"a-future"})  # сцена и серия перенесены и удалены, версия 3 осталась
+
+    def test_list_shows_kind_frames_and_ending_for_every_case_and_changes_nothing(self) -> None:
+        self.phone.add_series("a-series")
+        self.phone.add_scene("b-limit", SIZE_LIMIT)
+        self.phone.add_scene("c-lost", RECORDER_LOST, camera_lost_frames=5)
+        self.phone.add_scene("d-open")
+        self.phone.add_scene("e-future", SIZE_LIMIT, version=3)
+        code = self.run_list()
+        self.assertEqual(code, pull.EXIT_PROBLEMS)  # неподдержанная версия — проблема, её нельзя молча терять
+        self.assertEqual(self.phone.pull_calls(), [])
+        self.assertEqual(self.phone.delete_calls(), [])
+        self.assertEqual(set(self.phone.series), {"a-series", "b-limit", "c-lost", "d-open", "e-future"})
+        self.assertRegex(self.row_of("a-series"), r"серия\s+3\s+2\s+completed")
+        self.assertRegex(self.row_of("b-limit"), r"сцена\s+7\s+—\s+остановлена пределом объёма")
+        self.assertIn("потери камеры: 5", self.row_of("c-lost"))
+        self.assertRegex(self.row_of("d-open"), r"сцена\s+7\s+—\s+in_progress")
+        self.assertRegex(self.row_of("e-future"), r"версия 3\s+\?\s+\?\s+версия 3 не поддерживается этим сценарием")
+
+    def test_manifest_written_by_the_real_writer_is_understood(self) -> None:
+        """Манифест не придуман тестом, а написан Rust-писателем (эталон формата): имена полей сверены с ним."""
+        manifest = json.loads((REAL_SCENE_FIXTURE / "series.json").read_text(encoding="utf-8"))
+        self.phone.add_manifest("real-scene", manifest, 4096)
+        self.assertEqual(self.run_main(), pull.EXIT_OK)
+        self.assertRegex(self.row_of("real-scene"), r"сцена\s+37\s+—\s+остановлена; потери камеры: 1")
+        self.assertNotIn("real-scene", self.phone.series)
+
+    def test_unfinished_real_manifest_stays_on_the_phone(self) -> None:
+        """«Ещё пишется» решает состояние, даже если к тексту исхода добавлены потери камеры."""
+        manifest = json.loads((REAL_SCENE_FIXTURE / "series.json").read_text(encoding="utf-8"))
+        manifest["outcome"] = {"state": "in_progress"}
+        self.phone.add_manifest("real-open", manifest, 4096)
+        self.run_main()
+        self.assertIn("real-open", self.phone.series)
+        self.assertFalse((self.destination / "real-open").exists())
+
+    def test_list_of_valid_scenes_exits_ok(self) -> None:
+        self.phone.add_scene("scene-limit", SIZE_LIMIT)
+        self.assertEqual(self.run_list(), pull.EXIT_OK)
 
 
 if __name__ == "__main__":

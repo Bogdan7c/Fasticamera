@@ -10,7 +10,6 @@
 //! У серии с итогом обрезанная строка — по-прежнему ошибка с местом.
 
 use std::fs::File;
-use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -20,9 +19,9 @@ use serde::Serialize;
 use shell_contract::clock::BoottimeNanos;
 use shell_contract::motion::GyroSample;
 
-use crate::crc32c::crc32c;
 use crate::error::SeriesReadError;
 use crate::events::{FrameEvent, FrameIndex, Interruption, SkippedFrame, WrittenFrame};
+use crate::frame_bytes_reader::{FrameBytesReadError, read_checked_bytes, split_into_regions};
 use crate::gyro::{GyroPolicy, GyroSlice, slice_between};
 use crate::layout::RegionKind;
 use crate::manifest::{SeriesManifest, SeriesOutcome};
@@ -181,7 +180,7 @@ impl SeriesReader {
     pub fn read_frame(&mut self, index: FrameIndex) -> Result<RecordedFrame, SeriesReadError> {
         let mut bytes = Vec::new();
         let record = self.read_checked_frame_bytes(index, &mut bytes)?;
-        let regions = self.split_into_regions(&bytes);
+        let regions = split_into_regions(&self.manifest.regions, &bytes);
         Ok(RecordedFrame {
             index,
             passport: RawFramePassport {
@@ -232,49 +231,22 @@ impl SeriesReader {
             place,
             message: "длина кадра не помещается в память".to_owned(),
         })?;
-        self.frames_file
-            .seek(SeekFrom::Start(record.offset))
-            .map_err(|source| SeriesReadError::Io { place, source })?;
         bytes.clear();
         bytes.resize(length, 0);
-        self.frames_file
-            .read_exact(bytes)
-            .map_err(|source| match source.kind() {
-                ErrorKind::UnexpectedEof => SeriesReadError::FramesTruncated {
-                    frame: index,
-                    place,
-                    needed_bytes: record.length,
-                },
-                _ => SeriesReadError::Io { place, source },
-            })?;
-        let actual = crc32c(bytes);
-        if actual != record.crc32c {
-            return Err(SeriesReadError::CrcMismatch {
+        read_checked_bytes(&self.frames_file, record.offset, record.crc32c, bytes).map_err(|error| match error {
+            FrameBytesReadError::Io(source) => SeriesReadError::Io { place, source },
+            FrameBytesReadError::Truncated => SeriesReadError::FramesTruncated {
+                frame: index,
+                place,
+                needed_bytes: record.length,
+            },
+            FrameBytesReadError::Damaged { actual } => SeriesReadError::CrcMismatch {
                 frame: index,
                 expected: record.crc32c,
                 actual,
-            });
-        }
+            },
+        })?;
         Ok(record)
-    }
-
-    fn split_into_regions(&self, frame_bytes: &[u8]) -> Vec<RecordedRegion> {
-        let mut offset = 0usize;
-        let mut regions = Vec::with_capacity(self.manifest.regions.len());
-        for region in &self.manifest.regions {
-            // Длины областей в сумме равны длине кадра: это проверено при открытии (`length == frame_bytes`).
-            let length = region.bytes_per_frame as usize;
-            regions.push(RecordedRegion {
-                name: region.name.clone(),
-                kind: region.kind,
-                rect: region.rect,
-                row_stride_bytes: region.stored_row_bytes,
-                rows: region.stored_rows,
-                bytes: frame_bytes[offset..offset + length].to_vec(),
-            });
-            offset += length;
-        }
-        regions
     }
 
     fn load_frame_log(&mut self) -> Result<(), SeriesReadError> {

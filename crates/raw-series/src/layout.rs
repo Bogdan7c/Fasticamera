@@ -13,6 +13,7 @@
 //!   вырезки. Для RAW10 `left` и ширина кратны 4 (4 пикселя = 5 байт), для RAW16 — чётны;
 //!   `top` и высота всегда чётны (иначе нарушится мозаика CFA 2×2).
 
+use camera_contract::frame_passport::StreamPassport;
 use camera_contract::geometry::{PixelRect, PixelSize};
 use camera_contract::raw_format::RawFormat;
 use serde::{Deserialize, Serialize};
@@ -288,6 +289,20 @@ pub fn resolve_regions(layout: &BufferLayout, requests: &[RegionRequest]) -> Res
         regions.push(FrameRegion::resolve(request, layout)?);
     }
     Ok(regions)
+}
+
+/// Раскладка буфера обязана описывать тот же размер и формат, что паспорт потока.
+pub(crate) fn check_layout_matches_stream(layout: &BufferLayout, stream: &StreamPassport) -> Result<(), LayoutError> {
+    let layout_size = PixelSize::new(layout.width, layout.height);
+    if layout_size == stream.buffer_size && layout.format == stream.raw_format {
+        return Ok(());
+    }
+    Err(LayoutError::DisagreesWithStream {
+        layout_size,
+        layout_format: layout.format,
+        stream_size: stream.buffer_size,
+        stream_format: stream.raw_format,
+    })
 }
 
 /// Сколько байт занимает один кадр в `frames.bin`: сумма областей.

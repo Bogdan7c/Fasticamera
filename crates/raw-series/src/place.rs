@@ -5,6 +5,8 @@
 
 use std::fmt;
 
+use serde::Serialize;
+
 /// Файл серии.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SeriesFile {
@@ -45,7 +47,8 @@ pub const FRAME_LOG_FILE_NAME: &str = "frames.jsonl";
 pub const GYRO_FILE_NAME: &str = "gyro.jsonl";
 
 /// Где внутри файла.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Location {
     /// Файл целиком (не открылся, не разобрался как единое целое).
     Whole,
@@ -87,13 +90,16 @@ impl FilePlace {
 
 impl fmt::Display for FilePlace {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.location {
-            Location::Whole => write!(formatter, "{}", self.file.file_name()),
-            Location::Line(line_number) => write!(formatter, "{}, строка {line_number}", self.file.file_name()),
-            Location::Offset(byte_offset) => {
-                write!(formatter, "{}, смещение {byte_offset}", self.file.file_name())
-            }
-        }
+        write_place(formatter, self.file.file_name(), self.location)
+    }
+}
+
+/// Печатает «файл и место в нём» одинаково для серии и для сцены.
+pub(crate) fn write_place(formatter: &mut fmt::Formatter<'_>, file_name: &str, location: Location) -> fmt::Result {
+    match location {
+        Location::Whole => write!(formatter, "{file_name}"),
+        Location::Line(line_number) => write!(formatter, "{file_name}, строка {line_number}"),
+        Location::Offset(byte_offset) => write!(formatter, "{file_name}, смещение {byte_offset}"),
     }
 }
 

@@ -112,7 +112,7 @@ forbid = [
   "camera-screen", "photo-output", "android-shell", "still-contract", "look-contract", "look-presets",
   "settings-contract", "app-config", "scope-contract", "scope-model",
 ]
-reason = "raw-series — единственный владелец формата серии RAW-кадров (запись, чтение, проверка); его читают и телефон, и стенд на ПК, поэтому он видит только словари camera-contract и shell-contract: ни Android, ни GPU, ни лизингов, сессия denoise 01"
+reason = "raw-series — единственный владелец формата записей RAW-кадров: серии (версия 1) и сцены (версия 2, flight-recorder sim-03) — запись, чтение, проверка; его читают и телефон, и стенд на ПК, поэтому он видит только словари camera-contract и shell-contract: ни Android, ни GPU, ни лизингов, сессия denoise 01"
 
 [[rules]]
 id = "raw-series-recorder-ports-only"

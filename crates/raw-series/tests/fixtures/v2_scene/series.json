@@ -1,0 +1,406 @@
+{"text_crc32c":"57918968",
+  "format": "fasticamera-raw-series",
+  "version": 2,
+  "scene_id": "fixture-v2",
+  "origin": {
+    "kind": "scenario",
+    "name": "synthetic"
+  },
+  "environment": {
+    "app_build": "synthetic 0.1.0",
+    "device": "synthetic-device"
+  },
+  "build_revision": "0123abcd",
+  "started": {
+    "boottime": 4900000000,
+    "wall_clock_millis": 1800000000000
+  },
+  "start_facts": {
+    "thermal": {
+      "status": "none",
+      "headroom": 0.5
+    },
+    "free_space_bytes": 100000000000
+  },
+  "limits": {
+    "scene_bytes": 18446744073709551615,
+    "segment_bytes": 1152
+  },
+  "gpu_memory": "reset_before_first_frame",
+  "outcome": {
+    "state": "ended",
+    "ending": {
+      "kind": "stopped"
+    }
+  },
+  "end_facts": {
+    "thermal": {
+      "status": "light",
+      "headroom": 0.75
+    },
+    "free_space_bytes": 100000000000
+  },
+  "data_sync": {
+    "state": "synced"
+  },
+  "counters": {
+    "written": 37,
+    "camera_lost_frames": 1,
+    "frames_file_bytes": 7104,
+    "reader_pool_exhaustions": 0
+  },
+  "segments": [
+    {
+      "segment": {
+        "stream": "main",
+        "number": 0
+      },
+      "run": 0,
+      "opening": {
+        "kind": "stream_opened"
+      },
+      "first_frame": 0,
+      "frames": 6,
+      "span": {
+        "first_sequence": 100,
+        "last_sequence": 105,
+        "first_timestamp": 5000000000,
+        "last_timestamp": 5083333335
+      },
+      "frames_file_bytes": 1152,
+      "camera_lost_frames": 0
+    },
+    {
+      "segment": {
+        "stream": "main",
+        "number": 1
+      },
+      "run": 0,
+      "opening": {
+        "kind": "file_size_limit"
+      },
+      "first_frame": 6,
+      "frames": 6,
+      "span": {
+        "first_sequence": 106,
+        "last_sequence": 111,
+        "first_timestamp": 5100000002,
+        "last_timestamp": 5200000004
+      },
+      "frames_file_bytes": 1152,
+      "camera_lost_frames": 1
+    },
+    {
+      "segment": {
+        "stream": "main",
+        "number": 2
+      },
+      "run": 1,
+      "opening": {
+        "kind": "stream_changed",
+        "cause": {
+          "kind": "camera_switched"
+        }
+      },
+      "first_frame": 12,
+      "frames": 6,
+      "span": {
+        "first_sequence": 114,
+        "last_sequence": 119,
+        "first_timestamp": 5250000005,
+        "last_timestamp": 5333333340
+      },
+      "frames_file_bytes": 1152,
+      "camera_lost_frames": 0
+    },
+    {
+      "segment": {
+        "stream": "main",
+        "number": 3
+      },
+      "run": 1,
+      "opening": {
+        "kind": "file_size_limit"
+      },
+      "first_frame": 18,
+      "frames": 1,
+      "span": {
+        "first_sequence": 120,
+        "last_sequence": 120,
+        "first_timestamp": 5350000007,
+        "last_timestamp": 5350000007
+      },
+      "frames_file_bytes": 192,
+      "camera_lost_frames": 0
+    },
+    {
+      "segment": {
+        "stream": "main",
+        "number": 4
+      },
+      "run": 1,
+      "opening": {
+        "kind": "resumed",
+        "paused_at": 5366666674,
+        "resumed_at": 5450000008
+      },
+      "first_frame": 19,
+      "frames": 6,
+      "span": {
+        "first_sequence": 126,
+        "last_sequence": 131,
+        "first_timestamp": 5450000009,
+        "last_timestamp": 5533333344
+      },
+      "frames_file_bytes": 1152,
+      "camera_lost_frames": 0
+    },
+    {
+      "segment": {
+        "stream": "main",
+        "number": 5
+      },
+      "run": 1,
+      "opening": {
+        "kind": "file_size_limit"
+      },
+      "first_frame": 25,
+      "frames": 1,
+      "span": {
+        "first_sequence": 132,
+        "last_sequence": 132,
+        "first_timestamp": 5550000011,
+        "last_timestamp": 5550000011
+      },
+      "frames_file_bytes": 192,
+      "camera_lost_frames": 0
+    },
+    {
+      "segment": {
+        "stream": "secondary",
+        "number": 0
+      },
+      "run": 0,
+      "opening": {
+        "kind": "stream_opened"
+      },
+      "first_frame": 0,
+      "frames": 4,
+      "span": {
+        "first_sequence": 0,
+        "last_sequence": 3,
+        "first_timestamp": 5303000006,
+        "last_timestamp": 5353000007
+      },
+      "frames_file_bytes": 768,
+      "camera_lost_frames": 0
+    },
+    {
+      "segment": {
+        "stream": "secondary",
+        "number": 1
+      },
+      "run": 0,
+      "opening": {
+        "kind": "resumed",
+        "paused_at": 5366666674,
+        "resumed_at": 5450000008
+      },
+      "first_frame": 4,
+      "frames": 6,
+      "span": {
+        "first_sequence": 9,
+        "last_sequence": 14,
+        "first_timestamp": 5453000009,
+        "last_timestamp": 5536333344
+      },
+      "frames_file_bytes": 1152,
+      "camera_lost_frames": 0
+    },
+    {
+      "segment": {
+        "stream": "secondary",
+        "number": 2
+      },
+      "run": 0,
+      "opening": {
+        "kind": "file_size_limit"
+      },
+      "first_frame": 10,
+      "frames": 1,
+      "span": {
+        "first_sequence": 15,
+        "last_sequence": 15,
+        "first_timestamp": 5553000011,
+        "last_timestamp": 5553000011
+      },
+      "frames_file_bytes": 192,
+      "camera_lost_frames": 0
+    }
+  ],
+  "gyro": {
+    "samples": 254,
+    "lost_samples": 13,
+    "first": 4900000000,
+    "last": 5565000000,
+    "largest_gap_nanos": 35000000
+  },
+  "gravity": {
+    "samples": 34,
+    "lost_samples": 0,
+    "first": 4900000000,
+    "last": 5560000000,
+    "largest_gap_nanos": 20000000
+  },
+  "audio": {
+    "openings": 1,
+    "blocks": 28,
+    "frames": 4480,
+    "gaps": 1
+  },
+  "config": [
+    {
+      "part": {
+        "part": "app_settings"
+      },
+      "file_name": "config-app-settings.json"
+    },
+    {
+      "part": {
+        "part": "device_profile",
+        "name": "noise"
+      },
+      "file_name": "config-device-profile-noise.json"
+    }
+  ],
+  "journal": {
+    "state": "linked",
+    "file": {
+      "name": "fixture-v2.journal.jsonl",
+      "bytes": 30,
+      "crc32c": "c8ba13b1"
+    }
+  },
+  "files": [
+    {
+      "name": "main-0000.segment.json",
+      "bytes": 1944,
+      "crc32c": "03e73780"
+    },
+    {
+      "name": "main-0000.frames.jsonl",
+      "bytes": 7069,
+      "crc32c": "9f49385b"
+    },
+    {
+      "name": "main-0001.segment.json",
+      "bytes": 1946,
+      "crc32c": "6240d8a4"
+    },
+    {
+      "name": "main-0001.frames.jsonl",
+      "bytes": 6098,
+      "crc32c": "b6d3ff1f"
+    },
+    {
+      "name": "main-0002.segment.json",
+      "bytes": 2000,
+      "crc32c": "503264de"
+    },
+    {
+      "name": "main-0002.frames.jsonl",
+      "bytes": 7075,
+      "crc32c": "0c4152bb"
+    },
+    {
+      "name": "main-0003.segment.json",
+      "bytes": 1947,
+      "crc32c": "c8e9a8fe"
+    },
+    {
+      "name": "main-0003.frames.jsonl",
+      "bytes": 1177,
+      "crc32c": "706a2120"
+    },
+    {
+      "name": "main-0004.segment.json",
+      "bytes": 1998,
+      "crc32c": "f268b63f"
+    },
+    {
+      "name": "main-0004.frames.jsonl",
+      "bytes": 7072,
+      "crc32c": "2b76d1c6"
+    },
+    {
+      "name": "main-0005.segment.json",
+      "bytes": 1947,
+      "crc32c": "7009dfbb"
+    },
+    {
+      "name": "main-0005.frames.jsonl",
+      "bytes": 1177,
+      "crc32c": "6d7ff78d"
+    },
+    {
+      "name": "secondary-0000.segment.json",
+      "bytes": 1949,
+      "crc32c": "ae2d89a5"
+    },
+    {
+      "name": "secondary-0000.frames.jsonl",
+      "bytes": 4710,
+      "crc32c": "461c3ae5"
+    },
+    {
+      "name": "secondary-0001.segment.json",
+      "bytes": 2002,
+      "crc32c": "fc9f22e0"
+    },
+    {
+      "name": "secondary-0001.frames.jsonl",
+      "bytes": 7071,
+      "crc32c": "b7ee421e"
+    },
+    {
+      "name": "secondary-0002.segment.json",
+      "bytes": 1952,
+      "crc32c": "b1be6a54"
+    },
+    {
+      "name": "secondary-0002.frames.jsonl",
+      "bytes": 1178,
+      "crc32c": "d336b0fa"
+    },
+    {
+      "name": "gyro.jsonl",
+      "bytes": 38868,
+      "crc32c": "07a90fb9"
+    },
+    {
+      "name": "gravity.jsonl",
+      "bytes": 3551,
+      "crc32c": "03ac9e4a"
+    },
+    {
+      "name": "audio.jsonl",
+      "bytes": 4410,
+      "crc32c": "001ede6d"
+    },
+    {
+      "name": "config-app-settings.json",
+      "bytes": 20,
+      "crc32c": "01302789"
+    },
+    {
+      "name": "config-device-profile-noise.json",
+      "bytes": 16,
+      "crc32c": "91d37d4e"
+    },
+    {
+      "name": "fixture-v2.journal.jsonl",
+      "bytes": 30,
+      "crc32c": "c8ba13b1"
+    }
+  ]
+}

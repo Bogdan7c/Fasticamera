@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Перенос серий RAW с телефона на ПК: сверка размеров, проверка бинарём, удаление на телефоне после проверки.
+"""Перенос серий и сцен RAW с телефона на ПК: сверка размеров, проверка бинарём, удаление на телефоне после проверки.
+
+Запись бывает двух видов (поле ``version`` манифеста ``series.json``): серия (версия 1) и сцена (версия 2).
+Каталог и порядок переноса у них одинаковые; различается только разбор манифеста для таблицы. Запись неизвестной
+версии не переносится и не удаляется с телефона. Ниже в тексте «серия» означает запись любого поддержанного вида.
 
     python3 scripts/raw_series_pull.py list [--package dev.fasticamera.rec]
     python3 scripts/raw_series_pull.py pull [--dest ~/fasticamera-captures/raw-series] [--series ID ...]
@@ -45,6 +49,36 @@ SERIES_SUBDIRECTORY = "raw-series"
 SERIES_MANIFEST_NAME = "series.json"
 # Состояние итога серии, при котором она ещё пишется или оборвана (поле ``outcome.state`` манифеста).
 STATE_IN_PROGRESS = "in_progress"
+# Состояние итога закрытой сцены; причина конца лежит в ``outcome.ending.kind``.
+STATE_ENDED = "ended"
+# Версии формата записи (поле ``version`` манифеста) и их названия для таблицы.
+FORMAT_VERSION_SERIES = 1
+FORMAT_VERSION_SCENE = 2
+RECORD_KIND_BY_VERSION = {FORMAT_VERSION_SERIES: "серия", FORMAT_VERSION_SCENE: "сцена"}
+# У сцены понятия «пропуск» нет (первая потеря кончает сцену): в колонке пропусков стоит прочерк.
+NO_SKIPS_CONCEPT = "—"
+# Причины конца сцены (``outcome.ending.kind``) словами для человека.
+SCENE_ENDING_TEXT = {
+    "stopped": "остановлена",
+    "size_limit": "остановлена пределом объёма",
+    "out_of_space": "кончилось место на накопителе",
+    "write_failed": "накопитель отказал при записи",
+    "camera_interrupted": "камера перестала отдавать кадры",
+    "recorder_lost": "рекордер потерял кадр",
+}
+# Подробности причин: поток и причина потери кадра рекордером, причина обрыва камеры.
+SCENE_STREAM_TEXT = {"main": "основной поток", "secondary": "вторая камера"}
+SKIP_REASON_TEXT = {
+    "queue_overflow": "очередь записи переполнена",
+    "buffer_read_failed": "буфер кадра не прочитан",
+    "write_failed": "запись кадра не удалась",
+    "out_of_space": "не хватило места",
+}
+CAMERA_CAUSE_TEXT = {
+    "camera_switched": "смена камеры",
+    "stream_restarted": "перезапуск потока",
+    "camera_disconnected": "камеру забрало другое приложение или она отключилась",
+}
 # Запас свободного места сверх размера серий: чтобы ПК не упёрся в ноль.
 DISK_RESERVE_BYTES = 2 * 1024**3
 # Идентификатор серии — имя каталога; допускаем только безопасные символы (в команду ``rm -r`` идёт он).
@@ -85,6 +119,7 @@ class SeriesRow:
     """Строка итоговой таблицы по одной серии."""
 
     series_id: str
+    kind: str = "?"
     frames: str = "?"
     skipped: str = "?"
     outcome: str = "?"
@@ -93,6 +128,8 @@ class SeriesRow:
     deleted_on_phone: str = "нет"
     note: str = ""
     problem: bool = False
+    supported: bool = True  # ложь — версия формата неизвестна: запись не переносится и не удаляется
+    unfinished: bool = False  # запись ещё пишется или оборвана: решает состояние манифеста, а не текст исхода
 
 
 @dataclass
@@ -182,13 +219,73 @@ def describe_size_mismatch(phone: dict[str, int], local: dict[str, int]) -> str 
     return None
 
 
-def apply_manifest_to_row(row: SeriesRow, manifest: dict) -> None:
-    """Достаёт из манифеста поля для таблицы (кадров, пропусков, исход)."""
-    counters = manifest.get("counters", {})
+def object_or_empty(value: object) -> dict:
+    """Вложенный объект манифеста; всё, что не объект JSON (нет поля, число), читается как пустой."""
+    return value if isinstance(value, dict) else {}
+
+
+def describe_scene_ending(ending: dict) -> str:
+    """Причина конца закрытой сцены по-русски; подробности (поток, причина) — в скобках, если манифест их хранит."""
+    kind = ending.get("kind")
+    text = SCENE_ENDING_TEXT.get(kind, f"неизвестная причина конца ({kind})")
+    details = describe_ending_details(kind, ending)
+    return f"{text} ({details})" if details else text
+
+
+def describe_ending_details(kind: object, ending: dict) -> str:
+    """Подробности причины: у потери рекордера — поток, номер кадра и причина; у отказа накопителя — сообщение."""
+    if kind == "write_failed":
+        return str(ending.get("message", ""))
+    if kind == "camera_interrupted":
+        cause = object_or_empty(ending.get("cause"))
+        return str(cause.get("message") or CAMERA_CAUSE_TEXT.get(cause.get("kind"), cause.get("kind", "")))
+    if kind != "recorder_lost":
+        return ""
+    stream = SCENE_STREAM_TEXT.get(ending.get("stream"), str(ending.get("stream", "?")))
+    sequence = ending.get("sequence")
+    frame = f"кадр №{sequence}" if sequence is not None else "кадр не опознан"
+    reason = SKIP_REASON_TEXT.get(ending.get("reason"), str(ending.get("reason", "?")))
+    return f"{stream}, {frame}: {reason}"
+
+
+def apply_series_manifest(row: SeriesRow, manifest: dict) -> None:
+    """Серия (версия 1): кадров, пропусков по причинам, исход как в манифесте."""
+    counters = object_or_empty(manifest.get("counters"))
     row.frames = str(counters.get("written", "?"))
     skipped = counters.get("skipped", {})
     row.skipped = str(sum(skipped.values())) if isinstance(skipped, dict) else "?"
-    row.outcome = str(manifest.get("outcome", {}).get("state", "?"))
+    row.outcome = str(object_or_empty(manifest.get("outcome")).get("state", "?"))
+
+
+def apply_scene_manifest(row: SeriesRow, manifest: dict) -> None:
+    """Сцена (версия 2): кадров, причина конца словами, потери камеры (если были); пропусков у сцены нет."""
+    counters = object_or_empty(manifest.get("counters"))
+    row.frames = str(counters.get("written", "?"))
+    row.skipped = NO_SKIPS_CONCEPT
+    outcome = object_or_empty(manifest.get("outcome"))
+    state = outcome.get("state", "?")
+    row.outcome = describe_scene_ending(object_or_empty(outcome.get("ending"))) if state == STATE_ENDED else str(state)
+    camera_lost = counters.get("camera_lost_frames", 0)
+    if camera_lost:
+        row.outcome += f"; потери камеры: {camera_lost}"
+
+
+def apply_manifest_to_row(row: SeriesRow, manifest: dict) -> None:
+    """Достаёт из манифеста поля для таблицы; по ``version`` выбирает разбор серии или сцены.
+
+    Неизвестная версия — не догадка о формате, а честный отказ: запись помечается неподдержанной и проблемной.
+    """
+    version = manifest.get("version")
+    row.kind = RECORD_KIND_BY_VERSION.get(version, f"версия {version}")
+    row.unfinished = object_or_empty(manifest.get("outcome")).get("state") == STATE_IN_PROGRESS
+    if version == FORMAT_VERSION_SERIES:
+        apply_series_manifest(row, manifest)
+    elif version == FORMAT_VERSION_SCENE:
+        apply_scene_manifest(row, manifest)
+    else:
+        # Где у неизвестной версии лежит исход, не известно: судить о ней нечем.
+        row.supported, row.problem = False, True
+        row.outcome = f"версия {version} не поддерживается этим сценарием"
 
 
 def format_bytes(count: float) -> str:
@@ -240,7 +337,10 @@ class SeriesTransfer:
         """Решает, что делать с серией: ``None`` — пропустить; иначе (размеры на телефоне, нужно ли качать)."""
         manifest = self._phone.read_manifest(row.series_id)
         apply_manifest_to_row(row, manifest)
-        if row.outcome == STATE_IN_PROGRESS and not self._options.include_unfinished:
+        if not row.supported:
+            row.note = "не перенесена и не удалена на телефоне"
+            return None
+        if row.unfinished and not self._options.include_unfinished:
             row.note = "пропущена: ещё пишется или оборвана (нужен --include-unfinished)"
             return None
         sizes = self._phone.file_sizes(row.series_id)
@@ -334,9 +434,10 @@ def ensure_checker_binary(explicit: Path | None, repository_root: Path) -> Path:
 
 
 def render_table(rows: Sequence[SeriesRow]) -> str:
-    headers = ("серия", "кадров", "пропусков", "исход", "годна", "перенесена", "удалена на тел.", "примечание")
+    headers = ("запись", "вид", "кадров", "пропусков", "исход", "годна", "перенесена", "удалена на тел.", "примечание")
     body = [
-        (r.series_id, r.frames, r.skipped, r.outcome, r.valid, r.transferred, r.deleted_on_phone, r.note) for r in rows
+        (r.series_id, r.kind, r.frames, r.skipped, r.outcome, r.valid, r.transferred, r.deleted_on_phone, r.note)
+        for r in rows
     ]
     widths = [max(len(str(cell)) for cell in column) for column in zip(headers, *body)]
     lines = ["  ".join(str(cell).ljust(width) for cell, width in zip(line, widths)).rstrip() for line in [headers, *body]]
@@ -348,7 +449,7 @@ def exit_code_for(rows: Sequence[SeriesRow]) -> int:
 
 
 def run_list(phone: PhoneSeries, report: Reporter) -> int:
-    """Показывает серии на телефоне: размер и исход (ничего не качает и не удаляет)."""
+    """Показывает записи на телефоне: вид, кадры, исход и размер (ничего не качает и не удаляет)."""
     rows: list[SeriesRow] = []
     for series_id in phone.list_series_ids():
         row = SeriesRow(series_id)

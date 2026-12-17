@@ -1,0 +1,103 @@
+{"text_crc32c":"8bdfd508",
+  "scene_id": "fixture-v2",
+  "segment": {
+    "stream": "main",
+    "number": 0
+  },
+  "run": 0,
+  "opening": {
+    "kind": "stream_opened"
+  },
+  "first_frame": 0,
+  "passport": {
+    "camera": "2",
+    "raw_format": "raw10",
+    "buffer_size": {
+      "width": 16,
+      "height": 8
+    },
+    "readout": "four_by_three",
+    "valid_area": {
+      "left": 0,
+      "top": 0,
+      "size": {
+        "width": 16,
+        "height": 8
+      }
+    },
+    "sensor_area": {
+      "active_array": {
+        "width": 16,
+        "height": 8
+      },
+      "rect": {
+        "left": 0,
+        "top": 0,
+        "size": {
+          "width": 16,
+          "height": 8
+        }
+      }
+    },
+    "mosaic": {
+      "kind": "bayer",
+      "layout": "rggb"
+    },
+    "static_levels": {
+      "black_level_pattern": [
+        64,
+        64,
+        64,
+        64
+      ],
+      "white_level": 1023
+    },
+    "vendor_processing": {
+      "lens_shading": "applied_by_vendor"
+    },
+    "lens_shading": {
+      "state": "not_calibrated",
+      "reason": {
+        "reason": "no_calibration_for_camera"
+      }
+    },
+    "sensor_orientation": "degrees90",
+    "frame_rate": 60,
+    "frame_rate_mechanism": {
+      "kind": "hal_default"
+    },
+    "color_calibration": []
+  },
+  "buffer": {
+    "format": "raw10",
+    "width": 16,
+    "height": 8,
+    "row_stride_bytes": 24,
+    "buffer_bytes": 192
+  },
+  "regions": [
+    {
+      "name": "full",
+      "kind": "whole_buffer",
+      "rect": {
+        "left": 0,
+        "top": 0,
+        "size": {
+          "width": 16,
+          "height": 8
+        }
+      },
+      "stored_row_bytes": 24,
+      "stored_rows": 8,
+      "bytes_per_frame": 192
+    }
+  ],
+  "frame_encoding": "as_is",
+  "frame_bytes": 192,
+  "record_alignment": 1,
+  "frame_record_bytes": 192,
+  "write_mode": {
+    "mode": "buffered",
+    "reason": "обычный файл через кэш ядра"
+  }
+}

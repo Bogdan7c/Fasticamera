@@ -720,6 +720,7 @@ name = "raw-series"
 version = "0.1.0"
 dependencies = [
  "camera-contract",
+ "raw-series",
  "serde",
  "serde_json",
  "shell-contract",

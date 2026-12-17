@@ -1,11 +1,15 @@
 [package]
 name = "raw-series"
-description = "Формат серии RAW-кадров: запись, чтение и проверка каталога серии (манифест, байты кадров, журнал кадров, гироскоп), CRC32C"
+description = "Формат записей RAW-кадров: серия (версия 1) и сцена (версия 2) — запись, чтение, проверка каталога, CRC32C"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[features]
+# Генератор маленькой синтетической сцены для общих проверок (E62). В продуктовую сборку не входит.
+synthetic-scene = []
 
 [dependencies]
 camera-contract.workspace = true
@@ -17,6 +21,8 @@ thiserror.workspace = true
 [dev-dependencies]
 serde_json.workspace = true
 camera-contract = { workspace = true, features = ["fixtures"] }
+# Собственным тестам нужен генератор сцены и без `--all-features`.
+raw-series = { path = ".", features = ["synthetic-scene"] }
 
 [[bin]]
 name = "raw-series-check"

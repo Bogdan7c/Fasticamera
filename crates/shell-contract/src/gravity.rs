@@ -14,10 +14,12 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use serde::{Deserialize, Serialize};
+
 use crate::clock::BoottimeNanos;
 
 /// Вектор гравитации в осях телефона, м/с².
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct GravityVector {
     pub x: f32,
     pub y: f32,
@@ -25,7 +27,7 @@ pub struct GravityVector {
 }
 
 /// Одно показание: вектор и время датчика.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct GravitySample {
     pub time: BoottimeNanos,
     pub vector: GravityVector,
