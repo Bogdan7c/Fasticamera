@@ -363,7 +363,9 @@ impl SceneGate {
         discarded: FramesNotRecorded,
     ) -> DiscardImpact {
         let mut state = self.lock();
-        if state.paused {
+        // Конец сцены уже назначен (предел объёма, стоп, потеря): кадры после него в сцену не входили бы, и называть
+        // их пропуском нельзя — иначе за концом сцены в журнале появится ложная дыра.
+        if state.paused || self.latch.is_ended() {
             return DiscardImpact::NotInScene;
         }
         match (stream, state.status) {
@@ -396,7 +398,10 @@ impl SceneGate {
         timestamp: SensorTimestamp,
     ) -> LossImpact {
         let mut state = self.lock();
-        if state.paused {
+        // Конец сцены уже назначен: кадр, потерянный после него (очередь продолжает наполняться, пока поток не
+        // остановлен), в сцену не входил бы. Без этой проверки после конца по пределу объёма в журнале появлялось
+        // ложное `scene_frame_not_recorded` за `last_seq` (телефон, `sim-04`).
+        if state.paused || self.latch.is_ended() {
             return LossImpact::NotInScene;
         }
         if !state.is_in_scene(stream, sequence, timestamp) {

@@ -13,8 +13,13 @@ import os
 import select
 import subprocess
 import tempfile
+import threading
+import time
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
+from functools import partial
 from pathlib import Path
 
 from device_thermal_log import AdbResult
@@ -22,13 +27,17 @@ from raw_series_pull_common import (
     AdbStreamer,
     ByteSink,
     Clock,
+    FileTransport,
     PullError,
+    RemoteFileStreamer,
     Reporter,
     format_bytes,
     format_duration,
     format_rate,
+    streams_word,
 )
 from raw_series_pull_config import (
+    CANCEL_POLL_SECONDS,
     PARTIAL_SUFFIX,
     PROGRESS_INTERVAL_SECONDS,
     STREAM_CHUNK_BYTES,
@@ -74,6 +83,9 @@ class TransferProgress:
 
     Скорость считается только по байтам, принятым в этом запуске: уже лежавшее на диске (докачка) скорость
     не завышает. Часы и вывод приходят снаружи, чтобы тесты не ждали секунды.
+
+    Потокобезопасна: файлы записи качаются параллельно, и все потоки пишут в один счётчик; ход и скорость —
+    суммарные по записи.
     """
 
     def __init__(
@@ -93,26 +105,35 @@ class TransferProgress:
         self._last_report_at = self._started_at
         self._already_on_disk_bytes = 0
         self._received_bytes = 0
+        self._lock = threading.Lock()  # защищает счётчики и «время последней строки» от гонки потоков
 
     def credit_existing(self, byte_count: int) -> None:
         """Эти байты уже лежат на диске с прошлого запуска: в «сколько готово» входят, в скорость — нет."""
-        self._already_on_disk_bytes += byte_count
+        with self._lock:
+            self._already_on_disk_bytes += byte_count
 
     def add_received(self, byte_count: int) -> None:
-        self._received_bytes += byte_count
-        now = self._clock()
-        if now - self._last_report_at >= self._interval_seconds:
-            self._last_report_at = now
-            self._report(self.status_line(now))
+        with self._lock:
+            self._received_bytes += byte_count
+            now = self._clock()
+            if now - self._last_report_at >= self._interval_seconds:
+                self._last_report_at = now
+                self._report(self._status_line_locked(now))
 
     @property
     def received_bytes(self) -> int:
-        return self._received_bytes
+        with self._lock:
+            return self._received_bytes
 
     def _average_rate(self, now: float) -> float:
         return self._received_bytes / max(now - self._started_at, 1e-6)
 
     def status_line(self, now: float) -> str:
+        with self._lock:
+            return self._status_line_locked(now)
+
+    def _status_line_locked(self, now: float) -> str:
+        """Строка хода; вызывающий уже держит замок."""
         done = self._already_on_disk_bytes + self._received_bytes
         percent = 100 * done / self._total_bytes if self._total_bytes else 100.0
         rate = self._average_rate(now)
@@ -125,11 +146,12 @@ class TransferProgress:
 
     def summary_line(self) -> str:
         """Итог по записи: сколько принято за запуск и средняя скорость (так меряются Wi-Fi и кабель)."""
-        elapsed = max(self._clock() - self._started_at, 1e-6)
-        return (
-            f"{self._label}: принято {format_bytes(self._received_bytes)} за {format_duration(elapsed)}, "
-            f"средняя скорость {format_rate(self._received_bytes / elapsed)}"
-        )
+        with self._lock:
+            elapsed = max(self._clock() - self._started_at, 1e-6)
+            return (
+                f"{self._label}: принято {format_bytes(self._received_bytes)} за {format_duration(elapsed)}, "
+                f"средняя скорость {format_rate(self._received_bytes / elapsed)}"
+            )
 
 
 class FetchKind(Enum):
@@ -157,11 +179,14 @@ def build_tail_command(serial: str, remote_path: str, offset_bytes: int) -> list
 
 
 class ResumableFileDownloader:
-    """Скачивает файлы одной записи в каталог ``local_directory``; владеет правилами ``.part``, смещения и сверки."""
+    """Скачивает файлы одной записи в каталог ``local_directory``; владеет правилами ``.part``, смещения и сверки.
 
-    def __init__(self, stream_adb: AdbStreamer, serial: str, local_directory: Path, progress: TransferProgress) -> None:
-        self._stream_adb = stream_adb
-        self._serial = serial
+    Откуда берутся байты (adb или прямой TCP), загрузчик не знает: источник выдаёт ``transport``. ``fetch`` можно
+    звать из нескольких потоков для РАЗНЫХ файлов: у каждого файла свои ``.part`` и свой источник.
+    """
+
+    def __init__(self, transport: FileTransport, local_directory: Path, progress: TransferProgress) -> None:
+        self._transport = transport
         self._local_directory = local_directory
         self._progress = progress
 
@@ -197,14 +222,13 @@ class ResumableFileDownloader:
         return have
 
     def _stream_into(self, part_path: Path, remote_path: str, name: str, offset_bytes: int, remote_size: int) -> None:
-        command = build_tail_command(self._serial, remote_path, offset_bytes)
-        with part_path.open("ab") as part_file:
+        with part_path.open("ab") as part_file, self._transport.lease_streamer() as stream_file:
 
             def write_chunk(chunk: bytes) -> None:
                 part_file.write(chunk)
                 self._progress.add_received(len(chunk))
 
-            result = self._stream_adb(command, write_chunk)
+            result = stream_file(remote_path, offset_bytes, write_chunk)
         received_total = part_path.stat().st_size
         if received_total < remote_size:
             reason = result.stderr.strip() or f"код {result.returncode}"
@@ -231,19 +255,52 @@ class ResumableFileDownloader:
         return path.stat().st_size == seal.byte_count and crc32c_of_file(path) == seal.crc32c
 
 
+# Код «передачу отменили снаружи» (Ctrl+C в главном потоке): как «убит сигналом INT».
+EXIT_CANCELLED = 130
+
+
+class AdbTransport:
+    """Прежний способ доставки: ``adb exec-out tail -c +N`` на каждый файл. Параллельные передачи независимы."""
+
+    def __init__(self, serial: str, stream_adb: AdbStreamer | None = None, streams: int = 1) -> None:
+        self._serial = serial
+        self._cancelled = threading.Event()
+        # Настоящий стример учитывает отмену; подставной (тесты) получает команду как раньше.
+        self._stream_adb = stream_adb or partial(stream_adb_subprocess, cancel=self._cancelled)
+        self._streams = streams
+
+    @property
+    def label(self) -> str:
+        return f"adb, {self._streams} {streams_word(self._streams)}"
+
+    @contextmanager
+    def lease_streamer(self) -> Generator[RemoteFileStreamer, None, None]:
+        def stream_file(remote_path: str, offset_bytes: int, sink: ByteSink) -> AdbResult:
+            return self._stream_adb(build_tail_command(self._serial, remote_path, offset_bytes), sink)
+
+        yield stream_file
+
+    def cancel(self) -> None:
+        self._cancelled.set()
+
+
 def stream_adb_subprocess(
-    command: list[str], sink: ByteSink, stall_timeout_seconds: float = STREAM_STALL_TIMEOUT_SECONDS
+    command: list[str],
+    sink: ByteSink,
+    stall_timeout_seconds: float = STREAM_STALL_TIMEOUT_SECONDS,
+    cancel: threading.Event | None = None,
 ) -> AdbResult:
     """Настоящий стример: stdout команды отдаётся в ``sink`` кусками по мере прихода.
 
     Молчание дольше ``stall_timeout_seconds`` — обрыв (код 124): иначе отвалившаяся Wi-Fi-отладка вешает сценарий
-    навсегда. Процесс убивается при любом выходе, включая Ctrl+C; принятое ``sink`` уже получил.
+    навсегда. Процесс убивается при любом выходе, включая Ctrl+C; принятое ``sink`` уже получил. Если задан
+    ``cancel`` и его выставили — выходим с кодом 130 за доли секунды (параллельные потоки при Ctrl+C).
     """
     try:
         with tempfile.TemporaryFile() as stderr_file:
             with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=stderr_file) as process:
                 try:
-                    stalled = _pump_until_end_or_stall(process, sink, stall_timeout_seconds)
+                    pump_end = _pump_until_end_or_stall(process, sink, stall_timeout_seconds, cancel)
                 finally:
                     if process.poll() is None:
                         process.kill()  # выход из ``with`` дождётся завершения и закроет поток
@@ -251,19 +308,37 @@ def stream_adb_subprocess(
             stderr_text = stderr_file.read().decode(errors="replace")
     except OSError as error:
         return AdbResult(EXIT_ADB_NOT_STARTED, "", f"не удалось запустить adb: {error}")
-    if stalled:
+    if pump_end is _PumpEnd.STALLED:
         return AdbResult(EXIT_STALLED, "", f"adb не отдавал данные {stall_timeout_seconds:g} с")
+    if pump_end is _PumpEnd.CANCELLED:
+        return AdbResult(EXIT_CANCELLED, "", "передача отменена")
     return AdbResult(process.returncode, "", stderr_text)
 
 
-def _pump_until_end_or_stall(process: subprocess.Popen, sink: ByteSink, stall_timeout_seconds: float) -> bool:
-    """Читает stdout до конца потока. ``True`` — поток замолчал дольше срока."""
+class _PumpEnd(Enum):
+    FINISHED = "поток кончился"
+    STALLED = "поток замолчал"
+    CANCELLED = "отменили снаружи"
+
+
+def _pump_until_end_or_stall(
+    process: subprocess.Popen, sink: ByteSink, stall_timeout_seconds: float, cancel: threading.Event | None
+) -> _PumpEnd:
+    """Читает stdout до конца потока, до молчания дольше срока или до отмены."""
     descriptor = process.stdout.fileno()
+    # Без ``cancel`` ждём весь срок одним ``select`` (как раньше); с ним просыпаемся проверить отмену.
+    wait_slice = stall_timeout_seconds if cancel is None else min(stall_timeout_seconds, CANCEL_POLL_SECONDS)
+    last_data_at = time.monotonic()
     while True:
-        readable, _, _ = select.select([descriptor], [], [], stall_timeout_seconds)
+        if cancel is not None and cancel.is_set():
+            return _PumpEnd.CANCELLED
+        readable, _, _ = select.select([descriptor], [], [], wait_slice)
         if not readable:
-            return True
+            if time.monotonic() - last_data_at >= stall_timeout_seconds:
+                return _PumpEnd.STALLED
+            continue
         chunk = os.read(descriptor, STREAM_CHUNK_BYTES)
         if not chunk:
-            return False
+            return _PumpEnd.FINISHED
+        last_data_at = time.monotonic()
         sink(chunk)

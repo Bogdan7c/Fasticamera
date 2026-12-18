@@ -49,7 +49,7 @@ class PullTestCase(unittest.TestCase):
         usage = mock.Mock(free=free_bytes)
         with mock.patch.object(pull.shutil, "disk_usage", return_value=usage):
             return pull.main(
-                ["pull", "--dest", str(self.destination), *extra],
+                ["pull", "--dest", str(self.destination), "--transport", "adb", "--streams", "1", *extra],
                 run_adb=self.phone,
                 stream_adb=self.phone.stream,
                 checker=self.checker,

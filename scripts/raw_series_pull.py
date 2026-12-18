@@ -8,7 +8,11 @@
     python3 scripts/raw_series_pull.py list [--package dev.fasticamera]
     python3 scripts/raw_series_pull.py pull [--package dev.fasticamera.debug] [--dest ~/fasticamera-captures/raw-scenes]
                                            [--last | --name ID ...] [--include-unfinished] [--keep-on-phone]
-                                           [--checker путь]
+                                           [--checker путь] [--transport direct|adb] [--streams N] [--port-base P]
+
+Байты файлов идут по умолчанию прямым TCP по Wi-Fi мимо adb (``--transport direct``, ~28-40 МБ/с против 7-14 у adb),
+файлы одной записи качаются параллельно (``--streams``, большие первыми). Нет адреса Wi-Fi у телефона — сам переходит
+на adb и пишет об этом. Безопасность прямого канала не защищается: только домашняя сеть.
 
 Без ``--last`` и ``--name`` забираются все закрытые записи. Порядок для каждой записи (удаление на телефоне — в самом
 конце и только если всё прошло):
@@ -43,6 +47,7 @@ from device_thermal_log import AdbResult, AdbRunner, ThermalLogError, find_devic
 from raw_series_pull_common import (
     AdbStreamer,
     Clock,
+    FileTransport,
     PullError,
     Reporter,
     format_bytes,
@@ -56,6 +61,8 @@ from raw_series_pull_config import (
     CHECKER_EXIT_USABLE,
     DEFAULT_DESTINATION,
     DEFAULT_PACKAGE,
+    DEFAULT_PORT_BASE,
+    DEFAULT_STREAMS,
     DISK_RESERVE_BYTES,
     EXIT_INTERRUPTED,
     EXIT_NO_DEVICE_OR_TOOL,
@@ -63,14 +70,16 @@ from raw_series_pull_config import (
     EXIT_PROBLEMS,
     EXIT_USAGE,
     INCOMING_DIRECTORY_NAME,
+    MAX_STREAMS,
+    MIN_STREAMS,
     PARTIAL_SUFFIX,
+    TRANSPORT_ADB,
+    TRANSPORT_DIRECT,
 )
-from raw_series_pull_download import (
-    FetchKind,
-    ResumableFileDownloader,
-    TransferProgress,
-    stream_adb_subprocess,
-)
+from raw_series_pull_direct import ListenerLauncher, launch_adb_listener
+from raw_series_pull_download import FetchKind, ResumableFileDownloader, TransferProgress
+from raw_series_pull_parallel import FileJob, fetch_files_in_parallel
+from raw_series_pull_transport import choose_transport
 from raw_series_pull_phone import (
     InspectedRecord,
     PhoneRecords,
@@ -164,16 +173,16 @@ class SeriesTransfer:
         checker: Checker,
         options: PullOptions,
         report: Reporter,
-        stream_adb: AdbStreamer,
-        serial: str,
+        transport: FileTransport,
+        streams: int,
         clock: Clock,
     ) -> None:
         self._phone = phone
         self._checker = checker
         self._options = options
         self._report = report
-        self._stream_adb = stream_adb
-        self._serial = serial
+        self._transport = transport
+        self._streams = streams
         self._clock = clock
         self._received_bytes = 0
         self._started_at = clock()
@@ -285,13 +294,14 @@ class SeriesTransfer:
         incoming = self._incoming_directory(record_id)
         incoming.mkdir(parents=True, exist_ok=True)
         progress = TransferProgress(record_id, sum(plan.phone_sizes.values()), self._report, self._clock)
-        downloader = ResumableFileDownloader(self._stream_adb, self._serial, incoming, progress)
-        resumed_files = 0
+        downloader = ResumableFileDownloader(self._transport, incoming, progress)
+        jobs = [
+            FileJob(self._phone.remote_path_of(plan.item.location, name), name, size, plan.seals.get(name))
+            for name, size in plan.phone_sizes.items()
+        ]
         try:
-            for name, size in sorted(plan.phone_sizes.items()):
-                remote_path = self._phone.remote_path_of(plan.item.location, name)
-                fetched = downloader.fetch(remote_path, name, size, plan.seals.get(name))
-                resumed_files += fetched.kind is FetchKind.RESUMED
+            fetched = fetch_files_in_parallel(downloader, jobs, self._streams, self._transport)
+            resumed_files = sum(result.kind is FetchKind.RESUMED for result in fetched)
         finally:
             self._received_bytes += progress.received_bytes  # и при обрыве: принятое уже на диске
         if resumed_files:
@@ -314,7 +324,7 @@ class SeriesTransfer:
             elapsed = max(self._clock() - self._started_at, 1e-6)
             self._report(
                 f"всего принято {format_bytes(self._received_bytes)} за {format_duration(elapsed)}, "
-                f"средняя скорость {format_rate(self._received_bytes / elapsed)}"
+                f"средняя скорость {format_rate(self._received_bytes / elapsed)} ({self._transport.label})"
             )
 
 
@@ -418,6 +428,25 @@ def build_parser() -> argparse.ArgumentParser:
     pull.add_argument("--include-unfinished", action="store_true", help="забрать и оборванную запись (с телефона не удаляется)")
     pull.add_argument("--keep-on-phone", action="store_true", help="не удалять запись на телефоне после переноса")
     pull.add_argument("--checker", type=Path, default=None, help="готовый raw-series-check (иначе cargo build)")
+    pull.add_argument(
+        "--transport",
+        choices=(TRANSPORT_DIRECT, TRANSPORT_ADB),
+        default=TRANSPORT_DIRECT,
+        help="как везти байты: direct — прямой TCP по Wi-Fi мимо adb (быстро; нет адреса Wi-Fi — сам перейдёт на adb), "
+        "adb — прежний канал adb (медленнее, но работает и по кабелю без Wi-Fi)",
+    )
+    pull.add_argument(
+        "--streams",
+        type=int,
+        default=DEFAULT_STREAMS,
+        help=f"сколько файлов качать одновременно, {MIN_STREAMS}..{MAX_STREAMS} (по умолчанию {DEFAULT_STREAMS})",
+    )
+    pull.add_argument(
+        "--port-base",
+        type=int,
+        default=DEFAULT_PORT_BASE,
+        help=f"первый порт на телефоне для прямого TCP; потоку k достаётся порт база+k (по умолчанию {DEFAULT_PORT_BASE})",
+    )
     return parser
 
 
@@ -436,14 +465,19 @@ def main(
     checker: Checker | None = None,
     environment: dict[str, str] | None = None,
     report: Reporter = print,
-    stream_adb: AdbStreamer = stream_adb_subprocess,
+    stream_adb: AdbStreamer | None = None,
     clock: Clock = time.monotonic,
+    launch_listener: ListenerLauncher = launch_adb_listener,
 ) -> int:
     env = dict(os.environ) if environment is None else environment
     try:
         args = build_parser().parse_args(argv)
         if args.command == "pull" and args.last and args.names:
             raise UsageError("--last и --name вместе не нужны: выберите одно")
+        if args.command == "pull" and not MIN_STREAMS <= args.streams <= MAX_STREAMS:
+            raise UsageError(f"--streams: от {MIN_STREAMS} до {MAX_STREAMS}, получено {args.streams}")
+        if args.command == "pull" and not 1024 <= args.port_base <= 65535 - MAX_STREAMS:
+            raise UsageError(f"--port-base: от 1024 до {65535 - MAX_STREAMS}, получено {args.port_base}")
     except UsageError as error:
         print(f"неверный вызов: {error}", file=sys.stderr)
         return EXIT_USAGE
@@ -465,7 +499,10 @@ def main(
             include_unfinished=args.include_unfinished,
             keep_on_phone=args.keep_on_phone,
         )
-        transfer = SeriesTransfer(phone, checker, options, report, stream_adb, serial, clock)
+        transport = choose_transport(
+            args.transport, args.streams, args.port_base, run_adb, serial, report, stream_adb, launch_listener
+        )
+        transfer = SeriesTransfer(phone, checker, options, report, transport, args.streams, clock)
         rows = transfer.run(Selection(names=args.names, last=args.last))
     except KeyboardInterrupt:
         print(

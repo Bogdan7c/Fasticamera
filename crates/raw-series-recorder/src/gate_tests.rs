@@ -156,6 +156,40 @@ fn a_loss_while_the_boundary_is_only_proposed_refuses_the_start_instead_of_endin
 }
 
 #[test]
+fn after_the_scene_has_ended_a_lost_or_discarded_frame_is_not_part_of_the_scene() {
+    let latch = Arc::new(EndLatch::default());
+    let gate = SceneGate::new(Arc::clone(&latch));
+    gate.propose(seq(1)).expect("S впереди");
+    gate.confirm(seq(1)).expect("подтверждение");
+    // Пока сцена идёт, потеря кадра сцены её кончает.
+    assert_eq!(
+        gate.classify_loss(SceneStream::Main, seq(5), at(50)),
+        LossImpact::EndsScene
+    );
+
+    assert_eq!(
+        latch.decide(SceneEnding::SizeLimit),
+        crate::end_latch::EndOutcome::Decided
+    );
+
+    // После конца по пределу кадры ещё приходят и могут переполнить очередь: это не потеря сцены и не пропуск.
+    assert_eq!(
+        gate.classify_loss(SceneStream::Main, seq(12), at(120)),
+        LossImpact::NotInScene
+    );
+    assert_eq!(
+        gate.classify_loss(SceneStream::Secondary, seq(7), at(121)),
+        LossImpact::NotInScene
+    );
+    assert_eq!(
+        gate.classify_discarded_on_stream_change(SceneStream::Main, dropped(14, 2)),
+        DiscardImpact::NotInScene
+    );
+    // Причина конца не подменена.
+    assert_eq!(latch.ending(), Some(SceneEnding::SizeLimit));
+}
+
+#[test]
 fn cancel_forgets_the_main_start_stamp_of_the_cancelled_boundary() {
     let gate = SceneGate::new(Arc::new(EndLatch::default()));
     gate.propose(seq(5)).expect("S впереди");

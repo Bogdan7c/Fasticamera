@@ -60,7 +60,8 @@ class ResumeAfterBrokenConnectionTest(PullTestCase):
         self.phone.drop_connection_after["series.json"] = 20  # файлы идут по алфавиту: series.json последний
 
         self.assertEqual(self.run_main(), pull.EXIT_PROBLEMS)
-        self.assertEqual([call.file_name for call in self.phone.stream_calls], ["frames.bin", "frames.jsonl", "series.json"])
+        # Большие файлы первыми, и ошибка последнего не отменила остальные: все три запрошены.
+        self.assertEqual({call.file_name for call in self.phone.stream_calls}, {"frames.bin", "frames.jsonl", "series.json"})
 
         self.phone.stream_calls.clear()
         self.assertEqual(self.run_main(), pull.EXIT_OK)
@@ -220,7 +221,7 @@ class ProgressInTheWholeRunTest(PullTestCase):
         ticks = iter(range(0, 10_000, 3))  # каждое обращение к часам — на 3 с позже: интервал в 5 с проходит каждые два куска
         with mock.patch.object(pull.shutil, "disk_usage", return_value=mock.Mock(free=10 * 1024**3)):
             code = pull.main(
-                ["pull", "--dest", str(self.destination)],
+                ["pull", "--dest", str(self.destination), "--transport", "adb", "--streams", "1"],
                 run_adb=self.phone,
                 stream_adb=self.phone.stream,
                 checker=self.checker,

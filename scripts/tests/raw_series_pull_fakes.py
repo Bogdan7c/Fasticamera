@@ -52,6 +52,7 @@ class FakePhone:
     drop_connection_after: dict[str, int] = field(default_factory=dict)  # имя файла → байтов до обрыва (один раз)
     interrupt_with_ctrl_c_after: dict[str, int] = field(default_factory=dict)  # то же, но обрыв — Ctrl+C
     list_failure: AdbResult | None = None  # если задан, ``ls`` отвечает им
+    wifi_address: str | None = None  # IPv4 в wlan0; ``None`` — у телефона нет адреса Wi-Fi (прямой TCP недоступен)
 
     def add_series(self, series_id: str, state: str = "completed", frames_size: int = 4096) -> None:
         manifest = {
@@ -113,6 +114,10 @@ class FakePhone:
     def __call__(self, command: list[str]) -> AdbResult:
         self.commands.append(command)
         arguments = command[3:]  # после ["adb", "-s", serial]
+        if arguments[:2] == ["shell", "ip"]:
+            if self.wifi_address is None:
+                return AdbResult(1, "", "Device 'wlan0' does not exist")
+            return AdbResult(0, f"3: wlan0    inet {self.wifi_address}/24 brd 192.168.88.255 scope global wlan0\n", "")
         if arguments[:3] == ["shell", "ls", "-1"]:
             return self._list(arguments[3])
         if arguments[0] == "shell" and arguments[1] == "cat":
