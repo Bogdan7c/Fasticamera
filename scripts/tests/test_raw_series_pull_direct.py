@@ -390,8 +390,8 @@ class WholeRunWithDirectTransportTest(PullTestCase):
         self.assert_downloaded_bytes_equal_phone_originals("scene-a", originals)
 
     def test_wifi_address_is_read_from_the_ip_command_output(self) -> None:
-        self.phone.wifi_address = "192.168.88.4"
-        self.assertEqual(direct.phone_wifi_address(self.phone, SERIAL), "192.168.88.4")
+        self.phone.wifi_address = "192.0.2.4"
+        self.assertEqual(direct.phone_wifi_address(self.phone, SERIAL), "192.0.2.4")
         self.phone.wifi_address = None
         self.assertIsNone(direct.phone_wifi_address(self.phone, SERIAL))
 

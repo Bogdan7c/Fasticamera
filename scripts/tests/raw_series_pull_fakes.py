@@ -117,7 +117,7 @@ class FakePhone:
         if arguments[:2] == ["shell", "ip"]:
             if self.wifi_address is None:
                 return AdbResult(1, "", "Device 'wlan0' does not exist")
-            return AdbResult(0, f"3: wlan0    inet {self.wifi_address}/24 brd 192.168.88.255 scope global wlan0\n", "")
+            return AdbResult(0, f"3: wlan0    inet {self.wifi_address}/24 brd 192.0.2.255 scope global wlan0\n", "")
         if arguments[:3] == ["shell", "ls", "-1"]:
             return self._list(arguments[3])
         if arguments[0] == "shell" and arguments[1] == "cat":
